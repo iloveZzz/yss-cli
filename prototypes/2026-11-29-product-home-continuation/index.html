@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>从产品 Home 继续研发事项 · 逻辑原型</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #f6f7f9;
+      color: #1a2633;
+      font: 1rem/1.6 system-ui, sans-serif;
+    }
+    main { max-width: 59rem; padding: 2rem clamp(1rem, 4vw, 2rem); margin-inline: auto; }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font-size: clamp(1.55rem, 3.5vw, 2.1rem); line-height: 1.3; }
+    h2 { font-size: 1.35rem; line-height: 1.4; }
+    h3 { font-size: 1.08rem; }
+    header p { margin-top: .55rem; }
+    .muted { color: #465769; }
+    .controls, .actions { display: flex; flex-wrap: wrap; gap: .55rem; }
+    .controls { align-items: end; margin-block: 1.35rem 1rem; }
+    .controls label { display: grid; flex: 1 1 16rem; gap: .2rem; font-weight: 650; }
+    button, select {
+      font: inherit;
+      min-height: 2.75rem;
+      max-width: 100%;
+      border: 1px solid #788899;
+      border-radius: .35rem;
+      background: white;
+      color: #1a2633;
+      padding: .4rem .8rem;
+    }
+    button, select, summary { cursor: pointer; }
+    button:hover { background: #eef3f8; }
+    button:focus-visible, select:focus-visible, summary:focus-visible {
+      outline: 3px solid #1b5ca5;
+      outline-offset: 3px;
+    }
+    section {
+      background: white;
+      border: 1px solid #cbd4df;
+      border-radius: .55rem;
+      padding: 1rem clamp(.85rem, 3vw, 1.4rem);
+      margin-top: .8rem;
+    }
+    #prompt, #expected, .actions { margin-top: .6rem; }
+    #feedback {
+      margin-top: .8rem;
+      min-height: 2.65rem;
+      padding: .5rem .65rem;
+      border-inline-start: .25rem solid #396da0;
+      background: #ecf4fb;
+    }
+    dl { margin-block: .35rem .6rem; }
+    .field {
+      display: grid;
+      grid-template-columns: minmax(5.3rem, .3fr) 1fr;
+      gap: .5rem;
+      padding-block: .45rem;
+      border-bottom: 1px solid #e4e8ee;
+    }
+    dt { font-weight: 650; }
+    dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+    #references { margin-top: .75rem; }
+    details { margin-top: .55rem; padding: .45rem .6rem; background: #f5f7fa; border-radius: .25rem; }
+    details p { margin-top: .35rem; }
+    .evidence { padding: 0; margin: .35rem 0 0; list-style: none; }
+    .evidence li { padding: .65rem 0; border-bottom: 1px solid #e4e8ee; }
+    .evidence li:last-child { border-bottom: 0; }
+    .evidence strong { display: block; }
+    .integration { margin-top: .5rem; }
+    @media (max-width: 27rem) {
+      .controls label { flex-basis: 100%; }
+      .field { grid-template-columns: 1fr; gap: 0; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>从产品 Home 继续研发事项</h1>
+      <p>同一事项换工程范围、会话或接手人后，哪些资料和验收结果仍可使用？</p>
+      <p class="muted">离线逻辑原型。文档、任务、版本、权限和证据均为模拟数据。切换场景或重置会清除本轮操作。</p>
+    </header>
+
+    <div class="controls">
+      <label for="scenario">验证场景
+        <select id="scenario">
+          <option value="S1">S1 · 从 Home 定位单仓事项</option>
+          <option value="S2">S2 · 在新 Codex 会话续办</option>
+          <option value="S3">S3 · 在工作台 Pi 带摘要新建</option>
+          <option value="S4">S4 · 接手人缺少部分证据授权</option>
+          <option value="S5">S5 · 输入变更后复核证据</option>
+        </select>
+      </label>
+      <button id="reset" type="button">重置场景</button>
+    </div>
+
+    <section aria-labelledby="scenario-title">
+      <h2 id="scenario-title"></h2>
+      <p id="prompt"></p>
+      <p id="expected" class="muted"></p>
+      <div class="actions" id="actions"></div>
+      <p id="feedback" role="status" aria-atomic="true"></p>
+    </section>
+
+    <section aria-labelledby="scope-title">
+      <h2 id="scope-title">本轮事项与工程</h2>
+      <dl id="scope"></dl>
+      <div id="references"></div>
+    </section>
+
+    <section aria-labelledby="evidence-title">
+      <h2 id="evidence-title">验收证据</h2>
+      <div id="evidence"></div>
+      <div id="history"></div>
+    </section>
+  </main>
+  <script>
+    const repositories = [
+      { id: "web", name: "Web", checkout: "web@demo-web-save", result: "WEB-R1 · 保存确认和列表刷新", criterion: "AC-WEB", source: "Web 保存记录", observation: "确认提示出现，桌面列表显示已保存内容。" },
+      { id: "mobile", name: "移动端", checkout: "mobile@demo-mobile-save", result: "MOBILE-R1 · 编辑页重进回显", criterion: "AC-MOBILE", source: "移动端回显记录", observation: "重新进入页面后，移动端显示已保存内容。" },
+      { id: "api", name: "API", checkout: "api@demo-api-save", result: "API-R1 · 保存契约 v1", criterion: "AC-API", source: "API 契约验收记录", observation: "契约验收通过，返回旧版保存结果字段。" }
+    ];
+    const checkouts = repositories.map(({ checkout }) => checkout).join(" · ");
+
+    const scenarios = {
+      S1: {
+        title: "S1 · 从 Home 定位单仓事项",
+        description: "只知道「调整列表空状态提示」这个目标时，从 Home 地图定位。另一个页脚文案小改已有明确的 Web 工程位置，可直接进入。重置后可试另一种起点。",
+        expected: "AC-02 · 两条路径最终都只纳入 Web，并核对实际检出和工程规则。",
+        actions: [
+          ["从任务目标打开 Home 仓库地图", { entry: undefined }, { entry: "home", candidate: true }, "Home 地图和事项指向 Web。已找到关联规则，待核对该工程检出。", "请重置场景后重新选择起点。"],
+          ["直接进入已知的 Web 工程", { entry: undefined }, { entry: "direct", candidate: true }, "已直接进入已知的 Web 工程。可在该工程核对检出和规则。", "请重置场景后重新选择起点。"],
+          ["核对 Web 检出与规则", { candidate: true }, { located: true }, "已核对 Web 的模拟检出和工程规则。本轮只纳入 Web。", "请先选择从 Home 地图定位或直接进入已知工程。"]
+        ]
+      },
+      S2: {
+        title: "S2 · 在新 Codex 会话续办",
+        description: "原发起人开启普通 Codex 新会话，或另一位有权限的接手者接手。本轮都从共享事项入口开始。重置后可试另一种身份。",
+        expected: "AC-03 / AC-04 · 两人都能恢复原事项、采用条款、各仓检出及成果引用，并区分已验与待验。",
+        actions: [
+          ["原发起人从共享事项进入", { actor: undefined }, { actor: "origin", taskOpen: true }, "原发起人已在普通 Codex 新会话打开 SCRM-DEMO-12。", "请重置场景后选择另一位接续者。"],
+          ["有权限的接手者从共享事项进入", { actor: undefined }, { actor: "handoff", taskOpen: true }, "另一位已获共享权限的接手者已打开 SCRM-DEMO-12。", "请重置场景后选择另一位接续者。"],
+          ["恢复事项上下文", { taskOpen: true }, { restored: true }, "已从共享资料恢复各仓检出、成果及验收引用。三端局部结果已验，跨端联动待验。", "请先从共享入口打开事项。"]
+        ]
+      },
+      S3: {
+        title: "S3 · 在工作台 Pi 带摘要新建",
+        description: "原 Pi 会话已不可继续，本例仍有可读来源轮次。缺少可读轮次时，可从共享事项走普通 Codex 的接续路径（S2）。",
+        expected: "AC-05 · 新会话默认只读。核对本轮工程、检出和权限后，可继续同一事项并回查历史摘要。",
+        actions: [
+          ["打开历史摘要", {}, { summaryOpen: true }, "已读取 SCRM-DEMO-12 的历史摘要，摘要记录了上一轮范围及依据。"],
+          ["带历史摘要新建 Pi 会话", { summaryOpen: true }, { piCreated: true }, "已新建只读 Pi 会话，SCRM-DEMO-12 的事项身份保留。", "请先打开历史摘要。"],
+          ["核对本轮工程、检出和权限", { piCreated: true }, { verified: true }, "已核对本轮工程、检出、只读权限与证据。下一步核对跨端联动。", "请先带历史摘要新建 Pi 会话。"]
+        ]
+      },
+      S4: {
+        title: "S4 · 接手人缺少部分证据授权",
+        description: "接手人已获事项授权，可以访问 Home 和其中两端的证据。原会话和个人工作台不可访问。",
+        expected: "AC-06 · 能定位缺失来源、版本和受影响的验收项。其余范围可继续，API 局部验收须先核对可读原件。",
+        actions: [
+          ["以接手人身份打开事项", {}, { taskOpen: true }, "已确认可接手事项。API 契约验收记录 v1 无法读取。"],
+          ["继续可核验范围", { taskOpen: true }, { continued: true }, "已继续 Web 和移动端的独立范围。", "请先以接手人身份打开事项。"],
+          ["模拟证据所有方新增读取授权", { taskOpen: true }, { accessGranted: true }, "已模拟授权变化。接手人仍需重新核对原始证据。", "请先打开事项，确认缺失的证据来源。"],
+          ["重新核对原始证据", { accessGranted: true }, { apiVerified: true }, "已核对 API 契约验收记录 v1，接手人可以回读原件并确认 API 局部验收。", "目前缺少 API 原始证据读取权限，AC-API 仍待核实。"],
+          ["尝试确认 API 验收", { apiVerified: true }, { apiAccepted: true }, "已确认 AC-API 的局部验收。跨端联动仍待验。", "请先打开事项并核对同版 API 原始证据，完成前暂停确认 AC-API。"]
+        ]
+      },
+      S5: {
+        title: "S5 · 输入变更后复核证据",
+        description: "本例的 v2 规则只修订 API 的保存结果字段。Web 和移动端的局部输入仍是 v1，整体联动继续待验。",
+        expected: "AC-07 · 仅 AC-API 转为待重验。旧记录仍可关联回 v1，Web 和移动端局部结果继续适用。",
+        actions: [
+          ["载入 API 契约 v2", {}, { revised: true }, "AC-API 待重验。Web 和移动端原验收继续有效，API 原结果保留在 v1 历史中。"],
+          ["补入 API v2 验收记录", { revised: true }, { retested: true }, "AC-API 局部验收已关联 v2 新结果，v1 仍可回看。整体联动仍待验。", "请先载入 API 契约 v2，再核对同版新证据。"]
+        ]
+      }
+    };
+
+    function advance(state, action) {
+      const [, required, updates, success, unavailable] = action;
+      if (!Object.keys(required).every((key) => state[key] === required[key])) {
+        return { state, message: unavailable };
+      }
+      if (Object.keys(updates).every((key) => state[key] === updates[key])) {
+        return { state, message: "此操作已完成，本轮状态保持。" };
+      }
+      return { state: { ...state, ...updates }, message: success };
+    }
+
+    function visibleContext(id, state) {
+      const task = "SCRM-DEMO-12 · 三端保存与回显";
+      const scope = "Web（web）、移动端（mobile）、API（api）";
+      const pending = "待定位";
+      const baseline = "规格 v1 · Web 输入 v1 · 移动端输入 v1 · API 契约 v1";
+      if (id === "S1") {
+        const fromHome = state.entry === "home";
+        const direct = state.entry === "direct";
+        const webTask = direct
+          ? {
+              task: "SCRM-DEMO-02 · 修正页脚提示",
+              checkout: "web@demo-web-footer-copy",
+              rules: "按 Web 工程规则核对页脚提示文案。",
+              versions: "Web 小改说明 v1 · Web 输入 v1",
+              next: "按已核对的 Web 规则修改并验证页脚提示。"
+            }
+          : {
+              task: "SCRM-DEMO-01 · 调整空状态提示",
+              checkout: "web@demo-web-empty-state",
+              rules: "按 Web 工程规则核对列表空状态提示。",
+              versions: "规格 v1 · Web 输入 v1",
+              next: "按已核对的规格和 Web 规则修改并验证空状态提示。"
+            };
+        const beforeCheck = state.candidate ? "核对 Web 检出和工程规则。" : "选择从 Home 地图定位或直接进入已知工程。";
+        return {
+          task: state.candidate ? webTask.task : "按场景选择起点",
+          entry: fromHome ? "从任务目标查 Home 地图" : direct ? "已知 Web 工程，直接进入" : "待选择",
+          map: fromHome ? scope : "",
+          scope: state.located ? "Web（web）" : state.candidate ? "Web 候选 · 待核对" : pending,
+          checkout: state.located ? webTask.checkout : pending,
+          rules: state.located ? webTask.rules : "待核对",
+          versions: state.located ? webTask.versions : pending,
+          next: state.located ? webTask.next : beforeCheck
+        };
+      }
+      if (id === "S2") {
+        return {
+          task: state.taskOpen ? task : "待打开",
+          session: "新 Codex 会话",
+          actor: state.actor === "origin" ? "原发起人 · 从共享事项重新开始" : state.actor === "handoff" ? "另一位有权限的接手者" : "待选择",
+          scope: state.restored ? scope : pending,
+          checkout: state.restored ? checkouts : "待核对",
+          versions: state.restored ? baseline : "待核对",
+          acceptance: state.restored ? "规格 v1 · FR-SAVE · AC-WEB、AC-MOBILE、AC-API、AC-LINK" : "待核对",
+          next: state.restored ? "依据三端局部验收记录核对一次跨端联动，完成 AC-LINK。" : "选择接续者，从共享事项恢复上下文。"
+        };
+      }
+      if (id === "S3") {
+        return {
+          task: state.summaryOpen ? task : "待从历史摘要确认",
+          session: state.piCreated ? "新 Pi 会话 · 沿用事项身份" : "历史 Pi 会话已不可继续",
+          scope: state.verified ? scope : "待本轮核对",
+          checkout: state.verified ? checkouts : "待本轮核对",
+          mode: state.piCreated ? "只读（带摘要新建的默认权限）" : "待新建会话",
+          versions: state.verified ? baseline : "待本轮核对",
+          access: state.verified ? "三端原始证据均可读取" : "待核对本轮证据读取权限",
+          next: state.verified ? "继续原事项 SCRM-DEMO-12，核对跨端联动。" : "有可读轮次时打开摘要，带历史摘要新建并核对本轮工程、检出和权限。"
+        };
+      }
+      if (id === "S4") {
+        let next = "先以接手人身份打开事项，核对共享范围。";
+        if (state.apiAccepted) {
+          next = "API 局部验收已确认，继续核对跨端联动。";
+        } else if (state.apiVerified) {
+          next = "使用已核对的 v1 原件确认 API 局部验收。";
+        } else if (state.taskOpen) {
+          next = "可继续 Web 和移动端。依赖 API 原件的写入和验收结论暂停，待证据所有方授权并重新核对。";
+        }
+        const independentScope = state.continued ? "Web 和移动端已继续" : "Web 和移动端可继续";
+        const apiAccess = state.apiVerified ? "API 原件已核对" : "API 证据待核实";
+        return {
+          task: state.taskOpen ? task : "待打开",
+          scope: state.taskOpen ? scope : pending,
+          versions: state.taskOpen ? baseline : "待核对",
+          access: state.taskOpen ? `${independentScope}，${apiAccess}` : "待确认",
+          next
+        };
+      }
+      return {
+        task,
+        scope,
+        versions: state.revised ? "规格 v1 · Web 输入 v1 · 移动端输入 v1 · API 契约 v2" : baseline,
+        next: state.retested ? "使用 API v2 局部结果核对跨端联动，可回看 v1 历史记录。" : state.revised ? "为 AC-API 补入 API 契约 v2 对应的局部验收记录。" : "载入新版 API 契约，查看各端证据的适用范围。"
+      };
+    }
+
+    const scenarioSelect = document.querySelector("#scenario");
+    const actions = document.querySelector("#actions");
+    const feedback = document.querySelector("#feedback");
+    const scope = document.querySelector("#scope");
+    const references = document.querySelector("#references");
+    const evidence = document.querySelector("#evidence");
+    const history = document.querySelector("#history");
+    let state;
+
+    function detail(label, content, open = false) {
+      return `<details${open ? " open" : ""}><summary>${label}</summary><p>${content}</p></details>`;
+    }
+
+    function replaceDetails(region, markup) {
+      const opened = new Map();
+      const active = document.activeElement;
+      const focusedLabel = region.contains(active) && active.matches("summary") ? active.textContent : null;
+      for (const panel of region.querySelectorAll("details")) {
+        opened.set(panel.querySelector("summary").textContent, panel.open);
+      }
+      region.innerHTML = markup;
+      for (const panel of region.querySelectorAll("details")) {
+        const summary = panel.querySelector("summary");
+        if (opened.has(summary.textContent)) {
+          panel.open = opened.get(summary.textContent);
+        }
+        if (summary.textContent === focusedLabel) {
+          summary.focus({ preventScroll: true });
+        }
+      }
+    }
+
+    function renderScope(id) {
+      const context = visibleContext(id, state);
+      const fields = [
+        ["task", "事项"], ["entry", "起点"], ["session", "会话"], ["actor", "接续者"], ["map", "Home 仓库地图"], ["scope", "本轮工程"],
+        ["checkout", "本轮检出"], ["rules", "工程规则"], ["mode", "会话权限"], ["versions", "输入版本"],
+        ["acceptance", "采用条款"], ["access", id === "S3" ? "证据读取权限" : "可继续范围"], ["next", "下一步"]
+      ];
+      scope.innerHTML = fields.filter(([key]) => context[key]).map(([key, label]) =>
+        `<div class="field"><dt>${label}</dt><dd>${context[key]}</dd></div>`
+      ).join("");
+      const sources = [];
+      if (id === "S1" && state.entry === "home") {
+        sources.push(detail("Home 地图 · 工程与资料去向", "Web 负责列表页面。移动端和 API 仍可在地图找到，本轮无交付项。", true));
+        sources.push(detail("规格 v1 · Web 空状态规则", "列表为空时，在 Web 页面提示用户调整筛选条件。"));
+        sources.push(detail("SCRM-DEMO-01 · 事项留存范围", "仅调整 Web 的空状态文案。"));
+      }
+      if (id === "S1" && state.entry === "direct") {
+        sources.push(detail("Web 小改说明 v1", "沿用 Web 工程局部规则，只调整已定位的页脚提示。", true));
+      }
+      if (id === "S2" && state.restored) {
+        sources.push(detail("SCRM-DEMO-12 · 共享事项原文", "保存与回显沿用规格 v1 的 FR-SAVE。各端记录支持本端验收，跨端结果 AC-LINK 待核对。两类接续者都只使用这里能读取的材料。", true));
+      }
+      if (id === "S3" && state.summaryOpen) {
+        sources.push(detail("SCRM-DEMO-12 · 历史摘要", "上一轮涉及 Web、移动端和 API，并关联规格 v1 和三端验收引用。本轮需要重新核对工程及访问权限。", true));
+      }
+      replaceDetails(references, sources.join(""));
+    }
+
+    function evidenceRow(repository, status, detailContent, note) {
+      const { name, criterion } = repository;
+      return `<li><strong>${name} · ${criterion} · ${status}</strong><p>${note}</p>${detailContent || ""}</li>`;
+    }
+
+    function renderEvidence(id) {
+      const prior = id === "S5" && state.revised
+        ? detail("历史 · AC-API · API 契约验收记录 v1", "原件对应 API 契约 v1。该版契约验收通过，返回旧版保存结果字段。该结果适用于 v1。")
+        : "";
+      replaceDetails(history, prior);
+      if (id === "S1") {
+        evidence.textContent = state.located ? "Web 文案核对记录待补。本轮仅适用 Web 验收。" : "定位工程并核对检出后，可查看本轮验收范围。";
+        return;
+      }
+      if ((id === "S2" && !state.restored) || (id === "S3" && !state.verified) || (id === "S4" && !state.taskOpen)) {
+        evidence.textContent = "完成本轮上下文核对后，可查看适用的验收证据。";
+        return;
+      }
+      const records = repositories.map((repository) => {
+        const { id: repo, checkout, result, source, observation } = repository;
+        if (repo === "api" && id === "S4" && !state.apiVerified) {
+          const note = state.accessGranted ? "授权已更新，原件仍待核对。" : "当前接手人无权读取原件。";
+          return evidenceRow(repository, "待核实", "", `${source} v1 · API 契约 v1。${note}`);
+        }
+        if (repo === "api" && id === "S5" && state.revised && !state.retested) {
+          return evidenceRow(repository, "待重验", "", "API 契约 v2 缺少匹配的验收记录。");
+        }
+        if (repo === "api" && id === "S5" && state.retested) {
+          return evidenceRow(repository, "适用", detail(`${source} v2`, "契约验收通过，返回修订后的保存结果字段。"), "API 契约 v2。");
+        }
+        const input = repo === "api" ? "API 契约 v1" : `${repository.name} 输入 v1`;
+        if (id === "S2") {
+          const resultDetail = detail(`成果引用 ${result}`, `共享事项记录的交付对应 ${checkout}，依据 ${input}。`);
+          return evidenceRow(repository, "局部已验", resultDetail + detail(`${source} v1`, observation), `${input} · ${checkout}。`);
+        }
+        const status = id === "S4" && repo === "api"
+          ? state.apiAccepted ? "局部验收已确认" : "原件已核对 · 局部验收待确认"
+          : "适用";
+        return evidenceRow(repository, status, detail(`${source} v1`, observation), `${input}。`);
+      });
+      const integration = id === "S2" ? "AC-LINK · 整体联动 · 待验" : "整体联动 · 待验";
+      replaceDetails(evidence, `<ul class="evidence">${records.join("")}</ul><p class="integration"><strong>${integration}</strong>。三端记录分别描述本端结果。</p>`);
+    }
+
+    function render() {
+      renderScope(scenarioSelect.value);
+      renderEvidence(scenarioSelect.value);
+    }
+
+    function reset(message) {
+      const scenario = scenarios[scenarioSelect.value];
+      state = {};
+      references.replaceChildren();
+      evidence.replaceChildren();
+      history.replaceChildren();
+      document.querySelector("#scenario-title").textContent = scenario.title;
+      document.querySelector("#prompt").textContent = scenario.description;
+      document.querySelector("#expected").textContent = scenario.expected;
+      actions.replaceChildren(...scenario.actions.map((action) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = action[0];
+        button.addEventListener("click", () => {
+          const result = advance(state, action);
+          if (result.state !== state) {
+            state = result.state;
+            render();
+          }
+          feedback.textContent = result.message;
+        });
+        return button;
+      }));
+      render();
+      feedback.textContent = message;
+    }
+
+    scenarioSelect.addEventListener("change", () => reset("已切换场景。请按场景说明操作。"));
+    document.querySelector("#reset").addEventListener("click", () => reset("已重置场景，可重新操作。"));
+    reset("请选择场景，按提示重现本轮操作。");
+  </script>
+</body>
+</html>
