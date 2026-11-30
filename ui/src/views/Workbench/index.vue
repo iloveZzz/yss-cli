@@ -478,7 +478,7 @@ function selectFocus(value: string | number) {
 }
 @container home-progress (inline-size < 840px) {
   .progress-section :deep(.work-items) { min-width: 660px; }
-  .progress-section :deep(.work-items .item-title) { min-width: 132px; max-width: 172px; white-space: normal; }
+  .progress-section :deep(.work-items .item-title) { min-width: 132px; max-width: 172px; }
   .progress-section :deep(.work-items .item-progress) { min-width: 88px; }
   .progress-section :deep(.work-items .item-content) { min-width: 126px; }
   .progress-section :deep(.work-items .item-next) { min-width: 176px; }

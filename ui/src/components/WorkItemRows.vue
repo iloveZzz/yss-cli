@@ -76,7 +76,7 @@ function sync(item: CompactWorkItem) {
           <TableHead scope="row" class="item-title">
             <RouterLink :to="detail(item)">{{ item.title }}</RouterLink>
             <span class="row-sub">{{ item.projectName }}{{ !item.active ? ' · 已停用' : '' }}</span>
-            <span class="row-sub break-all">{{ path }}</span>
+            <span class="row-sub">{{ path }}</span>
             <RouterLink
               v-if="item.hasSourceProblem"
               :to="detail(item, { focus: 'source' })"
@@ -165,13 +165,14 @@ function sync(item: CompactWorkItem) {
   max-width: 310px;
   padding: 13px 16px;
   vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .item-title > a:first-child {
   display: block;
   color: #303743;
   font-size: 13px;
   font-weight: 550;
-  overflow-wrap: anywhere;
 }
 .item-title > a:first-child:hover {
   color: var(--yss-color-primary-control);
@@ -230,7 +231,6 @@ function sync(item: CompactWorkItem) {
   .work-items .item-title {
     min-width: 150px;
     max-width: 190px;
-    white-space: normal;
   }
   .work-items {
     min-width: 800px;
