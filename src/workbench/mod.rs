@@ -20,12 +20,14 @@ pub(crate) mod sqlite;
 pub(crate) mod status;
 pub(crate) mod storage_migration;
 pub mod store;
+mod sync;
 pub mod tasks;
 
 pub(crate) mod activities;
 pub mod api;
 pub mod artifacts;
 pub mod backup;
+mod checkout;
 pub mod drafts;
 pub mod jobs;
 

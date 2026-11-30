@@ -4,6 +4,7 @@ use super::{
     sources,
     sqlite::{CommitEffects, RecordWrite},
     store::Store,
+    sync::projection::{self as shared, DecisionBasis, SyncProjection},
 };
 use crate::{
     cancel::Cancellation,
@@ -359,7 +360,13 @@ pub struct ProgressRecords {
     #[serde(skip)]
     pub current_versions: Vec<ProjectVersion>,
     #[serde(skip)]
-    checked_inputs: BTreeMap<(String, Vec<String>), Option<String>>,
+    checked_inputs: BTreeMap<(String, Vec<String>), Option<InputDigests>>,
+    #[serde(skip)]
+    pub(super) shared: Vec<SyncProjection>,
+    #[serde(skip)]
+    pub(super) decision_bases: BTreeMap<String, DecisionBasis>,
+    #[serde(skip)]
+    unavailable_shared_reports: BTreeSet<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -497,6 +504,8 @@ pub const RECORD_KINDS: &[&str] = &[
     CURRENT_GOAL_KIND,
     LATE_REPORT_KIND,
     GOAL_ROUND_KIND,
+    shared::PROJECTION_KIND,
+    shared::BASIS_KIND,
 ];
 
 impl ProgressRecords {
@@ -528,6 +537,12 @@ impl ProgressRecords {
             late_reports: decode(raw, LATE_REPORT_KIND)?,
             current_versions: Vec::new(),
             checked_inputs: BTreeMap::new(),
+            shared: decode(raw, shared::PROJECTION_KIND)?,
+            decision_bases: decode::<DecisionBasis>(raw, shared::BASIS_KIND)?
+                .into_iter()
+                .map(|basis| (basis.decision_id.clone(), basis))
+                .collect(),
+            unavailable_shared_reports: BTreeSet::new(),
         };
         records.validate_schema()?;
         Ok(records)
@@ -564,6 +579,12 @@ pub fn load(store: &mut Store) -> Result<ProgressRecords> {
         late_reports: store.records(LATE_REPORT_KIND)?,
         current_versions: Vec::new(),
         checked_inputs: BTreeMap::new(),
+        shared: store.records(shared::PROJECTION_KIND)?,
+        decision_bases: store
+            .record_entries(shared::BASIS_KIND)?
+            .into_iter()
+            .collect(),
+        unavailable_shared_reports: BTreeSet::new(),
     };
     records.validate_schema()?;
     Ok(records)
@@ -708,7 +729,19 @@ fn read_project_version(project: &ProjectRecord, cancel: &Cancellation) -> Resul
     })
 }
 
-fn inputs_digest(root: &Root, paths: &[String], cancel: &Cancellation) -> Result<String> {
+#[derive(Debug, Clone, PartialEq, Serialize)]
+struct InputDigests {
+    legacy: String,
+    portable: String,
+}
+
+impl InputDigests {
+    fn matches(&self, saved: &str) -> bool {
+        saved == self.legacy || saved == self.portable
+    }
+}
+
+fn inputs_digest(root: &Root, paths: &[String], cancel: &Cancellation) -> Result<InputDigests> {
     let mut pending = paths.iter().map(RelPath::new).collect::<Result<Vec<_>>>()?;
     let mut entries = BTreeMap::<String, (u8, Option<(String, u32)>)>::new();
     let mut budget = 4096;
@@ -758,7 +791,10 @@ fn inputs_digest(root: &Root, paths: &[String], cancel: &Cancellation) -> Result
         }
     }
     root.revalidate()?;
-    Ok(digest(&(&root.path, entries)))
+    Ok(InputDigests {
+        legacy: digest(&(&root.path, &entries)),
+        portable: digest(&("lifecycle-inputs-v2", &entries)),
+    })
 }
 
 pub(super) fn refresh_inputs(
@@ -786,11 +822,17 @@ pub(super) fn refresh_inputs(
                 });
         }
     }
+    let unavailable =
+        shared::unavailable_reports(&records.shared, &records.reports, state, &current, cancel);
     records.checked_inputs = inputs;
+    records.unavailable_shared_reports = unavailable;
 }
 
 pub(super) fn input_versions_digest(records: &ProgressRecords) -> String {
-    digest(&records.checked_inputs.iter().collect::<Vec<_>>())
+    digest(&(
+        records.checked_inputs.iter().collect::<Vec<_>>(),
+        &records.unavailable_shared_reports,
+    ))
 }
 
 fn validate_input_paths(paths: &[String]) -> Result<()> {
@@ -829,7 +871,7 @@ fn verified_input_digest(
     paths: &[String],
     version: &ProjectVersion,
     cancel: &Cancellation,
-) -> Result<String> {
+) -> Result<InputDigests> {
     let root = Root::open(Path::new(&project.root_path))?;
     let hash = inputs_digest(&root, paths, cancel)?;
     if read_project_version(project, cancel)? != *version
@@ -857,7 +899,7 @@ pub fn observe_inputs(
         inputs: ProjectInputs {
             project_id: project_id.into(),
             paths: paths.to_vec(),
-            observed_digest: Some(hash),
+            observed_digest: Some(hash.portable),
         },
         version,
     })
@@ -908,7 +950,7 @@ fn capture_report_inputs(
                 })?;
             let hash =
                 verified_input_digest(&project.record, &scope.paths, before, &Cancellation::new())?;
-            if hash != observed {
+            if !hash.matches(observed) {
                 return Err(sources::invalid(
                     "当前输入与实际检查时的摘要不同，请对当前版本重新检查",
                 )
@@ -916,7 +958,7 @@ fn capture_report_inputs(
             }
             Ok(CheckedInputs {
                 project_id: scope.project_id.clone(),
-                digest: hash,
+                digest: observed.to_owned(),
             })
         };
         match verify() {
@@ -987,7 +1029,7 @@ fn valid_stage(stage: Stage) -> Result<()> {
 fn ordered_time(value: &str) -> (Option<OffsetDateTime>, &str) {
     (OffsetDateTime::parse(value, &Rfc3339).ok(), value)
 }
-fn decision_order(record: &DecisionRecord) -> ((Option<OffsetDateTime>, &str), &str) {
+pub(super) fn decision_order(record: &DecisionRecord) -> ((Option<OffsetDateTime>, &str), &str) {
     (ordered_time(&record.recorded_at), &record.id)
 }
 fn spec_view<'a>(snapshot: &'a Snapshot, id: &str) -> Result<&'a SpecView> {
@@ -1503,6 +1545,12 @@ pub(crate) fn prepare_confirmation(
         return Err(sources::invalid("请先恢复工程和 Spec，再保存确认"));
     }
     let goal = active_goal(records, &input.spec_id, &input.goal_version)?;
+    if shared::blocked(records, goal, input.stage) {
+        return Err(
+            sources::invalid("该范围有待处理的同步决定，请先核对双方依据")
+                .context("httpStatus", 409),
+        );
+    }
     if !matches!(
         input.stage,
         Stage::Spec | Stage::Verification | Stage::Delivery
@@ -1520,7 +1568,12 @@ pub(crate) fn prepare_confirmation(
         return Err(sources::invalid("证据已变化，请刷新后重新确认").context("httpStatus", 409));
     }
     if input.decision == ConfirmationDecision::Confirm
-        && latest_manual_rejection(records, Some(goal), input.stage).is_some()
+        && summary.stages.iter().any(|stage| {
+            stage.stage == input.stage
+                && stage.confirmation.as_ref().is_some_and(|decision| {
+                    decision.confirmation.decision == ConfirmationDecision::Reject
+                })
+        })
     {
         // An explicit new user decision can supersede a previous rejection of this stage.
         let mut basis = records.clone();
@@ -1557,12 +1610,13 @@ pub(crate) fn prepare_confirmation(
         }
     }
     let id = digest(&(at, &input));
-    write(
+    let basis = shared::local_basis(records, spec, goal, input.stage, &id);
+    let mut effects = write(
         RECORD_KINDS[3],
         id.clone(),
         &DecisionRecord {
             schema_version: 1,
-            id,
+            id: id.clone(),
             recorded_at: at.into(),
             origin: DecisionOrigin::Manual,
             stage_evidence_digest: Some(stage_evidence_digest(
@@ -1574,7 +1628,11 @@ pub(crate) fn prepare_confirmation(
             )),
             confirmation: input,
         },
-    )
+    )?;
+    effects
+        .records
+        .extend(write(shared::BASIS_KIND, id, &basis)?.records);
+    Ok(effects)
 }
 
 pub(crate) fn prepare_automatic_confirmations(
@@ -1602,6 +1660,7 @@ pub(crate) fn prepare_automatic_confirmations(
             &stage_digest,
             DecisionOrigin::Automatic,
         ));
+        let basis = shared::local_basis(records, spec, goal, stage, &id);
         let record = DecisionRecord {
             schema_version: 1,
             id: id.clone(),
@@ -1620,7 +1679,11 @@ pub(crate) fn prepare_automatic_confirmations(
         };
         effects
             .records
-            .extend(write(AUTOMATIC_DECISION_KIND, id, &record)?.records);
+            .extend(write(AUTOMATIC_DECISION_KIND, id.clone(), &record)?.records);
+        effects
+            .records
+            .extend(write(shared::BASIS_KIND, id.clone(), &basis)?.records);
+        records.decision_bases.insert(id, basis);
         records.decisions.push(record);
         if stage != Stage::Delivery {
             summary = project_one(snapshot, records, spec);
@@ -1774,23 +1837,25 @@ fn evidence_digest(
     ))
 }
 
-fn stage_evidence_digest(
-    records: &ProgressRecords,
-    spec: &SpecView,
-    goal: Option<&GoalRecord>,
-    stage: Stage,
-    legacy: bool,
-) -> String {
-    let relevant = |candidate: Stage| match stage {
+fn stage_evidence_includes(stage: Stage, candidate: Stage) -> bool {
+    match stage {
         Stage::Verification => matches!(candidate, Stage::Implementation | Stage::Verification),
         Stage::Delivery => true,
         _ => candidate == stage,
-    };
+    }
+}
+
+pub(super) fn decision_reports<'a>(
+    records: &'a ProgressRecords,
+    spec: &'a SpecView,
+    goal: Option<&GoalRecord>,
+    stage: Stage,
+) -> BTreeMap<(Stage, Option<&'a str>, ParticipantRole), &'a ReportRecord> {
     let mut reports = BTreeMap::new();
     for report in records.reports.iter().filter(|r| {
         r.report.spec_id == spec.record.id
             && goal.is_some_and(|g| r.report.goal_version == g.goal_version)
-            && relevant(r.report.stage)
+            && stage_evidence_includes(stage, r.report.stage)
             && !is_activity_report(&r.report.id)
             && !is_late_report(records, r)
     }) {
@@ -1805,6 +1870,18 @@ fn stage_evidence_digest(
             reports.insert(key, report);
         }
     }
+    reports
+}
+
+pub(super) fn stage_evidence_digest(
+    records: &ProgressRecords,
+    spec: &SpecView,
+    goal: Option<&GoalRecord>,
+    stage: Stage,
+    legacy: bool,
+) -> String {
+    let relevant = |candidate| stage_evidence_includes(stage, candidate);
+    let reports = decision_reports(records, spec, goal, stage);
     let mut overrides: Vec<_> = records
         .overrides
         .iter()
@@ -1905,30 +1982,42 @@ fn matching_decision<'a>(
     let mut older_global_digests = None;
     std::iter::once(first)
         .chain(decisions)
-        .filter(|decision| match decision.stage_evidence_digest.as_deref() {
-            Some(digest) => stage_digests
-                .get_or_insert_with(|| {
-                    [false, true].map(|legacy| {
-                        stage_evidence_digest(records, spec, Some(goal), stage, legacy)
-                    })
-                })
+        .filter(|decision| {
+            if let Some(basis) = records
+                .shared
                 .iter()
-                .take(if decision.origin == DecisionOrigin::Automatic {
-                    1
-                } else {
-                    2
-                })
-                .any(|value| value == digest),
-            None if decision.origin == DecisionOrigin::Automatic => false,
-            None => {
-                let digest = &decision.confirmation.evidence_digest;
-                digest == global_digest
-                    || older_global_digests
-                        .get_or_insert_with(|| {
-                            [EvidenceDigestKind::Previous, EvidenceDigestKind::Legacy]
-                                .map(|kind| evidence_digest(records, spec, Some(goal), kind))
+                .find(|item| item.spec_id == spec.record.id)
+                .and_then(|item| item.imported_decisions.get(&decision.id))
+            {
+                return basis.as_ref().is_some_and(|basis| {
+                    &shared::portable_basis(records, spec, goal, stage) == basis
+                });
+            }
+            match decision.stage_evidence_digest.as_deref() {
+                Some(digest) => stage_digests
+                    .get_or_insert_with(|| {
+                        [false, true].map(|legacy| {
+                            stage_evidence_digest(records, spec, Some(goal), stage, legacy)
                         })
-                        .contains(digest)
+                    })
+                    .iter()
+                    .take(if decision.origin == DecisionOrigin::Automatic {
+                        1
+                    } else {
+                        2
+                    })
+                    .any(|value| value == digest),
+                None if decision.origin == DecisionOrigin::Automatic => false,
+                None => {
+                    let digest = &decision.confirmation.evidence_digest;
+                    digest == global_digest
+                        || older_global_digests
+                            .get_or_insert_with(|| {
+                                [EvidenceDigestKind::Previous, EvidenceDigestKind::Legacy]
+                                    .map(|kind| evidence_digest(records, spec, Some(goal), kind))
+                            })
+                            .contains(digest)
+                }
             }
         })
         .max_by_key(|decision| decision_order(decision))
@@ -2096,9 +2185,9 @@ fn scoped_validity(records: &ProgressRecords, record: &ReportRecord, project_id:
     let current = records
         .checked_inputs
         .get(&(scope.project_id.clone(), scope.paths.clone()))
-        .and_then(Option::as_deref);
+        .and_then(Option::as_ref);
     match current {
-        Some(current) if saved == current => Validity::Current,
+        Some(current) if current.matches(saved) => Validity::Current,
         Some(_) => Validity::NeedsSync,
         None => Validity::Unverified,
     }
@@ -2484,6 +2573,43 @@ fn validate_reused_reports(
     Ok(Some(exact_candidate))
 }
 
+fn shared_report_issue(
+    records: &ProgressRecords,
+    goal: &GoalRecord,
+    record: &ReportRecord,
+) -> Option<(Validity, &'static str)> {
+    let report = &record.report;
+    if report.goal_version != goal.goal_version {
+        return None;
+    }
+    if records.unavailable_shared_reports.contains(&report.id) {
+        return Some((
+            stale_validity(report.stage),
+            "核对当前工程中的共享材料，或从来源设备取得原件后重新核实",
+        ));
+    }
+    if report.validity != Validity::Current
+        || report.versions.is_empty()
+        || !records.shared.iter().any(|item| {
+            item.spec_id == report.spec_id && item.imported_reports.contains_key(&report.id)
+        })
+    {
+        return None;
+    }
+    let exact = needs_exact_candidate(report, goal);
+    let validity = aggregate_validity(
+        report
+            .versions
+            .iter()
+            .map(|version| engineering_validity(records, record, &version.project_id, exact)),
+    );
+    match validity {
+        Validity::Current => None,
+        Validity::NeedsSync => Some((stale_validity(report.stage), SYNC_EVIDENCE_NEXT_ACTION)),
+        _ => Some((validity, "核对共享报告采用的工程版本和输入范围后重新核实")),
+    }
+}
+
 fn report_evidence_issue(
     records: &ProgressRecords,
     spec: &SpecView,
@@ -2493,6 +2619,9 @@ fn report_evidence_issue(
     let report = &record.report;
     if report.goal_version != goal.goal_version {
         return None;
+    }
+    if let Some((_, issue)) = shared_report_issue(records, goal, record) {
+        return Some(issue);
     }
     if let Err(issue) = validate_reused_reports(records, spec, goal, record) {
         return Some(issue);
@@ -2536,6 +2665,9 @@ pub(super) fn report_validity(
     }
     if report.goal_version != goal.goal_version || report.spec_digest != goal.goal.spec_digest {
         return stale_validity(report.stage);
+    }
+    if let Some((validity, _)) = shared_report_issue(records, goal, record) {
+        return validity;
     }
     if report.validity != Validity::Current {
         return report.validity;
@@ -3320,11 +3452,24 @@ fn delivery_decisions<'a>(
 }
 
 fn project_one(snapshot: &Snapshot, records: &ProgressRecords, spec: &SpecView) -> ProgressSummary {
+    if let Some(effective) = shared::effective_decisions(records, spec) {
+        return project_one_with_decisions(snapshot, &effective, spec);
+    }
+    project_one_with_decisions(snapshot, records, spec)
+}
+
+fn project_one_with_decisions(
+    snapshot: &Snapshot,
+    records: &ProgressRecords,
+    spec: &SpecView,
+) -> ProgressSummary {
     let goal = goal(records, &spec.record.id);
     let cancellation =
         goal.and_then(|goal| cancellation(records, &spec.record.id, &goal.goal_version));
     let delivery = delivery_decisions(records, &spec.record.id);
-    let current_delivery = goal.and_then(|goal| delivery.get(goal.goal_version.as_str()).copied());
+    let current_delivery = goal
+        .filter(|goal| !shared::blocked(records, goal, Stage::Delivery))
+        .and_then(|goal| delivery.get(goal.goal_version.as_str()).copied());
     let accepted = current_delivery
         .filter(|decision| decision.confirmation.decision == ConfirmationDecision::Confirm);
     let last_delivery = delivery
@@ -3439,6 +3584,17 @@ fn project_one(snapshot: &Snapshot, records: &ProgressRecords, spec: &SpecView) 
         } else {
             stage.progress = Progress::Blocked;
             stage.blocker = "用户已退回本次目标结果，请由原 Agent 继续处理".into();
+        }
+    }
+    if let Some(goal) = goal {
+        for stage in &mut stages {
+            if shared::blocked(records, goal, stage.stage) {
+                stage.confirmation = None;
+                stage.progress = Progress::Blocked;
+                stage.validity = Validity::NeedsReview;
+                stage.blocker = "决定待处理".into();
+                stage.next_action = "核对生命周期同步中的两个决定及现用证据".into();
+            }
         }
     }
     let can_automate =

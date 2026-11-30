@@ -78,7 +78,7 @@ export interface JobRecord {
   createdAt: string
   updatedAt: string
   result: unknown | null
-  error: { code: string; message: string; context?: JsonObject } | null
+  error: { code: string; message: string; path?: string | null; context?: JsonObject } | null
   localProjectTask?: LocalProjectTask
 }
 export type LocalProjectTaskJob = JobRecord & {
@@ -511,9 +511,40 @@ export const restartWorkbench = (toolRoot?: string) =>
 export const getSystem = (signal?: AbortSignal) => apiRequest<SystemInfo>('/api/system', { signal })
 export const createBackup = (targetPath: string) =>
   apiRequest<JobRecord>('/api/backups', { body: { targetPath, requestId: requestId() } })
-export const restoreBackup = (archivePath: string, targetPath: string) =>
+export interface BackupMapping {
+  projectId: string
+  rootPath: string
+  verified: boolean
+}
+export interface BackupPreview {
+  archiveDigest: string
+  createdAt: string
+  sourcePlatform: string | null
+  sourceVersion: string | null
+  specCount: number
+  confirmationCount: number
+  lifecycleCounts: { goals: number; reports: number; decisions: number }
+  projects: {
+    id: string
+    name: string
+    sourceRoot: string
+    suggestedRoot: string | null
+    repository: { identity: string; subpath: string } | null
+    commit: string | null
+    specPaths: string[]
+  }[]
+  checked: {
+    digest: string
+    projects: { projectId: string; rootPath: string; commit: string | null; versionDiffers: boolean }[]
+  } | null
+}
+type RestoreCheck = { archiveDigest: string; targetPath: string; mappings: BackupMapping[] }
+export const previewBackup = (archivePath: string, check?: RestoreCheck, signal?: AbortSignal) =>
+  apiRequest<BackupPreview>('/api/restore-preview', { body: { archivePath, ...check }, signal })
+export const restoreBackup = (archivePath: string, check: RestoreCheck, checkedDigest: string) =>
   apiRequest<JobRecord>('/api/restore', {
-    body: { archivePath, targetPath, requestId: requestId() }
+    body: { archivePath, ...check, checkedDigest, requestId: requestId() },
+    persistInBrowser: true
   })
 export const getTarget = <T>(action: Action) =>
   apiRequest<EditableTarget<T>>('/api/targets', { body: { action } })

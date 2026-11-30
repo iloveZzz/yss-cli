@@ -4,7 +4,7 @@ use super::{
     jobs::{self, JobManager},
     merge_requests,
     model::*,
-    read_model, sources,
+    read_model, sources, sync,
 };
 use crate::{
     cancel::Cancellation,
@@ -40,6 +40,13 @@ pub struct PlatformApi {
     pub origin: String,
     pub(super) reads: Arc<read_model::ReadModel>,
     pub(super) merge_request_sources: Arc<merge_requests::SourceCache>,
+}
+
+fn field_error(error: crate::error::YssError) -> crate::error::YssError {
+    match error.path.clone() {
+        Some(field) => error.context("field", field),
+        None => error,
+    }
 }
 
 fn encode(value: impl serde::Serialize) -> Result<Value> {
@@ -583,6 +590,16 @@ impl PlatformApi {
             ("GET", ["api", "projects", id, "directory-status"]) => encode(
                 read_model::read_project_directory_status(&self.jobs.store, id)?,
             )?,
+            ("GET", ["api", "specs", id, "lifecycle-sync"]) => {
+                sync::status(&self.jobs.store, id, &self.cancel)?
+            }
+            ("POST", ["api", "specs", id, "lifecycle-sync"]) => sync::execute(
+                &self.jobs.store,
+                id,
+                decode(bytes)?,
+                request_cancel.unwrap_or(&self.cancel),
+            )
+            .map_err(field_error)?,
             ("GET", ["api", "specs", id, "detail"]) => encode(read_model::read_spec_detail(
                 &self.jobs.store,
                 &self.reads,
@@ -798,22 +815,19 @@ impl PlatformApi {
                     request.request_id,
                 )?)?
             }
-            ("POST", ["api", "restore"]) => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase", deny_unknown_fields)]
-                struct Request {
-                    archive_path: String,
-                    target_path: String,
-                    request_id: String,
-                }
-                let request: Request = decode(bytes)?;
-                encode(backup::restore(
-                    self.jobs.clone(),
-                    request.archive_path,
-                    request.target_path,
-                    request.request_id,
-                )?)?
+            ("POST", ["api", "restore-preview"]) => {
+                let current = jobs::lock_store(&self.jobs.store)?.data_dir().to_owned();
+                backup::preview(
+                    &current,
+                    decode::<backup::PreviewRequest>(bytes)?,
+                    &self.cancel,
+                )
+                .map_err(field_error)?
             }
+            ("POST", ["api", "restore"]) => encode(
+                backup::restore(self.jobs.clone(), decode::<backup::RestoreRequest>(bytes)?)
+                    .map_err(field_error)?,
+            )?,
             ("GET", ["api", "specs", id, "view"]) => {
                 let inputs = read_model::capture(&mut *jobs::lock_store(&self.jobs.store)?)?;
                 let snapshot = read_model::build_snapshot(inputs, Some(id), &self.cancel)?;

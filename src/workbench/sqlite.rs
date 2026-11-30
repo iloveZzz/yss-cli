@@ -748,6 +748,19 @@ impl Database {
         root: &Root,
         kinds: &[&str],
     ) -> Result<(WorkbenchState, ExtensionRecords)> {
+        self.load_validated_state(root, kinds, store::validate_state)
+    }
+    pub(super) fn load_archived_state(&mut self, root: &Root) -> Result<WorkbenchState> {
+        Ok(self
+            .load_validated_state(root, &[], store::validate_archived_state)?
+            .0)
+    }
+    fn load_validated_state(
+        &mut self,
+        root: &Root,
+        kinds: &[&str],
+        validate: fn(&WorkbenchState) -> Result<()>,
+    ) -> Result<(WorkbenchState, ExtensionRecords)> {
         self.revalidate(root)?;
         let transaction = self.connection.transaction().map_err(sql_error)?;
         check_schema(&transaction)?;
@@ -782,7 +795,7 @@ impl Database {
         load!(question_responses, 5);
         load!(confirmations, 6);
         load!(history, 7);
-        store::validate_state(&state)?;
+        validate(&state)?;
         store::validate_state_limits(&state)?;
         for (expected, actual) in records(&state)?.iter().zip(stored) {
             if expected.iter().map(|r| &r.values).ne(actual.iter()) {
@@ -935,6 +948,16 @@ impl Database {
             )
             .map_err(sql_error)
     }
+    pub(crate) fn count_records(&self, kind: &str) -> Result<i64> {
+        self.connection
+            .query_row(
+                "SELECT COUNT(*) FROM workbench_records WHERE kind = ?1",
+                [kind],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)
+    }
+
     pub(crate) fn read_records(&self, kind: &str) -> Result<Vec<(String, String)>> {
         if scalar(&self.connection, "PRAGMA user_version")? < 2 {
             return Ok(Vec::new());
