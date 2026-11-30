@@ -7,31 +7,18 @@
   --title: #171a20;
   --text: #25272b;
   --muted: #5a606b;
-  --line: #e4e6eb;
-  --outline: #cbd0da;
+  --line: #e0e4ef;
+  --outline: #cbd2e1;
   --primary: #3e6ae1;
   --accent: #345cc9;
   --attention: #96501e;
   --connected: #278164;
   --status-dot: #738095;
   --error: #bd3037;
-  --hover: #edf2ff;
-  --pressed: #dce6fc;
-  --glass-canvas: #f5f5f6;
-  --glass-chrome: #e8e8eb;
-  --glass-card: #fff;
-  --glass-edge: var(--line);
-  --glass-blur: none;
-  --glass-wash: linear-gradient(145deg, rgb(255 255 255 / 34%), transparent 65%);
-}
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  :root {
-    --glass-canvas: rgb(245 245 246 / 94%);
-    --glass-chrome: rgb(230 230 234 / 88%);
-    --glass-card: rgb(255 255 255 / 88%);
-    --glass-edge: rgb(34 36 40 / 10%);
-    --glass-blur: blur(24px) saturate(120%);
-  }
+  --hover: #e6ecfb;
+  --pressed: #dce5fa;
+  --panel-bg: #f0f2fa;
+  --card-bg: #fff;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -47,7 +34,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   grid-template-rows: auto minmax(0, 1fr) auto;
   border: 1px solid var(--outline);
   border-radius: 15px;
-  background: var(--glass-canvas);
+  background: var(--panel-bg);
   overflow: hidden;
   overflow: clip;
 }
@@ -56,14 +43,11 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  background: var(--glass-wash), var(--glass-chrome);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
 }
 .panel-header {
   gap: 5px 10px;
   padding: 6px 9px 5px 12px;
-  border-block-end: 1px solid var(--glass-edge);
+  border-block-end: 1px solid var(--line);
 }
 .brand, .tools { display: flex; align-items: center; }
 .brand { gap: 7px; min-inline-size: 0; }
@@ -170,9 +154,9 @@ h1 {
 .summary-card {
   min-inline-size: 0;
   padding: 9px 10px 10px;
-  border: 1px solid var(--glass-edge);
+  border: 1px solid var(--line);
   border-radius: 12px;
-  background: var(--glass-card);
+  background: var(--card-bg);
 }
 .card-heading {
   display: flex;
@@ -194,7 +178,7 @@ h2 { color: var(--title); font-size: .875rem; font-weight: 680; }
   grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.5fr);
   margin-block-start: 7px;
   padding-block-start: 6px;
-  border-block-start: 1px solid var(--glass-edge);
+  border-block-start: 1px solid var(--line);
 }
 .spec-action {
   min-inline-size: 0;
@@ -214,7 +198,7 @@ h2 { color: var(--title); font-size: .875rem; font-weight: 680; }
   align-content: center;
   gap: 1px;
   min-block-size: 46px;
-  border-color: var(--glass-edge);
+  border-color: var(--line);
   font-size: .6875rem;
 }
 .spec-stages .spec-action {
@@ -229,7 +213,7 @@ h2 { color: var(--title); font-size: .875rem; font-weight: 680; }
 .spec-count { font-weight: 670; font-variant-numeric: tabular-nums; }
 .spec-action:not(:disabled, [aria-disabled='true']) .spec-count { color: var(--accent); }
 .spec-todos .spec-count { font-size: .875rem; line-height: 1.15; }
-.spec-stages .spec-action:not(:disabled, [aria-disabled='true']) { border-color: var(--glass-edge); }
+.spec-stages .spec-action:not(:disabled, [aria-disabled='true']) { border-color: var(--line); }
 .metrics {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -249,7 +233,7 @@ h2 { color: var(--title); font-size: .875rem; font-weight: 680; }
 .panel-footer {
   gap: 2px 8px;
   padding: 3px 9px 3px 12px;
-  border-block-start: 1px solid var(--glass-edge);
+  border-block-start: 1px solid var(--line);
   color: var(--muted);
   font-size: .6875rem;
 }
@@ -279,21 +263,16 @@ h2 { color: var(--title); font-size: .875rem; font-weight: 680; }
   #refresh[aria-disabled='true'] svg { animation: refresh 780ms 160ms linear 3; }
   @keyframes refresh { to { transform: rotate(360deg); } }
 }
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+@media (prefers-contrast: more) {
   :root {
-    --glass-canvas: #f7f8fa;
-    --glass-chrome: #fff;
-    --glass-card: #fff;
-    --glass-edge: var(--outline);
-    --glass-blur: none;
-    --glass-wash: none;
+    --outline: #7c879b;
+    --line: var(--outline);
   }
 }
 @media (forced-colors: active) {
   :root {
-    --glass-canvas: Canvas;
-    --glass-chrome: Canvas;
-    --glass-card: Canvas;
+    --panel-bg: Canvas;
+    --card-bg: Canvas;
     --outline: CanvasText;
     --line: CanvasText;
     --accent: LinkText;
