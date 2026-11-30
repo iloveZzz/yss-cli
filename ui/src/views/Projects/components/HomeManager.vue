@@ -7,7 +7,8 @@ import { Alert } from '@/components/ui/alert'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '@/components/ui/table'
-import { reactive, shallowRef, computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue'
+import { reactive, shallowRef, computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -22,6 +23,8 @@ import {
   type HomeRow
 } from '@/services/workbench-engineering'
 const { catalog, refreshCatalog } = useWorkbenchCatalog()
+const route = useRoute()
+const router = useRouter()
 const homes = shallowRef<HomeImport[]>([])
 const loading = shallowRef(true)
 const loadError = shallowRef<ErrorFeedback>()
@@ -41,6 +44,13 @@ const error = shallowRef<ErrorFeedback>()
 const action = shallowRef<'inspect' | 'review' | 'bind'>()
 const busy = computed(() => !!action.value)
 const notice = shallowRef('')
+const requestedHome = computed(() => typeof route.query.home === 'string' ? route.query.home : '')
+const wikiReturn = computed(() => {
+  const value = route.query.wikiReturn
+  if (typeof value !== 'string' || !value.startsWith('/projects/homes/')) return undefined
+  const target = router.resolve(value)
+  return target.name === 'home-wiki' && target.params.homeId === requestedHome.value ? target.fullPath : undefined
+})
 const sourceKey = computed(() =>
   JSON.stringify({ root: root.value, sourcePath: sourcePath.value, mapping })
 )
@@ -89,6 +99,16 @@ async function load() {
 defineExpose({ refreshing: computed(() => loading.value || busy.value), refresh: load })
 onMounted(load)
 onBeforeUnmount(() => loadingHomes?.abort())
+let openedHome = ''
+watch([requestedHome, homes], ([id, entries]) => {
+  if (!id) openedHome = ''
+  if (!id || id === openedHome) return
+  const selected = entries.find(entry => entry.id === id)
+  if (selected) {
+    openedHome = id
+    edit(selected)
+  }
+})
 async function inspect(event: SubmitEvent) {
   if (busy.value) return
   const sourceForm = event.currentTarget as HTMLFormElement
@@ -263,6 +283,7 @@ async function save() {
         <p v-else-if="homes.length || open" class="muted">沿用仓库地图，绑定本机工程目录。</p>
         <p v-else-if="!error && !loadError" class="muted">尚未导入仓库地图。</p>
       </div>
+      <Button v-if="wikiReturn" as-child variant="ghost"><RouterLink :to="wikiReturn">返回知识库</RouterLink></Button>
       <Button
         :id="`${formId}-trigger`"
         type="button"
@@ -290,9 +311,12 @@ async function save() {
           ><Badge variant="outline" :class="{ 'warning-text': home.stale || home.requiresReview }">{{
             home.sourceError ? '地图无法读取' : home.requiresReview ? '待核对' : home.stale ? '地图已变化' : '已读取'
           }}</Badge
-          ><Button type="button" variant="ghost" :disabled="busy" @click="edit(home)">{{
-            home.stale ? '重新核对' : '管理绑定'
-          }}</Button>
+          ><div class="home-record-actions">
+            <Button as-child variant="ghost"><RouterLink :to="{ name: 'home-wiki', params: { homeId: home.id } }">知识库</RouterLink></Button>
+            <Button type="button" variant="ghost" :disabled="busy" @click="edit(home)">{{
+              home.stale ? '重新核对' : '管理绑定'
+            }}</Button>
+          </div>
         </div>
         <Collapsible v-if="home.bindings?.length">
           <CollapsibleTrigger>查看已绑定工程</CollapsibleTrigger>
@@ -582,6 +606,11 @@ async function save() {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+.home-record-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 .home-identity {
   flex: 1;

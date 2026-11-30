@@ -5,8 +5,9 @@ import { Card } from '@/components/ui/card'
 import { Empty, EmptyDescription } from '@/components/ui/empty'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
+import { BookOpen, CodeXml, FileText } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
-import { useEventListener } from '@vueuse/core'
+import { useEventListener, useResizeObserver } from '@vueuse/core'
 import { Button } from '@/components/ui/button'
 import {
   loadSource,
@@ -19,6 +20,8 @@ import { useWorkbench } from '@/hooks/useWorkbench'
 import { renderMarkdown, resolveDocumentLink } from '../schemas/markdown'
 import { loadAgentSource, loadAgentDocument } from '@/services/workbench-agent'
 import { useMermaid } from '../hooks/useMermaid'
+import DocumentOutline from './DocumentOutline.vue'
+
 const props = withDefaults(defineProps<{
   specId: string
   sourcePath: string
@@ -29,26 +32,32 @@ const props = withDefaults(defineProps<{
   jobId?: string
   refreshKey?: string | number | null
   active?: boolean
+  supplied?: SourceDocument
+  documentKey?: string
 }>(), { active: true })
 const emit = defineEmits<{
   navigate: [path: string, fragment: string]
   position: [fragment: string]
+  follow: [href: string]
 }>()
 const { snapshot, sourceVersions } = useWorkbench()
 const source = shallowRef<SourceDocument>()
 const error = shallowRef('')
+const linkError = shallowRef('')
 const loading = shallowRef(false)
 const retry = shallowRef(0)
 const mode = shallowRef<'preview' | 'source'>('preview')
 const article = useTemplateRef<HTMLElement>('article')
+const linkNotice = useTemplateRef<HTMLElement>('linkNotice')
 const currentPath = computed(() => props.documentPath ?? props.sourcePath)
-const html = computed(() => renderMarkdown(source.value?.text ?? ''))
+const html = computed(() => renderMarkdown(source.value?.text ?? '', { documentPreview: true }))
 useMermaid(article, html)
 const documentKey = computed(() =>
-  JSON.stringify([props.specId, currentPath.value, props.runId, props.jobId])
+  props.documentKey ?? JSON.stringify([props.specId, currentPath.value, props.runId, props.jobId])
 )
-const readVersion = computed(() =>
-  JSON.stringify([
+const readVersion = computed(() => props.supplied
+  ? JSON.stringify([documentKey.value, props.supplied.digest, props.refreshKey])
+  : JSON.stringify([
     documentKey.value,
     props.refreshKey,
     props.runId ? undefined : sourceVersions.value[props.specId],
@@ -58,48 +67,91 @@ const readVersion = computed(() =>
 )
 let displayedDocument: string | undefined
 let displayedVersion: string | undefined
-let emittedFragment = ''
+const currentHeading = shallowRef('')
+const headings = shallowRef<{ id: string; title: string; level: number; element: HTMLElement }[]>([])
+const activeOutlineHeading = computed(() => currentHeading.value || headings.value[0]?.id || '')
+const scrollport = computed(() => props.embedded ? article.value?.closest<HTMLElement>('.resource-body') : null)
+const scrollTarget = computed(() => scrollport.value ?? window)
+const tables = shallowRef<HTMLElement[]>([])
+const tableResizeTargets = computed(() => tables.value.flatMap((region) => [region, region.querySelector('table')]))
+
+function updateTableOverflow() {
+  for (const table of tables.value) {
+    const wide = table.scrollWidth > table.clientWidth + 1
+    const scrollable = wide || table.scrollHeight > table.clientHeight + 1
+    table.toggleAttribute('data-overflow-x', wide)
+    if (scrollable) table.setAttribute('tabindex', '0')
+    else table.removeAttribute('tabindex')
+  }
+}
+useResizeObserver(tableResizeTargets, updateTableOverflow)
+watch([article, html], ([root]) => {
+  headings.value = Array.from(root?.querySelectorAll<HTMLElement>('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]') ?? [])
+    .map((element) => ({
+      id: element.id,
+      title: element.textContent?.trim() ?? '',
+      level: Number(element.tagName.slice(1)),
+      element
+    }))
+    .filter((heading) => heading.title)
+  tables.value = Array.from(root?.querySelectorAll<HTMLElement>('.document-table-scroll') ?? [])
+  updateTableOverflow()
+}, { flush: 'post' })
+
 let scrollTimer: ReturnType<typeof setTimeout> | undefined
-const scrollTarget = computed(() =>
-  props.embedded ? (article.value?.closest('.resource-body') ?? window) : window
-)
+let jumpedToScrollTop: number | undefined
+function getScrollTop() {
+  return scrollport.value?.scrollTop ?? window.scrollY
+}
 useEventListener(
   scrollTarget,
   'scroll',
   () => {
-    if (!props.active) return
     clearTimeout(scrollTimer)
+    if (!props.active || !article.value || !headings.value.length) return
     scrollTimer = setTimeout(() => {
-      if (!props.active) return
-      const headings = Array.from(
-        article.value?.querySelectorAll<HTMLElement>('h1[id],h2[id],h3[id],h4[id]') ?? []
-      ).filter((heading) => heading.getClientRects().length)
-      const current =
-        [...headings].reverse().find((heading) => heading.getBoundingClientRect().top < 160) ?? headings[0]
-      if (current && current.id !== emittedFragment) {
-        emittedFragment = current.id
+      if (!props.active || !article.value?.getClientRects().length || getScrollTop() === jumpedToScrollTop) return
+      jumpedToScrollTop = undefined
+      const readingLine = (scrollport.value?.getBoundingClientRect().top ?? 0) + 80
+      if (article.value.getBoundingClientRect().top > readingLine && !currentHeading.value) return
+      const current = headings.value.findLast(({ element }) => element.getBoundingClientRect().top <= readingLine)
+        ?? headings.value[0]
+      if (current && current.id !== currentHeading.value) {
+        currentHeading.value = current.id
         emit('position', current.id)
       }
-    }, 400)
+    }, 220)
   },
   { passive: true }
 )
 onBeforeUnmount(() => clearTimeout(scrollTimer))
 async function scrollFragment(fragment?: string, signal?: AbortSignal) {
-  const canScroll = () => !signal?.aborted && props.active
-  if (!fragment || !canScroll()) return
+  const document = documentKey.value
+  const canScroll = () => !signal?.aborted && props.active && mode.value === 'preview' && documentKey.value === document
+  if (!fragment || !canScroll()) return false
   await nextTick()
-  if (!canScroll()) return
-  const target = Array.from(article.value?.querySelectorAll('[id]') ?? []).find(
-    (element) => element.id === fragment
-  )
-  if (target instanceof HTMLElement) {
-    if (!target.getClientRects().length) return
-    emittedFragment = fragment
-    target.scrollIntoView({ block: 'start' })
-    target.tabIndex = -1
-    target.focus({ preventScroll: true })
-  } else error.value = `已打开文档，但没有找到章节“${fragment}”。`
+  if (!canScroll() || !article.value?.getClientRects().length) return false
+  const target = headings.value.find((heading) => heading.id === fragment)?.element
+  if (!target) {
+    linkError.value = `已打开文档，但没有找到章节“${fragment}”。`
+    await nextTick()
+    if (canScroll()) {
+      linkNotice.value?.focus({ preventScroll: true })
+      linkNotice.value?.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+    }
+    return false
+  }
+  linkError.value = ''
+  clearTimeout(scrollTimer)
+  currentHeading.value = fragment
+  target.tabIndex = -1
+  target.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'instant' })
+  jumpedToScrollTop = getScrollTop()
+  target.focus({ preventScroll: true })
+  return true
+}
+async function jumpToHeading(fragment: string) {
+  if (await scrollFragment(fragment)) emit('position', fragment)
 }
 watch(
   [readVersion, () => props.active],
@@ -108,7 +160,10 @@ watch(
     const changedDocument = document !== displayedDocument
     if (changedDocument) {
       source.value = undefined
-      emittedFragment = ''
+      currentHeading.value = ''
+      linkError.value = ''
+      jumpedToScrollTop = undefined
+      clearTimeout(scrollTimer)
     }
     if (!active || (source.value && displayedVersion === version)) {
       loading.value = false
@@ -119,7 +174,7 @@ watch(
     loading.value = true
     error.value = ''
     try {
-      const next = props.runId
+      const next = props.supplied ?? (props.runId
         ? props.documentPath
           ? await loadAgentDocument(
               props.runId,
@@ -131,12 +186,12 @@ watch(
           : await loadAgentSource(props.runId, props.specId, controller.signal, props.jobId)
         : props.documentPath
           ? await loadDocument(props.specId, props.documentPath, controller.signal)
-          : await loadSource(props.specId, controller.signal)
+          : await loadSource(props.specId, controller.signal))
       if (!controller.signal.aborted) {
         displayedDocument = document
         displayedVersion = version
         source.value = next
-        if (changedDocument || props.fragment !== emittedFragment)
+        if (changedDocument || props.fragment !== currentHeading.value)
           await scrollFragment(props.fragment, controller.signal)
       }
     } catch (e) {
@@ -147,8 +202,9 @@ watch(
   },
   { immediate: true }
 )
-watch([() => props.fragment, () => props.active], ([fragment]) => {
-  if (source.value && !loading.value && fragment !== emittedFragment) void scrollFragment(fragment)
+watch([() => props.fragment, () => props.active, mode], ([fragment]) => {
+  if (!fragment) linkError.value = ''
+  if (source.value && !loading.value && fragment !== currentHeading.value) void scrollFragment(fragment)
 })
 function retrySource(event: MouseEvent) {
   (event.currentTarget as HTMLElement).closest<HTMLElement>('.preview')?.focus({ preventScroll: true })
@@ -161,15 +217,18 @@ function followLink(event: MouseEvent) {
       : null
   if (!link) return
   event.preventDefault()
+  if (props.supplied) {
+    emit('follow', link.dataset.documentLink ?? '')
+    return
+  }
   try {
     const target = resolveDocumentLink(currentPath.value, link.dataset.documentLink ?? '')
     if (target.path === currentPath.value) {
-      mode.value = 'preview'
-      emit('position', target.fragment)
-      void scrollFragment(target.fragment)
+      const fragment = target.fragment || headings.value[0]?.id
+      if (fragment) void jumpToHeading(fragment)
     } else emit('navigate', target.path, target.fragment)
   } catch (e) {
-    error.value = errorMessage(e)
+    linkError.value = errorMessage(e)
   }
 }
 </script>
@@ -178,36 +237,46 @@ function followLink(event: MouseEvent) {
     class="panel preview block shadow-none"
     :class="{ 'preview-embedded': embedded }"
     role="region"
-    :aria-label="documentPath ? '关联文档' : '主规格正文'"
+    :aria-label="supplied ? '知识库正文' : documentPath ? '关联文档' : '主规格正文'"
     tabindex="-1"
   >
-    <div class="section-heading">
-      <h2 v-if="!embedded">{{ documentPath ? '关联文档' : '主规格' }}</h2>
+    <header class="reader-toolbar">
+      <h2 v-if="!embedded" class="reader-label">
+        <FileText :size="16" aria-hidden="true" />
+        {{ supplied ? '正文' : documentPath ? '关联文档' : '主规格' }}
+      </h2>
       <div class="segmented" role="group" aria-label="正文显示方式">
-        <Button variant="ghost" :aria-pressed="mode === 'preview'" @click="mode = 'preview'">
+        <Button type="button" variant="ghost" :aria-pressed="mode === 'preview'" @click="mode = 'preview'">
+          <BookOpen :size="14" aria-hidden="true" />
           预览
         </Button>
-        <Button variant="ghost" :aria-pressed="mode === 'source'" @click="mode = 'source'">
+        <Button type="button" variant="ghost" :aria-pressed="mode === 'source'" @click="mode = 'source'">
+          <CodeXml :size="14" aria-hidden="true" />
           Markdown 原文
         </Button>
       </div>
-    </div>
-    <p v-if="!embedded" class="path-text">{{ currentPath }}</p>
+    </header>
     <p v-if="loading && source" class="muted" role="status">正在更新来源…</p>
     <Alert v-if="error" class="notice warning" role="alert">
       {{ error }}
       <p v-if="source">保留已读取内容：{{ dateLabel(source.readAt) }}</p>
       <Button variant="outline" :disabled="loading" @click="retrySource">重新读取</Button>
     </Alert>
+    <div v-if="linkError" ref="linkNotice" class="notice warning" role="alert" tabindex="-1">
+      <p>{{ linkError }}</p>
+      <slot name="link-recovery" />
+    </div>
     <div class="relative">
-      <!-- Only markdown-it output with raw HTML, images and unsafe links disabled. -->
-      <article
-        v-if="source && mode === 'preview'"
-        ref="article"
-        class="markdown"
-        @click="followLink"
-        v-html="html"
-      />
+      <div v-if="source && mode === 'preview'" class="reader-layout" :class="{ 'with-outline': headings.length > 1 }">
+        <DocumentOutline
+          v-if="headings.length > 1"
+          :headings="headings"
+          :current="activeOutlineHeading"
+          @select="jumpToHeading"
+        />
+        <!-- Only markdown-it output with raw HTML, images and unsafe links disabled. -->
+        <article ref="article" class="markdown document-markdown" @click="followLink" v-html="html" />
+      </div>
       <pre v-else-if="source" class="source-text">{{ source.text }}</pre>
       <LoadingSkeleton v-else-if="loading" variant="text" :rows="5" label="正在读取来源…" class="source-placeholder" />
       <Empty v-else-if="!error"><EmptyDescription>暂无正文</EmptyDescription></Empty>
@@ -222,19 +291,40 @@ function followLink(event: MouseEvent) {
   </Card>
 </template>
 <style scoped>
+.preview {
+  --document-width: 1280px;
+  container: spec-reader / inline-size;
+  min-inline-size: 0;
+  padding: clamp(16px, 2.3vw, 32px);
+  overflow: visible;
+}
 .preview-embedded {
-  max-width: 1080px;
+  max-inline-size: var(--document-width);
   margin: 0 auto;
-  padding: 24px;
   border: 0;
   border-radius: 0;
   box-shadow: none;
 }
-.preview-embedded .section-heading {
-  justify-content: flex-end;
+.reader-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-block-end: 14px;
+  margin-block-end: 20px;
+  border-block-end: 1px solid var(--yss-colors-border);
 }
-.preview {
-  min-width: 0;
+.reader-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.reader-label svg {
+  color: var(--brand-color-text-secondary);
+}
+.preview-embedded .reader-toolbar {
+  justify-content: flex-end;
 }
 .segmented [aria-pressed='false'] {
   color: var(--brand-color-text-secondary);
@@ -250,7 +340,120 @@ function followLink(event: MouseEvent) {
 .preview-note p {
   margin-top: 8px;
 }
-.markdown :deep(.mermaid-diagram) {
+.reader-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  max-inline-size: var(--document-width);
+  margin-inline: auto;
+}
+.document-markdown {
+  min-inline-size: 0;
+  color: var(--brand-color-text);
+  font-size: 15px;
+  line-height: 1.8;
+}
+.document-markdown > :deep(:is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, hr)) {
+  max-inline-size: 720px;
+}
+.document-markdown :deep(:is(h1, h2, h3, h4, h5, h6)) {
+  margin-block: 1.6em .55em;
+  color: var(--yss-colors-text-title);
+  font-weight: 650;
+  line-height: 1.38;
+  scroll-margin-block-start: 24px;
+}
+.document-markdown :deep(:first-child:is(h1, h2, h3, h4, h5, h6)) {
+  margin-block-start: 0;
+}
+.document-markdown :deep(h1) {
+  font-size: clamp(24px, 3.2cqi, 32px);
+}
+.document-markdown :deep(h2) {
+  padding-block-end: 7px;
+  border-block-end: 1px solid var(--yss-colors-border);
+  font-size: clamp(19px, 2.45cqi, 23px);
+}
+.document-markdown :deep(h3) { font-size: 17px; }
+.document-markdown :deep(:is(h4, h5, h6)) { font-size: 15px; }
+.document-markdown :deep(a) {
+  color: var(--yss-color-primary-control-active);
+  text-underline-offset: .18em;
+}
+.document-markdown :deep(li + li) { margin-block-start: .3em; }
+.document-markdown :deep(:not(pre) > code) {
+  padding: .1em .3em;
+  border-radius: 4px;
+  background: var(--brand-color-fill-secondary);
+  font-size: .87em;
+}
+.document-markdown :deep(.document-table) {
+  margin-block: 16px 24px;
+}
+.document-markdown :deep(.document-table-hint) {
+  display: none;
+  margin: 0 0 6px;
+  color: var(--brand-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: end;
+}
+.document-markdown :deep(.document-table-hint:has(+ [data-overflow-x])) { display: block; }
+.document-markdown :deep(.document-table-scroll) {
+  max-inline-size: 100%;
+  max-block-size: min(480px, 65dvh);
+  overflow: auto;
+  overscroll-behavior-inline: contain;
+  border: 1px solid var(--yss-colors-border);
+  border-radius: var(--brand-border-radius);
+  background: var(--brand-color-bg-container);
+}
+.document-markdown :deep(.document-table-scroll:focus-visible) {
+  outline-offset: 2px;
+}
+.document-markdown :deep(.document-table table) {
+  display: table;
+  inline-size: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  overflow: visible;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.document-markdown :deep(.document-table :is(th, td)) {
+  min-inline-size: 9rem;
+  max-inline-size: 31rem;
+  border: 0;
+  border-block-end: 1px solid var(--yss-colors-border);
+  padding: 9px 13px;
+  overflow-wrap: break-word;
+  vertical-align: top;
+}
+.document-markdown :deep(.document-table thead th) {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: var(--brand-color-fill-secondary);
+  font-weight: 650;
+  text-align: start;
+}
+.document-markdown :deep(.document-table tbody tr:last-child td) { border-block-end: 0; }
+.document-markdown :deep(.document-table tbody tr:nth-child(even) td) { background: var(--brand-color-bg-layout); }
+.document-markdown :deep(.document-table tbody tr:is(:hover, :focus-within) td) {
+  background: var(--yss-colors-primary-bg);
+}
+.document-markdown :deep(.document-table-identifiers :is(th, td):first-child) {
+  inline-size: 7.6rem;
+  min-inline-size: 7.6rem;
+  max-inline-size: 7.6rem;
+  overflow-wrap: anywhere;
+}
+.document-markdown :deep(.document-table-identifiers td:first-child) {
+  background: var(--brand-color-bg-container);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.document-markdown :deep(.mermaid-diagram) {
   margin: 16px 0;
   padding: 16px;
   overflow: auto;
@@ -258,17 +461,34 @@ function followLink(event: MouseEvent) {
   border-radius: 8px;
   background: #fff;
 }
-.markdown :deep(.mermaid-diagram svg) {
+.document-markdown :deep(.mermaid-diagram svg) {
   display: block;
   height: auto;
   margin: 0 auto;
 }
-.markdown :deep(.mermaid-diagram p) {
+.document-markdown :deep(.mermaid-diagram p) {
   margin: 0;
 }
-@media (width < 720px) {
-  .preview-embedded {
-    padding: 16px;
+@container spec-reader (width >= 900px) {
+  .reader-layout.with-outline {
+    grid-template-columns: minmax(0, 1fr) 190px;
+    grid-template-areas: 'body outline';
+    gap: clamp(24px, 3cqi, 40px);
+  }
+  .with-outline .document-markdown { grid-area: body; }
+}
+@container spec-reader (width >= 390px) {
+  .document-markdown :deep([data-overflow-x] .document-table-identifiers :is(th, td):first-child) {
+    position: sticky;
+    inset-inline-start: 0;
+    box-shadow: 1px 0 var(--yss-colors-border);
+  }
+  .document-markdown :deep([data-overflow-x] .document-table-identifiers td:first-child) { z-index: 1; }
+  .document-markdown :deep([data-overflow-x] .document-table-identifiers th:first-child) { z-index: 3; }
+}
+@container spec-reader (width < 620px) {
+  .document-markdown :deep(.document-table-scroll) {
+    max-block-size: none;
   }
 }
 </style>

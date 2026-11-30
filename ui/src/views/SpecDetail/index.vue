@@ -155,6 +155,9 @@ const back = computed(() =>
 const breadcrumb = computed(() => {
   const origin = router.resolve(back.value)
   if (origin.path === '/workbench') return { home: back.value, ancestors: [] }
+  if (origin.name === 'home-wiki') {
+    return { ancestors: [{ label: '产品与工程', to: '/projects' }, { label: '知识库', to: back.value }] }
+  }
   if (origin.params.projectId) {
     const name = snapshot.value?.projects.find(({ record }) => record.id === origin.params.projectId)?.record.name
     return {
@@ -262,7 +265,7 @@ async function copyPath(path: string) {
       </div>
       <div class="inline-actions">
         <Button variant="outline" as-child>
-          <RouterLink :to="{ name: 'pi-workspace', params: { specId: spec.record.id }, query: { stage: launchStage } }">运行 Pi Agent</RouterLink>
+          <RouterLink :to="{ name: 'pi-workspace', params: { specId: spec.record.id }, query: { stage: launchStage } }">运行 AI Agent</RouterLink>
         </Button>
         <Button
           v-if="

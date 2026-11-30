@@ -42,7 +42,7 @@ pub fn local_link(base: &str, link: &str) -> Result<String> {
     RelPath::new(&path)?;
     Ok(path)
 }
-fn percent_decode(value: &str) -> Result<String> {
+pub(super) fn percent_decode(value: &str) -> Result<String> {
     let bytes = value.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;

@@ -355,6 +355,36 @@ async fn dispatch(server: Server, request: Request) -> Response {
             );
         }
     };
+    let parts = path.trim_matches('/').split('/').collect::<Vec<_>>();
+    if method == axum::http::Method::POST
+        && let ["api", "homes", home, "wiki", "original"] = parts.as_slice()
+    {
+        let home = home.to_string();
+        let request_cancel = server.cancel.child();
+        let _request_guard = request_cancel.cancel_on_drop();
+        let worker = tokio::task::spawn_blocking(move || -> Result<_> {
+            request_cancel.check()?;
+            let address = codec::decode_json(&bytes, Limits::manifest())?;
+            super::wiki::original(&server.store, &home, address, &request_cancel)
+        });
+        return match worker.await {
+            Ok(Ok(bytes)) => (
+                [
+                    (header::CONTENT_TYPE, "application/octet-stream"),
+                    (header::CONTENT_DISPOSITION, "attachment"),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                Body::from(bytes),
+            )
+                .into_response(),
+            Ok(Err(cause)) => error(cause),
+            Err(_) => failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL",
+                "读取原件失败",
+            ),
+        };
+    }
     // Cancel read-only blocking probes with their request. Accepted jobs own their cancellation.
     let draft = method == axum::http::Method::POST
         && path.starts_with("/api/specs/")
@@ -366,9 +396,15 @@ async fn dispatch(server: Server, request: Request) -> Response {
     let citation = method == axum::http::Method::GET
         && path.starts_with("/api/jobs/")
         && path.contains("/citations/");
+    let wiki_read = method == axum::http::Method::POST
+        && matches!(
+            parts.as_slice(),
+            ["api", "homes", _, "wiki", "catalog" | "open"]
+        );
     let request_cancel = (draft
         || agent_probe
         || citation
+        || wiki_read
         || ((path.starts_with("/api/merge-requests/") || path.starts_with("/api/issues/"))
             && matches!(method, axum::http::Method::GET | axum::http::Method::POST)))
     .then(|| server.cancel.child());

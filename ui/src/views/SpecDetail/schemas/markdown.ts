@@ -7,10 +7,15 @@ type MarkdownOptions = {
   headingPrefix?: string
   hideSpecMetadata?: boolean
   assistantCitations?: AssistantCitationRenderState
+  documentPreview?: boolean
   scrollTables?: boolean
   staticExternalLink?: (href: string) => string | undefined
 }
-type MarkdownEnvironment = MarkdownOptions & { headings: Map<string, number> }
+type MarkdownEnvironment = MarkdownOptions & {
+  headings: Map<string, number>
+  documentHeadingIds: Set<string>
+  tableSection?: string
+}
 installAssistantCitationRules(markdown, env => (env as MarkdownEnvironment).assistantCitations)
 
 markdown.renderer.rules[citationToken] = (tokens, index, _options, rawEnv) => {
@@ -91,18 +96,54 @@ markdown.renderer.rules.heading_open = (tokens, index, options, rawEnv, renderer
     return renderer.renderToken(tokens, index, options)
   }
   const title = tokens[index + 1]?.children?.map(t => t.content).join('') ?? ''
-  const base = title.toLowerCase().replace(/[^\p{L}\p{N}_\s-]/gu, '').replace(/\s/g, '-')
-  const count = env.headings.get(base) ?? 0
-  env.headings.set(base, count + 1)
-  tokens[index]?.attrSet('id', (env.headingPrefix ?? '') + (count ? `${base}-${count}` : base))
+  const id = headingId(title, env)
+  tokens[index]?.attrSet('id', (env.headingPrefix ?? '') + id)
   return renderer.renderToken(tokens, index, options)
 }
-markdown.renderer.rules.table_open = (tokens, index, options, env, renderer) => {
+
+function headingId(title: string, env: MarkdownEnvironment): string {
+  const slug = title.toLowerCase().replace(/[^\p{L}\p{N}_\s-]/gu, '').replace(/\s/g, '-')
+  const base = slug || (env.documentPreview ? 'section' : '')
+  let count = env.headings.get(base) ?? 0
+  let id = count ? `${base}-${count}` : base
+  if (env.documentPreview) {
+    env.tableSection = title.trim()
+    while (env.documentHeadingIds.has(id)) id = `${base}-${++count}`
+    env.documentHeadingIds.add(id)
+  }
+  env.headings.set(base, count + 1)
+  return id
+}
+export function documentHeadings(text: string) {
+  const source = text.replace(/<!--\s*yss-spec\b[\s\S]*?-->/g, '')
+  const env: MarkdownEnvironment = { documentPreview: true, headings: new Map(), documentHeadingIds: new Set() }
+  const tokens = markdown.parse(source, env)
+  const lines = source.split(/\r?\n/)
+  const headings = tokens.flatMap((token, index) => {
+    if (token.type !== 'heading_open') return []
+    const title = tokens[index + 1]?.children?.map(child => child.content).join('') ?? ''
+    return [{ id: headingId(title, env), title, line: token.map?.[0] ?? 0 }]
+  })
+  return headings.map((heading, index) => ({
+    ...heading, text: lines.slice(heading.line, headings[index + 1]?.line).join('\n')
+  }))
+}
+markdown.renderer.rules.table_open = (tokens, index, options, rawEnv, renderer) => {
+  const env = rawEnv as MarkdownEnvironment
+  if (env.documentPreview) {
+    // Markdown-it opens the table, head, row, and first cell before its inline text.
+    const firstHeader = tokens[index + 4]?.children?.map((child) => child.content).join('').trim() ?? ''
+    if (/^(?:编号|序号|标识|(?:验收|需求|规则|场景|用例)编号|id|ac|fr)$/i.test(firstHeader)) {
+      tokens[index]?.attrSet('class', 'document-table-identifiers')
+    }
+    const label = markdown.utils.escapeHtml(env.tableSection || '正文')
+    return `<div class="document-table"><p class="document-table-hint" aria-hidden="true">↔ 横向滚动查看更多列</p><div class="document-table-scroll" role="region" aria-label="${label}的表格" tabindex="0">${renderer.renderToken(tokens, index, options)}`
+  }
   const table = renderer.renderToken(tokens, index, options)
-  if ((env as MarkdownEnvironment).staticExternalLink) {
+  if (env.staticExternalLink) {
     return `<div class="markdown-table-scroll" role="region" aria-label="描述表格，可横向滚动" tabindex="0">${table}`
   }
-  if (!(env as MarkdownEnvironment).scrollTables) return table
+  if (!env.scrollTables) return table
   let columns = 0
   for (let i = index + 1; i < tokens.length; i++) {
     const type = tokens[i]?.type
@@ -115,17 +156,20 @@ markdown.renderer.rules.table_open = (tokens, index, options, env, renderer) => 
 markdown.renderer.rules.table_close = (tokens, index, options, env, renderer) => {
   const table = renderer.renderToken(tokens, index, options)
   const mode = env as MarkdownEnvironment
+  if (mode.documentPreview) return `${table}</div></div>`
   return mode.scrollTables || mode.staticExternalLink ? `${table}</div>` : table
+}
+
+markdown.renderer.rules.th_open = (tokens, index, options, rawEnv, renderer) => {
+  const env = rawEnv as MarkdownEnvironment
+  if (env.documentPreview || env.staticExternalLink) tokens[index]?.attrSet('scope', 'col')
+  return renderer.renderToken(tokens, index, options)
 }
 
 const staticMarkdown = new MarkdownIt({ html: false, linkify: false, typographer: false })
 // Static output always filters destinations at render time. Parsing every destination preserves its label.
 staticMarkdown.validateLink = () => true
 Object.assign(staticMarkdown.renderer.rules, markdown.renderer.rules)
-staticMarkdown.renderer.rules.th_open = (tokens, index, options, _env, renderer) => {
-  tokens[index]?.attrSet('scope', 'col')
-  return renderer.renderToken(tokens, index, options)
-}
 for (const type of ['code_block', 'fence']) {
   const renderCode = staticMarkdown.renderer.rules[type]
   if (renderCode) staticMarkdown.renderer.rules[type] = (tokens, index, options, env, renderer) =>
@@ -138,6 +182,7 @@ export function renderMarkdown(text: string, options?: MarkdownOptions): string 
     : text.replace(/<!--\s*yss-spec\b[\s\S]*?-->/g, '')
   return (options?.staticExternalLink ? staticMarkdown : markdown).render(source, {
     ...options,
-    headings: new Map<string, number>()
+    headings: new Map<string, number>(),
+    documentHeadingIds: new Set<string>()
   })
 }

@@ -33,7 +33,7 @@ fn text(root: &Root, path: &str) -> Result<String> {
     String::from_utf8(checked.bytes).map_err(|_| invalid("资料必须为 UTF-8"))
 }
 
-fn home_map_text(root: &Root, path: &str) -> Result<String> {
+pub(super) fn home_map_text(root: &Root, path: &str) -> Result<String> {
     text(root, path).map_err(|mut error| {
         if error
             .context
@@ -382,7 +382,7 @@ fn remote_identity(raw: &str) -> Option<String> {
         .to_ascii_lowercase(),
     )
 }
-fn row_remote(row: &HomeRow) -> Option<String> {
+pub(super) fn row_remote(row: &HomeRow) -> Option<String> {
     row.git
         .split(|c: char| {
             c.is_whitespace() || matches!(c, '`' | '<' | '>' | '(' | ')' | '；' | '，' | ';' | ',')
@@ -433,6 +433,75 @@ pub(super) fn row_subpath(row: &HomeRow) -> Result<Option<String>> {
         Ok(None)
     }
 }
+pub(super) fn verify_home_binding_root(
+    row: &HomeRow,
+    actual: &Root,
+    cancel: &Cancellation,
+) -> Result<()> {
+    if let Some(expected) = row_remote(row) {
+        let output = process::run(
+            "git",
+            &[
+                "-C".into(),
+                actual.path.display().to_string(),
+                "remote".into(),
+                "get-url".into(),
+                "origin".into(),
+            ],
+            cancel,
+            Duration::from_secs(10),
+        )
+        .map_err(|mut error| {
+            error.message = "无法读取绑定工程的 Git origin".into();
+            error.context("entryId", &row.id).context(
+                "hint",
+                "确认所选目录属于这个工程，并在该仓库中检查 Git 的 origin 远端。",
+            )
+        })?;
+        let found = std::str::from_utf8(&output).ok().and_then(remote_identity);
+        if found.as_ref() != Some(&expected) {
+            return Err(
+                YssError::new(ErrorCode::Conflict, "绑定目录的 Git 远端与地图不一致")
+                    .at(&row.id)
+                    .context("entryId", &row.id)
+                    .context(
+                        "hint",
+                        "选择地图所列仓库的本机检出目录，或核对地图中的仓库地址。",
+                    ),
+            );
+        }
+    }
+    if let Some(subpath) = row_subpath(row)? {
+        let output = process::run(
+            "git",
+            &[
+                "-C".into(),
+                actual.path.display().to_string(),
+                "rev-parse".into(),
+                "--show-toplevel".into(),
+            ],
+            cancel,
+            Duration::from_secs(10),
+        )?;
+        let git_root = std::str::from_utf8(&output)
+            .map_err(|_| invalid("Git根目录不是UTF-8"))?
+            .trim();
+        let expected = if subpath == "." {
+            Path::new(git_root).to_path_buf()
+        } else {
+            Path::new(git_root).join(subpath)
+        };
+        if fs::absolute(&expected)? != actual.path {
+            return Err(
+                YssError::new(ErrorCode::Conflict, "绑定目录与地图中的仓内子路径不一致")
+                    .at(&row.id)
+                    .context("entryId", &row.id)
+                    .context("hint", "请按地图填写仓库根目录或指定的仓内工程子目录。"),
+            );
+        }
+    }
+    actual.revalidate()
+}
 pub fn bind_home(store: &Arc<Mutex<Store>>, mut request: BindHome) -> Result<Value> {
     let home: HomeImport = lock(store)?
         .record("homeImport", &request.home_id)?
@@ -467,70 +536,7 @@ pub fn bind_home(store: &Arc<Mutex<Store>>, mut request: BindHome) -> Result<Val
         }
         let actual = Root::open(Path::new(&binding.root_path))
             .map_err(|error| error.context("entryId", &binding.entry_id))?;
-        if let Some(expected) = row_remote(row) {
-            let output = process::run(
-                "git",
-                &[
-                    "-C".into(),
-                    actual.path.display().to_string(),
-                    "remote".into(),
-                    "get-url".into(),
-                    "origin".into(),
-                ],
-                &Cancellation::new(),
-                Duration::from_secs(10),
-            )
-            .map_err(|mut error| {
-                error.message = "无法读取绑定工程的 Git origin".into();
-                error.context("entryId", &binding.entry_id).context(
-                    "hint",
-                    "确认所选目录属于这个工程，并在该仓库中检查 Git 的 origin 远端。",
-                )
-            })?;
-            let found = std::str::from_utf8(&output).ok().and_then(remote_identity);
-            if found.as_ref() != Some(&expected) {
-                return Err(
-                    YssError::new(ErrorCode::Conflict, "绑定目录的 Git 远端与地图不一致")
-                        .at(&binding.entry_id)
-                        .context("entryId", &binding.entry_id)
-                        .context(
-                            "hint",
-                            "选择地图所列仓库的本机检出目录，或核对地图中的仓库地址。",
-                        ),
-                );
-            }
-        }
-        if let Some(subpath) = row_subpath(row)? {
-            let output = process::run(
-                "git",
-                &[
-                    "-C".into(),
-                    actual.path.display().to_string(),
-                    "rev-parse".into(),
-                    "--show-toplevel".into(),
-                ],
-                &Cancellation::new(),
-                Duration::from_secs(10),
-            )?;
-            let git_root = std::str::from_utf8(&output)
-                .map_err(|_| invalid("Git根目录不是UTF-8"))?
-                .trim();
-            let expected = if subpath == "." {
-                Path::new(git_root).to_path_buf()
-            } else {
-                Path::new(git_root).join(subpath)
-            };
-            if fs::absolute(&expected)? != actual.path {
-                return Err(YssError::new(
-                    ErrorCode::Conflict,
-                    "绑定目录与地图中的仓内子路径不一致",
-                )
-                .at(&binding.entry_id)
-                .context("entryId", &binding.entry_id)
-                .context("hint", "请按地图填写仓库根目录或指定的仓内工程子目录。"));
-            }
-        }
-        actual.revalidate()?;
+        verify_home_binding_root(row, &actual, &Cancellation::new())?;
     }
     root.revalidate()?;
     // All source, path and remote checks finish before registering local targets.

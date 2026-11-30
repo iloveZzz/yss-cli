@@ -22,6 +22,7 @@ pub(crate) mod storage_migration;
 pub mod store;
 mod sync;
 pub mod tasks;
+mod wiki;
 
 pub(crate) mod activities;
 pub mod api;

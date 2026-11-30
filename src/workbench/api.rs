@@ -4,7 +4,7 @@ use super::{
     jobs::{self, JobManager},
     merge_requests,
     model::*,
-    read_model, sources, sync,
+    read_model, sources, sync, wiki,
 };
 use crate::{
     cancel::Cancellation,
@@ -918,6 +918,18 @@ impl PlatformApi {
                 decode(bytes)?,
             )?)?,
             ("GET", ["api", "homes"]) => integrations::homes(&self.jobs.store)?,
+            ("POST", ["api", "homes", id, "wiki", "catalog"]) => encode(wiki::catalog(
+                &self.jobs.store,
+                id,
+                decode(bytes)?,
+                request_cancel.unwrap_or(&self.cancel),
+            )?)?,
+            ("POST", ["api", "homes", id, "wiki", "open"]) => encode(wiki::open(
+                &self.jobs.store,
+                id,
+                decode(bytes)?,
+                request_cancel.unwrap_or(&self.cancel),
+            )?)?,
             ("POST", ["api", "home", "import"]) => {
                 encode(integrations::import_home(&self.jobs.store, decode(bytes)?)?)?
             }

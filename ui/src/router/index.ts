@@ -4,6 +4,7 @@ import { createRouter, createWebHashHistory, type RouteLocationNormalized } from
 const Workbench = () => import('@/views/Workbench/index.vue')
 const Projects = () => import('@/views/Projects/index.vue')
 const ProjectDetail = () => import('@/views/ProjectDetail/index.vue')
+const HomeWiki = () => import('@/views/HomeWiki/index.vue')
 const Specs = () => import('@/views/Specs/index.vue')
 const SpecDetail = () => import('@/views/SpecDetail/index.vue')
 const MergeRequests = () => import('@/views/MergeRequests/index.vue')
@@ -32,6 +33,7 @@ export const router = createRouter({
     { path: '/', redirect: '/workbench' },
     { path: '/workbench', component: Workbench, meta: { lightweight: true } },
     { path: '/projects', component: Projects, meta: { lightweight: true } },
+    { path: '/projects/homes/:homeId/wiki', name: 'home-wiki', component: HomeWiki, meta: { lightweight: true } },
     { path: '/projects/:projectId', component: ProjectDetail, meta: { lightweight: true, projectDetail: true } },
     { path: '/specs', component: Specs, meta: { lightweight: true } },
     { path: '/merge-requests', component: MergeRequests, meta: { lightweight: true } },
