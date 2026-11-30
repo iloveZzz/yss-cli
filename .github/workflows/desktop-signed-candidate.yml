@@ -37,7 +37,7 @@ jobs:
       TAURI_CLI_VERSION: 2.12.6
       YSS_TARGET: ${{ matrix.target }}
       YSS_SIDECAR_RUSTFLAGS: ${{ matrix.sidecar-rustflags }}
-      YSS_TEMPLATE_COMMIT: af7d081c95bbc255f87daed0984f51577d16f8fd
+      YSS_TEMPLATE_COMMIT: 2d977eec1ddf2c4ea387850962787de861050400
       YSS_DESKTOP_VERSION: ${{ inputs.version }}
     steps:
       - name: Preserve source line endings
