@@ -161,6 +161,7 @@ pub(in crate::workbench) fn classify(error: &YssError) -> ReadIssue {
 pub(in crate::workbench) struct Response {
     pub(in crate::workbench) headers: String,
     pub(in crate::workbench) body: Value,
+    api_origin: String,
 }
 
 fn response_parts(output: &str) -> (&str, &str) {
@@ -321,25 +322,76 @@ pub(super) fn credentials(
     }
 }
 
-fn cli_setting(tool: &Path, hostname: &str, name: &str, cancel: &Cancellation) -> Result<String> {
+pub(super) fn has_env_token(keys: &[&str]) -> bool {
+    keys.iter().any(|key| {
+        *key != "GLAB_IS_OAUTH2" && env::var_os(key).is_some_and(|value| !value.is_empty())
+    })
+}
+
+pub(super) fn cli_setting(
+    tool: &Path,
+    directory: &Path,
+    hostname: &str,
+    name: &str,
+    cancel: &Cancellation,
+) -> Result<String> {
     let mut command = Command::new(tool);
     command
-        .current_dir(env::temp_dir())
+        .current_dir(directory)
         .args(["config", "get", name, "--host", hostname])
         .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GLAB_CHECK_UPDATE", "false")
         .env("GLAB_NO_PROMPT", "1")
         .env("GLAB_SEND_TELEMETRY", "false")
         .env("NO_COLOR", "1")
         .env_remove("GH_DEBUG")
         .env_remove("GLAB_DEBUG")
-        .env_remove("GLAB_DEBUG_HTTP");
+        .env_remove("GLAB_DEBUG_HTTP")
+        .env_remove("USER");
     let (exit, stdout, _) = process::capture_command(command, cancel, Duration::from_secs(5))?;
     Ok(if exit.success() {
-        String::from_utf8_lossy(&stdout).trim().to_owned()
+        std::str::from_utf8(&stdout)
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
     } else {
         String::new()
     })
+}
+
+pub(super) struct GitlabOrigins {
+    pub(super) web: String,
+    api: String,
+}
+
+pub(super) fn gitlab_origins(
+    tool: &Path,
+    directory: &Path,
+    hostname: &str,
+    cancel: &Cancellation,
+) -> Result<Option<GitlabOrigins>> {
+    let protocol = cli_setting(tool, directory, hostname, "api_protocol", cancel)?;
+    let authority = cli_setting(tool, directory, hostname, "api_host", cancel)?;
+    let Some(api) = configured_api_origin(hostname, &authority, &protocol) else {
+        return Ok(None);
+    };
+    // The CLI account is keyed by the Git host, even if API traffic goes to a
+    // different host. Match the full scheme and port before applying that mapping.
+    let mut web = Url::parse(&api).map_err(|_| malformed())?;
+    if web.set_host(Some(hostname)).is_err() {
+        return Ok(None);
+    }
+    let web = web.origin().ascii_serialization();
+    // A global endpoint override does not establish a per-host alias.
+    if api != web
+        && ["GITLAB_API_HOST", "GLAB_API_PROTOCOL", "API_PROTOCOL"]
+            .iter()
+            .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()))
+    {
+        return Ok(None);
+    }
+    Ok(Some(GitlabOrigins { web, api }))
 }
 
 pub(in crate::workbench) fn get(
@@ -363,12 +415,9 @@ pub(in crate::workbench) fn get(
         == Some(&repo.origin);
     let allow_env_token =
         explicitly_scoped || env_origin.is_none() && repo.origin == default_origin;
-    let (tool, api) = match repo.platform {
-        Platform::Github if repo.origin == "https://github.com" => {
-            ("gh", "https://api.github.com".to_owned())
-        }
-        Platform::Github => ("gh", format!("{}/api/v3", repo.origin)),
-        Platform::Gitlab => ("glab", format!("{}/api/v4", repo.origin)),
+    let tool = match repo.platform {
+        Platform::Github => "gh",
+        Platform::Gitlab => "glab",
     };
     let executable = env::var_os("PATH")
         .and_then(|path| process::system_tool_path(tool, &path))
@@ -379,28 +428,51 @@ pub(in crate::workbench) fn get(
             )
             .context("readIssue", "missingTool")
         })?;
-    // gh/glab select stored credentials by DNS host. A custom port or HTTP
-    // must also be selected by the user's CLI settings before using them.
-    if (url.port().is_some() || url.scheme() != "https") && !explicitly_scoped {
-        let protocol = match repo.platform {
-            Platform::Github => "https".to_owned(),
-            Platform::Gitlab => cli_setting(&executable, hostname, "api_protocol", cancel)?,
-        };
-        let api_host = cli_setting(&executable, hostname, "api_host", cancel)?;
-        if configured_api_origin(hostname, &api_host, &protocol).as_deref() != Some(&repo.origin) {
-            return Err(read_error(
+    let needs_origin_check = url.port().is_some() || url.scheme() != "https";
+    let directory = env::temp_dir();
+    let configured = match repo.platform {
+        Platform::Gitlab
+            if repo.origin != default_origin
+                && !(explicitly_scoped && has_env_token(secret_keys)) =>
+        {
+            let origins = gitlab_origins(&executable, &directory, hostname, cancel)?;
+            if let Some(origins) = origins
+                && origins.web == repo.origin
+                && (origins.api == repo.origin
+                    || !cli_setting(&executable, &directory, hostname, "user", cancel)?.is_empty())
+            {
+                Some(origins.api)
+            } else {
+                None
+            }
+        }
+        Platform::Github if needs_origin_check && !explicitly_scoped => {
+            let authority = cli_setting(&executable, &directory, hostname, "api_host", cancel)?;
+            configured_api_origin(hostname, &authority, "https")
+                .filter(|origin| origin == &repo.origin)
+        }
+        _ => None,
+    };
+    let api_origin = configured
+        .or_else(|| (!needs_origin_check || explicitly_scoped).then(|| repo.origin.clone()))
+        .ok_or_else(|| {
+            read_error(
                 "authentication",
                 "本机平台连接的 API 协议或端口与仓库实例不一致",
-            ));
-        }
-    }
+            )
+        })?;
+    let api = match repo.platform {
+        Platform::Github if repo.origin == default_origin => "https://api.github.com".to_owned(),
+        Platform::Github => format!("{api_origin}/api/v3"),
+        Platform::Gitlab => format!("{api_origin}/api/v4"),
+    };
     let mut command = Command::new(executable);
-    if !allow_env_token {
+    if !allow_env_token || api_origin != repo.origin {
         for key in secret_keys {
             command.env_remove(key);
         }
     }
-    command.current_dir(env::temp_dir());
+    command.current_dir(directory);
     command
         .args([
             "api",
@@ -448,6 +520,7 @@ pub(in crate::workbench) fn get(
     Ok(Response {
         headers: headers.into(),
         body: serde_json::from_str(body).map_err(|_| malformed())?,
+        api_origin,
     })
 }
 
@@ -495,17 +568,19 @@ pub(in crate::workbench) fn next_page(
 }
 
 pub(in crate::workbench) fn identity(repo: &Repository, cancel: &Cancellation) -> Result<String> {
-    let user = get(repo, "user", cancel)?.body;
-    let id = number(&user, "id")
+    let response = get(repo, "user", cancel)?;
+    let id = number(&response.body, "id")
         .ok_or_else(|| read_error("authentication", "无法核对本机平台连接的登录身份"))?;
     let platform = match repo.platform {
         Platform::Github => "github",
         Platform::Gitlab => "gitlab",
     };
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(format!("{platform}\0{}\0{id}", repo.origin).as_bytes())
-    ))
+    let mut identity = format!("{platform}\0{}\0{id}", repo.origin);
+    if response.api_origin != repo.origin {
+        identity.push('\0');
+        identity.push_str(&response.api_origin);
+    }
+    Ok(format!("{:x}", Sha256::digest(identity.as_bytes())))
 }
 
 pub(in crate::workbench) fn valid_slug(value: &str) -> bool {

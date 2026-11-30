@@ -194,8 +194,58 @@ fn pnpm_wrapper_permission_denied(line: &str) -> bool {
             .is_some_and(|name| name == "pnpm")
 }
 
-fn command_diagnostics(stderr: &str, execution: CommandExecution) -> Vec<CommandDiagnostic> {
-    let mut diagnostics = Vec::new();
+fn command_diagnostics(
+    stderr: &str,
+    execution: CommandExecution,
+    failed: bool,
+) -> Vec<CommandDiagnostic> {
+    let mut diagnostics: Vec<_> = [
+        (
+            "STARTUP_FAILED",
+            "browser_check_startup_failed",
+            "浏览器验收启动失败。",
+            "查看命令输出中失败的构建、预览服务或浏览器启动步骤。",
+        ),
+        (
+            "CHECK_FAILED",
+            "browser_check_failed",
+            "浏览器验收未通过。",
+            "查看命令输出中失败的场景和断言。",
+        ),
+        (
+            "BROWSER_CLOSE_FAILED",
+            "browser_check_close_failed",
+            "验收结束后未能关闭浏览器。",
+            "核对命令输出中的关闭错误和本次浏览器进程。",
+        ),
+        (
+            "PREVIEW_CLOSE_FAILED",
+            "browser_check_preview_close_failed",
+            "验收结束后未能关闭本地预览服务。",
+            "核对命令输出中的关闭错误和本次预览端口。",
+        ),
+        (
+            "TEMP_CLEANUP_FAILED",
+            "browser_check_temp_cleanup_failed",
+            "验收临时目录清理失败。",
+            "先核对本次浏览器和预览服务是否已退出，再查看命令输出中的临时目录。",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(marker, code, message, hint)| {
+        stderr
+            .lines()
+            .any(|line| line.strip_prefix("yss-browser-check: ") == Some(marker))
+            .then_some(CommandDiagnostic {
+                code,
+                message,
+                hint,
+            })
+    })
+    .collect();
+    if !failed {
+        return diagnostics;
+    }
     if execution == CommandExecution::Sandbox && dyld_library_sandbox_denied(stderr) {
         diagnostics.push(CommandDiagnostic {
             code: "dyld_library_sandbox_denied",
@@ -300,19 +350,21 @@ fn command_result(
     } else {
         format!("退出码 {code}")
     };
-    if !status.success() {
-        let diagnostics = command_diagnostics(&String::from_utf8_lossy(stderr), execution);
-        if !diagnostics.is_empty() {
-            for diagnostic in &diagnostics {
-                text.push('\n');
-                text.push_str(diagnostic.message);
-                text.push('\n');
-                text.push_str(diagnostic.hint);
-            }
-            let diagnostics = json!(diagnostics);
-            item["commandDiagnostics"] = diagnostics.clone();
-            reply["commandDiagnostics"] = diagnostics;
+    let diagnostics = command_diagnostics(
+        &String::from_utf8_lossy(stderr),
+        execution,
+        !status.success(),
+    );
+    if !diagnostics.is_empty() {
+        for diagnostic in &diagnostics {
+            text.push('\n');
+            text.push_str(diagnostic.message);
+            text.push('\n');
+            text.push_str(diagnostic.hint);
         }
+        let diagnostics = json!(diagnostics);
+        item["commandDiagnostics"] = diagnostics.clone();
+        reply["commandDiagnostics"] = diagnostics;
     }
     text.push('\n');
     text.push_str(output);
@@ -682,7 +734,9 @@ fn failure_fields(error: &YssError) -> (&str, &'static str) {
         "path_outside_scope" => {
             "用已选工程的 projectId 和工程内相对路径。如需其他工程，从 Spec 发起新会话并选择它。"
         }
-        "protected_path" => "选择本轮允许访问的普通工程文件或目录。",
+        "protected_path" => {
+            "核对 Git 分支和 HEAD 可查看本轮工程信息。读取项目内容请选择本轮允许访问的普通文件或目录。"
+        }
         "path_not_reviewable" => {
             "可读取该文件。需要更新产物时，请修改源文件并通过授权的离线构建生成。"
         }
@@ -1002,10 +1056,13 @@ impl Broker {
         review: Option<(String, String)>,
         mut error: YssError,
     ) -> YssError {
-        let display_path = self
-            .projects
-            .error_display_path(location.project_id.as_deref(), &location.path);
         let (code, hint) = failure_fields(&error);
+        let display_path = if code == "protected_path" {
+            "受保护路径".to_owned()
+        } else {
+            self.projects
+                .error_display_path(location.project_id.as_deref(), &location.path)
+        };
         let mut event = json!({
             "id": id, "operation": operation, "path": null, "status": "failed", "message": label,
             "error": error.message, "errorCode": code, "displayPath": display_path, "hint": hint,

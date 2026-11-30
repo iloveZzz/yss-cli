@@ -18,7 +18,6 @@ use sha2::Digest;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    process::Command,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -227,31 +226,6 @@ impl Location {
     }
 }
 
-fn cli_setting(
-    tool: &Path,
-    data_dir: &Path,
-    host: &str,
-    key: &str,
-    cancel: &Cancellation,
-) -> Option<String> {
-    let mut command = Command::new(tool);
-    command
-        .current_dir(data_dir)
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GLAB_CHECK_UPDATE", "false")
-        .env("GLAB_NO_PROMPT", "1")
-        .env("GLAB_SEND_TELEMETRY", "false")
-        .env_remove("GH_DEBUG")
-        .env_remove("GLAB_DEBUG")
-        .env_remove("GLAB_DEBUG_HTTP")
-        .env_remove("USER")
-        .args(["config", "get", key, "--host", host]);
-    let bytes = process::run_command(command, cancel, LOCAL_TIMEOUT).ok()?;
-    let value = std::str::from_utf8(&bytes).ok()?.trim();
-    (!value.is_empty()).then(|| value.to_owned())
-}
-
 // Instance evidence is keyed by host and full web origin. Conflicting declarations
 // are unusable, and an SSH remote can only select an unambiguous web instance.
 #[derive(Default)]
@@ -290,11 +264,7 @@ impl Instances {
         instances.add("https://gitlab.com", Platform::Gitlab);
         for platform in [Platform::Github, Platform::Gitlab] {
             let (_, host_keys, credential_keys) = providers::credentials(platform);
-            let has_credential = credential_keys.iter().any(|key| {
-                *key != "GLAB_IS_OAUTH2"
-                    && std::env::var_os(key).is_some_and(|value| !value.is_empty())
-            });
-            if has_credential
+            if providers::has_env_token(credential_keys)
                 && let Some(host) = host_keys.iter().find_map(|key| {
                     std::env::var(key)
                         .ok()
@@ -457,24 +427,22 @@ impl Instances {
             // The host-specific CLI account setting is local. The actual read
             // still verifies authentication.
             if let Some(tool) = &gh
-                && cli_setting(tool, data_dir, host, "user", cancel).is_some()
+                && providers::cli_setting(tool, data_dir, host, "user", cancel)
+                    .is_ok_and(|user| !user.is_empty())
             {
                 self.add(&format!("https://{host}"), Platform::Github);
             }
             if let Some(tool) = &glab
-                && cli_setting(tool, data_dir, host, "user", cancel).is_some()
+                && providers::cli_setting(tool, data_dir, host, "user", cancel)
+                    .is_ok_and(|user| !user.is_empty())
+                && let Ok(Some(origins)) = providers::gitlab_origins(tool, data_dir, host, cancel)
             {
-                let protocol = cli_setting(tool, data_dir, host, "api_protocol", cancel)
-                    .unwrap_or_else(|| "https".into());
-                let authority = cli_setting(tool, data_dir, host, "api_host", cancel)
-                    .unwrap_or_else(|| host.to_owned());
-                if let Some(origin) = providers::configured_api_origin(host, &authority, &protocol)
-                    && Url::parse(&origin).is_ok_and(|url| url.host_str() == Some(host))
+                self.add(&origins.web, Platform::Gitlab);
+                if let Ok(ssh_host) =
+                    providers::cli_setting(tool, data_dir, host, "ssh_host", cancel)
+                    && !ssh_host.is_empty()
                 {
-                    self.add(&origin, Platform::Gitlab);
-                    if let Some(ssh_host) = cli_setting(tool, data_dir, host, "ssh_host", cancel) {
-                        self.add_gitlab_ssh_host(&ssh_host, origin);
-                    }
+                    self.add_gitlab_ssh_host(&ssh_host, origins.web);
                 }
             }
         }
