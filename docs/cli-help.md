@@ -285,6 +285,17 @@ yss workbench recommend-status --spec-id "$YSS_SPEC_ID" --json
 | `reopenGoal` | 本轮已取消，用户明确要求续办时可开启新一轮。 |
 | `complete` / `continue` | 当前证据与适用决定支持完成或继续推进。 |
 
+### 核查关联 Spec
+
+`workbench impact` 读取本轮 Spec 所属和参与工程的已登记材料、阶段证据及现有提醒，包含已完成的 Spec。执行前可保存返回的 `result.baseline`，收尾时传入实际变更。每个 `--change` 写成工程 ID 与工程相对路径，以半角冒号分隔。被 Git 忽略但已登记的原型产物也可传入。
+
+```sh
+yss workbench impact --spec-id "$YSS_IMPACT_SPEC_ID" --json | jq '.result.baseline' > before.json
+yss workbench impact --spec-id "$YSS_IMPACT_SPEC_ID" --change "$YSS_IMPACT_PROJECT_ID:prototypes/example/dist/index.html" --baseline before.json --json
+```
+
+结果列出路径交集、关联阶段、报告 ID、验收引用及下一步。已有提醒为 `existing`，可比基线之后新增且命中变更的提醒为 `new`，归属待核实为 `unknown`。路径交集用于定位候选，由执行者按原条款和验收核实。核实结果沿用 `review-materials`、`progress report` 及 `progress reconcile` 保存和回读。
+
 ### 自动核实并确认生命周期
 
 `progress set-goal`、`progress report` 和 `progress reconcile` 在同一写入事务内核对当前目标和证据，依次记录达到条件的规格、验证和最终目标确认。对已经保存的证据，可直接运行以下命令，效果与 `progress reconcile` 相同。

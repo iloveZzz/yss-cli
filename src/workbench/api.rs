@@ -590,6 +590,34 @@ impl PlatformApi {
                 query.get("fresh").is_some_and(|value| value == "1"),
                 &self.cancel,
             )?)?,
+            ("GET", ["api", "specs", id, "impact"]) => {
+                let inputs = read_model::capture(&mut *jobs::lock_store(&self.jobs.store)?)?;
+                let snapshot = read_model::build_snapshot(inputs, None, &self.cancel)?;
+                encode(super::impact::query(
+                    &snapshot,
+                    id,
+                    None,
+                    None,
+                    &self.cancel,
+                )?)?
+            }
+            ("GET", ["api", "agent", id, "impact"]) => {
+                let (spec_id, changes) = agent::round_impact_paths(
+                    &self.jobs.store,
+                    id,
+                    query.get("jobId").map(String::as_str),
+                    &self.cancel,
+                )?;
+                let inputs = read_model::capture(&mut *jobs::lock_store(&self.jobs.store)?)?;
+                let snapshot = read_model::build_snapshot(inputs, None, &self.cancel)?;
+                encode(super::impact::query(
+                    &snapshot,
+                    &spec_id,
+                    changes.as_deref(),
+                    None,
+                    &self.cancel,
+                )?)?
+            }
             ("GET", ["api", "workbench", "overview"]) => {
                 let (base, published) = {
                     let store = jobs::lock_store(&self.jobs.store)?;

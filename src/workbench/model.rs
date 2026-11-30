@@ -772,6 +772,8 @@ pub struct ContentView {
     pub material_review_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub material_changes: Vec<super::materials::MaterialChange>,
+    #[serde(skip)]
+    pub(super) material_inputs: Vec<super::materials::InputScope>,
 }
 impl ContentView {
     pub(super) fn material_review(&self) -> bool {

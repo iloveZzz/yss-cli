@@ -92,6 +92,7 @@ impl Command {
                 Some(WorkbenchCommand::Snapshot) => "workbench.snapshot",
                 Some(WorkbenchCommand::Query(_)) => "workbench.query",
                 Some(WorkbenchCommand::SpecStatus { .. }) => "workbench.spec-status",
+                Some(WorkbenchCommand::Impact { .. }) => "workbench.impact",
                 Some(WorkbenchCommand::LifecycleStatus { .. }) => "workbench.lifecycle-status",
                 Some(WorkbenchCommand::LifecycleConfirm(_)) => "workbench.lifecycle-confirm",
                 Some(WorkbenchCommand::LifecycleAutoConfirm { .. }) => {
@@ -193,6 +194,18 @@ pub enum WorkbenchCommand {
         after_help = WORKBENCH_QUERY_HELP
     )]
     Query(WorkbenchQueryArgs),
+    #[command(
+        about = "只读定位关联 Spec 的材料、报告和待处理项",
+        after_help = WORKBENCH_IMPACT_HELP
+    )]
+    Impact {
+        #[arg(long, help = "本轮已登记的 Spec ID")]
+        spec_id: String,
+        #[arg(long = "change", help = "本轮实际变更的 工程ID:相对路径，可重复指定")]
+        changes: Vec<crate::workbench::impact::ChangedPath>,
+        #[arg(long, help = "变更前同一 Spec 的 baseline JSON，可用 - 从标准输入读取")]
+        baseline: Option<String>,
+    },
     #[command(
         about = "只读核实已登记 Spec 的来源、内容、材料与有效进度",
         after_help = WORKBENCH_SPEC_STATUS_HELP
@@ -314,6 +327,7 @@ const WORKBENCH_HELP: &str = r#"启动本机浏览器工作台
   yss workbench spec-status --spec-id "<实际 Spec ID>" --json
   yss workbench lifecycle-status --spec-id "<实际 Spec ID>" --json
   yss workbench recommend-status --spec-id "<实际 Spec ID>" --json
+  yss workbench impact --spec-id "<实际 Spec ID>" --json
   yss workbench lifecycle --spec "<实际 Spec ID>" --json
   yss workbench request --spec-id "<实际 Spec ID>" --json
 
@@ -355,6 +369,13 @@ const WORKBENCH_QUERY_HELP: &str = r#"按标题或主文件路径定位现有 Sp
 result.items 的 goalState 区分未设目标和待核实，--attention 筛选进度汇总中的关注项。
 在 result.items 查看命中条目，specId 为所属 Spec ID，projectId 为所属工程 ID，
 id 为当前 Spec 或任务 ID。使用自定义目录时，在 workbench 后加原 --data-dir。"#;
+
+const WORKBENCH_IMPACT_HELP: &str = r#"执行前可用以下命令获取现存提醒基线。
+  yss workbench impact --spec-id "<实际 Spec ID>" --json
+保存 result.baseline 为 JSON。收尾提供本轮实际变更路径，可包含已登记但被 Git 忽略的生成输入。
+  yss workbench impact --spec-id "<实际 Spec ID>" --change "<工程 ID>:<相对路径>" --baseline before.json --json
+未提供变更时，列出本轮所属及参与工程的现有材料和证据提醒。缺少可比基线时，提醒归属为 unknown。
+结果只表示路径交集及当前证据状态，按原 FR/AC 核实实际业务影响后再上报。"#;
 
 const WORKBENCH_SPEC_STATUS_HELP: &str = r#"核实一个已登记的 Spec
   yss workbench spec-status --spec-id "<实际 Spec ID>"
@@ -1171,6 +1192,34 @@ fn dispatch<'a>(
                             sort: q.sort,
                         },
                     )?))
+                }
+                Some(WorkbenchCommand::Impact {
+                    spec_id,
+                    changes,
+                    baseline,
+                }) => {
+                    let before = baseline
+                        .as_deref()
+                        .map(|input| {
+                            progress_input(
+                                input,
+                                WORKBENCH_IMPACT_HELP,
+                                &["specId", "projectIds", "notices"],
+                            )
+                        })
+                        .transpose()?;
+                    let impact = crate::workbench::impact::query(
+                        &snapshot,
+                        &spec_id,
+                        (!changes.is_empty()).then_some(changes.as_slice()),
+                        before.as_ref(),
+                        cancel,
+                    )?;
+                    Ok(Report::WorkbenchStatus(
+                        serde_json::to_value(impact).map_err(|_| {
+                            YssError::new(ErrorCode::InvalidInput, "关联影响结果编码失败")
+                        })?,
+                    ))
                 }
                 Some(WorkbenchCommand::Lifecycle { spec }) => {
                     Ok(Report::WorkbenchLifecycle(Box::new(

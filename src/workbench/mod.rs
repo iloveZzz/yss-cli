@@ -1,5 +1,6 @@
 pub mod content;
 pub mod history;
+pub(crate) mod impact;
 pub mod lifecycle;
 pub(crate) mod materials;
 pub mod migration;
