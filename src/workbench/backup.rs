@@ -2,7 +2,7 @@ use super::{
     jobs::{self, JobManager, JobRecord},
     sources,
     storage_migration::DATABASE_NAME,
-    store::{self, Store},
+    store::Store,
 };
 use crate::{
     cancel::Cancellation,
@@ -26,6 +26,9 @@ use std::{
     time::Duration,
 };
 
+mod restore;
+pub use restore::{PreviewRequest, RestoreRequest, preview, restore};
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BackupManifest {
@@ -33,6 +36,21 @@ struct BackupManifest {
     created_at: String,
     revision: u64,
     files: BTreeMap<String, BackupFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<BackupOrigin>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BackupOrigin {
+    platform: String,
+    version: String,
+    projects: BTreeMap<String, ArchivedCheckout>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ArchivedCheckout {
+    repository: Option<super::checkout::Repository>,
+    commit: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -236,6 +254,7 @@ pub fn create(
             jobs::ensure_grok_backup_available(&mut recovery_lock)?;
             let (temp_name, temp) = private_temp(&parent, ".yss-backup")?;
             let revision = database_backup(&data, &temp, &context.cancel)?;
+            let archived_projects = recovery_lock.state().projects.clone();
             drop(recovery_lock);
             let source = Root::open(&data)?;
             let mut names = vec![DATABASE_NAME.to_owned(), "state.json".into()];
@@ -249,11 +268,33 @@ pub fn create(
                     names.push(item);
                 }
             }
+            let mut projects = BTreeMap::new();
+            for project in archived_projects {
+                context.cancel.check()?;
+                if let Ok(root) = Root::open(Path::new(&project.root_path)) {
+                    projects.insert(
+                        project.id,
+                        ArchivedCheckout {
+                            repository: super::checkout::repository(
+                                &root.path,
+                                "origin",
+                                &context.cancel,
+                            ),
+                            commit: super::checkout::head(&root.path, &context.cancel),
+                        },
+                    );
+                }
+            }
             let mut manifest = BackupManifest {
-                schema_version: 1,
+                schema_version: 2,
                 created_at: sources::now(),
                 revision,
                 files: BTreeMap::new(),
+                origin: Some(BackupOrigin {
+                    platform: std::env::consts::OS.into(),
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    projects,
+                }),
             };
             for name in &names {
                 let root = if name == DATABASE_NAME {
@@ -332,7 +373,10 @@ fn verify_archive(
             entry.read_to_end(&mut bytes)?;
             let parsed: BackupManifest =
                 serde_json::from_slice(&bytes).map_err(|_| sources::invalid("备份清单格式无效"))?;
-            if parsed.schema_version != 1 {
+            if !matches!(
+                (parsed.schema_version, parsed.origin.is_some()),
+                (1, false) | (2, true)
+            ) {
                 return Err(sources::invalid("不支持的备份版本"));
             }
             manifest = Some(parsed);
@@ -394,129 +438,4 @@ fn verify_archive(
         return Err(sources::invalid("备份文件与清单摘要不匹配"));
     }
     Ok(manifest)
-}
-
-pub fn restore(
-    manager: Arc<JobManager>,
-    archive_path: String,
-    target_path: String,
-    request_id: String,
-) -> Result<JobRecord> {
-    if let Some(job) = manager
-        .list()?
-        .into_iter()
-        .find(|job| job.request_id == request_id)
-    {
-        if job.kind != "restore" || job.roots != vec![target_path.clone()] {
-            return Err(YssError::new(
-                ErrorCode::Conflict,
-                "请求 ID 已用于另一项操作",
-            ));
-        }
-        return Ok(job);
-    }
-    if !Path::new(&target_path).is_absolute() {
-        return Err(sources::invalid("恢复目录必须是绝对路径"));
-    }
-    let target = fs::absolute(Path::new(&target_path))?;
-    store::reject_git(&target)?;
-    let parent = Root::open(
-        target
-            .parent()
-            .ok_or_else(|| sources::invalid("恢复目录没有父目录"))?,
-    )?;
-    let name = RelPath::new(
-        target
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| sources::invalid("恢复目录名无效"))?,
-    )?;
-    let existing = parent.inspect(&name)?;
-    if existing != crate::fs::FileSnapshot::Missing
-        && (!matches!(existing, crate::fs::FileSnapshot::Directory { .. })
-            || !Root::open(&target)?.list(None)?.is_empty())
-    {
-        return Err(sources::invalid("恢复目标必须是新目录或空目录"));
-    }
-    manager.start(
-        "restore".into(),
-        "恢复工作台备份".into(),
-        request_id,
-        vec![target_path],
-        move |context| {
-            let (archive_root, archive_name) = file_location(&archive_path)?;
-            let (staging_name, staging) = private_temp(&parent, ".yss-restore")?;
-            let manifest = verify_archive(
-                archive_root.open_streamed(&archive_name)?,
-                Some(&staging),
-                &context.cancel,
-            )?;
-            let state = store::read_state(&staging.path)?;
-            if state.revision != manifest.revision {
-                return Err(sources::invalid("恢复状态版本与备份清单不一致"));
-            }
-            if state
-                .projects
-                .iter()
-                .any(|project| target.starts_with(&project.root_path))
-            {
-                return Err(YssError::new(
-                    ErrorCode::UnsafePath,
-                    "恢复后的数据目录不能位于登记工程内",
-                ));
-            }
-            {
-                let mut restored = Store::open(&staging.path)?;
-                // Backups omit scratch. Never follow, clean, or replay paths
-                // from a different data directory or host; reject such an
-                // archive before publishing the restored directory on any OS.
-                reject_unbacked_recovery(&mut restored).map_err(|error| {
-                    if error.code == ErrorCode::RecoveryRequired {
-                        YssError::new(
-                            ErrorCode::RecoveryRequired,
-                            "备份含未决命令恢复记录，但不包含对应暂存；未恢复或操作原路径",
-                        )
-                    } else {
-                        error
-                    }
-                })?;
-                if let Some((job_id, _)) = restored
-                    .record_entries::<Value>(jobs::GROK_CLEANUP_LEASE)?
-                    .into_iter()
-                    .next()
-                {
-                    return Err(YssError::new(
-                        ErrorCode::RecoveryRequired,
-                        "备份含待核实的 Grok Build 进程收尾记录，请在来源工作台查看该轮",
-                    )
-                    .context("jobId", job_id));
-                }
-                for mut job in restored.records::<JobRecord>("job")? {
-                    if !job.terminal() {
-                        job.interrupt(None);
-                        restored.put_record("job", &job.id, &job)?;
-                    }
-                }
-            }
-            context.cancel.check()?;
-            if existing != crate::fs::FileSnapshot::Missing {
-                if !Root::open(&target)?.list(None)?.is_empty() {
-                    return Err(sources::invalid("恢复目标目录已出现其他内容"));
-                }
-                parent.remove(&name, &existing)?;
-            }
-            parent.rename(
-                &staging_name,
-                &name,
-                &crate::fs::FileSnapshot::Missing,
-                false,
-            )?;
-            Ok(json!({
-                "dataDir":target,
-                "revision":manifest.revision,
-                "nextCommand":["yss","workbench","--data-dir",target.to_string_lossy().as_ref()],
-                "message":"恢复完成，请用此数据目录打开新工作台并核对工程路径"
-            }))
-        },
-    )
 }

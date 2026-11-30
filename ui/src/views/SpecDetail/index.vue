@@ -15,6 +15,7 @@ import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import ProgressSummary from '@/components/ProgressSummary.vue'
 import LifecycleOverview from './components/LifecycleOverview.vue'
+import LifecycleSync from './components/LifecycleSync.vue'
 import DraftNotice from '@/components/DraftNotice.vue'
 import ConflictResolver from '@/components/ConflictResolver.vue'
 import ExternalLinks from '@/components/ExternalLinks.vue'
@@ -46,6 +47,7 @@ const { snapshot, submit, sourceState, loading: snapshotLoading, error: snapshot
 const stageDirty = shallowRef(false)
 const questionDirty = shallowRef(false)
 const lifecycleDirty = shallowRef(false)
+const waitingForSharedGoal = shallowRef(true)
 const tabs = [
   { id: 'overview', label: '规格' },
   { id: 'content', label: '待确认事项' },
@@ -272,7 +274,7 @@ async function copyPath(path: string) {
         </Button>
       </div>
     </div>
-    <ProgressSummary :progress="progress" :target="progress?.goal?.target" />
+    <ProgressSummary v-if="tab !== 'lifecycle' || !waitingForSharedGoal || progress?.goalVersion" :progress="progress" :target="progress?.goal?.target" />
     <Alert v-if="snapshotError" role="alert" class="notice error">
       {{ snapshotError }}
       <span v-if="progress?.lastVerifiedAt">上次核实 {{ dateLabel(progress.lastVerifiedAt) }}。</span>
@@ -383,6 +385,15 @@ async function copyPath(path: string) {
         />
       </TabsContent>
       <TabsContent value="lifecycle" as="section">
+        <LifecycleSync
+          v-if="tab === 'lifecycle'"
+          :key="spec.record.id"
+          :spec-id="spec.record.id"
+          :refresh-key="[snapshot?.revision, progress?.evidenceDigest, progress?.status].join(':')"
+          :enabled="spec.record.active && project?.record.active === true && sourceUsable"
+          @refresh="refresh"
+          @waiting="waitingForSharedGoal = $event"
+        />
         <LifecycleOverview
           v-if="tab === 'lifecycle' || lifecycleDirty"
           :key="spec.record.id"
@@ -393,12 +404,14 @@ async function copyPath(path: string) {
           :registration-active="spec.record.active && project?.record.active !== false"
           :source-usable="sourceUsable"
           :progress="progress"
+          :waiting-for-shared-goal="waitingForSharedGoal"
           :initial-stage="selectedStage"
           :stage-focus="stageFocus"
           :confirm-leave="allowLeave"
           @select="setQuery({ stage: $event, focus: undefined })"
           @focused="stageFocus = undefined"
           @dirty="lifecycleDirty = $event"
+          @saved="refresh()"
           @confirm-content="tab = 'content'"
         />
         <Collapsible

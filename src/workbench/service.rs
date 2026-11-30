@@ -106,6 +106,15 @@ pub(super) fn scope_progress(records: &mut super::progress::ProgressRecords, spe
         .cancellations
         .retain(|record| record.spec_id == spec_id);
     records.reopens.retain(|record| record.spec_id == spec_id);
+    records.shared.retain(|record| record.spec_id == spec_id);
+    let decisions = records
+        .decisions
+        .iter()
+        .map(|record| record.id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    records
+        .decision_bases
+        .retain(|id, _| decisions.contains(id.as_str()));
     records
         .late_reports
         .retain(|record| record.spec_id == spec_id);

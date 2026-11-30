@@ -146,6 +146,24 @@ fn prepare_dir(path: &Path) -> Result<PathBuf> {
 }
 
 pub(crate) fn validate_state(state: &WorkbenchState) -> Result<()> {
+    validate_state_roots(state, |path| Path::new(path).is_absolute())
+}
+
+pub(crate) fn validate_archived_state(state: &WorkbenchState) -> Result<()> {
+    // Source paths are display data until mapped to directories on this host.
+    validate_state_roots(state, |path| {
+        let bytes = path.as_bytes();
+        !path.chars().any(char::is_control)
+            && (path.starts_with('/')
+                || path.starts_with("\\\\")
+                || (bytes.len() >= 3
+                    && bytes[0].is_ascii_alphabetic()
+                    && bytes[1] == b':'
+                    && matches!(bytes[2], b'/' | b'\\')))
+    })
+}
+
+fn validate_state_roots(state: &WorkbenchState, valid_root: impl Fn(&str) -> bool) -> Result<()> {
     if state.schema_version != 3 {
         return Err(invalid("不支持的工作台数据版本；原文件已保留"));
     }
@@ -164,7 +182,7 @@ pub(crate) fn validate_state(state: &WorkbenchState) -> Result<()> {
         if !valid_id(&project.id)
             || !ids.insert(&project.id)
             || project.name.trim().is_empty()
-            || !Path::new(&project.root_path).is_absolute()
+            || !valid_root(&project.root_path)
             || !roots.insert(fs::alias_key(&project.root_path))
         {
             return Err(invalid("项目记录无效"));

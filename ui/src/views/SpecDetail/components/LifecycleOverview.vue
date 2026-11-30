@@ -23,6 +23,7 @@ import {
   type Stage
 } from '@/services/workbench'
 import LifecycleGoalForm from './LifecycleGoalForm.vue'
+import LifecycleReportForm from './LifecycleReportForm.vue'
 import ProgressEvidence from './ProgressEvidence.vue'
 import ParticipantProgressList from './ParticipantProgressList.vue'
 import ProgressConfirmation from './ProgressConfirmation.vue'
@@ -38,6 +39,7 @@ const props = defineProps<{
   registrationActive: boolean
   sourceUsable: boolean
   progress?: ProgressSummary
+  waitingForSharedGoal?: boolean
   initialStage?: Stage
   stageFocus?: { stage: Stage }
   confirmLeave: (dirty: boolean) => boolean | Promise<boolean>
@@ -176,11 +178,19 @@ async function reconcile() {
       <div>
         <h2>生命周期</h2>
         <p ref="goal-status" class="muted" tabindex="-1">
-          {{ !progress ? '目标待核实' : !progress.goalVersion ? '未设置本轮目标' : statuses[progress.status] }}
+          {{ !progress || (!progress.goalVersion && waitingForSharedGoal) ? '目标待核实' : !progress.goalVersion ? '未设置本轮目标' : statuses[progress.status] }}
           <template v-if="progress?.goalVersion"> · {{ validityLabels[progress.validity] }} · {{ progress.goalVersion }}</template>
         </p>
       </div>
       <div class="inline-actions">
+        <LifecycleReportForm
+          v-if="writable && progress?.goal && !ended"
+          :spec-id="specId"
+          :goal="progress.goal"
+          :initial-stage="selectedStage"
+          :disabled="busy"
+          @saved="emit('saved')"
+        />
         <Button v-if="pending" type="button" variant="outline" @click="openPending">核对待确认操作</Button>
         <Button
           v-else-if="canReopen"

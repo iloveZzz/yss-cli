@@ -7,12 +7,11 @@ import { shallowRef } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { createBackup, restoreBackup } from '@/services/workbench-platform'
+import RestoreBackupForm from './RestoreBackupForm.vue'
+import { createBackup } from '@/services/workbench-platform'
 import { errorMessage } from '@/services/workbench'
 const task = shallowRef<'backup' | 'restore'>('backup')
 const archiveTarget = shallowRef('')
-const archivePath = shallowRef('')
-const restoreTarget = shallowRef('')
 const busy = shallowRef(false)
 const error = shallowRef('')
 const jobId = shallowRef('')
@@ -25,18 +24,6 @@ async function backup() {
   error.value = ''
   try {
     jobId.value = (await createBackup(archiveTarget.value)).id
-  } catch (cause) {
-    error.value = errorMessage(cause)
-  } finally {
-    busy.value = false
-  }
-}
-async function restore() {
-  if (busy.value) return
-  busy.value = true
-  error.value = ''
-  try {
-    jobId.value = (await restoreBackup(archivePath.value, restoreTarget.value)).id
   } catch (cause) {
     error.value = errorMessage(cause)
   } finally {
@@ -87,47 +74,7 @@ async function restore() {
         </form>
       </TabsContent>
       <TabsContent value="restore">
-        <form class="form-stack" aria-label="恢复备份" @submit.prevent="restore">
-          <fieldset :disabled="busy" class="plain-fieldset form-stack">
-            <legend class="sr-only">恢复来源与目标</legend>
-            <Field class="gap-1.5">
-              <FieldLabel for="restore-archive">备份归档绝对路径（必填）</FieldLabel>
-              <Input
-                id="restore-archive"
-                v-model="archivePath"
-                name="archivePath"
-                required
-                spellcheck="false"
-                autocorrect="off"
-                autocapitalize="none"
-                placeholder="/absolute/path/workbench-backup.tar.gz"
-              />
-            </Field>
-            <Field class="gap-1.5">
-              <FieldLabel for="restore-target">新的或空的数据目录（必填）</FieldLabel>
-              <Input
-                id="restore-target"
-                v-model="restoreTarget"
-                name="targetPath"
-                required
-                spellcheck="false"
-                autocorrect="off"
-                autocapitalize="none"
-                placeholder="/absolute/path/restored-workbench"
-                aria-describedby="restore-target-help"
-              />
-              <FieldDescription id="restore-target-help">
-                完成后按执行结果打开并核对工程路径。
-              </FieldDescription>
-            </Field>
-            <div class="form-actions">
-              <Button type="submit" :disabled="busy">
-                <LoadingIndicator :active="busy && task === 'restore'" />
-                {{ busy ? '正在安排…' : '校验并恢复备份' }}
-              </Button>
-            </div>
-          </fieldset>
-        </form>
+        <RestoreBackupForm />
       </TabsContent>
     </Tabs>
   </Card>
