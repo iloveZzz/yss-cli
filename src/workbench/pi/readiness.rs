@@ -1110,7 +1110,7 @@ pub(crate) fn check_runtime(
             let command_node = if probe.entry.is_some() {
                 Some(probe.executable.clone())
             } else {
-                windows_node(cancel, &probe.protected)?
+                windows_node(cancel, &probe.protected, None)?
             };
             sandbox::Sandbox::new(command_node.as_deref(), cancel)
         };
