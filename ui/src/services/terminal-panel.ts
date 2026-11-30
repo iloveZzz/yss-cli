@@ -1,7 +1,7 @@
 interface WorkbenchTerminalLayout {
   revision?: number
   mode: 'hidden' | 'split' | 'maximized'
-  railViewport?: { canExpand: boolean; defaultCollapsed: boolean }
+  railViewport?: { canExpand: boolean }
 }
 
 type DesktopWindow = Window & { __YSS_DESKTOP_TERMINAL_URL__?: string; __YSS_TERMINAL_LAYOUT__?: unknown }
@@ -42,13 +42,13 @@ export function workbenchTerminalLayout(value: unknown): WorkbenchTerminalLayout
   if (mode !== 'hidden' && mode !== 'split' && mode !== 'maximized') return
   if (revision !== undefined) {
     if (!Number.isSafeInteger(revision) || revision < 1) return
-    if (typeof railViewport?.canExpand !== 'boolean' || typeof railViewport.defaultCollapsed !== 'boolean') return
+    if (typeof railViewport?.canExpand !== 'boolean') return
     return { revision, mode, railViewport }
   }
   // A workbench served by a different CLI version can be connected to an older desktop shell.
   if (visible !== (mode !== 'hidden')) return
   if (typeof windowWidth !== 'number' || !Number.isFinite(windowWidth) || windowWidth <= 0) return { mode }
-  return { mode, railViewport: { canExpand: windowWidth >= 720, defaultCollapsed: windowWidth < 880 } }
+  return { mode, railViewport: { canExpand: windowWidth >= 720 } }
 }
 
 export function initialTerminalLayout() {

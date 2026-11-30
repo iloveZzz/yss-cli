@@ -81,7 +81,7 @@ async function retryProject(event: MouseEvent) {
         />
         <p class="path-text">{{ project.record.rootPath }}</p>
       </div>
-      <div class="flex flex-wrap gap-2">
+      <div class="flex max-w-full shrink-0 flex-wrap gap-2">
         <Button
           v-if="desktopTerminalUrl"
           type="button"

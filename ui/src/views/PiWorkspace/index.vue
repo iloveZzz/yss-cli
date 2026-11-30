@@ -1839,7 +1839,7 @@ function onEnter(event: KeyboardEvent) {
             :native-selected="nativeForkSelected" :native-ready="nativeForkReady"
             :refreshing="handoffBusy === draft.handoff.jobId" @refresh="refreshHandoff" @apply="applyHandoffDraft"
             @select-native="selectNativeFork" />
-          <InputGroup class="pi-composer">
+          <InputGroup class="pi-composer" data-glass-surface>
             <div v-if="!nativeForkSelected && !grok && !draft.crossHandoff && (draft.ciAttachment || draft.ciRecovery)" class="pi-draft-excerpts">
               <div v-if="draft.ciAttachment" class="pi-draft-excerpt">
                 <span>CI #{{ draft.ciAttachment.job.jobId }} · {{ draft.ciAttachment.mode === 'reproduce' ? '同提交复现' : '差异对照' }}</span>

@@ -466,8 +466,8 @@ async function resume() {
       <PiRoundPermissions v-if="permissions.length" :access="permissions" :names="permissionNames" :execution="commandExecution" />
       <p v-if="isPi && job.status === 'failed' && currentRun && nativeResume?.available" class="muted">
         如需更换模型，可
-        <RouterLink :to="{ path: '/specs/' + encodeURIComponent(currentRun.specId), query: { tab: 'run' } }" class="underline">
-          返回原 Spec 选择模型并发起新运行
+        <RouterLink :to="{ name: 'pi-workspace', params: { specId: currentRun.specId }, query: { new: '1' } }" class="underline">
+          在 Agent 工作区选择模型并发起新运行
         </RouterLink>。
       </p>
       <p v-if="stopping" class="muted" role="status">停止请求已提交，正在等待进程退出并保存本次记录。</p>

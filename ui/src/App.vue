@@ -6,11 +6,13 @@ import { Button } from '@/components/ui/button'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import WorkbenchRail from '@/components/WorkbenchRail.vue'
+import WorkbenchProjectRail from '@/components/WorkbenchProjectRail.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Progress } from '@/components/ui/progress'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
+import { useGlassHighlight } from '@/hooks/useGlassHighlight'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { provideWorkbenchRefreshAction, provideWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { useQuestionReviewDeadline } from '@/hooks/useQuestionReviewDeadline'
@@ -19,7 +21,7 @@ import { dateLabel } from '@/services/workbench'
 import { requestWorkbenchReadRefresh } from '@/services/workbench-read'
 import { desktopDraftError, flushDesktopDrafts } from '@/services/desktop-storage'
 import { initialTerminalLayout, reportTerminalRailWidth, terminalPanelOpenUrl, workbenchTerminalLayout } from '@/services/terminal-panel'
-import { sorted } from '@/lib/collections'
+import { projectAppearance } from '@/lib/project-icons'
 import { withTimeout } from '@/lib/abort'
 import { useAgentScope } from '@/views/PiWorkspace/useAgentScope'
 const { snapshot, loading, error, expired, refresh, startChanges, stopChanges, checkChanges, requireSnapshot, sourceState, changesError } =
@@ -47,13 +49,14 @@ const nativeLayout = shallowRef(terminalOpen ? initialTerminalLayout() : undefin
 const terminalMode = computed(() => nativeLayout.value?.mode ?? 'hidden')
 const terminalMaximized = computed(() => terminalMode.value === 'maximized')
 const canExpandBrowserRail = useMediaQuery('(min-width: 720px)')
-const wideBrowserRail = useMediaQuery('(min-width: 880px)')
 const canExpandRail = computed(() => nativeLayout.value?.railViewport?.canExpand ?? canExpandBrowserRail.value)
-const defaultRailCollapsed = computed(() => nativeLayout.value?.railViewport?.defaultCollapsed ?? !wideBrowserRail.value)
-const railPreference = shallowRef<boolean>()
-const railCollapsed = computed(() => !canExpandRail.value || (railPreference.value ?? defaultRailCollapsed.value))
+const railPreference = shallowRef(true)
+const railCollapsed = computed(() => !canExpandRail.value || railPreference.value)
 const isHome = computed(() => route.path === '/workbench')
 const preferredMotion = usePreferredReducedMotion()
+const staticGlass = useMediaQuery('(prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active)')
+const { moveGlassHighlight, clearGlassHighlight } = useGlassHighlight(() => preferredMotion.value === 'no-preference' && !staticGlass.value)
+watch(staticGlass, clearGlassHighlight)
 // Resolving the Agent entry to a Spec keeps the same animated surface.
 const pageMotionKey = computed(() => piWorkspace.value ? 'pi-workspace' : route.path)
 const surface = useTemplateRef<HTMLElement>('surface')
@@ -72,10 +75,7 @@ const projects = computed(() => {
   return records ?? []
 })
 const currentProject = computed(() => projects.value.find((project) => project.id === route.params.projectId))
-const recentProjects = computed(() =>
-  sorted(projects.value.filter((project) => project.active), (a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, 6)
-)
+const projectArt = computed(() => projectAppearance(projects.value))
 const routeReady = computed(() => route.matched.length > 0)
 const snapshotTargetReady = computed(() => {
   const value = snapshot.value
@@ -123,15 +123,18 @@ function reportRail() {
     railReportFrame = 0
     const rail = document.getElementById('workbench-rail')
     if (!rail && !piWorkspace.value) return
-    const width = Math.ceil(rail?.getBoundingClientRect().width ?? 0)
+    const projectRail = canExpandRail.value ? document.getElementById('workbench-project-rail') : null
+    const width = Math.ceil((rail?.getBoundingClientRect().width ?? 0) + (projectRail?.getBoundingClientRect().width ?? 0))
     if (reportedRailWidth !== width && reportTerminalRailWidth(width)) reportedRailWidth = width
   })
 }
 function observeRail() {
   if (!railObserver) return
   const rail = document.getElementById('workbench-rail')
+  const projectRail = document.getElementById('workbench-project-rail')
   railObserver.disconnect()
   if (rail) railObserver.observe(rail)
+  if (projectRail) railObserver.observe(projectRail)
   reportRail()
 }
 function refreshCurrentPage() {
@@ -166,17 +169,18 @@ watch(() => route.path, (_path, previous) => {
   if (previous !== '/') focusMain()
 }, { flush: 'post' })
 watch([pageMotionKey, surface, preferredMotion], ([key, element, preference], [previousKey, previousElement]) => {
+  clearGlassHighlight()
   pageMotion?.cancel()
   pageMotion = undefined
   // Only animate navigation within the mounted surface. First paint and loaded data show immediately.
   if (!element?.animate || element !== previousElement || preference !== 'no-preference' || key === previousKey) return
   const enteringAgent = piWorkspace.value
-  const keyframes = enteringAgent
-    ? [{ opacity: .25, scale: .99 }, { opacity: 1, scale: 1 }]
-    : [{ opacity: .9 }, { opacity: 1 }]
-  pageMotion = element.animate(keyframes, {
-    duration: enteringAgent ? 220 : 145,
-    easing: 'cubic-bezier(.2, .72, .24, 1)'
+  pageMotion = element.animate([
+    { opacity: enteringAgent ? .68 : .82, transform: 'translateY(6px)' },
+    { opacity: 1, transform: 'none' },
+  ], {
+    duration: enteringAgent ? 270 : 210,
+    easing: 'cubic-bezier(.16, 1, .3, 1)'
   })
 }, { flush: 'post' })
 onMounted(() => {
@@ -187,7 +191,7 @@ onMounted(() => {
     observeRail()
   }
 })
-watch(piWorkspace, observeRail, { flush: 'post' })
+watch([piWorkspace, canExpandRail], observeRail, { flush: 'post' })
 watch([routeReady, lightweight], ([ready, compact]) => {
   requireSnapshot(ready && !compact)
 }, { immediate: true })
@@ -222,16 +226,19 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
 </script>
 <template>
   <TooltipProvider :delay-duration="220">
-    <div class="app-shell" :data-rail-collapsed="railCollapsed" :data-terminal-mode="terminalMode">
+    <div
+      class="app-shell"
+      :data-rail-collapsed="railCollapsed"
+      :data-project-rail-compact="!canExpandRail"
+      :data-terminal-mode="terminalMode"
+      @pointermove.passive="moveGlassHighlight"
+      @pointerleave="clearGlassHighlight"
+    >
       <a v-show="!terminalMaximized" class="skip-link" href="#main" @click.prevent="focusMain">跳到主内容</a>
       <WorkbenchRail
         v-if="!piWorkspace"
         :collapsed="railCollapsed"
         :can-toggle="canExpandRail"
-        :recent-projects="recentProjects"
-        :current-project="currentProject"
-        :projects-loading="!expired && (catalogLoading || (!catalog && !snapshot && !catalogError))"
-        :projects-error="!expired && !!catalogError && !catalog && !snapshot"
         :agent-target="agentTarget"
         :show-refresh="!isHome"
         :refresh-busy="manualRefreshBusy"
@@ -239,8 +246,18 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
         :terminal-url="terminalOpen"
         :terminal-visible="terminalMode !== 'hidden'"
         @refresh="refreshCurrentPage"
-        @retry-projects="refreshCatalog()"
         @toggle-collapse="railPreference = !railCollapsed"
+      />
+      <WorkbenchProjectRail
+        v-if="!piWorkspace"
+        v-show="!terminalMaximized || canExpandRail"
+        :recent-projects="projectArt.recentProjects"
+        :icon-for="projectArt.iconFor"
+        :current-project="currentProject"
+        :compact="!canExpandRail"
+        :loading="!expired && (catalogLoading || (!catalog && !snapshot && !catalogError))"
+        :error="!expired && !!catalogError && !catalog && !snapshot"
+        @retry="refreshCatalog()"
       />
       <main
         id="main"
@@ -301,7 +318,12 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
 </template>
 
 <style scoped>
+.app-shell {
+  --workbench-project-rail-width: 64px;
+  --workbench-content-start: calc(var(--workbench-rail-width) + var(--workbench-project-rail-width));
+}
 .app-shell[data-rail-collapsed='true'] { --workbench-rail-width: 62px; }
+.app-shell[data-project-rail-compact='true'] { --workbench-content-start: var(--workbench-rail-width); }
 .app-shell[data-terminal-mode='maximized'] > main { visibility: hidden; }
 @media (prefers-reduced-motion: no-preference) {
   .app-shell > .main {
@@ -329,7 +351,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
   border-radius: 0;
   pointer-events: none;
 }
-.main .workbench-route-progress { inset-inline-start: var(--workbench-rail-width); }
+.main .workbench-route-progress { inset-inline-start: var(--workbench-content-start); }
 .workbench-route-progress :deep([data-slot='progress-indicator']) {
   width: 29%;
   opacity: .85;

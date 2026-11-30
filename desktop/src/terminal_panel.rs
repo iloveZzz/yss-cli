@@ -11,9 +11,7 @@ const DEFAULT_RATIO: f64 = 0.4;
 const WORKBENCH_MIN_WIDTH: f64 = 560.0;
 const TERMINAL_MIN_WIDTH: f64 = 360.0;
 const COMPACT_RAIL_WIDTH: u16 = 62;
-const EXPANDED_RAIL_WIDTH: u16 = 168;
 const MIN_RAIL_EXPANSION_WIDTH: f64 = 720.0;
-const DEFAULT_RAIL_EXPANSION_WIDTH: f64 = 880.0;
 const UNKNOWN_RAIL_WIDTH: u16 = u16::MAX;
 
 #[derive(Deserialize, Serialize)]
@@ -144,11 +142,10 @@ impl Surface {
         let logical_width = f64::from(size.width) / scale;
         let rail_viewport = RailViewport {
             can_expand: logical_width >= MIN_RAIL_EXPANSION_WIDTH,
-            default_collapsed: logical_width < DEFAULT_RAIL_EXPANSION_WIDTH,
+            default_collapsed: true,
         };
         let rail = match reported_rail_width {
-            UNKNOWN_RAIL_WIDTH if rail_viewport.default_collapsed => COMPACT_RAIL_WIDTH,
-            UNKNOWN_RAIL_WIDTH => EXPANDED_RAIL_WIDTH,
+            UNKNOWN_RAIL_WIDTH => COMPACT_RAIL_WIDTH,
             width => width,
         };
         let rail_width =

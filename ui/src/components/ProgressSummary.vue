@@ -60,6 +60,7 @@ const completionLabel = computed(() => {
     :class="{ compact }"
     :role="compact ? undefined : 'region'"
     :aria-label="compact ? undefined : '自动进展摘要'"
+    :data-glass-surface="compact ? undefined : ''"
   >
     <div class="summary-main">
       <div class="summary-heading">

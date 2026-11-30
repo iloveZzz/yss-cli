@@ -128,7 +128,7 @@ function all() {
     <WorkbenchBreadcrumb title="规格管理" />
     <RouterLink to="/projects" class="text-link">关联更多 Spec ↗</RouterLink>
   </div>
-  <Card class="spec-query gap-0 p-0 shadow-none" role="region" aria-label="Spec 查询与视图">
+  <Card class="spec-query gap-0 p-0 shadow-none" role="region" aria-label="Spec 查询与视图" data-glass-surface>
     <div class="query-toolbar">
       <SavedViews
         :query="filters"
@@ -208,7 +208,7 @@ function all() {
         <Button type="button" variant="ghost" @click="all">显示已关闭与停用</Button>
       </EmptyContent>
     </Empty>
-    <Card v-else-if="result.items.length" class="panel result-list gap-0 p-0 shadow-none" data-workbench-reveal>
+    <Card v-else-if="result.items.length" class="panel result-list gap-0 p-0 shadow-none" data-workbench-reveal data-glass-surface>
       <WorkItemRows :items="result.items" :refreshing="loading && !loadingMore" />
       <div v-if="!confirmationUpdating && result.total > result.items.length" class="load-more">
         <Button type="button" variant="outline" :disabled="loading || !writable" @click="loadMore()">

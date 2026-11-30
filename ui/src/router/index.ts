@@ -65,7 +65,8 @@ router.beforeEach((to, from) => {
     delete query.taskId
     changed = true
   }
-  if ((Array.isArray(query.tab) ? query.tab : [query.tab]).includes('tasks')) {
+  const tabs = Array.isArray(query.tab) ? query.tab : [query.tab]
+  if (tabs.includes('tasks') || (to.meta.specDetail && tabs.includes('run'))) {
     delete query.tab
     changed = true
   }

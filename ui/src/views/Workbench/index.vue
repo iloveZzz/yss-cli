@@ -142,7 +142,7 @@ function selectFocus(value: string | number) {
       <ActiveJobs />
     </div>
     <div v-if="ready" class="home-layout">
-      <section class="panel progress-section" aria-labelledby="progress-heading">
+      <section class="panel progress-section" aria-labelledby="progress-heading" data-glass-surface>
         <div class="home-panel-heading">
           <h2 id="progress-heading">Spec 推进</h2>
           <RouterLink class="home-panel-link" :to="{ path: '/specs', query: focus.query }" :aria-label="`查看筛选列表 · ${focus.label}`">
@@ -179,7 +179,7 @@ function selectFocus(value: string | number) {
           </TabsContent>
         </Tabs>
       </section>
-      <aside v-if="recent.length || activity.length" class="panel recent-panels" aria-label="近期动态">
+      <aside v-if="recent.length || activity.length" class="panel recent-panels" aria-label="近期动态" data-glass-surface>
         <section v-if="recent.length" class="recent-panel" aria-labelledby="recent-heading">
           <header class="recent-heading">
             <FileClock :size="15" aria-hidden="true" />

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, shallowRef, useTemplateRef } from 'vue'
-import { FolderClosed, Search } from '@lucide/vue'
+import { Search } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -12,6 +12,7 @@ import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import { registerWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
+import { projectAppearance } from '@/lib/project-icons'
 import ProjectForm from './components/ProjectForm.vue'
 import HomeManager from './components/HomeManager.vue'
 import { useProjectDirectoryChecks } from './useProjectDirectoryChecks'
@@ -43,7 +44,12 @@ const projects = computed(() => {
   )
 })
 const { directoryCheck, refreshDirectories, checking } = useProjectDirectoryChecks(() => projects.value)
-const projectCards = computed(() => projects.value.map((project) => ({ project, directory: directoryCheck(project) })))
+const projectArt = computed(() => projectAppearance(catalog.value?.projects ?? []))
+const projectCards = computed(() => projects.value.map((project) => ({
+  project,
+  directory: directoryCheck(project),
+  icon: projectArt.value.iconFor(project.id),
+})))
 const hasDirectoryErrors = computed(() => projectCards.value.some(({ directory }) => directory?.available === null))
 
 registerWorkbenchRouteReads({
@@ -121,10 +127,12 @@ async function retryRead(event: MouseEvent, action: () => Promise<unknown>) {
         aria-labelledby="local-projects-heading"
         :aria-busy="catalogLoading"
       >
-        <li v-for="{ project, directory } in projectCards" :key="project.id" class="project-list-item">
-          <article class="local-project-card">
+        <li v-for="{ project, directory, icon } in projectCards" :key="project.id" class="project-list-item">
+          <article class="local-project-card" data-glass-surface :data-inactive="!project.active">
             <header class="project-card-header">
-              <span class="project-card-icon" aria-hidden="true"><FolderClosed :size="19" /></span>
+              <span class="project-card-icon" :style="{ '--project-icon-tone': icon.tone }">
+                <img :src="icon.src" alt="" width="46" height="46" loading="lazy" decoding="async" draggable="false" />
+              </span>
               <div class="project-card-identity">
                 <h3 :title="project.name">
                   <RouterLink :to="`/projects/${project.id}`" class="project-name">{{ project.name }}</RouterLink>
@@ -227,16 +235,22 @@ async function retryRead(event: MouseEvent, action: () => Promise<unknown>) {
 .local-project-card {
   display: grid;
   grid-template-rows: auto 1fr auto;
-  gap: 10px;
+  gap: 11px;
   inline-size: 100%;
   min-inline-size: 0;
   padding: 14px;
   background: var(--workbench-glass-card);
+  background-image: linear-gradient(153deg, #fff, transparent 56%, rgb(228 232 240 / 48%));
   border: 1px solid var(--workbench-glass-edge);
   border-radius: var(--brand-border-radius-lg);
+  box-shadow: var(--workbench-glass-rim), 0 2px 4px -3px rgb(47 56 75 / 22%), 0 10px 20px -14px rgb(50 60 82 / 27%);
+}
+.local-project-card:focus-within {
+  border-color: var(--yss-colors-border-control);
+  box-shadow: var(--workbench-glass-card-raised);
 }
 .project-list-skeleton :deep(.skeleton-card) {
-  min-block-size: 144px;
+  min-block-size: 168px;
 }
 .project-card-header, .project-card-footer {
   display: flex;
@@ -247,12 +261,16 @@ async function retryRead(event: MouseEvent, action: () => Promise<unknown>) {
   display: grid;
   place-items: center;
   flex: none;
-  inline-size: 36px;
-  block-size: 36px;
-  border-radius: var(--brand-border-radius);
-  background: var(--yss-colors-primary-bg);
-  color: var(--yss-color-primary-control);
+  inline-size: 54px;
+  block-size: 54px;
+  border: 1px solid var(--workbench-glass-edge);
+  border-radius: 14px;
+  background: var(--brand-color-fill-secondary);
+  background-image: linear-gradient(145deg, rgb(255 255 255 / 86%), color-mix(in srgb, var(--project-icon-tone) 28%, #eff0f4));
+  box-shadow: inset 1px 2px 5px rgb(59 73 96 / 10%), inset 0 -1px 0 rgb(255 255 255 / 96%);
 }
+.project-card-icon img { object-fit: contain; }
+.local-project-card[data-inactive='true'] .project-card-icon img { opacity: .62; }
 .project-card-identity {
   display: grid;
   justify-items: start;
@@ -272,6 +290,12 @@ async function retryRead(event: MouseEvent, action: () => Promise<unknown>) {
 .project-name:hover, .project-name:focus-visible {
   color: var(--yss-color-primary-control);
   text-decoration: underline;
+  text-underline-offset: .16em;
+}
+.project-name:focus-visible {
+  outline: 2px solid var(--yss-color-primary-control);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 .project-name, .project-card-path {
   display: -webkit-box;
@@ -289,10 +313,39 @@ async function retryRead(event: MouseEvent, action: () => Promise<unknown>) {
 .project-card-footer {
   justify-content: space-between;
   flex-wrap: wrap;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--workbench-glass-edge);
 }
 .project-spec-count {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .local-project-card {
+    transition: transform var(--workbench-motion-panel) var(--workbench-motion-ease),
+      box-shadow var(--workbench-motion-panel) var(--workbench-motion-ease),
+      border-color var(--workbench-motion-fast);
+  }
+  .project-card-icon img {
+    transition: transform var(--workbench-motion-panel) var(--workbench-motion-ease);
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .local-project-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--yss-colors-border-control);
+    box-shadow: var(--workbench-glass-card-raised);
+  }
+  .local-project-card:hover .project-card-icon img { transform: translateY(-2px) scale(1.05); }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .local-project-card,
+  .local-project-card:is(:hover, :focus-within),
+  .project-card-icon {
+    background-image: none;
+    box-shadow: none;
+    border-color: var(--yss-colors-border-control);
+  }
 }
 @media (width < 720px) {
   .project-search [data-slot='input'] { font-size: 16px; }

@@ -35,7 +35,6 @@ import LifecyclePanel from './components/LifecyclePanel.vue'
 import ContentPanel from './components/ContentPanel.vue'
 import ResourceViewer from './components/ResourceViewer.vue'
 import PagedHistory from './components/PagedHistory.vue'
-import AgentLauncher from './components/AgentLauncher.vue'
 import { contentReminders } from '@/services/workbench-content'
 import { isWebLink } from './schemas/markdown'
 const route = useRoute()
@@ -53,7 +52,6 @@ const tabs = [
   { id: 'lifecycle', label: '生命周期' },
   { id: 'resources', label: '关联资源' },
   { id: 'development', label: '研发关联' },
-  { id: 'run', label: '运行 Pi Agent' },
   { id: 'history', label: '变更历史' },
   { id: 'settings', label: '设置' }
 ]
@@ -463,12 +461,6 @@ async function copyPath(path: string) {
       </TabsContent>
       <TabsContent value="development" as="section">
         <ExternalLinks v-if="tab === 'development'" :project-id="spec.record.projectId" :spec-id="spec.record.id" />
-      </TabsContent>
-      <TabsContent value="run" as="section">
-        <AgentLauncher
-          :spec-id="spec.record.id"
-          :lifecycle-stage="launchStage"
-        />
       </TabsContent>
       <TabsContent value="history" as="section">
         <PagedHistory v-if="tab === 'history'" :spec-id="spec.record.id" />
