@@ -240,4 +240,3 @@ onUnmounted(() => {
 .restore-form code { overflow-wrap: anywhere; }
 @media (max-width: 650px) { .restore-project { grid-template-columns: minmax(0, 1fr); } }
 </style>
-
