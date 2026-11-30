@@ -573,8 +573,17 @@ impl<'a> Baseline<'a> {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct InputScope {
+    pub target: String,
+    pub paths: Vec<String>,
+    pub scope_ref: Option<String>,
+    pub reviewed: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Assessment {
+    pub input_scopes: Vec<InputScope>,
     pub digest: Option<String>,
     pub observed_digest: Option<String>,
     pub review_digest: Option<String>,
@@ -716,6 +725,16 @@ pub(super) fn assess(
         if reference {
             continue;
         }
+        if resource.target_type == TargetType::Local {
+            result.input_scopes.push(InputScope {
+                target: path.clone(),
+                paths: raw
+                    .as_ref()
+                    .map_or_else(|_| Vec::new(), |group| group.material.paths.clone()),
+                scope_ref: binding.and_then(|binding| binding.scope_ref.clone()),
+                reviewed: false,
+            });
+        }
         let observed = raw.and_then(|group| {
             if let Some((section, reference)) = section {
                 let (_, bytes) = &group.blobs[0];
@@ -836,6 +855,14 @@ pub(super) fn assess(
         let differs = old.is_some_and(|m| Some(&m.digest) != live_digest.as_ref());
         if let Some(mut group) = frozen.then(|| baseline.as_ref()?.group(path)).flatten() {
             if differs {
+                if retained.is_some()
+                    && let Some(scope) = result
+                        .input_scopes
+                        .iter_mut()
+                        .find(|scope| scope.target == *path)
+                {
+                    scope.reviewed = true;
+                }
                 let kind = if dependency && retained.is_none() {
                     MaterialChangeKind::DependencyReview
                 } else if observed.is_err() && retained.is_none() {
@@ -928,6 +955,22 @@ pub(super) fn assess(
                     observed_digest: None,
                 });
             }
+        }
+    }
+    for scope in &mut result.input_scopes {
+        if let Some(adopted) = result
+            .materials
+            .iter()
+            .find(|material| material.target == scope.target)
+        {
+            scope.paths.extend(adopted.paths.iter().cloned());
+            // The frozen preview preserves sibling HTML entries for navigation.
+            // Each registered entry is a separate material for explicit file impact.
+            scope.paths.retain(|path| {
+                path == &scope.target || !path.to_ascii_lowercase().ends_with(".html")
+            });
+            scope.paths.sort_unstable();
+            scope.paths.dedup();
         }
     }
     root.revalidate()?;

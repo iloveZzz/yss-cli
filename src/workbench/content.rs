@@ -413,6 +413,7 @@ fn inspect_source(
         observed_artifact_digest: None,
         material_review_digest: None,
         material_changes: Vec::new(),
+        material_inputs: Vec::new(),
     };
     let mut assessment = None;
     let read = (|| -> Result<()> {
@@ -521,6 +522,7 @@ fn inspect_source(
         view.material_review_digest
             .clone_from(&resolved.review_digest);
         view.material_changes.clone_from(&resolved.changes);
+        view.material_inputs.clone_from(&resolved.input_scopes);
         view.blockers.extend(resolved.blockers.iter().cloned());
         assessment = Some(resolved);
         if meta.content_status != SourceContentStatus::Ready {

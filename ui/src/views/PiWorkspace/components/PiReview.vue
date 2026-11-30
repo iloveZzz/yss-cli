@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
+import RelatedSpecImpact from '@/components/RelatedSpecImpact.vue'
 import { ApiError, errorMessage } from '@/services/workbench'
 import { requestId } from '@/services/workbench-platform'
 import {
@@ -345,6 +346,13 @@ function dismiss() {
               <Button v-if="jobId !== latestId" type="button" size="sm" variant="ghost" @click="emit('latest')">查看最新成果</Button>
             </div>
             <p v-if="diff" class="pi-file-basis">核对版本 {{ diff.reviewToken.slice(0, 10) }}</p>
+            <RelatedSpecImpact
+              v-if="diff && !running"
+              :key="diff.reviewToken"
+              :spec-id="specId"
+              :run-id="runId"
+              :job-id="jobId"
+            />
             <p v-if="direct && running && latestId === jobId" class="pi-file-basis" role="status">本轮结束后可查看运行期间的文件变化。</p>
             <p v-if="direct && run?.snapshotError && latestId === jobId" class="pi-issue" role="status">{{ run.snapshotError }}</p>
             <p v-if="error" class="pi-issue" role="alert">

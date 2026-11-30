@@ -3340,6 +3340,38 @@ pub fn round_diff(
     })
 }
 
+pub(super) fn round_impact_paths(
+    shared: &Arc<Mutex<Store>>,
+    run_id: &str,
+    job_id: Option<&str>,
+    cancel: &Cancellation,
+) -> Result<(String, Option<Vec<super::impact::ChangedPath>>)> {
+    let (run, historical) = load_round(&mut *lock_store(shared)?, run_id, job_id)?;
+    if !reviewable(&run) {
+        return Ok((run.spec_id, None));
+    }
+    let direct = run.workspace_mode == WorkspaceMode::Direct;
+    let diff = describe_diff(&run, historical, cancel)?;
+    let paths = diff
+        .files
+        .into_iter()
+        .filter(|file| {
+            if direct {
+                file.initial != file.result
+            } else {
+                file.accepted
+                    && file.reviewed_before_known
+                    && file.reviewed_before_descriptor != file.result
+            }
+        })
+        .map(|file| super::impact::ChangedPath {
+            project_id: file.project_id,
+            path: file.path,
+        })
+        .collect();
+    Ok((run.spec_id, Some(paths)))
+}
+
 pub(super) fn compact_round_diff(
     shared: &Arc<Mutex<Store>>,
     run_id: &str,

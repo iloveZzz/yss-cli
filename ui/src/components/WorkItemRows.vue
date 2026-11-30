@@ -5,6 +5,7 @@ import { Empty, EmptyDescription } from '@/components/ui/empty'
 import { useRoute } from 'vue-router'
 import StatusBadge from './StatusBadge.vue'
 import ProgressSummary from './ProgressSummary.vue'
+import RelatedSpecImpact from './RelatedSpecImpact.vue'
 import TableLoadingOverlay from './TableLoadingOverlay.vue'
 import { dateLabel, stages, contentStatuses, evidenceSyncKey, validityLabels } from '@/services/workbench'
 import type { CompactWorkItem } from '@/services/workbench-read'
@@ -115,6 +116,10 @@ function sync(item: CompactWorkItem) {
           </TableCell>
           <TableCell class="item-next">
             <ProgressSummary :progress="item.progress" :review-to="review(item)" :sync-to="sync(item)" compact />
+            <RelatedSpecImpact
+              v-if="item.entity === 'spec' && item.active && (item.progress?.goalVersion || item.materialReview)"
+              :spec-id="item.specId"
+            />
           </TableCell>
           <TableCell class="item-updated">
             <time :datetime="item.updatedAt">{{ dateLabel(item.updatedAt) }}</time>

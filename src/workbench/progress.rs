@@ -1977,7 +1977,7 @@ fn omits_scoped_dependency(report: &ReportRecord) -> bool {
         && report.checked_inputs.is_empty()
 }
 
-fn latest_report<'a>(
+pub(super) fn latest_report<'a>(
     records: &'a ProgressRecords,
     spec_id: &str,
     goal: Option<&GoalRecord>,
