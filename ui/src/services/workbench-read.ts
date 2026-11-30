@@ -78,6 +78,7 @@ export function withSavedContentConfirmation(item: CompactWorkItem): CompactWork
 }
 
 export type WorkbenchJob = Pick<JobRecord, 'id' | 'title' | 'roots' | 'status' | 'updatedAt'>
+export type WorkbenchJobs = Group<WorkbenchJob> & { version: string }
 
 export interface ReminderItem {
   specId: string
@@ -118,7 +119,13 @@ export interface CompactWorkPage extends ProjectionState {
 }
 
 export const loadWorkbenchJobs = (signal?: AbortSignal) =>
-  apiRequest<Group<WorkbenchJob> & { version: string }>('/api/workbench/jobs', { signal })
+  apiRequest<WorkbenchJobs>('/api/workbench/jobs', { signal })
+
+export const setWorkbenchJobDismissed = (job: WorkbenchJob, dismissed: boolean, signal: AbortSignal) =>
+  apiRequest<WorkbenchJobs>(`/api/workbench/jobs/${encodeURIComponent(job.id)}/visibility`, {
+    body: { expectedUpdatedAt: job.updatedAt, dismissed },
+    signal
+  })
 
 export const loadWorkbenchCatalog = (signal?: AbortSignal) =>
   apiRequest<WorkbenchCatalog>('/api/workbench/catalog', { signal })

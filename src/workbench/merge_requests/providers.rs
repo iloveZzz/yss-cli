@@ -261,6 +261,26 @@ pub(super) fn configured_origin(value: &str, protocol: &str) -> Option<String> {
     Some(url.origin().ascii_serialization())
 }
 
+pub(super) fn configured_api_origin(
+    hostname: &str,
+    authority: &str,
+    protocol: &str,
+) -> Option<String> {
+    let protocol = if protocol.is_empty() {
+        "https"
+    } else {
+        protocol
+    };
+    let authority = if authority.is_empty() {
+        hostname
+    } else {
+        authority
+    };
+    let origin = configured_origin(authority, protocol)?;
+    let url = Url::parse(&origin).ok()?;
+    (url.scheme() == protocol).then_some(origin)
+}
+
 pub(super) fn credentials(
     platform: Platform,
 ) -> (
@@ -367,17 +387,7 @@ pub(in crate::workbench) fn get(
             Platform::Gitlab => cli_setting(&executable, hostname, "api_protocol", cancel)?,
         };
         let api_host = cli_setting(&executable, hostname, "api_host", cancel)?;
-        let protocol = if protocol.is_empty() {
-            "https"
-        } else {
-            &protocol
-        };
-        let api_host = if api_host.is_empty() {
-            hostname
-        } else {
-            &api_host
-        };
-        if configured_origin(api_host, protocol).as_deref() != Some(&repo.origin) {
+        if configured_api_origin(hostname, &api_host, &protocol).as_deref() != Some(&repo.origin) {
             return Err(read_error(
                 "authentication",
                 "本机平台连接的 API 协议或端口与仓库实例不一致",

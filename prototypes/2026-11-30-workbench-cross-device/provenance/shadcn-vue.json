@@ -1,0 +1,181 @@
+{
+  "schema_version": 1,
+  "repository": "https://github.com/unovue/shadcn-vue",
+  "revision": "67c9a3926dc0a854507b325c6337ff2210d16379",
+  "component_groups": [
+    "badge",
+    "button",
+    "dialog",
+    "input",
+    "label",
+    "select",
+    "textarea"
+  ],
+  "components": [
+    {
+      "path": "ui/badge/Badge.vue",
+      "digest": "sha256:248ec80e93ea910c072e08139bd1ebf881b1c6db9fb1b7960fd07079550c9880",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/badge/Badge.vue"
+    },
+    {
+      "path": "ui/badge/index.ts",
+      "digest": "sha256:40059c209ec5a43b52aed1339767bfb9801d76a837aeed9b5a6991608c501c67",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/badge/index.ts"
+    },
+    {
+      "path": "ui/button/Button.vue",
+      "digest": "sha256:7e4d659bcbdf16b9b3c2bf95d60d4fcf16318352696570c77aab19d45dadb3da",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/button/Button.vue"
+    },
+    {
+      "path": "ui/button/index.ts",
+      "digest": "sha256:1710820182b3f7c91823da7f4f516026a124ec86f7a3a10a96fb55e518f12b41",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/button/index.ts"
+    },
+    {
+      "path": "ui/dialog/Dialog.vue",
+      "digest": "sha256:e42a0978a57dd1891ed40778e9c77f8b2feec3dd35ba1dd8acbb44c4f229f050",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/dialog/Dialog.vue"
+    },
+    {
+      "path": "ui/dialog/DialogClose.vue",
+      "digest": "sha256:bd8526926a98c67f0efd358693eca331252271bf6ad78cd99abacf51184025c4",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/dialog/DialogClose.vue"
+    },
+    {
+      "path": "ui/dialog/DialogContent.vue",
+      "digest": "sha256:eea7b8eb53d3c388bd9d8bad31b6471f55ce23b99f38b648ac8eaa643f7ecb54",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/dialog/DialogContent.vue"
+    },
+    {
+      "path": "ui/dialog/DialogDescription.vue",
+      "digest": "sha256:5f1233f040ed8a31d457b5cbb598e5da6a496be434fb60ae8c446626bedf7229",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/dialog/DialogDescription.vue"
+    },
+    {
+      "path": "ui/dialog/DialogFooter.vue",
+      "digest": "sha256:143b9d846a19357489463ffa36d13642e74e4766c3398175db38aa55cd9a5ee0",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/dialog/DialogFooter.vue"
+    },
+    {
+      "path": "ui/dialog/DialogHeader.vue",
+      "digest": "sha256:4fb8d011323046b26b423149fd0b074e47dd6db2eebf0d0aa8882694ee15923c",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/dialog/DialogHeader.vue"
+    },
+    {
+      "path": "ui/dialog/DialogOverlay.vue",
+      "digest": "sha256:96fb4ff64453bf12b9270463b6b9e87b79d5d7850a54ba4831c7f01f5780dbdf",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/dialog/DialogOverlay.vue"
+    },
+    {
+      "path": "ui/dialog/DialogScrollContent.vue",
+      "digest": "sha256:c63d9fd935f3532801d7e61f32e424c357b97ae0504c1e0c7114d66cab2ca56b",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/dialog/DialogScrollContent.vue"
+    },
+    {
+      "path": "ui/dialog/DialogTitle.vue",
+      "digest": "sha256:f64ee2c636574aa9a9aef7a602ded7e55426a7f4f105ecf58d7f225465fd1e36",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/dialog/DialogTitle.vue"
+    },
+    {
+      "path": "ui/dialog/DialogTrigger.vue",
+      "digest": "sha256:6458b0ad97b9f9345942869d84a3b8a6ed22bc545760f5bd95d4949dadc0fae6",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/dialog/DialogTrigger.vue"
+    },
+    {
+      "path": "ui/dialog/index.ts",
+      "digest": "sha256:0eb610cf650df70f213447e4d86f818c22f3785f72dccbaf0d88b411c210b9bc",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/dialog/index.ts"
+    },
+    {
+      "path": "ui/input/Input.vue",
+      "digest": "sha256:795ead249ae5067c44f117346ed42fdc765aa13254245b4ac6e65fd61f272c1d",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/input/Input.vue"
+    },
+    {
+      "path": "ui/input/index.ts",
+      "digest": "sha256:ba728db29f97b894318836d094705b34c0f792352548189703224c694d29ed5b",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/input/index.ts"
+    },
+    {
+      "path": "ui/label/Label.vue",
+      "digest": "sha256:6bb2e95050b07a34bd6bdd743f78717c05f44b87e76f4540bc867605651a40c6",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/label/Label.vue"
+    },
+    {
+      "path": "ui/label/index.ts",
+      "digest": "sha256:66c26173360bc6213b18473375aaa22debd4cc493f26e5331a6087851ff03ec7",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/label/index.ts"
+    },
+    {
+      "path": "ui/select/Select.vue",
+      "digest": "sha256:0a100251a7ad449679f49b078f613492940b05de92f744e8ca072fa6acadf8fa",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/select/Select.vue"
+    },
+    {
+      "path": "ui/select/SelectContent.vue",
+      "digest": "sha256:1958bd988275cb4924641cb4b5419965835d0d819b1b1b18b51cabca7c4e5c5a",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/select/SelectContent.vue"
+    },
+    {
+      "path": "ui/select/SelectGroup.vue",
+      "digest": "sha256:d75787597511f18b2f879d53c83a2d17776ebd010802cf35dad4f593ce9a6a09",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/select/SelectGroup.vue"
+    },
+    {
+      "path": "ui/select/SelectItem.vue",
+      "digest": "sha256:ce56735858e28ecc189b0b11f0048b2b0e37563759a9d12d1815ab753c07a916",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/select/SelectItem.vue"
+    },
+    {
+      "path": "ui/select/SelectItemText.vue",
+      "digest": "sha256:76ad26caa4ad1a8c9cd25a5c69edeaca4e30de90551f3d16ef405eed821b023a",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/select/SelectItemText.vue"
+    },
+    {
+      "path": "ui/select/SelectLabel.vue",
+      "digest": "sha256:84b0cac44a84651e85a0e9c0b2d15c42745d4ff2a2b3135fccec9e345a45293a",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/select/SelectLabel.vue"
+    },
+    {
+      "path": "ui/select/SelectScrollDownButton.vue",
+      "digest": "sha256:f2482084f7a3d2e7184be6af5ddaa2ec8077cd84bfc9fd5cdb9b07137a3b3c1b",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/select/SelectScrollDownButton.vue"
+    },
+    {
+      "path": "ui/select/SelectScrollUpButton.vue",
+      "digest": "sha256:e5d43cce73a072d935030301ef96536110220e2a8b2781fb18c8a76f49042eff",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/select/SelectScrollUpButton.vue"
+    },
+    {
+      "path": "ui/select/SelectSeparator.vue",
+      "digest": "sha256:f887abb6d2698bd87538c1d44189870074b4706356ab2a18c1960b5b42c38789",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/select/SelectSeparator.vue"
+    },
+    {
+      "path": "ui/select/SelectTrigger.vue",
+      "digest": "sha256:ffc3152eaa1b7a9bd03ae486fed4d9c451bce7c9e9c6820ac7eb6b68f31b5a60",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/select/SelectTrigger.vue"
+    },
+    {
+      "path": "ui/select/SelectValue.vue",
+      "digest": "sha256:ab6a9b14358eb3e32c3ab40f7c01ce12b7edeb1b6a459159b41ac9cce1612794",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/select/SelectValue.vue"
+    },
+    {
+      "path": "ui/select/index.ts",
+      "digest": "sha256:700c60f2ee037e450cecdb2a0ede7c992eb3260c00ec7632a204556839de2b58",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/select/index.ts"
+    },
+    {
+      "path": "ui/textarea/Textarea.vue",
+      "digest": "sha256:7dca60ac7225e5184e5e3fe9a4fa68581f4d2b5e0541881d61e5a54b89fd47a8",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/textarea/Textarea.vue"
+    },
+    {
+      "path": "ui/textarea/index.ts",
+      "digest": "sha256:9212587988979849b3bbcddebdf46d9b1f80a513c0cf92391d83c9d50b648007",
+      "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/textarea/index.ts"
+    }
+  ]
+}

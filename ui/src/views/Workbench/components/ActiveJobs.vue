@@ -4,13 +4,13 @@ import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { Alert } from '@/components/ui/alert'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '@/components/ui/table'
-import { computed, onBeforeUnmount, shallowRef, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { dateLabel, errorMessage } from '@/services/workbench'
 import { jobStatusLabels } from '@/services/workbench-platform'
-import { loadWorkbenchJobs, type WorkbenchJob } from '@/services/workbench-read'
+import { loadWorkbenchJobs, setWorkbenchJobDismissed, type WorkbenchJob, type WorkbenchJobs } from '@/services/workbench-read'
 import { useWorkbench } from '@/hooks/useWorkbench'
 const { sourceState, expired } = useWorkbench()
 const jobs = shallowRef<WorkbenchJob[]>([])
@@ -22,9 +22,21 @@ const loaded = shallowRef(false)
 const initialLoading = computed(() => !loaded.value && loading.value && pending.value !== 'poll')
 const idle = computed(() => loaded.value && !jobs.value.length && !error.value)
 const id = useId()
+const heading = useTemplateRef<HTMLElement>('heading')
+const changing = shallowRef<string>()
+const changeError = shallowRef('')
+const lastChange = shallowRef<{ job: WorkbenchJob; dismissed: boolean }>()
 let controller: AbortController | undefined
+let mutation: AbortController | undefined
 let version: string | undefined
 let invalidateWhileReading = false
+function applyPreview(value: WorkbenchJobs) {
+  jobs.value = value.items
+  total.value = value.total
+  version = value.version
+  loaded.value = true
+  error.value = ''
+}
 async function refresh(kind: 'initial' | 'retry' | 'poll') {
   if (expired.value) return
   if (controller) {
@@ -36,21 +48,17 @@ async function refresh(kind: 'initial' | 'retry' | 'poll') {
   pending.value = kind
   try {
     const value = await loadWorkbenchJobs(current.signal)
-    if (!current.signal.aborted) {
-      jobs.value = value.items
-      total.value = value.total
-      version = value.version
-      loaded.value = true
-      error.value = ''
-    }
+    if (!current.signal.aborted) applyPreview(value)
   } catch (cause) {
     if (!current.signal.aborted) error.value = errorMessage(cause)
   } finally {
-    controller = undefined
-    pending.value = null
-    if (!current.signal.aborted && invalidateWhileReading) {
-      invalidateWhileReading = false
-      if (sourceState.value?.jobsVersion !== version) void refresh('poll')
+    if (controller === current) {
+      controller = undefined
+      pending.value = null
+      if (invalidateWhileReading) {
+        invalidateWhileReading = false
+        if (!current.signal.aborted && sourceState.value?.jobsVersion !== version) void refresh('poll')
+      }
     }
   }
 }
@@ -58,7 +66,45 @@ watch(() => sourceState.value?.jobsVersion, (next) => {
   if (!loaded.value || (next !== undefined && version !== next))
     void refresh(loaded.value ? 'poll' : 'initial')
 }, { immediate: true })
-onBeforeUnmount(() => controller?.abort())
+onBeforeUnmount(() => {
+  controller?.abort()
+  mutation?.abort()
+})
+function canDismiss(job: WorkbenchJob) {
+  return job.status === 'failed' || job.status === 'recoveryRequired'
+}
+async function changeVisibility(job: WorkbenchJob, dismissed: boolean, event: MouseEvent) {
+  if (mutation || expired.value || !canDismiss(job)) return
+  const trigger = event.currentTarget
+  const wasFocused = trigger === document.activeElement
+  const current = new AbortController()
+  mutation = current
+  changing.value = job.id
+  changeError.value = ''
+  try {
+    const value = await setWorkbenchJobDismissed(job, dismissed, current.signal)
+    if (current.signal.aborted) return
+    controller?.abort()
+    controller = undefined
+    pending.value = null
+    invalidateWhileReading = false
+    applyPreview(value)
+    lastChange.value = { job, dismissed }
+    await nextTick()
+    if (wasFocused && !current.signal.aborted &&
+      (document.activeElement === trigger || document.activeElement === document.body)) {
+      heading.value?.focus({ preventScroll: true })
+    }
+  } catch (cause) {
+    if (!current.signal.aborted) {
+      changeError.value = `${dismissed ? '移除' : '撤销'}未能确认。${errorMessage(cause)}`
+      void refresh('poll')
+    }
+  } finally {
+    mutation = undefined
+    changing.value = undefined
+  }
+}
 function action(job: WorkbenchJob) {
   return job.status === 'waitingInput'
     ? '处理输入'
@@ -74,7 +120,7 @@ function action(job: WorkbenchJob) {
     <div :class="idle ? 'home-status-row' : 'section-heading jobs-heading'">
       <CircleCheck v-if="idle" class="home-status-icon" aria-hidden="true" />
       <div :class="{ 'home-status-copy': idle }">
-        <h2 :id="id">执行与待处理</h2>
+        <h2 :id="id" ref="heading" tabindex="-1">执行与待处理</h2>
         <p v-if="idle">暂无待处理的执行</p>
       </div>
       <span v-if="!idle && jobs.length < total" class="muted text-xs">已显示 {{ jobs.length }} / {{ total }} 条</span>
@@ -89,6 +135,20 @@ function action(job: WorkbenchJob) {
         {{ pending === 'retry' ? '重试中…' : '重试' }}
       </Button>
     </Alert>
+    <Alert v-if="changeError" role="alert" class="notice warning">{{ changeError }}</Alert>
+    <div class="jobs-feedback" :class="{ 'jobs-feedback-visible': lastChange }">
+      <p role="status" class="muted">
+        <template v-if="lastChange">
+          {{ lastChange.dismissed ? '已从首页移除' : '已恢复在首页显示' }}「{{ lastChange.job.title }}」
+          <template v-if="lastChange.dismissed">，可在全部执行记录中查看。</template>
+        </template>
+      </p>
+      <Button v-if="lastChange?.dismissed" type="button" variant="ghost" size="xs"
+        :disabled="changing !== undefined || expired"
+        @click="changeVisibility(lastChange.job, false, $event)">
+        {{ changing === lastChange.job.id ? '撤销中…' : '撤销' }}
+      </Button>
+    </div>
     <Card
       v-if="jobs.length"
       class="panel block gap-0 py-0 shadow-none table-scroll active-jobs"
@@ -121,7 +181,7 @@ function action(job: WorkbenchJob) {
             </TableHead>
             <TableCell>
               <Badge
-                v-if="job.status === 'failed' || job.status === 'recoveryRequired'"
+                v-if="canDismiss(job)"
                 variant="outline"
                 class="warning-text"
               >
@@ -133,9 +193,17 @@ function action(job: WorkbenchJob) {
               <time :datetime="job.updatedAt">{{ dateLabel(job.updatedAt) }}</time>
             </TableCell>
             <TableCell>
-              <RouterLink :to="`/jobs/${job.id}`" class="job-action">
-                {{ action(job) }} →
-              </RouterLink>
+              <div class="job-actions">
+                <RouterLink :to="`/jobs/${job.id}`" class="job-action">
+                  {{ action(job) }} →
+                </RouterLink>
+                <Button v-if="canDismiss(job)" type="button" variant="ghost" size="xs"
+                  :disabled="changing !== undefined || expired"
+                  :aria-label="`从执行与待处理中移除：${job.title}`"
+                  @click="changeVisibility(job, true, $event)">
+                  {{ changing === job.id ? '移除中…' : '移除' }}
+                </Button>
+              </div>
             </TableCell>
           </TableRow>
         </TableBody>
@@ -151,6 +219,9 @@ function action(job: WorkbenchJob) {
 </template>
 <style scoped>
 .jobs-heading { flex-wrap: wrap; column-gap: 10px; row-gap: 2px; }
+.job-actions, .jobs-feedback { display: flex; align-items: center; gap: 8px; }
+.jobs-feedback { flex-wrap: wrap; font-size: 12px; }
+.jobs-feedback-visible { padding: 4px 0; }
 .active-jobs :deep(table) {
   min-width: 620px;
   width: 100%;

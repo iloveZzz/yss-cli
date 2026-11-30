@@ -50,6 +50,8 @@ pub struct JobRecord {
     pub roots: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) home_dismissed_for: Option<String>,
     pub result: Option<Value>,
     pub error: Option<Value>,
 }
@@ -132,6 +134,10 @@ impl JobRecord {
             self.status.as_str(),
             "completed" | "failed" | "canceled" | "interrupted" | "recoveryRequired"
         )
+    }
+
+    pub(super) fn can_dismiss_from_home(&self) -> bool {
+        matches!(self.status.as_str(), "failed" | "recoveryRequired")
     }
 
     pub(super) fn interrupt(&mut self, recovery: Option<YssError>) {
@@ -1065,6 +1071,7 @@ impl JobManager {
             roots,
             created_at: at.clone(),
             updated_at: at,
+            home_dismissed_for: None,
             result: None,
             error: None,
         };

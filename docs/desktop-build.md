@@ -46,6 +46,8 @@ CI=true TAURI_BUNDLER_DMG_IGNORE_CI=true node /absolute/tauri-cli/node_modules/@
 
 DMG 背景包含同一逻辑尺寸的 1× 和 2× 图像，窗口尺寸和图标落点由 `desktop/tauri.conf.json` 配置。Tauri 在 `CI=true` 时默认跳过 Finder 布局，候选与签名构建都在打包步骤设置 `TAURI_BUNDLER_DMG_IGNORE_CI=true`，使安装窗口写入布局。打包的 macOS 会话需要允许构建进程控制 Finder。
 
+应用与安装包分别使用 `desktop/icons/icon.png` 和 `desktop/installer/icon.png` 作为图标源。Tauri 从 `bundle.icon` 中读取安装版 ICNS 作为 DMG 挂载卷图标，通过 `bundle.macOS.files` 将应用版 ICNS 放入 `.app/Contents/Resources`。Windows 应用和卸载器使用应用版 ICO，安装器和向导使用带下载标记的版本。
+
 Windows 候选使用 `x86_64-pc-windows-msvc`，先生成 `desktop/binaries/yss-x86_64-pc-windows-msvc.exe`，再将 bundle 目标改为 `nsis`。Windows 候选中用于 `yss` 的 Cargo build 使用 `RUSTFLAGS=-C target-feature=+crt-static`，在独立桌面应用构建前清除此环境变量。NSIS 使用简体中文原生向导和 YSS 安装及卸载图标，按当前用户安装，缺少 WebView2 时提供联网引导。启用防降级配置的安装器发现已有较新版本时，禁止直接覆盖安装。
 
 ## 桌面发行与 CLI latest

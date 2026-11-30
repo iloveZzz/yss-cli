@@ -111,7 +111,6 @@
 .pi-new-session { padding-block: clamp(24px, 13vh, 116px) 30px; display: grid; gap: 8px; justify-items: start; }
 .pi-new-session h2 { font-size: 23px; line-height: 1.35; letter-spacing: -.25px; overflow-wrap: anywhere; }
 .pi-new-session p { color: var(--quiet); overflow-wrap: anywhere; }
-.pi-new-session button { margin-top: 5px; }
 .pi-more-rounds { align-self: start; }
 .pi-transcript .conversation-message-label { display: none; }
 .pi-transcript .conversation-message-body {

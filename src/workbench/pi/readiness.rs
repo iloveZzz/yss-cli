@@ -153,6 +153,68 @@ fn locate_pi() -> Result<PathBuf> {
 }
 
 #[cfg(windows)]
+fn windows_pi_entry(package: &Path, expected_version: Option<&Version>) -> Option<PathBuf> {
+    let root = Root::open(package).ok()?;
+    let manifest = root
+        .read_checked_single_link(&RelPath::new("package.json").ok()?, SETTINGS_LIMIT)
+        .ok()?;
+    let metadata: Value = serde_json::from_slice(&manifest.bytes).ok()?;
+    if metadata["name"] != managed_pi::PACKAGE {
+        return None;
+    }
+    if let Some(expected) = expected_version
+        && metadata["version"]
+            .as_str()
+            .and_then(|value| Version::parse(value).ok())
+            .as_ref()
+            != Some(expected)
+    {
+        return None;
+    }
+    let bin = &metadata["bin"];
+    let entry = RelPath::new(bin.as_str().or_else(|| bin["pi"].as_str())?).ok()?;
+    if !entry.as_str().ends_with(".js") {
+        return None;
+    }
+    root.read_checked_single_link(&entry, SETTINGS_LIMIT).ok()?;
+    fs::canonicalize(root.path.join(entry.as_str())).ok()
+}
+
+#[cfg(windows)]
+fn windows_official_pi_entry(bin_dir: &Path) -> Option<PathBuf> {
+    if !bin_dir.file_name()?.eq_ignore_ascii_case("bin") {
+        return None;
+    }
+    // The upstream installer's versioned release is a sibling of bin.
+    // Read the installation data without executing a launcher from PATH.
+    let root = Root::open(&bin_dir.parent()?.join("install")).ok()?;
+    let marker = root
+        .read_checked_single_link(&RelPath::new("managed-install.json").ok()?, SETTINGS_LIMIT)
+        .ok()?;
+    let metadata: Value = serde_json::from_slice(&marker.bytes).ok()?;
+    if metadata["kind"] != "pi-managed-install"
+        || metadata["schemaVersion"] != 1
+        || metadata["layout"] != "releases-v1"
+    {
+        return None;
+    }
+    let active = root
+        .read_checked_single_link(&RelPath::new("current-version").ok()?, 256)
+        .ok()?;
+    let selected = std::str::from_utf8(&active.bytes).ok()?.trim();
+    let version = Version::parse(selected).ok()?;
+    let package = RelPath::new(format!(
+        "releases/{selected}/node_modules/{}",
+        managed_pi::PACKAGE
+    ))
+    .ok()?;
+    // Check the complete relative path from the validated installation root.
+    root.read_checked_single_link(&package.join("package.json").ok()?, SETTINGS_LIMIT)
+        .ok()?;
+    windows_pi_entry(&root.path.join(package.as_str()), Some(&version))
+}
+
+#[cfg(windows)]
 fn windows_user_pi(
     cancel: &Cancellation,
     status: &mut RuntimeStatus,
@@ -181,6 +243,7 @@ fn windows_user_pi(
             .filter(|path| path.is_absolute())
             .collect()
     };
+    let mut missing_node = false;
     for path in roots {
         let shim = path.join("pi.cmd");
         if !shim.is_file() {
@@ -190,37 +253,20 @@ fn windows_user_pi(
         if status.executable.is_none() {
             status.executable = Some(shim.to_string_lossy().into_owned());
         }
-        let package = path.join("node_modules/@earendil-works/pi-coding-agent");
-        let Ok(root) = Root::open(&package) else {
-            continue;
-        };
-        let Ok(file) = root.read_checked(&RelPath::new("package.json")?, 1024 * 1024) else {
-            continue;
-        };
-        let Ok(metadata) = serde_json::from_slice::<Value>(&file.bytes) else {
-            continue;
-        };
-        if metadata["name"] != managed_pi::PACKAGE {
-            continue;
-        }
-        let Some(entry) = metadata["bin"]["pi"].as_str() else {
-            continue;
-        };
-        let Ok(entry) = RelPath::new(entry) else {
-            continue;
-        };
-        if !entry.as_str().ends_with(".js")
-            || !matches!(root.inspect(&entry), Ok(FileSnapshot::File { .. }))
+        let (entry, standalone_node) = if let Some(entry) =
+            windows_pi_entry(&path.join("node_modules").join(managed_pi::PACKAGE), None)
         {
-            continue;
-        }
-        if root.read_checked_single_link(&entry, 1024 * 1024).is_err() {
-            continue;
-        }
-        let Ok(entry) = fs::canonicalize(root.path.join(entry.as_str())) else {
+            (entry, None)
+        } else if let Some(entry) = windows_official_pi_entry(&path) {
+            let node = env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(|path| path.join("pi-node/current/node.exe"));
+            (entry, node)
+        } else {
             continue;
         };
-        if is_protected_path(&entry, protected) {
+        if is_protected_path(&path, protected) || is_protected_path(&entry, protected) {
             validate_protected_paths(protected)?;
             return Err(not_ready(
                 "已有 Pi 位于工程或工作台数据目录中，无法安全运行",
@@ -228,26 +274,34 @@ fn windows_user_pi(
         }
         status.executable = Some(entry.to_string_lossy().into_owned());
         validate_protected_paths(protected)?;
-        if let Some(node) = windows_node(cancel, protected)? {
+        if let Some(node) = windows_node(cancel, protected, standalone_node)? {
             return Ok((node, entry));
         }
-        return Err(not_ready(
-            "已发现 Pi，但未找到可用的 Node 22.19.0 或更新版本",
-        ));
+        missing_node = true;
     }
-    Err(not_ready(if status.executable.is_some() {
-        "已发现 pi.cmd，但无法验证对应 Pi 包，请修复现有安装"
+    Err(not_ready(if missing_node {
+        "已验证 Pi 包，但未找到可用的 Node 22.19.0 或更新版本"
+    } else if status.executable.is_some() {
+        "已发现 pi.cmd，但无法验证 npm 或 Pi 官方安装目录中的包，请核对本机工具"
     } else {
         "未找到可验证的本机 Pi 包"
     }))
 }
 
 #[cfg(windows)]
-fn windows_node(cancel: &Cancellation, protected: &[PathBuf]) -> Result<Option<PathBuf>> {
+fn windows_node(
+    cancel: &Cancellation,
+    protected: &[PathBuf],
+    standalone: Option<PathBuf>,
+) -> Result<Option<PathBuf>> {
     let path = env::var_os("PATH").unwrap_or_default();
     let nodes = env::split_paths(&path)
         .filter(|path| path.is_absolute())
-        .filter_map(|path| fs::canonicalize(path.join("node.exe")).ok())
+        .map(|path| path.join("node.exe"));
+    let nodes = standalone
+        .into_iter()
+        .chain(nodes)
+        .filter_map(|path| fs::canonicalize(path).ok())
         .filter(|path| is_executable(path));
     for node in nodes {
         match validate_node(&node, cancel, protected) {

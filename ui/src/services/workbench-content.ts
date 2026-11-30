@@ -84,7 +84,8 @@ export function questionStateLabel(item: QuestionView): string {
     pendingWriteback: '待回写',
     resolved: '已解决',
     deferred: '已延期',
-    overdue: '复查到期'
+    overdue: '复查到期',
+    responseUnverified: '答复记录待核对'
   }[state]
 }
 export function canCopyQuestionResponse(item: QuestionView): boolean {
@@ -141,7 +142,8 @@ export function matchesContentReminder(item: QuestionView, kind: string): boolea
   if (kind === 'decision' || kind === 'research')
     return (state === 'open' || state === 'needsReview') && item.question.kind === kind
   if (kind === 'overdue')
-    return state === 'needsReview' || state === 'overdue' || (state === 'deferred' && !!item.response?.reviewWhen.trim())
+    return state === 'needsReview' || state === 'overdue' || state === 'responseUnverified' ||
+      (state === 'deferred' && !!item.response?.reviewWhen.trim())
   if (kind === 'writeback') return state === 'pendingWriteback'
   return kind !== 'ready'
 }

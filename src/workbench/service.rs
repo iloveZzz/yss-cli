@@ -315,6 +315,7 @@ fn snapshot(
             {
                 s.source_health = SourceHealth::Unreadable;
                 s.source_message = Some(e.message.clone());
+                s.source_problem = sources::source_problem(s, true);
             }
         }
     }

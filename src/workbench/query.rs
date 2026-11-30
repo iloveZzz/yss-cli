@@ -1,7 +1,7 @@
 use super::{
     model::*,
     progress::{ProgressBasis, ProgressSummary},
-    sources::{invalid, missing},
+    sources::{invalid, missing, source_problem},
     status,
 };
 use crate::{error::Result, fs};
@@ -68,7 +68,10 @@ pub(super) fn matches_reminder(question: &QuestionView, kind: &str) -> bool {
             question.question.kind == QuestionKind::Research
         }
         ("writeback", QuestionState::PendingWriteback) => true,
-        ("overdue", QuestionState::Overdue | QuestionState::NeedsReview) => true,
+        (
+            "overdue",
+            QuestionState::Overdue | QuestionState::NeedsReview | QuestionState::ResponseUnverified,
+        ) => true,
         ("overdue", QuestionState::Deferred) => question
             .response
             .as_ref()
@@ -144,6 +147,11 @@ pub(super) fn filter_items(snapshot: &Snapshot, request: &WorkQuery) -> Result<Q
                     s.updated_at.clone(),
                 )
             };
+            let source_problem = if use_effective {
+                spec.source_problem.clone()
+            } else {
+                source_problem(spec, false)
+            };
             items.push(WorkItem {
                 entity: WorkEntity::Spec,
                 id: s.id.clone(),
@@ -167,9 +175,8 @@ pub(super) fn filter_items(snapshot: &Snapshot, request: &WorkQuery) -> Result<Q
                 reminder_counts: reminder_counts(&spec.content),
                 needs_reconfirmation: spec.content.needs_reconfirmation,
                 material_review: spec.content.material_review(),
-                has_source_problem: spec.source_health != SourceHealth::Available
-                    || use_effective && spec.content.metadata_error.is_some()
-                    || broken(&spec.resources),
+                has_source_problem: source_problem.is_some(),
+                source_problem,
             });
         }
     }
@@ -209,6 +216,7 @@ pub(super) fn filter_items(snapshot: &Snapshot, request: &WorkQuery) -> Result<Q
                 has_source_problem: spec.source_health != SourceHealth::Available
                     || broken(&spec.resources)
                     || broken(&task.resources),
+                source_problem: source_problem(spec, false),
             });
         }
     }

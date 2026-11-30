@@ -600,7 +600,22 @@ impl PlatformApi {
                 };
                 published.overview(base)
             }
-            ("GET", ["api", "workbench", "jobs"]) => self.reads.latest().jobs(),
+            ("GET", ["api", "workbench", "jobs"]) => encode(self.reads.latest().jobs())?,
+            ("POST", ["api", "workbench", "jobs", id, "visibility"]) => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct Request {
+                    expected_updated_at: String,
+                    dismissed: bool,
+                }
+                let request: Request = decode(bytes)?;
+                encode(read_model::update_job_visibility(
+                    &self.jobs.store,
+                    id,
+                    &request.expected_updated_at,
+                    request.dismissed,
+                )?)?
+            }
             ("POST", ["api", "workbench", "refresh"]) => {
                 let minimum_observation_id = self.reads.request_refresh();
                 json!({"requested": true, "minimumObservationId": minimum_observation_id})

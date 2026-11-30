@@ -9,7 +9,8 @@ export interface ProjectRecord { id: string; name: string; rootPath: string; act
 export interface ResourceRef { kind: 'supplement' | 'prototype' | 'interaction' | 'other'; label: string; targetType: 'local' | 'web'; target: string }
 export interface SpecRecord { id: string; projectId: string; sourcePath: string; title: string; stage: Stage; status: Status; nextAction: string; blocker: string; notes: string; resources: ResourceRef[]; active: boolean; createdAt: string; updatedAt: string; lastVisitedAt: string | null }
 export interface ProjectView { sourceDirectories: string[]; record: ProjectRecord; available: boolean; message: string | null }
-export interface SpecView { progress?: ProgressSummary; content: ContentView; record: SpecRecord; sourceHealth: Health; sourceMessage: string | null; sourceModifiedAt: string | null; resources: { record: ResourceRef; health: Health | 'external'; message: string | null }[] }
+export interface SourceProblem { message: string; resourcePath?: string }
+export interface SpecView { progress?: ProgressSummary; content: ContentView; record: SpecRecord; sourceHealth: Health; sourceMessage: string | null; sourceProblem?: SourceProblem; sourceModifiedAt: string | null; resources: { record: ResourceRef; health: Health | 'external'; message: string | null }[] }
 export interface ChangeEvent { id: string; projectId: string; specId: string | null; taskId: string | null; lifecycleStage: Stage | null; at: string; changes: Record<string, { before: unknown; after: unknown }> }
 export interface Snapshot { progress: Record<string, ProgressSummary>; revision: number; readAt: string; projects: ProjectView[]; specs: SpecView[]; history: ChangeEvent[]; tasks: TaskView[]; stageRecords: StageRecord[]; savedViews: SavedView[] }
 export interface Candidate { sourcePath: string; title: string; modifiedAt: string | null; alreadyRegistered: boolean }
@@ -54,7 +55,7 @@ export interface WorkQuery {
   sort: 'updatedDesc' | 'titleAsc'
 }
 export interface SavedView {id:string;name:string;query:WorkQuery;layout:Layout;groupBy:GroupBy;createdAt:string;updatedAt:string}
-export interface WorkItem {progress?:ProgressSummary;goalState?:EffectiveGoalState;entity:WorkEntity;id:string;projectId:string;projectName:string;projectRoot?:string;specId:string;specTitle:string;sourcePath:string;title:string;stage:Stage;status:Status;nextAction:string;blocker:string;notes:string;active:boolean;updatedAt:string;hasSourceProblem:boolean;contentStatus:ContentStatus|null;reminderCounts:Record<string,number>;needsReconfirmation:boolean;materialReview?:boolean}
+export interface WorkItem {progress?:ProgressSummary;goalState?:EffectiveGoalState;entity:WorkEntity;id:string;projectId:string;projectName:string;projectRoot?:string;specId:string;specTitle:string;sourcePath:string;title:string;stage:Stage;status:Status;nextAction:string;blocker:string;notes:string;active:boolean;updatedAt:string;hasSourceProblem:boolean;sourceProblem?:SourceProblem;contentStatus:ContentStatus|null;reminderCounts:Record<string,number>;needsReconfirmation:boolean;materialReview?:boolean}
 export interface QueryResult {revision:number;readAt:string;total:number;items:WorkItem[]}
 export type TaskCounts = Record<Status | 'total',number>
 export interface LifecycleView {progressHistory?:ProgressHistory;progress?:ProgressSummary;revision:number;spec:SpecView;stages:{stage:Stage;record:StageRecord|null;taskCounts:TaskCounts}[];tasks:TaskView[];events:ChangeEvent[]}
@@ -65,7 +66,7 @@ export type ContentStatus = keyof typeof contentStatuses
 export interface ContentQuestion { id: string; title: string; kind: 'research' | 'decision'; impact: string; recommendation: string; blocking: boolean; affectedScope: string; status: 'open' | 'resolved' | 'deferred'; resolution: string; appliedDecisionId: string | null }
 export interface QuestionResponse { id: string; specId: string; questionId: string; kind: 'answer' | 'defer'; answer: string; reason: string; impact: string; excludedScope: string; reviewAt: string; reviewUtcOffsetMinutes?: number | null; reviewWhen: string; questionDigest: string; createdAt: string }
 export interface QuestionHistoryEntry { response: QuestionResponse; reason: string; sourceResolution?: string }
-export interface QuestionView { question: ContentQuestion; digest: string; state: 'open' | 'pendingWriteback' | 'resolved' | 'deferred' | 'overdue' | 'needsReview'; response: QuestionResponse | null; history?: QuestionHistoryEntry[] }
+export interface QuestionView { question: ContentQuestion; digest: string; state: 'open' | 'pendingWriteback' | 'resolved' | 'deferred' | 'overdue' | 'needsReview' | 'responseUnverified'; response: QuestionResponse | null; history?: QuestionHistoryEntry[] }
 export interface AgentQuestion extends QuestionView { usage: string }
 export interface AgentRequest { specId: string; text: string; readAt: string; projectRoot?: string; sourcePath?: string; sourceDigest?: string; dataDir?: string; progress?: ProgressSummary; goalState?: EffectiveGoalState; questions?: AgentQuestion[]; history?: QuestionHistoryEntry[] }
 export interface ConfirmationRecord { id: string; specId: string; scope: string; artifactDigest: string; createdAt: string }

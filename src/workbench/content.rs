@@ -298,6 +298,17 @@ pub(super) fn question_view(
             && !q.resolution.trim().is_empty()
         {
             QuestionState::Resolved
+        } else if records.is_empty()
+            && matches!(
+                q.status,
+                QuestionStatus::Resolved | QuestionStatus::Deferred
+            )
+            && q.applied_decision_id
+                .as_deref()
+                .is_some_and(|id| !id.trim().is_empty())
+            && !q.resolution.trim().is_empty()
+        {
+            QuestionState::ResponseUnverified
         } else {
             QuestionState::Open
         },
@@ -499,6 +510,7 @@ fn inspect_source(
                         QuestionState::PendingWriteback => "答复待 Agent 回写",
                         QuestionState::Overdue => "延期已到复查日期",
                         QuestionState::NeedsReview => "来源变化或排除范围待核对",
+                        QuestionState::ResponseUnverified => "原规格已有结论，答复记录待核对",
                         _ => "待处理",
                     }
                 )),
@@ -832,6 +844,7 @@ fn format_agent_request(
             QuestionState::Resolved if item.response.is_none() => "原规格已有研究结论，引用其依据",
             QuestionState::Resolved | QuestionState::Deferred => "已回写，仅供引用",
             QuestionState::Overdue | QuestionState::NeedsReview => "待复查，没有当前有效答复",
+            QuestionState::ResponseUnverified => "原规格已有结论，核对答复记录后再继续",
             QuestionState::Open => "待答，没有当前有效答复",
         };
         history.extend(item.history);

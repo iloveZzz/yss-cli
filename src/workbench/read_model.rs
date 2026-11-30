@@ -403,9 +403,14 @@ struct ActivitySummary {
     agent_queue_versions: BTreeMap<String, String>,
     runs: BTreeMap<String, Vec<RunActivity>>,
     external_version: String,
-    jobs: Vec<JobSummary>,
-    jobs_total: usize,
-    jobs_version: String,
+    jobs: JobPreview,
+}
+
+#[derive(Default, Serialize)]
+pub(super) struct JobPreview {
+    items: Vec<JobSummary>,
+    total: usize,
+    version: String,
 }
 
 #[derive(Serialize)]
@@ -416,6 +421,79 @@ struct JobSummary {
     status: String,
     roots: Vec<String>,
     updated_at: String,
+}
+
+impl JobPreview {
+    fn from_jobs(mut jobs: Vec<JobRecord>) -> Result<Self> {
+        fn priority(status: &str) -> u8 {
+            match status {
+                "waitingInput" => 0,
+                "recoveryRequired" => 1,
+                "failed" => 3,
+                _ => 2,
+            }
+        }
+        jobs.retain(|job| {
+            !job.terminal()
+                || job.can_dismiss_from_home()
+                    && job.home_dismissed_for.as_ref() != Some(&job.updated_at)
+        });
+        let total = jobs.len();
+        let compare_jobs = |left: &JobRecord, right: &JobRecord| {
+            priority(&left.status)
+                .cmp(&priority(&right.status))
+                .then_with(|| right.updated_at.cmp(&left.updated_at))
+                .then_with(|| left.id.cmp(&right.id))
+        };
+        if total > HOME_PREVIEW_LIMIT {
+            jobs.select_nth_unstable_by(HOME_PREVIEW_LIMIT, compare_jobs);
+            jobs.truncate(HOME_PREVIEW_LIMIT);
+        }
+        jobs.sort_by(compare_jobs);
+        let items: Vec<_> = jobs
+            .into_iter()
+            .map(|job| JobSummary {
+                id: job.id,
+                title: job.title,
+                status: job.status,
+                roots: job.roots,
+                updated_at: job.updated_at,
+            })
+            .collect();
+        let version = fingerprint(&(total, &items))?;
+        Ok(Self {
+            items,
+            total,
+            version,
+        })
+    }
+}
+
+pub(super) fn update_job_visibility(
+    store: &Arc<Mutex<Store>>,
+    id: &str,
+    updated_at: &str,
+    dismissed: bool,
+) -> Result<JobPreview> {
+    let mut store = super::jobs::lock_store(store)?;
+    let mut jobs = store.records::<JobRecord>("job")?;
+    let job = jobs
+        .iter_mut()
+        .find(|job| job.id == id)
+        .ok_or_else(|| sources::missing("执行记录不存在"))?;
+    if !job.can_dismiss_from_home() || job.updated_at != updated_at {
+        return Err(YssError::new(
+            ErrorCode::Conflict,
+            "执行状态已变化，请核对后重试",
+        ));
+    }
+    let target = dismissed.then(|| job.updated_at.clone());
+    if job.home_dismissed_for != target {
+        job.home_dismissed_for = target;
+        store.put_record("job", id, job)?;
+    }
+    drop(store);
+    JobPreview::from_jobs(jobs)
 }
 
 pub(super) struct ReadModel {
@@ -610,7 +688,7 @@ impl ReadModel {
     pub(super) fn publish_activity(
         &self,
         activities: BTreeMap<String, Vec<RunActivity>>,
-        mut jobs: Vec<JobRecord>,
+        jobs: Vec<JobRecord>,
         external_version: String,
         agent_session_versions: BTreeMap<String, String>,
         agent_queue_versions: BTreeMap<String, String>,
@@ -619,46 +697,13 @@ impl ReadModel {
             .iter()
             .map(|(id, activities)| Ok((id.clone(), fingerprint(activities)?)))
             .collect::<Result<BTreeMap<_, _>>>()?;
-        fn priority(status: &str) -> u8 {
-            match status {
-                "waitingInput" => 0,
-                "recoveryRequired" => 1,
-                "failed" => 3,
-                _ => 2,
-            }
-        }
-        jobs.retain(|job| {
-            !job.terminal() || matches!(job.status.as_str(), "failed" | "recoveryRequired")
-        });
-        let jobs_total = jobs.len();
-        let compare_jobs = |left: &JobRecord, right: &JobRecord| {
-            priority(&left.status)
-                .cmp(&priority(&right.status))
-                .then_with(|| right.updated_at.cmp(&left.updated_at))
-                .then_with(|| left.id.cmp(&right.id))
-        };
-        if jobs_total > HOME_PREVIEW_LIMIT {
-            jobs.select_nth_unstable_by(HOME_PREVIEW_LIMIT, compare_jobs);
-            jobs.truncate(HOME_PREVIEW_LIMIT);
-        }
-        jobs.sort_by(compare_jobs);
-        let jobs: Vec<_> = jobs
-            .into_iter()
-            .map(|job| JobSummary {
-                id: job.id,
-                title: job.title,
-                status: job.status,
-                roots: job.roots,
-                updated_at: job.updated_at,
-            })
-            .collect();
-        let jobs_version = fingerprint(&(jobs_total, &jobs))?;
+        let jobs = JobPreview::from_jobs(jobs)?;
         self.changes.send_if_modified(|current| {
             if current.activity.versions == versions
                 && current.activity.agent_session_versions == agent_session_versions
                 && current.activity.agent_queue_versions == agent_queue_versions
                 && current.activity.external_version == external_version
-                && current.activity.jobs_version == jobs_version
+                && current.activity.jobs.version == jobs.version
             {
                 return false;
             }
@@ -671,8 +716,6 @@ impl ReadModel {
                 runs: activities,
                 external_version,
                 jobs,
-                jobs_total,
-                jobs_version,
             });
             true
         });
@@ -712,7 +755,7 @@ impl ReadStatus {
             "activityVersions": self.activity.versions,
             "agentSessionVersions": self.activity.agent_session_versions,
             "agentQueueVersions": self.activity.agent_queue_versions,
-            "jobsVersion": self.activity.jobs_version,
+            "jobsVersion": self.activity.jobs.version,
             "projectionVersion": projection.map(|view| &view.version),
             "projectionRevision": projection.map(|view| view.snapshot.revision),
             "projectionObservationId": projection.map(|view| view.observation_id),
@@ -764,7 +807,7 @@ impl ReadStatus {
             "activity": base.activity,
             "activeSpecCount": base.active_spec_count,
             "projectCount": base.project_count,
-            "jobs": self.activity.jobs,
+            "jobs": self.activity.jobs.items,
         })
     }
 
@@ -776,12 +819,8 @@ impl ReadStatus {
         json!({"verification": self.verification_at(stamp), "buckets": buckets})
     }
 
-    pub(super) fn jobs(&self) -> Value {
-        json!({
-            "items": self.activity.jobs,
-            "total": self.activity.jobs_total,
-            "version": self.activity.jobs_version,
-        })
+    pub(super) fn jobs(&self) -> &JobPreview {
+        &self.activity.jobs
     }
 
     pub(super) fn run_activities(

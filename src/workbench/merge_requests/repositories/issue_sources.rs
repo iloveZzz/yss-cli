@@ -320,7 +320,7 @@ fn read_tracker(project: &ProjectRecord) -> SourceResult<Option<Repository>> {
 
 fn unique_remote(remotes: &[Remote], instances: &Instances) -> SourceResult<Repository> {
     let mut recognized = BTreeMap::new();
-    let mut unresolved = false;
+    let mut unresolved = None;
     for location in remotes.iter().flat_map(|remote| &remote.locations) {
         if let Some(repository) = location
             .as_ref()
@@ -328,14 +328,14 @@ fn unique_remote(remotes: &[Remote], instances: &Instances) -> SourceResult<Repo
         {
             recognized.insert(repository.id.clone(), repository);
         } else {
-            unresolved = true;
+            unresolved = unresolved.max(Some(instances.remote_problem(location.as_ref())));
         }
     }
     if recognized.len() > 1 {
         return Err("Git 远端指向多个仓库，请为该工程配置 Issue 跟踪仓库");
     }
-    if unresolved {
-        return Err("无法核对已登记工程的全部 Git 远端身份，请核对平台实例或配置 Issue 跟踪仓库");
+    if let Some(problem) = unresolved {
+        return Err(problem.message());
     }
     recognized
         .into_values()

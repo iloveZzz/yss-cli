@@ -188,17 +188,73 @@ pub(super) fn spec_view_from_observation(
     )
     .as_str()
     .to_owned();
-    SpecView {
+    let mut view = SpecView {
         source_digest: raw_source_digest.cloned(),
         source_version,
         progress: None,
         content,
         record: s.clone(),
+        source_problem: None,
         source_health,
         source_message,
         source_modified_at: observed.modified_at,
         resources,
+    };
+    view.source_problem = source_problem(&view, true);
+    view
+}
+
+pub(super) fn source_problem(spec: &SpecView, include_content: bool) -> Option<SourceProblem> {
+    if spec.source_health != SourceHealth::Available {
+        return Some(SourceProblem {
+            message: spec
+                .source_message
+                .clone()
+                .unwrap_or_else(|| "主 Spec 无法读取".into()),
+            resource_path: None,
+        });
     }
+    if include_content && let Some(message) = &spec.content.metadata_error {
+        return Some(SourceProblem {
+            message: message.clone(),
+            resource_path: None,
+        });
+    }
+    if let Some(resource) = spec.resources.iter().find(|r| {
+        !matches!(
+            r.health,
+            ResourceHealth::Available | ResourceHealth::External
+        )
+    }) {
+        let message = match (&resource.record.kind, resource.health) {
+            (ResourceKind::Prototype, ResourceHealth::Missing) => {
+                "正文可读 · 缺少原型入口或构建产物"
+            }
+            (_, ResourceHealth::Missing) => "正文可读 · 缺少关联资源",
+            (_, ResourceHealth::Unsupported) => "正文可读 · 关联资源格式或路径不受支持",
+            _ => "正文可读 · 关联资源无法读取",
+        };
+        return Some(SourceProblem {
+            message: message.into(),
+            resource_path: Some(resource.record.target.clone()),
+        });
+    }
+    if include_content && spec.content.artifact_digest.is_none() {
+        use super::materials::MaterialChangeKind::{DependencyReview, Unavailable};
+        return spec
+            .content
+            .material_changes
+            .iter()
+            .find(|change| {
+                matches!(change.kind, DependencyReview | Unavailable)
+                    && change.observed_digest.is_none()
+            })
+            .map(|change| SourceProblem {
+                message: "正文可读 · 关联材料无法核对".into(),
+                resource_path: Some(change.target.clone()),
+            });
+    }
+    None
 }
 pub fn resource_views(resources: &[ResourceRef], root: &Result<Root>) -> Vec<ResourceView> {
     resources

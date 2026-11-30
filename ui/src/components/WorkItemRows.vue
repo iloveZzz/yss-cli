@@ -42,6 +42,10 @@ const rows = computed(() => {
 function detail(item: CompactWorkItem, query: Record<string, string> = {}) {
   return { path: `/specs/${item.specId}`, query: { return: route.fullPath, ...query } }
 }
+function sourceDetails(item: CompactWorkItem) {
+  const resource = item.sourceProblem?.resourcePath
+  return detail(item, resource ? { tab: 'resources', resource } : { focus: 'source' })
+}
 function review(item: CompactWorkItem) {
   const stage = item.progress?.diagnosisStage ?? item.progress?.primaryStage
   return detail(item, { tab: 'lifecycle', ...(stage ? { stage } : {}), focus: 'diagnostic' })
@@ -79,11 +83,12 @@ function sync(item: CompactWorkItem) {
             <span class="row-sub">{{ path }}</span>
             <RouterLink
               v-if="item.hasSourceProblem"
-              :to="detail(item, { focus: 'source' })"
+              :to="sourceDetails(item)"
               class="source-warning"
             >
-              来源异常 · 查看
+              {{ item.sourceProblem?.message || '来源异常 · 查看' }}
             </RouterLink>
+            <span v-if="item.sourceProblem?.resourcePath" class="row-sub">{{ item.sourceProblem.resourcePath }}</span>
           </TableHead>
           <TableCell class="item-progress">
             <template v-if="item.progress?.goalVersion">

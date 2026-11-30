@@ -70,7 +70,7 @@ async function save() {
       <fieldset :disabled="submitting || saving" class="form-stack plain-fieldset">
         <legend class="sr-only">项目信息</legend>
         <Field class="gap-1.5">
-          <FieldLabel :for="`${id}-name`">项目名称</FieldLabel>
+          <FieldLabel :for="`${id}-name`" class="items-start">项目名称</FieldLabel>
           <Input
             :id="`${id}-name`"
             v-model="form.name"
@@ -80,7 +80,7 @@ async function save() {
           />
         </Field>
         <Field class="gap-1.5">
-          <FieldLabel :for="`${id}-path`">本机绝对路径</FieldLabel>
+          <FieldLabel :for="`${id}-path`" class="items-start">本机绝对路径</FieldLabel>
           <Input
             :id="`${id}-path`"
             v-model="form.rootPath"

@@ -50,6 +50,7 @@ pub(crate) fn read(
         "goalState": goal_state,
         "sourceHealth": spec.source_health,
         "sourceMessage": spec.source_message,
+        "sourceProblem": spec.source_problem,
         "sourceModifiedAt": spec.source_modified_at,
     });
     match kind {

@@ -1,17 +1,28 @@
 <script setup lang="ts">
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '@/components/ui/table'
-import { useId } from 'vue'
+import { useId, useTemplateRef, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription } from '@/components/ui/empty'
 import { healthLabels, type SpecView } from '@/services/workbench'
 import { isWebLink } from '../schemas/markdown'
-defineProps<{ resources: SpecView['resources'] }>()
+const props = defineProps<{ resources: SpecView['resources']; focusedPath?: string }>()
 const emit = defineEmits<{ open: [path: string]; copy: [path: string] }>()
 const id = useId()
 const kinds = { supplement: '规格补充', prototype: '原型', interaction: '交互说明', other: '其他' }
+const table = useTemplateRef<HTMLElement>('table')
+watch([table, () => props.focusedPath], ([region, path], _previous, onCleanup) => {
+  if (!region || !path) return
+  const frame = requestAnimationFrame(() => {
+    const row = Array.from(region.querySelectorAll<HTMLElement>('[data-resource-path]'))
+      .find((element) => element.dataset.resourcePath === path)
+    row?.focus({ preventScroll: true })
+    row?.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+  })
+  onCleanup(() => cancelAnimationFrame(frame))
+}, { flush: 'post' })
 </script>
 <template>
-  <div class="table-scroll resource-table-wrap" tabindex="0" role="region" :aria-labelledby="id">
+  <div ref="table" class="table-scroll resource-table-wrap" tabindex="0" role="region" :aria-labelledby="id">
     <Table class="spec-table resource-table">
       <TableCaption :id="id" class="sr-only">关联资源、来源与可访问状态</TableCaption>
       <TableHeader>
@@ -23,7 +34,8 @@ const kinds = { supplement: '规格补充', prototype: '原型', interaction: '�
         </TableRow>
       </TableHeader>
       <TableBody>
-        <TableRow v-for="(resource, index) in resources" :key="`${resource.record.target}:${index}`">
+        <TableRow v-for="(resource, index) in resources" :key="`${resource.record.target}:${index}`"
+          :data-resource-path="resource.record.target" :tabindex="resource.record.target === focusedPath ? -1 : undefined">
           <TableHead scope="row">
             <strong>{{ resource.record.label }}</strong>
             <span class="row-sub">{{ kinds[resource.record.kind] }}</span>
@@ -98,6 +110,10 @@ const kinds = { supplement: '规格补充', prototype: '原型', interaction: '�
 .resource-table td {
   vertical-align: top;
   font-size: 12px;
+}
+.resource-table tr:focus-visible {
+  outline: 2px solid var(--yss-color-primary-control-active);
+  outline-offset: -2px;
 }
 .resource-path {
   min-width: 180px;

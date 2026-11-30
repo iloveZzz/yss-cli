@@ -298,6 +298,8 @@ pub struct WorkItem {
     pub active: bool,
     pub updated_at: String,
     pub has_source_problem: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_problem: Option<SourceProblem>,
     pub content_status: Option<ContentStatus>,
     pub reminder_counts: BTreeMap<String, usize>,
     pub needs_reconfirmation: bool,
@@ -343,6 +345,14 @@ pub struct ResourceView {
     pub health: ResourceHealth,
     pub message: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceProblem {
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_path: Option<String>,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectView {
@@ -362,6 +372,8 @@ pub struct SpecView {
     pub progress: Option<super::progress::ProgressSummary>,
     pub content: ContentView,
     pub record: SpecRecord,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_problem: Option<SourceProblem>,
     pub source_health: SourceHealth,
     pub source_message: Option<String>,
     pub source_modified_at: Option<String>,
@@ -720,6 +732,7 @@ pub enum QuestionState {
     Deferred,
     Overdue,
     NeedsReview,
+    ResponseUnverified,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

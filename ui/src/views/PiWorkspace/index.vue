@@ -575,13 +575,13 @@ const roundEnd = computed(() => {
 const roundStart = computed(() => Math.max(0, roundEnd.value - showing.value))
 const visibleRounds = computed(() => rounds.value.slice(roundStart.value, roundEnd.value))
 const suggestion = computed(() => {
+  if (!session.value) return ''
   const { prompt, citations, handoff, ciAttachment, ciRecovery } = draft.value
   if (prompt || citations.length || draft.value.crossHandoff || handoff || ciAttachment || ciRecovery || handoffJob.value || recoverableDraft.value)
     return ''
   if (context.value?.spec.id !== spec.value || blocked.value || contextError.value || verificationIssue.value ||
     active.value || sending.value || pending.value || checking.value || projectBusy.value || settingsOpen.value ||
     deleteTarget.value || reviewOpen.value || handoffBusy.value) return ''
-  if (!session.value) return '梳理当前规格'
 
   const job = latest.value
   if (!job || !readyForResume.value || run.value?.jobId !== job.id || reading.value ||
@@ -1726,9 +1726,6 @@ function onEnter(event: KeyboardEvent) {
                 <div v-if="!session && sourceSpec" class="pi-new-session">
                   <h2>{{ sourceSpec.title }}</h2>
                   <p>{{ mainName || '主工程' }} · {{ sourceSpec.sourcePath }}</p>
-                  <Button v-if="context?.spec.active && !context.sourceError" variant="outline" size="sm" @click="openSettings">
-                    <Settings2 :size="14" /> 查看运行范围
-                  </Button>
                 </div>
                 <p v-if="runError && !visibleRounds.length" class="pi-issue" role="alert">{{ runError }}</p>
                 <Button v-if="roundStart" type="button" variant="ghost" size="sm" class="pi-more-rounds" @click="moveRounds(true)">

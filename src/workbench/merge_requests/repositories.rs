@@ -260,6 +260,29 @@ struct Instances {
     ssh: BTreeMap<String, BTreeSet<(Option<u16>, String)>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RemoteProblem {
+    PlatformUnknown,
+    InstanceMismatch,
+    RepositoryPath,
+    RemoteAddress,
+}
+
+impl RemoteProblem {
+    fn message(self) -> &'static str {
+        match self {
+            Self::PlatformUnknown => {
+                "远端的平台实例尚未识别，请核对本机 gh/glab 的实例配置或登记 Issue 跟踪仓库"
+            }
+            Self::InstanceMismatch => {
+                "Git 远端与已识别的平台实例不匹配，请核对协议、主机、端口或 SSH 别名"
+            }
+            Self::RepositoryPath => "远端的仓库路径与平台格式不匹配，请核对完整仓库路径",
+            Self::RemoteAddress => "Git 远端地址不可读取或格式不受支持，请核对完整克隆地址",
+        }
+    }
+}
+
 impl Instances {
     fn new() -> Self {
         let mut instances = Self::default();
@@ -398,6 +421,19 @@ impl Instances {
         })
     }
 
+    fn remote_problem(&self, location: Option<&Location>) -> RemoteProblem {
+        let Some(location) = location else {
+            return RemoteProblem::RemoteAddress;
+        };
+        if self.instance(location).is_some() {
+            RemoteProblem::RepositoryPath
+        } else if self.web.contains_key(&location.host) || self.ssh.contains_key(&location.host) {
+            RemoteProblem::InstanceMismatch
+        } else {
+            RemoteProblem::PlatformUnknown
+        }
+    }
+
     fn local_cli<'a>(
         &mut self,
         data_dir: &Path,
@@ -432,18 +468,12 @@ impl Instances {
                     .unwrap_or_else(|| "https".into());
                 let authority = cli_setting(tool, data_dir, host, "api_host", cancel)
                     .unwrap_or_else(|| host.to_owned());
-                let origin = if authority.contains("://") {
-                    authority
-                } else {
-                    format!("{protocol}://{authority}")
-                };
-                if let Ok(url) = Url::parse(&origin)
-                    && url.host_str() == Some(host)
-                    && url.scheme() == protocol
+                if let Some(origin) = providers::configured_api_origin(host, &authority, &protocol)
+                    && Url::parse(&origin).is_ok_and(|url| url.host_str() == Some(host))
                 {
                     self.add(&origin, Platform::Gitlab);
                     if let Some(ssh_host) = cli_setting(tool, data_dir, host, "ssh_host", cancel) {
-                        self.add_gitlab_ssh_host(&ssh_host, url.origin().ascii_serialization());
+                        self.add_gitlab_ssh_host(&ssh_host, origin);
                     }
                 }
             }
@@ -716,7 +746,7 @@ fn describe_project(
 ) -> SourceProject {
     let mut candidates = BTreeMap::<String, Candidate>::new();
     let mut origin_ids = BTreeSet::new();
-    let mut unknown_origin = false;
+    let mut unknown_origin = None;
     for remote in &project.remotes {
         let is_origin = remote.name == "origin";
         for location in &remote.locations {
@@ -724,7 +754,10 @@ fn describe_project(
                 .as_ref()
                 .and_then(|location| instances.repository(location));
             let Some(repository) = repository else {
-                unknown_origin |= is_origin;
+                if is_origin {
+                    unknown_origin =
+                        unknown_origin.max(Some(instances.remote_problem(location.as_ref())));
+                }
                 continue;
             };
             let id = repository.id.clone();
@@ -795,7 +828,7 @@ fn describe_project(
     }
     let origin = origin_ids.first();
     let home = home_ids.first();
-    let origin_conflict = origin_ids.len() > 1 || (origin.is_some() && unknown_origin);
+    let origin_conflict = origin_ids.len() > 1 || (origin.is_some() && unknown_origin.is_some());
     let home_conflict = unverified_home_conflict
         || home_ids.len() > 1
         || home.zip(origin).is_some_and(|(a, b)| a != b);
@@ -811,8 +844,8 @@ fn describe_project(
             None,
             Some("产品 Home 与当前 Git 仓库身份存在冲突，请确认候选来源"),
         )
-    } else if unknown_origin {
-        (None, Some("无法核对 origin 的平台实例或完整仓库路径"))
+    } else if let Some(problem) = unknown_origin {
+        (None, Some(problem.message()))
     } else if let Some(home) = home.filter(|id| {
         origin.is_some() && current_home_ids.contains(*id) && candidates.contains_key(*id)
     }) {

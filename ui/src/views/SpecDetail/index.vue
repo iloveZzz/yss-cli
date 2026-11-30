@@ -124,6 +124,9 @@ const launchStage = computed(() =>
     : undefined
 )
 const sourceUsable = computed(() => spec.value?.sourceHealth === 'available' && !spec.value?.content.metadataError && !!spec.value?.content.artifactDigest)
+const focusedResource = computed(() =>
+  tab.value === 'resources' && typeof route.query.resource === 'string' ? route.query.resource : undefined
+)
 const sourceDiagnostic = useTemplateRef<HTMLElement>('source-diagnostic')
 watch(
   [() => route.query.focus, tab, sourceDiagnostic],
@@ -326,14 +329,18 @@ async function copyPath(path: string) {
       </Alert>
       <p v-if="notice" role="status" class="notice">{{ notice }}</p>
       <TabsContent value="overview" as="section">
-        <Alert v-if="!spec.record.active || !sourceUsable" class="notice warning">
+        <Alert v-if="!spec.record.active || !sourceUsable || spec.sourceProblem" class="notice warning">
           <h2 ref="source-diagnostic" tabindex="-1">{{ !spec.record.active ? '登记已停用' : '来源待处理' }}</h2>
-          <p v-if="!sourceUsable" class="break-all">
-            {{ spec.record.sourcePath }} · {{ spec.sourceMessage || spec.content.metadataError ||
+          <p v-if="!sourceUsable || spec.sourceProblem" class="break-all">
+            {{ spec.sourceProblem?.resourcePath || spec.record.sourcePath }} · {{ spec.sourceProblem?.message || spec.sourceMessage || spec.content.metadataError ||
               (spec.sourceHealth === 'available' ? '规格内容待核实' : healthLabels[spec.sourceHealth]) }}
           </p>
           <p v-if="spec.content.metadataError" class="muted">修正规格元数据后重新读取。</p>
           <div class="inline-actions">
+            <Button v-if="spec.sourceProblem?.resourcePath" type="button" variant="outline"
+              @click="setQuery({ tab: 'resources', resource: spec.sourceProblem.resourcePath, focus: undefined })">
+              查看关联资源
+            </Button>
             <Button v-if="!spec.record.active || spec.sourceHealth !== 'available'" type="button" variant="outline" @click="tab = 'settings'">
               {{ spec.record.active ? '核对登记路径' : '打开设置以恢复登记' }}
             </Button>
@@ -430,7 +437,7 @@ async function copyPath(path: string) {
             </Button>
           </div>
           <Alert v-if="syncError" role="alert" class="notice error">{{ syncError }}</Alert>
-          <ResourceList :resources="spec.resources" @open="openResource" @copy="copyPath" />
+          <ResourceList :resources="spec.resources" :focused-path="focusedResource" @open="openResource" @copy="copyPath" />
           <div class="resource-edit-toggle">
             <Button
               type="button"

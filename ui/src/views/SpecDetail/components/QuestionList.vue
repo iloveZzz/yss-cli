@@ -67,7 +67,9 @@ const rows = computed(() => props.items.map((item) => {
       : item.question.resolution || item.question.recommendation || '尚未答复'
   const actionLabel = response
     ? '修改答复 / 延期'
-    : history.length
+    : state === 'responseUnverified'
+      ? '重新作答'
+      : history.length
       ? '复查'
       : item.question.kind === 'research'
         ? '补充 / 延期'
@@ -127,13 +129,14 @@ const rows = computed(() => props.items.map((item) => {
             </TableCell>
             <TableCell role="cell" data-label="答复摘要" class="question-response">
               <span v-if="response" class="summary-label">{{ responseUse(item, response) }}</span>
+              <span v-else-if="state === 'responseUnverified'" class="summary-label">规格已记录结论，可先核对原工作台答复</span>
               <p :title="summary">{{ summary }}</p>
             </TableCell>
             <TableCell role="cell" data-label="操作" class="question-actions">
               <Button
                 v-if="state !== 'resolved' || response"
                 type="button"
-                variant="outline"
+                :variant="state === 'responseUnverified' ? 'ghost' : 'outline'"
                 :disabled="saving"
                 :aria-label="`${actionLabel}：${item.question.title}`"
                 @click="emit('answer', item, $event.currentTarget as HTMLButtonElement)"

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, useTemplateRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Grid2X2, RefreshCw } from '@lucide/vue'
+import { Folders, RefreshCw } from '@lucide/vue'
+import projectCatalog from '@/assets/project-catalog.png?inline'
 import ControlTooltip from '@/components/ControlTooltip.vue'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { ProjectIcon } from '@/lib/project-icons'
@@ -84,7 +85,8 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
         aria-label="查看全部工程"
         :aria-current="route.path === '/projects' ? 'page' : undefined"
       >
-        <Grid2X2 :size="17" :stroke-width="1.7" aria-hidden="true" />
+        <img :src="projectCatalog" alt="" width="36" height="36" class="project-avatar project-catalog-art" draggable="false" />
+        <Folders :size="20" :stroke-width="1.7" class="project-catalog-contrast" aria-hidden="true" />
       </RouterLink>
     </ControlTooltip>
   </nav>
@@ -166,6 +168,11 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
   background: var(--workbench-glass-card);
 }
 .project-catalog:hover { border-style: solid; }
+.project-catalog-art {
+  inline-size: 36px;
+  block-size: 36px;
+}
+.project-catalog-contrast { display: none; }
 .project-loading .project-avatar {
   inline-size: 32px;
   block-size: 28px;
@@ -204,5 +211,7 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
   .project-rail { border-color: CanvasText; }
   .project-shortcut[aria-current], .project-shortcut:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
   .project-shortcut[aria-current]::before { background: Highlight; }
+  .project-catalog-art { display: none; }
+  .project-catalog-contrast { display: block; }
 }
 </style>
