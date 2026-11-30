@@ -170,9 +170,8 @@ fn tracker_fields(source: &str) -> SourceResult<Map<String, Value>> {
             // Older trackers may have stored their fields directly in frontmatter.
             return Ok(root
                 .iter()
-                .filter_map(|(key, value)| {
-                    tracker_key(&key.to_ascii_lowercase()).then(|| (key.clone(), value.clone()))
-                })
+                .filter(|(key, _)| tracker_key(&key.to_ascii_lowercase()))
+                .map(|(key, value)| (key.clone(), value.clone()))
                 .collect());
         }
         header.push_str(line);

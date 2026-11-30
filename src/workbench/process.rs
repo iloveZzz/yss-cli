@@ -200,7 +200,7 @@ pub fn probe_system_tools(
                 all(target_os = "windows", target_arch = "x86_64")
             ))]
             let managed = desktop
-                .then(|| match program {
+                .then_some(match program {
                     "gh" => Some(super::managed_tools::Tool::Gh),
                     "glab" => Some(super::managed_tools::Tool::Glab),
                     _ => None,
