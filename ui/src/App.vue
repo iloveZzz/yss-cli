@@ -76,6 +76,13 @@ const projects = computed(() => {
 })
 const currentProject = computed(() => projects.value.find((project) => project.id === route.params.projectId))
 const projectArt = computed(() => projectAppearance(projects.value))
+const projectRailLoading = computed(() =>
+  !expired.value && (catalogLoading.value || (!catalog.value && !snapshot.value && !catalogError.value))
+)
+const projectRailError = computed(() => !expired.value && !!catalogError.value && !catalog.value && !snapshot.value)
+const hasProjectRail = computed(() =>
+  !!currentProject.value || projectArt.value.recentProjects.length > 0 || projectRailLoading.value || projectRailError.value
+)
 const routeReady = computed(() => route.matched.length > 0)
 const snapshotTargetReady = computed(() => {
   const value = snapshot.value
@@ -191,7 +198,7 @@ onMounted(() => {
     observeRail()
   }
 })
-watch([piWorkspace, canExpandRail], observeRail, { flush: 'post' })
+watch([piWorkspace, canExpandRail, hasProjectRail], observeRail, { flush: 'post' })
 watch([routeReady, lightweight], ([ready, compact]) => {
   requireSnapshot(ready && !compact)
 }, { immediate: true })
@@ -230,6 +237,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
       class="app-shell"
       :data-rail-collapsed="railCollapsed"
       :data-project-rail-compact="!canExpandRail"
+      :data-project-rail-visible="hasProjectRail"
       :data-terminal-mode="terminalMode"
       @pointermove.passive="moveGlassHighlight"
       @pointerleave="clearGlassHighlight"
@@ -249,14 +257,14 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
         @toggle-collapse="railPreference = !railCollapsed"
       />
       <WorkbenchProjectRail
-        v-if="!piWorkspace"
+        v-if="!piWorkspace && hasProjectRail"
         v-show="!terminalMaximized || canExpandRail"
         :recent-projects="projectArt.recentProjects"
         :icon-for="projectArt.iconFor"
         :current-project="currentProject"
         :compact="!canExpandRail"
-        :loading="!expired && (catalogLoading || (!catalog && !snapshot && !catalogError))"
-        :error="!expired && !!catalogError && !catalog && !snapshot"
+        :loading="projectRailLoading"
+        :error="projectRailError"
         @retry="refreshCatalog()"
       />
       <main
@@ -323,7 +331,8 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
   --workbench-content-start: calc(var(--workbench-rail-width) + var(--workbench-project-rail-width));
 }
 .app-shell[data-rail-collapsed='true'] { --workbench-rail-width: 62px; }
-.app-shell[data-project-rail-compact='true'] { --workbench-content-start: var(--workbench-rail-width); }
+.app-shell[data-project-rail-compact='true'],
+.app-shell[data-project-rail-visible='false'] { --workbench-content-start: var(--workbench-rail-width); }
 .app-shell[data-terminal-mode='maximized'] > main { visibility: hidden; }
 @media (prefers-reduced-motion: no-preference) {
   .app-shell > .main {

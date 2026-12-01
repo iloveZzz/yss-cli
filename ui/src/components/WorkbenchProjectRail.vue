@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { computed, useTemplateRef, watch } from 'vue'
-import { useRoute } from 'vue-router'
-import { Folders, RefreshCw } from '@lucide/vue'
-import projectCatalog from '@/assets/project-catalog.png?inline'
+import { RefreshCw } from '@lucide/vue'
 import ControlTooltip from '@/components/ControlTooltip.vue'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { ProjectIcon } from '@/lib/project-icons'
@@ -17,7 +15,6 @@ const props = defineProps<{
   error: boolean
 }>()
 const emit = defineEmits<{ retry: [] }>()
-const route = useRoute()
 const rail = useTemplateRef<HTMLElement>('rail')
 const tooltipSide = computed(() => props.compact ? 'bottom' : 'right')
 
@@ -74,20 +71,9 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
       <span class="project-avatar" aria-hidden="true" />
     </div>
     <ControlTooltip v-else-if="error" label="重试读取工程" :side="tooltipSide">
-      <button type="button" class="project-shortcut project-catalog" aria-label="重试读取工程" @click="emit('retry')">
+      <button type="button" class="project-shortcut project-retry" aria-label="重试读取工程" @click="emit('retry')">
         <RefreshCw :size="17" :stroke-width="1.7" aria-hidden="true" />
       </button>
-    </ControlTooltip>
-    <ControlTooltip label="查看全部工程" :side="tooltipSide">
-      <RouterLink
-        to="/projects"
-        class="project-shortcut project-catalog"
-        aria-label="查看全部工程"
-        :aria-current="route.path === '/projects' ? 'page' : undefined"
-      >
-        <img :src="projectCatalog" alt="" width="36" height="36" class="project-avatar project-catalog-art" draggable="false" />
-        <Folders :size="20" :stroke-width="1.7" class="project-catalog-contrast" aria-hidden="true" />
-      </RouterLink>
     </ControlTooltip>
   </nav>
 </template>
@@ -163,16 +149,11 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
   outline: 2px solid var(--yss-color-primary-control);
   outline-offset: -2px;
 }
-.project-catalog {
+.project-retry {
   border: 1px dashed var(--yss-colors-border-control);
   background: var(--workbench-glass-card);
 }
-.project-catalog:hover { border-style: solid; }
-.project-catalog-art {
-  inline-size: 36px;
-  block-size: 36px;
-}
-.project-catalog-contrast { display: none; }
+.project-retry:hover { border-style: solid; }
 .project-loading .project-avatar {
   inline-size: 32px;
   block-size: 28px;
@@ -211,7 +192,5 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
   .project-rail { border-color: CanvasText; }
   .project-shortcut[aria-current], .project-shortcut:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
   .project-shortcut[aria-current]::before { background: Highlight; }
-  .project-catalog-art { display: none; }
-  .project-catalog-contrast { display: block; }
 }
 </style>

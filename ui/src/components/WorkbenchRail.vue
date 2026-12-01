@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue'
 import { useRoute, type RouteLocationRaw } from 'vue-router'
-import { CircleDot, CircleUserRound, FileText, FolderClosed, GitPullRequest, LayoutDashboard, Monitor, MonitorCog, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings, Sparkles, Terminal } from '@lucide/vue'
+import { CircleDot, CircleUserRound, ClipboardList, GitPullRequest, LayoutDashboard, LibraryBig, Monitor, MonitorCog, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings, Sparkles, Terminal, UserRoundPen } from '@lucide/vue'
 import ControlTooltip from '@/components/ControlTooltip.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { Button } from '@/components/ui/button'
@@ -26,8 +26,9 @@ const route = useRoute()
 const desktopSettingsUrl = (window as Window & { __YSS_DESKTOP_SETTINGS_URL__?: string }).__YSS_DESKTOP_SETTINGS_URL__
 const navigation = [
   { path: '/workbench', label: '工作台', icon: LayoutDashboard },
-  { path: '/projects', label: '产品与工程', icon: FolderClosed },
-  { path: '/specs', label: '规格管理', icon: FileText },
+  { path: '/projects', label: '产品与工程', icon: UserRoundPen },
+  { path: '/specs', label: '规格管理', icon: ClipboardList },
+  { path: '/wiki', label: '知识库', icon: LibraryBig },
   { path: '/merge-requests', label: '合并请求', icon: GitPullRequest },
   { path: '/issues', label: 'Issues', icon: CircleDot },
   { path: '/agent', label: 'AI Agent', icon: Sparkles },
@@ -38,6 +39,7 @@ let openedUserMenu: { path: string; linkSelected: boolean } | undefined
 
 function indicateCurrent(path: string) {
   if (route.path === path) return 'page'
+  if (route.name === 'home-wiki') return path === '/wiki' ? 'location' : undefined
   if (route.path.startsWith(path + '/') || (path === '/workbench' && /^\/jobs(?:\/|$)/.test(route.path))) return 'location'
 }
 
@@ -215,9 +217,19 @@ function restoreMenuFocus(event: Event) {
   outline-offset: -2px;
 }
 .workbench-rail .rail-link[aria-current] {
+  position: relative;
   color: var(--yss-color-primary-control-active);
   background: var(--yss-colors-primary-bg);
   font-weight: 650;
+}
+.workbench-rail .rail-link[aria-current]::before {
+  content: '';
+  position: absolute;
+  inset-block: 13px;
+  inset-inline-start: 0;
+  inline-size: 3px;
+  border-radius: 2px;
+  background: currentColor;
 }
 .rail-actions {
   margin-block-start: auto;
