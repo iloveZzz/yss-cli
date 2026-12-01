@@ -17,7 +17,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: 1.99.1
       YSS_TARGET: x86_64-pc-windows-msvc
-      YSS_TEMPLATE_COMMIT: c465f358153300e7ef58b4a02e083da25ee77116
+      YSS_TEMPLATE_COMMIT: 292dff8141cacf5f28dd6455cea92f79f3cab647
     steps:
       - name: Preserve source line endings
         run: git config --global core.autocrlf false
