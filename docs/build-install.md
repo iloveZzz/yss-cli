@@ -1,6 +1,6 @@
 # 构建、发行包与安装
 
-当前源码为 Rust CLI `3.21.5`，构建固定 Template 5.21.4。新建 Backend 默认采用 YSS `4.0.0-SNAPSHOT`、Boot `4.1.2` 和 Java `17`，支持显式版本选择。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。yss 二进制包含 CLI、工作台界面和模板资源。macOS ARM64 和 Windows x64 的 Agent 作业使用本机 Pi 及其运行依赖，实际可用性由工作台探测。
+当前源码为 Rust CLI `3.21.7`，构建固定 Template 5.21.4。新建 Backend 默认采用 YSS `4.0.0-SNAPSHOT`、Boot `4.1.2` 和 Java `17`，支持显式版本选择。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。yss 二进制包含 CLI、工作台界面和模板资源。macOS ARM64 和 Windows x64 的 Agent 作业使用本机 Pi 及其运行依赖，实际可用性由工作台探测。
 
 工作台存储使用 `rusqlite` 的 `bundled` 功能，构建时编译并链接随依赖提供的 SQLite C 源码。构建机需要对应目标平台的 C 编译/链接工具；用户运行时不需安装 SQLite 服务、命令行程序或动态库。依赖版本随 `Cargo.lock` 固定，不使用用户机器上的任意 SQLite 版本。
 
@@ -24,8 +24,8 @@ Bundle 缺失时用户程序编译失败；内部 Bundle 工具可先独立构�
 ## 打包
 
 ```text
-cargo run --locked --bin yss-bundle -- package --binary target/aarch64-apple-darwin/release/yss --version 3.21.5 --target aarch64-apple-darwin --out /absolute/dist/yss_3.21.5_aarch64-apple-darwin.tar.gz
-shasum -a 256 /absolute/dist/yss_3.21.5_aarch64-apple-darwin.tar.gz
+cargo run --locked --bin yss-bundle -- package --binary target/aarch64-apple-darwin/release/yss --version 3.21.7 --target aarch64-apple-darwin --out /absolute/dist/yss_3.21.7_aarch64-apple-darwin.tar.gz
+shasum -a 256 /absolute/dist/yss_3.21.7_aarch64-apple-darwin.tar.gz
 ```
 
 输出父目录应存在，已有归档不会被覆盖。内部工具读取实际 ELF/Mach-O/PE 程序的专用构建记录，核对目标架构、版本、Bundle 和源码来源，不能通过参数伪造来源或执行外平台程序。压缩包只包含程序与 `release-manifest.json`；Windows 使用 ZIP。以真实归档生成统一 SHA256SUMS，完整归档和逐条载荷均校验 SHA-256、长度、路径与模式。

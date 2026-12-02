@@ -50,7 +50,7 @@ watch(() => props.hasOlder, async (hasOlder) => {
         <ol v-if="activities.length" class="grok-trace-steps" role="list" :aria-label="(hostLabel || 'Grok Build') + ' 执行轨迹'">
           <li v-for="row in activities" :key="row.id">
             <ConversationTool :job-id="jobId" :row="row" :terminal="terminal"
-              :data-pi-tool-activity="activityFailed(row) ? undefined : row.id" />
+              :data-pi-tool-activity="row.id" />
           </li>
         </ol>
       </CollapsibleContent>

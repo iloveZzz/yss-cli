@@ -173,6 +173,7 @@ const status = computed(() => {
     return items.value.some((item) => item.kind === 'message' && !item.status) ? '正在生成回复' : '等待后续执行结果'
   }
   if (items.value.some((item) => item.kind === 'progress')) return '已收到 Grok 执行进度'
+  if (grokActivities.value.length) return '工具操作结束，等待 ' + hostLabel.value + ' 回复'
   if (phase.value === 'promptAccepted' || props.job.agentStartedAt ||
       (props.host === 'grok' && props.job.agentDispatchUncertain))
     return '等待 ' + hostLabel.value + ' 首段回复'
@@ -212,7 +213,7 @@ const entries = computed(() => {
   const result: Entry[] = []
   for (const row of items.value) {
     if (acp.value) {
-      if (isTool(row) && !activityFailed(row)) continue
+      if (isTool(row)) continue
       if (row.kind === 'error' && (terminalJob(row.status) || row.text === problem.value)) continue
     }
     const group = ordinary(row)

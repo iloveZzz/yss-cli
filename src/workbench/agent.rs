@@ -2627,7 +2627,9 @@ fn execute(
             }
             participating
         };
-        let scope_instructions = if host.is_acp() {
+        let scope_instructions = if host == AgentHost::Dsh {
+            "只处理用户本次要求。上面的工程信息仅供定位。问候、一般问答和讨论可以直接回复，不读取或扫描工程。只有当本轮要求依赖工程资料时，才用内置只读文件工具查找相关内容。"
+        } else if host.is_acp() {
             if request.read_only {
                 "本轮只读主工程。请分析授权文件并报告发现。"
             } else {

@@ -1,3 +1,4 @@
+mod acp;
 mod bridge;
 mod evidence;
 #[cfg(unix)]
@@ -656,7 +657,7 @@ pub(super) fn run(
         }
     }
     let metadata = json!({
-        "host": "pi", "version": request.runtime.version,
+        "host": "pi", "transport": "acp", "version": request.runtime.version,
         "model": model.id,
         "provider": model.provider,
         "thinkingLevel": state["thinkingLevel"].as_str(),
@@ -667,17 +668,6 @@ pub(super) fn run(
     if !native_first_round {
         save_session(session.take(), metadata.clone())?;
     }
-    context.emit(
-        "piStatus",
-        json!({
-            "message": "已连接 Pi 会话", "model": model,
-            "thinkingLevel": metadata["thinkingLevel"],
-            "readOnly": request.read_only,
-            "commandExecution": metadata["commandExecution"],
-            "contextWindow": state["model"]["contextWindow"].as_u64().filter(|value| *value > 0)
-        }),
-    )?;
-    context.trace("piReady");
     let commands = if native_first_round {
         "此轮从历史 Pi 会话分叉。请用本轮只读的读取、列出和搜索工具核对资料，并把建议写在答复里。"
     } else if request.read_only {
@@ -747,11 +737,36 @@ pub(super) fn run(
     }
     let mut prompt_context = context.clone();
     prompt_context.cancel = bridge.prompt_cancellation();
-    before_prompt(&request.runtime)?;
-    if handoff.is_some() {
-        context.mark_agent_dispatching()?;
-    }
-    let result = pi.prompt(&prompt, &prompt_context, &evidence, handoff);
+    let result = acp::turn(
+        &mut pi,
+        acp::Turn {
+            runtime: &request.runtime,
+            directory: private.path(),
+            session: &state,
+            prompt: &prompt,
+            context: &prompt_context,
+            evidence: &evidence,
+            handoff,
+        },
+        || {
+            context.emit(
+                "piStatus",
+                json!({
+                    "message": "已连接 Pi ACP 会话", "model": model, "transport": "acp",
+                    "thinkingLevel": metadata["thinkingLevel"],
+                    "readOnly": request.read_only,
+                    "commandExecution": metadata["commandExecution"],
+                    "contextWindow": state["model"]["contextWindow"].as_u64().filter(|value| *value > 0)
+                }),
+            )?;
+            context.trace("piReady");
+            before_prompt(&request.runtime)?;
+            if handoff.is_some() {
+                context.mark_agent_dispatching()?;
+            }
+            Ok(())
+        },
+    );
     #[cfg(unix)]
     bridge.verify_command_failure()?;
     if !context.cancel.is_cancelled()

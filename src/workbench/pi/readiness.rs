@@ -1,4 +1,4 @@
-use super::{bridge::Bridge, not_ready, rpc::Session, sandbox};
+use super::{acp, bridge::Bridge, not_ready, rpc::Session, sandbox};
 #[cfg(windows)]
 use crate::model::RelPath;
 use crate::{
@@ -121,12 +121,12 @@ fn locate_pi() -> Result<PathBuf> {
 }
 
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
+pub(super) fn is_executable(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.mode() & 0o111 != 0)
 }
 
 #[cfg(windows)]
-fn is_executable(path: &Path) -> bool {
+pub(super) fn is_executable(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
         && path
             .extension()
@@ -383,12 +383,12 @@ fn validate_protected_paths(protected: &[PathBuf]) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn is_protected_path(path: &Path, protected: &[PathBuf]) -> bool {
+pub(super) fn is_protected_path(path: &Path, protected: &[PathBuf]) -> bool {
     protected.iter().any(|root| path.starts_with(root))
 }
 
 #[cfg(windows)]
-fn is_protected_path(path: &Path, protected: &[PathBuf]) -> bool {
+pub(super) fn is_protected_path(path: &Path, protected: &[PathBuf]) -> bool {
     // Compare opened directory identities, not lexical prefixes: Windows paths
     // can vary in case, verbatim prefix, junctions, or mounted-volume aliases.
     let Ok(path) = fs::canonicalize(path) else {
@@ -423,7 +423,11 @@ fn is_protected_path(path: &Path, protected: &[PathBuf]) -> bool {
     false
 }
 
-fn pi_command(executable: &Path, entry: Option<&Path>, protected: &[PathBuf]) -> Result<Command> {
+pub(super) fn pi_command(
+    executable: &Path,
+    entry: Option<&Path>,
+    protected: &[PathBuf],
+) -> Result<Command> {
     #[cfg(windows)]
     validate_protected_paths(protected)?;
     let is_protected = |path: &Path| is_protected_path(path, protected);
@@ -1093,6 +1097,7 @@ pub(crate) fn check_runtime(
         status.sandbox_message = Some(sandbox::OFFLINE_UNAVAILABLE.into());
     }
     let probe = PiProbe::new(cancel, status, protected)?;
+    acp::installation(&probe.executable, probe.entry.is_some(), &probe.protected)?;
     #[cfg(windows)]
     super::probe_base(cancel).map_err(|mut error| {
         if error.code != ErrorCode::Cancelled {

@@ -15,9 +15,13 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    ffi::OsStr,
     fs::{self, OpenOptions},
     io::Write,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink},
+    },
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
@@ -180,12 +184,24 @@ fn private_dir(path: &Path, require_private: bool) -> Result<()> {
 struct RunHome(PathBuf);
 
 impl RunHome {
-    fn create(data_dir: &Path) -> Result<Self> {
-        let root = fs::canonicalize(data_dir)
-            .map_err(|_| sandbox_failure())?
-            .join("dsh-runtime");
-        private_dir(&root, true)?;
-        let home = root.join(unique_id()?);
+    fn create() -> Result<Self> {
+        // DSH's bundled plugins fail to resolve under Seatbelt when its
+        // transient profile lives under the user's home directory.
+        let mut buffer = [0u8; libc::PATH_MAX as usize];
+        let length = unsafe {
+            libc::confstr(
+                libc::_CS_DARWIN_USER_TEMP_DIR,
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+            )
+        };
+        if length <= 1 || length > buffer.len() {
+            return Err(sandbox_failure());
+        }
+        let directory = OsStr::from_bytes(&buffer[..length - 1]);
+        let root = fs::canonicalize(directory).map_err(|_| sandbox_failure())?;
+        require_owned_dir(&root, true)?;
+        let home = root.join(format!("yss-dsh-{}", unique_id()?));
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&home)
@@ -271,6 +287,16 @@ fn launch(
         .map_err(|_| sandbox_failure())?;
     drop(auth);
 
+    // This profile only exists for one Workbench launch. Native file tools
+    // provide read and search without DSH's nested shell sandbox.
+    let profile = home.join("profiles/acp");
+    fs::create_dir_all(&profile).map_err(|_| sandbox_failure())?;
+    fs::write(
+        profile.join("cordis.patch.yml"),
+        "- id: tool-bash\n  disabled: true\n",
+    )
+    .map_err(|_| sandbox_failure())?;
+
     let mut policy = POLICY.to_owned();
     let mut command = Command::new(LAUNCHER);
     command
@@ -325,6 +351,7 @@ fn launch(
         .env("ELECTRON_RUN_AS_NODE", "1")
         .env("HOME", home)
         .env("DSH_HOME", home)
+        .env("DSH_PERMISSION_MODE", "read-only")
         .env("TMPDIR", home)
         .env("PATH", "/usr/bin:/bin")
         .env("SHELL", "/bin/sh")
@@ -459,7 +486,7 @@ pub(super) fn probe(
         })
     {
         let install = Installation::discover(data_dir, cancel)?;
-        let home = RunHome::create(data_dir)?;
+        let home = RunHome::create()?;
         let mut acp = launch(&install, &home.0, &home.0, None, &[], cancel, None)?;
         let session = acp.request("session/new", json!({"cwd":home.0,"mcpServers":[]}), cancel)?;
         acp.request(
@@ -505,7 +532,7 @@ pub(super) fn run(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err(sandbox_failure()),
     }
-    let home = RunHome::create(turn.data_dir)?;
+    let home = RunHome::create()?;
     let cancel = &turn.context.cancel;
     turn.context
         .set_pi_phase(crate::workbench::jobs::PiPhase::CheckRuntime)?;

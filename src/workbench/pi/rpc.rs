@@ -1,4 +1,4 @@
-use super::evidence::Evidence;
+use super::{acp, evidence::Evidence};
 use crate::{
     cancel::Cancellation,
     error::{ErrorCode, Result, YssError},
@@ -15,6 +15,7 @@ use std::os::fd::AsRawFd;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError},
     thread,
@@ -191,7 +192,12 @@ impl Session {
         })
     }
 
-    fn send(&mut self, command: Value, cancel: &Cancellation, timeout: Duration) -> Result<()> {
+    pub(super) fn send(
+        &mut self,
+        command: Value,
+        cancel: &Cancellation,
+        timeout: Duration,
+    ) -> Result<()> {
         cancel.check()?;
         let mut line = serde_json::to_vec(&command).map_err(|_| protocol("Pi RPC 请求编码失败"))?;
         line.push(b'\n');
@@ -246,8 +252,12 @@ impl Session {
         }
     }
 
-    fn receive(&mut self, cancel: &Cancellation, deadline: Option<Instant>) -> Result<Value> {
-        self.receive_events(cancel, deadline, None)
+    pub(super) fn receive(
+        &mut self,
+        cancel: &Cancellation,
+        deadline: Option<Instant>,
+    ) -> Result<Value> {
+        self.receive_events(cancel, deadline, None, None)
     }
 
     fn receive_events(
@@ -255,14 +265,23 @@ impl Session {
         cancel: &Cancellation,
         deadline: Option<Instant>,
         mut output: Option<&mut Output<'_>>,
+        mut relay: Option<&mut acp::Relay>,
     ) -> Result<Value> {
         loop {
             cancel.check()?;
+            if let Some(relay) = relay.as_deref_mut() {
+                while let Some(command) = relay.next(Duration::ZERO)? {
+                    self.forward_acp(relay, command, cancel, true)?;
+                }
+            }
             let now = Instant::now();
             if deadline.is_some_and(|deadline| now >= deadline) {
                 return Err(protocol("Pi RPC 响应超时"));
             }
             let mut wait = Duration::from_millis(100);
+            if relay.is_some() {
+                wait = wait.min(Duration::from_millis(20));
+            }
             if let Some(deadline) = deadline {
                 wait = wait.min(deadline.duration_since(now));
             }
@@ -420,57 +439,142 @@ impl Session {
         SessionUsage::parse(&data)
     }
 
-    pub fn prompt(
+    fn forward_acp(
         &mut self,
-        prompt: &str,
-        context: &JobContext,
-        evidence: &Evidence,
-        handoff: Option<&str>,
+        relay: &mut acp::Relay,
+        command: Value,
+        cancel: &Cancellation,
+        running: bool,
+    ) -> Result<bool> {
+        match command["type"].as_str() {
+            Some("set_session_name") => {
+                // The adapter proposes its own title from the composed prompt.
+                // Workbench owns session titles and native history.
+                relay.send(&json!({
+                    "id":command["id"], "type":"response",
+                    "command":"set_session_name", "success":false,
+                }))?;
+                return Ok(false);
+            }
+            Some(
+                "get_state"
+                | "get_available_models"
+                | "get_available_thinking_levels"
+                | "get_commands"
+                | "get_session_stats",
+            ) => {}
+            Some("abort") if running => {}
+            _ => return Err(protocol("Pi ACP 请求超出工作台为本轮开放的操作")),
+        }
+        self.send(command, cancel, Duration::from_secs(5))?;
+        Ok(true)
+    }
+
+    pub(super) fn serve_acp(
+        &mut self,
+        listener: TcpListener,
+        ticket: &str,
+        turn: &acp::Turn<'_>,
+        stop: &Cancellation,
     ) -> Result<()> {
-        let mut output = Output {
-            context,
-            evidence,
-            handoff,
-            flush_at: None,
-            saw_text: false,
-        };
-        let result = self.complete_prompt(prompt, &context.cancel, Some(&mut output), None, false);
-        let result = result.map(|_| ());
-        result.and(output.flush())
+        let mut relay = acp::Relay::connect(listener, ticket, stop)?;
+        let mut outcome = None;
+        let connection = (|| {
+            while !stop.is_cancelled() {
+                let Some(command) = relay.next(Duration::from_millis(20))? else {
+                    continue;
+                };
+                let id = command["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| protocol("Pi ACP 本地请求缺少标识"))?
+                    .to_owned();
+                if command["type"] == "prompt" {
+                    if outcome.is_some()
+                        || command["message"].as_str() != Some(turn.wire_prompt().as_ref())
+                    {
+                        return Err(protocol("Pi ACP 收到重复或与当前轮次不符的任务"));
+                    }
+                    let mut output = Output {
+                        context: turn.context,
+                        evidence: turn.evidence,
+                        handoff: turn.handoff,
+                        flush_at: None,
+                        saw_text: false,
+                    };
+                    let result = self.complete_prompt(
+                        Prompt {
+                            text: turn.prompt,
+                            id: &id,
+                        },
+                        stop,
+                        Some(&mut output),
+                        None,
+                        false,
+                        Some(&mut relay),
+                    );
+                    outcome = Some(result.map(|_| ()).and(output.flush()));
+                    continue;
+                }
+                if !self.forward_acp(&mut relay, command, stop, false)? {
+                    continue;
+                }
+                let deadline = Some(Instant::now() + Duration::from_secs(20));
+                loop {
+                    let frame = self.receive(stop, deadline)?;
+                    let matched = frame["type"] == "response" && frame["id"] == id;
+                    relay.send(&frame)?;
+                    if matched {
+                        break;
+                    }
+                }
+            }
+            Err(protocol("Pi ACP 未启动本轮任务"))
+        })();
+        outcome.unwrap_or(connection)
     }
 
     pub fn test_connection(&mut self, cancel: &Cancellation) -> Result<()> {
         self.complete_prompt(
-            "Reply with OK.",
+            Prompt {
+                text: "Reply with OK.",
+                id: "prompt",
+            },
             cancel,
             None,
             Some(Instant::now() + Duration::from_secs(20)),
             false,
+            None,
         )
         .map(|_| ())
     }
 
     pub(super) fn generate_draft(&mut self, prompt: &str, cancel: &Cancellation) -> Result<String> {
         self.complete_prompt(
-            prompt,
+            Prompt {
+                text: prompt,
+                id: "prompt",
+            },
             cancel,
             None,
             Some(Instant::now() + Duration::from_secs(35)),
             true,
+            None,
         )
     }
 
     fn complete_prompt(
         &mut self,
-        prompt: &str,
+        prompt: Prompt<'_>,
         cancel: &Cancellation,
         mut output: Option<&mut Output<'_>>,
         finish_deadline: Option<Instant>,
         capture_text: bool,
+        mut relay: Option<&mut acp::Relay>,
     ) -> Result<String> {
         self.active = true;
         self.send(
-            json!({ "type": "prompt", "id": "prompt", "message": prompt }),
+            json!({ "type": "prompt", "id": prompt.id, "message": prompt.text }),
             cancel,
             Duration::from_secs(5),
         )?;
@@ -489,6 +593,7 @@ impl Session {
                 cancel,
                 finish_deadline.or((!accepted).then_some(deadline)),
                 output.as_deref_mut(),
+                relay.as_deref_mut(),
             ) {
                 Ok(event) => event,
                 Err(error) => {
@@ -503,6 +608,9 @@ impl Session {
                     return Err(error);
                 }
             };
+            if let Some(relay) = relay.as_deref_mut() {
+                relay.send(&event)?;
+            }
             if let Some(output) = output.as_deref_mut()
                 && !matches!(
                     event["assistantMessageEvent"]["type"].as_str(),
@@ -512,7 +620,7 @@ impl Session {
                 output.flush()?;
             }
             match event["type"].as_str() {
-                Some("response") if event["id"] == "prompt" => {
+                Some("response") if event["id"] == prompt.id => {
                     if event["command"] != "prompt" || !event["success"].is_boolean() {
                         return Err(protocol("Pi 提交回执格式无效"));
                     }
@@ -577,7 +685,9 @@ impl Session {
         }
         match messages.reason.as_deref() {
             Some("stop") => {
-                cancel.check()?;
+                if relay.is_none() {
+                    cancel.check()?;
+                }
                 if capture_text && messages.text.is_empty() {
                     return Err(protocol("Pi 未返回接续草稿正文"));
                 }
@@ -588,6 +698,11 @@ impl Session {
             _ => Err(protocol("Pi 本轮缺少完整的最终答复")),
         }
     }
+}
+
+struct Prompt<'a> {
+    text: &'a str,
+    id: &'a str,
 }
 
 impl Drop for Session {
