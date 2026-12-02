@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWorkbenchFeedback, vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
 import { computed, shallowRef, useId, useTemplateRef, watch } from 'vue'
@@ -32,6 +33,7 @@ import LifecycleProgressHistory from './LifecycleProgressHistory.vue'
 import LifecycleRunActivities from './LifecycleRunActivities.vue'
 import LifecycleGoalCancel from './LifecycleGoalCancel.vue'
 import { useLifecycleGoalChange } from '../hooks/useLifecycleGoalChange'
+const { reveal } = useWorkbenchFeedback()
 const props = defineProps<{
   specId: string
   active: boolean
@@ -135,6 +137,7 @@ watch(
       heading.focus({ preventScroll: true })
       if (heading.ownerDocument.activeElement !== heading) return
       heading.scrollIntoView({ block: 'start', behavior: 'instant' })
+      reveal(heading)
       emit('focused')
     })
     onCleanup(() => cancelAnimationFrame(frame))
@@ -329,7 +332,7 @@ async function reconcile() {
               ? '本次目标结果核实'
               : stages[selected.stage]
           }}
-          <span class="detail-state">{{ displayedStage(selected) }}</span>
+          <span v-workbench-arrival="displayedStage(selected)" class="detail-state">{{ displayedStage(selected) }}</span>
         </h3>
         <div class="inline-actions">
           <Button
@@ -427,11 +430,12 @@ async function reconcile() {
         </div>
       </dl>
       <ProgressConfirmation
-        v-if="progress.status !== 'canceled' && (!progress.remoteIssue || remoteCanWrite)"
+        v-if="progress.status !== 'canceled'"
         :key="selected.stage"
         :spec-id="specId"
         :progress="progress"
         :stage="selected"
+        :can-act="!progress.remoteIssue || remoteCanWrite === true"
         @content="emit('confirmContent')"
         @saved="emit('saved')"
       />

@@ -6,7 +6,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import type { JobActivity } from '@/services/workbench-platform'
 import ConversationTool from '@/views/Jobs/components/ConversationTool.vue'
-import { activityFailed } from '@/views/Jobs/schemas/job'
+import { activityFailed, type JobExecutionFeedback } from '@/views/Jobs/schemas/job'
 import PiExecutionStatus from './PiExecutionStatus.vue'
 
 const props = defineProps<{
@@ -14,6 +14,8 @@ const props = defineProps<{
   hostLabel?: string
   label: string
   startedAt?: string
+  connection?: string
+  stage?: JobExecutionFeedback['stage']
   terminal: boolean
   activities: JobActivity[]
   hasOlder: boolean
@@ -31,10 +33,10 @@ watch(() => props.hasOlder, async (hasOlder) => {
 
 <template>
   <div ref="trace" class="grok-execution-trace">
-    <span class="sr-only" role="status">{{ label }}</span>
+    <span class="sr-only" role="status">{{ connection ? connection + ' · 最近已知：' + label : label }}</span>
     <Collapsible>
       <CollapsibleTrigger class="grok-trace-trigger" :title="label" :disabled="!activities.length && !hasOlder">
-        <PiExecutionStatus inline :label="label" :started-at="startedAt" />
+        <PiExecutionStatus inline :job-id="jobId" :label="label" :started-at="startedAt" :connection="connection" :stage="stage" />
         <span v-if="failed" class="grok-trace-failures">{{ failed }} 项失败</span>
         <span v-if="activities.length || hasOlder" class="grok-trace-count">
           <span v-if="activities.length"><span class="sr-only">已读取轨迹，</span>{{ activities.length }} 项</span>

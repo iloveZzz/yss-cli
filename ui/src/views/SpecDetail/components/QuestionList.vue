@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWorkbenchFeedback } from '@/hooks/useWorkbenchMotion'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '@/components/ui/table'
 import { computed, nextTick, shallowRef, useId, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -7,6 +8,7 @@ import { Badge } from '@/components/ui/badge'
 import { currentQuestionResponse, questionHistory, questionState, questionStateLabel, responseUse, reviewDateLabel } from '@/services/workbench-content'
 import type { QuestionView } from '@/services/workbench'
 import QuestionHistory from './QuestionHistory.vue'
+const { reveal } = useWorkbenchFeedback()
 const props = defineProps<{
   specId: string
   sourcePath: string
@@ -53,6 +55,7 @@ watch(
     const row = document.getElementById(`question-${focused.value}`)
     row?.scrollIntoView({ block: 'start', behavior: 'instant' })
     row?.focus({ preventScroll: true })
+    reveal(row?.querySelector('.question-title'))
   },
   { immediate: true }
 )

@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef, watchEffect } from 'vue'
+import { computed, nextTick, ref, shallowRef, useTemplateRef, watchEffect } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { BookOpen, FileText, Folder, House, Layers3, Maximize, Minus, Plus } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import { vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { materialLabel, nodeKindLabel, type GraphEdge, type GraphLayout, type GraphNode, type Placement } from '../schemas/graph'
 
 const props = defineProps<{
   layout: GraphLayout
   edges: GraphEdge[]
   selected: string
+  selection: number
   activeEdge?: string
   pathEdges: Set<string>
   pathNodes: Set<string>
@@ -65,8 +67,9 @@ async function resetView() {
   customZoom.value = undefined
   await reveal(props.selected, true)
 }
-type Curve = { edge: GraphEdge; path: Path2D; x: number; y: number; side: number; strength: number }
+type Curve = { edge: GraphEdge; path: Path2D; d: string; x: number; y: number; side: number; strength: number }
 let curves: Curve[] = []
+const related = shallowRef<Curve[]>([])
 
 function drawPath(edge: GraphEdge, from: Placement, to: Placement, strength: number): Curve {
   const sameColumn = from.x === to.x
@@ -79,10 +82,8 @@ function drawPath(edge: GraphEdge, from: Placement, to: Placement, strength: num
   const side = sameColumn || !right ? 1 : -1
   const bend = sameColumn ? Math.min(76, 35 + Math.abs(y - fromY) * .08)
     : Math.max(23, Math.abs(x - fromX) * .42)
-  const path = new Path2D()
-  path.moveTo(fromX, fromY)
-  path.bezierCurveTo(fromX + (right ? bend : -bend), fromY, x + side * bend, y, x, y)
-  return { edge, path, x, y, side, strength }
+  const d = `M ${fromX} ${fromY} C ${fromX + (right ? bend : -bend)} ${fromY} ${x + side * bend} ${y} ${x} ${y}`
+  return { edge, path: new Path2D(d), d, x, y, side, strength }
 }
 
 watchEffect(() => {
@@ -108,12 +109,13 @@ watchEffect(() => {
     return [drawPath(edge, from, to, strong ? 3 : props.pathEdges.has(edge.id) ? 2 : nearby ? 1 : 0)]
   }).sort((a, b) => a.strength - b.strength)
 
+  related.value = curves.filter(line => line.strength === 1)
   const color = getComputedStyle(surface).color
   for (const line of curves) {
     const hierarchy = line.edge.kind === 'hierarchy'
     context.strokeStyle = color
-    context.globalAlpha = line.strength ? (line.strength > 1 ? 1 : .7) : props.pathEdges.size ? .14 : .38
-    context.lineWidth = [1.15, 1.65, 2.45, 3][line.strength]
+    context.globalAlpha = line.strength > 1 ? 1 : props.pathEdges.size ? .14 : .38
+    context.lineWidth = [1.15, 1.15, 2.45, 3][line.strength]
     context.lineCap = 'round'
     context.setLineDash(hierarchy ? [5, 5] : [])
     context.stroke(line.path)
@@ -211,6 +213,16 @@ function chooseEdge(event: MouseEvent) {
         <div ref="plane" class="graph-plane" :style="{ ...size(1), transform: 'scale(' + zoom + ')' }"
           @click="chooseEdge" @pointermove="hoverEdge" @pointerleave="hover = undefined">
           <canvas ref="canvas" :style="size(1)" aria-hidden="true"></canvas>
+          <svg class="graph-related-edges" :viewBox="`0 0 ${layout.width} ${layout.height}`"
+            aria-hidden="true" focusable="false">
+            <g v-workbench-arrival:fade="selection">
+              <template v-for="line in related" :key="line.edge.id">
+                <path :d="line.d" :stroke-dasharray="line.edge.kind === 'hierarchy' ? '5 5' : undefined" />
+                <path v-if="line.edge.kind === 'citation'" class="graph-related-arrow"
+                  :d="`M ${line.x} ${line.y} l ${line.side * 5} -3.15 v 6.3 z`" />
+              </template>
+            </g>
+          </svg>
           <span v-for="column in layout.columns" :key="column.x" class="graph-column" :style="{ left: column.x + 'px' }" aria-hidden="true">
             {{ column.label }}
           </span>

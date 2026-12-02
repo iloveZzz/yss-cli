@@ -11,8 +11,10 @@ import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { errorMessage, dateLabel } from '@/services/workbench'
 import { agentHostLabels, agentPhaseLabel, answerJob, jobStatusLabels, objectValue, piCommandExecutionLabels, piThinkingLabels, roundPermission, terminalJob,
   type AgentHost, type JobActivity, type JobRecord, type PiCommandExecution } from '@/services/workbench-platform'
+import { isJobApproval, isPiQuestion } from '@/views/Jobs/schemas/conversation'
+import { useWorkbenchFeedback } from '@/hooks/useWorkbenchMotion'
 import { useJobEvents } from '@/views/Jobs/hooks/useJobEvents'
-import { activityFailed, activityRunning, toolOperationLabel } from '@/views/Jobs/schemas/job'
+import { activityFailed, activityRunning, toolOperationLabel, type JobExecutionFeedback, type JobPendingAction } from '@/views/Jobs/schemas/job'
 import ConversationMessage from '@/views/Jobs/components/ConversationMessage.vue'
 import ConversationQuestion from '@/views/Jobs/components/ConversationQuestion.vue'
 import ConversationTool from '@/views/Jobs/components/ConversationTool.vue'
@@ -46,15 +48,17 @@ const props = defineProps<{
   outcomeVersion?: string
   projectNames: Record<string, string>
   trackFirstText?: boolean
+  pendingTargets?: (item: JobPendingAction) => Element[]
   appendAssistantUi?: (jobId: string, text: string) => Promise<boolean>
 }>()
 const emit = defineEmits<{
   updated: []
-  executionStatus: [jobId: string, label: string, terminal: boolean]
+  executionStatus: [jobId: string, feedback: JobExecutionFeedback]
   focus: [node: HTMLElement]
   review: [projectId?: string, path?: string]
 }>()
 const round = useTemplateRef<HTMLElement>('round')
+const feedback = useWorkbenchFeedback()
 const scroller = useOptionalMessageScrollerContext()
 
 function preserveDisclosurePosition(event: MouseEvent) {
@@ -69,7 +73,7 @@ const jobId = toRef(() => props.job.id)
 const events = useJobEvents(jobId, () => { if (props.latest) emit('updated') }, {
   piRound: true, trackFirstText: () => !!props.trackFirstText
 })
-const { items, page, hasOlder, loadingHistory, historyError, firstText, toolMotion } = events.conversation
+const { items, page, hasOlder, loadingHistory, historyError, firstText, toolMotion, liveStarts } = events.conversation
 const appendFromRound = computed(() => {
   const append = props.appendAssistantUi
   const id = jobId.value
@@ -136,7 +140,8 @@ const roundModel = computed(() => {
   return { name: selection?.model, provider: selection?.provider, level: selection?.thinkingLevel, verified: false }
 })
 const plan = computed(() => events.latest.value?.piPlan)
-const terminal = computed(() => terminalJob(props.job.status) || !!events.latest.value?.terminal)
+const terminal = computed(() => terminalJob(props.job.status) || !!events.latest.value?.terminal || events.liveFinished.value)
+const jobStatus = computed(() => events.statusOf(props.job))
 const phase = computed(() => events.piPhase.value?.phase ?? props.job.piPhase)
 function isTool(row: JobActivity) {
   return row.kind === 'command' || row.kind === 'tool' || row.kind === 'files'
@@ -152,14 +157,53 @@ const activeGrokTool = computed(() => {
   }
   return running ?? pending
 })
-const status = computed(() => {
-  const label = jobStatusLabels[props.job.status] || props.job.status
-  if (terminalJob(props.job.status)) return props.job.agentDispatchUncertain ? '提交结果待核对' : label
-  if (terminal.value) return '本轮已结束，正在核对结果'
-  if (props.stopping) return '正在停止'
+const connection = computed(() => {
+  if (terminal.value) return undefined
   if (events.statusLabel.value === '读取失败') return '执行记录读取失败'
   if (events.statusLabel.value === '正在重连' || events.error.value) return '正在重新连接执行记录'
-  if (events.pendingInputs.value.length || props.job.status === 'waitingInput') return '等待答复'
+  return undefined
+})
+const activeTool = computed(() => acp.value ? activeGrokTool.value : items.value.findLast(row => isTool(row) && activityRunning(row)))
+const replying = computed(() => items.value.findLast(row => row.kind === 'message' && !row.status && row.text.trim()))
+const reasoning = computed(() => items.value.findLast(row => row.kind === 'reasoning' && activityRunning(row)))
+const activePlanStep = computed(() => plan.value?.findIndex(step => step.status === 'inProgress') ?? -1)
+const waitingApproval = computed(() => jobStatus.value === 'waitingApproval' || events.pendingInputs.value.some(isJobApproval))
+const waitingInput = computed(() =>
+  jobStatus.value === 'waitingInput' || !!events.conversation.pending.value || !!events.pendingInputs.value.length)
+const pendingAction = computed<JobPendingAction | undefined>(() => {
+  if (terminal.value || props.stopping || jobStatus.value === 'stopping') return undefined
+  const question = events.conversation.pending.value
+  if (question) return { kind: 'question', id: question.id }
+  const input = events.pendingInputs.value.find(event => !isPiQuestion(event))
+  if (input) return { kind: isJobApproval(input) ? 'approval' : 'input', id: input.id }
+  return undefined
+})
+const pendingDetail = computed(() => {
+  const pending = pendingAction.value
+  if (!pending || pending.kind === 'question') return
+  return { path: '/jobs/' + jobId.value, query: { detail: '1' }, hash: '#job-input-' + pending.id }
+})
+let lastAttentionEvent = 0
+watch([pendingAction, () => {
+  const pending = pendingAction.value
+  if (pending?.kind === 'question') return liveStarts.get(pending.id)
+  const input = events.liveInput.value
+  if (input && pending?.id === input.event.id) return { eventId: input.event.id, receipt: input.receipt }
+}], ([pending, start]) => {
+  if (!pending || !start || start.eventId <= lastAttentionEvent || !props.latest || connection.value) return
+  lastAttentionEvent = start.eventId
+  const direct = round.value?.querySelector(pending.kind === 'question'
+    ? '#pi-question-' + pending.id : '[data-pi-input-entry]')
+  feedback.highlight(start.receipt, direct, ...(props.pendingTargets?.(pending) ?? []))
+}, { flush: 'post' })
+const status = computed(() => {
+  const label = jobStatusLabels[jobStatus.value] || jobStatus.value
+  if (terminalJob(props.job.status)) return props.job.agentDispatchUncertain ? '提交结果待核对' : jobStatusLabels[props.job.status] ?? props.job.status
+  if (terminal.value) return '本轮已结束，正在核对结果'
+  if (props.stopping || jobStatus.value === 'stopping') return '正在停止'
+  if (waitingApproval.value) return jobStatusLabels.waitingApproval
+  if (waitingInput.value) return '等待答复'
+  if (jobStatus.value === 'queued') return label
   if (phase.value === 'finalizeArtifacts') return agentPhaseLabel(phase.value, props.host === 'codex' ? 'pi' : props.host)
   if (activeGrokTool.value) {
     const row = activeGrokTool.value
@@ -167,23 +211,45 @@ const status = computed(() => {
     const label = activityRunning(row) ? `正在${operation}` : `等待${operation}`
     return row.text && row.text !== 'Grok Build 工具活动' ? `${label} · ${row.text}` : label
   }
-  if (items.value.some(item => isTool(item) && activityRunning(item)))
-    return '正在执行工具'
-  if (items.value.some((item) => item.kind === 'message' && item.text.trim())) {
-    return items.value.some((item) => item.kind === 'message' && !item.status) ? '正在生成回复' : '等待后续执行结果'
-  }
+  if (activeTool.value) return '正在执行工具'
+  if (replying.value) return '正在生成回复'
+  if (reasoning.value) return '正在推理'
+  if (activePlanStep.value >= 0) return '正在推进执行计划'
+  if (items.value.some(item => item.kind === 'message' && item.text.trim())) return '等待后续执行结果'
   if (items.value.some((item) => item.kind === 'progress')) return '已收到 Grok 执行进度'
   if (grokActivities.value.length) return '工具操作结束，等待 ' + hostLabel.value + ' 回复'
   if (phase.value === 'promptAccepted' || props.job.agentStartedAt ||
       (props.host === 'grok' && props.job.agentDispatchUncertain))
     return '等待 ' + hostLabel.value + ' 首段回复'
   if (phase.value) return agentPhaseLabel(phase.value, props.host === 'codex' ? 'pi' : props.host)
-  return props.job.status === 'queued' || props.job.status === 'preparing'
+  return jobStatus.value === 'preparing'
     ? acp.value ? '已受理，正在启动 ' + hostLabel.value : '已受理，正在准备运行'
     : label
 })
-watch([() => props.latest, status, terminal], ([isLatest, label, isTerminal]) => {
-  if (isLatest) emit('executionStatus', jobId.value, label, isTerminal)
+const runningStage = computed<JobExecutionFeedback['stage']>(() => {
+  if (!props.latest || terminal.value || connection.value || props.stopping ||
+    ['queued', 'stopping'].includes(jobStatus.value) || waitingApproval.value || waitingInput.value) return undefined
+
+  const live = events.statusLabel.value === '实时连接'
+  const update = events.liveStage.value
+  const phaseStart = update && live && update.phase === phase.value ? { eventId: update.id, receipt: update.receipt } : undefined
+  if (phase.value === 'finalizeArtifacts') return { key: phase.value, ...phaseStart }
+  const tool = activeTool.value
+  if (tool && !activityRunning(tool)) return undefined
+  const row = tool ?? replying.value ?? reasoning.value
+  if (row) return { key: `${row.kind}:${row.id}`, ...(live ? liveStarts.get(row.id) : undefined) }
+  if (activePlanStep.value >= 0) {
+    const index = activePlanStep.value
+    const update = events.livePlan.value
+    const revision = live && update && update.id <= (events.latest.value?.cursor ?? 0) ? update : undefined
+    return { key: `plan:${index}:${plan.value?.[index]?.title}`, eventId: revision?.id, receipt: revision?.receipt }
+  }
+  if (phase.value === 'promptAccepted' && !items.value.some(item => item.kind === 'message' && item.text.trim()))
+    return { key: phase.value, ...phaseStart }
+  return undefined
+})
+watch([() => props.latest, status, terminal, connection, runningStage, pendingAction], ([latest, label, terminal, connection, stage, pending]) => {
+  if (latest) emit('executionStatus', jobId.value, { label, terminal, connection, stage, pending })
 }, { immediate: true })
 const ready = computed(() => !!page.value || !!events.error.value || terminal.value)
 const answering = shallowRef('')
@@ -244,7 +310,7 @@ function toggle(entry: Entry, open: boolean) {
 }
 
 function animateExecution(target: Element | null | undefined, entering: boolean) {
-  if (!target || document.hidden || !window.matchMedia('(prefers-reduced-motion: no-preference)').matches) return
+  if (!target || !feedback.capture()) return
   const styles = getComputedStyle(target)
   const time = styles.getPropertyValue(entering ? '--workbench-motion-panel' : '--workbench-motion-fast').trim()
   const duration = Number.parseFloat(time) * (time.endsWith('ms') ? 1 : 1000)
@@ -353,7 +419,8 @@ watch(events.statusLabel, (status) => {
     </div>
     <PiSubmittedCitations v-if="page?.citations?.length" :excerpts="page.citations" :project-names="projectNames" />
     <GrokExecutionTrace v-if="acp && (latest || grokActivities.length || hasOlder)" :job-id="jobId" :host-label="hostLabel" :label="status"
-      :started-at="!terminal ? job.createdAt : undefined" :terminal="terminal" :activities="grokActivities"
+      :started-at="!terminal ? job.createdAt : undefined" :connection="connection" :stage="runningStage"
+      :terminal="terminal" :activities="grokActivities"
       :has-older="hasOlder" :loading-history="loadingHistory" @older="events.conversation.older(jobId)" />
     <PiRoundSummary v-if="!acp" :job-id="jobId" :status="status" :started-at="job.agentStartedAt"
       :terminal="terminal" :summary="events.latest.value?.piRoundSummary" :plan="plan" />
@@ -363,6 +430,9 @@ watch(events.statusLabel, (status) => {
         <LoadingIndicator :active="loadingHistory" /> 加载本轮更早活动
       </Button>
     </div>
+    <RouterLink v-if="pendingDetail" :to="pendingDetail" data-pi-input-entry class="text-link inline-block">
+      {{ pendingAction?.kind === 'approval' ? '在执行详情处理授权' : '在执行详情处理答复' }}
+    </RouterLink>
     <div v-if="events.error.value || historyError" class="pi-round-note pi-inline-error" role="status">
       {{ events.error.value || historyError }}
       <Button type="button" variant="ghost" size="sm" @click="events.error.value ? events.retry() : events.conversation.older(jobId)">
@@ -409,8 +479,7 @@ watch(events.statusLabel, (status) => {
       :project-names="projectNames" @review="(projectId, path) => emit('review', projectId, path)" />
     <p v-if="!acp && latest && !terminal && page" class="pi-round-note" role="status">
       <template v-if="events.statusLabel.value === '实时连接'">
-        <LoadingIndicator :active="true" />
-        <span class="sr-only">正在接收 {{ hostLabel }} 更新</span>
+        <span>执行记录实时更新</span>
       </template>
       <template v-else>{{ events.statusLabel.value }}</template>
     </p>

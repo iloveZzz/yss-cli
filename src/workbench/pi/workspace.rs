@@ -368,7 +368,7 @@ impl Projects {
                 }
             }
         }
-        if !projects.contains_key(primary) {
+        if !(projects.contains_key(primary) || projects.is_empty() && primary.is_empty()) {
             return Err(outside_scope());
         }
         #[cfg(windows)]
@@ -916,7 +916,8 @@ impl Location<'_> {
         Err(YssError::new(
             ErrorCode::ConcurrentChange,
             "写入前请重新读取此文件，确认采用原工程的最新内容",
-        ))
+        )
+        .context("piErrorCode", "file_not_observed"))
     }
 
     fn require_edit(&self) -> Result<()> {
@@ -951,7 +952,11 @@ impl Location<'_> {
         let (text, before) = self.read_text(path)?;
         self.check_observation(&before)?;
         if old.is_empty() || text.match_indices(old).take(2).count() != 1 {
-            return Err(YssError::new(ErrorCode::Conflict, "待替换文本须恰好匹配一次").at(path));
+            return Err(
+                YssError::new(ErrorCode::Conflict, "待替换文本须恰好匹配一次")
+                    .context("piErrorCode", "edit_match")
+                    .at(path),
+            );
         }
         self.replace(path, before, text.replacen(old, new, 1), cancel)
     }

@@ -1,0 +1,102 @@
+<script setup lang="ts">
+import { computed, shallowRef } from 'vue'
+import { Bot, ChevronDown, Folder, FolderPlus, Hash, MoreHorizontal, Plus, Search } from '@lucide/vue'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import type { Assistant, BotCatalog, BotFolder, Channel } from '@/services/workbench-bots'
+import BotAvatar from './BotAvatar.vue'
+import BotChannelAvatar from './BotChannelAvatar.vue'
+
+const props = defineProps<{ source: BotCatalog; owner?: string; conversation?: string; lastSeen: Record<string, string>; pending: boolean }>()
+const emit = defineEmits<{
+  pick: [id: string]; create: [kind: 'assistant' | 'channel' | 'folder']; move: [id: string, name: string, folderId: string | null]
+  fold: [folder: BotFolder]; rename: [folder: BotFolder]; remove: [folder: BotFolder]; session: [ownerId: string]
+}>()
+type Entry = { kind: 'assistant'; value: Assistant } | { kind: 'channel'; value: Channel }
+const query = shallowRef('')
+const showArchive = shallowRef(false)
+const entries = computed<Entry[]>(() => [
+  ...props.source.catalog.assistants.map(value => ({ kind: 'assistant' as const, value })),
+  ...props.source.catalog.channels.map(value => ({ kind: 'channel' as const, value }))
+])
+const groups = computed(() => [...props.source.catalog.folders, { id: '', name: '未分组', collapsed: false }])
+function matching(id: string) {
+  const term = query.value.trim().toLocaleLowerCase()
+  return entries.value.filter(entry => (entry.value.folderId ?? '') === id &&
+    (entry.value.settings.name + ' ' + entry.value.settings.title).toLocaleLowerCase().includes(term))
+}
+function launch(entry: Entry) {
+  const owned = props.source.conversations.filter(row => row.ownerId === entry.value.id)
+  const last = props.lastSeen[entry.value.id]
+  const id = entry.kind === 'channel' ? entry.value.currentId : owned.find(row => row.id === last && !row.archived)?.id
+    ?? owned.find(row => !row.archived)?.id ?? owned[0]?.id
+  if (id) emit('pick', id)
+}
+function conversations(owner: string) {
+  return props.source.conversations.filter(row => row.ownerId === owner && (!row.archived || showArchive.value))
+}
+</script>
+
+<template>
+  <nav class="bot-navigation" aria-label="助手与频道导航">
+    <div class="bot-nav-head"><h2>助手与频道</h2>
+      <DropdownMenu>
+        <DropdownMenuTrigger as-child><Button size="icon" aria-label="新建"><Plus :size="16" /></Button></DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem @select="emit('create', 'assistant')"><Bot />新建助手</DropdownMenuItem>
+          <DropdownMenuItem @select="emit('create', 'channel')"><Hash />新建频道</DropdownMenuItem>
+          <DropdownMenuItem @select="emit('create', 'folder')"><FolderPlus />新建文件夹</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+    <div class="bot-nav-search relative"><Search class="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2" aria-hidden="true" />
+      <Input v-model="query" type="search" aria-label="搜索助手与频道" placeholder="搜索助手与频道" class="pl-8" /></div>
+    <div class="bot-entries">
+      <section v-for="folder in groups" v-show="folder.id ? !query.trim() || matching(folder.id).length : matching('').length" :key="folder.id" class="bot-folder">
+        <header class="bot-folder-heading">
+          <Button v-if="folder.id" size="sm" variant="ghost" :aria-expanded="!folder.collapsed || !!query.trim()"
+            @click="!query.trim() && emit('fold', folder)">
+            <ChevronDown :class="folder.collapsed && !query.trim() ? '-rotate-90' : ''" /><Folder />{{ folder.name }}
+          </Button>
+          <span v-else class="muted">{{ folder.name }}</span>
+          <DropdownMenu v-if="folder.id">
+            <DropdownMenuTrigger as-child><Button type="button" size="icon-sm" variant="ghost" :aria-label="folder.name + ' 文件夹操作'"><MoreHorizontal /></Button></DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem @select="emit('rename', folder)">重命名</DropdownMenuItem>
+              <DropdownMenuItem @select="emit('remove', folder)">删除文件夹</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </header>
+        <div v-if="!folder.collapsed || query.trim()">
+          <div v-for="entry in matching(folder.id)" :key="entry.value.id">
+            <div class="bot-entry" :data-active="entry.value.id === owner">
+              <Button variant="ghost" class="bot-entry-main" :aria-current="entry.value.id === owner ? 'location' : undefined" @click="launch(entry)">
+                <BotAvatar v-if="entry.kind === 'assistant'" :profile="entry.value.settings.profile" :size="31" />
+                <BotChannelAvatar v-else :members="source.catalog.assistants.filter(item => entry.value.settings.memberIds.includes(item.id))" :size="31" />
+                <span class="min-w-0 text-left"><strong class="block truncate">{{ entry.value.settings.name }}</strong>
+                  <small v-if="entry.value.settings.title" class="muted block truncate">{{ entry.value.settings.title }}</small></span>
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger as-child><Button type="button" variant="ghost" size="icon-sm" :aria-label="entry.value.settings.name + ' 操作'"><MoreHorizontal /></Button></DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem v-if="entry.kind === 'assistant'" @select="emit('session', entry.value.id)">新建会话</DropdownMenuItem>
+                  <DropdownMenuItem @select="emit('move', entry.value.id, entry.value.settings.name, entry.value.folderId)">移动到文件夹</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+            <div v-if="entry.kind === 'assistant' && entry.value.id === owner" class="bot-session-list">
+              <Button v-for="item in conversations(entry.value.id)" :key="item.id" variant="ghost" size="sm"
+                class="bot-session" :aria-current="item.id === conversation ? 'page' : undefined" @click="emit('pick', item.id)">
+                <span class="truncate">{{ item.title }}</span><small v-if="item.archived" class="muted">已归档</small>
+              </Button>
+              <Button v-if="source.conversations.some(item => item.ownerId === entry.value.id && item.archived)"
+                variant="ghost" size="sm" :aria-expanded="showArchive" @click="showArchive = !showArchive">{{ showArchive ? '隐藏归档' : '显示归档' }}</Button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <p v-if="query.trim() && !groups.some(group => matching(group.id).length)" class="muted px-3 py-3">没有匹配的助手或频道</p>
+    </div>
+  </nav>
+</template>

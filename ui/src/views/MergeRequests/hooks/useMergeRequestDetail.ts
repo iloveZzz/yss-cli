@@ -12,10 +12,16 @@ import { losesAccess, transportIssue, type MergeRequestRow } from '../schemas/re
 
 type SignalSection = Exclude<MergeRequestDetailSection, 'base'>
 
+type ReadySection = { state: 'ready'; signal: MergeRequestSignal; historicalCi?: MergeRequestSignal[] }
+
 export type MergeRequestSectionRead =
-  | { state: 'loading' }
-  | { state: 'failed'; issue: MergeRequestIssue }
-  | { state: 'ready'; signal: MergeRequestSignal; historicalCi?: MergeRequestSignal[] }
+  | { state: 'loading'; previous?: ReadySection }
+  | { state: 'failed'; issue: MergeRequestIssue; previous?: ReadySection }
+  | ReadySection
+
+export function lastSectionResult(read?: MergeRequestSectionRead) {
+  return read?.state === 'ready' ? read : read?.previous
+}
 
 export interface MergeRequestDetailRead {
   repository: MergeRequestRepository
@@ -23,6 +29,7 @@ export interface MergeRequestDetailRead {
   selected?: MergeRequestSummary
   result?: MergeRequestBaseDetail
   issue?: MergeRequestIssue
+  refreshing?: boolean
   signals: Partial<Record<SignalSection, MergeRequestSectionRead>>
 }
 
@@ -74,8 +81,8 @@ export function useMergeRequestDetail(options: DetailOptions) {
   function applyIssue(section: MergeRequestDetailSection, issue: MergeRequestIssue) {
     const target = detail.value
     if (!target) return
-    if (section === 'base') detail.value = { ...target, issue }
-    else patchSignal(section, { state: 'failed', issue })
+    if (section === 'base') detail.value = { ...target, issue, refreshing: false }
+    else patchSignal(section, { state: 'failed', issue, previous: lastSectionResult(target.signals[section]) })
   }
 
   function refreshVersion() {
@@ -105,8 +112,8 @@ export function useMergeRequestDetail(options: DetailOptions) {
     if (section !== 'base' && (!expectedVersion || (section === 'history' && !target.result?.historyAvailable))) return
     const controller = new AbortController()
     requests.set(section, controller)
-    if (section === 'base') detail.value = { ...target, issue: undefined }
-    else patchSignal(section, { state: 'loading' })
+    if (section === 'base') detail.value = { ...target, issue: undefined, refreshing: !!target.result }
+    else patchSignal(section, { state: 'loading', previous: lastSectionResult(target.signals[section]) })
 
     const current = () => requests.get(section) === controller && !controller.signal.aborted
     function hasCurrentIdentity() {
@@ -137,13 +144,26 @@ export function useMergeRequestDetail(options: DetailOptions) {
         return
       }
       if (section === 'base' && 'descriptionAvailable' in result) {
-        detail.value = { ...target, result, issue: undefined }
+        const versionChanged = expectedVersion !== undefined && expectedVersion !== result.version
+        if (versionChanged) {
+          for (const [name, request] of requests) {
+            if (name === 'base') continue
+            request.abort()
+            requests.delete(name)
+          }
+        }
+        detail.value = {
+          ...(detail.value ?? target), result, issue: undefined, refreshing: false,
+          signals: versionChanged ? {} : detail.value?.signals ?? target.signals
+        }
         void readSection('review')
         void readSection('ci')
         if (wantHistory && result.historyAvailable) void readSection('history')
       } else if (section !== 'base' && 'signal' in result) {
         if (result.version !== expectedVersion) refreshVersion()
-        else patchSignal(section, { state: 'ready', signal: result.signal, historicalCi: result.historicalCi })
+        else if (result.signal.status === 'readFailed') {
+          applyIssue(section, { code: 'readFailed', message: result.signal.message || '读取失败，可以重试。' })
+        } else patchSignal(section, { state: 'ready', signal: result.signal, historicalCi: result.historicalCi })
       } else {
         applyIssue(section, { code: 'unavailable', message: '平台响应缺少所请求的详情，可以重试。' })
       }
@@ -172,7 +192,7 @@ export function useMergeRequestDetail(options: DetailOptions) {
     const target = detail.value
     if (!target) return
     if (section === 'base') {
-      if (!target.issue || target.result) return
+      if (!target.issue) return
       refreshedVersion = false
     } else {
       const read = target.signals[section]
@@ -185,5 +205,11 @@ export function useMergeRequestDetail(options: DetailOptions) {
 
   onScopeDispose(clearDetail)
 
-  return { detail, openDetail, clearDetail, invalidateDetail, retryDetailSection }
+  function refreshDetail() {
+    if (!detail.value?.selected || !identity) return
+    refreshedVersion = false
+    void readSection('base')
+  }
+
+  return { detail, openDetail, clearDetail, invalidateDetail, refreshDetail, retryDetailSection }
 }

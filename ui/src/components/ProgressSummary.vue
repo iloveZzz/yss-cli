@@ -56,7 +56,7 @@ const completionPercent = computed(() => {
 const completionLabel = computed(() => {
   const count = completion.value
   if (!count) return '待核实'
-  return props.progress?.status === 'done' && !props.progress.remoteIssue ? '已完成 · 100%' : `已核实 ${count.completed} / ${count.total} 项`
+  return props.progress?.status === 'done' && !props.progress.remoteIssue && count.completed === count.total ? '已完成 · 100%' : `已核实 ${count.completed} / ${count.total} 项`
 })
 </script>
 <template>
@@ -108,6 +108,7 @@ const completionLabel = computed(() => {
         <span>{{ completionLabel }}</span>
       </div>
       <Progress
+        :key="`${progress?.goalVersion}:${completion !== undefined}`"
         :model-value="completionPercent"
         :get-value-label="() => completionTitle"
         :get-value-text="() => completionLabel"

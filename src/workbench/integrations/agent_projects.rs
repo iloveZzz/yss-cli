@@ -34,6 +34,8 @@ struct GrokEditPreference {
     root_path: String,
     root_identity: RootIdentity,
     repository_key: Option<Sha256>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    disabled: bool,
 }
 
 impl GrokEditPreference {
@@ -42,6 +44,7 @@ impl GrokEditPreference {
             root_path: project.root_path.clone(),
             root_identity: root.identity.clone(),
             repository_key: repository_key.cloned(),
+            disabled: false,
         }
     }
 
@@ -54,7 +57,7 @@ impl GrokEditPreference {
 fn stale_grok_checkout(project_id: &str) -> YssError {
     YssError::new(
         ErrorCode::ConcurrentChange,
-        "Grok Build 主工程检出或默认编辑权限已变化，请重新核对",
+        "主工程检出或默认编辑权限已变化，请重新核对",
     )
     .context("httpStatus", 409)
     .context("projectScopeChanged", true)
@@ -76,8 +79,9 @@ pub(in crate::workbench) fn verify_grok_edit(
     let current = GrokEditPreference::new(&root, project, repository_key);
     if current.checkout(&project.id) != *checkout
         || (use_default
-            && store.record::<GrokEditPreference>(GROK_EDIT_PREFERENCE, &project.id)?
-                != Some(current))
+            && store
+                .record::<GrokEditPreference>(GROK_EDIT_PREFERENCE, &project.id)?
+                .is_some_and(|saved| saved != current))
     {
         return Err(stale());
     }
@@ -108,7 +112,7 @@ pub(in crate::workbench) fn set_grok_edit_preference(
     }
     let root = Root::open(Path::new(&main.root_path)).map_err(|_| stale())?;
     let checkout = Checkout::probe(&main, cancel)?;
-    let current = GrokEditPreference::new(&root, &main, checkout.repository_key.as_ref());
+    let mut current = GrokEditPreference::new(&root, &main, checkout.repository_key.as_ref());
     if current.checkout(&main.id) != selection.checkout {
         return Err(stale());
     }
@@ -118,11 +122,8 @@ pub(in crate::workbench) fn set_grok_edit_preference(
         return Err(stale());
     }
     root.revalidate().map_err(|_| stale())?;
-    if selection.enabled {
-        store.put_record(GROK_EDIT_PREFERENCE, &main.id, &current)?;
-    } else {
-        store.delete_record(GROK_EDIT_PREFERENCE, &main.id)?;
-    }
+    current.disabled = !selection.enabled;
+    store.put_record(GROK_EDIT_PREFERENCE, &main.id, &current)?;
     Ok(json!({"enabled":selection.enabled}))
 }
 
@@ -360,7 +361,7 @@ pub(in crate::workbench) fn agent_projects(
         .map(|(root, checkout)| {
             GrokEditPreference::new(&root, &main, checkout.repository_key.as_ref())
         });
-    let editable = current.is_some() && current == preference;
+    let editable = current.is_some() && (preference.is_none() || current == preference);
     Ok(json!({
         "projects":entries, "homes":homes, "grokEditDefault":editable,
         "grokEditCheckout":current.map(|scope| scope.checkout(&main.id)),

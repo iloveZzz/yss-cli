@@ -102,7 +102,7 @@ const {
   contextChanged: (): void => clearDetail(),
   repositoryInvalidated: (id, issue): void => invalidateDetail(id, issue)
 })
-const { detail, openDetail, clearDetail, invalidateDetail, retryDetailSection } = useMergeRequestDetail({
+const { detail, openDetail, clearDetail, invalidateDetail, refreshDetail, retryDetailSection } = useMergeRequestDetail({
   identityFor, invalidateRepository
 })
 const canRetryDetail = computed(() => !!detail.value?.selected && !!identityFor(detail.value.repository.id))
@@ -169,10 +169,16 @@ async function refreshSources() {
   sourcesError.value = ''
   try {
     const next = await getMergeRequestSources(request.signal)
-    if (sourceRequest === request && !request.signal.aborted && !expired.value) applySources(next, true)
-  } catch {
     if (sourceRequest === request && !request.signal.aborted && !expired.value) {
-      sources.value = undefined
+      applySources(next, true)
+      refreshDetail()
+    }
+  } catch (cause) {
+    if (sourceRequest === request && !request.signal.aborted && !expired.value) {
+      if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
+        sources.value = undefined
+        clearDetail()
+      }
       sourcesError.value = '无法核对本机工程及仓库来源，可以重试。'
     }
   } finally {
@@ -331,7 +337,7 @@ async function readWithFocus(event: MouseEvent, read: () => Promise<unknown>) {
       @update:model-value="value => { if (tabs.some(tab => tab.value === value)) activeTab = value as MergeRequestTab }"
     >
       <div class="request-controls">
-        <TabsList aria-label="合并请求状态" class="request-tabs">
+        <TabsList aria-label="合并请求状态" class="request-tabs" moving-indicator>
           <TabsTrigger v-for="tab in tabs" :key="tab.value" :value="tab.value">
             {{ tab.label }}<span v-if="!sourcesLoading && counts?.[tab.value] !== undefined" class="tab-count">{{ counts[tab.value] }}<span class="sr-only"> 条</span></span>
           </TabsTrigger>
@@ -437,7 +443,7 @@ async function readWithFocus(event: MouseEvent, read: () => Promise<unknown>) {
       @retry="refreshSources"
       @dismiss-error="saveError = ''"
     />
-    <MergeRequestDetails :detail="detail" :can-retry="canRetryDetail" @close="clearDetail" @restore-focus="restoreDetailFocus" @retry="retryDetailSection" />
+    <MergeRequestDetails :detail="detail" :can-retry="canRetryDetail" @close="clearDetail" @restore-focus="restoreDetailFocus" @retry="retryDetailSection" @recheck="refreshDetail" />
   </template>
 </template>
 

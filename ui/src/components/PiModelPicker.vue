@@ -6,6 +6,7 @@ let lastGrokDirectory: { models: import('@/services/workbench-agent').AgentModel
 import { computed, onBeforeUnmount, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { Check, Search } from '@lucide/vue'
 import { ListboxContent, ListboxFilter, ListboxItem, ListboxItemIndicator, ListboxRoot } from 'reka-ui'
+import { useWorkbenchFeedback, type WorkbenchFeedbackReceipt } from '@/hooks/useWorkbenchMotion'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -57,6 +58,15 @@ const defaultTargetLabel = computed(() => props.cli
   : props.defaultLabel)
 const listId = useId()
 const listViewport = useTemplateRef<HTMLDivElement>('listViewport')
+const trigger = useTemplateRef<InstanceType<typeof PopoverTrigger>>('trigger')
+const { capture, highlight } = useWorkbenchFeedback()
+const selectionKey = computed(() => JSON.stringify([selectedCli.value, props.selectedModel && piModelKey(props.selectedModel)]))
+let requested: { key: string; receipt?: WorkbenchFeedbackReceipt } | undefined
+watch(selectionKey, (key) => {
+  const change = requested
+  requested = undefined
+  if (change?.key === key) highlight(change.receipt, trigger.value?.$el)
+}, { flush: 'post' })
 function modelSource(model: AgentModelOption) {
   return model.custom ? '自定义' : model.provider
 }
@@ -135,6 +145,8 @@ function browse(host: unknown) {
 function choose(model?: PiModel) {
   if (props.disabled || selectionDisabled.value || (model && (error.value || (loading.value && !models.value.length)))) return
   const selection = model && { provider: model.provider, id: model.id }
+  const key = JSON.stringify([props.cli ? browsedCli.value : selectedCli.value, selection && piModelKey(selection)])
+  requested = key === selectionKey.value ? undefined : { key, receipt: capture() }
   if (props.cli) emit('target', browsedCli.value, selection)
   else {
     emit('select', selection)
@@ -171,7 +183,7 @@ onBeforeUnmount(() => request?.abort())
 
 <template>
   <Popover v-model:open="open">
-    <PopoverTrigger as-child>
+    <PopoverTrigger ref="trigger" as-child>
       <slot name="trigger">
         <Button type="button" variant="outline" size="sm" :disabled="disabled">选择本次模型</Button>
       </slot>

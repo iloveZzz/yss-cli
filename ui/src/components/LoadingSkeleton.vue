@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { useTemplateRef } from 'vue'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
+import { useWorkbenchWaitMotion } from '@/hooks/useWorkbenchMotion'
 
 const props = withDefaults(defineProps<{
   variant?: 'table' | 'form' | 'detail' | 'cards' | 'text'
@@ -9,10 +11,13 @@ const props = withDefaults(defineProps<{
   delay?: number
 }>(), { variant: 'text', rows: 3, delay: 160 })
 const visible = useDelayedBusy(() => true, () => props.delay)
+const skeleton = useTemplateRef<HTMLElement>('skeleton')
+const playing = useWorkbenchWaitMotion(visible, () => skeleton.value)
 </script>
 
 <template>
-  <div data-loading-skeleton :data-variant="variant" :data-visible="visible" class="loading-skeleton">
+  <div ref="skeleton" data-loading-skeleton :data-variant="variant" :data-visible="visible"
+    :data-workbench-wait-motion="playing || undefined" class="loading-skeleton">
     <span v-if="label" class="sr-only" role="status">{{ visible ? label : '' }}</span>
     <div aria-hidden="true" class="skeleton-layout">
       <template v-if="variant === 'table'">
@@ -61,7 +66,6 @@ const visible = useDelayedBusy(() => true, () => props.delay)
 .loading-skeleton { position: relative; min-width: 0; }
 .skeleton-layout { opacity: 0; transition: opacity 140ms ease-out; }
 .loading-skeleton[data-visible='true'] .skeleton-layout { opacity: 1; }
-.loading-skeleton[data-visible='false'] :deep([data-slot='skeleton']) { animation-play-state: paused; }
 .skeleton-table-head, .skeleton-table-row {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);

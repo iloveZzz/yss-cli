@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, useId, useTemplateRef, watch } from 'vue'
 import { ArrowRight, CalendarDays, ExternalLink, GitBranch, GitFork, ListChecks, ShieldCheck } from '@lucide/vue'
+import LoadingIndicator from '@/components/LoadingIndicator.vue'
+import { useWorkbenchFeedback } from '@/hooks/useWorkbenchMotion'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import type { MergeRequestDetailSection } from '@/services/workbench-merge-requests'
-import type { MergeRequestDetailRead, MergeRequestSectionRead } from '../hooks/useMergeRequestDetail'
+import { lastSectionResult, type MergeRequestDetailRead, type MergeRequestSectionRead } from '../hooks/useMergeRequestDetail'
 import {
   dateLabel, issueLabel, losesAccess, needsConnection, platformLabels, repositoryHost, requestNumber, safeHttpUrl
 } from '../schemas/requests'
@@ -18,10 +20,12 @@ const emit = defineEmits<{
   close: []
   restoreFocus: [event: Event]
   retry: [section: MergeRequestDetailSection]
+  recheck: []
 }>()
 const heading = useTemplateRef<InstanceType<typeof SheetTitle>>('heading')
 const body = useTemplateRef<HTMLElement>('body')
 const sectionId = useId()
+const { reveal } = useWorkbenchFeedback()
 const result = computed(() => props.detail?.result)
 const selected = computed(() => result.value ?? props.detail?.selected)
 const pending = computed(() => !!props.detail && !result.value && !props.detail.issue)
@@ -31,7 +35,12 @@ const checkSections = [
   { section: 'review', label: '评审与审批', icon: ShieldCheck },
   { section: 'ci', label: '当前 CI', icon: ListChecks }
 ] as const
-const checks = computed(() => checkSections.map(group => ({ ...group, read: props.detail?.signals[group.section] })))
+const checks = computed(() => checkSections.map(group => {
+  const read = props.detail?.signals[group.section]
+  return { ...group, read, last: lastSectionResult(read) }
+}))
+const historyResult = computed(() => lastSectionResult(history.value))
+const rechecking = computed(() => !!props.detail?.refreshing || Object.values(props.detail?.signals ?? {}).some(read => read?.state === 'loading'))
 const times = computed(() => {
   const request = result.value
   if (!request) return []
@@ -53,9 +62,10 @@ function signalLabel(status: string) {
 }
 
 function readLabel(read?: MergeRequestSectionRead) {
-  if (!read || read.state === 'loading') return '读取中'
-  if (read.state === 'failed') return issueLabel(read.issue)
-  return signalLabel(read.signal.status)
+  if (read?.state === 'ready') return signalLabel(read.signal.status)
+  const status = read?.state === 'failed' ? issueLabel(read.issue) : '读取中'
+  const previous = read?.previous
+  return previous ? status + ' · 上次' + signalLabel(previous.signal.status) : status
 }
 
 function canRetryRead(read?: MergeRequestSectionRead) {
@@ -80,6 +90,18 @@ function retry(section: MergeRequestDetailSection) {
   emit('retry', section)
 }
 
+watch(() => props.detail, (next, previous) => {
+  if (!next?.result || !previous?.result || next.repository.id !== previous.repository.id ||
+    next.number !== previous.number || next.result.version !== previous.result.version) return
+  for (const { section } of checkSections) {
+    const current = next.signals[section]
+    const last = lastSectionResult(previous.signals[section])
+    if (current?.state === 'ready' && last &&
+      (current.signal.status !== last.signal.status || current.signal.commit !== last.signal.commit))
+      reveal(document.getElementById(statusId(section)))
+  }
+}, { flush: 'post' })
+
 watch(result, (next, previous) => {
   if (next || !previous || !props.detail) return
   if (body.value?.contains(document.activeElement)) focusHeading()
@@ -91,7 +113,7 @@ watch(result, (next, previous) => {
   <Sheet :open="!!detail" @update:open="open => { if (!open) emit('close') }">
     <SheetContent
       class="merge-request-sheet [&>button]:top-2 [&>button]:right-2 [&>button]:grid [&>button]:size-11 [&>button]:place-items-center [&>button]:rounded-lg sm:[&>button]:top-4 sm:[&>button]:right-3.5 sm:[&>button]:size-8"
-      :style="{ width: 'min(525px, 100%)', maxWidth: 'none', height: '100dvh', gap: '0', backgroundColor: 'var(--brand-color-bg-elevated)' }"
+      :style="{ width: 'min(525px, 100%)', maxWidth: 'none', height: '100dvh', gap: '0', backgroundColor: 'var(--brand-color-bg-elevated)', '--sheet-x': '32px' }"
       @open-auto-focus="focusHeading"
       @close-auto-focus="emit('restoreFocus', $event)"
     >
@@ -120,10 +142,11 @@ watch(result, (next, previous) => {
         </SheetHeader>
 
         <span class="sr-only" role="status">{{ pending ? '正在读取描述与分支' : '' }}</span>
-        <div ref="body" class="detail-body" role="region" aria-label="合并请求详情正文" :aria-busy="pending" tabindex="0">
+        <div ref="body" class="detail-body" role="region" aria-label="合并请求详情正文" :aria-busy="pending || detail.refreshing" tabindex="0">
+          <LoadingIndicator v-if="result" :active="!!detail.refreshing" label="正在核对合并请求" />
           <Alert v-if="detail.issue" class="notice warning">
             <AlertTitle>{{ issueLabel(detail.issue) }}</AlertTitle>
-            <AlertDescription>{{ detail.issue.message }}</AlertDescription>
+            <AlertDescription>{{ detail.issue.message }}<span v-if="result"> · 仍显示上次结果。</span></AlertDescription>
             <Button v-if="needsConnection(detail.issue)" as-child variant="outline" class="justify-self-start">
               <RouterLink to="/settings">检查连接</RouterLink>
             </Button>
@@ -131,7 +154,7 @@ watch(result, (next, previous) => {
               重试详情
             </Button>
           </Alert>
-          <section v-else-if="pending" class="detail-section" :aria-labelledby="`${sectionId}-description`">
+          <section v-if="pending" class="detail-section" :aria-labelledby="`${sectionId}-description`">
             <h3 :id="`${sectionId}-description`">描述</h3>
             <LoadingSkeleton variant="text" :rows="4" />
           </section>
@@ -174,20 +197,20 @@ watch(result, (next, previous) => {
             <section class="detail-section" :aria-labelledby="`${sectionId}-checks`">
               <h3 :id="`${sectionId}-checks`">审阅与检查</h3>
               <dl class="check-strip">
-                <div v-for="{ section, label, icon, read } in checks" :key="section" class="check-reading">
+                <div v-for="{ section, label, icon, read, last } in checks" :key="section" class="check-reading">
                   <dt><component :is="icon" aria-hidden="true" />{{ label }}</dt>
                   <dd
                     :id="statusId(section)" class="check-status" tabindex="-1" aria-live="polite"
                     :data-status="read?.state === 'ready' ? read.signal.status : undefined"
-                  >{{ readLabel(read) }}</dd>
+                  ><LoadingIndicator :active="read?.state === 'loading'" />{{ readLabel(read) }}</dd>
                   <dd v-if="read?.state === 'failed'" class="signal-context">
                     <p>{{ read.issue.message }}</p>
                   </dd>
-                  <dd v-else-if="read?.state === 'ready'" class="signal-context">
-                    <span v-if="read.signal.commit">适用提交 <code>{{ read.signal.commit }}</code></span>
-                    <time v-if="read.signal.at" :datetime="read.signal.at">{{ dateLabel(read.signal.at) }}</time>
-                    <p v-if="read.signal.message">{{ read.signal.message }}</p>
-                    <p v-else-if="read.signal.status === 'unavailable' && requestUrl">可在原站核对。</p>
+                  <dd v-if="last" class="signal-context">
+                    <span v-if="last.signal.commit">适用提交 <code>{{ last.signal.commit }}</code></span>
+                    <time v-if="last.signal.at" :datetime="last.signal.at">{{ dateLabel(last.signal.at) }}</time>
+                    <p v-if="last.signal.message">{{ last.signal.message }}</p>
+                    <p v-else-if="last.signal.status === 'unavailable' && requestUrl">可在原站核对。</p>
                   </dd>
                   <dd v-if="canRetryRead(read)" class="signal-context">
                     <Button type="button" variant="outline" class="check-action" @click="retry(section)">重试{{ label }}</Button>
@@ -204,8 +227,8 @@ watch(result, (next, previous) => {
                       type="button" variant="outline" class="check-action"
                       :aria-controls="statusId('history')" @click="retry('history')"
                     >{{ history ? '重试历史 CI' : '读取历史 CI' }}</Button>
-                    <ul v-if="history?.state === 'ready' && history.historicalCi?.length" class="history-records">
-                      <li v-for="(signal, index) in history.historicalCi" :key="index">
+                    <ul v-if="historyResult?.historicalCi?.length" class="history-records">
+                      <li v-for="(signal, index) in historyResult.historicalCi" :key="index">
                         <strong :data-status="signal.status">{{ signalLabel(signal.status) }}</strong>
                         <span v-if="signal.commit">旧提交 <code>{{ signal.commit }}</code></span>
                         <time v-if="signal.at" :datetime="signal.at">{{ dateLabel(signal.at) }}</time>
@@ -220,6 +243,9 @@ watch(result, (next, previous) => {
         </div>
 
         <footer v-if="result" class="detail-footer">
+          <Button type="button" variant="outline" :aria-disabled="rechecking" @click="!rechecking && emit('recheck')">
+            {{ rechecking ? '正在核对…' : '重新核对' }}
+          </Button>
           <Button v-if="requestUrl" as-child>
             <a :href="requestUrl" target="_blank" rel="noopener noreferrer"><ExternalLink aria-hidden="true" />在原站打开</a>
           </Button>

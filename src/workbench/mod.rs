@@ -28,6 +28,7 @@ pub(crate) mod activities;
 pub mod api;
 pub mod artifacts;
 pub mod backup;
+mod bots;
 mod checkout;
 pub mod drafts;
 pub mod jobs;

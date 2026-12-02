@@ -1,5 +1,6 @@
 //! Read-only activity projection of the persisted job event stream.
 use super::{
+    dsh::tools::legacy_failure,
     jobs::{JobEvent, JobManager, lock_store},
     sources::invalid,
 };
@@ -172,6 +173,14 @@ struct Activity {
 }
 
 impl Activity {
+    fn use_indexed_tool_diagnosis(&mut self, summary: &Self) {
+        if self.kind == Kind::Tool {
+            self.error.clone_from(&summary.error);
+            self.error_code.clone_from(&summary.error_code);
+            self.hint.clone_from(&summary.hint);
+        }
+    }
+
     fn new(event: &JobEvent, kind: Kind) -> Self {
         Self {
             id: event.id,
@@ -553,6 +562,7 @@ struct Index {
     previous_job_id: Option<String>,
     citations: Vec<Value>,
     allow_commands: Option<bool>,
+    read_only: Option<bool>,
     command_execution: Option<String>,
     project_access: Option<Value>,
     pi_phase: Option<String>,
@@ -579,6 +589,7 @@ impl Index {
                 self.previous_job_id = text_field(&p["previousJobId"]);
                 self.citations = p["citations"].as_array().cloned().unwrap_or_default();
                 self.allow_commands = p["allowCommands"].as_bool();
+                self.read_only = p["readOnly"].as_bool();
                 self.command_execution = text_field(&p["commandExecution"]);
             }
             "runProjectAccess" => {
@@ -643,6 +654,21 @@ impl Index {
                 self.rows.push(Activity::new(&event, kind));
             }
             self.rows[pos].update_item(&event, ActivityView::Summary);
+            let row = &mut self.rows[pos];
+            if kind == Kind::Tool
+                && row.status == "failed"
+                && row.error_code.is_none()
+                && self.host.as_deref() == Some("dsh")
+                && let Some(failure) = row.operation.as_deref().zip(row.error.as_deref()).and_then(
+                    |(operation, error)| {
+                        legacy_failure(operation, error, self.read_only == Some(true))
+                    },
+                )
+            {
+                row.error = Some(failure.message.into());
+                row.error_code = Some(failure.code.into());
+                row.hint = failure.hint.map(str::to_owned);
+            }
             if kind == Kind::Message && !self.rows[pos].text.is_empty() {
                 self.last_message =
                     Some(self.last_message.map_or(pos, |previous| previous.max(pos)));
@@ -760,27 +786,44 @@ pub(crate) fn page(jobs: &JobManager, id: &str, before: Option<u64>) -> Result<V
 }
 
 pub(crate) fn conversation(jobs: &JobManager, id: &str, before: Option<u64>) -> Result<Value> {
+    conversation_page(jobs, id, before, Activity::in_conversation)
+}
+
+pub(super) fn bot_messages(jobs: &JobManager, id: &str, before: Option<u64>) -> Result<Value> {
+    let mut page = conversation_page(jobs, id, before, |row| row.kind == Kind::Message)?;
+    if let Some(fields) = page.as_object_mut() {
+        fields
+            .retain(|key, _| matches!(key.as_str(), "items" | "hasOlder" | "cursor" | "terminal"));
+    }
+    Ok(page)
+}
+
+fn conversation_page(
+    jobs: &JobManager,
+    id: &str,
+    before: Option<u64>,
+    include: impl Fn(&Activity) -> bool,
+) -> Result<Value> {
     with_index(jobs, id, |index, terminal| {
         let stop = before.map_or(index.rows.len(), |bound| {
             index.rows.partition_point(|row| row.id < bound)
         });
-        let mut matching = index.rows[..stop]
-            .iter()
-            .rev()
-            .filter(|row| row.in_conversation());
+        let mut matching = index.rows[..stop].iter().rev().filter(|row| include(row));
         let mut items = Vec::new();
         let mut text_bytes = 0;
         let mut has_older = false;
         for _ in 0..PAGE_SIZE {
             let Some(row) = matching.next() else { break };
             let row = if row.needs_body() {
-                replay_activity(
+                let mut detail = replay_activity(
                     jobs,
                     id,
                     row.id,
                     row.updated_event_id,
                     ActivityView::Conversation,
-                )?
+                )?;
+                detail.use_indexed_tool_diagnosis(row);
+                detail
             } else {
                 row.clone()
             };
@@ -811,6 +854,26 @@ pub(crate) fn conversation(jobs: &JobManager, id: &str, before: Option<u64>) -> 
 pub(crate) fn agent_attention(jobs: &JobManager, id: &str) -> Result<Vec<Value>> {
     with_index(jobs, id, |index, terminal| {
         Ok(index.agent_attention(terminal))
+    })
+}
+
+pub(super) fn bot_file_reads(jobs: &JobManager, id: &str, project_id: &str) -> Result<Vec<String>> {
+    with_index(jobs, id, |index, _| {
+        let mut seen = std::collections::BTreeSet::new();
+        Ok(index
+            .rows
+            .iter()
+            .filter(|row| {
+                row.kind == Kind::Tool
+                    && row.status == "completed"
+                    && row.operation.as_deref() == Some("read")
+                    && row.project_id.as_deref() == Some(project_id)
+            })
+            .filter_map(|row| row.path.as_deref())
+            .filter(|path| crate::model::RelPath::new(*path).is_ok() && seen.insert(*path))
+            .take(100)
+            .map(str::to_owned)
+            .collect())
     })
 }
 
@@ -858,20 +921,22 @@ impl Index {
 }
 
 pub(crate) fn detail(jobs: &JobManager, id: &str, first: u64) -> Result<Value> {
-    let end = with_index(jobs, id, |index, _| {
+    let summary = with_index(jobs, id, |index, _| {
         let pos = index
             .rows
             .binary_search_by_key(&first, |row| row.id)
             .map_err(|_| invalid("执行活动不存在").context("httpStatus", 404))?;
-        Ok(index.rows[pos].updated_event_id)
+        Ok(index.rows[pos].clone())
     })?;
-    Ok(json!(replay_activity(
+    let mut row = replay_activity(
         jobs,
         id,
         first,
-        end,
-        ActivityView::Detail
-    )?))
+        summary.updated_event_id,
+        ActivityView::Detail,
+    )?;
+    row.use_indexed_tool_diagnosis(&summary);
+    Ok(json!(row))
 }
 
 fn replay_activity(

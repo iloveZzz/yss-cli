@@ -3,12 +3,15 @@ use crate::{
     error::{ErrorCode, Result, YssError},
     workbench::{
         agent_protocol::{PiModel, ThinkingLevel},
+        agent_workspace::Workspace,
         jobs::JobContext,
     },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+
+pub(super) mod tools;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Session {
@@ -101,7 +104,7 @@ pub(super) fn prepare(
 
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 fn platform() -> YssError {
-    unavailable("platform", "当前平台尚未验证 DeepSeek Harness 的只读隔离")
+    unavailable("platform", "当前平台尚未验证 DeepSeek Harness 的本机隔离")
 }
 
 pub(super) fn session_available(data_dir: &Path, run_id: &str, session_id: &str) -> bool {
@@ -133,6 +136,7 @@ pub(super) struct Turn<'a> {
     pub run_id: &'a str,
     pub project: &'a Path,
     pub excluded: &'a [PathBuf],
+    pub edit: Option<(&'a [Workspace], &'a str)>,
     pub scope_identity: &'a str,
     pub prompt: &'a str,
     pub resume: Option<&'a Session>,
@@ -158,6 +162,7 @@ pub(super) fn run(
             turn.run_id,
             turn.project,
             turn.excluded,
+            turn.edit,
             turn.scope_identity,
             turn.prompt,
             turn.resume,
@@ -170,5 +175,7 @@ pub(super) fn run(
     }
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod edit;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod macos;

@@ -45,7 +45,7 @@ const DELETED_SESSION: &str = "deletedAgentSession";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct GrokEditGrant {
+struct ProjectEditGrant {
     checkout: Sha256,
     use_default: bool,
 }
@@ -66,7 +66,9 @@ pub struct AgentStartRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_access: Option<Vec<ProjectAccess>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    grok_edit_grant: Option<GrokEditGrant>,
+    grok_edit_grant: Option<ProjectEditGrant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dsh_edit_grant: Option<ProjectEditGrant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expected_repository_keys: Option<BTreeMap<String, Option<Sha256>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,8 +110,12 @@ pub struct AgentStartRequest {
 }
 
 impl AgentStartRequest {
-    fn verify_grok_edit(&self, store: &mut Store, spec: &SpecRecord) -> Result<()> {
-        let Some(grant) = &self.grok_edit_grant else {
+    fn verify_acp_edit(&self, store: &mut Store, spec: &SpecRecord) -> Result<()> {
+        let Some(grant) = self
+            .grok_edit_grant
+            .as_ref()
+            .or(self.dsh_edit_grant.as_ref())
+        else {
             return Ok(());
         };
         let project = sources::project(store.state(), &spec.project_id)?.clone();
@@ -117,7 +123,7 @@ impl AgentStartRequest {
             .expected_repository_keys
             .as_ref()
             .and_then(|keys| keys.get(&project.id))
-            .ok_or_else(|| invalid("缺少 Grok Build 主工程的仓库标识"))?;
+            .ok_or_else(|| invalid("缺少本轮主工程的仓库标识"))?;
         super::integrations::verify_grok_edit(
             store,
             &project,
@@ -1517,21 +1523,13 @@ fn validate_host_scope(
     spec: &SpecRecord,
     queued: bool,
 ) -> Result<()> {
-    if host == AgentHost::Dsh
-        && (!request.read_only
-            || request.grok_edit_grant.is_some()
-            || request.handoff.is_some()
-            || request
-                .project_access
-                .as_ref()
-                .is_none_or(|access| access.iter().any(|entry| entry.mode != ProjectMode::Read)))
+    if (host != AgentHost::Grok && request.grok_edit_grant.is_some())
+        || (host != AgentHost::Dsh && request.dsh_edit_grant.is_some())
+        || (host == AgentHost::Dsh && request.handoff.is_some())
     {
-        return Err(invalid("DeepSeek Harness 首版只允许读取主 Spec 工程"));
+        return Err(invalid("本轮编辑授权或交接不适用于所选 CLI"));
     }
     if !host.is_acp() {
-        if request.grok_edit_grant.is_some() {
-            return Err(invalid("本轮 Grok Build 编辑授权不适用于所选 CLI"));
-        }
         return Ok(());
     }
     if queued
@@ -1553,7 +1551,8 @@ fn validate_host_scope(
         grants.len() != 1
             || grants[0].project_id != spec.project_id
             || grants[0].mode == ProjectMode::Execute
-            || (grants[0].mode == ProjectMode::Edit) != request.grok_edit_grant.is_some()
+            || (grants[0].mode == ProjectMode::Edit)
+                != (request.grok_edit_grant.is_some() || request.dsh_edit_grant.is_some())
     }) || request.expected_model.is_none()
         || request.expected_runtime_identity.is_none()
         || request.expected_repository_keys.is_none()
@@ -2426,7 +2425,7 @@ fn execute(
             resumed
                 .then_some(prior_workspaces.as_slice())
                 .or_else(|| fork.as_ref().map(|fork| fork.source_workspaces.as_slice())),
-            &spec,
+            Some(&spec),
             &excluded_projects,
             request.project_access.as_deref().map_or(
                 agent_workspace::DirectAccess::Legacy {
@@ -2627,8 +2626,10 @@ fn execute(
             }
             participating
         };
-        let scope_instructions = if host == AgentHost::Dsh {
-            "只处理用户本次要求。上面的工程信息仅供定位。问候、一般问答和讨论可以直接回复，不读取或扫描工程。只有当本轮要求依赖工程资料时，才用内置只读文件工具查找相关内容。"
+        let scope_instructions = if host == AgentHost::Dsh && request.read_only {
+            "本轮只读主工程。用户要求改文件时，说明需在工作台「运行设置」选择「编辑」后另发一轮，可以先给出拟修改内容。问候、一般问答和讨论直接回复，无需扫描工程。需要材料时使用内置只读文件工具。"
+        } else if host == AgentHost::Dsh {
+            "只处理用户本次要求。问候、一般问答和讨论直接回复，无需扫描工程。用户要求改动时，用 mcp__yss__read 读取已有文件，再用 mcp__yss__edit 或 mcp__yss__write 编辑原工程，路径使用主工程内相对路径。可从工具列表查找 yss 文件工具。根据回执修正参数或重新读取，权限拒绝时停止尝试并说明原因。确认写入成功后再报告文件已修改。"
         } else if host.is_acp() {
             if request.read_only {
                 "本轮只读主工程。请分析授权文件并报告发现。"
@@ -2701,7 +2702,7 @@ fn execute(
                 }
                 let mut store = lock_store(&context.store)?;
                 check_spec_binding(sources::spec(store.state(), &spec.id)?, &spec)?;
-                request.verify_grok_edit(&mut store, &spec)?;
+                request.verify_acp_edit(&mut store, &spec)?;
                 if let Some(expected) = &acp_scope_at_launch {
                     let project = sources::project(store.state(), &spec.project_id)?;
                     let (_, current) = grok_scope(store.state(), &spec, &project.root_path)?;
@@ -2727,6 +2728,7 @@ fn execute(
         match runtime {
             AgentRuntime::Pi(pi) => agent_protocol::run(
                 RunRequest {
+                    bot: false,
                     runtime: pi,
                     data_dir: &data_dir,
                     run_id: &run.id,
@@ -2792,6 +2794,8 @@ fn execute(
                     run_id: &run.id,
                     project: Path::new(&cwd),
                     excluded: &excluded_projects,
+                    edit: (!request.read_only)
+                        .then_some((run.workspaces.as_slice(), spec.project_id.as_str())),
                     scope_identity: acp_scope_at_launch.as_ref().expect("ACP scope").as_str(),
                     prompt: &instructions,
                     resume: run.dsh_session.as_ref(),
@@ -2862,7 +2866,7 @@ fn execute(
         Ok(json!({"runId":run.id,"host":run.host,"status":"completed"}))
     })();
     let work = work.map_err(|error| {
-        if !request.read_only && !session_checked && host == AgentHost::Grok {
+        if !request.read_only && !session_checked && host.is_acp() {
             error.context("editAuthorizationRequested", true)
         } else {
             error
@@ -3638,6 +3642,9 @@ pub(super) fn round_file_changes(
         };
         (run, store.file_write_events(job_id)?)
     };
+    let legacy_dsh_read_only = run
+        .as_ref()
+        .is_some_and(|run| run.host == AgentHost::Dsh && run.read_only == Some(true));
     let mut receipts = BTreeMap::new();
     let mut failures = BTreeSet::new();
     for (kind, payload) in &events {
@@ -3654,7 +3661,15 @@ pub(super) fn round_file_changes(
                 if payload["status"] == "failed"
                     && matches!(payload["operation"].as_str(), Some("write" | "edit")) =>
             {
-                failures.insert((payload["displayPath"].as_str(), payload["error"].as_str()));
+                let reason = payload["error"].as_str().map(|error| {
+                    dsh::tools::legacy_failure(
+                        payload["operation"].as_str().unwrap_or_default(),
+                        error,
+                        legacy_dsh_read_only,
+                    )
+                    .map_or(error, |failure| failure.message)
+                });
+                failures.insert((payload["displayPath"].as_str(), reason));
                 continue;
             }
             _ => continue,

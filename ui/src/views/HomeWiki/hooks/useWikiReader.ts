@@ -4,6 +4,7 @@ import {
   isNavigationFailure, NavigationFailureType, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter,
   type LocationQueryRaw
 } from 'vue-router'
+import { useWorkbenchFeedback } from '@/hooks/useWorkbenchMotion'
 import type { ErrorFeedback } from '@/services/workbench'
 import { ApiError, errorFeedback } from '@/services/workbench'
 import {
@@ -39,6 +40,7 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
   scrollport: Ref<HTMLElement | null>) {
   const router = useRouter()
   const route = useRoute()
+  const { capture, highlight } = useWorkbenchFeedback()
   const scope = computed(() => wikiScope(route))
   const repo = computed(() => trimmed(route.query.repo))
   const directory = computed(() => trimmed(route.query.directory))
@@ -67,6 +69,7 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
   }).fullPath)
   const libraryKey = computed(() => JSON.stringify([scope.value, repo.value, directory.value]))
   const graphView = computed(() => route.query.view === 'graph')
+  let revealVisit: string | undefined
   const destination = computed<WikiDestination | undefined>(() => {
     if (catalogKey.value !== libraryKey.value || catalog.value?.status !== 'ready') return undefined
     const from = trimmed(route.query.from)
@@ -178,6 +181,8 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
     openError.value = undefined
     openProblem.value = undefined
     if (!target || !activeScope) return
+    const receipt = id === revealVisit ? capture() : undefined
+    if (id === revealVisit) revealVisit = undefined
     try {
       const next = await readWikiDocument(activeScope, target, controller.signal)
       if (controller.signal.aborted || key !== requestKey.value) return
@@ -185,6 +190,8 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
       if (focusAfterRead) {
         pane.value = 'reader'
         await focusDocument(restoreTop.value, controller.signal)
+        if (!controller.signal.aborted && restoreTop.value === undefined && !fragment.value)
+          highlight(receipt, heading.value)
       }
     } catch (cause) {
       if (!controller.signal.aborted) {
@@ -197,6 +204,17 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
       if (!controller.signal.aborted) documentBusy.value = false
     }
   }, { immediate: true })
+
+  watch([graphView, requestKey, visit], ([graph, key, id], [wasGraph, previousKey, previousId], cleanup) => {
+    if (graph || !wasGraph || key !== previousKey || id !== previousId) return
+    const top = visits.get(id)?.top
+    if (top === undefined) return
+    // Hiding the reader can reset the browser's scroll position.
+    restoreTop.value = top
+    const controller = new AbortController()
+    cleanup(() => controller.abort())
+    void focusDocument(top, controller.signal)
+  })
 
   async function switchPane(next: Pane) {
     if (pane.value === next) return
@@ -229,8 +247,10 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
   }
 
   async function navigate(query: LocationQueryRaw, replace = false) {
-    const location = { path: route.path, query: { ...baseQuery(), ...query } }
-    return replace ? router.replace({ ...location, state: { wikiReadingVisit: crypto.randomUUID() } }) : router.push(location)
+    const wikiReadingVisit = crypto.randomUUID()
+    if (!replace && capture()) revealVisit = wikiReadingVisit
+    const location = { path: route.path, query: { ...baseQuery(), ...query }, state: { wikiReadingVisit } }
+    return replace ? router.replace(location) : router.push(location)
   }
   async function selectPage(address: WikiAddress, anchor?: string) {
     const failure = await navigate(pathQuery(address, anchor))

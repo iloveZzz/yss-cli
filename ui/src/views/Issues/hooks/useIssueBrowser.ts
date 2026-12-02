@@ -4,12 +4,13 @@ import {
   getIssueDetail, getIssuePage, getIssueSources,
   type IssueDetail, type IssuePage, type IssueProblem, type IssueSources, type IssueState
 } from '@/services/workbench-issues'
-import { identityChanged, needsSourceRefresh, sourceChanged, transportIssue } from '../schemas/issues'
+import { identityChanged, losesIssueAccess, needsSourceRefresh, sourceChanged, transportIssue } from '../schemas/issues'
 
 interface Reader {
   number: number
   result?: IssueDetail
   problem?: IssueProblem
+  busy?: boolean
 }
 
 export function useIssueBrowser(projectId: Ref<string | undefined>) {
@@ -30,7 +31,7 @@ export function useIssueBrowser(projectId: Ref<string | undefined>) {
   const rows = computed(() => pageData.value?.items.filter(item => !unavailable.value.has(item.number)) ?? [])
   const reader = shallowRef<Reader>()
   const readAt = shallowRef<string>()
-  const busy = computed(() => sourcesLoading.value || pageLoading.value || Boolean(reader.value && !reader.value.result && !reader.value.problem))
+  const busy = computed(() => sourcesLoading.value || pageLoading.value || !!reader.value?.busy)
   let identity: string | undefined
   let sourcesRequest: AbortController | undefined
   let pageRequest: AbortController | undefined
@@ -62,12 +63,16 @@ export function useIssueBrowser(projectId: Ref<string | undefined>) {
     detailRequest = undefined
   }
 
+  function clearPageResult() {
+    pageData.value = undefined
+    readAt.value = undefined
+  }
+
   function failSource(problem: IssueProblem, preservePageRequest = false) {
     if (!preservePageRequest) cancelPage()
     cancelDetail()
-    pageData.value = undefined
+    clearPageResult()
     pageProblem.value = problem
-    readAt.value = undefined
     if (reader.value) reader.value = { number: reader.value.number, problem }
   }
 
@@ -80,14 +85,25 @@ export function useIssueBrowser(projectId: Ref<string | undefined>) {
     const current = () => pageRequest === request && !request.signal.aborted && !expired.value
     pageLoading.value = true
     pageProblem.value = undefined
-    pageData.value = undefined
     try {
       const next = await getIssuePage({ sourceId: id, state: state.value, query: query.value, page: page.value }, request.signal)
       if (!current()) return
       const changed = rememberIdentity(next.identity)
       if ('issue' in next) {
-        if (changed || next.issue.scope === 'source') failSource(changed ? identityChanged : next.issue, true)
-        else pageProblem.value = next.issue
+        if (changed || !next.identity || losesIssueAccess(next.issue)) {
+          failSource(changed ? identityChanged : next.issue, true)
+        } else {
+          // A numbered query can lose access to its one matching item.
+          if (next.issue.scope === 'item') {
+            const number = pageData.value?.items[0]?.number
+            if (number !== undefined && reader.value?.number === number) {
+              cancelDetail()
+              reader.value = { number, problem: next.issue }
+            }
+            clearPageResult()
+          }
+          pageProblem.value = next.issue
+        }
         return
       }
       if (changed && reader.value) {
@@ -102,11 +118,15 @@ export function useIssueBrowser(projectId: Ref<string | undefined>) {
             failSource(identityChanged, true)
             return
           }
-          if ('issue' in checked && checked.issue.scope === 'source') {
-            failSource(checked.issue, true)
-            return
+          if ('issue' in checked) {
+            if (!checked.identity || losesIssueAccess(checked.issue)) {
+              failSource(checked.issue, true)
+              return
+            }
+            if (checked.issue.scope !== 'item') pageProblem.value ??= checked.issue
+          } else {
+            markUnavailable(item.number, false)
           }
-          if (!('issue' in checked)) markUnavailable(item.number, false)
         }
       }
       pageData.value = next
@@ -114,7 +134,7 @@ export function useIssueBrowser(projectId: Ref<string | undefined>) {
     } catch (cause) {
       if (!current()) return
       const problem = transportIssue(cause)
-      if (problem.scope === 'source') failSource(problem, true)
+      if (losesIssueAccess(problem)) failSource(problem, true)
       else pageProblem.value = problem
     } finally {
       if (pageRequest === request) {
@@ -131,7 +151,8 @@ export function useIssueBrowser(projectId: Ref<string | undefined>) {
     const request = new AbortController()
     detailRequest = request
     const current = () => detailRequest === request && !request.signal.aborted && !expired.value
-    reader.value = { number }
+    const previous = reader.value?.number === number ? reader.value.result : undefined
+    reader.value = { number, result: previous, busy: true }
     try {
       const next = await getIssueDetail(id, number, request.signal)
       if (!current()) return
@@ -140,19 +161,21 @@ export function useIssueBrowser(projectId: Ref<string | undefined>) {
         return
       }
       if ('issue' in next) {
-        if (!next.identity || next.issue.scope === 'source') {
+        if (!next.identity || losesIssueAccess(next.issue)) {
           failSource(next.issue)
           return
         }
         if (next.issue.scope === 'item') markUnavailable(number, true)
-        reader.value = { number, problem: next.issue }
+        reader.value = { number, problem: next.issue, result: next.issue.scope === 'item' ? undefined : previous }
       } else {
         markUnavailable(number, false)
         reader.value = { number, result: next }
       }
     } catch (cause) {
       if (!current()) return
-      failSource({ ...transportIssue(cause), scope: 'source' })
+      const problem = transportIssue(cause)
+      if (losesIssueAccess(problem)) failSource(problem)
+      else reader.value = { number, result: previous, problem }
     } finally {
       if (detailRequest === request) detailRequest = undefined
     }
@@ -163,15 +186,13 @@ export function useIssueBrowser(projectId: Ref<string | undefined>) {
     const request = new AbortController()
     sourcesRequest = request
     const scope = projectId.value
-    const number = reader.value?.number
     cancelPage()
     cancelDetail()
-    if (number !== undefined) reader.value = { number }
+    const reading = reader.value && { ...reader.value, busy: true, problem: undefined }
+    reader.value = reading
     sourcesLoading.value = true
     sourcesProblem.value = undefined
-    pageData.value = undefined
     pageProblem.value = undefined
-    readAt.value = undefined
     const current = () => sourcesRequest === request && !request.signal.aborted && !expired.value
     try {
       const next = await getIssueSources(request.signal)
@@ -184,9 +205,13 @@ export function useIssueBrowser(projectId: Ref<string | undefined>) {
     } catch (cause) {
       if (!current()) return
       const problem = transportIssue(cause)
-      sources.value = undefined
       sourcesProblem.value = problem
-      if (reader.value) reader.value = { number: reader.value.number, problem }
+      if (losesIssueAccess(problem)) {
+        sources.value = undefined
+        failSource(problem)
+      } else if (reading && reader.value === reading) {
+        reader.value = { ...reading, busy: false, problem }
+      }
       return
     } finally {
       if (sourcesRequest === request) {
@@ -200,14 +225,13 @@ export function useIssueBrowser(projectId: Ref<string | undefined>) {
       return
     }
     await readPage(true)
-    if (scope !== projectId.value || request.signal.aborted ||
-      number === undefined || reader.value?.number !== number || reader.value.problem) return
-    if (pageProblem.value) reader.value = { number, problem: pageProblem.value }
-    else await readDetail(number)
+    if (reading && reader.value === reading && scope === projectId.value && !request.signal.aborted)
+      await readDetail(reading.number)
   }
 
   function startCriteria() {
     visitedPages.value = [1]
+    clearPageResult()
     closeReader()
     void readPage()
   }
@@ -217,7 +241,6 @@ export function useIssueBrowser(projectId: Ref<string | undefined>) {
     sourceId.value = id
     identity = undefined
     unavailable.value = new Set()
-    readAt.value = undefined
     startCriteria()
   }
 
@@ -235,6 +258,7 @@ export function useIssueBrowser(projectId: Ref<string | undefined>) {
   function previousPage() {
     if (visitedPages.value.length < 2 || pageLoading.value) return
     visitedPages.value = visitedPages.value.slice(0, -1)
+    clearPageResult()
     void readPage()
   }
 
@@ -242,6 +266,7 @@ export function useIssueBrowser(projectId: Ref<string | undefined>) {
     const next = pageData.value?.nextPage
     if (next == null || next <= page.value || pageLoading.value) return
     visitedPages.value = [...visitedPages.value, next]
+    clearPageResult()
     void readPage()
   }
 
@@ -257,13 +282,18 @@ export function useIssueBrowser(projectId: Ref<string | undefined>) {
 
   async function retryDetail() {
     const target = reader.value
-    if (!target?.problem) return
+    if (!target || target.busy) return
+    if (!target.problem) {
+      await readDetail(target.number)
+      return
+    }
     if (!source.value || needsSourceRefresh(target.problem)) {
       await refreshSources()
-    } else if (target.problem.scope === 'source') {
-      reader.value = { number: target.number }
+    } else if (losesIssueAccess(target.problem)) {
+      const checking = { number: target.number, busy: true }
+      reader.value = checking
       await readPage()
-      if (reader.value?.number !== target.number || reader.value.problem) return
+      if (reader.value !== checking) return
       if (pageProblem.value) reader.value = { number: target.number, problem: pageProblem.value }
       else await readDetail(target.number)
     } else {
@@ -280,7 +310,7 @@ export function useIssueBrowser(projectId: Ref<string | undefined>) {
       cancelPage()
       closeReader()
       sources.value = undefined
-      pageData.value = undefined
+      clearPageResult()
       pageProblem.value = undefined
       identity = undefined
       unavailable.value = new Set()

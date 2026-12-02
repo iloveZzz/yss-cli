@@ -23,6 +23,7 @@ const defaultNode = () => props.graph.home ?? props.graph.pages[0]
 const initialFocus = props.focus && props.graph.nodes.get(addressKey(props.focus))
 const startingNode = initialFocus ?? defaultNode()
 const selected = ref(startingNode?.id ?? '')
+const selection = ref(0)
 const nearby = ref(initialFocus?.kind === 'page' || initialFocus?.kind === 'material')
 const center = ref(selected.value)
 const pageLimit = 24
@@ -133,6 +134,7 @@ watch([traceStart, traceTarget], () => {
 })
 
 function selectNode(id: string) {
+  if (id !== selected.value) selection.value++
   selected.value = id
   activeEdge.value = undefined
   listLimit.value = 16
@@ -289,7 +291,7 @@ function changePage(offset: number) {
             <Button size="icon" variant="ghost" aria-label="后一组页面" :disabled="pageOffset + pageLimit >= graph.pages.length" @click="changePage(pageLimit)"><ChevronRight /></Button>
           </div>
         </div>
-        <GraphCanvas ref="canvas" :layout="layout" :edges="lines" :selected="selected" :active-edge="activeEdge"
+        <GraphCanvas ref="canvas" :layout="layout" :edges="lines" :selected="selected" :selection="selection" :active-edge="activeEdge"
           :path-edges="pathEdges" :path-nodes="pathNodes" @node="selectNode" @edge="selectEdge" />
       </div>
 

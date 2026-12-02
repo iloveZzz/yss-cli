@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ArrowRight, Check, TriangleAlert } from '@lucide/vue'
 import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { useWorkbenchFeedback, vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -23,6 +24,8 @@ const selection = shallowRef<AssistantA2uiSelection>()
 const invalidUpdate = ref(false)
 const appending = ref(false)
 const appendFeedback = shallowRef<'added' | 'failed'>()
+const status = useTemplateRef<HTMLElement>('selection-status')
+const { capture, highlight } = useWorkbenchFeedback()
 const interactive = computed(() => Boolean(!props.textOnly && props.interactive && props.append))
 const readableText = computed(() => props.textOnly ? assistantA2uiText(props.content) : '')
 
@@ -72,8 +75,10 @@ watch([interactive, surface], async ([enabled]) => {
 
 function select(option: AssistantA2uiSelection) {
   if (!interactive.value || appending.value || !surface.value) return
+  const receipt = selection.value?.id === option.id ? undefined : capture()
   selection.value = option
   appendFeedback.value = undefined
+  if (receipt) void nextTick(() => highlight(receipt, status.value))
   if (!props.selectionKey) return
   try {
     sessionStorage.setItem(storagePrefix + props.selectionKey, JSON.stringify([
@@ -124,9 +129,9 @@ async function appendSelection() {
         @select="select"
       />
       <div v-if="(interactive && surface.options.size > 0) || selection" class="a2ui-footer">
-        <span class="a2ui-selection" role="status" :data-feedback="appendFeedback">
+        <span ref="selection-status" class="a2ui-selection" role="status" :data-feedback="appendFeedback">
           <template v-if="appending">正在加入草稿…</template>
-          <template v-else-if="appendFeedback === 'added'"><Check aria-hidden="true" />已加入草稿</template>
+          <span v-else-if="appendFeedback === 'added'" v-workbench-arrival="true" class="inline-flex items-center gap-1"><Check aria-hidden="true" />已加入草稿</span>
           <template v-else-if="appendFeedback === 'failed'">暂时无法加入草稿，请核对当前会话后再试。</template>
           <span v-else-if="selection" :title="selection.optionLabel">已选「<bdi>{{ selection.optionLabel }}</bdi>」</span>
           <template v-else>选择一项后继续讨论</template>

@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { useTemplateRef } from 'vue'
 import { Spinner } from '@/components/ui/spinner'
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
+import { useWorkbenchWaitMotion } from '@/hooks/useWorkbenchMotion'
 
 const props = withDefaults(defineProps<{
   active: boolean
@@ -9,12 +11,16 @@ const props = withDefaults(defineProps<{
   delay?: number
 }>(), { placement: 'inline', delay: 180 })
 const visible = useDelayedBusy(() => props.active, () => props.delay)
+const indicator = useTemplateRef<HTMLElement>('indicator')
+const playing = useWorkbenchWaitMotion(visible, () => indicator.value)
 </script>
 
 <template>
   <span
     v-show="active"
+    ref="indicator"
     data-loading-indicator
+    :data-workbench-wait-motion="playing || undefined"
     :data-placement="placement"
     :data-visible="visible"
     class="loading-indicator"
@@ -45,7 +51,6 @@ const visible = useDelayedBusy(() => props.active, () => props.delay)
 }
 .loading-indicator[data-visible='true'] .loading-mark { opacity: 1; }
 .loading-spinner { width: 14px; height: 14px; flex: none; }
-.loading-indicator[data-visible='false'] .loading-spinner { animation-play-state: paused; }
 .loading-indicator[data-placement='overlay'] {
   position: absolute;
   inset: 0 0 auto;
@@ -68,7 +73,6 @@ const visible = useDelayedBusy(() => props.active, () => props.delay)
   white-space: normal;
 }
 @media (prefers-reduced-motion: reduce) {
-  .loading-spinner { animation: none; }
   .loading-mark { transition: none; }
 }
 </style>

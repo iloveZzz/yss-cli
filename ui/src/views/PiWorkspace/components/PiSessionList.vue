@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, useId } from 'vue'
+import { computed, nextTick, useId, useTemplateRef, watch } from 'vue'
+import { useWorkbenchFeedback } from '@/hooks/useWorkbenchMotion'
 import { ChevronRight, Folder, FolderOpen, Plus, RotateCw, Search, Trash2, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -15,6 +16,7 @@ const props = defineProps<{
   folders: AgentSessionFolder[]
   specId: string
   activeSession: string
+  activeRoundShown: boolean
   notice: string
   busy: boolean
   canStart: boolean
@@ -31,6 +33,8 @@ const emit = defineEmits<{
 const filter = defineModel<string>('search', { required: true })
 const pending = defineModel<boolean>('attention-only', { required: true })
 const searchId = useId()
+const history = useTemplateRef<HTMLElement>('history')
+const feedback = useWorkbenchFeedback()
 const labels: Record<AgentAttention['kind'], string> = {
   recovery: '需恢复', question: '待答复', answerFailed: '答复保存失败',
   interrupted: '中断待核对', failed: '运行失败', review: '待审阅'
@@ -60,6 +64,36 @@ const branches = computed(() => props.folders.map((folder) => {
   const hasMore = !!folder.page?.nextCursor || folder.page?.sessions.slice(folder.limit).some((item) => !shown.has(item.id))
   return { folder, sessions, hasMore }
 }))
+function attentionKey(session: AgentSummary, item: AgentAttention) {
+  return JSON.stringify([session.jobId, item.kind, item.activityId ?? null])
+}
+
+watch(branches, (current, previous) => {
+  const before = new Map(previous.map(entry => [entry.folder.value, entry]))
+  for (const { folder, sessions } of current) {
+    const prior = before.get(folder.value)
+    const receipt = folder.liveUpdate
+    if (!folder.open || !prior?.folder.open || !prior.folder.page ||
+      prior.folder.page.version === folder.page?.version || !receipt?.()) continue
+
+    const previousSessions = [...prior.folder.page.sessions]
+    if (prior.folder.page.selectedSession) previousSessions.push(prior.folder.page.selectedSession)
+    const existing = new Set(previousSessions.flatMap(session => session.attention.map(item => attentionKey(session, item))))
+    const knownSessions = new Set(previousSessions.map(session => session.id))
+    const eligible = prior.folder.page.nextCursor ? sessions.filter(session => knownSessions.has(session.id)) : sessions
+    const added = eligible.flatMap(session => session.attention.flatMap((item, index) => {
+      if (item.kind === 'question' && props.activeRoundShown && isActive(folder, session)) return []
+      return existing.has(attentionKey(session, item)) ? [] : [{ session, index }]
+    }))
+    if (!added.length) continue
+    const branch = history.value?.querySelector(`[data-workbench-session-folder="${CSS.escape(folder.value)}"]`)
+    const summary = branch?.querySelector('[data-workbench-session-summary]')
+    const single = added.length === 1 && added[0]?.index === 0 ? added[0] : undefined
+    const direct = single && branch?.querySelector(`[data-workbench-session-attention="${CSS.escape(single.session.id)}"]`)
+    if (feedback.highlight(receipt, direct, summary)) break
+  }
+}, { flush: 'post' })
+
 async function revealMore(folder: AgentSessionFolder, sessions: AgentSummary[], event: MouseEvent) {
   const trigger = event.currentTarget
   if (folder.busy || !(trigger instanceof HTMLElement)) return
@@ -82,7 +116,7 @@ function isActive(folder: AgentSessionFolder, session: AgentSummary) {
 </script>
 
 <template>
-  <section class="pi-history" aria-label="Agent 会话列表">
+  <section ref="history" class="pi-history" aria-label="Agent 会话列表">
     <div class="pi-history-heading">
       <h2>会话</h2>
       <ControlTooltip label="刷新会话">
@@ -113,9 +147,10 @@ function isActive(folder: AgentSessionFolder, session: AgentSummary) {
     </div>
     <p v-if="notice" class="pi-history-note" role="status">{{ notice }}</p>
     <div class="pi-history-folders">
-      <div v-for="{ folder, sessions, hasMore } in branches" :key="folder.value" class="pi-history-folder" :data-current="folder.value === specId">
+      <div v-for="{ folder, sessions, hasMore } in branches" :key="folder.value" class="pi-history-folder" :data-current="folder.value === specId"
+        :data-workbench-session-folder="folder.value">
         <details :open="folder.open" @toggle="folderToggled(folder.value, $event)">
-          <summary class="pi-history-spec" :title="[folder.label, folder.description].filter(Boolean).join(' · ')">
+          <summary class="pi-history-spec" :data-workbench-session-summary="!!folder.page?.attentionTotal || undefined" :title="[folder.label, folder.description].filter(Boolean).join(' · ')">
             <ChevronRight class="pi-history-chevron" :size="13" aria-hidden="true" />
             <FolderOpen v-if="folder.open" :size="16" aria-hidden="true" />
             <Folder v-else :size="16" aria-hidden="true" />
@@ -144,7 +179,7 @@ function isActive(folder: AgentSessionFolder, session: AgentSummary) {
                     </span>
                   </button>
                   <button v-if="session.attention[0]" type="button" class="pi-session-attention"
-                    :title="labels[session.attention[0].kind]" @click="emit('choose', folder.value, session, session.attention[0])">
+                    :data-workbench-session-attention="session.id" :title="labels[session.attention[0].kind]" @click="emit('choose', folder.value, session, session.attention[0])">
                     {{ session.attention[0].status === 'saving' ? '答复保存中' : labels[session.attention[0].kind] }}
                   </button>
                   <Button type="button" variant="ghost" size="icon-sm" class="pi-session-delete"

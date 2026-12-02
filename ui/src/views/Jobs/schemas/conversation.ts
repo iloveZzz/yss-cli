@@ -30,6 +30,12 @@ export function isPiQuestion(event: JobEvent) {
   return objectValue(objectValue(event.payload).request).protocolMethod === 'pi/askSpecQuestion'
 }
 
+export function isJobApproval(event: JobEvent) {
+  const payload = objectValue(event.payload)
+  const method = text(objectValue(payload.request).protocolMethod ?? payload.protocolMethod)
+  return method.endsWith('/requestApproval') || method === 'execCommandApproval' || method === 'applyPatchApproval'
+}
+
 export function activityKey(kind: JobActivity['kind'], itemId: string) {
   return `${kind}:${itemId}`
 }

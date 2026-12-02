@@ -851,6 +851,17 @@ impl Store {
     ) -> Result<Vec<super::jobs::JobEvent>> {
         self.database.events_through(job_id, after, through)
     }
+
+    pub(crate) fn bot_trace_events_through(
+        &self,
+        job_id: &str,
+        after: u64,
+        through: u64,
+    ) -> Result<Vec<super::jobs::JobEvent>> {
+        self.database
+            .bot_trace_events_through(job_id, after, through)
+    }
+
     pub(crate) fn file_write_events(
         &self,
         job_id: &str,

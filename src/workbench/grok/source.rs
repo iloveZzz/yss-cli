@@ -18,7 +18,7 @@ const FILE_LIMIT: u64 = 64 * 1024;
 const SOURCE_LIMIT: usize = 256 * 1024;
 const LIST_LIMIT: usize = 30 * 1024;
 
-pub(super) fn protected_name(part: &str) -> bool {
+pub(in crate::workbench) fn protected_name(part: &str) -> bool {
     let part = part.to_ascii_lowercase();
     matches!(
         part.as_str(),

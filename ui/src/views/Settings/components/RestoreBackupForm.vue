@@ -8,8 +8,9 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { ApiError, errorMessage } from '@/services/workbench'
-import { getJob, previewBackup, restoreBackup } from '@/services/workbench-platform'
+import { getJob, previewBackup, restoreBackup, terminalJob } from '@/services/workbench-platform'
 import type { BackupMapping, BackupPreview, JobRecord } from '@/services/workbench-platform'
 
 const archivePath = shallowRef('')
@@ -24,7 +25,7 @@ const uncertain = shallowRef(false)
 let disposed = false
 let timer: number | undefined
 const desktopSettings = (window as Window & { __YSS_DESKTOP_SETTINGS_URL__?: string }).__YSS_DESKTOP_SETTINGS_URL__
-const running = computed(() => job.value && !['completed', 'failed', 'canceled', 'interrupted', 'recoveryRequired'].includes(job.value.status))
+const running = computed(() => !!job.value && !terminalJob(job.value.status))
 const directory = computed(() => {
   const result = job.value?.result as { dataDir?: string } | null
   return job.value?.status === 'completed' ? result?.dataDir : undefined
@@ -216,7 +217,7 @@ onUnmounted(() => {
       <RouterLink :to="'/jobs/' + job.id" class="text-link">查看执行结果</RouterLink>
       <Button v-if="running && error" type="button" size="sm" variant="outline" @click="readResult">重新读取结果</Button>
     </div>
-    <Alert v-if="directory" class="form-stack" role="status">
+    <Alert v-if="directory" v-workbench-arrival="job?.id" class="form-stack" role="status">
       <h3 id="restore-finished" tabindex="-1" class="restore-title"><Check aria-hidden="true" />恢复完成</h3>
       <code>{{ directory }}</code>
       <div class="restore-row">

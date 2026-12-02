@@ -46,6 +46,8 @@ pub struct JobRecord {
     pub pi_phase_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) local_project_task: Option<LocalProjectTask>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) bot: Option<super::bots::Round>,
     pub request_id: String,
     pub roots: Vec<String>,
     pub created_at: String,
@@ -231,6 +233,13 @@ struct Admission {
     roots: Vec<String>,
     agent: Option<DeferredAgent>,
     local_project_task: Option<LocalProjectTask>,
+    bot: Option<BotAdmission>,
+}
+
+pub(super) struct BotAdmission {
+    pub conversation_id: String,
+    pub fingerprint: String,
+    pub roots: Vec<String>,
 }
 
 pub(super) struct DeferredAgent {
@@ -500,7 +509,7 @@ impl JobContext {
         let mut store = lock_store(&self.store)?;
         let mut job = store
             .record::<JobRecord>("job", &self.id)?
-            .filter(|job| job.kind == "agent" && !job.terminal())
+            .filter(|job| matches!(job.kind.as_str(), "agent" | "bot") && !job.terminal())
             .ok_or_else(|| YssError::new(ErrorCode::Conflict, "Agent 轮次已经结束"))?;
         update(&mut job)?;
         job.updated_at = now();
@@ -642,7 +651,7 @@ impl JobContext {
             .record("job", &self.id)?
             .ok_or_else(|| YssError::new(ErrorCode::InvalidInput, "执行记录不存在"))?;
         if job.terminal()
-            || job.kind != "agent"
+            || !matches!(job.kind.as_str(), "agent" | "bot")
             || job.agent_host == Some(AgentHost::Grok)
             || job.pi_phase >= Some(phase)
         {
@@ -750,6 +759,9 @@ impl JobContext {
         let mut job: JobRecord = store
             .record("job", &self.id)?
             .ok_or_else(|| YssError::new(ErrorCode::InvalidInput, "执行记录不存在"))?;
+        if job.kind == "bot" && job.status == "stopping" {
+            return Ok(());
+        }
         job.status = status.into();
         job.updated_at = now();
         job.persist_event(&mut store, "status", &json!({"status": status}))
@@ -917,6 +929,7 @@ impl JobManager {
                 roots: vec![root],
                 agent: None,
                 local_project_task: Some(task),
+                bot: None,
             },
             |store, _| check(store),
             |context, ()| work(context),
@@ -965,6 +978,7 @@ impl JobManager {
                 roots,
                 agent: None,
                 local_project_task: None,
+                bot: None,
             },
             check,
             |context, admission| work(context, admission).map_err(JobFailure::from),
@@ -987,9 +1001,37 @@ impl JobManager {
                 roots: Vec::new(),
                 agent: Some(agent),
                 local_project_task: None,
+                bot: None,
             },
             check,
             |context, ()| work(context).map_err(JobFailure::from),
+        )
+    }
+
+    pub(super) fn start_bot<F, T>(
+        self: &Arc<Self>,
+        title: String,
+        request_id: String,
+        mut bot: BotAdmission,
+        check: impl FnOnce(&mut Store, &mut JobRecord) -> Result<T>,
+        work: F,
+    ) -> Result<JobRecord>
+    where
+        F: FnOnce(JobContext, T) -> std::result::Result<Value, JobFailure> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.admit(
+            Admission {
+                kind: "bot".into(),
+                title,
+                request_id,
+                roots: std::mem::take(&mut bot.roots),
+                agent: None,
+                local_project_task: None,
+                bot: Some(bot),
+            },
+            check,
+            work,
         )
     }
 
@@ -1035,6 +1077,7 @@ impl JobManager {
             roots,
             agent,
             local_project_task,
+            bot,
         } = request;
         self.stopping.check()?;
         if request_id.trim().is_empty() || request_id.len() > 128 {
@@ -1056,9 +1099,13 @@ impl JobManager {
             status: "preparing".into(),
             agent_run_id: agent
                 .as_ref()
-                .map(|value| value.run_id.clone().unwrap_or_else(|| id.clone())),
+                .map(|value| value.run_id.clone().unwrap_or_else(|| id.clone()))
+                .or_else(|| bot.as_ref().map(|value| value.conversation_id.clone())),
             agent_spec_id: agent.as_ref().map(|value| value.spec_id.clone()),
-            agent_host: agent.as_ref().map(|value| value.host),
+            agent_host: agent
+                .as_ref()
+                .map(|value| value.host)
+                .or_else(|| bot.as_ref().map(|_| AgentHost::Pi)),
             agent_selection: agent.as_ref().and_then(|value| value.selection.clone()),
             agent_dispatch_uncertain: false,
             agent_handoff_source: None,
@@ -1067,6 +1114,7 @@ impl JobManager {
             pi_phase: None,
             pi_phase_at: None,
             local_project_task,
+            bot: None,
             request_id,
             roots,
             created_at: at.clone(),
@@ -1080,10 +1128,14 @@ impl JobManager {
             super::server::desktop::check_admission(self)?;
             ensure_request_not_deleted(&mut store, &job.request_id)?;
             let jobs = store.records::<JobRecord>("job")?;
-            if let Some(agent) = &agent
+            let fingerprint = agent
+                .as_ref()
+                .map(|value| &value.fingerprint)
+                .or_else(|| bot.as_ref().map(|value| &value.fingerprint));
+            if let Some(fingerprint) = fingerprint
                 && store
                     .record::<String>("jobRequest", &job.request_id)?
-                    .is_some_and(|previous| previous != agent.fingerprint)
+                    .is_some_and(|previous| &previous != fingerprint)
             {
                 return Err(YssError::new(
                     ErrorCode::Conflict,
@@ -1097,6 +1149,7 @@ impl JobManager {
                 if existing.kind != job.kind
                     || existing.local_project_task != job.local_project_task
                     || (agent.is_none()
+                        && bot.is_none()
                         && job.local_project_task.is_none()
                         && (existing.roots != job.roots || existing.title != job.title))
                 {
@@ -1111,7 +1164,7 @@ impl JobManager {
             // Deferred Pi admissions have no roots until preparation completes.
             // Block them here before enqueue/dispatch can create another job.
             #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-            if agent.is_some() || job.local_project_task.is_some() {
+            if agent.is_some() || bot.is_some() || job.local_project_task.is_some() {
                 super::command_recovery::ensure_none(&mut store)?;
             }
             if let Some(run_id) = job.session_run_id()
@@ -1143,13 +1196,16 @@ impl JobManager {
                         .context("jobId", &handoff.id),
                 );
             }
-            if agent.is_some() && job.agent_host == Some(AgentHost::Pi) && job.pi_phase.is_none() {
+            if (agent.is_some() || bot.is_some())
+                && job.agent_host == Some(AgentHost::Pi)
+                && job.pi_phase.is_none()
+            {
                 job.pi_phase = Some(PiPhase::VerifyScope);
                 job.pi_phase_at = Some(job.updated_at.clone());
             }
             let phase = job.pi_phase_payload();
-            let fingerprint = if let Some(agent) = &agent {
-                Some(agent.fingerprint.clone())
+            let fingerprint = if let Some(fingerprint) = fingerprint {
+                Some(fingerprint.clone())
             } else if let Some(task) = &job.local_project_task {
                 Some(super::api::job_fingerprint(
                     "agentLocalProjectTask",
@@ -1230,7 +1286,7 @@ impl JobManager {
         let manager = self.clone();
         let handle = std::thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if agent.is_none() {
+                if agent.is_none() && bot.is_none() {
                     context.set_status("running")?;
                 }
                 work(context.clone(), admission)
@@ -1338,7 +1394,7 @@ impl JobManager {
             control.changed.notify_all();
             let mut store = lock_store(&self.store)?;
             if let Some(mut job) = store.record::<JobRecord>("job", id)?
-                && job.agent_host.is_some_and(AgentHost::is_acp)
+                && (job.kind == "bot" || job.agent_host.is_some_and(AgentHost::is_acp))
                 && !job.terminal()
                 && job.status != "stopping"
             {
@@ -1359,15 +1415,30 @@ impl JobManager {
         let control = controls
             .get(id)
             .ok_or_else(|| YssError::new(ErrorCode::Conflict, "执行已结束或已中断，请重新核对"))?;
+        control.cancel.check()?;
         let mut input = control
             .input
             .lock()
             .map_err(|_| YssError::new(ErrorCode::Io, "输入队列失效"))?;
-        if !input.pending.contains_key(request_id) || input.answers.contains_key(request_id) {
+        let pending = input.pending.get(request_id);
+        if pending.is_none() || input.answers.contains_key(request_id) {
             return Err(YssError::new(
                 ErrorCode::Conflict,
                 "该输入请求已处理或已失效",
             ));
+        }
+        if let Some(request) =
+            pending.filter(|request| request["protocolMethod"] == "bot/askQuestion")
+        {
+            let answer = super::bots::input_value(request, &value)?;
+            lock_store(&self.store)?.append_event(
+                id,
+                "botQuestionResult",
+                &json!({"requestId":request_id,"answer":answer}),
+            )?;
+            input.answers.insert(request_id.into(), json!(answer));
+            control.changed.notify_all();
+            return Ok(());
         }
         input.answers.insert(request_id.into(), value);
         control.changed.notify_all();

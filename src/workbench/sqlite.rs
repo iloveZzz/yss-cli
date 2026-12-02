@@ -1157,7 +1157,39 @@ impl Database {
         after: u64,
         through: u64,
     ) -> Result<Vec<super::jobs::JobEvent>> {
-        let mut statement=self.connection.prepare("SELECT id,kind,payload,created_at FROM job_events WHERE job_id=?1 AND id>?2 AND id<=?3 ORDER BY id LIMIT 200").map_err(sql_error)?;
+        self.read_job_events(
+            "SELECT id,kind,payload,created_at FROM job_events WHERE job_id=?1 AND id>?2 AND id<=?3 ORDER BY id LIMIT 200",
+            job_id,
+            after,
+            through,
+        )
+    }
+
+    pub(crate) fn bot_trace_events_through(
+        &self,
+        job_id: &str,
+        after: u64,
+        through: u64,
+    ) -> Result<Vec<super::jobs::JobEvent>> {
+        self.read_job_events(
+            "SELECT id,kind,payload,created_at FROM job_events WHERE job_id=?1 AND id>?2 AND id<=?3
+              AND kind IN ('botModelCall','botToolStarted','botToolCompleted','botToolFinished','piTool',
+                           'piPlan','inputRequested','botQuestionResult','piUsage','piStatus','status','piPhase','finished')
+              ORDER BY id LIMIT 200",
+            job_id,
+            after,
+            through,
+        )
+    }
+
+    fn read_job_events(
+        &self,
+        statement: &str,
+        job_id: &str,
+        after: u64,
+        through: u64,
+    ) -> Result<Vec<super::jobs::JobEvent>> {
+        let mut statement = self.connection.prepare(statement).map_err(sql_error)?;
         let rows = statement
             .query_map(params![job_id, after as i64, through as i64], |row| {
                 Ok((

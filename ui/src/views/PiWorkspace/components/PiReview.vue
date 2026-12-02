@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWorkbenchFeedback, type WorkbenchFeedbackReceipt } from '@/hooks/useWorkbenchMotion'
 import { computed, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useSessionStorage } from '@vueuse/core'
 import { FileDiff, FileText, RotateCw } from '@lucide/vue'
@@ -45,6 +46,12 @@ const fileRetry = shallowRef(0)
 const fileCache = new Map<string, AgentDiffFile>()
 const fileFull = shallowRef(false)
 const acceptance = shallowRef<AgentAcceptance | null>()
+const acceptanceResult = useTemplateRef<HTMLElement>('acceptance-result')
+const { capture, highlight } = useWorkbenchFeedback()
+function markAccepted(value: AgentAcceptance | null, receipt: WorkbenchFeedbackReceipt | undefined) {
+  if (value?.projects.some(report => report.disposition === 'applied' || report.disposition === 'verified'))
+    void nextTick(() => highlight(receipt, acceptanceResult.value))
+}
 const expanded = shallowRef('')
 const selected = shallowRef<string[]>([])
 const error = shallowRef('')
@@ -152,7 +159,7 @@ async function read(clearError = true, signal?: AbortSignal) {
   }
 }
 
-async function readAcceptance() {
+async function readAcceptance(receipt?: WorkbenchFeedbackReceipt) {
   const run = props.runId
   const job = props.jobId
   if (props.direct || !run || job !== props.latestId) return
@@ -173,7 +180,10 @@ async function readAcceptance() {
         if (value.notReceived) notice.value = '本次接收未受理，请重新核对后提交。'
       }
     }
-    if (!value?.notReceived) showAcceptance(value)
+    if (!value?.notReceived) {
+      showAcceptance(value)
+      if (attempt) markAccepted(value, receipt)
+    }
   } catch (cause) {
     if (!request.signal.aborted && scope === scopeKey.value) acceptanceError.value = errorMessage(cause)
   } finally {
@@ -267,12 +277,14 @@ async function accept() {
   const job = props.jobId
   const scope = scopeKey.value
   const attempt = requestId()
+  const receipt = capture()
   uncertainAttempts.value[scope] = attempt
   try {
     const received = await acceptAgentFiles(run, data.reviewToken, selectedFiles.value, job, attempt)
     clearAttempt(scope, attempt)
     if (scope !== scopeKey.value) return
     showAcceptance(received)
+    markAccepted(received, receipt)
     notice.value = received.refreshError?.message ?? ''
     selected.value = []
     await read(false)
@@ -286,7 +298,7 @@ async function accept() {
     error.value = rejected ? errorMessage(cause) : '接收结果待核实。'
     needsRefresh.value = true
     selected.value = []
-    if (!rejected) await readAcceptance()
+    if (!rejected) await readAcceptance(receipt)
   } finally {
     submitting.value = false
     emit('changed')
@@ -296,6 +308,7 @@ async function accept() {
 async function verify() {
   if (props.direct || busy.value) return
   verifying.value = true
+  const receipt = capture()
   acceptanceRead?.abort()
   acceptanceError.value = ''
   const run = props.runId
@@ -311,6 +324,7 @@ async function verify() {
       await readAcceptance()
     } else {
       showAcceptance(result)
+      markAccepted(result, receipt)
     }
     error.value = ''
     await read(false)
@@ -365,7 +379,7 @@ function dismiss() {
             <p v-if="notice" class="pi-file-basis" role="status">{{ notice }}</p>
             <p v-if="acceptanceError" class="pi-issue" role="status">{{ acceptanceError }}</p>
             <LoadingSkeleton v-if="reading && !diff" variant="text" :rows="4" label="正在读取成果差异" />
-            <div v-if="!direct && (acceptance?.projects.length || needsVerification)" class="pi-acceptance" aria-label="接收结果">
+            <div v-if="!direct && (acceptance?.projects.length || needsVerification)" ref="acceptance-result" class="pi-acceptance" aria-label="接收结果">
               <div v-for="report in acceptance?.projects" :key="report.projectId" class="pi-acceptance-row">
                 <strong>{{ projectNames[report.projectId] || report.projectId }} · {{ labels[report.disposition] }}</strong>
                 <p v-if="report.jobId && report.jobId !== jobId">接收记录来自轮次 {{ report.jobId }}</p>

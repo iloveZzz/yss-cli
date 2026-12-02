@@ -48,6 +48,14 @@ pub(super) enum Access {
     ReadWrite,
     ReadOnly,
     NativeFork,
+    BotReadOnly,
+    BotReadWrite,
+}
+
+impl Access {
+    fn bot(self) -> bool {
+        matches!(self, Self::BotReadOnly | Self::BotReadWrite)
+    }
 }
 
 pub(super) enum Commands {
@@ -455,6 +463,15 @@ enum Operation {
     AskSpecQuestion {
         question_id: String,
     },
+    AskBotQuestion {
+        prompt: String,
+        reason: String,
+        options: Vec<String>,
+    },
+    BotModelCall {
+        index: u32,
+        status: String,
+    },
     UpdatePlan {
         steps: Vec<PlanStep>,
     },
@@ -573,7 +590,6 @@ impl Bridge {
         let response = response(token.clone(), ready.clone(), cancel.clone());
         let worker_cancel = cancel.clone();
         let worker_ready = ready.clone();
-        #[cfg(unix)]
         let worker_failure = failure.clone();
         let worker = thread::Builder::new()
             .name("pi-tools".into())
@@ -607,6 +623,9 @@ impl Bridge {
                                 && reply.ready
                             {
                                 worker_ready.store(true, Ordering::Release);
+                            }
+                            if command_failure(&worker_failure).is_err() {
+                                worker_cancel.cancel();
                             }
                         }
                         Ok(None) => {}
@@ -784,8 +803,13 @@ fn serve_request(mut stream: UnixStream, response: &impl Fn(Result<Request>) -> 
 fn ready_response(tools: &[String], access: Access, commands: bool) -> Result<Value> {
     let mut expected: BTreeSet<&str> = READ_TOOLS.iter().copied().collect();
     if access != Access::NativeFork {
-        expected.extend(["ask_spec_question", "update_plan"]);
-        if access == Access::ReadWrite {
+        expected.insert("update_plan");
+        expected.insert(if access.bot() {
+            "ask_bot_question"
+        } else {
+            "ask_spec_question"
+        });
+        if access == Access::ReadWrite || access.bot() {
             expected.extend(["write", "edit"]);
         }
         if commands {
@@ -890,6 +914,19 @@ impl Broker {
                 )?;
                 return Ok(json!({"text":"已更新上下文压缩状态"}));
             }
+            Operation::BotModelCall { index, status } if self.access.bot() => {
+                if *index > 10_000
+                    || !matches!(
+                        status.as_str(),
+                        "running" | "completed" | "failed" | "stopped"
+                    )
+                {
+                    return Err(invalid("Bot 模型调用记录无效"));
+                }
+                self.context
+                    .emit("botModelCall", json!({"index":index, "status":status}))?;
+                return Ok(json!({"text":"已记录模型调用"}));
+            }
             _ => {}
         }
         if self.access == Access::NativeFork
@@ -910,7 +947,8 @@ impl Broker {
             Operation::Ready { .. }
             | Operation::ReportContext { .. }
             | Operation::ReportCompaction { .. } => unreachable!(),
-            Operation::UpdatePlan { mut steps } => {
+            Operation::BotModelCall { .. } => return Err(invalid("当前会话不使用 Bot 追踪")),
+            Operation::UpdatePlan { mut steps } => self.control_call(id, "update_plan", || {
                 for step in &mut steps {
                     step.title = step.title.trim().into();
                 }
@@ -925,8 +963,8 @@ impl Broker {
                     return Err(invalid("请提供 1 至 20 个单行计划步骤"));
                 }
                 self.context.emit("piPlan", json!({"steps":steps}))?;
-                "已更新本轮执行计划".into()
-            }
+                Ok("已更新本轮执行计划".into())
+            })?,
             Operation::Read {
                 location,
                 offset,
@@ -968,6 +1006,10 @@ impl Broker {
             }
             Operation::Write { location, content } => {
                 self.file_call(id, "write", "写入", &location, |target| {
+                    if self.access == Access::BotReadOnly {
+                        return Err(invalid("本轮工程只读，写入已拒绝")
+                            .context("piErrorCode", "permission_denied"));
+                    }
                     let change = target.write(content, cancel)?;
                     Ok(("已写入原工程文件".into(), Some(change)))
                 })?
@@ -977,6 +1019,10 @@ impl Broker {
                 old_text,
                 new_text,
             } => self.file_call(id, "edit", "编辑", &location, |target| {
+                if self.access == Access::BotReadOnly {
+                    return Err(invalid("本轮工程只读，编辑已拒绝")
+                        .context("piErrorCode", "permission_denied"));
+                }
                 let change = target.edit(&old_text, &new_text, cancel)?;
                 Ok(("已编辑原工程文件".into(), Some(change)))
             })?,
@@ -994,9 +1040,53 @@ impl Broker {
                 })?;
                 return self.run_command(id, &target, &cwd, &command);
             }
-            Operation::AskSpecQuestion { question_id } => ask(&self.context, &question_id)?,
+            Operation::AskSpecQuestion { question_id } if !self.access.bot() => {
+                ask(&self.context, &question_id)?
+            }
+            Operation::AskBotQuestion {
+                prompt,
+                reason,
+                options,
+            } if self.access.bot() => self
+                .control_call(id, "ask_bot_question", || {
+                    crate::workbench::bots::ask_question(&self.context, &prompt, &reason, options)
+                })
+                .map_err(|error| {
+                    if error.code == ErrorCode::ConcurrentChange {
+                        self.stop_commands_after(error)
+                    } else {
+                        error
+                    }
+                })?,
+            Operation::AskSpecQuestion { .. } | Operation::AskBotQuestion { .. } => {
+                return Err(invalid("提问不属于当前会话类型"));
+            }
         };
         Ok(json!({ "text": result }))
+    }
+
+    fn control_call(
+        &self,
+        id: &str,
+        operation: &str,
+        call: impl FnOnce() -> Result<String>,
+    ) -> Result<String> {
+        if !self.access.bot() {
+            return call();
+        }
+        self.context
+            .emit("botToolStarted", json!({"id":id, "operation":operation}))?;
+        let result = call();
+        let (status, code) = match &result {
+            Ok(_) => ("completed", None),
+            Err(error) if error.code == ErrorCode::Cancelled => ("stopped", None),
+            Err(error) => ("failed", Some(failure_fields(error).0)),
+        };
+        self.context.emit(
+            "botToolFinished",
+            json!({"id":id, "operation":operation, "status":status, "errorCode":code}),
+        )?;
+        result
     }
 
     fn file_call<T>(
@@ -1007,6 +1097,10 @@ impl Broker {
         location: &Location,
         call: impl FnOnce(&ProjectLocation<'_>) -> Result<(T, Option<(&'static str, Sha256)>)>,
     ) -> Result<T> {
+        if self.access.bot() {
+            self.context
+                .emit("botToolStarted", json!({"id":id, "operation":operation}))?;
+        }
         let mut path = None;
         let mut review = None;
         let result = self
@@ -1034,6 +1128,10 @@ impl Broker {
                                 "changes": [{ "path": path, "kind": action }] }
                         }),
                     )?;
+                    if self.access.bot() {
+                        self.context
+                            .emit("botToolCompleted", json!({"id":id, "operation":operation}))?;
+                    }
                 } else {
                     self.context.emit("piTool", json!({
                         "id": id, "operation": operation, "path": path, "status": "completed", "message": message,

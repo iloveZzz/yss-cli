@@ -532,7 +532,13 @@ pub(super) fn run(
         }
     };
     let evidence = evidence::Evidence::default();
-    let access = if native_first_round {
+    let access = if request.bot {
+        if request.read_only {
+            bridge::Access::BotReadOnly
+        } else {
+            bridge::Access::BotReadWrite
+        }
+    } else if native_first_round {
         bridge::Access::NativeFork
     } else if request.read_only {
         bridge::Access::ReadOnly
@@ -581,6 +587,7 @@ pub(super) fn run(
     }
     bridge.configure(&mut command);
     command
+        .env("YSS_PI_BOT", if request.bot { "1" } else { "0" })
         .env(
             "YSS_PI_READ_ONLY",
             if request.read_only { "1" } else { "0" },
@@ -668,7 +675,15 @@ pub(super) fn run(
     if !native_first_round {
         save_session(session.take(), metadata.clone())?;
     }
-    let commands = if native_first_round {
+    let commands = if request.bot {
+        if request.workspaces.is_empty() {
+            "本轮是独立 Bot 会话，无关联工程。可以更新公开计划与询问用户。"
+        } else if request.read_only {
+            "本轮工程只读。可以读取、搜索、更新公开计划和询问用户。"
+        } else {
+            "本轮仅允许修改所列工程内的受控文件。更新既有文件前先读取。可更新公开计划和询问用户。"
+        }
+    } else if native_first_round {
         "此轮从历史 Pi 会话分叉。请用本轮只读的读取、列出和搜索工具核对资料，并把建议写在答复里。"
     } else if request.read_only {
         "本轮只读。可以读取、搜索、更新展示计划和询问已登记业务问题。把建议写在答复里。"
@@ -681,10 +696,17 @@ pub(super) fn run(
     } else {
         "本轮直接编辑原工程。修改已有文件前先用 read 确认最新内容。本次未授权命令工具。"
     };
-    let mut prompt = format!(
-        "{}\n{commands}\n工程路径、Git 分支、HEAD 和 YSS 版本以本轮工作台提供的信息为准。本轮文件变化以工作台「执行成果」的差异为依据。按关联资源状态说明原型是否有可预览入口。有构建产物时，可请用户从「执行成果 → 产物」打开预览。浏览器交互在实际操作前标记为待验证。\n",
-        request.prompt
-    );
+    let mut prompt = if request.bot {
+        format!(
+            "{}\n{commands}\n在会话末尾总结实际结果、未完成事项和下一步。工程权限只由工作台本轮授予。\n",
+            request.prompt
+        )
+    } else {
+        format!(
+            "{}\n{commands}\n工程路径、Git 分支、HEAD 和 YSS 版本以本轮工作台提供的信息为准。本轮文件变化以工作台「执行成果」的差异为依据。按关联资源状态说明原型是否有可预览入口。有构建产物时，可请用户从「执行成果 → 产物」打开预览。浏览器交互在实际操作前标记为待验证。\n",
+            request.prompt
+        )
+    };
     if allow_commands && request.command_execution == CommandExecution::Host {
         prompt.push_str("每项独立的构建或测试单独调用命令工具，以保留各自的退出结果。\n");
     } else if allow_commands {

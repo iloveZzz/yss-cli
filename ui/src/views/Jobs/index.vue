@@ -35,6 +35,8 @@ import {
 } from '@/services/workbench-platform'
 import { canRecoverGrokPreparation, getAgentRun, startAgent, type AgentRun } from '@/services/workbench-agent'
 import { useWorkbench } from '@/hooks/useWorkbench'
+import { useWorkbenchFeedback, type WorkbenchFeedbackReceipt } from '@/hooks/useWorkbenchMotion'
+import { readJobListChanges, type JobListChanges } from './hooks/useJobListMotion'
 import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
 import { useJobEvents } from './hooks/useJobEvents'
 import { isPiQuestion } from './schemas/conversation'
@@ -52,7 +54,10 @@ import RunArtifacts from './components/RunArtifacts.vue'
 
 const route = useRoute()
 const router = useRouter()
-const { snapshot, refresh: refreshWorkbench } = useWorkbench()
+const { snapshot, sourceState, refresh: refreshWorkbench } = useWorkbench()
+const feedback = useWorkbenchFeedback()
+const listChanges = shallowRef<JobListChanges>()
+let liveListUpdate: WorkbenchFeedbackReceipt | undefined
 const jobs = shallowRef<JobRecord[]>([])
 const job = shallowRef<JobRecord>()
 const run = shallowRef<AgentRun>()
@@ -124,10 +129,43 @@ const hostLabel = computed(() => jobHost.value ? agentHostLabels[jobHost.value] 
 watch(tab, (value) => {
   if (value === 'files') filesVisited.value = true
 })
-const finished = computed(() => !!eventStream.latest.value?.terminal || terminalJob(job.value?.status ?? ''))
+const finished = computed(() => eventStream.liveFinished.value || !!eventStream.latest.value?.terminal || terminalJob(job.value?.status ?? ''))
+const resultStatus = computed(() => eventStream.statusOf(job.value))
 const legacyInputs = computed(() =>
   eventStream.pendingInputs.value.filter((event) => !isPi.value || !isPiQuestion(event))
 )
+const pendingQuestionLink = useTemplateRef<InstanceType<typeof Button>>('pendingQuestionLink')
+let lastAttentionEvent = 0
+watch(jobId, () => { lastAttentionEvent = 0 }, { flush: 'sync' })
+watch([conversation.pending, eventStream.liveInput, legacyInputs], ([question, incoming, forms]) => {
+  if (!job.value || finished.value || eventStream.statusLabel.value !== '实时连接') return
+  if (incoming && incoming.event.id > lastAttentionEvent && forms.some(event => event.id === incoming.event.id)) {
+    lastAttentionEvent = incoming.event.id
+    feedback.highlight(incoming.receipt, document.getElementById('job-input-' + incoming.event.id))
+  } else if (question) {
+    const start = conversation.liveStarts.get(question.id)
+    if (!start || start.eventId <= lastAttentionEvent) return
+    lastAttentionEvent = start.eventId
+    feedback.highlight(start.receipt, document.getElementById('pi-question-' + question.id), pendingQuestionLink.value?.$el)
+  }
+}, { flush: 'post' })
+function focusInput(id: number) {
+  const node = document.getElementById('job-input-' + id)
+  if (!node) return false
+  node.focus({ preventScroll: true })
+  node.scrollIntoView({ block: 'nearest' })
+  return true
+}
+let focusedInputHash = ''
+watch([() => route.hash, legacyInputs, job], ([hash, forms, current]) => {
+  if (!current || hash === focusedInputHash) return
+  if (!hash) {
+    focusedInputHash = ''
+    return
+  }
+  const target = forms.find(event => hash === '#job-input-' + event.id)
+  if (target && focusInput(target.id)) focusedInputHash = hash
+}, { flush: 'post' })
 const runId = computed(
   () => job.value?.agentRunId || eventStream.latest.value?.runId || String(objectValue(job.value?.result).runId ?? '')
 )
@@ -180,7 +218,8 @@ const permissionNames = computed(() => Object.fromEntries(
 ))
 const piPhase = computed(() => eventStream.piPhase.value?.phase ?? job.value?.piPhase)
 const phaseLabel = computed(() => {
-  if (finished.value || stopping.value || eventStream.pendingInputs.value.length || job.value?.status === 'waitingInput') return ''
+  if (finished.value || stopping.value || eventStream.pendingInputs.value.length ||
+    ['waitingInput', 'waitingApproval'].includes(resultStatus.value)) return ''
   const phase = piPhase.value
   if (phase === 'promptAccepted' && eventStream.latest.value?.items.some((item) => item.kind === 'command' && item.status === 'inProgress'))
     return '正在执行命令'
@@ -244,6 +283,8 @@ async function loadJobResults(target: string, own: number, signal: AbortSignal) 
     } else {
       const currentJobs = await getJobs(signal)
       if (active && own === refreshGeneration) {
+        listChanges.value = jobsLoaded.value ? readJobListChanges(jobs.value, currentJobs, liveListUpdate) : undefined
+        liveListUpdate = undefined
         jobs.value = currentJobs
         jobsLoaded.value = true
       }
@@ -253,7 +294,20 @@ async function loadJobResults(target: string, own: number, signal: AbortSignal) 
       readAt.value = new Date().toISOString()
     }
   } catch (cause) {
-    if (active && own === refreshGeneration) error.value = errorMessage(cause)
+    if (active && own === refreshGeneration) {
+      liveListUpdate = undefined
+      if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
+        if (target) {
+          job.value = undefined
+          run.value = undefined
+        } else {
+          listChanges.value = undefined
+          jobs.value = []
+          jobsLoaded.value = false
+        }
+      }
+      error.value = errorMessage(cause)
+    }
   } finally {
     if (own === refreshGeneration) {
       pendingRead = undefined
@@ -288,6 +342,10 @@ watch(
     readAt.value = undefined
     job.value = undefined
     run.value = undefined
+    listChanges.value = undefined
+    liveListUpdate = undefined
+    jobsLoaded.value = false
+    jobs.value = []
     filesVisited.value = false
     continuationOpen.value = false
     continuation.value = defaultContinuation
@@ -300,6 +358,11 @@ watch(
   },
   { immediate: true }
 )
+watch(() => sourceState.value?.jobsVersion, (version, previous) => {
+  if (jobId.value || !previous || !version) return
+  liveListUpdate = jobsLoaded.value ? feedback.captureLive() : undefined
+  void refresh(false)
+})
 useIntervalFn(() => {
   if (!document.hidden) void refresh(false)
 }, 5000)
@@ -429,6 +492,7 @@ async function resume() {
   <JobList
     v-if="!jobId"
     :jobs="jobs"
+    :changes="listChanges"
     :loaded="jobsLoaded"
     :loading="loading"
     :failed="!!error"
@@ -439,7 +503,7 @@ async function resume() {
       <div class="section-heading">
         <div class="job-overview-title">
           <h2>{{ terminalJob(job.status) ? '执行结果' : '当前进展' }}</h2>
-          <JobStatus :status="job.status" :stopping="stopping" role="status" />
+          <JobStatus :status="resultStatus" :stopping="stopping" role="status" />
           <span class="muted">{{ projectNames(job) || '本机工作台' }}<template v-if="run?.workspaceMode === 'direct'"> · 原工程运行</template></span>
           <span v-if="effectivePermission" class="muted">{{ effectivePermission }}</span>
           <span v-if="commandExecution" class="muted">{{ piCommandExecutionLabels[commandExecution] }}</span>
@@ -483,7 +547,8 @@ async function resume() {
           在 Agent 工作区选择模型并发起新运行
         </RouterLink>。
       </p>
-      <p v-if="stopping" class="muted" role="status">停止请求已提交，正在等待进程退出并保存本次记录。</p>
+      <p v-if="stopping && !finished" class="muted" role="status">停止请求已提交，正在等待进程退出并保存本次记录。</p>
+      <p v-if="finished && !terminalJob(job.status)" class="muted" role="status">本轮已结束，正在核对结果。</p>
       <p v-if="run?.workspaceMode === 'direct' && (eventStream.latest.value?.piSettings?.readOnly ?? currentRun?.readOnly) === false &&
         (stopping || (terminalJob(job.status) && !['completed', 'succeeded'].includes(job.status)))" class="muted">
         已写入的内容会保留在原工程。
@@ -589,12 +654,15 @@ async function resume() {
       v-if="workspaceAgent && tab !== 'conversation' && !finished && conversation.pending.value"
       type="button"
       variant="outline"
+      ref="pendingQuestionLink"
       class="job-pending"
       @click="openPendingQuestion"
     >待答复</Button>
     <JobInputForm
       v-for="event in legacyInputs"
       :key="event.id"
+      :id="'job-input-' + event.id"
+      tabindex="-1"
       :event="event"
       :busy="operationBusy"
       :answering-request="answeringRequest"

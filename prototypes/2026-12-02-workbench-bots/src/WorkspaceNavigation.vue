@@ -1,0 +1,167 @@
+<script setup lang="ts">
+import { computed, shallowRef, watch } from 'vue'
+import { Archive, Bot as BotIcon, ChevronRight, Folder, FolderInput, FolderPlus, Hash, MoreHorizontal, Pencil, Plus, Search, Trash2 } from '@lucide/vue'
+import { Button } from '@/components/ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { Input } from '@/components/ui/input'
+import BotFeltAvatar from './BotFeltAvatar.vue'
+import ChannelAvatar from './ChannelAvatar.vue'
+import { objectLabel, profiles, roundIsActive, type Bot, type Channel, type Session, type SidebarFolder } from './model'
+
+const props = defineProps<{
+  bots: Bot[]
+  channels: Channel[]
+  folders: SidebarFolder[]
+  assignments: Record<string, string>
+  sessions: Session[]
+  botId: string
+  channelId: string
+  sessionId: string
+}>()
+const emit = defineEmits<{
+  create: [kind: 'bot' | 'channel' | 'folder']
+  selectBot: [id: string]
+  selectChannel: [id: string]
+  toggleFolder: [id: string, open: boolean]
+  renameFolder: [id: string]
+  deleteFolder: [id: string]
+  moveEntry: [id: string, name: string]
+  createSession: []
+  selectSession: [id: string]
+}>()
+
+const search = shallowRef('')
+const archived = shallowRef(false)
+watch(() => props.botId, () => { archived.value = false })
+const query = computed(() => search.value.trim().toLowerCase())
+const entries = computed(() => {
+  const botRows = props.bots.map(bot => ({
+    id: bot.id, name: objectLabel(bot, props.bots), subtitle: bot.title || profiles[bot.profile].label,
+    kind: 'bot' as const, profile: bot.profile, members: [] as Bot[], status: '',
+  }))
+  const channelRows = props.channels.map(channel => {
+    const members = channel.memberIds.flatMap(id => {
+      const member = props.bots.find(bot => bot.id === id)
+      return member ? [member] : []
+    })
+    const conversation = channel.conversations[0]
+    const round = conversation?.rounds.find(roundIsActive)
+    return {
+      id: channel.id, name: objectLabel(channel, props.channels), subtitle: channel.title || members.length + ' 位成员',
+      kind: 'channel' as const, profile: undefined, members,
+      status: conversation?.pending ? '待核对' : round?.status === 'waiting' ? '待答复' : round ? '运行中' : '',
+    }
+  })
+  return [...channelRows, ...botRows].filter(row => (row.name + ' ' + row.subtitle).toLowerCase().includes(query.value))
+})
+const groups = computed(() => {
+  const groups = [...props.folders, { id: '', name: '未分组', collapsed: false }]
+  return groups.map(group => ({
+    ...group, rows: entries.value.filter(row => (props.assignments[row.id] || '') === group.id),
+  })).filter(group => group.rows.length || (group.id && !query.value))
+})
+const visibleSessions = computed(() => props.sessions.filter(session => session.archived === archived.value))
+const currentProfile = computed(() => props.bots.find(bot => bot.id === props.botId)?.profile)
+const activeId = computed(() => props.botId || props.channelId)
+</script>
+
+<template>
+  <div class="bot-navigation pi-history">
+    <div class="nav-heading pi-history-heading">
+      <h2>助手与频道</h2>
+      <DropdownMenu>
+        <DropdownMenuTrigger as-child>
+          <Button id="workspace-create" size="icon" class="pi-history-new" aria-label="新建" title="新建"><Plus /></Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" class="workspace-menu">
+          <DropdownMenuItem @select="emit('create', 'bot')"><BotIcon />新建助手</DropdownMenuItem>
+          <DropdownMenuItem @select="emit('create', 'channel')"><Hash />新建频道</DropdownMenuItem>
+          <DropdownMenuItem @select="emit('create', 'folder')"><FolderPlus />新建文件夹</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+    <div class="bot-search pi-history-search">
+      <Search :size="15" aria-hidden="true" />
+      <Input v-model="search" aria-label="搜索助手与频道" placeholder="搜索助手与频道" />
+    </div>
+    <div class="navigation-scroll">
+      <nav aria-label="助手与频道列表" class="workspace-groups">
+        <Collapsible v-for="group in groups" :key="group.id" class="workspace-group"
+          :open="!group.collapsed || !!query" @update:open="group.id && !query && emit('toggleFolder', group.id, $event)">
+          <div v-if="group.id" class="workspace-group-heading">
+            <CollapsibleTrigger as-child>
+              <Button variant="ghost" class="group-toggle" :disabled="!!query" :aria-label="group.name" :title="group.name">
+                <ChevronRight class="folder-chevron" /><Folder /><span>{{ group.name }}</span>
+              </Button>
+            </CollapsibleTrigger>
+            <DropdownMenu>
+              <DropdownMenuTrigger as-child>
+                <Button :id="'folder-menu-' + group.id" size="icon" variant="ghost" class="workspace-row-menu"
+                  :aria-label="group.name + ' 文件夹操作'" :title="group.name + ' 文件夹操作'"><MoreHorizontal /></Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" class="workspace-menu">
+                <DropdownMenuItem @select="emit('renameFolder', group.id)"><Pencil />重命名文件夹</DropdownMenuItem>
+                <DropdownMenuItem class="destructive-item" @select="emit('deleteFolder', group.id)"><Trash2 />删除文件夹</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+          <div v-else-if="folders.length" class="unfiled-heading">未分组</div>
+          <CollapsibleContent>
+            <ul class="pi-history-list" :aria-label="group.name">
+              <li v-for="row in group.rows" :key="row.id" :data-selected="row.id === activeId">
+                <Button variant="ghost" class="bot-row pi-session-title" :aria-label="row.name"
+                  :aria-current="row.id === activeId ? 'true' : undefined"
+                  @click="row.kind === 'channel' ? emit('selectChannel', row.id) : emit('selectBot', row.id)">
+                  <ChannelAvatar v-if="row.kind === 'channel'" :members="row.members" :size="30" />
+                  <BotFeltAvatar v-else :profile="row.profile" :size="30" />
+                  <span class="pi-session-copy row-copy"><strong>{{ row.name }}</strong>
+                    <small>{{ row.status || row.subtitle }}</small>
+                  </span>
+                </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger as-child>
+                    <Button :id="'entry-menu-' + row.id" size="icon" variant="ghost" class="workspace-row-menu"
+                      :aria-label="row.name + ' 分组操作'" :title="row.name + ' 分组操作'"><MoreHorizontal /></Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" class="workspace-menu">
+                    <DropdownMenuItem @select="emit('moveEntry', row.id, row.name)"><FolderInput />移动到文件夹</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </li>
+            </ul>
+            <p v-if="!group.rows.length" class="pi-history-note">文件夹为空</p>
+          </CollapsibleContent>
+        </Collapsible>
+        <p v-if="!entries.length" class="pi-history-note">{{ query ? '没有匹配的助手或频道' : '从新建助手开始' }}</p>
+      </nav>
+
+      <template v-if="botId">
+      <div class="nav-heading pi-history-heading sessions-heading">
+        <h2>{{ archived ? '归档会话' : '会话' }}</h2>
+        <div>
+          <Button size="icon" variant="ghost" :aria-label="archived ? '返回会话列表' : '查看归档会话'"
+            :aria-pressed="archived" :title="archived ? '返回会话列表' : '查看归档会话'" @click="archived = !archived"><Archive /></Button>
+          <Button size="icon" variant="ghost" aria-label="新建会话" title="新建会话"
+            @click="archived = false; emit('createSession')"><Plus /></Button>
+        </div>
+      </div>
+      <nav aria-label="当前 Bot 的会话">
+        <ul class="pi-history-list">
+          <li v-for="session in visibleSessions" :key="session.id" :data-selected="session.id === sessionId">
+            <Button variant="ghost" class="session-row pi-session-title"
+              :aria-current="session.id === sessionId ? 'true' : undefined" @click="emit('selectSession', session.id)">
+              <BotFeltAvatar :profile="currentProfile" :size="22" />
+              <span class="pi-history-folder-title">{{ session.title }}</span>
+              <span v-if="session.pending || session.rounds.some(roundIsActive)" class="session-status">
+                {{ session.pending ? '待核对' : session.rounds.some(round => round.status === 'waiting') ? '待答复' : '运行中' }}
+              </span>
+            </Button>
+          </li>
+        </ul>
+        <p v-if="!visibleSessions.length" class="pi-history-note">{{ archived ? '暂无归档会话' : '暂无会话' }}</p>
+      </nav>
+      </template>
+    </div>
+  </div>
+</template>

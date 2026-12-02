@@ -56,10 +56,10 @@ fn field_error(error: crate::error::YssError) -> crate::error::YssError {
     }
 }
 
-fn encode(value: impl serde::Serialize) -> Result<Value> {
+pub(super) fn encode(value: impl serde::Serialize) -> Result<Value> {
     serde_json::to_value(value).map_err(|_| sources::invalid("响应编码失败"))
 }
-fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+pub(super) fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     codec::decode_json(
         bytes,
         Limits {
@@ -85,7 +85,7 @@ fn number(query: &BTreeMap<String, String>, key: &str, default: usize) -> Result
         .unwrap_or(Ok(default))
 }
 
-fn event_cursor(value: &str) -> Result<u64> {
+pub(super) fn event_cursor(value: &str) -> Result<u64> {
     value
         .parse::<u64>()
         .ok()
@@ -369,6 +369,14 @@ impl PlatformApi {
         }
         let parts = path.trim_matches('/').split('/').collect::<Vec<_>>();
         let result = match (method, parts.as_slice()) {
+            (_, ["api", "bots", route @ ..]) => super::bots::route(
+                &self.jobs,
+                method,
+                route,
+                &query,
+                bytes,
+                request_cancel.unwrap_or(&self.cancel),
+            )?,
             ("GET", ["api", "desktop", "notification-baseline"]) => {
                 jobs::lock_store(&self.jobs.store)?.desktop_notification_baseline()?
             }

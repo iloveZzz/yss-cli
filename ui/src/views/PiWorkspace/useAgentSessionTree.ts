@@ -1,4 +1,5 @@
 import { computed, onScopeDispose, shallowReactive, watch, type Ref } from 'vue'
+import { useWorkbenchFeedback, type WorkbenchFeedbackReceipt } from '@/hooks/useWorkbenchMotion'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { ApiError, errorMessage } from '@/services/workbench'
 import { readAgentSessionPage, type AgentSessionPage } from '@/services/workbench-agent'
@@ -15,6 +16,7 @@ export interface AgentSessionFolder extends Scope {
   busy: boolean
   error?: string
   limit: number
+  liveUpdate?: WorkbenchFeedbackReceipt
 }
 
 const visibleBatch = 5
@@ -26,6 +28,8 @@ export function useAgentSessionTree(
   limits: Map<string, number>
 ) {
   const { sourceState } = useWorkbench()
+  const feedback = useWorkbenchFeedback()
+  const updates = shallowReactive(new Map<string, { version: string; receipt: WorkbenchFeedbackReceipt }>())
   const { context, contextError, listMatchesFilters, listBusy, listCurrent, query, attentionOnly } = workspace
   const open = shallowReactive(new Set<string>())
   const reads = shallowReactive(new Map<string, {
@@ -51,9 +55,10 @@ export function useAgentSessionTree(
     const primary = id === specId.value
     const read = reads.get(id)
     const cached = read?.filter === filter.value ? read : undefined
-    const page = primary && listMatchesFilters.value && context.value ? context.value : cached?.page
+    const page = primary ? (listMatchesFilters.value ? context.value : undefined) : cached?.page
+    const update = updates.get(id)
     return {
-      ...scope, page, open: open.has(id), limit: limits.get(id) ?? visibleBatch,
+      ...scope, page, open: open.has(id), liveUpdate: update && update.version === page?.version ? update.receipt : undefined, limit: limits.get(id) ?? visibleBatch,
       busy: primary ? listBusy.value : !!cached?.request,
       error: primary ? contextError.value : cached?.error
     }
@@ -87,7 +92,19 @@ export function useAgentSessionTree(
   watch([context, listMatchesFilters], ([page, matches]) => {
     if (page && matches) reads.set(page.spec.id, { filter: filter.value, page, version: sourceVersion(page.spec.id) })
   })
-  watch(filter, () => limits.clear(), { flush: 'sync' })
+  watch(filter, () => {
+    limits.clear()
+    updates.clear()
+  }, { flush: 'sync' })
+  watch(() => sourceState.value?.agentSessionVersions, (versions, previous) => {
+    const receipt = feedback.captureLive()
+    for (const id of open) {
+      const version = versions?.[id]
+      if (version === previous?.[id]) continue
+      if (receipt && version && previous?.[id]) updates.set(id, { version, receipt })
+      else updates.delete(id)
+    }
+  }, { flush: 'sync' })
   watch(() => ({
     filter: filter.value,
     primary: specId.value,
@@ -110,7 +127,10 @@ export function useAgentSessionTree(
 
   function setOpen(id: string, expanded: boolean) {
     if (expanded) open.add(id)
-    else open.delete(id)
+    else {
+      open.delete(id)
+      updates.delete(id)
+    }
   }
 
   async function showMore(id: string) {

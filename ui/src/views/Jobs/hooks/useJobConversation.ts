@@ -1,5 +1,6 @@
 import { computed, onScopeDispose, shallowReactive, shallowRef, type Ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
+import type { WorkbenchFeedbackReceipt } from '@/hooks/useWorkbenchMotion'
 import { errorMessage } from '@/services/workbench'
 import {
   getJobConversation,
@@ -10,7 +11,9 @@ import {
   type JobEvent
 } from '@/services/workbench-platform'
 import { activityKey, conversationEvent } from '../schemas/conversation'
+import { activityRunning } from '../schemas/job'
 
+type LiveStart = { eventId: number; receipt: WorkbenchFeedbackReceipt }
 type FirstText = { jobId: string; rowId: number; eventId: number; source: 'snapshot' | 'stream' }
 
 export function isConversationTextDelta(event: JobEvent) {
@@ -29,6 +32,8 @@ export function useJobConversation(jobId: Readonly<Ref<string>>, trackFirstText?
   const loadingHistory = shallowRef(false)
   const firstText = shallowRef<FirstText & { receivedAt: number }>()
   const toolMotion = shallowRef<ReadonlyMap<number, 'enter' | 'settled'>>()
+  const liveStarts = shallowReactive(new Map<number, LiveStart>())
+  const pendingStarts = new Map<number, LiveStart>()
   const rows = new Map<number, JobActivity>()
   const keys = new Map<string, number>()
   const streamTextBases = new Map<string, string>()
@@ -110,6 +115,8 @@ export function useJobConversation(jobId: Readonly<Ref<string>>, trackFirstText?
       })
       if (trackStructure) performance.mark('yss.pi.conversation.structure', { detail: { jobId: jobId.value } })
     }
+    for (const [id, start] of pendingStarts) liveStarts.set(id, start)
+    pendingStarts.clear()
     if (pendingToolMotion.size) {
       toolMotion.value = pendingToolMotion
       pendingToolMotion = new Map()
@@ -146,7 +153,7 @@ export function useJobConversation(jobId: Readonly<Ref<string>>, trackFirstText?
     } : { ...snapshot, commandExecution }
   }
 
-  function ingest(event: JobEvent, animate = false, sdkText?: string, incremental?: boolean) {
+  function ingest(event: JobEvent, receipt?: WorkbenchFeedbackReceipt, sdkText?: string, incremental?: boolean) {
     if (cursor === undefined || event.id <= cursor) return
     cursor = event.id
     if (event.kind === 'run' || event.kind === 'runProjectAccess') applyTurnMetadata(event.kind, event.payload)
@@ -164,10 +171,18 @@ export function useJobConversation(jobId: Readonly<Ref<string>>, trackFirstText?
     if (row) {
       const previous = rows.get(row.id)
       const rowId = remember(row, isConversationTextDelta(event))
-      if (animate && ['command', 'tool', 'files'].includes(row.kind)) {
+      if (receipt && ['command', 'tool', 'files'].includes(row.kind)) {
         if (!previous || (previous.status === 'pending' && row.status === 'inProgress')) pendingToolMotion.set(rowId, 'enter')
         else if (previous.status === 'inProgress' && row.status !== previous.status && !pendingToolMotion.has(rowId))
           pendingToolMotion.set(rowId, 'settled')
+      }
+      if (receipt) {
+        const started = row.kind === 'message'
+          ? !!row.text.trim() && !previous?.text.trim()
+          : row.kind === 'question'
+            ? row.status === 'pending' && previous?.status !== 'pending'
+            : activityRunning(row) && !(previous && activityRunning(previous))
+        if (started) pendingStarts.set(rowId, { eventId: event.id, receipt })
       }
       markFirstText(row, rowId, 'stream')
       schedulePublish()
@@ -245,6 +260,8 @@ export function useJobConversation(jobId: Readonly<Ref<string>>, trackFirstText?
     firstText.value = undefined
     pendingToolMotion.clear()
     toolMotion.value = undefined
+    pendingStarts.clear()
+    liveStarts.clear()
   }
 
   return {
@@ -255,15 +272,20 @@ export function useJobConversation(jobId: Readonly<Ref<string>>, trackFirstText?
     loadingHistory,
     firstText,
     toolMotion,
+    liveStarts,
     flushPending() {
       if (frame !== undefined || timer !== undefined) publish()
     },
     pending: computed(() => items.value.find((row) => row.kind === 'question' && row.status === 'pending')),
     getCursor: () => cursor,
-    startConnection: () => streamTextBases.clear(),
-    receive(event: JobEvent, animate = false, sdkText?: string, incremental?: boolean) {
+    startConnection() {
+      streamTextBases.clear()
+      pendingStarts.clear()
+      liveStarts.clear()
+    },
+    receive(event: JobEvent, receipt?: WorkbenchFeedbackReceipt, sdkText?: string, incremental?: boolean) {
       if (buffered) buffered.push(event)
-      else ingest(event, animate, sdkText, incremental)
+      else ingest(event, receipt, sdkText, incremental)
     },
     accepted,
     open,

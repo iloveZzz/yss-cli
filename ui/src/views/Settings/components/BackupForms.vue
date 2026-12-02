@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import RestoreBackupForm from './RestoreBackupForm.vue'
+import { vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { createBackup } from '@/services/workbench-platform'
 import { errorMessage } from '@/services/workbench'
 const task = shallowRef<'backup' | 'restore'>('backup')
@@ -35,12 +36,12 @@ async function backup() {
   <Card class="platform-section block gap-0 py-0 shadow-none">
     <h2>备份与恢复</h2>
     <Tabs :model-value="task" :unmount-on-hide="false" activation-mode="manual" @update:model-value="selectTask">
-      <TabsList class="backup-actions" aria-label="备份操作">
+      <TabsList class="backup-actions" aria-label="备份操作" moving-indicator>
         <TabsTrigger value="backup" :disabled="busy">创建备份</TabsTrigger>
         <TabsTrigger value="restore" :disabled="busy">从归档恢复</TabsTrigger>
       </TabsList>
       <Alert v-if="error" class="notice error" variant="destructive">{{ error }}</Alert>
-      <Alert v-if="jobId" role="status" class="notice">
+      <Alert v-if="jobId" v-workbench-arrival="jobId" role="status" class="notice">
         <div>操作已开始，<RouterLink :to="`/jobs/${jobId}`" class="text-link">查看执行结果</RouterLink>。</div>
       </Alert>
       <TabsContent value="backup">

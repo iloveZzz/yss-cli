@@ -17,11 +17,13 @@ import SingleSelect from '@/components/SingleSelect.vue'
 import { dateLabel } from '@/services/workbench'
 import { terminalJob, type JobRecord } from '@/services/workbench-platform'
 import { jobKindLabels, jobTitle } from '../schemas/job'
+import { jobNeedsAttention, useJobListMotion, type JobListChanges } from '../hooks/useJobListMotion'
 import JobStatus from './JobStatus.vue'
 import PendingRequests from './PendingRequests.vue'
 
 const props = defineProps<{
   jobs: JobRecord[]
+  changes?: JobListChanges
   loaded: boolean
   loading: boolean
   failed: boolean
@@ -34,6 +36,8 @@ const search = shallowRef(openAll ? '' : saved.search)
 const filter = shallowRef(openAll ? 'all' : saved.filter)
 const kind = shallowRef(openAll ? 'all' : saved.kind)
 const scroll = useTemplateRef<HTMLElement>('scroll')
+const summary = useTemplateRef<HTMLElement>('summary')
+const runningSummary = useTemplateRef<HTMLElement>('runningSummary')
 const requestCount = shallowRef<number>()
 const historyOpen = shallowRef(false)
 let restored = false
@@ -91,7 +95,7 @@ const visibleJobs = computed(() => {
         (filter.value === 'active' && !terminalJob(item.status)) ||
         (filter.value === 'terminal' && terminalJob(item.status)) ||
         (filter.value === 'attention' &&
-          ['waitingInput', 'waitingApproval', 'failed', 'recoveryRequired'].includes(item.status))
+          jobNeedsAttention(item.status))
       return (
         matchesRange &&
         (kind.value === 'all' || kind.value === item.kind) &&
@@ -110,6 +114,13 @@ const visibleJobs = computed(() => {
     })
     .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))
 })
+const runningCount = computed(() => visibleJobs.value.filter(job => job.status === 'running').length)
+const attentionCount = computed(() => visibleJobs.value.filter(job => jobNeedsAttention(job.status)).length)
+const motion = useJobListMotion(() => scroll.value, () => runningSummary.value, () => summary.value)
+const runningMotion = motion.playing
+watch([visibleJobs, () => props.changes], ([jobs, change], [, previous]) => {
+  motion.render(jobs, change !== previous ? change : undefined)
+}, { flush: 'post' })
 const hasFilters = computed(() => filter.value !== 'all' || kind.value !== 'all' || !!search.value)
 function clearFilters() {
   filter.value = 'all'
@@ -142,7 +153,12 @@ function clearFilters() {
         </Button>
       </div>
     </div>
-    <p v-if="loaded" class="job-count muted" role="status">{{ visibleJobs.length }} 条执行</p>
+    <p v-if="loaded" ref="summary" class="job-count muted" role="status">
+      {{ visibleJobs.length }} 条执行<template v-if="attentionCount"> · {{ attentionCount }} 项待处理</template>
+      <span v-if="runningCount" ref="runningSummary"> · <span
+        class="workbench-run-dot mr-1 text-emerald-700 dark:text-emerald-400"
+        :data-workbench-run-motion="runningMotion || undefined" aria-hidden="true" />{{ runningCount }} 项运行中</span>
+    </p>
     <div v-if="loaded" class="jobs-table-result">
       <div
         ref="scroll"
@@ -168,7 +184,8 @@ function clearFilters() {
           <TableBody>
             <TableRow v-for="item in visibleJobs" :key="item.id">
               <TableHead scope="row">
-                <RouterLink :to="`/jobs/${item.id}`">{{ jobTitle(item) }}</RouterLink>
+                <RouterLink :to="{ path: '/jobs/' + item.id, query: item.status === 'waitingApproval' ? { detail: '1' } : {} }"
+                  :data-workbench-job="item.id">{{ jobTitle(item) }}</RouterLink>
               </TableHead>
               <TableCell>
                 <JobStatus :status="item.status" />

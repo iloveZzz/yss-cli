@@ -5,6 +5,18 @@ import {
   type JobRecord
 } from '@/services/workbench-platform'
 
+import type { WorkbenchFeedbackReceipt } from '@/hooks/useWorkbenchMotion'
+
+export type JobPendingAction = { kind: 'question' | 'approval' | 'input'; id: number }
+
+export interface JobExecutionFeedback {
+  label: string
+  terminal: boolean
+  connection?: string
+  pending?: JobPendingAction
+  stage?: { key: string; eventId?: number; receipt?: WorkbenchFeedbackReceipt }
+}
+
 export const jobKindLabels: Record<string, string> = {
   agent: 'Agent 运行',
   localProjectTask: '本机工程任务',

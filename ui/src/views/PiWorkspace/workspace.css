@@ -170,8 +170,17 @@
   min-height: 36px; color: var(--quiet); font-size: 12px;
 }
 .pi-execution-label { display: flex; align-items: baseline; gap: 7px; min-width: 0; overflow-wrap: anywhere; }
-.pi-status-dot { width: 6px; height: 6px; flex: none; align-self: center; border-radius: 50%; background: #8c779f; }
+.pi-status-dot { position: relative; width: 6px; height: 6px; flex: none; align-self: center; border-radius: 50%; background: #8c779f; }
 .pi-status-dot[data-running='true'] { background: #28735f; }
+.pi-status-dot::after {
+  position: absolute;
+  inset: -4px;
+  border-radius: inherit;
+  background: #5bad93;
+  opacity: 0;
+  pointer-events: none;
+  content: '';
+}
 .pi-execution-status time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pi-conversation { flex: 1; min-height: 0; min-width: 0; }
 @media (width < 960px), (pointer: coarse) {
@@ -345,14 +354,14 @@
   @media (hover: hover) {
     .pi-session-title:hover .pi-felt-avatar { transform: translateY(-2px); }
   }
-  .pi-round .pi-reasoning[data-running='true'] [data-slot='trace-icon'] svg {
-    animation: pi-status-breathe 900ms ease-in-out 2;
-  }
   :is(.pi-history-heading, .pi-composer-tools) [data-slot='button'] {
     transition: transform 145ms ease-out, background-color 145ms ease-out;
   }
   :is(.pi-history-new, .pi-send):active:not(:disabled) { transform: scale(.94); }
-  .pi-status-dot[data-running='true'] { animation: pi-status-breathe 880ms ease-in-out 2; }
+  .pi-status-dot[data-workbench-run-motion]::after {
+    animation: workbench-run-breathe 2.2s ease-in-out 2;
+    animation-delay: var(--workbench-run-delay, 0ms);
+  }
   .pi-panel-enter-active, .pi-panel-leave-active {
     transition: translate var(--workbench-motion-panel) var(--workbench-motion-ease),
       opacity var(--workbench-motion-panel) var(--workbench-motion-ease);
@@ -373,7 +382,6 @@
   from { opacity: 0; transform: translateY(5px) scale(.96); }
   to { opacity: 1; transform: none; }
 }
-@keyframes pi-status-breathe { 50% { opacity: .55; transform: scale(.8); } }
 @media (width < 600px) {
   .pi-workspace { --read-gutter: 12px; }
   .pi-bar { gap: 6px; padding-inline: 8px; }

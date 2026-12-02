@@ -12,6 +12,7 @@ import {
 import { getSourceState, readNdjson, type SourceState } from '@/services/workbench-platform'
 
 const sourceState = shallowRef<SourceState>()
+const liveChangeConnection = shallowRef<AbortSignal>()
 const changesError = shallowRef('')
 const sourceVersions = computed(() => sourceState.value?.sourceVersions ?? {})
 const externalVersion = computed(() => sourceState.value?.externalVersion ?? '')
@@ -104,11 +105,12 @@ async function submit(
   }
 }
 
-function applySourceState(value: SourceState) {
+function applySourceState(value: SourceState, liveConnection?: AbortSignal) {
   const previous = sourceState.value
   // A queued focus request can resolve after the stream delivers a newer change.
   if (previous && value.changeSequence !== undefined && previous.changeSequence !== undefined &&
     value.changeSequence < previous.changeSequence) return
+  liveChangeConnection.value = liveConnection
   sourceState.value = value
   changesError.value = ''
   const revisionChanged = previous ? value.revision !== previous.revision : value.revision !== snapshot.value?.revision
@@ -141,9 +143,10 @@ function startChanges() {
   changesController = own
   void readNdjson<SourceState>('/api/changes', own.signal, (value) => {
     if (own.signal.aborted) return
+    // The first frame also covers changes accumulated while disconnected.
+    applySourceState(value, changesConnected ? own.signal : undefined)
     changesConnected = true
     reconnectDelay = 500
-    applySourceState(value)
     if (snapshotRequired && loadedAt !== observed && !pendingSnapshot) void refresh()
   })
     .catch((cause) => {
@@ -153,6 +156,7 @@ function startChanges() {
       if (changesController !== own) return
       changesController = undefined
       changesConnected = false
+      liveChangeConnection.value = undefined
       if (!own.signal.aborted && !expired.value) {
         changesError.value ||= '实时状态连接中断，正在重连。'
         reconnectTimer = setTimeout(startChanges, reconnectDelay)
@@ -166,6 +170,7 @@ function stopChanges() {
   changesController?.abort()
   changesController = undefined
   changesConnected = false
+  liveChangeConnection.value = undefined
 }
 
 const activeSpecs = computed(
@@ -184,6 +189,7 @@ const workbench = {
   expired: shallowReadonly(expired),
   activeSpecs,
   sourceState: shallowReadonly(sourceState),
+  liveChangeConnection: shallowReadonly(liveChangeConnection),
   changesError: shallowReadonly(changesError),
   sourceVersions,
   externalVersion,

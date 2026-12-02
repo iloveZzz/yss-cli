@@ -239,3 +239,19 @@
 @media (pointer: coarse) {
   .graph-zoom button, .graph-mobile-navigation button { min-block-size: 44px; }
 }
+
+/* Selected paths scroll with the static canvas and fade as a single layer. */
+.graph-related-edges {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  color: var(--yss-color-primary-control-active);
+  opacity: .78;
+}
+.graph-related-edges path { fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; }
+.graph-related-edges .graph-related-arrow { fill: currentColor; stroke: none; }
+@media (forced-colors: active) {
+  .graph-related-edges { color: Highlight; opacity: 1; }
+}

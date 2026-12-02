@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWorkbenchFeedback, vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -33,6 +34,7 @@ import ConfirmationDiff from './ConfirmationDiff.vue'
 import QuestionList from './QuestionList.vue'
 import AgentRequestPreview from './AgentRequestPreview.vue'
 import { getAgentRequest, getSpecContent } from '@/services/workbench-platform'
+const { reveal } = useWorkbenchFeedback()
 const props = defineProps<{
   specId: string
   sourcePath: string
@@ -52,6 +54,7 @@ watch(
     const frame = requestAnimationFrame(() => {
       heading.focus({ preventScroll: true })
       heading.scrollIntoView({ block: 'start', behavior: 'instant' })
+      reveal(heading)
     })
     onCleanup(() => cancelAnimationFrame(frame))
   },
@@ -129,7 +132,8 @@ async function closeQuestion() {
     document.getElementById(id + '-questions')
   if (target !== document.activeElement) target?.focus()
 }
-const notice = shallowRef('')
+const notice = shallowRef<{ text: string; saved?: number }>()
+let saveCount = 0
 const error = shallowRef('')
 const manualCopy = shallowRef<{ text: string; questions: QuestionView[]; readAt: string }>()
 const manualOpen = shallowRef(false)
@@ -180,15 +184,18 @@ watch(
 watch([() => props.specId, () => snapshot.value?.readAt], () => {
   manualOpen.value = false
   manualCopy.value = undefined
-  notice.value = ''
+  notice.value = undefined
 })
 useQuestionReviewDeadline(() => manualOpen.value ? manualCopy.value : undefined, async () => {
   manualOpen.value = false
   manualCopy.value = undefined
-  notice.value = '已有延期到达复查日期，请重新复制有效答复。'
+  notice.value = { text: '已有延期到达复查日期，请重新复制有效答复。' }
 })
 function saved(responseId?: string | null) {
-  notice.value = `答复已保存${responseId ? `（${responseId}）` : ''}。可在问题详情中查看回写状态。`
+  notice.value = {
+    text: `答复已保存${responseId ? `（${responseId}）` : ''}。可在问题详情中查看回写状态。`,
+    saved: ++saveCount
+  }
   emit('saved')
 }
 async function copyReplies(selected?: QuestionView) {
@@ -197,7 +204,7 @@ async function copyReplies(selected?: QuestionView) {
   const isCurrent = () =>
     mounted && route.query.tab === 'content' && specId === props.specId && attempt === copyAttempt
   error.value = ''
-  notice.value = ''
+  notice.value = undefined
   let current: QuestionView[]
   let request: AgentRequest
   try {
@@ -216,17 +223,17 @@ async function copyReplies(selected?: QuestionView) {
     request.sourcePath ?? props.sourcePath, current, request.projectRoot ?? props.projectRoot, request
   )
   if (!text) {
-    notice.value = selected ? '选中的答复已变更或已到复查日期，请先复查。' : '当前没有可复制的有效答复。'
+    notice.value = { text: selected ? '选中的答复已变更或已到复查日期，请先复查。' : '当前没有可复制的有效答复。' }
     return
   }
   try {
     await navigator.clipboard.writeText(text)
     if (!isCurrent()) return
-    notice.value = `已复制 ${current.length} 项有效答复，可直接粘贴给 Agent。`
+    notice.value = { text: `已复制 ${current.length} 项有效答复，可直接粘贴给 Agent。` }
     manualOpen.value = false
   } catch {
     if (!isCurrent()) return
-    notice.value = ''
+    notice.value = undefined
     manualCopy.value = { text, questions: current, readAt: request.readAt }
     manualOpen.value = true
   }
@@ -261,7 +268,7 @@ async function confirmContent() {
       confirmation.value.revision
     )
     confirmOpen.value = false
-    notice.value = '已确认本次范围与所采用的材料版本。'
+    notice.value = { text: '已确认本次范围与所采用的材料版本。', saved: ++saveCount }
     emit('saved')
   } catch (e) {
     error.value = errorMessage(e)
@@ -399,7 +406,7 @@ async function confirmContent() {
       </label>
       <span v-if="category !== 'ready'" class="muted">显示 {{ visibleQuestions.length }} 项</span>
     </div>
-    <p v-if="notice" role="status" class="copy-notice">{{ notice }}</p>
+    <p v-if="notice" v-workbench-arrival="notice.saved" role="status" class="copy-notice">{{ notice.text }}</p>
     <Alert v-if="error && !confirmOpen" role="alert" class="notice error">{{ error }}</Alert>
     <p v-if="category === 'ready' && !visibleQuestions.length" class="confirmation-category">
       “可确认”表示整份 Spec 的内容状态，请在上方核对范围与版本后确认。问题可通过其他事项范围查看。

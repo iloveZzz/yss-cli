@@ -15,6 +15,9 @@ let toolsLoading = false
 let toolUpdates = new Map()
 let toolPlan = []
 const toolNames = { git: 'Git', gh: 'GitHub CLI (gh)', glab: 'GitLab CLI (glab)', pi: 'Pi Agent' }
+const noticePreference = window.matchMedia('(prefers-reduced-motion: no-preference)')
+let noticeAnimation
+noticePreference.addEventListener('change', () => noticeAnimation?.cancel())
 
 function toolById(id) {
   return toolsState?.tools.find(tool => tool.id === id)
@@ -52,6 +55,14 @@ function showMessage(id, message) {
   const element = byId(id)
   setText(element, message)
   element.hidden = !message
+  if (id === 'notice') {
+    noticeAnimation?.cancel()
+    noticeAnimation = message && noticePreference.matches && !document.hidden
+      ? element.animate?.([{ opacity: .72, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], {
+        duration: 210, easing: 'cubic-bezier(.16, 1, .3, 1)'
+      })
+      : undefined
+  }
 }
 function selectTab(tab) {
   tablist.style.setProperty('--selected-tab', String(tabs.indexOf(tab)))

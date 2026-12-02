@@ -10,8 +10,9 @@ const props = defineProps<{
 
 <template>
   <Loader2Icon
+    data-slot="spinner"
     role="status"
     aria-label="Loading"
-    :class="cn('size-4 animate-spin', props.class)"
+    :class="cn('size-4', props.class)"
   />
 </template>

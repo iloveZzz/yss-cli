@@ -29,6 +29,7 @@ watch(preferredSpecId, (specId) => {
           <RouterLink to="/workbench" aria-label="返回工作台" title="返回工作台"><ArrowLeft :size="17" /></RouterLink>
         </Button>
         <div class="pi-bar-identity"><PiFeltAvatar :size="34" /><h1>AI Agent</h1></div>
+        <Button as-child variant="outline" class="!w-auto !px-3"><RouterLink to="/agent/bots">Bot 工作区</RouterLink></Button>
       </header>
       <div class="pi-entry-status">
         <LoadingSkeleton v-if="preferredSpecId || (!catalog && !catalogError)" variant="text" :rows="3" label="正在打开 Agent 工作台" />

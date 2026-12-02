@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, shallowRef, useId } from 'vue'
+import { computed, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import PiReadiness from '@/components/PiReadiness.vue'
 import GrokReadiness from '@/components/GrokReadiness.vue'
+import { useWorkbenchFeedback } from '@/hooks/useWorkbenchMotion'
 import { stages, type Stage } from '@/services/workbench'
 import type { AgentProject, AgentProjects, ProjectAccessMode } from '@/services/workbench-agent'
 import type { PiCiAttachment, PiCiRecovery } from '../usePiDrafts'
@@ -18,6 +19,7 @@ const props = defineProps<{
   grokChecking?: boolean
   grokSessionIssue?: string
   grokDefaultError?: string
+  grokDefaultNotice?: string
   runtimeReview?: string
   crossHandoff?: boolean
   specId: string
@@ -55,6 +57,11 @@ const commandExecution = defineModel<PiCommandExecution>('commandExecution', { r
 const commandId = useId()
 const commandModes = ['sandbox', 'host'] as const
 const grok = computed(() => props.host === 'grok')
+const saveNotice = useTemplateRef<HTMLElement>('save-notice')
+const { reveal } = useWorkbenchFeedback()
+watch(() => props.grokDefaultNotice, (notice) => {
+  if (notice) reveal(saveNotice.value)
+}, { flush: 'post' })
 const dsh = computed(() => props.host === 'dsh')
 const acp = computed(() => grok.value || dsh.value)
 const commandCapabilities = computed(() => {
@@ -88,7 +95,7 @@ const ciProjects = computed(() => (props.projectScope?.projects ?? []).filter((p
     </section>
     <section v-else-if="dsh" class="pi-settings-fieldset" aria-label="DeepSeek Harness 运行状态">
       <h3 class="font-semibold">DeepSeek Harness</h3>
-      <p role="status">{{ grokChecking ? '正在检查本机 DeepSeek Harness' : dshRuntime?.message || blockedReason || '只读分析' }}</p>
+      <p role="status">{{ grokChecking ? '正在检查本机 DeepSeek Harness' : dshRuntime?.message || blockedReason || '等待连接' }}</p>
       <Button type="button" size="sm" variant="outline" class="justify-self-start"
         :disabled="busy || grokChecking" @click="emit('recheckRuntime')">重新检查连接</Button>
     </section>
@@ -109,7 +116,7 @@ const ciProjects = computed(() => (props.projectScope?.projects ?? []).filter((p
       <p v-if="stageNeedsReview" :id="stageId + '-review'" role="status">目标版本或适用阶段已变化，请重新选择。</p>
     </fieldset>
     <p v-else-if="!acp" class="muted">本轮暂无可跟进的生命周期阶段。</p>
-    <div v-if="runtimeStatus && !nativeFork && !grok" class="pi-settings-fieldset">
+    <div v-if="runtimeStatus && !nativeFork && !acp" class="pi-settings-fieldset">
       <label :for="commandId" class="font-semibold">命令运行方式</label>
       <select :id="commandId" v-model="commandExecution" name="commandExecution" class="pi-settings-stage" :disabled="busy"
         :aria-describedby="commandId + '-help ' + commandId + '-status'">
@@ -133,7 +140,7 @@ const ciProjects = computed(() => (props.projectScope?.projects ?? []).filter((p
       :main-id="mainId" :projects="projects" :scope="projectScope" :loading="projectBusy" :error="projectError"
       :locked="!!reviewResumeId || nativeFork || acp" :participating-ids="participatingIds"
       :command-execution="commandExecution" :commands-unavailable="commandUnavailable"
-      :busy="busy" :read-only="nativeFork || dsh || (grok && crossHandoff)" :grok="grok" :grant-issue="projectGrantIssue" @refresh="emit('refreshProjects')"
+      :busy="busy" :read-only="nativeFork || (acp && crossHandoff)" :file-only="acp" :grant-issue="projectGrantIssue" @refresh="emit('refreshProjects')"
       @clear-stale-project-grants="emit('clearStaleProjectGrants')" />
     <label v-if="grok && !crossHandoff && projectScope?.projects.some(project => project.id === mainId && project.status === 'ready' && project.head)"
       class="flex items-center gap-2 text-sm">
@@ -141,6 +148,7 @@ const ciProjects = computed(() => (props.projectScope?.projects ?? []).filter((p
       记住此工程默认可编辑
     </label>
     <p v-if="grok && grokDefaultError" role="alert" class="text-sm text-destructive">{{ grokDefaultError }}</p>
+    <p v-else-if="grok && grokDefaultNotice" ref="save-notice" role="status" class="muted text-xs">{{ grokDefaultNotice }}</p>
     <div v-if="!reviewResumeId && !nativeFork && !acp && !crossHandoff && projectScope" class="pi-ci-settings">
       <Button type="button" variant="outline" size="sm" :aria-expanded="ciOpen" :aria-controls="ciId" @click="ciOpen = !ciOpen">
         {{ ciOpen ? '收起 GitLab CI 作业' : ciAttachment ? '查看已附加的 CI 作业' : '选择 GitLab CI 作业' }}

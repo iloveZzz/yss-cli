@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue'
 import { useRoute, type RouteLocationRaw } from 'vue-router'
-import { CircleDot, CircleUserRound, ClipboardList, GitPullRequest, LayoutDashboard, LibraryBig, Monitor, MonitorCog, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings, Sparkles, Terminal, UserRoundPen } from '@lucide/vue'
+import { Bot, CircleDot, CircleUserRound, ClipboardList, GitPullRequest, LayoutDashboard, LibraryBig, Monitor, MonitorCog, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings, Sparkles, Terminal, UserRoundPen } from '@lucide/vue'
 import ControlTooltip from '@/components/ControlTooltip.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { Button } from '@/components/ui/button'
@@ -32,6 +32,7 @@ const navigation = [
   { path: '/merge-requests', label: '合并请求', icon: GitPullRequest },
   { path: '/issues', label: 'Issues', icon: CircleDot },
   { path: '/agent', label: 'AI Agent', icon: Sparkles },
+  { path: '/agent/bots', label: 'Bot 工作区', icon: Bot },
 ] as const
 const collapseLabel = computed(() => props.collapsed ? '展开侧栏' : '收起侧栏')
 const userTrigger = useTemplateRef<InstanceType<typeof Button>>('userTrigger')
@@ -40,6 +41,7 @@ let openedUserMenu: { path: string; linkSelected: boolean } | undefined
 function indicateCurrent(path: string) {
   if (route.path === path) return 'page'
   if (route.name === 'home-wiki') return path === '/wiki' ? 'location' : undefined
+  if (path === '/agent' && route.name === 'workbench-bots') return undefined
   if (route.path.startsWith(path + '/') || (path === '/workbench' && /^\/jobs(?:\/|$)/.test(route.path))) return 'location'
 }
 
@@ -195,6 +197,7 @@ function restoreMenuFocus(event: Event) {
   margin-block: 4px;
 }
 .workbench-rail .rail-link {
+  position: relative;
   display: flex;
   justify-content: flex-start;
   align-items: center;
@@ -217,12 +220,11 @@ function restoreMenuFocus(event: Event) {
   outline-offset: -2px;
 }
 .workbench-rail .rail-link[aria-current] {
-  position: relative;
   color: var(--yss-color-primary-control-active);
   background: var(--yss-colors-primary-bg);
   font-weight: 650;
 }
-.workbench-rail .rail-link[aria-current]::before {
+.workbench-rail .rail-link::before {
   content: '';
   position: absolute;
   inset-block: 13px;
@@ -230,6 +232,13 @@ function restoreMenuFocus(event: Event) {
   inline-size: 3px;
   border-radius: 2px;
   background: currentColor;
+  opacity: 0;
+  scale: .65;
+  pointer-events: none;
+}
+.workbench-rail .rail-link[aria-current]::before { opacity: 1; scale: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .workbench-rail .rail-link::before { transition: opacity var(--workbench-motion-fast), scale var(--workbench-motion-panel) var(--workbench-motion-ease); }
 }
 .rail-actions {
   margin-block-start: auto;
@@ -253,6 +262,10 @@ function restoreMenuFocus(event: Event) {
 .workbench-rail[data-collapsed='true'] .rail-label-wide { display: none; }
 @media (prefers-reduced-motion: no-preference) {
   .workbench-rail { transition: inline-size var(--workbench-motion-panel) var(--workbench-motion-ease); }
+  .workbench-rail[data-collapsed='false'] .rail-label-wide {
+    animation: rail-label-in var(--workbench-motion-panel) var(--workbench-motion-ease);
+  }
+  @keyframes rail-label-in { from { opacity: .35; translate: -4px 0; } }
 }
 @media (width < 720px) {
   .rail-menu-item { min-block-size: 44px; }

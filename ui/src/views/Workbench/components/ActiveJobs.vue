@@ -8,10 +8,12 @@ import { computed, nextTick, onBeforeUnmount, shallowRef, useId, useTemplateRef,
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import { dateLabel, errorMessage } from '@/services/workbench'
+import { ApiError, dateLabel, errorMessage } from '@/services/workbench'
 import { jobStatusLabels } from '@/services/workbench-platform'
 import { loadWorkbenchJobs, setWorkbenchJobDismissed, type WorkbenchJob, type WorkbenchJobs } from '@/services/workbench-read'
 import { useWorkbench } from '@/hooks/useWorkbench'
+import { useWorkbenchFeedback, type WorkbenchFeedbackReceipt } from '@/hooks/useWorkbenchMotion'
+import { jobNeedsAttention, readJobListChanges, useJobListMotion, type JobListChanges } from '@/views/Jobs/hooks/useJobListMotion'
 const props = defineProps<{ projectId?: string }>()
 const { sourceState, expired } = useWorkbench()
 const jobs = shallowRef<WorkbenchJob[]>([])
@@ -24,6 +26,16 @@ const initialLoading = computed(() => !loaded.value && loading.value && pending.
 const idle = computed(() => loaded.value && !jobs.value.length && !error.value)
 const id = useId()
 const heading = useTemplateRef<HTMLElement>('heading')
+const region = useTemplateRef<HTMLElement>('region')
+const runningSummary = useTemplateRef<HTMLElement>('runningSummary')
+const attentionSummary = useTemplateRef<{ $el: Element }>('attentionSummary')
+const attentionCount = computed(() => jobs.value.filter(job => jobNeedsAttention(job.status)).length)
+const runningCount = computed(() => jobs.value.filter(job => job.status === 'running').length)
+const feedback = useWorkbenchFeedback()
+const listMotion = useJobListMotion(() => region.value, () => runningSummary.value, () => attentionSummary.value?.$el)
+const runningMotion = listMotion.playing
+const changes = shallowRef<JobListChanges>()
+watch(jobs, (items) => listMotion.render(items, changes.value), { flush: 'post' })
 const changing = shallowRef<string>()
 const changeError = shallowRef('')
 const lastChange = shallowRef<{ job: WorkbenchJob; dismissed: boolean }>()
@@ -31,7 +43,11 @@ let controller: AbortController | undefined
 let mutation: AbortController | undefined
 let version: string | undefined
 let invalidateWhileReading = false
-function applyPreview(value: WorkbenchJobs) {
+let liveUpdate: { version: string; receipt: WorkbenchFeedbackReceipt } | undefined
+function applyPreview(value: WorkbenchJobs, receipt?: WorkbenchFeedbackReceipt) {
+  changes.value = loaded.value
+    ? readJobListChanges(jobs.value, value.items, receipt, jobs.value.length === total.value)
+    : undefined
   jobs.value = value.items
   total.value = value.total
   version = value.version
@@ -49,9 +65,21 @@ async function refresh(kind: 'initial' | 'retry' | 'poll') {
   pending.value = kind
   try {
     const value = await loadWorkbenchJobs(current.signal, props.projectId)
-    if (!current.signal.aborted) applyPreview(value)
+    if (current.signal.aborted) return
+    const matchingVersion = props.projectId ? sourceState.value?.jobsVersion : value.version
+    const receipt = liveUpdate?.version === matchingVersion ? liveUpdate?.receipt : undefined
+    if (receipt) liveUpdate = undefined
+    applyPreview(value, receipt)
   } catch (cause) {
-    if (!current.signal.aborted) error.value = errorMessage(cause)
+    if (current.signal.aborted) return
+    liveUpdate = undefined
+    if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
+      jobs.value = []
+      total.value = 0
+      lastChange.value = undefined
+      loaded.value = false
+    }
+    error.value = errorMessage(cause)
   } finally {
     if (controller === current) {
       controller = undefined
@@ -66,7 +94,11 @@ async function refresh(kind: 'initial' | 'retry' | 'poll') {
 watch([
   () => sourceState.value?.jobsVersion,
   () => props.projectId ? sourceState.value?.revision : undefined
-], ([next]) => {
+], ([next], [previous]) => {
+  if (next !== previous) {
+    const receipt = feedback.captureLive()
+    liveUpdate = loaded.value && next && receipt ? { version: next, receipt } : undefined
+  }
   if (!loaded.value || (next !== undefined && (props.projectId || version !== next)))
     void refresh(loaded.value ? 'poll' : 'initial')
 }, { immediate: true })
@@ -92,6 +124,7 @@ async function changeVisibility(job: WorkbenchJob, dismissed: boolean, event: Mo
     controller = undefined
     pending.value = null
     invalidateWhileReading = false
+    liveUpdate = undefined
     applyPreview(value)
     lastChange.value = { job, dismissed }
     await nextTick()
@@ -110,17 +143,14 @@ async function changeVisibility(job: WorkbenchJob, dismissed: boolean, event: Mo
   }
 }
 function action(job: WorkbenchJob) {
-  return job.status === 'waitingInput'
-    ? '处理输入'
-    : job.status === 'recoveryRequired'
-      ? '核对恢复'
-      : job.status === 'failed'
-        ? '查看原因'
-        : '查看运行'
+  const labels: Record<string, string> = {
+    waitingInput: '处理输入', waitingApproval: '处理授权', recoveryRequired: '核对恢复', failed: '查看原因'
+  }
+  return labels[job.status] ?? '查看运行'
 }
 </script>
 <template>
-  <section :class="idle ? 'home-status' : 'work-section'" :aria-labelledby="id">
+  <section ref="region" :class="idle ? 'home-status' : 'work-section'" :aria-labelledby="id">
     <div :class="idle ? 'home-status-row' : 'section-heading jobs-heading'">
       <CircleCheck v-if="idle" class="home-status-icon" aria-hidden="true" />
       <div :class="{ 'home-status-copy': idle }">
@@ -128,7 +158,12 @@ function action(job: WorkbenchJob) {
         <p v-if="idle">暂无待处理的执行</p>
       </div>
       <span v-if="!idle && jobs.length < total" class="muted text-xs">已显示 {{ jobs.length }} / {{ total }} 条</span>
-      <RouterLink :to="{ path: '/jobs', query: { scope: 'all' } }" :class="{ 'home-status-link': idle }">
+      <span v-if="runningCount" ref="runningSummary" class="muted text-xs">
+        <span class="workbench-run-dot mr-1 text-emerald-700 dark:text-emerald-400"
+          :data-workbench-run-motion="runningMotion || undefined" aria-hidden="true" />{{ runningCount }} 项运行中
+      </span>
+      <span v-if="attentionCount" class="muted text-xs">{{ attentionCount }} 项待处理</span>
+      <RouterLink ref="attentionSummary" :to="{ path: '/jobs', query: { scope: 'all' } }" :class="{ 'home-status-link': idle }">
         全部执行记录 <ArrowRight v-if="idle" aria-hidden="true" /><span v-else aria-hidden="true">→</span>
       </RouterLink>
     </div>
@@ -198,7 +233,8 @@ function action(job: WorkbenchJob) {
             </TableCell>
             <TableCell>
               <div class="job-actions">
-                <RouterLink :to="`/jobs/${job.id}`" class="job-action">
+                <RouterLink :to="{ path: '/jobs/' + job.id, query: job.status === 'waitingApproval' ? { detail: '1' } : {} }"
+                  class="job-action" :data-workbench-job="job.id">
                   {{ action(job) }} →
                 </RouterLink>
                 <Button v-if="canDismiss(job)" type="button" variant="ghost" size="xs"

@@ -102,7 +102,14 @@ export function usePiWorkspace(
         loadedFilterKey.value = requestedFilter
         contextError.value = ''
       } catch (cause) {
-        if (stillCurrent()) contextError.value = errorMessage(cause)
+        if (stillCurrent()) {
+          if (accessDenied(cause)) {
+            context.value = undefined
+            currentListKey.value = ''
+            loadedFilterKey.value = ''
+          }
+          contextError.value = errorMessage(cause)
+        }
       } finally {
         if (contextRequest === request) {
           contextFlight = undefined

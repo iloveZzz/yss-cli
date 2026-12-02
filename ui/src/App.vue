@@ -15,6 +15,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
 import { useGlassHighlight } from '@/hooks/useGlassHighlight'
 import { useWorkbench } from '@/hooks/useWorkbench'
+import { provideWorkbenchMotion, useWorkbenchWaitMotion } from '@/hooks/useWorkbenchMotion'
 import { provideWorkbenchRefreshAction, provideWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { useQuestionReviewDeadline } from '@/hooks/useQuestionReviewDeadline'
 import { failedRoute, pendingRoute, retryFailedRoute } from '@/router'
@@ -57,6 +58,8 @@ const railPreference = shallowRef(true)
 const railCollapsed = computed(() => !canExpandRail.value || railPreference.value)
 const isHome = computed(() => route.path === '/workbench')
 const preferredMotion = usePreferredReducedMotion()
+const feedbackMotion = provideWorkbenchMotion(() => route.fullPath, () =>
+  preferredMotion.value === 'no-preference' && !terminalMaximized.value && !expired.value)
 const staticGlass = useMediaQuery('(prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active)')
 const { moveGlassHighlight, clearGlassHighlight } = useGlassHighlight(() => preferredMotion.value === 'no-preference' && !staticGlass.value)
 watch(staticGlass, clearGlassHighlight)
@@ -78,6 +81,9 @@ const projects = computed(() => {
   return records ?? []
 })
 const section = computed(() => projectSection(route))
+const routeProjectScope = computed(() =>
+  (typeof route.params.projectId === 'string' ? route.params.projectId : singleProject(route.query.project)) ?? ''
+)
 const currentProjectId = computed(() => {
   if (typeof route.params.projectId === 'string') return route.params.projectId
   if (specDetail.value) {
@@ -116,6 +122,8 @@ const readAt = computed(() => {
   return snapshot.value?.readAt
 })
 const navigationBusy = useDelayedBusy(() => !!pendingRoute.value && availableRoute.value, () => 160)
+const navigationProgress = useTemplateRef<InstanceType<typeof Progress>>('navigation-progress')
+const navigationMotion = useWorkbenchWaitMotion(navigationBusy, () => navigationProgress.value?.$el, feedbackMotion)
 const showPageRefresh = useDelayedBusy(() => manualRefreshBusy.value && !expired.value && !piWorkspace.value && !isHome.value, () => 180)
 const initialLoading = computed(() =>
   !availableRoute.value &&
@@ -188,21 +196,24 @@ watch(() => route.path, (_path, previous) => {
   refreshAction.value = undefined
   if (previous !== '/') focusMain()
 }, { flush: 'post' })
-watch([pageMotionKey, surface, preferredMotion], ([key, element, preference], [previousKey, previousElement]) => {
-  clearGlassHighlight()
-  pageMotion?.cancel()
-  pageMotion = undefined
-  // Only animate navigation within the mounted surface. First paint and loaded data show immediately.
-  if (!element?.animate || element !== previousElement || preference !== 'no-preference' || key === previousKey) return
-  const enteringAgent = piWorkspace.value
-  pageMotion = element.animate([
-    { opacity: enteringAgent ? .68 : .82, transform: 'translateY(6px)' },
-    { opacity: 1, transform: 'none' },
-  ], {
-    duration: enteringAgent ? 270 : 210,
-    easing: 'cubic-bezier(.16, 1, .3, 1)'
-  })
-}, { flush: 'post' })
+watch([pageMotionKey, section, routeProjectScope, surface, preferredMotion],
+  ([key, area, scope, element, preference], [previousKey, previousArea, previousScope, previousElement]) => {
+    clearGlassHighlight()
+    pageMotion?.cancel()
+    pageMotion = undefined
+    if (!element?.animate || element !== previousElement || preference !== 'no-preference') return
+    const switchingProject = !!area && area === previousArea && scope !== previousScope
+    if (key === previousKey && !switchingProject) return
+    const enteringAgent = piWorkspace.value
+    pageMotion = element.animate(switchingProject ? [{ opacity: .82 }, { opacity: 1 }] : [
+      { opacity: enteringAgent ? .68 : .82, transform: 'translateY(6px)' },
+      { opacity: 1, transform: 'none' },
+    ], {
+      duration: enteringAgent ? 270 : 210,
+      easing: 'cubic-bezier(.16, 1, .3, 1)'
+    })
+  }, { flush: 'post' }
+)
 onMounted(() => {
   if (!expired.value) startChanges()
   if (terminalOpen) {
@@ -294,7 +305,8 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
           <Button type="button" variant="outline" @click="flushDesktopDrafts">重试保存</Button>
         </Alert>
         <Transition name="workbench-feedback">
-          <Progress v-if="navigationBusy" :model-value="null" aria-label="正在打开页面" class="workbench-route-progress" />
+          <Progress v-if="navigationBusy" ref="navigation-progress" :model-value="null" aria-label="正在打开页面"
+            :data-workbench-wait-motion="navigationMotion || undefined" class="workbench-route-progress" />
         </Transition>
         <Alert v-if="expired" variant="destructive" class="notice error">
           <AlertTitle>会话已失效</AlertTitle>

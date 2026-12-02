@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, reactive, shallowReactive, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useMediaQuery } from '@vueuse/core'
+import { useEventListener, useMediaQuery } from '@vueuse/core'
 import {
   ArrowLeft, ArrowUp, ChevronDown, FileDiff, FileText, ListChecks, ListPlus, PanelLeft,
   Settings2, Square, Terminal
@@ -36,6 +36,7 @@ import PiWorkspaceSettings from './components/PiWorkspaceSettings.vue'
 import PiRound from './components/PiRound.vue'
 import PiRoundNavigator from './components/PiRoundNavigator.vue'
 import PiExecutionStatus from './components/PiExecutionStatus.vue'
+import type { JobExecutionFeedback, JobPendingAction } from '@/views/Jobs/schemas/job'
 import PiReview from './components/PiReview.vue'
 import PiQueuePanel from './components/PiQueuePanel.vue'
 import PiHandoff from './components/PiHandoff.vue'
@@ -135,10 +136,10 @@ const draftKey = computed(() => spec.value + ':' + (session.value || (handoffJob
   : 'new')))
 const { draft, getDraft, removeDraft, persistDraft, storageIssue, pending, pendingFor, setPending, rememberAdmitted, admittedDraft, forgetAdmitted } =
   usePiDrafts(draftKey)
-const currentExecution = shallowRef<{ jobId: string; label: string; terminal: boolean }>()
+const currentExecution = shallowRef<JobExecutionFeedback & { jobId: string }>()
 const liveExecution = computed(() => currentExecution.value?.jobId === latest.value?.id ? currentExecution.value : undefined)
-function showExecutionStatus(jobId: string, label: string, terminal: boolean) {
-  if (latest.value?.id === jobId) currentExecution.value = { jobId, label, terminal }
+function showExecutionStatus(jobId: string, feedback: JobExecutionFeedback) {
+  if (latest.value?.id === jobId) currentExecution.value = { jobId, ...feedback }
 }
 const executionLabel = computed(() => {
   if (pending.value) return sending.value ? '正在提交 ' + cliLabel.value + ' 任务…'
@@ -146,10 +147,16 @@ const executionLabel = computed(() => {
   const job = latest.value
   if (!job) return ''
   if (terminalJob(job.status)) return status.value
+  if (liveExecution.value?.terminal) return liveExecution.value.label
   if (stopState.value === 'requested') return '正在停止'
   if (liveExecution.value) return liveExecution.value.label
+  if (['queued', 'waitingInput', 'waitingApproval'].includes(job.status)) return status.value
   if (job.piPhase) return agentPhaseLabel(job.piPhase, recordedHost.value)
-  return '已受理，正在准备运行'
+  return status.value
+})
+const executionSummary = computed(() => {
+  const connection = pending.value ? undefined : liveExecution.value?.connection
+  return connection ? connection + ' · 最近已知：' + executionLabel.value : executionLabel.value
 })
 const lockedCli = computed(() => session.value ? recordedHost.value : handoffJob.value ? handoffCli.value ?? 'pi' : undefined)
 const pendingCli = computed(() => pending.value ? pending.value.input.host ?? 'pi' : undefined)
@@ -169,29 +176,34 @@ const selectedProjectIds = computed(() => {
   return [...new Set([mainId.value, ...(session.value ? run.value?.projectIds ?? [] : draft.value.selected)])].filter(Boolean)
 })
 const candidates = computed(() => new Map(projectScope.value?.projects.map((project) => [project.id, project])))
-const grokCheckoutIdentity = computed(() => projectScope.value?.grokEditCheckout ?? '')
+const acpCheckoutIdentity = computed(() => projectScope.value?.grokEditCheckout ?? '')
 const grokDefaultBusy = shallowRef(false)
 const grokDefaultError = shallowRef('')
+const grokDefaultNotice = shallowRef('')
 const grokEditDefault = computed({
-  get: () => !!grokCheckoutIdentity.value && projectScope.value?.grokEditDefault === true,
+  get: () => !!acpCheckoutIdentity.value && projectScope.value?.grokEditDefault === true,
   set: (enabled: boolean) => {
     void saveGrokEditDefault(enabled)
   }
 })
 async function saveGrokEditDefault(enabled: boolean) {
   const id = spec.value
-  const identity = grokCheckoutIdentity.value
+  const identity = acpCheckoutIdentity.value
   if (!identity || grokDefaultBusy.value) return
   grokDefaultBusy.value = true
   grokDefaultError.value = ''
+  grokDefaultNotice.value = ''
   try {
-    await setGrokEditDefault(id, { checkout: identity, enabled })
-    if (spec.value === id && grokCheckoutIdentity.value === identity) {
-      grokRoundGrant.value = undefined
+    const saved = await setGrokEditDefault(id, { checkout: identity, enabled })
+    if (spec.value === id && acpCheckoutIdentity.value === identity) {
+      acpRoundGrant.value = undefined
       await refreshProjects()
+      if (spec.value === id && acpCheckoutIdentity.value === identity && saved.enabled === enabled) {
+        grokDefaultNotice.value = enabled ? '默认编辑授权已保存。' : '已保存只读默认设置。'
+      }
     }
   } catch (cause) {
-    if (spec.value === id) {
+    if (spec.value === id && acpCheckoutIdentity.value === identity) {
       grokDefaultError.value = errorMessage(cause)
       if (cause instanceof ApiError && projectScopeChanged(cause.context.projectScopeChanged))
         void invalidateProjects()
@@ -200,16 +212,19 @@ async function saveGrokEditDefault(enabled: boolean) {
     grokDefaultBusy.value = false
   }
 }
-watch(spec, () => { grokDefaultError.value = '' })
-const grokRoundGrant = shallowRef<{ key: string; checkout: string; mode: 'read' | 'edit' }>()
-const grokRoundKey = computed(() => JSON.stringify([draftKey.value, latest.value?.id]))
-const currentGrokGrant = computed(() => {
-  const grant = grokRoundGrant.value
-  return grant?.key === grokRoundKey.value && grant.checkout === grokCheckoutIdentity.value ? grant : undefined
+watch([spec, acpCheckoutIdentity], () => {
+  grokDefaultError.value = ''
+  grokDefaultNotice.value = ''
 })
-const grokProjectMode = computed(() => {
-  if (handoffCli.value || draft.value.crossHandoff || !grokCheckoutIdentity.value) return 'read'
-  return currentGrokGrant.value?.mode ?? (grokEditDefault.value ? 'edit' : 'read')
+const acpRoundGrant = shallowRef<{ key: string; checkout: string; mode: 'read' | 'edit' }>()
+const acpRoundKey = computed(() => JSON.stringify([draftKey.value, targetCli.value, latest.value?.id]))
+const currentAcpGrant = computed(() => {
+  const grant = acpRoundGrant.value
+  return grant?.key === acpRoundKey.value && grant.checkout === acpCheckoutIdentity.value ? grant : undefined
+})
+const acpProjectMode = computed(() => {
+  if (handoffCli.value || draft.value.crossHandoff || !acpCheckoutIdentity.value) return 'read'
+  return currentAcpGrant.value?.mode ?? (dsh.value || grokEditDefault.value ? 'edit' : 'read')
 })
 const hostScope = computed(() => {
   if (acp.value || (session.value && run.value?.id !== session.value)) return undefined
@@ -229,19 +244,16 @@ const projectGrantIssue = computed(() => staleProjectGrants.value.length
   ? '工程检出已变化，请重新选择权限或清除过期授权。' : '')
 const projectModes = computed<Record<string, ProjectAccessMode>>({
   get: () => {
-    if (dsh.value) return mainId.value ? { [mainId.value]: 'read' as const } : {}
-    if (grok.value) return mainId.value ? { [mainId.value]: grokProjectMode.value } : {}
+    if (acp.value) return mainId.value ? { [mainId.value]: acpProjectMode.value } : {}
     if (nativeForkSelected.value) return Object.fromEntries(selectedProjectIds.value.map((id) => [id, 'read' as const]))
-    const defaultMainMode = commandUnavailable.value ? 'edit' : 'execute'
     return Object.fromEntries(selectedProjectIds.value.filter((id) => !staleProjectGrants.value.includes(id))
-      .map((id) => [id, draft.value.projectGrants[id]?.mode ?? (id === mainId.value && !handoffJob.value ? defaultMainMode : 'read')]))
+      .map((id) => [id, draft.value.projectGrants[id]?.mode ?? (handoffJob.value ? 'read' : 'edit')]))
   },
   set: (modes) => {
-    if (dsh.value) return
-    if (grok.value) {
+    if (acp.value) {
       const mode = modes[mainId.value]
-      if ((mode === 'read' || mode === 'edit') && grokCheckoutIdentity.value && !handoffCli.value && !draft.value.crossHandoff) {
-        grokRoundGrant.value = { key: grokRoundKey.value, checkout: grokCheckoutIdentity.value, mode }
+      if ((mode === 'read' || mode === 'edit') && acpCheckoutIdentity.value && !handoffCli.value && !draft.value.crossHandoff) {
+        acpRoundGrant.value = { key: acpRoundKey.value, checkout: acpCheckoutIdentity.value, mode }
         draft.value.error = ''
       }
       return
@@ -266,7 +278,7 @@ function clearStaleProjectGrants() {
   draft.value.error = ''
 }
 function revokeStaleProjectGrants(key: string, ids: string[], changedId: unknown) {
-  if (key === draftKey.value) grokRoundGrant.value = undefined
+  if (key === draftKey.value) acpRoundGrant.value = undefined
   const current = getDraft(key)
   const grants = { ...current.projectGrants }
   for (const id of ids) {
@@ -709,7 +721,26 @@ function seekRound(id: string) {
   focusActivity.value = undefined
   revealRound(index)
 }
-const summaryActions = computed(() => summary.value?.attention.filter((item) => item.kind !== 'review') ?? [])
+const pendingAction = computed(() => liveExecution.value?.pending)
+const summaryActions = computed(() => summary.value?.attention.filter((item) => item.kind !== 'review' && !(
+  pendingAction.value?.kind === 'question' && summary.value?.jobId === latest.value?.id && item.activityId === pendingAction.value.id
+)) ?? [])
+const pendingActionRoute = computed(() => ({
+  path: '/jobs/' + latest.value?.id, query: { detail: '1' }, hash: '#job-input-' + pendingAction.value?.id
+}))
+const activeRoundShown = computed(() => visibleRounds.value.some(job =>
+  job.id === latest.value?.id && roundActions.value[job.id]?.viewHistory.available !== false))
+function pendingTargets(item: JobPendingAction) {
+  return [...document.querySelectorAll(`[data-pi-pending-summary="${item.kind}-${item.id}"]`)]
+}
+function jumpToPendingQuestion(item: JobPendingAction) {
+  if (!latest.value) return
+  const target = { jobId: latest.value.id, id: item.id }
+  if (summaryDrawer.value) {
+    focusQuestionOnClose = target
+    summaryDrawer.value = false
+  } else focusActivity.value = target
+}
 const attentionLabels: Record<AgentAttention['kind'], string> = {
   recovery: '需恢复', question: '待答复', answerFailed: '答复保存失败',
   interrupted: '中断待核对', failed: '运行失败', review: '待审阅'
@@ -718,6 +749,7 @@ let alive = true
 const restore = new Map<string, HTMLElement>()
 let moveToComposer = false
 let focusRoundSummaryOnClose = false
+let focusQuestionOnClose: typeof focusActivity.value
 let lastFocusedPanel: 'history' | 'summary' | undefined
 
 function rememberInlinePanelFocus(event: FocusEvent) {
@@ -747,9 +779,22 @@ function returnFocus(key: string) {
   const previous = restore.get(key)
   restore.delete(key)
   // The drawer may have moved focus from a trigger that was just removed by navigation.
-  if (previous?.isConnected) previous.focus({ preventScroll: true })
-  else conversation.value?.querySelector<HTMLElement>('[data-slot="message-scroller-viewport"]')?.focus({ preventScroll: true })
+  if (previous?.isConnected && !previous.matches(':disabled') && previous.getClientRects().length)
+    previous.focus({ preventScroll: true })
+  if (!previous || document.activeElement !== previous)
+    conversation.value?.querySelector<HTMLElement>('[data-slot="message-scroller-viewport"]')?.focus({ preventScroll: true })
 }
+useEventListener(window, 'keydown', (event) => {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+  // Focus may still be on the page during the drawer's entry.
+  const layers = document.querySelectorAll('[data-dismissable-layer][data-state="open"]')
+  const drawer = layers[layers.length - 1]?.getAttribute('data-pi-workspace-drawer')
+  if (drawer === 'history') historyDrawer.value = false
+  else if (drawer === 'settings') settingsOpen.value = false
+  else if (drawer === 'summary') summaryDrawer.value = false
+  else return
+  event.preventDefault()
+})
 function openSettings() {
   rememberFocus('settings')
   settingsOpen.value = true
@@ -782,7 +827,12 @@ function settleHistory() {
   else update()
 }
 function summaryClosed() {
-  if (focusRoundSummaryOnClose) {
+  const question = focusQuestionOnClose
+  focusQuestionOnClose = undefined
+  if (question && question.jobId === latest.value?.id) {
+    restore.delete('summary')
+    focusActivity.value = question
+  } else if (focusRoundSummaryOnClose) {
     focusRoundSummaryOnClose = false
     restore.delete('summary')
     void focusLatestRoundSummary()
@@ -1205,6 +1255,7 @@ watch([spec, session], () => {
   reviewOpen.value = false
   focusActivity.value = undefined
   focusRoundSummaryOnClose = false
+  focusQuestionOnClose = undefined
 })
 watch(draftKey, () => {
   crossDialogOpen.value = false
@@ -1632,8 +1683,11 @@ async function send() {
       expectedRuntimeIdentity: acp.value || transfer ? runtimeIdentity.value ?? undefined : undefined,
       handoff: transfer ? { source: transfer.source, digest: transfer.digest, context: transfer.context } : undefined,
       projectAccess,
-      grokEditGrant: grok.value && grokProjectMode.value === 'edit'
-        ? { checkout: grokCheckoutIdentity.value, useDefault: !currentGrokGrant.value }
+      grokEditGrant: grok.value && acpProjectMode.value === 'edit'
+        ? { checkout: acpCheckoutIdentity.value, useDefault: !currentAcpGrant.value }
+        : undefined,
+      dshEditGrant: dsh.value && acpProjectMode.value === 'edit'
+        ? { checkout: acpCheckoutIdentity.value, useDefault: false }
         : undefined,
       expectedRepositoryKeys: Object.fromEntries(repositoryKeys),
       commandExecution: requestsCommands ? execution : undefined,
@@ -1641,7 +1695,7 @@ async function send() {
       continuationSource: native || dsh.value ? undefined : handoff,
       expectedContinuationDigest: native || dsh.value ? undefined : current.handoff?.summaryDigest,
       nativeForkSource: native && handoff && current.nativeForkDigest ? { ...handoff, expectedForkDigest: current.nativeForkDigest } : undefined,
-      readOnly: native || dsh.value ? true : grok.value ? grokProjectMode.value === 'read' : undefined,
+      readOnly: native ? true : acp.value ? acpProjectMode.value === 'read' : undefined,
       ciJob: attachment ? {
         projectId: attachment.job.projectId, linkId: attachment.job.linkId, jobId: attachment.job.jobId,
         mode: attachment.mode, expectedSha: attachment.job.sha
@@ -1737,7 +1791,7 @@ function onEnter(event: KeyboardEvent) {
     <Transition name="pi-panel" @after-enter="settleHistory" @after-leave="settleHistory">
       <aside v-if="!compact" v-show="historyOpen" :id="historyPaneId" ref="historyPane" class="pi-history-pane" :inert="!historyOpen">
         <PiSessionList v-model:search="search" v-model:attention-only="attentionOnly"
-          :folders="folders" :spec-id="spec" :active-session="session" :notice="pageNotice" :busy="listBusy" :can-start="canStartSession"
+          :folders="folders" :spec-id="spec" :active-session="session" :active-round-shown="activeRoundShown" :notice="pageNotice" :busy="listBusy" :can-start="canStartSession"
           :load-more="showMore" @new="newFolderSession" @choose="choose" @refresh="refreshTree" @retry="refreshFolder"
           @remove="askDelete" @toggle="setOpen" />
       </aside>
@@ -1763,6 +1817,7 @@ function onEnter(event: KeyboardEvent) {
             <span>{{ cliLabel }}</span>
           </div>
         </div>
+        <Button as-child variant="outline" class="!w-auto !px-3"><RouterLink to="/agent/bots">Bot 工作区</RouterLink></Button>
         <ControlTooltip v-if="terminalOpen" label="终端">
           <Button variant="ghost" size="icon" as-child>
             <a :href="terminalOpen" aria-label="终端" draggable="false">
@@ -1779,7 +1834,10 @@ function onEnter(event: KeyboardEvent) {
         </ControlTooltip>
       </header>
       <PiExecutionStatus v-if="!inlineAcpStatus || pending"
-        :label="executionLabel" :started-at="active && !liveExecution?.terminal ? latest?.createdAt : undefined" />
+        :job-id="latest?.id" :label="executionLabel"
+        :stage="active && !pending && stopState !== 'requested' ? liveExecution?.stage : undefined"
+        :connection="pending ? undefined : liveExecution?.connection"
+        :started-at="active && !liveExecution?.terminal ? latest?.createdAt : undefined" />
       <div v-if="contextError || (context && blocked && !active)" class="pi-top-note" role="status">
         {{ contextError || blocked }}
         <RouterLink v-if="run?.recoveryJobId && run.recoveryRunId !== session" :to="'/jobs/' + run.recoveryJobId">
@@ -1860,6 +1918,7 @@ function onEnter(event: KeyboardEvent) {
                     :project-names="projectNames" :read-only="run?.jobId === job.id ? run?.readOnly : undefined"
                     :command-execution="run?.jobId === job.id ? run?.commandExecution : undefined"
                     :append-assistant-ui="canAppendAssistantUi ? appendAssistantUi : undefined"
+                    :pending-targets="pendingTargets"
                     @updated="scheduleRefresh" @execution-status="showExecutionStatus" @focus="focusNode" @review="(project, path) => openReview(job.id, project, path)" />
                   <aside v-if="roundCiJobs[job.id]" class="pi-ci-evidence" aria-label="本轮 GitLab CI 证据">
                     <p>GitLab CI #{{ roundCiJobs[job.id]?.jobId }} ·
@@ -1910,7 +1969,7 @@ function onEnter(event: KeyboardEvent) {
                 <span v-else>{{ projectBusy ? '正在核对工程检出…' : projectError || '工程检出待核对' }}</span>
               </li>
             </ul>
-            <p v-if="grok" class="text-xs text-muted-foreground">Grok Build 仅作用于主工程。可在「运行设置」选择文件权限。</p>
+            <p v-if="acp" class="text-xs text-muted-foreground">{{ cliLabel }} 仅作用于主工程。可在「运行设置」选择文件权限。</p>
             <p v-else-if="dsh" class="text-xs text-muted-foreground">DeepSeek Harness 仅可读取主工程。</p>
           </details>
           <section v-if="draft.crossHandoff" class="mb-2 grid gap-1.5 rounded-md border bg-card p-3 text-sm" aria-label="本轮交接">
@@ -1978,7 +2037,7 @@ function onEnter(event: KeyboardEvent) {
               </Button>
               <Button v-if="active" type="button" size="icon" class="pi-send"
                 :aria-label="preparing ? '取消准备' : '停止运行'" :title="preparing ? '取消准备' : '停止运行'"
-                :disabled="!!stopState" @click="stop">
+                :disabled="!!stopState || !!liveExecution?.terminal" @click="stop">
                 <LoadingIndicator v-if="stopState === 'submitting'" :active="true" /><Square v-else :size="14" fill="currentColor" />
               </Button>
               <Button v-else type="submit" size="icon" class="pi-send" aria-label="发送" title="发送" :disabled="!canSend">
@@ -2019,7 +2078,9 @@ function onEnter(event: KeyboardEvent) {
       <aside v-if="inlineSummary" v-show="summaryOpen" :id="summaryPaneId" ref="summaryPane" :inert="!summaryOpen" class="pi-summary" aria-label="会话摘要">
         <section>
           <h2>会话摘要</h2>
-          <p v-if="status">{{ status }}</p>
+          <PiExecutionStatus v-if="inlineAcpStatus && !pending && executionLabel" inline secondary :job-id="latest?.id" :label="executionLabel"
+            :connection="liveExecution?.connection" :stage="liveExecution?.stage" />
+          <p v-else-if="executionSummary">{{ executionSummary }}</p>
           <Button v-if="latest" type="button" variant="ghost" class="pi-summary-action" @click="jumpToRoundSummary">
             <ListChecks :size="15" aria-hidden="true" /> 本轮执行摘要
           </Button>
@@ -2029,6 +2090,13 @@ function onEnter(event: KeyboardEvent) {
           <p v-if="summary?.reviewError" class="pi-issue">{{ summary.reviewError }}</p>
           <Button v-if="latest && (summary?.hasSnapshot || summary?.hasAcceptance)" type="button" variant="ghost" class="pi-summary-action"
             @click="openReview()"><FileDiff :size="15" /> {{ summary.pendingFiles ? summary.pendingFiles + ' 个文件待审阅' : '执行成果' }}</Button>
+          <Button v-if="pendingAction?.kind === 'question'" type="button" variant="ghost" class="pi-summary-action"
+            :data-pi-pending-summary="'question-' + pendingAction.id" @click="jumpToPendingQuestion(pendingAction)">待答复</Button>
+          <Button v-else-if="pendingAction" variant="ghost" class="pi-summary-action" as-child>
+            <RouterLink :to="pendingActionRoute" :data-pi-pending-summary="pendingAction.kind + '-' + pendingAction.id">
+              {{ pendingAction.kind === 'approval' ? '处理授权' : '处理答复' }}
+            </RouterLink>
+          </Button>
           <Button v-for="(item, index) in summaryActions" :key="index" type="button" variant="ghost" class="pi-summary-action"
             @click="jump(item)">{{ item.status === 'saving' ? '答复保存中' : attentionLabels[item.kind] }}</Button>
         </section>
@@ -2045,10 +2113,10 @@ function onEnter(event: KeyboardEvent) {
     </div>
 
     <Sheet v-model:open="historyDrawer">
-      <SheetContent side="left" class="pi-sheet pi-history-sheet" @close-auto-focus.prevent="returnFocus('history')">
+      <SheetContent side="left" class="pi-sheet pi-history-sheet" data-pi-workspace-drawer="history" @close-auto-focus.prevent="returnFocus('history')">
         <SheetHeader class="pi-sheet-header sr-only"><SheetTitle>会话历史</SheetTitle><SheetDescription>按规格查看 Agent 会话</SheetDescription></SheetHeader>
         <PiSessionList v-model:search="search" v-model:attention-only="attentionOnly"
-          :folders="folders" :spec-id="spec" :active-session="session" :notice="pageNotice" :busy="listBusy" :can-start="canStartSession"
+          :folders="folders" :spec-id="spec" :active-session="session" :active-round-shown="activeRoundShown" :notice="pageNotice" :busy="listBusy" :can-start="canStartSession"
           :load-more="showMore" @new="newFolderSession" @choose="choose" @refresh="refreshTree" @retry="refreshFolder"
           @remove="askDelete" @toggle="setOpen" />
       </SheetContent>
@@ -2080,7 +2148,7 @@ function onEnter(event: KeyboardEvent) {
       :project-name="mainName || '主工程'" :permission="crossDialogEditing ? permissionLabel : '只读分析'"
       :destination="crossDialogDestination" @confirm="confirmCrossHandoff" @closed="closeCrossHandoff" />
     <Sheet v-model:open="settingsOpen">
-      <SheetContent class="pi-sheet" @close-auto-focus.prevent="returnFocus('settings')">
+      <SheetContent class="pi-sheet" data-pi-workspace-drawer="settings" @close-auto-focus.prevent="returnFocus('settings')">
         <SheetHeader class="pi-sheet-header"><SheetTitle>运行设置</SheetTitle>
           <SheetDescription>{{ context?.spec.title }}</SheetDescription></SheetHeader>
         <div v-if="context" class="pi-sheet-body">
@@ -2097,7 +2165,7 @@ function onEnter(event: KeyboardEvent) {
             :ci-attachment="draft.ciAttachment" :ci-recovery="draft.ciRecovery" @update:ci-attachment="changeCiAttachment"
             :spec-id="spec" :main-id="mainId" :projects="context.projects" :project-scope="projectScope"
             :project-busy="projectBusy || grokDefaultBusy" :project-error="projectError" :ci-issue="ciIssue"
-            :grok-default-error="grokDefaultError"
+            :grok-default-error="grokDefaultError" :grok-default-notice="grokDefaultNotice"
             :project-grant-issue="projectGrantIssue" @clear-stale-project-grants="clearStaleProjectGrants"
             :review-resume-id="session || undefined" :busy="sending || !!pending" :native-fork="nativeForkSelected"
             :participating-ids="nativeForkSelected ? selectedProjectIds : run?.projectIds"
@@ -2107,10 +2175,12 @@ function onEnter(event: KeyboardEvent) {
       </SheetContent>
     </Sheet>
     <Sheet v-model:open="summaryDrawer">
-      <SheetContent class="pi-sheet" @close-auto-focus.prevent="summaryClosed">
+      <SheetContent class="pi-sheet" data-pi-workspace-drawer="summary" @close-auto-focus.prevent="summaryClosed">
         <SheetHeader class="pi-sheet-header"><SheetTitle>会话摘要</SheetTitle><SheetDescription>{{ title }}</SheetDescription></SheetHeader>
         <div class="pi-sheet-body pi-mobile-summary">
-          <p v-if="status">{{ status }}</p>
+          <PiExecutionStatus v-if="inlineAcpStatus && !pending && executionLabel" inline secondary :job-id="latest?.id" :label="executionLabel"
+            :connection="liveExecution?.connection" :stage="liveExecution?.stage" />
+          <p v-else-if="executionSummary">{{ executionSummary }}</p>
           <Button v-if="latest" type="button" variant="outline" class="max-sm:min-h-11" @click="jumpToRoundSummary">
             <ListChecks :size="15" aria-hidden="true" /> 本轮执行摘要
           </Button>
@@ -2120,6 +2190,13 @@ function onEnter(event: KeyboardEvent) {
           <RouterLink :to="{ path: '/specs/' + spec }" class="pi-summary-link"><FileText :size="15" />{{ context?.spec.title || '原 Spec' }}</RouterLink>
           <Button v-if="latest && (summary?.hasSnapshot || summary?.hasAcceptance)" type="button" variant="outline"
             @click="openReview()"><FileDiff :size="15" />执行成果</Button>
+          <Button v-if="pendingAction?.kind === 'question'" type="button" variant="ghost"
+            :data-pi-pending-summary="'question-' + pendingAction.id" @click="jumpToPendingQuestion(pendingAction)">待答复</Button>
+          <Button v-else-if="pendingAction" variant="ghost" as-child>
+            <RouterLink :to="pendingActionRoute" :data-pi-pending-summary="pendingAction.kind + '-' + pendingAction.id">
+              {{ pendingAction.kind === 'approval' ? '处理授权' : '处理答复' }}
+            </RouterLink>
+          </Button>
           <Button v-for="(item, index) in summaryActions" :key="index" type="button" variant="ghost" @click="jump(item)">
             {{ item.status === 'saving' ? '答复保存中' : attentionLabels[item.kind] }}
           </Button>

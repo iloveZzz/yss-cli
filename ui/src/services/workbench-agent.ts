@@ -244,6 +244,7 @@ export interface AgentStart {
   projectAccess?: AgentProjectAccess[]
   expectedRepositoryKeys?: Record<string, string | null>
   grokEditGrant?: { checkout: string; useDefault: boolean }
+  dshEditGrant?: { checkout: string; useDefault: boolean }
   continuationSource?: AgentContinuationSource
   expectedContinuationDigest?: string
   nativeForkSource?: AgentContinuationSource & { expectedForkDigest: string }

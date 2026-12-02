@@ -215,12 +215,16 @@ button:disabled { opacity: .55; }
   white-space: nowrap;
 }
 .tab[aria-selected='true'] { color: var(--yss-colors-text-title); }
-.tab[aria-selected='true']::after {
+.tab::after {
   position: absolute;
   inset: auto 10px 0;
   border-bottom: 2px solid var(--primary);
   content: '';
+  opacity: 0;
+  transform: scaleX(.72);
+  pointer-events: none;
 }
+.tab[aria-selected='true']::after { opacity: 1; transform: none; }
 .tab:hover { background: var(--workbench-glass-pane); }
 .tab:focus-visible { outline-offset: -3px; }
 
@@ -291,4 +295,8 @@ button:disabled { opacity: .55; }
   .tab[aria-selected='true']::after { border-color: Highlight; }
   .stage { border-color: CanvasText; }
   .panel-button, .panel-divider::before { border-color: CanvasText; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tab::after { transition: opacity 180ms ease-out, transform 180ms ease-out; }
 }

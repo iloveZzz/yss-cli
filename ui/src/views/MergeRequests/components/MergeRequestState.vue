@@ -1,9 +1,19 @@
 <script setup lang="ts">
+import { useTemplateRef, watch } from 'vue'
+import { useWorkbenchFeedback } from '@/hooks/useWorkbenchMotion'
 import { CircleHelp, CircleX, GitMerge, GitPullRequest } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import type { MergeRequestStatus } from '@/services/workbench-merge-requests'
 
-defineProps<{ status: MergeRequestStatus; draft: boolean | null }>()
+const props = defineProps<{ status: MergeRequestStatus; draft: boolean | null }>()
+const state = useTemplateRef<HTMLElement>('state')
+const { reveal } = useWorkbenchFeedback()
+watch([() => props.status, () => props.draft], ([status, draft], [previousStatus, previousDraft]) => {
+  if (status !== 'unknown' && previousStatus !== 'unknown' && status !== previousStatus)
+    reveal(state.value?.querySelector('.request-status'))
+  if (draft !== null && previousDraft !== null && draft !== previousDraft)
+    reveal(state.value?.querySelector('.draft-state') ?? state.value?.querySelector('.request-status'))
+}, { flush: 'post' })
 const states = {
   open: { label: '开放中', icon: GitPullRequest },
   merged: { label: '已合并', icon: GitMerge },
@@ -13,7 +23,7 @@ const states = {
 </script>
 
 <template>
-  <span class="request-state">
+  <span ref="state" class="request-state">
     <Badge variant="outline" class="request-status" :data-status="status">
       <component :is="states[status].icon" aria-hidden="true" />{{ states[status].label }}
     </Badge>

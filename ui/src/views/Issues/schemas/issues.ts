@@ -74,6 +74,11 @@ export function needsSourceRefresh(issue: IssueProblem) {
   return ['invalidsource', 'invalidrepository'].includes(issueKey(issue))
 }
 
+export function losesIssueAccess(issue: IssueProblem) {
+  return ['authentication', 'unauthorized', 'permission', 'forbidden', 'identitychanged', 'invalidsource', 'invalidrepository']
+    .includes(issueKey(issue))
+}
+
 export function retryReadLabel(issue: IssueProblem) {
   if (needsSourceRefresh(issue)) return '重新读取来源'
   const permission = ['authentication', 'unauthorized', 'permission', 'forbidden', 'identitychanged']

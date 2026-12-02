@@ -20,7 +20,7 @@ mod macos;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod model_config;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-mod source;
+pub(super) mod source;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

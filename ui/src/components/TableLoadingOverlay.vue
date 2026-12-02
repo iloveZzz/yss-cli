@@ -4,11 +4,13 @@ import { useEventListener, useResizeObserver } from '@vueuse/core'
 import { Marker, MarkerContent, MarkerIcon } from '@/components/ui/marker'
 import { Spinner } from '@/components/ui/spinner'
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
+import { useWorkbenchWaitMotion } from '@/hooks/useWorkbenchMotion'
 
 const props = defineProps<{ active: boolean; label: string }>()
 const visible = useDelayedBusy(() => props.active, () => 180)
 const mask = useTemplateRef<HTMLElement>('mask')
 const scrollport = computed(() => mask.value?.parentElement)
+const playing = useWorkbenchWaitMotion(visible, () => scrollport.value)
 const listener = computed(() => scrollport.value ? window : undefined)
 const bounds = shallowRef<CSSProperties>()
 let frame = 0
@@ -54,9 +56,9 @@ onScopeDispose(() => cancelAnimationFrame(frame))
 
 <template>
   <Transition name="workbench-feedback">
-    <div v-if="visible" ref="mask" class="table-loading-mask" data-table-loading aria-hidden="true" :style="bounds">
-      <Marker class="table-loading-marker">
-        <MarkerIcon><Spinner /></MarkerIcon>
+    <div v-if="visible" ref="mask" class="table-loading-mask" data-table-loading :data-workbench-wait-motion="playing || undefined" :style="bounds">
+      <Marker class="table-loading-marker" role="status">
+        <MarkerIcon aria-hidden="true"><Spinner /></MarkerIcon>
         <MarkerContent>{{ label }}</MarkerContent>
       </Marker>
     </div>

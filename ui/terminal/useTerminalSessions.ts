@@ -52,6 +52,7 @@ export function useTerminalSessions(getHost: (projectId: string) => HTMLElement 
         path,
         name: project?.name ?? (path.split(/[\\/]/).filter(Boolean).at(-1) || '项目终端'),
         state: record?.session?.state,
+        sessionId: record?.session?.id,
         hasRenderer: !!record?.renderer,
         starting: record?.action === 'starting',
       }

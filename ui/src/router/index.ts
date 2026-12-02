@@ -12,6 +12,7 @@ const MergeRequests = () => import('@/views/MergeRequests/index.vue')
 const Issues = () => import('@/views/Issues/index.vue')
 const PiWorkspace = () => import('@/views/PiWorkspace/index.vue')
 const AgentEntry = () => import('@/views/PiWorkspace/AgentEntry.vue')
+const BotWorkspace = () => import('@/views/Bots/index.vue')
 const Jobs = () => import('@/views/Jobs/index.vue')
 const Settings = () => import('@/views/Settings/index.vue')
 
@@ -44,6 +45,7 @@ export const router = createRouter({
     { path: '/specs/:specId', component: SpecDetail, meta: { lightweight: true, specDetail: true } },
     { path: '/specs/:specId/agent', name: 'pi-workspace', component: PiWorkspace, props: true, meta: { piWorkspace: true, lightweight: true } },
     { path: '/agent', component: AgentEntry, meta: { piWorkspace: true, lightweight: true } },
+    { path: '/agent/bots', name: 'workbench-bots', component: BotWorkspace, meta: { piWorkspace: true, lightweight: true } },
     { path: '/agent/:specId', name: 'agent-workbench', component: PiWorkspace, props: true, meta: { piWorkspace: true, lightweight: true } },
     { path: '/jobs', component: Jobs },
     { path: '/jobs/:jobId', component: Jobs },

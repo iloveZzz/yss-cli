@@ -22,6 +22,28 @@ const {
   projects, tabs, active, loaded, contextError, refresh, retry, selectProject, start, close, fitActive, focusActive,
 } = useTerminalSessions((projectId) => hosts.get(projectId))
 const currentProjectId = computed(() => active.value?.id ?? '')
+const sessionStatus = ref<HTMLElement | null>(null)
+let exitFeedback: Animation | undefined
+watch([
+  currentProjectId, () => active.value?.sessionId, () => active.value?.state, () => active.value?.starting, panelVisible
+], ([project, id, state, starting, visible], [previousProject, previousId, previousState, wasStarting, wasVisible]) => {
+  exitFeedback?.cancel()
+  exitFeedback = undefined
+  const endedCurrent = id === previousId && (previousState === 'running' || previousState === 'closing')
+  if (!visible || !wasVisible || document.hidden || !id || project !== previousProject || starting ||
+    (state !== 'exited' && state !== 'failed') || (!endedCurrent && !wasStarting) ||
+    !window.matchMedia('(prefers-reduced-motion: no-preference)').matches) return
+  exitFeedback = sessionStatus.value?.animate?.([
+    { opacity: .55, transform: 'translateY(2px)' }, { opacity: 1, transform: 'none' }
+  ], { duration: 260, easing: 'ease-out' })
+}, { flush: 'post' })
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+function stopExitFeedback() { if (reducedMotion.matches) exitFeedback?.cancel() }
+onMounted(() => reducedMotion.addEventListener('change', stopExitFeedback))
+onBeforeUnmount(() => {
+  reducedMotion.removeEventListener('change', stopExitFeedback)
+  exitFeedback?.cancel()
+})
 
 function tabId(projectId: string) {
   return `terminal-tab-${encodeURIComponent(projectId)}`
@@ -241,7 +263,7 @@ onBeforeUnmount(() => {
           <code :title="active.path">{{ active.path }}</code>
         </div>
         <div v-if="active?.status || active?.state" class="actions">
-          <span v-if="active?.status" class="session-status" role="status">{{ active?.status }}</span>
+          <span v-if="active?.status" ref="sessionStatus" class="session-status" role="status">{{ active?.status }}</span>
           <button
             v-if="active?.state === 'failed' || active?.state === 'exited'"
             type="button"

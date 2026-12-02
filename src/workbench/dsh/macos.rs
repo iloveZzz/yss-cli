@@ -1,4 +1,6 @@
-use super::{Runtime, Session, Turn, remote_error, unavailable as problem};
+use super::{
+    Runtime, Session, Turn, edit::EditServer, remote_error, tools, unavailable as problem,
+};
 use crate::{
     cancel::Cancellation,
     codec::{Limits, decode_yaml},
@@ -6,7 +8,8 @@ use crate::{
     fs::{Root, unique_id},
     model::{RelPath, Sha256},
     workbench::{
-        agent_protocol::{PiModel, ThinkingLevel},
+        agent::ProjectMode,
+        agent_protocol::{PiModel, ThinkingLevel, pi::workspace::Projects},
         grok::acp::Acp,
         jobs::JobContext,
         process,
@@ -66,10 +69,11 @@ pub(super) struct Installation {
     pub identity: String,
     credentials: Value,
     version: String,
+    profile: PathBuf,
 }
 
 fn sandbox_failure() -> YssError {
-    problem("sandbox", "无法核对 DeepSeek Harness 的本机只读隔离")
+    problem("sandbox", "无法核对 DeepSeek Harness 的本机隔离")
 }
 
 impl Installation {
@@ -149,6 +153,7 @@ impl Installation {
             identity,
             credentials,
             version,
+            profile: path,
         })
     }
 }
@@ -259,12 +264,14 @@ pub(super) fn delete_session(data_dir: &Path, run_id: &str) -> Result<()> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn launch(
     install: &Installation,
     home: &Path,
     project: &Path,
     sessions: Option<&Path>,
     excluded: &[PathBuf],
+    edit_port: Option<u16>,
     cancel: &Cancellation,
     context: Option<&JobContext>,
 ) -> Result<Acp> {
@@ -287,13 +294,13 @@ fn launch(
         .map_err(|_| sandbox_failure())?;
     drop(auth);
 
-    // This profile only exists for one Workbench launch. Native file tools
-    // provide read and search without DSH's nested shell sandbox.
+    // The sandbox always forbids native project writes. Editable turns get
+    // the Workbench MCP tools instead, while native read and search stay available.
     let profile = home.join("profiles/acp");
     fs::create_dir_all(&profile).map_err(|_| sandbox_failure())?;
     fs::write(
         profile.join("cordis.patch.yml"),
-        "- id: tool-bash\n  disabled: true\n",
+        "- id: tool-bash\n  disabled: true\n- id: tool-fs\n  config:\n    edit: false\n    write: false\n    applyPatch: false\n",
     )
     .map_err(|_| sandbox_failure())?;
 
@@ -306,6 +313,10 @@ fn launch(
         .arg(format!("PROJECT={}", project.display()))
         .arg("-D")
         .arg(format!("STATE={}", home.display()));
+    if let Some(port) = edit_port {
+        command.arg("-D").arg(format!("EDIT_MCP=localhost:{port}"));
+        policy.push_str("\n(allow network-outbound (remote tcp (param \"EDIT_MCP\")))");
+    }
     if let Some(sessions) = sessions {
         symlink(sessions, home.join("sessions")).map_err(|_| sandbox_failure())?;
         command
@@ -487,7 +498,7 @@ pub(super) fn probe(
     {
         let install = Installation::discover(data_dir, cancel)?;
         let home = RunHome::create()?;
-        let mut acp = launch(&install, &home.0, &home.0, None, &[], cancel, None)?;
+        let mut acp = launch(&install, &home.0, &home.0, None, &[], None, cancel, None)?;
         let session = acp.request("session/new", json!({"cwd":home.0,"mcpServers":[]}), cancel)?;
         acp.request(
             "session/close",
@@ -509,7 +520,7 @@ pub(super) fn probe(
     Ok(
         json!({"host":"dsh","available":true,"identity":probe.identity,"version":probe.version,
         "model":model,"models":models,"thinkingLevels":levels,"thinkingLevel":level,
-        "message":"DeepSeek Harness ACP、只读隔离和模型配置已核对"}),
+        "message":"DeepSeek Harness ACP、本机隔离和模型配置已核对"}),
     )
 }
 
@@ -534,6 +545,20 @@ pub(super) fn run(
     }
     let home = RunHome::create()?;
     let cancel = &turn.context.cancel;
+    let mut edit = turn
+        .edit
+        .map(|(workspaces, project)| {
+            let projects = Projects::new(
+                workspaces,
+                project,
+                turn.data_dir,
+                &runtime.installation.profile,
+                ProjectMode::Edit,
+                turn.excluded,
+            )?;
+            EditServer::start(projects, turn.context)
+        })
+        .transpose()?;
     turn.context
         .set_pi_phase(crate::workbench::jobs::PiPhase::CheckRuntime)?;
     let mut acp = launch(
@@ -542,10 +567,12 @@ pub(super) fn run(
         turn.project,
         Some(&sessions),
         turn.excluded,
+        edit.as_ref().map(|server| server.port),
         cancel,
         Some(turn.context),
     )?;
     let result = (|| {
+        let servers: Vec<_> = edit.iter().map(EditServer::descriptor).collect();
         let mut session = if let Some(prior) = turn.resume {
             if prior.identity != runtime.installation.identity
                 || prior.scope_identity != turn.scope_identity
@@ -557,13 +584,13 @@ pub(super) fn run(
             }
             acp.request(
                 "session/resume",
-                json!({"sessionId":prior.id,"cwd":turn.project,"mcpServers":[]}),
+                json!({"sessionId":prior.id,"cwd":turn.project,"mcpServers":servers}),
                 cancel,
             )?
         } else {
             acp.request(
                 "session/new",
-                json!({"cwd":turn.project,"mcpServers":[]}),
+                json!({"cwd":turn.project,"mcpServers":servers}),
                 cancel,
             )?
         };
@@ -613,10 +640,14 @@ pub(super) fn run(
                 scope_identity: turn.scope_identity.into(),
             },
             json!({"host":"dsh","provider":actual.provider,"model":actual.id,"version":runtime.installation.version,
-                "thinkingLevel":levels(&session).1,"readOnly":true}),
+                "thinkingLevel":levels(&session).1,"readOnly":edit.is_none()}),
         )?;
         turn.context.mark_running()?;
+        if let Some(server) = &edit {
+            server.arm();
+        }
         let outcome = prompt(&mut acp, &id, &turn);
+        drop(edit.take());
         if !cancel.is_cancelled() {
             let _ = acp.request(
                 "session/close",
@@ -626,6 +657,7 @@ pub(super) fn run(
         }
         outcome
     })();
+    drop(edit);
     acp.stop()?;
     let terminal = result?;
     turn.context.mark_agent_settled()?;
@@ -778,18 +810,29 @@ fn prompt(acp: &mut Acp, id: &str, turn: &Turn<'_>) -> Result<PromptEnd> {
                 .filter(|title| title.len() <= 256 && !title.chars().any(char::is_control))
                 .or_else(|| old["message"].as_str());
             let operation = match (update["kind"].as_str(), title) {
-                (Some("read"), _) | (_, Some("read")) => "read",
+                (Some("read"), _) | (_, Some("read" | "mcp__yss__read")) => "read",
                 (Some("search"), _) | (_, Some("grep" | "find" | "search")) => "grep",
-                (Some("edit" | "delete"), _) | (_, Some("edit" | "apply_patch")) => "edit",
-                (_, Some("write")) => "write",
+                (Some("edit" | "delete"), _)
+                | (_, Some("edit" | "apply_patch" | "mcp__yss__edit")) => "edit",
+                (_, Some("write" | "mcp__yss__write")) => "write",
                 (Some("execute"), _) | (_, Some("bash" | "terminal")) => "command",
                 _ => old["operation"].as_str().unwrap_or("tool"),
+            };
+            let requested_path = match title {
+                Some("mcp__yss__read" | "mcp__yss__edit" | "mcp__yss__write") => {
+                    update["rawInput"]["path"].as_str()
+                }
+                Some("read" | "read_image" | "edit" | "write") => {
+                    update["rawInput"]["file_path"].as_str()
+                }
+                _ => None,
             };
             let path = update["locations"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|location| location["path"].as_str())
+                .chain(requested_path)
                 .find_map(|path| {
                     let path = Path::new(path);
                     let relative = if path.is_absolute() {
@@ -802,9 +845,13 @@ fn prompt(acp: &mut Acp, id: &str, turn: &Turn<'_>) -> Result<PromptEnd> {
                         .map(|path| path.as_str().to_owned())
                 })
                 .or_else(|| old["displayPath"].as_str().map(str::to_owned));
+            let failure = (status == "failed")
+                .then(|| tools::diagnose(update, title, operation, turn.edit.is_none()));
             let next = json!({"toolCallId":call,"status":status,"message":title,
                 "operation":operation,"displayPath":path,
-                "error":(status == "failed").then_some("DeepSeek Harness 报告工具执行失败。")});
+                "error":failure.map(|failure| failure.message),
+                "errorCode":failure.map(|failure| failure.code),
+                "hint":failure.and_then(|failure| failure.hint)});
             if previous != Some(&next) {
                 ctx.emit("piTool", next.clone())?;
                 tools.insert(call.to_owned(), next);

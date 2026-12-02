@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { computed, useTemplateRef, ref, watch } from 'vue'
 import { BookOpen, CodeXml, ExternalLink, FileText, TriangleAlert } from '@lucide/vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
@@ -15,7 +16,7 @@ import { renderIssueMarkdown } from '../schemas/markdown'
 import IssueState from './IssueState.vue'
 
 const props = defineProps<{
-  reader?: { number: number; result?: IssueDetail; problem?: IssueProblem }
+  reader?: { number: number; result?: IssueDetail; problem?: IssueProblem; busy?: boolean }
   source?: IssueSource
 }>()
 const emit = defineEmits<{ close: []; restoreFocus: [event: Event]; retry: [] }>()
@@ -73,7 +74,7 @@ function retry() {
   <Sheet :open="!!reader" @update:open="open => { if (!open) emit('close') }">
     <SheetContent
       class="issue-reader"
-      :style="{ width: 'min(525px, 100%)', maxWidth: 'none', height: '100dvh', gap: 0, backgroundColor: 'var(--brand-color-bg-elevated)' }"
+      :style="{ width: 'min(525px, 100%)', maxWidth: 'none', height: '100dvh', gap: 0, backgroundColor: 'var(--brand-color-bg-elevated)', '--sheet-x': '32px' }"
       @open-auto-focus="focusHeading"
       @close-auto-focus="emit('restoreFocus', $event)"
     >
@@ -98,17 +99,18 @@ function retry() {
         </template>
       </SheetHeader>
 
-      <div class="reader-scroll" role="region" aria-label="Issue 详情正文" :aria-busy="pending" tabindex="0">
+      <div class="reader-scroll" role="region" aria-label="Issue 详情正文" :aria-busy="pending || reader?.busy" tabindex="0">
         <LoadingSkeleton v-if="pending" variant="detail" :rows="5" label="正在读取 Issue 详情" />
-        <Alert v-else-if="reader?.problem" class="notice warning reader-problem">
+        <LoadingIndicator v-if="result" :active="!!reader?.busy" label="正在核对 Issue" />
+        <Alert v-if="reader?.problem" class="notice warning reader-problem" role="status">
           <TriangleAlert aria-hidden="true" />
           <AlertTitle>{{ problemTitle(reader.problem, '未能读取 Issue 详情') }}</AlertTitle>
-          <AlertDescription>{{ reader.problem.message }}</AlertDescription>
+          <AlertDescription>{{ reader.problem.message }}<span v-if="result"> · 仍显示上次结果。</span></AlertDescription>
           <Button type="button" variant="outline" class="justify-self-start" @click="retry">
             {{ retryReadLabel(reader.problem) }}
           </Button>
         </Alert>
-        <section v-else-if="result" aria-labelledby="issue-body-heading">
+        <section v-if="result" aria-labelledby="issue-body-heading">
           <div v-if="lifecycle?.summary || lifecycle?.problem || lifecycleProblem" class="mb-4 grid gap-1 rounded-md border p-3 text-sm">
             <p v-if="lifecycle?.scope" class="break-words font-medium">Spec · {{ lifecycle.scope.source.path }}</p>
             <p v-if="lifecycle?.scope?.requirementVersion" class="text-muted-foreground">本工单同时承载需求 · 采用版本 {{ lifecycle.scope.requirementVersion.slice(0, 12) }}</p>
@@ -149,6 +151,9 @@ function retry() {
       </div>
 
       <footer v-if="source && result" class="reader-footer">
+        <Button type="button" variant="outline" :aria-disabled="reader?.busy" @click="!reader?.busy && emit('retry')">
+          {{ reader?.busy ? '正在核对…' : '重新核对' }}
+        </Button>
         <Button v-if="original" as-child>
           <a :href="original" target="_blank" rel="noopener noreferrer">
             <ExternalLink aria-hidden="true" />在 {{ platformLabels[source.platform] }} 打开

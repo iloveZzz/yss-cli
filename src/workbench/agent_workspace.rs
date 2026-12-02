@@ -728,6 +728,21 @@ fn record_direct_file(
 }
 
 fn direct_snapshot(workspace: &Workspace, cancel: &Cancellation) -> Result<Snapshot> {
+    snapshot_direct_files(workspace, false, cancel)
+}
+
+pub(super) fn observe_direct_files(
+    workspace: &Workspace,
+    cancel: &Cancellation,
+) -> Result<Snapshot> {
+    snapshot_direct_files(workspace, true, cancel)
+}
+
+fn snapshot_direct_files(
+    workspace: &Workspace,
+    include_read_scopes: bool,
+    cancel: &Cancellation,
+) -> Result<Snapshot> {
     let direct = workspace
         .direct
         .as_ref()
@@ -735,20 +750,21 @@ fn direct_snapshot(workspace: &Workspace, cancel: &Cancellation) -> Result<Snaps
     let root = direct_root(workspace, direct)?;
     check_baseline(&root.path, &direct.baseline, cancel)?;
     let mut snapshot = BTreeMap::new();
-    if !direct.read_only {
-        let writable: Vec<_> = workspace
+    if include_read_scopes || !direct.read_only {
+        let selected: Vec<_> = workspace
             .project_prefixes
             .iter()
             .filter(|(id, _)| {
-                direct.project_modes.as_ref().is_none_or(|modes| {
-                    modes
-                        .get(*id)
-                        .is_some_and(|mode| *mode != ProjectMode::Read)
-                })
+                include_read_scopes
+                    || direct.project_modes.as_ref().is_none_or(|modes| {
+                        modes
+                            .get(*id)
+                            .is_some_and(|mode| *mode != ProjectMode::Read)
+                    })
             })
             .map(|(_, prefix)| prefix)
             .collect();
-        let scopes: Vec<_> = writable
+        let scopes: Vec<_> = selected
             .iter()
             .filter(|prefix| !prefix.is_empty())
             .map(|prefix| format!(":(literal){prefix}"))
@@ -761,7 +777,7 @@ fn direct_snapshot(workspace: &Workspace, cancel: &Cancellation) -> Result<Snaps
             "--exclude-standard",
             "--",
         ];
-        if scopes.len() == writable.len() {
+        if scopes.len() == selected.len() {
             args.extend(scopes.iter().map(String::as_str));
         }
         let names = git_cancel(&root.path, &args, cancel, Duration::from_secs(30))?;
@@ -773,7 +789,7 @@ fn direct_snapshot(workspace: &Workspace, cancel: &Cancellation) -> Result<Snaps
             let name = std::str::from_utf8(name).map_err(|_| invalid("工程包含非 UTF-8 路径"))?;
             if !name.ends_with('/') {
                 let path = RelPath::new(name)?;
-                if path_in_write_scope(workspace, path.as_str()) {
+                if include_read_scopes || path_in_write_scope(workspace, path.as_str()) {
                     record_direct_file(&root, workspace, path, &mut snapshot)?;
                 }
             }
@@ -894,7 +910,7 @@ pub(super) fn prepare_direct(
     data_dir: &Path,
     projects: &[(String, String)],
     prior: Option<&[Workspace]>,
-    spec: &SpecRecord,
+    spec: Option<&SpecRecord>,
     excluded_projects: &[PathBuf],
     access: DirectAccess<'_>,
     cancel: &Cancellation,
@@ -1118,9 +1134,13 @@ pub(super) fn prepare_direct(
                 excluded_prefixes,
             }),
         };
-        bind_spec(&mut workspace, spec);
+        if let Some(spec) = spec {
+            bind_spec(&mut workspace, spec);
+        }
         workspace.initial = direct_snapshot(&workspace, cancel)?;
-        if let Some(prefix) = workspace.project_prefixes.get(&spec.project_id) {
+        if let Some(spec) = spec
+            && let Some(prefix) = workspace.project_prefixes.get(&spec.project_id)
+        {
             let source = project_file(prefix, &spec.source_path)?;
             if !workspace.initial.contains_key(source.as_str()) {
                 return Err(

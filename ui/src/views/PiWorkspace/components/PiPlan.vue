@@ -5,7 +5,7 @@ import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigg
   TraceIcon, TraceLine, TraceTitle } from '@/components/ui/trace'
 import type { PiPlanStep } from '@/services/workbench-platform'
 
-const props = defineProps<{ steps: PiPlanStep[]; terminal: boolean }>()
+const props = defineProps<{ steps: PiPlanStep[]; terminal: boolean; waiting?: boolean }>()
 const done = computed(() => props.steps.filter((step) => step.status === 'completed').length)
 const current = computed(() => {
   if (props.terminal) return
@@ -24,7 +24,7 @@ const current = computed(() => {
             <span class="pi-plan-summary">{{ done }} / {{ steps.length }} 已完成</span>
           </TraceLine>
           <span v-if="current" class="pi-plan-current">
-            <span class="pi-plan-current-label">{{ current.status === 'inProgress' ? '正在处理' : '下一步' }}</span>
+            <span class="pi-plan-current-label">{{ waiting ? '待答复' : current.status === 'inProgress' ? '正在处理' : '下一步' }}</span>
             <span>{{ current.title }}</span>
           </span>
         </span>
@@ -32,14 +32,14 @@ const current = computed(() => {
       <TraceCollapsibleContent>
         <ol class="pi-plan-steps">
           <li v-for="(step, index) in steps" :key="index">
-            <TraceLine class="pi-plan-step" :status="step.status === 'inProgress' && !terminal ? 'running' : undefined">
+            <TraceLine class="pi-plan-step" :status="step.status === 'inProgress' && !terminal && !waiting ? 'running' : undefined">
               <TraceIcon>
                 <CircleCheck v-if="step.status === 'completed'" :size="14" aria-hidden="true" />
                 <CircleDot v-else-if="step.status === 'inProgress' && !terminal" :size="14" aria-hidden="true" />
                 <Circle v-else :size="14" aria-hidden="true" />
               </TraceIcon>
               <TraceTitle>{{ step.title }}</TraceTitle>
-              <span class="pi-plan-summary">{{ step.status === 'completed' ? '已完成' : terminal ? '未完成' : step.status === 'inProgress' ? '正在处理' : '待处理' }}</span>
+              <span class="pi-plan-summary">{{ step.status === 'completed' ? '已完成' : terminal ? '未完成' : waiting && step === current ? '待答复' : step.status === 'inProgress' ? '正在处理' : '待处理' }}</span>
             </TraceLine>
           </li>
         </ol>

@@ -17,7 +17,7 @@ const props = defineProps<{
   grantIssue: string
   locked: boolean
   readOnly?: boolean
-  grok?: boolean
+  fileOnly?: boolean
   participatingIds: string[]
   commandsUnavailable?: boolean
   commandExecution: PiCommandExecution
@@ -52,7 +52,7 @@ const labels = {
 const accessChoices = computed<{ value: ProjectAccessMode; label: string }[]>(() => [
   { value: 'read', label: '只读' },
   { value: 'edit', label: '编辑' },
-  ...(!props.grok ? [{ value: 'execute' as const, label: '编辑并' + piCommandPermissionLabels[props.commandExecution] }] : [])
+  ...(!props.fileOnly ? [{ value: 'execute' as const, label: '编辑并' + piCommandPermissionLabels[props.commandExecution] }] : [])
 ])
 watch(manualChoices, (choices) => {
   if (!choices.some((project) => project.id === manualProject.value)) manualProject.value = ''
@@ -92,7 +92,7 @@ function options(entry: AgentHomeEntry): AgentProjectCandidate[] {
   <fieldset :disabled="busy" class="pi-scope" :aria-describedby="id + '-help'">
     <legend>参与工程</legend>
     <p :id="id + '-help'">
-      <template v-if="grok">仅主工程参与，可选择本轮文件权限。</template>
+      <template v-if="fileOnly">仅主工程参与，可选择本轮文件权限。</template>
       <template v-else>{{ locked ? '沿用本会话的工程和本机路径。' : '主工程始终参与。可以按本机检出路径添加其他工程。' }}
         权限按工程和轮次生效。</template>
     </p>

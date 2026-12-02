@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TableLoadingOverlay from '@/components/TableLoadingOverlay.vue'
 import { computed, nextTick, shallowRef, useTemplateRef } from 'vue'
 import { ChevronLeft, ChevronRight, Clock3, FolderOpen, RefreshCw, Search, TriangleAlert, X } from '@lucide/vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
@@ -128,7 +129,7 @@ function changePage(direction: 'back' | 'forward') {
     </Alert>
 
     <Tabs v-if="source" :model-value="state" activation-mode="manual" class="issues-tabs" @update:model-value="changeState">
-      <TabsList class="issue-tabbar" aria-label="Issue 状态">
+      <TabsList class="issue-tabbar" aria-label="Issue 状态" moving-indicator>
         <TabsTrigger v-for="tab in issueStates" :key="tab.value" :value="tab.value">{{ tab.label }}</TabsTrigger>
       </TabsList>
 
@@ -171,8 +172,16 @@ function changePage(direction: 'back' | 'forward') {
             <AlertDescription>条目可能已移除，或当前账号无法访问。</AlertDescription>
             <Button type="button" variant="outline" class="justify-self-start" @click="retryResults">重新检查不可用条目</Button>
           </Alert>
-          <LoadingSkeleton v-if="pageLoading || sourcesLoading" variant="table" :rows="5" label="正在读取 Issues" />
-          <IssueTable v-else-if="rows.length" :rows="rows" :source-id="sourceId" @open="showDetail" />
+          <Alert v-if="pageProblem && rows.length" class="notice warning results-notice" role="status">
+            <AlertTitle>{{ problemTitle(pageProblem, '当前结果待核对') }}</AlertTitle>
+            <AlertDescription>{{ pageProblem.message }} · 仍显示上次结果。</AlertDescription>
+            <Button type="button" size="sm" variant="outline" @click="retryResults">{{ retryReadLabel(pageProblem) }}</Button>
+          </Alert>
+          <LoadingSkeleton v-if="(pageLoading || sourcesLoading) && !pageData" variant="table" :rows="5" label="正在读取 Issues" />
+          <div v-else-if="rows.length" class="relative">
+            <IssueTable :rows="rows" :source-id="sourceId" @open="showDetail" />
+            <TableLoadingOverlay :active="pageLoading || sourcesLoading" label="正在核对 Issues" />
+          </div>
           <Empty v-else class="issues-empty">
             <EmptyHeader>
               <EmptyMedia variant="icon"><TriangleAlert v-if="pageProblem" aria-hidden="true" /><Search v-else aria-hidden="true" /></EmptyMedia>

@@ -195,7 +195,17 @@ export function useSpecWorkItems(
       // A server still warming up cannot displace a verified result for the current filters.
       if (page.projectionVersion || !resultsCurrent.value || !settled.value?.page.projectionVersion) save(current, page)
     } catch (cause) {
-      if (!request.signal.aborted) readError.value = errorMessage(cause)
+      if (!request.signal.aborted && view.value.key === current.key) {
+        if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
+          const project = current.query.projectIds?.[0]
+          const revoked = current.query.projectIds?.length === 1 && project
+          for (const [key, record] of cache) {
+            if (key === current.key || (revoked && record.page.items.some(item => item.projectId === revoked))) cache.delete(key)
+          }
+          settled.value = undefined
+        }
+        readError.value = errorMessage(cause)
+      }
     } finally {
       if (controller === request) {
         pending.value = undefined

@@ -7,6 +7,7 @@ const allowCommands = process.env.YSS_PI_ALLOW_COMMANDS === "1";
 const hostCommands = process.env.YSS_PI_COMMAND_EXECUTION === "host";
 const readOnly = process.env.YSS_PI_READ_ONLY === "1";
 const nativeFirstRound = process.env.YSS_PI_NATIVE_FORK_READ_ONLY === "1";
+const bot = process.env.YSS_PI_BOT === "1";
 
 function resultDetails(result) {
   const details = {};
@@ -131,7 +132,7 @@ export default function workbench(pi) {
   register("grep", "搜索文件", "按字面文本搜索工程内的 UTF-8 文件或目录，根目录使用空路径。", {
     ...location, query: text("要查找的原文"),
   });
-  if (!readOnly && !nativeFirstRound) {
+  if ((!readOnly || bot) && !nativeFirstRound) {
     register("write", "写文件", "直接创建或覆盖原工程中的 UTF-8 文件。覆盖前先用 read 读取目标。", {
       ...location, content: text("完整文件内容"),
     });
@@ -140,9 +141,17 @@ export default function workbench(pi) {
     });
   }
   if (!nativeFirstRound) {
-    register("ask_spec_question", "询问业务问题", "先在主 Spec 的 questions 登记业务问题，再用其 ID 请求用户答复。", {
-      questionId: text("主 Spec 中已登记的业务问题 ID"),
-    });
+    if (bot) {
+      register("ask_bot_question", "询问用户", "任务必须由用户决定时，在本轮询问并等待答复。可用自然语言给出建议和选项。", {
+        prompt: text("需要用户回答的具体问题"),
+        reason: text("这个决定如何影响原任务"),
+        options: Type.Array(text("一种可选答复"), {maxItems: 5}),
+      });
+    } else {
+      register("ask_spec_question", "询问业务问题", "先在主 Spec 的 questions 登记业务问题，再用其 ID 请求用户答复。", {
+        questionId: text("主 Spec 中已登记的业务问题 ID"),
+      });
+    }
     register("update_plan", "更新计划", "在复杂任务中报告本轮实际步骤。每次提交完整列表，随执行更新状态。", {
       steps: Type.Array(Type.Object({
         title: Type.String({ minLength: 1, maxLength: 512 }),
@@ -165,6 +174,19 @@ export default function workbench(pi) {
     pi.setActiveTools(tools);
     await request({ operation: "ready", tools: pi.getActiveTools() });
   });
+  if (bot) {
+    let activeCall = 0;
+    pi.on("turn_start", async () => {
+      activeCall += 1;
+      await request({ operation: "bot_model_call", index: activeCall, status: "running" }).catch(() => {});
+    });
+    pi.on("message_end", async (event) => {
+      if (!activeCall || event.message?.role !== "assistant") return;
+      const reason = event.message?.stopReason;
+      const status = reason === "error" ? "failed" : reason === "aborted" ? "stopped" : "completed";
+      await request({ operation: "bot_model_call", index: activeCall, status }).catch(() => {});
+    });
+  }
   let lastUsage;
   let compaction = 0;
   async function reportUsage(_event, ctx) {

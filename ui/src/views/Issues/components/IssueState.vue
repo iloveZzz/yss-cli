@@ -1,13 +1,21 @@
 <script setup lang="ts">
+import { useTemplateRef, watch } from 'vue'
+import { useWorkbenchFeedback } from '@/hooks/useWorkbenchMotion'
 import { CircleCheck, CircleDot } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import type { IssueStatus } from '@/services/workbench-issues'
 
-defineProps<{ status: IssueStatus; chip?: boolean }>()
+const props = defineProps<{ status: IssueStatus; chip?: boolean }>()
+const state = useTemplateRef<HTMLElement | { $el?: Element }>('state')
+const { reveal } = useWorkbenchFeedback()
+watch(() => props.status, () => {
+  const target = state.value
+  reveal(target instanceof Element ? target : target?.$el)
+}, { flush: 'post' })
 </script>
 
 <template>
-  <component :is="chip ? Badge : 'span'" class="issue-state" :data-status="status" v-bind="chip ? { variant: 'outline' } : {}">
+  <component :is="chip ? Badge : 'span'" ref="state" class="issue-state" :data-status="status" v-bind="chip ? { variant: 'outline' } : {}">
     <component :is="status === 'open' ? CircleDot : CircleCheck" aria-hidden="true" />
     {{ status === 'open' ? '打开' : '已关闭' }}
   </component>

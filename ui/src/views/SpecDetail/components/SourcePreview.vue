@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWorkbenchFeedback } from '@/hooks/useWorkbenchMotion'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
 import { Card } from '@/components/ui/card'
@@ -22,6 +23,7 @@ import { loadAgentSource, loadAgentDocument } from '@/services/workbench-agent'
 import { useMermaid } from '../hooks/useMermaid'
 import DocumentOutline from './DocumentOutline.vue'
 
+const { reveal } = useWorkbenchFeedback()
 const props = withDefaults(defineProps<{
   specId: string
   sourcePath: string
@@ -171,6 +173,7 @@ async function scrollFragment(fragment?: string, signal?: AbortSignal) {
   revealInReader(target, 'start')
   jumpedToScrollTop = getScrollTop()
   target.focus({ preventScroll: true })
+  reveal(target)
   return true
 }
 async function jumpToHeading(fragment: string) {
@@ -458,6 +461,10 @@ function followLink(event: MouseEvent) {
   border: 1px solid var(--yss-colors-border);
   border-radius: var(--brand-border-radius);
   background: var(--brand-color-bg-container);
+}
+.document-markdown :deep(:is(h1,h2,h3,h4,h5,h6)[tabindex="-1"]:focus) {
+  outline: 2px solid var(--yss-color-primary-control);
+  outline-offset: 2px;
 }
 .document-markdown :deep(.document-table-scroll:focus-visible) {
   outline-offset: 2px;

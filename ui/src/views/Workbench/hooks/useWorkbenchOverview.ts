@@ -1,7 +1,7 @@
 import { computed, onScopeDispose, shallowRef, watch, type Ref } from 'vue'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { useVerifiedWorkbenchRefresh } from '@/hooks/useWorkbenchVerification'
-import { errorMessage } from '@/services/workbench'
+import { ApiError, errorMessage } from '@/services/workbench'
 import { loadWorkbenchOverview, type WorkbenchOverview } from '@/services/workbench-read'
 
 let cachedOverview: WorkbenchOverview | undefined
@@ -69,7 +69,12 @@ export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
         readError.value = ''
       })
       .catch((cause) => {
-        if (!request.signal.aborted) readError.value = errorMessage(cause)
+        if (request.signal.aborted || scope !== projectId.value) return
+        if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
+          if (!scope) cachedOverview = undefined
+          overview.value = undefined
+        }
+        readError.value = errorMessage(cause)
       })
       .finally(() => {
         if (controller !== request) return

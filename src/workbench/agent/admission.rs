@@ -35,8 +35,9 @@ fn start(
     let dispatch_id = queued.then(|| request.request_id.clone());
     let validation = request.clone();
     let worker = manager.clone();
-    let requested_grok_edit = request.grok_edit_grant.is_some()
-        || request.host == Some(AgentHost::Grok)
+    let requested_acp_edit = request.grok_edit_grant.is_some()
+        || request.dsh_edit_grant.is_some()
+        || request.host.is_some_and(AgentHost::is_acp)
             && (!request.read_only
                 || request.project_access.as_ref().is_some_and(|grants| {
                     grants.iter().any(|grant| grant.mode == ProjectMode::Edit)
@@ -99,7 +100,7 @@ fn start(
         },
         move |context| {
             prepare(&worker, context, request, queued).map_err(|error| {
-                if requested_grok_edit {
+                if requested_acp_edit {
                     error.context("editAuthorizationRequested", true)
                 } else {
                     error
@@ -270,9 +271,9 @@ fn prepare(
     };
     let host = request.selected_host(target.prior.as_ref());
     validate_host_scope(&request, host, &target.spec, queued)?;
-    if request.grok_edit_grant.is_some() {
+    if request.grok_edit_grant.is_some() || request.dsh_edit_grant.is_some() {
         let mut store = lock_store(&context.store)?;
-        request.verify_grok_edit(&mut store, &target.spec)?;
+        request.verify_acp_edit(&mut store, &target.spec)?;
     }
     let fork = native_fork::verify_expected(fork_target, &request, &context.cancel)?;
     if let Some(prior) = &target.prior {
