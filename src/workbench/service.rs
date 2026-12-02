@@ -17,7 +17,11 @@ pub use super::sources::{discover, read_source};
 
 pub(super) fn record_kinds() -> Vec<&'static str> {
     let mut kinds = super::progress::RECORD_KINDS.to_vec();
-    kinds.extend([super::materials::SNAPSHOTS, super::materials::REVIEWS]);
+    kinds.extend([
+        super::materials::SNAPSHOTS,
+        super::materials::REVIEWS,
+        super::issue_lifecycle::BINDINGS,
+    ]);
     kinds
 }
 
@@ -55,7 +59,10 @@ fn attach_progress(
 pub fn snapshot_from_store(store: &mut Store, cancel: &Cancellation) -> Result<Snapshot> {
     let records = super::progress::load(store)?;
     let materials = super::materials::Records::load(store)?;
-    build_snapshot(store.state(), records, &materials, None, cancel)
+    let raw = store.capture_read_records(&[super::issue_lifecycle::BINDINGS])?;
+    let mut snapshot = build_snapshot(store.state(), records, &materials, None, cancel)?;
+    super::issue_lifecycle::apply_projection(&mut snapshot, &raw)?;
+    Ok(snapshot)
 }
 
 pub fn read_snapshot(data_dir: &Path, cancel: &Cancellation) -> Result<Snapshot> {
@@ -73,7 +80,9 @@ pub(super) fn read_snapshot_scoped(
     if let Some(id) = spec_id {
         scope_progress(&mut progress, id);
     }
-    build_snapshot(&state, progress, &materials, spec_id, cancel)
+    let mut snapshot = build_snapshot(&state, progress, &materials, spec_id, cancel)?;
+    super::issue_lifecycle::apply_projection(&mut snapshot, &records)?;
+    Ok(snapshot)
 }
 
 pub(super) fn build_snapshot(
@@ -180,7 +189,8 @@ pub fn read_agent_request(
     let materials = super::materials::Records::from_raw(&raw)?;
     let mut records = super::progress::ProgressRecords::from_raw(&raw)?;
     scope_progress(&mut records, spec_id);
-    let view = build_snapshot(&state, records, &materials, Some(spec_id), cancel)?;
+    let mut view = build_snapshot(&state, records, &materials, Some(spec_id), cancel)?;
+    super::issue_lifecycle::apply_projection(&mut view, &raw)?;
     request_from_snapshot(&state, &view, spec_id, data_dir)
 }
 
@@ -192,7 +202,9 @@ pub(super) fn agent_request_from_store(
     let materials = super::materials::Records::load(store)?;
     let mut records = super::progress::load(store)?;
     scope_progress(&mut records, spec_id);
-    let view = build_snapshot(store.state(), records, &materials, Some(spec_id), cancel)?;
+    let raw = store.capture_read_records(&[super::issue_lifecycle::BINDINGS])?;
+    let mut view = build_snapshot(store.state(), records, &materials, Some(spec_id), cancel)?;
+    super::issue_lifecycle::apply_projection(&mut view, &raw)?;
     request_from_snapshot(store.state(), &view, spec_id, store.data_dir())
 }
 
@@ -465,6 +477,16 @@ pub(crate) fn mutation_digest(action: &Action, expected_target: &Option<String>)
 }
 
 pub fn mutate(store: &mut Store, mut request: MutationRequest) -> Result<MutationResult> {
+    let changing_goal = match &request.action {
+        Action::SetLifecycleGoal { input } => Some(input.spec_id.as_str()),
+        Action::ReopenLifecycleGoal { input } => Some(input.spec_id.as_str()),
+        _ => None,
+    };
+    if let Some(id) = changing_goal
+        && super::issue_lifecycle::uses_issue(store, id)?
+    {
+        return Err(invalid("此轮目标已由远程工单管理，请使用工单轮次操作"));
+    }
     if request.request_id.is_none()
         && matches!(
             request.action,
@@ -635,14 +657,25 @@ fn mutate_inner(
         if manual_confirmation || lifecycle_transition {
             super::progress::refresh_inputs(&mut records, &state, &cancel);
         }
-        let historical_report = match &request.action {
+        let remote_canceled = match &request.action {
             Action::ReportProgress { input } => {
-                super::progress::goal(&records, &spec_id)
-                    .is_none_or(|goal| goal.goal_version != input.goal_version)
-                    || super::progress::is_goal_canceled(&records, &spec_id, &input.goal_version)
+                super::issue_lifecycle::canceled(store, &spec_id, &input.goal_version)?
             }
             _ => false,
         };
+        let historical_report = remote_canceled
+            || match &request.action {
+                Action::ReportProgress { input } => {
+                    super::progress::goal(&records, &spec_id)
+                        .is_none_or(|goal| goal.goal_version != input.goal_version)
+                        || super::progress::is_goal_canceled(
+                            &records,
+                            &spec_id,
+                            &input.goal_version,
+                        )
+                }
+                _ => false,
+            };
         let materials = super::materials::Records::load(store)?;
         let view = snapshot(&state, &materials, Some(&spec_id), &cancel)?;
         let mut effects = match request.action.clone() {
@@ -656,7 +689,7 @@ fn mutate_inner(
                 super::progress::prepare_reopen_goal(&view, &records, input, &at)?
             }
             Action::ReportProgress { input } => {
-                super::progress::prepare_report(&view, &records, input, &at)?
+                super::progress::prepare_report(&view, &records, input, &at, remote_canceled)?
             }
             Action::ConfirmProgress { input } => {
                 super::progress::prepare_confirmation(&view, &records, input, &at)?
@@ -752,6 +785,7 @@ fn mutate_inner(
             request.expected_revision,
             state,
             MutationResult {
+                remote_issue: None,
                 confirmation: None,
                 response_id: None,
                 goal_version,
@@ -788,6 +822,7 @@ fn mutate_inner(
             request.expected_revision,
             state,
             MutationResult {
+                remote_issue: None,
                 confirmation: None,
                 response_id: None,
                 goal_version: None,
@@ -809,6 +844,7 @@ fn mutate_inner(
             request.expected_revision,
             state,
             MutationResult {
+                remote_issue: None,
                 confirmation: None,
                 response_id: None,
                 goal_version: None,
@@ -1139,6 +1175,7 @@ fn mutate_inner(
         request.expected_revision,
         state,
         MutationResult {
+            remote_issue: None,
             confirmation,
             response_id,
             goal_version: None,

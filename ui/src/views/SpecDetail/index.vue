@@ -16,6 +16,8 @@ import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import ProgressSummary from '@/components/ProgressSummary.vue'
 import LifecycleOverview from './components/LifecycleOverview.vue'
 import LifecycleSync from './components/LifecycleSync.vue'
+import LifecycleIssue from './components/LifecycleIssue.vue'
+import type { RoundOutcome } from '@/services/workbench-issue-lifecycle'
 import DraftNotice from '@/components/DraftNotice.vue'
 import ConflictResolver from '@/components/ConflictResolver.vue'
 import ExternalLinks from '@/components/ExternalLinks.vue'
@@ -38,6 +40,8 @@ import ResourceViewer from './components/ResourceViewer.vue'
 import PagedHistory from './components/PagedHistory.vue'
 import { contentReminders } from '@/services/workbench-content'
 import { isWebLink } from './schemas/markdown'
+import { readAdoptedSpec } from '@/services/workbench-issue-lifecycle'
+import type { SourceDocument } from '@/services/workbench'
 const route = useRoute()
 const router = useRouter()
 const workbench = provideSpecDetailWorkbench(() =>
@@ -47,7 +51,7 @@ const { snapshot, submit, sourceState, loading: snapshotLoading, error: snapshot
 const stageDirty = shallowRef(false)
 const questionDirty = shallowRef(false)
 const lifecycleDirty = shallowRef(false)
-const waitingForSharedGoal = shallowRef(true)
+const waitingForSharedGoal = shallowRef(false)
 const tabs = [
   { id: 'overview', label: '规格' },
   { id: 'content', label: '待确认事项' },
@@ -67,6 +71,7 @@ const tab = computed({
 })
 const resourceEdit = shallowRef(false)
 const personalLifecycleOpen = shallowRef(false)
+const legacyLifecycleOpen = shallowRef(false)
 const showEditor = computed(() =>
   tab.value === 'settings' ||
   (tab.value === 'resources' && resourceEdit.value)
@@ -120,6 +125,41 @@ const sourceSection = computed(() =>
 const progress = computed(
   () => snapshot.value?.progress?.[spec.value?.record.id ?? ''] ?? spec.value?.progress
 )
+const remoteRound = computed(() => typeof route.query.round === 'string' ? route.query.round : undefined)
+const issueSource = computed(() => typeof route.query.issueSource === 'string' ? route.query.issueSource : undefined)
+const issueNumber = computed(() => {
+  const value = Number(route.query.issueNumber)
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined
+})
+const adopted = computed(() => typeof route.query.adopted === 'string' ? route.query.adopted : undefined)
+const adoptedDocument = shallowRef<SourceDocument>()
+const adoptedProblem = shallowRef('')
+const adoptedLoading = shallowRef(false)
+const historicalRound = computed(() => !!remoteRound.value && progress.value?.remoteIssue?.round !== remoteRound.value)
+const issueManaged = computed(() => !!progress.value?.remoteIssue)
+const remoteCanWrite = shallowRef(false)
+const remoteOutcome = shallowRef<RoundOutcome | null>(null)
+
+watch([() => spec.value?.record.id, adopted, remoteRound], async ([specId, digest, round], _, onCleanup) => {
+  adoptedDocument.value = undefined
+  adoptedProblem.value = ''
+  adoptedLoading.value = !!specId && !!digest
+  if (!specId || !digest) return
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  try {
+    const document = await readAdoptedSpec(specId, digest, round, request.signal)
+    if (!request.signal.aborted) adoptedDocument.value = document
+  } catch (cause) {
+    if (!request.signal.aborted) adoptedProblem.value = errorMessage(cause)
+  } finally {
+    if (!request.signal.aborted) adoptedLoading.value = false
+  }
+}, { immediate: true })
+
+watch(issueManaged, (active) => {
+  if (active) waitingForSharedGoal.value = false
+}, { immediate: true })
 const launchStage = computed(() =>
   progress.value?.goalVersion && progress.value.status !== 'canceled' && progress.value.status !== 'done'
     ? selectedStage.value
@@ -372,9 +412,17 @@ async function copyPath(path: string) {
             </Button>
           </template>
         </div>
+        <div v-if="adopted" class="mb-3 flex flex-wrap items-center gap-2 rounded-md border p-3 text-sm">
+          <span>本轮采用版本 · {{ adopted.slice(0, 12) }}</span>
+          <span v-if="adoptedLoading" role="status">正在读取采用正文</span>
+          <span v-if="adoptedProblem" role="alert">{{ adoptedProblem }}。当前材料版本 {{ spec.content.artifactDigest?.slice(0, 12) ?? '待核对' }}。</span>
+          <Button variant="link" size="sm" @click="setQuery({ tab: 'lifecycle', adopted: undefined })">返回对应轮次</Button>
+        </div>
         <SourcePreview
+          v-if="!adoptedLoading"
           :spec-id="spec.record.id"
           :source-path="spec.record.sourcePath"
+          :supplied="adoptedDocument"
           :fragment="sourceSection"
           :active="tab === 'overview'"
           @navigate="openResource"
@@ -395,17 +443,23 @@ async function copyPath(path: string) {
         />
       </TabsContent>
       <TabsContent value="lifecycle" as="section">
-        <LifecycleSync
+        <LifecycleIssue
           v-if="tab === 'lifecycle'"
-          :key="spec.record.id"
           :spec-id="spec.record.id"
-          :refresh-key="[snapshot?.revision, progress?.evidenceDigest, progress?.status].join(':')"
+          :project-id="spec.record.projectId"
+          :progress="progress"
+          :round="remoteRound"
+          :issue-source="issueSource"
+          :issue-number="issueNumber"
           :enabled="spec.record.active && project?.record.active === true && sourceUsable"
           @refresh="refresh"
-          @waiting="waitingForSharedGoal = $event"
+          @round="setQuery({ round: $event, issueSource: undefined, issueNumber: undefined, adopted: undefined })"
+          @adopted="setQuery({ tab: undefined, adopted: $event })"
+          @permission="remoteCanWrite = $event"
+          @outcome="remoteOutcome = $event"
         />
         <LifecycleOverview
-          v-if="tab === 'lifecycle' || lifecycleDirty"
+          v-if="tab === 'lifecycle' && !historicalRound || lifecycleDirty"
           :key="spec.record.id"
           :active="tab === 'lifecycle'"
           :spec-id="spec.record.id"
@@ -413,6 +467,8 @@ async function copyPath(path: string) {
           :spec-digest="spec.content.artifactDigest"
           :registration-active="spec.record.active && project?.record.active !== false"
           :source-usable="sourceUsable"
+          :remote-can-write="remoteCanWrite"
+          :remote-outcome="remoteOutcome"
           :progress="progress"
           :waiting-for-shared-goal="waitingForSharedGoal"
           :initial-stage="selectedStage"
@@ -424,6 +480,24 @@ async function copyPath(path: string) {
           @saved="refresh()"
           @confirm-content="tab = 'content'"
         />
+        <Collapsible
+          v-if="tab === 'lifecycle'"
+          v-model:open="legacyLifecycleOpen"
+          class="personal-lifecycle"
+        >
+          <CollapsibleTrigger>{{ issueManaged || historicalRound ? '切换前的 Git 同步记录' : 'Git 分支同步' }}</CollapsibleTrigger>
+          <CollapsibleContent>
+            <LifecycleSync
+              :spec-id="spec.record.id"
+              :round="remoteRound"
+              :refresh-key="[snapshot?.revision, progress?.evidenceDigest, progress?.status].join(':')"
+              :enabled="!issueManaged && !historicalRound && spec.record.active && project?.record.active === true && sourceUsable"
+              :archived="issueManaged || historicalRound"
+              @refresh="refresh"
+              @waiting="waitingForSharedGoal = $event && !issueManaged"
+            />
+          </CollapsibleContent>
+        </Collapsible>
         <Collapsible
           v-model:open="personalLifecycleOpen"
           class="personal-lifecycle"

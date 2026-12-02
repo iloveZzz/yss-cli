@@ -9,6 +9,7 @@ import { Empty, EmptyDescription } from '@/components/ui/empty'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { IssueDetail, IssueProblem, IssueSource } from '@/services/workbench-issues'
+import { lookupIssueRound, roundLabels, type IssueRoundMatch } from '@/services/workbench-issue-lifecycle'
 import { issueDate, issueUrl, platformLabels, problemTitle, retryReadLabel, sourceHost } from '../schemas/issues'
 import { renderIssueMarkdown } from '../schemas/markdown'
 import IssueState from './IssueState.vue'
@@ -29,6 +30,29 @@ const original = computed(() => {
 })
 const body = computed(() => result.value?.body ?? '')
 const preview = computed(() => body.value.trim() ? renderIssueMarkdown(body.value, original.value) : '')
+const lifecycle = ref<IssueRoundMatch>()
+const lifecycleProblem = ref('')
+watch([() => props.source?.id, () => result.value?.number, () => result.value?.identity], async ([source, number], _, onCleanup) => {
+  lifecycle.value = undefined
+  lifecycleProblem.value = ''
+  if (!source || !number) return
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  try {
+    const round = await lookupIssueRound(source, number, request.signal)
+    if (!request.signal.aborted) lifecycle.value = round
+  } catch {
+    if (!request.signal.aborted) lifecycleProblem.value = '暂时无法核对关联的 Spec 轮次。'
+  }
+}, { immediate: true })
+const specRound = computed(() => {
+  const match = lifecycle.value
+  if (!match?.specId || !match.summary || !props.source) return
+  return {
+    path: `/specs/${encodeURIComponent(match.specId)}`,
+    query: { tab: 'lifecycle', round: match.summary.round, issueSource: props.source.id, issueNumber: String(match.summary.issue.number) },
+  }
+})
 
 watch(() => props.reader?.number, () => { mode.value = 'preview' })
 
@@ -85,6 +109,19 @@ function retry() {
           </Button>
         </Alert>
         <section v-else-if="result" aria-labelledby="issue-body-heading">
+          <div v-if="lifecycle?.summary || lifecycle?.problem || lifecycleProblem" class="mb-4 grid gap-1 rounded-md border p-3 text-sm">
+            <p v-if="lifecycle?.scope" class="break-words font-medium">Spec · {{ lifecycle.scope.source.path }}</p>
+            <p v-if="lifecycle?.scope?.requirementVersion" class="text-muted-foreground">本工单同时承载需求 · 采用版本 {{ lifecycle.scope.requirementVersion.slice(0, 12) }}</p>
+            <p v-if="lifecycle?.summary?.state" class="text-muted-foreground">轮次状态 · {{ roundLabels[lifecycle.summary.state] }}</p>
+            <p v-if="lifecycle?.problem || lifecycleProblem" class="text-muted-foreground">{{ lifecycle?.problem || lifecycleProblem }}</p>
+            <div class="flex flex-wrap gap-x-4">
+              <RouterLink v-if="specRound" class="text-link" :to="specRound" @click="emit('close')">查看 Spec 轮次</RouterLink>
+              <RouterLink v-if="specRound && lifecycle?.adoptedAvailable && lifecycle.scope" class="text-link"
+                :to="{ path: specRound.path, query: { ...specRound.query, tab: undefined, adopted: lifecycle.scope.adopted } }" @click="emit('close')">查看采用的 Spec</RouterLink>
+              <RouterLink v-if="!specRound && lifecycle?.summary && lifecycle.projectId" class="text-link"
+                :to="`/projects/${encodeURIComponent(lifecycle.projectId)}`" @click="emit('close')">打开来源工程</RouterLink>
+            </div>
+          </div>
           <Tabs v-if="body.trim()" v-model="mode" class="gap-0" activation-mode="manual">
             <div class="reader-body-bar">
               <h3 id="issue-body-heading">正文</h3>

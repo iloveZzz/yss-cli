@@ -58,7 +58,7 @@ enum IssueBasis {
 pub(in crate::workbench) struct IssueSource {
     pub(in crate::workbench) id: String,
     pub(in crate::workbench) repository: Repository,
-    project_id: String,
+    pub(in crate::workbench) project_id: String,
     project_name: String,
     basis: IssueBasis,
 }
@@ -303,7 +303,14 @@ fn tracker_repository(fields: &Map<String, Value>) -> SourceResult<Option<Reposi
 }
 
 fn read_tracker(project: &ProjectRecord) -> SourceResult<Option<Repository>> {
-    let root = Root::open(Path::new(&project.root_path)).map_err(|_| UNREADABLE_TRACKER)?;
+    read_tracker_fields(Path::new(&project.root_path))?
+        .map(|fields| tracker_repository(&fields))
+        .transpose()
+        .map(Option::flatten)
+}
+
+fn read_tracker_fields(project: &Path) -> SourceResult<Option<Map<String, Value>>> {
+    let root = Root::open(project).map_err(|_| UNREADABLE_TRACKER)?;
     let path = RelPath::new(ISSUE_TRACKER_PATH).map_err(|_| UNREADABLE_TRACKER)?;
     match root.is_link(&path).map_err(|_| UNREADABLE_TRACKER)? {
         None => return Ok(None),
@@ -314,7 +321,38 @@ fn read_tracker(project: &ProjectRecord) -> SourceResult<Option<Repository>> {
         .read_checked(&path, 2 * 1024 * 1024)
         .map_err(|_| UNREADABLE_TRACKER)?;
     let source = std::str::from_utf8(&checked.bytes).map_err(|_| UNREADABLE_TRACKER)?;
-    tracker_repository(&tracker_fields(source)?)
+    tracker_fields(source).map(Some)
+}
+
+pub(in crate::workbench) fn lifecycle_labels(
+    project: &Path,
+) -> Result<BTreeMap<crate::workbench::model::Stage, String>> {
+    use crate::workbench::{model::Stage, sources::invalid};
+    let fields = read_tracker_fields(project).map_err(invalid)?;
+    let Some(labels) = fields
+        .as_ref()
+        .and_then(|fields| fields.get("lifecycleLabels"))
+    else {
+        return Ok(Default::default());
+    };
+    let labels: BTreeMap<Stage, String> = serde_json::from_value(labels.clone())
+        .map_err(|_| invalid("tracker.lifecycleLabels 必须按八阶段名称配置"))?;
+    let mut names = std::collections::BTreeSet::new();
+    for (stage, label) in &labels {
+        if *stage == Stage::Unmarked
+            || label.is_empty()
+            || label.trim() != label
+            || label.chars().count() > 80
+            || label.contains(',')
+            || label.chars().any(char::is_control)
+            || !names.insert(label.to_ascii_lowercase())
+        {
+            return Err(invalid(
+                "tracker.lifecycleLabels 的标签名称为空、重复或无效",
+            ));
+        }
+    }
+    Ok(labels)
 }
 
 fn unique_remote(remotes: &[Remote], instances: &Instances) -> SourceResult<Repository> {

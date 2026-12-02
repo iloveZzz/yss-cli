@@ -260,6 +260,8 @@ fn submit_observation(manager: &JobManager, link_id: &str) -> Result<()> {
         store.put_record("externalLink", link_id, &link)?;
     }
     let reports = observation_reports(&snapshot, records, goal, &link, &project_id);
+    let last = reports.last().map(|report| report.id.clone());
+    let goal_version = goal.goal_version.clone();
     for input in reports {
         let expected_revision = store.state().revision;
         service::mutate(
@@ -271,6 +273,38 @@ fn submit_observation(manager: &JobManager, link_id: &str) -> Result<()> {
                 action: Action::ReportProgress { input },
             },
         )?;
+    }
+    if let Some(last) = last
+        && super::issue_lifecycle::uses_issue(&mut store, spec_id)?
+    {
+        let mut active = None;
+        for job in store
+            .records::<super::jobs::JobRecord>("job")?
+            .into_iter()
+            .filter(|job| job.status == "running" && job.agent_spec_id.as_deref() == Some(spec_id))
+        {
+            if let Some(run_id) = job.agent_run_id
+                && let Some(run) = store.record::<super::agent::AgentRun>("agentRun", &run_id)?
+                && run.job_id == job.id
+                && run.goal_version.as_deref() == Some(&goal_version)
+            {
+                active = Some(job.id);
+                break;
+            }
+        }
+        drop(store);
+        if let Some(job) = active {
+            let key = format!("tracking-{job}-{last}");
+            // Reports are already saved. The admitted Agent is the only
+            // reason to publish from background CI observation.
+            super::issue_lifecycle::reconcile_authorized(
+                &manager.store,
+                spec_id,
+                Some(&goal_version),
+                &key,
+                &Cancellation::new(),
+            )?;
+        }
     }
     Ok(())
 }

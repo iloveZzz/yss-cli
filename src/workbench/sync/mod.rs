@@ -108,9 +108,9 @@ fn changed(message: &str) -> YssError {
 type OperationKey = (PathBuf, String);
 static OPERATIONS: OnceLock<Mutex<BTreeSet<OperationKey>>> = OnceLock::new();
 
-struct Operation(OperationKey);
+pub(super) struct Operation(OperationKey);
 impl Operation {
-    fn start(path: &Path, id: &str) -> Result<Self> {
+    pub(super) fn start(path: &Path, id: &str) -> Result<Self> {
         let key = (path.to_owned(), id.into());
         let active = OPERATIONS.get_or_init(Default::default);
         if !active
@@ -1107,6 +1107,8 @@ fn resolve(
             evidence_digest,
             source: source.into(),
             decision: selected_decision.confirmation.decision,
+            expected_remote_version: None,
+            shared_reason: None,
         },
         &sources::now(),
     )?;
@@ -1146,6 +1148,11 @@ pub(super) fn execute(
 ) -> Result<Value> {
     let path = jobs::lock_store(store)?.data_dir().to_owned();
     let _operation = Operation::start(&path, id)?;
+    if super::issue_lifecycle::uses_issue(&mut *jobs::lock_store(store)?, id)? {
+        return Err(changed(
+            "本轮已关联远程工单，Git 分支同步记录可在历史中查阅",
+        ));
+    }
     match request {
         Request::Configure { remote, branch } => {
             return configure(&mut *jobs::lock_store(store)?, id, &remote, &branch, cancel);
@@ -1225,5 +1232,21 @@ pub(super) fn execute(
 }
 
 pub(super) fn status(store: &Arc<Mutex<Store>>, id: &str, cancel: &Cancellation) -> Result<Value> {
-    view(&mut *jobs::lock_store(store)?, id, cancel)
+    status_round(store, id, None, cancel)
+}
+
+pub(super) fn status_round(
+    store: &Arc<Mutex<Store>>,
+    id: &str,
+    round: Option<&str>,
+    cancel: &Cancellation,
+) -> Result<Value> {
+    let mut store = jobs::lock_store(store)?;
+    if let Some(archived) = super::issue_lifecycle::archived_git(&mut store, id, round)? {
+        return Ok(archived);
+    }
+    if round.is_some() {
+        return Err(sources::missing("本机尚未留存该轮的 Git 同步记录"));
+    }
+    view(&mut store, id, cancel)
 }

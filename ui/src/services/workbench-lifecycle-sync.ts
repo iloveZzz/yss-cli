@@ -90,7 +90,8 @@ type Change = { kind: 'configure'; remote: string; branch: string }
   | { kind: 'resolve'; token: string; selected: string; source: string }
 
 const route = (id: string) => `/api/specs/${encodeURIComponent(id)}/lifecycle-sync`
-export const readLifecycleSync = (id: string, signal?: AbortSignal) => apiRequest<SyncStatus>(route(id), { signal })
+export const readLifecycleSync = (id: string, signal?: AbortSignal, round?: string) =>
+  apiRequest<SyncStatus>(`${route(id)}${round ? `?round=${encodeURIComponent(round)}` : ''}`, { signal })
 export const previewLifecycleSync = (id: string, signal?: AbortSignal) =>
   apiRequest<SyncPreview>(route(id), { body: { kind: 'preview' }, signal })
 export const changeLifecycleSync = (id: string, body: Change) =>

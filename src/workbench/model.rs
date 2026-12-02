@@ -492,6 +492,8 @@ pub struct MutationRequest {
 #[serde(rename_all = "camelCase")]
 pub struct MutationResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_issue: Option<super::issue_lifecycle::UpdateReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmation: Option<ConfirmationRecord>,
     #[serde(default)]
     pub response_id: Option<String>,

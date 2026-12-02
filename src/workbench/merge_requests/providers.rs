@@ -399,6 +399,32 @@ pub(in crate::workbench) fn get(
     path: &str,
     cancel: &Cancellation,
 ) -> Result<Response> {
+    request(repo, path, "GET", None, cancel)
+}
+
+pub(in crate::workbench) fn write(
+    repo: &Repository,
+    path: &str,
+    method: &str,
+    body: &Value,
+    cancel: &Cancellation,
+) -> Result<Response> {
+    if !matches!(method, "POST" | "PATCH" | "PUT" | "DELETE") {
+        return Err(malformed());
+    }
+    let input = (!body.is_null())
+        .then(|| serde_json::to_vec(body).map_err(|_| malformed()))
+        .transpose()?;
+    request(repo, path, method, input, cancel)
+}
+
+fn request(
+    repo: &Repository,
+    path: &str,
+    method: &str,
+    input: Option<Vec<u8>>,
+    cancel: &Cancellation,
+) -> Result<Response> {
     let url = Url::parse(&repo.origin).map_err(|_| malformed())?;
     if configured_origin(&repo.origin, "https").as_deref() != Some(&repo.origin) {
         return Err(malformed());
@@ -479,7 +505,7 @@ pub(in crate::workbench) fn get(
             "--hostname",
             hostname,
             "--method",
-            "GET",
+            method,
             "--include",
         ])
         .arg(format!("{api}/{path}"))
@@ -495,18 +521,24 @@ pub(in crate::workbench) fn get(
         .env_remove("GLAB_DEBUG_HTTP")
         .env_remove("GIT_TRACE")
         .env_remove("GIT_TRACE_CURL");
-    let (exit, stdout, stderr) = process::capture_command(command, cancel, REQUEST_TIMEOUT)?;
+    let (exit, stdout, stderr) = if let Some(input) = input {
+        command.args(["--input", "-"]);
+        process::capture_command_with_input(command, input, cancel, REQUEST_TIMEOUT)?
+    } else {
+        process::capture_command(command, cancel, REQUEST_TIMEOUT)?
+    };
     let stdout = std::str::from_utf8(&stdout).map_err(|_| malformed())?;
     let (headers, body) = response_parts(stdout);
     let status = headers
         .lines()
         .next()
+        .filter(|line| line.starts_with("HTTP/"))
         .and_then(|line| line.split_ascii_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok());
     if !exit.success() || status.is_some_and(|code| !(200..300).contains(&code)) {
         // Authenticated CLI diagnostics and response headers can contain secrets.
         let stderr = String::from_utf8_lossy(&stderr).to_ascii_lowercase();
-        let status = status.or_else(|| {
+        let classified_status = status.or_else(|| {
             stderr.rsplit("http ").find_map(|tail| {
                 let code = tail.get(..3)?.parse::<u16>().ok()?;
                 ((400..600).contains(&code)
@@ -515,11 +547,19 @@ pub(in crate::workbench) fn get(
             })
         });
         let diagnostics = format!("{}\n{stderr}", body.to_ascii_lowercase());
-        return Err(request_failure(status, headers, &diagnostics));
+        let error = request_failure(classified_status, headers, &diagnostics);
+        return Err(match status {
+            Some(code) => error.context("httpResponseStatus", code),
+            None => error,
+        });
     }
     Ok(Response {
         headers: headers.into(),
-        body: serde_json::from_str(body).map_err(|_| malformed())?,
+        body: if status == Some(204) && body.trim().is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(body).map_err(|_| malformed())?
+        },
         api_origin,
     })
 }

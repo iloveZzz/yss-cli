@@ -171,6 +171,21 @@ fn send(
         .as_ref()
         .map(|action| super::service::mutation_digest(action, &None))
         .transpose()?;
+    let client = client(Duration::from_secs(30))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(send_local(
+        client,
+        session,
+        action,
+        registration,
+        request_id,
+        request_digest,
+    ))
+}
+
+fn client(timeout: Duration) -> Result<reqwest::Client> {
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -178,67 +193,153 @@ fn send(
     .map_err(|_| invalid("本地请求配置失败"))?
     .with_root_certificates(rustls::RootCertStore::empty())
     .with_no_client_auth();
-    let client = reqwest::Client::builder()
+    reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(2))
-        .timeout(Duration::from_secs(30))
+        .timeout(timeout)
         .use_preconfigured_tls(tls)
         .build()
-        .map_err(|_| invalid("无法创建本地工作台连接"))?;
+        .map_err(|_| invalid("无法创建本地工作台连接"))
+}
+
+async fn send_local(
+    client: reqwest::Client,
+    session: Session,
+    action: Option<Action>,
+    registration: Option<(&str, &str)>,
+    request_id: Option<&str>,
+    request_digest: Option<String>,
+) -> Result<Option<MutationResult>> {
+    let base = session.origin.trim_end_matches('/');
+    let response = client
+        .get(format!("{base}/api/snapshot"))
+        .bearer_auth(&session.token)
+        .send()
+        .await;
+    let response = match response {
+        Ok(response) => response,
+        Err(error) if error.is_connect() => return Ok(None),
+        Err(_) => {
+            return Err(YssError::new(
+                ErrorCode::Network,
+                "无法读取当前工作台状态；未写入",
+            ));
+        }
+    };
+    let snapshot = response_json(response).await?;
+    let revision = snapshot["revision"]
+        .as_u64()
+        .ok_or_else(|| invalid("工作台响应缺少 revision"))?;
+    let (path, body) = if let Some((root, source)) = registration {
+        (
+            "/api/register",
+            json!({"expectedRevision":revision,"rootPath":root,"sourcePath":source}),
+        )
+    } else {
+        (
+            "/api/commands",
+            json!({"expectedRevision":revision,"requestId":request_id,"action":action.ok_or_else(|| invalid("缺少操作"))?}),
+        )
+    };
+    let response = client
+        .post(format!("{base}{path}"))
+        .bearer_auth(&session.token)
+        .header(reqwest::header::ORIGIN, base)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(serde_json::to_vec(&body).map_err(|_| invalid("操作编码失败"))?)
+        .send()
+        .await;
+    let result = match response {
+        Ok(response) => response_json(response).await.and_then(|value| {
+            serde_json::from_value(value).map_err(|_| invalid("工作台操作响应无效；请核对当前记录"))
+        }),
+        Err(_) => Err(YssError::new(ErrorCode::Network, "工作台写入响应中断")),
+    };
+    match result {
+        Ok(result) => return Ok(Some(result)),
+        Err(error) if error.context.contains_key("httpStatus") => return Err(error),
+        Err(_) => {}
+    }
+    if let Some(id) = request_id {
+        let mut receipt_url = reqwest::Url::parse(&format!("{base}/api/receipts"))
+            .map_err(|_| invalid("回执地址无效"))?;
+        receipt_url.query_pairs_mut().append_pair("requestId", id);
+        if let Ok(response) = client
+            .get(receipt_url)
+            .bearer_auth(&session.token)
+            .send()
+            .await
+            && let Ok(receipt) = response_json(response).await
+            && receipt["found"] == true
+        {
+            if receipt["requestDigest"].as_str() != request_digest.as_deref() {
+                return Err(YssError::new(
+                    ErrorCode::Conflict,
+                    "回执对应不同请求内容，请核对原请求 ID",
+                )
+                .context("requestId", id));
+            }
+            let result = serde_json::from_value(receipt["result"].clone())
+                .map_err(|_| invalid("回执格式无效，请核对当前记录"))?;
+            return Ok(Some(result));
+        }
+    }
+    Err(YssError::new(
+        ErrorCode::RecoveryRequired,
+        "工作台写入响应中断；请按请求 ID 核对回执后继续",
+    )
+    .context("requestId", request_id.unwrap_or("")))
+}
+
+pub(crate) fn issue_if_running(
+    data_dir: &Path,
+    spec: &str,
+    round: Option<&str>,
+    request: Option<&super::issue_lifecycle::Request>,
+) -> Result<Option<Value>> {
+    let Some(session) = read(data_dir)? else {
+        return Ok(None);
+    };
+    if spec.is_empty()
+        || spec.len() > 128
+        || !spec
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    {
+        return Err(invalid("实际 Spec ID 无效"));
+    }
+    let client = client(Duration::from_secs(120))?;
+    let origin = session.origin.trim_end_matches('/');
+    let mut url = reqwest::Url::parse(&format!("{origin}/api/specs/{spec}/lifecycle-issue"))
+        .map_err(|_| invalid("工单操作地址无效"))?;
+    if let Some(round) = round {
+        url.query_pairs_mut().append_pair("round", round);
+    }
+    let request = match (request, round) {
+        (Some(request), _) => client
+            .post(url)
+            .header(reqwest::header::ORIGIN, origin)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(serde_json::to_vec(request).map_err(|_| invalid("工单操作编码失败"))?),
+        (None, _) => client.get(url),
+    }
+    .bearer_auth(session.token);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let base = session.origin.trim_end_matches('/');
-        let response = client.get(format!("{base}/api/snapshot")).bearer_auth(&session.token).send().await;
-        let response = match response {
+        let response = match request.send().await {
             Ok(response) => response,
             Err(error) if error.is_connect() => return Ok(None),
-            Err(_) => return Err(YssError::new(ErrorCode::Network, "无法读取当前工作台状态；未写入")),
-        };
-        let snapshot = response_json(response).await?;
-        let revision = snapshot["revision"].as_u64().ok_or_else(|| invalid("工作台响应缺少 revision"))?;
-        let (path, body) = if let Some((root, source)) = registration {
-            ("/api/register", json!({"expectedRevision":revision,"rootPath":root,"sourcePath":source}))
-        } else {
-            ("/api/commands", json!({"expectedRevision":revision,"requestId":request_id,"action":action.ok_or_else(|| invalid("缺少操作"))?}))
-        };
-        let response = client.post(format!("{base}{path}")).bearer_auth(&session.token)
-            .header(reqwest::header::ORIGIN, base).header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(serde_json::to_vec(&body).map_err(|_| invalid("操作编码失败"))?).send().await
-            ;
-        let result = match response {
-            Ok(response) => response_json(response).await.and_then(|value| {
-                serde_json::from_value(value)
-                    .map_err(|_| invalid("工作台操作响应无效；请核对当前记录"))
-            }),
-            Err(_) => Err(YssError::new(ErrorCode::Network, "工作台写入响应中断")),
-        };
-        match result {
-            Ok(result) => return Ok(Some(result)),
-            Err(error) if error.context.contains_key("httpStatus") => return Err(error),
-            Err(_) => {}
-        }
-        if let Some(id) = request_id {
-            let mut receipt_url = reqwest::Url::parse(&format!("{base}/api/receipts"))
-                .map_err(|_| invalid("回执地址无效"))?;
-            receipt_url.query_pairs_mut().append_pair("requestId", id);
-            if let Ok(response) = client.get(receipt_url).bearer_auth(&session.token).send().await
-                && let Ok(receipt) = response_json(response).await
-                && receipt["found"] == true
-            {
-                if receipt["requestDigest"].as_str() != request_digest.as_deref() {
-                    return Err(YssError::new(ErrorCode::Conflict, "回执对应不同请求内容，请核对原请求 ID")
-                        .context("requestId", id));
-                }
-                let result = serde_json::from_value(receipt["result"].clone())
-                    .map_err(|_| invalid("回执格式无效，请核对当前记录"))?;
-                return Ok(Some(result));
+            Err(_) => {
+                return Err(YssError::new(
+                    ErrorCode::RecoveryRequired,
+                    "工作台工单响应中断，请核对本次操作后再试",
+                ));
             }
-        }
-        Err(YssError::new(ErrorCode::RecoveryRequired, "工作台写入响应中断；请按请求 ID 核对回执后继续")
-            .context("requestId", request_id.unwrap_or("")))
+        };
+        Ok(Some(response_json(response).await?))
     })
 }
 

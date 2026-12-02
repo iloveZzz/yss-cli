@@ -17,6 +17,7 @@
 | 查询任务和生命周期 | `workbench snapshot` / `query` / `lifecycle` | 已纳管记录 |
 | 核实单个 Spec 状态 | `workbench spec-status` | 登记来源、内容确认、问题和有效进度 |
 | 核实生命周期状态 | `workbench lifecycle-status` | 已登记目标、有效阶段、证据与确认 |
+| 管理远程生命周期工单 | `workbench lifecycle-issue` | 对应一个 Spec 轮次的 GitHub Issue 或 GitLab 工作项 |
 | 获取状态建议 | `workbench recommend-status` | 自动建议生命周期状态、阶段和下一步 |
 | 自动核实并确认 | `workbench lifecycle-auto-confirm` | 为已保存且仍有效的阶段证据补记确认 |
 | 记录人工决定 | `workbench lifecycle-confirm` | 记录用户明确作出的确认或退回 |
@@ -264,6 +265,24 @@ yss workbench lifecycle-status --spec-id "$YSS_SPEC_ID" --json
 ```
 
 `lifecycle-status` 按登记的 Spec ID 读取当前生命周期，沿用原工作台的数据目录。JSON 信封的 `command` 为 `workbench.lifecycle-status`。在 `result` 查看 `sourceHealth`、`sourceMessage` 和 `contentStatus`，在 `result.progress` 查看目标 `goal`、目标版本 `goalVersion`、整体状态 `status`、证据适用性 `validity`、提醒 `attention` 和证据摘要 `evidenceDigest`。各 `stages` 项提供阶段范围、进度、证据及确认记录。存在可自动确认的阶段时，`autoConfirmableStages` 会列出这些阶段。通过 `lifecycle --spec <SpecID> --json` 可查看完整任务、阶段记录和历史。
+
+### 通过远程工单管理生命周期
+
+在「规格管理 → Spec 详情 → 生命周期」设置本轮目标，从已配置的工单仓库预览范围并关联现有工单。没有合适工单时，可明确新建并关联。工单绑定读回成功后，该轮的共享结果从工单读取，切换前的 Git 分支同步记录可在历史中查阅。未绑定轮次继续使用本机进展和已有 Git 同步。
+
+使用工作台现有的 `gh` 或 `glab` 登录。拥有工单管理权限的账号可绑定和更新，读取权限决定可见的工单和记录。需要同步项目现有阶段标签时，在项目 `.template-spec/agents/issue-tracker.md` 的 `tracker.lifecycleLabels` 按阶段配置实际标签名称。例如 `implementation: yss:implementation`。工作台在绑定预览中显示这些标签，以便核对共享范围。
+
+```sh
+yss workbench lifecycle-issue --spec-id "$YSS_SPEC_ID" --help
+yss workbench lifecycle-issue --spec-id "$YSS_SPEC_ID" --json
+yss workbench lifecycle-issue --spec-id "$YSS_SPEC_ID" --round "$YSS_ROUND" --json
+```
+
+带 `--input` 时可查询 `sources`、预览 `preview`、绑定 `bind`、明确建票 `previewCreate` 与 `create`，或在已结束轮次使用 `previewNext` 与 `openNext` 选择另一条工单。预览返回的 `token` 带入相应提交。人工决定和重新核实使用读回的 `version`。写入中断时沿用原 `requestId` 和原输入，或使用 `resumePending`。
+
+已绑定轮次沿用 `lifecycle-confirm` 或 `progress cancel-goal` 时，通过 `--expected-remote-version` 提交做决定前核对的版本。通过 `progress confirm` 上报时使用 JSON 字段 `expectedRemoteVersion`。退回时填写明确可共享的原因，分别使用 `--shared-reason` 或 `sharedReason`。
+
+工作台已登记事项的 `workbench progress report` 和 `progress reconcile` 仍可保存本机事实。绑定后，`result.remoteIssue` 提供远程读回或待核对原因。直接在平台调整开关或受管标签会在工作台显示差异，保留最近经 YSS 核对的结果。
 
 ### 自动获取生命周期状态建议
 

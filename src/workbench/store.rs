@@ -652,7 +652,9 @@ impl Store {
                 super::progress::RECORD_KINDS.contains(&write.kind.as_str())
                     || matches!(
                         write.kind.as_str(),
-                        super::materials::SNAPSHOTS | super::materials::REVIEWS
+                        super::materials::SNAPSHOTS
+                            | super::materials::REVIEWS
+                            | super::issue_lifecycle::BINDINGS
                     )
             }) {
                 self.projection_generation = self.projection_generation.wrapping_add(1);

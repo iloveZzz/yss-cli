@@ -94,6 +94,7 @@ impl Command {
                 Some(WorkbenchCommand::SpecStatus { .. }) => "workbench.spec-status",
                 Some(WorkbenchCommand::Impact { .. }) => "workbench.impact",
                 Some(WorkbenchCommand::LifecycleStatus { .. }) => "workbench.lifecycle-status",
+                Some(WorkbenchCommand::LifecycleIssue { .. }) => "workbench.lifecycle-issue",
                 Some(WorkbenchCommand::LifecycleConfirm(_)) => "workbench.lifecycle-confirm",
                 Some(WorkbenchCommand::LifecycleAutoConfirm { .. }) => {
                     "workbench.lifecycle-auto-confirm"
@@ -222,6 +223,15 @@ pub enum WorkbenchCommand {
         #[arg(long, help = "已登记的实际 Spec ID")]
         spec_id: String,
     },
+    #[command(about = "读取远程工单轮次或提交经核对的绑定、推进和人工决定", after_help = WORKBENCH_ISSUE_HELP)]
+    LifecycleIssue {
+        #[arg(long, help = "已登记的实际 Spec ID")]
+        spec_id: String,
+        #[arg(long, conflicts_with = "input", help = "只读查看指定历史轮次")]
+        round: Option<String>,
+        #[arg(long, help = "工单操作 JSON 文件，- 从标准输入读取；省略时只读")]
+        input: Option<String>,
+    },
     #[command(
         about = "记录用户对 Spec 生命周期当前范围和证据的明确决定",
         after_help = WORKBENCH_LIFECYCLE_CONFIRM_HELP
@@ -287,6 +297,8 @@ pub enum WorkbenchProgressCommand {
         goal_version: String,
         #[arg(long, help = "取消本轮的原因")]
         reason: String,
+        #[arg(long, help = "已绑定时填写用户实际读回的工单 version")]
+        expected_remote_version: Option<String>,
         #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
         request_id: String,
     },
@@ -442,6 +454,19 @@ const WORKBENCH_PROGRESS_HELP: &str = r#"先用 yss workbench lifecycle --spec "
 使用自定义目录时，每条命令都在 workbench 后加原 --data-dir。
 写入时用稳定的 --request-id，同一写入重试沿用原 ID 和原输入。"#;
 
+const WORKBENCH_ISSUE_HELP: &str = r#"读取、预览和写入使用相同的 Spec ID 与数据目录。
+  yss workbench lifecycle-issue --spec-id "<实际 Spec ID>" --json
+
+预览已有工单的 JSON：
+  {"kind":"preview","sourceId":"<工单来源 ID>","number":184}
+确认预览返回的范围后提交：
+  {"kind":"bind","sourceId":"<同一工单来源 ID>","number":184,"token":"<预览的 token>","requestId":"<稳定请求 ID>"}
+核实使用本次读取返回的 version：
+  {"kind":"verify","version":"<当前远程版本>","requestId":"<稳定请求 ID>"}
+回执中断后沿用同一请求 ID，或提交 {"kind":"resumePending"} 核对待回读操作。
+取消使用 kind=cancel、当前 version、requestId 和经确认可共享的 reason。
+把 JSON 保存为文件或通过标准输入传给 --input。省略 --input 只读取平台结果。"#;
+
 const PROGRESS_SET_GOAL_HELP: &str = r#"先运行 yss workbench lifecycle --spec "<实际 Spec ID>" --json。
 使用自定义目录时，每条命令都在 workbench 后加原 --data-dir。
 specId 取 result.spec.record.id，specDigest 取 result.spec.content.artifactDigest。
@@ -589,6 +614,10 @@ pub struct LifecycleConfirmArgs {
     source: String,
     #[arg(long, value_enum, help = "用户已明确给出的确认或退回决定")]
     decision: ConfirmationDecision,
+    #[arg(long, help = "已绑定时填写用户实际读回的工单 version")]
+    expected_remote_version: Option<String>,
+    #[arg(long, help = "明确提交到工单的退回或确认原因")]
+    shared_reason: Option<String>,
     #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
     request_id: String,
 }
@@ -617,6 +646,8 @@ impl LifecycleConfirmArgs {
                     evidence_digest: self.evidence_digest.clone(),
                     source: self.source.clone(),
                     decision: self.decision,
+                    expected_remote_version: self.expected_remote_version.clone(),
+                    shared_reason: self.shared_reason.clone(),
                 },
             },
             self.request_id.clone(),
@@ -695,6 +726,7 @@ fn progress_action(
             spec_id,
             goal_version,
             reason,
+            expected_remote_version,
             request_id,
         } => (
             Action::CancelLifecycleGoal {
@@ -703,6 +735,7 @@ fn progress_action(
                     goal_version: goal_version.clone(),
                     reason: reason.clone(),
                     source: Some("CLI".into()),
+                    expected_remote_version: expected_remote_version.clone(),
                 },
             },
             request_id.clone(),
@@ -1031,6 +1064,42 @@ fn dispatch<'a>(
         Command::Workbench(args) => {
             let path = crate::workbench::store::resolve_data_dir(args.data_dir.as_deref())?;
             match &args.command {
+                Some(WorkbenchCommand::LifecycleIssue {
+                    spec_id,
+                    round,
+                    input,
+                }) => {
+                    let request = input
+                        .as_deref()
+                        .map(|input| {
+                            progress_input(input, "yss workbench lifecycle-issue --help", &["kind"])
+                        })
+                        .transpose()?;
+                    if let Some(result) = crate::workbench::session::issue_if_running(
+                        &path,
+                        spec_id,
+                        round.as_deref(),
+                        request.as_ref(),
+                    )? {
+                        return Ok(Report::WorkbenchStatus(result));
+                    }
+                    let store = std::sync::Arc::new(std::sync::Mutex::new(
+                        crate::workbench::store::Store::open(&path)?,
+                    ));
+                    let result = if let Some(request) = request {
+                        crate::workbench::issue_lifecycle::execute(
+                            &store, spec_id, request, cancel,
+                        )?
+                    } else {
+                        crate::workbench::issue_lifecycle::read(
+                            &store,
+                            spec_id,
+                            round.as_deref(),
+                            cancel,
+                        )?
+                    };
+                    return Ok(Report::WorkbenchStatus(result));
+                }
                 Some(WorkbenchCommand::Progress(WorkbenchProgressCommand::ObserveInputs {
                     project,
                     paths,
@@ -1074,16 +1143,18 @@ fn dispatch<'a>(
                     )? {
                         return Ok(Report::WorkbenchMutation(result));
                     }
-                    let mut store = crate::workbench::store::Store::open(&path)?;
+                    let store = crate::workbench::store::Store::open(&path)?;
                     let expected_revision = store.state().revision;
-                    let result = crate::workbench::service::mutate(
-                        &mut store,
+                    let store = std::sync::Arc::new(std::sync::Mutex::new(store));
+                    let result = crate::workbench::issue_lifecycle::mutate_authorized(
+                        &store,
                         crate::workbench::model::MutationRequest {
                             expected_revision,
                             expected_target: None,
                             request_id: Some(request_id),
                             action,
                         },
+                        cancel,
                     )?;
                     return Ok(Report::WorkbenchMutation(result));
                 }

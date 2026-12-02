@@ -18,6 +18,7 @@ pub use super::agent::activity::{RunActivity, read_activities};
 pub(super) struct RoundBinding {
     stage: Stage,
     goal: GoalRecord,
+    remote_issue: Option<super::issue_lifecycle::Summary>,
 }
 
 impl RoundBinding {
@@ -66,7 +67,9 @@ pub(super) fn select_binding(
     expectation: Option<&GoalExpectation>,
     cancel: &Cancellation,
 ) -> Result<Option<RoundBinding>> {
-    let snapshot = service::snapshot_for_spec(store, spec_id, cancel)?;
+    let raw = store.capture_read_records(&[super::issue_lifecycle::BINDINGS])?;
+    let mut snapshot = service::snapshot_for_spec(store, spec_id, cancel)?;
+    super::issue_lifecycle::apply_projection(&mut snapshot, &raw)?;
     select_snapshot_binding(&snapshot, spec_id, requested, expected_version, expectation)
 }
 
@@ -134,6 +137,7 @@ pub(super) fn select_snapshot_binding(
     Ok(Some(RoundBinding {
         stage,
         goal: goal.clone(),
+        remote_issue: summary.remote_issue.clone(),
     }))
 }
 
@@ -195,6 +199,7 @@ pub(super) fn run_context(run: &AgentRun, binding: Option<&RoundBinding>) -> Str
             "specDigest": goal.goal.spec_digest,
             "scope": goal.goal.scope,
             "target": goal.goal.target,
+            "remoteIssue": binding.remote_issue,
             "acceptanceRefs": goal.goal.acceptance_refs,
             "participatingProjectIds": run.project_ids,
         });

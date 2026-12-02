@@ -513,12 +513,12 @@ async fn dispatch(server: Server, request: Request) -> Response {
             let mut request: MutationRequest =
                 codec::decode_json(&bytes, limits).map_err(decode_error)?;
             service::set_workbench_origin(&mut request.action);
-            let mut store = server
-                .store
-                .lock()
-                .map_err(|_| YssError::new(ErrorCode::Io, "数据锁失效，请重启"))?;
-            return serde_json::to_value(service::mutate(&mut store, request)?)
-                .map_err(|_| YssError::new(ErrorCode::Io, "响应编码失败"));
+            return serde_json::to_value(super::issue_lifecycle::mutate_authorized(
+                &server.store,
+                request,
+                &server.cancel,
+            )?)
+            .map_err(|_| YssError::new(ErrorCode::Io, "响应编码失败"));
         }
         let state = server
             .store

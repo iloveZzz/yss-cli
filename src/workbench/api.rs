@@ -600,8 +600,38 @@ impl PlatformApi {
             ("GET", ["api", "projects", id, "directory-status"]) => encode(
                 read_model::read_project_directory_status(&self.jobs.store, id)?,
             )?,
-            ("GET", ["api", "specs", id, "lifecycle-sync"]) => {
-                sync::status(&self.jobs.store, id, &self.cancel)?
+            ("GET", ["api", "specs", id, "lifecycle-sync"]) => sync::status_round(
+                &self.jobs.store,
+                id,
+                query.get("round").map(String::as_str),
+                &self.cancel,
+            )?,
+            ("GET", ["api", "specs", id, "lifecycle-issue"]) => {
+                encode(super::issue_lifecycle::status(
+                    &self.jobs.store,
+                    id,
+                    query.get("round").map(String::as_str),
+                    request_cancel.unwrap_or(&self.cancel),
+                )?)?
+            }
+            ("GET", ["api", "specs", id, "lifecycle-adopted"]) => {
+                encode(super::issue_lifecycle::adopted_document(
+                    &self.jobs.store,
+                    id,
+                    query.get("digest").map(String::as_str).unwrap_or(""),
+                    query.get("round").map(String::as_str),
+                    request_cancel.unwrap_or(&self.cancel),
+                )?)?
+            }
+            ("POST", ["api", "specs", id, "lifecycle-issue"]) => {
+                super::issue_lifecycle::execute_cached(
+                    &self.jobs.store,
+                    &self.merge_request_sources,
+                    id,
+                    decode(bytes)?,
+                    request_cancel.unwrap_or(&self.cancel),
+                )
+                .map_err(field_error)?
             }
             ("POST", ["api", "specs", id, "lifecycle-sync"]) => sync::execute(
                 &self.jobs.store,
@@ -1014,6 +1044,12 @@ impl PlatformApi {
                 request_cancel.unwrap_or(&self.cancel),
             )?)?,
             ("POST", ["api", "issues", "detail"]) => encode(issues::detail(
+                &self.jobs.store,
+                &self.merge_request_sources,
+                decode(bytes)?,
+                request_cancel.unwrap_or(&self.cancel),
+            )?)?,
+            ("POST", ["api", "issues", "lifecycle"]) => encode(super::issue_lifecycle::lookup(
                 &self.jobs.store,
                 &self.merge_request_sources,
                 decode(bytes)?,

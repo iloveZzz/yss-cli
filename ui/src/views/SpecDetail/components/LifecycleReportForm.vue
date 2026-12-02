@@ -62,7 +62,9 @@ async function save() {
   saving.value = true
   error.value = ''
   try {
-    await submit({ kind: 'reportProgress', input }, snapshot.value?.revision)
+    const result = await submit({ kind: 'reportProgress', input }, snapshot.value?.revision)
+    if (result.remoteIssue?.problem) remoteFeedback.value = `本机已保存。远程工单待核对：${result.remoteIssue.problem}`
+    else remoteFeedback.value = ''
     open.value = false
     id.value = ''
     summary.value = ''
@@ -78,10 +80,12 @@ async function save() {
     saving.value = false
   }
 }
+const remoteFeedback = ref('')
 </script>
 
 <template>
   <Button ref="trigger" type="button" variant="outline" :disabled="disabled || saving" @click="begin">记录进展</Button>
+  <p v-if="remoteFeedback" role="status" class="basis-full text-sm text-muted-foreground">{{ remoteFeedback }}</p>
   <ModalDialog v-model="open" title="记录阶段进展" :busy="saving" :focus-fallback="() => trigger?.$el">
     <form class="grid gap-3 p-4" @submit.prevent="save">
       <p v-if="changedGoal" class="text-sm text-muted-foreground">当前目标已变化，本次报告将保留在打开表单时的原目标。</p>

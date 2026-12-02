@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { Alert } from '@/components/ui/alert'
-import { computed, shallowRef } from 'vue'
+import { computed, shallowRef, useId } from 'vue'
 import { Button } from '@/components/ui/button'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
+import { Textarea } from '@/components/ui/textarea'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import {
   dateLabel,
@@ -24,6 +25,8 @@ const open = shallowRef(false)
 const error = shallowRef('')
 const notice = shallowRef('')
 const input = shallowRef<ConfirmationInput>()
+const reasonId = useId()
+const reason = shallowRef('')
 const title = computed(() => {
   if (props.stage.stage === 'spec') return '人工确认规格范围'
   return props.stage.stage === 'delivery' ? '人工确认最终交付' : '人工确认验收结果'
@@ -42,6 +45,11 @@ const showContent = computed(() =>
   props.stage.confirmationRequired &&
   (props.stage.stage === 'spec' || props.progress.materialReview)
 )
+const canReject = computed(() => Boolean(props.progress.remoteIssue?.version &&
+  props.progress.status !== 'canceled' && props.stage.applicable &&
+  ['spec', 'verification', 'delivery'].includes(props.stage.stage) &&
+  props.stage.confirmation?.decision !== 'reject'))
+const dialogTitle = computed(() => input.value?.decision === 'reject' ? '人工退回' : title.value)
 const verificationHint = computed(() => {
   const { stage, progress } = props
   if (!stage.confirmationRequired || stage.confirmation || progress.materialReview) return ''
@@ -54,9 +62,9 @@ const verificationHint = computed(() => {
   return ''
 })
 let revision = 0
-function begin() {
+function begin(decision: ConfirmationInput['decision'] = 'confirm') {
   const goalVersion = props.progress.goalVersion
-  if (!goalVersion || !canConfirm.value) return
+  if (!goalVersion || (decision === 'confirm' ? !canConfirm.value : !canReject.value)) return
   input.value = {
     specId: props.specId,
     goalVersion,
@@ -64,20 +72,23 @@ function begin() {
     scope: props.progress.goal?.scope ?? '',
     evidenceDigest: props.progress.evidenceDigest,
     source: 'workbench:user-click',
-    decision: 'confirm'
+    decision,
+    expectedRemoteVersion: props.progress.remoteIssue?.version ?? undefined,
   }
   revision = snapshot.value?.revision ?? 0
   error.value = ''
+  reason.value = ''
   open.value = true
 }
 async function confirm() {
   if (!input.value) return
+  const rejecting = input.value.decision === 'reject'
   error.value = ''
   try {
-    await submit({ kind: 'confirmProgress', input: input.value }, revision)
+    await submit({ kind: 'confirmProgress', input: { ...input.value, sharedReason: rejecting ? reason.value : undefined } }, revision)
     open.value = false
     notice.value =
-      props.stage.stage === 'spec'
+      rejecting ? '已读回工单退回决定。' : props.stage.stage === 'spec'
         ? '已记录当前目标规格范围确认。'
         : props.stage.stage === 'delivery'
           ? '已记录用户最终交付确认。'
@@ -95,7 +106,7 @@ async function confirm() {
     {{ stage.confirmation.source }}
   </p>
   <p v-if="notice" role="status" class="confirmation-record">{{ notice }}</p>
-  <div v-if="showContent || canConfirm || verificationHint" class="confirmation-actions">
+  <div v-if="showContent || canConfirm || canReject || verificationHint" class="confirmation-actions">
     <Button
       v-if="showContent"
       type="button"
@@ -109,17 +120,22 @@ async function confirm() {
       type="button"
       variant="outline"
       :disabled="saving"
-      @click="begin"
+      @click="begin()"
     >
       {{ title }}
     </Button>
+    <Button v-if="canReject" type="button" variant="outline" :disabled="saving" @click="begin('reject')">人工退回</Button>
     <span v-if="verificationHint" class="muted">{{ verificationHint }}</span>
   </div>
-  <ModalDialog v-model="open" :title="title" :busy="saving">
+  <ModalDialog v-model="open" :title="dialogTitle" :busy="saving">
     <form class="form-stack" @submit.prevent="confirm">
       <p>{{ input?.scope }}</p>
       <p>此次确认将绑定当前目标版本和凭证组合，并记录本次用户点击。</p>
       <code class="confirmation-version">{{ input?.goalVersion }}</code>
+      <template v-if="input?.decision === 'reject'">
+        <label :for="reasonId" class="text-sm font-medium">工单共享原因</label>
+        <Textarea :id="reasonId" v-model="reason" maxlength="400" required autofocus :disabled="saving" />
+      </template>
       <Alert v-if="error" role="alert" class="notice error">
         {{ error }} 请关闭后重新核对当前依据。
       </Alert>
@@ -134,7 +150,7 @@ async function confirm() {
         </Button>
         <Button :disabled="saving">
           <LoadingIndicator :active="saving" />
-          {{ saving ? '正在确认…' : title }}
+          {{ saving ? '正在提交…' : dialogTitle }}
         </Button>
       </div>
     </form>

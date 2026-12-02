@@ -119,6 +119,8 @@ pub struct CancelGoalInput {
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_remote_version: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -296,6 +298,10 @@ pub struct ConfirmationInput {
     pub evidence_digest: String,
     pub source: String,
     pub decision: ConfirmationDecision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_remote_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_reason: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -431,6 +437,8 @@ pub struct ProgressCompletion {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgressSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_issue: Option<super::issue_lifecycle::Summary>,
     pub goal: Option<GoalRecord>,
     pub goal_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1285,12 +1293,24 @@ pub(crate) fn prepare_reopen_goal(
     input: ReopenGoalInput,
     at: &str,
 ) -> Result<CommitEffects> {
+    prepare_new_round(snapshot, records, input, at, false)
+}
+
+pub(super) fn prepare_new_round(
+    snapshot: &Snapshot,
+    records: &ProgressRecords,
+    input: ReopenGoalInput,
+    at: &str,
+    terminal_issue: bool,
+) -> Result<CommitEffects> {
     let spec = spec_view(snapshot, &input.spec_id)?;
     current_goal(records, &input.spec_id, &input.goal_version)?;
-    if !matches!(
-        project_one(snapshot, records, spec).status,
-        Status::Done | Status::Canceled
-    ) {
+    if !terminal_issue
+        && !matches!(
+            project_one(snapshot, records, spec).status,
+            Status::Done | Status::Canceled
+        )
+    {
         return Err(sources::invalid("当前目标尚未结束，无法开启新一轮").context("httpStatus", 409));
     }
     if input.spec_id != input.goal.spec_id {
@@ -1322,6 +1342,7 @@ pub(crate) fn prepare_report(
     records: &ProgressRecords,
     input: ProgressReportInput,
     at: &str,
+    remote_canceled: bool,
 ) -> Result<CommitEffects> {
     let spec = spec_view(snapshot, &input.spec_id)?;
     required(&input.id, "进度报告需要幂等标识")?;
@@ -1343,7 +1364,8 @@ pub(crate) fn prepare_report(
                 "报告引用的目标版本不存在。运行 `yss workbench lifecycle --spec <该 Spec ID> --json`，如使用自定义目录，在 `workbench` 后沿用原 `--data-dir`。从 `result.progress.goalVersion` 读取当前目标版本。历史目标可查 `result.progressHistory.goals`。",
             )
         })?;
-    let history_only = is_goal_canceled(records, &input.spec_id, &input.goal_version)
+    let history_only = remote_canceled
+        || is_goal_canceled(records, &input.spec_id, &input.goal_version)
         || goal(records, &input.spec_id)
             .is_none_or(|current| current.goal_version != input.goal_version);
     if input.spec_digest != target.goal.spec_digest {
@@ -1675,6 +1697,8 @@ pub(crate) fn prepare_automatic_confirmations(
                 evidence_digest: summary.evidence_digest.clone(),
                 source: "YSS 自动核实".into(),
                 decision: ConfirmationDecision::Confirm,
+                expected_remote_version: None,
+                shared_reason: None,
             },
         };
         effects
@@ -1712,6 +1736,38 @@ pub fn project(
         .iter()
         .map(|spec| (spec.record.id.clone(), project_one(snapshot, records, spec)))
         .collect()
+}
+
+pub(super) fn project_round(
+    snapshot: &Snapshot,
+    spec_id: &str,
+    round: &str,
+) -> Option<ProgressSummary> {
+    let spec = snapshot
+        .specs
+        .iter()
+        .find(|spec| spec.record.id == spec_id)?;
+    let mut records = snapshot.progress_records.clone();
+    let goal = records
+        .goals
+        .iter()
+        .filter(|goal| goal.goal.spec_id == spec_id && goal_round_id(&records, goal) == round)
+        .max_by_key(|goal| (ordered_time(&goal.created_at), goal.goal_version.as_str()))?;
+    let selected = goal.goal_version.clone();
+    if self::goal(&records, spec_id).is_none_or(|goal| goal.goal_version != selected) {
+        records
+            .current_goals
+            .retain(|record| record.spec_id != spec_id);
+        records.current_goals.push(CurrentGoalRecord {
+            schema_version: 1,
+            spec_id: spec_id.into(),
+            goal_version: selected.clone(),
+        });
+        records
+            .late_reports
+            .retain(|record| record.spec_id != spec_id || record.goal_version != selected);
+    }
+    Some(project_one(snapshot, &records, spec))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3280,7 +3336,7 @@ fn participant_completed(participant: &ParticipantProgress) -> bool {
     matches!(participant.progress, Progress::Done | Progress::Skipped)
         && participant.validity == Validity::Current
 }
-fn stage_completed(stage: &StageSummary) -> bool {
+pub(super) fn stage_completed(stage: &StageSummary) -> bool {
     completed(stage) && stage.participants.iter().all(participant_completed)
 }
 
@@ -3878,6 +3934,7 @@ fn project_one_with_decisions(
         .map(|s| s.blocker.clone())
         .unwrap_or_default();
     ProgressSummary {
+        remote_issue: None,
         goal: goal.cloned(),
         goal_version: goal.map(|g| g.goal_version.clone()),
         round_id: goal.map(|goal| goal_round_id(records, goal)),

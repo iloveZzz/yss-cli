@@ -49,6 +49,7 @@ mod dsh;
 pub mod engineering;
 mod grok;
 pub mod integrations;
+pub mod issue_lifecycle;
 mod issues;
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),

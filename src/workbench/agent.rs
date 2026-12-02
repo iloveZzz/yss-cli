@@ -2378,6 +2378,30 @@ fn execute(
     #[cfg(windows)]
     let mut boundary_pins = None;
     let work = (|| -> Result<Value> {
+        if let Some(version) = bound_version
+            && fork.is_none()
+            && let Some(receipt) = super::issue_lifecycle::reconcile_authorized(
+                &context.store,
+                &spec.id,
+                Some(version),
+                &format!("agent-{}", context.id),
+                &context.cancel,
+            )?
+        {
+            if receipt
+                .summary
+                .as_ref()
+                .is_some_and(|summary| summary.is_canceled())
+            {
+                return Err(YssError::new(
+                    ErrorCode::ConcurrentChange,
+                    "远程工单已确认取消本轮，请重新核对续办范围",
+                ));
+            }
+            if let Some(problem) = receipt.problem {
+                context.emit("lifecycleIssue", json!({"message": problem}))?;
+            }
+        }
         let data_dir = {
             let store = lock_store(&context.store)?;
             store.data_dir().to_path_buf()

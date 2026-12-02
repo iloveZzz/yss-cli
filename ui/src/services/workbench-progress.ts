@@ -1,4 +1,5 @@
 import type { Stage, StageRecord, Status } from './workbench-model'
+import type { RemoteRound } from './workbench-issue-lifecycle'
 
 export type Progress =
   | 'unmarked'
@@ -155,6 +156,8 @@ export interface ConfirmationInput {
   evidenceDigest: string
   source: string
   decision: 'confirm' | 'reject'
+  expectedRemoteVersion?: string
+  sharedReason?: string
 }
 export interface DecisionRecord extends ConfirmationInput {
   origin?: 'automatic' | 'manual'
@@ -240,6 +243,7 @@ export function evidenceSyncKey(evidence: EvidenceSync) {
 }
 
 export interface ProgressSummary {
+  remoteIssue?: RemoteRound | null
   roundId?: string | null
   autoConfirmableStages?: Stage[]
   currentVersions?: ProjectVersion[]

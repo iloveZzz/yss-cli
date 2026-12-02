@@ -13,6 +13,8 @@ use crate::{
 use reqwest::Url;
 use serde_json::Value;
 
+pub(in crate::workbench) mod lifecycle;
+
 const PAGE_SIZE: usize = 25;
 const GITHUB_SEARCH_LIMIT: u64 = 1_000;
 const MAX_NUMBER: u64 = (1 << 53) - 1;
@@ -108,7 +110,11 @@ fn matches_path(actual: &Url, expected: &Url) -> bool {
         && actual.password().is_none()
 }
 
-fn verify_repository(repo: &Repository, endpoint: &Endpoint, cancel: &Cancellation) -> Result<()> {
+fn verified_repository(
+    repo: &Repository,
+    endpoint: &Endpoint,
+    cancel: &Cancellation,
+) -> Result<Value> {
     let value = get(repo, &endpoint.repository, cancel)?.body;
     let (slug_key, url_key) = match repo.platform {
         Platform::Github => ("full_name", "html_url"),
@@ -131,7 +137,7 @@ fn verify_repository(repo: &Repository, endpoint: &Endpoint, cancel: &Cancellati
     if !enabled {
         return Err(read_error("permission", "所选仓库未启用 Issues"));
     }
-    Ok(())
+    Ok(value)
 }
 
 fn is_pull_request(repo: &Repository, value: &Value) -> bool {
@@ -228,7 +234,7 @@ fn access(repo: &Repository, endpoint: &Endpoint, cancel: &Cancellation) -> Resu
     }
     // An empty results array (or one containing only a PR) does not identify the
     // repository if the remote has silently redirected the original path.
-    verify_repository(repo, endpoint, cancel)?;
+    verified_repository(repo, endpoint, cancel)?;
     Ok(None)
 }
 
@@ -285,7 +291,7 @@ pub(super) fn page(
     let response = list(repo, &endpoint, state, query, page, PAGE_SIZE, cancel)?;
     let values = response.body.as_array().ok_or_else(malformed)?;
     if values.is_empty() {
-        verify_repository(repo, &endpoint, cancel)?;
+        verified_repository(repo, &endpoint, cancel)?;
     }
     let mut result = make_page(repo, state, values, &response.headers, page, None)?;
     if repo.platform == Platform::Github

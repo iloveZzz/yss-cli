@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     env,
     ffi::OsStr,
-    io::Read,
+    io::{Read, Write},
     path::PathBuf,
     process::{Command, Stdio},
     sync::mpsc,
@@ -486,14 +486,40 @@ pub fn capture_command(
     capture_command_output(command, cancel, timeout, |_| Ok(()))
 }
 
+pub(crate) fn capture_command_with_input(
+    command: Command,
+    input: Vec<u8>,
+    cancel: &Cancellation,
+    timeout: Duration,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
+    capture_command_inner(command, Some(input), cancel, timeout, |_| Ok(()))
+}
+
 pub(crate) fn capture_command_output(
     command: Command,
     cancel: &Cancellation,
     timeout: Duration,
     on_output: impl FnMut(Option<(bool, &[u8])>) -> Result<()>,
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
+    capture_command_inner(command, None, cancel, timeout, on_output)
+}
+
+fn capture_command_inner(
+    command: Command,
+    input: Option<Vec<u8>>,
+    cancel: &Cancellation,
+    timeout: Duration,
+    on_output: impl FnMut(Option<(bool, &[u8])>) -> Result<()>,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
     let mut buffers = [Vec::new(), Vec::new()];
-    let status = command_output(command, cancel, timeout, Some(&mut buffers), on_output)?;
+    let status = command_output(
+        command,
+        input,
+        cancel,
+        timeout,
+        Some(&mut buffers),
+        on_output,
+    )?;
     let [stdout, stderr] = buffers;
     Ok((status, stdout, stderr))
 }
@@ -504,11 +530,12 @@ pub(crate) fn stream_command_output(
     timeout: Duration,
     on_output: impl FnMut(Option<(bool, &[u8])>) -> Result<()>,
 ) -> Result<std::process::ExitStatus> {
-    command_output(command, cancel, timeout, None, on_output)
+    command_output(command, None, cancel, timeout, None, on_output)
 }
 
 fn command_output(
     mut command: Command,
+    input: Option<Vec<u8>>,
     cancel: &Cancellation,
     timeout: Duration,
     mut buffers: Option<&mut [Vec<u8>; 2]>,
@@ -517,7 +544,11 @@ fn command_output(
     cancel.check()?;
     let program = command.get_program().to_string_lossy().into_owned();
     command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let scope = isolate(&mut command)?;
@@ -530,6 +561,14 @@ fn command_output(
         YssError::new(ErrorCode::NotReady, message)
     })?;
     let mut tree = ProcessTree::attach(&mut child, scope)?;
+    if let Some(input) = input {
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        thread::spawn(move || {
+            // The child may answer without consuming the body. Its exit status and
+            // the remote response determine whether the request was accepted.
+            let _ = stdin.write_all(&input);
+        });
+    }
     let (tx, rx) = mpsc::sync_channel(16);
     reader(child.stdout.take().expect("piped stdout"), true, tx.clone());
     reader(child.stderr.take().expect("piped stderr"), false, tx);

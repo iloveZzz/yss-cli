@@ -6,6 +6,7 @@ import { useRoute } from 'vue-router'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { Button } from '@/components/ui/button'
 import ProgressOverrideForm from '@/components/ProgressOverrideForm.vue'
+import { roundStageLabel, type RoundOutcome } from '@/services/workbench-issue-lifecycle'
 import {
   dateLabel,
   errorMessage,
@@ -38,6 +39,8 @@ const props = defineProps<{
   specDigest: string | null
   registrationActive: boolean
   sourceUsable: boolean
+  remoteCanWrite?: boolean
+  remoteOutcome?: RoundOutcome | null
   progress?: ProgressSummary
   waitingForSharedGoal?: boolean
   initialStage?: Stage
@@ -65,6 +68,13 @@ const selectedStage = computed(() =>
 const selected = computed(
   () => props.progress?.stages.find((stage) => stage.stage === selectedStage.value)
 )
+const sharedStages = computed(() => new Map(props.remoteOutcome?.stages.map((stage) => [stage.stage, stage])))
+function displayedStage(stage: NonNullable<typeof selected.value>) {
+  const shared = sharedStages.value.get(stage.stage)
+  return shared && props.remoteOutcome
+    ? roundStageLabel(shared, props.remoteOutcome.rejected)
+    : stageState(stage, props.progress?.autoConfirmableStages)
+}
 const stageSyncEvidence = computed(() =>
   props.progress?.syncEvidence?.filter((item) => item.stage === selectedStage.value) ?? []
 )
@@ -90,8 +100,8 @@ const notice = shallowRef('')
 const busy = computed(() => saving.value || change.busy.value)
 const writable = computed(() => !expired.value && props.registrationActive)
 const ended = computed(() => props.progress?.status === 'done' || props.progress?.status === 'canceled')
-const canCancel = computed(() => writable.value && !!props.progress?.goalVersion && !ended.value)
-const canReopen = computed(() => writable.value && props.sourceUsable && !!props.progress?.goalVersion && ended.value)
+const canCancel = computed(() => writable.value && !!props.progress?.goalVersion && !ended.value && !props.progress.remoteIssue)
+const canReopen = computed(() => writable.value && props.sourceUsable && !!props.progress?.goalVersion && ended.value && !props.progress.remoteIssue)
 const pending = computed(() => change.pending.value[0])
 const recoverInput = shallowRef(false)
 function openGoal(isReopen: boolean) {
@@ -179,7 +189,9 @@ async function reconcile() {
         <h2>生命周期</h2>
         <p ref="goal-status" class="muted" tabindex="-1">
           {{ !progress || (!progress.goalVersion && waitingForSharedGoal) ? '目标待核实' : !progress.goalVersion ? '未设置本轮目标' : statuses[progress.status] }}
-          <template v-if="progress?.goalVersion"> · {{ validityLabels[progress.validity] }} · {{ progress.goalVersion }}</template>
+          <template v-if="progress?.goalVersion">
+            · {{ validityLabels[progress.validity] }} · <span :title="progress.goalVersion">{{ progress.goalVersion.slice(0, 12) }}</span>
+          </template>
         </p>
       </div>
       <div class="inline-actions">
@@ -203,7 +215,7 @@ async function reconcile() {
         </Button>
         <template v-else-if="writable && !ended">
           <Button
-            v-if="sourceUsable && progress"
+            v-if="sourceUsable && progress && !progress.remoteIssue"
             type="button" variant="outline" :disabled="busy" @click="openGoal(false)"
           >
             {{ progress.goal ? '编辑交付目标' : '录入交付目标' }}
@@ -213,7 +225,7 @@ async function reconcile() {
           </Button>
         </template>
         <Button
-          v-if="writable && sourceUsable && progress?.goalVersion && progress.status !== 'canceled'"
+          v-if="writable && sourceUsable && progress?.goalVersion && progress.status !== 'canceled' && !progress.remoteIssue"
           type="button"
           variant="ghost"
           :disabled="busy || !!pending"
@@ -285,9 +297,9 @@ async function reconcile() {
         class="stage-button"
         :aria-pressed="selected?.stage === stage.stage"
         :aria-controls="id + '-detail'"
-        :data-validity="stage.validity"
-        :data-progress="stage.progress"
-        :data-verified="!stage.confirmationRequired || stage.confirmation?.decision === 'confirm'"
+        :data-validity="sharedStages.get(stage.stage)?.validity ?? stage.validity"
+        :data-progress="sharedStages.get(stage.stage)?.progress ?? stage.progress"
+        :data-verified="sharedStages.get(stage.stage)?.verified ?? (!stage.confirmationRequired || stage.confirmation?.decision === 'confirm')"
         @click="select(stage.stage)"
       >
         <span>
@@ -299,7 +311,7 @@ async function reconcile() {
               : stages[stage.stage]
           }}
         </span>
-        <span class="stage-state">{{ stageState(stage, progress.autoConfirmableStages) }}</span>
+        <span class="stage-state">{{ displayedStage(stage) }}</span>
       </Button>
     </div>
     <section
@@ -317,7 +329,7 @@ async function reconcile() {
               ? '本次目标结果核实'
               : stages[selected.stage]
           }}
-          <span class="detail-state">{{ stageState(selected, progress.autoConfirmableStages) }}</span>
+          <span class="detail-state">{{ displayedStage(selected) }}</span>
         </h3>
         <div class="inline-actions">
           <Button
@@ -340,6 +352,9 @@ async function reconcile() {
           </Button>
         </div>
       </div>
+      <p v-if="sharedStages.has(selected.stage)" class="stage-summary muted">
+        阶段状态来自远程工单 · 下方为本机证据
+      </p>
       <p class="stage-summary">
         {{
           selected.applicable
@@ -412,7 +427,7 @@ async function reconcile() {
         </div>
       </dl>
       <ProgressConfirmation
-        v-if="progress.status !== 'canceled'"
+        v-if="progress.status !== 'canceled' && (!progress.remoteIssue || remoteCanWrite)"
         :key="selected.stage"
         :spec-id="specId"
         :progress="progress"
@@ -515,6 +530,7 @@ async function reconcile() {
 .lifecycle-heading p {
   margin-top: 4px;
   font-size: 12px;
+  overflow-wrap: anywhere;
 }
 .goal-strip {
   border-top: 1px solid var(--yss-colors-border);

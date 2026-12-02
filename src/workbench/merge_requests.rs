@@ -16,7 +16,7 @@ pub(in crate::workbench) enum Platform {
     Gitlab,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::workbench) struct Repository {
     pub(in crate::workbench) id: String,

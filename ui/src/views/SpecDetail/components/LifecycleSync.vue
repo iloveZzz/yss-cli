@@ -14,7 +14,7 @@ import {
 } from '@/services/workbench-lifecycle-sync'
 import LifecycleSyncRecord from './LifecycleSyncRecord.vue'
 
-const props = defineProps<{ specId: string; refreshKey: string; enabled: boolean }>()
+const props = defineProps<{ specId: string; refreshKey: string; enabled: boolean; archived?: boolean; round?: string }>()
 const emit = defineEmits<{ refresh: []; waiting: [value: boolean] }>()
 const panelTitle = useTemplateRef<HTMLElement>('panel')
 const id = useId()
@@ -45,14 +45,14 @@ async function refresh(silent = false) {
   read = request
   if (!silent) problem.value = ''
   try {
-    const value = await readLifecycleSync(props.specId, request.signal)
+    const value = await readLifecycleSync(props.specId, request.signal, props.round)
     if (!request.signal.aborted) status.value = value
   } catch (error) {
     if (!request.signal.aborted && !silent) problem.value = errorMessage(error)
   }
 }
 
-watch(() => props.refreshKey, () => { if (!busy.value) void refresh(true) }, { immediate: false })
+watch([() => props.refreshKey, () => props.round], () => { if (!busy.value) void refresh(true) })
 void refresh()
 onBeforeUnmount(() => {
   active = false
@@ -210,12 +210,12 @@ const fallback = () => panelTitle.value
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div>
         <h2 :id="`${id}-heading`" ref="panel" tabindex="-1" class="flex items-center gap-2 text-base font-semibold">
-          <GitBranch class="size-4" aria-hidden="true" />生命周期同步
+          <GitBranch class="size-4" aria-hidden="true" />{{ archived ? '切换前的 Git 分支同步记录' : '生命周期同步' }}
         </h2>
         <p v-if="status?.configured" class="mt-1 break-all text-sm text-muted-foreground">{{ status.repository }} · {{ status.branch }}</p>
-        <p v-else class="mt-1 text-sm text-muted-foreground">在另一台设备拉取并继续本轮目标。</p>
+        <p v-else class="mt-1 text-sm text-muted-foreground">{{ archived ? '切换前没有配置 Git 分支同步。' : '在另一台设备拉取并继续本轮目标。' }}</p>
       </div>
-      <div v-if="status" class="flex flex-wrap gap-2">
+      <div v-if="status && !archived" class="flex flex-wrap gap-2">
         <Button v-if="!status.configured" size="sm" :disabled="!enabled || !!busy" @click="editBinding">配置同步</Button>
         <template v-else>
           <Button variant="outline" size="sm" :disabled="!enabled || !!busy" @click="pull">
@@ -246,13 +246,13 @@ const fallback = () => panelTitle.value
         <AlertDescription>
           <p>两端的当前目标各有更新，请核对后采用共享目标。</p>
           <p class="break-all">本机 {{ status.localGoal }}<br />共享 {{ status.sharedGoal }}</p>
-          <Button type="button" variant="outline" size="sm" class="mt-2" :disabled="!!busy || !enabled" @click="adoptSharedGoal">采用共享目标</Button>
+          <Button v-if="!archived" type="button" variant="outline" size="sm" class="mt-2" :disabled="!!busy || !enabled" @click="adoptSharedGoal">采用共享目标</Button>
         </AlertDescription>
       </Alert>
       <div v-for="conflict in status.conflicts" :key="conflict.local.id + conflict.remote.id" class="grid gap-3 rounded-md border p-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h3 class="text-sm font-semibold">决定待处理 · {{ stages[conflict.stage] }}</h3>
-          <Button variant="outline" size="sm" :disabled="!!busy || !enabled" @click="compare(conflict)">核对并处理</Button>
+          <Button v-if="!archived" variant="outline" size="sm" :disabled="!!busy || !enabled" @click="compare(conflict)">核对并处理</Button>
         </div>
         <div class="grid gap-3 sm:grid-cols-2">
           <LifecycleSyncRecord :record="conflict.local" />

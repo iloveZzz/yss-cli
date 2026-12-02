@@ -1,4 +1,5 @@
 import type { EffectiveGoalState, ProgressAction, ProgressSummary, ProgressHistory } from './workbench-progress'
+import type { RemoteRound } from './workbench-issue-lifecycle'
 export const stages = { unmarked: '未标记', research: '调研', analysis: '分析', spec: '规格', prototype: '原型', handoff: '交接', implementation: '实施', verification: '验证', delivery: '交付' } as const
 export const statuses = { unmarked: '未标记', todo: '待处理', doing: '进行中', blocked: '阻塞', done: '已完成', canceled: '已取消' } as const
 export type Stage = keyof typeof stages
@@ -24,7 +25,7 @@ export interface MutationRequest {
   expectedTarget?: string
   requestId?: string
 }
-export interface MutationResult { revision: number; projectId: string | null; specId: string | null; taskIds: string[]; viewId: string | null; responseId?: string | null; goalVersion?: string | null; confirmation?: ConfirmationRecord }
+export interface MutationResult { revision: number; projectId: string | null; specId: string | null; taskIds: string[]; viewId: string | null; responseId?: string | null; goalVersion?: string | null; confirmation?: ConfirmationRecord; remoteIssue?: { summary: RemoteRound | null; problem: string | null } }
 
 export type WorkEntity = 'spec' | 'task'
 export type Layout = 'list' | 'board'

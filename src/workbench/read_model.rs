@@ -65,7 +65,10 @@ pub(super) fn build_snapshot(
     if let Some(id) = spec_id {
         service::scope_progress(&mut records, id);
     }
-    service::build_snapshot(&inputs.state, records, &materials, spec_id, cancel)
+    let mut snapshot =
+        service::build_snapshot(&inputs.state, records, &materials, spec_id, cancel)?;
+    super::issue_lifecycle::apply_projection(&mut snapshot, &inputs.records)?;
+    Ok(snapshot)
 }
 
 #[derive(Serialize)]
@@ -1255,6 +1258,7 @@ fn compact_progress(progress: &ProgressSummary) -> Value {
     });
     json!({
         "goalVersion": progress.goal_version,
+        "remoteIssue": progress.remote_issue,
         "target": progress.goal.as_ref().map(|goal| &goal.goal.target),
         "cancellation": progress.cancellation,
         "diagnosisStage": diagnosis_stage.map(|stage| stage.stage),
