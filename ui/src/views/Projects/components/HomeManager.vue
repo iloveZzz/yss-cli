@@ -47,9 +47,10 @@ const notice = shallowRef('')
 const requestedHome = computed(() => typeof route.query.home === 'string' ? route.query.home : '')
 const wikiReturn = computed(() => {
   const value = route.query.wikiReturn
-  if (typeof value !== 'string' || !value.startsWith('/projects/homes/')) return undefined
+  if (typeof value !== 'string' || !(value.startsWith('/projects/homes/') || value.startsWith('/wiki/projects/'))) return undefined
   const target = router.resolve(value)
-  return target.name === 'home-wiki' && target.params.homeId === requestedHome.value ? target.fullPath : undefined
+  return target.name === 'project-wiki' ||
+    (target.name === 'home-wiki' && target.params.homeId === requestedHome.value) ? target.fullPath : undefined
 })
 const sourceKey = computed(() =>
   JSON.stringify({ root: root.value, sourcePath: sourcePath.value, mapping })

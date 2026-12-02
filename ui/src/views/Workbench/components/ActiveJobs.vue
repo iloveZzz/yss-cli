@@ -12,6 +12,7 @@ import { dateLabel, errorMessage } from '@/services/workbench'
 import { jobStatusLabels } from '@/services/workbench-platform'
 import { loadWorkbenchJobs, setWorkbenchJobDismissed, type WorkbenchJob, type WorkbenchJobs } from '@/services/workbench-read'
 import { useWorkbench } from '@/hooks/useWorkbench'
+const props = defineProps<{ projectId?: string }>()
 const { sourceState, expired } = useWorkbench()
 const jobs = shallowRef<WorkbenchJob[]>([])
 const total = shallowRef(0)
@@ -47,7 +48,7 @@ async function refresh(kind: 'initial' | 'retry' | 'poll') {
   controller = current
   pending.value = kind
   try {
-    const value = await loadWorkbenchJobs(current.signal)
+    const value = await loadWorkbenchJobs(current.signal, props.projectId)
     if (!current.signal.aborted) applyPreview(value)
   } catch (cause) {
     if (!current.signal.aborted) error.value = errorMessage(cause)
@@ -57,13 +58,16 @@ async function refresh(kind: 'initial' | 'retry' | 'poll') {
       pending.value = null
       if (invalidateWhileReading) {
         invalidateWhileReading = false
-        if (!current.signal.aborted && sourceState.value?.jobsVersion !== version) void refresh('poll')
+        if (!current.signal.aborted && (props.projectId || sourceState.value?.jobsVersion !== version)) void refresh('poll')
       }
     }
   }
 }
-watch(() => sourceState.value?.jobsVersion, (next) => {
-  if (!loaded.value || (next !== undefined && version !== next))
+watch([
+  () => sourceState.value?.jobsVersion,
+  () => props.projectId ? sourceState.value?.revision : undefined
+], ([next]) => {
+  if (!loaded.value || (next !== undefined && (props.projectId || version !== next)))
     void refresh(loaded.value ? 'poll' : 'initial')
 }, { immediate: true })
 onBeforeUnmount(() => {
@@ -82,7 +86,7 @@ async function changeVisibility(job: WorkbenchJob, dismissed: boolean, event: Mo
   changing.value = job.id
   changeError.value = ''
   try {
-    const value = await setWorkbenchJobDismissed(job, dismissed, current.signal)
+    const value = await setWorkbenchJobDismissed(job, dismissed, current.signal, props.projectId)
     if (current.signal.aborted) return
     controller?.abort()
     controller = undefined

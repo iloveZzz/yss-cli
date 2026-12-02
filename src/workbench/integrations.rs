@@ -20,7 +20,9 @@ use std::{
 };
 
 mod agent_projects;
-pub(super) use agent_projects::{agent_projects, checkout_origin, repository_key};
+pub(super) use agent_projects::{
+    agent_projects, checkout_origin, repository_key, set_grok_edit_preference, verify_grok_edit,
+};
 
 fn invalid(message: &str) -> YssError {
     YssError::new(ErrorCode::InvalidInput, message)

@@ -2,6 +2,7 @@
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
 import { computed, onBeforeUnmount, shallowRef, useId, watch } from 'vue'
+import { Search } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
@@ -34,6 +35,11 @@ const loadedConfirmationId = shallowRef('')
 const diff = shallowRef<ConfirmationDiff>()
 const artifacts = shallowRef<ConfirmationArtifacts>()
 const selectedFile = shallowRef<ArtifactChange>()
+const canFindFile = computed(() => {
+  const file = selectedFile.value
+  return !!file && !file.binary && !imageAsset(file)
+    && (!!file.lines?.length || file.beforeText != null || file.afterText != null)
+})
 const selectedPrototype = shallowRef('')
 const previewTarget = shallowRef<string | null>(null)
 const open = shallowRef(false)
@@ -297,10 +303,16 @@ onBeforeUnmount(() => {
           <span class="muted">{{ file.before?.size ?? 0 }} → {{ file.after?.size ?? 0 }} 字节</span>
         </li>
       </ul>
-      <section v-if="selectedFile" class="diff-file" :aria-busy="pending === 'file'">
+      <section v-if="selectedFile" class="diff-file" :aria-busy="pending === 'file'" tabindex="-1"
+        :data-reader-find="canFindFile ? id : undefined" data-reader-find-type="diff"
+        :data-reader-find-key="JSON.stringify([loadedConfirmationId, basis, selectedFile.path])">
         <div class="section-heading">
           <h3>{{ selectedFile.path }}</h3>
           <div class="inline-actions">
+            <Button v-if="canFindFile" type="button" variant="ghost" size="icon-sm" aria-label="在差分中查找"
+              title="在差分中查找（Ctrl+F / ⌘F）" aria-keyshortcuts="Control+F Meta+F" :data-reader-find-trigger="id">
+              <Search :size="16" aria-hidden="true" />
+            </Button>
             <Button
               v-if="selectedFile.before"
               type="button"
@@ -339,16 +351,17 @@ onBeforeUnmount(() => {
         <pre
           v-else-if="selectedFile.lines?.length"
           class="line-diff"
-        ><span v-for="(line,index) in selectedFile.lines" :key="index" :data-kind="line.kind">{{line.kind==='add'?'+':line.kind==='remove'?'-':' '}} {{line.text}}
+          data-reader-find-content
+        ><span v-for="(line, index) in selectedFile.lines" :key="index" :data-kind="line.kind" data-reader-find-row><span data-reader-find-ignore>{{ line.kind === 'add' ? '+ ' : line.kind === 'remove' ? '- ' : '  ' }}</span>{{ line.text }}
 </span></pre>
         <div v-else class="three-way">
           <section>
             <h4>确认版本</h4>
-            <pre>{{ selectedFile.beforeText ?? '文件不存在' }}</pre>
+            <pre :data-reader-find-content="selectedFile.beforeText != null ? '确认版本' : undefined">{{ selectedFile.beforeText ?? '文件不存在' }}</pre>
           </section>
           <section>
             <h4>当前版本</h4>
-            <pre>{{ selectedFile.afterText ?? '文件不存在' }}</pre>
+            <pre :data-reader-find-content="selectedFile.afterText != null ? '当前版本' : undefined">{{ selectedFile.afterText ?? '文件不存在' }}</pre>
           </section>
         </div>
       </section>

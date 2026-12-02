@@ -1,6 +1,7 @@
 import { computed, shallowRef, watch, type Ref } from 'vue'
 import { ApiError, errorMessage } from '@/services/workbench'
 import { getJobActivities, isWorkspaceAgent, objectValue, piPhaseLabels, streamJob, type ActivityPage, type PiPhase } from '@/services/workbench-platform'
+import { useWorkbenchChat } from './useWorkbenchChat'
 import { isConversationTextDelta, useJobConversation } from './useJobConversation'
 
 // Read a consistent snapshot, then subscribe strictly after its persisted event cursor.
@@ -15,6 +16,7 @@ export function useJobEvents(
   const retryKey = shallowRef(0)
   const livePlanEventId = shallowRef<number>()
   const livePhase = shallowRef<{ id: number; phase: PiPhase; at?: string }>()
+  const connectAgent = useWorkbenchChat()
   const conversation = useJobConversation(jobId, options.trackFirstText)
   watch(
     // Parent refreshes may replace a job record without changing the subscribed job.
@@ -100,7 +102,11 @@ export function useJobEvents(
             // Any older events delivered after this handshake are a snapshot backfill.
             const snapshotCursor = Math.max(after, latest.value?.cursor ?? 0)
             statusLabel.value = '实时连接'
-            await streamJob(id, after, signal, (event) => {
+            const host = latest.value?.host
+            const connectStream = isWorkspaceAgent(host) || (!host && (options.piRound || knownPiJob))
+              ? connectAgent : streamJob
+            conversation.startConnection()
+            await connectStream(id, after, signal, (event, sdkText?: string, incremental?: boolean) => {
               if (signal.aborted) return
               observed = Math.max(observed, event.id)
               const animate = !!options.piRound && event.id > snapshotCursor
@@ -112,7 +118,7 @@ export function useJobEvents(
                   updated()
                 }
               }
-              conversation.receive(event, animate)
+              conversation.receive(event, animate, sdkText, incremental)
               if (!options.piRound || !isConversationTextDelta(event)) {
                 overviewObserved = Math.max(overviewObserved, event.id)
                 if (overviewObserved > (latest.value?.cursor ?? 0)) schedule()

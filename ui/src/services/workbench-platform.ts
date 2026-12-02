@@ -13,11 +13,12 @@ import {
 } from './workbench'
 import type { AgentContinuationSource, AgentProjectAccess, ReviewExcerpt } from './workbench-agent'
 
-export type AgentHost = 'pi' | 'grok'
+export type AgentHost = 'pi' | 'grok' | 'dsh'
+export const defaultAgentHost: AgentHost = 'grok'
 export const agentHostLabels: Record<AgentHost | 'codex', string> = {
-  pi: 'Pi', grok: 'Grok Build', codex: 'Codex'
+  pi: 'Pi', grok: 'Grok Build', dsh: 'DeepSeek Harness', codex: 'Codex'
 }
-export const isWorkspaceAgent = (host: unknown): host is AgentHost => host === 'pi' || host === 'grok'
+export const isWorkspaceAgent = (host: unknown): host is AgentHost => host === 'pi' || host === 'grok' || host === 'dsh'
 export function agentPhaseLabel(phase: PiPhase, host: AgentHost) {
   if (phase === 'checkRuntime') return '正在检查 ' + agentHostLabels[host] + ' 和模型'
   if (phase === 'promptAccepted') return agentHostLabels[host] + ' 已接收请求'
@@ -172,6 +173,8 @@ export interface GrokRuntimeStatus {
   loginCommand?: string | null
 }
 
+export type DshRuntimeStatus = Omit<GrokRuntimeStatus, 'host'> & { host: 'dsh' }
+
 export function runtimeIdentityLabel(identity?: string | null) {
   return identity && /^[0-9a-f]{64}$/iu.test(identity) ? '配置标识 ' + identity.slice(0, 8) : ''
 }
@@ -200,6 +203,7 @@ export function grokRuntimeLabel(state?: GrokRuntimeStatus) {
     case 'configuration':
     case 'executable':
     case 'runtimeChanged':
+    case 'identityChanged':
       return '安装或配置待核对'
     case 'resumeUnavailable':
       return '无法继续原会话'
@@ -370,7 +374,7 @@ export interface JobActivity {
   id: number
   updatedEventId: number
   createdAt: string
-  kind: 'message' | 'user' | 'info' | 'command' | 'files' | 'tool' | 'question' | 'status' | 'error' | 'reasoning'
+  kind: 'message' | 'user' | 'info' | 'command' | 'files' | 'tool' | 'question' | 'status' | 'error' | 'reasoning' | 'progress'
   text: string
   status: string
   citations?: AssistantCitation[]
@@ -438,12 +442,12 @@ export interface PiRoundSummary {
   finishedAt?: string
 }
 export interface GrokConfiguration {
-  host: 'grok'
+  host: 'grok' | 'dsh'
   provider: string
   model: string
   version: string
   thinkingLevel: PiThinkingLevel | null
-  readOnly: true
+  readOnly: boolean
 }
 
 export interface ActivityPage {
@@ -467,8 +471,31 @@ export interface ActivityPage {
   projectAccess?: AgentProjectAccess[] | null
   commandExecution?: PiCommandExecution | null
 }
+export function roundPermission(
+  job: JobRecord,
+  host: AgentHost | 'codex' | null | undefined,
+  access?: AgentProjectAccess[] | null,
+  readOnly?: boolean | null,
+  direct = true
+) {
+  if (!host || !isWorkspaceAgent(host)) return ''
+  if (job.status === 'preparing' && !job.agentStartedAt) return direct ? '运行权限待核对' : ''
+  const stoppedBeforeStart = terminalJob(job.status) && !job.agentStartedAt &&
+    !job.agentDispatchUncertain && !['completed', 'succeeded'].includes(job.status)
+  if (stoppedBeforeStart) {
+    if (job.error?.context?.editAuthorizationRequested === 'true' || access?.some(row => row.mode !== 'read') || readOnly === false)
+      return '编辑授权未生效'
+    return '运行权限待核对'
+  }
+  const effectiveRead = access?.length ? access.every(row => row.mode === 'read') : readOnly
+  if (effectiveRead === true) return host === 'pi' && direct ? '只读原工程' : '只读分析'
+  if (effectiveRead === false && direct) return '编辑原工程'
+  return direct ? '运行权限待核对' : ''
+}
+
 export interface ConversationPage {
   grokConfiguration?: GrokConfiguration | null
+  host?: ActivityPage['host']
   items: JobActivity[]
   hasOlder: boolean
   cursor: number

@@ -7,8 +7,9 @@ import {
 defineOptions({ inheritAttrs: false })
 const props = withDefaults(defineProps<{
   modelValue?: string
-  options: readonly { value: string; label: string; disabled?: boolean }[]
+  options: readonly { value: string; label: string; description?: string; disabled?: boolean }[]
   placeholder?: string
+  contentClass?: string
   disabled?: boolean
   name?: string
   required?: boolean
@@ -38,7 +39,7 @@ function focusTrigger() {
       <SelectValue class="single-select-value" :placeholder="emptyLabel" />
     </SelectTrigger>
     <SelectContent
-      class="single-select-content"
+      :class="['single-select-content', contentClass]"
       position="popper"
       side="bottom"
       align="start"
@@ -53,7 +54,8 @@ function focusTrigger() {
         :text-value="option.label"
         :disabled="option.disabled"
       >
-        <span class="single-select-option">{{ option.label }}</span>
+        <span class="single-select-option" :title="option.description ? option.label : undefined">{{ option.label }}</span>
+        <small v-if="option.description" class="single-select-description">{{ option.description }}</small>
       </SelectItem>
     </SelectContent>
   </Select>
@@ -80,6 +82,7 @@ function focusTrigger() {
 </template>
 
 <style scoped>
+.single-select-trigger .single-select-description { display: none; }
 .single-select-validation {
   position: absolute;
   width: 1px;

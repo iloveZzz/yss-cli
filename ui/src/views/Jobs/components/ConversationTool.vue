@@ -12,24 +12,16 @@ import {
   TraceTitle
 } from '@/components/ui/trace'
 import { piCommandExecutionLabels, type JobActivity } from '@/services/workbench-platform'
-import { activityFailed, commandFailureResult } from '../schemas/job'
+import { activityFailed, activityRunning, commandFailureResult, toolOperationLabel } from '../schemas/job'
 import ActivityDetail from './ActivityDetail.vue'
 
 const props = defineProps<{ jobId: string; row: JobActivity; terminal: boolean }>()
 const expanded = shallowRef(false)
-const operations: Record<string, string> = {
-  read: '读取文件',
-  ls: '列出目录',
-  grep: '搜索文件',
-  write: '写入文件',
-  edit: '编辑文件',
-  bash: '执行离线命令',
-  compact: '压缩上下文'
-}
 const command = computed(() => props.row.kind === 'command')
-const finished = computed(() => props.row.status !== 'inProgress')
+const running = computed(() => activityRunning(props.row))
 const state = computed(() => {
-  if (!finished.value) return props.terminal ? '已中断' : '执行中'
+  if (running.value || props.row.status === 'pending')
+    return props.terminal ? '已中断' : running.value ? '执行中' : '等待执行'
   if (props.row.status === 'canceled' || props.row.status === 'cancelled') return '已停止'
   if (props.row.status === 'interrupted') return '已中断'
   return props.row.error || activityFailed(props.row) ? '失败' : '已完成'
@@ -37,7 +29,7 @@ const state = computed(() => {
 const failureResult = computed(() => state.value === '失败' ? commandFailureResult(props.row) : undefined)
 const label = computed(() =>
   props.row.commandExecution ? piCommandExecutionLabels[props.row.commandExecution]
-    : command.value ? '执行命令' : operations[props.row.operation ?? ''] ?? '文件操作'
+    : command.value ? '执行命令' : toolOperationLabel(props.row) ?? (props.row.kind === 'tool' ? '工具操作' : '文件操作')
 )
 const detail = computed(() =>
   props.row.displayPath ?? props.row.path ?? (props.row.error && props.row.operation ? '' : props.row.text)
@@ -51,7 +43,7 @@ const detail = computed(() =>
         <TraceLine class="tool-line">
           <TraceIcon><span class="tool-mark" aria-hidden="true" /></TraceIcon>
           <TraceTitle>{{ label }}</TraceTitle>
-          <Badge variant="secondary" class="tool-state"><LoadingIndicator :active="!finished && !terminal" />{{ state }}</Badge>
+          <Badge variant="secondary" class="tool-state"><LoadingIndicator :active="running && !terminal" />{{ state }}</Badge>
           <span v-if="failureResult" class="tool-error">{{ failureResult }}</span>
           <code class="tool-detail">{{ detail }}</code>
         </TraceLine>
@@ -68,7 +60,7 @@ const detail = computed(() =>
         <TraceIcon><span class="tool-mark" aria-hidden="true" /></TraceIcon>
         <TraceTitle>{{ label }}</TraceTitle>
         <Badge variant="secondary" class="tool-state">
-          <LoadingIndicator :active="!finished && !terminal" />
+          <LoadingIndicator :active="running && !terminal" />
           {{ state }}
         </Badge>
         <code v-if="detail" class="tool-detail">{{ detail }}</code>

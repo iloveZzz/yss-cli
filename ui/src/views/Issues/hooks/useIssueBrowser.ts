@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, shallowRef, watch, type Ref } from 'vue'
 import { expired } from '@/services/workbench'
 import {
   getIssueDetail, getIssuePage, getIssueSources,
@@ -12,7 +12,7 @@ interface Reader {
   problem?: IssueProblem
 }
 
-export function useIssueBrowser() {
+export function useIssueBrowser(projectId: Ref<string | undefined>) {
   const sources = shallowRef<IssueSources>()
   const sourceId = shallowRef('')
   const source = computed(() => sources.value?.sources.find(entry => entry.id === sourceId.value))
@@ -162,6 +162,7 @@ export function useIssueBrowser() {
     if (expired.value || sourcesLoading.value) return
     const request = new AbortController()
     sourcesRequest = request
+    const scope = projectId.value
     const number = reader.value?.number
     cancelPage()
     cancelDetail()
@@ -175,8 +176,11 @@ export function useIssueBrowser() {
     try {
       const next = await getIssueSources(request.signal)
       if (!current()) return
-      sources.value = next
-      if (!sourceId.value) sourceId.value = next.sources[0]?.id ?? ''
+      sources.value = scope ? {
+        sources: next.sources.filter(entry => entry.projectId === scope),
+        warnings: next.warnings.filter(entry => entry.projectId === scope)
+      } : next
+      if (!sourceId.value) sourceId.value = sources.value.sources[0]?.id ?? ''
     } catch (cause) {
       if (!current()) return
       const problem = transportIssue(cause)
@@ -196,7 +200,8 @@ export function useIssueBrowser() {
       return
     }
     await readPage(true)
-    if (number === undefined || reader.value?.number !== number || reader.value.problem) return
+    if (scope !== projectId.value || request.signal.aborted ||
+      number === undefined || reader.value?.number !== number || reader.value.problem) return
     if (pageProblem.value) reader.value = { number, problem: pageProblem.value }
     else await readDetail(number)
   }
@@ -266,20 +271,25 @@ export function useIssueBrowser() {
     }
   }
 
-  watch(expired, value => {
-    if (!value) {
-      void refreshSources()
-      return
+  watch([expired, projectId], ([isExpired, scope], previous) => {
+    const changed = previous?.[1] !== scope
+    if (isExpired || changed) {
+      sourcesRequest?.abort()
+      sourcesRequest = undefined
+      sourcesLoading.value = false
+      cancelPage()
+      closeReader()
+      sources.value = undefined
+      pageData.value = undefined
+      pageProblem.value = undefined
+      identity = undefined
+      unavailable.value = new Set()
+      if (changed) {
+        sourceId.value = ''
+        visitedPages.value = [1]
+      }
     }
-    sourcesRequest?.abort()
-    sourcesRequest = undefined
-    sourcesLoading.value = false
-    cancelPage()
-    closeReader()
-    sources.value = undefined
-    pageData.value = undefined
-    identity = undefined
-    unavailable.value = new Set()
+    if (!isExpired) void refreshSources()
   }, { immediate: true, flush: 'sync' })
 
   onScopeDispose(() => {

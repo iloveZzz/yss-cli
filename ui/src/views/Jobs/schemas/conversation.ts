@@ -36,7 +36,8 @@ export function activityKey(kind: JobActivity['kind'], itemId: string) {
 
 export function conversationEvent(
   event: JobEvent,
-  lookup: (key: string) => JobActivity | undefined
+  lookup: (key: string) => JobActivity | undefined,
+  sdkText?: string
 ): JobActivity | undefined {
   const payload = objectValue(event.payload)
   const item = objectValue(payload.item)
@@ -90,6 +91,26 @@ export function conversationEvent(
     })
   }
   if (event.kind === 'piTool') {
+    const toolCallId = text(payload.toolCallId)
+    if (toolCallId) {
+      const previous = find('tool', toolCallId)
+      const incoming = text(payload.status)
+      let status = previous?.status || 'pending'
+      if (incoming === 'completed' || incoming === 'failed') status = incoming
+      else if (['running', 'inProgress'].includes(incoming) && !['completed', 'failed'].includes(status)) status = 'inProgress'
+      const body = typeof payload.message === 'string' ? payload.message : previous?.text || ''
+      const operation = text(payload.operation) || previous?.operation
+      const details = {
+        operation,
+        displayPath: text(payload.displayPath) || previous?.displayPath,
+        error: text(payload.error) || previous?.error,
+        errorCode: text(payload.errorCode) || previous?.errorCode,
+        hint: text(payload.hint) || previous?.hint
+      }
+      return previous
+        ? update(previous, { text: body, status, ...details })
+        : { ...row('tool', body, status), itemId: toolCallId, ...details }
+    }
     return {
       ...row('tool', text(payload.message), text(payload.status) || 'completed'),
       itemId: text(payload.id) || undefined,
@@ -104,6 +125,12 @@ export function conversationEvent(
     }
   }
   const itemId = text(item.id) || text(payload.itemId)
+  if (itemId && item.type === 'grokProgress' && event.kind === 'item/completed' && text(item.text)) {
+    const previous = find('progress', itemId)
+    return previous
+      ? update(previous, { text: text(item.text) })
+      : { ...row('progress', text(item.text), 'completed'), itemId }
+  }
   if (itemId && event.kind === 'item/commandExecution/outputDelta') {
     const previous = find('command', itemId)
     return previous ? update(previous, {}) : undefined
@@ -131,7 +158,7 @@ export function conversationEvent(
   if (itemId && (event.kind === 'item/agentMessage/delta' || item.type === 'agentMessage')) {
     const previous = find('message', itemId)
     const delta = event.kind === 'item/agentMessage/delta'
-    const body = delta ? (previous?.text ?? '') + text(payload.delta) : text(item.text)
+    const body = sdkText ?? (delta ? (previous?.text ?? '') + text(payload.delta) : text(item.text))
     const status = delta ? '' : 'completed'
     const valid = event.kind === 'item/completed' ? assistantCitations(item.citations) : []
     const citations = valid.length ? valid : undefined

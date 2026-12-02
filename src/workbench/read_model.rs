@@ -11,7 +11,7 @@ use super::{
 use crate::{
     cancel::Cancellation,
     error::{ErrorCode, Result, YssError},
-    fs::Root,
+    fs::{self, Root},
     model::Sha256,
 };
 use serde::{Deserialize, Serialize};
@@ -334,7 +334,7 @@ pub(super) fn build(inputs: ReadInputs, cancel: &Cancellation) -> Result<Project
         &snapshot.progress_records.current_versions,
         &input_versions,
     ))?;
-    let overview = overview(&snapshot)?;
+    let overview = overview(&snapshot, None)?;
     Ok(Projection {
         stamp,
         observation_id,
@@ -439,6 +439,23 @@ impl JobPreview {
                     && job.home_dismissed_for.as_ref() != Some(&job.updated_at)
         });
         let total = jobs.len();
+        // A project preview may contain jobs outside the global preview limit.
+        let version = fingerprint(
+            &jobs
+                .iter()
+                .map(|job| {
+                    (
+                        &job.id,
+                        &job.title,
+                        &job.status,
+                        &job.updated_at,
+                        &job.roots,
+                        &job.agent_spec_id,
+                        job.local_project_task.as_ref().map(|task| &task.project_id),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )?;
         let compare_jobs = |left: &JobRecord, right: &JobRecord| {
             priority(&left.status)
                 .cmp(&priority(&right.status))
@@ -460,7 +477,6 @@ impl JobPreview {
                 updated_at: job.updated_at,
             })
             .collect();
-        let version = fingerprint(&(total, &items))?;
         Ok(Self {
             items,
             total,
@@ -469,14 +485,57 @@ impl JobPreview {
     }
 }
 
+fn project_jobs(store: &mut Store, project_id: Option<&str>) -> Result<Vec<JobRecord>> {
+    let mut jobs = store.records::<JobRecord>("job")?;
+    if let Some(project_id) = project_id {
+        let state = store.state();
+        let Some(project) = state
+            .projects
+            .iter()
+            .find(|project| project.id == project_id && project.active)
+        else {
+            return Ok(Vec::new());
+        };
+        let root = fs::alias_key(&project.root_path);
+        let spec_ids: BTreeSet<_> = state
+            .specs
+            .iter()
+            .filter(|spec| spec.project_id == project_id)
+            .map(|spec| spec.id.as_str())
+            .collect();
+        jobs.retain(|job| {
+            job.local_project_task
+                .as_ref()
+                .is_some_and(|task| task.project_id == project_id)
+                || job
+                    .agent_spec_id
+                    .as_deref()
+                    .is_some_and(|id| spec_ids.contains(id))
+                || job.roots.iter().any(|path| fs::alias_key(path) == root)
+        });
+    }
+    Ok(jobs)
+}
+
+pub(super) fn project_job_preview(
+    store: &Arc<Mutex<Store>>,
+    project_id: &str,
+) -> Result<JobPreview> {
+    let mut store = super::jobs::lock_store(store)?;
+    let jobs = project_jobs(&mut store, Some(project_id))?;
+    drop(store);
+    JobPreview::from_jobs(jobs)
+}
+
 pub(super) fn update_job_visibility(
     store: &Arc<Mutex<Store>>,
     id: &str,
     updated_at: &str,
     dismissed: bool,
+    project_id: Option<&str>,
 ) -> Result<JobPreview> {
     let mut store = super::jobs::lock_store(store)?;
-    let mut jobs = store.records::<JobRecord>("job")?;
+    let mut jobs = project_jobs(&mut store, project_id)?;
     let job = jobs
         .iter_mut()
         .find(|job| job.id == id)
@@ -787,11 +846,20 @@ impl ReadStatus {
             .and_then(|view| view.snapshot.specs.iter().find(|spec| spec.record.id == id));
         agent_context_value(spec, verification, self.verification_error.as_deref())
     }
-    pub(super) fn overview(&self, base: OverviewBase) -> Value {
+    pub(super) fn overview(&self, base: OverviewBase, project: Option<&str>) -> Result<Value> {
         let projection = self.projection.as_ref();
-        let empty = Overview::default();
-        let overview = projection.map_or(&empty, |view| &view.overview);
-        json!({
+        let scoped = match (project, projection) {
+            (Some(project), Some(view)) if base.project_count > 0 => {
+                overview(&view.snapshot, Some(project))?
+            }
+            _ => Overview::default(),
+        };
+        let overview = if project.is_none() {
+            projection.map_or(&scoped, |view| &view.overview)
+        } else {
+            &scoped
+        };
+        Ok(json!({
             "changeSequence": self.sequence,
             "revision": projection.map_or(base.stamp.0, |view| view.snapshot.revision),
             "readAt": projection.map_or_else(sources::now, |view| view.snapshot.read_at.clone()),
@@ -807,8 +875,8 @@ impl ReadStatus {
             "activity": base.activity,
             "activeSpecCount": base.active_spec_count,
             "projectCount": base.project_count,
-            "jobs": self.activity.jobs.items,
-        })
+            "jobs": if project.is_none() { self.activity.jobs.items.as_slice() } else { &[] },
+        }))
     }
 
     pub(super) fn desktop_specs(&self, stamp: (u64, u64)) -> Value {
@@ -1034,11 +1102,15 @@ pub(super) struct OverviewBase {
     project_count: usize,
 }
 
-pub(super) fn overview_base(state: &WorkbenchState, stamp: (u64, u64)) -> OverviewBase {
+pub(super) fn overview_base(
+    state: &WorkbenchState,
+    stamp: (u64, u64),
+    scope: Option<&str>,
+) -> OverviewBase {
     let active_projects: std::collections::BTreeSet<_> = state
         .projects
         .iter()
-        .filter(|project| project.active)
+        .filter(|project| project.active && scope.is_none_or(|id| project.id == id))
         .map(|project| &project.id)
         .collect();
     let mut recent = Vec::with_capacity(HOME_PREVIEW_LIMIT + 1);
@@ -1066,12 +1138,15 @@ pub(super) fn overview_base(state: &WorkbenchState, stamp: (u64, u64)) -> Overvi
             .history
             .iter()
             .rev()
-            .filter(|event| event.task_id.is_none())
+            .filter(|event| {
+                event.task_id.is_none()
+                    && scope.is_none_or(|id| event.project_id == id && !active_projects.is_empty())
+            })
             .take(HOME_PREVIEW_LIMIT)
             .cloned()
             .collect(),
         active_spec_count,
-        project_count: state.projects.len(),
+        project_count: scope.map_or(state.projects.len(), |_| active_projects.len()),
     }
 }
 
@@ -1319,11 +1394,12 @@ impl Default for Overview {
     }
 }
 
-fn overview(view: &Snapshot) -> Result<Overview> {
+fn overview(view: &Snapshot, project: Option<&str>) -> Result<Overview> {
     let mut overview = Overview::default();
     let content: BTreeMap<_, _> = view
         .specs
         .iter()
+        .filter(|spec| project.is_none_or(|id| spec.record.project_id == id))
         .map(|spec| (&spec.record.id, &spec.content))
         .collect();
     let work_items = query::filter_items(
@@ -1331,6 +1407,7 @@ fn overview(view: &Snapshot) -> Result<Overview> {
         &WorkQuery {
             include_closed: true,
             progress_basis: ProgressBasis::Effective,
+            project_ids: project.into_iter().map(str::to_owned).collect(),
             ..WorkQuery::default()
         },
     )?;

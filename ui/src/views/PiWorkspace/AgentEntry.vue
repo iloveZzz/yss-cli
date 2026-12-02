@@ -8,6 +8,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { useAgentScope } from './useAgentScope'
+import PiFeltAvatar from './components/PiFeltAvatar.vue'
 import './workspace.css'
 
 const router = useRouter()
@@ -27,7 +28,7 @@ watch(preferredSpecId, (specId) => {
         <Button variant="ghost" size="icon" as-child>
           <RouterLink to="/workbench" aria-label="返回工作台" title="返回工作台"><ArrowLeft :size="17" /></RouterLink>
         </Button>
-        <h1>AI Agent</h1>
+        <div class="pi-bar-identity"><PiFeltAvatar :size="34" /><h1>AI Agent</h1></div>
       </header>
       <div class="pi-entry-status">
         <LoadingSkeleton v-if="preferredSpecId || (!catalog && !catalogError)" variant="text" :rows="3" label="正在打开 Agent 工作台" />
@@ -37,6 +38,7 @@ watch(preferredSpecId, (specId) => {
         </Alert>
         <Empty v-else>
           <EmptyHeader>
+            <div class="pi-welcome-icon"><PiFeltAvatar :size="66" /></div>
             <EmptyTitle><h2>暂无可用规格</h2></EmptyTitle>
             <EmptyDescription>Agent 会话需要关联一份已启用的规格。</EmptyDescription>
           </EmptyHeader>

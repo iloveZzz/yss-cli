@@ -3,7 +3,7 @@ use super::{
     agent_scope::{self, ContinuationSource, Handoff},
     agent_workspace::{self, GitBaseline, Workspace},
     ci_job::{CiJobMode, CiJobSelection},
-    content as spec_content, grok,
+    content as spec_content, dsh, grok,
     jobs::{JobContext, JobManager, JobRecord, PiPhase, lock_store},
     model::{
         Action, MutationRequest, QuestionKind, QuestionResponse, QuestionState, QuestionStatus,
@@ -45,6 +45,13 @@ const DELETED_SESSION: &str = "deletedAgentSession";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GrokEditGrant {
+    checkout: Sha256,
+    use_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentStartRequest {
     pub spec_id: String,
     pub prompt: String,
@@ -58,6 +65,8 @@ pub struct AgentStartRequest {
     pub project_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_access: Option<Vec<ProjectAccess>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grok_edit_grant: Option<GrokEditGrant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expected_repository_keys: Option<BTreeMap<String, Option<Sha256>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,6 +108,25 @@ pub struct AgentStartRequest {
 }
 
 impl AgentStartRequest {
+    fn verify_grok_edit(&self, store: &mut Store, spec: &SpecRecord) -> Result<()> {
+        let Some(grant) = &self.grok_edit_grant else {
+            return Ok(());
+        };
+        let project = sources::project(store.state(), &spec.project_id)?.clone();
+        let key = self
+            .expected_repository_keys
+            .as_ref()
+            .and_then(|keys| keys.get(&project.id))
+            .ok_or_else(|| invalid("缺少 Grok Build 主工程的仓库标识"))?;
+        super::integrations::verify_grok_edit(
+            store,
+            &project,
+            key.as_ref(),
+            &grant.checkout,
+            grant.use_default,
+        )
+    }
+
     fn verify_goal(
         &self,
         store: &mut Store,
@@ -146,7 +174,7 @@ impl AgentStartRequest {
 
     fn verify_runtime_identity(&self, actual: Option<&str>, host: AgentHost) -> Result<()> {
         let expected = self.expected_runtime_identity.as_deref();
-        if (host == AgentHost::Grok || self.handoff.is_some() || expected.is_some())
+        if (host.is_acp() || self.handoff.is_some() || expected.is_some())
             && (expected.is_none() || expected != actual)
         {
             return Err(YssError::new(
@@ -248,6 +276,7 @@ pub(super) enum AgentHost {
     Codex,
     Pi,
     Grok,
+    Dsh,
 }
 
 impl AgentHost {
@@ -255,12 +284,17 @@ impl AgentHost {
         match value {
             None | Some("pi") => Ok(Self::Pi),
             Some("grok") => Ok(Self::Grok),
+            Some("dsh") => Ok(Self::Dsh),
             _ => Err(invalid("Agent CLI 无效")),
         }
     }
 
+    pub(super) fn is_acp(self) -> bool {
+        matches!(self, Self::Grok | Self::Dsh)
+    }
+
     fn current(self) -> bool {
-        matches!(self, Self::Pi | Self::Grok)
+        self == Self::Pi || self.is_acp()
     }
 }
 fn default_read_only() -> bool {
@@ -294,6 +328,8 @@ pub struct AgentRun {
     pi_session: Option<PiSession>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grok_session: Option<grok::Session>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dsh_session: Option<dsh::Session>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     handoff: Option<Handoff>,
     pub thread_id: Option<String>,
@@ -522,7 +558,7 @@ fn check_resume_session(state: &WorkbenchState, data_dir: &Path, run: &AgentRun)
     }
     let supported = match run.host {
         AgentHost::Pi => agent_protocol::supported(),
-        AgentHost::Grok => cfg!(all(target_os = "macos", target_arch = "aarch64")),
+        AgentHost::Grok | AgentHost::Dsh => cfg!(all(target_os = "macos", target_arch = "aarch64")),
         AgentHost::Codex => false,
     };
     if !supported {
@@ -546,12 +582,36 @@ fn check_resume_session(state: &WorkbenchState, data_dir: &Path, run: &AgentRun)
     {
         return Err(workspace_changed());
     }
+    if run.host == AgentHost::Grok && run.preparation_failed && run.grok_session.is_none() {
+        return Err(resume_error(
+            "grokSessionNotStarted",
+            "上轮在准备阶段结束，尚未建立 Grok 会话。请从原 Spec 新建会话",
+        ));
+    }
     let cwd = session_project_cwd(&spec.project_id, run).map_err(|_| workspace_changed())?;
     if !run.workspaces.iter().all(|workspace| {
         Root::open(Path::new(&workspace.worktree_root))
             .is_ok_and(|root| root.identity == workspace.worktree_identity)
     }) {
         return Err(workspace_changed());
+    }
+    if run.host == AgentHost::Dsh {
+        let session = run
+            .dsh_session
+            .as_ref()
+            .filter(|session| dsh::session_available(data_dir, &run.id, &session.id))
+            .ok_or_else(|| {
+                resume_error(
+                    "dshSessionUnavailable",
+                    "原 DeepSeek Harness 会话记录缺失，请从 Spec 新建会话",
+                )
+            })?;
+        let project = sources::project(state, &spec.project_id).map_err(|_| workspace_changed())?;
+        let (_, scope) = grok_scope(state, spec, &project.root_path)?;
+        if session.scope_identity != scope.as_str() {
+            return Err(workspace_changed());
+        }
+        return Ok(());
     }
     if run.host == AgentHost::Grok {
         let session = run
@@ -676,7 +736,10 @@ pub(super) fn runtime_target_for(
         if model.is_none() {
             model = Some(recorded_model(&run)?);
         }
-        resume_identity = run.grok_session.map(|session| session.identity);
+        resume_identity = run
+            .grok_session
+            .map(|session| session.identity)
+            .or_else(|| run.dsh_session.map(|session| session.identity));
     }
     Ok((pi_protected_paths(store), model, resume_identity))
 }
@@ -911,6 +974,35 @@ pub fn sessions(jobs: &JobManager, spec_id: &str) -> Result<Value> {
     )
 }
 
+fn round_prompt_preview(event: &Value) -> Option<String> {
+    let prompt = event["prompt"].as_str()?;
+    let mut result = String::new();
+    let mut chars = 0;
+    for word in prompt.split_whitespace() {
+        let mut word = word
+            .chars()
+            .filter(|character| !character.is_control())
+            .peekable();
+        if word.peek().is_none() {
+            continue;
+        }
+        if !result.is_empty() && chars < 140 {
+            result.push(' ');
+            chars += 1;
+        }
+        for character in word {
+            if chars >= 140 {
+                result.truncate(result.trim_end().len());
+                result.push('…');
+                return Some(result);
+            }
+            result.push(character);
+            chars += 1;
+        }
+    }
+    (!result.is_empty()).then_some(result)
+}
+
 pub fn rounds(store: &mut Store, id: &str) -> Result<Value> {
     let run: Option<AgentRun> = store.record("agentRun", id)?;
     let Some(run) = run else {
@@ -935,7 +1027,12 @@ pub fn rounds(store: &mut Store, id: &str) -> Result<Value> {
     if run.id != id {
         return Err(invalid("运行记录 ID 不一致"));
     }
-    let bound = job_rounds(store, &run)?;
+    let mut previews = BTreeMap::new();
+    let bound = job_rounds(store, &run, |job, event| {
+        if let Some(preview) = round_prompt_preview(event) {
+            previews.insert(job.id.clone(), preview);
+        }
+    })?;
     let bound_ids: BTreeSet<_> = bound.iter().map(|job| job.id.as_str()).collect();
     let admitted_at = |job: &JobRecord| {
         time::OffsetDateTime::parse(
@@ -996,7 +1093,7 @@ pub fn rounds(store: &mut Store, id: &str) -> Result<Value> {
     }
     Ok(
         json!({"rounds": rounds, "snapshotJobIds": snapshots, "roundCiJobs": round_ci_jobs,
-        "roundActions": actions}),
+        "roundActions": actions, "roundPreviews": previews}),
     )
 }
 
@@ -1025,7 +1122,11 @@ fn round_actions(job: &JobRecord, spec_id: &str, run_id: &str, spec_active: Opti
     json!({"viewHistory": action_availability(None, None), "continueSameSpec": continuation})
 }
 
-fn job_rounds(store: &mut Store, run: &AgentRun) -> Result<Vec<JobRecord>> {
+fn job_rounds(
+    store: &mut Store,
+    run: &AgentRun,
+    mut visit: impl FnMut(&JobRecord, &Value),
+) -> Result<Vec<JobRecord>> {
     let mut items = Vec::new();
     let mut seen = BTreeSet::new();
     let mut next = Some(run.job_id.clone());
@@ -1042,6 +1143,7 @@ fn job_rounds(store: &mut Store, run: &AgentRun) -> Result<Vec<JobRecord>> {
         let event = store.run_event(&job_id)?.unwrap_or(Value::Null);
         if items.is_empty() || event["runId"] == run.id {
             next = event["previousJobId"].as_str().map(str::to_owned);
+            visit(&job, &event);
             items.push(job);
         }
     }
@@ -1106,7 +1208,7 @@ pub(crate) fn delete_session(
     if let Some(job) = store.record::<JobRecord>("job", &run.job_id)? {
         run.status = job.status;
     }
-    let mut related: BTreeMap<_, _> = job_rounds(&mut store, &run)?
+    let mut related: BTreeMap<_, _> = job_rounds(&mut store, &run, |_, _| {})?
         .into_iter()
         .map(|job| (job.id.clone(), job))
         .collect();
@@ -1186,6 +1288,11 @@ pub(crate) fn delete_session(
         if rebind["runId"] == id {
             records.push(remove("agentRebind", &key));
         }
+    }
+    if run.host == AgentHost::Dsh {
+        // Keep the workbench record available for retry if native cleanup fails.
+        // The idle lock excludes another launch while the local session is removed.
+        dsh::delete_session(store.data_dir(), id)?;
     }
     store.delete_agent_history(id, &job_ids, records)?;
     Ok(result)
@@ -1287,7 +1394,7 @@ fn validate_start_request(request: &AgentStartRequest, queued: bool) -> Result<(
     {
         return Err(invalid("Agent CLI 运行配置标识无效"));
     }
-    if (request.host == Some(AgentHost::Grok) || request.handoff.is_some())
+    if (request.host.is_some_and(AgentHost::is_acp) || request.handoff.is_some())
         && request.expected_repository_keys.is_none()
     {
         return Err(invalid("请核对本轮各工程的仓库标识后发送"));
@@ -1410,11 +1517,24 @@ fn validate_host_scope(
     spec: &SpecRecord,
     queued: bool,
 ) -> Result<()> {
-    if host != AgentHost::Grok {
+    if host == AgentHost::Dsh
+        && (!request.read_only
+            || request.grok_edit_grant.is_some()
+            || request.handoff.is_some()
+            || request
+                .project_access
+                .as_ref()
+                .is_none_or(|access| access.iter().any(|entry| entry.mode != ProjectMode::Read)))
+    {
+        return Err(invalid("DeepSeek Harness 首版只允许读取主 Spec 工程"));
+    }
+    if !host.is_acp() {
+        if request.grok_edit_grant.is_some() {
+            return Err(invalid("本轮 Grok Build 编辑授权不适用于所选 CLI"));
+        }
         return Ok(());
     }
     if queued
-        || !request.read_only
         || request.allow_commands
         || request.command_execution.is_some()
         || request.host_execution_confirmed
@@ -1427,18 +1547,19 @@ fn validate_host_scope(
         || !request.citations.is_empty()
         || request.project_ids.as_slice() != [spec.project_id.as_str()]
     {
-        return Err(invalid("Grok Build 当前仅支持主 Spec 工程的只读会话"));
+        return Err(invalid("本轮 Agent CLI 仅支持已授权的主 Spec 工程"));
     }
-    if request
-        .project_access
-        .as_ref()
-        .is_none_or(|grants| grants.len() != 1 || grants[0].mode != ProjectMode::Read)
-        || request.expected_model.is_none()
+    if request.project_access.as_ref().is_none_or(|grants| {
+        grants.len() != 1
+            || grants[0].project_id != spec.project_id
+            || grants[0].mode == ProjectMode::Execute
+            || (grants[0].mode == ProjectMode::Edit) != request.grok_edit_grant.is_some()
+    }) || request.expected_model.is_none()
         || request.expected_runtime_identity.is_none()
         || request.expected_repository_keys.is_none()
     {
         return Err(invalid(
-            "请核对 Grok Build 运行配置、模型和主工程只读授权后发送",
+            "请核对本轮 Agent CLI 运行配置、模型和主工程授权后发送",
         ));
     }
     Ok(())
@@ -1458,7 +1579,7 @@ fn verify_repository_keys(
         return Ok(());
     };
     let verify_read_only = request.command_execution() == CommandExecution::Host
-        || host == AgentHost::Grok
+        || host.is_acp()
         || request.handoff.is_some();
     for workspace in workspaces {
         let mut checked = grants
@@ -2037,6 +2158,7 @@ fn local_task_results(store: &mut Store, run_id: &str, source_job_id: &str) -> R
 enum AgentRuntime {
     Pi(PiRuntime),
     Grok(grok::Runtime),
+    Dsh(dsh::Runtime),
 }
 
 impl AgentRuntime {
@@ -2044,13 +2166,14 @@ impl AgentRuntime {
         match self {
             Self::Pi(_) => AgentHost::Pi,
             Self::Grok(_) => AgentHost::Grok,
+            Self::Dsh(_) => AgentHost::Dsh,
         }
     }
 
     fn verify_fork(&self, fork: &native_fork::Verified) -> Result<()> {
         match self {
             Self::Pi(pi) => native_fork::verify_runtime(pi, &fork.anchor),
-            Self::Grok(_) => Err(invalid("原生分叉只适用于 Pi")),
+            Self::Grok(_) | Self::Dsh(_) => Err(invalid("原生分叉只适用于 Pi")),
         }
     }
 }
@@ -2154,6 +2277,7 @@ fn execute(
         host,
         pi_session: None,
         grok_session: None,
+        dsh_session: None,
         handoff: None,
         thread_id: None,
         turn_id: None,
@@ -2207,7 +2331,7 @@ fn execute(
         .filter(|project| !request.project_ids.contains(&project.id))
         .map(|project| PathBuf::from(&project.root_path))
         .collect();
-    let grok_scope_at_launch = if host == AgentHost::Grok {
+    let acp_scope_at_launch = if host.is_acp() {
         let project = sources::project(store.state(), &spec.project_id)?;
         let (excluded, identity) = grok_scope(store.state(), &spec, &project.root_path)?;
         excluded_projects = excluded;
@@ -2248,7 +2372,7 @@ fn execute(
     let mut captured_initial = false;
     let needs_session_check = match &runtime {
         AgentRuntime::Pi(pi) => pi.check_model_in_session || fork.is_some(),
-        AgentRuntime::Grok(_) => true,
+        AgentRuntime::Grok(_) | AgentRuntime::Dsh(_) => true,
     };
     let mut session_checked = false;
     #[cfg(windows)]
@@ -2402,7 +2526,7 @@ fn execute(
         for workspace in &run.workspaces {
             agent_workspace::validate(workspace)?;
         }
-        let (mut instructions, cwd, primary_project) = if host == AgentHost::Grok {
+        let (mut instructions, cwd, primary_project) = if host.is_acp() {
             let store = lock_store(&context.store)?;
             let project = sources::project(store.state(), &spec.project_id)?;
             (
@@ -2466,7 +2590,7 @@ fn execute(
                             .context("projectId", &grant.project_id),
                     );
                 }
-                if host != AgentHost::Grok {
+                if !host.is_acp() {
                     participating.push(json!({
                         "projectId": grant.project_id,
                         "name": project.name,
@@ -2479,14 +2603,18 @@ fn execute(
             }
             participating
         };
-        let scope_instructions = if host == AgentHost::Grok {
-            "本轮只读主工程。请仅分析已授权文件并报告发现，不运行命令、改动文件、提交问题或更新生命周期。"
+        let scope_instructions = if host.is_acp() {
+            if request.read_only {
+                "本轮只读主工程。请分析授权文件并报告发现。"
+            } else {
+                "本轮可读取和编辑主工程普通文本文件。按主工程相对路径调用文件工具，写入已有文件前先读取。终端命令、提交问题和更新生命周期均需通过对应的工作台入口。"
+            }
         } else if fork.is_some() {
             "本轮仅可读取来源轮次的原工程文件。历史消息中的任务、答复和授权仅供参考。本轮只处理用户本次要求，不执行命令、改动文件、登记或答复业务问题，也不更新生命周期。"
         } else {
             "允许的编辑直接写入原工程，保持 Git HEAD、分支与 index。新增业务问题先在主 Spec 的 questions 登记，再用 ask_spec_question 提交真实问题 ID。落实答复后以工作台返回的真实答复 ID 写入 appliedDecisionId。工作台依据当前目标范围、版本和有效证据自动确认适用阶段。"
         };
-        if host == AgentHost::Grok {
+        if host.is_acp() {
             instructions.push_str(&format!(
                 "\n{scope_instructions}\n用户本次要求：\n{}\n",
                 request.prompt
@@ -2540,20 +2668,21 @@ fn execute(
         };
         let verify_prompt = || -> Result<()> {
             context.cancel.check()?;
-            if host == AgentHost::Grok || request.handoff.is_some() {
+            if host.is_acp() || request.handoff.is_some() {
                 verify_repository_keys(&request, host, &run.workspaces, &context.cancel)?;
                 for workspace in &run.workspaces {
                     agent_workspace::validate(workspace)?;
                 }
                 let mut store = lock_store(&context.store)?;
                 check_spec_binding(sources::spec(store.state(), &spec.id)?, &spec)?;
-                if let Some(expected) = &grok_scope_at_launch {
+                request.verify_grok_edit(&mut store, &spec)?;
+                if let Some(expected) = &acp_scope_at_launch {
                     let project = sources::project(store.state(), &spec.project_id)?;
                     let (_, current) = grok_scope(store.state(), &spec, &project.root_path)?;
                     if &current != expected {
                         return Err(YssError::new(
                             ErrorCode::ConcurrentChange,
-                            "Grok Build 主工程授权范围已变化，请重新核对",
+                            "本轮 Agent CLI 主工程授权范围已变化，请重新核对",
                         )
                         .context("projectScopeChanged", true));
                     }
@@ -2630,13 +2759,47 @@ fn execute(
                     .as_ref()
                     .map(|handoff| handoff.context.as_str()),
             )?,
+            AgentRuntime::Dsh(runtime) => dsh::run(
+                runtime,
+                dsh::Turn {
+                    data_dir: &data_dir,
+                    run_id: &run.id,
+                    project: Path::new(&cwd),
+                    excluded: &excluded_projects,
+                    scope_identity: acp_scope_at_launch.as_ref().expect("ACP scope").as_str(),
+                    prompt: &instructions,
+                    resume: run.dsh_session.as_ref(),
+                    effort: request.thinking_level.or_else(|| {
+                        remembered_thinking().and_then(|(model, effort)| {
+                            (request.expected_model.as_ref() == Some(&model)).then_some(effort)
+                        })
+                    }),
+                    context: &context,
+                },
+                |session, settings| {
+                    let mut store = lock_store(&context.store)?;
+                    let mut latest = load(&mut store, &run_id)?;
+                    latest.dsh_session = Some(session);
+                    latest.host_settings = Some(settings.clone());
+                    latest.status = "running".into();
+                    latest.updated_at = sources::now();
+                    store.put_record("agentRun", &run_id, &latest)?;
+                    drop(store);
+                    context.emit("acpConfiguration", settings)?;
+                    session_checked = true;
+                    Ok(())
+                },
+                verify_prompt,
+            )?,
             AgentRuntime::Grok(grok) => grok::run(
                 grok,
                 &data_dir,
                 &run.id,
                 Path::new(&cwd),
+                (!request.read_only)
+                    .then_some((run.workspaces.as_slice(), spec.project_id.as_str())),
                 &excluded_projects,
-                grok_scope_at_launch
+                acp_scope_at_launch
                     .as_ref()
                     .expect("Grok project scope captured")
                     .as_str(),
@@ -2672,6 +2835,13 @@ fn execute(
         }
         Ok(json!({"runId":run.id,"host":run.host,"status":"completed"}))
     })();
+    let work = work.map_err(|error| {
+        if !request.read_only && !session_checked && host == AgentHost::Grok {
+            error.context("editAuthorizationRequested", true)
+        } else {
+            error
+        }
+    });
     let scope_changed = work
         .as_ref()
         .is_err_and(|error| error.context.contains_key("projectScopeChanged"));
@@ -3407,6 +3577,164 @@ pub(super) fn compact_round_diff(
             .remove("binary");
     }
     Ok(value)
+}
+
+pub(super) fn round_file_changes(
+    shared: &Arc<Mutex<Store>>,
+    run_id: &str,
+    job_id: &str,
+    cancel: &Cancellation,
+) -> Result<Value> {
+    let (run, events) = {
+        let mut store = lock_store(shared)?;
+        let run = match load_round(&mut store, run_id, Some(job_id)) {
+            Ok((run, _)) => Some(run),
+            Err(error) => {
+                // Preparation can fail before any snapshot exists. Its job
+                // still owns the write/tool evidence even after a later round.
+                let owns_job = store
+                    .record::<JobRecord>("job", job_id)?
+                    .is_some_and(|job| {
+                        job.kind == "agent"
+                            && job.agent_run_id.as_deref() == Some(run_id)
+                            && job.agent_host.is_some_and(AgentHost::current)
+                    });
+                if !owns_job
+                    || error
+                        .context
+                        .get("httpStatus")
+                        .is_none_or(|code| code != "404")
+                {
+                    return Err(error);
+                }
+                None
+            }
+        };
+        (run, store.file_write_events(job_id)?)
+    };
+    let mut receipts = BTreeMap::new();
+    let mut failures = BTreeSet::new();
+    for (kind, payload) in &events {
+        let (receipt, path_key) = match kind.as_str() {
+            "agentFileWritten" => (payload, "path"),
+            "item/completed" if payload["item"]["type"] == "fileChange" => {
+                (&payload["item"], "reviewPath")
+            }
+            "agentFileWriteFailed" => {
+                failures.insert((payload["path"].as_str(), payload["reason"].as_str()));
+                continue;
+            }
+            "piTool"
+                if payload["status"] == "failed"
+                    && matches!(payload["operation"].as_str(), Some("write" | "edit")) =>
+            {
+                failures.insert((payload["displayPath"].as_str(), payload["error"].as_str()));
+                continue;
+            }
+            _ => continue,
+        };
+        if let Some((project, (path, digest))) = receipt["projectId"].as_str().zip(
+            receipt[path_key]
+                .as_str()
+                .zip(receipt["afterDigest"].as_str()),
+        ) {
+            receipts.insert((project, path), digest);
+        }
+    }
+    let failures = failures
+        .into_iter()
+        .map(|(path, reason)| json!({"path":path,"reason":reason}))
+        .collect::<Vec<_>>();
+    let reason = run
+        .as_ref()
+        .and_then(snapshot_issue)
+        .unwrap_or("本轮没有冻结成果，请核对本轮日志")
+        .to_owned();
+    let Some(run) = run.filter(reviewable) else {
+        return Ok(
+            json!({"jobId": job_id, "basis":"pending", "files":[], "writeFailures":failures,
+            "reason":reason}),
+        );
+    };
+    let mut files = Vec::new();
+    let mut remaining_bytes = 2 * 1024 * 1024;
+    let mut remaining_cells = 2_000_000;
+    for workspace in &run.workspaces {
+        let result = workspace
+            .result_snapshot
+            .as_ref()
+            .expect("verified frozen snapshot");
+        let paths = workspace
+            .initial
+            .keys()
+            .chain(result.keys())
+            .collect::<BTreeSet<_>>();
+        for path in paths {
+            let Ok((project_id, relative)) = review_path(workspace, path) else {
+                continue;
+            };
+            cancel.check()?;
+            let before = workspace.initial.get(path);
+            let after = result.get(path);
+            if before == after {
+                continue;
+            }
+            let can_review = agent_workspace::path_in_write_scope(workspace, path);
+            let workspace_path = path;
+            let path = relative;
+            let kind = match (before, after) {
+                (None, _) => "added",
+                (_, None) => "removed",
+                _ => "modified",
+            };
+            let size = before
+                .iter()
+                .chain(after.iter())
+                .map(|file| file.size)
+                .sum::<u64>();
+            let read = |file: Option<&FileDescriptor>| -> Option<String> {
+                match file {
+                    None => Some(String::new()),
+                    Some(file) => {
+                        let store = lock_store(shared).ok()?;
+                        text(frozen_bytes(&store, file).ok())
+                    }
+                }
+            };
+            let mut stats = None;
+            if size <= remaining_bytes
+                && before
+                    .iter()
+                    .chain(after.iter())
+                    .all(|file| file.size <= 128 * 1024)
+            {
+                remaining_bytes -= size;
+                if let (Some(before), Some(after)) = (read(before), read(after)) {
+                    stats = diff_hunks::line_changes(&before, &after, &mut remaining_cells);
+                }
+            }
+            let source = if run.workspace_mode == WorkspaceMode::Isolated {
+                let receipt = last_accepted_file(&run, workspace, workspace_path);
+                if receipt.is_some_and(|receipt| receipt["jobId"].as_str() == Some(job_id))
+                    && receipt.map(accepted_result).transpose()?.as_ref() == Some(&after.cloned())
+                {
+                    "accepted"
+                } else {
+                    "isolated"
+                }
+            } else if after.as_ref().is_some_and(|file| {
+                receipts
+                    .get(&(project_id, path))
+                    .is_some_and(|digest| *digest == file.sha256.as_str())
+            }) {
+                "agent"
+            } else {
+                "unknown"
+            };
+            files.push(json!({"projectId":project_id,"path":path,"kind":kind,"lineChanges":stats,"source":source,"canReview":can_review}));
+        }
+    }
+    Ok(json!({"jobId":job_id,"basis":"frozen","files":files,"writeFailures":failures}))
 }
 
 pub(super) struct FileDiffQuery<'a> {

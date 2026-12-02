@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, useTemplateRef, watch } from 'vue'
+import type { RouteLocationRaw } from 'vue-router'
 import { RefreshCw } from '@lucide/vue'
 import ControlTooltip from '@/components/ControlTooltip.vue'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -9,6 +10,7 @@ import type { ProjectRecord } from '@/services/workbench-model'
 const props = defineProps<{
   recentProjects: readonly ProjectRecord[]
   iconFor: (id: string) => ProjectIcon
+  targetFor: (id: string) => RouteLocationRaw
   currentProject?: ProjectRecord
   compact: boolean
   loading: boolean
@@ -50,9 +52,10 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
         <Tooltip>
           <TooltipTrigger as-child>
             <RouterLink
-              :to="`/projects/${encodeURIComponent(project.id)}`"
+              :to="targetFor(project.id)"
               class="project-shortcut"
               :aria-label="path ? `${name} · ${path}` : name"
+              aria-current-value="false"
               :aria-current="currentProject?.id === project.id ? 'page' : undefined"
               :data-inactive="!project.active"
             >
@@ -130,12 +133,12 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
   object-fit: contain;
 }
 .project-shortcut[data-inactive='true'] .project-avatar { opacity: .62; }
-.project-shortcut:is(:hover, [aria-current]) { background: var(--brand-color-fill-secondary); }
-.project-shortcut[aria-current] {
+.project-shortcut:is(:hover, [aria-current="page"]) { background: var(--brand-color-fill-secondary); }
+.project-shortcut[aria-current="page"] {
   background: var(--yss-colors-primary-bg);
   color: var(--yss-color-primary-control-active);
 }
-.project-shortcut[aria-current]::before {
+.project-shortcut[aria-current="page"]::before {
   content: '';
   position: absolute;
   inset-block-start: 13px;
@@ -172,7 +175,7 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
   border-block-end: 1px solid var(--workbench-glass-edge);
 }
 .project-rail[data-compact='true'] .project-shortcuts { flex-direction: row; }
-.project-rail[data-compact='true'] .project-shortcut[aria-current]::before {
+.project-rail[data-compact='true'] .project-shortcut[aria-current="page"]::before {
   inset-block: auto -4px;
   inset-inline-start: 13px;
   inline-size: 18px;
@@ -190,7 +193,7 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
 }
 @media (forced-colors: active) {
   .project-rail { border-color: CanvasText; }
-  .project-shortcut[aria-current], .project-shortcut:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
-  .project-shortcut[aria-current]::before { background: Highlight; }
+  .project-shortcut[aria-current="page"], .project-shortcut:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+  .project-shortcut[aria-current="page"]::before { background: Highlight; }
 }
 </style>

@@ -10,7 +10,7 @@ const scopeOptions = computed(() => {
   return sorted((catalog.value?.specs ?? [])
     .filter((spec) => spec.active && projects.has(spec.projectId)), (left, right) =>
       right.updatedAt.localeCompare(left.updatedAt) || left.title.localeCompare(right.title, 'zh-CN'))
-    .map((record) => ({ value: record.id, label: `${record.title} · ${projects.get(record.projectId)}` }))
+    .map((record) => ({ value: record.id, label: record.title, description: projects.get(record.projectId) }))
 })
 
 export function useAgentScope() {

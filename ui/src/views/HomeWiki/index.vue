@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
-import { ArrowLeft, ArrowUpRight, BookOpen, ChevronRight, FileText, Folder, House, Link2, List, Search, X } from '@lucide/vue'
+import { useElementSize } from '@vueuse/core'
+import { useRoute } from 'vue-router'
+import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui'
+import { ArrowLeft, ArrowUpRight, BookOpen, ChevronRight, FileText, Folder, House, Layers3, Link2, List, Network, RefreshCw, Search, X } from '@lucide/vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import WorkbenchErrorAlert from '@/components/WorkbenchErrorAlert.vue'
@@ -11,28 +14,56 @@ import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { registerWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { dateLabel, errorFeedback, type ErrorFeedback } from '@/services/workbench'
 import { readWikiOriginal, type WikiAddress } from '@/services/workbench-wiki'
 import ResourceViewer from '@/views/SpecDetail/components/ResourceViewer.vue'
 import SourcePreview from '@/views/SpecDetail/components/SourcePreview.vue'
 import { documentHeadings, isWebLink } from '@/views/SpecDetail/schemas/markdown'
 import { useWikiReader } from './hooks/useWikiReader'
-import { wikiTree } from './schemas/tree'
+import { useWikiReaderLayout, wikiPaneLimits } from './hooks/useWikiReaderLayout'
+import { addressKey, branchPages, branchTrail, wikiTree } from './schemas/tree'
+import { makeWikiGraph } from './schemas/graph'
 import WikiTree from './components/WikiTree.vue'
+import WikiGraph from './components/WikiGraph.vue'
 import './wiki.css'
 
 const reader = useTemplateRef<HTMLElement>('reader')
+const documentScroll = useTemplateRef<HTMLElement>('documentScroll')
+const readerControls = useTemplateRef<HTMLElement>('readerControls')
+const sourcePreview = useTemplateRef<InstanceType<typeof SourcePreview>>('sourcePreview')
 const heading = useTemplateRef<HTMLElement>('heading')
 const searchInput = useTemplateRef<HTMLElement>('searchArea')
+const wikiContainer = useTemplateRef<HTMLElement>('wikiContainer')
+const { width: wikiWidth } = useElementSize(wikiContainer)
+const canResize = computed(() => wikiWidth.value >= 960)
+const { widths, saveError: layoutSaveError, saveLayout } = useWikiReaderLayout()
+const paneLayout = shallowRef<number[]>([])
+
+function onSplitterDrag(dragging: boolean) {
+  if (!dragging && canResize.value) saveLayout(paneLayout.value)
+}
+
+function onSplitterKey(event: KeyboardEvent) {
+  if (canResize.value && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) saveLayout(paneLayout.value)
+}
+
 const {
-  home, repo, directory, queryText, pane, catalog, document: work, catalogBusy, documentBusy,
-  catalogError, catalogBindingProblem, openError, openProblem, bindingProblem, fragment, previousWiki, returnPath, switchPane,
+  scope, repo, directory, queryText, pane, catalog, document: work, catalogBusy, documentBusy, busy, catalogReadAt,
+  catalogError, catalogProblem, catalogBindingProblem, openError, openProblem, bindingProblem, fragment, previousWiki, returnPath, switchPane,
+  graphView, previousGraph, libraryKey, viewLocation,
   selectPage, followLink, wholePage, back, selectLibrary, retry
-} = useWikiReader(reader, heading)
+} = useWikiReader(reader, heading, documentScroll)
+registerWorkbenchRouteReads({ busy, readAt: computed(() => work.value?.readAt ?? catalogReadAt.value), refresh: retry })
+const route = useRoute()
+const { catalog: workbenchCatalog } = useWorkbenchCatalog()
 const libraryOpen = ref(false)
-const libraryRepo = ref('home-root')
+const repositoryOptionPrefix = 'repo:'
+const libraryRepo = ref(repositoryOptionPrefix)
 const libraryDirectory = ref('')
 const references = ref('sources')
+const currentChapter = ref('')
+const graphVisited = ref(graphView.value)
 const preview = ref<{ path: string; fragment: string } | null>(null)
 const originalBusy = ref(false)
 const originalError = shallowRef<ErrorFeedback>()
@@ -48,25 +79,59 @@ const statuses = {
   unreadable: '当前无法读取 Wiki 目录',
   empty: 'Wiki 目录中暂无 Markdown 页面'
 }
-const homeTitle = computed(() => catalog.value?.homeTitle || '产品 Home')
-const ancestors = computed(() => [
+const inProject = computed(() => scope.value?.kind === 'project')
+const homeId = computed(() => {
+  if (scope.value?.kind === 'home') return scope.value.id
+  const relatedHome = catalogProblem.value?.homeId ?? openProblem.value?.homeId
+  return typeof relatedHome === 'string' ? relatedHome : catalog.value?.homeId
+})
+const scopeTitle = computed(() => catalog.value?.homeTitle || (inProject.value
+  ? workbenchCatalog.value?.projects.find(project => project.id === scope.value?.id)?.name || '工程 Wiki'
+  : '产品 Home'))
+const listLocation = '/wiki?list=1'
+const homeLocation = computed(() => '/projects?home=' + encodeURIComponent(homeId.value ?? ''))
+const ancestors = computed(() => inProject.value ? [{ label: '知识库', to: listLocation }] : [
   { label: '产品与工程', to: '/projects' },
-  { label: homeTitle.value, to: '/projects?home=' + encodeURIComponent(home.value) }
+  { label: scopeTitle.value, to: homeLocation.value }
 ])
+const backLocation = computed(() => inProject.value ? listLocation : homeLocation.value)
+const backLabel = computed(() => inProject.value ? '返回知识库列表' : '返回产品 Home')
 const source = computed(() => work.value?.kind === 'markdown' ? {
   specId: work.value.specId ?? '', text: work.value.text ?? '',
   digest: work.value.digest ?? '', readAt: work.value.readAt
 } : undefined)
-const documentKey = computed(() => work.value ? JSON.stringify(work.value.address) : '')
+const documentKey = computed(() => JSON.stringify([scope.value, work.value?.address]))
 const pages = computed(() => catalog.value?.pages ?? [])
 const toc = computed(() => work.value?.text ? documentHeadings(work.value.text) : [])
-const tree = computed(() => wikiTree(pages.value, catalog.value?.directory ?? 'wiki', catalog.value?.index?.path))
-const wikiHref = computed(() => ({ name: 'home-wiki', params: { homeId: home.value },
+const tree = computed(() => catalog.value ? wikiTree(catalog.value) : [])
+const homeNavigation = computed(() => {
+  const home = pages.value.find(page => matchesAddress(page.address, catalog.value?.index))
+  const order = new Map<string, number>()
+  for (const link of home?.links ?? []) {
+    if (!link.navigation || !link.target) continue
+    const id = addressKey(link.target)
+    if (!order.has(id)) order.set(id, order.size)
+  }
+  const position = (address: WikiAddress) => order.get(addressKey(address)) ?? order.size
+  return tree.value.flatMap(node => node.kind === 'page' ? [] : [{
+    node, pages: branchPages(node).sort((a, b) => position(a.address) - position(b.address))
+  }])
+})
+const readingHome = computed(() => matchesAddress(catalog.value?.index, work.value?.address))
+const trail = computed(() => work.value ? branchTrail(tree.value, work.value.address) ?? [] : [])
+const graph = computed(() => graphVisited.value && catalog.value ? makeWikiGraph(catalog.value, tree.value) : undefined)
+const graphFocus = computed(() => work.value?.address ?? (typeof route.query.path === 'string' ? {
+  path: route.query.path, repo: typeof route.query.documentRepo === 'string' ? route.query.documentRepo : ''
+} : undefined))
+watch([graphView, libraryKey], ([visible, key], [, previous]) => {
+  if (visible || key !== previous) graphVisited.value = visible
+})
+const wikiHref = computed(() => ({ path: route.path,
   query: { repo: repo.value || undefined, directory: directory.value || undefined, q: queryText.value || undefined } }))
-const bindingHref = computed(() => ({ path: '/projects', query: { home: home.value, wikiReturn: returnPath.value } }))
+const bindingHref = computed(() => ({ path: '/projects', query: { home: homeId.value ?? '', wikiReturn: returnPath.value } }))
 
 function matchesAddress(left: WikiAddress | null | undefined, right: WikiAddress | null | undefined) {
-  return !!left && !!right && left.repo === right.repo && left.path.normalize('NFC') === right.path.normalize('NFC')
+  return !!left && !!right && addressKey(left) === addressKey(right)
 }
 
 function normalize(text: string) {
@@ -99,12 +164,12 @@ const destinationLabel = computed(() => [openProblem.value?.destinationRepo, ope
   .filter(item => typeof item === 'string' && item.length).join(' / '))
 
 function startLibrary() {
-  libraryRepo.value = repo.value || 'home-root'
+  libraryRepo.value = repositoryOptionPrefix + repo.value
   libraryDirectory.value = directory.value
   libraryOpen.value = !libraryOpen.value
 }
 function setLibrary() {
-  selectLibrary(libraryRepo.value === 'home-root' ? '' : libraryRepo.value, libraryDirectory.value)
+  selectLibrary(libraryRepo.value.slice(repositoryOptionPrefix.length), libraryDirectory.value)
   libraryOpen.value = false
 }
 function openFromCurrent(href: string) {
@@ -115,6 +180,10 @@ async function browseDirectory() {
   await nextTick()
   searchInput.value?.querySelector('input')?.focus()
 }
+async function jumpToChapter(id: string) {
+  await switchPane('reader')
+  await sourcePreview.value?.jumpToHeading(id)
+}
 function clearSearch() {
   queryText.value = ''
   void browseDirectory()
@@ -124,6 +193,7 @@ function openRelated() {
   if (active?.previewPath) preview.value = { path: active.previewPath, fragment: active.fragment }
 }
 watch(documentKey, () => {
+  currentChapter.value = ''
   originalRequest?.abort()
   originalBusy.value = false
   originalError.value = undefined
@@ -133,13 +203,14 @@ onBeforeUnmount(() => originalRequest?.abort())
 
 async function original() {
   const active = work.value
-  if (!active || originalBusy.value) return
+  const activeScope = scope.value
+  if (!active || !activeScope || originalBusy.value) return
   const controller = new AbortController()
   originalRequest = controller
   originalBusy.value = true
   originalError.value = undefined
   try {
-    const blob = await readWikiOriginal(home.value, active.address, controller.signal)
+    const blob = await readWikiOriginal(activeScope, active.address, controller.signal)
     if (controller.signal.aborted) return
     const url = URL.createObjectURL(blob)
     const link = window.document.createElement('a')
@@ -162,27 +233,45 @@ async function original() {
 
 <template>
   <div class="wiki-page">
-    <header class="wiki-page-header">
+    <header class="wiki-page-header wiki-glass wiki-frosted" data-glass-surface>
       <div class="wiki-heading">
-        <WorkbenchBreadcrumb title="知识库" :ancestors="ancestors" :home="false" />
-        <p v-if="catalog" class="muted path-text">{{ catalog.directory }}</p>
+        <span class="wiki-heading-icon"><BookOpen aria-hidden="true" /></span>
+        <div class="wiki-heading-copy">
+          <WorkbenchBreadcrumb :title="inProject ? scopeTitle : '知识库'" :ancestors="ancestors" :home="inProject ? '/workbench' : false" />
+          <p v-if="catalog" class="muted path-text">{{ catalog.directory }}</p>
+        </div>
       </div>
       <div class="wiki-actions">
-        <Button variant="outline" :aria-expanded="libraryOpen" aria-controls="wiki-library" @click="startLibrary">
-          <Folder :size="15" aria-hidden="true" />选择 Wiki 目录
+        <nav v-if="catalog?.status === 'ready'" class="wiki-segmented" aria-label="知识库视图">
+          <Button as-child variant="ghost">
+            <RouterLink :to="viewLocation('reader')" :aria-current="graphView ? undefined : 'page'">
+              <BookOpen aria-hidden="true" />阅读
+            </RouterLink>
+          </Button>
+          <Button as-child variant="ghost">
+            <RouterLink :to="viewLocation('graph')" :aria-current="graphView ? 'page' : undefined">
+              <Network aria-hidden="true" />关系图
+            </RouterLink>
+          </Button>
+        </nav>
+        <Button variant="outline" class="wiki-library-toggle" aria-label="选择 Wiki 目录" title="选择 Wiki 目录"
+          :aria-expanded="libraryOpen" aria-controls="wiki-library" @click="startLibrary">
+          <Folder :size="15" aria-hidden="true" /><span>选择 Wiki 目录</span>
         </Button>
-        <Button variant="ghost" :disabled="catalogBusy || documentBusy" @click="retry">重新读取</Button>
+        <Button variant="ghost" class="wiki-refresh" aria-label="重新读取" title="重新读取" :disabled="busy" @click="retry">
+          <RefreshCw aria-hidden="true" /><span>重新读取</span>
+        </Button>
       </div>
     </header>
-    <Card v-if="libraryOpen" id="wiki-library" class="wiki-library shadow-none">
+    <Card v-if="libraryOpen" id="wiki-library" class="wiki-library wiki-glass wiki-frosted">
       <form class="wiki-library-form" aria-label="选择 Wiki 目录" @submit.prevent="setLibrary">
         <div class="wiki-field">
           <label for="wiki-repo">所属工程</label>
           <Select v-model="libraryRepo">
             <SelectTrigger id="wiki-repo"><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem v-for="entry in catalog?.repositories ?? [{ id: '', title: homeTitle }]"
-                :key="entry.id" :value="entry.id || 'home-root'">{{ entry.title }}</SelectItem>
+              <SelectItem v-for="entry in catalog?.repositories ?? [{ id: '', title: scopeTitle }]"
+                :key="entry.id" :value="repositoryOptionPrefix + entry.id">{{ entry.title }}</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -200,7 +289,7 @@ async function original() {
           <RouterLink :to="bindingHref">查看工程绑定</RouterLink>
         </Button>
         <Button as-child variant="ghost">
-          <RouterLink :to="{ path: '/projects', query: { home } }">返回产品 Home</RouterLink>
+          <RouterLink :to="backLocation">{{ backLabel }}</RouterLink>
         </Button>
       </div>
     </WorkbenchErrorAlert>
@@ -210,17 +299,22 @@ async function original() {
       <h2>{{ statuses[catalog.status] }}</h2>
       <span class="muted path-text">{{ catalog.directory }}</span>
       <div class="wiki-actions">
-        <Button as-child variant="outline"><RouterLink :to="{ path: '/projects', query: { home } }"><ArrowLeft aria-hidden="true" />返回产品 Home</RouterLink></Button>
+        <Button as-child variant="outline"><RouterLink :to="backLocation"><ArrowLeft aria-hidden="true" />{{ backLabel }}</RouterLink></Button>
       </div>
     </Card>
-    <div v-else-if="catalog" class="wiki-container">
-      <nav class="wiki-pane-navigation" aria-label="知识库区域">
+    <div v-else-if="catalog" ref="wikiContainer" class="wiki-container">
+      <nav v-show="!graphView" class="wiki-pane-navigation" aria-label="知识库区域">
         <Button v-for="item in panes" :key="item.id" variant="ghost" :aria-pressed="pane === item.id" @click="switchPane(item.id)">
           <component :is="item.icon" :size="15" aria-hidden="true" />{{ item.title }}
         </Button>
       </nav>
-      <Card class="wiki-grid shadow-none" :data-pane="pane">
-        <nav class="wiki-directory" aria-label="Wiki 页面">
+      <p v-if="layoutSaveError && !graphView" class="wiki-layout-message muted" role="status">栏宽未能保存，当前布局仍可使用。</p>
+      <SplitterGroup v-if="widths" v-show="!graphView" class="wiki-grid" :data-pane="pane" direction="horizontal"
+        :keyboard-resize-by="1" @layout="paneLayout = $event">
+        <SplitterPanel class="wiki-panel" data-wiki-pane="directory" size-unit="px"
+          :default-size="canResize ? widths.directory : 0"
+          :min-size="canResize ? wikiPaneLimits.directory.min : 0" :max-size="wikiPaneLimits.directory.max">
+        <nav class="wiki-directory wiki-scroll wiki-glass wiki-frosted" aria-label="Wiki 页面" tabindex="0">
           <div ref="searchArea" class="wiki-search">
             <label for="wiki-search">搜索 Wiki</label>
             <div class="wiki-search-field">
@@ -252,50 +346,89 @@ async function original() {
             <WikiTree :nodes="tree" :current="work?.address" @select="selectPage" />
           </template>
         </nav>
+        </SplitterPanel>
+        <SplitterResizeHandle class="wiki-splitter" :disabled="!canResize || graphView"
+          aria-label="调整页面目录宽度" aria-orientation="vertical" title="调整页面目录宽度"
+          @dragging="onSplitterDrag" @keyup="onSplitterKey" />
 
+        <SplitterPanel class="wiki-panel" data-wiki-pane="reader" :min-size="44">
         <div ref="reader" class="wiki-reader" tabindex="-1" role="region" aria-label="正文区" :aria-busy="documentBusy">
-          <Button v-if="previousWiki" variant="ghost" class="wiki-back" @click="back"><ArrowLeft aria-hidden="true" />返回上一页</Button>
-          <div v-if="openError" class="wiki-empty">
-            <h2 ref="heading" tabindex="-1">{{ openError.message }}</h2>
-            <p v-if="destinationLabel" class="path-text">{{ destinationLabel }}</p>
-            <p v-if="openError.hint" class="muted">{{ openError.hint }}</p>
-            <div class="wiki-actions">
-              <Button v-if="bindingProblem" as-child variant="outline">
-                <RouterLink :to="bindingHref">查看工程绑定</RouterLink>
-              </Button>
-              <Button variant="outline" :disabled="documentBusy" @click="retry">重新打开原链接</Button>
-              <Button variant="ghost" @click="back">返回引用位置</Button>
+          <header v-if="work && !openError" ref="heading" tabindex="-1" :aria-label="work.title" class="wiki-document-header wiki-frosted">
+            <div class="wiki-document-context">
+              <div class="wiki-document-location">
+                <Button v-if="previousWiki" variant="ghost" size="sm" class="wiki-back" @click="back">
+                  <ArrowLeft aria-hidden="true" />{{ previousGraph ? '返回关系图' : '返回上一页' }}
+                </Button>
+                <nav class="wiki-trail" aria-label="页面层级">
+                  <span v-if="readingHome" aria-current="page"><House :size="14" aria-hidden="true" />首页</span>
+                  <RouterLink v-else-if="catalog.index" :to="wikiHref">首页</RouterLink>
+                  <template v-for="branch in trail" :key="branch.path">
+                    <ChevronRight :size="13" aria-hidden="true" />
+                    <Button v-if="branch.anchor && catalog.index" variant="link" class="wiki-trail-link"
+                      @click="selectPage(catalog.index, branch.anchor)">{{ branch.name }}</Button>
+                    <span v-else>{{ branch.name }}</span>
+                  </template>
+                  <template v-if="!readingHome && !trail.length && folderPath">
+                    <ChevronRight v-if="catalog.index" :size="13" aria-hidden="true" /><span>{{ folderPath }}</span>
+                  </template>
+                </nav>
+              </div>
+              <div v-if="source" ref="readerControls" class="wiki-reader-controls" />
             </div>
-          </div>
-          <LoadingSkeleton v-if="documentBusy && !work" variant="detail" :rows="5" label="正在打开资料…" />
-          <template v-else-if="work && !openError">
-            <header ref="heading" tabindex="-1" :aria-label="work.title" class="wiki-document-header">
-              <nav class="wiki-trail" aria-label="页面层级">
-                <RouterLink v-if="catalog.index" :to="wikiHref">首页</RouterLink>
-                <ChevronRight v-if="catalog.index" :size="13" aria-hidden="true" />
-                <span v-if="folderPath">{{ folderPath }}</span>
-              </nav>
+            <div class="wiki-document-meta-row">
               <div class="wiki-document-meta">
                 <Badge variant="outline">{{ work.kind === 'prototype' ? '原型' : work.fileType }}</Badge>
+                <p class="path-text wiki-source-path"><FileText :size="14" aria-hidden="true" />{{ work.address.path }}</p>
                 <span>{{ work.repoTitle }}</span>
                 <time v-if="work.modifiedAt" :datetime="work.modifiedAt">修改于 {{ dateLabel(work.modifiedAt) }}</time>
               </div>
-              <h2 v-if="work.kind !== 'markdown' || !toc.length">{{ work.title }}</h2>
-              <p class="path-text wiki-source-path"><FileText :size="14" aria-hidden="true" />{{ work.address.path }}</p>
-              <div v-if="work.specId || work.kind !== 'markdown'" class="wiki-actions">
-                <Button v-if="work.kind === 'markdown' && work.specId" as-child variant="outline">
+              <div v-if="work.specId || work.kind !== 'markdown'" class="wiki-actions wiki-document-actions">
+                <Button v-if="work.kind === 'markdown' && work.specId" as-child variant="outline" size="sm">
                   <RouterLink :to="{ path: '/specs/' + work.specId, query: { section: work.fragment || undefined, return: returnPath } }">
                     在规格中打开<ArrowUpRight :size="14" aria-hidden="true" />
                   </RouterLink>
                 </Button>
-                <Button v-if="work.kind === 'prototype'" variant="outline" @click="openRelated">打开交互原型<ArrowUpRight aria-hidden="true" /></Button>
-                <Button v-if="work.kind !== 'markdown'" variant="outline" :disabled="originalBusy" @click="original">打开原件</Button>
+                <Button v-if="work.kind === 'prototype'" variant="outline" size="sm" @click="openRelated">打开交互原型<ArrowUpRight aria-hidden="true" /></Button>
+                <Button v-if="work.kind !== 'markdown'" variant="outline" size="sm" :disabled="originalBusy" @click="original">打开原件</Button>
               </div>
-              <WorkbenchErrorAlert v-if="originalError" :feedback="originalError" />
-            </header>
-            <SourcePreview v-if="source"
-              :key="documentKey" :document-key="documentKey" :spec-id="source.specId" :source-path="work.address.path"
-              :supplied="source" :fragment="fragment" @follow="openFromCurrent">
+            </div>
+          </header>
+          <div ref="documentScroll" class="wiki-document-scroll wiki-scroll" tabindex="0" role="region" aria-label="滚动阅读正文">
+            <div v-if="openError" class="wiki-empty">
+              <h2 ref="heading" tabindex="-1">{{ openError.message }}</h2>
+              <p v-if="destinationLabel" class="path-text">{{ destinationLabel }}</p>
+              <p v-if="openError.hint" class="muted">{{ openError.hint }}</p>
+              <div class="wiki-actions">
+                <Button v-if="bindingProblem" as-child variant="outline">
+                  <RouterLink :to="bindingHref">查看工程绑定</RouterLink>
+                </Button>
+                <Button variant="outline" :disabled="documentBusy" @click="retry">重新打开原链接</Button>
+                <Button variant="ghost" @click="back">{{ previousGraph ? '返回关系图' : '返回引用位置' }}</Button>
+              </div>
+            </div>
+            <LoadingSkeleton v-else-if="documentBusy && !work" variant="detail" :rows="5" label="正在打开资料…" />
+            <SourcePreview v-else-if="work && source"
+              ref="sourcePreview" :key="documentKey" :document-key="documentKey" :spec-id="source.specId" :source-path="work.address.path"
+              :supplied="source" :fragment="fragment" :active="!graphView" :scroll-container="documentScroll" :toolbar-target="readerControls"
+              :show-outline="false" :home-navigation="readingHome && homeNavigation.length > 0"
+              @follow="openFromCurrent" @position="currentChapter = $event">
+              <template #home-navigation>
+                <nav class="wiki-home-navigation" aria-label="首页导航">
+                  <div v-for="{ node, pages: entries } in homeNavigation" :key="node.path" class="wiki-topic wiki-glass">
+                    <div class="wiki-topic-header">
+                      <span class="wiki-topic-icon"><component :is="node.kind === 'topic' ? Layers3 : Folder" aria-hidden="true" /></span>
+                      <div><h2>{{ node.name }}</h2><small>{{ entries.length }} 个页面</small></div>
+                    </div>
+                    <ul>
+                      <li v-for="entry in entries.slice(0, 3)" :key="entry.address.path">
+                        <Button variant="ghost" @click="selectPage(entry.address)">{{ entry.title }}<ChevronRight aria-hidden="true" /></Button>
+                      </li>
+                    </ul>
+                    <Button v-if="entries.length > 3" variant="link" class="wiki-topic-more"
+                      @click="node.anchor ? jumpToChapter(node.anchor) : browseDirectory()">查看全部 {{ entries.length }} 页</Button>
+                  </div>
+                </nav>
+              </template>
               <template #link-recovery>
                 <div class="wiki-actions">
                   <Button variant="outline" size="sm" @click="wholePage">阅读整页</Button>
@@ -303,24 +436,48 @@ async function original() {
                 </div>
               </template>
             </SourcePreview>
-            <p v-else class="wiki-attachment muted">文件类型 {{ work.fileType }}。打开原件可保存到本机。</p>
-          </template>
-          <div v-else-if="!openError" class="wiki-empty">
-            <BookOpen :size="22" aria-hidden="true" />
-            <h2 ref="heading" tabindex="-1">从页面列表开始阅读</h2>
-            <p class="muted">目录中有可读页面，请选择一页继续。</p>
-            <Button variant="outline" @click="browseDirectory">查看页面列表</Button>
+            <div v-else-if="work" class="wiki-empty">
+              <h2>{{ work.title }}</h2>
+              <p class="muted">文件类型 {{ work.fileType }}。打开原件可保存到本机。</p>
+              <WorkbenchErrorAlert v-if="originalError" :feedback="originalError" />
+            </div>
+            <div v-else class="wiki-empty">
+              <BookOpen :size="22" aria-hidden="true" />
+              <h2 ref="heading" tabindex="-1">从页面列表开始阅读</h2>
+              <p class="muted">目录中有可读页面，请选择一页继续。</p>
+              <Button variant="outline" @click="browseDirectory">查看页面列表</Button>
+            </div>
           </div>
         </div>
+        </SplitterPanel>
+        <SplitterResizeHandle class="wiki-splitter" :disabled="!canResize || graphView"
+          aria-label="调整正文与目录引用宽度" aria-orientation="vertical" title="调整目录与引用宽度"
+          @dragging="onSplitterDrag" @keyup="onSplitterKey" />
 
-        <aside class="wiki-references" aria-label="文档引用">
-          <h2><Link2 :size="16" aria-hidden="true" />文档引用</h2>
+        <SplitterPanel class="wiki-panel" data-wiki-pane="references" size-unit="px"
+          :default-size="canResize ? widths.references : 0"
+          :min-size="canResize ? wikiPaneLimits.references.min : 0" :max-size="wikiPaneLimits.references.max">
+        <aside class="wiki-references wiki-scroll wiki-glass wiki-frosted" aria-label="目录与引用" tabindex="0">
+          <h2><Link2 :size="16" aria-hidden="true" />目录与引用</h2>
           <Alert v-if="!catalog.complete" class="wiki-partial" role="status">当前仅展示本次成功读取的 Wiki 页面和引用。</Alert>
           <Tabs v-if="work && !openError" v-model="references">
-            <TabsList aria-label="引用方向">
+            <TabsList aria-label="目录与引用">
+              <TabsTrigger value="outline">本页目录</TabsTrigger>
               <TabsTrigger value="sources">来源 <span>{{ outgoing.length }}</span></TabsTrigger>
               <TabsTrigger value="incoming">反向引用 <span>{{ incoming.length }}</span></TabsTrigger>
             </TabsList>
+            <TabsContent value="outline">
+              <nav v-if="toc.length" aria-label="本页章节">
+                <ul class="wiki-link-list">
+                  <li v-for="section in toc" :key="section.id">
+                    <Button variant="ghost" class="wiki-outline-link"
+                      :aria-current="(currentChapter || fragment || toc[0]?.id) === section.id ? 'location' : undefined"
+                      @click="jumpToChapter(section.id)">{{ section.title }}</Button>
+                  </li>
+                </ul>
+              </nav>
+              <p v-else class="muted">此页暂无章节。</p>
+            </TabsContent>
             <TabsContent value="sources">
               <ul v-if="outgoing.length" class="wiki-link-list">
                 <li v-for="(link, index) in outgoing" :key="index">
@@ -355,7 +512,10 @@ async function original() {
           </Tabs>
           <p v-else class="muted">打开一份可读文档以查看引用。</p>
         </aside>
-      </Card>
+        </SplitterPanel>
+      </SplitterGroup>
+      <WikiGraph v-if="graph" v-show="graphView" :key="libraryKey" :graph="graph" :focus="graphFocus"
+        :complete="catalog.complete" @read="selectPage" @follow="followLink" />
     </div>
     <ResourceViewer v-if="work?.kind === 'prototype' && work.specId" v-model="preview"
       :spec-id="work.specId" :source-path="work.address.path" :label="work.title" />

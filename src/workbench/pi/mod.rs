@@ -16,7 +16,7 @@ mod windows_command;
 #[cfg(windows)]
 #[allow(dead_code)]
 pub(crate) mod windows_mapping;
-mod workspace;
+pub(in crate::workbench) mod workspace;
 
 pub(super) use readiness::generate_continuation_draft;
 

@@ -1,30 +1,35 @@
 use super::{
     Runtime, Session,
     acp::{self, Acp, protocol},
-    launch::{self, Installation, Scratch},
+    launch::{self, Installation, RunOptions, Scratch},
     model_changed, not_ready, source,
 };
 use crate::{
     cancel::Cancellation,
     error::{ErrorCode, Result, YssError},
     fs::Root,
-    model::Sha256,
+    model::{RelPath, Sha256},
     workbench::{
+        agent::ProjectMode,
+        agent_protocol::pi::workspace::{Location, Projects},
         agent_protocol::{PiModel, ThinkingLevel},
+        agent_workspace::Workspace,
         assistant_ui::REPLY_GUIDANCE,
         jobs::JobContext,
     },
 };
 use serde_json::{Value, json};
 use std::{
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, TryLockError},
+    thread,
     time::{Duration, Instant},
 };
 
-pub(super) const VERSION: &str = launch::VERSION;
-
 pub(super) struct Entry {
     pub model: PiModel,
+    pub display_name: Option<String>,
     pub effort: Option<ThinkingLevel>,
     pub efforts: Vec<ThinkingLevel>,
 }
@@ -79,6 +84,14 @@ impl Catalog {
             };
             entries.push(Entry {
                 model,
+                display_name: item["name"]
+                    .as_str()
+                    .filter(|name| {
+                        !name.trim().is_empty()
+                            && name.len() <= 256
+                            && !name.chars().any(char::is_control)
+                    })
+                    .map(str::to_owned),
                 efforts,
                 effort,
             });
@@ -109,16 +122,20 @@ impl Catalog {
     }
 }
 
-fn initialize(acp: &mut Acp, installation: &Installation, cancel: &Cancellation) -> Result<String> {
+fn initialize(
+    acp: &mut Acp,
+    installation: &Installation,
+    editable: bool,
+    cancel: &Cancellation,
+) -> Result<String> {
     let response = acp.request("initialize", json!({
         "protocolVersion":1,
         "clientInfo":{"name":"yss-workbench","version":env!("CARGO_PKG_VERSION")},
-        "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},
+        "clientCapabilities":{"fs":{"readTextFile":editable,"writeTextFile":editable},"terminal":false},
         "_meta":{"clientType":"extension"}
     }), cancel)?;
     let meta = &response["_meta"];
     if response["protocolVersion"] != 1
-        || meta["agentVersion"] != VERSION
         || response["agentCapabilities"]["sessionCapabilities"]
             .get("resume")
             .is_none()
@@ -127,7 +144,7 @@ fn initialize(acp: &mut Acp, installation: &Installation, cancel: &Cancellation)
             .as_array()
             .is_none_or(|servers| !servers.is_empty())
     {
-        return Err(protocol("Grok Build ACP 版本或受控会话能力无法核对"));
+        return Err(protocol("Grok Build ACP 协议或受控会话能力无法核对"));
     }
     if !response["authMethods"]
         .as_array()
@@ -207,7 +224,39 @@ fn close_session(acp: &mut Acp, id: &str, cancel: &Cancellation) {
     let _ = acp.request("session/close", json!({"sessionId":id}), cancel);
 }
 
-pub(super) fn inspect(
+type Probe = (Installation, Catalog, String);
+type CachedProbe = (Vec<PathBuf>, Instant, Arc<Probe>);
+static PROBE: Mutex<Option<CachedProbe>> = Mutex::new(None);
+
+pub(super) fn inspect_cached(
+    cancel: &Cancellation,
+    protected: &[PathBuf],
+    refresh: bool,
+) -> Result<Arc<Probe>> {
+    let started = Instant::now();
+    let mut cache = loop {
+        cancel.check()?;
+        match PROBE.try_lock() {
+            Ok(value) => break value,
+            Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(20)),
+            Err(TryLockError::Poisoned(_)) => return Err(protocol("Grok Build 探测状态失效")),
+        }
+    };
+    if let Some((scope, completed, probe)) = &*cache
+        && scope == protected
+        && completed.elapsed() < Duration::from_secs(20)
+        && (!refresh || *completed >= started)
+        && probe.0.matches_cached_probe()
+    {
+        return Ok(probe.clone());
+    }
+    *cache = None;
+    let probe = Arc::new(inspect(cancel, protected)?);
+    *cache = Some((protected.to_vec(), Instant::now(), probe.clone()));
+    Ok(probe)
+}
+
+fn inspect(
     cancel: &Cancellation,
     protected: &[PathBuf],
 ) -> Result<(Installation, Catalog, String)> {
@@ -216,11 +265,19 @@ pub(super) fn inspect(
         let scratch = Scratch::new()?;
         let sessions = launch::storage(scratch.path(), "catalog-sessions")?;
         let cwd = launch::storage(scratch.path(), "catalog-cwd")?;
-        let mut acp = installation.start(&scratch, &cwd, &sessions, None, None, cancel)?;
-        let identity = initialize(&mut acp, &installation, cancel)?;
+        let mut acp = installation.start(&scratch, &cwd, &sessions, None, cancel)?;
+        let identity = initialize(&mut acp, &installation, false, cancel)?;
         let session = new_session(&mut acp, &cwd, cancel)?;
         let id = session_id(&session["sessionId"])?;
-        let catalog = Catalog::read(&session)?;
+        let mut catalog = Catalog::read(&session)?;
+        if let Some(default) = installation.configured_default()
+            && catalog
+                .entries
+                .iter()
+                .any(|entry| entry.model.id == default)
+        {
+            catalog.current = default.to_owned();
+        }
         close_session(&mut acp, id, cancel);
         acp.stop()?;
         installation.revalidate(cancel)?;
@@ -229,7 +286,7 @@ pub(super) fn inspect(
     .map_err(|error| {
         error
             .context("executable", installation.binary.display())
-            .context("version", VERSION)
+            .context("version", &installation.version)
     })?;
     Ok((installation, catalog, identity))
 }
@@ -346,40 +403,326 @@ fn check_session_model(
 
 struct Output<'a> {
     context: &'a JobContext,
+    scope: FileScope<'a>,
     flush_at: Option<Instant>,
+    tools: HashMap<String, ToolCall>,
+    file_errors: HashMap<String, ToolIssue>,
+    local_tools: usize,
+    permission_rejected: bool,
+    message_ids: HashMap<String, usize>,
+    message_count: usize,
+    active_message: Option<usize>,
+    plan_events: HashSet<String>,
+    plan_count: usize,
+    last_plan: String,
+}
+
+#[derive(PartialEq, Eq, Default, Clone)]
+struct ToolCall {
+    title: Option<String>,
+    operation: Option<&'static str>,
+    display_path: Option<String>,
+    status: &'static str,
+    issue: Option<ToolIssue>,
+}
+
+#[derive(PartialEq, Eq, Clone)]
+struct ToolIssue {
+    code: String,
+    message: String,
+    hint: &'static str,
+}
+
+impl From<YssError> for ToolIssue {
+    fn from(error: YssError) -> Self {
+        let code = error
+            .context
+            .get("grokToolCode")
+            .or_else(|| error.context.get("piErrorCode"))
+            .map(String::as_str)
+            .unwrap_or(match error.code {
+                ErrorCode::ConcurrentChange => "workspace_changed",
+                ErrorCode::UnsafePath => "protected_path",
+                ErrorCode::RecoveryRequired => "recovery_required",
+                _ => "file_operation_failed",
+            });
+        let (message, hint) = match code {
+            "permission_denied" => ("此操作未获得本轮授权。", "检查本轮工程权限后再继续。"),
+            "project_read_only" => (
+                error.message.as_str(),
+                "如需修改文件，请在运行设置中核对工程编辑授权。",
+            ),
+            "path_not_reviewable" => (
+                "此文件被 Git 忽略，无法纳入本轮改动审阅。",
+                "请选择本轮可审阅的文件。",
+            ),
+            "missing_path" => (error.message.as_str(), "确认相对路径及文件是否存在。"),
+            "workspace_changed" => (error.message.as_str(), "重新读取目标文件并核对工程状态。"),
+            "recovery_required" => (error.message.as_str(), "请查看执行详情并核对恢复状态。"),
+            _ => (error.message.as_str(), "检查本轮主工程及目标路径后再继续。"),
+        };
+        Self {
+            code: code.to_owned(),
+            message: message.to_owned(),
+            hint,
+        }
+    }
+}
+
+fn activity_id(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|id| !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
+}
+
+fn tool_meta(update: &Value) -> &Value {
+    &update["_meta"]["x.ai/tool"]
+}
+
+fn native_file_operation(update: &Value) -> Option<&'static str> {
+    let meta = tool_meta(update);
+    if meta["namespace"] != "grok_build" {
+        return None;
+    }
+    match meta["name"].as_str()? {
+        "read_file" => Some("read"),
+        "write" => Some("write"),
+        "search_replace" => Some("edit"),
+        _ => None,
+    }
+}
+
+fn activity_text(text: &str, limit: usize) -> String {
+    text.trim()
+        .chars()
+        .take(limit)
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect()
+}
+
+impl ToolCall {
+    fn merge(&mut self, update: &Value, scope: FileScope<'_>) {
+        if let Some(title) = update["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+        {
+            self.title = Some(activity_text(title, 180));
+        }
+        let native = native_file_operation(update);
+        let operation = native.or_else(|| match update["kind"].as_str()? {
+            "read" => Some("read"),
+            "edit" => Some("edit"),
+            "search" => Some("grep"),
+            "execute" => Some("command"),
+            "fetch" => Some("fetch"),
+            "delete" => Some("delete"),
+            "move" => Some("move"),
+            _ => None,
+        });
+        if operation.is_some() {
+            self.operation = operation;
+        }
+        if native.is_some() {
+            self.display_path = scope
+                .relative(&tool_meta(update)["input"]["path"])
+                .ok()
+                .map(|path| path.as_str().to_owned())
+                .or_else(|| self.display_path.take());
+        }
+        if matches!(self.status, "completed" | "failed") {
+            return;
+        }
+        self.status = match update["status"].as_str() {
+            Some("completed") => "completed",
+            Some("failed") => "failed",
+            Some("in_progress") => "inProgress",
+            _ if self.status.is_empty() => "pending",
+            _ => self.status,
+        };
+    }
+
+    fn event(&self, id: &str) -> Value {
+        let display_path = self
+            .display_path
+            .as_deref()
+            .map(|path| activity_text(path, 256));
+        let message = if matches!(self.operation, Some("read" | "write" | "edit")) {
+            display_path.as_deref().unwrap_or_default()
+        } else {
+            self.title.as_deref().unwrap_or("Grok Build 工具活动")
+        };
+        json!({
+            "id": id, "toolCallId": id, "status": self.status, "operation": self.operation,
+            "message": message, "displayPath": display_path,
+            "error": self.issue.as_ref().map(|issue| &issue.message),
+            "errorCode": self.issue.as_ref().map(|issue| &issue.code),
+            "hint": self.issue.as_ref().map(|issue| issue.hint),
+        })
+    }
+}
+
+fn public_plan(update: &Value) -> Option<String> {
+    const MAX_ENTRIES: usize = 24;
+    let entries = update["entries"].as_array()?;
+    let mut lines: Vec<_> = entries
+        .iter()
+        .take(MAX_ENTRIES)
+        .filter_map(|entry| {
+            let status = match entry["status"].as_str()? {
+                "pending" => "待处理",
+                "in_progress" => "进行中",
+                "completed" => "已完成",
+                _ => return None,
+            };
+            let text = activity_text(entry["content"].as_str()?, 240);
+            (!text.is_empty()).then(|| format!("{status} · {text}"))
+        })
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    if entries.len() > MAX_ENTRIES {
+        lines.push(format!("另有 {} 项", entries.len() - MAX_ENTRIES));
+    }
+    Some(lines.join("\n"))
 }
 
 impl Output<'_> {
-    fn apply(&mut self, update: &Value) -> Result<()> {
+    fn next_message(&mut self, raw_id: &Value) -> usize {
+        let id = if let Some(id) = activity_id(raw_id) {
+            *self.message_ids.entry(id.into()).or_insert_with(|| {
+                self.message_count += 1;
+                self.message_count
+            })
+        } else {
+            self.active_message.unwrap_or_else(|| {
+                self.message_count += 1;
+                self.message_count
+            })
+        };
+        self.active_message = Some(id);
+        id
+    }
+
+    fn update_tool(&mut self, id: &str, change: impl FnOnce(&mut ToolCall)) -> Result<()> {
+        let tool = self.tools.entry(id.into()).or_default();
+        let previous = tool.clone();
+        change(tool);
+        if *tool != previous {
+            let event = tool.event(id);
+            self.flush()?;
+            self.context.emit("piTool", event)?;
+        }
+        Ok(())
+    }
+
+    fn next_local_tool(&mut self) -> String {
+        self.local_tools += 1;
+        format!("yss-grok-file-{}", self.local_tools)
+    }
+
+    fn permission_denied(&mut self, update: &Value, error: YssError) -> Result<()> {
+        self.permission_rejected = true;
+        let id = activity_id(&update["toolCallId"])
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.next_local_tool());
+        let scope = self.scope;
+        self.update_tool(&id, |tool| {
+            tool.merge(update, scope);
+            tool.status = "failed";
+            tool.issue = Some(error.into());
+        })
+    }
+
+    fn file_error(
+        &mut self,
+        operation: &'static str,
+        path: Option<&str>,
+        error: YssError,
+    ) -> Result<()> {
+        let issue = ToolIssue::from(error);
+        let mut matches = self.tools.iter().filter(|(_, tool)| {
+            path.is_some()
+                && tool.display_path.as_deref() == path
+                && matches!(tool.status, "pending" | "inProgress")
+                && (tool.operation == Some(operation) || tool.operation == Some("edit"))
+        });
+        if let Some((id, _)) = matches.next()
+            && matches.next().is_none()
+        {
+            // An edit can probe the file before creating it. Publish the error
+            // when the correlated tool reports failure.
+            self.file_errors.insert(id.clone(), issue);
+            return Ok(());
+        }
+        let id = self.next_local_tool();
+        self.update_tool(&id, |tool| {
+            tool.operation = Some(operation);
+            tool.display_path = path.map(str::to_owned);
+            tool.status = "failed";
+            tool.issue = Some(issue);
+        })
+    }
+
+    fn apply(&mut self, update: &Value, meta: &Value) -> Result<()> {
         match update["sessionUpdate"].as_str() {
             Some("agent_message_chunk") if update["content"]["type"] == "text" => {
                 if let Some(text) = update["content"]["text"].as_str()
                     && !text.is_empty()
                 {
-                    self.flush_at = self.context.emit_pi_delta(
-                        "item/agentMessage/delta",
-                        "grok-response",
-                        text,
-                    )?;
+                    let item_id =
+                        format!("grok-response-{}", self.next_message(&update["messageId"]));
+                    self.flush_at =
+                        self.context
+                            .emit_pi_delta("item/agentMessage/delta", &item_id, text)?;
                 }
             }
             Some("tool_call" | "tool_call_update") => {
-                let status = match update["status"].as_str() {
-                    Some("completed") => "completed",
-                    Some("failed") => "failed",
-                    Some("in_progress") => "running",
-                    _ => "pending",
+                let Some(id) = activity_id(&update["toolCallId"]) else {
+                    return Ok(());
                 };
-                if let Ok(id) = session_id(&update["toolCallId"]) {
-                    self.flush()?;
-                    self.context.emit(
-                        "piTool",
-                        json!({
-                            "id":id, "toolCallId":id, "name":"Grok Build", "status":status,
-                            "message":"Grok Build 工具活动"
-                        }),
-                    )?;
+                let scope = self.scope;
+                let rejected = update["_meta"]["toolNotRun"] == "rejected";
+                self.permission_rejected |= rejected;
+                let file_error = matches!(update["status"].as_str(), Some("failed" | "completed"))
+                    .then(|| self.file_errors.remove(id))
+                    .flatten();
+                self.update_tool(id, |tool| {
+                    tool.merge(update, scope);
+                    if tool.status == "failed" && tool.issue.is_none() {
+                        tool.issue = Some(file_error.unwrap_or_else(|| {
+                            if rejected {
+                                denied("permission_denied", "Grok Build 拒绝了此操作的授权").into()
+                            } else {
+                                ToolIssue {
+                                    code: "grok_tool_failed".into(),
+                                    message: "Grok Build 报告此工具执行失败。".into(),
+                                    hint: "核对本轮日志和工程内容，再继续处理。",
+                                }
+                            }
+                        }));
+                    }
+                })?;
+            }
+            Some("plan") => {
+                if activity_id(&meta["eventId"])
+                    .is_some_and(|id| !self.plan_events.insert(id.into()))
+                {
+                    return Ok(());
                 }
+                // ACP thought chunks can carry either a summary or raw reasoning.
+                // Plan entries are separately identified as user-facing progress.
+                let Some(plan) = public_plan(update).filter(|plan| *plan != self.last_plan) else {
+                    return Ok(());
+                };
+                self.active_message = None;
+                self.plan_count += 1;
+                self.flush()?;
+                self.context.emit("item/completed", json!({"item":{
+                    "id": format!("grok-plan-{}", self.plan_count), "type":"grokProgress", "text":plan
+                }}))?;
+                self.last_plan = plan;
             }
             _ => {}
         }
@@ -392,6 +735,24 @@ impl Output<'_> {
         }
         Ok(())
     }
+}
+
+fn prompt_update<'a>(frame: &'a Value, session_id: &str, prompt_id: &str) -> Option<&'a Value> {
+    let params = &frame["params"];
+    if frame["method"] != "session/update"
+        || params["sessionId"] != session_id
+        || params["_meta"]
+            .get("promptId")
+            .is_some_and(|value| value != prompt_id)
+    {
+        return None;
+    }
+    let update = &params["update"];
+    matches!(
+        update["sessionUpdate"].as_str(),
+        Some("agent_message_chunk" | "tool_call" | "tool_call_update" | "plan")
+    )
+    .then_some(update)
 }
 
 fn terminal(reason: &str) -> Option<Result<()>> {
@@ -408,6 +769,10 @@ fn terminal(reason: &str) -> Option<Result<()>> {
         "refusal" => Some(Err(not_ready("responseRefused", "Grok Build 拒绝完成任务"))),
         _ => None,
     }
+}
+
+fn permission_interruption() -> YssError {
+    not_ready("toolDenied", "Grok Build 因工具操作被拒绝结束本轮")
 }
 
 fn notification_terminal(frame: &Value, prompt_id: &str) -> Option<Result<()>> {
@@ -430,6 +795,9 @@ fn notification_terminal(frame: &Value, prompt_id: &str) -> Option<Result<()>> {
         _ => None,
     }?;
     match reason {
+        "cancelled" if params["_meta"]["cancellationCategory"] == "PermissionRejected" => {
+            Some(Err(permission_interruption()))
+        }
         "rate_limit" => Some(Err(acp::rate_limited())),
         "error" => Some(Err(not_ready(
             "responseError",
@@ -446,6 +814,8 @@ fn prompt(
     request: &str,
     source: Option<Value>,
     handoff: Option<&str>,
+    scope: FileScope<'_>,
+    files: Option<&FileAccess<'_>>,
     context: &JobContext,
     before_prompt: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
@@ -482,7 +852,18 @@ fn prompt(
     let mut drain_until = None;
     let mut output = Output {
         context,
+        scope,
         flush_at: None,
+        tools: HashMap::new(),
+        file_errors: HashMap::new(),
+        local_tools: 0,
+        permission_rejected: false,
+        message_ids: HashMap::new(),
+        message_count: 0,
+        active_message: None,
+        plan_events: HashSet::new(),
+        plan_count: 0,
+        last_plan: String::new(),
     };
     let deadline = Instant::now() + Duration::from_secs(30 * 60);
     loop {
@@ -503,11 +884,16 @@ fn prompt(
         if now >= limit {
             break;
         }
-        let poll = limit.min(now + Duration::from_millis(100));
+        let poll = limit
+            .min(now + Duration::from_millis(100))
+            .min(output.flush_at.unwrap_or(limit));
         let frame = match acp.receive(&stop_signal, poll) {
             Ok(frame) => frame,
             Err(_) if drain_until.is_some() => break,
-            Err(error) => return Err(uncertain(error)),
+            Err(error) => {
+                output.flush().map_err(uncertain)?;
+                return Err(uncertain(error));
+            }
         };
         if output.flush_at.is_some_and(|at| Instant::now() >= at) {
             output.flush().map_err(uncertain)?;
@@ -535,6 +921,25 @@ fn prompt(
             continue;
         }
         if frame.get("id").is_some() {
+            if response_completion.is_none()
+                && notification_completion.is_none()
+                && FileScope::supports(&frame, id)
+            {
+                if !context.cancel.is_cancelled() {
+                    confirm_submission()?;
+                }
+                scope
+                    .handle(
+                        files,
+                        &mut output,
+                        acp,
+                        &frame,
+                        &context.cancel,
+                        &stop_signal,
+                    )
+                    .map_err(uncertain)?;
+                continue;
+            }
             acp.block_agent_request(&frame, &stop_signal)
                 .map_err(uncertain)?;
             continue;
@@ -543,16 +948,11 @@ fn prompt(
         if params["sessionId"] != id {
             continue;
         }
-        let update = &params["update"];
-        if frame["method"] == "session/update"
-            && params["_meta"]["promptId"] == prompt_id
-            && matches!(
-                update["sessionUpdate"].as_str(),
-                Some("agent_message_chunk" | "tool_call" | "tool_call_update")
-            )
-        {
+        // This subprocess runs one prompt. Setup consumes notifications while
+        // establishing the session, and ACP resume does not replay history.
+        if let Some(update) = prompt_update(&frame, id, &prompt_id) {
             confirm_submission()?;
-            output.apply(update).map_err(uncertain)?;
+            output.apply(update, &params["_meta"]).map_err(uncertain)?;
         } else if notification_completion.is_none()
             && let Some(result) = notification_terminal(&frame, &prompt_id)
         {
@@ -568,6 +968,17 @@ fn prompt(
         Some(Err(error)) if error.context.contains_key("agentUncertain") => {
             notification_completion.unwrap_or(Err(error))
         }
+        Some(Err(error)) if error.code == ErrorCode::Cancelled => match notification_completion {
+            Some(Err(cause))
+                if cause
+                    .context
+                    .get("grokIssue")
+                    .is_some_and(|issue| issue == "toolDenied") =>
+            {
+                Err(cause)
+            }
+            _ => Err(error),
+        },
         Some(result) => result,
         None => notification_completion.unwrap_or_else(|| {
             Err(uncertain(protocol(
@@ -575,6 +986,16 @@ fn prompt(
             )))
         }),
     };
+    let result = result.map_err(|error| {
+        if error.code == ErrorCode::Cancelled
+            && stop_deadline.is_none()
+            && output.permission_rejected
+        {
+            permission_interruption()
+        } else {
+            error
+        }
+    });
     if !result
         .as_ref()
         .is_err_and(|error| error.context.contains_key("agentUncertain"))
@@ -584,12 +1005,201 @@ fn prompt(
     result
 }
 
+#[derive(Clone, Copy)]
+struct FileScope<'a> {
+    project_root: &'a Path,
+    session_cwd: &'a Path,
+}
+
+struct FileAccess<'a> {
+    projects: Projects,
+    project_id: &'a str,
+}
+
+fn denied(code: &str, message: &str) -> YssError {
+    YssError::new(ErrorCode::InvalidInput, message).context("grokToolCode", code)
+}
+
+impl FileScope<'_> {
+    fn supports(frame: &Value, session: &str) -> bool {
+        frame["params"]["sessionId"] == session
+            && matches!(
+                frame["method"].as_str(),
+                Some("fs/read_text_file" | "fs/write_text_file" | "session/request_permission")
+            )
+    }
+
+    fn relative(self, value: &Value) -> Result<RelPath> {
+        let value = value
+            .as_str()
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| denied("invalid_path", "找不到工具请求的文件路径。"))?;
+        let path = Path::new(value);
+        let relative = if path.is_absolute() {
+            path.strip_prefix(self.session_cwd)
+                .or_else(|_| path.strip_prefix(self.project_root))
+                .ok()
+                .and_then(Path::to_str)
+                .ok_or_else(|| denied("path_outside_scope", "文件路径须位于本轮主工程。"))?
+        } else {
+            value
+        };
+        let relative = RelPath::new(relative.strip_prefix("./").unwrap_or(relative))
+            .map_err(|_| denied("invalid_path", "文件路径须是本轮主工程中的有效相对路径。"))?;
+        if relative.as_str().split('/').any(source::protected_name) {
+            return Err(denied(
+                "protected_path",
+                "工作台已拒绝操作，目标路径受保护。",
+            ));
+        }
+        Ok(relative)
+    }
+
+    fn permission(
+        self,
+        files: Option<&FileAccess<'_>>,
+        output: &mut Output<'_>,
+        params: &Value,
+        cancel: &Cancellation,
+    ) -> Result<Value> {
+        let cancelled = || json!({"outcome":{"outcome":"cancelled"}});
+        if cancel.is_cancelled() {
+            return Ok(cancelled());
+        }
+        let tool = &params["toolCall"];
+        let option = |selection: &str| {
+            params["options"]
+                .as_array()?
+                .iter()
+                .find(|option| option["kind"] == selection)?["optionId"]
+                .as_str()
+                .map(|id| json!({"outcome":{"outcome":"selected","optionId":id}}))
+        };
+        let authorization = (|| {
+            if tool["kind"] != "edit"
+                || !matches!(native_file_operation(tool), Some("edit" | "write"))
+            {
+                return Err(denied("permission_denied", "工具不在本轮授权范围内。"));
+            }
+            let files = files.ok_or_else(read_only)?;
+            let path = self.relative(&tool_meta(tool)["input"]["path"])?;
+            if files.target(&path)?.mode() != ProjectMode::Edit {
+                return Err(read_only());
+            }
+            option("allow_once").ok_or_else(|| {
+                denied(
+                    "permission_unavailable",
+                    "Grok Build 未提供本次操作的单次授权选项。",
+                )
+            })
+        })();
+        match authorization {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => {
+                output.permission_denied(tool, error)?;
+                Ok(option("reject_once").unwrap_or_else(cancelled))
+            }
+        }
+    }
+
+    fn handle(
+        self,
+        files: Option<&FileAccess<'_>>,
+        output: &mut Output<'_>,
+        acp: &mut Acp,
+        frame: &Value,
+        cancel: &Cancellation,
+        reply: &Cancellation,
+    ) -> Result<()> {
+        let params = &frame["params"];
+        let id = &frame["id"];
+        if frame["method"] == "session/request_permission" {
+            let outcome = self.permission(files, output, params, cancel)?;
+            return acp.send(json!({"jsonrpc":"2.0","id":id,"result":outcome}), reply);
+        }
+        let operation = if frame["method"] == "fs/write_text_file" {
+            "write"
+        } else {
+            "read"
+        };
+        let path = self.relative(&params["path"]);
+        let mut committed_write = None;
+        let result = (|| -> Result<Value> {
+            cancel.check()?;
+            let files = files.ok_or_else(read_only)?;
+            let target = files.target(path.as_ref().map_err(Clone::clone)?)?;
+            target.check_baseline(cancel)?;
+            if operation == "write" {
+                let content = params["content"]
+                    .as_str()
+                    .ok_or_else(|| denied("invalid_content", "文件操作缺少写入内容。"))?;
+                let (_, digest) = target.write(content.to_owned(), cancel)?;
+                if let Some((project, review_path)) = files.projects.review_location(&target) {
+                    committed_write = Some(json!({
+                        "projectId":project,"path":review_path,"afterDigest":digest
+                    }));
+                }
+                return Ok(json!({}));
+            }
+            let content = target.read_full()?;
+            let start = params["line"].as_u64().unwrap_or(1).saturating_sub(1);
+            let count = params["limit"].as_u64().unwrap_or(u32::MAX.into());
+            let content: String = content
+                .split_inclusive('\n')
+                .skip(usize::try_from(start).unwrap_or(usize::MAX))
+                .take(usize::try_from(count).unwrap_or(usize::MAX))
+                .collect();
+            Ok(json!({"content":content}))
+        })();
+        let response = match result {
+            Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
+            Err(error) => {
+                let frame = json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":error.message}});
+                if error.code != ErrorCode::Cancelled {
+                    if operation == "write" {
+                        output.context.emit(
+                            "agentFileWriteFailed",
+                            json!({
+                                "path":path.as_ref().ok().map(RelPath::as_str),
+                                "reason":error.message
+                            }),
+                        )?;
+                    }
+                    output.file_error(operation, path.ok().as_ref().map(RelPath::as_str), error)?;
+                }
+                frame
+            }
+        };
+        let replied = acp.send(response, reply);
+        if let Some(evidence) = committed_write {
+            // File I/O has already committed. A ledger failure must not send a
+            // write rejection that could cause the CLI to retry the mutation.
+            output.context.emit("agentFileWritten", evidence)?;
+        }
+        replied
+    }
+}
+
+fn read_only() -> YssError {
+    denied(
+        "project_read_only",
+        "本轮为只读模式，工作台未开放此文件工具。",
+    )
+}
+
+impl FileAccess<'_> {
+    fn target(&self, path: &RelPath) -> Result<Location<'_>> {
+        self.projects.locate(Some(self.project_id), path.as_str())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run(
     mut runtime: Runtime,
     data_dir: &Path,
     run_id: &str,
     project_root: &Path,
+    edit: Option<(&[Workspace], &str)>,
     excluded: &[PathBuf],
     scope_identity: &str,
     request: &str,
@@ -605,12 +1215,6 @@ pub(super) fn run(
     let cancel = &context.cancel;
     if scope_identity.len() != 64 || !scope_identity.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(not_ready("scope", "Grok Build 工程范围标识无法核对"));
-    }
-    if resume.is_some_and(|saved| saved.identity != runtime.expected_identity) {
-        return Err(not_ready(
-            "resumeIdentityChanged",
-            "原 Grok Build 会话的登录或安装身份已变化，请恢复原配置并重新核对",
-        ));
     }
     if resume.is_some_and(|saved| {
         saved.scope_identity != scope_identity
@@ -646,24 +1250,50 @@ pub(super) fn run(
     }
     let sessions = launch::storage(&store, "sessions")?;
     let scratch = Scratch::new()?;
+    let file_scope = FileScope {
+        project_root,
+        session_cwd: &cwd,
+    };
+    let files = edit
+        .map(|(workspaces, project_id)| {
+            Projects::new(
+                workspaces,
+                project_id,
+                data_dir,
+                runtime.installation.profile(),
+                ProjectMode::Edit,
+                excluded,
+            )
+            .map(|projects| FileAccess {
+                projects,
+                project_id,
+            })
+        })
+        .transpose()?;
     let mut acp = runtime.installation.start(
         &scratch,
         &cwd,
         &sessions,
-        (!runtime.select_default).then_some(&runtime.expected_model),
-        Some(context),
+        Some(RunOptions {
+            model: &runtime.expected_model,
+            select_default: runtime.select_default,
+            editable: files.is_some(),
+            context,
+        }),
         cancel,
     )?;
     let execution = (|| {
-        let identity = initialize(&mut acp, &runtime.installation, cancel)?;
-        if identity != runtime.expected_identity {
+        let identity = initialize(&mut acp, &runtime.installation, files.is_some(), cancel)?;
+        if resume.is_some_and(|saved| saved.identity != identity) {
             return Err(not_ready(
-                if resume.is_some() {
-                    "resumeIdentityChanged"
-                } else {
-                    "identityChanged"
-                },
-                "Grok Build 的实际登录账号已变化，请重新核对",
+                "resumeIdentityChanged",
+                "原 Grok Build 会话的登录或安装身份已变化，请恢复原配置并重新核对",
+            ));
+        }
+        if runtime.installation.runtime_identity(&identity) != runtime.expected_identity {
+            return Err(not_ready(
+                "identityChanged",
+                "Grok Build 的登录身份或模型配置已变化，请重新核对",
             ));
         }
         let (id, state) = activate_session(&mut acp, &cwd, resume, cancel)?;
@@ -672,7 +1302,9 @@ pub(super) fn run(
             &id,
             &state,
             &runtime.expected_model,
-            runtime.select_default,
+            runtime.select_default
+                && runtime.installation.configured_default()
+                    != Some(runtime.expected_model.id.as_str()),
             effort,
             cancel,
         )?;
@@ -687,15 +1319,25 @@ pub(super) fn run(
             },
             json!({
                 "host":"grok", "provider":"xai", "model":runtime.expected_model.id,
-                "version":VERSION, "thinkingLevel":effort, "readOnly":true
+                "version":runtime.installation.version, "thinkingLevel":effort, "readOnly":files.is_none()
             }),
         )?;
         context.mark_running()?;
-        let result = prompt(&mut acp, &id, request, source, handoff, context, || {
-            before_prompt()?;
-            runtime.installation.revalidate(cancel)?;
-            source_root.revalidate()
-        });
+        let result = prompt(
+            &mut acp,
+            &id,
+            request,
+            source,
+            handoff,
+            file_scope,
+            files.as_ref(),
+            context,
+            || {
+                before_prompt()?;
+                runtime.installation.revalidate(cancel)?;
+                source_root.revalidate()
+            },
+        );
         if !cancel.is_cancelled()
             && !result
                 .as_ref()

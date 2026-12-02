@@ -118,11 +118,13 @@ export interface CompactWorkPage extends ProjectionState {
   coverage?: { total: number; inactive: number; closed: number }
 }
 
-export const loadWorkbenchJobs = (signal?: AbortSignal) =>
-  apiRequest<WorkbenchJobs>('/api/workbench/jobs', { signal })
+const projectSearch = (project?: string) => project ? '?project=' + encodeURIComponent(project) : ''
 
-export const setWorkbenchJobDismissed = (job: WorkbenchJob, dismissed: boolean, signal: AbortSignal) =>
-  apiRequest<WorkbenchJobs>(`/api/workbench/jobs/${encodeURIComponent(job.id)}/visibility`, {
+export const loadWorkbenchJobs = (signal?: AbortSignal, project?: string) =>
+  apiRequest<WorkbenchJobs>('/api/workbench/jobs' + projectSearch(project), { signal })
+
+export const setWorkbenchJobDismissed = (job: WorkbenchJob, dismissed: boolean, signal: AbortSignal, project?: string) =>
+  apiRequest<WorkbenchJobs>(`/api/workbench/jobs/${encodeURIComponent(job.id)}/visibility` + projectSearch(project), {
     body: { expectedUpdatedAt: job.updatedAt, dismissed },
     signal
   })
@@ -130,8 +132,8 @@ export const setWorkbenchJobDismissed = (job: WorkbenchJob, dismissed: boolean, 
 export const loadWorkbenchCatalog = (signal?: AbortSignal) =>
   apiRequest<WorkbenchCatalog>('/api/workbench/catalog', { signal })
 
-export const loadWorkbenchOverview = (signal?: AbortSignal) =>
-  apiRequest<WorkbenchOverview>('/api/workbench/overview', { signal })
+export const loadWorkbenchOverview = (signal?: AbortSignal, project?: string) =>
+  apiRequest<WorkbenchOverview>('/api/workbench/overview' + projectSearch(project), { signal })
 
 export const loadProjectSummary = (id: string, signal: AbortSignal) =>
   apiRequest<ProjectSummary>(`/api/projects/${encodeURIComponent(id)}/summary`, { signal })

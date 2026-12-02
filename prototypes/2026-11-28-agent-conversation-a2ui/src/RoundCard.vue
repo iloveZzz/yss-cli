@@ -81,7 +81,7 @@ watchEffect(() => {
   <p v-if="error && (!replay || stage !== 0)" class="notice pi-inline-error" role="alert"><TriangleAlert :size="15" aria-hidden="true" />{{ root && hasCompleteCard
     ? '这次卡片更新无法显示，仍可查看上一张卡片的内容和依据。'
     : '收到的卡片格式无法显示，可以继续阅读本轮文字。' }}</p>
-  <SurfaceNode v-if="root && hasCompleteCard" :node="root"
+  <SurfaceNode v-if="root && hasCompleteCard" :node="root" :data-reveal="latest || undefined"
     :selected="round.card === 'compare' ? round.selected : round.question" :expanded="expanded" :readonly="!latest || awaitingReceipt" />
 </template>
 

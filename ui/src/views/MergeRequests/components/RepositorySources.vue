@@ -15,6 +15,7 @@ import { issueLabel, repositoryLabel, safeHttpUrl } from '../schemas/requests'
 const open = defineModel<boolean>({ required: true })
 const props = defineProps<{
   sources?: MergeRequestSources
+  projectId?: string
   loading: boolean
   saving: boolean
   loadError: string
@@ -27,6 +28,7 @@ const headingId = useId()
 const sourceList = useTemplateRef<HTMLElement>('source-list')
 const basisLabels = { home: '产品 Home 默认来源', origin: 'origin 默认来源', manual: '额外来源' }
 const repositoryById = computed(() => new Map(props.sources?.repositories.map((repository) => [repository.id, repository])))
+const projects = computed(() => props.sources?.projects.filter(project => !props.projectId || project.projectId === props.projectId) ?? [])
 const keyFor = (projectId: string, repositoryId: string) => JSON.stringify([projectId, repositoryId])
 const initialSelection = computed(() => new Set(props.sources?.projects.flatMap((project) =>
   project.candidates.filter((candidate) => candidate.selected)
@@ -80,8 +82,8 @@ function retrySources() {
         <AlertDescription>{{ loadError }}</AlertDescription>
         <Button type="button" variant="outline" class="justify-self-start" @click="retrySources">重试读取</Button>
       </Alert>
-      <template v-else-if="sources?.projects.length">
-        <fieldset v-for="(project, projectIndex) in sources.projects" :key="project.projectId" class="source-project">
+      <template v-else-if="projects.length">
+        <fieldset v-for="(project, projectIndex) in projects" :key="project.projectId" class="source-project">
           <legend>{{ project.name }}</legend>
           <p v-if="project.issue" class="project-issue">{{ project.issue }}</p>
           <p v-if="!project.candidates.length && !project.issue" class="muted">暂无可核对的远端。</p>

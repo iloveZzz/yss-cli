@@ -60,6 +60,23 @@ struct Candidate {
     default: bool,
 }
 
+#[derive(Serialize)]
+pub(in crate::workbench) struct ProjectRemotes {
+    candidates: Vec<ProjectRemote>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issue: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct ProjectRemote {
+    id: String,
+    remote: String,
+    provider: Platform,
+    host: String,
+    project: String,
+    preferred: bool,
+}
+
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Basis {
@@ -965,6 +982,60 @@ pub(in crate::workbench) fn discover(
         cache,
         cancel,
     )
+}
+
+pub(in crate::workbench) fn project_remotes(
+    store: &Arc<Mutex<Store>>,
+    cache: &SourceCache,
+    project_id: &str,
+    cancel: &Cancellation,
+) -> Result<ProjectRemotes> {
+    let (snapshot, data_dir) = {
+        let mut store = lock(store)?;
+        let project = store
+            .state()
+            .projects
+            .iter()
+            .find(|project| project.id == project_id)
+            .cloned()
+            .ok_or_else(|| YssError::new(ErrorCode::InvalidInput, "关联工程不存在"))?;
+        let snapshot = Snapshot {
+            projects: vec![project],
+            records: store.capture_read_records(RECORD_KINDS)?,
+        };
+        (snapshot, store.data_dir().to_owned())
+    };
+    let sources = inventory(&snapshot, &Preferences::default(), &data_dir, cache, cancel)?;
+    let mut repositories: BTreeMap<_, _> = sources
+        .repositories
+        .into_iter()
+        .map(|repository| (repository.id.clone(), repository))
+        .collect();
+    let mut issue = None;
+    let mut candidates = Vec::new();
+    for source in sources.projects {
+        issue = source.issue;
+        candidates.extend(source.candidates.into_iter().filter_map(|candidate| {
+            let repository = repositories.remove(&candidate.repository_id)?;
+            Some(ProjectRemote {
+                id: repository.id,
+                remote: candidate.remote,
+                provider: repository.platform,
+                host: repository.origin,
+                project: repository.slug,
+                preferred: candidate.default,
+            })
+        }));
+    }
+    candidates.sort_by(|left, right| {
+        right
+            .preferred
+            .cmp(&left.preferred)
+            .then_with(|| left.remote.cmp(&right.remote))
+            .then_with(|| left.host.cmp(&right.host))
+            .then_with(|| left.project.cmp(&right.project))
+    });
+    Ok(ProjectRemotes { candidates, issue })
 }
 
 fn changed() -> YssError {

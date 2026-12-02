@@ -357,15 +357,22 @@ async fn dispatch(server: Server, request: Request) -> Response {
     };
     let parts = path.trim_matches('/').split('/').collect::<Vec<_>>();
     if method == axum::http::Method::POST
-        && let ["api", "homes", home, "wiki", "original"] = parts.as_slice()
+        && let [
+            "api",
+            scope @ ("homes" | "projects"),
+            id,
+            "wiki",
+            "original",
+        ] = parts.as_slice()
     {
-        let home = home.to_string();
+        let (scope, id) = (scope.to_string(), id.to_string());
         let request_cancel = server.cancel.child();
         let _request_guard = request_cancel.cancel_on_drop();
         let worker = tokio::task::spawn_blocking(move || -> Result<_> {
             request_cancel.check()?;
             let address = codec::decode_json(&bytes, Limits::manifest())?;
-            super::wiki::original(&server.store, &home, address, &request_cancel)
+            let scope = super::wiki::Scope::from_route(&scope, &id);
+            super::wiki::original(&server.store, scope, address, &request_cancel)
         });
         return match worker.await {
             Ok(Ok(bytes)) => (
@@ -396,15 +403,20 @@ async fn dispatch(server: Server, request: Request) -> Response {
     let citation = method == axum::http::Method::GET
         && path.starts_with("/api/jobs/")
         && path.contains("/citations/");
-    let wiki_read = method == axum::http::Method::POST
-        && matches!(
-            parts.as_slice(),
-            ["api", "homes", _, "wiki", "catalog" | "open"]
-        );
+    let wiki_read = (method == axum::http::Method::GET
+        && matches!(parts.as_slice(), ["api", "wiki", "libraries"]))
+        || (method == axum::http::Method::POST
+            && matches!(
+                parts.as_slice(),
+                ["api", "homes" | "projects", _, "wiki", "catalog" | "open"]
+            ));
+    let remote_read = method == axum::http::Method::GET
+        && matches!(parts.as_slice(), ["api", "external", "remotes", _]);
     let request_cancel = (draft
         || agent_probe
         || citation
         || wiki_read
+        || remote_read
         || ((path.starts_with("/api/merge-requests/") || path.starts_with("/api/issues/"))
             && matches!(method, axum::http::Method::GET | axum::http::Method::POST)))
     .then(|| server.cancel.child());

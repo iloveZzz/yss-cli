@@ -45,7 +45,7 @@ const highlighted = computed(() => id.value.startsWith('option-static-') && prop
   <Button v-else-if="node.kind === 'Button'" type="button" :id="prefix + '-' + id" :data-node="id" :variant="node.variant"
     :disabled="props.readonly && !evidence" :aria-expanded="isExpanded" :aria-pressed="isPicked"
     :aria-controls="isExpanded ? prefix + '-reason-' + evidence : undefined" @click="node.activate()">
-    <Check v-if="isPicked" aria-hidden="true" />
+    <span v-if="isPicked !== undefined" class="choice-mark" aria-hidden="true"><Check /></span>
     <span>{{ node.label }}</span>
     <ChevronDown v-if="evidence" aria-hidden="true" />
     <ArrowRight v-else-if="id === 'continue' || id === 'compare'" aria-hidden="true" />

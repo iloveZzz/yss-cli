@@ -18,6 +18,7 @@ import {
   agentHostLabels,
   agentPhaseLabel,
   isWorkspaceAgent,
+  roundPermission,
   getJobs,
   getJob,
   cancelJob,
@@ -32,7 +33,7 @@ import {
   type PiModel,
   type PiRuntimeStatus
 } from '@/services/workbench-platform'
-import { getAgentRun, startAgent, type AgentRun } from '@/services/workbench-agent'
+import { canRecoverGrokPreparation, getAgentRun, startAgent, type AgentRun } from '@/services/workbench-agent'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
 import { useJobEvents } from './hooks/useJobEvents'
@@ -46,6 +47,7 @@ import JobList from './components/JobList.vue'
 import JobDisclosure from './components/JobDisclosure.vue'
 import JobStatus from './components/JobStatus.vue'
 import PiRoundPermissions from './components/PiRoundPermissions.vue'
+import PiRoundFileChanges from '@/views/PiWorkspace/components/PiRoundFileChanges.vue'
 import RunArtifacts from './components/RunArtifacts.vue'
 
 const route = useRoute()
@@ -140,6 +142,12 @@ watch(piRoute, (target) => {
   if (target && !showExecutionDetail.value) void router.replace(target)
 })
 const currentRun = computed(() => (run.value?.jobId === jobId.value ? run.value : undefined))
+const grokRecoveryRoute = computed(() => {
+  const target = piRoute.value
+  return target && canRecoverGrokPreparation(currentRun.value, job.value)
+    ? { ...target, query: { ...target.query, recover: target.query.round } }
+    : undefined
+})
 const grokConfiguration = computed(() => eventStream.latest.value?.grokConfiguration ?? conversation.page.value?.grokConfiguration)
 const grokRoundTitle = computed(() => {
   const selection = grokConfiguration.value ?? job.value?.agentSelection
@@ -163,6 +171,10 @@ const nativeResume = computed(() => {
 const commandExecution = computed(() => eventStream.latest.value?.piSettings?.commandExecution ??
   eventStream.latest.value?.commandExecution ?? job.value?.commandExecution ?? currentRun.value?.commandExecution)
 const permissions = computed(() => eventStream.latest.value?.projectAccess ?? currentRun.value?.projectAccess ?? [])
+const effectivePermission = computed(() => job.value ? roundPermission(job.value, jobHost.value,
+  eventStream.latest.value?.projectAccess, eventStream.latest.value?.grokConfiguration?.readOnly ??
+    eventStream.latest.value?.piSettings?.readOnly ?? (jobHost.value === 'pi' ? currentRun.value?.readOnly : undefined),
+  run.value?.workspaceMode !== 'isolated') : '')
 const permissionNames = computed(() => Object.fromEntries(
   (snapshot.value?.projects ?? []).map(({ record }) => [record.id, record.name])
 ))
@@ -172,7 +184,7 @@ const phaseLabel = computed(() => {
   const phase = piPhase.value
   if (phase === 'promptAccepted' && eventStream.latest.value?.items.some((item) => item.kind === 'command' && item.status === 'inProgress'))
     return '正在执行命令'
-  return phase && (phase !== 'promptAccepted' || !eventStream.latest.value?.latestMessage) ? agentPhaseLabel(phase, jobHost.value === 'grok' ? 'grok' : 'pi') : ''
+  return phase && (phase !== 'promptAccepted' || !eventStream.latest.value?.latestMessage) ? agentPhaseLabel(phase, isWorkspaceAgent(jobHost.value) ? jobHost.value : 'pi') : ''
 })
 const artifactRun = computed(() => currentRun.value ?? (run.value?.workspaceMode === 'direct' ? run.value : undefined))
 const latestRunActive = computed(() => !!run.value && !terminalJob(run.value.status))
@@ -429,6 +441,7 @@ async function resume() {
           <h2>{{ terminalJob(job.status) ? '执行结果' : '当前进展' }}</h2>
           <JobStatus :status="job.status" :stopping="stopping" role="status" />
           <span class="muted">{{ projectNames(job) || '本机工作台' }}<template v-if="run?.workspaceMode === 'direct'"> · 原工程运行</template></span>
+          <span v-if="effectivePermission" class="muted">{{ effectivePermission }}</span>
           <span v-if="commandExecution" class="muted">{{ piCommandExecutionLabels[commandExecution] }}</span>
         </div>
         <Button
@@ -463,7 +476,7 @@ async function resume() {
       <p v-if="!finished && piPhase && eventStream.statusLabel.value === '正在重连'" class="muted">
         记录连接中断，正在重连。
       </p>
-      <PiRoundPermissions v-if="permissions.length" :access="permissions" :names="permissionNames" :execution="commandExecution" />
+      <PiRoundPermissions v-if="effectivePermission !== '编辑授权未生效' && permissions.length" :access="permissions" :names="permissionNames" :execution="commandExecution" />
       <p v-if="isPi && job.status === 'failed' && currentRun && nativeResume?.available" class="muted">
         如需更换模型，可
         <RouterLink :to="{ name: 'pi-workspace', params: { specId: currentRun.specId }, query: { new: '1' } }" class="underline">
@@ -478,6 +491,9 @@ async function resume() {
       <Alert v-if="currentRun?.workspaceMode === 'direct' && currentRun.snapshotError" class="notice warning" role="status">
         <AlertDescription class="text-current">本轮差异待核实。{{ currentRun.snapshotError }}</AlertDescription>
       </Alert>
+      <PiRoundFileChanges v-if="workspaceAgent && artifactRun && terminalJob(job.status)" :key="job.id"
+        :run-id="artifactRun.id" :job-id="job.id" :ready="true" :direct="artifactRun.workspaceMode === 'direct'" :refresh-key="currentRun?.updatedAt"
+        :project-names="permissionNames" @review="selectedTab = 'files'" />
       <p v-if="latestMessage && terminalJob(job.status) && tab === 'log'" class="job-final-message">
         {{ latestMessage }}
       </p>
@@ -519,7 +535,13 @@ async function resume() {
           </Button>
         </div>
       </form>
-      <p v-if="currentRun && terminalJob(job.status) && !nativeResume?.available" class="muted">
+      <div v-if="grokRecoveryRoute" class="form-actions">
+        <p class="muted">这轮执行于 {{ dateLabel(job.updatedAt) }} 在准备阶段结束，任务尚未提交给 Grok。</p>
+        <Button as-child variant="outline">
+          <RouterLink :to="grokRecoveryRoute">恢复草稿并新建会话</RouterLink>
+        </Button>
+      </div>
+      <p v-else-if="currentRun && terminalJob(job.status) && !nativeResume?.available" class="muted">
         {{ nativeResume?.reason || (currentRun.workspaceMode !== 'direct' ? '这是历史隔离运行。' : '当前会话不可续接。') }}
         <RouterLink v-if="piRoute" :to="piRoute" class="underline">在 Agent 工作区查看交接入口</RouterLink>
         <RouterLink v-else :to="'/specs/' + encodeURIComponent(currentRun.specId)" class="underline">
@@ -536,13 +558,13 @@ async function resume() {
           </p>
           <p class="path-text">执行编号 {{ job.id }}</p>
         </div>
-        <p v-if="jobHost === 'grok' && grokRoundTitle">Grok Build · {{ grokRoundTitle }}</p>
+        <p v-if="(jobHost === 'grok' || jobHost === 'dsh') && grokRoundTitle">{{ hostLabel }} · {{ grokRoundTitle }}</p>
         <JobDisclosure v-if="job.handoffSubmitted || handoffSourceLink">
           <template #label>{{ job.handoffSubmitted ? '本轮已提交的交接正文' : '本轮交接来源' }}</template>
           <RouterLink v-if="handoffSourceLink" :to="handoffSourceLink" class="underline underline-offset-4">查看来源轮次</RouterLink>
           <pre v-if="job.handoffSubmitted" class="whitespace-pre-wrap break-words">{{ job.handoffSubmitted }}</pre>
         </JobDisclosure>
-        <JobDisclosure v-if="currentRun?.hostSettings && jobHost !== 'grok'">
+        <JobDisclosure v-if="currentRun?.hostSettings && jobHost !== 'grok' && jobHost !== 'dsh'">
           <template #label>本次 {{ agentHostLabels[currentRun.host] }} 模型与权限</template>
           <pre>{{ readableValue(currentRun.hostSettings) }}</pre>
         </JobDisclosure>
@@ -624,6 +646,9 @@ async function resume() {
       </TabsContent>
       <template v-if="artifactRun">
         <TabsContent value="artifacts">
+          <PiRoundFileChanges v-if="tab === 'artifacts' && workspaceAgent && terminalJob(job.status)" :key="job.id"
+            :run-id="artifactRun.id" :job-id="job.id" :ready="true" :direct="artifactRun.workspaceMode === 'direct'" :refresh-key="currentRun?.updatedAt"
+            :project-names="permissionNames" summary-only />
           <RunArtifacts
             v-if="tab === 'artifacts'"
             :run-id="artifactRun.id"

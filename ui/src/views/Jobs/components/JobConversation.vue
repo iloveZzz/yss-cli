@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
-import { nextTick, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, useTemplateRef, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Card } from '@/components/ui/card'
@@ -19,6 +19,7 @@ import type { ConversationPage, JobActivity } from '@/services/workbench-platfor
 import ConversationMessage from './ConversationMessage.vue'
 import ConversationQuestion from './ConversationQuestion.vue'
 import ConversationTool from './ConversationTool.vue'
+import GrokProgress from './GrokProgress.vue'
 
 const props = defineProps<{
   jobId: string
@@ -37,6 +38,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ retry: []; older: [] }>()
 const section = useTemplateRef<HTMLElement>('section')
+const grokMessage = computed(() => props.page?.host === 'grok' ? props.items.findLast(row => row.kind === 'message')?.id : undefined)
 
 watch(() => props.hasOlder, async (hasOlder) => {
   if (hasOlder || document.activeElement !== section.value?.querySelector('[data-load-older]')) return
@@ -108,7 +110,7 @@ defineExpose({ focusQuestion })
                   assistant-ui
                   :round-prompt="page.prompt"
                   :citation-streaming="row.kind === 'message' && !row.status"
-                  :streaming="row.kind === 'message' && !row.status && !terminal"
+                  :streaming="row.kind === 'message' && !row.status && !terminal && (page.host !== 'grok' || row.id === grokMessage)"
                 />
                 <ConversationQuestion
                   v-else-if="row.question"
@@ -125,12 +127,13 @@ defineExpose({ focusQuestion })
                   :row="row"
                   :terminal="terminal"
                 />
+                <GrokProgress v-else-if="row.kind === 'progress'" :row="row" :terminal="terminal" />
                 <Alert v-else-if="row.kind === 'error'" variant="destructive" role="note" class="notice error preserve-lines">
                   <AlertDescription class="text-current">{{ row.text }}</AlertDescription>
                 </Alert>
               </MessageScrollerItem>
               <Empty v-if="!items.length" class="p-3">
-                <EmptyDescription>{{ terminal ? '本轮暂无其他会话记录' : '等待 Pi 开始答复…' }}</EmptyDescription>
+                <EmptyDescription>{{ terminal ? '本轮暂无其他会话记录' : `等待 ${assistantLabel} 开始答复…` }}</EmptyDescription>
               </Empty>
             </MessageScrollerContent>
           </MessageScrollerViewport>

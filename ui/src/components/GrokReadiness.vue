@@ -4,8 +4,14 @@ import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { Badge } from '@/components/ui/badge'
 import { grokRuntimeLabel, runtimeIdentityLabel, type GrokRuntimeStatus } from '@/services/workbench-platform'
 
-const props = defineProps<{ runtime?: GrokRuntimeStatus; checking?: boolean; error?: string; review?: string }>()
-const label = computed(() => props.checking ? '正在检查连接' : props.review ? '运行配置待核对' : grokRuntimeLabel(props.runtime))
+const props = defineProps<{ runtime?: GrokRuntimeStatus; checking?: boolean; error?: string; review?: string; connectionOnly?: boolean }>()
+const label = computed(() => {
+  if (props.checking) return '正在检查连接'
+  if (props.review) return '运行配置待核对'
+  if (!props.runtime && !props.error) return '尚未检查连接'
+  if (props.connectionOnly && props.runtime?.available && props.runtime.identity) return '连接可用'
+  return grokRuntimeLabel(props.runtime)
+})
 const details = computed(() => {
   const state = props.runtime
   return [state?.version, state?.executable, state?.model?.id, runtimeIdentityLabel(state?.identity)].filter(Boolean).join(' · ')

@@ -16,12 +16,14 @@ import ContentAttention from './components/ContentAttention.vue'
 import ActiveJobs from './components/ActiveJobs.vue'
 import { registerWorkbenchRouteReads, useWorkbenchCatalog, useWorkbenchRefreshAction } from '@/hooks/useWorkbenchReads'
 import { useWorkbench } from '@/hooks/useWorkbench'
+import { useProjectScope } from '@/hooks/useProjectScope'
 import { dateLabel, stages, type ChangeEvent } from '@/services/workbench'
 import { eventDescription } from '@/services/workbench-history'
 import { withSavedContentConfirmation, type WorkbenchOverview } from '@/services/workbench-read'
 import { useWorkbenchOverview } from './hooks/useWorkbenchOverview'
 
-const { overview, loading, error, verification, refresh, confirmationUpdating } = useWorkbenchOverview()
+const { projectId, projectName } = useProjectScope()
+const { overview, loading, error, verification, refresh, confirmationUpdating } = useWorkbenchOverview(projectId)
 const { pendingContentConfirmation } = useWorkbench()
 const { busy: refreshBusy, disabled: refreshDisabled, refresh: refreshPage } = useWorkbenchRefreshAction()
 const { catalog, catalogError, refreshCatalog } = useWorkbenchCatalog()
@@ -29,7 +31,9 @@ const route = useRoute()
 const router = useRouter()
 const ready = computed(() => !!overview.value?.projectionVersion && !!overview.value.projectCount)
 const registered = computed(() => {
-  const projects = new Set(catalog.value?.projects.filter((project) => project.active).map((project) => project.id))
+  const projects = new Set(catalog.value?.projects
+    .filter(project => project.active && (!projectId.value || project.id === projectId.value))
+    .map(project => project.id))
   return catalog.value?.specs.filter((spec) => spec.active && projects.has(spec.projectId)) ?? []
 })
 const showPlaceholder = computed(() =>
@@ -73,7 +77,10 @@ const focus = computed(() =>
 )
 const progressItems = computed(() => focus.value.items)
 const recent = computed(() => overview.value?.recent ?? [])
-const recentSpecList = { path: '/specs', query: { progressBasis: 'effective', showClosed: 'true', sort: 'updatedDesc' } }
+function specList(query: LocationQueryRaw = {}) {
+  return { path: '/specs', query: { ...query, project: projectId.value } }
+}
+const recentSpecList = computed(() => specList({ progressBasis: 'effective', showClosed: 'true', sort: 'updatedDesc' }))
 const activity = computed(() => overview.value?.activity ?? [])
 function target(event: ChangeEvent) {
   const title = event.specId
@@ -96,11 +103,12 @@ function selectFocus(value: string | number) {
         <div class="home-heading-copy">
           <WorkbenchBreadcrumb title="工作台" :home="false" />
           <p class="home-meta">
-            <span>全部工程</span>
-            <template v-if="overview?.readAt">
+            <span class="home-project-name">{{ projectId ? projectName || '所选工程' : '全部工程' }}</span>
+            <RouterLink v-if="projectId" to="/workbench" class="home-panel-link">切回总览</RouterLink>
+            <span v-if="overview?.readAt" class="home-read-at">
               <span aria-hidden="true">·</span>
-              <span>最近读取 <time :datetime="overview.readAt">{{ dateLabel(overview.readAt) }}</time></span>
-            </template>
+              最近读取 <time :datetime="overview.readAt">{{ dateLabel(overview.readAt) }}</time>
+            </span>
           </p>
         </div>
       </div>
@@ -111,7 +119,7 @@ function selectFocus(value: string | number) {
           {{ refreshBusy ? '刷新中…' : '刷新' }}
         </Button>
         <Button as-child variant="ghost"><RouterLink to="/projects">工程管理</RouterLink></Button>
-        <Button as-child><RouterLink to="/specs">全部 Spec <ArrowRight aria-hidden="true" /></RouterLink></Button>
+        <Button as-child><RouterLink :to="specList()">{{ projectId ? '工程 Spec' : '全部 Spec' }} <ArrowRight aria-hidden="true" /></RouterLink></Button>
       </div>
     </header>
     <Alert v-if="catalogError" class="notice warning" role="status">
@@ -127,7 +135,11 @@ function selectFocus(value: string | number) {
     <LoadingSkeleton v-if="showPlaceholder" variant="cards" :rows="3" label="正在读取工作台概览" />
     <RegisteredSpecs v-if="!ready && catalog && registered.length" :projects="catalog.projects" :specs="registered" :limit="5"
       :failed="!!error || verification === 'failed'" />
-    <Empty v-if="overview?.projectCount === 0" class="panel home-welcome">
+    <Empty v-if="overview?.projectCount === 0 && projectId" class="panel home-welcome">
+      <EmptyHeader><EmptyTitle role="heading" aria-level="2">当前工程不可用</EmptyTitle></EmptyHeader>
+      <EmptyContent><Button as-child><RouterLink to="/workbench">返回工作台总览</RouterLink></Button></EmptyContent>
+    </Empty>
+    <Empty v-else-if="overview?.projectCount === 0" class="panel home-welcome">
       <EmptyHeader>
         <EmptyTitle role="heading" aria-level="2">把本机 Spec 汇集到这里</EmptyTitle>
         <EmptyDescription>先登记工程，再从 Markdown 文件中选择要跟踪的 Spec。</EmptyDescription>
@@ -138,14 +150,14 @@ function selectFocus(value: string | number) {
     </Empty>
     <div class="home-inbox">
       <ContentAttention v-if="ready" :reminders="reminders" :ready-refreshing="confirmationUpdating"
-        :ready-refresh-failed="!!error || verification === 'failed'" />
-      <ActiveJobs />
+        :ready-refresh-failed="!!error || verification === 'failed'" :project-id="projectId" />
+      <ActiveJobs :key="projectId ?? 'all'" :project-id="projectId" />
     </div>
     <div v-if="ready" class="home-layout">
       <section class="panel progress-section" aria-labelledby="progress-heading" data-glass-surface>
         <div class="home-panel-heading">
           <h2 id="progress-heading">Spec 推进</h2>
-          <RouterLink class="home-panel-link" :to="{ path: '/specs', query: focus.query }" :aria-label="`查看筛选列表 · ${focus.label}`">
+          <RouterLink class="home-panel-link" :to="specList(focus.query)" :aria-label="`查看筛选列表 · ${focus.label}`">
             查看筛选列表 <ArrowRight :size="14" aria-hidden="true" />
           </RouterLink>
         </div>
@@ -264,11 +276,15 @@ function selectFocus(value: string | number) {
 .home-meta {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 2px 7px;
   margin-block-start: 4px;
   color: var(--brand-color-text-secondary);
   font-size: 12px;
 }
+.home-project-name { min-inline-size: 0; overflow-wrap: anywhere; }
+.home-read-at { min-inline-size: 0; }
+.home-read-at > span { margin-inline-end: 4px; }
 .home-actions { gap: 6px; }
 .home-actions [data-slot='button'] { padding-inline: 10px; }
 .home-verification {

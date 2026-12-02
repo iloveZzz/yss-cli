@@ -849,6 +849,13 @@ impl Store {
     ) -> Result<Vec<super::jobs::JobEvent>> {
         self.database.events_through(job_id, after, through)
     }
+    pub(crate) fn file_write_events(
+        &self,
+        job_id: &str,
+    ) -> Result<Vec<(String, serde_json::Value)>> {
+        self.database.file_write_events(job_id)
+    }
+
     pub(crate) fn last_event_id(&self, job_id: &str) -> Result<u64> {
         self.database.last_event_id(job_id)
     }

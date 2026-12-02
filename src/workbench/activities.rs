@@ -21,6 +21,7 @@ const CONVERSATION_PAGE_TEXT_BYTES: usize = 2 * 1024 * 1024;
 enum Kind {
     Message,
     Reasoning,
+    Progress,
     User,
     Info,
     Command,
@@ -75,6 +76,8 @@ fn key(event: &JobEvent, kind: Kind) -> Option<ItemKey> {
     let payload = item_payload(event);
     let item = if kind == Kind::Question {
         payload["requestId"].as_str()
+    } else if event.kind == "piTool" {
+        payload["toolCallId"].as_str()
     } else {
         payload["itemId"]
             .as_str()
@@ -88,12 +91,16 @@ fn key(event: &JobEvent, kind: Kind) -> Option<ItemKey> {
 }
 
 fn item_kind(event: &JobEvent) -> Option<Kind> {
+    if event.kind == "piTool" && event.payload["toolCallId"].as_str().is_some() {
+        return Some(Kind::Tool);
+    }
     match item_payload(event)["item"]["type"]
         .as_str()
         .unwrap_or(&event.kind)
     {
         "agentMessage" | "item/agentMessage/delta" => Some(Kind::Message),
         "piReasoning" | "item/piReasoning/delta" => Some(Kind::Reasoning),
+        "grokProgress" => Some(Kind::Progress),
         "piCompaction" => Some(Kind::Tool),
         "userMessage" => Some(Kind::User),
         "commandExecution" | "item/commandExecution/outputDelta" => Some(Kind::Command),
@@ -235,6 +242,11 @@ impl Activity {
                     }
                 }
             }
+            Kind::Progress => {
+                if let Some(text) = item["text"].as_str() {
+                    self.replace(text, full);
+                }
+            }
             Kind::Message | Kind::User => {
                 let complete = self.kind == Kind::Message && event.kind == "item/completed";
                 let citations = complete.then(|| item["citations"].as_array()).flatten();
@@ -332,6 +344,27 @@ impl Activity {
                 }
             }
             Kind::Question => self.update_question(event, full),
+            Kind::Tool if event.kind == "piTool" => {
+                self.operation = text_field(&payload["operation"]).or(self.operation.take());
+                self.display_path =
+                    text_field(&payload["displayPath"]).or(self.display_path.take());
+                self.error = text_field(&payload["error"]).or(self.error.take());
+                self.error_code = text_field(&payload["errorCode"]).or(self.error_code.take());
+                self.hint = text_field(&payload["hint"]).or(self.hint.take());
+                if let Some(text) = event_text(payload) {
+                    self.replace(text, full);
+                }
+                match payload["status"].as_str() {
+                    Some("running" | "inProgress")
+                        if !matches!(self.status.as_str(), "completed" | "failed") =>
+                    {
+                        self.status = "inProgress".into();
+                    }
+                    Some(status @ ("completed" | "failed")) => self.status = status.into(),
+                    _ if self.status.is_empty() => self.status = "pending".into(),
+                    _ => {}
+                }
+            }
             Kind::Tool => {
                 self.operation = text_field(&item["operation"]);
             }
@@ -394,6 +427,7 @@ impl Activity {
                 | Kind::Tool
                 | Kind::Error
                 | Kind::Reasoning
+                | Kind::Progress
         ) || self.question.is_some()
     }
 
@@ -407,6 +441,7 @@ impl Activity {
                 | Kind::Files
                 | Kind::Tool
                 | Kind::Reasoning
+                | Kind::Progress
         )
     }
 
@@ -561,7 +596,7 @@ impl Index {
                     json!({"model":p["model"],"thinkingLevel":p["thinkingLevel"],"contextWindow":p["contextWindow"],"readOnly":p["readOnly"]}),
                 );
             }
-            "grokConfiguration" if p["model"].is_string() => {
+            "grokConfiguration" | "acpConfiguration" if p["model"].is_string() => {
                 self.grok_configuration = Some(p.clone());
             }
             "piContext" => self.pi_context = Some(p.clone()),

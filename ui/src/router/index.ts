@@ -38,6 +38,7 @@ export const router = createRouter({
     { path: '/projects/:projectId', component: ProjectDetail, meta: { lightweight: true, projectDetail: true } },
     { path: '/specs', component: Specs, meta: { lightweight: true } },
     { path: '/wiki', name: 'wiki-directory', component: WikiDirectory, meta: { lightweight: true } },
+    { path: '/wiki/projects/:projectId', name: 'project-wiki', component: HomeWiki, meta: { lightweight: true } },
     { path: '/merge-requests', component: MergeRequests, meta: { lightweight: true } },
     { path: '/issues', component: Issues, meta: { lightweight: true } },
     { path: '/specs/:specId', component: SpecDetail, meta: { lightweight: true, specDetail: true } },

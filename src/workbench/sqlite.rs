@@ -80,6 +80,55 @@ pub(crate) enum ExtensionChange<'a> {
 
 pub(crate) type ExtensionRecords = BTreeMap<String, Vec<(String, String)>>;
 
+// Earlier workbench builds understand historical Codex records. Keep new DSH
+// records readable on rollback while restoring the real host in current builds.
+fn compatibility_record(kind: &str, payload: &str, writing: bool) -> Result<Option<String>> {
+    let (key, metadata) = match kind {
+        "job" => ("agentHost", "agentSelection"),
+        "agentRun" | "agentRound" => ("host", "hostSettings"),
+        _ => return Ok(None),
+    };
+    const MARKER: &str = "dshRecord";
+    if writing && !payload.contains("\"dsh\"") || !writing && !payload.contains("\"dshRecord\"") {
+        return Ok(None);
+    }
+    let mut value: serde_json::Value =
+        serde_json::from_str(payload).map_err(|_| invalid("扩展记录格式无效"))?;
+    if writing && value[key] == "dsh" {
+        value[key] = serde_json::json!("codex");
+        value[MARKER] = serde_json::json!(true);
+        // Old builds can rewrite a job after dismissal. They preserve the
+        // settings as JSON, while dropping fields unknown to the old record.
+        if value[metadata].is_null() {
+            value[metadata] = serde_json::json!({});
+        }
+        if let Some(fields) = value[metadata].as_object_mut() {
+            fields.insert(MARKER.into(), serde_json::json!(true));
+        }
+    } else if !writing
+        && value[key] == "codex"
+        && (value[MARKER] == true || value[metadata][MARKER] == true)
+    {
+        value[key] = serde_json::json!("dsh");
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove(MARKER);
+        }
+        if let Some(fields) = value[metadata].as_object_mut()
+            && fields.remove(MARKER).is_some()
+            && fields.is_empty()
+        {
+            value[metadata] = serde_json::Value::Null;
+        }
+    } else {
+        return Ok(None);
+    }
+    Ok(Some(value.to_string()))
+}
+
+fn read_compatibility_record(kind: &str, payload: String) -> Result<String> {
+    Ok(compatibility_record(kind, &payload, false)?.unwrap_or(payload))
+}
+
 fn extension_records(connection: &Connection, kinds: &[&str]) -> Result<ExtensionRecords> {
     let mut records = BTreeMap::new();
     if kinds.is_empty() || scalar(connection, "PRAGMA user_version")? < 2 {
@@ -89,11 +138,15 @@ fn extension_records(connection: &Connection, kinds: &[&str]) -> Result<Extensio
         .prepare("SELECT id,payload FROM workbench_records WHERE kind=?1 ORDER BY id")
         .map_err(sql_error)?;
     for kind in kinds {
-        let rows = statement
+        let rows: Vec<(String, String)> = statement
             .query_map([kind], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(sql_error)?
             .collect::<rusqlite::Result<_>>()
             .map_err(sql_error)?;
+        let rows = rows
+            .into_iter()
+            .map(|(id, payload)| Ok((id, read_compatibility_record(kind, payload)?)))
+            .collect::<Result<_>>()?;
         records.insert((*kind).to_owned(), rows);
     }
     Ok(records)
@@ -118,6 +171,8 @@ fn insert_event(
 fn write_effects(connection: &Connection, effects: &CommitEffects) -> Result<()> {
     for record in &effects.records {
         if let Some(payload) = &record.payload {
+            let compatible = compatibility_record(&record.kind, payload, true)?;
+            let payload = compatible.as_deref().unwrap_or(payload);
             connection.execute("INSERT INTO workbench_records(kind,id,payload) VALUES(?1,?2,?3) ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload", params![record.kind, record.id, payload]).map_err(sql_error)?;
         } else {
             connection
@@ -927,14 +982,18 @@ impl Database {
         if scalar(&self.connection, "PRAGMA user_version")? < 2 {
             return Ok(None);
         }
-        self.connection
+        let payload: Option<String> = self
+            .connection
             .query_row(
                 "SELECT payload FROM workbench_records WHERE kind=?1 AND id=?2",
                 params![kind, id],
                 |row| row.get(0),
             )
             .optional()
-            .map_err(sql_error)
+            .map_err(sql_error)?;
+        payload
+            .map(|payload| read_compatibility_record(kind, payload))
+            .transpose()
     }
     pub(crate) fn has_record(&self, kind: &str, id: &str) -> Result<bool> {
         if scalar(&self.connection, "PRAGMA user_version")? < 2 {
@@ -966,11 +1025,14 @@ impl Database {
             .connection
             .prepare("SELECT id,payload FROM workbench_records WHERE kind=?1 ORDER BY id")
             .map_err(sql_error)?;
-        statement
+        let rows: Vec<(String, String)> = statement
             .query_map([kind], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(sql_error)?
             .collect::<rusqlite::Result<_>>()
-            .map_err(sql_error)
+            .map_err(sql_error)?;
+        rows.into_iter()
+            .map(|(id, payload)| Ok((id, read_compatibility_record(kind, payload)?)))
+            .collect()
     }
     pub(crate) fn write_records(
         &mut self,
@@ -1118,6 +1180,33 @@ impl Database {
         })
         .collect()
     }
+    pub(crate) fn file_write_events(
+        &self,
+        job_id: &str,
+    ) -> Result<Vec<(String, serde_json::Value)>> {
+        let mut query = self
+            .connection
+            .prepare(
+                "SELECT kind,payload FROM job_events WHERE job_id=?1 AND (
+                kind IN ('agentFileWritten','agentFileWriteFailed')
+                OR (kind='item/completed' AND json_extract(payload,'$.item.type')='fileChange')
+                OR (kind='piTool' AND json_extract(payload,'$.status')='failed'
+                    AND json_extract(payload,'$.operation') IN ('write','edit'))) ORDER BY id",
+            )
+            .map_err(sql_error)?;
+        let rows = query
+            .query_map([job_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(sql_error)?;
+        rows.map(|row| {
+            let (kind, payload) = row.map_err(sql_error)?;
+            let payload = serde_json::from_str(&payload).map_err(|_| invalid("作业事件无效"))?;
+            Ok((kind, payload))
+        })
+        .collect()
+    }
+
     pub(crate) fn last_event_id(&self, job_id: &str) -> Result<u64> {
         self.connection
             .query_row(

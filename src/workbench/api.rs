@@ -1,5 +1,5 @@
 use super::{
-    agent, agent_protocol, agent_scope, artifacts, backup, ci_job, drafts, engineering, grok,
+    agent, agent_protocol, agent_scope, artifacts, backup, ci_job, drafts, dsh, engineering, grok,
     integrations, issues,
     jobs::{self, JobManager},
     merge_requests,
@@ -40,6 +40,13 @@ pub struct PlatformApi {
     pub origin: String,
     pub(super) reads: Arc<read_model::ReadModel>,
     pub(super) merge_request_sources: Arc<merge_requests::SourceCache>,
+}
+
+#[derive(serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WikiReaderLayout {
+    directory: u16,
+    references: u16,
 }
 
 fn field_error(error: crate::error::YssError) -> crate::error::YssError {
@@ -303,7 +310,10 @@ impl PlatformApi {
         if method == "POST" && path == "/api/agent/start" {
             let value: Value = decode(bytes)?;
             if query.get("admission").is_some_and(|mode| mode == "async")
-                || value.get("host").and_then(Value::as_str) == Some("grok")
+                || matches!(
+                    value.get("host").and_then(Value::as_str),
+                    Some("grok" | "dsh")
+                )
                 || value
                     .get("handoff")
                     .is_some_and(|handoff| !handoff.is_null())
@@ -636,16 +646,22 @@ impl PlatformApi {
                 )?)?
             }
             ("GET", ["api", "workbench", "overview"]) => {
+                let project = query.get("project").map(String::as_str);
                 let (base, published) = {
                     let store = jobs::lock_store(&self.jobs.store)?;
                     (
-                        read_model::overview_base(store.state(), store.projection_stamp()),
+                        read_model::overview_base(store.state(), store.projection_stamp(), project),
                         self.reads.latest(),
                     )
                 };
-                published.overview(base)
+                published.overview(base, project)?
             }
-            ("GET", ["api", "workbench", "jobs"]) => encode(self.reads.latest().jobs())?,
+            ("GET", ["api", "workbench", "jobs"]) => match query.get("project") {
+                Some(project) => {
+                    encode(read_model::project_job_preview(&self.jobs.store, project)?)?
+                }
+                None => encode(self.reads.latest().jobs())?,
+            },
             ("POST", ["api", "workbench", "jobs", id, "visibility"]) => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -659,6 +675,7 @@ impl PlatformApi {
                     id,
                     &request.expected_updated_at,
                     request.dismissed,
+                    query.get("project").map(String::as_str),
                 )?)?
             }
             ("POST", ["api", "workbench", "refresh"]) => {
@@ -918,18 +935,44 @@ impl PlatformApi {
                 decode(bytes)?,
             )?)?,
             ("GET", ["api", "homes"]) => integrations::homes(&self.jobs.store)?,
-            ("POST", ["api", "homes", id, "wiki", "catalog"]) => encode(wiki::catalog(
+            ("GET", ["api", "wiki", "reader-layout"]) => encode(
+                jobs::lock_store(&self.jobs.store)?
+                    .record::<WikiReaderLayout>("uiPreference", "wikiReaderLayout")?,
+            )?,
+            ("PUT", ["api", "wiki", "reader-layout"]) => {
+                let layout: WikiReaderLayout = decode(bytes)?;
+                if !(180..=420).contains(&layout.directory)
+                    || !(216..=460).contains(&layout.references)
+                {
+                    return Err(sources::invalid("Wiki 栏宽超出可调整范围"));
+                }
+                jobs::lock_store(&self.jobs.store)?.put_record(
+                    "uiPreference",
+                    "wikiReaderLayout",
+                    &layout,
+                )?;
+                encode(layout)?
+            }
+            ("GET", ["api", "wiki", "libraries"]) => encode(wiki::libraries(
                 &self.jobs.store,
-                id,
-                decode(bytes)?,
                 request_cancel.unwrap_or(&self.cancel),
             )?)?,
-            ("POST", ["api", "homes", id, "wiki", "open"]) => encode(wiki::open(
-                &self.jobs.store,
-                id,
-                decode(bytes)?,
-                request_cancel.unwrap_or(&self.cancel),
-            )?)?,
+            ("POST", ["api", scope @ ("homes" | "projects"), id, "wiki", "catalog"]) => {
+                encode(wiki::catalog(
+                    &self.jobs.store,
+                    wiki::Scope::from_route(scope, id),
+                    decode(bytes)?,
+                    request_cancel.unwrap_or(&self.cancel),
+                )?)?
+            }
+            ("POST", ["api", scope @ ("homes" | "projects"), id, "wiki", "open"]) => {
+                encode(wiki::open(
+                    &self.jobs.store,
+                    wiki::Scope::from_route(scope, id),
+                    decode(bytes)?,
+                    request_cancel.unwrap_or(&self.cancel),
+                )?)?
+            }
             ("POST", ["api", "home", "import"]) => {
                 encode(integrations::import_home(&self.jobs.store, decode(bytes)?)?)?
             }
@@ -977,6 +1020,14 @@ impl PlatformApi {
                 request_cancel.unwrap_or(&self.cancel),
             )?)?,
             ("GET", ["api", "external"]) => encode(integrations::external_list(&self.jobs.store)?)?,
+            ("GET", ["api", "external", "remotes", id]) => {
+                encode(merge_requests::repositories::project_remotes(
+                    &self.jobs.store,
+                    &self.merge_request_sources,
+                    id,
+                    request_cancel.unwrap_or(&self.cancel),
+                )?)?
+            }
             ("POST", ["api", "external"]) => encode(integrations::external_add(
                 &self.jobs.store,
                 decode(bytes)?,
@@ -994,6 +1045,14 @@ impl PlatformApi {
             }
             ("GET", ["api", "specs", id, "agent-projects"]) => {
                 integrations::agent_projects(&self.jobs.store, id, &self.cancel)?
+            }
+            ("POST", ["api", "specs", id, "agent-projects", "grok-edit-default"]) => {
+                integrations::set_grok_edit_preference(
+                    &self.jobs.store,
+                    id,
+                    decode(bytes)?,
+                    &self.cancel,
+                )?
             }
             ("GET", ["api", "specs", id, "agent-handoff"]) => {
                 let source = agent_scope::ContinuationSource {
@@ -1072,10 +1131,21 @@ impl PlatformApi {
             }
             ("GET", ["api", "agent", "models"]) => {
                 let protected = agent::pi_protected_paths(&*jobs::lock_store(&self.jobs.store)?);
-                if agent::AgentHost::parse(query.get("host").map(String::as_str))?
-                    == agent::AgentHost::Grok
-                {
-                    let models = grok::models(request_cancel.unwrap_or(&self.cancel), &protected)?;
+                let host = agent::AgentHost::parse(query.get("host").map(String::as_str))?;
+                if host == agent::AgentHost::Dsh {
+                    let data_dir = jobs::lock_store(&self.jobs.store)?.data_dir().to_owned();
+                    dsh::probe(
+                        &data_dir,
+                        request_cancel.unwrap_or(&self.cancel),
+                        None,
+                        query.get("refresh").is_some_and(|value| value == "1"),
+                    )
+                } else if host == agent::AgentHost::Grok {
+                    let models = grok::models(
+                        request_cancel.unwrap_or(&self.cancel),
+                        &protected,
+                        query.get("refresh").is_some_and(|value| value == "1"),
+                    )?;
                     json!({"models": models})
                 } else {
                     shared_pi_probe("models", &protected, None, || {
@@ -1100,16 +1170,38 @@ impl PlatformApi {
                     selected,
                     host,
                 )?;
-                if host == agent::AgentHost::Grok {
+                if host == agent::AgentHost::Dsh {
+                    let data_dir = jobs::lock_store(&self.jobs.store)?.data_dir().to_owned();
+                    let mut status = dsh::probe(
+                        &data_dir,
+                        request_cancel.unwrap_or(&self.cancel),
+                        model.as_ref(),
+                        query.get("refresh").is_some_and(|value| value == "1"),
+                    );
+                    if let Some(expected) = resume_identity
+                        && status["available"] == true
+                        && status["identity"] != expected
+                    {
+                        status["available"] = json!(false);
+                        status["issue"] = json!("resumeIdentityChanged");
+                        status["message"] =
+                            json!("DeepSeek Harness 的安装或登录已变化。请从 Spec 新建会话。");
+                    }
+                    status
+                } else if host == agent::AgentHost::Grok {
                     let mut status = grok::probe(
                         request_cancel.unwrap_or(&self.cancel),
                         &protected,
                         model.as_ref(),
+                        query.get("refresh").is_some_and(|value| value == "1"),
                     );
                     status["host"] = json!(host);
+                    let session_identity = status
+                        .as_object_mut()
+                        .and_then(|status| status.remove("sessionIdentity"));
                     if let Some(expected) = resume_identity
                         && status["available"] == true
-                        && status["identity"].as_str() != Some(&expected)
+                        && session_identity.as_ref().and_then(Value::as_str) != Some(&expected)
                     {
                         status["available"] = json!(false);
                         status["issue"] = json!("resumeIdentityChanged");
@@ -1268,6 +1360,13 @@ impl PlatformApi {
                 } else {
                     encode(agent::round_diff(&self.jobs.store, id, job_id)?)?
                 }
+            }
+            ("GET", ["api", "agent", id, "diff", "changes"]) => {
+                let job_id = query
+                    .get("jobId")
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| sources::invalid("请指定成果轮次"))?;
+                agent::round_file_changes(&self.jobs.store, id, job_id, &self.cancel)?
             }
             ("GET", ["api", "agent", id, "diff", "file"]) => {
                 let required = |key| {

@@ -8,6 +8,7 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCap
 import { computed, reactive, shallowRef, watch, onBeforeUnmount, useId } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { useWorkbench } from '@/hooks/useWorkbench'
+import { useExternalRemotes } from '@/hooks/useExternalRemotes'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription } from '@/components/ui/empty'
@@ -39,11 +40,17 @@ watch(projectOptions, (options) => {
   if (!options.some((option) => option.value === selectedProjectId.value))
     selectedProjectId.value = sourceProjectId.value ?? options[0]?.value ?? ''
 }, { immediate: true })
+const associationProjectId = computed(() => props.specId ? selectedProjectId.value || sourceProjectId.value : props.projectId)
+const associationRoot = computed(() =>
+  snapshot.value?.projects.find(({ record }) => record.id === associationProjectId.value)?.record.rootPath
+)
+const {
+  target: remoteTarget, remoteOptions, selected: selectedRemote, status: remoteStatus,
+  loading: remoteLoading, waitingForTarget, chooseRemote, chooseProvider, markEdited, readRemotes
+} = useExternalRemotes(associationProjectId, associationRoot, () => props.active)
 const formId = useId()
+const remoteStatusId = formId + '-remote-status'
 const form = reactive({
-  provider: 'github' as ExternalLink['provider'],
-  host: 'github.com',
-  project: '',
   kind: 'issue' as ExternalLink['kind'],
   number: 1
 })
@@ -56,6 +63,7 @@ const pendingJobs = shallowRef<Record<string, string>>({})
 const expanded = shallowRef(false)
 const loading = shallowRef(false)
 const loaded = shallowRef(false)
+const reading = computed(() => loading.value || remoteLoading.value)
 let request: AbortController | undefined
 let loadedKey: string | undefined
 let mounted = true
@@ -157,13 +165,6 @@ const entries = computed(() =>
       }
     })
 )
-watch(
-  () => form.provider,
-  (provider) => {
-    if (['github.com', 'gitlab.com'].includes(form.host))
-      form.host = provider === 'github' ? 'github.com' : 'gitlab.com'
-  }
-)
 const readKey = computed(() => {
   const { projectId, specId } = props
   const key = [projectId, specId, externalVersion.value]
@@ -208,6 +209,9 @@ async function refresh() {
     }
   }
 }
+async function reload() {
+  await Promise.all([refresh(), readRemotes()])
+}
 watch(
   [() => props.active, readKey],
   ([visible, key]) => {
@@ -221,11 +225,11 @@ onBeforeUnmount(() => {
   cancelRead()
 })
 async function add() {
-  if (!props.active || busy.value) return
+  if (!props.active || busy.value || waitingForTarget.value) return
   action.value = { kind: 'add' }
   actionError.value = ''
   try {
-    await addExternalLink({ ...form, projectId: props.specId ? selectedProjectId.value : props.projectId, specId: props.specId })
+    await addExternalLink({ ...remoteTarget, ...form, projectId: associationProjectId.value, specId: props.specId })
     await refresh()
     expanded.value = false
   } catch (cause) {
@@ -280,9 +284,9 @@ useIntervalFn(async () => {
         <p class="muted">读取 Issue、PR / MR 与 CI 状态，保留最近成功结果。</p>
       </div>
       <div class="inline-actions">
-        <Button type="button" variant="outline" :disabled="loading" @click="refresh">
-          <LoadingIndicator :active="loading && loaded" />
-          {{ loading ? '读取中…' : '重新读取' }}
+        <Button type="button" variant="outline" :disabled="reading" @click="reload">
+          <LoadingIndicator :active="reading && loaded" />
+          {{ reading ? '读取中…' : '重新读取' }}
         </Button><Button
           type="button"
           :aria-expanded="expanded"
@@ -311,14 +315,28 @@ useIntervalFn(async () => {
           关联工程
           <SingleSelect :id="formId + '-project'" v-model="selectedProjectId" :options="projectOptions" :disabled="busy" />
         </label>
+        <label v-if="remoteOptions.length" :for="formId + '-remote'">
+          Git 远端
+          <SingleSelect
+            :id="formId + '-remote'"
+            :model-value="selectedRemote?.id"
+            :options="remoteOptions"
+            :disabled="busy || remoteLoading"
+            :aria-describedby="remoteStatus ? remoteStatusId : undefined"
+            placeholder="选择 Git 远端"
+            @update:model-value="chooseRemote"
+          />
+        </label>
+        <p v-if="remoteStatus" :id="remoteStatusId" class="muted" role="status">{{ remoteStatus }}</p>
         <div class="form-grid">
           <label
             >平台<SingleSelect
-              v-model="form.provider"
+              :model-value="remoteTarget.provider"
               name="provider"
               aria-label="远端平台"
               :options="providerOptions"
               :disabled="busy"
+              @update:model-value="chooseProvider"
           /></label>
           <label
             >对象类型<SingleSelect
@@ -330,24 +348,26 @@ useIntervalFn(async () => {
           /></label>
           <label
             >实例地址（必填）<Input
-              v-model="form.host"
+              v-model="remoteTarget.host"
               name="host"
               required
               spellcheck="false"
               autocorrect="off"
               autocapitalize="none"
               placeholder="https://gitlab.example.com:9443"
+              @input="markEdited"
             /><span class="field-hint">支持自建实例的协议与端口</span></label
           >
           <label
             >远端项目（必填）<Input
-              v-model="form.project"
+              v-model="remoteTarget.project"
               name="project"
               required
               spellcheck="false"
               autocorrect="off"
               autocapitalize="none"
               placeholder="owner/repository"
+              @input="markEdited"
           /></label>
           <label
             >{{ form.kind === 'pipeline' ? '运行 ID' : '事项编号' }}（必填）<Input
@@ -361,7 +381,8 @@ useIntervalFn(async () => {
         </div>
         <p class="muted">使用本机 gh / glab 已有认证读取所选实例与项目。</p>
         <div class="form-actions">
-          <Button type="submit" :disabled="busy">
+          <Button type="submit" :disabled="busy || waitingForTarget"
+            :aria-describedby="waitingForTarget ? remoteStatusId : undefined">
             <LoadingIndicator :active="action?.kind === 'add'" />
             {{ action?.kind === 'add' ? '保存中…' : '保存关联' }}
           </Button>

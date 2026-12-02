@@ -13,6 +13,7 @@ const props = defineProps<{
   reminders: WorkbenchOverview['reminders']
   readyRefreshing?: boolean
   readyRefreshFailed?: boolean
+  projectId?: string
 }>()
 const route = useRoute()
 const router = useRouter()
@@ -85,7 +86,7 @@ function location(item: ReminderItem, questionId?: string) {
         <h2 :id="id">内容待办</h2>
         <p>暂无内容待办</p>
       </div>
-      <RouterLink to="/specs" class="home-status-link">
+      <RouterLink :to="{ path: '/specs', query: { project: projectId } }" class="home-status-link">
         查看 Spec <ArrowRight aria-hidden="true" />
       </RouterLink>
     </div>
@@ -93,7 +94,7 @@ function location(item: ReminderItem, questionId?: string) {
   <section v-else class="work-section content-attention" :aria-labelledby="id">
     <div class="section-heading">
       <h2 :id="id">需要你处理</h2>
-      <RouterLink :to="{ path: '/specs', query: { reminder: selected, progressBasis: 'effective', showClosed: 'true' } }"
+      <RouterLink :to="{ path: '/specs', query: { reminder: selected, progressBasis: 'effective', showClosed: 'true', project: projectId } }"
         :aria-label="`查看筛选列表 · ${selectedLabel}`">
         查看筛选列表 <span aria-hidden="true">→</span>
       </RouterLink>

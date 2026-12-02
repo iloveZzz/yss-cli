@@ -18,7 +18,7 @@ const title = computed(() => {
 </script>
 
 <template>
-  <Trace class="pi-reasoning">
+  <Trace class="pi-reasoning" :data-running="running || undefined">
     <TraceCollapsible v-if="row.text" :open="open ?? running" @update:open="open = $event">
       <TraceCollapsibleTrigger>
         <TraceLine :status="running ? 'running' : undefined">

@@ -17,7 +17,7 @@ use std::{
     all(target_os = "windows", target_arch = "x86_64")
 ))]
 #[path = "pi/mod.rs"]
-mod pi;
+pub(super) mod pi;
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(crate) use pi::{

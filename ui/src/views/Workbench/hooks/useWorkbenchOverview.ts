@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, shallowRef, watch, type Ref } from 'vue'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { useVerifiedWorkbenchRefresh } from '@/hooks/useWorkbenchVerification'
 import { errorMessage } from '@/services/workbench'
@@ -6,9 +6,9 @@ import { loadWorkbenchOverview, type WorkbenchOverview } from '@/services/workbe
 
 let cachedOverview: WorkbenchOverview | undefined
 
-export function useWorkbenchOverview() {
+export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
   const { sourceState, expired, contentConfirmationPending } = useWorkbench()
-  const overview = shallowRef(cachedOverview)
+  const overview = shallowRef(projectId.value ? undefined : cachedOverview)
   const reading = shallowRef(false)
   const readError = shallowRef('')
   const { refresh, refreshing, refreshError } = useVerifiedWorkbenchRefresh(() => read(true))
@@ -55,15 +55,16 @@ export function useWorkbenchOverview() {
     const request = new AbortController()
     controller = request
     reading.value = true
-    pending = loadWorkbenchOverview(request.signal)
+    const scope = projectId.value
+    pending = loadWorkbenchOverview(request.signal, scope)
       .then((value) => {
-        if (request.signal.aborted) return
-        const previous = cachedOverview
+        if (request.signal.aborted || scope !== projectId.value) return
+        const previous = overview.value
         if (previous?.projectionVersion && (
           !value.projectionVersion || value.revision < previous.revision ||
           (value.revision === previous.revision && (value.changeSequence ?? 0) < (previous.changeSequence ?? 0))
         )) return
-        cachedOverview = value
+        if (!scope) cachedOverview = value
         overview.value = value
         readError.value = ''
       })
@@ -82,6 +83,12 @@ export function useWorkbenchOverview() {
       })
     return pending
   }
+
+  watch(projectId, (id) => {
+    overview.value = id ? undefined : cachedOverview
+    readError.value = ''
+    void read(true)
+  }, { flush: 'sync' })
 
   watch([
     () => sourceState.value?.revision,

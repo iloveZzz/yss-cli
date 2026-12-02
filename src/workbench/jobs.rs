@@ -272,7 +272,7 @@ impl GrokCleanupLease {
 fn grok_cleanup_error() -> YssError {
     YssError::new(
         ErrorCode::RecoveryRequired,
-        "Grok Build 进程收尾待核实，工程暂时保持占用",
+        "Agent ACP 进程收尾待核实，工程暂时保持占用",
     )
 }
 
@@ -555,14 +555,14 @@ impl JobContext {
         let boot_session = process::host_boot_session().ok_or_else(|| {
             YssError::new(
                 ErrorCode::NotReady,
-                "无法核验本机启动标识，无法启动 Grok Build",
+                "无法核验本机启动标识，无法启动 Agent ACP",
             )
         })?;
         let mut store = lock_store(&self.store)?;
         self.cancel.check()?;
         let job = store
             .record::<JobRecord>("job", &self.id)?
-            .filter(|job| job.agent_host == Some(AgentHost::Grok) && !job.terminal())
+            .filter(|job| job.agent_host.is_some_and(AgentHost::is_acp) && !job.terminal())
             .filter(|job| !job.roots.is_empty())
             .ok_or_else(|| YssError::new(ErrorCode::Conflict, "Grok 轮次还未占用原工程"))?;
         if store.has_record(GROK_CLEANUP_LEASE, &self.id)? {
@@ -832,7 +832,7 @@ impl JobManager {
                     continue;
                 }
                 if !job.terminal() {
-                    let lease = if job.agent_host == Some(AgentHost::Grok) {
+                    let lease = if job.agent_host.is_some_and(AgentHost::is_acp) {
                         state.record::<GrokCleanupLease>(GROK_CLEANUP_LEASE, &job.id)?
                     } else {
                         None
@@ -1279,7 +1279,7 @@ impl JobManager {
                         json!({"code":"RECOVERY_REQUIRED", "message":"命令暂存待恢复，请保留现场并核对", "previousError":prior_error}),
                     );
                 }
-                let cleanup_pending = job.agent_host == Some(AgentHost::Grok)
+                let cleanup_pending = job.agent_host.is_some_and(AgentHost::is_acp)
                     && store.has_record(GROK_CLEANUP_LEASE, &id).unwrap_or(true);
                 if !pending_recovery
                     && let Some(error) = if cleanup_pending {
@@ -1292,7 +1292,13 @@ impl JobManager {
                 {
                     // Protocol settlement and process cleanup can fail independently.
                     job.status = "recoveryRequired".into();
-                    job.error = serde_json::to_value(error).ok();
+                    let prior = job.error.take();
+                    job.error = serde_json::to_value(error).ok().map(|mut recovery| {
+                        if let Some(prior) = prior {
+                            recovery["previousError"] = prior;
+                        }
+                        recovery
+                    });
                 }
                 job.updated_at = now();
                 if job
@@ -1332,7 +1338,7 @@ impl JobManager {
             control.changed.notify_all();
             let mut store = lock_store(&self.store)?;
             if let Some(mut job) = store.record::<JobRecord>("job", id)?
-                && job.agent_host == Some(AgentHost::Grok)
+                && job.agent_host.is_some_and(AgentHost::is_acp)
                 && !job.terminal()
                 && job.status != "stopping"
             {

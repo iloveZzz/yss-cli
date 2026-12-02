@@ -24,6 +24,7 @@ export function jobTitle(job: JobRecord): string {
 export const activityLabels = {
   message: 'Agent 答复',
   reasoning: '推理',
+  progress: '执行进度',
   user: '用户消息',
   info: '运行消息',
   command: '执行命令',
@@ -44,6 +45,19 @@ export function activityFailed(row: JobActivity) {
   return row.kind === 'error' || row.status === 'failed' || !!row.terminationSignal ||
     (row.exitCode != null && row.exitCode !== 0)
 }
+export function activityRunning(row: JobActivity) {
+  return row.status === 'inProgress' || row.status === 'running'
+}
+
+const toolOperations: Readonly<Record<string, string>> = {
+  read: '读取文件', ls: '列出目录', grep: '搜索文件', write: '写入文件', edit: '编辑文件',
+  bash: '执行离线命令', command: '执行命令', compact: '压缩上下文', fetch: '读取外部资源',
+  delete: '删除文件', move: '移动文件'
+}
+export function toolOperationLabel(row: JobActivity) {
+  return toolOperations[row.operation ?? '']
+}
+
 export function stepResult(row: JobActivity) {
   const failure = commandFailureResult(row)
   if (failure) return failure
@@ -51,7 +65,7 @@ export function stepResult(row: JobActivity) {
   const states: Record<string, string> = {
     inProgress: '执行中',
     declined: '已拒绝',
-    pending: '待答复',
+    pending: row.kind === 'tool' ? '等待执行' : '待答复',
     saving: '正在保存',
     saved: '已保存',
     ...jobStatusLabels

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "YSS 工作台",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "identifier": "com.ysstech.yss-workbench.desktop",
   "build": { "frontendDist": ["frontend", "target/terminal-web"] },
   "app": {

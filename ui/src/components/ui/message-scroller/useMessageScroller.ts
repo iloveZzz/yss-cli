@@ -364,7 +364,7 @@ export interface MessageScrollerContext {
   releaseVisibility: () => void
   handleContentChange: () => void
   handleResize: () => void
-  preserveReadingPosition: (update: () => void) => void
+  preserveReadingPosition: (update: () => void, target?: HTMLElement) => void
   scrollToEnd: (options?: { behavior?: ScrollBehavior }) => boolean
   scrollToMessage: (messageId: string, options?: MessageScrollerScrollOptions) => boolean
   scrollToStart: (options?: { behavior?: ScrollBehavior }) => boolean
@@ -411,6 +411,7 @@ function createEngine(props: MessageScrollerProviderProps) {
   let visibilityFrame: number | null = null
   let pendingScrollFrame: number | null = null
   let autoscrollingTimeout: number | null = null
+  let heldDisclosure: symbol | undefined
   let visibilityObserver: IntersectionObserver | null = null
   let visibilityConsumers = 0
   const messageElements = new Map<string, HTMLElement>()
@@ -438,6 +439,7 @@ function createEngine(props: MessageScrollerProviderProps) {
     lastScrollRange = scrollRange
     if (
       autoScroll()
+      && !heldDisclosure
       && !next.end
       && mode !== "settling-jump"
       && mode !== "anchored-to-message"
@@ -674,7 +676,7 @@ function createEngine(props: MessageScrollerProviderProps) {
       : null
   }
 
-  function preserveReadingPosition(update: () => void) {
+  function preserveReadingPosition(update: () => void, target?: HTMLElement) {
     const view = viewport
     if (!view || !content || mode !== "free-scrolling") {
       update()
@@ -682,19 +684,36 @@ function createEngine(props: MessageScrollerProviderProps) {
     }
     const rect = view.getBoundingClientRect()
     const blocks = "p, li, pre, tr, blockquote, h1, h2, h3, h4, h5, h6, [data-assistant-row], [data-message-id]"
-    const anchor = view.ownerDocument.elementsFromPoint(rect.left + rect.width / 2, rect.top + Math.min(24, rect.height / 2))
+    const anchor = target ?? view.ownerDocument.elementsFromPoint(rect.left + rect.width / 2, rect.top + Math.min(24, rect.height / 2))
       .map((element) => element.closest(blocks))
       .find((element): element is HTMLElement => element instanceof HTMLElement && !!content?.contains(element))
       ?? findFirstVisibleMessage({ content, spacer, viewport: view })
     const before = anchor ? getRelativeTop(anchor, view) : 0
     update()
-    void nextTick(() => {
+    const restore = () => {
       if (viewport !== view || mode !== "free-scrolling" || !anchor?.isConnected) return
       const delta = getRelativeTop(anchor, view) - before
       if (Math.abs(delta) > SCROLL_EPSILON) view.scrollTop += delta
       capturePrependAnchor()
       scheduleStateCommit()
       scheduleVisibilitySync()
+    }
+    if (!target) {
+      void nextTick(restore)
+      return
+    }
+    // Keep browser scroll events during disclosure layout from re-enabling
+    // tail following. A subsequent reader gesture invalidates this hold.
+    const hold = Symbol()
+    heldDisclosure = hold
+    requestAnimationFrame(() => {
+      if (heldDisclosure !== hold) return
+      restore()
+      requestAnimationFrame(() => {
+        if (heldDisclosure !== hold) return
+        restore()
+        heldDisclosure = undefined
+      })
     })
   }
 
@@ -914,6 +933,7 @@ function createEngine(props: MessageScrollerProviderProps) {
   // --- user intent + element setters -----------------------------------------
 
   function userScrollIntent() {
+    heldDisclosure = undefined
     if (
       mode === "following-bottom"
       || mode === "anchored-to-message"

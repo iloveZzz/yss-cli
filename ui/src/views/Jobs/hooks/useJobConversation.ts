@@ -31,6 +31,7 @@ export function useJobConversation(jobId: Readonly<Ref<string>>, trackFirstText?
   const toolMotion = shallowRef<ReadonlyMap<number, 'enter' | 'settled'>>()
   const rows = new Map<number, JobActivity>()
   const keys = new Map<string, number>()
+  const streamTextBases = new Map<string, string>()
   // Canonical snapshots handle event order. Only a live row's displayed body is reactive.
   const displayed = new Map<number, { source: JobActivity; row: JobActivity }>()
   const pendingText = new Map<number, JobActivity>()
@@ -145,16 +146,26 @@ export function useJobConversation(jobId: Readonly<Ref<string>>, trackFirstText?
     } : { ...snapshot, commandExecution }
   }
 
-  function ingest(event: JobEvent, animate = false) {
+  function ingest(event: JobEvent, animate = false, sdkText?: string, incremental?: boolean) {
     if (cursor === undefined || event.id <= cursor) return
     cursor = event.id
     if (event.kind === 'run' || event.kind === 'runProjectAccess') applyTurnMetadata(event.kind, event.payload)
-    const row = conversationEvent(event, (key) => rows.get(keys.get(key) ?? -1))
+    const lookup = (key: string) => rows.get(keys.get(key) ?? -1)
+    let text = sdkText
+    if (text !== undefined && incremental) {
+      const itemId = objectValue(event.payload).itemId
+      if (typeof itemId === 'string') {
+        const base = streamTextBases.get(itemId) ?? lookup(activityKey('message', itemId))?.text ?? ''
+        streamTextBases.set(itemId, base)
+        text = base + text
+      }
+    }
+    const row = conversationEvent(event, lookup, text)
     if (row) {
       const previous = rows.get(row.id)
       const rowId = remember(row, isConversationTextDelta(event))
       if (animate && ['command', 'tool', 'files'].includes(row.kind)) {
-        if (!previous) pendingToolMotion.set(rowId, 'enter')
+        if (!previous || (previous.status === 'pending' && row.status === 'inProgress')) pendingToolMotion.set(rowId, 'enter')
         else if (previous.status === 'inProgress' && row.status !== previous.status && !pendingToolMotion.has(rowId))
           pendingToolMotion.set(rowId, 'settled')
       }
@@ -220,6 +231,7 @@ export function useJobConversation(jobId: Readonly<Ref<string>>, trackFirstText?
     cancelPublish()
     rows.clear()
     keys.clear()
+    streamTextBases.clear()
     displayed.clear()
     pendingText.clear()
     structureChanged = false
@@ -248,9 +260,10 @@ export function useJobConversation(jobId: Readonly<Ref<string>>, trackFirstText?
     },
     pending: computed(() => items.value.find((row) => row.kind === 'question' && row.status === 'pending')),
     getCursor: () => cursor,
-    receive(event: JobEvent, animate = false) {
+    startConnection: () => streamTextBases.clear(),
+    receive(event: JobEvent, animate = false, sdkText?: string, incremental?: boolean) {
       if (buffered) buffered.push(event)
-      else ingest(event, animate)
+      else ingest(event, animate, sdkText, incremental)
     },
     accepted,
     open,

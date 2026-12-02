@@ -5,8 +5,8 @@ import { Card } from '@/components/ui/card'
 import { Empty, EmptyDescription } from '@/components/ui/empty'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
-import { BookOpen, CodeXml, FileText } from '@lucide/vue'
-import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
+import { BookOpen, CodeXml, FileText, Search } from '@lucide/vue'
+import { computed, nextTick, onBeforeUnmount, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
 import { Button } from '@/components/ui/button'
 import {
@@ -17,7 +17,7 @@ import {
   type SourceDocument
 } from '@/services/workbench'
 import { useWorkbench } from '@/hooks/useWorkbench'
-import { renderMarkdown, resolveDocumentLink } from '../schemas/markdown'
+import { renderDocumentParts, renderMarkdown, resolveDocumentLink } from '../schemas/markdown'
 import { loadAgentSource, loadAgentDocument } from '@/services/workbench-agent'
 import { useMermaid } from '../hooks/useMermaid'
 import DocumentOutline from './DocumentOutline.vue'
@@ -34,7 +34,11 @@ const props = withDefaults(defineProps<{
   active?: boolean
   supplied?: SourceDocument
   documentKey?: string
-}>(), { active: true })
+  scrollContainer?: HTMLElement | null
+  toolbarTarget?: HTMLElement | null
+  showOutline?: boolean
+  homeNavigation?: boolean
+}>(), { active: true, showOutline: true })
 const emit = defineEmits<{
   navigate: [path: string, fragment: string]
   position: [fragment: string]
@@ -47,10 +51,14 @@ const linkError = shallowRef('')
 const loading = shallowRef(false)
 const retry = shallowRef(0)
 const mode = shallowRef<'preview' | 'source'>('preview')
+const findId = useId()
 const article = useTemplateRef<HTMLElement>('article')
+const toolbar = useTemplateRef<HTMLElement>('toolbar')
 const linkNotice = useTemplateRef<HTMLElement>('linkNotice')
 const currentPath = computed(() => props.documentPath ?? props.sourcePath)
-const html = computed(() => renderMarkdown(source.value?.text ?? '', { documentPreview: true }))
+const parts = computed(() => props.homeNavigation ? renderDocumentParts(source.value?.text ?? '') : undefined)
+const html = computed(() => parts.value ? parts.value.intro + parts.value.body
+  : renderMarkdown(source.value?.text ?? '', { documentPreview: true }))
 useMermaid(article, html)
 const documentKey = computed(() =>
   props.documentKey ?? JSON.stringify([props.specId, currentPath.value, props.runId, props.jobId])
@@ -70,7 +78,8 @@ let displayedVersion: string | undefined
 const currentHeading = shallowRef('')
 const headings = shallowRef<{ id: string; title: string; level: number; element: HTMLElement }[]>([])
 const activeOutlineHeading = computed(() => currentHeading.value || headings.value[0]?.id || '')
-const scrollport = computed(() => props.embedded ? article.value?.closest<HTMLElement>('.resource-body') : null)
+const scrollport = computed(() => props.scrollContainer ??
+  (props.embedded ? article.value?.closest<HTMLElement>('.resource-body') : null))
 const scrollTarget = computed(() => scrollport.value ?? window)
 const tables = shallowRef<HTMLElement[]>([])
 const tableResizeTargets = computed(() => tables.value.flatMap((region) => [region, region.querySelector('table')]))
@@ -103,6 +112,9 @@ let jumpedToScrollTop: number | undefined
 function getScrollTop() {
   return scrollport.value?.scrollTop ?? window.scrollY
 }
+function toolbarInset() {
+  return toolbar.value && props.scrollContainer?.contains(toolbar.value) ? toolbar.value.offsetHeight : 0
+}
 useEventListener(
   scrollTarget,
   'scroll',
@@ -110,9 +122,11 @@ useEventListener(
     clearTimeout(scrollTimer)
     if (!props.active || !article.value || !headings.value.length) return
     scrollTimer = setTimeout(() => {
-      if (!props.active || !article.value?.getClientRects().length || getScrollTop() === jumpedToScrollTop) return
+      if (!props.active || !article.value?.getClientRects().length) return
+      if (getScrollTop() === jumpedToScrollTop) return
       jumpedToScrollTop = undefined
-      const readingLine = (scrollport.value?.getBoundingClientRect().top ?? 0) + 80
+      const readingLine = (scrollport.value?.getBoundingClientRect().top ?? 0)
+        + (props.scrollContainer ? toolbarInset() + 30 : 80)
       if (article.value.getBoundingClientRect().top > readingLine && !currentHeading.value) return
       const current = headings.value.findLast(({ element }) => element.getBoundingClientRect().top <= readingLine)
         ?? headings.value[0]
@@ -125,6 +139,15 @@ useEventListener(
   { passive: true }
 )
 onBeforeUnmount(() => clearTimeout(scrollTimer))
+function revealInReader(element: HTMLElement, block: ScrollLogicalPosition) {
+  const pane = props.scrollContainer
+  if (pane) {
+    const inset = toolbarInset() + 12
+    pane.scrollTop += element.getBoundingClientRect().top - pane.getBoundingClientRect().top - inset
+  } else {
+    element.scrollIntoView({ block, inline: 'nearest', behavior: 'instant' })
+  }
+}
 async function scrollFragment(fragment?: string, signal?: AbortSignal) {
   const document = documentKey.value
   const canScroll = () => !signal?.aborted && props.active && mode.value === 'preview' && documentKey.value === document
@@ -135,9 +158,9 @@ async function scrollFragment(fragment?: string, signal?: AbortSignal) {
   if (!target) {
     linkError.value = `已打开文档，但没有找到章节“${fragment}”。`
     await nextTick()
-    if (canScroll()) {
-      linkNotice.value?.focus({ preventScroll: true })
-      linkNotice.value?.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+    if (canScroll() && linkNotice.value) {
+      linkNotice.value.focus({ preventScroll: true })
+      revealInReader(linkNotice.value, 'nearest')
     }
     return false
   }
@@ -145,14 +168,19 @@ async function scrollFragment(fragment?: string, signal?: AbortSignal) {
   clearTimeout(scrollTimer)
   currentHeading.value = fragment
   target.tabIndex = -1
-  target.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'instant' })
+  revealInReader(target, 'start')
   jumpedToScrollTop = getScrollTop()
   target.focus({ preventScroll: true })
   return true
 }
 async function jumpToHeading(fragment: string) {
+  if (mode.value === 'source') {
+    mode.value = 'preview'
+    await nextTick()
+  }
   if (await scrollFragment(fragment)) emit('position', fragment)
 }
+defineExpose({ jumpToHeading })
 watch(
   [readVersion, () => props.active],
   async ([version, active], _previous, cleanup) => {
@@ -235,27 +263,37 @@ function followLink(event: MouseEvent) {
 <template>
   <Card
     class="panel preview block shadow-none"
-    :class="{ 'preview-embedded': embedded }"
+    :class="{ 'preview-embedded': embedded, 'preview-wiki': supplied }"
     role="region"
     :aria-label="supplied ? '知识库正文' : documentPath ? '关联文档' : '主规格正文'"
+    :data-reader-find="active ? findId : undefined"
+    :data-reader-find-key="documentKey"
     tabindex="-1"
   >
-    <header class="reader-toolbar">
-      <h2 v-if="!embedded" class="reader-label">
-        <FileText :size="16" aria-hidden="true" />
-        {{ supplied ? '正文' : documentPath ? '关联文档' : '主规格' }}
-      </h2>
-      <div class="segmented" role="group" aria-label="正文显示方式">
-        <Button type="button" variant="ghost" :aria-pressed="mode === 'preview'" @click="mode = 'preview'">
-          <BookOpen :size="14" aria-hidden="true" />
-          预览
-        </Button>
-        <Button type="button" variant="ghost" :aria-pressed="mode === 'source'" @click="mode = 'source'">
-          <CodeXml :size="14" aria-hidden="true" />
-          Markdown 原文
-        </Button>
-      </div>
-    </header>
+    <Teleport :to="toolbarTarget ?? 'body'" :disabled="!toolbarTarget">
+      <header ref="toolbar" class="reader-toolbar" :class="{ 'reader-toolbar-mounted': toolbarTarget }">
+        <h2 v-if="!embedded && !supplied" class="reader-label">
+          <FileText :size="16" aria-hidden="true" />
+          {{ documentPath ? '关联文档' : '主规格' }}
+        </h2>
+        <div class="reader-tools">
+          <Button v-if="source && active" type="button" variant="ghost" size="icon-sm" aria-label="在正文中查找"
+            title="在正文中查找（Ctrl+F / ⌘F）" aria-keyshortcuts="Control+F Meta+F" :data-reader-find-trigger="findId">
+            <Search :size="16" aria-hidden="true" />
+          </Button>
+          <div class="segmented" role="group" aria-label="正文显示方式">
+            <Button type="button" variant="ghost" :aria-pressed="mode === 'preview'" @click="mode = 'preview'">
+              <BookOpen :size="14" aria-hidden="true" />
+              预览
+            </Button>
+            <Button type="button" variant="ghost" :aria-pressed="mode === 'source'" @click="mode = 'source'">
+              <CodeXml :size="14" aria-hidden="true" />
+              Markdown 原文
+            </Button>
+          </div>
+        </div>
+      </header>
+    </Teleport>
     <p v-if="loading && source" class="muted" role="status">正在更新来源…</p>
     <Alert v-if="error" class="notice warning" role="alert">
       {{ error }}
@@ -267,22 +305,27 @@ function followLink(event: MouseEvent) {
       <slot name="link-recovery" />
     </div>
     <div class="relative">
-      <div v-if="source && mode === 'preview'" class="reader-layout" :class="{ 'with-outline': headings.length > 1 }">
+      <div v-if="source && mode === 'preview'" class="reader-layout" :class="{ 'with-outline': showOutline && headings.length > 1 }">
         <DocumentOutline
-          v-if="headings.length > 1"
+          v-if="showOutline && headings.length > 1"
           :headings="headings"
           :current="activeOutlineHeading"
           @select="jumpToHeading"
         />
         <!-- Only markdown-it output with raw HTML, images and unsafe links disabled. -->
-        <article ref="article" class="markdown document-markdown" @click="followLink" v-html="html" />
+        <article v-if="parts" ref="article" class="markdown document-markdown" @click="followLink">
+          <div class="document-part" data-reader-find-content v-html="parts.intro" />
+          <slot name="home-navigation" />
+          <div class="document-part" data-reader-find-content v-html="parts.body" />
+        </article>
+        <article v-else ref="article" class="markdown document-markdown" data-reader-find-content @click="followLink" v-html="html" />
       </div>
-      <pre v-else-if="source" class="source-text">{{ source.text }}</pre>
+      <pre v-else-if="source" class="source-text" data-reader-find-content>{{ source.text }}</pre>
       <LoadingSkeleton v-else-if="loading" variant="text" :rows="5" label="正在读取来源…" class="source-placeholder" />
       <Empty v-else-if="!error"><EmptyDescription>暂无正文</EmptyDescription></Empty>
       <LoadingIndicator :active="loading && !!source" placement="overlay" />
     </div>
-    <Collapsible v-if="!embedded" class="preview-note">
+    <Collapsible v-if="!embedded && !supplied" class="preview-note">
       <CollapsibleTrigger>阅读说明</CollapsibleTrigger>
       <CollapsibleContent>
         <p>相对链接在工作台内打开，外部链接在新窗口打开。图片不会自动加载。</p>
@@ -323,6 +366,12 @@ function followLink(event: MouseEvent) {
 .reader-label svg {
   color: var(--brand-color-text-secondary);
 }
+.reader-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.reader-toolbar-mounted { margin: 0; padding: 0; border: 0; }
 .preview-embedded .reader-toolbar {
   justify-content: flex-end;
 }
@@ -353,9 +402,11 @@ function followLink(event: MouseEvent) {
   font-size: 15px;
   line-height: 1.8;
 }
-.document-markdown > :deep(:is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, hr)) {
+.document-markdown > :deep(:is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, hr)),
+.document-markdown :deep(.document-part > :is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, hr)) {
   max-inline-size: 720px;
 }
+.document-part { display: contents; }
 .document-markdown :deep(:is(h1, h2, h3, h4, h5, h6)) {
   margin-block: 1.6em .55em;
   color: var(--yss-colors-text-title);

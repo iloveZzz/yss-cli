@@ -2,29 +2,35 @@
 import type { RouteLocationRaw } from 'vue-router'
 import type { AgentHandoff } from '@/services/workbench-agent'
 import { computed, nextTick, shallowRef, toRef, useTemplateRef, watch } from 'vue'
-import { ArrowUpRight, ChevronRight, Flag, Wrench } from '@lucide/vue'
+import { ArrowUpRight, ChevronRight, Wrench } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { Separator } from '@/components/ui/separator'
+import { useOptionalMessageScrollerContext } from '@/components/ui/message-scroller/useMessageScroller'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { errorMessage, dateLabel } from '@/services/workbench'
-import { agentHostLabels, agentPhaseLabel, answerJob, jobStatusLabels, objectValue, piCommandExecutionLabels, piThinkingLabels, terminalJob,
+import { agentHostLabels, agentPhaseLabel, answerJob, jobStatusLabels, objectValue, piCommandExecutionLabels, piThinkingLabels, roundPermission, terminalJob,
   type AgentHost, type JobActivity, type JobRecord, type PiCommandExecution } from '@/services/workbench-platform'
 import { useJobEvents } from '@/views/Jobs/hooks/useJobEvents'
-import { activityFailed } from '@/views/Jobs/schemas/job'
+import { activityFailed, activityRunning, toolOperationLabel } from '@/views/Jobs/schemas/job'
 import ConversationMessage from '@/views/Jobs/components/ConversationMessage.vue'
 import ConversationQuestion from '@/views/Jobs/components/ConversationQuestion.vue'
 import ConversationTool from '@/views/Jobs/components/ConversationTool.vue'
+import GrokProgress from '@/views/Jobs/components/GrokProgress.vue'
 import PiRoundPermissions from '@/views/Jobs/components/PiRoundPermissions.vue'
 import PiContextUsage from './PiContextUsage.vue'
 import PiTokenUsage from './PiTokenUsage.vue'
 import PiPlan from './PiPlan.vue'
 import PiReasoning from './PiReasoning.vue'
 import PiRoundSummary from './PiRoundSummary.vue'
+import PiRoundFileChanges from './PiRoundFileChanges.vue'
 import PiSubmittedCitations from './PiSubmittedCitations.vue'
+import GrokExecutionTrace from './GrokExecutionTrace.vue'
+
+import PiFeltAvatar from './PiFeltAvatar.vue'
 
 const props = defineProps<{
+  runId: string
   job: JobRecord
   host: AgentHost | 'codex'
   handoff?: AgentHandoff | null
@@ -37,8 +43,7 @@ const props = defineProps<{
   focusActivity?: { id: number }
   stopping: boolean
   canReview: boolean
-  canReviewLatest: boolean
-  reviewTargets?: [string, string][]
+  outcomeVersion?: string
   projectNames: Record<string, string>
   trackFirstText?: boolean
   appendAssistantUi?: (jobId: string, text: string) => Promise<boolean>
@@ -48,9 +53,18 @@ const emit = defineEmits<{
   executionStatus: [jobId: string, label: string, terminal: boolean]
   focus: [node: HTMLElement]
   review: [projectId?: string, path?: string]
-  reviewLatest: []
 }>()
 const round = useTemplateRef<HTMLElement>('round')
+const scroller = useOptionalMessageScrollerContext()
+
+function preserveDisclosurePosition(event: MouseEvent) {
+  const trigger = event.target instanceof Element
+    ? event.target.closest("button[aria-expanded='false']:not(:disabled), details:not([open]) > summary") : null
+  if (scroller && trigger instanceof HTMLElement) {
+    scroller.userScrollIntent()
+    scroller.preserveReadingPosition(() => {}, trigger)
+  }
+}
 const jobId = toRef(() => props.job.id)
 const events = useJobEvents(jobId, () => { if (props.latest) emit('updated') }, {
   piRound: true, trackFirstText: () => !!props.trackFirstText
@@ -83,6 +97,7 @@ watch([firstText, firstTextRendered], ([text, rendered], _, onCleanup) => {
         performance.measure('yss.pi.first-text.receive-to-visible', {
           start: receivedAt, end: mark.startTime, detail
         })
+        animateExecution(renderedTarget, true)
       })
     })
   }
@@ -106,10 +121,14 @@ const settings = computed(() => events.latest.value?.piSettings)
 const commandExecution = computed(() => page.value?.commandExecution ?? settings.value?.commandExecution ??
   events.latest.value?.commandExecution ?? props.job.commandExecution ?? props.commandExecution ??
   (page.value?.allowCommands ? 'sandbox' : undefined))
-const onlyReads = computed(() => props.host === 'grok' || (settings.value?.readOnly ?? props.readOnly))
+const acp = computed(() => props.host === 'grok' || props.host === 'dsh')
+const configuration = computed(() => events.latest.value?.grokConfiguration ?? page.value?.grokConfiguration)
+const permission = computed(() => roundPermission(props.job, props.host, events.latest.value?.projectAccess,
+  configuration.value?.readOnly ?? settings.value?.readOnly ?? (props.host === 'pi' ? props.readOnly : undefined), props.direct))
+const writable = computed(() => permission.value === '编辑原工程')
 const hostLabel = computed(() => agentHostLabels[props.host])
 const roundModel = computed(() => {
-  const grok = events.latest.value?.grokConfiguration ?? page.value?.grokConfiguration
+  const grok = configuration.value
   if (grok) return { name: grok.model, provider: grok.provider, level: grok.thinkingLevel, verified: true }
   const model = settings.value?.model
   if (model) return { name: model.id, provider: model.provider, level: settings.value?.thinkingLevel, verified: true }
@@ -119,25 +138,48 @@ const roundModel = computed(() => {
 const plan = computed(() => events.latest.value?.piPlan)
 const terminal = computed(() => terminalJob(props.job.status) || !!events.latest.value?.terminal)
 const phase = computed(() => events.piPhase.value?.phase ?? props.job.piPhase)
+function isTool(row: JobActivity) {
+  return row.kind === 'command' || row.kind === 'tool' || row.kind === 'files'
+}
+const grokActivities = computed(() => acp.value ? items.value.filter(isTool) : [])
+const grokMessage = computed(() => acp.value ? items.value.findLast(row => row.kind === 'message')?.id : undefined)
+const activeGrokTool = computed(() => {
+  let running: JobActivity | undefined
+  let pending: JobActivity | undefined
+  for (const row of grokActivities.value) {
+    if (activityRunning(row) && (!running || row.updatedEventId > running.updatedEventId)) running = row
+    if (row.status === 'pending' && (!pending || row.updatedEventId > pending.updatedEventId)) pending = row
+  }
+  return running ?? pending
+})
 const status = computed(() => {
   const label = jobStatusLabels[props.job.status] || props.job.status
-  if (terminalJob(props.job.status)) return props.job.agentDispatchUncertain ? '结果待核实' : label
+  if (terminalJob(props.job.status)) return props.job.agentDispatchUncertain ? '提交结果待核对' : label
   if (terminal.value) return '本轮已结束，正在核对结果'
   if (props.stopping) return '正在停止'
   if (events.statusLabel.value === '读取失败') return '执行记录读取失败'
   if (events.statusLabel.value === '正在重连' || events.error.value) return '正在重新连接执行记录'
   if (events.pendingInputs.value.length || props.job.status === 'waitingInput') return '等待答复'
-  if (phase.value === 'finalizeArtifacts') return agentPhaseLabel(phase.value, 'pi')
-  if (items.value.some((item) => ['command', 'tool', 'files'].includes(item.kind) && ['inProgress', 'running'].includes(item.status)))
+  if (phase.value === 'finalizeArtifacts') return agentPhaseLabel(phase.value, props.host === 'codex' ? 'pi' : props.host)
+  if (activeGrokTool.value) {
+    const row = activeGrokTool.value
+    const operation = toolOperationLabel(row) ?? '执行工具'
+    const label = activityRunning(row) ? `正在${operation}` : `等待${operation}`
+    return row.text && row.text !== 'Grok Build 工具活动' ? `${label} · ${row.text}` : label
+  }
+  if (items.value.some(item => isTool(item) && activityRunning(item)))
     return '正在执行工具'
   if (items.value.some((item) => item.kind === 'message' && item.text.trim())) {
     return items.value.some((item) => item.kind === 'message' && !item.status) ? '正在生成回复' : '等待后续执行结果'
   }
+  if (items.value.some((item) => item.kind === 'progress')) return '已收到 Grok 执行进度'
   if (phase.value === 'promptAccepted' || props.job.agentStartedAt ||
       (props.host === 'grok' && props.job.agentDispatchUncertain))
     return '等待 ' + hostLabel.value + ' 首段回复'
-  if (phase.value) return agentPhaseLabel(phase.value, props.host === 'grok' ? 'grok' : 'pi')
-  return props.job.status === 'queued' || props.job.status === 'preparing' ? '已受理，正在准备运行' : label
+  if (phase.value) return agentPhaseLabel(phase.value, props.host === 'codex' ? 'pi' : props.host)
+  return props.job.status === 'queued' || props.job.status === 'preparing'
+    ? acp.value ? '已受理，正在启动 ' + hostLabel.value : '已受理，正在准备运行'
+    : label
 })
 watch([() => props.latest, status, terminal], ([isLatest, label, isTerminal]) => {
   if (isLatest) emit('executionStatus', jobId.value, label, isTerminal)
@@ -146,11 +188,6 @@ const ready = computed(() => !!page.value || !!events.error.value || terminal.va
 const answering = shallowRef('')
 const inputSync = shallowRef('')
 const openRows = shallowRef(new Set<number>())
-const filesWithDiff = computed(() => new Set(props.reviewTargets?.map((file) => JSON.stringify(file)) ?? []))
-function hasFileDiff(row: JobActivity) {
-  return row.projectId && row.path && (filesWithDiff.value.has(JSON.stringify([row.projectId, row.path])) ||
-    (props.direct && (row.kind === 'files' || row.operation === 'write' || row.operation === 'edit')))
-}
 
 const operations: Record<string, string> = {
   read: '读取', ls: '列出', grep: '搜索', write: '写入', edit: '编辑', bash: '执行离线命令', command: '执行命令', files: '改动文件', compact: '压缩上下文'
@@ -168,9 +205,16 @@ function ordinary(row: JobActivity) {
   return (row.kind === 'tool' || row.kind === 'files') && !displayedRunningTools.has(row.id)
     && !['inProgress', 'canceled', 'cancelled', 'interrupted'].includes(row.status) && !row.error && !activityFailed(row)
 }
+const problem = computed(() => props.job.error?.message ?? (props.job.status === 'interrupted'
+  ? '执行已中断，请核对留存内容。'
+  : props.job.status === 'recoveryRequired' ? '请核实事务和工程状态。' : ''))
 const entries = computed(() => {
   const result: Entry[] = []
   for (const row of items.value) {
+    if (acp.value) {
+      if (isTool(row) && !activityFailed(row)) continue
+      if (row.kind === 'error' && (terminalJob(row.status) || row.text === problem.value)) continue
+    }
     const group = ordinary(row)
     const previous = result.at(-1)
     if (previous?.group && group) previous.rows.push(row)
@@ -272,25 +316,25 @@ watch(events.statusLabel, (status) => {
 </script>
 
 <template>
-  <article ref="round" class="pi-round" :aria-label="'执行轮次 ' + dateLabel(job.createdAt)" tabindex="-1">
+  <article ref="round" class="pi-round" :data-live-turn="trackFirstText || undefined"
+    :aria-label="'执行轮次 ' + dateLabel(job.createdAt)" tabindex="-1" @click.capture="preserveDisclosurePosition">
     <header class="pi-round-meta">
       <time :datetime="job.createdAt">{{ dateLabel(job.createdAt) }}</time>
-      <span>{{ status }}</span>
-      <span>{{ hostLabel }}</span>
+      <span v-if="!acp || (!latest && !grokActivities.length)">{{ status }}</span>
+      <span class="pi-round-identity"><PiFeltAvatar :host="host" :size="28" />{{ hostLabel }}</span>
       <span v-if="commandExecution">已授权{{ piCommandExecutionLabels[commandExecution] }}</span>
-      <span v-if="onlyReads">{{ direct && host !== 'grok' ? '只读原工程' : '只读分析' }}</span>
-      <span v-else-if="direct && onlyReads === false">编辑原工程</span>
+      <span v-if="permission">{{ permission }}</span>
       <span v-if="roundModel.name" :title="[roundModel.provider, roundModel.name].filter(Boolean).join(' / ')">
         {{ roundModel.name }}<template v-if="!roundModel.verified">（待核对）</template><template v-if="roundModel.level && roundModel.level !== 'off'"> · {{ piThinkingLabels[roundModel.level] ?? roundModel.level }}推理</template>
       </span>
       <PiContextUsage :usage="events.latest.value?.piContext" :limit="settings?.contextWindow" />
       <RouterLink :to="{ path: '/jobs/' + job.id, query: { detail: '1', tab: 'log' } }">本轮日志 <ArrowUpRight :size="12" /></RouterLink>
     </header>
-    <PiRoundPermissions v-if="events.latest.value?.projectAccess?.length" :access="events.latest.value.projectAccess"
+    <PiRoundPermissions v-if="permission !== '编辑授权未生效' && events.latest.value?.projectAccess?.length" :access="events.latest.value.projectAccess"
       :execution="commandExecution" :names="projectNames" />
-    <p v-if="!terminal && events.statusLabel.value === '正在重连'" class="pi-round-note">记录连接中断，正在重连。</p>
+    <p v-if="!acp && !terminal && events.statusLabel.value === '正在重连'" class="pi-round-note">记录连接中断，正在重连。</p>
     <PiTokenUsage v-if="events.latest.value?.piUsage" :usage="events.latest.value.piUsage" />
-    <p v-if="direct && onlyReads === false &&
+    <p v-if="writable &&
       (stopping || (terminalJob(job.status) && !['completed', 'succeeded'].includes(job.status)))" class="pi-round-note">
       已写入的内容会保留在原工程。
     </p>
@@ -307,10 +351,12 @@ watch(events.statusLabel, (status) => {
       </details>
     </div>
     <PiSubmittedCitations v-if="page?.citations?.length" :excerpts="page.citations" :project-names="projectNames" />
-    <PiRoundSummary :job-id="jobId" :status="status" :started-at="job.agentStartedAt"
-      :terminal="terminal" :summary="events.latest.value?.piRoundSummary" :plan="plan"
-      :can-review="terminal && canReview" @review="emit('review')" />
-    <div v-if="hasOlder">
+    <GrokExecutionTrace v-if="acp && (latest || grokActivities.length || hasOlder)" :job-id="jobId" :host-label="hostLabel" :label="status"
+      :started-at="!terminal ? job.createdAt : undefined" :terminal="terminal" :activities="grokActivities"
+      :has-older="hasOlder" :loading-history="loadingHistory" @older="events.conversation.older(jobId)" />
+    <PiRoundSummary v-if="!acp" :job-id="jobId" :status="status" :started-at="job.agentStartedAt"
+      :terminal="terminal" :summary="events.latest.value?.piRoundSummary" :plan="plan" />
+    <div v-if="!acp && hasOlder">
       <Button type="button" variant="ghost" size="sm" :aria-disabled="loadingHistory"
         @click="!loadingHistory && events.conversation.older(jobId)">
         <LoadingIndicator :active="loadingHistory" /> 加载本轮更早活动
@@ -323,7 +369,7 @@ watch(events.statusLabel, (status) => {
       </Button>
     </div>
     <LoadingSkeleton v-if="!page && !terminal && !events.error.value" :rows="2" variant="text" :label="'正在读取 ' + hostLabel + ' 对话'" />
-    <p v-else-if="page && !items.length && !terminal && !phase" class="pi-round-note">等待 {{ hostLabel }} 开始答复…</p>
+    <p v-else-if="!acp && page && !items.length && !terminal && !phase" class="pi-round-note">等待 {{ hostLabel }} 开始答复…</p>
     <PiPlan v-if="plan?.length" :steps="plan" :terminal="terminal" />
     <template v-for="entry in entries" :key="entry.key">
       <Collapsible v-if="entry.group" :open="expanded(entry)" class="pi-tool-group" @update:open="toggle(entry, $event)">
@@ -334,19 +380,19 @@ watch(events.statusLabel, (status) => {
         <CollapsibleContent class="pi-tool-steps">
           <div v-for="row in entry.rows" :key="row.id" class="pi-tool-row">
             <ConversationTool :job-id="jobId" :row="row" :terminal="terminal" :data-pi-tool-activity="row.id" />
-            <Button v-if="terminal && canReview && hasFileDiff(row)" type="button" variant="ghost" size="sm"
-              @click="emit('review', row.projectId, row.path)">查看文件差异</Button>
           </div>
         </CollapsibleContent>
       </Collapsible>
       <template v-else>
         <template v-for="row in entry.rows" :key="row.id">
           <ConversationMessage v-if="row.kind === 'message' || row.kind === 'user'" :row="row"
-            :streaming="row.kind === 'message' && !row.status && !terminal" :job-id="jobId" :project-names="projectNames"
+            :streaming="row.kind === 'message' && !row.status && !terminal && (!acp || row.id === grokMessage)"
+            :job-id="jobId" :project-names="projectNames"
             :assistant-label="hostLabel"
             :citation-streaming="row.kind === 'message' && !row.status" :assistant-ui="host === 'pi' || host === 'grok'"
             :round-prompt="page?.prompt" :append-assistant-ui="appendFromRound" />
           <PiReasoning v-else-if="row.kind === 'reasoning'" :row="row" :terminal="terminal" />
+          <GrokProgress v-else-if="row.kind === 'progress'" :row="row" :terminal="terminal" />
           <ConversationQuestion v-else-if="row.question" :row="row" :question="row.question" :terminal="terminal"
             :busy="!!answering || !latest || stopping || !!inputSync" :submitting="row.question.requestId === answering" :submit="submit" />
           <p v-else-if="row.kind === 'error'" class="pi-inline-error preserve-lines">{{ row.text }}</p>
@@ -354,22 +400,13 @@ watch(events.statusLabel, (status) => {
         </template>
       </template>
     </template>
-    <div v-if="job.error || ['interrupted', 'recoveryRequired'].includes(job.status)" tabindex="-1" data-round-problem class="pi-round-problem">
-      <p>{{ job.error?.message ?? (job.status === 'interrupted' ? '执行已中断，请核对留存内容。' : '请核实事务和工程状态。') }}</p>
+    <div v-if="problem" tabindex="-1" data-round-problem class="pi-round-problem">
+      <p>{{ problem }}</p>
       <RouterLink :to="{ path: '/jobs/' + job.id, query: { detail: '1' } }">查看执行详情</RouterLink>
     </div>
-    <div v-if="terminal && canReview" class="pi-checkpoint">
-      <Separator class="pi-checkpoint-line" decorative />
-      <Button type="button" variant="outline" size="sm" @click="emit('review')">
-        <Flag :size="14" aria-hidden="true" /> 本轮成果
-      </Button>
-      <Separator class="pi-checkpoint-line" decorative />
-    </div>
-    <div v-else-if="terminal && !latest" class="pi-round-note">
-      本轮没有留存成果快照。
-      <Button v-if="canReviewLatest" type="button" variant="ghost" size="sm" @click="emit('reviewLatest')">查看最新成果</Button>
-    </div>
-    <p v-if="latest && !terminal && page" class="pi-round-note" role="status">
+    <PiRoundFileChanges :run-id="runId" :job-id="jobId" :ready="terminal && host !== 'codex'" :can-review="canReview" :direct="direct" :refresh-key="outcomeVersion"
+      :project-names="projectNames" @review="(projectId, path) => emit('review', projectId, path)" />
+    <p v-if="!acp && latest && !terminal && page" class="pi-round-note" role="status">
       <template v-if="events.statusLabel.value === '实时连接'">
         <LoadingIndicator :active="true" />
         <span class="sr-only">正在接收 {{ hostLabel }} 更新</span>
@@ -387,6 +424,7 @@ watch(events.statusLabel, (status) => {
   text-decoration: underline 2px;
   text-underline-offset: 4px;
 }
+.pi-round-identity { order: -1; display: inline-flex; align-items: center; gap: 4px; color: var(--foreground); font-weight: 650; }
 .pi-round-meta a, .pi-round-meta button { display: inline-flex; align-items: center; gap: 4px; color: var(--quiet); }
 .pi-round-meta button { height: auto; min-height: 26px; padding-inline: 4px; }
 .pi-round-meta a:hover, .pi-round-problem a:hover { text-decoration: underline; }
@@ -399,11 +437,7 @@ watch(events.statusLabel, (status) => {
 .pi-tool-trigger[data-state='open'] .pi-tool-chevron { transform: rotate(90deg); }
 .pi-tool-steps { display: grid; gap: 4px; margin: 2px 0 2px 7px; padding-inline-start: 13px; border-inline-start: 1px solid var(--border); }
 .pi-tool-row { display: grid; justify-items: start; }
-.pi-tool-row button { justify-self: start; color: var(--quiet); }
-.pi-checkpoint { display: flex; align-items: center; gap: 9px; }
-.pi-checkpoint-line { flex: 1; min-width: 0; }
-.pi-checkpoint button { flex: none; color: var(--quiet); }
 @media (pointer: coarse) {
-  .pi-round-meta button, .pi-tool-trigger, .pi-checkpoint button { min-height: 44px; }
+  .pi-round-meta button, .pi-tool-trigger { min-height: 44px; }
 }
 </style>

@@ -35,6 +35,12 @@ fn start(
     let dispatch_id = queued.then(|| request.request_id.clone());
     let validation = request.clone();
     let worker = manager.clone();
+    let requested_grok_edit = request.grok_edit_grant.is_some()
+        || request.host == Some(AgentHost::Grok)
+            && (!request.read_only
+                || request.project_access.as_ref().is_some_and(|grants| {
+                    grants.iter().any(|grant| grant.mode == ProjectMode::Edit)
+                }));
     let host = request.selected_host(None);
     let selection = request.expected_model.as_ref().map(|model| {
         json!({
@@ -91,7 +97,15 @@ fn start(
             }
             Ok(())
         },
-        move |context| prepare(&worker, context, request, queued),
+        move |context| {
+            prepare(&worker, context, request, queued).map_err(|error| {
+                if requested_grok_edit {
+                    error.context("editAuthorizationRequested", true)
+                } else {
+                    error
+                }
+            })
+        },
     )
 }
 
@@ -256,6 +270,10 @@ fn prepare(
     };
     let host = request.selected_host(target.prior.as_ref());
     validate_host_scope(&request, host, &target.spec, queued)?;
+    if request.grok_edit_grant.is_some() {
+        let mut store = lock_store(&context.store)?;
+        request.verify_grok_edit(&mut store, &target.spec)?;
+    }
     let fork = native_fork::verify_expected(fork_target, &request, &context.cancel)?;
     if let Some(prior) = &target.prior {
         check_resume_session(&state, &data_dir, prior)?;
@@ -329,6 +347,23 @@ fn prepare(
                 identity,
             )?)
         }
+        AgentHost::Dsh => {
+            let (expected, identity) = request
+                .expected_model
+                .as_ref()
+                .zip(request.expected_runtime_identity.as_deref())
+                .ok_or_else(|| invalid("请先核对 DeepSeek Harness 模型和登录配置"))?;
+            if model.as_ref().is_some_and(|model| model != expected) {
+                return Err(invalid("DeepSeek Harness 模型已变化，请重新选择"));
+            }
+            let data_dir = lock_store(&context.store)?.data_dir().to_owned();
+            AgentRuntime::Dsh(dsh::prepare(
+                &data_dir,
+                &context.cancel,
+                expected,
+                identity,
+            )?)
+        }
         AgentHost::Codex => return Err(invalid("历史 Codex 会话仅供审阅")),
     };
     if host == AgentHost::Pi {
@@ -344,7 +379,7 @@ fn prepare(
     } else {
         Vec::new()
     };
-    let (stamp, binding) = if host == AgentHost::Grok {
+    let (stamp, binding) = if host.is_acp() {
         let mut store = lock_store(&context.store)?;
         store.capture_read_records(&[])?;
         (store.projection_stamp(), None)

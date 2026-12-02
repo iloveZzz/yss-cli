@@ -72,7 +72,8 @@ setCustomComponents(assistantMarkdownScope, {
 </script>
 
 <script setup lang="ts">
-import { provide } from 'vue'
+import { computed, provide, shallowRef, watch } from 'vue'
+import type { TextNode } from 'stream-markdown-parser'
 
 const props = defineProps<{
   nodes: ParsedNode[]
@@ -81,6 +82,32 @@ const props = defineProps<{
   assistantUiOwner?: string
   appendAssistantUi?: (text: string) => Promise<boolean>
 }>()
+
+// Keep the live blocks mounted through completion so a focused card stays usable.
+const liveBlocks = shallowRef(props.streaming === true)
+watch(() => props.streaming, (streaming) => { if (streaming) liveBlocks.value = true })
+const singleNodes = new WeakMap<ParsedNode, ParsedNode[]>()
+const blocks = computed(() => {
+  if (!liveBlocks.value) return [{ nodes: props.nodes }]
+  return props.nodes.map((node) => {
+    if (node.type === 'code_block' || node.type === 'mermaid' || node.type === 'chart') {
+      return { fence: node as AssistantFenceNode }
+    }
+    // Plain paragraphs update directly with Vue. Other blocks retain the Markdown
+    // renderer and its citation, math, code and A2UI components.
+    if (node.type === 'paragraph' && !('maybeCheckbox' in node && node.maybeCheckbox) && Array.isArray(node.children) &&
+        node.children.every(child => child.type === 'text' && !child.center && typeof child.content === 'string')) {
+      return { text: (node.children as TextNode[]).map(child => child.content).join('') }
+    }
+    let nodes = singleNodes.get(node)
+    if (!nodes) {
+      nodes = [node]
+      singleNodes.set(node, nodes)
+    }
+    return { nodes }
+  })
+})
+
 provide(assistantUiKey, {
   get enabled() { return props.assistantUi === true },
   get streaming() { return props.streaming === true },
@@ -90,8 +117,15 @@ provide(assistantUiKey, {
 </script>
 
 <template>
-  <MarkdownRender :nodes="nodes" :custom-id="assistantMarkdownScope" :final="!streaming"
-    mode="chat" dom-mode="minimal" html-policy="escape" :typewriter="false" :smooth-streaming="false"
-    :batch-rendering="false" :defer-nodes-until-visible="false" :node-virtual="false" :max-live-nodes="0" :fade="false"
-    :show-tooltips="false" />
+  <div :class="liveBlocks ? 'markstream-vue' : undefined">
+    <template v-for="(block, index) in blocks" :key="index">
+      <p v-if="block.text !== undefined" class="paragraph-node">{{ block.text }}</p>
+      <AssistantFence v-else-if="block.fence" :node="block.fence" />
+      <MarkdownRender v-else :nodes="block.nodes" :custom-id="assistantMarkdownScope" :final="!streaming"
+        mode="chat" dom-mode="minimal" html-policy="escape" :typewriter="false" :smooth-streaming="false"
+        :render-as-fragment="liveBlocks" :index-key="liveBlocks ? `${assistantUiOwner ?? 'reply'}:${index}` : undefined"
+        :batch-rendering="false" :defer-nodes-until-visible="false" :node-virtual="false" :max-live-nodes="0" :fade="false"
+        :show-tooltips="false" />
+    </template>
+  </div>
 </template>

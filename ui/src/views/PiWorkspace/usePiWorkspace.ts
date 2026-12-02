@@ -3,12 +3,17 @@ import { useDebounceFn, useEventListener } from '@vueuse/core'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { ApiError, errorMessage } from '@/services/workbench'
 import {
-  getAgentRun, getAgentRounds, getAgentSessionPage,
+  getAgentRun, getAgentRounds, readAgentSessionPage,
   type AgentCiEvidence, type AgentRoundActions, type AgentRun, type AgentSessionPage
 } from '@/services/workbench-agent'
 import { getJob, isWorkspaceAgent, terminalJob, type JobRecord } from '@/services/workbench-platform'
 
-export function usePiWorkspace(specId: Readonly<Ref<string>>, sessionId: Readonly<Ref<string>>, linkedRound: Readonly<Ref<string>>) {
+export function usePiWorkspace(
+  specId: Readonly<Ref<string>>,
+  sessionId: Readonly<Ref<string>>,
+  linkedRound: Readonly<Ref<string>>,
+  historyLimits: ReadonlyMap<string, number>
+) {
   const { sourceState } = useWorkbench()
   const observedSession = computed(() => sourceState.value?.agentSessionVersions?.[specId.value])
   const observedSpec = computed(() => sourceState.value?.specVersions?.[specId.value])
@@ -33,6 +38,7 @@ export function usePiWorkspace(specId: Readonly<Ref<string>>, sessionId: Readonl
 
   const run = shallowRef<AgentRun>()
   const rounds = shallowRef<JobRecord[]>([])
+  const roundPreviews = shallowRef<Record<string, string>>({})
   const snapshotJobs = shallowRef(new Set<string>())
   const roundCiJobs = shallowRef<Record<string, AgentCiEvidence>>({})
   const roundActions = shallowRef<Record<string, AgentRoundActions>>({})
@@ -48,8 +54,11 @@ export function usePiWorkspace(specId: Readonly<Ref<string>>, sessionId: Readonl
   })
   const latest = computed(() => rounds.value.at(-1))
   const reading = shallowRef(false)
-  const listKey = computed(() => JSON.stringify([specId.value, sessionId.value, query.value, attentionOnly.value]))
+  const filterKey = computed(() => JSON.stringify([specId.value, query.value, attentionOnly.value]))
+  const listKey = computed(() => JSON.stringify([filterKey.value, sessionId.value]))
   const currentListKey = shallowRef('')
+  const loadedFilterKey = shallowRef('')
+  const listMatchesFilters = computed(() => loadedFilterKey.value === filterKey.value)
   const listCurrent = computed(() => currentListKey.value === listKey.value)
   let contextRequest: AbortController | undefined
   let contextOwner = ''
@@ -62,13 +71,14 @@ export function usePiWorkspace(specId: Readonly<Ref<string>>, sessionId: Readonl
   function refreshContext(append = false): Promise<void> {
     if (disposed) return Promise.resolve()
     const key = listKey.value
+    const requestedFilter = filterKey.value
     if (contextFlight && contextOwner === key) {
       if (!append) refreshAfterPage = true
       return contextFlight
     }
     const spec = specId.value
-    const previous = listCurrent.value ? context.value : undefined
-    const cursor = append ? previous?.nextCursor : undefined
+    const previous = listMatchesFilters.value ? context.value : undefined
+    const cursor = append && listCurrent.value ? previous?.nextCursor : undefined
     if (append && !cursor) return Promise.resolve()
     contextRequest?.abort()
     const request = new AbortController()
@@ -81,24 +91,15 @@ export function usePiWorkspace(specId: Readonly<Ref<string>>, sessionId: Readonl
     const stillCurrent = () => !request.signal.aborted && listKey.value === key
     contextFlight = (async () => {
       try {
-        let next: AgentSessionPage
-        let join = !!cursor
-        try {
-          next = await getAgentSessionPage(spec, { ...filters, cursor: cursor ?? undefined }, request.signal)
-          if (!stillCurrent()) return
-          if (cursor && next.version !== previous?.version) throw new ApiError('会话列表已更新', 409)
-        } catch (cause) {
-          if (!cursor || !stillCurrent() || !(cause instanceof ApiError) || cause.status !== 409) throw cause
-          next = await getAgentSessionPage(spec, filters, request.signal)
-          join = false
-          if (stillCurrent()) pageNotice.value = '会话列表已更新，已重新读取。'
-        }
+        const retainedCount = Math.max(historyLimits.get(spec) ?? 0, previous?.sessions.length ?? 0)
+        const { page, restarted } = await readAgentSessionPage(
+          spec, filters, retainedCount, request.signal, append ? previous : undefined
+        )
         if (!stillCurrent()) return
-        const ids = new Set(previous?.sessions.map((item) => item.id))
-        context.value = join && previous
-          ? { ...next, sessions: [...previous.sessions, ...next.sessions.filter((item) => !ids.has(item.id))] }
-          : next
+        context.value = page
+        if (restarted) pageNotice.value = '会话列表已更新，已重新读取。'
         currentListKey.value = key
+        loadedFilterKey.value = requestedFilter
         contextError.value = ''
       } catch (cause) {
         if (stillCurrent()) contextError.value = errorMessage(cause)
@@ -146,6 +147,7 @@ export function usePiWorkspace(specId: Readonly<Ref<string>>, sessionId: Readonl
         accepted.delete(key)
         run.value = undefined
         rounds.value = []
+        roundPreviews.value = {}
         snapshotJobs.value = new Set()
         roundCiJobs.value = {}
         roundActions.value = {}
@@ -204,6 +206,8 @@ export function usePiWorkspace(specId: Readonly<Ref<string>>, sessionId: Readonl
         ? Object.fromEntries(Object.entries(list.roundCiJobs).filter(([id]) => combinedIds.has(id)))
         : verifiedRun?.ciJob ? { [verifiedRun.jobId]: verifiedRun.ciJob } : {}
       roundActions.value = Object.fromEntries(Object.entries(list?.roundActions ?? {}).filter(([id]) => combinedIds.has(id)))
+      roundPreviews.value = Object.fromEntries(Object.entries(list?.roundPreviews ?? roundPreviews.value)
+        .filter(([id]) => combinedIds.has(id)))
       rounds.value = combined
       const latestJob = rounds.value.at(-1)
       if (!detailError && !roundsError && !verifiedRun && !latestJob && (list || context.value || contextError.value)) {
@@ -259,17 +263,13 @@ export function usePiWorkspace(specId: Readonly<Ref<string>>, sessionId: Readonl
     context.value = undefined
     contextError.value = ''
     pageNotice.value = ''
-    search.value = ''
-    attentionOnly.value = false
-    publishSearch.cancel()
-    query.value = ''
   }, { flush: 'sync' })
   watch(listKey, () => {
     pageNotice.value = ''
     void refreshContext()
   }, { immediate: true })
   watch(observedSession, (version) => {
-    if (version !== undefined && version !== context.value?.version) void refreshContext()
+    if (version !== context.value?.version) void refreshContext()
   })
   watch([observedSpec, observedSource, observedVerification], () => void refreshContext())
   watch([specId, sessionId], ([spec, id]) => {
@@ -283,6 +283,7 @@ export function usePiWorkspace(specId: Readonly<Ref<string>>, sessionId: Readonl
     roundActions.value = {}
     const pending = id ? accepted.get(acceptanceKey(spec, id)) : undefined
     rounds.value = pending ? [pending] : []
+    roundPreviews.value = {}
     void refreshRounds()
   }, { immediate: true })
   watch([() => summary.value?.jobId, () => summary.value?.status, () => !!context.value], () => {
@@ -299,8 +300,8 @@ export function usePiWorkspace(specId: Readonly<Ref<string>>, sessionId: Readonl
   })
 
   return {
-    context, contextError, pageNotice, listBusy, listCurrent, search, attentionOnly,
-    run, rounds, latest, summary, snapshotJobs, roundCiJobs, roundActions, runError, launchError, reading,
+    context, contextError, pageNotice, listBusy, listCurrent, listMatchesFilters, search, query, attentionOnly,
+    run, rounds, roundPreviews, latest, summary, snapshotJobs, roundCiJobs, roundActions, runError, launchError, reading,
     refresh, scheduleRefresh, recordAccepted, forgetSession, loadMore: () => refreshContext(true)
   }
 }

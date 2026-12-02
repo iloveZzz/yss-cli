@@ -11,6 +11,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
+import { useProjectScope } from '@/hooks/useProjectScope'
 import { ApiError, expired } from '@/services/workbench'
 import {
   getMergeRequestSources, saveMergeRequestSources,
@@ -28,6 +29,7 @@ import {
 } from './schemas/requests'
 
 const sources = shallowRef<MergeRequestSources>()
+const { projectId, projectName } = useProjectScope()
 const sourcesLoading = shallowRef(false)
 const sourcesError = shallowRef('')
 const saveError = shallowRef('')
@@ -43,14 +45,21 @@ const repositoryId = shallowRef('')
 const order = shallowRef<MergeRequestOrder>('updated')
 const hasFilters = computed(() => !!(queryValue.value || platform.value || repositoryId.value || order.value === 'created'))
 
-const included = computed(() => (sources.value?.repositories ?? []).filter((repository) => repository.included))
+const included = computed(() => {
+  const repositories = sources.value?.repositories ?? []
+  if (!projectId.value) return repositories.filter(repository => repository.included)
+  const project = sources.value?.projects.find(entry => entry.projectId === projectId.value)
+  const ids = new Set(project?.candidates.filter(candidate => candidate.default || candidate.selected)
+    .map(candidate => candidate.repositoryId))
+  return repositories.filter(repository => ids.has(repository.id))
+})
 const platformRepositories = computed(() => included.value.filter((repository) =>
   !platform.value || repository.platform === platform.value))
 const selectedScope = computed(() => platformRepositories.value.filter((repository) =>
   !repositoryId.value || repository.id === repositoryId.value))
 const exactQuery = computed(() => requestNumberQuery(queryValue.value))
 const queryPlatform = computed(() => exactQuery.value?.platform)
-const filterKey = computed(() => JSON.stringify([platform.value, repositoryId.value]))
+const filterKey = computed(() => JSON.stringify([projectId.value, platform.value, repositoryId.value]))
 const scope = computed(() => !saving.value && !expired.value && (!exactQuery.value || exactQuery.value.number !== undefined)
   ? selectedScope.value.filter((repository) => !queryPlatform.value || repository.platform === queryPlatform.value)
   : [])
@@ -79,10 +88,9 @@ function setPlatform(value: string) {
 }
 
 function applySources(next: MergeRequestSources, refresh = false) {
-  if (!next.repositories.some((repository) => repository.included && repository.id === repositoryId.value))
-    repositoryId.value = ''
   if (refresh) prepareRefresh()
   sources.value = next
+  if (!included.value.some(repository => repository.id === repositoryId.value)) repositoryId.value = ''
   clearPreparedRefresh()
 }
 
@@ -137,6 +145,7 @@ const emptyTitle = computed(() => {
 const emptyDescription = computed(() => {
   if (sourcesError.value) return sourcesError.value
   if (!included.value.length) {
+    if (projectId.value) return '所选工程暂无可浏览的仓库。可在仓库来源中查看配置。'
     return sources.value?.projects.length
       ? '查看仓库来源，核对已登记工程和远端配置。'
       : '在「产品与工程」登记并启用工程后，即可浏览合并请求。'
@@ -230,6 +239,12 @@ async function saveSources(selected: MergeRequestSourceSelection[]) {
 }
 
 registerWorkbenchRouteReads({ busy: pageBusy, readAt, refresh: refreshSources })
+watch(projectId, () => {
+  platform.value = ''
+  repositoryId.value = ''
+  sourcesOpen.value = false
+  saveError.value = ''
+}, { flush: 'sync' })
 watch(expired, (value) => {
   if (value) {
     sourceRequest?.abort()
@@ -294,9 +309,11 @@ async function readWithFocus(event: MouseEvent, read: () => Promise<unknown>) {
     <header class="page-heading requests-heading">
       <div>
         <WorkbenchBreadcrumb ref="heading" title="合并请求" />
-        <p v-if="sources" class="muted request-scope">
-          <span>已纳入 {{ included.length }} 个仓库</span>
+        <p v-if="sources || projectId" class="muted request-scope">
+          <span v-if="projectId">{{ projectName || '所选工程' }}</span>
+          <span v-if="sources">已纳入 {{ included.length }} 个仓库</span>
           <span v-if="readAt">读取于 <time :datetime="readAt">{{ dateLabel(readAt) }}</time></span>
+          <RouterLink v-if="projectId" to="/merge-requests" class="underline underline-offset-4">切回总览</RouterLink>
         </p>
       </div>
       <div class="heading-actions">
@@ -410,6 +427,7 @@ async function readWithFocus(event: MouseEvent, read: () => Promise<unknown>) {
     <RepositorySources
       v-model="sourcesOpen"
       :sources="sources"
+      :project-id="projectId"
       :loading="sourcesLoading"
       :saving="saving"
       :load-error="sourcesError"

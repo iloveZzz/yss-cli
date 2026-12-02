@@ -15,9 +15,7 @@ const props = defineProps<{
   terminal: boolean
   summary?: ActivityPage['piRoundSummary']
   plan?: PiPlanStep[] | null
-  canReview: boolean
 }>()
-const emit = defineEmits<{ review: [] }>()
 const { userScrollIntent } = useMessageScrollerContext()
 
 const started = computed(() => Date.parse(props.startedAt ?? ''))
@@ -78,9 +76,6 @@ function logLink(activity?: number) {
         <div class="summary-actions">
           <Button as-child size="sm" variant="ghost" class="summary-link">
             <RouterLink :to="logLink()">查看本轮日志</RouterLink>
-          </Button>
-          <Button v-if="canReview" type="button" size="sm" variant="ghost" class="summary-link" @click="emit('review')">
-            查看本轮成果
           </Button>
         </div>
       </div>

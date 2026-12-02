@@ -186,3 +186,17 @@ export function renderMarkdown(text: string, options?: MarkdownOptions): string 
     documentHeadingIds: new Set<string>()
   })
 }
+
+// Render both parts in the same environment so anchors and link references keep their original meaning.
+export function renderDocumentParts(text: string) {
+  const env: MarkdownEnvironment = { documentPreview: true, headings: new Map(), documentHeadingIds: new Set() }
+  const tokens = markdown.parse(text.replace(/<!--\s*yss-spec\b[\s\S]*?-->/g, ''), env)
+  const chapter = tokens.findIndex((token, index) =>
+    index > 0 && token.level === 0 && token.type === 'heading_open' && token.tag !== 'h1')
+  const paragraph = tokens.findIndex(token => token.level === 0 && token.type === 'paragraph_close') + 1
+  const at = chapter > 0 ? chapter : paragraph
+  return {
+    intro: markdown.renderer.render(tokens.slice(0, at), markdown.options, env),
+    body: markdown.renderer.render(tokens.slice(at), markdown.options, env)
+  }
+}

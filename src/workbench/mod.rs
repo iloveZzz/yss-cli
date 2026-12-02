@@ -45,6 +45,7 @@ mod ci_job;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[allow(dead_code)]
 mod command_recovery;
+mod dsh;
 pub mod engineering;
 mod grok;
 pub mod integrations;

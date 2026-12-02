@@ -3,6 +3,7 @@ use crate::{
     error::{ErrorCode, Result, YssError},
     workbench::{
         agent_protocol::{PiModel, ThinkingLevel},
+        agent_workspace::Workspace,
         jobs::JobContext,
     },
 };
@@ -11,13 +12,25 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-mod acp;
+pub(super) mod acp;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod launch;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod macos;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod model_config;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod source;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ModelOption {
+    #[serde(flatten)]
+    model: PiModel,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_name: Option<String>,
+    custom: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Session {
@@ -52,28 +65,31 @@ fn model_changed() -> YssError {
 
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 fn unavailable() -> YssError {
-    not_ready("platform", "本机平台尚未支持 Grok Build 只读分析")
+    not_ready("platform", "本机平台尚未支持 Grok Build 作业")
 }
 
 pub(super) fn probe(
     cancel: &Cancellation,
     protected: &[PathBuf],
     selected: Option<&PiModel>,
+    refresh: bool,
 ) -> Value {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     let status = (|| -> Result<Value> {
-        let (installation, catalog, identity) = macos::inspect(cancel, protected)?;
+        let probe = macos::inspect_cached(cancel, protected, refresh)?;
+        let (installation, catalog, identity) = &*probe;
         let entry = catalog.select(selected)?;
         Ok(json!({
             "available":true, "model":entry.model,
             "thinkingLevels":entry.efforts, "thinkingLevel":entry.effort,
-            "identity":identity, "executable":installation.binary, "version":macos::VERSION,
+            "identity":installation.runtime_identity(identity), "sessionIdentity":identity,
+            "executable":installation.binary, "version":installation.version,
             "message":"Grok Build 协议、登录和模型目录已核对"
         }))
     })();
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     let status: Result<Value> = {
-        let _ = (cancel, protected, selected);
+        let _ = (cancel, protected, selected, refresh);
         Err(unavailable())
     };
     status.unwrap_or_else(|error| {
@@ -89,19 +105,31 @@ pub(super) fn probe(
     })
 }
 
-pub(super) fn models(cancel: &Cancellation, protected: &[PathBuf]) -> Result<Vec<PiModel>> {
+pub(super) fn models(
+    cancel: &Cancellation,
+    protected: &[PathBuf],
+    refresh: bool,
+) -> Result<Vec<ModelOption>> {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
-        let (_, catalog, _) = macos::inspect(cancel, protected)?;
+        let probe = macos::inspect_cached(cancel, protected, refresh)?;
+        let (installation, catalog, _) = &*probe;
         Ok(catalog
             .entries
-            .into_iter()
-            .map(|entry| entry.model)
+            .iter()
+            .map(|entry| {
+                let custom = installation.is_custom_model(&entry.model.id);
+                ModelOption {
+                    model: entry.model.clone(),
+                    display_name: entry.display_name.clone(),
+                    custom,
+                }
+            })
             .collect())
     }
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     {
-        let _ = (cancel, protected);
+        let _ = (cancel, protected, refresh);
         Err(unavailable())
     }
 }
@@ -156,6 +184,7 @@ pub(super) fn run(
     data_dir: &Path,
     run_id: &str,
     project_root: &Path,
+    edit: Option<(&[Workspace], &str)>,
     excluded: &[PathBuf],
     scope_identity: &str,
     request: &str,
@@ -175,6 +204,7 @@ pub(super) fn run(
             data_dir,
             run_id,
             project_root,
+            edit,
             excluded,
             scope_identity,
             request,
@@ -195,6 +225,7 @@ pub(super) fn run(
             data_dir,
             run_id,
             project_root,
+            edit,
             excluded,
             scope_identity,
             request,

@@ -1,4 +1,5 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
+import { until } from '@vueuse/core'
 import {
   isNavigationFailure, NavigationFailureType, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter,
   type LocationQueryRaw
@@ -6,7 +7,8 @@ import {
 import type { ErrorFeedback } from '@/services/workbench'
 import { ApiError, errorFeedback } from '@/services/workbench'
 import {
-  readWikiCatalog, readWikiDocument, type WikiAddress, type WikiCatalog, type WikiDestination, type WikiDocument
+  readWikiCatalog, readWikiDocument, type WikiAddress, type WikiCatalog, type WikiDestination, type WikiDocument,
+  type WikiScope
 } from '@/services/workbench-wiki'
 
 type Pane = 'directory' | 'reader' | 'references'
@@ -14,6 +16,11 @@ type ReadingVisit = { query: string; top?: number }
 const visits = new Map<string, ReadingVisit>()
 const trimmed = (value: unknown) => typeof value === 'string' ? value : ''
 const visitLimit = 96
+
+function wikiScope(route: { name?: unknown; params: Record<string, unknown> }): WikiScope | undefined {
+  if (route.name === 'project-wiki') return { kind: 'project', id: trimmed(route.params.projectId) }
+  if (route.name === 'home-wiki') return { kind: 'home', id: trimmed(route.params.homeId) }
+}
 
 function historyVisit() {
   const state = window.history.state
@@ -28,10 +35,11 @@ function needsBinding(context?: Record<string, unknown>) {
   return context?.reason === 'bindingRequired' || context?.reason === 'bindingReview'
 }
 
-export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTMLElement | null>) {
+export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTMLElement | null>,
+  scrollport: Ref<HTMLElement | null>) {
   const router = useRouter()
   const route = useRoute()
-  const home = computed(() => trimmed(route.params.homeId))
+  const scope = computed(() => wikiScope(route))
   const repo = computed(() => trimmed(route.query.repo))
   const directory = computed(() => trimmed(route.query.directory))
   const visit = shallowRef(historyVisit())
@@ -42,19 +50,25 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
   const document = shallowRef<WikiDocument>()
   const catalogBusy = shallowRef(true)
   const documentBusy = shallowRef(false)
+  const busy = computed(() => catalogBusy.value || documentBusy.value)
+  const catalogReadAt = shallowRef<string>()
+  const disposed = shallowRef(false)
   const catalogError = shallowRef<ErrorFeedback>()
-  const catalogBindingProblem = shallowRef(false)
+  const catalogProblem = shallowRef<Record<string, unknown>>()
+  const catalogBindingProblem = computed(() => needsBinding(catalogProblem.value))
   const openError = shallowRef<ErrorFeedback>()
   const openProblem = shallowRef<Record<string, unknown>>()
+  const catalogKey = ref('')
   const revision = ref(0)
   const restoreTop = shallowRef<number>()
   const bindingProblem = computed(() => needsBinding(openProblem.value))
   const returnPath = computed(() => router.resolve({ path: route.path,
     query: { ...route.query, q: queryText.value.trim() || undefined }
   }).fullPath)
-  const libraryKey = computed(() => JSON.stringify([home.value, repo.value, directory.value]))
+  const libraryKey = computed(() => JSON.stringify([scope.value, repo.value, directory.value]))
+  const graphView = computed(() => route.query.view === 'graph')
   const destination = computed<WikiDestination | undefined>(() => {
-    if (catalog.value?.status !== 'ready') return undefined
+    if (catalogKey.value !== libraryKey.value || catalog.value?.status !== 'ready') return undefined
     const from = trimmed(route.query.from)
     const href = trimmed(route.query.link)
     if (from && href) return { kind: 'link', from: { repo: trimmed(route.query.fromRepo), path: from }, href }
@@ -66,29 +80,42 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
   const fragment = computed(() => restoreTop.value === undefined ? document.value?.fragment : undefined)
 
   const stopNavigation = router.afterEach((to, _from, failure) => {
-    if (failure || to.name !== 'home-wiki') return
+    if (failure || !wikiScope(to)) return
     visit.value = historyVisit()
     priorLocation.value = trimmed(window.history.state?.back)
     queryText.value = visits.get(visit.value)?.query ?? trimmed(to.query.q)
   })
-  onBeforeUnmount(stopNavigation)
+  onBeforeUnmount(() => {
+    disposed.value = true
+    stopNavigation()
+  })
 
   watch([libraryKey, revision], async ([key], previous, cleanup) => {
+    const activeScope = scope.value
+    if (!activeScope) return
     const controller = new AbortController()
     cleanup(() => controller.abort())
-    if (key !== previous?.[0]) catalog.value = undefined
+    if (key !== previous?.[0]) {
+      catalog.value = undefined
+      catalogReadAt.value = undefined
+    }
     catalogBusy.value = true
     catalogError.value = undefined
-    catalogBindingProblem.value = false
+    catalogProblem.value = undefined
     try {
-      const next = await readWikiCatalog(home.value, {
+      const next = await readWikiCatalog(activeScope, {
         repo: repo.value, directory: directory.value || undefined
       }, controller.signal)
-      if (!controller.signal.aborted) catalog.value = next
+      if (!controller.signal.aborted && key === libraryKey.value) {
+        catalogKey.value = key
+        catalog.value = next
+        catalogReadAt.value = new Date().toISOString()
+        if (activeScope.kind === 'project' && next.status === 'ready' && !destination.value) pane.value = 'directory'
+      }
     } catch (cause) {
       if (!controller.signal.aborted) {
         catalogError.value = errorFeedback(cause)
-        catalogBindingProblem.value = cause instanceof ApiError && needsBinding(cause.context)
+        catalogProblem.value = cause instanceof ApiError ? cause.context : undefined
       }
     } finally {
       if (!controller.signal.aborted) catalogBusy.value = false
@@ -97,8 +124,9 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
 
   function remember() {
     const id = visit.value
-    const top = document.value && !openError.value && reader.value?.getClientRects().length
-      ? window.scrollY : visits.get(id)?.top
+    const port = scrollport.value
+    const top = document.value && !openError.value && port?.getClientRects().length
+      ? port.scrollTop : visits.get(id)?.top
     visits.delete(id)
     visits.set(id, { query: queryText.value, top })
     if (visits.size > visitLimit) {
@@ -116,12 +144,14 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
     const region = reader.value
     if (signal?.aborted || !region?.getClientRects().length) return
-    if (top !== undefined) {
-      window.scrollTo({ top, behavior: 'instant' })
+    const port = scrollport.value
+    if (top !== undefined && port) {
+      port.scrollTop = top
+      const viewport = port.getBoundingClientRect()
       const titles = [...region.querySelectorAll<HTMLElement>('.document-markdown :is(h2, h3, h4, h5, h6)')]
       const visible = titles.find(element => {
         const bounds = element.getBoundingClientRect()
-        return bounds.top >= 76 && bounds.bottom <= window.innerHeight
+        return bounds.top >= viewport.top && bounds.bottom <= viewport.bottom
       })
       if (visible) visible.tabIndex = -1
       const target = visible ?? region
@@ -129,11 +159,12 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
       return
     }
     if (fragment.value && document.value?.kind === 'markdown') return
+    if (port) port.scrollTop = 0
     heading.value?.focus({ preventScroll: true })
-    heading.value?.scrollIntoView({ block: 'nearest', behavior: 'instant' })
   }
 
   watch([requestKey, visit, revision], async ([key, id], previous, cleanup) => {
+    const activeScope = scope.value
     const target = destination.value
     const controller = new AbortController()
     cleanup(() => controller.abort())
@@ -146,10 +177,10 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
     documentBusy.value = !!target
     openError.value = undefined
     openProblem.value = undefined
-    if (!target) return
+    if (!target || !activeScope) return
     try {
-      const next = await readWikiDocument(home.value, target, controller.signal)
-      if (controller.signal.aborted) return
+      const next = await readWikiDocument(activeScope, target, controller.signal)
+      if (controller.signal.aborted || key !== requestKey.value) return
       document.value = next
       if (focusAfterRead) {
         pane.value = 'reader'
@@ -174,7 +205,7 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
     const top = visits.get(visit.value)?.top
     if (next === 'reader' && top !== undefined) {
       await nextTick()
-      window.scrollTo({ top, behavior: 'instant' })
+      if (scrollport.value) scrollport.value.scrollTop = top
     }
   }
 
@@ -186,13 +217,19 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
   }
   const previousWiki = computed(() => {
     const back = priorLocation.value
-    if (!back.startsWith('/projects/homes/')) return false
-    const prior = router.resolve(back)
-    return prior.name === 'home-wiki' && prior.params.homeId === home.value
+    if (!back.startsWith('/') || !scope.value) return false
+    const prior = wikiScope(router.resolve(back))
+    return prior?.kind === scope.value.kind && prior?.id === scope.value.id
   })
+  const previousGraph = computed(() => previousWiki.value && router.resolve(priorLocation.value).query.view === 'graph')
+
+  function viewLocation(view: 'reader' | 'graph') {
+    return { path: route.path, query: { ...route.query, view: view === 'graph' ? view : undefined,
+      q: queryText.value.trim() || undefined }, state: { wikiReadingVisit: visit.value } }
+  }
 
   async function navigate(query: LocationQueryRaw, replace = false) {
-    const location = { name: 'home-wiki', params: { homeId: home.value }, query: { ...baseQuery(), ...query } }
+    const location = { path: route.path, query: { ...baseQuery(), ...query } }
     return replace ? router.replace({ ...location, state: { wikiReadingVisit: crypto.randomUUID() } }) : router.push(location)
   }
   async function selectPage(address: WikiAddress, anchor?: string) {
@@ -220,14 +257,18 @@ export function useWikiReader(reader: Ref<HTMLElement | null>, heading: Ref<HTML
     queryText.value = ''
     void navigate({ repo: nextRepo || undefined, directory: nextDirectory.trim() || undefined }, true)
   }
-  function retry() {
+  async function retry() {
+    const key = libraryKey.value
     remember()
     revision.value++
+    await nextTick()
+    await until(() => disposed.value || key !== libraryKey.value || !busy.value).toBeTruthy({ flush: 'post' })
   }
 
   return {
-    home, repo, directory, queryText, pane, catalog, document, catalogBusy, documentBusy,
-    catalogError, catalogBindingProblem, openError, openProblem, bindingProblem, fragment, previousWiki, returnPath,
+    scope, repo, directory, queryText, pane, catalog, document, catalogBusy, documentBusy, busy, catalogReadAt,
+    catalogError, catalogProblem, catalogBindingProblem, openError, openProblem, bindingProblem, fragment, previousWiki, returnPath,
+    graphView, previousGraph, libraryKey, viewLocation,
     switchPane, selectPage, followLink, wholePage, back, selectLibrary, retry
   }
 }

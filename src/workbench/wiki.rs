@@ -17,6 +17,7 @@ use crate::{
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     path::Path,
     sync::{Arc, Mutex},
     time::UNIX_EPOCH,
@@ -25,6 +26,7 @@ use std::{
 const MAX_CATALOG_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CATALOG_ENTRIES: usize = 8192;
 const MAX_ORIGINAL_BYTES: u64 = 16 * 1024 * 1024;
+const HOME_REPO_PREFIX: &str = "@home:";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -60,6 +62,8 @@ pub(super) enum Destination {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Catalog {
     home_title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    home_id: Option<String>,
     repo: String,
     directory: String,
     repositories: Vec<Repository>,
@@ -90,6 +94,10 @@ struct Link {
     href: String,
     chapter: Option<usize>,
     target: Option<Address>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    navigation: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    binding_needed: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -110,10 +118,29 @@ pub(super) struct Document {
     preview_path: Option<String>,
 }
 
-struct Home {
-    record: HomeImport,
+#[derive(Clone, Copy)]
+pub(super) enum Scope<'a> {
+    Home(&'a str),
+    Project(&'a str),
+}
+
+impl<'a> Scope<'a> {
+    pub(super) fn from_route(segment: &str, id: &'a str) -> Self {
+        if segment == "projects" {
+            Self::Project(id)
+        } else {
+            Self::Home(id)
+        }
+    }
+}
+
+struct Wiki {
+    root: String,
+    title: String,
+    record: Option<HomeImport>,
     bound: Option<BoundHome>,
     stale: bool,
+    project_scope: bool,
     state: WorkbenchState,
 }
 
@@ -124,52 +151,174 @@ fn leaf(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-impl Home {
-    fn load(store: &Arc<Mutex<Store>>, id: &str) -> Result<Self> {
-        let (record, bound, state) = {
+impl Wiki {
+    fn load(store: &Arc<Mutex<Store>>, scope: Scope<'_>, cancel: &Cancellation) -> Result<Self> {
+        let (root, title, record, bound, state) = {
             let mut store = jobs::lock_store(store)?;
-            let record: HomeImport = store
-                .record("homeImport", id)?
-                .ok_or_else(|| sources::missing("产品 Home 不存在"))?;
-            (
-                record,
-                store.record::<BoundHome>("homeBinding", id)?,
-                store.state().clone(),
-            )
+            let state = store.state().clone();
+            match scope {
+                Scope::Home(id) => {
+                    let record: HomeImport = store
+                        .record("homeImport", id)?
+                        .ok_or_else(|| sources::missing("产品 Home 不存在"))?;
+                    (
+                        record.root.clone(),
+                        leaf(&record.root).into(),
+                        Some(record),
+                        store.record::<BoundHome>("homeBinding", id)?,
+                        state,
+                    )
+                }
+                Scope::Project(id) => {
+                    let project = sources::project(&state, id)?;
+                    if !project.active {
+                        return Err(sources::missing("该工程已停用"));
+                    }
+                    let homes = store.records::<HomeImport>("homeImport")?;
+                    let bindings = store.records::<BoundHome>("homeBinding")?;
+                    let root_key = fs::alias_key(&project.root_path);
+                    let mut candidates = homes
+                        .into_iter()
+                        .filter_map(|home| {
+                            let bound = bindings.iter().find(|binding| binding.home_id == home.id);
+                            let primary = fs::alias_key(&home.root) == root_key;
+                            (primary
+                                || bound.is_some_and(|bound| {
+                                    bound.bindings.iter().any(|binding| {
+                                        binding.project_id.as_deref() == Some(id)
+                                            && fs::alias_key(&binding.root_path) == root_key
+                                    })
+                                }))
+                            .then_some((primary, home, bound))
+                        })
+                        .collect::<Vec<_>>();
+                    if candidates.iter().any(|(primary, _, _)| *primary) {
+                        candidates.retain(|(primary, _, _)| *primary);
+                    }
+                    let (record, bound) = if candidates.len() == 1 {
+                        let (_, home, bound) = candidates.remove(0);
+                        (Some(home), bound.cloned())
+                    } else {
+                        (None, None)
+                    };
+                    (
+                        project.root_path.clone(),
+                        project.name.clone(),
+                        record,
+                        bound,
+                        state,
+                    )
+                }
+            }
         };
-        let current = Root::open(Path::new(&record.root))
-            .and_then(|root| integrations::home_map_text(&root, &record.source_path))
-            .ok();
-        let stale = integrations::home_stale(&record, bound.as_ref(), current.as_deref())?;
+        let mut stale = false;
+        if let Some(record) = &record {
+            cancel.check()?;
+            let current = Root::open(Path::new(&record.root))
+                .and_then(|root| integrations::home_map_text(&root, &record.source_path))
+                .ok();
+            stale = integrations::home_stale(record, bound.as_ref(), current.as_deref())?;
+            if !stale && fs::alias_key(&record.root) != fs::alias_key(&root) {
+                let root_key = fs::alias_key(&root);
+                let rows = bound
+                    .iter()
+                    .flat_map(|bound| &bound.bindings)
+                    .filter_map(|binding| {
+                        (fs::alias_key(&binding.root_path) == root_key)
+                            .then(|| record.rows.iter().find(|row| row.id == binding.entry_id))
+                            .flatten()
+                    });
+                let current = Root::open(Path::new(&root));
+                for row in rows {
+                    let Ok(current) = &current else {
+                        stale = true;
+                        break;
+                    };
+                    if let Err(error) = verify_binding(current, Some(row), cancel) {
+                        if error.code == ErrorCode::Cancelled {
+                            return Err(error);
+                        }
+                        stale = true;
+                        break;
+                    }
+                }
+            }
+        }
         Ok(Self {
+            root,
+            title,
             record,
             bound,
             stale,
+            project_scope: matches!(scope, Scope::Project(_)),
             state,
         })
     }
 
+    fn rows(&self) -> &[HomeRow] {
+        self.record.as_ref().map_or(&[], |record| &record.rows)
+    }
+
+    fn separate_home(&self) -> Option<&HomeImport> {
+        self.record
+            .as_ref()
+            .filter(|home| fs::alias_key(&home.root) != fs::alias_key(&self.root))
+    }
+
+    fn binding_context(&self, error: YssError) -> YssError {
+        if error.code == ErrorCode::NotReady
+            && let Some(home) = &self.record
+        {
+            return error.context("homeId", &home.id);
+        }
+        error
+    }
+
+    fn root_repository<'a>(
+        &self,
+        path: &'a str,
+        title: &'a str,
+    ) -> Result<(&'a str, &'a str, Option<&'a HomeRow>)> {
+        if self.state.projects.iter().any(|project| {
+            !project.active && fs::alias_key(&project.root_path) == fs::alias_key(path)
+        }) {
+            return Err(binding_error("bindingReview", title, "目标工程已停用"));
+        }
+        Ok((path, title, None))
+    }
+
     fn repository(&self, key: &str) -> Result<(&str, &str, Option<&HomeRow>)> {
         if key.is_empty() {
-            if self.state.projects.iter().any(|project| {
-                !project.active
-                    && fs::alias_key(&project.root_path) == fs::alias_key(&self.record.root)
-            }) {
+            return self.root_repository(&self.root, &self.title);
+        }
+        if self.project_scope
+            && let Some(id) = home_repository_id(key)
+        {
+            let record = self
+                .separate_home()
+                .filter(|record| record.id == id)
+                .ok_or_else(|| {
+                    binding_error(
+                        "bindingRequired",
+                        "产品 Home",
+                        "当前工程的产品 Home 绑定已变化",
+                    )
+                })?;
+            if self.stale || self.rows().iter().any(|row| row.id == key) {
                 return Err(binding_error(
                     "bindingReview",
-                    leaf(&self.record.root),
-                    "当前 Home 工程已停用",
+                    leaf(&record.root),
+                    "产品 Home 的绑定需要重新核对",
                 ));
             }
-            return Ok((&self.record.root, leaf(&self.record.root), None));
+            return self.root_repository(&record.root, leaf(&record.root));
         }
         let row = self
-            .record
-            .rows
+            .rows()
             .iter()
             .find(|row| row.id == key)
             .ok_or_else(|| {
-                binding_error("bindingRequired", key, "目标工程尚未绑定到此产品 Home")
+                binding_error("bindingRequired", key, "目标工程需要已核对的产品 Home 绑定")
             })?;
         let binding = self
             .bound
@@ -196,14 +345,21 @@ impl Home {
     }
 
     fn repository_key(&self, alias: &str) -> Result<String> {
-        if alias == leaf(&self.record.root) {
+        if alias == leaf(&self.root) {
             return Ok(String::new());
         }
-        let named = self.record.rows.iter().find(|row| row.id == alias);
+        if let Some(record) = self
+            .separate_home()
+            .filter(|record| leaf(&record.root) == alias)
+        {
+            let key = format!("{HOME_REPO_PREFIX}{}", record.id);
+            self.repository(&key)?;
+            return Ok(key);
+        }
+        let named = self.rows().iter().find(|row| row.id == alias);
         let remote_name = alias.to_ascii_lowercase();
         let mut ids = self
-            .record
-            .rows
+            .rows()
             .iter()
             .filter(|row| {
                 integrations::row_remote(row)
@@ -234,7 +390,7 @@ impl Home {
         let (root, _, _) = self
             .repository(key)
             .map_err(|error| error.context("destinationRepo", alias))?;
-        Ok(if fs::alias_key(root) == fs::alias_key(&self.record.root) {
+        Ok(if fs::alias_key(root) == fs::alias_key(&self.root) {
             String::new()
         } else {
             key.to_owned()
@@ -244,11 +400,25 @@ impl Home {
     fn repositories(&self) -> Vec<Repository> {
         let mut repositories = vec![Repository {
             id: String::new(),
-            title: leaf(&self.record.root).into(),
+            title: self.title.clone(),
         }];
-        for row in &self.record.rows {
+        let mut seen = HashSet::from([fs::alias_key(&self.root)]);
+        if let Some(record) = self.separate_home() {
+            let key = format!("{HOME_REPO_PREFIX}{}", record.id);
+            if let Ok((root, title, _)) = self.repository(&key) {
+                seen.insert(fs::alias_key(root));
+                repositories.push(Repository {
+                    id: key,
+                    title: title.into(),
+                });
+            }
+        }
+        for row in self.rows() {
+            if self.project_scope && home_repository_id(&row.id).is_some() {
+                continue;
+            }
             if let Ok((root, title, _)) = self.repository(&row.id)
-                && fs::alias_key(root) != fs::alias_key(&self.record.root)
+                && seen.insert(fs::alias_key(root))
             {
                 repositories.push(Repository {
                     id: row.id.clone(),
@@ -317,6 +487,104 @@ impl Home {
             }
         }
     }
+}
+
+fn home_repository_id(key: &str) -> Option<&str> {
+    // Older Home URLs address map rows by their original IDs.
+    key.strip_prefix(HOME_REPO_PREFIX)
+        .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LibraryEntry {
+    kind: &'static str,
+    id: String,
+    title: String,
+    root: String,
+}
+
+fn has_wiki(root_path: &str, cancel: &Cancellation) -> Result<bool> {
+    let Ok(root) = Root::open(Path::new(root_path)) else {
+        return Ok(false);
+    };
+    if sources::text(&root, "wiki/index.md").is_ok() {
+        return Ok(root.revalidate().is_ok());
+    }
+    let mut pending = vec![RelPath::new("wiki")?];
+    let mut budget = MAX_CATALOG_ENTRIES;
+    while let Some(folder) = pending.pop() {
+        cancel.check()?;
+        if budget == 0 {
+            break;
+        }
+        let entries = match root.source_entries(Some(&folder), &mut budget, cancel) {
+            Ok((entries, _)) => entries,
+            Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
+            Err(_) => continue,
+        };
+        for (name, meta) in entries {
+            cancel.check()?;
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(path) = folder.join(&name) else {
+                continue;
+            };
+            if meta.is_dir() {
+                pending.push(path);
+            } else if markdown_file(path.as_str()) && sources::text(&root, path.as_str()).is_ok() {
+                return Ok(root.revalidate().is_ok());
+            }
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn libraries(
+    store: &Arc<Mutex<Store>>,
+    cancel: &Cancellation,
+) -> Result<Vec<LibraryEntry>> {
+    let (projects, homes) = {
+        let mut store = jobs::lock_store(store)?;
+        (
+            store.state().projects.clone(),
+            store.records::<HomeImport>("homeImport")?,
+        )
+    };
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+    for project in projects {
+        cancel.check()?;
+        if seen.insert(fs::alias_key(&project.root_path))
+            && project.active
+            && has_wiki(&project.root_path, cancel)?
+        {
+            entries.push(LibraryEntry {
+                kind: "project",
+                id: project.id,
+                title: project.name,
+                root: project.root_path,
+            });
+        }
+    }
+    for home in homes {
+        cancel.check()?;
+        if seen.insert(fs::alias_key(&home.root)) && has_wiki(&home.root, cancel)? {
+            entries.push(LibraryEntry {
+                kind: "home",
+                id: home.id,
+                title: leaf(&home.root).into(),
+                root: home.root,
+            });
+        }
+    }
+    entries.sort_by(|left, right| {
+        left.title
+            .cmp(&right.title)
+            .then(left.root.cmp(&right.root))
+    });
+    Ok(entries)
 }
 
 fn binding_error(reason: &str, repo: &str, message: &str) -> YssError {
@@ -390,17 +658,25 @@ fn markdown_file(path: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
 }
 
-fn describe(home: &Home, address: &Address, text: &str) -> (String, Vec<Link>) {
+fn describe(home: &Wiki, address: &Address, text: &str) -> (String, Vec<Link>) {
     let mut title = None;
     let mut heading = None;
     let mut heading_count = 0;
     let mut heading_text = String::new();
     let mut pending = None::<Link>;
     let mut links = Vec::new();
+    let mut table_cell = false;
+    let mut item_starts: Vec<bool> = Vec::new();
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     for event in Parser::new_ext(text, options) {
         match event {
+            Event::Start(Tag::TableCell) => table_cell = true,
+            Event::End(TagEnd::TableCell) => table_cell = false,
+            Event::Start(Tag::Item) => item_starts.push(true),
+            Event::End(TagEnd::Item) => {
+                item_starts.pop();
+            }
             Event::Start(Tag::Heading { .. }) => {
                 heading = Some(heading_count);
                 heading_count += 1;
@@ -413,12 +689,20 @@ fn describe(home: &Home, address: &Address, text: &str) -> (String, Vec<Link>) {
             }
             Event::Start(Tag::Link { dest_url, .. }) => {
                 let href = dest_url.into_string();
-                let target = home.resolve(address, &href).ok().map(|(target, _)| target);
+                let resolution = home.resolve(address, &href);
+                let binding_needed = resolution.as_ref().is_err_and(|error| {
+                    matches!(
+                        error.context.get("reason").map(String::as_str),
+                        Some("bindingRequired" | "bindingReview")
+                    )
+                });
                 pending = Some(Link {
                     label: String::new(),
                     href,
                     chapter: heading,
-                    target,
+                    target: resolution.ok().map(|(target, _)| target),
+                    navigation: (table_cell || item_starts.last() == Some(&true)).then_some(true),
+                    binding_needed: binding_needed.then_some(true),
                 });
             }
             Event::End(TagEnd::Link) => {
@@ -436,6 +720,11 @@ fn describe(home: &Home, address: &Address, text: &str) -> (String, Vec<Link>) {
                 if let Some(link) = &mut pending {
                     link.label.push_str(&value);
                 }
+                if !value.trim().is_empty()
+                    && let Some(start) = item_starts.last_mut()
+                {
+                    *start = false;
+                }
             }
             _ => {}
         }
@@ -446,17 +735,20 @@ fn describe(home: &Home, address: &Address, text: &str) -> (String, Vec<Link>) {
 
 pub(super) fn catalog(
     store: &Arc<Mutex<Store>>,
-    home_id: &str,
+    scope: Scope<'_>,
     library: Library,
     cancel: &Cancellation,
 ) -> Result<Catalog> {
-    let home = Home::load(store, home_id)?;
+    let home = Wiki::load(store, scope, cancel)?;
     let directory = library.directory.as_deref().unwrap_or("").trim();
     let default = directory.is_empty();
     let directory = if default { "wiki" } else { directory };
-    let (root_path, _, row) = home.repository(&library.repo)?;
+    let (root_path, _, row) = home
+        .repository(&library.repo)
+        .map_err(|error| home.binding_context(error))?;
     let mut view = Catalog {
-        home_title: leaf(&home.record.root).into(),
+        home_title: home.title.clone(),
+        home_id: home.record.as_ref().map(|record| record.id.clone()),
         repositories: home.repositories(),
         repo: library.repo,
         directory: directory.into(),
@@ -479,7 +771,7 @@ pub(super) fn catalog(
     }) {
         Ok(value) => value,
         Err(error) if matches!(error.code, ErrorCode::NotReady | ErrorCode::Cancelled) => {
-            return Err(error);
+            return Err(home.binding_context(error));
         }
         Err(error) => {
             view.status = if default && missing(&error) {
@@ -590,7 +882,7 @@ pub(super) fn catalog(
 }
 
 fn project_specs<'a>(
-    home: &'a Home,
+    home: &'a Wiki,
     root_path: &str,
 ) -> impl Iterator<Item = &'a super::model::SpecRecord> + use<'a> {
     let key = fs::alias_key(root_path);
@@ -604,7 +896,7 @@ fn project_specs<'a>(
     })
 }
 
-fn prototype(home: &Home, root: &Root, root_path: &str, path: &str) -> Option<(String, String)> {
+fn prototype(home: &Wiki, root: &Root, root_path: &str, path: &str) -> Option<(String, String)> {
     project_specs(home, root_path).find_map(|spec| {
         let text = sources::text(root, &spec.source_path).ok()?;
         let metadata = content::metadata(&text).ok()?;
@@ -616,20 +908,22 @@ fn prototype(home: &Home, root: &Root, root_path: &str, path: &str) -> Option<(S
 
 pub(super) fn open(
     store: &Arc<Mutex<Store>>,
-    home_id: &str,
+    scope: Scope<'_>,
     destination: Destination,
     cancel: &Cancellation,
 ) -> Result<Document> {
-    let home = Home::load(store, home_id)?;
-    let (address, fragment) = home.destination(destination)?;
+    let home = Wiki::load(store, scope, cancel)?;
+    let (address, fragment) = home
+        .destination(destination)
+        .map_err(|error| home.binding_context(error))?;
     let (root_path, repo_title, row) = home
         .repository(&address.repo)
-        .map_err(|error| error.context("destinationPath", &address.path))?;
+        .map_err(|error| home.binding_context(error.context("destinationPath", &address.path)))?;
     let path = checked_path(&address.path)?;
     let root = Root::open(Path::new(root_path))
         .map_err(|error| read_error(error, &address, repo_title))?;
     verify_binding(&root, row, cancel)
-        .map_err(|error| error.context("destinationPath", &address.path))?;
+        .map_err(|error| home.binding_context(error.context("destinationPath", &address.path)))?;
     let metadata = root
         .source_metadata(&path)
         .map_err(|error| read_error(error, &address, repo_title))?;
@@ -696,17 +990,19 @@ pub(super) fn open(
 
 pub(super) fn original(
     store: &Arc<Mutex<Store>>,
-    home_id: &str,
+    scope: Scope<'_>,
     address: Address,
     cancel: &Cancellation,
 ) -> Result<Vec<u8>> {
-    let home = Home::load(store, home_id)?;
-    let (root_path, title, row) = home.repository(&address.repo)?;
+    let home = Wiki::load(store, scope, cancel)?;
+    let (root_path, title, row) = home
+        .repository(&address.repo)
+        .map_err(|error| home.binding_context(error.context("destinationPath", &address.path)))?;
     let path = checked_path(&address.path)?;
     let root =
         Root::open(Path::new(root_path)).map_err(|error| read_error(error, &address, title))?;
     verify_binding(&root, row, cancel)
-        .map_err(|error| error.context("destinationPath", &address.path))?;
+        .map_err(|error| home.binding_context(error.context("destinationPath", &address.path)))?;
     let meta = root
         .source_metadata(&path)
         .map_err(|error| read_error(error, &address, title))?;

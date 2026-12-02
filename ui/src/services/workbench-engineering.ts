@@ -99,6 +99,18 @@ export interface ExternalLink {
   lastError?: string | null
   data?: JsonObject | null
 }
+export interface ProjectGitRemote {
+  id: string
+  remote: string
+  provider: ExternalLink['provider']
+  host: string
+  project: string
+  preferred: boolean
+}
+export interface ProjectGitRemotes {
+  candidates: ProjectGitRemote[]
+  issue?: string
+}
 export const getEngineeringCatalog = () =>
   apiRequest<EngineeringCatalog>('/api/engineering/catalog')
 export const inspectEngineering = (root: string) =>
@@ -123,6 +135,8 @@ export const bindHome = (
   bindings: { entryId: string; rootPath: string }[]
 ) => apiRequest<HomeImport>('/api/home/bind', { body: { homeId, sourceDigest, bindings } })
 export const getExternalLinks = (signal?: AbortSignal) => apiRequest<ExternalLink[]>('/api/external', { signal })
+export const getProjectGitRemotes = (projectId: string, signal: AbortSignal) =>
+  apiRequest<ProjectGitRemotes>('/api/external/remotes/' + encodeURIComponent(projectId), { signal })
 export const addExternalLink = (value: Omit<ExternalLink, 'id' | 'status'>) =>
   apiRequest<ExternalLink>('/api/external', { body: value })
 export const refreshExternalLink = (id: string) =>

@@ -4,11 +4,12 @@ use super::{
 };
 use crate::{
     cancel::Cancellation,
-    error::Result,
-    fs::{Root, alias_key},
+    error::{ErrorCode, Result, YssError},
+    fs::{Root, RootIdentity, alias_key},
     model::Sha256,
     workbench::{agent_workspace, model::ProjectRecord, process, sources, store::Store},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -24,6 +25,105 @@ struct Checkout {
     remote: Option<String>,
     repository_key: Option<Sha256>,
     repository_group_key: Option<Sha256>,
+}
+
+const GROK_EDIT_PREFERENCE: &str = "grokProjectEditor";
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+struct GrokEditPreference {
+    root_path: String,
+    root_identity: RootIdentity,
+    repository_key: Option<Sha256>,
+}
+
+impl GrokEditPreference {
+    fn new(root: &Root, project: &ProjectRecord, repository_key: Option<&Sha256>) -> Self {
+        Self {
+            root_path: project.root_path.clone(),
+            root_identity: root.identity.clone(),
+            repository_key: repository_key.cloned(),
+        }
+    }
+
+    fn checkout(&self, project_id: &str) -> Sha256 {
+        let identity = serde_json::to_vec(&(project_id, self)).expect("checkout identity");
+        Sha256::of(&identity)
+    }
+}
+
+fn stale_grok_checkout(project_id: &str) -> YssError {
+    YssError::new(
+        ErrorCode::ConcurrentChange,
+        "Grok Build 主工程检出或默认编辑权限已变化，请重新核对",
+    )
+    .context("httpStatus", 409)
+    .context("projectScopeChanged", true)
+    .context("projectId", project_id)
+}
+
+pub(in crate::workbench) fn verify_grok_edit(
+    store: &mut Store,
+    project: &ProjectRecord,
+    repository_key: Option<&Sha256>,
+    checkout: &Sha256,
+    use_default: bool,
+) -> Result<()> {
+    let stale = || stale_grok_checkout(&project.id);
+    if !project.active {
+        return Err(stale());
+    }
+    let root = Root::open(Path::new(&project.root_path)).map_err(|_| stale())?;
+    let current = GrokEditPreference::new(&root, project, repository_key);
+    if current.checkout(&project.id) != *checkout
+        || (use_default
+            && store.record::<GrokEditPreference>(GROK_EDIT_PREFERENCE, &project.id)?
+                != Some(current))
+    {
+        return Err(stale());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::workbench) struct GrokEditSelection {
+    checkout: Sha256,
+    enabled: bool,
+}
+
+pub(in crate::workbench) fn set_grok_edit_preference(
+    store: &Arc<Mutex<Store>>,
+    spec_id: &str,
+    selection: GrokEditSelection,
+    cancel: &Cancellation,
+) -> Result<Value> {
+    let main = {
+        let store = lock(store)?;
+        let spec = sources::spec(store.state(), spec_id)?;
+        sources::project(store.state(), &spec.project_id)?.clone()
+    };
+    let stale = || stale_grok_checkout(&main.id);
+    if !main.active {
+        return Err(stale());
+    }
+    let root = Root::open(Path::new(&main.root_path)).map_err(|_| stale())?;
+    let checkout = Checkout::probe(&main, cancel)?;
+    let current = GrokEditPreference::new(&root, &main, checkout.repository_key.as_ref());
+    if current.checkout(&main.id) != selection.checkout {
+        return Err(stale());
+    }
+    let mut store = lock(store)?;
+    let spec = sources::spec(store.state(), spec_id)?;
+    if sources::project(store.state(), &spec.project_id)? != &main {
+        return Err(stale());
+    }
+    root.revalidate().map_err(|_| stale())?;
+    if selection.enabled {
+        store.put_record(GROK_EDIT_PREFERENCE, &main.id, &current)?;
+    } else {
+        store.delete_record(GROK_EDIT_PREFERENCE, &main.id)?;
+    }
+    Ok(json!({"enabled":selection.enabled}))
 }
 
 pub(in crate::workbench) fn checkout_origin(
@@ -185,17 +285,20 @@ pub(in crate::workbench) fn agent_projects(
     spec_id: &str,
     cancel: &Cancellation,
 ) -> Result<Value> {
-    let (main, projects, imports, bindings) = {
+    let (main, projects, imports, bindings, preference) = {
         let mut store = lock(store)?;
         let spec = sources::spec(store.state(), spec_id)?;
         let main = sources::project(store.state(), &spec.project_id)?.clone();
+        let preference = store.record::<GrokEditPreference>(GROK_EDIT_PREFERENCE, &main.id)?;
         (
             main,
             store.state().projects.clone(),
             store.records::<HomeImport>("homeImport")?,
             store.records::<BoundHome>("homeBinding")?,
+            preference,
         )
     };
+    let main_root = Root::open(Path::new(&main.root_path)).ok();
     let mut checkouts = BTreeMap::new();
     let mut entries = Vec::new();
     for project in &projects {
@@ -251,5 +354,15 @@ pub(in crate::workbench) fn agent_projects(
         }));
     }
     cancel.check()?;
-    Ok(json!({"projects":entries,"homes":homes}))
+    let current = main_root
+        .filter(|root| root.revalidate().is_ok())
+        .zip(checkouts.get(main.id.as_str()))
+        .map(|(root, checkout)| {
+            GrokEditPreference::new(&root, &main, checkout.repository_key.as_ref())
+        });
+    let editable = current.is_some() && current == preference;
+    Ok(json!({
+        "projects":entries, "homes":homes, "grokEditDefault":editable,
+        "grokEditCheckout":current.map(|scope| scope.checkout(&main.id)),
+    }))
 }

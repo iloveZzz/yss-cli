@@ -9,17 +9,19 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
+import { useProjectScope } from '@/hooks/useProjectScope'
 import IssueReader from './components/IssueReader.vue'
 import IssueSourcePicker from './components/IssueSourcePicker.vue'
 import IssueTable from './components/IssueTable.vue'
 import { useIssueBrowser } from './hooks/useIssueBrowser'
 import { issueStates, problemTitle, retryReadLabel } from './schemas/issues'
 
+const { projectId, projectName } = useProjectScope()
 const {
   sources, sourceId, source, sourcesLoading, sourcesProblem, state, query, page, visitedPages,
   pageData, pageProblem, pageLoading, rows, withheldCount, reader, busy, readAt, refreshSources,
   selectSource, selectState, search, previousPage, nextPage, openReader, closeReader, retryPage, retryDetail
-} = useIssueBrowser()
+} = useIssueBrowser(projectId)
 registerWorkbenchRouteReads({ busy, readAt, refresh: refreshSources })
 
 const draft = shallowRef<string | number>('')
@@ -106,6 +108,10 @@ function changePage(direction: 'back' | 'forward') {
 <template>
   <header class="page-heading issues-heading">
     <WorkbenchBreadcrumb ref="heading" title="Issues" />
+    <p v-if="projectId" class="muted flex flex-wrap items-center gap-x-2 text-xs">
+      <span>{{ projectName || '所选工程' }}</span>
+      <RouterLink to="/issues" class="underline underline-offset-4">切回总览</RouterLink>
+    </p>
   </header>
 
   <section class="panel issues-panel" aria-label="仓库 Issues">

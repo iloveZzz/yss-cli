@@ -2,7 +2,7 @@ import { computed, onScopeDispose, reactive, shallowRef, watch, type Ref } from 
 import { useDebounceFn, useEventListener } from '@vueuse/core'
 import type { AgentCiJob, AgentCiMode, AgentCiPreview, AgentContinuationPreview, AgentHandoffPreview, AgentStart, ProjectAccessMode, ReviewExcerpt } from '@/services/workbench-agent'
 import type { Stage } from '@/services/workbench'
-import { isWorkspaceAgent, type AgentHost, type PiModel, type PiThinkingLevel } from '@/services/workbench-platform'
+import { defaultAgentHost, isWorkspaceAgent, type AgentHost, type PiModel, type PiThinkingLevel } from '@/services/workbench-platform'
 import { writeDesktopStorage } from '@/services/desktop-storage'
 import type { PiCheckout } from './usePiProjects'
 
@@ -126,6 +126,7 @@ export function usePiDrafts(key: Readonly<Ref<string>>) {
       const verified = stored?.verifiedGrok
       drafts.set(id, {
         ...text,
+        cli: text.cli ?? (stored ? 'pi' : undefined),
         runtimeReview: typeof stored?.runtimeReview === 'string' ? stored.runtimeReview : undefined,
         verifiedGrok: typeof verified?.identity === 'string' && typeof verified.model?.id === 'string' &&
           typeof verified.model.provider === 'string' ? verified : undefined,
@@ -152,7 +153,9 @@ export function usePiDrafts(key: Readonly<Ref<string>>) {
       const readProjectIds = Object.keys(value.projectGrants).filter((projectId) => value.projectGrants[projectId].mode !== 'execute')
       const hasDraft = text.prompt || text.citations.length || text.handoff || text.crossHandoff || text.cli ||
         text.selectedModel || text.ciRecovery || text.selected?.length || readProjectIds.length || runtimeReview || sandboxOnly
-      if (!write('draft', id, hasDraft ? { ...text, readProjectIds, runtimeReview, verifiedGrok, sandboxOnly } : undefined)) ok = false
+      if (!write('draft', id, hasDraft
+        ? { ...text, cli: text.cli ?? defaultAgentHost, readProjectIds, runtimeReview, verifiedGrok, sandboxOnly }
+        : undefined)) ok = false
     }
     dirty.clear()
     storageIssue.value = ok ? '' : '此标签页无法保存草稿，当前输入仍保留。'
@@ -186,20 +189,21 @@ export function usePiDrafts(key: Readonly<Ref<string>>) {
     drafts.delete(id)
   }
 
-  const pending = computed(() => {
+  function pendingFor(id: string) {
     // Each request has its own durable key, so writing one draft never serializes other sessions.
     void pendingVersion.value
-    const value = read<PendingPiRequest>('pending', key.value)
-    if (value?.id && value.key === key.value && typeof value.input?.prompt === 'string' &&
+    const value = read<PendingPiRequest>('pending', id)
+    if (value?.id && value.key === id && typeof value.input?.prompt === 'string' &&
       (Array.isArray(value.input.projectIds) || Array.isArray(value.input.projectAccess))) {
       const source = value.input.nativeForkSource ?? value.input.continuationSource
       const cross = value.input.handoff
       const target = value.input.resumeRunId || (cross && value.input.host
         ? crossHandoffDraftKey(cross.source.jobId, value.input.host) : source ? 'handoff:' + source.jobId : 'new')
-      if (value.input.specId + ':' + target === key.value) return value
+      if (value.input.specId + ':' + target === id) return value
     }
     return undefined
-  })
+  }
+  const pending = computed(() => pendingFor(key.value))
   function setPending(id: string, value?: PendingPiRequest) {
     const saved = write('pending', id, value)
     pendingVersion.value++
@@ -228,5 +232,5 @@ export function usePiDrafts(key: Readonly<Ref<string>>) {
     admittedVersion.value++
   }
   return { draft, getDraft, removeDraft, persistDraft, storageIssue, pending, setPending,
-    rememberAdmitted, admittedDraft, forgetAdmitted }
+    rememberAdmitted, admittedDraft, forgetAdmitted, pendingFor }
 }

@@ -18,6 +18,7 @@ import {
 import AgentRebindPanel from '@/views/Jobs/components/AgentRebindPanel.vue'
 import RunArtifacts from '@/views/Jobs/components/RunArtifacts.vue'
 import PiDiffFile from './PiDiffFile.vue'
+import PiRoundFileChanges from './PiRoundFileChanges.vue'
 import PiFileTree from './PiFileTree.vue'
 
 const props = defineProps<{
@@ -333,6 +334,8 @@ function dismiss() {
         <DialogDescription>轮次 {{ jobId }}<template v-if="direct"> · 原工程</template><template v-if="jobId !== latestId"> · 历史快照</template></DialogDescription>
       </DialogHeader>
       <div ref="body" class="pi-review-body">
+        <PiRoundFileChanges v-if="open && jobId && (!running || jobId !== latestId)" :key="jobId"
+          :run-id="runId" :job-id="jobId" :ready="true" :direct="direct" :project-names="projectNames" :refresh-key="diff?.reviewToken" summary-only />
         <Tabs v-model="tab">
           <TabsList aria-label="执行成果类型">
             <TabsTrigger value="files"><FileDiff :size="15" /> {{ direct ? '运行期间变化' : '文件变更' }}</TabsTrigger>

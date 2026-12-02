@@ -1,4 +1,4 @@
-use super::{acp::Acp, not_ready};
+use super::{acp::Acp, model_config::ModelConfig, not_ready};
 use crate::{
     cancel::Cancellation,
     error::{ErrorCode, Result},
@@ -8,11 +8,12 @@ use crate::{
 };
 use std::{
     ffi::{CStr, OsStr, OsString},
-    fs::{self, Metadata},
+    fs::{self, Metadata, OpenOptions},
+    io::Write,
     mem::MaybeUninit,
     os::unix::{
         ffi::OsStrExt,
-        fs::{DirBuilderExt, MetadataExt},
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
     process::Command,
@@ -20,7 +21,6 @@ use std::{
     time::Duration,
 };
 
-pub(super) const VERSION: &str = "1.0.92";
 const SIGNATURE: &str = "-R=anchor apple generic and certificate leaf[subject.OU] = \"5Y6N3AJ54S\" and identifier \"xai-grok-pager\"";
 const LAUNCHER: &str = "/usr/bin/sandbox-exec";
 const LOGIN_COMMAND: &str = r#"GROK_HOME="$HOME/.yss-grok-build" "$HOME/.grok/bin/grok" login"#;
@@ -84,13 +84,21 @@ impl From<Metadata> for Stamp {
     }
 }
 
-#[derive(Debug)]
 pub(super) struct Installation {
     pub binary: PathBuf,
+    pub version: semver::Version,
     profile: PathBuf,
     auth: PathBuf,
     binary_stamp: Stamp,
     auth_stamp: Stamp,
+    model_config: ModelConfig,
+}
+
+pub(super) struct RunOptions<'a> {
+    pub model: &'a PiModel,
+    pub select_default: bool,
+    pub editable: bool,
+    pub context: &'a JobContext,
 }
 
 pub(super) struct Scratch(PathBuf);
@@ -222,15 +230,17 @@ impl Installation {
     pub(super) fn discover(protected: &[PathBuf], cancel: &Cancellation) -> Result<Self> {
         let home = host_home()?;
         let launcher = home.join(".grok/bin/grok");
-        let expected = home.join(format!(".grok/downloads/grok-{VERSION}-macos-aarch64"));
         let binary = fs::canonicalize(launcher)
             .map_err(|_| not_ready("missing", "未找到本机官方 Grok Build CLI"))?;
-        if binary != expected {
-            return Err(not_ready(
-                "version",
-                "此工作台候选只支持官方 Grok Build 1.0.92 ARM64",
-            ));
-        }
+        let downloads = home.join(".grok/downloads");
+        let version = binary
+            .strip_prefix(downloads)
+            .ok()
+            .and_then(Path::to_str)
+            .and_then(|name| name.strip_prefix("grok-"))
+            .and_then(|name| name.strip_suffix("-macos-aarch64"))
+            .and_then(|version| semver::Version::parse(version).ok())
+            .ok_or_else(|| not_ready("executable", "Grok Build 的官方安装位置或架构无法核对"))?;
         let dedicated = home.join(".yss-grok-build");
         let profile = match fs::symlink_metadata(&dedicated) {
             Ok(_) => dedicated,
@@ -263,23 +273,26 @@ impl Installation {
         let auth_stamp = auth_stamp(&auth).map_err(|error| {
             error
                 .context("executable", binary.display())
-                .context("version", VERSION)
+                .context("version", &version)
         })?;
         real_directory(&profile)?;
+        let model_config = ModelConfig::read(&profile)?;
         Ok(Self {
             binary,
+            version,
             profile,
             auth,
             binary_stamp: initial,
             auth_stamp,
+            model_config,
         })
     }
 
     pub(super) fn identity(&self) -> String {
         Sha256::of(
             format!(
-                "grok-acp-{VERSION}\n{:?}\n{:?}\n{:?}",
-                self.binary, self.binary_stamp, self.profile
+                "grok-acp-{}\n{:?}\n{:?}\n{:?}",
+                self.version, self.binary, self.binary_stamp, self.profile
             )
             .as_bytes(),
         )
@@ -287,7 +300,28 @@ impl Installation {
         .into()
     }
 
-    fn revalidate_installation(&self, cancel: &Cancellation) -> Result<()> {
+    pub(super) fn runtime_identity(&self, session_identity: &str) -> String {
+        if self.model_config.text.is_empty() {
+            return session_identity.into();
+        }
+        Sha256::of(format!("{session_identity}\n{}", self.model_config.text).as_bytes())
+            .as_str()
+            .into()
+    }
+
+    pub(super) fn is_custom_model(&self, id: &str) -> bool {
+        self.model_config.contains(id)
+    }
+
+    pub(super) fn configured_default(&self) -> Option<&str> {
+        self.model_config.default_model.as_deref()
+    }
+
+    pub(super) fn profile(&self) -> &Path {
+        &self.profile
+    }
+
+    fn check_installation_state(&self) -> Result<()> {
         real_directory(&self.profile)?;
         let home = self.profile.parent().expect("profile is beneath home");
         let launcher = home.join(".grok/bin/grok");
@@ -303,18 +337,33 @@ impl Installation {
                 "Grok Build 的可执行文件或登录配置已变化，请重新核对",
             ));
         }
+        Ok(())
+    }
+
+    fn revalidate_installation(&self, cancel: &Cancellation) -> Result<()> {
+        self.check_installation_state()?;
         verify_signature(&self.binary, cancel)
+    }
+
+    fn check_profile_state(&self) -> Result<()> {
+        if auth_stamp(&self.auth)? != self.auth_stamp
+            || ModelConfig::read(&self.profile)? != self.model_config
+        {
+            return Err(not_ready(
+                "identityChanged",
+                "Grok Build 的登录文件或模型配置已变化，请重新核对",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn matches_cached_probe(&self) -> bool {
+        self.check_installation_state().is_ok() && self.check_profile_state().is_ok()
     }
 
     pub(super) fn revalidate(&self, cancel: &Cancellation) -> Result<()> {
         self.revalidate_installation(cancel)?;
-        if auth_stamp(&self.auth)? != self.auth_stamp {
-            return Err(not_ready(
-                "identityChanged",
-                "Grok Build 的登录文件已变化，请重新核对",
-            ));
-        }
-        Ok(())
+        self.check_profile_state()
     }
 
     pub(super) fn refresh_auth_stamp(&mut self, cancel: &Cancellation) -> Result<()> {
@@ -328,14 +377,13 @@ impl Installation {
         scratch: &Scratch,
         cwd: &Path,
         sessions: &Path,
-        model: Option<&PiModel>,
-        context: Option<&JobContext>,
+        run: Option<RunOptions<'_>>,
         cancel: &Cancellation,
     ) -> Result<Acp> {
         if !Path::new(LAUNCHER).is_file() {
             return Err(not_ready(
                 "sandbox",
-                "macOS Seatbelt 不可用，Grok Build 只读分析已关闭",
+                "macOS Seatbelt 不可用，Grok Build 作业已关闭",
             ));
         }
         self.revalidate(cancel)?;
@@ -346,6 +394,14 @@ impl Installation {
         let grok_home = launch_home.join(".grok");
         directory(&grok_home)?;
         std::os::unix::fs::symlink(sessions, grok_home.join("sessions"))?;
+        if !self.model_config.text.is_empty() {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(grok_home.join("config.toml"))?
+                .write_all(self.model_config.text.as_bytes())?;
+        }
         let mut command = Command::new(LAUNCHER);
         command
             .env_clear()
@@ -370,6 +426,14 @@ impl Installation {
             }
         }
         let mut policy = String::from(POLICY);
+        if let Some(port) = run
+            .as_ref()
+            .and_then(|run| self.model_config.port(&run.model.id))
+        {
+            policy.push_str(&format!(
+                "\n(allow network-outbound (remote tcp \"localhost:{port}\"))"
+            ));
+        }
         for (name, path) in [
             ("BIN", self.binary.as_path()),
             ("SCRATCH", scratch.path()),
@@ -398,10 +462,6 @@ impl Installation {
             "--disable-web-search",
             "--permission-mode",
             "dontAsk",
-            "--tools",
-            "todo_write",
-            "--deny",
-            "Read",
             "--deny",
             "Grep",
             "--deny",
@@ -409,21 +469,32 @@ impl Installation {
             "--deny",
             "Bash",
             "--deny",
-            "Edit",
-            "--deny",
             "MCPTool",
             "--deny",
             "WebFetch",
             "--deny",
             "WebSearch",
-            "agent",
-            "--no-leader",
         ]);
-        if let Some(model) = model {
-            command.arg("--model").arg(&model.id);
+        if run.as_ref().is_some_and(|run| run.editable) {
+            command.args([
+                "--tools",
+                "todo_write,read_file,write,search_replace",
+                "--allow",
+                "Read",
+                "--allow",
+                "Edit",
+            ]);
+        } else {
+            command.args(["--tools", "todo_write", "--deny", "Read", "--deny", "Edit"]);
+        }
+        command.args(["agent", "--no-leader"]);
+        if let Some(run) = &run
+            && !run.select_default
+        {
+            command.arg("--model").arg(&run.model.id);
         }
         command.arg("stdio");
-        Acp::open(command, cancel, context)
+        Acp::open(command, cancel, run.map(|run| run.context))
     }
 }
 

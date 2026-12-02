@@ -123,7 +123,7 @@ function childHeading(child: AssistantA2uiNode) {
       :disabled="selectionBusy"
       @click="emit('select', node)"
     >
-      <Check v-if="selected" aria-hidden="true" />
+      <span class="a2ui-choice-mark" aria-hidden="true"><Check /></span>
       <span dir="auto">{{ node.buttonLabel }}</span>
     </Button>
     <p v-else-if="!representedOption" class="a2ui-text" dir="auto">{{ node.optionLabel }}</p>
@@ -135,7 +135,7 @@ function childHeading(child: AssistantA2uiNode) {
   display: grid;
   min-width: 0;
   align-content: start;
-  gap: 8px;
+  gap: 10px;
 }
 .a2ui-group[data-slot='card'] {
   gap: 8px;
@@ -146,10 +146,11 @@ function childHeading(child: AssistantA2uiNode) {
 }
 .a2ui-group[data-option-layout='comparison'],
 .a2ui-group[data-option-layout='row'] {
-  padding: 12px;
+  padding: 13px 14px;
   border: 1px solid var(--a2ui-border);
-  border-radius: var(--brand-border-radius);
+  border-radius: var(--brand-border-radius-lg);
   background: var(--workbench-glass-pane);
+  transition: background-color 150ms ease-out, border-color 150ms ease-out;
 }
 .a2ui-group[data-option-layout][data-selected='true'] {
   border-color: var(--a2ui-focus);
@@ -202,6 +203,7 @@ h4.a2ui-text.a2ui-heading {
   outline-offset: 2px;
 }
 .a2ui-evidence-toggle {
+  padding-inline: 8px;
   color: var(--a2ui-muted);
 }
 .a2ui-evidence-toggle[aria-expanded='true'] svg {
@@ -209,15 +211,39 @@ h4.a2ui-text.a2ui-heading {
 }
 .a2ui-evidence-content {
   margin-block-start: 4px;
-  padding: 6px 10px;
-  border-inline-start: 2px solid var(--a2ui-input-border);
+  padding: 9px 12px;
+  border-inline-start: 2px solid var(--a2ui-focus);
+  border-radius: 0 8px 8px 0;
+  background: var(--workbench-glass-pane);
   color: var(--a2ui-muted);
 }
+.a2ui-choice-mark {
+  display: grid;
+  place-items: center;
+  inline-size: 16px;
+  block-size: 16px;
+  flex: none;
+  border: 1px solid var(--a2ui-input-border);
+  border-radius: 50%;
+  color: var(--a2ui-focus);
+}
+.a2ui-choice-mark svg { width: 12px; height: 12px; opacity: 0; }
+.a2ui-choice[aria-pressed='true'] .a2ui-choice-mark { border-color: currentColor; }
+.a2ui-choice[aria-pressed='true'] .a2ui-choice-mark svg { opacity: 1; }
 .a2ui-choice[aria-pressed='true'] {
   background: var(--a2ui-accent);
   border-color: var(--a2ui-focus);
   color: var(--a2ui-foreground);
 }
+.a2ui-evidence .a2ui-evidence-content[data-state] { animation: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .a2ui-evidence .a2ui-evidence-content[data-state='open'] { animation: a2ui-evidence-in 210ms var(--a2ui-ease); }
+  .a2ui-evidence-toggle svg { transition: rotate 180ms var(--a2ui-ease); }
+  .a2ui-choice[aria-pressed='true'] .a2ui-choice-mark svg { animation: a2ui-check-in 185ms var(--a2ui-ease); }
+}
+@keyframes a2ui-evidence-in { from { opacity: .45; translate: 0 4px; } }
+@keyframes a2ui-check-in { from { opacity: 0; scale: .55; } }
+
 @container assistant-card (min-width: 30rem) {
   .a2ui-group[data-group-layout='comparison'] {
     grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));

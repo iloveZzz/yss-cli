@@ -5,6 +5,7 @@ import { useRoute } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
+import ReaderFind from '@/components/ReaderFind.vue'
 import WorkbenchRail from '@/components/WorkbenchRail.vue'
 import WorkbenchProjectRail from '@/components/WorkbenchProjectRail.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -17,6 +18,7 @@ import { useWorkbench } from '@/hooks/useWorkbench'
 import { provideWorkbenchRefreshAction, provideWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { useQuestionReviewDeadline } from '@/hooks/useQuestionReviewDeadline'
 import { failedRoute, pendingRoute, retryFailedRoute } from '@/router'
+import { projectDestination, projectSection, singleProject } from '@/router/project-navigation'
 import { dateLabel } from '@/services/workbench'
 import { requestWorkbenchReadRefresh } from '@/services/workbench-read'
 import { desktopDraftError, flushDesktopDrafts } from '@/services/desktop-storage'
@@ -29,6 +31,7 @@ const { snapshot, loading, error, expired, refresh, startChanges, stopChanges, c
 const routeReads = provideWorkbenchRouteReads()
 const { catalog, catalogLoading, catalogError, refreshCatalog } = useWorkbenchCatalog()
 const route = useRoute()
+const wikiWorkspace = computed(() => route.name === 'project-wiki' || route.name === 'home-wiki')
 const lightweight = computed(() => route.meta.lightweight === true)
 const specDetail = computed(() => route.meta.specDetail === true)
 useQuestionReviewDeadline(() => {
@@ -74,14 +77,24 @@ const projects = computed(() => {
   const records = snapshot.value?.projects.map(({ record }) => record)
   return records ?? []
 })
-const currentProject = computed(() => projects.value.find((project) => project.id === route.params.projectId))
+const section = computed(() => projectSection(route))
+const currentProjectId = computed(() => {
+  if (typeof route.params.projectId === 'string') return route.params.projectId
+  if (specDetail.value) {
+    return catalog.value?.specs.find(spec => spec.id === route.params.specId)?.projectId ??
+      snapshot.value?.specs.find(({ record }) => record.id === route.params.specId)?.record.projectId
+  }
+  return singleProject(route.query.project)
+})
+const currentProject = computed(() => projects.value.find((project) => project.id === currentProjectId.value))
+const targetForProject = (id: string) => section.value ? projectDestination(section.value, id) : route.path
 const projectArt = computed(() => projectAppearance(projects.value))
 const projectRailLoading = computed(() =>
   !expired.value && (catalogLoading.value || (!catalog.value && !snapshot.value && !catalogError.value))
 )
 const projectRailError = computed(() => !expired.value && !!catalogError.value && !catalog.value && !snapshot.value)
 const hasProjectRail = computed(() =>
-  !!currentProject.value || projectArt.value.recentProjects.length > 0 || projectRailLoading.value || projectRailError.value
+  !!section.value && (!!currentProject.value || projectArt.value.recentProjects.length > 0 || projectRailLoading.value || projectRailError.value)
 )
 const routeReady = computed(() => route.matched.length > 0)
 const snapshotTargetReady = computed(() => {
@@ -235,6 +248,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
   <TooltipProvider :delay-duration="220">
     <div
       class="app-shell"
+      :data-wiki-workspace="wikiWorkspace"
       :data-rail-collapsed="railCollapsed"
       :data-project-rail-compact="!canExpandRail"
       :data-project-rail-visible="hasProjectRail"
@@ -261,6 +275,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
         v-show="!terminalMaximized || canExpandRail"
         :recent-projects="projectArt.recentProjects"
         :icon-for="projectArt.iconFor"
+        :target-for="targetForProject"
         :current-project="currentProject"
         :compact="!canExpandRail"
         :loading="projectRailLoading"
@@ -269,7 +284,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
       />
       <main
         id="main"
-        :class="piWorkspace ? 'pi-main' : 'main'"
+        :class="[piWorkspace ? 'pi-main' : 'main', { 'main-wiki': wikiWorkspace }]"
         :inert="terminalMaximized"
         :aria-hidden="terminalMaximized ? 'true' : undefined"
         tabindex="-1"
@@ -322,6 +337,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
         <footer v-if="readAt && !piWorkspace && !isHome" class="page-footer">最近读取 {{ dateLabel(readAt) }}</footer>
       </main>
     </div>
+    <ReaderFind />
   </TooltipProvider>
 </template>
 
@@ -344,6 +360,30 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
 }
 .app-loading { min-height: 14rem; padding-block: 10px 20px; }
 .workbench-view { min-width: 0; }
+.app-shell[data-wiki-workspace='true'] {
+  display: flex;
+  flex-direction: column;
+  block-size: 100dvh;
+  overflow: hidden;
+}
+.main-wiki {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+  overflow: hidden;
+}
+.main-wiki > .workbench-view {
+  flex: 1;
+  min-block-size: 0;
+  overflow: auto;
+}
+.main-wiki > .page-footer {
+  flex: none;
+  margin-block-start: 8px;
+  padding-block: 6px 8px;
+  border-color: var(--yss-colors-border);
+}
 .page-refresh-feedback {
   display: flex;
   align-items: center;

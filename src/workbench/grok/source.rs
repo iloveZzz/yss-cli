@@ -18,7 +18,7 @@ const FILE_LIMIT: u64 = 64 * 1024;
 const SOURCE_LIMIT: usize = 256 * 1024;
 const LIST_LIMIT: usize = 30 * 1024;
 
-fn protected_name(part: &str) -> bool {
+pub(super) fn protected_name(part: &str) -> bool {
     let part = part.to_ascii_lowercase();
     matches!(
         part.as_str(),
@@ -90,7 +90,10 @@ pub(super) fn content(
         let Ok(path) = std::str::from_utf8(path) else {
             continue;
         };
-        let relative = RelPath::new(path)?;
+        // Git can report nested repository directories and non-portable file names.
+        let Ok(relative) = RelPath::new(path) else {
+            continue;
+        };
         let key = alias_key(path);
         if path.split('/').any(protected_name)
             || excluded_paths

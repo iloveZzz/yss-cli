@@ -9,12 +9,15 @@ import type { PiCiAttachment, PiCiRecovery } from '../usePiDrafts'
 import PiProjectScope from './PiProjectScope.vue'
 import PiCiJobSettings from './PiCiJobSettings.vue'
 import { piCapabilityLabels, piCommandCapability, piCommandExecutionLabels,
-  type AgentHost, type GrokRuntimeStatus, type PiCommandExecution, type PiModel, type PiRuntimeStatus } from '@/services/workbench-platform'
+  type AgentHost, type DshRuntimeStatus, type GrokRuntimeStatus, type PiCommandExecution, type PiModel, type PiRuntimeStatus } from '@/services/workbench-platform'
 
 const props = defineProps<{
   host: AgentHost
   grokRuntime?: GrokRuntimeStatus
+  dshRuntime?: DshRuntimeStatus
   grokChecking?: boolean
+  grokSessionIssue?: string
+  grokDefaultError?: string
   runtimeReview?: string
   crossHandoff?: boolean
   specId: string
@@ -44,6 +47,7 @@ const blockedReason = defineModel<string>('blockedReason')
 const modelRestrictions = defineModel<Record<string, string>>('modelRestrictions', { required: true })
 const selected = defineModel<string[]>('selected', { required: true })
 const projectModes = defineModel<Record<string, ProjectAccessMode>>('projectModes', { required: true })
+const grokEditDefault = defineModel<boolean>('grokEditDefault', { required: true })
 const ciAttachment = defineModel<PiCiAttachment | undefined>('ciAttachment')
 const ciOpen = shallowRef(!!ciAttachment.value || !!props.ciRecovery)
 const ciId = useId()
@@ -51,9 +55,11 @@ const commandExecution = defineModel<PiCommandExecution>('commandExecution', { r
 const commandId = useId()
 const commandModes = ['sandbox', 'host'] as const
 const grok = computed(() => props.host === 'grok')
+const dsh = computed(() => props.host === 'dsh')
+const acp = computed(() => grok.value || dsh.value)
 const commandCapabilities = computed(() => {
   const runtime = runtimeStatus.value
-  return runtime && !grok.value ? commandModes.map((mode) => ({ mode, ...piCommandCapability(runtime, mode) })) : []
+  return runtime && !acp.value ? commandModes.map((mode) => ({ mode, ...piCommandCapability(runtime, mode) })) : []
 })
 const hostSupported = computed(() => commandCapabilities.value.some(({ mode, state }) => mode === 'host' && state !== 'unsupported'))
 const stage = defineModel<Stage | ''>('stage', { required: true })
@@ -64,7 +70,7 @@ const stageValue = computed({
     if (value === '' || props.availableStages.includes(value as Stage)) stage.value = value as Stage | ''
   }
 })
-const participatingIds = computed(() => grok.value ? [] : props.reviewResumeId || props.nativeFork ? props.participatingIds ?? [] : selected.value)
+const participatingIds = computed(() => acp.value ? [] : props.reviewResumeId || props.nativeFork ? props.participatingIds ?? [] : selected.value)
 const ciProjects = computed(() => (props.projectScope?.projects ?? []).filter((project) =>
   project.status === 'ready' && project.head && (project.id === props.mainId || participatingIds.value.includes(project.id))))
 </script>
@@ -73,7 +79,16 @@ const ciProjects = computed(() => (props.projectScope?.projects ?? []).filter((p
   <div class="pi-settings">
     <section v-if="grok" class="pi-settings-fieldset" aria-label="Grok Build 运行状态">
       <h3 class="font-semibold">Grok Build</h3>
-      <GrokReadiness :runtime="grokRuntime" :checking="grokChecking" :error="blockedReason" :review="runtimeReview" />
+      <GrokReadiness :runtime="grokRuntime" :checking="grokChecking"
+        :error="grokSessionIssue ? undefined : blockedReason" :review="grokSessionIssue ? undefined : runtimeReview"
+        :connection-only="!!grokSessionIssue" />
+      <p v-if="grokSessionIssue" class="text-sm text-muted-foreground">{{ grokSessionIssue }}</p>
+      <Button type="button" size="sm" variant="outline" class="justify-self-start"
+        :disabled="busy || grokChecking" @click="emit('recheckRuntime')">重新检查连接</Button>
+    </section>
+    <section v-else-if="dsh" class="pi-settings-fieldset" aria-label="DeepSeek Harness 运行状态">
+      <h3 class="font-semibold">DeepSeek Harness</h3>
+      <p role="status">{{ grokChecking ? '正在检查本机 DeepSeek Harness' : dshRuntime?.message || blockedReason || '只读分析' }}</p>
       <Button type="button" size="sm" variant="outline" class="justify-self-start"
         :disabled="busy || grokChecking" @click="emit('recheckRuntime')">重新检查连接</Button>
     </section>
@@ -82,7 +97,7 @@ const ciProjects = computed(() => (props.projectScope?.projects ?? []).filter((p
       v-model:blocked-reason="blockedReason" v-model:model-restrictions="modelRestrictions"
       :resume-run-id="reviewResumeId" :busy="busy" :allow-model-switch="!nativeFork" @recheck="emit('recheckRuntime')" />
     <p v-if="nativeFork" class="muted">分叉首轮使用原工程范围和模型，只读当前工程。</p>
-    <fieldset v-else-if="!grok && (availableStages.length || stageNeedsReview)" :disabled="busy" class="pi-settings-fieldset">
+    <fieldset v-else-if="!acp && (availableStages.length || stageNeedsReview)" :disabled="busy" class="pi-settings-fieldset">
       <legend>本轮进度</legend>
       <label :for="stageId">跟进阶段</label>
       <select :id="stageId" v-model="stageValue" name="lifecycleStage" class="pi-settings-stage"
@@ -93,7 +108,7 @@ const ciProjects = computed(() => (props.projectScope?.projects ?? []).filter((p
       </select>
       <p v-if="stageNeedsReview" :id="stageId + '-review'" role="status">目标版本或适用阶段已变化，请重新选择。</p>
     </fieldset>
-    <p v-else-if="!grok" class="muted">本轮暂无可跟进的生命周期阶段。</p>
+    <p v-else-if="!acp" class="muted">本轮暂无可跟进的生命周期阶段。</p>
     <div v-if="runtimeStatus && !nativeFork && !grok" class="pi-settings-fieldset">
       <label :for="commandId" class="font-semibold">命令运行方式</label>
       <select :id="commandId" v-model="commandExecution" name="commandExecution" class="pi-settings-stage" :disabled="busy"
@@ -116,11 +131,17 @@ const ciProjects = computed(() => (props.projectScope?.projects ?? []).filter((p
     </dl>
     <PiProjectScope v-model:selected="selected" v-model:modes="projectModes"
       :main-id="mainId" :projects="projects" :scope="projectScope" :loading="projectBusy" :error="projectError"
-      :locked="!!reviewResumeId || nativeFork || grok" :participating-ids="participatingIds"
+      :locked="!!reviewResumeId || nativeFork || acp" :participating-ids="participatingIds"
       :command-execution="commandExecution" :commands-unavailable="commandUnavailable"
-      :busy="busy" :read-only="nativeFork || grok" :grok="grok" :grant-issue="projectGrantIssue" @refresh="emit('refreshProjects')"
+      :busy="busy" :read-only="nativeFork || dsh || (grok && crossHandoff)" :grok="grok" :grant-issue="projectGrantIssue" @refresh="emit('refreshProjects')"
       @clear-stale-project-grants="emit('clearStaleProjectGrants')" />
-    <div v-if="!reviewResumeId && !nativeFork && !grok && !crossHandoff && projectScope" class="pi-ci-settings">
+    <label v-if="grok && !crossHandoff && projectScope?.projects.some(project => project.id === mainId && project.status === 'ready' && project.head)"
+      class="flex items-center gap-2 text-sm">
+      <input v-model="grokEditDefault" type="checkbox" :disabled="busy || projectBusy" />
+      记住此工程默认可编辑
+    </label>
+    <p v-if="grok && grokDefaultError" role="alert" class="text-sm text-destructive">{{ grokDefaultError }}</p>
+    <div v-if="!reviewResumeId && !nativeFork && !acp && !crossHandoff && projectScope" class="pi-ci-settings">
       <Button type="button" variant="outline" size="sm" :aria-expanded="ciOpen" :aria-controls="ciId" @click="ciOpen = !ciOpen">
         {{ ciOpen ? '收起 GitLab CI 作业' : ciAttachment ? '查看已附加的 CI 作业' : '选择 GitLab CI 作业' }}
       </Button>

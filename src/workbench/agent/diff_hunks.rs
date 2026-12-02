@@ -80,6 +80,52 @@ pub(super) fn remove_text(file: &mut Value) {
     }
 }
 
+#[derive(Serialize)]
+pub(super) struct LineChanges {
+    additions: usize,
+    deletions: usize,
+}
+
+pub(super) fn line_changes(old: &str, new: &str, budget: &mut usize) -> Option<LineChanges> {
+    // Keep line endings so an edit to the final newline is counted.
+    let old: Vec<_> = old.split_inclusive('\n').collect();
+    let new: Vec<_> = new.split_inclusive('\n').collect();
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let old = &old[prefix..];
+    let new = &new[prefix..];
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let old = &old[..old.len() - suffix];
+    let new = &new[..new.len() - suffix];
+    let cells = old.len().saturating_mul(new.len());
+    if cells > MAX_COMPARE_CELLS || cells > *budget {
+        return None;
+    }
+    *budget -= cells;
+    let mut lengths = vec![0; new.len() + 1];
+    for left in old {
+        let mut diagonal = 0;
+        for (j, right) in new.iter().enumerate() {
+            let previous = lengths[j + 1];
+            lengths[j + 1] = if left == right {
+                diagonal + 1
+            } else {
+                previous.max(lengths[j])
+            };
+            diagonal = previous;
+        }
+    }
+    let common = lengths[new.len()];
+    Some(LineChanges {
+        additions: new.len() - common,
+        deletions: old.len() - common,
+    })
+}
+
 fn append_hunks(side: &'static str, old: &str, new: &str, hunks: &mut Vec<Value>) -> bool {
     let old: Vec<_> = old.lines().collect();
     let new: Vec<_> = new.lines().collect();

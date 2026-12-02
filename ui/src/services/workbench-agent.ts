@@ -1,5 +1,5 @@
-import { apiRequest, type SpecView, type SourceDocument, type SpecRecord, type Stage } from './workbench'
-import { requestId, type AgentHost, type GrokRuntimeStatus, type JobRecord, type JsonObject, type LocalProjectCheckout, type LocalProjectTaskAction,
+import { ApiError, apiRequest, type SpecView, type SourceDocument, type SpecRecord, type Stage } from './workbench'
+import { requestId, terminalJob, type AgentHost, type GrokRuntimeStatus, type JobRecord, type JsonObject, type LocalProjectCheckout, type LocalProjectTaskAction,
   type LocalProjectTaskJob, type PiCommandExecution, type PiModel, type PiRuntimeStatus, type PiThinkingLevel } from './workbench-platform'
 import type { Verification } from './workbench-read'
 export type AgentWorkspaceMode = 'direct' | 'isolated'
@@ -138,6 +138,14 @@ export interface AgentDiff {
 }
 export type AgentFileSummary = Omit<AgentFile, 'binary' | 'initialText' | 'resultText' | 'currentText' | 'reviewedBefore'>
 export type AgentDiffSummary = Omit<AgentDiff, 'files'> & { files: AgentFileSummary[]; bindingRevision?: number }
+export interface AgentRoundFileChange {
+  projectId: string
+  path: string
+  kind: 'added' | 'removed' | 'modified'
+  lineChanges: { additions: number; deletions: number } | null
+  source?: 'agent' | 'unknown' | 'isolated' | 'accepted'
+  canReview?: boolean
+}
 export interface AgentDiffHunk {
   side: 'initial' | 'current'
   oldStart: number
@@ -214,6 +222,11 @@ export interface AgentRun {
   createdAt: string
   updatedAt: string
 }
+export function canRecoverGrokPreparation(run?: AgentRun, job?: JobRecord): run is AgentRun {
+  return !!run && !!job && run.jobId === job.id && run.resumeReason === 'grokSessionNotStarted' &&
+    terminalJob(job.status) && job.status !== 'completed' && !job.agentStartedAt &&
+    !job.agentDispatchUncertain && !run.handoff && !run.continuationSource && !run.nativeForkSource && !!run.prompt.trim()
+}
 export interface AgentGoalExpectation {
   version: string | null
   canceled: boolean
@@ -230,6 +243,7 @@ export interface AgentStart {
   projectIds?: string[]
   projectAccess?: AgentProjectAccess[]
   expectedRepositoryKeys?: Record<string, string | null>
+  grokEditGrant?: { checkout: string; useDefault: boolean }
   continuationSource?: AgentContinuationSource
   expectedContinuationDigest?: string
   nativeForkSource?: AgentContinuationSource & { expectedForkDigest: string }
@@ -364,6 +378,8 @@ export interface AgentHomeEntry {
 }
 export interface AgentProjects {
   projects: AgentProjectCandidate[]
+  grokEditDefault?: boolean
+  grokEditCheckout?: string | null
   homes: { id: string; root: string; sourcePath: string; stale: boolean; entries: AgentHomeEntry[] }[]
 }
 export interface AgentWorkspace {
@@ -406,12 +422,19 @@ export interface AgentAcceptance {
 type PiRunTarget = Pick<AgentStart, 'resumeRunId' | 'selectedModel'>
 export const piModelKey = (model: PiModel) => JSON.stringify([model.provider, model.id])
 
-export const getPiModels = (signal?: AbortSignal, host: AgentHost = 'pi') =>
-  apiRequest<{ models: PiModel[] }>(host === 'pi' ? '/api/agent/models' : '/api/agent/models?host=grok', { signal })
+export interface AgentModelOption extends PiModel {
+  displayName?: string
+  custom?: boolean
+}
 
-function runtimeQuery({ resumeRunId, selectedModel }: PiRunTarget, host: AgentHost) {
+export const getPiModels = (signal?: AbortSignal, host: AgentHost = 'pi', refresh = false) =>
+  apiRequest<{ models: AgentModelOption[]; message?: string }>(host === 'pi' ? '/api/agent/models'
+    : '/api/agent/models?host=' + host + (refresh ? '&refresh=1' : ''), { signal })
+
+function runtimeQuery({ resumeRunId, selectedModel }: PiRunTarget, host: AgentHost, refresh = false) {
   const query = new URLSearchParams()
   if (host !== 'pi') query.set('host', host)
+  if (refresh) query.set('refresh', '1')
   if (resumeRunId) query.set('resumeRunId', resumeRunId)
   if (selectedModel) {
     query.set('selectedProvider', selectedModel.provider)
@@ -424,8 +447,11 @@ function runtimeQuery({ resumeRunId, selectedModel }: PiRunTarget, host: AgentHo
 export const getPiRuntime = (target: PiRunTarget, signal?: AbortSignal) =>
   apiRequest<PiRuntimeStatus>('/api/agent/runtime' + runtimeQuery(target, 'pi'), { signal })
 
-export const getGrokRuntime = (target: PiRunTarget, signal?: AbortSignal) =>
-  apiRequest<GrokRuntimeStatus>('/api/agent/runtime' + runtimeQuery(target, 'grok'), { signal })
+export const getGrokRuntime = (target: PiRunTarget, signal?: AbortSignal, refresh = false) =>
+  apiRequest<GrokRuntimeStatus>('/api/agent/runtime' + runtimeQuery(target, 'grok', refresh), { signal })
+
+export const getDshRuntime = (target: PiRunTarget, signal?: AbortSignal, refresh = false) =>
+  apiRequest<import('./workbench-platform').DshRuntimeStatus>('/api/agent/runtime' + runtimeQuery(target, 'dsh', refresh), { signal })
 
 type HandoffConfirmationInput = AgentHandoff & Pick<AgentStart, 'thinkingLevel' | 'expectedRepositoryKeys' | 'commandExecution'> & {
   host: AgentHost
@@ -456,6 +482,8 @@ export const admitAgent = (value: AgentStart, id: string = requestId()) =>
   })
 export const getAgentProjects = (specId: string, signal?: AbortSignal) =>
   apiRequest<AgentProjects>(`/api/specs/${encodeURIComponent(specId)}/agent-projects`, { signal })
+export const setGrokEditDefault = (specId: string, body: { checkout: string; enabled: boolean }) =>
+  apiRequest<{ enabled: boolean }>(`/api/specs/${encodeURIComponent(specId)}/agent-projects/grok-edit-default`, { body })
 export function getAgentContinuation(specId: string, source: AgentContinuationSource, signal?: AbortSignal) {
   const query = new URLSearchParams({ runId: source.runId, jobId: source.jobId })
   return apiRequest<AgentContinuation>(`/api/specs/${encodeURIComponent(specId)}/agent-continuation?${query}`, { signal })
@@ -477,20 +505,65 @@ export const getAgentRun = (id: string, signal?: AbortSignal) =>
   apiRequest<AgentRun>(`/api/agent/${encodeURIComponent(id)}`, { signal })
 export const getAgentWorkspace = (specId: string, signal?: AbortSignal) =>
   apiRequest<AgentWorkspace>(`/api/specs/${encodeURIComponent(specId)}/agent-sessions`, { signal })
-export function getAgentSessionPage(
+type SessionFilters = { search: string; attention: boolean; runId?: string }
+
+function getAgentSessionPage(
   specId: string,
-  page: { search: string; attention: boolean; cursor?: string; runId?: string },
-  signal?: AbortSignal
+  filters: SessionFilters,
+  signal: AbortSignal,
+  cursor?: string,
+  limit?: number
 ) {
   const query = new URLSearchParams({ compact: '1' })
-  if (page.search) query.set('q', page.search)
-  if (page.attention) query.set('attention', '1')
-  if (page.cursor) query.set('cursor', page.cursor)
-  if (page.runId) query.set('runId', page.runId)
+  if (filters.search) query.set('q', filters.search)
+  if (filters.attention) query.set('attention', '1')
+  if (filters.runId) query.set('runId', filters.runId)
+  if (cursor) query.set('cursor', cursor)
+  if (limit) query.set('limit', String(limit))
   return apiRequest<AgentSessionPage>(`/api/specs/${encodeURIComponent(specId)}/agent-sessions?${query}`, { signal })
 }
+
+export async function readAgentSessionPage(
+  specId: string,
+  filters: SessionFilters,
+  visibleCount: number,
+  signal: AbortSignal,
+  previous?: AgentSessionPage
+) {
+  async function read(cursor?: string, limit?: number) {
+    signal.throwIfAborted()
+    const page = await getAgentSessionPage(specId, filters, signal, cursor, limit)
+    if (page.spec.id !== specId) throw new Error('会话列表与规格不一致')
+    return page
+  }
+
+  function combine(first: AgentSessionPage, next: AgentSessionPage) {
+    if (first.version !== next.version) throw new ApiError('会话列表已更新', 409)
+    const seen = new Set(first.sessions.map((session) => session.id))
+    return { ...next, sessions: [...first.sessions, ...next.sessions.filter((session) => !seen.has(session.id))] }
+  }
+
+  const cursor = previous?.nextCursor
+  if (cursor) {
+    try {
+      return { page: combine(previous, await read(cursor)), restarted: false }
+    } catch (cause) {
+      if (signal.aborted || !(cause instanceof ApiError) || cause.status !== 409) throw cause
+    }
+  }
+
+  const count = Math.max(visibleCount, 20)
+  let page = await read(undefined, count > 20 ? Math.min(count, 100) : undefined)
+  while (page.nextCursor && page.sessions.length < visibleCount) {
+    const next = await read(page.nextCursor, Math.min(visibleCount - page.sessions.length, 100))
+    if (next.nextCursor === page.nextCursor) throw new Error('会话分页未前进，请重试')
+    page = combine(page, next)
+  }
+  return { page, restarted: !!cursor }
+}
+
 export const getAgentRounds = (id: string, signal?: AbortSignal) =>
-  apiRequest<{ rounds: JobRecord[]; snapshotJobIds?: string[]; roundCiJobs?: Record<string, AgentCiEvidence>; roundActions?: Record<string, AgentRoundActions> }>(
+  apiRequest<{ rounds: JobRecord[]; snapshotJobIds?: string[]; roundCiJobs?: Record<string, AgentCiEvidence>; roundActions?: Record<string, AgentRoundActions>; roundPreviews?: Record<string, string> }>(
     `/api/agent/${encodeURIComponent(id)}/rounds`, { signal }
   )
 export interface LocalProjectTaskInput {
@@ -515,6 +588,19 @@ export const getAgentDiff = (id: string, jobId?: string, signal?: AbortSignal) =
 export function getAgentDiffSummary(id: string, jobId: string, signal?: AbortSignal) {
   const query = new URLSearchParams({ compact: '1', jobId })
   return apiRequest<AgentDiffSummary>(`/api/agent/${encodeURIComponent(id)}/diff?${query}`, { signal })
+}
+export interface AgentRoundFileOutcome {
+  jobId: string
+  files: AgentRoundFileChange[]
+  basis?: 'pending' | 'frozen'
+  reason?: string | null
+  writeFailures?: { path?: string | null; reason?: string | null }[]
+}
+export function getAgentRoundFileChanges(id: string, jobId: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ jobId })
+  return apiRequest<AgentRoundFileOutcome>(
+    `/api/agent/${encodeURIComponent(id)}/diff/changes?${query}`, { signal }
+  )
 }
 export function getAgentDiffFile(
   id: string, jobId: string, reviewToken: string, file: Pick<AgentFileSummary, 'projectId' | 'path'>,

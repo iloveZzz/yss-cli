@@ -43,7 +43,7 @@ pub(super) fn single_link(root: &Root, path: &RelPath) -> Result<bool> {
     }
 }
 
-pub(super) struct Projects {
+pub(in crate::workbench) struct Projects {
     repositories: Vec<Repository>,
     projects: BTreeMap<String, Project>,
     primary: String,
@@ -67,7 +67,7 @@ struct Project {
     blocked: BTreeSet<String>,
 }
 
-pub(super) struct Location<'a> {
+pub(in crate::workbench) struct Location<'a> {
     pub project_id: &'a str,
     project: &'a Project,
     repository: &'a Repository,
@@ -705,7 +705,7 @@ impl Location<'_> {
         Ok((text, checked.snapshot))
     }
 
-    pub fn read(&self, offset: Option<usize>, limit: Option<usize>) -> Result<ReadResult> {
+    fn observed_text(&self) -> Result<(String, FileSnapshot)> {
         let path = self.file()?;
         let (text, snapshot) = match self.read_text(path) {
             Err(error)
@@ -724,6 +724,16 @@ impl Location<'_> {
                 .borrow_mut()
                 .insert(self.display(), descriptor.clone());
         }
+        Ok((text, snapshot))
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub fn read_full(&self) -> Result<String> {
+        self.observed_text().map(|(text, _)| text)
+    }
+
+    pub(super) fn read(&self, offset: Option<usize>, limit: Option<usize>) -> Result<ReadResult> {
+        let (text, snapshot) = self.observed_text()?;
         let digest = snapshot
             .descriptor()
             .map(|descriptor| descriptor.sha256.clone());
