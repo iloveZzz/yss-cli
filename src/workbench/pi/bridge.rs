@@ -45,7 +45,7 @@ const COMMAND_STDERR_LIMIT: usize = 64 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Access {
-    ReadWrite,
+    ReadWrite { shared_lifecycle: bool },
     ReadOnly,
     NativeFork,
     BotReadOnly,
@@ -53,6 +53,15 @@ pub(super) enum Access {
 }
 
 impl Access {
+    fn shared_lifecycle(self) -> bool {
+        matches!(
+            self,
+            Self::ReadWrite {
+                shared_lifecycle: true
+            }
+        )
+    }
+
     fn bot(self) -> bool {
         matches!(self, Self::BotReadOnly | Self::BotReadWrite)
     }
@@ -475,6 +484,9 @@ enum Operation {
     UpdatePlan {
         steps: Vec<PlanStep>,
     },
+    SpecLifecycle {
+        payload: Value,
+    },
     ReportContext {
         used_tokens: Option<u64>,
         context_window: u64,
@@ -650,6 +662,7 @@ impl Bridge {
             .env("YSS_PI_SOCKET", &self.path)
             .env("YSS_PI_SOCKET_TOKEN", &self.token)
             .env("YSS_PI_NATIVE_FORK_READ_ONLY", "0")
+            .env("YSS_PI_SHARED_LIFECYCLE", "0")
             .env(
                 "YSS_PI_ALLOW_COMMANDS",
                 if self.execution.is_some() { "1" } else { "0" },
@@ -809,8 +822,11 @@ fn ready_response(tools: &[String], access: Access, commands: bool) -> Result<Va
         } else {
             "ask_spec_question"
         });
-        if access == Access::ReadWrite || access.bot() {
+        if matches!(access, Access::ReadWrite { .. }) || access.bot() {
             expected.extend(["write", "edit"]);
+        }
+        if access.shared_lifecycle() {
+            expected.insert("spec_lifecycle");
         }
         if commands {
             expected.insert("bash");
@@ -948,6 +964,17 @@ impl Broker {
             | Operation::ReportContext { .. }
             | Operation::ReportCompaction { .. } => unreachable!(),
             Operation::BotModelCall { .. } => return Err(invalid("当前会话不使用 Bot 追踪")),
+            Operation::SpecLifecycle { payload } => {
+                if !self.access.shared_lifecycle() {
+                    return Err(invalid("共享工单工具仅用于已授权的可写 Spec 会话"));
+                }
+                crate::workbench::issue_lifecycle::agent_call(
+                    &self.context,
+                    &self.projects,
+                    id,
+                    payload,
+                )?
+            }
             Operation::UpdatePlan { mut steps } => self.control_call(id, "update_plan", || {
                 for step in &mut steps {
                     step.title = step.title.trim().into();

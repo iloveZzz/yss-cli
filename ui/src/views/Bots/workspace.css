@@ -65,8 +65,10 @@
 .bot-notice { padding: 6px 9px; color: #5d4433; background: #fff2e4; border: 1px solid #eedcc8; border-radius: 7px; font-size: 12px; overflow-wrap: anywhere; }
 .bot-composer { flex: none; width: var(--bot-width); margin-inline: auto; padding-block: 5px; }
 .bot-composer > .bot-notice { margin-block-end: 5px; }
+.bot-reference { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.bot-composer > .bot-fields { margin-block-end: 7px; }
 .bot-input { background: var(--pi-panel); border-color: var(--pi-panel-edge); border-radius: 14px; box-shadow: var(--pi-panel-shadow); }
-.bot-input textarea { min-height: 54px; max-height: 30vh; }
+.bot-input textarea { min-height: 54px; max-height: 30vh; resize: none; }
 .bot-composer-tools { flex-wrap: wrap; min-width: 0; }
 
 .bot-settings { grid-column: 3; grid-row: 1; margin-inline-end: 10px; overflow: auto; overscroll-behavior: contain; }
@@ -75,6 +77,22 @@
 .bot-settings-form, .bot-settings-history, .bot-fields, .bot-fields > div { display: grid; gap: 10px; min-width: 0; }
 .bot-fields > div { gap: 4px; }
 .bot-fields p { margin: 0; font-size: 12px; }
+.bot-fields textarea, .bot-question textarea { resize: none; }
+.bot-assistant-options { display: grid; gap: 8px; }
+.bot-assistant-options h3 { margin: 5px 0 0; color: var(--muted-foreground); font-size: 12px; }
+.bot-setting-entry { width: 100%; justify-content: start; }
+.bot-setting-group { border: 1px solid var(--border); border-radius: 11px; overflow: hidden; background: var(--card); }
+.bot-setting-group .bot-setting-entry { min-height: 40px; border-radius: 0; }
+.bot-setting-group .bot-setting-entry + .bot-setting-entry { border-top: 1px solid var(--border); }
+.bot-fields .bot-inline-choice { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.bot-preference-group { display: grid; gap: 6px; }
+.bot-preference-group h4 { font-size: 13px; font-weight: 600; }
+.bot-preference-card { display: grid; gap: 6px; border: 1px solid var(--border); border-radius: 9px; padding: 9px; overflow-wrap: anywhere; }
+.bot-directory-list { display: grid; gap: 4px; }
+.bot-directory-list li { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.bot-round-settings { display: grid; gap: 4px; margin: 7px 0; overflow-wrap: anywhere; }
+.bot-round-settings dt { font-weight: 600; }
+.bot-round-settings dd { margin: 0 0 7px; white-space: pre-wrap; }
 .bot-dialog { max-height: calc(100dvh - 20px); overflow: auto; overscroll-behavior: contain; }
 .bot-members { max-height: min(28vh, 225px); overflow: auto; margin: 0; padding: 0; list-style: none; }
 .bot-member { min-height: 40px; padding: 4px 7px; display: flex; align-items: center; gap: 7px; cursor: pointer; border-radius: 6px; }

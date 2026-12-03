@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
-import { Archive, Bot as BotIcon, ChevronRight, Folder, FolderInput, FolderPlus, Hash, MoreHorizontal, Pencil, Plus, Search, Trash2 } from '@lucide/vue'
+import { Archive, Bot as BotIcon, ChevronRight, Copy, Folder, FolderInput, FolderPlus, Hash, MoreHorizontal, Pencil, Plus, Search, Trash2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import BotFeltAvatar from './BotFeltAvatar.vue'
 import ChannelAvatar from './ChannelAvatar.vue'
-import { objectLabel, profiles, roundIsActive, type Bot, type Channel, type Session, type SidebarFolder } from './model'
+import { objectLabel, profiles, roundIsActive, type Bot, type Channel, type ObjectKind, type Session, type SidebarFolder } from './model'
 
 const props = defineProps<{
   bots: Bot[]
@@ -18,6 +18,7 @@ const props = defineProps<{
   botId: string
   channelId: string
   sessionId: string
+  creationPending: boolean
 }>()
 const emit = defineEmits<{
   create: [kind: 'bot' | 'channel' | 'folder']
@@ -29,18 +30,22 @@ const emit = defineEmits<{
   moveEntry: [id: string, name: string]
   createSession: []
   selectSession: [id: string]
+  copyBot: [id: string]
+  archiveObject: [kind: ObjectKind, id: string]
+  openCreationReceipt: []
 }>()
 
 const search = shallowRef('')
 const archived = shallowRef(false)
+const showArchivedObjects = shallowRef(false)
 watch(() => props.botId, () => { archived.value = false })
 const query = computed(() => search.value.trim().toLowerCase())
 const entries = computed(() => {
-  const botRows = props.bots.map(bot => ({
+  const botRows = props.bots.filter(bot => !bot.archived).map(bot => ({
     id: bot.id, name: objectLabel(bot, props.bots), subtitle: bot.title || profiles[bot.profile].label,
     kind: 'bot' as const, profile: bot.profile, members: [] as Bot[], status: '',
   }))
-  const channelRows = props.channels.map(channel => {
+  const channelRows = props.channels.filter(channel => !channel.archived).map(channel => {
     const members = channel.memberIds.flatMap(id => {
       const member = props.bots.find(bot => bot.id === id)
       return member ? [member] : []
@@ -64,6 +69,11 @@ const groups = computed(() => {
 const visibleSessions = computed(() => props.sessions.filter(session => session.archived === archived.value))
 const currentProfile = computed(() => props.bots.find(bot => bot.id === props.botId)?.profile)
 const activeId = computed(() => props.botId || props.channelId)
+const archivedObjects = computed(() => [
+  ...props.bots.filter(bot => bot.archived).map(bot => ({ id: bot.id, kind: 'bot' as const, name: objectLabel(bot, props.bots) })),
+  ...props.channels.filter(channel => channel.archived).map(channel => ({ id: channel.id, kind: 'channel' as const, name: objectLabel(channel, props.channels) })),
+].filter(object => object.name.toLowerCase().includes(query.value)))
+const activeBotArchived = computed(() => props.bots.some(bot => bot.id === props.botId && bot.archived))
 </script>
 
 <template>
@@ -81,6 +91,8 @@ const activeId = computed(() => props.botId || props.channelId)
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
+    <Button v-if="creationPending" id="resume-creation-receipt" type="button" variant="outline" size="sm"
+      class="creation-receipt-return" @click="emit('openCreationReceipt')">核对新建结果</Button>
     <div class="bot-search pi-history-search">
       <Search :size="15" aria-hidden="true" />
       <Input v-model="search" aria-label="搜索助手与频道" placeholder="搜索助手与频道" />
@@ -126,6 +138,8 @@ const activeId = computed(() => props.botId || props.channelId)
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" class="workspace-menu">
                     <DropdownMenuItem @select="emit('moveEntry', row.id, row.name)"><FolderInput />移动到文件夹</DropdownMenuItem>
+                    <DropdownMenuItem v-if="row.kind === 'bot'" @select="emit('copyBot', row.id)"><Copy />复用配置新建</DropdownMenuItem>
+                    <DropdownMenuItem @select="emit('archiveObject', row.kind, row.id)"><Archive />{{ row.kind === 'bot' ? '归档助手' : '归档频道' }}</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </li>
@@ -133,8 +147,25 @@ const activeId = computed(() => props.botId || props.channelId)
             <p v-if="!group.rows.length" class="pi-history-note">文件夹为空</p>
           </CollapsibleContent>
         </Collapsible>
-        <p v-if="!entries.length" class="pi-history-note">{{ query ? '没有匹配的助手或频道' : '从新建助手开始' }}</p>
+        <p v-if="!entries.length && !archivedObjects.length" class="pi-history-note">{{ query ? '没有匹配的助手或频道' : '从新建助手开始' }}</p>
       </nav>
+
+      <Collapsible v-if="archivedObjects.length" v-model:open="showArchivedObjects" class="workspace-archive-list">
+        <CollapsibleTrigger as-child>
+          <Button variant="ghost" class="group-toggle"><Archive />归档助手与频道 <span class="field-note">{{ archivedObjects.length }}</span></Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <ul class="pi-history-list">
+            <li v-for="object in archivedObjects" :key="object.id">
+              <Button variant="ghost" class="bot-row pi-session-title" :aria-current="object.id === activeId ? 'true' : undefined"
+                @click="object.kind === 'bot' ? emit('selectBot', object.id) : emit('selectChannel', object.id)">
+                <component :is="object.kind === 'bot' ? BotIcon : Hash" aria-hidden="true" />
+                <span class="row-copy">{{ object.name }}</span>
+              </Button>
+            </li>
+          </ul>
+        </CollapsibleContent>
+      </Collapsible>
 
       <template v-if="botId">
       <div class="nav-heading pi-history-heading sessions-heading">
@@ -142,7 +173,7 @@ const activeId = computed(() => props.botId || props.channelId)
         <div>
           <Button size="icon" variant="ghost" :aria-label="archived ? '返回会话列表' : '查看归档会话'"
             :aria-pressed="archived" :title="archived ? '返回会话列表' : '查看归档会话'" @click="archived = !archived"><Archive /></Button>
-          <Button size="icon" variant="ghost" aria-label="新建会话" title="新建会话"
+          <Button v-if="!activeBotArchived" size="icon" variant="ghost" aria-label="新建会话" title="新建会话"
             @click="archived = false; emit('createSession')"><Plus /></Button>
         </div>
       </div>

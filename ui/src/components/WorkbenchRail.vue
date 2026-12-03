@@ -26,13 +26,13 @@ const route = useRoute()
 const desktopSettingsUrl = (window as Window & { __YSS_DESKTOP_SETTINGS_URL__?: string }).__YSS_DESKTOP_SETTINGS_URL__
 const navigation = [
   { path: '/workbench', label: '工作台', icon: LayoutDashboard },
-  { path: '/projects', label: '产品与工程', icon: UserRoundPen },
+  { path: '/projects', label: '产品工程', icon: UserRoundPen },
   { path: '/specs', label: '规格管理', icon: ClipboardList },
   { path: '/wiki', label: '知识库', icon: LibraryBig },
   { path: '/merge-requests', label: '合并请求', icon: GitPullRequest },
   { path: '/issues', label: 'Issues', icon: CircleDot },
   { path: '/agent', label: 'AI Agent', icon: Sparkles },
-  { path: '/agent/bots', label: 'Bot 工作区', icon: Bot },
+  { path: '/bots', label: 'Bot 工作区', icon: Bot },
 ] as const
 const collapseLabel = computed(() => props.collapsed ? '展开侧栏' : '收起侧栏')
 const userTrigger = useTemplateRef<InstanceType<typeof Button>>('userTrigger')
@@ -41,7 +41,6 @@ let openedUserMenu: { path: string; linkSelected: boolean } | undefined
 function indicateCurrent(path: string) {
   if (route.path === path) return 'page'
   if (route.name === 'home-wiki') return path === '/wiki' ? 'location' : undefined
-  if (path === '/agent' && route.name === 'workbench-bots') return undefined
   if (route.path.startsWith(path + '/') || (path === '/workbench' && /^\/jobs(?:\/|$)/.test(route.path))) return 'location'
 }
 

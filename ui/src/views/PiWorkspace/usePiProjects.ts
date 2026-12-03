@@ -9,7 +9,7 @@ export interface PiCheckout {
   repositoryKey?: string | null
 }
 export function projectCheckout(project?: AgentProjectCandidate): PiCheckout | undefined {
-  if (project?.status !== 'ready' || !project.head) return undefined
+  if (project?.status !== 'ready' || !project.head || project.homeIdentityMismatch) return undefined
   const { rootPath, branch, head, repositoryKey } = project
   return { rootPath, branch, head, repositoryKey }
 }

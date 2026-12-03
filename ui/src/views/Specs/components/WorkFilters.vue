@@ -21,6 +21,7 @@ import FilterPopover from './FilterPopover.vue'
 const props = defineProps<{
   query: WorkQuery
   projects: ProjectRecord[]
+  homeProjectIds?: string[]
   specs: CatalogSpec[]
   catalogReady?: boolean
   embedded?: boolean
@@ -82,7 +83,7 @@ const groups = computed(() => [
   {
     key: 'projectIds' as const,
     label: '工程',
-    options: props.projects.map((p) => ({
+    options: props.projects.filter(project => !props.homeProjectIds || props.homeProjectIds.includes(project.id)).map(p => ({
       value: p.id,
       label: `${p.name}${p.active ? '' : '（停用）'}`
     }))
@@ -128,11 +129,13 @@ const chips = computed(() => {
   for (const group of groups.value) {
     for (const value of query[group.key]) {
       const option = group.options.find((option) => option.value === value)
+      const project = group.key === 'projectIds' ? props.projects.find(project => project.id === value) : undefined
+      const outsideHome = !!project && !!props.homeProjectIds && !props.homeProjectIds.includes(value)
       const waiting = group.key === 'projectIds' && !props.catalogReady
       values.push({
         key: `${group.key}:${value}`,
-        label: `${group.label}：${option?.label ?? (waiting ? value : `已失效（${value}）`)}`,
-        missing: !option && !waiting,
+        label: `${group.label}：${outsideHome ? project.name + '（当前 Home 外）' : option?.label ?? (waiting ? value : `已失效（${value}）`)}`,
+        missing: !option && !waiting && !outsideHome,
         patch: { [group.key]: query[group.key].filter((item) => item !== value) }
       })
     }
@@ -141,7 +144,7 @@ const chips = computed(() => {
     const spec = props.specs.find((spec) => spec.id === value)
     values.push({
       key: `spec:${value}`,
-      label: `Spec：${spec?.title ?? (props.catalogReady ? `已失效（${value}）` : value)}`,
+      label: `Spec：${spec ? spec.title + (props.homeProjectIds && !props.homeProjectIds.includes(spec.projectId) ? '（当前 Home 外）' : '') : props.catalogReady ? `已失效（${value}）` : value}`,
       missing: props.catalogReady && !spec,
       patch: { specIds: query.specIds.filter((item) => item !== value) }
     })

@@ -17,10 +17,11 @@ import ProgressSummary from '@/components/ProgressSummary.vue'
 import LifecycleOverview from './components/LifecycleOverview.vue'
 import LifecycleSync from './components/LifecycleSync.vue'
 import LifecycleIssue from './components/LifecycleIssue.vue'
-import type { RoundOutcome } from '@/services/workbench-issue-lifecycle'
+import type { RoundOutcome, RemoteRound, RoundScope } from '@/services/workbench-issue-lifecycle'
 import DraftNotice from '@/components/DraftNotice.vue'
 import ConflictResolver from '@/components/ConflictResolver.vue'
 import ExternalLinks from '@/components/ExternalLinks.vue'
+import { homeName, useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { provideSpecDetailWorkbench } from '@/hooks/useSpecDetailWorkbench'
 import {
   stages,
@@ -103,6 +104,13 @@ const {
   showEditor,
   computed(() => stageDirty.value || questionDirty.value || lifecycleDirty.value)
 )
+const { homes, selectedHomeId, selectHome } = useWorkbenchHomes()
+const specHome = computed(() => {
+  const projectId = spec.value?.record.projectId
+  const matching = homes.value?.filter(home => home.projectIds?.includes(projectId ?? '') ||
+    home.bindings?.some(binding => binding.projectId === projectId)) ?? []
+  return matching.find(home => home.id === selectedHomeId.value) ?? (matching.length === 1 ? matching[0] : undefined)
+})
 const resourceTarget = computed({
   get: () =>
     typeof route.query.doc === 'string'
@@ -136,7 +144,10 @@ const adoptedDocument = shallowRef<SourceDocument>()
 const adoptedProblem = shallowRef('')
 const adoptedLoading = shallowRef(false)
 const historicalRound = computed(() => !!remoteRound.value && progress.value?.remoteIssue?.round !== remoteRound.value)
-const issueManaged = computed(() => !!progress.value?.remoteIssue)
+const sharedRound = shallowRef<{ summary: RemoteRound; scope: RoundScope | null; outcome: RoundOutcome | null } | null>(null)
+const issueManaged = computed(() => !!(sharedRound.value?.summary ?? progress.value?.remoteIssue))
+watch(() => spec.value?.record.id, () => { sharedRound.value = null })
+const remoteOnly = computed(() => !!sharedRound.value && sharedRound.value.summary.round !== progress.value?.remoteIssue?.round)
 const remoteCanWrite = shallowRef(false)
 const remoteOutcome = shallowRef<RoundOutcome | null>(null)
 
@@ -196,18 +207,18 @@ const breadcrumb = computed(() => {
   const origin = router.resolve(back.value)
   if (origin.path === '/workbench') return { home: back.value, ancestors: [] }
   if (origin.name === 'home-wiki') {
-    return { ancestors: [{ label: '产品与工程', to: '/projects' }, { label: '知识库', to: back.value }] }
+    return { ancestors: [{ label: '产品工程', to: '/projects' }, { label: '知识库', to: back.value }] }
   }
   if (origin.params.projectId) {
     const name = snapshot.value?.projects.find(({ record }) => record.id === origin.params.projectId)?.record.name
     return {
       ancestors: [
-        { label: '产品与工程', to: '/projects' },
+        { label: '产品工程', to: '/projects' },
         { label: name ?? '工程详情', to: back.value }
       ]
     }
   }
-  return { ancestors: [{ label: origin.path === '/projects' ? '产品与工程' : '规格管理', to: back.value }] }
+  return { ancestors: [{ label: origin.path === '/projects' ? '产品工程' : '规格管理', to: back.value }] }
 })
 const copyNotice = shallowRef('')
 const syncError = shallowRef('')
@@ -285,6 +296,9 @@ async function copyPath(path: string) {
         <WorkbenchBreadcrumb :title="spec.record.title" v-bind="breadcrumb" />
         <div class="inline-meta">
           <Badge variant="secondary">{{ contentStatuses[spec.content.status] }}</Badge>
+          <Button v-if="specHome" type="button" variant="ghost" size="sm" @click="selectHome(specHome.id)">
+            {{ homeName(specHome) }}<span v-if="selectedHomeId !== specHome.id"> · 进入 Home</span>
+          </Button>
           <span v-if="!spec.record.active">已停用</span>
           <span v-if="dirty" class="warning-text">有未保存修改</span>
         </div>
@@ -305,7 +319,7 @@ async function copyPath(path: string) {
       </div>
       <div class="inline-actions">
         <Button variant="outline" as-child>
-          <RouterLink :to="{ name: 'pi-workspace', params: { specId: spec.record.id }, query: { stage: launchStage } }">运行 AI Agent</RouterLink>
+          <RouterLink :to="{ name: 'pi-workspace', params: { specId: spec.record.id }, query: { stage: launchStage, homeScope: specHome?.id } }">运行 AI Agent</RouterLink>
         </Button>
         <Button
           v-if="
@@ -320,7 +334,7 @@ async function copyPath(path: string) {
         </Button>
       </div>
     </div>
-    <ProgressSummary v-if="tab !== 'lifecycle' || !waitingForSharedGoal || progress?.goalVersion" :progress="progress" :target="progress?.goal?.target" />
+    <ProgressSummary v-if="tab !== 'lifecycle' || !waitingForSharedGoal || progress?.goalVersion" :progress="progress" :target="progress?.goal?.target" :shared="sharedRound" />
     <Alert v-if="snapshotError" role="alert" class="notice error">
       {{ snapshotError }}
       <span v-if="progress?.lastVerifiedAt">上次核实 {{ dateLabel(progress.lastVerifiedAt) }}。</span>
@@ -457,9 +471,10 @@ async function copyPath(path: string) {
           @adopted="setQuery({ tab: undefined, adopted: $event })"
           @permission="remoteCanWrite = $event"
           @outcome="remoteOutcome = $event"
+          @observed="sharedRound = $event"
         />
         <LifecycleOverview
-          v-if="tab === 'lifecycle' && !historicalRound || lifecycleDirty"
+          v-if="tab === 'lifecycle' && !historicalRound && !remoteOnly || lifecycleDirty"
           :key="spec.record.id"
           :active="tab === 'lifecycle'"
           :spec-id="spec.record.id"

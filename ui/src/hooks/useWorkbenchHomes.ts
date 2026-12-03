@@ -1,0 +1,64 @@
+import { computed, shallowReadonly, shallowRef } from 'vue'
+import { useLocalStorage } from '@vueuse/core'
+import { errorFeedback, expired, type ErrorFeedback } from '@/services/workbench'
+import { getHomes, type HomeImport } from '@/services/workbench-engineering'
+
+const selectedHomeId = useLocalStorage('yss:workbench:home', '', { writeDefaults: false })
+const homes = shallowRef<HomeImport[]>()
+const loading = shallowRef(false)
+const error = shallowRef<ErrorFeedback>()
+let controller: AbortController | undefined
+
+export function homeName(home: { root: string; name?: string | null }) {
+  return home.name || home.root.split(/[/\\]/).filter(Boolean).at(-1) || home.root
+}
+
+export function homeManagementLink(id: string, agentReturn?: string) {
+  return { path: '/projects', query: { home: id, agentReturn }, hash: '#home-heading' }
+}
+
+const activeHome = computed(() => homes.value?.find(home => home.id === selectedHomeId.value))
+const homeProjectIds = computed(() => selectedHomeId.value ? activeHome.value?.projectIds ?? [] : undefined)
+const homeLabel = computed(() => activeHome.value ? homeName(activeHome.value) : selectedHomeId.value ? '产品 Home' : '')
+const homeIssue = computed(() => {
+  if (!selectedHomeId.value) return ''
+  if (error.value) return '产品 Home 读取失败'
+  if (!homes.value) return ''
+  if (!activeHome.value) return '当前 Home 无法找到'
+  if (activeHome.value.sourceError) return '地图无法读取'
+  if (activeHome.value.stale) return '地图待核对'
+  return ''
+})
+
+async function refreshHomes() {
+  if (expired.value) return
+  controller?.abort()
+  const request = new AbortController()
+  controller = request
+  loading.value = true
+  try {
+    const result = await getHomes(request.signal)
+    if (controller !== request) return
+    homes.value = result.homes
+    error.value = undefined
+  } catch (cause) {
+    if (controller === request) error.value = errorFeedback(cause)
+  } finally {
+    if (controller === request) {
+      controller = undefined
+      loading.value = false
+    }
+  }
+}
+
+export function useWorkbenchHomes() {
+  function selectHome(id: string) {
+    if (!id || homes.value?.some(home => home.id === id)) selectedHomeId.value = id
+  }
+
+  return {
+    selectedHomeId: shallowReadonly(selectedHomeId), homes: shallowReadonly(homes),
+    loading: shallowReadonly(loading), error: shallowReadonly(error),
+    activeHome, homeLabel, homeIssue, homeProjectIds, refreshHomes, selectHome
+  }
+}

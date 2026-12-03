@@ -13,7 +13,6 @@ use crate::{
         agent::ProjectMode,
         agent_protocol::pi::workspace::{Location, Projects},
         agent_protocol::{PiModel, ThinkingLevel},
-        agent_workspace::Workspace,
         assistant_ui::REPLY_GUIDANCE,
         jobs::JobContext,
     },
@@ -125,13 +124,15 @@ impl Catalog {
 fn initialize(
     acp: &mut Acp,
     installation: &Installation,
-    editable: bool,
+    client_files: bool,
     cancel: &Cancellation,
 ) -> Result<String> {
+    // Grok routes file tools through ACP when both client methods are available.
+    // The tool allowlist and FileScope enforce each turn's actual permissions.
     let response = acp.request("initialize", json!({
         "protocolVersion":1,
         "clientInfo":{"name":"yss-workbench","version":env!("CARGO_PKG_VERSION")},
-        "clientCapabilities":{"fs":{"readTextFile":editable,"writeTextFile":editable},"terminal":false},
+        "clientCapabilities":{"fs":{"readTextFile":client_files,"writeTextFile":client_files},"terminal":false},
         "_meta":{"clientType":"extension"}
     }), cancel)?;
     let meta = &response["_meta"];
@@ -562,30 +563,34 @@ impl ToolCall {
     }
 }
 
-fn public_plan(update: &Value) -> Option<String> {
+fn public_plan(update: &Value) -> Option<(String, Vec<Value>)> {
     const MAX_ENTRIES: usize = 24;
     let entries = update["entries"].as_array()?;
-    let mut lines: Vec<_> = entries
-        .iter()
-        .take(MAX_ENTRIES)
-        .filter_map(|entry| {
-            let status = match entry["status"].as_str()? {
-                "pending" => "待处理",
-                "in_progress" => "进行中",
-                "completed" => "已完成",
-                _ => return None,
-            };
-            let text = activity_text(entry["content"].as_str()?, 240);
-            (!text.is_empty()).then(|| format!("{status} · {text}"))
-        })
-        .collect();
+    let mut lines = Vec::new();
+    let mut steps = Vec::new();
+    for entry in entries.iter().take(MAX_ENTRIES) {
+        let (status, label) = match entry["status"].as_str() {
+            Some("pending") => ("pending", "待处理"),
+            Some("in_progress") => ("inProgress", "进行中"),
+            Some("completed") => ("completed", "已完成"),
+            _ => continue,
+        };
+        let Some(text) = entry["content"].as_str() else {
+            continue;
+        };
+        let title = activity_text(text, 240);
+        if !title.is_empty() {
+            lines.push(format!("{label} · {title}"));
+            steps.push(json!({"title":title,"status":status}));
+        }
+    }
     if lines.is_empty() {
         return None;
     }
     if entries.len() > MAX_ENTRIES {
         lines.push(format!("另有 {} 项", entries.len() - MAX_ENTRIES));
     }
-    Some(lines.join("\n"))
+    Some((lines.join("\n"), steps))
 }
 
 impl Output<'_> {
@@ -713,7 +718,9 @@ impl Output<'_> {
                 }
                 // ACP thought chunks can carry either a summary or raw reasoning.
                 // Plan entries are separately identified as user-facing progress.
-                let Some(plan) = public_plan(update).filter(|plan| *plan != self.last_plan) else {
+                let Some((plan, steps)) =
+                    public_plan(update).filter(|(plan, _)| *plan != self.last_plan)
+                else {
                     return Ok(());
                 };
                 self.active_message = None;
@@ -722,6 +729,9 @@ impl Output<'_> {
                 self.context.emit("item/completed", json!({"item":{
                     "id": format!("grok-plan-{}", self.plan_count), "type":"grokProgress", "text":plan
                 }}))?;
+                if self.context.bot {
+                    self.context.emit("piPlan", json!({"steps":steps}))?;
+                }
                 self.last_plan = plan;
             }
             _ => {}
@@ -1076,14 +1086,15 @@ impl FileScope<'_> {
                 .map(|id| json!({"outcome":{"outcome":"selected","optionId":id}}))
         };
         let authorization = (|| {
-            if tool["kind"] != "edit"
-                || !matches!(native_file_operation(tool), Some("edit" | "write"))
-            {
-                return Err(denied("permission_denied", "工具不在本轮授权范围内。"));
-            }
+            let reading = match (tool["kind"].as_str(), native_file_operation(tool)) {
+                (Some("read"), Some("read")) => true,
+                (Some("edit"), Some("edit" | "write")) => false,
+                _ => return Err(denied("permission_denied", "工具不在本轮授权范围内。")),
+            };
             let files = files.ok_or_else(read_only)?;
             let path = self.relative(&tool_meta(tool)["input"]["path"])?;
-            if files.target(&path)?.mode() != ProjectMode::Edit {
+            let target = files.target(&path)?;
+            if !reading && target.mode() != ProjectMode::Edit {
                 return Err(read_only());
             }
             option("allow_once").ok_or_else(|| {
@@ -1130,6 +1141,9 @@ impl FileScope<'_> {
             let target = files.target(path.as_ref().map_err(Clone::clone)?)?;
             target.check_baseline(cancel)?;
             if operation == "write" {
+                if target.mode() != ProjectMode::Edit {
+                    return Err(read_only());
+                }
                 let content = params["content"]
                     .as_str()
                     .ok_or_else(|| denied("invalid_content", "文件操作缺少写入内容。"))?;
@@ -1142,6 +1156,13 @@ impl FileScope<'_> {
                 return Ok(json!({}));
             }
             let content = target.read_full()?;
+            if output.context.bot
+                && let Some((project, path)) = files.projects.review_location(&target)
+            {
+                output
+                    .context
+                    .emit("agentFileRead", json!({"projectId":project,"path":path}))?;
+            }
             let start = params["line"].as_u64().unwrap_or(1).saturating_sub(1);
             let count = params["limit"].as_u64().unwrap_or(u32::MAX.into());
             let content: String = content
@@ -1161,7 +1182,7 @@ impl FileScope<'_> {
                             "agentFileWriteFailed",
                             json!({
                                 "path":path.as_ref().ok().map(RelPath::as_str),
-                                "reason":error.message
+                                "reason":error.message,"errorCode":ToolIssue::from(error.clone()).code
                             }),
                         )?;
                     }
@@ -1196,22 +1217,24 @@ impl FileAccess<'_> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run(
     mut runtime: Runtime,
-    data_dir: &Path,
-    run_id: &str,
-    project_root: &Path,
-    edit: Option<(&[Workspace], &str)>,
-    excluded: &[PathBuf],
-    scope_identity: &str,
-    request: &str,
-    source_task: &str,
-    spec_path: &str,
-    handoff: Option<&str>,
-    resume: Option<&Session>,
-    effort: Option<ThinkingLevel>,
-    context: &JobContext,
+    turn: super::Turn<'_>,
     mut persist: impl FnMut(Session, Value) -> Result<()>,
     before_prompt: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
+    let super::Turn {
+        data_dir,
+        run_id,
+        project_root,
+        files,
+        excluded,
+        scope_identity,
+        prompt: request,
+        source,
+        handoff,
+        resume,
+        effort,
+        context,
+    } = turn;
     let cancel = &context.cancel;
     if scope_identity.len() != 64 || !scope_identity.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(not_ready("scope", "Grok Build 工程范围标识无法核对"));
@@ -1254,14 +1277,15 @@ pub(super) fn run(
         project_root,
         session_cwd: &cwd,
     };
-    let files = edit
-        .map(|(workspaces, project_id)| {
+    let mode = files.map(|(_, _, mode)| mode);
+    let files = files
+        .map(|(workspaces, project_id, mode)| {
             Projects::new(
                 workspaces,
                 project_id,
                 data_dir,
                 runtime.installation.profile(),
-                ProjectMode::Edit,
+                mode,
                 excluded,
             )
             .map(|projects| FileAccess {
@@ -1277,7 +1301,7 @@ pub(super) fn run(
         Some(RunOptions {
             model: &runtime.expected_model,
             select_default: runtime.select_default,
-            editable: files.is_some(),
+            mode,
             context,
         }),
         cancel,
@@ -1309,7 +1333,10 @@ pub(super) fn run(
             cancel,
         )?;
         context.trace("grokReady");
-        let source = source::content(&source_root, excluded, source_task, spec_path, cancel)?;
+        let source = source
+            .map(|(task, path)| source::content(&source_root, excluded, task, path, cancel))
+            .transpose()?
+            .flatten();
         persist(
             Session {
                 id: id.clone(),
@@ -1319,7 +1346,7 @@ pub(super) fn run(
             },
             json!({
                 "host":"grok", "provider":"xai", "model":runtime.expected_model.id,
-                "version":runtime.installation.version, "thinkingLevel":effort, "readOnly":files.is_none()
+                "version":runtime.installation.version, "thinkingLevel":effort, "readOnly":mode != Some(ProjectMode::Edit)
             }),
         )?;
         context.mark_running()?;

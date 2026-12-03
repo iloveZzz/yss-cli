@@ -85,16 +85,14 @@ fn new_goal(
 
 fn prepare(
     store: &Arc<Mutex<Store>>,
-    cache: &SourceCache,
     spec: &str,
-    source: &str,
+    repo: Repository,
     number: u64,
     goal: Option<LifecycleGoalInput>,
     cancel: &Cancellation,
 ) -> Result<Preparation> {
     let previous = current_binding(&mut *jobs::lock_store(store)?, spec, None)?
         .ok_or_else(|| conflict("请先核对当前已结束的远程轮次"))?;
-    let repo = repository(store, cache, spec, source, cancel)?;
     let old = Connection::open(&previous.repository, cancel)?;
     let before = check_bound(&old, &previous, cancel)?;
     let prior = journal::read(&old, &before, cancel)?;
@@ -171,7 +169,8 @@ pub(super) fn preview(
     goal: Option<LifecycleGoalInput>,
     cancel: &Cancellation,
 ) -> Result<Preview> {
-    Ok(prepare(store, cache, spec, source, number, goal, cancel)?.preview)
+    let repo = repository(store, cache, spec, source, cancel)?;
+    Ok(prepare(store, spec, repo, number, goal, cancel)?.preview)
 }
 
 pub(super) fn open(
@@ -197,12 +196,59 @@ pub(super) fn open(
         }
         return resume(store, spec, &id, cancel);
     }
-    let mut plan = prepare(store, cache, spec, source, number, goal, cancel)?;
-    if plan.previous.next_in_flight.is_some() {
-        return Err(conflict("前一轮已有待核对的新轮请求，请先恢复上次提交"));
-    }
+    let repo = repository(store, cache, spec, source, cancel)?;
+    let plan = prepare(store, spec, repo, number, goal, cancel)?;
     if plan.preview.token != token {
         return Err(changed("工单范围或前一轮结果已变化，请重新预览"));
+    }
+    commit(store, spec, id, fingerprint, plan, false, cancel)
+}
+
+pub(super) fn open_automatic(
+    store: &Arc<Mutex<Store>>,
+    spec: &str,
+    repository: Repository,
+    key: &IssueKey,
+    request_id: &str,
+    goal: LifecycleGoalInput,
+    cancel: &Cancellation,
+) -> Result<View> {
+    let id = operation_id(spec, "successor", request_id)?;
+    let fingerprint = hash(&(key, &goal))?;
+    let previous = jobs::lock_store(store)?.record::<Pending>(SUCCESSORS, &id)?;
+    if let Some(previous) = previous {
+        if previous.fingerprint != fingerprint {
+            return Err(conflict("该请求 ID 已用于不同的新轮次输入"));
+        }
+        return resume(store, spec, &id, cancel);
+    }
+    let plan = prepare(store, spec, repository, key.number, Some(goal), cancel)?;
+    if plan.preview.issue.key != *key {
+        return Err(changed("已定位的后继工单身份发生变化"));
+    }
+    commit(store, spec, id, fingerprint, plan, true, cancel)
+}
+
+fn commit(
+    store: &Arc<Mutex<Store>>,
+    spec: &str,
+    id: String,
+    fingerprint: String,
+    mut plan: Preparation,
+    use_reserved: bool,
+    cancel: &Cancellation,
+) -> Result<View> {
+    // The preceding Issue chooses the successor identity. An unbound successor
+    // can still receive an explicitly authorized plan after an interrupted start.
+    let reusable_reservation = use_reserved
+        && !plan.preview.already_bound
+        && plan
+            .prior
+            .current()
+            .and_then(|event| event.proposal.successor.as_ref())
+            == Some(&plan.preview.issue.key);
+    if plan.previous.next_in_flight.is_some() && !reusable_reservation {
+        return Err(conflict("前一轮已有待核对的新轮请求，请先恢复上次提交"));
     }
     let old_repo = plan.previous.repository.clone();
     let before = Connection::open(&old_repo, cancel)?;
@@ -314,11 +360,11 @@ pub(super) fn resume(
         .ok_or_else(|| conflict("尚未读回前一轮绑定"))?;
     match &event.proposal.successor {
         Some(chosen) if chosen == &operation.issue => {
-            save_observation(store, &mut previous, &old_issue, &old_journal)?;
+            save_observation(store, &mut previous, &old_issue, &old_journal, cancel)?;
         }
         Some(chosen) => {
             previous.next_in_flight = None;
-            save_observation(store, &mut previous, &old_issue, &old_journal)?;
+            save_observation(store, &mut previous, &old_issue, &old_journal, cancel)?;
             return Err(changed(&format!(
                 "前一轮已受理后继工单 #{}，本机输入仍保留",
                 chosen.number
@@ -337,7 +383,7 @@ pub(super) fn resume(
                 old_journal,
                 cancel,
             )?;
-            save_observation(store, &mut previous, &issue, &journal)?;
+            save_observation(store, &mut previous, &issue, &journal, cancel)?;
         }
     }
     let next = Connection::open(&operation.destination, cancel)?;
@@ -357,24 +403,81 @@ pub(super) fn resume(
         }
         advance(&next, &issue, &operation.binding, journal, cancel)?
     };
+    activate(
+        store,
+        &mut previous,
+        &next,
+        &issue,
+        &journal,
+        operation.goal,
+        cancel,
+    )
+}
+
+pub(super) fn adopt(
+    store: &Arc<Mutex<Store>>,
+    previous: &mut Binding,
+    connection: &Connection,
+    issue: &Issue,
+    journal: &Journal,
+    cancel: &Cancellation,
+) -> Result<View> {
+    let scope = &journal
+        .current()
+        .ok_or_else(|| conflict("后继工单仍待回读"))?
+        .proposal
+        .scope;
+    if scope.previous.as_ref() != Some(&previous.summary.issue)
+        || scope.source.repository != previous.scope.source.repository
+    {
+        return Err(conflict("后继工单的来源或起点与前一轮不一致"));
+    }
+    let plan = scope
+        .plan
+        .as_ref()
+        .ok_or_else(|| conflict("后继工单仍使用原目标记录，请核对采用版本"))?;
+    let goal = {
+        let mut store = jobs::lock_store(store)?;
+        let file = sources::read_source(store.state(), &previous.spec_id)?;
+        if scope.source.file_digest.as_deref() != Some(&file.digest) {
+            return Err(changed("当前 Spec 内容与后继工单的采用版本不一致"));
+        }
+        let snapshot = service::snapshot_for_spec(&mut store, &previous.spec_id, cancel)?;
+        let spec = sources::spec(store.state(), &previous.spec_id)?;
+        plan.goal(scope, &snapshot, spec, cancel)?
+    };
+    activate(store, previous, connection, issue, journal, goal, cancel)
+}
+
+fn activate(
+    store: &Arc<Mutex<Store>>,
+    previous: &mut Binding,
+    connection: &Connection,
+    issue: &Issue,
+    journal: &Journal,
+    goal: LifecycleGoalInput,
+    cancel: &Cancellation,
+) -> Result<View> {
+    let spec = previous.spec_id.clone();
+    let entry = journal
+        .current()
+        .ok_or_else(|| conflict("后继工单仍待回读"))?;
+    let scope = &entry.proposal.scope;
+    let repository = connection.repository();
     let mut store = jobs::lock_store(store)?;
-    if current_binding(&mut store, spec, None)?
+    if current_binding(&mut store, &spec, None)?
         .is_none_or(|current| current.summary.round != previous.summary.round)
     {
         return Err(changed("本机当前目标已切换，请核对已保存的远程新轮次"));
     }
-    let (_, _, local_round, _, mut effects) = new_goal(
-        &mut store,
-        spec,
-        Some(operation.goal),
-        &operation.destination,
-        cancel,
-    )?;
+    let (_, _, local_round, _, mut effects) =
+        new_goal(&mut store, &spec, Some(goal), repository, cancel)?;
+    adopted::remember(&mut store, &spec, scope)?;
     let mut binding = Binding {
-        spec_id: spec.into(),
+        spec_id: spec.clone(),
         local_round,
-        repository: operation.destination.clone(),
-        scope: operation.scope,
+        repository: repository.clone(),
+        scope: scope.clone(),
         summary: Summary {
             issue: issue.key.clone(),
             round: String::new(),
@@ -395,10 +498,10 @@ pub(super) fn resume(
         evidence_problem: None,
     };
     binding.summary.round = binding.scope.round.clone();
-    binding.apply(&issue, &journal)?;
+    binding.apply(issue, journal)?;
     previous.next_in_flight = None;
     previous.summary.pending = previous.in_flight.is_some() || previous.problem.is_some();
-    for item in [&previous, &binding] {
+    for item in [&*previous, &binding] {
         effects.records.push(RecordWrite {
             kind: BINDINGS.into(),
             id: item.key()?,
@@ -408,10 +511,10 @@ pub(super) fn resume(
         });
     }
     store.write_extensions(&effects)?;
-    let rounds = bindings(&mut store, spec)?;
+    let rounds = bindings(&mut store, &spec)?;
     Ok(view(
         &rounds,
         Some(&binding),
-        Some((&issue, &journal, next.writable)),
+        Some((issue, journal, connection.writable)),
     ))
 }

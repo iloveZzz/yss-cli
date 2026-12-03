@@ -222,12 +222,12 @@ function changePage(direction: 'back' | 'forward') {
         <EmptyMedia variant="icon"><TriangleAlert v-if="sourcesProblem || pageProblem" aria-hidden="true" /><FolderOpen v-else aria-hidden="true" /></EmptyMedia>
         <EmptyTitle>{{ sourcesProblem ? '未能读取仓库来源' : pageProblem ? '原仓库来源已不可用' : '暂无可用的仓库来源' }}</EmptyTitle>
         <EmptyDescription>
-          {{ sourcesProblem?.message || pageProblem?.message || '在「产品与工程」核对已启用工程的 Issue 跟踪仓库或远端地址。' }}
+          {{ sourcesProblem?.message || pageProblem?.message || '在「产品工程」核对已启用工程的 Issue 跟踪仓库或远端地址。' }}
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent class="empty-actions">
         <Button type="button" variant="outline" @click="refreshSources"><RefreshCw aria-hidden="true" />重新读取来源</Button>
-        <Button as-child variant="ghost"><RouterLink to="/projects">产品与工程</RouterLink></Button>
+        <Button as-child variant="ghost"><RouterLink to="/projects">产品工程</RouterLink></Button>
       </EmptyContent>
     </Empty>
   </section>

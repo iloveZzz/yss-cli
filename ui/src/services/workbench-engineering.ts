@@ -70,16 +70,19 @@ export interface HomeRow {
   documents: string
   relations: string
   hints: string
+  readOnly?: boolean
 }
 export interface HomeImport {
   id: string
   root: string
+  name?: string | null
+  projectIds?: string[]
   sourcePath: string
   sourceDigest: string
   rows: HomeRow[]
   warnings: string[]
   requiresReview: boolean
-  bindings?: { entryId: string; rootPath: string; projectId?: string }[]
+  bindings?: { entryId: string; rootPath: string; projectId?: string; available?: boolean; identityMismatch?: boolean }[]
   stale?: boolean
   sourceError?: { message: string; context?: Record<string, unknown> } | null
 }

@@ -972,7 +972,7 @@ impl PlatformApi {
                 self.bundle.clone(),
                 decode(bytes)?,
             )?)?,
-            ("GET", ["api", "homes"]) => integrations::homes(&self.jobs.store)?,
+            ("GET", ["api", "homes"]) => integrations::homes(&self.jobs.store, &self.cancel)?,
             ("GET", ["api", "wiki", "reader-layout"]) => encode(
                 jobs::lock_store(&self.jobs.store)?
                     .record::<WikiReaderLayout>("uiPreference", "wikiReaderLayout")?,

@@ -123,7 +123,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
     </Button>
   </div>
   <Tabs :model-value="group" :unmount-on-hide="false" activation-mode="manual" @update:model-value="selectGroup">
-    <TabsList class="settings-navigation" aria-label="设置分组" moving-indicator>
+    <TabsList class="settings-navigation" aria-label="设置分组">
       <TabsTrigger v-for="item in groups" :key="item.value" :value="item.value">{{ item.label }}</TabsTrigger>
     </TabsList>
     <Alert v-if="error" class="notice error" role="alert" variant="destructive">{{ error }}</Alert>

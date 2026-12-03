@@ -23,7 +23,7 @@ const cursor = shallowRef<number>()
 const now = shallowRef(Date.now())
 const number = new Intl.NumberFormat('zh-CN')
 const money = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'USD', maximumFractionDigits: 5 })
-const labels = { model: '模型调用', tool: '工具调用', wait: '等待' }
+const labels = { model: '模型调用', tool: '工具调用', wait: '等待', request: 'ACP 请求' }
 const outcomes = { completed: '已完成', failed: '失败', stopped: '已停止', unknown: '结果待核对' }
 const duration = computed(() => props.trace ? props.trace.terminal ? props.trace.duration
   : Math.max(props.trace.duration, now.value - new Date(props.trace.job.createdAt).valueOf()) : 0)

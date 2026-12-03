@@ -7,7 +7,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import OriginalIssueLink from './OriginalIssueLink.vue'
-import { issueCandidates, nextRoundSpecVersion, phaseNames, type Decision, type DemoState } from './model'
+import { issueCandidates, nextRoundSpecVersion, phaseNames, targetLabels, type Decision, type DemoState } from './model'
 
 export type DialogMode = 'bind' | 'next' | 'decision' | 'issue' | 'previous' | 'legacy' | 'progress' | 'publish'
 
@@ -29,6 +29,7 @@ const invalid = shallowRef('')
 const isIssueSelection = computed(() => props.mode === 'bind' || props.mode === 'next')
 const isForm = computed(() => isIssueSelection.value || ['decision', 'progress', 'publish'].includes(props.mode))
 const reportRound = computed(() => props.mode === 'previous' ? props.state.previous : props.state.current)
+const candidates = computed(() => issueCandidates[props.state.platform])
 const titles: Record<DialogMode, string> = {
   bind: '绑定远程工单',
   next: '开启独立新轮',
@@ -66,7 +67,7 @@ watch(() => props.open, (open) => {
 function submit() {
   invalid.value = ''
   if (isIssueSelection.value) {
-    const candidate = issueCandidates.find(item => item.issue === candidateIssue.value)
+    const candidate = candidates.value.find(item => item.issue === candidateIssue.value)
     if (!candidate || candidate.inUse || candidate.issue === props.state.current.issue) {
       invalid.value = candidate ? '该工单已关联其他轮次，请选择可用工单。' : '请选择一条范围相符的工单。'
       return
@@ -103,7 +104,7 @@ function submit() {
         <div class="scope-preview">
           <strong>联系人导出</strong>
           <span>第 {{ mode === 'next' ? state.current.number + 1 : state.current.number }} 轮 · {{ mode === 'next' ? nextRoundSpecVersion : state.current.specVersion }} · AC-03、AC-04</span>
-          <span>终点为预发布环境验收</span>
+          <span>{{ targetLabels[mode === 'next' ? 'environment' : state.current.target] }}</span>
           <span v-if="drift && mode === 'decision'">平台观测为已关闭，最近核对结果为{{ phaseNames[state.current.phase] }}。</span>
         </div>
         <div v-if="isIssueSelection" class="field">
@@ -113,7 +114,7 @@ function submit() {
               <SelectValue placeholder="选择已有工单" />
             </SelectTrigger>
             <SelectContent class="agent-select-content pi-sheet">
-              <SelectItem v-for="item in issueCandidates" :key="item.issue" :value="item.issue">
+              <SelectItem v-for="item in candidates" :key="item.issue" :value="item.issue">
                 {{ item.label }}
               </SelectItem>
             </SelectContent>

@@ -325,7 +325,8 @@ fn project_context(
             rules.push_str(&format!("\n工程 {project} 的 AGENTS.md\n{text}\n"));
         }
         let rel = RelPath::new(".agents/skills")?;
-        if !projects.includes(project, &rel)
+        if request.bot
+            || !projects.includes(project, &rel)
             || !matches!(root.inspect(&rel)?, FileSnapshot::Directory { .. })
         {
             continue;
@@ -543,7 +544,9 @@ pub(super) fn run(
     } else if request.read_only {
         bridge::Access::ReadOnly
     } else {
-        bridge::Access::ReadWrite
+        bridge::Access::ReadWrite {
+            shared_lifecycle: request.shared_lifecycle,
+        }
     };
     let bridge = bridge::Bridge::start(
         private.path(),
@@ -588,6 +591,10 @@ pub(super) fn run(
     bridge.configure(&mut command);
     command
         .env("YSS_PI_BOT", if request.bot { "1" } else { "0" })
+        .env(
+            "YSS_PI_SHARED_LIFECYCLE",
+            if request.shared_lifecycle { "1" } else { "0" },
+        )
         .env(
             "YSS_PI_READ_ONLY",
             if request.read_only { "1" } else { "0" },

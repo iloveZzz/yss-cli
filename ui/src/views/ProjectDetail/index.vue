@@ -77,7 +77,7 @@ async function retryProject(event: MouseEvent) {
         <WorkbenchBreadcrumb
           ref="project-heading"
           :title="project.record.name"
-          :ancestors="[{ label: '产品与工程', to: '/projects' }]"
+          :ancestors="[{ label: '产品工程', to: '/projects' }]"
         />
         <p class="path-text">{{ project.record.rootPath }}</p>
       </div>

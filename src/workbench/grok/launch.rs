@@ -97,7 +97,7 @@ pub(super) struct Installation {
 pub(super) struct RunOptions<'a> {
     pub model: &'a PiModel,
     pub select_default: bool,
-    pub editable: bool,
+    pub mode: Option<crate::workbench::agent::ProjectMode>,
     pub context: &'a JobContext,
 }
 
@@ -475,18 +475,26 @@ impl Installation {
             "--deny",
             "WebSearch",
         ]);
-        if run.as_ref().is_some_and(|run| run.editable) {
-            command.args([
+        use crate::workbench::agent::ProjectMode;
+        match run.as_ref().and_then(|run| run.mode) {
+            Some(ProjectMode::Edit) => command.args([
                 "--tools",
                 "todo_write,read_file,write,search_replace",
                 "--allow",
                 "Read",
                 "--allow",
                 "Edit",
-            ]);
-        } else {
-            command.args(["--tools", "todo_write", "--deny", "Read", "--deny", "Edit"]);
-        }
+            ]),
+            Some(_) => command.args([
+                "--tools",
+                "todo_write,read_file",
+                "--allow",
+                "Read",
+                "--deny",
+                "Edit",
+            ]),
+            None => command.args(["--tools", "todo_write", "--deny", "Read", "--deny", "Edit"]),
+        };
         command.args(["agent", "--no-leader"]);
         if let Some(run) = &run
             && !run.select_default

@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { computed, useTemplateRef, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
-import { RefreshCw } from '@lucide/vue'
+import { Check, ChevronDown, FolderKanban, RefreshCw } from '@lucide/vue'
+import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { homeName } from '@/hooks/useWorkbenchHomes'
+import type { HomeImport } from '@/services/workbench-engineering'
 import ControlTooltip from '@/components/ControlTooltip.vue'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { ProjectIcon } from '@/lib/project-icons'
@@ -15,8 +19,11 @@ const props = defineProps<{
   compact: boolean
   loading: boolean
   error: boolean
+  homes?: readonly HomeImport[]
+  selectedHomeId?: string
+  homeLabel?: string
 }>()
-const emit = defineEmits<{ retry: [] }>()
+const emit = defineEmits<{ retry: []; selectHome: [id: string] }>()
 const rail = useTemplateRef<HTMLElement>('rail')
 const tooltipSide = computed(() => props.compact ? 'bottom' : 'right')
 
@@ -46,6 +53,26 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
 
 <template>
   <nav id="workbench-project-rail" ref="rail" class="project-rail" :data-compact="compact" aria-label="工程快捷导航">
+    <DropdownMenu v-if="homes">
+      <DropdownMenuTrigger as-child>
+        <Button type="button" variant="ghost" class="home-switcher"
+          :aria-label="'切换产品 Home · ' + (homeLabel || '全部项目')" :title="homeLabel || '全部项目'">
+          <FolderKanban :size="18" aria-hidden="true" />
+          <ChevronDown :size="12" aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent :side="compact ? 'bottom' : 'right'" align="start" class="min-w-44 max-w-64">
+        <DropdownMenuItem role="menuitemradio" :aria-checked="!selectedHomeId" @select="emit('selectHome', '')">
+          <Check v-if="!selectedHomeId" :size="14" aria-hidden="true" />
+          全部项目
+        </DropdownMenuItem>
+        <DropdownMenuItem v-for="home in homes" :key="home.id"
+          role="menuitemradio" :aria-checked="selectedHomeId === home.id" @select="emit('selectHome', home.id)">
+          <Check v-if="selectedHomeId === home.id" :size="14" aria-hidden="true" />
+          <span class="break-all">{{ homeName(home) }}</span>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
     <span class="project-rail-title" aria-hidden="true">工程</span>
     <ul v-if="shortcuts.length" class="project-shortcuts">
       <li v-for="{ project, name, path, avatar } in shortcuts" :key="project.id">
@@ -100,6 +127,13 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
   background: var(--workbench-glass-chrome);
   -webkit-backdrop-filter: var(--workbench-glass-blur);
   backdrop-filter: var(--workbench-glass-blur);
+}
+.home-switcher {
+  flex: none;
+  inline-size: 44px;
+  block-size: 44px;
+  gap: 3px;
+  padding-inline: 4px;
 }
 .project-rail-title {
   flex: none;

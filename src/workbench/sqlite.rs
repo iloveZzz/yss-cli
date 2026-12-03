@@ -1174,7 +1174,8 @@ impl Database {
         self.read_job_events(
             "SELECT id,kind,payload,created_at FROM job_events WHERE job_id=?1 AND id>?2 AND id<=?3
               AND kind IN ('botModelCall','botToolStarted','botToolCompleted','botToolFinished','piTool',
-                           'piPlan','inputRequested','botQuestionResult','piUsage','piStatus','status','piPhase','finished')
+                           'piPlan','inputRequested','botQuestionResult','piUsage','piStatus','acpConfiguration',
+                           'agentDispatching','status','piPhase','finished')
               ORDER BY id LIMIT 200",
             job_id,
             after,
@@ -1212,7 +1213,7 @@ impl Database {
         })
         .collect()
     }
-    pub(crate) fn file_write_events(
+    pub(crate) fn file_activity_events(
         &self,
         job_id: &str,
     ) -> Result<Vec<(String, serde_json::Value)>> {
@@ -1220,7 +1221,7 @@ impl Database {
             .connection
             .prepare(
                 "SELECT kind,payload FROM job_events WHERE job_id=?1 AND (
-                kind IN ('agentFileWritten','agentFileWriteFailed')
+                kind IN ('agentFileRead','agentFileWritten','agentFileWriteFailed')
                 OR (kind='item/completed' AND json_extract(payload,'$.item.type')='fileChange')
                 OR (kind='piTool' AND json_extract(payload,'$.status')='failed'
                     AND json_extract(payload,'$.operation') IN ('write','edit'))) ORDER BY id",

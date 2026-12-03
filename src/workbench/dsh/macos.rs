@@ -545,20 +545,23 @@ pub(super) fn run(
     }
     let home = RunHome::create()?;
     let cancel = &turn.context.cancel;
-    let mut edit = turn
-        .edit
-        .map(|(workspaces, project)| {
+    let mut files = turn
+        .files
+        .map(|(workspaces, project, mode)| {
             let projects = Projects::new(
                 workspaces,
                 project,
                 turn.data_dir,
                 &runtime.installation.profile,
-                ProjectMode::Edit,
+                mode,
                 turn.excluded,
             )?;
-            EditServer::start(projects, turn.context)
+            EditServer::start(projects, mode, turn.context)
         })
         .transpose()?;
+    let read_only = turn
+        .files
+        .is_none_or(|(_, _, mode)| mode == ProjectMode::Read);
     turn.context
         .set_pi_phase(crate::workbench::jobs::PiPhase::CheckRuntime)?;
     let mut acp = launch(
@@ -567,12 +570,12 @@ pub(super) fn run(
         turn.project,
         Some(&sessions),
         turn.excluded,
-        edit.as_ref().map(|server| server.port),
+        files.as_ref().map(|server| server.port),
         cancel,
         Some(turn.context),
     )?;
     let result = (|| {
-        let servers: Vec<_> = edit.iter().map(EditServer::descriptor).collect();
+        let servers: Vec<_> = files.iter().map(EditServer::descriptor).collect();
         let mut session = if let Some(prior) = turn.resume {
             if prior.identity != runtime.installation.identity
                 || prior.scope_identity != turn.scope_identity
@@ -640,14 +643,14 @@ pub(super) fn run(
                 scope_identity: turn.scope_identity.into(),
             },
             json!({"host":"dsh","provider":actual.provider,"model":actual.id,"version":runtime.installation.version,
-                "thinkingLevel":levels(&session).1,"readOnly":edit.is_none()}),
+                "thinkingLevel":levels(&session).1,"readOnly":read_only}),
         )?;
         turn.context.mark_running()?;
-        if let Some(server) = &edit {
+        if let Some(server) = &files {
             server.arm();
         }
         let outcome = prompt(&mut acp, &id, &turn);
-        drop(edit.take());
+        drop(files.take());
         if !cancel.is_cancelled() {
             let _ = acp.request(
                 "session/close",
@@ -657,7 +660,7 @@ pub(super) fn run(
         }
         outcome
     })();
-    drop(edit);
+    drop(files);
     acp.stop()?;
     let terminal = result?;
     turn.context.mark_agent_settled()?;
@@ -670,12 +673,14 @@ enum PromptEnd {
     StoppedLocally,
     ModelLimit,
     Refused,
+    Failed(YssError),
 }
 
 impl PromptEnd {
     fn result(self) -> Result<()> {
         match self {
             Self::Completed => Ok(()),
+            Self::Failed(error) => Err(error),
             Self::Cancelled => Err(YssError::new(
                 ErrorCode::Cancelled,
                 "DeepSeek Harness 已确认停止",
@@ -750,7 +755,7 @@ fn prompt(acp: &mut Acp, id: &str, turn: &Turn<'_>) -> Result<PromptEnd> {
         };
         if frame["id"] == request && frame.get("method").is_none() {
             if let Some(error) = frame.get("error") {
-                return Err(remote_error(error));
+                return Ok(PromptEnd::Failed(remote_error(error)));
             }
             let end = match frame["result"]["stopReason"].as_str() {
                 Some("end_turn") => PromptEnd::Completed,
@@ -845,8 +850,15 @@ fn prompt(acp: &mut Acp, id: &str, turn: &Turn<'_>) -> Result<PromptEnd> {
                         .map(|path| path.as_str().to_owned())
                 })
                 .or_else(|| old["displayPath"].as_str().map(str::to_owned));
-            let failure = (status == "failed")
-                .then(|| tools::diagnose(update, title, operation, turn.edit.is_none()));
+            let failure = (status == "failed").then(|| {
+                tools::diagnose(
+                    update,
+                    title,
+                    operation,
+                    turn.files
+                        .is_none_or(|(_, _, mode)| mode == ProjectMode::Read),
+                )
+            });
             let next = json!({"toolCallId":call,"status":status,"message":title,
                 "operation":operation,"displayPath":path,
                 "error":failure.map(|failure| failure.message),

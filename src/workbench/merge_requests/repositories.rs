@@ -25,7 +25,7 @@ use std::{
 mod cache;
 mod issue_sources;
 pub(in crate::workbench) use cache::SourceCache;
-pub(in crate::workbench) use issue_sources::{discover_issues, lifecycle_labels};
+pub(in crate::workbench) use issue_sources::{discover_issues, lifecycle_labels, read_tracker};
 
 const PREFERENCES: &str = "mergeRequestSources";
 const PREFERENCE_ID: &str = "selection";

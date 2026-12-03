@@ -107,6 +107,8 @@ pub struct AgentStartRequest {
     pub expected_goal_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     goal_expectation: Option<GoalExpectation>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    shared_lifecycle: bool,
 }
 
 impl AgentStartRequest {
@@ -1668,6 +1670,7 @@ pub fn start(manager: Arc<JobManager>, mut request: AgentStartRequest) -> Result
         }
         (projects, prior, spec, title, protected, fork)
     };
+    admission::verify_home_projects(&manager.store, &spec, &request, &cancel)?;
     let fork = native_fork::verify_expected(fork_target, &request, &cancel)?;
     let roots: Vec<_> = projects
         .iter()
@@ -2154,7 +2157,7 @@ fn local_task_results(store: &mut Store, run_id: &str, source_job_id: &str) -> R
         .collect())
 }
 
-enum AgentRuntime {
+pub(super) enum AgentRuntime {
     Pi(PiRuntime),
     Grok(grok::Runtime),
     Dsh(dsh::Runtime),
@@ -2342,6 +2345,19 @@ fn execute(
         excluded_projects.extend(fork.excluded_paths()?);
     }
 
+    if request.shared_lifecycle {
+        if request.read_only || fork.is_some() || queued || host != AgentHost::Pi {
+            return Err(invalid("共享生命周期需要直接发起有写权限的 Pi 续办"));
+        }
+        super::issue_lifecycle::authorize_agent(
+            &mut store,
+            &context.id,
+            &run.id,
+            &spec.id,
+            &request.project_ids,
+            &context.cancel,
+        )?;
+    }
     progress_agent::apply_binding(&mut run, binding.as_ref());
     let mut run_event = json!({
         "runId": run.id, "resumed": resumed, "host": run.host, "workspaceMode": run.workspace_mode,
@@ -2378,6 +2394,8 @@ fn execute(
     let mut boundary_pins = None;
     let work = (|| -> Result<Value> {
         if let Some(version) = bound_version
+            && request.shared_lifecycle
+            && !request.read_only
             && fork.is_none()
             && let Some(receipt) = super::issue_lifecycle::reconcile_authorized(
                 &context.store,
@@ -2677,6 +2695,24 @@ fn execute(
         if host == AgentHost::Pi && fork.is_none() {
             instructions.push_str(&progress_agent::run_context(&run, binding.as_ref()));
         }
+        if request.shared_lifecycle {
+            instructions.push_str(concat!(
+                "\n用户已授权在当前 Spec 的项目 tracker 中共享推进。spec_lifecycle 的 payload 使用工具定义的结构化对象。先读取，payload 为 {\"kind\":\"read\"}。\n",
+                "有在办共享记录时用 {\"kind\":\"start\"} 接手该轮，复用已有步骤。首次启动时，提供 goal 的 specId、specDigest、scope、target、stages、participants、acceptanceRefs 和 steps。\n",
+                "依据已采用 Spec 和用户授权的范围分析步骤。步骤需要 id、stage、title、dependsOn 和 acceptanceRefs，可选择已获授权工程的 projectId。",
+                "stages 提供 stage、applicable 和 reason，participants 提供 projectId、role 和 label。\n",
+                "终点使用实际目标 local、merged、environment 或 handoff，并提供 label，分支或环境目标提供 reference。终点待定时用 pending，继续独立步骤。\n",
+                "有证据表明原轮已结束且用户授权独立的下一轮时，用 start 提交新轮 goal。\n",
+                "工单决定的 version 是十进制字符串。read 在 lifecycle.version 返回它，start、setTarget、updatePlan、verify 在顶层 version 返回它。后续决策沿用这次回读的值。\n",
+                "补录终点的请求形状为 {\"kind\":\"setTarget\",\"version\":\"本次回读的工单版本\",\"target\":{\"kind\":\"handoff\",\"label\":\"规格交接\"}}。调整步骤时用 updatePlan 提交 version 和完整 steps。\n",
+                "报告事实的请求只含 kind=report 和 input。input 提供 id、specId、goalVersion、specDigest、stage、role、progress、validity 和 summary，按实际情况提供 projectId、scopeRefs、versions、evidence 和 inputPaths。\n",
+                "报告采用 start 返回的顶层 goalVersion 和 specDigest。在 scopeRefs 中用 step:<id> 关联具体步骤，并保留实际验收编号。\n",
+                "执行检查前用 observeInputs 提供 projectId 和工程相对 paths，采集实际输入。上报时将返回的 inputs 放入 inputPaths 数组，version 放入 versions 数组。若输入已变化，重新采集并检查。\n",
+                "多个步骤同阶段、同工程并采用同一批凭据时，一条报告的 scopeRefs 可包含多个 step:<id>。\n",
+                "已确认的规格交接用 handoff 类型的实际通过凭据。分支合并与环境验收上报 delivery 阶段的实际通过凭据及版本。\n",
+                "确认前置步骤已核实再开展其下游工作。共享范围、业务决定和其他操作仍按原授权处理。只查阅或分析时调用 read。\n",
+            ));
+        }
         verify_repository_keys(&request, host, &run.workspaces, &context.cancel)?;
         if host == AgentHost::Pi {
             run.status = "running".into();
@@ -2729,6 +2765,7 @@ fn execute(
             AgentRuntime::Pi(pi) => agent_protocol::run(
                 RunRequest {
                     bot: false,
+                    shared_lifecycle: request.shared_lifecycle,
                     runtime: pi,
                     data_dir: &data_dir,
                     run_id: &run.id,
@@ -2794,8 +2831,11 @@ fn execute(
                     run_id: &run.id,
                     project: Path::new(&cwd),
                     excluded: &excluded_projects,
-                    edit: (!request.read_only)
-                        .then_some((run.workspaces.as_slice(), spec.project_id.as_str())),
+                    files: (!request.read_only).then_some((
+                        run.workspaces.as_slice(),
+                        spec.project_id.as_str(),
+                        ProjectMode::Edit,
+                    )),
                     scope_identity: acp_scope_at_launch.as_ref().expect("ACP scope").as_str(),
                     prompt: &instructions,
                     resume: run.dsh_session.as_ref(),
@@ -2823,30 +2863,31 @@ fn execute(
             )?,
             AgentRuntime::Grok(grok) => grok::run(
                 grok,
-                &data_dir,
-                &run.id,
-                Path::new(&cwd),
-                (!request.read_only)
-                    .then_some((run.workspaces.as_slice(), spec.project_id.as_str())),
-                &excluded_projects,
-                acp_scope_at_launch
-                    .as_ref()
-                    .expect("Grok project scope captured")
-                    .as_str(),
-                &instructions,
-                &request.prompt,
-                &spec.source_path,
-                request
-                    .handoff
-                    .as_ref()
-                    .map(|handoff| handoff.context.as_str()),
-                run.grok_session.as_ref(),
-                request.thinking_level.or_else(|| {
-                    remembered_thinking().and_then(|(model, effort)| {
-                        (request.expected_model.as_ref() == Some(&model)).then_some(effort)
-                    })
-                }),
-                &context,
+                grok::Turn {
+                    data_dir: &data_dir,
+                    run_id: &run.id,
+                    project_root: Path::new(&cwd),
+                    files: (!request.read_only).then_some((
+                        run.workspaces.as_slice(),
+                        spec.project_id.as_str(),
+                        ProjectMode::Edit,
+                    )),
+                    excluded: &excluded_projects,
+                    scope_identity: acp_scope_at_launch.as_ref().expect("ACP scope").as_str(),
+                    prompt: &instructions,
+                    source: Some((&request.prompt, &spec.source_path)),
+                    handoff: request
+                        .handoff
+                        .as_ref()
+                        .map(|handoff| handoff.context.as_str()),
+                    resume: run.grok_session.as_ref(),
+                    effort: request.thinking_level.or_else(|| {
+                        remembered_thinking().and_then(|(model, effort)| {
+                            (request.expected_model.as_ref() == Some(&model)).then_some(effort)
+                        })
+                    }),
+                    context: &context,
+                },
                 |session, settings| {
                     let mut store = lock_store(&context.store)?;
                     let mut latest = load(&mut store, &run_id)?;
@@ -3640,7 +3681,7 @@ pub(super) fn round_file_changes(
                 None
             }
         };
-        (run, store.file_write_events(job_id)?)
+        (run, store.file_activity_events(job_id)?)
     };
     let legacy_dsh_read_only = run
         .as_ref()

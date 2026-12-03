@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import { useEventListener, useMediaQuery, usePreferredReducedMotion } from '@vueuse/core'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
@@ -17,6 +17,7 @@ import { useGlassHighlight } from '@/hooks/useGlassHighlight'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { provideWorkbenchMotion, useWorkbenchWaitMotion } from '@/hooks/useWorkbenchMotion'
 import { provideWorkbenchRefreshAction, provideWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
+import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { useQuestionReviewDeadline } from '@/hooks/useQuestionReviewDeadline'
 import { failedRoute, pendingRoute, retryFailedRoute } from '@/router'
 import { projectDestination, projectSection, singleProject } from '@/router/project-navigation'
@@ -32,6 +33,8 @@ const { snapshot, loading, error, expired, refresh, startChanges, stopChanges, c
 const routeReads = provideWorkbenchRouteReads()
 const { catalog, catalogLoading, catalogError, refreshCatalog } = useWorkbenchCatalog()
 const route = useRoute()
+const router = useRouter()
+const { homes, selectedHomeId, homeProjectIds, homeLabel, refreshHomes, selectHome } = useWorkbenchHomes()
 const wikiWorkspace = computed(() => route.name === 'project-wiki' || route.name === 'home-wiki')
 const lightweight = computed(() => route.meta.lightweight === true)
 const specDetail = computed(() => route.meta.specDetail === true)
@@ -42,12 +45,12 @@ useQuestionReviewDeadline(() => {
 }, refresh)
 const { scopeOptions, preferredSpecId } = useAgentScope()
 const agentTarget = computed(() => {
-  if (lightweight.value && !specDetail.value) return '/agent'
+  if (selectedHomeId.value || (lightweight.value && !specDetail.value)) return '/agent'
   const current = route.params.specId
   const specId = scopeOptions.value.find((option) => option.value === current)?.value ?? preferredSpecId.value
   return specId ? { name: 'agent-workbench', params: { specId } } : '/agent'
 })
-const piWorkspace = computed(() => route.meta.piWorkspace === true)
+const conversationWorkspace = computed(() => route.meta.conversationWorkspace != null)
 const terminalOpen = terminalPanelOpenUrl()
 const nativeLayout = shallowRef(terminalOpen ? initialTerminalLayout() : undefined)
 const terminalMode = computed(() => nativeLayout.value?.mode ?? 'hidden')
@@ -64,7 +67,7 @@ const staticGlass = useMediaQuery('(prefers-reduced-transparency: reduce), (pref
 const { moveGlassHighlight, clearGlassHighlight } = useGlassHighlight(() => preferredMotion.value === 'no-preference' && !staticGlass.value)
 watch(staticGlass, clearGlassHighlight)
 // Resolving the Agent entry to a Spec keeps the same animated surface.
-const pageMotionKey = computed(() => piWorkspace.value ? 'pi-workspace' : route.path)
+const pageMotionKey = computed(() => route.meta.conversationWorkspace === 'agent' ? 'ai-agent' : route.path)
 const surface = useTemplateRef<HTMLElement>('surface')
 let pageMotion: Animation | undefined
 let railObserver: ResizeObserver | undefined
@@ -81,6 +84,14 @@ const projects = computed(() => {
   return records ?? []
 })
 const section = computed(() => projectSection(route))
+const homeSection = computed(() => section.value === '/projects' || section.value === '/specs')
+const homeSwitcher = computed(() => homeSection.value && (!!homes.value?.length || !!selectedHomeId.value))
+const homeRoute = computed(() => homeSection.value || route.meta.conversationWorkspace === 'agent')
+function switchHome(id: string) {
+  if (selectedHomeId.value === id) return
+  selectHome(id)
+  if (section.value && route.path !== section.value) void router.push({ path: section.value })
+}
 const routeProjectScope = computed(() =>
   (typeof route.params.projectId === 'string' ? route.params.projectId : singleProject(route.query.project)) ?? ''
 )
@@ -95,12 +106,17 @@ const currentProjectId = computed(() => {
 const currentProject = computed(() => projects.value.find((project) => project.id === currentProjectId.value))
 const targetForProject = (id: string) => section.value ? projectDestination(section.value, id) : route.path
 const projectArt = computed(() => projectAppearance(projects.value))
+const recentProjects = computed(() => {
+  const ids = homeSection.value ? homeProjectIds.value : undefined
+  if (!ids) return projectArt.value.recentProjects
+  return projectAppearance(projects.value.filter(project => ids.includes(project.id))).recentProjects
+})
 const projectRailLoading = computed(() =>
   !expired.value && (catalogLoading.value || (!catalog.value && !snapshot.value && !catalogError.value))
 )
 const projectRailError = computed(() => !expired.value && !!catalogError.value && !catalog.value && !snapshot.value)
 const hasProjectRail = computed(() =>
-  !!section.value && (!!currentProject.value || projectArt.value.recentProjects.length > 0 || projectRailLoading.value || projectRailError.value)
+  !!section.value && (homeSwitcher.value || !!currentProject.value || recentProjects.value.length > 0 || projectRailLoading.value || projectRailError.value)
 )
 const routeReady = computed(() => route.matched.length > 0)
 const snapshotTargetReady = computed(() => {
@@ -111,7 +127,7 @@ const snapshotTargetReady = computed(() => {
     (!specId || value.specs.some((spec) => spec.record.id === specId))
 })
 const availableRoute = computed(() =>
-  routeReady.value && (lightweight.value || snapshotTargetReady.value || piWorkspace.value || /^\/(settings|jobs)(\/|$)/.test(route.path))
+  routeReady.value && (lightweight.value || snapshotTargetReady.value || conversationWorkspace.value || /^\/(settings|jobs)(\/|$)/.test(route.path))
 )
 const refreshLoading = computed(() => !!routeReads.value?.busy.value || (!lightweight.value && loading.value))
 const refreshDisabled = computed(() => refreshLoading.value || !!refreshAction.value || expired.value)
@@ -124,7 +140,7 @@ const readAt = computed(() => {
 const navigationBusy = useDelayedBusy(() => !!pendingRoute.value && availableRoute.value, () => 160)
 const navigationProgress = useTemplateRef<InstanceType<typeof Progress>>('navigation-progress')
 const navigationMotion = useWorkbenchWaitMotion(navigationBusy, () => navigationProgress.value?.$el, feedbackMotion)
-const showPageRefresh = useDelayedBusy(() => manualRefreshBusy.value && !expired.value && !piWorkspace.value && !isHome.value, () => 180)
+const showPageRefresh = useDelayedBusy(() => manualRefreshBusy.value && !expired.value && !conversationWorkspace.value && !isHome.value, () => 180)
 const initialLoading = computed(() =>
   !availableRoute.value &&
   !expired.value &&
@@ -150,7 +166,7 @@ function reportRail() {
   railReportFrame = window.requestAnimationFrame(() => {
     railReportFrame = 0
     const rail = document.getElementById('workbench-rail')
-    if (!rail && !piWorkspace.value) return
+    if (!rail && !conversationWorkspace.value) return
     const projectRail = canExpandRail.value ? document.getElementById('workbench-project-rail') : null
     const width = Math.ceil((rail?.getBoundingClientRect().width ?? 0) + (projectRail?.getBoundingClientRect().width ?? 0))
     if (reportedRailWidth !== width && reportTerminalRailWidth(width)) reportedRailWidth = width
@@ -176,7 +192,7 @@ async function refreshFrom(action: 'manual' | 'retry', event?: MouseEvent) {
   try {
     if (lightweight.value) {
       if (specDetail.value || route.meta.projectDetail === true) await routeReads.value?.refresh()
-      else await Promise.all([routeReads.value?.refresh(), refreshCatalog()])
+      else await Promise.all([routeReads.value?.refresh(), refreshCatalog(), homeRoute.value && route.path !== '/projects' ? refreshHomes() : undefined])
       return
     }
     if (action === 'manual') {
@@ -204,12 +220,12 @@ watch([pageMotionKey, section, routeProjectScope, surface, preferredMotion],
     if (!element?.animate || element !== previousElement || preference !== 'no-preference') return
     const switchingProject = !!area && area === previousArea && scope !== previousScope
     if (key === previousKey && !switchingProject) return
-    const enteringAgent = piWorkspace.value
+    const enteringWorkspace = conversationWorkspace.value
     pageMotion = element.animate(switchingProject ? [{ opacity: .82 }, { opacity: 1 }] : [
-      { opacity: enteringAgent ? .68 : .82, transform: 'translateY(6px)' },
+      { opacity: enteringWorkspace ? .68 : .82, transform: 'translateY(6px)' },
       { opacity: 1, transform: 'none' },
     ], {
-      duration: enteringAgent ? 270 : 210,
+      duration: enteringWorkspace ? 270 : 210,
       easing: 'cubic-bezier(.16, 1, .3, 1)'
     })
   }, { flush: 'post' }
@@ -222,7 +238,10 @@ onMounted(() => {
     observeRail()
   }
 })
-watch([piWorkspace, canExpandRail, hasProjectRail], observeRail, { flush: 'post' })
+watch([conversationWorkspace, canExpandRail, hasProjectRail], observeRail, { flush: 'post' })
+watch(homeRoute, (usesHome) => {
+  if (usesHome && route.path !== '/projects') void refreshHomes()
+}, { immediate: true })
 watch([routeReady, lightweight], ([ready, compact]) => {
   requireSnapshot(ready && !compact)
 }, { immediate: true })
@@ -269,7 +288,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
     >
       <a v-show="!terminalMaximized" class="skip-link" href="#main" @click.prevent="focusMain">跳到主内容</a>
       <WorkbenchRail
-        v-if="!piWorkspace"
+        v-if="!conversationWorkspace"
         :collapsed="railCollapsed"
         :can-toggle="canExpandRail"
         :agent-target="agentTarget"
@@ -282,9 +301,13 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
         @toggle-collapse="railPreference = !railCollapsed"
       />
       <WorkbenchProjectRail
-        v-if="!piWorkspace && hasProjectRail"
+        v-if="!conversationWorkspace && hasProjectRail"
         v-show="!terminalMaximized || canExpandRail"
-        :recent-projects="projectArt.recentProjects"
+        :recent-projects="recentProjects"
+        :homes="homeSwitcher ? homes ?? [] : undefined"
+        :selected-home-id="selectedHomeId"
+        :home-label="homeLabel"
+        @select-home="switchHome"
         :icon-for="projectArt.iconFor"
         :target-for="targetForProject"
         :current-project="currentProject"
@@ -295,7 +318,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
       />
       <main
         id="main"
-        :class="[piWorkspace ? 'pi-main' : 'main', { 'main-wiki': wikiWorkspace }]"
+        :class="[conversationWorkspace ? 'pi-main' : 'main', { 'main-wiki': wikiWorkspace }]"
         :inert="terminalMaximized"
         :aria-hidden="terminalMaximized ? 'true' : undefined"
         tabindex="-1"
@@ -312,7 +335,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
           <AlertTitle>会话已失效</AlertTitle>
           <AlertDescription>请从终端重新打开完整工作台链接。当前输入仍保留。</AlertDescription>
         </Alert>
-        <Alert v-else-if="error && !piWorkspace && !lightweight" variant="destructive" class="notice error">
+        <Alert v-else-if="error && !conversationWorkspace && !lightweight" variant="destructive" class="notice error">
           <AlertTitle>{{ error }}</AlertTitle>
           <AlertDescription v-if="snapshot">显示上次快照 {{ dateLabel(snapshot.readAt) }}</AlertDescription>
           <Button
@@ -325,7 +348,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
             {{ refreshAction?.type === 'retry' ? '重试中…' : '重试读取' }}
           </Button>
         </Alert>
-        <Alert v-if="!expired && changesError && !piWorkspace" class="notice warning" role="status">
+        <Alert v-if="!expired && changesError && !conversationWorkspace" class="notice warning" role="status">
           {{ changesError }}
         </Alert>
         <Alert v-if="!expired && failedRoute" variant="destructive" class="notice error">
@@ -340,13 +363,13 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
         <div v-if="initialLoading" class="app-loading">
           <LoadingSkeleton :variant="initialLayout" :rows="3" label="正在读取本机工作台…" />
         </div>
-        <div v-if="availableRoute && (!piWorkspace || !expired)" ref="surface" class="workbench-view">
+        <div v-if="availableRoute && (!conversationWorkspace || !expired)" ref="surface" class="workbench-view">
           <RouterView />
         </div>
         <Empty v-else-if="!initialLoading && !loading && !error && !expired && !failedRoute">
           <EmptyHeader><EmptyTitle>尚未读取工作台</EmptyTitle></EmptyHeader>
         </Empty>
-        <footer v-if="readAt && !piWorkspace && !isHome" class="page-footer">最近读取 {{ dateLabel(readAt) }}</footer>
+        <footer v-if="readAt && !conversationWorkspace && !isHome" class="page-footer">最近读取 {{ dateLabel(readAt) }}</footer>
       </main>
     </div>
     <ReaderFind />

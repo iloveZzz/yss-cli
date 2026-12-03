@@ -67,6 +67,15 @@ pub(crate) fn read(
         ReportKind::Lifecycle => {
             report["contentStatus"] = json!(spec.content.status);
             report["progress"] = json!(progress);
+            if let Some(remote) = super::session::issue_if_running(data_dir, spec_id, None, None)? {
+                report["remoteLifecycle"] = remote;
+            } else {
+                let store = std::sync::Arc::new(std::sync::Mutex::new(super::store::Store::open(
+                    data_dir,
+                )?));
+                report["remoteLifecycle"] =
+                    super::issue_lifecycle::read(&store, spec_id, None, cancel)?;
+            }
         }
         ReportKind::Recommendation => {
             let recommendations = recommendations(&snapshot, spec, active, progress);
@@ -509,6 +518,8 @@ pub(super) fn recommendations<'a>(
                         DeliveryTargetKind::Environment => {
                             "核对本轮候选版本与目标环境的实际验证结果后补报"
                         }
+                        DeliveryTargetKind::Pending => "明确本轮完成终点，继续已授权步骤",
+                        DeliveryTargetKind::Handoff => "核对已确认规格版本和实际交接凭据",
                         DeliveryTargetKind::Local => advice.2,
                     };
                 }

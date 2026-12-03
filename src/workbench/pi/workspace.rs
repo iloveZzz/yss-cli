@@ -3,7 +3,7 @@ use crate::fs::alias_key;
 use crate::{
     cancel::Cancellation,
     error::{ErrorCode, Result, YssError},
-    fs::{FileSnapshot, Root, git},
+    fs::{FileSnapshot, Root, RootIdentity, git},
     model::{FileDescriptor, RelPath, RenderedFile, Sha256},
     transaction::{self, Operation},
     workbench::{
@@ -65,6 +65,8 @@ struct Project {
     repository: usize,
     mode: ProjectMode,
     blocked: BTreeSet<String>,
+    bot_files: bool,
+    bot_directories: Option<BTreeMap<String, RootIdentity>>,
 }
 
 pub(in crate::workbench) struct Location<'a> {
@@ -220,7 +222,18 @@ impl Project {
             .blocked
             .iter()
             .any(|p| windows_within(path.as_str(), p));
-        tool_path(path) && !blocked
+        let protected = self.bot_files
+            && path
+                .as_str()
+                .split('/')
+                .any(agent_workspace::protected_file_name);
+        tool_path(path) && !blocked && !protected && self.bot_directories.as_ref().is_none_or(|directories| {
+            directories.iter().any(|(prefix, identity)| {
+                agent_workspace::path_in_folder(path.as_str(), prefix)
+                    && RelPath::new(prefix).ok().and_then(|dir| self.root.inspect(&dir).ok())
+                        .is_some_and(|value| matches!(value, FileSnapshot::Directory { identity: actual } if &actual == identity))
+            })
+        })
     }
 }
 
@@ -282,6 +295,8 @@ impl Projects {
                             modes.get(id).copied().unwrap_or(ProjectMode::Read)
                         }),
                         blocked: BTreeSet::new(),
+                        bot_files: direct.bot_files,
+                        bot_directories: direct.bot_directories.clone(),
                     },
                 );
             }

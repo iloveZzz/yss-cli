@@ -1,22 +1,24 @@
 <script setup lang="ts">
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
+import ModalDialog from '@/components/ModalDialog.vue'
 import WorkbenchErrorAlert from '@/components/WorkbenchErrorAlert.vue'
 import { Card } from '@/components/ui/card'
 import { Alert } from '@/components/ui/alert'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '@/components/ui/table'
-import { reactive, shallowRef, computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { reactive, shallowRef, computed, nextTick, onMounted, ref, useId, watch } from 'vue'
+import { createReusableTemplate } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Separator } from '@/components/ui/separator'
 import { useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
+import { homeName, useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { ApiError, errorFeedback, type ErrorFeedback } from '@/services/workbench'
 import {
-  getHomes,
   importHome,
   bindHome,
   type HomeImport,
@@ -25,17 +27,23 @@ import {
 const { catalog, refreshCatalog } = useWorkbenchCatalog()
 const route = useRoute()
 const router = useRouter()
-const homes = shallowRef<HomeImport[]>([])
-const loading = shallowRef(true)
-const loadError = shallowRef<ErrorFeedback>()
+const { homes, loading, error: loadError, refreshHomes: load, selectHome, activeHome, selectedHomeId } = useWorkbenchHomes()
+const homeEntries = computed(() => homes.value ?? [])
+const activeEntries = computed(() => activeHome.value?.rows.map(row => ({
+  row, binding: activeHome.value?.bindings?.find(binding => binding.entryId === row.id)
+})) ?? [])
 const preview = shallowRef<HomeImport>()
 const manualRows = shallowRef('')
 const manualEntries = ref<HomeRow[]>([])
 const formId = useId()
+const [DefineHomeForm, HomeForm] = createReusableTemplate()
 const sourceFingerprint = shallowRef('')
 const root = shallowRef('')
 const sourcePath = shallowRef('')
-const open = shallowRef(false)
+const editor = shallowRef<'import' | 'binding'>()
+const importOpen = computed(() => editor.value === 'import')
+const bindingOpen = computed(() => editor.value === 'binding')
+const managedHome = shallowRef<HomeImport>()
 const sourceOpen = shallowRef(true)
 const previewHeading = shallowRef<HTMLHeadingElement>()
 const mapping = reactive<Record<string, string>>({})
@@ -51,6 +59,12 @@ const wikiReturn = computed(() => {
   const target = router.resolve(value)
   return target.name === 'project-wiki' ||
     (target.name === 'home-wiki' && target.params.homeId === requestedHome.value) ? target.fullPath : undefined
+})
+const agentReturn = computed(() => {
+  const value = route.query.agentReturn
+  if (typeof value !== 'string' || !/^\/(agent|specs)\//.test(value)) return undefined
+  const target = router.resolve(value)
+  return target.name === 'agent-workbench' || target.name === 'pi-workspace' ? target.fullPath : undefined
 })
 const sourceKey = computed(() =>
   JSON.stringify({ root: root.value, sourcePath: sourcePath.value, mapping })
@@ -68,7 +82,8 @@ const columns = [
   { key: 'git', label: 'Git列' },
   { key: 'documents', label: '资料入口列' },
   { key: 'relations', label: '关系列' },
-  { key: 'hints', label: '定位提示列' }
+  { key: 'hints', label: '定位提示列' },
+  { key: 'access', label: '托管与权限列' }
 ]
 const projectRoots = computed(
   () =>
@@ -77,39 +92,18 @@ const projectRoots = computed(
       root: project.rootPath
     })) ?? []
 )
-let loadingHomes: AbortController | undefined
-async function load() {
-  loadingHomes?.abort()
-  const controller = new AbortController()
-  loadingHomes = controller
-  loading.value = true
-  try {
-    const result = await getHomes(controller.signal)
-    if (controller.signal.aborted) return
-    homes.value = result.homes
-    loadError.value = undefined
-  } catch (cause) {
-    if (!controller.signal.aborted) loadError.value = errorFeedback(cause)
-  } finally {
-    if (loadingHomes === controller) {
-      loadingHomes = undefined
-      loading.value = false
-    }
-  }
-}
 defineExpose({ refreshing: computed(() => loading.value || busy.value), refresh: load })
 onMounted(load)
-onBeforeUnmount(() => loadingHomes?.abort())
 let openedHome = ''
-watch([requestedHome, homes], ([id, entries]) => {
+watch([requestedHome, homeEntries, busy], ([id, entries, pending]) => {
   if (!id) openedHome = ''
-  if (!id || id === openedHome) return
+  if (!id || id === openedHome || pending) return
   const selected = entries.find(entry => entry.id === id)
   if (selected) {
     openedHome = id
     edit(selected)
   }
-})
+}, { immediate: true })
 async function inspect(event: SubmitEvent) {
   if (busy.value) return
   const sourceForm = event.currentTarget as HTMLFormElement
@@ -129,7 +123,7 @@ async function inspect(event: SubmitEvent) {
     )
     setEntries(preview.value)
     sourceFingerprint.value = fingerprint
-    const known = homes.value.find((home) => home.id === preview.value?.id)
+    const known = homeEntries.value.find((home) => home.id === preview.value?.id)
     for (const row of preview.value.rows)
       bindings[row.id] =
         (previous?.root === preview.value.root ? previousBindings[row.id] : '') ||
@@ -138,6 +132,7 @@ async function inspect(event: SubmitEvent) {
     const moveFocus = sourceForm.contains(initialFocus) &&
       (document.activeElement === document.body || sourceForm.contains(document.activeElement))
     sourceOpen.value = false
+    void load()
     if (moveFocus) await nextTick(() => previewHeading.value?.focus())
   } catch (cause) {
     error.value = errorFeedback(cause)
@@ -145,18 +140,21 @@ async function inspect(event: SubmitEvent) {
     action.value = undefined
   }
 }
-function edit(home: HomeImport) {
+function edit(home: HomeImport, event?: MouseEvent) {
+  if (busy.value) return
+  if (event?.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true })
   error.value = undefined
+  notice.value = ''
+  managedHome.value = home
   preview.value = home
   setEntries(home)
   root.value = home.root
   sourcePath.value = home.sourcePath
   sourceFingerprint.value = sourceKey.value
   sourceOpen.value = !!home.stale
-  open.value = true
   for (const row of home.rows)
     bindings[row.id] = home.bindings?.find((item) => item.entryId === row.id)?.rootPath ?? ''
-  void nextTick(() => previewHeading.value?.focus())
+  editor.value = 'binding'
 }
 function setEntries(home: HomeImport) {
   manualEntries.value = structuredClone(home.rows)
@@ -185,7 +183,8 @@ function applyJson() {
           ['id', 'responsibility', 'git', 'documents', 'relations'].every(
             (key) => typeof row[key] === 'string'
           ) &&
-          (row.hints === undefined || typeof row.hints === 'string')
+          (row.hints === undefined || typeof row.hints === 'string') &&
+          (row.readOnly === undefined || typeof row.readOnly === 'boolean')
       )
     )
       throw new Error(
@@ -197,15 +196,25 @@ function applyJson() {
   }
 }
 function beginImport() {
-  if (!open.value) sourceOpen.value = !preview.value
-  open.value = !open.value
+  if (!importOpen.value) sourceOpen.value = !preview.value
+  editor.value = importOpen.value ? undefined : 'import'
 }
 function focusImportTrigger() {
   document.getElementById(`${formId}-trigger`)?.focus()
 }
-function dismissImport() {
-  open.value = false
-  void nextTick(focusImportTrigger)
+function bindingFocusFallback() {
+  return document.getElementById(`${formId}-manage-${managedHome.value?.id}`) ??
+    document.getElementById(`${formId}-trigger`)
+}
+function dismissEditor() {
+  if (bindingOpen.value) {
+    preview.value = undefined
+    error.value = undefined
+    notice.value = ''
+  } else {
+    void nextTick(focusImportTrigger)
+  }
+  editor.value = undefined
 }
 async function reviewRows() {
   if (!preview.value || busy.value) return
@@ -224,6 +233,7 @@ async function reviewRows() {
     )
     setEntries(preview.value)
     notice.value = '已保存人工核对的地图条目，可继续绑定工程。'
+    void load()
   } catch (cause) {
     error.value = errorFeedback(cause)
   } finally {
@@ -237,6 +247,7 @@ async function save() {
     return
   }
   const initialFocus = document.activeElement
+  const savingFromDialog = bindingOpen.value
   let reread = false
   action.value = 'bind'
   error.value = undefined
@@ -249,9 +260,9 @@ async function save() {
         .map((row) => ({ entryId: row.id, rootPath: bindings[row.id]!.trim() }))
     )
     notice.value = 'Home 工程绑定已保存。'
-    preview.value = undefined
-    open.value = false
     await Promise.all([load(), refreshCatalog()])
+    preview.value = undefined
+    editor.value = undefined
   } catch (cause) {
     error.value = errorFeedback(cause)
     if (cause instanceof ApiError &&
@@ -262,7 +273,7 @@ async function save() {
     }
   } finally {
     action.value = undefined
-    if (!open.value) await nextTick(focusImportTrigger)
+    if (!editor.value && !savingFromDialog) await nextTick(focusImportTrigger)
     else if (reread && (document.activeElement === initialFocus || document.activeElement === document.body)) {
       await nextTick(() => document.getElementById(`${formId}-source`)?.focus())
     }
@@ -275,35 +286,36 @@ async function save() {
       <div class="home-heading-copy">
         <h2 id="home-heading">产品 Home</h2>
         <LoadingSkeleton
-          v-if="loading && !homes.length && !open"
+          v-if="loading && !homeEntries.length && !importOpen"
           class="home-heading-loading"
           variant="text"
           :rows="1"
           label="正在读取产品 Home"
         />
-        <p v-else-if="homes.length || open" class="muted">沿用仓库地图，绑定本机工程目录。</p>
+        <p v-else-if="homeEntries.length || importOpen" class="muted">沿用仓库地图，绑定本机工程目录。</p>
         <p v-else-if="!error && !loadError" class="muted">尚未导入仓库地图。</p>
       </div>
+      <Button v-if="agentReturn" as-child variant="ghost"><RouterLink :to="agentReturn">返回 Agent 事项</RouterLink></Button>
       <Button v-if="wikiReturn" as-child variant="ghost"><RouterLink :to="wikiReturn">返回知识库</RouterLink></Button>
       <Button
         :id="`${formId}-trigger`"
         type="button"
         variant="outline"
-        :aria-expanded="open"
+        :aria-expanded="importOpen"
         :aria-controls="formId"
         :disabled="busy"
         @click="beginImport"
-        >{{ open ? '收起导入' : '导入 Home 地图' }}</Button
+        >{{ importOpen ? '收起导入' : '导入 Home 地图' }}</Button
       >
     </div>
-    <Alert v-if="notice" role="status" class="notice">{{ notice }}</Alert>
-    <WorkbenchErrorAlert v-if="error" :feedback="error" />
+    <Alert v-if="notice && !bindingOpen" role="status" class="notice">{{ notice }}</Alert>
+    <WorkbenchErrorAlert v-if="error && !bindingOpen" :feedback="error" />
     <WorkbenchErrorAlert v-if="loadError" :feedback="loadError" />
-    <div v-if="homes.length" class="home-list" :aria-busy="loading">
-      <article v-for="home in homes" :key="home.id" class="home-record">
+    <div v-if="homeEntries.length" class="home-list" :aria-busy="loading">
+      <article v-for="home in homeEntries" :key="home.id" class="home-record">
         <div class="home-record-heading">
           <div class="home-identity">
-            <strong>{{ home.root.split('/').at(-1) }}</strong><span class="row-sub path-text">{{
+            <strong>{{ homeName(home) }}</strong><span class="row-sub path-text">{{
               home.root
             }}</span>
           </div>
@@ -313,16 +325,51 @@ async function save() {
             home.sourceError ? '地图无法读取' : home.requiresReview ? '待核对' : home.stale ? '地图已变化' : '已读取'
           }}</Badge
           ><div class="home-record-actions">
+            <Button type="button" size="sm" :variant="selectedHomeId === home.id ? 'secondary' : 'outline'"
+              :aria-pressed="selectedHomeId === home.id" @click="selectHome(home.id)">
+              {{ selectedHomeId === home.id ? '当前 Home' : '进入 Home' }}
+            </Button>
             <Button as-child variant="ghost"><RouterLink :to="{ name: 'home-wiki', params: { homeId: home.id } }">知识库</RouterLink></Button>
-            <Button type="button" variant="ghost" :disabled="busy" @click="edit(home)">{{
+            <Button :id="`${formId}-manage-${home.id}`" type="button" variant="ghost" aria-haspopup="dialog"
+              :disabled="busy" @click="edit(home, $event)">{{
               home.stale ? '重新核对' : '管理绑定'
             }}</Button>
           </div>
         </div>
-        <Collapsible v-if="home.bindings?.length">
-          <CollapsibleTrigger>查看已绑定工程</CollapsibleTrigger>
+        <Collapsible v-if="selectedHomeId === home.id || home.bindings?.length" v-slot="{ open: membersOpen }">
+          <CollapsibleTrigger>
+            {{ membersOpen ? '收起' : '查看' }}{{ selectedHomeId === home.id ? '关联工程' : '已绑定工程' }}
+          </CollapsibleTrigger>
           <CollapsibleContent>
-            <ul class="binding-list">
+            <div v-if="selectedHomeId === home.id" class="table-scroll home-member-list" tabindex="0"
+              role="region" aria-label="当前 Home 的关联工程">
+              <Table>
+                <TableCaption class="sr-only">关联工程</TableCaption>
+                <TableHeader><TableRow>
+                  <TableHead scope="col">工程</TableHead>
+                  <TableHead scope="col">职责</TableHead>
+                  <TableHead scope="col">本机检出</TableHead>
+                  <TableHead scope="col">状态</TableHead>
+                </TableRow></TableHeader>
+                <TableBody>
+                  <TableRow v-for="{ row, binding } in activeEntries" :key="row.id">
+                    <TableHead scope="row">
+                      <RouterLink v-if="binding?.projectId" :to="'/projects/' + binding.projectId">{{ row.id }}</RouterLink>
+                      <template v-else>{{ row.id }}</template>
+                      <span v-if="row.readOnly" class="row-sub">只读参考</span>
+                    </TableHead>
+                    <TableCell>{{ row.responsibility }}</TableCell>
+                    <TableCell class="path-text">{{ binding?.rootPath || '—' }}</TableCell>
+                    <TableCell>
+                      {{ binding ? (binding.available === false ? '检出不可用' : binding.identityMismatch ? '检出身份不符' : home.stale ? '绑定待核对' : '已绑定') : '未绑定' }}
+                      <Button v-if="!binding || binding.available === false || binding.identityMismatch" type="button" size="sm" variant="ghost"
+                        :aria-label="'绑定 ' + row.id" aria-haspopup="dialog" :disabled="busy" @click="edit(home, $event)">去绑定</Button>
+                    </TableCell>
+                  </TableRow>
+                </TableBody>
+              </Table>
+            </div>
+            <ul v-else class="binding-list">
               <li v-for="binding in home.bindings" :key="binding.entryId">
                 <RouterLink v-if="binding.projectId" :to="`/projects/${binding.projectId}`">{{
                   binding.entryId
@@ -334,9 +381,13 @@ async function save() {
         </Collapsible>
       </article>
     </div>
-    <div v-if="open" :id="formId" class="home-task">
+    <DefineHomeForm>
+      <Alert v-if="bindingOpen && notice" role="status" class="notice">{{ notice }}</Alert>
+      <WorkbenchErrorAlert v-if="bindingOpen && error" :feedback="error" />
       <Collapsible class="source-step" v-model:open="sourceOpen" :unmount-on-hide="false">
-        <CollapsibleTrigger :id="`${formId}-source`">{{ preview ? `地图来源 · ${preview.sourcePath}` : '选择地图来源' }}</CollapsibleTrigger>
+        <CollapsibleTrigger :id="`${formId}-source`" :autofocus="bindingOpen && sourceOpen">{{
+          preview ? `地图来源 · ${preview.sourcePath}` : '选择地图来源'
+        }}</CollapsibleTrigger>
         <CollapsibleContent>
           <form class="form-stack" aria-label="导入 Home" @submit.prevent="inspect">
             <fieldset :disabled="busy" class="plain-fieldset form-stack">
@@ -384,7 +435,9 @@ async function save() {
       <section v-if="preview" class="home-preview" aria-label="核对工程并绑定目录">
         <Separator class="mb-4" />
         <div class="section-heading">
-          <h3 ref="previewHeading" tabindex="-1">{{ preview.requiresReview ? '核对地图条目' : '绑定本机工程' }}</h3>
+          <h3 ref="previewHeading" tabindex="-1" :autofocus="bindingOpen && !sourceOpen">{{
+            preview.requiresReview ? '核对地图条目' : '绑定本机工程'
+          }}</h3>
           <span class="muted">{{ preview.rows.length }} 个条目</span>
         </div>
         <WorkbenchErrorAlert v-if="sourceReadError" :feedback="sourceReadError" />
@@ -551,8 +604,8 @@ async function save() {
             </option>
           </datalist>
           <div class="form-actions">
-            <Button type="button" variant="outline" :disabled="busy" @click="dismissImport"
-              >稍后绑定</Button
+            <Button type="button" variant="outline" :disabled="busy" @click="dismissEditor"
+              >{{ bindingOpen ? '取消' : '稍后绑定' }}</Button
             ><Button type="button" :disabled="busy || !sourceCurrent" @click="save">
               <LoadingIndicator :active="action === 'bind'" />
               {{ action === 'bind' ? '保存中…' : '保存工程绑定' }}
@@ -560,7 +613,20 @@ async function save() {
           </div>
         </template>
       </section>
+    </DefineHomeForm>
+    <div v-if="importOpen" :id="formId" class="home-task-inline">
+      <HomeForm />
     </div>
+    <ModalDialog
+      :model-value="bindingOpen"
+      :title="managedHome ? `管理绑定 · ${homeName(managedHome)}` : '管理绑定'"
+      :busy="busy"
+      :focus-fallback="bindingFocusFallback"
+      class="home-binding-dialog"
+      @update:model-value="dismissEditor"
+    >
+      <HomeForm v-if="bindingOpen" />
+    </ModalDialog>
   </Card>
 </template>
 <style scoped>
@@ -618,6 +684,10 @@ async function save() {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.home-member-list {
+  margin-block-start: 8px;
+}
+.home-member-list .path-text { overflow-wrap: anywhere; }
 .home-count {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -633,7 +703,10 @@ async function save() {
   gap: 18px;
   padding: 6px 0;
 }
-.home-task {
+:global(.workbench-dialog.home-binding-dialog) {
+  width: min(960px, calc(100% - 24px));
+}
+.home-task-inline {
   margin-top: 10px;
   border-top: 1px solid var(--yss-colors-border);
 }

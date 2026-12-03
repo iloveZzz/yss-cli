@@ -1,0 +1,98 @@
+<script setup lang="ts">
+import { computed, nextTick, useId, useTemplateRef } from 'vue'
+import { ArrowLeft, BookMarked, ChevronRight, FileText, Folder, Puzzle, Shield, SlidersHorizontal } from '@lucide/vue'
+import { Button } from '@/components/ui/button'
+import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
+import { botProfiles, type Assistant, type BotConfiguration, type BotProject } from '@/services/workbench-bots'
+import AssistantPreferences, { type PreferenceDraft, type PreferenceSection } from './AssistantPreferences.vue'
+
+const props = defineProps<{ bot: Assistant; busy: boolean; notice: string; configuration?: BotConfiguration;
+  configurationError: string; projects: BotProject[]; currentProject?: string }>()
+const emit = defineEmits<{ saveInstruction: [expected: string, instruction: string]; changed: [];
+  source: [conversation: string, round?: string] }>()
+const draft = defineModel<{ baseline: string; text: string }>('draft')
+const section = defineModel<'' | 'basic' | 'instruction' | PreferenceSection>('section', { required: true })
+const preferences = defineModel<PreferenceDraft>('preferences', { required: true })
+const id = useId()
+const heading = useTemplateRef<HTMLElement>('heading')
+const overview = useTemplateRef<HTMLElement>('overview')
+const saved = computed(() => props.bot.settings.instruction)
+const changed = computed(() => !!draft.value && draft.value.baseline !== saved.value)
+const titles = { basic: '基础与模型', instruction: '指令', memory: '记忆', skills: '技能', permission: '权限', folders: '文件夹' }
+const groups = computed(() => {
+  const options = props.configuration?.options
+  const unknown = props.configurationError ? '读取失败' : '核对中'
+  return [
+    { title: '知识', rows: [
+      { key: 'instruction', icon: FileText, summary: saved.value ? '已配置' : '未配置' },
+      { key: 'memory', icon: BookMarked, summary: options ? '已保存 ' + options.memories.filter(row => row.state === 'saved').length + ' 条' : unknown },
+      { key: 'skills', icon: Puzzle, summary: props.configuration
+        ? '已分配 ' + props.configuration.skills.filter(row => row.enabled).length + ' 个' : unknown }
+    ] },
+    { title: '规则', rows: [
+      { key: 'permission', icon: Shield, summary: options ? (options.permission === 'readOnly' ? '仅只读' : '可申请本轮编辑') : unknown },
+      { key: 'folders', icon: Folder, summary: options ? (Object.keys(options.folders).length ? '已设置目录范围' : '工程默认范围') : unknown }
+    ] }
+  ] as const
+})
+
+function edit(text: string) {
+  draft.value = { baseline: draft.value?.baseline ?? saved.value, text }
+}
+async function open(value: Exclude<typeof section.value, ''>) {
+  section.value = value
+  await nextTick()
+  heading.value?.focus()
+}
+async function back() {
+  const previous = section.value
+  section.value = ''
+  await nextTick()
+  overview.value?.querySelector<HTMLElement>('[data-setting="' + previous + '"]')?.focus()
+}
+function save() {
+  if (draft.value) emit('saveInstruction', saved.value, draft.value.text)
+}
+</script>
+
+<template>
+  <div v-if="!section" ref="overview" class="bot-assistant-options">
+    <Button type="button" variant="outline" class="bot-setting-entry" data-setting="basic" @click="open('basic')">
+      <SlidersHorizontal />基础与模型<ChevronRight class="ms-auto" />
+    </Button>
+    <template v-for="group in groups" :key="group.title">
+      <h3>{{ group.title }}</h3>
+      <div class="bot-setting-group">
+        <Button v-for="item in group.rows" :key="item.key" type="button" variant="ghost" class="bot-setting-entry"
+          :data-setting="item.key" @click="open(item.key)">
+          <component :is="item.icon" />{{ titles[item.key] }}<span class="muted ms-auto">{{ item.summary }}</span><ChevronRight />
+        </Button>
+      </div>
+    </template>
+  </div>
+  <template v-else>
+    <div class="flex items-center gap-2">
+      <Button type="button" size="icon-sm" variant="ghost" aria-label="返回助手设置" @click="back"><ArrowLeft /></Button>
+      <h3 ref="heading" tabindex="-1" class="m-0 text-sm font-semibold">{{ titles[section] }}</h3>
+    </div>
+    <slot v-if="section === 'basic'" />
+    <form v-else-if="section === 'instruction'" class="bot-fields" @submit.prevent="save">
+      <div>
+        <Label :for="id + '-instruction'">角色指令</Label>
+        <Textarea :id="id + '-instruction'" :model-value="draft?.text ?? saved" rows="5" maxlength="16000"
+          @update:model-value="edit(String($event))" />
+      </div>
+      <p class="muted">{{ botProfiles[bot.settings.profile].label }} Profile · {{ botProfiles[bot.settings.profile].description }}</p>
+      <p v-if="changed" role="status" class="bot-notice">指令已更新。当前保存值 · {{ saved || '未填写' }}</p>
+      <p v-if="notice" role="status" class="muted">{{ notice }}</p>
+      <div class="flex flex-wrap justify-end gap-2">
+        <Button type="button" variant="outline" :disabled="!draft || busy" @click="draft = undefined">取消修改</Button>
+        <Button type="submit" :disabled="!draft || busy">{{ changed ? '按最新版本保存' : '保存指令' }}</Button>
+      </div>
+    </form>
+    <AssistantPreferences v-else :assistant-id="bot.id" :section="section" :projects="projects"
+      :current-project="currentProject" v-model:draft="preferences" @changed="emit('changed')"
+      @source="(conversation, round) => emit('source', conversation, round)" />
+  </template>
+</template>

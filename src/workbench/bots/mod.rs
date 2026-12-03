@@ -1,8 +1,12 @@
 mod execution;
+mod lifecycle;
+mod runtime;
+mod settings;
 mod trace;
 pub(super) use execution::ask_question;
 
 use super::{
+    agent::AgentHost,
     agent_protocol::PiModel,
     api::{decode, encode},
     jobs::{self, JobManager, JobRecord},
@@ -47,10 +51,20 @@ impl Profile {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Runtime {
+    host: AgentHost,
     model: Option<PiModel>,
+}
+
+impl Default for Runtime {
+    fn default() -> Self {
+        Self {
+            host: AgentHost::Pi,
+            model: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -74,6 +88,8 @@ struct Assistant {
     version: u64,
     folder_id: Option<String>,
     settings: AssistantSettings,
+    #[serde(default)]
+    archived: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -84,6 +100,12 @@ struct ChannelSettings {
     title: String,
     #[serde(default)]
     instruction: String,
+    #[serde(default)]
+    purpose: String,
+    #[serde(default)]
+    expected_delivery: String,
+    #[serde(default)]
+    member_duties: BTreeMap<String, String>,
     member_ids: Vec<String>,
     default_assistant_id: String,
 }
@@ -95,6 +117,8 @@ struct Channel {
     folder_id: Option<String>,
     settings: ChannelSettings,
     current_id: String,
+    #[serde(default)]
+    archived: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -122,6 +146,10 @@ struct Draft {
     assistant_id: Option<String>,
     #[serde(default)]
     needs_recipient: bool,
+    #[serde(default)]
+    reference: Option<lifecycle::Reference>,
+    #[serde(default)]
+    expected_delivery: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -145,6 +173,10 @@ struct Grant {
     runtime: Runtime,
     #[serde(default)]
     runtime_identity: Option<String>,
+    #[serde(default)]
+    expected_model: Option<PiModel>,
+    #[serde(default)]
+    folder_scope: settings::Scope,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -175,6 +207,46 @@ pub(super) struct Round {
     edit: bool,
     grant_id: Option<String>,
     runtime: Runtime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effective_settings: Option<EffectiveSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reference: Option<lifecycle::Reference>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    expected_delivery: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EffectiveSettings {
+    profile_instruction: String,
+    assistant_instruction: String,
+    channel_instruction: Option<String>,
+    #[serde(default)]
+    memory_count: usize,
+    #[serde(default)]
+    scope: settings::Scope,
+    #[serde(default)]
+    skills: Vec<String>,
+    #[serde(default)]
+    channel_purpose: String,
+    #[serde(default)]
+    member_duty: String,
+}
+
+impl Round {
+    pub(super) fn has_checkout(&self) -> bool {
+        self.checkout.is_some()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GrantBasis {
+    assistant_version: u64,
+    runtime: Runtime,
+    model: Option<PiModel>,
+    #[serde(default)]
+    folder_scope: Option<settings::Scope>,
 }
 
 #[derive(Deserialize)]
@@ -189,11 +261,28 @@ enum Command {
         version: u64,
         id: Option<String>,
         settings: AssistantSettings,
+        #[serde(default)]
+        preserve_instruction: bool,
+        #[serde(default)]
+        source_id: Option<String>,
+        #[serde(default)]
+        source_revision: Option<u64>,
+    },
+    SaveAssistantInstruction {
+        version: u64,
+        id: String,
+        expected_instruction: String,
+        instruction: String,
     },
     SaveChannel {
         version: u64,
         id: Option<String>,
         settings: ChannelSettings,
+    },
+    SetObjectArchived {
+        version: u64,
+        id: String,
+        archived: bool,
     },
     SaveFolder {
         version: u64,
@@ -231,6 +320,10 @@ enum Command {
         assistant_id: Option<String>,
         #[serde(default)]
         select_recipient: bool,
+        #[serde(default)]
+        reference: Option<lifecycle::Reference>,
+        #[serde(default)]
+        expected_delivery: Vec<String>,
     },
     SetRuntime {
         id: String,
@@ -248,6 +341,7 @@ enum Command {
         version: u64,
         assistant_id: String,
         checkout: String,
+        basis: Option<GrantBasis>,
     },
     RevokeEdit {
         id: String,
@@ -363,12 +457,15 @@ fn effective_draft(conv: &Conversation, history: &[JobRecord]) -> (Draft, bool) 
         draft.text.clear();
         draft.assistant_id = None;
         draft.needs_recipient = false;
+        draft.reference = None;
+        draft.expected_delivery.clear();
     }
     (draft, consumed)
 }
 
 fn view(mut conv: Conversation, history: &[JobRecord], config: &Catalog) -> Value {
     conv.draft = effective_draft(&conv, history).0;
+    conv.archived |= lifecycle::owner_archived(config, &conv.owner_id);
     conv.grant = active_grant(&conv, history)
         .filter(|grant| {
             recipient(config, &conv, conv.draft.assistant_id.as_deref()).is_ok_and(|bot| {
@@ -406,12 +503,23 @@ fn recipient<'a>(
         {
             return Err(conflict("点名助手已移出频道，请重新选择"));
         }
-        return assistant(catalog, id);
+        if channel.archived {
+            return Err(conflict("此频道已归档，请恢复后发送"));
+        }
+        let member = assistant(catalog, id)?;
+        if member.archived {
+            return Err(conflict("接手助手已归档，请重新选择在用成员"));
+        }
+        return Ok(member);
     }
     if named.is_some() {
         return Err(sources::invalid("单聊的接手助手由会话决定"));
     }
-    assistant(catalog, &conv.owner_id)
+    let bot = assistant(catalog, &conv.owner_id)?;
+    if bot.archived {
+        return Err(conflict("此助手已归档，请恢复后发送"));
+    }
+    Ok(bot)
 }
 
 fn catalog_view(store: &mut Store) -> Result<Value> {
@@ -457,13 +565,16 @@ fn change_catalog(
     store: &mut Store,
     command: Command,
     pending: &BTreeMap<String, execution::PendingAdmission>,
+    creation: Option<(&str, String)>,
 ) -> Result<Value> {
     let mut state = catalog(store)?;
     let mut records = Vec::new();
     let mut selected = None;
     let expected_version = match command {
         Command::SaveAssistant { version, .. }
+        | Command::SaveAssistantInstruction { version, .. }
         | Command::SaveChannel { version, .. }
+        | Command::SetObjectArchived { version, .. }
         | Command::SaveFolder { version, .. }
         | Command::FoldFolder { version, .. }
         | Command::DeleteFolder { version, .. }
@@ -474,22 +585,42 @@ fn change_catalog(
     version(state.version, expected_version)?;
     match command {
         Command::SaveAssistant {
-            id, mut settings, ..
+            id,
+            mut settings,
+            preserve_instruction,
+            source_id,
+            source_revision,
+            ..
         } => {
             settings.name = label(&settings.name)?;
             settings.title = bounded(&settings.title, MAX_NAME, false)?;
             settings.instruction = bounded(&settings.instruction, MAX_INSTRUCTION, false)?;
-            execution::validate_runtime(&settings.runtime)?;
+            settings.runtime.validate()?;
             if let Some(id) = id {
                 let bot = state
                     .assistants
                     .iter_mut()
                     .find(|bot| bot.id == id)
                     .ok_or_else(|| sources::missing("助手不存在"))?;
+                if bot.archived {
+                    return Err(conflict("请先恢复助手"));
+                }
+                if preserve_instruction {
+                    settings.instruction.clone_from(&bot.settings.instruction);
+                }
                 bot.settings = settings;
                 bot.version += 1;
             } else {
                 let id = fs::unique_id()?;
+                if let Some(source) = source_id {
+                    assistant(&state, &source)?;
+                    records.push(settings::copy_options(
+                        store,
+                        &id,
+                        &source,
+                        source_revision,
+                    )?);
+                }
                 let conv = fresh(&id, "新会话", Some(settings.runtime.clone()))?;
                 selected = Some(conv.id.clone());
                 records.push(write(CONVERSATION, &conv.id, &conv)?);
@@ -498,8 +629,29 @@ fn change_catalog(
                     settings,
                     version: 0,
                     folder_id: None,
+                    archived: false,
                 });
             }
+        }
+        Command::SaveAssistantInstruction {
+            id,
+            expected_instruction,
+            instruction,
+            ..
+        } => {
+            let bot = state
+                .assistants
+                .iter_mut()
+                .find(|bot| bot.id == id)
+                .ok_or_else(|| sources::missing("助手不存在"))?;
+            if bot.settings.instruction != expected_instruction {
+                return Err(conflict("角色指令已有更新，请核对已保存内容和当前草稿"));
+            }
+            if bot.archived {
+                return Err(conflict("请先恢复助手"));
+            }
+            bot.settings.instruction = bounded(&instruction, MAX_INSTRUCTION, false)?;
+            bot.version += 1;
         }
         Command::SaveChannel {
             id, mut settings, ..
@@ -507,19 +659,38 @@ fn change_catalog(
             settings.name = label(&settings.name)?;
             settings.title = bounded(&settings.title, MAX_NAME, false)?;
             settings.instruction = bounded(&settings.instruction, MAX_INSTRUCTION, false)?;
+            settings.purpose = bounded(&settings.purpose, MAX_INSTRUCTION, false)?;
+            settings.expected_delivery =
+                bounded(&settings.expected_delivery, MAX_INSTRUCTION, false)?;
+            settings
+                .member_duties
+                .retain(|id, _| settings.member_ids.contains(id));
+            for duty in settings.member_duties.values_mut() {
+                *duty = bounded(duty, 2048, false)?;
+            }
+            let previous = state
+                .channels
+                .iter()
+                .find(|channel| Some(&channel.id) == id.as_ref());
             let mut seen = std::collections::BTreeSet::new();
             if settings.member_ids.is_empty()
                 || settings.member_ids.len() > 100
-                || !settings
-                    .member_ids
-                    .iter()
-                    .all(|id| seen.insert(id) && assistant(&state, id).is_ok())
+                || !settings.member_ids.iter().all(|id| {
+                    seen.insert(id)
+                        && assistant(&state, id).is_ok_and(|member| {
+                            !member.archived
+                                || previous
+                                    .is_some_and(|channel| channel.settings.member_ids.contains(id))
+                        })
+                })
             {
                 return Err(sources::invalid(
                     "请至少选择一位助手，每位助手只占一个成员席位",
                 ));
             }
-            if !settings.member_ids.contains(&settings.default_assistant_id) {
+            if !settings.member_ids.contains(&settings.default_assistant_id)
+                || assistant(&state, &settings.default_assistant_id).is_ok_and(|bot| bot.archived)
+            {
                 return Err(sources::invalid("请选择一位当前成员作为默认助手"));
             }
             if let Some(id) = id {
@@ -528,6 +699,9 @@ fn change_catalog(
                     .iter_mut()
                     .find(|channel| channel.id == id)
                     .ok_or_else(|| sources::missing("频道不存在"))?;
+                if channel.archived {
+                    return Err(conflict("请先恢复频道"));
+                }
                 let history = rounds(store, &channel.current_id)?;
                 if pending.values().any(|turn| {
                     turn.conversation_id == channel.current_id
@@ -573,8 +747,14 @@ fn change_catalog(
                     current_id: conv.id,
                     settings,
                     folder_id: None,
+                    archived: false,
                 });
             }
+        }
+        Command::SetObjectArchived { id, archived, .. } => {
+            records.extend(lifecycle::archive(
+                store, &mut state, pending, &id, archived,
+            )?);
         }
         Command::SaveFolder { id, name, .. } => {
             let name = label(&name)?;
@@ -641,6 +821,9 @@ fn change_catalog(
             }
         }
         Command::NewConversation { owner_id, .. } => {
+            if lifecycle::owner_archived(&state, &owner_id) {
+                return Err(conflict("请先恢复已归档对象"));
+            }
             let conv = if let Some(channel) = state
                 .channels
                 .iter_mut()
@@ -677,6 +860,12 @@ fn change_catalog(
     }
     state.version += 1;
     records.push(write(CATALOG, "main", &state)?);
+    if let Some((request, fingerprint)) = creation {
+        let id = selected
+            .as_deref()
+            .ok_or_else(|| sources::invalid("创建请求没有初始会话"))?;
+        records.push(lifecycle::creation_record(request, &fingerprint, id)?);
+    }
     store.write_extensions(&CommitEffects {
         records,
         blobs: Vec::new(),
@@ -686,42 +875,96 @@ fn change_catalog(
 
 fn apply(manager: &JobManager, command: Command, cancel: &Cancellation) -> Result<Value> {
     // Git verification runs outside the store lock.
-    let mut runtime_identity = None;
+    let mut verified_grant = None;
     let checked = match &command {
         Command::SetCheckout {
             project_id: Some(id),
             ..
         } => Some(checked_checkout(manager, id, cancel)?),
-        Command::GrantEdit { id, .. } => {
-            let (scope, runtime, protected) = {
+        Command::GrantEdit {
+            id,
+            version: expected,
+            assistant_id,
+            basis,
+            ..
+        } => {
+            let (scope, settings, native, protected, data_dir, assistant_version, folders) = {
                 let mut store = jobs::lock_store(&manager.store)?;
                 let conv = conversation(&mut store, id)?;
                 let history = rounds(&mut store, id)?;
                 available(&conv, &history)?;
+                version(conv.version, *expected)?;
                 let config = catalog(&mut store)?;
                 let bot = recipient(
                     &config,
                     &conv,
                     effective_draft(&conv, &history).0.assistant_id.as_deref(),
                 )?;
-                let model = conv.runtime.unwrap_or_else(|| bot.settings.runtime.clone());
+                if &bot.id != assistant_id {
+                    return Err(conflict("接手助手已变化，请重新核对"));
+                }
+                let checkout = conv
+                    .checkout
+                    .as_ref()
+                    .ok_or_else(|| sources::invalid("请先关联登记工程"))?;
+                let options = settings::options(&mut store, &bot.id)?;
+                let folders = settings::scope(
+                    &options,
+                    &checkout.project_id,
+                    std::path::Path::new(&checkout.path),
+                );
+                settings::edit_allowed(&options, &folders)?;
+                if basis
+                    .as_ref()
+                    .and_then(|basis| basis.folder_scope.as_ref())
+                    .is_some_and(|seen| seen != &folders)
+                    || folders.mode == settings::FolderMode::Selected
+                        && basis
+                            .as_ref()
+                            .and_then(|basis| basis.folder_scope.as_ref())
+                            .is_none()
+                {
+                    return Err(conflict("允许目录已变化，请按当前目录核对后授权"));
+                }
+                let settings = conv
+                    .runtime
+                    .clone()
+                    .unwrap_or_else(|| bot.settings.runtime.clone());
+                if basis.as_ref().is_some_and(|basis| {
+                    basis.assistant_version != bot.version || basis.runtime != settings
+                }) {
+                    return Err(conflict("接手助手或宿主设置已变化，请重新授权"));
+                }
+                let native = if conv.runtime.is_some() {
+                    runtime::load(&mut store, id)?
+                } else {
+                    None
+                };
                 (
                     conv.checkout
                         .ok_or_else(|| sources::invalid("请先关联登记工程"))?,
-                    model,
+                    settings,
+                    native,
                     super::agent::pi_protected_paths(&store),
+                    store.data_dir().to_owned(),
+                    bot.version,
+                    folders,
                 )
             };
-            runtime_identity = super::agent_protocol::require_runtime(
-                cancel,
+            let prepared = settings.prepare(
+                &data_dir,
                 &protected,
-                runtime.model.as_ref(),
-                None,
-            )?
-            .identity();
-            if runtime_identity.is_none() {
-                return Err(conflict("无法核对 Pi 运行身份"));
+                native.as_ref().map(|session| &session.model),
+                cancel,
+            )?;
+            if basis
+                .as_ref()
+                .and_then(|basis| basis.model.as_ref())
+                .is_some_and(|model| Some(model) != prepared.model.as_ref())
+            {
+                return Err(conflict("实际模型已变化，请重新核对后授权"));
             }
+            verified_grant = Some((assistant_version, settings, prepared, folders));
             Some(checked_checkout(manager, &scope.project_id, cancel)?)
         }
         _ => None,
@@ -736,14 +979,21 @@ fn apply(manager: &JobManager, command: Command, cancel: &Cancellation) -> Resul
         _ => {
             let pending = execution::pending()?;
             let mut store = jobs::lock_store(&manager.store)?;
-            return change_catalog(&mut store, command, &pending);
+            return change_catalog(&mut store, command, &pending, None);
         }
     };
+    let pending = execution::pending()?;
+    if !command_is_draft(&command) && pending.values().any(|turn| turn.conversation_id == id) {
+        return Err(conflict("原请求仍在核对受理结果"));
+    }
     let mut store = jobs::lock_store(&manager.store)?;
     let mut conv = conversation(&mut store, &id)?;
     let history = rounds(&mut store, &id)?;
     conv.draft = effective_draft(&conv, &history).0;
     let config = catalog(&mut store)?;
+    if lifecycle::owner_archived(&config, &conv.owner_id) {
+        return Err(conflict("对象已归档，只能回看历史"));
+    }
     if command_is_draft(&command) {
         if conv.archived {
             return Err(conflict("历史对话只读"));
@@ -785,6 +1035,8 @@ fn apply(manager: &JobManager, command: Command, cancel: &Cancellation) -> Resul
             text,
             assistant_id,
             select_recipient,
+            reference,
+            expected_delivery,
             ..
         } => {
             version(conv.draft.version, expected)?;
@@ -801,6 +1053,8 @@ fn apply(manager: &JobManager, command: Command, cancel: &Cancellation) -> Resul
                 text,
                 assistant_id,
                 needs_recipient: conv.draft.needs_recipient && !selected_recipient,
+                reference,
+                expected_delivery: lifecycle::delivery_requests(expected_delivery, "")?,
             };
             store.put_record(CONVERSATION, &id, &conv)?;
             return Ok(view(conv, &history, &config));
@@ -812,9 +1066,9 @@ fn apply(manager: &JobManager, command: Command, cancel: &Cancellation) -> Resul
         } => {
             version(conv.version, expected)?;
             if !history.is_empty() || conv.runtime.is_none() {
-                return Err(conflict("请新建助手会话后选择模型"));
+                return Err(conflict("请新建助手会话后选择宿主和模型"));
             }
-            execution::validate_runtime(&runtime)?;
+            runtime.validate()?;
             conv.runtime = Some(runtime);
             conv.grant = None;
         }
@@ -862,16 +1116,34 @@ fn apply(manager: &JobManager, command: Command, cancel: &Cancellation) -> Resul
             if bot.id != assistant_id {
                 return Err(conflict("接手助手已变化，请重新核对"));
             }
+            let (assistant_version, verified_runtime, prepared, verified_folders) =
+                verified_grant.ok_or_else(|| conflict("无法核对 Bot 编辑授权"))?;
+            let options = settings::options(&mut store, &bot.id)?;
+            let folders = settings::scope(
+                &options,
+                &scope.project_id,
+                std::path::Path::new(&scope.path),
+            );
+            settings::edit_allowed(&options, &folders)?;
+            let runtime = conv
+                .runtime
+                .clone()
+                .unwrap_or_else(|| bot.settings.runtime.clone());
+            if assistant_version != bot.version
+                || verified_runtime != runtime
+                || verified_folders != folders
+            {
+                return Err(conflict("接手助手或宿主设置已变化，请重新授权"));
+            }
             conv.grant = Some(Grant {
                 id: fs::unique_id()?,
                 assistant_id,
-                assistant_version: bot.version,
+                assistant_version,
                 checkout,
-                runtime: conv
-                    .runtime
-                    .clone()
-                    .unwrap_or_else(|| bot.settings.runtime.clone()),
-                runtime_identity,
+                runtime,
+                runtime_identity: Some(prepared.identity),
+                expected_model: prepared.model,
+                folder_scope: folders,
             });
         }
         Command::RevokeEdit {
@@ -902,6 +1174,24 @@ pub(super) fn route(
     Ok(match (method, route) {
         ("GET", []) => catalog_view(&mut *jobs::lock_store(&manager.store)?)?,
         ("POST", []) => apply(manager, decode(bytes)?, cancel)?,
+        ("POST", ["creations", request]) => lifecycle::create(manager, request, bytes)?,
+        ("POST", ["creations", request, "receipt"]) => {
+            lifecycle::creation_receipt(manager, request)?
+        }
+        ("GET", ["attention"]) => lifecycle::attention(manager)?,
+        ("POST", ["attention", job]) => lifecycle::mark_reviewed(manager, job)?,
+        ("GET", ["objects", id, "archive"]) => lifecycle::archive_impact(manager, id)?,
+        ("GET", ["assistants", id, "configuration"]) => settings::get(
+            manager,
+            id,
+            query.get("projectId").map(String::as_str),
+            query.get("path").map(String::as_str),
+            query.get("channel").is_some_and(|value| value == "1"),
+            cancel,
+        )?,
+        ("POST", ["assistants", id, "configuration"]) => {
+            settings::change(manager, id, decode(bytes)?)?
+        }
         ("GET", ["checkout"]) => encode(checked_checkout(
             manager,
             query

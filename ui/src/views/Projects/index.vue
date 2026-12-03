@@ -16,9 +16,12 @@ import { projectAppearance } from '@/lib/project-icons'
 import ProjectForm from './components/ProjectForm.vue'
 import HomeManager from './components/HomeManager.vue'
 import { useProjectDirectoryChecks } from './useProjectDirectoryChecks'
+import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { expired, type ProjectRecord } from '@/services/workbench'
 
 const { catalog, catalogLoading, catalogError, refreshCatalog } = useWorkbenchCatalog()
+const { homeProjectIds, homeLabel } = useWorkbenchHomes()
+const ancestors = computed(() => homeLabel.value ? [{ label: homeLabel.value, to: '/projects' }] : [])
 const homeManager = useTemplateRef<InstanceType<typeof HomeManager>>('home-manager')
 const localHeading = useTemplateRef<HTMLHeadingElement>('local-projects-heading')
 const open = shallowRef(false)
@@ -37,6 +40,7 @@ const projects = computed(() => {
   return (
     catalog.value?.projects.filter(
       (project) =>
+        (!homeProjectIds.value || homeProjectIds.value.includes(project.id)) &&
         (showInactive.value || project.active) &&
         (!needle ||
           `${project.name} ${project.rootPath}`.toLocaleLowerCase().includes(needle))
@@ -77,7 +81,7 @@ async function retryRead(event: MouseEvent, action: () => Promise<unknown>) {
 <template>
   <template v-if="!expired">
     <div class="page-heading">
-      <WorkbenchBreadcrumb title="产品与工程" />
+      <WorkbenchBreadcrumb title="产品工程" :ancestors="ancestors" />
       <div class="inline-actions">
         <Button as-child variant="outline"><RouterLink to="/settings?operation=init">初始化工程</RouterLink></Button>
         <Button :disabled="!catalog" @click="edit()">登记本机工程</Button>

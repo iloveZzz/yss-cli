@@ -101,6 +101,10 @@ fn label_segment(label: &str) -> Result<String> {
 }
 
 impl<'a> Connection<'a> {
+    pub(crate) fn repository(&self) -> &Repository {
+        self.repo
+    }
+
     pub fn open(repo: &'a Repository, cancel: &Cancellation) -> Result<Self> {
         let endpoint = Endpoint::new(repo)?;
         let user = actor(repo.platform, &get(repo, "user", cancel)?.body)?;
@@ -397,27 +401,178 @@ impl<'a> Connection<'a> {
         Ok(())
     }
 
+    pub fn issue_index(
+        &self,
+        label: Option<&str>,
+        matches: impl Fn(&str) -> bool,
+        cancel: &Cancellation,
+    ) -> Result<Vec<IssueKey>> {
+        let mut page = 1;
+        let mut found = Vec::new();
+        loop {
+            let page_number = page.to_string();
+            let state = if label.is_some() || self.repo.platform == Platform::Gitlab {
+                "all"
+            } else {
+                "open"
+            };
+            let mut query = vec![
+                ("per_page", "100"),
+                ("page", page_number.as_str()),
+                ("state", state),
+            ];
+            if self.repo.platform == Platform::Gitlab {
+                query.push(("scope", "all"));
+            }
+            if let Some(label) = label {
+                query.push(("labels", label));
+            }
+            let response = with_query(self.repo, &self.endpoint.issues, &query, cancel)?;
+            let values = response.body.as_array().ok_or_else(malformed)?;
+            for item in values {
+                if super::is_pull_request(self.repo, item)
+                    || super::is_other_work_item(self.repo, item)
+                {
+                    continue;
+                }
+                if let Some(label) = label {
+                    let tags = item["labels"].as_array().ok_or_else(malformed)?;
+                    if !tags
+                        .iter()
+                        .any(|tag| tag.as_str().or_else(|| tag["name"].as_str()) == Some(label))
+                    {
+                        continue;
+                    }
+                } else {
+                    let open = matches!(item["state"].as_str(), Some("opened" | "open"));
+                    let body = item[match self.repo.platform {
+                        Platform::Github => "body",
+                        Platform::Gitlab => "description",
+                    }]
+                    .as_str()
+                    .unwrap_or_default();
+                    if !open || !matches(body) {
+                        continue;
+                    }
+                }
+                let number = super::item_number(self.repo, item)?;
+                let key = self.issue_key(number, item)?;
+                if found.contains(&key) {
+                    return Err(read_error(
+                        "unavailable",
+                        "工单集合在读取期间发生变化，请重新核对",
+                    ));
+                }
+                found.push(key);
+            }
+            let Some(next) = next_page(&response.headers, page, values.len(), 100)? else {
+                break;
+            };
+            if next > 40 {
+                return Err(read_error(
+                    "limit",
+                    "候选工单尚未完整读取，请指定实际匹配工单",
+                ));
+            }
+            page = next;
+        }
+        Ok(found)
+    }
+
+    pub fn claim_owner(&self, label: &str, cancel: &Cancellation) -> Result<Option<String>> {
+        let path = format!(
+            "{}/labels{}",
+            self.endpoint.repository,
+            label_segment(label)?
+        );
+        match get(self.repo, &path, cancel) {
+            Ok(response) => {
+                if response.body["name"].as_str() != Some(label) {
+                    return Err(read_error("unavailable", "读取到不同的生命周期标记"));
+                }
+                response.body["description"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .map(Some)
+                    .ok_or_else(malformed)
+            }
+            Err(error) if error.context.get("httpStatus").is_some_and(|s| s == "404") => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn reserve_spec(&self, label: &str, owner: &str, cancel: &Cancellation) -> Result<bool> {
+        self.require_write(cancel)?;
+        let path = format!("{}/labels", self.endpoint.repository);
+        let color = match self.repo.platform {
+            Platform::Github => "64748b",
+            Platform::Gitlab => "#64748b",
+        };
+        let written = write(
+            self.repo,
+            &path,
+            "POST",
+            &json!({
+                "name": label, "color": color, "description": owner,
+            }),
+            cancel,
+        );
+        match written {
+            Ok(response)
+                if response.body["name"].as_str() == Some(label)
+                    && response.body["description"].as_str() == Some(owner) =>
+            {
+                Ok(true)
+            }
+            Ok(_) => Err(read_error("unavailable", "生命周期启动标记尚待核对")),
+            Err(error)
+                if error
+                    .context
+                    .get("httpResponseStatus")
+                    .is_some_and(|status| matches!(status.as_str(), "409" | "422")) =>
+            {
+                match self.claim_owner(label, cancel)? {
+                    Some(observed) => Ok(observed == owner),
+                    None => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn create_issue(&self, title: &str, body: &str, cancel: &Cancellation) -> Result<IssueKey> {
+        self.create_issue_with_label(title, body, None, cancel)
+    }
+
+    pub fn create_issue_with_label(
+        &self,
+        title: &str,
+        body: &str,
+        label: Option<&str>,
+        cancel: &Cancellation,
+    ) -> Result<IssueKey> {
         self.require_write(cancel)?;
         let field = match self.repo.platform {
             Platform::Github => "body",
             Platform::Gitlab => "description",
         };
-        let response = write(
-            self.repo,
-            &self.endpoint.issues,
-            "POST",
-            &json!({ "title": title, (field): body }),
-            cancel,
-        )
-        .map_err(|error| {
-            match error.context.get("httpResponseStatus").map(String::as_str) {
-                Some(
-                    "400" | "401" | "403" | "404" | "405" | "410" | "413" | "415" | "422" | "429",
-                ) => error.context("issueCreateRejected", true),
-                _ => error,
-            }
-        })?;
+        let mut payload = json!({ "title": title, (field): body });
+        if let Some(label) = label {
+            payload["labels"] = match self.repo.platform {
+                Platform::Github => json!([label]),
+                Platform::Gitlab => json!(label),
+            };
+        }
+        let response =
+            write(self.repo, &self.endpoint.issues, "POST", &payload, cancel).map_err(|error| {
+                match error.context.get("httpResponseStatus").map(String::as_str) {
+                    Some(
+                        "400" | "401" | "403" | "404" | "405" | "410" | "413" | "415" | "422"
+                        | "429",
+                    ) => error.context("issueCreateRejected", true),
+                    _ => error,
+                }
+            })?;
         let number = super::item_number(self.repo, &response.body)?;
         self.issue_key(number, &response.body)
     }

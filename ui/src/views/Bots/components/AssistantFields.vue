@@ -5,11 +5,10 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { botProfiles, type AssistantSettings, type BotProfile } from '@/services/workbench-bots'
-import type { AgentModelOption } from '@/services/workbench-agent'
-import BotModelSelect from './BotModelSelect.vue'
+import BotRuntimeFields from './BotRuntimeFields.vue'
 
 const fields = defineModel<AssistantSettings>({ required: true })
-defineProps<{ models: AgentModelOption[] }>()
+defineProps<{ basicsOnly?: boolean }>()
 const id = useId()
 </script>
 
@@ -23,11 +22,12 @@ const id = useId()
         <SelectTrigger :id="id + '-role'" class="w-full"><SelectValue /></SelectTrigger>
         <SelectContent><SelectItem v-for="(profile, key) in botProfiles" :key="key" :value="key">{{ profile.label }}</SelectItem></SelectContent>
       </Select>
-      <p class="muted">{{ botProfiles[fields.profile].description }}。关联工程后，Pi 可使用该工程 <code>.agents/skills</code> 中符合范围的技能。</p>
+      <p class="muted">{{ botProfiles[fields.profile].description }}。技能来源包括本机及当前工程，实际分配可在助手设置中核对。</p>
     </div>
-    <div><Label :for="id + '-instruction'">角色指令</Label>
-      <Textarea :id="id + '-instruction'" v-model="fields.instruction" :rows="4" maxlength="16000" placeholder="描述助手的职责和交付内容" /></div>
-    <div><p class="text-sm font-medium">默认宿主</p><p class="muted">Pi</p></div>
-    <div><p class="text-sm font-medium">默认模型</p><BotModelSelect v-model="fields.runtime.model" :models="models" label="默认模型" /></div>
+    <div v-if="!basicsOnly"><Label :for="id + '-instruction'">角色指令（选填）</Label>
+      <Textarea :id="id + '-instruction'" v-model="fields.instruction" :rows="4" maxlength="16000" placeholder="例如，先给结论，再列依据和待确认事项" />
+      <p class="muted">补充助手长期遵守的职责、处理方式或交付格式。首条任务在会话里发送。</p></div>
+    <BotRuntimeFields v-model="fields.runtime" host-label="默认宿主" model-label="默认模型" />
+    <p class="muted">默认宿主用于该助手的新会话和频道派发。</p>
   </div>
 </template>

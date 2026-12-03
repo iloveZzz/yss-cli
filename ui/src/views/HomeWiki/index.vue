@@ -91,7 +91,7 @@ const scopeTitle = computed(() => catalog.value?.homeTitle || (inProject.value
 const listLocation = '/wiki?list=1'
 const homeLocation = computed(() => '/projects?home=' + encodeURIComponent(homeId.value ?? ''))
 const ancestors = computed(() => inProject.value ? [{ label: '知识库', to: listLocation }] : [
-  { label: '产品与工程', to: '/projects' },
+  { label: '产品工程', to: '/projects' },
   { label: scopeTitle.value, to: homeLocation.value }
 ])
 const backLocation = computed(() => inProject.value ? listLocation : homeLocation.value)

@@ -4,6 +4,7 @@ export const stageStatusLabels = {
   verified: '已核实',
   review: '需复核',
   pending: '待核实',
+  undetermined: '待明确',
   excluded: '不适用',
 } as const
 
@@ -21,7 +22,7 @@ export function stageEvidence(state: DemoState): StageEvidence[] {
   const materialStatus = hasLegacyEvidence ? 'review' : 'verified'
   const implementationStatus = hasLegacyEvidence || current.phase === 'todo' ? 'pending' : 'verified'
   const verificationStatus = state.observed === 'valid' ? 'verified' : state.observed === 'invalid' ? 'review' : 'pending'
-  return [
+  const stages: StageEvidence[] = [
     {
       id: 'research', label: '调研', status: materialStatus, icon: 'spec',
       detail: hasLegacyEvidence ? '现状调查记录可查，等待核对本轮采用版本。' : '已核对联系人导出的现有数据范围与权限。',
@@ -57,4 +58,15 @@ export function stageEvidence(state: DemoState): StageEvidence[] {
       detail: current.phase === 'done' ? '原工单保留本轮结案及验收引用。' : '按本轮约定的终点核对交付。',
     },
   ]
+  if (!current.steps) return stages
+
+  return stages.map(stage => {
+    const step = current.steps?.find(item => item.id === stage.id)
+    if (step) return { ...stage, status: step.status, detail: step.evidence }
+    if (current.target === 'pending' && ['verification', 'delivery'].includes(stage.id)) {
+      return { ...stage, status: 'undetermined', detail: '按照本轮最终约定的完成终点核实。' }
+    }
+    if (stage.id === 'delivery') return stage
+    return { ...stage, status: 'excluded', detail: '本轮计划未包含该阶段。' }
+  })
 }

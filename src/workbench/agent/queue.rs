@@ -211,6 +211,7 @@ fn request_for(run: &AgentRun, entry: &Entry) -> Result<AgentStartRequest> {
         lifecycle_stage: None,
         expected_goal_version: entry.goal_version.clone(),
         goal_expectation: None,
+        shared_lifecycle: false,
     })
 }
 

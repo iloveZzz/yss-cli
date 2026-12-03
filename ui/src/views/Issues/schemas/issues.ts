@@ -87,7 +87,7 @@ export function retryReadLabel(issue: IssueProblem) {
 }
 
 export const sourceChanged: IssueProblem = {
-  code: 'invalidSource', scope: 'source', message: '在「产品与工程」核对 Issue 跟踪仓库，或切换到其他来源。'
+  code: 'invalidSource', scope: 'source', message: '在「产品工程」核对 Issue 跟踪仓库，或切换到其他来源。'
 }
 
 export const identityChanged: IssueProblem = {

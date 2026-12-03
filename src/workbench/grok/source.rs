@@ -18,17 +18,7 @@ const FILE_LIMIT: u64 = 64 * 1024;
 const SOURCE_LIMIT: usize = 256 * 1024;
 const LIST_LIMIT: usize = 30 * 1024;
 
-pub(in crate::workbench) fn protected_name(part: &str) -> bool {
-    let part = part.to_ascii_lowercase();
-    matches!(
-        part.as_str(),
-        ".git" | ".gitmodules" | ".yss" | ".grok" | ".claude" | ".cursor" | ".mcp.json"
-    ) || part == ".env"
-        || part.starts_with(".env.")
-        || [".pem", ".key", ".p12", ".pfx"]
-            .iter()
-            .any(|extension| part.ends_with(extension))
-}
+pub(in crate::workbench) use crate::workbench::agent_workspace::protected_file_name as protected_name;
 
 fn directly_named(request: &str, path: &str) -> bool {
     request.match_indices(path).any(|(start, _)| {

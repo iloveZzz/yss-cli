@@ -4,7 +4,8 @@ use crate::{
     fs::unique_id,
     model::RelPath,
     workbench::{
-        agent_protocol::pi::workspace::Projects, grok::source::protected_name, jobs::JobContext,
+        agent::ProjectMode, agent_protocol::pi::workspace::Projects, grok::source::protected_name,
+        jobs::JobContext,
     },
 };
 use axum::{
@@ -35,12 +36,17 @@ pub(super) struct EditServer {
 struct Access {
     authorization: String,
     armed: AtomicBool,
+    mode: ProjectMode,
     projects: Mutex<Projects>,
     context: JobContext,
 }
 
 impl EditServer {
-    pub(super) fn start(projects: Projects, context: &JobContext) -> Result<Self> {
+    pub(super) fn start(
+        projects: Projects,
+        mode: ProjectMode,
+        context: &JobContext,
+    ) -> Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
         listener.set_nonblocking(true)?;
@@ -54,6 +60,7 @@ impl EditServer {
         let access = Arc::new(Access {
             authorization: format!("Bearer {}", unique_id()?),
             armed: AtomicBool::new(false),
+            mode,
             projects: Mutex::new(projects),
             context: context.clone(),
         });
@@ -135,11 +142,22 @@ async fn handle(
             }})
         }
         Some("ping") => json!({}),
-        Some("tools/list") => json!({"tools":[
-            tool("read", "读取主工程文本并记录编辑基线。", &["path"]),
-            tool("edit", "在主工程已读取的文件中替换唯一匹配的文本。", &["path","oldText","newText"]),
-            tool("write", "在主工程新建文本文件或写入已读取的文件。", &["path","content"])
-        ]}),
+        Some("tools/list") => {
+            let mut tools = vec![tool("read", "读取主工程文本。", &["path"])];
+            if access.mode == ProjectMode::Edit {
+                tools.push(tool(
+                    "edit",
+                    "在主工程已读取的文件中替换唯一匹配的文本。",
+                    &["path", "oldText", "newText"],
+                ));
+                tools.push(tool(
+                    "write",
+                    "在主工程新建文本文件或写入已读取的文件。",
+                    &["path", "content"],
+                ));
+            }
+            json!({"tools":tools})
+        }
         Some("tools/call") => {
             let result = access.call(params);
             let (text, failed) = match result {
@@ -182,7 +200,7 @@ fn tool(name: &str, description: &str, fields: &[&str]) -> Value {
 impl Access {
     fn call(&self, params: &Value) -> Result<String> {
         if !self.armed.load(Ordering::Acquire) {
-            return Err(denied("当前没有有效的 DeepSeek Harness 编辑轮次"));
+            return Err(denied("当前没有有效的 DeepSeek Harness 文件授权"));
         }
         self.context.cancel.check()?;
         let args = &params["arguments"];
@@ -196,6 +214,9 @@ impl Access {
         });
         let operation = params["name"].as_str();
         let result = (|| {
+            if self.mode != ProjectMode::Edit && matches!(operation, Some("edit" | "write")) {
+                return Err(denied("本轮工程权限为只读。").context("piErrorCode", "read_only"));
+            }
             let path = path.as_ref().map_err(Clone::clone)?;
             if path.as_str().split('/').any(|part| {
                 protected_name(part)
@@ -213,7 +234,16 @@ impl Access {
             let cancel = &self.context.cancel;
             target.check_baseline(cancel)?;
             let (_, digest) = match operation {
-                Some("read") => return target.read_full(),
+                Some("read") => {
+                    let content = target.read_full()?;
+                    if self.context.bot
+                        && let Some((project, path)) = projects.review_location(&target)
+                    {
+                        self.context
+                            .emit("agentFileRead", json!({"projectId":project,"path":path}))?;
+                    }
+                    return Ok(content);
+                }
                 Some("edit") => target.edit(field("oldText")?, field("newText")?, cancel)?,
                 Some("write") => target.write(field("content")?.to_owned(), cancel)?,
                 _ => return Err(denied("工作台文件工具未知")),
@@ -233,10 +263,12 @@ impl Access {
             && error.code != ErrorCode::Cancelled
             && matches!(operation, Some("edit" | "write"))
         {
+            let failure = mcp_failure(error);
             let _ = self.context.emit(
                 "agentFileWriteFailed",
                 json!({
-                    "path":path.as_ref().ok().map(RelPath::as_str),"reason":mcp_failure(error).message
+                    "path":path.as_ref().ok().map(RelPath::as_str),"reason":failure.message,
+                    "errorCode":failure.code
                 }),
             );
         }

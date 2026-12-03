@@ -89,6 +89,76 @@ function request(operation, signal, attempt = 0) {
   });
 }
 
+function lifecycleParameters() {
+  const oneOf = (...values) => Type.Union(values.map((value) => Type.Literal(value)));
+  const fields = (properties) => Type.Object(properties, { additionalProperties: false });
+  const string = Type.String();
+  const optionalText = Type.Optional(string);
+  const refs = Type.Array(string);
+  const stage = oneOf("research", "analysis", "spec", "prototype", "handoff", "implementation", "verification", "delivery");
+  const role = oneOf("spec", "backend", "frontend", "integration");
+  const target = fields({
+    kind: oneOf("pending", "handoff", "local", "merged", "environment"),
+    label: string,
+    reference: optionalText,
+  });
+  const step = fields({
+    id: string,
+    stage,
+    title: string,
+    projectId: optionalText,
+    dependsOn: Type.Optional(refs),
+    acceptanceRefs: Type.Optional(refs),
+  });
+  const goal = fields({
+    specId: string,
+    specDigest: string,
+    scope: string,
+    target,
+    stages: Type.Array(fields({ stage, applicable: Type.Boolean(), reason: string })),
+    participants: Type.Array(fields({ projectId: string, role, label: string })),
+    acceptanceRefs: refs,
+    steps: Type.Array(step),
+  });
+  const report = fields({
+    id: string,
+    specId: string,
+    specDigest: string,
+    goalVersion: Type.String({ description: "同一作业 start 回读结果中的顶层 goalVersion" }),
+    stage,
+    role,
+    projectId: optionalText,
+    progress: oneOf("todo", "doing", "blocked", "done", "skipped"),
+    validity: oneOf("current", "unverified", "needsSync", "needsReview"),
+    summary: string,
+    blocker: optionalText,
+    nextAction: optionalText,
+    scopeRefs: Type.Optional(refs),
+    versions: Type.Optional(Type.Array(fields({ projectId: string, commit: optionalText, workingTreeDigest: optionalText }))),
+    evidence: Type.Optional(Type.Array(fields({
+      kind: oneOf("document", "artifact", "command", "test", "merge", "environment", "acceptance", "handoff", "other"),
+      label: string,
+      reference: string,
+      outcome: Type.Optional(oneOf("passed", "failed", "observed")),
+    }))),
+    inputPaths: Type.Optional(Type.Array(fields({ projectId: string, paths: refs, observedDigest: optionalText }))),
+  });
+  const version = Type.String({ pattern: "^[1-9][0-9]*$", description: "read 的 lifecycle.version 或上次工单操作回读的顶层 version" });
+  return Type.Union([
+    fields({ kind: Type.Literal("read") }),
+    fields({
+      kind: Type.Literal("observeInputs"),
+      projectId: string,
+      paths: Type.Array(Type.String({ description: "工程内相对文件或目录" }), { minItems: 1, maxItems: 128 }),
+    }),
+    fields({ kind: Type.Literal("start"), goal: Type.Optional(goal) }),
+    fields({ kind: Type.Literal("setTarget"), version, target }),
+    fields({ kind: Type.Literal("updatePlan"), version, steps: Type.Array(step) }),
+    fields({ kind: Type.Literal("report"), input: report }),
+    fields({ kind: Type.Literal("verify"), version }),
+  ]);
+}
+
 export default function workbench(pi) {
   const location = {
     path: Type.String({ description: "所选工程内的相对路径，或该工程内的绝对路径" }),
@@ -150,6 +220,11 @@ export default function workbench(pi) {
     } else {
       register("ask_spec_question", "询问业务问题", "先在主 Spec 的 questions 登记业务问题，再用其 ID 请求用户答复。", {
         questionId: text("主 Spec 中已登记的业务问题 ID"),
+      });
+    }
+    if (!bot && !readOnly && process.env.YSS_PI_SHARED_LIFECYCLE === "1") {
+      register("spec_lifecycle", "推进 Spec 生命周期", "读取或推进本轮受授权的 GitHub/GitLab 主工单，在检查前采集工程凭证输入。", {
+        payload: lifecycleParameters(),
       });
     }
     register("update_plan", "更新计划", "在复杂任务中报告本轮实际步骤。每次提交完整列表，随执行更新状态。", {

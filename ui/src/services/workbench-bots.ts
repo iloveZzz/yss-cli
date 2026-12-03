@@ -1,5 +1,6 @@
 import { apiRequest } from './workbench'
-import type { ConversationPage, JobRecord, PiModel } from './workbench-platform'
+import { getDshRuntime, getGrokRuntime, getPiModels, getPiRuntime } from './workbench-agent'
+import type { AgentHost, ConversationPage, JobRecord, PiModel } from './workbench-platform'
 
 export type BotProfile = 'custom' | 'spec' | 'frontend' | 'backend'
 export const botProfiles: Record<BotProfile, { label: string; description: string }> = {
@@ -8,23 +9,76 @@ export const botProfiles: Record<BotProfile, { label: string; description: strin
   frontend: { label: 'Frontend', description: '负责页面、组件、交互、可访问性与前端工程证据' },
   backend: { label: 'Backend', description: '负责领域行为、应用服务、接口与数据边界' }
 }
-export interface BotRuntime { model: PiModel | null }
+export interface BotRuntime { host: AgentHost; model: PiModel | null }
+export const botHosts: readonly AgentHost[] = ['pi', 'grok', 'dsh']
+export const defaultBotHost: AgentHost = 'pi'
+export interface BotRuntimeStatus { available: boolean; model?: PiModel | null; message?: string | null }
+
+export function getBotRuntime(runtime: BotRuntime, signal?: AbortSignal, refresh = false): Promise<BotRuntimeStatus> {
+  const target = { selectedModel: runtime.model ?? undefined }
+  switch (runtime.host) {
+    case 'grok': return getGrokRuntime(target, signal, refresh)
+    case 'dsh': return getDshRuntime(target, signal, refresh)
+    case 'pi': return getPiRuntime(target, signal)
+  }
+}
+
+export const getBotModels = (host: AgentHost, signal?: AbortSignal, refresh = false) =>
+  getPiModels(signal, host, refresh)
 export interface AssistantSettings { name: string; title: string; profile: BotProfile; instruction: string; runtime: BotRuntime }
-export interface ChannelSettings { name: string; title: string; instruction: string; memberIds: string[]; defaultAssistantId: string }
-export interface Assistant { id: string; version: number; folderId: string | null; settings: AssistantSettings }
-export interface Channel { id: string; folderId: string | null; currentId: string; settings: ChannelSettings }
+export interface ChannelSettings { name: string; title: string; instruction: string; memberIds: string[]; defaultAssistantId: string
+  purpose: string; expectedDelivery: string; memberDuties: Record<string, string> }
+export interface Assistant { id: string; version: number; folderId: string | null; settings: AssistantSettings; archived: boolean }
+export interface Channel { id: string; folderId: string | null; currentId: string; settings: ChannelSettings; archived: boolean }
 export interface BotFolder { id: string; name: string; collapsed: boolean }
 export interface BotProject { id: string; name: string; rootPath: string }
 export interface BotCheckout { projectId: string; name: string; path: string; branch: string | null; head: string; digest: string }
-export interface BotDraft { version: number; text: string; assistantId: string | null; needsRecipient: boolean }
+export type BotReference =
+  | { kind: 'user' | 'conclusion'; roundId: string }
+  | { kind: 'message'; roundId: string; messageId: number }
+export interface BotDraft {
+  version: number; text: string; assistantId: string | null; needsRecipient: boolean
+  reference?: BotReference | null; expectedDelivery?: string[]
+}
+export interface BotDeliveryItem { label: string; state: 'delivered' | 'partial' | 'incomplete' | 'notRun' | 'unverified'; detail: string }
 export interface ConversationSummary { id: string; ownerId: string; title: string; archived: boolean; createdAt: string }
 export interface BotConversation extends ConversationSummary {
   version: number; draft: BotDraft; runtime: BotRuntime | null; checkout: BotCheckout | null
   grant: { id: string; assistantId: string } | null
 }
+export interface BotEffectiveSettings {
+  profileInstruction: string; assistantInstruction: string; channelInstruction: string | null
+  memoryCount?: number; skills?: string[]; scope?: BotDirectoryScope
+  channelPurpose?: string; memberDuty?: string
+}
+export type BotPermission = 'readOnly' | 'requestEdit'
+export type BotFolderMode = 'default' | 'selected' | 'blocked'
+export interface BotDirectoryScope {
+  mode: BotFolderMode; directories: Record<string, unknown>; unavailable: string[]; reason: string | null
+}
+export interface BotMemory {
+  id: string; text: string; state: 'candidate' | 'saved' | 'ignored'; conversationId: string | null; roundId: string | null; updatedAt: string
+}
+export interface BotSkillChoice { fingerprint: string; enabled: boolean }
+export interface BotSkill extends BotSkillChoice {
+  id: string; name: string; description: string; source: string; available: boolean; reason: string | null
+}
+export interface BotOptions {
+  revision: number; memoryEnabled: boolean; memories: BotMemory[]; permission: BotPermission; skills: Record<string, BotSkillChoice>
+  folders: Record<string, { mode: BotFolderMode; directories: Record<string, unknown>; review: boolean }>
+}
+export interface BotConfiguration { options: BotOptions; scope: BotDirectoryScope; directories: string[]; skills: BotSkill[] }
+export type BotOptionsChange =
+  | { action: 'memoryEnabled'; enabled: boolean }
+  | { action: 'saveMemory' | 'confirmMemory'; id: string; text: string }
+  | { action: 'forgetMemory'; id: string }
+  | { action: 'permission'; permission: BotPermission }
+  | { action: 'folders'; projectId: string; mode: BotFolderMode; directories: string[] }
+  | { action: 'skills'; choices: Record<string, BotSkillChoice> }
 export interface BotRound extends JobRecord {
   bot: { conversationId: string; assistantId: string; assistantName: string; assistantProfile: BotProfile
-    prompt: string; draftVersion: number; grantId: string | null; runtime: BotRuntime; checkout: BotCheckout | null; edit: boolean }
+    prompt: string; draftVersion: number; grantId: string | null; runtime: BotRuntime; checkout: BotCheckout | null; edit: boolean
+    effectiveSettings?: BotEffectiveSettings; reference?: BotReference; expectedDelivery?: string[] }
 }
 export interface BotCatalog {
   catalog: { version: number; assistants: Assistant[]; channels: Channel[]; folders: BotFolder[] }
@@ -50,7 +104,7 @@ export interface BotQuestion {
 export interface BotPlanStep { title: string; status: 'pending' | 'inProgress' | 'completed' }
 export interface BotTraceStep {
   id: string
-  kind: 'model' | 'tool' | 'wait'
+  kind: 'model' | 'tool' | 'wait' | 'request'
   title: string
   start: number
   end: number | null
@@ -73,6 +127,7 @@ export interface BotEvidence {
   captured: boolean; changeCount?: number; reads: string[]; writes: string[]; writeFailures: { reason: string }[]
   files: { path: string; before: string | null; after: string | null; beforeDigest: string | null
     afterDigest: string | null; confirmed: boolean; truncated: boolean }[]
+  delivery?: BotDeliveryItem[]
 }
 export interface BotSend {
   requestId: string; prompt: string; assistantId: string; version: number; draftVersion: number; grantId: string | null
@@ -85,6 +140,35 @@ export const getBotCatalog = (signal?: AbortSignal) => apiRequest<BotCatalog>('/
 export const getBotConversation = (id: string, signal?: AbortSignal) => apiRequest<BotConversationView>(resource(id), { signal })
 export const botCatalogCommand = (body: object) => apiRequest<{ selectedId: string | null }>('/api/bots', { body })
 export const botConversationCommand = (body: object) => apiRequest<BotConversationView>('/api/bots', { body })
+const configurationPath = (id: string) => '/api/bots/assistants/' + encodeURIComponent(id) + '/configuration'
+export const getBotConfiguration = (id: string, projectId?: string, path?: string, signal?: AbortSignal, channel = false) => {
+  const query = new URLSearchParams()
+  if (projectId) query.set('projectId', projectId)
+  if (path !== undefined) query.set('path', path)
+  if (channel) query.set('channel', '1')
+  return apiRequest<BotConfiguration>(configurationPath(id) + (query.size ? '?' + query : ''), { signal })
+}
+export const updateBotOptions = (id: string, revision: number, change: BotOptionsChange) =>
+  apiRequest<BotOptions>(configurationPath(id), { body: { revision, ...change } })
+export type BotCreation = { version: number } & (
+  | { action: 'saveAssistant'; settings: AssistantSettings; sourceId?: string; sourceRevision?: number }
+  | { action: 'saveChannel'; settings: ChannelSettings }
+)
+export type BotCreationReceipt = { state: 'saved'; selectedId: string } | { state: 'notSaved' }
+export const createBotObject = (id: string, body: BotCreation) =>
+  apiRequest<{ selectedId: string }>('/api/bots/creations/' + encodeURIComponent(id), { body, trackIntent: false, retryUncertain: false })
+export const verifyBotCreation = (id: string) =>
+  apiRequest<BotCreationReceipt>('/api/bots/creations/' + encodeURIComponent(id) + '/receipt', { body: {} })
+export interface BotAttentionItem {
+  conversationId: string; owner: string | null; assistant: string | null; prompt: string; jobId: string | null; requestId: string
+  state: 'answer' | 'stop' | 'receipt' | 'interrupted'
+}
+export const getBotAttention = (signal?: AbortSignal) => apiRequest<BotAttentionItem[]>('/api/bots/attention', { signal })
+export const dismissBotAttention = (id: string) =>
+  apiRequest('/api/bots/attention/' + encodeURIComponent(id), { body: {} })
+export interface BotArchiveImpact { channels: [string, string][]; defaultFor: [string, string][]; conversations: string[] }
+export const getBotArchiveImpact = (id: string) =>
+  apiRequest<BotArchiveImpact>('/api/bots/objects/' + encodeURIComponent(id) + '/archive')
 export const getBotCheckout = (id: string, signal?: AbortSignal) =>
   apiRequest<BotCheckout>('/api/bots/checkout?' + new URLSearchParams({ projectId: id }), { signal })
 export const sendBotTurn = (id: string, body: BotSend) =>

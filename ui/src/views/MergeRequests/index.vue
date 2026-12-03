@@ -148,7 +148,7 @@ const emptyDescription = computed(() => {
     if (projectId.value) return '所选工程暂无可浏览的仓库。可在仓库来源中查看配置。'
     return sources.value?.projects.length
       ? '查看仓库来源，核对已登记工程和远端配置。'
-      : '在「产品与工程」登记并启用工程后，即可浏览合并请求。'
+      : '在「产品工程」登记并启用工程后，即可浏览合并请求。'
   }
   if (exactQuery.value && exactQuery.value.number === undefined) return '请输入有效的正整数编号。'
   if (queryPlatform.value && selectedScope.value.length && !scope.value.length)
@@ -401,7 +401,7 @@ async function readWithFocus(event: MouseEvent, read: () => Promise<unknown>) {
                 <Button v-if="sourcesError" type="button" variant="outline" @click="readWithFocus($event, refreshSources)">重试读取</Button>
               <template v-else>
                 <Button type="button" variant="outline" @click="showSources">查看仓库来源</Button>
-                <Button v-if="sources && !sources.projects.length" as-child variant="ghost"><RouterLink to="/projects">前往产品与工程</RouterLink></Button>
+                <Button v-if="sources && !sources.projects.length" as-child variant="ghost"><RouterLink to="/projects">前往产品工程</RouterLink></Button>
               </template>
             </EmptyContent>
           </Empty>

@@ -862,11 +862,11 @@ impl Store {
             .bot_trace_events_through(job_id, after, through)
     }
 
-    pub(crate) fn file_write_events(
+    pub(crate) fn file_activity_events(
         &self,
         job_id: &str,
     ) -> Result<Vec<(String, serde_json::Value)>> {
-        self.database.file_write_events(job_id)
+        self.database.file_activity_events(job_id)
     }
 
     pub(crate) fn last_event_id(&self, job_id: &str) -> Result<u64> {

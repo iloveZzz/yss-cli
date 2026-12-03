@@ -4,7 +4,7 @@ const projectSections = ['/workbench', '/projects', '/specs', '/wiki', '/merge-r
 type ProjectSection = typeof projectSections[number]
 
 export function projectSection(route: RouteLocationNormalized): ProjectSection | undefined {
-  if (route.meta.piWorkspace) return undefined
+  if (route.meta.conversationWorkspace) return undefined
   if (route.name === 'home-wiki') return '/wiki'
   return projectSections.find(path => route.path === path || route.path.startsWith(path + '/'))
 }

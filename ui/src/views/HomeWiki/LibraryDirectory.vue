@@ -8,6 +8,7 @@ import WorkbenchErrorAlert from '@/components/WorkbenchErrorAlert.vue'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
 import { pendingRoute } from '@/router'
 import { projectWiki } from '@/router/project-navigation'
@@ -26,6 +27,13 @@ let request: AbortController | undefined
 
 function wikiRoute(entry: WikiLibraryEntry) {
   return entry.kind === 'project' ? projectWiki(entry.id) : { name: 'home-wiki', params: { homeId: entry.id } }
+}
+
+function libraryLocation(root: string) {
+  const parts = root.split(/[/\\]/).filter(Boolean)
+  if (parts.length <= 2) return root
+  const separator = root.includes('\\') ? '\\' : '/'
+  return `…${separator}${parts.slice(-2).join(separator)}`
 }
 
 async function load() {
@@ -74,7 +82,7 @@ onBeforeUnmount(() => request?.abort())
         <WorkbenchBreadcrumb ref="heading" title="知识库" />
       </div>
     </header>
-    <LoadingSkeleton v-if="!libraries && !error" variant="cards" :rows="2" label="正在读取知识库列表" />
+    <LoadingSkeleton v-if="!libraries && !error" class="wiki-library-skeleton" variant="cards" :rows="2" label="正在读取知识库列表" />
     <WorkbenchErrorAlert v-if="error" :feedback="error">
       <Button type="button" variant="outline" class="justify-self-start" :disabled="loading" @click="retry">
         {{ loading ? '正在重试…' : '重试读取' }}
@@ -92,21 +100,23 @@ onBeforeUnmount(() => request?.abort())
         </EmptyContent>
       </Empty>
     </Card>
-    <section v-else-if="libraries?.length" class="grid gap-3" aria-labelledby="wiki-directory-title">
+    <section v-else-if="libraries?.length" class="grid min-w-0 gap-3" aria-labelledby="wiki-directory-title">
       <h2 id="wiki-directory-title">选择知识库</h2>
-      <ul class="wiki-library-choice">
-        <li v-for="entry in libraries" :key="entry.kind + ':' + entry.id" class="min-w-0">
-          <RouterLink
-            :to="wikiRoute(entry)"
-            class="wiki-glass min-h-11"
-          >
-            <BookOpen class="size-5 shrink-0 text-primary" aria-hidden="true" />
-            <span class="min-w-0 flex-1 wrap-anywhere">
-              <span class="block font-semibold">{{ entry.title }}</span>
-              <span class="path-text block">{{ entry.root }}</span>
-            </span>
-            <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          </RouterLink>
+      <ul class="wiki-library-choice" role="list">
+        <li v-for="entry in libraries" :key="entry.kind + ':' + entry.id">
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <RouterLink :to="wikiRoute(entry)" class="wiki-library-card">
+                <span class="wiki-library-icon"><BookOpen class="size-5" aria-hidden="true" /></span>
+                <span class="wiki-library-copy">
+                  <span class="wiki-library-title">{{ entry.title }}</span>
+                  <span class="path-text wiki-library-location">{{ libraryLocation(entry.root) }}</span>
+                </span>
+                <ChevronRight class="size-4 text-muted-foreground" aria-hidden="true" />
+              </RouterLink>
+            </TooltipTrigger>
+            <TooltipContent class="wiki-library-path-tooltip" side="bottom">{{ entry.root }}</TooltipContent>
+          </Tooltip>
         </li>
       </ul>
     </section>

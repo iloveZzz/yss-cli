@@ -13,10 +13,11 @@ import { Textarea } from '@/components/ui/textarea'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
 import { ApiError, dateLabel, errorMessage, stages, type ProgressSummary } from '@/services/workbench'
+import { targetKinds, type DeliveryTarget } from '@/services/workbench-progress'
 import { getIssueSources, type IssueSource } from '@/services/workbench-issues'
 import {
-  changeIssueRound, decisionLabels, lookupIssueRound, platformNames, previewIssueBinding, previewIssueCreate, readIssueRound, roundLabels, roundStageLabel,
-  type BindingPreview, type CreatePreview, type IssueRoundMatch, type IssueRoundView, type RoundOutcome,
+  changeIssueRound, decisionLabels, lookupIssueRound, platformNames, previewIssueBinding, previewIssueCreate, readIssueRound, roundLabels, roundStageLabel, roundStepLabel,
+  type BindingPreview, type CreatePreview, type IssueRoundMatch, type IssueRoundView, type RemoteRound, type RoundOutcome, type RoundScope,
 } from '@/services/workbench-issue-lifecycle'
 
 const props = defineProps<{
@@ -28,7 +29,7 @@ const props = defineProps<{
   issueSource?: string
   issueNumber?: number
 }>()
-const emit = defineEmits<{ refresh: []; round: [value?: string]; adopted: [digest: string]; permission: [writable: boolean]; outcome: [value: RoundOutcome | null] }>()
+const emit = defineEmits<{ refresh: []; round: [value?: string]; adopted: [digest: string]; permission: [writable: boolean]; outcome: [value: RoundOutcome | null]; observed: [value: { summary: RemoteRound; scope: RoundScope | null; outcome: RoundOutcome | null } | null] }>()
 const id = useId()
 const heading = useTemplateRef<HTMLElement>('heading')
 const state = shallowRef<IssueRoundView>()
@@ -38,7 +39,7 @@ const busy = ref(false)
 const feedback = ref('')
 const error = ref('')
 const dialogError = ref('')
-const mode = ref<'bind' | 'next' | 'create' | 'cancel' | 'restore'>('bind')
+const mode = ref<'bind' | 'next' | 'create' | 'cancel' | 'restore' | 'target'>('bind')
 const open = ref(false)
 const candidates = shallowRef<IssueSource[]>([])
 const source = ref('')
@@ -46,6 +47,11 @@ const number = ref('')
 const newTitle = ref('')
 const issueAsRequirement = ref(false)
 const reason = ref('')
+const targetKind = ref<Exclude<DeliveryTarget['kind'], 'pending'>>('local')
+const targetName = ref('')
+const targetReference = ref('')
+const targetOptions = ['local', 'merged', 'environment', 'handoff'] as const
+const needsReference = computed(() => targetKind.value === 'merged' || targetKind.value === 'environment')
 const preview = shallowRef<BindingPreview | CreatePreview>()
 const requestId = ref('')
 const decisionBasis = shallowRef<{ round?: string; version?: string; issueVersion?: string }>()
@@ -58,22 +64,33 @@ const selected = computed(() => state.value?.summary ?? remoteMatch.value?.summa
 const scope = computed(() => state.value?.scope ?? remoteMatch.value?.scope)
 const outcome = computed(() => state.value?.outcome ?? remoteMatch.value?.outcome ?? null)
 const prior = computed(() => !!props.round && selected.value?.round !== props.progress?.remoteIssue?.round)
-const writable = computed(() => props.enabled && !loading.value && state.value?.canWrite && !!state.value.version)
+const writable = computed(() => props.enabled && !loading.value && state.value?.adoptedLocally && state.value.canWrite && !!state.value.version)
+const isRemoteOnly = computed(() => !!selected.value && !state.value?.adoptedLocally)
+const canContinue = computed(() => props.enabled && !prior.value && !!state.value && !state.value.canRetry &&
+  (!selected.value || state.value.canWrite && !state.value.externalChange && !selected.value.pending))
+const agentLink = computed(() => ({ name: 'pi-workspace', params: { specId: props.specId }, query: { share: '1' } }))
+const stepFacts = computed(() => new Map(outcome.value?.steps?.map((step) => [step.id, step])))
+const plannedSteps = computed(() => scope.value?.plan?.steps ?? [])
+const stepNames = computed(() => new Map(plannedSteps.value.map((step) => [step.id, step.title])))
 const ended = computed(() => selected.value?.state === 'done' || selected.value?.state === 'canceled')
 const issueLabel = computed(() => selected.value && `${platformNames[selected.value.issue.platform]} #${selected.value.issue.number}`)
 const candidate = computed(() => mode.value === 'bind' || mode.value === 'next' || mode.value === 'create')
-const titles = { bind: '关联远程工单', next: '开启新一轮', create: '新建并关联工单', cancel: '取消本轮', restore: '恢复已核对状态' }
+const titles = { bind: '关联远程工单', next: '开启新一轮', create: '新建并关联工单', cancel: '取消本轮', restore: '恢复已核对状态', target: '明确完成终点' }
 const title = computed(() => titles[mode.value])
 const canSubmit = computed(() => !busy.value && !loading.value && (candidate.value
   ? !!source.value && (!preview.value || preview.value.canWrite || 'alreadyBound' in preview.value && preview.value.alreadyBound)
   : writable.value && decisionBasis.value?.round === selected.value?.round && decisionBasis.value?.version === state.value?.version &&
-    (mode.value === 'restore' ? decisionBasis.value?.issueVersion === state.value?.issueVersion : !selected.value?.pending)))
+    (mode.value === 'restore' ? decisionBasis.value?.issueVersion === state.value?.issueVersion : !selected.value?.pending) &&
+    (mode.value !== 'target' || !!targetName.value.trim() && (!needsReference.value || !!targetReference.value.trim()))))
 watch(writable, (value) => emit('permission', Boolean(value)), { immediate: true })
 watch(outcome, (value) => emit('outcome', value), { immediate: true })
+watch([selected, scope, outcome, prior], ([summary, adoptedScope, result, historical]) => {
+  emit('observed', summary && !historical ? { summary, scope: adoptedScope ?? null, outcome: result } : null)
+}, { immediate: true })
 watch([() => props.progress?.goalVersion, () => props.progress?.remoteIssue?.version, () => props.progress?.remoteIssue?.pending], () => {
   if (!busy.value && !loading.value) void refresh()
 })
-const targetLabels = { local: '本地实现', merged: '目标分支合并', environment: '指定环境验收' }
+
 
 async function refresh() {
   controller?.abort()
@@ -125,7 +142,7 @@ watch(() => [props.specId, props.round, props.issueSource, props.issueNumber] as
   })
 }, { immediate: true })
 
-watch([source, number, newTitle, issueAsRequirement], () => {
+watch([source, number, newTitle, issueAsRequirement, targetKind, targetName, targetReference], () => {
   selection?.abort()
   preview.value = undefined
   requestId.value = ''
@@ -133,6 +150,11 @@ watch([source, number, newTitle, issueAsRequirement], () => {
 
 async function start(value: typeof mode.value) {
   if (mode.value !== value) reason.value = ''
+  if (value === 'target') {
+    targetKind.value = 'local'
+    targetName.value = ''
+    targetReference.value = ''
+  }
   mode.value = value
   dialogError.value = ''
   requestId.value = ''
@@ -239,6 +261,15 @@ async function modify(kind: typeof mode.value | 'verify' | 'retry') {
     case 'restore':
       operation = { kind, version, issueVersion: issueVersion ?? '', requestId: currentRequest, reason: reason.value, round: decisionBasis.value?.round }
       break
+    case 'target':
+      operation = {
+        kind: 'setTarget', version, requestId: currentRequest, round: decisionBasis.value?.round,
+        target: {
+          kind: targetKind.value, label: targetName.value.trim(),
+          reference: needsReference.value ? targetReference.value.trim() : undefined,
+        },
+      }
+      break
     case 'verify':
       operation = { kind, version, requestId: currentRequest, round: selected.value?.round }
       break
@@ -287,7 +318,7 @@ async function modify(kind: typeof mode.value | 'verify' | 'retry') {
         <div class="min-w-0">
           <h2 ref="heading" tabindex="-1" class="font-semibold">远程工单</h2>
           <p v-if="selected" class="break-words text-sm text-muted-foreground">{{ [issueLabel, state?.title].filter(Boolean).join(' · ') }}</p>
-          <p v-else class="text-sm text-muted-foreground">{{ progress?.goalVersion ? '本轮尚未关联工单' : '设置本轮目标后可以关联工单' }}</p>
+          <p v-else class="text-sm text-muted-foreground">本轮尚未共享</p>
         </div>
       </div>
       <div class="flex flex-wrap items-center gap-2">
@@ -297,8 +328,11 @@ async function modify(kind: typeof mode.value | 'verify' | 'retry') {
         <Button v-if="selected" type="button" variant="ghost" size="sm" :disabled="loading || busy" @click="refresh">
           <RefreshCw aria-hidden="true" />刷新
         </Button>
+        <Button v-if="canContinue" size="sm" as-child>
+          <RouterLink :to="agentLink">{{ ended ? '启动新的授权范围' : selected ? '继续本轮推进' : '开始本轮推进' }}</RouterLink>
+        </Button>
         <template v-if="enabled && state && !state.summary && progress?.goalVersion && !state.canRetry">
-          <Button size="sm" :disabled="loading || busy" @click="start('bind')">关联现有工单</Button>
+          <Button size="sm" variant="outline" :disabled="loading || busy" @click="start('bind')">关联现有工单</Button>
           <Button v-if="!remoteMatch?.summary" size="sm" variant="outline" :disabled="loading || busy" @click="start('create')">新建并关联</Button>
         </template>
         <Button v-if="state?.canRetry && !open" type="button" size="sm" variant="outline" :disabled="busy || loading" @click="modify('retry')">核对上次提交</Button>
@@ -320,9 +354,10 @@ async function modify(kind: typeof mode.value | 'verify' | 'retry') {
         <div><dt class="text-muted-foreground">最近读取</dt><dd class="mt-1">{{ selected.readAt ? dateLabel(selected.readAt) : '待读取' }}</dd></div>
       </dl>
       <p v-if="scope" class="break-words text-sm text-muted-foreground">
-        本轮终点 · {{ targetLabels[scope.target] }}{{ scope.targetReference ? ' · ' + scope.targetReference : '' }}
+        本轮终点 · {{ targetKinds[scope.target] }}{{ scope.targetReference ? ' · ' + scope.targetReference : '' }}
         <template v-if="scope.acceptance.length"> · {{ scope.acceptance.join('、') }}</template>
       </p>
+      <p v-if="scope?.plan?.scope" class="break-words text-sm">{{ scope.plan.scope }}</p>
       <p v-if="scope?.requirementVersion" class="break-words text-sm text-muted-foreground">
         原工单同时承载需求 · 采用版本 {{ scope.requirementVersion.slice(0, 12) }}
         <template v-if="state?.requirementChanged"> · 原站正文已更新</template>
@@ -331,11 +366,35 @@ async function modify(kind: typeof mode.value | 'verify' | 'retry') {
         <Button v-if="scope" type="button" variant="link" size="sm" @click="emit('adopted', scope.adopted)">查看采用的 Spec</Button>
         <Button v-if="prior" type="button" variant="outline" size="sm" @click="emit('round', undefined)">返回当前轮</Button>
         <Button v-if="writable && !state?.canRetry && !state?.externalChange && (!prior || selected.state === 'done')" type="button" variant="outline" size="sm" :disabled="busy" @click="modify('verify')">重新核实</Button>
+        <Button v-if="writable && !prior && !ended && !selected.pending && scope?.target === 'pending'"
+          type="button" size="sm" variant="outline" :disabled="busy" @click="start('target')">明确完成终点</Button>
         <Button v-if="writable && !prior && !ended && !selected.pending" type="button" variant="outline" size="sm" :disabled="busy" @click="start('cancel')">取消本轮</Button>
         <Button v-if="writable && state?.externalChange && !error" type="button" variant="outline" size="sm" :disabled="busy" @click="start('restore')">核对平台差异</Button>
         <Button v-if="writable && !prior && ended && !selected.pending" type="button" size="sm" variant="outline" :disabled="busy" @click="start('next')">开启新一轮</Button>
       </div>
-      <ul v-if="prior && outcome" class="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4" aria-label="原轮阶段证据">
+      <section v-if="plannedSteps.length" aria-label="本轮执行步骤" class="grid gap-2 border-t pt-3">
+        <h3 class="font-semibold">本轮执行步骤</h3>
+        <ol class="grid divide-y">
+          <li v-for="step in plannedSteps" :key="step.id" class="grid gap-1 py-3 text-sm">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <strong class="min-w-0 break-words">{{ step.title }}</strong>
+              <Badge variant="outline">{{ roundStepLabel(stepFacts.get(step.id)) }}</Badge>
+            </div>
+            <p class="break-words text-muted-foreground">{{ [stages[step.stage], step.projectId].filter(Boolean).join(' · ') }}</p>
+            <p v-if="step.dependsOn?.length" class="break-words text-muted-foreground">前置步骤 · {{ step.dependsOn.map((id) => stepNames.get(id) ?? id).join('、') }}</p>
+            <p v-if="step.acceptanceRefs?.length" class="break-words text-muted-foreground">验收项 · {{ step.acceptanceRefs.join('、') }}</p>
+            <p v-if="stepFacts.get(step.id)?.blocker">{{ stepFacts.get(step.id)?.blocker }}</p>
+            <p v-if="stepFacts.get(step.id)?.nextAction" class="text-muted-foreground">下一步 · {{ stepFacts.get(step.id)?.nextAction }}</p>
+            <ul v-if="stepFacts.get(step.id)?.evidence?.length" class="flex flex-wrap gap-x-3 gap-y-1">
+              <li v-for="proof in stepFacts.get(step.id)?.evidence" :key="proof.fingerprint">
+                <a v-if="proof.reference?.startsWith('https://')" :href="proof.reference" target="_blank" rel="noopener noreferrer" class="underline underline-offset-4">查看核验凭据</a>
+                <span v-else class="text-muted-foreground">凭据 · {{ proof.reference ?? proof.fingerprint.slice(0, 12) }}</span>
+              </li>
+            </ul>
+          </li>
+        </ol>
+      </section>
+      <ul v-if="(prior || isRemoteOnly) && outcome" class="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4" aria-label="工单阶段证据">
         <li v-for="stage in outcome.stages" :key="stage.stage" class="rounded-md border p-2">
           {{ stages[stage.stage] }} · {{ roundStageLabel(stage, outcome.rejected) }}
         </li>
@@ -387,12 +446,27 @@ async function modify(kind: typeof mode.value | 'verify' | 'retry') {
           <p class="break-words font-medium">{{ 'issue' in preview ? '#' + preview.issue.key.number + ' · ' + preview.issue.title : preview.title }}</p>
           <p class="break-all">{{ preview.scope.source.repository }} · {{ preview.scope.source.path }}</p>
           <p v-if="preview.scope.source.commit" class="break-all">采用提交 {{ preview.scope.source.commit }}</p>
-          <p>采用版本 {{ preview.scope.adopted.slice(0, 12) }} · {{ targetLabels[preview.scope.target] }}{{ preview.scope.targetReference ? ' · ' + preview.scope.targetReference : '' }} · {{ roundLabels[preview.outcome.state] }}</p>
+          <p>采用版本 {{ preview.scope.adopted.slice(0, 12) }} · {{ targetKinds[preview.scope.target] }}{{ preview.scope.targetReference ? ' · ' + preview.scope.targetReference : '' }} · {{ roundLabels[preview.outcome.state] }}</p>
           <p v-if="preview.scope.acceptance.length">验收项 {{ preview.scope.acceptance.join('、') }}</p>
           <p v-if="preview.scope.labels && Object.keys(preview.scope.labels).length">受管阶段标签 {{ Object.values(preview.scope.labels).join('、') }}</p>
           <p v-if="preview.scope.requirementVersion">原工单需求版本 {{ preview.scope.requirementVersion.slice(0, 12) }}</p>
           <p v-if="!preview.canWrite && !('alreadyBound' in preview && preview.alreadyBound)" role="status">当前平台身份无权执行此操作。</p>
           <p class="text-muted-foreground">有权查看该工单的人可读取以上信息和已核对的阶段状态。</p>
+        </div>
+      </template>
+      <template v-else-if="mode === 'target'">
+        <p class="text-sm text-muted-foreground">{{ issueLabel }} · 保留本轮执行计划和已核实凭据。</p>
+        <div class="grid gap-2">
+          <Label :for="`${id}-target`">终点类型</Label>
+          <select :id="`${id}-target`" v-model="targetKind" class="h-9 rounded-md border bg-background px-3 text-sm" autofocus :disabled="busy">
+            <option v-for="kind in targetOptions" :key="kind" :value="kind">{{ targetKinds[kind] }}</option>
+          </select>
+          <Label :for="`${id}-target-name`">实际终点</Label>
+          <Input :id="`${id}-target-name`" v-model="targetName" maxlength="120" required :disabled="busy" />
+          <template v-if="needsReference">
+            <Label :for="`${id}-target-reference`">{{ targetKind === 'merged' ? '目标分支' : '环境标识' }}</Label>
+            <Input :id="`${id}-target-reference`" v-model="targetReference" maxlength="160" required :disabled="busy" />
+          </template>
         </div>
       </template>
       <template v-else>

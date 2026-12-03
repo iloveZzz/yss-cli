@@ -232,6 +232,7 @@ export interface AgentGoalExpectation {
   canceled: boolean
 }
 export interface AgentStart {
+  sharedLifecycle?: boolean
   host?: AgentHost
   expectedRuntimeIdentity?: string
   handoff?: AgentHandoff & { confirmation?: string }
@@ -368,12 +369,14 @@ export interface AgentProjectCandidate extends AgentProject {
   head: string | null
   repositoryKey?: string | null
   repositoryGroupKey?: string | null
+  readOnly?: boolean
+  homeIdentityMismatch?: boolean
 }
 export interface AgentHomeEntry {
   id: string
   projectId: string | null
   projectIds: string[]
-  status: 'ready' | 'inactive' | 'unbound' | 'unavailable' | 'stale'
+  status: 'ready' | 'inactive' | 'unbound' | 'unavailable' | 'mismatch' | 'stale'
   name?: string
   rootPath?: string
 }
@@ -381,7 +384,7 @@ export interface AgentProjects {
   projects: AgentProjectCandidate[]
   grokEditDefault?: boolean
   grokEditCheckout?: string | null
-  homes: { id: string; root: string; sourcePath: string; stale: boolean; entries: AgentHomeEntry[] }[]
+  homes: { id: string; root: string; name?: string | null; sourcePath: string; stale: boolean; sourceUnavailable?: boolean; entries: AgentHomeEntry[] }[]
 }
 export interface AgentWorkspace {
   spec: SpecRecord

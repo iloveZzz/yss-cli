@@ -346,6 +346,16 @@ yss workbench lifecycle-confirm --spec-id "$YSS_SPEC_ID" \
 
 JSON 信封的 `command` 为 `workbench.lifecycle-confirm`。响应不确定时，可在同一数据目录沿用原参数和 `--request-id` 重试。原请求已提交时返回原回执，同 ID 参数变化时返回冲突。新决定使用新的请求 ID。生命周期确认绑定目标及阶段证据，主 Spec 的内容确认入口见 [工作台说明](workbench.md#主-spec-与内容确认)。
 
+### 从项目工单共享推进 Spec
+
+`workbench lifecycle-issue --spec-id "$YSS_SPEC_ID" --json` 读取已配置 tracker 的当前工单、采用版本、执行计划和经核对的步骤状态。查看和登记无需创建工单。
+
+需要写入时使用 `--input` 并沿用相同数据目录。首次授权推进使用 `start`，提供稳定的 `requestId` 及带 `steps` 的 `goal`。 自动复用已有工单时按正文单独一行的 `Spec: <源仓库身份>/<仓库相对路径>` 核对，发现多个匹配时保留候选供核对。每步指定稳定标识、阶段、标题、前置步骤与验收引用，可指定负责工程。接手已共享的轮次时可省略 `goal`。回执待核对时沿用原请求标识，或提交 `resumePending` 查找已生效结果。
+
+目标明确后，用返回的 `version` 和 `setTarget` 补录待明确的终点。通过 `updatePlan` 保存范围内调整后的步骤。上报时在 `scopeRefs` 中带 `step:<标识>`，同时保留实际验收引用、工程版本和凭据。仅交接的轮次用 `handoff` 终点及交接通过凭据。再次委托独立研发时使用新目标和新轮次。
+
+已获共享授权的 Pi 作业可用 `spec_lifecycle` 读取并接手当前轮次。工单决策沿用回读的 `version`，报告沿用 `start` 返回的 `goalVersion` 与 `specDigest`。执行检查前调用 `observeInputs`，提供 `projectId` 及工程内相对 `paths`。将返回的 `inputs`、`version` 分别放入报告的 `inputPaths`、`versions` 数组。采集凭据不写入工单。同阶段、同工程的多个步骤采用相同凭据时，可在一条报告的 `scopeRefs` 里列出多个 `step:<标识>`。
+
 ### 上报生命周期进展
 
 `3.12.0` 新增以下入口，安装程序须先核实 `yss workbench progress --help`。

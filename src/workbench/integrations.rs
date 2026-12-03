@@ -21,7 +21,8 @@ use std::{
 
 mod agent_projects;
 pub(super) use agent_projects::{
-    agent_projects, checkout_origin, repository_key, set_grok_edit_preference, verify_grok_edit,
+    agent_projects, check_home_writes, checkout_origin, repository_key, set_grok_edit_preference,
+    verify_grok_edit,
 };
 
 fn invalid(message: &str) -> YssError {
@@ -71,6 +72,8 @@ pub struct HomeRow {
     pub relations: String,
     #[serde(default)]
     pub hints: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -81,6 +84,7 @@ pub struct ColumnMapping {
     pub documents: Option<String>,
     pub relations: Option<String>,
     pub hints: Option<String>,
+    pub access: Option<String>,
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -95,6 +99,8 @@ pub struct ImportHome {
 pub struct HomeImport {
     pub id: String,
     pub root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub source_path: String,
     pub source_digest: String,
     pub rows: Vec<HomeRow>,
@@ -171,6 +177,7 @@ fn parse_rows(source: &str, mapping: &ColumnMapping) -> (Vec<HomeRow>, Vec<Strin
             &["关联", "已知关系示意", "关系与查找提示"],
         );
         let hints = index(&headers, &mapping.hints, &["查找提示（可选）", "查找提示"]);
+        let access = index(&headers, &mapping.access, &["托管与权限"]);
         if responsibility.is_none() || git.is_none() || documents.is_none() || relations.is_none() {
             // “标识” is also used by unrelated tables elsewhere in a Home document.
             if mapping.id.is_some() || headers[id] != "标识" || git.is_some() {
@@ -209,6 +216,9 @@ fn parse_rows(source: &str, mapping: &ColumnMapping) -> (Vec<HomeRow>, Vec<Strin
                 documents: get(documents),
                 relations: get(relations),
                 hints: get(hints),
+                read_only: get(access)
+                    .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-')
+                    .any(|word| word == "read-only-ref"),
             });
         }
     }
@@ -292,7 +302,16 @@ pub fn import_home(store: &Arc<Mutex<Store>>, request: ImportHome) -> Result<Hom
     };
     let source = home_map_text(&root, &path)?;
     let (rows, warnings) = match request.rows {
-        Some(rows) => (rows, Vec::new()),
+        Some(mut rows) => {
+            let (source_rows, _) = parse_rows(&source, &ColumnMapping::default());
+            for row in &mut rows {
+                row.read_only |= source_rows.iter().any(|original| {
+                    original.read_only
+                        && (original.id == row.id || same_home_project(original, row))
+                });
+            }
+            (rows, Vec::new())
+        }
         None => parse_rows(&source, &request.column_mapping.unwrap_or_default()),
     };
     validate_rows(&rows)?;
@@ -300,10 +319,14 @@ pub fn import_home(store: &Arc<Mutex<Store>>, request: ImportHome) -> Result<Hom
     let existing = lock(store)?
         .records::<HomeImport>("homeImport")?
         .into_iter()
-        .find(|h| h.root == request.root && h.source_path == path);
+        .find(|h| {
+            fs::alias_key(&h.root) == fs::alias_key(&root.path.to_string_lossy())
+                && h.source_path == path
+        });
     let home = HomeImport {
         id: existing.map_or_else(fs::unique_id, |h| Ok(h.id))?,
         root: root.path.display().to_string(),
+        name: home_title(&source),
         source_path: path,
         source_digest: Sha256::of(source.as_bytes()).as_str().into(),
         requires_review: !warnings.is_empty(),
@@ -314,12 +337,13 @@ pub fn import_home(store: &Arc<Mutex<Store>>, request: ImportHome) -> Result<Hom
     lock(store)?.put_record("homeImport", &home.id, &home)?;
     Ok(home)
 }
-pub fn homes(store: &Arc<Mutex<Store>>) -> Result<Value> {
-    let (imports, bindings) = {
+pub fn homes(store: &Arc<Mutex<Store>>, cancel: &Cancellation) -> Result<Value> {
+    let (imports, bindings, projects) = {
         let mut store = lock(store)?;
         (
             store.records::<HomeImport>("homeImport")?,
             store.records::<BoundHome>("homeBinding")?,
+            store.state().projects.clone(),
         )
     };
     let mut views = Vec::new();
@@ -329,12 +353,67 @@ pub fn homes(store: &Arc<Mutex<Store>>) -> Result<Value> {
         let binding = bindings.iter().find(|b| b.home_id == home.id);
         let stale = home_stale(&home, binding, current.as_deref().ok())?;
         let mut view = serde_json::to_value(&home).map_err(|_| invalid("无法编码Home"))?;
+        view["name"] = json!(current.as_deref().ok().and_then(home_title).or(home.name));
+        let mut project_ids = std::collections::BTreeSet::new();
+        for project in &projects {
+            if fs::alias_key(&project.root_path) == fs::alias_key(&home.root) {
+                project_ids.insert(&project.id);
+            }
+        }
+        let mut binding_views = Vec::new();
+        for entry in binding.into_iter().flat_map(|binding| &binding.bindings) {
+            cancel.check()?;
+            let root = Root::open(Path::new(&entry.root_path));
+            let row = home.rows.iter().find(|row| row.id == entry.entry_id);
+            let check = match (&root, row) {
+                (Ok(root), Some(row)) if !stale => {
+                    Some(verify_home_binding_root(row, root, cancel))
+                }
+                _ => None,
+            };
+            cancel.check()?;
+            if check.as_ref().is_some_and(Result::is_ok)
+                && let Some(project) = projects
+                    .iter()
+                    .find(|project| agent_projects::binding_matches(entry, project))
+            {
+                project_ids.insert(&project.id);
+            }
+            binding_views.push(json!({
+                "entryId": entry.entry_id,
+                "rootPath": entry.root_path,
+                "projectId": entry.project_id,
+                "available": root.is_ok(),
+                "identityMismatch": check.is_some_and(|check| check.is_err()),
+            }));
+        }
+        view["projectIds"] = json!(project_ids);
         view["stale"] = json!(stale);
-        view["bindings"] = json!(binding.map(|b| &b.bindings).cloned().unwrap_or_default());
+        view["bindings"] = json!(binding_views);
         view["sourceError"] = json!(current.err());
         views.push(view);
     }
     Ok(json!({"homes":views}))
+}
+
+fn home_title(source: &str) -> Option<String> {
+    let title = source
+        .lines()
+        .take(20)
+        .find_map(|line| line.trim().strip_prefix("# "))?
+        .trim();
+    let title = ["产品仓库地图", "仓库地图"]
+        .into_iter()
+        .find_map(|suffix| title.strip_suffix(suffix))
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .unwrap_or(title);
+    (!title.is_empty() && title.chars().count() <= 128).then(|| title.to_owned())
+}
+
+fn same_home_project(left: &HomeRow, right: &HomeRow) -> bool {
+    row_remote(left).is_some_and(|remote| row_remote(right).as_ref() == Some(&remote))
+        && row_subpath(left).is_ok_and(|path| row_subpath(right).is_ok_and(|other| path == other))
 }
 
 fn home_rows_digest(home: &HomeImport) -> Result<String> {

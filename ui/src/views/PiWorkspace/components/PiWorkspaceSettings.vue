@@ -25,6 +25,7 @@ const props = defineProps<{
   specId: string
   mainId: string
   projectScope?: AgentProjects
+  preferredHomeId?: string
   projectBusy: boolean
   projectError: string
   projectGrantIssue: string
@@ -137,12 +138,12 @@ const ciProjects = computed(() => (props.projectScope?.projects ?? []).filter((p
       </div>
     </dl>
     <PiProjectScope v-model:selected="selected" v-model:modes="projectModes"
-      :main-id="mainId" :projects="projects" :scope="projectScope" :loading="projectBusy" :error="projectError"
+      :main-id="mainId" :projects="projects" :scope="projectScope" :preferred-home-id="preferredHomeId" :loading="projectBusy" :error="projectError"
       :locked="!!reviewResumeId || nativeFork || acp" :participating-ids="participatingIds"
       :command-execution="commandExecution" :commands-unavailable="commandUnavailable"
       :busy="busy" :read-only="nativeFork || (acp && crossHandoff)" :file-only="acp" :grant-issue="projectGrantIssue" @refresh="emit('refreshProjects')"
       @clear-stale-project-grants="emit('clearStaleProjectGrants')" />
-    <label v-if="grok && !crossHandoff && projectScope?.projects.some(project => project.id === mainId && project.status === 'ready' && project.head)"
+    <label v-if="grok && !crossHandoff && projectScope?.projects.some(project => project.id === mainId && project.status === 'ready' && project.head && !project.readOnly && !project.homeIdentityMismatch)"
       class="flex items-center gap-2 text-sm">
       <input v-model="grokEditDefault" type="checkbox" :disabled="busy || projectBusy" />
       记住此工程默认可编辑

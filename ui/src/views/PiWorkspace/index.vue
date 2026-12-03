@@ -7,6 +7,8 @@ import {
   Settings2, Square, Terminal
 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Label } from '@/components/ui/label'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui/input-group'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
@@ -41,6 +43,7 @@ import PiReview from './components/PiReview.vue'
 import PiQueuePanel from './components/PiQueuePanel.vue'
 import PiHandoff from './components/PiHandoff.vue'
 import AgentHandoffDialog from './components/AgentHandoffDialog.vue'
+import { homeName } from '@/hooks/useWorkbenchHomes'
 import { useAgentScope } from './useAgentScope'
 import { useAgentSessionTree } from './useAgentSessionTree'
 import { usePiWorkspace } from './usePiWorkspace'
@@ -51,6 +54,7 @@ import './workspace.css'
 
 const props = defineProps<{ specId: string }>()
 const route = useRoute()
+const fromLifecycle = computed(() => route.query.share === '1')
 const router = useRouter()
 const terminalOpen = terminalPanelOpenUrl()
 const { catalog } = useWorkbenchCatalog()
@@ -160,7 +164,7 @@ const executionSummary = computed(() => {
 })
 const lockedCli = computed(() => session.value ? recordedHost.value : handoffJob.value ? handoffCli.value ?? 'pi' : undefined)
 const pendingCli = computed(() => pending.value ? pending.value.input.host ?? 'pi' : undefined)
-const targetCli = computed<AgentHost>(() => lockedCli.value ?? pendingCli.value ?? draft.value.cli ?? defaultAgentHost)
+const targetCli = computed<AgentHost>(() => lockedCli.value ?? pendingCli.value ?? draft.value.cli ?? (fromLifecycle.value ? 'pi' : defaultAgentHost))
 const cliLabel = computed(() => agentHostLabels[targetCli.value])
 const grok = computed(() => targetCli.value === 'grok')
 const dsh = computed(() => targetCli.value === 'dsh')
@@ -176,6 +180,10 @@ const selectedProjectIds = computed(() => {
   return [...new Set([mainId.value, ...(session.value ? run.value?.projectIds ?? [] : draft.value.selected)])].filter(Boolean)
 })
 const candidates = computed(() => new Map(projectScope.value?.projects.map((project) => [project.id, project])))
+const taskHome = computed(() => {
+  const homes = projectScope.value?.homes ?? []
+  return homes.find(home => home.id === route.query.homeScope) ?? (homes.length === 1 ? homes[0] : undefined)
+})
 const acpCheckoutIdentity = computed(() => projectScope.value?.grokEditCheckout ?? '')
 const grokDefaultBusy = shallowRef(false)
 const grokDefaultError = shallowRef('')
@@ -223,7 +231,7 @@ const currentAcpGrant = computed(() => {
   return grant?.key === acpRoundKey.value && grant.checkout === acpCheckoutIdentity.value ? grant : undefined
 })
 const acpProjectMode = computed(() => {
-  if (handoffCli.value || draft.value.crossHandoff || !acpCheckoutIdentity.value) return 'read'
+  if (handoffCli.value || draft.value.crossHandoff || !acpCheckoutIdentity.value || candidates.value.get(mainId.value)?.readOnly) return 'read'
   return currentAcpGrant.value?.mode ?? (dsh.value || grokEditDefault.value ? 'edit' : 'read')
 })
 const hostScope = computed(() => {
@@ -236,7 +244,7 @@ const hostConfirmation = shallowRef<{ scope: NonNullable<typeof hostScope.value>
 const hostConfirmationStale = shallowRef(false)
 const staleProjectGrants = computed(() => projectScope.value
   && !nativeForkSelected.value && !acp.value ? Object.entries(draft.value.projectGrants)
-    .filter(([id, grant]) => selectedProjectIds.value.includes(id) && grant.mode !== 'read' &&
+    .filter(([id, grant]) => selectedProjectIds.value.includes(id) && !candidates.value.get(id)?.readOnly && grant.mode !== 'read' &&
       !contentEqual(grant.checkout, projectCheckout(candidates.value.get(id))))
     .map(([id]) => id)
   : [])
@@ -247,7 +255,7 @@ const projectModes = computed<Record<string, ProjectAccessMode>>({
     if (acp.value) return mainId.value ? { [mainId.value]: acpProjectMode.value } : {}
     if (nativeForkSelected.value) return Object.fromEntries(selectedProjectIds.value.map((id) => [id, 'read' as const]))
     return Object.fromEntries(selectedProjectIds.value.filter((id) => !staleProjectGrants.value.includes(id))
-      .map((id) => [id, draft.value.projectGrants[id]?.mode ?? (handoffJob.value ? 'read' : 'edit')]))
+      .map((id) => [id, candidates.value.get(id)?.readOnly ? 'read' : draft.value.projectGrants[id]?.mode ?? (handoffJob.value ? 'read' : 'edit')]))
   },
   set: (modes) => {
     if (acp.value) {
@@ -261,7 +269,7 @@ const projectModes = computed<Record<string, ProjectAccessMode>>({
     if (nativeForkSelected.value) return
     const current = { ...draft.value.projectGrants }
     for (const [id, mode] of Object.entries(modes)) {
-      if (mode === projectModes.value[id]) continue
+      if (mode === projectModes.value[id] || (mode !== 'read' && candidates.value.get(id)?.readOnly)) continue
       const checkout = projectCheckout(candidates.value.get(id))
       if (mode === 'read') current[id] = { mode }
       else if (checkout) current[id] = { mode, checkout }
@@ -667,6 +675,11 @@ const commandCapabilityIssue = computed(() => {
 const nativeForkScopeIssue = computed(() => nativeForkReady.value && !projectBusy.value &&
   (projectError.value || (selectedProjectIds.value.some((id) => !projectCheckout(candidates.value.get(id)))
     ? '请重新核对分叉涉及的工程检出。' : '')))
+const sharedLifecycleId = useId()
+const shareLifecycle = shallowRef(false)
+const shareAvailable = computed(() => targetCli.value === 'pi' && direct.value && !nativeForkSelected.value &&
+  !draft.value.crossHandoff && selectedProjectIds.value.some((id) => projectModes.value[id] === 'edit' || projectModes.value[id] === 'execute'))
+watch([spec, targetCli], () => { shareLifecycle.value = false })
 const canSend = computed(() => !active.value && !blocked.value && !contextError.value && !verificationIssue.value && !sending.value && !pending.value &&
   (!queueRun.value || (!!queue.value && !queue.value.items.length && !queueBusy.value && !queueUncertain.value && !pendingEnqueue.value)) &&
   !runtimeNeedsReview.value && !crossHandoffIssue.value && !handoffTaskTooLong.value &&
@@ -905,7 +918,8 @@ function addCitation(excerpt: ReviewExcerpt) {
 function sessionLink(id = '', round?: string, specId = spec.value) {
   const name = fromAgentWorkbench.value ? 'agent-workbench' : 'pi-workspace'
   const stage = specId === spec.value ? route.query.stage : undefined
-  return { name, params: { specId }, query: id ? { session: id, round, stage } : { new: '1', stage } }
+  const homeScope = specId === spec.value && typeof route.query.homeScope === 'string' ? route.query.homeScope : undefined
+  return { name, params: { specId }, query: id ? { session: id, round, stage, homeScope } : { new: '1', stage, homeScope } }
 }
 function handoffLink(jobId: string, host?: AgentHost) {
   const target = sessionLink()
@@ -1403,6 +1417,7 @@ function matchingReceipt(value: unknown, item: PendingPiRequest): value is JobRe
 }
 async function settlePending(item: PendingPiRequest, job: JobRecord) {
   if (!matchingReceipt(job, item)) throw new Error('受理记录与原请求不一致，请重新核对。')
+  if (item.input.sharedLifecycle && item.key === draftKey.value) shareLifecycle.value = false
   performance.mark('yss.pi.request.admitted', { detail: { requestId: item.id, jobId: job.id } })
   const source = item.input.specId
   const next = job.agentRunId || item.input.resumeRunId || job.id
@@ -1674,6 +1689,7 @@ async function send() {
   const handoff = current.handoff ? { runId: current.handoff.runId, jobId: current.handoff.jobId } : undefined
   const excerpts = native || acp.value || transfer ? [] : current.citations
   const requestsCommands = projectAccess.some((entry) => entry.mode === 'execute')
+  const sharedLifecycle = shareAvailable.value && shareLifecycle.value
   const item: PendingPiRequest = {
     id: requestId(),
     key,
@@ -1696,6 +1712,7 @@ async function send() {
       expectedContinuationDigest: native || dsh.value ? undefined : current.handoff?.summaryDigest,
       nativeForkSource: native && handoff && current.nativeForkDigest ? { ...handoff, expectedForkDigest: current.nativeForkDigest } : undefined,
       readOnly: native ? true : acp.value ? acpProjectMode.value === 'read' : undefined,
+      sharedLifecycle: sharedLifecycle || undefined,
       ciJob: attachment ? {
         projectId: attachment.job.projectId, linkId: attachment.job.linkId, jobId: attachment.job.jobId,
         mode: attachment.mode, expectedSha: attachment.job.sha
@@ -1814,10 +1831,9 @@ function onEnter(event: KeyboardEvent) {
           <PiFeltAvatar :host="targetCli" :size="34" />
           <div class="pi-bar-copy">
             <h1 :title="title">{{ title }}</h1>
-            <span>{{ cliLabel }}</span>
+            <span>{{ cliLabel }}<template v-if="taskHome"> · {{ homeName(taskHome) }}</template></span>
           </div>
         </div>
-        <Button as-child variant="outline" class="!w-auto !px-3"><RouterLink to="/agent/bots">Bot 工作区</RouterLink></Button>
         <ControlTooltip v-if="terminalOpen" label="终端">
           <Button variant="ghost" size="icon" as-child>
             <a :href="terminalOpen" aria-label="终端" draggable="false">
@@ -1988,6 +2004,15 @@ function onEnter(event: KeyboardEvent) {
             :native-selected="nativeForkSelected" :native-ready="nativeForkReady"
             :refreshing="handoffBusy === draft.handoff.jobId" @refresh="refreshHandoff" @apply="applyHandoffDraft"
             @select-native="selectNativeFork" />
+          <div v-if="shareAvailable" class="mb-2 flex items-start gap-2 px-1 text-sm">
+            <Checkbox :id="sharedLifecycleId" :model-value="shareLifecycle" :disabled="sending || !!pending || active"
+              @update:model-value="shareLifecycle = $event === true" />
+            <div class="grid gap-1">
+              <Label :for="sharedLifecycleId">本次通过项目工单共享推进</Label>
+              <p v-if="fromLifecycle || shareLifecycle" class="text-xs text-muted-foreground">发送后，Pi 可接手或创建主工单，并写入本轮计划和已核实证据。</p>
+            </div>
+          </div>
+          <p v-else-if="fromLifecycle && !active" class="mb-2 px-1 text-xs text-muted-foreground">通过工单共享推进需要使用 Pi，并选择可编辑或执行的工程。</p>
           <InputGroup class="pi-composer" data-glass-surface>
             <div v-if="!nativeForkSelected && !acp && !draft.crossHandoff && (draft.ciAttachment || draft.ciRecovery)" class="pi-draft-excerpts">
               <div v-if="draft.ciAttachment" class="pi-draft-excerpt">
@@ -2031,7 +2056,7 @@ function onEnter(event: KeyboardEvent) {
                   </Button>
                 </template>
               </PiModelPicker>
-              <Button v-if="queueRun" type="button" variant="ghost" size="sm" :disabled="!canEnqueue"
+              <Button v-if="queueRun" type="button" variant="ghost" size="sm" :disabled="!canEnqueue || shareLifecycle && shareAvailable"
                 aria-label="加入续办队列" title="按本会话范围排队，默认只读" @click="enqueue()">
                 <ListPlus :size="15" />排队
               </Button>
@@ -2163,7 +2188,7 @@ function onEnter(event: KeyboardEvent) {
             v-model:stage="selectedStage" v-model:command-execution="commandExecution"
             :command-unavailable="commandUnavailable" :host-selectable="hostSelectable"
             :ci-attachment="draft.ciAttachment" :ci-recovery="draft.ciRecovery" @update:ci-attachment="changeCiAttachment"
-            :spec-id="spec" :main-id="mainId" :projects="context.projects" :project-scope="projectScope"
+            :spec-id="spec" :main-id="mainId" :projects="context.projects" :project-scope="projectScope" :preferred-home-id="taskHome?.id"
             :project-busy="projectBusy || grokDefaultBusy" :project-error="projectError" :ci-issue="ciIssue"
             :grok-default-error="grokDefaultError" :grok-default-notice="grokDefaultNotice"
             :project-grant-issue="projectGrantIssue" @clear-stale-project-grants="clearStaleProjectGrants"

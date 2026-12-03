@@ -1,6 +1,6 @@
 use super::{
-    BoundHome, HomeBinding, HomeImport, HomeRow, home_stale, lock, remote_identity, row_remote,
-    row_subpath, text,
+    BoundHome, ColumnMapping, HomeBinding, HomeImport, HomeRow, home_map_text, home_stale,
+    home_title, lock, parse_rows, remote_identity, row_remote, row_subpath,
 };
 use crate::{
     cancel::Cancellation,
@@ -12,7 +12,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
@@ -205,9 +205,122 @@ impl Checkout {
     }
 }
 
-fn binding_matches(entry: &HomeBinding, project: &ProjectRecord) -> bool {
+pub(super) fn binding_matches(entry: &HomeBinding, project: &ProjectRecord) -> bool {
     entry.project_id.as_ref() == Some(&project.id)
         && alias_key(&entry.root_path) == alias_key(&project.root_path)
+}
+
+fn related_home(home: &HomeImport, binding: Option<&BoundHome>, project: &ProjectRecord) -> bool {
+    alias_key(&home.root) == alias_key(&project.root_path)
+        || binding.is_some_and(|binding| {
+            binding
+                .bindings
+                .iter()
+                .any(|entry| entry.project_id.as_ref() == Some(&project.id))
+        })
+}
+
+fn checkout_matches(row: &HomeRow, checkout: &Checkout) -> bool {
+    row_subpath(row).is_ok_and(|prefix| prefix.is_none_or(|prefix| prefix == checkout.prefix))
+        && row_remote(row).is_none_or(|remote| checkout.remote.as_ref() == Some(&remote))
+}
+
+fn reference_rows(home: &HomeImport, current: Option<&str>) -> Vec<HomeRow> {
+    let mut references: Vec<_> = home
+        .rows
+        .iter()
+        .filter(|row| row.read_only)
+        .cloned()
+        .collect();
+    if let Some(current) = current {
+        // Maps imported before the access column was recognized still declare their references.
+        references.extend(
+            parse_rows(current, &ColumnMapping::default())
+                .0
+                .into_iter()
+                .filter(|row| row.read_only),
+        );
+    }
+    references
+}
+
+fn is_reference(
+    references: &[HomeRow],
+    binding: Option<&BoundHome>,
+    project: &ProjectRecord,
+    checkout: Option<&Checkout>,
+) -> bool {
+    references.iter().any(|row| {
+        binding.is_some_and(|binding| {
+            binding.bindings.iter().any(|entry| {
+                entry.entry_id == row.id && entry.project_id.as_ref() == Some(&project.id)
+            })
+        }) || (row_remote(row).is_some()
+            && checkout.is_some_and(|checkout| checkout_matches(row, checkout)))
+    })
+}
+
+pub(in crate::workbench) fn check_home_writes(
+    store: &Arc<Mutex<Store>>,
+    main: &ProjectRecord,
+    writable: &[&ProjectRecord],
+    cancel: &Cancellation,
+) -> Result<()> {
+    if writable.is_empty() {
+        return Ok(());
+    }
+    let (imports, bindings) = {
+        let mut store = lock(store)?;
+        (
+            store.records::<HomeImport>("homeImport")?,
+            store.records::<BoundHome>("homeBinding")?,
+        )
+    };
+    let mut checkouts = BTreeMap::new();
+    for home in imports {
+        cancel.check()?;
+        let binding = bindings.iter().find(|binding| binding.home_id == home.id);
+        if !related_home(&home, binding, main) {
+            continue;
+        }
+        let current = Root::open(Path::new(&home.root))
+            .and_then(|root| home_map_text(&root, &home.source_path));
+        let references = reference_rows(&home, current.as_deref().ok());
+        for project in writable {
+            let row = binding
+                .and_then(|binding| {
+                    binding
+                        .bindings
+                        .iter()
+                        .find(|entry| entry.project_id.as_ref() == Some(&project.id))
+                })
+                .and_then(|entry| home.rows.iter().find(|row| row.id == entry.entry_id));
+            if row.is_none() && references.is_empty() {
+                continue;
+            }
+            let checkout = match checkouts.entry(project.id.as_str()) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(Checkout::probe(project, cancel)?)
+                }
+            };
+            let violation = if is_reference(&references, binding, project, Some(checkout)) {
+                Some("Home 只读参考工程只允许读取")
+            } else if row.is_some_and(|row| !checkout_matches(row, checkout)) {
+                Some("工程检出的 Git 身份或仓内路径与 Home 地图不符")
+            } else {
+                None
+            };
+            if let Some(message) = violation {
+                return Err(YssError::new(ErrorCode::Conflict, message)
+                    .context("httpStatus", 409)
+                    .context("projectScopeChanged", true)
+                    .context("projectId", &project.id)
+                    .context("homeId", &home.id));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn project_status(project: &ProjectRecord, available: bool) -> &'static str {
@@ -252,7 +365,11 @@ fn home_entry(
     let status = if stale {
         "stale"
     } else if let Some(project) = project {
-        project_status(project, checkout.is_some_and(matches))
+        if checkout.is_some_and(|checkout| !matches(checkout)) {
+            "mismatch"
+        } else {
+            project_status(project, checkout.is_some())
+        }
     } else if bound.is_some() {
         "unavailable"
     } else {
@@ -321,20 +438,36 @@ pub(in crate::workbench) fn agent_projects(
         }
     }
     let mut homes = Vec::new();
+    let mut read_only = BTreeSet::new();
+    let mut mismatched = BTreeSet::new();
     for home in imports {
         cancel.check()?;
         let binding = bindings.iter().find(|binding| binding.home_id == home.id);
-        let is_member = binding.is_some_and(|binding| {
-            binding
-                .bindings
-                .iter()
-                .any(|entry| binding_matches(entry, &main))
-        });
-        if alias_key(&home.root) != alias_key(&main.root_path) && !is_member {
+        if !related_home(&home, binding, &main) {
             continue;
         }
-        let current =
-            Root::open(Path::new(&home.root)).and_then(|root| text(&root, &home.source_path));
+        let current = Root::open(Path::new(&home.root))
+            .and_then(|root| home_map_text(&root, &home.source_path));
+        let references = reference_rows(&home, current.as_deref().ok());
+        for project in &projects {
+            let checkout = checkouts.get(project.id.as_str());
+            if is_reference(&references, binding, project, checkout) {
+                read_only.insert(project.id.as_str());
+            }
+            if let Some(checkout) = checkout
+                && let Some(row) = binding
+                    .and_then(|binding| {
+                        binding
+                            .bindings
+                            .iter()
+                            .find(|entry| entry.project_id.as_ref() == Some(&project.id))
+                    })
+                    .and_then(|entry| home.rows.iter().find(|row| row.id == entry.entry_id))
+                && !checkout_matches(row, checkout)
+            {
+                mismatched.insert(project.id.as_str());
+            }
+        }
         let stale = home_stale(&home, binding, current.as_deref().ok())?;
         let rows: Vec<_> = home
             .rows
@@ -351,8 +484,17 @@ pub(in crate::workbench) fn agent_projects(
             .collect();
         homes.push(json!({
             "id":home.id, "root":home.root, "sourcePath":home.source_path,
-            "stale":stale, "entries":rows,
+            "name": current.as_deref().ok().and_then(home_title).or(home.name),
+            "stale":stale, "sourceUnavailable":current.is_err(), "entries":rows,
         }));
+    }
+    for (entry, project) in entries.iter_mut().zip(&projects) {
+        if read_only.contains(project.id.as_str()) {
+            entry["readOnly"] = json!(true);
+        }
+        if mismatched.contains(project.id.as_str()) {
+            entry["homeIdentityMismatch"] = json!(true);
+        }
     }
     cancel.check()?;
     let current = main_root

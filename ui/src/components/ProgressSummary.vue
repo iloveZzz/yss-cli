@@ -14,25 +14,35 @@ import {
   type ProgressSummary
 } from '@/services/workbench'
 import type { CompactProgress } from '@/services/workbench-read'
-import { platformNames, roundLabels } from '@/services/workbench-issue-lifecycle'
+import { platformNames, roundLabels, type RemoteRound, type RoundScope, type RoundOutcome } from '@/services/workbench-issue-lifecycle'
 const props = defineProps<{
   progress?: CompactProgress & Pick<ProgressSummary, 'completion'>
   compact?: boolean
+  shared?: { summary: RemoteRound; scope: RoundScope | null; outcome: RoundOutcome | null } | null
   target?: DeliveryTarget | null
   reviewTo?: { path: string; query: Record<string, string> }
   syncTo?: { path: string; query: Record<string, string> }
 }>()
 const completionTitle = '总体进度'
-const target = computed(() => props.target ?? props.progress?.target)
-const hasGoal = computed(() => !!props.progress?.goalVersion)
+const remote = computed(() => props.shared?.summary ?? props.progress?.remoteIssue)
+const result = computed(() => props.shared?.outcome)
+const target = computed(() => {
+  const scope = props.shared?.scope
+  return scope ? { kind: scope.target, label: scope.plan?.targetLabel ?? '', reference: scope.targetReference }
+    : props.target ?? props.progress?.target
+})
+const pendingTarget = computed(() => target.value?.kind === 'pending')
+const verifiedSteps = computed(() => result.value?.steps?.filter((step) => step.progress === 'done' && step.validity === 'current').length)
+const hasGoal = computed(() => !!remote.value || !!props.progress?.goalVersion)
 const title = computed(() => {
   const progress = props.progress
+  if (remote.value) {
+    if (props.compact) return ''
+    const stage = result.value?.primaryStage ?? progress?.primaryStage
+    return remote.value.state && stage ? `当前阶段 · ${stages[stage]}` : '工单结果待核对'
+  }
   if (!progress) return props.compact ? '' : '目标与进展待核实'
   if (!hasGoal.value) return props.compact ? '' : '未设置本轮目标'
-  if (progress.remoteIssue) {
-    if (props.compact) return ''
-    return progress.remoteIssue.state ? `当前阶段 · ${stages[progress.primaryStage]}` : '工单结果待核对'
-  }
   if (progress.status === 'canceled') return props.compact ? '' : '本轮目标已取消'
   return progress.status === 'done'
     ? props.compact ? '' : progress.lastDelivery ? `目标已完成 · ${dateLabel(progress.lastDelivery.recordedAt)}` : '目标已完成'
@@ -46,7 +56,7 @@ const syncContext = computed(() => {
   return [stages[evidence.stage], evidence.projectName ?? evidence.projectId].filter(Boolean).join(' · ')
 })
 const completion = computed(() => {
-  const completion = props.progress?.completion
+  const completion = result.value?.completion ?? props.progress?.completion
   return completion && completion.total > 0 ? completion : undefined
 })
 const completionPercent = computed(() => {
@@ -69,18 +79,18 @@ const completionLabel = computed(() => {
   >
     <div class="summary-main">
       <div class="summary-heading">
-        <span v-if="!compact && progress && hasGoal" class="summary-status">
+        <span v-if="!compact && hasGoal" class="summary-status">
           <span class="sr-only">有效进度</span>
-          <Badge v-if="progress.remoteIssue?.state" variant="outline">{{ roundLabels[progress.remoteIssue.state] }}</Badge>
-          <StatusBadge v-else :status="progress.status" />
+          <Badge v-if="remote?.state" variant="outline">{{ roundLabels[remote.state] }}</Badge>
+          <StatusBadge v-else-if="progress" :status="progress.status" />
         </span>
         <strong v-if="title">{{ title }}</strong>
         <Badge v-if="progress?.hasOverride" variant="outline" class="summary-tag">人工更正</Badge>
       </div>
-      <p v-if="progress?.remoteIssue" class="summary-target">
-        远程工单 · {{ platformNames[progress.remoteIssue.issue.platform] }} #{{ progress.remoteIssue.issue.number }}
-        <template v-if="compact && progress.remoteIssue.state"> · {{ roundLabels[progress.remoteIssue.state] }}</template>
-        <template v-if="progress.remoteIssue.pending"> · 待核对</template>
+      <p v-if="remote" class="summary-target">
+        远程工单 · {{ platformNames[remote.issue.platform] }} #{{ remote.issue.number }}
+        <template v-if="compact && remote.state"> · {{ roundLabels[remote.state] }}</template>
+        <template v-if="remote.pending"> · 待核对</template>
       </p>
       <p v-if="target" class="summary-target">{{ targetLabel(target) }}</p>
       <p v-if="hasGoal && progress && !compact" class="muted">{{ progress.remoteIssue ? '本机证据' : '证据' }} {{ validityLabels[progress.validity] }}</p>
@@ -102,7 +112,10 @@ const completionLabel = computed(() => {
         {{ syncEvidence.nextAction }}
       </p>
     </div>
-    <div v-if="!compact && hasGoal && progress?.status !== 'canceled'" class="summary-progress">
+    <p v-if="!compact && pendingTarget" class="summary-target">
+      <template v-if="verifiedSteps !== undefined">已核实 {{ verifiedSteps }} 项计划步骤 · </template>总体进度待终点明确
+    </p>
+    <div v-else-if="!compact && hasGoal && remote?.state !== 'canceled' && progress?.status !== 'canceled'" class="summary-progress">
       <div class="summary-progress-label">
         <span>{{ completionTitle }}</span>
         <span>{{ completionLabel }}</span>
@@ -128,8 +141,8 @@ const completionLabel = computed(() => {
         <dt>最近核实</dt>
         <dd>
           {{
-            progress?.lastVerifiedAt
-              ? dateLabel(progress.lastVerifiedAt)
+            (result?.verifiedAt || progress?.lastVerifiedAt)
+              ? dateLabel((result?.verifiedAt || progress?.lastVerifiedAt)!)
               : '尚未核实'
           }}
         </dd>

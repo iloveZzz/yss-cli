@@ -120,8 +120,8 @@ function retrySources() {
       </template>
       <div v-else class="source-empty">
         <p>暂无可浏览仓库</p>
-        <p class="muted">先在「产品与工程」登记并启用工程。</p>
-        <Button as-child variant="outline"><RouterLink to="/projects">前往产品与工程</RouterLink></Button>
+        <p class="muted">先在「产品工程」登记并启用工程。</p>
+        <Button as-child variant="outline"><RouterLink to="/projects">前往产品工程</RouterLink></Button>
       </div>
     </div>
     <p v-if="saveError" role="alert" class="source-error">{{ saveError }}</p>

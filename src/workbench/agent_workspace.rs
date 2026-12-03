@@ -54,6 +54,10 @@ pub struct DirectWorkspace {
     pub project_modes: Option<BTreeMap<String, ProjectMode>>,
     pub project_identities: BTreeMap<String, RootIdentity>,
     pub excluded_prefixes: BTreeSet<String>,
+    #[serde(default)]
+    pub bot_files: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_directories: Option<BTreeMap<String, RootIdentity>>,
 }
 fn invalid(message: impl Into<String>) -> YssError {
     YssError::new(ErrorCode::InvalidInput, message)
@@ -206,6 +210,17 @@ pub fn allowed(path: &RelPath) -> bool {
         .as_str()
         .split('/')
         .any(|p| matches!(p, ".git" | ".yss"))
+}
+pub(super) fn protected_file_name(part: &str) -> bool {
+    let part = part.to_ascii_lowercase();
+    matches!(
+        part.as_str(),
+        ".git" | ".gitmodules" | ".yss" | ".grok" | ".claude" | ".cursor" | ".mcp.json"
+    ) || part == ".env"
+        || part.starts_with(".env.")
+        || [".pem", ".key", ".p12", ".pfx"]
+            .iter()
+            .any(|extension| part.ends_with(extension))
 }
 pub fn snapshot(path: &Path, cancel: &Cancellation) -> Result<Snapshot> {
     let root = Root::open(path)?;
@@ -489,11 +504,12 @@ pub(super) fn direct_path_allowed(workspace: &Workspace, path: &RelPath) -> bool
         [".git", ".gitmodules", ".yss"]
             .iter()
             .any(|protected| part.eq_ignore_ascii_case(protected))
+            || direct.bot_files && protected_file_name(part)
     }) {
         return false;
     }
     let selected = matching_project(workspace, &key);
-    selected.is_some_and(|(depth, _)| {
+    selected.is_some_and(|(depth, id)| {
         #[cfg(unix)]
         let excluded = direct.excluded_prefixes.iter().any(|prefix| {
             prefix.split('/').count() >= depth && path_under(&key, &crate::fs::alias_key(prefix))
@@ -504,7 +520,29 @@ pub(super) fn direct_path_allowed(workspace: &Workspace, path: &RelPath) -> bool
                 && crate::fs::windows_path_under(&key, prefix).unwrap_or(true)
         });
         !excluded
+            && direct.bot_directories.as_ref().is_none_or(|directories| {
+                let project = &workspace.project_prefixes[id];
+                directories.keys().any(|relative| {
+                    let prefix = if project.is_empty() {
+                        relative.clone()
+                    } else {
+                        format!("{project}/{relative}")
+                    };
+                    path_in_folder(path.as_str(), &prefix)
+                })
+            })
     })
+}
+
+pub(super) fn path_in_folder(path: &str, prefix: &str) -> bool {
+    #[cfg(unix)]
+    {
+        path_under(&crate::fs::alias_key(path), &crate::fs::alias_key(prefix))
+    }
+    #[cfg(windows)]
+    {
+        crate::fs::windows_path_under(path, prefix).unwrap_or(false)
+    }
 }
 
 #[cfg(unix)]
@@ -816,8 +854,14 @@ fn snapshot_direct_files(
 }
 
 pub(super) enum DirectAccess<'a> {
-    Legacy { read_only: bool },
+    Legacy {
+        read_only: bool,
+    },
     PerProject(&'a [ProjectAccess]),
+    Bot {
+        read_only: bool,
+        folders: Option<&'a BTreeMap<String, RootIdentity>>,
+    },
 }
 
 /// Keep selected and excluded directory identities stable through snapshot and execution.
@@ -916,9 +960,10 @@ pub(super) fn prepare_direct(
     cancel: &Cancellation,
     #[cfg(windows)] boundary_pins: &WindowsBoundaryPins,
 ) -> Result<Vec<Workspace>> {
-    let (read_only, grants) = match access {
-        DirectAccess::Legacy { read_only } => (read_only, None),
-        DirectAccess::PerProject(grants) => (true, Some(grants)),
+    let (read_only, grants, bot_files, bot_folders) = match access {
+        DirectAccess::Legacy { read_only } => (read_only, None, false, None),
+        DirectAccess::PerProject(grants) => (true, Some(grants), false, None),
+        DirectAccess::Bot { read_only, folders } => (read_only, None, true, folders),
     };
     let managed_tools = super::managed_tools::protected_directory()?;
     let mut grouped = BTreeMap::<PathBuf, Vec<(&str, Root)>>::new();
@@ -1132,6 +1177,8 @@ pub(super) fn prepare_direct(
                 project_modes,
                 project_identities: identities,
                 excluded_prefixes,
+                bot_files,
+                bot_directories: bot_folders.cloned(),
             }),
         };
         if let Some(spec) = spec {

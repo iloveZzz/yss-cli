@@ -58,13 +58,19 @@ export const attentionLabels: Record<string, string> = {
   conflict: '有冲突'
 }
 export interface DeliveryTarget {
-  kind: 'local' | 'merged' | 'environment'
+  kind: 'pending' | 'handoff' | 'local' | 'merged' | 'environment'
   label: string
   reference?: string | null
 }
+export const targetKinds: Record<DeliveryTarget['kind'], string> = {
+  pending: '完成终点待明确',
+  handoff: '规格交接',
+  local: '本地实现',
+  merged: '目标分支合并',
+  environment: '指定环境验收',
+}
 export function targetLabel(target: DeliveryTarget) {
-  const kinds = { local: '本地产物', merged: '合并代码', environment: '指定环境' }
-  return [...new Set([kinds[target.kind], target.label, target.reference].filter(Boolean))].join(' · ')
+  return [...new Set([targetKinds[target.kind], target.label, target.reference].filter(Boolean))].join(' · ')
 }
 export interface StageScope {
   stage: Stage
@@ -76,6 +82,14 @@ export interface Participant {
   role: ParticipantRole
   label: string
 }
+export interface ExecutionStep {
+  id: string
+  stage: Stage
+  title: string
+  projectId?: string | null
+  dependsOn?: string[]
+  acceptanceRefs?: string[]
+}
 export interface LifecycleGoalInput {
   specId: string
   scope: string
@@ -83,6 +97,7 @@ export interface LifecycleGoalInput {
   stages: StageScope[]
   participants: Participant[]
   acceptanceRefs: string[]
+  steps?: ExecutionStep[]
   specDigest: string
 }
 export interface GoalRecord extends LifecycleGoalInput {
@@ -104,6 +119,7 @@ export interface Evidence {
     | 'merge'
     | 'environment'
     | 'acceptance'
+    | 'handoff'
     | 'other'
   label: string
   reference: string

@@ -1,12 +1,17 @@
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { finishTrace, finishTraceStep, sampleImportTrace, sampleWriteTrace, startTraceStep } from './executionTrace'
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import {
-  createImportQuestion, finishRound, newChannelConversation, newSession, objectLabel, permissionLabel, projectVersion,
+  defaultAssistantSettings, defaultFolders, displayedSkills, effectiveFolders, sampleAssistantSettings,
+  type AssistantChange, type AssistantSettings, type FolderSetting,
+} from './assistantSettings'
+import { finishTrace, finishTraceStep, sampleImportTrace, sampleWriteTrace, startTraceStep } from './executionTrace'
+import { newCreationState, sampleDelivery, type AttentionItem, type CreationReceipt, type CreationState } from './lifecycle'
+import {
+  createImportQuestion, finishRound, newBotConfig, newChannelConfig, newChannelConversation, newSession, objectLabel, permissionLabel, profiles, projectVersion,
   roundIsActive, settlePlan, taskPlan,
   sampleBots, sampleProjects, sampleSessions,
   type Bot, type BotConfig, type Channel, type ChannelConfig, type ChannelConversation,
   type Conversation, type Engine, type Grant, type ModelChoice, type Project,
-  type Round, type Scene, type Session, type SidebarFolder,
+  type ObjectKind, type Round, type Scene, type Session, type SidebarFolder,
 } from './model'
 
 interface Workspace {
@@ -21,16 +26,27 @@ interface Workspace {
   viewedHistory: string
   counter: number
   simulatedFailureUsed: boolean
+  assistantSettings: Record<string, AssistantSettings>
+  creation: CreationState
+  runtimeRechecked?: boolean
 }
 
 function sampleWorkspace(scene: Scene): Workspace {
-  const bots = scene === 'empty' ? [] : sampleBots()
-  const projects = bots.length ? sampleProjects() : []
+  const bots = scene === 'empty' || scene === 'lifecycle-empty' ? [] : sampleBots()
+  const projects = scene === 'empty' ? [] : sampleProjects()
   const project = projects[0]
-  const sessions = project ? sampleSessions(bots, project) : []
+  const sessions = project && bots.length ? sampleSessions(bots, project) : []
   const channel = newChannelConversation('scrm-chat-1', 1)
   const channelName = 'SCRM 开发团队'
   const [frontend, spec, backend] = bots
+  if (scene === 'assistant-settings' && frontend && project) {
+    sessions[0]?.rounds.push({
+      id: 'R-1002', assistant: { ...frontend }, prompt: '以后交付先给结论，再列证据。',
+      engine: frontend.engine, model: frontend.model, project: { ...project }, permission: 'read',
+      status: 'done', activity: ['已提出记忆候选'], file: 'none', time: '10:26',
+      answer: '我可以记住这条交付偏好。确认后，可在我的新单聊使用。',
+    })
+  }
   if (frontend && spec && project) {
     channel.rounds.push({
       id: 'C-101', assistant: { ...spec }, prompt: '请梳理联系人批量导入的验收场景，重点区分重复数据和部分失败。',
@@ -46,6 +62,24 @@ function sampleWorkspace(scene: Scene): Workspace {
       activity: ['读取当前对话 · 2 条已发布消息', '已整理导入结果页的反馈'], file: 'none', time: '10:28',
       channelContext: { name: channelName, messageCount: 2, lastReply: channel.rounds[0]!.answer },
     })
+    if (scene === 'lifecycle') {
+      channel.projectId = project.id
+      channel.checked = projectVersion(project)
+      channel.rounds.push({
+        id: 'C-402', assistant: { ...frontend }, prompt: '完善员工目录空状态和搜索反馈，核对窄屏与键盘回焦。',
+        answer: '员工目录空状态已更新。还需完成搜索反馈，并核对窄屏及键盘回焦。',
+        engine: frontend.engine, model: frontend.model, project: { ...project }, permission: 'edit',
+        status: 'done', file: 'written', delivery: structuredClone(sampleDelivery), time: '10:42',
+        activity: ['读取员工目录组件', '已确认写入 ' + project.example],
+        channelContext: { name: channelName, messageCount: 4, lastReply: channel.rounds[1]!.answer },
+      })
+      sessions.find(item => item.botId === spec.id)?.rounds.push({
+        id: 'R-401', assistant: { ...spec }, prompt: '整理联系人导入的验收和失败行重试范围。',
+        answer: '', engine: spec.engine, model: spec.model, project: null, permission: 'private',
+        status: 'waiting', file: 'none', time: '10:38', activity: ['等待确认重试范围'],
+        question: createImportQuestion(scene), trace: sampleImportTrace('import_retry_scope', false),
+      })
+    }
     if (scene === 'channel-running') {
       // The rehearsal begins after a write, with the final receipt still outstanding.
       channel.rounds.length = 1
@@ -88,18 +122,31 @@ function sampleWorkspace(scene: Scene): Workspace {
     id: 'scrm-team', name: channelName, title: '联系人导入与员工目录',
     instruction: '围绕 CRM 的产品决策、界面和工程证据协作。答复时标明依据及需要继续核对的事项。',
     memberIds: [spec.id, frontend.id, backend.id], defaultBotId: spec.id, conversations: [channel],
+    ...(scene === 'lifecycle' ? {
+      purpose: '复核联系人导入与员工目录的交付',
+      expectedDelivery: '说明交付结果、对应的工程证据和待验证项。',
+      duties: { [spec.id]: '整理验收范围', [frontend.id]: '核对界面与交互', [backend.id]: '核对导入规则' },
+    } : {}),
   }] : []
   return {
     bots, projects, sessions, channels,
     folders: bots.length ? [{ id: 'team-folder', name: '开发团队', collapsed: false }] : [],
     assignments: bots.length ? { frontend: 'team-folder', 'scrm-team': 'team-folder' } : {},
     lastSession: Object.fromEntries(sessions.filter(item => item.id !== 'frontend-a11y').map(item => [item.botId, item.id])),
-    selected: scene === 'channel' || scene === 'channel-running' || scene === 'task' || scene === 'task-retry' || scene === 'trace'
+    selected: scene === 'channel' || scene === 'channel-running' || scene === 'task' || scene === 'task-retry' || scene === 'trace' || scene === 'lifecycle'
       ? { kind: 'channel', id: 'scrm-team' }
       : { kind: 'bot', id: frontend?.id || '' },
     viewedHistory: '',
-    counter: 1001,
+    counter: scene === 'assistant-settings' ? 1002 : 1001,
     simulatedFailureUsed: false,
+    assistantSettings: scene === 'assistant-settings' ? { frontend: structuredClone(sampleAssistantSettings) } : scene === 'lifecycle' ? {
+      frontend: {
+        ...structuredClone(sampleAssistantSettings),
+        memories: [{ id: 'frontend-preference', text: '交付先给结论，再列证据。', candidate: false, updated: '2026-12-03T10:26:00+08:00' }],
+        folders: { crm: { mode: 'selected', paths: ['src/views/staff'] } },
+      },
+    } : {},
+    creation: newCreationState(),
   }
 }
 
@@ -119,6 +166,8 @@ function readWorkspace(scene: Scene): Workspace {
     const stored = window.localStorage.getItem(storageKey(scene))
     if (stored) {
       const workspace = JSON.parse(stored) as Workspace
+      workspace.assistantSettings ??= {}
+      workspace.creation ??= newCreationState()
       for (const channel of workspace.channels) {
         const current = channel.conversations[0]
         if (current?.recipientId && !channel.memberIds.includes(current.recipientId)) {
@@ -132,7 +181,7 @@ function readWorkspace(scene: Scene): Workspace {
             round.question.state = 'open'
             round.question.feedback = '答复尚未保存。核对后可再次提交。'
           }
-          if (round.status !== 'running') continue
+          if (round.status !== 'running' || round.stopRequested) continue
           round.status = 'interrupted'
           settlePlan(round, false)
           if (round.trace) finishTrace(round.trace, 'unknown', round.trace.startedAt)
@@ -152,7 +201,10 @@ export function useBotWorkspace(initialScene: Scene) {
   const scene = ref(initialScene)
   const data = ref(readWorkspace(initialScene))
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
-  const stopping = reactive(new Set<string>())
+  const checkingRuntime = shallowRef(false)
+  let runtimeTimer: ReturnType<typeof setTimeout> | undefined
+  const stopping = reactive(new Set(conversations(data.value).flatMap(item => item.rounds
+    .filter(round => round.stopRequested).map(round => round.id))))
   watch(data, workspace => persistWorkspace(scene.value, workspace), { deep: true })
   onBeforeUnmount(clearTimers)
 
@@ -169,34 +221,64 @@ export function useBotWorkspace(initialScene: Scene) {
   const channelConversation = computed(() => channel.value?.conversations.find(item => item.id === data.value.viewedHistory)
     ?? channel.value?.conversations[0])
   const session = computed<Conversation | undefined>(() => channelConversation.value ?? personalSession.value)
+  const objectArchived = computed(() => !!(bot.value?.archived || channel.value?.archived))
+  const readOnly = computed(() => objectArchived.value || !!session.value?.archived)
   const requestedMemberId = computed(() => channelConversation.value?.recipientId || channel.value?.defaultBotId)
   const recipient = computed(() => {
     if (!channel.value) return bot.value
     if (channelConversation.value?.recipientReviewRequired) return undefined
-    return members.value.find(item => item.id === requestedMemberId.value)
+    return members.value.find(item => item.id === requestedMemberId.value && !item.archived)
   })
   const runtime = computed(() => channel.value ? recipient.value : personalSession.value)
   const project = computed(() => data.value.projects.find(item => item.id === session.value?.projectId))
   const pending = computed(() => session.value?.pending)
   const activeRun = computed(() => session.value?.rounds.find(roundIsActive))
   const visibleRounds = computed(() => session.value?.rounds.filter(round => round.id !== pending.value?.roundId) ?? [])
-  const ready = computed(() => !!recipient.value && !!runtime.value && !(scene.value === 'runtime' && runtime.value.engine === 'Pi'))
-  const permission = computed(() => !project.value ? 'private' : session.value?.grant ? 'edit' : 'read')
+  const unavailableIds = computed(() => data.value.bots.filter(item => !runtimeReady(item.engine)).map(item => item.id))
+  const ready = computed(() => !checkingRuntime.value && !!recipient.value && !!runtime.value && runtimeReady(runtime.value.engine))
+  const referenceOK = computed(() => {
+    const current = session.value
+    const reference = current?.reference
+    return !reference || (reference.conversationId === current?.id && current.rounds.some(round =>
+      round.id === reference.roundId && (reference.kind === 'message' || !roundIsActive(round))))
+  })
+  const scope = computed(() => settingsForRun(project.value, runtime.value?.engine))
+  const permission = computed(() => {
+    if (!project.value) return 'private'
+    if (scope.value.folders?.mode === 'none') return 'blocked'
+    return session.value?.grant ? 'edit' : 'read'
+  })
   const permissionText = computed(() => {
     if (permission.value === 'edit') return '本轮编辑待发送'
     if (permission.value === 'private' && channel.value) return '频道独立范围'
     return permissionLabel[permission.value]
   })
   const canGrant = computed(() => !!project.value && ready.value && runtime.value?.engine !== 'DeepSeek Harness'
-    && !activeRun.value && !pending.value && !session.value?.unavailable && !session.value?.archived
+    && scope.value.settings.permission !== 'read' && scope.value.folders?.mode !== 'none'
+    && !activeRun.value && !pending.value && !session.value?.unavailable && !readOnly.value
     && projectVersion(project.value) === session.value?.checked)
   const canSend = computed(() => ready.value && !!session.value?.draft.trim() && !activeRun.value && !pending.value
-    && !session.value?.disconnected && !session.value?.unavailable && !session.value?.archived)
+    && !session.value?.disconnected && !session.value?.unavailable && !readOnly.value && referenceOK.value)
+
+  function runtimeReady(engine: Engine) {
+    return !(scene.value === 'runtime' && engine === 'Pi' && !data.value.runtimeRechecked)
+  }
+
+  function recheckRuntime() {
+    if (readOnly.value || checkingRuntime.value) return
+    checkingRuntime.value = true
+    runtimeTimer = setTimeout(() => {
+      data.value.runtimeRechecked = true
+      checkingRuntime.value = false
+    }, 400)
+  }
 
   function clearTimers() {
     for (const timer of timers.values()) clearTimeout(timer)
     timers.clear()
     stopping.clear()
+    clearTimeout(runtimeTimer)
+    checkingRuntime.value = false
   }
 
   function reset() {
@@ -210,6 +292,11 @@ export function useBotWorkspace(initialScene: Scene) {
     clearTimers()
     scene.value = next
     data.value = readWorkspace(next)
+    for (const current of conversations(data.value)) {
+      for (const round of current.rounds) {
+        if (round.stopRequested) stopping.add(round.id)
+      }
+    }
   }
 
   function nextId(prefix: string) {
@@ -222,12 +309,101 @@ export function useBotWorkspace(initialScene: Scene) {
     data.value.viewedHistory = ''
   }
 
+  function openConversation(id: string) {
+    const personal = data.value.sessions.find(item => item.id === id)
+    if (personal) {
+      pick('bot', personal.botId)
+      selectSession(id)
+      return
+    }
+    const owner = data.value.channels.find(item => item.conversations.some(record => record.id === id))
+    if (owner) {
+      pick('channel', owner.id)
+      if (owner.conversations[0]?.id !== id) readHistory(id)
+    }
+  }
+
+  function attentionIn(owner: string, current: Conversation, fallback: string): AttentionItem[] {
+    const items = current.rounds.flatMap<AttentionItem>(round => {
+      if (round.id === current.pending?.roundId) return []
+      const state = round.stopRequested ? 'stop' : round.status === 'waiting' ? 'question'
+        : round.status === 'interrupted' && !round.reviewed ? 'interrupted' : null
+      if (!state) return []
+      return [{ conversationId: current.id, roundId: round.id, owner, assistant: round.assistant?.name ?? fallback, prompt: round.prompt, state }]
+    })
+    if (current.pending) {
+      const assistant = data.value.bots.find(bot => bot.id === current.pending?.botId)
+      items.unshift({
+        conversationId: current.id, roundId: current.pending.roundId, owner, assistant: assistant?.name ?? fallback,
+        prompt: current.pending.prompt, state: 'receipt',
+      })
+    }
+    return items
+  }
+
+  const attention = computed(() => [
+    ...data.value.sessions.flatMap(current => {
+      const assistant = data.value.bots.find(item => item.id === current.botId)
+      return assistant ? attentionIn(objectLabel(assistant, data.value.bots), current, assistant.name) : []
+    }),
+    ...data.value.channels.flatMap(owner => owner.conversations.flatMap(current => attentionIn(objectLabel(owner, data.value.channels), current, '接手助手'))),
+  ])
+
+  function markReviewed(round: Round) {
+    if (round.status === 'interrupted' && session.value?.rounds.some(item => item.id === round.id)) round.reviewed = true
+  }
+
+  function archiveImpact(kind: ObjectKind, id: string) {
+    const related = kind === 'channel'
+      ? data.value.channels.filter(item => item.id === id)
+      : data.value.channels.filter(item => item.memberIds.includes(id))
+    const personal = kind === 'bot' ? data.value.sessions.filter(item => item.botId === id) : []
+    const blocking = [
+      ...personal.filter(current => current.pending || current.rounds.some(roundIsActive)).map(current => ({ id: current.id, title: current.title })),
+      ...related.flatMap(owner => owner.conversations.filter(current =>
+        (current.pending && (kind === 'channel' || current.pending.botId === id))
+        || current.rounds.some(round => roundIsActive(round) && (kind === 'channel' || round.assistant?.id === id)),
+      ).map(current => ({ id: current.id, title: owner.name + ' · ' + current.title }))),
+    ]
+    const defaults = kind === 'bot' ? related.filter(owner => !owner.archived && owner.defaultBotId === id) : []
+    const owned = kind === 'bot' ? personal : related.flatMap(owner => owner.conversations)
+    return { related, defaults, blocking, owned, drafts: owned.filter(current => current.draft.trim() || current.reference).length }
+  }
+
+  function archiveObject(kind: ObjectKind, id: string) {
+    const object = (kind === 'bot' ? data.value.bots : data.value.channels).find(item => item.id === id)
+    if (!object || object.archived) return false
+    const impact = archiveImpact(kind, id)
+    if (impact.blocking.length || impact.defaults.length) return false
+    object.archived = true
+    for (const current of impact.owned) {
+      if (current.grant) revoke(current, '所属对象已归档')
+    }
+    if (kind === 'bot') {
+      for (const owner of impact.related) {
+        const current = owner.conversations[0]
+        if (!current) continue
+        if (current.grant?.botId === id) revoke(current, '接手助手已归档')
+        if (current.recipientId === id) {
+          current.recipientReviewRequired = true
+          if (!current.notice) current.notice = '点名的助手已归档。草稿已保留，请重新选择接手人。'
+        }
+      }
+    }
+    return true
+  }
+
+  function restoreObject(kind: ObjectKind, id: string) {
+    const object = (kind === 'bot' ? data.value.bots : data.value.channels).find(item => item.id === id)
+    if (object?.archived) object.archived = false
+  }
+
   function selectSession(id: string) {
     if (bot.value && botSessions.value.some(item => item.id === id)) data.value.lastSession[bot.value.id] = id
   }
 
   function createSession() {
-    if (!bot.value) return
+    if (!bot.value || bot.value.archived) return
     const record = newSession(bot.value, nextId('session-'))
     data.value.sessions.unshift(record)
     selectSession(record.id)
@@ -239,7 +415,7 @@ export function useBotWorkspace(initialScene: Scene) {
     const values = { ...config, name, title: config.title.trim(), instruction: config.instruction.trim() }
     if (id) {
       const target = data.value.bots.find(item => item.id === id)
-      if (!target) return '找不到要编辑的助手。'
+      if (!target || target.archived) return '该助手不可编辑。'
       for (const channel of data.value.channels) {
         const current = channel.conversations[0]
         if (current?.grant?.botId === id && (current.grant.engine !== values.engine || current.grant.model !== values.model)) {
@@ -256,18 +432,149 @@ export function useBotWorkspace(initialScene: Scene) {
     return ''
   }
 
+  function submitCreation(kind: ObjectKind): string {
+    const creation = data.value.creation
+    if (creation.view !== kind || creation.receipt) return '请先核对原保存结果。'
+    const previous = { ...data.value.selected }
+    const previousHistory = data.value.viewedHistory
+    const first = !creation.rehearsed.includes(kind)
+    const draft = kind === 'bot' ? creation.bot : creation.channel
+    if (!draft.name.trim()) return kind === 'bot' ? '填写助手名称后再保存。' : '填写频道名称后再保存。'
+    if (kind === 'channel' && !creation.channel.memberIds.includes(creation.channel.defaultBotId)) return '请选择一位有效成员作为默认助手。'
+    if (first && scene.value === 'creation-rejected') {
+      creation.rehearsed.push(kind)
+      return '本次未保存。草稿已保留，可以重新提交。'
+    }
+    const error = kind === 'bot' ? saveBot(creation.bot) : saveChannel(creation.channel)
+    if (error) return error
+    const id = data.value.selected.id
+    if (kind === 'bot' && creation.copyId) {
+      const source = settingsFor(creation.copyId)
+      const folders = Object.fromEntries(Object.entries(source.folders).map(([id, value]) =>
+        [id, { mode: value.mode, paths: [...value.paths] }]))
+      data.value.assistantSettings[id] = {
+        ...defaultAssistantSettings, skills: { ...source.skills }, permission: source.permission, folders,
+        foldersPendingReview: Object.keys(folders).filter(id => folders[id]?.mode !== 'project'),
+      }
+    }
+    const receipt = { kind, id }
+    if (creation.fromChannel || (first && scene.value === 'creation-receipt')) {
+      data.value.selected = previous
+      data.value.viewedHistory = previousHistory
+    }
+    if (first && scene.value === 'creation-receipt') {
+      creation.rehearsed.push(kind)
+      creation.receipt = receipt
+    } else finishCreation(receipt)
+    return ''
+  }
+
+  function finishCreation(receipt: CreationReceipt) {
+    const creation = data.value.creation
+    if (receipt.kind === 'bot' && creation.fromChannel) {
+      const config = creation.channel
+      config.memberIds = [...new Set([...config.memberIds, receipt.id])]
+      config.defaultBotId ||= receipt.id
+      creation.view = 'channel'
+    } else {
+      pick(receipt.kind, receipt.id)
+      creation.view = null
+    }
+    if (receipt.kind === 'bot') creation.bot = newBotConfig()
+    else creation.channel = newChannelConfig()
+    creation.copyId = ''
+    creation.fromChannel = false
+    creation.receipt = null
+  }
+
+  function checkCreationReceipt() {
+    const receipt = data.value.creation.receipt
+    if (receipt) finishCreation(receipt)
+  }
+
+  function settingsFor(assistantId: string): AssistantSettings {
+    return data.value.assistantSettings[assistantId] ?? defaultAssistantSettings
+  }
+
+  function settingsForRun(selectedProject?: Project, engine?: Engine) {
+    const assistant = recipient.value
+    const settings = assistant ? settingsFor(assistant.id) : defaultAssistantSettings
+    const configured = selectedProject ? settings.folders[selectedProject.id] ?? defaultFolders : undefined
+    const cannotEnforce = engine === 'DeepSeek Harness' && configured?.mode === 'selected'
+    const folderReview = !!selectedProject && !!settings.foldersPendingReview?.includes(selectedProject.id)
+    const folders: FolderSetting | undefined = selectedProject && configured
+      ? cannotEnforce || folderReview ? { mode: 'none', paths: [] } : effectiveFolders(configured, selectedProject.id)
+      : undefined
+    const skills = assistant && engine ? displayedSkills(assistant.profile, settings.skills, engine, selectedProject?.id, folders) : []
+    const memories = !channel.value && settings.memoryEnabled ? settings.memories.filter(entry => !entry.candidate) : []
+    return { settings, folders, cannotEnforce, folderReview, skills, memories }
+  }
+
+  function saveAssistantSettings(assistantId: string, change: AssistantChange): string {
+    const assistant = data.value.bots.find(entry => entry.id === assistantId)
+    if (!assistant || assistant.archived) return '该助手不可编辑。'
+    const current = settingsFor(assistantId)
+    if (change.section === 'instructions') {
+      assistant.instruction = change.value.trim()
+      return ''
+    }
+    if (change.section === 'memory') {
+      data.value.assistantSettings[assistantId] = { ...current, memories: change.value }
+      return ''
+    }
+    if (change.section === 'memory-enabled') {
+      data.value.assistantSettings[assistantId] = { ...current, memoryEnabled: change.value }
+      return ''
+    }
+    if (change.section === 'skills') {
+      data.value.assistantSettings[assistantId] = { ...current, skills: { ...change.value } }
+      return ''
+    }
+    const next = change.section === 'permission'
+      ? { ...current, permission: change.value }
+      : {
+        ...current,
+        folders: { ...current.folders, [change.projectId]: { ...change.value, paths: [...change.value.paths] } },
+        foldersPendingReview: current.foldersPendingReview?.filter(id => id !== change.projectId),
+      }
+    const reason = change.section === 'permission' ? '助手的权限上限已变化' : '允许的文件夹已变化'
+    const impacted = conversations(data.value).filter(item => {
+      if (!item.projectId) return false
+      if (change.section === 'permission') return current.permission !== change.value
+      if (item.projectId !== change.projectId) return false
+      const before = effectiveFolders(current.folders[item.projectId] ?? defaultFolders, item.projectId)
+      const after = effectiveFolders(change.value, item.projectId)
+      return current.foldersPendingReview?.includes(item.projectId) || JSON.stringify(before) !== JSON.stringify(after)
+    })
+    const working = impacted.find(item => item.pending?.botId === assistantId
+      || item.rounds.some(round => round.assistant?.id === assistantId && roundIsActive(round)))
+    if (working) return '「' + working.title + '」还有轮次待核对或执行中。原范围仍有效，请等待结果或先停止该轮。'
+    data.value.assistantSettings[assistantId] = next
+    for (const item of impacted) {
+      if (item.grant?.botId === assistantId) revoke(item, reason)
+    }
+    return ''
+  }
+
   function saveChannel(config: ChannelConfig, id?: string): string {
     const name = config.name.trim()
     if (!name) return '填写频道名称后再保存。'
-    const ids = [...new Set(config.memberIds)].filter(member => data.value.bots.some(item => item.id === member))
+    const target = data.value.channels.find(item => item.id === id)
+    if (id && (!target || target.archived)) return '该频道不可编辑。'
+    const ids = [...new Set(config.memberIds)]
     if (!ids.length) return '至少选择一位频道成员。'
-    if (!ids.includes(config.defaultBotId)) return '请选择一位有效成员作为默认助手。'
+    if (ids.some(member => !data.value.bots.some(item => item.id === member && (!item.archived || target?.memberIds.includes(item.id))))) {
+      return '有成员已不可加入，请核对原选择。'
+    }
+    if (!ids.includes(config.defaultBotId) || !data.value.bots.some(item => item.id === config.defaultBotId && !item.archived)) {
+      return '请选择一位在用成员作为默认助手。'
+    }
     const values: ChannelConfig = {
       name, title: config.title.trim(), instruction: config.instruction.trim(), memberIds: ids, defaultBotId: config.defaultBotId,
+      purpose: config.purpose?.trim(), expectedDelivery: config.expectedDelivery?.trim(),
+      duties: Object.fromEntries(ids.map(member => [member, config.duties?.[member]?.trim() ?? ''])),
     }
-    if (id) {
-      const target = data.value.channels.find(item => item.id === id)
-      if (!target) return '找不到要编辑的频道。'
+    if (target) {
       const current = target.conversations[0]!
       const workingId = current.pending?.botId ?? current.rounds.find(roundIsActive)?.assistant?.id
       if (workingId && !ids.includes(workingId)) {
@@ -297,7 +604,7 @@ export function useBotWorkspace(initialScene: Scene) {
   function startNewDialogue() {
     const target = channel.value
     const current = target?.conversations[0]
-    if (!target || !current || current.pending || current.rounds.some(roundIsActive)) return false
+    if (!target || target.archived || !current || current.pending || current.rounds.some(roundIsActive)) return false
     if (current.grant) revoke(current, '已开始新对话')
     current.archived = true
     target.conversations.unshift(newChannelConversation(nextId('conversation-'), target.conversations.length + 1))
@@ -307,12 +614,35 @@ export function useBotWorkspace(initialScene: Scene) {
 
   function selectRecipient(id: string) {
     const current = channelConversation.value
-    if (!current || current.archived || current.pending || (id && !members.value.some(item => item.id === id))) return
+    if (!current || readOnly.value || current.pending || (id && !members.value.some(item => item.id === id && !item.archived))) return
     const last = requestedMemberId.value
     current.recipientId = id
     current.recipientReviewRequired = false
     if (current.grant && last !== requestedMemberId.value) revoke(current, '接手助手已变化')
     else if (!current.grant) current.notice = ''
+  }
+
+  function appendDraft(text: string) {
+    const current = session.value
+    if (!current || readOnly.value || current.pending || !text.trim()) return
+    if (current.draft.includes(text)) return
+    current.draft = [current.draft.trimEnd(), text].filter(Boolean).join('\n\n')
+  }
+
+  function referenceRound(round: Round, content: 'message' | 'result', followUp = false) {
+    const current = session.value
+    if (!current || readOnly.value || current.pending || !current.rounds.includes(round)
+      || (content === 'result' && roundIsActive(round))) return
+    current.reference = {
+      conversationId: current.id, roundId: round.id, kind: content, excerpt: (content === 'message' ? round.prompt : round.answer).slice(0, 200),
+    }
+    if (!followUp) return
+    if (current.grant) revoke(current, '继续处理需要重新核对本轮授权')
+    const remaining = round.delivery?.filter(item => item.state !== '已交付')
+    const request = remaining?.length ? remaining.map(item => item.title).join('、') : round.prompt
+    appendDraft(round.permission === 'edit' && round.project
+      ? '先以只读方式核对原轮已写入和仍待确认的影响，再整理剩余工作。\n' + request
+      : '继续核对原轮事项。\n' + request)
   }
 
   function saveFolder(name: string, id?: string): string {
@@ -344,7 +674,7 @@ export function useBotWorkspace(initialScene: Scene) {
 
   function applyScope(scope: { projectId: string; engine: Engine; model: ModelChoice }) {
     const current = session.value
-    if (!current || activeRun.value || pending.value || current.archived) return
+    if (!current || activeRun.value || pending.value || readOnly.value) return
     if (!current.rounds.length) {
       current.projectId = scope.projectId
       if (personalSession.value) {
@@ -358,20 +688,22 @@ export function useBotWorkspace(initialScene: Scene) {
   }
 
   function grantBasis(): Grant | null {
-    const scope = project.value
+    const selectedProject = project.value
     const current = session.value
     const actual = runtime.value
-    if (!scope || !current || !recipient.value || !actual) return null
+    if (!selectedProject || !current || !recipient.value || !actual) return null
     return {
       conversationId: current.id, botId: recipient.value.id,
-      projectId: scope.id, root: scope.root, branch: scope.branch, revision: scope.revision,
+      projectId: selectedProject.id, root: selectedProject.root, branch: selectedProject.branch, revision: selectedProject.revision,
       engine: actual.engine, model: actual.model,
+      ...(scope.value.folders?.mode === 'selected' ? { foldersKey: scope.value.folders.paths.join('|') } : {}),
     }
   }
 
   function grantMatches(grant: Grant) {
     const basis = grantBasis()
-    return !!basis && (Object.keys(basis) as (keyof Grant)[]).every(key => basis[key] === grant[key])
+    return !!basis && basis.foldersKey === grant.foldersKey
+      && (Object.keys(basis) as (keyof Grant)[]).every(key => basis[key] === grant[key])
   }
 
   function revoke(current: Conversation, reason: string) {
@@ -397,7 +729,7 @@ export function useBotWorkspace(initialScene: Scene) {
       project.value.branch = 'review/staff-directory'
       project.value.revision = '8fa2c40'
     }
-    if (current.grant && !grantMatches(current.grant)) {
+    if (current.grant && (!grantMatches(current.grant) || scope.value.settings.permission === 'read' || scope.value.folders?.mode === 'none')) {
       revoke(current, '工程检出或接手人已变化')
       return
     }
@@ -416,8 +748,10 @@ export function useBotWorkspace(initialScene: Scene) {
       return
     }
 
-    const needsAnswer = (scenario === 'task' || scenario === 'task-retry' || scenario === 'trace')
+    const needsAnswer = (scenario === 'task' || scenario === 'task-retry' || scenario === 'trace' || scenario === 'lifecycle' || scenario === 'lifecycle-empty')
       && /联系人.*导入|重试范围/.test(prompt)
+    const deliveryDraft = prompt.split(/^交付要求\n/m)[1]
+    const delivery = deliveryDraft?.split('\n').map(title => title.trim()).filter(Boolean)
     const round: Round = {
       id: nextId('R-'), prompt, engine: actual.engine, model: actual.model,
       assistant: { id: assistant.id, name: assistant.name, profile: assistant.profile, label: objectLabel(assistant, data.value.bots) },
@@ -427,6 +761,18 @@ export function useBotWorkspace(initialScene: Scene) {
       answer: '', file: 'none',
       plan: taskPlan(needsAnswer),
       trace: { startedAt: Date.now(), steps: [] },
+      reference: current.reference ? { ...current.reference } : undefined,
+      delivery: delivery?.map(title => ({ title, state: '待核对' })),
+      configuration: {
+        instruction: channel.value && assistant.instruction ? '助手指令已配置' : assistant.instruction,
+        profileInstruction: profiles[assistant.profile].instruction,
+        channelInstruction: channel.value?.instruction,
+        channelDuty: channel.value?.duties?.[assistant.id],
+        skills: scope.value.skills.filter(item => item.enabled && !item.reason).map(item => item.name + ' · ' + item.version),
+        memoryIds: /交付|结论|汇报/.test(prompt) ? scope.value.memories.map(item => item.id) : [],
+        folders: scope.value.folders,
+        permissionLimit: scope.value.settings.permission,
+      },
     }
     startTraceStep(round.trace, { id: 'scope', kind: 'model', title: '理解任务与运行范围' })
     if (channel.value) {
@@ -443,6 +789,7 @@ export function useBotWorkspace(initialScene: Scene) {
     if (lost) current.pending = { roundId: round.id, prompt, botId: assistant.id }
     else {
       current.draft = ''
+      current.reference = undefined
       if (channelConversation.value) channelConversation.value.recipientId = ''
     }
     if (current.title === '新会话') current.title = prompt.slice(0, 23)
@@ -505,7 +852,7 @@ export function useBotWorkspace(initialScene: Scene) {
   function recordWorkOutcome(round: Round) {
     const error = round.file === 'outside' ? '请求超出本轮工程访问范围。'
       : round.file === 'denied' || round.file === 'unattributed' ? '本轮工程仅允许读取，写入已拒绝。' : ''
-    const summary = round.file === 'written' && round.project ? '已确认写入 ' + round.project.example + '。' : undefined
+    const summary = round.file === 'written' && round.project ? '已确认写入 ' + (round.filePath ?? round.project.example) + '。' : undefined
     finishTraceStep(round.trace, 'work', error ? 'failed' : 'completed', error ? { error } : { summary })
     if (round.status === 'failed' && round.file === 'written') {
       const at = Date.now()
@@ -519,7 +866,7 @@ export function useBotWorkspace(initialScene: Scene) {
     const owner = session.value
     const round = activeRun.value
     const question = round?.question
-    if (!owner || owner.id !== conversationId || owner.archived || owner.pending || owner.disconnected
+    if (!owner || owner.id !== conversationId || readOnly.value || owner.pending || owner.disconnected
       || !round || round.status !== 'waiting' || round.id !== roundId || stopping.has(round.id)
       || !question || question.id !== questionId || question.state !== 'open') return
     return { owner, round, question }
@@ -587,6 +934,15 @@ export function useBotWorkspace(initialScene: Scene) {
               ? '重新校验整个文件，已成功的联系人沿用原记录并防重。结果页按成功、重复和失败分别展示。'
               : '按已确认的重试范围整理验收：' + answer + '。同时保留已成功记录，单独列出失败明细供核对。'
           next.activity.push('已整理重试结论和验收示例')
+          for (const item of next.delivery ?? []) {
+            if (item.title.includes('重试范围')) {
+              item.state = '已交付'
+              item.evidence = '按本轮答复明确了重试范围'
+            } else if (item.title.includes('验证')) {
+              item.state = '尚未执行'
+              item.evidence = '本轮已整理方案，验证未开始'
+            }
+          }
         }
         finishTraceStep(next.trace, 'resume', result.failed ? 'failed' : 'completed')
         finishTrace(next.trace)
@@ -602,42 +958,53 @@ export function useBotWorkspace(initialScene: Scene) {
       current.notice = '已找到原轮次 ' + receipt.roundId
       if (current.draft.trim() === receipt.prompt) {
         current.draft = ''
+        current.reference = undefined
         if (channelConversation.value) channelConversation.value.recipientId = ''
       }
     } else current.notice = '已核对，原请求未受理。草稿已保留，可以重新发送。'
     current.pending = null
   }
 
+  function finishStop(round: Round) {
+    clearTimeout(timers.get(round.id))
+    timers.delete(round.id)
+    stopping.delete(round.id)
+    round.stopRequested = false
+    round.status = 'stopped'
+    settlePlan(round, false)
+    if (round.question && round.question.state !== 'answered') round.question.state = 'closed'
+    finishTraceStep(round.trace, 'stop_request', 'completed', { summary: '已收到原轮停止结果。' })
+    finishTrace(round.trace, 'stopped')
+    round.activity.push('原作业已确认停止')
+    round.answer = round.file === 'written'
+      ? '本轮已停止。停止前已记录的写入可从结论下方展开核对。'
+      : '本轮已停止。你可以继续查看任务和已记录的执行活动。'
+  }
+
+  function checkStopReceipt() {
+    const round = activeRun.value
+    if (round?.stopRequested) finishStop(round)
+  }
+
   function stop() {
     const round = activeRun.value
     if (!round || pending.value || stopping.has(round.id)) return
     clearTimeout(timers.get(round.id))
-    function finishStop() {
-      if (!round) return
-      timers.delete(round.id)
-      stopping.delete(round.id)
-      round.status = 'stopped'
-      settlePlan(round, false)
-      if (round.question && round.question.state !== 'answered') round.question.state = 'closed'
-      finishTraceStep(round.trace, 'stop_request', 'completed', { summary: '已收到原轮停止结果。' })
-      finishTrace(round.trace, 'stopped')
-      round.activity.push('原作业已确认停止')
-      round.answer = round.file === 'written'
-        ? '本轮已停止。停止前已记录的写入可从结论下方展开核对。'
-        : '本轮已停止。你可以继续查看任务和已记录的执行活动。'
-    }
     if (channel.value) {
       stopping.add(round.id)
+      round.stopRequested = true
       round.activity.push('已请求停止 · 结果待核对')
       startTraceStep(round.trace, { id: 'stop_request', kind: 'wait', title: '等待确认停止结果' })
-      timers.set(round.id, setTimeout(finishStop, 2000))
-    } else finishStop()
+      timers.set(round.id, setTimeout(() => finishStop(round), 2000))
+    } else finishStop(round)
   }
 
   return {
     scene, data, bot, channel, members, botSessions, channelConversation, session, recipient, runtime,
-    project, pending, activeRun, visibleRounds, ready, permission, permissionText, canGrant, canSend, stopping,
-    reset, switchScene, pick, selectSession, createSession, saveBot, saveChannel, readHistory, startNewDialogue, selectRecipient,
+    project, pending, activeRun, visibleRounds, ready, checkingRuntime, unavailableIds, permission, permissionText, canGrant, canSend, stopping, readOnly, objectArchived,
+    settingsFor, settingsForRun, saveAssistantSettings, reset, switchScene, pick, selectSession, createSession, saveBot, saveChannel, readHistory, startNewDialogue, selectRecipient,
     saveFolder, moveEntry, removeFolder, applyScope, grantBasis, acceptGrant, send, chooseAnswer, draftAnswer, submitAnswer, checkReceipt, stop,
+    attention, openConversation, markReviewed, archiveImpact, archiveObject, restoreObject, submitCreation, checkCreationReceipt,
+    referenceRound, referenceOK, appendDraft, recheckRuntime, checkStopReceipt,
   }
 }

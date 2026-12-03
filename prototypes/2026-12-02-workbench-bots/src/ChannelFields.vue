@@ -9,10 +9,10 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import BotFeltAvatar from './BotFeltAvatar.vue'
-import { objectLabel, profiles, type Bot, type ChannelConfig } from './model'
+import { objectLabel, type Bot, type ChannelConfig } from './model'
 
-const props = defineProps<{ bots: Bot[]; creating?: boolean; error?: string }>()
-const emit = defineEmits<{ change: [] }>()
+const props = defineProps<{ bots: Bot[]; creating?: boolean; error?: string; unavailableIds?: string[] }>()
+const emit = defineEmits<{ change: []; createAssistant: [] }>()
 const config = defineModel<ChannelConfig>({ required: true })
 const uid = useId()
 const search = ref('')
@@ -23,8 +23,14 @@ const members = computed(() => config.value.memberIds.flatMap(id => {
 }))
 const candidates = computed(() => {
   const query = search.value.trim().toLowerCase()
-  return props.bots.filter(bot => (bot.name + ' ' + bot.title).toLowerCase().includes(query))
+  return props.bots.filter(bot => !bot.archived && (bot.name + ' ' + bot.title).toLowerCase().includes(query))
 })
+const defaultMember = computed(() => members.value.find(member => member.id === config.value.defaultBotId))
+
+function readiness(member: Bot) {
+  if (member.archived) return '已归档'
+  return props.unavailableIds?.includes(member.id) ? '宿主未就绪' : member.engine + ' · 可运行'
+}
 
 function update(values: Partial<ChannelConfig>) {
   config.value = { ...config.value, ...values }
@@ -52,24 +58,39 @@ function keepSearchLocal(event: KeyboardEvent) {
         :aria-invalid="!!error && !config.name.trim()" :aria-describedby="error ? uid + '-error' : undefined"
         @update:model-value="update({ name: String($event) })" />
     </div>
-    <template v-if="!creating">
-      <div class="field">
-        <Label :for="uid + '-title'">称号</Label>
-        <Input :id="uid + '-title'" :model-value="config.title" maxlength="72" placeholder="简要说明频道用途"
-          @update:model-value="update({ title: String($event) })" />
-      </div>
-      <div class="field">
-        <Label :for="uid + '-instructions'">频道指令</Label>
-        <Textarea :id="uid + '-instructions'" :model-value="config.instruction" rows="3"
-          placeholder="说明频道目标、成员分工或答复要求" @update:model-value="update({ instruction: String($event) })" />
-      </div>
-    </template>
+    <Collapsible :default-open="!creating" class="channel-optional">
+      <CollapsibleTrigger as-child>
+        <Button type="button" variant="outline" size="sm">频道目标与指令</Button>
+      </CollapsibleTrigger>
+      <CollapsibleContent class="object-fields channel-optional-fields">
+        <div class="field">
+          <Label :for="uid + '-title'">称号</Label>
+          <Input :id="uid + '-title'" :model-value="config.title" maxlength="72" placeholder="用于列表和对话页标题下方"
+            @update:model-value="update({ title: String($event) })" />
+        </div>
+        <div class="field">
+          <Label :for="uid + '-purpose'">频道用途</Label>
+          <Input :id="uid + '-purpose'" :model-value="config.purpose ?? ''" placeholder="例如，核对联系人导入的交付结果"
+            @update:model-value="update({ purpose: String($event) })" />
+        </div>
+        <div class="field">
+          <Label :for="uid + '-delivery'">常用交付要求</Label>
+          <Textarea :id="uid + '-delivery'" :model-value="config.expectedDelivery ?? ''" rows="2"
+            placeholder="例如，列出结果、证据和待验证项" @update:model-value="update({ expectedDelivery: String($event) })" />
+        </div>
+        <div class="field">
+          <Label :for="uid + '-instructions'">频道指令</Label>
+          <Textarea :id="uid + '-instructions'" :model-value="config.instruction" rows="3"
+            placeholder="描述频道成员应遵循的协作约定" @update:model-value="update({ instruction: String($event) })" />
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
     <fieldset class="member-fieldset" :aria-describedby="error ? uid + '-error' : undefined">
       <legend class="field-legend">{{ creating ? '添加助手' : '频道成员' }}</legend>
       <ul v-if="!creating && members.length" class="configured-members" aria-label="已选频道成员">
         <li v-for="member in members" :key="member.id">
           <BotFeltAvatar :profile="member.profile" :size="25" />
-          <span class="configured-member-name" :title="objectLabel(member, bots)">{{ objectLabel(member, bots) }}</span>
+          <span class="configured-member-name" :title="objectLabel(member, bots)">{{ objectLabel(member, bots) }}<small>{{ readiness(member) }}</small></span>
           <Crown v-if="member.id === config.defaultBotId" class="member-crown" :size="14" aria-label="默认助手" />
           <Button type="button" size="icon" variant="ghost" :aria-label="'移出 ' + objectLabel(member, bots)"
             :title="'移出 ' + objectLabel(member, bots)" @click="chooseMember(member.id, false)"><UserMinus /></Button>
@@ -92,22 +113,38 @@ function keepSearchLocal(event: KeyboardEvent) {
               <Label :for="uid + '-' + candidate.id">
                 <BotFeltAvatar :profile="candidate.profile" :size="29" />
                 <span class="pi-session-copy"><strong>{{ objectLabel(candidate, bots) }}</strong>
-                  <small>{{ candidate.title || profiles[candidate.profile].label }}</small>
+                  <small>{{ readiness(candidate) }}</small>
                 </span>
               </Label>
             </li>
           </ul>
           <p v-else class="pi-history-note">{{ bots.length ? '未找到匹配的助手。' : '先新建一位助手，再将它加入频道。' }}</p>
+          <Button v-if="creating" id="create-assistant-in-channel" type="button" size="sm" variant="outline"
+            @click="emit('createAssistant')"><UserPlus />在此新建助手</Button>
         </CollapsibleContent>
       </Collapsible>
     </fieldset>
     <div v-if="members.length" class="field">
       <Label :for="uid + '-default'">默认助手</Label>
       <Select :model-value="config.defaultBotId || undefined" @update:model-value="update({ defaultBotId: String($event) })">
-        <SelectTrigger :id="uid + '-default'" class="field-select"><SelectValue placeholder="选择默认助手" /></SelectTrigger>
-        <SelectContent><SelectItem v-for="member in members" :key="member.id" :value="member.id">{{ objectLabel(member, bots) }}<template v-if="member.title"> · {{ member.title }}</template></SelectItem></SelectContent>
+        <SelectTrigger :id="uid + '-default'" class="field-select">
+          <SelectValue placeholder="选择默认助手">{{ defaultMember && objectLabel(defaultMember, bots) }}</SelectValue>
+        </SelectTrigger>
+        <SelectContent><SelectItem v-for="member in members" :key="member.id" :value="member.id" :disabled="member.archived">
+          {{ objectLabel(member, bots) }}<template v-if="member.archived"> · 已归档</template>
+        </SelectItem></SelectContent>
       </Select>
     </div>
+    <Collapsible v-if="members.length" class="channel-optional">
+      <CollapsibleTrigger as-child><Button type="button" variant="outline" size="sm">成员职责</Button></CollapsibleTrigger>
+      <CollapsibleContent class="object-fields channel-optional-fields">
+        <div v-for="member in members" :key="member.id" class="field">
+          <Label :for="uid + '-duty-' + member.id">{{ objectLabel(member, bots) }} 的职责</Label>
+          <Input :id="uid + '-duty-' + member.id" :model-value="config.duties?.[member.id] ?? ''" placeholder="在本频道承担的工作"
+            @update:model-value="update({ duties: { ...config.duties, [member.id]: String($event) } })" />
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
     <p v-if="error" :id="uid + '-error'" class="field-error" role="alert">{{ error }}</p>
   </div>
 </template>

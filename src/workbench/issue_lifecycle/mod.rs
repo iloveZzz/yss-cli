@@ -1,7 +1,10 @@
 //! Remote work items own the shared lifecycle of explicitly bound Spec rounds.
 mod adopted;
+mod automatic;
+pub(super) use automatic::{agent_call, authorize_agent};
 mod creation;
 mod journal;
+mod plan;
 mod successor;
 
 use super::{
@@ -26,7 +29,8 @@ use crate::{
 };
 use issues::provider::lifecycle::{Connection, Issue, IssueKey, IssueState};
 use journal::{
-    Decision, Event, EvidenceReference, Journal, Outcome, Proposal, Scope, Source, StageFact, State,
+    Decision, Event, EvidenceReference, Journal, Outcome, Proposal, Scope, Source, StageFact,
+    State, StepFact,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -99,6 +103,7 @@ struct OperationInput {
 #[serde(rename_all = "camelCase")]
 pub(super) struct View {
     bound: bool,
+    adopted_locally: bool,
     summary: Option<Summary>,
     title: Option<String>,
     observed: Option<IssueState>,
@@ -275,6 +280,25 @@ pub(super) fn lookup(
 )]
 pub enum Request {
     Sources,
+    Start {
+        #[serde(default)]
+        goal: Option<super::progress::LifecycleGoalInput>,
+        request_id: String,
+    },
+    SetTarget {
+        version: String,
+        request_id: String,
+        target: super::progress::DeliveryTarget,
+        #[serde(default)]
+        round: Option<String>,
+    },
+    UpdatePlan {
+        version: String,
+        request_id: String,
+        steps: Vec<super::progress::ExecutionStep>,
+        #[serde(default)]
+        round: Option<String>,
+    },
     Preview {
         source_id: String,
         number: u64,
@@ -402,7 +426,8 @@ impl Binding {
         }
         let latest = journal.current();
         if let Some(event) = latest.or(journal.pending.as_ref())
-            && event.proposal.scope != self.scope
+            && (!event.proposal.scope.same_round(&self.scope)
+                || self.head.is_none() && event.proposal.scope != self.scope)
         {
             return Err(conflict("工单已关联到其他轮次，请核对原工单"));
         }
@@ -410,6 +435,9 @@ impl Binding {
         self.summary.version = self.head.map(|version| version.to_string());
         self.summary.url.clone_from(&issue.url);
         self.summary.read_at = Some(sources::now());
+        if let Some(event) = latest {
+            self.scope.clone_from(&event.proposal.scope);
+        }
         self.observed = Some(issue.state.clone());
         self.outcome = latest.map(|event| event.proposal.outcome.clone());
         self.summary.state = self.outcome.as_ref().map(|value| value.state);
@@ -672,6 +700,7 @@ fn scope_of(
             .cloned()
             .collect(),
         previous: None,
+        plan: plan::Plan::share(snapshot, &goal.goal, cancel)?,
         requirement_version: None,
         labels: lifecycle_labels(Path::new(&project.record.root_path))?,
     })
@@ -690,6 +719,7 @@ fn shared_evidence(
             | EvidenceKind::Merge
             | EvidenceKind::Environment
             | EvidenceKind::Acceptance
+            | EvidenceKind::Handoff
     ) {
         return None;
     }
@@ -792,7 +822,9 @@ fn project_outcome(progress: &ProgressSummary, scope: &Scope, tracker: &Reposito
         Status::Done => State::Done,
         Status::Canceled => State::Canceled,
         _ if ongoing => State::Doing,
-        _ if awaiting => State::AwaitingAcceptance,
+        _ if awaiting && scope.target != super::progress::DeliveryTargetKind::Pending => {
+            State::AwaitingAcceptance
+        }
         Status::Doing | Status::Blocked => State::Doing,
         _ => State::Todo,
     };
@@ -802,6 +834,24 @@ fn project_outcome(progress: &ProgressSummary, scope: &Scope, tracker: &Reposito
         primary_stage: progress.primary_stage,
         completion: ProgressCompletion { completed, total },
         stages,
+        steps: progress
+            .steps
+            .iter()
+            .map(|step| StepFact {
+                id: step.id.clone(),
+                blocker: shareable_note(&step.blocker),
+                next_action: shareable_note(&step.next_action),
+                prerequisites_pending: step.prerequisites_pending,
+                progress: step.progress,
+                validity: step.validity,
+                evidence: step
+                    .evidence
+                    .iter()
+                    .filter_map(|item| shared_evidence(item, scope, same_repository))
+                    .take(2)
+                    .collect(),
+            })
+            .collect(),
         verified_at: progress.last_verified_at.clone(),
         rejected: progress
             .stages
@@ -840,6 +890,7 @@ fn view(
 ) -> View {
     View {
         bound: binding.is_some_and(|item| item.head.is_some()),
+        adopted_locally: binding.is_some_and(|item| !item.local_round.is_empty()),
         summary: binding.map(|item| item.summary.clone()),
         title: live.map(|(issue, _, _)| issue.title.clone()),
         observed: live.map(|(issue, _, _)| issue.state.clone()),
@@ -896,6 +947,20 @@ pub(super) fn status(
     };
     let Some(mut binding) = selected else {
         let mut empty = view(&all, None, None);
+        if round.is_none() {
+            match automatic::observe(store, spec, cancel) {
+                Ok(Some(mut observed)) => {
+                    observed.can_retry |= automatic::pending_request(store, spec)?.is_some();
+                    return Ok(observed);
+                }
+                Ok(None) => {}
+                Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
+                Err(error) => empty.problem = Some(error.message),
+            }
+            if automatic::pending_request(store, spec)?.is_some() {
+                empty.can_retry = true;
+            }
+        }
         if round.is_none() && creation::is_pending(&mut *jobs::lock_store(store)?, spec)? {
             empty.can_retry = true;
             empty.problem = Some("正在核对建票结果，本机材料与进展仍可保存".into());
@@ -908,8 +973,26 @@ pub(super) fn status(
         let journal = journal::read(&connection, &issue, cancel)?;
         Ok::<_, YssError>((issue, journal, connection.writable))
     })();
+    let pending_start = automatic::pending_request(store, spec)?.is_some();
     match read {
         Ok((issue, journal, writable)) => {
+            if round.is_none()
+                && let Some(successor) = journal
+                    .current()
+                    .and_then(|event| event.proposal.successor.clone())
+            {
+                match automatic::observe_successor(store, &binding, successor, cancel) {
+                    Ok(Some(mut observed)) if observed.bound => {
+                        observed
+                            .rounds
+                            .extend(all.iter().map(|round| round.summary.clone()));
+                        return Ok(observed);
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
+                    Err(error) => binding.evidence_problem = Some(error.message),
+                }
+            }
             let mut store = jobs::lock_store(store)?;
             // A read that raced a local write may display its result, but must
             // not overwrite that write's local observation.
@@ -919,11 +1002,17 @@ pub(super) fn status(
             match actual.apply(&issue, &journal) {
                 Ok(()) => {
                     actual.save(&mut store)?;
-                    Ok(view(
-                        &all,
-                        Some(&actual),
-                        Some((&issue, &journal, writable)),
-                    ))
+                    if let Err(error) = sync_plan(&mut store, &actual, cancel) {
+                        if error.code == ErrorCode::Cancelled {
+                            return Err(error);
+                        }
+                        actual.summary.pending = true;
+                        actual.evidence_problem = Some(error.message);
+                    }
+                    let mut observed =
+                        view(&all, Some(&actual), Some((&issue, &journal, writable)));
+                    observed.can_retry |= pending_start;
+                    Ok(observed)
                 }
                 Err(error) => {
                     actual.summary.pending = true;
@@ -960,14 +1049,43 @@ pub fn read(
     encode(status(store, spec, round, cancel)?)
 }
 
+fn sync_plan(store: &mut Store, binding: &Binding, cancel: &Cancellation) -> Result<()> {
+    let Some(definition) = &binding.scope.plan else {
+        return Ok(());
+    };
+    if current_binding(store, &binding.spec_id, None)?
+        .is_none_or(|current| current.local_round != binding.local_round)
+        || binding.summary.is_canceled()
+    {
+        return Ok(());
+    }
+    let snapshot = service::snapshot_for_spec(store, &binding.spec_id, cancel)?;
+    let spec = sources::spec(store.state(), &binding.spec_id)?.clone();
+    if snapshot
+        .specs
+        .first()
+        .and_then(|view| view.content.artifact_digest.as_deref())
+        != Some(binding.scope.adopted.as_str())
+    {
+        return Ok(());
+    }
+    let goal = definition.goal(&binding.scope, &snapshot, &spec, cancel)?;
+    plan::use_goal(store, &snapshot, goal, true)?;
+    Ok(())
+}
+
 fn save_observation(
     store: &Arc<Mutex<Store>>,
     binding: &mut Binding,
     issue: &Issue,
     journal: &Journal,
+    cancel: &Cancellation,
 ) -> Result<()> {
     binding.apply(issue, journal)?;
-    binding.save(&mut *jobs::lock_store(store)?)
+    let mut store = jobs::lock_store(store)?;
+    // Save the remote head first so a later read can recover a local update interrupted here.
+    binding.save(&mut store)?;
+    sync_plan(&mut store, binding, cancel)
 }
 
 fn preview(
@@ -1194,7 +1312,7 @@ fn dispatch(
             .matching(&operation.proposal)?
             .is_some_and(|event| event.version.is_some())
     {
-        save_observation(store, binding, issue, &journal)?;
+        save_observation(store, binding, issue, &journal, cancel)?;
         let rounds = bindings(&mut *jobs::lock_store(store)?, &binding.spec_id)?;
         return Ok(view(
             &rounds,
@@ -1232,7 +1350,7 @@ fn dispatch(
     }
     match advance(connection, issue, &operation.proposal, journal, cancel) {
         Ok((issue, journal)) => {
-            save_observation(store, binding, &issue, &journal)?;
+            save_observation(store, binding, &issue, &journal, cancel)?;
             let rounds = bindings(&mut *jobs::lock_store(store)?, &binding.spec_id)?;
             Ok(view(
                 &rounds,
@@ -1264,6 +1382,13 @@ fn dispatch(
             Err(error.context("issueLifecyclePending", true))
         }
     }
+}
+
+fn shareable_note(note: &str) -> String {
+    explicit_reason(note)
+        .ok()
+        .filter(|line| line.chars().count() <= 100)
+        .unwrap_or_default()
 }
 
 fn explicit_reason(reason: &str) -> Result<String> {
@@ -1373,7 +1498,7 @@ fn complete_binding(
             return Err(conflict("工单绑定尚待回读，请从原操作恢复"));
         }
         adopted::remember(&mut *jobs::lock_store(store)?, spec, &preview.scope)?;
-        save_observation(store, &mut binding, &issue, &journal)?;
+        save_observation(store, &mut binding, &issue, &journal, cancel)?;
         let rounds = bindings(&mut *jobs::lock_store(store)?, spec)?;
         return Ok(view(
             &rounds,
@@ -1461,6 +1586,9 @@ fn verification(
         return Err(changed("当前检出无法核对该轮采用的版本，请切回采用版本"));
     }
     let mut next = project_outcome(&progress, &binding.scope, &binding.repository);
+    if let Some(plan) = &binding.scope.plan {
+        retain_portable_progress(plan, current, &mut next);
+    }
     let verified_failure = current.stages.iter().any(|previous| {
         stage_fact(&next, previous.stage).is_some_and(|observed| invalidates(previous, observed))
     });
@@ -1488,6 +1616,137 @@ fn verification(
     } else if current.state == State::Done {
         next.automatic_close = current.automatic_close;
     }
+    Ok(next)
+}
+
+// A new device may have the Spec but lack another participant's private report.
+// The accepted remote facts still describe that work. Local evidence remains
+// mandatory for a fresh final acceptance or a correction of a closed round.
+fn retain_portable_progress(plan: &plan::Plan, previous: &Outcome, observed: &mut Outcome) {
+    for step in &mut observed.steps {
+        if step.progress == Progress::Todo
+            && step.validity == Validity::Unverified
+            && let Some(known) = previous.steps.iter().find(|known| known.id == step.id)
+        {
+            step.clone_from(known);
+        }
+        if step.prerequisites_pending {
+            step.validity = Validity::Current;
+            step.prerequisites_pending = false;
+        }
+    }
+
+    let mut ready = std::collections::BTreeSet::new();
+    loop {
+        let before = ready.len();
+        for step in &plan.steps {
+            if step.depends_on.iter().all(|id| ready.contains(id.as_str()))
+                && observed.steps.iter().any(|fact| {
+                    fact.id == step.id
+                        && fact.progress == Progress::Done
+                        && fact.validity == Validity::Current
+                })
+            {
+                ready.insert(step.id.as_str());
+            }
+        }
+        if ready.len() == before {
+            break;
+        }
+    }
+    for fact in &mut observed.steps {
+        if fact.progress == Progress::Done
+            && fact.validity == Validity::Current
+            && !ready.contains(fact.id.as_str())
+        {
+            fact.validity = Validity::NeedsReview;
+            fact.prerequisites_pending = true;
+        }
+    }
+
+    if previous.state == State::Done || observed.state == State::Done {
+        return;
+    }
+    for stage in &mut observed.stages {
+        if stage.stage == Stage::Delivery {
+            continue;
+        }
+        if let Some(known) = stage_fact(previous, stage.stage)
+            && known.verified == Some(true)
+            && stage.verified != Some(true)
+            && !invalidates(known, stage)
+            && plan.steps.iter().any(|step| step.stage == stage.stage)
+        {
+            stage.clone_from(known);
+        }
+    }
+    observed.completion.completed = observed
+        .stages
+        .iter()
+        .filter(|stage| stage.applicable && stage.verified == Some(true))
+        .count();
+    if observed.state.open_progress() < previous.state.open_progress()
+        && !observed.stages.iter().any(|stage| {
+            stage_fact(previous, stage.stage).is_some_and(|known| invalidates(known, stage))
+        })
+    {
+        observed.state = previous.state;
+    }
+}
+
+fn revise_plan(
+    store: &Arc<Mutex<Store>>,
+    binding: &Binding,
+    target: Option<super::progress::DeliveryTarget>,
+    steps: Option<Vec<super::progress::ExecutionStep>>,
+    cancel: &Cancellation,
+) -> Result<Scope> {
+    let definition = binding
+        .scope
+        .plan
+        .as_ref()
+        .ok_or_else(|| conflict("本轮还没有共享执行计划"))?;
+    let mut store = jobs::lock_store(store)?;
+    let snapshot = service::snapshot_for_spec(&mut store, &binding.spec_id, cancel)?;
+    let spec = sources::spec(store.state(), &binding.spec_id)?.clone();
+    let mut goal = definition.goal(&binding.scope, &snapshot, &spec, cancel)?;
+    if let Some(target) = target {
+        goal.target = target;
+    }
+    if let Some(steps) = steps {
+        if steps.iter().any(|step| {
+            goal.steps
+                .iter()
+                .any(|prior| prior.id == step.id && prior != step)
+        }) {
+            return Err(sources::invalid(
+                "修改步骤的验收或依赖时使用新步骤标识，以保留历史依据",
+            ));
+        }
+        goal.steps = steps;
+    }
+    super::progress::validate_goal_input(&snapshot, &goal)?;
+    let mut summary = snapshot
+        .progress
+        .get(&binding.spec_id)
+        .cloned()
+        .ok_or_else(|| sources::missing("缺少本轮进度"))?;
+    let adopted = summary
+        .goal
+        .as_mut()
+        .ok_or_else(|| sources::missing("请先接手共享工单"))?;
+    adopted.goal = goal;
+    let refreshed = scope_of(&snapshot, &binding.spec_id, &summary, cancel)?;
+    if refreshed.source.file_digest != binding.scope.source.file_digest
+        || refreshed.adopted != binding.scope.adopted
+    {
+        return Err(changed("采用材料已变化，请先核对本轮版本"));
+    }
+    let mut next = binding.scope.clone();
+    next.goal = refreshed.goal;
+    next.target = refreshed.target;
+    next.target_reference = refreshed.target_reference;
+    next.plan = refreshed.plan;
     Ok(next)
 }
 
@@ -1854,6 +2113,15 @@ pub(super) fn execute_cached(
     cancel: &Cancellation,
 ) -> Result<Value> {
     match &request {
+        Request::Start { goal, request_id } => {
+            return encode(automatic::start(
+                store,
+                spec,
+                goal.clone(),
+                request_id,
+                cancel,
+            )?);
+        }
         Request::Sources => {
             let project = current_project(store, spec)?;
             let mut inventory = discover_issues(store, cache, cancel)?;
@@ -1956,6 +2224,16 @@ pub(super) fn execute_cached(
         }
         _ => {}
     }
+    if matches!(request, Request::ResumePending { round: None }) {
+        let binding = current_binding(&mut *jobs::lock_store(store)?, spec, None)?;
+        if binding
+            .as_ref()
+            .is_none_or(|round| round.in_flight.is_none() && round.next_in_flight.is_none())
+            && let Some(id) = automatic::pending_request(store, spec)?
+        {
+            return encode(automatic::start(store, spec, None, &id, cancel)?);
+        }
+    }
     let _op = start_operation(store, spec)?;
     if let Request::ResumePending { round } = &request {
         if round.is_none() && creation::is_pending(&mut *jobs::lock_store(store)?, spec)? {
@@ -1983,6 +2261,12 @@ pub(super) fn execute_cached(
     }
     let (request_id, round) = match &request {
         Request::Verify {
+            request_id, round, ..
+        }
+        | Request::SetTarget {
+            request_id, round, ..
+        }
+        | Request::UpdatePlan {
             request_id, round, ..
         }
         | Request::Retry { request_id, round }
@@ -2021,12 +2305,14 @@ pub(super) fn execute_cached(
     connection.require_write(cancel)?;
     let issue = check_bound(&connection, &binding, cancel)?;
     let journal = journal::read(&connection, &issue, cancel)?;
-    save_observation(store, &mut binding, &issue, &journal)?;
+    save_observation(store, &mut binding, &issue, &journal, cancel)?;
     let current = journal
         .current()
         .ok_or_else(|| conflict("工单绑定尚待核对"))?;
     let version = match &request {
         Request::Verify { version, .. }
+        | Request::SetTarget { version, .. }
+        | Request::UpdatePlan { version, .. }
         | Request::Cancel { version, .. }
         | Request::Confirm { version, .. }
         | Request::Restore { version, .. } => version,
@@ -2035,14 +2321,54 @@ pub(super) fn execute_cached(
     if journal.version().map(|id| id.to_string()).as_ref() != Some(version) {
         return Err(changed("轮次已有更新的决定，请核对新结果后重新提交"));
     }
-    if matches!(request, Request::Cancel { .. } | Request::Confirm { .. })
-        && current_binding(&mut *jobs::lock_store(store)?, spec, None)?
-            .is_none_or(|active| active.local_round != binding.local_round)
+    if matches!(
+        request,
+        Request::Cancel { .. }
+            | Request::Confirm { .. }
+            | Request::SetTarget { .. }
+            | Request::UpdatePlan { .. }
+    ) && current_binding(&mut *jobs::lock_store(store)?, spec, None)?
+        .is_none_or(|active| active.local_round != binding.local_round)
     {
         return Err(changed("本机当前轮次已变化，请刷新后重新发起操作"));
     }
     let outcome = &current.proposal.outcome;
+    let mut scope = binding.scope.clone();
     let (decision, reason, next) = match request {
+        Request::SetTarget { target, .. } => {
+            if matches!(outcome.state, State::Done | State::Canceled)
+                || scope.target != super::progress::DeliveryTargetKind::Pending
+                || target.kind == super::progress::DeliveryTargetKind::Pending
+            {
+                return Err(conflict("只能为完成终点待明确的开放轮次补充实际终点"));
+            }
+            scope = revise_plan(store, &binding, Some(target), None, cancel)?;
+            (Decision::Target, None, outcome.clone())
+        }
+        Request::UpdatePlan { steps, .. } => {
+            if matches!(outcome.state, State::Done | State::Canceled) || steps.is_empty() {
+                return Err(conflict("只能更新开放轮次的有效执行步骤"));
+            }
+            scope = revise_plan(store, &binding, None, Some(steps), cancel)?;
+            let mut next = outcome.clone();
+            let plan = scope.plan.as_ref().expect("revised plan");
+            next.steps
+                .retain(|fact| plan.steps.iter().any(|step| step.id == fact.id));
+            for step in &plan.steps {
+                if !next.steps.iter().any(|fact| fact.id == step.id) {
+                    next.steps.push(StepFact {
+                        id: step.id.clone(),
+                        progress: Progress::Todo,
+                        validity: Validity::Unverified,
+                        evidence: Vec::new(),
+                        blocker: String::new(),
+                        next_action: String::new(),
+                        prerequisites_pending: false,
+                    });
+                }
+            }
+            (Decision::Plan, None, next)
+        }
         Request::Verify { .. } => {
             let next = match verification(store, &binding, outcome, cancel) {
                 Ok(next) => {
@@ -2109,7 +2435,7 @@ pub(super) fn execute_cached(
         before: issue.state.clone(),
         before_labels: binding.scope.observed_labels(&issue),
         reviewed_material: (decision == Decision::Restore).then(|| issue.material_version.clone()),
-        scope: binding.scope.clone(),
+        scope,
         outcome: next,
         decision,
         reason,
@@ -2156,7 +2482,9 @@ pub(super) fn apply_projection(snapshot: &mut Snapshot, raw: &ExtensionRecords) 
         if let Some(outcome) = binding.outcome {
             progress.status = outcome.state.local();
             progress.primary_stage = outcome.primary_stage;
-            progress.completion = Some(outcome.completion);
+            progress.completion = (binding.scope.target
+                != super::progress::DeliveryTargetKind::Pending)
+                .then_some(outcome.completion);
             progress.last_verified_at = outcome.verified_at;
         }
         if let Some(spec) = snapshot

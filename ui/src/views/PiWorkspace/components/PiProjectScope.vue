@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, shallowRef, useId, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { Button } from '@/components/ui/button'
+import { homeManagementLink, homeName } from '@/hooks/useWorkbenchHomes'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import type {
   AgentHomeEntry, AgentProject, AgentProjectCandidate, AgentProjects, ProjectAccessMode
@@ -11,6 +13,7 @@ const props = defineProps<{
   mainId: string
   projects: AgentProject[]
   scope?: AgentProjects
+  preferredHomeId?: string
   busy: boolean
   loading: boolean
   error: string
@@ -26,7 +29,9 @@ const emit = defineEmits<{ refresh: []; clearStaleProjectGrants: [] }>()
 const selected = defineModel<string[]>('selected', { required: true })
 const modes = defineModel<Record<string, ProjectAccessMode>>('modes', { required: true })
 const id = useId()
-const homeId = shallowRef('')
+const route = useRoute()
+const homeId = shallowRef<string>()
+const showOtherProjects = shallowRef(false)
 const manualProject = shallowRef('')
 const homeCheckout = shallowRef<Record<string, string>>({})
 const candidates = computed(() => new Map(props.scope?.projects.map((project) => [project.id, project])))
@@ -38,16 +43,30 @@ const participants = computed(() => [...new Set([props.mainId, ...props.particip
     const project = detail ?? knownProjects.value.get(projectId)
     return {
       id: projectId, name: project?.name ?? projectId, rootPath: project?.rootPath,
-      status: detail?.status ?? (props.scope ? 'unavailable' : undefined),
+      status: detail?.homeIdentityMismatch ? 'mismatch' as const : detail?.status ?? (props.scope ? 'unavailable' : undefined),
+      readOnly: detail?.readOnly === true,
       branch: detail?.branch, head: detail?.head
     }
   }))
-const manualChoices = computed(() => (props.scope?.projects ?? [])
-  .filter((project) => project.status === 'ready' && project.head && !participants.value.some((item) => item.id === project.id)))
-const home = computed(() => props.scope?.homes.find((item) => item.id === homeId.value) ??
-  (props.scope?.homes.length === 1 ? props.scope.homes[0] : undefined))
+const home = computed(() => {
+  const homes = props.scope?.homes ?? []
+  if (homeId.value !== undefined) return homes.find(item => item.id === homeId.value)
+  return homes.find(item => item.id === props.preferredHomeId) ?? (homes.length === 1 ? homes[0] : undefined)
+})
+const homeSelection = computed({
+  get: () => home.value?.id ?? '',
+  set: (value: string) => { homeId.value = value }
+})
+const manageHome = computed(() => home.value ? homeManagementLink(home.value.id, route.fullPath) : '/projects')
+const manualChoices = computed(() => {
+  const entries = home.value?.entries.flatMap(entry => [entry.projectId, ...entry.projectIds])
+  return (props.scope?.projects ?? []).filter(project =>
+    (!entries || showOtherProjects.value || entries.includes(project.id)) &&
+    project.status === 'ready' && !!project.head && !project.homeIdentityMismatch &&
+    !participants.value.some(item => item.id === project.id))
+})
 const labels = {
-  ready: '可用', inactive: '已停用', unavailable: '本机路径或 Git 不可用', unbound: '未绑定本机工程', stale: '地图待重新导入'
+  ready: '可用', inactive: '已停用', unavailable: '本机路径或 Git 不可用', unbound: '未绑定本机工程', mismatch: 'Git 身份或仓内路径不符', stale: '地图待重新导入'
 }
 const accessChoices = computed<{ value: ProjectAccessMode; label: string }[]>(() => [
   { value: 'read', label: '只读' },
@@ -58,13 +77,16 @@ watch(manualChoices, (choices) => {
   if (!choices.some((project) => project.id === manualProject.value)) manualProject.value = ''
 })
 watch(() => props.scope?.homes, (homes) => {
-  if (!homes?.some((item) => item.id === homeId.value)) homeId.value = ''
+  if (homeId.value && !homes?.some((item) => item.id === homeId.value)) homeId.value = undefined
   homeCheckout.value = {}
 })
-watch(homeId, () => { homeCheckout.value = {} })
+watch(() => home.value?.id, () => {
+  homeCheckout.value = {}
+  showOtherProjects.value = false
+})
 function add(projectId: string) {
   const project = candidates.value.get(projectId)
-  if (!project || project.status !== 'ready' || !project.head ||
+  if (!project || project.status !== 'ready' || !project.head || project.homeIdentityMismatch ||
     participants.value.some((item) => item.id === projectId)) return
   selected.value = [...selected.value, projectId]
 }
@@ -121,15 +143,15 @@ function options(entry: AgentHomeEntry): AgentProjectCandidate[] {
       </p>
       <p v-if="project.status && project.status !== 'ready'">
         {{ labels[project.status] }}
-        <RouterLink to="/projects">检查工程登记</RouterLink>
+        <RouterLink :to="manageHome">{{ home ? '检查 Home 绑定' : '检查工程登记' }}</RouterLink>
       </p>
       <div v-if="project.status === 'ready' && project.head" class="pi-scope-access">
         <label :for="id + '-mode-' + project.id">{{ project.name }}的权限</label>
         <select :id="id + '-mode-' + project.id" :name="'projectMode-' + project.id"
-          :value="modes[project.id] ?? 'read'" :disabled="loading || readOnly"
+          :value="modes[project.id] ?? 'read'" :disabled="loading || readOnly || project.readOnly"
           @change="modes = { ...modes, [project.id]: ($event.target as HTMLSelectElement).value as ProjectAccessMode }">
           <option v-for="choice in accessChoices" :key="choice.value" :value="choice.value"
-            :disabled="choice.value === 'execute' && commandsUnavailable">{{ choice.label }}</option>
+            :disabled="(choice.value !== 'read' && project.readOnly) || (choice.value === 'execute' && commandsUnavailable)">{{ choice.label }}</option>
         </select>
       </div>
     </div>
@@ -137,15 +159,15 @@ function options(entry: AgentHomeEntry): AgentProjectCandidate[] {
     <template v-if="!locked && scope">
       <div v-if="scope.homes.length > 1" class="pi-scope-access">
         <label :for="id + '-home'">产品 Home</label>
-        <select :id="id + '-home'" v-model="homeId" name="home" :disabled="loading">
+        <select :id="id + '-home'" v-model="homeSelection" name="home" :disabled="loading">
           <option value="">选择产品 Home</option>
-          <option v-for="item in scope.homes" :key="item.id" :value="item.id">{{ item.root }}</option>
+          <option v-for="item in scope.homes" :key="item.id" :value="item.id">{{ homeName(item) }}</option>
         </select>
       </div>
       <div v-if="home" class="pi-scope-project">
-        <strong>产品 Home</strong>
+        <strong>{{ homeName(home) }}</strong>
         <code>{{ home.root }} / {{ home.sourcePath }}</code>
-        <p v-if="home.stale">地图已变化。<RouterLink :to="{ path: '/projects', hash: '#home-heading' }">重新导入地图</RouterLink></p>
+        <p v-if="home.stale">{{ home.sourceUnavailable ? '地图无法读取。' : '地图已变化。' }}<RouterLink :to="manageHome">重新导入地图</RouterLink></p>
         <div v-for="entry in home.entries" :key="entry.id" class="pi-scope-home-entry">
           <span>{{ entry.name || entry.id }}<small> · {{ labels[entry.status] }}</small></span>
           <code v-if="entry.rootPath">{{ entry.rootPath }}</code>
@@ -156,7 +178,7 @@ function options(entry: AgentHomeEntry): AgentProjectCandidate[] {
               @change="homeCheckout = { ...homeCheckout, [entry.id]: ($event.target as HTMLSelectElement).value }">
               <option value="">请选择实际路径</option>
               <option v-for="project in options(entry)" :key="project.id" :value="project.id"
-                :disabled="project.status !== 'ready' || !project.head || participants.some((item) => item.id === project.id)">
+                :disabled="project.status !== 'ready' || !project.head || project.homeIdentityMismatch || participants.some((item) => item.id === project.id)">
                 {{ project.rootPath }} · {{ project.head ? (project.branch || '游离 HEAD') + ' · ' + project.head.slice(0, 12) : labels[project.status] }}
               </option>
             </select>
@@ -166,7 +188,7 @@ function options(entry: AgentHomeEntry): AgentProjectCandidate[] {
             </div>
           </div>
           <RouterLink v-if="entry.status !== 'ready' && !home.stale"
-            :to="{ path: '/projects', hash: '#home-heading' }">检查 Home 绑定</RouterLink>
+            :to="manageHome">检查 Home 绑定</RouterLink>
         </div>
       </div>
       <div class="pi-scope-access">
@@ -179,7 +201,10 @@ function options(entry: AgentHomeEntry): AgentProjectCandidate[] {
         </select>
         <div class="pi-scope-actions">
           <Button type="button" variant="outline" size="sm" :disabled="loading || !manualProject" @click="add(manualProject)">添加工程</Button>
-          <RouterLink to="/projects">管理工程与产品 Home</RouterLink>
+          <Button v-if="home" type="button" variant="ghost" size="sm" :aria-pressed="showOtherProjects" @click="showOtherProjects = !showOtherProjects">
+            {{ showOtherProjects ? '仅显示 Home 工程' : '显示其他已登记工程' }}
+          </Button>
+          <RouterLink :to="manageHome">管理工程与产品 Home</RouterLink>
         </div>
       </div>
     </template>

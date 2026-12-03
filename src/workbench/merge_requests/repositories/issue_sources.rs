@@ -302,7 +302,9 @@ fn tracker_repository(fields: &Map<String, Value>) -> SourceResult<Option<Reposi
         .ok_or(INVALID_TRACKER)
 }
 
-fn read_tracker(project: &ProjectRecord) -> SourceResult<Option<Repository>> {
+pub(in crate::workbench) fn read_tracker(
+    project: &ProjectRecord,
+) -> SourceResult<Option<Repository>> {
     read_tracker_fields(Path::new(&project.root_path))?
         .map(|fields| tracker_repository(&fields))
         .transpose()

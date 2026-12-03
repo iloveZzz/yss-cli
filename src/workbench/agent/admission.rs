@@ -247,6 +247,37 @@ pub(super) fn capture_target(store: &mut Store, request: &mut AgentStartRequest)
     })
 }
 
+pub(super) fn verify_home_projects(
+    store: &Arc<Mutex<Store>>,
+    spec: &SpecRecord,
+    request: &AgentStartRequest,
+    cancel: &Cancellation,
+) -> Result<()> {
+    if request.read_only {
+        return Ok(());
+    }
+    let (main, writable) = {
+        let store = lock_store(store)?;
+        let state = store.state();
+        let main = sources::project(state, &spec.project_id)?.clone();
+        let writable = request
+            .project_ids
+            .iter()
+            .filter(|id| {
+                request.project_access.as_ref().is_none_or(|grants| {
+                    grants
+                        .iter()
+                        .any(|grant| &grant.project_id == *id && grant.mode != ProjectMode::Read)
+                })
+            })
+            .map(|id| sources::project(state, id).cloned())
+            .collect::<Result<Vec<_>>>()?;
+        (main, writable)
+    };
+    let writable = writable.iter().collect::<Vec<_>>();
+    super::super::integrations::check_home_writes(store, &main, &writable, cancel)
+}
+
 fn prepare(
     manager: &JobManager,
     context: JobContext,
@@ -271,6 +302,7 @@ fn prepare(
     };
     let host = request.selected_host(target.prior.as_ref());
     validate_host_scope(&request, host, &target.spec, queued)?;
+    verify_home_projects(&context.store, &target.spec, &request, &context.cancel)?;
     if request.grok_edit_grant.is_some() || request.dsh_edit_grant.is_some() {
         let mut store = lock_store(&context.store)?;
         request.verify_acp_edit(&mut store, &target.spec)?;

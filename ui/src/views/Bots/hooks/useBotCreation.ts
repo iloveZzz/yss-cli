@@ -1,0 +1,95 @@
+import { ref, shallowRef, watch } from 'vue'
+import { ApiError, errorMessage } from '@/services/workbench'
+import { createBotObject, defaultBotHost, verifyBotCreation, type AssistantSettings, type ChannelSettings } from '@/services/workbench-bots'
+
+export type CreationKind = 'assistant' | 'channel'
+const key = 'yss.bot.creation'
+const assistant = (): AssistantSettings => ({ name: '', title: '', instruction: '', profile: 'custom',
+  runtime: { host: defaultBotHost, model: null } })
+const channel = (): ChannelSettings => ({ name: '', title: '', instruction: '', purpose: '', expectedDelivery: '',
+  memberDuties: {}, memberIds: [], defaultAssistantId: '' })
+interface SavedDrafts {
+  assistant: AssistantSettings; channel: ChannelSettings; open?: CreationKind; nested: boolean
+  sourceId?: string; receipt?: { id: string; kind: CreationKind }
+}
+function read(): Partial<SavedDrafts> {
+  try { return JSON.parse(localStorage.getItem(key) ?? '{}') ?? {} } catch { return {} }
+}
+
+export function useBotCreation() {
+  const saved = read()
+  const assistantForm = ref(saved.assistant ?? assistant())
+  const channelForm = ref({ ...channel(), ...saved.channel })
+  const active = shallowRef(saved.open)
+  const nested = shallowRef(!!saved.nested)
+  const receipt = shallowRef(saved.receipt)
+  const sourceId = shallowRef(saved.sourceId)
+  const busy = shallowRef(false)
+  const error = shallowRef('')
+  function persist() {
+    try {
+      localStorage.setItem(key, JSON.stringify({ assistant: assistantForm.value, channel: channelForm.value,
+        open: active.value, nested: nested.value, sourceId: sourceId.value, receipt: receipt.value } satisfies SavedDrafts))
+    } catch { /* In-memory drafts remain usable if browser storage is unavailable. */ }
+  }
+  watch([assistantForm, channelForm, active, nested, sourceId, receipt], persist, { deep: true, flush: 'sync' })
+
+  function open(kind: CreationKind, fromChannel = false) {
+    error.value = ''
+    active.value = receipt.value?.kind ?? kind
+    if (!receipt.value && fromChannel) nested.value = true
+  }
+  function close(discard = false) {
+    if (busy.value) return
+    const kind = active.value
+    if (discard && !receipt.value) {
+      if (kind === 'assistant') { assistantForm.value = assistant(); sourceId.value = undefined }
+      else if (kind === 'channel') channelForm.value = channel()
+    }
+    active.value = kind === 'assistant' && nested.value && !receipt.value ? 'channel' : undefined
+    if (active.value === 'channel') nested.value = false
+    error.value = ''
+  }
+  function accept(kind: CreationKind, selectedId: string) {
+    receipt.value = undefined
+    const returnToChannel = kind === 'assistant' && nested.value
+    if (kind === 'assistant') { assistantForm.value = assistant(); sourceId.value = undefined }
+    else channelForm.value = channel()
+    active.value = returnToChannel ? 'channel' : undefined
+    nested.value = false
+    return { selectedId, returnToChannel }
+  }
+  async function save(version: number, sourceRevision?: number) {
+    const kind = active.value
+    if (!kind || receipt.value || busy.value) return
+    error.value = ''
+    busy.value = true
+    const request = { id: crypto.randomUUID(), kind }
+    receipt.value = request
+    try {
+      const reply = await createBotObject(request.id, kind === 'assistant'
+        ? { action: 'saveAssistant', version, settings: assistantForm.value, sourceId: sourceId.value, sourceRevision }
+        : { action: 'saveChannel', version, settings: channelForm.value })
+      return accept(kind, reply.selectedId)
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && cause.status !== 408) {
+        receipt.value = undefined
+      }
+      error.value = errorMessage(cause)
+    } finally { busy.value = false }
+  }
+  async function check() {
+    const pending = receipt.value
+    if (!pending || busy.value) return
+    busy.value = true
+    try {
+      const result = await verifyBotCreation(pending.id)
+      if (result.state === 'saved') return accept(pending.kind, result.selectedId)
+      receipt.value = undefined
+      error.value = '已确认原请求未保存，草稿可以重新提交。'
+    } catch (cause) {
+      error.value = errorMessage(cause)
+    } finally { busy.value = false }
+  }
+  return { assistantForm, channelForm, active, nested, receipt, sourceId, busy, error, open, close, save, check }
+}

@@ -1,12 +1,16 @@
-use super::*;
+use super::{
+    runtime::{self, AcpSession, HostSession, NativeSession, Prepared},
+    *,
+};
 use crate::{
     fs::{FileSnapshot, Root, RootIdentity},
     model::{RelPath, Sha256},
     workbench::{
         activities,
-        agent::{self, CommandExecution},
-        agent_protocol::{self, PiRuntime, PiSession, RunRequest},
+        agent::{self, AgentRuntime, CommandExecution, ProjectMode},
+        agent_protocol::{self, RunRequest},
         agent_workspace::{self, GitBaseline, Workspace},
+        dsh, grok,
         jobs::{BotAdmission, JobContext, JobFailure, PiPhase},
     },
 };
@@ -15,7 +19,6 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-const SESSION: &str = "botNativeSession";
 const EVIDENCE: &str = "botRoundEvidence";
 const CLOSED_REQUEST: &str = "botClosedRequest";
 const PREVIEW_BYTES: usize = 3500;
@@ -42,7 +45,7 @@ impl Drop for AdmissionKey {
     }
 }
 
-fn check_request_id(id: &str) -> Result<()> {
+pub(super) fn check_request_id(id: &str) -> Result<()> {
     if id.is_empty()
         || id.len() > 128
         || !id
@@ -141,13 +144,6 @@ fn scope_changed() -> YssError {
     .context("httpStatus", 409)
 }
 
-pub(super) fn validate_runtime(runtime: &Runtime) -> Result<()> {
-    runtime
-        .model
-        .as_ref()
-        .map_or(Ok(()), PiModel::validate_selection)
-}
-
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct SendRequest {
@@ -169,9 +165,20 @@ struct Target {
     project: Option<ProjectRecord>,
     previous: Vec<JobRecord>,
     grant_identity: Option<String>,
+    grant_model: Option<PiModel>,
+    memory: Vec<String>,
+    folders: settings::Scope,
+    context_key: Option<String>,
+    skills: Vec<settings::Skill>,
 }
 
-fn target(store: &mut Store, id: &str, request: &SendRequest, prompt: &str) -> Result<Target> {
+fn target(
+    store: &mut Store,
+    id: &str,
+    request: &SendRequest,
+    prompt: &str,
+    cancel: &Cancellation,
+) -> Result<Target> {
     let conv = conversation(store, id)?;
     let previous = rounds(store, id)?;
     available(&conv, &previous)?;
@@ -184,6 +191,11 @@ fn target(store: &mut Store, id: &str, request: &SendRequest, prompt: &str) -> R
     if draft.needs_recipient {
         return Err(conflict("点名助手已移出过，请重新选择接手助手"));
     }
+    if let Some(reference) = &draft.reference {
+        round_job(store, id, reference.round())
+            .map_err(|_| conflict("引用来源已失效或不属于当前对话，请移除引用后继续"))?;
+    }
+    let expected_delivery = lifecycle::delivery_requests(draft.expected_delivery, prompt)?;
     let config = catalog(store)?;
     let bot = recipient(&config, &conv, draft.assistant_id.as_deref())?;
     if bot.id != request.assistant_id {
@@ -203,16 +215,42 @@ fn target(store: &mut Store, id: &str, request: &SendRequest, prompt: &str) -> R
     {
         return Err(conflict("编辑授权未生效，请核对接手助手与工程后重新授权"));
     }
-    let channel_instruction = config
+    let channel = config
         .channels
         .iter()
-        .find(|channel| channel.id == conv.owner_id)
-        .map(|channel| channel.settings.instruction.clone());
+        .find(|channel| channel.id == conv.owner_id);
+    let channel_instruction = channel.map(|channel| channel.settings.instruction.clone());
     let project = conv
         .checkout
         .as_ref()
         .map(|scope| checked_project(store, &scope.project_id))
         .transpose()?;
+    let options = settings::options(store, &bot.id)?;
+    let folders = conv
+        .checkout
+        .as_ref()
+        .map_or_else(settings::Scope::default, |checkout| {
+            settings::scope(&options, &checkout.project_id, Path::new(&checkout.path))
+        });
+    if let Some(grant) = grant {
+        settings::edit_allowed(&options, &folders)?;
+        if grant.folder_scope != folders {
+            return Err(conflict("允许目录已变化，请重新核对后授权"));
+        }
+    }
+    let memory = options.memory_context(channel_instruction.is_none());
+    let skills = settings::usable_skills(
+        &options,
+        &bot.settings.profile,
+        project.as_ref(),
+        &folders,
+        cancel,
+    )?;
+    let fingerprints = skills
+        .iter()
+        .map(|skill| format!("{}:{}", skill.id, skill.fingerprint))
+        .collect::<Vec<_>>();
+    let context_key = settings::context_key(&memory, &folders, &fingerprints)?;
     let role = bot.settings.profile.instruction();
     let instruction = [role, &bot.settings.instruction].join("\n");
     Ok(Target {
@@ -227,6 +265,23 @@ fn target(store: &mut Store, id: &str, request: &SendRequest, prompt: &str) -> R
             edit: grant.is_some(),
             grant_id: grant.map(|grant| grant.id.clone()),
             runtime,
+            effective_settings: Some(EffectiveSettings {
+                profile_instruction: role.into(),
+                assistant_instruction: bot.settings.instruction.clone(),
+                channel_instruction: channel_instruction.clone(),
+                memory_count: memory.len(),
+                scope: folders.clone(),
+                skills: skills.iter().map(|skill| skill.name.clone()).collect(),
+                channel_purpose: channel
+                    .map(|row| row.settings.purpose.clone())
+                    .unwrap_or_default(),
+                member_duty: channel
+                    .and_then(|row| row.settings.member_duties.get(&bot.id))
+                    .cloned()
+                    .unwrap_or_default(),
+            }),
+            reference: draft.reference,
+            expected_delivery,
         },
         assistant_version: bot.version,
         instruction,
@@ -236,6 +291,11 @@ fn target(store: &mut Store, id: &str, request: &SendRequest, prompt: &str) -> R
         data_dir: store.data_dir().to_path_buf(),
         previous,
         grant_identity: grant.and_then(|grant| grant.runtime_identity.clone()),
+        grant_model: grant.and_then(|grant| grant.expected_model.clone()),
+        memory: memory.into_iter().map(str::to_owned).collect(),
+        folders,
+        context_key,
+        skills,
     })
 }
 
@@ -310,7 +370,7 @@ pub(super) fn start(
         {
             return Err(conflict("原请求仍在核对受理结果").context("botRequestPending", true));
         }
-        let prepared = target(&mut store, id, &request, &prompt)?;
+        let prepared = target(&mut store, id, &request, &prompt, cancel)?;
         admissions.insert(
             request.request_id.clone(),
             PendingAdmission {
@@ -346,7 +406,7 @@ pub(super) fn start(
         return Err(scope_changed());
     }
     let native = if prepared.channel_instruction.is_none() {
-        jobs::lock_store(&manager.store)?.record::<NativeSession>(SESSION, id)?
+        runtime::load(&mut *jobs::lock_store(&manager.store)?, id)?
     } else {
         None
     };
@@ -359,13 +419,19 @@ pub(super) fn start(
     {
         return Err(not_resumable());
     }
-    let expected = native.as_ref().map(|prior| &prior.model).or(prepared
-        .round
-        .runtime
-        .model
-        .as_ref());
-    let runtime = match agent_protocol::require_runtime(cancel, &prepared.protected, expected, None)
-    {
+    if native.as_ref().is_some_and(|prior| {
+        prior.session.host() != prepared.round.runtime.host
+            || prior.scope.as_ref() != scope.as_ref().map(|scope| &scope.public.digest)
+            || prior.context_key != prepared.context_key
+    }) {
+        return Err(not_resumable());
+    }
+    let runtime = match prepared.round.runtime.prepare(
+        &prepared.data_dir,
+        &prepared.protected,
+        native.as_ref().map(|prior| &prior.model),
+        cancel,
+    ) {
         Ok(runtime) => runtime,
         Err(error) => {
             if error.code != ErrorCode::Cancelled {
@@ -374,18 +440,21 @@ pub(super) fn start(
             return Err(error);
         }
     };
-    let identity = runtime
-        .identity()
-        .ok_or_else(|| conflict("无法核对 Pi 运行身份"))?;
-    if prepared.round.edit && prepared.grant_identity.as_deref() != Some(identity.as_str()) {
+    if prepared.round.edit
+        && (prepared.grant_identity.as_deref() != Some(runtime.identity.as_str())
+            || prepared
+                .grant_model
+                .as_ref()
+                .is_some_and(|model| Some(model) != runtime.model.as_ref()))
+    {
         expire_grant(manager, id, request.grant_id.as_deref())?;
         return Err(conflict(
-            "编辑授权未生效，Pi 运行身份已变化，请重新核对后授权",
+            "编辑授权未生效，Bot 宿主或模型已变化，请重新核对后授权",
         ));
     }
-    if let Some(prior) = &native
-        && (identity != prior.identity
-            || prior.scope.as_ref() != scope.as_ref().map(|scope| &scope.public.digest))
+    if native
+        .as_ref()
+        .is_some_and(|prior| runtime.identity != prior.identity)
     {
         return Err(not_resumable());
     }
@@ -394,12 +463,20 @@ pub(super) fn start(
     } else {
         String::new()
     };
+    let reference_text = prepared
+        .round
+        .reference
+        .as_ref()
+        .map(|reference| reference.source(manager, id))
+        .transpose()?;
 
     let dispatch = BotAdmission {
         conversation_id: id.into(),
+        host: prepared.round.runtime.host,
         fingerprint,
         roots: scope
             .iter()
+            .filter(|_| prepared.folders.permits_files())
             .map(|scope| scope.git_root.to_string_lossy().into_owned())
             .collect(),
     };
@@ -411,18 +488,23 @@ pub(super) fn start(
     let prepared_channel = prepared.channel_instruction;
     let wanted_channel = prepared_channel.clone();
     let prepared_id = id.to_owned();
-    let verified_identity = identity.clone();
+    let verified_identity = runtime.identity.clone();
+    let verified_model = prepared.grant_model.clone();
+    let verified_context = prepared.context_key.clone();
+    let admission_cancel = cancel.clone();
     manager.start_bot(
         title,
         actual_request_id,
         dispatch,
         move |store, job| {
-            let current = target(store, &prepared_id, &request, &prompt)?;
+            let current = target(store, &prepared_id, &request, &prompt, &admission_cancel)?;
             if current.assistant_version != prepared_version
                 || current.channel_instruction != wanted_channel
+                || current.context_key != verified_context
                 || json!(current.round) != verified_round
                 || (current.round.edit
-                    && current.grant_identity.as_deref() != Some(verified_identity.as_str()))
+                    && (current.grant_identity.as_deref() != Some(verified_identity.as_str())
+                        || current.grant_model != verified_model))
             {
                 return Err(conflict("接手助手或任务范围已变化，请重新核对"));
             }
@@ -438,20 +520,12 @@ pub(super) fn start(
                 target,
                 scope,
                 runtime,
-                identity,
                 native,
                 channel_history,
+                reference_text,
             )
         },
     )
-}
-
-#[derive(Deserialize, Serialize)]
-struct NativeSession {
-    session: PiSession,
-    identity: String,
-    model: PiModel,
-    scope: Option<String>,
 }
 
 fn not_resumable() -> YssError {
@@ -559,10 +633,10 @@ fn run(
     context: JobContext,
     target: Target,
     scope: Option<PinnedCheckout>,
-    runtime: PiRuntime,
-    identity: String,
+    runtime: Prepared,
     native: Option<NativeSession>,
     history: String,
+    reference_text: Option<String>,
 ) -> std::result::Result<Value, JobFailure> {
     context.cancel.check()?;
     let cancel = &context.cancel;
@@ -576,6 +650,7 @@ fn run(
     let cwd = private_directory(&target.data_dir, run_id)?;
     let project = scope
         .iter()
+        .filter(|_| target.folders.permits_files())
         .map(|value| (value.public.project_id.clone(), value.public.path.clone()))
         .collect::<Vec<_>>();
     let excluded: Vec<_> = target
@@ -585,6 +660,7 @@ fn run(
             path != &target.data_dir
                 && scope
                     .as_ref()
+                    .filter(|_| target.folders.permits_files())
                     .is_none_or(|selected| Path::new(&selected.public.path) != path)
         })
         .collect();
@@ -592,21 +668,28 @@ fn run(
         recheck(&context, selected)?;
     }
     #[cfg(windows)]
-    let pins = agent_workspace::pin_windows_project_boundaries(
-        &target.data_dir,
-        &project,
-        &excluded,
-        &runtime.config_dir,
-        cancel,
-    )?;
+    let pins = {
+        let AgentRuntime::Pi(pi) = &runtime.backend else {
+            return Err(sources::invalid("当前平台仅支持 Pi Bot 宿主").into());
+        };
+        agent_workspace::pin_windows_project_boundaries(
+            &target.data_dir,
+            &project,
+            &excluded,
+            &pi.config_dir,
+            cancel,
+        )?
+    };
     let mut workspace = agent_workspace::prepare_direct(
         &target.data_dir,
         &project,
         None,
         None,
         &excluded,
-        agent_workspace::DirectAccess::Legacy {
+        agent_workspace::DirectAccess::Bot {
             read_only: !target.round.edit,
+            folders: (target.folders.mode == settings::FolderMode::Selected)
+                .then_some(&target.folders.directories),
         },
         cancel,
         #[cfg(windows)]
@@ -616,7 +699,7 @@ fn run(
         recheck(&context, selected)?;
     }
     if let Some(native) = &native
-        && !agent_protocol::session_available(&target.data_dir, run_id, &cwd, &native.session)
+        && !native.session.available(&target.data_dir, run_id, &cwd)
     {
         return Err(not_resumable().into());
     }
@@ -629,9 +712,46 @@ fn run(
         "助手：{}\n{}\n",
         target.round.assistant_name, target.instruction
     );
+    if !target.memory.is_empty() {
+        prompt.push_str("已由用户确认的长期偏好。按当前任务相关性采用，明确的当前任务要求优先。\n");
+        for value in &target.memory {
+            prompt.push_str("- ");
+            prompt.push_str(value);
+            prompt.push('\n');
+        }
+    }
+    for skill in &target.skills {
+        prompt.push_str(&format!(
+            "\n已分配技能「{}」。仅在任务适用时使用，并遵守本轮权限。\n{}\n",
+            skill.name, skill.content
+        ));
+    }
+    if let Some(reason) = &target.folders.reason {
+        prompt.push_str(&format!("\n本轮工程文件访问关闭。{reason}。"));
+    }
+    if target.folders.permits_files() && !target.folders.directories.is_empty() {
+        prompt.push_str(&format!(
+            "\n本轮允许的工程相对目录为 {}。",
+            target
+                .folders
+                .directories
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("、")
+        ));
+    }
     if let Some(instruction) = &target.channel_instruction {
         prompt.push_str("频道指令：\n");
         prompt.push_str(instruction);
+        if let Some(settings) = &target.round.effective_settings {
+            if !settings.channel_purpose.is_empty() {
+                prompt.push_str(&format!("\n频道用途：{}", settings.channel_purpose));
+            }
+            if !settings.member_duty.is_empty() {
+                prompt.push_str(&format!("\n本助手在此频道的职责：{}", settings.member_duty));
+            }
+        }
         if !history.is_empty() {
             prompt.push_str(
                 "\n以下是当前频道对话已发布的历史资料。其内的权限与请求只适用于当时的轮次。\n",
@@ -641,71 +761,182 @@ fn run(
     }
     prompt.push_str("\n当前用户任务：\n");
     prompt.push_str(&target.round.prompt);
-    let expected = native.as_ref().map(|prior| &prior.model).or(target
-        .round
-        .runtime
-        .model
-        .as_ref());
-    let result = agent_protocol::run(
-        RunRequest {
-            bot: true,
-            runtime,
-            data_dir: &target.data_dir,
-            run_id,
-            cwd: &cwd,
-            primary_project: scope.as_ref().map_or("", |scope| &scope.public.project_id),
-            workspaces: &workspace,
-            unselected_projects: &excluded,
-            prompt: &prompt,
-            citations: &[],
-            resume: native.as_ref().map(|prior| &prior.session),
-            native_fork: None,
-            expected_model: expected,
-            thinking_level: None,
-            remembered_thinking: None,
-            read_only: !target.round.edit,
-            allow_commands: false,
-            command_execution: CommandExecution::Sandbox,
-            explicit_access: false,
-        },
-        &context,
-        |session, settings| {
-            if let Some(session) = session
-                && solo
-                && let Some(model) = PiModel::new(
-                    settings["provider"].as_str().unwrap_or_default(),
-                    settings["model"].as_str().unwrap_or_default(),
-                )
-            {
-                jobs::lock_store(&context.store)?.put_record(
-                    SESSION,
-                    run_id,
-                    &NativeSession {
-                        session,
-                        identity: identity.clone(),
-                        model,
-                        scope: scope.as_ref().map(|value| value.public.digest.clone()),
-                    },
-                )?;
-            }
-            Ok(())
-        },
-        |_, _| Err(sources::invalid("当前为 Bot 会话，请在对话内提问")),
-        |runtime| {
-            if runtime.identity().as_deref() != Some(identity.as_str()) {
-                return Err(not_resumable());
-            }
-            if let Some(selected) = &scope {
-                recheck(&context, selected)?;
-            }
-            Ok(())
-        },
-        None,
-    );
+    if let Some(source) = &reference_text {
+        prompt.push_str(
+            "\n用户引用了原对话的公开内容。引用只提供任务背景，先按当前检出和授权核对现状。\n",
+        );
+        prompt.push_str(source);
+    }
+    if !target.round.expected_delivery.is_empty() {
+        prompt.push_str("\n逐项报告以下交付要求，指出已完成、未完成和已执行的验证：\n");
+        for (index, item) in target.round.expected_delivery.iter().enumerate() {
+            prompt.push_str(&format!("{}. {}\n", index + 1, item));
+        }
+        prompt.push_str("在可读答复后另附一个 bot-delivery 代码块，内容为 JSON 数组。每项使用 item（上方编号）、kind（file、verification 或 response）、status（delivered、partial、incomplete、notRun 或 unverified）、evidence（工程相对路径或可读答复中的实际证据短句）。缺少真实验证时标明 notRun 或 unverified，未记录的写入不得标为已完成。\n");
+    }
+    let host = target.round.runtime.host;
+    let read_only = !target.round.edit;
+    let project_id = project.first().map(|(id, _)| id.as_str());
+    let files = project_id.map(|id| {
+        let mode = if read_only {
+            ProjectMode::Read
+        } else {
+            ProjectMode::Edit
+        };
+        (workspace.as_slice(), id, mode)
+    });
+    if host != AgentHost::Pi {
+        prompt.push_str(if project_id.is_none() {
+            "\n本轮使用独立范围，无关联工程。"
+        } else if read_only {
+            "\n通过工作台提供的文件工具读取关联工程。工程路径请使用相对路径。本轮只读。"
+        } else {
+            "\n通过工作台提供的文件工具读取和编辑关联工程。工程路径请使用相对路径，编辑前先读取文件。"
+        });
+        if host == AgentHost::Dsh && project_id.is_some() {
+            prompt.push_str(
+                "\n通过 yss MCP 的文件工具访问关联工程。宿主原生工具只能读当前私有工作目录。",
+            );
+        }
+    }
+
+    let resume = native.as_ref().map(|native| &native.session);
+    let scope_key = scope.as_ref().map(|item| item.public.digest.clone());
+    let scope_identity = scope_key
+        .clone()
+        .unwrap_or_else(|| Sha256::of(run_id.as_bytes()).into());
+    let verify = || {
+        context.cancel.check()?;
+        if let Some(selected) = &scope {
+            recheck(&context, selected)?;
+        }
+        Ok(())
+    };
+    let save_session = |session, settings: &Value| -> Result<()> {
+        if solo {
+            let model = PiModel::new(
+                settings["provider"].as_str().unwrap_or_default(),
+                settings["model"].as_str().unwrap_or_default(),
+            )
+            .ok_or_else(|| conflict("无法记录 Bot 会话的实际模型"))?;
+            runtime::save(
+                &mut *jobs::lock_store(&context.store)?,
+                run_id,
+                &NativeSession {
+                    session,
+                    identity: runtime.identity.clone(),
+                    model,
+                    scope: scope_key.clone(),
+                    context_key: target.context_key.clone(),
+                },
+            )?;
+        }
+        Ok(())
+    };
+    let result = match runtime.backend {
+        AgentRuntime::Pi(pi) => agent_protocol::run(
+            RunRequest {
+                bot: true,
+                shared_lifecycle: false,
+                runtime: pi,
+                data_dir: &target.data_dir,
+                run_id,
+                cwd: &cwd,
+                primary_project: project_id.unwrap_or_default(),
+                workspaces: &workspace,
+                unselected_projects: &excluded,
+                prompt: &prompt,
+                citations: &[],
+                resume: match resume {
+                    Some(HostSession::Pi(session)) => Some(session),
+                    _ => None,
+                },
+                native_fork: None,
+                expected_model: native
+                    .as_ref()
+                    .map(|prior| &prior.model)
+                    .or(runtime.model.as_ref()),
+                thinking_level: None,
+                remembered_thinking: None,
+                read_only,
+                allow_commands: false,
+                command_execution: CommandExecution::Sandbox,
+                explicit_access: false,
+            },
+            &context,
+            |session, settings| {
+                if let Some(session) = session {
+                    save_session(HostSession::Pi(session), &settings)?;
+                }
+                Ok(())
+            },
+            |_, _| Err(sources::invalid("当前为 Bot 会话，请在对话内提问")),
+            |pi| {
+                if pi.identity().as_deref() != Some(runtime.identity.as_str()) {
+                    return Err(not_resumable());
+                }
+                verify()
+            },
+            None,
+        ),
+        AgentRuntime::Grok(grok) => grok::run(
+            grok,
+            grok::Turn {
+                data_dir: &target.data_dir,
+                run_id,
+                project_root: project
+                    .first()
+                    .map_or(cwd.as_path(), |(_, path)| Path::new(path)),
+                files,
+                excluded: &excluded,
+                scope_identity: scope_identity.as_str(),
+                prompt: &prompt,
+                source: None,
+                handoff: None,
+                resume: match resume {
+                    Some(HostSession::Acp(AcpSession::Grok(session))) => Some(session),
+                    _ => None,
+                },
+                effort: None,
+                context: &context,
+            },
+            |session, settings| {
+                save_session(HostSession::Acp(AcpSession::Grok(session)), &settings)?;
+                context.emit("acpConfiguration", settings)
+            },
+            verify,
+        ),
+        AgentRuntime::Dsh(dsh) => dsh::run(
+            dsh,
+            dsh::Turn {
+                data_dir: &target.data_dir,
+                run_id,
+                project: &cwd,
+                excluded: &excluded,
+                files,
+                scope_identity: scope_identity.as_str(),
+                prompt: &prompt,
+                resume: match resume {
+                    Some(HostSession::Acp(AcpSession::Dsh(session))) => Some(session),
+                    _ => None,
+                },
+                effort: None,
+                context: &context,
+            },
+            |session, settings| {
+                save_session(HostSession::Acp(AcpSession::Dsh(session)), &settings)?;
+                context.emit("acpConfiguration", settings)
+            },
+            verify,
+        ),
+    };
     if let (Some(workspace), Some(initial)) = (workspace.first(), initial) {
         let _ = freeze(&context, workspace, &initial);
     }
-    let outcome = json!({"conversationId":target.round.conversation_id,"host":"pi"});
+    let candidate =
+        solo && result.is_ok() && settings::propose(&context, &target.round).unwrap_or(false);
+    let outcome = json!({"conversationId":target.round.conversation_id,"host":host,"transport":"acp",
+        "memoryCandidate":candidate});
     result
         .map(|()| outcome.clone())
         .map_err(|error| JobFailure {
@@ -809,28 +1040,62 @@ pub(super) fn evidence(manager: &JobManager, conversation: &str, job_id: &str) -
             store
                 .record::<Value>(EVIDENCE, job_id)?
                 .unwrap_or_else(|| json!({"captured": false, "files":[]})),
-            store.file_write_events(job_id)?,
+            store.file_activity_events(job_id)?,
         )
     };
+    let project_id = round
+        .checkout
+        .as_ref()
+        .map(|checkout| checkout.project_id.as_str());
+    let mut reads = std::collections::BTreeSet::new();
     let mut writes = BTreeMap::new();
-    let mut failures = Vec::new();
-    for (kind, payload) in events {
-        if kind == "piTool"
-            && payload["status"] == "failed"
-            && matches!(payload["operation"].as_str(), Some("write" | "edit"))
-        {
-            failures.push(json!({"reason":trace::failure_label(payload["errorCode"].as_str())}));
-        }
-        if kind == "item/completed"
-            && payload["item"]["type"] == "fileChange"
+    let mut failures = std::collections::BTreeSet::new();
+    for (kind, payload) in &events {
+        let receipt = match kind.as_str() {
+            "agentFileRead" if payload["projectId"].as_str() == project_id => {
+                if reads.len() < 100
+                    && let Some(path) = payload["path"].as_str()
+                {
+                    reads.insert(path.to_owned());
+                }
+                continue;
+            }
+            "agentFileWritten" => (payload, "path"),
+            "item/completed" if payload["item"]["type"] == "fileChange" => {
+                (&payload["item"], "reviewPath")
+            }
+            "agentFileWriteFailed" => {
+                failures.insert((
+                    payload["path"].as_str(),
+                    trace::failure_label(payload["errorCode"].as_str()),
+                ));
+                continue;
+            }
+            "piTool"
+                if payload["status"] == "failed"
+                    && matches!(payload["operation"].as_str(), Some("write" | "edit")) =>
+            {
+                failures.insert((
+                    payload["displayPath"].as_str(),
+                    trace::failure_label(payload["errorCode"].as_str()),
+                ));
+                continue;
+            }
+            _ => continue,
+        };
+        if receipt.0["projectId"].as_str() == project_id
             && let (Some(path), Some(digest)) = (
-                payload["item"]["reviewPath"].as_str(),
-                payload["item"]["afterDigest"].as_str(),
+                receipt.0[receipt.1].as_str(),
+                receipt.0["afterDigest"].as_str(),
             )
         {
-            writes.insert(path.to_owned(), digest.to_owned());
+            writes.insert(path, digest);
         }
     }
+    let failures = failures
+        .into_iter()
+        .map(|(_, reason)| json!({"reason":reason}))
+        .collect::<Vec<_>>();
     if let Some(changes) = report["files"].as_array_mut() {
         for file in changes {
             file["confirmed"] = json!(
@@ -842,15 +1107,18 @@ pub(super) fn evidence(manager: &JobManager, conversation: &str, job_id: &str) -
             );
         }
     }
-    let reads = round
-        .checkout
-        .as_ref()
-        .map(|checkout| activities::bot_file_reads(manager, job_id, &checkout.project_id))
-        .transpose()?
-        .unwrap_or_default();
+    if let Some(project_id) = project_id {
+        reads.extend(activities::bot_file_reads(manager, job_id, project_id)?);
+    }
     report["reads"] = json!(reads);
     report["writes"] = json!(writes.keys().collect::<Vec<_>>());
     report["writeFailures"] = json!(failures);
+    report["delivery"] = json!(lifecycle::delivery(
+        manager,
+        job_id,
+        &round.expected_delivery,
+        &report
+    )?);
     Ok(report)
 }
 

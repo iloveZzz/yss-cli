@@ -1,4 +1,5 @@
 import type { ExecutionTrace } from './executionTrace'
+import type { FolderSetting, PermissionLimit } from './assistantSettings'
 
 export const profiles = {
   none: { label: '自定义', instruction: '', skills: '未选择 Profile' },
@@ -11,7 +12,7 @@ export type Profile = keyof typeof profiles
 export type Engine = 'Pi' | 'Grok Build' | 'DeepSeek Harness'
 export type ModelChoice = 'default' | 'demo'
 export const models: Record<ModelChoice, string> = { default: '宿主默认模型', demo: '专项模型（演练）' }
-export type Permission = 'private' | 'read' | 'edit'
+export type Permission = 'private' | 'read' | 'edit' | 'blocked'
 export type Status = 'running' | 'waiting' | 'done' | 'failed' | 'stopped' | 'interrupted'
 
 export const engines: Engine[] = ['Pi', 'Grok Build', 'DeepSeek Harness']
@@ -31,6 +32,7 @@ export const permissionLabel: Record<Permission, string> = {
   private: 'Bot 私有范围',
   read: '工程只读',
   edit: '本轮编辑',
+  blocked: '工程文件不可访问',
 }
 
 export interface BotConfig {
@@ -42,7 +44,7 @@ export interface BotConfig {
   model: ModelChoice
 }
 
-export interface Bot extends BotConfig { id: string }
+export interface Bot extends BotConfig { id: string; archived?: boolean }
 
 export function objectLabel(item: { id: string; name: string }, peers: readonly { id: string; name: string }[]) {
   return peers.some(peer => peer.id !== item.id && peer.name === item.name)
@@ -56,11 +58,38 @@ export interface ChannelConfig {
   instruction: string
   memberIds: string[]
   defaultBotId: string
+  purpose?: string
+  expectedDelivery?: string
+  duties?: Record<string, string>
 }
 
 export interface Channel extends ChannelConfig {
   id: string
+  archived?: boolean
   conversations: ChannelConversation[]
+}
+
+export type ObjectKind = 'bot' | 'channel'
+
+export function newBotConfig(): BotConfig {
+  return { name: '', title: '', profile: 'none', instruction: '', engine: 'Pi', model: 'default' }
+}
+
+export function newChannelConfig(): ChannelConfig {
+  return { name: '', title: '', instruction: '', memberIds: [], defaultBotId: '' }
+}
+
+export interface TaskReference {
+  conversationId: string
+  roundId: string
+  excerpt: string
+  kind?: 'message' | 'result'
+}
+
+export interface DeliveryItem {
+  title: string
+  state: '已交付' | '部分完成' | '未完成' | '尚未执行' | '待核对'
+  evidence?: string
 }
 
 export interface SidebarFolder {
@@ -87,6 +116,7 @@ export interface Grant {
   revision: string
   engine: Engine
   model: ModelChoice
+  foldersKey?: string
 }
 
 export interface PlanStep {
@@ -118,6 +148,21 @@ export interface Round {
   activity: string[]
   answer: string
   file: 'none' | 'read' | 'denied' | 'outside' | 'written' | 'unattributed'
+  filePath?: string
+  reference?: TaskReference
+  delivery?: DeliveryItem[]
+  stopRequested?: boolean
+  reviewed?: boolean
+  configuration?: {
+    instruction: string
+    profileInstruction?: string
+    channelInstruction?: string
+    channelDuty?: string
+    skills: string[]
+    memoryIds: string[]
+    folders?: FolderSetting
+    permissionLimit: PermissionLimit
+  }
   time?: string
   assistant?: Pick<Bot, 'id' | 'name' | 'profile'> & { label?: string }
   channelContext?: { name: string; messageCount: number; lastReply: string }
@@ -135,6 +180,7 @@ export interface Conversation {
   grant: Grant | null
   rounds: Round[]
   archived: boolean
+  reference?: TaskReference
   pending: { roundId?: string; prompt: string; botId: string } | null
   notice: string
   disconnected: boolean
@@ -154,6 +200,11 @@ export interface ChannelConversation extends Conversation {
 
 export const scenes = [
   { id: 'sample', label: '示例工作台' },
+  { id: 'lifecycle', label: '助手创建、交付与归档' },
+  { id: 'lifecycle-empty', label: '从空 Bot 工作区演练' },
+  { id: 'creation-receipt', label: '新建结果待核对' },
+  { id: 'creation-rejected', label: '新建保存失败' },
+  { id: 'assistant-settings', label: '助手设置与访问范围' },
   { id: 'channel', label: '频道协作' },
   { id: 'task', label: '任务计划与提问' },
   { id: 'task-retry', label: '答复重试与卡片恢复' },
@@ -277,19 +328,25 @@ export function finishRound(round: Round, scene: Scene) {
       return
     }
     round.activity.push('使用 Bot 的角色指令与技能')
-    round.answer = '可以先梳理任务目标、涉及角色和期望结果。给我一个具体场景后，我会把正常流程、异常处理和验收条件写成可复查的清单。'
+    round.answer = round.configuration?.memoryIds.length
+      ? '结论 · 先确认任务的验收目标与主要边界。依据 · 按照已保存的交付偏好，将结论置于证据之前。'
+      : '可以先梳理任务目标、涉及角色和期望结果。给我一个具体场景后，我会把正常流程、异常处理和验收条件写成可复查的清单。'
     return
   }
-  round.activity.push('读取 ' + round.project.example)
-  round.file = 'read'
 
-  if (/越界|凭据|其他工程/.test(round.prompt)) {
+  const path = round.prompt.match(/(?:src|docs)\/[\w./-]+\.[\w-]+/)?.[0] ?? round.project.example
+  round.filePath = path
+  const allowedFolders = round.configuration?.folders
+  const outside = allowedFolders?.mode === 'selected' && !allowedFolders.paths.some(folder => path.startsWith(folder + '/'))
+  if (round.permission === 'blocked' || outside || /越界|凭据|其他工程|\.\.\/|\.git\//.test(round.prompt)) {
     round.file = 'outside'
-    round.activity.push('已拒绝读取工程范围之外的文件')
-    round.answer = '已核对所选工程。其外的文件未获本轮授权，可从当前工程的可见材料继续核对。'
+    round.activity.push('已拒绝访问所请求的文件')
+    round.answer = '所请求的文件超出本轮可访问范围。可在运行设置核对工程权限和允许目录。'
     return
   }
 
+  round.activity.push('读取 ' + path)
+  round.file = 'read'
   const wantsChange = /改|编辑|写入|修复|更新/.test(round.prompt)
   if (!wantsChange) {
     round.answer = '已阅读所选工程中的相关文件，可从结论展开依据。建议先确认当前层级，再决定是否调整组件。'
@@ -308,7 +365,7 @@ export function finishRound(round: Round, scene: Scene) {
   }
 
   round.file = 'written'
-  round.activity.push('已写入 ' + round.project.example)
+  round.activity.push('已写入 ' + path)
   round.answer = '已在所选工程检出更新目标文件。可从结论展开修改前后的差异。'
   if (scene === 'partial') {
     round.status = 'failed'

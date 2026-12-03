@@ -66,7 +66,7 @@ pub(super) fn remember(store: &mut Store, spec: &str, scope: &Scope) -> Result<(
 }
 
 pub(in crate::workbench) fn document(
-    store: &Arc<Mutex<Store>>,
+    handle: &Arc<Mutex<Store>>,
     spec: &str,
     adopted: &str,
     round: Option<&str>,
@@ -75,13 +75,14 @@ pub(in crate::workbench) fn document(
     if adopted.len() != 64 || !adopted.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(sources::invalid("采用版本标识无效"));
     }
-    let mut store = jobs::lock_store(store)?;
+    let mut store = jobs::lock_store(handle)?;
     let item = sources::spec(store.state(), spec)?.clone();
     let project = sources::project(store.state(), &item.project_id)?.clone();
     let binding = current_binding(&mut store, spec, round)?;
-    if binding
-        .as_ref()
-        .is_some_and(|binding| binding.scope.adopted != adopted)
+    if round.is_some()
+        && binding
+            .as_ref()
+            .is_some_and(|binding| binding.scope.adopted != adopted)
     {
         return Err(changed("请求的正文版本与轮次采用版本不一致"));
     }
@@ -106,15 +107,22 @@ pub(in crate::workbench) fn document(
         return sources::read_source(store.state(), spec);
     }
     drop(store);
-    if let Some(binding) = binding {
-        let source = &binding.scope.source;
+    let scope = match binding.filter(|binding| binding.scope.adopted == adopted) {
+        Some(binding) => Some(binding.scope),
+        None => status(handle, spec, round, cancel)?
+            .scope
+            .filter(|scope| scope.adopted == adopted),
+    };
+    if let Some(scope) = scope {
+        let source = &scope.source;
         let root = Path::new(&project.root_path);
         let (repository, path) = stable_location(root, &item.source_path, cancel)?;
         if repository == source.repository
-            && path == source.path
+            && (path == source.path
+                || automatic::previous_paths(root, &path, cancel)?.contains(&source.path))
             && let (Some(commit), Some(digest)) =
                 (source.commit.as_deref(), source.file_digest.as_deref())
-            && let Ok(text) = read_git(root, commit, &path, digest, cancel)
+            && let Ok(text) = read_git(root, commit, &source.path, digest, cancel)
         {
             return Ok(SourceDocument {
                 source_path: item.source_path,

@@ -2,6 +2,7 @@ use crate::{
     cancel::Cancellation,
     error::{ErrorCode, Result, YssError},
     workbench::{
+        agent::ProjectMode,
         agent_protocol::{PiModel, ThinkingLevel},
         agent_workspace::Workspace,
         jobs::JobContext,
@@ -178,63 +179,47 @@ pub(super) fn session_available(data_dir: &Path, run_id: &str, session: &Session
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct Turn<'a> {
+    pub data_dir: &'a Path,
+    pub run_id: &'a str,
+    pub project_root: &'a Path,
+    pub files: Option<(&'a [Workspace], &'a str, ProjectMode)>,
+    pub excluded: &'a [PathBuf],
+    pub scope_identity: &'a str,
+    pub prompt: &'a str,
+    pub source: Option<(&'a str, &'a str)>,
+    pub handoff: Option<&'a str>,
+    pub resume: Option<&'a Session>,
+    pub effort: Option<ThinkingLevel>,
+    pub context: &'a JobContext,
+}
+
 pub(super) fn run(
     runtime: Runtime,
-    data_dir: &Path,
-    run_id: &str,
-    project_root: &Path,
-    edit: Option<(&[Workspace], &str)>,
-    excluded: &[PathBuf],
-    scope_identity: &str,
-    request: &str,
-    source_task: &str,
-    spec_path: &str,
-    handoff: Option<&str>,
-    resume: Option<&Session>,
-    effort: Option<ThinkingLevel>,
-    context: &JobContext,
+    turn: Turn<'_>,
     persist: impl FnMut(Session, Value) -> Result<()>,
     before_prompt: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
-        macos::run(
-            runtime,
-            data_dir,
-            run_id,
-            project_root,
-            edit,
-            excluded,
-            scope_identity,
-            request,
-            source_task,
-            spec_path,
-            handoff,
-            resume,
-            effort,
-            context,
-            persist,
-            before_prompt,
-        )
+        macos::run(runtime, turn, persist, before_prompt)
     }
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     {
         let _ = (
             runtime,
-            data_dir,
-            run_id,
-            project_root,
-            edit,
-            excluded,
-            scope_identity,
-            request,
-            source_task,
-            spec_path,
-            handoff,
-            resume,
-            effort,
-            context,
+            turn.data_dir,
+            turn.run_id,
+            turn.project_root,
+            turn.files,
+            turn.excluded,
+            turn.scope_identity,
+            turn.prompt,
+            turn.source,
+            turn.handoff,
+            turn.resume,
+            turn.effort,
+            turn.context,
             persist,
             before_prompt,
         );

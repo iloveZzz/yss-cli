@@ -35,7 +35,9 @@ fn epoch(value: &str) -> Option<i64> {
 
 pub(super) fn failure_label(code: Option<&str>) -> &'static str {
     match code {
-        Some("permission_denied" | "read_only") => "本轮工程权限不允许此操作。",
+        Some("permission_denied" | "read_only" | "project_read_only") => {
+            "本轮工程权限不允许此操作。"
+        }
         Some("path_outside_scope") => "请求超出本轮工程范围。",
         Some("protected_path") => "受保护对象无法访问。",
         Some("path_not_reviewable") => "该文件不支持受控编辑。",
@@ -70,6 +72,17 @@ struct Activity<'a> {
     event_status: &'a str,
     code: Option<&'a str>,
     question_id: Option<String>,
+}
+
+fn acp_request(status: &str) -> Activity<'_> {
+    Activity {
+        id: "acp-request".into(),
+        kind: "request",
+        title: "ACP 任务请求",
+        event_status: status,
+        code: None,
+        question_id: None,
+    }
 }
 
 impl Trace {
@@ -125,6 +138,18 @@ impl Trace {
         }
         self.duration = self.duration.max(at);
         match event.kind.as_str() {
+            "agentDispatching" => {
+                self.update(at, acp_request("running"));
+            }
+            "finished" if self.steps.contains_key("acp-request") => {
+                let status = match p["status"].as_str() {
+                    Some("completed") => "completed",
+                    Some("canceled") => "stopped",
+                    Some("failed") => "failed",
+                    _ => "running",
+                };
+                self.update(at, acp_request(status));
+            }
             "botModelCall" => {
                 if let Some(index) = p["index"].as_u64() {
                     self.update(
@@ -220,6 +245,12 @@ impl Trace {
             "piUsage" if p["turn"].is_object() => {
                 self.usage = Some(json!({"reportedAt":at,"tokens":p["turn"]["total"],
                     "cacheRead":p["turn"]["cacheRead"],"costUsd":p["turn"]["cost"]}));
+            }
+            "acpConfiguration" => {
+                self.model = PiModel::new(
+                    p["provider"].as_str().unwrap_or_default(),
+                    p["model"].as_str().unwrap_or_default(),
+                );
             }
             "piStatus" if p["model"].is_object() => {
                 self.model = PiModel::new(

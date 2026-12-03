@@ -457,6 +457,10 @@ const WORKBENCH_PROGRESS_HELP: &str = r#"先用 yss workbench lifecycle --spec "
 const WORKBENCH_ISSUE_HELP: &str = r#"读取、预览和写入使用相同的 Spec ID 与数据目录。
   yss workbench lifecycle-issue --spec-id "<实际 Spec ID>" --json
 
+首次授权推进可提交 {"kind":"start","requestId":"<稳定请求 ID>","goal":<本轮目标 JSON>}。
+goal 沿用 progress set-goal 的输入，并包含 steps，各步提供 id、stage、title、dependsOn、acceptanceRefs 和可选的 projectId。
+已开启的共享轮次可省略 goal 接手。target.kind 可用 pending 保存尚未明确的终点，或用 handoff 记录规格交接。
+在同一开放轮明确终点时使用 kind=setTarget、version、requestId 和 target。范围内调整步骤使用 kind=updatePlan、version、requestId 和 steps。
 预览已有工单的 JSON：
   {"kind":"preview","sourceId":"<工单来源 ID>","number":184}
 确认预览返回的范围后提交：

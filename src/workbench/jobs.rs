@@ -238,6 +238,7 @@ struct Admission {
 
 pub(super) struct BotAdmission {
     pub conversation_id: String,
+    pub host: AgentHost,
     pub fingerprint: String,
     pub roots: Vec<String>,
 }
@@ -487,6 +488,8 @@ pub struct JobManager {
 #[derive(Clone)]
 pub struct JobContext {
     pub id: String,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(super) bot: bool,
     pub store: Arc<Mutex<Store>>,
     pub cancel: Cancellation,
     control: Arc<Control>,
@@ -572,8 +575,10 @@ impl JobContext {
         let job = store
             .record::<JobRecord>("job", &self.id)?
             .filter(|job| job.agent_host.is_some_and(AgentHost::is_acp) && !job.terminal())
-            .filter(|job| !job.roots.is_empty())
-            .ok_or_else(|| YssError::new(ErrorCode::Conflict, "Grok 轮次还未占用原工程"))?;
+            .filter(|job| {
+                !job.roots.is_empty() || job.bot.as_ref().is_some_and(|turn| !turn.has_checkout())
+            })
+            .ok_or_else(|| YssError::new(ErrorCode::Conflict, "ACP 轮次未核对工程或独立范围"))?;
         if store.has_record(GROK_CLEANUP_LEASE, &self.id)? {
             return Err(grok_cleanup_error());
         }
@@ -1105,7 +1110,7 @@ impl JobManager {
             agent_host: agent
                 .as_ref()
                 .map(|value| value.host)
-                .or_else(|| bot.as_ref().map(|_| AgentHost::Pi)),
+                .or_else(|| bot.as_ref().map(|value| value.host)),
             agent_selection: agent.as_ref().and_then(|value| value.selection.clone()),
             agent_dispatch_uncertain: false,
             agent_handoff_source: None,
@@ -1274,6 +1279,8 @@ impl JobManager {
         drop(controls);
         let context = JobContext {
             id: id.clone(),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            bot: bot.is_some(),
             store: self.store.clone(),
             cancel: control.cancel.clone(),
             control,

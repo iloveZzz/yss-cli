@@ -1,6 +1,6 @@
 //! The Issue owns the ordered journal. A proposal only takes effect after native
 //! state has been read back and acknowledged on the same Issue.
-use super::{changed, conflict, hash};
+use super::{changed, conflict, hash, plan::Plan};
 use crate::{
     cancel::Cancellation,
     error::Result,
@@ -44,12 +44,42 @@ pub(super) struct Scope {
     pub acceptance: Vec<String>,
     pub previous: Option<IssueKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requirement_version: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<Stage, String>,
 }
 
 impl Scope {
+    pub(super) fn same_round(&self, other: &Self) -> bool {
+        self.round == other.round && self.source == other.source && self.adopted == other.adopted
+    }
+
+    fn accepts(&self, next: &Self, decision: Decision) -> bool {
+        if self == next {
+            return true;
+        }
+        if !self.same_round(next) {
+            return false;
+        }
+        let mut adjusted = next.clone();
+        match (self.plan.as_ref(), adjusted.plan.as_mut(), decision) {
+            (Some(prior), Some(plan), Decision::Plan) => plan.steps.clone_from(&prior.steps),
+            (Some(prior), Some(plan), Decision::Target)
+                if self.target == DeliveryTargetKind::Pending
+                    && next.target != DeliveryTargetKind::Pending =>
+            {
+                adjusted.goal.clone_from(&self.goal);
+                adjusted.target = self.target;
+                adjusted.target_reference.clone_from(&self.target_reference);
+                plan.target_label.clone_from(&prior.target_label);
+            }
+            _ => return false,
+        }
+        self == &adjusted
+    }
+
     pub fn observed_labels(&self, issue: &Issue) -> Vec<String> {
         self.labels
             .values()
@@ -148,12 +178,30 @@ pub(super) struct EvidenceReference {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct StepFact {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub next_action: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub blocker: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prerequisites_pending: bool,
+    pub progress: Progress,
+    pub validity: Validity,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<EvidenceReference>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Outcome {
     pub state: State,
     pub evidence: String,
     pub primary_stage: Stage,
     pub completion: ProgressCompletion,
     pub stages: Vec<StageFact>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<StepFact>,
     pub verified_at: Option<String>,
     // Manual rejection is a round constraint. Evidence refreshes don't clear it.
     pub rejected: Vec<Stage>,
@@ -171,6 +219,8 @@ pub(super) enum Decision {
     Restore,
     Correct,
     Continue,
+    Target,
+    Plan,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,7 +343,10 @@ impl Journal {
                 }
                 match self.current() {
                     Some(current)
-                        if current.proposal.scope != proposal.scope
+                        if !current
+                            .proposal
+                            .scope
+                            .accepts(&proposal.scope, proposal.decision)
                             || proposal.decision == Decision::Bind
                             || (current.proposal.successor.is_some()
                                 && current.proposal.successor != proposal.successor) =>
@@ -409,10 +462,51 @@ pub(super) fn confirm(
     event: &Event,
     cancel: &Cancellation,
 ) -> Result<()> {
-    let summary = format!(
+    let mut summary = format!(
         "YSS Spec 生命周期 · {}（已核对）",
         event.proposal.outcome.state.label()
     );
+    if let Some(plan) = &event.proposal.scope.plan {
+        if event.proposal.scope.target == DeliveryTargetKind::Pending {
+            summary.push_str("\n\n完成终点待明确");
+        } else {
+            summary.push_str(&format!("\n\n完成终点 · {}", plan.target_label));
+        }
+        for step in &plan.steps {
+            let fact = event
+                .proposal
+                .outcome
+                .steps
+                .iter()
+                .find(|fact| fact.id == step.id);
+            let label = match fact.map(|fact| (fact.progress, fact.validity)) {
+                Some((Progress::Done, Validity::Current)) => "已核实",
+                Some((_, Validity::NeedsReview | Validity::NeedsSync)) => "需复核",
+                Some((Progress::Doing, _)) => "进行中",
+                Some((Progress::Blocked, _)) => "受阻",
+                _ => "待核实",
+            };
+            summary.push_str(&format!("\n- {} · {label}", step.title));
+            if !step.acceptance_refs.is_empty() {
+                summary.push_str(&format!(" · {}", step.acceptance_refs.join("、")));
+            }
+            if let Some(fact) = fact {
+                if !fact.blocker.is_empty() {
+                    summary.push_str(&format!("\n  - 受阻 · {}", fact.blocker));
+                }
+                if !fact.next_action.is_empty() {
+                    summary.push_str(&format!("\n  - 下一步 · {}", fact.next_action));
+                }
+                for reference in fact
+                    .evidence
+                    .iter()
+                    .filter_map(|evidence| evidence.reference.as_deref())
+                {
+                    summary.push_str(&format!("\n  - 凭据 · {reference}"));
+                }
+            }
+        }
+    }
     let body = body(
         &Entry::Confirmed(Confirmation {
             issue: issue.key.clone(),

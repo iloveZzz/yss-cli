@@ -1,7 +1,7 @@
 import { apiRequest } from './workbench'
 import type { IssuePlatform } from './workbench-issues'
 import type { SourceDocument, Stage } from './workbench-model'
-import { progressLabels, validityLabels, type DeliveryTarget, type Progress, type Validity } from './workbench-progress'
+import { progressLabels, validityLabels, type DeliveryTarget, type Evidence, type ExecutionStep, type Progress, type Validity } from './workbench-progress'
 
 export type RoundState = 'todo' | 'doing' | 'awaitingAcceptance' | 'done' | 'canceled'
 export const roundLabels: Record<RoundState, string> = {
@@ -35,6 +35,7 @@ export interface RoundScope {
   acceptance: string[]
   labels?: Partial<Record<Stage, string>>
   requirementVersion?: string
+  plan?: { scope: string; targetLabel: string; steps: ExecutionStep[] }
 }
 export interface RoundStage {
   stage: Stage
@@ -44,10 +45,26 @@ export interface RoundStage {
   verified?: boolean
   verifiedAt?: string
 }
+export interface RoundStep {
+  id: string
+  progress: Progress
+  validity: Validity
+  blocker?: string
+  nextAction?: string
+  evidence?: { kind: Evidence['kind']; fingerprint: string; outcome?: Evidence['outcome']; reference?: string | null }[]
+}
+export function roundStepLabel(step?: RoundStep) {
+  if (!step || step.progress === 'todo') return '待开始'
+  if (step.validity === 'needsReview' || step.validity === 'needsSync') return validityLabels[step.validity]
+  if (step.progress === 'done') return step.validity === 'current' ? '已核实' : '待核实'
+  return progressLabels[step.progress]
+}
 export interface RoundOutcome {
   state: RoundState
+  primaryStage: Stage
   completion: { completed: number; total: number }
   stages: RoundStage[]
+  steps?: RoundStep[]
   rejected: Stage[]
   verifiedAt: string | null
 }
@@ -59,7 +76,7 @@ export function roundStageLabel(stage: RoundStage, rejected: Stage[]) {
   if (stage.verified === false && ['done', 'skipped'].includes(stage.progress)) return '待确认'
   return progressLabels[stage.progress]
 }
-type Decision = 'bind' | 'verify' | 'accept' | 'reject' | 'cancel' | 'restore' | 'correct' | 'continue'
+type Decision = 'bind' | 'verify' | 'accept' | 'reject' | 'cancel' | 'restore' | 'correct' | 'continue' | 'target' | 'plan'
 interface RoundEvent {
   id: number
   recordedAt: string
@@ -67,10 +84,12 @@ interface RoundEvent {
 }
 export const decisionLabels: Record<Decision, string> = {
   bind: '绑定远程工单', verify: '按证据核实进展', accept: '人工确认', reject: '人工退回',
+  target: '明确本轮完成终点', plan: '调整执行步骤',
   cancel: '取消本轮', restore: '恢复已核对状态', correct: '纠正原轮验收结果', continue: '开启新一轮',
 }
 export interface IssueRoundView {
   bound: boolean
+  adoptedLocally: boolean
   summary: RemoteRound | null
   title: string | null
   observed: Observation | null
@@ -122,6 +141,7 @@ type Mutation =
   | { kind: 'restore'; version: string; issueVersion: string; requestId: string; reason: string; round?: string }
   | { kind: 'retry'; requestId: string; round?: string }
   | { kind: 'resumePending'; round?: string }
+  | { kind: 'setTarget'; version: string; requestId: string; target: DeliveryTarget; round?: string }
 
 const route = (spec: string) => `/api/specs/${encodeURIComponent(spec)}/lifecycle-issue`
 export const readIssueRound = (spec: string, round: string | undefined, signal: AbortSignal) =>

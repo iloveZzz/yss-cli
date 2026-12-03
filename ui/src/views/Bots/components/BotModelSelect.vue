@@ -2,9 +2,9 @@
 import { computed } from 'vue'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { AgentModelOption } from '@/services/workbench-agent'
-import type { PiModel } from '@/services/workbench-platform'
+import { agentHostLabels, type AgentHost, type PiModel } from '@/services/workbench-platform'
 
-const props = defineProps<{ models: AgentModelOption[]; label: string; disabled?: boolean }>()
+const props = defineProps<{ models: AgentModelOption[]; host: AgentHost; label: string; disabled?: boolean }>()
 const model = defineModel<PiModel | null>({ required: true })
 const key = (value: PiModel) => JSON.stringify([value.provider, value.id])
 const choices = computed(() => model.value && !props.models.some(item => key(item) === key(model.value!))
@@ -19,7 +19,7 @@ function select(value: unknown) {
   <Select :model-value="model ? key(model) : 'default'" :disabled="disabled" @update:model-value="select">
     <SelectTrigger :aria-label="label" class="w-full min-w-0"><SelectValue /></SelectTrigger>
     <SelectContent>
-      <SelectItem value="default">Pi 当前默认模型</SelectItem>
+      <SelectItem value="default">{{ agentHostLabels[host] }} 当前默认模型</SelectItem>
       <SelectItem v-for="option in choices" :key="key(option)" :value="key(option)">{{ option.provider }} / {{ option.id }}</SelectItem>
     </SelectContent>
   </Select>

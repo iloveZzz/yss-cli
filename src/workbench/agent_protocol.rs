@@ -502,6 +502,7 @@ pub fn verify_managed_pi_package(
     allow(dead_code)
 )]
 pub(crate) struct RunRequest<'a> {
+    pub shared_lifecycle: bool,
     pub bot: bool,
     pub runtime: PiRuntime,
     pub data_dir: &'a Path,

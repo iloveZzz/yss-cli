@@ -1,6 +1,7 @@
 import { computed } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
+import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { sorted } from '@/lib/collections'
 
 const { catalog } = useWorkbenchCatalog()
@@ -15,8 +16,12 @@ const scopeOptions = computed(() => {
 
 export function useAgentScope() {
   const lastAgentSpec = useLocalStorage('yss:agent-last-spec', '', { writeDefaults: false })
-  const preferredSpecId = computed(() =>
-    scopeOptions.value.find((option) => option.value === lastAgentSpec.value)?.value ?? scopeOptions.value[0]?.value
-  )
+  const { homeProjectIds } = useWorkbenchHomes()
+  const preferredSpecId = computed(() => {
+    const ids = homeProjectIds.value
+    const allowed = ids ? new Set(catalog.value?.specs.filter(spec => ids.includes(spec.projectId)).map(spec => spec.id)) : undefined
+    const options = allowed ? scopeOptions.value.filter(option => allowed.has(option.value)) : scopeOptions.value
+    return options.find(option => option.value === lastAgentSpec.value)?.value ?? options[0]?.value
+  })
   return { scopeOptions, preferredSpecId, lastAgentSpec }
 }

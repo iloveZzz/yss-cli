@@ -8,7 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import FeltIcon from './FeltIcon.vue'
 import OriginalIssueLink from './OriginalIssueLink.vue'
 import { findIssueSource } from './issueSources'
-import { phaseNames, type DemoState } from './model'
+import { canStartSharedRound, phaseNames, targetLabels, type DemoState } from './model'
 
 export type EntryPage = 'home' | 'specs' | 'issues' | 'agent' | 'projects'
 type IssuePreview = {
@@ -43,6 +43,9 @@ const markdown = computed(() => original.value && [`# ${original.value.title}`, 
 const issueItems = computed<IssuePreview[]>(() => {
   const { current, previous, remoteState, receiptPending } = props.state
   const items: IssuePreview[] = []
+  if (canStartSharedRound(current) && current.target === 'handoff') {
+    items.push({ id: '#108', platformState: 'open', round: null, historical: false })
+  }
   if (current.issue) {
     items.push({
       id: current.issue,
@@ -106,9 +109,10 @@ function onReaderClosed() {
             class="entry-title"
             @click="page === 'home' ? emit('open-lifecycle') : emit('open-spec')"
           >联系人导出</Button>
-          <p class="muted">第 {{ state.current.number }} 轮 · {{ state.current.issue ? state.platform + ' ' + state.current.issue : '本机进度' }}</p>
+          <p v-if="canStartSharedRound(state.current)" class="muted">尚未开始共享</p>
+          <p v-else class="muted">第 {{ state.current.number }} 轮 · {{ state.current.issue ? state.platform + ' ' + state.current.issue : '本机进度' }}</p>
         </div>
-        <Badge variant="outline">{{ phaseNames[state.current.phase] }}</Badge>
+        <Badge v-if="!canStartSharedRound(state.current)" variant="outline">{{ phaseNames[state.current.phase] }}</Badge>
       </div>
     </div>
   </section>
@@ -185,20 +189,21 @@ function onReaderClosed() {
       <p class="muted">联系人导出 · 续办演示</p>
     </header>
     <div class="entry-surface agent-context">
-      <h2>本轮续办范围</h2>
+      <h2>本轮推进范围</h2>
       <dl class="facts">
-        <div><dt>轮次</dt><dd>第 {{ state.current.number }} 轮</dd></div>
-        <div><dt>工单</dt><dd>{{ state.current.issue ? state.platform + ' ' + state.current.issue : '本机轮次' }}</dd></div>
+        <div><dt>轮次</dt><dd>{{ canStartSharedRound(state.current) ? '尚未开始共享' : `第 ${state.current.number} 轮` }}</dd></div>
+        <div><dt>工单</dt><dd>{{ state.current.issue ? state.platform + ' ' + state.current.issue : canStartSharedRound(state.current) ? `${state.platform} · 产品规格` : '本机轮次' }}</dd></div>
         <div><dt>规格版本</dt><dd>{{ state.current.specVersion }}</dd></div>
-        <div><dt>终点</dt><dd>预发布环境验收 · AC-03、AC-04</dd></div>
+        <div><dt>完成终点</dt><dd>{{ targetLabels[state.current.target] }}</dd></div>
+        <div v-if="canStartSharedRound(state.current)"><dt>授权范围</dt><dd>{{ state.current.target === 'handoff' ? '核对规格、原型和交接凭据' : '核对前后端导出实现及检查' }} · AC-03、AC-04</dd></div>
       </dl>
       <div class="entry-actions">
         <Button variant="outline" @click="emit('open-lifecycle')">返回生命周期</Button>
         <Button
-          v-if="state.current.issue && state.current.phase !== 'canceled'"
+          v-if="canStartSharedRound(state.current) || (state.current.issue && state.current.phase !== 'canceled')"
           class="primary-action"
           @click="emit('resume-agent')"
-        ><Sparkles aria-hidden="true" /> 授权并续办</Button>
+        ><Sparkles aria-hidden="true" /> {{ canStartSharedRound(state.current) ? '授权并开始' : '授权并续办' }}</Button>
       </div>
       <p class="feedback" role="status">{{ state.notice }}</p>
     </div>

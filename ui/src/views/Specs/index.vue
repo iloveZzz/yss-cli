@@ -20,26 +20,43 @@ import RegisteredSpecs from '@/components/RegisteredSpecs.vue'
 import SingleSelect from '@/components/SingleSelect.vue'
 import WorkItemRows from '@/components/WorkItemRows.vue'
 import { registerWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
+import { homeManagementLink, useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import type { WorkQuery } from '@/services/workbench'
 import { useSpecFilters } from './hooks/useSpecFilters'
 import { useSpecWorkItems } from './hooks/useSpecWorkItems'
 import SavedViews from './components/SavedViews.vue'
 import WorkFilters from './components/WorkFilters.vue'
 const { catalog, catalogError, refreshCatalog } = useWorkbenchCatalog()
+const { selectedHomeId, activeHome, homeLabel, homeProjectIds, homeIssue, loading: homeLoading, refreshHomes, selectHome } = useWorkbenchHomes()
+const ancestors = computed(() => homeLabel.value ? [{ label: homeLabel.value, to: '/projects' }] : [])
 const { filters, viewId, update, toggle, apply, clear, detachView } =
   useSpecFilters()
 const id = useId()
+const scopedProjectIds = computed(() => {
+  const ids = homeProjectIds.value
+  const selected = filters.value.projectIds
+  return ids ? (selected.length ? selected.filter(id => ids.includes(id)) : ids) : selected
+})
+const query = computed(() => selectedHomeId.value ? { ...filters.value, projectIds: scopedProjectIds.value } : filters.value)
+const queryEnabled = computed(() => !selectedHomeId.value || scopedProjectIds.value.length > 0)
 const {
-  result, resultsCurrent, loading, loadingMore, error,
+  result: lastResult, resultsCurrent, loading, loadingMore, error,
   verification, verificationError, confirmationUpdating, writable, refresh, loadMore
-} = useSpecWorkItems(filters)
+} = useSpecWorkItems(query, queryEnabled)
+const result = computed(() => queryEnabled.value && (!selectedHomeId.value || resultsCurrent.value) ? lastResult.value : undefined)
+watch(selectedHomeId, () => {
+  const scope = homeProjectIds.value
+  if (!scope || !activeHome.value) return
+  const keep = filters.value.projectIds.filter(id => scope.includes(id))
+  if (keep.length !== filters.value.projectIds.length) update({ projectIds: keep })
+})
 registerWorkbenchRouteReads({ busy: loading, readAt: computed(() => result.value?.readAt), refresh })
 const showPlaceholder = computed(() =>
-  !registered.value.length && !error.value && verification.value !== 'failed' &&
+  queryEnabled.value && !registered.value.length && !error.value && verification.value !== 'failed' &&
   (loading.value || verification.value === 'pending') &&
   (!result.value?.projectionVersion || (!resultsCurrent.value && !result.value.items.length))
 )
-const displayKey = computed(() => JSON.stringify(filters.value))
+const displayKey = computed(() => JSON.stringify([selectedHomeId.value, filters.value]))
 const display = computed(() => {
   let value = displays.get(displayKey.value)
   if (!value) {
@@ -102,8 +119,8 @@ watch(
 )
 const projects = computed(() => catalog.value?.projects ?? [])
 const registered = computed(() => {
-  if (result.value?.projectionVersion) return []
-  const { projectIds, specIds, activity } = filters.value
+  if (!queryEnabled.value || result.value?.projectionVersion) return []
+  const { projectIds, specIds, activity } = query.value
   const enabled = new Set(projects.value.filter((project) => project.active).map((project) => project.id))
   return catalog.value?.specs.filter((spec) => {
     const active = spec.active && enabled.has(spec.projectId)
@@ -125,7 +142,7 @@ function all() {
 </script>
 <template>
   <div class="page-heading specs-heading">
-    <WorkbenchBreadcrumb title="规格管理" />
+    <WorkbenchBreadcrumb title="规格管理" :ancestors="ancestors" />
     <RouterLink to="/projects" class="text-link">关联更多 Spec ↗</RouterLink>
   </div>
   <Card class="spec-query gap-0 p-0 shadow-none" role="region" aria-label="Spec 查询与视图" data-glass-surface>
@@ -154,8 +171,9 @@ function all() {
     <WorkFilters
       :query="filters"
       :projects="projects"
+      :home-project-ids="homeProjectIds"
       :specs="catalog?.specs ?? []"
-      :catalog-ready="!!catalog"
+      :catalog-ready="!!catalog && !homeLoading"
       embedded
       @update="updateFromFilters"
       @toggle="toggleFromFilters"
@@ -178,6 +196,13 @@ function all() {
       {{ loading && !loadingMore && result ? '刷新中…' : '刷新结果' }}
     </Button>
   </div>
+  <Alert v-if="homeIssue" class="notice warning" role="status">
+    {{ homeIssue }}
+    <Button v-if="activeHome" as-child variant="outline">
+      <RouterLink :to="homeManagementLink(activeHome.id)">检查 Home 绑定</RouterLink>
+    </Button>
+    <Button v-else type="button" variant="outline" :disabled="homeLoading" @click="refreshHomes()">重试读取</Button>
+  </Alert>
   <Alert v-if="catalogError" class="notice warning" role="status">
     工程与保存的视图读取失败。{{ catalogError }}
     <Button type="button" variant="outline" @click="refreshCatalog()">重试</Button>
@@ -194,7 +219,21 @@ function all() {
   <p v-else-if="loading && result?.items.length && !resultsCurrent" class="muted view-note">正在载入新结果，以下暂为上次查询。</p>
   <RegisteredSpecs v-if="registered.length" :projects="projects" :specs="registered"
     :failed="!!error || verification === 'failed'" />
-  <Card v-if="showPlaceholder" class="query-placeholder gap-0 p-0 shadow-none" aria-busy="true">
+  <template v-if="!queryEnabled">
+    <Card v-if="homeLoading" class="query-placeholder gap-0 p-0 shadow-none" aria-busy="true">
+      <LoadingSkeleton variant="table" :rows="4" />
+    </Card>
+    <Empty v-else class="panel query-empty">
+      <EmptyHeader>
+        <EmptyTitle><h2>当前 Home 内无匹配规格</h2></EmptyTitle>
+      </EmptyHeader>
+      <EmptyContent class="query-empty-actions">
+        <Button v-if="filters.projectIds.length" type="button" variant="outline" @click="clear">清除筛选</Button>
+        <Button type="button" variant="outline" @click="selectHome('')">切换到全部项目</Button>
+      </EmptyContent>
+    </Empty>
+  </template>
+  <Card v-else-if="showPlaceholder" class="query-placeholder gap-0 p-0 shadow-none" aria-busy="true">
     <LoadingSkeleton variant="table" :rows="4" />
   </Card>
   <template v-else-if="result?.projectionVersion">

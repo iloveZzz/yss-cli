@@ -12,10 +12,12 @@ const props = defineProps<{ source: BotCatalog; owner?: string; conversation?: s
 const emit = defineEmits<{
   pick: [id: string]; create: [kind: 'assistant' | 'channel' | 'folder']; move: [id: string, name: string, folderId: string | null]
   fold: [folder: BotFolder]; rename: [folder: BotFolder]; remove: [folder: BotFolder]; session: [ownerId: string]
+  copy: [assistant: Assistant]; archive: [id: string, name: string, archived: boolean]
 }>()
 type Entry = { kind: 'assistant'; value: Assistant } | { kind: 'channel'; value: Channel }
 const query = shallowRef('')
 const showArchive = shallowRef(false)
+const showObjectsArchive = shallowRef(false)
 const entries = computed<Entry[]>(() => [
   ...props.source.catalog.assistants.map(value => ({ kind: 'assistant' as const, value })),
   ...props.source.catalog.channels.map(value => ({ kind: 'channel' as const, value }))
@@ -23,7 +25,7 @@ const entries = computed<Entry[]>(() => [
 const groups = computed(() => [...props.source.catalog.folders, { id: '', name: '未分组', collapsed: false }])
 function matching(id: string) {
   const term = query.value.trim().toLocaleLowerCase()
-  return entries.value.filter(entry => (entry.value.folderId ?? '') === id &&
+  return entries.value.filter(entry => !entry.value.archived && (entry.value.folderId ?? '') === id &&
     (entry.value.settings.name + ' ' + entry.value.settings.title).toLocaleLowerCase().includes(term))
 }
 function launch(entry: Entry) {
@@ -35,6 +37,12 @@ function launch(entry: Entry) {
 }
 function conversations(owner: string) {
   return props.source.conversations.filter(row => row.ownerId === owner && (!row.archived || showArchive.value))
+}
+function entryCaption(entry: Entry) {
+  const settings = entry.value.settings
+  const duplicate = entries.value.some(item => item.value.id !== entry.value.id && item.value.settings.name === settings.name
+    && item.value.settings.title === settings.title)
+  return [settings.title, duplicate ? entry.value.id.slice(0, 8) : ''].filter(Boolean).join(' · ')
 }
 </script>
 
@@ -75,13 +83,15 @@ function conversations(owner: string) {
                 <BotAvatar v-if="entry.kind === 'assistant'" :profile="entry.value.settings.profile" :size="31" />
                 <BotChannelAvatar v-else :members="source.catalog.assistants.filter(item => entry.value.settings.memberIds.includes(item.id))" :size="31" />
                 <span class="min-w-0 text-left"><strong class="block truncate">{{ entry.value.settings.name }}</strong>
-                  <small v-if="entry.value.settings.title" class="muted block truncate">{{ entry.value.settings.title }}</small></span>
+                  <small v-if="entryCaption(entry)" class="muted block truncate">{{ entryCaption(entry) }}</small></span>
               </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger as-child><Button type="button" variant="ghost" size="icon-sm" :aria-label="entry.value.settings.name + ' 操作'"><MoreHorizontal /></Button></DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem v-if="entry.kind === 'assistant'" @select="emit('session', entry.value.id)">新建会话</DropdownMenuItem>
+                  <DropdownMenuItem v-if="entry.kind === 'assistant'" @select="emit('copy', entry.value)">复用配置新建</DropdownMenuItem>
                   <DropdownMenuItem @select="emit('move', entry.value.id, entry.value.settings.name, entry.value.folderId)">移动到文件夹</DropdownMenuItem>
+                  <DropdownMenuItem @select="emit('archive', entry.value.id, entry.value.settings.name, false)">{{ entry.kind === 'assistant' ? '归档助手' : '归档频道' }}</DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
@@ -92,6 +102,25 @@ function conversations(owner: string) {
               </Button>
               <Button v-if="source.conversations.some(item => item.ownerId === entry.value.id && item.archived)"
                 variant="ghost" size="sm" :aria-expanded="showArchive" @click="showArchive = !showArchive">{{ showArchive ? '隐藏归档' : '显示归档' }}</Button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section v-if="entries.some(entry => entry.value.archived)" class="bot-folder">
+        <Button type="button" variant="ghost" size="sm" :aria-expanded="showObjectsArchive" @click="showObjectsArchive = !showObjectsArchive">
+          <ChevronDown :class="showObjectsArchive ? '' : '-rotate-90'" />已归档
+        </Button>
+        <div v-if="showObjectsArchive">
+          <div v-for="entry in entries.filter(item => item.value.archived)" :key="entry.value.id">
+            <div class="bot-entry">
+              <Button type="button" variant="ghost" size="sm" class="min-w-0 flex-1 justify-start" @click="launch(entry)">
+                <span class="truncate">{{ entry.value.settings.name }}</span>
+              </Button>
+              <Button type="button" variant="ghost" size="sm" @click="emit('archive', entry.value.id, entry.value.settings.name, true)">恢复</Button>
+            </div>
+            <div v-if="entry.value.id === owner" class="bot-session-list">
+              <Button v-for="row in source.conversations.filter(item => item.ownerId === entry.value.id)" :key="row.id"
+                type="button" variant="ghost" size="sm" class="bot-session" @click="emit('pick', row.id)">{{ row.title }}</Button>
             </div>
           </div>
         </div>
