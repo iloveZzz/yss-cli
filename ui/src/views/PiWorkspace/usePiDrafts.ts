@@ -1,12 +1,12 @@
 import { computed, onScopeDispose, reactive, shallowRef, watch, type Ref } from 'vue'
 import { useDebounceFn, useEventListener } from '@vueuse/core'
 import type { AgentCiJob, AgentCiMode, AgentCiPreview, AgentContinuationPreview, AgentHandoffPreview, AgentStart, ProjectAccessMode, ReviewExcerpt } from '@/services/workbench-agent'
-import type { Stage } from '@/services/workbench'
-import { defaultAgentHost, isWorkspaceAgent, type AgentHost, type PiModel, type PiThinkingLevel } from '@/services/workbench-platform'
+import { stages, type Stage } from '@/services/workbench'
+import { defaultAgentHost, isWorkspaceAgent, requestId, type AgentHost, type PiModel, type PiThinkingLevel } from '@/services/workbench-platform'
 import { writeDesktopStorage } from '@/services/desktop-storage'
 import type { PiCheckout } from './usePiProjects'
 
-type DraftText = {
+export type DraftText = {
   prompt: string
   citations: ReviewExcerpt[]
   handoff?: AgentContinuationPreview
@@ -21,7 +21,13 @@ type DraftText = {
 }
 type RuntimeVerification = { identity: string; model: PiModel }
 type StoredRuntime = { runtimeReview?: string; verifiedGrok?: RuntimeVerification }
-type StoredDraft = DraftText & StoredRuntime & { readProjectIds?: string[]; sandboxOnly?: boolean }
+type StoredDraft = DraftText & StoredRuntime & {
+  readProjectIds?: string[]
+  primaryReadOnly?: boolean
+  sandboxOnly?: boolean
+  editVersion?: string
+  stageSelection?: PiDraft['stageSelection']
+}
 type ProjectGrant = { mode: 'read' } | { mode: Exclude<ProjectAccessMode, 'read'>; checkout: PiCheckout }
 export type PiCiRecovery = Omit<AgentCiJob, 'expectedSha'>
 export interface PiCiAttachment {
@@ -41,9 +47,11 @@ export interface PiDraft extends DraftText, StoredRuntime {
   readOnly: boolean
   sandboxOnly: boolean
   projectGrants: Record<string, ProjectGrant>
+  primaryReadOnly?: boolean
   ciAttachment?: PiCiAttachment
   error: string
   stageSelection?: { stage: Stage; goalVersion: string } | null
+  editVersion?: string
 }
 
 export interface PendingPiRequest {
@@ -51,7 +59,11 @@ export interface PendingPiRequest {
   key: string
   input: AgentStart
   excerpts: ReviewExcerpt[]
+  editVersion?: string
+  snapshot?: DraftText
 }
+
+type AdmittedDraft = { key: string; text: DraftText; restoreVersion?: string }
 
 type StorageKind = 'draft' | 'pending' | 'admitted'
 
@@ -111,8 +123,10 @@ function draftText(value?: DraftText): DraftText {
 
 export function usePiDrafts(key: Readonly<Ref<string>>) {
   const drafts = reactive(new Map<string, PiDraft>())
-  const admitted = new Map<string, { key: string; text: DraftText }>()
+  const draftWatches = new Map<string, () => void>()
+  const admitted = new Map<string, AdmittedDraft>()
   const dirty = new Set<string>()
+  let cleaningDraft: string | undefined
   const storageIssue = shallowRef('')
   const pendingVersion = shallowRef(0)
   const admittedVersion = shallowRef(0)
@@ -124,9 +138,9 @@ export function usePiDrafts(key: Readonly<Ref<string>>) {
       const selected = text.selected ?? text.handoff?.projectIds
       const readProjectIds = Array.isArray(stored?.readProjectIds) ? stored.readProjectIds : []
       const verified = stored?.verifiedGrok
-      drafts.set(id, {
+      const value = reactive<PiDraft>({
         ...text,
-        cli: text.cli ?? (stored ? 'pi' : undefined),
+        cli: text.cli ?? (stored && !stored.editVersion ? 'pi' : undefined),
         runtimeReview: typeof stored?.runtimeReview === 'string' ? stored.runtimeReview : undefined,
         verifiedGrok: typeof verified?.identity === 'string' && typeof verified.model?.id === 'string' &&
           typeof verified.model.provider === 'string' ? verified : undefined,
@@ -134,10 +148,26 @@ export function usePiDrafts(key: Readonly<Ref<string>>) {
         projectGrants: Object.fromEntries(readProjectIds.filter((projectId) => typeof projectId === 'string')
           .map((projectId) => [projectId, { mode: 'read' }])),
         readOnly: true,
+        primaryReadOnly: stored?.primaryReadOnly === true ? true : undefined,
         // Drafts saved before the host default used the sandbox on reload.
         sandboxOnly: !!stored && stored.sandboxOnly !== false,
+        stageSelection: stored?.stageSelection === null ? null :
+          stored?.stageSelection && Object.hasOwn(stages, stored.stageSelection.stage) &&
+          typeof stored.stageSelection.goalVersion === 'string' ? stored.stageSelection : undefined,
+        editVersion: typeof stored?.editVersion === 'string' ? stored.editVersion : undefined,
         error: ''
       })
+      drafts.set(id, value)
+      // Track each draft even while a different conversation is on screen.
+      const stopEdits = watch(() => [value.prompt, value.citations, value.handoff, value.selected, value.projectGrants,
+        value.ciRecovery, value.ciAttachment, value.nativeForkDigest, value.cli, value.selectedModel, value.thinkingLevel,
+        value.crossHandoff, value.handoffBinding, value.sandboxOnly, value.stageSelection, value.primaryReadOnly], () => {
+        if (cleaningDraft !== id) touchDraft(id)
+      }, { deep: true, flush: 'sync' })
+      const stopRuntime = watch(() => [value.runtimeReview, value.verifiedGrok], () => {
+        if (cleaningDraft !== id) queueSave(id)
+      }, { deep: true, flush: 'sync' })
+      draftWatches.set(id, () => { stopEdits(); stopRuntime() })
     }
     return drafts.get(id)!
   }
@@ -148,32 +178,36 @@ export function usePiDrafts(key: Readonly<Ref<string>>) {
       const value = drafts.get(id)
       if (!value) continue
       const text = draftText({ ...value, ciRecovery: ciSelection(value) })
-      const { runtimeReview, verifiedGrok, sandboxOnly } = value
+      const { runtimeReview, verifiedGrok, sandboxOnly, editVersion, stageSelection, primaryReadOnly } = value
       // Reloading must not raise a restricted draft to the command-enabled default.
       const readProjectIds = Object.keys(value.projectGrants).filter((projectId) => value.projectGrants[projectId].mode !== 'execute')
       const hasDraft = text.prompt || text.citations.length || text.handoff || text.crossHandoff || text.cli ||
-        text.selectedModel || text.ciRecovery || text.selected?.length || readProjectIds.length || runtimeReview || sandboxOnly
-      if (!write('draft', id, hasDraft
-        ? { ...text, cli: text.cli ?? defaultAgentHost, readProjectIds, runtimeReview, verifiedGrok, sandboxOnly }
-        : undefined)) ok = false
+        text.selectedModel || text.thinkingLevel || text.ciRecovery || text.selected?.length || readProjectIds.length ||
+        runtimeReview || sandboxOnly || stageSelection || primaryReadOnly
+      const saved = write('draft', id, hasDraft || editVersion
+        ? { ...text, cli: hasDraft ? text.cli ?? defaultAgentHost : undefined,
+          readProjectIds, runtimeReview, verifiedGrok, sandboxOnly, editVersion, stageSelection, primaryReadOnly }
+        : undefined)
+      if (saved) dirty.delete(id)
+      else ok = false
     }
-    dirty.clear()
     storageIssue.value = ok ? '' : '此标签页无法保存草稿，当前输入仍保留。'
     return ok
   }
   const persistSoon = useDebounceFn(flushDrafts, 160)
+  function queueSave(id: string) {
+    dirty.add(id)
+    void persistSoon()
+  }
+  function touchDraft(id: string) {
+    getDraft(id).editVersion = requestId()
+    queueSave(id)
+  }
   function persistDraft(id: string) {
     dirty.add(id)
     return flushDrafts()
   }
-  watch(() => [key.value, draft.value.prompt, draft.value.citations, draft.value.handoff, draft.value.selected, draft.value.projectGrants,
-    draft.value.ciRecovery, draft.value.ciAttachment, draft.value.nativeForkDigest, draft.value.cli,
-    draft.value.selectedModel, draft.value.thinkingLevel, draft.value.crossHandoff, draft.value.handoffBinding,
-    draft.value.runtimeReview, draft.value.verifiedGrok, draft.value.sandboxOnly] as const, ([id], prior) => {
-    dirty.add(id)
-    if (prior[0] !== id) flushDrafts()
-    else void persistSoon()
-  }, { deep: true, flush: 'sync' })
+  watch(key, flushDrafts, { flush: 'sync' })
   useEventListener(window, 'pagehide', flushDrafts)
   useEventListener(window, 'yss:desktop-before-flush', (event) => {
     persistSoon.cancel()
@@ -182,22 +216,69 @@ export function usePiDrafts(key: Readonly<Ref<string>>) {
   onScopeDispose(() => {
     persistSoon.cancel()
     flushDrafts()
+    for (const stop of draftWatches.values()) stop()
   })
   function removeDraft(id: string) {
     dirty.delete(id)
     write('draft', id)
+    draftWatches.get(id)?.()
+    draftWatches.delete(id)
     drafts.delete(id)
+  }
+
+  function snapshotDraft(id: string) {
+    const current = getDraft(id)
+    current.editVersion ??= requestId()
+    return {
+      editVersion: current.editVersion,
+      snapshot: JSON.parse(JSON.stringify(draftText({ ...current, ciRecovery: ciSelection(current) }))) as DraftText
+    }
+  }
+
+  function clearSubmittedDraft(item: PendingPiRequest, nextVersion: string) {
+    const current = getDraft(item.key)
+    if (!item.editVersion || current.editVersion !== item.editVersion) return false
+    cleaningDraft = item.key
+    try {
+      current.prompt = ''
+      current.citations = []
+      current.ciAttachment = undefined
+      current.ciRecovery = undefined
+      current.handoff = undefined
+      current.crossHandoff = undefined
+      current.handoffBinding = undefined
+      current.nativeForkDigest = undefined
+      if (!item.input.resumeRunId) {
+        current.selected = []
+        current.cli = undefined
+        current.selectedModel = undefined
+        current.thinkingLevel = undefined
+        current.verifiedGrok = undefined
+        current.runtimeReview = undefined
+      }
+      current.readOnly = true
+      current.sandboxOnly = false
+      current.projectGrants = {}
+      current.primaryReadOnly = undefined
+      current.stageSelection = null
+      current.error = ''
+      current.editVersion = nextVersion
+    } finally {
+      cleaningDraft = undefined
+    }
+    return persistDraft(item.key)
   }
 
   function pendingFor(id: string) {
     // Each request has its own durable key, so writing one draft never serializes other sessions.
     void pendingVersion.value
     const value = read<PendingPiRequest>('pending', id)
-    if (value?.id && value.key === id && typeof value.input?.prompt === 'string' &&
+    if (typeof value?.id === 'string' && value.id && value.id.length <= 128 && value.key === id &&
+      typeof value.input?.specId === 'string' && typeof value.input.prompt === 'string' &&
       (Array.isArray(value.input.projectIds) || Array.isArray(value.input.projectAccess))) {
       const source = value.input.nativeForkSource ?? value.input.continuationSource
       const cross = value.input.handoff
-      const target = value.input.resumeRunId || (cross && value.input.host
+      const target = value.input.resumeRunId || (cross?.source?.jobId && value.input.host
         ? crossHandoffDraftKey(cross.source.jobId, value.input.host) : source ? 'handoff:' + source.jobId : 'new')
       if (value.input.specId + ':' + target === id) return value
     }
@@ -210,8 +291,8 @@ export function usePiDrafts(key: Readonly<Ref<string>>) {
     return saved
   }
 
-  function rememberAdmitted(id: string, draftKey: string, text: DraftText) {
-    const saved = { key: draftKey, text: draftText(text) }
+  function rememberAdmitted(id: string, draftKey: string, text: DraftText, restoreVersion?: string) {
+    const saved = { key: draftKey, text: draftText(text), restoreVersion }
     admitted.set(id, saved)
     admittedVersion.value++
     const stored = read<string[]>('admitted', 'recent')
@@ -221,10 +302,11 @@ export function usePiDrafts(key: Readonly<Ref<string>>) {
     write('admitted', 'recent', recent.slice(-12))
     return write('admitted', id, saved)
   }
-  function admittedDraft(id: string) {
+  function admittedDraft(id: string): AdmittedDraft | undefined {
     void admittedVersion.value
-    const saved = admitted.get(id) ?? read<{ key: string; text: DraftText }>('admitted', id)
-    return saved && typeof saved.key === 'string' ? { key: saved.key, text: draftText(saved.text) } : undefined
+    const saved = admitted.get(id) ?? read<AdmittedDraft>('admitted', id)
+    return saved && typeof saved.key === 'string'
+      ? { key: saved.key, text: draftText(saved.text), restoreVersion: saved.restoreVersion } : undefined
   }
   function forgetAdmitted(id: string) {
     admitted.delete(id)
@@ -232,5 +314,5 @@ export function usePiDrafts(key: Readonly<Ref<string>>) {
     admittedVersion.value++
   }
   return { draft, getDraft, removeDraft, persistDraft, storageIssue, pending, setPending,
-    rememberAdmitted, admittedDraft, forgetAdmitted, pendingFor }
+    rememberAdmitted, admittedDraft, forgetAdmitted, pendingFor, touchDraft, snapshotDraft, clearSubmittedDraft }
 }

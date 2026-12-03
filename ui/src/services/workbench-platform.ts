@@ -457,6 +457,7 @@ export interface ActivityPage {
   hasOlder: boolean
   cursor: number
   terminal: boolean
+  finalizationPending?: boolean
   runId: string | null
   host: AgentHost | 'codex' | null
   latestMessage: string | null
@@ -536,6 +537,25 @@ export const restartWorkbench = (toolRoot?: string) =>
     body: { toolRoot: toolRoot || undefined }
   })
 export const getSystem = (signal?: AbortSignal) => apiRequest<SystemInfo>('/api/system', { signal })
+export type StoragePreviewRequest = { action: 'reclaim' } | { action: 'archive'; before: string }
+export interface StoragePreview {
+  previewDigest: string
+  databaseBytes: number
+  freePageBytes: number
+  jobs: number
+  events: number
+  eventBytes: number
+  blobs: number
+  blobBytes: number
+}
+export type StorageMaintenanceRequest = (
+  { action: 'reclaim' } | { action: 'archive'; before: string; archivePath: string }
+) & { previewDigest: string; compact: boolean; requestId: string }
+export const storageMaintenancePath = '/api/storage/maintain'
+export const previewStorage = (body: StoragePreviewRequest, signal: AbortSignal) =>
+  apiRequest<StoragePreview>('/api/storage/preview', { body, signal })
+export const maintainStorage = (body: StorageMaintenanceRequest) =>
+  apiRequest<JobRecord>(storageMaintenancePath, { body, retryUncertain: false, persistInBrowser: true })
 export const createBackup = (targetPath: string) =>
   apiRequest<JobRecord>('/api/backups', { body: { targetPath, requestId: requestId() } })
 export interface BackupMapping {

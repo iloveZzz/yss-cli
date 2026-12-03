@@ -129,7 +129,7 @@ function lifecycleParameters() {
     role,
     projectId: optionalText,
     progress: oneOf("todo", "doing", "blocked", "done", "skipped"),
-    validity: oneOf("current", "unverified", "needsSync", "needsReview"),
+    validity: Type.Optional(oneOf("current", "unverified", "needsReview")),
     summary: string,
     blocker: optionalText,
     nextAction: optionalText,
@@ -223,7 +223,7 @@ export default function workbench(pi) {
       });
     }
     if (!bot && !readOnly && process.env.YSS_PI_SHARED_LIFECYCLE === "1") {
-      register("spec_lifecycle", "推进 Spec 生命周期", "读取或推进本轮受授权的 GitHub/GitLab 主工单，在检查前采集工程凭证输入。", {
+      register("spec_lifecycle", "推进 Spec 生命周期", "读取或推进本轮受授权的 GitHub/GitLab 主工单，按实际进展上报，可附凭证。", {
         payload: lifecycleParameters(),
       });
     }

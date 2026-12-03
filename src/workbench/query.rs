@@ -10,12 +10,16 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub fn normalize_query(mut query: WorkQuery) -> Result<WorkQuery> {
     query.q = query.q.trim().into();
+    for value in &mut query.attention {
+        if value == "needsSync" {
+            *value = "unverified".into();
+        }
+    }
     if query.attention.iter().any(|value| {
         ![
             "any",
             "awaitingConfirmation",
             "unverified",
-            "needsSync",
             "needsReview",
             "conflict",
         ]

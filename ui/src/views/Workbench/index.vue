@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
-import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
+import LoadingRegion from '@/components/LoadingRegion.vue'
 import RegisteredSpecs from '@/components/RegisteredSpecs.vue'
 import WorkItemRows from '@/components/WorkItemRows.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
@@ -132,7 +132,6 @@ function selectFocus(value: string | number) {
       <Button type="button" variant="outline" :disabled="loading" @click="refresh">重试</Button>
     </Alert>
     <p v-else-if="verification === 'stale'" class="home-verification muted" role="status">正在核对变化，当前显示上次核实结果。</p>
-    <LoadingSkeleton v-if="showPlaceholder" variant="cards" :rows="3" label="正在读取工作台概览" />
     <RegisteredSpecs v-if="!ready && catalog && registered.length" :projects="catalog.projects" :specs="registered" :limit="5"
       :failed="!!error || verification === 'failed'" />
     <Empty v-if="overview?.projectCount === 0 && projectId" class="panel home-welcome">
@@ -153,90 +152,92 @@ function selectFocus(value: string | number) {
         :ready-refresh-failed="!!error || verification === 'failed'" :project-id="projectId" />
       <ActiveJobs :key="projectId ?? 'all'" :project-id="projectId" />
     </div>
-    <div v-if="ready" class="home-layout">
-      <section class="panel progress-section" aria-labelledby="progress-heading" data-glass-surface>
-        <div class="home-panel-heading">
-          <h2 id="progress-heading">Spec 推进</h2>
-          <RouterLink class="home-panel-link" :to="specList(focus.query)" :aria-label="`查看筛选列表 · ${focus.label}`">
-            查看筛选列表 <ArrowRight :size="14" aria-hidden="true" />
-          </RouterLink>
-        </div>
-        <Tabs class="home-tab-panel" :model-value="focus.id" activation-mode="manual" @update:model-value="selectFocus">
-          <TabsList class="progress-filters home-tabs" aria-label="Spec 推进范围">
-            <TabsTrigger v-for="group in groups" :key="group.id" :value="group.id">
-              {{ group.label }}
-              <Badge variant="secondary" class="tab-count">{{ group.total }}</Badge>
-            </TabsTrigger>
-          </TabsList>
-          <TabsContent v-for="group in groups" :key="group.id" :value="group.id" class="min-w-0">
-            <div v-if="progressItems.length">
-              <WorkItemRows :items="progressItems" :caption="focus.label + ' Spec'" :refreshing="loading && !!progressItems.length" />
-              <p v-if="progressItems.length < focus.total" class="muted px-4 py-2">
-                已显示 {{ progressItems.length }} / {{ focus.total }} 个 Spec
-              </p>
-            </div>
-            <Empty v-else class="quiet-empty">
-              <EmptyDescription>
-                {{
-                  focus.id === 'attention'
-                    ? '当前没有待确认或待核实事项'
-                    : focus.id === 'blocked'
-                      ? '当前没有阻塞事项'
-                      : focus.id === 'doing'
-                        ? '当前没有进行中的 Spec'
-                        : '当前来源均可访问'
-                }}
-              </EmptyDescription>
-            </Empty>
-          </TabsContent>
-        </Tabs>
-      </section>
-      <aside v-if="recent.length || activity.length" class="panel recent-panels" aria-label="近期动态" data-glass-surface>
-        <section v-if="recent.length" class="recent-panel" aria-labelledby="recent-heading">
-          <header class="recent-heading">
-            <FileClock :size="15" aria-hidden="true" />
-            <h2 id="recent-heading">最近更新的规格</h2>
-          </header>
-          <ul class="compact-records">
-            <li v-for="spec in recent" :key="spec.id">
-              <RouterLink
-                :to="{ path: `/specs/${spec.id}`, query: { return: route.fullPath } }"
-              >
-                {{ spec.title }}
-              </RouterLink>
-              <time :datetime="spec.updatedAt">
-                {{ dateLabel(spec.updatedAt) }}
-              </time>
-            </li>
-          </ul>
-          <RouterLink v-if="overview && recent.length < overview.activeSpecCount" :to="recentSpecList" class="home-panel-link recent-list-link">
-            查看完整规格列表 <ArrowRight :size="14" aria-hidden="true" />
-          </RouterLink>
-        </section>
-        <section v-if="activity.length" class="recent-panel" aria-labelledby="activity-heading">
-          <header class="recent-heading">
-            <History :size="15" aria-hidden="true" />
-            <h2 id="activity-heading">最近操作</h2>
-          </header>
-          <ol class="compact-records activity-records">
-            <li v-for="event in activity" :key="event.id">
-              <RouterLink
-                :to="{
-                  path: event.specId ? `/specs/${event.specId}` : `/projects/${event.projectId}`,
-                  query: { return: route.fullPath }
-                }"
-              >
-                {{ target(event) }}
-              </RouterLink>
-              <div class="record-meta">
-                <span>{{ eventDescription(event) }}</span>
-                <time :datetime="event.at">{{ dateLabel(event.at) }}</time>
+    <LoadingRegion v-if="showPlaceholder || ready" :loading="showPlaceholder" variant="cards" :rows="3" label="正在读取工作台概览…">
+      <div class="home-layout">
+        <section class="panel progress-section" aria-labelledby="progress-heading" data-glass-surface>
+          <div class="home-panel-heading">
+            <h2 id="progress-heading">Spec 推进</h2>
+            <RouterLink class="home-panel-link" :to="specList(focus.query)" :aria-label="`查看筛选列表 · ${focus.label}`">
+              查看筛选列表 <ArrowRight :size="14" aria-hidden="true" />
+            </RouterLink>
+          </div>
+          <Tabs class="home-tab-panel" :model-value="focus.id" activation-mode="manual" @update:model-value="selectFocus">
+            <TabsList class="progress-filters home-tabs" aria-label="Spec 推进范围">
+              <TabsTrigger v-for="group in groups" :key="group.id" :value="group.id">
+                {{ group.label }}
+                <Badge variant="secondary" class="tab-count">{{ group.total }}</Badge>
+              </TabsTrigger>
+            </TabsList>
+            <TabsContent v-for="group in groups" :key="group.id" :value="group.id" class="min-w-0">
+              <div v-if="progressItems.length">
+                <WorkItemRows :items="progressItems" :caption="focus.label + ' Spec'" :refreshing="loading && !!progressItems.length" />
+                <p v-if="progressItems.length < focus.total" class="muted px-4 py-2">
+                  已显示 {{ progressItems.length }} / {{ focus.total }} 个 Spec
+                </p>
               </div>
-            </li>
-          </ol>
+              <Empty v-else class="quiet-empty">
+                <EmptyDescription>
+                  {{
+                    focus.id === 'attention'
+                      ? '当前没有待确认或待核实事项'
+                      : focus.id === 'blocked'
+                        ? '当前没有阻塞事项'
+                        : focus.id === 'doing'
+                          ? '当前没有进行中的 Spec'
+                          : '当前来源均可访问'
+                  }}
+                </EmptyDescription>
+              </Empty>
+            </TabsContent>
+          </Tabs>
         </section>
-      </aside>
-    </div>
+        <aside v-if="recent.length || activity.length" class="panel recent-panels" aria-label="近期动态" data-glass-surface>
+          <section v-if="recent.length" class="recent-panel" aria-labelledby="recent-heading">
+            <header class="recent-heading">
+              <FileClock :size="15" aria-hidden="true" />
+              <h2 id="recent-heading">最近更新的规格</h2>
+            </header>
+            <ul class="compact-records">
+              <li v-for="spec in recent" :key="spec.id">
+                <RouterLink
+                  :to="{ path: `/specs/${spec.id}`, query: { return: route.fullPath } }"
+                >
+                  {{ spec.title }}
+                </RouterLink>
+                <time :datetime="spec.updatedAt">
+                  {{ dateLabel(spec.updatedAt) }}
+                </time>
+              </li>
+            </ul>
+            <RouterLink v-if="overview && recent.length < overview.activeSpecCount" :to="recentSpecList" class="home-panel-link recent-list-link">
+              查看完整规格列表 <ArrowRight :size="14" aria-hidden="true" />
+            </RouterLink>
+          </section>
+          <section v-if="activity.length" class="recent-panel" aria-labelledby="activity-heading">
+            <header class="recent-heading">
+              <History :size="15" aria-hidden="true" />
+              <h2 id="activity-heading">最近操作</h2>
+            </header>
+            <ol class="compact-records activity-records">
+              <li v-for="event in activity" :key="event.id">
+                <RouterLink
+                  :to="{
+                    path: event.specId ? `/specs/${event.specId}` : `/projects/${event.projectId}`,
+                    query: { return: route.fullPath }
+                  }"
+                >
+                  {{ target(event) }}
+                </RouterLink>
+                <div class="record-meta">
+                  <span>{{ eventDescription(event) }}</span>
+                  <time :datetime="event.at">{{ dateLabel(event.at) }}</time>
+                </div>
+              </li>
+            </ol>
+          </section>
+        </aside>
+      </div>
+    </LoadingRegion>
   </div>
 </template>
 <style scoped>

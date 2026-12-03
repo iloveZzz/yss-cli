@@ -191,10 +191,7 @@ fn request_id_conflict() -> YssError {
 }
 
 pub(super) fn job_by_request(store: &mut Store, request_id: &str) -> Result<Option<JobRecord>> {
-    Ok(store
-        .records::<JobRecord>("job")?
-        .into_iter()
-        .find(|job| job.request_id == request_id))
+    store.job_by_request(request_id)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -574,7 +571,11 @@ impl JobContext {
         self.cancel.check()?;
         let job = store
             .record::<JobRecord>("job", &self.id)?
-            .filter(|job| job.agent_host.is_some_and(AgentHost::is_acp) && !job.terminal())
+            .filter(|job| {
+                job.agent_host
+                    .is_some_and(AgentHost::requires_guarded_cleanup)
+                    && !job.terminal()
+            })
             .filter(|job| {
                 !job.roots.is_empty() || job.bot.as_ref().is_some_and(|turn| !turn.has_checkout())
             })
@@ -849,7 +850,10 @@ impl JobManager {
                     continue;
                 }
                 if !job.terminal() {
-                    let lease = if job.agent_host.is_some_and(AgentHost::is_acp) {
+                    let lease = if job
+                        .agent_host
+                        .is_some_and(AgentHost::requires_guarded_cleanup)
+                    {
                         state.record::<GrokCleanupLease>(GROK_CLEANUP_LEASE, &job.id)?
                     } else {
                         None
@@ -1057,7 +1061,7 @@ impl JobManager {
             .filter(|job: &JobRecord| job.status == "preparing")
             .ok_or_else(|| YssError::new(ErrorCode::Conflict, "执行已结束，请核对作业回执"))?;
         recheck(&mut store)?;
-        check_roots(&store.records("job")?, &roots, Some(&job.id))?;
+        check_roots(&store.active_jobs()?, &roots, Some(&job.id))?;
         super::agent::ensure_roots_available(&mut store, &roots)?;
         job.roots = roots;
         job.updated_at = now();
@@ -1132,7 +1136,6 @@ impl JobManager {
             let mut store = lock_store(&self.store)?;
             super::server::desktop::check_admission(self)?;
             ensure_request_not_deleted(&mut store, &job.request_id)?;
-            let jobs = store.records::<JobRecord>("job")?;
             let fingerprint = agent
                 .as_ref()
                 .map(|value| &value.fingerprint)
@@ -1147,10 +1150,7 @@ impl JobManager {
                     "执行请求 ID 已用于不同参数",
                 ));
             }
-            if let Some(existing) = jobs
-                .iter()
-                .find(|existing| existing.request_id == job.request_id)
-            {
+            if let Some(existing) = job_by_request(&mut store, &job.request_id)? {
                 if existing.kind != job.kind
                     || existing.local_project_task != job.local_project_task
                     || (agent.is_none()
@@ -1160,7 +1160,7 @@ impl JobManager {
                 {
                     return Err(request_id_conflict());
                 }
-                return Ok(existing.clone());
+                return Ok(existing);
             }
             if let Some(task) = &job.local_project_task {
                 check_local_request_available(&mut store, &job.request_id)?;
@@ -1172,6 +1172,7 @@ impl JobManager {
             if agent.is_some() || bot.is_some() || job.local_project_task.is_some() {
                 super::command_recovery::ensure_none(&mut store)?;
             }
+            let jobs = store.active_jobs()?;
             if let Some(run_id) = job.session_run_id()
                 && let Some(active) = jobs.iter().find(|existing| {
                     !existing.terminal() && existing.session_run_id() == Some(run_id)
@@ -1301,12 +1302,46 @@ impl JobManager {
             .unwrap_or_else(|_| {
                 Err(YssError::new(ErrorCode::Io, "执行进程异常退出，请核对实际结果").into())
             });
-            if let Ok(mut store) = lock_store(&context.store)
-                && let Ok(Some(mut job)) = store.record::<JobRecord>("job", &id)
+            if let Some(job) = manager.finish_worker(&context, &result)
+                && job.kind == "agent"
             {
+                context.trace("jobFinished");
+                if job
+                    .result
+                    .as_ref()
+                    .is_some_and(|result| result["diffAvailable"] == true)
+                {
+                    context.trace("resultReady");
+                }
+            }
+            if let Ok(mut controls) = manager.controls.lock() {
+                controls.remove(&id);
+            }
+        });
+        self.handles
+            .lock()
+            .map_err(|_| YssError::new(ErrorCode::Io, "作业句柄失效"))?
+            .push(handle);
+        Ok(job)
+    }
+
+    fn finish_worker(
+        &self,
+        context: &JobContext,
+        result: &std::result::Result<Value, JobFailure>,
+    ) -> Option<JobRecord> {
+        for backoff in [Some(50), Some(150), None] {
+            let mut store = lock_store(&context.store).ok()?;
+            let outcome = (|| -> Result<Option<JobRecord>> {
+                let Some(mut job) = store.record::<JobRecord>("job", &context.id)? else {
+                    return Ok(None);
+                };
+                if job.terminal() {
+                    return Ok(Some(job));
+                }
                 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
                 let pending_recovery = super::command_recovery::unresolved(&mut store)
-                    .map(|records| records.iter().any(|record| record.job_id == id))
+                    .map(|records| records.iter().any(|record| record.job_id == context.id))
                     .unwrap_or(true);
                 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
                 let pending_recovery = false;
@@ -1317,7 +1352,7 @@ impl JobManager {
                         } else {
                             job.status = "completed".into();
                         }
-                        job.result = Some(value);
+                        job.result = Some(value.clone());
                     }
                     Err(JobFailure { error, result }) => {
                         job.status = match error.code {
@@ -1326,11 +1361,11 @@ impl JobManager {
                             _ => "failed",
                         }
                         .into();
-                        job.result = result;
+                        job.result = result.clone();
                         job.error = serde_json::to_value(error).ok();
                     }
                 }
-                if manager.stopping.is_cancelled() && job.status == "canceled" {
+                if self.stopping.is_cancelled() && job.status == "canceled" {
                     job.status = "interrupted".into();
                 }
                 // A canceled, failed or panicked worker may still own durable
@@ -1342,8 +1377,12 @@ impl JobManager {
                         json!({"code":"RECOVERY_REQUIRED", "message":"命令暂存待恢复，请保留现场并核对", "previousError":prior_error}),
                     );
                 }
-                let cleanup_pending = job.agent_host.is_some_and(AgentHost::is_acp)
-                    && store.has_record(GROK_CLEANUP_LEASE, &id).unwrap_or(true);
+                let cleanup_pending = job
+                    .agent_host
+                    .is_some_and(AgentHost::requires_guarded_cleanup)
+                    && store
+                        .has_record(GROK_CLEANUP_LEASE, &context.id)
+                        .unwrap_or(true);
                 if !pending_recovery
                     && let Some(error) = if cleanup_pending {
                         Some(grok_cleanup_error())
@@ -1364,30 +1403,35 @@ impl JobManager {
                     });
                 }
                 job.updated_at = now();
-                if job
-                    .persist_event(&mut store, "finished", &json!(job))
-                    .is_ok()
-                    && job.kind == "agent"
-                {
-                    context.trace("jobFinished");
-                    if job
-                        .result
-                        .as_ref()
-                        .is_some_and(|result| result["diffAvailable"] == true)
+                let payload = json!(job);
+                let after = store.last_event_id(&job.id)?;
+                match job.persist_event(&mut store, "finished", &payload) {
+                    Err(error)
+                        if error.code == ErrorCode::RecoveryRequired
+                            && store
+                                .confirmed_finished_event(&job.id, after, &payload)
+                                .unwrap_or(false) =>
                     {
-                        context.trace("resultReady");
+                        // This readback confirms this job, not the Store's ability to write.
+                        store.notify_job_finalization(&job.id, false);
                     }
+                    result => result?,
+                }
+                Ok(Some(job))
+            })();
+            match (outcome, backoff) {
+                (Ok(job), _) => return job,
+                (Err(error), Some(delay)) if error.code == ErrorCode::Locked => {
+                    drop(store);
+                    std::thread::sleep(Duration::from_millis(delay));
+                }
+                (Err(_), _) => {
+                    store.notify_job_finalization(&context.id, true);
+                    return None;
                 }
             }
-            if let Ok(mut controls) = manager.controls.lock() {
-                controls.remove(&id);
-            }
-        });
-        self.handles
-            .lock()
-            .map_err(|_| YssError::new(ErrorCode::Io, "作业句柄失效"))?
-            .push(handle);
-        Ok(job)
+        }
+        None
     }
 
     pub fn cancel(&self, id: &str) -> Result<JobRecord> {
@@ -1401,7 +1445,10 @@ impl JobManager {
             control.changed.notify_all();
             let mut store = lock_store(&self.store)?;
             if let Some(mut job) = store.record::<JobRecord>("job", id)?
-                && (job.kind == "bot" || job.agent_host.is_some_and(AgentHost::is_acp))
+                && (job.kind == "bot"
+                    || job
+                        .agent_host
+                        .is_some_and(AgentHost::requires_guarded_cleanup))
                 && !job.terminal()
                 && job.status != "stopping"
             {

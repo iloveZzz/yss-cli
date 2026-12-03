@@ -29,7 +29,7 @@ export const progressLabels: Record<Progress, string> = {
 export const validityLabels: Record<Validity, string> = {
   current: '有效',
   unverified: '待核实',
-  needsSync: '待更新',
+  needsSync: '待核实',
   needsReview: '需复核'
 }
 export const roleLabels: Record<ParticipantRole, string> = {
@@ -40,7 +40,7 @@ export const roleLabels: Record<ParticipantRole, string> = {
 }
 export const sourceLabels: Record<ProgressSource, string> = {
   unmarked: '尚无依据',
-  evidence: '自动依据',
+  evidence: '进展报告',
   content: '内容确认',
   manual: '人工更正',
   goal: '交付目标',
@@ -53,7 +53,6 @@ export const attentionLabels: Record<string, string> = {
   manualOverride: '人工更正',
   blocked: '受阻',
   unverified: '未核实',
-  needsSync: '证据待更新',
   needsReview: '需复核',
   conflict: '有冲突'
 }
@@ -242,22 +241,6 @@ export interface StageSummary {
   versions: ProjectVersion[]
   overrideRecord: OverrideRecord | null
 }
-export interface EvidenceSync {
-  stage: Stage
-  projectId?: string
-  projectName?: string
-  role?: ParticipantRole
-  reportId?: string
-  recordedAt?: string
-  reason: string
-  paths: string[]
-  nextAction: string
-}
-
-export function evidenceSyncKey(evidence: EvidenceSync) {
-  return [evidence.stage, evidence.projectId, evidence.role, evidence.reportId].join(':')
-}
-
 export interface ProgressSummary {
   remoteIssue?: RemoteRound | null
   roundId?: string | null
@@ -266,7 +249,6 @@ export interface ProgressSummary {
   lastDelivery?: DecisionRecord
   materialReview?: boolean
   completion?: { completed: number; total: number }
-  syncEvidence?: EvidenceSync[]
   cancellation?: GoalCancellation
   goal: GoalRecord | null
   goalVersion: string | null
@@ -315,7 +297,7 @@ export function stageState(stage: StageSummary, autoConfirmableStages?: Stage[])
   if (stage.validity !== 'current') return validityLabels[stage.validity]
   if (stage.progress === 'done' || stage.progress === 'skipped') {
     if (stage.confirmationRequired && !stage.confirmation) {
-      return autoConfirmableStages?.includes(stage.stage) ? '待自动核实' : '待补证据'
+      return autoConfirmableStages?.includes(stage.stage) ? '待自动核实' : '待确认'
     }
     if (stage.confirmation?.origin === 'automatic') return '已自动核实'
   }

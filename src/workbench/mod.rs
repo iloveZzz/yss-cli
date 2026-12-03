@@ -18,6 +18,7 @@ pub mod session;
 pub mod sources;
 pub(crate) mod sqlite;
 pub(crate) mod status;
+mod storage_maintenance;
 pub(crate) mod storage_migration;
 pub mod store;
 mod sync;
@@ -46,6 +47,7 @@ mod ci_job;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[allow(dead_code)]
 mod command_recovery;
+pub mod desktop_protocol;
 mod dsh;
 pub mod engineering;
 mod grok;

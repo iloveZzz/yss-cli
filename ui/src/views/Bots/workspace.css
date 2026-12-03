@@ -2,13 +2,34 @@
   --bot-gap: 12px;
   --bot-padding: clamp(12px, 2.5vw, 30px);
   --bot-width: min(740px, calc(100% - 2 * var(--bot-padding)));
-  gap: var(--bot-gap);
+  grid-template-rows: auto minmax(0, 1fr);
+  column-gap: var(--bot-gap);
 }
-.bot-workbench[data-history="false"] { gap: 0; }
+.bot-workbench[data-history="false"] { column-gap: 0; }
 .bot-workbench[data-settings="true"] { grid-template-columns: var(--history-width) minmax(0, 1fr) clamp(290px, 24vw, 360px); }
-.bot-stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 10px 10px 8px 0; }
-.bot-top { flex: none; margin: 0; }
-.bot-top button[aria-label="会话操作"] { width: auto; padding-inline: 9px; }
+.bot-workbench > .bot-stage { grid-row: 2; padding: 0 10px 8px 0; }
+.pi-bar.bot-top {
+  --bot-top-target: 34px;
+  grid-column: 2 / -1;
+  grid-row: 1;
+  flex-wrap: wrap;
+  min-block-size: 56px;
+  margin: 10px 10px 0 0;
+  padding-block: 5px;
+}
+.bot-top-leading, .bot-top-actions { display: flex; align-items: center; gap: 6px; }
+.bot-top-leading { flex: 1 1 12rem; min-inline-size: 0; gap: 8px; }
+.bot-top-actions { flex-wrap: wrap; justify-content: end; max-inline-size: 100%; margin-inline-start: auto; }
+.bot-top .bot-stacked-avatars > img { inline-size: 100%; block-size: 100%; }
+.bot-top .pi-bar-copy > span { font-size: 12px; line-height: 1.25; }
+.bot-top [data-slot="button"][data-size] {
+  min-block-size: var(--bot-top-target);
+  min-inline-size: var(--bot-top-target);
+  block-size: auto;
+  inline-size: auto;
+}
+.bot-top [data-slot="button"][data-size="icon"] { inline-size: var(--bot-top-target); }
+.bot-top [data-slot="button"][data-size="sm"] { padding-inline: 10px; }
 .bot-navigation, .bot-settings {
   margin-block: 10px;
   min-width: 0;
@@ -19,6 +40,7 @@
   box-shadow: var(--pi-panel-shadow);
 }
 .bot-navigation { margin-inline-start: 10px; display: flex; flex-direction: column; }
+.bot-workbench > .bot-navigation { grid-column: 1; grid-row: 1 / -1; }
 .bot-nav-head { display: flex; align-items: center; justify-content: space-between; padding: 13px 12px 9px; gap: 6px; }
 .bot-nav-head h2 { margin: 0; font-size: 15px; font-weight: 660; }
 .bot-nav-search { margin: 0 11px 9px; }
@@ -71,7 +93,7 @@
 .bot-input textarea { min-height: 54px; max-height: 30vh; resize: none; }
 .bot-composer-tools { flex-wrap: wrap; min-width: 0; }
 
-.bot-settings { grid-column: 3; grid-row: 1; margin-inline-end: 10px; overflow: auto; overscroll-behavior: contain; }
+.bot-settings { grid-column: 3; grid-row: 2; margin-inline-end: 10px; overflow: auto; overscroll-behavior: contain; }
 .bot-settings-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 15px; overflow: auto; }
 .bot-settings-title { margin: 0; padding-inline-end: 24px; font-size: 16px; font-weight: 660; }
 .bot-settings-form, .bot-settings-history, .bot-fields, .bot-fields > div { display: grid; gap: 10px; min-width: 0; }
@@ -144,11 +166,13 @@
 .bot-trace-legend li:nth-child(4)::before { background: #b63145; }
 
 @media (width < 960px) {
-  .bot-stage { padding-inline: 8px; }
+  .bot-workbench > .bot-stage { padding-inline: 8px; }
+  .pi-bar.bot-top { grid-column: 1; margin-inline: 8px; }
+}
+@media (width < 600px), (pointer: coarse) {
+  .pi-bar.bot-top { --bot-top-target: 44px; }
 }
 @media (width < 700px) {
-  .bot-top h1 { font-size: 17px; }
-  .bot-top { gap: 4px; }
   .bot-composer, .bot-messages { width: min(100%, var(--bot-width)); }
   .bot-input textarea, .bot-fields input, .bot-fields textarea, .bot-question textarea { font-size: 16px; }
   .bot-question button, .bot-member, .bot-trace-steps button { min-height: 44px; }

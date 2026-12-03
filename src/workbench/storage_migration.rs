@@ -34,7 +34,7 @@ pub(crate) enum MigrationSource {
         sha256: String,
     },
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct StorageMarker {
     pub schema_version: u32,
@@ -85,6 +85,20 @@ impl StorageMarker {
             },
         }
     }
+    pub(crate) fn active_snapshot(&self, root: &Root) -> Result<FileSnapshot> {
+        let file = root.read_checked(&RelPath::new("state.json")?, MARKER_LIMIT)?;
+        let observed: Self = codec::decode_json(
+            &file.bytes,
+            Limits {
+                bytes: MARKER_LIMIT,
+                ..Limits::manifest()
+            },
+        )?;
+        if self.phase != MigrationPhase::Active || observed != *self {
+            return Err(recovery("存储标记在操作期间改变"));
+        }
+        Ok(file.snapshot)
+    }
     fn validate(&self) -> Result<()> {
         if self.schema_version != 0
             || self.marker_version != 1
@@ -114,6 +128,19 @@ impl StorageMarker {
         }
         Ok(())
     }
+}
+pub(super) fn revalidate_active_snapshot(root: &Root, expected: &FileSnapshot) -> Result<()> {
+    if root
+        .read_checked(&RelPath::new("state.json")?, MARKER_LIMIT)?
+        .snapshot
+        != *expected
+    {
+        return Err(YssError::new(
+            ErrorCode::ConcurrentChange,
+            "存储标记已改变，请重启核实",
+        ));
+    }
+    Ok(())
 }
 pub(crate) fn probe(data_dir: &Path) -> Result<StorageState> {
     let path = store::resolve_data_dir(Some(data_dir))?;

@@ -2,7 +2,7 @@
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
 import { Checkbox } from '@/components/ui/checkbox'
-import { computed, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -11,6 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Input } from '@/components/ui/input'
 import ModalDialog from '@/components/ModalDialog.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
+import LoadingRegion from '@/components/LoadingRegion.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import ProgressSummary from '@/components/ProgressSummary.vue'
@@ -49,6 +50,20 @@ const workbench = provideSpecDetailWorkbench(() =>
   typeof route.params.specId === 'string' ? route.params.specId : undefined
 )
 const { snapshot, submit, sourceState, loading: snapshotLoading, error: snapshotError, refresh } = workbench
+const detailHeading = useTemplateRef<InstanceType<typeof WorkbenchBreadcrumb>>('detail-heading')
+const detailRetry = useTemplateRef<InstanceType<typeof Button>>('detail-retry')
+
+async function retryDetail(event: MouseEvent) {
+  const specId = route.params.specId
+  const returnFocus = document.activeElement === event.currentTarget
+  const recovered = await refresh()
+  if (!returnFocus || route.params.specId !== specId) return
+  await nextTick()
+  if (document.activeElement !== document.body) return
+  if (recovered) detailHeading.value?.focus({ preventScroll: true })
+  else detailRetry.value?.$el.focus({ preventScroll: true })
+}
+
 const stageDirty = shallowRef(false)
 const questionDirty = shallowRef(false)
 const lifecycleDirty = shallowRef(false)
@@ -290,367 +305,368 @@ async function copyPath(path: string) {
 }
 </script>
 <template>
-  <template v-if="spec">
-    <div class="page-heading spec-detail-heading">
-      <div>
-        <WorkbenchBreadcrumb :title="spec.record.title" v-bind="breadcrumb" />
-        <div class="inline-meta">
-          <Badge variant="secondary">{{ contentStatuses[spec.content.status] }}</Badge>
-          <Button v-if="specHome" type="button" variant="ghost" size="sm" @click="selectHome(specHome.id)">
-            {{ homeName(specHome) }}<span v-if="selectedHomeId !== specHome.id"> · 进入 Home</span>
-          </Button>
-          <span v-if="!spec.record.active">已停用</span>
-          <span v-if="dirty" class="warning-text">有未保存修改</span>
-        </div>
-        <p class="spec-origin">
-          <RouterLink :to="`/projects/${spec.record.projectId}`">
-            {{ project?.record.name ?? '未知工程' }}
-          </RouterLink>
-          <code>{{ spec.record.sourcePath }}</code>
-          <Button
-            type="button"
-            variant="ghost"
-            title="复制主规格完整路径"
-            @click="copyPath(spec.record.sourcePath)"
-          >
-            复制路径
-          </Button>
-        </p>
-      </div>
-      <div class="inline-actions">
-        <Button variant="outline" as-child>
-          <RouterLink :to="{ name: 'pi-workspace', params: { specId: spec.record.id }, query: { stage: launchStage, homeScope: specHome?.id } }">运行 AI Agent</RouterLink>
-        </Button>
-        <Button
-          v-if="
-            draft &&
-            (dirty || showEditor)
-          "
-          :disabled="editBusy || !dirty"
-          @click="save"
-        >
-          <LoadingIndicator :active="savingSpec" />
-          {{ savingSpec ? '正在保存…' : '保存修改' }}
-        </Button>
-      </div>
-    </div>
-    <ProgressSummary v-if="tab !== 'lifecycle' || !waitingForSharedGoal || progress?.goalVersion" :progress="progress" :target="progress?.goal?.target" :shared="sharedRound" />
-    <Alert v-if="snapshotError" role="alert" class="notice error">
-      {{ snapshotError }}
-      <span v-if="progress?.lastVerifiedAt">上次核实 {{ dateLabel(progress.lastVerifiedAt) }}。</span>
-      <Button variant="outline" :disabled="snapshotLoading" @click="refresh()">重试</Button>
-    </Alert>
-    <p v-else-if="sourceState?.verification === 'pending' || sourceState?.verification === 'stale'" role="status" class="notice">
-      {{ progress?.lastVerifiedAt ? `正在核对，暂显示上次核实结果（${dateLabel(progress.lastVerifiedAt)}）。` : '进度待核实。' }}
-    </p>
-    <Tabs :model-value="tab" :unmount-on-hide="false" @update:model-value="tab = String($event)">
-      <TabsList class="tabs" aria-label="Spec 内容" moving-indicator>
-        <TabsTrigger v-for="item in tabs" :key="item.id" :value="item.id">
-          {{ item.label }}
-        </TabsTrigger>
-      </TabsList>
-      <p v-if="copyNotice" role="status" class="copy-path-notice">{{ copyNotice }}</p>
-      <div
-        v-if="reminders.some((item) => item.count)"
-        class="content-reminder-links"
-      >
-        <Button
-          v-for="item in reminders.filter((item) => item.count)"
-          :key="item.id"
-          variant="ghost"
-          @click="setQuery({ tab: 'content', category: item.id, questionId: undefined })"
-        >
-          {{ item.label }}{{ item.id === 'ready' ? '' : ` ${item.count}` }}
-        </Button>
-      </div>
-      <DraftNotice
-        v-if="draft && !initializing && !savingSpec"
-        :status="drafts.status.value"
-        :error="drafts.error.value"
-        :drafts="recoverableDrafts"
-        :conflict="recoveryConflict"
-        @merge="drafts.mergeRecovered"
-        @cancel-recovery="cancelRecovery"
-        @restore="restoreDraft"
-        @discard="drafts.discard"
-      />
-      <ConflictResolver
-        v-if="conflict && draft"
-        :base="conflict.base"
-        :local="draft"
-        :current="conflict.current"
-        @resolve="resolveConflict"
-        @close="clearConflict"
-      />
-      <Alert v-if="error" role="alert" class="notice error">
-        {{ error }}
-        <Button v-if="showEditor && !draft" variant="outline" @click="reload">重新读取</Button>
-      </Alert>
-      <p v-if="notice" role="status" class="notice">{{ notice }}</p>
-      <TabsContent value="overview" as="section">
-        <Alert v-if="!spec.record.active || !sourceUsable || spec.sourceProblem" class="notice warning">
-          <h2 ref="source-diagnostic" tabindex="-1">{{ !spec.record.active ? '登记已停用' : '来源待处理' }}</h2>
-          <p v-if="!sourceUsable || spec.sourceProblem" class="break-all">
-            {{ spec.sourceProblem?.resourcePath || spec.record.sourcePath }} · {{ spec.sourceProblem?.message || spec.sourceMessage || spec.content.metadataError ||
-              (spec.sourceHealth === 'available' ? '规格内容待核实' : healthLabels[spec.sourceHealth]) }}
-          </p>
-          <p v-if="spec.content.metadataError" class="muted">修正规格元数据后重新读取。</p>
-          <div class="inline-actions">
-            <Button v-if="spec.sourceProblem?.resourcePath" type="button" variant="outline"
-              @click="setQuery({ tab: 'resources', resource: spec.sourceProblem.resourcePath, focus: undefined })">
-              查看关联资源
+  <LoadingRegion :loading="snapshotLoading && !spec" variant="spec-detail" :rows="5" label="正在读取 Spec 详情…">
+    <template v-if="spec">
+      <div class="page-heading spec-detail-heading">
+        <div>
+          <WorkbenchBreadcrumb ref="detail-heading" :title="spec.record.title" v-bind="breadcrumb" />
+          <div class="inline-meta">
+            <Badge variant="secondary">{{ contentStatuses[spec.content.status] }}</Badge>
+            <Button v-if="specHome" type="button" variant="ghost" size="sm" @click="selectHome(specHome.id)">
+              {{ homeName(specHome) }}<span v-if="selectedHomeId !== specHome.id"> · 进入 Home</span>
             </Button>
-            <Button v-if="!spec.record.active || spec.sourceHealth !== 'available'" type="button" variant="outline" @click="tab = 'settings'">
-              {{ spec.record.active ? '核对登记路径' : '打开设置以恢复登记' }}
-            </Button>
-            <Button type="button" variant="ghost" :disabled="snapshotLoading" @click="refresh()">重新读取来源</Button>
+            <span v-if="!spec.record.active">已停用</span>
+            <span v-if="dirty" class="warning-text">有未保存修改</span>
           </div>
-        </Alert>
-        <div class="notice source-strip" :class="{ warning: spec.sourceHealth !== 'available' }">
-          <span>{{ healthLabels[spec.sourceHealth] }}</span>
-          <span>文件修改 {{ dateLabel(spec.sourceModifiedAt) }}</span>
-        </div>
-        <div v-if="spec.resources.length" class="resource-shortcuts">
-          <strong>一并阅读</strong>
-          <template v-for="(resource, index) in spec.resources" :key="index">
-            <a
-              v-if="resource.record.targetType === 'web' && isWebLink(resource.record.target)"
-              :href="resource.record.target"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {{ resource.record.label }} ↗
-            </a>
-            <Button v-else variant="outline" @click="openResource(resource.record.target)">
-              {{ resource.record.label }}
-            </Button>
-          </template>
-        </div>
-        <div v-if="adopted" class="mb-3 flex flex-wrap items-center gap-2 rounded-md border p-3 text-sm">
-          <span>本轮采用版本 · {{ adopted.slice(0, 12) }}</span>
-          <span v-if="adoptedLoading" role="status">正在读取采用正文</span>
-          <span v-if="adoptedProblem" role="alert">{{ adoptedProblem }}。当前材料版本 {{ spec.content.artifactDigest?.slice(0, 12) ?? '待核对' }}。</span>
-          <Button variant="link" size="sm" @click="setQuery({ tab: 'lifecycle', adopted: undefined })">返回对应轮次</Button>
-        </div>
-        <SourcePreview
-          v-if="!adoptedLoading"
-          :spec-id="spec.record.id"
-          :source-path="spec.record.sourcePath"
-          :supplied="adoptedDocument"
-          :fragment="sourceSection"
-          :active="tab === 'overview'"
-          @navigate="openResource"
-          @position="setQuery({ section: $event })"
-        />
-      </TabsContent>
-      <TabsContent value="content" as="section">
-        <ContentPanel
-          v-if="tab === 'content' || questionDirty"
-          :key="spec.record.id"
-          :spec-id="spec.record.id"
-          :source-path="spec.record.sourcePath"
-          :project-root="project?.record.rootPath"
-          :content="spec.content"
-          :focus-materials="tab === 'content' && route.query.focus === 'materials'"
-          :confirm-leave="allowLeave"
-          @dirty="questionDirty = $event"
-        />
-      </TabsContent>
-      <TabsContent value="lifecycle" as="section">
-        <LifecycleIssue
-          v-if="tab === 'lifecycle'"
-          :spec-id="spec.record.id"
-          :project-id="spec.record.projectId"
-          :progress="progress"
-          :round="remoteRound"
-          :issue-source="issueSource"
-          :issue-number="issueNumber"
-          :enabled="spec.record.active && project?.record.active === true && sourceUsable"
-          @refresh="refresh"
-          @round="setQuery({ round: $event, issueSource: undefined, issueNumber: undefined, adopted: undefined })"
-          @adopted="setQuery({ tab: undefined, adopted: $event })"
-          @permission="remoteCanWrite = $event"
-          @outcome="remoteOutcome = $event"
-          @observed="sharedRound = $event"
-        />
-        <LifecycleOverview
-          v-if="tab === 'lifecycle' && !historicalRound && !remoteOnly || lifecycleDirty"
-          :key="spec.record.id"
-          :active="tab === 'lifecycle'"
-          :spec-id="spec.record.id"
-          :project-id="spec.record.projectId"
-          :spec-digest="spec.content.artifactDigest"
-          :registration-active="spec.record.active && project?.record.active !== false"
-          :source-usable="sourceUsable"
-          :remote-can-write="remoteCanWrite"
-          :remote-outcome="remoteOutcome"
-          :progress="progress"
-          :waiting-for-shared-goal="waitingForSharedGoal"
-          :initial-stage="selectedStage"
-          :stage-focus="stageFocus"
-          :confirm-leave="allowLeave"
-          @select="setQuery({ stage: $event, focus: undefined })"
-          @focused="stageFocus = undefined"
-          @dirty="lifecycleDirty = $event"
-          @saved="refresh()"
-          @confirm-content="tab = 'content'"
-        />
-        <Collapsible
-          v-if="tab === 'lifecycle'"
-          v-model:open="legacyLifecycleOpen"
-          class="personal-lifecycle"
-        >
-          <CollapsibleTrigger>{{ issueManaged || historicalRound ? '切换前的 Git 同步记录' : 'Git 分支同步' }}</CollapsibleTrigger>
-          <CollapsibleContent>
-            <LifecycleSync
-              :spec-id="spec.record.id"
-              :round="remoteRound"
-              :refresh-key="[snapshot?.revision, progress?.evidenceDigest, progress?.status].join(':')"
-              :enabled="!issueManaged && !historicalRound && spec.record.active && project?.record.active === true && sourceUsable"
-              :archived="issueManaged || historicalRound"
-              @refresh="refresh"
-              @waiting="waitingForSharedGoal = $event && !issueManaged"
-            />
-          </CollapsibleContent>
-        </Collapsible>
-        <Collapsible
-          v-model:open="personalLifecycleOpen"
-          class="personal-lifecycle"
-          :unmount-on-hide="false"
-        >
-          <CollapsibleTrigger>个人阶段记录</CollapsibleTrigger>
-          <CollapsibleContent>
-            <LifecyclePanel
-              v-if="(tab === 'lifecycle' && personalLifecycleOpen) || stageDirty"
-              :key="spec.record.id"
-              :spec-id="spec.record.id"
-              :initial-stage="selectedStage ?? progress?.primaryStage"
-              :confirm-leave="allowLeave"
-              @select="setQuery({ stage: $event })"
-              @dirty="stageDirty = $event"
-            />
-          </CollapsibleContent>
-        </Collapsible>
-      </TabsContent>
-      <TabsContent value="resources" as="section">
-        <div class="platform-section">
-          <div class="section-heading">
-            <h2>关联资源</h2>
-            <Button variant="outline" :disabled="editBusy" @click="syncResources">
-              <LoadingIndicator :active="syncingResources" />
-              {{ syncingResources ? '正在同步…' : '同步主规格关联' }}
-            </Button>
-          </div>
-          <Alert v-if="syncError" role="alert" class="notice error">{{ syncError }}</Alert>
-          <ResourceList :resources="spec.resources" :focused-path="focusedResource" @open="openResource" @copy="copyPath" />
-          <div class="resource-edit-toggle">
+          <p class="spec-origin">
+            <RouterLink :to="`/projects/${spec.record.projectId}`">
+              {{ project?.record.name ?? '未知工程' }}
+            </RouterLink>
+            <code>{{ spec.record.sourcePath }}</code>
             <Button
               type="button"
-              variant="outline"
-              :aria-expanded="resourceEdit"
-              @click="resourceEdit = !resourceEdit"
+              variant="ghost"
+              title="复制主规格完整路径"
+              @click="copyPath(spec.record.sourcePath)"
             >
-              {{ resourceEdit ? '收起个人资源编辑' : '编辑个人资源' }}
+              复制路径
             </Button>
-            <span class="muted">个人补充与主规格关联一同展示。</span>
-          </div>
+          </p>
         </div>
-        <LoadingSkeleton v-if="tab === 'resources' && resourceEdit && initializing" variant="form" :rows="3" label="正在准备个人资源…" />
-        <form
-          v-else-if="resourceEdit && draft && !recoveryConflict"
-          class="platform-section form-stack"
-          aria-label="编辑个人资源"
-          @submit.prevent="save"
+        <div class="inline-actions">
+          <Button variant="outline" as-child>
+            <RouterLink :to="{ name: 'pi-workspace', params: { specId: spec.record.id }, query: { stage: launchStage, homeScope: specHome?.id } }">运行 AI Agent</RouterLink>
+          </Button>
+          <Button
+            v-if="
+              draft &&
+              (dirty || showEditor)
+            "
+            :disabled="editBusy || !dirty"
+            @click="save"
+          >
+            <LoadingIndicator :active="savingSpec" />
+            {{ savingSpec ? '正在保存…' : '保存修改' }}
+          </Button>
+        </div>
+      </div>
+      <ProgressSummary v-if="tab !== 'lifecycle' || !waitingForSharedGoal || progress?.goalVersion" :progress="progress" :target="progress?.goal?.target" :shared="sharedRound" />
+      <Alert v-if="snapshotError" role="alert" class="notice error">
+        {{ snapshotError }}
+        <span v-if="progress?.lastVerifiedAt">上次核实 {{ dateLabel(progress.lastVerifiedAt) }}。</span>
+        <Button variant="outline" :disabled="snapshotLoading" @click="refresh()">重试</Button>
+      </Alert>
+      <p v-else-if="sourceState?.verification === 'pending' || sourceState?.verification === 'stale'" role="status" class="notice">
+        {{ progress?.lastVerifiedAt ? `正在核对，暂显示上次核实结果（${dateLabel(progress.lastVerifiedAt)}）。` : '进度待核实。' }}
+      </p>
+      <Tabs :model-value="tab" :unmount-on-hide="false" @update:model-value="tab = String($event)">
+        <TabsList class="tabs" aria-label="Spec 内容" moving-indicator>
+          <TabsTrigger v-for="item in tabs" :key="item.id" :value="item.id">
+            {{ item.label }}
+          </TabsTrigger>
+        </TabsList>
+        <p v-if="copyNotice" role="status" class="copy-path-notice">{{ copyNotice }}</p>
+        <div
+          v-if="reminders.some((item) => item.count)"
+          class="content-reminder-links"
         >
-          <ResourceEditor v-model="draft.resources" />
-          <div class="form-actions">
-            <Button :disabled="editBusy || !dirty">
-              <LoadingIndicator :active="savingSpec" />
-              {{ savingSpec ? '正在保存…' : '保存个人资源' }}
-            </Button>
+          <Button
+            v-for="item in reminders.filter((item) => item.count)"
+            :key="item.id"
+            variant="ghost"
+            @click="setQuery({ tab: 'content', category: item.id, questionId: undefined })"
+          >
+            {{ item.label }}{{ item.id === 'ready' ? '' : ` ${item.count}` }}
+          </Button>
+        </div>
+        <DraftNotice
+          v-if="draft && !initializing && !savingSpec"
+          :status="drafts.status.value"
+          :error="drafts.error.value"
+          :drafts="recoverableDrafts"
+          :conflict="recoveryConflict"
+          @merge="drafts.mergeRecovered"
+          @cancel-recovery="cancelRecovery"
+          @restore="restoreDraft"
+          @discard="drafts.discard"
+        />
+        <ConflictResolver
+          v-if="conflict && draft"
+          :base="conflict.base"
+          :local="draft"
+          :current="conflict.current"
+          @resolve="resolveConflict"
+          @close="clearConflict"
+        />
+        <Alert v-if="error" role="alert" class="notice error">
+          {{ error }}
+          <Button v-if="showEditor && !draft" variant="outline" @click="reload">重新读取</Button>
+        </Alert>
+        <p v-if="notice" role="status" class="notice">{{ notice }}</p>
+        <TabsContent value="overview" as="section">
+          <Alert v-if="!spec.record.active || !sourceUsable || spec.sourceProblem" class="notice warning">
+            <h2 ref="source-diagnostic" tabindex="-1">{{ !spec.record.active ? '登记已停用' : '来源待处理' }}</h2>
+            <p v-if="!sourceUsable || spec.sourceProblem" class="break-all">
+              {{ spec.sourceProblem?.resourcePath || spec.record.sourcePath }} · {{ spec.sourceProblem?.message || spec.sourceMessage || spec.content.metadataError ||
+                (spec.sourceHealth === 'available' ? '规格内容待核实' : healthLabels[spec.sourceHealth]) }}
+            </p>
+            <p v-if="spec.content.metadataError" class="muted">修正规格元数据后重新读取。</p>
+            <div class="inline-actions">
+              <Button v-if="spec.sourceProblem?.resourcePath" type="button" variant="outline"
+                @click="setQuery({ tab: 'resources', resource: spec.sourceProblem.resourcePath, focus: undefined })">
+                查看关联资源
+              </Button>
+              <Button v-if="!spec.record.active || spec.sourceHealth !== 'available'" type="button" variant="outline" @click="tab = 'settings'">
+                {{ spec.record.active ? '核对登记路径' : '打开设置以恢复登记' }}
+              </Button>
+              <Button type="button" variant="ghost" :disabled="snapshotLoading" @click="refresh()">重新读取来源</Button>
+            </div>
+          </Alert>
+          <div class="notice source-strip" :class="{ warning: spec.sourceHealth !== 'available' }">
+            <span>{{ healthLabels[spec.sourceHealth] }}</span>
+            <span>文件修改 {{ dateLabel(spec.sourceModifiedAt) }}</span>
           </div>
-        </form>
-      </TabsContent>
-      <TabsContent value="development" as="section">
-        <ExternalLinks v-if="tab === 'development'" :project-id="spec.record.projectId" :spec-id="spec.record.id" />
-      </TabsContent>
-      <TabsContent value="history" as="section">
-        <PagedHistory v-if="tab === 'history'" :spec-id="spec.record.id" />
-      </TabsContent>
-      <TabsContent value="settings" as="section">
-        <LoadingSkeleton v-if="initializing && tab === 'settings'" variant="form" :rows="3" label="正在读取关联设置…" />
-        <form
-          v-else-if="draft && !recoveryConflict"
-          class="platform-section form-stack"
-          aria-label="Spec 关联设置"
-          @submit.prevent="save"
-        >
-          <h2>关联设置</h2>
-          <label>
-            标题
-            <Input v-model="draft.title" name="title" required />
-          </label>
-          <label>
-            主规格相对路径
-            <Input v-model="draft.sourcePath" name="sourcePath" required spellcheck="false" />
-          </label>
-          <Collapsible class="settings-help">
-            <CollapsibleTrigger>主规格移动后如何处理</CollapsibleTrigger>
+          <div v-if="spec.resources.length" class="resource-shortcuts">
+            <strong>一并阅读</strong>
+            <template v-for="(resource, index) in spec.resources" :key="index">
+              <a
+                v-if="resource.record.targetType === 'web' && isWebLink(resource.record.target)"
+                :href="resource.record.target"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {{ resource.record.label }} ↗
+              </a>
+              <Button v-else variant="outline" @click="openResource(resource.record.target)">
+                {{ resource.record.label }}
+              </Button>
+            </template>
+          </div>
+          <div v-if="adopted" class="mb-3 flex flex-wrap items-center gap-2 rounded-md border p-3 text-sm">
+            <span>本轮采用版本 · {{ adopted.slice(0, 12) }}</span>
+            <span v-if="adoptedLoading" role="status">正在读取采用正文</span>
+            <span v-if="adoptedProblem" role="alert">{{ adoptedProblem }}。当前材料版本 {{ spec.content.artifactDigest?.slice(0, 12) ?? '待核对' }}。</span>
+            <Button variant="link" size="sm" @click="setQuery({ tab: 'lifecycle', adopted: undefined })">返回对应轮次</Button>
+          </div>
+          <SourcePreview
+            v-if="!adoptedLoading"
+            :spec-id="spec.record.id"
+            :source-path="spec.record.sourcePath"
+            :supplied="adoptedDocument"
+            :fragment="sourceSection"
+            :active="tab === 'overview'"
+            @navigate="openResource"
+            @position="setQuery({ section: $event })"
+          />
+        </TabsContent>
+        <TabsContent value="content" as="section">
+          <ContentPanel
+            v-if="tab === 'content' || questionDirty"
+            :key="spec.record.id"
+            :spec-id="spec.record.id"
+            :source-path="spec.record.sourcePath"
+            :project-root="project?.record.rootPath"
+            :content="spec.content"
+            :focus-materials="tab === 'content' && route.query.focus === 'materials'"
+            :confirm-leave="allowLeave"
+            @dirty="questionDirty = $event"
+          />
+        </TabsContent>
+        <TabsContent value="lifecycle" as="section">
+          <LifecycleIssue
+            v-if="tab === 'lifecycle'"
+            :spec-id="spec.record.id"
+            :project-id="spec.record.projectId"
+            :progress="progress"
+            :round="remoteRound"
+            :issue-source="issueSource"
+            :issue-number="issueNumber"
+            :enabled="spec.record.active && project?.record.active === true && sourceUsable"
+            @refresh="refresh"
+            @round="setQuery({ round: $event, issueSource: undefined, issueNumber: undefined, adopted: undefined })"
+            @adopted="setQuery({ tab: undefined, adopted: $event })"
+            @permission="remoteCanWrite = $event"
+            @outcome="remoteOutcome = $event"
+            @observed="sharedRound = $event"
+          />
+          <LifecycleOverview
+            v-if="tab === 'lifecycle' && !historicalRound && !remoteOnly || lifecycleDirty"
+            :key="spec.record.id"
+            :active="tab === 'lifecycle'"
+            :spec-id="spec.record.id"
+            :project-id="spec.record.projectId"
+            :spec-digest="spec.content.artifactDigest"
+            :registration-active="spec.record.active && project?.record.active !== false"
+            :source-usable="sourceUsable"
+            :remote-can-write="remoteCanWrite"
+            :remote-outcome="remoteOutcome"
+            :progress="progress"
+            :waiting-for-shared-goal="waitingForSharedGoal"
+            :initial-stage="selectedStage"
+            :stage-focus="stageFocus"
+            :confirm-leave="allowLeave"
+            @select="setQuery({ stage: $event, focus: undefined })"
+            @focused="stageFocus = undefined"
+            @dirty="lifecycleDirty = $event"
+            @saved="refresh()"
+            @confirm-content="tab = 'content'"
+          />
+          <Collapsible
+            v-if="tab === 'lifecycle'"
+            v-model:open="legacyLifecycleOpen"
+            class="personal-lifecycle"
+          >
+            <CollapsibleTrigger>{{ issueManaged || historicalRound ? '切换前的 Git 同步记录' : 'Git 分支同步' }}</CollapsibleTrigger>
             <CollapsibleContent>
-              <p class="muted">文件移动后在这里更新路径，保留当前 Spec 身份与历史。</p>
+              <LifecycleSync
+                :spec-id="spec.record.id"
+                :round="remoteRound"
+                :refresh-key="[snapshot?.revision, progress?.evidenceDigest, progress?.status].join(':')"
+                :enabled="!issueManaged && !historicalRound && spec.record.active && project?.record.active === true && sourceUsable"
+                :archived="issueManaged || historicalRound"
+                @refresh="refresh"
+                @waiting="waitingForSharedGoal = $event && !issueManaged"
+              />
             </CollapsibleContent>
           </Collapsible>
-          <label class="check-label">
-            <Checkbox :model-value="draft.active" @update:model-value="draft.active = $event === true" name="active" />
-            启用此 Spec
-          </label>
-          <div class="form-actions">
-            <Button :disabled="editBusy || !dirty">
-              <LoadingIndicator :active="savingSpec" />
-              {{ savingSpec ? '正在保存…' : '保存设置' }}
-            </Button>
+          <Collapsible
+            v-model:open="personalLifecycleOpen"
+            class="personal-lifecycle"
+            :unmount-on-hide="false"
+          >
+            <CollapsibleTrigger>个人阶段记录</CollapsibleTrigger>
+            <CollapsibleContent>
+              <LifecyclePanel
+                v-if="(tab === 'lifecycle' && personalLifecycleOpen) || stageDirty"
+                :key="spec.record.id"
+                :spec-id="spec.record.id"
+                :initial-stage="selectedStage ?? progress?.primaryStage"
+                :confirm-leave="allowLeave"
+                @select="setQuery({ stage: $event })"
+                @dirty="stageDirty = $event"
+              />
+            </CollapsibleContent>
+          </Collapsible>
+        </TabsContent>
+        <TabsContent value="resources" as="section">
+          <div class="platform-section">
+            <div class="section-heading">
+              <h2>关联资源</h2>
+              <Button variant="outline" :disabled="editBusy" @click="syncResources">
+                <LoadingIndicator :active="syncingResources" />
+                {{ syncingResources ? '正在同步…' : '同步主规格关联' }}
+              </Button>
+            </div>
+            <Alert v-if="syncError" role="alert" class="notice error">{{ syncError }}</Alert>
+            <ResourceList :resources="spec.resources" :focused-path="focusedResource" @open="openResource" @copy="copyPath" />
+            <div class="resource-edit-toggle">
+              <Button
+                type="button"
+                variant="outline"
+                :aria-expanded="resourceEdit"
+                @click="resourceEdit = !resourceEdit"
+              >
+                {{ resourceEdit ? '收起个人资源编辑' : '编辑个人资源' }}
+              </Button>
+              <span class="muted">个人补充与主规格关联一同展示。</span>
+            </div>
           </div>
-        </form>
-      </TabsContent>
-    </Tabs>
-    <ResourceViewer
-      v-model="resourceTarget"
-      :refresh-key="spec.content.artifactDigest"
-      :spec-id="spec.record.id"
-      :source-path="spec.record.sourcePath"
-      :label="
-        spec.resources.find((resource) => resource.record.target === resourceTarget?.path)?.record
-          .label
-      "
-    />
-    <ModalDialog v-model="confirmOpen" title="离开当前编辑？">
-      <p>当前编辑包含未保存输入，继续操作将离开编辑。</p>
-      <div class="form-actions">
-        <Button variant="outline" @click="decide(false)">继续编辑</Button>
-        <Button @click="decide(true)">离开并继续</Button>
-      </div>
-    </ModalDialog>
-  </template>
-  <LoadingSkeleton v-else-if="snapshotLoading" variant="detail" :rows="4" label="正在读取 Spec…" />
-  <Empty v-else-if="snapshotError">
-    <EmptyHeader>
-      <EmptyTitle><h2>读取 Spec 失败</h2></EmptyTitle>
-      <EmptyDescription role="alert">{{ snapshotError }}</EmptyDescription>
-    </EmptyHeader>
-    <EmptyContent>
-      <Button variant="outline" @click="refresh()">重试</Button>
-      <Button as-child variant="outline"><RouterLink :to="back">返回</RouterLink></Button>
-    </EmptyContent>
-  </Empty>
-  <Empty v-else>
-    <EmptyHeader>
-      <EmptyTitle><h2>Spec 不存在</h2></EmptyTitle>
-      <EmptyDescription>可返回列表查看当前已关联的 Spec。</EmptyDescription>
-    </EmptyHeader>
-    <EmptyContent>
-      <Button as-child variant="outline"><RouterLink to="/specs">返回全部 Spec</RouterLink></Button>
-    </EmptyContent>
-  </Empty>
+          <LoadingSkeleton v-if="tab === 'resources' && resourceEdit && initializing" variant="form" :rows="3" label="正在准备个人资源…" />
+          <form
+            v-else-if="resourceEdit && draft && !recoveryConflict"
+            class="platform-section form-stack"
+            aria-label="编辑个人资源"
+            @submit.prevent="save"
+          >
+            <ResourceEditor v-model="draft.resources" />
+            <div class="form-actions">
+              <Button :disabled="editBusy || !dirty">
+                <LoadingIndicator :active="savingSpec" />
+                {{ savingSpec ? '正在保存…' : '保存个人资源' }}
+              </Button>
+            </div>
+          </form>
+        </TabsContent>
+        <TabsContent value="development" as="section">
+          <ExternalLinks v-if="tab === 'development'" :project-id="spec.record.projectId" :spec-id="spec.record.id" />
+        </TabsContent>
+        <TabsContent value="history" as="section">
+          <PagedHistory v-if="tab === 'history'" :spec-id="spec.record.id" />
+        </TabsContent>
+        <TabsContent value="settings" as="section">
+          <LoadingSkeleton v-if="initializing && tab === 'settings'" variant="form" :rows="3" label="正在读取关联设置…" />
+          <form
+            v-else-if="draft && !recoveryConflict"
+            class="platform-section form-stack"
+            aria-label="Spec 关联设置"
+            @submit.prevent="save"
+          >
+            <h2>关联设置</h2>
+            <label>
+              标题
+              <Input v-model="draft.title" name="title" required />
+            </label>
+            <label>
+              主规格相对路径
+              <Input v-model="draft.sourcePath" name="sourcePath" required spellcheck="false" />
+            </label>
+            <Collapsible class="settings-help">
+              <CollapsibleTrigger>主规格移动后如何处理</CollapsibleTrigger>
+              <CollapsibleContent>
+                <p class="muted">文件移动后在这里更新路径，保留当前 Spec 身份与历史。</p>
+              </CollapsibleContent>
+            </Collapsible>
+            <label class="check-label">
+              <Checkbox :model-value="draft.active" @update:model-value="draft.active = $event === true" name="active" />
+              启用此 Spec
+            </label>
+            <div class="form-actions">
+              <Button :disabled="editBusy || !dirty">
+                <LoadingIndicator :active="savingSpec" />
+                {{ savingSpec ? '正在保存…' : '保存设置' }}
+              </Button>
+            </div>
+          </form>
+        </TabsContent>
+      </Tabs>
+      <ResourceViewer
+        v-model="resourceTarget"
+        :refresh-key="spec.content.artifactDigest"
+        :spec-id="spec.record.id"
+        :source-path="spec.record.sourcePath"
+        :label="
+          spec.resources.find((resource) => resource.record.target === resourceTarget?.path)?.record
+            .label
+        "
+      />
+      <ModalDialog v-model="confirmOpen" title="离开当前编辑？">
+        <p>当前编辑包含未保存输入，继续操作将离开编辑。</p>
+        <div class="form-actions">
+          <Button variant="outline" @click="decide(false)">继续编辑</Button>
+          <Button @click="decide(true)">离开并继续</Button>
+        </div>
+      </ModalDialog>
+    </template>
+    <Empty v-else-if="snapshotError">
+      <EmptyHeader>
+        <EmptyTitle><h2>读取 Spec 失败</h2></EmptyTitle>
+        <EmptyDescription role="alert">{{ snapshotError }}</EmptyDescription>
+      </EmptyHeader>
+      <EmptyContent>
+        <Button ref="detail-retry" variant="outline" @click="retryDetail">重试</Button>
+        <Button as-child variant="outline"><RouterLink :to="back">返回</RouterLink></Button>
+      </EmptyContent>
+    </Empty>
+    <Empty v-else>
+      <EmptyHeader>
+        <EmptyTitle><h2>Spec 不存在</h2></EmptyTitle>
+        <EmptyDescription>可返回列表查看当前已关联的 Spec。</EmptyDescription>
+      </EmptyHeader>
+      <EmptyContent>
+        <Button as-child variant="outline"><RouterLink to="/specs">返回全部 Spec</RouterLink></Button>
+      </EmptyContent>
+    </Empty>
+  </LoadingRegion>
 </template>
 <style scoped>
 .spec-detail-heading {

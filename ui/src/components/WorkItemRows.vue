@@ -7,7 +7,7 @@ import StatusBadge from './StatusBadge.vue'
 import ProgressSummary from './ProgressSummary.vue'
 import RelatedSpecImpact from './RelatedSpecImpact.vue'
 import TableLoadingOverlay from './TableLoadingOverlay.vue'
-import { dateLabel, stages, contentStatuses, evidenceSyncKey, validityLabels } from '@/services/workbench'
+import { dateLabel, stages, contentStatuses, validityLabels } from '@/services/workbench'
 import type { CompactWorkItem } from '@/services/workbench-read'
 import { contentReminders } from '@/services/workbench-content'
 const props = withDefaults(defineProps<{
@@ -51,17 +51,6 @@ function review(item: CompactWorkItem) {
   const stage = item.progress?.diagnosisStage ?? item.progress?.primaryStage
   return detail(item, { tab: 'lifecycle', ...(stage ? { stage } : {}), focus: 'diagnostic' })
 }
-function sync(item: CompactWorkItem) {
-  if (!item.progress?.attention.includes('needsSync')) return
-  const evidence = item.progress.syncEvidence?.[0]
-  const stage = evidence?.stage ?? item.progress.activeStages?.[0] ?? item.progress.primaryStage
-  return detail(item, {
-    tab: 'lifecycle',
-    stage,
-    focus: 'diagnostic',
-    ...(evidence ? { evidence: evidenceSyncKey(evidence) } : {})
-  })
-}
 </script>
 <template>
   <div class="table-scroll work-items-scroll" tabindex="0" role="region" :aria-labelledby="id" :aria-busy="refreshing">
@@ -95,7 +84,7 @@ function sync(item: CompactWorkItem) {
             <template v-if="item.progress?.goalVersion">
               <StatusBadge :status="item.progress.status" />
               <span v-if="item.progress.primaryStage !== 'unmarked'" class="row-sub">{{ stages[item.progress.primaryStage] }}</span>
-              <span class="row-sub">证据 {{ validityLabels[item.progress.validity] }}</span>
+              <span class="row-sub">进展 {{ validityLabels[item.progress.validity] }}</span>
             </template>
             <span v-else class="row-sub">
               {{ item.goalState === 'missing' || (!item.goalState && item.progress) ? '未设置本轮目标' : '待核实' }}
@@ -120,7 +109,7 @@ function sync(item: CompactWorkItem) {
             </div>
           </TableCell>
           <TableCell class="item-next">
-            <ProgressSummary :progress="item.progress" :review-to="review(item)" :sync-to="sync(item)" compact />
+            <ProgressSummary :progress="item.progress" :review-to="review(item)" compact />
             <RelatedSpecImpact
               v-if="item.entity === 'spec' && item.active && (item.progress?.goalVersion || item.materialReview)"
               :spec-id="item.specId"

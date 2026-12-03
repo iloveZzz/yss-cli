@@ -448,14 +448,31 @@ function runtimeQuery({ resumeRunId, selectedModel }: PiRunTarget, host: AgentHo
   return params ? '?' + params : ''
 }
 
+interface AgentRuntimeAction {
+  state: 'available' | 'requiresCheck' | 'notApplicable'
+  reason: string | null
+}
+
+interface AgentRuntimeActions {
+  projectScope: 'workspace' | 'primaryProject'
+  nativeResume: AgentRuntimeAction
+  nativeFork: AgentRuntimeAction
+  sandboxCommands: AgentRuntimeAction
+  hostCommands: AgentRuntimeAction
+  readProject: AgentRuntimeAction
+  editProject: AgentRuntimeAction
+}
+
+export type AgentRuntimeView<T> = T & { actions?: AgentRuntimeActions }
+
 export const getPiRuntime = (target: PiRunTarget, signal?: AbortSignal) =>
-  apiRequest<PiRuntimeStatus>('/api/agent/runtime' + runtimeQuery(target, 'pi'), { signal })
+  apiRequest<AgentRuntimeView<PiRuntimeStatus>>('/api/agent/runtime' + runtimeQuery(target, 'pi'), { signal })
 
 export const getGrokRuntime = (target: PiRunTarget, signal?: AbortSignal, refresh = false) =>
-  apiRequest<GrokRuntimeStatus>('/api/agent/runtime' + runtimeQuery(target, 'grok', refresh), { signal })
+  apiRequest<AgentRuntimeView<GrokRuntimeStatus>>('/api/agent/runtime' + runtimeQuery(target, 'grok', refresh), { signal })
 
 export const getDshRuntime = (target: PiRunTarget, signal?: AbortSignal, refresh = false) =>
-  apiRequest<import('./workbench-platform').DshRuntimeStatus>('/api/agent/runtime' + runtimeQuery(target, 'dsh', refresh), { signal })
+  apiRequest<AgentRuntimeView<import('./workbench-platform').DshRuntimeStatus>>('/api/agent/runtime' + runtimeQuery(target, 'dsh', refresh), { signal })
 
 type HandoffConfirmationInput = AgentHandoff & Pick<AgentStart, 'thinkingLevel' | 'expectedRepositoryKeys' | 'commandExecution'> & {
   host: AgentHost
@@ -482,7 +499,7 @@ export const startAgent = (value: AgentStart, id: string = requestId()) =>
 export const admitAgent = (value: AgentStart, id: string = requestId()) =>
   apiRequest<JobRecord>('/api/agent/start?admission=async', {
     body: { ...value, requestId: id },
-    retryUncertain: false
+    trackIntent: false
   })
 export const getAgentProjects = (specId: string, signal?: AbortSignal) =>
   apiRequest<AgentProjects>(`/api/specs/${encodeURIComponent(specId)}/agent-projects`, { signal })

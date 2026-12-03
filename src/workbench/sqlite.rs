@@ -1,8 +1,8 @@
-use super::{model::*, store};
+use super::{model::*, storage_migration, store};
 use crate::{
     codec::{self, Limits},
     error::{ErrorCode, Result, YssError},
-    fs::{FileIdentity, Root},
+    fs::{FileIdentity, FileSnapshot, Root},
     model::RelPath,
 };
 use rusqlite::{
@@ -15,7 +15,10 @@ use std::{
     time::Duration,
 };
 
+mod maintenance;
+
 const APPLICATION_ID: i64 = 0x59535357;
+const SCHEMA_VERSION: i64 = 3;
 const SCHEMA: &str = "CREATE TABLE workbench_meta (id INTEGER PRIMARY KEY CHECK(id=1), database_id TEXT NOT NULL, source_sha256 TEXT, initial_revision INTEGER NOT NULL, model_version INTEGER NOT NULL, revision INTEGER NOT NULL);
 CREATE TABLE projects (id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL);
 CREATE TABLE specs (id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id) DEFERRABLE INITIALLY DEFERRED);
@@ -29,6 +32,8 @@ CREATE TABLE history (position INTEGER PRIMARY KEY, payload TEXT NOT NULL)";
 pub(crate) const EXTENSION_SCHEMA: &str = "CREATE TABLE workbench_records (kind TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(kind,id));
 CREATE TABLE artifact_blobs (sha256 TEXT PRIMARY KEY NOT NULL, bytes BLOB NOT NULL);
 CREATE TABLE job_events (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL)";
+
+const JOB_EVENT_INDEX: &str = "CREATE INDEX job_events_job_id_id ON job_events(job_id,id)";
 
 #[derive(Clone)]
 pub(crate) struct RecordWrite {
@@ -72,8 +77,8 @@ pub(crate) struct DesktopPendingEvent {
 
 pub(crate) enum ExtensionChange<'a> {
     Event(EventWrite<'a>),
-    DeleteAgentHistory {
-        run_id: &'a str,
+    DeleteJobHistory {
+        agent_run_id: Option<&'a str>,
         job_ids: &'a BTreeSet<String>,
     },
 }
@@ -266,6 +271,7 @@ pub(crate) struct Database {
     name: RelPath,
     file_identity: FileIdentity,
     identity: DatabaseIdentity,
+    schema_version: i64,
     data_version: i64,
 }
 
@@ -319,6 +325,15 @@ fn check_files(root: &Root, name: &RelPath) -> Result<FileIdentity> {
     }
     Ok(identity)
 }
+fn revalidate_file(root: &Root, name: &RelPath, expected: &FileIdentity) -> Result<()> {
+    if check_files(root, name)? != *expected {
+        return Err(YssError::new(
+            ErrorCode::ConcurrentChange,
+            "数据库文件被外部替换，请重启核实",
+        ));
+    }
+    Ok(())
+}
 fn open(root: &Root, name: &RelPath, writable: bool) -> Result<(Connection, FileIdentity)> {
     let identity = check_files(root, name)?;
     let flags = if writable {
@@ -341,42 +356,34 @@ fn open(root: &Root, name: &RelPath, writable: bool) -> Result<(Connection, File
     Ok((connection, identity))
 }
 fn configure(connection: &Connection) -> Result<()> {
-    let mode: String = connection
-        .query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))
-        .map_err(sql_error)?;
     connection
         .execute_batch(
             "PRAGMA synchronous=EXTRA; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF",
         )
         .map_err(sql_error)?;
-    if mode != "delete"
-        || scalar(connection, "PRAGMA synchronous")? != 3
+    if scalar(connection, "PRAGMA synchronous")? != 3
         || scalar(connection, "PRAGMA foreign_keys")? != 1
     {
         return Err(invalid("SQLite 持久化设置不符合要求"));
     }
     Ok(())
 }
-fn check_schema(connection: &Connection) -> Result<()> {
+fn check_schema(connection: &Connection) -> Result<i64> {
+    let version = scalar(connection, "PRAGMA user_version")?;
     if scalar(connection, "PRAGMA application_id")? != APPLICATION_ID
-        || ![1, 2].contains(&scalar(connection, "PRAGMA user_version")?)
+        || !(1..=SCHEMA_VERSION).contains(&version)
     {
         return Err(invalid("不支持的工作台数据库版本；原文件已保留"));
     }
-    let schema = if scalar(connection, "PRAGMA user_version")? == 2 {
-        format!("{SCHEMA};{EXTENSION_SCHEMA}")
-    } else {
-        SCHEMA.to_owned()
-    };
-    let mut expected: Vec<String> = schema
-        .split(';')
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if scalar(connection, "PRAGMA user_version")? == 2 {
-        expected.push("CREATE TABLE sqlite_sequence(name,seq)".into());
+    let mut expected: Vec<&str> = SCHEMA.split(';').map(str::trim).collect();
+    if version >= 2 {
+        expected.extend(EXTENSION_SCHEMA.split(';').map(str::trim));
+        expected.push("CREATE TABLE sqlite_sequence(name,seq)");
     }
-    let mut statement = connection.prepare("SELECT CASE WHEN length(CAST(sql AS BLOB))<=4096 THEN sql END FROM sqlite_schema WHERE sql IS NOT NULL LIMIT 32").map_err(sql_error)?;
+    if version >= 3 {
+        expected.push(JOB_EVENT_INDEX);
+    }
+    let mut statement = connection.prepare("SELECT CASE WHEN length(CAST(sql AS BLOB))<=4096 THEN sql ELSE '' END FROM sqlite_schema WHERE sql IS NOT NULL LIMIT 32").map_err(sql_error)?;
     let mut actual = statement
         .query_map([], |r| r.get::<_, String>(0))
         .map_err(sql_error)?
@@ -393,7 +400,7 @@ fn check_schema(connection: &Connection) -> Result<()> {
     if mode != "delete" {
         return Err(invalid("不支持的数据库日志模式"));
     }
-    Ok(())
+    Ok(version)
 }
 fn metadata(connection: &Connection) -> Result<(DatabaseIdentity, u64)> {
     if scalar(connection, "SELECT COUNT(*) FROM workbench_meta")? != 1 {
@@ -419,6 +426,44 @@ fn metadata(connection: &Connection) -> Result<(DatabaseIdentity, u64)> {
         },
         revision as u64,
     ))
+}
+
+fn save_upgrade_backup(
+    root: &Root,
+    source: &Connection,
+    version: i64,
+    expected: &(DatabaseIdentity, u64),
+) -> Result<()> {
+    // Revisions only track the main model. Always copy the exact source snapshot,
+    // including job events, extension records, blobs and SQLite sequence counters.
+    let token = crate::fs::unique_id()?;
+    let staged = RelPath::new(format!("workbench-schema-backup-{token}.tmp"))?;
+    let (identity, revision) = expected;
+    let name = RelPath::new(format!(
+        "workbench.schema-v{version}-backup-{}-r{revision}-{token}.sqlite3",
+        identity.id
+    ))?;
+    root.create_file(&staged, &[], 0o600)?;
+    let (mut backup, file_identity) = open(root, &staged, true)?;
+    configure(&backup)?;
+    let copied = rusqlite::backup::Backup::new(source, &mut backup)
+        .map_err(sql_error)?
+        .step(-1)
+        .map_err(sql_error)?;
+    if !matches!(copied, rusqlite::backup::StepResult::Done) {
+        return Err(YssError::new(
+            ErrorCode::Locked,
+            "数据库升级备份未完成，请稍后重试",
+        ));
+    }
+    let integrity: String = backup
+        .query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))
+        .map_err(sql_error)?;
+    if integrity != "ok" || check_schema(&backup)? != version || metadata(&backup)? != *expected {
+        return Err(invalid("升级备份与当前数据库不一致"));
+    }
+    backup.close().map_err(|(_, error)| sql_error(error))?;
+    root.publish_streamed(&staged, &name, &file_identity)
 }
 
 #[derive(PartialEq)]
@@ -654,10 +699,13 @@ impl Database {
             .execute_batch(EXTENSION_SCHEMA)
             .map_err(sql_error)?;
         transaction
+            .execute_batch(JOB_EVENT_INDEX)
+            .map_err(sql_error)?;
+        transaction
             .pragma_update(None, "application_id", APPLICATION_ID)
             .map_err(sql_error)?;
         transaction
-            .pragma_update(None, "user_version", 2)
+            .pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(sql_error)?;
         let initial =
             i64::try_from(identity.initial_revision).map_err(|_| invalid("初始 revision 无效"))?;
@@ -701,99 +749,110 @@ impl Database {
     }
     fn open_existing(root: &Root, name: &RelPath, writable: bool) -> Result<Self> {
         let (mut connection, file_identity) = open(root, name, writable)?;
-        check_schema(&connection)?;
-        if writable {
-            configure(&connection)?;
-        }
-        if writable && scalar(&connection, "PRAGMA user_version")? == 1 {
-            let (before_identity, before_revision) = metadata(&connection)?;
-            let backup_name = RelPath::new(format!(
-                "workbench.schema-v1-backup-{}-r{}.sqlite3",
-                before_identity.id, before_revision
-            ))?;
-            if matches!(
-                root.inspect(&backup_name)?,
-                crate::fs::FileSnapshot::Missing
-            ) {
-                let staged = RelPath::new(format!(
-                    "workbench-schema-backup-{}.tmp",
-                    crate::fs::unique_id()?
-                ))?;
-                root.create_file(&staged, &[], 0o600)?;
-                let staged_identity = root.regular_file_identity(&staged)?;
-                let mut backup = Connection::open_with_flags(
-                    root.path.join(staged.as_str()),
-                    OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-                )
-                .map_err(sql_error)?;
-                rusqlite::backup::Backup::new(&connection, &mut backup)
-                    .map_err(sql_error)?
-                    .run_to_completion(64, Duration::from_millis(10), None)
-                    .map_err(sql_error)?;
-                check_schema(&backup)?;
-                let integrity: String = backup
-                    .query_row("PRAGMA integrity_check", [], |row| row.get(0))
-                    .map_err(sql_error)?;
-                if integrity != "ok"
-                    || metadata(&backup)? != (before_identity.clone(), before_revision)
-                {
-                    return Err(invalid("升级备份与当前数据库不一致"));
-                }
-                backup.close().map_err(|(_, error)| sql_error(error))?;
-                root.publish_streamed(&staged, &backup_name, &staged_identity)?;
-            } else {
-                let backup = Connection::open_with_flags(
-                    root.path.join(backup_name.as_str()),
-                    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-                )
-                .map_err(sql_error)?;
-                check_schema(&backup)?;
-                if metadata(&backup)? != (before_identity, before_revision) {
-                    return Err(invalid("已有升级备份与当前数据库不匹配"));
-                }
-            }
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(sql_error)?;
-            transaction
-                .execute_batch(EXTENSION_SCHEMA)
-                .map_err(sql_error)?;
-            transaction
-                .pragma_update(None, "user_version", 2)
-                .map_err(sql_error)?;
-            transaction.commit().map_err(sql_error)?;
-            check_schema(&connection)?;
-        }
-        if writable {
-            configure(&connection)?;
-        }
-        let (identity, _) = metadata(&connection)?;
-        let data_version = scalar(&connection, "PRAGMA data_version")?;
+        let transaction = connection.transaction().map_err(sql_error)?;
+        let schema_version = check_schema(&transaction)?;
+        let (identity, _) = metadata(&transaction)?;
+        let data_version = scalar(&transaction, "PRAGMA data_version")?;
+        transaction.commit().map_err(sql_error)?;
+        revalidate_file(root, name, &file_identity)?;
         Ok(Self {
             connection,
             name: name.clone(),
             file_identity,
             identity,
+            schema_version,
             data_version,
         })
     }
     pub(crate) fn open_read_only(root: &Root, name: &RelPath) -> Result<Self> {
         Self::open_existing(root, name, false)
     }
-    pub(crate) fn open_read_write(root: &Root, name: &RelPath) -> Result<Self> {
-        Self::open_existing(root, name, true)
+    pub(crate) fn open_read_write(
+        root: &Root,
+        name: &RelPath,
+        expected: &DatabaseIdentity,
+        marker: &FileSnapshot,
+    ) -> Result<Self> {
+        storage_migration::revalidate_active_snapshot(root, marker)?;
+        let database = Self::open_existing(root, name, true)?;
+        if database.identity() != expected {
+            return Err(YssError::new(
+                ErrorCode::RecoveryRequired,
+                "数据库与存储标记不匹配",
+            ));
+        }
+        storage_migration::revalidate_active_snapshot(root, marker)?;
+        configure(&database.connection)?;
+        Ok(database)
+    }
+    pub(crate) fn upgrade_schema(&mut self, root: &Root, marker: &FileSnapshot) -> Result<()> {
+        if self.schema_version == SCHEMA_VERSION {
+            return Ok(());
+        }
+        self.revalidate(root)?;
+        storage_migration::revalidate_active_snapshot(root, marker)?;
+        // Keep the source read transaction open through the copy and promote it
+        // to a write transaction only after the backup is verified and published.
+        let transaction = self.connection.transaction().map_err(sql_error)?;
+        let version = check_schema(&transaction)?;
+        let before = metadata(&transaction)?;
+        if version != self.schema_version
+            || before.0 != self.identity
+            || scalar(&transaction, "PRAGMA data_version")? != self.data_version
+        {
+            return Err(YssError::new(
+                ErrorCode::ConcurrentChange,
+                "数据库在结构升级前改变，请重启核实",
+            ));
+        }
+        save_upgrade_backup(root, &transaction, version, &before)?;
+        revalidate_file(root, &self.name, &self.file_identity)?;
+        storage_migration::revalidate_active_snapshot(root, marker)?;
+        if version == 1 {
+            transaction
+                .execute_batch(EXTENSION_SCHEMA)
+                .map_err(sql_error)?;
+            transaction
+                .pragma_update(None, "user_version", 2)
+                .map_err(sql_error)?;
+        }
+        transaction
+            .execute_batch(JOB_EVENT_INDEX)
+            .map_err(sql_error)?;
+        transaction
+            .pragma_update(None, "user_version", SCHEMA_VERSION)
+            .map_err(sql_error)?;
+        check_schema(&transaction)?;
+        revalidate_file(root, &self.name, &self.file_identity)?;
+        storage_migration::revalidate_active_snapshot(root, marker)?;
+        if let Err(error) = transaction.commit() {
+            let error = sql_error(error);
+            if error.code == ErrorCode::Locked && self.connection.is_autocommit() {
+                return Err(error);
+            }
+            return Err(YssError::new(
+                ErrorCode::RecoveryRequired,
+                "数据库结构升级提交结果待核实，请重启工作台",
+            ));
+        }
+        if self.revalidate(root).is_err()
+            || storage_migration::revalidate_active_snapshot(root, marker).is_err()
+            || !check_schema(&self.connection).is_ok_and(|version| version == SCHEMA_VERSION)
+            || !metadata(&self.connection).is_ok_and(|current| current == before)
+        {
+            return Err(YssError::new(
+                ErrorCode::RecoveryRequired,
+                "数据库结构升级后校验失败，请重启核实",
+            ));
+        }
+        self.schema_version = SCHEMA_VERSION;
+        Ok(())
     }
     pub(crate) fn identity(&self) -> &DatabaseIdentity {
         &self.identity
     }
-    fn revalidate(&self, root: &Root) -> Result<()> {
-        if check_files(root, &self.name)? != self.file_identity {
-            return Err(YssError::new(
-                ErrorCode::ConcurrentChange,
-                "数据库文件被外部替换，请重启核实",
-            ));
-        }
-        Ok(())
+    pub(crate) fn revalidate(&self, root: &Root) -> Result<()> {
+        revalidate_file(root, &self.name, &self.file_identity)
     }
     pub(crate) fn load_state(&mut self, root: &Root) -> Result<WorkbenchState> {
         Ok(self.load_state_with_records(root, &[])?.0)
@@ -1008,12 +1067,97 @@ impl Database {
             .map_err(sql_error)
     }
     pub(crate) fn count_records(&self, kind: &str) -> Result<i64> {
+        if self.schema_version < 2 {
+            return Ok(0);
+        }
         self.connection
             .query_row(
                 "SELECT COUNT(*) FROM workbench_records WHERE kind = ?1",
                 [kind],
                 |row| row.get(0),
             )
+            .map_err(sql_error)
+    }
+
+    pub(crate) fn job_by_request(&self, request_id: &str) -> Result<Option<String>> {
+        if self.schema_version < 2 {
+            return Ok(None);
+        }
+        let payload: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT payload FROM workbench_records
+                 WHERE kind='job' AND json_extract(payload,'$.requestId')=?1
+                 ORDER BY id LIMIT 1",
+                [request_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql_error)?;
+        payload
+            .map(|payload| read_compatibility_record("job", payload))
+            .transpose()
+    }
+
+    pub(crate) fn active_jobs(&self) -> Result<Vec<String>> {
+        if self.schema_version < 2 {
+            return Ok(Vec::new());
+        }
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT payload FROM workbench_records WHERE kind='job'
+             AND COALESCE(json_extract(payload,'$.status'),'') NOT IN
+                 ('completed','failed','canceled','interrupted','recoveryRequired')
+             ORDER BY id",
+            )
+            .map_err(sql_error)?;
+        let payloads = statement
+            .query_map([], |row| row.get(0))
+            .map_err(sql_error)?
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .map_err(sql_error)?;
+        payloads
+            .into_iter()
+            .map(|payload| read_compatibility_record("job", payload))
+            .collect()
+    }
+
+    pub(crate) fn has_active_job_for_session(&self, run_id: &str) -> Result<bool> {
+        if self.schema_version < 2 {
+            return Ok(false);
+        }
+        self.connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM workbench_records WHERE kind='job'
+                 AND COALESCE(json_extract(payload,'$.agentRunId'),
+                              json_extract(payload,'$.localProjectTask.runId'))=?1
+                 AND COALESCE(json_extract(payload,'$.status'),'') NOT IN
+                     ('completed','failed','canceled','interrupted','recoveryRequired'))",
+                [run_id],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)
+    }
+
+    pub(crate) fn queue_dispatch_candidates(&self) -> Result<Vec<String>> {
+        if self.schema_version < 2 {
+            return Ok(Vec::new());
+        }
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT id FROM workbench_records WHERE kind=?1
+             AND json_type(payload,'$.items[0]')='object'
+             AND (json_extract(payload,'$.pausedReason') IS NULL
+                  OR json_extract(payload,'$.items[0].dispatching')=1)
+             ORDER BY id",
+            )
+            .map_err(sql_error)?;
+        statement
+            .query_map([super::agent::queue::KIND], |row| row.get(0))
+            .map_err(sql_error)?
+            .collect::<rusqlite::Result<_>>()
             .map_err(sql_error)
     }
 
@@ -1035,6 +1179,22 @@ impl Database {
             .collect()
     }
     pub(crate) fn write_records(
+        &mut self,
+        root: &Root,
+        effects: &CommitEffects,
+        change: Option<ExtensionChange<'_>>,
+    ) -> Result<()> {
+        let result = self.write_records_transaction(root, effects, change);
+        if result.is_err() && !self.connection.is_autocommit() {
+            return Err(YssError::new(
+                ErrorCode::RecoveryRequired,
+                "扩展数据回滚结果待核实，请重启后查询",
+            ));
+        }
+        result
+    }
+
+    fn write_records_transaction(
         &mut self,
         root: &Root,
         effects: &CommitEffects,
@@ -1063,21 +1223,26 @@ impl Database {
                     &super::sources::now(),
                 )?;
             }
-            Some(ExtensionChange::DeleteAgentHistory { run_id, job_ids }) => {
+            Some(ExtensionChange::DeleteJobHistory {
+                agent_run_id,
+                job_ids,
+            }) => {
                 for id in job_ids {
                     transaction
                         .execute("DELETE FROM job_events WHERE job_id=?1", [id])
                         .map_err(sql_error)?;
                 }
-                let prefix = format!("{run_id}/");
-                for kind in [
-                    super::agent::REVIEW_RECEIPT,
-                    super::agent::queue::ENQUEUE_RECEIPT,
-                ] {
-                    transaction.execute(
-                        "DELETE FROM workbench_records WHERE kind=?1 AND substr(id,1,length(?2))=?2",
-                        params![kind, prefix],
-                    ).map_err(sql_error)?;
+                if let Some(run_id) = agent_run_id {
+                    let prefix = format!("{run_id}/");
+                    for kind in [
+                        super::agent::REVIEW_RECEIPT,
+                        super::agent::queue::ENQUEUE_RECEIPT,
+                    ] {
+                        transaction.execute(
+                            "DELETE FROM workbench_records WHERE kind=?1 AND substr(id,1,length(?2))=?2",
+                            params![kind, prefix],
+                        ).map_err(sql_error)?;
+                    }
                 }
             }
             None => {}
@@ -1599,7 +1764,7 @@ impl Database {
             )
             .map_err(sql_error)?;
         Ok(
-            serde_json::json!({"schemaVersion":2,"blobBytes":blobs,"recordBytes":records,"eventBytes":events}),
+            serde_json::json!({"schemaVersion":self.schema_version,"blobBytes":blobs,"recordBytes":records,"eventBytes":events}),
         )
     }
 }

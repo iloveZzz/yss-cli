@@ -141,6 +141,7 @@ const roundModel = computed(() => {
 })
 const plan = computed(() => events.latest.value?.piPlan)
 const terminal = computed(() => terminalJob(props.job.status) || !!events.latest.value?.terminal || events.liveFinished.value)
+const finalizationPending = computed(() => !terminal.value && events.latest.value?.finalizationPending === true)
 const jobStatus = computed(() => events.statusOf(props.job))
 const phase = computed(() => events.piPhase.value?.phase ?? props.job.piPhase)
 function isTool(row: JobActivity) {
@@ -158,7 +159,7 @@ const activeGrokTool = computed(() => {
   return running ?? pending
 })
 const connection = computed(() => {
-  if (terminal.value) return undefined
+  if (terminal.value || finalizationPending.value) return undefined
   if (events.statusLabel.value === '读取失败') return '执行记录读取失败'
   if (events.statusLabel.value === '正在重连' || events.error.value) return '正在重新连接执行记录'
   return undefined
@@ -199,6 +200,7 @@ watch([pendingAction, () => {
 const status = computed(() => {
   const label = jobStatusLabels[jobStatus.value] || jobStatus.value
   if (terminalJob(props.job.status)) return props.job.agentDispatchUncertain ? '提交结果待核对' : jobStatusLabels[props.job.status] ?? props.job.status
+  if (finalizationPending.value) return '结果待核对'
   if (terminal.value) return '本轮已结束，正在核对结果'
   if (props.stopping || jobStatus.value === 'stopping') return '正在停止'
   if (waitingApproval.value) return jobStatusLabels.waitingApproval
@@ -218,16 +220,16 @@ const status = computed(() => {
   if (items.value.some(item => item.kind === 'message' && item.text.trim())) return '等待后续执行结果'
   if (items.value.some((item) => item.kind === 'progress')) return '已收到 Grok 执行进度'
   if (grokActivities.value.length) return '工具操作结束，等待 ' + hostLabel.value + ' 回复'
-  if (phase.value === 'promptAccepted' || props.job.agentStartedAt ||
-      (props.host === 'grok' && props.job.agentDispatchUncertain))
+  if (phase.value === 'promptAccepted' || props.job.agentStartedAt)
     return '等待 ' + hostLabel.value + ' 首段回复'
+  if (props.job.agentDispatchUncertain) return '正在核对 ' + hostLabel.value + ' 的提交结果'
   if (phase.value) return agentPhaseLabel(phase.value, props.host === 'codex' ? 'pi' : props.host)
-  return jobStatus.value === 'preparing'
-    ? acp.value ? '已受理，正在启动 ' + hostLabel.value : '已受理，正在准备运行'
-    : label
+  if (props.job.kind === 'agent' && (jobStatus.value === 'preparing' || jobStatus.value === 'running'))
+    return '已受理，正在准备派发'
+  return label
 })
 const runningStage = computed<JobExecutionFeedback['stage']>(() => {
-  if (!props.latest || terminal.value || connection.value || props.stopping ||
+  if (!props.latest || terminal.value || finalizationPending.value || connection.value || props.stopping ||
     ['queued', 'stopping'].includes(jobStatus.value) || waitingApproval.value || waitingInput.value) return undefined
 
   const live = events.statusLabel.value === '实时连接'
@@ -399,7 +401,7 @@ watch(events.statusLabel, (status) => {
     </header>
     <PiRoundPermissions v-if="permission !== '编辑授权未生效' && events.latest.value?.projectAccess?.length" :access="events.latest.value.projectAccess"
       :execution="commandExecution" :names="projectNames" />
-    <p v-if="!acp && !terminal && events.statusLabel.value === '正在重连'" class="pi-round-note">记录连接中断，正在重连。</p>
+    <p v-if="!acp && !terminal && !finalizationPending && events.statusLabel.value === '正在重连'" class="pi-round-note">记录连接中断，正在重连。</p>
     <PiTokenUsage v-if="events.latest.value?.piUsage" :usage="events.latest.value.piUsage" />
     <p v-if="writable &&
       (stopping || (terminalJob(job.status) && !['completed', 'succeeded'].includes(job.status)))" class="pi-round-note">
@@ -433,10 +435,10 @@ watch(events.statusLabel, (status) => {
     <RouterLink v-if="pendingDetail" :to="pendingDetail" data-pi-input-entry class="text-link inline-block">
       {{ pendingAction?.kind === 'approval' ? '在执行详情处理授权' : '在执行详情处理答复' }}
     </RouterLink>
-    <div v-if="events.error.value || historyError" class="pi-round-note pi-inline-error" role="status">
-      {{ events.error.value || historyError }}
-      <Button type="button" variant="ghost" size="sm" @click="events.error.value ? events.retry() : events.conversation.older(jobId)">
-        重试读取
+    <div v-if="finalizationPending || events.error.value || historyError" class="pi-round-note pi-inline-error" role="status">
+      {{ events.error.value || (finalizationPending ? '本轮已结束，结果暂无法确认。' : historyError) }}
+      <Button type="button" variant="ghost" size="sm" @click="finalizationPending || events.error.value ? events.retry() : events.conversation.older(jobId)">
+        {{ finalizationPending ? '重新读取本轮' : '重试读取' }}
       </Button>
     </div>
     <LoadingSkeleton v-if="!page && !terminal && !events.error.value" :rows="2" variant="text" :label="'正在读取 ' + hostLabel + ' 对话'" />

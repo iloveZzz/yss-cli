@@ -776,6 +776,7 @@ pub(super) fn run(
             context: &prompt_context,
             evidence: &evidence,
             handoff,
+            track_dispatch: !request.bot,
         },
         || {
             context.emit(
@@ -790,9 +791,6 @@ pub(super) fn run(
             )?;
             context.trace("piReady");
             before_prompt(&request.runtime)?;
-            if handoff.is_some() {
-                context.mark_agent_dispatching()?;
-            }
             Ok(())
         },
     );

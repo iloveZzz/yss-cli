@@ -213,6 +213,14 @@ fn database_backup(data: &Path, destination: &Root, cancel: &Cancellation) -> Re
     Ok(revision)
 }
 
+fn is_schema_backup(name: &str) -> bool {
+    !name.contains('/')
+        && name.ends_with(".sqlite3")
+        && ["workbench.schema-v1-backup-", "workbench.schema-v2-backup-"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
 pub fn create(
     manager: Arc<JobManager>,
     target_path: String,
@@ -262,8 +270,7 @@ pub fn create(
                 if (item.starts_with("state.v")
                     && item.ends_with(".json")
                     && item.contains("-backup-"))
-                    || (item.starts_with("workbench.schema-v1-backup-")
-                        && item.ends_with(".sqlite3"))
+                    || is_schema_backup(&item)
                 {
                     names.push(item);
                 }
@@ -384,9 +391,7 @@ fn verify_archive(
         }
         if name != DATABASE_NAME
             && name != "state.json"
-            && !(name.starts_with("workbench.schema-v1-backup-")
-                && name.ends_with(".sqlite3")
-                && !name.contains('/'))
+            && !is_schema_backup(&name)
             && !(name.starts_with("state.v")
                 && name.ends_with(".json")
                 && name.contains("-backup-")

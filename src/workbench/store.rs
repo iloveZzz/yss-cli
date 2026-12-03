@@ -52,6 +52,7 @@ pub struct Store {
     projection_changed: Arc<Notify>,
     activity_changed: Arc<Notify>,
     job_event_subscribers: BTreeMap<String, Weak<Notify>>,
+    pending_finalizations: BTreeSet<String>,
     #[cfg(any(
         all(target_os = "macos", target_arch = "aarch64"),
         all(target_os = "windows", target_arch = "x86_64")
@@ -347,14 +348,13 @@ impl Store {
             }
         })?;
         let storage = storage_migration::ensure_sqlite(&lock)?;
-        let marker = lock.root.read_checked(&state_path()?, 16 * 1024)?.snapshot;
-        let mut database = Database::open_read_write(&lock.root, &RelPath::new(DATABASE_NAME)?)?;
-        if database.identity() != &storage.identity() {
-            return Err(YssError::new(
-                ErrorCode::RecoveryRequired,
-                "数据库与存储标记不匹配",
-            ));
-        }
+        let marker = storage.active_snapshot(&lock.root)?;
+        let mut database = Database::open_read_write(
+            &lock.root,
+            &RelPath::new(DATABASE_NAME)?,
+            &storage.identity(),
+            &marker,
+        )?;
         let state = database.load_state(&lock.root)?;
         if state
             .projects
@@ -366,6 +366,7 @@ impl Store {
                 "数据目录不能位于登记项目内",
             ));
         }
+        database.upgrade_schema(&lock.root, &marker)?;
         Ok(Self {
             database,
             state,
@@ -375,6 +376,7 @@ impl Store {
             projection_changed: Arc::new(Notify::new()),
             activity_changed: Arc::new(Notify::new()),
             job_event_subscribers: BTreeMap::new(),
+            pending_finalizations: BTreeSet::new(),
             #[cfg(any(
                 all(target_os = "macos", target_arch = "aarch64"),
                 all(target_os = "windows", target_arch = "x86_64")
@@ -420,6 +422,11 @@ impl Store {
         self.database
             .read_records_at_revision(&self.lock.root, self.state.revision, kinds)
     }
+    pub(super) fn verified_revision(&mut self) -> Result<u64> {
+        self.capture_read_records(&[])?;
+        Ok(self.state.revision)
+    }
+
     fn notify_activity(&self, effects: &CommitEffects) {
         if effects.records.iter().any(|write| {
             matches!(
@@ -533,13 +540,35 @@ impl Store {
         self.database.has_record(kind, id)
     }
     pub fn records<T: serde::de::DeserializeOwned>(&mut self, kind: &str) -> Result<Vec<T>> {
-        self.database
-            .read_records(kind)?
+        self.record_payloads(kind)?
             .into_iter()
             .map(|(_, payload)| {
                 serde_json::from_str(&payload).map_err(|_| invalid("扩展记录格式无效"))
             })
             .collect()
+    }
+    pub(super) fn record_payloads(&self, kind: &str) -> Result<Vec<(String, String)>> {
+        self.database.read_records(kind)
+    }
+    pub(super) fn job_by_request(&self, id: &str) -> Result<Option<super::jobs::JobRecord>> {
+        self.database
+            .job_by_request(id)?
+            .map(|payload| serde_json::from_str(&payload).map_err(|_| invalid("作业记录格式无效")))
+            .transpose()
+    }
+    pub(super) fn active_jobs(&self) -> Result<Vec<super::jobs::JobRecord>> {
+        self.database
+            .active_jobs()?
+            .into_iter()
+            .map(|payload| serde_json::from_str(&payload).map_err(|_| invalid("作业记录格式无效")))
+            .collect()
+    }
+
+    pub(super) fn has_active_job_for_session(&self, id: &str) -> Result<bool> {
+        self.database.has_active_job_for_session(id)
+    }
+    pub(super) fn queue_dispatch_candidates(&self) -> Result<Vec<String>> {
+        self.database.queue_dispatch_candidates()
     }
     pub fn put_record<T: serde::Serialize>(
         &mut self,
@@ -591,9 +620,9 @@ impl Store {
         self.write_extensions_with(effects, Some(ExtensionChange::Event(event)))
     }
 
-    pub(super) fn delete_agent_history(
+    pub(super) fn delete_job_history(
         &mut self,
-        run_id: &str,
+        agent_run_id: Option<&str>,
         job_ids: &BTreeSet<String>,
         records: Vec<RecordWrite>,
     ) -> Result<()> {
@@ -602,7 +631,10 @@ impl Store {
                 records,
                 blobs: Vec::new(),
             },
-            Some(ExtensionChange::DeleteAgentHistory { run_id, job_ids }),
+            Some(ExtensionChange::DeleteJobHistory {
+                agent_run_id,
+                job_ids,
+            }),
         )
     }
 
@@ -641,7 +673,7 @@ impl Store {
             ));
         }
         let deleted_jobs = match &change {
-            Some(ExtensionChange::DeleteAgentHistory { job_ids, .. }) => Some(*job_ids),
+            Some(ExtensionChange::DeleteJobHistory { job_ids, .. }) => Some(*job_ids),
             _ => None,
         };
         let result = self
@@ -672,6 +704,7 @@ impl Store {
                         all(target_os = "windows", target_arch = "x86_64")
                     ))]
                     self.job_deltas.remove(job_id);
+                    self.pending_finalizations.remove(job_id);
                     self.wake_job_stream(job_id);
                 }
             }
@@ -699,6 +732,50 @@ impl Store {
         self.job_event_subscribers
             .insert(job_id.into(), Arc::downgrade(&notify));
         notify
+    }
+
+    pub(super) fn job_finalization_pending(&self, id: &str) -> bool {
+        self.pending_finalizations.contains(id)
+    }
+
+    pub(super) fn notify_job_finalization(&mut self, id: &str, pending: bool) {
+        if pending {
+            self.pending_finalizations.insert(id.to_owned());
+        } else {
+            self.pending_finalizations.remove(id);
+        }
+        self.wake_job_stream(id);
+        self.activity_changed.notify_one();
+    }
+
+    pub(super) fn confirmed_finished_event(
+        &self,
+        id: &str,
+        after: u64,
+        payload: &serde_json::Value,
+    ) -> Result<bool> {
+        let root = &self.lock.root;
+        if root.read_checked(&state_path()?, 16 * 1024)?.snapshot != self.marker {
+            return Ok(false);
+        }
+        self.database.revalidate(root)?;
+        let database = Database::open_read_only(root, &RelPath::new(DATABASE_NAME)?)?;
+        if database.identity() != self.database.identity() {
+            return Ok(false);
+        }
+        let record = database
+            .read_record("job", id)?
+            .map(|value| serde_json::from_str::<super::jobs::JobRecord>(&value))
+            .transpose()
+            .map_err(|_| invalid("无法核对作业终态记录"))?;
+        let matched = record
+            .is_some_and(|job| serde_json::to_value(job).is_ok_and(|record| &record == payload))
+            && database
+                .events_through(id, after, i64::MAX as u64)?
+                .iter()
+                .any(|event| event.kind == "finished" && &event.payload == payload);
+        self.database.revalidate(root)?;
+        Ok(matched && root.read_checked(&state_path()?, 16 * 1024)?.snapshot == self.marker)
     }
 
     fn wake_job_stream(&self, job_id: &str) {
@@ -981,6 +1058,80 @@ impl Store {
         })?;
         Ok(digest)
     }
+    pub(super) fn has_pending_finalizations(&self) -> bool {
+        !self.pending_finalizations.is_empty()
+    }
+
+    pub(super) fn has_storage_records(&self, kind: &str) -> Result<bool> {
+        Ok(self.database.count_records(kind)? != 0)
+    }
+
+    pub(super) fn storage_preview(
+        &mut self,
+        scope: &super::storage_maintenance::Scope,
+        cancel: &crate::cancel::Cancellation,
+    ) -> Result<super::storage_maintenance::Preview> {
+        self.verified_revision()?;
+        self.database.maintenance_preview(
+            &self.lock.root,
+            &self.marker,
+            self.state.revision,
+            scope,
+            cancel,
+        )
+    }
+
+    pub(super) fn storage_archive_batch(
+        &mut self,
+        cutoff: &str,
+        after: u64,
+    ) -> Result<Vec<super::jobs::JobEvent>> {
+        self.verified_revision()?;
+        let events = self.database.maintenance_archive_batch(cutoff, after)?;
+        self.verified_revision()?;
+        Ok(events)
+    }
+
+    pub(super) fn storage_remove(
+        &mut self,
+        selection: super::storage_maintenance::Removal<'_>,
+        cancel: &crate::cancel::Cancellation,
+    ) -> Result<super::storage_maintenance::Preview> {
+        self.verified_revision()?;
+        let result = self.database.maintenance_remove(
+            &self.lock.root,
+            &self.marker,
+            self.state.revision,
+            selection,
+            cancel,
+        );
+        if result
+            .as_ref()
+            .is_err_and(|error| error.code == ErrorCode::RecoveryRequired)
+        {
+            self.uncertain = true;
+        }
+        result
+    }
+
+    pub(super) fn storage_database_bytes(&self) -> Result<u64> {
+        self.database.maintenance_database_bytes()
+    }
+
+    pub(super) fn compact_storage(&mut self) -> Result<u64> {
+        self.verified_revision()?;
+        let result =
+            self.database
+                .maintenance_compact(&self.lock.root, &self.marker, self.state.revision);
+        if result
+            .as_ref()
+            .is_err_and(|error| error.code == ErrorCode::RecoveryRequired)
+        {
+            self.uncertain = true;
+        }
+        result
+    }
+
     pub fn storage_usage(&self) -> Result<serde_json::Value> {
         self.database.storage_usage()
     }

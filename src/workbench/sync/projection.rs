@@ -1,21 +1,11 @@
 //! Preserve transferred decisions as history and adopt them only against local evidence.
-use crate::cancel::Cancellation;
-use crate::fs::Root;
-use crate::model::RelPath;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::fingerprint;
 use crate::workbench::{
-    model::{SpecView, Stage, WorkbenchState},
-    progress::{
-        self, ConfirmationDecision, DecisionRecord, EvidenceKind, GoalRecord, ProgressRecords,
-        ReportRecord,
-    },
-    sources,
+    model::{SpecView, Stage},
+    progress::{self, ConfirmationDecision, DecisionRecord, GoalRecord, ProgressRecords},
 };
 
 pub(in crate::workbench) const PROJECTION_KIND: &str = "lifecycleSyncProjection";
@@ -61,68 +51,6 @@ pub(in crate::workbench) fn blocked(
                     && (conflict.stage == stage || stage == Stage::Delivery)
             })
     })
-}
-
-pub(in crate::workbench) fn unavailable_reports(
-    shared: &[SyncProjection],
-    reports: &[ReportRecord],
-    state: &WorkbenchState,
-    current: &BTreeSet<(&String, &String)>,
-    cancel: &Cancellation,
-) -> BTreeSet<String> {
-    let mut unavailable = BTreeSet::new();
-    let mut roots = BTreeMap::new();
-    for imported in shared {
-        let Ok(spec) = sources::spec(state, &imported.spec_id) else {
-            continue;
-        };
-        for report in reports.iter().filter(|report| {
-            report.report.spec_id == imported.spec_id
-                && current.contains(&(&report.report.spec_id, &report.report.goal_version))
-        }) {
-            let Some(local_only) = imported.imported_reports.get(&report.report.id) else {
-                continue;
-            };
-            let project = report
-                .report
-                .project_id
-                .as_ref()
-                .unwrap_or(&spec.project_id);
-            if *local_only
-                || report.report.evidence.iter().any(|evidence| {
-                    if !matches!(
-                        evidence.kind,
-                        EvidenceKind::Document | EvidenceKind::Artifact
-                    ) || super::records::web_reference(&evidence.reference)
-                    {
-                        return false;
-                    }
-                    let reference = evidence.reference.split('#').next().unwrap_or_default();
-                    let Ok(path) = RelPath::new(reference) else {
-                        return true;
-                    };
-                    let root = roots.entry(project).or_insert_with(|| {
-                        let project = sources::project(state, project).ok()?;
-                        Root::open(Path::new(&project.root_path)).ok()
-                    });
-                    !root.as_ref().is_some_and(|root| {
-                        root.source_metadata(&path).is_ok_and(|metadata| {
-                            let mut budget = 1;
-                            metadata.is_file()
-                                || (evidence.kind == EvidenceKind::Artifact
-                                    && metadata.is_dir()
-                                    && root
-                                        .source_entries(Some(&path), &mut budget, cancel)
-                                        .is_ok())
-                        })
-                    })
-                })
-            {
-                unavailable.insert(report.report.id.clone());
-            }
-        }
-    }
-    unavailable
 }
 
 pub(in crate::workbench) fn portable_basis(

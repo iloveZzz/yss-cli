@@ -1,6 +1,6 @@
 use super::{
     Runtime, Session,
-    acp::{self, Acp, protocol},
+    acp::{self, protocol},
     launch::{self, Installation, RunOptions, Scratch},
     model_changed, not_ready, source,
 };
@@ -11,6 +11,7 @@ use crate::{
     model::{RelPath, Sha256},
     workbench::{
         agent::ProjectMode,
+        agent::acp::{initialize_params, matches_reply, request as acp_request, stdio::Acp},
         agent_protocol::pi::workspace::{Location, Projects},
         agent_protocol::{PiModel, ThinkingLevel},
         assistant_ui::REPLY_GUIDANCE,
@@ -129,12 +130,9 @@ fn initialize(
 ) -> Result<String> {
     // Grok routes file tools through ACP when both client methods are available.
     // The tool allowlist and FileScope enforce each turn's actual permissions.
-    let response = acp.request("initialize", json!({
-        "protocolVersion":1,
-        "clientInfo":{"name":"yss-workbench","version":env!("CARGO_PKG_VERSION")},
-        "clientCapabilities":{"fs":{"readTextFile":client_files,"writeTextFile":client_files},"terminal":false},
-        "_meta":{"clientType":"extension"}
-    }), cancel)?;
+    let mut params = initialize_params(client_files);
+    params["_meta"] = json!({"clientType":"extension"});
+    let response = acp.request("initialize", params, cancel)?;
     let meta = &response["_meta"];
     if response["protocolVersion"] != 1
         || response["agentCapabilities"]["sessionCapabilities"]
@@ -836,10 +834,11 @@ fn prompt(
         json!({"type":"text","text":REPLY_GUIDANCE}),
     ];
     content.extend(source);
-    let request = Acp::prepare_frame(&json!({
-        "jsonrpc":"2.0","id":request_id,"method":"session/prompt",
-        "params":{"sessionId":id,"prompt":content,"_meta":{"promptId":prompt_id,"requestId":prompt_id}}
-    }))?;
+    let request = acp.prepare_frame(&acp_request(
+        request_id,
+        "session/prompt",
+        json!({"sessionId":id,"prompt":content,"_meta":{"promptId":prompt_id,"requestId":prompt_id}}),
+    ))?;
     before_prompt()?;
     context.cancel.check()?;
     context.mark_agent_dispatching()?;
@@ -911,10 +910,7 @@ fn prompt(
         let Some(frame) = frame else {
             continue;
         };
-        if frame.get("method").is_none()
-            && frame["id"] == request_id
-            && response_completion.is_none()
-        {
+        if matches_reply(&frame, request_id) && response_completion.is_none() {
             let result = if let Some(error) = frame.get("error") {
                 Err(acp::remote_error(error))
             } else {

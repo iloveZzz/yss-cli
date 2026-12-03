@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 
-const SESSION: &str = "botNativeSession";
+pub(super) const SESSION: &str = "botNativeSession";
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "host", content = "session", rename_all = "lowercase")]

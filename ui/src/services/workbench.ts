@@ -296,7 +296,8 @@ export async function apiRequest<T>(
           })
         }
         throw new ApiError('工作台返回了无法读取的响应', response.status, {
-          hint: '确认当前页面来自运行中的工作台。如果刚提交过修改，先查看是否已保存。'
+          hint: '确认当前页面来自运行中的工作台。如果刚提交过修改，先查看是否已保存。',
+          ...(method !== 'GET' ? { uncertain: true } : {})
         })
       })
       if (!response.ok) {
@@ -321,6 +322,7 @@ export async function apiRequest<T>(
           response.status,
           {
             ...(value?.error?.context ?? {}),
+            ...(recovery ? { uncertain: true } : {}),
             ...(intent ? { requestId: intent.requestId, uncertain: !definitive } : {})
           }
         )

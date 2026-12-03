@@ -21,6 +21,7 @@
 
       <div id="error" class="alert" role="alert" hidden></div>
       <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+      <p id="operation-status" class="operation-status" role="status" aria-live="polite"></p>
 
       <div class="tabs" role="tablist" aria-label="桌面设置分类">
         <button type="button" class="tab" id="tab-connection" role="tab" aria-selected="true" aria-controls="panel-connection" tabindex="0">本机与连接</button>
@@ -37,6 +38,7 @@
             <div><dt>工作台版本</dt><dd id="service-version">—</dd></div>
             <div><dt>连接方式</dt><dd id="connection-kind">—</dd></div>
             <div><dt>数据目录</dt><dd id="directory">—</dd></div>
+            <div id="verification-directory" hidden><dt>待核对目录</dt><dd id="verification-path"></dd></div>
           </dl>
           <div class="actions"><button type="button" id="retry" class="button secondary">重试连接</button></div>
           <div class="section-divider"></div>

@@ -4,7 +4,11 @@ use crate::{
     error::{ErrorCode, Result, YssError},
     fs::{Root, unique_id},
     model::RelPath,
-    workbench::{agent_protocol::PiRuntime, jobs::JobContext},
+    workbench::{
+        agent::acp::{callback_request, initialize_params, matches_reply, request},
+        agent_protocol::PiRuntime,
+        jobs::JobContext,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -32,6 +36,7 @@ pub(super) struct Turn<'a> {
     pub context: &'a JobContext,
     pub evidence: &'a Evidence,
     pub handoff: Option<&'a str>,
+    pub track_dispatch: bool,
 }
 
 impl Turn<'_> {
@@ -172,10 +177,6 @@ fn launch(turn: &Turn<'_>, listener: &TcpListener, ticket: &str) -> Result<Comma
     Ok(command)
 }
 
-fn request(id: u64, method: &str, params: Value) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
-}
-
 fn response(
     adapter: &mut Session,
     id: u64,
@@ -187,15 +188,13 @@ fn response(
         if frame["jsonrpc"] != "2.0" {
             return Err(error("Pi ACP 返回的帧格式无效"));
         }
-        if frame.get("method").is_some() {
-            if let Some(id) = frame.get("id") {
-                adapter.send(
-                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unavailable"}}),
-                    cancel,
-                    SETUP,
-                )?;
-            }
-        } else if frame["id"] == id {
+        if let Some((_, callback_id)) = callback_request(&frame) {
+            adapter.send(
+                json!({"jsonrpc":"2.0","id":callback_id,"error":{"code":-32601,"message":"Unavailable"}}),
+                cancel,
+                SETUP,
+            )?;
+        } else if matches_reply(&frame, id) {
             return frame
                 .get("result")
                 .cloned()
@@ -210,12 +209,7 @@ fn drive(
     before_prompt: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let cancel = &turn.context.cancel;
-    let init = request(
-        1,
-        "initialize",
-        json!({"protocolVersion":1,"clientInfo":{"name":"yss-workbench","version":env!("CARGO_PKG_VERSION")},
-            "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}),
-    );
+    let init = request(1, "initialize", initialize_params(false));
     adapter.send(init, cancel, SETUP)?;
     let initialized = response(adapter, 1, cancel, Some(Instant::now() + SETUP))?;
     if initialized["protocolVersion"] != 1 || initialized["agentInfo"]["name"] != "pi-acp" {
@@ -289,10 +283,17 @@ pub(super) fn turn(
     let stop = Cancellation::new();
     thread::scope(|scope| {
         let worker = scope.spawn(|| pi.serve_acp(listener, &ticket, &turn, &stop));
-        let result = drive(&mut adapter, &turn, before_prompt);
+        let mut rejected_before_dispatch = false;
+        let result = drive(&mut adapter, &turn, || {
+            before_prompt().inspect_err(|_| rejected_before_dispatch = true)
+        });
         stop.cancel();
         drop(adapter);
-        let native = worker.join().map_err(|_| error("Pi ACP 作业连接异常"))?;
+        let native = worker.join();
+        if rejected_before_dispatch {
+            return result;
+        }
+        let native = native.map_err(|_| error("Pi ACP 作业连接异常"))?;
         match (result, native) {
             (Ok(()), result) => result,
             (Err(error), Err(native))

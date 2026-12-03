@@ -1,10 +1,10 @@
 use super::{
     INSTALL, InstallResult, ToolId, ToolScope, ToolStatus, ToolsStatus, UPDATE_IN_PROGRESS,
-    UpdateTarget, begin_action, channel, compatible_node, connect, connection, end_install,
-    freeze_and_flush, get, mark_completed, node_options, protected_path, protected_paths,
-    read_status, retire_connection, settings, status, versions,
+    UpdateTarget, begin_action, channel, compatible_node, connection, end_install, get,
+    mark_completed, node_options, protected_path, protected_paths, read_status, settings, status,
+    versions,
 };
-use crate::{Session, State};
+use crate::{Session, State, connect};
 use serde::{Deserialize, Serialize};
 #[cfg(target_os = "macos")]
 use serde_json::Value;
@@ -502,11 +502,14 @@ pub async fn desktop_check_tool_updates(view: tauri::Webview) -> Result<Vec<Tool
     tauri::async_runtime::spawn_blocking(move || {
         let _operation = INSTALL.try_lock().map_err(|_| "已有工具操作正在进行")?;
         let connection = connection(&app)?;
-        let session = connection.as_ref().map(|(session, _)| session);
+        let session = connection.as_ref().map(|connection| &connection.session);
         let system = read_status(session)?;
         let workbench_available = system.scope == ToolScope::Workbench;
         let session = session.filter(|_| workbench_available);
-        let owned = workbench_available && connection.as_ref().is_some_and(|(_, owned)| *owned);
+        let owned = workbench_available
+            && connection
+                .as_ref()
+                .is_some_and(|connection| connection.owned);
         std::thread::scope(|scope| {
             let requests: Vec<_> = system
                 .tools
@@ -559,25 +562,16 @@ impl Drop for Maintenance {
     }
 }
 
-fn stop_for_update(app: &tauri::AppHandle, session: &Session) -> Result<Maintenance, String> {
-    let state = app.state::<Mutex<State>>();
-    let mut state = state.lock().map_err(|_| "桌面状态不可用")?;
-    if state.update_checking || crate::EXITING.load(Ordering::Acquire) {
-        return Err("桌面应用正在更新或退出，请稍后重试。".into());
-    }
-    let conn = state.connection.as_ref().ok_or("工作台连接已中断")?;
-    if conn.child.is_none()
-        || conn.session.token != session.token
-        || conn.session.origin != session.origin
-    {
-        return Err("工作台连接已变化，请重新检查版本。".into());
-    }
-    let freeze = freeze_and_flush(app, conn)?;
-    retire_connection(app, &mut state)?;
-    UPDATE_IN_PROGRESS.store(true, Ordering::Release);
-    state.message = "本机工具更新中，工作台服务已协调停止。".into();
-    drop(freeze);
-    Ok(Maintenance)
+fn stop_for_update(app: &tauri::AppHandle, generation: &str) -> Result<Maintenance, String> {
+    crate::connection::stop_for_tool_update(app, generation, || {
+        let state = app.state::<Mutex<State>>();
+        let state = state.lock().map_err(|_| "桌面状态不可用")?;
+        if state.update_checking {
+            return Err("桌面应用正在更新或退出，请稍后重试。".into());
+        }
+        UPDATE_IN_PROGRESS.store(true, Ordering::Release);
+        Ok(Maintenance)
+    })
 }
 
 fn capture(
@@ -886,7 +880,9 @@ pub async fn desktop_update_tool(
             if release.version != version {
                 return Err("上游版本已变化，请重新检查。".into());
             }
-            let (session, owned) = connection(&app)?.ok_or("请先连接工作台")?;
+            let current = connection(&app)?.ok_or("请先连接工作台")?;
+            let session = current.session;
+            let owned = current.owned;
             let system = status(&session)?;
             let tool = checked_tool(
                 &system,
@@ -942,7 +938,7 @@ pub async fn desktop_update_tool(
                 version,
                 installation: Some(locator),
             };
-            Ok::<_, String>((session, action, target, tool.managed))
+            Ok::<_, String>((current.client_id, action, target, tool.managed))
         })();
         let rejected = |message| InstallResult {
             id: tool_id,
@@ -951,11 +947,11 @@ pub async fn desktop_update_tool(
             requires_refresh: true,
             message,
         };
-        let (session, action, target, managed) = match preflight {
+        let (generation, action, target, managed) = match preflight {
             Ok(ready) => ready,
             Err(error) => return Ok(rejected(error)),
         };
-        let maintenance = match stop_for_update(&app, &session) {
+        let maintenance = match stop_for_update(&app, &generation) {
             Ok(guard) => guard,
             Err(error) => return Ok(rejected(error)),
         };

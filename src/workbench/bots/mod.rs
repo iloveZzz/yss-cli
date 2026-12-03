@@ -284,6 +284,10 @@ enum Command {
         id: String,
         archived: bool,
     },
+    DeleteArchivedAssistant {
+        version: u64,
+        id: String,
+    },
     SaveFolder {
         version: u64,
         id: Option<String>,
@@ -568,6 +572,9 @@ fn change_catalog(
     creation: Option<(&str, String)>,
 ) -> Result<Value> {
     let mut state = catalog(store)?;
+    if let Command::DeleteArchivedAssistant { id, version } = command {
+        return lifecycle::delete_assistant(store, &mut state, pending, &id, version);
+    }
     let mut records = Vec::new();
     let mut selected = None;
     let expected_version = match command {

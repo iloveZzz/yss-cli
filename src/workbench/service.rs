@@ -174,7 +174,7 @@ pub fn progress_context(snapshot: &Snapshot, spec_id: &str, data_dir: &Path) -> 
         `goalState` 为 `missing` 时表示未设置本轮目标，仍可续办已授权的规格内容工作。`canceled` 表示该轮只可回查；不得替换迟到结果的原 `goalVersion`，也不从只读查询自动建立新目标。\n\
         按本次授权的目标和原验收核对实际参与的仓库及其相关范围、采用版本、成果和检查结果。工作开始、产物与适用检查完成、遇到阻塞及核实版本影响后，按实际进展上报。\
         共享材料影响待核实时，核对原条款和验收，参考 `yss workbench review-materials --help`，使用 `result.spec.content.materialReviewDigest` 记录核实依据。\
-        隔离工作区成果沿原工程身份记录，接收后的文件由工作台刷新原 Spec。上报和 `workbench progress reconcile` 会依据当前目标范围、版本和有效证据自动确认适用阶段。业务问题及手工确认沿用真实答复和出处。\n\n\
+        隔离工作区成果沿原工程身份记录，接收后的文件由工作台刷新原 Spec。上报和 `workbench progress reconcile` 会按当前目标和实际进展自动确认适用阶段。凭证按需附在报告中。业务问题及手工确认沿用真实答复和出处。\n\n\
         进度能力不可用或上报失败时，在原任务记录待同步的事项、命令、CLI 版本和实际错误，继续已授权范围内的工作。\n",
         serde_json::to_string_pretty(&context).map_err(|_| invalid("进度上下文编码失败"))?
     ))
@@ -439,9 +439,9 @@ pub(super) fn validate_resources(resources: &[ResourceRef]) -> Result<()> {
     Ok(())
 }
 #[derive(serde::Serialize, serde::Deserialize)]
-struct MutationReceipt {
-    request_digest: String,
-    result: MutationResult,
+pub(super) struct MutationReceipt {
+    pub(super) request_digest: String,
+    pub(super) result: MutationResult,
 }
 
 pub(super) fn set_workbench_origin(action: &mut Action) {
@@ -476,6 +476,26 @@ pub(crate) fn mutation_digest(action: &Action, expected_target: &Option<String>)
     .to_owned())
 }
 
+pub(super) fn existing_mutation_receipt(
+    store: &mut Store,
+    id: &str,
+    digest: &str,
+) -> Result<Option<MutationResult>> {
+    if id.is_empty() || id.len() > 128 {
+        return Err(invalid("提交请求 ID 无效"));
+    }
+    if let Some(receipt) = store.record::<MutationReceipt>("mutationReceipt", id)? {
+        if receipt.request_digest != digest {
+            return Err(YssError::new(
+                ErrorCode::Conflict,
+                "该请求 ID 已用于不同的提交",
+            ));
+        }
+        return Ok(Some(receipt.result));
+    }
+    Ok(None)
+}
+
 pub fn mutate(store: &mut Store, mut request: MutationRequest) -> Result<MutationResult> {
     let changing_goal = match &request.action {
         Action::SetLifecycleGoal { input } => Some(input.spec_id.as_str()),
@@ -497,17 +517,8 @@ pub fn mutate(store: &mut Store, mut request: MutationRequest) -> Result<Mutatio
     }
     let digest = mutation_digest(&request.action, &request.expected_target)?;
     if let Some(id) = &request.request_id {
-        if id.is_empty() || id.len() > 128 {
-            return Err(invalid("提交请求 ID 无效"));
-        }
-        if let Some(receipt) = store.record::<MutationReceipt>("mutationReceipt", id)? {
-            if receipt.request_digest != digest {
-                return Err(YssError::new(
-                    ErrorCode::Conflict,
-                    "该请求 ID 已用于不同的提交",
-                ));
-            }
-            return Ok(receipt.result);
+        if let Some(receipt) = existing_mutation_receipt(store, id, &digest)? {
+            return Ok(receipt);
         }
         super::jobs::ensure_request_not_deleted(store, id)?;
         if super::jobs::job_by_request(store, id)?
@@ -549,7 +560,7 @@ pub fn mutate(store: &mut Store, mut request: MutationRequest) -> Result<Mutatio
     mutate_inner(store, request, &digest)
 }
 
-fn finish_mutation(
+pub(super) fn finish_mutation(
     store: &mut Store,
     expected_revision: u64,
     state: WorkbenchState,

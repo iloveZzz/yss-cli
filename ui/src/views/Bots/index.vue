@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useIntervalFn, useMediaQuery, useResizeObserver } from '@vueuse/core'
-import { ArrowLeft, ArrowUp, AtSign, Bell, ChevronDown, LockKeyhole, PanelLeft, Plus, Settings2, Square } from '@lucide/vue'
+import { ArrowLeft, ArrowUp, AtSign, Bell, ChevronDown, ClipboardCheck, LockKeyhole, PanelLeft, Plus, RotateCcw, Settings2, Square } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
@@ -76,6 +76,10 @@ const copyError = shallowRef('')
 const copyRefresh = shallowRef(0)
 const archiveTarget = shallowRef<{ id: string; name: string; archived: boolean }>()
 const archiveImpact = shallowRef<BotArchiveImpact>()
+const deleteTarget = shallowRef<Assistant>()
+const deleteError = shallowRef('')
+const deletedName = shallowRef('')
+let deleteTrigger: HTMLElement | undefined
 const attentionItems = shallowRef<BotAttentionItem[]>([])
 const attentionOpen = shallowRef(false)
 const attentionError = shallowRef('')
@@ -103,6 +107,16 @@ const titles: Record<FormKind, string> = {
   move: '移动到文件夹', rename: '重命名会话', 'new-dialogue': '开始新对话', grant: '允许本轮编辑', archive: '归档与恢复'
 }
 const members = computed(() => catalog.value?.catalog.assistants.filter(item => channelOwner.value?.settings.memberIds.includes(item.id)) ?? [])
+const headerTitle = computed(() => (channelOwner.value ?? profileOwner.value)?.settings.name ?? 'Bot 工作区')
+const headerSubtitle = computed(() => {
+  const conversation = conv.value
+  if (!conversation) return ''
+  return [
+    channelOwner.value ? `${members.value.length} 位成员` : '',
+    conversation.archived ? '历史' : '',
+    conversation.title
+  ].filter(Boolean).join(' · ')
+})
 const histories = computed(() => catalog.value?.conversations.filter(item => item.ownerId === conv.value?.ownerId && item.archived) ?? [])
 const runtimeHost = computed(() => runtime.value?.host ?? defaultBotHost)
 const runtimeLabel = computed(() => agentHostLabels[runtimeHost.value])
@@ -242,6 +256,40 @@ async function archiveObject(id: string, name: string, archived: boolean) {
   } catch (cause) {
     if (form.value === 'archive' && archiveTarget.value?.id === id) formError.value = errorMessage(cause)
   }
+}
+function requestDeleteAssistant(bot: Assistant, trigger: EventTarget | null) {
+  if (!bot.archived || operation.value) return
+  deleteTrigger = trigger instanceof HTMLElement ? trigger : undefined
+  deleteError.value = ''
+  deletedName.value = ''
+  navOpen.value = false
+  deleteTarget.value = bot
+}
+function closeDeleteAssistant() {
+  if (!operation.value) deleteTarget.value = undefined
+}
+function returnDeleteFocus(event: Event) {
+  event.preventDefault()
+  const trigger = deleteTrigger
+  deleteTrigger = undefined
+  const fallback = wideNav.value ? document.querySelector<HTMLElement>('.bot-nav-head button[aria-label="新建"]')
+    : document.getElementById('bot-open-navigation')
+  const target = trigger?.getClientRects().length ? trigger : fallback
+  target?.focus()
+}
+async function confirmDeleteAssistant() {
+  const bot = deleteTarget.value
+  if (!bot || operation.value) return
+  deleteError.value = ''
+  if (!await state.changeCatalog({ action: 'deleteArchivedAssistant', id: bot.id })) {
+    deleteError.value = catalogError.value || '无法删除助手，请重试。'
+    return
+  }
+  delete assistantDrafts[bot.id]
+  delete instructionDrafts[bot.id]
+  delete preferenceDrafts[bot.id]
+  deletedName.value = bot.settings.name
+  deleteTarget.value = undefined
 }
 function move(id: string, name: string, folderId: string | null) {
   moveTarget.value = { id, name }
@@ -526,42 +574,58 @@ function focusGrantCancel(event: Event) {
     :data-settings="wideSettings && settingsOpen && !!conv && !(profileOwner?.archived || channelOwner?.archived)">
     <BotSidebar v-if="catalog && wideNav" :source="catalog" :owner="conv?.ownerId" :conversation="selected" :last-seen="lastSeen" :pending="operation"
       @pick="state.choose" @create="newEntry" @move="move" @rename="renameFolder" @remove="deleteFolder" @copy="copyAssistant" @archive="archiveObject"
+      @delete-assistant="requestDeleteAssistant"
       @fold="state.changeCatalog({ action: 'foldFolder', id: $event.id, collapsed: !$event.collapsed })"
       @session="state.changeCatalog({ action: 'newConversation', ownerId: $event })" />
-    <section class="pi-stage bot-stage">
-      <header class="pi-bar bot-top">
-        <Button v-if="!wideNav" type="button" size="icon" variant="ghost" aria-label="打开助手与频道" @click="navOpen = true"><PanelLeft /></Button>
-        <Button variant="ghost" size="icon" as-child><RouterLink to="/workbench" aria-label="返回工作台" title="返回工作台"><ArrowLeft /></RouterLink></Button>
-        <div class="pi-bar-identity min-w-0">
+    <header class="pi-bar bot-top">
+      <div class="bot-top-leading">
+        <Button variant="ghost" size="icon" as-child>
+          <RouterLink to="/workbench" aria-label="返回工作台" title="返回工作台"><ArrowLeft aria-hidden="true" /></RouterLink>
+        </Button>
+        <Button v-if="!wideNav" id="bot-open-navigation" type="button" size="icon" variant="ghost"
+          aria-label="打开助手与频道" title="打开助手与频道" :aria-expanded="navOpen" aria-haspopup="dialog"
+          @click="navOpen = true"><PanelLeft aria-hidden="true" /></Button>
+        <div class="pi-bar-identity">
           <BotChannelAvatar v-if="channelOwner" :members="members" :size="34" />
           <BotAvatar v-else :profile="profileOwner?.settings.profile" :size="34" />
-          <div class="min-w-0"><h1 class="truncate">{{ channelOwner?.settings.name ?? profileOwner?.settings.name ?? 'Bot 工作区' }}</h1>
-            <p v-if="conv" class="muted truncate text-xs">{{ channelOwner ? members.length + ' 位成员 · ' : '' }}{{ conv.archived ? '历史 · ' : '' }}{{ conv.title }}</p>
+          <div class="pi-bar-copy">
+            <h1 :title="headerTitle">{{ headerTitle }}</h1>
+            <span v-if="headerSubtitle" class="truncate" :title="headerSubtitle">{{ headerSubtitle }}</span>
           </div>
         </div>
-        <div class="ml-auto flex items-center gap-1">
-          <Button v-if="creationReceipt" type="button" variant="ghost" size="sm" @click="newEntry(creationReceipt.kind)">核对新建结果</Button>
-          <Button v-if="catalog" type="button" size="icon" variant="ghost" :aria-label="'待处理 ' + attention.length + ' 项'" @click="attentionOpen = true">
-            <Bell /><small v-if="attention.length">{{ attention.length }}</small>
-          </Button>
-          <DropdownMenu v-if="profileOwner && !profileOwner.archived && conv">
-            <DropdownMenuTrigger as-child><Button type="button" size="sm" variant="ghost" aria-label="会话操作">会话<ChevronDown /></Button></DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem @select="state.changeCatalog({ action: 'newConversation', ownerId: profileOwner.id })"><Plus />新建会话</DropdownMenuItem>
-              <DropdownMenuItem :disabled="!canChange" @select="sessionTitle = conv.title; showForm('rename')">重命名会话</DropdownMenuItem>
-              <DropdownMenuItem :disabled="!!active || hasReceipt" @select="state.changeConversation({ action: 'saveConversation', title: conv.title, archived: !conv.archived })">
-                {{ conv.archived ? '恢复会话' : '归档会话' }}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <Button v-if="conv && !(profileOwner?.archived || channelOwner?.archived)" type="button" size="icon" variant="ghost" :aria-label="channelOwner ? '频道设置' : '助手设置'" :aria-expanded="settingsOpen"
-            @click="settingsOpen = !settingsOpen"><Settings2 /></Button>
-          <Button v-if="profileOwner?.archived" size="sm" variant="outline"
-            @click="archiveObject(profileOwner.id, profileOwner.settings.name, true)">恢复助手</Button>
-          <Button v-if="channelOwner?.archived" size="sm" variant="outline"
-            @click="archiveObject(channelOwner.id, channelOwner.settings.name, true)">恢复频道</Button>
-        </div>
-      </header>
+      </div>
+      <div v-if="catalog || creationReceipt" class="bot-top-actions">
+        <Button v-if="creationReceipt" type="button" variant="ghost" size="sm" @click="newEntry(creationReceipt.kind)">
+          <ClipboardCheck aria-hidden="true" /><span>核对新建结果</span>
+        </Button>
+        <Button v-if="catalog" type="button" :size="attention.length ? 'sm' : 'icon'" variant="ghost"
+          :aria-label="'待处理 ' + attention.length + ' 项'" title="待处理" :aria-expanded="attentionOpen" aria-haspopup="dialog"
+          @click="attentionOpen = true">
+          <Bell aria-hidden="true" /><small v-if="attention.length" aria-hidden="true" class="tabular-nums">{{ attention.length }}</small>
+        </Button>
+        <DropdownMenu v-if="profileOwner && !profileOwner.archived && conv">
+          <DropdownMenuTrigger as-child>
+            <Button type="button" size="sm" variant="ghost" aria-label="会话操作">会话<ChevronDown aria-hidden="true" /></Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem @select="state.changeCatalog({ action: 'newConversation', ownerId: profileOwner.id })"><Plus />新建会话</DropdownMenuItem>
+            <DropdownMenuItem :disabled="!canChange" @select="sessionTitle = conv.title; showForm('rename')">重命名会话</DropdownMenuItem>
+            <DropdownMenuItem :disabled="!!active || hasReceipt" @select="state.changeConversation({ action: 'saveConversation', title: conv.title, archived: !conv.archived })">
+              {{ conv.archived ? '恢复会话' : '归档会话' }}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Button v-if="conv && !(profileOwner?.archived || channelOwner?.archived)" type="button" size="icon" variant="ghost"
+          :aria-label="channelOwner ? '频道设置' : '助手设置'" :title="channelOwner ? '频道设置' : '助手设置'" :aria-expanded="settingsOpen"
+          @click="settingsOpen = !settingsOpen"><Settings2 aria-hidden="true" /></Button>
+        <Button v-if="profileOwner?.archived" type="button" size="sm" variant="outline"
+          @click="archiveObject(profileOwner.id, profileOwner.settings.name, true)"><RotateCcw aria-hidden="true" /><span>恢复助手</span></Button>
+        <Button v-if="channelOwner?.archived" type="button" size="sm" variant="outline"
+          @click="archiveObject(channelOwner.id, channelOwner.settings.name, true)"><RotateCcw aria-hidden="true" /><span>恢复频道</span></Button>
+      </div>
+    </header>
+    <section class="pi-stage bot-stage">
+      <p v-if="deletedName" class="muted px-3 py-2 text-sm" role="status">已删除助手「{{ deletedName }}」。</p>
       <div v-if="catalogError" class="bot-notice" role="alert">{{ catalogError }} <Button size="sm" variant="ghost" @click="state.refreshCatalog()">重新加载</Button></div>
       <LoadingSkeleton v-if="!catalog && !catalogError" variant="text" :rows="4" label="正在读取助手与频道" class="m-8" />
       <div v-else-if="selected && !view" class="bot-start">
@@ -704,11 +768,31 @@ function focusGrantCancel(event: Event) {
       <SheetDescription class="sr-only">选择助手、频道或会话</SheetDescription>
       <BotSidebar :source="catalog" :owner="conv?.ownerId" :conversation="selected" :last-seen="lastSeen" :pending="operation"
         @pick="id => { state.choose(id); navOpen = false }" @create="newEntry" @move="move" @rename="renameFolder" @remove="deleteFolder"
-        @copy="copyAssistant" @archive="archiveObject"
+        @copy="copyAssistant" @archive="archiveObject" @delete-assistant="requestDeleteAssistant"
         @fold="state.changeCatalog({ action: 'foldFolder', id: $event.id, collapsed: !$event.collapsed })"
         @session="state.changeCatalog({ action: 'newConversation', ownerId: $event })" />
     </SheetContent>
   </Sheet>
+
+  <Dialog :open="!!deleteTarget" @update:open="!$event && closeDeleteAssistant()">
+    <DialogContent v-if="deleteTarget" class="bot-dialog" :show-close-button="false" @interact-outside.prevent
+      @escape-key-down="event => { if (operation) event.preventDefault() }" @close-auto-focus="returnDeleteFocus">
+      <DialogHeader>
+        <DialogTitle>删除助手？</DialogTitle>
+        <DialogDescription class="break-words">
+          「{{ deleteTarget.settings.name }}」的设置、记忆、单聊、草稿和单聊执行记录将从工作台删除，无法恢复。
+          频道历史仍可回看，工程文件和本机宿主会话文件保留。
+        </DialogDescription>
+      </DialogHeader>
+      <p v-if="deleteError" class="bot-notice" role="alert">{{ deleteError }}</p>
+      <DialogFooter>
+        <Button type="button" variant="outline" autofocus :disabled="operation" @click="closeDeleteAssistant">取消</Button>
+        <Button type="button" variant="destructive" :disabled="operation" @click="confirmDeleteAssistant">
+          {{ operation ? '正在删除…' : '删除助手' }}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
 
   <Dialog :open="!!form" @update:open="!$event && closeForm()">
     <DialogContent v-if="form" class="bot-dialog" @open-auto-focus="focusGrantCancel">

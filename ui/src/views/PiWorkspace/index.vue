@@ -23,14 +23,14 @@ import ControlTooltip from '@/components/ControlTooltip.vue'
 import { useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { sorted } from '@/lib/collections'
 import { terminalPanelOpenUrl } from '@/services/terminal-panel'
-import { acknowledgeRequest, ApiError, contentEqual, errorMessage, resolvePendingRequest, type Stage } from '@/services/workbench'
+import { ApiError, contentEqual, errorMessage, type Stage } from '@/services/workbench'
 import {
-  admitAgent, canRecoverGrokPreparation, confirmAgentHandoff, deleteAgentSession, getAgentContinuation, getAgentRounds, getAgentRun, getDshRuntime, getGrokRuntime, getPiRuntime, piModelKey, setGrokEditDefault,
-  type AgentAttention, type AgentContinuation, type AgentContinuationPreview, type AgentContinuationSource, type AgentHandoffPreview, type AgentProjectAccess, type AgentStart, type AgentSummary,
+  canRecoverGrokPreparation, confirmAgentHandoff, deleteAgentSession, getAgentContinuation, getAgentRounds, getAgentRun, getDshRuntime, getGrokRuntime, getPiRuntime, piModelKey, setGrokEditDefault,
+  type AgentAttention, type AgentContinuation, type AgentContinuationPreview, type AgentContinuationSource, type AgentHandoffPreview, type AgentProjectAccess, type AgentRuntimeView, type AgentStart, type AgentSummary,
   type ProjectAccessMode, type ReviewExcerpt
 } from '@/services/workbench-agent'
-import { agentHostLabels, agentPhaseLabel, agentRoundHost, cancelJob, defaultAgentHost, getReceipt, grokRuntimeLabel, isWorkspaceAgent, jobStatusLabels,
-  piCommandCapability, piCommandPermissionLabels, piRuntimeAvailable, piThinkingLabels, requestId, terminalJob,
+import { agentHostLabels, agentPhaseLabel, agentRoundHost, cancelJob, defaultAgentHost, grokRuntimeLabel, isWorkspaceAgent, jobStatusLabels,
+  piCommandCapability, piCommandPermissionLabels, piRuntimeAvailable, piThinkingLabels, terminalJob,
   type AgentHost, type DshRuntimeStatus, type GrokRuntimeStatus, type JobRecord, type PiCommandExecution, type PiModel, type PiRuntimeStatus, type PiThinkingLevel } from '@/services/workbench-platform'
 import PiFeltAvatar from './components/PiFeltAvatar.vue'
 import PiSessionList from './components/PiSessionList.vue'
@@ -45,9 +45,10 @@ import PiHandoff from './components/PiHandoff.vue'
 import AgentHandoffDialog from './components/AgentHandoffDialog.vue'
 import { homeName } from '@/hooks/useWorkbenchHomes'
 import { useAgentScope } from './useAgentScope'
+import { useAgentSubmission, wasDispatched } from './useAgentSubmission'
 import { useAgentSessionTree } from './useAgentSessionTree'
 import { usePiWorkspace } from './usePiWorkspace'
-import { ciSelection, crossHandoffDraftKey, usePiDrafts, type PendingPiRequest, type PiCiAttachment } from './usePiDrafts'
+import { crossHandoffDraftKey, usePiDrafts, type PendingPiRequest, type PiCiAttachment } from './usePiDrafts'
 import { usePiQueue, type PiEnqueueInput } from './usePiQueue'
 import { projectCheckout, usePiProjects } from './usePiProjects'
 import './workspace.css'
@@ -138,8 +139,10 @@ const scrollViewport = useTemplateRef<InstanceType<typeof MessageScrollerViewpor
 const draftKey = computed(() => spec.value + ':' + (session.value || (handoffJob.value
   ? handoffCli.value ? crossHandoffDraftKey(handoffJob.value, handoffCli.value) : 'handoff:' + handoffJob.value
   : 'new')))
-const { draft, getDraft, removeDraft, persistDraft, storageIssue, pending, pendingFor, setPending, rememberAdmitted, admittedDraft, forgetAdmitted } =
-  usePiDrafts(draftKey)
+const drafts = usePiDrafts(draftKey)
+const { draft, getDraft, removeDraft, persistDraft, storageIssue, pending, pendingFor, admittedDraft, forgetAdmitted, touchDraft } = drafts
+const { sending, receiptBusy, receiptError, missingReceipt, legacyHostPending, visibleAcceptance, submit, checkPending, retryPending } =
+  useAgentSubmission({ key: draftKey, drafts, recordAccepted, onAccepted: adoptedRequest, onRejected: rejectRequest })
 const currentExecution = shallowRef<JobExecutionFeedback & { jobId: string }>()
 const liveExecution = computed(() => currentExecution.value?.jobId === latest.value?.id ? currentExecution.value : undefined)
 function showExecutionStatus(jobId: string, feedback: JobExecutionFeedback) {
@@ -156,6 +159,7 @@ const executionLabel = computed(() => {
   if (liveExecution.value) return liveExecution.value.label
   if (['queued', 'waitingInput', 'waitingApproval'].includes(job.status)) return status.value
   if (job.piPhase) return agentPhaseLabel(job.piPhase, recordedHost.value)
+  if (job.kind === 'agent' && !wasDispatched(job)) return '已受理，正在准备派发'
   return status.value
 })
 const executionSummary = computed(() => {
@@ -163,19 +167,24 @@ const executionSummary = computed(() => {
   return connection ? connection + ' · 最近已知：' + executionLabel.value : executionLabel.value
 })
 const lockedCli = computed(() => session.value ? recordedHost.value : handoffJob.value ? handoffCli.value ?? 'pi' : undefined)
-const pendingCli = computed(() => pending.value ? pending.value.input.host ?? 'pi' : undefined)
-const targetCli = computed<AgentHost>(() => lockedCli.value ?? pendingCli.value ?? draft.value.cli ?? (fromLifecycle.value ? 'pi' : defaultAgentHost))
+const targetCli = computed<AgentHost>(() => lockedCli.value ?? draft.value.cli ?? (fromLifecycle.value ? 'pi' : defaultAgentHost))
 const cliLabel = computed(() => agentHostLabels[targetCli.value])
 const grok = computed(() => targetCli.value === 'grok')
 const dsh = computed(() => targetCli.value === 'dsh')
-const acp = computed(() => grok.value || dsh.value)
-const nativeForkSelected = computed(() => !acp.value && !!draft.value.nativeForkDigest && !!draft.value.handoff)
+const runtimeStatus = shallowRef<AgentRuntimeView<PiRuntimeStatus>>()
+const grokRuntime = shallowRef<AgentRuntimeView<GrokRuntimeStatus>>()
+const grokConnection = shallowRef<GrokRuntimeStatus>()
+const dshRuntime = shallowRef<AgentRuntimeView<DshRuntimeStatus>>()
+const runtimeActions = computed(() => (dsh.value ? dshRuntime.value : grok.value ? grokRuntime.value : runtimeStatus.value)?.actions)
+const primaryProjectOnly = computed(() => runtimeActions.value
+  ? runtimeActions.value.projectScope === 'primaryProject' : grok.value || dsh.value)
+const nativeForkSelected = computed(() => !primaryProjectOnly.value && !!draft.value.nativeForkDigest && !!draft.value.handoff)
 const forkOffer = computed(() => draft.value.handoff?.nativeFork)
 const nativeForkReady = computed(() => nativeForkSelected.value && forkOffer.value?.state === 'available' &&
   forkOffer.value.digest === draft.value.nativeForkDigest && !!forkOffer.value.model && !!forkOffer.value.projectIds?.includes(mainId.value))
 const queuePerProject = computed(() => !!run.value?.projectAccess?.length)
 const selectedProjectIds = computed(() => {
-  if (acp.value) return mainId.value ? [mainId.value] : []
+  if (primaryProjectOnly.value) return mainId.value ? [mainId.value] : []
   if (nativeForkSelected.value) return forkOffer.value?.projectIds ?? []
   return [...new Set([mainId.value, ...(session.value ? run.value?.projectIds ?? [] : draft.value.selected)])].filter(Boolean)
 })
@@ -184,34 +193,34 @@ const taskHome = computed(() => {
   const homes = projectScope.value?.homes ?? []
   return homes.find(home => home.id === route.query.homeScope) ?? (homes.length === 1 ? homes[0] : undefined)
 })
-const acpCheckoutIdentity = computed(() => projectScope.value?.grokEditCheckout ?? '')
+const primaryCheckoutIdentity = computed(() => projectScope.value?.grokEditCheckout ?? '')
 const grokDefaultBusy = shallowRef(false)
 const grokDefaultError = shallowRef('')
 const grokDefaultNotice = shallowRef('')
 const grokEditDefault = computed({
-  get: () => !!acpCheckoutIdentity.value && projectScope.value?.grokEditDefault === true,
+  get: () => !!primaryCheckoutIdentity.value && projectScope.value?.grokEditDefault === true,
   set: (enabled: boolean) => {
     void saveGrokEditDefault(enabled)
   }
 })
 async function saveGrokEditDefault(enabled: boolean) {
   const id = spec.value
-  const identity = acpCheckoutIdentity.value
+  const identity = primaryCheckoutIdentity.value
   if (!identity || grokDefaultBusy.value) return
   grokDefaultBusy.value = true
   grokDefaultError.value = ''
   grokDefaultNotice.value = ''
   try {
     const saved = await setGrokEditDefault(id, { checkout: identity, enabled })
-    if (spec.value === id && acpCheckoutIdentity.value === identity) {
-      acpRoundGrant.value = undefined
+    if (spec.value === id && primaryCheckoutIdentity.value === identity) {
+      primaryRoundGrants.delete(primaryRoundKey.value)
       await refreshProjects()
-      if (spec.value === id && acpCheckoutIdentity.value === identity && saved.enabled === enabled) {
+      if (spec.value === id && primaryCheckoutIdentity.value === identity && saved.enabled === enabled) {
         grokDefaultNotice.value = enabled ? '默认编辑授权已保存。' : '已保存只读默认设置。'
       }
     }
   } catch (cause) {
-    if (spec.value === id && acpCheckoutIdentity.value === identity) {
+    if (spec.value === id && primaryCheckoutIdentity.value === identity) {
       grokDefaultError.value = errorMessage(cause)
       if (cause instanceof ApiError && projectScopeChanged(cause.context.projectScopeChanged))
         void invalidateProjects()
@@ -220,22 +229,22 @@ async function saveGrokEditDefault(enabled: boolean) {
     grokDefaultBusy.value = false
   }
 }
-watch([spec, acpCheckoutIdentity], () => {
+watch([spec, primaryCheckoutIdentity], () => {
   grokDefaultError.value = ''
   grokDefaultNotice.value = ''
 })
-const acpRoundGrant = shallowRef<{ key: string; checkout: string; mode: 'read' | 'edit' }>()
-const acpRoundKey = computed(() => JSON.stringify([draftKey.value, targetCli.value, latest.value?.id]))
-const currentAcpGrant = computed(() => {
-  const grant = acpRoundGrant.value
-  return grant?.key === acpRoundKey.value && grant.checkout === acpCheckoutIdentity.value ? grant : undefined
+const primaryRoundGrants = shallowReactive(new Map<string, { checkout: string; mode: 'read' | 'edit' }>())
+const primaryRoundKey = computed(() => JSON.stringify([draftKey.value, targetCli.value]))
+const currentPrimaryGrant = computed(() => {
+  const grant = primaryRoundGrants.get(primaryRoundKey.value)
+  return grant?.checkout === primaryCheckoutIdentity.value ? grant : undefined
 })
-const acpProjectMode = computed(() => {
-  if (handoffCli.value || draft.value.crossHandoff || !acpCheckoutIdentity.value || candidates.value.get(mainId.value)?.readOnly) return 'read'
-  return currentAcpGrant.value?.mode ?? (dsh.value || grokEditDefault.value ? 'edit' : 'read')
+const primaryProjectMode = computed(() => {
+  if (handoffCli.value || draft.value.crossHandoff || !primaryCheckoutIdentity.value || candidates.value.get(mainId.value)?.readOnly) return 'read'
+  return currentPrimaryGrant.value?.mode ?? (draft.value.primaryReadOnly ? 'read' : dsh.value || grokEditDefault.value ? 'edit' : 'read')
 })
 const hostScope = computed(() => {
-  if (acp.value || (session.value && run.value?.id !== session.value)) return undefined
+  if (primaryProjectOnly.value || (session.value && run.value?.id !== session.value)) return undefined
   const checkouts = sorted(selectedProjectIds.value).map((id) => [id, projectCheckout(candidates.value.get(id))] as const)
   if (!checkouts.length || checkouts.some(([, checkout]) => !checkout)) return undefined
   return { key: draftKey.value, jobId: session.value ? run.value?.jobId : undefined, checkouts: Object.fromEntries(checkouts) }
@@ -243,7 +252,7 @@ const hostScope = computed(() => {
 const hostConfirmation = shallowRef<{ scope: NonNullable<typeof hostScope.value>; explicit: boolean }>()
 const hostConfirmationStale = shallowRef(false)
 const staleProjectGrants = computed(() => projectScope.value
-  && !nativeForkSelected.value && !acp.value ? Object.entries(draft.value.projectGrants)
+  && !nativeForkSelected.value && !primaryProjectOnly.value ? Object.entries(draft.value.projectGrants)
     .filter(([id, grant]) => selectedProjectIds.value.includes(id) && !candidates.value.get(id)?.readOnly && grant.mode !== 'read' &&
       !contentEqual(grant.checkout, projectCheckout(candidates.value.get(id))))
     .map(([id]) => id)
@@ -252,16 +261,18 @@ const projectGrantIssue = computed(() => staleProjectGrants.value.length
   ? '工程检出已变化，请重新选择权限或清除过期授权。' : '')
 const projectModes = computed<Record<string, ProjectAccessMode>>({
   get: () => {
-    if (acp.value) return mainId.value ? { [mainId.value]: acpProjectMode.value } : {}
+    if (primaryProjectOnly.value) return mainId.value ? { [mainId.value]: primaryProjectMode.value } : {}
     if (nativeForkSelected.value) return Object.fromEntries(selectedProjectIds.value.map((id) => [id, 'read' as const]))
     return Object.fromEntries(selectedProjectIds.value.filter((id) => !staleProjectGrants.value.includes(id))
       .map((id) => [id, candidates.value.get(id)?.readOnly ? 'read' : draft.value.projectGrants[id]?.mode ?? (handoffJob.value ? 'read' : 'edit')]))
   },
   set: (modes) => {
-    if (acp.value) {
+    if (primaryProjectOnly.value) {
       const mode = modes[mainId.value]
-      if ((mode === 'read' || mode === 'edit') && acpCheckoutIdentity.value && !handoffCli.value && !draft.value.crossHandoff) {
-        acpRoundGrant.value = { key: acpRoundKey.value, checkout: acpCheckoutIdentity.value, mode }
+      if ((mode === 'read' || mode === 'edit') && primaryCheckoutIdentity.value && !handoffCli.value && !draft.value.crossHandoff) {
+        primaryRoundGrants.set(primaryRoundKey.value, { checkout: primaryCheckoutIdentity.value, mode })
+        draft.value.primaryReadOnly = mode === 'read' ? true : undefined
+        touchDraft(draftKey.value)
         draft.value.error = ''
       }
       return
@@ -286,7 +297,7 @@ function clearStaleProjectGrants() {
   draft.value.error = ''
 }
 function revokeStaleProjectGrants(key: string, ids: string[], changedId: unknown) {
-  if (key === draftKey.value) acpRoundGrant.value = undefined
+  if (key === draftKey.value) primaryRoundGrants.delete(primaryRoundKey.value)
   const current = getDraft(key)
   const grants = { ...current.projectGrants }
   for (const id of ids) {
@@ -301,7 +312,7 @@ function projectScopeChanged(value: unknown) {
   return value === true || value === 'true'
 }
 const ciIssue = computed(() => {
-  if (acp.value || handoffCli.value) return ''
+  if (primaryProjectOnly.value || handoffCli.value) return ''
   if (draft.value.ciRecovery) return '请重新核对原 GitLab 作业并附加，或移除作业。'
   const attachment = draft.value.ciAttachment
   if (!attachment || !projectScope.value) return ''
@@ -326,7 +337,7 @@ const historyRecovery = computed(() => {
   return previous?.id === session.value && canRecoverGrokPreparation(previous, latest.value) ? previous : undefined
 })
 const recoveryNotice = shallowRef('')
-const recoverableDraft = computed<ReturnType<typeof admittedDraft>>(() => {
+const failedDraft = computed<ReturnType<typeof admittedDraft>>(() => {
   const job = latest.value
   if (!job || !terminalJob(job.status) || job.status === 'completed') return undefined
   const previous = historyRecovery.value
@@ -339,14 +350,18 @@ const recoverableDraft = computed<ReturnType<typeof admittedDraft>>(() => {
       thinkingLevel: selection?.thinkingLevel
     }
   } : undefined)
-  if (!saved || job.agentDispatchUncertain || (saved.text.crossHandoff ? job.handoffSubmitted :
-    job.agentStartedAt && !saved.text.nativeForkDigest && saved.text.cli !== 'grok' && saved.text.cli !== 'dsh')) return undefined
-  if (pendingFor(saved.key)) return undefined
-  const current = getDraft(saved.key)
-  return (!current.prompt.trim() && !current.citations.length) ||
-    (current.prompt === saved.text.prompt && contentEqual(current.citations, saved.text.citations)) ? saved : undefined
+  return saved && !job.agentDispatchUncertain && !wasDispatched(job) ? saved : undefined
 })
-const preparationFailure = computed(() => launchError.value || (recoverableDraft.value
+const recoverableDraft = computed(() => {
+  const saved = failedDraft.value
+  if (!saved || pendingFor(saved.key)) return undefined
+  const current = getDraft(saved.key)
+  if (saved.restoreVersion) return current.editVersion === saved.restoreVersion ? saved : undefined
+  const matchesLegacy = !current.editVersion && ((!current.prompt.trim() && !current.citations.length) ||
+    (current.prompt === saved.text.prompt && contentEqual(current.citations, saved.text.citations)))
+  return matchesLegacy ? saved : undefined
+})
+const preparationFailure = computed(() => launchError.value || (failedDraft.value
   ? latest.value?.error?.message || '本轮已结束，任务草稿仍可恢复。' : ''))
 const canRestoreWithPi = computed(() => {
   const saved = recoverableDraft.value
@@ -354,6 +369,19 @@ const canRestoreWithPi = computed(() => {
   return saved?.key === spec.value + ':new' && saved.text.cli === 'grok' &&
     !pending.value && !sending.value && (issue === 'quota' || issue === 'rateLimit')
 })
+async function copySubmittedPrompt() {
+  const saved = failedDraft.value
+  const key = draftKey.value
+  const jobId = latest.value?.id
+  if (!saved || !jobId) return
+  const stillCurrent = () => alive && key === draftKey.value && jobId === latest.value?.id
+  try {
+    await navigator.clipboard.writeText(saved.text.prompt)
+    if (stillCurrent()) recoveryNotice.value = '已复制原任务要求。'
+  } catch (cause) {
+    if (stillCurrent()) recoveryNotice.value = errorMessage(cause)
+  }
+}
 async function restoreSubmittedDraft(usePi = false) {
   const saved = recoverableDraft.value
   const job = latest.value
@@ -381,6 +409,7 @@ async function restoreSubmittedDraft(usePi = false) {
   target.selected = (saved.text.selected ?? []).filter((id) => !scope || scope.projects.some((item) =>
     item.id === id && item.status === 'ready' && item.head))
   target.readOnly = true
+  target.primaryReadOnly = true
   target.sandboxOnly = true
   resetCommandExecution()
   target.projectGrants = Object.fromEntries([mainId.value, ...target.selected].filter(Boolean)
@@ -413,7 +442,7 @@ function removeCiRecovery() {
 }
 const stageNeedsReview = computed(() => {
   const selection = draft.value.stageSelection
-  return !acp.value && !!selection && (selection.goalVersion !== progression.value?.goalVersion || !availableStages.value.includes(selection.stage))
+  return !primaryProjectOnly.value && !!selection && (selection.goalVersion !== progression.value?.goalVersion || !availableStages.value.includes(selection.stage))
 })
 const selectedStage = computed<Stage | ''>({
   get: () => draft.value.stageSelection?.stage ?? '',
@@ -433,10 +462,6 @@ watch([draftKey, availableStages], () => {
   }
 }, { immediate: true })
 const readyModel = shallowRef<PiModel>()
-const runtimeStatus = shallowRef<PiRuntimeStatus>()
-const grokRuntime = shallowRef<GrokRuntimeStatus>()
-const grokConnection = shallowRef<GrokRuntimeStatus>()
-const dshRuntime = shallowRef<DshRuntimeStatus>()
 const runtimeRecheck = shallowRef(0)
 const runtimeNeedsReview = computed(() => draft.value.runtimeReview)
 const runtimeIdentity = computed(() => dsh.value ? dshRuntime.value?.identity : grok.value ? grokRuntime.value?.identity : runtimeStatus.value?.identity)
@@ -465,7 +490,8 @@ function markRuntimeForReview(key: string, message: string) {
   target.handoffBinding = undefined
   persistDraft(key)
 }
-const hostReady = computed(() => !!runtimeStatus.value && piCommandCapability(runtimeStatus.value, 'host').state === 'available')
+const hostReady = computed(() => (runtimeActions.value?.hostCommands ??
+  (runtimeStatus.value && piCommandCapability(runtimeStatus.value, 'host')))?.state === 'available')
 const hostSelectable = computed(() => hostReady.value && !!hostScope.value && !projectBusy.value && !projectError.value)
 const defaultHostScope = computed(() => hostSelectable.value && !nativeForkSelected.value && !handoffJob.value &&
   !draft.value.sandboxOnly ? hostScope.value : undefined)
@@ -506,17 +532,19 @@ const commandExecution = computed<PiCommandExecution>({
       if (!scope || !hostSelectable.value) return
       hostConfirmation.value = { scope, explicit: true }
     } else hostConfirmation.value = undefined
+    touchDraft(draftKey.value)
     draft.value.sandboxOnly = value === 'sandbox'
     hostConfirmationStale.value = false
     draft.value.error = ''
   }
 })
-const commandCapability = computed(() => runtimeStatus.value && piCommandCapability(runtimeStatus.value, commandExecution.value))
+const commandCapability = computed(() => {
+  if (runtimeActions.value) return commandExecution.value === 'host' ? runtimeActions.value.hostCommands : runtimeActions.value.sandboxCommands
+  return runtimeStatus.value && piCommandCapability(runtimeStatus.value, commandExecution.value)
+})
 const commandUnavailable = computed(() => commandCapability.value?.state !== 'available')
 const commandUnavailableReason = computed(() => commandCapability.value?.reason || (commandExecution.value === 'host'
   ? '本机终端命令尚未就绪。' : '命令隔离尚未通过检测。'))
-const legacyHostPending = computed(() => pending.value?.input.commandExecution === 'host' &&
-  (pending.value.input.hostExecutionConfirmed !== true || !pending.value.input.expectedRepositoryKeys))
 const displayedExecution = computed(() => pending.value ? pending.value.input.commandExecution ?? 'sandbox' : commandExecution.value)
 const permissionProjects = computed(() => {
   const submitted = pending.value?.input
@@ -539,7 +567,7 @@ const permissionLabel = computed(() => {
   const modes = permissionProjects.value.map((item) => item.mode)
   if (hostConfirmationStale.value && !pending.value) return '本机执行授权待核对'
   if (!modes.length) return '参与工程待核对'
-  if (acp.value) return modes[0] === 'edit' ? '编辑原工程' : '只读分析'
+  if (pending.value ? ['grok', 'dsh'].includes(pending.value.input.host ?? '') : primaryProjectOnly.value) return modes[0] === 'edit' ? '编辑原工程' : '只读分析'
   if (modes.every((mode) => mode === modes[0])) return modes[0] === 'execute'
     ? displayedExecution.value === 'host' ? '编辑原工程并运行本机终端命令' : '编辑原工程并运行隔离离线命令'
     : modes[0] === 'edit' ? '编辑原工程' : '只读原工程'
@@ -568,11 +596,6 @@ const selectedModel = computed({
 const modelIssue = shallowRef('')
 const modelRestrictions = shallowRef<Record<string, string>>({})
 const checking = shallowRef(false)
-const sending = shallowRef(false)
-const receiptBusy = shallowRef(false)
-const receiptError = shallowRef('')
-const missingReceipt = shallowRef<string>()
-let receiptRead: AbortController | undefined
 const submittedRound = shallowRef<string>()
 const stopRequests = reactive(new Map<string, 'submitting' | 'requested'>())
 const stopState = computed(() => stopRequests.get(latest.value?.id ?? ''))
@@ -591,9 +614,8 @@ const canSwitchToPi = computed(() => grok.value && !lockedCli.value && !pending.
   !checking.value && !active.value && !sending.value && !!modelIssue.value && !readyModel.value)
 const modelPickerDisabled = computed(() => nativeForkSelected.value || !context.value || (!!session.value && !direct.value))
 const modelSelectionIssue = computed(() => {
-  if (pending.value || sending.value) return '请求正在受理或待核对，核对后可选择下一轮模型。'
   if (handoffBusy.value) return '交接正在准备，完成后可选择模型。'
-  if (session.value && !active.value && !readyForResume.value) return blocked.value || '正在核对会话。'
+  if (session.value && !active.value && !readyForResume.value && !pending.value && !sending.value) return blocked.value || '正在核对会话。'
   return ''
 })
 function selectTarget(host: AgentHost, model?: PiModel) {
@@ -635,7 +657,7 @@ const currentThinking = computed(() => {
 })
 const sendThinking = computed(() => {
   if (nativeForkSelected.value) return undefined
-  const level = acp.value || handoffCli.value ? currentThinking.value : draft.value.thinkingLevel
+  const level = primaryProjectOnly.value || handoffCli.value ? currentThinking.value : draft.value.thinkingLevel
   return level && thinkingLevels.value.includes(level) ? level : undefined
 })
 const modelLabel = computed(() => {
@@ -658,7 +680,7 @@ const blocked = computed(() => {
 const modelSessionIssue = computed(() => session.value && !active.value &&
   !readyForResume.value && (run.value?.id === session.value || runError.value) ? blocked.value : '')
 const grokSessionIssue = computed(() => grok.value ? modelSessionIssue.value : '')
-const queueRun = computed(() => !acp.value && direct.value && run.value?.id === session.value ? session.value : '')
+const queueRun = computed(() => !primaryProjectOnly.value && direct.value && run.value?.id === session.value ? session.value : '')
 const { queue, busy: queueBusy, error: queueError, uncertain: queueUncertain, pendingEnqueue, retryRead: refreshQueue,
   enqueue: enqueueQueueTask, put: putQueueTask, remove: removeQueueTask, resume: resumeQueue } = usePiQueue(queueRun, scheduleRefresh)
 const queueVerified = computed(() => context.value?.verification === 'current' &&
@@ -672,22 +694,42 @@ const commandCapabilityIssue = computed(() => {
   const requestsCommands = selectedProjectIds.value.some((id) => projectModes.value[id] === 'execute')
   return requestsCommands ? `${commandUnavailableReason.value} 请在运行设置中调整命令运行方式或工程权限。` : ''
 })
-const nativeForkScopeIssue = computed(() => nativeForkReady.value && !projectBusy.value &&
-  (projectError.value || (selectedProjectIds.value.some((id) => !projectCheckout(candidates.value.get(id)))
-    ? '请重新核对分叉涉及的工程检出。' : '')))
+const nativeForkScopeIssue = computed(() => {
+  if (!nativeForkReady.value || projectBusy.value) return ''
+  const capability = runtimeActions.value?.nativeFork
+  if (capability?.state === 'notApplicable') return capability.reason || '当前平台无法原生分叉。'
+  return projectError.value || (selectedProjectIds.value.some((id) => !projectCheckout(candidates.value.get(id)))
+    ? '请重新核对分叉涉及的工程检出。' : '')
+})
+const projectActionIssue = computed(() => {
+  const actions = runtimeActions.value
+  if (!actions) return ''
+  for (const mode of Object.values(projectModes.value)) {
+    const capability = mode === 'read' ? actions.readProject : actions.editProject
+    if (capability.state === 'notApplicable') return capability.reason ?? '本轮工程权限暂不可用。'
+  }
+  return ''
+})
 const sharedLifecycleId = useId()
 const shareLifecycle = shallowRef(false)
 const shareAvailable = computed(() => targetCli.value === 'pi' && direct.value && !nativeForkSelected.value &&
   !draft.value.crossHandoff && selectedProjectIds.value.some((id) => projectModes.value[id] === 'edit' || projectModes.value[id] === 'execute'))
 watch([spec, targetCli], () => { shareLifecycle.value = false })
-const canSend = computed(() => !active.value && !blocked.value && !contextError.value && !verificationIssue.value && !sending.value && !pending.value &&
+function selectSharedLifecycle(value: unknown) {
+  const enabled = value === true
+  if (enabled === shareLifecycle.value) return
+  touchDraft(draftKey.value)
+  shareLifecycle.value = enabled
+}
+const canPrepareSubmission = computed(() => !active.value && !blocked.value && !contextError.value && !verificationIssue.value && !pending.value &&
   (!queueRun.value || (!!queue.value && !queue.value.items.length && !queueBusy.value && !queueUncertain.value && !pendingEnqueue.value)) &&
   !runtimeNeedsReview.value && !crossHandoffIssue.value && !handoffTaskTooLong.value &&
   !checking.value && !projectBusy.value && !grokDefaultBusy.value && !hostConfirmationStale.value && !settingsOpen.value && !deleteTarget.value &&
-  !reviewState.value.busy && !reviewState.value.pending && !commandCapabilityIssue.value && !handoffBusy.value &&
+  !reviewState.value.busy && !reviewState.value.pending && !commandCapabilityIssue.value && !projectActionIssue.value && !handoffBusy.value &&
   (!nativeForkSelected.value || (nativeForkReady.value && !projectBusy.value && !nativeForkScopeIssue.value &&
     contentEqual(readyModel.value, forkOffer.value?.model))) &&
   !!readyModel.value && !!draft.value.prompt.trim())
+const canSend = computed(() => canPrepareSubmission.value && !sending.value && !receiptBusy.value)
 const canAppendAssistantUi = computed(() => !!session.value && run.value?.id === session.value
   && run.value.jobId === latest.value?.id && !latest.value?.agentDispatchUncertain
   && !blocked.value && !runError.value && !contextError.value && !pending.value && !sending.value)
@@ -697,7 +739,7 @@ const roundEnd = computed(() => {
 })
 const roundStart = computed(() => Math.max(0, roundEnd.value - showing.value))
 const visibleRounds = computed(() => rounds.value.slice(roundStart.value, roundEnd.value))
-const inlineAcpStatus = computed(() => !!liveExecution.value && visibleRounds.value.some(job =>
+const inlinePrimaryProjectStatus = computed(() => !!liveExecution.value && visibleRounds.value.some(job =>
   job.id === latest.value?.id && ['grok', 'dsh'].includes(agentRoundHost(job, recordedHost.value)) &&
   roundActions.value[job.id]?.viewHistory.available !== false))
 const suggestion = computed(() => {
@@ -906,7 +948,7 @@ function reviewClosed() {
   } else returnFocus('review')
 }
 function addCitation(excerpt: ReviewExcerpt) {
-  if (acp.value || handoffCli.value) return
+  if (primaryProjectOnly.value || handoffCli.value) return
   if (draft.value.citations.length >= 12) {
     draft.value.error = '下一轮最多引用 12 段差异，请先移除一段。'
     return
@@ -1184,6 +1226,7 @@ async function confirmDelete() {
     forgetSession(target.specId, target.session.id)
     forgetFolderSession(target.specId, target.session.id)
     removeDraft(`${target.specId}:${target.session.id}`)
+    primaryRoundGrants.delete(JSON.stringify([`${target.specId}:${target.session.id}`, target.session.host]))
     if (spec.value === target.specId && session.value === target.session.id) {
       await router.replace(sessionLink(context.value?.sessions[0]?.id))
     }
@@ -1252,7 +1295,10 @@ watch(inlineSummary, (isInline) => {
 watch([context, session], ([workspace, id]) => {
   if (!workspace || workspace.spec.id !== spec.value) return
   if (workspace.spec.active) lastAgentSpec.value = spec.value
-  if (id || route.query.new || pending.value || search.value || attentionOnly.value) return
+  if (id || route.query.new || handoffJob.value || pending.value || visibleAcceptance.value || search.value || attentionOnly.value) return
+  if (draft.value.prompt.trim() || draft.value.cli || draft.value.selectedModel || draft.value.thinkingLevel ||
+      draft.value.stageSelection || draft.value.citations.length || draft.value.ciAttachment ||
+      draft.value.ciRecovery || draft.value.primaryReadOnly || Object.keys(draft.value.projectGrants).length) return
   const first = workspace.sessions[0]
   if (first) void router.replace(sessionLink(first.id))
 }, { immediate: true })
@@ -1299,11 +1345,11 @@ watch([rounds, linkedRound], async ([items, id]) => {
 }, { flush: 'post' })
 const runtimeResumeSource = computed(() => {
   const resumable = readyForResume.value
-  if (!acp.value) return resumable
+  if (!primaryProjectOnly.value) return resumable
   return resumable ? JSON.stringify([run.value?.jobId, latest.value?.id]) : undefined
 })
 const activeGrokSpec = computed(() => context.value?.spec.active ? context.value.spec.id : undefined)
-const piSettingsOpen = computed(() => !acp.value && settingsOpen.value)
+const piSettingsOpen = computed(() => !primaryProjectOnly.value && settingsOpen.value)
 const grokDiagnosticOpen = computed(() => settingsOpen.value && !!grokSessionIssue.value)
 watch([() => grok.value ? activeGrokSpec.value : context.value?.spec.id,
   session, runtimeResumeSource, selectedModel, piSettingsOpen, targetCli, runtimeRecheck, draftKey, grokDiagnosticOpen],
@@ -1403,153 +1449,55 @@ watch(latest, (job) => {
 })
 onScopeDispose(() => {
   alive = false
-  receiptRead?.abort()
   handoffRequest?.abort()
 })
 
-function matchingReceipt(value: unknown, item: PendingPiRequest): value is JobRecord {
-  if (!value || typeof value !== 'object') return false
-  const job = value as Partial<JobRecord>
-  return job.kind === 'agent' && typeof job.id === 'string' && typeof job.status === 'string' &&
-    job.requestId === item.id && (!job.agentSpecId || job.agentSpecId === item.input.specId) &&
-    (!item.input.host || job.agentHost === item.input.host) &&
-    (!item.input.resumeRunId || !job.agentRunId || job.agentRunId === item.input.resumeRunId)
-}
-async function settlePending(item: PendingPiRequest, job: JobRecord) {
-  if (!matchingReceipt(job, item)) throw new Error('受理记录与原请求不一致，请重新核对。')
-  if (item.input.sharedLifecycle && item.key === draftKey.value) shareLifecycle.value = false
+async function adoptedRequest(item: PendingPiRequest, job: JobRecord, runId: string) {
+  if (draftKey.value !== item.key) return
+  if (item.input.sharedLifecycle) shareLifecycle.value = false
+  primaryRoundGrants.delete(JSON.stringify([item.key, item.input.host ?? 'pi']))
   performance.mark('yss.pi.request.admitted', { detail: { requestId: item.id, jobId: job.id } })
-  const source = item.input.specId
-  const next = job.agentRunId || item.input.resumeRunId || job.id
+  resetCommandExecution()
+  submittedRound.value = job.id
+  lastVisibleRound.value = undefined
+  await router.replace(sessionLink(runId))
+  await nextTick()
+  if (alive && spec.value === item.input.specId && session.value === runId) focusTranscript()
+}
+function rejectRequest(item: PendingPiRequest, cause: ApiError) {
   const current = getDraft(item.key)
-  const fork = item.input.nativeForkSource
-  const sourceRound = fork ?? item.input.continuationSource
-  const excerpts = item.excerpts ?? []
-  const cross = item.input.handoff
-  const started = cross ? !!job.handoffSubmitted :
-    job.status === 'completed' || (!!job.agentStartedAt && !fork && item.input.host !== 'grok' && item.input.host !== 'dsh')
-  const ci = item.input.ciJob
-  const expectedCi = ci ? { projectId: ci.projectId, linkId: ci.linkId, jobId: ci.jobId, mode: ci.mode } : undefined
-  const expectedSelected = (item.input.projectAccess?.map((entry) => entry.projectId) ?? item.input.projectIds)
-    ?.filter((id) => id !== mainId.value)
-  const sameProjectGrants = Object.entries(current.projectGrants).every(([projectId, grant]) => {
-    const submitted = item.input.projectAccess?.find((entry) => entry.projectId === projectId)
-    const keys = item.input.expectedRepositoryKeys
-    return submitted?.mode === grant.mode && (grant.mode === 'read' || (submitted.expectedHead === grant.checkout.head &&
-      submitted.expectedRootPath === grant.checkout.rootPath && submitted.expectedBranch === grant.checkout.branch &&
-      (!keys || keys[projectId] === (grant.checkout.repositoryKey ?? null))))
-  })
-  const sameStage = current.stageSelection === undefined || (current.stageSelection?.stage === item.input.lifecycleStage &&
-    current.stageSelection?.goalVersion === item.input.expectedGoalVersion)
-  const matchesSettings = fork ? current.nativeForkDigest === fork.expectedForkDigest : (item.input.host === 'grok' || item.input.host === 'dsh')
-    ? current.cli === undefined || current.cli === item.input.host : contentEqual(current.citations, excerpts) && contentEqual(ciSelection(current), expectedCi) &&
-    (item.input.resumeRunId || contentEqual(sorted(current.selected), sorted(expectedSelected ?? []))) &&
-    sameProjectGrants && sameStage && (!current.selectedModel || contentEqual(current.selectedModel, item.input.selectedModel))
-  const submittedDraftMatches = current.prompt === item.input.prompt && matchesSettings &&
-    current.handoff?.jobId === sourceRound?.jobId &&
-    current.handoff?.runId === sourceRound?.runId &&
-    (!item.input.expectedContinuationDigest || current.handoff?.summaryDigest === item.input.expectedContinuationDigest) &&
-    (!cross || (current.crossHandoff?.digest === cross.digest && current.crossHandoff.context === cross.context))
-  const saved = started || rememberAdmitted(job.id, item.key, {
-    prompt: item.input.prompt, citations: fork || ((item.input.host === 'grok' || item.input.host === 'dsh') && !cross) ? current.citations : excerpts,
-    handoff: current.handoff, selected: fork || ((item.input.host === 'grok' || item.input.host === 'dsh') && !cross) ? current.selected : expectedSelected,
-    ciRecovery: fork || ((item.input.host === 'grok' || item.input.host === 'dsh') && !cross) ? ciSelection(current) : expectedCi,
-    nativeForkDigest: fork?.expectedForkDigest, crossHandoff: current.crossHandoff,
-    handoffBinding: current.handoffBinding, cli: item.input.host, selectedModel: item.input.selectedModel,
-    thinkingLevel: item.input.thinkingLevel
-  })
-  if (saved && submittedDraftMatches) {
-    current.prompt = ''
-    current.citations = []
-    current.ciAttachment = undefined
-    current.ciRecovery = undefined
-    current.handoff = undefined
-    current.crossHandoff = undefined
-    current.handoffBinding = undefined
-    current.nativeForkDigest = undefined
-    if (!item.input.resumeRunId) {
-      current.selected = []
-      current.cli = undefined
-      current.selectedModel = undefined
-      current.thinkingLevel = undefined
-      current.verifiedGrok = undefined
-      current.runtimeReview = undefined
-    }
-    current.readOnly = true
-    current.sandboxOnly = false
-    current.projectGrants = {}
-    current.stageSelection = null
-    current.error = ''
+  const scopeChanged = projectScopeChanged(cause.context.projectScopeChanged)
+  if (item.input.nativeForkSource && (cause.context.nativeForkIssue || scopeChanged)) {
+    invalidateForkPreview(current, current.error)
     persistDraft(item.key)
   }
-  setPending(item.key)
-  resolvePendingRequest(item.id)
-  recordAccepted(source, next, job)
-  if (draftKey.value === item.key) {
-    resetCommandExecution()
-    receiptError.value = ''
-    submittedRound.value = job.id
-    lastVisibleRound.value = undefined
-    await router.replace(sessionLink(next))
-    await nextTick()
-    focusTranscript()
-  }
-}
-async function checkPending() {
-  const item = pending.value
-  if (!item || sending.value || receiptBusy.value) return
-  receiptRead?.abort()
-  const read = new AbortController()
-  receiptRead = read
-  receiptBusy.value = true
-  missingReceipt.value = undefined
-  receiptError.value = '正在核对原请求'
-  try {
-    const response = await getReceipt(item.id, read.signal)
-    if (read.signal.aborted || pending.value?.id !== item.id) return
-    if (!response.found) {
-      if (legacyHostPending.value) {
-        const current = getDraft(item.key)
-        current.sandboxOnly = true
-        if (!current.prompt.trim() && !current.citations.length) {
-          current.prompt = item.input.prompt
-          current.citations = item.excerpts ?? []
-        }
-        if (!persistDraft(item.key) || !setPending(item.key)) {
-          receiptError.value = '无法保存草稿或清除原请求，草稿仍保留在此页面。'
-          return
-        }
-        resolvePendingRequest(item.id)
-        resetCommandExecution()
-        current.error = '未找到原请求的受理记录。草稿已保留，请核对本轮权限后重新发送。'
-        return
-      }
-      missingReceipt.value = item.id
-      receiptError.value = '尚未找到受理记录，可以按同一请求重试。'
-      return
-    }
-    if (!matchingReceipt(response.result, item)) {
-      receiptError.value = '受理记录与原请求不一致，请查看执行记录。'
-      return
-    }
-    await settlePending(item, response.result)
-    void acknowledgeRequest(item.id)
-  } catch (cause) {
-    if (!read.signal.aborted) receiptError.value = '提交结果待核对 · ' + errorMessage(cause)
-  } finally {
-    if (receiptRead === read) {
-      receiptRead = undefined
-      receiptBusy.value = false
+  if (draftKey.value === item.key && scopeChanged) {
+    if (item.input.nativeForkSource) void invalidateProjects()
+    else {
+      revokeStaleProjectGrants(item.key, item.input.projectAccess?.map((grant) => grant.projectId) ?? [], cause.context.projectId)
+      hostConfirmationStale.value = item.input.commandExecution === 'host'
+      if (hostConfirmationStale.value) current.sandboxOnly = true
+      openSettings()
     }
   }
+  if (item.input.handoff) {
+    current.handoffBinding = undefined
+    persistDraft(item.key)
+  }
+  if ((item.input.host === 'grok' || item.input.handoff) && requiresRuntimeReview(cause.context))
+    markRuntimeForReview(item.key, current.error)
+  if (draftKey.value === item.key && (cause.context.piIssue || cause.context.grokIssue || cause.context.dshIssue || cause.context.agentIssue ||
+    ((item.input.host === 'grok' || item.input.host === 'dsh') && !scopeChanged))) {
+    readyModel.value = undefined
+    modelIssue.value = current.error
+    openSettings()
+  }
+  if (draftKey.value === item.key && cause.context.progressBinding) {
+    void refresh()
+    openSettings()
+  }
+  scheduleRefresh()
 }
-watch(draftKey, () => {
-  receiptRead?.abort()
-  receiptRead = undefined
-  receiptBusy.value = false
-  receiptError.value = ''
-  void checkPending()
-}, { immediate: true })
 const runtimeFailures = new Set<string>()
 watch(latest, (job) => {
   if (!job) return
@@ -1560,9 +1508,7 @@ watch(latest, (job) => {
     runtimeFailures.add(job.id)
     markRuntimeForReview(saved.key, job.error?.message ?? '')
   }
-  const submitted = saved.text.crossHandoff ? job.handoffSubmitted :
-    job.status === 'completed' || (job.agentStartedAt && !saved.text.nativeForkDigest && saved.text.cli !== 'grok' && saved.text.cli !== 'dsh')
-  if (submitted) forgetAdmitted(job.id)
+  if (wasDispatched(job)) forgetAdmitted(job.id)
 })
 let measuredResult = ''
 watch([latest, snapshotJobs, submittedRound], ([job, snapshots, submitted]) => {
@@ -1571,74 +1517,8 @@ watch([latest, snapshotJobs, submittedRound], ([job, snapshots, submitted]) => {
   performance.mark('yss.pi.result.ready', { detail: { requestId: job.requestId, jobId: job.id } })
 })
 
-async function dispatch(item: PendingPiRequest) {
-  if (sending.value || receiptBusy.value) return
-  sending.value = true
-  missingReceipt.value = undefined
-  receiptError.value = ''
-  let verifyReceipt = false
-  const current = getDraft(item.key)
-  current.error = ''
-  try {
-    const job = await admitAgent(item.input, item.id)
-    if (!alive) return
-    await settlePending(item, job)
-  } catch (cause) {
-    if (!alive) return
-    const definitive = cause instanceof ApiError && cause.status >= 400 && cause.status < 500 &&
-      cause.status !== 408 && cause.context.uncertain !== true
-    if (!definitive) {
-      if (draftKey.value === item.key) receiptError.value = '提交结果待核对'
-      verifyReceipt = true
-      return
-    }
-    setPending(item.key)
-    current.error = errorMessage(cause)
-    const scopeChanged = projectScopeChanged(cause.context.projectScopeChanged)
-    if (item.input.nativeForkSource && (cause.context.nativeForkIssue || scopeChanged)) {
-      invalidateForkPreview(current, current.error)
-      persistDraft(item.key)
-    }
-    if (draftKey.value === item.key && scopeChanged) {
-      if (item.input.nativeForkSource) void invalidateProjects()
-      else {
-        revokeStaleProjectGrants(item.key, item.input.projectAccess?.map((grant) => grant.projectId) ?? [], cause.context.projectId)
-        hostConfirmationStale.value = item.input.commandExecution === 'host'
-        if (hostConfirmationStale.value) current.sandboxOnly = true
-        openSettings()
-      }
-    }
-    if (item.input.handoff) {
-      current.handoffBinding = undefined
-      persistDraft(item.key)
-    }
-    if ((item.input.host === 'grok' || item.input.handoff) && requiresRuntimeReview(cause.context))
-      markRuntimeForReview(item.key, current.error)
-    if (draftKey.value === item.key && (cause.context.piIssue || cause.context.grokIssue || cause.context.dshIssue || cause.context.agentIssue ||
-      ((item.input.host === 'grok' || item.input.host === 'dsh') && !scopeChanged))) {
-      readyModel.value = undefined
-      modelIssue.value = current.error
-      openSettings()
-    }
-    if (draftKey.value === item.key && cause.context.progressBinding) {
-      void refresh()
-      openSettings()
-    }
-    scheduleRefresh()
-  } finally {
-    sending.value = false
-    if (alive && pending.value && (verifyReceipt || draftKey.value !== item.key)) void checkPending()
-  }
-}
-function retryPending() {
-  const item = pending.value
-  if (!item) return
-  if (legacyHostPending.value || missingReceipt.value !== item.id) void checkPending()
-  else void dispatch(item)
-}
 async function send() {
   if (!canSend.value || !readyModel.value) return
-  const clickedAt = performance.now()
   const current = draft.value
   const native = nativeForkSelected.value
   const key = draftKey.value
@@ -1685,25 +1565,24 @@ async function send() {
     return
   }
   const transfer = current.crossHandoff
-  const attachment = native || acp.value || transfer ? undefined : current.ciAttachment
+  const attachment = native || primaryProjectOnly.value || transfer ? undefined : current.ciAttachment
   const handoff = current.handoff ? { runId: current.handoff.runId, jobId: current.handoff.jobId } : undefined
-  const excerpts = native || acp.value || transfer ? [] : current.citations
+  const excerpts = native || primaryProjectOnly.value || transfer ? [] : current.citations
   const requestsCommands = projectAccess.some((entry) => entry.mode === 'execute')
   const sharedLifecycle = shareAvailable.value && shareLifecycle.value
-  const item: PendingPiRequest = {
-    id: requestId(),
+  const item: Parameters<typeof submit>[0] = {
     key,
     input: {
       specId: spec.value,
-      host: acp.value || transfer ? targetCli.value : undefined,
-      expectedRuntimeIdentity: acp.value || transfer ? runtimeIdentity.value ?? undefined : undefined,
+      host: targetCli.value,
+      expectedRuntimeIdentity: runtimeIdentity.value ?? undefined,
       handoff: transfer ? { source: transfer.source, digest: transfer.digest, context: transfer.context } : undefined,
       projectAccess,
-      grokEditGrant: grok.value && acpProjectMode.value === 'edit'
-        ? { checkout: acpCheckoutIdentity.value, useDefault: !currentAcpGrant.value }
+      grokEditGrant: grok.value && primaryProjectMode.value === 'edit'
+        ? { checkout: primaryCheckoutIdentity.value, useDefault: !currentPrimaryGrant.value }
         : undefined,
-      dshEditGrant: dsh.value && acpProjectMode.value === 'edit'
-        ? { checkout: acpCheckoutIdentity.value, useDefault: false }
+      dshEditGrant: dsh.value && primaryProjectMode.value === 'edit'
+        ? { checkout: primaryCheckoutIdentity.value, useDefault: false }
         : undefined,
       expectedRepositoryKeys: Object.fromEntries(repositoryKeys),
       commandExecution: requestsCommands ? execution : undefined,
@@ -1711,7 +1590,7 @@ async function send() {
       continuationSource: native || dsh.value ? undefined : handoff,
       expectedContinuationDigest: native || dsh.value ? undefined : current.handoff?.summaryDigest,
       nativeForkSource: native && handoff && current.nativeForkDigest ? { ...handoff, expectedForkDigest: current.nativeForkDigest } : undefined,
-      readOnly: native ? true : acp.value ? acpProjectMode.value === 'read' : undefined,
+      readOnly: native ? true : primaryProjectOnly.value ? primaryProjectMode.value === 'read' : undefined,
       sharedLifecycle: sharedLifecycle || undefined,
       ciJob: attachment ? {
         projectId: attachment.job.projectId, linkId: attachment.job.linkId, jobId: attachment.job.jobId,
@@ -1721,28 +1600,23 @@ async function send() {
       selectedModel: selectedModel.value ? { ...selectedModel.value } : undefined, expectedModel: { ...readyModel.value },
       thinkingLevel: sendThinking.value,
       prompt: current.prompt,
-      lifecycleStage: native || acp.value ? undefined : current.stageSelection?.stage,
-      expectedGoalVersion: native || acp.value ? undefined : current.stageSelection?.goalVersion,
-      goalExpectation: native || acp.value ? undefined : goalExpectation.value ?? undefined,
+      lifecycleStage: native || primaryProjectOnly.value ? undefined : current.stageSelection?.stage,
+      expectedGoalVersion: native || primaryProjectOnly.value ? undefined : current.stageSelection?.goalVersion,
+      goalExpectation: native || primaryProjectOnly.value ? undefined : goalExpectation.value ?? undefined,
       citations: excerpts.map(({ reviewToken, projectId, path, side, startLine, endLine, note }) =>
         ({ reviewToken, projectId, path, side, startLine, endLine, note }))
     },
     excerpts: excerpts.map((excerpt) => ({ ...excerpt }))
   }
-  if (transfer && item.input.handoff) {
-    const binding = current.handoffBinding
-    const confirmation = await confirmCrossHandoffAtSend(transfer, key, item.input)
-    if (!confirmation || !canSend.value || key !== draftKey.value || current.prompt !== item.input.prompt ||
-      current.handoffBinding !== binding || current.crossHandoff !== transfer) return
-    item.input.handoff.confirmation = confirmation
-  }
-  persistDraft(key)
-  if (!setPending(key, item)) {
-    current.error = '此标签页无法保存本次请求，任务尚未发送。'
-    return
-  }
-  performance.mark('yss.pi.request.clicked', { startTime: clickedAt, detail: { requestId: item.id } })
-  await dispatch(item)
+  const binding = current.handoffBinding
+  await submit(item, transfer ? async (pendingItem) => {
+    const confirmation = await confirmCrossHandoffAtSend(transfer, key, pendingItem.input)
+    if (!confirmation || !canPrepareSubmission.value || key !== draftKey.value ||
+      current.handoffBinding !== binding || crossHandoffBinding.value !== binding || current.crossHandoff !== transfer ||
+      !pendingItem.input.handoff) return false
+    pendingItem.input.handoff.confirmation = confirmation
+    return true
+  } : undefined)
 }
 
 function queueInput(current: typeof draft.value): PiEnqueueInput {
@@ -1849,7 +1723,7 @@ function onEnter(event: KeyboardEvent) {
           </Button>
         </ControlTooltip>
       </header>
-      <PiExecutionStatus v-if="!inlineAcpStatus || pending"
+      <PiExecutionStatus v-if="!inlinePrimaryProjectStatus || pending"
         :job-id="latest?.id" :label="executionLabel"
         :stage="active && !pending && stopState !== 'requested' ? liveExecution?.stage : undefined"
         :connection="pending ? undefined : liveExecution?.connection"
@@ -1874,11 +1748,16 @@ function onEnter(event: KeyboardEvent) {
         <Button v-if="recoverableDraft" type="button" variant="ghost" size="sm" :disabled="projectBusy" @click="restoreSubmittedDraft()">
           <LoadingIndicator :active="projectBusy" />{{ recoverableDraft.key === spec + ':new' && session ? '恢复草稿并新建会话' : '恢复任务草稿' }}
         </Button>
+        <Button v-else-if="failedDraft" type="button" variant="ghost" size="sm" @click="copySubmittedPrompt">复制原任务要求</Button>
         <Button v-if="canRestoreWithPi" type="button" variant="outline" size="sm" :disabled="projectBusy"
           @click="restoreSubmittedDraft(true)">用 Pi 新建并恢复草稿</Button>
         <RouterLink v-if="latest" :to="{ path: '/jobs/' + latest.id, query: { detail: '1' } }">查看执行记录</RouterLink>
       </div>
       <div v-if="recoveryNotice" class="pi-top-note" role="status">{{ recoveryNotice }}</div>
+      <div v-if="visibleAcceptance" class="pi-top-note" role="status">
+        已受理原请求。
+        <RouterLink :to="sessionLink(visibleAcceptance.runId, visibleAcceptance.jobId)">查看原轮次</RouterLink>
+      </div>
       <div v-if="pending && !sending && !receiptBusy" class="pi-top-note">
         <span v-if="pending.input.allowCommands || pending.input.projectAccess?.some((item) => item.mode === 'execute')">
           原请求允许编辑工程并{{ piCommandPermissionLabels[pending.input.commandExecution ?? 'sandbox'] }}。
@@ -1985,7 +1864,7 @@ function onEnter(event: KeyboardEvent) {
                 <span v-else>{{ projectBusy ? '正在核对工程检出…' : projectError || '工程检出待核对' }}</span>
               </li>
             </ul>
-            <p v-if="acp" class="text-xs text-muted-foreground">{{ cliLabel }} 仅作用于主工程。可在「运行设置」选择文件权限。</p>
+            <p v-if="primaryProjectOnly" class="text-xs text-muted-foreground">{{ cliLabel }} 仅作用于主工程。可在「运行设置」选择文件权限。</p>
             <p v-else-if="dsh" class="text-xs text-muted-foreground">DeepSeek Harness 仅可读取主工程。</p>
           </details>
           <section v-if="draft.crossHandoff" class="mb-2 grid gap-1.5 rounded-md border bg-card p-3 text-sm" aria-label="本轮交接">
@@ -2000,13 +1879,13 @@ function onEnter(event: KeyboardEvent) {
           </section>
           <PiHandoff v-if="draft.handoff" :key="draftKey" :spec-id="spec" :source="draft.handoff"
             :source-link="sourceLink(draft.handoff)" :project-ids="selectedProjectIds.filter(Boolean)"
-            :project-names="projectNames" :model="readyModel" :disabled="sending || !!pending"
+            :project-names="projectNames" :model="readyModel" :disabled="!!handoffBusy"
             :native-selected="nativeForkSelected" :native-ready="nativeForkReady"
             :refreshing="handoffBusy === draft.handoff.jobId" @refresh="refreshHandoff" @apply="applyHandoffDraft"
             @select-native="selectNativeFork" />
           <div v-if="shareAvailable" class="mb-2 flex items-start gap-2 px-1 text-sm">
-            <Checkbox :id="sharedLifecycleId" :model-value="shareLifecycle" :disabled="sending || !!pending || active"
-              @update:model-value="shareLifecycle = $event === true" />
+            <Checkbox :id="sharedLifecycleId" :model-value="shareLifecycle" :disabled="active"
+              @update:model-value="selectSharedLifecycle" />
             <div class="grid gap-1">
               <Label :for="sharedLifecycleId">本次通过项目工单共享推进</Label>
               <p v-if="fromLifecycle || shareLifecycle" class="text-xs text-muted-foreground">发送后，Pi 可接手或创建主工单，并写入本轮计划和已核实证据。</p>
@@ -2014,7 +1893,7 @@ function onEnter(event: KeyboardEvent) {
           </div>
           <p v-else-if="fromLifecycle && !active" class="mb-2 px-1 text-xs text-muted-foreground">通过工单共享推进需要使用 Pi，并选择可编辑或执行的工程。</p>
           <InputGroup class="pi-composer" data-glass-surface>
-            <div v-if="!nativeForkSelected && !acp && !draft.crossHandoff && (draft.ciAttachment || draft.ciRecovery)" class="pi-draft-excerpts">
+            <div v-if="!nativeForkSelected && !primaryProjectOnly && !draft.crossHandoff && (draft.ciAttachment || draft.ciRecovery)" class="pi-draft-excerpts">
               <div v-if="draft.ciAttachment" class="pi-draft-excerpt">
                 <span>CI #{{ draft.ciAttachment.job.jobId }} · {{ draft.ciAttachment.mode === 'reproduce' ? '同提交复现' : '差异对照' }}</span>
                 <Button type="button" size="sm" variant="ghost" @click="changeCiAttachment()">移除作业</Button>
@@ -2025,7 +1904,7 @@ function onEnter(event: KeyboardEvent) {
                 <Button type="button" size="sm" variant="ghost" @click="removeCiRecovery">移除作业</Button>
               </div>
             </div>
-            <div v-if="!nativeForkSelected && !acp && !draft.crossHandoff && draft.citations.length" class="pi-draft-excerpts">
+            <div v-if="!nativeForkSelected && !primaryProjectOnly && !draft.crossHandoff && draft.citations.length" class="pi-draft-excerpts">
               <div v-for="(excerpt, index) in draft.citations" :key="index" class="pi-draft-excerpt">
                 <details>
                   <summary>{{ projectNames[excerpt.projectId] ?? excerpt.projectId }} / {{ excerpt.path }} · {{ excerpt.startLine }}–{{ excerpt.endLine }} 行</summary>
@@ -2037,7 +1916,7 @@ function onEnter(event: KeyboardEvent) {
               </div>
             </div>
             <InputGroupTextarea id="pi-workspace-draft" v-model="draft.prompt" aria-label="本轮任务"
-              :placeholder="active ? '准备下一轮要求' : '给 ' + cliLabel + ' 发一项任务'" rows="2" :disabled="sending" @keydown="onEnter" />
+              :placeholder="active ? '准备下一轮要求' : '给 ' + cliLabel + ' 发一项任务'" rows="2" @keydown="onEnter" />
             <InputGroupAddon align="block-end" class="pi-composer-tools">
               <Button type="button" variant="ghost" size="sm" title="运行设置"
                 :disabled="!context || (!!session && !direct)" @click="openSettings">
@@ -2072,14 +1951,14 @@ function onEnter(event: KeyboardEvent) {
             </InputGroupAddon>
           </InputGroup>
         </form>
-        <p v-if="hostConfirmationStale && !acp" class="pi-composer-error" role="status">
+        <p v-if="hostConfirmationStale && !primaryProjectOnly" class="pi-composer-error" role="status">
           参与工程或检出已变化，请重新确认本机执行。
           <Button type="button" variant="ghost" size="sm" @click="commandExecution = 'sandbox'">改用沙箱离线执行</Button>
         </p>
-        <p v-if="draft.error || storageIssue || (!active && (runtimeNeedsReview || crossHandoffIssue || nativeForkScopeIssue || commandCapabilityIssue || (modelIssue && !readyModel)))" class="pi-composer-error" role="status">
-          {{ draft.error || storageIssue || nativeForkScopeIssue || commandCapabilityIssue || modelIssue ||
+        <p v-if="draft.error || storageIssue || (!active && (runtimeNeedsReview || crossHandoffIssue || nativeForkScopeIssue || commandCapabilityIssue || projectActionIssue || (modelIssue && !readyModel)))" class="pi-composer-error" role="status">
+          {{ draft.error || storageIssue || nativeForkScopeIssue || commandCapabilityIssue || projectActionIssue || modelIssue ||
             runtimeNeedsReview || crossHandoffIssue }}
-          <Button v-if="runtimeNeedsReview || (acp && modelIssue)" type="button" variant="ghost" size="sm"
+          <Button v-if="runtimeNeedsReview || (primaryProjectOnly && modelIssue)" type="button" variant="ghost" size="sm"
             :disabled="checking || !!pending" @click="recheckRuntime">重新检查连接</Button>
           <Button v-if="canSwitchToPi" type="button" variant="outline" size="sm"
             @click="selectTarget('pi')">切换到 Pi</Button>
@@ -2103,7 +1982,7 @@ function onEnter(event: KeyboardEvent) {
       <aside v-if="inlineSummary" v-show="summaryOpen" :id="summaryPaneId" ref="summaryPane" :inert="!summaryOpen" class="pi-summary" aria-label="会话摘要">
         <section>
           <h2>会话摘要</h2>
-          <PiExecutionStatus v-if="inlineAcpStatus && !pending && executionLabel" inline secondary :job-id="latest?.id" :label="executionLabel"
+          <PiExecutionStatus v-if="inlinePrimaryProjectStatus && !pending && executionLabel" inline secondary :job-id="latest?.id" :label="executionLabel"
             :connection="liveExecution?.connection" :stage="liveExecution?.stage" />
           <p v-else-if="executionSummary">{{ executionSummary }}</p>
           <Button v-if="latest" type="button" variant="ghost" class="pi-summary-action" @click="jumpToRoundSummary">
@@ -2192,7 +2071,7 @@ function onEnter(event: KeyboardEvent) {
             :project-busy="projectBusy || grokDefaultBusy" :project-error="projectError" :ci-issue="ciIssue"
             :grok-default-error="grokDefaultError" :grok-default-notice="grokDefaultNotice"
             :project-grant-issue="projectGrantIssue" @clear-stale-project-grants="clearStaleProjectGrants"
-            :review-resume-id="session || undefined" :busy="sending || !!pending" :native-fork="nativeForkSelected"
+            :review-resume-id="session || undefined" :busy="!!handoffBusy" :native-fork="nativeForkSelected"
             :participating-ids="nativeForkSelected ? selectedProjectIds : run?.projectIds"
             :available-stages="availableStages" :automatic-stage="automaticStage"
             :stage-needs-review="stageNeedsReview" @refresh-projects="refreshProjects" @recheck-runtime="recheckRuntime" />
@@ -2203,7 +2082,7 @@ function onEnter(event: KeyboardEvent) {
       <SheetContent class="pi-sheet" data-pi-workspace-drawer="summary" @close-auto-focus.prevent="summaryClosed">
         <SheetHeader class="pi-sheet-header"><SheetTitle>会话摘要</SheetTitle><SheetDescription>{{ title }}</SheetDescription></SheetHeader>
         <div class="pi-sheet-body pi-mobile-summary">
-          <PiExecutionStatus v-if="inlineAcpStatus && !pending && executionLabel" inline secondary :job-id="latest?.id" :label="executionLabel"
+          <PiExecutionStatus v-if="inlinePrimaryProjectStatus && !pending && executionLabel" inline secondary :job-id="latest?.id" :label="executionLabel"
             :connection="liveExecution?.connection" :stage="liveExecution?.stage" />
           <p v-else-if="executionSummary">{{ executionSummary }}</p>
           <Button v-if="latest" type="button" variant="outline" class="max-sm:min-h-11" @click="jumpToRoundSummary">

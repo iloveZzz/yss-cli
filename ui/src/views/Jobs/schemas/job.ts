@@ -5,6 +5,7 @@ import {
   type JobRecord
 } from '@/services/workbench-platform'
 
+import { byteLabel } from '@/lib/file-size'
 import type { WorkbenchFeedbackReceipt } from '@/hooks/useWorkbenchMotion'
 
 export type JobPendingAction = { kind: 'question' | 'approval' | 'input'; id: number }
@@ -23,7 +24,8 @@ export const jobKindLabels: Record<string, string> = {
   engineering: '工程操作',
   externalRefresh: '外部关联读取',
   backup: '数据备份',
-  restore: '数据恢复'
+  restore: '数据恢复',
+  storageMaintenance: '存储维护'
 }
 // Older job titles contain the Spec request digest as a generated suffix.
 export function jobTitle(job: JobRecord): string {
@@ -93,7 +95,7 @@ export function resultFacts(job: JobRecord): { label: string; value: string }[] 
   const fields = {
     root: '目标目录',
     targetPath: '保存位置',
-    archivePath: '备份文件',
+    archivePath: job.kind === 'storageMaintenance' ? '日志归档文件' : '备份文件',
     targetVersion: '目标版本',
     diskVersion: '磁盘版本'
   }
@@ -116,6 +118,19 @@ export function resultFacts(job: JobRecord): { label: string; value: string }[] 
       const message = firstText(warning, objectValue(warning).message, objectValue(warning).reason)
       if (message) facts.push({ label: '注意事项', value: message })
     }
+  }
+  if (job.kind === 'storageMaintenance') {
+    if (typeof result.events === 'number' && result.events > 0)
+      facts.push({ label: '移除日志', value: `${result.events} 条 · ${byteLabel(result.eventBytes)}` })
+    if (typeof result.blobs === 'number' && result.blobs > 0)
+      facts.push({ label: '回收内容快照', value: `${result.blobs} 份 · ${byteLabel(result.blobBytes)}` })
+    if (typeof result.beforeBytes === 'number' && typeof result.afterBytes === 'number') {
+      facts.push({ label: '数据库体积', value: `${byteLabel(result.beforeBytes)} → ${byteLabel(result.afterBytes)}` })
+    }
+    if (result.compacted === true) facts.push({ label: '数据库整理', value: '已压缩' })
+    const compactionError = objectValue(result.compactionError)
+    if (typeof compactionError.message === 'string')
+      facts.push({ label: '数据库整理未完成', value: compactionError.message })
   }
   if (job.kind === 'externalRefresh') {
     const data = objectValue(result.data)

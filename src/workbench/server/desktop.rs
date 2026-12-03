@@ -4,6 +4,9 @@
 //! that order makes checking for work and blocking new work one atomic step.
 use super::super::{
     agent::queue,
+    desktop_protocol::{
+        ATTACHMENT_RENEW, DesktopInfo, PROTOCOL_VERSION, REQUIRED_CAPABILITIES, RenewAttachment,
+    },
     integrations::{self, ExternalKind, ExternalLink, Provider},
     jobs::{JobManager, JobRecord, lock_store},
     read_model::ReadModel,
@@ -139,11 +142,42 @@ impl DesktopState {
         if self.attachments.contains_key(client) {
             Ok(())
         } else {
-            Err(YssError::new(
-                ErrorCode::Locked,
-                "桌面连接已失效，请重新连接",
-            ))
+            Err(busy("桌面连接已失效，请重新连接"))
         }
+    }
+
+    fn renew(&mut self, request: &RenewAttachment, now: Instant) -> Result<bool> {
+        self.expire_at(now);
+        if self.stopping {
+            return Err(busy("工作台正在退出"));
+        }
+        if self.instance != request.instance_id {
+            return Err(busy("工作台实例已变化，请重新连接"));
+        }
+        let until = self
+            .attachments
+            .get_mut(&request.client_id)
+            .ok_or_else(|| busy("桌面连接已失效，请重新连接").context("attachmentExpired", true))?;
+        let owner = match request.managed_owner.as_deref() {
+            Some(proof)
+                if self.managed_owner.as_deref() == Some(proof)
+                    && self.owner_client.as_deref() == Some(request.client_id.as_str()) =>
+            {
+                true
+            }
+            Some(_) => {
+                return Err(YssError::new(
+                    ErrorCode::UnsafePath,
+                    "桌面服务所有权无效或已过期，请重新连接",
+                ));
+            }
+            None => false,
+        };
+        *until = now + ATTACH_TTL;
+        if owner {
+            self.owner_deadline = Some(*until);
+        }
+        Ok(owner)
     }
 }
 
@@ -346,9 +380,20 @@ pub(super) fn route(
                     .map(|byte| format!("{byte:02x}"))
                     .collect::<String>()
             });
-            Ok(
-                json!({"protocol":1,"instanceId":desktop.instance,"dataId":data_id,"build":BuildInfo::current(),"managed":desktop.managed,"managedOwnerProof":managed_owner_proof,"capabilities":["challenge-v1","flush-v1","notification-v1","attachment-v1","quiesce-v1","queue-pause-v1","managed-shutdown-v1"]}),
-            )
+            let mut capabilities: Vec<String> = REQUIRED_CAPABILITIES
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect();
+            capabilities.push(ATTACHMENT_RENEW.into());
+            Ok(json!(DesktopInfo {
+                protocol: PROTOCOL_VERSION,
+                instance_id: desktop.instance.clone(),
+                data_id,
+                build: Some(BuildInfo::current()),
+                managed: desktop.managed,
+                managed_owner_proof,
+                capabilities,
+            }))
         }
         ("GET", "/api/desktop/activity") => {
             let mut store = lock_store(&manager.store)?;
@@ -399,6 +444,23 @@ pub(super) fn route(
             let client = request.client_id;
             let mut desktop = state(manager)?;
             let owner = desktop.attach(client, request.managed_owner, Instant::now())?;
+            Ok(
+                json!({"attached":true,"managed":desktop.managed,"owner":owner,"ttlSeconds":ATTACH_TTL.as_secs()}),
+            )
+        }
+        ("POST", "/api/desktop/renew") => {
+            let request: RenewAttachment = decode(bytes)?;
+            if !valid_id(&request.client_id)
+                || !valid_id(&request.instance_id)
+                || request
+                    .managed_owner
+                    .as_deref()
+                    .is_some_and(|owner| !valid_id(owner))
+            {
+                return Err(YssError::new(ErrorCode::InvalidInput, "桌面连接标识无效"));
+            }
+            let mut desktop = state(manager)?;
+            let owner = desktop.renew(&request, Instant::now())?;
             Ok(
                 json!({"attached":true,"managed":desktop.managed,"owner":owner,"ttlSeconds":ATTACH_TTL.as_secs()}),
             )

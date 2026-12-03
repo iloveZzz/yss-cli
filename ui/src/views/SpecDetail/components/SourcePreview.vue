@@ -5,7 +5,7 @@ import { Alert } from '@/components/ui/alert'
 import { Card } from '@/components/ui/card'
 import { Empty, EmptyDescription } from '@/components/ui/empty'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
-import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
+import LoadingRegion from '@/components/LoadingRegion.vue'
 import { BookOpen, CodeXml, FileText, Search } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
@@ -307,7 +307,7 @@ function followLink(event: MouseEvent) {
       <p>{{ linkError }}</p>
       <slot name="link-recovery" />
     </div>
-    <div class="relative">
+    <LoadingRegion :loading="loading && !source" variant="text" :rows="5" label="正在读取正文…" class="source-read">
       <div v-if="source && mode === 'preview'" class="reader-layout" :class="{ 'with-outline': showOutline && headings.length > 1 }">
         <DocumentOutline
           v-if="showOutline && headings.length > 1"
@@ -324,10 +324,9 @@ function followLink(event: MouseEvent) {
         <article v-else ref="article" class="markdown document-markdown" data-reader-find-content @click="followLink" v-html="html" />
       </div>
       <pre v-else-if="source" class="source-text" data-reader-find-content>{{ source.text }}</pre>
-      <LoadingSkeleton v-else-if="loading" variant="text" :rows="5" label="正在读取来源…" class="source-placeholder" />
       <Empty v-else-if="!error"><EmptyDescription>暂无正文</EmptyDescription></Empty>
       <LoadingIndicator :active="loading && !!source" placement="overlay" />
-    </div>
+    </LoadingRegion>
     <Collapsible v-if="!embedded && !supplied" class="preview-note">
       <CollapsibleTrigger>阅读说明</CollapsibleTrigger>
       <CollapsibleContent>
@@ -381,7 +380,7 @@ function followLink(event: MouseEvent) {
 .segmented [aria-pressed='false'] {
   color: var(--brand-color-text-secondary);
 }
-.source-placeholder {
+.source-read :deep([data-loading-skeleton]) {
   min-height: 200px;
   padding-block: 20px;
 }

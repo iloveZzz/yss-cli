@@ -13,6 +13,7 @@ const emit = defineEmits<{
   pick: [id: string]; create: [kind: 'assistant' | 'channel' | 'folder']; move: [id: string, name: string, folderId: string | null]
   fold: [folder: BotFolder]; rename: [folder: BotFolder]; remove: [folder: BotFolder]; session: [ownerId: string]
   copy: [assistant: Assistant]; archive: [id: string, name: string, archived: boolean]
+  deleteAssistant: [assistant: Assistant, trigger: EventTarget | null]
 }>()
 type Entry = { kind: 'assistant'; value: Assistant } | { kind: 'channel'; value: Channel }
 const query = shallowRef('')
@@ -112,11 +113,15 @@ function entryCaption(entry: Entry) {
         </Button>
         <div v-if="showObjectsArchive">
           <div v-for="entry in entries.filter(item => item.value.archived)" :key="entry.value.id">
-            <div class="bot-entry">
+            <div class="bot-entry" :data-active="entry.value.id === owner">
               <Button type="button" variant="ghost" size="sm" class="min-w-0 flex-1 justify-start" @click="launch(entry)">
                 <span class="truncate">{{ entry.value.settings.name }}</span>
               </Button>
-              <Button type="button" variant="ghost" size="sm" @click="emit('archive', entry.value.id, entry.value.settings.name, true)">恢复</Button>
+              <Button type="button" variant="ghost" size="sm" :disabled="pending"
+                @click="emit('archive', entry.value.id, entry.value.settings.name, true)">恢复</Button>
+              <Button v-if="entry.kind === 'assistant'" type="button" variant="ghost" size="sm" :disabled="pending"
+                class="text-destructive hover:text-destructive" :aria-label="'删除助手 ' + entry.value.settings.name"
+                @click="emit('deleteAssistant', entry.value, $event.currentTarget)">删除</Button>
             </div>
             <div v-if="entry.value.id === owner" class="bot-session-list">
               <Button v-for="row in source.conversations.filter(item => item.ownerId === entry.value.id)" :key="row.id"

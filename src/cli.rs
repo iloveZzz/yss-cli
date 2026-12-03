@@ -11,6 +11,7 @@ use crate::{
 };
 use clap::{
     Args, CommandFactory, FromArgMatches, Parser, Subcommand,
+    builder::{PossibleValue, PossibleValuesParser},
     error::{ContextKind, ContextValue, ErrorKind},
 };
 use serde::Serialize;
@@ -238,7 +239,7 @@ pub enum WorkbenchCommand {
     )]
     LifecycleConfirm(LifecycleConfirmArgs),
     #[command(
-        about = "核实当前证据并自动记录适用的生命周期确认",
+        about = "核对本轮进展并自动记录适用的生命周期确认",
         after_help = WORKBENCH_LIFECYCLE_AUTO_CONFIRM_HELP
     )]
     LifecycleAutoConfirm {
@@ -514,7 +515,6 @@ specDigest 取 result.progress.goal.specDigest。选择已登记目标中的适�
   "stage": "spec",
   "role": "spec",
   "progress": "doing",
-  "validity": "current",
   "summary": "<已取得的实际进展>"
 }
 
@@ -522,10 +522,11 @@ specDigest 取 result.progress.goal.specDigest。选择已登记目标中的适�
 
 stage 可用 research、analysis、spec、prototype、handoff、implementation、verification、delivery。
 role 为 spec 时可省略 projectId。backend、frontend、integration 须填目标中与该角色匹配的实际工程 ID。
-progress 可用 unmarked、todo、doing、blocked、done、skipped。blocked 须填 blocker，skipped 须填 scopeRefs。
-validity 可用 current、unverified、needsSync、needsReview。
-在 evidence 中记录实际证据项的 kind、label、reference 及可选的 outcome。
-kind 可用 document、artifact、command、test、merge、environment、acceptance、other。
+progress 可用 unmarked、todo、doing、blocked、done、skipped。blocked 须填 blocker，skipped 在 summary 说明原因。
+validity 可省略，默认 current。结果未知时使用 unverified，需复核时使用 needsReview。
+scopeRefs、versions 和 evidence 可选。同一工程同一阶段有多项步骤时，用 scopeRefs 绑定 step:<步骤 ID>。
+每项 evidence 记录 kind、label、reference 及可选的 outcome。
+kind 可用 document、artifact、command、test、merge、environment、acceptance、handoff、other。
 outcome 可用 passed、failed、observed。按需使用以下命令采集检查前的实际输入。
 
   yss workbench progress observe-inputs --project "<实际工程 ID>" --path "<工程相对路径>" --json
@@ -835,7 +836,12 @@ pub struct WorkbenchQueryArgs {
     pub progress_basis: crate::workbench::progress::ProgressBasis,
     #[arg(
         long,
-        value_parser = ["awaitingConfirmation", "unverified", "needsSync", "needsReview", "conflict"],
+        value_parser = PossibleValuesParser::new([
+            PossibleValue::new("awaitingConfirmation"),
+            PossibleValue::new("unverified").alias("needsSync"),
+            PossibleValue::new("needsReview"),
+            PossibleValue::new("conflict"),
+        ]),
         help = "有效进度关注项，可重复指定"
     )]
     pub attention: Vec<String>,

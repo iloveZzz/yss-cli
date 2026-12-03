@@ -9,13 +9,12 @@ interface Item {
   projectId: string
   projectName: string
   stage: Stage
-  role: string | null
   reportId: string | null
   materialPath: string | null
   inputPaths: string[]
   changedPaths: string[]
   acceptanceRefs: string[]
-  attention: 'needsSync' | 'needsReview' | 'unverified' | 'sharedUpdated' | null
+  attention: 'needsReview' | 'unverified' | 'sharedUpdated' | null
   origin: 'existing' | 'new' | 'unknown'
   reason: string
   nextAction: string
@@ -37,7 +36,7 @@ const loading = ref(false)
 const failure = ref('')
 let controller: AbortController | undefined
 
-const labels = { needsSync: '证据待更新', unverified: '未核实', needsReview: '需复核', sharedUpdated: '共用材料有新版' }
+const labels = { unverified: '未核实', needsReview: '需复核', sharedUpdated: '共用材料有新版' }
 const originLabels = { existing: '已有提醒', new: '本轮新增提醒', unknown: '归属待核实' }
 const groups = computed(() => {
   const groups = new Map<string, { path: string; project: string; items: Item[] }>()
@@ -77,7 +76,6 @@ function link(item: Item) {
     Object.assign(query, { tab: 'content', category: 'ready', focus: 'materials' })
   } else {
     Object.assign(query, { tab: 'lifecycle', stage: item.stage, focus: 'diagnostic' })
-    if (item.reportId) query.evidence = [item.stage, item.projectId, item.role, item.reportId].join(':')
   }
   return { path: `/specs/${item.specId}`, query }
 }

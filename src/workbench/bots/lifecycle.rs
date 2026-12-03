@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 const CREATION: &str = "botCreationReceipt";
 const ATTENTION: &str = "botAttentionReviewed";
+const DELETED_ASSISTANT: &str = "deletedBotAssistant";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(
@@ -252,7 +253,12 @@ pub(super) fn create(manager: &JobManager, request: &str, bytes: &[u8]) -> Resul
         Some(Creation::Saved {
             fingerprint: old,
             selected_id,
-        }) if old == fingerprint => Ok(json!({"selectedId": selected_id})),
+        }) if old == fingerprint => {
+            if !store.has_record(CONVERSATION, &selected_id)? {
+                return Err(conflict("原请求创建的助手已删除").context("httpStatus", 410));
+            }
+            Ok(json!({"selectedId": selected_id}))
+        }
         Some(Creation::Saved { .. }) => Err(conflict("新建请求已用于其他配置，请核对原请求")),
         Some(Creation::NotSaved) => Err(conflict("原请求已确认未保存，请从原草稿重新提交")),
         None => change_catalog(&mut store, command, &pending, Some((request, fingerprint))),
@@ -264,7 +270,11 @@ pub(super) fn creation_receipt(manager: &JobManager, request: &str) -> Result<Va
     let mut store = jobs::lock_store(&manager.store)?;
     match store.record::<Creation>(CREATION, request)? {
         Some(Creation::Saved { selected_id, .. }) => {
-            Ok(json!({"state":"saved","selectedId":selected_id}))
+            Ok(if store.has_record(CONVERSATION, &selected_id)? {
+                json!({"state":"saved","selectedId":selected_id})
+            } else {
+                json!({"state":"deleted"})
+            })
         }
         Some(Creation::NotSaved) => Ok(json!({"state":"notSaved"})),
         None => {
@@ -416,6 +426,104 @@ pub(super) fn archive(
         }
     }
     Ok(records)
+}
+
+pub(super) fn delete_assistant(
+    store: &mut Store,
+    catalog: &mut Catalog,
+    pending: &BTreeMap<String, execution::PendingAdmission>,
+    id: &str,
+    expected_version: u64,
+) -> Result<Value> {
+    if let Some(conversations) = store.record::<Vec<String>>(DELETED_ASSISTANT, id)? {
+        return Ok(json!({"selectedId":null,"deletedConversationIds":conversations}));
+    }
+    version(catalog.version, expected_version)?;
+    if !assistant(catalog, id)?.archived {
+        return Err(conflict("只能删除已归档的助手"));
+    }
+    let (impact, conversations) = impact(store, catalog, pending, id)?;
+    if !impact.conversations.is_empty() {
+        return Err(conflict("助手还有结果待确认的任务，请处理后再删除"));
+    }
+
+    let remove = |kind: &str, id: &str| RecordWrite {
+        kind: kind.into(),
+        id: id.into(),
+        payload: None,
+    };
+    let mut records = vec![remove(settings::OPTIONS, id)];
+    let owned: BTreeSet<_> = conversations
+        .iter()
+        .filter(|row| row.owner_id == id)
+        .map(|row| row.id.clone())
+        .collect();
+    for mut conversation in conversations {
+        if owned.contains(&conversation.id) {
+            records.push(remove(CONVERSATION, &conversation.id));
+            records.push(remove(runtime::SESSION, &conversation.id));
+            continue;
+        }
+        let had_recipient = conversation.draft.assistant_id.as_deref() == Some(id);
+        let had_grant = conversation
+            .grant
+            .as_ref()
+            .is_some_and(|grant| grant.assistant_id == id);
+        if had_recipient || had_grant {
+            let history = rounds(store, &conversation.id)?;
+            conversation.draft = effective_draft(&conversation, &history).0;
+            if conversation.draft.assistant_id.as_deref() == Some(id) {
+                conversation.draft.assistant_id = None;
+                conversation.draft.needs_recipient = true;
+                conversation.draft.version += 1;
+            }
+            conversation.grant = None;
+            conversation.version += 1;
+            records.push(write(CONVERSATION, &conversation.id, &conversation)?);
+        }
+    }
+    let mut job_ids = BTreeSet::new();
+    for job in store.records::<JobRecord>("job")? {
+        if job
+            .bot
+            .as_ref()
+            .is_some_and(|turn| owned.contains(&turn.conversation_id))
+        {
+            if job.status == "recoveryRequired" && !store.has_record(ATTENTION, &job.id)? {
+                return Err(conflict(
+                    "单聊有尚待核对的执行结果，请在待处理中核对后再删除",
+                ));
+            }
+            job_ids.insert(job.id.clone());
+            records.extend([
+                remove("job", &job.id),
+                remove(execution::EVIDENCE, &job.id),
+                remove(ATTENTION, &job.id),
+                remove("jobRequest", &job.request_id),
+                remove("requestAck", &job.request_id),
+                write(jobs::DELETED_REQUEST, &job.request_id, &true)?,
+            ]);
+        }
+    }
+    for (request, conversation) in store.record_entries::<String>(execution::CLOSED_REQUEST)? {
+        if owned.contains(&conversation) {
+            records.push(remove(execution::CLOSED_REQUEST, &request));
+            records.push(write(jobs::DELETED_REQUEST, &request, &true)?);
+        }
+    }
+    for channel in &mut catalog.channels {
+        channel.settings.member_ids.retain(|member| member != id);
+        channel.settings.member_duties.remove(id);
+        if channel.settings.default_assistant_id == id {
+            channel.settings.default_assistant_id.clear();
+        }
+    }
+    catalog.assistants.retain(|row| row.id != id);
+    catalog.version += 1;
+    records.push(write(CATALOG, "main", catalog)?);
+    records.push(write(DELETED_ASSISTANT, id, &owned)?);
+    store.delete_job_history(None, &job_ids, records)?;
+    Ok(json!({"selectedId":null,"deletedConversationIds":owned}))
 }
 
 pub(super) fn attention(manager: &JobManager) -> Result<Value> {

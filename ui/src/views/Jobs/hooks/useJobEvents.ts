@@ -110,6 +110,13 @@ export function useJobEvents(
           if (overviewObserved > (latest.value?.cursor ?? 0)) schedule()
         }, delay)
       }
+      function showPendingFinalization() {
+        if (!latest.value?.finalizationPending) return false
+        statusLabel.value = '结果待核对'
+        error.value = '本轮已结束，结果暂无法确认。请重新读取，仍无法确认时重启工作台后查看本轮。'
+        return true
+      }
+
       async function connect() {
         try {
           livePlan.value = undefined
@@ -120,6 +127,7 @@ export function useJobEvents(
           await flush()
           if (signal.aborted) return
           if (reconnecting) updated()
+          if (showPendingFinalization()) return
           const after = conversation.getCursor() ?? latest.value?.cursor ?? 0
           // The conversation snapshot can include a phase event newer than the parallel overview.
           // That event will not arrive on the live stream again, so bring the overview up to its cursor.
@@ -188,7 +196,7 @@ export function useJobEvents(
             // A scheduled read could have started before the last event was committed.
             if (!signal.aborted && observed > (latest.value?.cursor ?? 0)) await flush()
           }
-          if (signal.aborted) return
+          if (signal.aborted || showPendingFinalization()) return
           if (latest.value?.terminal && (conversation.getCursor() ?? latest.value.cursor) >= latest.value.cursor) {
             statusLabel.value = '已读取记录'
             return

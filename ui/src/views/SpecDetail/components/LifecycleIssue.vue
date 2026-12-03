@@ -12,6 +12,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
+import LifecycleHelpDialog from './LifecycleHelpDialog.vue'
 import { ApiError, dateLabel, errorMessage, stages, type ProgressSummary } from '@/services/workbench'
 import { targetKinds, type DeliveryTarget } from '@/services/workbench-progress'
 import { getIssueSources, type IssueSource } from '@/services/workbench-issues'
@@ -322,6 +323,7 @@ async function modify(kind: typeof mode.value | 'verify' | 'retry') {
         </div>
       </div>
       <div class="flex flex-wrap items-center gap-2">
+        <LifecycleHelpDialog />
         <Button v-if="selected" size="sm" variant="outline" as-child>
           <a :href="selected.url" rel="noopener noreferrer" target="_blank"><ExternalLink aria-hidden="true" />查看原工单</a>
         </Button>

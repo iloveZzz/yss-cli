@@ -122,7 +122,8 @@ fn archive_database(root: &Root, writable: bool) -> Result<Database> {
     };
     let name = RelPath::new(DATABASE_NAME)?;
     let db = if writable {
-        Database::open_read_write(root, &name)?
+        let snapshot = marker.active_snapshot(root)?;
+        Database::open_read_write(root, &name, &marker.identity(), &snapshot)?
     } else {
         Database::open_read_only(root, &name)?
     };

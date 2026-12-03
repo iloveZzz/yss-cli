@@ -49,10 +49,10 @@ const currentVersionRows = computed(() =>
 </script>
 <template>
   <dl class="evidence-facts">
-    <div>
-      <dt>依据</dt>
+    <div v-if="evidence.length">
+      <dt>补充依据</dt>
       <dd>
-        <ul v-if="evidence.length">
+        <ul>
           <li v-for="(item, index) in evidence" :key="index">
             <span>{{ item.label }}</span>
             <span v-if="item.outcome" class="outcome">
@@ -73,13 +73,12 @@ const currentVersionRows = computed(() =>
             <code v-else>{{ item.reference }}</code>
           </li>
         </ul>
-        <span v-else>尚无可核实凭证</span>
       </dd>
     </div>
-    <div>
+    <div v-if="versionRows.length">
       <dt>来源版本</dt>
       <dd>
-        <ul v-if="versionRows.length">
+        <ul>
           <li v-for="(version, index) in versionRows" :key="index">
             <strong>{{ version.label }}</strong>
             <code>{{ version.commit || '提交版本未知' }}</code>
@@ -88,7 +87,6 @@ const currentVersionRows = computed(() =>
             </code>
           </li>
         </ul>
-        <span v-else>版本待核实</span>
       </dd>
     </div>
     <div v-if="currentVersionRows.length">

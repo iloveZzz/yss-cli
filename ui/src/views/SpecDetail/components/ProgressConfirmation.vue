@@ -66,10 +66,10 @@ const verificationHint = computed(() => {
   const { stage, progress } = props
   if (!stage.confirmationRequired || stage.confirmation || progress.materialReview) return ''
   if (progress.autoConfirmableStages?.includes(stage.stage)) {
-    return '当前证据已满足自动核实条件。'
+    return '本轮已记录的进展满足自动确认条件。'
   }
   if (stage.progress === 'done' || stage.progress === 'skipped') {
-    return '需补充或核实当前阶段的证据。'
+    return '请核对本轮进展和待处理事项。'
   }
   return ''
 })
@@ -158,7 +158,7 @@ async function confirm() {
   <ModalDialog v-model="open" :title="dialogTitle" :busy="saving">
     <form class="form-stack" @submit.prevent="confirm">
       <p>{{ input?.scope }}</p>
-      <p>此次确认将绑定当前目标版本和凭证组合，并记录本次用户点击。</p>
+      <p>此次确认将关联当前目标版本和本轮进展。</p>
       <code class="confirmation-version">{{ input?.goalVersion }}</code>
       <template v-if="input?.decision === 'reject'">
         <label :for="reasonId" class="text-sm font-medium">工单共享原因</label>

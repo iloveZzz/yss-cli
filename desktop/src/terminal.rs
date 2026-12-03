@@ -1,6 +1,10 @@
 mod pty;
 
-use crate::{EXITING, MAIN_VIEW, Session, State, WORKBENCH_FROZEN, get, random_id, terminal_panel};
+use crate::{
+    EXITING, MAIN_VIEW, Session, WORKBENCH_FROZEN,
+    connection::{Connections, Snapshot},
+    get, random_id, terminal_panel,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -175,6 +179,7 @@ struct TerminalSession {
     changed: Condvar,
 }
 
+#[derive(Default)]
 struct Execution {
     control: Option<Arc<dyn pty::Control>>,
     input: Option<SyncSender<Vec<u8>>>,
@@ -367,22 +372,34 @@ pub(super) fn connection_changed(app: &AppHandle) {
 }
 
 fn connection_snapshot(app: &AppHandle) -> Result<(String, Session), String> {
-    let desktop = app.state::<Mutex<State>>();
-    let desktop = desktop.lock().map_err(|_| "桌面工作台状态不可用")?;
-    let connection = desktop.connection.as_ref().ok_or("请先连接工作台")?;
+    let connections = app.state::<Connections>();
+    let snapshot = connections.published()?;
+    let connection = snapshot.connection.as_ref().ok_or("请先连接工作台")?;
     Ok((connection.client_id.clone(), connection.session.clone()))
 }
 
-fn check_connection(state: &State, id: &str) -> Result<(), String> {
-    if EXITING.load(Ordering::Acquire) || WORKBENCH_FROZEN.load(Ordering::Acquire) {
-        return Err("工作台正在切换或退出，请稍后重试".into());
-    }
-    if !state
+fn check_connection(state: &Snapshot, id: &str) -> Result<(), String> {
+    if state
         .connection
         .as_ref()
         .is_some_and(|connection| connection.client_id == id)
     {
-        return Err("工作台连接已变化，请重新选择工程".into());
+        Ok(())
+    } else {
+        Err("工作台连接已变化，请重新选择工程".into())
+    }
+}
+
+fn check_start(state: &Snapshot, id: &str) -> Result<(), String> {
+    check_connection(state, id)?;
+    if EXITING.load(Ordering::Acquire)
+        || WORKBENCH_FROZEN.load(Ordering::Acquire)
+        || state.progress.is_some()
+    {
+        return Err("工作台正在切换或退出，请稍后重试".into());
+    }
+    if state.verification_pending {
+        return Err("请先在桌面设置中确认工作台连接".into());
     }
     Ok(())
 }
@@ -414,10 +431,13 @@ pub(super) fn show(
     project_id: Option<String>,
     client_id: String,
 ) -> Result<(), String> {
-    let desktop = app.state::<Mutex<State>>();
-    let desktop = desktop.lock().map_err(|_| "桌面工作台状态不可用")?;
-    check_connection(&desktop, &client_id)?;
     let _layout = MAIN_VIEW.lock().map_err(|_| "主窗口不可用")?;
+    let connections = app.state::<Connections>();
+    let desktop = connections.published()?;
+    check_connection(&desktop, &client_id)?;
+    if desktop.progress.is_some() || EXITING.load(Ordering::Acquire) {
+        return Err("工作台正在切换或退出，请稍后重试".into());
+    }
     let selected_project = project_id.is_some();
     if let Some(project_id) = project_id {
         app.state::<TerminalState>()
@@ -663,8 +683,8 @@ pub(super) async fn terminal_context(window: Webview) -> Result<Context, String>
             .filter(|project| project.active)
             .collect();
         projects.sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
-        let desktop = app.state::<Mutex<State>>();
-        let desktop = desktop.lock().map_err(|_| "桌面工作台状态不可用")?;
+        let connections = app.state::<Connections>();
+        let desktop = connections.published()?;
         check_connection(&desktop, &connection_id)?;
         let terminals = app.state::<TerminalState>();
         let mut state = terminals.window.lock().map_err(|_| "终端窗口状态不可用")?;
@@ -680,6 +700,10 @@ pub(super) async fn terminal_context(window: Webview) -> Result<Context, String>
             .sessions
             .values()
             .filter(|session| session.connection_id == connection_id)
+            .filter(|session| {
+                let status = session.lock();
+                status.control.is_some() || status.closing || status.result.is_some()
+            })
             .map(|session| session.view(generation))
             .collect();
         Ok(Context {
@@ -765,82 +789,96 @@ pub(super) async fn terminal_start(
         }
         let project = registered_project(&session, &project_id)?;
         let root = prepare_directory(&project.root_path)?;
-        let id = random_id()?;
-        let desktop = app.state::<Mutex<State>>();
-        let desktop = desktop.lock().map_err(|_| "桌面工作台状态不可用")?;
-        check_connection(&desktop, &connection_id)?;
-        let terminals = app.state::<TerminalState>();
-        let mut state = terminals.window.lock().map_err(|_| "终端窗口状态不可用")?;
-        if !state.owns_document(&renderer, generation) {
-            return Err("终端窗口状态已变化，请重试".into());
-        }
-        state.prune_confirmed_closed_sessions();
-        if let Some(session) = state.sessions.values().find(|session| {
-            session.connection_id == connection_id && session.project.id == project_id
-        }) {
-            if session.view(generation).state == "cleanupPending" {
-                return Err("此工程的原终端会话尚未确认回收，请重试关闭".into());
-            }
-            return Err("此工程已有终端会话，请先关闭原会话".into());
-        }
-        root.revalidate()
-            .map_err(|_| "工程目录已变化，请重新选择工程")?;
-        let pty = pty::spawn(&root, cols, rows)?;
-        let (tx, rx) = sync_channel(8);
         let session = Arc::new(TerminalSession {
-            id: id.clone(),
+            id: random_id()?,
             connection_id,
             generation,
             project,
-            status: Mutex::new(Execution {
-                control: Some(pty.control.clone()),
-                input: Some(tx),
-                output_sent: 0,
-                output_acknowledged: 0,
-                input_enqueued: 0,
-                read_closed: false,
-                closing: false,
-                close_requested: false,
-                discard_output: false,
-                result: None,
-                cleanup_timed_out: false,
-                exit_code: None,
-                io_error: None,
-            }),
+            status: Mutex::new(Execution::default()),
             changed: Condvar::new(),
         });
-        state.sessions.insert(id, session.clone());
-        drop(state);
-        drop(desktop);
-        let init = session.view(generation);
+        let connections = app.state::<Connections>();
+        let terminals = app.state::<TerminalState>();
+        {
+            // Register the intent before releasing the generation check, so
+            // a concurrent switch or renderer shutdown can account for it.
+            let desktop = connections.published()?;
+            check_start(&desktop, &session.connection_id)?;
+            let mut state = terminals.window.lock().map_err(|_| "终端窗口状态不可用")?;
+            if !state.owns_document(&renderer, generation) {
+                return Err("终端窗口状态已变化，请重试".into());
+            }
+            state.prune_confirmed_closed_sessions();
+            if let Some(previous) = state.sessions.values().find(|previous| {
+                previous.connection_id == session.connection_id && previous.project.id == project_id
+            }) {
+                if previous.view(generation).state == "cleanupPending" {
+                    return Err("此工程的原终端会话尚未确认回收，请重试关闭".into());
+                }
+                return Err("此工程已有终端会话或正在启动，请核对原会话".into());
+            }
+            state.sessions.insert(session.id.clone(), session.clone());
+        }
+
+        let started = root
+            .revalidate()
+            .map_err(|_| "工程目录已变化，请重新选择工程".into())
+            .and_then(|()| pty::spawn(&root, cols, rows));
+        let pty = match started {
+            Ok(pty) => pty,
+            Err(error) => {
+                session.request_close(&app);
+                session.complete_cleanup(Ok(()));
+                let _ = reap(&app, vec![session]);
+                notice(&app, SESSION_EVENT);
+                return Err(error);
+            }
+        };
+        let controller = pty.control.clone();
+        let (tx, rx) = sync_channel(8);
+        let admission = (|| -> Result<(), String> {
+            let desktop = connections.published()?;
+            check_start(&desktop, &session.connection_id)?;
+            let state = terminals.window.lock().map_err(|_| "终端窗口状态不可用")?;
+            let mut status = session.lock();
+            if !state.owns_document(&renderer, generation) || status.closing {
+                return Err("终端启动所属的窗口已变化".into());
+            }
+            status.control = Some(controller.clone());
+            status.input = Some(tx);
+            Ok(())
+        })();
+        if admission.is_err() {
+            session.request_close(&app);
+            session.lock().control = Some(controller.clone());
+        }
+
         let worker = session.clone();
         let worker_app = app.clone();
-        let controller = pty.control.clone();
         if thread::Builder::new()
             .name("yss-terminal".into())
             .spawn(move || run_session(worker_app, worker, pty, rx, output))
             .is_err()
         {
-            session.stop();
+            session.request_close(&app);
             let cleanup = controller.close();
-            let error = match &cleanup {
-                Ok(()) => "无法启动终端后台处理".into(),
-                Err(error) => format!("无法启动终端后台处理；{error}"),
-            };
-            let confirmed = cleanup.is_ok();
             session.complete_cleanup(cleanup);
-            if confirmed {
-                terminals
-                    .window
-                    .lock()
-                    .map_err(|_| "终端窗口状态不可用")?
-                    .sessions
-                    .remove(&init.id);
-            }
+            let result = reap(&app, vec![session]);
             notice(&app, SESSION_EVENT);
-            return Err(error);
+            return Err(match result {
+                Ok(()) => "无法启动终端后台处理".into(),
+                Err(error) => format!("无法启动终端后台处理。{error}"),
+            });
         }
-        Ok(init)
+        if let Err(error) = admission {
+            let outcome = reap(&app, vec![session]);
+            notice(&app, SESSION_EVENT);
+            return Err(match outcome {
+                Ok(()) => format!("{error}，候选进程已回收"),
+                Err(cleanup) => format!("{error}，{cleanup}"),
+            });
+        }
+        Ok(session.view(generation))
     })
     .await
     .map_err(|_| "启动终端任务失败")?
@@ -1121,8 +1159,8 @@ pub(super) async fn terminal_close(
     let renderer = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         let session = {
-            let desktop = app.state::<Mutex<State>>();
-            let desktop = desktop.lock().map_err(|_| "桌面工作台状态不可用")?;
+            let connections = app.state::<Connections>();
+            let desktop = connections.published()?;
             check_connection(&desktop, &connection_id)?;
             let terminals = app.state::<TerminalState>();
             let state = terminals.window.lock().map_err(|_| "终端窗口状态不可用")?;

@@ -35,9 +35,9 @@ fn start(
     let dispatch_id = queued.then(|| request.request_id.clone());
     let validation = request.clone();
     let worker = manager.clone();
-    let requested_acp_edit = request.grok_edit_grant.is_some()
+    let requested_primary_project_edit = request.grok_edit_grant.is_some()
         || request.dsh_edit_grant.is_some()
-        || request.host.is_some_and(AgentHost::is_acp)
+        || request.host.is_some_and(AgentHost::primary_project_only)
             && (!request.read_only
                 || request.project_access.as_ref().is_some_and(|grants| {
                     grants.iter().any(|grant| grant.mode == ProjectMode::Edit)
@@ -66,7 +66,7 @@ fn start(
                 if prior.host != host || !host.current() {
                     return Err(invalid("续接须使用原会话的 Agent CLI"));
                 }
-                ensure_handoff_source_idle(store, &prior.id)?;
+                ensure_handoff_source_idle(&store.active_jobs()?, &prior.id)?;
                 check_dispatch_outcome(store, prior)?;
             }
             if let Some(handoff) = &validation.handoff {
@@ -100,7 +100,7 @@ fn start(
         },
         move |context| {
             prepare(&worker, context, request, queued).map_err(|error| {
-                if requested_acp_edit {
+                if requested_primary_project_edit {
                     error.context("editAuthorizationRequested", true)
                 } else {
                     error
@@ -305,7 +305,7 @@ fn prepare(
     verify_home_projects(&context.store, &target.spec, &request, &context.cancel)?;
     if request.grok_edit_grant.is_some() || request.dsh_edit_grant.is_some() {
         let mut store = lock_store(&context.store)?;
-        request.verify_acp_edit(&mut store, &target.spec)?;
+        request.verify_primary_project_edit(&mut store, &target.spec)?;
     }
     let fork = native_fork::verify_expected(fork_target, &request, &context.cancel)?;
     if let Some(prior) = &target.prior {
@@ -412,7 +412,7 @@ fn prepare(
     } else {
         Vec::new()
     };
-    let (stamp, binding) = if host.is_acp() {
+    let (stamp, binding) = if host != AgentHost::Pi {
         let mut store = lock_store(&context.store)?;
         store.capture_read_records(&[])?;
         (store.projection_stamp(), None)

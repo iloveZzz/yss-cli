@@ -15,7 +15,7 @@ import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import { Card } from '@/components/ui/card'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
-import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
+import LoadingRegion from '@/components/LoadingRegion.vue'
 import RegisteredSpecs from '@/components/RegisteredSpecs.vue'
 import SingleSelect from '@/components/SingleSelect.vue'
 import WorkItemRows from '@/components/WorkItemRows.vue'
@@ -56,6 +56,7 @@ const showPlaceholder = computed(() =>
   (loading.value || verification.value === 'pending') &&
   (!result.value?.projectionVersion || (!resultsCurrent.value && !result.value.items.length))
 )
+const resultsLoading = computed(() => showPlaceholder.value || !queryEnabled.value && homeLoading.value)
 const displayKey = computed(() => JSON.stringify([selectedHomeId.value, filters.value]))
 const display = computed(() => {
   let value = displays.get(displayKey.value)
@@ -190,7 +191,7 @@ function all() {
         项结果
         <span v-if="result.items.length < result.total">· 已显示 {{ result.items.length }} 项</span>
       </template>
-      <span v-if="loading && !confirmationUpdating" class="muted">{{ loadingMore ? ' · 正在追加' : result ? ' · 刷新中' : '正在读取 Spec…' }}</span>
+      <span v-if="loading && result?.projectionVersion && !confirmationUpdating" class="muted">{{ loadingMore ? ' · 正在追加' : ' · 刷新中' }}</span>
     </span>
     <Button type="button" variant="ghost" :disabled="loading" @click="refresh">
       {{ loading && !loadingMore && result ? '刷新中…' : '刷新结果' }}
@@ -217,13 +218,10 @@ function all() {
   </Alert>
   <p v-else-if="verification === 'stale'" class="muted" role="status">正在核对变化，当前显示上次核实结果。</p>
   <p v-else-if="loading && result?.items.length && !resultsCurrent" class="muted view-note">正在载入新结果，以下暂为上次查询。</p>
-  <RegisteredSpecs v-if="registered.length" :projects="projects" :specs="registered"
-    :failed="!!error || verification === 'failed'" />
-  <template v-if="!queryEnabled">
-    <Card v-if="homeLoading" class="query-placeholder gap-0 p-0 shadow-none" aria-busy="true">
-      <LoadingSkeleton variant="table" :rows="4" />
-    </Card>
-    <Empty v-else class="panel query-empty">
+  <LoadingRegion :loading="resultsLoading" variant="table" :columns="5" :rows="4" label="正在载入 Spec 列表…">
+    <RegisteredSpecs v-if="registered.length" :projects="projects" :specs="registered"
+      :failed="!!error || verification === 'failed'" />
+    <Empty v-if="!queryEnabled" class="panel query-empty">
       <EmptyHeader>
         <EmptyTitle><h2>当前 Home 内无匹配规格</h2></EmptyTitle>
       </EmptyHeader>
@@ -232,31 +230,28 @@ function all() {
         <Button type="button" variant="outline" @click="selectHome('')">切换到全部项目</Button>
       </EmptyContent>
     </Empty>
-  </template>
-  <Card v-else-if="showPlaceholder" class="query-placeholder gap-0 p-0 shadow-none" aria-busy="true">
-    <LoadingSkeleton variant="table" :rows="4" />
-  </Card>
-  <template v-else-if="result?.projectionVersion">
-    <Empty v-if="!result.items.length && !confirmationUpdating" class="panel query-empty" :aria-busy="loading" aria-label="查询结果为空" data-workbench-reveal>
-      <EmptyHeader>
-        <EmptyTitle><h2>{{ resultsCurrent ? '没有匹配的 Spec' : '上次查询没有匹配的 Spec' }}</h2></EmptyTitle>
-        <EmptyDescription>可清除筛选，或将已关闭与停用记录纳入当前查询。</EmptyDescription>
-      </EmptyHeader>
-      <EmptyContent class="query-empty-actions">
-        <Button type="button" variant="outline" @click="clear">清除筛选</Button>
-        <Button type="button" variant="ghost" @click="all">显示已关闭与停用</Button>
-      </EmptyContent>
-    </Empty>
-    <Card v-else-if="result.items.length" class="panel result-list gap-0 p-0 shadow-none" data-workbench-reveal data-glass-surface>
-      <WorkItemRows :items="result.items" :refreshing="loading && !loadingMore" />
-      <div v-if="!confirmationUpdating && result.total > result.items.length" class="load-more">
-        <Button type="button" variant="outline" :disabled="loading || !writable" @click="loadMore()">
-          <LoadingIndicator :active="loadingMore" />
-          {{ loadingMore ? '正在加载更多…' : '加载更多' }}（已显示 {{ result.items.length }} / {{ result.total }}）
-        </Button>
-      </div>
-    </Card>
-  </template>
+    <template v-else-if="result?.projectionVersion">
+      <Empty v-if="!result.items.length && !confirmationUpdating" class="panel query-empty" :aria-busy="loading" aria-label="查询结果为空">
+        <EmptyHeader>
+          <EmptyTitle><h2>{{ resultsCurrent ? '没有匹配的 Spec' : '上次查询没有匹配的 Spec' }}</h2></EmptyTitle>
+          <EmptyDescription>可清除筛选，或将已关闭与停用记录纳入当前查询。</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent class="query-empty-actions">
+          <Button type="button" variant="outline" @click="clear">清除筛选</Button>
+          <Button type="button" variant="ghost" @click="all">显示已关闭与停用</Button>
+        </EmptyContent>
+      </Empty>
+      <Card v-else-if="result.items.length" class="panel result-list gap-0 p-0 shadow-none" data-glass-surface>
+        <WorkItemRows :items="result.items" :refreshing="loading && !loadingMore" />
+        <div v-if="!confirmationUpdating && result.total > result.items.length" class="load-more">
+          <Button type="button" variant="outline" :disabled="loading || !writable" @click="loadMore()">
+            <LoadingIndicator :active="loadingMore" />
+            {{ loadingMore ? '正在加载更多…' : '加载更多' }}（已显示 {{ result.items.length }} / {{ result.total }}）
+          </Button>
+        </div>
+      </Card>
+    </template>
+  </LoadingRegion>
   <Collapsible v-if="coverage" class="coverage-note">
     <CollapsibleTrigger>纳管范围 · 当前工程范围共 {{ coverage.total }} 项</CollapsibleTrigger>
     <CollapsibleContent>
@@ -330,10 +325,6 @@ function all() {
   flex-flow: row wrap;
   justify-content: center;
   gap: 8px;
-}
-.query-placeholder {
-  border: 0;
-  background: transparent;
 }
 .result-list {
   min-width: 0;

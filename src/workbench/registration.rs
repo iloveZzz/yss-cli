@@ -389,6 +389,40 @@ pub fn register(
     source_path: &str,
     expected_revision: u64,
 ) -> Result<MutationResult> {
+    register_request(store, root_path, source_path, expected_revision, None)
+}
+
+pub(super) fn request_digest(root_path: &str, source_path: &str) -> Result<String> {
+    super::api::job_fingerprint(
+        "/api/register",
+        &serde_json::json!([root_path, source_path]),
+    )
+}
+
+pub(super) fn register_request(
+    store: &mut Store,
+    root_path: &str,
+    source_path: &str,
+    expected_revision: u64,
+    request_id: Option<&str>,
+) -> Result<MutationResult> {
+    let request_digest = match request_id {
+        Some(id) => {
+            let digest = request_digest(root_path, source_path)?;
+            if let Some(receipt) = super::service::existing_mutation_receipt(store, id, &digest)? {
+                return Ok(receipt);
+            }
+            super::jobs::ensure_request_not_deleted(store, id)?;
+            if store.has_record("jobRequest", id)? || store.job_by_request(id)?.is_some() {
+                return Err(crate::error::YssError::new(
+                    crate::error::ErrorCode::Conflict,
+                    "请求 ID 已用于另一项操作",
+                ));
+            }
+            digest
+        }
+        None => String::new(),
+    };
     if store.state().revision != expected_revision {
         return Err(crate::error::YssError::new(
             crate::error::ErrorCode::ConcurrentChange,
@@ -467,22 +501,45 @@ pub fn register(
         id
     };
     refresh(&mut state, &spec_id, &at)?;
-    let revision = if &state != store.state() {
-        store.commit(expected_revision, state)?
-    } else {
-        expected_revision
-    };
-    Ok(MutationResult {
+    let mut result = MutationResult {
         remote_issue: None,
         confirmation: None,
         response_id: None,
         goal_version: None,
-        revision,
+        revision: expected_revision,
         project_id: Some(project_id),
         spec_id: Some(spec_id),
         task_ids: vec![],
         view_id: None,
-    })
+    };
+    if let Some(id) = request_id
+        && &state == store.state()
+    {
+        // Receipts for a no-op registration are extension records only.
+        store.put_record(
+            "mutationReceipt",
+            id,
+            &super::service::MutationReceipt {
+                request_digest,
+                result: result.clone(),
+            },
+        )?;
+        return Ok(result);
+    }
+    if request_id.is_some() {
+        super::service::finish_mutation(
+            store,
+            expected_revision,
+            state,
+            result,
+            super::sqlite::CommitEffects::default(),
+            request_id,
+            &request_digest,
+        )
+    } else {
+        result.revision = store.commit(expected_revision, state)?;
+        Ok(result)
+    }
 }
 
 pub fn read_document(state: &WorkbenchState, spec_id: &str, path: &str) -> Result<SourceDocument> {

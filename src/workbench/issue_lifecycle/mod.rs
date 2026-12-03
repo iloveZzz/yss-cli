@@ -1620,8 +1620,8 @@ fn verification(
 }
 
 // A new device may have the Spec but lack another participant's private report.
-// The accepted remote facts still describe that work. Local evidence remains
-// mandatory for a fresh final acceptance or a correction of a closed round.
+// The accepted remote facts still describe that work. A fresh final acceptance
+// or correction must apply to the same adopted round and scope.
 fn retain_portable_progress(plan: &plan::Plan, previous: &Outcome, observed: &mut Outcome) {
     for step in &mut observed.steps {
         if step.progress == Progress::Todo
@@ -1772,7 +1772,7 @@ fn missing_verified_stage(
 ) -> bool {
     current.stages.iter().any(|previous| {
         if Some(previous.stage) == deciding_stage
-            || (!previous.applicable && previous.evidence.is_empty())
+            || (!previous.applicable && previous.verified != Some(true))
             || previous.validity != Validity::Current
         {
             return false;
@@ -1790,13 +1790,7 @@ fn missing_verified_stage(
             )
             .ok()
         };
-        let same_proof = previous.evidence.iter().all(|old| {
-            observed
-                .evidence
-                .iter()
-                .any(|new| old.fingerprint == new.fingerprint && old.outcome == new.outcome)
-        });
-        let has_current_stage_evidence = observed.validity == Validity::Current
+        let has_current_progress = observed.validity == Validity::Current
             && matches!(
                 observed.progress,
                 Progress::Doing | Progress::Blocked | Progress::Done | Progress::Skipped
@@ -1805,12 +1799,10 @@ fn missing_verified_stage(
         let is_complete = matches!(observed.progress, Progress::Done | Progress::Skipped);
         let verified_at = parse_time(&observed.verified_at);
         let previous_at = parse_time(&previous.verified_at);
-        let newer_completion = is_complete && verified_at.is_some() && verified_at > previous_at;
-        !has_current_stage_evidence
+        !has_current_progress
             || was_complete && !is_complete
             || previous.verified == Some(true) && observed.verified == Some(false)
-            || !same_proof && !newer_completion
-            || !is_complete && verified_at < previous_at
+            || verified_at < previous_at
     })
 }
 

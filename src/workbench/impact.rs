@@ -51,7 +51,6 @@ pub struct Baseline {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Attention {
-    NeedsSync,
     NeedsReview,
     Unverified,
     SharedUpdated,
@@ -61,9 +60,8 @@ impl Attention {
     fn from_validity(validity: Validity) -> Option<Self> {
         match validity {
             Validity::Current => None,
-            Validity::NeedsSync => Some(Self::NeedsSync),
             Validity::NeedsReview => Some(Self::NeedsReview),
-            Validity::Unverified => Some(Self::Unverified),
+            Validity::Unverified | Validity::NeedsSync => Some(Self::Unverified),
         }
     }
 }
@@ -264,28 +262,6 @@ impl<'a> Query<'a> {
             return;
         }
         let records = &self.snapshot.progress_records;
-        for diagnostic in &summary.sync_evidence {
-            let project = diagnostic.project_id.as_deref().unwrap_or(main_project);
-            if !self.projects.contains(project) {
-                continue;
-            }
-            let mut item = self.item(spec, project, diagnostic.stage);
-            item.role = diagnostic.role;
-            item.report_id = diagnostic.report_id.as_deref();
-            item.input_paths = diagnostic.paths.iter().map(String::as_str).collect();
-            item.changed_paths = self.paths(project, &item.input_paths);
-            item.reason = &diagnostic.reason;
-            item.next_action = &diagnostic.next_action;
-            if let Some(record) = records.reports.iter().find(|record| {
-                record.report.spec_id == item.spec_id
-                    && Some(record.report.id.as_str()) == item.report_id
-            }) {
-                item.acceptance_refs = self.report_refs(spec, record);
-            }
-            item.attention = Some(Attention::NeedsSync);
-            seen.insert((item.stage, project, item.role));
-            items.push(item);
-        }
         let goal = progress::goal(records, &spec.record.id);
         let mut dimensions = BTreeSet::new();
         for record in records
@@ -303,6 +279,11 @@ impl<'a> Query<'a> {
                 continue;
             };
             let validity = progress::report_validity(records, spec, goal, record);
+            let attention = if summary.status == Status::Done && validity == Validity::NeedsSync {
+                None
+            } else {
+                Attention::from_validity(validity)
+            };
             for scope in &record.report.input_paths {
                 let project = scope.project_id.as_str();
                 if !self.projects.contains(project) || seen.contains(&(stage, project, Some(role)))
@@ -315,7 +296,7 @@ impl<'a> Query<'a> {
                 item.input_paths = scope.paths.iter().map(String::as_str).collect();
                 item.changed_paths = self.paths(project, &item.input_paths);
                 item.acceptance_refs = self.report_refs(spec, record);
-                item.attention = Attention::from_validity(validity);
+                item.attention = attention;
                 item.reason = "本轮文件命中报告的检查输入";
                 item.next_action = "核对原报告、输入范围与验收适用性";
                 if item.attention.is_some() {
@@ -343,7 +324,7 @@ impl<'a> Query<'a> {
                 None,
             ));
             for (project, role, validity, next_action, report_id) in participants.chain(main) {
-                let (flag, reason) = match validity {
+                let (flag, reason) = match validity.for_display() {
                     Validity::NeedsReview => ("needsReview", "阶段依据待复核"),
                     Validity::Unverified => ("unverified", "缺少可核实的阶段证据"),
                     _ => continue,

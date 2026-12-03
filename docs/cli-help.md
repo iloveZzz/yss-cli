@@ -225,7 +225,7 @@ yss workbench query --entity spec --progress-basis effective --attention needsRe
 yss workbench lifecycle --spec <SpecID> --json
 ```
 
-`query` 支持 `--entity spec|task`、`--q`、可重复的 `--project` / `--spec` / `--stage` / `--status`、`--activity active|inactive|all`、`--include-closed`、`--source-problems`、`--sort updatedDesc|titleAsc`，以及可重复的 `--content-status unmarked|draft|ready|confirmed`、`--reminder decision|research|overdue|writeback|ready` 和布尔参数 `--needs-reconfirmation`。`--progress-basis effective` 使用自动证据与当前版本人工更正汇总的有效进度；缺省 `personal` 延续个人标记语义。`--attention` 可重复传入 `awaitingConfirmation`、`unverified`、`needsSync`、`needsReview`、`conflict`。默认启用记录、隐藏终态、最近更新排序；显式选择 done/canceled 时会包含终态。参数完整枚举以 `yss workbench query --help` 为准。
+`query` 支持 `--entity spec|task`、`--q`、可重复的 `--project` / `--spec` / `--stage` / `--status`、`--activity active|inactive|all`、`--include-closed`、`--source-problems`、`--sort updatedDesc|titleAsc`，以及可重复的 `--content-status unmarked|draft|ready|confirmed`、`--reminder decision|research|overdue|writeback|ready` 和布尔参数 `--needs-reconfirmation`。`--progress-basis effective` 使用自动证据与当前版本人工更正汇总的有效进度；缺省 `personal` 延续个人标记语义。`--attention` 可重复传入 `awaitingConfirmation`、`unverified`、`needsReview`、`conflict`。默认启用记录、隐藏终态、最近更新排序；显式选择 done/canceled 时会包含终态。参数完整枚举以 `yss workbench query --help` 为准。
 
 `snapshot`、`query`、`lifecycle`、`spec-status`、`lifecycle-status`、`recommend-status` 和 `request` 以只读方式打开工作台数据目录，并可直接查询兼容的旧 JSON 数据。
 
@@ -298,7 +298,7 @@ yss workbench recommend-status --spec-id "$YSS_SPEC_ID" --json
 | `recommendedAction` | 处理事项 |
 | --- | --- |
 | `restoreRegistration` / `checkSource` / `reviewContent` / `registerGoal` | 恢复登记，核实来源或内容，或者登记当前目标。 |
-| `reviewEvidence` / `syncEvidence` / `collectEvidence` | 复核、同步或补采集证据。 |
+| `reviewEvidence` / `collectEvidence` | 复核冲突或记录当前进展。可按情况附补充凭证。 |
 | `resolveBlocker` | 查看并处理阻塞。 |
 | `autoConfirm` | 运行 `workbench lifecycle-auto-confirm`，复核已保存的证据并写入适用的确认。 |
 | `reopenGoal` | 本轮已取消，用户明确要求续办时可开启新一轮。 |
@@ -317,7 +317,7 @@ yss workbench impact --spec-id "$YSS_IMPACT_SPEC_ID" --change "$YSS_IMPACT_PROJE
 
 ### 自动核实并确认生命周期
 
-`progress set-goal`、`progress report` 和 `progress reconcile` 在同一写入事务内核对当前目标和证据，依次记录达到条件的规格、验证和最终目标确认。对已经保存的证据，可直接运行以下命令，效果与 `progress reconcile` 相同。
+`progress set-goal`、`progress report` 和 `progress reconcile` 在同一写入事务内核对当前目标和实际进展，依次记录达到条件的规格、验证和最终目标确认。对已保存的进展，可直接运行以下命令，效果与 `progress reconcile` 相同。
 
 ```sh
 yss workbench lifecycle-auto-confirm --help
@@ -327,7 +327,7 @@ yss workbench lifecycle-auto-confirm --spec-id "$YSS_SPEC_ID" \
 
 沿用原 `--data-dir`。命令返回写入回执，阶段状态和证据提示通过 `lifecycle-status` 查看。自动记录的 `origin` 为 `automatic`，`source` 为 `YSS 自动核实`。旧记录和人工决定可省略 `origin`。对同一目标版本明确作出的退回优先于自动确认。响应不确定时用同一 `--request-id` 和原参数重试。
 
-验证需要通过凭证。通过报告的 `scopeRefs` 或通过凭证的 `reference` 核对目标中登记的全部验收引用。目标未登记验收引用时，当前版本带明确范围依据的验证跳过也可自动确认。自动确认随当前证据失效，历史通过 `lifecycle` 查看。
+按本轮实际结果完成阶段和适用步骤后，可自动确认。验收引用用于核对实际范围，报告可选附凭证。目标未登记验收引用时，带原因的验证跳过也可自动确认。已上报的检查失败、工程版本冲突及人工退回按实际状态处理。历史通过 `lifecycle` 查看。
 
 ### 记录生命周期的人工决定
 
@@ -342,7 +342,7 @@ yss workbench lifecycle-confirm --spec-id "$YSS_SPEC_ID" \
 
 用户对实际范围与版本另有明确决定时，可使用 `lifecycle-confirm` 记录。阶段可选 `spec`、`verification`、`delivery`，分别对应规格、业务验收、最终目标。`--decision` 按真实决定传入 `confirm` 或 `reject`，`--source` 填实际确认人或决定出处。
 
-在同一数据目录用 `lifecycle-status --json` 读取 `result.specId`、`result.progress.goalVersion`、`result.progress.goal.scope` 和 `result.progress.evidenceDigest`，分别传给 `--spec-id`、`--goal-version`、`--scope` 和 `--evidence-digest`。范围原样传入。写入时会核对当前目标、范围、证据和阶段条件，变化后重新核实用户决定适用的版本。
+在同一数据目录用 `lifecycle-status --json` 读取 `result.specId`、`result.progress.goalVersion`、`result.progress.goal.scope` 和 `result.progress.evidenceDigest`，分别传给 `--spec-id`、`--goal-version`、`--scope` 和 `--evidence-digest`。范围原样传入。摘要由工作台生成，用于核对决定所采用的进展快照。写入时会核对当前目标、范围、证据和阶段条件，变化后重新核实用户决定适用的版本。
 
 JSON 信封的 `command` 为 `workbench.lifecycle-confirm`。响应不确定时，可在同一数据目录沿用原参数和 `--request-id` 重试。原请求已提交时返回原回执，同 ID 参数变化时返回冲突。新决定使用新的请求 ID。生命周期确认绑定目标及阶段证据，主 Spec 的内容确认入口见 [工作台说明](workbench.md#主-spec-与内容确认)。
 
@@ -352,9 +352,9 @@ JSON 信封的 `command` 为 `workbench.lifecycle-confirm`。响应不确定时�
 
 需要写入时使用 `--input` 并沿用相同数据目录。首次授权推进使用 `start`，提供稳定的 `requestId` 及带 `steps` 的 `goal`。 自动复用已有工单时按正文单独一行的 `Spec: <源仓库身份>/<仓库相对路径>` 核对，发现多个匹配时保留候选供核对。每步指定稳定标识、阶段、标题、前置步骤与验收引用，可指定负责工程。接手已共享的轮次时可省略 `goal`。回执待核对时沿用原请求标识，或提交 `resumePending` 查找已生效结果。
 
-目标明确后，用返回的 `version` 和 `setTarget` 补录待明确的终点。通过 `updatePlan` 保存范围内调整后的步骤。上报时在 `scopeRefs` 中带 `step:<标识>`，同时保留实际验收引用、工程版本和凭据。仅交接的轮次用 `handoff` 终点及交接通过凭据。再次委托独立研发时使用新目标和新轮次。
+目标明确后，用返回的 `version` 和 `setTarget` 补录待明确的终点。通过 `updatePlan` 保存范围内调整后的步骤。同一阶段同一工程有多个步骤时，在 `scopeRefs` 中用 `step:<标识>` 绑定所报步骤。验收引用、工程版本和凭据可按需附上。仅交接的轮次使用 `handoff` 终点，并记录实际交接完成。再次委托独立研发时使用新目标和新轮次。
 
-已获共享授权的 Pi 作业可用 `spec_lifecycle` 读取并接手当前轮次。工单决策沿用回读的 `version`，报告沿用 `start` 返回的 `goalVersion` 与 `specDigest`。执行检查前调用 `observeInputs`，提供 `projectId` 及工程内相对 `paths`。将返回的 `inputs`、`version` 分别放入报告的 `inputPaths`、`versions` 数组。采集凭据不写入工单。同阶段、同工程的多个步骤采用相同凭据时，可在一条报告的 `scopeRefs` 里列出多个 `step:<标识>`。
+已获共享授权的 Pi 作业可用 `spec_lifecycle` 读取并接手当前轮次。工单决策沿用回读的 `version`，报告沿用 `start` 返回的 `goalVersion` 与 `specDigest`。需要保留检查输入时，可在执行前调用 `observeInputs`，提供 `projectId` 及工程内相对 `paths`。将返回的 `inputs`、`version` 分别放入报告的 `inputPaths`、`versions` 数组。采集凭据不写入工单。同阶段、同工程的多个步骤采用相同凭据时，可在一条报告的 `scopeRefs` 里列出多个 `step:<标识>`。
 
 ### 上报生命周期进展
 
@@ -382,12 +382,11 @@ yss workbench --data-dir /absolute/personal-data progress reconcile --spec-id <S
   "stage": "spec",
   "role": "spec",
   "progress": "doing",
-  "validity": "current",
   "summary": "<已取得的实际进展>"
 }
 ```
 
-`role` 为 `spec` 时可省略 `projectId`，`backend`、`frontend` 和 `integration` 须填目标中与该角色匹配的实际工程 ID。按实际情况附 `scopeRefs`、`versions` 和 `evidence`。每个证据项填写 `kind`、`label`、`reference` 和可选的 `outcome`。`versions` 可从 `result.progress.currentVersions` 选择本次采用的工程版本，工作树摘要覆盖 Git diff 与未忽略的未跟踪文件。
+`role` 为 `spec` 时可省略 `projectId`，`backend`、`frontend` 和 `integration` 须填目标中与该角色匹配的实际工程 ID。按实际情况附 `scopeRefs`、`versions` 和 `evidence`。`validity` 默认 `current`，结果未知时显式填 `unverified`。每个证据项填写 `kind`、`label`、`reference` 和可选的 `outcome`。`versions` 可从 `result.progress.currentVersions` 选择本次采用的工程版本，工作树摘要覆盖 Git diff 与未忽略的未跟踪文件。
 
 局部报告可追加 `inputPaths`。执行检查前使用 `yss workbench progress observe-inputs --project <工程ID> --path <工程相对路径> --json`，可重复指定 `--path`。将输出的 `result.inputs` 和 `result.version` 分别加入 `inputPaths` 和 `versions` 数组。核实检查前后采用的是同一份输入，保留检查前采集的 `observedDigest`。输入覆盖实际共享代码、配置及生成输入，包括被 Git 忽略的文件。保存报告时会校验摘要，变化后需要重新检查。联调、合并和环境结果继续核对精确版本组合。
 
@@ -409,7 +408,7 @@ yss workbench progress reopen-goal --input /absolute/reopen.json --request-id "$
 
 已绑定作业和远端关联的迟到结果保留原轮归属。用 `lifecycle` 查看取消原因、轮次关系及迟到报告的核实限制。`progress.roundId` 表示本轮，普通目标编辑可以生成新的 `goalVersion`。写入仍使用实际采用的 `goalVersion`。
 
-在新轮引用旧证据时，先核对当前验收范围、采用版本、实际输入及环境，再在本轮报告的实际证据之外添加 `kind: other`、`reference: "report:<原报告 ID>"` 和说明核实依据的 `label`。覆盖不足或已过期的证据仍显示待核实。合并和环境交付使用实际候选的参与工程组合，目标环境在通过的 `environment` 凭证中引用。可另附实际运行日志。
+在新轮引用旧证据时，先核对当前验收范围、采用版本、实际输入及环境，再在本轮报告的实际证据之外添加 `kind: other`、`reference: "report:<原报告 ID>"` 和说明核实依据的 `label`。覆盖不足或已过期的证据仍显示待核实。合并和环境交付在交付阶段记录所选终点的实际结果。可附候选版本、合并链接、环境验收记录或运行日志。
 
 ### 核实一个 Spec 的关联材料
 

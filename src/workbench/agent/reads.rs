@@ -6,7 +6,7 @@ use super::{
 use crate::{
     cancel::Cancellation,
     error::{ErrorCode, Result, YssError},
-    workbench::{activities, read_model},
+    workbench::{activities, model::Stage, read_model},
 };
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use serde_json::{Value, json};
@@ -14,14 +14,14 @@ use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StoredRun {
-    id: String,
-    spec_id: String,
+pub(super) struct StoredRun {
+    pub(super) id: String,
+    pub(super) spec_id: String,
     prompt: String,
     #[serde(default)]
     session_title: String,
     status: String,
-    job_id: String,
+    pub(super) job_id: String,
     updated_at: String,
     #[serde(default)]
     host: AgentHost,
@@ -29,15 +29,40 @@ struct StoredRun {
     workspace_mode: WorkspaceMode,
     command_execution: Option<CommandExecution>,
     #[serde(default)]
-    binding_revision: u64,
+    pub(super) binding_revision: u64,
     snapshot_error: Option<String>,
-    workspaces: Vec<StoredWorkspace>,
+    pub(super) workspaces: Vec<StoredWorkspace>,
+    #[serde(default)]
+    pub(super) project_ids: Vec<String>,
+    pub(super) lifecycle_stage: Option<Stage>,
+    pub(super) goal_version: Option<String>,
+    pub(super) spec_digest: Option<String>,
+    pub(super) read_only: Option<bool>,
+    #[serde(default)]
+    pub(super) applied_files: Vec<AppliedFile>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StoredWorkspace {
-    result_snapshot: Option<IgnoredAny>,
+pub(super) struct StoredWorkspace {
+    pub(super) result_snapshot: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AppliedFile {
+    pub(super) job_id: Option<String>,
+    pub(super) project_id: Option<String>,
+}
+
+fn decode_runs(records: &[(String, String)]) -> Result<Vec<(StoredRun, &str)>> {
+    records
+        .iter()
+        .map(|(_, payload)| {
+            let run = serde_json::from_str(payload).map_err(|_| invalid("扩展记录格式无效"))?;
+            Ok((run, payload.as_str()))
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -87,10 +112,8 @@ impl SessionRead {
     }
 }
 
-fn pending_review(store: &mut Store, id: &str) -> Result<bool> {
-    let run: AgentRun = store
-        .record("agentRun", id)?
-        .ok_or_else(|| invalid("Agent 运行不存在").context("httpStatus", 404))?;
+fn pending_review(payload: &str) -> Result<bool> {
+    let run: AgentRun = serde_json::from_str(payload).map_err(|_| invalid("扩展记录格式无效"))?;
     for workspace in &run.workspaces {
         let Some(result) = &workspace.result_snapshot else {
             continue;
@@ -124,7 +147,8 @@ fn job_attention(store: &Store, job: Option<&JobRecord>, status: &str) -> Result
 
 fn run_row(
     store: &mut Store,
-    run: StoredRun,
+    run: &StoredRun,
+    payload: &str,
     job: Option<&JobRecord>,
 ) -> Result<(SessionRow, String)> {
     let status = job.map_or(run.status.as_str(), |job| &job.status);
@@ -158,7 +182,7 @@ fn run_row(
         attention.insert(0, json!({"kind": "recovery"}));
     }
     if has_snapshot && run.workspace_mode == WorkspaceMode::Isolated {
-        match pending_review(store, &run.id) {
+        match pending_review(payload) {
             Ok(true) => attention.push(json!({"kind": "review"})),
             Ok(false) => {}
             Err(error) => review_error = Some(error.message),
@@ -167,13 +191,13 @@ fn run_row(
     let version = read_model::fingerprint(&(run.binding_revision, &reports))?;
     Ok((
         SessionRow {
-            id: run.id,
+            id: run.id.clone(),
             host: run.host,
-            job_id: run.job_id,
+            job_id: run.job_id.clone(),
             title: if run.session_title.is_empty() {
                 run.prompt.chars().take(96).collect()
             } else {
-                run.session_title
+                run.session_title.clone()
             },
             status: status.into(),
             updated_at: updated_at.clone(),
@@ -183,7 +207,7 @@ fn run_row(
             has_snapshot,
             has_acceptance: !reports.is_empty(),
             delete_issue: deletion_issue(status, &reports),
-            snapshot_error: run.snapshot_error,
+            snapshot_error: run.snapshot_error.clone(),
             review_error,
             pending_files: None,
             review_targets: [],
@@ -195,12 +219,13 @@ fn run_row(
 fn collect(
     store: &mut Store,
     jobs: &[JobRecord],
+    by_id: &BTreeMap<&str, &JobRecord>,
+    runs: &[(StoredRun, &str)],
     spec_id: Option<&str>,
 ) -> Result<BTreeMap<String, SessionRead>> {
-    let by_id: BTreeMap<_, _> = jobs.iter().map(|job| (job.id.as_str(), job)).collect();
     let mut specs = BTreeMap::<String, SessionRead>::new();
     let mut owners = BTreeMap::new();
-    for run in store.records::<StoredRun>("agentRun")? {
+    for (run, payload) in runs {
         if !run.host.current() || spec_id.is_some_and(|id| id != run.spec_id) {
             continue;
         }
@@ -208,7 +233,7 @@ fn collect(
         owners.insert(run.id.clone(), spec.clone());
         let sessions = specs.entry(spec).or_default();
         let job = by_id.get(run.job_id.as_str()).copied();
-        let (row, version) = run_row(store, run, job)?;
+        let (row, version) = run_row(store, run, payload, job)?;
         sessions.review_versions.insert(row.id.clone(), version);
         sessions.rows.insert(row.id.clone(), row);
     }
@@ -271,14 +296,30 @@ fn collect(
     Ok(specs)
 }
 
-pub(in crate::workbench) fn versions(
+pub(in crate::workbench) struct ActivityProjection {
+    pub runs: BTreeMap<String, Vec<super::activity::RunActivity>>,
+    sessions: BTreeMap<String, SessionRead>,
+}
+
+impl ActivityProjection {
+    pub(in crate::workbench) fn session_versions(&self) -> Result<BTreeMap<String, String>> {
+        self.sessions
+            .iter()
+            .map(|(id, sessions)| Ok((id.clone(), sessions.version()?)))
+            .collect()
+    }
+}
+
+pub(in crate::workbench) fn activity_projection(
     store: &mut Store,
     jobs: &[JobRecord],
-) -> Result<BTreeMap<String, String>> {
-    collect(store, jobs, None)?
-        .into_iter()
-        .map(|(id, sessions)| Ok((id, sessions.version()?)))
-        .collect()
+    records: &[(String, String)],
+) -> Result<ActivityProjection> {
+    let runs = decode_runs(records)?;
+    let by_id = jobs.iter().map(|job| (job.id.as_str(), job)).collect();
+    let sessions = collect(store, jobs, &by_id, &runs, None)?;
+    let runs = super::activity::read_activities(store, runs.iter().map(|(run, _)| run), &by_id)?;
+    Ok(ActivityProjection { runs, sessions })
 }
 
 pub(in crate::workbench) fn queue_versions(store: &mut Store) -> Result<BTreeMap<String, String>> {
@@ -326,7 +367,10 @@ pub(in crate::workbench) fn sessions(
             .map(|project| json!({"id":project.id,"name":project.name,"rootPath":project.root_path,"active":project.active}))
             .collect();
         let jobs = store.records::<JobRecord>("job")?;
-        let sessions = collect(&mut store, &jobs, Some(spec_id))?
+        let by_id = jobs.iter().map(|job| (job.id.as_str(), job)).collect();
+        let records = store.record_payloads("agentRun")?;
+        let runs = decode_runs(&records)?;
+        let sessions = collect(&mut store, &jobs, &by_id, &runs, Some(spec_id))?
             .remove(spec_id)
             .unwrap_or_default();
         (spec, projects, store.projection_stamp(), sessions)

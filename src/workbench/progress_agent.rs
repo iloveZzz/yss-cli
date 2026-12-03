@@ -13,7 +13,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-pub use super::agent::activity::{RunActivity, read_activities};
+pub use super::agent::activity::RunActivity;
 
 pub(super) struct RoundBinding {
     stage: Stage,

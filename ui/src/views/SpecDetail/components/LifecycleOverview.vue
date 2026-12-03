@@ -3,7 +3,6 @@ import { useWorkbenchFeedback, vWorkbenchArrival } from '@/hooks/useWorkbenchMot
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
 import { computed, shallowRef, useId, useTemplateRef, watch } from 'vue'
-import { useRoute } from 'vue-router'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { Button } from '@/components/ui/button'
 import ProgressOverrideForm from '@/components/ProgressOverrideForm.vue'
@@ -11,9 +10,7 @@ import { roundStageLabel, type RoundOutcome } from '@/services/workbench-issue-l
 import {
   dateLabel,
   errorMessage,
-  evidenceSyncKey,
   progressLabels,
-  roleLabels,
   sourceLabels,
   stageState,
   stages,
@@ -57,7 +54,6 @@ const emit = defineEmits<{
   confirmContent: []
 }>()
 const { submit, saving, expired } = useWorkbench()
-const route = useRoute()
 const change = useLifecycleGoalChange(props.specId)
 const id = useId()
 const chosenStage = shallowRef<Stage>()
@@ -77,19 +73,7 @@ function displayedStage(stage: NonNullable<typeof selected.value>) {
     ? roundStageLabel(shared, props.remoteOutcome.rejected)
     : stageState(stage, props.progress?.autoConfirmableStages)
 }
-const stageSyncEvidence = computed(() =>
-  props.progress?.syncEvidence?.filter((item) => item.stage === selectedStage.value) ?? []
-)
-const selectedSyncEvidence = computed(() =>
-  stageSyncEvidence.value.find((item) => evidenceSyncKey(item) === route.query.evidence)
-)
-const syncEvidence = computed(() => {
-  const selected = selectedSyncEvidence.value
-  const items = stageSyncEvidence.value
-  return selected ? [selected, ...items.filter((item) => item !== selected)] : items
-})
 const stageHeading = useTemplateRef<HTMLElement>('stage-heading')
-const syncHeading = useTemplateRef<HTMLElement>('sync-heading')
 const goalStatus = useTemplateRef<HTMLElement>('goal-status')
 const goalOpen = shallowRef(false)
 const cancelOpen = shallowRef(false)
@@ -128,9 +112,8 @@ watch(
   () => { chosenStage.value = undefined }
 )
 watch(
-  [() => props.stageFocus, () => props.active, selectedStage, stageHeading, selectedSyncEvidence, syncHeading],
-  ([target, active, stage, stageTitle, evidence, evidenceTitle], _previous, onCleanup) => {
-    const heading = (evidence && evidenceTitle) || stageTitle
+  [() => props.stageFocus, () => props.active, selectedStage, stageHeading],
+  ([target, active, stage, heading], _previous, onCleanup) => {
     if (!active || target?.stage !== stage || !heading) return
     // TabsContent updates its visibility after the current tick.
     const frame = requestAnimationFrame(() => {
@@ -178,7 +161,7 @@ async function reconcile() {
   notice.value = ''
   try {
     await submit({ kind: 'reconcileProgress', specId: props.specId })
-    notice.value = '已根据当前证据重新核实进展。'
+    notice.value = '已重新核对本轮进展。'
     emit('saved')
   } catch (cause) {
     error.value = errorMessage(cause)
@@ -201,6 +184,7 @@ async function reconcile() {
         <LifecycleReportForm
           v-if="writable && progress?.goal && !ended"
           :spec-id="specId"
+          :project-id="projectId"
           :goal="progress.goal"
           :initial-stage="selectedStage"
           :disabled="busy"
@@ -372,26 +356,6 @@ async function reconcile() {
         {{ selected.blocker }}
       </p>
       <p v-if="selected.nextAction" class="stage-summary">下一步 · {{ selected.nextAction }}</p>
-      <section v-if="syncEvidence.length" class="notice warning sync-evidence" :aria-labelledby="id + '-sync-evidence'">
-        <h4 :id="id + '-sync-evidence'" ref="sync-heading" tabindex="-1">待更新的证据</h4>
-        <ul>
-          <li v-for="evidence in syncEvidence" :key="evidenceSyncKey(evidence)">
-            <p v-if="evidence.projectName || evidence.projectId || evidence.role">
-              <strong>{{ evidence.projectName || evidence.projectId || stages[evidence.stage] }}</strong>
-              <span v-if="evidence.role"> · {{ roleLabels[evidence.role] }}</span>
-            </p>
-            <p>{{ evidence.reason }}</p>
-            <p v-if="evidence.recordedAt">原报告 · {{ dateLabel(evidence.recordedAt) }}</p>
-            <details v-if="evidence.paths.length">
-              <summary>原凭证覆盖的路径（{{ evidence.paths.length }} 项）</summary>
-              <ul>
-                <li v-for="path in evidence.paths" :key="path"><code>{{ path }}</code></li>
-              </ul>
-            </details>
-            <p>下一步 · {{ evidence.nextAction }}</p>
-          </li>
-        </ul>
-      </section>
       <p v-if="selected.overrideRecord" class="override-reason">
         人工更正原因 · {{ selected.overrideRecord.reason }}
       </p>
@@ -417,7 +381,7 @@ async function reconcile() {
           <dd>{{ progressLabels[selected.progress] }}</dd>
         </div>
         <div v-if="selected.applicable">
-          <dt>证据有效性</dt>
+          <dt>进展有效性</dt>
           <dd>{{ validityLabels[selected.validity] }}</dd>
         </div>
         <div>
@@ -499,30 +463,6 @@ async function reconcile() {
   </section>
 </template>
 <style scoped>
-.sync-evidence {
-  margin-top: 12px;
-  overflow-wrap: anywhere;
-}
-.sync-evidence h4 {
-  font-weight: 600;
-}
-.sync-evidence > ul {
-  display: grid;
-  gap: 12px;
-  margin-top: 6px;
-}
-.sync-evidence li > p + p {
-  margin-top: 3px;
-}
-.sync-evidence details {
-  margin-block: 4px;
-}
-.sync-evidence summary {
-  cursor: pointer;
-}
-.sync-evidence details ul {
-  padding-inline-start: 16px;
-}
 .lifecycle-overview {
   margin: 20px 0 28px;
   min-width: 0;
@@ -597,7 +537,6 @@ async function reconcile() {
 .stage-button[data-progress='doing'][data-validity='current'] .stage-state {
   color: #315dcf;
 }
-.stage-button[data-validity='needsSync'] .stage-state,
 .stage-button[data-validity='needsReview'] .stage-state {
   color: #9b5a0e;
 }

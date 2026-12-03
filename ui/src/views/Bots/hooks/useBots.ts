@@ -93,8 +93,10 @@ export function useBots() {
       catalogError.value = ''
       const previous = readLocal<string>('yss.bot.lastConversation')
       if (!selected.value && data.conversations.length) {
-        choose(data.conversations.find(item => item.id === previous && !item.archived)?.id ??
-          data.conversations.find(item => !item.archived)?.id ?? data.conversations[0]!.id)
+        const available = data.conversations.filter(item => !item.archived &&
+          !data.catalog.assistants.some(bot => bot.id === item.ownerId && bot.archived) &&
+          !data.catalog.channels.some(channel => channel.id === item.ownerId && channel.archived))
+        choose(available.find(item => item.id === previous)?.id ?? available[0]?.id ?? data.conversations[0]!.id)
       }
     } catch (cause) {
       if (call === catalogRequest) catalogError.value = errorMessage(cause)
@@ -392,14 +394,43 @@ export function useBots() {
     finally { inFlight.delete(id) }
   }
 
+  async function removeDeletedConversations(owner: string, ids: string[]) {
+    for (const id of ids) {
+      delete editors[id]
+      delete receipts[id]
+      delete stopRequests[id]
+      delete errors[id]
+      writeLocal(localDraftKey(id), undefined)
+      writeLocal(receiptKey(id), undefined)
+    }
+    delete lastSeen[owner]
+    writeLocal('yss.bot.lastSeen', lastSeen)
+    writeLocal('yss.bot.stops', stopRequests)
+    if (ids.includes(readLocal<string>('yss.bot.lastConversation') ?? '')) {
+      writeLocal('yss.bot.lastConversation', undefined)
+    }
+    const current = catalog.value
+    if (current) {
+      catalog.value = {
+        ...current,
+        catalog: { ...current.catalog, assistants: current.catalog.assistants.filter(bot => bot.id !== owner) },
+        conversations: current.conversations.filter(row => row.ownerId !== owner),
+      }
+    }
+    if (ids.includes(selected.value)) await choose('')
+  }
+
   async function changeCatalog(command: { action: string } & Record<string, unknown>) {
     if (!catalog.value || operation.value) return false
     operation.value = true
     try {
       const result = await botCatalogCommand({ ...command, version: catalog.value.catalog.version })
+      if (command.action === 'deleteArchivedAssistant' && typeof command.id === 'string' && result.deletedConversationIds) {
+        await removeDeletedConversations(command.id, result.deletedConversationIds)
+      }
       await refreshCatalog()
       if (result.selectedId) choose(result.selectedId)
-      else if (selected.value && ['saveChannel', 'saveAssistant', 'saveAssistantInstruction', 'setObjectArchived'].includes(command.action)) await open(selected.value)
+      else if (selected.value && ['saveChannel', 'saveAssistant', 'saveAssistantInstruction', 'setObjectArchived', 'deleteArchivedAssistant'].includes(command.action)) await open(selected.value)
       return true
     } catch (cause) {
       catalogError.value = errorMessage(cause)

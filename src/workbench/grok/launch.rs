@@ -1,10 +1,10 @@
-use super::{acp::Acp, model_config::ModelConfig, not_ready};
+use super::{acp::ADAPTER, model_config::ModelConfig, not_ready};
 use crate::{
     cancel::Cancellation,
     error::{ErrorCode, Result},
     fs::{Root, unique_id},
     model::{RelPath, Sha256},
-    workbench::{agent_protocol::PiModel, jobs::JobContext, process},
+    workbench::{agent::acp::stdio::Acp, agent_protocol::PiModel, jobs::JobContext, process},
 };
 use std::{
     ffi::{CStr, OsStr, OsString},
@@ -502,7 +502,7 @@ impl Installation {
             command.arg("--model").arg(&run.model.id);
         }
         command.arg("stdio");
-        Acp::open(command, cancel, run.map(|run| run.context))
+        Acp::open(command, cancel, run.map(|run| run.context), ADAPTER)
     }
 }
 

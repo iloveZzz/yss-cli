@@ -495,10 +495,14 @@ impl Session {
                     {
                         return Err(protocol("Pi ACP 收到重复或与当前轮次不符的任务"));
                     }
+                    if turn.track_dispatch {
+                        turn.context.mark_agent_dispatching()?;
+                    }
                     let mut output = Output {
                         context: turn.context,
                         evidence: turn.evidence,
                         handoff: turn.handoff,
+                        track_dispatch: turn.track_dispatch,
                         flush_at: None,
                         saw_text: false,
                     };
@@ -627,7 +631,7 @@ impl Session {
                     if event["success"] == false {
                         if !accepted
                             && let Some(output) = output.as_ref()
-                            && output.handoff.is_some()
+                            && output.track_dispatch
                         {
                             output.context.mark_agent_settled()?;
                             self.active = false;
@@ -639,7 +643,7 @@ impl Session {
                     }
                     accepted = true;
                     if let Some(output) = output.as_ref() {
-                        if output.handoff.is_some() {
+                        if output.track_dispatch {
                             output.context.mark_agent_dispatched(output.handoff)?;
                         }
                         output.context.set_pi_phase(PiPhase::PromptAccepted)?;
@@ -676,7 +680,7 @@ impl Session {
             }
         }
         if let Some(output) = output
-            && output.handoff.is_some()
+            && output.track_dispatch
         {
             output.context.mark_agent_settled()?;
         }
@@ -800,6 +804,7 @@ struct Output<'a> {
     context: &'a JobContext,
     evidence: &'a Evidence,
     handoff: Option<&'a str>,
+    track_dispatch: bool,
     flush_at: Option<Instant>,
     saw_text: bool,
 }

@@ -2,7 +2,7 @@ use super::{
     model::{ResourceHealth, Snapshot, SourceHealth, SpecView, Stage, Status},
     progress::{
         ConfirmationDecision, DeliveryTargetKind, Evidence, EvidenceOutcome, ParticipantRole,
-        Progress, ProgressSummary, SYNC_EVIDENCE_NEXT_ACTION, Validity,
+        Progress, ProgressSummary, RECHECK_EVIDENCE_NEXT_ACTION, Validity,
     },
     service,
     sources::missing,
@@ -109,7 +109,7 @@ pub(crate) fn read(
                     .map_or(&[][..], |value| value.auto_confirmable_stages.as_slice())
             );
             report["validity"] =
-                json!(progress.map_or(Validity::Unverified, |value| value.validity));
+                json!(progress.map_or(Validity::Unverified, |value| value.validity.for_display()));
             report["attention"] =
                 json!(progress.map_or(&[][..], |value| value.attention.as_slice()));
         }
@@ -152,9 +152,8 @@ fn progress_overview(progress: &ProgressSummary) -> Value {
         "status": progress.status,
         "primaryStage": progress.primary_stage,
         "activeStages": progress.active_stages,
-        "validity": progress.validity,
+        "validity": progress.validity.for_display(),
         "attention": progress.attention,
-        "syncEvidence": progress.sync_evidence,
         "autoConfirmableStages": progress.auto_confirmable_stages,
         "goalVersion": progress.goal_version,
         "roundId": progress.round_id,
@@ -281,10 +280,6 @@ pub(super) fn read_next_action(
             progress.map_or_else(String::new, |value| {
                 if value.status == Status::Canceled {
                     "查看历史。如需继续，核对范围后开启新一轮".into()
-                } else if value.next_action.is_empty()
-                    && let Some(sync) = value.sync_evidence.first()
-                {
-                    sync.next_action.clone()
                 } else {
                     value.next_action.clone()
                 }
@@ -355,15 +350,15 @@ fn evidence_action<'a>(
             "现有证据与本轮采用的材料或工程版本需要复核",
             "核对当前版本、适用范围和原凭证",
         ),
-        Validity::NeedsSync => (
-            "syncEvidence",
-            "工程版本或输入已变化，现有证据需要同步",
-            SYNC_EVIDENCE_NEXT_ACTION,
+        Validity::NeedsSync if !completed => (
+            "collectEvidence",
+            "现有证据待按当前工程版本和输入范围核实",
+            RECHECK_EVIDENCE_NEXT_ACTION,
         ),
         Validity::Unverified if include_unverified => (
             "collectEvidence",
-            "当前目标所需证据待核实",
-            "按当前版本、阶段范围和验收引用核实并补报",
+            "当前阶段的进展待核实",
+            "按本轮版本和范围核对实际进展并记录",
         ),
         _ => return None,
     };
@@ -452,7 +447,9 @@ pub(super) fn recommendations<'a>(
         ));
     }
     for stage in progress.stages.iter().filter(|stage| {
-        stage.applicable || stage.stage == Stage::Delivery && !stage.evidence.is_empty()
+        stage.applicable
+            || stage.stage == Stage::Delivery
+                && stage.source == super::progress::ProgressSource::Evidence
     }) {
         let include_unverified = completed || stage.stage == progress.primary_stage;
         let participant_start = items.len();
@@ -502,7 +499,7 @@ pub(super) fn recommendations<'a>(
             })
         {
             if rejected {
-                advice.2 = "核对退回意见，处理后提交本轮证据供用户重新决定";
+                advice.2 = "核对退回意见，处理后记录本轮进展供用户重新决定";
             } else if advice.0 == "resolveBlocker" && !stage.next_action.is_empty() {
                 advice.2 = &stage.next_action;
             } else if advice.0 == "collectEvidence" && stage.stage == Stage::Delivery {
@@ -510,16 +507,14 @@ pub(super) fn recommendations<'a>(
                 if target.kind != DeliveryTargetKind::Local {
                     let reference = target.reference.as_deref().unwrap_or(&target.label);
                     advice.1 = format!(
-                        "本轮终点「{}」缺少可核实的目标凭证（{reference}）",
+                        "本轮终点「{}」的实际结果待核对（{reference}）",
                         target.label
                     );
                     advice.2 = match target.kind {
-                        DeliveryTargetKind::Merged => "核对本轮候选提交及实际合并凭证后补报",
-                        DeliveryTargetKind::Environment => {
-                            "核对本轮候选版本与目标环境的实际验证结果后补报"
-                        }
+                        DeliveryTargetKind::Merged => "核对并记录目标分支的实际合并结果",
+                        DeliveryTargetKind::Environment => "核对并记录指定环境的实际验收结果",
                         DeliveryTargetKind::Pending => "明确本轮完成终点，继续已授权步骤",
-                        DeliveryTargetKind::Handoff => "核对已确认规格版本和实际交接凭据",
+                        DeliveryTargetKind::Handoff => "核对已确认规格版本和实际交接进展",
                         DeliveryTargetKind::Local => advice.2,
                     };
                 }
@@ -532,27 +527,10 @@ pub(super) fn recommendations<'a>(
             ));
         }
     }
-    items.retain(|value| {
-        value.action != "syncEvidence"
-            || !progress.sync_evidence.iter().any(|sync| {
-                value.stage == Some(sync.stage)
-                    && value.project_id == sync.project_id.as_deref().unwrap_or(main_project)
-                    && value.role == sync.role.unwrap_or(ParticipantRole::Spec)
-            })
-    });
-    items.extend(progress.sync_evidence.iter().map(|sync| {
-        item(
-            sync.project_id.as_deref().unwrap_or(main_project),
-            sync.role.unwrap_or(ParticipantRole::Spec),
-            Some(sync.stage),
-            ("syncEvidence", sync.reason.clone(), &sync.next_action),
-        )
-    }));
     items.sort_by_key(|value| match value.action {
         "resolveBlocker" => 0,
         "reviewEvidence" => 1,
-        "syncEvidence" => 2,
-        _ => 3,
+        _ => 2,
     });
     if !items.is_empty() {
         return items;
@@ -577,20 +555,17 @@ pub(super) fn recommendations<'a>(
             (
                 "collectEvidence",
                 "当前适用阶段待核实".into(),
-                "核对目标范围与参与工程后补齐证据",
+                "核对目标范围与参与工程后记录本轮进展",
             ),
         )];
     };
     let (action, next_action) = if progress.auto_confirmable_stages.contains(&stage.stage) {
-        ("autoConfirm", "按当前证据自动确认")
+        ("autoConfirm", "按本轮进展自动确认")
     } else if stage.confirmation_required
         && stage.confirmation.is_none()
         && matches!(stage.progress, Progress::Done | Progress::Skipped)
     {
-        (
-            "collectEvidence",
-            "核对阶段范围和验收引用后补齐确认所需证据",
-        )
+        ("collectEvidence", "核对本轮范围和待处理事项，更新阶段进展")
     } else if !stage.next_action.is_empty() {
         ("continue", stage.next_action.as_str())
     } else {

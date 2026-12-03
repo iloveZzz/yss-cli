@@ -743,7 +743,7 @@ fn visit_events(
 fn with_index<T>(
     jobs: &JobManager,
     id: &str,
-    read: impl FnOnce(&Index, bool) -> Result<T>,
+    read: impl FnOnce(&Index, bool, bool) -> Result<T>,
 ) -> Result<T> {
     let cached = jobs
         .activity_cache
@@ -751,26 +751,39 @@ fn with_index<T>(
         .map_err(|_| invalid("活动索引不可用"))?
         .index(id);
     let mut index = cached.lock().map_err(|_| invalid("活动索引不可用"))?;
-    let (terminal, end) = {
+    let (terminal, end, pending) = {
         let mut store = lock_store(&jobs.store)?;
-        let job = store
-            .record::<super::jobs::JobRecord>("job", id)?
-            .ok_or_else(|| invalid("执行记录不存在").context("httpStatus", 404))?;
-        (job.terminal(), store.last_event_id(id)?)
+        let pending = store.job_finalization_pending(id);
+        let snapshot = (|| {
+            let job = store
+                .record::<super::jobs::JobRecord>("job", id)?
+                .ok_or_else(|| invalid("执行记录不存在").context("httpStatus", 404))?;
+            Ok((job.terminal(), store.last_event_id(id)?))
+        })();
+        let (terminal, end) = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(_) if pending => (false, index.cursor),
+            Err(error) => return Err(error),
+        };
+        (terminal, end, pending && !terminal)
     };
-    visit_events(jobs, id, index.cursor, end, |event| index.ingest(event))?;
-    read(&index, terminal)
+    let events = visit_events(jobs, id, index.cursor, end, |event| index.ingest(event));
+    if !pending {
+        events?;
+    }
+    read(&index, terminal, pending)
 }
 
 pub(crate) fn page(jobs: &JobManager, id: &str, before: Option<u64>) -> Result<Value> {
-    with_index(jobs, id, |index, terminal| {
+    with_index(jobs, id, |index, terminal, pending| {
         let stop = before.map_or(index.rows.len(), |bound| {
             index.rows.partition_point(|row| row.id < bound)
         });
         let start = stop.saturating_sub(PAGE_SIZE);
         let mut page = json!({
             "items": &index.rows[start..stop], "hasOlder": start > 0, "total": index.rows.len(),
-            "cursor": index.cursor, "terminal": terminal, "runId": index.run_id, "host": index.host,
+            "cursor": index.cursor, "terminal": terminal, "finalizationPending": pending,
+            "runId": index.run_id, "host": index.host,
             "latestMessage": index.last_message.map(|pos| &index.rows[pos].text),
             "piSettings": index.pi_settings, "piContext": index.pi_context, "piUsage": index.pi_usage,
             "piPlan": index.pi_plan, "grokConfiguration": index.grok_configuration,
@@ -804,7 +817,7 @@ fn conversation_page(
     before: Option<u64>,
     include: impl Fn(&Activity) -> bool,
 ) -> Result<Value> {
-    with_index(jobs, id, |index, terminal| {
+    with_index(jobs, id, |index, terminal, pending| {
         let stop = before.map_or(index.rows.len(), |bound| {
             index.rows.partition_point(|row| row.id < bound)
         });
@@ -842,7 +855,8 @@ fn conversation_page(
         items.reverse();
         Ok(json!({
             "items": items, "hasOlder": has_older || matching.next().is_some(), "cursor": index.cursor,
-            "terminal": terminal, "runId": index.run_id, "host": index.host,
+            "terminal": terminal, "finalizationPending": pending,
+            "runId": index.run_id, "host": index.host,
             "grokConfiguration": index.grok_configuration,
             "prompt": index.prompt, "previousJobId": index.previous_job_id,
             "citations": index.citations, "allowCommands": index.allow_commands,
@@ -852,13 +866,13 @@ fn conversation_page(
 }
 
 pub(crate) fn agent_attention(jobs: &JobManager, id: &str) -> Result<Vec<Value>> {
-    with_index(jobs, id, |index, terminal| {
+    with_index(jobs, id, |index, terminal, _| {
         Ok(index.agent_attention(terminal))
     })
 }
 
 pub(super) fn bot_file_reads(jobs: &JobManager, id: &str, project_id: &str) -> Result<Vec<String>> {
-    with_index(jobs, id, |index, _| {
+    with_index(jobs, id, |index, _, _| {
         let mut seen = std::collections::BTreeSet::new();
         Ok(index
             .rows
@@ -921,7 +935,7 @@ impl Index {
 }
 
 pub(crate) fn detail(jobs: &JobManager, id: &str, first: u64) -> Result<Value> {
-    let summary = with_index(jobs, id, |index, _| {
+    let summary = with_index(jobs, id, |index, _, _| {
         let pos = index
             .rows
             .binary_search_by_key(&first, |row| row.id)

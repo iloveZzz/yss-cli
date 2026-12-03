@@ -10,6 +10,13 @@ import {
   type Status,
   type ContentStatus
 } from '@/services/workbench-model'
+
+function attentionFilters(values: string[]) {
+  const allowed = ['any', 'awaitingConfirmation', 'unverified', 'needsReview', 'conflict']
+  const filters = values.map((value) => value === 'needsSync' ? 'unverified' : value)
+  return [...new Set(filters.filter((value) => allowed.includes(value)))]
+}
+
 export function encodeWorkQuery(
   query: WorkQuery,
   viewId?: string
@@ -46,9 +53,7 @@ export function decodeWorkQuery(raw: LocationQuery): {
   const text = (key: string) => values(key)[0] ?? ''
   const query: WorkQuery = {
     ...defaultWorkQuery(),
-    attention: values('attention').filter((value) =>
-      ['any', 'awaitingConfirmation', 'unverified', 'needsSync', 'needsReview', 'conflict'].includes(value)
-    ),
+    attention: attentionFilters(values('attention')),
     q: text('q'),
     projectIds: values('project'),
     specIds: values('spec'),
@@ -78,7 +83,7 @@ export function savedSpecQuery(view: SavedView): WorkQuery {
     ...defaultWorkQuery(),
     ...view.query,
     progressBasis: 'effective',
-    attention: view.query.attention ?? [],
+    attention: attentionFilters(view.query.attention ?? []),
     includeClosed: view.query.includeClosed || view.query.statuses.some((status) =>
       status === 'done' || status === 'canceled'
     )

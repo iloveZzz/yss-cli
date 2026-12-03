@@ -8,6 +8,8 @@ let settingsShown = true
 let editingAutostart = false
 let editingNotifications = false
 let latestState = null
+let statusRequest = 0
+let appliedStatusRequest = 0
 let toolsState = null
 let toolsRequest = null
 let toolResults = []
@@ -126,16 +128,16 @@ function updateToolControls() {
   for (const button of byId('tools-results-list').querySelectorAll('button')) button.disabled = busy
 }
 function updateControls() {
-  for (const control of document.querySelectorAll('.button, input[type="checkbox"]')) control.disabled = busy
+  const coordinating = busy || !!latestState?.progress
+  for (const control of document.querySelectorAll('.button, input[type="checkbox"]')) control.disabled = coordinating
   const back = byId('open')
-  back.hidden = !latestState?.connected
-  back.disabled = busy || back.hidden
+  back.hidden = !latestState?.dataDir
+  back.disabled = coordinating || back.hidden
   byId('stop-exit').hidden = latestState?.connectionKind !== 'owned'
-  byId('pause-queues').disabled = busy || !latestState?.connected
-  byId('install-update').disabled = busy || !latestState?.updateAvailable || latestState?.updateChecking
-  byId('check-updates').disabled = busy || !!latestState?.updateChecking
+  byId('pause-queues').disabled = coordinating || !latestState?.connected
+  byId('install-update').disabled = coordinating || !latestState?.connected || !latestState?.updateAvailable || latestState?.updateChecking
+  byId('check-updates').disabled = coordinating || !!latestState?.updateChecking
   updateToolControls()
-  document.querySelector('main').setAttribute('aria-busy', String(busy))
 }
 function renderTools() {
   const list = byId('tools-list')
@@ -474,9 +476,19 @@ byId('confirm-tools').addEventListener('click', async () => {
   }
 })
 async function refresh() {
-  const state = await invoke('desktop_status')
+  const request = ++statusRequest
+  let state
+  try { state = await invoke('desktop_status') } catch (error) {
+    if (request >= appliedStatusRequest) throw error
+    return
+  }
+  if (latestState && (state.revision < latestState.revision ||
+      (state.revision === latestState.revision && request < appliedStatusRequest))) return
+  appliedStatusRequest = request
   latestState = state
   setText(byId('status'), state.message)
+  const progress = state.progress
+  setText(byId('operation-status'), progress ? [progress.message, progress.targetDir].filter(Boolean).join(' · ') : '')
   setText(byId('desktop-version'), state.desktopVersion)
   setText(byId('service-version'), state.serviceVersion || '—')
   setText(byId('connection-kind'), state.connectionKind === 'owned' ? '由桌面应用启动' : state.connectionKind === 'external' ? '已连接外部服务' : '—')
@@ -486,18 +498,20 @@ async function refresh() {
       ? '关闭窗口后应用继续在后台运行。退出桌面应用会保留外部服务及其作业。'
       : '关闭窗口后应用继续在后台运行。')
   setText(byId('directory'), state.dataDir || '—')
+  byId('verification-directory').hidden = !state.verificationDir
+  setText(byId('verification-path'), state.verificationDir || '')
   setText(byId('update-status'), state.updateMessage)
   const badge = byId('connection-badge')
   badge.dataset.connected = String(!!state.connected)
-  setText(badge, state.connected ? '已连接' : '未连接')
+  setText(badge, state.connected ? '已连接' : state.verificationPending ? '待核对' : '未连接')
   if (!editingAutostart) byId('autostart').checked = state.autostart
   if (!editingNotifications) byId('notifications').checked = state.notifications
   updateControls()
   const toolsHadConnection = toolsState?.scope !== 'local'
-  if (toolsState && toolsHadConnection !== state.connected && !toolResults.length) void refreshTools()
+  if (!busy && !progress && toolsState && toolsHadConnection !== !!state.dataDir && !toolResults.length) void refreshTools()
 }
 async function run(action, successMessage = '') {
-  if (busy) return
+  if (busy || latestState?.progress) return
   busy = true
   updateControls()
   showMessage('error', '')
@@ -517,12 +531,12 @@ byId('retry').addEventListener('click', async () => {
   if (settingsShown && !toolResults.length) void refreshTools()
 })
 function returnToWorkbench() {
-  if (!latestState?.connected) return
+  if (!latestState?.dataDir) return
   void run(() => invoke('desktop_open_workbench'))
 }
 byId('open').addEventListener('click', returnToWorkbench)
 window.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || event.defaultPrevented || !settingsShown || busy || !latestState?.connected || byId('confirm-tool-updates').open) return
+  if (event.key !== 'Escape' || event.defaultPrevented || !settingsShown || busy || latestState?.progress || !latestState?.dataDir || byId('confirm-tool-updates').open) return
   event.preventDefault()
   returnToWorkbench()
 })
@@ -551,12 +565,12 @@ function onSettingsShown() {
   settingsShown = true
   const openedTools = selectToolSettings()
   if (!openedTools && !selectUpdateSettings()) byId('page-title').focus({ preventScroll: true })
-  if (!busy) refresh().catch(error => { showMessage('error', String(error)) })
+  refresh().catch(error => { showMessage('error', String(error)) })
   if (!openedTools && !busy && (!toolsState || toolsState.scope === 'unavailableWorkbench') && !toolResults.length) void refreshTools()
 }
 window.addEventListener('yss:settings-shown', onSettingsShown)
 window.addEventListener('yss:settings-hidden', () => { settingsShown = false })
 onSettingsShown()
 window.setInterval(() => {
-  if (settingsShown && !busy && !document.hidden && document.hasFocus()) refresh().catch(() => {})
+  if (settingsShown && !document.hidden && (busy || document.hasFocus())) refresh().catch(() => {})
 }, 2000)

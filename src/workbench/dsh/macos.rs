@@ -8,9 +8,14 @@ use crate::{
     fs::{Root, unique_id},
     model::{RelPath, Sha256},
     workbench::{
-        agent::ProjectMode,
+        agent::{
+            ProjectMode,
+            acp::{
+                deny_permission, initialize_params, matches_reply, request as acp_request,
+                stdio::{Acp, Adapter},
+            },
+        },
         agent_protocol::{PiModel, ThinkingLevel, pi::workspace::Projects},
-        grok::acp::Acp,
         jobs::JobContext,
         process,
     },
@@ -101,34 +106,7 @@ impl Installation {
         }
         let home = directories::UserDirs::new().ok_or_else(sandbox_failure)?;
         let path = home.home_dir().join(".dsh");
-        let key = RelPath::new(".credentials.yaml")?;
-        let credential = Root::open(&path)
-            .and_then(|root| root.read_private_checked(&key, 64 * 1024))
-            .and_then(|file| decode_yaml(&file.bytes, Limits::yaml()))
-            .unwrap_or_default();
-        let mut records = serde_json::Map::new();
-        let mut refs = serde_json::Map::new();
-        for name in [
-            "deepseek-account-platform/device",
-            "deepseek-account-platform/default",
-        ] {
-            if credential["records"][name].is_object() {
-                records.insert(name.into(), credential["records"][name].clone());
-            }
-        }
-        if let Some(key) = credential["refs"]["DEEPSEEK_API_KEY"]
-            .as_str()
-            .filter(|key| !key.trim().is_empty())
-        {
-            refs.insert("DEEPSEEK_API_KEY".into(), json!(key));
-        }
-        if !records.contains_key("deepseek-account-platform/default") && refs.is_empty() {
-            return Err(problem(
-                "credentials",
-                "请先在本机 DeepSeek Harness 中登录或配置 DeepSeek API 密钥",
-            ));
-        }
-        let credentials = json!({"version":1,"records":records,"refs":refs});
+        let credentials = Self::credentials(&path)?;
         let mut bundle_version = Command::new("/usr/libexec/PlistBuddy");
         bundle_version.args([
             "-c",
@@ -155,6 +133,46 @@ impl Installation {
             version,
             profile: path,
         })
+    }
+    fn credentials(path: &Path) -> Result<Value> {
+        let key = RelPath::new(".credentials.yaml")?;
+        let credential = Root::open(path)
+            .and_then(|root| root.read_private_checked(&key, 64 * 1024))
+            .and_then(|file| decode_yaml(&file.bytes, Limits::yaml()))
+            .unwrap_or_default();
+        let mut records = serde_json::Map::new();
+        let mut refs = serde_json::Map::new();
+        for name in [
+            "deepseek-account-platform/device",
+            "deepseek-account-platform/default",
+        ] {
+            if credential["records"][name].is_object() {
+                records.insert(name.into(), credential["records"][name].clone());
+            }
+        }
+        if let Some(key) = credential["refs"]["DEEPSEEK_API_KEY"]
+            .as_str()
+            .filter(|key| !key.trim().is_empty())
+        {
+            refs.insert("DEEPSEEK_API_KEY".into(), json!(key));
+        }
+        if !records.contains_key("deepseek-account-platform/default") && refs.is_empty() {
+            return Err(problem(
+                "credentials",
+                "请先在本机 DeepSeek Harness 中登录或配置 DeepSeek API 密钥",
+            ));
+        }
+        Ok(json!({"version":1,"records":records,"refs":refs}))
+    }
+
+    fn verify_credentials(&self) -> Result<()> {
+        if Self::credentials(&self.profile)? != self.credentials {
+            return Err(problem(
+                "runtimeChanged",
+                "DeepSeek Harness 登录配置已变化，请重新核对",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -367,17 +385,26 @@ fn launch(
         .env("PATH", "/usr/bin:/bin")
         .env("SHELL", "/bin/sh")
         .env("LANG", "en_US.UTF-8");
-    let mut acp = Acp::open_for(command, cancel, context, "DeepSeek Harness").map_err(|error| {
+    let adapter = Adapter {
+        name: "DeepSeek Harness",
+        protocol_error: |message| problem("protocol", message),
+        spawn_error: sandbox_failure,
+        reply: |frame| {
+            frame
+                .get("result")
+                .cloned()
+                .ok_or_else(|| remote_error(&frame["error"]))
+        },
+        callback: deny_permission,
+    };
+    let mut acp = Acp::open(command, cancel, context, adapter).map_err(|error| {
         if error.code == ErrorCode::Cancelled {
             error
         } else {
             sandbox_failure()
         }
     })?;
-    let initialize = acp.request("initialize", json!({
-        "protocolVersion":1, "clientInfo":{"name":"yss-workbench","version":env!("CARGO_PKG_VERSION")},
-        "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}
-    }), cancel)?;
+    let initialize = acp.request("initialize", initialize_params(false), cancel)?;
     if initialize["protocolVersion"] != 1
         || initialize["agentInfo"]["name"] != "deepseek-harness-acp"
         || !initialize["agentCapabilities"]["sessionCapabilities"]["resume"].is_object()
@@ -635,7 +662,6 @@ pub(super) fn run(
                 ));
             }
         }
-        before_prompt()?;
         persist(
             Session {
                 id: id.clone(),
@@ -646,6 +672,8 @@ pub(super) fn run(
                 "thinkingLevel":levels(&session).1,"readOnly":read_only}),
         )?;
         turn.context.mark_running()?;
+        runtime.installation.verify_credentials()?;
+        before_prompt()?;
         if let Some(server) = &files {
             server.arm();
         }
@@ -706,8 +734,11 @@ fn prompt(acp: &mut Acp, id: &str, turn: &Turn<'_>) -> Result<PromptEnd> {
     let request = acp.id();
     ctx.mark_agent_dispatching()?;
     if let Err(error) = acp.send(
-        json!({"jsonrpc":"2.0","method":"session/prompt","id":request,
-        "params":{"sessionId":id,"prompt":[{"type":"text","text":turn.prompt}]}}),
+        acp_request(
+            request,
+            "session/prompt",
+            json!({"sessionId":id,"prompt":[{"type":"text","text":turn.prompt}]}),
+        ),
         &ctx.cancel,
     ) {
         if error.code == ErrorCode::Cancelled {
@@ -753,7 +784,7 @@ fn prompt(acp: &mut Acp, id: &str, turn: &Turn<'_>) -> Result<PromptEnd> {
                 ));
             }
         };
-        if frame["id"] == request && frame.get("method").is_none() {
+        if matches_reply(&frame, request) {
             if let Some(error) = frame.get("error") {
                 return Ok(PromptEnd::Failed(remote_error(error)));
             }

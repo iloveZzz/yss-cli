@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use super::{acceptance, terminal};
+use super::{JobRecord, acceptance, reads::StoredRun};
 use crate::{
     error::Result,
     workbench::{model::Stage, store::Store},
@@ -41,58 +41,19 @@ pub enum AcceptanceStatus {
     NeedsVerification,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StoredRun {
-    id: String,
-    spec_id: String,
-    job_id: String,
-    #[serde(default)]
-    binding_revision: u64,
-    project_ids: Vec<String>,
-    lifecycle_stage: Option<Stage>,
-    goal_version: Option<String>,
-    spec_digest: Option<String>,
-    read_only: Option<bool>,
-    workspaces: Vec<StoredWorkspace>,
-    applied_files: Vec<AppliedFile>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StoredWorkspace {
-    result_snapshot: Option<IgnoredAny>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AppliedFile {
-    job_id: Option<String>,
-    project_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StoredJob {
-    status: String,
-    created_at: String,
-}
-
-pub fn read_activities(
+pub(super) fn read_activities<'a>(
     store: &mut Store,
-    spec_id: Option<&str>,
+    runs: impl Iterator<Item = &'a StoredRun>,
+    jobs: &BTreeMap<&str, &JobRecord>,
 ) -> Result<BTreeMap<String, Vec<RunActivity>>> {
     let mut grouped = BTreeMap::<String, Vec<(Option<OffsetDateTime>, RunActivity)>>::new();
-    for run in store.records::<StoredRun>("agentRun")? {
-        if spec_id.is_some_and(|id| id != run.spec_id) {
-            continue;
-        }
+    for run in runs {
         let (Some(stage), Some(goal_version), Some(spec_digest)) =
-            (run.lifecycle_stage, run.goal_version, run.spec_digest)
+            (run.lifecycle_stage, &run.goal_version, &run.spec_digest)
         else {
             continue;
         };
-        let Some(job) = store.record::<StoredJob>("job", &run.job_id)? else {
+        let Some(job) = jobs.get(run.job_id.as_str()) else {
             continue;
         };
         let read_only = match run.read_only {
@@ -114,19 +75,19 @@ pub fn read_activities(
             run.binding_revision,
             &accepted_projects,
         )?;
-        let result_available = terminal(&job.status)
+        let result_available = job.terminal()
             && !run.workspaces.is_empty()
             && run.workspaces.iter().all(|w| w.result_snapshot.is_some());
-        grouped.entry(run.spec_id).or_default().push((
+        grouped.entry(run.spec_id.clone()).or_default().push((
             OffsetDateTime::parse(&job.created_at, &Rfc3339).ok(),
             RunActivity {
-                run_id: run.id,
-                job_id: run.job_id,
+                run_id: run.id.clone(),
+                job_id: run.job_id.clone(),
                 stage,
-                goal_version,
-                spec_digest,
-                status: job.status,
-                project_ids: run.project_ids,
+                goal_version: goal_version.clone(),
+                spec_digest: spec_digest.clone(),
+                status: job.status.clone(),
+                project_ids: run.project_ids.clone(),
                 read_only,
                 result_available,
                 acceptance,

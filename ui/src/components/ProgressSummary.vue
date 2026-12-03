@@ -21,7 +21,6 @@ const props = defineProps<{
   shared?: { summary: RemoteRound; scope: RoundScope | null; outcome: RoundOutcome | null } | null
   target?: DeliveryTarget | null
   reviewTo?: { path: string; query: Record<string, string> }
-  syncTo?: { path: string; query: Record<string, string> }
 }>()
 const completionTitle = '总体进度'
 const remote = computed(() => props.shared?.summary ?? props.progress?.remoteIssue)
@@ -48,13 +47,9 @@ const title = computed(() => {
     ? props.compact ? '' : progress.lastDelivery ? `目标已完成 · ${dateLabel(progress.lastDelivery.recordedAt)}` : '目标已完成'
     : props.compact ? progress.summary : `${stages[progress.primaryStage]} · ${progress.summary || '进展待核实'}`
 })
-const attention = computed(() => props.progress?.attention.filter((item) => item !== 'goalMissing' && item !== 'manualOverride') ?? [])
-const syncEvidence = computed(() => props.progress?.syncEvidence?.[0])
-const syncContext = computed(() => {
-  const evidence = syncEvidence.value
-  if (!evidence) return ''
-  return [stages[evidence.stage], evidence.projectName ?? evidence.projectId].filter(Boolean).join(' · ')
-})
+const attention = computed(() => props.progress?.attention.filter((item) =>
+  item !== 'goalMissing' && item !== 'manualOverride' && item !== 'needsSync'
+) ?? [])
 const completion = computed(() => {
   const completion = result.value?.completion ?? props.progress?.completion
   return completion && completion.total > 0 ? completion : undefined
@@ -93,24 +88,15 @@ const completionLabel = computed(() => {
         <template v-if="remote.pending"> · 待核对</template>
       </p>
       <p v-if="target" class="summary-target">{{ targetLabel(target) }}</p>
-      <p v-if="hasGoal && progress && !compact" class="muted">{{ progress.remoteIssue ? '本机证据' : '证据' }} {{ validityLabels[progress.validity] }}</p>
+      <p v-if="hasGoal && progress && !compact" class="muted">{{ progress.remoteIssue ? '本机进展' : '进展' }} {{ validityLabels[progress.validity] }}</p>
       <div v-if="attention.length" class="summary-attention">
         <template v-for="item in attention" :key="item">
-          <RouterLink v-if="item === 'needsSync' && syncTo" class="text-link summary-tag" :to="syncTo">
-            {{ attentionLabels[item] }}
-          </RouterLink>
-          <RouterLink v-else-if="item === 'needsReview' && reviewTo" class="text-link summary-tag" :to="reviewTo">
+          <RouterLink v-if="item === 'needsReview' && reviewTo" class="text-link summary-tag" :to="reviewTo">
             {{ attentionLabels[item] }}
           </RouterLink>
           <Badge v-else variant="outline" class="summary-tag">{{ attentionLabels[item] ?? item }}</Badge>
         </template>
       </div>
-      <p v-if="syncEvidence" class="summary-target">
-        <strong>{{ syncContext }}</strong> · {{ syncEvidence.reason }}
-      </p>
-      <p v-if="syncEvidence?.nextAction && syncEvidence.nextAction !== progress?.nextAction && progress?.nextAction" class="summary-target">
-        {{ syncEvidence.nextAction }}
-      </p>
     </div>
     <p v-if="!compact && pendingTarget" class="summary-target">
       <template v-if="verifiedSteps !== undefined">已核实 {{ verifiedSteps }} 项计划步骤 · </template>总体进度待终点明确
@@ -133,9 +119,9 @@ const completionLabel = computed(() => {
         <dt>{{ progress?.remoteIssue ? '本机阻塞' : '阻塞' }}</dt>
         <dd>{{ progress?.blocker || '尚无已核实阻塞' }}</dd>
       </div>
-      <div v-if="syncEvidence?.nextAction || progress?.nextAction">
+      <div v-if="progress?.nextAction">
         <dt>{{ progress?.remoteIssue ? '本机下一步' : '下一步' }}</dt>
-        <dd>{{ progress?.nextAction || syncEvidence?.nextAction }}</dd>
+        <dd>{{ progress.nextAction }}</dd>
       </div>
       <div v-if="!compact">
         <dt>最近核实</dt>

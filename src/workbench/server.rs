@@ -306,14 +306,15 @@ async fn dispatch(server: Server, request: Request) -> Response {
                     let result = tokio::task::spawn_blocking(move || -> Result<_> {
                         let mut store = super::jobs::lock_store(&reader)?;
                         let events = store.events(&job_id, after)?;
-                        let terminal = events.is_empty()
-                            && store
-                                .record::<super::jobs::JobRecord>("job", &job_id)?
-                                .is_none_or(|job| job.terminal());
-                        Ok((events, terminal))
+                        let settled = events.is_empty()
+                            && (store.job_finalization_pending(&job_id)
+                                || store
+                                    .record::<super::jobs::JobRecord>("job", &job_id)?
+                                    .is_none_or(|job| job.terminal()));
+                        Ok((events, settled))
                     })
                     .await;
-                    let (events, terminal) = match result {
+                    let (events, settled) = match result {
                         Ok(Ok(value)) => value,
                         _ => return None,
                     };
@@ -329,7 +330,7 @@ async fn dispatch(server: Server, request: Request) -> Response {
                             (store, changed, stopping, id, after),
                         ));
                     }
-                    if terminal {
+                    if settled {
                         return None;
                     }
                     tokio::select! {
@@ -412,7 +413,9 @@ async fn dispatch(server: Server, request: Request) -> Response {
             ));
     let remote_read = method == axum::http::Method::GET
         && matches!(parts.as_slice(), ["api", "external", "remotes", _]);
+    let storage_preview = method == axum::http::Method::POST && path == "/api/storage/preview";
     let request_cancel = (draft
+        || storage_preview
         || agent_probe
         || citation
         || wiki_read
@@ -436,6 +439,7 @@ async fn dispatch(server: Server, request: Request) -> Response {
                 | "/api/desktop/activity"
                 | "/api/desktop/overview"
                 | "/api/desktop/attach"
+                | "/api/desktop/renew"
                 | "/api/desktop/detach"
                 | "/api/desktop/quiesce"
                 | "/api/desktop/release"
@@ -495,17 +499,19 @@ async fn dispatch(server: Server, request: Request) -> Response {
                 expected_revision: u64,
                 root_path: String,
                 source_path: String,
+                request_id: Option<String>,
             }
             let request: Register = codec::decode_json(&bytes, limits).map_err(decode_error)?;
             let mut store = server
                 .store
                 .lock()
                 .map_err(|_| YssError::new(ErrorCode::Io, "数据锁失效，请重启"))?;
-            return serde_json::to_value(super::registration::register(
+            return serde_json::to_value(super::registration::register_request(
                 &mut store,
                 &request.root_path,
                 &request.source_path,
                 request.expected_revision,
+                request.request_id.as_deref(),
             )?)
             .map_err(|_| YssError::new(ErrorCode::Io, "响应编码失败"));
         }
@@ -519,6 +525,10 @@ async fn dispatch(server: Server, request: Request) -> Response {
                 &server.cancel,
             )?)
             .map_err(|_| YssError::new(ErrorCode::Io, "响应编码失败"));
+        }
+        if method == axum::http::Method::GET && path == "/api/revision" {
+            let revision = super::jobs::lock_store(&server.store)?.verified_revision()?;
+            return Ok(json!({"revision": revision}));
         }
         let state = server
             .store
@@ -756,26 +766,35 @@ async fn observe_activity(
         let (shared, reads) = (store.clone(), reads.clone());
         let notification = changed.clone();
         let result = tokio::task::spawn_blocking(move || {
-            let (external, activities, jobs, agent_sessions, agent_queues) = {
+            let (external, agent, jobs, agent_queues) = {
                 let mut store = super::jobs::lock_store(&shared)?;
                 let _ = notification.notified().now_or_never();
-                let jobs = store.records::<super::jobs::JobRecord>("job")?;
-                let agent_sessions = super::agent::reads::versions(&mut store, &jobs)?;
+                let mut records =
+                    store.capture_read_records(&["externalLink", "agentRun", "job"])?;
+                let jobs = records
+                    .remove("job")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(_, payload)| {
+                        serde_json::from_str::<super::jobs::JobRecord>(&payload)
+                            .map_err(|_| super::sources::invalid("作业记录格式无效"))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let agent = super::agent::reads::activity_projection(
+                    &mut store,
+                    &jobs,
+                    &records.remove("agentRun").unwrap_or_default(),
+                )?;
                 let agent_queues = super::agent::reads::queue_versions(&mut store)?;
-                (
-                    store.capture_read_records(&["externalLink"])?,
-                    super::progress_agent::read_activities(&mut store, None)?,
-                    jobs,
-                    agent_sessions,
-                    agent_queues,
-                )
+                (records, agent, jobs, agent_queues)
             };
             let version = Sha256::of(
                 &serde_json::to_vec(&external)
                     .map_err(|_| super::sources::invalid("研发关联版本编码失败"))?,
             );
+            let agent_sessions = agent.session_versions()?;
             reads.publish_activity(
-                activities,
+                agent.runs,
                 jobs,
                 version.as_str().to_owned(),
                 agent_sessions,

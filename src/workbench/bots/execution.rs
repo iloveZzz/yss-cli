@@ -19,8 +19,8 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-const EVIDENCE: &str = "botRoundEvidence";
-const CLOSED_REQUEST: &str = "botClosedRequest";
+pub(super) const EVIDENCE: &str = "botRoundEvidence";
+pub(super) const CLOSED_REQUEST: &str = "botClosedRequest";
 const PREVIEW_BYTES: usize = 3500;
 static ADMISSIONS: Mutex<BTreeMap<String, PendingAdmission>> = Mutex::new(BTreeMap::new());
 

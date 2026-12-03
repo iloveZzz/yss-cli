@@ -30,7 +30,14 @@ use std::{
 };
 
 mod acceptance;
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
+pub(super) mod acp;
 mod admission;
+mod capabilities;
+pub(super) use capabilities::with_runtime_capabilities;
 pub(super) mod citations;
 mod diff_hunks;
 pub(super) use admission::start_async;
@@ -112,7 +119,7 @@ pub struct AgentStartRequest {
 }
 
 impl AgentStartRequest {
-    fn verify_acp_edit(&self, store: &mut Store, spec: &SpecRecord) -> Result<()> {
+    fn verify_primary_project_edit(&self, store: &mut Store, spec: &SpecRecord) -> Result<()> {
         let Some(grant) = self
             .grok_edit_grant
             .as_ref()
@@ -182,7 +189,9 @@ impl AgentStartRequest {
 
     fn verify_runtime_identity(&self, actual: Option<&str>, host: AgentHost) -> Result<()> {
         let expected = self.expected_runtime_identity.as_deref();
-        if (host.is_acp() || self.handoff.is_some() || expected.is_some())
+        if (matches!(host, AgentHost::Grok | AgentHost::Dsh)
+            || self.handoff.is_some()
+            || expected.is_some())
             && (expected.is_none() || expected != actual)
         {
             return Err(YssError::new(
@@ -297,12 +306,24 @@ impl AgentHost {
         }
     }
 
-    pub(super) fn is_acp(self) -> bool {
+    fn primary_project_only(self) -> bool {
+        matches!(self, Self::Grok | Self::Dsh)
+    }
+
+    pub(super) fn requires_guarded_cleanup(self) -> bool {
         matches!(self, Self::Grok | Self::Dsh)
     }
 
     fn current(self) -> bool {
-        self == Self::Pi || self.is_acp()
+        matches!(self, Self::Pi | Self::Grok | Self::Dsh)
+    }
+
+    fn platform_supported(self) -> bool {
+        match self {
+            Self::Pi => agent_protocol::supported(),
+            Self::Grok | Self::Dsh => cfg!(all(target_os = "macos", target_arch = "aarch64")),
+            Self::Codex => false,
+        }
     }
 }
 fn default_read_only() -> bool {
@@ -530,7 +551,7 @@ fn resume_error(reason: &str, message: &str) -> YssError {
         .context("httpStatus", 409)
 }
 
-fn grok_scope(
+fn primary_project_scope(
     state: &WorkbenchState,
     spec: &SpecRecord,
     root: &str,
@@ -564,12 +585,7 @@ fn check_resume_session(state: &WorkbenchState, data_dir: &Path, run: &AgentRun)
     if !terminal(&run.status) {
         return Err(resume_error("roundActive", "当前轮次仍在执行"));
     }
-    let supported = match run.host {
-        AgentHost::Pi => agent_protocol::supported(),
-        AgentHost::Grok | AgentHost::Dsh => cfg!(all(target_os = "macos", target_arch = "aarch64")),
-        AgentHost::Codex => false,
-    };
-    if !supported {
+    if !run.host.platform_supported() {
         return Err(resume_error(
             "platformUnsupported",
             "当前平台无法续接此 Agent CLI 会话",
@@ -615,7 +631,7 @@ fn check_resume_session(state: &WorkbenchState, data_dir: &Path, run: &AgentRun)
                 )
             })?;
         let project = sources::project(state, &spec.project_id).map_err(|_| workspace_changed())?;
-        let (_, scope) = grok_scope(state, spec, &project.root_path)?;
+        let (_, scope) = primary_project_scope(state, spec, &project.root_path)?;
         if session.scope_identity != scope.as_str() {
             return Err(workspace_changed());
         }
@@ -639,7 +655,7 @@ fn check_resume_session(state: &WorkbenchState, data_dir: &Path, run: &AgentRun)
             ));
         }
         let project = sources::project(state, &spec.project_id).map_err(|_| workspace_changed())?;
-        let (_, scope) = grok_scope(state, spec, &project.root_path)?;
+        let (_, scope) = primary_project_scope(state, spec, &project.root_path)?;
         if session.scope_identity != scope.as_str() {
             return Err(resume_error(
                 "grokScopeChanged",
@@ -661,13 +677,11 @@ fn check_resume_session(state: &WorkbenchState, data_dir: &Path, run: &AgentRun)
     Ok(())
 }
 
-fn ensure_handoff_source_idle(store: &mut Store, id: &str) -> Result<()> {
-    if store.records::<JobRecord>("job")?.iter().any(|job| {
-        !job.terminal()
-            && job
-                .agent_handoff_source
-                .as_ref()
-                .is_some_and(|source| source.run_id == id)
+fn ensure_handoff_source_idle(jobs: &[JobRecord], id: &str) -> Result<()> {
+    if jobs.iter().any(|job| {
+        job.agent_handoff_source
+            .as_ref()
+            .is_some_and(|source| source.run_id == id)
             && job.handoff_submitted.is_none()
     }) {
         return Err(YssError::new(
@@ -788,11 +802,8 @@ pub fn view(shared: &Arc<Mutex<Store>>, run_id: &str, cancel: &Cancellation) -> 
     }
     let mut native_issue = None;
     if resume_issue.is_none() {
-        let jobs = store.records::<JobRecord>("job")?;
-        if jobs
-            .iter()
-            .any(|job| !job.terminal() && job.session_run_id() == Some(run_id))
-        {
+        let jobs = store.active_jobs()?;
+        if jobs.iter().any(|job| job.session_run_id() == Some(run_id)) {
             native_issue = Some(resume_error(
                 "roundActive",
                 "此会话已有准备或运行中的轮次或本机任务",
@@ -804,7 +815,7 @@ pub fn view(shared: &Arc<Mutex<Store>>, run_id: &str, cancel: &Cancellation) -> 
             native_issue = Some(error.context("resumeReason", "queuePending"));
         }
         if native_issue.is_none()
-            && let Err(error) = ensure_handoff_source_idle(&mut store, run_id)
+            && let Err(error) = ensure_handoff_source_idle(&jobs, run_id)
         {
             native_issue = Some(error.context("resumeReason", "handoffPending"));
         }
@@ -1206,7 +1217,7 @@ pub(crate) fn delete_session(
     if run.id != id || !run.host.current() {
         return Err(invalid("Agent 会话不存在").context("httpStatus", 404));
     }
-    ensure_handoff_source_idle(&mut store, id)?;
+    ensure_handoff_source_idle(&store.active_jobs()?, id)?;
     if run.job_id != request.expected_job_id {
         return Err(YssError::new(
             ErrorCode::ConcurrentChange,
@@ -1302,7 +1313,7 @@ pub(crate) fn delete_session(
         // The idle lock excludes another launch while the local session is removed.
         dsh::delete_session(store.data_dir(), id)?;
     }
-    store.delete_agent_history(id, &job_ids, records)?;
+    store.delete_job_history(Some(id), &job_ids, records)?;
     Ok(result)
 }
 
@@ -1402,7 +1413,7 @@ fn validate_start_request(request: &AgentStartRequest, queued: bool) -> Result<(
     {
         return Err(invalid("Agent CLI 运行配置标识无效"));
     }
-    if (request.host.is_some_and(AgentHost::is_acp) || request.handoff.is_some())
+    if (request.host.is_some_and(AgentHost::primary_project_only) || request.handoff.is_some())
         && request.expected_repository_keys.is_none()
     {
         return Err(invalid("请核对本轮各工程的仓库标识后发送"));
@@ -1531,7 +1542,7 @@ fn validate_host_scope(
     {
         return Err(invalid("本轮编辑授权或交接不适用于所选 CLI"));
     }
-    if !host.is_acp() {
+    if !host.primary_project_only() {
         return Ok(());
     }
     if queued
@@ -1580,7 +1591,7 @@ fn verify_repository_keys(
         return Ok(());
     };
     let verify_read_only = request.command_execution() == CommandExecution::Host
-        || host.is_acp()
+        || host.primary_project_only()
         || request.handoff.is_some();
     for workspace in workspaces {
         let mut checked = grants
@@ -1641,7 +1652,7 @@ pub fn start(manager: Arc<JobManager>, mut request: AgentStartRequest) -> Result
             request.verify_goal(&mut store, None, false)?;
         }
         if let Some(prior) = &prior {
-            ensure_handoff_source_idle(&mut store, &prior.id)?;
+            ensure_handoff_source_idle(&store.active_jobs()?, &prior.id)?;
         }
         super::agent_scope::check_expected(
             &mut store,
@@ -1758,7 +1769,7 @@ pub fn start(manager: Arc<JobManager>, mut request: AgentStartRequest) -> Result
                 if current.job_id != *job_id || current.binding_revision != *binding_revision {
                     return Err(stale_round(&current));
                 }
-                ensure_handoff_source_idle(store, id)?;
+                ensure_handoff_source_idle(&store.active_jobs()?, id)?;
                 check_dispatch_outcome(store, &current)?;
                 acceptance::ensure_recovered(store, &acceptance::roots(&current))?;
                 check_resume_session(store.state(), store.data_dir(), &current)?;
@@ -2333,9 +2344,9 @@ fn execute(
         .filter(|project| !request.project_ids.contains(&project.id))
         .map(|project| PathBuf::from(&project.root_path))
         .collect();
-    let acp_scope_at_launch = if host.is_acp() {
+    let primary_scope_at_launch = if host.primary_project_only() {
         let project = sources::project(store.state(), &spec.project_id)?;
-        let (excluded, identity) = grok_scope(store.state(), &spec, &project.root_path)?;
+        let (excluded, identity) = primary_project_scope(store.state(), &spec, &project.root_path)?;
         excluded_projects = excluded;
         Some(identity)
     } else {
@@ -2567,7 +2578,7 @@ fn execute(
         for workspace in &run.workspaces {
             agent_workspace::validate(workspace)?;
         }
-        let (mut instructions, cwd, primary_project) = if host.is_acp() {
+        let (mut instructions, cwd, primary_project) = if host.primary_project_only() {
             let store = lock_store(&context.store)?;
             let project = sources::project(store.state(), &spec.project_id)?;
             (
@@ -2631,7 +2642,7 @@ fn execute(
                             .context("projectId", &grant.project_id),
                     );
                 }
-                if !host.is_acp() {
+                if !host.primary_project_only() {
                     participating.push(json!({
                         "projectId": grant.project_id,
                         "name": project.name,
@@ -2648,7 +2659,7 @@ fn execute(
             "本轮只读主工程。用户要求改文件时，说明需在工作台「运行设置」选择「编辑」后另发一轮，可以先给出拟修改内容。问候、一般问答和讨论直接回复，无需扫描工程。需要材料时使用内置只读文件工具。"
         } else if host == AgentHost::Dsh {
             "只处理用户本次要求。问候、一般问答和讨论直接回复，无需扫描工程。用户要求改动时，用 mcp__yss__read 读取已有文件，再用 mcp__yss__edit 或 mcp__yss__write 编辑原工程，路径使用主工程内相对路径。可从工具列表查找 yss 文件工具。根据回执修正参数或重新读取，权限拒绝时停止尝试并说明原因。确认写入成功后再报告文件已修改。"
-        } else if host.is_acp() {
+        } else if host == AgentHost::Grok {
             if request.read_only {
                 "本轮只读主工程。请分析授权文件并报告发现。"
             } else {
@@ -2659,7 +2670,7 @@ fn execute(
         } else {
             "允许的编辑直接写入原工程，保持 Git HEAD、分支与 index。新增业务问题先在主 Spec 的 questions 登记，再用 ask_spec_question 提交真实问题 ID。落实答复后以工作台返回的真实答复 ID 写入 appliedDecisionId。工作台依据当前目标范围、版本和有效证据自动确认适用阶段。"
         };
-        if host.is_acp() {
+        if host.primary_project_only() {
             instructions.push_str(&format!(
                 "\n{scope_instructions}\n用户本次要求：\n{}\n",
                 request.prompt
@@ -2731,34 +2742,36 @@ fn execute(
         };
         let verify_prompt = || -> Result<()> {
             context.cancel.check()?;
-            if host.is_acp() || request.handoff.is_some() {
-                verify_repository_keys(&request, host, &run.workspaces, &context.cancel)?;
-                for workspace in &run.workspaces {
-                    agent_workspace::validate(workspace)?;
-                }
-                let mut store = lock_store(&context.store)?;
-                check_spec_binding(sources::spec(store.state(), &spec.id)?, &spec)?;
-                request.verify_acp_edit(&mut store, &spec)?;
-                if let Some(expected) = &acp_scope_at_launch {
-                    let project = sources::project(store.state(), &spec.project_id)?;
-                    let (_, current) = grok_scope(store.state(), &spec, &project.root_path)?;
-                    if &current != expected {
-                        return Err(YssError::new(
-                            ErrorCode::ConcurrentChange,
-                            "本轮 Agent CLI 主工程授权范围已变化，请重新核对",
-                        )
-                        .context("projectScopeChanged", true));
-                    }
-                }
-                for (id, path) in &projects {
-                    let project = sources::project(store.state(), id)?;
-                    if !project.active || &project.root_path != path {
-                        return Err(YssError::new(ErrorCode::Conflict, "启动前的工程范围已变化")
-                            .context("projectScopeChanged", true));
-                    }
-                }
-                request.validate_handoff(&mut store, &spec.id, host)?;
+            verify_repository_keys(&request, host, &run.workspaces, &context.cancel)?;
+            for workspace in &run.workspaces {
+                agent_workspace::validate(workspace)
+                    .map_err(|error| error.context("projectScopeChanged", true))?;
             }
+            let mut store = lock_store(&context.store)?;
+            check_spec_binding(sources::spec(store.state(), &spec.id)?, &spec)?;
+            if host.primary_project_only() {
+                request.verify_primary_project_edit(&mut store, &spec)?;
+            }
+            if let Some(expected) = &primary_scope_at_launch {
+                let project = sources::project(store.state(), &spec.project_id)?;
+                let (_, current) = primary_project_scope(store.state(), &spec, &project.root_path)?;
+                if &current != expected {
+                    return Err(YssError::new(
+                        ErrorCode::ConcurrentChange,
+                        "本轮 Agent CLI 主工程授权范围已变化，请重新核对",
+                    )
+                    .context("projectScopeChanged", true));
+                }
+            }
+            for (id, path) in &projects {
+                let project = sources::project(store.state(), id)?;
+                if !project.active || &project.root_path != path {
+                    return Err(YssError::new(ErrorCode::Conflict, "启动前的工程范围已变化")
+                        .context("projectScopeChanged", true)
+                        .context("projectId", id));
+                }
+            }
+            request.validate_handoff(&mut store, &spec.id, host)?;
             Ok(())
         };
         match runtime {
@@ -2836,7 +2849,10 @@ fn execute(
                         spec.project_id.as_str(),
                         ProjectMode::Edit,
                     )),
-                    scope_identity: acp_scope_at_launch.as_ref().expect("ACP scope").as_str(),
+                    scope_identity: primary_scope_at_launch
+                        .as_ref()
+                        .expect("ACP scope")
+                        .as_str(),
                     prompt: &instructions,
                     resume: run.dsh_session.as_ref(),
                     effort: request.thinking_level.or_else(|| {
@@ -2873,7 +2889,10 @@ fn execute(
                         ProjectMode::Edit,
                     )),
                     excluded: &excluded_projects,
-                    scope_identity: acp_scope_at_launch.as_ref().expect("ACP scope").as_str(),
+                    scope_identity: primary_scope_at_launch
+                        .as_ref()
+                        .expect("ACP scope")
+                        .as_str(),
                     prompt: &instructions,
                     source: Some((&request.prompt, &spec.source_path)),
                     handoff: request
@@ -2907,7 +2926,10 @@ fn execute(
         Ok(json!({"runId":run.id,"host":run.host,"status":"completed"}))
     })();
     let work = work.map_err(|error| {
-        if !request.read_only && !session_checked && host.is_acp() {
+        if !request.read_only
+            && !session_checked
+            && matches!(host, AgentHost::Grok | AgentHost::Dsh)
+        {
             error.context("editAuthorizationRequested", true)
         } else {
             error
@@ -4184,6 +4206,13 @@ fn lease_owner() -> &'static str {
         )
     })
 }
+pub(super) fn has_active_acceptance(store: &mut Store) -> Result<bool> {
+    Ok(store
+        .records::<AcceptanceLease>("agentAcceptance")?
+        .iter()
+        .any(|lease| lease.owner == lease_owner()))
+}
+
 pub fn ensure_roots_available(store: &mut Store, roots: &[String]) -> Result<()> {
     super::jobs::ensure_grok_roots_available(store, roots)?;
     // Until per-root durable locks exist, conservatively protect registered

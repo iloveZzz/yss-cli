@@ -1,6 +1,7 @@
 use super::*;
 use crate::workbench::{
     api::job_fingerprint,
+    jobs::{DELETED_REQUEST, job_by_request},
     progress::{load_goal_canceled, load_goal_version},
 };
 use std::{thread, time::Duration};
@@ -385,11 +386,6 @@ fn record_pause(store: &mut Store, queue: &mut Queue, reason: &str) -> Result<()
     Ok(())
 }
 
-fn is_active_for(jobs: &[JobRecord], run_id: &str) -> bool {
-    jobs.iter()
-        .any(|job| !job.terminal() && job.session_run_id() == Some(run_id))
-}
-
 fn has_changes(run: &AgentRun) -> bool {
     run.workspaces.iter().any(|workspace| {
         workspace.result_snapshot.as_ref().is_some_and(|result| {
@@ -447,13 +443,10 @@ fn dispatch(manager: &Arc<JobManager>, id: &str, user: Option<Resume>) -> Result
         if queue.items.is_empty() {
             return Ok(queue);
         }
-        let jobs: Vec<JobRecord> = store.records("job")?;
         if queue.items[0].dispatching {
-            let accepted = jobs
-                .iter()
-                .find(|job| job.request_id == queue.items[0].request_id());
-            if let Some(job) = accepted {
-                if settle_attempt(&mut queue, job) {
+            let request_id = queue.items[0].request_id();
+            if let Some(job) = job_by_request(&mut store, request_id)? {
+                if settle_attempt(&mut queue, &job) {
                     save(&mut store, &mut queue)?;
                 }
                 return Ok(queue);
@@ -463,7 +456,9 @@ fn dispatch(manager: &Arc<JobManager>, id: &str, user: Option<Resume>) -> Result
                 record_pause(&mut store, &mut queue, "dispatchUnknown")?;
                 return Ok(queue);
             }
-            if store.has_record("jobRequest", queue.items[0].request_id())? {
+            if store.has_record("jobRequest", request_id)?
+                || store.has_record(DELETED_REQUEST, request_id)?
+            {
                 record_pause(&mut store, &mut queue, "dispatchUnknown")?;
                 return Ok(queue);
             }
@@ -475,8 +470,9 @@ fn dispatch(manager: &Arc<JobManager>, id: &str, user: Option<Resume>) -> Result
             Ok(records) if records.is_empty() => {}
             Ok(records)
                 if records.iter().all(|record| {
-                    jobs.iter()
-                        .any(|job| job.id == record.job_id && !job.terminal())
+                    store
+                        .record::<JobRecord>("job", &record.job_id)
+                        .is_ok_and(|job| job.is_some_and(|job| !job.terminal()))
                 }) =>
             {
                 return Ok(queue);
@@ -489,15 +485,14 @@ fn dispatch(manager: &Arc<JobManager>, id: &str, user: Option<Resume>) -> Result
         if user.is_none() && queue.paused_reason.is_some() {
             return Ok(queue);
         }
-        if is_active_for(&jobs, id) || !terminal(&run.status) {
+        if store.has_active_job_for_session(id)? || !terminal(&run.status) {
             return Ok(queue);
         }
         let head = &queue.items[0];
-        let prior_status = jobs
-            .iter()
-            .find(|job| job.id == queue.last_job_id)
-            .map(|job| job.status.as_str())
-            .unwrap_or(&run.status);
+        let prior_job = store.record::<JobRecord>("job", &queue.last_job_id)?;
+        let prior_status = prior_job
+            .as_ref()
+            .map_or(run.status.as_str(), |job| job.status.as_str());
         let reason = if ensure_queueable(&run).is_err() {
             Some("sessionUnavailable")
         } else if load_goal_version(&mut store, &run.spec_id)? != head.goal_version
@@ -619,7 +614,6 @@ pub(in crate::workbench) fn start(
 ) -> Result<thread::JoinHandle<()>> {
     {
         let mut store = lock_store(&manager.store)?;
-        let jobs = store.records::<JobRecord>("job")?;
         for mut queue in store.records::<Queue>(KIND)? {
             if !queue.items.is_empty() {
                 let mut reason = if queue.paused_reason.as_deref() == Some("desktopPaused") {
@@ -628,11 +622,8 @@ pub(in crate::workbench) fn start(
                     "restarted"
                 };
                 if queue.items[0].dispatching {
-                    if let Some(job) = jobs
-                        .iter()
-                        .find(|job| job.request_id == queue.items[0].request_id())
-                    {
-                        settle_attempt(&mut queue, job);
+                    if let Some(job) = job_by_request(&mut store, queue.items[0].request_id())? {
+                        settle_attempt(&mut queue, &job);
                     } else {
                         reason = "dispatchUnknown";
                     }
@@ -645,19 +636,13 @@ pub(in crate::workbench) fn start(
     Ok(thread::spawn(move || {
         while !stopping.is_cancelled() {
             let candidates =
-                lock_store(&manager.store).and_then(|mut store| store.records::<Queue>(KIND));
+                lock_store(&manager.store).and_then(|store| store.queue_dispatch_candidates());
             if let Ok(candidates) = candidates {
-                for queue in candidates {
+                for run_id in candidates {
                     if stopping.is_cancelled() {
                         break;
                     }
-                    if queue
-                        .items
-                        .first()
-                        .is_some_and(|head| queue.paused_reason.is_none() || head.dispatching)
-                    {
-                        let _ = dispatch(&manager, &queue.run_id, None);
-                    }
+                    let _ = dispatch(&manager, &run_id, None);
                 }
             }
             thread::sleep(Duration::from_millis(400));

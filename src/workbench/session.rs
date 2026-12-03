@@ -169,7 +169,14 @@ fn send(
     };
     let request_digest = action
         .as_ref()
-        .map(|action| super::service::mutation_digest(action, &None))
+        .map(|action| {
+            let mut action = action.clone();
+            super::service::set_workbench_origin(&mut action);
+            super::service::mutation_digest(&action, &None)
+        })
+        .or_else(|| {
+            registration.map(|(root, source)| super::registration::request_digest(root, source))
+        })
         .transpose()?;
     let client = client(Duration::from_secs(30))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -212,30 +219,51 @@ async fn send_local(
     request_digest: Option<String>,
 ) -> Result<Option<MutationResult>> {
     let base = session.origin.trim_end_matches('/');
-    let response = client
-        .get(format!("{base}/api/snapshot"))
-        .bearer_auth(&session.token)
-        .send()
-        .await;
-    let response = match response {
-        Ok(response) => response,
-        Err(error) if error.is_connect() => return Ok(None),
-        Err(_) => {
-            return Err(YssError::new(
-                ErrorCode::Network,
-                "无法读取当前工作台状态；未写入",
-            ));
+    let mut path = "/api/revision";
+    let revision = loop {
+        let response = client
+            .get(format!("{base}{path}"))
+            .bearer_auth(&session.token)
+            .send()
+            .await;
+        let response = match response {
+            Ok(response) => response,
+            Err(error) if error.is_connect() => return Ok(None),
+            Err(_) => {
+                return Err(YssError::new(
+                    ErrorCode::Network,
+                    "无法读取当前工作台版本；未写入",
+                ));
+            }
+        };
+        let status = response.status();
+        match response_json(response).await {
+            Ok(value) => {
+                break value["revision"]
+                    .as_u64()
+                    .ok_or_else(|| invalid("工作台响应缺少 revision"))?;
+            }
+            Err(error)
+                if path == "/api/revision"
+                    && status == reqwest::StatusCode::NOT_FOUND
+                    && error.message == "接口不存在" =>
+            {
+                path = "/api/snapshot";
+            }
+            Err(error) => return Err(error),
         }
     };
-    let snapshot = response_json(response).await?;
-    let revision = snapshot["revision"]
-        .as_u64()
-        .ok_or_else(|| invalid("工作台响应缺少 revision"))?;
+    let request_id = if registration.is_some() && path == "/api/snapshot" {
+        None
+    } else {
+        request_id
+    };
     let (path, body) = if let Some((root, source)) = registration {
-        (
-            "/api/register",
-            json!({"expectedRevision":revision,"rootPath":root,"sourcePath":source}),
-        )
+        let mut body = json!({"expectedRevision":revision,"rootPath":root,"sourcePath":source});
+        if let Some(id) = request_id {
+            body["requestId"] = json!(id);
+        }
+        ("/api/register", body)
     } else {
         (
             "/api/commands",
@@ -258,7 +286,13 @@ async fn send_local(
     };
     match result {
         Ok(result) => return Ok(Some(result)),
-        Err(error) if error.context.contains_key("httpStatus") => return Err(error),
+        Err(error)
+            if error.context.contains_key("httpStatus")
+                && error.code != ErrorCode::RecoveryRequired
+                && !error.context["httpStatus"].starts_with('5') =>
+        {
+            return Err(error.context("writeAttempted", true));
+        }
         Err(_) => {}
     }
     if let Some(id) = request_id {
@@ -285,11 +319,21 @@ async fn send_local(
             return Ok(Some(result));
         }
     }
-    Err(YssError::new(
+    let mut error = YssError::new(
         ErrorCode::RecoveryRequired,
         "工作台写入响应中断；请按请求 ID 核对回执后继续",
-    )
-    .context("requestId", request_id.unwrap_or("")))
+    );
+    if let Some(id) = request_id {
+        error = error.context("requestId", id);
+    } else if let Some((root, source)) = registration {
+        error = YssError::new(
+            ErrorCode::RecoveryRequired,
+            "旧工作台的登记响应中断；请核对原工程与主规格路径",
+        )
+        .context("rootPath", root)
+        .context("sourcePath", source);
+    }
+    Err(error.context("writeAttempted", true))
 }
 
 pub(crate) fn issue_if_running(
@@ -344,7 +388,8 @@ pub(crate) fn issue_if_running(
 }
 
 pub fn mutate_if_running(data_dir: &Path, action: Action) -> Result<Option<MutationResult>> {
-    send(data_dir, Some(action), None, None)
+    let request_id = fs::unique_id()?;
+    send(data_dir, Some(action), None, Some(&request_id))
 }
 
 pub fn mutate_with_request_if_running(
@@ -355,9 +400,15 @@ pub fn mutate_with_request_if_running(
     if request_id.is_empty() || request_id.len() > 128 {
         return Err(invalid("提交请求 ID 无效"));
     }
+    let mut rejected_write = None;
     for attempt in 0..3 {
         match send(data_dir, Some(action.clone()), None, Some(request_id)) {
-            Err(error) if error.code == ErrorCode::ConcurrentChange && attempt < 2 => continue,
+            Err(error) if error.code == ErrorCode::ConcurrentChange && attempt < 2 => {
+                if error.context.contains_key("writeAttempted") {
+                    rejected_write = Some(error);
+                }
+            }
+            Ok(None) => return rejected_write.map_or(Ok(None), Err),
             result => return result,
         }
     }
@@ -369,5 +420,6 @@ pub fn register_if_running(
     root: &str,
     source: &str,
 ) -> Result<Option<MutationResult>> {
-    send(data_dir, None, Some((root, source)), None)
+    let request_id = fs::unique_id()?;
+    send(data_dir, None, Some((root, source)), Some(&request_id))
 }

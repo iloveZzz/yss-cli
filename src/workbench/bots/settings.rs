@@ -8,7 +8,7 @@ use std::{collections::BTreeSet, path::Path};
 mod skills;
 pub(super) use skills::{Skill, usable_skills};
 
-const OPTIONS: &str = "botAssistantOptions";
+pub(super) const OPTIONS: &str = "botAssistantOptions";
 const MAX_MEMORY: usize = 64;
 const MAX_MEMORY_TEXT: usize = 600;
 

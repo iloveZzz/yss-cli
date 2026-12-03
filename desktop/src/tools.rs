@@ -1,5 +1,8 @@
 //! Narrow, fixed desktop tool installation commands. The remote workbench never receives them.
-use super::{State, connect, freeze_and_flush, get, retire_connection};
+use crate::{
+    connection::{Connection, Connections},
+    get,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -129,13 +132,8 @@ fn settings(view: &tauri::Webview) -> Result<(), String> {
     }
     Ok(())
 }
-fn connection(app: &tauri::AppHandle) -> Result<Option<(super::Session, bool)>, String> {
-    let state = app.state::<Mutex<State>>();
-    let state = state.lock().map_err(|_| "桌面状态不可用")?;
-    Ok(state
-        .connection
-        .as_ref()
-        .map(|conn| (conn.session.clone(), conn.child.is_some())))
+fn connection(app: &tauri::AppHandle) -> Result<Option<Connection>, String> {
+    Ok(app.state::<Connections>().snapshot()?.connection)
 }
 fn marker_name(id: ToolId) -> Result<yss::model::RelPath, String> {
     yss::model::RelPath::new(format!("tool-install-{}.pending", id.name()))
@@ -887,7 +885,7 @@ pub async fn desktop_tools_status(view: tauri::Webview) -> Result<ToolsStatus, S
     let app = view.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let connection = connection(&app)?;
-        read_status(connection.as_ref().map(|(session, _)| session))
+        read_status(connection.as_ref().map(|connection| &connection.session))
     })
     .await
     .map_err(|_| "无法检测本机工具")?
@@ -906,7 +904,7 @@ pub async fn desktop_install_tool(
             .map_err(|_| "已有工具安装正在进行，请等待结束")?;
         let active = connection(&app)?;
         let current = match active {
-            Some((session, _)) => status(&session)?,
+            Some(connection) => status(&connection.session)?,
             None => local_status(ToolScope::Local)?,
         };
         let item = current
@@ -934,7 +932,7 @@ pub async fn desktop_install_tool(
         if matches!(tool_id, ToolId::Pi) {
             #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "windows", target_arch = "x86_64")))]
             {
-                let (session, _) = connection(&app)?.ok_or("请先连接工作台，再安装 Pi")?;
+                let session = connection(&app)?.ok_or("请先连接工作台，再安装 Pi")?.session;
                 let trackers = get(&session, "/api/desktop/tool-integrations")?;
                 let paths = protected_paths(Some(&trackers)).ok_or("无法核验受保护路径")?;
                 let node = compatible_node(&paths, None, |_| true);
@@ -1096,19 +1094,7 @@ pub async fn desktop_refresh_tools(view: tauri::Webview) -> Result<(), String> {
     let app = view.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _install = INSTALL.try_lock().map_err(|_| "工具安装尚未结束")?;
-        {
-            let state = app.state::<Mutex<State>>();
-            let mut state = state.lock().map_err(|_| "桌面状态不可用")?;
-            let conn = state.connection.as_ref().ok_or("请先连接工作台")?;
-            if conn.child.is_none() {
-                return Err("当前连接的是外部服务，请由服务所有者自行刷新后重新检测。".into());
-            }
-            let freeze = freeze_and_flush(&app, conn)?;
-            retire_connection(&app, &mut state)?;
-            state.message = "原工作台已停止，正在重新连接".into();
-            drop(freeze);
-        }
-        connect(&app, None, false)
+        crate::connection::refresh_service(&app)
     })
     .await
     .map_err(|_| "刷新工作台失败")?

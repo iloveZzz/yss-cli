@@ -18,6 +18,7 @@ import EngineeringPanel from '@/components/EngineeringPanel.vue'
 import ExternalLinks from '@/components/ExternalLinks.vue'
 import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
 import BackupForms from './components/BackupForms.vue'
+import StorageMaintenance from './components/StorageMaintenance.vue'
 import { useSystemInfo } from './hooks/useSystemInfo'
 import { byteLabel } from './schemas/system'
 import { getGrokRuntime } from '@/services/workbench-agent'
@@ -30,6 +31,7 @@ const router = useRouter()
 const groups = [
   { value: 'general', label: '本机与诊断' },
   { value: 'backup', label: '备份与恢复' },
+  { value: 'storage', label: '存储维护' },
   { value: 'engineering', label: '工程维护' },
   { value: 'external', label: '研发关联' }
 ]
@@ -290,6 +292,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
       />
     </TabsContent>
     <TabsContent value="backup" class="min-w-0"><BackupForms /></TabsContent>
+    <TabsContent value="storage" class="min-w-0"><StorageMaintenance :active="group === 'storage'" /></TabsContent>
     <TabsContent value="engineering" class="min-w-0"><EngineeringPanel :root-path="typeof route.query.root === 'string' ? route.query.root : undefined" /></TabsContent>
     <TabsContent value="external" class="min-w-0"><ExternalLinks /></TabsContent>
   </Tabs>

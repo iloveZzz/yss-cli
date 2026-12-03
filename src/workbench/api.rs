@@ -332,6 +332,7 @@ impl PlatformApi {
                 "/api/engineering/execute",
                 "/api/external/refresh",
                 "/api/backups",
+                "/api/storage/maintain",
                 "/api/restore",
             ]
             .contains(&path)
@@ -856,6 +857,17 @@ impl PlatformApi {
                 let pi = self.pi_runtime_status(&protected, None)?;
                 json!({"version":BuildInfo::current(),"dataDir":data_dir,"executable":executable,"storage":usage,"databaseBytes":std::fs::metadata(data_dir.join(super::storage_migration::DATABASE_NAME)).map(|metadata|metadata.len()).unwrap_or(0),"tools":tools,"pi":pi})
             }
+            ("POST", ["api", "storage", "preview"]) => {
+                encode(super::storage_maintenance::preview(
+                    &self.jobs,
+                    decode(bytes)?,
+                    request_cancel.unwrap_or(&self.cancel),
+                )?)?
+            }
+            ("POST", ["api", "storage", "maintain"]) => encode(super::storage_maintenance::start(
+                self.jobs.clone(),
+                decode(bytes)?,
+            )?)?,
             ("POST", ["api", "backups"]) => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1214,7 +1226,7 @@ impl PlatformApi {
                     selected,
                     host,
                 )?;
-                if host == agent::AgentHost::Dsh {
+                let status = if host == agent::AgentHost::Dsh {
                     let data_dir = jobs::lock_store(&self.jobs.store)?.data_dir().to_owned();
                     let mut status = dsh::probe(
                         &data_dir,
@@ -1258,7 +1270,8 @@ impl PlatformApi {
                     shared_pi_probe("runtime", &protected, model.as_ref(), || {
                         encode(self.pi_runtime_status(&protected, model.as_ref())?)
                     })?
-                }
+                };
+                agent::with_runtime_capabilities(host, status, query.contains_key("resumeRunId"))
             }
             ("POST", ["api", "agent", "test-model"]) => {
                 #[derive(Deserialize)]

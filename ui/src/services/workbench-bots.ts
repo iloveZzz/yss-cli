@@ -138,7 +138,8 @@ const resource = (id: string) => '/api/bots/' + encodeURIComponent(id)
 const round = (id: string, job: string) => resource(id) + '/rounds/' + encodeURIComponent(job)
 export const getBotCatalog = (signal?: AbortSignal) => apiRequest<BotCatalog>('/api/bots', { signal })
 export const getBotConversation = (id: string, signal?: AbortSignal) => apiRequest<BotConversationView>(resource(id), { signal })
-export const botCatalogCommand = (body: object) => apiRequest<{ selectedId: string | null }>('/api/bots', { body })
+export const botCatalogCommand = (body: object) =>
+  apiRequest<{ selectedId: string | null; deletedConversationIds?: string[] }>('/api/bots', { body })
 export const botConversationCommand = (body: object) => apiRequest<BotConversationView>('/api/bots', { body })
 const configurationPath = (id: string) => '/api/bots/assistants/' + encodeURIComponent(id) + '/configuration'
 export const getBotConfiguration = (id: string, projectId?: string, path?: string, signal?: AbortSignal, channel = false) => {
@@ -154,7 +155,7 @@ export type BotCreation = { version: number } & (
   | { action: 'saveAssistant'; settings: AssistantSettings; sourceId?: string; sourceRevision?: number }
   | { action: 'saveChannel'; settings: ChannelSettings }
 )
-export type BotCreationReceipt = { state: 'saved'; selectedId: string } | { state: 'notSaved' }
+export type BotCreationReceipt = { state: 'saved'; selectedId: string } | { state: 'notSaved' | 'deleted' }
 export const createBotObject = (id: string, body: BotCreation) =>
   apiRequest<{ selectedId: string }>('/api/bots/creations/' + encodeURIComponent(id), { body, trackIntent: false, retryUncertain: false })
 export const verifyBotCreation = (id: string) =>

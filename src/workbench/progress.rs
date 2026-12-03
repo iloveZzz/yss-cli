@@ -48,6 +48,23 @@ pub enum Validity {
     NeedsSync,
     NeedsReview,
 }
+
+impl Validity {
+    pub(super) fn for_display(self) -> Self {
+        match self {
+            Self::NeedsSync => Self::Unverified,
+            value => value,
+        }
+    }
+
+    // Keep the original validity in evidence digests and shared records.
+    fn serialize_for_display<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        self.for_display().serialize(serializer)
+    }
+}
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, clap::ValueEnum,
 )]
@@ -237,6 +254,7 @@ pub struct ProgressReportInput {
     pub project_id: Option<String>,
     pub role: ParticipantRole,
     pub progress: Progress,
+    #[serde(default = "current_report_validity")]
     pub validity: Validity,
     pub summary: String,
     #[serde(default)]
@@ -251,6 +269,10 @@ pub struct ProgressReportInput {
     pub evidence: Vec<Evidence>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_paths: Vec<ProjectInputs>,
+}
+
+fn current_report_validity() -> Validity {
+    Validity::Current
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -395,8 +417,6 @@ pub struct ProgressRecords {
     pub(super) shared: Vec<SyncProjection>,
     #[serde(skip)]
     pub(super) decision_bases: BTreeMap<String, DecisionBasis>,
-    #[serde(skip)]
-    unavailable_shared_reports: BTreeSet<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -415,6 +435,7 @@ pub struct ParticipantProgress {
     pub role: ParticipantRole,
     pub label: String,
     pub progress: Progress,
+    #[serde(serialize_with = "Validity::serialize_for_display")]
     pub validity: Validity,
     pub source: ProgressSource,
     pub summary: String,
@@ -436,6 +457,7 @@ pub struct StageSummary {
     pub applicable: bool,
     pub scope_reason: String,
     pub progress: Progress,
+    #[serde(serialize_with = "Validity::serialize_for_display")]
     pub validity: Validity,
     pub source: ProgressSource,
     pub summary: String,
@@ -463,6 +485,7 @@ pub struct StepProgress {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prerequisites_pending: bool,
     pub progress: Progress,
+    #[serde(serialize_with = "Validity::serialize_for_display")]
     pub validity: Validity,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<Evidence>,
@@ -499,10 +522,9 @@ pub struct ProgressSummary {
     pub status: Status,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion: Option<ProgressCompletion>,
+    #[serde(serialize_with = "Validity::serialize_for_display")]
     pub validity: Validity,
     pub attention: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sync_evidence: Vec<EvidenceSync>,
     pub summary: String,
     pub blocker: String,
     pub next_action: String,
@@ -520,26 +542,7 @@ pub struct ProgressSummary {
     pub material_review: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EvidenceSync {
-    pub stage: Stage,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub project_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub project_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub role: Option<ParticipantRole>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub report_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub recorded_at: Option<String>,
-    pub reason: String,
-    pub paths: Vec<String>,
-    pub next_action: String,
-}
-
-pub(super) const SYNC_EVIDENCE_NEXT_ACTION: &str = "在现用工程版本核实并补报本轮证据";
+pub(super) const RECHECK_EVIDENCE_NEXT_ACTION: &str = "按当前工程版本和输入范围核实并补报";
 
 const AUTOMATIC_DECISION_KIND: &str = "automaticProgressDecision";
 const CANCELLATION_KIND: &str = "lifecycleGoalCancellation";
@@ -597,7 +600,6 @@ impl ProgressRecords {
                 .into_iter()
                 .map(|basis| (basis.decision_id.clone(), basis))
                 .collect(),
-            unavailable_shared_reports: BTreeSet::new(),
         };
         records.validate_schema()?;
         Ok(records)
@@ -639,7 +641,6 @@ pub fn load(store: &mut Store) -> Result<ProgressRecords> {
             .record_entries(shared::BASIS_KIND)?
             .into_iter()
             .collect(),
-        unavailable_shared_reports: BTreeSet::new(),
     };
     records.validate_schema()?;
     Ok(records)
@@ -889,17 +890,11 @@ pub(super) fn refresh_inputs(
                 });
         }
     }
-    let unavailable =
-        shared::unavailable_reports(&records.shared, &records.reports, state, &current, cancel);
     records.checked_inputs = inputs;
-    records.unavailable_shared_reports = unavailable;
 }
 
 pub(super) fn input_versions_digest(records: &ProgressRecords) -> String {
-    digest(&(
-        records.checked_inputs.iter().collect::<Vec<_>>(),
-        &records.unavailable_shared_reports,
-    ))
+    digest(&records.checked_inputs.iter().collect::<Vec<_>>())
 }
 
 fn validate_input_paths(paths: &[String]) -> Result<()> {
@@ -1559,9 +1554,6 @@ pub(crate) fn prepare_report(
     }
     if input.progress == Progress::Blocked {
         required(&input.blocker, "阻塞报告需要具体原因")?;
-    }
-    if input.progress == Progress::Skipped && input.scope_refs.is_empty() {
-        return Err(sources::invalid("跳过阶段需要明确范围引用与摘要理由"));
     }
     let mut versions = BTreeSet::new();
     for version in &input.versions {
@@ -2435,90 +2427,6 @@ fn scoped_validity(records: &ProgressRecords, record: &ReportRecord, project_id:
     }
 }
 
-fn sync_diagnostic(
-    snapshot: &Snapshot,
-    stage: Stage,
-    report: Option<&ReportRecord>,
-    project_id: Option<&str>,
-    scope_changed: bool,
-) -> EvidenceSync {
-    let project_name = project_id.and_then(|id| {
-        snapshot
-            .projects
-            .iter()
-            .find(|project| project.record.id == id)
-            .map(|project| project.record.name.clone())
-    });
-    let paths = report
-        .and_then(|record| {
-            record
-                .report
-                .input_paths
-                .iter()
-                .find(|input| Some(input.project_id.as_str()) == project_id)
-        })
-        .map_or_else(Vec::new, |input| input.paths.clone());
-    EvidenceSync {
-        stage,
-        project_id: project_id.map(str::to_owned),
-        project_name,
-        role: report.map(|record| record.report.role),
-        report_id: report.map(|record| record.report.id.clone()),
-        recorded_at: report.map(|record| record.recorded_at.clone()),
-        reason: if scope_changed {
-            "报告登记的输入范围摘要已变化"
-        } else {
-            "现有凭证需要按当前目标、工程版本和输入核对"
-        }
-        .into(),
-        paths,
-        next_action: SYNC_EVIDENCE_NEXT_ACTION.into(),
-    }
-}
-
-fn changed_report_inputs<'a>(
-    records: &'a ProgressRecords,
-    report: &'a ReportRecord,
-) -> impl Iterator<Item = &'a str> {
-    report
-        .checked_inputs
-        .iter()
-        .map(|inputs| inputs.project_id.as_str())
-        .filter(|id| scoped_validity(records, report, id) == Validity::NeedsSync)
-}
-
-fn append_report_sync_diagnostics(
-    diagnostics: &mut Vec<EvidenceSync>,
-    snapshot: &Snapshot,
-    records: &ProgressRecords,
-    report: &ReportRecord,
-) {
-    let stage = report.report.stage;
-    let count = diagnostics.len();
-    diagnostics.extend(
-        changed_report_inputs(records, report)
-            .map(|id| sync_diagnostic(snapshot, stage, Some(report), Some(id), true)),
-    );
-    if diagnostics.len() == count {
-        let project_id = report.report.project_id.as_deref().or({
-            match report.report.input_paths.as_slice() {
-                [inputs] => Some(inputs.project_id.as_str()),
-                _ => match report.report.versions.as_slice() {
-                    [version] => Some(version.project_id.as_str()),
-                    _ => None,
-                },
-            }
-        });
-        diagnostics.push(sync_diagnostic(
-            snapshot,
-            stage,
-            Some(report),
-            project_id,
-            false,
-        ));
-    }
-}
-
 fn engineering_validity(
     records: &ProgressRecords,
     record: &ReportRecord,
@@ -2561,82 +2469,42 @@ fn engineering_validity(
         Validity::NeedsSync
     }
 }
-fn has_stage_evidence(report: &ProgressReportInput, goal: &GoalRecord) -> bool {
-    let good = |e: &&Evidence| e.outcome != Some(EvidenceOutcome::Failed);
-    let passed = |e: &&Evidence| e.outcome == Some(EvidenceOutcome::Passed);
-    match report.stage {
-        Stage::Handoff if goal.goal.target.kind == DeliveryTargetKind::Handoff => report
-            .evidence
-            .iter()
-            .filter(passed)
-            .any(|e| e.kind == EvidenceKind::Handoff),
-        Stage::Handoff
-            if report
-                .evidence
-                .iter()
-                .filter(passed)
-                .any(|e| e.kind == EvidenceKind::Handoff) =>
-        {
-            true
-        }
-        Stage::Research | Stage::Analysis | Stage::Spec | Stage::Prototype | Stage::Handoff => {
-            report.evidence.iter().filter(good).any(|e| {
-                matches!(
-                    e.kind,
-                    EvidenceKind::Document
-                        | EvidenceKind::Artifact
-                        | EvidenceKind::Acceptance
-                        | EvidenceKind::Other
-                )
-            })
-        }
-        Stage::Implementation => report.evidence.iter().filter(good).any(|e| {
-            matches!(
-                e.kind,
-                EvidenceKind::Artifact
-                    | EvidenceKind::Command
-                    | EvidenceKind::Test
-                    | EvidenceKind::Merge
-            )
-        }),
-        Stage::Verification => report.evidence.iter().filter(passed).any(|e| {
-            matches!(
-                e.kind,
-                EvidenceKind::Command
-                    | EvidenceKind::Test
-                    | EvidenceKind::Environment
-                    | EvidenceKind::Acceptance
-            )
-        }),
-        Stage::Delivery => match goal.goal.target.kind {
-            DeliveryTargetKind::Local => report.evidence.iter().filter(good).any(|e| {
-                matches!(
-                    e.kind,
-                    EvidenceKind::Artifact
-                        | EvidenceKind::Command
-                        | EvidenceKind::Test
-                        | EvidenceKind::Acceptance
-                )
-            }),
-            DeliveryTargetKind::Merged => report.evidence.iter().filter(passed).any(|e| {
-                e.kind == EvidenceKind::Merge
-                    && goal.goal.target.reference.as_ref().is_none_or(|reference| {
-                        e.reference == *reference || report.scope_refs.contains(reference)
-                    })
-            }),
-            DeliveryTargetKind::Environment => report.evidence.iter().filter(passed).any(|e| {
-                e.kind == EvidenceKind::Environment
-                    && goal.goal.target.reference.as_ref() == Some(&e.reference)
-            }),
-            DeliveryTargetKind::Pending => false,
-            DeliveryTargetKind::Handoff => report
-                .evidence
-                .iter()
-                .filter(passed)
-                .any(|e| e.kind == EvidenceKind::Handoff),
-        },
-        Stage::Unmarked => false,
+fn reported_result_issue(report: &ProgressReportInput, goal: &GoalRecord) -> Option<&'static str> {
+    if !matches!(report.progress, Progress::Done | Progress::Skipped) {
+        return None;
     }
+    if report
+        .evidence
+        .iter()
+        .any(|item| item.outcome == Some(EvidenceOutcome::Failed))
+    {
+        return Some("检查未通过，请核对结果并更新本轮进展");
+    }
+    if report.stage != Stage::Delivery {
+        return None;
+    }
+    let target = &goal.goal.target;
+    let (kind, mismatch) = match target.kind {
+        DeliveryTargetKind::Pending => return Some("明确本轮完成终点"),
+        DeliveryTargetKind::Merged => (EvidenceKind::Merge, "报告的合并结果与本轮目标不一致"),
+        DeliveryTargetKind::Environment => {
+            (EvidenceKind::Environment, "报告的验收环境与本轮目标不一致")
+        }
+        DeliveryTargetKind::Local | DeliveryTargetKind::Handoff => return None,
+    };
+    if report.progress == Progress::Skipped {
+        return Some("记录实际达到本轮交付终点的结果");
+    }
+    let reference = target.reference.as_ref()?;
+    let mut results = report
+        .evidence
+        .iter()
+        .filter(|item| item.kind == kind && item.outcome == Some(EvidenceOutcome::Passed))
+        .peekable();
+    (results.peek().is_some()
+        && !results.any(|item| &item.reference == reference)
+        && !(kind == EvidenceKind::Merge && report.scope_refs.contains(reference)))
+    .then_some(mismatch)
 }
 
 fn needs_exact_candidate(report: &ProgressReportInput, goal: &GoalRecord) -> bool {
@@ -2739,14 +2607,24 @@ fn validate_reused_reports(
             || !same_project
             || old.validity != Validity::Current
             || old.progress != Progress::Done
-            || !has_stage_evidence(old, old_goal)
-            || old
-                .evidence
-                .iter()
-                .any(|item| item.outcome == Some(EvidenceOutcome::Failed))
+            || reported_result_issue(old, old_goal).is_some()
             || reused_report_ids(old).next().is_some()
         {
             return Err("请引用能核实本阶段和工程的原始成功报告");
+        }
+        if matches!(
+            report.stage,
+            Stage::Implementation | Stage::Verification | Stage::Delivery
+        ) && required_project_versions(report, goal, spec)
+            .iter()
+            .any(|id| {
+                !report
+                    .versions
+                    .iter()
+                    .any(|version| version.project_id == *id)
+            })
+        {
+            return Err("核对所引用旧报告的工程版本及本轮适用范围");
         }
         if old.spec_digest != report.spec_digest
             && !same_checked_scope(original, current, &spec.record.project_id)
@@ -2844,12 +2722,6 @@ fn shared_report_issue(
     if report.goal_version != goal.goal_version {
         return None;
     }
-    if records.unavailable_shared_reports.contains(&report.id) {
-        return Some((
-            stale_validity(report.stage),
-            "核对当前工程中的共享材料，或从来源设备取得原件后重新核实",
-        ));
-    }
     if report.validity != Validity::Current
         || report.versions.is_empty()
         || !records.shared.iter().any(|item| {
@@ -2867,7 +2739,7 @@ fn shared_report_issue(
     );
     match validity {
         Validity::Current => None,
-        Validity::NeedsSync => Some((stale_validity(report.stage), SYNC_EVIDENCE_NEXT_ACTION)),
+        Validity::NeedsSync => Some((stale_validity(report.stage), RECHECK_EVIDENCE_NEXT_ACTION)),
         _ => Some((validity, "核对共享报告采用的工程版本和输入范围后重新核实")),
     }
 }
@@ -2888,30 +2760,7 @@ fn report_evidence_issue(
     if let Err(issue) = validate_reused_reports(records, spec, goal, record) {
         return Some(issue);
     }
-    if report.stage != Stage::Delivery
-        || !matches!(report.progress, Progress::Done | Progress::Skipped)
-        || goal.goal.target.kind == DeliveryTargetKind::Local
-    {
-        return None;
-    }
-    if !has_stage_evidence(report, goal) {
-        return Some(match goal.goal.target.kind {
-            DeliveryTargetKind::Merged => "补齐与当前交付目标一致的合并凭证",
-            DeliveryTargetKind::Environment => "补齐实际指定环境的成功验证凭证",
-            DeliveryTargetKind::Pending => "明确本轮完成终点",
-            DeliveryTargetKind::Handoff => "补齐本轮规格交接的实际凭据",
-            DeliveryTargetKind::Local => unreachable!("local evidence was excluded"),
-        });
-    }
-    required_project_versions(report, goal, spec)
-        .iter()
-        .any(|project| {
-            !report
-                .versions
-                .iter()
-                .any(|version| &version.project_id == project)
-        })
-        .then_some("补齐当前交付候选组合中各参与工程的实际版本")
+    reported_result_issue(report, goal)
 }
 
 pub(super) fn report_validity(
@@ -2941,14 +2790,6 @@ pub(super) fn report_validity(
     };
     let exact_version =
         reused_exact_candidate.unwrap_or_else(|| needs_exact_candidate(report, goal));
-    if reused_exact_candidate.is_some() && !report.versions.is_empty() {
-        let validity = aggregate_validity(report.versions.iter().map(|version| {
-            engineering_validity(records, record, &version.project_id, exact_version)
-        }));
-        if validity != Validity::Current {
-            return validity;
-        }
-    }
     if report.progress == Progress::Unmarked {
         return Validity::Unverified;
     }
@@ -2959,33 +2800,20 @@ pub(super) fn report_validity(
             _ => return Validity::Unverified,
         }
     }
-    if matches!(report.progress, Progress::Done | Progress::Skipped) {
-        let target_evidence_required =
-            report.stage == Stage::Delivery && goal.goal.target.kind != DeliveryTargetKind::Local;
-        if (report.progress == Progress::Done || target_evidence_required)
-            && !has_stage_evidence(report, goal)
-        {
-            return Validity::Unverified;
-        }
-        if report.progress == Progress::Skipped && report.scope_refs.is_empty() {
-            return Validity::Unverified;
-        }
-        if report.progress == Progress::Skipped && !target_evidence_required {
-            return Validity::Current;
-        }
-        if matches!(
-            report.stage,
-            Stage::Implementation | Stage::Verification | Stage::Delivery
-        ) {
-            let validity = aggregate_validity(
-                required_project_versions(report, goal, spec)
-                    .into_iter()
-                    .map(|id| engineering_validity(records, record, id, exact_version)),
-            );
-            if validity != Validity::Current {
-                return validity;
-            }
-        }
+    if reported_result_issue(report, goal).is_some() {
+        return Validity::NeedsReview;
+    }
+    if (reused_exact_candidate.is_some()
+        || report.progress == Progress::Done
+            && matches!(
+                report.stage,
+                Stage::Implementation | Stage::Verification | Stage::Delivery
+            ))
+        && !report.versions.is_empty()
+    {
+        return aggregate_validity(report.versions.iter().map(|version| {
+            engineering_validity(records, record, &version.project_id, exact_version)
+        }));
     }
     Validity::Current
 }
@@ -3027,27 +2855,8 @@ fn last_successful_report(
             }) else {
                 return false;
             };
-            if !has_stage_evidence(report, goal) {
-                return false;
-            }
-            if validate_reused_reports(records, spec, goal, record).is_err() {
-                return false;
-            }
-            if matches!(
-                stage,
-                Stage::Implementation | Stage::Verification | Stage::Delivery
-            ) && !required_project_versions(report, goal, spec)
-                .into_iter()
-                .all(|id| {
-                    report.versions.iter().any(|v| {
-                        v.project_id == id
-                            && (v.commit.is_some() || v.working_tree_digest.is_some())
-                    })
-                })
-            {
-                return false;
-            }
-            true
+            reported_result_issue(report, goal).is_none()
+                && validate_reused_reports(records, spec, goal, record).is_ok()
         })
         .map(|record| record.recorded_at.clone())
         .max()
@@ -3278,9 +3087,9 @@ fn stage_summary(
         progress: Progress::Unmarked,
         validity: Validity::Unverified,
         source: ProgressSource::Unmarked,
-        summary: "尚无可核实证据".into(),
+        summary: "尚无本轮阶段进展".into(),
         blocker: String::new(),
-        next_action: "由原 Agent 核对阶段范围与证据".into(),
+        next_action: "核对当前阶段范围并记录进展".into(),
         evidence: Vec::new(),
         participants: Vec::new(),
         confirmation_required: matches!(stage, Stage::Spec | Stage::Verification | Stage::Delivery),
@@ -3569,7 +3378,7 @@ fn automatic_context(snapshot: &Snapshot, spec: &SpecView) -> bool {
         })
 }
 
-fn usable_stage_evidence(stage: &StageSummary) -> bool {
+fn ready_for_confirmation(stage: &StageSummary) -> bool {
     stage.validity == Validity::Current
         && matches!(stage.progress, Progress::Done | Progress::Skipped)
         && !stage.has_override
@@ -3583,32 +3392,6 @@ fn usable_stage_evidence(stage: &StageSummary) -> bool {
             .evidence
             .iter()
             .all(|e| e.outcome != Some(EvidenceOutcome::Failed))
-}
-
-fn verification_evidence_covers(
-    records: &ProgressRecords,
-    spec: &SpecView,
-    goal: &GoalRecord,
-    stage: &StageSummary,
-) -> bool {
-    let reports: Vec<_> = current_stage_reports(records, spec, goal, stage).collect();
-    if stage.progress == Progress::Skipped {
-        return goal.goal.acceptance_refs.is_empty()
-            && !reports.is_empty()
-            && reports.iter().all(|report| {
-                report.progress == Progress::Skipped && !report.scope_refs.is_empty()
-            });
-    }
-    let reports: Vec<_> = reports
-        .into_iter()
-        .filter(|report| report.progress == Progress::Done && has_stage_evidence(report, goal))
-        .collect();
-    !reports.is_empty()
-        && goal.goal.acceptance_refs.iter().all(|reference| {
-            reports
-                .iter()
-                .any(|report| covers_reference(report, reference))
-        })
 }
 
 fn current_stage_reports<'a>(
@@ -3655,7 +3438,7 @@ fn reused_acceptance_gaps<'a>(
                 )
         })
         .flat_map(|stage| current_stage_reports(records, spec, goal, stage))
-        .filter(|report| report.progress == Progress::Done && has_stage_evidence(report, goal))
+        .filter(|report| report.progress == Progress::Done)
         .collect();
     if !reports
         .iter()
@@ -3686,11 +3469,22 @@ fn step_progress(
         .iter()
         .map(|step| {
             let marker = format!("step:{}", step.id);
+            let step_project = step
+                .project_id
+                .as_deref()
+                .unwrap_or(&spec.record.project_id);
             let unique_stage = goal
                 .goal
                 .steps
                 .iter()
-                .filter(|other| other.stage == step.stage)
+                .filter(|other| {
+                    other.stage == step.stage
+                        && other
+                            .project_id
+                            .as_deref()
+                            .unwrap_or(&spec.record.project_id)
+                            == step_project
+                })
                 .count()
                 == 1;
             let latest = records
@@ -3705,21 +3499,13 @@ fn step_progress(
                             .project_id
                             .as_deref()
                             .unwrap_or(&spec.record.project_id)
-                            == step
-                                .project_id
-                                .as_deref()
-                                .unwrap_or(&spec.record.project_id)
+                            == step_project
                         && (report.scope_refs.contains(&marker)
                             || unique_stage
                                 && !report
                                     .scope_refs
                                     .iter()
                                     .any(|reference| reference.starts_with("step:")))
-                        && (report.progress != Progress::Done
-                            || step
-                                .acceptance_refs
-                                .iter()
-                                .all(|reference| covers_reference(report, reference)))
                 })
                 .max_by_key(|record| {
                     (ordered_time(&record.recorded_at), record.report.id.as_str())
@@ -3746,6 +3532,7 @@ fn step_progress(
                 };
             }
             let confirmed_spec = unique_stage
+                && step_project == spec.record.project_id
                 && step.stage == Stage::Spec
                 && stages.iter().any(|stage| {
                     stage.stage == Stage::Spec
@@ -3806,10 +3593,6 @@ fn verified_handoff(spec: &SpecView, goal: &GoalRecord, stages: &[StageSummary])
             stage.stage == Stage::Handoff
                 && stage.progress == Progress::Done
                 && stage_completed(stage)
-                && stage.evidence.iter().any(|evidence| {
-                    evidence.kind == EvidenceKind::Handoff
-                        && evidence.outcome == Some(EvidenceOutcome::Passed)
-                })
         })
 }
 
@@ -3818,7 +3601,7 @@ fn automatic_delivery_ready(stages: &[StageSummary]) -> bool {
         .iter()
         .filter(|stage| stage.applicable || stage.stage == Stage::Delivery)
         .all(|stage| {
-            usable_stage_evidence(stage)
+            ready_for_confirmation(stage)
                 && if stage.stage == Stage::Delivery {
                     stage.progress == Progress::Done
                 } else {
@@ -3958,13 +3741,13 @@ fn project_one_with_decisions(
         } else if !target_ready_to_confirm {
             "核对交接采用的已确认规格版本".into()
         } else if ready {
-            "可按当前范围和成果证据自动确认".into()
+            "可按本轮进展自动确认".into()
         } else if !scope_ready {
             "核对目标适用阶段及参与工程后确认本次目标结果".into()
         } else if delivery.source == ProgressSource::Evidence && !target_action.is_empty() {
             target_action
         } else {
-            "由原 Agent 上报当前版本的合并或环境验证目标凭证".into()
+            "记录本轮目标分支的合并结果或指定环境的验收结果".into()
         };
         if delivery
             .confirmation
@@ -4050,7 +3833,16 @@ fn project_one_with_decisions(
             if !stage.confirmation_required
                 || stage.confirmation.is_some()
                 || !(stage.applicable || stage.stage == Stage::Delivery)
-                || !usable_stage_evidence(stage)
+                || !ready_for_confirmation(stage)
+            {
+                continue;
+            }
+            if goal
+                .goal
+                .steps
+                .iter()
+                .zip(&steps)
+                .any(|(planned, observed)| planned.stage == stage.stage && !observed.verified())
             {
                 continue;
             }
@@ -4062,7 +3854,9 @@ fn project_one_with_decisions(
                                 && spec.content.artifact_digest.as_deref()
                                     == Some(goal.goal.spec_digest.as_str())))
                 }
-                Stage::Verification => verification_evidence_covers(records, spec, goal, stage),
+                Stage::Verification => {
+                    stage.progress == Progress::Done || goal.goal.acceptance_refs.is_empty()
+                }
                 Stage::Delivery => auto_delivery_ready,
                 _ => false,
             };
@@ -4082,14 +3876,8 @@ fn project_one_with_decisions(
                 .as_deref()
                 .is_some_and(|current| current != goal.goal.spec_digest)
         });
-    let has_stale_evidence = |stage: &StageSummary| {
-        matches!(stage.validity, Validity::NeedsSync | Validity::NeedsReview)
-            || stage.participants.iter().any(|participant| {
-                matches!(
-                    participant.validity,
-                    Validity::NeedsSync | Validity::NeedsReview
-                )
-            })
+    let stage_has_validity = |stage: &StageSummary, validity| {
+        stage.validity == validity || stage.participants.iter().any(|p| p.validity == validity)
     };
     let awaiting = |stage: &StageSummary| {
         cancellation.is_none()
@@ -4111,7 +3899,8 @@ fn project_one_with_decisions(
                     .iter()
                     .any(|p| matches!(p.progress, Progress::Doing | Progress::Blocked))
                 || awaiting(stage)
-                || has_stale_evidence(stage)
+                || stage_has_validity(stage, Validity::NeedsSync)
+                || stage_has_validity(stage, Validity::NeedsReview)
         })
         .map(|s| s.stage)
         .collect();
@@ -4125,51 +3914,18 @@ fn project_one_with_decisions(
         });
     let validity = aggregate_validity(stages.iter().filter(in_scope).map(|s| s.validity));
     let mut attention = BTreeSet::new();
-    let mut sync_evidence = Vec::new();
     if goal.is_none() {
         attention.insert("goalMissing".into());
     }
     for stage in stages.iter().filter(in_scope) {
-        if stage.validity == Validity::NeedsSync
-            && let Some(report) =
-                main_stage_report(records, spec, goal, stage.stage).filter(|report| {
-                    report_validity(records, spec, goal, report) == Validity::NeedsSync
-                })
+        if !retains_completion
+            && (stage_has_validity(stage, Validity::Unverified)
+                || stage_has_validity(stage, Validity::NeedsSync))
         {
-            append_report_sync_diagnostics(&mut sync_evidence, snapshot, records, report);
+            attention.insert("unverified".into());
         }
-        for participant in stage
-            .participants
-            .iter()
-            .filter(|participant| participant.validity == Validity::NeedsSync)
-        {
-            if let Some(report) = records
-                .reports
-                .iter()
-                .find(|report| Some(report.report.id.as_str()) == participant.report_id.as_deref())
-            {
-                append_report_sync_diagnostics(&mut sync_evidence, snapshot, records, report);
-            }
-        }
-        for validity in std::iter::once(stage.validity).chain(
-            stage
-                .participants
-                .iter()
-                .map(|participant| participant.validity),
-        ) {
-            match validity {
-                Validity::Current => {}
-                Validity::Unverified if retains_completion => {}
-                Validity::Unverified => {
-                    attention.insert("unverified".into());
-                }
-                Validity::NeedsSync => {
-                    attention.insert("needsSync".into());
-                }
-                Validity::NeedsReview => {
-                    attention.insert("needsReview".into());
-                }
-            }
+        if stage_has_validity(stage, Validity::NeedsReview) {
+            attention.insert("needsReview".into());
         }
         if !retains_completion && (stage.progress == Progress::Blocked || !stage.blocker.is_empty())
         {
@@ -4197,60 +3953,13 @@ fn project_one_with_decisions(
             .iter()
             .filter(in_scope)
             .filter(|stage| {
-                has_stale_evidence(stage) || stage.stage == Stage::Spec && accepted_material_changed
+                stage_has_validity(stage, Validity::NeedsReview)
+                    || stage.stage == Stage::Spec && accepted_material_changed
             })
             .map(|stage| stage.stage)
             .collect();
         primary = None;
-        for report in records.reports.iter().filter(|r| {
-            r.report.spec_id == spec.record.id
-                && goal.is_some_and(|g| g.goal_version == r.report.goal_version)
-        }) {
-            let mut changed = changed_report_inputs(records, report).peekable();
-            if changed.peek().is_some()
-                && latest_report(
-                    records,
-                    &spec.record.id,
-                    goal,
-                    report.report.stage,
-                    report.report.project_id.as_deref(),
-                    report.report.role,
-                )
-                .is_some_and(|latest| latest.report.id == report.report.id)
-            {
-                attention.insert("needsSync".into());
-                sync_evidence.extend(changed.map(|id| {
-                    sync_diagnostic(snapshot, report.report.stage, Some(report), Some(id), true)
-                }));
-                if !active_stages.contains(&report.report.stage) {
-                    active_stages.push(report.report.stage);
-                }
-            }
-        }
     }
-    if sync_evidence.is_empty()
-        && attention.contains("needsSync")
-        && let Some(stage) = stages.iter().filter(in_scope).find(|stage| {
-            stage.validity == Validity::NeedsSync
-                || stage
-                    .participants
-                    .iter()
-                    .any(|participant| participant.validity == Validity::NeedsSync)
-        })
-    {
-        sync_evidence.push(sync_diagnostic(snapshot, stage.stage, None, None, false));
-    }
-    sync_evidence.sort_by(|a, b| {
-        (a.paths.is_empty(), a.stage, &a.project_id, &a.report_id).cmp(&(
-            b.paths.is_empty(),
-            b.stage,
-            &b.project_id,
-            &b.report_id,
-        ))
-    });
-    sync_evidence.dedup_by(|b, a| {
-        a.stage == b.stage && a.project_id == b.project_id && a.report_id == b.report_id
-    });
     let ongoing = stages.iter().filter(in_scope).any(|s| {
         s.progress == Progress::Doing
             || s.participants.iter().any(|p| p.progress == Progress::Doing)
@@ -4265,7 +3974,6 @@ fn project_one_with_decisions(
         active_stages.clear();
         primary = None;
         attention.clear();
-        sync_evidence.clear();
         Status::Canceled
     } else if retains_completion {
         Status::Done
@@ -4323,7 +4031,6 @@ fn project_one_with_decisions(
         completion,
         validity,
         attention: attention.into_iter().collect(),
-        sync_evidence,
         summary: if goal.is_none() {
             "未设置本轮目标".into()
         } else if let Some(record) = cancellation {
@@ -4340,10 +4047,12 @@ fn project_one_with_decisions(
                     "由 Agent 核实关联材料和适用范围".into()
                 } else if awaiting(s) {
                     if auto_confirmable_stages.contains(&s.stage) {
-                        "按当前证据自动确认".into()
+                        "按本轮进展自动确认".into()
                     } else {
-                        "补齐阶段的范围与验收证据，再自动确认".into()
+                        "核对本轮范围、阶段进展和待处理事项".into()
                     }
+                } else if s.next_action.is_empty() && stage_has_validity(s, Validity::NeedsSync) {
+                    RECHECK_EVIDENCE_NEXT_ACTION.into()
                 } else {
                     s.next_action.clone()
                 }

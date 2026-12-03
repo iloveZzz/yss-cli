@@ -4,7 +4,7 @@ import { useEventListener, useMediaQuery, usePreferredReducedMotion } from '@vue
 import { useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
-import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
+import LoadingRegion from '@/components/LoadingRegion.vue'
 import ReaderFind from '@/components/ReaderFind.vue'
 import WorkbenchRail from '@/components/WorkbenchRail.vue'
 import WorkbenchProjectRail from '@/components/WorkbenchProjectRail.vue'
@@ -137,7 +137,7 @@ const readAt = computed(() => {
   if (routeReads.value || lightweight.value) return routeReads.value?.readAt.value
   return snapshot.value?.readAt
 })
-const navigationBusy = useDelayedBusy(() => !!pendingRoute.value && availableRoute.value, () => 160)
+const navigationBusy = useDelayedBusy(() => !!pendingRoute.value && availableRoute.value && !expired.value, () => 160)
 const navigationProgress = useTemplateRef<InstanceType<typeof Progress>>('navigation-progress')
 const navigationMotion = useWorkbenchWaitMotion(navigationBusy, () => navigationProgress.value?.$el, feedbackMotion)
 const showPageRefresh = useDelayedBusy(() => manualRefreshBusy.value && !expired.value && !conversationWorkspace.value && !isHome.value, () => 180)
@@ -149,7 +149,9 @@ const initialLoading = computed(() =>
   (!routeReady.value || loading.value)
 )
 const initialLayout = computed(() => {
-  const path = pendingRoute.value?.path ?? route.path
+  const destination = pendingRoute.value ?? route
+  if (destination.meta.specDetail === true) return 'spec-detail'
+  const path = destination.path
   if (/^\/(projects|specs|jobs)\//.test(path)) return 'detail'
   return path === '/' || path === '/workbench' ? 'cards' : 'table'
 })
@@ -217,7 +219,7 @@ watch([pageMotionKey, section, routeProjectScope, surface, preferredMotion],
     clearGlassHighlight()
     pageMotion?.cancel()
     pageMotion = undefined
-    if (!element?.animate || element !== previousElement || preference !== 'no-preference') return
+    if (!element?.animate || element !== previousElement || previousKey === '/' || preference !== 'no-preference') return
     const switchingProject = !!area && area === previousArea && scope !== previousScope
     if (key === previousKey && !switchingProject) return
     const enteringWorkspace = conversationWorkspace.value
@@ -328,8 +330,11 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
           <Button type="button" variant="outline" @click="flushDesktopDrafts">重试保存</Button>
         </Alert>
         <Transition name="workbench-feedback">
-          <Progress v-if="navigationBusy" ref="navigation-progress" :model-value="null" aria-label="正在打开页面"
-            :data-workbench-wait-motion="navigationMotion || undefined" class="workbench-route-progress" />
+          <div v-if="navigationBusy" class="workbench-route-activity">
+            <Progress ref="navigation-progress" :model-value="null" aria-label="正在打开页面"
+              :data-workbench-wait-motion="navigationMotion || undefined" class="workbench-route-progress" />
+            <span class="workbench-route-label" aria-hidden="true">正在打开页面…</span>
+          </div>
         </Transition>
         <Alert v-if="expired" variant="destructive" class="notice error">
           <AlertTitle>会话已失效</AlertTitle>
@@ -360,15 +365,14 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
           <LoadingIndicator :active="true" :delay="0" />
           正在刷新当前页面…
         </div>
-        <div v-if="initialLoading" class="app-loading">
-          <LoadingSkeleton :variant="initialLayout" :rows="3" label="正在读取本机工作台…" />
+        <div ref="surface" class="workbench-view">
+          <LoadingRegion :loading="initialLoading" :variant="initialLayout" :rows="3" label="正在读取本机工作台…">
+            <RouterView v-if="availableRoute && (!conversationWorkspace || !expired)" />
+            <Empty v-else-if="!loading && !error && !expired && !failedRoute">
+              <EmptyHeader><EmptyTitle>尚未读取工作台</EmptyTitle></EmptyHeader>
+            </Empty>
+          </LoadingRegion>
         </div>
-        <div v-if="availableRoute && (!conversationWorkspace || !expired)" ref="surface" class="workbench-view">
-          <RouterView />
-        </div>
-        <Empty v-else-if="!initialLoading && !loading && !error && !expired && !failedRoute">
-          <EmptyHeader><EmptyTitle>尚未读取工作台</EmptyTitle></EmptyHeader>
-        </Empty>
         <footer v-if="readAt && !conversationWorkspace && !isHome" class="page-footer">最近读取 {{ dateLabel(readAt) }}</footer>
       </main>
     </div>
@@ -389,11 +393,10 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
   .app-shell > .main {
     transition: margin-inline-start var(--workbench-motion-panel) var(--workbench-motion-ease);
   }
-  .main .workbench-route-progress {
+  .main .workbench-route-activity {
     transition: inset-inline-start var(--workbench-motion-panel) var(--workbench-motion-ease);
   }
 }
-.app-loading { min-height: 14rem; padding-block: 10px 20px; }
 .workbench-view { min-width: 0; }
 .app-shell[data-wiki-workspace='true'] {
   display: flex;
@@ -427,15 +430,28 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
   color: var(--brand-color-text-secondary);
   font-size: 12px;
 }
-.workbench-route-progress[data-slot='progress'] {
+.workbench-route-activity {
   position: fixed;
   inset: 0 0 auto;
   z-index: 45;
-  height: 3px;
-  border-radius: 0;
   pointer-events: none;
 }
-.main .workbench-route-progress { inset-inline-start: var(--workbench-content-start); }
+.main .workbench-route-activity { inset-inline-start: var(--workbench-content-start); }
+.workbench-route-progress[data-slot='progress'] {
+  height: 3px;
+  border-radius: 0;
+}
+.workbench-route-label {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-end: 12px;
+  padding: 4px 9px;
+  border: 1px solid var(--yss-colors-border);
+  border-radius: var(--brand-border-radius);
+  background: var(--brand-color-bg-elevated);
+  color: var(--brand-color-text-secondary);
+  font-size: 12px;
+}
 .workbench-route-progress :deep([data-slot='progress-indicator']) {
   width: 29%;
   opacity: .85;
