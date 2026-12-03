@@ -36,7 +36,7 @@ jobs:
       TAURI_CLI_VERSION: 2.12.6
       YSS_TARGET: ${{ matrix.target }}
       YSS_SIDECAR_RUSTFLAGS: ${{ matrix.sidecar-rustflags }}
-      YSS_TEMPLATE_COMMIT: 4a33aa0184cf70a0141d57f7fe84f2a618d31215
+      YSS_TEMPLATE_COMMIT: ca7d3d34c609aac50c985947fe25d0ce50a19fc0
     steps:
       - name: Preserve source line endings
         run: git config --global core.autocrlf false
