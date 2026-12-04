@@ -5,7 +5,7 @@ use crate::{
     model::RelPath,
     workbench::{
         agent::ProjectMode, agent_protocol::pi::workspace::Projects, grok::source::protected_name,
-        jobs::JobContext,
+        jobs::JobContext, quality_loop,
     },
 };
 use axum::{
@@ -18,6 +18,7 @@ use axum::{
 use serde_json::{Value, json};
 use std::{
     net::{Ipv4Addr, TcpListener},
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -39,12 +40,17 @@ struct Access {
     mode: ProjectMode,
     projects: Mutex<Projects>,
     context: JobContext,
+    profile: PathBuf,
+    excluded: Vec<PathBuf>,
+    backup: bool,
 }
 
 impl EditServer {
     pub(super) fn start(
         projects: Projects,
         mode: ProjectMode,
+        profile: &Path,
+        excluded: &[PathBuf],
         context: &JobContext,
     ) -> Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -63,6 +69,11 @@ impl EditServer {
             mode,
             projects: Mutex::new(projects),
             context: context.clone(),
+            profile: profile.into(),
+            excluded: excluded.to_vec(),
+            backup: quality_loop::job_scope(context)?
+                .0
+                .is_some_and(|work| work.is_backup()),
         });
         let router = Router::new()
             .route("/mcp", post(handle))
@@ -156,6 +167,10 @@ async fn handle(
                     &["path", "content"],
                 ));
             }
+            if access.backup {
+                tools.push(json!({"name":"local_spec_progress","description":"读取本轮候选、执行原委托允许的离线复验，或保存逐项实测结果。",
+                    "inputSchema":{"type":"object","properties":{"payload":{"type":"object"}},"required":["payload"],"additionalProperties":false}}));
+            }
             json!({"tools":tools})
         }
         Some("tools/call") => {
@@ -203,7 +218,27 @@ impl Access {
             return Err(denied("当前没有有效的 DeepSeek Harness 文件授权"));
         }
         self.context.cancel.check()?;
+        if self.backup {
+            // The authenticated MCP call can arrive before its ACP tool notification.
+            quality_loop::acknowledge_backup_callback(&self.context)?;
+        }
         let args = &params["arguments"];
+        if params["name"] == "local_spec_progress" && self.backup {
+            let request = serde_json::from_value(args["payload"].clone())
+                .map_err(|error| denied(&format!("本地复验请求无效，{error}")))?;
+            let projects = self
+                .projects
+                .lock()
+                .map_err(|_| denied("主工程文件授权不可用"))?;
+            let result = quality_loop::backup_exchange(
+                &self.context,
+                &projects,
+                &self.profile,
+                &self.excluded,
+                request,
+            )?;
+            return Ok(result.to_string());
+        }
         let field = |name: &str| {
             args[name].as_str().ok_or_else(|| {
                 denied("文件操作缺少必要的文本参数。").context("piErrorCode", "invalid_arguments")
@@ -244,8 +279,18 @@ impl Access {
                     }
                     return Ok(content);
                 }
-                Some("edit") => target.edit(field("oldText")?, field("newText")?, cancel)?,
-                Some("write") => target.write(field("content")?.to_owned(), cancel)?,
+                Some("edit") => crate::workbench::quality_loop::write_with_host_guard(
+                    &self.context,
+                    target.project_id,
+                    &target.display(),
+                    || target.edit(field("oldText")?, field("newText")?, cancel),
+                )?,
+                Some("write") => crate::workbench::quality_loop::write_with_host_guard(
+                    &self.context,
+                    target.project_id,
+                    &target.display(),
+                    || target.write(field("content")?.to_owned(), cancel),
+                )?,
                 _ => return Err(denied("工作台文件工具未知")),
             };
             if let Some((project, review_path)) = projects.review_location(&target) {

@@ -23,7 +23,7 @@ import ControlTooltip from '@/components/ControlTooltip.vue'
 import { useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { sorted } from '@/lib/collections'
 import { terminalPanelOpenUrl } from '@/services/terminal-panel'
-import { ApiError, contentEqual, errorMessage, type Stage } from '@/services/workbench'
+import { ApiError, contentEqual, errorMessage, loadLifecycle, type Stage } from '@/services/workbench'
 import {
   canRecoverGrokPreparation, confirmAgentHandoff, deleteAgentSession, getAgentContinuation, getAgentRounds, getAgentRun, getDshRuntime, getGrokRuntime, getPiRuntime, piModelKey, setGrokEditDefault,
   type AgentAttention, type AgentContinuation, type AgentContinuationPreview, type AgentContinuationSource, type AgentHandoffPreview, type AgentProjectAccess, type AgentRuntimeView, type AgentStart, type AgentSummary,
@@ -59,8 +59,9 @@ const fromLifecycle = computed(() => route.query.share === '1')
 const router = useRouter()
 const terminalOpen = terminalPanelOpenUrl()
 const { catalog } = useWorkbenchCatalog()
-const { scopeOptions, lastAgentSpec } = useAgentScope()
+const { scopeOptions, scopeReady, scopeError, lastAgentSpec } = useAgentScope()
 const fromAgentWorkbench = computed(() => route.name === 'agent-workbench')
+const singleSpec = computed(() => route.name === 'pi-workspace')
 const backLabel = computed(() => fromAgentWorkbench.value ? '返回工作台' : '返回原 Spec')
 const spec = computed(() => props.specId)
 const session = computed(() => typeof route.query.session === 'string' ? route.query.session : '')
@@ -72,9 +73,11 @@ const workspace = usePiWorkspace(spec, session, linkedRound, historyLimits)
 const { context, contextError, pageNotice, listBusy, search, attentionOnly,
   run, runError, launchError, rounds, roundPreviews, latest, summary, snapshotJobs, roundCiJobs, roundActions, reading,
   refresh, recordAccepted, forgetSession, scheduleRefresh } = workspace
-const historyScopes = computed(() => fromAgentWorkbench.value ? scopeOptions.value : [])
 const { folders, setOpen, showMore, refreshFolder, refreshTree, forgetFolderSession } =
-  useAgentSessionTree(spec, historyScopes, workspace, historyLimits)
+  useAgentSessionTree(spec, scopeOptions, singleSpec, workspace, historyLimits)
+const historyNotice = computed(() => fromAgentWorkbench.value && !scopeReady.value
+  ? scopeError.value || '正在读取 Spec 进度…'
+  : pageNotice.value)
 const canStartSession = computed(() => !!context.value?.spec.active && !context.value.sourceError)
 const recordedHost = computed<AgentHost>(() => {
   const id = session.value
@@ -1159,7 +1162,7 @@ async function applyHandoffDraft(text: string) {
   focusDraft()
 }
 function isHistoryScope(id: string) {
-  return id === spec.value || historyScopes.value.some((item) => item.value === id)
+  return id === spec.value || (fromAgentWorkbench.value && scopeOptions.value.some((item) => item.value === id))
 }
 function newSession() {
   return newFolderSession(spec.value)
@@ -1570,6 +1573,29 @@ async function send() {
   const excerpts = native || primaryProjectOnly.value || transfer ? [] : current.citations
   const requestsCommands = projectAccess.some((entry) => entry.mode === 'execute')
   const sharedLifecycle = shareAvailable.value && shareLifecycle.value
+  const promptSent = current.prompt
+  const delegatesLocalAcceptance = /^(?:请\s*)?(?:按(?:照)?这份\s*Spec\s*)?实现到本地验收通过(?:[。！？\s，、,.!?]|$)/i.test(promptSent.trim())
+  let localAcceptanceSpecDigest: string | undefined
+  if (delegatesLocalAcceptance && targetCli.value === 'pi' && !sharedLifecycle && !native && !transfer) {
+    if (!projectAccess.some((entry) => entry.mode !== 'read')) {
+      current.error = '请在运行范围中选择本次获准修复的工程。'
+      openSettings()
+      return
+    }
+    try {
+      const lifecycle = await loadLifecycle(spec.value)
+      if (key !== draftKey.value || current !== draft.value || current.prompt !== promptSent || targetCli.value !== 'pi') return
+      const approved = lifecycle.spec.content
+      if (approved.status !== 'confirmed' || !approved.artifactDigest) {
+        current.error = '当前规格版本尚未记录业务确认。'
+        return
+      }
+      localAcceptanceSpecDigest = approved.artifactDigest
+    } catch (cause) {
+      if (key === draftKey.value) current.error = errorMessage(cause)
+      return
+    }
+  }
   const item: Parameters<typeof submit>[0] = {
     key,
     input: {
@@ -1590,8 +1616,9 @@ async function send() {
       continuationSource: native || dsh.value ? undefined : handoff,
       expectedContinuationDigest: native || dsh.value ? undefined : current.handoff?.summaryDigest,
       nativeForkSource: native && handoff && current.nativeForkDigest ? { ...handoff, expectedForkDigest: current.nativeForkDigest } : undefined,
-      readOnly: native ? true : primaryProjectOnly.value ? primaryProjectMode.value === 'read' : undefined,
+      readOnly: native ? true : localAcceptanceSpecDigest ? false : primaryProjectOnly.value ? primaryProjectMode.value === 'read' : undefined,
       sharedLifecycle: sharedLifecycle || undefined,
+      localAcceptanceSpecDigest,
       ciJob: attachment ? {
         projectId: attachment.job.projectId, linkId: attachment.job.linkId, jobId: attachment.job.jobId,
         mode: attachment.mode, expectedSha: attachment.job.sha
@@ -1682,7 +1709,7 @@ function onEnter(event: KeyboardEvent) {
     <Transition name="pi-panel" @after-enter="settleHistory" @after-leave="settleHistory">
       <aside v-if="!compact" v-show="historyOpen" :id="historyPaneId" ref="historyPane" class="pi-history-pane" :inert="!historyOpen">
         <PiSessionList v-model:search="search" v-model:attention-only="attentionOnly"
-          :folders="folders" :spec-id="spec" :active-session="session" :active-round-shown="activeRoundShown" :notice="pageNotice" :busy="listBusy" :can-start="canStartSession"
+          :folders="folders" :spec-id="spec" :active-session="session" :active-round-shown="activeRoundShown" :notice="historyNotice" :busy="listBusy" :can-start="canStartSession"
           :load-more="showMore" @new="newFolderSession" @choose="choose" @refresh="refreshTree" @retry="refreshFolder"
           @remove="askDelete" @toggle="setOpen" />
       </aside>
@@ -2020,7 +2047,7 @@ function onEnter(event: KeyboardEvent) {
       <SheetContent side="left" class="pi-sheet pi-history-sheet" data-pi-workspace-drawer="history" @close-auto-focus.prevent="returnFocus('history')">
         <SheetHeader class="pi-sheet-header sr-only"><SheetTitle>会话历史</SheetTitle><SheetDescription>按规格查看 Agent 会话</SheetDescription></SheetHeader>
         <PiSessionList v-model:search="search" v-model:attention-only="attentionOnly"
-          :folders="folders" :spec-id="spec" :active-session="session" :active-round-shown="activeRoundShown" :notice="pageNotice" :busy="listBusy" :can-start="canStartSession"
+          :folders="folders" :spec-id="spec" :active-session="session" :active-round-shown="activeRoundShown" :notice="historyNotice" :busy="listBusy" :can-start="canStartSession"
           :load-more="showMore" @new="newFolderSession" @choose="choose" @refresh="refreshTree" @retry="refreshFolder"
           @remove="askDelete" @toggle="setOpen" />
       </SheetContent>

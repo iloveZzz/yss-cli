@@ -125,6 +125,7 @@ pub fn build_lifecycle(snapshot: &Snapshot, spec_id: &str) -> Result<LifecycleVi
         progress_history: ProgressHistory {
             goals: goals.cloned().collect(),
             round_ids,
+            historical_reviews: super::progress::historical_reviews(records, &spec),
             reports: snapshot
                 .progress_records
                 .reports

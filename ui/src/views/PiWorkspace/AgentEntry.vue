@@ -8,6 +8,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { homeManagementLink, useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
+import { useVerifiedWorkbenchRefresh } from '@/hooks/useWorkbenchVerification'
 import { useAgentScope } from './useAgentScope'
 import PiFeltAvatar from './components/PiFeltAvatar.vue'
 import './workspace.css'
@@ -15,7 +16,7 @@ import './workspace.css'
 const router = useRouter()
 const route = useRoute()
 const { catalog, catalogLoading, catalogError, refreshCatalog } = useWorkbenchCatalog()
-const { preferredSpecId } = useAgentScope()
+const { preferredSpecId, scopeReady, scopeError } = useAgentScope()
 const { selectedHomeId, activeHome, homeLabel, homeIssue, loading: homesLoading, error: homesError, refreshHomes } = useWorkbenchHomes()
 const resolving = shallowRef(true)
 const catalogVerified = shallowRef(false)
@@ -30,6 +31,7 @@ async function refreshEntry() {
   catalogVerified.value = ok
   resolving.value = false
 }
+const { refresh: retryScope, refreshing: scopeRefreshing, refreshError: scopeRefreshError } = useVerifiedWorkbenchRefresh(refreshEntry)
 
 watch(selectedHomeId, refreshEntry, { immediate: true })
 watch([preferredSpecId, catalogVerified, homesLoading], ([specId, verified, loadingHomes]) => {
@@ -61,11 +63,16 @@ watch([preferredSpecId, catalogVerified, homesLoading], ([specId, verified, load
           {{ catalogError }}
           <Button variant="outline" :disabled="catalogLoading" @click="refreshEntry()">重试</Button>
         </Alert>
+        <Alert v-else-if="!scopeReady && (scopeRefreshError || scopeError)" class="notice error" role="alert">
+          {{ scopeRefreshError || scopeError }}
+          <Button variant="outline" :disabled="scopeRefreshing" @click="retryScope()">重试</Button>
+        </Alert>
+        <LoadingSkeleton v-else-if="!scopeReady" variant="text" :rows="3" label="正在读取 Spec 进度" />
         <Empty v-else>
           <EmptyHeader>
             <div class="pi-welcome-icon"><PiFeltAvatar :size="66" /></div>
-            <EmptyTitle><h2>{{ homeLabel ? homeLabel + '暂无可用规格' : '暂无可用规格' }}</h2></EmptyTitle>
-            <EmptyDescription>Agent 会话需要关联一份已启用的规格。</EmptyDescription>
+            <EmptyTitle><h2>{{ homeLabel ? homeLabel + '暂无进行中的 Spec' : '暂无进行中的 Spec' }}</h2></EmptyTitle>
+            <EmptyDescription>可从规格管理打开指定 Spec 的 Agent 工作区。</EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
             <Button as-child variant="outline"><RouterLink to="/specs">打开规格管理</RouterLink></Button>

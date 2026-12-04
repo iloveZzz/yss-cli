@@ -387,6 +387,75 @@ pub(crate) fn issue_if_running(
     })
 }
 
+pub(crate) fn quality_if_running(
+    data_dir: &Path,
+    spec: &str,
+    change: Option<(&str, &super::quality_loop::Control)>,
+) -> Result<Option<Value>> {
+    let body = change.map(|(version, change)| json!({"goalVersion":version,"operation":change}));
+    local_resource_if_running(data_dir, "specs", spec, "quality-loop", body)
+}
+
+pub(crate) fn research_if_running(
+    data_dir: &Path,
+    project: &str,
+    operation: Option<&super::research_sources::Operation>,
+) -> Result<Option<Value>> {
+    local_resource_if_running(
+        data_dir,
+        "projects",
+        project,
+        "research-sources",
+        operation.map(|value| json!(value)),
+    )
+}
+
+fn local_resource_if_running(
+    data_dir: &Path,
+    collection: &str,
+    id: &str,
+    resource: &str,
+    body: Option<Value>,
+) -> Result<Option<Value>> {
+    let Some(session) = read(data_dir)? else {
+        return Ok(None);
+    };
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+    {
+        return Err(invalid("工程或 Spec ID 无效"));
+    }
+    let origin = session.origin.trim_end_matches('/');
+    let url = format!("{origin}/api/{collection}/{id}/{resource}");
+    let client = client(Duration::from_secs(30))?;
+    let request = if let Some(body) = body {
+        client
+            .post(url)
+            .header(reqwest::header::ORIGIN, origin)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body.to_string())
+    } else {
+        client.get(url)
+    }
+    .bearer_auth(session.token);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        match request.send().await {
+            Ok(response) => Ok(Some(response_json(response).await?)),
+            Err(error) if error.is_connect() => Ok(None),
+            Err(_) => Err(YssError::new(
+                ErrorCode::RecoveryRequired,
+                "工作台响应中断，请回读当前记录",
+            )),
+        }
+    })
+}
+
 pub fn mutate_if_running(data_dir: &Path, action: Action) -> Result<Option<MutationResult>> {
     let request_id = fs::unique_id()?;
     send(data_dir, Some(action), None, Some(&request_id))

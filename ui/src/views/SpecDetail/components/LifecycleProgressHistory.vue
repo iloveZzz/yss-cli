@@ -20,11 +20,13 @@ import {
   type ReportRecord,
   type OverrideRecord,
   type DecisionRecord,
+  type HistoricalReview,
   type ProgressHistory
 } from '@/services/workbench'
 import ProgressEvidence from './ProgressEvidence.vue'
 import { sorted } from '@/lib/collections'
 const props = defineProps<{ specId: string; goalVersion: string | null; roundId?: string | null }>()
+const emit = defineEmits<{ currentRound: [] }>()
 const { snapshot } = useWorkbench()
 const expanded = shallowRef(false)
 const history = shallowRef<ProgressHistory>()
@@ -106,6 +108,15 @@ const entries = computed<HistoryEntry[]>(() => {
   ]
   return sorted(result, (left, right) => right.at.localeCompare(left.at))
 })
+const historicalReviews = computed(() => {
+  const byGoal = new Map<string, HistoricalReview[]>()
+  for (const review of history.value?.historicalReviews ?? []) {
+    const items = byGoal.get(review.goalVersion)
+    if (items) items.push(review)
+    else byGoal.set(review.goalVersion, [review])
+  }
+  return byGoal
+})
 const labels = {
   goal: '交付目标',
   cancellation: '已取消目标',
@@ -165,8 +176,11 @@ function participantsFor(goalVersion: string) {
               <CollapsibleTrigger>
                 <span>
                   <strong>{{ entry.kind === 'decision' ? decisionLabel(entry.record) : labels[entry.kind] }}</strong>
-                    <span v-if="'stage' in entry.record">
+                  <span v-if="'stage' in entry.record">
                     · {{ stages[entry.record.stage] }}
+                  </span>
+                  <span v-if="entry.kind === 'decision' && entry.record.acceptanceRefs?.length">
+                    · {{ entry.record.acceptanceRefs.join('、') }}
                   </span>
                   <span class="version-state">
                     {{ versionState(entry.record.goalVersion) }}
@@ -180,6 +194,14 @@ function participantsFor(goalVersion: string) {
                   目标 {{ entry.record.goalVersion }}
                 </code>
                 <template v-if="entry.kind === 'goal'">
+                  <div v-if="historicalReviews.has(entry.record.goalVersion)" class="notice warning">
+                    <p v-for="review in historicalReviews.get(entry.record.goalVersion)" :key="review.acceptanceRef">
+                      <strong>{{ review.corrected ? '原自动结案已纠正' : '原自动结案待核对' }}</strong>
+                      · {{ review.acceptanceRef }} {{ review.corrected ? '在原结案候选上失败' : '缺可比的原候选记录' }}。
+                      原结案 {{ dateLabel(review.confirmedAt) }}，失败上报 <code>{{ review.reportId }}</code>。
+                    </p>
+                    <Button type="button" variant="outline" size="sm" @click="emit('currentRound')">返回当前轮次</Button>
+                  </div>
                   <p v-if="reopenedFrom(entry.record.goalVersion)">
                     重开自 <code>{{ reopenedFrom(entry.record.goalVersion) }}</code>
                   </p>
@@ -265,6 +287,7 @@ function participantsFor(goalVersion: string) {
                 <template v-else>
                   <p>{{ entry.record.source }}</p>
                   <p class="preserve-lines">{{ entry.record.scope }}</p>
+                  <p v-if="entry.record.sharedReason" class="preserve-lines">{{ entry.record.sharedReason }}</p>
                   <code>凭证摘要 {{ entry.record.evidenceDigest }}</code>
                   <code v-if="entry.record.stageEvidenceDigest">
                     阶段凭证摘要 {{ entry.record.stageEvidenceDigest }}

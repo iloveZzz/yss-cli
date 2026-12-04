@@ -179,6 +179,8 @@ fn request_for(run: &AgentRun, entry: &Entry) -> Result<AgentStartRequest> {
     let access = run.queue_access();
     Ok(AgentStartRequest {
         host: None,
+        local_acceptance_spec_digest: None,
+        quality_work: None,
         expected_runtime_identity: None,
         handoff: None,
         spec_id: run.spec_id.clone(),

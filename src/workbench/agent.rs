@@ -41,6 +41,7 @@ pub(super) use capabilities::with_runtime_capabilities;
 pub(super) mod citations;
 mod diff_hunks;
 pub(super) use admission::start_async;
+pub(super) use admission::start_quality;
 pub(super) mod activity;
 pub(super) mod local_tasks;
 pub(super) mod native_fork;
@@ -64,6 +65,10 @@ pub struct AgentStartRequest {
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) host: Option<AgentHost>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) local_acceptance_spec_digest: Option<String>,
+    #[serde(skip)]
+    quality_work: Option<super::quality_loop::Work>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expected_runtime_identity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,6 +124,15 @@ pub struct AgentStartRequest {
 }
 
 impl AgentStartRequest {
+    pub(super) fn bind_local_acceptance(&mut self, version: String) {
+        self.goal_expectation = Some(GoalExpectation {
+            version: Some(version.clone()),
+            canceled: false,
+        });
+        self.expected_goal_version = Some(version);
+        self.lifecycle_stage = Some(Stage::Implementation);
+    }
+
     fn verify_primary_project_edit(&self, store: &mut Store, spec: &SpecRecord) -> Result<()> {
         let Some(grant) = self
             .grok_edit_grant
@@ -705,7 +719,7 @@ fn check_dispatch_outcome(store: &mut Store, run: &AgentRun) -> Result<()> {
     Ok(())
 }
 
-fn recorded_model(run: &AgentRun) -> Result<PiModel> {
+pub(super) fn recorded_model(run: &AgentRun) -> Result<PiModel> {
     let settings = run.host_settings.as_ref();
     settings
         .and_then(|value| PiModel::new(value["provider"].as_str()?, value["model"].as_str()?))
@@ -1372,6 +1386,24 @@ pub(super) fn review_path<'a>(
         .ok_or_else(|| invalid("成果文件无法映射到已选择工程"))
 }
 fn validate_start_request(request: &AgentStartRequest, queued: bool) -> Result<()> {
+    if request.local_acceptance_spec_digest.is_some()
+        && (queued
+            || request.host != Some(AgentHost::Pi)
+            || request.read_only
+            || request.shared_lifecycle
+            || request.handoff.is_some()
+            || request.native_fork_source.is_some()
+            || !request.project_access.as_ref().is_some_and(|projects| {
+                projects
+                    .iter()
+                    .any(|project| project.mode != ProjectMode::Read)
+            }))
+    {
+        return Err(invalid("本地验收到终点的委托需要当前有工程写权的 Pi 会话"));
+    }
+    if request.request_id.starts_with("quality-loop-") && request.quality_work.is_none() {
+        return Err(invalid("自动续修的请求编号由工作台生成"));
+    }
     if request.host == Some(AgentHost::Codex) {
         return Err(invalid("历史 Codex 会话仅供审阅"));
     }
@@ -2571,6 +2603,19 @@ fn execute(
             })
             .collect::<Result<Vec<_>>>()?;
         let mut access_event = json!({"projectAccess": effective_access});
+        if request.local_acceptance_spec_digest.is_some()
+            && let AgentRuntime::Pi(pi) = &runtime
+        {
+            super::quality_loop::remember_origin(
+                &mut *lock_store(&context.store)?,
+                &spec.id,
+                bound_version.ok_or_else(|| invalid("本轮缺少本地验收目标"))?,
+                &context.id,
+                pi.identity(),
+                effective_access.clone(),
+                command_execution == CommandExecution::Sandbox,
+            )?;
+        }
         if let Some(mode) = run.command_execution {
             access_event["commandExecution"] = json!(mode);
         }
@@ -2625,6 +2670,9 @@ fn execute(
         };
         let participating = {
             let mut store = lock_store(&context.store)?;
+            if let Some(work) = &request.quality_work {
+                super::quality_loop::verify_dispatch(&mut store, work, &context.cancel)?;
+            }
             check_spec_binding(sources::spec(store.state(), &spec.id)?, &spec)?;
             if let Some(fork) = &fork {
                 fork.recheck_source(&mut store, &spec.id)?;
@@ -2723,6 +2771,9 @@ fn execute(
                 "已确认的规格交接用 handoff 类型的实际通过凭据。分支合并与环境验收上报 delivery 阶段的实际通过凭据及版本。\n",
                 "确认前置步骤已核实再开展其下游工作。共享范围、业务决定和其他操作仍按原授权处理。只查阅或分析时调用 read。\n",
             ));
+        }
+        if request.local_acceptance_spec_digest.is_some() {
+            instructions.push_str("\n已委托完成本地验收。用 local_spec_progress 读候选并记录实际实施与验收。证据分项，失败须带原操作与观察。本轮只涉及本地接续。\n");
         }
         verify_repository_keys(&request, host, &run.workspaces, &context.cancel)?;
         if host == AgentHost::Pi {

@@ -368,6 +368,9 @@ pub struct SpecView {
     pub(super) source_version: String,
     #[serde(skip)]
     pub(super) source_digest: Option<String>,
+    #[serde(skip)]
+    pub(super) source_acceptance_rules:
+        std::collections::BTreeMap<String, super::progress::AcceptanceRule>,
     #[serde(default)]
     pub progress: Option<super::progress::ProgressSummary>,
     pub content: ContentView,
@@ -438,6 +441,8 @@ pub struct ProgressHistory {
     pub goals: Vec<super::progress::GoalRecord>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub round_ids: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub historical_reviews: Vec<super::progress::HistoricalReview>,
     pub reports: Vec<super::progress::ReportRecord>,
     pub overrides: Vec<super::progress::OverrideRecord>,
     pub decisions: Vec<super::progress::DecisionRecord>,
@@ -513,8 +518,13 @@ pub struct MutationResult {
     deny_unknown_fields
 )]
 pub enum Action {
+    BeginLifecycleGoal {
+        input: super::progress::BeginGoalInput,
+    },
     SetLifecycleGoal {
         input: super::progress::LifecycleGoalInput,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_goal_version: Option<String>,
     },
     CancelLifecycleGoal {
         input: super::progress::CancelGoalInput,

@@ -583,7 +583,13 @@ pub(super) fn run(
                 mode,
                 turn.excluded,
             )?;
-            EditServer::start(projects, mode, turn.context)
+            EditServer::start(
+                projects,
+                mode,
+                &runtime.installation.profile,
+                turn.excluded,
+                turn.context,
+            )
         })
         .transpose()?;
     let read_only = turn
@@ -689,9 +695,15 @@ pub(super) fn run(
         outcome
     })();
     drop(files);
+    let replied = matches!(&result, Ok(terminal) if !matches!(terminal, PromptEnd::StoppedLocally));
+    if replied {
+        turn.context.mark_agent_settled()?;
+    }
     acp.stop()?;
     let terminal = result?;
-    turn.context.mark_agent_settled()?;
+    if !replied {
+        turn.context.mark_agent_settled()?;
+    }
     terminal.result()
 }
 

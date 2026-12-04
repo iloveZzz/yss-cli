@@ -59,6 +59,8 @@ export function provideSpecDetailWorkbench(specId: () => string | undefined) {
   })
   let pending: { controller: AbortController; fresh: boolean; result: Promise<boolean> } | undefined
   let disposed = false
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let retryDelay = 500
 
   function refreshChangedSpec() {
     const observed = version.value
@@ -74,6 +76,7 @@ export function provideSpecDetailWorkbench(specId: () => string | undefined) {
       if (!fresh || pending.fresh) return pending.result
       return pending.result.then(() => specId() === id ? read(true) : false)
     }
+    clearTimeout(retryTimer)
     const controller = new AbortController()
     const requestedVersion = version.value
     const requestedObservation = observation.value
@@ -88,12 +91,21 @@ export function provideSpecDetailWorkbench(specId: () => string | undefined) {
           detail.value = next
         }
         readError.value = ''
+        retryDelay = 500
         return true
       })
       .catch((cause) => {
         if (controller.signal.aborted) return false
         if (cause instanceof ApiError && cause.status === 404) {
           detail.value = undefined
+        }
+        if (!(cause instanceof ApiError) || cause.status === 429 || cause.status >= 500) {
+          retryTimer = setTimeout(() => {
+            if (specId() === id && (!detail.value || detail.value.specVersion !== version.value || readError.value)) {
+              void read(fresh)
+            }
+          }, retryDelay)
+          retryDelay = Math.min(retryDelay * 2, 10000)
         }
         readError.value = errorMessage(cause)
         return false
@@ -109,6 +121,8 @@ export function provideSpecDetailWorkbench(specId: () => string | undefined) {
   }
 
   function clearRequest() {
+    clearTimeout(retryTimer)
+    retryDelay = 500
     pending?.controller.abort()
     pending = undefined
     loading.value = false

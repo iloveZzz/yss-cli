@@ -29,6 +29,23 @@ pub(super) use sandbox::Sandbox as WindowsSandbox;
 #[cfg(windows)]
 pub(crate) use sandbox::StoppedCommand;
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(in crate::workbench) fn backup_check(
+    projects: &workspace::Projects,
+    root: &std::path::Path,
+    profile: &std::path::Path,
+    excluded: &[std::path::PathBuf],
+    command: &str,
+    cancel: &crate::cancel::Cancellation,
+) -> crate::error::Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
+    projects.check_baselines(cancel)?;
+    let private = sandbox::PrivateDir::new()?;
+    let sandbox = sandbox::Sandbox::new(&private, profile, projects, excluded, true, true, cancel)?;
+    let result = sandbox.run(root, root, command, cancel, |_| Ok(()))?;
+    projects.check_baselines(cancel)?;
+    Ok(result)
+}
+
 use super::{PiRuntime, PiSession, RunRequest};
 use crate::{
     cancel::Cancellation,
@@ -506,6 +523,7 @@ pub(super) fn run(
     let private = sandbox::PrivateDir::new()?;
     let extension = private.path().join("workbench.ts");
     fs::write(&extension, include_bytes!("tools.mjs"))?;
+    let (quality_work, local_lifecycle) = crate::workbench::quality_loop::job_scope(context)?;
     let allow_commands = request.allow_commands && !request.read_only;
     let commands = match (allow_commands, request.command_execution) {
         (false, _) => bridge::Commands::Disabled,
@@ -521,6 +539,7 @@ pub(super) fn run(
                 &projects,
                 request.unselected_projects,
                 request.explicit_access,
+                quality_work.is_some(),
                 &context.cancel,
             )?;
             #[cfg(windows)]
@@ -541,11 +560,18 @@ pub(super) fn run(
         }
     } else if native_first_round {
         bridge::Access::NativeFork
+    } else if quality_work.is_some() {
+        if request.read_only {
+            bridge::Access::QualityReview
+        } else {
+            bridge::Access::QualityRepair
+        }
     } else if request.read_only {
         bridge::Access::ReadOnly
     } else {
         bridge::Access::ReadWrite {
             shared_lifecycle: request.shared_lifecycle,
+            local_lifecycle,
         }
     };
     let bridge = bridge::Bridge::start(
@@ -591,6 +617,10 @@ pub(super) fn run(
     bridge.configure(&mut command);
     command
         .env("YSS_PI_BOT", if request.bot { "1" } else { "0" })
+        .env(
+            "YSS_PI_LOCAL_LIFECYCLE",
+            if local_lifecycle { "1" } else { "0" },
+        )
         .env(
             "YSS_PI_SHARED_LIFECYCLE",
             if request.shared_lifecycle { "1" } else { "0" },

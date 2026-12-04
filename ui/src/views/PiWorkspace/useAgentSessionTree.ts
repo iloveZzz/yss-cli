@@ -24,6 +24,7 @@ const visibleBatch = 5
 export function useAgentSessionTree(
   specId: Readonly<Ref<string>>,
   options: Readonly<Ref<Scope[]>>,
+  singleSpec: Readonly<Ref<boolean>>,
   workspace: Workspace,
   limits: Map<string, number>
 ) {
@@ -46,9 +47,9 @@ export function useAgentSessionTree(
       state?.sourceVersions?.[id], state?.verification])
   }
   const scopes = computed(() => {
-    if (options.value.some((item) => item.value === specId.value)) return options.value
+    if (!singleSpec.value) return options.value
     const current = context.value?.spec
-    return [{ value: specId.value, label: current?.title ?? '当前规格', description: undefined }, ...options.value]
+    return [{ value: specId.value, label: current?.title ?? '当前规格', description: undefined }]
   })
   const folders = computed<AgentSessionFolder[]>(() => scopes.value.map((scope) => {
     const id = scope.value
@@ -155,8 +156,9 @@ export function useAgentSessionTree(
   }
 
   function refreshTree() {
+    void workspace.refresh()
     for (const folder of folders.value) {
-      if (folder.open || folder.value === specId.value) void refreshFolder(folder.value)
+      if (folder.open && folder.value !== specId.value) void readFolder(folder.value)
     }
   }
 

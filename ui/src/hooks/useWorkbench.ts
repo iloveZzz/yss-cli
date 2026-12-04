@@ -111,8 +111,9 @@ function applySourceState(value: SourceState, liveConnection?: AbortSignal) {
   if (previous && value.changeSequence !== undefined && previous.changeSequence !== undefined &&
     value.changeSequence < previous.changeSequence) return
   liveChangeConnection.value = liveConnection
-  sourceState.value = value
   changesError.value = ''
+  if (previous && value.changeSequence !== undefined && value.changeSequence === previous.changeSequence) return
+  sourceState.value = value
   const revisionChanged = previous ? value.revision !== previous.revision : value.revision !== snapshot.value?.revision
   if (revisionChanged ||
     (previous && (

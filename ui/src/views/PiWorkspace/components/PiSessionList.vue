@@ -126,7 +126,7 @@ function isActive(folder: AgentSessionFolder, session: AgentSummary) {
       </ControlTooltip>
       <ControlTooltip label="新会话">
         <Button type="button" size="icon" class="pi-history-new" aria-label="新会话"
-          :disabled="!canStart" @click="emit('new', specId)">
+          :disabled="!canStart || !folders.some((folder) => folder.value === specId)" @click="emit('new', specId)">
           <Plus :size="18" aria-hidden="true" />
         </Button>
       </ControlTooltip>
@@ -146,6 +146,7 @@ function isActive(folder: AgentSessionFolder, session: AgentSummary) {
       </Button>
     </div>
     <p v-if="notice" class="pi-history-note" role="status">{{ notice }}</p>
+    <p v-else-if="!branches.length" class="pi-history-note" role="status">暂无进行中的 Spec。</p>
     <div class="pi-history-folders">
       <div v-for="{ folder, sessions, hasMore } in branches" :key="folder.value" class="pi-history-folder" :data-current="folder.value === specId"
         :data-workbench-session-folder="folder.value">

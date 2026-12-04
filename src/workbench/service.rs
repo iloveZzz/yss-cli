@@ -29,6 +29,7 @@ fn attach_progress(
     snapshot: &mut Snapshot,
     mut records: super::progress::ProgressRecords,
     state: &WorkbenchState,
+    targeted: bool,
     cancel: &Cancellation,
 ) {
     let mut project_ids: std::collections::BTreeSet<String> = records
@@ -49,7 +50,11 @@ fn attach_progress(
     records.current_versions =
         super::progress::current_versions_with_cancel(state, &project_ids, cancel);
     super::progress::refresh_inputs(&mut records, state, cancel);
-    snapshot.progress = super::progress::project(snapshot, &records);
+    snapshot.progress = if targeted {
+        super::progress::project(snapshot, &records)
+    } else {
+        super::progress::project_list(snapshot, &records)
+    };
     for spec in &mut snapshot.specs {
         spec.progress = snapshot.progress.get(&spec.record.id).cloned();
     }
@@ -69,7 +74,7 @@ pub fn read_snapshot(data_dir: &Path, cancel: &Cancellation) -> Result<Snapshot>
     read_snapshot_scoped(data_dir, None, cancel)
 }
 
-pub(super) fn read_snapshot_scoped(
+pub(crate) fn read_snapshot_scoped(
     data_dir: &Path,
     spec_id: Option<&str>,
     cancel: &Cancellation,
@@ -93,7 +98,7 @@ pub(super) fn build_snapshot(
     cancel: &Cancellation,
 ) -> Result<Snapshot> {
     let mut value = snapshot(state, materials, spec_id, cancel)?;
-    attach_progress(&mut value, records, state, cancel);
+    attach_progress(&mut value, records, state, spec_id.is_some(), cancel);
     cancel.check()?;
     Ok(value)
 }
@@ -123,6 +128,9 @@ pub(super) fn scope_progress(records: &mut super::progress::ProgressRecords, spe
         .collect::<std::collections::BTreeSet<_>>();
     records
         .decision_bases
+        .retain(|id, _| decisions.contains(id.as_str()));
+    records
+        .decision_candidates
         .retain(|id, _| decisions.contains(id.as_str()));
     records
         .late_reports
@@ -185,13 +193,21 @@ pub fn read_agent_request(
     spec_id: &str,
     cancel: &Cancellation,
 ) -> Result<AgentRequest> {
-    let (state, raw) = super::store::read_state_with_records(data_dir, &record_kinds())?;
+    let mut kinds = record_kinds();
+    kinds.push(super::research_sources::KIND);
+    let (state, raw) = super::store::read_state_with_records(data_dir, &kinds)?;
     let materials = super::materials::Records::from_raw(&raw)?;
     let mut records = super::progress::ProgressRecords::from_raw(&raw)?;
     scope_progress(&mut records, spec_id);
     let mut view = build_snapshot(&state, records, &materials, Some(spec_id), cancel)?;
     super::issue_lifecycle::apply_projection(&mut view, &raw)?;
-    request_from_snapshot(&state, &view, spec_id, data_dir)
+    let mut request = request_from_snapshot(&state, &view, spec_id, data_dir)?;
+    super::research_sources::append_linked(
+        &mut request.text,
+        raw.get(super::research_sources::KIND),
+        spec_id,
+    )?;
+    Ok(request)
 }
 
 pub(super) fn agent_request_from_store(
@@ -202,10 +218,19 @@ pub(super) fn agent_request_from_store(
     let materials = super::materials::Records::load(store)?;
     let mut records = super::progress::load(store)?;
     scope_progress(&mut records, spec_id);
-    let raw = store.capture_read_records(&[super::issue_lifecycle::BINDINGS])?;
+    let raw = store.capture_read_records(&[
+        super::issue_lifecycle::BINDINGS,
+        super::research_sources::KIND,
+    ])?;
     let mut view = build_snapshot(store.state(), records, &materials, Some(spec_id), cancel)?;
     super::issue_lifecycle::apply_projection(&mut view, &raw)?;
-    request_from_snapshot(store.state(), &view, spec_id, store.data_dir())
+    let mut request = request_from_snapshot(store.state(), &view, spec_id, store.data_dir())?;
+    super::research_sources::append_linked(
+        &mut request.text,
+        raw.get(super::research_sources::KIND),
+        spec_id,
+    )?;
+    Ok(request)
 }
 
 fn request_from_snapshot(
@@ -229,7 +254,7 @@ fn request_from_snapshot(
     Ok(request)
 }
 
-fn snapshot(
+pub(super) fn snapshot(
     state: &WorkbenchState,
     materials: &super::materials::Records,
     spec_id: Option<&str>,
@@ -496,9 +521,22 @@ pub(super) fn existing_mutation_receipt(
     Ok(None)
 }
 
-pub fn mutate(store: &mut Store, mut request: MutationRequest) -> Result<MutationResult> {
+pub fn mutate(store: &mut Store, request: MutationRequest) -> Result<MutationResult> {
+    if let Action::ReportProgress { input } = &request.action
+        && input.id.starts_with("remote:")
+    {
+        return Err(invalid("远程观察标识由工作台在回读平台后生成"));
+    }
+    mutate_observation(store, request)
+}
+
+pub(super) fn mutate_observation(
+    store: &mut Store,
+    mut request: MutationRequest,
+) -> Result<MutationResult> {
     let changing_goal = match &request.action {
-        Action::SetLifecycleGoal { input } => Some(input.spec_id.as_str()),
+        Action::BeginLifecycleGoal { input } => Some(input.spec_id.as_str()),
+        Action::SetLifecycleGoal { input, .. } => Some(input.spec_id.as_str()),
         Action::ReopenLifecycleGoal { input } => Some(input.spec_id.as_str()),
         _ => None,
     };
@@ -548,10 +586,15 @@ pub fn mutate(store: &mut Store, mut request: MutationRequest) -> Result<Mutatio
         && matches!(
             request.action,
             Action::ConfirmContent { .. }
+                | Action::BeginLifecycleGoal { .. }
                 | Action::ConfirmProgress { .. }
                 | Action::ReviewMaterials { .. }
                 | Action::CancelLifecycleGoal { .. }
                 | Action::ReopenLifecycleGoal { .. }
+                | Action::SetLifecycleGoal {
+                    base_goal_version: Some(_),
+                    ..
+                }
         )
     {
         // Each of these writes revalidates the exact displayed inputs under this store lock.
@@ -611,7 +654,8 @@ fn mutate_inner(
     let mut state = store.state().clone();
     let at = now();
     let progress_spec_id = match &request.action {
-        Action::SetLifecycleGoal { input } => Some(input.spec_id.clone()),
+        Action::BeginLifecycleGoal { input } => Some(input.spec_id.clone()),
+        Action::SetLifecycleGoal { input, .. } => Some(input.spec_id.clone()),
         Action::CancelLifecycleGoal { input } => Some(input.spec_id.clone()),
         Action::ReopenLifecycleGoal { input } => Some(input.spec_id.clone()),
         Action::ReportProgress { input } => Some(input.spec_id.clone()),
@@ -646,7 +690,7 @@ fn mutate_inner(
                     .map(|participant| participant.project_id.clone())
             })
             .chain(match &request.action {
-                Action::SetLifecycleGoal { input }
+                Action::SetLifecycleGoal { input, .. }
                 | Action::ReopenLifecycleGoal {
                     input: super::progress::ReopenGoalInput { goal: input, .. },
                 } => input
@@ -665,7 +709,16 @@ fn mutate_inner(
             &request.action,
             Action::CancelLifecycleGoal { .. } | Action::ReopenLifecycleGoal { .. }
         );
-        if manual_confirmation || lifecycle_transition {
+        if manual_confirmation
+            || lifecycle_transition
+            || records.reports.iter().any(|report| {
+                report
+                    .report
+                    .evidence
+                    .iter()
+                    .any(|item| item.replay.is_some() || !item.acceptance_refs.is_empty())
+            })
+        {
             super::progress::refresh_inputs(&mut records, &state, &cancel);
         }
         let remote_canceled = match &request.action {
@@ -677,22 +730,26 @@ fn mutate_inner(
         let historical_report = remote_canceled
             || match &request.action {
                 Action::ReportProgress { input } => {
-                    super::progress::goal(&records, &spec_id)
-                        .is_none_or(|goal| goal.goal_version != input.goal_version)
-                        || super::progress::is_goal_canceled(
-                            &records,
-                            &spec_id,
-                            &input.goal_version,
-                        )
+                    super::progress::report_history_only(&records, input)
                 }
                 _ => false,
             };
         let materials = super::materials::Records::load(store)?;
         let view = snapshot(&state, &materials, Some(&spec_id), &cancel)?;
         let mut effects = match request.action.clone() {
-            Action::SetLifecycleGoal { input } => {
-                super::progress::prepare_goal(&view, &records, input, &at)?
+            Action::BeginLifecycleGoal { input } => {
+                super::progress::prepare_begin_goal(&view, &records, input, &at)?
             }
+            Action::SetLifecycleGoal {
+                input,
+                base_goal_version,
+            } => super::progress::prepare_goal(
+                &view,
+                &records,
+                input,
+                base_goal_version.as_deref(),
+                &at,
+            )?,
             Action::CancelLifecycleGoal { input } => {
                 super::progress::prepare_cancel_goal(&view, &records, input, &at)?
             }
@@ -717,13 +774,16 @@ fn mutate_inner(
             _ => unreachable!("progress action was selected above"),
         };
         super::progress::include_pending(&mut records, &effects)?;
-        let goal_version = lifecycle_transition
-            .then(|| {
-                super::progress::goal(&records, &spec_id).map(|goal| goal.goal_version.clone())
-            })
-            .flatten();
+        let goal_version = (lifecycle_transition
+            || matches!(
+                request.action,
+                Action::SetLifecycleGoal { .. } | Action::BeginLifecycleGoal { .. }
+            ))
+        .then(|| super::progress::goal(&records, &spec_id).map(|goal| goal.goal_version.clone()))
+        .flatten();
         let automatic_confirmations = match &request.action {
             Action::SetLifecycleGoal { .. }
+            | Action::BeginLifecycleGoal { .. }
             | Action::ReopenLifecycleGoal { .. }
             | Action::ReportProgress { .. }
             | Action::ReconcileProgress { .. }
@@ -1157,7 +1217,8 @@ fn mutate_inner(
             spec_id = Some(id);
             record.last_visited_at = Some(at.clone());
         }
-        Action::SetLifecycleGoal { .. }
+        Action::BeginLifecycleGoal { .. }
+        | Action::SetLifecycleGoal { .. }
         | Action::CancelLifecycleGoal { .. }
         | Action::ReopenLifecycleGoal { .. }
         | Action::ReportProgress { .. }

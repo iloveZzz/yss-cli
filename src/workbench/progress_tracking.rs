@@ -264,7 +264,7 @@ fn submit_observation(manager: &JobManager, link_id: &str) -> Result<()> {
     let goal_version = goal.goal_version.clone();
     for input in reports {
         let expected_revision = store.state().revision;
-        service::mutate(
+        service::mutate_observation(
             &mut store,
             MutationRequest {
                 expected_revision,
@@ -444,6 +444,14 @@ fn observation_reports(
         return Vec::new();
     }
     let canceled = progress::is_goal_canceled(records, &goal.goal.spec_id, &goal.goal_version);
+    let target_branch = value_str(data, "target_branch").filter(|value| !value.is_empty());
+    let merge_target_matches = target_branch.is_some_and(|branch| {
+        goal.goal.target.reference.as_ref().is_some_and(|expected| {
+            expected == &reference
+                || expected.strip_prefix("refs/heads/").unwrap_or(expected) == branch
+        })
+    });
+    let matched_merge = merge_target_matches && matches_head && fresh && is_merged(data);
     let mut result = Vec::new();
     for stage in stages.into_iter().filter(|stage| {
         *stage == Stage::Delivery
@@ -470,6 +478,7 @@ fn observation_reports(
                 .filter(|r| {
                     !r.report.id.starts_with("remote:")
                         && !progress::is_activity_report(&r.report.id)
+                        && r.report.targeted_review.is_none()
                         && r.report.goal_version == goal.goal_version
                         && r.report.stage == stage
                         && r.report.role == *role
@@ -483,6 +492,7 @@ fn observation_reports(
                 .max_by(|a, b| (&a.recorded_at, &a.report.id).cmp(&(&b.recorded_at, &b.report.id)));
             let explicitly_referenced = goal.goal.acceptance_refs.contains(&reference)
                 || goal.goal.target.reference.as_ref() == Some(&reference)
+                || stage == Stage::Delivery && merge_target_matches
                 || semantic.is_some_and(|r| {
                     r.report.scope_refs.contains(&reference)
                         || r.report.evidence.iter().any(|e| e.reference == reference)
@@ -490,8 +500,28 @@ fn observation_reports(
             if !canceled && semantic.is_some() && !explicitly_referenced {
                 continue;
             }
-            let semantic_validity =
-                semantic.map(|report| progress::report_validity(records, spec, Some(goal), report));
+            let semantic_validity = semantic.map(|record| {
+                // A local report can name the PR while the goal names its base branch.
+                // Only a matching platform read can reconcile those two references.
+                let proof = &record.report.evidence;
+                let confirms_reported_merge = stage == Stage::Delivery
+                    && matched_merge
+                    && proof.iter().any(|item| {
+                        item.kind == EvidenceKind::Merge
+                            && item.reference == reference
+                            && item.outcome == Some(EvidenceOutcome::Passed)
+                    })
+                    && proof
+                        .iter()
+                        .all(|item| item.outcome != Some(EvidenceOutcome::Failed));
+                progress::report_input_validity(
+                    records,
+                    spec,
+                    Some(goal),
+                    record,
+                    !confirms_reported_merge,
+                )
+            });
             let scope_bound = explicitly_referenced
                 && semantic_validity == Some(Validity::Current)
                 && semantic.is_some_and(|r| {
@@ -510,7 +540,9 @@ fn observation_reports(
                 pipeline_outcome(data)
             };
             let technical_done = match link.target.kind {
-                ExternalKind::PullRequest => is_merged(data),
+                ExternalKind::PullRequest => {
+                    is_merged(data) && (stage != Stage::Delivery || merge_target_matches)
+                }
                 ExternalKind::Pipeline => outcome == Some(EvidenceOutcome::Passed),
                 ExternalKind::Issue => false,
             };
@@ -552,11 +584,27 @@ fn observation_reports(
                 label: format!("远程 {:?} #{}", link.target.kind, link.target.number),
                 reference: reference.clone(),
                 outcome,
+                acceptance_refs: Vec::new(),
+                replay: None,
+                resolves_failures: Vec::new(),
             });
             let mut scope_refs = semantic
                 .map(|r| r.report.scope_refs.clone())
                 .unwrap_or_default();
-            scope_refs.push(reference.clone());
+            scope_refs.retain(|scope| !scope.starts_with("merged-project:"));
+            if !scope_refs.contains(&reference) {
+                scope_refs.push(reference.clone());
+            }
+            let verified_merge =
+                stage == Stage::Delivery && technical_done && matches_head && fresh && scope_bound;
+            if verified_merge {
+                scope_refs.push(format!("merged-project:{project_id}"));
+                if let Some(reference) = &goal.goal.target.reference
+                    && !scope_refs.contains(reference)
+                {
+                    scope_refs.push(reference.clone());
+                }
+            }
             let mut all_versions = semantic
                 .map(|r| r.report.versions.clone())
                 .unwrap_or_default();
@@ -599,7 +647,11 @@ fn observation_reports(
                 fingerprint(&(&base_key, &input_paths))
             };
             result.push(ProgressReportInput {
-                id: format!("remote:{key}"),
+                id: if verified_merge {
+                    format!("remote:merge:{key}")
+                } else {
+                    format!("remote:{key}")
+                },
                 spec_id: goal.goal.spec_id.clone(),
                 goal_version: goal.goal_version.clone(),
                 spec_digest: goal.goal.spec_digest.clone(),
@@ -631,6 +683,7 @@ fn observation_reports(
                 versions: all_versions,
                 evidence,
                 input_paths,
+                targeted_review: None,
             });
         }
     }

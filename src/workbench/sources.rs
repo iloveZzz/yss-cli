@@ -125,6 +125,7 @@ pub(super) struct ObservedSource {
     pub(super) metadata: Result<Option<SpecMetadata>>,
     pub(super) digest: String,
     pub(super) size: usize,
+    acceptance_rules: std::collections::BTreeMap<String, super::progress::AcceptanceRule>,
 }
 
 pub(super) struct SpecObservation {
@@ -148,6 +149,7 @@ pub(super) fn observe_spec(spec: &SpecRecord, root: &Result<Root>) -> SpecObserv
             metadata: super::content::metadata(&text),
             digest,
             size: text.len(),
+            acceptance_rules: super::progress::source_acceptance_rules(&text),
         })
     });
     let metadata = read
@@ -190,6 +192,11 @@ pub(super) fn spec_view_from_observation(
     .to_owned();
     let mut view = SpecView {
         source_digest: raw_source_digest.cloned(),
+        source_acceptance_rules: observed
+            .read
+            .ok()
+            .map(|source| source.acceptance_rules)
+            .unwrap_or_default(),
         source_version,
         progress: None,
         content,

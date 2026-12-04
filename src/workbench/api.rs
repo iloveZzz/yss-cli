@@ -317,6 +317,9 @@ impl PlatformApi {
                 || value
                     .get("handoff")
                     .is_some_and(|handoff| !handoff.is_null())
+                || value
+                    .get("localAcceptanceSpecDigest")
+                    .is_some_and(|value| !value.is_null())
             {
                 let fingerprint = job_fingerprint(path, &value)?;
                 return Ok(Some(encode(agent::start_async(
@@ -370,6 +373,34 @@ impl PlatformApi {
         }
         let parts = path.trim_matches('/').split('/').collect::<Vec<_>>();
         let result = match (method, parts.as_slice()) {
+            ("GET", ["api", "projects", id, "research-sources"]) => {
+                super::research_sources::read(&mut *jobs::lock_store(&self.jobs.store)?, id)?
+            }
+            ("POST", ["api", "projects", id, "research-sources"]) => {
+                super::research_sources::update(
+                    &mut *jobs::lock_store(&self.jobs.store)?,
+                    id,
+                    decode(bytes)?,
+                )?
+            }
+            ("GET", ["api", "specs", id, "quality-loop"]) => {
+                super::quality_loop::read(&mut *jobs::lock_store(&self.jobs.store)?, id)?
+            }
+            ("POST", ["api", "specs", id, "quality-loop"]) => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct Request {
+                    goal_version: String,
+                    operation: super::quality_loop::Control,
+                }
+                let request: Request = decode(bytes)?;
+                super::quality_loop::control(
+                    &mut *jobs::lock_store(&self.jobs.store)?,
+                    id,
+                    &request.goal_version,
+                    request.operation,
+                )?
+            }
             (_, ["api", "bots", route @ ..]) => super::bots::route(
                 &self.jobs,
                 method,

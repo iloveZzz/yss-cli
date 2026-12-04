@@ -1107,6 +1107,7 @@ fn resolve(
             evidence_digest,
             source: source.into(),
             decision: selected_decision.confirmation.decision,
+            acceptance_refs: Vec::new(),
             expected_remote_version: None,
             shared_reason: None,
         },

@@ -93,6 +93,7 @@ impl Command {
                 Some(WorkbenchCommand::Snapshot) => "workbench.snapshot",
                 Some(WorkbenchCommand::Query(_)) => "workbench.query",
                 Some(WorkbenchCommand::SpecStatus { .. }) => "workbench.spec-status",
+                Some(WorkbenchCommand::ConfirmContent { .. }) => "workbench.confirm-content",
                 Some(WorkbenchCommand::Impact { .. }) => "workbench.impact",
                 Some(WorkbenchCommand::LifecycleStatus { .. }) => "workbench.lifecycle-status",
                 Some(WorkbenchCommand::LifecycleIssue { .. }) => "workbench.lifecycle-issue",
@@ -107,7 +108,12 @@ impl Command {
                 Some(WorkbenchCommand::Respond(_)) => "workbench.respond",
                 Some(WorkbenchCommand::ReviewMaterials(_)) => "workbench.review-materials",
                 Some(WorkbenchCommand::Progress(command)) => match command {
-                    WorkbenchProgressCommand::SetGoal(_) => "workbench.progress.set-goal",
+                    WorkbenchProgressCommand::Begin(_) => "workbench.progress.begin",
+                    WorkbenchProgressCommand::Quality { .. } => "workbench.progress.quality",
+                    WorkbenchProgressCommand::ResearchSources { .. } => {
+                        "workbench.progress.research-sources"
+                    }
+                    WorkbenchProgressCommand::SetGoal { .. } => "workbench.progress.set-goal",
                     WorkbenchProgressCommand::CancelGoal { .. } => "workbench.progress.cancel-goal",
                     WorkbenchProgressCommand::ReopenGoal(_) => "workbench.progress.reopen-goal",
                     WorkbenchProgressCommand::Report(_) => "workbench.progress.report",
@@ -217,6 +223,20 @@ pub enum WorkbenchCommand {
         spec_id: String,
     },
     #[command(
+        about = "记录用户对当前 Spec 内容版本的明确确认",
+        after_help = WORKBENCH_CONFIRM_CONTENT_HELP
+    )]
+    ConfirmContent {
+        #[arg(long, help = "已登记的实际 Spec ID")]
+        spec_id: String,
+        #[arg(long, help = "用户已核对的完整内容范围")]
+        scope: String,
+        #[arg(long, help = "用户确认版本的产物摘要")]
+        artifact_digest: String,
+        #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
+        request_id: String,
+    },
+    #[command(
         about = "只读核实 Spec 生命周期阶段、证据、目标和确认状态",
         after_help = WORKBENCH_LIFECYCLE_STATUS_HELP
     )]
@@ -283,10 +303,42 @@ pub enum WorkbenchProgressCommand {
         paths: Vec<String>,
     },
     #[command(
+        about = "开始记录已授权的工作，交付终点可待明确",
+        after_help = "输入 specId、specDigest 和实际 stage。仅在用户已明确委托到本地验收通过时传 localAcceptance: true。相同操作沿用请求 ID。"
+    )]
+    Begin(ProgressInputArgs),
+    #[command(
+        about = "读取本地续修委托与预算，或调整当前轮的授权和额度",
+        after_help = "省略 input 为只读。编辑提供 goal-version 和 JSON，kind 为 pause、resume、revoke、setRoundLimit 或 setProjectLimit。"
+    )]
+    Quality {
+        #[arg(long)]
+        spec_id: String,
+        #[arg(long, requires = "input")]
+        goal_version: Option<String>,
+        #[arg(long, requires = "goal_version")]
+        input: Option<String>,
+    },
+    #[command(
+        about = "保留未归属的调研来源，或认领到已有 Spec",
+        after_help = "省略 input 为只读。kind=record 提供 id、title、reference、session 及可选 notes、specId。kind=claim 提供 id、specId。"
+    )]
+    ResearchSources {
+        #[arg(long)]
+        project_id: String,
+        #[arg(long)]
+        input: Option<String>,
+    },
+    #[command(
         about = "登记本次目标、适用阶段、参与工程和规格版本",
         after_help = PROGRESS_SET_GOAL_HELP
     )]
-    SetGoal(ProgressInputArgs),
+    SetGoal {
+        #[command(flatten)]
+        args: ProgressInputArgs,
+        #[arg(long, help = "调整在办目标时使用开始编辑前读取的 goalVersion")]
+        base_goal_version: Option<String>,
+    },
     #[command(
         about = "取消所选本轮目标，保留历史和实际成果",
         after_help = "从 lifecycle-status 读取当前 goalVersion。取消目标与停止作业是独立动作。相同操作重试沿用原参数及 --request-id。"
@@ -345,7 +397,7 @@ const WORKBENCH_HELP: &str = r#"启动本机浏览器工作台
   yss workbench request --spec-id "<实际 Spec ID>" --json
 
 目标或进度写入时核实并自动确认有效证据。主动触发可用 yss workbench lifecycle-auto-confirm --help。
-需要记录用户明确决定时，可用 yss workbench lifecycle-confirm --help。
+采用版本的内容确认见 yss workbench confirm-content --help。阶段决定见 yss workbench lifecycle-confirm --help。
 启动持续服务时不能使用 --json。读取数据时使用对应子命令。
 如原工作台使用自定义数据目录，每条命令都在 workbench 后加原 --data-dir "<绝对路径>"。
 续办时核对查询结果对应的工程根与主文件，沿用已登记的 Spec ID。"#;
@@ -403,6 +455,15 @@ content.confirmedVersion 是已有内容确认，progress.goalSpecDigest 是已�
 来源缺失会在结果中显示，未登记的 Spec ID 会报错。此命令只读，旧数据保持原格式。
 默认输出格式化 JSON，--json 将报告放在统一信封的 result。阶段的当前证据可用 lifecycle-status 查看。"#;
 
+const WORKBENCH_CONFIRM_CONTENT_HELP: &str = r#"先用 yss workbench spec-status --spec-id "<实际 Spec ID>" --json 核对材料和范围。
+用户明确确认该版本后，使用 result.content.scope 和 result.content.artifactDigest 原值写入：
+
+  yss workbench confirm-content --spec-id "<实际 Spec ID>" --scope "<已确认完整范围>" \
+    --artifact-digest "<用户采用版本的摘要>" --request-id "<稳定请求 ID>" --json
+
+保存后用 spec-status 回读 result.content.confirmedVersion。内容范围或采用版本变化时重新核对原决定。
+同一请求重试沿用原参数。沿用原工作台的数据目录和 Spec ID。"#;
+
 const WORKBENCH_LIFECYCLE_STATUS_HELP: &str = r#"只读核实当前生命周期
   yss workbench lifecycle-status --spec-id "<实际 Spec ID>" --json
 
@@ -448,7 +509,7 @@ result.spec.content.artifactDigest 为当前产物摘要。已登记目标的采
 目标版本在 result.progress.goalVersion。使用自定义目录时，在 workbench 后加原 --data-dir。"#;
 
 const WORKBENCH_PROGRESS_HELP: &str = r#"先用 yss workbench lifecycle --spec "<实际 Spec ID>" --json 核对当前产物及已登记目标。
-用 set-goal 登记目标，再读 lifecycle 取得目标版本后上报实际进展。证据符合条件时自动记录生命周期确认。
+已授权开展工作时可用 begin 开始本轮。用 set-goal 明确或补齐终点。读 lifecycle 取得目标版本后上报实际进展。
 需要记录用户明确决定时可使用 confirm。
 用 cancel-goal 取消当前目标，用 reopen-goal 从已完成或已取消的目标开启独立轮次。
 参与工程或产物变化后使用 reconcile，再读 lifecycle 核对影响。
@@ -461,6 +522,7 @@ const WORKBENCH_ISSUE_HELP: &str = r#"读取、预览和写入使用相同的 Sp
 首次授权推进可提交 {"kind":"start","requestId":"<稳定请求 ID>","goal":<本轮目标 JSON>}。
 goal 沿用 progress set-goal 的输入，并包含 steps，各步提供 id、stage、title、dependsOn、acceptanceRefs 和可选的 projectId。
 已开启的共享轮次可省略 goal 接手。target.kind 可用 pending 保存尚未明确的终点，或用 handoff 记录规格交接。
+前一共享轮次已结束时，可在授权后用 start 提交后继目标，复用匹配的新工单或自动创建。
 在同一开放轮明确终点时使用 kind=setTarget、version、requestId 和 target。范围内调整步骤使用 kind=updatePlan、version、requestId 和 steps。
 预览已有工单的 JSON：
   {"kind":"preview","sourceId":"<工单来源 ID>","number":184}
@@ -494,7 +556,12 @@ specId 取 result.spec.record.id，specDigest 取 result.spec.content.artifactDi
 
   yss workbench progress set-goal --input goal.json --request-id "<本次写入的稳定请求 ID>" --json
 
-target.kind 可用 local、merged、environment。environment 须填 target.reference 指明实际环境。
+调整在办目标时加 --base-goal-version "<开始编辑时读取的 goalVersion>"。
+可证明独立的并发改动会保留，冲突时重新核对原草稿和当前目标。
+target.kind 可用 handoff、local、merged、environment、pending。
+merged 和 environment 须填 target.reference 指明实际目标分支、合并请求或环境。
+handoff 的适用阶段须包含 spec 和 handoff。规格内容已确认且实际交接后，按现有成果上报交接完成。
+pending 用于完成终点待明确，已授权工作可以继续，结案待终点明确。
 stage 可用 research、analysis、spec、prototype、handoff、implementation、verification、delivery。
 每阶段只列一次，至少一项 applicable 为 true。applicable 为 false 时填写 reason。
 participants 使用已登记的工程 ID，见 snapshot 的 result.projects 各项的 record.id。
@@ -524,10 +591,15 @@ stage 可用 research、analysis、spec、prototype、handoff、implementation�
 role 为 spec 时可省略 projectId。backend、frontend、integration 须填目标中与该角色匹配的实际工程 ID。
 progress 可用 unmarked、todo、doing、blocked、done、skipped。blocked 须填 blocker，skipped 在 summary 说明原因。
 validity 可省略，默认 current。结果未知时使用 unverified，需复核时使用 needsReview。
-scopeRefs、versions 和 evidence 可选。同一工程同一阶段有多项步骤时，用 scopeRefs 绑定 step:<步骤 ID>。
+可直接依据现有实现、工单和检查结果上报阶段判断，摘要写明实际结果及剩余事项。
+scopeRefs、versions 和 evidence 按需填写。同一工程同一阶段有多项步骤时，用 scopeRefs 绑定 step:<步骤 ID>。
 每项 evidence 记录 kind、label、reference 及可选的 outcome。
 kind 可用 document、artifact、command、test、merge、environment、acceptance、handoff、other。
-outcome 可用 passed、failed、observed。按需使用以下命令采集检查前的实际输入。
+outcome 可用 passed、failed、observed。需要固定检查输入时，可用以下命令采集。
+实测可用 evidence.reference 写原 AC，evidence.replay 写复验步骤，label 写实际观察。
+已有外部检查记录时，可用 evidence.acceptanceRefs 标出其覆盖的原 AC。
+已决定定向审查时，用 targetedReview 保存 id、entries 和 state=pending，附实际候选 versions。
+结果沿同一审查 id 补报，保留 observation。state 可用 clear、needsAttribution、regression、unrelated。
 
   yss workbench progress observe-inputs --project "<实际工程 ID>" --path "<工程相对路径>" --json
 
@@ -621,8 +693,13 @@ pub struct LifecycleConfirmArgs {
     decision: ConfirmationDecision,
     #[arg(long, help = "已绑定时填写用户实际读回的工单 version")]
     expected_remote_version: Option<String>,
-    #[arg(long, help = "明确提交到工单的退回或确认原因")]
+    #[arg(long, help = "本机逐项退回的原因，或明确提交到工单的决定原因")]
     shared_reason: Option<String>,
+    #[arg(
+        long = "acceptance-ref",
+        help = "本机验证阶段逐项签收或退回的验收引用，可重复填写"
+    )]
+    acceptance_refs: Vec<String>,
     #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
     request_id: String,
 }
@@ -653,6 +730,7 @@ impl LifecycleConfirmArgs {
                     decision: self.decision,
                     expected_remote_version: self.expected_remote_version.clone(),
                     shared_reason: self.shared_reason.clone(),
+                    acceptance_refs: self.acceptance_refs.clone(),
                 },
             },
             self.request_id.clone(),
@@ -717,13 +795,27 @@ fn progress_action(
 ) -> Result<(crate::workbench::model::Action, String)> {
     use crate::workbench::model::Action;
     Ok(match command {
-        WorkbenchProgressCommand::SetGoal(args) => (
+        WorkbenchProgressCommand::Begin(args) => (
+            Action::BeginLifecycleGoal {
+                input: progress_input(
+                    &args.input,
+                    "yss workbench progress begin --help",
+                    &["specId", "specDigest", "stage"],
+                )?,
+            },
+            args.request_id.clone(),
+        ),
+        WorkbenchProgressCommand::SetGoal {
+            args,
+            base_goal_version,
+        } => (
             Action::SetLifecycleGoal {
                 input: progress_input(
                     &args.input,
                     "yss workbench progress set-goal --help",
                     &["specId", "scope", "target", "specDigest"],
                 )?,
+                base_goal_version: base_goal_version.clone(),
             },
             args.request_id.clone(),
         ),
@@ -802,7 +894,11 @@ fn progress_action(
             },
             request_id.clone(),
         ),
-        WorkbenchProgressCommand::ObserveInputs { .. } => unreachable!("observation is read-only"),
+        WorkbenchProgressCommand::ObserveInputs { .. }
+        | WorkbenchProgressCommand::Quality { .. }
+        | WorkbenchProgressCommand::ResearchSources { .. } => {
+            unreachable!("command uses its own entry point")
+        }
     })
 }
 #[derive(Args)]
@@ -1118,12 +1214,90 @@ fn dispatch<'a>(
                         crate::workbench::progress::observe_inputs(&path, project, paths, cancel)?,
                     ));
                 }
+                Some(WorkbenchCommand::Progress(WorkbenchProgressCommand::Quality {
+                    spec_id,
+                    goal_version,
+                    input,
+                })) => {
+                    let operation = input
+                        .as_deref()
+                        .map(|input| {
+                            progress_input(
+                                input,
+                                "yss workbench progress quality --help",
+                                &["kind"],
+                            )
+                        })
+                        .transpose()?;
+                    let change = goal_version.as_deref().zip(operation.as_ref());
+                    if let Some(result) =
+                        crate::workbench::session::quality_if_running(&path, spec_id, change)?
+                    {
+                        return Ok(Report::WorkbenchStatus(result));
+                    }
+                    let mut store = crate::workbench::store::Store::open(&path)?;
+                    let result = if let Some((version, operation)) =
+                        goal_version.as_deref().zip(operation)
+                    {
+                        crate::workbench::quality_loop::control(
+                            &mut store, spec_id, version, operation,
+                        )?
+                    } else {
+                        crate::workbench::quality_loop::read(&mut store, spec_id)?
+                    };
+                    return Ok(Report::WorkbenchStatus(result));
+                }
+                Some(WorkbenchCommand::Progress(WorkbenchProgressCommand::ResearchSources {
+                    project_id,
+                    input,
+                })) => {
+                    let operation = input
+                        .as_deref()
+                        .map(|input| {
+                            progress_input(
+                                input,
+                                "yss workbench progress research-sources --help",
+                                &["kind"],
+                            )
+                        })
+                        .transpose()?;
+                    if let Some(result) = crate::workbench::session::research_if_running(
+                        &path,
+                        project_id,
+                        operation.as_ref(),
+                    )? {
+                        return Ok(Report::WorkbenchStatus(result));
+                    }
+                    let mut store = crate::workbench::store::Store::open(&path)?;
+                    let result = if let Some(operation) = operation {
+                        crate::workbench::research_sources::update(
+                            &mut store, project_id, operation,
+                        )?
+                    } else {
+                        crate::workbench::research_sources::read(&mut store, project_id)?
+                    };
+                    return Ok(Report::WorkbenchStatus(result));
+                }
                 Some(WorkbenchCommand::Progress(_))
+                | Some(WorkbenchCommand::ConfirmContent { .. })
                 | Some(WorkbenchCommand::ReviewMaterials(_))
                 | Some(WorkbenchCommand::LifecycleAutoConfirm { .. })
                 | Some(WorkbenchCommand::LifecycleConfirm(_)) => {
                     let (action, request_id) = match args.command.as_ref().expect("write command") {
                         WorkbenchCommand::Progress(command) => progress_action(command)?,
+                        WorkbenchCommand::ConfirmContent {
+                            spec_id,
+                            scope,
+                            artifact_digest,
+                            request_id,
+                        } => (
+                            Action::ConfirmContent {
+                                spec_id: spec_id.clone(),
+                                scope: scope.clone(),
+                                artifact_digest: artifact_digest.clone(),
+                            },
+                            request_id.clone(),
+                        ),
                         WorkbenchCommand::LifecycleConfirm(input) => input.action(),
                         WorkbenchCommand::LifecycleAutoConfirm {
                             spec_id,
@@ -1198,6 +1372,13 @@ fn dispatch<'a>(
                         ReportKind::Spec,
                         cancel,
                     )?));
+                }
+                Some(WorkbenchCommand::Lifecycle { spec }) => {
+                    let snapshot =
+                        crate::workbench::service::read_snapshot_scoped(&path, Some(spec), cancel)?;
+                    return Ok(Report::WorkbenchLifecycle(Box::new(
+                        crate::workbench::lifecycle::build_lifecycle(&snapshot, spec)?,
+                    )));
                 }
                 Some(WorkbenchCommand::LifecycleStatus { spec_id }) => {
                     return Ok(Report::WorkbenchStatus(crate::workbench::status::read(
@@ -1301,11 +1482,6 @@ fn dispatch<'a>(
                             YssError::new(ErrorCode::InvalidInput, "关联影响结果编码失败")
                         })?,
                     ))
-                }
-                Some(WorkbenchCommand::Lifecycle { spec }) => {
-                    Ok(Report::WorkbenchLifecycle(Box::new(
-                        crate::workbench::lifecycle::build_lifecycle(&snapshot, &spec)?,
-                    )))
                 }
                 _ => Ok(Report::Workbench(snapshot)),
             }

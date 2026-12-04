@@ -687,6 +687,7 @@ impl Store {
                         super::materials::SNAPSHOTS
                             | super::materials::REVIEWS
                             | super::issue_lifecycle::BINDINGS
+                            | super::research_sources::KIND
                     )
             }) {
                 self.projection_generation = self.projection_generation.wrapping_add(1);

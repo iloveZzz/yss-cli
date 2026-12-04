@@ -89,6 +89,8 @@ pub(crate) fn read(
             report["roundId"] = json!(progress.and_then(|value| value.round_id.as_deref()));
             report["goalSpecDigest"] = json!(goal.map(|value| &value.goal.spec_digest));
             report["target"] = json!(goal.map(|value| &value.goal.target));
+            report["acceptance"] = json!(progress.and_then(|value| value.acceptance.as_ref()));
+            report["targetedReviews"] = json!(progress.map(|value| &value.targeted_reviews));
             report["evidenceDigest"] = json!(progress.map(|value| &value.evidence_digest));
             report["lastVerifiedAt"] =
                 json!(progress.and_then(|value| value.last_verified_at.as_ref()));
@@ -160,6 +162,8 @@ fn progress_overview(progress: &ProgressSummary) -> Value {
         "goalSpecDigest": progress.goal.as_ref().map(|record| &record.goal.spec_digest),
         "target": progress.goal.as_ref().map(|record| &record.goal.target),
         "cancellation": progress.cancellation,
+        "acceptance": progress.acceptance,
+        "targetedReviews": progress.targeted_reviews,
         "lastVerifiedAt": progress.last_verified_at,
         "blocker": progress.blocker,
         "nextAction": progress.next_action,
@@ -488,9 +492,13 @@ pub(super) fn recommendations<'a>(
             .is_some_and(|value| value.confirmation.decision == ConfirmationDecision::Reject);
         if let Some(mut advice) = evidence_action(observed, completed, include_unverified)
             && (rejected
-                || !items[participant_start..]
-                    .iter()
-                    .any(|value| value.action == advice.0))
+                || !items[participant_start..].iter().any(|value| {
+                    value.action == advice.0
+                        && (advice.0 != "resolveBlocker"
+                            || (value.reason == advice.1
+                                && (stage.next_action.is_empty()
+                                    || value.next_action == stage.next_action)))
+                }))
             && !items.iter().any(|value| {
                 value.action == advice.0
                     && value.project_id == main_project

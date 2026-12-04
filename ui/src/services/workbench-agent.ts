@@ -233,6 +233,7 @@ export interface AgentGoalExpectation {
 }
 export interface AgentStart {
   sharedLifecycle?: boolean
+  localAcceptanceSpecDigest?: string
   host?: AgentHost
   expectedRuntimeIdentity?: string
   handoff?: AgentHandoff & { confirmation?: string }

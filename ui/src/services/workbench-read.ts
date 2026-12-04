@@ -56,7 +56,8 @@ export type CatalogSpec = Pick<
 export type CompactProgress = Pick<
   ProgressSummary,
   'goalVersion' | 'primaryStage' | 'status' | 'validity' | 'attention' | 'summary' | 'blocker' |
-  'nextAction' | 'lastVerifiedAt' | 'evidenceDigest' | 'hasOverride' | 'materialReview' | 'activeStages' | 'remoteIssue'
+  'nextAction' | 'lastVerifiedAt' | 'evidenceDigest' | 'hasOverride' | 'materialReview' | 'activeStages' | 'remoteIssue' |
+  'acceptance' | 'completion' | 'targetedReviews'
 > & {
   target?: DeliveryTarget | null
   diagnosisStage?: StageSummary['stage'] | null

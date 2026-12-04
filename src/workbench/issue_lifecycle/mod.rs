@@ -1825,6 +1825,11 @@ fn decided_outcome(
     input: &ConfirmationInput,
     cancel: &Cancellation,
 ) -> Result<Outcome> {
+    if !input.acceptance_refs.is_empty() {
+        return Err(sources::invalid(
+            "共享工单当前按阶段记录决定，逐项决定适用于本机轮次",
+        ));
+    }
     if current.state == State::Canceled || input.spec_id != binding.spec_id {
         return Err(conflict("该人工决定无法应用到当前远程轮次"));
     }
@@ -1996,6 +2001,10 @@ pub fn mutate_authorized(
         let guard = start_operation(store, spec)?;
         let binding = current_binding(&mut *jobs::lock_store(store)?, spec, None)?;
         if let Some(binding) = binding {
+            if matches!(&request.action, Action::ConfirmProgress { input } if !input.acceptance_refs.is_empty())
+            {
+                return Err(sources::invalid("工单共享轮次当前仅支持共享阶段确认"));
+            }
             drop(guard);
             let round = Some(binding.summary.round);
             let observed = match &request.action {
@@ -2053,7 +2062,8 @@ pub fn mutate_authorized(
         return service::mutate(&mut *jobs::lock_store(store)?, request);
     }
     let _goal_guard = match &request.action {
-        Action::SetLifecycleGoal { input } => Some(start_operation(store, &input.spec_id)?),
+        Action::BeginLifecycleGoal { input } => Some(start_operation(store, &input.spec_id)?),
+        Action::SetLifecycleGoal { input, .. } => Some(start_operation(store, &input.spec_id)?),
         Action::ReopenLifecycleGoal { input } => Some(start_operation(store, &input.spec_id)?),
         _ => None,
     };

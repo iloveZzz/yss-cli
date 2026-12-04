@@ -20,6 +20,15 @@ use std::{
 
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+mod acceptance;
+mod goal_edit;
+mod review;
+use acceptance::FailureResolution;
+pub(super) use acceptance::{AcceptanceCoverage, source_rules as source_acceptance_rules};
+pub(super) use acceptance::{AcceptanceRule, AcceptanceStatus};
+pub(super) use review::ReviewState;
+pub use review::{ReviewSummary, TargetedReview};
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "camelCase")]
 pub enum Progress {
@@ -126,8 +135,29 @@ pub struct LifecycleGoalInput {
     #[serde(default)]
     pub acceptance_refs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acceptance_exclusions: Vec<AcceptanceExclusion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acceptance_signoffs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<ExecutionStep>,
     pub spec_digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BeginGoalInput {
+    pub spec_id: String,
+    pub spec_digest: String,
+    pub stage: Stage,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_acceptance: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AcceptanceExclusion {
+    pub reference: String,
+    pub reason: String,
+    pub source: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -148,6 +178,8 @@ pub struct GoalRecord {
     pub schema_version: u32,
     pub goal_version: String,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) adopted_acceptance: Option<BTreeMap<String, AcceptanceRule>>,
     #[serde(flatten)]
     pub goal: LifecycleGoalInput,
 }
@@ -241,6 +273,12 @@ pub struct Evidence {
     pub reference: String,
     #[serde(default)]
     pub outcome: Option<EvidenceOutcome>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acceptance_refs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolves_failures: Vec<FailureResolution>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -269,6 +307,8 @@ pub struct ProgressReportInput {
     pub evidence: Vec<Evidence>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_paths: Vec<ProjectInputs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targeted_review: Option<TargetedReview>,
 }
 
 fn current_report_validity() -> Validity {
@@ -306,6 +346,46 @@ pub struct ReportRecord {
     pub report: ProgressReportInput,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     checked_inputs: Vec<CheckedInputs>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    observed_candidate: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    checked_evidence: BTreeSet<String>,
+}
+
+impl ReportRecord {
+    fn legacy_projection(&self) -> Self {
+        let mut projection = self.clone();
+        projection.observed_candidate = false;
+        projection.checked_evidence.clear();
+        projection.report.targeted_review = None;
+        for evidence in &mut projection.report.evidence {
+            evidence.acceptance_refs.clear();
+            evidence.replay = None;
+            evidence.resolves_failures.clear();
+        }
+        // Older clients can display the progress without granting credit for stripped evidence.
+        if projection != *self && projection.report.validity == Validity::Current {
+            projection.report.validity = Validity::Unverified;
+        }
+        projection
+    }
+}
+
+fn restore_report_details(reports: &mut [ReportRecord], details: Vec<ReportRecord>) {
+    if details.is_empty() {
+        return;
+    }
+    let mut by_id: BTreeMap<_, _> = details
+        .into_iter()
+        .map(|record| (record.report.id.clone(), record))
+        .collect();
+    for report in reports {
+        if let Some(detail) = by_id.remove(&report.report.id)
+            && detail.legacy_projection() == *report
+        {
+            *report = detail;
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -316,6 +396,20 @@ pub struct LateReportRecord {
     pub report_id: String,
     pub input_limitations: Vec<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoricalReview {
+    pub goal_version: String,
+    pub decision_id: String,
+    pub report_id: String,
+    pub acceptance_ref: String,
+    pub confirmed_at: String,
+    pub observed_at: String,
+    pub corrected: bool,
+}
+
+pub(super) use acceptance::historical_reviews;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "camelCase")]
 pub enum ConfirmationDecision {
@@ -344,6 +438,8 @@ pub struct ConfirmationInput {
     pub evidence_digest: String,
     pub source: String,
     pub decision: ConfirmationDecision,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acceptance_refs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_remote_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -359,8 +455,17 @@ pub struct DecisionRecord {
     pub origin: DecisionOrigin,
     #[serde(default)]
     pub stage_evidence_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    signed_reports: BTreeMap<String, String>,
     #[serde(flatten)]
     pub confirmation: ConfirmationInput,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct DecisionCandidate {
+    decision_id: String,
+    versions: Vec<ProjectVersion>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -417,6 +522,8 @@ pub struct ProgressRecords {
     pub(super) shared: Vec<SyncProjection>,
     #[serde(skip)]
     pub(super) decision_bases: BTreeMap<String, DecisionBasis>,
+    #[serde(skip)]
+    pub(super) decision_candidates: BTreeMap<String, DecisionCandidate>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -522,6 +629,10 @@ pub struct ProgressSummary {
     pub status: Status,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion: Option<ProgressCompletion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<AcceptanceCoverage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targeted_reviews: Vec<ReviewSummary>,
     #[serde(serialize_with = "Validity::serialize_for_display")]
     pub validity: Validity,
     pub attention: Vec<String>,
@@ -545,11 +656,13 @@ pub struct ProgressSummary {
 pub(super) const RECHECK_EVIDENCE_NEXT_ACTION: &str = "按当前工程版本和输入范围核实并补报";
 
 const AUTOMATIC_DECISION_KIND: &str = "automaticProgressDecision";
+const DECISION_CANDIDATE_KIND: &str = "lifecycleAcceptedCandidate";
 const CANCELLATION_KIND: &str = "lifecycleGoalCancellation";
 const REOPEN_KIND: &str = "lifecycleGoalReopen";
 const CURRENT_GOAL_KIND: &str = "currentLifecycleGoal";
 const LATE_REPORT_KIND: &str = "historicalProgressReport";
 const GOAL_ROUND_KIND: &str = "lifecycleGoalRound";
+const REPORT_DETAILS_KIND: &str = "lifecycleReportDetails";
 
 pub const RECORD_KINDS: &[&str] = &[
     "lifecycleGoal",
@@ -564,6 +677,8 @@ pub const RECORD_KINDS: &[&str] = &[
     GOAL_ROUND_KIND,
     shared::PROJECTION_KIND,
     shared::BASIS_KIND,
+    DECISION_CANDIDATE_KIND,
+    REPORT_DETAILS_KIND,
 ];
 
 impl ProgressRecords {
@@ -583,9 +698,11 @@ impl ProgressRecords {
         }
         let mut decisions = decode(raw, RECORD_KINDS[3])?;
         decisions.extend(decode(raw, AUTOMATIC_DECISION_KIND)?);
+        let mut reports = decode(raw, RECORD_KINDS[1])?;
+        restore_report_details(&mut reports, decode(raw, REPORT_DETAILS_KIND)?);
         let records = Self {
             goals: decode(raw, RECORD_KINDS[0])?,
-            reports: decode(raw, RECORD_KINDS[1])?,
+            reports,
             overrides: decode(raw, RECORD_KINDS[2])?,
             decisions,
             cancellations: decode(raw, CANCELLATION_KIND)?,
@@ -599,6 +716,10 @@ impl ProgressRecords {
             decision_bases: decode::<DecisionBasis>(raw, shared::BASIS_KIND)?
                 .into_iter()
                 .map(|basis| (basis.decision_id.clone(), basis))
+                .collect(),
+            decision_candidates: decode::<DecisionCandidate>(raw, DECISION_CANDIDATE_KIND)?
+                .into_iter()
+                .map(|candidate| (candidate.decision_id.clone(), candidate))
                 .collect(),
         };
         records.validate_schema()?;
@@ -624,9 +745,11 @@ impl ProgressRecords {
 pub fn load(store: &mut Store) -> Result<ProgressRecords> {
     let mut decisions = store.records(RECORD_KINDS[3])?;
     decisions.extend(store.records(AUTOMATIC_DECISION_KIND)?);
+    let mut reports = store.records(RECORD_KINDS[1])?;
+    restore_report_details(&mut reports, store.records(REPORT_DETAILS_KIND)?);
     let records = ProgressRecords {
         goals: store.records(RECORD_KINDS[0])?,
-        reports: store.records(RECORD_KINDS[1])?,
+        reports,
         overrides: store.records(RECORD_KINDS[2])?,
         decisions,
         cancellations: store.records(CANCELLATION_KIND)?,
@@ -639,6 +762,10 @@ pub fn load(store: &mut Store) -> Result<ProgressRecords> {
         shared: store.records(shared::PROJECTION_KIND)?,
         decision_bases: store
             .record_entries(shared::BASIS_KIND)?
+            .into_iter()
+            .collect(),
+        decision_candidates: store
+            .record_entries(DECISION_CANDIDATE_KIND)?
             .into_iter()
             .collect(),
     };
@@ -655,6 +782,7 @@ pub(crate) fn include_pending(
         let payload = write.payload.as_deref().ok_or_else(invalid)?;
         serde_json::from_str(payload).map_err(|_| invalid())
     }
+    let mut report_details = Vec::new();
     for write in &effects.records {
         let kind = write.kind.as_str();
         if kind == RECORD_KINDS[0] {
@@ -666,6 +794,8 @@ pub(crate) fn include_pending(
         } else if kind == RECORD_KINDS[1] {
             records.reports.retain(|old| old.report.id != write.id);
             records.reports.push(decode(write)?);
+        } else if kind == REPORT_DETAILS_KIND {
+            report_details.push(decode(write)?);
         } else if kind == RECORD_KINDS[2] {
             records.overrides.retain(|old| old.id != write.id);
             records.overrides.push(decode(write)?);
@@ -683,8 +813,13 @@ pub(crate) fn include_pending(
             records.late_reports.push(decode(write)?);
         } else if kind == GOAL_ROUND_KIND {
             records.goal_rounds.push(decode(write)?);
+        } else if kind == DECISION_CANDIDATE_KIND {
+            records
+                .decision_candidates
+                .insert(write.id.clone(), decode(write)?);
         }
     }
+    restore_report_details(&mut records.reports, report_details);
     Ok(())
 }
 
@@ -725,16 +860,42 @@ pub(super) fn current_versions_with_cancel(
 }
 
 fn read_project_version(project: &ProjectRecord, cancel: &Cancellation) -> Result<ProjectVersion> {
+    use sha2::Digest;
     use std::time::Duration;
     let root = Root::open(Path::new(&project.root_path))?;
     let git = |args: &[&str]| {
-        let mut command = std::process::Command::new("git");
-        command
-            .arg("--no-optional-locks")
-            .arg("-C")
-            .arg(&project.root_path)
-            .args(args);
+        let mut command = crate::fs::git::command(&root.path);
+        command.args(args);
         super::process::run_command(command, cancel, Duration::from_secs(5))
+    };
+    let tracked_changes = || {
+        let mut command = crate::fs::git::command(&root.path);
+        command
+            .args([
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--binary",
+                "HEAD",
+                "--",
+            ])
+            .env("GIT_TERMINAL_PROMPT", "0");
+        let mut hash = sha2::Sha256::new();
+        let status = super::process::stream_command_output(
+            command,
+            cancel,
+            Duration::from_secs(5),
+            |output| {
+                if let Some((true, bytes)) = output {
+                    hash.update(bytes);
+                }
+                Ok(())
+            },
+        )?;
+        if !status.success() {
+            return Err(sources::invalid("无法读取 Git 工作树差异"));
+        }
+        Ok(hash)
     };
     let head = git(&["rev-parse", "--verify", "HEAD"])?;
     let commit = String::from_utf8(head)
@@ -744,36 +905,30 @@ fn read_project_version(project: &ProjectRecord, cancel: &Cancellation) -> Resul
     if !valid_commit(&commit) {
         return Err(sources::invalid("Git 版本无效"));
     }
-    let tracked = git(&[
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--binary",
-        "HEAD",
-        "--",
-    ])?;
-    let mut bytes = tracked.clone();
+    // Keep the existing digest even when the tracked patch exceeds the query buffer.
+    let mut hash = tracked_changes()?;
+    let tracked = hash.clone().finalize();
     let names = git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
     for name in names.split(|b| *b == 0).filter(|n| !n.is_empty()) {
         cancel.check()?;
         let name =
             std::str::from_utf8(name).map_err(|_| sources::invalid("Git 文件名不是 UTF-8"))?;
-        let checked = root.read_checked(&RelPath::new(name)?, 16 * 1024 * 1024)?;
-        bytes.extend_from_slice(&(name.len() as u64).to_be_bytes());
-        bytes.extend_from_slice(name.as_bytes());
-        bytes.extend_from_slice(Sha256::of(&checked.bytes).as_str().as_bytes());
+        let file_digest = if let Some(directory) = name.strip_suffix('/') {
+            // Git lists untracked nested worktrees as a single directory marker.
+            RelPath::new(directory)?;
+            Sha256::of(b"nested git worktree")
+        } else {
+            let checked = root.read_checked(&RelPath::new(name)?, 16 * 1024 * 1024)?;
+            Sha256::of(&checked.bytes)
+        };
+        hash.update((name.len() as u64).to_be_bytes());
+        hash.update(name.as_bytes());
+        hash.update(file_digest.as_str().as_bytes());
     }
     // Recheck HEAD and tracked/untracked names so a concurrent checkout does not look current.
     if git(&["rev-parse", "--verify", "HEAD"])? != format!("{commit}\n").as_bytes()
         || git(&["ls-files", "--others", "--exclude-standard", "-z"])? != names
-        || git(&[
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--binary",
-            "HEAD",
-            "--",
-        ])? != tracked
+        || tracked_changes()?.finalize() != tracked
     {
         return Err(sources::invalid("读取期间工程版本变化，请重新核实"));
     }
@@ -781,7 +936,7 @@ fn read_project_version(project: &ProjectRecord, cancel: &Cancellation) -> Resul
     Ok(ProjectVersion {
         project_id: project.id.clone(),
         commit: Some(commit),
-        working_tree_digest: Some(Sha256::of(&bytes).as_str().to_owned()),
+        working_tree_digest: Some(format!("{:x}", hash.finalize())),
     })
 }
 
@@ -870,14 +1025,16 @@ pub(super) fn refresh_inputs(
     state: &WorkbenchState,
     cancel: &Cancellation,
 ) {
-    let current: BTreeSet<_> = state
+    let current: BTreeMap<_, _> = state
         .specs
         .iter()
-        .filter_map(|spec| goal(records, &spec.id).map(|goal| (&spec.id, &goal.goal_version)))
+        .filter_map(|spec| goal(records, &spec.id).map(|goal| (spec.id.as_str(), goal)))
         .collect();
     let mut inputs = BTreeMap::new();
     for report in records.reports.iter().filter(|r| {
-        current.contains(&(&r.report.spec_id, &r.report.goal_version))
+        current
+            .get(r.report.spec_id.as_str())
+            .is_some_and(|goal| same_round(records, goal, &r.report.goal_version))
             && !is_late_report(records, r)
     }) {
         for scope in &report.report.input_paths {
@@ -1107,7 +1264,7 @@ fn valid_stage(stage: Stage) -> Result<()> {
     }
     Ok(())
 }
-fn ordered_time(value: &str) -> (Option<OffsetDateTime>, &str) {
+pub(super) fn ordered_time(value: &str) -> (Option<OffsetDateTime>, &str) {
     (OffsetDateTime::parse(value, &Rfc3339).ok(), value)
 }
 pub(super) fn decision_order(record: &DecisionRecord) -> ((Option<OffsetDateTime>, &str), &str) {
@@ -1210,20 +1367,139 @@ fn project_exists(snapshot: &Snapshot, id: &str) -> bool {
     snapshot.projects.iter().any(|p| p.record.id == id)
 }
 
+pub(super) fn prepare_begin_goal(
+    snapshot: &Snapshot,
+    records: &ProgressRecords,
+    input: BeginGoalInput,
+    at: &str,
+) -> Result<CommitEffects> {
+    valid_stage(input.stage)?;
+    let spec = spec_view(snapshot, &input.spec_id)?;
+    if !spec.record.active
+        || !snapshot
+            .projects
+            .iter()
+            .any(|project| project.record.id == spec.record.project_id && project.record.active)
+    {
+        return Err(sources::invalid("请先恢复所属项目和 Spec"));
+    }
+    if spec.content.artifact_digest.as_deref() != Some(input.spec_digest.as_str()) {
+        return Err(YssError::new(
+            ErrorCode::ConcurrentChange,
+            "采用的 Spec 已更新，请重新核对",
+        ));
+    }
+    let local = DeliveryTarget {
+        kind: DeliveryTargetKind::Local,
+        label: "本地验收通过".into(),
+        reference: None,
+    };
+    let current = goal(records, &input.spec_id);
+    let mut goal_input = if let Some(current) = current {
+        active_goal(records, &input.spec_id, &current.goal_version)?;
+        if current.goal.spec_digest != input.spec_digest
+            || project_one(snapshot, records, spec).status == Status::Done
+            || input.local_acceptance
+                && !matches!(
+                    current.goal.target.kind,
+                    DeliveryTargetKind::Pending | DeliveryTargetKind::Local
+                )
+        {
+            return Err(goal_edit::conflict(
+                current,
+                "当前采用范围或终点已变化，请核对本轮",
+            ));
+        }
+        current.goal.clone()
+    } else {
+        LifecycleGoalInput {
+            spec_id: input.spec_id,
+            scope: if spec.content.scope.trim().is_empty() {
+                spec.record.title.clone()
+            } else {
+                spec.content.scope.clone()
+            },
+            target: DeliveryTarget {
+                kind: DeliveryTargetKind::Pending,
+                label: "交付终点待明确".into(),
+                reference: None,
+            },
+            stages: Vec::new(),
+            participants: Vec::new(),
+            acceptance_refs: Vec::new(),
+            acceptance_exclusions: Vec::new(),
+            acceptance_signoffs: Vec::new(),
+            steps: Vec::new(),
+            spec_digest: input.spec_digest,
+        }
+    };
+    let mut stages = BTreeSet::from([input.stage]);
+    if input.local_acceptance {
+        if goal_input.target.kind == DeliveryTargetKind::Pending {
+            goal_input.target = local;
+        }
+        stages.extend([Stage::Implementation, Stage::Verification]);
+    }
+    for stage in stages {
+        if let Some(scope) = goal_input.stages.iter().find(|scope| scope.stage == stage) {
+            if !scope.applicable {
+                return Err(sources::invalid("该阶段已明确排除，请先核对采用范围"));
+            }
+        } else {
+            goal_input.stages.push(StageScope {
+                stage,
+                applicable: true,
+                reason: String::new(),
+            });
+        }
+    }
+    prepare_goal(
+        snapshot,
+        records,
+        goal_input,
+        current.map(|g| g.goal_version.as_str()),
+        at,
+    )
+}
+
 pub(crate) fn prepare_goal(
     snapshot: &Snapshot,
     records: &ProgressRecords,
-    input: LifecycleGoalInput,
+    mut input: LifecycleGoalInput,
+    base_goal_version: Option<&str>,
     at: &str,
 ) -> Result<CommitEffects> {
-    validate_goal_input(snapshot, &input)?;
     let current = goal(records, &input.spec_id);
     if let Some(current) = current {
         active_goal(records, &input.spec_id, &current.goal_version)?;
         if current.goal == input {
             return Ok(CommitEffects::default());
         }
+        let Some(base_version) = base_goal_version else {
+            return Err(goal_edit::conflict(
+                current,
+                "更新目标需要提供开始编辑时读取的目标版本",
+            ));
+        };
+        let spec = spec_view(snapshot, &input.spec_id)?;
+        if project_one(snapshot, records, spec).status == Status::Done {
+            return Err(goal_edit::conflict(
+                current,
+                "本轮目标已完成，请从当前记录开启新一轮",
+            ));
+        }
+        input = goal_edit::reconcile(records, current, base_version, input)?;
+        if current.goal == input {
+            return Ok(CommitEffects::default());
+        }
+    } else if base_goal_version.is_some() {
+        return Err(sources::invalid("原目标已不存在，请重新读取").context("httpStatus", 409));
     }
+    // Edits to the plan can retain the adopted document while a newer draft is reviewed.
+    let retained_rules = current
+        .filter(|goal| goal.goal.spec_digest == input.spec_digest)
+        .and_then(|goal| goal.adopted_acceptance.as_ref());
+    validate_goal_input_with_rules(snapshot, &input, retained_rules)?;
     let (version, round_id) = current.map_or_else(
         || (digest(&input), initial_round_id(&input.spec_id)),
         |current| {
@@ -1233,24 +1509,36 @@ pub(crate) fn prepare_goal(
             )
         },
     );
-    write_goal(input, version, round_id, at)
+    write_goal(snapshot, input, version, round_id, at, retained_rules)
 }
 
 pub(super) fn validate_goal_input(snapshot: &Snapshot, input: &LifecycleGoalInput) -> Result<()> {
+    validate_goal_input_with_rules(snapshot, input, None)
+}
+
+fn validate_goal_input_with_rules(
+    snapshot: &Snapshot,
+    input: &LifecycleGoalInput,
+    retained_rules: Option<&BTreeMap<String, AcceptanceRule>>,
+) -> Result<()> {
     let spec = spec_view(snapshot, &input.spec_id)?;
     required(&input.scope, "目标范围不能为空或过长")?;
     required(&input.target.label, "交付目标说明不能为空或过长")?;
-    if input.target.kind == DeliveryTargetKind::Environment
+    if input.target.kind.requires_candidate()
         && input
             .target
             .reference
             .as_deref()
             .is_none_or(|r| r.trim().is_empty())
     {
-        return Err(sources::invalid("环境验证目标需要环境引用"));
+        return Err(sources::invalid(match input.target.kind {
+            DeliveryTargetKind::Merged => "合并目标需要目标分支或实际合并请求引用",
+            _ => "环境验证目标需要环境引用",
+        }));
     }
     if !valid_digest(&input.spec_digest)
         || spec.content.artifact_digest.as_deref() != Some(input.spec_digest.as_str())
+            && (retained_rules.is_none() || spec.source_health != SourceHealth::Available)
     {
         return Err(
             sources::invalid("规格摘要已变化，请重新读取目标依据").context("httpStatus", 409)
@@ -1301,6 +1589,31 @@ pub(super) fn validate_goal_input(snapshot: &Snapshot, input: &LifecycleGoalInpu
     }
     for reference in &input.acceptance_refs {
         required(reference, "验收依据不能为空")?;
+    }
+    let acceptance_rules = retained_rules.unwrap_or(&spec.source_acceptance_rules);
+    let mut signoffs = BTreeSet::new();
+    for reference in &input.acceptance_signoffs {
+        if !signoffs.insert(reference)
+            || !(acceptance_rules.contains_key(reference)
+                || input.acceptance_refs.contains(reference))
+        {
+            return Err(sources::invalid("逐项业务签收需绑定本轮已知的验收引用"));
+        }
+    }
+    let mut exclusions = BTreeSet::new();
+    for item in &input.acceptance_exclusions {
+        required(&item.reason, "排除本轮验收需要说明原因")?;
+        required(&item.source, "排除本轮验收需要实际采用决定的出处")?;
+        if !exclusions.insert(&item.reference)
+            || !(acceptance_rules.contains_key(&item.reference)
+                || input.acceptance_refs.contains(&item.reference)
+                || input
+                    .steps
+                    .iter()
+                    .any(|step| step.acceptance_refs.contains(&item.reference)))
+        {
+            return Err(sources::invalid("排除的验收项重复或不在本轮来源中"));
+        }
     }
     validate_steps(input, &spec.record.project_id)
 }
@@ -1371,23 +1684,33 @@ pub(super) fn update_shared_goal(
         goal(records, &input.spec_id).ok_or_else(|| sources::missing("请先按共享工单接手本轮"))?;
     active_goal(records, &input.spec_id, &current.goal_version)?;
     write_goal(
+        snapshot,
         input,
         current.goal_version.clone(),
         goal_round_id(records, current),
         &current.created_at,
+        None,
     )
 }
 
 fn write_goal(
+    snapshot: &Snapshot,
     input: LifecycleGoalInput,
     goal_version: String,
     round_id: String,
     at: &str,
+    retained_rules: Option<&BTreeMap<String, AcceptanceRule>>,
 ) -> Result<CommitEffects> {
+    let spec = spec_view(snapshot, &input.spec_id)?;
     let record = GoalRecord {
         schema_version: 1,
         goal_version: goal_version.clone(),
         created_at: at.into(),
+        adopted_acceptance: Some(
+            retained_rules
+                .unwrap_or(&spec.source_acceptance_rules)
+                .clone(),
+        ),
         goal: input,
     };
     let spec_id = &record.goal.spec_id;
@@ -1484,7 +1807,7 @@ pub(super) fn prepare_new_round(
         previous_goal_version: input.goal_version,
         recorded_at: at.into(),
     };
-    let mut effects = write_goal(input.goal, version.clone(), version, at)?;
+    let mut effects = write_goal(snapshot, input.goal, version.clone(), version, at, None)?;
     effects.records.extend(
         write(
             REOPEN_KIND,
@@ -1494,6 +1817,31 @@ pub(super) fn prepare_new_round(
         .records,
     );
     Ok(effects)
+}
+
+pub(super) fn report_history_only(records: &ProgressRecords, report: &ProgressReportInput) -> bool {
+    if is_goal_canceled(records, &report.spec_id, &report.goal_version) {
+        return true;
+    }
+    let Some(current) = goal(records, &report.spec_id) else {
+        return true;
+    };
+    if current.goal_version == report.goal_version {
+        return false;
+    }
+    current.goal.spec_digest != report.spec_digest
+        || !same_round(records, current, &report.goal_version)
+        || !records.goals.iter().any(|previous| {
+            previous.goal.spec_id == report.spec_id
+                && previous.goal_version == report.goal_version
+                && acceptance::compatible_goal(previous, current)
+                && current
+                    .goal
+                    .stages
+                    .iter()
+                    .any(|scope| scope.stage == report.stage && scope.applicable)
+                && (report.targeted_review.is_some() || previous.goal.steps == current.goal.steps)
+        })
 }
 
 pub(crate) fn prepare_report(
@@ -1523,10 +1871,7 @@ pub(crate) fn prepare_report(
                 "报告引用的目标版本不存在。运行 `yss workbench lifecycle --spec <该 Spec ID> --json`，如使用自定义目录，在 `workbench` 后沿用原 `--data-dir`。从 `result.progress.goalVersion` 读取当前目标版本。历史目标可查 `result.progressHistory.goals`。",
             )
         })?;
-    let history_only = remote_canceled
-        || is_goal_canceled(records, &input.spec_id, &input.goal_version)
-        || goal(records, &input.spec_id)
-            .is_none_or(|current| current.goal_version != input.goal_version);
+    let history_only = remote_canceled || report_history_only(records, &input);
     if input.spec_digest != target.goal.spec_digest {
         return Err(sources::invalid(
             "报告规格摘要与引用目标不一致。运行 `yss workbench lifecycle --spec <该 Spec ID> --json`，如使用自定义目录，在 `workbench` 后沿用原 `--data-dir`。当前目标的摘要取 `result.progress.goal.specDigest`。历史目标在 `result.progressHistory.goals` 中按报告的 `goalVersion` 核对 `specDigest`。",
@@ -1583,6 +1928,12 @@ pub(crate) fn prepare_report(
     for evidence in &input.evidence {
         required(&evidence.label, "证据需要说明")?;
         required(&evidence.reference, "证据需要实际引用")?;
+        if let Some(replay) = &evidence.replay {
+            required(replay, "复验步骤不能为空")?;
+        }
+        for reference in &evidence.acceptance_refs {
+            required(reference, "证据引用的验收项不能为空")?;
+        }
     }
     for scope in &input.scope_refs {
         required(scope, "范围引用不能为空")?;
@@ -1604,6 +1955,14 @@ pub(crate) fn prepare_report(
             return Err(sources::invalid("报告步骤与本轮步骤、阶段或负责工程不一致"));
         }
     }
+    if let Some(review) = &input.targeted_review {
+        let effective = if history_only {
+            target
+        } else {
+            goal(records, &input.spec_id).unwrap_or(target)
+        };
+        review::validate(records, spec, effective, &input, review, history_only)?;
+    }
     for id in reused_report_ids(&input) {
         if !records.reports.iter().any(|record| {
             record.report.id == id
@@ -1616,6 +1975,23 @@ pub(crate) fn prepare_report(
     }
     let (checked_inputs, input_limitations) =
         capture_report_inputs(snapshot, records, &input, history_only)?;
+    let observed_candidate = required_project_versions(&input, target, spec)
+        .into_iter()
+        .all(|project| {
+            input
+                .versions
+                .iter()
+                .find(|version| version.project_id == project)
+                .zip(
+                    records
+                        .current_versions
+                        .iter()
+                        .find(|version| version.project_id == project),
+                )
+                .is_some_and(|(reported, current)| versions_match(reported, current))
+        });
+    let checked_evidence = acceptance::check_evidence(snapshot, &input, spec);
+    acceptance::validate_resolutions(records, target, &input, history_only, observed_candidate)?;
     let historical = history_only.then(|| LateReportRecord {
         schema_version: 1,
         spec_id: input.spec_id.clone(),
@@ -1623,16 +1999,21 @@ pub(crate) fn prepare_report(
         report_id: input.id.clone(),
         input_limitations,
     });
-    let mut effects = write(
-        RECORD_KINDS[1],
-        input.id.clone(),
-        &ReportRecord {
-            schema_version: 1,
-            recorded_at: at.into(),
-            report: input,
-            checked_inputs,
-        },
-    )?;
+    let record = ReportRecord {
+        schema_version: 1,
+        recorded_at: at.into(),
+        report: input,
+        checked_inputs,
+        observed_candidate,
+        checked_evidence,
+    };
+    let legacy = record.legacy_projection();
+    let mut effects = write(RECORD_KINDS[1], record.report.id.clone(), &legacy)?;
+    if legacy != record {
+        effects
+            .records
+            .extend(write(REPORT_DETAILS_KIND, record.report.id.clone(), &record)?.records);
+    }
     if let Some(historical) = historical {
         effects
             .records
@@ -1762,7 +2143,16 @@ pub(crate) fn prepare_confirmation(
     if !valid_digest(&input.evidence_digest) || summary.evidence_digest != input.evidence_digest {
         return Err(sources::invalid("证据已变化，请刷新后重新确认").context("httpStatus", 409));
     }
-    if input.decision == ConfirmationDecision::Confirm
+    let scoped = !input.acceptance_refs.is_empty();
+    if scoped && input.decision == ConfirmationDecision::Reject {
+        required(
+            input.shared_reason.as_deref().unwrap_or_default(),
+            "逐项退回需要实际原因",
+        )?;
+    }
+    let signed_reports = acceptance::scoped_confirmation_reports(&input, &summary)?;
+    if !scoped
+        && input.decision == ConfirmationDecision::Confirm
         && summary.stages.iter().any(|stage| {
             stage.stage == input.stage
                 && stage.confirmation.as_ref().is_some_and(|decision| {
@@ -1773,7 +2163,7 @@ pub(crate) fn prepare_confirmation(
         // An explicit new user decision can supersede a previous rejection of this stage.
         let mut basis = records.clone();
         basis.decisions.retain(|record| {
-            !(is_manual_stage_decision(record, goal, input.stage)
+            !(manual_decision_applies(records, record, goal, input.stage)
                 && record.confirmation.decision == ConfirmationDecision::Reject)
         });
         summary = project_one(snapshot, &basis, spec);
@@ -1793,8 +2183,9 @@ pub(crate) fn prepare_confirmation(
         {
             return Err(sources::invalid("规格内容仍有待处理问题，当前无法人工确认"));
         }
-        if stage.validity != Validity::Current
-            || !matches!(stage.progress, Progress::Done | Progress::Skipped)
+        if !scoped
+            && (stage.validity != Validity::Current
+                || !matches!(stage.progress, Progress::Done | Progress::Skipped))
         {
             return Err(sources::invalid("当前阶段材料或版本仍待核实，无法确认完成"));
         }
@@ -1802,7 +2193,16 @@ pub(crate) fn prepare_confirmation(
             && (goal.goal.target.kind == DeliveryTargetKind::Pending
                 || (goal.goal.target.kind == DeliveryTargetKind::Handoff
                     && !verified_handoff(spec, goal, &summary.stages))
-                || !delivery_ready(&summary, true))
+                || !verified_terminal(records, spec, goal)
+                || !delivery_ready(&summary, true)
+                || summary
+                    .targeted_reviews
+                    .iter()
+                    .any(|review| review.review.state.blocks_completion())
+                || summary
+                    .acceptance
+                    .as_ref()
+                    .is_some_and(|coverage| !coverage.complete()))
         {
             return Err(sources::invalid(
                 "目标适用阶段、参与工程或关键确认仍未满足交付条件",
@@ -1819,6 +2219,7 @@ pub(crate) fn prepare_confirmation(
             id: id.clone(),
             recorded_at: at.into(),
             origin: DecisionOrigin::Manual,
+            signed_reports,
             stage_evidence_digest: Some(stage_evidence_digest(
                 records,
                 spec,
@@ -1853,19 +2254,14 @@ pub(crate) fn prepare_automatic_confirmations(
             .as_ref()
             .expect("automatic confirmation requires a goal");
         let stage_digest = stage_evidence_digest(records, spec, Some(goal), stage, false);
-        let id = digest(&(
-            spec_id,
-            &goal.goal_version,
-            stage,
-            &stage_digest,
-            DecisionOrigin::Automatic,
-        ));
+        let id = automatic_decision_id(spec_id, &goal.goal_version, stage, &stage_digest);
         let basis = shared::local_basis(records, spec, goal, stage, &id);
         let record = DecisionRecord {
             schema_version: 1,
             id: id.clone(),
             recorded_at: at.into(),
             origin: DecisionOrigin::Automatic,
+            signed_reports: BTreeMap::new(),
             stage_evidence_digest: Some(stage_digest),
             confirmation: ConfirmationInput {
                 spec_id: spec_id.into(),
@@ -1875,6 +2271,7 @@ pub(crate) fn prepare_automatic_confirmations(
                 evidence_digest: summary.evidence_digest.clone(),
                 source: "YSS 自动核实".into(),
                 decision: ConfirmationDecision::Confirm,
+                acceptance_refs: Vec::new(),
                 expected_remote_version: None,
                 shared_reason: None,
             },
@@ -1885,6 +2282,16 @@ pub(crate) fn prepare_automatic_confirmations(
         effects
             .records
             .extend(write(shared::BASIS_KIND, id.clone(), &basis)?.records);
+        if stage == Stage::Delivery && goal.goal.target.kind == DeliveryTargetKind::Local {
+            let candidate = DecisionCandidate {
+                decision_id: id.clone(),
+                versions: summary.current_versions.clone(),
+            };
+            effects
+                .records
+                .extend(write(DECISION_CANDIDATE_KIND, id.clone(), &candidate)?.records);
+            records.decision_candidates.insert(id.clone(), candidate);
+        }
         records.decision_bases.insert(id, basis);
         records.decisions.push(record);
         if stage != Stage::Delivery {
@@ -1892,6 +2299,33 @@ pub(crate) fn prepare_automatic_confirmations(
         }
     }
     Ok(effects)
+}
+
+fn automatic_decision_id(spec: &str, goal: &str, stage: Stage, evidence: &str) -> String {
+    digest(&(
+        "acceptance-v1",
+        spec,
+        goal,
+        stage,
+        evidence,
+        DecisionOrigin::Automatic,
+    ))
+}
+
+pub(super) fn legacy_automatic_decision(decision: &DecisionRecord) -> bool {
+    decision.origin == DecisionOrigin::Automatic
+        && decision
+            .stage_evidence_digest
+            .as_ref()
+            .is_none_or(|evidence| {
+                decision.id
+                    != automatic_decision_id(
+                        &decision.confirmation.spec_id,
+                        &decision.confirmation.goal_version,
+                        decision.confirmation.stage,
+                        evidence,
+                    )
+            })
 }
 
 /// Reconciliation uses verified facts in projection and preserves unknown historical times.
@@ -1914,6 +2348,26 @@ pub fn project(
         .iter()
         .map(|spec| (spec.record.id.clone(), project_one(snapshot, records, spec)))
         .collect()
+}
+
+pub(super) fn project_list(
+    snapshot: &Snapshot,
+    records: &ProgressRecords,
+) -> BTreeMap<String, ProgressSummary> {
+    snapshot
+        .specs
+        .iter()
+        .map(|spec| {
+            (
+                spec.record.id.clone(),
+                project_one_with_legacy(snapshot, records, spec, false),
+            )
+        })
+        .collect()
+}
+
+pub(super) fn project_opened_spec(snapshot: &Snapshot, spec: &SpecView) -> ProgressSummary {
+    project_one(snapshot, &snapshot.progress_records, spec)
 }
 
 pub(super) fn project_round(
@@ -1979,7 +2433,12 @@ fn reused_report_ids(input: &ProgressReportInput) -> impl Iterator<Item = &str> 
 fn covers_reference(report: &ProgressReportInput, reference: &str) -> bool {
     report.scope_refs.iter().any(|item| item == reference)
         || report.evidence.iter().any(|evidence| {
-            evidence.reference == reference && evidence.outcome == Some(EvidenceOutcome::Passed)
+            (evidence.reference == reference
+                || evidence
+                    .acceptance_refs
+                    .iter()
+                    .any(|item| item == reference))
+                && evidence.outcome == Some(EvidenceOutcome::Passed)
         })
 }
 
@@ -2148,6 +2607,7 @@ pub(super) fn stage_evidence_digest(
     for decision in records.decisions.iter().filter(|d| {
         d.confirmation.spec_id == spec.record.id
             && goal.is_some_and(|g| d.confirmation.goal_version == g.goal_version)
+            && d.confirmation.acceptance_refs.is_empty()
             && d.confirmation.stage < stage
             && matches!(d.confirmation.stage, Stage::Spec | Stage::Verification)
     }) {
@@ -2208,6 +2668,7 @@ fn matching_decision<'a>(
     let mut decisions = records.decisions.iter().filter(|decision| {
         decision.confirmation.spec_id == spec.record.id
             && decision.confirmation.stage == stage
+            && decision.confirmation.acceptance_refs.is_empty()
             && decision.confirmation.goal_version == goal.goal_version
             && decision.confirmation.scope == goal.goal.scope
     });
@@ -2257,12 +2718,21 @@ fn matching_decision<'a>(
         .max_by_key(|decision| decision_order(decision))
 }
 
-fn is_manual_stage_decision(record: &DecisionRecord, goal: &GoalRecord, stage: Stage) -> bool {
+fn manual_decision_applies(
+    records: &ProgressRecords,
+    record: &DecisionRecord,
+    goal: &GoalRecord,
+    stage: Stage,
+) -> bool {
     record.origin == DecisionOrigin::Manual
         && record.confirmation.spec_id == goal.goal.spec_id
-        && record.confirmation.goal_version == goal.goal_version
         && record.confirmation.stage == stage
-        && record.confirmation.scope == goal.goal.scope
+        && record.confirmation.acceptance_refs.is_empty()
+        && if record.confirmation.goal_version == goal.goal_version {
+            record.confirmation.scope == goal.goal.scope
+        } else {
+            same_round(records, goal, &record.confirmation.goal_version)
+        }
 }
 
 fn latest_manual_rejection<'a>(
@@ -2274,7 +2744,7 @@ fn latest_manual_rejection<'a>(
     records
         .decisions
         .iter()
-        .filter(|record| is_manual_stage_decision(record, goal, stage))
+        .filter(|record| manual_decision_applies(records, record, goal, stage))
         .max_by_key(|record| decision_order(record))
         .filter(|record| record.confirmation.decision == ConfirmationDecision::Reject)
 }
@@ -2314,6 +2784,7 @@ pub(super) fn latest_report<'a>(
         && !stage_participants(Some(goal), stage).is_empty();
     let matching = |r: &&ReportRecord| {
         r.report.spec_id == spec_id
+            && r.report.targeted_review.is_none()
             && !is_activity_report(&r.report.id)
             && !is_late_report(records, r)
             && !(participant_stage && r.report.id.starts_with("remote:"))
@@ -2376,23 +2847,17 @@ fn stale_validity(stage: Stage) -> Validity {
         Validity::NeedsReview
     }
 }
-fn versions_match(reported: &ProjectVersion, actual: &ProjectVersion) -> bool {
-    if actual.commit.is_none() && actual.working_tree_digest.is_none() {
-        return false;
-    }
-    if reported
-        .commit
-        .as_ref()
-        .is_some_and(|c| actual.commit.as_ref() != Some(c))
-    {
+pub(super) fn versions_match(reported: &ProjectVersion, actual: &ProjectVersion) -> bool {
+    // The worktree digest identifies changes relative to HEAD. It has no meaning
+    // as a candidate identifier without the base commit.
+    if reported.commit.is_none() || reported.commit != actual.commit {
         return false;
     }
     if let Some(digest) = &reported.working_tree_digest {
         return actual.working_tree_digest.as_ref() == Some(digest);
     }
     // A commit-only statement describes the clean tree at that commit.
-    reported.commit.is_some()
-        && actual.working_tree_digest.as_deref() == Some(Sha256::of(&[]).as_str())
+    actual.working_tree_digest.as_deref() == Some(Sha256::of(&[]).as_str())
 }
 
 fn observed_scope<'a>(
@@ -2503,7 +2968,9 @@ fn reported_result_issue(report: &ProgressReportInput, goal: &GoalRecord) -> Opt
         .peekable();
     (results.peek().is_some()
         && !results.any(|item| &item.reference == reference)
-        && !(kind == EvidenceKind::Merge && report.scope_refs.contains(reference)))
+        && !(kind == EvidenceKind::Merge
+            && report.id.starts_with("remote:")
+            && report.scope_refs.contains(reference)))
     .then_some(mismatch)
 }
 
@@ -2769,6 +3236,16 @@ pub(super) fn report_validity(
     goal: Option<&GoalRecord>,
     record: &ReportRecord,
 ) -> Validity {
+    report_input_validity(records, spec, goal, record, true)
+}
+
+pub(super) fn report_input_validity(
+    records: &ProgressRecords,
+    spec: &SpecView,
+    goal: Option<&GoalRecord>,
+    record: &ReportRecord,
+    check_stage_outcome: bool,
+) -> Validity {
     let Some(goal) = goal else {
         return Validity::Unverified;
     };
@@ -2776,7 +3253,21 @@ pub(super) fn report_validity(
     if is_late_report(records, record) {
         return Validity::Unverified;
     }
-    if report.goal_version != goal.goal_version || report.spec_digest != goal.goal.spec_digest {
+    if report.goal_version != goal.goal_version {
+        let Some(previous) = records.goals.iter().find(|old| {
+            old.goal.spec_id == report.spec_id && old.goal_version == report.goal_version
+        }) else {
+            return stale_validity(report.stage);
+        };
+        if report.stage == Stage::Delivery
+            || previous.goal.target.kind != DeliveryTargetKind::Pending
+            || !same_round(records, goal, &previous.goal_version)
+            || !acceptance::compatible_goal(previous, goal)
+        {
+            return stale_validity(report.stage);
+        }
+    }
+    if report.spec_digest != goal.goal.spec_digest {
         return stale_validity(report.stage);
     }
     if let Some((validity, _)) = shared_report_issue(records, goal, record) {
@@ -2800,7 +3291,7 @@ pub(super) fn report_validity(
             _ => return Validity::Unverified,
         }
     }
-    if reported_result_issue(report, goal).is_some() {
+    if check_stage_outcome && reported_result_issue(report, goal).is_some() {
         return Validity::NeedsReview;
     }
     if (reused_exact_candidate.is_some()
@@ -2833,6 +3324,7 @@ fn last_successful_report(
         .filter(|record| {
             let report = &record.report;
             if report.spec_id != spec.record.id
+                || report.targeted_review.is_some()
                 || !same_round(records, current, &report.goal_version)
                 || report.stage != stage
                 || report.role != role
@@ -3179,6 +3671,9 @@ fn stage_summary(
                     label: "当前规格内容确认".into(),
                     reference: spec.record.source_path.clone(),
                     outcome: Some(EvidenceOutcome::Passed),
+                    acceptance_refs: Vec::new(),
+                    replay: None,
+                    resolves_failures: Vec::new(),
                 });
                 view.last_verified_at = spec
                     .content
@@ -3204,6 +3699,9 @@ fn stage_summary(
                     label: "当前规格材料".into(),
                     reference: spec.record.source_path.clone(),
                     outcome: Some(EvidenceOutcome::Observed),
+                    acceptance_refs: Vec::new(),
+                    replay: None,
+                    resolves_failures: Vec::new(),
                 });
             }
             ContentStatus::Draft => {
@@ -3230,6 +3728,9 @@ fn stage_summary(
                     label: resource.record.label.clone(),
                     reference: resource.record.target.clone(),
                     outcome: Some(EvidenceOutcome::Observed),
+                    acceptance_refs: Vec::new(),
+                    replay: None,
+                    resolves_failures: Vec::new(),
                 }),
         );
         if !view.evidence.is_empty() {
@@ -3264,10 +3765,11 @@ fn stage_summary(
             view.source = ProgressSource::Evidence;
             view.summary = "按参与工程分别核实".into();
         }
-        if let Some(blocked) = view
-            .participants
-            .iter()
-            .find(|p| p.progress == Progress::Blocked)
+        if view.blocker.is_empty()
+            && let Some(blocked) = view
+                .participants
+                .iter()
+                .find(|p| p.progress == Progress::Blocked)
         {
             view.blocker = blocked.blocker.clone();
         }
@@ -3318,6 +3820,20 @@ fn stage_summary(
         if decision.confirmation.decision == ConfirmationDecision::Reject {
             view.progress = Progress::Blocked;
             view.blocker = format!("人工确认未通过，出处 {}", decision.confirmation.source);
+            if let Some(goal) = goal
+                && decision.confirmation.goal_version != goal.goal_version
+                && records.goals.iter().any(|old| {
+                    old.goal.spec_id == goal.goal.spec_id
+                        && old.goal_version == decision.confirmation.goal_version
+                        && (old.goal.spec_digest != goal.goal.spec_digest
+                            || old.goal.scope != goal.goal.scope
+                            || old.goal.target.kind != goal.goal.target.kind
+                            || old.goal.target.reference != goal.goal.target.reference)
+                })
+            {
+                view.validity = Validity::NeedsReview;
+                view.next_action = "核对原人工退回对新版范围的影响并记录新决定".into();
+            }
         }
     }
     view
@@ -3394,67 +3910,102 @@ fn ready_for_confirmation(stage: &StageSummary) -> bool {
             .all(|e| e.outcome != Some(EvidenceOutcome::Failed))
 }
 
-fn current_stage_reports<'a>(
-    records: &'a ProgressRecords,
-    spec: &'a SpecView,
-    goal: &'a GoalRecord,
-    stage: &'a StageSummary,
-) -> impl Iterator<Item = &'a ProgressReportInput> + 'a {
-    main_stage_report(records, spec, Some(goal), stage.stage)
-        .into_iter()
-        .chain(stage.participants.iter().filter_map(|participant| {
-            let id = participant.report_id.as_deref()?;
-            records.reports.iter().find(|report| report.report.id == id)
-        }))
-        .filter(|report| report_validity(records, spec, Some(goal), report) == Validity::Current)
-        .map(|record| &record.report)
-}
-
-fn reused_acceptance_gaps<'a>(
-    records: &ProgressRecords,
-    spec: &SpecView,
-    goal: &'a GoalRecord,
-    stages: &[StageSummary],
-) -> Vec<&'a str> {
-    let acceptance = &goal.goal.acceptance_refs;
-    if acceptance.is_empty()
-        || !records.reports.iter().any(|record| {
-            record.report.goal_version == goal.goal_version
-                && record.report.spec_id == goal.goal.spec_id
-                && reused_report_ids(&record.report).next().is_some()
-        })
-    {
-        return Vec::new();
-    }
-    let reports: Vec<_> = stages
-        .iter()
-        .filter(|stage| {
-            (stage.applicable
-                || goal.goal.target.kind != DeliveryTargetKind::Local
-                    && stage.stage == Stage::Delivery)
-                && matches!(
-                    stage.stage,
-                    Stage::Implementation | Stage::Verification | Stage::Delivery
+fn verified_terminal(records: &ProgressRecords, spec: &SpecView, goal: &GoalRecord) -> bool {
+    let target = &goal.goal.target;
+    let kind = match target.kind {
+        DeliveryTargetKind::Merged => EvidenceKind::Merge,
+        DeliveryTargetKind::Environment => EvidenceKind::Environment,
+        _ => return true,
+    };
+    let reports = records.reports.iter().filter(|record| {
+        let report = &record.report;
+        report.stage == Stage::Delivery
+            && report.spec_id == goal.goal.spec_id
+            && report.progress == Progress::Done
+            && report.evidence.iter().any(|item| {
+                item.kind == kind
+                    && item.outcome == Some(EvidenceOutcome::Passed)
+                    && (kind == EvidenceKind::Merge && report.id.starts_with("remote:merge:")
+                        || kind == EvidenceKind::Environment
+                            && target.reference.as_ref() == Some(&item.reference)
+                            && item
+                                .replay
+                                .as_ref()
+                                .is_some_and(|value| !value.trim().is_empty()))
+            })
+            && report_validity(records, spec, Some(goal), record) == Validity::Current
+    });
+    if kind == EvidenceKind::Environment {
+        return records
+            .reports
+            .iter()
+            .filter(|record| {
+                let report = &record.report;
+                report.spec_id == goal.goal.spec_id
+                    && report.stage == Stage::Delivery
+                    && report_input_validity(records, spec, Some(goal), record, false)
+                        == Validity::Current
+                    && required_project_versions(report, goal, spec)
+                        .into_iter()
+                        .all(|project| {
+                            engineering_validity(records, record, project, true)
+                                == Validity::Current
+                        })
+            })
+            .flat_map(|record| {
+                record
+                    .report
+                    .evidence
+                    .iter()
+                    .filter(|item| {
+                        item.kind == EvidenceKind::Environment
+                            && target.reference.as_ref() == Some(&item.reference)
+                            && item
+                                .replay
+                                .as_ref()
+                                .is_some_and(|value| !value.trim().is_empty())
+                            && matches!(
+                                item.outcome,
+                                Some(EvidenceOutcome::Passed | EvidenceOutcome::Failed)
+                            )
+                    })
+                    .map(move |item| (record, item))
+            })
+            .max_by_key(|(record, item)| {
+                (
+                    ordered_time(&record.recorded_at),
+                    &record.report.id,
+                    item.outcome == Some(EvidenceOutcome::Failed),
                 )
-        })
-        .flat_map(|stage| current_stage_reports(records, spec, goal, stage))
-        .filter(|report| report.progress == Progress::Done)
-        .collect();
-    if !reports
-        .iter()
-        .any(|report| reused_report_ids(report).next().is_some())
-    {
-        return Vec::new();
+            })
+            .is_some_and(|(record, item)| {
+                record.report.progress == Progress::Done
+                    && item.outcome == Some(EvidenceOutcome::Passed)
+            });
     }
-    acceptance
-        .iter()
-        .filter(|reference| {
-            !reports
+    let observed: BTreeSet<_> = reports
+        .flat_map(|record| {
+            record
+                .report
+                .scope_refs
                 .iter()
-                .any(|report| covers_reference(report, reference))
+                .filter_map(|scope| scope.strip_prefix("merged-project:"))
+                .filter(|project| {
+                    engineering_validity(records, record, project, true) == Validity::Current
+                })
         })
-        .map(String::as_str)
-        .collect()
+        .collect();
+    let mut projects: BTreeSet<_> = goal
+        .goal
+        .participants
+        .iter()
+        .filter(|participant| participant.role != ParticipantRole::Spec)
+        .map(|participant| participant.project_id.as_str())
+        .collect();
+    if projects.is_empty() {
+        projects.insert(&spec.record.project_id);
+    }
+    projects.is_subset(&observed)
 }
 
 fn step_progress(
@@ -3493,6 +4044,7 @@ fn step_progress(
                 .filter(|record| {
                     let report = &record.report;
                     report.spec_id == goal.goal.spec_id
+                        && report.targeted_review.is_none()
                         && report.goal_version == goal.goal_version
                         && report.stage == step.stage
                         && report
@@ -3639,16 +4191,26 @@ fn delivery_decisions<'a>(
 }
 
 fn project_one(snapshot: &Snapshot, records: &ProgressRecords, spec: &SpecView) -> ProgressSummary {
+    project_one_with_legacy(snapshot, records, spec, true)
+}
+
+fn project_one_with_legacy(
+    snapshot: &Snapshot,
+    records: &ProgressRecords,
+    spec: &SpecView,
+    opened: bool,
+) -> ProgressSummary {
     if let Some(effective) = shared::effective_decisions(records, spec) {
-        return project_one_with_decisions(snapshot, &effective, spec);
+        return project_one_with_decisions(snapshot, &effective, spec, opened);
     }
-    project_one_with_decisions(snapshot, records, spec)
+    project_one_with_decisions(snapshot, records, spec, opened)
 }
 
 fn project_one_with_decisions(
     snapshot: &Snapshot,
     records: &ProgressRecords,
     spec: &SpecView,
+    opened: bool,
 ) -> ProgressSummary {
     let goal = goal(records, &spec.record.id);
     let cancellation =
@@ -3696,6 +4258,41 @@ fn project_one_with_decisions(
         DeliveryTargetKind::Handoff => verified_handoff(spec, goal, &stages),
         _ => true,
     });
+    let terminal_verified = goal.is_some_and(|goal| verified_terminal(records, spec, goal));
+    let deferred_legacy = !opened
+        && cancellation.is_none()
+        && current_delivery.is_none()
+        && goal
+            .zip(last_delivery.as_ref())
+            .is_some_and(|(goal, decision)| {
+                legacy_automatic_decision(decision)
+                    && decision.confirmation.goal_version == goal.goal_version
+                    && !records.reports.iter().any(|record| {
+                        record.report.spec_id == goal.goal.spec_id
+                            && same_round(records, goal, &record.report.goal_version)
+                            && !is_late_report(records, record)
+                            && ordered_time(&record.recorded_at)
+                                >= ordered_time(&decision.recorded_at)
+                            && (record.report.targeted_review.is_some()
+                                || record.report.evidence.iter().any(|proof| {
+                                    matches!(
+                                        proof.outcome,
+                                        Some(EvidenceOutcome::Passed | EvidenceOutcome::Failed)
+                                    ) && (proof.replay.is_some()
+                                        || !proof.acceptance_refs.is_empty())
+                                }))
+                    })
+            });
+    let acceptance = goal
+        .filter(|_| !deferred_legacy)
+        .and_then(|goal| acceptance::coverage(records, spec, goal));
+    let acceptance_complete = acceptance.as_ref().is_none_or(AcceptanceCoverage::complete);
+    let targeted_reviews = goal
+        .map(|goal| review::summaries(records, spec, goal))
+        .unwrap_or_default();
+    let review_gap = targeted_reviews
+        .iter()
+        .find(|review| review.review.state.blocks_completion());
     let target_pending =
         goal.is_some_and(|goal| goal.goal.target.kind == DeliveryTargetKind::Pending);
     let retains_manual_completion = accepted.is_some() && !corrected && !target_pending;
@@ -3758,16 +4355,39 @@ fn project_one_with_decisions(
             delivery.blocker = "用户已退回本次目标结果，请由原 Agent 继续处理".into();
         }
     }
-    if let Some(goal) = goal {
-        let missing = reused_acceptance_gaps(records, spec, goal, &stages);
-        if !missing.is_empty()
-            && let Some(delivery) = stages
-                .iter_mut()
-                .find(|stage| stage.stage == Stage::Delivery)
-        {
+    let legacy_completion = last_delivery
+        .as_ref()
+        .is_some_and(legacy_automatic_decision)
+        && current_delivery.is_none()
+        && stages.iter().any(|stage| {
+            stage.stage == Stage::Delivery
+                && stage
+                    .confirmation
+                    .as_ref()
+                    .is_some_and(legacy_automatic_decision)
+        });
+    if let Some(delivery) = stages
+        .iter_mut()
+        .find(|stage| stage.stage == Stage::Delivery)
+        && current_delivery.is_none()
+        && !deferred_legacy
+    {
+        if let Some(coverage) = acceptance.as_ref().filter(|coverage| !coverage.complete()) {
+            let gap = if legacy_completion {
+                Validity::NeedsReview
+            } else {
+                Validity::Unverified
+            };
+            delivery.validity = aggregate_validity([delivery.validity, gap].into_iter());
+            delivery.next_action = coverage.next_action();
+        } else if let Some(review) = review_gap {
             delivery.validity =
                 aggregate_validity([delivery.validity, Validity::Unverified].into_iter());
-            delivery.next_action = format!("补齐本轮尚未覆盖的验收项：{}", missing.join("、"));
+            delivery.next_action = format!("处理定向审查 {}", review.review.entries.join("、"));
+        } else if !terminal_verified && goal.is_some() {
+            delivery.validity =
+                aggregate_validity([delivery.validity, Validity::Unverified].into_iter());
+            delivery.next_action = "取得与本轮候选及目标一致的实际合并或环境验收结果".into();
         }
     }
     if let Some(decision) = current_delivery
@@ -3806,11 +4426,13 @@ fn project_one_with_decisions(
     let steps = goal
         .map(|goal| step_progress(records, spec, goal, &stages))
         .unwrap_or_default();
-    let auto_delivery_ready = can_automate
+    let stages_ready = can_automate
         && target_ready_to_confirm
         && automatic_delivery_ready(&stages)
         && steps.iter().all(StepProgress::verified);
-    let mut retains_completion = retains_manual_completion;
+    let auto_delivery_ready =
+        stages_ready && terminal_verified && acceptance_complete && review_gap.is_none();
+    let mut retains_completion = retains_manual_completion || deferred_legacy;
     if current_delivery.is_none()
         && let Some(stage) = stages
             .iter_mut()
@@ -3820,7 +4442,7 @@ fn project_one_with_decisions(
             .as_ref()
             .is_some_and(|d| d.origin == DecisionOrigin::Automatic)
     {
-        if auto_delivery_ready {
+        if auto_delivery_ready || deferred_legacy {
             retains_completion = true;
             stage.next_action.clear();
         } else {
@@ -3854,9 +4476,7 @@ fn project_one_with_decisions(
                                 && spec.content.artifact_digest.as_deref()
                                     == Some(goal.goal.spec_digest.as_str())))
                 }
-                Stage::Verification => {
-                    stage.progress == Progress::Done || goal.goal.acceptance_refs.is_empty()
-                }
+                Stage::Verification => acceptance_complete && review_gap.is_none(),
                 Stage::Delivery => auto_delivery_ready,
                 _ => false,
             };
@@ -3948,6 +4568,16 @@ fn project_one_with_decisions(
     if material_review || accepted_material_changed {
         attention.insert("needsReview".into());
     }
+    if !acceptance_complete && cancellation.is_none() && !retains_manual_completion {
+        attention.insert(
+            if legacy_completion {
+                "needsReview"
+            } else {
+                "unverified"
+            }
+            .into(),
+        );
+    }
     if retains_completion {
         active_stages = stages
             .iter()
@@ -4029,6 +4659,8 @@ fn project_one_with_decisions(
         },
         status,
         completion,
+        acceptance,
+        targeted_reviews,
         validity,
         attention: attention.into_iter().collect(),
         summary: if goal.is_none() {

@@ -1015,11 +1015,15 @@ fn prompt(
 struct FileScope<'a> {
     project_root: &'a Path,
     session_cwd: &'a Path,
+    backup: bool,
 }
 
 struct FileAccess<'a> {
     projects: Projects,
     project_id: &'a str,
+    profile: &'a Path,
+    excluded: &'a [PathBuf],
+    progress_reply: std::cell::RefCell<Option<Value>>,
 }
 
 fn denied(code: &str, message: &str) -> YssError {
@@ -1027,6 +1031,21 @@ fn denied(code: &str, message: &str) -> YssError {
 }
 
 impl FileScope<'_> {
+    fn progress_path(self, value: &Value) -> bool {
+        self.backup
+            && value.as_str().is_some_and(|value| {
+                let path = Path::new(value);
+                let relative = if path.is_absolute() {
+                    path.strip_prefix(self.session_cwd).ok()
+                } else {
+                    Some(path)
+                };
+                relative.is_some_and(|path| {
+                    path == Path::new(super::super::quality_loop::GROK_PROGRESS_PATH)
+                })
+            })
+    }
+
     fn supports(frame: &Value, session: &str) -> bool {
         frame["params"]["sessionId"] == session
             && matches!(
@@ -1088,10 +1107,12 @@ impl FileScope<'_> {
                 _ => return Err(denied("permission_denied", "工具不在本轮授权范围内。")),
             };
             let files = files.ok_or_else(read_only)?;
-            let path = self.relative(&tool_meta(tool)["input"]["path"])?;
-            let target = files.target(&path)?;
-            if !reading && target.mode() != ProjectMode::Edit {
-                return Err(read_only());
+            let path = &tool_meta(tool)["input"]["path"];
+            if !self.progress_path(path) {
+                let target = files.target(&self.relative(path)?)?;
+                if !reading && target.mode() != ProjectMode::Edit {
+                    return Err(read_only());
+                }
             }
             option("allow_once").ok_or_else(|| {
                 denied(
@@ -1134,6 +1155,9 @@ impl FileScope<'_> {
         let result = (|| -> Result<Value> {
             cancel.check()?;
             let files = files.ok_or_else(read_only)?;
+            if self.progress_path(&params["path"]) {
+                return files.progress(output.context, operation, &params["content"]);
+            }
             let target = files.target(path.as_ref().map_err(Clone::clone)?)?;
             target.check_baseline(cancel)?;
             if operation == "write" {
@@ -1143,7 +1167,12 @@ impl FileScope<'_> {
                 let content = params["content"]
                     .as_str()
                     .ok_or_else(|| denied("invalid_content", "文件操作缺少写入内容。"))?;
-                let (_, digest) = target.write(content.to_owned(), cancel)?;
+                let (_, digest) = crate::workbench::quality_loop::write_with_host_guard(
+                    output.context,
+                    target.project_id,
+                    &target.display(),
+                    || target.write(content.to_owned(), cancel),
+                )?;
                 if let Some((project, review_path)) = files.projects.review_location(&target) {
                     committed_write = Some(json!({
                         "projectId":project,"path":review_path,"afterDigest":digest
@@ -1205,6 +1234,34 @@ fn read_only() -> YssError {
 }
 
 impl FileAccess<'_> {
+    fn progress(&self, context: &JobContext, operation: &str, content: &Value) -> Result<Value> {
+        use super::super::quality_loop::{self, AgentReport};
+        if operation == "write" {
+            let request = content
+                .as_str()
+                .filter(|text| text.len() <= 512 * 1024)
+                .ok_or_else(|| denied("invalid_content", "本地复验请求须为 JSON 文本"))?;
+            let request = serde_json::from_str(request).map_err(|error| {
+                denied("invalid_content", &format!("本地复验请求无效，{error}"))
+            })?;
+            let result = quality_loop::backup_exchange(
+                context,
+                &self.projects,
+                self.profile,
+                self.excluded,
+                request,
+            )?;
+            self.progress_reply.replace(Some(result));
+            return Ok(json!({}));
+        }
+        let cached = self.progress_reply.borrow();
+        let result = match cached.as_ref() {
+            Some(result) => result.clone(),
+            None => quality_loop::report(context, AgentReport::Read)?,
+        };
+        Ok(json!({"content":result.to_string()}))
+    }
+
     fn target(&self, path: &RelPath) -> Result<Location<'_>> {
         self.projects.locate(Some(self.project_id), path.as_str())
     }
@@ -1272,6 +1329,9 @@ pub(super) fn run(
     let file_scope = FileScope {
         project_root,
         session_cwd: &cwd,
+        backup: super::super::quality_loop::job_scope(context)?
+            .0
+            .is_some_and(|work| work.is_backup()),
     };
     let mode = files.map(|(_, _, mode)| mode);
     let files = files
@@ -1287,6 +1347,9 @@ pub(super) fn run(
             .map(|projects| FileAccess {
                 projects,
                 project_id,
+                profile: runtime.installation.profile(),
+                excluded,
+                progress_reply: std::cell::RefCell::new(None),
             })
         })
         .transpose()?;

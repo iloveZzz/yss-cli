@@ -215,6 +215,7 @@ pub(super) struct Projection {
     version: String,
     source_versions: BTreeMap<String, String>,
     spec_versions: BTreeMap<String, String>,
+    active_goal_spec_ids: Vec<String>,
     input_versions: String,
     overview: Overview,
 }
@@ -223,6 +224,16 @@ impl Projection {
     fn spec_detail(&self, spec: &SpecView, spec_version: &str) -> SpecDetail {
         let snapshot = &self.snapshot;
         let id = &spec.record.id;
+        let mut spec = spec.clone();
+        if spec.progress.as_ref().is_some_and(|summary| {
+            summary.acceptance.is_none()
+                && summary
+                    .last_delivery
+                    .as_ref()
+                    .is_some_and(progress::legacy_automatic_decision)
+        }) {
+            spec.progress = Some(progress::project_opened_spec(snapshot, &spec));
+        }
         SpecDetail {
             snapshot: Snapshot {
                 progress_records: progress::ProgressRecords::default(),
@@ -234,7 +245,7 @@ impl Projection {
                 revision: snapshot.revision,
                 read_at: snapshot.read_at.clone(),
                 projects: snapshot.projects.clone(),
-                specs: vec![spec.clone()],
+                specs: vec![spec],
                 history: Vec::new(),
                 tasks: snapshot
                     .tasks
@@ -338,6 +349,12 @@ pub(super) fn build(inputs: ReadInputs, cancel: &Cancellation) -> Result<Project
         &input_versions,
     ))?;
     let overview = overview(&snapshot, None)?;
+    let active_goal_spec_ids = snapshot
+        .progress
+        .iter()
+        .filter(|(_, progress)| progress.goal.is_some() && !query::is_closed(progress.status))
+        .map(|(id, _)| id.clone())
+        .collect();
     Ok(Projection {
         stamp,
         observation_id,
@@ -345,6 +362,7 @@ pub(super) fn build(inputs: ReadInputs, cancel: &Cancellation) -> Result<Project
         version,
         source_versions,
         spec_versions,
+        active_goal_spec_ids,
         input_versions,
         overview,
         next_review_at,
@@ -819,6 +837,7 @@ impl ReadStatus {
             "agentQueueVersions": self.activity.agent_queue_versions,
             "jobsVersion": self.activity.jobs.version,
             "projectionVersion": projection.map(|view| &view.version),
+            "activeGoalSpecIds": projection.map(|view| &view.active_goal_spec_ids),
             "projectionRevision": projection.map(|view| view.snapshot.revision),
             "projectionObservationId": projection.map(|view| view.observation_id),
             "failedObservationId": self.failed_observation_id,
@@ -1273,6 +1292,9 @@ fn compact_progress(progress: &ProgressSummary) -> Value {
         "evidenceDigest": progress.evidence_digest,
         "hasOverride": progress.has_override,
         "materialReview": progress.material_review,
+        "acceptance": progress.acceptance,
+        "targetedReviews": progress.targeted_reviews,
+        "completion": progress.completion,
         "activeStages": progress.active_stages,
         "lastDelivery": progress.last_delivery.as_ref().map(|decision| json!({ "recordedAt": decision.recorded_at })),
         "stages": progress.stages.iter().map(|stage| json!({ "stage": stage.stage, "progress": stage.progress })).collect::<Vec<_>>(),

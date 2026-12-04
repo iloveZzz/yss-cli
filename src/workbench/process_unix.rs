@@ -51,6 +51,42 @@ fn pid_absent(pid: i32) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+fn pid_exited(pid: libc::pid_t) -> bool {
+    if pid_absent(pid) {
+        return true;
+    }
+    // XNU's KERN_PROC_PID exposes zombies through kinfo_proc even when
+    // proc_pidinfo cannot read them. Its ABI starts with this extern_proc prefix.
+    #[repr(C)]
+    struct ProcessStatus {
+        start: libc::timeval,
+        vmspace: *mut libc::c_void,
+        signal_actions: *mut libc::c_void,
+        flags: libc::c_int,
+        status: libc::c_char,
+        pid: libc::pid_t,
+    }
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+    let mut buffer = [0u8; 4096];
+    let mut size = buffer.len();
+    let result = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as u32,
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result != 0 || size < std::mem::size_of::<ProcessStatus>() || size > buffer.len() {
+        return false;
+    }
+    let process = unsafe { buffer.as_ptr().cast::<ProcessStatus>().read_unaligned() };
+    process.pid == pid && process.status == libc::SZOMB as libc::c_char
+}
+
+#[cfg(target_os = "macos")]
 fn scoped(scope: &str) -> ScopeScan {
     // PROC_UID_ONLY from sys/proc_info.h filters on effective UID. Querying
     // all PIDs would mix inaccessible system processes with this account's.
@@ -98,7 +134,7 @@ fn scoped(scope: &str) -> ScopeScan {
     };
     for pid in pids.into_iter().filter(|pid| *pid > 0) {
         let Some(info) = bsd_info(pid as u32) else {
-            scan.complete &= pid_absent(pid);
+            scan.complete &= pid_exited(pid);
             continue;
         };
         if info.pbi_uid != uid || info.pbi_status == libc::SZOMB {
@@ -127,7 +163,7 @@ fn scoped(scope: &str) -> ScopeScan {
                         || current.pbi_uid != uid
                         || (current.pbi_start_tvsec, current.pbi_start_tvusec) != before.start
                 }
-                None => pid_absent(pid),
+                None => pid_exited(pid),
             };
             continue;
         }

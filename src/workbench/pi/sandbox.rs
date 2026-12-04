@@ -374,6 +374,7 @@ impl Sandbox {
         projects: &Projects,
         unselected_projects: &[PathBuf],
         target_scoped: bool,
+        read_only_workspace: bool,
         cancel: &Cancellation,
     ) -> Result<Self> {
         let roots: BTreeMap<_, _> = projects
@@ -408,7 +409,14 @@ impl Sandbox {
             .collect();
         let tools = Toolchain::discover(excluded, pi_config)?;
         let paths: Vec<_> = roots.keys().cloned().collect();
-        let mut sandbox = Self::build(private, &paths, boundaries, tools, target_scoped)?;
+        let mut sandbox = Self::build(
+            private,
+            &paths,
+            boundaries,
+            tools,
+            target_scoped,
+            read_only_workspace,
+        )?;
         sandbox.roots = roots;
         Ok(sandbox)
     }
@@ -419,7 +427,9 @@ impl Sandbox {
         boundaries: WorkspaceBoundaries,
         toolchain: Toolchain,
         target_scoped: bool,
+        read_only_workspace: bool,
     ) -> Result<Self> {
+        let target_scoped = target_scoped && !read_only_workspace;
         let scratch = private.path().join("scratch");
         private_dir(&scratch)?;
         let mut profile = POLICY.to_owned();
@@ -453,7 +463,7 @@ impl Sandbox {
             parameter(
                 &mut profile,
                 &mut parameters,
-                if target_scoped {
+                if target_scoped || read_only_workspace {
                     ALLOW_READ
                 } else {
                     "(allow file-read* file-write* file-map-executable (subpath $PATH)) (deny file-write* (literal $PATH))"
@@ -473,6 +483,16 @@ impl Sandbox {
 (deny file-write* (literal (param "TARGET_ROOT")))
 "#,
             );
+        }
+        if read_only_workspace {
+            for path in roots {
+                parameter(
+                    &mut profile,
+                    &mut parameters,
+                    "(deny file-write* (subpath $PATH))",
+                    path,
+                );
+            }
         }
         for path in &boundaries.unselected {
             let outside = path_parameter(&mut parameters, path);
@@ -790,6 +810,7 @@ pub(super) fn probe(cancel: &Cancellation) -> Result<()> {
         },
         toolchain,
         true,
+        false,
     )?;
     sandbox.roots = root_ids;
     let probe = r#"

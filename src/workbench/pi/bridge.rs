@@ -45,8 +45,13 @@ const COMMAND_STDERR_LIMIT: usize = 64 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Access {
-    ReadWrite { shared_lifecycle: bool },
+    ReadWrite {
+        shared_lifecycle: bool,
+        local_lifecycle: bool,
+    },
     ReadOnly,
+    QualityRepair,
+    QualityReview,
     NativeFork,
     BotReadOnly,
     BotReadWrite,
@@ -57,13 +62,26 @@ impl Access {
         matches!(
             self,
             Self::ReadWrite {
-                shared_lifecycle: true
+                shared_lifecycle: true,
+                ..
             }
         )
     }
 
     fn bot(self) -> bool {
         matches!(self, Self::BotReadOnly | Self::BotReadWrite)
+    }
+
+    fn local_lifecycle(self) -> bool {
+        matches!(
+            self,
+            Self::QualityRepair
+                | Self::QualityReview
+                | Self::ReadWrite {
+                    local_lifecycle: true,
+                    ..
+                }
+        )
     }
 }
 
@@ -487,6 +505,9 @@ enum Operation {
     SpecLifecycle {
         payload: Value,
     },
+    LocalSpecProgress {
+        payload: crate::workbench::quality_loop::AgentReport,
+    },
     ReportContext {
         used_tokens: Option<u64>,
         context_window: u64,
@@ -822,11 +843,14 @@ fn ready_response(tools: &[String], access: Access, commands: bool) -> Result<Va
         } else {
             "ask_spec_question"
         });
-        if matches!(access, Access::ReadWrite { .. }) || access.bot() {
+        if matches!(access, Access::ReadWrite { .. } | Access::QualityRepair) || access.bot() {
             expected.extend(["write", "edit"]);
         }
         if access.shared_lifecycle() {
             expected.insert("spec_lifecycle");
+        }
+        if access.local_lifecycle() {
+            expected.insert("local_spec_progress");
         }
         if commands {
             expected.insert("bash");
@@ -975,6 +999,16 @@ impl Broker {
                     payload,
                 )?
             }
+            Operation::LocalSpecProgress { payload } => {
+                if !self.access.local_lifecycle() {
+                    return Err(invalid("本轮未授权本地验收上报"));
+                }
+                serde_json::to_string(&crate::workbench::quality_loop::report(
+                    &self.context,
+                    payload,
+                )?)
+                .map_err(|_| invalid("本地验收回执编码失败"))?
+            }
             Operation::UpdatePlan { mut steps } => self.control_call(id, "update_plan", || {
                 for step in &mut steps {
                     step.title = step.title.trim().into();
@@ -1033,11 +1067,12 @@ impl Broker {
             }
             Operation::Write { location, content } => {
                 self.file_call(id, "write", "写入", &location, |target| {
-                    if self.access == Access::BotReadOnly {
+                    if matches!(self.access, Access::BotReadOnly | Access::QualityReview) {
                         return Err(invalid("本轮工程只读，写入已拒绝")
                             .context("piErrorCode", "permission_denied"));
                     }
-                    let change = target.write(content, cancel)?;
+                    let change =
+                        self.with_quality_write(target, || target.write(content, cancel))?;
                     Ok(("已写入原工程文件".into(), Some(change)))
                 })?
             }
@@ -1046,11 +1081,12 @@ impl Broker {
                 old_text,
                 new_text,
             } => self.file_call(id, "edit", "编辑", &location, |target| {
-                if self.access == Access::BotReadOnly {
+                if matches!(self.access, Access::BotReadOnly | Access::QualityReview) {
                     return Err(invalid("本轮工程只读，编辑已拒绝")
                         .context("piErrorCode", "permission_denied"));
                 }
-                let change = target.edit(&old_text, &new_text, cancel)?;
+                let change =
+                    self.with_quality_write(target, || target.edit(&old_text, &new_text, cancel))?;
                 Ok(("已编辑原工程文件".into(), Some(change)))
             })?,
             Operation::Bash { location, command } => {
@@ -1201,6 +1237,25 @@ impl Broker {
         }
         let _ = self.context.emit("piTool", event);
         error.context("piDisplayPath", display_path)
+    }
+
+    fn with_quality_write<T>(
+        &self,
+        target: &ProjectLocation<'_>,
+        write: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        if self.access != Access::QualityRepair {
+            return write();
+        }
+        let (work, _) = crate::workbench::quality_loop::job_scope(&self.context)?;
+        let work = work.ok_or_else(|| invalid("自动修复作业缺少工程写入授权"))?;
+        crate::workbench::quality_loop::write_file(
+            &self.context,
+            &work,
+            target.project_id,
+            &target.display(),
+            write,
+        )
     }
 
     fn prepare_command(&self, location: &Location, command: &str) -> Result<ProjectLocation<'_>> {

@@ -16,6 +16,16 @@ pub(in crate::workbench) fn start_async(
     start(manager, request, fingerprint, false)
 }
 
+pub(in crate::workbench) fn start_quality(
+    manager: Arc<JobManager>,
+    mut request: AgentStartRequest,
+    work: crate::workbench::quality_loop::Work,
+) -> Result<JobRecord> {
+    let fingerprint = crate::workbench::api::job_fingerprint("/api/agent/start", &json!(request))?;
+    request.quality_work = Some(work);
+    start(manager, request, fingerprint, false)
+}
+
 pub(super) fn start_queued(
     manager: Arc<JobManager>,
     request: AgentStartRequest,
@@ -60,6 +70,10 @@ fn start(
         },
         move |store, job| {
             validate_start_request(&validation, queued)?;
+            if let Some(work) = &validation.quality_work {
+                crate::workbench::quality_loop::verify_dispatch(store, work, &Cancellation::new())?;
+                job.quality_work = Some(work.clone());
+            }
             let prior = run_id.as_deref().map(|id| load(store, id)).transpose()?;
             let host = validation.selected_host(prior.as_ref());
             if let Some(prior) = &prior {
@@ -291,6 +305,15 @@ fn prepare(
         if queued || request.goal_expectation.is_some() {
             request.verify_goal(&mut store, None, queued)?;
         }
+        if let Some(digest) = request.local_acceptance_spec_digest.clone() {
+            crate::workbench::quality_loop::begin(
+                &mut store,
+                &mut request,
+                digest,
+                &context.id,
+                &context.cancel,
+            )?;
+        }
         let target = capture_target(&mut store, &mut request)?;
         let fork = native_fork::capture_expected(&mut store, &request, &target.projects)?;
         (
@@ -412,7 +435,7 @@ fn prepare(
     } else {
         Vec::new()
     };
-    let (stamp, binding) = if host != AgentHost::Pi {
+    let (stamp, binding) = if host != AgentHost::Pi && request.quality_work.is_none() {
         let mut store = lock_store(&context.store)?;
         store.capture_read_records(&[])?;
         (store.projection_stamp(), None)
@@ -439,8 +462,16 @@ fn prepare(
             progress_agent::select_snapshot_binding(
                 &snapshot,
                 &target.spec.id,
-                request.lifecycle_stage,
-                request.expected_goal_version.as_deref(),
+                request
+                    .quality_work
+                    .as_ref()
+                    .map(|_| Stage::Verification)
+                    .or(request.lifecycle_stage),
+                request
+                    .quality_work
+                    .as_ref()
+                    .map(crate::workbench::quality_loop::Work::goal_version)
+                    .or(request.expected_goal_version.as_deref()),
                 request.goal_expectation.as_ref(),
             )?
         };

@@ -29,6 +29,8 @@ import ProgressConfirmation from './ProgressConfirmation.vue'
 import LifecycleProgressHistory from './LifecycleProgressHistory.vue'
 import LifecycleRunActivities from './LifecycleRunActivities.vue'
 import LifecycleGoalCancel from './LifecycleGoalCancel.vue'
+import LocalQualityLoop from './LocalQualityLoop.vue'
+import ResearchSources from './ResearchSources.vue'
 import { useLifecycleGoalChange } from '../hooks/useLifecycleGoalChange'
 const { reveal } = useWorkbenchFeedback()
 const props = defineProps<{
@@ -182,10 +184,11 @@ async function reconcile() {
       </div>
       <div class="inline-actions">
         <LifecycleReportForm
-          v-if="writable && progress?.goal && !ended"
+          v-if="writable && sourceUsable && !waitingForSharedGoal && !ended"
           :spec-id="specId"
           :project-id="projectId"
-          :goal="progress.goal"
+          :goal="progress?.goal ?? undefined"
+          :spec-digest="specDigest"
           :initial-stage="selectedStage"
           :disabled="busy"
           @saved="emit('saved')"
@@ -205,7 +208,7 @@ async function reconcile() {
             v-if="sourceUsable && progress && !progress.remoteIssue"
             type="button" variant="outline" :disabled="busy" @click="openGoal(false)"
           >
-            {{ progress.goal ? '编辑交付目标' : '录入交付目标' }}
+            {{ progress.goal?.target.kind === 'pending' ? '明确交付终点' : progress.goal ? '编辑交付目标' : '录入交付目标' }}
           </Button>
           <Button v-if="canCancel" type="button" variant="outline" :disabled="busy" @click="cancelOpen = true">
             取消本轮
@@ -226,6 +229,9 @@ async function reconcile() {
       </div>
     </div>
     <p role="status" :class="{ notice: change.notice.value }">{{ change.notice.value }}</p>
+    <LocalQualityLoop v-if="progress?.goalVersion && !progress.remoteIssue"
+      :spec-id="specId" :goal-version="progress.goalVersion" :writable="writable && progress.status !== 'canceled'" />
+    <ResearchSources :project-id="projectId" :spec-id="specId" :writable="writable" />
     <div v-if="progress?.cancellation" class="notice warning">
       <strong>已取消 · {{ dateLabel(progress.cancellation.recordedAt) }}</strong>
       <p class="preserve-lines">{{ progress.cancellation.reason }}</p>
@@ -425,6 +431,7 @@ async function reconcile() {
       :spec-id="specId"
       :goal-version="progress?.goalVersion ?? null"
       :round-id="progress?.roundId"
+      @current-round="focusGoalStatus()?.focus()"
     />
     <LifecycleGoalForm
       v-model="goalOpen"

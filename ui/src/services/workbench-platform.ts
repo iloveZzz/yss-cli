@@ -687,6 +687,7 @@ export interface SourceState {
   revision: number
   sourceVersions: Record<string, string>
   projectionVersion?: string | null
+  activeGoalSpecIds?: string[] | null
   projectionRevision?: number | null
   projectionObservationId?: number | null
   failedObservationId?: number | null

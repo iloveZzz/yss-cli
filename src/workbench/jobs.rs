@@ -41,6 +41,8 @@ pub struct JobRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_started_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) quality_work: Option<super::quality_loop::Work>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pi_phase: Option<PiPhase>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pi_phase_at: Option<String>,
@@ -1120,6 +1122,7 @@ impl JobManager {
             agent_handoff_source: None,
             handoff_submitted: None,
             agent_started_at: None,
+            quality_work: None,
             pi_phase: None,
             pi_phase_at: None,
             local_project_task,

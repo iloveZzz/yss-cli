@@ -22,6 +22,7 @@ const copyError = shallowRef('')
 const copying = shallowRef(false)
 const notice = shallowRef('')
 const expanded = shallowRef(false)
+const manualCopy = shallowRef(false)
 const rawText = useTemplateRef<InstanceType<typeof Textarea>>('rawText')
 let generation = 0
 onBeforeUnmount(() => {
@@ -55,7 +56,10 @@ async function readLatest(specId: string) {
 async function load(reset = true) {
   const own = ++generation
   request.value = undefined
-  if (reset) expanded.value = false
+  if (reset) {
+    expanded.value = false
+    manualCopy.value = false
+  }
   error.value = copyError.value = notice.value = ''
   copying.value = false
   if (!open.value) return
@@ -97,12 +101,12 @@ async function copy() {
       if (own === generation && request.value === latest) notice.value = updateNotice + '已复制最新的完整续办文本。'
     } catch {
       if (own !== generation || request.value !== latest) return
-      expanded.value = true
+      manualCopy.value = true
       await nextTick()
       if (own !== generation || request.value !== latest) return
       rawText.value?.focus()
       rawText.value?.select()
-      notice.value = updateNotice + '已选中最新的完整原文，请手动复制。'
+      notice.value = updateNotice + '无法访问剪贴板。请手动复制已展开的最新原文。'
     }
   } catch (cause) {
     if (own !== generation) return
@@ -143,14 +147,14 @@ async function copy() {
             </article>
           </section>
           <QuestionHistory :entries="request.history ?? []" title="历史原文" show-question-id />
-          <Collapsible v-model:open="expanded">
+          <Collapsible v-if="!manualCopy" v-model:open="expanded">
             <CollapsibleTrigger>查看完整原文</CollapsibleTrigger>
             <CollapsibleContent>
-              <Textarea ref="rawText" :model-value="request.text" readonly rows="12" aria-label="完整续办文本" />
+              <Textarea :model-value="request.text" readonly rows="12" aria-label="完整续办文本" />
             </CollapsibleContent>
           </Collapsible>
         </template>
-        <Textarea v-else ref="rawText" :model-value="request.text" readonly rows="15" aria-label="完整续办文本" />
+        <Textarea v-if="manualCopy || !request.questions" ref="rawText" :model-value="request.text" readonly :rows="request.questions ? 12 : 15" aria-label="完整续办文本" />
       </template>
       <p role="status" :class="{ 'sr-only': !notice }">{{ notice }}</p>
       <Alert v-if="copyError" role="alert" class="notice error">{{ copyError }}</Alert>

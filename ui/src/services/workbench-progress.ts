@@ -96,6 +96,8 @@ export interface LifecycleGoalInput {
   stages: StageScope[]
   participants: Participant[]
   acceptanceRefs: string[]
+  acceptanceSignoffs?: string[]
+  acceptanceExclusions?: { reference: string; reason: string; source: string }[]
   steps?: ExecutionStep[]
   specDigest: string
 }
@@ -123,12 +125,16 @@ export interface Evidence {
   label: string
   reference: string
   outcome?: 'passed' | 'failed' | 'observed' | null
+  acceptanceRefs?: string[]
+  replay?: string
+  resolvesFailures?: { reportId: string; disposition: "repaired" | "inapplicable"; reason: string }[]
 }
 export interface ProgressReportInput {
   id: string
   specId: string
   goalVersion: string
   specDigest: string
+  targetedReview?: TargetedReview
   stage: Stage
   projectId?: string | null
   role: ParticipantRole
@@ -149,12 +155,22 @@ export interface ReportRecord extends ProgressReportInput {
 export interface ProgressHistory {
   goals: GoalRecord[]
   roundIds?: Record<string, string>
+  historicalReviews?: HistoricalReview[]
   reports: ReportRecord[]
   overrides: OverrideRecord[]
   decisions: DecisionRecord[]
   cancellations?: GoalCancellation[]
   reopens?: { specId: string; goalVersion: string; previousGoalVersion: string; recordedAt: string }[]
   lateReports?: { specId: string; goalVersion: string; reportId: string; inputLimitations: string[] }[]
+}
+export interface HistoricalReview {
+  goalVersion: string
+  decisionId: string
+  reportId: string
+  acceptanceRef: string
+  confirmedAt: string
+  observedAt: string
+  corrected: boolean
 }
 export interface GoalCancellation {
   specId: string
@@ -171,6 +187,7 @@ export interface ConfirmationInput {
   evidenceDigest: string
   source: string
   decision: 'confirm' | 'reject'
+  acceptanceRefs?: string[]
   expectedRemoteVersion?: string
   sharedReason?: string
 }
@@ -249,6 +266,8 @@ export interface ProgressSummary {
   lastDelivery?: DecisionRecord
   materialReview?: boolean
   completion?: { completed: number; total: number }
+  acceptance?: AcceptanceCoverage | null
+  targetedReviews?: ReviewSummary[]
   cancellation?: GoalCancellation
   goal: GoalRecord | null
   goalVersion: string | null
@@ -267,12 +286,44 @@ export interface ProgressSummary {
   hasOverride: boolean
   conflicts: string[]
 }
+export interface TargetedReview {
+  id: string
+  entries: string[]
+  state: 'pending' | 'clear' | 'needsAttribution' | 'regression' | 'unrelated'
+  observation?: string | null
+  correctsReportId?: string
+}
+export interface ReviewSummary extends TargetedReview {
+  reportId: string
+  observedAt: string
+}
+export interface AcceptanceCoverage {
+  passed: number
+  total: number | null
+  adoptedSourceCurrent?: boolean
+  pendingAdoption?: string[]
+  items: {
+    reference: string
+    status: 'missing' | 'pendingSignoff' | 'passed' | 'failed' | 'rejected' | 'pendingReview'
+    reportId: string | null
+    observedAt: string | null
+    signedBy?: string
+    rejection?: {
+      decisionId: string
+      goalVersion: string
+      recordedAt: string
+      source: string
+      reason?: string
+    }
+  }[]
+}
 export type LifecycleGoalChange =
   | { kind: 'cancelLifecycleGoal'; input: { specId: string; goalVersion: string; reason: string } }
   | { kind: 'reopenLifecycleGoal'; input: { specId: string; goalVersion: string; goal: LifecycleGoalInput } }
 
 export type ProgressAction = LifecycleGoalChange
-  | { kind: 'setLifecycleGoal'; input: LifecycleGoalInput }
+  | { kind: 'beginLifecycleGoal'; input: { specId: string; specDigest: string; stage: Stage; localAcceptance?: boolean } }
+  | { kind: 'setLifecycleGoal'; input: LifecycleGoalInput; baseGoalVersion?: string }
   | { kind: 'reportProgress'; input: ProgressReportInput }
   | { kind: 'confirmProgress'; input: ConfirmationInput }
   | { kind: 'setProgressOverride'; input: OverrideInput }

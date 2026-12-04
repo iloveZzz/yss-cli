@@ -22,7 +22,7 @@ const props = defineProps<{
   target?: DeliveryTarget | null
   reviewTo?: { path: string; query: Record<string, string> }
 }>()
-const completionTitle = '总体进度'
+const completionTitle = '阶段进度'
 const remote = computed(() => props.shared?.summary ?? props.progress?.remoteIssue)
 const result = computed(() => props.shared?.outcome)
 const target = computed(() => {
@@ -61,8 +61,26 @@ const completionPercent = computed(() => {
 const completionLabel = computed(() => {
   const count = completion.value
   if (!count) return '待核实'
-  return props.progress?.status === 'done' && !props.progress.remoteIssue && count.completed === count.total ? '已完成 · 100%' : `已核实 ${count.completed} / ${count.total} 项`
+  return `${count.completed} / ${count.total}`
 })
+const acceptance = computed(() => props.progress?.acceptance)
+const acceptanceLabel = computed(() => {
+  const coverage = acceptance.value
+  return coverage?.total == null ? '覆盖待核对' : `${coverage.passed} / ${coverage.total}`
+})
+const acceptanceIssues = computed(() => acceptance.value?.items.filter((item) => item.status !== 'passed') ?? [])
+const resultText = {
+  passed: '通过', failed: '失败', missing: '缺依据', pendingSignoff: '待业务方签收',
+  rejected: '已人工退回', pendingReview: '验收条件变化，待复核',
+}
+const reviews = computed(() => props.progress?.targetedReviews ?? [])
+const reviewText = {
+  pending: '等待定向审查',
+  clear: '审查已核实',
+  needsAttribution: '归因待核对',
+  regression: '本次回归待修复',
+  unrelated: '与本轮无关',
+}
 </script>
 <template>
   <Card
@@ -114,6 +132,36 @@ const completionLabel = computed(() => {
         class="summary-progress-track"
       />
     </div>
+    <div v-if="acceptance" class="summary-acceptance">
+      <p><strong>必验项</strong> {{ acceptanceLabel }}</p>
+      <p v-if="acceptance.adoptedSourceCurrent === false">显示采用版本的原结果，当前材料待核对。</p>
+      <p v-if="acceptance.pendingAdoption?.length">待采用 {{ acceptance.pendingAdoption.join('、') }}</p>
+      <p v-if="compact && acceptanceIssues.length">
+        {{ acceptanceIssues.slice(0, 2).map((item) => `${item.reference} ${resultText[item.status]}`).join(' · ') }}
+        <template v-if="acceptanceIssues.length > 2"> · 另有 {{ acceptanceIssues.length - 2 }} 项</template>
+      </p>
+      <details v-else-if="!compact && acceptance.items.length" :open="acceptanceIssues.length > 0 || undefined">
+        <summary>逐项验收</summary>
+        <ul>
+          <li v-for="item in acceptance.items" :key="item.reference">
+            <span>{{ item.reference }} · {{ resultText[item.status] }}</span>
+            <small v-if="item.reportId">报告 {{ item.reportId }}</small>
+            <small v-if="item.observedAt">{{ dateLabel(item.observedAt) }}</small>
+            <small v-if="item.signedBy">签收来源 {{ item.signedBy }}</small>
+            <small v-if="item.rejection">
+              退回 {{ item.rejection.source }} · {{ dateLabel(item.rejection.recordedAt) }}
+              <template v-if="item.rejection.reason"> · {{ item.rejection.reason }}</template>
+            </small>
+          </li>
+        </ul>
+      </details>
+    </div>
+    <ul v-if="reviews.length" class="summary-acceptance">
+      <li v-for="review in reviews" :key="review.id">
+        <strong>{{ reviewText[review.state] }}</strong> · {{ review.entries.join('、') }}
+        <small v-if="!compact && review.observation">{{ review.observation }}</small>
+      </li>
+    </ul>
     <dl class="summary-facts">
       <div v-if="progress?.blocker || (!compact && hasGoal)">
         <dt>{{ progress?.remoteIssue ? '本机阻塞' : '阻塞' }}</dt>
@@ -181,6 +229,21 @@ const completionLabel = computed(() => {
   display: grid;
   gap: 6px;
   margin-top: 14px;
+}
+.summary-acceptance {
+  display: grid;
+  gap: 4px;
+  margin-top: 10px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.summary-acceptance ul {
+  margin: 4px 0 0 16px;
+  list-style: disc;
+}
+.summary-acceptance small {
+  margin-inline-start: 0.65rem;
+  color: var(--brand-color-text-secondary);
 }
 .summary-progress-label {
   display: flex;

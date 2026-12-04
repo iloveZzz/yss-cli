@@ -89,7 +89,7 @@ function request(operation, signal, attempt = 0) {
   });
 }
 
-function lifecycleParameters() {
+function lifecycleParameters(local = false) {
   const oneOf = (...values) => Type.Union(values.map((value) => Type.Literal(value)));
   const fields = (properties) => Type.Object(properties, { additionalProperties: false });
   const string = Type.String();
@@ -140,9 +140,29 @@ function lifecycleParameters() {
       label: string,
       reference: string,
       outcome: Type.Optional(oneOf("passed", "failed", "observed")),
+      acceptanceRefs: Type.Optional(refs),
+      replay: optionalText,
+      resolvesFailures: Type.Optional(Type.Array(fields({
+        reportId: string,
+        disposition: oneOf("repaired", "inapplicable"),
+        reason: string,
+      }))),
     }))),
     inputPaths: Type.Optional(Type.Array(fields({ projectId: string, paths: refs, observedDigest: optionalText }))),
+    targetedReview: Type.Optional(fields({
+      id: string,
+      entries: Type.Array(string, { minItems: 1, maxItems: 32 }),
+      state: oneOf("pending", "clear", "needsAttribution", "regression", "unrelated"),
+      observation: optionalText,
+      correctsReportId: optionalText,
+    })),
   });
+  if (local) {
+    return Type.Union([
+      fields({ kind: Type.Literal("read") }),
+      fields({ kind: Type.Literal("report"), input: report }),
+    ]);
+  }
   const version = Type.String({ pattern: "^[1-9][0-9]*$", description: "read 的 lifecycle.version 或上次工单操作回读的顶层 version" });
   return Type.Union([
     fields({ kind: Type.Literal("read") }),
@@ -225,6 +245,11 @@ export default function workbench(pi) {
     if (!bot && !readOnly && process.env.YSS_PI_SHARED_LIFECYCLE === "1") {
       register("spec_lifecycle", "推进 Spec 生命周期", "读取或推进本轮受授权的 GitHub/GitLab 主工单，按实际进展上报，可附凭证。", {
         payload: lifecycleParameters(),
+      });
+    }
+    if (!bot && process.env.YSS_PI_LOCAL_LIFECYCLE === "1") {
+      register("local_spec_progress", "本地验收进展", "读取本轮实际工程候选和原发现，或保存已经取得的逐项实测结果。", {
+        payload: lifecycleParameters(true),
       });
     }
     register("update_plan", "更新计划", "在复杂任务中报告本轮实际步骤。每次提交完整列表，随执行更新状态。", {

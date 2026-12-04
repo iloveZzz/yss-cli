@@ -158,6 +158,8 @@ impl Plan {
             stages: self.stages.clone(),
             participants,
             acceptance_refs: scope.acceptance.clone(),
+            acceptance_exclusions: Vec::new(),
+            acceptance_signoffs: Vec::new(),
             steps,
             spec_digest: scope.adopted.clone(),
         })
@@ -182,7 +184,7 @@ pub(super) fn use_goal(
         }
         super::super::progress::update_shared_goal(snapshot, &records, goal)?
     } else {
-        super::super::progress::prepare_goal(snapshot, &records, goal, &sources::now())?
+        super::super::progress::prepare_goal(snapshot, &records, goal, None, &sources::now())?
     };
     store.write_extensions(&effects)?;
     let records = super::super::progress::load(store)?;

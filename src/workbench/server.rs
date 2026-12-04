@@ -244,6 +244,9 @@ async fn dispatch(server: Server, request: Request) -> Response {
                     tokio::select! {
                         _ = stopping.cancelled() => return None,
                         result = receiver.changed() => result.ok()?,
+                        // Repeat the current revision even when the last update was lost
+                        // and no further write will wake this stream.
+                        _ = tokio::time::sleep(Duration::from_secs(10)) => {},
                     }
                 }
                 if stopping.is_cancelled() {
@@ -855,6 +858,7 @@ pub fn serve(
         let store = Arc::new(Mutex::new(store));
         let jobs = super::jobs::JobManager::new(store.clone())?;
         let queue_dispatch = super::agent::queue::start(jobs.clone(), shutdown.clone())?;
+        let quality_dispatch = super::quality_loop::start(jobs.clone(), shutdown.clone());
         let progress_tracker =
             super::progress_tracking::start(jobs.clone(), cancel.clone(), shutdown.clone());
         let reads = Arc::new(ReadModel::new());
@@ -905,6 +909,7 @@ pub fn serve(
         tracker_shutdown.cancel();
         jobs.shutdown();
         let _ = queue_dispatch.join();
+        let _ = quality_dispatch.join();
         let _ = progress_tracker.join();
         let _ = observer.await;
         let _ = activity_observer.await;
