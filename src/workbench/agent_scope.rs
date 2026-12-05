@@ -1,5 +1,5 @@
 use super::{
-    agent::{self, AgentHost, AgentRun, CommandExecution, ProjectAccess, ProjectMode, native_fork},
+    agent::{self, AgentHost, AgentRun, CommandExecution, ProjectAccess, native_fork},
     agent_protocol::{self, PiModel, ThinkingLevel},
     jobs::{JobRecord, lock_store},
     model::Stage,
@@ -668,11 +668,7 @@ pub(super) fn handoff_preview(
         .latest
         .as_ref()
         .ok_or_else(|| sources::invalid("来源会话已删除"))?;
-    if !matches!(target, AgentHost::Pi | AgentHost::Grok)
-        || !matches!(run.host, AgentHost::Pi | AgentHost::Grok)
-        || run.host == target
-        || run.host != latest.host
-    {
+    if target != AgentHost::Pi || run.host != AgentHost::Grok || run.host != latest.host {
         return Err(sources::invalid("交接须选择与来源不同的 Agent CLI"));
     }
     let jobs = store.records::<JobRecord>("job")?;
@@ -949,10 +945,6 @@ pub(super) fn confirm_handoff(
             }) || grant.expected_head.is_none()
                 || grant.expected_branch.is_none()
         })
-        || (binding.host == AgentHost::Grok
-            && (scope.len() != 1
-                || binding.project_access[0].mode != ProjectMode::Read
-                || binding.command_execution.is_some()))
     {
         return Err(handoff_confirmation_required());
     }

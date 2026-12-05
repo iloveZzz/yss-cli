@@ -390,16 +390,16 @@ pub fn restore(manager: Arc<jobs::JobManager>, request: RestoreRequest) -> Resul
                         error
                     }
                 })?;
-                if let Some((job_id, _)) = restored
-                    .record_entries::<Value>(jobs::GROK_CLEANUP_LEASE)?
-                    .into_iter()
-                    .next()
-                {
-                    return Err(YssError::new(
-                        ErrorCode::RecoveryRequired,
-                        "备份含待核实的 Grok Build 进程收尾记录，请查看来源工作台",
-                    )
-                    .context("jobId", job_id));
+                for kind in [jobs::GROK_CLEANUP_LEASE, jobs::IDLE_ACP_LEASE] {
+                    if let Some((job_id, _)) =
+                        restored.record_entries::<Value>(kind)?.into_iter().next()
+                    {
+                        return Err(YssError::new(
+                            ErrorCode::RecoveryRequired,
+                            "备份含待核实的 Agent ACP 进程收尾记录，请查看来源工作台",
+                        )
+                        .context("jobId", job_id));
+                    }
                 }
                 for mut job in restored.records::<jobs::JobRecord>("job")? {
                     if !job.terminal() {

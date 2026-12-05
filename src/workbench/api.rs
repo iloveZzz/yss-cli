@@ -1,5 +1,5 @@
 use super::{
-    agent, agent_protocol, agent_scope, artifacts, backup, ci_job, drafts, dsh, engineering, grok,
+    agent, agent_protocol, agent_scope, artifacts, backup, ci_job, drafts, dsh, engineering,
     integrations, issues,
     jobs::{self, JobManager},
     merge_requests,
@@ -309,11 +309,11 @@ impl PlatformApi {
         let query = query_values(query);
         if method == "POST" && path == "/api/agent/start" {
             let value: Value = decode(bytes)?;
+            if value["host"] == "grok" {
+                return Err(agent::AgentHost::Grok.execution_error());
+            }
             if query.get("admission").is_some_and(|mode| mode == "async")
-                || matches!(
-                    value.get("host").and_then(Value::as_str),
-                    Some("grok" | "dsh")
-                )
+                || matches!(value.get("host").and_then(Value::as_str), Some("dsh"))
                 || value
                     .get("handoff")
                     .is_some_and(|handoff| !handoff.is_null())
@@ -1133,14 +1133,6 @@ impl PlatformApi {
             ("GET", ["api", "specs", id, "agent-projects"]) => {
                 integrations::agent_projects(&self.jobs.store, id, &self.cancel)?
             }
-            ("POST", ["api", "specs", id, "agent-projects", "grok-edit-default"]) => {
-                integrations::set_grok_edit_preference(
-                    &self.jobs.store,
-                    id,
-                    decode(bytes)?,
-                    &self.cancel,
-                )?
-            }
             ("GET", ["api", "specs", id, "agent-handoff"]) => {
                 let source = agent_scope::ContinuationSource {
                     run_id: query
@@ -1227,13 +1219,6 @@ impl PlatformApi {
                         None,
                         query.get("refresh").is_some_and(|value| value == "1"),
                     )
-                } else if host == agent::AgentHost::Grok {
-                    let models = grok::models(
-                        request_cancel.unwrap_or(&self.cancel),
-                        &protected,
-                        query.get("refresh").is_some_and(|value| value == "1"),
-                    )?;
-                    json!({"models": models})
                 } else {
                     shared_pi_probe("models", &protected, None, || {
                         let models = agent_protocol::available_models(&self.cancel, &protected)?;
@@ -1273,28 +1258,6 @@ impl PlatformApi {
                         status["issue"] = json!("resumeIdentityChanged");
                         status["message"] =
                             json!("DeepSeek Harness 的安装或登录已变化。请从 Spec 新建会话。");
-                    }
-                    status
-                } else if host == agent::AgentHost::Grok {
-                    let mut status = grok::probe(
-                        request_cancel.unwrap_or(&self.cancel),
-                        &protected,
-                        model.as_ref(),
-                        query.get("refresh").is_some_and(|value| value == "1"),
-                    );
-                    status["host"] = json!(host);
-                    let session_identity = status
-                        .as_object_mut()
-                        .and_then(|status| status.remove("sessionIdentity"));
-                    if let Some(expected) = resume_identity
-                        && status["available"] == true
-                        && session_identity.as_ref().and_then(Value::as_str) != Some(&expected)
-                    {
-                        status["available"] = json!(false);
-                        status["issue"] = json!("resumeIdentityChanged");
-                        status["message"] = json!(
-                            "Grok Build 的登录或安装已变化。切回原配置后重新检测，或从 Spec 新建会话。"
-                        );
                     }
                     status
                 } else {

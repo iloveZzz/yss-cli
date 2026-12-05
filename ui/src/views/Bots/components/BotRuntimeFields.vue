@@ -5,7 +5,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { errorMessage } from '@/services/workbench'
 import type { AgentModelOption } from '@/services/workbench-agent'
 import { botHosts, getBotModels, type BotRuntime } from '@/services/workbench-bots'
-import { agentHostLabels, isWorkspaceAgent } from '@/services/workbench-platform'
+import { agentHostLabels, isExecutableAgentHost } from '@/services/workbench-platform'
 import BotModelSelect from './BotModelSelect.vue'
 
 defineProps<{ hostLabel: string; modelLabel: string; disabled?: boolean }>()
@@ -19,6 +19,10 @@ watch([() => runtime.value.host, retry], ([host, attempt], _, cleanup) => {
   cleanup(() => controller.abort())
   models.value = []
   failure.value = ''
+  if (!isExecutableAgentHost(host)) {
+    failure.value = 'Grok Build 已下线，请重新选择 CLI。'
+    return
+  }
   void getBotModels(host, controller.signal, attempt > 0).then(result => {
     if (controller.signal.aborted) return
     models.value = result.models
@@ -29,7 +33,7 @@ watch([() => runtime.value.host, retry], ([host, attempt], _, cleanup) => {
 }, { immediate: true })
 
 function selectHost(host: unknown) {
-  if (isWorkspaceAgent(host) && host !== runtime.value.host) {
+  if (isExecutableAgentHost(host) && host !== runtime.value.host) {
     runtime.value = { host, model: null }
   }
 }
@@ -40,7 +44,7 @@ function selectHost(host: unknown) {
     <div>
       <p class="text-sm font-medium">{{ hostLabel }}</p>
       <Select :model-value="runtime.host" :disabled="disabled" @update:model-value="selectHost">
-        <SelectTrigger :aria-label="hostLabel" class="w-full"><SelectValue /></SelectTrigger>
+        <SelectTrigger :aria-label="hostLabel" class="w-full"><SelectValue placeholder="选择 CLI" /></SelectTrigger>
         <SelectContent>
           <SelectItem v-for="host in botHosts" :key="host" :value="host">{{ agentHostLabels[host] }}</SelectItem>
         </SelectContent>
@@ -50,7 +54,7 @@ function selectHost(host: unknown) {
       <p class="text-sm font-medium">{{ modelLabel }}</p>
       <BotModelSelect v-model="runtime.model" :host="runtime.host" :models="models" :label="modelLabel" :disabled="disabled" />
       <p v-if="failure" class="muted" role="status">
-        {{ failure }} <Button type="button" variant="ghost" size="sm" @click="retry++">重试读取</Button>
+        {{ failure }} <Button v-if="isExecutableAgentHost(runtime.host)" type="button" variant="ghost" size="sm" @click="retry++">重试读取</Button>
       </p>
     </div>
   </div>

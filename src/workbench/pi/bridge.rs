@@ -709,6 +709,18 @@ impl Bridge {
         Ok(())
     }
 
+    pub fn connect_session(&self, descriptor: &Path, reused: bool) -> Result<()> {
+        let body = serde_json::to_vec(&json!({"socket":self.path, "token":self.token}))
+            .map_err(|_| invalid("无法登记本轮 Pi 工具连接"))?;
+        let pending = descriptor.with_extension("pending");
+        std::fs::write(&pending, body)?;
+        std::fs::rename(pending, descriptor)?;
+        if reused {
+            self.ready.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+
     pub fn prompt_cancellation(&self) -> Cancellation {
         self.cancel.clone()
     }

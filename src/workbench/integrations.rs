@@ -21,8 +21,7 @@ use std::{
 
 mod agent_projects;
 pub(super) use agent_projects::{
-    agent_projects, check_home_writes, checkout_origin, repository_key, set_grok_edit_preference,
-    verify_grok_edit,
+    agent_projects, check_home_writes, checkout_origin, repository_key, verify_primary_edit,
 };
 
 fn invalid(message: &str) -> YssError {

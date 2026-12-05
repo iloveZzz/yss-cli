@@ -4,8 +4,8 @@ use crate::{
     fs::unique_id,
     model::RelPath,
     workbench::{
-        agent::ProjectMode, agent_protocol::pi::workspace::Projects, grok::source::protected_name,
-        jobs::JobContext, quality_loop,
+        agent::ProjectMode, agent_protocol::pi::workspace::Projects,
+        agent_workspace::protected_file_name as protected_name, jobs::JobContext, quality_loop,
     },
 };
 use axum::{
@@ -46,16 +46,22 @@ struct Access {
 }
 
 impl EditServer {
+    pub(super) fn listener() -> Result<TcpListener> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        listener.set_nonblocking(true)?;
+        Ok(listener)
+    }
+
     pub(super) fn start(
+        listener: &TcpListener,
         projects: Projects,
         mode: ProjectMode,
         profile: &Path,
         excluded: &[PathBuf],
         context: &JobContext,
     ) -> Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let listener = listener.try_clone()?;
         let port = listener.local_addr()?.port();
-        listener.set_nonblocking(true)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;

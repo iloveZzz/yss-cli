@@ -1,25 +1,19 @@
 <script setup lang="ts">
-import { computed, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import { computed, shallowRef, useId } from 'vue'
 import { Button } from '@/components/ui/button'
 import PiReadiness from '@/components/PiReadiness.vue'
-import GrokReadiness from '@/components/GrokReadiness.vue'
-import { useWorkbenchFeedback } from '@/hooks/useWorkbenchMotion'
 import { stages, type Stage } from '@/services/workbench'
 import type { AgentProject, AgentProjects, ProjectAccessMode } from '@/services/workbench-agent'
 import type { PiCiAttachment, PiCiRecovery } from '../usePiDrafts'
 import PiProjectScope from './PiProjectScope.vue'
 import PiCiJobSettings from './PiCiJobSettings.vue'
 import { piCapabilityLabels, piCommandCapability, piCommandExecutionLabels,
-  type AgentHost, type DshRuntimeStatus, type GrokRuntimeStatus, type PiCommandExecution, type PiModel, type PiRuntimeStatus } from '@/services/workbench-platform'
+  type AgentHost, type DshRuntimeStatus, type PiCommandExecution, type PiModel, type PiRuntimeStatus } from '@/services/workbench-platform'
 
 const props = defineProps<{
   host: AgentHost
-  grokRuntime?: GrokRuntimeStatus
   dshRuntime?: DshRuntimeStatus
-  grokChecking?: boolean
-  grokSessionIssue?: string
-  grokDefaultError?: string
-  grokDefaultNotice?: string
+  checkingRuntime?: boolean
   runtimeReview?: string
   crossHandoff?: boolean
   specId: string
@@ -50,21 +44,14 @@ const blockedReason = defineModel<string>('blockedReason')
 const modelRestrictions = defineModel<Record<string, string>>('modelRestrictions', { required: true })
 const selected = defineModel<string[]>('selected', { required: true })
 const projectModes = defineModel<Record<string, ProjectAccessMode>>('projectModes', { required: true })
-const grokEditDefault = defineModel<boolean>('grokEditDefault', { required: true })
 const ciAttachment = defineModel<PiCiAttachment | undefined>('ciAttachment')
 const ciOpen = shallowRef(!!ciAttachment.value || !!props.ciRecovery)
 const ciId = useId()
 const commandExecution = defineModel<PiCommandExecution>('commandExecution', { required: true })
 const commandId = useId()
 const commandModes = ['sandbox', 'host'] as const
-const grok = computed(() => props.host === 'grok')
-const saveNotice = useTemplateRef<HTMLElement>('save-notice')
-const { reveal } = useWorkbenchFeedback()
-watch(() => props.grokDefaultNotice, (notice) => {
-  if (notice) reveal(saveNotice.value)
-}, { flush: 'post' })
 const dsh = computed(() => props.host === 'dsh')
-const acp = computed(() => grok.value || dsh.value)
+const acp = dsh
 const commandCapabilities = computed(() => {
   const runtime = runtimeStatus.value
   return runtime && !acp.value ? commandModes.map((mode) => ({ mode, ...piCommandCapability(runtime, mode) })) : []
@@ -85,20 +72,11 @@ const ciProjects = computed(() => (props.projectScope?.projects ?? []).filter((p
 
 <template>
   <div class="pi-settings">
-    <section v-if="grok" class="pi-settings-fieldset" aria-label="Grok Build 运行状态">
-      <h3 class="font-semibold">Grok Build</h3>
-      <GrokReadiness :runtime="grokRuntime" :checking="grokChecking"
-        :error="grokSessionIssue ? undefined : blockedReason" :review="grokSessionIssue ? undefined : runtimeReview"
-        :connection-only="!!grokSessionIssue" />
-      <p v-if="grokSessionIssue" class="text-sm text-muted-foreground">{{ grokSessionIssue }}</p>
-      <Button type="button" size="sm" variant="outline" class="justify-self-start"
-        :disabled="busy || grokChecking" @click="emit('recheckRuntime')">重新检查连接</Button>
-    </section>
-    <section v-else-if="dsh" class="pi-settings-fieldset" aria-label="DeepSeek Harness 运行状态">
+    <section v-if="dsh" class="pi-settings-fieldset" aria-label="DeepSeek Harness 运行状态">
       <h3 class="font-semibold">DeepSeek Harness</h3>
-      <p role="status">{{ grokChecking ? '正在检查本机 DeepSeek Harness' : dshRuntime?.message || blockedReason || '等待连接' }}</p>
+      <p role="status">{{ checkingRuntime ? '正在检查本机 DeepSeek Harness' : dshRuntime?.message || blockedReason || '等待连接' }}</p>
       <Button type="button" size="sm" variant="outline" class="justify-self-start"
-        :disabled="busy || grokChecking" @click="emit('recheckRuntime')">重新检查连接</Button>
+        :disabled="busy || checkingRuntime" @click="emit('recheckRuntime')">重新检查连接</Button>
     </section>
     <PiReadiness v-else v-model:ready-model="readyModel" v-model:selected-model="selectedModel"
       v-model:runtime-status="runtimeStatus"
@@ -143,13 +121,6 @@ const ciProjects = computed(() => (props.projectScope?.projects ?? []).filter((p
       :command-execution="commandExecution" :commands-unavailable="commandUnavailable"
       :busy="busy" :read-only="nativeFork || (acp && crossHandoff)" :file-only="acp" :grant-issue="projectGrantIssue" @refresh="emit('refreshProjects')"
       @clear-stale-project-grants="emit('clearStaleProjectGrants')" />
-    <label v-if="grok && !crossHandoff && projectScope?.projects.some(project => project.id === mainId && project.status === 'ready' && project.head && !project.readOnly && !project.homeIdentityMismatch)"
-      class="flex items-center gap-2 text-sm">
-      <input v-model="grokEditDefault" type="checkbox" :disabled="busy || projectBusy" />
-      记住此工程默认可编辑
-    </label>
-    <p v-if="grok && grokDefaultError" role="alert" class="text-sm text-destructive">{{ grokDefaultError }}</p>
-    <p v-else-if="grok && grokDefaultNotice" ref="save-notice" role="status" class="muted text-xs">{{ grokDefaultNotice }}</p>
     <div v-if="!reviewResumeId && !nativeFork && !acp && !crossHandoff && projectScope" class="pi-ci-settings">
       <Button type="button" variant="outline" size="sm" :aria-expanded="ciOpen" :aria-controls="ciId" @click="ciOpen = !ciOpen">
         {{ ciOpen ? '收起 GitLab CI 作业' : ciAttachment ? '查看已附加的 CI 作业' : '选择 GitLab CI 作业' }}

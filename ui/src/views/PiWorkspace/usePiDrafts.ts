@@ -19,11 +19,11 @@ export type DraftText = {
   selected?: string[]
   ciRecovery?: PiCiRecovery
 }
-type RuntimeVerification = { identity: string; model: PiModel }
-type StoredRuntime = { runtimeReview?: string; verifiedGrok?: RuntimeVerification }
+type StoredRuntime = { runtimeReview?: string }
 type StoredDraft = DraftText & StoredRuntime & {
   readProjectIds?: string[]
   primaryReadOnly?: boolean
+  migratedFromGrok?: boolean
   sandboxOnly?: boolean
   editVersion?: string
   stageSelection?: PiDraft['stageSelection']
@@ -48,6 +48,7 @@ export interface PiDraft extends DraftText, StoredRuntime {
   sandboxOnly: boolean
   projectGrants: Record<string, ProjectGrant>
   primaryReadOnly?: boolean
+  migratedFromGrok?: boolean
   ciAttachment?: PiCiAttachment
   error: string
   stageSelection?: { stage: Stage; goalVersion: string } | null
@@ -65,7 +66,7 @@ export interface PendingPiRequest {
 
 type AdmittedDraft = { key: string; text: DraftText; restoreVersion?: string }
 
-type StorageKind = 'draft' | 'pending' | 'admitted'
+type StorageKind = 'draft' | 'pending' | 'admitted' | 'retired'
 
 function storageKey(kind: StorageKind, key: string) {
   return 'yss:pi:' + kind + ':1:' + encodeURIComponent(key)
@@ -137,20 +138,21 @@ export function usePiDrafts(key: Readonly<Ref<string>>) {
       const text = draftText(stored)
       const selected = text.selected ?? text.handoff?.projectIds
       const readProjectIds = Array.isArray(stored?.readProjectIds) ? stored.readProjectIds : []
-      const verified = stored?.verifiedGrok
+      const migrate = text.cli === 'grok' && id.endsWith(':new')
       const value = reactive<PiDraft>({
         ...text,
-        cli: text.cli ?? (stored && !stored.editVersion ? 'pi' : undefined),
-        runtimeReview: typeof stored?.runtimeReview === 'string' ? stored.runtimeReview : undefined,
-        verifiedGrok: typeof verified?.identity === 'string' && typeof verified.model?.id === 'string' &&
-          typeof verified.model.provider === 'string' ? verified : undefined,
+        cli: migrate ? 'pi' : text.cli ?? (stored && !stored.editVersion ? 'pi' : undefined),
+        selectedModel: migrate ? undefined : text.selectedModel,
+        thinkingLevel: migrate ? undefined : text.thinkingLevel,
+        migratedFromGrok: migrate || stored?.migratedFromGrok === true,
+        runtimeReview: !migrate && typeof stored?.runtimeReview === 'string' ? stored.runtimeReview : undefined,
         selected: selected ?? [],
         projectGrants: Object.fromEntries(readProjectIds.filter((projectId) => typeof projectId === 'string')
           .map((projectId) => [projectId, { mode: 'read' }])),
         readOnly: true,
-        primaryReadOnly: stored?.primaryReadOnly === true ? true : undefined,
+        primaryReadOnly: migrate || stored?.primaryReadOnly === true ? true : undefined,
         // Drafts saved before the host default used the sandbox on reload.
-        sandboxOnly: !!stored && stored.sandboxOnly !== false,
+        sandboxOnly: migrate || (!!stored && stored.sandboxOnly !== false),
         stageSelection: stored?.stageSelection === null ? null :
           stored?.stageSelection && Object.hasOwn(stages, stored.stageSelection.stage) &&
           typeof stored.stageSelection.goalVersion === 'string' ? stored.stageSelection : undefined,
@@ -161,10 +163,10 @@ export function usePiDrafts(key: Readonly<Ref<string>>) {
       // Track each draft even while a different conversation is on screen.
       const stopEdits = watch(() => [value.prompt, value.citations, value.handoff, value.selected, value.projectGrants,
         value.ciRecovery, value.ciAttachment, value.nativeForkDigest, value.cli, value.selectedModel, value.thinkingLevel,
-        value.crossHandoff, value.handoffBinding, value.sandboxOnly, value.stageSelection, value.primaryReadOnly], () => {
+        value.crossHandoff, value.handoffBinding, value.sandboxOnly, value.stageSelection, value.primaryReadOnly, value.migratedFromGrok], () => {
         if (cleaningDraft !== id) touchDraft(id)
       }, { deep: true, flush: 'sync' })
-      const stopRuntime = watch(() => [value.runtimeReview, value.verifiedGrok], () => {
+      const stopRuntime = watch(() => value.runtimeReview, () => {
         if (cleaningDraft !== id) queueSave(id)
       }, { deep: true, flush: 'sync' })
       draftWatches.set(id, () => { stopEdits(); stopRuntime() })
@@ -178,15 +180,15 @@ export function usePiDrafts(key: Readonly<Ref<string>>) {
       const value = drafts.get(id)
       if (!value) continue
       const text = draftText({ ...value, ciRecovery: ciSelection(value) })
-      const { runtimeReview, verifiedGrok, sandboxOnly, editVersion, stageSelection, primaryReadOnly } = value
+      const { runtimeReview, sandboxOnly, editVersion, stageSelection, primaryReadOnly, migratedFromGrok } = value
       // Reloading must not raise a restricted draft to the command-enabled default.
       const readProjectIds = Object.keys(value.projectGrants).filter((projectId) => value.projectGrants[projectId].mode !== 'execute')
       const hasDraft = text.prompt || text.citations.length || text.handoff || text.crossHandoff || text.cli ||
         text.selectedModel || text.thinkingLevel || text.ciRecovery || text.selected?.length || readProjectIds.length ||
-        runtimeReview || sandboxOnly || stageSelection || primaryReadOnly
+        runtimeReview || sandboxOnly || stageSelection || primaryReadOnly || migratedFromGrok
       const saved = write('draft', id, hasDraft || editVersion
         ? { ...text, cli: hasDraft ? text.cli ?? defaultAgentHost : undefined,
-          readProjectIds, runtimeReview, verifiedGrok, sandboxOnly, editVersion, stageSelection, primaryReadOnly }
+          readProjectIds, runtimeReview, sandboxOnly, editVersion, stageSelection, primaryReadOnly, migratedFromGrok }
         : undefined)
       if (saved) dirty.delete(id)
       else ok = false
@@ -253,13 +255,13 @@ export function usePiDrafts(key: Readonly<Ref<string>>) {
         current.cli = undefined
         current.selectedModel = undefined
         current.thinkingLevel = undefined
-        current.verifiedGrok = undefined
         current.runtimeReview = undefined
       }
       current.readOnly = true
       current.sandboxOnly = false
       current.projectGrants = {}
       current.primaryReadOnly = undefined
+      current.migratedFromGrok = undefined
       current.stageSelection = null
       current.error = ''
       current.editVersion = nextVersion
@@ -285,6 +287,18 @@ export function usePiDrafts(key: Readonly<Ref<string>>) {
     return undefined
   }
   const pending = computed(() => pendingFor(key.value))
+  const retiredRequest = computed(() => {
+    void pendingVersion.value
+    const item = read<PendingPiRequest>('retired', key.value)
+    return item?.key === key.value && item.input?.host === 'grok' && typeof item.input.prompt === 'string'
+      ? item : undefined
+  })
+  function preserveRetiredRequest(item: PendingPiRequest) {
+    const saved = write('retired', item.key, item)
+    pendingVersion.value++
+    return saved
+  }
+
   function setPending(id: string, value?: PendingPiRequest) {
     const saved = write('pending', id, value)
     pendingVersion.value++
@@ -313,6 +327,6 @@ export function usePiDrafts(key: Readonly<Ref<string>>) {
     write('admitted', id)
     admittedVersion.value++
   }
-  return { draft, getDraft, removeDraft, persistDraft, storageIssue, pending, setPending,
+  return { draft, getDraft, removeDraft, persistDraft, storageIssue, pending, setPending, retiredRequest, preserveRetiredRequest,
     rememberAdmitted, admittedDraft, forgetAdmitted, pendingFor, touchDraft, snapshotDraft, clearSubmittedDraft }
 }

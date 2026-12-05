@@ -13,12 +13,15 @@ import {
 } from './workbench'
 import type { AgentContinuationSource, AgentProjectAccess, ReviewExcerpt } from './workbench-agent'
 
-export type AgentHost = 'pi' | 'grok' | 'dsh'
-export const defaultAgentHost: AgentHost = 'grok'
+export type ExecutableAgentHost = 'pi' | 'dsh'
+export type AgentHost = ExecutableAgentHost | 'grok'
+export const defaultAgentHost: ExecutableAgentHost = 'pi'
+export const executableAgentHosts: readonly ExecutableAgentHost[] = ['pi', 'dsh']
+export const isExecutableAgentHost = (host: unknown): host is ExecutableAgentHost => host === 'pi' || host === 'dsh'
 export const agentHostLabels: Record<AgentHost | 'codex', string> = {
   pi: 'Pi', grok: 'Grok Build', dsh: 'DeepSeek Harness', codex: 'Codex'
 }
-export const isWorkspaceAgent = (host: unknown): host is AgentHost => host === 'pi' || host === 'grok' || host === 'dsh'
+export const isWorkspaceAgent = (host: unknown): host is AgentHost => host === 'grok' || isExecutableAgentHost(host)
 export function agentPhaseLabel(phase: PiPhase, host: AgentHost) {
   if (phase === 'checkRuntime') return '正在检查 ' + agentHostLabels[host] + ' 和模型'
   if (phase === 'promptAccepted') return agentHostLabels[host] + ' 已接收请求'
@@ -159,8 +162,8 @@ export interface PiRuntimeStatus {
   message: string | null
 }
 
-export interface GrokRuntimeStatus {
-  host: 'grok'
+export interface DshRuntimeStatus {
+  host: 'dsh'
   available: boolean
   identity?: string | null
   model?: PiModel | null
@@ -170,51 +173,10 @@ export interface GrokRuntimeStatus {
   message?: string | null
   executable?: string | null
   version?: string | null
-  loginCommand?: string | null
 }
-
-export type DshRuntimeStatus = Omit<GrokRuntimeStatus, 'host'> & { host: 'dsh' }
 
 export function runtimeIdentityLabel(identity?: string | null) {
   return identity && /^[0-9a-f]{64}$/iu.test(identity) ? '配置标识 ' + identity.slice(0, 8) : ''
-}
-
-export function grokRuntimeLabel(state?: GrokRuntimeStatus) {
-  if (state?.available && state.identity) return '可发送'
-  switch (state?.issue) {
-    case 'missing':
-      return 'CLI 未安装'
-    case 'platform':
-      return '平台不支持'
-    case 'protocol':
-    case 'version':
-      return '协议不可用'
-    case 'credentials':
-      return '需要登录'
-    case 'catalog':
-    case 'modelAccess':
-      return '模型目录读取失败'
-    case 'modelUnavailable':
-    case 'modelChanged':
-      return '模型已失效'
-    case 'thinkingUnavailable':
-    case 'effortUnavailable':
-      return '推理档位已失效'
-    case 'configuration':
-    case 'executable':
-    case 'runtimeChanged':
-    case 'identityChanged':
-      return '安装或配置待核对'
-    case 'resumeUnavailable':
-      return '无法继续原会话'
-    case 'resumeIdentityChanged':
-      return '原会话账号或配置已变化'
-    case 'sandbox':
-    case 'scope':
-      return '隔离范围待核对'
-    default:
-      return '暂不可用'
-  }
 }
 
 export const piCapabilityLabels: Record<RuntimeCapability['state'], string> = {

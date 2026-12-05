@@ -46,14 +46,14 @@ pub(in crate::workbench) fn backup_check(
     Ok(result)
 }
 
-use super::{PiRuntime, PiSession, RunRequest};
+use super::{PiModel, PiRuntime, PiSession, RunRequest};
 use crate::{
     cancel::Cancellation,
     error::{ErrorCode, Result, YssError},
     fs::{FileSnapshot, Root},
     model::{RelPath, Sha256},
     workbench::{
-        agent::{CommandExecution, ProjectMode},
+        agent::{AgentHost, CommandExecution, ProjectMode},
         agent_workspace::Workspace,
         assistant_ui::REPLY_GUIDANCE,
         jobs::JobContext,
@@ -454,6 +454,67 @@ pub(super) fn read_citation(
     Ok((digest, snippet))
 }
 
+struct WarmPi {
+    acp: Option<acp::Connection>,
+    pi: rpc::Session,
+    home: sandbox::PrivateDir,
+    key: Sha256,
+    session: PiSession,
+    model: PiModel,
+}
+
+fn warm_key(request: &RunRequest<'_>, skills: &[PathBuf], local_lifecycle: bool) -> Option<Sha256> {
+    if request.native_fork.is_some() {
+        return None;
+    }
+    let skill_stamps = skills
+        .iter()
+        .map(|path| {
+            let metadata = fs::symlink_metadata(path).ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            Some((path, metadata.len(), metadata.modified().ok()?))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let workspace_bounds: Vec<_> = request
+        .workspaces
+        .iter()
+        .map(|workspace| {
+            (
+                &workspace.original_root,
+                &workspace.original_identity,
+                &workspace.worktree_identity,
+                &workspace.project_prefixes,
+                &workspace.head,
+                &workspace.branch,
+                workspace.direct.as_ref().map(|direct| {
+                    (
+                        &direct.project_modes,
+                        &direct.project_identities,
+                        &direct.excluded_prefixes,
+                        &direct.bot_directories,
+                    )
+                }),
+            )
+        })
+        .collect();
+    super::super::agent_scope::digest(&(
+        request.runtime.identity()?,
+        request.cwd,
+        workspace_bounds,
+        request.unselected_projects,
+        skill_stamps,
+        request.bot,
+        request.read_only,
+        request.allow_commands,
+        request.command_execution,
+        request.shared_lifecycle,
+        local_lifecycle,
+    ))
+    .ok()
+}
+
 pub(super) fn run(
     #[allow(unused_mut)] mut request: RunRequest<'_>,
     context: &JobContext,
@@ -521,9 +582,46 @@ pub(super) fn run(
     )?;
     let (rules, skills) = project_context(&request, &projects, &context.cancel)?;
     let private = sandbox::PrivateDir::new()?;
-    let extension = private.path().join("workbench.ts");
-    fs::write(&extension, include_bytes!("tools.mjs"))?;
     let (quality_work, local_lifecycle) = crate::workbench::quality_loop::job_scope(context)?;
+    let cache = context.warm_sessions.upgrade();
+    let key = cache
+        .as_ref()
+        .and_then(|_| warm_key(&request, &skills, local_lifecycle));
+    let warm = cache
+        .as_ref()
+        .and_then(|cache| cache.take::<WarmPi>(AgentHost::Pi, request.run_id))
+        .and_then(|mut warm| {
+            (key.as_ref() == Some(&warm.key)
+                && expected_session == Some(&warm.session)
+                && request
+                    .runtime
+                    .model
+                    .as_ref()
+                    .or(request.expected_model)
+                    .is_none_or(|expected| expected == &warm.model)
+                && warm.pi.reusable())
+            .then_some(warm)
+        });
+    let reused = warm.is_some();
+    let (mut cached_pi, mut acp_connection, home) = if let Some(warm) = warm {
+        (Some(warm.pi), warm.acp, Some(warm.home))
+    } else {
+        (
+            None,
+            None,
+            key.as_ref()
+                .map(|_| sandbox::PrivateDir::new())
+                .transpose()?,
+        )
+    };
+    let extension_root = home.as_ref().map_or(private.path(), |home| home.path());
+    let extension = extension_root.join("workbench.ts");
+    if !reused {
+        fs::write(&extension, include_bytes!("tools.mjs"))?;
+    }
+    let descriptor = home
+        .as_ref()
+        .map(|home| home.path().join("round-endpoint.json"));
     let allow_commands = request.allow_commands && !request.read_only;
     let commands = match (allow_commands, request.command_execution) {
         (false, _) => bridge::Commands::Disabled,
@@ -583,66 +681,80 @@ pub(super) fn run(
         ask,
         evidence.clone(),
     )?;
-    let protected = std::iter::once(request.data_dir.to_owned())
-        .chain(
-            request
-                .workspaces
-                .iter()
-                .map(|workspace| PathBuf::from(&workspace.original_root)),
-        )
-        .collect::<Vec<_>>();
-    let mut command = readiness::rpc_command(
-        &request.runtime.executable,
-        request.runtime.entry.as_deref(),
-        &request.runtime.config_dir,
-        &protected,
-    )?;
-    command
-        .current_dir(launch_cwd)
-        .arg("--extension")
-        .arg(&extension)
-        .arg("--session-dir")
-        .arg(&directory);
-    if let Some(model) = &request.runtime.model {
-        readiness::select_model(&mut command, model);
+    if let Some(descriptor) = &descriptor {
+        bridge.connect_session(descriptor, reused)?;
     }
-    if let Some(file) = &resume {
-        command.arg("--session").arg(file);
-    }
-    if !native_first_round {
-        for path in &skills {
-            command.arg("--skill").arg(path);
-        }
-    }
-    bridge.configure(&mut command);
-    command
-        .env("YSS_PI_BOT", if request.bot { "1" } else { "0" })
-        .env(
-            "YSS_PI_LOCAL_LIFECYCLE",
-            if local_lifecycle { "1" } else { "0" },
-        )
-        .env(
-            "YSS_PI_SHARED_LIFECYCLE",
-            if request.shared_lifecycle { "1" } else { "0" },
-        )
-        .env(
-            "YSS_PI_READ_ONLY",
-            if request.read_only { "1" } else { "0" },
-        )
-        .env(
-            "YSS_PI_NATIVE_FORK_READ_ONLY",
-            if native_first_round { "1" } else { "0" },
-        );
-    #[cfg(target_os = "macos")]
-    let command = if native_first_round {
-        native_fork::read_only_command(command, &request, &directory, private.path())?
+    let mut pi = if let Some(pi) = cached_pi.take() {
+        context.trace("piProcessReused");
+        pi
     } else {
+        let protected = std::iter::once(request.data_dir.to_owned())
+            .chain(
+                request
+                    .workspaces
+                    .iter()
+                    .map(|workspace| PathBuf::from(&workspace.original_root)),
+            )
+            .collect::<Vec<_>>();
+        let mut command = readiness::rpc_command(
+            &request.runtime.executable,
+            request.runtime.entry.as_deref(),
+            &request.runtime.config_dir,
+            &protected,
+        )?;
         command
+            .current_dir(launch_cwd)
+            .arg("--extension")
+            .arg(&extension)
+            .arg("--session-dir")
+            .arg(&directory);
+        if let Some(model) = &request.runtime.model {
+            readiness::select_model(&mut command, model);
+        }
+        if let Some(file) = &resume {
+            command.arg("--session").arg(file);
+        }
+        if !native_first_round {
+            for path in &skills {
+                command.arg("--skill").arg(path);
+            }
+        }
+        bridge.configure(&mut command);
+        if let Some(descriptor) = &descriptor {
+            command.env("YSS_PI_ROUND_ENDPOINT", descriptor);
+        }
+        command
+            .env("YSS_PI_BOT", if request.bot { "1" } else { "0" })
+            .env(
+                "YSS_PI_LOCAL_LIFECYCLE",
+                if local_lifecycle { "1" } else { "0" },
+            )
+            .env(
+                "YSS_PI_SHARED_LIFECYCLE",
+                if request.shared_lifecycle { "1" } else { "0" },
+            )
+            .env(
+                "YSS_PI_READ_ONLY",
+                if request.read_only { "1" } else { "0" },
+            )
+            .env(
+                "YSS_PI_NATIVE_FORK_READ_ONLY",
+                if native_first_round { "1" } else { "0" },
+            );
+        #[cfg(target_os = "macos")]
+        let command = if native_first_round {
+            native_fork::read_only_command(command, &request, &directory, private.path())?
+        } else {
+            command
+        };
+        let pi = rpc::Session::open(command, &context.cancel)?;
+        context.trace("piProcessStarted");
+        pi
     };
-    let mut pi = rpc::Session::open(command, &context.cancel)?;
     let mut state = pi.state(&context.cancel)?;
     bridge.await_ready()?;
     let mut session = session_ref(&directory, &state)?;
+    let mut cache_session = session.clone();
     if let Some(original) = expected_session
         && session.as_ref().is_none_or(|opened| opened != original)
     {
@@ -798,9 +910,10 @@ pub(super) fn run(
     prompt_context.cancel = bridge.prompt_cancellation();
     let result = acp::turn(
         &mut pi,
+        &mut acp_connection,
         acp::Turn {
             runtime: &request.runtime,
-            directory: private.path(),
+            directory: extension_root,
             session: &state,
             prompt: &prompt,
             context: &prompt_context,
@@ -826,16 +939,18 @@ pub(super) fn run(
     );
     #[cfg(unix)]
     bridge.verify_command_failure()?;
-    if !context.cancel.is_cancelled()
+    let native_available = !context.cancel.is_cancelled() && pi.reusable();
+    if native_available
         && let Some(usage) = pi.session_usage("session-stats-after", &context.cancel)
     {
         let _ = context.emit("piUsage", usage.event(usage_before.as_ref()));
     }
     // Some Pi configurations only report the session file after the first message is persisted.
-    if !context.cancel.is_cancelled()
+    if native_available
         && let Ok(state) = pi.state(&context.cancel)
         && let Some(session) = session_ref(&directory, &state)?
     {
+        cache_session = Some(session.clone());
         save_session(Some(session), metadata)?;
         #[cfg(target_os = "macos")]
         if result.is_ok()
@@ -847,5 +962,30 @@ pub(super) fn run(
     }
     #[cfg(windows)]
     bridge.verify_command_failure()?;
+    drop(bridge);
+    if let Some(descriptor) = descriptor {
+        fs::remove_file(descriptor)?;
+    }
+    if (result.is_ok()
+        || result
+            .as_ref()
+            .is_err_and(|error| error.code == ErrorCode::Cancelled))
+        && pi.reusable()
+        && let (Some(cache), Some(session), Some(home), Some(key)) =
+            (cache, cache_session, home, key)
+    {
+        cache.keep(
+            AgentHost::Pi,
+            request.run_id,
+            WarmPi {
+                acp: acp_connection,
+                pi,
+                home,
+                key,
+                session,
+                model,
+            },
+        );
+    }
     result
 }

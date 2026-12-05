@@ -25,6 +25,7 @@ pub(in crate::workbench) struct Acp {
     frames: Receiver<Result<Value>>,
     next_request: u64,
     context: Option<JobContext>,
+    idle: bool,
     stopped: bool,
     adapter: Adapter,
 }
@@ -93,6 +94,7 @@ impl Acp {
             frames,
             next_request: 0,
             context: context.cloned(),
+            idle: false,
             stopped: false,
             adapter,
         };
@@ -143,7 +145,7 @@ impl Acp {
             // The process table can still be changing just after reaping the child.
             let deadline = Instant::now() + Duration::from_secs(1);
             loop {
-                match context.clear_grok_cleanup_guard() {
+                match context.clear_grok_cleanup_guard(self.idle) {
                     Err(error)
                         if error.code == ErrorCode::RecoveryRequired
                             && Instant::now() < deadline =>
@@ -161,13 +163,44 @@ impl Acp {
         Ok(())
     }
 
+    pub(in crate::workbench) fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    pub(in crate::workbench) fn park(&mut self) -> Result<()> {
+        if let Some(context) = &self.context {
+            context.park_acp_cleanup_guard()?;
+        }
+        self.idle = true;
+        Ok(())
+    }
+
+    pub(in crate::workbench) fn attach_to_round(&mut self, context: &JobContext) -> Result<()> {
+        let prior = self.context.as_ref().filter(|_| self.idle).ok_or_else(|| {
+            YssError::new(ErrorCode::RecoveryRequired, "无法确认空闲 ACP 进程归属")
+        })?;
+        context.adopt_acp_cleanup_guard(prior)?;
+        self.context = Some(context.clone());
+        self.idle = false;
+        Ok(())
+    }
+
     pub(in crate::workbench) fn id(&mut self) -> u64 {
         self.next_request += 1;
         self.next_request
     }
 
     pub(in crate::workbench) fn send(&mut self, frame: Value, cancel: &Cancellation) -> Result<()> {
-        self.send_prepared(&self.prepare_frame(&frame)?, cancel)
+        self.send_with_timeout(frame, cancel, SETUP_TIMEOUT)
+    }
+
+    pub(in crate::workbench) fn send_with_timeout(
+        &mut self,
+        frame: Value,
+        cancel: &Cancellation,
+        timeout: Duration,
+    ) -> Result<()> {
+        self.send_prepared(&self.prepare_frame(&frame)?, cancel, timeout)
     }
 
     pub(in crate::workbench) fn prepare_frame(&self, frame: &Value) -> Result<Vec<u8>> {
@@ -180,12 +213,13 @@ impl Acp {
         Ok(line)
     }
 
-    pub(in crate::workbench) fn send_prepared(
+    fn send_prepared(
         &mut self,
         mut rest: &[u8],
         cancel: &Cancellation,
+        timeout: Duration,
     ) -> Result<()> {
-        let deadline = Instant::now() + SETUP_TIMEOUT;
+        let deadline = Instant::now() + timeout;
         while !rest.is_empty() {
             cancel.check()?;
             if Instant::now() >= deadline {
@@ -246,12 +280,13 @@ impl Acp {
         &mut self,
         frame: &Value,
         cancel: &Cancellation,
+        timeout: Duration,
     ) -> Result<()> {
         let Some((method, id)) = callback_request(frame) else {
             return Ok(());
         };
         let response = (self.adapter.callback)(method, id);
-        self.send(response, cancel)
+        self.send_with_timeout(response, cancel, timeout)
     }
 
     pub(in crate::workbench) fn request(
@@ -260,12 +295,26 @@ impl Acp {
         params: Value,
         cancel: &Cancellation,
     ) -> Result<Value> {
+        self.request_with_timeout(method, params, cancel, SETUP_TIMEOUT)
+    }
+
+    pub(in crate::workbench) fn request_with_timeout(
+        &mut self,
+        method: &str,
+        params: Value,
+        cancel: &Cancellation,
+        timeout: Duration,
+    ) -> Result<Value> {
         let id = self.id();
-        self.send(request(id, method, params), cancel)?;
-        let deadline = Instant::now() + SETUP_TIMEOUT;
+        let deadline = Instant::now() + timeout;
+        self.send_with_timeout(request(id, method, params), cancel, timeout)?;
         while let Some(frame) = self.receive(cancel, deadline)? {
             if frame.get("method").is_some() {
-                self.block_agent_request(&frame, cancel)?;
+                self.block_agent_request(
+                    &frame,
+                    cancel,
+                    deadline.saturating_duration_since(Instant::now()),
+                )?;
             } else if matches_reply(&frame, id) {
                 return (self.adapter.reply)(&frame);
             }

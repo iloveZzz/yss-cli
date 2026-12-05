@@ -5,8 +5,8 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
 import { errorMessage } from '@/services/workbench'
-import { getAgentHandoff, getGrokRuntime, getPiRuntime, type AgentContinuationSource, type AgentHandoffPreview } from '@/services/workbench-agent'
-import { agentHostLabels, grokRuntimeLabel, piThinkingLabels, runtimeIdentityLabel, type AgentHost, type PiModel, type PiThinkingLevel } from '@/services/workbench-platform'
+import { getAgentHandoff, getPiRuntime, type AgentContinuationSource, type AgentHandoffPreview } from '@/services/workbench-agent'
+import { agentHostLabels, piThinkingLabels, runtimeIdentityLabel, type AgentHost, type PiModel, type PiThinkingLevel } from '@/services/workbench-platform'
 
 const props = defineProps<{
   specId: string
@@ -63,19 +63,17 @@ watch([open, () => props.specId, () => props.source?.runId, () => props.source?.
   }, { immediate: true })
 
 watch([open, () => props.target, () => props.destination, () => props.specId, () => props.source?.jobId, retry],
-  async ([visible, host, current], _, onCleanup) => {
+  async ([visible, , current], _, onCleanup) => {
   if (!visible || current) return
   const request = new AbortController()
   onCleanup(() => request.abort())
   try {
-    const result = await (host === 'grok' ? getGrokRuntime({}, request.signal) : getPiRuntime({}, request.signal))
+    const result = await getPiRuntime({}, request.signal)
     if (request.signal.aborted) return
     runtime.value = {
       identity: result.identity, model: result.model ?? undefined,
       level: result.thinkingLevel && result.thinkingLevels?.includes(result.thinkingLevel) ? result.thinkingLevel : undefined,
-      status: [host === 'grok' ? 'YSS 专用配置' : ('configDir' in result ? result.configDir : undefined),
-        result.version, result.executable, result.available ? undefined : result.message ||
-        (host === 'grok' ? grokRuntimeLabel(result as Awaited<ReturnType<typeof getGrokRuntime>>) : 'Pi 模型暂不可用')]
+      status: [result.configDir, result.version, result.executable, result.available ? undefined : result.message || 'Pi 模型暂不可用']
         .filter(Boolean).join(' · ')
     }
   } catch (cause) {

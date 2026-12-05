@@ -1,5 +1,5 @@
 import { ApiError, apiRequest, type SpecView, type SourceDocument, type SpecRecord, type Stage } from './workbench'
-import { requestId, terminalJob, type AgentHost, type GrokRuntimeStatus, type JobRecord, type JsonObject, type LocalProjectCheckout, type LocalProjectTaskAction,
+import { requestId, terminalJob, type AgentHost, type JobRecord, type JsonObject, type LocalProjectCheckout, type LocalProjectTaskAction,
   type LocalProjectTaskJob, type PiCommandExecution, type PiModel, type PiRuntimeStatus, type PiThinkingLevel } from './workbench-platform'
 import type { Verification } from './workbench-read'
 export type AgentWorkspaceMode = 'direct' | 'isolated'
@@ -223,7 +223,7 @@ export interface AgentRun {
   updatedAt: string
 }
 export function canRecoverGrokPreparation(run?: AgentRun, job?: JobRecord): run is AgentRun {
-  return !!run && !!job && run.jobId === job.id && run.resumeReason === 'grokSessionNotStarted' &&
+  return !!run && !!job && run.jobId === job.id && run.host === 'grok' && run.resumeReason === 'hostRetired' &&
     terminalJob(job.status) && job.status !== 'completed' && !job.agentStartedAt &&
     !job.agentDispatchUncertain && !run.handoff && !run.continuationSource && !run.nativeForkSource && !!run.prompt.trim()
 }
@@ -245,7 +245,6 @@ export interface AgentStart {
   projectIds?: string[]
   projectAccess?: AgentProjectAccess[]
   expectedRepositoryKeys?: Record<string, string | null>
-  grokEditGrant?: { checkout: string; useDefault: boolean }
   dshEditGrant?: { checkout: string; useDefault: boolean }
   continuationSource?: AgentContinuationSource
   expectedContinuationDigest?: string
@@ -383,8 +382,7 @@ export interface AgentHomeEntry {
 }
 export interface AgentProjects {
   projects: AgentProjectCandidate[]
-  grokEditDefault?: boolean
-  grokEditCheckout?: string | null
+  primaryEditCheckout?: string | null
   homes: { id: string; root: string; name?: string | null; sourcePath: string; stale: boolean; sourceUnavailable?: boolean; entries: AgentHomeEntry[] }[]
 }
 export interface AgentWorkspace {
@@ -469,9 +467,6 @@ export type AgentRuntimeView<T> = T & { actions?: AgentRuntimeActions }
 export const getPiRuntime = (target: PiRunTarget, signal?: AbortSignal) =>
   apiRequest<AgentRuntimeView<PiRuntimeStatus>>('/api/agent/runtime' + runtimeQuery(target, 'pi'), { signal })
 
-export const getGrokRuntime = (target: PiRunTarget, signal?: AbortSignal, refresh = false) =>
-  apiRequest<AgentRuntimeView<GrokRuntimeStatus>>('/api/agent/runtime' + runtimeQuery(target, 'grok', refresh), { signal })
-
 export const getDshRuntime = (target: PiRunTarget, signal?: AbortSignal, refresh = false) =>
   apiRequest<AgentRuntimeView<import('./workbench-platform').DshRuntimeStatus>>('/api/agent/runtime' + runtimeQuery(target, 'dsh', refresh), { signal })
 
@@ -504,8 +499,6 @@ export const admitAgent = (value: AgentStart, id: string = requestId()) =>
   })
 export const getAgentProjects = (specId: string, signal?: AbortSignal) =>
   apiRequest<AgentProjects>(`/api/specs/${encodeURIComponent(specId)}/agent-projects`, { signal })
-export const setGrokEditDefault = (specId: string, body: { checkout: string; enabled: boolean }) =>
-  apiRequest<{ enabled: boolean }>(`/api/specs/${encodeURIComponent(specId)}/agent-projects/grok-edit-default`, { body })
 export function getAgentContinuation(specId: string, source: AgentContinuationSource, signal?: AbortSignal) {
   const query = new URLSearchParams({ runId: source.runId, jobId: source.jobId })
   return apiRequest<AgentContinuation>(`/api/specs/${encodeURIComponent(specId)}/agent-continuation?${query}`, { signal })

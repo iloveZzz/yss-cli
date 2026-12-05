@@ -5,7 +5,7 @@ use crate::{
     workbench::{
         agent::{AgentHost, AgentRuntime},
         agent_protocol::{self, PiModel, PiSession},
-        dsh, grok,
+        dsh,
         store::Store,
     },
 };
@@ -18,7 +18,7 @@ pub(super) const SESSION: &str = "botNativeSession";
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "host", content = "session", rename_all = "lowercase")]
 pub(super) enum AcpSession {
-    Grok(grok::Session),
+    Grok(Value),
     Dsh(dsh::Session),
 }
 
@@ -41,9 +41,7 @@ impl HostSession {
 
     pub(super) fn available(&self, data_dir: &Path, run_id: &str, cwd: &Path) -> bool {
         match self {
-            Self::Acp(AcpSession::Grok(session)) => {
-                grok::session_available(data_dir, run_id, session)
-            }
+            Self::Acp(AcpSession::Grok(_)) => false,
             Self::Acp(AcpSession::Dsh(session)) => {
                 dsh::session_available(data_dir, run_id, &session.id)
             }
@@ -78,19 +76,24 @@ pub(super) struct Prepared {
 
 impl Runtime {
     pub(super) fn validate(&self) -> Result<()> {
-        if self.host == AgentHost::Codex {
-            return Err(sources::invalid(
-                "Bot 宿主须选择 Pi、Grok Build 或 DeepSeek Harness",
-            ));
+        if self.host == AgentHost::Grok {
+            return Err(YssError::new(
+                ErrorCode::NotReady,
+                "Grok Build 已下线，请为 Bot 选择 Pi 或 DeepSeek Harness",
+            )
+            .context("agentIssue", "hostRetired")
+            .context("httpStatus", 409));
+        }
+        if !self.host.executable() {
+            return Err(sources::invalid("Bot 宿主须选择 Pi 或 DeepSeek Harness"));
         }
         if let Some(model) = &self.model {
             model.validate_selection()?;
-            if (self.host == AgentHost::Grok && model.provider != "xai")
-                || (self.host == AgentHost::Dsh
-                    && !matches!(
-                        model.provider.as_str(),
-                        "deepseek-official" | "deepseek-account"
-                    ))
+            if self.host == AgentHost::Dsh
+                && !matches!(
+                    model.provider.as_str(),
+                    "deepseek-official" | "deepseek-account"
+                )
             {
                 return Err(sources::invalid("所选模型与 Bot 宿主不匹配"));
             }
@@ -118,22 +121,10 @@ impl Runtime {
                 identity,
             });
         }
-        let (status, issue_key) = match self.host {
-            AgentHost::Grok => (grok::probe(cancel, protected, model, false), "grokIssue"),
-            AgentHost::Dsh => (dsh::probe(data_dir, cancel, model, false), "dshIssue"),
-            _ => unreachable!("validated Bot host"),
-        };
+        let status = dsh::probe(data_dir, cancel, model, false);
         cancel.check()?;
-        let (expected, identity) = checked_status(&status, issue_key)?;
-        let backend = match self.host {
-            AgentHost::Grok => AgentRuntime::Grok(grok::prepare_run(
-                cancel, protected, model, &expected, &identity,
-            )?),
-            AgentHost::Dsh => {
-                AgentRuntime::Dsh(dsh::prepare(data_dir, cancel, &expected, &identity)?)
-            }
-            _ => unreachable!("validated Bot host"),
-        };
+        let (expected, identity) = checked_status(&status)?;
+        let backend = AgentRuntime::Dsh(dsh::prepare(data_dir, cancel, &expected, &identity)?);
         Ok(Prepared {
             backend,
             model: Some(expected),
@@ -142,13 +133,13 @@ impl Runtime {
     }
 }
 
-fn checked_status(status: &Value, issue_key: &str) -> Result<(PiModel, String)> {
+fn checked_status(status: &Value) -> Result<(PiModel, String)> {
     let unavailable = || {
         YssError::new(
             ErrorCode::NotReady,
             status["message"].as_str().unwrap_or("Bot 宿主未就绪"),
         )
-        .context(issue_key, status["issue"].as_str().unwrap_or("runtime"))
+        .context("dshIssue", status["issue"].as_str().unwrap_or("runtime"))
         .context("httpStatus", 409)
     };
     if status["available"] != true {

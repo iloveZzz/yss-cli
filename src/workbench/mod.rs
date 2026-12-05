@@ -39,6 +39,11 @@ pub mod jobs;
 pub mod agent;
 pub mod agent_protocol;
 mod agent_scope;
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
+mod agent_sessions;
 pub mod agent_workspace;
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
@@ -52,7 +57,6 @@ mod command_recovery;
 pub mod desktop_protocol;
 mod dsh;
 pub mod engineering;
-mod grok;
 pub mod integrations;
 pub mod issue_lifecycle;
 mod issues;

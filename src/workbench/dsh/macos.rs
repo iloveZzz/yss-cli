@@ -9,7 +9,7 @@ use crate::{
     model::{RelPath, Sha256},
     workbench::{
         agent::{
-            ProjectMode,
+            AgentHost, ProjectMode,
             acp::{
                 deny_permission, initialize_params, matches_reply, request as acp_request,
                 stdio::{Acp, Adapter},
@@ -26,6 +26,7 @@ use std::{
     ffi::OsStr,
     fs::{self, OpenOptions},
     io::Write,
+    net::TcpListener,
     os::unix::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink},
@@ -551,6 +552,14 @@ pub(super) fn probe(
     )
 }
 
+struct WarmDsh {
+    acp: Acp,
+    _home: RunHome,
+    listener: Option<TcpListener>,
+    key: Sha256,
+    session_id: String,
+}
+
 pub(super) fn run(
     runtime: Runtime,
     turn: Turn<'_>,
@@ -570,11 +579,91 @@ pub(super) fn run(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err(sandbox_failure()),
     }
-    let home = RunHome::create()?;
     let cancel = &turn.context.cancel;
-    let mut files = turn
+    let root = Root::open(turn.project)?;
+    let workspace_bounds: Vec<_> = turn
         .files
-        .map(|(workspaces, project, mode)| {
+        .iter()
+        .flat_map(|(workspaces, _, _)| workspaces.iter())
+        .map(|workspace| {
+            (
+                &workspace.original_root,
+                &workspace.original_identity,
+                &workspace.worktree_identity,
+                &workspace.project_prefixes,
+                &workspace.head,
+                &workspace.branch,
+                workspace.direct.as_ref().map(|direct| {
+                    (
+                        &direct.project_identities,
+                        &direct.excluded_prefixes,
+                        &direct.bot_directories,
+                    )
+                }),
+            )
+        })
+        .collect();
+    let read_only = turn
+        .files
+        .is_none_or(|(_, _, mode)| mode == ProjectMode::Read);
+    let key = super::super::agent_scope::digest(&(
+        &runtime.installation.identity,
+        &root.path,
+        &root.identity,
+        turn.scope_identity,
+        turn.excluded,
+        workspace_bounds,
+        turn.files.map(|(_, project, mode)| (project, mode)),
+    ))?;
+    let cache = turn.context.warm_sessions.upgrade();
+    let candidate = cache
+        .as_ref()
+        .and_then(|cache| cache.take::<WarmDsh>(AgentHost::Dsh, turn.run_id))
+        .and_then(|mut warm| {
+            (warm.key == key
+                && turn
+                    .resume
+                    .is_some_and(|session| session.id == warm.session_id)
+                && warm.acp.alive())
+            .then_some(warm)
+        });
+    let mut warm = match candidate {
+        Some(mut warm) => {
+            warm.acp.attach_to_round(turn.context)?;
+            turn.context.trace("dshProcessReused");
+            warm
+        }
+        None => {
+            let home = RunHome::create()?;
+            let listener = turn.files.map(|_| EditServer::listener()).transpose()?;
+            let port = listener
+                .as_ref()
+                .map(|listener| listener.local_addr().map(|addr| addr.port()))
+                .transpose()?;
+            let acp = launch(
+                &runtime.installation,
+                &home.0,
+                turn.project,
+                Some(&sessions),
+                turn.excluded,
+                port,
+                cancel,
+                Some(turn.context),
+            )?;
+            turn.context.trace("dshProcessStarted");
+            WarmDsh {
+                acp,
+                _home: home,
+                listener,
+                key,
+                session_id: String::new(),
+            }
+        }
+    };
+    let files = turn
+        .files
+        .zip(warm.listener.as_ref())
+        .map(|((workspaces, project, mode), listener)| {
             let projects = Projects::new(
                 workspaces,
                 project,
@@ -584,6 +673,7 @@ pub(super) fn run(
                 turn.excluded,
             )?;
             EditServer::start(
+                listener,
                 projects,
                 mode,
                 &runtime.installation.profile,
@@ -592,21 +682,9 @@ pub(super) fn run(
             )
         })
         .transpose()?;
-    let read_only = turn
-        .files
-        .is_none_or(|(_, _, mode)| mode == ProjectMode::Read);
     turn.context
         .set_pi_phase(crate::workbench::jobs::PiPhase::CheckRuntime)?;
-    let mut acp = launch(
-        &runtime.installation,
-        &home.0,
-        turn.project,
-        Some(&sessions),
-        turn.excluded,
-        files.as_ref().map(|server| server.port),
-        cancel,
-        Some(turn.context),
-    )?;
+    let acp = &mut warm.acp;
     let result = (|| {
         let servers: Vec<_> = files.iter().map(EditServer::descriptor).collect();
         let mut session = if let Some(prior) = turn.resume {
@@ -680,31 +758,50 @@ pub(super) fn run(
         turn.context.mark_running()?;
         runtime.installation.verify_credentials()?;
         before_prompt()?;
+        turn.context.trace("dshReady");
         if let Some(server) = &files {
             server.arm();
         }
-        let outcome = prompt(&mut acp, &id, &turn);
-        drop(files.take());
-        if !cancel.is_cancelled() {
-            let _ = acp.request(
-                "session/close",
-                json!({"sessionId":id}),
-                &Cancellation::new(),
-            );
-        }
-        outcome
+        let terminal = prompt(acp, &id, &turn)?;
+        Ok((terminal, id))
     })();
+    // Close the per-round broker before leaving the connection idle. The next
+    // session/resume gets a fresh MCP authorization and a freshly checked scope.
     drop(files);
-    let replied = matches!(&result, Ok(terminal) if !matches!(terminal, PromptEnd::StoppedLocally));
+    let replied =
+        matches!(&result, Ok((terminal, _)) if !matches!(terminal, PromptEnd::StoppedLocally));
     if replied {
         turn.context.mark_agent_settled()?;
     }
-    acp.stop()?;
-    let terminal = result?;
-    if !replied {
-        turn.context.mark_agent_settled()?;
+    match result {
+        Ok((terminal @ (PromptEnd::Completed | PromptEnd::Cancelled), id))
+            if cache.is_some()
+                && acp
+                    .request_with_timeout(
+                        "session/close",
+                        json!({"sessionId":id}),
+                        &Cancellation::new(),
+                        Duration::from_secs(2),
+                    )
+                    .is_ok()
+                && acp.alive() =>
+        {
+            acp.park()?;
+            warm.session_id = id;
+            if let Some(cache) = cache {
+                cache.keep(AgentHost::Dsh, turn.run_id, warm);
+            }
+            terminal.result()
+        }
+        result => {
+            acp.stop()?;
+            let (terminal, _) = result?;
+            if !replied {
+                turn.context.mark_agent_settled()?;
+            }
+            terminal.result()
+        }
     }
-    terminal.result()
 }
 
 enum PromptEnd {
@@ -758,6 +855,7 @@ fn prompt(acp: &mut Acp, id: &str, turn: &Turn<'_>) -> Result<PromptEnd> {
         }
         return Err(error);
     }
+    ctx.trace("promptSent");
     let control = Cancellation::new();
     let mut stop = None;
     let deadline = Instant::now() + Duration::from_secs(30 * 60);
@@ -767,10 +865,16 @@ fn prompt(acp: &mut Acp, id: &str, turn: &Turn<'_>) -> Result<PromptEnd> {
     loop {
         let now = Instant::now();
         if ctx.cancel.is_cancelled() && stop.is_none() {
-            let _ = acp.send(
-                json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":id}}),
-                &control,
-            );
+            if acp
+                .send_with_timeout(
+                    json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":id}}),
+                    &control,
+                    Duration::from_millis(250),
+                )
+                .is_err()
+            {
+                return Ok(PromptEnd::StoppedLocally);
+            }
             stop = Some(now + Duration::from_secs(2));
         }
         if now >= stop.unwrap_or(deadline) {
@@ -783,7 +887,10 @@ fn prompt(acp: &mut Acp, id: &str, turn: &Turn<'_>) -> Result<PromptEnd> {
                 "DeepSeek Harness 响应超时，提交结果待核对",
             ));
         }
-        let frame = match acp.receive(&control, now + Duration::from_millis(100)) {
+        let frame = match acp.receive(
+            &control,
+            (now + Duration::from_millis(100)).min(stop.unwrap_or(deadline)),
+        ) {
             Ok(Some(frame)) => frame,
             Ok(None) => continue,
             Err(_) if stop.is_some() => {
@@ -810,10 +917,20 @@ fn prompt(acp: &mut Acp, id: &str, turn: &Turn<'_>) -> Result<PromptEnd> {
             if !confirmed && !matches!(end, PromptEnd::Cancelled) {
                 ctx.mark_agent_dispatched(None)?;
             }
+            ctx.trace("dshSettled");
             return Ok(end);
         }
         if frame.get("id").is_some() {
-            acp.block_agent_request(&frame, &control)?;
+            let (cancel, until) = stop.map_or((&ctx.cancel, deadline), |until| (&control, until));
+            let timeout = until
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_secs(2));
+            if let Err(error) = acp.block_agent_request(&frame, cancel, timeout) {
+                if ctx.cancel.is_cancelled() {
+                    return Ok(PromptEnd::StoppedLocally);
+                }
+                return Err(error);
+            }
             continue;
         }
         let params = &frame["params"];

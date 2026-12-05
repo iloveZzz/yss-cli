@@ -47,7 +47,7 @@ function recoverySnapshot(item: PendingPiRequest): DraftText {
 
 function permitsRetry(item: PendingPiRequest) {
   const { input } = item
-  return input.commandExecution !== 'host' || (input.hostExecutionConfirmed === true && !!input.expectedRepositoryKeys)
+  return input.host !== 'grok' && (input.commandExecution !== 'host' || (input.hostExecutionConfirmed === true && !!input.expectedRepositoryKeys))
 }
 
 function definitelyRejected(cause: unknown): cause is ApiError {
@@ -115,8 +115,9 @@ export function useAgentSubmission({ key, drafts, recordAccepted, onAccepted, on
       if (read.signal.aborted || item.key !== key.value || !owns(item)) return
       if (response.found === false) {
         missingReceipt.value = item.id
-        status(item, permitsRetry(item) ? '目前尚未查到受理记录，可以核对回执或按原请求重试。'
-          : '目前尚未查到受理记录。此旧请求缺少可核对的工程授权，请继续核对原回执。')
+        status(item, item.input.host === 'grok' ? '未查到原请求的受理记录，Grok Build 已下线。'
+          : permitsRetry(item) ? '目前尚未查到受理记录，可以核对回执或按原请求重试。'
+            : '目前尚未查到受理记录。此旧请求缺少可核对的工程授权，请继续核对原回执。')
         return
       }
       if (response.found !== true) throw new Error('受理回执格式无效')
@@ -212,6 +213,50 @@ export function useAgentSubmission({ key, drafts, recordAccepted, onAccepted, on
     }
   }
 
+  const retiredPending = computed(() => {
+    const item = pending.value
+    if (!item || item.input.host !== 'grok' || sending.value || receiptBusy.value ||
+      missingReceipt.value !== item.id || !item.key.endsWith(':new')) return undefined
+    return item
+  })
+  const canRestoreRetiredRequest = computed(() => {
+    const item = retiredPending.value
+    if (!item) return false
+    const current = getDraft(item.key)
+    if (current.cli === 'dsh' || current.handoff || current.crossHandoff || current.ciAttachment || current.ciRecovery) return false
+    if (!current.prompt.trim() && !current.citations.length) return true
+    return current.prompt === item.input.prompt && (!current.editVersion || current.editVersion === item.editVersion)
+  })
+  function recoverRetiredRequest() {
+    const item = retiredPending.value
+    if (!item) return
+    const current = getDraft(item.key)
+    if (!drafts.preserveRetiredRequest(item)) {
+      status(item, '此标签页未能保存原请求，待核对记录仍可查看。')
+      return
+    }
+    if (canRestoreRetiredRequest.value) {
+      const snapshot = recoverySnapshot(item)
+      if (!current.citations.length) current.citations = snapshot.citations
+      current.prompt = snapshot.prompt
+      current.cli = 'pi'
+      current.selectedModel = undefined
+      current.thinkingLevel = undefined
+      current.runtimeReview = undefined
+      current.migratedFromGrok = true
+      current.primaryReadOnly = true
+      current.sandboxOnly = true
+      current.projectGrants = {}
+    }
+    if (!persistDraft(item.key) || !setPending(item.key)) {
+      status(item, '此标签页未能保存恢复结果，原请求仍可核对。')
+      return
+    }
+    resolvePendingRequest(item.id)
+    missingReceipt.value = undefined
+    status(item, '')
+  }
+
   function retryPending() {
     const item = pending.value
     if (!item || sending.value || receiptBusy.value) return
@@ -225,5 +270,6 @@ export function useAgentSubmission({ key, drafts, recordAccepted, onAccepted, on
     void dispatch(item, false)
   }
 
-  return { sending, receiptBusy, receiptError, missingReceipt, legacyHostPending, visibleAcceptance, submit, checkPending, retryPending }
+  return { sending, receiptBusy, receiptError, missingReceipt, legacyHostPending, visibleAcceptance, submit, checkPending, retryPending,
+    retiredPending, canRestoreRetiredRequest, recoverRetiredRequest }
 }

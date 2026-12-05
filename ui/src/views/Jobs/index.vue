@@ -228,7 +228,8 @@ const phaseLabel = computed(() => {
 const artifactRun = computed(() => currentRun.value ?? (run.value?.workspaceMode === 'direct' ? run.value : undefined))
 const latestRunActive = computed(() => !!run.value && !terminalJob(run.value.status))
 const stopping = computed(
-  () => stopRequestedFor.value === jobId.value && !!job.value && !terminalJob(job.value.status)
+  () => !!job.value && !terminalJob(job.value.status) &&
+    (job.value.status === 'stopping' || stopRequestedFor.value === jobId.value)
 )
 const operationBusy = computed(() => busy.value || stopping.value)
 function projectNames(item: JobRecord) {
@@ -518,7 +519,7 @@ async function resume() {
           <LoadingIndicator :active="operation?.kind === 'stop' || stopping" />
           {{ operation?.kind === 'stop' || stopping ? '正在停止…' : '停止运行' }}
         </Button>
-        <Button v-else-if="nativeResume?.available && (jobHost === 'grok' || currentRun?.projectAccess?.length) && !latestRunActive && piRoute"
+        <Button v-else-if="nativeResume?.available && currentRun?.projectAccess?.length && !latestRunActive && piRoute"
           variant="outline" as-child>
           <RouterLink :to="piRoute">在 Agent 工作区继续处理</RouterLink>
         </Button>
@@ -608,7 +609,7 @@ async function resume() {
       </div>
       <p v-else-if="currentRun && terminalJob(job.status) && !nativeResume?.available" class="muted">
         {{ nativeResume?.reason || (currentRun.workspaceMode !== 'direct' ? '这是历史隔离运行。' : '当前会话不可续接。') }}
-        <RouterLink v-if="piRoute" :to="piRoute" class="underline">在 Agent 工作区查看交接入口</RouterLink>
+        <RouterLink v-if="piRoute" :to="piRoute" class="underline">在 Agent 工作区查看历史</RouterLink>
         <RouterLink v-else :to="'/specs/' + encodeURIComponent(currentRun.specId)" class="underline">
           返回 Spec 发起新运行
         </RouterLink>

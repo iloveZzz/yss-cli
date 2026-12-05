@@ -28,7 +28,6 @@ use std::{
 const GRANT: &str = "localQualityDelegation";
 const PROJECT_LIMIT: &str = "localQualityBudget";
 const DEFAULT_LIMIT: usize = 3;
-pub(super) const GROK_PROGRESS_PATH: &str = ".yss-local-verification.json";
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -375,7 +374,10 @@ fn grant_for_work(store: &mut Store, work: &Work) -> Result<Delegation> {
     }
     if let Some(backup_identity) = &work.backup_identity
         && !grant.backup.as_ref().is_some_and(|backup| {
-            backup.edit && backup.share_spec_context && &fingerprint(backup) == backup_identity
+            backup.host == AgentHost::Dsh
+                && backup.edit
+                && backup.share_spec_context
+                && &fingerprint(backup) == backup_identity
         })
     {
         return Err(sources::invalid("备用工具的共享或写入授权已撤销"));
@@ -1031,7 +1033,7 @@ pub(crate) fn control(
                         project.project_id == tool.project_id
                             && (!tool.edit || project.mode != ProjectMode::Read)
                     });
-                if !matches!(tool.host, AgentHost::Grok | AgentHost::Dsh)
+                if tool.host != AgentHost::Dsh
                     || !tool.share_spec_context
                     || !within_scope
                     || PiModel::new(&tool.model.provider, &tool.model.id).is_none()
@@ -1051,7 +1053,7 @@ pub(crate) fn control(
                         .checkout
                         .as_ref()
                         .ok_or_else(|| sources::invalid("备用工具写入前需要实际检出标识"))?;
-                    super::integrations::verify_grok_edit(
+                    super::integrations::verify_primary_edit(
                         store,
                         &project,
                         tool.repository_key.as_ref(),
@@ -1311,10 +1313,9 @@ fn select(
             fingerprint((evidence_basis, &report.versions))
         };
         let backup = issue.repair()
-            && grant
-                .backup
-                .as_ref()
-                .is_some_and(|tool| tool.edit && tool.project_id == project)
+            && grant.backup.as_ref().is_some_and(|tool| {
+                tool.host == AgentHost::Dsh && tool.edit && tool.project_id == project
+            })
             && previous.is_some_and(|attempt| {
                 !attempt.backup
                     && attempt.tool_unavailable
@@ -1436,7 +1437,10 @@ fn dispatch(manager: &Arc<JobManager>, id: &str, cancel: &Cancellation) -> Resul
             }
             return Ok(());
         };
-        let backup = grant.backup.as_ref().filter(|_| chosen.backup);
+        let backup = grant
+            .backup
+            .as_ref()
+            .filter(|tool| chosen.backup && tool.host == AgentHost::Dsh);
         let summary = &snapshot.progress[&grant.spec_id];
         let request_id = format!("quality-loop-{}", crate::fs::unique_id()?);
         let work = Work {
@@ -1507,15 +1511,8 @@ fn dispatch(manager: &Arc<JobManager>, id: &str, cancel: &Cancellation) -> Resul
         });
         if let Some(tool) = backup {
             let origin = sources::read_source(store.state(), &grant.spec_id)?;
-            let exchange = if tool.host == AgentHost::Grok {
-                format!(
-                    "用工作台文件工具读取会话虚拟文件 {GROK_PROGRESS_PATH}。将请求 JSON 写给此虚拟文件，再读同一文件取得回执。"
-                )
-            } else {
-                "用 `mcp__yss__local_spec_progress`，参数 `payload` 为请求 JSON。".into()
-            };
             input["prompt"] = json!(format!(
-                "{action}\n本轮事项：{}\n原报告：{}\n已知依据：{}\n下一步依据：{}\n核对已写改动并处理剩余部分。\n主 Spec 来源：{}\n版本：{}\n{exchange}\n先发送 {{\"kind\":\"read\"}} 核对候选。显示 canReplay 时可发送 {{\"kind\":\"replay\",\"command\":\"实际复验命令\"}}，返回实际退出码、候选和输出。在 {{\"kind\":\"report\",\"input\":{{...}}}} 保存结果。input 包含本轮 specId、goalVersion、specDigest、stage=verification、role、projectId、稳定 id、progress、summary、scopeRefs、versions 和 evidence。复验沿用原操作，证据给出 outcome、replay、实际结果，并以 resolvesFailures 关联原失败。工具未授权或无法复验时，保留待办。",
+                "{action}\n本轮事项：{}\n原报告：{}\n已知依据：{}\n下一步依据：{}\n核对已写改动并处理剩余部分。\n主 Spec 来源：{}\n版本：{}\n用 `mcp__yss__local_spec_progress`，参数 `payload` 为请求 JSON。\n先发送 {{\"kind\":\"read\"}} 核对候选。显示 canReplay 时可发送 {{\"kind\":\"replay\",\"command\":\"实际复验命令\"}}，返回实际退出码、候选和输出。在 {{\"kind\":\"report\",\"input\":{{...}}}} 保存结果。input 包含本轮 specId、goalVersion、specDigest、stage=verification、role、projectId、稳定 id、progress、summary、scopeRefs、versions 和 evidence。复验沿用原操作，证据给出 outcome、replay、实际结果，并以 resolvesFailures 关联原失败。工具未授权或无法复验时，保留待办。",
                 work.issue.name(),
                 chosen.report.id,
                 chosen.evidence,
@@ -1531,12 +1528,7 @@ fn dispatch(manager: &Arc<JobManager>, id: &str, cancel: &Cancellation) -> Resul
             input["lifecycleStage"] = Value::Null;
             input["expectedRepositoryKeys"] =
                 json!(BTreeMap::from([(&tool.project_id, &tool.repository_key)]));
-            let grant_key = if tool.host == AgentHost::Grok {
-                "grokEditGrant"
-            } else {
-                "dshEditGrant"
-            };
-            input[grant_key] = json!({"checkout": tool.checkout, "useDefault":false});
+            input["dshEditGrant"] = json!({"checkout": tool.checkout, "useDefault":false});
         }
         let request = serde_json::from_value::<AgentStartRequest>(input)
             .map_err(|error| sources::invalid(&format!("自动续办参数无效，{error}")))?;

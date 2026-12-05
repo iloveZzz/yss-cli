@@ -181,16 +181,16 @@ fn database_backup(data: &Path, destination: &Root, cancel: &Cancellation) -> Re
     }
     let lease: Option<String> = target
         .query_row(
-            "SELECT id FROM workbench_records WHERE kind = ?1 LIMIT 1",
-            [jobs::GROK_CLEANUP_LEASE],
+            "SELECT id FROM workbench_records WHERE kind IN (?1, ?2) LIMIT 1",
+            [jobs::GROK_CLEANUP_LEASE, jobs::IDLE_ACP_LEASE],
             |row| row.get(0),
         )
         .optional()
-        .map_err(|_| sources::invalid("无法核对备份中的 Grok Build 进程收尾记录"))?;
+        .map_err(|_| sources::invalid("无法核对备份中的 Agent ACP 进程收尾记录"))?;
     if let Some(job_id) = lease {
         return Err(YssError::new(
             ErrorCode::RecoveryRequired,
-            "Grok Build 进程收尾待核实，请查看原执行记录后重试备份",
+            "Agent ACP 进程收尾待核实，请查看原执行记录后重试备份",
         )
         .context("jobId", job_id));
     }
@@ -244,6 +244,13 @@ pub fn create(
     if parent.inspect(&name)? != crate::fs::FileSnapshot::Missing {
         return Err(sources::invalid("备份文件已存在，请选择新文件名"));
     }
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
+    manager
+        .warm_sessions
+        .clear_host(super::agent::AgentHost::Dsh);
     manager.start(
         "backup".into(),
         "导出个人工作台备份".into(),

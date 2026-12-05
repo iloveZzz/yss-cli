@@ -10,7 +10,7 @@ use crate::{
         agent::{self, AgentRuntime, CommandExecution, ProjectMode},
         agent_protocol::{self, RunRequest},
         agent_workspace::{self, GitBaseline, Workspace},
-        dsh, grok,
+        dsh,
         jobs::{BotAdmission, JobContext, JobFailure, PiPhase},
     },
 };
@@ -878,33 +878,6 @@ fn run(
                 verify()
             },
             None,
-        ),
-        AgentRuntime::Grok(grok) => grok::run(
-            grok,
-            grok::Turn {
-                data_dir: &target.data_dir,
-                run_id,
-                project_root: project
-                    .first()
-                    .map_or(cwd.as_path(), |(_, path)| Path::new(path)),
-                files,
-                excluded: &excluded,
-                scope_identity: scope_identity.as_str(),
-                prompt: &prompt,
-                source: None,
-                handoff: None,
-                resume: match resume {
-                    Some(HostSession::Acp(AcpSession::Grok(session))) => Some(session),
-                    _ => None,
-                },
-                effort: None,
-                context: &context,
-            },
-            |session, settings| {
-                save_session(HostSession::Acp(AcpSession::Grok(session)), &settings)?;
-                context.emit("acpConfiguration", settings)
-            },
-            verify,
         ),
         AgentRuntime::Dsh(dsh) => dsh::run(
             dsh,

@@ -45,8 +45,7 @@ fn start(
     let dispatch_id = queued.then(|| request.request_id.clone());
     let validation = request.clone();
     let worker = manager.clone();
-    let requested_primary_project_edit = request.grok_edit_grant.is_some()
-        || request.dsh_edit_grant.is_some()
+    let requested_primary_project_edit = request.dsh_edit_grant.is_some()
         || request.host.is_some_and(AgentHost::primary_project_only)
             && (!request.read_only
                 || request.project_access.as_ref().is_some_and(|grants| {
@@ -77,7 +76,10 @@ fn start(
             let prior = run_id.as_deref().map(|id| load(store, id)).transpose()?;
             let host = validation.selected_host(prior.as_ref());
             if let Some(prior) = &prior {
-                if prior.host != host || !host.current() {
+                if !prior.host.executable() {
+                    return Err(prior.host.execution_error());
+                }
+                if prior.host != host {
                     return Err(invalid("续接须使用原会话的 Agent CLI"));
                 }
                 ensure_handoff_source_idle(&store.active_jobs()?, &prior.id)?;
@@ -145,8 +147,10 @@ pub(super) fn capture_target(store: &mut Store, request: &mut AgentStartRequest)
             {
                 return Err(stale_round(&prior));
             }
-            if !prior.host.current()
-                || request.selected_host(Some(&prior)) != prior.host
+            if !prior.host.executable() {
+                return Err(prior.host.execution_error());
+            }
+            if request.selected_host(Some(&prior)) != prior.host
                 || prior.workspace_mode != WorkspaceMode::Direct
             {
                 return Err(invalid(
@@ -326,7 +330,7 @@ fn prepare(
     let host = request.selected_host(target.prior.as_ref());
     validate_host_scope(&request, host, &target.spec, queued)?;
     verify_home_projects(&context.store, &target.spec, &request, &context.cancel)?;
-    if request.grok_edit_grant.is_some() || request.dsh_edit_grant.is_some() {
+    if request.dsh_edit_grant.is_some() {
         let mut store = lock_store(&context.store)?;
         request.verify_primary_project_edit(&mut store, &target.spec)?;
     }
@@ -389,20 +393,6 @@ fn prepare(
             }
             AgentRuntime::Pi(pi)
         }
-        AgentHost::Grok => {
-            let (expected_model, identity) = request
-                .expected_model
-                .as_ref()
-                .zip(request.expected_runtime_identity.as_deref())
-                .ok_or_else(|| invalid("请核对本轮 Grok 模型和运行配置后发送"))?;
-            AgentRuntime::Grok(grok::prepare_run(
-                &context.cancel,
-                &target.protected,
-                model.as_ref(),
-                expected_model,
-                identity,
-            )?)
-        }
         AgentHost::Dsh => {
             let (expected, identity) = request
                 .expected_model
@@ -420,13 +410,13 @@ fn prepare(
                 identity,
             )?)
         }
-        AgentHost::Codex => return Err(invalid("历史 Codex 会话仅供审阅")),
+        AgentHost::Grok | AgentHost::Codex => return Err(host.execution_error()),
     };
     if host == AgentHost::Pi {
         context.trace("runtimeReady");
         context.set_pi_phase(PiPhase::PrepareWorkspace)?;
     } else {
-        context.trace("grokInstallationReady");
+        context.trace("dshInstallationReady");
     }
     let citations = if let Some(prior) = &target.prior {
         verify_citation_contents(prior, &request.citations, &context.cancel, &|descriptor| {

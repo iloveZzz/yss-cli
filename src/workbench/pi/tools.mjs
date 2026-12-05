@@ -1,13 +1,22 @@
 import { createConnection } from "node:net";
+import { readFileSync } from "node:fs";
 import { Type } from "typebox";
 
 const socketPath = process.env.YSS_PI_SOCKET;
 const token = process.env.YSS_PI_SOCKET_TOKEN;
+const roundEndpoint = process.env.YSS_PI_ROUND_ENDPOINT;
 const allowCommands = process.env.YSS_PI_ALLOW_COMMANDS === "1";
 const hostCommands = process.env.YSS_PI_COMMAND_EXECUTION === "host";
 const readOnly = process.env.YSS_PI_READ_ONLY === "1";
 const nativeFirstRound = process.env.YSS_PI_NATIVE_FORK_READ_ONLY === "1";
 const bot = process.env.YSS_PI_BOT === "1";
+let activeEndpoint;
+
+function readEndpoint() {
+  return roundEndpoint
+    ? JSON.parse(readFileSync(roundEndpoint, "utf8"))
+    : { socket: socketPath, token };
+}
 
 function resultDetails(result) {
   const details = {};
@@ -17,13 +26,14 @@ function resultDetails(result) {
   return details;
 }
 
-function request(operation, signal, attempt = 0) {
+function request(operation, signal, attempt = 0, boundEndpoint) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new Error("操作已取消"));
       return;
     }
-    const socket = createConnection(socketPath);
+    const endpoint = boundEndpoint ?? activeEndpoint ?? readEndpoint();
+    const socket = createConnection(endpoint.socket);
     const framed = process.platform === "win32";
     const chunks = [];
     let length = 0;
@@ -49,13 +59,13 @@ function request(operation, signal, attempt = 0) {
     });
     socket.once("connect", () => {
       connected = true;
-      socket.write(JSON.stringify({ token, ...operation }) + "\n");
+      socket.write(JSON.stringify({ token: endpoint.token, ...operation }) + "\n");
     });
     socket.once("error", (error) => {
       if (framed && received) return;
       if (framed && !connected && error.code === "EBUSY" && attempt < 3 && !signal?.aborted) {
         retrying = true;
-        setTimeout(() => resolve(request(operation, signal, attempt + 1)), 30);
+        setTimeout(() => resolve(request(operation, signal, attempt + 1, endpoint)), 30);
       } else reject(error);
     });
     socket.on("data", (chunk) => {
@@ -274,8 +284,21 @@ export default function workbench(pi) {
     pi.setActiveTools(tools);
     await request({ operation: "ready", tools: pi.getActiveTools() });
   });
+  let activeCall = 0;
+  let lastUsage;
+  let compaction = 0;
+  if (roundEndpoint) {
+    pi.on("before_agent_start", () => {
+      const endpoint = readEndpoint();
+      if (endpoint.token !== activeEndpoint?.token) {
+        activeEndpoint = endpoint;
+        activeCall = 0;
+        lastUsage = undefined;
+        compaction = 0;
+      }
+    });
+  }
   if (bot) {
-    let activeCall = 0;
     pi.on("turn_start", async () => {
       activeCall += 1;
       await request({ operation: "bot_model_call", index: activeCall, status: "running" }).catch(() => {});
@@ -287,8 +310,6 @@ export default function workbench(pi) {
       await request({ operation: "bot_model_call", index: activeCall, status }).catch(() => {});
     });
   }
-  let lastUsage;
-  let compaction = 0;
   async function reportUsage(_event, ctx) {
     try {
       const usage = ctx.getContextUsage();

@@ -15,7 +15,6 @@ use std::os::fd::AsRawFd;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     io::{BufRead, BufReader, Read, Write},
-    net::TcpListener,
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError},
     thread,
@@ -109,6 +108,10 @@ fn protocol(message: impl Into<String>) -> YssError {
 }
 
 impl Session {
+    pub(super) fn reusable(&mut self) -> bool {
+        !self.active && matches!(self.child.try_wait(), Ok(None))
+    }
+
     pub fn open(mut command: Command, cancel: &Cancellation) -> Result<Self> {
         cancel.check()?;
         command
@@ -472,15 +475,17 @@ impl Session {
 
     pub(super) fn serve_acp(
         &mut self,
-        listener: TcpListener,
-        ticket: &str,
+        relay: &mut acp::Relay,
         turn: &acp::Turn<'_>,
         stop: &Cancellation,
     ) -> Result<()> {
-        let mut relay = acp::Relay::connect(listener, ticket, stop)?;
         let mut outcome = None;
+        let mut adapter_reply_deadline = None;
         let connection = (|| {
             while !stop.is_cancelled() {
+                if adapter_reply_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    return Err(protocol("Pi 本轮已结束，ACP 适配器未确认终态"));
+                }
                 let Some(command) = relay.next(Duration::from_millis(20))? else {
                     continue;
                 };
@@ -515,15 +520,23 @@ impl Session {
                         Some(&mut output),
                         None,
                         false,
-                        Some(&mut relay),
+                        Some(relay),
                     );
-                    outcome = Some(result.map(|_| ()).and(output.flush()));
+                    let result = result.map(|_| ()).and(output.flush());
+                    if result.is_err() && !self.reusable() {
+                        return result;
+                    }
+                    outcome = Some(result);
+                    adapter_reply_deadline = Some(Instant::now() + Duration::from_secs(5));
                     continue;
                 }
-                if !self.forward_acp(&mut relay, command, stop, false)? {
+                if !self.forward_acp(relay, command, stop, false)? {
                     continue;
                 }
-                let deadline = Some(Instant::now() + Duration::from_secs(20));
+                let deadline = Some(
+                    adapter_reply_deadline
+                        .unwrap_or_else(|| Instant::now() + Duration::from_secs(20)),
+                );
                 loop {
                     let frame = self.receive(stop, deadline)?;
                     let matched = frame["type"] == "response" && frame["id"] == id;
@@ -533,9 +546,14 @@ impl Session {
                     }
                 }
             }
-            Err(protocol("Pi ACP 未启动本轮任务"))
+            Ok(())
         })();
-        outcome.unwrap_or(connection)
+        if let Err(error) = connection
+            && !(stop.is_cancelled() && error.code == ErrorCode::Cancelled)
+        {
+            return Err(error);
+        }
+        outcome.unwrap_or_else(|| Err(protocol("Pi ACP 未启动本轮任务")))
     }
 
     pub fn test_connection(&mut self, cancel: &Cancellation) -> Result<()> {

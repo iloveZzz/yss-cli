@@ -251,6 +251,7 @@ pub(super) struct DeferredAgent {
 }
 
 pub(super) const GROK_CLEANUP_LEASE: &str = "grokCleanupLease";
+pub(super) const IDLE_ACP_LEASE: &str = "idleAcpCleanupLease";
 
 #[derive(Deserialize, Serialize)]
 struct GrokCleanupLease {
@@ -285,6 +286,36 @@ fn grok_cleanup_error() -> YssError {
     )
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn move_acp_cleanup_guard(
+    store: &mut Store,
+    (from_kind, from_id): (&str, &str),
+    (to_kind, to_id): (&str, &str),
+    lease: GrokCleanupLease,
+) -> Result<()> {
+    use super::sqlite::{CommitEffects, RecordWrite};
+
+    if store.has_record(to_kind, to_id)? {
+        return Err(grok_cleanup_error());
+    }
+    let lease = serde_json::to_string(&lease).map_err(|_| grok_cleanup_error())?;
+    store.write_extensions(&CommitEffects {
+        records: vec![
+            RecordWrite {
+                kind: from_kind.into(),
+                id: from_id.into(),
+                payload: None,
+            },
+            RecordWrite {
+                kind: to_kind.into(),
+                id: to_id.into(),
+                payload: Some(lease),
+            },
+        ],
+        ..CommitEffects::default()
+    })
+}
+
 fn agent_dispatch_error() -> YssError {
     YssError::new(
         ErrorCode::RecoveryRequired,
@@ -295,24 +326,28 @@ fn agent_dispatch_error() -> YssError {
 
 fn release_finished_grok_lease(
     store: &mut Store,
+    kind: &str,
     job_id: &str,
     lease: &GrokCleanupLease,
 ) -> Result<bool> {
-    if store
-        .record::<JobRecord>("job", job_id)?
-        .is_some_and(|job| job.terminal())
+    if (kind == IDLE_ACP_LEASE
+        || store
+            .record::<JobRecord>("job", job_id)?
+            .is_some_and(|job| job.terminal()))
         && lease.cleanup_confirmed()
     {
-        store.delete_record(GROK_CLEANUP_LEASE, job_id)?;
+        store.delete_record(kind, job_id)?;
         return Ok(true);
     }
     Ok(false)
 }
 
 pub(super) fn ensure_grok_backup_available(store: &mut Store) -> Result<()> {
-    for (job_id, lease) in store.record_entries::<GrokCleanupLease>(GROK_CLEANUP_LEASE)? {
-        if !release_finished_grok_lease(store, &job_id, &lease)? {
-            return Err(grok_cleanup_error().context("jobId", job_id));
+    for kind in [GROK_CLEANUP_LEASE, IDLE_ACP_LEASE] {
+        for (job_id, lease) in store.record_entries::<GrokCleanupLease>(kind)? {
+            if !release_finished_grok_lease(store, kind, &job_id, &lease)? {
+                return Err(grok_cleanup_error().context("jobId", job_id));
+            }
         }
     }
     Ok(())
@@ -326,7 +361,7 @@ pub(super) fn ensure_grok_roots_available(store: &mut Store, roots: &[String]) -
         if !roots_overlap(&lease.roots, roots)? {
             continue;
         }
-        if !release_finished_grok_lease(store, &job_id, &lease)? {
+        if !release_finished_grok_lease(store, GROK_CLEANUP_LEASE, &job_id, &lease)? {
             return Err(grok_cleanup_error().context("jobId", job_id));
         }
     }
@@ -477,6 +512,11 @@ pub(super) fn check_roots(
 
 pub struct JobManager {
     pub store: Arc<Mutex<Store>>,
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
+    pub(super) warm_sessions: Arc<super::agent_sessions::WarmSessions>,
     pub(crate) activity_cache: Mutex<super::activities::ActivityCache>,
     pub(crate) desktop: Mutex<super::server::desktop::DesktopState>,
     controls: Mutex<BTreeMap<String, Arc<Control>>>,
@@ -490,6 +530,11 @@ pub struct JobContext {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub(super) bot: bool,
     pub store: Arc<Mutex<Store>>,
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
+    pub(super) warm_sessions: std::sync::Weak<super::agent_sessions::WarmSessions>,
     pub cancel: Cancellation,
     control: Arc<Control>,
     started: Instant,
@@ -613,8 +658,51 @@ impl JobContext {
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub(super) fn clear_grok_cleanup_guard(&self) -> Result<()> {
-        self.remove_grok_cleanup_guard(GrokCleanupLease::cleanup_confirmed)
+    pub(super) fn clear_grok_cleanup_guard(&self, idle: bool) -> Result<()> {
+        let kind = if idle {
+            IDLE_ACP_LEASE
+        } else {
+            GROK_CLEANUP_LEASE
+        };
+        self.remove_cleanup_guard(kind, GrokCleanupLease::cleanup_confirmed)
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(super) fn park_acp_cleanup_guard(&self) -> Result<()> {
+        let mut store = lock_store(&self.store)?;
+        let lease = store
+            .record::<GrokCleanupLease>(GROK_CLEANUP_LEASE, &self.id)?
+            .filter(|lease| lease.child.is_some())
+            .ok_or_else(grok_cleanup_error)?;
+        move_acp_cleanup_guard(
+            &mut store,
+            (GROK_CLEANUP_LEASE, &self.id),
+            (IDLE_ACP_LEASE, &self.id),
+            lease,
+        )
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(super) fn adopt_acp_cleanup_guard(&self, previous: &JobContext) -> Result<()> {
+        if !Arc::ptr_eq(&self.store, &previous.store) {
+            return Err(grok_cleanup_error());
+        }
+        let mut store = lock_store(&self.store)?;
+        self.cancel.check()?;
+        let job = store
+            .record::<JobRecord>("job", &self.id)?
+            .filter(|job| job.agent_host == Some(AgentHost::Dsh) && !job.terminal())
+            .ok_or_else(grok_cleanup_error)?;
+        let lease = store
+            .record::<GrokCleanupLease>(IDLE_ACP_LEASE, &previous.id)?
+            .filter(|lease| lease.child.is_some() && lease.roots == job.roots)
+            .ok_or_else(grok_cleanup_error)?;
+        move_acp_cleanup_guard(
+            &mut store,
+            (IDLE_ACP_LEASE, &previous.id),
+            (GROK_CLEANUP_LEASE, &self.id),
+            lease,
+        )
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -622,7 +710,7 @@ impl JobContext {
         &self,
         child: &process::ProcessIdentity,
     ) -> Result<()> {
-        self.remove_grok_cleanup_guard(|lease| {
+        self.remove_cleanup_guard(GROK_CLEANUP_LEASE, |lease| {
             // The caller obtained this identity from its own child and reaped it.
             lease
                 .child
@@ -635,22 +723,23 @@ impl JobContext {
     // Only the launcher can prove that an attempted spawn did not create a child.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub(super) fn abandon_grok_cleanup_guard(&self) -> Result<()> {
-        self.remove_grok_cleanup_guard(|lease| lease.child.is_none())
+        self.remove_cleanup_guard(GROK_CLEANUP_LEASE, |lease| lease.child.is_none())
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    fn remove_grok_cleanup_guard(
+    fn remove_cleanup_guard(
         &self,
+        kind: &str,
         can_remove: impl FnOnce(&GrokCleanupLease) -> bool,
     ) -> Result<()> {
         let mut store = lock_store(&self.store)?;
         let lease = store
-            .record::<GrokCleanupLease>(GROK_CLEANUP_LEASE, &self.id)?
+            .record::<GrokCleanupLease>(kind, &self.id)?
             .ok_or_else(grok_cleanup_error)?;
         if !can_remove(&lease) {
             return Err(grok_cleanup_error());
         }
-        store.delete_record(GROK_CLEANUP_LEASE, &self.id)
+        store.delete_record(kind, &self.id)
     }
 
     pub(super) fn set_pi_phase(&self, phase: PiPhase) -> Result<()> {
@@ -767,7 +856,7 @@ impl JobContext {
         let mut job: JobRecord = store
             .record("job", &self.id)?
             .ok_or_else(|| YssError::new(ErrorCode::InvalidInput, "执行记录不存在"))?;
-        if job.kind == "bot" && job.status == "stopping" {
+        if job.status == "stopping" {
             return Ok(());
         }
         job.status = status.into();
@@ -881,6 +970,11 @@ impl JobManager {
         Ok(Arc::new(Self {
             store,
             activity_cache: Mutex::default(),
+            #[cfg(any(
+                all(target_os = "macos", target_arch = "aarch64"),
+                all(target_os = "windows", target_arch = "x86_64")
+            ))]
+            warm_sessions: Arc::new(super::agent_sessions::WarmSessions::new()?),
             desktop: Mutex::new(super::server::desktop::DesktopState::new()?),
             controls: Mutex::new(BTreeMap::new()),
             handles: Mutex::new(Vec::new()),
@@ -1289,6 +1383,11 @@ impl JobManager {
             cancel: control.cancel.clone(),
             control,
             started,
+            #[cfg(any(
+                all(target_os = "macos", target_arch = "aarch64"),
+                all(target_os = "windows", target_arch = "x86_64")
+            ))]
+            warm_sessions: Arc::downgrade(&self.warm_sessions),
             request_id: job.request_id.clone(),
         };
         if agent.is_some() {
@@ -1448,10 +1547,7 @@ impl JobManager {
             control.changed.notify_all();
             let mut store = lock_store(&self.store)?;
             if let Some(mut job) = store.record::<JobRecord>("job", id)?
-                && (job.kind == "bot"
-                    || job
-                        .agent_host
-                        .is_some_and(AgentHost::requires_guarded_cleanup))
+                && matches!(job.kind.as_str(), "agent" | "bot")
                 && !job.terminal()
                 && job.status != "stopping"
             {
@@ -1515,5 +1611,10 @@ impl JobManager {
                 let _ = handle.join();
             }
         }
+        #[cfg(any(
+            all(target_os = "macos", target_arch = "aarch64"),
+            all(target_os = "windows", target_arch = "x86_64")
+        ))]
+        self.warm_sessions.shutdown();
     }
 }

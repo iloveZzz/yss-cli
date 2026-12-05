@@ -193,7 +193,6 @@ fn request_for(run: &AgentRun, entry: &Entry) -> Result<AgentStartRequest> {
                 .collect()
         }),
         expected_repository_keys: None,
-        grok_edit_grant: None,
         dsh_edit_grant: None,
         continuation_source: None,
         expected_continuation_digest: None,

@@ -132,7 +132,7 @@ function authorizeAcceptance() {
     </p>
     <p v-if="loop.revokedProjects.length" class="text-sm">已撤销写权 {{ loop.revokedProjects.map(name).join('、') }}</p>
     <p v-if="loop.pendingAuthorization.length" class="text-sm">验收项待授权 {{ loop.pendingAuthorization.join('、') }}</p>
-    <p v-if="loop.backup" class="text-sm">备用工具 {{ loop.backup.host === 'grok' ? 'Grok' : 'DeepSeek Harness' }} · {{ name(loop.backup.projectId) }} · {{ loop.backup.edit ? '可修复' : '只读' }}</p>
+    <p v-if="loop.backup" class="text-sm">备用工具 {{ loop.backup.host === 'grok' ? 'Grok Build（已下线）' : 'DeepSeek Harness' }} · {{ name(loop.backup.projectId) }}<template v-if="loop.backup.host === 'dsh'"> · {{ loop.backup.edit ? '可修复' : '只读' }}</template></p>
     <ul v-if="loop.attempts.length" class="grid gap-2 text-sm">
       <li v-for="attempt in loop.attempts" :key="attempt.requestId">
         {{ kindLabels[attempt.issue.kind] }} {{ attempt.issue.reference }} · {{ stateLabels[attempt.state] }}

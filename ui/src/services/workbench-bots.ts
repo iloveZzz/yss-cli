@@ -1,6 +1,6 @@
 import { apiRequest } from './workbench'
-import { getDshRuntime, getGrokRuntime, getPiModels, getPiRuntime } from './workbench-agent'
-import type { AgentHost, ConversationPage, JobRecord, PiModel } from './workbench-platform'
+import { getDshRuntime, getPiModels, getPiRuntime } from './workbench-agent'
+import { executableAgentHosts, type AgentHost, type ExecutableAgentHost, type ConversationPage, type JobRecord, type PiModel } from './workbench-platform'
 
 export type BotProfile = 'custom' | 'spec' | 'frontend' | 'backend'
 export const botProfiles: Record<BotProfile, { label: string; description: string }> = {
@@ -10,20 +10,20 @@ export const botProfiles: Record<BotProfile, { label: string; description: strin
   backend: { label: 'Backend', description: '负责领域行为、应用服务、接口与数据边界' }
 }
 export interface BotRuntime { host: AgentHost; model: PiModel | null }
-export const botHosts: readonly AgentHost[] = ['pi', 'grok', 'dsh']
+export const botHosts = executableAgentHosts
 export const defaultBotHost: AgentHost = 'pi'
 export interface BotRuntimeStatus { available: boolean; model?: PiModel | null; message?: string | null }
 
 export function getBotRuntime(runtime: BotRuntime, signal?: AbortSignal, refresh = false): Promise<BotRuntimeStatus> {
   const target = { selectedModel: runtime.model ?? undefined }
   switch (runtime.host) {
-    case 'grok': return getGrokRuntime(target, signal, refresh)
+    case 'grok': return Promise.resolve({ available: false, message: 'Grok Build 已下线，请为 Bot 选择 Pi 或 DeepSeek Harness。' })
     case 'dsh': return getDshRuntime(target, signal, refresh)
     case 'pi': return getPiRuntime(target, signal)
   }
 }
 
-export const getBotModels = (host: AgentHost, signal?: AbortSignal, refresh = false) =>
+export const getBotModels = (host: ExecutableAgentHost, signal?: AbortSignal, refresh = false) =>
   getPiModels(signal, host, refresh)
 export interface AssistantSettings { name: string; title: string; profile: BotProfile; instruction: string; runtime: BotRuntime }
 export interface ChannelSettings { name: string; title: string; instruction: string; memberIds: string[]; defaultAssistantId: string

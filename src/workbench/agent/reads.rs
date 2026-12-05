@@ -226,7 +226,7 @@ fn collect(
     let mut specs = BTreeMap::<String, SessionRead>::new();
     let mut owners = BTreeMap::new();
     for (run, payload) in runs {
-        if !run.host.current() || spec_id.is_some_and(|id| id != run.spec_id) {
+        if !run.host.in_workspace_history() || spec_id.is_some_and(|id| id != run.spec_id) {
             continue;
         }
         let spec = run.spec_id.clone();

@@ -18,7 +18,11 @@ use std::{
     net::{Shutdown, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::Command,
-    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -192,7 +196,9 @@ fn response(
             adapter.send(
                 json!({"jsonrpc":"2.0","id":callback_id,"error":{"code":-32601,"message":"Unavailable"}}),
                 cancel,
-                SETUP,
+                deadline.map_or(SETUP, |deadline| {
+                    SETUP.min(deadline.saturating_duration_since(Instant::now()))
+                }),
             )?;
         } else if matches_reply(&frame, id) {
             return frame
@@ -203,14 +209,24 @@ fn response(
     }
 }
 
-fn drive(
-    adapter: &mut Session,
-    turn: &Turn<'_>,
-    before_prompt: impl FnOnce() -> Result<()>,
-) -> Result<()> {
-    let cancel = &turn.context.cancel;
-    let init = request(1, "initialize", initialize_params(false));
-    adapter.send(init, cancel, SETUP)?;
+pub(super) struct Connection {
+    adapter: Session,
+    relay: Relay,
+    session: String,
+    request_id: u64,
+}
+
+enum RelaySource {
+    New(TcpListener, String),
+    Established(Relay),
+}
+
+fn initialize(adapter: &mut Session, turn: &Turn<'_>, cancel: &Cancellation) -> Result<String> {
+    adapter.send(
+        request(1, "initialize", initialize_params(false)),
+        cancel,
+        SETUP,
+    )?;
     let initialized = response(adapter, 1, cancel, Some(Instant::now() + SETUP))?;
     if initialized["protocolVersion"] != 1 || initialized["agentInfo"]["name"] != "pi-acp" {
         return Err(error("Pi ACP 握手未通过"));
@@ -225,77 +241,174 @@ fn drive(
         SETUP,
     )?;
     let created = response(adapter, 2, cancel, Some(Instant::now() + SETUP))?;
-    let session = turn.session["sessionId"]
+    turn.session["sessionId"]
         .as_str()
         .filter(|id| !id.is_empty() && created["sessionId"] == *id)
-        .ok_or_else(|| error("Pi ACP 会话与工作台已核对的 Pi 会话不一致"))?;
-    before_prompt()?;
+        .map(str::to_owned)
+        .ok_or_else(|| error("Pi ACP 会话与工作台已核对的 Pi 会话不一致"))
+}
+
+fn prompt(
+    adapter: &mut Session,
+    turn: &Turn<'_>,
+    session: &str,
+    id: u64,
+    cancel: &Cancellation,
+    settled: &mut bool,
+) -> Result<()> {
     adapter.send(
         request(
-            3,
+            id,
             "session/prompt",
             json!({"sessionId":session,"prompt":[{"type":"text","text":turn.wire_prompt()}]}),
         ),
         cancel,
         SETUP,
     )?;
-    let result = response(adapter, 3, cancel, None);
-    if result
-        .as_ref()
-        .is_err_and(|error| error.code == ErrorCode::Cancelled)
+    let result = response(adapter, id, cancel, None);
+    if turn.context.cancel.is_cancelled()
+        && result
+            .as_ref()
+            .is_err_and(|error| error.code == ErrorCode::Cancelled)
     {
         let cleanup = Cancellation::new();
-        let _ = adapter.send(
-            json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}}),
-            &cleanup,
-            Duration::from_millis(250),
-        );
-        let _ = response(
-            adapter,
-            3,
-            &cleanup,
-            Some(Instant::now() + Duration::from_secs(2)),
-        );
+        if adapter
+            .send(
+                json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}}),
+                &cleanup,
+                Duration::from_millis(250),
+            )
+            .is_ok()
+        {
+            *settled = response(
+                adapter,
+                id,
+                &cleanup,
+                Some(Instant::now() + Duration::from_secs(2)),
+            )
+            .is_ok_and(|reply| {
+                matches!(reply["stopReason"].as_str(), Some("end_turn" | "cancelled"))
+            });
+        }
     }
     match result?["stopReason"].as_str() {
-        Some("end_turn") => Ok(()),
-        Some("cancelled") => Err(YssError::new(ErrorCode::Cancelled, "Pi ACP 本轮已停止")),
+        Some("end_turn") => {
+            *settled = true;
+            Ok(())
+        }
+        Some("cancelled") => {
+            *settled = true;
+            Err(YssError::new(ErrorCode::Cancelled, "Pi ACP 本轮已停止"))
+        }
         _ => Err(error("Pi ACP 未确认本轮完整结束")),
     }
 }
 
 pub(super) fn turn(
     pi: &mut Session,
+    connection: &mut Option<Connection>,
     turn: Turn<'_>,
     before_prompt: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
-    listener.set_nonblocking(true)?;
-    let ticket = unique_id()?;
-    let command = launch(&turn, &listener, &ticket)?;
-    let mut adapter = Session::open(command, &turn.context.cancel).map_err(|cause| {
-        if cause.code == ErrorCode::Cancelled {
-            cause
-        } else {
-            error("无法启动本机 Pi ACP 适配器")
-        }
-    })?;
+    let (mut adapter, source, mut session, request_id) = if let Some(Connection {
+        adapter,
+        relay,
+        session,
+        request_id,
+    }) =
+        connection.take().and_then(|mut connection| {
+            (connection.session == turn.session["sessionId"]
+                && connection.relay.alive()
+                && connection.adapter.reusable())
+            .then_some(connection)
+        }) {
+        turn.context.trace("piAcpReused");
+        (
+            adapter,
+            RelaySource::Established(relay),
+            Some(session),
+            request_id + 1,
+        )
+    } else {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        listener.set_nonblocking(true)?;
+        let ticket = unique_id()?;
+        let command = launch(&turn, &listener, &ticket)?;
+        let adapter = Session::open(command, &turn.context.cancel).map_err(|cause| {
+            if cause.code == ErrorCode::Cancelled {
+                cause
+            } else {
+                error("无法启动本机 Pi ACP 适配器")
+            }
+        })?;
+        turn.context.trace("piAcpStarted");
+        (adapter, RelaySource::New(listener, ticket), None, 3)
+    };
     let stop = Cancellation::new();
+    let adapter_cancel = turn.context.cancel.child();
+    let turn = &turn;
     thread::scope(|scope| {
-        let worker = scope.spawn(|| pi.serve_acp(listener, &ticket, &turn, &stop));
-        let mut rejected_before_dispatch = false;
-        let result = drive(&mut adapter, &turn, || {
-            before_prompt().inspect_err(|_| rejected_before_dispatch = true)
+        let worker_stop = &stop;
+        let wake_adapter = adapter_cancel.cancel_on_drop();
+        let worker = scope.spawn(move || {
+            // A broken native side can leave the adapter waiting on a prompt.
+            let _wake_adapter = wake_adapter;
+            let mut relay = match source {
+                RelaySource::New(listener, ticket) => {
+                    Relay::connect(listener, &ticket, worker_stop)?
+                }
+                RelaySource::Established(relay) => relay,
+            };
+            let result = pi.serve_acp(&mut relay, turn, worker_stop);
+            Ok::<_, YssError>((relay, result))
         });
+        let mut rejected_before_dispatch = false;
+        let mut settled = false;
+        let result = (|| {
+            if session.is_none() {
+                session = Some(initialize(&mut adapter, turn, &adapter_cancel)?);
+            }
+            before_prompt().inspect_err(|_| rejected_before_dispatch = true)?;
+            prompt(
+                &mut adapter,
+                turn,
+                session.as_deref().expect("initialized ACP session"),
+                request_id,
+                &adapter_cancel,
+                &mut settled,
+            )
+        })();
         stop.cancel();
-        drop(adapter);
         let native = worker.join();
         if rejected_before_dispatch {
             return result;
         }
         let native = native.map_err(|_| error("Pi ACP 作业连接异常"))?;
+        let (relay, native) = match native {
+            Ok((relay, native)) => (Some(relay), native),
+            Err(error) => (None, Err(error)),
+        };
+        if settled
+            && (native.is_ok()
+                || native
+                    .as_ref()
+                    .is_err_and(|error| error.code == ErrorCode::Cancelled))
+            && let (Some(relay), Some(session)) = (relay, session)
+        {
+            *connection = Some(Connection {
+                adapter,
+                relay,
+                session,
+                request_id,
+            });
+        }
         match (result, native) {
             (Ok(()), result) => result,
+            (Err(aborted), native)
+                if aborted.code == ErrorCode::Cancelled && !turn.context.cancel.is_cancelled() =>
+            {
+                native.and(Err(error("Pi ACP 本地连接意外结束")))
+            }
             (Err(error), Err(native))
                 if native.context.contains_key("piIssue") && error.code != ErrorCode::Cancelled =>
             {
@@ -309,6 +422,7 @@ pub(super) fn turn(
 pub(super) struct Relay {
     stream: TcpStream,
     commands: Receiver<Result<Value>>,
+    alive: Arc<AtomicBool>,
 }
 
 impl Relay {
@@ -340,6 +454,8 @@ impl Relay {
         }
         stream.set_read_timeout(None)?;
         let (send, commands) = mpsc::sync_channel(8);
+        let alive = Arc::new(AtomicBool::new(true));
+        let reader_alive = alive.clone();
         thread::spawn(move || {
             loop {
                 let mut bytes = Vec::new();
@@ -359,8 +475,17 @@ impl Relay {
                     break;
                 }
             }
+            reader_alive.store(false, Ordering::Release);
         });
-        Ok(Self { stream, commands })
+        Ok(Self {
+            stream,
+            commands,
+            alive,
+        })
+    }
+
+    fn alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
     }
 
     pub fn next(&self, wait: Duration) -> Result<Option<Value>> {

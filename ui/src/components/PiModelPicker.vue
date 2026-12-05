@@ -1,7 +1,3 @@
-<script lang="ts">
-let lastGrokDirectory: { models: import('@/services/workbench-agent').AgentModelOption[]; verifiedAt: number } | undefined
-</script>
-
 <script setup lang="ts">
 import { computed, onBeforeUnmount, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { Check, Search } from '@lucide/vue'
@@ -12,8 +8,8 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getPiModels, piModelKey, type AgentModelOption } from '@/services/workbench-agent'
-import { ApiError, errorMessage } from '@/services/workbench'
-import { agentHostLabels, grokRuntimeLabel, isWorkspaceAgent, piThinkingLabels, type AgentHost, type GrokRuntimeStatus, type PiModel, type PiThinkingLevel } from '@/services/workbench-platform'
+import { errorMessage } from '@/services/workbench'
+import { agentHostLabels, executableAgentHosts, isExecutableAgentHost, piThinkingLabels, type AgentHost, type ExecutableAgentHost, type PiModel, type PiThinkingLevel } from '@/services/workbench-platform'
 
 const props = withDefaults(defineProps<{
   selectedModel?: PiModel
@@ -32,23 +28,18 @@ const props = withDefaults(defineProps<{
   canRecover?: boolean
   issue?: string
 }>(), { defaultLabel: '使用 Pi 默认模型' })
-const emit = defineEmits<{ select: [model?: PiModel]; thinking: [level: PiThinkingLevel]; target: [host: AgentHost, model?: PiModel]; newSession: [host: AgentHost]; recover: [] }>()
+const emit = defineEmits<{ select: [model?: PiModel]; thinking: [level: PiThinkingLevel]; target: [host: ExecutableAgentHost, model?: PiModel]; newSession: [host: ExecutableAgentHost]; recover: [] }>()
 
 const open = shallowRef(false)
 const loading = shallowRef(false)
 const query = shallowRef('')
 const provider = shallowRef('')
-const browsedCli = shallowRef<AgentHost>(props.cli ?? 'pi')
-const directories = shallowRef<Partial<Record<AgentHost, AgentModelOption[]>>>({ grok: lastGrokDirectory?.models })
-const errors = shallowRef<Partial<Record<AgentHost, string>>>({})
-const grokStatus = shallowRef<GrokRuntimeStatus>()
-const feedback = computed(() => {
-  if (browsedCli.value !== 'grok' || !grokStatus.value) return error.value
-  return [grokRuntimeLabel(grokStatus.value), grokStatus.value.message].filter(Boolean).join(' · ')
-})
+const selectedCli = computed(() => isExecutableAgentHost(props.cli) ? props.cli : 'pi')
+const browsedCli = shallowRef(selectedCli.value)
+const directories = shallowRef<Partial<Record<ExecutableAgentHost, AgentModelOption[]>>>({})
+const errors = shallowRef<Partial<Record<ExecutableAgentHost, string>>>({})
 const models = computed(() => directories.value[browsedCli.value] ?? [])
 const error = computed(() => errors.value[browsedCli.value] ?? '')
-const selectedCli = computed(() => props.cli ?? 'pi')
 const browsingSelection = computed(() => browsedCli.value === selectedCli.value)
 const otherSessionCli = computed(() => props.lockedCli != null && props.lockedCli !== browsedCli.value)
 const selectionDisabled = computed(() => !!props.selectionIssue || otherSessionCli.value)
@@ -95,12 +86,7 @@ function cancelRead() {
 
 async function readModels(refresh = false) {
   const host = browsedCli.value
-  const fresh = host === 'grok' ? !!lastGrokDirectory && Date.now() - lastGrokDirectory.verifiedAt < 20_000 : host === 'pi' && !!directories.value.pi
-  if (request) return
-  if (!refresh && fresh && !errors.value[host]) {
-    if (host === 'grok' && lastGrokDirectory) directories.value = { ...directories.value, grok: lastGrokDirectory.models }
-    return
-  }
+  if (request || (!refresh && host === 'pi' && directories.value.pi && !errors.value.pi)) return
   const current = new AbortController()
   request = current
   loading.value = true
@@ -113,18 +99,10 @@ async function readModels(refresh = false) {
       const message = ('message' in result && typeof result.message === 'string' && result.message) || 'DeepSeek Harness 模型尚未就绪'
       errors.value = { ...errors.value, [host]: message }
     }
-    if (host === 'grok') {
-      lastGrokDirectory = { models: result.models, verifiedAt: Date.now() }
-      grokStatus.value = undefined
-    }
   } catch (cause) {
     if (current.signal.aborted) return
     const message = errorMessage(cause)
     errors.value = { ...errors.value, [host]: message }
-    if (host === 'grok') grokStatus.value = {
-      host, available: false, message,
-      issue: cause instanceof ApiError && typeof cause.context.grokIssue === 'string' ? cause.context.grokIssue : undefined
-    }
   } finally {
     if (request === current) {
       request = undefined
@@ -134,7 +112,7 @@ async function readModels(refresh = false) {
 }
 
 function browse(host: unknown) {
-  if (!isWorkspaceAgent(host) || browsedCli.value === host) return
+  if (!isExecutableAgentHost(host) || browsedCli.value === host) return
   cancelRead()
   browsedCli.value = host
   query.value = ''
@@ -192,10 +170,8 @@ onBeforeUnmount(() => request?.abort())
       :aria-label="cli ? '选择 CLI 和模型' : '选择本次模型'" :data-thinking="showThinking ? '' : undefined">
       <h2 v-if="cli" class="px-3 pt-3 text-sm font-semibold">选择 CLI 和模型</h2>
       <Tabs :model-value="browsedCli" activation-mode="manual" class="model-picker-tabs" @update:model-value="browse">
-        <TabsList v-if="cli" aria-label="浏览 Agent CLI" class="model-cli-tabs mx-3 mt-2 grid w-auto grid-cols-3">
-          <TabsTrigger value="grok" class="model-cli-tab">Grok Build</TabsTrigger>
-          <TabsTrigger value="pi" class="model-cli-tab">Pi</TabsTrigger>
-          <TabsTrigger value="dsh" class="model-cli-tab">DeepSeek Harness</TabsTrigger>
+        <TabsList v-if="cli" aria-label="浏览 Agent CLI" class="model-cli-tabs mx-3 mt-2 grid w-auto grid-cols-2">
+          <TabsTrigger v-for="host in executableAgentHosts" :key="host" :value="host" class="model-cli-tab">{{ agentHostLabels[host] }}</TabsTrigger>
         </TabsList>
         <TabsContent :value="browsedCli" class="model-picker-panel">
           <div v-if="cli && (selectionDisabled || nextRound)" class="model-picker-notice">
@@ -227,7 +203,7 @@ onBeforeUnmount(() => request?.abort())
               <div ref="listViewport" class="model-list">
                 <LoadingSkeleton v-if="loading && !models.length" :rows="3" :label="'正在读取本机 ' + cliLabel + ' 模型'" />
                 <div v-if="error" class="model-list-feedback">
-                  <p role="alert">{{ models.length ? '目录待核对，以下为上次成功列表。' : '' }} {{ feedback }}</p>
+                  <p role="alert">{{ models.length ? '目录待核对，以下为上次成功列表。' : '' }} {{ error }}</p>
                 </div>
                 <p v-else-if="!loading && !filteredModels.length" role="status" class="model-list-feedback">
                   {{ models.length ? '没有匹配的模型。' : `本机 ${cliLabel} 没有可选模型，请检查模型和凭据配置。` }}
