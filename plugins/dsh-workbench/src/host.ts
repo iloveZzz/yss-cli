@@ -15,7 +15,6 @@ export const inject = ['connection', 'agents', 'llm', 'tools', 'sessions', 'sess
 const run = promisify(execFile)
 const route = '/api/yss.workbench'
 const reviewRoute = '/api/yss.workbench.review'
-const recoveryRoute = '/api/yss.workbench.recovery'
 const viewRoute = '/api/yss.workbench.view'
 const proposalRoute = '/api/yss.workbench.proposal'
 const specIdPattern = /^[a-f0-9]{32}$/
@@ -239,8 +238,9 @@ function viewConnection(ctx: Context) {
         action?: unknown, specId?: unknown, jobId?: unknown, notificationId?: unknown, bridge?: unknown,
         specDigest?: unknown, checkoutDigest?: unknown, sessionId?: unknown,
       } | null
-      if (input?.action === 'take' && typeof input.bridge === 'string' && specIdPattern.test(input.bridge)) {
-        return json(await call({ action: 'take', bridge: input.bridge }, request.signal))
+      if ((input?.action === 'take' || input?.action === 'close')
+        && typeof input.bridge === 'string' && specIdPattern.test(input.bridge)) {
+        return json(await call({ action: input.action, bridge: input.bridge }, request.signal))
       }
       if (input?.action === 'draftLinks') {
         const { specId, specDigest, checkoutDigest, sessionId } = input
@@ -289,18 +289,6 @@ function viewConnection(ctx: Context) {
   return { fetch, dispose, ensure }
 }
 
-async function revealLegacyDesktop(): Promise<Response> {
-  if (process.platform !== 'darwin') return json({ message: '请从系统应用列表打开原 YSS 工作台。' }, 409)
-  try {
-    const app = '/Applications/YSS 工作台.app'
-    await access(app, constants.R_OK)
-    await run('/usr/bin/open', ['-R', app], { timeout: 5000 })
-    return json({ message: '已在访达定位原 YSS 工作台。' })
-  } catch {
-    return json({ message: '公共应用目录中找不到原工作台。请打开之前保留的安装位置。' }, 404)
-  }
-}
-
 async function handle(request: Request, ensure: () => Promise<void>): Promise<Response> {
   const params = new URL(request.url).searchParams
   const op = params.get('op')
@@ -310,7 +298,7 @@ async function handle(request: Request, ensure: () => Promise<void>): Promise<Re
   const runId = params.get('run')
   const sessionId = params.get('session')
   const keyword = params.get('q')?.trim() ?? ''
-  if ((!needsSpec && op !== 'list' && op !== 'capabilities' && op !== 'projects' && op !== 'recovery' && op !== 'notices')
+  if ((!needsSpec && op !== 'list' && op !== 'capabilities' && op !== 'projects' && op !== 'notices')
     || (needsSpec && !specIdPattern.test(id ?? '')) || (project !== null && !specIdPattern.test(project)) || keyword.length > 120) {
     return json({ message: '查询参数无效。' }, 400)
   }
@@ -320,7 +308,6 @@ async function handle(request: Request, ensure: () => Promise<void>): Promise<Re
       await ensure()
     }
     if (op === 'projects') return json(await query(['project-list'], request.signal))
-    if (op === 'recovery') return json(await query(['recovery-inventory'], request.signal))
     if (op === 'notices') {
       const cursor = params.get('after')
       const notificationId = params.get('notification')
@@ -563,7 +550,4 @@ export function apply(ctx: Context) {
   ctx.effect(() => ctx.connection.fetch.register({
     path: reviewRoute, methods: ['POST'], requestBody: 'buffered', fetch: request => review(ctx, sendReview, request),
   }), 'YSS 原生只读核对')
-  ctx.effect(() => ctx.connection.fetch.register({
-    path: recoveryRoute, methods: ['POST'], requestBody: 'buffered', fetch: revealLegacyDesktop,
-  }), 'YSS 旧工作台恢复入口')
 }

@@ -69,6 +69,14 @@ pub(super) fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> 
     )
     .map_err(|error| sources::invalid("请求格式或字段无效").context("detail", error.message))
 }
+
+fn workbench_agent_retired() -> crate::error::YssError {
+    crate::error::YssError::new(
+        crate::error::ErrorCode::NotReady,
+        "YSS 内置 AI Agent 已下线，请从关联 Spec 进入 DSH 原生会话",
+    )
+    .context("httpStatus", 410)
+}
 pub fn query_values(query: &str) -> BTreeMap<String, String> {
     reqwest::Url::parse(&format!("http://localhost/?{query}"))
         .map(|url| {
@@ -306,6 +314,25 @@ impl PlatformApi {
         bytes: &[u8],
         request_cancel: Option<&Cancellation>,
     ) -> Result<Option<Value>> {
+        let parts = path.trim_matches('/').split('/').collect::<Vec<_>>();
+        if matches!(
+            (method, parts.as_slice()),
+            ("POST", ["api", "agent", "start" | "test-model"])
+                | (
+                    "POST",
+                    ["api", "agent", _, "local-tasks" | "queue" | "respond"]
+                )
+                | ("POST", ["api", "agent", _, "queue", "resume"])
+                | ("PATCH" | "DELETE", ["api", "agent", _, "queue", _])
+                | ("DELETE", ["api", "agent", _])
+                | (
+                    "POST",
+                    ["api", "specs", _, "agent-handoff" | "quality-loop"]
+                )
+                | ("POST", ["api", "specs", _, "agent-continuation", "draft"])
+        ) {
+            return Err(workbench_agent_retired());
+        }
         let query = query_values(query);
         if method == "POST" && path == "/api/agent/start" {
             let value: Value = decode(bytes)?;
@@ -349,6 +376,12 @@ impl PlatformApi {
             let fingerprint = job_fingerprint(path, &request)?;
             let mut store = jobs::lock_store(&self.jobs.store)?;
             jobs::ensure_request_not_deleted(&mut store, id)?;
+            if store.has_record(jobs::DELIVERY_REQUEST, id)? {
+                return Err(crate::error::YssError::new(
+                    crate::error::ErrorCode::Conflict,
+                    "请求 ID 已用于 Bot 工程任务",
+                ));
+            }
             let previous = store.record::<String>("jobRequest", id)?;
             if previous.as_ref().is_some_and(|value| value != &fingerprint) {
                 return Err(crate::error::YssError::new(
@@ -371,7 +404,6 @@ impl PlatformApi {
                 store.put_record("jobRequest", id, &fingerprint)?;
             }
         }
-        let parts = path.trim_matches('/').split('/').collect::<Vec<_>>();
         let result = match (method, parts.as_slice()) {
             ("GET", ["api", "projects", id, "research-sources"]) => {
                 super::research_sources::read(&mut *jobs::lock_store(&self.jobs.store)?, id)?
@@ -490,6 +522,8 @@ impl PlatformApi {
                 if let Some(receipt) = store.record::<Value>("mutationReceipt", id)? {
                     json!({"found":true,"result":receipt["result"],"requestDigest":receipt["request_digest"]})
                 } else if let Some(job) = jobs::job_by_request(&mut store, id)? {
+                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                    super::bots::check_delivery_job_visibility(&mut store, &job)?;
                     json!({"found":true,"result":job})
                 } else {
                     json!({"found":false})
@@ -532,6 +566,11 @@ impl PlatformApi {
                     }
                 }
                 for job in store.records::<super::jobs::JobRecord>("job")? {
+                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                    if super::bots::check_delivery_job_visibility(&mut store, &job).is_err() {
+                        items.remove(&job.request_id);
+                        continue;
+                    }
                     if !acknowledged.contains(&job.request_id) {
                         items.insert(job.request_id.clone(),json!({"requestId":job.request_id,"kind":job.kind,"status":job.status,"jobId":job.id,"result":job.result,"createdAt":job.created_at,"updatedAt":job.updated_at}));
                     }
@@ -614,8 +653,25 @@ impl PlatformApi {
                 let has_more = store.has_events_after(id, next_after)?;
                 json!({"hasMore":has_more,"nextAfter":next_after,"items":items})
             }
-            ("POST", ["api", "jobs", id, "cancel"]) => encode(self.jobs.cancel(id)?)?,
+            ("POST", ["api", "jobs", id, "cancel"]) => {
+                let job = self.jobs.cancel(id)?;
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                super::bots::check_delivery_job_visibility(
+                    &mut *jobs::lock_store(&self.jobs.store)?,
+                    &job,
+                )?;
+                encode(job)?
+            }
             ("POST", ["api", "jobs", id, "input"]) => {
+                let job = self.jobs.get(id)?;
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                super::bots::check_delivery_job_visibility(
+                    &mut *jobs::lock_store(&self.jobs.store)?,
+                    &job,
+                )?;
+                if job.kind == "agent" {
+                    return Err(workbench_agent_retired());
+                }
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
                 struct Request {

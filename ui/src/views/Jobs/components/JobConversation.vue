@@ -26,6 +26,7 @@ const props = defineProps<{
   page?: ConversationPage
   items: JobActivity[]
   terminal: boolean
+  readOnly?: boolean
   status: string
   assistantLabel: string
   error: string
@@ -116,7 +117,7 @@ defineExpose({ focusQuestion })
                   v-else-if="row.question"
                   :row="row"
                   :question="row.question"
-                  :terminal="terminal"
+                  :terminal="terminal || !!readOnly"
                   :busy="busy"
                   :submitting="answeringRequest === row.question.requestId"
                   :submit="submit"

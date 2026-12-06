@@ -160,3 +160,7 @@ export function materialNeedsReview(content: ContentView | undefined) {
   return content?.materialChanges?.some((change) =>
     change.kind === 'dependencyReview' || change.kind === 'historyUnavailable') ?? false
 }
+
+export function canPrepareContentConfirmation(content: ContentView) {
+  return content.status !== 'confirmed' && content.canConfirm && !!content.artifactDigest
+}

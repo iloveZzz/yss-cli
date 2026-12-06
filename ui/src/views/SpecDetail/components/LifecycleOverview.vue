@@ -230,7 +230,7 @@ async function reconcile() {
     </div>
     <p role="status" :class="{ notice: change.notice.value }">{{ change.notice.value }}</p>
     <LocalQualityLoop v-if="progress?.goalVersion && !progress.remoteIssue"
-      :spec-id="specId" :goal-version="progress.goalVersion" :writable="writable && progress.status !== 'canceled'" />
+      :spec-id="specId" :goal-version="progress.goalVersion" />
     <ResearchSources :project-id="projectId" :spec-id="specId" :writable="writable" />
     <div v-if="progress?.cancellation" class="notice warning">
       <strong>已取消 · {{ dateLabel(progress.cancellation.recordedAt) }}</strong>

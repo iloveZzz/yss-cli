@@ -140,6 +140,23 @@ pub(crate) fn group_gone(child: &ProcessIdentity, scope: &str) -> bool {
     }
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn acp_scope_gone(scope: &str) -> bool {
+    valid_process_scope(scope) && unix_tree::scope_gone(scope)
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn stop_acp_scope(scope: &str) {
+    if valid_process_scope(scope) {
+        unix_tree::kill_scope(scope);
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn valid_process_scope(scope: &str) -> bool {
+    scope.len() == 32 && scope.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 pub(crate) fn system_tool_path(program: &str, path: &OsStr) -> Option<PathBuf> {
     #[cfg(any(
         all(target_os = "macos", target_arch = "aarch64"),

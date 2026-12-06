@@ -55,6 +55,19 @@ pub(super) struct Runtime {
     model: PiModel,
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+impl Runtime {
+    pub(super) fn require_delivery_profile(&self) -> Result<()> {
+        if self.installation.version() != "0.2.3-alpha.4" {
+            return Err(unavailable(
+                "deliveryProfile",
+                "当前 DSH 构建尚未核对 Bot 工程任务的隔离 Profile",
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn probe(
     data_dir: &Path,
     cancel: &Cancellation,
@@ -143,6 +156,15 @@ pub(super) struct Turn<'a> {
     pub resume: Option<&'a Session>,
     pub effort: Option<ThinkingLevel>,
     pub context: &'a JobContext,
+    pub delivery: Option<&'a DeliveryAccess>,
+}
+
+#[derive(Clone)]
+pub(super) struct DeliveryAccess {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub paths: Vec<String>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub verify: std::sync::Arc<dyn Fn() -> Result<()> + Send + Sync>,
 }
 
 pub(super) fn run(
@@ -169,6 +191,7 @@ pub(super) fn run(
             turn.resume,
             turn.effort,
             turn.context,
+            turn.delivery,
             persist,
             before_prompt,
         );

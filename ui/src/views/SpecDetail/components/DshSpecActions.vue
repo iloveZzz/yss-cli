@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, shallowRef } from 'vue'
+import { onBeforeUnmount, ref, shallowRef, toRef, watch } from 'vue'
 import ModalDialog from '@/components/ModalDialog.vue'
 import { Button } from '@/components/ui/button'
 import { apiRequest, errorMessage } from '@/services/workbench'
@@ -14,7 +14,7 @@ interface Receipt {
   writes: { items: { eventId: number | string; path: string; before?: string; after?: string }[] }
 }
 
-const props = defineProps<{ specId: string; canContinue: boolean }>()
+const props = defineProps<{ specId: string; canContinue: boolean; actionsInToolbar: boolean }>()
 const sending = ref(false)
 const message = ref('')
 const failed = ref(false)
@@ -26,6 +26,7 @@ const lifetime = new AbortController()
 onBeforeUnmount(() => lifetime.abort())
 
 async function handoff(sessionId?: string) {
+  if (sending.value || (!sessionId && !props.canContinue)) return
   sending.value = true
   failed.value = false
   message.value = ''
@@ -41,8 +42,9 @@ async function handoff(sessionId?: string) {
   }
 }
 
-async function readHistory() {
-  showHistory.value = true
+async function readHistory(open = true) {
+  if (open) showHistory.value = true
+  if (loadingHistory.value) return
   loadingHistory.value = true
   historyError.value = ''
   try {
@@ -57,6 +59,13 @@ async function readHistory() {
     loadingHistory.value = false
   }
 }
+watch(() => props.actionsInToolbar, (visible) => {
+  if (visible) void readHistory(false)
+}, { immediate: true })
+defineExpose({
+  specId: toRef(props, 'specId'),
+  handoff, readHistory, sending, hasReceipts: () => receipts.value.length > 0 || !!historyError.value
+})
 
 const statuses: Record<string, string> = {
   completed: '已完成', stopped: '已停止', recoveryRequired: '结果待核对',
@@ -72,12 +81,14 @@ function originalDshSession(receipt: Receipt) {
 </script>
 
 <template>
-  <Button variant="outline" :disabled="sending || !canContinue" @click="handoff()">在 DSH 中继续</Button>
-  <Button variant="outline" @click="readHistory">执行回执</Button>
+  <template v-if="!actionsInToolbar">
+    <Button variant="outline" :disabled="sending || !canContinue" @click="handoff()">在 DSH 中继续</Button>
+    <Button variant="outline" @click="readHistory()">执行回执</Button>
+  </template>
   <span v-if="message" :role="failed ? 'alert' : 'status'">{{ message }}</span>
   <ModalDialog v-model="showHistory" title="执行回执" :busy="sending">
     <template #actions>
-      <Button variant="ghost" :disabled="loadingHistory" @click="readHistory">刷新回执</Button>
+      <Button variant="ghost" :disabled="loadingHistory" @click="readHistory()">刷新回执</Button>
     </template>
     <p v-if="loadingHistory" role="status">正在读取原轮回执。</p>
     <p v-else-if="historyError" role="alert">{{ historyError }}</p>

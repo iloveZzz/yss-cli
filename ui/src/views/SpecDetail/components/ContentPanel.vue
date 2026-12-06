@@ -25,6 +25,7 @@ import {
 } from '@/services/workbench'
 import {
   canCopyQuestionResponse,
+  canPrepareContentConfirmation,
   formatQuestionReplies,
   matchesContentReminder,
   materialNeedsReview
@@ -239,15 +240,11 @@ async function copyReplies(selected?: QuestionView) {
   }
 }
 function prepareConfirmation() {
-  if (
-    props.content.status === 'confirmed' ||
-    !props.content.canConfirm ||
-    !props.content.artifactDigest
-  )
-    return
+  const artifactDigest = props.content.artifactDigest
+  if (!artifactDigest || !canPrepareContentConfirmation(props.content) || saving.value) return
   confirmation.value = {
     scope: props.content.scope,
-    artifactDigest: props.content.artifactDigest,
+    artifactDigest,
     exclusions: [...exclusions.value],
     revision: snapshot.value?.revision ?? 0
   }
@@ -255,6 +252,17 @@ function prepareConfirmation() {
   error.value = ''
   confirmOpen.value = true
 }
+function focusQuestions() {
+  const heading = document.getElementById(id + '-questions')
+  heading?.focus({ preventScroll: true })
+  heading?.scrollIntoView({ block: 'start', behavior: 'instant' })
+}
+function focusMaterialReview() {
+  const heading = materialHeading.value
+  heading?.focus({ preventScroll: true })
+  heading?.scrollIntoView({ block: 'start', behavior: 'instant' })
+}
+defineExpose({ prepareConfirmation, focusQuestions, focusMaterialReview })
 async function confirmContent() {
   if (!accepted.value || !confirmation.value) return
   try {
@@ -294,7 +302,7 @@ async function confirmContent() {
         <div class="inline-actions">
           <Button type="button" variant="outline" @click="requestOpen = true">查看 Agent 续办文本</Button>
           <Button
-            :disabled="content.status === 'confirmed' || !content.canConfirm || saving"
+            :disabled="!canPrepareContentConfirmation(content) || saving"
             @click="prepareConfirmation"
           >
             {{ content.status === 'confirmed' ? '已确认此版本' : '查看范围并确认' }}

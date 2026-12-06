@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue'
+import { lastWorkbenchRoute } from '@/router'
+import { dshWorkbenchPanel } from '@/services/workbench'
 import {
   Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator
 } from '@/components/ui/breadcrumb'
@@ -17,10 +19,11 @@ const props = withDefaults(defineProps<{
   ancestors: () => [],
   home: '/workbench'
 })
-const items = computed(() => props.home
-  ? [{ label: '工作台', to: props.home }, ...props.ancestors]
-  : props.ancestors
-)
+const items = computed(() => {
+  if (!props.home) return props.ancestors
+  const home = props.home === '/workbench' && dshWorkbenchPanel.value ? lastWorkbenchRoute.value : props.home
+  return [{ label: '工作台', to: home }, ...props.ancestors]
+})
 const heading = useTemplateRef<HTMLHeadingElement>('heading')
 
 defineExpose({

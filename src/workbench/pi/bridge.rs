@@ -9,7 +9,7 @@ use crate::{
     cancel::Cancellation,
     error::{ErrorCode, Result, YssError},
     fs::unique_id,
-    model::Sha256,
+    model::FileDescriptor,
     workbench::{
         agent::{CommandExecution, ProjectMode},
         jobs::JobContext,
@@ -1170,7 +1170,7 @@ impl Broker {
         operation: &str,
         label: &str,
         location: &Location,
-        call: impl FnOnce(&ProjectLocation<'_>) -> Result<(T, Option<(&'static str, Sha256)>)>,
+        call: impl FnOnce(&ProjectLocation<'_>) -> Result<(T, Option<(&'static str, FileDescriptor)>)>,
     ) -> Result<T> {
         if self.access.bot() {
             self.context
@@ -1192,14 +1192,14 @@ impl Broker {
         );
         match result {
             Ok((text, change)) => {
-                if let Some((action, digest)) = change {
+                if let Some((action, written)) = change {
                     self.context.emit(
                         "item/completed",
                         json!({
                             "item": { "id": id, "type": "fileChange", "operation": operation,
                                 "projectId": review.as_ref().map(|(id, _)| id),
                                 "reviewPath": review.as_ref().map(|(_, path)| path),
-                                "afterDigest": digest,
+                                "afterDigest": written.sha256,
                                 "changes": [{ "path": path, "kind": action }] }
                         }),
                     )?;

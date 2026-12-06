@@ -171,6 +171,7 @@ impl JobRecord {
 }
 
 pub(super) const DELETED_REQUEST: &str = "deletedJobRequest";
+pub(super) const DELIVERY_REQUEST: &str = "botDeliveryRequest";
 
 pub(super) fn ensure_request_not_deleted(store: &mut Store, id: &str) -> Result<()> {
     if store.record::<bool>(DELETED_REQUEST, id)?.is_some() {
@@ -182,7 +183,10 @@ pub(super) fn ensure_request_not_deleted(store: &mut Store, id: &str) -> Result<
 }
 
 fn check_local_request_available(store: &mut Store, id: &str) -> Result<()> {
-    if store.has_record("jobRequest", id)? || store.has_record("mutationReceipt", id)? {
+    if store.has_record("jobRequest", id)?
+        || store.has_record("mutationReceipt", id)?
+        || store.has_record(DELIVERY_REQUEST, id)?
+    {
         return Err(request_id_conflict());
     }
     Ok(())
@@ -340,6 +344,43 @@ fn release_finished_grok_lease(
         return Ok(true);
     }
     Ok(false)
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(super) fn reconcile_delivery_cleanup(
+    store: &mut Store,
+    job: &JobRecord,
+    stop: bool,
+) -> Result<bool> {
+    let Some(lease) = store.record::<GrokCleanupLease>(GROK_CLEANUP_LEASE, &job.id)? else {
+        return Ok(true);
+    };
+    if !job.terminal()
+        || !job
+            .agent_selection
+            .as_ref()
+            .is_some_and(|value| value["deliveryId"].is_string())
+    {
+        return Err(grok_cleanup_error());
+    }
+    let same_boot = process::host_boot_session()
+        .zip(lease.boot_session.as_ref())
+        .is_some_and(|(current, previous)| current.rebooted_since(previous) == Some(false));
+    let confirmed = || {
+        lease.cleanup_confirmed()
+            || (same_boot && lease.child.is_none() && process::acp_scope_gone(&lease.scope))
+    };
+    if !confirmed() {
+        if !stop || !same_boot {
+            return Ok(false);
+        }
+        process::stop_acp_scope(&lease.scope);
+        if !confirmed() {
+            return Ok(false);
+        }
+    }
+    store.delete_record(GROK_CLEANUP_LEASE, &job.id)?;
+    Ok(true)
 }
 
 pub(super) fn ensure_grok_backup_available(store: &mut Store) -> Result<()> {
@@ -959,9 +1000,12 @@ impl JobManager {
                     };
                     job.interrupt(cleanup_error);
                     if job.status == "interrupted" {
-                        job.error = Some(
-                            json!({"code":"INTERRUPTED","message":"工作台服务已重启，请核对工作区后续接"}),
-                        );
+                        let message = if job.kind == "agent" {
+                            "工作台服务已重启。可核对原执行和已有成果，后续任务请在 DSH 办理。"
+                        } else {
+                            "工作台服务已重启，请核对工作区后续接"
+                        };
+                        job.error = Some(json!({"code":"INTERRUPTED","message":message}));
                     }
                     job.persist_event(&mut state, "finished", &json!(job))?;
                 }
@@ -987,7 +1031,10 @@ impl JobManager {
     }
 
     pub fn list(&self) -> Result<Vec<JobRecord>> {
-        let mut jobs = lock_store(&self.store)?.records::<JobRecord>("job")?;
+        let mut store = lock_store(&self.store)?;
+        let mut jobs = store.records::<JobRecord>("job")?;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        jobs.retain(|job| super::bots::check_delivery_job_visibility(&mut store, job).is_ok());
         jobs.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
         Ok(jobs)
     }
@@ -1237,6 +1284,13 @@ impl JobManager {
                 .as_ref()
                 .map(|value| &value.fingerprint)
                 .or_else(|| bot.as_ref().map(|value| &value.fingerprint));
+            if store
+                .record::<String>(DELIVERY_REQUEST, &job.request_id)?
+                .as_ref()
+                .is_some_and(|reserved| Some(reserved) != fingerprint)
+            {
+                return Err(request_id_conflict());
+            }
             if let Some(fingerprint) = fingerprint
                 && store
                     .record::<String>("jobRequest", &job.request_id)?

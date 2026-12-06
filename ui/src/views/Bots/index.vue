@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { computed, nextTick, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useIntervalFn, useMediaQuery, useResizeObserver } from '@vueuse/core'
 import { ArrowLeft, ArrowUp, AtSign, Bell, ChevronDown, ClipboardCheck, LockKeyhole, PanelLeft, Plus, RotateCcw, Settings2, Square } from '@lucide/vue'
@@ -12,7 +13,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
-import { errorMessage } from '@/services/workbench'
+import { dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { agentHostLabels, type PiModel } from '@/services/workbench-platform'
 import {
   assistantLabel, botProfiles, defaultBotHost, dismissBotAttention, getBotArchiveImpact, getBotAttention,
@@ -567,6 +568,18 @@ function focusGrantCancel(event: Event) {
   event.preventDefault()
   document.getElementById('bot-grant-cancel')?.focus()
 }
+function newBotConversation() {
+  const owner = profileOwner.value
+  if (!owner || owner.archived || !conv.value) return
+  return state.changeCatalog({ action: 'newConversation', ownerId: owner.id })
+}
+const pageActionsInToolbar = useDshPageActions(() => {
+  if (profileOwner.value && !profileOwner.value.archived && conv.value)
+    return [{ id: 'new-conversation', label: '新建会话', primary: true, focusContent: true, run: newBotConversation }]
+  if (catalog.value && !selected.value && !view.value)
+    return [{ id: 'new-assistant', label: '新建助手', primary: true, focusContent: true, run: () => newEntry('assistant') }]
+  return []
+})
 </script>
 
 <template>
@@ -595,6 +608,9 @@ function focusGrantCancel(event: Event) {
         </div>
       </div>
       <div v-if="catalog || creationReceipt" class="bot-top-actions">
+        <Button v-if="dshWorkbenchView" variant="outline" size="sm" as-child>
+          <RouterLink :to="{ name: 'bot-deliveries' }">工程任务</RouterLink>
+        </Button>
         <Button v-if="creationReceipt" type="button" variant="ghost" size="sm" @click="newEntry(creationReceipt.kind)">
           <ClipboardCheck aria-hidden="true" /><span>核对新建结果</span>
         </Button>
@@ -608,7 +624,7 @@ function focusGrantCancel(event: Event) {
             <Button type="button" size="sm" variant="ghost" aria-label="会话操作">会话<ChevronDown aria-hidden="true" /></Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem @select="state.changeCatalog({ action: 'newConversation', ownerId: profileOwner.id })"><Plus />新建会话</DropdownMenuItem>
+            <DropdownMenuItem v-if="!pageActionsInToolbar" @select="newBotConversation"><Plus />新建会话</DropdownMenuItem>
             <DropdownMenuItem :disabled="!canChange" @select="sessionTitle = conv.title; showForm('rename')">重命名会话</DropdownMenuItem>
             <DropdownMenuItem :disabled="!!active || hasReceipt" @select="state.changeConversation({ action: 'saveConversation', title: conv.title, archived: !conv.archived })">
               {{ conv.archived ? '恢复会话' : '归档会话' }}
@@ -636,7 +652,7 @@ function focusGrantCancel(event: Event) {
       <div v-else-if="catalog && !view" class="bot-start">
         <BotAvatar :size="70" /><h2>创建你的第一个助手</h2>
         <p class="muted">设置职责后即可发起独立会话，或把助手组成频道。</p>
-        <Button @click="newEntry('assistant')"><Plus />新建助手</Button>
+        <Button v-if="!pageActionsInToolbar" @click="newEntry('assistant')"><Plus />新建助手</Button>
       </div>
       <template v-else-if="view && conv">
         <div ref="messageArea" class="bot-conversation" :aria-label="channelOwner ? '频道消息' : '助手消息'" @scroll.passive="rememberScroll">

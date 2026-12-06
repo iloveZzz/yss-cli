@@ -43,6 +43,7 @@ struct Access {
     profile: PathBuf,
     excluded: Vec<PathBuf>,
     backup: bool,
+    delivery: Option<super::DeliveryAccess>,
 }
 
 impl EditServer {
@@ -59,6 +60,7 @@ impl EditServer {
         profile: &Path,
         excluded: &[PathBuf],
         context: &JobContext,
+        delivery: Option<&super::DeliveryAccess>,
     ) -> Result<Self> {
         let listener = listener.try_clone()?;
         let port = listener.local_addr()?.port();
@@ -80,6 +82,7 @@ impl EditServer {
             backup: quality_loop::job_scope(context)?
                 .0
                 .is_some_and(|work| work.is_backup()),
+            delivery: delivery.cloned(),
         });
         let router = Router::new()
             .route("/mcp", post(handle))
@@ -267,6 +270,15 @@ impl Access {
                 return Err(denied("工作台文件工具无法访问此受保护路径")
                     .context("piErrorCode", "protected_path"));
             }
+            if let Some(delivery) = &self.delivery {
+                if !delivery.paths.iter().any(|prefix| {
+                    crate::workbench::agent_workspace::path_in_folder(path.as_str(), prefix)
+                }) {
+                    return Err(denied("路径不在本轮批准的候选范围")
+                        .context("piErrorCode", "path_outside_scope"));
+                }
+                (delivery.verify)()?;
+            }
             let projects = self
                 .projects
                 .lock()
@@ -274,7 +286,7 @@ impl Access {
             let target = projects.locate(None, path.as_str())?;
             let cancel = &self.context.cancel;
             target.check_baseline(cancel)?;
-            let (_, digest) = match operation {
+            let (_, written) = match operation {
                 Some("read") => {
                     let content = target.read_full()?;
                     if self.context.bot
@@ -304,7 +316,8 @@ impl Access {
                 let _ = self.context.emit(
                     "agentFileWritten",
                     json!({
-                        "projectId":project,"path":review_path,"afterDigest":digest
+                        "projectId":project,"path":review_path,"afterDigest":written.sha256,
+                        "afterMode":written.mode
                     }),
                 );
             }

@@ -60,12 +60,6 @@ const wikiReturn = computed(() => {
   return target.name === 'project-wiki' ||
     (target.name === 'home-wiki' && target.params.homeId === requestedHome.value) ? target.fullPath : undefined
 })
-const agentReturn = computed(() => {
-  const value = route.query.agentReturn
-  if (typeof value !== 'string' || !/^\/(agent|specs)\//.test(value)) return undefined
-  const target = router.resolve(value)
-  return target.name === 'agent-workbench' || target.name === 'pi-workspace' ? target.fullPath : undefined
-})
 const sourceKey = computed(() =>
   JSON.stringify({ root: root.value, sourcePath: sourcePath.value, mapping })
 )
@@ -295,7 +289,6 @@ async function save() {
         <p v-else-if="homeEntries.length || importOpen" class="muted">沿用仓库地图，绑定本机工程目录。</p>
         <p v-else-if="!error && !loadError" class="muted">尚未导入仓库地图。</p>
       </div>
-      <Button v-if="agentReturn" as-child variant="ghost"><RouterLink :to="agentReturn">返回 Agent 事项</RouterLink></Button>
       <Button v-if="wikiReturn" as-child variant="ghost"><RouterLink :to="wikiReturn">返回知识库</RouterLink></Button>
       <Button
         :id="`${formId}-trigger`"

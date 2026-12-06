@@ -1160,27 +1160,6 @@ impl Database {
             .map_err(sql_error)
     }
 
-    pub(crate) fn queue_dispatch_candidates(&self) -> Result<Vec<String>> {
-        if self.schema_version < 2 {
-            return Ok(Vec::new());
-        }
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT id FROM workbench_records WHERE kind=?1
-             AND json_type(payload,'$.items[0]')='object'
-             AND (json_extract(payload,'$.pausedReason') IS NULL
-                  OR json_extract(payload,'$.items[0].dispatching')=1)
-             ORDER BY id",
-            )
-            .map_err(sql_error)?;
-        statement
-            .query_map([super::agent::queue::KIND], |row| row.get(0))
-            .map_err(sql_error)?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(sql_error)
-    }
-
     pub(crate) fn read_records(&self, kind: &str) -> Result<Vec<(String, String)>> {
         if scalar(&self.connection, "PRAGMA user_version")? < 2 {
             return Ok(Vec::new());

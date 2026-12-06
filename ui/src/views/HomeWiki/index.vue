@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useElementSize } from '@vueuse/core'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui'
 import { ArrowLeft, ArrowUpRight, BookOpen, ChevronRight, FileText, Folder, House, Layers3, Link2, List, Network, RefreshCw, Search, X } from '@lucide/vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
@@ -15,7 +15,8 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { registerWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
-import { dateLabel, errorFeedback, type ErrorFeedback } from '@/services/workbench'
+import { useDshPageActions } from '@/hooks/useDshPageActions'
+import { dateLabel, dshWorkbenchPanel, errorFeedback, type ErrorFeedback } from '@/services/workbench'
 import { readWikiOriginal, type WikiAddress } from '@/services/workbench-wiki'
 import ResourceViewer from '@/views/SpecDetail/components/ResourceViewer.vue'
 import SourcePreview from '@/views/SpecDetail/components/SourcePreview.vue'
@@ -56,6 +57,7 @@ const {
 } = useWikiReader(reader, heading, documentScroll)
 registerWorkbenchRouteReads({ busy, readAt: computed(() => work.value?.readAt ?? catalogReadAt.value), refresh: retry })
 const route = useRoute()
+const router = useRouter()
 const { catalog: workbenchCatalog } = useWorkbenchCatalog()
 const libraryOpen = ref(false)
 const repositoryOptionPrefix = 'repo:'
@@ -129,6 +131,9 @@ watch([graphView, libraryKey], ([visible, key], [, previous]) => {
 const wikiHref = computed(() => ({ path: route.path,
   query: { repo: repo.value || undefined, directory: directory.value || undefined, q: queryText.value || undefined } }))
 const bindingHref = computed(() => ({ path: '/projects', query: { home: homeId.value ?? '', wikiReturn: returnPath.value } }))
+const specLocation = computed(() => work.value?.kind === 'markdown' && work.value.specId
+  ? { path: '/specs/' + work.value.specId, query: { section: work.value.fragment || undefined, return: returnPath.value } }
+  : undefined)
 
 function matchesAddress(left: WikiAddress | null | undefined, right: WikiAddress | null | undefined) {
   return !!left && !!right && addressKey(left) === addressKey(right)
@@ -205,6 +210,10 @@ async function original() {
   const active = work.value
   const activeScope = scope.value
   if (!active || !activeScope || originalBusy.value) return
+  if (dshWorkbenchPanel.value) {
+    originalError.value = { message: '请在独立 YSS 工作台下载原件。' }
+    return
+  }
   const controller = new AbortController()
   originalRequest = controller
   originalBusy.value = true
@@ -229,6 +238,17 @@ async function original() {
     }
   }
 }
+const pageActionsInToolbar = useDshPageActions(() => {
+  const location = !graphView.value && !openError.value ? specLocation.value : undefined
+  const canPreview = !graphView.value && !openError.value && work.value?.kind === 'prototype'
+    && !!work.value.previewPath && !!work.value.specId
+  return [
+    { id: 'refresh-wiki', label: '重新读取', disabled: busy.value, run: retry },
+    ...(location ? [{ id: 'open-spec', label: '在规格中打开', primary: true,
+      focusContent: true, run: () => router.push(location) }] : []),
+    ...(canPreview ? [{ id: 'open-prototype', label: '打开交互原型', primary: true, focusContent: true, run: openRelated }] : [])
+  ]
+})
 </script>
 
 <template>
@@ -258,7 +278,7 @@ async function original() {
           :aria-expanded="libraryOpen" aria-controls="wiki-library" @click="startLibrary">
           <Folder :size="15" aria-hidden="true" /><span>选择 Wiki 目录</span>
         </Button>
-        <Button variant="ghost" class="wiki-refresh" aria-label="重新读取" title="重新读取" :disabled="busy" @click="retry">
+        <Button v-if="!pageActionsInToolbar" variant="ghost" class="wiki-refresh" aria-label="重新读取" title="重新读取" :disabled="busy" @click="retry">
           <RefreshCw aria-hidden="true" /><span>重新读取</span>
         </Button>
       </div>
@@ -382,13 +402,13 @@ async function original() {
                 <span>{{ work.repoTitle }}</span>
                 <time v-if="work.modifiedAt" :datetime="work.modifiedAt">修改于 {{ dateLabel(work.modifiedAt) }}</time>
               </div>
-              <div v-if="work.specId || work.kind !== 'markdown'" class="wiki-actions wiki-document-actions">
-                <Button v-if="work.kind === 'markdown' && work.specId" as-child variant="outline" size="sm">
-                  <RouterLink :to="{ path: '/specs/' + work.specId, query: { section: work.fragment || undefined, return: returnPath } }">
+              <div v-if="(!pageActionsInToolbar && specLocation) || work.kind !== 'markdown'" class="wiki-actions wiki-document-actions">
+                <Button v-if="!pageActionsInToolbar && specLocation" as-child variant="outline" size="sm">
+                  <RouterLink :to="specLocation">
                     在规格中打开<ArrowUpRight :size="14" aria-hidden="true" />
                   </RouterLink>
                 </Button>
-                <Button v-if="work.kind === 'prototype'" variant="outline" size="sm" @click="openRelated">打开交互原型<ArrowUpRight aria-hidden="true" /></Button>
+                <Button v-if="!pageActionsInToolbar && work.kind === 'prototype'" variant="outline" size="sm" @click="openRelated">打开交互原型<ArrowUpRight aria-hidden="true" /></Button>
                 <Button v-if="work.kind !== 'markdown'" variant="outline" size="sm" :disabled="originalBusy" @click="original">打开原件</Button>
               </div>
             </div>

@@ -69,6 +69,9 @@ pub(super) fn receipt(manager: &JobManager, id: &str, request_id: &str) -> Resul
             Err(conflict("请求不属于当前会话"))
         };
     }
+    if store.has_record(jobs::DELIVERY_REQUEST, request_id)? {
+        return Err(conflict("请求不属于当前会话"));
+    }
     if let Some(admission) = pending.get(request_id) {
         return if admission.conversation_id == id {
             Ok(json!({"state":"pending"}))
@@ -89,9 +92,9 @@ pub(super) fn receipt(manager: &JobManager, id: &str, request_id: &str) -> Resul
 #[derive(Clone)]
 pub(super) struct PinnedCheckout {
     pub public: Checkout,
-    git_root: PathBuf,
-    project_identity: RootIdentity,
-    baseline: GitBaseline,
+    pub(super) git_root: PathBuf,
+    pub(super) project_identity: RootIdentity,
+    pub(super) baseline: GitBaseline,
 }
 
 pub(super) fn pin_checkout(
@@ -365,6 +368,9 @@ pub(super) fn start(
         if store.has_record(CLOSED_REQUEST, &request.request_id)? {
             return Err(conflict("原请求已核对为未受理，请重新发送"));
         }
+        if store.has_record(jobs::DELIVERY_REQUEST, &request.request_id)? {
+            return Err(conflict("执行请求 ID 已用于另一项操作"));
+        }
         if admissions.contains_key(&request.request_id)
             || admissions.values().any(|value| value.conversation_id == id)
         {
@@ -584,7 +590,7 @@ fn trim_text(value: &str, limit: usize) -> &str {
     &value[..value.floor_char_boundary(value.len().min(limit))]
 }
 
-fn private_directory(data: &Path, id: &str) -> Result<PathBuf> {
+pub(super) fn private_directory(data: &Path, id: &str) -> Result<PathBuf> {
     let data = Root::open(data)?;
     let mut relative = RelPath::new("bot-workspaces")?;
     for part in [None, Some(id)] {
@@ -895,6 +901,7 @@ fn run(
                 },
                 effort: None,
                 context: &context,
+                delivery: None,
             },
             |session, settings| {
                 save_session(HostSession::Acp(AcpSession::Dsh(session)), &settings)?;

@@ -214,6 +214,28 @@ async fn dispatch(server: Server, request: Request) -> Response {
             "此操作需要原桌面服务连接",
         );
     }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if method == axum::http::Method::GET
+        && let Some(id) = path
+            .strip_prefix("/api/jobs/")
+            .and_then(|tail| tail.split('/').next())
+    {
+        let store = server.store.clone();
+        let id = id.to_owned();
+        match tokio::task::spawn_blocking(move || -> Result<()> {
+            let mut store = super::jobs::lock_store(&store)?;
+            if let Some(job) = store.record::<super::jobs::JobRecord>("job", &id)? {
+                super::bots::check_delivery_job_visibility(&mut store, &job)?;
+            }
+            Ok(())
+        })
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(value)) => return error(value),
+            Err(_) => return error(YssError::new(ErrorCode::Io, "无法核对原作业访问权限")),
+        }
+    }
     if method == axum::http::Method::GET
         && (path.starts_with("/api/confirmations/") || path.starts_with("/api/specs/"))
         && path.ends_with("/file")
@@ -351,12 +373,15 @@ async fn dispatch(server: Server, request: Request) -> Response {
                     let job_id = id.clone();
                     let result = tokio::task::spawn_blocking(move || -> Result<_> {
                         let mut store = super::jobs::lock_store(&reader)?;
+                        let job = store.record::<super::jobs::JobRecord>("job", &job_id)?;
+                        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                        if let Some(job) = &job {
+                            super::bots::check_delivery_job_visibility(&mut store, job)?;
+                        }
                         let events = store.events(&job_id, after)?;
                         let settled = events.is_empty()
                             && (store.job_finalization_pending(&job_id)
-                                || store
-                                    .record::<super::jobs::JobRecord>("job", &job_id)?
-                                    .is_none_or(|job| job.terminal()));
+                                || job.is_none_or(|job| job.terminal()));
                         Ok((events, settled))
                     })
                     .await;
@@ -440,11 +465,6 @@ async fn dispatch(server: Server, request: Request) -> Response {
         };
     }
     // Cancel read-only blocking probes with their request. Accepted jobs own their cancellation.
-    let draft = method == axum::http::Method::POST
-        && path.starts_with("/api/specs/")
-        && path
-            .trim_end_matches('/')
-            .ends_with("/agent-continuation/draft");
     let agent_probe = method == axum::http::Method::GET
         && matches!(path.as_str(), "/api/agent/models" | "/api/agent/runtime");
     let citation = method == axum::http::Method::GET
@@ -460,8 +480,7 @@ async fn dispatch(server: Server, request: Request) -> Response {
     let remote_read = method == axum::http::Method::GET
         && matches!(parts.as_slice(), ["api", "external", "remotes", _]);
     let storage_preview = method == axum::http::Method::POST && path == "/api/storage/preview";
-    let request_cancel = (draft
-        || storage_preview
+    let request_cancel = (storage_preview
         || agent_probe
         || citation
         || wiki_read
@@ -682,21 +701,7 @@ async fn dispatch(server: Server, request: Request) -> Response {
         };
         value.map_err(|_| YssError::new(ErrorCode::Io, "响应编码失败"))
     });
-    let result = if draft {
-        match tokio::time::timeout(Duration::from_secs(50), worker).await {
-            Ok(result) => result,
-            Err(_) => {
-                return failure(
-                    StatusCode::GATEWAY_TIMEOUT,
-                    "DRAFT_TIMEOUT",
-                    "接续草稿生成超时，请重试",
-                );
-            }
-        }
-    } else {
-        worker.await
-    };
-    match result {
+    match worker.await {
         Ok(Ok(value)) => Json(value).into_response(),
         Ok(Err(e)) => error(e),
         Err(_) => failure(
@@ -821,13 +826,22 @@ async fn dsh_web_view(
                 tokio::pin!(changed);
                 changed.as_mut().enable();
                 let status = lock()?.take(&input.bridge);
-                if input.bridge.is_empty() || !status["specId"].is_null() {
+                if input.bridge.is_empty()
+                    || !status["specId"].is_null()
+                    || status["inactive"] == true
+                {
                     break Ok(status);
                 }
                 if tokio::time::timeout_at(deadline, changed).await.is_err() {
                     break Ok(status);
                 }
             }
+        }
+        "/api/dsh-view/close" if owner => {
+            let input: dsh_view::TakeRequest = super::api::decode(&bytes)?;
+            lock()?.close(&input.bridge);
+            server.dsh_view_changed.notify_waiters();
+            Ok(json!({"closed":true}))
         }
         "/api/dsh-view/runs" if view => {
             let input: dsh_view::HandoffRequest = super::api::decode(&bytes)?;
@@ -1075,8 +1089,10 @@ pub fn serve(
         let activity_changed = store.activity_notification();
         let store = Arc::new(Mutex::new(store));
         let jobs = super::jobs::JobManager::new(store.clone())?;
-        let queue_dispatch = super::agent::queue::start(jobs.clone(), shutdown.clone())?;
-        let quality_dispatch = super::quality_loop::start(jobs.clone(), shutdown.clone());
+        super::agent::queue::preserve_retired(&jobs)?;
+        if let Err(error) = super::quality_loop::preserve_retired(&jobs) {
+            writeln!(err, "本地验收接续记录待核对：{}", error.message).ok();
+        }
         let progress_tracker =
             super::progress_tracking::start(jobs.clone(), cancel.clone(), shutdown.clone());
         let reads = Arc::new(ReadModel::new());
@@ -1129,8 +1145,6 @@ pub fn serve(
             .await;
         tracker_shutdown.cancel();
         jobs.shutdown();
-        let _ = queue_dispatch.join();
-        let _ = quality_dispatch.join();
         let _ = progress_tracker.join();
         let _ = observer.await;
         let _ = activity_observer.await;

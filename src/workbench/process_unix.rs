@@ -290,6 +290,14 @@ fn signal(process: Tracked, signal: i32) {
         }
     }
 }
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(super) fn kill_scope(scope: &str) {
+    // Signal only the processes carrying this saved random scope, with start-time checks.
+    for process in scoped(scope).processes {
+        signal(process, libc::SIGKILL);
+    }
+}
+
 pub(super) struct UnixTree {
     pid: u32,
     scope: String,

@@ -31,6 +31,11 @@ const metadata = z.object({
   questions: z.array(z.record(z.string(), z.unknown())).max(100).optional(),
 })
 
+export function specMetadata(text: string) {
+  const block = text.match(metadataBlock)
+  return block ? metadata.parse(parseJson(block[1])) : undefined
+}
+
 function sortedObject(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortedObject)
   if (!value || typeof value !== 'object') return value
@@ -136,14 +141,14 @@ export class Workbench {
   source(id: string) {
     const spec = this.spec(id)
     const project = this.project(String(spec.projectId))
-    return { specId: id, ...markdown(getRoot(project), String(spec.sourcePath)), readAt: new Date().toISOString() }
+    const sourcePath = String(spec.sourcePath)
+    return { specId: id, sourcePath, ...markdown(getRoot(project), sourcePath), readAt: new Date().toISOString() }
   }
 
   adoptedVersion(spec: ModelRow, root: string): string {
     const sourcePath = String(spec.sourcePath)
     const source = markdown(root, sourcePath)
-    const block = source.text.match(metadataBlock)
-    const meta = block && metadata.parse(parseJson(block[1]))
+    const meta = specMetadata(source.text)
     if (!meta || !meta.scope.trim() || meta.contentStatus !== 'ready' ||
         (source.text.match(/<!-- yss-spec/g)?.length ?? 0) !== 1 ||
         (meta.questions?.length ?? 0) > 0 ||

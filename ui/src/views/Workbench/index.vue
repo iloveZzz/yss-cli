@@ -15,6 +15,7 @@ import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import ContentAttention from './components/ContentAttention.vue'
 import ActiveJobs from './components/ActiveJobs.vue'
 import { registerWorkbenchRouteReads, useWorkbenchCatalog, useWorkbenchRefreshAction } from '@/hooks/useWorkbenchReads'
+import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { useProjectScope } from '@/hooks/useProjectScope'
 import { dateLabel, stages, type ChangeEvent } from '@/services/workbench'
@@ -79,6 +80,11 @@ const recent = computed(() => overview.value?.recent ?? [])
 function specList(query: LocationQueryRaw = {}) {
   return { path: '/specs', query: { ...query, project: projectId.value } }
 }
+const pageActionsInToolbar = useDshPageActions(() => [
+  { id: 'refresh', label: refreshBusy.value ? '刷新中…' : '刷新', disabled: refreshDisabled.value, run: refreshPage },
+  { id: 'projects', label: '工程管理', run: () => router.push('/projects') },
+  { id: 'specs', label: projectId.value ? '工程 Spec' : '全部 Spec', primary: true, run: () => router.push(specList()) }
+])
 const recentSpecList = computed(() => specList({ progressBasis: 'effective', showClosed: 'true', sort: 'updatedDesc' }))
 const activity = computed(() => overview.value?.activity ?? [])
 function target(event: ChangeEvent) {
@@ -111,7 +117,7 @@ function selectFocus(value: string | number) {
           </p>
         </div>
       </div>
-      <div class="inline-actions home-actions">
+      <div v-if="!pageActionsInToolbar" class="inline-actions home-actions">
         <Button class="home-refresh" type="button" variant="outline" :disabled="refreshDisabled" @click="refreshPage">
           <RefreshCw v-if="!refreshBusy" aria-hidden="true" />
           <LoadingIndicator :active="refreshBusy" />

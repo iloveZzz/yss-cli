@@ -253,6 +253,52 @@ impl Projects {
         legacy_mode: ProjectMode,
         unselected_projects: &[PathBuf],
     ) -> Result<Self> {
+        Self::open(
+            workspaces,
+            primary,
+            data_dir,
+            pi_config,
+            legacy_mode,
+            unselected_projects,
+            false,
+        )
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn delivery(
+        workspaces: &[Workspace],
+        primary: &str,
+        data_dir: &Path,
+        pi_config: &Path,
+        mode: ProjectMode,
+        unselected_projects: &[PathBuf],
+    ) -> Result<Self> {
+        let directory = data_dir.join("bot-delivery-worktrees");
+        if workspaces.len() != 1
+            || Path::new(&workspaces[0].original_root).parent() != Some(&directory)
+        {
+            return Err(unsafe_path("候选不属于工作台受控工作区"));
+        }
+        Self::open(
+            workspaces,
+            primary,
+            data_dir,
+            pi_config,
+            mode,
+            unselected_projects,
+            true,
+        )
+    }
+
+    fn open(
+        workspaces: &[Workspace],
+        primary: &str,
+        data_dir: &Path,
+        pi_config: &Path,
+        legacy_mode: ProjectMode,
+        unselected_projects: &[PathBuf],
+        delivery: bool,
+    ) -> Result<Self> {
         let mut repositories = Vec::new();
         let mut projects = BTreeMap::new();
         let mut protected = BTreeSet::from([data_dir.to_owned(), pi_config.to_owned()]);
@@ -337,7 +383,7 @@ impl Projects {
             #[cfg(unix)]
             if protected
                 .iter()
-                .any(|path| project.root.path.starts_with(path))
+                .any(|path| project.root.path.starts_with(path) && !(delivery && path == data_dir))
             {
                 return Err(unsafe_path("Pi 工程与受保护目录重叠"));
             }
@@ -354,6 +400,7 @@ impl Projects {
             );
             #[cfg(windows)]
             {
+                let _ = delivery;
                 for path in &protected {
                     match std::fs::canonicalize(path) {
                         Ok(existing) => {
@@ -943,7 +990,11 @@ impl Location<'_> {
         Ok(())
     }
 
-    pub fn write(&self, text: String, cancel: &Cancellation) -> Result<(&'static str, Sha256)> {
+    pub fn write(
+        &self,
+        text: String,
+        cancel: &Cancellation,
+    ) -> Result<(&'static str, FileDescriptor)> {
         self.require_edit()?;
         let path = self.file()?;
         self.check_review_scope()?;
@@ -960,7 +1011,7 @@ impl Location<'_> {
         old: &str,
         new: &str,
         cancel: &Cancellation,
-    ) -> Result<(&'static str, Sha256)> {
+    ) -> Result<(&'static str, FileDescriptor)> {
         self.require_edit()?;
         let path = self.file()?;
         self.check_review_scope()?;
@@ -982,7 +1033,7 @@ impl Location<'_> {
         before: FileSnapshot,
         text: String,
         cancel: &Cancellation,
-    ) -> Result<(&'static str, Sha256)> {
+    ) -> Result<(&'static str, FileDescriptor)> {
         if text.len() as u64 > MAX_FILE || text.contains('\0') {
             return Err(unsafe_path("Pi 写入内容须为 512 KiB 以内的文本").at(path));
         }
@@ -1026,8 +1077,9 @@ impl Location<'_> {
             cancel,
             &|| self.check_baseline(cancel),
         )?;
-        let digest = written.sha256.clone();
-        self.observed.borrow_mut().insert(self.display(), written);
-        Ok((action, digest))
+        self.observed
+            .borrow_mut()
+            .insert(self.display(), written.clone());
+        Ok((action, written))
     }
 }

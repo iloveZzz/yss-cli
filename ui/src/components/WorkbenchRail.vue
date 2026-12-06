@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue'
-import { useRoute, type RouteLocationRaw } from 'vue-router'
-import { Bot, CircleDot, CircleUserRound, ClipboardList, GitPullRequest, LayoutDashboard, LibraryBig, Monitor, MonitorCog, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings, Sparkles, Terminal, UserRoundPen } from '@lucide/vue'
+import { useRoute } from 'vue-router'
+import { Bot, CircleDot, CircleUserRound, ClipboardList, GitPullRequest, LayoutDashboard, LibraryBig, Monitor, MonitorCog, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings, Terminal, UserRoundPen } from '@lucide/vue'
 import ControlTooltip from '@/components/ControlTooltip.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { Button } from '@/components/ui/button'
@@ -14,7 +14,6 @@ import { Separator } from '@/components/ui/separator'
 const props = defineProps<{
   collapsed: boolean
   canToggle: boolean
-  agentTarget: RouteLocationRaw
   showRefresh: boolean
   refreshBusy: boolean
   refreshDisabled: boolean
@@ -31,7 +30,6 @@ const navigation = [
   { path: '/wiki', label: '知识库', icon: LibraryBig },
   { path: '/merge-requests', label: '合并请求', icon: GitPullRequest },
   { path: '/issues', label: 'Issues', icon: CircleDot },
-  { path: '/agent', label: 'AI Agent', icon: Sparkles },
   { path: '/bots', label: 'Bot 工作区', icon: Bot },
 ] as const
 const collapseLabel = computed(() => props.collapsed ? '展开侧栏' : '收起侧栏')
@@ -76,7 +74,7 @@ function restoreMenuFocus(event: Event) {
       <ControlTooltip v-for="item in navigation" :key="item.path" :label="item.label" side="right">
         <Button variant="ghost" as-child>
           <RouterLink
-            :to="item.path === '/agent' ? agentTarget : item.path"
+            :to="item.path"
             class="rail-link"
             :aria-label="item.label"
             :aria-current="indicateCurrent(item.path)"

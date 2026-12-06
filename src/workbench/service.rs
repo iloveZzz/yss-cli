@@ -518,6 +518,12 @@ pub(super) fn existing_mutation_receipt(
         }
         return Ok(Some(receipt.result));
     }
+    if store.has_record(super::jobs::DELIVERY_REQUEST, id)? {
+        return Err(YssError::new(
+            ErrorCode::Conflict,
+            "该请求 ID 已用于 Bot 工程任务",
+        ));
+    }
     Ok(None)
 }
 

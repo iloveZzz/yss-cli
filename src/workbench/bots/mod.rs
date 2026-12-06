@@ -1,3 +1,5 @@
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod delivery;
 mod execution;
 mod lifecycle;
 mod runtime;
@@ -1179,6 +1181,17 @@ pub(super) fn route(
     cancel: &Cancellation,
 ) -> Result<Value> {
     Ok(match (method, route) {
+        (_, ["deliveries", path @ ..]) => {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            {
+                delivery::route(manager, method, path, query, bytes, cancel)?
+            }
+            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+            {
+                let _ = path;
+                return Err(conflict("当前平台尚未验证 Bot 工程任务的 DSH 隔离"));
+            }
+        }
         ("GET", []) => catalog_view(&mut *jobs::lock_store(&manager.store)?)?,
         ("POST", []) => apply(manager, decode(bytes)?, cancel)?,
         ("POST", ["creations", request]) => lifecycle::create(manager, request, bytes)?,
@@ -1237,11 +1250,17 @@ fn belongs(job: &JobRecord, id: &str) -> bool {
 }
 
 fn round_job(store: &mut Store, conversation_id: &str, job_id: &str) -> Result<JobRecord> {
-    store
+    let job = store
         .record::<JobRecord>("job", job_id)?
         .filter(|job| belongs(job, conversation_id))
-        .ok_or_else(|| sources::missing("未找到该会话的原轮"))
+        .ok_or_else(|| sources::missing("未找到该会话的原轮"))?;
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    delivery::check_job_visibility(store, &job)?;
+    Ok(job)
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(super) use delivery::check_job_visibility as check_delivery_job_visibility;
 
 pub(super) fn input_value(request: &Value, value: &Value) -> Result<String> {
     let answer = value

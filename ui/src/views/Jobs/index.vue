@@ -7,12 +7,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { useIntervalFn } from '@vueuse/core'
 import { Button } from '@/components/ui/button'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Field, FieldLabel } from '@/components/ui/field'
 import { Separator } from '@/components/ui/separator'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
-import { Textarea } from '@/components/ui/textarea'
-import AgentRunPermissions from '@/components/AgentRunPermissions.vue'
-import PiReadiness from '@/components/PiReadiness.vue'
 import { errorMessage, dateLabel, ApiError } from '@/services/workbench'
 import {
   agentHostLabels,
@@ -25,19 +21,17 @@ import {
   answerJob,
   terminalJob,
   objectValue,
-  piCommandCapability,
   piCommandExecutionLabels,
   piThinkingLabels,
   readableValue,
-  type JobRecord,
-  type PiModel,
-  type PiRuntimeStatus
+  type JobRecord
 } from '@/services/workbench-platform'
-import { canRecoverGrokPreparation, getAgentRun, startAgent, type AgentRun } from '@/services/workbench-agent'
+import { getAgentRun, type AgentRun } from '@/services/workbench-agent'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { useWorkbenchFeedback, type WorkbenchFeedbackReceipt } from '@/hooks/useWorkbenchMotion'
 import { readJobListChanges, type JobListChanges } from './hooks/useJobListMotion'
 import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
+import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { useJobEvents } from './hooks/useJobEvents'
 import { isPiQuestion } from './schemas/conversation'
 import { jobTitle, resultFacts } from './schemas/job'
@@ -54,6 +48,7 @@ import RunArtifacts from './components/RunArtifacts.vue'
 
 const route = useRoute()
 const router = useRouter()
+const jobList = useTemplateRef<InstanceType<typeof JobList>>('job-list')
 const { snapshot, sourceState, refresh: refreshWorkbench } = useWorkbench()
 const feedback = useWorkbenchFeedback()
 const listChanges = shallowRef<JobListChanges>()
@@ -62,7 +57,7 @@ const jobs = shallowRef<JobRecord[]>([])
 const job = shallowRef<JobRecord>()
 const run = shallowRef<AgentRun>()
 const error = shallowRef('')
-type JobOperation = { kind: 'stop' | 'resume' } | { kind: 'answer'; requestId: string }
+type JobOperation = { kind: 'stop' } | { kind: 'answer'; requestId: string }
 const operation = shallowRef<JobOperation>()
 const busy = computed(() => !!operation.value)
 const answeringRequest = computed(() => operation.value?.kind === 'answer' ? operation.value.requestId : undefined)
@@ -75,24 +70,6 @@ const tab = computed({
   set: (value: string | number) => { selectedTab.value = String(value) }
 })
 const filesVisited = shallowRef(false)
-const continuationOpen = shallowRef(false)
-const defaultContinuation = '请根据已有运行结果继续处理。'
-const continuation = shallowRef(defaultContinuation)
-const readOnly = shallowRef(true)
-const allowCommands = shallowRef(false)
-const readyModel = shallowRef<PiModel>()
-const continuationRuntime = shallowRef<PiRuntimeStatus>()
-const continuationSandbox = computed(() => continuationRuntime.value && piCommandCapability(continuationRuntime.value, 'sandbox'))
-const continuationCommandsUnavailable = computed(() => continuationSandbox.value?.state !== 'available')
-const continuationCommandsMessage = computed(() => continuationSandbox.value?.reason ?? undefined)
-watch(continuationOpen, (open) => {
-  if (!open) {
-    readOnly.value = true
-    allowCommands.value = false
-    readyModel.value = undefined
-    continuationRuntime.value = undefined
-  }
-})
 const stopRequestedFor = shallowRef('')
 const jobId = computed(() => String(route.params.jobId ?? ''))
 const activityTarget = computed(() => {
@@ -102,7 +79,6 @@ const activityTarget = computed(() => {
   const id = Number(value)
   return Number.isSafeInteger(id) && id > 0 && String(id) === value ? id : null
 })
-const showExecutionDetail = computed(() => route.query.detail === '1' || activityTarget.value !== undefined)
 watch(
   [jobId, () => route.query.tab, () => route.query.activity],
   ([id, requestedTab, activity], [previousJobId, previousTab]) => {
@@ -131,14 +107,15 @@ watch(tab, (value) => {
 })
 const finished = computed(() => eventStream.liveFinished.value || !!eventStream.latest.value?.terminal || terminalJob(job.value?.status ?? ''))
 const resultStatus = computed(() => eventStream.statusOf(job.value))
+const historicalAgent = computed(() => job.value?.kind === 'agent')
 const legacyInputs = computed(() =>
-  eventStream.pendingInputs.value.filter((event) => !isPi.value || !isPiQuestion(event))
+  historicalAgent.value ? [] : eventStream.pendingInputs.value.filter((event) => !isPi.value || !isPiQuestion(event))
 )
 const pendingQuestionLink = useTemplateRef<InstanceType<typeof Button>>('pendingQuestionLink')
 let lastAttentionEvent = 0
 watch(jobId, () => { lastAttentionEvent = 0 }, { flush: 'sync' })
 watch([conversation.pending, eventStream.liveInput, legacyInputs], ([question, incoming, forms]) => {
-  if (!job.value || finished.value || eventStream.statusLabel.value !== '实时连接') return
+  if (!job.value || historicalAgent.value || finished.value || eventStream.statusLabel.value !== '实时连接') return
   if (incoming && incoming.event.id > lastAttentionEvent && forms.some(event => event.id === incoming.event.id)) {
     lastAttentionEvent = incoming.event.id
     feedback.highlight(incoming.receipt, document.getElementById('job-input-' + incoming.event.id))
@@ -169,23 +146,15 @@ watch([() => route.hash, legacyInputs, job], ([hash, forms, current]) => {
 const runId = computed(
   () => job.value?.agentRunId || eventStream.latest.value?.runId || String(objectValue(job.value?.result).runId ?? '')
 )
-const piRoute = computed(() => {
-  const item = job.value
-  const specId = item?.agentSpecId ?? run.value?.specId
-  const session = item?.agentRunId ?? run.value?.id
-  if (!workspaceAgent.value || item?.id !== jobId.value || !specId || !session) return
-  return { name: 'pi-workspace', params: { specId }, query: { session, round: item.id } }
-})
-watch(piRoute, (target) => {
-  if (target && !showExecutionDetail.value) void router.replace(target)
+watch([jobsLoaded, jobs, jobId, () => route.query.run, () => route.query.spec], ([loaded, items, id, session, spec]) => {
+  if (!loaded || id || typeof session !== 'string') return
+  const previous = items.find(item => item.kind === 'agent' &&
+    (item.agentRunId === session || objectValue(item.result).runId === session) &&
+    (!spec || !item.agentSpecId || item.agentSpecId === spec))
+  if (previous) void router.replace({ path: '/jobs/' + previous.id, query: { detail: '1' } })
+  else if (typeof spec === 'string') void router.replace('/specs/' + encodeURIComponent(spec))
 })
 const currentRun = computed(() => (run.value?.jobId === jobId.value ? run.value : undefined))
-const grokRecoveryRoute = computed(() => {
-  const target = piRoute.value
-  return target && canRecoverGrokPreparation(currentRun.value, job.value)
-    ? { ...target, query: { ...target.query, recover: target.query.round } }
-    : undefined
-})
 const grokConfiguration = computed(() => eventStream.latest.value?.grokConfiguration ?? conversation.page.value?.grokConfiguration)
 const grokRoundTitle = computed(() => {
   const selection = grokConfiguration.value ?? job.value?.agentSelection
@@ -197,15 +166,9 @@ const grokRoundTitle = computed(() => {
 })
 const handoffSourceLink = computed(() => {
   const reference = job.value?.agentHandoffSource ?? currentRun.value?.handoff?.source
-  const specId = job.value?.agentSpecId ?? currentRun.value?.specId
-  if (!reference || !specId) return
-  return { name: 'pi-workspace', params: { specId }, query: { session: reference.runId, round: reference.jobId } }
+  return reference ? { path: '/jobs/' + encodeURIComponent(reference.jobId), query: { run: reference.runId, detail: '1' } } : undefined
 })
-const nativeResume = computed(() => {
-  const current = currentRun.value
-  if (job.value?.agentDispatchUncertain) return { available: false, reason: '此轮结果待核实，原会话暂无法续接。' }
-  return current?.actions?.resumeNative ?? (current && { available: current.canResume, reason: current.resumeIssue })
-})
+const relatedSpec = computed(() => job.value?.agentSpecId ?? run.value?.specId)
 const commandExecution = computed(() => eventStream.latest.value?.piSettings?.commandExecution ??
   eventStream.latest.value?.commandExecution ?? job.value?.commandExecution ?? currentRun.value?.commandExecution)
 const permissions = computed(() => eventStream.latest.value?.projectAccess ?? currentRun.value?.projectAccess ?? [])
@@ -225,8 +188,7 @@ const phaseLabel = computed(() => {
     return '正在执行命令'
   return phase && (phase !== 'promptAccepted' || !eventStream.latest.value?.latestMessage) ? agentPhaseLabel(phase, isWorkspaceAgent(jobHost.value) ? jobHost.value : 'pi') : ''
 })
-const artifactRun = computed(() => currentRun.value ?? (run.value?.workspaceMode === 'direct' ? run.value : undefined))
-const latestRunActive = computed(() => !!run.value && !terminalJob(run.value.status))
+const artifactRun = computed(() => run.value)
 const stopping = computed(
   () => !!job.value && !terminalJob(job.value.status) &&
     (job.value.status === 'stopping' || stopRequestedFor.value === jobId.value)
@@ -348,10 +310,6 @@ watch(
     jobsLoaded.value = false
     jobs.value = []
     filesVisited.value = false
-    continuationOpen.value = false
-    continuation.value = defaultContinuation
-    readOnly.value = true
-    allowCommands.value = false
     operation.value = undefined
     stopRequestedFor.value = ''
     error.value = ''
@@ -395,7 +353,7 @@ async function stop() {
 }
 async function answer(requestId: string, value: unknown, reportToPage = false) {
   const target = jobId.value
-  if (operationBusy.value) return
+  if (historicalAgent.value || operationBusy.value) return
   const owner: JobOperation = { kind: 'answer', requestId }
   operation.value = owner
   error.value = ''
@@ -422,55 +380,11 @@ function openPendingQuestion() {
   tab.value = 'conversation'
   void conversationPanel.value?.focusQuestion(pending.id)
 }
-function toggleContinuation() {
-  const issue = job.value?.error?.context?.piIssue
-  const previousPrompt = currentRun.value?.prompt
-  if (
-    !continuationOpen.value && continuation.value === defaultContinuation && previousPrompt &&
-    (['subscription', 'credentials', 'modelUnavailable', 'modelAccess'].includes(String(issue)) ||
-      job.value?.error?.message.startsWith('Pi 模型认证失败'))
-  ) {
-    continuation.value = previousPrompt
-  }
-  continuationOpen.value = !continuationOpen.value
-}
-async function resume() {
-  const current = run.value
-  const target = jobId.value
-  const expectedModel = readyModel.value
-  if (
-    !current || !nativeResume.value?.available || current.projectAccess?.length ||
-    current.jobId !== target ||
-    latestRunActive.value ||
-    busy.value ||
-    !expectedModel ||
-    (!readOnly.value && allowCommands.value && continuationCommandsUnavailable.value) ||
-    !continuation.value.trim()
-  )
-    return
-  const owner: JobOperation = { kind: 'resume' }
-  operation.value = owner
-  error.value = ''
-  try {
-    const value = await startAgent({
-      specId: current.specId,
-      prompt: continuation.value,
-      projectIds: current.projectIds,
-      resumeRunId: current.id,
-      expectedJobId: target,
-      expectedModel,
-      readOnly: readOnly.value,
-      allowCommands: !readOnly.value && allowCommands.value,
-      commandExecution: !readOnly.value && allowCommands.value ? 'sandbox' : undefined
-    })
-    if (!currentOperation(owner)) return
-    await router.push({ path: `/jobs/${value.id}`, query: { run: current.id } })
-  } catch (cause) {
-    if (currentOperation(owner)) error.value = errorMessage(cause)
-  } finally {
-    if (currentOperation(owner)) operation.value = undefined
-  }
-}
+const pageActionsInToolbar = useDshPageActions(() => [
+    { id: 'refresh', label: loading.value ? '刷新中…' : jobId.value ? '刷新状态' : '刷新', disabled: loading.value, run: () => refresh() },
+    ...(!jobId.value && jobList.value
+      ? [{ id: 'request-history', label: '请求历史', focusContent: true, run: () => jobList.value?.openHistory() }] : [])
+])
 </script>
 
 <template>
@@ -480,9 +394,8 @@ async function resume() {
         :title="jobId ? (job ? jobTitle(job) : '执行详情') : '执行记录'"
         :ancestors="jobId ? [{ label: '执行记录', to: '/jobs' }] : []"
       />
-      <RouterLink v-if="piRoute && showExecutionDetail" :to="piRoute" class="text-link mt-1 inline-block">打开 {{ hostLabel }} 会话</RouterLink>
     </div>
-    <Button type="button" variant="outline" :aria-disabled="loading" @click="!loading && refresh()">
+    <Button v-if="!pageActionsInToolbar" type="button" variant="outline" :aria-disabled="loading" @click="!loading && refresh()">
       <LoadingIndicator v-if="job" :active="loading" />
       {{ loading ? '刷新中…' : '刷新' }}
     </Button>
@@ -492,6 +405,8 @@ async function resume() {
   </Alert>
   <JobList
     v-if="!jobId"
+    ref="job-list"
+    :actions-in-toolbar="pageActionsInToolbar"
     :jobs="jobs"
     :changes="listChanges"
     :loaded="jobsLoaded"
@@ -519,20 +434,6 @@ async function resume() {
           <LoadingIndicator :active="operation?.kind === 'stop' || stopping" />
           {{ operation?.kind === 'stop' || stopping ? '正在停止…' : '停止运行' }}
         </Button>
-        <Button v-else-if="nativeResume?.available && currentRun?.projectAccess?.length && !latestRunActive && piRoute"
-          variant="outline" as-child>
-          <RouterLink :to="piRoute">在 Agent 工作区继续处理</RouterLink>
-        </Button>
-        <Button
-          v-else-if="isPi && nativeResume?.available && !currentRun?.projectAccess?.length && !latestRunActive"
-          type="button"
-          variant="outline"
-          :aria-expanded="continuationOpen"
-          :aria-controls="continuationOpen ? 'continuation-form' : undefined"
-          @click="toggleContinuation"
-        >
-          继续处理
-        </Button>
       </div>
       <Alert v-if="job.error" variant="destructive" class="notice error">
         <AlertDescription class="text-current">{{ job.error.message }}</AlertDescription>
@@ -542,12 +443,6 @@ async function resume() {
         记录连接中断，正在重连。
       </p>
       <PiRoundPermissions v-if="effectivePermission !== '编辑授权未生效' && permissions.length" :access="permissions" :names="permissionNames" :execution="commandExecution" />
-      <p v-if="isPi && job.status === 'failed' && currentRun && nativeResume?.available" class="muted">
-        如需更换模型，可
-        <RouterLink :to="{ name: 'pi-workspace', params: { specId: currentRun.specId }, query: { new: '1' } }" class="underline">
-          在 Agent 工作区选择模型并发起新运行
-        </RouterLink>。
-      </p>
       <p v-if="stopping && !finished" class="muted" role="status">停止请求已提交，正在等待进程退出并保存本次记录。</p>
       <p v-if="finished && !terminalJob(job.status)" class="muted" role="status">本轮已结束，正在核对结果。</p>
       <p v-if="run?.workspaceMode === 'direct' && (eventStream.latest.value?.piSettings?.readOnly ?? currentRun?.readOnly) === false &&
@@ -572,48 +467,9 @@ async function resume() {
           <dd>{{ fact.value }}</dd>
         </div>
       </dl>
-      <form
-        v-if="isPi && continuationOpen && currentRun && nativeResume?.available && terminalJob(job.status) && !latestRunActive"
-        id="continuation-form"
-        class="form-stack continuation-form"
-        aria-label="续接 Pi"
-        :aria-busy="operation?.kind === 'resume'"
-        @submit.prevent="resume"
-      >
-        <PiReadiness v-model:ready-model="readyModel" v-model:runtime-status="continuationRuntime" :resume-run-id="currentRun.id" :busy="busy" />
-        <Field class="gap-1.5">
-          <FieldLabel for="job-continuation">继续处理的内容</FieldLabel>
-          <Textarea
-            id="job-continuation"
-            v-model="continuation"
-            name="continuation"
-            rows="3"
-            required
-            :disabled="busy"
-          />
-        </Field>
-        <AgentRunPermissions v-model:read-only="readOnly" v-model:allow-commands="allowCommands" :disabled="busy"
-          :commands-unavailable="continuationCommandsUnavailable" :commands-message="continuationCommandsMessage" />
-        <div class="form-actions">
-          <Button type="submit" :disabled="busy || !readyModel || !continuation.trim() || (!readOnly && allowCommands && continuationCommandsUnavailable)">
-            <LoadingIndicator :active="operation?.kind === 'resume'" />
-            {{ operation?.kind === 'resume' ? '正在续接…' : '续接 Pi' }}
-          </Button>
-        </div>
-      </form>
-      <div v-if="grokRecoveryRoute" class="form-actions">
-        <p class="muted">这轮执行于 {{ dateLabel(job.updatedAt) }} 在准备阶段结束，任务尚未提交给 Grok。</p>
-        <Button as-child variant="outline">
-          <RouterLink :to="grokRecoveryRoute">恢复草稿并新建会话</RouterLink>
-        </Button>
-      </div>
-      <p v-else-if="currentRun && terminalJob(job.status) && !nativeResume?.available" class="muted">
-        {{ nativeResume?.reason || (currentRun.workspaceMode !== 'direct' ? '这是历史隔离运行。' : '当前会话不可续接。') }}
-        <RouterLink v-if="piRoute" :to="piRoute" class="underline">在 Agent 工作区查看历史</RouterLink>
-        <RouterLink v-else :to="'/specs/' + encodeURIComponent(currentRun.specId)" class="underline">
-          返回 Spec 发起新运行
-        </RouterLink>
-      </p>
+      <RouterLink v-if="relatedSpec" :to="'/specs/' + encodeURIComponent(relatedSpec)" class="text-link">
+        返回关联 Spec
+      </RouterLink>
       <Separator class="execution-separator" />
       <JobDisclosure>
         <template #label>工程位置与执行信息</template>
@@ -640,8 +496,7 @@ async function resume() {
         </JobDisclosure>
       </JobDisclosure>
     </section>
-    <nav v-if="piRoute || conversation.page.value?.previousJobId || (run && run.jobId !== job.id)" class="job-related" aria-label="相关执行">
-      <RouterLink v-if="piRoute" :to="piRoute">在 Agent 工作区查看轮次</RouterLink>
+    <nav v-if="conversation.page.value?.previousJobId || (run && run.jobId !== job.id)" class="job-related" aria-label="相关执行">
       <RouterLink
         v-if="conversation.page.value?.previousJobId"
         :to="{ path: `/jobs/${conversation.page.value.previousJobId}`, query: { run: runId } }"
@@ -652,7 +507,7 @@ async function resume() {
       >查看最新执行与成果</RouterLink>
     </nav>
     <Button
-      v-if="workspaceAgent && tab !== 'conversation' && !finished && conversation.pending.value"
+      v-if="workspaceAgent && !historicalAgent && tab !== 'conversation' && !finished && conversation.pending.value"
       type="button"
       variant="outline"
       ref="pendingQuestionLink"
@@ -687,6 +542,7 @@ async function resume() {
           :page="conversation.page.value"
           :items="conversation.items.value"
           :terminal="finished"
+          :read-only="historicalAgent"
           :status="eventStream.statusLabel.value"
           :assistant-label="hostLabel"
           :error="eventStream.error.value"
@@ -734,6 +590,7 @@ async function resume() {
             :run-id="artifactRun.id"
             :job-id="job.id"
             :direct="artifactRun.workspaceMode === 'direct'"
+            :archived="artifactRun.jobId !== job.id"
             :running="!terminalJob(job.status)"
             :visible="tab === 'files'"
             @accepted="refreshWorkbench"
@@ -809,9 +666,6 @@ async function resume() {
 .outcome-facts dd {
   margin: 0;
   overflow-wrap: anywhere;
-}
-.continuation-form {
-  margin-block: 14px;
 }
 @media (width < 720px) {
   .job-tablist {

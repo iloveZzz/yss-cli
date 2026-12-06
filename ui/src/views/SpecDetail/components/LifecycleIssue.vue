@@ -67,9 +67,6 @@ const outcome = computed(() => state.value?.outcome ?? remoteMatch.value?.outcom
 const prior = computed(() => !!props.round && selected.value?.round !== props.progress?.remoteIssue?.round)
 const writable = computed(() => props.enabled && !loading.value && state.value?.adoptedLocally && state.value.canWrite && !!state.value.version)
 const isRemoteOnly = computed(() => !!selected.value && !state.value?.adoptedLocally)
-const canContinue = computed(() => props.enabled && !prior.value && !!state.value && !state.value.canRetry &&
-  (!selected.value || state.value.canWrite && !state.value.externalChange && !selected.value.pending))
-const agentLink = computed(() => ({ name: 'pi-workspace', params: { specId: props.specId }, query: { share: '1' } }))
 const stepFacts = computed(() => new Map(outcome.value?.steps?.map((step) => [step.id, step])))
 const plannedSteps = computed(() => scope.value?.plan?.steps ?? [])
 const stepNames = computed(() => new Map(plannedSteps.value.map((step) => [step.id, step.title])))
@@ -329,9 +326,6 @@ async function modify(kind: typeof mode.value | 'verify' | 'retry') {
         </Button>
         <Button v-if="selected" type="button" variant="ghost" size="sm" :disabled="loading || busy" @click="refresh">
           <RefreshCw aria-hidden="true" />刷新
-        </Button>
-        <Button v-if="canContinue" size="sm" as-child>
-          <RouterLink :to="agentLink">{{ ended ? '启动新的授权范围' : selected ? '继续本轮推进' : '开始本轮推进' }}</RouterLink>
         </Button>
         <template v-if="enabled && state && !state.summary && progress?.goalVersion && !state.canRetry">
           <Button size="sm" variant="outline" :disabled="loading || busy" @click="start('bind')">关联现有工单</Button>

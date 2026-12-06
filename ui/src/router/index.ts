@@ -10,16 +10,17 @@ const Specs = () => import('@/views/Specs/index.vue')
 const SpecDetail = () => import('@/views/SpecDetail/index.vue')
 const MergeRequests = () => import('@/views/MergeRequests/index.vue')
 const Issues = () => import('@/views/Issues/index.vue')
-const PiWorkspace = () => import('@/views/PiWorkspace/index.vue')
-const AgentEntry = () => import('@/views/PiWorkspace/AgentEntry.vue')
 const BotWorkspace = () => import('@/views/Bots/index.vue')
+const BotDeliveries = () => import('@/views/Bots/components/DeliveryPanel.vue')
 const Jobs = () => import('@/views/Jobs/index.vue')
 const Settings = () => import('@/views/Settings/index.vue')
 
 const pending = shallowRef<RouteLocationNormalized>()
 const failure = shallowRef<RouteLocationNormalized>()
+const lastWorkbench = shallowRef('/workbench')
 export const pendingRoute = shallowReadonly(pending)
 export const failedRoute = shallowReadonly(failure)
+export const lastWorkbenchRoute = shallowReadonly(lastWorkbench)
 
 const retrySearchKey = 'reload-workbench-view'
 const startUrl = new URL(window.location.href)
@@ -29,6 +30,17 @@ if (startUrl.searchParams.has(retrySearchKey)) {
 }
 
 const positions = new Map<string, number>()
+function legacyAgentDestination(to: Pick<RouteLocationNormalized, 'params' | 'query'>) {
+  const { round, session } = to.query
+  if (typeof round === 'string' && /^[a-f0-9]{32}$/.test(round)) {
+    return { path: '/jobs/' + round, query: { detail: '1' } }
+  }
+  const specId = to.params.specId
+  if (typeof session === 'string' && /^[a-f0-9]{32}$/.test(session)) {
+    return { path: '/jobs', query: { run: session, spec: typeof specId === 'string' ? specId : undefined } }
+  }
+  return { path: typeof specId === 'string' ? '/specs/' + encodeURIComponent(specId) : '/workbench' }
+}
 export const router = createRouter({
   history: createWebHashHistory(),
   routes: [
@@ -43,11 +55,12 @@ export const router = createRouter({
     { path: '/merge-requests', component: MergeRequests, meta: { lightweight: true } },
     { path: '/issues', component: Issues, meta: { lightweight: true } },
     { path: '/specs/:specId', component: SpecDetail, meta: { lightweight: true, specDetail: true } },
-    { path: '/specs/:specId/agent', name: 'pi-workspace', component: PiWorkspace, props: true, meta: { conversationWorkspace: 'agent', lightweight: true } },
-    { path: '/agent', component: AgentEntry, meta: { conversationWorkspace: 'agent', lightweight: true } },
+    { path: '/specs/:specId/agent', redirect: legacyAgentDestination },
+    { path: '/agent', redirect: '/workbench' },
     { path: '/bots', name: 'workbench-bots', component: BotWorkspace, meta: { conversationWorkspace: 'bots', lightweight: true } },
+    { path: '/bots/deliveries/:deliveryId?', name: 'bot-deliveries', component: BotDeliveries, meta: { lightweight: true } },
     { path: '/agent/bots', redirect: to => ({ name: 'workbench-bots', query: to.query, hash: to.hash }) },
-    { path: '/agent/:specId', name: 'agent-workbench', component: PiWorkspace, props: true, meta: { conversationWorkspace: 'agent', lightweight: true } },
+    { path: '/agent/:specId', redirect: legacyAgentDestination },
     { path: '/jobs', component: Jobs },
     { path: '/jobs/:jobId', component: Jobs },
     { path: '/settings', component: Settings },
@@ -83,8 +96,9 @@ router.beforeEach((to, from) => {
   pending.value = to.path !== from.path ? to : undefined
 })
 
-router.afterEach((to) => {
+router.afterEach((to, _from, error) => {
   if (pending.value === to) pending.value = undefined
+  if (!error && to.path === '/workbench') lastWorkbench.value = to.fullPath
 })
 
 router.onError((_cause, to) => {

@@ -16,6 +16,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import EngineeringPanel from '@/components/EngineeringPanel.vue'
 import ExternalLinks from '@/components/ExternalLinks.vue'
 import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
+import { useDshPageActions } from '@/hooks/useDshPageActions'
 import BackupForms from './components/BackupForms.vue'
 import StorageMaintenance from './components/StorageMaintenance.vue'
 import { useSystemInfo } from './hooks/useSystemInfo'
@@ -40,8 +41,11 @@ const group = computed(() =>
       : 'general'
 )
 function refreshTools() {
-  void refresh()
+  return refresh()
 }
+const pageActionsInToolbar = useDshPageActions(() => group.value === 'general'
+  ? [{ id: 'diagnose', label: loading.value ? '诊断中…' : '重新诊断', disabled: loading.value, run: refreshTools }]
+  : [])
 function selectGroup(value: string | number) {
   if (typeof value === 'string' && value !== route.query.section)
     void router.push({ query: { ...route.query, section: value } })
@@ -93,7 +97,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
 <template>
   <div class="page-heading">
     <WorkbenchBreadcrumb title="本机设置" />
-    <Button variant="outline" :disabled="loading" @click="refreshTools">
+    <Button v-if="!pageActionsInToolbar" variant="outline" :disabled="loading" @click="refreshTools">
       <LoadingIndicator :active="loading && !!info" />
       {{ loading ? '诊断中…' : '重新诊断' }}
     </Button>

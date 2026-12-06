@@ -23,9 +23,11 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 mod acceptance;
 mod goal_edit;
 mod review;
+pub(super) use acceptance::AcceptanceRule;
 use acceptance::FailureResolution;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(super) use acceptance::source_declarations as source_acceptance_declarations;
 pub(super) use acceptance::{AcceptanceCoverage, source_rules as source_acceptance_rules};
-pub(super) use acceptance::{AcceptanceRule, AcceptanceStatus};
 pub(super) use review::ReviewState;
 pub use review::{ReviewSummary, TargetedReview};
 

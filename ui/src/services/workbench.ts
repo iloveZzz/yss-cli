@@ -1,4 +1,4 @@
-import { shallowRef } from 'vue'
+import { computed, shallowRef } from 'vue'
 import { specRoute } from './desktop-spec-navigation'
 import { desktopStorageEnabled, flushDesktopDrafts, writeDesktopStorage } from './desktop-storage'
 import { sorted } from '@/lib/collections'
@@ -24,6 +24,8 @@ export const expired = shallowRef(false)
 const desktopTokenKey = 'workbench.token'
 const dshTokenKey = 'workbench.dsh-view'
 export const dshWorkbenchView = shallowRef(false)
+const mainPanel = new URLSearchParams(location.search).get('dsh-panel') === '1'
+export const dshWorkbenchPanel = computed(() => mainPanel && dshWorkbenchView.value)
 let token = sessionStorage.getItem(desktopTokenKey) ?? sessionStorage.getItem(dshTokenKey) ?? ''
 dshWorkbenchView.value = !!token && !sessionStorage.getItem(desktopTokenKey)
 function consumeToken() {

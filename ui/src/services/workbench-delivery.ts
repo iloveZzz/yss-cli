@@ -1,0 +1,97 @@
+import { apiRequest } from './workbench'
+import type { BotCheckout } from './workbench-bots'
+import type { PiModel } from './workbench-platform'
+
+export interface DeliveryItem { id: string; text: string; mandatory: boolean; independentReview: boolean }
+export interface DeliverySource { specId: string; title: string; checkout?: BotCheckout; version: string; artifactDigest?: string }
+export interface DeliveryTarget { projectId: string; assistantId: string; base: string | null; paths: string[] }
+export interface DeliveryDraft {
+  goal: string; deliverable: string; items: string[]
+  implement: DeliveryTarget; review: DeliveryTarget | null; reviewQuestion: string | null
+}
+export interface DeliverySummary { id: string; specId: string; title: string; goal: string | null; status: string; createdAt: string }
+export interface DeliveryAttempt {
+  id: string; requestId: string; revision: number; role: 'implement' | 'review'; edit: boolean
+  readable: boolean; withdrawn: boolean; stopRequested: boolean; settledLocallyAt: string | null; frozenId: string | null
+  job: { id: string; status: string; assistant: string | null; startedAt: string | null; dispatchUncertain: boolean; error?: { message: string } } | null
+  sessionId: string | null; sessionAvailable: boolean
+}
+export interface FrozenReference { id: string; digest: string; revision: number; createdAt: string; anchor: string | null }
+export interface DeliveryFrozen {
+  version: FrozenReference; baseline: string; checkout: BotCheckout; manualBasis: string | null
+  changes: { path: string; before: string | null; after: string | null; jobId: string | null
+    beforeDescriptor: { mode: number } | null; afterDescriptor: { mode: number } | null }[]
+}
+export interface DeliveryReceipt {
+  requestId: string; source: DeliverySource; frozen: FrozenReference; items: string[]; evidenceIds: string[]
+  jobIds: string[]; passed: boolean; reason: string; operator: string; createdAt: string
+}
+export interface EvidenceInput {
+  itemId: string; jobId: string; outcome: 'passed' | 'failed' | 'notRun' | 'unverified'
+  method: string; environment: string; observation: string
+}
+export const evidenceBasisLabels = {
+  commandOutput: '实际命令输出',
+  ciResult: 'CI 运行结果',
+  manualObservation: '人工检查记录',
+}
+export interface EvidenceBasisInput {
+  kind: keyof typeof evidenceBasisLabels
+  reference: string
+  text: string
+}
+export interface DeliveryEvidence {
+  id: string; frozenId: string; input: EvidenceInput; checkout: BotCheckout; operator: string; createdAt: string
+  basisKind: EvidenceBasisInput['kind'] | null; basisAvailable: boolean; canAttachBasis: boolean
+  effectiveOutcome: EvidenceInput['outcome']; current: boolean
+}
+export interface DeliveryEvidenceDetail {
+  id: string; itemId: string; jobId: string; frozenId: string; text: string
+  basis: { kind: EvidenceBasisInput['kind']; reference: string | null; digest: string; frozenDigest: string; operator: string; createdAt: string }
+}
+export interface DeliveryView {
+  id: string; version: number; status: string; source: DeliverySource; blocked: string | null
+  canRevise: boolean; currentReport: boolean
+  scope: {
+    revision: number; draft: DeliveryDraft; items: DeliveryItem[]
+    implement: { checkout: BotCheckout; base: string; paths: string[] }
+    review: { checkout: BotCheckout; base: string; paths: string[] } | null
+  } | null
+  candidate: { path: string; branch: string; created: boolean; missing: boolean } | null
+  rounds: DeliveryAttempt[]; frozen: DeliveryFrozen | null; freezes: FrozenReference[]
+  evidence: DeliveryEvidence[] | null
+  reviews: { frozenId: string; jobId: string; clear: boolean; basis: string }[] | null
+  receipts: DeliveryReceipt[] | null
+}
+export interface DeliveryPreview {
+  id: string; requestId: string; previewDigest: string
+  plan: { project: BotCheckout; baseline: string; candidatePath: string | null; paths: string[]; actualModel: PiModel | null
+    runtimeIdentity: string; prompt: string; round: { edit: boolean; assistantName: string } }
+}
+export interface DeliveryRoundView {
+  job: { id: string; status: string; error?: { message: string } }; sessionId: string | null; sessionAvailable: boolean
+  messages: { items: { id: number; text: string }[]; hasOlder: boolean }
+  trace: { steps?: { id: string; title: string; status: string }[] }
+}
+
+const base = '/api/bots/deliveries'
+const task = (id: string) => `${base}/${encodeURIComponent(id)}`
+const sourceQuery = (specId?: string) => specId ? `?${new URLSearchParams({ specId })}` : ''
+const post = { trackIntent: false as const, retryUncertain: false }
+export const deliveryRequestId = () => crypto.randomUUID().replaceAll('-', '')
+export const listDeliveries = (specId?: string, signal?: AbortSignal) => apiRequest<DeliverySummary[]>(base + sourceQuery(specId), { signal })
+export const getDeliverySource = (id: string, signal?: AbortSignal) => apiRequest<{ source: DeliverySource; items: DeliveryItem[] }>(`${base}/source/${encodeURIComponent(id)}`, { signal })
+export const getDelivery = (id: string, specId?: string, signal?: AbortSignal) => apiRequest<DeliveryView>(task(id) + sourceQuery(specId), { signal })
+export const createDelivery = (id: string, specId: string, specVersion: string, draft: DeliveryDraft) =>
+  apiRequest<{ id: string }>(`${base}/create/${id}`, { body: { specId, specVersion, draft }, ...post })
+export const deliveryCommand = <T = unknown>(id: string, body: object) => apiRequest<T>(task(id), { body, ...post })
+const request = (id: string, requestId: string) => `${task(id)}/requests/${encodeURIComponent(requestId)}`
+export const getDeliveryPreview = (id: string, requestId: string, signal?: AbortSignal) => apiRequest<DeliveryPreview>(request(id, requestId), { signal })
+export const sendDelivery = (id: string, preview: DeliveryPreview) => apiRequest<{ jobId: string }>(`${request(id, preview.requestId)}/send`, {
+  body: { previewDigest: preview.previewDigest, edit: preview.plan.round.edit }, ...post
+})
+export const reconcileDelivery = (id: string, requestId: string, stop: boolean) =>
+  apiRequest<{ state: string }>(`${request(id, requestId)}/${stop ? 'stop' : 'reconcile'}`, { body: {}, ...post })
+export const getDeliveryRound = (id: string, round: string, signal?: AbortSignal) => apiRequest<DeliveryRoundView>(`${task(id)}/rounds/${encodeURIComponent(round)}`, { signal })
+export const getDeliveryFrozen = (id: string, version: string, signal?: AbortSignal) => apiRequest<DeliveryFrozen>(`${task(id)}/frozen/${encodeURIComponent(version)}`, { signal })
+export const getDeliveryEvidence = (id: string, evidenceId: string, signal?: AbortSignal) => apiRequest<DeliveryEvidenceDetail>(`${task(id)}/evidence/${encodeURIComponent(evidenceId)}`, { signal })

@@ -11,6 +11,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
+import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { useProjectScope } from '@/hooks/useProjectScope'
 import { ApiError, expired } from '@/services/workbench'
 import {
@@ -308,6 +309,10 @@ async function readWithFocus(event: MouseEvent, read: () => Promise<unknown>) {
     !trigger.isConnected && document.activeElement === document.body)
     results.value?.focus()
 }
+const pageActionsInToolbar = useDshPageActions(() => [
+  { id: 'refresh', label: '刷新', disabled: pageBusy.value, run: refreshSources },
+  { id: 'repository-sources', label: '仓库来源', focusContent: true, run: showSources }
+])
 </script>
 
 <template>
@@ -322,7 +327,7 @@ async function readWithFocus(event: MouseEvent, read: () => Promise<unknown>) {
           <RouterLink v-if="projectId" to="/merge-requests" class="underline underline-offset-4">切回总览</RouterLink>
         </p>
       </div>
-      <div class="heading-actions">
+      <div v-if="!pageActionsInToolbar" class="heading-actions">
         <Button type="button" variant="outline" @click="showSources"><FolderOpen aria-hidden="true" />仓库来源</Button>
         <Button type="button" variant="outline" :aria-disabled="pageBusy" @click="!pageBusy && refreshSources()">
           <RefreshCw aria-hidden="true" />刷新

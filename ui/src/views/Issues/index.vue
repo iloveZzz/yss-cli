@@ -10,6 +10,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
+import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { useProjectScope } from '@/hooks/useProjectScope'
 import IssueReader from './components/IssueReader.vue'
 import IssueSourcePicker from './components/IssueSourcePicker.vue'
@@ -24,6 +25,7 @@ const {
   selectSource, selectState, search, previousPage, nextPage, openReader, closeReader, retryPage, retryDetail
 } = useIssueBrowser(projectId)
 registerWorkbenchRouteReads({ busy, readAt, refresh: refreshSources })
+useDshPageActions(() => [{ id: 'refresh', label: '刷新', disabled: busy.value, run: refreshSources }])
 
 const draft = shallowRef<string | number>('')
 const composing = shallowRef(false)

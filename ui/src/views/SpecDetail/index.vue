@@ -24,6 +24,7 @@ import ConflictResolver from '@/components/ConflictResolver.vue'
 import ExternalLinks from '@/components/ExternalLinks.vue'
 import { homeName, useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { provideSpecDetailWorkbench } from '@/hooks/useSpecDetailWorkbench'
+import { useDshPageActions } from '@/hooks/useDshPageActions'
 import {
   stages,
   healthLabels,
@@ -39,9 +40,10 @@ import ResourceList from './components/ResourceList.vue'
 import LifecyclePanel from './components/LifecyclePanel.vue'
 import ContentPanel from './components/ContentPanel.vue'
 import DshSpecActions from './components/DshSpecActions.vue'
+import DeliveryPanel from '@/views/Bots/components/DeliveryPanel.vue'
 import ResourceViewer from './components/ResourceViewer.vue'
 import PagedHistory from './components/PagedHistory.vue'
-import { contentReminders } from '@/services/workbench-content'
+import { canPrepareContentConfirmation, contentReminders, materialNeedsReview } from '@/services/workbench-content'
 import { isWebLink } from './schemas/markdown'
 import { readAdoptedSpec } from '@/services/workbench-issue-lifecycle'
 import { dshWorkbenchView, type SourceDocument } from '@/services/workbench'
@@ -53,6 +55,8 @@ const workbench = provideSpecDetailWorkbench(() =>
 const { snapshot, submit, sourceState, loading: snapshotLoading, error: snapshotError, refresh } = workbench
 const detailHeading = useTemplateRef<InstanceType<typeof WorkbenchBreadcrumb>>('detail-heading')
 const detailRetry = useTemplateRef<InstanceType<typeof Button>>('detail-retry')
+const contentPanel = useTemplateRef<InstanceType<typeof ContentPanel>>('content-panel')
+const dshActions = useTemplateRef<InstanceType<typeof DshSpecActions>>('dsh-actions')
 
 async function retryDetail(event: MouseEvent) {
   const specId = route.params.specId
@@ -69,21 +73,22 @@ const stageDirty = shallowRef(false)
 const questionDirty = shallowRef(false)
 const lifecycleDirty = shallowRef(false)
 const waitingForSharedGoal = shallowRef(false)
-const tabs = [
+const tabs = computed(() => [
   { id: 'overview', label: '规格' },
   { id: 'content', label: '待确认事项' },
   { id: 'lifecycle', label: '生命周期' },
   { id: 'resources', label: '关联资源' },
   { id: 'development', label: '研发关联' },
+  ...(dshWorkbenchView.value ? [{ id: 'delivery', label: 'Bot 工程任务' }] : []),
   { id: 'history', label: '变更历史' },
   { id: 'settings', label: '设置' }
-]
+])
 function setQuery(patch: Record<string, string | undefined>) {
   void router.replace({ query: { ...route.query, ...patch } })
 }
 const tab = computed({
   get: () =>
-    tabs.some((item) => item.id === route.query.tab) ? String(route.query.tab) : 'overview',
+    tabs.value.some((item) => item.id === route.query.tab) ? String(route.query.tab) : 'overview',
   set: (value) => setQuery({ tab: value === 'overview' ? undefined : value })
 })
 const resourceEdit = shallowRef(false)
@@ -187,11 +192,6 @@ watch([() => spec.value?.record.id, adopted, remoteRound], async ([specId, diges
 watch(issueManaged, (active) => {
   if (active) waitingForSharedGoal.value = false
 }, { immediate: true })
-const launchStage = computed(() =>
-  progress.value?.goalVersion && progress.value.status !== 'canceled' && progress.value.status !== 'done'
-    ? selectedStage.value
-    : undefined
-)
 const sourceUsable = computed(() => spec.value?.sourceHealth === 'available' && !spec.value?.content.metadataError && !!spec.value?.content.artifactDigest)
 const focusedResource = computed(() =>
   tab.value === 'resources' && typeof route.query.resource === 'string' ? route.query.resource : undefined
@@ -213,6 +213,8 @@ const reminders = computed(() => contentReminders(spec.value?.content))
 const project = computed(() =>
   snapshot.value?.projects.find((item) => item.record.id === spec.value?.record.projectId)
 )
+const canRequestDsh = computed(() => !!spec.value?.record.active
+  && spec.value.sourceHealth === 'available' && !dirty.value && !stageDirty.value && !questionDirty.value && !lifecycleDirty.value)
 const back = computed(() =>
   typeof route.query.return === 'string' &&
   /^\/(specs|projects|workbench)(\?|\/|$)/.test(route.query.return)
@@ -304,6 +306,56 @@ async function copyPath(path: string) {
     copyNotice.value = '复制失败，请手工选择路径复制'
   }
 }
+
+async function openContent(kind: 'questions' | 'confirm' | 'materials') {
+  const specId = spec.value?.record.id
+  if (!specId || (tab.value !== 'content' && !await allowLeave()) || spec.value?.record.id !== specId) return
+  const query = {
+    ...route.query, tab: 'content', category: kind === 'questions' ? undefined : 'ready',
+    questionId: undefined, focus: kind === 'materials' ? 'materials' : undefined
+  }
+  const destination = router.resolve({ path: route.path, query }).fullPath
+  await router.replace({ query })
+  await nextTick()
+  if (route.fullPath !== destination || spec.value?.record.id !== specId) return
+  if (kind === 'questions') contentPanel.value?.focusQuestions()
+  else if (kind === 'confirm') contentPanel.value?.prepareConfirmation()
+  else contentPanel.value?.focusMaterialReview()
+}
+
+function nextSpecAction(current: NonNullable<typeof spec.value>, available: typeof dshActions.value) {
+  const { content } = current
+  if (reminders.value.some(item => item.id !== 'ready' && item.count > 0)) {
+    return { id: 'questions', label: '处理待办', primary: true, focusContent: true, run: () => openContent('questions') }
+  }
+  if (canPrepareContentConfirmation(content)) {
+    return { id: 'confirm', label: '查看范围并确认', primary: true, disabled: saving.value,
+      focusContent: true, run: () => openContent('confirm') }
+  }
+  if (content.needsReconfirmation || materialNeedsReview(content)) {
+    return { id: 'review-materials', label: content.needsReconfirmation ? '核对新版' : '核对材料',
+      primary: true, focusContent: true, run: () => openContent('materials') }
+  }
+  const digest = content.confirmedVersion?.artifactDigest
+  if (canRequestDsh.value && project.value?.record.active && available && digest && digest === content.observedArtifactDigest) {
+    return { id: 'continue-in-dsh', label: available.sending ? '正在核对会话…' : '在 DSH 中继续',
+      primary: true, disabled: available.sending, checkout: { specId: current.record.id, digest }, run: () => available.handoff() }
+  }
+}
+
+const pageActionsInToolbar = useDshPageActions(() => {
+  const current = spec.value
+  if (!current || current.record.id !== route.params.specId) return []
+  const available = dshActions.value?.specId === current.record.id ? dshActions.value : null
+  const primary = nextSpecAction(current, available)
+  return [
+    ...(primary ? [primary] : []),
+    ...(available?.hasReceipts() ? [{ id: 'receipts', label: '执行回执', focusContent: true, run: () => available.readHistory() }] : []),
+    ...(draft.value && (dirty.value || showEditor.value)
+      ? [{ id: 'save-spec', label: savingSpec.value ? '正在保存…' : '保存修改', disabled: editBusy.value || !dirty.value, run: save }]
+      : [])
+  ]
+})
 </script>
 <template>
   <LoadingRegion :loading="snapshotLoading && !spec" variant="spec-detail" :rows="5" label="正在读取 Spec 详情…">
@@ -335,22 +387,14 @@ async function copyPath(path: string) {
           </p>
         </div>
         <div class="inline-actions">
-          <DshSpecActions v-if="dshWorkbenchView" :key="spec.record.id" :spec-id="spec.record.id"
-            :can-continue="spec.record.active && spec.sourceHealth === 'available' && !dirty" />
-          <Button variant="outline" as-child>
-            <RouterLink :to="{ name: 'pi-workspace', params: { specId: spec.record.id }, query: { stage: launchStage, homeScope: specHome?.id } }">运行 AI Agent</RouterLink>
-          </Button>
-          <Button
-            v-if="
-              draft &&
-              (dirty || showEditor)
-            "
-            :disabled="editBusy || !dirty"
-            @click="save"
-          >
-            <LoadingIndicator :active="savingSpec" />
-            {{ savingSpec ? '正在保存…' : '保存修改' }}
-          </Button>
+          <DshSpecActions v-if="dshWorkbenchView" ref="dsh-actions" :key="spec.record.id" :spec-id="spec.record.id"
+            :can-continue="canRequestDsh" :actions-in-toolbar="pageActionsInToolbar" />
+          <template v-if="!pageActionsInToolbar">
+            <Button v-if="draft && (dirty || showEditor)" :disabled="editBusy || !dirty" @click="save">
+              <LoadingIndicator :active="savingSpec" />
+              {{ savingSpec ? '正在保存…' : '保存修改' }}
+            </Button>
+          </template>
         </div>
       </div>
       <ProgressSummary v-if="tab !== 'lifecycle' || !waitingForSharedGoal || progress?.goalVersion" :progress="progress" :target="progress?.goal?.target" :shared="sharedRound" />
@@ -465,6 +509,7 @@ async function copyPath(path: string) {
         <TabsContent value="content" as="section">
           <ContentPanel
             v-if="tab === 'content' || questionDirty"
+            ref="content-panel"
             :key="spec.record.id"
             :spec-id="spec.record.id"
             :source-path="spec.record.sourcePath"
@@ -592,6 +637,9 @@ async function copyPath(path: string) {
         </TabsContent>
         <TabsContent value="development" as="section">
           <ExternalLinks v-if="tab === 'development'" :project-id="spec.record.projectId" :spec-id="spec.record.id" />
+        </TabsContent>
+        <TabsContent v-if="dshWorkbenchView && tab === 'delivery'" value="delivery" as="section">
+          <DeliveryPanel :spec-id="spec.record.id" />
         </TabsContent>
         <TabsContent value="history" as="section">
           <PagedHistory v-if="tab === 'history'" :spec-id="spec.record.id" />

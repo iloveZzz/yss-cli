@@ -4,7 +4,6 @@ use crate::workbench::{
     jobs::{DELETED_REQUEST, job_by_request},
     progress::{load_goal_canceled, load_goal_version},
 };
-use std::{thread, time::Duration};
 
 pub(in crate::workbench) const KIND: &str = "agentQueue";
 pub(in crate::workbench) const ENQUEUE_RECEIPT: &str = "agentQueueRequest";
@@ -631,44 +630,23 @@ pub(in crate::workbench) fn resume(
     dispatch(manager, id, Some(version))
 }
 
-pub(in crate::workbench) fn start(
-    manager: Arc<JobManager>,
-    stopping: Cancellation,
-) -> Result<thread::JoinHandle<()>> {
-    {
-        let mut store = lock_store(&manager.store)?;
-        for mut queue in store.records::<Queue>(KIND)? {
-            if !queue.items.is_empty() {
-                let mut reason = if queue.paused_reason.as_deref() == Some("desktopPaused") {
-                    "desktopPaused"
-                } else {
-                    "restarted"
-                };
-                if queue.items[0].dispatching {
-                    if let Some(job) = job_by_request(&mut store, queue.items[0].request_id())? {
-                        settle_attempt(&mut queue, &job);
-                    } else {
-                        reason = "dispatchUnknown";
-                    }
-                }
-                queue.paused_reason = (!queue.items.is_empty()).then(|| reason.into());
+pub(in crate::workbench) fn preserve_retired(manager: &JobManager) -> Result<()> {
+    let mut store = lock_store(&manager.store)?;
+    for mut queue in store.records::<Queue>(KIND)? {
+        let Some(head) = queue.items.first() else {
+            continue;
+        };
+        if head.dispatching {
+            if let Some(job) = job_by_request(&mut store, head.request_id())? {
+                settle_attempt(&mut queue, &job);
+                queue.paused_reason = (!queue.items.is_empty()).then(|| "desktopPaused".into());
                 save(&mut store, &mut queue)?;
+            } else {
+                record_pause(&mut store, &mut queue, "dispatchUnknown")?;
             }
+        } else {
+            record_pause(&mut store, &mut queue, "desktopPaused")?;
         }
     }
-    Ok(thread::spawn(move || {
-        while !stopping.is_cancelled() {
-            let candidates =
-                lock_store(&manager.store).and_then(|store| store.queue_dispatch_candidates());
-            if let Ok(candidates) = candidates {
-                for run_id in candidates {
-                    if stopping.is_cancelled() {
-                        break;
-                    }
-                    let _ = dispatch(&manager, &run_id, None);
-                }
-            }
-            thread::sleep(Duration::from_millis(400));
-        }
-    }))
+    Ok(())
 }

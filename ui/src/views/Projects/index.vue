@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, shallowRef, useTemplateRef } from 'vue'
+import { useRouter } from 'vue-router'
 import { Archive, Ellipsis, FolderMinus, RotateCcw, Search, Trash2 } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -16,6 +17,7 @@ import SingleSelect from '@/components/SingleSelect.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import WorkbenchErrorAlert from '@/components/WorkbenchErrorAlert.vue'
 import { useWorkbench } from '@/hooks/useWorkbench'
+import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { registerWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { projectAppearance } from '@/lib/project-icons'
 import ProjectForm from './components/ProjectForm.vue'
@@ -27,6 +29,7 @@ import { errorFeedback, expired, type ErrorFeedback, type ProjectDisposition, ty
 const { catalog, catalogLoading, catalogError, refreshCatalog } = useWorkbenchCatalog()
 const { homeProjectIds, homeLabel, refreshHomes } = useWorkbenchHomes()
 const { submit, saving } = useWorkbench()
+const router = useRouter()
 const ancestors = computed(() => homeLabel.value ? [{ label: homeLabel.value, to: '/projects' }] : [])
 const homeManager = useTemplateRef<InstanceType<typeof HomeManager>>('home-manager')
 const localHeading = useTemplateRef<HTMLHeadingElement>('local-projects-heading')
@@ -147,12 +150,16 @@ async function retryRead(event: MouseEvent, action: () => Promise<unknown>) {
   if (keepFocus && document.activeElement === document.body)
     localHeading.value?.focus({ preventScroll: true })
 }
+const pageActionsInToolbar = useDshPageActions(() => [
+  { id: 'init-project', label: '初始化工程', focusContent: true, run: () => router.push('/settings?operation=init') },
+  { id: 'register-project', label: '登记本机工程', primary: true, focusContent: true, disabled: !catalog.value, run: () => edit() }
+])
 </script>
 <template>
   <template v-if="!expired">
     <div class="page-heading">
       <WorkbenchBreadcrumb title="产品工程" :ancestors="ancestors" />
-      <div class="inline-actions">
+      <div v-if="!pageActionsInToolbar" class="inline-actions">
         <Button as-child variant="outline"><RouterLink to="/settings?operation=init">初始化工程</RouterLink></Button>
         <Button :disabled="!catalog" @click="edit()">登记本机工程</Button>
       </div>

@@ -535,6 +535,8 @@ fn project_jobs(store: &mut Store, project_id: Option<&str>) -> Result<Vec<JobRe
                 || job.roots.iter().any(|path| fs::alias_key(path) == root)
         });
     }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    jobs.retain(|job| super::bots::check_delivery_job_visibility(store, job).is_ok());
     Ok(jobs)
 }
 

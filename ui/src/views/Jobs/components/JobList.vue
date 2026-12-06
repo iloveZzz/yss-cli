@@ -27,6 +27,7 @@ const props = defineProps<{
   loaded: boolean
   loading: boolean
   failed: boolean
+  actionsInToolbar?: boolean
   projectNames: (job: JobRecord) => string
 }>()
 const route = useRoute()
@@ -40,6 +41,8 @@ const summary = useTemplateRef<HTMLElement>('summary')
 const runningSummary = useTemplateRef<HTMLElement>('runningSummary')
 const requestCount = shallowRef<number>()
 const historyOpen = shallowRef(false)
+function openHistory() { historyOpen.value = true }
+defineExpose({ openHistory })
 let restored = false
 let leaving = false
 function remember() {
@@ -148,7 +151,7 @@ function clearFilters() {
       </div>
       <div class="jobs-filter-actions">
         <Button v-if="hasFilters" type="button" variant="ghost" @click="clearFilters">清除筛选</Button>
-        <Button type="button" variant="outline" @click="historyOpen = true">
+        <Button v-if="!actionsInToolbar" type="button" variant="outline" @click="openHistory">
           请求历史{{ requestCount == null ? '' : `（${requestCount}）` }}
         </Button>
       </div>

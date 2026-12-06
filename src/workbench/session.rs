@@ -53,6 +53,9 @@ enum DshViewRequest {
     Take {
         bridge: String,
     },
+    Close {
+        bridge: String,
+    },
     DraftLinks {
         spec_id: String,
         spec_digest: String,
@@ -85,6 +88,7 @@ pub(crate) fn dsh_view(data_dir: &Path, input: Value) -> Result<Value> {
             json!({"after":after,"notificationId":notification_id}),
         ),
         DshViewRequest::Take { bridge } => ("/api/dsh-view/take", json!({"bridge":bridge})),
+        DshViewRequest::Close { bridge } => ("/api/dsh-view/close", json!({"bridge":bridge})),
         DshViewRequest::DraftLinks {
             spec_id,
             spec_digest,

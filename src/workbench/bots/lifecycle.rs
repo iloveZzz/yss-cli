@@ -547,6 +547,10 @@ pub(super) fn attention(manager: &JobManager) -> Result<Value> {
     };
     let mut rows = Vec::new();
     for job in store.records::<JobRecord>("job")?.into_iter().rev() {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if super::check_delivery_job_visibility(&mut store, &job).is_err() {
+            continue;
+        }
         let Some(turn) = job.bot else { continue };
         let state = match job.status.as_str() {
             "waitingInput" => "answer",

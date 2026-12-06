@@ -144,14 +144,27 @@ impl Views {
 
     pub(super) fn take(&mut self, bridge: &str) -> Value {
         self.expire();
-        let pending = self
+        if let Some(view) = self
             .bridges
             .get(bridge)
             .and_then(|bearer| self.views.get_mut(bearer))
-            .and_then(|view| view.pending.take());
-        match pending {
-            Some(request) => json!(request),
-            None => json!({"specId":null}),
+        {
+            return match view.pending.take() {
+                Some(request) => json!(request),
+                None => json!({"specId":null}),
+            };
+        }
+        if bridge.is_empty() || self.grants.values().any(|grant| grant.bridge == bridge) {
+            json!({"specId":null})
+        } else {
+            json!({"specId":null,"inactive":true})
+        }
+    }
+
+    pub(super) fn close(&mut self, bridge: &str) {
+        self.grants.retain(|_, grant| grant.bridge != bridge);
+        if let Some(bearer) = self.bridges.remove(bridge) {
+            self.views.remove(&bearer);
         }
     }
 }

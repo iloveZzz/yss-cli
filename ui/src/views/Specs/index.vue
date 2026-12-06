@@ -9,7 +9,7 @@ const displays = new Map<string, DisplayState>()
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
 import { computed, reactive, shallowRef, watch, nextTick, useId } from 'vue'
-import { onBeforeRouteLeave, useRoute } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import { Card } from '@/components/ui/card'
@@ -20,6 +20,7 @@ import RegisteredSpecs from '@/components/RegisteredSpecs.vue'
 import SingleSelect from '@/components/SingleSelect.vue'
 import WorkItemRows from '@/components/WorkItemRows.vue'
 import { registerWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
+import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { homeManagementLink, useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import type { WorkQuery } from '@/services/workbench'
 import { useSpecFilters } from './hooks/useSpecFilters'
@@ -139,6 +140,12 @@ const missingScope = computed(
   )
 )
 const coverage = computed(() => resultsCurrent.value ? result.value?.coverage : undefined)
+const router = useRouter()
+const refreshLabel = computed(() => loading.value && !loadingMore.value && result.value ? '刷新中…' : '刷新结果')
+const pageActionsInToolbar = useDshPageActions(() => [
+  { id: 'refresh', label: refreshLabel.value, disabled: loading.value || !queryEnabled.value, run: refresh },
+  { id: 'associate-spec', label: '关联更多 Spec', run: () => router.push('/projects') }
+])
 function all() {
   update({ activity: 'all', includeClosed: true, statuses: [] })
 }
@@ -146,7 +153,7 @@ function all() {
 <template>
   <div class="page-heading specs-heading">
     <WorkbenchBreadcrumb title="规格管理" :ancestors="ancestors" />
-    <RouterLink to="/projects" class="text-link">关联更多 Spec ↗</RouterLink>
+    <RouterLink v-if="!pageActionsInToolbar" to="/projects" class="text-link">关联更多 Spec ↗</RouterLink>
   </div>
   <Card class="spec-query gap-0 p-0 shadow-none" role="region" aria-label="Spec 查询与视图" data-glass-surface>
     <div class="query-toolbar">
@@ -196,8 +203,8 @@ function all() {
       </template>
       <span v-if="loading && result?.projectionVersion && !confirmationUpdating" class="muted">{{ loadingMore ? ' · 正在追加' : ' · 刷新中' }}</span>
     </span>
-    <Button type="button" variant="ghost" :disabled="loading" @click="refresh">
-      {{ loading && !loadingMore && result ? '刷新中…' : '刷新结果' }}
+    <Button v-if="!pageActionsInToolbar" type="button" variant="ghost" :disabled="loading" @click="refresh">
+      {{ refreshLabel }}
     </Button>
   </div>
   <Alert v-if="scopedHome && homeIssue" class="notice warning" role="status">

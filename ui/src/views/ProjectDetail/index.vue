@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Empty, EmptyContent, EmptyTitle } from '@/components/ui/empty'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { provideProjectDetailWorkbench } from '@/hooks/useProjectDetailWorkbench'
+import { useDshPageActions } from '@/hooks/useDshPageActions'
 import ProjectForm from '@/views/Projects/components/ProjectForm.vue'
 import ProjectSpecs from './components/ProjectSpecs.vue'
 
@@ -36,6 +37,9 @@ function openTerminal() {
 }
 
 const edit = shallowRef(false)
+const canEdit = computed(() => !!project.value &&
+  (!project.value.record.disposition || project.value.record.disposition === 'registered'))
+function editProject() { edit.value = true }
 const sections = [
   { value: 'specs', label: 'Spec 与文件' },
   { value: 'maintenance', label: '工程维护' },
@@ -68,6 +72,14 @@ async function retryProject(event: MouseEvent) {
     if (document.activeElement === document.body) heading.value?.focus({ preventScroll: true })
   }
 }
+const pageActionsInToolbar = useDshPageActions(() => {
+  if (!project.value || project.value.record.id !== projectId.value) return []
+  return [
+    ...(desktopTerminalUrl && terminalAvailable.value
+      ? [{ id: 'open-terminal', label: '打开终端', run: openTerminal }] : []),
+    ...(canEdit.value ? [{ id: 'edit-project', label: '编辑项目', primary: true, focusContent: true, run: editProject }] : [])
+  ]
+})
 </script>
 
 <template>
@@ -81,7 +93,7 @@ async function retryProject(event: MouseEvent) {
         />
         <p class="path-text">{{ project.record.rootPath }}</p>
       </div>
-      <div class="flex max-w-full shrink-0 flex-wrap gap-2">
+      <div v-if="!pageActionsInToolbar" class="flex max-w-full shrink-0 flex-wrap gap-2">
         <Button
           v-if="desktopTerminalUrl"
           type="button"
@@ -91,7 +103,7 @@ async function retryProject(event: MouseEvent) {
         >
           打开终端
         </Button>
-        <Button v-if="!project.record.disposition || project.record.disposition === 'registered'" variant="outline" @click="edit = true">编辑项目</Button>
+        <Button v-if="canEdit" variant="outline" @click="editProject">编辑项目</Button>
       </div>
     </div>
     <Alert v-if="project.record.disposition === 'archived' || project.record.disposition === 'removed'" class="notice warning">

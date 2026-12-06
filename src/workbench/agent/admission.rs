@@ -16,16 +16,6 @@ pub(in crate::workbench) fn start_async(
     start(manager, request, fingerprint, false)
 }
 
-pub(in crate::workbench) fn start_quality(
-    manager: Arc<JobManager>,
-    mut request: AgentStartRequest,
-    work: crate::workbench::quality_loop::Work,
-) -> Result<JobRecord> {
-    let fingerprint = crate::workbench::api::job_fingerprint("/api/agent/start", &json!(request))?;
-    request.quality_work = Some(work);
-    start(manager, request, fingerprint, false)
-}
-
 pub(super) fn start_queued(
     manager: Arc<JobManager>,
     request: AgentStartRequest,

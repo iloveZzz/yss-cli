@@ -42,6 +42,27 @@ const BIN: &str = "/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Ha
 const CLI: &str = "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js";
 const LAUNCHER: &str = "/usr/bin/sandbox-exec";
 const SIGNATURE: &str = r#"-R=anchor apple generic and certificate leaf[subject.OU] = "NAN929V4UM" and identifier "com.deepseek.dsh""#;
+const ACCOUNT_PROVIDER: &str = "deepseek-account";
+const DELIVERY_DISABLED_PLUGINS: &[&str] = &[
+    "tool-plugin-manager",
+    "tool-bash",
+    "tool-pwsh",
+    "tool-jobs",
+    "tool-fs",
+    "tool-fs-search",
+    "agent-instructions",
+    "skill-filesystem",
+    "tool-skill",
+    "tool-web",
+    "tool-agent-team",
+    "tool-subagent-control",
+    "tool-subagent",
+    "tool-subagent-fork",
+    "tool-workflow",
+    "tool-todo",
+    "tool-goal",
+    "mcp-resources",
+];
 const POLICY: &str = r#"
 (version 1)
 (deny default)
@@ -76,6 +97,7 @@ pub(super) struct Installation {
     credentials: Value,
     version: String,
     profile: PathBuf,
+    loopback: Option<u16>,
 }
 
 fn sandbox_failure() -> YssError {
@@ -83,6 +105,10 @@ fn sandbox_failure() -> YssError {
 }
 
 impl Installation {
+    pub(super) fn version(&self) -> &str {
+        &self.version
+    }
+
     pub(super) fn discover(data_dir: &Path, cancel: &Cancellation) -> Result<Self> {
         if !Path::new(BIN).is_file() || !Path::new(APP).is_dir() {
             return Err(problem(
@@ -95,19 +121,56 @@ impl Installation {
         {
             return Err(sandbox_failure());
         }
+        let source_pin = std::env::var("YSS_DSH_ACP_SOURCE_CDHASH").ok();
+        let requirement = if let Some(pin) = &source_pin {
+            if pin.len() != 40 || !pin.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(problem("version", "本机 DSH 源码构建的签名摘要无效"));
+            }
+            format!("-R=cdhash H\"{pin}\"")
+        } else {
+            SIGNATURE.into()
+        };
         let mut signature = Command::new("/usr/bin/codesign");
-        signature.args(["--verify", "--deep", "--strict", SIGNATURE, APP]);
+        signature.args(["--verify", "--deep", "--strict", &requirement, APP]);
         let (status, _, _) = process::capture_command(signature, cancel, Duration::from_secs(8))
             .map_err(|_| sandbox_failure())?;
         if !status.success() {
             return Err(problem(
                 "version",
-                "DeepSeek Harness 的官方应用签名无法核对",
+                "DeepSeek Harness 的应用签名与当前运行配置不匹配",
             ));
         }
         let home = directories::UserDirs::new().ok_or_else(sandbox_failure)?;
-        let path = home.home_dir().join(".dsh");
-        let credentials = Self::credentials(&path)?;
+        let default_profile = home.home_dir().join(".dsh");
+        let path = if let Some(profile) = std::env::var_os("DSH_HOME") {
+            Root::open(Path::new(&profile))?.path
+        } else {
+            default_profile.clone()
+        };
+        let loopback = std::env::var("YSS_DSH_ACP_LOOPBACK_PORT")
+            .ok()
+            .map(|value| {
+                value
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|port| *port >= 1024)
+                    .filter(|_| source_pin.is_some() && path != default_profile)
+                    .ok_or_else(|| {
+                        problem(
+                            "sandbox",
+                            "回环测试要求固定签名的 DSH 源码构建和独立 Profile",
+                        )
+                    })
+            })
+            .transpose()?;
+        if source_pin.is_some() && path == default_profile {
+            return Err(problem("sandbox", "DSH 源码构建须使用独立 Profile"));
+        }
+        let credentials = if loopback.is_some() {
+            fixture_credentials()
+        } else {
+            Self::credentials(&path)?
+        };
         let mut bundle_version = Command::new("/usr/libexec/PlistBuddy");
         bundle_version.args([
             "-c",
@@ -121,18 +184,21 @@ impl Installation {
         if !status.success() || semver::Version::parse(&version).is_err() {
             return Err(problem("version", "无法核对 DeepSeek Harness 版本"));
         }
-        let identity = Sha256::of(
+        let runtime_basis = if source_pin.is_none() && path == default_profile && loopback.is_none()
+        {
             json!([version, credentials, data_dir])
-                .to_string()
-                .as_bytes(),
-        )
-        .as_str()
-        .to_owned();
+        } else {
+            json!([version, credentials, data_dir, path, source_pin, loopback])
+        };
+        let identity = Sha256::of(runtime_basis.to_string().as_bytes())
+            .as_str()
+            .to_owned();
         Ok(Self {
             identity,
             credentials,
             version,
             profile: path,
+            loopback,
         })
     }
     fn credentials(path: &Path) -> Result<Value> {
@@ -167,7 +233,7 @@ impl Installation {
     }
 
     fn verify_credentials(&self) -> Result<()> {
-        if Self::credentials(&self.profile)? != self.credentials {
+        if self.loopback.is_none() && Self::credentials(&self.profile)? != self.credentials {
             return Err(problem(
                 "runtimeChanged",
                 "DeepSeek Harness 登录配置已变化，请重新核对",
@@ -175,6 +241,10 @@ impl Installation {
         }
         Ok(())
     }
+}
+
+fn fixture_credentials() -> Value {
+    json!({"version":1,"records":{},"refs":{"DEEPSEEK_API_KEY":"yss-isolated-acp-fixture"}})
 }
 
 pub(super) fn session_home(data_dir: &Path, name: &str) -> Result<PathBuf> {
@@ -293,6 +363,7 @@ fn launch(
     edit_port: Option<u16>,
     cancel: &Cancellation,
     context: Option<&JobContext>,
+    delivery: bool,
 ) -> Result<Acp> {
     let project = fs::canonicalize(project).map_err(|_| sandbox_failure())?;
     if context.is_some()
@@ -317,13 +388,20 @@ fn launch(
     // the Workbench MCP tools instead, while native read and search stay available.
     let profile = home.join("profiles/acp");
     fs::create_dir_all(&profile).map_err(|_| sandbox_failure())?;
-    fs::write(
-        profile.join("cordis.patch.yml"),
-        "- id: tool-bash\n  disabled: true\n- id: tool-fs\n  config:\n    edit: false\n    write: false\n    applyPatch: false\n",
-    )
-    .map_err(|_| sandbox_failure())?;
+    let tools = if delivery {
+        DELIVERY_DISABLED_PLUGINS
+            .iter()
+            .map(|id| format!("- id: {id}\n  disabled: true\n"))
+            .collect::<String>()
+    } else {
+        "- id: tool-bash\n  disabled: true\n- id: tool-fs\n  config:\n    edit: false\n    write: false\n    applyPatch: false\n".into()
+    };
+    fs::write(profile.join("cordis.patch.yml"), tools).map_err(|_| sandbox_failure())?;
 
     let mut policy = POLICY.to_owned();
+    if delivery {
+        policy.push_str("\n(deny process-exec (subpath \"/bin\") (subpath \"/usr/bin\") (subpath \"/usr/sbin\"))");
+    }
     let mut command = Command::new(LAUNCHER);
     command
         .arg("-D")
@@ -335,6 +413,15 @@ fn launch(
     if let Some(port) = edit_port {
         command.arg("-D").arg(format!("EDIT_MCP=localhost:{port}"));
         policy.push_str("\n(allow network-outbound (remote tcp (param \"EDIT_MCP\")))");
+    }
+    if let Some(port) = install.loopback {
+        command
+            .arg("-D")
+            .arg(format!("MODEL_FIXTURE=localhost:{port}"));
+        policy.push_str("\n(deny network-outbound)\n(allow network-outbound (remote tcp (param \"MODEL_FIXTURE\")))");
+        if edit_port.is_some() {
+            policy.push_str("\n(allow network-outbound (remote tcp (param \"EDIT_MCP\")))");
+        }
     }
     if let Some(sessions) = sessions {
         symlink(sessions, home.join("sessions")).map_err(|_| sandbox_failure())?;
@@ -386,6 +473,9 @@ fn launch(
         .env("PATH", "/usr/bin:/bin")
         .env("SHELL", "/bin/sh")
         .env("LANG", "en_US.UTF-8");
+    if let Some(port) = install.loopback {
+        command.env("DEEPSEEK_BASE_URL", format!("http://127.0.0.1:{port}/v1"));
+    }
     let adapter = Adapter {
         name: "DeepSeek Harness",
         protocol_error: |message| problem("protocol", message),
@@ -399,7 +489,13 @@ fn launch(
         callback: deny_permission,
     };
     let mut acp = Acp::open(command, cancel, context, adapter).map_err(|error| {
-        if error.code == ErrorCode::Cancelled {
+        if matches!(
+            error.code,
+            ErrorCode::Cancelled
+                | ErrorCode::Conflict
+                | ErrorCode::RecoveryRequired
+                | ErrorCode::Locked
+        ) {
             error
         } else {
             sandbox_failure()
@@ -428,10 +524,91 @@ fn config<'a>(session: &'a Value, id: &str) -> Option<&'a Value> {
 
 fn model(id: &str) -> Option<PiModel> {
     let [provider, model] = serde_json::from_str::<[String; 2]>(id).ok()?;
-    if !matches!(provider.as_str(), "deepseek-official" | "deepseek-account") {
+    if !matches!(provider.as_str(), "deepseek-official" | ACCOUNT_PROVIDER) {
         return None;
     }
     PiModel::new(&provider, &model)
+}
+
+fn model_options(config: &Value) -> impl Iterator<Item = &Value> {
+    config["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|option| {
+            option["options"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(std::slice::from_ref(option))
+        })
+}
+
+fn wait_for_account_models(
+    acp: &mut Acp,
+    session_id: &str,
+    session: &mut Value,
+    selected: Option<&PiModel>,
+    install: &Installation,
+    cancel: &Cancellation,
+) -> Result<()> {
+    if selected.is_some_and(|expected| expected.provider != ACCOUNT_PROVIDER)
+        || !install.credentials["records"]["deepseek-account-platform/default"].is_object()
+    {
+        return Ok(());
+    }
+    let ready = |session: &Value| {
+        config(session, "model")
+            .into_iter()
+            .flat_map(model_options)
+            .filter_map(|option| option["value"].as_str().and_then(model))
+            .any(|candidate| {
+                candidate.provider == ACCOUNT_PROVIDER
+                    && selected.is_none_or(|expected| *expected == candidate)
+            })
+    };
+
+    // The account catalog arrives asynchronously after session/new or session/resume.
+    // Use only config updates for this session, before sending any prompt.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let interval = Duration::from_millis(250);
+    let mut recheck_at = Instant::now() + interval;
+    while !ready(session) {
+        if let Some(mut frame) = acp.receive(cancel, recheck_at.min(deadline))? {
+            if frame["method"] == "session/update"
+                && frame["params"]["sessionId"] == session_id
+                && frame["params"]["update"]["sessionUpdate"] == "config_option_update"
+                && frame["params"]["update"]["configOptions"].is_array()
+            {
+                session["configOptions"] = frame["params"]["update"]["configOptions"].take();
+            }
+            acp.block_agent_request(
+                &frame,
+                cancel,
+                deadline.saturating_duration_since(Instant::now()),
+            )?;
+            continue;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let Some(current) =
+            config(session, "model").and_then(|model| model["currentValue"].as_str())
+        else {
+            break;
+        };
+        // DSH may populate the catalog without a notification. Reapply the current
+        // value to obtain the complete options from the same session.
+        let mut refreshed = acp.request_with_timeout(
+            "session/set_config_option",
+            json!({"sessionId":session_id,"configId":"model","value":current}),
+            cancel,
+            remaining,
+        )?;
+        session["configOptions"] = refreshed["configOptions"].take();
+        recheck_at = Instant::now() + interval;
+    }
+    Ok(())
 }
 
 fn choose_model(
@@ -442,17 +619,7 @@ fn choose_model(
         .ok_or_else(|| problem("catalog", "DeepSeek Harness 未返回模型目录"))?;
     let mut list = Vec::new();
     let mut choice = None;
-    let options = config["options"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|option| {
-            option["options"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or(std::slice::from_ref(option))
-        });
-    for option in options {
+    for option in model_options(config) {
         let Some(id) = option["value"].as_str() else {
             continue;
         };
@@ -526,13 +693,22 @@ pub(super) fn probe(
     {
         let install = Installation::discover(data_dir, cancel)?;
         let home = RunHome::create()?;
-        let mut acp = launch(&install, &home.0, &home.0, None, &[], None, cancel, None)?;
-        let session = acp.request("session/new", json!({"cwd":home.0,"mcpServers":[]}), cancel)?;
-        acp.request(
-            "session/close",
-            json!({"sessionId":get_id(&session)?}),
+        let mut acp = launch(
+            &install,
+            &home.0,
+            &home.0,
+            None,
+            &[],
+            None,
             cancel,
+            None,
+            false,
         )?;
+        let mut session =
+            acp.request("session/new", json!({"cwd":home.0,"mcpServers":[]}), cancel)?;
+        let id = get_id(&session)?.to_owned();
+        wait_for_account_models(&mut acp, &id, &mut session, selected, &install, cancel)?;
+        acp.request("session/close", json!({"sessionId":id}), cancel)?;
         acp.stop()?;
         *saved = Some(Probe {
             data_dir: data_dir.to_owned(),
@@ -615,7 +791,11 @@ pub(super) fn run(
         workspace_bounds,
         turn.files.map(|(_, project, mode)| (project, mode)),
     ))?;
-    let cache = turn.context.warm_sessions.upgrade();
+    let cache = turn
+        .delivery
+        .is_none()
+        .then(|| turn.context.warm_sessions.upgrade())
+        .flatten();
     let candidate = cache
         .as_ref()
         .and_then(|cache| cache.take::<WarmDsh>(AgentHost::Dsh, turn.run_id))
@@ -649,6 +829,7 @@ pub(super) fn run(
                 port,
                 cancel,
                 Some(turn.context),
+                turn.delivery.is_some(),
             )?;
             turn.context.trace("dshProcessStarted");
             WarmDsh {
@@ -664,7 +845,12 @@ pub(super) fn run(
         .files
         .zip(warm.listener.as_ref())
         .map(|((workspaces, project, mode), listener)| {
-            let projects = Projects::new(
+            let build = if turn.delivery.is_some() {
+                Projects::delivery
+            } else {
+                Projects::new
+            };
+            let projects = build(
                 workspaces,
                 project,
                 turn.data_dir,
@@ -679,6 +865,7 @@ pub(super) fn run(
                 &runtime.installation.profile,
                 turn.excluded,
                 turn.context,
+                turn.delivery,
             )
         })
         .transpose()?;
@@ -713,6 +900,14 @@ pub(super) fn run(
         } else {
             get_id(&session)?.to_owned()
         };
+        wait_for_account_models(
+            acp,
+            &id,
+            &mut session,
+            Some(&runtime.model),
+            &runtime.installation,
+            cancel,
+        )?;
         let (model_id, actual, _) = choose_model(&session, Some(&runtime.model))?;
         if config(&session, "model").is_none_or(|config| config["currentValue"] != model_id) {
             session = acp.request(
@@ -862,7 +1057,21 @@ fn prompt(acp: &mut Acp, id: &str, turn: &Turn<'_>) -> Result<PromptEnd> {
     let mut confirmed = false;
     let mut message = 0;
     let mut tools = HashMap::new();
+    let mut check_delivery = Instant::now() + Duration::from_secs(2);
     loop {
+        let now = Instant::now();
+        if now >= check_delivery
+            && stop.is_none()
+            && !ctx.cancel.is_cancelled()
+            && let Some(access) = turn.delivery
+        {
+            if let Err(error) = (access.verify)() {
+                ctx.emit("deliveryAccessRevoked", json!({"message":error.message}))?;
+                ctx.cancel.cancel();
+            }
+            check_delivery = Instant::now() + Duration::from_secs(2);
+        }
+        // Repository checks can take longer than the receive interval.
         let now = Instant::now();
         if ctx.cancel.is_cancelled() && stop.is_none() {
             if acp

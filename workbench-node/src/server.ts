@@ -13,6 +13,7 @@ import { receiptHistory, recordedJob } from './history.js'
 import { bindHome, importHome, listHomes } from './home-maps.js'
 import { loadJobPreview, setJobVisibility } from './job-preview.js'
 import { missing, publishPrivateFile, readLocal } from './paths.js'
+import { discoverProjectSpecs, readProjectSummary } from './project-reads.js'
 import {
   digest, errorBody, identifier, opaqueId, protocolVersion, proveSession, sameSecret, sessionFile,
   sessionInfo, type SessionInfo, WorkbenchError,
@@ -207,7 +208,7 @@ export async function startServer(dataDir: string, assetDir: string, port: numbe
     kind: z.enum(['projects', 'homes']).parse(request.params.scope) === 'projects' ? 'project' as const : 'home' as const,
     id: identifier.parse(request.params.id),
   })
-  function wikiRead(read: (request: Request, signal: AbortSignal) => Promise<unknown>): express.RequestHandler {
+  function localRead(read: (request: Request, signal: AbortSignal) => Promise<unknown>): express.RequestHandler {
     return (request, response, next) => {
       const cancel = new AbortController()
       response.once('close', () => cancel.abort())
@@ -220,7 +221,10 @@ export async function startServer(dataDir: string, assetDir: string, port: numbe
       }).catch(cause => { if (!cancel.signal.aborted) next(cause) })
     }
   }
-  app.get('/api/wiki/libraries', wikiRead((_request, signal) => wiki.libraries(signal)))
+  app.get('/api/projects/:id/summary', localRead((request, signal) =>
+    readProjectSummary(workbench, identifier.parse(request.params.id), signal)))
+  app.post('/api/discover', localRead((request, signal) => discoverProjectSpecs(workbench, request.body, signal)))
+  app.get('/api/wiki/libraries', localRead((_request, signal) => wiki.libraries(signal)))
   app.get('/api/wiki/reader-layout', (_request, response) => {
     const saved = wikiReaderLayout.safeParse(store.extensionById('uiPreference', 'wikiReaderLayout'))
     response.json(saved.success ? saved.data : null)
@@ -235,9 +239,9 @@ export async function startServer(dataDir: string, assetDir: string, port: numbe
     response.json(layout)
   })
   const wikiPath = '/api/:scope(homes|projects)/:id/wiki'
-  app.post(wikiPath + '/catalog', wikiRead((request, signal) => wiki.catalog(wikiScope(request), request.body, signal)))
-  app.post(wikiPath + '/open', wikiRead((request, signal) => wiki.open(wikiScope(request), request.body, signal)))
-  app.post(wikiPath + '/original', wikiRead((request, signal) => wiki.original(wikiScope(request), request.body, signal)))
+  app.post(wikiPath + '/catalog', localRead((request, signal) => wiki.catalog(wikiScope(request), request.body, signal)))
+  app.post(wikiPath + '/open', localRead((request, signal) => wiki.open(wikiScope(request), request.body, signal)))
+  app.post(wikiPath + '/original', localRead((request, signal) => wiki.original(wikiScope(request), request.body, signal)))
   app.get('/api/node-specs', (request, response) => {
     const query = z.object({ q: z.string().max(120).optional(), project: opaqueId.optional() }).strict().parse(request.query)
     const keyword = (query.q || '').toLowerCase()

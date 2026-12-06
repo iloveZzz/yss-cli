@@ -15,19 +15,19 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
 import { useGlassHighlight } from '@/hooks/useGlassHighlight'
 import { useWorkbench } from '@/hooks/useWorkbench'
+import { provideDshPageActions } from '@/hooks/useDshPageActions'
 import { provideWorkbenchMotion, useWorkbenchWaitMotion } from '@/hooks/useWorkbenchMotion'
 import { provideWorkbenchRefreshAction, provideWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { useQuestionReviewDeadline } from '@/hooks/useQuestionReviewDeadline'
 import { failedRoute, pendingRoute, retryFailedRoute } from '@/router'
 import { projectDestination, projectSection, singleProject } from '@/router/project-navigation'
-import { dateLabel } from '@/services/workbench'
+import { dateLabel, dshWorkbenchPanel } from '@/services/workbench'
 import { requestWorkbenchReadRefresh } from '@/services/workbench-read'
 import { desktopDraftError, flushDesktopDrafts } from '@/services/desktop-storage'
 import { initialTerminalLayout, reportTerminalRailWidth, terminalPanelOpenUrl, workbenchTerminalLayout } from '@/services/terminal-panel'
 import { projectAppearance } from '@/lib/project-icons'
 import { withTimeout } from '@/lib/abort'
-import { useAgentScope } from '@/views/PiWorkspace/useAgentScope'
 const { snapshot, loading, error, expired, refresh, startChanges, stopChanges, checkChanges, requireSnapshot, sourceState, changesError } =
   useWorkbench()
 const routeReads = provideWorkbenchRouteReads()
@@ -43,13 +43,6 @@ useQuestionReviewDeadline(() => {
   if (!value || expired.value || lightweight.value) return
   return { readAt: value.readAt, questions: value.specs.flatMap((spec) => spec.content.questions) }
 }, refresh)
-const { scopeOptions, preferredSpecId } = useAgentScope()
-const agentTarget = computed(() => {
-  if (selectedHomeId.value || (lightweight.value && !specDetail.value)) return '/agent'
-  const current = route.params.specId
-  const specId = scopeOptions.value.find((option) => option.value === current)?.value ?? preferredSpecId.value
-  return specId ? { name: 'agent-workbench', params: { specId } } : '/agent'
-})
 const conversationWorkspace = computed(() => route.meta.conversationWorkspace != null)
 const terminalOpen = terminalPanelOpenUrl()
 const nativeLayout = shallowRef(terminalOpen ? initialTerminalLayout() : undefined)
@@ -66,8 +59,6 @@ const feedbackMotion = provideWorkbenchMotion(() => route.fullPath, () =>
 const staticGlass = useMediaQuery('(prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active)')
 const { moveGlassHighlight, clearGlassHighlight } = useGlassHighlight(() => preferredMotion.value === 'no-preference' && !staticGlass.value)
 watch(staticGlass, clearGlassHighlight)
-// Resolving the Agent entry to a Spec keeps the same animated surface.
-const pageMotionKey = computed(() => route.meta.conversationWorkspace === 'agent' ? 'ai-agent' : route.path)
 const surface = useTemplateRef<HTMLElement>('surface')
 let pageMotion: Animation | undefined
 let railObserver: ResizeObserver | undefined
@@ -86,7 +77,6 @@ const projects = computed(() => {
 const section = computed(() => projectSection(route))
 const homeSection = computed(() => section.value === '/projects' || section.value === '/specs')
 const homeSwitcher = computed(() => homeSection.value && (!!homes.value?.length || !!selectedHomeId.value))
-const homeRoute = computed(() => homeSection.value || route.meta.conversationWorkspace === 'agent')
 function switchHome(id: string) {
   if (selectedHomeId.value === id) return
   selectHome(id)
@@ -129,6 +119,7 @@ const snapshotTargetReady = computed(() => {
 const availableRoute = computed(() =>
   routeReady.value && (lightweight.value || snapshotTargetReady.value || conversationWorkspace.value || /^\/(settings|jobs)(\/|$)/.test(route.path))
 )
+provideDshPageActions(() => availableRoute.value && !pendingRoute.value && !failedRoute.value)
 const refreshLoading = computed(() => !!routeReads.value?.busy.value || (!lightweight.value && loading.value))
 const refreshDisabled = computed(() => refreshLoading.value || !!refreshAction.value || expired.value)
 const manualRefreshBusy = computed(() => refreshAction.value?.type === 'manual')
@@ -194,7 +185,7 @@ async function refreshFrom(action: 'manual' | 'retry', event?: MouseEvent) {
   try {
     if (lightweight.value) {
       if (specDetail.value || route.meta.projectDetail === true) await routeReads.value?.refresh()
-      else await Promise.all([routeReads.value?.refresh(), refreshCatalog(), homeRoute.value && route.path !== '/projects' ? refreshHomes() : undefined])
+      else await Promise.all([routeReads.value?.refresh(), refreshCatalog(), homeSection.value && route.path !== '/projects' ? refreshHomes() : undefined])
       return
     }
     if (action === 'manual') {
@@ -214,7 +205,7 @@ watch(() => route.path, (_path, previous) => {
   refreshAction.value = undefined
   if (previous !== '/') focusMain()
 }, { flush: 'post' })
-watch([pageMotionKey, section, routeProjectScope, surface, preferredMotion],
+watch([() => route.path, section, routeProjectScope, surface, preferredMotion],
   ([key, area, scope, element, preference], [previousKey, previousArea, previousScope, previousElement]) => {
     clearGlassHighlight()
     pageMotion?.cancel()
@@ -241,7 +232,7 @@ onMounted(() => {
   }
 })
 watch([conversationWorkspace, canExpandRail, hasProjectRail], observeRail, { flush: 'post' })
-watch(homeRoute, (usesHome) => {
+watch(homeSection, (usesHome) => {
   if (usesHome && route.path !== '/projects') void refreshHomes()
 }, { immediate: true })
 watch([routeReady, lightweight], ([ready, compact]) => {
@@ -293,7 +284,6 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
         v-if="!conversationWorkspace"
         :collapsed="railCollapsed"
         :can-toggle="canExpandRail"
-        :agent-target="agentTarget"
         :show-refresh="!isHome"
         :refresh-busy="manualRefreshBusy"
         :refresh-disabled="refreshDisabled"
@@ -338,7 +328,8 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
         </Transition>
         <Alert v-if="expired" variant="destructive" class="notice error">
           <AlertTitle>会话已失效</AlertTitle>
-          <AlertDescription>请从终端重新打开完整工作台链接。当前输入仍保留。</AlertDescription>
+          <AlertDescription v-if="dshWorkbenchPanel">请在 DSH 的「YSS 工作台」内重新连接。当前输入仍保留。</AlertDescription>
+          <AlertDescription v-else>请从终端重新打开完整工作台链接。当前输入仍保留。</AlertDescription>
         </Alert>
         <Alert v-else-if="error && !conversationWorkspace && !lightweight" variant="destructive" class="notice error">
           <AlertTitle>{{ error }}</AlertTitle>

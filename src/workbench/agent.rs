@@ -41,7 +41,6 @@ pub(super) use capabilities::with_runtime_capabilities;
 pub(super) mod citations;
 mod diff_hunks;
 pub(super) use admission::start_async;
-pub(super) use admission::start_quality;
 pub(super) mod activity;
 pub(super) mod local_tasks;
 pub(super) mod native_fork;
@@ -2893,6 +2892,7 @@ fn execute(
                         })
                     }),
                     context: &context,
+                    delivery: None,
                 },
                 |session, settings| {
                     let mut store = lock_store(&context.store)?;

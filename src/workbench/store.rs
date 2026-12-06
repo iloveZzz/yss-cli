@@ -758,9 +758,6 @@ impl Store {
     pub(super) fn has_active_job_for_session(&self, id: &str) -> Result<bool> {
         self.database.has_active_job_for_session(id)
     }
-    pub(super) fn queue_dispatch_candidates(&self) -> Result<Vec<String>> {
-        self.database.queue_dispatch_candidates()
-    }
     pub fn put_record<T: serde::Serialize>(
         &mut self,
         kind: &str,

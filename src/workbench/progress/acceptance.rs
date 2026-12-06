@@ -9,6 +9,56 @@ pub struct AcceptanceRule {
 
 /// Read stable AC declarations from headings, table rows and acceptance lists.
 pub(in crate::workbench) fn source_rules(source: &str) -> BTreeMap<String, AcceptanceRule> {
+    source_declarations(source)
+        .into_iter()
+        .map(|(id, text)| {
+            // A separate sign-off scenario tests the rule without requiring sign-off of the case itself.
+            let lower = text
+                .split_inclusive(['。', '；', '！', '？', '|', '\n'])
+                .filter(|clause| !clause.trim_start().starts_with("另指定该项"))
+                .collect::<String>()
+                .to_ascii_lowercase();
+            let mentions_signoff = [
+                "亲自签收",
+                "签收后才",
+                "签收后方",
+                "签收后才能",
+                "必须签收",
+                "待业务方签收",
+                "待负责人签收",
+                "业务签收后",
+                "by business sign-off",
+                "requires sign-off",
+                "requires signoff",
+                "sign-off required",
+            ]
+            .iter()
+            .any(|word| lower.contains(word))
+                || (lower.contains("签收")
+                    && ["须由", "必须由", "需由", "要求由"]
+                        .iter()
+                        .any(|word| lower.contains(word)));
+            let optional = [
+                "无需签收",
+                "无须签收",
+                "不要求签收",
+                "无需人工验收",
+                "sign-off is optional",
+            ]
+            .iter()
+            .any(|word| lower.contains(word));
+            (
+                id,
+                AcceptanceRule {
+                    fingerprint: digest(&text),
+                    signoff: mentions_signoff && !optional,
+                },
+            )
+        })
+        .collect()
+}
+
+pub(in crate::workbench) fn source_declarations(source: &str) -> BTreeMap<String, String> {
     let mut declarations: BTreeMap<String, String> = BTreeMap::new();
     let mut fence: Option<(char, usize)> = None;
     let mut in_comment = false;
@@ -91,52 +141,6 @@ pub(in crate::workbench) fn source_rules(source: &str) -> BTreeMap<String, Accep
         }
     }
     declarations
-        .into_iter()
-        .map(|(id, text)| {
-            // A separate sign-off scenario tests the rule without requiring sign-off of the case itself.
-            let lower = text
-                .split_inclusive(['。', '；', '！', '？', '|', '\n'])
-                .filter(|clause| !clause.trim_start().starts_with("另指定该项"))
-                .collect::<String>()
-                .to_ascii_lowercase();
-            let mentions_signoff = [
-                "亲自签收",
-                "签收后才",
-                "签收后方",
-                "签收后才能",
-                "必须签收",
-                "待业务方签收",
-                "待负责人签收",
-                "业务签收后",
-                "by business sign-off",
-                "requires sign-off",
-                "requires signoff",
-                "sign-off required",
-            ]
-            .iter()
-            .any(|word| lower.contains(word))
-                || (lower.contains("签收")
-                    && ["须由", "必须由", "需由", "要求由"]
-                        .iter()
-                        .any(|word| lower.contains(word)));
-            let optional = [
-                "无需签收",
-                "无须签收",
-                "不要求签收",
-                "无需人工验收",
-                "sign-off is optional",
-            ]
-            .iter()
-            .any(|word| lower.contains(word));
-            (
-                id,
-                AcceptanceRule {
-                    fingerprint: digest(&text),
-                    signoff: mentions_signoff && !optional,
-                },
-            )
-        })
-        .collect()
 }
 
 fn id_at_start(value: &str) -> Option<&str> {
