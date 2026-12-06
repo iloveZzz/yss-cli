@@ -214,7 +214,7 @@ function switchScenario(value: unknown) {
             <section v-if="state.connected" class="card context-card">
               <h2><Link2 />本轮关联</h2>
               <dl class="facts"><div><dt>Spec</dt><dd><code>{{ sample.spec }} / {{ sample.version }}</code></dd></div><div><dt>会话</dt><dd>{{ state.phase === 'none' ? '尚未创建' : sample.session }}</dd></div><div><dt>状态</dt><dd>{{ status }}</dd></div></dl>
-              
+
             </section>
             <p class="local-note"><LockKeyhole />仅使用演练数据</p>
           </aside>

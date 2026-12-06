@@ -6,7 +6,8 @@ export type Stage = keyof typeof stages
 export type Status = keyof typeof statuses
 export type Health = 'available' | 'missing' | 'unreadable' | 'unsupported' | 'oversized'
 export const healthLabels = { available: '可访问', missing: '缺失', unreadable: '不可读', unsupported: '不支持', oversized: '超过读取上限', external: '外部链接，未探测' }
-export interface ProjectRecord { id: string; name: string; rootPath: string; active: boolean; createdAt: string; updatedAt: string }
+export type ProjectDisposition = 'registered' | 'archived' | 'removed'
+export interface ProjectRecord { id: string; name: string; rootPath: string; active: boolean; disposition?: ProjectDisposition; createdAt: string; updatedAt: string }
 export interface ResourceRef { kind: 'supplement' | 'prototype' | 'interaction' | 'other'; label: string; targetType: 'local' | 'web'; target: string }
 export interface SpecRecord { id: string; projectId: string; sourcePath: string; title: string; stage: Stage; status: Status; nextAction: string; blocker: string; notes: string; resources: ResourceRef[]; active: boolean; createdAt: string; updatedAt: string; lastVisitedAt: string | null }
 export interface ProjectView { sourceDirectories: string[]; record: ProjectRecord; available: boolean; message: string | null }
@@ -18,7 +19,10 @@ export interface Candidate { sourcePath: string; title: string; modifiedAt: stri
 export interface DiscoverResult { candidates: Candidate[]; warnings: string[]; complete: boolean }
 export interface SourceDocument { specId: string; text: string; digest: string; readAt: string }
 export type EditSpec = Pick<SpecRecord, 'sourcePath' | 'title' | 'stage' | 'status' | 'nextAction' | 'blocker' | 'notes' | 'resources' | 'active'>
-export type Action = ProgressAction | RespondQuestionAction | { kind: 'refreshSpec'; specId: string } | { kind: 'confirmContent'; specId: string; scope: string; artifactDigest: string } | { kind: 'addProject'; rootPath: string; name?: string } | { kind: 'updateProject'; projectId: string; name: string; rootPath: string; active: boolean } | { kind: 'addSpec'; projectId: string; sourcePath: string } | ({ kind: 'editSpec'; specId: string } & EditSpec) | { kind: 'visitSpec'; specId: string } | {kind:'addTasks'; specId:string; drafts:TaskDraft[]} | {kind:'editTask';taskId:string;edit:TaskEdit} | ({kind:'setStageRecord'} & Omit<StageRecord,'updatedAt'>) | {kind:'setWorkStatus';entity:WorkEntity;id:string;status:Status;blocker:string} | {kind:'setWorkStage';entity:WorkEntity;id:string;stage:Stage} | {kind:'saveView';viewId:string|null;name:string;query:WorkQuery;layout:Layout;groupBy:GroupBy} | {kind:'removeView';viewId:string}
+type ProjectLifecycleAction =
+  | { kind: 'setProjectDisposition'; projectId: string; disposition: ProjectDisposition }
+  | { kind: 'deleteProject'; projectId: string }
+export type Action = ProgressAction | RespondQuestionAction | ProjectLifecycleAction | { kind: 'refreshSpec'; specId: string } | { kind: 'confirmContent'; specId: string; scope: string; artifactDigest: string } | { kind: 'addProject'; rootPath: string; name?: string } | { kind: 'updateProject'; projectId: string; name: string; rootPath: string; active: boolean } | { kind: 'addSpec'; projectId: string; sourcePath: string } | ({ kind: 'editSpec'; specId: string } & EditSpec) | { kind: 'visitSpec'; specId: string } | {kind:'addTasks'; specId:string; drafts:TaskDraft[]} | {kind:'editTask';taskId:string;edit:TaskEdit} | ({kind:'setStageRecord'} & Omit<StageRecord,'updatedAt'>) | {kind:'setWorkStatus';entity:WorkEntity;id:string;status:Status;blocker:string} | {kind:'setWorkStage';entity:WorkEntity;id:string;stage:Stage} | {kind:'saveView';viewId:string|null;name:string;query:WorkQuery;layout:Layout;groupBy:GroupBy} | {kind:'removeView';viewId:string}
 export interface MutationRequest {
   expectedRevision: number
   action: Action

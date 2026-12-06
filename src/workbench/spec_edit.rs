@@ -1,4 +1,8 @@
-use super::{agent_workspace, content, sources, store::Store};
+use super::{
+    agent_workspace, content, sources,
+    sqlite::{CommitEffects, RecordWrite},
+    store::Store,
+};
 use crate::{
     cancel::Cancellation,
     error::{ErrorCode, Result, YssError},
@@ -9,6 +13,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     io::Read,
     path::Path,
     sync::{Arc, Mutex},
@@ -20,6 +25,48 @@ pub(super) const RECORD: &str = "specFileEdit";
 pub(super) const REVIEW_RECORD: &str = "specReadOnlyReview";
 const UNACCEPTED_RECORD: &str = "specFileEditUnaccepted";
 const TEXT_LIMIT: u64 = 16 * 1024;
+
+pub(super) fn prepare_history_deletion(
+    store: &mut Store,
+    specs: &BTreeSet<String>,
+    effects: &mut CommitEffects,
+) -> Result<()> {
+    if specs.is_empty() {
+        return Ok(());
+    }
+    for kind in [RECORD, REVIEW_RECORD, UNACCEPTED_RECORD, proposal::RECORD] {
+        for (id, value) in store.record_entries::<Value>(kind)? {
+            let spec_id = if kind == proposal::RECORD {
+                value["basis"]["specId"].as_str()
+            } else {
+                value["specId"].as_str()
+            };
+            if !spec_id.is_some_and(|id| specs.contains(id)) {
+                continue;
+            }
+            if kind == proposal::RECORD && value["status"] == "generating" {
+                return Err(
+                    YssError::new(ErrorCode::Locked, "工程还有正在生成的 DSH 修改建议")
+                        .context("requestId", id),
+                );
+            }
+            if kind == RECORD && value["status"] == "recoveryRequired" {
+                let receipt: Receipt = serde_json::from_value(value)
+                    .map_err(|_| sources::invalid("工程写入回执格式无效"))?;
+                if receipt.effective_status() == "recoveryRequired" {
+                    return Err(YssError::new(ErrorCode::Conflict, "请先核对工程的写入结果")
+                        .context("requestId", id));
+                }
+            }
+            effects.records.push(RecordWrite {
+                kind: kind.into(),
+                id,
+                payload: None,
+            });
+        }
+    }
+    Ok(())
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

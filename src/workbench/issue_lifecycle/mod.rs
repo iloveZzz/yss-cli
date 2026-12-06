@@ -19,7 +19,7 @@ use super::{
         EvidenceOutcome, Progress, ProgressCompletion, ProgressSummary, Validity,
     },
     service, sources,
-    sqlite::ExtensionRecords,
+    sqlite::{CommitEffects, ExtensionRecords, RecordWrite},
     store::Store,
 };
 use crate::{
@@ -35,6 +35,7 @@ use journal::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -97,6 +98,72 @@ struct OperationInput {
     proposal: Proposal,
     #[serde(default)]
     no_change: bool,
+}
+
+pub(super) fn delete_local_history(
+    store: &mut Store,
+    specs: &BTreeSet<String>,
+    effects: &mut CommitEffects,
+) -> Result<()> {
+    if specs.is_empty() {
+        return Ok(());
+    }
+    let mut remove = |kind: &str, id: String| {
+        effects.records.push(RecordWrite {
+            kind: kind.into(),
+            id,
+            payload: None,
+        });
+    };
+    let mut removed_rounds = BTreeSet::new();
+    let mut retained_rounds = BTreeSet::new();
+    for (id, binding) in store.record_entries::<Binding>(BINDINGS)? {
+        if specs.contains(&binding.spec_id) {
+            remove(BINDINGS, id);
+            remove(
+                adopted::ADOPTED,
+                hash(&(&binding.spec_id, &binding.scope.adopted))?,
+            );
+            removed_rounds.insert(binding.scope.round);
+        } else {
+            retained_rounds.insert(binding.scope.round);
+        }
+    }
+    for (id, operation) in store.record_entries::<OperationInput>(OPERATIONS)? {
+        let round = &operation.proposal.scope.round;
+        if removed_rounds.contains(round) && !retained_rounds.contains(round) {
+            remove(OPERATIONS, id);
+        }
+    }
+    for (id, receipt) in store.record_entries::<Value>("issueLifecycleStartReceipt")? {
+        let owned = match receipt.pointer("/goal/specId").and_then(Value::as_str) {
+            Some(spec) => specs.contains(spec),
+            None => receipt["round"].as_str().is_some_and(|round| {
+                removed_rounds.contains(round) && !retained_rounds.contains(round)
+            }),
+        };
+        if owned {
+            remove("issueLifecycleStartReceipt", id);
+        }
+    }
+    for (id, operation) in store.record_entries::<Value>("issueLifecycleSuccessor")? {
+        if operation["spec"]
+            .as_str()
+            .is_some_and(|spec| specs.contains(spec))
+        {
+            remove("issueLifecycleSuccessor", id);
+        }
+    }
+    for id in specs {
+        remove("issueLifecycleStart", id.clone());
+        if let Some(creation) = store.record::<Value>("issueLifecycleCreation", id)? {
+            if let Some(request) = creation["requestId"].as_str() {
+                remove("issueLifecycleCreateRejection", request.into());
+            }
+            remove("issueLifecycleCreation", id.clone());
+        }
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]

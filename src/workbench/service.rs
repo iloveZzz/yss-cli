@@ -415,7 +415,7 @@ fn check_project_unique(state: &WorkbenchState, root: &str, except: &str) -> Res
     {
         Err(YssError::new(
             ErrorCode::Conflict,
-            "此项目已登记（含停用项目）；请打开原记录或恢复",
+            "此项目已有登记记录，请在产品工程中打开或恢复",
         ))
     } else {
         Ok(())
@@ -1078,6 +1078,7 @@ fn mutate_inner(
                 name,
                 root_path,
                 active: true,
+                disposition: ProjectDisposition::Registered,
                 created_at: at.clone(),
                 updated_at: at.clone(),
             };
@@ -1092,6 +1093,9 @@ fn mutate_inner(
             active,
         } => {
             let before = sources::project(&state, &id)?.clone();
+            if active && !before.disposition.is_registered() {
+                return Err(invalid("请在产品工程中恢复此项目"));
+            }
             if active != before.active {
                 super::jobs::ensure_grok_roots_available(
                     store,
@@ -1126,6 +1130,30 @@ fn mutate_inner(
                 .iter_mut()
                 .find(|p| p.id == project_id)
                 .ok_or_else(|| missing("项目不存在"))? = record;
+        }
+        Action::SetProjectDisposition {
+            project_id: id,
+            disposition,
+        } => {
+            let before = sources::project(&state, &id)?.clone();
+            super::project_lifecycle::ensure_idle(store, &before)?;
+            let record = state
+                .projects
+                .iter_mut()
+                .find(|project| project.id == id)
+                .ok_or_else(|| missing("项目不存在"))?;
+            record.disposition = disposition;
+            record.active = disposition.is_registered();
+            delta = changes(Some(&before), record)?;
+            if !delta.is_empty() {
+                record.updated_at = at.clone();
+            }
+            project_id = id;
+        }
+        Action::DeleteProject { project_id: id } => {
+            let project = sources::project(&state, &id)?.clone();
+            effects = super::project_lifecycle::delete(store, &mut state, &project)?;
+            project_id = id;
         }
         Action::AddSpec {
             project_id: id,

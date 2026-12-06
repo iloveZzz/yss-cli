@@ -53,6 +53,19 @@ pub enum Status {
     Done,
     Canceled,
 }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectDisposition {
+    #[default]
+    Registered,
+    Archived,
+    Removed,
+}
+impl ProjectDisposition {
+    pub fn is_registered(&self) -> bool {
+        *self == Self::Registered
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectRecord {
@@ -60,6 +73,8 @@ pub struct ProjectRecord {
     pub name: String,
     pub root_path: String,
     pub active: bool,
+    #[serde(default, skip_serializing_if = "ProjectDisposition::is_registered")]
+    pub disposition: ProjectDisposition,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -617,6 +632,13 @@ pub enum Action {
         name: String,
         root_path: String,
         active: bool,
+    },
+    SetProjectDisposition {
+        project_id: String,
+        disposition: ProjectDisposition,
+    },
+    DeleteProject {
+        project_id: String,
     },
     AddSpec {
         project_id: String,

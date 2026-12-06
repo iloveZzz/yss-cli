@@ -18,7 +18,10 @@ let openVersion = 0
 
 watch(open, (value) => {
   openVersion++
-  if (value) invoker = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
+  if (value) {
+    const active = document.activeElement
+    invoker = active instanceof HTMLElement && active !== document.body ? active : undefined
+  }
 }, { flush: 'sync' })
 
 async function close() {

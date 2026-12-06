@@ -669,7 +669,7 @@ fn check_resume_session(state: &WorkbenchState, data_dir: &Path, run: &AgentRun)
     Ok(())
 }
 
-fn ensure_handoff_source_idle(jobs: &[JobRecord], id: &str) -> Result<()> {
+pub(super) fn ensure_handoff_source_idle(jobs: &[JobRecord], id: &str) -> Result<()> {
     if jobs.iter().any(|job| {
         job.agent_handoff_source
             .as_ref()
@@ -1179,6 +1179,26 @@ fn deletion_issue(status: &str, reports: &[Value]) -> Option<&'static str> {
     }
 }
 
+pub(super) fn ensure_session_deletable(store: &mut Store, run: &AgentRun) -> Result<()> {
+    if acceptance::lease_active(store, &run.id)? {
+        return Err(YssError::new(
+            ErrorCode::Locked,
+            "会话正在接收成果，请结束后再删除",
+        ));
+    }
+    let status = store
+        .record::<JobRecord>("job", &run.job_id)?
+        .map_or_else(|| run.status.clone(), |job| job.status);
+    let acceptance = acceptance::summary(store, run)?;
+    let reports = acceptance
+        .as_ref()
+        .and_then(|value| value["projects"].as_array());
+    if let Some(issue) = deletion_issue(&status, reports.map(Vec::as_slice).unwrap_or_default()) {
+        return Err(YssError::new(ErrorCode::Conflict, issue).context("runId", &run.id));
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DeleteSessionRequest {
@@ -1196,7 +1216,7 @@ pub(crate) fn delete_session(
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     super::command_recovery::ensure_history_available(&mut store, None, Some(id))?;
     let result = json!({"runId":id, "deleted":true});
-    let Some(mut run) = store.record::<AgentRun>("agentRun", id)? else {
+    let Some(run) = store.record::<AgentRun>("agentRun", id)? else {
         if store.record::<String>(DELETED_SESSION, id)?.as_deref() == Some(&request.expected_job_id)
         {
             return Ok(result);
@@ -1212,9 +1232,6 @@ pub(crate) fn delete_session(
             ErrorCode::ConcurrentChange,
             "会话已有新轮次，请刷新后重新确认删除",
         ));
-    }
-    if let Some(job) = store.record::<JobRecord>("job", &run.job_id)? {
-        run.status = job.status;
     }
     let mut related: BTreeMap<_, _> = job_rounds(&mut store, &run, |_, _| {})?
         .into_iter()
@@ -1234,20 +1251,13 @@ pub(crate) fn delete_session(
     {
         related.insert(job.id.clone(), job);
     }
-    if related.values().any(|job| !job.terminal()) || acceptance::lease_active(&mut store, id)? {
+    if related.values().any(|job| !job.terminal()) {
         return Err(YssError::new(
             ErrorCode::Locked,
             "会话仍有运行或接收操作，请结束后再删除",
         ));
     }
-    let acceptance = acceptance::summary(&mut store, &run)?;
-    let reports = acceptance
-        .as_ref()
-        .and_then(|value| value["projects"].as_array());
-    if let Some(issue) = deletion_issue(&run.status, reports.map(Vec::as_slice).unwrap_or_default())
-    {
-        return Err(YssError::new(ErrorCode::Conflict, issue));
-    }
+    ensure_session_deletable(&mut store, &run)?;
 
     let mut job_ids: BTreeSet<_> = related.keys().cloned().collect();
     job_ids.insert(run.job_id.clone());

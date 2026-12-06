@@ -10,6 +10,7 @@ pub mod preview;
 pub mod progress;
 pub mod progress_agent;
 pub mod progress_tracking;
+mod project_lifecycle;
 pub(crate) mod quality_loop;
 pub mod query;
 mod read_model;

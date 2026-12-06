@@ -183,6 +183,7 @@ fn validate_state_roots(state: &WorkbenchState, valid_root: impl Fn(&str) -> boo
         if !valid_id(&project.id)
             || !ids.insert(&project.id)
             || project.name.trim().is_empty()
+            || (project.active && !project.disposition.is_registered())
             || !valid_root(&project.root_path)
             || !roots.insert(fs::alias_key(&project.root_path))
         {
@@ -694,6 +695,11 @@ impl Store {
         self.state = next;
         self.projection_changed.notify_one();
         self.notify_activity(effects);
+        for write in &effects.records {
+            if write.kind == "job" && write.payload.is_none() {
+                self.wake_job_stream(&write.id);
+            }
+        }
         Ok(self.state.revision)
     }
     pub fn record<T: serde::de::DeserializeOwned>(
