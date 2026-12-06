@@ -1,0 +1,453 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
+import { app, BrowserWindow, dialog, Menu, nativeImage, screen, shell, Tray, type MenuItemConstructorOptions } from 'electron'
+import { z } from 'zod'
+import { browserLink, call, connect } from './client.js'
+import { localPath, rememberedSelection, type Selection } from './desktop-selection.js'
+import { createMenuBarPanel, type MenuBarAction } from './menu-bar.js'
+import { missing, publishPrivateFile, readLocal } from './paths.js'
+import { type SessionInfo, WorkbenchError } from './protocol.js'
+import { menuBarOverviewResponse, type MenuBarScope } from './spec-reads.js'
+
+function argument(name: string): string | undefined {
+  const position = process.argv.indexOf(name)
+  return position < 0 ? undefined : process.argv[position + 1]
+}
+
+function platformCheck() {
+  if (process.platform !== 'darwin') return
+  const [major, minor] = process.getSystemVersion().split('.').map(Number)
+  if (major < 13 || (major === 13 && minor < 5)) {
+    throw new WorkbenchError('UNSUPPORTED_PLATFORM', '新版工作台需要 macOS 13.5 或以上。请用可兼容的旧版保留数据及迁移备份。')
+  }
+}
+
+function resources() {
+  const application = app.getAppPath()
+  const node = process.platform === 'win32' ? 'node.exe' : 'node'
+  if (app.isPackaged) {
+    return {
+      assets: join(process.resourcesPath, 'workbench-ui'),
+      runtime: join(process.resourcesPath, 'node-runtime', node),
+      icon: join(process.resourcesPath, 'workbench-icon.png'),
+      menuBar: join(process.resourcesPath, 'workbench-menu-bar'),
+    }
+  }
+  return {
+    assets: join(dirname(application), 'ui', 'dist'),
+    runtime: localPath(process.env.YSS_ELECTRON_NODE ?? process.env.npm_node_execpath ?? ''),
+    icon: join(dirname(application), 'desktop', 'icons', '32x32.png'),
+    menuBar: join(dirname(application), 'desktop', 'frontend'),
+  }
+}
+
+type Connection = { session: SessionInfo, child?: ChildProcess }
+
+async function launch({ directory, initialize, databaseId }: Selection): Promise<Connection> {
+  if (!initialize) {
+    try {
+      if (!statSync(directory).isDirectory()) throw new WorkbenchError('UNSAFE_PATH', '所选工作台位置不是目录。')
+    } catch (error) {
+      if (!missing(error)) throw error
+      throw new WorkbenchError('RECOVERY_REQUIRED', '找不到所选数据目录。请恢复原目录或在菜单中重新选择。')
+    }
+  }
+  const dataDir = directory
+  function check(session: SessionInfo) {
+    if (databaseId && session.databaseId !== databaseId) {
+      throw new WorkbenchError('RECOVERY_REQUIRED', '所选位置已不是原工作台。请恢复原数据目录后重试。')
+    }
+    return session
+  }
+  const current = await connect(dataDir)
+  if (current) return { session: check(current) }
+  const { runtime, assets } = resources()
+  const environment = { ...process.env }
+  delete environment.NODE_OPTIONS
+  delete environment.NODE_PATH
+  delete environment.ELECTRON_RUN_AS_NODE
+  const args = [
+    join(app.getAppPath(), 'dist', 'cli.js'), 'serve', '--data-dir', dataDir, '--assets', assets, '--parent-stream',
+  ]
+  if (initialize) args.push('--initialize')
+  if (databaseId) args.push('--expect-database', databaseId)
+  const child = spawn(runtime, args, { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env: environment })
+  let failure: Error | undefined
+  let output = ''
+  let closed = false
+  child.on('error', error => { failure = error })
+  child.stdin?.on('error', () => {})
+  child.once('close', () => { closed = true })
+  child.stdout?.setEncoding('utf8').on('data', part => {
+    if (output.length < 8192) output += part
+  })
+  try {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (failure) throw failure
+      const found = await connect(dataDir)
+      const session = found && check(found)
+      if (session) {
+        if (child.pid === session.pid) return { session, child }
+        child.stdin?.end()
+        return { session }
+      }
+      if (closed) {
+        const line = output.trim().split('\n').at(-1)
+        const result = line ? JSON.parse(line) : {}
+        // The other launcher can still be publishing its authenticated session.
+        if (result.error?.code !== 'LOCKED') {
+          throw new Error(result.error?.message ?? '随包服务已退出，请核对安装和数据目录。')
+        }
+      }
+      await wait(75)
+    }
+    throw new Error('未能核对随包服务是否就绪。')
+  } catch (error) {
+    child.stdin?.end()
+    throw error
+  }
+}
+
+function settingsFile() {
+  return join(app.getPath('userData'), 'workbench.json')
+}
+
+function initialDirectory(): Selection {
+  const requested = argument('--data-dir')
+  if (requested === undefined && process.argv.includes('--data-dir')) {
+    throw new WorkbenchError('INVALID_INPUT', '请选择本机绝对数据目录。')
+  }
+  if (requested !== undefined) {
+    return { directory: localPath(requested), initialize: process.argv.includes('--initialize-data-dir') }
+  }
+  return rememberedSelection(settingsFile())
+}
+
+let current: Connection | undefined
+let window: BrowserWindow | undefined
+let tray: Tray | undefined
+let menuBar: ReturnType<typeof createMenuBarPanel> | undefined
+let connecting = false
+let quitting = false
+let quitPrompt = false
+let hiddenAtLogin = process.argv.includes('--hidden-at-login')
+
+const boundsSchema = z.object({
+  x: z.int(), y: z.int(), width: z.int().min(600), height: z.int().min(400), maximized: z.boolean(),
+}).strict()
+
+function windowFile() {
+  return join(app.getPath('userData'), 'workbench-window.json')
+}
+
+function rememberedBounds() {
+  try {
+    const bounds = boundsSchema.parse(JSON.parse(readLocal(windowFile(), 4096).toString('utf8')))
+    const display = screen.getDisplayMatching(bounds).workArea
+    const width = Math.min(bounds.width, display.width)
+    const height = Math.min(bounds.height, display.height)
+    return {
+      x: Math.max(display.x, Math.min(bounds.x, display.x + display.width - width)),
+      y: Math.max(display.y, Math.min(bounds.y, display.y + display.height - height)),
+      width, height, maximized: bounds.maximized,
+    }
+  } catch {
+    return { width: 1200, height: 800, maximized: false }
+  }
+}
+
+async function showWindow(session: SessionInfo, route?: string) {
+  if (route && window && !window.isDestroyed()) {
+    const existing = window
+    const loaded = new URL(existing.webContents.getURL() || 'about:blank')
+    if (loaded.origin === session.origin && loaded.hash.startsWith('#/')) {
+      existing.webContents.send('yss:desktop-spec-navigation', route)
+      existing.show()
+      existing.focus()
+      return
+    }
+  }
+  const link = await browserLink(session, route)
+  if (current?.session.instanceId !== session.instanceId || quitting) {
+    throw new WorkbenchError('RECOVERY_REQUIRED', '工作台连接已变化，请刷新概览。', 409)
+  }
+  if (window && !window.isDestroyed()) {
+    await window.loadURL(link)
+    window.show()
+    window.focus()
+    return
+  }
+  const { maximized, ...bounds } = rememberedBounds()
+  const created = new BrowserWindow({
+    ...bounds,
+    minWidth: 600,
+    minHeight: 400,
+    show: false,
+    webPreferences: {
+      sandbox: true, contextIsolation: true, nodeIntegration: false,
+      preload: join(app.getAppPath(), 'dist', 'workbench-navigation-preload.cjs'),
+    },
+  })
+  window = created
+  const ownOrigin = () => current?.session.origin ?? session.origin
+  created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  created.webContents.on('will-navigate', (event, target) => {
+    if (new URL(target).origin !== ownOrigin()) event.preventDefault()
+  })
+  created.webContents.on('will-redirect', (event, target) => {
+    if (new URL(target).origin !== ownOrigin()) event.preventDefault()
+  })
+  created.webContents.session.setPermissionRequestHandler((_contents, _permission, respond) => respond(false))
+  created.webContents.session.setPermissionCheckHandler(() => false)
+  created.on('close', () => {
+    try {
+      const geometry = { ...created.getNormalBounds(), maximized: created.isMaximized() }
+      publishPrivateFile(windowFile(), JSON.stringify(geometry))
+    } catch {
+      // Window geometry is optional and must not prevent the window from closing.
+    }
+  })
+  created.on('closed', () => { if (window === created) window = undefined })
+  await created.loadURL(link)
+  if (maximized) created.maximize()
+  created.show()
+}
+
+async function switchDirectory(selection: Selection) {
+  if (connecting || quitting) return
+  connecting = true
+  let next: Connection | undefined
+  const before = current
+  try {
+    next = await launch(selection)
+    if (quitting) {
+      next.child?.stdin?.end()
+      return
+    }
+    if (before?.session.instanceId === next.session.instanceId && before.child) next.child = before.child
+    current = next
+    if (!hiddenAtLogin) {
+      if (before?.session.instanceId === next.session.instanceId && window && !window.isDestroyed()) {
+        window.show()
+        window.focus()
+      } else {
+        await showWindow(next.session)
+      }
+    }
+    publishPrivateFile(settingsFile(), JSON.stringify({ dataDir: next.session.dataDir, databaseId: next.session.databaseId }))
+    if (next.session.instanceId !== before?.session.instanceId) before?.child?.stdin?.end()
+  } catch (error) {
+    if (next?.session.instanceId !== before?.session.instanceId) next?.child?.stdin?.end()
+    current = before
+    if (before && window && !window.isDestroyed()) {
+      await showWindow(before.session).catch(() => {})
+    }
+    dialog.showErrorBox('无法打开 YSS 工作台', error instanceof Error ? error.message : '请核对安装和数据目录。')
+  } finally {
+    connecting = false
+  }
+}
+
+async function choose() {
+  const result = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
+  if (!result.canceled && result.filePaths.length === 1) {
+    hiddenAtLogin = false
+    await switchDirectory({ directory: localPath(result.filePaths[0]) })
+  }
+}
+
+function openCurrent() {
+  hiddenAtLogin = false
+  if (current) void switchDirectory({ directory: current.session.dataDir, databaseId: current.session.databaseId })
+  else void choose()
+}
+
+async function reconnectSelected(selected: Connection): Promise<SessionInfo> {
+  const session = await connect(selected.session.dataDir)
+  if (selected !== current || session?.databaseId !== selected.session.databaseId ||
+      session.instanceId !== selected.session.instanceId) {
+    throw new WorkbenchError('NOT_READY', '请从菜单重新打开工作台并核对连接。', 409)
+  }
+  return session
+}
+
+async function diagnose(settings = false) {
+  const selected = current
+  let detail = '请从菜单选择工作台数据目录。'
+  if (selected) {
+    try {
+      const session = await reconnectSelected(selected)
+      const source = session.pid === selected.child?.pid ? '桌面随包服务' : '其他入口启动的本机服务'
+      detail = [`数据目录  ${session.dataDir}`, `工作台版本  ${session.version}`,
+        `服务来源  ${source}`, `实例  ${session.instanceId}`].join('\n')
+    } catch {
+      detail = `无法核对当前服务。\n${selected.session.dataDir}`
+    }
+  }
+  const title = settings ? '桌面设置' : '工作台连接'
+  const choice = await dialog.showMessageBox({ title, message: title, detail,
+    buttons: settings ? ['关闭', '选择数据目录…'] : ['关闭'], cancelId: 0 })
+  if (settings && choice.response === 1) await choose()
+}
+
+async function openBrowser() {
+  const selected = current
+  if (!selected) throw new WorkbenchError('NOT_READY', '请先连接工作台。')
+  const link = await browserLink(await reconnectSelected(selected))
+  if (selected === current) await shell.openExternal(link)
+}
+
+async function requestQuit() {
+  if (quitPrompt || quitting) return
+  quitPrompt = true
+  const selected = current
+  try {
+    const result = await dialog.showMessageBox({
+      type: 'question', title: '退出 YSS 工作台', message: '确认退出 YSS 工作台？',
+      detail: selected?.child ? '由桌面启动的本机服务也会停止。' : '其他入口启动的工作台服务继续运行。',
+      buttons: ['取消', '退出'], defaultId: 0, cancelId: 0,
+    })
+    if (result.response === 1) {
+      if (current !== selected || connecting) {
+        dialog.showErrorBox('工作台连接已变化', '请核对当前连接后重试。')
+      } else {
+        app.quit()
+      }
+    }
+  } finally {
+    quitPrompt = false
+  }
+}
+
+async function menuBarSnapshot(fresh: boolean) {
+  const selected = current
+  if (!selected || connecting || quitting) {
+    return { connection: 'disconnected', message: connecting ? '正在核对工作台连接。' : '可在桌面设置中选择工作台数据目录。' }
+  }
+  try {
+    const session = await reconnectSelected(selected)
+    const payload = await call(session, '/api/desktop/overview' + (fresh ? '?fresh=1' : ''), undefined, 2500)
+    if (current !== selected || connecting || quitting) throw new Error()
+    const { specs, projects, mergeRequests } = menuBarOverviewResponse.parse(payload)
+    const buckets = Object.fromEntries(Object.entries(specs.buckets).map(([scope, { count }]) => [scope, { count }]))
+    return { specs: { verification: specs.verification, buckets }, projects, mergeRequests, serviceVersion: session.version,
+      connection: selected.child?.pid === session.pid ? 'owned' : 'external' }
+  } catch (error) {
+    if (error instanceof WorkbenchError && error.status === 501 && current === selected && !connecting) {
+      return { connection: selected.child?.pid === selected.session.pid ? 'owned' : 'external',
+        serviceVersion: selected.session.version, message: '当前服务版本暂无菜单栏概览。' }
+    }
+    return { connection: 'disconnected', message: '暂时无法核对服务，请刷新或打开桌面设置。' }
+  }
+}
+
+function specDestination(scope: MenuBarScope, bucket: { count: number, specId?: string }) {
+  if (bucket.count === 0) throw new Error('这个范围目前没有 Spec，请刷新概览。')
+  if (bucket.count === 1 && bucket.specId) {
+    const path = '/specs/' + bucket.specId
+    if (scope === 'pendingConfirmation') return path + '?tab=content&category=ready'
+    if (scope === 'pendingVerification') return path + '?tab=lifecycle'
+    if (scope === 'pendingHandling') return path
+    return path + '?tab=lifecycle&stage=' + scope
+  }
+  const path = '/specs?scope=all&'
+  if (scope === 'pendingConfirmation') return path + 'reminder=ready&showClosed=true'
+  if (scope === 'pendingVerification') return path + 'attention=unverified&attention=needsReview&attention=awaitingConfirmation&showClosed=true'
+  if (scope === 'pendingHandling') return path + 'status=todo'
+  return path + 'stage=' + scope
+}
+
+async function menuBarAction(input: MenuBarAction) {
+  if (input.action === 'specOverview') {
+    const selected = current
+    if (!selected || connecting || quitting) throw new Error('请先核对工作台连接。')
+    const session = await reconnectSelected(selected)
+    const result = menuBarOverviewResponse.parse(await call(session, '/api/desktop/overview?fresh=1', undefined, 2500))
+    if (current !== selected || connecting || quitting) throw new Error('工作台连接已变化，请刷新概览。')
+    await showWindow(session, specDestination(input.scope, result.specs.buckets[input.scope]))
+    menuBar?.hide()
+    hiddenAtLogin = false
+    return
+  }
+  menuBar?.hide()
+  if (input.action === 'workbench') openCurrent()
+  if (input.action === 'settings') await diagnose(true)
+  if (input.action === 'exit') await requestQuit()
+}
+
+function nativeControls() {
+  const { menuBar: panelAssets, icon: appIcon } = resources()
+  menuBar = createMenuBarPanel(panelAssets, join(app.getAppPath(), 'dist', 'menu-bar-preload.cjs'), menuBarSnapshot, menuBarAction)
+  const show: MenuItemConstructorOptions = { label: '打开工作台', click: openCurrent }
+  const pick: MenuItemConstructorOptions = { label: '选择数据目录…', click: () => { void choose() } }
+  const info: MenuItemConstructorOptions = { label: '连接信息…', click: () => { void diagnose() } }
+  const browser: MenuItemConstructorOptions = {
+    label: '在浏览器中打开',
+    click: () => { void openBrowser().catch(() => dialog.showErrorBox('无法打开浏览器', '请先核对工作台连接。')) },
+  }
+  const quit: MenuItemConstructorOptions = { label: '退出…', accelerator: 'CmdOrCtrl+Q', click: () => { void requestQuit() } }
+  const overview: MenuItemConstructorOptions = { label: '菜单栏概览', click: () => menuBar?.show(tray?.getBounds()) }
+  const settings: MenuItemConstructorOptions = { label: '桌面设置', click: () => { void diagnose(true) } }
+  const login: MenuItemConstructorOptions[] = app.isPackaged && !profile && (process.platform === 'darwin' || process.platform === 'win32')
+    ? [{
+        label: '登录时启动', type: 'checkbox',
+        checked: app.getLoginItemSettings({ args: ['--hidden-at-login'] }).openAtLogin,
+        click: item => {
+          try { app.setLoginItemSettings({ openAtLogin: item.checked, args: ['--hidden-at-login'] }) }
+          catch { item.checked = !item.checked }
+        },
+      }]
+    : []
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: 'YSS 工作台', submenu: [show, pick, info, browser, ...login, { type: 'separator' }, quit] },
+    { role: 'editMenu' },
+    { role: 'windowMenu', label: '窗口', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { type: 'separator' }, overview] },
+  ]))
+  const asTemplate = process.platform === 'darwin'
+  const icon = nativeImage.createFromPath(asTemplate ? join(panelAssets, 'menuBarTemplate.png') : appIcon)
+  if (!icon.isEmpty()) {
+    if (asTemplate) icon.setTemplateImage(true)
+    tray = new Tray(asTemplate ? icon : icon.resize({ width: 20, height: 20 }))
+    if (asTemplate) tray.setIgnoreDoubleClickEvents(true)
+    tray.setToolTip('YSS 工作台')
+    const menu = Menu.buildFromTemplate([show, settings, { type: 'separator' }, quit])
+    if (process.platform === 'darwin' || process.platform === 'win32') {
+      tray.on('click', (_event, bounds) => menuBar?.toggle(bounds))
+      tray.on('right-click', () => {
+        menuBar?.hide()
+        tray?.popUpContextMenu(menu)
+      })
+    } else {
+      tray.setContextMenu(menu)
+    }
+  }
+}
+
+const profile = argument('--user-data-dir')
+if (profile) app.setPath('userData', localPath(profile))
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  app.on('second-instance', openCurrent)
+  app.on('window-all-closed', () => {})
+  app.on('activate', () => { if (current && !connecting && !quitPrompt && !menuBar?.isOpen()) openCurrent() })
+  app.on('before-quit', () => {
+    quitting = true
+    current?.child?.stdin?.end()
+  })
+  void app.whenReady().then(async () => {
+    platformCheck()
+    nativeControls()
+    try {
+      await switchDirectory(initialDirectory())
+    } catch (error) {
+      dialog.showErrorBox('无法打开 YSS 工作台', error instanceof Error ? error.message : '请核对原工作台目录。')
+    }
+  }).catch(error => {
+    dialog.showErrorBox('无法打开 YSS 工作台', error instanceof Error ? error.message : '请核对系统版本。')
+    app.quit()
+  })
+}

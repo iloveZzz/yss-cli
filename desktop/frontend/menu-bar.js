@@ -1,6 +1,7 @@
 'use strict'
 
 const invoke = window.__TAURI__?.core?.invoke
+const electronPanel = window.yssMenuBar
 const byId = id => document.getElementById(id)
 const refreshButton = byId('refresh')
 const actionButtons = Array.from(document.querySelectorAll('button[data-action]'))
@@ -36,7 +37,7 @@ function showCounts(counts, fields, prefix = '') {
 
 function showSpecOverview(specs) {
   const verification = specs?.verification
-  const current = verification === 'current'
+  const current = verification === 'current' || verification === 'recorded'
   const hasProjection = current || verification === 'stale' || verification === 'failed'
   let hasCounts = false
   for (const button of specButtons) {
@@ -48,8 +49,10 @@ function showSpecOverview(specs) {
     button.disabled = !current || !available || count === 0
     hasCounts ||= available
   }
-  specStatus.hidden = current && hasCounts
-  if (verification === 'pending') {
+  specStatus.hidden = verification === 'current' && hasCounts
+  if (verification === 'recorded') {
+    specStatus.textContent = '本机登记与历史记录'
+  } else if (verification === 'pending') {
     specStatus.textContent = '正在核验…'
   } else if (verification === 'stale' && hasCounts) {
     specStatus.textContent = '上次核验结果'
@@ -71,7 +74,8 @@ function showOverview(projects, mergeRequests) {
 function showSnapshot(snapshot) {
   const connected = snapshot.connection === 'owned' || snapshot.connection === 'external'
   if (connected) {
-    showConnection('connected', '服务已连接', snapshot.connection === 'owned' ? '由桌面应用启动' : '连接到外部工作台服务')
+    showConnection('connected', '服务已连接', snapshot.message ||
+      (snapshot.connection === 'owned' ? '由桌面应用启动' : '连接到外部工作台服务'))
   } else {
     showConnection('unavailable', '服务未连接', snapshot.message || '可在桌面设置中重新连接。')
   }
@@ -84,10 +88,11 @@ function showSnapshot(snapshot) {
 }
 
 function updateVisibility() {
-  const visible = window.__YSS_MENU_BAR_VISIBLE__ === true
+  const visible = electronPanel ? !document.hidden : window.__YSS_MENU_BAR_VISIBLE__ === true
   if (visible === presented) return
   presented = visible
   if (presented) {
+    if (electronPanel && document.activeElement === document.body) refreshButton.focus({ preventScroll: true })
     if (refreshing) refreshPending = true
     else void refresh()
   } else {
@@ -104,7 +109,9 @@ async function refresh(manual = false) {
   specOverview.setAttribute('aria-busy', 'true')
   if (manual) byId('announcement').textContent = ''
   try {
-    showSnapshot(await invoke('menubar_snapshot'))
+    const snapshot = electronPanel ? await electronPanel.snapshot(manual) : await invoke('menubar_snapshot')
+    if (!presented) return
+    showSnapshot(snapshot)
     if (manual) byId('announcement').textContent = '状态已更新'
   } catch {
     showConnection('unavailable', '暂时无法读取状态', '请刷新重试，或打开桌面设置查看连接。')
@@ -135,12 +142,15 @@ async function runAction(action, scope) {
     for (const button of actionButtons) button.setAttribute('aria-disabled', 'true')
   }
   try {
-    await invoke('menubar_action', scope ? { action, scope } : { action })
+    if (electronPanel) await electronPanel.action(action, scope)
+    else await invoke('menubar_action', scope ? { action, scope } : { action })
   } catch (failure) {
     if (action === 'dismiss') {
       error.textContent = '无法关闭菜单栏面板，请点按菜单栏图标。'
     } else if (action === 'specOverview' && typeof failure === 'string' && failure.trim()) {
       error.textContent = failure
+    } else if (action === 'specOverview' && electronPanel) {
+      error.textContent = '无法定位当前结果，请刷新概览。'
     } else {
       error.textContent = '无法打开窗口，请稍后重试。'
     }
@@ -167,4 +177,5 @@ window.addEventListener('keydown', event => {
   void runAction('dismiss')
 })
 window.addEventListener('yss:menu-bar-visibility', updateVisibility)
+if (electronPanel) document.addEventListener('visibilitychange', updateVisibility)
 updateVisibility()

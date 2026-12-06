@@ -30,6 +30,12 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    WorkbenchRuntime {
+        #[arg(long)]
+        source_root: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 fn run(args: Args) -> Result<Vec<u8>> {
     match args.command {
@@ -49,6 +55,9 @@ fn run(args: Args) -> Result<Vec<u8>> {
                 ));
             }
             yss::codec::encode_json(&release::package(&binary, &info, &out)?)
+        }
+        Some(Command::WorkbenchRuntime { source_root, out }) => {
+            yss::codec::encode_json(&yss::workbench::package_runtime(&source_root, &out)?)
         }
         None => yss::codec::encode_json(&yss::bundle::build(
             &args

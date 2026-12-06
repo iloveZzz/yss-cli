@@ -70,7 +70,7 @@ export function useSpecWorkItems(
   })
   const pending = shallowRef<'replace' | 'append'>()
   const readError = shallowRef('')
-  const { refresh, refreshing, refreshError } = useVerifiedWorkbenchRefresh(
+  const { refresh: verifyAndRead, refreshing, refreshError } = useVerifiedWorkbenchRefresh(
     () => read('replace', true), () => enabled?.value !== false
   )
   const loading = computed(() => refreshing.value || !!pending.value)
@@ -237,6 +237,10 @@ export function useSpecWorkItems(
       void read('replace')
       return
     }
+    if (settled.value.page.readBasis === 'recorded') {
+      if ((sourceState.value?.revision ?? 0) > settled.value.page.revision) void read('replace')
+      return
+    }
     if (sourceState.value?.verification !== 'current') return
     if (settled.value.page.projectionVersion === observedProjection.value) {
       const page = settled.value.page
@@ -254,13 +258,14 @@ export function useSpecWorkItems(
   function reload() { return read('replace') }
 
   watch([() => view.value.key, expired, () => enabled?.value], reconcile, { immediate: true })
-  watch([observedProjection, scope, () => sourceState.value?.verification, () => sourceState.value?.projectionObservationId, refreshing], () => {
+  watch([observedProjection, scope, () => sourceState.value?.revision, () => sourceState.value?.verification, () => sourceState.value?.projectionObservationId, refreshing], () => {
     if (!refreshing.value) reconcile()
   })
   onScopeDispose(() => {
     disposed = true
     controller?.abort()
   })
+  const refresh = () => settled.value?.page.readBasis === 'recorded' ? read('replace', true) : verifyAndRead()
   return {
     result, resultsCurrent, loading, loadingMore, error, verification, verificationError, confirmationUpdating,
     writable, refresh, reload, loadMore: () => read('append')

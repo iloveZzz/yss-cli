@@ -9,7 +9,7 @@ const displays = new Map<string, DisplayState>()
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
 import { computed, reactive, shallowRef, watch, nextTick, useId } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import { Card } from '@/components/ui/card'
@@ -28,7 +28,9 @@ import SavedViews from './components/SavedViews.vue'
 import WorkFilters from './components/WorkFilters.vue'
 const { catalog, catalogError, refreshCatalog } = useWorkbenchCatalog()
 const { selectedHomeId, activeHome, homeLabel, homeProjectIds, homeIssue, loading: homeLoading, refreshHomes, selectHome } = useWorkbenchHomes()
-const ancestors = computed(() => homeLabel.value ? [{ label: homeLabel.value, to: '/projects' }] : [])
+const route = useRoute()
+const scopedHome = computed(() => route.query.scope !== 'all' && selectedHomeId.value)
+const ancestors = computed(() => scopedHome.value && homeLabel.value ? [{ label: homeLabel.value, to: '/projects' }] : [])
 const { filters, viewId, update, toggle, apply, clear, detachView } =
   useSpecFilters()
 const id = useId()
@@ -37,16 +39,16 @@ const scopedProjectIds = computed(() => {
   const selected = filters.value.projectIds
   return ids ? (selected.length ? selected.filter(id => ids.includes(id)) : ids) : selected
 })
-const query = computed(() => selectedHomeId.value ? { ...filters.value, projectIds: scopedProjectIds.value } : filters.value)
-const queryEnabled = computed(() => !selectedHomeId.value || scopedProjectIds.value.length > 0)
+const query = computed(() => scopedHome.value ? { ...filters.value, projectIds: scopedProjectIds.value } : filters.value)
+const queryEnabled = computed(() => !scopedHome.value || scopedProjectIds.value.length > 0)
 const {
   result: lastResult, resultsCurrent, loading, loadingMore, error,
   verification, verificationError, confirmationUpdating, writable, refresh, loadMore
 } = useSpecWorkItems(query, queryEnabled)
-const result = computed(() => queryEnabled.value && (!selectedHomeId.value || resultsCurrent.value) ? lastResult.value : undefined)
+const result = computed(() => queryEnabled.value && (!scopedHome.value || resultsCurrent.value) ? lastResult.value : undefined)
 watch(selectedHomeId, () => {
   const scope = homeProjectIds.value
-  if (!scope || !activeHome.value) return
+  if (!scope || !activeHome.value || !scopedHome.value) return
   const keep = filters.value.projectIds.filter(id => scope.includes(id))
   if (keep.length !== filters.value.projectIds.length) update({ projectIds: keep })
 })
@@ -57,7 +59,7 @@ const showPlaceholder = computed(() =>
   (!result.value?.projectionVersion || (!resultsCurrent.value && !result.value.items.length))
 )
 const resultsLoading = computed(() => showPlaceholder.value || !queryEnabled.value && homeLoading.value)
-const displayKey = computed(() => JSON.stringify([selectedHomeId.value, filters.value]))
+const displayKey = computed(() => JSON.stringify([scopedHome.value, filters.value]))
 const display = computed(() => {
   let value = displays.get(displayKey.value)
   if (!value) {
@@ -172,7 +174,7 @@ function all() {
     <WorkFilters
       :query="filters"
       :projects="projects"
-      :home-project-ids="homeProjectIds"
+      :home-project-ids="scopedHome ? homeProjectIds : undefined"
       :specs="catalog?.specs ?? []"
       :catalog-ready="!!catalog && !homeLoading"
       embedded
@@ -189,6 +191,7 @@ function all() {
       <template v-else-if="result?.projectionVersion">
         <strong>{{ result.total }}</strong>
         项结果
+        <span v-if="result.readBasis === 'recorded'" class="muted">· 本机登记与历史记录</span>
         <span v-if="result.items.length < result.total">· 已显示 {{ result.items.length }} 项</span>
       </template>
       <span v-if="loading && result?.projectionVersion && !confirmationUpdating" class="muted">{{ loadingMore ? ' · 正在追加' : ' · 刷新中' }}</span>
@@ -197,7 +200,7 @@ function all() {
       {{ loading && !loadingMore && result ? '刷新中…' : '刷新结果' }}
     </Button>
   </div>
-  <Alert v-if="homeIssue" class="notice warning" role="status">
+  <Alert v-if="scopedHome && homeIssue" class="notice warning" role="status">
     {{ homeIssue }}
     <Button v-if="activeHome" as-child variant="outline">
       <RouterLink :to="homeManagementLink(activeHome.id)">检查 Home 绑定</RouterLink>

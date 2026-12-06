@@ -1,4 +1,5 @@
 import { shallowRef } from 'vue'
+import { specRoute } from './desktop-spec-navigation'
 import { desktopStorageEnabled, flushDesktopDrafts, writeDesktopStorage } from './desktop-storage'
 import { sorted } from '@/lib/collections'
 import type { LifecycleGoalChange } from './workbench-progress'
@@ -41,29 +42,34 @@ function consumeToken() {
 consumeToken()
 if (!token) expired.value = true
 
-export async function connectDshWorkbench() {
-  if (!location.hash.startsWith('#dsh=')) return
-  const grant = location.hash.slice(5)
+export async function connectWorkbenchView() {
+  const prefix = location.hash.startsWith('#dsh=') ? '#dsh=' : '#connect='
+  if (!location.hash.startsWith(prefix)) return
+  const dsh = prefix === '#dsh='
+  const grant = location.hash.slice(prefix.length)
   history.replaceState(null, '', location.pathname + location.search + '#/workbench')
   sessionStorage.removeItem(desktopTokenKey)
   sessionStorage.removeItem(dshTokenKey)
   token = ''
   expired.value = true
-  dshWorkbenchView.value = true
+  dshWorkbenchView.value = dsh
   if (!/^[0-9a-f]{64}$/.test(grant)) return '/workbench'
   try {
-    const response = await fetch('/api/dsh-view/open', {
+    const response = await fetch(dsh ? '/api/dsh-view/open' : '/api/local-view/open', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ grant }),
+      credentials: 'same-origin',
+      redirect: 'error',
       signal: AbortSignal.timeout(5000)
     })
     if (!response.ok) return '/workbench'
     const result = await response.json()
     if (typeof result.token !== 'string' || !/^[0-9a-f]{64}$/.test(result.token)) return '/workbench'
     token = result.token
-    sessionStorage.setItem(dshTokenKey, token)
+    sessionStorage.setItem(dsh ? dshTokenKey : desktopTokenKey, token)
     expired.value = false
+    if (!dsh) return specRoute(result.route) ?? '/workbench'
     if (typeof result.jobId === 'string' && /^[a-f0-9]{32}$/.test(result.jobId)) {
       return '/jobs/' + result.jobId + '?detail=1'
     }
@@ -71,14 +77,14 @@ export async function connectDshWorkbench() {
       return '/specs/' + result.specId
     }
   } catch {
-    // The plugin can open a fresh connection after an expired or interrupted exchange.
+    // Reopen from the original entry point after an expired or interrupted exchange.
   }
   return '/workbench'
 }
 // Reopening the launch link in an existing tab is a hash navigation, not a page load.
 const reopenSession = () => {
   if (consumeToken()) location.reload()
-  else if (location.hash.startsWith('#dsh=')) void connectDshWorkbench().then(path => {
+  else if (location.hash.startsWith('#dsh=') || location.hash.startsWith('#connect=')) void connectWorkbenchView().then(path => {
     if (path) history.replaceState(null, '', location.pathname + location.search + '#' + path)
     location.reload()
   })

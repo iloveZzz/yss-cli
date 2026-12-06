@@ -1,0 +1,689 @@
+import { createHash, randomBytes } from 'node:crypto'
+import {
+  chmodSync, closeSync, constants, createReadStream, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, statSync,
+} from 'node:fs'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { backup, DatabaseSync } from 'node:sqlite'
+import { isDeepStrictEqual } from 'node:util'
+import { z } from 'zod'
+import { acquireDirectoryLock, dataDirectory, inside, missing, publishPrivateFile, readLocal, syncDirectory } from './paths.js'
+import { digest, maxStateBytes, opaqueId, sha256, WorkbenchError } from './protocol.js'
+
+const applicationId = 0x59535357
+const dataVersion = 3
+const databaseName = 'workbench.sqlite3'
+const markerName = 'state.json'
+const migrationName = 'workbench-migration.json'
+const migration = z.object({
+  databaseId: opaqueId,
+  revision: z.int().nonnegative(),
+  sourceStorageVersion: z.int().min(1).max(3),
+  sourceMarkerSha256: digest,
+  sourceDatabaseSha256: digest,
+  backupSha256: digest,
+}).strict()
+type Migration = z.infer<typeof migration>
+const marker = z.object({
+  format: z.literal('yss.workbench.node'),
+  version: z.literal(1),
+  phase: z.enum(['preparing', 'active']),
+  databaseId: opaqueId,
+  adoption: z.object({ backupDir: z.string().min(1), receipt: migration }).strict().optional(),
+}).strict()
+const legacyMarker = z.object({
+  schemaVersion: z.literal(0), markerVersion: z.literal(1), storage: z.literal('sqlite'),
+  phase: z.literal('active'), databaseName: z.literal(databaseName), databaseId: opaqueId,
+  stagedName: z.string(),
+  source: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('empty') }).strict(),
+    z.object({ kind: z.literal('legacy-json'), version: z.int().min(1).max(3), backupName: z.string(), sha256: digest }).strict(),
+  ]),
+  initialRevision: z.int().nonnegative(),
+}).strict()
+
+const modelSchema = `
+CREATE TABLE workbench_meta (id INTEGER PRIMARY KEY CHECK(id=1), database_id TEXT NOT NULL, source_sha256 TEXT, initial_revision INTEGER NOT NULL, model_version INTEGER NOT NULL, revision INTEGER NOT NULL);
+CREATE TABLE projects (id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL);
+CREATE TABLE specs (id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id) DEFERRABLE INITIALLY DEFERRED);
+CREATE TABLE tasks (id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, spec_id TEXT NOT NULL REFERENCES specs(id) DEFERRABLE INITIALLY DEFERRED);
+CREATE TABLE stage_records (spec_id TEXT NOT NULL REFERENCES specs(id) DEFERRABLE INITIALLY DEFERRED, stage TEXT NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(spec_id,stage));
+CREATE TABLE saved_views (id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL);
+CREATE TABLE question_responses (id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, spec_id TEXT NOT NULL REFERENCES specs(id) DEFERRABLE INITIALLY DEFERRED);
+CREATE TABLE confirmations (id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, spec_id TEXT NOT NULL REFERENCES specs(id) DEFERRABLE INITIALLY DEFERRED);
+CREATE TABLE history (position INTEGER PRIMARY KEY, payload TEXT NOT NULL);
+`
+const extensionSchema = `
+CREATE TABLE workbench_records (kind TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(kind,id));
+CREATE TABLE artifact_blobs (sha256 TEXT PRIMARY KEY NOT NULL, bytes BLOB NOT NULL);
+CREATE TABLE job_events (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL);
+`
+const eventIndex = 'CREATE INDEX job_events_job_id_id ON job_events(job_id,id)'
+const receiptsTable = 'CREATE TABLE node_receipts (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL)'
+
+export function newId(): string {
+  return randomBytes(16).toString('hex')
+}
+
+export function parseJson(data: string | Buffer): unknown {
+  try {
+    return JSON.parse(typeof data === 'string' ? data : new TextDecoder('utf-8', { fatal: true }).decode(data))
+  } catch {
+    throw new WorkbenchError('UNSUPPORTED_FORMAT', '工作台 JSON 无效，原文件已保留。')
+  }
+}
+
+function rowValue(row: Record<string, unknown> | undefined, key: string): unknown {
+  return row?.[key]
+}
+
+function integer(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new WorkbenchError('UNSUPPORTED_FORMAT', '工作台数据库整数超出可验证范围。')
+  }
+  return value
+}
+
+function assertDatabaseFiles(directory: string, allowMissing = false): void {
+  for (const suffix of ['', '-journal', '-wal', '-shm']) {
+    try {
+      const info = lstatSync(join(directory, databaseName + suffix))
+      const uid = process.getuid?.()
+      if (!info.isFile() || info.nlink !== 1 ||
+          (uid !== undefined && (info.uid !== uid || (info.mode & 0o077) !== 0))) {
+        throw new WorkbenchError('UNSAFE_PATH', '工作台数据库及日志须为当前账号的私有文件。')
+      }
+    } catch (cause) {
+      if (!missing(cause) || (!suffix && !allowMissing)) throw cause
+    }
+  }
+}
+
+function verifyDatabase(db: DatabaseSync, id: string, legacy = false) {
+  const app = rowValue(db.prepare('PRAGMA application_id').get(), 'application_id')
+  const version = integer(rowValue(db.prepare('PRAGMA user_version').get(), 'user_version'))
+  if (app !== applicationId || version < (legacy ? 1 : dataVersion) || version > dataVersion) {
+    throw new WorkbenchError('UNSUPPORTED_FORMAT', '该工作台数据库版本尚不支持，请保留原数据。')
+  }
+  const observed = db.prepare('SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL LIMIT 32').all().map(row => row.sql)
+  const expected = modelSchema.split(';').map(sql => sql.trim()).filter(Boolean)
+  if (version >= 2) {
+    expected.push(...extensionSchema.split(';').map(sql => sql.trim()).filter(Boolean), 'CREATE TABLE sqlite_sequence(name,seq)')
+  }
+  if (version >= 3) expected.push(eventIndex)
+  if (!legacy && observed.includes(receiptsTable)) expected.push(receiptsTable)
+  if (JSON.stringify(observed.sort()) !== JSON.stringify(expected.sort()) ||
+      db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete' ||
+      db.prepare('SELECT COUNT(*) AS total FROM workbench_meta').get()?.total !== 1) {
+    throw new WorkbenchError('UNSUPPORTED_FORMAT', '无法核对工作台数据库结构或日志模式，原数据已保留。')
+  }
+  const meta = db.prepare('SELECT * FROM workbench_meta WHERE id=1').get()
+  if (meta?.database_id !== id || meta.model_version !== dataVersion) {
+    throw new WorkbenchError('RECOVERY_REQUIRED', '数据目录与数据库身份不匹配，未接管原数据。', 409)
+  }
+  const revision = integer(meta.revision)
+  const initial = integer(meta.initial_revision)
+  if (revision < initial) throw new WorkbenchError('RECOVERY_REQUIRED', '工作台数据库版本已回退，需先核对。', 409)
+  const sourceHash = digest.nullable().parse(meta.source_sha256)
+  return { initial, revision, sourceHash, version }
+}
+
+export type ModelRow = Record<string, unknown>
+type MutationReceipt = { requestDigest: string, result: ModelRow, legacy: boolean }
+
+function object(text: unknown): ModelRow {
+  if (typeof text !== 'string') throw new WorkbenchError('UNSUPPORTED_FORMAT', '数据库中的记录格式无效。')
+  const data = parseJson(text)
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new WorkbenchError('UNSUPPORTED_FORMAT', '数据库中的对象格式无效。')
+  }
+  return data as ModelRow
+}
+
+function legacyReceipt(receipt: ModelRow): MutationReceipt {
+  const parsed = z.object({ request_digest: digest, result: z.record(z.string(), z.unknown()) }).parse(receipt)
+  return { requestDigest: parsed.request_digest, result: parsed.result, legacy: true }
+}
+
+type Table = 'projects' | 'specs' | 'tasks' | 'stage_records' | 'saved_views' | 'question_responses' | 'confirmations' | 'history'
+type AppTable = 'projects' | 'specs'
+type HeldLock = ReturnType<typeof acquireDirectoryLock>
+
+export class WorkbenchStore {
+  readonly databaseId: string
+  private readonly identity: { dev: number, ino: number }
+
+  private constructor(readonly directory: string, id: string, private readonly db: DatabaseSync, private readonly lock: HeldLock) {
+    this.databaseId = id
+    this.identity = statSync(join(directory, databaseName))
+  }
+
+  static open(raw: string, initialize: boolean, expectedId?: string): WorkbenchStore {
+    let directory: string
+    try {
+      directory = dataDirectory(raw, initialize && expectedId === undefined)
+    } catch (error) {
+      if (!missing(error)) throw error
+      throw new WorkbenchError('RECOVERY_REQUIRED', '找不到所选数据目录。请恢复原目录或明确选择一个新目录。', 409)
+    }
+    const lock = acquireDirectoryLock(directory)
+    const path = join(directory, markerName)
+    let db: DatabaseSync | undefined
+    try {
+      let observed: unknown
+      try { observed = parseJson(readLocal(path, maxStateBytes)) } catch (error) {
+        if (!missing(error)) throw error
+        if (expectedId || readdirSync(directory).some(name => name !== 'lock')) {
+          throw new WorkbenchError('RECOVERY_REQUIRED', '来源待核对，请明确选择现有工作台或新的空目录。', 409)
+        }
+        observed = { format: 'yss.workbench.node', version: 1, phase: 'preparing', databaseId: newId() }
+        publishPrivateFile(path, JSON.stringify(observed))
+      }
+      const parsed = marker.safeParse(observed)
+      if (!parsed.success) {
+        throw new WorkbenchError('LEGACY_DATA', '目录含旧版或未知资料。请选择已核验的迁移路径，服务未接管。', 409)
+      }
+      const state = parsed.data
+      if (state.phase === 'preparing' && state.adoption) {
+        throw new WorkbenchError('RECOVERY_REQUIRED', '已备份的迁移尚未完成。请使用原目录和备份位置重新执行接管。', 409)
+      }
+      if (expectedId && state.databaseId !== expectedId) {
+        throw new WorkbenchError('RECOVERY_REQUIRED', '所选位置已不是原工作台。请恢复原数据目录后重试。', 409)
+      }
+      const dbPath = join(directory, databaseName)
+      lock.assertHeld()
+      assertDatabaseFiles(directory, state.phase === 'preparing')
+      if (state.phase === 'preparing') {
+        try { closeSync(openSync(dbPath, 'wx', 0o600)) } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        }
+      }
+      db = new DatabaseSync(dbPath, { enableForeignKeyConstraints: true })
+      db.exec('PRAGMA busy_timeout=1500; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;')
+      if (state.phase === 'preparing' && db.prepare('PRAGMA application_id').get()?.application_id === 0) {
+        if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get()) {
+          throw new WorkbenchError('RECOVERY_REQUIRED', '待初始化的数据库含未知数据，未覆盖。', 409)
+        }
+        db.exec('BEGIN IMMEDIATE')
+        try {
+          db.exec(modelSchema + extensionSchema + eventIndex)
+          db.prepare('INSERT INTO workbench_meta VALUES (1,?,NULL,0,?,0)').run(state.databaseId, dataVersion)
+          db.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=${dataVersion}; COMMIT`)
+        } catch (error) {
+          if (db.isTransaction) db.exec('ROLLBACK')
+          throw error
+        }
+      }
+      verifyDatabase(db, state.databaseId)
+      db.exec(receiptsTable.replace('CREATE TABLE', 'CREATE TABLE IF NOT EXISTS'))
+      if (state.phase === 'preparing') {
+        lock.assertHeld()
+        publishPrivateFile(path, JSON.stringify({ ...state, phase: 'active' }))
+      }
+      return new WorkbenchStore(directory, state.databaseId, db, lock)
+    } catch (cause) {
+      try { db?.close() } finally { lock.close() }
+      throw cause
+    }
+  }
+
+  close(): void {
+    try { this.db.close() } finally { this.lock.close() }
+  }
+
+  revision(): number {
+    return integer(rowValue(this.db.prepare('SELECT revision FROM workbench_meta WHERE id=1').get(), 'revision'))
+  }
+
+  rows(table: Table): ModelRow[] {
+    return this.db.prepare(`SELECT payload FROM ${table} ORDER BY position`).all().map(row => object(row.payload))
+  }
+
+  find(table: AppTable, id: string): ModelRow | null {
+    const row = this.db.prepare(`SELECT payload FROM ${table} WHERE id=?`).get(id)
+    return row ? object(row.payload) : null
+  }
+
+  questionResponses(specId: string): ModelRow[] {
+    return this.db.prepare('SELECT payload FROM question_responses WHERE spec_id=? ORDER BY position')
+      .all(specId).map(row => object(row.payload))
+  }
+
+  latestConfirmation(specId: string): ModelRow | null {
+    const row = this.db.prepare('SELECT payload FROM confirmations WHERE spec_id=? ORDER BY position DESC LIMIT 1').get(specId)
+    return row ? object(row.payload) : null
+  }
+
+  saveProject(record: ModelRow & { id: string }): void {
+    this.db.prepare(`INSERT INTO projects (id,position,payload)
+      VALUES (?,COALESCE((SELECT MAX(position)+1 FROM projects),0),?)
+      ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`).run(record.id, JSON.stringify(record))
+  }
+
+  saveSpec(record: ModelRow & { id: string, projectId: string }): void {
+    this.db.prepare(`INSERT INTO specs (id,position,payload,project_id)
+      VALUES (?,COALESCE((SELECT MAX(position)+1 FROM specs),0),?,?)
+      ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`).run(record.id, JSON.stringify(record), record.projectId)
+  }
+
+  appendHistory(payload: ModelRow): void {
+    this.db.prepare('INSERT INTO history (position,payload) SELECT COALESCE(MAX(position)+1,0),? FROM history').run(JSON.stringify(payload))
+  }
+
+  extensionRows(kind: string, property?: '$.specId' | '$.basis.specId' | '$.requestId', value?: string): ModelRow[] {
+    const statement = property
+      ? this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload,?)=? ORDER BY id')
+      : this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? ORDER BY id')
+    return (property ? statement.all(kind, property, value ?? '') : statement.all(kind)).map(row => object(row.payload))
+  }
+
+  extensionById(kind: string, id: string): ModelRow | null {
+    const row = this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? AND id=?').get(kind, id)
+    return row ? object(row.payload) : null
+  }
+
+  saveExtension(kind: string, id: string, payload: ModelRow | (() => ModelRow)): ModelRow {
+    this.assertCurrent()
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const record = typeof payload === 'function' ? payload() : payload
+      this.db.prepare(`INSERT INTO workbench_records (kind,id,payload) VALUES (?,?,?)
+        ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload`).run(kind, id, JSON.stringify(record))
+      this.db.prepare('UPDATE workbench_meta SET revision=? WHERE id=1').run(integer(this.revision() + 1))
+      this.assertCurrent()
+      this.db.exec('COMMIT')
+      return record
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  jobEvents(id: string, after: number) {
+    const rows = this.db.prepare('SELECT id,job_id,kind,payload,created_at FROM job_events WHERE job_id=? AND id>? ORDER BY id LIMIT 101')
+      .all(id, after)
+    const items = rows.slice(0, 100).map(item => ({
+      id: integer(item.id), jobId: item.job_id, kind: item.kind, payload: parseJson(String(item.payload)), createdAt: item.created_at,
+    }))
+    return { items, hasMore: rows.length > items.length, nextAfter: items.at(-1)?.id ?? after }
+  }
+
+  mutationReceipt(id: string): MutationReceipt | null {
+    const prior = this.extensionById('mutationReceipt', id)
+    if (prior) return legacyReceipt(prior)
+    const row = this.db.prepare('SELECT fingerprint,result FROM node_receipts WHERE id=?').get(id)
+    return row ? { requestDigest: digest.parse(row.fingerprint), result: object(row.result), legacy: false } : null
+  }
+
+  requestReceipt(id: string) {
+    const mutation = this.mutationReceipt(id)
+    if (mutation) return { found: true, result: mutation.result, requestDigest: mutation.requestDigest }
+    const job = this.extensionRows('job', '$.requestId', id)[0]
+    return job ? { found: true, result: job } : { found: false }
+  }
+
+  acknowledgeRequest(id: string) {
+    this.assertCurrent()
+    this.db.prepare("INSERT OR IGNORE INTO workbench_records (kind,id,payload) VALUES ('requestAck',?,?)")
+      .run(id, JSON.stringify(new Date().toISOString()))
+  }
+
+  pendingRequests() {
+    const items = new Map<string, ModelRow>()
+    const acknowledged = new Set(this.db.prepare("SELECT id FROM workbench_records WHERE kind='requestAck'").all().map(row => row.id))
+    const add = (id: unknown, item: ModelRow) => {
+      if (typeof id === 'string' && !acknowledged.has(id)) items.set(id, { ...item, requestId: id })
+    }
+    for (const row of this.db.prepare('SELECT id,result FROM node_receipts').all()) {
+      add(row.id, { kind: 'mutation', status: 'completed', result: object(row.result) })
+    }
+    for (const row of this.db.prepare("SELECT id,payload FROM workbench_records WHERE kind='mutationReceipt'").all()) {
+      add(row.id, { kind: 'mutation', status: 'completed', result: legacyReceipt(object(row.payload)).result })
+    }
+    for (const row of this.db.prepare("SELECT id FROM workbench_records WHERE kind='jobRequest'").all()) {
+      if (!items.has(String(row.id))) add(row.id, { kind: 'job', status: 'unconfirmed' })
+    }
+    for (const job of this.extensionRows('job')) {
+      add(job.requestId, { kind: job.kind, status: job.status, jobId: job.id, result: job.result,
+        createdAt: job.createdAt, updatedAt: job.updatedAt })
+    }
+    const sorted = Array.from(items).sort(([a], [b]) => a < b ? 1 : a > b ? -1 : 0)
+    return { total: sorted.length, items: sorted.slice(0, 200).map(([, item]) => item) }
+  }
+
+  mutate(id: string, fingerprint: string, expected: number | undefined, run: () => { changed: boolean, result: ModelRow }): ModelRow {
+    this.assertCurrent()
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const stored = this.db.prepare('SELECT fingerprint,result FROM node_receipts WHERE id=?').get(id)
+      if (stored) {
+        if (stored.fingerprint !== fingerprint) throw new WorkbenchError('CONFLICT', '请求标识已用于不同操作。', 409)
+        this.db.exec('COMMIT')
+        return object(stored.result)
+      }
+      if (this.extensionById('mutationReceipt', id) || this.db.prepare(
+        "SELECT 1 FROM workbench_records WHERE (kind='jobRequest' AND id=?) OR (kind='job' AND json_extract(payload,'$.requestId')=?) LIMIT 1",
+      ).get(id, id)) {
+        throw new WorkbenchError('CONFLICT', '请求标识已由旧工作台受理，请查阅原回执。', 409)
+      }
+      const before = this.revision()
+      if (expected !== undefined && before !== expected) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '工作台资料已改变，请核对当前版本后重试。', 409)
+      }
+      const change = run()
+      const revision = change.changed ? integer(before + 1) : before
+      if (change.changed) this.db.prepare('UPDATE workbench_meta SET revision=? WHERE id=1').run(revision)
+      const result = { ...change.result, revision }
+      this.db.prepare('INSERT INTO node_receipts VALUES(?,?,?)').run(id, fingerprint, JSON.stringify(result))
+      this.assertCurrent()
+      this.db.exec('COMMIT')
+      return result
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  assertCurrent(): void {
+    try {
+      this.lock.assertHeld()
+      assertDatabaseFiles(this.directory)
+      const info = lstatSync(join(this.directory, databaseName))
+      const current = marker.safeParse(parseJson(readLocal(join(this.directory, markerName), 16 * 1024)))
+      if (info.dev === this.identity.dev && info.ino === this.identity.ino &&
+          current.success && current.data.phase === 'active' && current.data.databaseId === this.databaseId) return
+    } catch (cause) {
+      if (!(cause instanceof WorkbenchError) && !missing(cause)) throw cause
+    }
+    throw new WorkbenchError('RECOVERY_REQUIRED', '数据目录在运行中发生变化，请重启后核对。', 409)
+  }
+}
+
+async function databaseDigest(directory: string): Promise<string> {
+  assertDatabaseFiles(directory)
+  const path = join(directory, databaseName)
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  try {
+    const before = fstatSync(fd, { bigint: true })
+    if (!before.isFile() || before.nlink !== 1n) throw new WorkbenchError('UNSAFE_PATH', '无法核对数据库文件。')
+    const hash = createHash('sha256')
+    for await (const chunk of createReadStream(path, { fd, autoClose: false })) hash.update(chunk)
+    const after = lstatSync(path, { bigint: true })
+    if (!after.isFile() || after.nlink !== 1n || after.dev !== before.dev || after.ino !== before.ino ||
+        after.ctimeNs !== before.ctimeNs || after.size !== before.size) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '数据库在备份校验时发生变化。', 409)
+    }
+    return hash.digest('hex')
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function assertSettledDatabase(directory: string): void {
+  for (const suffix of ['-journal', '-wal']) {
+    try {
+      if (lstatSync(join(directory, databaseName + suffix)).size > 0) {
+        throw new WorkbenchError('RECOVERY_REQUIRED', '旧数据库仍有待恢复的日志。请先从原入口正常关闭。', 409)
+      }
+    } catch (error) {
+      if (!missing(error)) throw error
+    }
+  }
+}
+
+function legacyJson(directory: string, state: z.infer<typeof legacyMarker>): Buffer | undefined {
+  const { source } = state
+  if (state.stagedName !== `workbench-migrate-${state.databaseId}.sqlite3` ||
+      (source.kind === 'empty' && state.initialRevision !== 0)) {
+    throw new WorkbenchError('RECOVERY_REQUIRED', '无法核对旧版存储标记。', 409)
+  }
+  if (source.kind === 'empty') return
+  if (source.backupName !== `state.v${source.version}-backup-${source.sha256}.json`) {
+    throw new WorkbenchError('RECOVERY_REQUIRED', '无法核对旧版 JSON 备份名称。', 409)
+  }
+  const bytes = readLocal(join(directory, source.backupName), maxStateBytes)
+  if (sha256(bytes) !== source.sha256) {
+    throw new WorkbenchError('RECOVERY_REQUIRED', '旧 JSON 备份与标记不符。', 409)
+  }
+  return bytes
+}
+
+async function preparedBackup(directory: string): Promise<Migration> {
+  try {
+    if (dataDirectory(directory) !== directory) throw new WorkbenchError('UNSAFE_PATH', '迁移备份路径已改变。', 409)
+    const root = lstatSync(directory, { bigint: true })
+    const receipt = migration.parse(parseJson(readLocal(join(directory, migrationName), 16 * 1024)))
+    const bytes = readLocal(join(directory, markerName), 16 * 1024)
+    const state = legacyMarker.parse(parseJson(bytes))
+    if (state.databaseId === receipt.databaseId && sha256(bytes) === receipt.sourceMarkerSha256 &&
+        await databaseDigest(directory) === receipt.backupSha256) {
+      legacyJson(directory, state)
+      const current = lstatSync(directory, { bigint: true })
+      if (!current.isDirectory() || current.dev !== root.dev || current.ino !== root.ino ||
+          !readLocal(join(directory, markerName), 16 * 1024).equals(bytes)) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '备份在校验时发生变化。', 409)
+      }
+      return receipt
+    }
+  } catch (error) {
+    if (!missing(error) && !(error instanceof z.ZodError)) throw error
+  }
+  throw new WorkbenchError('RECOVERY_REQUIRED', '备份缺失或不完整。请保留该目录并使用新的独立备份位置。', 409)
+}
+
+function verifyIntegrity(db: DatabaseSync): void {
+  if (db.prepare('PRAGMA integrity_check(1)').get()?.integrity_check !== 'ok') {
+    throw new WorkbenchError('RECOVERY_REQUIRED', '工作台数据库完整性校验失败，原数据已保留。', 409)
+  }
+}
+
+function verifyRecoveredUpgrade(db: DatabaseSync, snapshot: DatabaseSync, source: Migration): void {
+  const baseline = verifyDatabase(snapshot, source.databaseId, true)
+  if (baseline.revision !== source.revision || baseline.version !== source.sourceStorageVersion) {
+    throw new WorkbenchError('RECOVERY_REQUIRED', '迁移备份的数据库身份或版本不匹配。', 409)
+  }
+  const originalTables = ['workbench_meta', 'projects', 'specs', 'tasks', 'stage_records', 'saved_views',
+    'question_responses', 'confirmations', 'history']
+  const extraTables = ['workbench_records', 'artifact_blobs', 'job_events', 'sqlite_sequence']
+  for (const table of [...originalTables, ...extraTables]) {
+    const sql = `SELECT * FROM ${table} ORDER BY rowid`
+    const rows = db.prepare(sql)
+    rows.setReadBigInts(true)
+    const before = baseline.version >= 2 || originalTables.includes(table) ? snapshot.prepare(sql) : undefined
+    before?.setReadBigInts(true)
+    const cursor = before?.iterate()[Symbol.iterator]()
+    for (const row of rows.iterate()) {
+      if (!isDeepStrictEqual(row, cursor?.next().value)) {
+        throw new WorkbenchError('RECOVERY_REQUIRED', '待接管的数据库与备份记录不一致。', 409)
+      }
+    }
+    if (cursor?.next().done === false) {
+      throw new WorkbenchError('RECOVERY_REQUIRED', '待接管的数据库缺少备份中的记录。', 409)
+    }
+  }
+}
+
+function upgradeLegacySchema(db: DatabaseSync, id: string, version: number): void {
+  if (version === dataVersion) return
+  db.exec('PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE')
+  try {
+    if (version === 1) db.exec(extensionSchema)
+    db.exec(eventIndex)
+    db.exec(`PRAGMA user_version=${dataVersion}`)
+    verifyDatabase(db, id, true)
+    db.exec('COMMIT')
+  } catch (cause) {
+    if (db.isTransaction) db.exec('ROLLBACK')
+    throw cause
+  }
+}
+
+export async function adoptLegacy(raw: string, backupPath: string): Promise<{ dataDir: string, backupDir: string, databaseId: string }> {
+  const directory = dataDirectory(raw)
+  if (!isAbsolute(backupPath)) throw new WorkbenchError('INVALID_INPUT', '备份位置必须使用绝对路径。')
+  const normalizedBackup = resolve(backupPath)
+  const name = basename(normalizedBackup)
+  if (!name) throw new WorkbenchError('INVALID_INPUT', '备份须有独立目录名称。')
+  const backupDir = join(dataDirectory(dirname(normalizedBackup)), name)
+  if (inside(directory, backupDir) || inside(backupDir, directory)) {
+    throw new WorkbenchError('UNSAFE_PATH', '请选择原数据目录之外的独立备份位置。')
+  }
+  const lock = acquireDirectoryLock(directory)
+  let original: DatabaseSync | undefined
+  let snapshot: DatabaseSync | undefined
+  try {
+    const path = join(directory, markerName)
+    const bytes = readLocal(path, 16 * 1024)
+    const assertUnchanged = () => {
+      lock.assertHeld()
+      if (!readLocal(path, 16 * 1024).equals(bytes)) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '存储标记在备份后发生变化。', 409)
+      }
+    }
+    const observed = parseJson(bytes)
+    const current = marker.safeParse(observed)
+    if (current.success && current.data.adoption) {
+      const { adoption, databaseId } = current.data
+      if (adoption.backupDir !== backupDir) {
+        throw new WorkbenchError('CONFLICT', '该目录已接管，请使用原迁移记录中的备份目录。', 409)
+      }
+      if (JSON.stringify(await preparedBackup(backupDir)) !== JSON.stringify(adoption.receipt)) {
+        throw new WorkbenchError('RECOVERY_REQUIRED', '迁移备份与记录不一致。', 409)
+      }
+      assertDatabaseFiles(directory)
+      assertSettledDatabase(directory)
+      assertUnchanged()
+      const preparing = current.data.phase === 'preparing'
+      original = new DatabaseSync(join(directory, databaseName), { readOnly: !preparing })
+      original.exec('PRAGMA trusted_schema=OFF')
+      const info = verifyDatabase(original, databaseId, preparing)
+      verifyIntegrity(original)
+      if (info.revision < adoption.receipt.revision || adoption.receipt.databaseId !== databaseId) {
+        throw new WorkbenchError('RECOVERY_REQUIRED', '现用数据库与迁移记录不一致。', 409)
+      }
+      if (preparing) {
+        if (info.revision !== adoption.receipt.revision || (info.version !== dataVersion &&
+            (info.version !== adoption.receipt.sourceStorageVersion ||
+              await databaseDigest(directory) !== adoption.receipt.sourceDatabaseSha256))) {
+          throw new WorkbenchError('RECOVERY_REQUIRED', '待接管的数据库在备份后发生变化。', 409)
+        }
+        if (info.version === dataVersion && adoption.receipt.sourceStorageVersion < dataVersion) {
+          snapshot = new DatabaseSync(join(backupDir, databaseName), { readOnly: true })
+          snapshot.exec('PRAGMA trusted_schema=OFF')
+          verifyRecoveredUpgrade(original, snapshot, adoption.receipt)
+        }
+        assertUnchanged()
+        upgradeLegacySchema(original, databaseId, info.version)
+        assertUnchanged()
+        publishPrivateFile(path, JSON.stringify({ ...current.data, phase: 'active' }))
+      }
+      return { dataDir: directory, backupDir, databaseId }
+    }
+    const legacy = legacyMarker.safeParse(observed)
+    if (!legacy.success) throw new WorkbenchError('UNSUPPORTED_FORMAT', '仅支持已有有效标记的旧 SQLite，原数据已保留。')
+    const state = legacy.data
+    const hash = state.source.kind === 'legacy-json' ? state.source.sha256 : null
+    const oldJson = legacyJson(directory, state)
+    assertDatabaseFiles(directory)
+    assertSettledDatabase(directory)
+    original = new DatabaseSync(join(directory, databaseName), { readOnly: true })
+    original.exec('PRAGMA trusted_schema=OFF')
+    const info = verifyDatabase(original, state.databaseId, true)
+    if (info.initial !== state.initialRevision || info.sourceHash !== hash) {
+      throw new WorkbenchError('RECOVERY_REQUIRED', '旧数据的数据库与标记不一致。', 409)
+    }
+    // Paused queues can be kept. In-flight actions must be recovered in the original application.
+    const pending = info.version >= 2
+      ? original.prepare("SELECT kind,payload FROM workbench_records WHERE kind IN ('job','agentQueue','specFileEdit','specDshProposal')").iterate()
+      : []
+    for (const row of pending) {
+      const record = object(row.payload)
+      const status = String(record.status)
+      const settled = row.kind === 'agentQueue'
+        ? Array.isArray(record.items) && (record.items.length === 0 ||
+          (typeof record.pausedReason === 'string' && record.pausedReason.trim().length > 0 &&
+            record.items.every(item => item?.dispatching === false)))
+        : row.kind === 'specDshProposal'
+          ? ['failed', 'canceled'].includes(status)
+          : ['completed', 'failed', 'canceled', 'interrupted', 'stopped'].includes(status)
+      // A completed proposal may still carry the old "proposed" marker. Its
+      // matching completed file receipt is authoritative for the old mutation.
+      const basis = record.basis as ModelRow | undefined
+      const edit = row.kind === 'specDshProposal' && typeof basis?.requestId === 'string'
+        ? original.prepare("SELECT payload FROM workbench_records WHERE kind='specFileEdit' AND id=?").get(basis.requestId)
+        : undefined
+      if (!settled && !(edit && object(edit.payload).status === 'completed')) {
+        throw new WorkbenchError('RECOVERY_REQUIRED', '旧工作台存在待核对的作业、队列或写入，请在原入口处置。', 409)
+      }
+    }
+    const sourceMarkerSha256 = sha256(bytes)
+    const sourceDatabaseSha256 = await databaseDigest(directory)
+    let created = false
+    try {
+      mkdirSync(backupDir, { mode: 0o700 })
+      created = true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      if (!lstatSync(backupDir).isDirectory()) throw new WorkbenchError('UNSAFE_PATH', '备份路径已被其他文件占用。')
+    }
+    let receipt: Migration
+    if (created) {
+      const backupFile = join(backupDir, databaseName)
+      await backup(original, backupFile)
+      if (process.platform !== 'win32') chmodSync(backupFile, 0o600)
+      const backupSha256 = await databaseDigest(backupDir)
+      snapshot = new DatabaseSync(backupFile, { readOnly: true })
+      verifyIntegrity(snapshot)
+      const verified = verifyDatabase(snapshot, state.databaseId, true)
+      if (verified.initial !== info.initial || verified.revision !== info.revision ||
+          verified.sourceHash !== info.sourceHash || verified.version !== info.version) {
+        throw new WorkbenchError('RECOVERY_REQUIRED', '备份身份与旧数据库不一致。', 409)
+      }
+      publishPrivateFile(join(backupDir, markerName), bytes)
+      if (state.source.kind === 'legacy-json' && oldJson !== undefined) {
+        publishPrivateFile(join(backupDir, state.source.backupName), oldJson)
+      }
+      receipt = {
+        databaseId: state.databaseId, revision: info.revision, sourceStorageVersion: info.version,
+        sourceMarkerSha256, sourceDatabaseSha256, backupSha256,
+      }
+    } else {
+      receipt = await preparedBackup(backupDir)
+      if (receipt.databaseId !== state.databaseId || receipt.revision !== info.revision ||
+          receipt.sourceMarkerSha256 !== sourceMarkerSha256 || receipt.sourceDatabaseSha256 !== sourceDatabaseSha256) {
+        throw new WorkbenchError('RECOVERY_REQUIRED', '旧数据在备份后发生变化，请使用新的独立备份位置。', 409)
+      }
+    }
+    if (created) {
+      publishPrivateFile(join(backupDir, migrationName), JSON.stringify(receipt))
+      syncDirectory(dirname(backupDir))
+    }
+    if (await databaseDigest(directory) !== sourceDatabaseSha256) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '旧存储在备份后发生变化。', 409)
+    }
+    assertSettledDatabase(directory)
+    legacyJson(directory, state)
+    assertUnchanged()
+    const stateUpdate = {
+      format: 'yss.workbench.node', version: 1, databaseId: state.databaseId,
+      adoption: { backupDir, receipt },
+    }
+    if (info.version < dataVersion) {
+      const pending = JSON.stringify({ ...stateUpdate, phase: 'preparing' })
+      publishPrivateFile(path, pending)
+      original.close()
+      original = undefined
+      original = new DatabaseSync(join(directory, databaseName))
+      upgradeLegacySchema(original, state.databaseId, info.version)
+      lock.assertHeld()
+      if (readLocal(path, 16 * 1024).toString() !== pending) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '存储标记在接管后发生变化。', 409)
+      }
+    }
+    publishPrivateFile(path, JSON.stringify({ ...stateUpdate, phase: 'active' }))
+    return { dataDir: directory, backupDir, databaseId: state.databaseId }
+  } finally {
+    try { snapshot?.close() } finally {
+      try { original?.close() } finally { lock.close() }
+    }
+  }
+}

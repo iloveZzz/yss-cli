@@ -1,0 +1,39 @@
+appId: com.ysstech.yss-workbench.electron-candidate
+productName: YSS Workbench Candidate
+executableName: yss-workbench
+directories:
+  output: release
+asar: false
+npmRebuild: false
+files:
+  - dist/**
+  - build/Release/workbench_lock.node
+  - package.json
+extraResources:
+  - from: ../ui/dist
+    to: workbench-ui
+  - from: runtime
+    to: node-runtime
+    filter: [node, node.exe, LICENSE]
+  - from: ../desktop/icons/32x32.png
+    to: workbench-icon.png
+  - from: ../desktop/frontend
+    to: workbench-menu-bar
+    filter: [menu-bar.html, menu-bar.css, menu-bar.js, menuBarTemplate*.png]
+mac:
+  icon: icons/app-icon.icns
+  minimumSystemVersion: '13.5'
+  target:
+    - target: dmg
+      arch: arm64
+    - target: zip
+      arch: arm64
+win:
+  icon: icons/app-icon.ico
+  target:
+    - target: nsis
+      arch: x64
+nsis:
+  perMachine: false
+  installerIcon: icons/app-icon.ico
+  uninstallerIcon: icons/app-icon.ico

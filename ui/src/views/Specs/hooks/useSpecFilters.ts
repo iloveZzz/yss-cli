@@ -28,7 +28,7 @@ export function useSpecFilters() {
     pending = true
     const own = ++navigation
     void router
-      .replace({ query: encodeWorkQuery(next.query, next.viewId) })
+      .replace({ query: { ...encodeWorkQuery(next.query, next.viewId), scope: route.query.scope === 'all' ? 'all' : undefined } })
       .finally(() => {
         if (own !== navigation) return
         pending = false

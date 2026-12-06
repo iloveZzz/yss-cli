@@ -2,7 +2,7 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { access, realpath, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, sep } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -29,6 +29,7 @@ const shippedWorkbench = typeof YSS_DSH_FOR_INSTALLATION !== 'undefined' && YSS_
   && Boolean(resourcesPath && fileURLToPath(import.meta.url).startsWith(join(resourcesPath, 'app.asar') + sep))
 
 function workbenchCapability(override: string | undefined): boolean {
+  if (process.env.YSS_DSH_NODE_RUNTIME_ROOT) return false
   return override === undefined ? shippedWorkbench : override === '1'
 }
 
@@ -115,11 +116,55 @@ async function workbenchArgs() {
   return custom ? ['workbench', '--data-dir', custom] : ['workbench']
 }
 
+async function nodeInvocation(args: string[], serve = false) {
+  const configured = process.env.YSS_DSH_NODE_RUNTIME_ROOT
+  if (!configured) return
+  const dataDir = process.env.YSS_DSH_DATA_DIR
+  if (!isAbsolute(configured) || (dataDir !== undefined && !isAbsolute(dataDir))) {
+    throw new WorkbenchUnavailable('Node.js 工作台组件和自选数据目录均须使用本机绝对路径。')
+  }
+  if (dataDir !== undefined) {
+    const data = await stat(dataDir).catch(() => undefined)
+    if (!data?.isDirectory()) throw new WorkbenchUnavailable('无法找到指定的工作台数据目录。')
+  }
+  const root = await realpath(configured)
+  async function checked(name: string) {
+    const path = await realpath(join(root, name))
+    const location = relative(root, path)
+    if (!location || location === '..' || location.startsWith('..' + sep) || isAbsolute(location)) {
+      throw new WorkbenchUnavailable('候选工作台组件不在指定目录内。')
+    }
+    return path
+  }
+  const program = await checked(join('runtime', process.platform === 'win32' ? 'node.exe' : 'node'))
+  const entry = await checked('dist/cli.js')
+  let invocation = args
+  if (serve) {
+    const assets = await checked('runtime/ui/index.html')
+    invocation = ['serve', '--port', '0', '--parent-stream', '--assets', join(assets, '..')]
+    if (dataDir === undefined) invocation.push('--initialize')
+  } else if (args[0] === 'dsh-view') {
+    invocation = ['dsh-view']
+  } else if (args[0] === 'query') {
+    invocation = ['list-specs']
+    const q = args.find(value => value.startsWith('--q='))
+    const project = args.indexOf('--project')
+    if (q) invocation.push(q)
+    if (project >= 0) invocation.push('--project', args[project + 1])
+  }
+  const environment = { ...process.env }
+  delete environment.NODE_OPTIONS
+  delete environment.NODE_PATH
+  delete environment.ELECTRON_RUN_AS_NODE
+  const selection = dataDir === undefined ? [] : ['--data-dir', dataDir]
+  return { program, args: [entry, ...invocation, ...selection], env: environment }
+}
+
 async function query<T>(args: string[], signal?: AbortSignal, input?: string): Promise<T> {
-  const params = await workbenchArgs()
-  const command = await executable()
-  const child = run(command, [...params, ...args, '--json'], {
-    cwd: homedir(), encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 20000, signal,
+  const candidate = await nodeInvocation(args)
+  const processArgs = candidate ?? { program: await executable(), args: [...await workbenchArgs(), ...args, '--json'], env: process.env }
+  const child = run(processArgs.program, processArgs.args, {
+    cwd: homedir(), encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 20000, signal, env: processArgs.env,
   })
   if (input !== undefined) {
     child.child.stdin?.on('error', () => { /* exit result carries the rejection */ })
@@ -160,8 +205,10 @@ function viewConnection(ctx: Context) {
 
   async function start() {
     if (disposed) throw new WorkbenchUnavailable('YSS 插件已停用。')
-    const command = await executable()
-    const args = await workbenchArgs()
+    const candidate = await nodeInvocation([], true)
+    const processArgs = candidate ?? {
+      program: await executable(), args: [...await workbenchArgs(), '--port', '0', '--no-open'], env: process.env,
+    }
     if (disposed) throw new WorkbenchUnavailable('YSS 插件已停用。')
     const deadline = Date.now() + 15000
     let attempts = 0
@@ -169,8 +216,9 @@ function viewConnection(ctx: Context) {
     while (!disposed && Date.now() < deadline) {
       if (!(await call({ action: 'take', bridge: '' })).inactive) return
       if (!owned && attempts < 4 && Date.now() >= retryAfter) {
-        const child = spawn(command, [...args, '--port', '0', '--no-open'], {
-          cwd: homedir(), detached: true, stdio: 'ignore', windowsHide: true,
+        const child = spawn(processArgs.program, processArgs.args, {
+          cwd: homedir(), detached: true, stdio: candidate ? ['pipe', 'ignore', 'ignore'] : 'ignore',
+          windowsHide: true, env: processArgs.env,
         })
         owned = child
         attempts += 1
@@ -218,8 +266,7 @@ function viewConnection(ctx: Context) {
       const grant = { action: 'grant', specId: input.specId, jobId: input.jobId, notificationId: input.notificationId }
       const current = await call(grant, request.signal)
       if (!current.inactive) return json(current)
-      starting ??= start().finally(() => { starting = undefined })
-      await starting
+      await ensure()
       return json(await call(grant, request.signal))
     } catch (error) {
       if (error instanceof InvalidEdit) return json({ message: error.message }, error.status)
@@ -229,11 +276,17 @@ function viewConnection(ctx: Context) {
     }
   }
 
-  function dispose() {
-    disposed = true
+  function ensure() {
+    starting ??= start().finally(() => { starting = undefined })
+    return starting
   }
 
-  return { fetch, dispose }
+  function dispose() {
+    disposed = true
+    owned?.stdin?.end()
+  }
+
+  return { fetch, dispose, ensure }
 }
 
 async function revealLegacyDesktop(): Promise<Response> {
@@ -248,7 +301,7 @@ async function revealLegacyDesktop(): Promise<Response> {
   }
 }
 
-async function handle(request: Request): Promise<Response> {
+async function handle(request: Request, ensure: () => Promise<void>): Promise<Response> {
   const params = new URL(request.url).searchParams
   const op = params.get('op')
   const needsSpec = op === 'detail' || op === 'source' || op === 'runs' || op === 'checkout'
@@ -263,6 +316,9 @@ async function handle(request: Request): Promise<Response> {
   }
   try {
     if (op === 'capabilities') return json({ proposal: proposalEnabled(), modelReview: modelReviewEnabled() })
+    if (process.env.YSS_DSH_NODE_RUNTIME_ROOT && ['projects', 'list', 'source', 'detail', 'runs', 'checkout'].some(item => item === op)) {
+      await ensure()
+    }
     if (op === 'projects') return json(await query(['project-list'], request.signal))
     if (op === 'recovery') return json(await query(['recovery-inventory'], request.signal))
     if (op === 'notices') {
@@ -502,7 +558,7 @@ export function apply(ctx: Context) {
     isLocalDraftId(agent?.id) ? draftBlockReason : undefined), 'YSS 本地草稿工具限制')
 
   ctx.effect(() => ctx.connection.fetch.register({
-    path: route, methods: ['GET'], requestBody: 'buffered', fetch: handle,
+    path: route, methods: ['GET'], requestBody: 'buffered', fetch: request => handle(request, view.ensure),
   }), 'YSS 工作台查询')
   ctx.effect(() => ctx.connection.fetch.register({
     path: reviewRoute, methods: ['POST'], requestBody: 'buffered', fetch: request => review(ctx, sendReview, request),

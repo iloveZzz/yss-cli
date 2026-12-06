@@ -11,7 +11,9 @@ export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
   const overview = shallowRef(projectId.value ? undefined : cachedOverview)
   const reading = shallowRef(false)
   const readError = shallowRef('')
-  const { refresh, refreshing, refreshError } = useVerifiedWorkbenchRefresh(() => read(true))
+  const { refresh: verifyAndRead, refreshing, refreshError } = useVerifiedWorkbenchRefresh(() => read(true))
+  const recorded = computed(() => (sourceState.value?.readBasis ?? overview.value?.readBasis) === 'recorded')
+  const refresh = () => recorded.value ? read(true, true) : verifyAndRead()
   const loading = computed(() => reading.value || refreshing.value)
   const error = computed(() => refreshError.value || readError.value)
   const confirmationUpdating = computed(() =>
@@ -36,6 +38,7 @@ export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
   function matchesObservation() {
     const observed = sourceState.value
     const current = overview.value
+    if (current?.readBasis === 'recorded') return !!observed && !readError.value && current.revision >= observed.revision
     return current && observed && !readError.value && (
       (current.changeSequence ?? 0) > (observed.changeSequence ?? 0) ||
       (current.revision === observed.revision &&
@@ -44,7 +47,7 @@ export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
     )
   }
 
-  function read(replacePending = false): Promise<void> {
+  function read(replacePending = false, fresh = false): Promise<void> {
     if (expired.value) return Promise.resolve()
     if (pending && !replacePending) {
       invalidatedWhileReading = true
@@ -56,7 +59,7 @@ export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
     controller = request
     reading.value = true
     const scope = projectId.value
-    pending = loadWorkbenchOverview(request.signal, scope)
+    pending = loadWorkbenchOverview(request.signal, scope, fresh)
       .then((value) => {
         if (request.signal.aborted || scope !== projectId.value) return
         const previous = overview.value

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
-import { ArrowRight, FileClock, History, RefreshCw } from '@lucide/vue'
+import { ArrowRight, ChevronRight, FileClock, History, ListChecks, ListFilter, RefreshCw } from '@lucide/vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingRegion from '@/components/LoadingRegion.vue'
@@ -37,8 +37,7 @@ const registered = computed(() => {
   return catalog.value?.specs.filter((spec) => spec.active && projects.has(spec.projectId)) ?? []
 })
 const showPlaceholder = computed(() =>
-  !registered.value.length && !error.value && (!overview.value ? loading.value :
-    !!overview.value.projectCount && !overview.value.projectionVersion && verification.value === 'pending')
+  loading.value && !ready.value && !registered.value.length && !error.value && overview.value?.projectCount !== 0
 )
 registerWorkbenchRouteReads({ busy: loading, readAt: computed(() => overview.value?.readAt), refresh })
 const definitions: { id: keyof WorkbenchOverview['groups']; label: string; query: LocationQueryRaw }[] = [
@@ -101,19 +100,19 @@ function selectFocus(value: string | number) {
       <div class="home-identity">
         <span class="home-brand-mark" aria-hidden="true">Y</span>
         <div class="home-heading-copy">
-          <WorkbenchBreadcrumb title="工作台" :home="false" />
+          <WorkbenchBreadcrumb class="home-title" title="工作台" :home="false" />
           <p class="home-meta">
             <span class="home-project-name">{{ projectId ? projectName || '所选工程' : '全部工程' }}</span>
             <RouterLink v-if="projectId" to="/workbench" class="home-panel-link">切回总览</RouterLink>
-            <span v-if="overview?.readAt" class="home-read-at">
-              <span aria-hidden="true">·</span>
+            <span v-if="overview?.readAt" class="home-read-at home-meta-detail">
               最近读取 <time :datetime="overview.readAt">{{ dateLabel(overview.readAt) }}</time>
             </span>
+            <span v-if="overview?.readBasis === 'recorded'" class="home-meta-detail">本机登记与历史记录</span>
           </p>
         </div>
       </div>
       <div class="inline-actions home-actions">
-        <Button type="button" variant="outline" :disabled="refreshDisabled" @click="refreshPage">
+        <Button class="home-refresh" type="button" variant="outline" :disabled="refreshDisabled" @click="refreshPage">
           <RefreshCw v-if="!refreshBusy" aria-hidden="true" />
           <LoadingIndicator :active="refreshBusy" />
           {{ refreshBusy ? '刷新中…' : '刷新' }}
@@ -128,10 +127,12 @@ function selectFocus(value: string | number) {
     </Alert>
     <Alert v-if="error || verification === 'failed'" role="alert" class="notice error">
       {{ error || overview?.verificationError || '工作台进度核对失败。' }}
-      <span v-if="overview?.projectionVersion">当前显示上次核实结果。</span>
+      <span v-if="overview?.projectionVersion">{{ overview.readBasis === 'recorded' ? '当前显示上次读取的本机记录。' : '当前显示上次核实结果。' }}</span>
       <Button type="button" variant="outline" :disabled="loading" @click="refresh">重试</Button>
     </Alert>
     <p v-else-if="verification === 'stale'" class="home-verification muted" role="status">正在核对变化，当前显示上次核实结果。</p>
+    <p v-else-if="!ready && !loading && !registered.length && overview?.projectCount && verification === 'pending'"
+      class="home-verification muted" role="status">工作台进度待核对。</p>
     <RegisteredSpecs v-if="!ready && catalog && registered.length" :projects="catalog.projects" :specs="registered" :limit="5"
       :failed="!!error || verification === 'failed'" />
     <Empty v-if="overview?.projectCount === 0 && projectId" class="panel home-welcome">
@@ -156,7 +157,10 @@ function selectFocus(value: string | number) {
       <div class="home-layout">
         <section class="panel progress-section" aria-labelledby="progress-heading" data-glass-surface>
           <div class="home-panel-heading">
-            <h2 id="progress-heading">Spec 推进</h2>
+            <div class="home-panel-title">
+              <span class="home-panel-icon"><ListChecks :size="17" aria-hidden="true" /></span>
+              <h2 id="progress-heading">Spec 推进</h2>
+            </div>
             <RouterLink class="home-panel-link" :to="specList(focus.query)" :aria-label="`查看筛选列表 · ${focus.label}`">
               查看筛选列表 <ArrowRight :size="14" aria-hidden="true" />
             </RouterLink>
@@ -164,7 +168,7 @@ function selectFocus(value: string | number) {
           <Tabs class="home-tab-panel" :model-value="focus.id" activation-mode="manual" @update:model-value="selectFocus">
             <TabsList class="progress-filters home-tabs" aria-label="Spec 推进范围">
               <TabsTrigger v-for="group in groups" :key="group.id" :value="group.id">
-                {{ group.label }}
+                <span class="home-tab-label">{{ group.label }}</span>
                 <Badge variant="secondary" class="tab-count">{{ group.total }}</Badge>
               </TabsTrigger>
             </TabsList>
@@ -176,17 +180,20 @@ function selectFocus(value: string | number) {
                 </p>
               </div>
               <Empty v-else class="quiet-empty">
-                <EmptyDescription>
-                  {{
-                    focus.id === 'attention'
-                      ? '当前没有待确认或待核实事项'
-                      : focus.id === 'blocked'
-                        ? '当前没有阻塞事项'
-                        : focus.id === 'doing'
-                          ? '当前没有进行中的 Spec'
-                          : '当前来源均可访问'
-                  }}
-                </EmptyDescription>
+                <EmptyHeader>
+                  <EmptyMedia variant="icon"><ListFilter aria-hidden="true" /></EmptyMedia>
+                  <EmptyDescription>
+                    {{
+                      focus.id === 'attention'
+                        ? '当前没有待确认或待核实事项'
+                        : focus.id === 'blocked'
+                          ? '当前没有阻塞事项'
+                          : focus.id === 'doing'
+                            ? '当前没有进行中的 Spec'
+                            : overview?.readBasis === 'recorded' ? '本机记录中暂无来源异常' : '当前来源均可访问'
+                    }}
+                  </EmptyDescription>
+                </EmptyHeader>
               </Empty>
             </TabsContent>
           </Tabs>
@@ -200,13 +207,15 @@ function selectFocus(value: string | number) {
             <ul class="compact-records">
               <li v-for="spec in recent" :key="spec.id">
                 <RouterLink
+                  class="home-recent-link"
                   :to="{ path: `/specs/${spec.id}`, query: { return: route.fullPath } }"
                 >
-                  {{ spec.title }}
+                  <div class="home-recent-copy">
+                    <span class="home-recent-title">{{ spec.title }}</span>
+                    <time :datetime="spec.updatedAt">{{ dateLabel(spec.updatedAt) }}</time>
+                  </div>
+                  <ChevronRight :size="14" aria-hidden="true" />
                 </RouterLink>
-                <time :datetime="spec.updatedAt">
-                  {{ dateLabel(spec.updatedAt) }}
-                </time>
               </li>
             </ul>
             <RouterLink v-if="overview && recent.length < overview.activeSpecCount" :to="recentSpecList" class="home-panel-link recent-list-link">
@@ -221,17 +230,21 @@ function selectFocus(value: string | number) {
             <ol class="compact-records activity-records">
               <li v-for="event in activity" :key="event.id">
                 <RouterLink
+                  class="home-recent-link"
                   :to="{
                     path: event.specId ? `/specs/${event.specId}` : `/projects/${event.projectId}`,
                     query: { return: route.fullPath }
                   }"
                 >
-                  {{ target(event) }}
+                  <div class="home-recent-copy">
+                    <span class="home-recent-title">{{ target(event) }}</span>
+                    <span class="record-meta">
+                      <span>{{ eventDescription(event) }}</span>
+                      <time :datetime="event.at">{{ dateLabel(event.at) }}</time>
+                    </span>
+                  </div>
+                  <ChevronRight :size="14" aria-hidden="true" />
                 </RouterLink>
-                <div class="record-meta">
-                  <span>{{ eventDescription(event) }}</span>
-                  <time :datetime="event.at">{{ dateLabel(event.at) }}</time>
-                </div>
               </li>
             </ol>
           </section>
@@ -243,17 +256,17 @@ function selectFocus(value: string | number) {
 <style scoped>
 .workbench-home {
   container: workbench-home / inline-size;
-  max-inline-size: 1320px;
-  margin-inline: auto;
-  padding-block: 6px 24px;
+  --home-gap: clamp(12px, 1.3cqi, 22px);
+  --home-gutter: clamp(12px, 1.4cqi, 20px);
+  min-inline-size: 0;
+  padding-block: 4px 28px;
 }
 .home-heading {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
-  gap: 12px 20px;
-  margin-block-end: 18px;
+  gap: 14px 24px;
+  margin-block-end: var(--home-gap);
 }
 .home-identity {
   display: flex;
@@ -265,29 +278,43 @@ function selectFocus(value: string | number) {
 .home-brand-mark {
   display: grid;
   flex: none;
-  inline-size: 36px;
-  block-size: 36px;
+  inline-size: clamp(36px, 4cqi, 48px);
+  aspect-ratio: 1;
   place-items: center;
-  border-radius: 9px;
+  border-radius: var(--brand-border-radius-lg);
   background: var(--yss-colors-text-title);
   color: var(--brand-color-bg-container);
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 700;
+}
+.home-title :deep(.breadcrumb-heading) {
+  font-size: clamp(1.4rem, 1.15rem + .65cqi, 1.85rem);
+  line-height: 1.2;
 }
 .home-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 2px 7px;
-  margin-block-start: 4px;
+  gap: 4px 8px;
+  margin-block-start: 6px;
   color: var(--brand-color-text-secondary);
   font-size: 12px;
 }
-.home-project-name { min-inline-size: 0; overflow-wrap: anywhere; }
-.home-read-at { min-inline-size: 0; }
-.home-read-at > span { margin-inline-end: 4px; }
-.home-actions { gap: 6px; }
-.home-actions [data-slot='button'] { padding-inline: 10px; }
+.home-project-name {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  color: var(--yss-colors-text-title);
+  font-weight: 600;
+}
+.home-meta-detail {
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--yss-colors-border-control);
+  overflow-wrap: anywhere;
+}
+.home-read-at time { font-variant-numeric: tabular-nums; }
+.home-actions { flex-wrap: wrap; gap: 6px; }
+.home-actions [data-slot='button'] { padding-inline: 10px; justify-content: center; }
+.home-actions .home-refresh { min-inline-size: 88px; }
 .home-verification {
   margin-block: 0 12px;
   font-size: 12px;
@@ -299,40 +326,55 @@ function selectFocus(value: string | number) {
 }
 .home-inbox,
 .home-layout {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--home-gap);
 }
-.home-inbox { margin-block-end: 16px; }
+.home-layout { align-items: start; }
+.home-inbox { margin-block-end: var(--home-gap); }
 .home-inbox > :deep(section) {
   min-inline-size: 0;
   margin-block: 0;
 }
+.home-inbox > :deep(.home-status),
 .home-inbox:has(> .home-status + .home-status) {
-  gap: 0;
   border: 1px solid var(--workbench-glass-edge);
   border-radius: var(--brand-border-radius-lg);
   background: var(--workbench-glass-pane);
+  box-shadow: var(--workbench-glass-panel-shadow);
+}
+.home-inbox:has(> .home-status + .home-status) { gap: 0; }
+.home-inbox:has(> .home-status + .home-status) > :deep(.home-status) {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 .home-inbox :deep(.home-status-row) {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
-  padding: 8px 14px;
-  min-block-size: 56px;
+  padding: 10px var(--home-gutter);
+  min-block-size: 64px;
 }
-.home-inbox :deep(.home-status + .home-status) { border-block-start: 1px solid var(--yss-colors-border); }
+.home-inbox:has(> .home-status + .home-status) > :deep(.home-status + .home-status) {
+  border-block-start: 1px solid var(--yss-colors-border);
+}
 .home-inbox :deep(.home-status-icon) {
-  flex: none;
-  inline-size: 18px;
-  block-size: 18px;
-  color: var(--brand-color-text-secondary);
+  box-sizing: content-box;
+  inline-size: 16px;
+  block-size: 16px;
+  padding: 6px;
+  border-radius: var(--brand-border-radius);
+  color: var(--yss-color-primary-control-active);
+  background: var(--yss-colors-primary-bg);
 }
 .home-inbox :deep(.home-status-copy) {
-  flex: 1;
   min-inline-size: 0;
+  overflow-wrap: anywhere;
 }
-.home-inbox :deep(.home-status-copy h2) { font-size: 13px; }
+.home-inbox :deep(.home-status-copy h2) { font-size: 14px; }
 .home-inbox :deep(.home-status-copy p) {
   color: var(--brand-color-text-secondary);
   font-size: 12px;
@@ -340,16 +382,18 @@ function selectFocus(value: string | number) {
 .home-panel-link,
 .home-inbox :deep(.home-status-link) {
   display: inline-flex;
-  flex: none;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   min-block-size: 32px;
+  padding-inline: 7px;
+  border-radius: var(--brand-border-radius-sm);
   color: var(--yss-color-primary-control-active);
   font-size: 12px;
 }
-.home-panel-link:hover,
-.home-inbox :deep(.home-status-link:hover) { text-decoration: underline; }
+.home-meta .home-panel-link { min-block-size: 26px; padding-inline: 4px; }
+.home-panel-link svg,
 .home-inbox :deep(.home-status-link svg) {
+  flex: none;
   inline-size: 14px;
   block-size: 14px;
 }
@@ -367,35 +411,55 @@ function selectFocus(value: string | number) {
 }
 .home-panel-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 7px 14px 2px;
+  gap: 4px 12px;
+  padding: 13px var(--home-gutter) 6px;
 }
-.home-panel-heading h2 { color: var(--yss-colors-text-title); }
+.home-panel-title {
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+  gap: 8px;
+}
+.home-panel-icon {
+  display: grid;
+  place-items: center;
+  inline-size: 30px;
+  block-size: 30px;
+  flex: none;
+  border-radius: var(--brand-border-radius);
+  color: var(--yss-color-primary-control-active);
+  background: var(--yss-colors-primary-bg);
+}
+.home-panel-heading h2 { color: var(--yss-colors-text-title); font-size: 16px; }
 .workbench-home :deep(.home-tab-panel) { gap: 0; }
 .workbench-home :deep(.home-tabs) {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-start;
   inline-size: 100%;
   block-size: auto;
-  gap: 4px;
-  padding: 4px 8px 6px;
+  gap: 5px;
+  padding: 4px var(--home-gutter) 9px;
   border-block-end: 1px solid var(--yss-colors-border);
   border-radius: 0;
   background: transparent;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: thin;
 }
 .workbench-home :deep(.home-tabs [data-slot='tabs-trigger']) {
   flex: 0 0 auto;
-  min-block-size: 30px;
-  padding-inline: 8px;
+  max-inline-size: 100%;
+  min-block-size: 34px;
+  block-size: auto;
+  padding-inline: 9px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .workbench-home :deep(.home-tabs [aria-selected='true']) {
   color: var(--yss-color-primary-control-active);
   background-color: var(--yss-colors-primary-bg);
+  border-color: color-mix(in srgb, currentColor 16%, transparent);
   box-shadow: none;
 }
 .workbench-home :deep(.home-tabs [aria-selected='true'] .tab-count) {
@@ -404,9 +468,11 @@ function selectFocus(value: string | number) {
 }
 .workbench-home :deep(.home-tab-panel > [data-slot='tabs-content']:focus-visible) { outline-offset: -2px; }
 .workbench-home :deep(.tab-count) {
+  flex: none;
   min-inline-size: 20px;
   font-variant-numeric: tabular-nums;
 }
+.home-tab-label { min-inline-size: 0; }
 .workbench-home :deep(.spec-table thead th) {
   height: 30px;
   padding-inline: 12px;
@@ -424,41 +490,62 @@ function selectFocus(value: string | number) {
 .progress-section :deep(.work-items tbody tr:hover td) { background: var(--brand-color-bg-layout); }
 .quiet-empty {
   border: 0;
-  padding: 20px 12px;
+  min-block-size: 118px;
+  padding: 20px var(--home-gutter);
+}
+.quiet-empty :deep([data-slot='empty-icon']) {
+  margin-block-end: 2px;
+  color: var(--yss-color-primary-control-active);
+  background: var(--yss-colors-primary-bg);
 }
 .recent-panels,
 .recent-panel { min-inline-size: 0; }
 .recent-panel {
-  padding: 2px 14px 8px;
+  padding: 10px var(--home-gutter);
 }
 .recent-panel + .recent-panel { border-block-start: 1px solid var(--yss-colors-border); }
 .recent-heading {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding-block: 12px 6px;
+  gap: 8px;
+  padding-block: 5px 8px;
 }
 .recent-heading svg { flex: none; color: var(--brand-color-text-secondary); }
-.recent-heading h2 { font-size: 13px; }
+.recent-heading h2 { font-size: 14px; }
 .recent-list-link { margin-block-start: 2px; }
 .compact-records {
   list-style: none;
   margin: 0;
   padding: 0;
 }
-.compact-records li {
-  display: grid;
-  gap: 2px;
-  padding-block: 7px;
-}
 .compact-records li + li { border-block-start: 1px solid var(--yss-colors-border); }
-.compact-records a {
-  justify-self: start;
-  overflow-wrap: anywhere;
-  font-size: 12px;
-  font-weight: 550;
+.home-recent-link {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 44px;
+  margin-block: 3px;
+  padding: 7px 8px;
+  border-radius: var(--brand-border-radius);
 }
-.compact-records a:hover { text-decoration: underline; }
+.home-recent-copy {
+  display: grid;
+  min-inline-size: 0;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+.home-recent-title {
+  font-weight: 600;
+  color: var(--yss-colors-text-title);
+}
+.home-recent-link svg { color: var(--brand-color-text-secondary); }
+.home-recent-link:focus-visible,
+.home-panel-link:focus-visible,
+.home-inbox :deep(.home-status-link:focus-visible) {
+  outline-offset: 1px;
+  background: var(--yss-colors-primary-bg);
+}
 .compact-records time,
 .record-meta {
   color: var(--brand-color-text-secondary);
@@ -469,23 +556,41 @@ function selectFocus(value: string | number) {
   flex-wrap: wrap;
   gap: 2px 8px;
 }
+@media (hover: hover) {
+  .home-recent-link:hover,
+  .home-panel-link:hover,
+  .home-inbox :deep(.home-status-link:hover),
+  .workbench-home :deep(.home-tabs [aria-selected='false']:hover) {
+    background-color: var(--yss-colors-primary-bg);
+  }
+  .home-recent-link:hover .home-recent-title { color: var(--yss-color-primary-control-active); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .home-recent-link,
+  .home-panel-link,
+  .home-inbox :deep(.home-status-link),
+  .workbench-home :deep(.home-tabs [data-slot='tabs-trigger']) {
+    transition: background-color var(--workbench-motion-fast) ease, color var(--workbench-motion-fast) ease;
+  }
+}
 @container workbench-home (inline-size >= 680px) {
   .home-inbox:has(> .home-status + .home-status),
   .recent-panels:has(> .recent-panel + .recent-panel) {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .home-inbox :deep(.home-status + .home-status),
+  .home-inbox:has(> .home-status + .home-status) > :deep(.home-status + .home-status),
   .recent-panel + .recent-panel {
     border-block-start: none;
     border-inline-start: 1px solid var(--yss-colors-border);
   }
 }
-@container workbench-home (inline-size >= 1160px) {
+@container workbench-home (inline-size >= 760px) {
+  .home-heading { grid-template-columns: minmax(0, 1fr) auto; }
+}
+@container workbench-home (inline-size >= 1040px) {
   .home-layout:has(.recent-panels) {
-    display: grid;
-    align-items: start;
-    grid-template-columns: minmax(0, 1fr) clamp(280px, 24%, 320px);
+    grid-template-columns: minmax(0, 1fr) clamp(252px, 25%, 384px);
   }
   .recent-panels:has(> .recent-panel + .recent-panel) { grid-template-columns: minmax(0, 1fr); }
   .recent-panel + .recent-panel {
@@ -502,17 +607,27 @@ function selectFocus(value: string | number) {
   .progress-section :deep(.work-items .item-updated) { min-width: 138px; }
 }
 @container workbench-home (inline-size < 476px) {
+  .home-meta-detail { padding-inline-start: 0; border-inline-start: 0; }
+  .home-actions [data-slot='button'] { flex: 1 0 auto; }
   .workbench-home :deep(.attention-filters) {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .workbench-home :deep(.home-tabs [data-slot='tabs-trigger']) {
     min-inline-size: 0;
-    block-size: auto;
-    padding-inline: 5px;
+    padding-inline: 7px;
     gap: 4px;
-    white-space: normal;
-    overflow-wrap: anywhere;
+    text-align: start;
+  }
+}
+@container workbench-home (inline-size < 280px) {
+  .home-inbox :deep(.home-status-row) {
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 0;
+  }
+  .home-inbox :deep(.home-status-link) {
+    grid-column: 2;
+    justify-self: start;
   }
 }
 @container home-progress (inline-size < 440px) {

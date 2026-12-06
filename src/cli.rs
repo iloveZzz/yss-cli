@@ -2066,6 +2066,17 @@ pub fn run(
             Some(command) => {
                 let name = command.name();
                 if let Command::Workbench(ref args) = command
+                    && crate::workbench::node_runtime::selected()
+                {
+                    let result = crate::workbench::node_runtime::execute(args, json, cancel, err)
+                        .map(|result| match result {
+                            Some(value) => Report::WorkbenchStatus(value),
+                            None => Report::Help {
+                                help: String::new(),
+                            },
+                        });
+                    (name, result)
+                } else if let Command::Workbench(ref args) = command
                     && args.command.is_none()
                 {
                     let result = if json {

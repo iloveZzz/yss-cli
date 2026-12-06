@@ -1,6 +1,48 @@
 # 桌面应用构建与发行
 
-桌面应用工程位于 `desktop/`，与独立 `yss` CLI 分别安装。桌面应用通过随包的 `yss` 程序提供工作台服务，不应修改签名应用包中的程序文件，也不自动更改终端 PATH。工作台数据不属于安装目录；卸载前仍须核对安装器的实际行为。
+现行 Tauri 桌面工程位于 `desktop/`，与独立 `yss` CLI 分别安装。现行桌面通过随包的 `yss` 程序提供工作台服务。工作台数据位于独立的数据目录。
+
+## Electron 本地候选
+
+`workbench-node/` 构建独立的 Electron 桌面和 Node.js 工作台。macOS ARM64 候选从随包的 Node.js 24 启动本机服务，窗口和浏览器共用现有 Vue 工作台。构建目标为 macOS 13.5 及以上，并使用独立的候选应用身份。正式切换范围见[迁移规格](spec/2026-12-06-workbench-electron-migration/2026-12-06-workbench-electron-migration-spec.md)。
+
+点击菜单栏的 Y 可打开概览。面板读取当前服务连接、工程数、本机已关联的 PR/MR 和 Spec 登记及历史记录。点击非零的 Spec 数字可以进入详情或筛选后的列表。按 Esc 或再次点击 Y 可收起面板。右键菜单提供打开工作台、桌面设置和退出。
+
+将已核对官方 SHA256 的 Node.js 24.14.1 ARM64 二进制及许可证分别放入 `workbench-node/runtime/node` 和 `workbench-node/runtime/LICENSE`。从仓库根目录构建 macOS ARM64 本地候选。
+
+```text
+pnpm --dir ui install --frozen-lockfile
+pnpm --dir ui build
+pnpm --dir workbench-node install --frozen-lockfile
+MACOSX_DEPLOYMENT_TARGET=13.5 pnpm --dir workbench-node build
+CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --dir workbench-node run package --mac --arm64
+```
+
+产物在 `workbench-node/release/`。在从原目录迁移前，先结束旧服务并处理未完作业。使用实际旧数据的隔离副本和独立的备份位置演练。
+
+```text
+workbench-node/runtime/node workbench-node/dist/cli.js adopt --data-dir /absolute/legacy-copy --backup-dir /absolute/rollback-copy
+workbench-node/runtime/node workbench-node/dist/cli.js serve --data-dir /absolute/legacy-copy --assets /absolute/yss-cli/ui/dist
+```
+
+候选按原目录的锁和数据库标识接管受支持的 SQLite。只存在原始 JSON 的工作台可先从旧入口完成 SQLite 转换，候选接管时核对并保留旧入口留下的原始 JSON 备份。已核对的备份可用相同参数重新检查。建议在独立检出里通过备份的副本演练旧版回退。已选目录缺失时，先恢复路径或在桌面菜单重新选择。新建隔离试用目录使用 `serve --initialize`，或者在桌面选择已建好的空目录。
+
+Electron 首次启动会核对 Tauri 记住的目录及数据身份。没有选过自定义目录时，Electron、CLI 和候选 DSH 插件使用相同的本机默认目录。接入自定义目录时，CLI 使用 `--data-dir`，DSH 插件使用 `YSS_DSH_DATA_DIR` 指定同一已有目录。
+
+本地 CLI 和 DSH 插件测试均使用同一份候选组件。将当前 Vue 构建产物复制到 `workbench-node/runtime/ui/`。在 Rust CLI 测试进程设置 `YSS_WORKBENCH_NODE_ROOT` 为 `workbench-node/` 的绝对路径。DSH 插件宿主进程使用 `YSS_DSH_NODE_RUNTIME_ROOT` 指定同一组件。更新已安装的早期 Electron 候选前，从其启动入口正常停止使用旧握手协议的服务。
+
+候选支持登记工程和规格、查看历史、在 Apple 芯片 macOS 上预览并提交单一 UTF-8 文本文件的授权修改。当前采用版本需能由候选重新核对。DSH 候选提供只读入口。业务作业执行和签名桌面替换仍需完成。
+
+### 离线 CLI 候选
+
+从同一应用包装配 CLI 运行组件。使用应用资源下 `app/` 的 `package.json`、`dist/`、`node_modules/` 与 `build/Release/workbench_lock.node`。将 `node-runtime/` 放入暂存目录的 `runtime/`，再将 `workbench-ui/` 放入该目录的 `runtime/ui/`。先从锁定模板构建 CLI 使用的 `assets/bundle.tar.gz`，再从仓库根目录执行以下命令。下列路径应指向已生成的本机组件及输出位置。
+
+```text
+cargo run --locked --bin yss-bundle -- workbench-runtime --source-root /absolute/workbench-staging --out /absolute/workbench-runtime.tar.gz
+YSS_WORKBENCH_NODE_ARCHIVE=/absolute/workbench-runtime.tar.gz cargo build --locked --release --bin yss
+```
+
+工作台归档随 `yss` 可执行文件进入现行单文件 CLI 归档格式。安装后的首次 `yss workbench` 从内嵌内容装配经过文件校验的本机组件。工程命令独立运行。已内嵌组件的试用 CLI 可设置 `YSS_WORKBENCH_NODE_CACHE` 选择独立的私有缓存目录。正式旧版本升级和跨平台安装仍需使用对应发行产物核验。
 
 ## 从现有工作台打开桌面版
 

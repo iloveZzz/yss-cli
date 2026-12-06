@@ -19,6 +19,24 @@ fn main() {
     println!("cargo:rerun-if-changed=Cargo.lock");
     println!("cargo:rerun-if-changed=rust-toolchain.toml");
     println!("cargo:rerun-if-changed=assets/bundle.tar.gz");
+    println!("cargo:rerun-if-env-changed=YSS_WORKBENCH_NODE_ARCHIVE");
+    let workbench = env::var_os("YSS_WORKBENCH_NODE_ARCHIVE")
+        .map(|path| {
+            let path = fs::canonicalize(path).expect("cannot resolve Node.js workbench archive");
+            println!("cargo:rerun-if-changed={}", path.display());
+            let bytes = fs::read(path).expect("cannot read Node.js workbench archive");
+            assert!(
+                !bytes.is_empty() && bytes.len() <= 256 * 1024 * 1024,
+                "invalid Node.js workbench archive size"
+            );
+            bytes
+        })
+        .unwrap_or_default();
+    fs::write(
+        Path::new(&env::var("OUT_DIR").unwrap()).join("workbench-runtime.tar.gz"),
+        &workbench,
+    )
+    .expect("write embedded workbench archive");
     if let Some(dir) = git(&["rev-parse", "--git-dir"])
         && let Ok(dir) = String::from_utf8(dir)
     {
@@ -119,6 +137,10 @@ fn main() {
         let bytes = fs::read(&path).expect("cannot read build source");
         hash.update((bytes.len() as u64).to_be_bytes());
         hash.update(bytes);
+    }
+    if !workbench.is_empty() {
+        hash.update(b"workbench-runtime.tar.gz");
+        hash.update(Sha256::digest(&workbench));
     }
     let source_digest = format!("{:x}", hash.finalize());
     println!("cargo:rustc-env=YSS_SOURCE_DIGEST={source_digest}");

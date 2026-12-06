@@ -1,0 +1,178 @@
+import { createRequire } from 'node:module'
+import { parseArgs } from 'node:util'
+import { isAbsolute, resolve } from 'node:path'
+import { browserLink, call, connect } from './client.js'
+import { defaultWorkbenchDirectory } from './paths.js'
+import { errorBody, opaqueId, WorkbenchError } from './protocol.js'
+import { startServer } from './server.js'
+import { adoptLegacy, newId, parseJson } from './store.js'
+
+const build = createRequire(import.meta.url)('../package.json') as { version: string }
+const help = [
+  'YSS Node.js 工作台候选',
+  'serve [--data-dir <目录>] --assets <Vue 构建目录> [--port <端口>] [--initialize]',
+  'inspect [--data-dir <目录>]',
+  'command [--data-dir <目录>]     从标准输入读取工作台命令 JSON',
+  'adopt --data-dir <旧目录> --backup-dir <新备份目录>',
+].join('\n')
+
+function format(command: string, status: 'ok' | 'error', result: unknown, error: unknown): string {
+  return JSON.stringify({ format: 'yss.output', formatVersion: 1, command, status, result, error })
+}
+
+async function inputBytes(limit: number): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of process.stdin) {
+    const bytes = Buffer.from(chunk)
+    size += bytes.length
+    if (size > limit) throw new WorkbenchError('INVALID_INPUT', '工作台输入超过大小限制。')
+    chunks.push(bytes)
+  }
+  return Buffer.concat(chunks)
+}
+
+async function readInput(): Promise<unknown> {
+  return parseJson(await inputBytes(256 * 1024))
+}
+
+async function run(command: string, args: string[]) {
+  const { values } = parseArgs({
+    args,
+    options: {
+      'data-dir': { type: 'string' }, assets: { type: 'string' }, port: { type: 'string' },
+      'backup-dir': { type: 'string' }, 'parent-stream': { type: 'boolean' }, help: { type: 'boolean' },
+      initialize: { type: 'boolean' }, 'expect-database': { type: 'string' },
+      'expect-instance': { type: 'string' },
+      root: { type: 'string' }, source: { type: 'string' }, 'spec-id': { type: 'string' },
+      q: { type: 'string' }, project: { type: 'string' }, 'request-id': { type: 'string' }, 'dsh-session-id': { type: 'string' },
+      path: { type: 'string' }, authorization: { type: 'string' }, 'dry-run': { type: 'boolean' },
+    },
+  })
+  if (values.help || command === '--help' || command === 'help') return process.stdout.write(help + '\n')
+  if (command === '--version') return process.stdout.write(build.version + '\n')
+  const requestedDirectory = values['data-dir']
+  if ((requestedDirectory !== undefined && !isAbsolute(requestedDirectory)) ||
+      (command === 'adopt' && requestedDirectory === undefined)) {
+    throw new WorkbenchError('INVALID_INPUT', '请提供工作台数据目录的绝对路径。')
+  }
+  const dataDir = requestedDirectory ?? defaultWorkbenchDirectory()
+  if (command === 'serve') {
+    if (!values.assets) throw new WorkbenchError('INVALID_INPUT', '请提供已构建的 Vue 资源目录。')
+    const port = Number(values.port ?? '0')
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new WorkbenchError('INVALID_INPUT', '端口必须为 0 到 65535。')
+    const expected = opaqueId.optional().parse(values['expect-database'])
+    const server = await startServer(dataDir, resolve(values.assets), port, values.initialize ?? false, expected)
+    const { token: _credential, ...status } = server.session
+    const stop = () => {
+      void server.close().catch(() => { process.exitCode = 1 })
+    }
+    process.once('SIGINT', stop)
+    process.once('SIGTERM', stop)
+    if (values['parent-stream']) {
+      process.stdin.once('end', stop)
+      process.stdin.resume()
+    }
+    process.stdout.write(format('workbench.serve', 'ok', status, null) + '\n')
+    return
+  }
+  if (command === 'adopt') {
+    if (!values['backup-dir']) throw new WorkbenchError('INVALID_INPUT', '请提供独立的旧数据备份目录。')
+    const state = await adoptLegacy(dataDir, values['backup-dir'])
+    return process.stdout.write(format('workbench.adopt', 'ok', state, null) + '\n')
+  }
+  const session = await connect(dataDir)
+  const expectedInstance = opaqueId.optional().parse(values['expect-instance'])
+  if (expectedInstance !== undefined && session?.instanceId !== expectedInstance) {
+    throw new WorkbenchError('RECOVERY_REQUIRED', '工作台实例在办理前发生变化，请重新核对连接。', 409)
+  }
+  if (!session && command === 'dsh-view') {
+    return process.stdout.write(format('workbench.dsh-view', 'ok', { inactive: true }, null) + '\n')
+  }
+  if (!session) throw new WorkbenchError('NOT_READY', '未发现已核验的 Node.js 工作台服务。', 503)
+  let result: unknown
+  switch (command) {
+    case 'dsh-view': {
+      const input = await readInput() as { action?: string, bridge?: string, specId?: string, jobId?: string, notificationId?: string } | null
+      if (input?.action === 'take') {
+        result = await call(session, '/api/dsh-view/take', { bridge: input.bridge })
+      } else if (input?.action === 'grant' && input.jobId === undefined && input.notificationId === undefined) {
+        result = await call(session, '/api/dsh-view/grant', { specId: input.specId })
+      } else {
+        throw new WorkbenchError('NOT_IMPLEMENTED', '这个 DSH 操作尚未迁移。', 501)
+      }
+      break
+    }
+    case 'command':
+      result = await call(session, '/api/commands', await readInput())
+      break
+    case 'register':
+      result = await call(session, '/api/register', {
+        root: values.root, source: values.source, requestId: newId(),
+      })
+      break
+    case 'url':
+      result = { url: await browserLink(session) }
+      break
+    case 'inspect':
+      result = await call(session, '/api/node-session')
+      break
+    case 'snapshot':
+      result = await call(session, '/api/snapshot')
+      break
+    case 'list-specs': {
+      const params = new URLSearchParams()
+      if (values.q !== undefined) params.set('q', values.q)
+      if (values.project !== undefined) params.set('project', values.project)
+      result = await call(session, '/api/node-specs?' + params)
+      break
+    }
+    case 'project-list':
+      result = await call(session, '/api/projects')
+      break
+    case 'spec-runs': {
+      if (!values['spec-id']) throw new WorkbenchError('INVALID_INPUT', '请选择已登记的规格。')
+      const params = new URLSearchParams()
+      if (values['request-id']) params.set('requestId', values['request-id'])
+      if (values['dsh-session-id']) params.set('sessionId', values['dsh-session-id'])
+      result = await call(session, `/api/specs/${encodeURIComponent(values['spec-id'])}/runs?${params}`)
+      break
+    }
+    case 'spec-status':
+    case 'spec-source':
+    case 'spec-checkout':
+      if (!values['spec-id']) throw new WorkbenchError('INVALID_INPUT', '请选择已登记的规格。')
+      result = await call(session, `/api/specs/${encodeURIComponent(values['spec-id'])}/${command.slice('spec-'.length)}`)
+      break
+    case 'spec-edit': {
+      const bytes = await inputBytes(16 * 1024)
+      let text: string
+      try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch {
+        throw new WorkbenchError('INVALID_INPUT', '新内容不是 UTF-8 文本。')
+      }
+      const request = { specId: values['spec-id'], path: values.path, text }
+      result = await call(session, '/api/spec-edit', values['dry-run']
+        ? { action: 'preview', ...request }
+        : { action: 'execute', ...request, requestId: values['request-id'], authorization: values.authorization })
+      break
+    }
+    case 'spec-edit-resolve':
+      result = await call(session, '/api/spec-edit', {
+        action: 'resolve', specId: values['spec-id'], requestId: values['request-id'],
+      })
+      break
+    default:
+      throw new WorkbenchError('INVALID_INPUT', '工作台候选命令不存在。')
+  }
+  process.stdout.write(format(`workbench.${command}`, 'ok', result, null) + '\n')
+}
+
+const [command = 'help', ...args] = process.argv.slice(2)
+void run(command, args).catch(error => {
+  const value = (error as NodeJS.ErrnoException).code?.startsWith('ERR_PARSE_ARGS')
+    ? new WorkbenchError('INVALID_INPUT', (error as Error).message)
+    : error
+  const details = errorBody(value).value.error
+  process.stdout.write(format(`workbench.${command}`, 'error', null, { ...details, context: {} }) + '\n')
+  process.exitCode = 1
+})

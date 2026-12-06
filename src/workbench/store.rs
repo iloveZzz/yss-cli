@@ -106,7 +106,7 @@ pub(crate) fn reject_git(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn prepare_dir(path: &Path) -> Result<PathBuf> {
+pub(super) fn prepare_dir(path: &Path) -> Result<PathBuf> {
     let path = resolve_data_dir(Some(path))?;
     reject_git(&path)?;
     let mut parent = path.as_path();

@@ -8,11 +8,12 @@ const listFilters: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['reminder', new Set(['ready'])],
   ['attention', new Set(['unverified', 'needsReview', 'awaitingConfirmation'])],
   ['showClosed', new Set(['true'])],
+  ['scope', new Set(['all'])],
   ['status', new Set(['todo'])],
   ['stage', stages]
 ])
 
-function specRoute(value: unknown): string | undefined {
+export function specRoute(value: unknown): string | undefined {
   if (typeof value !== 'string' || /[#\r\n]/.test(value)) return
   const queryStart = value.indexOf('?')
   const path = queryStart === -1 ? value : value.slice(0, queryStart)
@@ -46,9 +47,10 @@ export function registerDesktopSpecNavigation(router: Router): void {
   const desktop = window as Window & {
     __YSS_DESKTOP_SETTINGS_URL__?: string
     __YSS_DESKTOP_SPEC_ROUTE__?: unknown
+    yssDesktopNavigation?: { onSpecNavigation: (listener: (route: string) => void) => void }
   }
   if (desktop !== desktop.top || location.pathname !== '/' ||
-      typeof desktop.__YSS_DESKTOP_SETTINGS_URL__ !== 'string') return
+      (!desktop.yssDesktopNavigation && typeof desktop.__YSS_DESKTOP_SETTINGS_URL__ !== 'string')) return
 
   const url = new URL(location.href)
   const launchRoutes = url.searchParams.getAll(launchKey)
@@ -82,13 +84,19 @@ export function registerDesktopSpecNavigation(router: Router): void {
     }
   }
 
-  function receive() {
-    const route = specRoute(desktop.__YSS_DESKTOP_SPEC_ROUTE__)
-    delete desktop.__YSS_DESKTOP_SPEC_ROUTE__
+  function receiveRoute(input: unknown) {
+    const route = specRoute(input)
     if (route) pending = route === active ? undefined : route
     void navigate()
   }
 
+  function receive() {
+    const input = desktop.__YSS_DESKTOP_SPEC_ROUTE__
+    delete desktop.__YSS_DESKTOP_SPEC_ROUTE__
+    receiveRoute(input)
+  }
+
+  desktop.yssDesktopNavigation?.onSpecNavigation(receiveRoute)
   desktop.addEventListener(navigateEvent, receive)
   receive()
 }

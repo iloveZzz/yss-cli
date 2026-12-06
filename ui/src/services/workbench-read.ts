@@ -16,6 +16,7 @@ import type { JobRecord } from './workbench-platform'
 export type Verification = 'pending' | 'current' | 'stale' | 'failed'
 
 export interface ProjectionState {
+  readBasis?: 'recorded'
   changeSequence?: number
   projectionVersion?: string | null
   verification: Verification
@@ -133,8 +134,13 @@ export const setWorkbenchJobDismissed = (job: WorkbenchJob, dismissed: boolean, 
 export const loadWorkbenchCatalog = (signal?: AbortSignal) =>
   apiRequest<WorkbenchCatalog>('/api/workbench/catalog', { signal })
 
-export const loadWorkbenchOverview = (signal?: AbortSignal, project?: string) =>
-  apiRequest<WorkbenchOverview>('/api/workbench/overview' + projectSearch(project), { signal })
+export function loadWorkbenchOverview(signal?: AbortSignal, project?: string, fresh = false) {
+  const query = new URLSearchParams()
+  if (project) query.set('project', project)
+  if (fresh) query.set('fresh', '1')
+  const search = query.toString()
+  return apiRequest<WorkbenchOverview>('/api/workbench/overview' + (search ? '?' + search : ''), { signal })
+}
 
 export const loadProjectSummary = (id: string, signal: AbortSignal) =>
   apiRequest<ProjectSummary>(`/api/projects/${encodeURIComponent(id)}/summary`, { signal })

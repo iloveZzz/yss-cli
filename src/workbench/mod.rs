@@ -6,6 +6,8 @@ pub mod lifecycle;
 pub(crate) mod materials;
 pub mod migration;
 pub mod model;
+pub(crate) mod node_runtime;
+pub use node_runtime::package_runtime;
 pub mod preview;
 pub mod progress;
 pub mod progress_agent;

@@ -1,0 +1,41 @@
+{
+  "name": "yss-workbench",
+  "private": true,
+  "version": "0.1.0",
+  "description": "YSS 本机工作台与 Electron 桌面",
+  "author": "YSS",
+  "type": "module",
+  "main": "dist/desktop.js",
+  "packageManager": "pnpm@10.15.0",
+  "engines": {
+    "node": "^24.14.1"
+  },
+  "scripts": {
+    "build": "node-gyp rebuild && tsc",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/cli.js",
+    "desktop": "electron .",
+    "package": "electron-builder --publish never"
+  },
+  "dependencies": {
+    "express": "4.22.3",
+    "markdown-it": "15.0.3",
+    "ws": "8.23.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "4.17.25",
+    "@types/markdown-it": "14.2.0",
+    "@types/node": "24.19.2",
+    "@types/ws": "8.18.2",
+    "electron": "44.12.1",
+    "electron-builder": "26.18.1",
+    "node-gyp": "13.1.0",
+    "typescript": "5.9.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron"
+    ]
+  }
+}

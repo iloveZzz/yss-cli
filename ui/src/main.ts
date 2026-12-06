@@ -3,13 +3,13 @@ import './styles/main.css'
 import './styles/glass.css'
 import { registerDesktopSpecNavigation } from '@/services/desktop-spec-navigation'
 import { registerDesktopFlush, restoreDesktopDrafts } from '@/services/desktop-storage'
-import { connectDshWorkbench, restorePendingRequests } from '@/services/workbench'
+import { connectWorkbenchView, restorePendingRequests } from '@/services/workbench'
 
 async function start() {
   try {
-    const dshDestination = await connectDshWorkbench()
+    const destination = await connectWorkbenchView()
     const [{ default: App }, { router }] = await Promise.all([import('./App.vue'), import('./router')])
-    if (dshDestination) await router.replace(dshDestination)
+    if (destination) await router.replace(destination)
     await restoreDesktopDrafts()
     restorePendingRequests()
     registerDesktopFlush()

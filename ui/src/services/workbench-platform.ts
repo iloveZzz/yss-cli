@@ -648,6 +648,7 @@ export interface SourceState {
   inputVersions?: string
   revision: number
   sourceVersions: Record<string, string>
+  readBasis?: import('./workbench-read').ProjectionState['readBasis']
   projectionVersion?: string | null
   activeGoalSpecIds?: string[] | null
   projectionRevision?: number | null
