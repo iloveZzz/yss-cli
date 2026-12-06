@@ -38,6 +38,28 @@ struct Entry {
     job_id: Option<String>,
 }
 
+impl Queue {
+    pub(in crate::workbench) fn recovery_view(&self) -> Option<serde_json::Value> {
+        if self.items.is_empty() {
+            return None;
+        }
+        let items: Vec<_> = self
+            .items
+            .iter()
+            .map(|item| {
+                serde_json::json!({
+                    "id": item.id, "requestId": item.request_id(), "jobId": item.job_id,
+                    "dispatching": item.dispatching
+                })
+            })
+            .collect();
+        Some(serde_json::json!({
+            "runId": self.run_id, "specId": self.spec_id, "version": self.version,
+            "pausedReason": self.paused_reason, "lastJobId": self.last_job_id, "items": items
+        }))
+    }
+}
+
 impl Entry {
     fn request_id(&self) -> &str {
         self.attempt_id.as_deref().unwrap_or(&self.id)

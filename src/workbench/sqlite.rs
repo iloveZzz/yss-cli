@@ -1378,6 +1378,50 @@ impl Database {
         })
         .collect()
     }
+    pub(super) fn confirmed_write_events(&self, job_id: &str) -> Result<serde_json::Value> {
+        let mut query = self
+            .connection
+            .prepare(
+                "SELECT id,created_at,
+                CASE kind WHEN 'agentFileWritten' THEN json_extract(payload,'$.projectId')
+                    ELSE json_extract(payload,'$.item.projectId') END,
+                CASE kind WHEN 'agentFileWritten' THEN json_extract(payload,'$.path')
+                    ELSE json_extract(payload,'$.item.reviewPath') END,
+                CASE kind WHEN 'agentFileWritten' THEN json_extract(payload,'$.afterDigest')
+                    ELSE json_extract(payload,'$.item.afterDigest') END
+            FROM job_events WHERE job_id=?1 AND (kind='agentFileWritten' OR
+                (kind='item/completed' AND json_extract(payload,'$.item.type')='fileChange'))
+            ORDER BY id DESC LIMIT 101",
+            )
+            .map_err(sql_error)?;
+        let events = query
+            .query_map([job_id], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .map_err(sql_error)?;
+        let mut writes = Vec::new();
+        for event in events {
+            let (id, recorded_at, project, path, digest) = event.map_err(sql_error)?;
+            let id = u64::try_from(id).map_err(|_| invalid("作业事件编号无效"))?;
+            if let (Some(project), Some(path), Some(digest)) = (project, path, digest) {
+                writes.push(serde_json::json!({
+                    "eventId": id, "recordedAt": recorded_at,
+                    "projectId": project, "path": path, "afterDigest": digest
+                }));
+            }
+        }
+        let truncated = writes.len() > 100;
+        writes.truncate(100);
+        writes.reverse();
+        Ok(serde_json::json!({ "items": writes, "truncated": truncated }))
+    }
+
     pub(crate) fn file_activity_events(
         &self,
         job_id: &str,

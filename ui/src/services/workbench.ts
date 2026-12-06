@@ -20,13 +20,19 @@ import type {
   ProjectDocument
 } from './workbench-model'
 export const expired = shallowRef(false)
-let token = sessionStorage.getItem('workbench.token') ?? ''
+const desktopTokenKey = 'workbench.token'
+const dshTokenKey = 'workbench.dsh-view'
+export const dshWorkbenchView = shallowRef(false)
+let token = sessionStorage.getItem(desktopTokenKey) ?? sessionStorage.getItem(dshTokenKey) ?? ''
+dshWorkbenchView.value = !!token && !sessionStorage.getItem(desktopTokenKey)
 function consumeToken() {
   if (!location.hash.startsWith('#token=')) return false
   const incoming = location.hash.slice(7)
   if (/^[0-9a-f]{64}$/.test(incoming)) {
     token = incoming
-    sessionStorage.setItem('workbench.token', token)
+    sessionStorage.removeItem(dshTokenKey)
+    sessionStorage.setItem(desktopTokenKey, token)
+    dshWorkbenchView.value = false
     expired.value = false
   }
   history.replaceState(null, '', location.pathname + location.search + '#/workbench')
@@ -34,9 +40,48 @@ function consumeToken() {
 }
 consumeToken()
 if (!token) expired.value = true
+
+export async function connectDshWorkbench() {
+  if (!location.hash.startsWith('#dsh=')) return
+  const grant = location.hash.slice(5)
+  history.replaceState(null, '', location.pathname + location.search + '#/workbench')
+  sessionStorage.removeItem(desktopTokenKey)
+  sessionStorage.removeItem(dshTokenKey)
+  token = ''
+  expired.value = true
+  dshWorkbenchView.value = true
+  if (!/^[0-9a-f]{64}$/.test(grant)) return '/workbench'
+  try {
+    const response = await fetch('/api/dsh-view/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ grant }),
+      signal: AbortSignal.timeout(5000)
+    })
+    if (!response.ok) return '/workbench'
+    const result = await response.json()
+    if (typeof result.token !== 'string' || !/^[0-9a-f]{64}$/.test(result.token)) return '/workbench'
+    token = result.token
+    sessionStorage.setItem(dshTokenKey, token)
+    expired.value = false
+    if (typeof result.jobId === 'string' && /^[a-f0-9]{32}$/.test(result.jobId)) {
+      return '/jobs/' + result.jobId + '?detail=1'
+    }
+    if (typeof result.specId === 'string' && /^[0-9a-f]{32}$/.test(result.specId)) {
+      return '/specs/' + result.specId
+    }
+  } catch {
+    // The plugin can open a fresh connection after an expired or interrupted exchange.
+  }
+  return '/workbench'
+}
 // Reopening the launch link in an existing tab is a hash navigation, not a page load.
 const reopenSession = () => {
   if (consumeToken()) location.reload()
+  else if (location.hash.startsWith('#dsh=')) void connectDshWorkbench().then(path => {
+    if (path) history.replaceState(null, '', location.pathname + location.search + '#' + path)
+    location.reload()
+  })
 }
 window.addEventListener('popstate', reopenSession)
 window.addEventListener('hashchange', reopenSession)
@@ -286,7 +331,8 @@ export async function apiRequest<T>(
       })
       if (response.status === 401) {
         expired.value = true
-        sessionStorage.removeItem('workbench.token')
+        sessionStorage.removeItem(desktopTokenKey)
+        sessionStorage.removeItem(dshTokenKey)
       }
       const value = response.status === 204 ? undefined : await response.json().catch((cause: unknown) => {
         if (intent || options.signal?.aborted) throw cause

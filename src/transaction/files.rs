@@ -46,7 +46,56 @@ pub fn apply_files_checked(
         cancel,
         validate,
         None,
+        None,
     )
+}
+
+/// Bind one nonempty file transaction to its business record before creating the journal.
+pub(crate) fn apply_recorded_file(
+    path: &Path,
+    root_identity: RootIdentity,
+    operation: Operation,
+    cancel: &Cancellation,
+    validate: &dyn Fn() -> Result<()>,
+    record_plan: &mut super::apply::RecordPlan<'_>,
+) -> Result<TransactionReport> {
+    super::apply::apply_operations(
+        path,
+        root_identity,
+        vec![operation],
+        BTreeMap::new(),
+        true,
+        cancel,
+        validate,
+        None,
+        Some(record_plan),
+    )
+}
+
+pub(crate) fn recorded_file_phase(
+    path: &Path,
+    root_identity: &RootIdentity,
+    id: &str,
+    plan_digest: &crate::model::Sha256,
+) -> Result<Option<super::TransactionPhase>> {
+    use super::{journal, required};
+    use crate::fs::Root;
+
+    let root = Root::open(path)?;
+    if &root.identity != root_identity {
+        return Err(required("事务根目录身份已改变"));
+    }
+    if root.inspect(&journal::base(id)?)? == FileSnapshot::Missing {
+        return Ok(None);
+    }
+    let journal::Inspection::Bound(loaded) = journal::inspect(&root, id)? else {
+        return Err(required("事务与当前根目录身份不匹配"));
+    };
+    if loaded.identity.plan_sha256 != *plan_digest {
+        return Err(required("事务计划与回执登记不匹配"));
+    }
+    root.revalidate()?;
+    Ok(Some(loaded.phase))
 }
 
 /// Compute the exact existing journal Plan digest before it is durably bound to
@@ -165,6 +214,7 @@ pub(crate) fn apply_reserved_files_checked(
             digest: plan_digest,
             started,
         }),
+        None,
     )
 }
 

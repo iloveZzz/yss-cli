@@ -33,6 +33,119 @@ fn invalid(message: &str) -> YssError {
     YssError::new(ErrorCode::InvalidInput, message)
 }
 
+#[derive(Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum DshViewRequest {
+    Grant {
+        spec_id: Option<String>,
+        job_id: Option<String>,
+        notification_id: Option<String>,
+    },
+    Notices {
+        after: Option<u64>,
+        notification_id: Option<String>,
+    },
+    Take {
+        bridge: String,
+    },
+    DraftLinks {
+        spec_id: String,
+        spec_digest: String,
+        checkout_digest: String,
+        session_id: Option<String>,
+    },
+}
+
+pub(crate) fn dsh_view(data_dir: &Path, input: Value) -> Result<Value> {
+    let input: DshViewRequest =
+        serde_json::from_value(input).map_err(|_| invalid("DSH 工作台连接参数无效"))?;
+    let (route, body) = match input {
+        DshViewRequest::Grant {
+            spec_id,
+            job_id,
+            notification_id,
+        } => {
+            let body = if job_id.is_some() {
+                json!({"specId":spec_id,"jobId":job_id,"notificationId":notification_id})
+            } else {
+                json!({"specId":spec_id})
+            };
+            ("/api/dsh-view/grant", body)
+        }
+        DshViewRequest::Notices {
+            after,
+            notification_id,
+        } => (
+            "/api/dsh-view/notices",
+            json!({"after":after,"notificationId":notification_id}),
+        ),
+        DshViewRequest::Take { bridge } => ("/api/dsh-view/take", json!({"bridge":bridge})),
+        DshViewRequest::DraftLinks {
+            spec_id,
+            spec_digest,
+            checkout_digest,
+            session_id,
+        } => (
+            "/api/dsh-view/draft-links",
+            json!({"specId":spec_id,"specDigest":spec_digest,"checkoutDigest":checkout_digest,"sessionId":session_id}),
+        ),
+    };
+    Ok(dsh_request(data_dir, route, body)?.unwrap_or_else(|| json!({"inactive":true})))
+}
+
+pub(crate) fn dsh_proposal(data_dir: &Path, input: Value) -> Result<Value> {
+    dsh_request(data_dir, "/api/dsh-proposal", input)?
+        .ok_or_else(|| YssError::new(ErrorCode::NotReady, "请先从 DSH 打开 YSS 工作台"))
+}
+
+pub(super) fn dsh_request(data_dir: &Path, route: &str, body: Value) -> Result<Option<Value>> {
+    let Some(session) = read(data_dir)? else {
+        return Ok(None);
+    };
+    let client = client(Duration::from_secs(30))?;
+    let nonce = format!("{}{}", fs::unique_id()?, fs::unique_id()?);
+    let query = format!("nonce={nonce}");
+    let expected = super::server::desktop::challenge(&format!("Bearer {}", session.token), &query)?;
+    let origin = session.origin.trim_end_matches('/');
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let response = match client
+            .get(format!("{origin}/api/desktop-challenge?{query}"))
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(error) if error.is_connect() => return Ok(None),
+            Err(_) => return Err(invalid("无法核对正在运行的 YSS 服务")),
+        };
+        if response_json(response).await.ok().as_ref() != Some(&expected) {
+            return Err(invalid("当前端口的服务身份无法核对"));
+        }
+        let response = client
+            .post(format!("{origin}{route}"))
+            .header(reqwest::header::ORIGIN, origin)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .bearer_auth(&session.token)
+            .body(body.to_string())
+            .send()
+            .await
+            .map_err(|_| {
+                YssError::new(
+                    ErrorCode::RecoveryRequired,
+                    "YSS 服务响应中断，请核对当前状态",
+                )
+            })?;
+        Ok(Some(response_json(response).await?))
+    })
+}
+
 fn validate(session: &Session) -> Result<()> {
     let url = reqwest::Url::parse(&session.origin).map_err(|_| invalid("工作台会话地址无效"))?;
     if session.version != 1
@@ -145,15 +258,23 @@ async fn response_json(mut response: reqwest::Response) -> Result<Value> {
             "UNSAFE_PATH" => ErrorCode::UnsafePath,
             "RECOVERY_REQUIRED" => ErrorCode::RecoveryRequired,
             "CONFLICT" => ErrorCode::Conflict,
+            "CANCELLED" => ErrorCode::Cancelled,
+            "LOCKED" => ErrorCode::Locked,
+            "IO" => ErrorCode::Io,
             _ => ErrorCode::InvalidInput,
         };
-        return Err(YssError::new(
+        let mut error = YssError::new(
             code,
             remote
                 .and_then(|v| v["message"].as_str())
                 .unwrap_or("工作台拒绝操作"),
         )
-        .context("httpStatus", status.as_u16()));
+        .context("httpStatus", status.as_u16());
+        if let Some(transaction) = remote.and_then(|value| value["context"]["transaction"].as_str())
+        {
+            error = error.context("transaction", transaction);
+        }
+        return Err(error);
     }
     Ok(value)
 }

@@ -1,0 +1,49 @@
+{
+  "name": "dsh-plugin-yss-workbench",
+  "version": "0.1.33",
+  "description": "Open the existing YSS workbench and its native session handoff in DSH Desktop",
+  "icon": "./lib/icon.png",
+  "type": "module",
+  "main": "./lib/host.js",
+  "bin": { "yss-dsh-sidecar": "./bin/darwin-arm64/yss" },
+  "exports": {
+    ".": "./lib/host.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "lib/",
+    "bin/",
+    "locale/*.json",
+    "cordis.patch.yml"
+  ],
+  "engines": {
+    "dsh": "0.2.3-alpha.4"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node build.mjs"
+  },
+  "packageManager": "pnpm@10.32.1",
+  "devDependencies": {
+    "@types/markdown-it": "14.2.0",
+    "@types/node": "24.19.2",
+    "@types/react": "19.2.17",
+    "esbuild": "0.27.7",
+    "markdown-it": "15.0.3",
+    "typescript": "5.9.3"
+  }
+}

@@ -92,6 +92,19 @@ impl Command {
                 None => "workbench",
                 Some(WorkbenchCommand::Snapshot) => "workbench.snapshot",
                 Some(WorkbenchCommand::Query(_)) => "workbench.query",
+                Some(WorkbenchCommand::ProjectList) => "workbench.project-list",
+                Some(WorkbenchCommand::DshView { .. }) => "workbench.dsh-view",
+                Some(WorkbenchCommand::DshProposal { .. }) => "workbench.dsh-proposal",
+                Some(WorkbenchCommand::RecoveryInventory) => "workbench.recovery-inventory",
+                Some(WorkbenchCommand::RecoverDesktopDraft { .. }) => {
+                    "workbench.recover-desktop-draft"
+                }
+                Some(WorkbenchCommand::SpecSource { .. }) => "workbench.spec-source",
+                Some(WorkbenchCommand::SpecRuns { .. }) => "workbench.spec-runs",
+                Some(WorkbenchCommand::SpecEdit { .. }) => "workbench.spec-edit",
+                Some(WorkbenchCommand::SpecEditResolve { .. }) => "workbench.spec-edit-resolve",
+                Some(WorkbenchCommand::SpecReview { .. }) => "workbench.spec-review",
+                Some(WorkbenchCommand::SpecCheckout { .. }) => "workbench.spec-checkout",
                 Some(WorkbenchCommand::SpecStatus { .. }) => "workbench.spec-status",
                 Some(WorkbenchCommand::ConfirmContent { .. }) => "workbench.confirm-content",
                 Some(WorkbenchCommand::Impact { .. }) => "workbench.impact",
@@ -202,6 +215,84 @@ pub enum WorkbenchCommand {
         after_help = WORKBENCH_QUERY_HELP
     )]
     Query(WorkbenchQueryArgs),
+    #[command(about = "只读列出启用的工程登记与本机根目录")]
+    ProjectList,
+    #[command(about = "为 DSH 原生插件打开现有工作台或取回页面交接")]
+    DshView {
+        #[arg(long, help = "连接请求 JSON 文件；使用 - 从标准输入读取")]
+        input: String,
+    },
+    #[command(about = "通过原工作台写入者核对 DSH 原轮的修改建议")]
+    DshProposal {
+        #[arg(long, help = "建议请求 JSON 文件；使用 - 从标准输入读取")]
+        input: String,
+    },
+    #[command(about = "只读核对原工作台、待处理作业、队列和已保存的桌面草稿入口")]
+    RecoveryInventory,
+    #[command(about = "按原编辑器标识读取一份已保存的桌面 Pi 草稿")]
+    RecoverDesktopDraft {
+        #[arg(long)]
+        editor_id: String,
+    },
+    #[command(about = "只读获取已登记 Spec 的正文与内容摘要")]
+    SpecSource {
+        #[arg(long, help = "已登记的实际 Spec ID")]
+        spec_id: String,
+    },
+    #[command(
+        about = "预览或执行一个 Spec 授权范围内的单文件文本编辑",
+        after_help = "从标准输入读取完整的新文件内容。先用 --dry-run 核对版本、检出、路径及前后内容，再使用返回的 authorization 和稳定请求 ID 提交。往后可用 spec-runs 核对回执。"
+    )]
+    SpecEdit {
+        #[arg(long)]
+        spec_id: String,
+        #[arg(long, help = "相对登记工程根的已有文件")]
+        path: String,
+        #[arg(long, conflicts_with_all = ["request_id", "authorization"])]
+        dry_run: bool,
+        #[arg(long, required_unless_present = "dry_run", requires = "authorization")]
+        request_id: Option<String>,
+        #[arg(long, required_unless_present = "dry_run", requires = "request_id")]
+        authorization: Option<String>,
+        #[arg(long, hide = true)]
+        dsh_session_id: Option<String>,
+    },
+    #[command(about = "核实单文件编辑是否受理，未受理时阻止旧请求迟到后执行")]
+    SpecEditResolve {
+        #[arg(long)]
+        spec_id: String,
+        #[arg(long)]
+        request_id: String,
+        #[arg(long, hide = true)]
+        dsh_session_id: Option<String>,
+    },
+    #[command(about = "核对已采用版本、登记工程和本机 Git 检出")]
+    SpecCheckout {
+        #[arg(long)]
+        spec_id: String,
+    },
+    #[command(about = "按已核对的采用版本和检出完成只读办理并保留零写入回执")]
+    SpecReview {
+        #[arg(long)]
+        spec_id: String,
+        #[arg(long)]
+        request_id: String,
+        #[arg(long)]
+        spec_digest: String,
+        #[arg(long)]
+        checkout_digest: String,
+        #[arg(long, hide = true)]
+        dsh_session_id: Option<String>,
+    },
+    #[command(about = "只读查阅已登记 Spec 的实际作业和文件写入记录")]
+    SpecRuns {
+        #[arg(long, help = "已登记的实际 Spec ID")]
+        spec_id: String,
+        #[arg(long, help = "只查阅本地办理的原始请求 ID")]
+        request_id: Option<String>,
+        #[arg(long, help = "只查阅这个 DSH 原生会话发起的办理")]
+        dsh_session_id: Option<String>,
+    },
     #[command(
         about = "只读定位关联 Spec 的材料、报告和待处理项",
         after_help = WORKBENCH_IMPACT_HELP
@@ -1143,6 +1234,7 @@ enum Report<'a> {
     WorkbenchMutation(crate::workbench::model::MutationResult),
     WorkbenchRequest(Box<crate::workbench::model::AgentRequest>),
     WorkbenchQuery(crate::workbench::model::QueryResult),
+    WorkbenchSource(crate::workbench::model::SourceDocument),
     WorkbenchStatus(serde_json::Value),
     WorkbenchLifecycle(Box<crate::workbench::model::LifecycleView>),
     WorkbenchInputs(crate::workbench::progress::InputObservation),
@@ -1364,6 +1456,137 @@ fn dispatch<'a>(
                     return Ok(Report::WorkbenchRequest(Box::new(
                         crate::workbench::service::read_agent_request(&path, spec_id, cancel)?,
                     )));
+                }
+                Some(WorkbenchCommand::SpecSource { spec_id }) => {
+                    let state = crate::workbench::store::read_state(&path)?;
+                    return Ok(Report::WorkbenchSource(
+                        crate::workbench::sources::read_source(&state, spec_id)?,
+                    ));
+                }
+                Some(WorkbenchCommand::RecoveryInventory) => {
+                    return Ok(Report::WorkbenchStatus(
+                        crate::workbench::legacy_recovery::inventory(&path, cancel)?,
+                    ));
+                }
+                Some(WorkbenchCommand::RecoverDesktopDraft { editor_id }) => {
+                    return Ok(Report::WorkbenchStatus(
+                        crate::workbench::legacy_recovery::desktop_draft(&path, editor_id, cancel)?,
+                    ));
+                }
+                Some(WorkbenchCommand::ProjectList) => {
+                    let state = crate::workbench::store::read_state(&path)?;
+                    let items: Vec<_> = state
+                        .projects
+                        .into_iter()
+                        .filter(|project| project.active)
+                        .map(|project| {
+                            serde_json::json!({
+                                "id": project.id,
+                                "name": project.name,
+                                "rootPath": project.root_path,
+                            })
+                        })
+                        .collect();
+                    return Ok(Report::WorkbenchStatus(serde_json::json!({
+                        "total": items.len(), "items": items,
+                    })));
+                }
+                Some(WorkbenchCommand::DshView { input }) => {
+                    let input =
+                        progress_input(input, "yss workbench dsh-view --help", &["action"])?;
+                    return Ok(Report::WorkbenchStatus(
+                        crate::workbench::session::dsh_view(&path, input)?,
+                    ));
+                }
+                Some(WorkbenchCommand::DshProposal { input }) => {
+                    let input = progress_input(
+                        input,
+                        "yss workbench dsh-proposal --help",
+                        &["basis", "operation"],
+                    )?;
+                    return Ok(Report::WorkbenchStatus(
+                        crate::workbench::session::dsh_proposal(&path, input)?,
+                    ));
+                }
+                Some(WorkbenchCommand::SpecEdit {
+                    spec_id,
+                    path: target,
+                    request_id,
+                    authorization,
+                    dsh_session_id,
+                    ..
+                }) => {
+                    let authorization = authorization
+                        .clone()
+                        .map(crate::model::Sha256::try_from)
+                        .transpose()?;
+                    return Ok(Report::WorkbenchStatus(
+                        crate::workbench::spec_edit::execute(
+                            &path,
+                            crate::workbench::spec_edit::Edit {
+                                spec_id,
+                                path: target,
+                                request_id: request_id.as_deref(),
+                                authorization: authorization.as_ref(),
+                                dsh_session_id: dsh_session_id.as_deref(),
+                            },
+                            cancel,
+                        )?,
+                    ));
+                }
+                Some(WorkbenchCommand::SpecCheckout { spec_id }) => {
+                    return Ok(Report::WorkbenchStatus(
+                        crate::workbench::spec_edit::checkout(&path, spec_id, cancel)?,
+                    ));
+                }
+                Some(WorkbenchCommand::SpecReview {
+                    spec_id,
+                    request_id,
+                    spec_digest,
+                    checkout_digest,
+                    dsh_session_id,
+                }) => {
+                    return Ok(Report::WorkbenchStatus(
+                        crate::workbench::spec_edit::complete_review(
+                            &path,
+                            spec_id,
+                            request_id,
+                            &crate::model::Sha256::try_from(spec_digest.clone())?,
+                            &crate::model::Sha256::try_from(checkout_digest.clone())?,
+                            dsh_session_id.as_deref(),
+                            cancel,
+                        )?,
+                    ));
+                }
+                Some(WorkbenchCommand::SpecEditResolve {
+                    spec_id,
+                    request_id,
+                    dsh_session_id,
+                }) => {
+                    return Ok(Report::WorkbenchStatus(
+                        crate::workbench::spec_edit::resolve(
+                            &path,
+                            spec_id,
+                            request_id,
+                            dsh_session_id.as_deref(),
+                            cancel,
+                        )?,
+                    ));
+                }
+                Some(WorkbenchCommand::SpecRuns {
+                    spec_id,
+                    request_id,
+                    dsh_session_id,
+                }) => {
+                    return Ok(Report::WorkbenchStatus(
+                        crate::workbench::store::read_spec_runs(
+                            &path,
+                            spec_id,
+                            request_id.as_deref(),
+                            dsh_session_id.as_deref(),
+                            cancel,
+                        )?,
+                    ));
                 }
                 Some(WorkbenchCommand::SpecStatus { spec_id }) => {
                     return Ok(Report::WorkbenchStatus(crate::workbench::status::read(

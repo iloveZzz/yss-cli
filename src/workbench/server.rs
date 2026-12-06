@@ -28,6 +28,7 @@ use std::{
 };
 use tokio::sync::Notify;
 pub(crate) mod desktop;
+mod dsh_view;
 pub type AssetLoader = fn(&str) -> Option<Cow<'static, [u8]>>;
 pub struct ServeOptions {
     pub data_dir: PathBuf,
@@ -45,6 +46,9 @@ struct Server {
     platform: super::api::PlatformApi,
     shutdown: Cancellation,
     restart: Arc<Mutex<Option<PathBuf>>>,
+    dsh_views: Arc<Mutex<dsh_view::Views>>,
+    dsh_view_changed: Arc<Notify>,
+    dsh_notification_id: String,
 }
 fn failure(status: StatusCode, code: &str, message: &str) -> Response {
     (
@@ -150,12 +154,22 @@ async fn dispatch(server: Server, request: Request) -> Response {
             Err(value) => error(value),
         };
     }
-    if request
+    let bearer = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        != Some(&server.token)
-    {
+        .unwrap_or_default()
+        .to_owned();
+    let owner = bearer == server.token;
+    let exchange = path == "/api/dsh-view/open" && method == axum::http::Method::POST;
+    let view = !owner
+        && !exchange
+        && !bearer.is_empty()
+        && server
+            .dsh_views
+            .lock()
+            .is_ok_and(|mut views| views.authorize(&bearer));
+    if !(owner || exchange || view) {
         return failure(
             StatusCode::UNAUTHORIZED,
             "SESSION_EXPIRED",
@@ -170,6 +184,35 @@ async fn dispatch(server: Server, request: Request) -> Response {
             != Some(&server.origin)
     {
         return failure(StatusCode::FORBIDDEN, "ORIGIN", "请求来源不合法");
+    }
+    if path.starts_with("/api/dsh-view/") {
+        return match dsh_web_view(&server, &path, &bearer, owner, view, request).await {
+            Ok(value) => Json(value).into_response(),
+            Err(value) => error(value),
+        };
+    }
+    if matches!(path.as_str(), "/api/dsh-edit" | "/api/dsh-proposal") {
+        if !owner {
+            return failure(
+                StatusCode::FORBIDDEN,
+                "DSH_SCOPE",
+                "轮次写入只接收本机 YSS 组件的请求",
+            );
+        }
+        return match dsh_local_edit(&server, request, path == "/api/dsh-proposal").await {
+            Ok(value) => Json(value).into_response(),
+            Err(value) => error(value),
+        };
+    }
+    if view
+        && (path.starts_with("/api/desktop/")
+            || matches!(path.as_str(), "/api/desktop-info" | "/api/restart"))
+    {
+        return failure(
+            StatusCode::FORBIDDEN,
+            "DESKTOP_SCOPE",
+            "此操作需要原桌面服务连接",
+        );
     }
     if method == axum::http::Method::GET
         && (path.starts_with("/api/confirmations/") || path.starts_with("/api/specs/"))
@@ -664,6 +707,181 @@ async fn dispatch(server: Server, request: Request) -> Response {
     }
 }
 
+async fn dsh_web_view(
+    server: &Server,
+    path: &str,
+    bearer: &str,
+    owner: bool,
+    view: bool,
+    request: Request,
+) -> Result<serde_json::Value> {
+    if request.method() != axum::http::Method::POST
+        || request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            != Some("application/json")
+    {
+        return Err(super::sources::invalid("DSH 工作台请求格式无效"));
+    }
+    let bytes = to_bytes(request.into_body(), 4096)
+        .await
+        .map_err(|_| super::sources::invalid("DSH 工作台请求过大或无法读取"))?;
+    let invalid = || YssError::new(ErrorCode::UnsafePath, "此连接无权办理该操作");
+    let lock = || {
+        server
+            .dsh_views
+            .lock()
+            .map_err(|_| YssError::new(ErrorCode::Io, "DSH 工作台连接不可用"))
+    };
+    let validate_spec = |id: &str| -> Result<()> {
+        let store = super::jobs::lock_store(&server.store)?;
+        let spec = super::sources::spec(store.state(), id)?;
+        if !spec.active || !super::sources::project(store.state(), &spec.project_id)?.active {
+            return Err(super::sources::invalid("Spec 或所属工程已停用"));
+        }
+        Ok(())
+    };
+    match path {
+        "/api/dsh-view/grant" if owner => {
+            let input: dsh_view::GrantRequest = super::api::decode(&bytes)?;
+            if let Some(job) = &input.job_id {
+                if input.spec_id.is_some()
+                    || input.notification_id.as_deref() != Some(&server.dsh_notification_id)
+                    || !job.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    || job.len() != 32
+                {
+                    return Err(super::sources::invalid(
+                        "此作业通知已失效，请从工作台核对原作业",
+                    ));
+                }
+                let mut store = super::jobs::lock_store(&server.store)?;
+                if store
+                    .record::<super::jobs::JobRecord>("job", job)?
+                    .is_none()
+                {
+                    return Err(super::sources::invalid("找不到此通知对应的作业"));
+                }
+            }
+            if let Some(spec) = &input.spec_id {
+                validate_spec(spec)?;
+            }
+            let mut grant = lock()?.issue(&server.origin, input.spec_id, input.job_id)?;
+            grant["draftLinks"] = json!(true);
+            Ok(grant)
+        }
+        "/api/dsh-view/draft-links" if owner => {
+            let input: super::spec_edit::DshDraftLink = super::api::decode(&bytes)?;
+            let store = server.store.clone();
+            let cancel = server.cancel.child();
+            let _guard = cancel.cancel_on_drop();
+            tokio::task::spawn_blocking(move || {
+                let mut store = super::jobs::lock_store(&store)?;
+                super::spec_edit::dsh_draft_links(&mut store, input, &cancel)
+            })
+            .await
+            .map_err(|_| YssError::new(ErrorCode::Io, "无法核对 DSH 草稿关联"))?
+        }
+        "/api/dsh-view/notices" if owner => {
+            let input: dsh_view::NoticeRequest = super::api::decode(&bytes)?;
+            let mut store = super::jobs::lock_store(&server.store)?;
+            let mut result =
+                if input.notification_id.as_deref() == Some(&server.dsh_notification_id) {
+                    store.desktop_notification_page(input.after.unwrap_or(0))?
+                } else {
+                    let baseline = store.desktop_notification_baseline()?;
+                    json!({"items":[],"nextAfter":baseline["cursor"],"hasMore":false})
+                };
+            result["notificationId"] = json!(server.dsh_notification_id);
+            Ok(result)
+        }
+        "/api/dsh-view/open" => {
+            let input: dsh_view::ExchangeRequest = super::api::decode(&bytes)?;
+            lock()?.exchange(&input.grant)
+        }
+        "/api/dsh-view/handoff" if view => {
+            let input: dsh_view::HandoffRequest = super::api::decode(&bytes)?;
+            validate_spec(&input.spec_id)?;
+            if input
+                .session_id
+                .as_ref()
+                .is_some_and(|id| !super::spec_edit::valid_dsh_session_id(id, &input.spec_id))
+            {
+                return Err(super::sources::invalid("DSH 原会话与 Spec 不匹配"));
+            }
+            let result = lock()?.handoff(bearer, input)?;
+            server.dsh_view_changed.notify_waiters();
+            Ok(result)
+        }
+        "/api/dsh-view/take" if owner => {
+            let input: dsh_view::TakeRequest = super::api::decode(&bytes)?;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+            loop {
+                let changed = server.dsh_view_changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                let status = lock()?.take(&input.bridge);
+                if input.bridge.is_empty() || !status["specId"].is_null() {
+                    break Ok(status);
+                }
+                if tokio::time::timeout_at(deadline, changed).await.is_err() {
+                    break Ok(status);
+                }
+            }
+        }
+        "/api/dsh-view/runs" if view => {
+            let input: dsh_view::HandoffRequest = super::api::decode(&bytes)?;
+            let data_dir = super::jobs::lock_store(&server.store)?
+                .data_dir()
+                .to_path_buf();
+            let cancel = server.cancel.child();
+            let _guard = cancel.cancel_on_drop();
+            tokio::task::spawn_blocking(move || {
+                super::store::read_spec_runs(
+                    &data_dir,
+                    &input.spec_id,
+                    None,
+                    input.session_id.as_deref(),
+                    &cancel,
+                )
+            })
+            .await
+            .map_err(|_| YssError::new(ErrorCode::Io, "无法读取本地办理记录"))?
+        }
+        _ => Err(invalid()),
+    }
+}
+
+async fn dsh_local_edit(
+    server: &Server,
+    request: Request,
+    proposal: bool,
+) -> Result<serde_json::Value> {
+    if request.method() != axum::http::Method::POST
+        || request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            != Some("application/json")
+    {
+        return Err(super::sources::invalid("本地编辑请求格式无效"));
+    }
+    let bytes = to_bytes(request.into_body(), 104 * 1024)
+        .await
+        .map_err(|_| super::sources::invalid("本地编辑请求过大或无法读取"))?;
+    let cancel = server.cancel.child();
+    let _guard = cancel.cancel_on_drop();
+    let store = server.store.clone();
+    tokio::task::spawn_blocking(move || {
+        if proposal {
+            super::spec_edit::proposal::operate(&store, super::api::decode(&bytes)?, &cancel)
+        } else {
+            super::spec_edit::service_edit(&store, super::api::decode(&bytes)?, &cancel)
+        }
+    })
+    .await
+    .map_err(|_| YssError::new(ErrorCode::RecoveryRequired, "本地编辑结果待核对"))?
+}
 async fn observe_workbench(
     store: Arc<Mutex<Store>>,
     reads: Arc<ReadModel>,
@@ -892,6 +1110,9 @@ pub fn serve(
             token: format!("Bearer {token}"),
             assets,
             cancel: cancel.clone(),
+            dsh_views: Arc::default(),
+            dsh_view_changed: Arc::default(),
+            dsh_notification_id: crate::fs::unique_id()?,
         };
         let stopping = cancel.clone();
         let tracker_shutdown = shutdown.clone();

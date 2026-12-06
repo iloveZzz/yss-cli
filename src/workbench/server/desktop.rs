@@ -201,7 +201,7 @@ fn valid_id(value: &str) -> bool {
 
 /// Prove possession of the secret without disclosing it to an unknown listener.
 /// Token and nonce are their ASCII hex encodings, not decoded bytes.
-pub(super) fn challenge(bearer: &str, query: &str) -> Result<Value> {
+pub(in crate::workbench) fn challenge(bearer: &str, query: &str) -> Result<Value> {
     let nonce = query
         .strip_prefix("nonce=")
         .filter(|s| {

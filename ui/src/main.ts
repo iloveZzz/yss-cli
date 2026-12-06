@@ -1,14 +1,15 @@
 import { createApp } from 'vue'
-import App from './App.vue'
-import { router } from './router'
 import './styles/main.css'
 import './styles/glass.css'
 import { registerDesktopSpecNavigation } from '@/services/desktop-spec-navigation'
 import { registerDesktopFlush, restoreDesktopDrafts } from '@/services/desktop-storage'
-import { restorePendingRequests } from '@/services/workbench'
+import { connectDshWorkbench, restorePendingRequests } from '@/services/workbench'
 
 async function start() {
   try {
+    const dshDestination = await connectDshWorkbench()
+    const [{ default: App }, { router }] = await Promise.all([import('./App.vue'), import('./router')])
+    if (dshDestination) await router.replace(dshDestination)
     await restoreDesktopDrafts()
     restorePendingRequests()
     registerDesktopFlush()

@@ -9,6 +9,7 @@ use crate::{
 };
 pub use apply::apply;
 pub use files::{apply_files, apply_files_checked};
+pub(crate) use files::{apply_recorded_file, recorded_file_phase};
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(crate) use files::{
     apply_reserved_files_checked, inspect_reserved_files, reserved_files_plan_digest,

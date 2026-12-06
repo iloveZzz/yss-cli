@@ -38,12 +38,13 @@ import ResourceEditor from './components/ResourceEditor.vue'
 import ResourceList from './components/ResourceList.vue'
 import LifecyclePanel from './components/LifecyclePanel.vue'
 import ContentPanel from './components/ContentPanel.vue'
+import DshSpecActions from './components/DshSpecActions.vue'
 import ResourceViewer from './components/ResourceViewer.vue'
 import PagedHistory from './components/PagedHistory.vue'
 import { contentReminders } from '@/services/workbench-content'
 import { isWebLink } from './schemas/markdown'
 import { readAdoptedSpec } from '@/services/workbench-issue-lifecycle'
-import type { SourceDocument } from '@/services/workbench'
+import { dshWorkbenchView, type SourceDocument } from '@/services/workbench'
 const route = useRoute()
 const router = useRouter()
 const workbench = provideSpecDetailWorkbench(() =>
@@ -334,6 +335,8 @@ async function copyPath(path: string) {
           </p>
         </div>
         <div class="inline-actions">
+          <DshSpecActions v-if="dshWorkbenchView" :key="spec.record.id" :spec-id="spec.record.id"
+            :can-continue="spec.record.active && spec.sourceHealth === 'available' && !dirty" />
           <Button variant="outline" as-child>
             <RouterLink :to="{ name: 'pi-workspace', params: { specId: spec.record.id }, query: { stage: launchStage, homeScope: specHome?.id } }">运行 AI Agent</RouterLink>
           </Button>
