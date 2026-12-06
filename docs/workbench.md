@@ -328,17 +328,3 @@ JSON 信封 command 分别为 `workbench.snapshot`、`workbench.query`、`workbe
 在终端运行 `yss workbench spec-status --spec-id <SpecID> --json`，即可只读核对一条已登记的 Spec，包括其来源诊断、内容确认条件、问题状态和有效进度。自定义数据目录沿用启动工作台时的 `yss workbench --data-dir <目录>`。只知道标题或路径时，先用 `query --entity spec --q <关键词> --activity all --include-closed --json` 获取 `result.items[].specId`。
 
 先查 `result.sourceHealth` 和 `result.sourceMessage` 确认来源是否可读，再用 `content.status`、`content.canConfirm` 和 `content.blockers` 核对内容确认条件。已有确认的范围和版本见 `content.confirmedVersion`，可对照 `content.artifactDigest` 和 `content.observedArtifactDigest` 核实当前采用版本及登记工程的材料变化。隔离工作区的实际可读版本应在对应执行记录核对。有效阶段和下一步见 `progress`。需要阶段记录、任务和历史时用 `lifecycle`，需要接续要求和问题答复详情时用 `request`。完整参数及字段见 [命令参考](cli-help.md#核实单个-spec-状态)。
-
-## 3.4.0 原发行记录
-
-以下为 3.4.0 既有发行的范围和检查记录；上文新增主 Spec、问题闭环、内容确认与静态原型预览从 3.4.1 起提供，该版本的实际验证结果见对应 Release。
-
-CLI 3.4.0 提供个人 Spec 工作台，源码已合入主分支。模板 Bundle 固定来源为 `a4981d20ab992ae62693262cb4791e1628140877`（Template 5.4.1），由干净检出生成；其他工作树未提交的主题改动不属于该发行来源。前端纯模型与 URL 编解码独立于会话启动，用户运行时无需 Node。
-
-验证材料使用系统临时目录，不向仓库加入持久测试套件或检查脚本；目录可能被系统清理。工作台原生运行范围为本机 macOS ARM64；Windows 仅执行发行构建和静态包检查，未验证原生交互、断电或硬件故障。各版本 CI 实际结果见对应 Release。演示项目均为临时验证材料，实际业务项目没有被自动纳管。
-
-实际检查：9 项临时 Rust 场景，覆盖 v1 无写读取、备份／发布失败、容量上限、任务原子批量、独立进度及统一查询；release 程序的升级→写入→重启往返、HTTP/CLI 对照和会话／Host／Origin／大小／409；浏览器的双窗口冲突、保存中输入、看板拖动与菜单、收藏、部分扫描、项目返回、第 75 项展开与滚动恢复、390px 布局及键盘导航。类型、lint、UI 生产构建、cargo fmt/clippy 和 macOS ARM64 release 构建通过。编译与本机检查不等于正式发行。
-
-独立审查确认的问题已修复：项目范围返回、展开结果保持、项目默认终态过滤；来源变化但 revision 不变时刷新查询；项目保存期间保护输入；按实际时间倒序排列不同精度／时区的时间戳；Spec 完成时提示剩余未完成任务数。新增临时检查中，查询刷新与竞态 3/3、时间排序 14/14 通过；浏览器复验了来源丢失／恢复、保存中禁用、失败后保留输入，以及完成提示不改变任务记录。
-
-实施取舍：验证材料留在系统临时目录，可能被系统清理；升级备份先写临时文件再完整发布，异常终止可能留下不会被当作状态读取的临时文件；纯前端模型单独放入 `workbench-model.ts`，便于不启动会话的解析校验，增加一个文件但保持原导出兼容。
