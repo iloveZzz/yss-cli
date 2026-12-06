@@ -91,10 +91,13 @@ async function retryProject(event: MouseEvent) {
         >
           打开终端
         </Button>
-        <Button variant="outline" @click="edit = true">编辑项目</Button>
+        <Button v-if="!project.record.disposition || project.record.disposition === 'registered'" variant="outline" @click="edit = true">编辑项目</Button>
       </div>
     </div>
-    <Alert v-if="!project.record.active" class="notice warning">
+    <Alert v-if="project.record.disposition === 'archived' || project.record.disposition === 'removed'" class="notice warning">
+      项目{{ project.record.disposition === 'archived' ? '已归档' : '已移除' }}，可在「产品工程」恢复。
+    </Alert>
+    <Alert v-else-if="!project.record.active" class="notice warning">
       项目已停用，记录保留。可通过“编辑项目”恢复。
     </Alert>
     <Alert v-else-if="directoryKnown && !project.available" class="notice warning">

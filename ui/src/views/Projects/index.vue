@@ -1,26 +1,32 @@
 <script setup lang="ts">
 import { computed, nextTick, shallowRef, useTemplateRef } from 'vue'
-import { Search } from '@lucide/vue'
+import { Archive, Ellipsis, FolderMinus, RotateCcw, Search, Trash2 } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
+import ModalDialog from '@/components/ModalDialog.vue'
+import SingleSelect from '@/components/SingleSelect.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
+import WorkbenchErrorAlert from '@/components/WorkbenchErrorAlert.vue'
+import { useWorkbench } from '@/hooks/useWorkbench'
 import { registerWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { projectAppearance } from '@/lib/project-icons'
 import ProjectForm from './components/ProjectForm.vue'
 import HomeManager from './components/HomeManager.vue'
 import { useProjectDirectoryChecks } from './useProjectDirectoryChecks'
 import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
-import { expired, type ProjectRecord } from '@/services/workbench'
+import { errorFeedback, expired, type ErrorFeedback, type ProjectDisposition, type ProjectRecord } from '@/services/workbench'
 
 const { catalog, catalogLoading, catalogError, refreshCatalog } = useWorkbenchCatalog()
-const { homeProjectIds, homeLabel } = useWorkbenchHomes()
+const { homeProjectIds, homeLabel, refreshHomes } = useWorkbenchHomes()
+const { submit, saving } = useWorkbench()
 const ancestors = computed(() => homeLabel.value ? [{ label: homeLabel.value, to: '/projects' }] : [])
 const homeManager = useTemplateRef<InstanceType<typeof HomeManager>>('home-manager')
 const localHeading = useTemplateRef<HTMLHeadingElement>('local-projects-heading')
@@ -28,6 +34,22 @@ const open = shallowRef(false)
 const selected = shallowRef<ProjectRecord>()
 const showInactive = shallowRef(false)
 const search = shallowRef('')
+const disposition = shallowRef('registered')
+const dispositionOptions = [
+  { value: 'registered', label: '当前工程' },
+  { value: 'archived', label: '已归档' },
+  { value: 'removed', label: '已移除' },
+]
+const feedback = shallowRef('')
+const operationError = shallowRef<ErrorFeedback>()
+const deleteOpen = shallowRef(false)
+const deleteTarget = shallowRef<{ project: ProjectRecord; revision: number }>()
+const deleteError = shallowRef<ErrorFeedback>()
+const deleteOutdated = computed(() =>
+  deleteTarget.value && deleteTarget.value.revision !== catalog.value?.revision
+)
+type ProjectOperation = ProjectDisposition | 'delete'
+let menuAction: { project: ProjectRecord; operation: ProjectOperation; revision: number } | undefined
 const specCounts = computed(() => {
   const counts = new Map<string, number>()
   for (const spec of catalog.value?.specs ?? [])
@@ -35,16 +57,15 @@ const specCounts = computed(() => {
       counts.set(spec.projectId, (counts.get(spec.projectId) ?? 0) + 1)
   return counts
 })
+const listedProjects = computed(() => catalog.value?.projects.filter((project) =>
+  (project.disposition ?? 'registered') === disposition.value &&
+  (!homeProjectIds.value || homeProjectIds.value.includes(project.id))
+) ?? [])
 const projects = computed(() => {
   const needle = search.value.trim().toLocaleLowerCase()
-  return (
-    catalog.value?.projects.filter(
-      (project) =>
-        (!homeProjectIds.value || homeProjectIds.value.includes(project.id)) &&
-        (showInactive.value || project.active) &&
-        (!needle ||
-          `${project.name} ${project.rootPath}`.toLocaleLowerCase().includes(needle))
-    ) ?? []
+  return listedProjects.value.filter((project) =>
+    (disposition.value !== 'registered' || showInactive.value || project.active) &&
+    (!needle || `${project.name} ${project.rootPath}`.toLocaleLowerCase().includes(needle))
   )
 })
 const { directoryCheck, refreshDirectories, checking } = useProjectDirectoryChecks(() => projects.value)
@@ -68,6 +89,55 @@ function edit(project?: ProjectRecord) {
   if (!catalog.value || expired.value) return
   selected.value = project
   open.value = true
+}
+
+function chooseOperation(project: ProjectRecord, operation: ProjectOperation) {
+  if (!catalog.value || saving.value) return
+  menuAction = { project, operation, revision: catalog.value.revision }
+}
+
+function deleteFocusTarget() {
+  const id = deleteTarget.value?.project.id
+  return (id && document.getElementById(`project-actions-${id}`)) || localHeading.value
+}
+
+async function runMenuAction() {
+  const action = menuAction
+  menuAction = undefined
+  await nextTick()
+  if (!action || saving.value) return
+  const { project, operation, revision } = action
+  operationError.value = undefined
+  feedback.value = ''
+  if (operation === 'delete') {
+    deleteError.value = undefined
+    deleteTarget.value = { project, revision }
+    deleteOpen.value = true
+    return
+  }
+  try {
+    await submit({ kind: 'setProjectDisposition', projectId: project.id, disposition: operation }, revision, undefined, refreshCatalog)
+    const verb = { registered: '已恢复', archived: '已归档', removed: '已移除' }[operation]
+    feedback.value = `${verb}「${project.name}」。`
+    await nextTick()
+    if (document.activeElement === document.body) localHeading.value?.focus({ preventScroll: true })
+  } catch (cause) {
+    operationError.value = errorFeedback(cause)
+  }
+}
+
+async function confirmDelete() {
+  const target = deleteTarget.value
+  if (!target || saving.value || deleteOutdated.value) return
+  deleteError.value = undefined
+  try {
+    await submit({ kind: 'deleteProject', projectId: target.project.id }, target.revision, undefined, refreshCatalog)
+    deleteOpen.value = false
+    feedback.value = `已删除「${target.project.name}」的登记和工作台历史。`
+    void refreshHomes()
+  } catch (cause) {
+    deleteError.value = errorFeedback(cause)
+  }
 }
 
 async function retryRead(event: MouseEvent, action: () => Promise<unknown>) {
@@ -101,6 +171,8 @@ async function retryRead(event: MouseEvent, action: () => Promise<unknown>) {
         <AlertDescription>{{ catalogError }}</AlertDescription>
         <Button type="button" variant="outline" class="justify-self-start" :disabled="catalogLoading" @click="retryRead($event, refreshCatalog)">重试读取</Button>
       </Alert>
+      <WorkbenchErrorAlert v-if="operationError" :feedback="operationError" />
+      <p v-if="feedback" class="view-note muted" role="status">{{ feedback }}</p>
       <div v-if="catalog" class="project-toolbar">
         <div role="search" aria-label="搜索工程" class="project-search">
           <FieldLabel for="project-search" class="sr-only">查找工程</FieldLabel>
@@ -114,7 +186,8 @@ async function retryRead(event: MouseEvent, action: () => Promise<unknown>) {
           />
         </div>
         <div class="project-filters">
-          <FieldLabel class="check-label has-data-[state=checked]:bg-transparent has-data-[state=checked]:border-transparent" for="include-inactive-projects">
+          <SingleSelect v-model="disposition" :options="dispositionOptions" aria-label="按工程状态筛选" />
+          <FieldLabel v-if="disposition === 'registered'" class="check-label has-data-[state=checked]:bg-transparent has-data-[state=checked]:border-transparent" for="include-inactive-projects">
             <Checkbox id="include-inactive-projects" v-model="showInactive" name="showInactive" />
             显示停用工程
           </FieldLabel>
@@ -139,9 +212,12 @@ async function retryRead(event: MouseEvent, action: () => Promise<unknown>) {
               </span>
               <div class="project-card-identity">
                 <h3 :title="project.name">
-                  <RouterLink :to="`/projects/${project.id}`" class="project-name">{{ project.name }}</RouterLink>
+                  <span v-if="project.disposition === 'removed'" class="project-name">{{ project.name }}</span>
+                  <RouterLink v-else :to="`/projects/${project.id}`" class="project-name">{{ project.name }}</RouterLink>
                 </h3>
-                <Badge v-if="!project.active" variant="secondary">已停用</Badge>
+                <Badge v-if="project.disposition === 'archived'" variant="secondary">已归档</Badge>
+                <Badge v-else-if="project.disposition === 'removed'" variant="secondary">已移除</Badge>
+                <Badge v-else-if="!project.active" variant="secondary">已停用</Badge>
                 <Badge v-else-if="directory?.available" variant="outline">可访问</Badge>
                 <Badge v-else-if="directory?.available === false" variant="outline" class="warning-text">目录不可访问</Badge>
                 <Badge v-else-if="directory" variant="outline">未核验</Badge>
@@ -154,7 +230,31 @@ async function retryRead(event: MouseEvent, action: () => Promise<unknown>) {
             </div>
             <footer class="project-card-footer">
               <span class="muted project-spec-count">{{ specCounts.get(project.id) ?? 0 }} 个关联 Spec</span>
-              <Button type="button" variant="outline" size="sm" :aria-label="`编辑 ${project.name}`" @click="edit(project)">编辑</Button>
+              <div class="project-card-actions">
+                <Button v-if="disposition === 'registered'" type="button" variant="outline" size="sm" :aria-label="`编辑 ${project.name}`" :disabled="saving" @click="edit(project)">编辑</Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger as-child>
+                    <Button :id="`project-actions-${project.id}`" type="button" variant="outline" size="icon-sm" :aria-label="`${project.name} 的更多操作`" :disabled="saving">
+                      <Ellipsis :size="16" aria-hidden="true" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" @close-auto-focus="runMenuAction">
+                    <DropdownMenuItem v-if="disposition === 'registered'" @select="chooseOperation(project, 'archived')">
+                      <Archive aria-hidden="true" />归档工程
+                    </DropdownMenuItem>
+                    <DropdownMenuItem v-else @select="chooseOperation(project, 'registered')">
+                      <RotateCcw aria-hidden="true" />恢复工程
+                    </DropdownMenuItem>
+                    <DropdownMenuItem v-if="disposition !== 'removed'" @select="chooseOperation(project, 'removed')">
+                      <FolderMinus aria-hidden="true" />移除登记
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem variant="destructive" @select="chooseOperation(project, 'delete')">
+                      <Trash2 aria-hidden="true" />永久删除…
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
             </footer>
           </article>
         </li>
@@ -162,20 +262,38 @@ async function retryRead(event: MouseEvent, action: () => Promise<unknown>) {
       <Empty v-else-if="catalog" class="panel" data-workbench-reveal>
         <EmptyHeader>
           <EmptyTitle role="heading" aria-level="2" v-if="search.trim()">没有匹配的工程</EmptyTitle>
-          <EmptyTitle role="heading" aria-level="2" v-else-if="catalog.projects.length">当前没有启用工程</EmptyTitle>
+          <EmptyTitle role="heading" aria-level="2" v-else-if="disposition !== 'registered'">暂无{{ disposition === 'archived' ? '已归档' : '已移除' }}工程</EmptyTitle>
+          <EmptyTitle role="heading" aria-level="2" v-else-if="listedProjects.length">当前没有启用工程</EmptyTitle>
           <EmptyTitle role="heading" aria-level="2" v-else>登记第一个本机工程</EmptyTitle>
           <EmptyDescription v-if="search.trim()" class="break-all">当前搜索词为“{{ search.trim() }}”。</EmptyDescription>
-          <EmptyDescription v-else-if="catalog.projects.length">已停用工程的个人记录仍保留。</EmptyDescription>
-          <EmptyDescription v-else>选择工程目录后，可关联 Spec、维护技能或参与 Pi Agent 运行。</EmptyDescription>
+          <EmptyDescription v-else-if="disposition === 'registered' && listedProjects.length">已停用工程的个人记录仍保留。</EmptyDescription>
+          <EmptyDescription v-else-if="disposition === 'registered'">选择工程目录后，可关联 Spec、维护技能或参与 Pi Agent 运行。</EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
           <Button v-if="search.trim()" type="button" variant="outline" @click="search = ''">清除搜索</Button>
-          <Button v-else-if="catalog.projects.length" type="button" variant="outline" @click="showInactive = true">显示停用工程</Button>
+          <Button v-else-if="disposition !== 'registered'" type="button" variant="outline" @click="disposition = 'registered'">查看当前工程</Button>
+          <Button v-else-if="listedProjects.length" type="button" variant="outline" @click="showInactive = true">显示停用工程</Button>
           <Button v-else type="button" @click="edit()">登记本机工程</Button>
         </EmptyContent>
       </Empty>
     </section>
     <ProjectForm v-model="open" :project="selected" :revision="catalog?.revision" :refresh-after="refreshCatalog" />
+    <ModalDialog v-model="deleteOpen" title="永久删除工程" :busy="saving" :focus-fallback="deleteFocusTarget">
+      <div v-if="deleteTarget" class="form-stack">
+        <p>将永久删除「{{ deleteTarget.project.name }}」在工作台的登记、关联 Spec、任务、会话和作业历史。</p>
+        <p class="path-text break-all">{{ deleteTarget.project.rootPath }}</p>
+        <p class="muted">实际工程目录、文件和本机 CLI 会话文件会保留。</p>
+        <WorkbenchErrorAlert v-if="deleteError" :feedback="deleteError" />
+        <p v-if="deleteOutdated" class="warning-text" role="status">工程列表已更新，请关闭后重新确认。</p>
+        <div class="form-actions">
+          <Button type="button" variant="outline" :disabled="saving" autofocus @click="deleteOpen = false">取消</Button>
+          <Button type="button" variant="destructive" :disabled="saving || deleteOutdated" @click="confirmDelete">
+            <LoadingIndicator :active="saving" />
+            {{ saving ? '正在删除…' : '永久删除' }}
+          </Button>
+        </div>
+      </div>
+    </ModalDialog>
   </template>
 </template>
 <style scoped>
@@ -319,6 +437,12 @@ async function retryRead(event: MouseEvent, action: () => Promise<unknown>) {
   flex-wrap: wrap;
   padding-block-start: 8px;
   border-block-start: 1px solid var(--workbench-glass-edge);
+}
+.project-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
 }
 .project-spec-count {
   font-size: 12px;

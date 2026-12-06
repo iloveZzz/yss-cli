@@ -455,6 +455,7 @@ pub(super) fn register_request(
                 .into(),
             root_path: path,
             active: true,
+            disposition: Default::default(),
             created_at: at.clone(),
             updated_at: at.clone(),
         };

@@ -6,7 +6,7 @@ use crate::workbench::{
 };
 use std::time::Duration;
 
-const ADOPTED: &str = "issueLifecycleAdopted";
+pub(super) const ADOPTED: &str = "issueLifecycleAdopted";
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

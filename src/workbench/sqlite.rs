@@ -203,6 +203,13 @@ fn write_effects(connection: &Connection, effects: &CommitEffects) -> Result<()>
     Ok(())
 }
 
+fn delete_job_events(connection: &Connection, job_id: &str) -> Result<()> {
+    connection
+        .execute("DELETE FROM job_events WHERE job_id=?1", [job_id])
+        .map_err(sql_error)?;
+    Ok(())
+}
+
 struct Table {
     name: &'static str,
     columns: &'static [&'static str],
@@ -1002,8 +1009,21 @@ impl Database {
             )
             .context("revision", revision));
         }
+        let purging_project = next.projects.len() < before.projects.len();
+        let selected_blobs =
+            purging_project && maintenance::select_project_blobs(&transaction, effects)?;
         apply_delta(&transaction, &old, &new)?;
         write_effects(&transaction, effects)?;
+        if purging_project {
+            for write in &effects.records {
+                if write.kind == "job" && write.payload.is_none() {
+                    delete_job_events(&transaction, &write.id)?;
+                }
+            }
+            if selected_blobs {
+                maintenance::remove_project_blobs(&transaction)?;
+            }
+        }
         let changed = transaction
             .execute(
                 "UPDATE workbench_meta SET revision=?1 WHERE id=1 AND revision=?2",
@@ -1228,9 +1248,7 @@ impl Database {
                 job_ids,
             }) => {
                 for id in job_ids {
-                    transaction
-                        .execute("DELETE FROM job_events WHERE job_id=?1", [id])
-                        .map_err(sql_error)?;
+                    delete_job_events(&transaction, id)?;
                 }
                 if let Some(run_id) = agent_run_id {
                     let prefix = format!("{run_id}/");
