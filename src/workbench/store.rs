@@ -308,16 +308,24 @@ pub(crate) fn read_state_with_records(
     data_dir: &Path,
     kinds: &[&str],
 ) -> Result<(WorkbenchState, ExtensionRecords)> {
+    let (state, records, _) = read_state_with_identity(data_dir, kinds)?;
+    Ok((state, records))
+}
+
+pub(super) fn read_state_with_identity(
+    data_dir: &Path,
+    kinds: &[&str],
+) -> Result<(WorkbenchState, ExtensionRecords, Option<String>)> {
     let storage = storage_migration::probe(data_dir)?;
     if matches!(storage, StorageState::Empty) {
-        return Ok((WorkbenchState::default(), ExtensionRecords::new()));
+        return Ok((WorkbenchState::default(), ExtensionRecords::new(), None));
     }
     let path = std::fs::canonicalize(resolve_data_dir(Some(data_dir))?)?;
     reject_git(&path)?;
     let root = Root::open(&path)?;
     match storage {
-        StorageState::Empty => Ok((WorkbenchState::default(), ExtensionRecords::new())),
-        StorageState::Legacy => Ok((load(&root)?.0, ExtensionRecords::new())),
+        StorageState::Empty => Ok((WorkbenchState::default(), ExtensionRecords::new(), None)),
+        StorageState::Legacy => Ok((load(&root)?.0, ExtensionRecords::new(), None)),
         StorageState::Preparing(_) => Err(YssError::new(
             ErrorCode::RecoveryRequired,
             "迁移未完成；请启动新版工作台继续迁移",
@@ -330,9 +338,152 @@ pub(crate) fn read_state_with_records(
                     "数据库与存储标记不匹配",
                 ));
             }
-            database.load_state_with_records(&root, kinds)
+            let (state, records) = database.load_state_with_records(&root, kinds)?;
+            Ok((state, records, Some(marker.database_id)))
         }
     }
+}
+pub(crate) fn read_spec_runs(
+    data_dir: &Path,
+    spec_id: &str,
+    request_id: Option<&str>,
+    dsh_session_id: Option<&str>,
+    cancel: &crate::cancel::Cancellation,
+) -> Result<serde_json::Value> {
+    if dsh_session_id.is_some_and(|id| !super::spec_edit::valid_dsh_session_id(id, spec_id)) {
+        return Err(super::sources::invalid("DSH 原生草稿会话与 Spec 不匹配"));
+    }
+    let StorageState::Active(marker) = storage_migration::probe(data_dir)? else {
+        super::sources::spec(&read_state(data_dir)?, spec_id)?;
+        return Ok(serde_json::json!({ "total": 0, "items": [] }));
+    };
+    let path = std::fs::canonicalize(resolve_data_dir(Some(data_dir))?)?;
+    reject_git(&path)?;
+    let root = Root::open(&path)?;
+    let mut database = Database::open_read_only(&root, &RelPath::new(DATABASE_NAME)?)?;
+    if database.identity() != &marker.identity() {
+        return Err(YssError::new(
+            ErrorCode::RecoveryRequired,
+            "数据库与存储标记不匹配",
+        ));
+    }
+
+    let kinds: &[_] = if request_id.is_some() || dsh_session_id.is_some() {
+        &[super::spec_edit::RECORD, super::spec_edit::REVIEW_RECORD]
+    } else {
+        &[
+            "agentRun",
+            "job",
+            super::spec_edit::RECORD,
+            super::spec_edit::REVIEW_RECORD,
+        ]
+    };
+    let (state, records) = database.load_state_with_records(&root, kinds)?;
+    super::sources::spec(&state, spec_id)?;
+    let mut reviews = Vec::new();
+    for (key, payload) in records
+        .get(super::spec_edit::REVIEW_RECORD)
+        .into_iter()
+        .flatten()
+    {
+        cancel.check()?;
+        if request_id.is_some_and(|id| key != id) {
+            continue;
+        }
+        let receipt: super::spec_edit::ReviewReceipt =
+            serde_json::from_str(payload).map_err(|_| super::sources::invalid("只读回执无效"))?;
+        if receipt.spec_id == spec_id
+            && dsh_session_id.is_none_or(|id| receipt.dsh_session_id.as_deref() == Some(id))
+        {
+            reviews.push(receipt);
+        }
+    }
+    if let Some(id) = request_id {
+        let edit = records
+            .get(super::spec_edit::RECORD)
+            .and_then(|records| records.iter().find(|(key, _)| key == id))
+            .map(|(_, payload)| serde_json::from_str::<super::spec_edit::Receipt>(payload))
+            .transpose()
+            .map_err(|_| super::sources::invalid("本地编辑回执无效"))?;
+        let items: Vec<_> = edit
+            .into_iter()
+            .filter(|receipt| receipt.spec_id == spec_id)
+            .filter(|receipt| {
+                dsh_session_id.is_none_or(|id| receipt.dsh_session_id.as_deref() == Some(id))
+            })
+            .map(|receipt| receipt.history())
+            .chain(reviews.iter().map(super::spec_edit::ReviewReceipt::history))
+            .collect();
+        root.revalidate()?;
+        return Ok(serde_json::json!({ "total": items.len(), "items": items }));
+    }
+    let mut jobs = Vec::new();
+    for (_, payload) in records.get("job").into_iter().flatten() {
+        cancel.check()?;
+        let job: super::jobs::JobRecord =
+            serde_json::from_str(payload).map_err(|_| super::sources::invalid("作业记录无效"))?;
+        if job.kind == "agent" && job.agent_spec_id.as_deref() == Some(spec_id) {
+            jobs.push(job);
+        }
+    }
+    jobs.sort_unstable_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    let mut edits = Vec::new();
+    for (_, payload) in records.get(super::spec_edit::RECORD).into_iter().flatten() {
+        cancel.check()?;
+        let receipt: super::spec_edit::Receipt = serde_json::from_str(payload)
+            .map_err(|_| super::sources::invalid("本地编辑回执无效"))?;
+        if receipt.spec_id == spec_id
+            && dsh_session_id.is_none_or(|id| receipt.dsh_session_id.as_deref() == Some(id))
+        {
+            edits.push(receipt);
+        }
+    }
+    let run_records = records.get("agentRun");
+    let mut items = Vec::new();
+    for job in jobs.iter().take(20) {
+        cancel.check()?;
+        let run: Option<super::agent::AgentRun> = job
+            .agent_run_id
+            .as_ref()
+            .and_then(|id| run_records?.iter().find(|(key, _)| key == id))
+            .map(|(_, payload)| serde_json::from_str(payload))
+            .transpose()
+            .map_err(|_| super::sources::invalid("执行历史无效"))?;
+        let writes = database.confirmed_write_events(&job.id)?;
+        items.push((
+            job.created_at.clone(),
+            serde_json::json!({
+                "id": job.id,
+                "runId": job.agent_run_id,
+                "specDigest": run.as_ref()
+                    .filter(|run| run.job_id == job.id)
+                    .and_then(|run| run.spec_digest.as_ref()),
+                "status": job.status,
+                "host": job.agent_host,
+                "updatedAt": job.updated_at,
+                "writes": writes,
+            }),
+        ));
+    }
+    let total = jobs.len() + edits.len() + reviews.len();
+    items.extend(
+        edits
+            .into_iter()
+            .map(|receipt| (receipt.created_at.clone(), receipt.history())),
+    );
+    items.extend(
+        reviews
+            .into_iter()
+            .map(|receipt| (receipt.created_at.clone(), receipt.history())),
+    );
+    items.sort_by(|a, b| b.0.cmp(&a.0));
+    let items: Vec<_> = items.into_iter().take(20).map(|(_, item)| item).collect();
+    root.revalidate()?;
+    Ok(serde_json::json!({ "total": total, "items": items }))
 }
 impl Store {
     pub fn open(data_dir: &Path) -> Result<Self> {

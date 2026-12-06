@@ -1,6 +1,7 @@
 pub mod content;
 pub mod history;
 pub(crate) mod impact;
+pub(crate) mod legacy_recovery;
 pub mod lifecycle;
 pub(crate) mod materials;
 pub mod migration;
@@ -18,6 +19,7 @@ pub mod server;
 pub mod service;
 pub mod session;
 pub mod sources;
+pub(crate) mod spec_edit;
 pub(crate) mod sqlite;
 pub(crate) mod status;
 mod storage_maintenance;

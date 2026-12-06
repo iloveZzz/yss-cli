@@ -1,3 +1,4 @@
-# 历次发行（历史资料）
+# 最近两个版本
 
-本目录保留历史事实与当时方案，不是当前 CLI 的操作指令。旧命令、脚本、门禁、资格证据和保存计划要求均不得作为现役要求；当前入口见 [文档目录](../README.md)。
+- [YSS CLI 3.24.0 发布说明与安装包](https://github.com/iloveZzz/yss-cli/releases/tag/v3.24.0)
+- [YSS CLI 3.23.2 发布说明与安装包](https://github.com/iloveZzz/yss-cli/releases/tag/v3.23.2)

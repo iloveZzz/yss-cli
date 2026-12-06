@@ -22,6 +22,8 @@ pub(super) struct Reservation<'a> {
     pub started: &'a Cell<bool>,
 }
 
+pub(super) type RecordPlan<'a> = dyn FnMut(&str, &Sha256) -> Result<()> + 'a;
+
 pub fn apply(path: &Path, changes: ChangeSet, cancel: &Cancellation) -> Result<TransactionReport> {
     let mut operations = changes.operations;
     operations.push(changes.metadata);
@@ -33,6 +35,7 @@ pub fn apply(path: &Path, changes: ChangeSet, cancel: &Cancellation) -> Result<T
         false,
         cancel,
         &|| Ok(()),
+        None,
         None,
     )
 }
@@ -47,6 +50,7 @@ pub(super) fn apply_operations(
     cancel: &Cancellation,
     validate: &dyn Fn() -> Result<()>,
     reserved: Option<Reservation<'_>>,
+    record_plan: Option<&mut RecordPlan<'_>>,
 ) -> Result<TransactionReport> {
     cancel.check()?;
     #[cfg(not(windows))]
@@ -158,6 +162,11 @@ pub(super) fn apply_operations(
             "事务计划与已登记的内容不一致，未写入工程",
         ));
     }
+    let plan_digest = Sha256::of(&plan_bytes);
+    if let Some(record_plan) = record_plan {
+        cancel.check()?;
+        record_plan(&id, &plan_digest)?;
+    }
     let transactions = RelPath::new(".yss/transactions")?;
     if let Some(ticket) = &reserved {
         cancel.check()?;
@@ -199,7 +208,7 @@ pub(super) fn apply_operations(
         id: id.clone(),
         root: root.identity.clone(),
         directory,
-        plan_sha256: Sha256::of(&plan_bytes),
+        plan_sha256: plan_digest,
         private_files,
         private_directories,
     };

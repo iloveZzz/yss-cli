@@ -1,6 +1,6 @@
 # YSS CLI 使用与命令参考
 
-本指南适用于 Rust YSS CLI `3.24.0` 源码，正式产物以 GitHub Release 为准。`3.18.4` 更新工作台侧栏、项目规格列表与进展核验反馈。`3.18.3` 补充 Spec 生命周期状态查询、阶段确认与状态推荐，提供紧凑毛玻璃工作台、Pi 多工程授权和 GitLab CI 取证。`3.18.2` 支持 Pi 在所选原工程运行、按轮授权及排入后续任务，工作台在后台核对来源并分页查询。`3.18.1` 为命令参数与工作台进度请求提供可定位的错误提示，并将工单配置迁移为项目自有。`3.18.0` 支持 Pi 连续会话、按轮次审阅和接收成果，并在隔离续办中提供两侧材料版本。`3.17.1` 支持在工作台为本次 Pi Agent 新运行搜索和选择本机模型。`3.17.0` 统一工作台加载反馈，完善 Pi 配置目录与模型就绪检查，并在 Spec 详情标明关联资料仍采用的已确认版本。`3.16.1` 更新工作台输入聚焦以及内嵌模板原型示例；命令接口不变。`3.16.0` 按 Spec 的实际材料、检查范围和目标版本处理确认及交付，并补充 Pi 就绪诊断。`3.15.0` 修正技能安装状态，并完善失效答复复查和续办成果校验。`3.14.0` 更新 Spec 自动发现、已构建原型预览和 Pi 排队前的 Git 检查。`3.13.0` 在 macOS ARM64 切换到 Pi Agent 并更新执行会话。`3.12.0` 增加自动生命周期汇总和 `workbench progress` 上报入口。`3.11.0` 增加工作台工程维护、隔离运行、成果接收和备份恢复。`3.3.0` 新增 `scaffold frontend`。`3.2.0` 已支持 `frontend` Profile，构建时需使用对应模板。此前的 `3.1.4` 构建仅支持 `spec` 和 `backend`。先运行 `yss version` 和 `yss --help`，以实际命令、参数和内嵌模板为准。
+本指南适用于 Rust YSS CLI `3.24.0` 源码。先运行 `yss version` 和 `yss --help`，以实际命令、参数和内嵌模板为准。[发布说明与安装包](releases/README.md)
 
 ## 选择操作
 
@@ -497,3 +497,36 @@ yss workbench respond --spec-id <SpecID> --question-id OQ-02 --question-digest <
 运行中的工作台通过个人目录中私有 `session.json` 调用既有本地鉴权接口写入，保持单进程锁与 revision 校验；服务未运行才直接打开 Store。不要分享该会话文件。内容确认仅由工作台用户明确操作，绑定范围和产物摘要，不能从个人 Status=done 推断。
 
 这些能力从 3.4.1 起提供，未升级的旧版不会自动拥有；先以实际 `yss workbench --help` 核对。
+
+
+### 从独立 CLI 编辑 Spec 指定文件
+
+`workbench spec-edit` 从标准输入读取完整的新内容，适用于已采用 Spec 所属 Git 工作树中的已有 UTF-8 文本文件。文件上限为 16 KiB。传入工作台实际使用的数据目录时，在每条命令的 `workbench` 后加同一个 `--data-dir`。
+
+```sh
+yss workbench spec-edit --spec-id "$spec_id" --path docs/example.md --dry-run --json < revised.md
+yss workbench spec-edit --spec-id "$spec_id" --path docs/example.md \
+  --authorization "$reviewed_authorization" --request-id "$request_id" --json < revised.md
+yss workbench spec-runs --spec-id "$spec_id" --json
+```
+
+已知请求 ID 时，可用 `workbench spec-runs --spec-id "$spec_id" --request-id "$request_id" --json` 直接查询该轮。由 DSH 发起的本地编辑回执另外显示原生会话标识。提交响应丢失时先查原轮。事务结果仍待核对时，沿用同一轮并检查原工程的恢复状态。
+
+只读核对先用 `workbench spec-checkout --spec-id "$spec_id" --json` 取得采用版本和检出摘要。使用 `workbench spec-review --spec-id "$spec_id" --spec-digest "$spec_digest" --checkout-digest "$checkout_digest" --request-id "$request_id" --json` 核实二者仍相符，并为本地只读轮保存零写入回执。该命令只核实本机登记、版本和检出。独立 CLI 不发起模型请求。只读轮的请求 ID 无法提交编辑。
+
+`workbench project-list --json` 只读列出启用的登记工程。工程名称相同时，可按返回的工程 ID 和本机根目录区分，再用 `workbench query --entity spec --project <工程ID>` 查询对应规格。
+
+独立 CLI 提交结果未知且查询尚无记录时，可执行 `workbench spec-edit-resolve --spec-id "$spec_id" --request-id "$request_id" --json`。如果确认未受理，同一请求 ID 后续到达时会被拒绝。需要继续办理时，重新预览并为新一轮明确授权。
+
+`workbench recovery-inventory` 可在旧服务运行时查询工作台数据身份、在途或中断作业、原请求和队列状态。输出还列出已保存的桌面 Pi 草稿的编辑器标识。下面两条命令共用原数据目录。
+
+```sh
+yss workbench --data-dir "$original_data_dir" recovery-inventory --json
+yss workbench --data-dir "$original_data_dir" recover-desktop-draft --editor-id "$editor_id" --json
+```
+
+取回结果的 `entries` 保留该编辑器保存的 Pi 输入。Bot 草稿请从原工作台进入对应助手及会话取回。查询和取回只读，队列继续由原工作台管理。
+
+预览给出采用版本、当前检出、目标文件和前后内容。核对后，在第二条命令填入预览返回的 `authorization`，为本次提交分配一个稳定的请求 ID。变更目标、版本、检出、原文件或拟写内容时需重新预览。相同请求 ID 和授权用于查询原回执，未知结果保留待核对状态。提交需要拿到同一数据目录的写入锁，已有工作台服务持锁时可退出该服务后提交，历史查询可继续使用。
+
+DSH 插件通过同一数据目录读取本地编辑回执，显示本轮授权文件和已保存的前后内容。
