@@ -113,6 +113,11 @@ impl Command {
                 Some(WorkbenchCommand::Delivery { .. }) => "workbench.delivery",
                 Some(WorkbenchCommand::DeliveryFrozen { .. }) => "workbench.delivery-frozen",
                 Some(WorkbenchCommand::Triage { .. }) => "workbench.triage",
+                Some(WorkbenchCommand::Adopt { .. }) => "workbench.adopt",
+                Some(WorkbenchCommand::StorageUpgradeWal { .. }) => "workbench.storage-upgrade-wal",
+                Some(WorkbenchCommand::StorageDowngradeDelete) => {
+                    "workbench.storage-downgrade-delete"
+                }
                 Some(WorkbenchCommand::SpecEdit { .. }) => "workbench.spec-edit",
                 Some(WorkbenchCommand::SpecEditResolve { .. }) => "workbench.spec-edit-resolve",
                 Some(WorkbenchCommand::SpecReview { .. }) => "workbench.spec-review",
@@ -357,6 +362,26 @@ pub enum WorkbenchCommand {
         #[arg(long, help = "交付任务 ID")]
         delivery_id: String,
     },
+    #[command(about = "离线备份并接管旧版工作台 SQLite 数据目录")]
+    Adopt {
+        #[arg(long = "backup-dir", help = "独立的旧数据冷备目录（绝对路径）")]
+        backup_dir: PathBuf,
+        #[arg(
+            long = "carry-recovery-required",
+            help = "显式允许原样带入历史 recoveryRequired 作业，接管后在新工作台核实收口"
+        )]
+        carry_recovery_required: bool,
+    },
+    #[command(about = "停服将已接管的 Node.js 工作台 SQLite 升级至 v4 WAL 模式")]
+    StorageUpgradeWal {
+        #[arg(
+            long = "cold-backup",
+            help = "升级前独立 delete 冷备文件路径（绝对路径）"
+        )]
+        cold_backup: PathBuf,
+    },
+    #[command(about = "停服将 v4 WAL 工作台 SQLite 离线降级回 v3 delete 模式（无损保留数据）")]
+    StorageDowngradeDelete,
     #[command(
         about = "只读定位关联 Spec 的材料、报告和待处理项",
         after_help = WORKBENCH_IMPACT_HELP
@@ -1670,11 +1695,14 @@ fn dispatch<'a>(
                     | WorkbenchCommand::VerifierCredential { .. }
                     | WorkbenchCommand::Delivery { .. }
                     | WorkbenchCommand::DeliveryFrozen { .. }
-                    | WorkbenchCommand::Triage { .. },
+                    | WorkbenchCommand::Triage { .. }
+                    | WorkbenchCommand::Adopt { .. }
+                    | WorkbenchCommand::StorageUpgradeWal { .. }
+                    | WorkbenchCommand::StorageDowngradeDelete,
                 ) => {
                     return Err(YssError::new(
                         ErrorCode::NotReady,
-                        "该只读查询命令需要 Node.js 工作台运行时",
+                        "该工作台命令需要 Node.js 工作台运行时",
                     ));
                 }
                 Some(WorkbenchCommand::SpecStatus { spec_id }) => {
@@ -2155,6 +2183,7 @@ pub fn run(
             Some(command) => {
                 let name = command.name();
                 if let Command::Workbench(ref args) = command
+                    && !matches!(args.command, Some(WorkbenchCommand::Team(_)))
                     && crate::workbench::node_runtime::selected()
                 {
                     let raw_patch = !json
@@ -2180,33 +2209,19 @@ pub fn run(
                 } else if let Command::Workbench(ref args) = command
                     && args.command.is_none()
                 {
+                    let _ = assets;
                     let result = if json {
                         Err(YssError::new(
                             ErrorCode::Argument,
                             "持续服务不支持 --json；请使用 workbench snapshot --json",
                         ))
                     } else {
-                        crate::workbench::store::resolve_data_dir(args.data_dir.as_deref())
-                            .and_then(|data_dir| {
-                                crate::workbench::server::serve(
-                                    crate::workbench::server::ServeOptions {
-                                        data_dir,
-                                        port: args.port,
-                                        open_browser: !args.no_open,
-                                    },
-                                    assets,
-                                    bundle_bytes,
-                                    cancel,
-                                    err,
-                                )
-                            })
+                        Err(YssError::new(
+                            ErrorCode::NotReady,
+                            "旧 Rust 本地工作台 HTTP 服务端已退役；请使用含随包 Node.js 运行时的发行版或配置 YSS_WORKBENCH_NODE_ROOT",
+                        ))
                     };
-                    (
-                        name,
-                        result.map(|()| Report::Help {
-                            help: String::new(),
-                        }),
-                    )
+                    (name, result)
                 } else {
                     (name, dispatch(command, bundle_bytes, build, cancel))
                 }

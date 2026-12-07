@@ -6,7 +6,7 @@ import { defaultWorkbenchDirectory } from './paths.js'
 import { errorBody, opaqueId, WorkbenchError } from './protocol.js'
 import { startServer } from './server.js'
 import { startTeamServer } from './team/server.js'
-import { adoptLegacy, newId, parseJson } from './store.js'
+import { adoptLegacy, downgradeToDelete, newId, parseJson, upgradeToWal } from './store.js'
 
 const build = createRequire(import.meta.url)('../package.json') as { version: string }
 const help = [
@@ -26,7 +26,9 @@ const help = [
   'team-artifact [--data-dir <目录>] --project <项目 ID> --digest <SHA-256>',
   'team-submit [--data-dir <目录>] --project <项目 ID> --spec-id <团队 Spec ID> --operation-id <操作 ID>',
   'command [--data-dir <目录>]     从标准输入读取工作台命令 JSON',
-  'adopt --data-dir <旧目录> --backup-dir <新备份目录>',
+  'adopt --data-dir <旧目录> --backup-dir <新备份目录> [--carry-recovery-required]',
+  'storage-upgrade-wal --data-dir <目录> --cold-backup <冷备文件路径>',
+  'storage-downgrade-delete --data-dir <目录>',
 ].join('\n')
 
 function format(command: string, status: 'ok' | 'error', result: unknown, error: unknown): string {
@@ -54,7 +56,8 @@ async function run(command: string, args: string[]) {
     args,
     options: {
       'data-dir': { type: 'string' }, assets: { type: 'string' }, port: { type: 'string' },
-      'team-config': { type: 'string' }, 'backup-dir': { type: 'string' }, 'parent-stream': { type: 'boolean' }, help: { type: 'boolean' },
+      'team-config': { type: 'string' }, 'backup-dir': { type: 'string' }, 'cold-backup': { type: 'string' },
+      'carry-recovery-required': { type: 'boolean' }, 'parent-stream': { type: 'boolean' }, help: { type: 'boolean' },
       initialize: { type: 'boolean' }, 'expect-database': { type: 'string' },
       'expect-instance': { type: 'string' },
       root: { type: 'string' }, source: { type: 'string' }, 'spec-id': { type: 'string' },
@@ -75,7 +78,7 @@ async function run(command: string, args: string[]) {
   if (command === '--version') return process.stdout.write(build.version + '\n')
   const requestedDirectory = values['data-dir']
   if ((requestedDirectory !== undefined && !isAbsolute(requestedDirectory)) ||
-      (command === 'adopt' && requestedDirectory === undefined)) {
+      (['adopt', 'storage-upgrade-wal', 'storage-downgrade-delete'].includes(command) && requestedDirectory === undefined)) {
     throw new WorkbenchError('INVALID_INPUT', '请提供工作台数据目录的绝对路径。')
   }
   const dataDir = requestedDirectory ?? defaultWorkbenchDirectory()
@@ -111,8 +114,19 @@ async function run(command: string, args: string[]) {
   }
   if (command === 'adopt') {
     if (!values['backup-dir']) throw new WorkbenchError('INVALID_INPUT', '请提供独立的旧数据备份目录。')
-    const state = await adoptLegacy(dataDir, values['backup-dir'])
+    const state = await adoptLegacy(dataDir, values['backup-dir'], {
+      carryRecoveryRequired: values['carry-recovery-required'] === true,
+    })
     return process.stdout.write(format('workbench.adopt', 'ok', state, null) + '\n')
+  }
+  if (command === 'storage-upgrade-wal') {
+    if (!values['cold-backup']) throw new WorkbenchError('INVALID_INPUT', '请提供升级前独立冷备文件路径。')
+    const state = await upgradeToWal(dataDir, values['cold-backup'])
+    return process.stdout.write(format('workbench.storage-upgrade-wal', 'ok', state, null) + '\n')
+  }
+  if (command === 'storage-downgrade-delete') {
+    const state = await downgradeToDelete(dataDir)
+    return process.stdout.write(format('workbench.storage-downgrade-delete', 'ok', state, null) + '\n')
   }
   const session = await connect(dataDir)
   const expectedInstance = opaqueId.optional().parse(values['expect-instance'])

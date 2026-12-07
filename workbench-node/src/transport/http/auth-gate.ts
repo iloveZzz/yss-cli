@@ -11,6 +11,7 @@ const SECURITY_CSP = [
 ].join('; ')
 
 const OWNER_ONLY_PATH = /^\/(dsh-view\/(grant|take|close|notices|draft-links)|local-view\/(grant|take)|spec-review|dsh-proposal)$/
+const LOCAL_ADMIN_PATH = /^\/(backups|restore-preview|restore|storage\/maintain|jobs\/[A-Za-z0-9_.:-]+\/resolve-recovery)$/
 
 const DSH_READONLY_EXACT_PATHS = new Set([
   '/snapshot',
@@ -126,8 +127,8 @@ export function apiAuthGateMiddleware(ctx: ServerContext): RequestHandler {
     }
     if (request.path === '/dsh-view/handoff' && request.method === 'POST') return next()
     if (!view.readOnly) {
-      if (!ownerOnlyPath && !request.path.startsWith('/desktop/')) return next()
-      return next(new WorkbenchError('FORBIDDEN', '此操作须从工作台的启动入口或桌面服务连接办理。', 403))
+      if (!ownerOnlyPath && !LOCAL_ADMIN_PATH.test(request.path) && !request.path.startsWith('/desktop/')) return next()
+      return next(new WorkbenchError('FORBIDDEN', '此操作须从工作台的本地桌面或浏览器入口办理。', 403))
     }
     if (readOnly && isDshReadOnlyAllowed(request.path)) return next()
     return next(new WorkbenchError('FORBIDDEN', '这个 DSH 候选会话仅供查阅。', 403))

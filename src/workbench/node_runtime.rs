@@ -606,6 +606,40 @@ pub(crate) fn execute(
         return Ok(None);
     };
 
+    // Offline storage administration commands acquire the directory lock directly without booting the HTTP service.
+    match command {
+        WorkbenchCommand::Adopt {
+            backup_dir,
+            carry_recovery_required,
+        } => {
+            let mut flags = vec![
+                OsString::from("--backup-dir"),
+                crate::fs::absolute(backup_dir)?.into_os_string(),
+            ];
+            if *carry_recovery_required {
+                flags.push("--carry-recovery-required".into());
+            }
+            return runtime
+                .call("adopt", &directory, &flags, None, cancel)
+                .map(Some);
+        }
+        WorkbenchCommand::StorageUpgradeWal { cold_backup } => {
+            let flags = vec![
+                OsString::from("--cold-backup"),
+                crate::fs::absolute(cold_backup)?.into_os_string(),
+            ];
+            return runtime
+                .call("storage-upgrade-wal", &directory, &flags, None, cancel)
+                .map(Some);
+        }
+        WorkbenchCommand::StorageDowngradeDelete => {
+            return runtime
+                .call("storage-downgrade-delete", &directory, &[], None, cancel)
+                .map(Some);
+        }
+        _ => {}
+    }
+
     let mut input = None;
     let (operation, flags) = match command {
         WorkbenchCommand::Snapshot => ("snapshot", vec![]),
