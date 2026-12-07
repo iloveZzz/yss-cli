@@ -125,7 +125,7 @@ const footerText = computed(() => {
   if (showingPrevious.value) return `显示上次读取的结果 · 本次${coverage}`
   if (busy.value) return total.value
     ? `已确认 ${total.value} 条 · ${coverage}`
-    : `正在读取合并请求 · ${coverage}`
+    : `正在读取 PR/MR · ${coverage}`
   if (hasMore.value) {
     return queryValue.value
       ? `已确认 ${total.value} 条，仍有历史分页待搜索 · ${coverage}`
@@ -149,17 +149,17 @@ const emptyDescription = computed(() => {
     if (projectId.value) return '所选工程暂无可浏览的仓库。可在仓库来源中查看配置。'
     return sources.value?.projects.length
       ? '查看仓库来源，核对已登记工程和远端配置。'
-      : '在「产品工程」登记并启用工程后，即可浏览合并请求。'
+      : '在「产品工程」登记并启用工程后，即可浏览 PR/MR。'
   }
   if (exactQuery.value && exactQuery.value.number === undefined) return '请输入有效的正整数编号。'
   if (queryPlatform.value && selectedScope.value.length && !scope.value.length)
     return `已选范围内没有 ${platformLabels[queryPlatform.value]} 仓库。`
   if (issues.value.length) return '受影响的仓库恢复读取后，结果可能增加。'
   if (hasMore.value) {
-    return hasKnownMatches.value ? '继续读取其余仓库后可查看已发现的结果。' : '继续读取可查找更早的合并请求。'
+    return hasKnownMatches.value ? '继续读取其余仓库后可查看已发现的结果。' : '继续读取可查找更早的 PR/MR。'
   }
   if (unknownStatus.value && activeTab.value !== 'all') return '部分请求的状态暂不可用，可在「全部」中查看。'
-  return hasFilters.value ? '可调整搜索词或筛选条件。' : '可切换状态查看其他合并请求。'
+  return hasFilters.value ? '可调整搜索词或筛选条件。' : '可切换状态查看其他 PR/MR。'
 })
 
 async function refreshSources() {
@@ -319,7 +319,7 @@ const pageActionsInToolbar = useDshPageActions(() => [
   <template v-if="!expired">
     <header class="page-heading requests-heading">
       <div>
-        <WorkbenchBreadcrumb ref="heading" title="合并请求" />
+        <WorkbenchBreadcrumb ref="heading" title="PR/MR" />
         <p v-if="sources || projectId" class="muted request-scope">
           <span v-if="projectId">{{ projectName || '所选工程' }}</span>
           <span v-if="sources">已纳入 {{ included.length }} 个仓库</span>
@@ -342,12 +342,12 @@ const pageActionsInToolbar = useDshPageActions(() => [
       @update:model-value="value => { if (tabs.some(tab => tab.value === value)) activeTab = value as MergeRequestTab }"
     >
       <div class="request-controls">
-        <TabsList aria-label="合并请求状态" class="request-tabs" moving-indicator>
+        <TabsList aria-label="PR/MR 状态" class="request-tabs" moving-indicator>
           <TabsTrigger v-for="tab in tabs" :key="tab.value" :value="tab.value">
             {{ tab.label }}<span v-if="!sourcesLoading && counts?.[tab.value] !== undefined" class="tab-count">{{ counts[tab.value] }}<span class="sr-only"> 条</span></span>
           </TabsTrigger>
         </TabsList>
-        <div class="request-filters" role="search" aria-label="筛选合并请求">
+        <div class="request-filters" role="search" aria-label="筛选 PR/MR">
           <div class="search-field">
             <label for="merge-request-search" class="sr-only">搜索标题或编号</label>
             <Search class="search-icon" aria-hidden="true" />
@@ -389,7 +389,7 @@ const pageActionsInToolbar = useDshPageActions(() => [
           </AlertDescription>
         </Alert>
 
-        <div ref="results" class="requests-results" role="region" aria-label="合并请求结果" :aria-busy="pageBusy && !rows.length" tabindex="-1">
+        <div ref="results" class="requests-results" role="region" aria-label="PR/MR 结果" :aria-busy="pageBusy && !rows.length" tabindex="-1">
           <MergeRequestTable v-if="rows.length" :rows="rows" :namesakes="namesakes" @open="openRequest" />
           <LoadingSkeleton v-else-if="pageBusy" variant="table" :rows="5" />
           <Empty v-else class="requests-empty">
@@ -425,7 +425,7 @@ const pageActionsInToolbar = useDshPageActions(() => [
             <Button v-if="hasMore" type="button" variant="outline" :aria-disabled="pageBusy" @click="!pageBusy && readWithFocus($event, continueReading)">
               {{ queryValue ? '继续搜索' : '继续读取' }}
             </Button>
-            <nav v-if="pages > 1" class="pagination" aria-label="合并请求分页">
+            <nav v-if="pages > 1" class="pagination" aria-label="PR/MR 分页">
               <Button type="button" variant="outline" size="icon" :aria-disabled="page <= 1" aria-label="上一页" @click="changePage(-1)"><ChevronLeft aria-hidden="true" /></Button>
               <span>{{ page }}<template v-if="counts?.[activeTab] !== undefined"> / {{ pages }}</template> 页</span>
               <Button type="button" variant="outline" size="icon" :aria-disabled="page >= pages" aria-label="下一页" @click="changePage(1)"><ChevronRight aria-hidden="true" /></Button>

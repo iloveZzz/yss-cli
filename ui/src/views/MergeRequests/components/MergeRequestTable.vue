@@ -14,7 +14,7 @@ const emit = defineEmits<{ open: [row: MergeRequestRow, event: MouseEvent] }>()
 <template>
   <div class="requests-table-wrap">
     <Table class="requests-table" role="table">
-      <TableCaption class="sr-only">合并请求列表</TableCaption>
+      <TableCaption class="sr-only">PR/MR 列表</TableCaption>
       <TableHeader role="rowgroup" class="requests-table-head">
         <TableRow role="row">
           <TableHead scope="col" role="columnheader" class="heading-title">标题</TableHead>

@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { z } from 'zod'
 import { digest, opaqueId, WorkbenchError } from './protocol.js'
 import { newId } from './store.js'
@@ -13,15 +14,18 @@ const handoff = z.object({ specId: opaqueId, sessionId: z.string().min(1).max(25
 type Handoff = z.infer<typeof handoff>
 
 type Ticket = { until: number } & (
-  { kind: 'local', route?: string } | { kind: 'dsh', bridge: string, specId: string | null }
+  { kind: 'local', route?: string }
+  | { kind: 'dsh', bridge: string, specId: string | null, jobId: string | null, readOnly: boolean }
 )
 type View = { until: number } & (
-  { kind: 'local' } | { kind: 'dsh', bridge: string, pending?: Handoff }
+  { kind: 'local', readOnly: false }
+  | { kind: 'dsh', bridge: string, readOnly: boolean, pending?: Handoff }
 )
 
 export class WorkbenchViews {
   private readonly tickets = new Map<string, Ticket>()
   private readonly views = new Map<string, View>()
+  private readonly changed = new EventEmitter().setMaxListeners(0)
 
   private expire() {
     const now = performance.now()
@@ -48,10 +52,10 @@ export class WorkbenchViews {
     return { grant: this.reserve({ kind: 'local', route, until: performance.now() + ticketDuration }) }
   }
 
-  issueDsh(origin: string, specId: string | null) {
+  issueDsh(origin: string, specId: string | null, jobId: string | null = null, readOnly = false) {
     const bridge = newId()
-    const id = this.reserve({ kind: 'dsh', bridge, specId, until: performance.now() + ticketDuration })
-    return { url: `${origin}/#dsh=${id}`, bridge }
+    const id = this.reserve({ kind: 'dsh', bridge, specId, jobId, readOnly, until: performance.now() + ticketDuration })
+    return { url: `${origin}/#dsh=${id}`, bridge, draftLinks: true, readOnly }
   }
 
   open(input: unknown, kind: Ticket['kind']) {
@@ -63,34 +67,81 @@ export class WorkbenchViews {
     const token = randomBytes(32).toString('hex')
     const until = performance.now() + viewDuration
     if (ticket.kind === 'local') {
-      this.views.set(`Bearer ${token}`, { until, kind: 'local' })
+      this.views.set(`Bearer ${token}`, { until, kind: 'local', readOnly: false })
       return { token, route: ticket.route }
     }
-    this.views.set(`Bearer ${token}`, { until, kind: 'dsh', bridge: ticket.bridge })
-    return { token, specId: ticket.specId, jobId: null }
+    this.views.set(`Bearer ${token}`, { until, kind: 'dsh', bridge: ticket.bridge, readOnly: ticket.readOnly })
+    return { token, specId: ticket.specId, jobId: ticket.jobId, readOnly: ticket.readOnly }
+  }
+
+  describe(authorization: string | undefined): { kind: 'local' | 'dsh', readOnly: boolean } | undefined {
+    this.expire()
+    if (authorization === undefined) return undefined
+    const view = this.views.get(authorization)
+    return view ? { kind: view.kind, readOnly: view.readOnly } : undefined
   }
 
   kind(authorization: string | undefined) {
-    this.expire()
-    return authorization === undefined ? undefined : this.views.get(authorization)?.kind
+    return this.describe(authorization)?.kind
   }
 
-  handoff(authorization: string, input: unknown, checkSpec: (id: string) => void) {
+  handoff(authorization: string, input: unknown, checkSpec: (id: string, sessionId?: string | null) => void) {
     const view = this.views.get(authorization)
     if (view?.kind !== 'dsh') throw new WorkbenchError('SESSION_EXPIRED', 'DSH 工作台会话已过期。', 401)
     const request = handoff.parse(input)
-    checkSpec(request.specId)
+    checkSpec(request.specId, request.sessionId)
     if (view.pending) throw new WorkbenchError('CONFLICT', 'DSH 尚在处理上一次打开请求。', 409)
     view.pending = request
+    this.changed.emit('change')
     return { submitted: true }
   }
 
-  take(bridge: string) {
+  take(bridge: string): { specId: string | null, sessionId?: string | null, inactive?: boolean } {
     this.expire()
     const view = Array.from(this.views.values()).find(entry => entry.kind === 'dsh' && entry.bridge === bridge)
-    if (view?.kind !== 'dsh') return { specId: null }
-    const request = view.pending
-    delete view.pending
-    return request ?? { specId: null }
+    if (view?.kind === 'dsh') {
+      const request = view.pending
+      delete view.pending
+      return request ?? { specId: null }
+    }
+    if (bridge === '' || Array.from(this.tickets.values()).some(entry => entry.kind === 'dsh' && entry.bridge === bridge)) {
+      return { specId: null }
+    }
+    return { specId: null, inactive: true }
+  }
+
+  async takeWait(bridge: string, signal?: AbortSignal, timeoutMs = 12_000) {
+    const deadline = performance.now() + timeoutMs
+    while (true) {
+      const status = this.take(bridge)
+      if (bridge === '' || status.specId !== null || status.inactive === true || signal?.aborted) {
+        return status
+      }
+      const remaining = Math.floor(deadline - performance.now())
+      if (remaining <= 0) return status
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(done, remaining)
+        function done() {
+          clearTimeout(timer)
+          changed.off('change', done)
+          signal?.removeEventListener('abort', done)
+          resolve()
+        }
+        const changed = this.changed
+        changed.once('change', done)
+        signal?.addEventListener('abort', done, { once: true })
+      })
+    }
+  }
+
+  close(bridge: string) {
+    for (const [ticket, entry] of this.tickets) {
+      if (entry.kind === 'dsh' && entry.bridge === bridge) this.tickets.delete(ticket)
+    }
+    for (const [token, entry] of this.views) {
+      if (entry.kind === 'dsh' && entry.bridge === bridge) this.views.delete(token)
+    }
+    this.changed.emit('change')
+    return { closed: true }
   }
 }

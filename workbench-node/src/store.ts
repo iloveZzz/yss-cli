@@ -145,7 +145,7 @@ function legacyReceipt(receipt: ModelRow): MutationReceipt {
 }
 
 type Table = 'projects' | 'specs' | 'tasks' | 'stage_records' | 'saved_views' | 'question_responses' | 'confirmations' | 'history'
-type AppTable = 'projects' | 'specs'
+type AppTable = 'projects' | 'specs' | 'confirmations'
 type HeldLock = ReturnType<typeof acquireDirectoryLock>
 
 export class WorkbenchStore {
@@ -265,11 +265,47 @@ export class WorkbenchStore {
       ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`).run(record.id, JSON.stringify(record), record.projectId)
   }
 
+  saveStageRecord(record: ModelRow & { specId: string, stage: string }): void {
+    this.db.prepare(`INSERT INTO stage_records (spec_id,stage,position,payload)
+      VALUES (?,?,COALESCE((SELECT MAX(position)+1 FROM stage_records),0),?)
+      ON CONFLICT(spec_id,stage) DO UPDATE SET payload=excluded.payload`).run(record.specId, record.stage, JSON.stringify(record))
+  }
+
+  saveQuestionResponse(record: ModelRow & { id: string, specId: string }): void {
+    this.db.prepare(`INSERT INTO question_responses (id,spec_id,position,payload)
+      VALUES (?,?,COALESCE((SELECT MAX(position)+1 FROM question_responses),0),?)`)
+      .run(record.id, record.specId, JSON.stringify(record))
+  }
+
+  saveConfirmation(record: ModelRow & { id: string, specId: string }): void {
+    this.db.prepare(`INSERT INTO confirmations (id,spec_id,position,payload)
+      VALUES (?,?,COALESCE((SELECT MAX(position)+1 FROM confirmations),0),?)`)
+      .run(record.id, record.specId, JSON.stringify(record))
+  }
+
+  storeArtifactBlob(hash: string, bytes: Uint8Array): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
+    if (sha256(bytes) !== hash) throw new WorkbenchError('RECOVERY_REQUIRED', '规格材料摘要不一致。', 409)
+    const result = this.db.prepare('INSERT OR IGNORE INTO artifact_blobs (sha256,bytes) VALUES (?,?)').run(hash, bytes)
+    if (Number(result.changes) === 0) this.readArtifactBlob(hash, bytes.length)
+  }
+
+  readArtifactBlob(hash: string, size?: number): Uint8Array {
+    const row = this.db.prepare('SELECT bytes FROM artifact_blobs WHERE sha256=?').get(digest.parse(hash))
+    if (!(row?.bytes instanceof Uint8Array) || (size !== undefined && row.bytes.byteLength !== size) || sha256(row.bytes) !== hash)
+      throw new WorkbenchError('RECOVERY_REQUIRED', '确认版本文件缺失或摘要不一致。', 409)
+    return row.bytes
+  }
+
   appendHistory(payload: ModelRow): void {
     this.db.prepare('INSERT INTO history (position,payload) SELECT COALESCE(MAX(position)+1,0),? FROM history').run(JSON.stringify(payload))
   }
 
-  extensionRows(kind: string, property?: '$.specId' | '$.basis.specId' | '$.requestId', value?: string): ModelRow[] {
+  extensionRows(
+    kind: string,
+    property?: '$.specId' | '$.basis.specId' | '$.requestId' | '$.bot.conversationId' | '$.agentSelection.deliveryId',
+    value?: string,
+  ): ModelRow[] {
     const statement = property
       ? this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload,?)=? ORDER BY id')
       : this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? ORDER BY id')
@@ -281,20 +317,188 @@ export class WorkbenchStore {
     return row ? object(row.payload) : null
   }
 
+  hasExtension(kind: string, id: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM workbench_records WHERE kind=? AND id=?').get(kind, id)
+  }
+
   saveExtension(kind: string, id: string, payload: ModelRow | (() => ModelRow)): ModelRow {
+    return this.changeExtension(() => {
+      const record = typeof payload === 'function' ? payload() : payload
+      this.writeExtension(kind, id, record)
+      return { record, changed: true }
+    })
+  }
+
+  writeExtension(kind: string, id: string, payload: ModelRow): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
+    this.db.prepare(`INSERT INTO workbench_records (kind,id,payload) VALUES (?,?,?)
+      ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload`).run(kind, id, JSON.stringify(payload))
+  }
+
+  appendJobEvent(id: string, kind: string, payload: ModelRow, at: string): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
+    this.db.prepare('INSERT INTO job_events (job_id,kind,payload,created_at) VALUES (?,?,?,?)')
+      .run(id, kind, JSON.stringify(payload), at)
+  }
+
+  deleteExtension(kind: string, id: string): boolean {
+    return this.changeExtension(() => {
+      const deleted = this.deleteExtensionInTx(kind, id)
+      return { record: deleted, changed: deleted }
+    })
+  }
+
+  deleteExtensionInTx(kind: string, id: string): boolean {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
+    const result = this.db.prepare('DELETE FROM workbench_records WHERE kind=? AND id=?').run(kind, id)
+    return Number(result.changes) > 0
+  }
+
+  commitEffects(effects: {
+    records?: Array<{ kind: string, id: string, payload: ModelRow | null }>
+    blobs?: Array<{ sha256: string, bytes: Uint8Array }>
+    events?: Array<{ jobId: string, kind: string, payload: ModelRow, createdAt: string }>
+  }): void {
+    this.changeExtension(() => {
+      let changed = false
+      const insertBlob = this.db.prepare('INSERT OR IGNORE INTO artifact_blobs (sha256, bytes) VALUES (?, ?)')
+      for (const blob of effects.blobs ?? []) {
+        const expected = digest.parse(blob.sha256)
+        if (sha256(blob.bytes) !== expected) {
+          throw new WorkbenchError('UNSUPPORTED_FORMAT', '制品内容摘要与校验值不一致。')
+        }
+        const inserted = insertBlob.run(expected, blob.bytes)
+        if (Number(inserted.changes) > 0) changed = true
+      }
+      for (const rec of effects.records ?? []) {
+        if (rec.payload === null) {
+          if (this.deleteExtensionInTx(rec.kind, rec.id)) changed = true
+        } else {
+          this.writeExtension(rec.kind, rec.id, rec.payload)
+          changed = true
+        }
+      }
+      for (const evt of effects.events ?? []) {
+        this.appendJobEvent(evt.jobId, evt.kind, evt.payload, evt.createdAt)
+      }
+      return { record: undefined, changed }
+    })
+  }
+
+  jobByRequest(requestId: string): ModelRow | null {
+    return this.extensionRows('job', '$.requestId', requestId)[0] ?? null
+  }
+
+  lastEventId(jobId: string): number {
+    this.assertCurrent()
+    const row = this.db.prepare('SELECT COALESCE(MAX(id),0) AS last_id FROM job_events WHERE job_id=?').get(jobId)
+    return integer(row?.last_id ?? 0)
+  }
+
+  eventsThrough(jobId: string, after: number, through = Number.MAX_SAFE_INTEGER) {
+    this.assertCurrent()
+    const rows = this.db.prepare(
+      'SELECT id,kind,payload,created_at FROM job_events WHERE job_id=? AND id>? AND id<=? ORDER BY id LIMIT 200',
+    ).all(jobId, after, through)
+    return rows.map(row => ({
+      id: integer(row.id),
+      jobId,
+      kind: String(row.kind),
+      payload: object(row.payload),
+      createdAt: String(row.created_at),
+    }))
+  }
+
+  fileActivityEvents(jobId: string): Array<{ kind: string, payload: ModelRow }> {
+    this.assertCurrent()
+    const rows = this.db.prepare(
+      "SELECT kind,payload FROM job_events WHERE job_id=? AND kind IN ('agentFileRead','agentFileWritten','agentFileWriteFailed') ORDER BY id",
+    ).all(jobId)
+    return rows.map(row => ({
+      kind: String(row.kind),
+      payload: object(row.payload),
+    }))
+  }
+
+  private changeExtension<T>(apply: () => { record: T, changed: boolean }): T {
     this.assertCurrent()
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      const record = typeof payload === 'function' ? payload() : payload
-      this.db.prepare(`INSERT INTO workbench_records (kind,id,payload) VALUES (?,?,?)
-        ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload`).run(kind, id, JSON.stringify(record))
-      this.db.prepare('UPDATE workbench_meta SET revision=? WHERE id=1').run(integer(this.revision() + 1))
+      const { record, changed } = apply()
+      if (changed) this.db.prepare('UPDATE workbench_meta SET revision=? WHERE id=1').run(integer(this.revision() + 1))
       this.assertCurrent()
       this.db.exec('COMMIT')
       return record
     } catch (error) {
       if (this.db.isTransaction) this.db.exec('ROLLBACK')
       throw error
+    }
+  }
+
+  storageUsage() {
+    this.assertCurrent()
+    const metrics = this.db.prepare(`SELECT
+      (SELECT COALESCE(SUM(length(bytes)),0) FROM artifact_blobs) AS blobBytes,
+      (SELECT COALESCE(SUM(length(payload)),0) FROM workbench_records) AS recordBytes,
+      (SELECT COALESCE(SUM(length(payload)),0) FROM job_events) AS eventBytes`).get()
+    const page = integer(this.db.prepare('PRAGMA page_size').get()?.page_size)
+    const free = integer(this.db.prepare('PRAGMA freelist_count').get()?.freelist_count)
+    return {
+      databaseBytes: lstatSync(join(this.directory, databaseName)).size,
+      freePageBytes: page * free,
+      storage: { schemaVersion: dataVersion, blobBytes: integer(metrics?.blobBytes),
+        recordBytes: integer(metrics?.recordBytes), eventBytes: integer(metrics?.eventBytes) },
+    }
+  }
+
+  storagePreview(cutoff?: string) {
+    this.assertCurrent()
+    this.db.exec(`CREATE TEMP TABLE storage_preview_keys(kind TEXT, key TEXT, bytes INTEGER, PRIMARY KEY(kind,key));
+      CREATE TEMP TABLE storage_preview_events(id INTEGER PRIMARY KEY, job_id TEXT, bytes INTEGER);`)
+    try {
+      if (cutoff) {
+        this.db.prepare(`INSERT INTO temp.storage_preview_events
+          SELECT event.id,event.job_id,length(CAST(event.payload AS BLOB))
+          FROM main.job_events event JOIN main.workbench_records job ON job.kind='job' AND job.id=event.job_id
+          WHERE json_extract(job.payload,'$.status') IN ('completed','failed','canceled','interrupted')
+            AND julianday(json_extract(job.payload,'$.updatedAt'))<julianday(?)
+            AND event.kind IN ('item/commandExecution/outputDelta','item/piReasoning/delta')`).run(cutoff)
+      } else {
+        this.db.exec(`INSERT INTO temp.storage_preview_keys
+          SELECT DISTINCT 'job',event.job_id,0 FROM main.job_events event
+          WHERE NOT EXISTS(SELECT 1 FROM main.workbench_records WHERE kind='job' AND id=event.job_id);
+          INSERT INTO temp.storage_preview_keys SELECT 'blob',sha256,length(bytes) FROM main.artifact_blobs;
+          DELETE FROM temp.storage_preview_keys WHERE key IN (SELECT id FROM main.workbench_records);`)
+        const retain = (table: string, column: string, predicate = '1') => {
+          this.db.exec(`DELETE FROM temp.storage_preview_keys WHERE (kind,key) IN (
+            SELECT candidate.kind,candidate.key FROM main.${table} source CROSS JOIN json_tree(source.${column}) field
+            JOIN temp.storage_preview_keys candidate ON (field.type='text' AND field.atom=candidate.key) OR field.key=candidate.key
+            WHERE ${predicate})`)
+        }
+        for (const table of ['workbench_records', 'projects', 'specs', 'tasks', 'stage_records', 'saved_views',
+          'question_responses', 'confirmations', 'history']) retain(table, 'payload')
+        retain('node_receipts', 'result')
+        retain('job_events', 'payload', "candidate.kind='job' AND candidate.key<>source.job_id")
+        this.db.exec(`INSERT INTO temp.storage_preview_events
+          SELECT event.id,event.job_id,length(CAST(event.payload AS BLOB))
+          FROM temp.storage_preview_keys candidate JOIN main.job_events event ON event.job_id=candidate.key
+          WHERE candidate.kind='job';
+          DELETE FROM temp.storage_preview_keys WHERE kind='job';`)
+        retain('job_events', 'payload', 'NOT EXISTS(SELECT 1 FROM temp.storage_preview_events WHERE id=source.id)')
+      }
+      const proof = createHash('sha256').update(JSON.stringify([this.databaseId, cutoff ?? 'reclaim']))
+      for (const row of this.db.prepare('SELECT id,job_id,bytes FROM temp.storage_preview_events ORDER BY id').iterate())
+        proof.update(JSON.stringify(row))
+      for (const row of this.db.prepare('SELECT key,bytes FROM temp.storage_preview_keys ORDER BY key').iterate())
+        proof.update(JSON.stringify(row))
+      const totals = this.db.prepare(`SELECT count(DISTINCT job_id) AS jobs,count(*) AS events,
+        COALESCE(sum(bytes),0) AS eventBytes FROM temp.storage_preview_events`).get()
+      const blobs = this.db.prepare(`SELECT count(*) AS blobs,COALESCE(sum(bytes),0) AS blobBytes
+        FROM temp.storage_preview_keys`).get()
+      const { databaseBytes, freePageBytes } = this.storageUsage()
+      return { previewDigest: proof.digest('hex'), databaseBytes, freePageBytes, ...totals, ...blobs }
+    } finally {
+      this.db.exec('DROP TABLE IF EXISTS temp.storage_preview_keys; DROP TABLE IF EXISTS temp.storage_preview_events;')
     }
   }
 
@@ -305,6 +509,51 @@ export class WorkbenchStore {
       id: integer(item.id), jobId: item.job_id, kind: item.kind, payload: parseJson(String(item.payload)), createdAt: item.created_at,
     }))
     return { items, hasMore: rows.length > items.length, nextAfter: items.at(-1)?.id ?? after }
+  }
+
+  firstJobEventPayload(id: string, kind: string): ModelRow | null {
+    const row = this.db.prepare('SELECT payload FROM job_events WHERE job_id=? AND kind=? ORDER BY id LIMIT 1').get(id, kind)
+    return row ? object(row.payload) : null
+  }
+
+  desktopNotificationCursor(): number {
+    this.assertCurrent()
+    const row = this.db.prepare('SELECT COALESCE(MAX(id),0) AS cursor FROM job_events').get()
+    return integer(row?.cursor ?? 0)
+  }
+
+  desktopNotificationPage(after: number) {
+    this.assertCurrent()
+    if (!Number.isSafeInteger(after) || after < 0) {
+      throw new WorkbenchError('INVALID_INPUT', '作业事件游标无效。')
+    }
+    const rows = this.db.prepare(`SELECT e.id, e.job_id, e.kind,
+      CASE WHEN json_type(j.payload,'$.title')='text'
+           THEN substr(json_extract(j.payload,'$.title'),1,120)
+           ELSE '工作台作业' END AS title,
+      CASE WHEN json_type(e.payload,'$.requestId')='text'
+                AND length(json_extract(e.payload,'$.requestId'))<=128
+           THEN json_extract(e.payload,'$.requestId') ELSE NULL END AS request_id,
+      CASE WHEN json_type(e.payload,'$.status')='text'
+                AND length(json_extract(e.payload,'$.status'))<=64
+           THEN json_extract(e.payload,'$.status') ELSE NULL END AS status
+      FROM job_events e
+      LEFT JOIN workbench_records j ON j.kind='job' AND j.id=e.job_id
+      WHERE e.id>? AND e.kind IN ('inputRequested','finished')
+      ORDER BY e.id LIMIT 201`).all(after)
+    const hasMore = rows.length > 200
+    const items = rows.slice(0, 200).map(item => ({
+      id: integer(item.id),
+      jobId: String(item.job_id),
+      kind: String(item.kind),
+      title: String(item.title ?? '工作台作业'),
+      requestId: typeof item.request_id === 'string' ? item.request_id : null,
+      status: typeof item.status === 'string' ? item.status : null,
+    }))
+    const nextAfter = hasMore
+      ? (items.at(-1)?.id ?? after)
+      : Math.max(after, this.desktopNotificationCursor())
+    return { items, nextAfter, hasMore }
   }
 
   mutationReceipt(id: string): MutationReceipt | null {

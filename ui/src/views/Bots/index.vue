@@ -13,7 +13,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
-import { dshWorkbenchView, errorMessage } from '@/services/workbench'
+import { errorMessage } from '@/services/workbench'
 import { agentHostLabels, type PiModel } from '@/services/workbench-platform'
 import {
   assistantLabel, botProfiles, defaultBotHost, dismissBotAttention, getBotArchiveImpact, getBotAttention,
@@ -608,7 +608,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         </div>
       </div>
       <div v-if="catalog || creationReceipt" class="bot-top-actions">
-        <Button v-if="dshWorkbenchView" variant="outline" size="sm" as-child>
+        <Button variant="outline" size="sm" as-child>
           <RouterLink :to="{ name: 'bot-deliveries' }">工程任务</RouterLink>
         </Button>
         <Button v-if="creationReceipt" type="button" variant="ghost" size="sm" @click="newEntry(creationReceipt.kind)">

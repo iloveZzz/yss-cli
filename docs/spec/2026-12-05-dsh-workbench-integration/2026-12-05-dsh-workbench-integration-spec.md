@@ -18,7 +18,7 @@
 }
 -->
 
-2026-12-06，用户确认首阶段 MVP 已完成，可关闭本 Spec。本阶段采用用户指定的 DSH `0.2.3-alpha.4` 源码宿主和 YSS `0.1.33` 普通插件，接入仅使用宿主公开扩展点。正式随版的产品目标为用户安装官方 DSH 后启用 YSS 即可办理。后续阶段继续沿用下文的受邀试点、正式随版及独立桌面退役条件。[调研记录](../../research/2026-12-05-dsh-workbench-integration.md) · [交互说明](2026-12-05-dsh-workbench-integration-interaction.md) · [可操作原型](../../../prototypes/2026-12-05-dsh-workbench-integration/dist/index.html)
+2026-12-06，用户确认首阶段 MVP 已完成，可关闭本 Spec。本阶段采用用户指定的 DSH `0.2.3-alpha.4` 源码宿主和 YSS `0.1.33` 普通插件，接入仅使用宿主公开扩展点。正式随版的产品目标为用户安装官方 DSH 后启用 YSS 即可办理。后续架构演进已由 [Electron 迁移规格](../2026-12-06-workbench-electron-migration/2026-12-06-workbench-electron-migration-spec.md) 明确为「独立 Electron 长期接替 Tauri、四端统一转向 `workbench-node`（Node.js 24）内核」，本 Spec 保留首阶段 MVP 结案记录及已采用的宿主联动规则。[调研记录](../../research/2026-12-05-dsh-workbench-integration.md) · [交互说明](2026-12-05-dsh-workbench-integration-interaction.md) · [可操作原型](../../../prototypes/2026-12-05-dsh-workbench-integration/dist/index.html)
 
 ## 目标与使用者
 
@@ -90,7 +90,7 @@
 
 ## 决定、缺口与采用依据
 
-- **产品方向**沿用 2026-12-05 本次聊天中“去掉我们的桌面端应用，改为集成入 dsh 的生态，与 dsh 一同发布桌面版本”和“我们的 yss 是作为 dsh（DeepSeek Harness）的生态集成”。用户进一步明确“我们不改动dsh的内核而是作为dsh的插件生态扩展”。该约束同时适用于试点与正式随版。原先由 YSS 桌面调用 DSH ACP 的工作仅作历史与兼容依据。
+- **产品方向**沿用 2026-12-05 本次聊天中“去掉我们的桌面端应用，改为集成入 dsh 的生态，与 dsh 一同发布桌面版本”和“我们的 yss 是作为 dsh（DeepSeek Harness）的生态集成”。用户进一步明确“我们不改动dsh的内核而是作为dsh的插件生态扩展”。该约束同时适用于试点与正式随版。原先由 YSS 桌面调用 DSH ACP 的工作仅作历史与兼容依据。**2026-12-06 后续调整**：桌面形态已更新为独立 Electron 长期接替旧 Tauri 桌面、DSH 继续提供插件入口，且四端统一迁向 `workbench-node`（Node.js 24）内核，详见 [Electron 迁移规格](../2026-12-06-workbench-electron-migration/2026-12-06-workbench-electron-migration-spec.md)。
 - **OQ-01 首版交付对象**已得到用户选定的答复“先给试点用户安装生态插件，保留旧桌面恢复入口（推荐）”。适用于 FR-01、FR-09、AC-01、AC-12。
 - **OQ-02 试点与实测平台**。原答复为“先做 macOS Apple 芯片试点，Windows x64 验证后加入（推荐）”。2026-12-06 用户补充“调整 不需要测试windows环境”，本规格的实测平台据此限定为 macOS Apple 芯片。平台调整见 FR-09、AC-12～14、AC-16。
 - **OQ-03 官方随版的安装体验**采用用户选定的“官方安装包已含 YSS，用户启用即可使用（推荐）”。对应 FR-09、AC-13。此答复确定 YSS 的产品目标，上游接纳情况仍需独立取证。

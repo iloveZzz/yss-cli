@@ -79,7 +79,7 @@ const tabs = computed(() => [
   { id: 'lifecycle', label: '生命周期' },
   { id: 'resources', label: '关联资源' },
   { id: 'development', label: '研发关联' },
-  ...(dshWorkbenchView.value ? [{ id: 'delivery', label: 'Bot 工程任务' }] : []),
+  { id: 'delivery', label: 'Bot 工程任务' },
   { id: 'history', label: '变更历史' },
   { id: 'settings', label: '设置' }
 ])
@@ -638,7 +638,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <TabsContent value="development" as="section">
           <ExternalLinks v-if="tab === 'development'" :project-id="spec.record.projectId" :spec-id="spec.record.id" />
         </TabsContent>
-        <TabsContent v-if="dshWorkbenchView && tab === 'delivery'" value="delivery" as="section">
+        <TabsContent v-if="tab === 'delivery'" value="delivery" as="section">
           <DeliveryPanel :spec-id="spec.record.id" />
         </TabsContent>
         <TabsContent value="history" as="section">

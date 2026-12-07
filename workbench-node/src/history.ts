@@ -51,9 +51,42 @@ export function receiptHistory(store: WorkbenchStore, specId: string, requestId?
   return { total: rows.length, items: rows.slice(0, 20) }
 }
 
+export function restoreDshRecord(kind: 'job' | 'agentRun' | 'agentRound', row: ModelRow): ModelRow {
+  const [hostKey, metaKey] = kind === 'job' ? ['agentHost', 'agentSelection'] : ['host', 'hostSettings']
+  const meta = row[metaKey] as ModelRow | null | undefined
+  if (row[hostKey] !== 'codex' || (row.dshRecord !== true && meta?.dshRecord !== true)) return row
+  const next: ModelRow = { ...row, [hostKey]: 'dsh' }
+  delete next.dshRecord
+  if (meta && typeof meta === 'object') {
+    const { dshRecord: _marker, ...rest } = meta
+    next[metaKey] = Object.keys(rest).length ? rest : null
+  }
+  return next
+}
+
+export function encodeDshRecord(kind: 'job' | 'agentRun' | 'agentRound', row: ModelRow): ModelRow {
+  const [hostKey, metaKey] = kind === 'job' ? ['agentHost', 'agentSelection'] : ['host', 'hostSettings']
+  if (row[hostKey] !== 'dsh') return row
+  const meta = row[metaKey] as ModelRow | null | undefined
+  return {
+    ...row,
+    [hostKey]: 'codex',
+    dshRecord: true,
+    [metaKey]: meta && typeof meta === 'object' ? { ...meta, dshRecord: true } : { dshRecord: true },
+  }
+}
+
 export function recordedJob(job: ModelRow) {
+  return restoreDshRecord('job', job)
+}
+
+export function historicalJob(job: ModelRow) {
   const selection = job.agentSelection as ModelRow | undefined
-  if (job.agentHost !== 'codex' || (job.dshRecord !== true && selection?.dshRecord !== true)) return job
-  const { dshRecord: _marker, ...rest } = selection ?? {}
-  return { ...job, agentHost: 'dsh', agentSelection: Object.keys(rest).length ? rest : null }
+  return typeof selection?.deliveryId !== 'string'
+}
+
+const terminalStatuses = new Set(['completed', 'succeeded', 'failed', 'canceled', 'cancelled', 'interrupted', 'stopped', 'recoveryRequired'])
+
+export function terminalJobStatus(status: string) {
+  return terminalStatuses.has(status)
 }

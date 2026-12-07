@@ -8,6 +8,7 @@ import { promisify } from 'node:util'
 import { setTimeout as wait } from 'node:timers/promises'
 import { draftBlockReason, isLocalDraftId, specForDraft } from './draft-policy.js'
 import { installModelReview, type ReviewHost } from './model-review.js'
+import { callNodeWorkbench, invalidateNodeSession, NodeClientError } from './node-client.js'
 
 export const name = 'yss-workbench'
 export const inject = ['connection', 'agents', 'llm', 'tools', 'sessions', 'sessionController']
@@ -28,7 +29,6 @@ const shippedWorkbench = typeof YSS_DSH_FOR_INSTALLATION !== 'undefined' && YSS_
   && Boolean(resourcesPath && fileURLToPath(import.meta.url).startsWith(join(resourcesPath, 'app.asar') + sep))
 
 function workbenchCapability(override: string | undefined): boolean {
-  if (process.env.YSS_DSH_NODE_RUNTIME_ROOT) return false
   return override === undefined ? shippedWorkbench : override === '1'
 }
 
@@ -160,8 +160,21 @@ async function nodeInvocation(args: string[], serve = false) {
 }
 
 async function query<T>(args: string[], signal?: AbortSignal, input?: string): Promise<T> {
-  const candidate = await nodeInvocation(args)
-  const processArgs = candidate ?? { program: await executable(), args: [...await workbenchArgs(), ...args, '--json'], env: process.env }
+  if (process.env.YSS_DSH_NODE_RUNTIME_ROOT) {
+    try {
+      return await callNodeWorkbench<T>(args, signal, input)
+    } catch (error) {
+      if (error instanceof NodeClientError) {
+        const definitive = ['INVALID_INPUT', 'UNSAFE_PATH', 'CONCURRENT_CHANGE', 'CONFLICT', 'LOCKED'].includes(error.code)
+        if (input !== undefined || definitive) {
+          throw new InvalidEdit(error.message, definitive ? 409 : error.status)
+        }
+        throw new WorkbenchUnavailable(error.message)
+      }
+      throw error
+    }
+  }
+  const processArgs = { program: await executable(), args: [...await workbenchArgs(), ...args, '--json'], env: process.env }
   const child = run(processArgs.program, processArgs.args, {
     cwd: homedir(), encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 20000, signal, env: processArgs.env,
   })
@@ -222,7 +235,12 @@ function viewConnection(ctx: Context) {
         owned = child
         attempts += 1
         retryAfter = Date.now() + 1000 * attempts
-        const clear = () => { if (owned === child) owned = undefined }
+        const clear = () => {
+          if (owned === child) {
+            owned = undefined
+            invalidateNodeSession()
+          }
+        }
         child.once('error', clear)
         child.once('exit', clear)
         child.unref()
@@ -284,6 +302,7 @@ function viewConnection(ctx: Context) {
   function dispose() {
     disposed = true
     owned?.stdin?.end()
+    invalidateNodeSession()
   }
 
   return { fetch, dispose, ensure }
@@ -361,6 +380,7 @@ async function handle(request: Request, ensure: () => Promise<void>): Promise<Re
       })),
     })
   } catch (error) {
+    if (error instanceof InvalidEdit) return json({ message: error.message }, error.status)
     const message = error instanceof WorkbenchUnavailable ? error.message : '无法连接 YSS 工作台。请核对 yss CLI 版本、数据目录和原工作台连接。'
     return json({ message }, 503)
   }
@@ -429,9 +449,10 @@ function isReviewMaterial(value: unknown): value is ReviewMaterial {
     && Buffer.byteLength(item.text) <= 16 * 1024
 }
 
-async function review(ctx: Context, send: ReturnType<typeof installModelReview>, request: Request) {
+async function review(ctx: Context, send: ReturnType<typeof installModelReview>, ensure: () => Promise<void>, request: Request) {
   if (!modelReviewEnabled()) return json({ message: '当前 DSH 插件仅查阅。' }, 403)
   try {
+    if (process.env.YSS_DSH_NODE_RUNTIME_ROOT) await ensure()
     const input = await readPayload(request) as (Partial<SessionInput> & { instruction?: unknown, materials?: unknown }) | null
     if (!input || !validSessionInput(input) || typeof input.instruction !== 'string'
       || !input.instruction.trim() || input.instruction.includes('\0') || Buffer.byteLength(input.instruction) > 8 * 1024
@@ -471,9 +492,10 @@ function replacementFromModel(answer: string | undefined): string {
   return value.replacement
 }
 
-async function proposal(ctx: Context, send: ReturnType<typeof installModelReview>, request: Request) {
+async function proposal(ctx: Context, send: ReturnType<typeof installModelReview>, ensure: () => Promise<void>, request: Request) {
   if (!proposalEnabled()) return json({ message: '当前 DSH 工作台仅查阅。' }, 403)
   try {
+    if (process.env.YSS_DSH_NODE_RUNTIME_ROOT) await ensure()
     const input = await readPayload(request) as (Partial<SessionInput> & {
       action?: unknown, requestId?: unknown, path?: unknown, baseline?: unknown,
       authorization?: unknown, instruction?: unknown,
@@ -539,7 +561,7 @@ export function apply(ctx: Context) {
     path: viewRoute, methods: ['POST'], requestBody: 'buffered', fetch: view.fetch,
   }), 'YSS 原工作台页面连接')
   ctx.effect(() => ctx.connection.fetch.register({
-    path: proposalRoute, methods: ['POST'], requestBody: 'buffered', fetch: request => proposal(ctx, sendReview, request),
+    path: proposalRoute, methods: ['POST'], requestBody: 'buffered', fetch: request => proposal(ctx, sendReview, view.ensure, request),
   }), 'YSS 原生修改建议')
   ctx.effect(() => ctx.tools.guard(({ agent }) =>
     isLocalDraftId(agent?.id) ? draftBlockReason : undefined), 'YSS 本地草稿工具限制')
@@ -548,6 +570,6 @@ export function apply(ctx: Context) {
     path: route, methods: ['GET'], requestBody: 'buffered', fetch: request => handle(request, view.ensure),
   }), 'YSS 工作台查询')
   ctx.effect(() => ctx.connection.fetch.register({
-    path: reviewRoute, methods: ['POST'], requestBody: 'buffered', fetch: request => review(ctx, sendReview, request),
+    path: reviewRoute, methods: ['POST'], requestBody: 'buffered', fetch: request => review(ctx, sendReview, view.ensure, request),
   }), 'YSS 原生只读核对')
 }

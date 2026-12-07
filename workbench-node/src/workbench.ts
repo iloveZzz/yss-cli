@@ -1,34 +1,53 @@
 import { lstatSync, realpathSync } from 'node:fs'
 import { basename, extname, isAbsolute, resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
+import { artifactFile, saveSnapshot, type CapturedFile } from './local-artifacts.js'
+import { checkQuestionResponse, contentQuestion, questionAction, questionView } from './local-questions.js'
 import { inside, missing, readLocal } from './paths.js'
-import { identifier, sha256, WorkbenchError } from './protocol.js'
+import { digest, identifier, sha256, WorkbenchError } from './protocol.js'
+import { lifecycleStages, workStatuses } from './spec-reads.js'
 import { newId, parseJson, type ModelRow, type WorkbenchStore } from './store.js'
 
 const shortText = z.string().trim().min(1).max(200)
 const localPath = z.string().min(1).max(4096)
+const resource = z.object({
+  kind: z.enum(['supplement', 'prototype', 'interaction', 'other']),
+  targetType: z.enum(['local', 'web']), label: z.string(), target: z.string(),
+})
+const resources = z.array(resource.strict().extend({ label: shortText, target: localPath })).max(100)
+const disposition = z.enum(['registered', 'archived', 'removed'])
+const stage = z.enum(['unmarked', ...lifecycleStages])
+const stageProgress = z.enum(['unmarked', 'doing', 'blocked', 'done', 'skipped'])
+const editableSpec = z.object({
+  sourcePath: localPath, title: shortText, stage, status: z.enum(workStatuses),
+  nextAction: z.string().max(16_384), blocker: z.string().max(16_384), notes: z.string().max(65_536),
+  resources, active: z.boolean(),
+})
 const actions = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('addProject'), rootPath: localPath, name: shortText.nullish() }).strict(),
   z.object({ kind: z.literal('addSpec'), projectId: identifier, sourcePath: localPath }).strict(),
   z.object({ kind: z.literal('visitSpec'), specId: identifier }).strict(),
+  z.object({ kind: z.literal('updateProject'), projectId: identifier, name: shortText, rootPath: localPath, active: z.boolean() }).strict(),
+  z.object({ kind: z.literal('setProjectDisposition'), projectId: identifier, disposition }).strict(),
+  editableSpec.extend({ kind: z.literal('editSpec'), specId: identifier }).strict(),
+  z.object({ kind: z.literal('setStageRecord'), specId: identifier, stage: z.enum(lifecycleStages),
+    progress: stageProgress, note: z.string().max(16_384), resources }).strict(),
+  questionAction,
+  z.object({ kind: z.literal('confirmContent'), specId: identifier, scope: z.string().min(1).max(16_384),
+    artifactDigest: digest }).strict(),
 ])
 const mutation = z.object({
   expectedRevision: z.int().nonnegative(), expectedTarget: z.string().nullish(),
   requestId: identifier, action: z.record(z.string(), z.unknown()),
 }).strict()
 const metadataBlock = /<!--\s*yss-spec\s+([\s\S]*?)-->/
-const resource = z.object({
-  kind: z.enum(['supplement', 'prototype', 'interaction', 'other']),
-  targetType: z.enum(['local', 'web']),
-  label: z.string(),
-  target: z.string(),
-})
 const metadata = z.object({
   schemaVersion: z.literal(1),
   scope: z.string(),
   contentStatus: z.enum(['draft', 'ready']).optional(),
   resources: z.array(resource).max(100).optional(),
-  questions: z.array(z.record(z.string(), z.unknown())).max(100).optional(),
+  questions: z.array(contentQuestion).max(100).optional(),
 })
 
 export function specMetadata(text: string) {
@@ -50,8 +69,31 @@ function legacyMutationDigest(action: z.infer<typeof actions>, input: z.infer<ty
   }
   const payload = action.kind === 'addSpec'
     ? { kind: action.kind, projectId: action.projectId, sourcePath: action.sourcePath }
-    : { kind: action.kind, specId: action.specId }
+    : action
   return sha256(JSON.stringify([payload, input.expectedTarget ?? null]))
+}
+
+function mutationDigest(action: z.infer<typeof actions>, expectedTarget: string | null | undefined) {
+  return sha256(JSON.stringify(sortedObject(expectedTarget == null ? action : [action, expectedTarget])))
+}
+
+const finishedJobs = new Set(['completed', 'succeeded', 'failed', 'canceled', 'cancelled', 'interrupted', 'stopped'])
+
+function validateResources(value: z.infer<typeof resources>) {
+  const seen = new Set<string>()
+  for (const entry of value) {
+    if (entry.targetType === 'local') {
+      if (/[:\\\0]/.test(entry.target) || entry.target.split('/').some(part => ['.', '..', '', '.git'].includes(part.toLowerCase())))
+        throw new WorkbenchError('UNSAFE_PATH', '关联文件须位于已登记的工程内。')
+    } else {
+      const url = URL.parse(entry.target)
+      if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password)
+        throw new WorkbenchError('INVALID_INPUT', '关联网页须为不含凭据的 HTTP 或 HTTPS 链接。')
+    }
+    const key = JSON.stringify([entry.targetType, entry.target])
+    if (seen.has(key)) throw new WorkbenchError('INVALID_INPUT', '关联来源不能重复。')
+    seen.add(key)
+  }
 }
 
 function notFound(message: string): WorkbenchError {
@@ -75,7 +117,7 @@ export function getRoot(project: ModelRow): string {
 
 export function projectFile(root: string, relative: string): string {
   if (relative.includes('\\') || relative.includes(':') || relative.includes('\0') ||
-      relative.split('/').some(part => part === '' || part === '.' || part === '..' || part === '.git')) {
+      relative.split('/').some(part => part === '' || part === '.' || part === '..' || part.toLowerCase() === '.git')) {
     throw new WorkbenchError('UNSAFE_PATH', '工作台文件须在已登记工程内。')
   }
   const path = resolve(root, relative)
@@ -138,6 +180,35 @@ export class Workbench {
     }
   }
 
+  editableTarget(input: unknown) {
+    const request = z.object({ action: z.object({ kind: z.enum(['editSpec', 'setStageRecord', 'respondQuestion']),
+      specId: identifier, stage: stage.optional(), questionId: identifier.optional(),
+    }).passthrough() }).strict().parse(input).action
+    const spec = this.spec(request.specId)
+    let values: ModelRow
+    let guard: ModelRow
+    if (request.kind === 'editSpec') {
+      const project = this.project(String(spec.projectId))
+      values = Object.fromEntries(Object.keys(editableSpec.shape).map(key => [key, spec[key] ?? null]))
+      guard = { projectActive: project.active, projectRoot: project.rootPath }
+    } else if (request.kind === 'setStageRecord') {
+      const scope = z.enum(lifecycleStages).parse(request.stage)
+      const prior = this.store.rows('stage_records').find(row => row.specId === spec.id && row.stage === scope)
+      values = { specId: spec.id, stage: scope, progress: prior?.progress ?? 'unmarked',
+        note: prior?.note ?? '', resources: prior?.resources ?? [] }
+      guard = { active: spec.active }
+    } else {
+      const question = this.question(request.specId, identifier.parse(request.questionId))
+      const response = question.response
+      values = { responseKind: response?.kind ?? 'answer', answer: response?.answer ?? '', reason: response?.reason ?? '',
+        impact: response?.impact ?? '', excludedScope: response?.excludedScope ?? '', reviewAt: response?.reviewAt ?? '',
+        reviewWhen: response?.reviewWhen ?? '', reviewUtcOffsetMinutes: response?.reviewUtcOffsetMinutes ?? 0 }
+      guard = { questionDigest: question.digest, responseId: response?.id ?? null }
+      return { token: sha256(JSON.stringify(sortedObject({ values, guard }))), values, question }
+    }
+    return { values, token: sha256(JSON.stringify(sortedObject({ values, guard }))) }
+  }
+
   source(id: string) {
     const spec = this.spec(id)
     const project = this.project(String(spec.projectId))
@@ -145,7 +216,70 @@ export class Workbench {
     return { specId: id, sourcePath, ...markdown(getRoot(project), sourcePath), readAt: new Date().toISOString() }
   }
 
-  adoptedVersion(spec: ModelRow, root: string): string {
+  private question(specId: string, questionId: string) {
+    const meta = specMetadata(this.source(specId).text)
+    const candidate = meta?.questions?.find(question => question.id === questionId)
+    if (!candidate) throw notFound('问题已从原规格移除或不存在。')
+    return questionView(candidate, this.store.questionResponses(specId))
+  }
+
+  requestMaterial(specId: string) {
+    const spec = this.spec(specId)
+    const project = this.project(String(spec.projectId))
+    const source = this.source(specId)
+    const view = this.specView(spec, this.store.rows('confirmations'))
+    const questions = view.content.questions.map(item => ({
+      ...item, usage: item.state === 'pendingWriteback' ? 'copyAnswer' : item.state,
+    }))
+    return { specId, projectRoot: project.rootPath, sourcePath: source.sourcePath, sourceDigest: source.digest,
+      readAt: source.readAt, questions, history: questions.flatMap(item => item.history), text: [
+        '# ' + spec.title, '', '主规格  ' + source.sourcePath, '已声明范围  ' + (view.content.scope || '尚未声明'),
+        '', ...questions.filter(item => item.state !== 'resolved').map(item => '- ' + item.question.id + '  ' + item.question.title),
+      ].join('\n'),
+    }
+  }
+
+  document(id: string, sourcePath: string) {
+    const project = this.project(String(this.spec(id).projectId))
+    const root = getRoot(project)
+    if (inside(root, this.store.directory) || sourcePath.split('/').some(part => part.toLowerCase() === '.git')) {
+      throw new WorkbenchError('UNSAFE_PATH', '无法在该位置读取规格文档。', 403)
+    }
+    const bytes = readLocal(projectFile(root, sourcePath), 2 * 1024 * 1024)
+    let text: string
+    try {
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    } catch {
+      throw new WorkbenchError('UNSUPPORTED_FORMAT', '关联文档须使用 UTF-8 文本。', 422)
+    }
+    if (text.includes('\0')) throw new WorkbenchError('UNSUPPORTED_FORMAT', '关联文档须使用 UTF-8 文本。', 422)
+    getRoot(project)
+    return { specId: id, sourcePath, text, digest: sha256(bytes), readAt: new Date().toISOString() }
+  }
+
+  private resolvedResources(spec: ModelRow, metadata: ReturnType<typeof specMetadata>) {
+    const knownTargets = new Set(z.array(z.string()).parse(spec.sourceResourceTargets ?? []))
+    const personal = z.array(resource).parse(spec.resources ?? [])
+      .filter(record => !knownTargets.has(`${record.targetType}:${record.target}`))
+    return new Map([...personal, ...(metadata?.resources ?? [])]
+      .map(record => [`${record.targetType}:${record.target}`, record]))
+  }
+
+  latestArtifactFile(spec: ModelRow, root: string, path: string) {
+    if (inside(root, this.store.directory)) throw new WorkbenchError('UNSAFE_PATH', '工程包含工作台数据目录。', 403)
+    const sourcePath = String(spec.sourcePath)
+    const source = markdown(root, sourcePath)
+    if (path === sourcePath) return artifactFile(path, source.digest, 'spec', Buffer.from(source.text, 'utf8'))
+    const registered = this.resolvedResources(spec, specMetadata(source.text)).get(`local:${path}`)
+    if (!registered || registered.kind === 'prototype') {
+      throw new WorkbenchError('NOT_FOUND', '当前规格没有可直接读取的关联文件。', 404)
+    }
+    const bytes = readLocal(projectFile(root, path), 16 * 1024 * 1024)
+    return artifactFile(path, sha256(bytes), registered.kind, bytes)
+  }
+
+  captureVersion(spec: ModelRow, root: string) {
+    if (inside(root, this.store.directory)) throw new WorkbenchError('UNSAFE_PATH', '工程包含工作台数据目录。', 403)
     const sourcePath = String(spec.sourcePath)
     const source = markdown(root, sourcePath)
     const meta = specMetadata(source.text)
@@ -155,10 +289,6 @@ export class Workbench {
         this.store.extensionById('specMaterialReview', String(spec.id))) {
       throw new WorkbenchError('NOT_READY', '此候选尚无法核对该规格的现行采用版本。', 409)
     }
-    const knownTargets = new Set(z.array(z.string()).parse(spec.sourceResourceTargets ?? []))
-    const personal = z.array(resource).parse(spec.resources ?? [])
-      .filter(record => !knownTargets.has(`${record.targetType}:${record.target}`))
-    const merged = new Map([...personal, ...(meta.resources ?? [])].map(record => [`${record.targetType}:${record.target}`, record]))
     const conventional = sourcePath.match(/(?:^|\/)([^/]+)\/\1-spec\.md$/)
     if (conventional) {
       const key = conventional[1]
@@ -174,20 +304,31 @@ export class Workbench {
         }
       }
     }
-    const inputs = [[sourcePath, source.digest]]
-    for (const item of merged.values()) {
+    const primary = Buffer.from(source.text, 'utf8')
+    const files: CapturedFile[] = [artifactFile(sourcePath, source.digest, 'spec', primary)]
+    let totalBytes = primary.length
+    for (const item of this.resolvedResources(spec, meta).values()) {
       if (item.targetType !== 'local' || item.kind === 'prototype' || item.target === sourcePath) {
         throw new WorkbenchError('NOT_READY', '此候选尚无法复核关联原型或外部资料。', 409)
       }
-      inputs.push([item.target, sha256(readLocal(projectFile(root, item.target), 16 * 1024 * 1024))])
+      const bytes = readLocal(projectFile(root, item.target), 16 * 1024 * 1024)
+      totalBytes += bytes.length
+      if (totalBytes > 48 * 1024 * 1024)
+        throw new WorkbenchError('INVALID_INPUT', '规格材料超过可保存的范围。', 413)
+      files.push(artifactFile(item.target, sha256(bytes), item.kind, bytes))
     }
-    inputs.sort(([left], [right]) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
-    const fingerprint = sha256(JSON.stringify([meta.scope, inputs]) + '\n')
+    files.sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)))
+    const inputs = files.map(file => [file.path, file.sha256])
+    return { scope: meta.scope, digest: sha256(JSON.stringify([meta.scope, inputs]) + '\n'), files }
+  }
+
+  adoptedVersion(spec: ModelRow, root: string): string {
+    const captured = this.captureVersion(spec, root)
     const confirmation = this.store.latestConfirmation(String(spec.id))
-    if (confirmation?.scope !== meta.scope || confirmation?.artifactDigest !== fingerprint) {
+    if (confirmation?.scope !== captured.scope || confirmation?.artifactDigest !== captured.digest) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '当前资料与原采用版本不一致，请先独立核对。', 409)
     }
-    return fingerprint
+    return captured.digest
   }
 
   snapshot(filter?: string) {
@@ -211,12 +352,13 @@ export class Workbench {
     let sourceHealth = 'available'
     let sourceMessage: string | null = null
     let sourceModifiedAt: string | null = null
-    const blockers = ['此候选支持查看历史确认，当前版本确认仍须在已支持的入口办理。']
+    const blockers: string[] = []
+    let canConfirm = false
     let scope = ''
     let status = 'unmarked'
     let metadataError: string | null = null
     let declared: z.infer<typeof resource>[] = []
-    let questions: unknown[] = []
+    let questions: ReturnType<typeof questionView>[] = []
     let currentDigest: string | null = null
     let root: string | undefined
     try {
@@ -230,18 +372,17 @@ export class Workbench {
           scope = meta.scope
           status = meta.contentStatus ?? 'unmarked'
           declared = meta.resources ?? []
-          questions = (meta.questions ?? []).map(question => ({
-            question: { ...question, resolution: question.resolution ?? '', appliedDecisionId: question.appliedDecisionId ?? null },
-            digest: '', state: question.status === 'open' ? 'open' : 'responseUnverified', response: null,
-            history: responses.filter(item => item.questionId === question.id)
-              .map(response => ({ response, reason: '迁入的历史答复，适用范围待核对。' })).reverse(),
-          }))
-          if (historical.length) {
+          questions = (meta.questions ?? []).map(question => questionView(question, responses))
+          if (status === 'ready') {
             try {
-              currentDigest = this.adoptedVersion(record, root)
-              status = 'confirmed'
-            } catch {
-              blockers.push('当前来源或关联材料的采用状态待核对。')
+              const captured = this.captureVersion(record, root)
+              currentDigest = captured.digest
+              const adopted = historical.at(-1)
+              if (adopted?.artifactDigest === currentDigest && adopted.scope === scope) status = 'confirmed'
+              canConfirm = status !== 'confirmed' && record.active === true &&
+                this.project(String(record.projectId)).active === true
+            } catch (cause) {
+              blockers.push(cause instanceof WorkbenchError ? cause.message : '当前来源或关联材料的采用状态待核对。')
             }
           }
         } catch {
@@ -267,7 +408,8 @@ export class Workbench {
       }),
       content: {
         status, scope, metadataError, questions, artifactDigest: currentDigest, confirmations: historical,
-        confirmedVersion: historical.at(-1), canConfirm: false, blockers, needsReconfirmation: false,
+        confirmedVersion: historical.at(-1), canConfirm, blockers,
+        needsReconfirmation: historical.length > 0 && status !== 'confirmed',
       },
     }
   }
@@ -329,7 +471,7 @@ export class Workbench {
     if (!action.success) throw new WorkbenchError('NOT_IMPLEMENTED', '此候选只能查看这类旧请求的原回执。', 501)
     const fingerprint = receipt.legacy
       ? legacyMutationDigest(action.data, request)
-      : request.expectedTarget == null ? sha256(JSON.stringify(sortedObject(action.data))) : null
+      : mutationDigest(action.data, request.expectedTarget)
     return fingerprint === receipt.requestDigest
       ? { found: true, matches: true, result: receipt.result }
       : { found: true, matches: false }
@@ -339,7 +481,7 @@ export class Workbench {
     const request = mutation.parse(input)
     const parse = actions.safeParse(request.action)
     if (!parse.success) {
-      if (typeof request.action.kind === 'string' && !['addProject','addSpec','visitSpec'].includes(request.action.kind)) {
+      if (typeof request.action.kind === 'string' && !actions.options.some(schema => schema.shape.kind.value === request.action.kind)) {
         throw new WorkbenchError('NOT_IMPLEMENTED', '这个工作台操作尚未迁移。', 501)
       }
       throw parse.error
@@ -349,16 +491,20 @@ export class Workbench {
       if (previous.matches) return previous.result
       throw new WorkbenchError('CONFLICT', '请求标识已用于不同操作。', 409)
     }
-    if (request.expectedTarget != null) {
-      throw new WorkbenchError('NOT_IMPLEMENTED', '此候选尚不支持目标版本写入。', 501)
-    }
     const action = parse.data
-    const fingerprint = sha256(JSON.stringify(sortedObject(action)))
-    return this.store.mutate(request.requestId, fingerprint, request.expectedRevision, () => {
+    const byTarget = request.expectedTarget != null
+    if (byTarget && action.kind !== 'editSpec' && action.kind !== 'setStageRecord' && action.kind !== 'respondQuestion')
+      throw new WorkbenchError('INVALID_INPUT', '此操作使用工作台版本校验。')
+    const fingerprint = mutationDigest(action, request.expectedTarget)
+    return this.store.mutate(request.requestId, fingerprint, byTarget ? undefined : request.expectedRevision, () => {
+      if (byTarget && this.editableTarget({ action }).token !== request.expectedTarget)
+        throw new WorkbenchError('CONCURRENT_CHANGE', '编辑对象已变化，请重新核对后保存。', 409)
       const time = new Date().toISOString()
-      const mutation = (projectId: string, specId: string | null, before: ModelRow | null, after: ModelRow) => {
-        this.store.appendHistory({ id: newId(), projectId, specId, taskId: null, lifecycleStage: null, at: time, changes: historyField(before, after) })
-        return { changed: true, result: { projectId, specId, taskIds: [], viewId: null } }
+      const mutation = (projectId: string, specId: string | null, before: ModelRow | null, after: ModelRow, lifecycleStage: string | null = null) => {
+        const changed = !isDeepStrictEqual(before, after)
+        if (changed) this.store.appendHistory({ id: newId(), projectId, specId, taskId: null, lifecycleStage,
+          at: time, changes: historyField(before, after) })
+        return { changed, result: { projectId, specId, taskIds: [], viewId: null } }
       }
       if (action.kind === 'addProject') {
         const rootPath = absoluteDirectory(action.rootPath)
@@ -376,10 +522,116 @@ export class Workbench {
         this.store.saveSpec(record)
         return mutation(action.projectId, record.id, null, record)
       }
+      if (action.kind === 'updateProject' || action.kind === 'setProjectDisposition') {
+        const before = this.project(action.projectId)
+        const root = String(before.rootPath)
+        let after: ModelRow & { id: string } = { ...before, id: action.projectId }
+        if (action.kind === 'setProjectDisposition') {
+          this.assertProjectIdle(root)
+          after = { ...after, disposition: action.disposition, active: action.disposition === 'registered' }
+        } else {
+          if (action.active && before.disposition && before.disposition !== 'registered')
+            throw new WorkbenchError('CONFLICT', '请从产品工程恢复该项目。', 409)
+          const rootPath = action.rootPath === root ? root : absoluteDirectory(action.rootPath)
+          if (inside(rootPath, this.store.directory))
+            throw new WorkbenchError('UNSAFE_PATH', '工作台数据目录不能位于登记工程内。')
+          if (this.store.rows('projects').some(row => row.id !== before.id && row.rootPath === rootPath))
+            throw new WorkbenchError('CONFLICT', '该目录已经登记在其他工程。', 409)
+          if (root !== rootPath || action.active !== before.active) {
+            this.assertProjectIdle(root)
+            this.assertProjectIdle(rootPath)
+          }
+          after = { ...after, name: action.name, rootPath, active: action.active }
+        }
+        if (!isDeepStrictEqual(before, after)) {
+          after = { ...after, updatedAt: time }
+          this.store.saveProject(after)
+        }
+        return mutation(after.id, null, before, after)
+      }
       const before = this.spec(action.specId)
+      const projectId = String(before.projectId)
+      if (action.kind === 'confirmContent') {
+        const project = this.project(projectId)
+        if (project.active !== true || before.active !== true)
+          throw new WorkbenchError('CONFLICT', '请先恢复原工程和规格。', 409)
+        this.assertProjectIdle(String(project.rootPath))
+        const captured = this.captureVersion(before, getRoot(project))
+        if (captured.scope !== action.scope || captured.digest !== action.artifactDigest)
+          throw new WorkbenchError('CONCURRENT_CHANGE', '来源或确认范围已改变，请重新核对。', 409)
+        const prior = this.store.latestConfirmation(action.specId)
+        if (prior?.scope === captured.scope && prior.artifactDigest === captured.digest)
+          return { changed: false, result: { projectId, specId: action.specId, taskIds: [], viewId: null, confirmation: prior } }
+        const record = { id: newId(), specId: action.specId, scope: captured.scope,
+          artifactDigest: captured.digest, createdAt: time }
+        saveSnapshot(this.store, record, captured)
+        this.store.saveConfirmation(record)
+        const { result } = mutation(projectId, action.specId, null, record)
+        return { changed: true, result: { ...result, confirmation: record } }
+      }
+      if (action.kind === 'respondQuestion') {
+        const project = this.project(projectId)
+        if (project.active !== true || before.active !== true)
+          throw new WorkbenchError('CONFLICT', '请先恢复原工程和规格。', 409)
+        this.assertProjectIdle(String(project.rootPath))
+        const { question } = this.question(action.specId, action.questionId)
+        checkQuestionResponse(question, action)
+        const { kind: _kind, responseKind, ...fields } = action
+        const response = { ...fields, id: newId(), kind: responseKind, createdAt: time }
+        this.store.saveQuestionResponse(response)
+        this.store.saveSpec({ ...before, id: action.specId, projectId, updatedAt: time })
+        const { result } = mutation(projectId, action.specId, null, response)
+        return { changed: true, result: { ...result, responseId: response.id } }
+      }
+      if (action.kind === 'editSpec' || action.kind === 'setStageRecord') {
+        const project = this.project(projectId)
+        if (project.active !== true || action.kind === 'setStageRecord' && before.active !== true)
+          throw new WorkbenchError('CONFLICT', '请先恢复原工程和规格。', 409)
+        validateResources(action.resources)
+        if (action.kind === 'setStageRecord') {
+          const { kind: _kind, ...values } = action
+          if (['blocked', 'skipped'].includes(action.progress) && !action.note.trim())
+            throw new WorkbenchError('INVALID_INPUT', '受阻或跳过阶段必须填写说明。')
+          const prior = this.store.rows('stage_records').find(row => row.specId === action.specId && row.stage === action.stage) ?? null
+          if ((!prior && action.progress === 'unmarked' && !action.note && !action.resources.length) ||
+              prior && Object.entries(values).every(([key, value]) => isDeepStrictEqual(prior[key], value)))
+            return { changed: false, result: { projectId, specId: action.specId, taskIds: [], viewId: null } }
+          const record = { ...values, updatedAt: time }
+          this.store.saveStageRecord(record)
+          this.store.saveSpec({ ...before, id: action.specId, projectId, updatedAt: time })
+          return mutation(projectId, action.specId, prior, record, action.stage)
+        }
+        const { kind: _kind, specId, ...fields } = action
+        if (fields.status === 'blocked' && !fields.blocker.trim())
+          throw new WorkbenchError('INVALID_INPUT', '阻塞状态必须填写说明。')
+        if (!['.md', '.markdown'].includes(extname(fields.sourcePath).toLowerCase()))
+          throw new WorkbenchError('UNSUPPORTED_FORMAT', '工作台规格须使用 Markdown。', 422)
+        if (fields.sourcePath !== before.sourcePath || fields.active !== before.active)
+          this.assertProjectIdle(String(project.rootPath))
+        if (fields.sourcePath !== before.sourcePath) {
+          const normalized = fields.sourcePath.normalize('NFC').toLowerCase()
+          const other = this.store.rows('specs').some(row => row.id !== specId && row.projectId === projectId &&
+            String(row.sourcePath).normalize('NFC').toLowerCase() === normalized)
+          if (other) throw new WorkbenchError('CONFLICT', '该规格文件已登记。', 409)
+          markdown(getRoot(project), fields.sourcePath)
+        }
+        let after: ModelRow & { id: string, projectId: string } = { ...before, ...fields, id: specId, projectId }
+        if (!isDeepStrictEqual(before, after)) {
+          after = { ...after, updatedAt: time }
+          this.store.saveSpec(after)
+        }
+        return mutation(projectId, specId, before, after)
+      }
       const after = { ...before, id: action.specId, projectId: String(before.projectId), lastVisitedAt: time }
       this.store.saveSpec(after)
       return mutation(after.projectId, after.id, before, after)
     })
+  }
+
+  private assertProjectIdle(root: string) {
+    const busy = this.store.extensionRows('job').some(job => !finishedJobs.has(String(job.status)) &&
+      Array.isArray(job.roots) && job.roots.some(path => typeof path === 'string' && isAbsolute(path) &&
+        (path === root || inside(path, root) || inside(root, path))))
+    if (busy) throw new WorkbenchError('LOCKED', '该工程存在待结算作业，请处理后重试。', 409)
   }
 }

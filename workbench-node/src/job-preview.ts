@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { historicalJob, terminalJobStatus } from './history.js'
 import { identifier, sha256, WorkbenchError } from './protocol.js'
 import type { WorkbenchStore } from './store.js'
 
@@ -9,7 +10,6 @@ const jobRecord = z.looseObject({
   homeDismissedFor: z.string().nullish(),
 })
 type PreviewJob = z.infer<typeof jobRecord>
-const terminal = new Set(['completed', 'succeeded', 'failed', 'canceled', 'cancelled', 'interrupted', 'stopped', 'recoveryRequired'])
 const projectFilter = z.object({ project: identifier.optional() }).strict()
 const visibility = z.object({ expectedUpdatedAt: z.string().min(1), dismissed: z.boolean() }).strict()
 
@@ -31,7 +31,7 @@ function compare(left: string, right: string) {
 }
 
 function scopedJobs(store: WorkbenchStore, projectId?: string) {
-  const jobs = store.extensionRows('job').map(job => jobRecord.parse(job))
+  const jobs = store.extensionRows('job').filter(historicalJob).map(job => jobRecord.parse(job))
   if (projectId === undefined) return jobs
   const project = store.find('projects', projectId)
   if (!project?.active) return []
@@ -42,7 +42,7 @@ function scopedJobs(store: WorkbenchStore, projectId?: string) {
 }
 
 function preview(jobs: PreviewJob[]) {
-  const pending = jobs.filter(job => !terminal.has(job.status) || (canDismiss(job) && job.homeDismissedFor !== job.updatedAt))
+  const pending = jobs.filter(job => !terminalJobStatus(job.status) || (canDismiss(job) && job.homeDismissedFor !== job.updatedAt))
   const version = sha256(JSON.stringify(pending.map(job => [
     job.id, job.title, job.status, job.updatedAt, job.roots, job.agentSpecId, job.localProjectTask?.projectId,
   ])))

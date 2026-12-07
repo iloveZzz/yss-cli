@@ -28,7 +28,7 @@ const navigation = [
   { path: '/projects', label: '产品工程', icon: UserRoundPen },
   { path: '/specs', label: '规格管理', icon: ClipboardList },
   { path: '/wiki', label: '知识库', icon: LibraryBig },
-  { path: '/merge-requests', label: '合并请求', icon: GitPullRequest },
+  { path: '/merge-requests', label: 'PR/MR', icon: GitPullRequest },
   { path: '/issues', label: 'Issues', icon: CircleDot },
   { path: '/bots', label: 'Bot 工作区', icon: Bot },
 ] as const

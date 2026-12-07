@@ -10,7 +10,7 @@
 }
 -->
 
-2026-12-06 · 已完成首版研发接手审查，待业务采用
+2026-12-06 · 首版实现已合入 `dsh` 分支（`7c840fc`），后续纳入 `workbench-node` 统一内核两阶段迁移
 
 首版从 DSH 的「YSS 工作台」开始，在现有 YSS Bot 中办理。2026-12-06 用户在 OQ-BOT-FUSION-01 确认沿用这个入口，采用 Paseo 的任务工作区和交接模式。YSS 持有任务、授权与验收记录。执行从现有受控 DSH 接入起步，所需交互按实际能力启用。社区团队编排及 Direct Provider 的适用条件见「执行接入与企业扩展评估」。
 
@@ -209,7 +209,7 @@ YSS 在同一次保存中记录验收决定、回执和原 Spec 关联，两处�
 
 按相同版本、Profile 和权限组合复用已有回环 ACP、幂等、停止和冷重启证据。日常安装优先复核本机现有 DSH 在当前 Profile 下的实际受理、同一回执的读回和插件回退。SCRM 若发现实际工程差距，可用同一任务验证日常入口的候选编辑。有现成实现时，用同一安装入口在隔离检出核对工程编辑授权。
 
-Electron 若进入同一发布窗口，将 Bot 原请求、冻结差异、凭证原文及回执纳入迁移回归，核对两个入口共用唯一写入服务。两仓需要分别在不同执行机办理时，再评估 Paseo 多机与 Direct Provider，先验证一条跨机只读交接。 [Electron 迁移规格草案](../2026-12-06-workbench-electron-migration/2026-12-06-workbench-electron-migration-spec.md)
+已确认统一转向 `workbench-node`（Node.js 24）作为 Electron 桌面、浏览器、DSH 插件与 CLI 的共享内核：先对齐 `dsh-view`/核对/提案协议，再将 DSH ACP 与 Bot 工程交付整体迁入 `workbench-node` 后统一替换 Rust 侧车，并让独立 Electron 桌面与 DSH 插件共享同一套 Bot 工程任务界面（macOS Apple 芯片优先开放，Windows x64 待隔离方案就绪后开放）。迁移回归覆盖 Bot 原请求、冻结差异、凭证原文及回执。两仓需要分别在不同执行机办理时，再评估 Paseo 多机与 Direct Provider，先验证一条跨机只读交接。 [Electron 迁移规格](../2026-12-06-workbench-electron-migration/2026-12-06-workbench-electron-migration-spec.md)
 
 ## 深度调研与采用依据
 

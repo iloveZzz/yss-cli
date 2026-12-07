@@ -128,9 +128,9 @@ watch(result, (next, previous) => {
             <code>{{ requestNumber(detail.repository.platform, detail.number) }}</code>
           </div>
           <SheetTitle ref="heading" class="detail-title" tabindex="-1">
-            {{ selected ? selected.title || '标题不可用' : '合并请求详情' }}
+            {{ selected ? selected.title || '标题不可用' : 'PR/MR 详情' }}
           </SheetTitle>
-          <SheetDescription class="sr-only">合并请求的描述、分支、评审与 CI</SheetDescription>
+          <SheetDescription class="sr-only">PR/MR 的描述、分支、评审与 CI</SheetDescription>
           <div v-if="selected" class="detail-summary">
             <MergeRequestState :status="selected.status" :draft="selected.draft" />
             <span class="detail-byline">
@@ -142,8 +142,8 @@ watch(result, (next, previous) => {
         </SheetHeader>
 
         <span class="sr-only" role="status">{{ pending ? '正在读取描述与分支' : '' }}</span>
-        <div ref="body" class="detail-body" role="region" aria-label="合并请求详情正文" :aria-busy="pending || detail.refreshing" tabindex="0">
-          <LoadingIndicator v-if="result" :active="!!detail.refreshing" label="正在核对合并请求" />
+        <div ref="body" class="detail-body" role="region" aria-label="PR/MR 详情正文" :aria-busy="pending || detail.refreshing" tabindex="0">
+          <LoadingIndicator v-if="result" :active="!!detail.refreshing" label="正在核对 PR/MR" />
           <Alert v-if="detail.issue" class="notice warning">
             <AlertTitle>{{ issueLabel(detail.issue) }}</AlertTitle>
             <AlertDescription>{{ detail.issue.message }}<span v-if="result"> · 仍显示上次结果。</span></AlertDescription>

@@ -12,16 +12,27 @@ import { getRoot, projectFile, type Workbench } from './workbench.js'
 
 const limit = 16 * 1024
 const recordKind = 'nodeSpecEdit'
+const reviewKind = 'specReadOnlyReview'
+const proposalKind = 'specDshProposal'
+const draftLinkKind = 'dshDraftLink'
 const unacceptedKind = 'specFileEditUnaccepted'
+const uuidV4Pattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const edit = z.object({
   specId: opaqueId, path: z.string().min(1).max(1024),
   text: z.string().max(limit).refine(value => !value.includes('\0') && Buffer.byteLength(value) <= limit),
+  dshSessionId: z.string().min(1).max(250).nullable().optional(),
 })
 const request = z.discriminatedUnion('action', [
   edit.extend({ action: z.literal('preview') }).strict(),
   edit.extend({ action: z.literal('execute'), requestId: identifier, authorization: digest }).strict(),
-  z.object({ action: z.literal('resolve'), specId: opaqueId, requestId: identifier }).strict(),
+  z.object({ action: z.literal('resolve'), specId: opaqueId, requestId: identifier, dshSessionId: z.string().min(1).max(250).nullable().optional() }).strict(),
 ])
+
+export function validDshSessionId(id: string, specId: string): boolean {
+  const prefix = `yss-local-draft-${specId}-`
+  if (!id.startsWith(prefix)) return false
+  return uuidV4Pattern.test(id.slice(prefix.length))
+}
 type ReplaceFile = (parent: string, name: string, temp: string,
   parentDev: bigint, parentIno: bigint, fileDev: bigint, fileIno: bigint, mode: number, changedAt: bigint,
   before: Buffer, after: Buffer) => 'changed' | 'completed' | 'recoveryRequired'
@@ -100,7 +111,10 @@ export function specCheckout(workbench: Workbench, specId: string) {
   return checkoutBasis(workbench, specId).data
 }
 
-function editBasis(workbench: Workbench, { specId, path, text }: z.infer<typeof edit>) {
+function editBasis(workbench: Workbench, { specId, path, text, dshSessionId }: z.infer<typeof edit>) {
+  if (dshSessionId && !validDshSessionId(dshSessionId, specId)) {
+    throw new WorkbenchError('INVALID_INPUT', 'DSH 原生草稿会话与 Spec 不匹配。')
+  }
   if (path.split('/').some(protectedName) || /[\x00-\x1f]/.test(path)) {
     throw new WorkbenchError('UNSAFE_PATH', '所选路径受保护。')
   }
@@ -136,6 +150,7 @@ function editBasis(workbench: Workbench, { specId, path, text }: z.infer<typeof 
     workbench.store.directory, workbench.store.databaseId,
     data, path, file.dev.toString(), file.ino.toString(), file.mode.toString(),
     directory.dev.toString(), directory.ino.toString(), file.ctimeNs.toString(), beforeDigest, afterDigest,
+    dshSessionId ?? null,
   ]))
   return {
     preview: { ...data, authorization, authorizedPath: path, before, after: text },
@@ -167,21 +182,30 @@ export function specEdit(workbench: Workbench, input: unknown) {
   const store = workbench.store
   if (command.action === 'preview') return editBasis(workbench, command).preview
   const { requestId, specId } = command
+  const dshSessionId = command.dshSessionId ?? null
+  if (dshSessionId && !validDshSessionId(dshSessionId, specId)) {
+    throw new WorkbenchError('INVALID_INPUT', 'DSH 原生草稿会话与 Spec 不匹配。')
+  }
   workbench.spec(specId)
   const previous = store.extensionById(recordKind, requestId)
   const legacy = store.extensionById('specFileEdit', requestId)
   const unaccepted = store.extensionById(unacceptedKind, requestId)
-  if (store.extensionById('specReadOnlyReview', requestId) || store.extensionById('specDshProposal', requestId)) {
-    throw conflict('该请求标识已用于原工作台的轮次。')
+  if (store.extensionById(reviewKind, requestId)) {
+    throw conflict('该请求标识已用于只读核对轮次。')
+  }
+  if (!dshSessionId && store.extensionById(proposalKind, requestId)) {
+    throw conflict('该请求标识已用于 DSH 修改建议轮次。')
   }
   for (const item of [previous, legacy, unaccepted]) {
-    if (item && (item.specId !== specId || item.dshSessionId)) throw conflict('该请求标识已用于另一轮次。')
+    if (item && (item.specId !== specId || (item.dshSessionId ?? null) !== dshSessionId)) {
+      throw conflict('该请求标识已用于另一轮次。')
+    }
   }
   if (command.action === 'resolve') {
     if (previous) return recoveryEvidence(workbench, previous)
     if (legacy) return editHistory(legacy)
-    if (!unaccepted) store.saveExtension(unacceptedKind, requestId, { specId, dshSessionId: null })
-    return { id: requestId, status: 'notAccepted', sessionId: null }
+    if (!unaccepted) store.saveExtension(unacceptedKind, requestId, { specId, dshSessionId })
+    return { id: requestId, status: 'notAccepted', sessionId: dshSessionId }
   }
   if (unaccepted) throw conflict('该请求标识已核实为未受理。')
   const prior = previous ?? legacy
@@ -213,6 +237,7 @@ export function specEdit(workbench: Workbench, input: unknown) {
     path: command.path, authorization: command.authorization, before: original.preview.before, after: command.text,
     beforeDigest: original.beforeDigest, afterDigest: original.afterDigest, createdAt: time, updatedAt: time,
     transactionId, recoveryPath: join(original.parent, temp), status: 'recoveryRequired',
+    ...(dshSessionId ? { dshSessionId } : {}),
   }
   store.saveExtension(recordKind, requestId, record)
   let matching = false
@@ -231,4 +256,290 @@ export function specEdit(workbench: Workbench, input: unknown) {
   store.saveExtension(recordKind, requestId, result)
   if (state === 'changed') throw new WorkbenchError('CONCURRENT_CHANGE', '目标在写入前发生变化，请核对原轮后重新授权。', 409)
   return editHistory(result)
+}
+
+const draftLinkInput = z.object({
+  specId: opaqueId,
+  specDigest: digest,
+  checkoutDigest: digest,
+  sessionId: z.string().min(1).max(250).nullable().optional(),
+}).strict()
+
+export function dshDraftLinks(workbench: Workbench, input: unknown) {
+  const parsed = draftLinkInput.parse(input)
+  const current = specCheckout(workbench, parsed.specId)
+  if (current.specDigest !== parsed.specDigest || current.checkoutDigest !== parsed.checkoutDigest) {
+    throw conflict('Spec 采用版本或检出已变化，请重新核对原生草稿。')
+  }
+  const store = workbench.store
+  if (parsed.sessionId) {
+    if (!validDshSessionId(parsed.sessionId, parsed.specId)) {
+      throw new WorkbenchError('INVALID_INPUT', 'DSH 原生草稿会话与 Spec 不匹配。')
+    }
+    const existing = store.extensionById(draftLinkKind, parsed.sessionId)
+    if (existing) {
+      if (existing.specId !== parsed.specId || existing.specDigest !== parsed.specDigest
+        || existing.checkoutDigest !== parsed.checkoutDigest || existing.sessionId !== parsed.sessionId) {
+        throw conflict('该原生草稿已关联其他检出。')
+      }
+    } else {
+      store.saveExtension(draftLinkKind, parsed.sessionId, {
+        specId: parsed.specId,
+        specDigest: parsed.specDigest,
+        checkoutDigest: parsed.checkoutDigest,
+        sessionId: parsed.sessionId,
+      })
+    }
+    return { sessionIds: [parsed.sessionId] }
+  }
+  const sessions: string[] = []
+  for (const saved of store.extensionRows(draftLinkKind)) {
+    if (saved.specId === parsed.specId
+      && saved.specDigest === parsed.specDigest
+      && saved.checkoutDigest === parsed.checkoutDigest
+      && typeof saved.sessionId === 'string'
+      && validDshSessionId(saved.sessionId, parsed.specId)) {
+      sessions.push(saved.sessionId)
+    }
+  }
+  return { sessionIds: sessions }
+}
+
+const reviewInput = z.object({
+  specId: opaqueId,
+  requestId: identifier,
+  specDigest: digest,
+  checkoutDigest: digest,
+  dshSessionId: z.string().min(1).max(250).nullable().optional(),
+}).strict()
+
+function reviewHistory(receipt: ModelRow) {
+  const checkout = receipt.checkout as ModelRow
+  return {
+    id: receipt.id,
+    runId: receipt.id,
+    specDigest: checkout.specDigest,
+    host: receipt.dshSessionId ? 'dsh-desktop' : 'yss-cli',
+    status: 'completed',
+    updatedAt: receipt.createdAt,
+    mode: 'readOnly',
+    sessionId: receipt.dshSessionId ?? null,
+    projectRoot: checkout.projectRoot,
+    checkout: checkout.checkout,
+    checkoutDigest: checkout.checkoutDigest,
+    writes: { items: [], truncated: false },
+  }
+}
+
+export function specReview(workbench: Workbench, input: unknown) {
+  const parsed = reviewInput.parse(input)
+  const dshSessionId = parsed.dshSessionId ?? null
+  if (dshSessionId && !validDshSessionId(dshSessionId, parsed.specId)) {
+    throw new WorkbenchError('INVALID_INPUT', 'DSH 原生草稿会话与 Spec 不匹配。')
+  }
+  const store = workbench.store
+  const existing = store.extensionById(reviewKind, parsed.requestId)
+  if (existing) {
+    const checkout = existing.checkout as ModelRow | undefined
+    if (existing.specId !== parsed.specId
+      || (existing.dshSessionId ?? null) !== dshSessionId
+      || checkout?.specDigest !== parsed.specDigest
+      || checkout?.checkoutDigest !== parsed.checkoutDigest) {
+      throw conflict('请求 ID 已绑定其他轮次。')
+    }
+    return reviewHistory(existing)
+  }
+  if (store.extensionById(recordKind, parsed.requestId)
+    || store.extensionById('specFileEdit', parsed.requestId)
+    || store.extensionById(unacceptedKind, parsed.requestId)
+    || store.extensionById(proposalKind, parsed.requestId)) {
+    throw conflict('请求 ID 已绑定编辑轮次。')
+  }
+  const checkout = specCheckout(workbench, parsed.specId)
+  if (checkout.specDigest !== parsed.specDigest || checkout.checkoutDigest !== parsed.checkoutDigest) {
+    throw new WorkbenchError('CONCURRENT_CHANGE', '采用版本或检出已变化，请重新核对。', 409)
+  }
+  const receipt: ModelRow = {
+    id: parsed.requestId,
+    specId: parsed.specId,
+    dshSessionId,
+    createdAt: new Date().toISOString(),
+    checkout,
+  }
+  store.saveExtension(reviewKind, parsed.requestId, receipt)
+  return reviewHistory(receipt)
+}
+
+const proposalBasis = z.object({
+  specId: opaqueId,
+  sessionId: z.string().min(1).max(250),
+  requestId: identifier,
+  specDigest: digest,
+  checkoutDigest: digest,
+}).strict()
+
+const proposalOperation = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('target'), path: z.string().min(1).max(1024) }).strict(),
+  z.object({ action: z.literal('start'), path: z.string().min(1).max(1024), baseline: digest }).strict(),
+  z.object({ action: z.literal('complete'), replacement: z.string() }).strict(),
+  z.object({ action: z.literal('failed') }).strict(),
+  z.object({ action: z.literal('status') }).strict(),
+  z.object({ action: z.literal('preview') }).strict(),
+  z.object({ action: z.literal('cancel') }).strict(),
+  z.object({ action: z.literal('apply'), authorization: digest }).strict(),
+])
+
+const proposalRequest = z.object({
+  basis: proposalBasis,
+  operation: proposalOperation,
+}).strict()
+
+type ProposalBasis = z.infer<typeof proposalBasis>
+
+function proposalHistory(proposal: ModelRow) {
+  const basis = proposal.basis as ModelRow
+  return {
+    id: basis.requestId,
+    sessionId: basis.sessionId,
+    host: 'dsh',
+    specDigest: basis.specDigest,
+    checkoutDigest: basis.checkoutDigest,
+    status: proposal.status,
+    authorizedPath: proposal.path,
+    createdAt: proposal.createdAt,
+    updatedAt: proposal.updatedAt,
+    writes: { items: [], truncated: false },
+  }
+}
+
+function sameBasis(stored: ModelRow, incoming: ProposalBasis): boolean {
+  return stored.specId === incoming.specId
+    && stored.sessionId === incoming.sessionId
+    && stored.requestId === incoming.requestId
+    && stored.specDigest === incoming.specDigest
+    && stored.checkoutDigest === incoming.checkoutDigest
+}
+
+function proposalTarget(workbench: Workbench, basis: ProposalBasis, path: string) {
+  const proofText = `YSS proposal baseline ${basis.requestId}`
+  const { preview } = editBasis(workbench, {
+    specId: basis.specId,
+    path,
+    text: proofText,
+    dshSessionId: basis.sessionId,
+  })
+  if (preview.specDigest !== basis.specDigest || preview.checkoutDigest !== basis.checkoutDigest) {
+    throw conflict('采用版本或检出已变化，请重新核对目标文件。')
+  }
+  return { path, before: preview.before, baseline: preview.authorization }
+}
+
+export function dshProposal(workbench: Workbench, input: unknown) {
+  const { basis, operation } = proposalRequest.parse(input)
+  if (!basis.requestId.startsWith('dsh-edit-') || !validDshSessionId(basis.sessionId, basis.specId)) {
+    throw new WorkbenchError('INVALID_INPUT', '修改建议的原生轮次无效。')
+  }
+  if (operation.action === 'target') {
+    return proposalTarget(workbench, basis, operation.path)
+  }
+  const store = workbench.store
+  const prior = store.extensionById(proposalKind, basis.requestId)
+  if (prior && !sameBasis(prior.basis as ModelRow, basis)) {
+    throw conflict('该轮绑定了不同的会话或检出。')
+  }
+  if (operation.action === 'start') {
+    if (prior) {
+      if (prior.path !== operation.path || prior.baseline !== operation.baseline) {
+        throw conflict('该轮已绑定另一份发送范围。')
+      }
+      return { dispatch: false, round: proposalHistory(prior) }
+    }
+    if (store.extensionById(recordKind, basis.requestId)
+      || store.extensionById('specFileEdit', basis.requestId)
+      || store.extensionById(reviewKind, basis.requestId)
+      || store.extensionById(unacceptedKind, basis.requestId)) {
+      throw conflict('该轮已受理过其他操作。')
+    }
+    for (const other of store.extensionRows(proposalKind)) {
+      const otherBasis = other.basis as ModelRow
+      if (otherBasis.sessionId === basis.sessionId
+        && (other.status === 'generating' || other.status === 'proposed')
+        && !store.extensionById(recordKind, String(otherBasis.requestId))
+        && !store.extensionById('specFileEdit', String(otherBasis.requestId))) {
+        throw conflict('该会话已有待核对的修改建议。')
+      }
+    }
+    const current = proposalTarget(workbench, basis, operation.path)
+    if (current.baseline !== operation.baseline) {
+      throw conflict('文件自核对后已变化，请重新核对发送范围。')
+    }
+    const now = new Date().toISOString()
+    const record: ModelRow = {
+      basis,
+      path: operation.path,
+      baseline: operation.baseline,
+      status: 'generating',
+      createdAt: now,
+      updatedAt: now,
+      replacement: null,
+    }
+    store.saveExtension(proposalKind, basis.requestId, record)
+    return { dispatch: true, round: proposalHistory(record), before: current.before }
+  }
+  if (!prior) throw new WorkbenchError('NOT_FOUND', '原修改建议尚未受理。', 404)
+  const existingEdit = store.extensionById(recordKind, basis.requestId) ?? store.extensionById('specFileEdit', basis.requestId)
+  if (existingEdit) {
+    if (operation.action === 'status' || operation.action === 'apply') {
+      return existingEdit.status === 'recoveryRequired' && store.extensionById(recordKind, basis.requestId)
+        ? recoveryEvidence(workbench, existingEdit)
+        : editHistory(existingEdit)
+    }
+    throw conflict('原轮已有实际结果，请查阅回执。')
+  }
+  const save = (next: ModelRow) => {
+    const updated = { ...next, updatedAt: new Date().toISOString() }
+    store.saveExtension(proposalKind, basis.requestId, updated)
+    return proposalHistory(updated)
+  }
+  if (operation.action === 'status') return proposalHistory(prior)
+  if (operation.action === 'complete' && prior.status === 'generating') {
+    if (Buffer.byteLength(operation.replacement) > limit || operation.replacement.includes('\0')) {
+      throw new WorkbenchError('INVALID_INPUT', '模型建议超过支持的文本范围。')
+    }
+    return save({ ...prior, replacement: operation.replacement, status: 'proposed' })
+  }
+  if (operation.action === 'failed' && prior.status === 'generating') {
+    return save({ ...prior, status: 'failed' })
+  }
+  if (operation.action === 'cancel' && (prior.status === 'generating' || prior.status === 'proposed')) {
+    return save({ ...prior, status: 'canceled', replacement: null })
+  }
+  if ((operation.action === 'preview' || operation.action === 'apply') && prior.status === 'proposed') {
+    if (typeof prior.replacement !== 'string') {
+      throw new WorkbenchError('INVALID_INPUT', '原轮缺少可核对的文本建议。')
+    }
+    const path = String(prior.path)
+    const current = proposalTarget(workbench, basis, path)
+    if (current.baseline !== prior.baseline) {
+      throw conflict('生成建议后文件或检出已变化，请重新开始一轮。')
+    }
+    if (operation.action === 'apply') {
+      return specEdit(workbench, {
+        action: 'execute',
+        specId: basis.specId,
+        path,
+        text: prior.replacement,
+        requestId: basis.requestId,
+        authorization: operation.authorization,
+        dshSessionId: basis.sessionId,
+      })
+    }
+    return editBasis(workbench, {
+      specId: basis.specId,
+      path,
+      text: prior.replacement,
+      dshSessionId: basis.sessionId,
+    }).preview
+  }
+  throw conflict('该原轮目前不接受此操作，请核对建议或回执状态。')
 }

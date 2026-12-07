@@ -1,0 +1,1134 @@
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
+import { promisify } from 'node:util'
+import {
+  DSH_SANDBOX_EXEC_PATH,
+  realpathChecked,
+  StderrRingBuffer,
+  type EditServerHandle,
+} from './dsh-acp.js'
+import { inside, missing, readLocal } from './paths.js'
+import { opaqueId, sha256, WorkbenchError } from './protocol.js'
+
+const execFileAsync = promisify(execFile)
+
+const PI_CACHE_TTL_MS = 20_000
+const PI_SETTINGS_LIMIT = 1024 * 1024
+const RPC_BASE_ARGS = [
+  '--mode',
+  'rpc',
+  '--offline',
+  '--no-builtin-tools',
+  '--no-extensions',
+  '--no-mcp',
+  '--no-approve',
+  '--no-prompt-templates',
+  '--no-context-files',
+  '--no-themes',
+  '--no-skills',
+]
+
+export interface PiModelSpec {
+  provider: string
+  id: string
+  displayName?: string
+  reasoning?: boolean
+}
+
+export interface RuntimeCapability {
+  state: 'available' | 'blocked' | 'unsupported'
+  reason: string | null
+  reasonCode?: string | null
+  isolation: 'piTools' | 'offline' | 'none'
+}
+
+export interface PiRuntimeStatus {
+  identity: string | null
+  available: boolean
+  capabilities: {
+    pi: RuntimeCapability
+    sandbox: RuntimeCapability
+    hostCommands: RuntimeCapability
+  }
+  hostCommandsSupported: boolean
+  hostCommandsReady: boolean
+  hostCommandsMessage: string | null
+  sandboxReady: boolean
+  sandboxMessage: string | null
+  version: string | null
+  executable: string | null
+  nodeExecutable: string | null
+  configDir: string | null
+  model: { provider: string, id: string } | null
+  thinkingLevels: string[]
+  thinkingLevel: string | null
+  contextWindow: number | null
+  credentialsReady: boolean | null
+  issue: string | null
+  message: string | null
+}
+
+export interface PiProbeResult {
+  status: PiRuntimeStatus
+  models: PiModelSpec[]
+  runtimeIdentity: string | null
+}
+
+export interface PiPromptOptions {
+  dataDir: string
+  runId: string
+  privateCwd: string
+  sessionsDir?: string
+  sessionFile?: string | null
+  prompt: string
+  model?: { provider: string, id: string } | null
+  thinkingLevel?: string | null
+  readOnly?: boolean
+  editServer?: EditServerHandle
+  signal?: AbortSignal
+  onConfiguration?: (config: {
+    host: 'pi'
+    provider: string
+    model: string
+    version: string
+    thinkingLevel: string | null
+    readOnly: boolean
+    runtimeIdentity: string
+  }) => Promise<void> | void
+  onText?: (chunk: string) => void
+  onEvent?: (kind: string, payload: Record<string, unknown>) => Promise<void> | void
+}
+
+export interface PiPromptResult {
+  sessionId: string
+  sessionFile: string | null
+  text: string
+  stopReason: string
+  model: { provider: string, id: string }
+  thinkingLevel: string | null
+  stderrTail: string
+}
+
+function isExecutableFile(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK)
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+function resolvePiConfigDir(protectedRoots: readonly string[]): string {
+  const rawEnv = process.env.PI_CODING_AGENT_DIR?.trim()
+  const raw = rawEnv
+    ? (rawEnv.startsWith('~/') ? join(homedir(), rawEnv.slice(2)) : resolve(rawEnv))
+    : join(homedir(), '.pi', 'agent')
+  let resolved = raw
+  try {
+    resolved = realpathSync(raw)
+  } catch {
+    resolved = resolve(raw)
+  }
+  for (const root of protectedRoots) {
+    if (inside(root, resolved)) {
+      throw new WorkbenchError('INVALID_INPUT', 'Pi 配置目录须在工程和工作台数据目录之外。')
+    }
+  }
+  return resolved
+}
+
+function locatePiExecutable(protectedRoots: readonly string[]): string {
+  const override = process.env.YSS_PI_EXECUTABLE?.trim()
+  if (override) {
+    if (!isAbsolute(override)) {
+      throw new WorkbenchError('NOT_READY', 'YSS_PI_EXECUTABLE 须使用绝对路径。', 503)
+    }
+    const resolved = realpathChecked(override)
+    if (!isExecutableFile(resolved) || protectedRoots.some(r => inside(r, resolved))) {
+      throw new WorkbenchError('NOT_READY', `YSS_PI_EXECUTABLE 指向的 Pi 无法执行或位于受保护目录：${override}`, 503)
+    }
+    return resolved
+  }
+
+  const dirs = (process.env.PATH ?? '').split(delimiter).filter(p => p && isAbsolute(p))
+  for (const dir of dirs) {
+    const candidate = join(dir, 'pi')
+    if (!isExecutableFile(candidate)) continue
+    try {
+      const resolved = realpathSync(candidate)
+      if (!protectedRoots.some(r => inside(r, resolved))) return resolved
+    } catch {
+      // Ignore broken PATH symlink.
+    }
+  }
+  throw new WorkbenchError('NOT_READY', '未在本机 PATH 找到 Pi，请安装 Pi CLI 或设置 YSS_PI_EXECUTABLE。', 503)
+}
+
+function readSettingsDefaultModel(configDir: string): {
+  model: { provider: string, id: string } | null
+  thinkingLevel: string | null
+} {
+  try {
+    const raw = readLocal(join(configDir, 'settings.json'), PI_SETTINGS_LIMIT).toString('utf8')
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const provider = typeof parsed.defaultProvider === 'string' ? parsed.defaultProvider.trim() : ''
+    const id = typeof parsed.defaultModel === 'string' ? parsed.defaultModel.trim() : ''
+    const thinkingLevel =
+      typeof parsed.defaultThinkingLevel === 'string' ? parsed.defaultThinkingLevel.trim() : null
+    return {
+      model: provider && id ? { provider, id } : null,
+      thinkingLevel,
+    }
+  } catch (error) {
+    if (missing(error)) return { model: null, thinkingLevel: null }
+    return { model: null, thinkingLevel: null }
+  }
+}
+
+function buildCleanPiEnv(configDir: string): Record<string, string> {
+  const pathEntries = (process.env.PATH ?? '')
+    .split(delimiter)
+    .filter(p => p && isAbsolute(p))
+  const env: Record<string, string> = {
+    HOME: homedir(),
+    PI_CODING_AGENT_DIR: configDir,
+    PI_TELEMETRY: '0',
+    PATH: pathEntries.length ? pathEntries.join(delimiter) : '/usr/bin:/bin',
+    LANG: process.env.LANG || 'en_US.UTF-8',
+    TMPDIR: process.env.TMPDIR || tmpdir(),
+  }
+  for (const passthrough of ['TERM', 'USER', 'LOGNAME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME']) {
+    const v = process.env[passthrough]
+    if (v) env[passthrough] = v
+  }
+  return env
+}
+
+function runPiRpcCall<T = Record<string, unknown>>(
+  executable: string,
+  configDir: string,
+  cwd: string,
+  commands: Array<Record<string, unknown>>,
+  timeoutMs = 10_000,
+): Promise<T[]> {
+  return new Promise((resolveAll, rejectAll) => {
+    const stderrRing = new StderrRingBuffer()
+    const child = spawn(executable, RPC_BASE_ARGS, {
+      cwd,
+      env: buildCleanPiEnv(configDir),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    let buf = ''
+    const responses = new Map<string, T>()
+    const expectedIds = commands.map(c => String(c.id))
+    let settled = false
+
+    const finish = (err?: Error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (child.exitCode === null) child.kill('SIGTERM')
+      if (err) rejectAll(err)
+      else resolveAll(expectedIds.map(id => responses.get(id)!))
+    }
+
+    const timer = setTimeout(() => {
+      const tail = stderrRing.snapshot()
+      finish(new WorkbenchError('TIMEOUT', `Pi RPC 探测超时${tail ? `\n${tail}` : ''}`, 504))
+    }, timeoutMs)
+
+    child.stderr?.on('data', (c: Buffer) => stderrRing.append(c))
+    child.on('error', err => finish(err))
+    child.on('exit', (code) => {
+      if (!settled) {
+        const tail = stderrRing.snapshot()
+        finish(new WorkbenchError('NOT_READY', `Pi RPC 提前退出（code=${code ?? 'null'}）${tail ? `\n${tail}` : ''}`, 503))
+      }
+    })
+    child.stdout?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: string) => {
+      buf += chunk
+      const lines = buf.split('\n')
+      buf = lines.pop() ?? ''
+      for (const line of lines) {
+        if (!line.trim()) continue
+        let msg: Record<string, unknown>
+        try {
+          msg = JSON.parse(line) as Record<string, unknown>
+        } catch {
+          continue
+        }
+        if (msg.type === 'response' && typeof msg.id === 'string' && expectedIds.includes(msg.id)) {
+          if (msg.success !== true) {
+            finish(new WorkbenchError('NOT_READY', String(msg.error ?? 'Pi RPC 返回失败'), 503))
+            return
+          }
+          responses.set(msg.id, (msg.data ?? {}) as T)
+          if (responses.size === expectedIds.length) finish()
+        }
+      }
+    })
+
+    for (const cmd of commands) {
+      child.stdin?.write(JSON.stringify(cmd) + '\n')
+    }
+  })
+}
+
+async function checkPiCredentials(executable: string, configDir: string, provider: string): Promise<{
+  ready: boolean
+  issue: string | null
+  message: string | null
+}> {
+  try {
+    const { stdout } = await execFileAsync(
+      executable,
+      ['auth', 'check', '--provider', provider, '--json', '--no-refresh'],
+      { env: buildCleanPiEnv(configDir), timeout: 6_000 },
+    )
+    const parsed = JSON.parse(stdout.trim()) as { status?: string, reason?: string }
+    if (parsed.status === 'ready') return { ready: true, issue: null, message: null }
+    if (parsed.reason === 'provider_not_found') {
+      return { ready: false, issue: 'modelUnavailable', message: `本机 Pi 中未找到模型提供方 ${provider}。` }
+    }
+    return {
+      ready: false,
+      issue: 'credentials',
+      message: `Pi 未找到 ${provider} 的有效凭证，请先在本机 Pi 中登录或配置 API Key。`,
+    }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    return { ready: false, issue: 'credentials', message: `无法校验 Pi 凭证：${msg}` }
+  }
+}
+
+interface PiCacheEntry {
+  key: string
+  expiresAt: number
+  result: PiProbeResult
+}
+
+let piCache: PiCacheEntry | null = null
+const piInFlight = new Map<string, Promise<PiProbeResult>>()
+
+function statTag(path: string): string {
+  try {
+    const st = statSync(path)
+    return `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`
+  } catch {
+    return 'missing'
+  }
+}
+
+async function runFreshPiProbe(dataDir: string): Promise<PiProbeResult> {
+  const protectedRoots = [dataDir]
+  const hostCommandsSupported = process.platform === 'darwin' || process.platform === 'linux'
+  let hostCommandsReady = false
+  let hostCommandsMessage: string | null = null
+  if (hostCommandsSupported) {
+    try {
+      await execFileAsync('/bin/bash', ['--noprofile', '--norc', '-c', ':'], { timeout: 4_000 })
+      hostCommandsReady = true
+    } catch {
+      hostCommandsMessage = '无法启动 /bin/bash。'
+    }
+  }
+
+  let sandboxReady = false
+  let sandboxMessage: string | null = null
+  if (process.platform === 'darwin') {
+    sandboxReady = existsSync(DSH_SANDBOX_EXEC_PATH)
+    if (!sandboxReady) sandboxMessage = '缺少 macOS sandbox-exec。'
+  } else {
+    sandboxMessage = '当前仅在 macOS 提供 Seatbelt 隔离。'
+  }
+
+  let executable: string
+  let configDir: string
+  let version: string
+  try {
+    executable = locatePiExecutable(protectedRoots)
+    configDir = resolvePiConfigDir(protectedRoots)
+    const { stdout } = await execFileAsync(executable, ['--version'], {
+      env: buildCleanPiEnv(configDir),
+      timeout: 8_000,
+    })
+    version = stdout.trim().replace(/^v/, '')
+    if (!version) throw new Error('空版本号')
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    return unavailablePiProbe(
+      msg,
+      'executable',
+      hostCommandsSupported,
+      hostCommandsReady,
+      hostCommandsMessage,
+      sandboxReady,
+      sandboxMessage,
+    )
+  }
+
+  const tempCwd = mkdtempSync(join(tmpdir(), 'yss-pi-probe-'))
+  try {
+    const [availRes, stateRes] = await runPiRpcCall<Record<string, unknown>>(
+      executable,
+      configDir,
+      tempCwd,
+      [
+        { type: 'get_available_models', id: 'models' },
+        { type: 'get_state', id: 'state' },
+      ],
+      10_000,
+    )
+    const rawModels = Array.isArray(availRes.models) ? availRes.models : []
+    const models: PiModelSpec[] = []
+    for (const m of rawModels) {
+      if (!m || typeof m !== 'object') continue
+      const row = m as Record<string, unknown>
+      if (typeof row.provider === 'string' && typeof row.id === 'string') {
+        models.push({
+          provider: row.provider,
+          id: row.id,
+          ...(typeof row.name === 'string' ? { displayName: row.name } : {}),
+          ...(typeof row.reasoning === 'boolean' ? { reasoning: row.reasoning } : {}),
+        })
+      }
+    }
+    models.sort((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id))
+
+    const settingsDefault = readSettingsDefaultModel(configDir)
+    const stateModel = stateRes.model as { provider?: string, id?: string, contextWindow?: number } | undefined
+    const defaultModel =
+      settingsDefault.model ??
+      (typeof stateModel?.provider === 'string' && typeof stateModel?.id === 'string'
+        ? { provider: stateModel.provider, id: stateModel.id }
+        : models[0]
+          ? { provider: models[0].provider, id: models[0].id }
+          : null)
+
+    const credCheck = defaultModel
+      ? await checkPiCredentials(executable, configDir, defaultModel.provider)
+      : { ready: false, issue: 'modelUnavailable', message: 'Pi 未配置默认模型。' }
+
+    const runtimeIdentity = sha256(
+      JSON.stringify([version, executable, configDir, defaultModel, dataDir]),
+    )
+    const thinkingLevel =
+      settingsDefault.thinkingLevel ??
+      (typeof stateRes.thinkingLevel === 'string' ? stateRes.thinkingLevel : 'high')
+    const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'max']
+    const available = credCheck.ready && Boolean(defaultModel)
+
+    return {
+      status: {
+        identity: available ? runtimeIdentity : null,
+        available,
+        capabilities: {
+          pi: {
+            state: available ? 'available' : 'blocked',
+            reason: credCheck.message,
+            reasonCode: credCheck.issue,
+            isolation: 'piTools',
+          },
+          sandbox: {
+            state: sandboxReady ? 'available' : process.platform === 'darwin' ? 'blocked' : 'unsupported',
+            reason: sandboxMessage,
+            isolation: 'offline',
+          },
+          hostCommands: {
+            state: hostCommandsReady ? 'available' : hostCommandsSupported ? 'blocked' : 'unsupported',
+            reason: hostCommandsMessage,
+            isolation: 'none',
+          },
+        },
+        hostCommandsSupported,
+        hostCommandsReady,
+        hostCommandsMessage,
+        sandboxReady,
+        sandboxMessage,
+        version,
+        executable,
+        nodeExecutable: process.execPath,
+        configDir,
+        model: defaultModel,
+        thinkingLevels,
+        thinkingLevel,
+        contextWindow: typeof stateModel?.contextWindow === 'number' ? stateModel.contextWindow : null,
+        credentialsReady: credCheck.ready,
+        issue: credCheck.issue,
+        message: credCheck.message,
+      },
+      models,
+      runtimeIdentity: available ? runtimeIdentity : null,
+    }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    return unavailablePiProbe(
+      msg,
+      'rpc',
+      hostCommandsSupported,
+      hostCommandsReady,
+      hostCommandsMessage,
+      sandboxReady,
+      sandboxMessage,
+      version,
+      executable,
+      configDir,
+    )
+  } finally {
+    rmSync(tempCwd, { recursive: true, force: true })
+  }
+}
+
+function unavailablePiProbe(
+  message: string,
+  issue: string,
+  hostCommandsSupported: boolean,
+  hostCommandsReady: boolean,
+  hostCommandsMessage: string | null,
+  sandboxReady: boolean,
+  sandboxMessage: string | null,
+  version: string | null = null,
+  executable: string | null = null,
+  configDir: string | null = null,
+): PiProbeResult {
+  return {
+    status: {
+      identity: null,
+      available: false,
+      capabilities: {
+        pi: { state: 'blocked', reason: message, reasonCode: issue, isolation: 'piTools' },
+        sandbox: { state: sandboxReady ? 'available' : 'blocked', reason: sandboxMessage, isolation: 'offline' },
+        hostCommands: { state: hostCommandsReady ? 'available' : 'blocked', reason: hostCommandsMessage, isolation: 'none' },
+      },
+      hostCommandsSupported,
+      hostCommandsReady,
+      hostCommandsMessage,
+      sandboxReady,
+      sandboxMessage,
+      version,
+      executable,
+      nodeExecutable: process.execPath,
+      configDir,
+      model: null,
+      thinkingLevels: [],
+      thinkingLevel: null,
+      contextWindow: null,
+      credentialsReady: null,
+      issue,
+      message,
+    },
+    models: [],
+    runtimeIdentity: null,
+  }
+}
+
+/**
+ * Probe local Pi CLI installation, available models, and provider credentials with 20s caching.
+ */
+export async function probePi(
+  dataDir: string,
+  options: { force?: boolean, selectedModel?: { provider: string, id: string } | null } = {},
+): Promise<PiProbeResult> {
+  let canonicalDir = dataDir
+  try {
+    canonicalDir = realpathSync(dataDir)
+  } catch {
+    canonicalDir = resolve(dataDir)
+  }
+  const configDir = process.env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), '.pi', 'agent')
+  const key = sha256(
+    JSON.stringify([
+      canonicalDir,
+      process.env.YSS_PI_EXECUTABLE ?? '',
+      configDir,
+      statTag(join(configDir, 'settings.json')),
+      statTag(join(configDir, 'auth.json')),
+      statTag(join(configDir, 'models.json')),
+    ]),
+  )
+
+  const now = Date.now()
+  let result: PiProbeResult
+  if (!options.force && piCache && piCache.key === key && piCache.expiresAt > now) {
+    result = piCache.result
+  } else {
+    let inflight = piInFlight.get(key)
+    if (!inflight || options.force) {
+      inflight = runFreshPiProbe(canonicalDir).finally(() => {
+        if (piInFlight.get(key) === inflight) piInFlight.delete(key)
+      })
+      piInFlight.set(key, inflight)
+    }
+    result = await inflight
+    if (result.status.available) {
+      piCache = { key, expiresAt: Date.now() + PI_CACHE_TTL_MS, result }
+    } else if (options.force) {
+      piCache = null
+    }
+  }
+
+  const selected = options.selectedModel
+  if (!selected || !result.status.executable || !result.status.configDir) return result
+  const matched = result.models.find(m => m.provider === selected.provider && m.id === selected.id)
+  if (!matched) {
+    return {
+      ...result,
+      status: {
+        ...result.status,
+        available: false,
+        model: selected,
+        issue: 'modelUnavailable',
+        message: `本机 Pi 未提供模型 ${selected.provider}/${selected.id}。`,
+        capabilities: {
+          ...result.status.capabilities,
+          pi: {
+            state: 'blocked',
+            reason: `本机 Pi 未提供模型 ${selected.provider}/${selected.id}。`,
+            reasonCode: 'modelUnavailable',
+            isolation: 'piTools',
+          },
+        },
+      },
+    }
+  }
+  if (selected.provider !== result.status.model?.provider) {
+    const cred = await checkPiCredentials(result.status.executable, result.status.configDir, selected.provider)
+    return {
+      ...result,
+      status: {
+        ...result.status,
+        available: cred.ready,
+        model: selected,
+        credentialsReady: cred.ready,
+        issue: cred.issue,
+        message: cred.message,
+        capabilities: {
+          ...result.status.capabilities,
+          pi: {
+            state: cred.ready ? 'available' : 'blocked',
+            reason: cred.message,
+            reasonCode: cred.issue,
+            isolation: 'piTools',
+          },
+        },
+      },
+    }
+  }
+  return {
+    ...result,
+    status: {
+      ...result.status,
+      model: { provider: matched.provider, id: matched.id },
+    },
+  }
+}
+
+/** Generate a Pi extension module bridging workspace file tools and interactive Bot tools into `EditServer`. */
+function buildPiEditExtensionSource(
+  port: number,
+  token: string,
+  options: { readOnly: boolean, allowFileTools: boolean, interactiveTools: boolean },
+): string {
+  return `import { Type } from "typebox";
+
+async function callMcp(name, args, signal) {
+  const res = await fetch("http://127.0.0.1:${port}/mcp", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": ${JSON.stringify(`Bearer ${token}`)}
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: Date.now(),
+      method: "tools/call",
+      params: { name, arguments: args }
+    }),
+    signal
+  });
+  if (!res.ok) return { content: [{ type: "text", text: "MCP HTTP " + res.status }], isError: true };
+  const body = await res.json();
+  if (body.error) return { content: [{ type: "text", text: body.error.message || "MCP error" }], isError: true };
+  return body.result;
+}
+
+export default function yssEditBridge(pi) {
+  ${options.allowFileTools ? `
+  pi.registerTool({
+    name: "list_files",
+    label: "列出文件",
+    description: "列出工作区允许读取范围内的普通文件路径（最多 200 条）。",
+    parameters: Type.Object({ dir: Type.Optional(Type.String()) }),
+    async execute(_id, args, signal) { return callMcp("list_files", args, signal); }
+  });
+  pi.registerTool({
+    name: "read",
+    label: "读取文件",
+    description: "读取允许范围内的工程文本文件。",
+    parameters: Type.Object({ path: Type.String() }),
+    async execute(_id, args, signal) { return callMcp("read", args, signal); }
+  });${options.readOnly ? '' : `
+  pi.registerTool({
+    name: "edit",
+    label: "编辑文件",
+    description: "替换允许范围内工程文件中的唯一匹配文本。",
+    parameters: Type.Object({ path: Type.String(), oldText: Type.String(), newText: Type.String() }),
+    async execute(_id, args, signal) { return callMcp("edit", args, signal); }
+  });
+  pi.registerTool({
+    name: "write",
+    label: "写入文件",
+    description: "创建或写入允许范围内的工程文本文件。",
+    parameters: Type.Object({ path: Type.String(), content: Type.String() }),
+    async execute(_id, args, signal) { return callMcp("write", args, signal); }
+  });`}` : ''}
+  ${options.interactiveTools ? `
+  pi.registerTool({
+    name: "ask_bot_question",
+    label: "询问用户",
+    description: "任务必须由用户决定时，在本轮询问并等待答复。可用自然语言给出建议和可选答复（最多 5 项）。",
+    parameters: Type.Object({
+      prompt: Type.String({ description: "需要用户回答的具体问题" }),
+      reason: Type.String({ description: "这个决定如何影响原任务" }),
+      options: Type.Optional(Type.Array(Type.String({ description: "一种可选答复" }), { maxItems: 5 })),
+    }),
+    async execute(_id, args, signal) { return callMcp("ask_bot_question", args, signal); }
+  });
+  pi.registerTool({
+    name: "update_plan",
+    label: "更新计划",
+    description: "在复杂任务中报告本轮实际步骤。每次提交完整列表，随执行更新状态。",
+    parameters: Type.Object({
+      steps: Type.Array(Type.Object({
+        title: Type.String({ minLength: 1, maxLength: 512 }),
+        status: Type.Union([Type.Literal("pending"), Type.Literal("inProgress"), Type.Literal("completed")]),
+      }), { minItems: 1, maxItems: 20 }),
+    }),
+    async execute(_id, args, signal) { return callMcp("update_plan", args, signal); }
+  });` : ''}
+}
+`
+}
+
+function resolvePiReadableRoots(executable: string): string[] {
+  const roots = new Set<string>()
+  const execDir = dirname(realpathChecked(executable))
+  roots.add(execDir)
+  try {
+    const binDir = dirname(executable)
+    roots.add(realpathChecked(binDir))
+  } catch {
+    // Original executable directory may not be symlink-resolved independently.
+  }
+
+  let cur = execDir
+  let foundModules = false
+  for (let i = 0; i < 6; i += 1) {
+    if (cur.endsWith('/node_modules') || cur === '/node_modules') {
+      roots.add(cur)
+      foundModules = true
+      break
+    }
+    if (existsSync(join(cur, 'package.json'))) {
+      roots.add(cur)
+    }
+    const parent = dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  if (!foundModules && dirname(execDir) !== '/') {
+    roots.add(dirname(execDir))
+  }
+
+  const nodeBin = realpathChecked(process.execPath)
+  const nodePrefix = dirname(dirname(nodeBin))
+  if (nodePrefix && nodePrefix !== '/') {
+    roots.add(nodePrefix)
+  } else {
+    roots.add(dirname(nodeBin))
+  }
+
+  return [...roots].filter(p => Boolean(p && p !== '/'))
+}
+
+/** Check whether a previously saved Pi JSONL session file exists inside `sessionsDir`. */
+export function findLatestPiSessionFile(sessionsDir: string): string | null {
+  try {
+    let newest: { path: string, mtimeMs: number } | null = null
+    for (const entry of readdirSync(sessionsDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue
+      const full = join(sessionsDir, entry.name)
+      const st = lstatSync(full)
+      if (!st.isFile() || st.size === 0) continue
+      if (!newest || st.mtimeMs > newest.mtimeMs) newest = { path: full, mtimeMs: st.mtimeMs }
+    }
+    return newest?.path ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Execute one isolated Pi RPC turn (reusing YSS `EditServer` when a project checkout is attached).
+ */
+export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPromptResult> {
+  if (!opaqueId.safeParse(options.runId).success) {
+    throw new WorkbenchError('INVALID_INPUT', 'Pi 运行标识无效。')
+  }
+  const probe = await probePi(options.dataDir, { selectedModel: options.model ?? null })
+  if (!probe.status.available || !probe.status.executable || !probe.status.configDir || !probe.runtimeIdentity || !probe.status.version) {
+    throw new WorkbenchError('NOT_READY', probe.status.message || 'Pi 运行时未就绪。', 503)
+  }
+
+  const runReal = realpathChecked(mkdtempSync(join(tmpdir(), 'yss-pi-run-')))
+  chmodSync(runReal, 0o700)
+  const isolatedConfigDir = join(runReal, 'pi-agent')
+  mkdirSync(isolatedConfigDir, { recursive: true, mode: 0o700 })
+  try {
+    for (const entry of readdirSync(probe.status.configDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue
+      const dest = join(isolatedConfigDir, entry.name)
+      copyFileSync(join(probe.status.configDir, entry.name), dest)
+      chmodSync(dest, 0o600)
+    }
+  } catch {
+    // Missing or optional config entries fall back cleanly inside isolated directory.
+  }
+  mkdirSync(options.privateCwd, { recursive: true, mode: 0o700 })
+  if (options.sessionsDir) mkdirSync(options.sessionsDir, { recursive: true, mode: 0o700 })
+
+  let extPath: string | null = null
+  if (options.editServer) {
+    extPath = join(runReal, 'yss-edit-ext.mjs')
+    writeFileSync(
+      extPath,
+      buildPiEditExtensionSource(options.editServer.port, options.editServer.token, {
+        readOnly: Boolean(options.readOnly),
+        allowFileTools: options.editServer.allowFileTools,
+        interactiveTools: options.editServer.interactiveTools,
+      }),
+      { mode: 0o600 },
+    )
+  }
+
+  const model = options.model ?? probe.status.model!
+  const thinkingLevel = options.thinkingLevel ?? probe.status.thinkingLevel
+  const piArgs = [
+    ...RPC_BASE_ARGS,
+    '--provider',
+    model.provider,
+    '--model',
+    model.id,
+    ...(thinkingLevel ? ['--thinking', thinkingLevel] : []),
+    ...(options.sessionsDir ? ['--session-dir', realpathChecked(options.sessionsDir)] : ['--no-session']),
+    ...(options.sessionFile && existsSync(options.sessionFile) ? ['--session', realpathChecked(options.sessionFile)] : []),
+    ...(extPath ? ['--extension', extPath] : []),
+  ]
+
+  let spawnCmd = probe.status.executable
+  let spawnArgs = piArgs
+  if (process.platform === 'darwin' && existsSync(DSH_SANDBOX_EXEC_PATH)) {
+    const readableRoots = resolvePiReadableRoots(probe.status.executable)
+    const configReal = realpathChecked(probe.status.configDir)
+    const cwdReal = realpathChecked(options.privateCwd)
+    const netRule = options.editServer
+      ? `(allow network-outbound (remote tcp "*:443") (remote tcp "*:53") (remote udp "*:53") (remote unix-socket (literal "/private/var/run/mDNSResponder")) (remote tcp "localhost:${options.editServer.port}"))`
+      : '(allow network-outbound (remote tcp "*:443") (remote tcp "*:53") (remote udp "*:53") (remote unix-socket (literal "/private/var/run/mDNSResponder")))'
+    const piRootParams = readableRoots.map((_, idx) => `(subpath (param "PI_ROOT_${idx}"))`).join(' ')
+    let sb = `(version 1)(deny default)(import "system.sb")(allow process-fork process-exec*)(allow signal (target same-sandbox))(allow sysctl-read)(allow mach-lookup)(allow file-read-metadata file-test-existence)`
+    sb += `(allow file-read* file-map-executable (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/Library") (subpath "/opt") (subpath "/private/etc") (subpath "/private/var/run") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") ${piRootParams} (subpath (param "CONFIG")) (subpath (param "PROJECT")))`
+    sb += `(allow file-read* file-write* (subpath (param "RUN_ROOT")))`
+    sb += `(allow file-write-data (literal "/dev/null"))`
+    if (options.sessionsDir) sb += `(allow file-read* file-write* (subpath (param "SESSIONS")))`
+    sb += netRule
+    spawnCmd = DSH_SANDBOX_EXEC_PATH
+    spawnArgs = [
+      ...readableRoots.flatMap((rootPath, idx) => ['-D', `PI_ROOT_${idx}=${rootPath}`]),
+      '-D',
+      `CONFIG=${configReal}`,
+      '-D',
+      `PROJECT=${cwdReal}`,
+      '-D',
+      `RUN_ROOT=${runReal}`,
+      ...(options.sessionsDir ? ['-D', `SESSIONS=${realpathChecked(options.sessionsDir)}`] : []),
+      '-p',
+      sb,
+      probe.status.executable,
+      ...piArgs,
+    ]
+  }
+  const runRoot = runReal
+
+  const stderrRing = new StderrRingBuffer()
+  const child: ChildProcess = spawn(spawnCmd, spawnArgs, {
+    cwd: realpathChecked(options.privateCwd),
+    env: buildCleanPiEnv(isolatedConfigDir),
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+
+  if (options.signal?.aborted) {
+    throw new WorkbenchError('CANCELED', 'Pi 本轮已停止。', 409)
+  }
+
+  let stdoutBuf = ''
+  let fullText = ''
+  let finalReason = 'end_turn'
+  let sessionId = options.runId
+  let sessionFile: string | null = options.sessionFile ?? null
+  let modelCallIndex = 0
+  let modelCallOpen = false
+  let eventQueue = Promise.resolve()
+  const queueEvent = (kind: string, payload: Record<string, unknown>) => {
+    if (!options.onEvent) return
+    eventQueue = eventQueue.then(() => options.onEvent!(kind, payload)).catch(() => {
+      // Streaming callbacks surface persistence issues on critical completion checks.
+    })
+  }
+
+  try {
+    await options.onConfiguration?.({
+      host: 'pi',
+      provider: model.provider,
+      model: model.id,
+      version: probe.status.version,
+      thinkingLevel: thinkingLevel ?? null,
+      readOnly: Boolean(options.readOnly),
+      runtimeIdentity: probe.runtimeIdentity,
+    })
+
+    const stateDone = await new Promise<Record<string, unknown>>((resolveState, rejectState) => {
+      let stateSettled = false
+      const promptId = 'p1'
+      let promptSettled = false
+      let promptAborted = false
+      let abortTimer: ReturnType<typeof setTimeout> | undefined
+      let resolvePrompt!: (r: void) => void
+      let rejectPrompt!: (e: Error) => void
+
+      const promptPromise = new Promise<void>((res, rej) => {
+        resolvePrompt = res
+        rejectPrompt = rej
+      })
+
+      const cleanupTimersAndSignal = () => {
+        if (abortTimer) clearTimeout(abortTimer)
+        options.signal?.removeEventListener('abort', onAbort)
+      }
+
+      const onAbort = () => {
+        if (promptAborted) return
+        promptAborted = true
+        if (child.stdin && child.exitCode === null) {
+          child.stdin.write(JSON.stringify({ id: 'a1', type: 'abort' }) + '\n')
+        }
+        abortTimer = setTimeout(() => {
+          if (child.exitCode === null) child.kill('SIGTERM')
+        }, 500)
+        abortTimer.unref()
+      }
+      options.signal?.addEventListener('abort', onAbort, { once: true })
+      if (options.signal?.aborted) onAbort()
+
+      child.stderr?.on('data', (c: Buffer) => stderrRing.append(c))
+      child.on('error', (err) => {
+        cleanupTimersAndSignal()
+        if (!stateSettled) {
+          stateSettled = true
+          rejectState(promptAborted ? new WorkbenchError('CANCELED', 'Pi 本轮已停止。', 409) : err)
+        } else if (!promptSettled) {
+          promptSettled = true
+          rejectPrompt(promptAborted ? new WorkbenchError('CANCELED', 'Pi 本轮已停止。', 409) : err)
+        }
+      })
+      child.on('exit', (code) => {
+        cleanupTimersAndSignal()
+        const tail = stderrRing.snapshot()
+        const err = promptAborted
+          ? new WorkbenchError('CANCELED', 'Pi 本轮已停止。', 409)
+          : new WorkbenchError('IO', `Pi 进程意外退出（code=${code ?? 'null'}）${tail ? `\n${tail}` : ''}`, 503)
+        if (!stateSettled) {
+          stateSettled = true
+          rejectState(err)
+        } else if (!promptSettled) {
+          promptSettled = true
+          rejectPrompt(err)
+        }
+      })
+
+      child.stdout?.setEncoding('utf8')
+      child.stdout?.on('data', (chunk: string) => {
+        stdoutBuf += chunk
+        const lines = stdoutBuf.split('\n')
+        stdoutBuf = lines.pop() ?? ''
+        for (const line of lines) {
+          if (!line.trim()) continue
+          let evt: Record<string, unknown>
+          try {
+            evt = JSON.parse(line) as Record<string, unknown>
+          } catch {
+            continue
+          }
+
+          if (evt.type === 'response' && evt.id === 's0') {
+            if (evt.success !== true) {
+              stateSettled = true
+              rejectState(new WorkbenchError('NOT_READY', String(evt.error ?? '无法读取 Pi 状态'), 503))
+              return
+            }
+            const data = (evt.data ?? {}) as Record<string, unknown>
+            if (typeof data.sessionId === 'string' && data.sessionId) sessionId = data.sessionId
+            if (typeof data.sessionFile === 'string' && data.sessionFile) sessionFile = data.sessionFile
+            stateSettled = true
+            options.editServer?.arm()
+            child.stdin?.write(JSON.stringify({ id: promptId, type: 'prompt', message: options.prompt }) + '\n')
+            resolveState({ data, promptPromise })
+            continue
+          }
+
+          if (evt.type === 'response' && evt.id === promptId && evt.success !== true) {
+            if (!promptSettled) {
+              promptSettled = true
+              rejectPrompt(new WorkbenchError('IO', String(evt.error ?? 'Pi 请求被拒绝'), 503))
+            }
+            continue
+          }
+
+          if (evt.type === 'message_start') {
+            const msg = evt.message as Record<string, unknown> | undefined
+            if (msg?.role === 'assistant') {
+              modelCallOpen = true
+              queueEvent('botModelCall', { index: modelCallIndex, status: 'running' })
+            }
+            continue
+          }
+
+          if (evt.type === 'message_update') {
+            const delta = evt.assistantMessageEvent as Record<string, unknown> | undefined
+            if (delta?.type === 'text_delta' && typeof delta.delta === 'string') {
+              fullText += delta.delta
+              options.onText?.(delta.delta)
+            }
+            continue
+          }
+
+          if (evt.type === 'message_end') {
+            const msg = evt.message as Record<string, unknown> | undefined
+            if (msg?.role === 'assistant') {
+              const stopReason = typeof msg.stopReason === 'string' ? msg.stopReason : 'stop'
+              if (stopReason === 'error') {
+                finalReason = 'error'
+              } else if (stopReason === 'length') {
+                finalReason = 'length'
+              } else if (stopReason === 'aborted') {
+                finalReason = 'aborted'
+              }
+              modelCallOpen = false
+              queueEvent('botModelCall', { index: modelCallIndex, status: stopReason === 'error' ? 'failed' : 'completed' })
+              modelCallIndex += 1
+            }
+            continue
+          }
+
+          if (evt.type === 'tool_execution_start') {
+            const callId = typeof evt.toolCallId === 'string' ? evt.toolCallId : `tool-${Date.now()}`
+            const op = typeof evt.toolName === 'string' ? evt.toolName : 'tool'
+            queueEvent('piTool', { id: callId, operation: op, name: op, status: 'running' })
+            continue
+          }
+
+          if (evt.type === 'tool_execution_end') {
+            const callId = typeof evt.toolCallId === 'string' ? evt.toolCallId : ''
+            const op = typeof evt.toolName === 'string' ? evt.toolName : 'tool'
+            const isError = evt.isError === true
+            queueEvent('piTool', { id: callId, operation: op, name: op, status: isError ? 'failed' : 'completed', isError })
+            continue
+          }
+
+          if (evt.type === 'agent_settled') {
+            const aborted = evt.aborted === true
+            if (!promptSettled) {
+              promptSettled = true
+              cleanupTimersAndSignal()
+              if (aborted || finalReason === 'aborted') {
+                rejectPrompt(new WorkbenchError('CANCELED', 'Pi 本轮已停止。', 409))
+              } else if (finalReason === 'error') {
+                rejectPrompt(new WorkbenchError('IO', 'Pi 本轮模型调用失败。', 503))
+              } else {
+                resolvePrompt()
+              }
+            }
+          }
+        }
+      })
+
+      child.stdin?.write(JSON.stringify({ id: 's0', type: 'get_state' }) + '\n')
+    })
+
+    const promptWait = stateDone.promptPromise as Promise<void>
+    await promptWait
+    await eventQueue
+
+    if (fullText.trim()) {
+      await options.onEvent?.('item/completed', {
+        item: {
+          id: `msg-${Date.now()}`,
+          type: 'agentMessage',
+          phase: 'final_answer',
+          text: fullText,
+        },
+      })
+    }
+
+    return {
+      sessionId,
+      sessionFile,
+      text: fullText,
+      stopReason: finalReason,
+      model,
+      thinkingLevel: thinkingLevel ?? null,
+      stderrTail: stderrRing.snapshot(),
+    }
+  } catch (error) {
+    if (modelCallOpen) {
+      modelCallOpen = false
+      const isCancel = options.signal?.aborted || (error instanceof WorkbenchError && error.code === 'CANCELED')
+      queueEvent('botModelCall', { index: modelCallIndex, status: isCancel ? 'stopped' : 'failed' })
+      await eventQueue
+    }
+    const tail = stderrRing.snapshot()
+    if (error instanceof WorkbenchError) {
+      if (tail && !error.message.includes(tail)) {
+        throw new WorkbenchError(error.code, `${error.message}\nPi stderr:\n${tail}`, error.status, error.context)
+      }
+      throw error
+    }
+    const msg = error instanceof Error ? error.message : String(error)
+    throw new WorkbenchError('IO', tail && !msg.includes(tail) ? `${msg}\nPi stderr:\n${tail}` : msg, 503)
+  } finally {
+    options.editServer?.disarm()
+    if (options.editServer) await options.editServer.waitSettled(2_000)
+    if (child.exitCode === null) {
+      child.kill('SIGTERM')
+      await new Promise<void>(done => setTimeout(done, 300))
+      if (child.exitCode === null) child.kill('SIGKILL')
+    }
+    rmSync(runRoot, { recursive: true, force: true })
+  }
+}

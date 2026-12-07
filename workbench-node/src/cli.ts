@@ -46,6 +46,7 @@ async function run(command: string, args: string[]) {
       'expect-instance': { type: 'string' },
       root: { type: 'string' }, source: { type: 'string' }, 'spec-id': { type: 'string' },
       q: { type: 'string' }, project: { type: 'string' }, 'request-id': { type: 'string' }, 'dsh-session-id': { type: 'string' },
+      'spec-digest': { type: 'string' }, 'checkout-digest': { type: 'string' },
       path: { type: 'string' }, authorization: { type: 'string' }, 'dry-run': { type: 'boolean' },
     },
   })
@@ -93,16 +94,45 @@ async function run(command: string, args: string[]) {
   let result: unknown
   switch (command) {
     case 'dsh-view': {
-      const input = await readInput() as { action?: string, bridge?: string, specId?: string, jobId?: string, notificationId?: string } | null
+      const input = await readInput() as {
+        action?: string, bridge?: string, specId?: string, jobId?: string, notificationId?: string,
+        after?: number, specDigest?: string, checkoutDigest?: string, sessionId?: string, readOnly?: boolean,
+      } | null
       if (input?.action === 'take') {
-        result = await call(session, '/api/dsh-view/take', { bridge: input.bridge })
-      } else if (input?.action === 'grant' && input.jobId === undefined && input.notificationId === undefined) {
-        result = await call(session, '/api/dsh-view/grant', { specId: input.specId })
+        result = await call(session, '/api/dsh-view/take', { bridge: input.bridge }, 18000)
+      } else if (input?.action === 'close') {
+        result = await call(session, '/api/dsh-view/close', { bridge: input.bridge })
+      } else if (input?.action === 'notices') {
+        result = await call(session, '/api/dsh-view/notices', {
+          after: input.after, notificationId: input.notificationId,
+        })
+      } else if (input?.action === 'draftLinks') {
+        result = await call(session, '/api/dsh-view/draft-links', {
+          specId: input.specId, specDigest: input.specDigest,
+          checkoutDigest: input.checkoutDigest, sessionId: input.sessionId,
+        })
+      } else if (input?.action === 'grant') {
+        result = await call(session, '/api/dsh-view/grant', {
+          specId: input.specId, jobId: input.jobId, notificationId: input.notificationId,
+          ...(input.readOnly !== undefined ? { readOnly: input.readOnly } : {}),
+        })
       } else {
         throw new WorkbenchError('NOT_IMPLEMENTED', '这个 DSH 操作尚未迁移。', 501)
       }
       break
     }
+    case 'spec-review':
+      result = await call(session, '/api/spec-review', {
+        specId: values['spec-id'],
+        requestId: values['request-id'],
+        specDigest: values['spec-digest'],
+        checkoutDigest: values['checkout-digest'],
+        dshSessionId: values['dsh-session-id'] ?? null,
+      })
+      break
+    case 'dsh-proposal':
+      result = await call(session, '/api/dsh-proposal', await readInput())
+      break
     case 'command':
       result = await call(session, '/api/commands', await readInput())
       break

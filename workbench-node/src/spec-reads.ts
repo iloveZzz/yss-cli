@@ -8,7 +8,7 @@ export const menuBarScope = z.enum(['pendingConfirmation', 'pendingVerification'
 export type MenuBarScope = z.infer<typeof menuBarScope>
 type Bucket = { count: number, specId?: string }
 
-const statuses = ['unmarked', 'todo', 'doing', 'blocked', 'done', 'canceled'] as const
+export const workStatuses = ['unmarked', 'todo', 'doing', 'blocked', 'done', 'canceled'] as const
 const closed = (status: string) => status === 'done' || status === 'canceled'
 const reminderKinds = ['decision', 'research', 'overdue', 'writeback', 'ready'] as const
 type ReminderKind = typeof reminderKinds[number]
@@ -17,7 +17,7 @@ const previewLimit = 20
 const filter = z.object({
   entity: z.literal('spec'), progressBasis: z.enum(['effective', 'personal']).optional(), q: z.string().max(1024),
   projectIds: z.array(identifier), specIds: z.array(identifier),
-  stages: z.array(z.enum(['unmarked', ...lifecycleStages])), statuses: z.array(z.enum(statuses)),
+  stages: z.array(z.enum(['unmarked', ...lifecycleStages])), statuses: z.array(z.enum(workStatuses)),
   activity: z.enum(['active', 'inactive', 'all']), includeClosed: z.boolean(), sourceProblemsOnly: z.boolean(),
   contentStatuses: z.array(z.string()).default([]), reminderKinds: z.array(z.string()).default([]),
   needsReconfirmation: z.boolean().default(false), attention: z.array(z.string()).default([]),
@@ -60,7 +60,7 @@ function specRows(workbench: Workbench) {
     const prior = confirmations.get(spec.id) ?? []
     const { content, resources, sourceHealth, sourceMessage } = workbench.specView(spec, prior)
     const specId = String(spec.id)
-    const status = z.enum(statuses).parse(spec.status)
+    const status = z.enum(workStatuses).parse(spec.status)
     const stage = z.enum(['unmarked', ...lifecycleStages]).parse(spec.stage)
     const active = !!(project.active && spec.active)
     const stagesInProgress = (stages.get(spec.id) ?? []).filter(row => row.progress === 'doing' || row.progress === 'blocked')
@@ -71,19 +71,22 @@ function specRows(workbench: Workbench) {
     const reminderCounts: Record<ReminderKind, number> = { decision: 0, research: 0, overdue: 0, writeback: 0, ready: 0 }
     const reminderQuestions = new Map<ReminderKind, ReminderQuestion[]>()
     for (const record of content.questions) {
-      const { state, question } = record as { state: string, question: ModelRow }
-      const kind = state === 'responseUnverified' ? 'overdue'
-        : state === 'open' && (question.kind === 'decision' || question.kind === 'research') ? question.kind : undefined
-      if (!kind) continue
-      reminderCounts[kind]++
-      const questions = reminderQuestions.get(kind) ?? []
-      if (questions.length < 3 && typeof question.id === 'string' && typeof question.title === 'string') {
-        questions.push({ id: question.id, title: question.title, blocking: question.blocking === true })
-        reminderQuestions.set(kind, questions)
+      const { state, question } = record
+      const kinds: ReminderKind[] = []
+      if (state === 'pendingWriteback') kinds.push('writeback')
+      if (state === 'open' || state === 'needsReview') kinds.push(question.kind)
+      if (['responseUnverified', 'overdue', 'needsReview'].includes(state) ||
+          state === 'deferred' && String(record.response?.reviewWhen ?? '').trim()) kinds.push('overdue')
+      for (const kind of kinds) {
+        reminderCounts[kind]++
+        const questions = reminderQuestions.get(kind) ?? []
+        if (questions.length < 3) {
+          questions.push({ id: question.id, title: question.title, blocking: question.blocking })
+          reminderQuestions.set(kind, questions)
+        }
       }
     }
-    if (content.status === 'ready' && content.scope.trim() && !content.questions.length &&
-        !content.metadataError && sourceHealth === 'available' && !needsReconfirmation) reminderCounts.ready = 1
+    if (content.canConfirm) reminderCounts.ready = 1
     const problem = resources.find(entry => !['available', 'external'].includes(entry.health))
     const sourceProblem = sourceMessage ? { message: sourceMessage }
       : problem ? { message: '关联材料不可读。', resourcePath: problem.record.target } : undefined
@@ -131,6 +134,10 @@ export class SpecReadModel {
       this.cached = { revision, readAt: new Date().toISOString(), expiresAt: performance.now() + 2500, version, rows }
     }
     return this.cached
+  }
+
+  refresh() {
+    return this.read(true)
   }
 
   overview(projectId: string | undefined, fresh: boolean) {

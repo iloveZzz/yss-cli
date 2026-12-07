@@ -1,6 +1,6 @@
 # YSS 工作台 Electron 迁移规格
 
-2026-12-06 · 待用户确认业务规格与验收
+2026-12-06 · Q1–Q5 已采用，候选骨架已合入 `dsh` 分支（`1e067c3`），按两阶段承接 DSH 联动与 Bot 工程交付
 
 <!-- yss-spec
 {
@@ -25,7 +25,7 @@
 
 本规格与[《YSS 工作台运行可靠性与桌面体验》](../2026-12-03-workbench-runtime-reliability/2026-12-03-workbench-runtime-reliability-spec.md)分别验收。原规格提供作业终态、事件回放、服务归属和终端行为的基线。本规格验收切换架构后的数据连续性和入口兼容。
 
-[《YSS 工作台融入 DeepSeek Harness 桌面生态》](../2026-12-05-dsh-workbench-integration/2026-12-05-dsh-workbench-integration-spec.md)保留首阶段 MVP 的历史结论及已采用的宿主会话、授权与回执规则。Q1 将原 FR-09、AC-16 的独立桌面退役范围限定为 Tauri，由长期发行的 Electron 接替。DSH 插件继续提供集成入口，原有的可编辑条件和脱离旧桌面的验收仍适用。官方随版以实际 DSH 官方安装包另行验收。
+[《YSS 工作台融入 DeepSeek Harness 桌面生态》](../2026-12-05-dsh-workbench-integration/2026-12-05-dsh-workbench-integration-spec.md)保留首阶段 MVP 的历史结论及已采用的宿主会话、授权与回执规则。Q1 将原 FR-09、AC-16 的独立桌面退役范围限定为 Tauri，由长期发行的 Electron 接替。DSH 插件继续提供集成入口，原有的可编辑条件和脱离旧桌面的验收仍适用；独立 Electron 桌面与 DSH 插件共享同一套 UI 能力（包括 Bot 工程交付，macOS Apple 芯片先行、Windows x64 先保基础工作台）。迁移按两阶段推进：阶段一在 `workbench-node` 中对齐 `dsh-view`、只读核对、修改建议与长驻 HTTP 复用，阶段二整体迁入 DSH ACP 与 Bot 工程交付后再统一替换 Rust 侧车。官方随版以实际 DSH 官方安装包另行验收。
 
 独立桌面继承 Apple 芯片 macOS、Windows x64 两个现有发行目标。Windows 候选分别在 x64 的 Windows 10 22H2 和 Windows 11 上验收。Apple 芯片设备的新版 Electron 桌面及 `yss workbench` 最低支持 macOS 13.5。DSH 插件在同时满足该下限和宿主要求的 Apple 芯片设备上验收。Rust CLI 工程命令按其自身发行支持范围运行。本次沿用现有工作台页面和操作。UI 改版、移动客户端及远程中继可分别立项。 [桌面现有系统范围](../../desktop-build.md#桌面发行与-cli-latest) · [DSH 原范围](../2026-12-05-dsh-workbench-integration/2026-12-05-dsh-workbench-integration-spec.md#产品责任与交付范围)
 
