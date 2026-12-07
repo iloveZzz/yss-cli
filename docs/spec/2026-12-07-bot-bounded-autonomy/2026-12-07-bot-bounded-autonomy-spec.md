@@ -10,7 +10,7 @@
 }
 -->
 
-2026-12-07 · 业务规格（已通过独立正文审查并于 2026-12-07 获用户正式确认；纯业务规格 + 内嵌交互与状态说明，暂不另建独立 UI 原型）
+2026-12-07 · 业务规格（已通过独立正文审查并于 2026-12-07 获用户正式确认；已完成 macOS Apple 芯片双主入口 AC-01～AC-17 实测回写；纯业务规格 + 内嵌交互与状态说明，暂不另建独立 UI 原型）
 
 本规格衍生自首版基线 [《Spec 驱动的 Bot 工程协作》](../2026-12-06-bot-spec-delivery/2026-12-06-bot-spec-delivery-spec.md)，承接 [《YSS 工作台 Electron 迁移规格》](../2026-12-06-workbench-electron-migration/2026-12-06-workbench-electron-migration-spec.md) 确立的四端共用内核（独立 Electron 桌面与 DSH 插件为双主验收入口，浏览器共享一致视图，CLI 保持只读核对与取件），并沿用 [《YSS 工作台 Bot 基础版》](../2026-12-02-workbench-bots/2026-12-02-workbench-bots-spec.md) 的助手配置、权限上限、待答问题与追踪记录，[《YSS 工作台运行可靠性与桌面体验》](../2026-12-03-workbench-runtime-reliability/2026-12-03-workbench-runtime-reliability-spec.md) 的作业终态与暂停队列可靠性原则，以及 [《合并请求浏览》](../2026-11-27-merge-requests/2026-11-27-merge-requests-spec.md) 的代码托管鉴权撤权边界。原《Spec 驱动的 Bot 工程协作》的逐轮授权、单仓实现与人工验收基线继续有效。
 
@@ -284,6 +284,33 @@ stateDiagram-v2
 | **AC-15** | FR-03、08 | 分别在「签发前」「排队出队前」「重启恢复前」「触发受控验证前」模拟宿主隔离能力或凭据剥离能力缺失。 | 尝试推进对应动作并核对只读历史查阅。 | 四个时点均触发 Fail-Closed 阻断或挂起并明确说明缺失能力，绝不降级直跑无保护写入或 Shell；历史只读查阅与原手工办理可用范围正常。 |
 | **AC-16** | FR-09 | 在升级前保留一份由 [《Spec 驱动的 Bot 工程协作》](../2026-12-06-bot-spec-delivery/2026-12-06-bot-spec-delivery-spec.md) 创建的历史任务（含已冻结差异与未结人工验收）以及一份已验收退回的任务。 | 升级后从 Electron 与 DSH 插件打开历史任务完成验收；对已退回任务新修订发起 Mandate。 | 历史任务、冻结差异与原回执完整可读并可按原规则完成验收；退回后新任务修订默认回到只读起步，签发新 Mandate 后旧退回回执与旧冻结候选完整留存历史。 |
 | **AC-17** | FR-01～09 | macOS Apple 芯片真机，已采用真实工程 Spec + 两份登记 Git 检出 + 绑定隔离测试 MR，同时启用独立 Electron 桌面与 DSH 插件。 | 端到端演练：签发 `Mandate v1`（含预批准链式核对）→ 界内多轮编码与受控单测自修 → 达标自动冻结并自动完成跨仓只读核对 → 原 Spec 核对原生凭证并人工验收 → 绑定 MR 演示 L0 分诊 → 冷重启后 Electron、DSH 插件与 CLI 交叉核对。 | 全程仅在签发与验收两处需人工介入；原两份检出基线与暂存区零漂移；冷重启后三端读回同一 Mandate 修订链、原生验证凭证、核对报告、分诊记录与唯一人工验收回执。 |
+
+## macOS 双主入口实测结果（AC-01～AC-17）
+
+- **实测时间与环境**：2026-12-07 · macOS 27.2.1（Build `26B131`，Darwin `27.2.0` ARM64 / Apple 芯片）· Node.js `v24.22.2` · `dsh@8b7329d` + `bot-mandate.ts` 补跑去重修复；对应双主入口候选包 `dist/electron-candidate-20261207-1707`（Electron 桌面）与 `dist/dsh-plugin-20261207-1707`（`dsh-plugin-yss-workbench-0.1.33.tgz`，DSH 插件）。
+- **实测方式与隔离范围**：全部 17 项均在独立临时数据目录与真实临时 Git 仓库/Worktree 中执行，未改动现役用户数据目录。受控验证运行器使用真实 macOS `sandbox-exec`（Seatbelt）沙箱（`probeScopedVerifierCapability` 返回 `ready: true`、`missingCapabilities: []`）；双主入口协同与冷重启使用真实 `workbench-node` HTTP 服务、`/api/dsh-view/grant` + `/api/dsh-view/open`（`readOnly: false` 交互式 DSH 插件会话）、Electron 桌面会话与真实 `workbench-node/dist/cli.js` 只读查询及取件命令。
+- **实测发现并同步修复的缺陷**：AC-02 首跑发现 `workbench-node/src/bot-mandate.ts` 在必跑验证项已针对当前候选工作树摘要失败时仍执行同轮补跑，导致 `sameErrorThreshold = 2` 在第 1 轮误触同错熔断；已修复为跳过已在当前工作树失败的必跑项并直接回喂下一自驱子轮，复测全部通过且 `workbench-node`（`typecheck`、`check:arch`）与 `plugins/dsh-workbench`（`typecheck`）零违规。
+- **未覆盖边界说明**：为确定性复现越界、熔断、早退、副作用、提示注入与鉴权撤销反例，本轮实测中 Bot 模型子轮、跨仓核对执行器与远端 MR/CI 响应采用可控注入桩；真实外部 LLM 在线模型调用、真实远端 GitLab/GitHub 联网拉取以及 Electron / DSH 桌面窗口的人工视觉点击操作尚未在本次自动化实测中执行。
+
+| 编号 | 实测结论 | 关键观测证据 |
+| --- | --- | --- |
+| **AC-01** | 通过 | 新建交付默认处于只读 `draft` 态且无 Mandate；空 `writePaths` 与 0 必跑验证项均被拒绝；补全后成功签发不可变 `Mandate v1`，锁定 `specDigest`、Bot 生效配置摘要、白名单路径、必跑验证项与预算。 |
+| **AC-02** | 通过 | 常规夹具 2 轮完成“编辑 → 受控单测失败 → 修复 → 全项通过 → 自动冻结（`ready_accept`）”，主检出零变动；早退夹具在 Bot 仅跑 1 项即宣称完成时自动补跑缺失必跑项并回喂失败，第 2 轮自动补跑全通后冻结。 |
+| **AC-03** | 通过 | 越界写 `src/shared/types.mjs` 触发 `path_out_of_bounds` 挂起并保留已有 `src/login/` 改动，增量签发 `v2`（`contextMode=clean`）后 `v1` 转 `superseded`、`v2` 续跑冻结；纯业务待答提交后沿用原 `v1` 续跑通过；`manual_handoff` 释放队列，`cancel` 转 `terminated`。 |
+| **AC-04** | 通过 | 同错熔断精确在 2 轮挂起；异错达 `maxRounds=2` 触发 `budget_exhausted`；单次超时强杀进程树落盘 `timeout` 凭证且连超时触发熔断；缺失锁定命令触发 `verifier_runner_error` 在第 1 轮即 Fail-Closed 挂起；排队等待 2.2s 未计入 2.0s 活跃时长上限。 |
+| **AC-05** | 通过 | `; cat`、`../other`、`--eval` 等非法筛选参数全部拦截；真实 macOS Seatbelt 沙箱下预登记只读缓存可读（`cacheOk=true`），环境变量哨兵、主检出 `.env`、宿主 `~/.ssh/config` 及本机外网探针全部阻断（`envBlocked`/`mainEnvBlocked`/`hostCredBlocked`/`netBlocked` 均为 `true`）。 |
+| **AC-06** | 通过 | 预期产物 `coverage/` 未混入冻结差异；测试脚本改写 `src/app.mjs` 触发 `side_effect_blocked` 挂起并自动回滚至原快照（`rollbackStatus=rolled_back`）；候选树由 `T1` 改写为 `T2` 后拒绝复用 `T1` 通过凭证自动冻结。 |
+| **AC-07** | 通过 | 5 组场景全通过：A 关链式核对自动冻结释锁；B 开链式核对一致自动完成只读核对（`autoReviewStatus=completed`）；C 核对仓基线漂移中止派发（`skipped_drift`）并保留冻结；D 未跟踪越界文件触发 `freeze_audit_failed` 挂起；E `auto_review` 异常保留冻结转 `ready_accept`（`failed`）。 |
+| **AC-08** | 通过 | 符号链接别名 `A'` 与原目录 `A` 归一化为同一规范键；Spec 写入 `S1` 与 `A1` 严格串行；同 `requestId` 同内容幂等回读、变内容返回 `409 CONFLICT` 拒收；`A1` 挂起仅阻塞 `A2`，无关工程 `B1` 在并发上限 2 下并行达标冻结。 |
+| **AC-09** | 通过 | 模拟崩溃冷重启后，`running` 项 `B1`（`was_running`）与未启动 `queued` 写项 `A1`（`was_queued`）均强制转 `paused`，`revoking` 项 `C1` 转 `revoking_paused`，只读项 `D1` 转 `readonly_reconcile`；核实封闭前恢复与跳过均被拒；核实封闭后 `B1` 可退出回归手工、`C1` 严禁复活仅收敛至 `terminated`、`D1` 一键恢复。 |
+| **AC-10** | 通过 | 未绑定 MR 零扫描；重复拉取精确去重；编辑 `P1` 评论生成新 `active` 项并将旧版标为 `superseded` 留史；`P2` 提示注入触发 `injectionDetected=true` 并判为 `out_of_spec` 禁止生成写入草稿；`P1` 导出隔离草稿严格剔除 `P2` 内容且候选零写盘。 |
+| **AC-11** | 通过 | 日志不可访问 CI 失败判为 `insufficient_info` 禁生草稿；MR 头提交推进后旧分诊过期并阻断旧草稿签发；临时网络故障保留上次拉取结果与 `lastSuccessAt`；鉴权撤销（`ForgeReadError('authentication')`）立即停轮询、转 `auth_revoked` 并收起受限远端正文。 |
+| **AC-12** | 通过 | 真实 HTTP 服务下 Electron 桌面会话与 DSH 插件会话（`/api/dsh-view/open`，`readOnly=false`）并发审批同一挂起单精确返回 `[200, 409 CONCURRENT_CHANGE]`，仅生成唯一 `v2`；冷重启后 Electron、DSH 插件与 CLI 读回同一版本链、原生凭证、冻结差异与回执，CLI `--require-passed` 取件摘要一致。 |
+| **AC-13** | 通过 | 同候选存在占用态 Mandate 时严格拒绝逐轮编辑；挂起期间外部改盘触发来源待核实阻断续跑；删除候选 worktree 目录阻断续跑并保留历史记录可查。 |
+| **AC-14** | 通过 | 自驱中一键紧急撤权经 `revoking` 封闭后转 `terminated`；挂起期间实现 Bot 降权为 `readOnly` 拦截续跑；原 Spec 采用新版摘要后禁止对原任务签发 `v2` 续跑。 |
+| **AC-15** | 通过 | 签发前、队列出队前、挂起恢复前与触发受控验证前四处时点均在能力缺失时触发 Fail-Closed 阻断或挂起并列明缺失能力，历史只读查询不受影响。 |
+| **AC-16** | 通过 | 首版手工冻结与退回回执在升级后完整可读；退回后开启新修订默认回到只读 `draft` 起步，重签 Mandate 达标冻结后旧退回回执与旧冻结差异完整保留在历史中。 |
+| **AC-17** | 通过 | macOS ARM64 端到端闭环通过：签发 `Mandate v1`（含预批准链式核对）→ 2 轮受控编辑与真实 Seatbelt 单测自修 → 自动冻结与跨仓只读核对归档 → 原 Spec 确认核对并提交唯一人工验收回执 → 绑定 MR 执行 L0 分诊 → 服务冷重启后 Electron、DSH 插件与 CLI 三端交叉读回完全一致，两份主 Git 检出零漂移。 |
 
 ## 交付范围与下游衔接
 
