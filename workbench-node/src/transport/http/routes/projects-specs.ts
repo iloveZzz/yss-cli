@@ -142,9 +142,21 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
     response.json(ctx.workbench.document(specId, path))
   })
 
-  app.get('/api/specs/:id/lifecycle', (request, response) => {
-    response.json(localLifecycle(ctx.workbench, identifier.parse(request.params.id)))
-  })
+  app.get('/api/specs/:id/lifecycle', ctx.localRead(async (request, signal) => {
+    const specId = identifier.parse(request.params.id)
+    const base = localLifecycle(ctx.workbench, specId)
+    const archiveModulePath = '../../../local-progress-archive.js'
+    const archiveMod = await (import(archiveModulePath) as Promise<{
+      readLocalArchive?: (wb: typeof ctx.workbench, id: string, sig: AbortSignal) => Promise<{ progress?: unknown } | undefined>
+    }>).catch(() => null)
+    const archived = archiveMod?.readLocalArchive
+      ? await archiveMod.readLocalArchive(ctx.workbench, specId, signal).catch(() => undefined)
+      : undefined
+    return {
+      ...base,
+      progress: archived?.progress ?? null,
+    }
+  }))
 
   app.get('/api/specs/:id/activity', (request, response) => {
     response.json(ctx.runActivity.list(opaqueId.parse(request.params.id), request.query))

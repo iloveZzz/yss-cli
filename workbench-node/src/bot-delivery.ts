@@ -39,6 +39,7 @@ import {
 } from './dsh-acp.js'
 import { findLatestPiSessionFile, probePi, runPiRpcPrompt } from './pi-runtime.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from './history.js'
+import { assertProjectNotLockedByRecovery } from './local-recovery-disposal.js'
 import { recordedDeliveryLifecycle } from './local-records.js'
 import { digest as digestSchema, identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
@@ -1277,6 +1278,7 @@ export class BotDeliveryService {
     }
     const items = this.filterScopeItems(resolved.items, parsed.draft.items)
     const implement = await this.resolveTarget(parsed.draft.implement, String(resolved.spec.projectId), 'implement')
+    assertProjectNotLockedByRecovery(this.store, implement.projectId)
     const review = parsed.draft.review
       ? await this.resolveTarget(parsed.draft.review, String(resolved.spec.projectId), 'review')
       : null

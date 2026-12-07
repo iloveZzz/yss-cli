@@ -1,0 +1,117 @@
+import { z } from 'zod'
+import { DELIVERY_REQUEST_KIND } from './bot-delivery-types.js'
+import { sha256, WorkbenchError } from './protocol.js'
+import type { ModelRow, WorkbenchStore } from './store.js'
+
+const ATTENTION_REVIEWED_KIND = 'botAttentionReviewed'
+
+const resolveRecoverySchema = z.object({
+  status: z.enum(['interrupted', 'failed']),
+  reason: z.string().trim().min(1).max(500),
+  confirmedNoActiveProcess: z.literal(true),
+  requestId: z.string().min(1).max(128).optional(),
+})
+
+function extractJobProjectIds(job: ModelRow): string[] {
+  const ids = new Set<string>()
+  if (typeof job.projectId === 'string' && job.projectId) ids.add(job.projectId)
+  if (Array.isArray(job.projectIds)) {
+    for (const item of job.projectIds) if (typeof item === 'string' && item) ids.add(item)
+  }
+  const scope = job.scope as ModelRow | undefined
+  if (scope && typeof scope.projectId === 'string' && scope.projectId) ids.add(scope.projectId)
+  const target = job.target as ModelRow | undefined
+  if (target && typeof target.projectId === 'string' && target.projectId) ids.add(target.projectId)
+  return [...ids]
+}
+
+export function findRecoveryLockingJobsForProject(store: WorkbenchStore, projectId: string): ModelRow[] {
+  return store.extensionRows('job').filter(job => {
+    if (String(job.status ?? '') !== 'recoveryRequired') return false
+    return extractJobProjectIds(job).includes(projectId)
+  })
+}
+
+export function assertProjectNotLockedByRecovery(store: WorkbenchStore, projectId: string): void {
+  const blocking = findRecoveryLockingJobsForProject(store, projectId)
+  if (blocking.length > 0) {
+    throw new WorkbenchError(
+      'RECOVERY_REQUIRED',
+      `工程存在未收口的待核对历史作业（${blocking.map(j => String(j.id)).join(', ')}），请先在工作台核实收口后再继续。`,
+      409,
+    )
+  }
+}
+
+export function resolveRecoveryJob(store: WorkbenchStore, jobId: string, body: unknown): ModelRow {
+  const input = resolveRecoverySchema.parse(body)
+  const receiptKey = input.requestId ? `resolve-recovery:${jobId}:${input.requestId}` : null
+  const fingerprint = sha256(JSON.stringify({ jobId, status: input.status, reason: input.reason }))
+  if (receiptKey) {
+    const existing = store.findReceipt(receiptKey, fingerprint)
+    if (existing) return existing
+  }
+
+  const current = store.extensionById('job', jobId)
+  if (!current) {
+    throw new WorkbenchError('NOT_FOUND', '未找到指定的作业记录。', 404)
+  }
+  if (String(current.status ?? '') !== 'recoveryRequired') {
+    throw new WorkbenchError(
+      'CONFLICT',
+      `仅处于 recoveryRequired 状态的作业允许执行终态核实收口（当前状态：${String(current.status ?? 'unknown')}）。`,
+      409,
+    )
+  }
+
+  const now = new Date().toISOString()
+  const updated: ModelRow = {
+    ...current,
+    status: input.status,
+    updatedAt: now,
+    finishedAt: typeof current.finishedAt === 'string' ? current.finishedAt : now,
+    resolvedRecoveryAt: now,
+    resolvedRecoveryReason: input.reason,
+    agentDispatchUncertain: false,
+  }
+
+  // Single-transaction atomic convergence: update job + attention marker + linked Bot delivery attempts + increment revision.
+  const result = store.mutateExtension(() => {
+    store.writeExtension('job', jobId, updated)
+    store.writeExtension(ATTENTION_REVIEWED_KIND, jobId, {
+      reviewed: true,
+      resolvedAt: now,
+      status: input.status,
+      reason: input.reason,
+    })
+    let settledAttempts = 0
+    for (const reqRow of store.extensionRows(DELIVERY_REQUEST_KIND)) {
+      const attempts = Array.isArray(reqRow.attempts) ? (reqRow.attempts as ModelRow[]) : []
+      let modified = false
+      for (const attempt of attempts) {
+        if (attempt && attempt.jobId === jobId && !attempt.settledLocallyAt) {
+          attempt.settledLocallyAt = now
+          modified = true
+          settledAttempts++
+        }
+      }
+      if (modified && typeof reqRow.id === 'string') {
+        store.writeExtension(DELIVERY_REQUEST_KIND, reqRow.id, { ...reqRow, attempts, updatedAt: now })
+      }
+    }
+    return {
+      changed: true,
+      result: {
+        job: updated,
+        settledDeliveryAttempts: settledAttempts,
+        releasedProjectIds: extractJobProjectIds(updated),
+      },
+    }
+  })
+
+  const response: ModelRow = { ...result, revision: store.revision() }
+  if (receiptKey) {
+    store.saveReceipt(receiptKey, fingerprint, response)
+  }
+  return response
+}

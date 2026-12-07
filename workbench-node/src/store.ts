@@ -11,6 +11,7 @@ import { digest, maxStateBytes, opaqueId, sha256, WorkbenchError } from './proto
 
 const applicationId = 0x59535357
 const dataVersion = 3
+const walDataVersion = 4
 const databaseName = 'workbench.sqlite3'
 const markerName = 'state.json'
 const migrationName = 'workbench-migration.json'
@@ -21,6 +22,7 @@ const migration = z.object({
   sourceMarkerSha256: digest,
   sourceDatabaseSha256: digest,
   backupSha256: digest,
+  carriedRecoveryRequiredIds: z.array(z.string().min(1)).optional(),
 }).strict()
 type Migration = z.infer<typeof migration>
 const marker = z.object({
@@ -84,11 +86,12 @@ function integer(value: unknown): number {
 }
 
 function assertDatabaseFiles(directory: string, allowMissing = false): void {
+  const isWindows = process.platform === 'win32'
   for (const suffix of ['', '-journal', '-wal', '-shm']) {
     try {
       const info = lstatSync(join(directory, databaseName + suffix))
-      const uid = process.getuid?.()
-      if (!info.isFile() || info.nlink !== 1 ||
+      const uid = isWindows ? undefined : process.getuid?.()
+      if (!info.isFile() || (!isWindows && info.nlink !== 1) ||
           (uid !== undefined && (info.uid !== uid || (info.mode & 0o077) !== 0))) {
         throw new WorkbenchError('UNSAFE_PATH', '工作台数据库及日志须为当前账号的私有文件。')
       }
@@ -98,22 +101,40 @@ function assertDatabaseFiles(directory: string, allowMissing = false): void {
   }
 }
 
-function verifyDatabase(db: DatabaseSync, id: string, legacy = false) {
-  const app = rowValue(db.prepare('PRAGMA application_id').get(), 'application_id')
-  const version = integer(rowValue(db.prepare('PRAGMA user_version').get(), 'user_version'))
-  if (app !== applicationId || version < (legacy ? 1 : dataVersion) || version > dataVersion) {
-    throw new WorkbenchError('UNSUPPORTED_FORMAT', '该工作台数据库版本尚不支持，请保留原数据。')
-  }
-  const observed = db.prepare('SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL LIMIT 32').all().map(row => row.sql)
+function expectedSchemaObjects(version: number, includeReceipts: boolean): string[] {
   const expected = modelSchema.split(';').map(sql => sql.trim()).filter(Boolean)
   if (version >= 2) {
     expected.push(...extensionSchema.split(';').map(sql => sql.trim()).filter(Boolean), 'CREATE TABLE sqlite_sequence(name,seq)')
   }
   if (version >= 3) expected.push(eventIndex)
-  if (!legacy && observed.includes(receiptsTable)) expected.push(receiptsTable)
+  if (includeReceipts) expected.push(receiptsTable)
+  return expected
+}
+
+function verifyDatabase(db: DatabaseSync, id: string, legacy = false, allowSplit = false) {
+  const app = rowValue(db.prepare('PRAGMA application_id').get(), 'application_id')
+  const version = integer(rowValue(db.prepare('PRAGMA user_version').get(), 'user_version'))
+  const maxVersion = legacy ? dataVersion : walDataVersion
+  if (app !== applicationId || version < (legacy ? 1 : dataVersion) || version > maxVersion) {
+    throw new WorkbenchError('UNSUPPORTED_FORMAT', '该工作台数据库版本尚不支持，请保留原数据。')
+  }
+  const observed = db.prepare('SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL LIMIT 64').all().map(row => row.sql)
+  const expected = expectedSchemaObjects(version, !legacy && observed.includes(receiptsTable))
+  const journalMode = String(db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase()
   if (JSON.stringify(observed.sort()) !== JSON.stringify(expected.sort()) ||
-      db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete' ||
       db.prepare('SELECT COUNT(*) AS total FROM workbench_meta').get()?.total !== 1) {
+    throw new WorkbenchError('UNSUPPORTED_FORMAT', '无法核对工作台数据库结构或日志模式，原数据已保留。')
+  }
+  if (!legacy) {
+    const isSplit = (version === dataVersion && journalMode === 'wal') || (version === walDataVersion && journalMode === 'delete')
+    if (isSplit && !allowSplit) {
+      throw new WorkbenchError('RECOVERY_REQUIRED', '工作台数据库处于日志模式升级/降级中断分裂态，请先执行对应续跑命令。', 409)
+    }
+    const validMode = (version === dataVersion && journalMode === 'delete') || (version === walDataVersion && journalMode === 'wal') || (allowSplit && isSplit)
+    if (!validMode) {
+      throw new WorkbenchError('UNSUPPORTED_FORMAT', '无法核对工作台数据库结构或日志模式，原数据已保留。')
+    }
+  } else if (journalMode !== 'delete') {
     throw new WorkbenchError('UNSUPPORTED_FORMAT', '无法核对工作台数据库结构或日志模式，原数据已保留。')
   }
   const meta = db.prepare('SELECT * FROM workbench_meta WHERE id=1').get()
@@ -124,7 +145,7 @@ function verifyDatabase(db: DatabaseSync, id: string, legacy = false) {
   const initial = integer(meta.initial_revision)
   if (revision < initial) throw new WorkbenchError('RECOVERY_REQUIRED', '工作台数据库版本已回退，需先核对。', 409)
   const sourceHash = digest.nullable().parse(meta.source_sha256)
-  return { initial, revision, sourceHash, version }
+  return { initial, revision, sourceHash, version, journalMode }
 }
 
 export type ModelRow = Record<string, unknown>
@@ -227,7 +248,45 @@ export class WorkbenchStore {
   }
 
   close(): void {
-    try { this.db.close() } finally { this.lock.close() }
+    try {
+      try {
+        if (String(this.db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase() === 'wal') {
+          this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+        }
+      } catch { /* Best-effort checkpoint on shutdown; close must still release lock. */ }
+      this.db.close()
+    } finally { this.lock.close() }
+  }
+
+  schemaVersion(): number {
+    return integer(rowValue(this.db.prepare('PRAGMA user_version').get(), 'user_version'))
+  }
+
+  journalMode(): string {
+    return String(this.db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? 'delete').toLowerCase()
+  }
+
+  async exportSnapshot(targetFile: string): Promise<{ sha256: string, size: number, schemaVersion: number, revision: number }> {
+    this.assertCurrent()
+    await backup(this.db, targetFile)
+    if (process.platform !== 'win32') chmodSync(targetFile, 0o600)
+    const verify = new DatabaseSync(targetFile, { readOnly: true })
+    try {
+      verify.exec('PRAGMA trusted_schema=OFF')
+      verifyIntegrity(verify)
+      const version = integer(rowValue(verify.prepare('PRAGMA user_version').get(), 'user_version'))
+      const revision = integer(rowValue(verify.prepare('SELECT revision FROM workbench_meta WHERE id=1').get(), 'revision'))
+      const hash = createHash('sha256')
+      let size = 0
+      for await (const chunk of createReadStream(targetFile)) {
+        const buf = Buffer.from(chunk)
+        hash.update(buf)
+        size += buf.length
+      }
+      return { sha256: hash.digest('hex'), size, schemaVersion: version, revision }
+    } finally {
+      verify.close()
+    }
   }
 
   revision(): number {
@@ -479,23 +538,110 @@ export class WorkbenchStore {
     return {
       databaseBytes: lstatSync(join(this.directory, databaseName)).size,
       freePageBytes: page * free,
-      storage: { schemaVersion: dataVersion, blobBytes: integer(metrics?.blobBytes),
+      storage: { schemaVersion: this.schemaVersion(), journalMode: this.journalMode(), blobBytes: integer(metrics?.blobBytes),
         recordBytes: integer(metrics?.recordBytes), eventBytes: integer(metrics?.eventBytes) },
+    }
+  }
+
+  maintainStorage(input: {
+    cutoff?: string
+    expectedDigest: string
+    compact: boolean
+    onArchiveEvents?: (events: Array<{ id: number, jobId: string, kind: string, payload: unknown, createdAt: string }>) => void
+  }): { removedJobs: number, removedEvents: number, removedBlobs: number, compacted: boolean } {
+    this.assertCurrent()
+    const normalizedCutoff = input.cutoff && input.cutoff.length === 10 ? `${input.cutoff}T00:00:00Z` : input.cutoff
+    this.db.exec(`CREATE TEMP TABLE storage_maintain_keys(kind TEXT, key TEXT, bytes INTEGER, PRIMARY KEY(kind,key));
+      CREATE TEMP TABLE storage_maintain_events(id INTEGER PRIMARY KEY, job_id TEXT, bytes INTEGER);`)
+    try {
+      if (normalizedCutoff) {
+        this.db.prepare(`INSERT INTO temp.storage_maintain_events
+          SELECT event.id,event.job_id,length(CAST(event.payload AS BLOB))
+          FROM main.job_events event JOIN main.workbench_records job ON job.kind='job' AND job.id=event.job_id
+          WHERE json_extract(job.payload,'$.status') IN ('completed','failed','canceled','interrupted')
+            AND julianday(json_extract(job.payload,'$.updatedAt'))<julianday(?)
+            AND event.kind IN ('item/commandExecution/outputDelta','item/piReasoning/delta')`).run(normalizedCutoff)
+      } else {
+        this.db.exec(`INSERT INTO temp.storage_maintain_keys
+          SELECT DISTINCT 'job',event.job_id,0 FROM main.job_events event
+          WHERE NOT EXISTS(SELECT 1 FROM main.workbench_records WHERE kind='job' AND id=event.job_id);
+          INSERT INTO temp.storage_maintain_keys SELECT 'blob',sha256,length(bytes) FROM main.artifact_blobs;
+          DELETE FROM temp.storage_maintain_keys WHERE key IN (SELECT id FROM main.workbench_records);`)
+        const retain = (table: string, column: string, predicate = '1') => {
+          this.db.exec(`DELETE FROM temp.storage_maintain_keys WHERE (kind,key) IN (
+            SELECT candidate.kind,candidate.key FROM main.${table} source CROSS JOIN json_tree(source.${column}) field
+            JOIN temp.storage_maintain_keys candidate ON (field.type='text' AND field.atom=candidate.key) OR field.key=candidate.key
+            WHERE ${predicate})`)
+        }
+        for (const table of ['workbench_records', 'projects', 'specs', 'tasks', 'stage_records', 'saved_views',
+          'question_responses', 'confirmations', 'history']) retain(table, 'payload')
+        retain('node_receipts', 'result')
+        retain('job_events', 'payload', "candidate.kind='job' AND candidate.key<>source.job_id")
+        this.db.exec(`INSERT INTO temp.storage_maintain_events
+          SELECT event.id,event.job_id,length(CAST(event.payload AS BLOB))
+          FROM temp.storage_maintain_keys candidate JOIN main.job_events event ON event.job_id=candidate.key
+          WHERE candidate.kind='job';
+          DELETE FROM temp.storage_maintain_keys WHERE kind='job';`)
+        retain('job_events', 'payload', 'NOT EXISTS(SELECT 1 FROM temp.storage_maintain_events WHERE id=source.id)')
+      }
+      const proof = createHash('sha256').update(JSON.stringify([this.databaseId, normalizedCutoff ?? 'reclaim']))
+      for (const row of this.db.prepare('SELECT id,job_id,bytes FROM temp.storage_maintain_events ORDER BY id').iterate())
+        proof.update(JSON.stringify(row))
+      for (const row of this.db.prepare('SELECT key,bytes FROM temp.storage_maintain_keys ORDER BY key').iterate())
+        proof.update(JSON.stringify(row))
+      if (proof.digest('hex') !== input.expectedDigest) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '可清理的数据已变化，请重新预览。', 409)
+      }
+      if (input.cutoff && input.onArchiveEvents) {
+        const archiveRows = this.db.prepare(`SELECT e.id, e.job_id, e.kind, e.payload, e.created_at
+          FROM main.job_events e JOIN temp.storage_maintain_events t ON t.id = e.id ORDER BY e.id`).all()
+          .map(r => ({
+            id: integer(r.id), jobId: String(r.job_id), kind: String(r.kind),
+            payload: parseJson(String(r.payload)), createdAt: String(r.created_at),
+          }))
+        input.onArchiveEvents(archiveRows)
+      }
+      const totals = this.db.prepare(`SELECT count(DISTINCT job_id) AS jobs, count(*) AS events FROM temp.storage_maintain_events`).get()
+      const blobs = this.db.prepare(`SELECT count(*) AS blobs FROM temp.storage_maintain_keys`).get()
+      this.db.exec('BEGIN IMMEDIATE')
+      try {
+        this.db.exec('DELETE FROM main.job_events WHERE id IN (SELECT id FROM temp.storage_maintain_events)')
+        if (!input.cutoff) {
+          this.db.exec("DELETE FROM main.artifact_blobs WHERE sha256 IN (SELECT key FROM temp.storage_maintain_keys WHERE kind='blob')")
+        }
+        this.assertCurrent()
+        this.db.exec('COMMIT')
+      } catch (error) {
+        if (this.db.isTransaction) this.db.exec('ROLLBACK')
+        throw error
+      }
+      if (input.compact) {
+        this.db.exec('VACUUM')
+      }
+      return {
+        removedJobs: integer(totals?.jobs ?? 0),
+        removedEvents: integer(totals?.events ?? 0),
+        removedBlobs: integer(blobs?.blobs ?? 0),
+        compacted: input.compact,
+      }
+    } finally {
+      this.db.exec('DROP TABLE IF EXISTS temp.storage_maintain_keys; DROP TABLE IF EXISTS temp.storage_maintain_events;')
     }
   }
 
   storagePreview(cutoff?: string) {
     this.assertCurrent()
+    const normalizedCutoff = cutoff && cutoff.length === 10 ? `${cutoff}T00:00:00Z` : cutoff
     this.db.exec(`CREATE TEMP TABLE storage_preview_keys(kind TEXT, key TEXT, bytes INTEGER, PRIMARY KEY(kind,key));
       CREATE TEMP TABLE storage_preview_events(id INTEGER PRIMARY KEY, job_id TEXT, bytes INTEGER);`)
     try {
-      if (cutoff) {
+      if (normalizedCutoff) {
         this.db.prepare(`INSERT INTO temp.storage_preview_events
           SELECT event.id,event.job_id,length(CAST(event.payload AS BLOB))
           FROM main.job_events event JOIN main.workbench_records job ON job.kind='job' AND job.id=event.job_id
           WHERE json_extract(job.payload,'$.status') IN ('completed','failed','canceled','interrupted')
             AND julianday(json_extract(job.payload,'$.updatedAt'))<julianday(?)
-            AND event.kind IN ('item/commandExecution/outputDelta','item/piReasoning/delta')`).run(cutoff)
+            AND event.kind IN ('item/commandExecution/outputDelta','item/piReasoning/delta')`).run(normalizedCutoff)
       } else {
         this.db.exec(`INSERT INTO temp.storage_preview_keys
           SELECT DISTINCT 'job',event.job_id,0 FROM main.job_events event
@@ -519,7 +665,7 @@ export class WorkbenchStore {
           DELETE FROM temp.storage_preview_keys WHERE kind='job';`)
         retain('job_events', 'payload', 'NOT EXISTS(SELECT 1 FROM temp.storage_preview_events WHERE id=source.id)')
       }
-      const proof = createHash('sha256').update(JSON.stringify([this.databaseId, cutoff ?? 'reclaim']))
+      const proof = createHash('sha256').update(JSON.stringify([this.databaseId, normalizedCutoff ?? 'reclaim']))
       for (const row of this.db.prepare('SELECT id,job_id,bytes FROM temp.storage_preview_events ORDER BY id').iterate())
         proof.update(JSON.stringify(row))
       for (const row of this.db.prepare('SELECT key,bytes FROM temp.storage_preview_keys ORDER BY key').iterate())
@@ -630,6 +776,39 @@ export class WorkbenchStore {
     }
     const sorted = Array.from(items).sort(([a], [b]) => a < b ? 1 : a > b ? -1 : 0)
     return { total: sorted.length, items: sorted.slice(0, 200).map(([, item]) => item) }
+  }
+
+  findReceipt(id: string, fingerprint: string): ModelRow | null {
+    this.assertCurrent()
+    const stored = this.db.prepare('SELECT fingerprint,result FROM node_receipts WHERE id=?').get(id)
+    if (!stored) return null
+    if (stored.fingerprint !== fingerprint) {
+      throw new WorkbenchError('CONFLICT', '请求标识已用于不同操作。', 409)
+    }
+    return object(stored.result)
+  }
+
+  saveReceipt(id: string, fingerprint: string, result: ModelRow): void {
+    this.assertCurrent()
+    this.db.prepare('INSERT OR REPLACE INTO node_receipts VALUES(?,?,?)').run(id, fingerprint, JSON.stringify(result))
+  }
+
+  mutateExtension<T extends ModelRow>(run: () => { changed: boolean, result: T }): T {
+    this.assertCurrent()
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const before = this.revision()
+      const change = run()
+      if (change.changed) {
+        this.db.prepare('UPDATE workbench_meta SET revision=? WHERE id=1').run(integer(before + 1))
+      }
+      this.assertCurrent()
+      this.db.exec('COMMIT')
+      return change.result
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   mutate(id: string, fingerprint: string, expected: number | undefined, run: () => { changed: boolean, result: ModelRow }): ModelRow {
@@ -799,7 +978,12 @@ function upgradeLegacySchema(db: DatabaseSync, id: string, version: number): voi
   }
 }
 
-export async function adoptLegacy(raw: string, backupPath: string): Promise<{ dataDir: string, backupDir: string, databaseId: string }> {
+export async function adoptLegacy(
+  raw: string,
+  backupPath: string,
+  options?: { carryRecoveryRequired?: boolean },
+): Promise<{ dataDir: string, backupDir: string, databaseId: string, carriedRecoveryRequiredIds: string[] }> {
+  const carryRecoveryRequired = options?.carryRecoveryRequired === true
   const directory = dataDirectory(raw)
   if (!isAbsolute(backupPath)) throw new WorkbenchError('INVALID_INPUT', '备份位置必须使用绝对路径。')
   const normalizedBackup = resolve(backupPath)
@@ -858,7 +1042,10 @@ export async function adoptLegacy(raw: string, backupPath: string): Promise<{ da
         assertUnchanged()
         publishPrivateFile(path, JSON.stringify({ ...current.data, phase: 'active' }))
       }
-      return { dataDir: directory, backupDir, databaseId }
+      return {
+        dataDir: directory, backupDir, databaseId,
+        carriedRecoveryRequiredIds: adoption.receipt.carriedRecoveryRequiredIds ?? [],
+      }
     }
     const legacy = legacyMarker.safeParse(observed)
     if (!legacy.success) throw new WorkbenchError('UNSUPPORTED_FORMAT', '仅支持已有有效标记的旧 SQLite，原数据已保留。')
@@ -873,30 +1060,46 @@ export async function adoptLegacy(raw: string, backupPath: string): Promise<{ da
     if (info.initial !== state.initialRevision || info.sourceHash !== hash) {
       throw new WorkbenchError('RECOVERY_REQUIRED', '旧数据的数据库与标记不一致。', 409)
     }
-    // Paused queues can be kept. In-flight actions must be recovered in the original application.
-    const pending = info.version >= 2
-      ? original.prepare("SELECT kind,payload FROM workbench_records WHERE kind IN ('job','agentQueue','specFileEdit','specDshProposal')").iterate()
-      : []
-    for (const row of pending) {
-      const record = object(row.payload)
-      const status = String(record.status)
-      const settled = row.kind === 'agentQueue'
-        ? Array.isArray(record.items) && (record.items.length === 0 ||
-          (typeof record.pausedReason === 'string' && record.pausedReason.trim().length > 0 &&
-            record.items.every(item => item?.dispatching === false)))
-        : row.kind === 'specDshProposal'
-          ? ['failed', 'canceled'].includes(status)
-          : ['completed', 'failed', 'canceled', 'interrupted', 'stopped'].includes(status)
-      // A completed proposal may still carry the old "proposed" marker. Its
-      // matching completed file receipt is authoritative for the old mutation.
-      const basis = record.basis as ModelRow | undefined
-      const edit = row.kind === 'specDshProposal' && typeof basis?.requestId === 'string'
-        ? original.prepare("SELECT payload FROM workbench_records WHERE kind='specFileEdit' AND id=?").get(basis.requestId)
-        : undefined
-      if (!settled && !(edit && object(edit.payload).status === 'completed')) {
-        throw new WorkbenchError('RECOVERY_REQUIRED', '旧工作台存在待核对的作业、队列或写入，请在原入口处置。', 409)
+    const carriedRecoveryRequiredIds: string[] = []
+    // Strict terminal whitelist (FR-04). When explicitly opted in, only `recoveryRequired` jobs may be carried as-is.
+    if (info.version >= 2) {
+      const leaseCheck = original.prepare(
+        "SELECT kind,id FROM workbench_records WHERE kind IN ('piCommandRecovery','grokCleanupLease','idleAcpLease') LIMIT 1",
+      ).get()
+      if (leaseCheck) {
+        throw new WorkbenchError('RECOVERY_REQUIRED', '旧工作台存在未清理的恢复暂存或进程租约，请先核实处置。', 409)
+      }
+      const pending = original.prepare(
+        "SELECT kind,id,payload FROM workbench_records WHERE kind IN ('job','agentQueue','specFileEdit','specDshProposal')",
+      ).iterate()
+      for (const row of pending) {
+        const record = object(row.payload)
+        const status = String(record.status)
+        if (row.kind === 'job') {
+          if (['completed', 'failed', 'canceled', 'interrupted', 'stopped'].includes(status)) continue
+          if (carryRecoveryRequired && status === 'recoveryRequired') {
+            carriedRecoveryRequiredIds.push(String(row.id))
+            continue
+          }
+          throw new WorkbenchError('RECOVERY_REQUIRED', '旧工作台存在未收敛作业，请在原入口处置或使用显式带入参数。', 409)
+        }
+        const settled = row.kind === 'agentQueue'
+          ? Array.isArray(record.items) && (record.items.length === 0 ||
+            (typeof record.pausedReason === 'string' && record.pausedReason.trim().length > 0 &&
+              record.items.every(item => item?.dispatching === false)))
+          : row.kind === 'specDshProposal'
+            ? ['failed', 'canceled'].includes(status)
+            : ['completed', 'failed', 'canceled', 'interrupted', 'stopped'].includes(status)
+        const basis = record.basis as ModelRow | undefined
+        const edit = row.kind === 'specDshProposal' && typeof basis?.requestId === 'string'
+          ? original.prepare("SELECT payload FROM workbench_records WHERE kind='specFileEdit' AND id=?").get(basis.requestId)
+          : undefined
+        if (!settled && !(edit && object(edit.payload).status === 'completed')) {
+          throw new WorkbenchError('RECOVERY_REQUIRED', '旧工作台存在待核对的作业、队列或写入，请在原入口处置。', 409)
+        }
       }
     }
+    carriedRecoveryRequiredIds.sort()
     const sourceMarkerSha256 = sha256(bytes)
     const sourceDatabaseSha256 = await databaseDigest(directory)
     let created = false
@@ -927,6 +1130,7 @@ export async function adoptLegacy(raw: string, backupPath: string): Promise<{ da
       receipt = {
         databaseId: state.databaseId, revision: info.revision, sourceStorageVersion: info.version,
         sourceMarkerSha256, sourceDatabaseSha256, backupSha256,
+        ...(carriedRecoveryRequiredIds.length > 0 ? { carriedRecoveryRequiredIds } : {}),
       }
     } else {
       receipt = await preparedBackup(backupDir)
@@ -962,10 +1166,182 @@ export async function adoptLegacy(raw: string, backupPath: string): Promise<{ da
       }
     }
     publishPrivateFile(path, JSON.stringify({ ...stateUpdate, phase: 'active' }))
-    return { dataDir: directory, backupDir, databaseId: state.databaseId }
+    return { dataDir: directory, backupDir, databaseId: state.databaseId, carriedRecoveryRequiredIds }
   } finally {
     try { snapshot?.close() } finally {
       try { original?.close() } finally { lock.close() }
     }
+  }
+}
+
+function assertSafeColdBackupPath(directory: string, coldBackupPath: string, projectRoots: string[]): string {
+  if (!isAbsolute(coldBackupPath)) throw new WorkbenchError('INVALID_INPUT', '冷备路径必须使用绝对路径。')
+  const normalized = resolve(coldBackupPath)
+  const parent = dataDirectory(dirname(normalized))
+  const fileName = basename(normalized)
+  if (!fileName) throw new WorkbenchError('INVALID_INPUT', '冷备路径必须包含有效文件名。')
+  const target = join(parent, fileName)
+  if (inside(directory, target) || inside(target, directory)) {
+    throw new WorkbenchError('UNSAFE_PATH', '冷备文件必须位于工作台数据目录之外。')
+  }
+  for (const root of projectRoots) {
+    if (!root || !isAbsolute(root)) continue
+    const resolvedRoot = resolve(root)
+    if (inside(resolvedRoot, target) || inside(target, resolvedRoot)) {
+      throw new WorkbenchError('UNSAFE_PATH', '冷备文件不能位于已登记工程目录内。')
+    }
+  }
+  try {
+    lstatSync(target)
+    throw new WorkbenchError('CONFLICT', '冷备目标路径已存在，禁止覆盖。', 409)
+  } catch (cause) {
+    if (!missing(cause)) throw cause
+  }
+  return target
+}
+
+function assertV3DowngradeSchemaCompatible(db: DatabaseSync): void {
+  const observed = db.prepare('SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL LIMIT 128').all().map(row => String(row.sql))
+  const allowed = new Set(expectedSchemaObjects(dataVersion, true))
+  for (const sql of observed) {
+    if (!allowed.has(sql)) {
+      throw new WorkbenchError('UNSUPPORTED_FORMAT', '检测到旧版不兼容的数据库结构扩展，请使用升级前冷备恢复。', 409)
+    }
+  }
+}
+
+export async function upgradeToWal(raw: string, coldBackupPath: string): Promise<{
+  dataDir: string, databaseId: string, schemaVersion: number, journalMode: string,
+  coldBackupPath: string | null, coldBackupSha256: string | null, resumedSplitState: boolean,
+}> {
+  const directory = dataDirectory(raw)
+  const lock = acquireDirectoryLock(directory)
+  let db: DatabaseSync | undefined
+  let verifySnap: DatabaseSync | undefined
+  try {
+    const markerPath = join(directory, markerName)
+    const parsed = marker.safeParse(parseJson(readLocal(markerPath, maxStateBytes)))
+    if (!parsed.success || parsed.data.phase !== 'active') {
+      throw new WorkbenchError('RECOVERY_REQUIRED', '仅已完成接管的活跃 Node.js 工作台支持 WAL 升级。', 409)
+    }
+    const databaseId = parsed.data.databaseId
+    assertDatabaseFiles(directory)
+    db = new DatabaseSync(join(directory, databaseName), { enableForeignKeyConstraints: true })
+    db.exec('PRAGMA busy_timeout=1500; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;')
+    const info = verifyDatabase(db, databaseId, false, true)
+    verifyIntegrity(db)
+    if (info.version === walDataVersion && info.journalMode === 'wal') {
+      return {
+        dataDir: directory, databaseId, schemaVersion: walDataVersion, journalMode: 'wal',
+        coldBackupPath: null, coldBackupSha256: null, resumedSplitState: false,
+      }
+    }
+    if (info.version === walDataVersion && info.journalMode === 'delete') {
+      throw new WorkbenchError('RECOVERY_REQUIRED', '数据库处于降级中断分裂态（v4 delete），请先执行离线降级续跑命令。', 409)
+    }
+    if (info.version === dataVersion && info.journalMode === 'wal') {
+      // Idempotent resume of split state (v3, wal) -> complete user_version = 4
+      db.exec(`PRAGMA user_version=${walDataVersion}`)
+      verifyDatabase(db, databaseId, false, false)
+      return {
+        dataDir: directory, databaseId, schemaVersion: walDataVersion, journalMode: 'wal',
+        coldBackupPath: null, coldBackupSha256: null, resumedSplitState: true,
+      }
+    }
+    // Normal (v3, delete) -> mandatory standalone delete cold backup -> WAL -> v4
+    const projectRoots = db.prepare('SELECT payload FROM projects').all()
+      .map(r => String(object(r.payload).rootPath ?? '')).filter(Boolean)
+    const targetCold = assertSafeColdBackupPath(directory, coldBackupPath, projectRoots)
+    await backup(db, targetCold)
+    if (process.platform !== 'win32') chmodSync(targetCold, 0o600)
+    verifySnap = new DatabaseSync(targetCold, { readOnly: true })
+    verifySnap.exec('PRAGMA trusted_schema=OFF')
+    verifyIntegrity(verifySnap)
+    const snapInfo = verifyDatabase(verifySnap, databaseId, false, false)
+    if (snapInfo.version !== dataVersion || snapInfo.journalMode !== 'delete' || snapInfo.revision !== info.revision) {
+      throw new WorkbenchError('RECOVERY_REQUIRED', 'WAL 升级前冷备校验失败，已中止升级且原库未改。', 409)
+    }
+    const coldHash = createHash('sha256')
+    for await (const chunk of createReadStream(targetCold)) coldHash.update(Buffer.from(chunk))
+    const coldBackupSha256 = coldHash.digest('hex')
+    verifySnap.close()
+    verifySnap = undefined
+
+    // Two-step SQLite mode & user_version transition
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=1000;')
+    const modeAfter = String(db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase()
+    if (modeAfter !== 'wal') {
+      throw new WorkbenchError('RECOVERY_REQUIRED', '切换 SQLite WAL 日志模式失败。', 409)
+    }
+    db.exec(`PRAGMA user_version=${walDataVersion}`)
+    verifyDatabase(db, databaseId, false, false)
+    return {
+      dataDir: directory, databaseId, schemaVersion: walDataVersion, journalMode: 'wal',
+      coldBackupPath: targetCold, coldBackupSha256, resumedSplitState: false,
+    }
+  } finally {
+    try { verifySnap?.close() } finally {
+      try { db?.close() } finally { lock.close() }
+    }
+  }
+}
+
+export async function downgradeToDelete(raw: string): Promise<{
+  dataDir: string, databaseId: string, schemaVersion: number, journalMode: string, resumedSplitState: boolean,
+}> {
+  const directory = dataDirectory(raw)
+  const lock = acquireDirectoryLock(directory)
+  let db: DatabaseSync | undefined
+  try {
+    const markerPath = join(directory, markerName)
+    const parsed = marker.safeParse(parseJson(readLocal(markerPath, maxStateBytes)))
+    if (!parsed.success || parsed.data.phase !== 'active') {
+      throw new WorkbenchError('RECOVERY_REQUIRED', '仅已完成接管的活跃 Node.js 工作台支持离线降级。', 409)
+    }
+    const databaseId = parsed.data.databaseId
+    assertDatabaseFiles(directory)
+    db = new DatabaseSync(join(directory, databaseName), { enableForeignKeyConstraints: true })
+    db.exec('PRAGMA busy_timeout=1500; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;')
+    // Schema whitelist check BEFORE verifyDatabase so unknown schema objects fail with explicit downgrade message
+    assertV3DowngradeSchemaCompatible(db)
+    const info = verifyDatabase(db, databaseId, false, true)
+    verifyIntegrity(db)
+    if (info.version === dataVersion && info.journalMode === 'delete') {
+      return { dataDir: directory, databaseId, schemaVersion: dataVersion, journalMode: 'delete', resumedSplitState: false }
+    }
+    if (info.version === dataVersion && info.journalMode === 'wal') {
+      throw new WorkbenchError('RECOVERY_REQUIRED', '数据库处于升级中断分裂态（v3 wal），请先完成 WAL 升级再降级。', 409)
+    }
+    const resumedSplitState = info.version === walDataVersion && info.journalMode === 'delete'
+    if (!resumedSplitState) {
+      const ckpt = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as Record<string, unknown> | undefined
+      const busy = Number(ckpt?.busy ?? 1)
+      const log = Number(ckpt?.log ?? -1)
+      const checkpointed = Number(ckpt?.checkpointed ?? -2)
+      if (busy !== 0 || log !== checkpointed) {
+        throw new WorkbenchError('RECOVERY_REQUIRED', 'WAL 检查点截断受阻，无法安全降级，原库保持 WAL 不变。', 409)
+      }
+      db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;')
+      const modeAfter = String(db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase()
+      if (modeAfter !== 'delete') {
+        throw new WorkbenchError('RECOVERY_REQUIRED', '切换回 delete 日志模式失败。', 409)
+      }
+    }
+    for (const suffix of ['-wal', '-shm']) {
+      try {
+        const st = lstatSync(join(directory, databaseName + suffix))
+        if (st.size > 0) {
+          throw new WorkbenchError('RECOVERY_REQUIRED', '检测到残留 WAL 伴生文件，降级中止。', 409)
+        }
+      } catch (cause) {
+        if (!missing(cause)) throw cause
+      }
+    }
+    db.exec(`PRAGMA user_version=${dataVersion}`)
+    verifyIntegrity(db)
+    verifyDatabase(db, databaseId, false, false)
+    return { dataDir: directory, databaseId, schemaVersion: dataVersion, journalMode: 'delete', resumedSplitState }
+  } finally {
+    try { db?.close() } finally { lock.close() }
   }
 }
