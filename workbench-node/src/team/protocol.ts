@@ -82,10 +82,58 @@ export const oldRoundSchema = z.object({
 }).strict().refine(row => row.coverage !== 'selected' || row.items.length + row.steps.length > 0, '部分覆盖需要可核对的条目或步骤。')
 export type OldRound = z.infer<typeof oldRoundSchema>
 
+export const managedArtifactKind = z.enum(['patch', 'verifierLog', 'ciLog'])
+export type ManagedArtifactKind = z.infer<typeof managedArtifactKind>
+
+export const managedArtifactRef = z.object({
+  digest,
+  kind: managedArtifactKind,
+  name: z.string().trim().min(1).max(256),
+  byteLength: z.int().nonnegative(),
+}).strict()
+export type ManagedArtifactRef = z.infer<typeof managedArtifactRef>
+
+export const deliveryArtifactFile = z.object({
+  path,
+  kind: z.enum(['added', 'modified', 'removed', 'renamed']),
+  previousPath: path.optional(),
+  beforeMode: z.int().nonnegative().optional(),
+  afterMode: z.int().nonnegative().optional(),
+}).strict()
+
+export const deliveryExternalLink = z.object({
+  kind: z.enum(['mr', 'pr', 'ci', 'other']).default('other'),
+  label: note.optional(),
+  originalUrl: reference,
+  originProjectId: id.optional(),
+}).strict()
+
+export const deliveryArtifactSchema = z.object({
+  repository: repo,
+  baselineHead: z.string().regex(/^[a-f0-9]{40}$/),
+  losslessTreeOid: candidate,
+  frozenDigest: digest,
+  files: z.array(deliveryArtifactFile).max(500),
+  patchArtifact: managedArtifactRef.optional(),
+  logArtifacts: z.array(managedArtifactRef).max(30).default([]),
+  externalLinks: z.array(deliveryExternalLink).max(16).default([]),
+}).strict()
+export type DeliveryArtifact = z.infer<typeof deliveryArtifactSchema>
+
+export const handoffOriginSchema = z.object({
+  roundId: id,
+  step: id,
+  reportId: id,
+  originalActor: id,
+  patchDigest: digest,
+}).strict()
+export type HandoffOrigin = z.infer<typeof handoffOriginSchema>
+
 const evidence = z.object({
   kind: z.enum(['actual', 'integration', 'environment', 'simulation', 'ci']),
   check: note, observation: note, result: z.enum(['pass', 'fail']),
   reference: note, originalUrl: reference.optional(), originProjectId: id.optional(),
+  managedArtifacts: z.array(digest).max(16).default([]),
   resolves: z.array(id).max(30).default([]),
 }).strict()
 const endpointEvidence = z.object({
@@ -107,6 +155,8 @@ const action = z.discriminatedUnion('kind', [
     historicalObservation: z.boolean().default(false),
     evidence: z.array(z.object({ ...evidence.shape, item: id }).strict()).max(30).default([]),
     endpoint: endpointEvidence.optional(),
+    deliveryArtifact: deliveryArtifactSchema.optional(),
+    handoffOrigin: handoffOriginSchema.optional(),
   }).strict(),
   z.object({ ...base, ...round, kind: z.literal('decision'), item: id, itemVersion: digest,
     decision: z.enum(['accept', 'return']), reason: note, source: note,

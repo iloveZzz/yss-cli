@@ -798,3 +798,52 @@ export async function captureLosslessFrozenArtifacts(
     rmSync(scratch, { recursive: true, force: true })
   }
 }
+
+/**
+ * Verify whether a Git repository contains a specific commit SHA (used by cross-member handoff FR-07.2).
+ */
+export async function verifyCommitExists(gitRoot: string, commitSha: string): Promise<boolean> {
+  try {
+    const out = await runGit(gitRoot, ['cat-file', '-t', commitSha])
+    return out.stdout.toString('utf8').trim() === 'commit'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Apply a lossless Git binary patch inside a freshly prepared isolated candidate worktree
+ * and assert byte-for-byte tree OID equality against `expectedTreeOid` (FR-07.2 / AC-10).
+ */
+export async function applyLosslessPatchToCandidate(
+  candidate: Pick<DeliveryCandidate, 'worktree' | 'prefix' | 'baseHead'>,
+  patchBytes: Uint8Array,
+  expectedTreeOid: string,
+): Promise<{ actualTreeOid: string, changedPaths: string[] }> {
+  if (patchBytes.byteLength > 0) {
+    try {
+      await runGitWithInput(['apply', '--binary', '--whitespace=nowarn', '-'], {
+        cwd: candidate.worktree,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+        input: patchBytes,
+      })
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new WorkbenchError('CONFLICT', `受控补丁无法无损应用到基线工作树：${detail}`, 409)
+    }
+  }
+  const diff = await inspectCandidateChanges(candidate, { includePatch: false })
+  const allFiles = diff.allFiles ?? diff.files
+  const verified = await captureLosslessFrozenArtifacts(candidate, allFiles)
+  if (verified.losslessTreeOid !== expectedTreeOid) {
+    throw new WorkbenchError(
+      'CONFLICT',
+      `补丁应用后的树 OID（${verified.losslessTreeOid}）与原报告无损树 OID（${expectedTreeOid}）不一致，已阻断接力并清理临时工作树。`,
+      409,
+    )
+  }
+  return {
+    actualTreeOid: verified.losslessTreeOid,
+    changedPaths: allFiles.map(f => f.path),
+  }
+}

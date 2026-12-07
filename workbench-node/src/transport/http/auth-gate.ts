@@ -130,8 +130,6 @@ export function apiAuthGateMiddleware(ctx: ServerContext): RequestHandler {
       return next(new WorkbenchError('FORBIDDEN', '此操作须从工作台的启动入口或桌面服务连接办理。', 403))
     }
     if (readOnly && isDshReadOnlyAllowed(request.path)) return next()
-    // Team reporting confers no permission to edit local workbench records or make lifecycle decisions.
-    if (request.method === 'POST' && ['/team/report/save', '/team/report/submit'].includes(request.path)) return next()
     return next(new WorkbenchError('FORBIDDEN', '这个 DSH 候选会话仅供查阅。', 403))
   }
 }

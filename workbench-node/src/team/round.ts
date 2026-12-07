@@ -1,8 +1,9 @@
 import { lifecycleStages } from '../spec-reads.js'
 import { WorkbenchError } from '../protocol.js'
 import {
-  conflict, fingerprint, type DecisionInput, type Goal, type OldRound, type ReportInput, type TeamAction,
+  conflict, fingerprint, type DecisionInput, type DeliveryArtifact, type Goal, type OldRound, type ReportInput, type TeamAction,
 } from './protocol.js'
+import { MAX_MANAGED_LOG_BYTES, MAX_MANAGED_PATCH_BYTES } from './sanitize.js'
 
 type Entry = { id: string, actor: string, at: string, delegatedBy?: string }
 type Version = Entry & { version: string, value: Goal, reason: string }
@@ -63,8 +64,12 @@ function verification(round: Round, item: Goal['items'][number]) {
   const evidence = round.reports.flatMap(report => {
     if (report.attribution !== 'current' || report.input.step !== item.step || !valid(round, report.id, item.id) ||
       condition !== itemCondition(versionOf(round, report.input.goalVersion), item.id)) return []
+    const artifact = report.input.deliveryArtifact
+    const artifactStamp = artifact
+      ? [artifact.frozenDigest, artifact.losslessTreeOid, artifact.patchArtifact?.digest ?? null, artifact.logArtifacts.map(row => row.digest)]
+      : null
     return report.input.evidence.filter(entry => entry.item === item.id && entry.kind === item.evidenceKind)
-      .map(entry => ({ reportId: report.id, ...entry }))
+      .map(entry => ({ reportId: report.id, reportAt: report.at, artifactStamp, ...entry }))
   })
   const failures = new Set<string>()
   for (const row of evidence) {
@@ -75,10 +80,11 @@ function verification(round: Round, item: Goal['items'][number]) {
   const passes = evidence.filter(entry => entry.result === 'pass')
   const latest = round.decisions.findLast(entry => entry.input.item === item.id)
   const returned = latest?.input.decision === 'return' && latest.rule === rule
+  const returnedHasNewEvidence = Boolean(returned && latest && passes.some(entry => entry.reportAt > latest.at))
   const accepted = latest?.input.decision === 'accept' && latest.condition === condition &&
     latest.evidence.length > 0 && latest.evidence.every(id => passes.some(entry => entry.reportId === id))
   const sufficient = () => passes.length > 0 && !failures.size && (!item.originalRequired ||
-    passes.some(value => value.originalUrl))
+    passes.some(value => Boolean(value.originalUrl) || (value.managedArtifacts?.length ?? 0) > 0))
   const passed = !returned && sufficient() && (!item.manual || accepted)
   const state = pending(round, item.id, item.step) ? 'ownershipPending'
     : returned ? 'returned'
@@ -87,7 +93,7 @@ function verification(round: Round, item: Goal['items'][number]) {
           : latest?.input.decision === 'accept' && !accepted ? 'review'
             : sufficient() ? 'awaitingAcceptance' : 'missing'
   return {
-    item, state, passed, decision: latest, condition, rule, evidence, passes, sufficient: sufficient(),
+    item, state, passed, returnedHasNewEvidence, decision: latest, condition, rule, evidence, passes, sufficient: sufficient(),
     itemVersion: fingerprint([version.version, latest?.id, evidence, round.invalidations.filter(entry =>
       entry.item === item.id || evidence.some(row => row.reportId === entry.reportId)),
     round.conflicts.filter(entry => covers(entry.observed, item.id, item.step)).map(entry => [entry.id, entry.state])]),
@@ -157,6 +163,39 @@ function verifyReport(round: Round, input: ReportInput, entry: Entry) {
   if (input.bindingId && !attributed) conflict('无法将结果核对为该账号的原在途作业。')
   if (!step || !version || input.candidate !== version.value.candidate) conflict('报告所用候选、步骤或目标版本不适用。')
   if (round.active && input.goalVersion !== currentVersion(round).version) conflict('目标版本已变化。原报告保留待核对。')
+  if (input.handoffOrigin && entry.delegatedBy) {
+    throw new WorkbenchError('FORBIDDEN', '受托账号不可发起或上报跨成员接力修复。', 403)
+  }
+  const declaredArtifacts = new Set<string>()
+  if (input.deliveryArtifact) {
+    if (input.deliveryArtifact.repository !== step.repository) {
+      conflict('步骤交付产物仓库与团队步骤目标仓库不一致。')
+    }
+    if (input.deliveryArtifact.patchArtifact) {
+      if (input.deliveryArtifact.patchArtifact.kind !== 'patch' ||
+        input.deliveryArtifact.patchArtifact.byteLength > MAX_MANAGED_PATCH_BYTES) {
+        conflict('受控 .patch 原件类型无效或超过 4 MiB 上限。')
+      }
+      declaredArtifacts.add(input.deliveryArtifact.patchArtifact.digest)
+    }
+    for (const log of input.deliveryArtifact.logArtifacts) {
+      if (log.kind === 'patch' || log.byteLength > MAX_MANAGED_LOG_BYTES) {
+        conflict('受控验证日志原件类型无效或超过 256 KiB 上限。')
+      }
+      declaredArtifacts.add(log.digest)
+    }
+  }
+  const hasAnyManagedRef = declaredArtifacts.size > 0 || input.evidence.some(row => (row.managedArtifacts?.length ?? 0) > 0)
+  if (hasAnyManagedRef && entry.delegatedBy) {
+    throw new WorkbenchError('FORBIDDEN', '受托账号不承接原件权限，禁止上传或引用受控原件。', 403)
+  }
+  for (const row of input.evidence) {
+    for (const artifactDigest of row.managedArtifacts ?? []) {
+      if (!declaredArtifacts.has(artifactDigest)) {
+        conflict('验收项引用的受控原件未包含在本次报告交付产物清单中。')
+      }
+    }
+  }
   if (!round.active) {
     if (!attributed && !input.historicalObservation) conflict('原轮已结束。请核对原作业绑定，或显式记录待核对观察。')
     return attributed ? 'late' : 'observation'
@@ -272,8 +311,12 @@ export function applyRound(
       if (!item || pending(round, item.id, item.step)) conflict('该验收项不适用或归属待核对。')
       const status = verification(round, item)
       if (action.itemVersion !== status.itemVersion) conflict('该项依据或决定已变化，请重新核对。')
-      const accepted = status.passes.filter(row => !item.originalRequired ||
-        (!!row.originalUrl && originalReadable(row.originProjectId) && action.checkedOriginals.includes(row.reportId)))
+      const accepted = status.passes.filter(row => !item.originalRequired || (
+        action.checkedOriginals.includes(row.reportId) && (
+          (!!row.originalUrl && originalReadable(row.originProjectId)) ||
+          ((row.managedArtifacts?.length ?? 0) > 0 && originalReadable(round.projectId))
+        )
+      ))
       if (action.decision === 'accept' && (!status.sufficient || !accepted.length)) {
         conflict('该项缺少当前适用的实际凭证，或验收人无法读取必要原件。')
       }
@@ -332,10 +375,33 @@ export function applyRound(
 export function roundView(round: Round, readable: (projectId?: string) => boolean) {
   const { id, specId, projectId, revision, active, versions, outcomes, bindings, invalidations } = round
   const { items, endpoint, ...view } = progress(round)
-  function protectedReference<T extends { originProjectId?: string, originalUrl?: string }>(entry: T) {
-    const { originalUrl, originProjectId: _project, ...shared } = entry
-    return { ...shared, ...(originalUrl && readable(entry.originProjectId) ? { originalUrl } : {}),
-      ...(originalUrl && !readable(entry.originProjectId) ? { originalRestricted: true } : {}) }
+  const projectOriginReadable = readable(round.projectId)
+  function protectedReference<T extends { originProjectId?: string, originalUrl?: string, managedArtifacts?: string[] }>(entry: T) {
+    const { originalUrl, originProjectId: _project, managedArtifacts, ...shared } = entry
+    const urlRestricted = Boolean(originalUrl && !readable(entry.originProjectId))
+    const managedRestricted = Boolean(managedArtifacts && managedArtifacts.length > 0 && !projectOriginReadable)
+    return {
+      ...shared,
+      ...(originalUrl && readable(entry.originProjectId) ? { originalUrl } : {}),
+      ...(managedArtifacts && managedArtifacts.length > 0 && projectOriginReadable ? { managedArtifacts } : {}),
+      ...(urlRestricted || managedRestricted ? { originalRestricted: true } : {}),
+    }
+  }
+  function projectDeliveryArtifact(artifact: DeliveryArtifact) {
+    const hasManaged = Boolean(artifact.patchArtifact || artifact.logArtifacts.length > 0)
+    const stripDigest = <T extends { digest: string, kind: string, name: string, byteLength: number }>(ref: T) =>
+      projectOriginReadable ? ref : { kind: ref.kind, name: ref.name, byteLength: ref.byteLength, restricted: true as const }
+    return {
+      repository: artifact.repository,
+      baselineHead: artifact.baselineHead,
+      losslessTreeOid: artifact.losslessTreeOid,
+      frozenDigest: artifact.frozenDigest,
+      files: artifact.files,
+      ...(artifact.patchArtifact ? { patchArtifact: stripDigest(artifact.patchArtifact) } : {}),
+      logArtifacts: artifact.logArtifacts.map(stripDigest),
+      externalLinks: artifact.externalLinks.map(protectedReference),
+      ...(hasManaged && !projectOriginReadable ? { artifactsRestricted: true } : {}),
+    }
   }
   function legacyReference(value: OldRound) {
     const { url, ...observed } = value
@@ -348,11 +414,18 @@ export function roundView(round: Round, readable: (projectId?: string) => boolea
       ...(row.verified ? { verified: legacyReference(row.verified) } : {}) })),
     decisions: round.decisions,
     reports: round.reports.map(row => ({
-      ...row, input: { ...row.input, evidence: row.input.evidence.map(protectedReference),
-        ...(row.input.endpoint ? { endpoint: protectedReference(row.input.endpoint) } : {}) },
+      ...row,
+      invalidated: !valid(round, row.id),
+      input: {
+        ...row.input,
+        evidence: row.input.evidence.map(protectedReference),
+        ...(row.input.endpoint ? { endpoint: protectedReference(row.input.endpoint) } : {}),
+        ...(row.input.deliveryArtifact ? { deliveryArtifact: projectDeliveryArtifact(row.input.deliveryArtifact) } : {}),
+      },
     })),
-    progress: { ...view, endpointReport: endpoint?.id, items: items.map(({ item, state, passed, decision, itemVersion, evidence }) => ({
-      ...item, state, passed, decision, itemVersion, evidence: evidence.map(protectedReference),
+    progress: { ...view, endpointReport: endpoint?.id, items: items.map(({ item, state, passed, returnedHasNewEvidence, decision, itemVersion, evidence }) => ({
+      ...item, state, passed, returnedHasNewEvidence, decision, itemVersion,
+      evidence: evidence.map(({ reportAt: _at, artifactStamp: _stamp, ...entry }) => protectedReference(entry)),
     })) },
   }
 }

@@ -73,6 +73,13 @@ pub enum TeamCommand {
         #[arg(long)]
         input: String,
     },
+    /// 在具备项目 origin 权限时只读下载已受理报告的受控原件（校验 SHA-256）
+    Artifact {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        digest: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -385,6 +392,71 @@ impl Team {
         .await
     }
 
+    async fn artifact(&self, project: &str, artifact_digest: &str) -> Result<Value> {
+        let project = id(project)?;
+        if artifact_digest.len() != 64
+            || !artifact_digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(invalid("受控原件摘要必须为 64 位小写十六进制 SHA-256"));
+        }
+        let uri = format!(
+            "{}/v1/team/projects/{}/artifacts/{}",
+            self.origin, project, artifact_digest
+        );
+        let mut response = self
+            .client
+            .get(&uri)
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        let status = response.status();
+        let kind = response
+            .headers()
+            .get("x-team-artifact-kind")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("patch")
+            .to_string();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
+            if bytes.len() + chunk.len() > RESPONSE_MAX {
+                return Err(invalid("受控原件体积超过限制"));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if !status.is_success() {
+            let value: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+            let code = match status.as_u16() {
+                400 => ErrorCode::InvalidInput,
+                401 | 403 | 404 => ErrorCode::NotReady,
+                409 => ErrorCode::Conflict,
+                _ => ErrorCode::Network,
+            };
+            return Err(YssError::new(
+                code,
+                value["error"]["message"]
+                    .as_str()
+                    .unwrap_or("无法读取受控原件"),
+            )
+            .context("httpStatus", status.as_u16()));
+        }
+        let actual = Sha256::of(&bytes).to_string();
+        if actual != artifact_digest {
+            return Err(conflict("下载的受控原件 SHA-256 校验失败"));
+        }
+        let text = String::from_utf8(bytes.clone())
+            .map_err(|_| invalid("受控原件不是合法的 UTF-8 文本"))?;
+        Ok(json!({
+            "projectId": project,
+            "digest": actual,
+            "kind": kind,
+            "byteLength": bytes.len(),
+            "text": text,
+        }))
+    }
+
     fn pending_file(&self, spec: &str, project: &str) -> Result<RelPath> {
         self.file("pending", &json!([id(project)?, id(spec)?]))
     }
@@ -613,6 +685,7 @@ impl Team {
                 }
                 self.online("/actions", Some(&request)).await
             }
+            TeamCommand::Artifact { project, digest } => self.artifact(project, digest).await,
         }
     }
 }

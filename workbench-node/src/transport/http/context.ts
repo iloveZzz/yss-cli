@@ -4,6 +4,7 @@ import type { AsyncIoHealthProbe, RuntimeHealthSnapshot } from '../../adapters/h
 import type { BotDeliveryService } from '../../bot-delivery.js'
 import type { BotMandateService } from '../../bot-mandate.js'
 import type { BotOverviewService } from '../../bot-overview.js'
+import type { BotTeamBridgeService } from '../../bot-team-bridge.js'
 import type { WorkbenchViews } from '../../dsh-views.js'
 import type { ForgeReads } from '../../forge-reads.js'
 import type { loadJobPreview } from '../../job-preview.js'
@@ -66,6 +67,7 @@ export interface ServerContext {
   readonly mandates: BotMandateService
   readonly triage: MrTriageService
   readonly overview: BotOverviewService
+  readonly teamBridge: BotTeamBridgeService
   readonly runActivity: LocalRunActivities
   readonly views: WorkbenchViews
   readonly bus: DomainEventBus

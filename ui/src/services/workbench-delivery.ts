@@ -62,9 +62,25 @@ export interface DeliveryEvidenceDetail {
   id: string; itemId: string; jobId: string; frozenId: string; text: string
   basis: { kind: EvidenceBasisInput['kind']; reference: string | null; digest: string; frozenDigest: string; operator: string; createdAt: string }
 }
+export interface DeliveryTeamBinding {
+  mode: 'teamBound' | 'localOnly'
+  projectId?: string; teamSpecId?: string; roundId?: string; goalVersion?: string; stepId?: string
+  repository?: string; specDigest?: string; roundCandidate?: string; lockedItemIds?: string[]
+  bindingId?: string | null; bindingState?: 'bound' | 'draftOffline' | 'drifted' | 'exitedReadOnly' | 'ended'
+  driftReason?: string | null; driftSpecChanged?: boolean; accountId?: string; boundAt?: string
+}
+export interface DeliveryHandoffOrigin {
+  roundId: string; stepId: string; reportId: string; originalActor: string
+  patchDigest: string; baselineHead: string; losslessTreeOid: string
+}
+export interface DeliveryReturnedOrigin {
+  roundId: string; stepId: string; itemIds: string[]
+  reasons: { itemId: string; actor: string; at: string; reason: string }[]; resolvesReportIds: string[]
+}
 export interface DeliveryView {
   id: string; version: number; status: string; source: DeliverySource; blocked: string | null
   canRevise: boolean; currentReport: boolean
+  teamBinding?: DeliveryTeamBinding; handoffOrigin?: DeliveryHandoffOrigin; returnedOrigin?: DeliveryReturnedOrigin
   scope: {
     revision: number; draft: DeliveryDraft; items: DeliveryItem[]
     implement: { checkout: BotCheckout; base: string; paths: string[] }
@@ -99,8 +115,13 @@ export const deliveryRequestId = () => crypto.randomUUID().replaceAll('-', '')
 export const listDeliveries = (specId?: string, signal?: AbortSignal) => apiRequest<DeliverySummary[]>(base + sourceQuery(specId), { signal })
 export const getDeliverySource = (id: string, signal?: AbortSignal) => apiRequest<{ source: DeliverySource; items: DeliveryItem[] }>(`${base}/source/${encodeURIComponent(id)}`, { signal })
 export const getDelivery = (id: string, specId?: string, signal?: AbortSignal) => apiRequest<DeliveryView>(task(id) + sourceQuery(specId), { signal })
-export const createDelivery = (id: string, specId: string, specVersion: string, draft: DeliveryDraft) =>
-  apiRequest<{ id: string }>(`${base}/create/${id}`, { body: { specId, specVersion, draft }, ...post })
+export const createDelivery = (
+  id: string,
+  specId: string,
+  specVersion: string,
+  draft: DeliveryDraft,
+  extra?: { teamBinding?: Record<string, unknown>; returnedOrigin?: Record<string, unknown> },
+) => apiRequest<{ id: string }>(`${base}/create/${id}`, { body: { specId, specVersion, draft, ...extra }, ...post })
 export const deliveryCommand = <T = unknown>(id: string, body: object) => apiRequest<T>(task(id), { body, ...post })
 export const prepareAcceptance = (id: string, body: AcceptanceDecision) =>
   apiRequest<DeliveryAcceptanceRequest>(task(id) + '/acceptance-requests', { body, ...post })

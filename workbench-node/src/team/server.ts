@@ -9,10 +9,11 @@ import { z } from 'zod'
 import { dataDirectory, readLocal } from '../paths.js'
 import { errorBody, sameSecret, sha256, WorkbenchError } from '../protocol.js'
 import {
-  configuration, conflict, fingerprint, id, inaccessible, locator, oldRoundSchema, parseAction, source, sourceKey,
-  type Account, type Configuration, type Goal, type Grant, type Locator, type OldRound, type Role, type TeamAction,
+  configuration, conflict, digest, fingerprint, id, inaccessible, locator, managedArtifactKind, oldRoundSchema, parseAction, source, sourceKey,
+  type Account, type Configuration, type Goal, type Grant, type Locator, type ManagedArtifactRef, type OldRound, type Role, type TeamAction,
 } from './protocol.js'
 import { applyRound, confirmedOverlap, currentVersion, makeRound, openOverlap, roundView, type Round } from './round.js'
+import { MAX_MANAGED_PATCH_BYTES, managedArtifactByteLimit, scanManagedContent } from './sanitize.js'
 
 const FILE_FORMAT = 1
 const parse = <T>(json: unknown): T => JSON.parse(String(json)) as T
@@ -39,6 +40,10 @@ class TeamStore {
         'CREATE INDEX IF NOT EXISTS spec_rounds ON rounds(spec,seq)',
         'CREATE TABLE IF NOT EXISTS legacy (project TEXT NOT NULL REFERENCES projects, source TEXT NOT NULL, identity TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(project,source,identity))',
         'CREATE TABLE IF NOT EXISTS receipts (project TEXT NOT NULL REFERENCES projects, account TEXT NOT NULL, operation TEXT NOT NULL, hash TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(project,account,operation))',
+        'CREATE TABLE IF NOT EXISTS artifact_blobs (project TEXT NOT NULL REFERENCES projects, digest TEXT NOT NULL, kind TEXT NOT NULL, byte_length INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY(project,digest))',
+        'CREATE TABLE IF NOT EXISTS artifact_uploads (project TEXT NOT NULL REFERENCES projects, digest TEXT NOT NULL, uploader TEXT NOT NULL, operation TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(project,digest,uploader,operation), FOREIGN KEY(project,digest) REFERENCES artifact_blobs(project,digest))',
+        'CREATE TABLE IF NOT EXISTS artifact_links (project TEXT NOT NULL REFERENCES projects, digest TEXT NOT NULL, report_id TEXT NOT NULL, round_id TEXT NOT NULL, spec_id TEXT NOT NULL, linked_at TEXT NOT NULL, PRIMARY KEY(project,digest,report_id), FOREIGN KEY(project,digest) REFERENCES artifact_blobs(project,digest))',
+        'CREATE INDEX IF NOT EXISTS artifact_links_lookup ON artifact_links(project,digest)',
         'PRAGMA user_version=' + FILE_FORMAT,
       ].join(';\n'))
       for (const project of config.projects) {
@@ -322,6 +327,85 @@ class TeamStore {
       .run(project, grant.accountId, JSON.stringify(grant))
   }
 
+  uploadArtifact(
+    account: Account,
+    projectId: string,
+    meta: { kind: unknown, name: unknown, digest: unknown, operationId: unknown },
+    body: Buffer,
+  ) {
+    const parsedKind = managedArtifactKind.parse(meta.kind)
+    const parsedName = z.string().trim().min(1).max(256).parse(meta.name)
+    const parsedDigest = digest.parse(meta.digest)
+    const parsedOperation = id.parse(meta.operationId)
+    if (!Buffer.isBuffer(body)) {
+      throw new WorkbenchError('INVALID_INPUT', '请以二进制流上传受控原件正文。', 400)
+    }
+    const maxBytes = managedArtifactByteLimit(parsedKind)
+    if (body.byteLength > maxBytes) {
+      throw new WorkbenchError(
+        'INVALID_INPUT',
+        `受控原件「${parsedName}」体积 ${body.byteLength} 字节超过上限（${maxBytes} 字节），禁止截断上传。`,
+        413,
+      )
+    }
+    if (sha256(body) !== parsedDigest) {
+      conflict('受控原件内容摘要与声明的 SHA-256 不一致。')
+    }
+    const scan = scanManagedContent(parsedName, body)
+    if (!scan.clean) {
+      throw new WorkbenchError(
+        'INVALID_INPUT',
+        `受控原件「${parsedName}」命中敏感凭据规则（${scan.findings.map(f => `${f.rule}@L${f.line}`).join(', ')}），已阻断上传。`,
+        400,
+        { findings: JSON.stringify(scan.findings) },
+      )
+    }
+    return this.transaction(() => {
+      this.require(account, projectId, 'report')
+      if (account.delegatedBy) {
+        throw new WorkbenchError('FORBIDDEN', '受托账号不承接原件权限，禁止上传受控原件。', 403)
+      }
+      const existing = this.db.prepare('SELECT kind, byte_length FROM artifact_blobs WHERE project=? AND digest=?')
+        .get(projectId, parsedDigest) as { kind: string, byte_length: number } | undefined
+      if (existing) {
+        if (existing.kind !== parsedKind || Number(existing.byte_length) !== body.byteLength) {
+          conflict('同摘要受控原件类型或长度与既有不可变原件不符。')
+        }
+      } else {
+        this.db.prepare('INSERT INTO artifact_blobs(project,digest,kind,byte_length,body) VALUES (?,?,?,?,?)')
+          .run(projectId, parsedDigest, parsedKind, body.byteLength, body)
+      }
+      this.db.prepare('INSERT OR IGNORE INTO artifact_uploads(project,digest,uploader,operation,name,created_at) VALUES (?,?,?,?,?,?)')
+        .run(projectId, parsedDigest, account.id, parsedOperation, parsedName, new Date().toISOString())
+      return { projectId, digest: parsedDigest, kind: parsedKind, name: parsedName, byteLength: body.byteLength }
+    })
+  }
+
+  downloadArtifact(account: Account, projectId: string, artifactDigest: string) {
+    const parsedDigest = digest.parse(artifactDigest)
+    this.require(account, projectId, 'view')
+    this.require(account, projectId, 'origin')
+    const linked = this.db.prepare('SELECT 1 FROM artifact_links WHERE project=? AND digest=? LIMIT 1')
+      .get(projectId, parsedDigest)
+    if (!linked) inaccessible()
+    const row = this.db.prepare('SELECT kind, byte_length, body FROM artifact_blobs WHERE project=? AND digest=?')
+      .get(projectId, parsedDigest) as { kind: string, byte_length: number, body: Uint8Array } | undefined
+    if (!row) inaccessible()
+    const body = Buffer.from(row.body)
+    if (sha256(body) !== parsedDigest) {
+      throw new WorkbenchError('RECOVERY_REQUIRED', '受控原件存储完整性核验失败。', 409)
+    }
+    return { digest: parsedDigest, kind: row.kind, byteLength: Number(row.byte_length), body }
+  }
+
+  private collectManagedRefs(action: Extract<TeamAction, { kind: 'report' }>): ManagedArtifactRef[] {
+    if (!action.deliveryArtifact) return []
+    return [
+      ...(action.deliveryArtifact.patchArtifact ? [action.deliveryArtifact.patchArtifact] : []),
+      ...action.deliveryArtifact.logArtifacts,
+    ]
+  }
+
   act(account: Account, raw: unknown) {
     const action = parseAction(raw)
     const role: Role = action.kind === 'report' || action.kind === 'bindWork' ? 'report'
@@ -404,8 +488,45 @@ class TeamStore {
       if (kind === 'report') {
         for (const row of action.evidence) this.checkReference(account, projectId, row)
         if (action.endpoint) this.checkReference(account, projectId, action.endpoint)
+        if (action.deliveryArtifact) {
+          for (const link of action.deliveryArtifact.externalLinks) this.checkReference(account, projectId, link)
+        }
+        const refs = this.collectManagedRefs(action)
+        if (refs.length > 0 && account.delegatedBy) {
+          throw new WorkbenchError('FORBIDDEN', '受托账号不承接原件权限，禁止引用受控原件。', 403)
+        }
+        for (const ref of refs) {
+          const blob = this.db.prepare('SELECT kind, byte_length FROM artifact_blobs WHERE project=? AND digest=?')
+            .get(projectId, ref.digest) as { kind: string, byte_length: number } | undefined
+          if (!blob || blob.kind !== ref.kind || Number(blob.byte_length) !== ref.byteLength) {
+            conflict('报告引用的受控原件尚未上传至当前项目或元数据不匹配。')
+          }
+          const alreadyLinked = this.db.prepare('SELECT 1 FROM artifact_links WHERE project=? AND digest=? LIMIT 1')
+            .get(projectId, ref.digest)
+          const ownUpload = this.db.prepare('SELECT 1 FROM artifact_uploads WHERE project=? AND digest=? AND uploader=? AND operation=? LIMIT 1')
+            .get(projectId, ref.digest, account.id, action.operationId)
+          if (!alreadyLinked && !ownUpload) {
+            conflict('报告引用了未关联且非本操作上传的受控原件。')
+          }
+        }
+        if (action.handoffOrigin) {
+          if (action.handoffOrigin.roundId === round.id) {
+            const sourceReport = round.reports.find(r => r.id === action.handoffOrigin?.reportId)
+            const sourceInvalidated = round.invalidations.some(i =>
+              i.reportId === action.handoffOrigin?.reportId && i.item === undefined)
+            if (!sourceReport || sourceInvalidated) {
+              conflict('跨成员接力引用的原报告不存在或已被作废。')
+            }
+          }
+        }
       }
       applyRound(round, action, entry, latest, origin => this.readable(account, projectId, origin))
+      if (kind === 'report') {
+        for (const ref of this.collectManagedRefs(action)) {
+          this.db.prepare('INSERT OR IGNORE INTO artifact_links(project,digest,report_id,round_id,spec_id,linked_at) VALUES (?,?,?,?,?,?)')
+            .run(projectId, ref.digest, entry.id, round.id, round.specId, entry.at)
+        }
+      }
       if (kind === 'legacy' || kind === 'resolveLegacy') {
         const spec = this.byId(round.specId)!
         const primary = this.db.prepare('SELECT source FROM sources WHERE spec=?').all(spec.id)
@@ -469,9 +590,45 @@ export async function startTeamServer(directory: string, configFile: string, por
     app.post('/v1/team/legacy', route((account, req) => store.recordLegacy(account, req.body)))
     app.get('/v1/team/projects/:id/receipts/:operation', route((account, req) =>
       store.receipt(account, id.parse(req.params.id), id.parse(req.params.operation))))
+    app.post(
+      '/v1/team/projects/:id/artifacts',
+      express.raw({ type: 'application/octet-stream', limit: MAX_MANAGED_PATCH_BYTES + 1024 }),
+      route((account, req) => {
+        const rawName = req.get('x-team-artifact-name') ?? ''
+        let decodedName = rawName
+        try { decodedName = decodeURIComponent(rawName) } catch { decodedName = rawName }
+        return store.uploadArtifact(
+          account,
+          id.parse(req.params.id),
+          {
+            kind: req.get('x-team-artifact-kind'),
+            name: decodedName,
+            digest: req.get('x-team-artifact-digest'),
+            operationId: req.get('x-team-operation-id'),
+          },
+          req.body as Buffer,
+        )
+      }),
+    )
+    app.get('/v1/team/projects/:id/artifacts/:digest', (req, res) => {
+      const account = res.locals.account as Account
+      const artifact = store.downloadArtifact(account, id.parse(req.params.id), digest.parse(req.params.digest))
+      res.set({
+        'Content-Type': 'application/octet-stream',
+        'X-Team-Artifact-Digest': artifact.digest,
+        'X-Team-Artifact-Kind': artifact.kind,
+        'X-Team-Artifact-Byte-Length': String(artifact.byteLength),
+      }).send(artifact.body)
+    })
     app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
-      const failure = errorBody(error instanceof SyntaxError
-        ? new WorkbenchError('INVALID_INPUT', '请求正文无法解析。', 400) : error)
+      const isTooLarge = error && typeof error === 'object' && 'type' in error && (error as { type?: unknown }).type === 'entity.too.large'
+      const failure = errorBody(
+        isTooLarge
+          ? new WorkbenchError('INVALID_INPUT', '请求或受控原件体积超过服务端上限。', 413)
+          : error instanceof SyntaxError
+            ? new WorkbenchError('INVALID_INPUT', '请求正文无法解析。', 400)
+            : error,
+      )
       res.status(failure.status).json(failure.value)
     })
     const server = createServer(app)

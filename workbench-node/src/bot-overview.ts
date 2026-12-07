@@ -3,6 +3,7 @@ import {
   type AcceptanceEntry, type BotDeliveryService, type StoredDeliveryTask,
 } from './bot-delivery.js'
 import type { BotMandateService, StoredMandate, StoredMandateCycle } from './bot-mandate.js'
+import type { TeamOverviewContext } from './bot-team-bridge.js'
 import { historicalJob, recordedJob, terminalJobStatus } from './history.js'
 import type { LocalBots } from './local-bots.js'
 import type { MrTriageService } from './mr-triage.js'
@@ -51,7 +52,10 @@ export type BotOverviewTarget =
     queueItemId: string | null
     requestId: string | null
     record?: 'cancel' | 'mandate' | 'rounds'
-    view: 'task' | 'queue' | 'spec' | 'triage'
+    view: 'task' | 'queue' | 'spec' | 'triage' | 'team'
+    teamSpecId?: string
+    teamRoundId?: string
+    teamStepId?: string
   }
 
 export interface BotOverviewItem {
@@ -78,6 +82,7 @@ export interface BotOverviewItem {
   target: BotOverviewTarget
   triage: BotOverviewTriageSummary | null
   localOnly?: boolean
+  teamSync?: { status: 'online' | 'cached', readAt: string }
 }
 
 export interface BotOverviewSnapshot {
@@ -113,7 +118,7 @@ function hostLabel(raw: unknown): string {
 type EngineeringTarget = Extract<BotOverviewTarget, { kind: 'engineering' }>
 type EngineeringRow = Pick<BotOverviewItem,
   'id' | 'section' | 'stateCode' | 'stateLabel' | 'tone' | 'description' | 'context' | 'updatedAt' | 'sortTime' | 'actionLabel'
-> & { target: EngineeringTarget; host?: string; localOnly?: boolean }
+> & { target: EngineeringTarget; host?: string; localOnly?: boolean; teamSync?: { status: 'online' | 'cached', readAt: string } }
 
 function recoveryLabel(status: string, queue?: StoredQueueItem | null) {
   if (status === 'revoking_paused') return '撤权中断待核对'
@@ -139,7 +144,7 @@ export class BotOverviewService {
     private readonly triage: MrTriageService,
   ) {}
 
-  snapshot(entry: AcceptanceEntry = 'workbench'): BotOverviewSnapshot {
+  snapshot(entry: AcceptanceEntry = 'workbench', teamContext?: TeamOverviewContext): BotOverviewSnapshot {
     const generatedAt = new Date().toISOString()
     const revision = this.store.revision()
     const { catalog, conversations, projects } = this.bots.catalog()
@@ -251,6 +256,14 @@ export class BotOverviewService {
       const projectName = projectNames.get(projectId)
       if (!projectName) continue
 
+      const teamBinding = task.teamBinding?.mode === 'teamBound' ? task.teamBinding : undefined
+      // Account-switch & view-revocation isolation for team-bound tasks (FR-08.2 / AC-12).
+      if (teamBinding) {
+        if (!teamContext?.configured || !teamContext.accountId) continue
+        if (!teamBinding.projectId || !teamContext.permissionsByProject.has(teamBinding.projectId)) continue
+        if (teamBinding.accountId && teamBinding.accountId !== teamContext.accountId) continue
+      }
+
       const botId = scope.implement.assistantId || null
       const bot = botId ? assistants.get(botId) : undefined
       const title = scope.draft.goal || task.source.title
@@ -345,6 +358,186 @@ export class BotOverviewService {
           context: `Mandate R${mandate.revisionNo} · ${revisionLabel}`, updatedAt: mandate.updatedAt,
           sortTime: mandate.updatedAt, actionLabel: '查看原挂起记录', target: { ...target, record: 'mandate' },
         })
+      } else if (teamBinding && teamContext) {
+        const teamProjectId = teamBinding.projectId!
+        const teamSpecId = teamBinding.teamSpecId!
+        const teamRoundId = teamBinding.roundId!
+        const teamStepId = teamBinding.stepId!
+        const perms = teamContext.permissionsByProject.get(teamProjectId) ?? []
+        const canReport = perms.includes('report')
+        const roundKey = `${teamProjectId}:${teamSpecId}:${teamRoundId}`
+        const roundEntry = teamContext.roundsBySpecKey.get(roundKey)
+        const teamRound = roundEntry?.detail.round ?? null
+        const teamSync: { status: 'online' | 'cached', readAt: string } = roundEntry
+          ? { status: roundEntry.freshness, readAt: roundEntry.readAt }
+          : { status: teamContext.freshness === 'online' ? 'online' : 'cached', readAt: teamContext.readAt ?? generatedAt }
+        const syncSuffix = teamSync.status === 'cached' ? `（上次同步 ${teamSync.readAt} · 待更新）` : ''
+        const teamTargetBase: EngineeringTarget = {
+          ...target,
+          teamSpecId,
+          teamRoundId,
+          teamStepId,
+        }
+        const pendingItems = teamContext.pendingByDelivery.get(task.id) ?? []
+        const unknownPending = pendingItems.findLast(p => p.state === 'unknown')
+        const actionablePending = pendingItems.findLast(p => p.state === 'saved' || p.state === 'review')
+        const acceptedPending = pendingItems.findLast(p => p.state === 'accepted')
+        const stepItems = teamRound?.progress.items.filter(item => item.step === teamStepId) ?? []
+        const returnedItems = stepItems.filter(item => item.state === 'returned')
+        const ownReports = teamRound?.reports.filter(r =>
+          r.input.step === teamStepId && r.actor === teamContext.accountId && r.attribution === 'current') ?? []
+        const latestOwnReport = ownReports.at(-1)
+        const latestReportInvalidated = Boolean(
+          latestOwnReport && (latestOwnReport.invalidated
+            || teamRound?.invalidations.some(inv => inv.reportId === latestOwnReport.id)),
+        )
+        const allStepPassed = stepItems.length > 0 && stepItems.every(item => item.passed)
+        const passedCount = stepItems.filter(item => item.passed).length
+        const requiredStepItems = stepItems.filter(item => item.required)
+        const requiredPassedCount = requiredStepItems.filter(item => item.passed).length
+
+        if (unknownPending) {
+          add({
+            id: `delivery:${task.id}:team:unknown:${unknownPending.action.operationId}`,
+            section: 'attention',
+            stateCode: 'team_report_unknown',
+            stateLabel: '团队上报结果待核对',
+            tone: 'attention',
+            localOnly: true,
+            teamSync,
+            description: `本入口待核对：${unknownPending.message || '发出后断线或超时，重连后先按原 operationId 核对回执。'}${syncSuffix}`,
+            context: `步骤 ${teamStepId} · ${revisionLabel}`,
+            updatedAt: unknownPending.savedAt,
+            sortTime: unknownPending.savedAt,
+            actionLabel: '核对上报回执',
+            target: { ...teamTargetBase, view: 'task' },
+          })
+        } else if (actionablePending) {
+          const reason = !canReport
+            ? '当前账号已失去 report 权限，本地草稿仅可只读查阅或放弃，不可提交。'
+            : actionablePending.state === 'review'
+              ? (actionablePending.message || '团队版本漂移、原件复检失败或权限变更，待核对处置。')
+              : '已落盘离线待提交队列，连网后可核对并提交。'
+          add({
+            id: `delivery:${task.id}:team:pending:${actionablePending.action.operationId}`,
+            section: 'attention',
+            stateCode: 'team_report_pending',
+            stateLabel: '待上送团队轮次',
+            tone: 'attention',
+            teamSync,
+            description: `${reason}${syncSuffix}`,
+            context: `步骤 ${teamStepId} · ${revisionLabel}`,
+            updatedAt: actionablePending.savedAt,
+            sortTime: actionablePending.savedAt,
+            actionLabel: canReport ? '核对并上送' : '只读查看草稿',
+            target: { ...teamTargetBase, view: 'task' },
+          })
+        } else if (teamRound && !teamRound.active) {
+          const cancelled = teamRound.outcomes.at(-1)?.kind === 'cancelled'
+          add({
+            id: `delivery:${task.id}:team:ended:${teamRound.id}`,
+            section: 'recent',
+            stateCode: 'team_settled',
+            stateLabel: cancelled ? '团队轮次已取消' : '团队轮次已结案',
+            tone: cancelled ? 'neutral' : 'success',
+            teamSync,
+            description: (teamRound.outcomes.at(-1)?.reason || '团队轮次已结束。') + syncSuffix,
+            context: `步骤 ${teamStepId} · ${revisionLabel}`,
+            updatedAt: teamRound.outcomes.at(-1)?.at || task.updatedAt,
+            sortTime: teamRound.outcomes.at(-1)?.at || task.updatedAt,
+            actionLabel: '只读回看',
+            target: { ...teamTargetBase, view: entry === 'dsh' ? 'task' : 'team' },
+          })
+        } else if (returnedItems.length > 0 || latestReportInvalidated) {
+          const isReturned = returnedItems.length > 0
+          const summary = isReturned
+            ? returnedItems.map(i => `${i.id}：${i.decision?.input.reason || '已退回'}`).join('；')
+            : (teamRound?.invalidations.findLast(inv => inv.reportId === latestOwnReport?.id)?.reason || '已上送证据被负责人作废，请重新补证。')
+          add({
+            id: `delivery:${task.id}:team:${isReturned ? 'returned' : 'invalidated'}`,
+            section: 'attention',
+            stateCode: isReturned ? 'team_returned' : 'team_invalidated',
+            stateLabel: isReturned ? '团队已退回 · 待修复' : '证据已作废 · 待补证',
+            tone: 'attention',
+            teamSync,
+            description: `${summary}${syncSuffix}`,
+            context: `步骤 ${teamStepId} · ${revisionLabel}`,
+            updatedAt: task.updatedAt,
+            sortTime: task.updatedAt,
+            actionLabel: '起草修复',
+            target: { ...teamTargetBase, view: 'task' },
+          })
+        } else if (allStepPassed) {
+          add({
+            id: `delivery:${task.id}:team:passed:${teamStepId}`,
+            section: 'recent',
+            stateCode: 'team_settled',
+            stateLabel: '团队已签收',
+            tone: 'success',
+            teamSync,
+            description: `步骤 ${teamStepId} 全部 ${passedCount} 项适用 AC 已获团队签收通过。${syncSuffix}`,
+            context: `步骤 ${teamStepId} · ${revisionLabel}`,
+            updatedAt: task.updatedAt,
+            sortTime: task.updatedAt,
+            actionLabel: '只读回看',
+            target: { ...teamTargetBase, view: entry === 'dsh' ? 'task' : 'team' },
+          })
+        } else if (
+          (acceptedPending && (!frozen || acceptedPending.frozenId === frozen.id))
+          || (latestOwnReport && !latestReportInvalidated)
+        ) {
+          // Always classified under `running` (NEVER counted in `attentionCount` on Electron or DSH — FR-08 / AC-12).
+          const countText = requiredStepItems.length > 0
+            ? `已通过 ${requiredPassedCount}/${requiredStepItems.length} 必验 AC`
+            : `已通过 ${passedCount}/${stepItems.length} 适用 AC`
+          add({
+            id: `delivery:${task.id}:team:awaiting:${teamStepId}`,
+            section: 'running',
+            stateCode: 'team_awaiting_accept',
+            stateLabel: '等待团队签收',
+            tone: 'running',
+            teamSync,
+            description: `${countText}${entry === 'dsh' ? '；团队逐 AC 签收请至 Electron 桌面或浏览器办理' : ''}${syncSuffix}`,
+            context: `步骤 ${teamStepId} · ${revisionLabel}`,
+            updatedAt: latestOwnReport?.at || acceptedPending?.savedAt || task.updatedAt,
+            sortTime: latestOwnReport?.at || acceptedPending?.savedAt || task.updatedAt,
+            actionLabel: entry === 'dsh' ? '请至 Electron/浏览器签收' : '前往团队生命周期页',
+            target: { ...teamTargetBase, view: entry === 'dsh' ? 'task' : 'team' },
+          })
+        } else if (frozen && !['canceled', 'passed', 'returned'].includes(task.status)
+          && teamBinding.bindingState !== 'exitedReadOnly'
+          && this.store.hasExtension(DELIVERY_FROZEN_KIND, frozen.id)) {
+          add({
+            id: candidateId,
+            section: 'attention',
+            stateCode: 'team_report_pending',
+            stateLabel: '待上送团队轮次',
+            tone: 'attention',
+            teamSync,
+            description: `冻结候选已生成未入队待核对草稿，请核对脱敏与受控原件后显式上送团队轮次。${syncSuffix}`,
+            context: `步骤 ${teamStepId} · ${makeCandidateContext(frozen)}`,
+            updatedAt: frozen.createdAt,
+            sortTime: frozen.createdAt,
+            actionLabel: '核对并上送',
+            target: { ...teamTargetBase, view: 'task' },
+          })
+        } else if (task.status === 'running' || queue?.status === 'queued'
+          || queue?.status === 'running' || ['queued', 'running', 'frozen', 'auto_review'].includes(mandate?.status ?? '')) {
+          const currentJob = jobFor(currentAttempt)
+          const verifierRunning = queue?.status === 'running' && this.queue.leasesForItem(queue).some(lease => lease.kind === 'verifier')
+          const phase = queue?.status === 'queued' || mandate?.status === 'queued' ? '排队中'
+            : mandate?.status === 'auto_review' ? '独立只读核对中'
+              : mandate?.status === 'frozen' ? '候选已冻结，准备核对'
+                : verifierRunning ? '受控验证中'
+                  : currentJob?.status === 'preparing' ? '已受理 · 准备中' : '执行中'
+          add({
+            id: `delivery:${task.id}:running`, section: 'running', stateCode: 'running', stateLabel: phase, tone: 'running',
+            teamSync,
+            description: mandate ? `Mandate R${mandate.revisionNo}${syncSuffix}` : syncSuffix, context: `步骤 ${teamStepId} · ${revisionLabel}`,
+            updatedAt: waitTime, sortTime: waitTime, actionLabel: '查看执行进度',
+            target: { ...teamTargetBase, record: mandate ? 'mandate' : 'rounds', requestId: currentAttempt?.requestId ?? null },
+          })
+        }
       } else if ((!currentRequest || currentRequest.state === 'failed') && frozen && !currentReceipt
         && !['canceled', 'passed', 'returned'].includes(task.status) && this.store.hasExtension(DELIVERY_FROZEN_KIND, frozen.id)) {
         const basis = this.delivery.acceptanceBasis(task, frozen)

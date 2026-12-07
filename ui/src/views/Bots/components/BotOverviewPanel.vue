@@ -262,6 +262,7 @@ defineExpose({ readScroll, focusPosition })
                   </header>
                   <div class="bot-overview-row-copy">
                     <span v-if="row.localOnly" class="bot-overview-local-tag">本入口待核对</span>
+                    <span v-if="row.teamSync?.status === 'cached'" class="bot-overview-local-tag">团队同步待更新 · {{ formatTime(row.teamSync.readAt) }}</span>
                     <h4>{{ row.title }}</h4>
                     <p v-if="row.description">{{ row.description }}</p>
                     <p v-if="row.context" class="bot-overview-row-context">{{ row.context }}</p>

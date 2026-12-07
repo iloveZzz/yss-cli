@@ -4,8 +4,8 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { ApiError, dateLabel, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import {
-  localTeam, saveTeamReport, submitTeamReport, teamAction, teamDetail, teamId, teamLegacy, teamPending, teamProjects,
-  teamReceipt, teamStageName, teamStatus, teamTargets,
+  localTeam, saveTeamReport, submitTeamReport, teamAbandonPending, teamAction, teamArtifactText, teamConvertHistorical,
+  teamDetail, teamId, teamLegacy, teamPending, teamProjects, teamReceipt, teamStageName, teamStatus, teamTargets,
   type LocalTeam, type OldRound, type PendingReport, type Report, type TeamDetail, type TeamGoal, type TeamProject,
 } from '@/services/workbench-team'
 import TeamGoalEditor from './TeamGoalEditor.vue'
@@ -41,6 +41,7 @@ const grant = ref(false)
 const grantAccount = ref('')
 const grantRoles = ref<string[]>([])
 const grantScope = ref('')
+const expandedArtifacts = ref<Record<string, { loading: boolean; text?: string; error?: string }>>({})
 const lastRequest = new Map<string, string>()
 let checkedGoalBasis: ReturnType<typeof basis> | undefined
 let lookup: AbortController | undefined
@@ -90,9 +91,57 @@ function setAccount(value?: string) {
     grantScope.value = ''
     aliasRef.value = ''
     pending.value = []
+    expandedArtifacts.value = {}
     lastRequest.clear()
   }
   account.value = value
+}
+
+async function toggleManagedArtifact(digest: string) {
+  if (!detail.value || !can('origin')) return
+  if (expandedArtifacts.value[digest]) {
+    const next = { ...expandedArtifacts.value }
+    delete next[digest]
+    expandedArtifacts.value = next
+    return
+  }
+  expandedArtifacts.value = { ...expandedArtifacts.value, [digest]: { loading: true } }
+  try {
+    const res = await teamArtifactText(detail.value.spec.projectId, digest)
+    expandedArtifacts.value = { ...expandedArtifacts.value, [digest]: { loading: false, text: res.text } }
+  } catch (cause) {
+    expandedArtifacts.value = { ...expandedArtifacts.value, [digest]: { loading: false, error: errorMessage(cause) } }
+  }
+}
+
+async function convertHistorical(row: PendingReport) {
+  if (!detail.value || busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    const res = await teamConvertHistorical(detail.value.spec.id, row.action.projectId, row.action.operationId)
+    notice.value = '已按新操作编号 ' + res.historicalOperationId + ' 记录历史观察'
+    await refresh(true)
+  } catch (cause) {
+    error.value = errorMessage(cause)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function abandonPendingRow(row: PendingReport) {
+  if (!detail.value || busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await teamAbandonPending(detail.value.spec.id, row.action.projectId, row.action.operationId)
+    notice.value = '已放弃待提交报告 ' + row.action.operationId
+    await refresh(true)
+  } catch (cause) {
+    error.value = errorMessage(cause)
+  } finally {
+    busy.value = false
+  }
 }
 
 function basis() {
@@ -127,6 +176,7 @@ async function refresh(interactive = false) {
     const value = await teamDetail(sharedId, historical.value || undefined, signal)
     if (signal.aborted) return
     detail.value = value.value
+    if (!value.value.permissions.includes('origin')) expandedArtifacts.value = {}
     online.value = value.freshness === 'online'
     readAt.value = value.readAt
     setAccount(value.accountId)
@@ -449,15 +499,22 @@ function switchRound(id: string) {
           <span v-if="row.message">{{ row.message }}</span>
           <Button v-if="row.state === 'review' && canReport && online && round.active" size="sm" variant="outline"
             :disabled="busy" @click="reportDraft = row.action; reportOpen = true">按当前版本复核并另存</Button>
+          <Button v-if="row.state !== 'accepted' && !round.active && !row.action.bindingId && canReport && online" size="sm" variant="outline"
+            :disabled="busy" @click="convertHistorical(row)">转为历史观察</Button>
           <Button v-if="row.state !== 'accepted' && row.canSubmit && online" size="sm" variant="outline"
             :disabled="busy" @click="submitPending(row)">核对回执并提交</Button>
+          <Button v-if="row.state !== 'accepted'" size="sm" variant="ghost"
+            :disabled="busy" @click="abandonPendingRow(row)">放弃</Button>
         </div>
       </section>
       <section v-if="round.progress.items.length" class="space-y-2" aria-label="逐项验收">
         <h4 class="font-medium">逐项验收</h4>
-        <div v-for="item in round.progress.items" :key="item.id" class="space-y-2 rounded border p-3">
+        <div v-for="item in round.progress.items" :id="'team-acceptance-' + item.id" :key="item.id" tabindex="-1" class="space-y-2 rounded border p-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <strong>{{ item.id }} · {{ situation(item.state) }}</strong>
+            <div class="flex flex-wrap items-center gap-2">
+              <strong>{{ item.id }} · {{ situation(item.state) }}</strong>
+              <Badge v-if="item.returnedHasNewEvidence" variant="outline">已有新提交证据待复核</Badge>
+            </div>
             <div v-if="canDecide && item.state !== 'ownershipPending' && (!detail.acceptanceScope || detail.acceptanceScope.includes(item.id))" class="flex gap-2">
               <Button size="sm" variant="outline" @click="decide(item, 'accept')">签收 {{ item.id }}</Button>
               <Button size="sm" variant="ghost" @click="decide(item, 'return')">退回 {{ item.id }}</Button>
@@ -468,10 +525,25 @@ function switchRound(id: string) {
             {{ item.decision.actor }} · {{ item.decision.input.decision === 'accept' ? '签收' : '退回' }} ·
             {{ item.decision.input.reason }} · {{ item.decision.input.source }} · {{ item.decision.input.goalVersion }}
           </p>
-          <div v-for="evidence in item.evidence" :key="evidence.reportId" class="text-sm">
+          <div v-for="evidence in item.evidence" :key="evidence.reportId" class="space-y-1 text-sm">
             <p>{{ evidence.check }} · {{ evidence.observation }} · {{ evidence.reference }}</p>
-            <a v-if="evidenceLink(evidence)" :href="evidenceLink(evidence)" target="_blank" rel="noopener noreferrer" class="underline">凭证原件</a>
-            <span v-if="evidence.originalRestricted" class="text-muted-foreground">原件访问受限</span>
+            <div class="flex flex-wrap gap-2">
+              <a v-if="evidenceLink(evidence)" :href="evidenceLink(evidence)" target="_blank" rel="noopener noreferrer" class="underline">凭证原件</a>
+              <template v-if="evidence.managedArtifacts?.length && can('origin')">
+                <Button v-for="digest in evidence.managedArtifacts" :key="digest" size="sm" variant="ghost"
+                  @click="toggleManagedArtifact(digest)">
+                  {{ expandedArtifacts[digest] ? '收起受控原件' : '展开受控原件' }} ({{ digest.slice(0, 8) }})
+                </Button>
+              </template>
+              <span v-if="evidence.originalRestricted" class="text-muted-foreground">原件受限（需要项目原件查阅权限）</span>
+            </div>
+            <template v-for="digest in evidence.managedArtifacts ?? []" :key="'body-' + digest">
+              <div v-if="expandedArtifacts[digest]" class="rounded border bg-muted/40 p-2 font-mono text-xs">
+                <p v-if="expandedArtifacts[digest].loading">正在读取受控原件…</p>
+                <p v-else-if="expandedArtifacts[digest].error" class="text-destructive">{{ expandedArtifacts[digest].error }}</p>
+                <pre v-else class="max-h-80 overflow-auto whitespace-pre-wrap break-all">{{ expandedArtifacts[digest].text }}</pre>
+              </div>
+            </template>
           </div>
         </div>
       </section>
@@ -481,7 +553,7 @@ function switchRound(id: string) {
         <label class="grid gap-1">实际决定或退回原因（必填） <textarea v-model="decision.reason" required class="team-control" /></label>
         <label class="grid gap-1">决定出处（必填） <input v-model="decision.source" required class="team-control" /></label>
         <template v-if="decision.decision === 'accept' && round.progress.items.find(row => row.id === decision?.item)?.originalRequired">
-          <label v-for="evidence in round.progress.items.find(row => row.id === decision?.item)?.evidence.filter(row => row.originalUrl && row.result === 'pass')"
+          <label v-for="evidence in round.progress.items.find(row => row.id === decision?.item)?.evidence.filter(row => (row.originalUrl || (row.managedArtifacts && row.managedArtifacts.length > 0)) && row.result === 'pass')"
             :key="evidence.reportId" class="flex items-center gap-2">
             <input v-model="decision.checkedOriginals" type="checkbox" :value="evidence.reportId" />
             已核对原件 {{ evidence.reference }}
@@ -511,9 +583,41 @@ function switchRound(id: string) {
           <li v-for="step in round.progress.steps" :key="step.id">{{ step.id }} · {{ step.title }} · {{ step.repository }} · {{ situation(step.state) }} {{ step.next }}</li>
           <li v-for="version in round.versions" :key="version.id">采用版本 {{ version.version }} · {{ version.actor }} · {{ version.reason }}</li>
           <li v-for="entry in round.outcomes" :key="entry.id">{{ entry.kind }} · {{ entry.actor }} · {{ entry.reason }} {{ entry.source }} {{ dateLabel(entry.at) }}</li>
-          <li v-for="entry in round.reports" :key="entry.id" class="break-words">
-            {{ entry.id }} · {{ entry.actor }} · {{ entry.attribution === 'late' ? '原轮迟到结果 · ' : entry.attribution === 'observation' ? '待核对观察 · ' : '' }}
-            {{ entry.input.summary }} · {{ entry.input.goalVersion }}
+          <li v-for="entry in round.reports" :key="entry.id" class="space-y-1 break-words rounded border p-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span>{{ entry.id }} · {{ entry.actor }} · {{ entry.attribution === 'late' ? '原轮迟到结果 · ' : entry.attribution === 'observation' ? '待核对观察 · ' : '' }}
+                {{ entry.input.summary }} · {{ entry.input.goalVersion }}</span>
+              <Badge v-if="entry.invalidated" variant="destructive">已作废</Badge>
+            </div>
+            <div v-if="entry.input.deliveryArtifact" class="space-y-1 rounded bg-muted/30 p-2 text-xs">
+              <p class="font-mono">
+                步骤产物 · 仓库 {{ entry.input.deliveryArtifact.repository }} · 基线 {{ entry.input.deliveryArtifact.baselineHead.slice(0, 12) }}
+                · 树 OID {{ entry.input.deliveryArtifact.losslessTreeOid.slice(0, 12) }} · {{ entry.input.deliveryArtifact.files.length }} 文件
+              </p>
+              <div class="flex flex-wrap gap-2">
+                <template v-if="entry.input.deliveryArtifact.patchArtifact">
+                  <Button v-if="entry.input.deliveryArtifact.patchArtifact.digest && can('origin')" size="sm" variant="outline"
+                    @click="toggleManagedArtifact(entry.input.deliveryArtifact.patchArtifact.digest)">
+                    {{ expandedArtifacts[entry.input.deliveryArtifact.patchArtifact.digest] ? '收起受控 .patch' : '查看受控 .patch' }}
+                  </Button>
+                  <span v-else class="text-muted-foreground">受控 .patch 原件受限（需要项目原件查阅权限）</span>
+                </template>
+                <template v-for="log in entry.input.deliveryArtifact.logArtifacts" :key="log.name + (log.digest ?? '')">
+                  <Button v-if="log.digest && can('origin')" size="sm" variant="outline"
+                    @click="toggleManagedArtifact(log.digest)">
+                    {{ expandedArtifacts[log.digest] ? '收起' : '查看' }} {{ log.name }}
+                  </Button>
+                  <span v-else class="text-muted-foreground">{{ log.name }} 原件受限</span>
+                </template>
+              </div>
+              <template v-for="artDigest in [entry.input.deliveryArtifact.patchArtifact?.digest, ...entry.input.deliveryArtifact.logArtifacts.map(l => l.digest)].filter((d): d is string => Boolean(d))" :key="'art-' + artDigest">
+                <div v-if="expandedArtifacts[artDigest]" class="rounded border bg-background p-2 font-mono text-xs">
+                  <p v-if="expandedArtifacts[artDigest].loading">正在读取受控原件…</p>
+                  <p v-else-if="expandedArtifacts[artDigest].error" class="text-destructive">{{ expandedArtifacts[artDigest].error }}</p>
+                  <pre v-else class="max-h-80 overflow-auto whitespace-pre-wrap break-all">{{ expandedArtifacts[artDigest].text }}</pre>
+                </div>
+              </template>
+            </div>
             <div v-if="entry.input.endpoint">
               <p>终点凭证 {{ entry.input.endpoint.reference }} · {{ entry.input.endpoint.observation }} · {{ entry.input.endpoint.source }}</p>
               <p>凭证绑定候选 <span class="break-all font-mono">{{ entry.input.candidate }}</span></p>

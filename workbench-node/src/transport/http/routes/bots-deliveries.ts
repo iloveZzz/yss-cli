@@ -32,7 +32,10 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
   }))
 
   app.get('/api/bots', (_request, response) => response.json(ctx.bots.catalog()))
-  app.get('/api/bots/overview', (request, response) => response.json(ctx.overview.snapshot(entry(request))))
+  app.get('/api/bots/overview', ctx.localRead(async (request) => {
+    const teamContext = await ctx.teamBridge.overviewContext()
+    return ctx.overview.snapshot(entry(request), teamContext)
+  }))
   app.get('/api/bots/attention', (_request, response) => response.json(ctx.bots.attention()))
   app.post('/api/bots/attention/:id', (request, response) => {
     const revision = ctx.store.revision()

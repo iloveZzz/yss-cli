@@ -43,6 +43,7 @@ export type MandateSuspendCategory =
   | 'freeze_audit_failed'
   | 'business_question'
   | 'capability_unavailable'
+  | 'team_goal_drifted'
 
 export interface MandateBudget {
   maxRounds: number

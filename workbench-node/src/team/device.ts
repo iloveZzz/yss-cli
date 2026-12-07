@@ -1,21 +1,46 @@
-import { rmSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { dataDirectory, missing, publishPrivateFile, readLocal } from '../paths.js'
+import { dataDirectory, inside, missing, publishPrivateFile, readLocal } from '../paths.js'
 import { sha256, WorkbenchError } from '../protocol.js'
-import { conflict, fingerprint, id, locator, parseAction, type Locator, type ReportInput, type Role } from './protocol.js'
+import {
+  conflict, digest as digestSchema, fingerprint, id, locator, parseAction,
+  type Locator, type ManagedArtifactKind, type ReportInput, type Role,
+} from './protocol.js'
+import { managedArtifactByteLimit, scanManagedContent } from './sanitize.js'
+import type { roundView } from './round.js'
 
 const teamConfig = z.object({ url: z.string().url(), token: z.string().regex(/^[a-f0-9]{64}$/) }).strict()
 const limit = 16 * 1024 * 1024
 type Connection = { origin: string, token: string, directory: string }
 type Cache<T> = { value: T, readAt: string, sourceDigest?: string }
 type ProjectList = { accountId: string, items: { id: string, title: string, repositories: string[], permissions: Role[] }[] }
-type Target = { spec: { id: string, projectId: string }, permissions: Role[],
-  round: { id: string, active: boolean, goal: { version: string, value: { candidate: string } },
-    versions: { version: string, value: { candidate: string } }[] } | null }
-type Pending = {
+export type TeamTarget = { spec: { id: string, projectId: string, title: string, source: Locator['source'] }, permissions: Role[],
+  round: ReturnType<typeof roundView> | null,
+  history: { id: string, active: boolean, revision: number, goal: string, openedAt: string }[] }
+type Target = TeamTarget
+export type StagedArtifactInput = {
+  digest: string
+  kind: ManagedArtifactKind
+  name: string
+  byteLength: number
+  bytes: Uint8Array
+}
+
+export type StagedArtifactRecord = {
+  digest: string
+  kind: ManagedArtifactKind
+  name: string
+  byteLength: number
+  localPath: string
+  scanFingerprint: string
+}
+
+export type Pending = {
   specId: string, action: ReportInput, savedAt: string,
   state: 'saved' | 'unknown' | 'review' | 'accepted', message?: string, receipt?: unknown,
+  stagedArtifacts?: StagedArtifactRecord[], deliveryId?: string, frozenId?: string,
 }
 
 function read<T>(path: string): T | undefined {
@@ -67,6 +92,81 @@ async function online<T>(client: Connection, path: string, body?: unknown): Prom
   } catch (error) {
     if (error instanceof WorkbenchError) throw error
     throw new WorkbenchError('UNAVAILABLE', '无法连接团队服务，请核对网络或服务。', 503)
+  }
+}
+
+async function onlineBinaryUpload(
+  client: Connection,
+  projectId: string,
+  operationId: string,
+  meta: { digest: string, kind: ManagedArtifactKind, name: string },
+  bytes: Uint8Array,
+): Promise<unknown> {
+  const headers = {
+    Authorization: 'Bearer ' + client.token,
+    'Content-Type': 'application/octet-stream',
+    'X-Team-Artifact-Kind': meta.kind,
+    'X-Team-Artifact-Name': encodeURIComponent(meta.name),
+    'X-Team-Artifact-Digest': meta.digest,
+    'X-Team-Operation-Id': operationId,
+  }
+  try {
+    const response = await fetch(client.origin + '/v1/team/projects/' + encode(projectId) + '/artifacts', {
+      headers,
+      method: 'POST',
+      body: new Uint8Array(bytes),
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
+    })
+    const value = await response.json()
+    if (!response.ok) {
+      if ([400, 401, 403, 404, 409, 413].includes(response.status)) {
+        throw new WorkbenchError(value.error?.code ?? 'FORBIDDEN', value.error?.message ?? '受控原件上传被拒绝。',
+          response.status, value.error?.context)
+      }
+      throw new WorkbenchError('UNAVAILABLE', '团队服务当前无法受理受控原件上传。', 503)
+    }
+    return value
+  } catch (error) {
+    if (error instanceof WorkbenchError) throw error
+    throw new WorkbenchError('UNAVAILABLE', '无法连接团队服务上传受控原件，请核对网络或服务。', 503)
+  }
+}
+
+async function onlineBinaryDownload(client: Connection, projectId: string, artifactDigest: string): Promise<{
+  digest: string
+  kind: string
+  byteLength: number
+  body: Buffer
+}> {
+  const headers = { Authorization: 'Bearer ' + client.token }
+  try {
+    const response = await fetch(
+      client.origin + '/v1/team/projects/' + encode(projectId) + '/artifacts/' + encode(artifactDigest),
+      { headers, method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15_000) },
+    )
+    if (!response.ok) {
+      let value: { error?: { code?: string, message?: string, context?: Record<string, string> } } = {}
+      try { value = await response.json() as typeof value } catch { /* ignore non-JSON error */ }
+      if ([400, 401, 403, 404, 409].includes(response.status)) {
+        throw new WorkbenchError(value.error?.code ?? 'FORBIDDEN', value.error?.message ?? '无法读取受控原件。',
+          response.status, value.error?.context)
+      }
+      throw new WorkbenchError('UNAVAILABLE', '团队服务当前无法读取受控原件。', 503)
+    }
+    const body = Buffer.from(await response.arrayBuffer())
+    if (sha256(body) !== artifactDigest) {
+      throw new WorkbenchError('RECOVERY_REQUIRED', '下载的受控原件内容摘要与期望值不一致。', 409)
+    }
+    return {
+      digest: artifactDigest,
+      kind: response.headers.get('x-team-artifact-kind') ?? 'patch',
+      byteLength: body.byteLength,
+      body,
+    }
+  } catch (error) {
+    if (error instanceof WorkbenchError) throw error
+    throw new WorkbenchError('UNAVAILABLE', '无法连接团队服务读取受控原件，请核对网络或服务。', 503)
   }
 }
 
@@ -163,7 +263,10 @@ export class TeamDevice {
     return this.view('/specs?' + params, undefined, project)
   }
 
-  locate(input: Locator) { return this.view('/locate', locator.parse(input), input.projectId) }
+  locate(input: Locator) {
+    return this.view<{ state: 'found' | 'unopened' | 'ambiguous', spec?: TeamTarget['spec'] }>(
+      '/locate', locator.parse(input), input.projectId)
+  }
 
   detail(specId: string, roundId?: string) {
     return this.view<Target>('/specs/' + encode(specId) + (roundId ? '?round=' + encode(roundId) : ''))
@@ -192,6 +295,102 @@ export class TeamDevice {
     return result
   }
 
+  async downloadArtifact(projectId: string, artifactDigest: string) {
+    const parsedProject = id.parse(projectId)
+    const parsedDigest = digestSchema.parse(artifactDigest)
+    const client = this.client()
+    const access = await this.projectsFor(client)
+    this.check(client)
+    const project = access.value.items.find(item => item.id === parsedProject)
+    if (!project) throw new WorkbenchError('NOT_FOUND', '当前账号无法查看该团队项目。', 404)
+    if (!project.permissions.includes('origin')) {
+      throw new WorkbenchError('FORBIDDEN', '原件受限（需要项目原件查阅权限）。', 403)
+    }
+    const result = await onlineBinaryDownload(client, parsedProject, parsedDigest)
+    this.check(client)
+    return result
+  }
+
+  async uploadArtifact(
+    projectId: string,
+    operationId: string,
+    meta: { digest: string, kind: ManagedArtifactKind, name: string },
+    bytes: Uint8Array,
+  ) {
+    const client = this.client()
+    const maxBytes = managedArtifactByteLimit(meta.kind)
+    if (bytes.byteLength > maxBytes) {
+      throw new WorkbenchError('INVALID_INPUT', `受控原件「${meta.name}」体积超过上限（${maxBytes} 字节）。`, 413)
+    }
+    if (sha256(bytes) !== meta.digest) conflict('受控原件摘要不匹配。')
+    const scan = scanManagedContent(meta.name, bytes)
+    if (!scan.clean) {
+      throw new WorkbenchError('INVALID_INPUT', `受控原件「${meta.name}」命中敏感凭据规则，已阻断上传。`, 400, {
+        findings: JSON.stringify(scan.findings),
+      })
+    }
+    const res = await onlineBinaryUpload(client, id.parse(projectId), id.parse(operationId), meta, bytes)
+    this.check(client)
+    return res
+  }
+
+  async listAllPendingForCurrentAccount(): Promise<{
+    accountId: string
+    freshness: 'online' | 'cached'
+    readAt: string
+    projects: ProjectList['items']
+    items: Array<Pending & { canSubmit: boolean }>
+  } | null> {
+    const client = connection(this.directory, false)
+    if (!client) return null
+    let access: Cache<ProjectList> & { freshness: 'online' | 'cached' }
+    try {
+      access = await this.projectsFor(client)
+    } catch {
+      return null
+    }
+    this.check(client)
+    const allowedMap = new Map(access.value.items.map(item => [item.id, item]))
+    let files: string[] = []
+    try {
+      files = readdirSync(client.directory).filter(name => name.startsWith('pending-') && name.endsWith('.json'))
+    } catch {
+      files = []
+    }
+    const items: Array<Pending & { canSubmit: boolean }> = []
+    for (const name of files) {
+      const rows = read<Pending[]>(join(client.directory, name)) ?? []
+      for (const row of rows) {
+        const project = allowedMap.get(row.action.projectId)
+        if (!project) continue
+        items.push({
+          ...row,
+          canSubmit: access.freshness === 'online' && project.permissions.includes('report'),
+        })
+      }
+    }
+    return {
+      accountId: access.value.accountId,
+      freshness: access.freshness,
+      readAt: access.readAt,
+      projects: access.value.items,
+      items,
+    }
+  }
+
+  readCachedDetail(specId: string, projectId: string, permissions: Role[], roundId?: string): Cache<Target> | null {
+    const client = connection(this.directory, false)
+    if (!client) return null
+    const access = read<Cache<ProjectList>>(file(client, 'cache', '/projects'))
+    if (!access) return null
+    const permsKey = access.value.items.map(row => [row.id, [...row.permissions].sort()])
+    const path = '/specs/' + encode(specId) + (roundId ? '?round=' + encode(roundId) : '')
+    const cached = read<Cache<Target>>(file(client, 'cache', [path, null, permsKey]))
+    if (!cached || cached.value.spec.projectId !== projectId) return null
+    if (!permissions.includes('view')) return null
+    return cached
+  }
+
   async pending(specId: string, projectId: string) {
     const client = this.client()
     const access = await this.projectsFor(client)
@@ -212,7 +411,81 @@ export class TeamDevice {
     write(path, current ? prior.map(row => row === current ? replacement : row) : [...prior, replacement])
   }
 
-  async saveReport(specId: string, raw: unknown) {
+  private stagedDir(client: Connection): string {
+    const dir = join(client.directory, 'staged-artifacts')
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    return dir
+  }
+
+  private stageBlobs(client: Connection, operationId: string, staged: readonly StagedArtifactInput[]): StagedArtifactRecord[] {
+    if (staged.length === 0) return []
+    const dir = this.stagedDir(client)
+    const records: StagedArtifactRecord[] = []
+    for (const item of staged) {
+      const maxBytes = managedArtifactByteLimit(item.kind)
+      if (item.bytes.byteLength !== item.byteLength || item.bytes.byteLength > maxBytes) {
+        throw new WorkbenchError('INVALID_INPUT', `受控原件「${item.name}」体积超限（上限 ${maxBytes} 字节），禁止截断。`, 413)
+      }
+      if (sha256(item.bytes) !== item.digest) {
+        conflict(`受控原件「${item.name}」摘要校验失败。`)
+      }
+      const scan = scanManagedContent(item.name, item.bytes)
+      if (!scan.clean) {
+        throw new WorkbenchError(
+          'INVALID_INPUT',
+          `受控原件「${item.name}」命中敏感凭据规则，已阻断入队与上传。`,
+          400,
+          { findings: JSON.stringify(scan.findings) },
+        )
+      }
+      const localPath = join(dir, `${operationId}-${item.digest}.bin`)
+      publishPrivateFile(localPath, Buffer.from(item.bytes.buffer, item.bytes.byteOffset, item.bytes.byteLength))
+      records.push({
+        digest: item.digest,
+        kind: item.kind,
+        name: item.name,
+        byteLength: item.byteLength,
+        localPath,
+        scanFingerprint: scan.fingerprint,
+      })
+    }
+    return records
+  }
+
+  private verifyStagedSnapshots(client: Connection, records: readonly StagedArtifactRecord[]): Array<{
+    record: StagedArtifactRecord
+    bytes: Buffer
+  }> {
+    const baseDir = join(client.directory, 'staged-artifacts')
+    const verified: Array<{ record: StagedArtifactRecord, bytes: Buffer }> = []
+    for (const record of records) {
+      if (!inside(baseDir, record.localPath)) {
+        throw new WorkbenchError('CONFLICT', '本地暂存原件路径不安全，已阻断发送。', 409)
+      }
+      let bytes: Buffer
+      try {
+        bytes = readLocal(record.localPath, managedArtifactByteLimit(record.kind), { privateFile: true })
+      } catch {
+        throw new WorkbenchError('CONFLICT', `本地暂存原件「${record.name}」缺失或不可读，已阻断发送。`, 409)
+      }
+      if (bytes.byteLength !== record.byteLength || sha256(bytes) !== record.digest) {
+        throw new WorkbenchError('CONFLICT', `本地暂存原件「${record.name}」已被外部篡改（SHA-256 校验不通过），已阻断发送。`, 409)
+      }
+      const scan = scanManagedContent(record.name, bytes)
+      if (!scan.clean) {
+        throw new WorkbenchError('CONFLICT', `本地暂存原件「${record.name}」提交前脱敏复检未通过，已阻断发送。`, 409)
+      }
+      verified.push({ record, bytes })
+    }
+    return verified
+  }
+
+  async saveReport(
+    specId: string,
+    raw: unknown,
+    staged: readonly StagedArtifactInput[] = [],
+    meta: { deliveryId?: string, frozenId?: string } = {},
+  ) {
     const client = this.client()
     const action = parseAction(raw)
     if (action.kind !== 'report') throw new WorkbenchError('INVALID_INPUT', '离线只能保存团队报告。')
@@ -240,7 +513,16 @@ export class TeamDevice {
     if (value.spec.projectId !== action.projectId || value.round?.id !== action.roundId ||
       savedVersion?.version !== action.goalVersion || savedVersion.value.candidate !== action.candidate ||
       !value.permissions.includes('report')) conflict('报告未对应可读的原轮次、版本或上报权限。')
-    const draft: Pending = { specId, action, state: 'saved', savedAt: new Date().toISOString() }
+    const stagedArtifacts = this.stageBlobs(client, action.operationId, staged)
+    const draft: Pending = {
+      specId,
+      action,
+      state: 'saved',
+      savedAt: new Date().toISOString(),
+      ...(stagedArtifacts.length ? { stagedArtifacts } : {}),
+      ...(meta.deliveryId ? { deliveryId: meta.deliveryId } : {}),
+      ...(meta.frozenId ? { frozenId: meta.frozenId } : {}),
+    }
     // A parallel request may have saved this operation while the target was being read.
     const concurrent = read<Pending[]>(file(client, 'pending', [action.projectId, specId]))
       ?.find(row => row.action.operationId === action.operationId)
@@ -250,6 +532,59 @@ export class TeamDevice {
     }
     this.change(client, action.projectId, specId, action.operationId, draft)
     return draft
+  }
+
+  async abandonPending(specId: string, projectId: string, operationId: string) {
+    const client = this.client()
+    await this.pending(specId, projectId)
+    this.check(client)
+    const path = file(client, 'pending', [projectId, specId])
+    const prior = read<Pending[]>(path) ?? []
+    const target = prior.find(row => row.action.operationId === operationId)
+    if (!target) throw new WorkbenchError('NOT_FOUND', '找不到此账号的待提交报告。', 404)
+    if (target.state === 'accepted') conflict('已受理的团队报告不可放弃。')
+    for (const staged of target.stagedArtifacts ?? []) {
+      rmSync(staged.localPath, { force: true })
+    }
+    write(path, prior.filter(row => row.action.operationId !== operationId))
+    return { abandoned: true, operationId }
+  }
+
+  async convertPendingToHistoricalObservation(specId: string, projectId: string, operationId: string) {
+    const client = this.client()
+    const row = (await this.pending(specId, projectId)).find(item => item.action.operationId === operationId)
+    this.check(client)
+    if (!row) throw new WorkbenchError('NOT_FOUND', '找不到此账号的待提交报告。', 404)
+    if (row.state === 'accepted') conflict('该报告已被团队受理，无需转为历史观察。')
+    const verifiedBlobs = row.stagedArtifacts?.length ? this.verifyStagedSnapshots(client, row.stagedArtifacts) : []
+    const newOperationId = randomUUID()
+    const { bindingId: _dropBinding, ...restAction } = row.action
+    const nextAction: ReportInput = parseAction({
+      ...restAction,
+      operationId: newOperationId,
+      historicalObservation: true,
+    }) as ReportInput
+    const stagedInputs: StagedArtifactInput[] = verifiedBlobs.map(({ record, bytes }) => ({
+      digest: record.digest,
+      kind: record.kind,
+      name: record.name,
+      byteLength: record.byteLength,
+      bytes,
+    }))
+    const stagedArtifacts = this.stageBlobs(client, newOperationId, stagedInputs)
+    const created: Pending = {
+      specId,
+      action: nextAction,
+      state: 'saved',
+      savedAt: new Date().toISOString(),
+      ...(stagedArtifacts.length ? { stagedArtifacts } : {}),
+      ...(row.deliveryId ? { deliveryId: row.deliveryId } : {}),
+      ...(row.frozenId ? { frozenId: row.frozenId } : {}),
+    }
+    // Preserve original operationId row untouched (immutable audit trail per FR-05.3 / AC-13).
+    this.change(client, projectId, specId, newOperationId, created)
+    const submitted = await this.submit(specId, projectId, newOperationId)
+    return { originalOperationId: operationId, historicalOperationId: newOperationId, pending: submitted }
   }
 
   async submit(specId: string, projectId: string, operationId: string) {
@@ -276,8 +611,15 @@ export class TeamDevice {
     }
     let sent = false
     try {
+      let verifiedBlobs: Array<{ record: StagedArtifactRecord, bytes: Buffer }> = []
+      if (row.state !== 'unknown' && row.stagedArtifacts?.length) {
+        verifiedBlobs = this.verifyStagedSnapshots(client, row.stagedArtifacts)
+      }
       const receipt = await online(client, '/report-receipt', row.action)
       if (receipt) return save({ state: 'accepted', receipt, message: undefined })
+      if (row.state === 'unknown' && row.stagedArtifacts?.length) {
+        verifiedBlobs = this.verifyStagedSnapshots(client, row.stagedArtifacts)
+      }
       const detail = await this.detail(specId, row.action.roundId)
       if (detail.freshness !== 'online') throw new WorkbenchError('UNAVAILABLE', '重连后需先读回本轮。', 503)
       if (!detail.value.permissions.includes('report') ||
@@ -285,6 +627,13 @@ export class TeamDevice {
         (detail.value.round.active && detail.value.round.goal.version !== row.action.goalVersion) ||
         (!detail.value.round.active && !row.action.bindingId && !row.action.historicalObservation)) {
         return save({ state: 'review', message: '原轮次、目标版本或当前上报权限已变化，报告待核对。' })
+      }
+      for (const { record, bytes } of verifiedBlobs) {
+        await onlineBinaryUpload(client, projectId, operationId, {
+          digest: record.digest,
+          kind: record.kind,
+          name: record.name,
+        }, bytes)
       }
       save({ state: 'unknown', message: '已准备发送，待核对原回执。' })
       sent = true
