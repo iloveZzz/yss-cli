@@ -7,7 +7,9 @@ import { join } from 'node:path'
 import express, { type Request, type Response } from 'express'
 import { AgentRuntimeRegistry, type AgentRuntimeRegistryOptions } from './adapters/agent-runtime/index.js'
 import { AsyncIoHealthProbe, type AsyncIoProbeOptions } from './adapters/health/async-io-probe.js'
+import { BotCoordinatorMandateService } from './bot-coordinator-mandate.js'
 import { BotDeliveryService } from './bot-delivery.js'
+import { BotL1DraftService } from './bot-l1-draft.js'
 import { BotMandateService } from './bot-mandate.js'
 import { BotOverviewService } from './bot-overview.js'
 import { BotTeamBridgeService } from './bot-team-bridge.js'
@@ -38,6 +40,7 @@ import {
 } from './transport/http/auth-gate.js'
 import type { ServerContext } from './transport/http/context.js'
 import { PrototypePreview } from './transport/http/prototype-preview.js'
+import { registerAutonomyPhase2Routes } from './transport/http/routes/autonomy-phase2.js'
 import { registerBotAndDeliveryRoutes } from './transport/http/routes/bots-deliveries.js'
 import { registerMandateAndQueueRoutes } from './transport/http/routes/mandates-queue.js'
 import { registerProjectAndSpecRoutes } from './transport/http/routes/projects-specs.js'
@@ -127,7 +130,21 @@ export async function startServer(
   mandates.setTriageFreshnessChecker((deliveryId, source, specDigest) =>
     triage.verifyTriageSourceFresh(deliveryId, source, specDigest),
   )
-  const overview = new BotOverviewService(store, bots, delivery, mandates, queue, triage)
+  const l1Drafts = new BotL1DraftService(store)
+  const coordinatorMandates = new BotCoordinatorMandateService(store, workbench, (deliveryId, reason) => {
+    // Flip any saved offline team pending reports referencing this downstream delivery to `review` atomically (FR-04.2)
+    for (const row of store.extensionRows('teamPendingReport')) {
+      if (row.status === 'saved' && (row.deliveryId === deliveryId || (row.payload as Record<string, unknown> | undefined)?.deliveryId === deliveryId)) {
+        store.writeExtension('teamPendingReport', String(row.id), {
+          ...row,
+          status: 'review',
+          reviewReason: reason,
+          updatedAt: new Date().toISOString(),
+        })
+      }
+    }
+  })
+  const overview = new BotOverviewService(store, bots, delivery, mandates, queue, triage, l1Drafts, coordinatorMandates)
   const runActivity = new LocalRunActivities(workbench)
   const views = new WorkbenchViews()
   const dshNotificationId = newId()
@@ -251,6 +268,8 @@ export async function startServer(
     queue,
     mandates,
     triage,
+    l1Drafts,
+    coordinatorMandates,
     overview,
     teamBridge,
     runActivity,
@@ -291,6 +310,7 @@ export async function startServer(
   registerWikiAndForgeRoutes(app, ctx)
   registerBotAndDeliveryRoutes(app, ctx)
   registerMandateAndQueueRoutes(app, ctx)
+  registerAutonomyPhase2Routes(app, ctx)
   registerSystemAndJobRoutes(app, ctx, engineering)
   realtime.mountHttpRoutes(app)
 

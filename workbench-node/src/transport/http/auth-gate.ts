@@ -27,6 +27,9 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/team/projects',
   '/team/specs',
   '/team/pending',
+  '/bots/overview',
+  '/l1-drafts',
+  '/coordinator-mandates',
 ])
 
 const DSH_READONLY_PATTERNS = [
@@ -34,6 +37,8 @@ const DSH_READONLY_PATTERNS = [
   /^\/team\/receipts\/[A-Za-z0-9_.:-]+\/[A-Za-z0-9_.:-]+$/,
   /^\/specs\/[0-9a-f]{32}\/(detail|status|source|confirmations)$/,
   /^\/mandates\/[0-9a-f]{32}$/,
+  /^\/l1-drafts\/[0-9a-f]{32}$/,
+  /^\/coordinator-mandates\/[0-9a-f]{32}$/,
   /^\/verifiers\/credentials\/[0-9a-f]{32}$/,
   /^\/bots\/deliveries\/[0-9a-f]{32}\/(mandates|triage)$/,
   /^\/bots\/deliveries\/[0-9a-f]{32}\/frozen\/[0-9a-f]{32}$/,
@@ -62,6 +67,7 @@ function isStalledEmergencyStop(method: string, path: string, body: unknown): bo
   if (method !== 'POST') return false
   if (/^\/jobs\/[0-9a-f]{32}\/cancel$/.test(path)) return true
   if (/^\/mandates\/[0-9a-f]{32}\/revoke$/.test(path)) return true
+  if (/^\/coordinator-mandates\/[0-9a-f]{32}\/revoke$/.test(path)) return true
   if (/^\/bots\/deliveries\/[0-9a-f]{32}\/requests\/[0-9a-f]{32}\/stop$/.test(path)) return true
   if (/^\/queue\/[0-9a-f]{32}\/command$/.test(path)) {
     const action = body && typeof body === 'object' ? (body as Record<string, unknown>).action : undefined

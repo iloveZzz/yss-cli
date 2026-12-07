@@ -1,7 +1,9 @@
+import type { BotCoordinatorMandateService } from './bot-coordinator-mandate.js'
 import {
   asDeliveryTask, DELIVERY_FROZEN_KIND, DELIVERY_TASK_KIND,
   type AcceptanceEntry, type BotDeliveryService, type StoredDeliveryTask,
 } from './bot-delivery.js'
+import type { BotL1DraftService } from './bot-l1-draft.js'
 import type { BotMandateService, StoredMandate, StoredMandateCycle } from './bot-mandate.js'
 import type { TeamOverviewContext } from './bot-team-bridge.js'
 import { historicalJob, recordedJob, terminalJobStatus } from './history.js'
@@ -142,6 +144,8 @@ export class BotOverviewService {
     private readonly mandates: BotMandateService,
     private readonly queue: UnifiedQueueService,
     private readonly triage: MrTriageService,
+    private readonly l1Drafts?: BotL1DraftService,
+    private readonly coordinatorMandates?: BotCoordinatorMandateService,
   ) {}
 
   snapshot(entry: AcceptanceEntry = 'workbench', teamContext?: TeamOverviewContext): BotOverviewSnapshot {
@@ -658,6 +662,108 @@ export class BotOverviewService {
         recentByConversation.set(id, seen + 1)
         return seen < MAX_RECENT_PER_CONVERSATION
       }).slice(0, MAX_TOTAL_RECENT)
+
+    // Wave 3 FR-06.1: Merge active L1-Drafts (deduped against same-source Wave 2 team returns) & Coordinator Mandates
+    if (this.l1Drafts) {
+      const existingTeamReturnKeys = new Set(
+        attention
+          .filter(item => item.stateCode === 'team_returned' && item.target.kind === 'engineering' && item.target.teamRoundId && item.target.teamStepId)
+          .map(item => `${(item.target as EngineeringTarget).teamRoundId}:${(item.target as EngineeringTarget).teamStepId}`),
+      )
+      for (const draft of this.l1Drafts.list({ includeStale: false })) {
+        if (draft.sourceKind === 'team_return' && draft.teamContext?.roundId && draft.teamContext?.stepId) {
+          const key = `${draft.teamContext.roundId}:${draft.teamContext.stepId}`
+          if (existingTeamReturnKeys.has(key)) continue
+        }
+        attention.push({
+          id: `l1-draft:${draft.id}`,
+          section: 'attention',
+          kind: 'engineering',
+          stateCode: 'l1_draft_pending',
+          stateLabel: draft.sourceKind === 'mr_triage' ? 'MR 失败待核对草稿'
+            : draft.sourceKind === 'team_return' ? '团队退回待核对草稿' : '团队换版待核对草稿',
+          tone: 'attention',
+          title: draft.title,
+          description: draft.goalSummary,
+          context: draft.sourceId,
+          botId: null,
+          botName: 'L1-Draft 自动起草',
+          botProfile: null,
+          ownerId: null,
+          ownerName: null,
+          projectId: draft.projectId,
+          projectName: projectNames.get(draft.projectId) ?? draft.projectId,
+          host: '只读起草',
+          updatedAt: draft.updatedAt,
+          sortTime: draft.updatedAt,
+          actionLabel: entry === 'dsh' ? '查看草稿' : '核对并签发',
+          target: {
+            kind: 'engineering',
+            deliveryId: draft.deliveryId ?? draft.id,
+            specId: draft.specId,
+            frozenId: null,
+            mandateId: null,
+            queueItemId: null,
+            requestId: null,
+            view: draft.sourceKind === 'mr_triage' ? 'triage' : 'team',
+            ...(draft.teamContext?.roundId ? { teamRoundId: draft.teamContext.roundId } : {}),
+            ...(draft.teamContext?.stepId ? { teamStepId: draft.teamContext.stepId } : {}),
+          },
+          triage: null,
+        })
+      }
+    }
+
+    if (this.coordinatorMandates) {
+      for (const coord of this.coordinatorMandates.list({ includeSuperseded: false })) {
+        if (coord.status === 'completed' || coord.status === 'revoked') continue
+        const attentionChildren = coord.children.filter(c =>
+          ['blockedByDependency', 'upstreamChanged', 'paused', 'failedOrSuspended', 'revoking_paused'].includes(c.status),
+        )
+        const needsAttention = attentionChildren.length > 0
+        const primaryProject = coord.children[0]?.projectId ?? null
+        const row: BotOverviewItem = {
+          id: `coordinator:${coord.id}`,
+          section: needsAttention ? 'attention' : 'running',
+          kind: 'engineering',
+          stateCode: needsAttention ? 'coordinator_attention' : 'coordinator_running',
+          stateLabel: needsAttention
+            ? `跨仓 Mandate 待处置（${attentionChildren.length} 仓）`
+            : `跨仓 Mandate 推进中（v${coord.version}）`,
+          tone: needsAttention ? 'attention' : 'running',
+          title: `跨仓协同 Mandate v${coord.version}（${coord.children.length} 仓）`,
+          description: needsAttention
+            ? `需处置子仓：${attentionChildren.map(c => `${projectNames.get(c.projectId) ?? c.projectId}(${c.status})`).join('、')}`
+            : `全局已用轮次 ${coord.usedTotalRounds}/${coord.globalBudget.maxTotalRounds}`,
+          context: coord.specId,
+          botId: null,
+          botName: '跨仓协同',
+          botProfile: null,
+          ownerId: null,
+          ownerName: null,
+          projectId: primaryProject,
+          projectName: primaryProject ? (projectNames.get(primaryProject) ?? primaryProject) : null,
+          host: 'Coordinator',
+          updatedAt: coord.updatedAt,
+          sortTime: coord.updatedAt,
+          actionLabel: needsAttention ? '处置跨仓异常' : '查看拓扑进度',
+          target: {
+            kind: 'engineering',
+            deliveryId: coord.children[0]?.deliveryId ?? coord.id,
+            specId: coord.specId,
+            frozenId: null,
+            mandateId: coord.id,
+            queueItemId: null,
+            requestId: null,
+            view: 'task',
+          },
+          triage: null,
+        }
+        if (needsAttention) attention.push(row)
+        else running.push(row)
+      }
+    }
+
     return {
       generatedAt, revision, attentionCount: attention.length, items: [...attention, ...running, ...recent], triageOnly,
       bots: [...assistants.values()], projects: [...projectNames].map(([id, name]) => ({ id, name })),

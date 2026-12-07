@@ -1,7 +1,9 @@
 import type { Request, RequestHandler } from 'express'
 import type { AgentRuntimeRegistry } from '../../adapters/agent-runtime/index.js'
 import type { AsyncIoHealthProbe, RuntimeHealthSnapshot } from '../../adapters/health/async-io-probe.js'
+import type { BotCoordinatorMandateService } from '../../bot-coordinator-mandate.js'
 import type { BotDeliveryService } from '../../bot-delivery.js'
+import type { BotL1DraftService } from '../../bot-l1-draft.js'
 import type { BotMandateService } from '../../bot-mandate.js'
 import type { BotOverviewService } from '../../bot-overview.js'
 import type { BotTeamBridgeService } from '../../bot-team-bridge.js'
@@ -66,6 +68,8 @@ export interface ServerContext {
   readonly queue: UnifiedQueueService
   readonly mandates: BotMandateService
   readonly triage: MrTriageService
+  readonly l1Drafts: BotL1DraftService
+  readonly coordinatorMandates: BotCoordinatorMandateService
   readonly overview: BotOverviewService
   readonly teamBridge: BotTeamBridgeService
   readonly runActivity: LocalRunActivities
