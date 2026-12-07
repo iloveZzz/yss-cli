@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { DELIVERY_REQUEST_KIND } from './bot-delivery-types.js'
+import { DELIVERY_REQUEST_KIND, DELIVERY_TASK_KIND } from './bot-delivery-types.js'
 import { sha256, WorkbenchError } from './protocol.js'
 import type { ModelRow, WorkbenchStore } from './store.js'
 
@@ -41,6 +41,12 @@ export function assertProjectNotLockedByRecovery(store: WorkbenchStore, projectI
       409,
     )
   }
+}
+
+export function listRecoveryRequiredJobs(store: WorkbenchStore): ModelRow[] {
+  return store.extensionRows('job')
+    .filter(job => String(job.status ?? '') === 'recoveryRequired')
+    .sort((a, b) => String(a.id ?? '').localeCompare(String(b.id ?? '')))
 }
 
 export function resolveRecoveryJob(store: WorkbenchStore, jobId: string, body: unknown): ModelRow {
@@ -85,18 +91,25 @@ export function resolveRecoveryJob(store: WorkbenchStore, jobId: string, body: u
       reason: input.reason,
     })
     let settledAttempts = 0
-    for (const reqRow of store.extensionRows(DELIVERY_REQUEST_KIND)) {
-      const attempts = Array.isArray(reqRow.attempts) ? (reqRow.attempts as ModelRow[]) : []
-      let modified = false
-      for (const attempt of attempts) {
-        if (attempt && attempt.jobId === jobId && !attempt.settledLocallyAt) {
-          attempt.settledLocallyAt = now
-          modified = true
-          settledAttempts++
+    const jobRequestId = typeof current.requestId === 'string' ? current.requestId : null
+    for (const kind of [DELIVERY_TASK_KIND, DELIVERY_REQUEST_KIND] as const) {
+      for (const recRow of store.extensionRows(kind)) {
+        const attempts = Array.isArray(recRow.attempts) ? (recRow.attempts as ModelRow[]) : []
+        let modified = false
+        for (const attempt of attempts) {
+          const matches = attempt && (
+            attempt.jobId === jobId ||
+            (jobRequestId !== null && attempt.requestId === jobRequestId)
+          )
+          if (matches && !attempt.settledLocallyAt) {
+            attempt.settledLocallyAt = now
+            modified = true
+            settledAttempts++
+          }
         }
-      }
-      if (modified && typeof reqRow.id === 'string') {
-        store.writeExtension(DELIVERY_REQUEST_KIND, reqRow.id, { ...reqRow, attempts, updatedAt: now })
+        if (modified && typeof recRow.id === 'string') {
+          store.writeExtension(kind, recRow.id, { ...recRow, attempts, updatedAt: now })
+        }
       }
     }
     return {

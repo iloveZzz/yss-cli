@@ -9,7 +9,7 @@ import {
   executeStorageMaintenance,
   previewRestoreArchive,
 } from '../../../local-backup-maintenance.js'
-import { resolveRecoveryJob } from '../../../local-recovery-disposal.js'
+import { listRecoveryRequiredJobs, resolveRecoveryJob } from '../../../local-recovery-disposal.js'
 import { localHistory } from '../../../local-records.js'
 import { localSystem } from '../../../local-settings.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
@@ -98,6 +98,18 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
     response.json(visible)
   })
 
+  app.get('/api/jobs/recovery-required', (_request, response) => {
+    response.json({ items: listRecoveryRequiredJobs(ctx.store) })
+  })
+
+  // Mounted before checkJobVisibility so orphaned/withdrawn recoveryRequired jobs remain resolvable by local admin
+  app.post('/api/jobs/:id/resolve-recovery', (request, response) => {
+    const result = resolveRecoveryJob(ctx.store, opaqueId.parse(request.params.id), request.body)
+    ctx.bus.emit('job', { jobId: request.params.id })
+    ctx.bus.emit('directory')
+    response.json(result)
+  })
+
   app.use('/api/jobs/:id', (request, _response, next) => {
     ctx.delivery.checkJobVisibility(ctx.repositories.jobs.getRequired(request.params.id, true))
     next()
@@ -116,12 +128,6 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
   app.post('/api/jobs/:id/input', (request, response) => {
     const result = ctx.botRounds.answerInput(request.params.id, request.body)
     ctx.bus.emit('job', { jobId: request.params.id })
-    response.json(result)
-  })
-  app.post('/api/jobs/:id/resolve-recovery', (request, response) => {
-    const result = resolveRecoveryJob(ctx.store, opaqueId.parse(request.params.id), request.body)
-    ctx.bus.emit('job', { jobId: request.params.id })
-    ctx.bus.emit('directory')
     response.json(result)
   })
   app.get('/api/jobs/:id/event-page', (request, response) => {
