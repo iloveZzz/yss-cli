@@ -1,7 +1,9 @@
-import { isEvidenceBasisAvailable } from './bot-delivery-evidence.js'
-import { DELIVERY_TASK_KIND, type DeliveryScope, type StoredDeliveryTask } from './bot-delivery.js'
+import {
+  asDeliveryTask, DELIVERY_FROZEN_KIND, DELIVERY_TASK_KIND,
+  type AcceptanceEntry, type BotDeliveryService, type StoredDeliveryTask,
+} from './bot-delivery.js'
 import type { BotMandateService, StoredMandate, StoredMandateCycle } from './bot-mandate.js'
-import { historicalJob, recordedJob } from './history.js'
+import { historicalJob, recordedJob, terminalJobStatus } from './history.js'
 import type { LocalBots } from './local-bots.js'
 import type { MrTriageService } from './mr-triage.js'
 import type { ModelRow, WorkbenchStore } from './store.js'
@@ -37,6 +39,7 @@ export type BotOverviewTarget =
     jobId: string | null
     requestId: string | null
     state: string
+    questionId?: string
   }
   | {
     kind: 'engineering'
@@ -72,6 +75,7 @@ export interface BotOverviewItem {
   actionLabel: string
   target: BotOverviewTarget
   triage: BotOverviewTriageSummary | null
+  localOnly?: boolean
 }
 
 export interface BotOverviewSnapshot {
@@ -104,739 +108,372 @@ function hostLabel(raw: unknown): string {
   return value ? String(raw) : '宿主待核对'
 }
 
-function currentScope(task: StoredDeliveryTask): DeliveryScope | undefined {
-  return task.scopes[task.scopes.length - 1]
+type EngineeringTarget = Extract<BotOverviewTarget, { kind: 'engineering' }>
+type EngineeringRow = Pick<BotOverviewItem,
+  'id' | 'section' | 'stateCode' | 'stateLabel' | 'tone' | 'description' | 'context' | 'updatedAt' | 'sortTime' | 'actionLabel'
+> & { target: EngineeringTarget; host?: string; localOnly?: boolean }
+
+function recoveryLabel(status: string, queue?: StoredQueueItem | null) {
+  if (status === 'revoking_paused') return '撤权中断待核对'
+  if (status === 'revoking') return '撤权封闭中'
+  if (queue?.pauseCategory === 'readonly_reconcile') return '只读轮待核对'
+  if (queue?.pauseCategory === 'was_queued') return '重启后待恢复排队'
+  if (queue?.closureVerified) return '封闭已核对 · 待恢复'
+  return '重启后暂停'
 }
 
-function parseDeliveryTask(raw: ModelRow): StoredDeliveryTask | null {
-  if (typeof raw.id !== 'string' || !Array.isArray(raw.scopes) || !raw.scopes.length) return null
-  return raw as StoredDeliveryTask
-}
-
-function suspendReasonText(mandate: StoredMandate, cycle: StoredMandateCycle | null): string {
-  if (cycle?.pendingQuestion && !cycle.pendingQuestion.answeredAt) {
-    return cycle.pendingQuestion.prompt
-  }
-  if (cycle?.suspendedMessage) return cycle.suspendedMessage
-  if (mandate.terminatedReason) return mandate.terminatedReason
-  return 'Mandate 已挂起，等待操作者确认处理。'
+function suspendReasonText(mandate: StoredMandate, cycle: StoredMandateCycle | null) {
+  if (cycle?.pendingQuestion && !cycle.pendingQuestion.answeredAt) return cycle.pendingQuestion.prompt
+  return cycle?.suspendedMessage || mandate.terminatedReason || '等待操作者处置原挂起记录。'
 }
 
 export class BotOverviewService {
   constructor(
     private readonly store: WorkbenchStore,
     private readonly bots: LocalBots,
+    private readonly delivery: BotDeliveryService,
     private readonly mandates: BotMandateService,
     private readonly queue: UnifiedQueueService,
     private readonly triage: MrTriageService,
   ) {}
 
-  snapshot(): BotOverviewSnapshot {
+  snapshot(entry: AcceptanceEntry = 'workbench'): BotOverviewSnapshot {
     const generatedAt = new Date().toISOString()
     const revision = this.store.revision()
-    const catalogData = this.bots.catalog()
-    const assistants = catalogData.catalog.assistants
-    const channels = catalogData.catalog.channels
-    const conversations = catalogData.conversations
-    const projects = catalogData.projects
-
-    const assistantMap = new Map<string, { id: string, name: string, title: string, profile: string }>()
-    for (const row of assistants) {
-      const id = asString(row.id)
+    const { catalog, conversations, projects } = this.bots.catalog()
+    const assistants = new Map(catalog.assistants.map(row => {
+      const id = String(row.id)
       const settings = asObject(row.settings)
-      if (!id) continue
-      assistantMap.set(id, {
-        id,
-        name: asString(settings.name) || id,
-        title: asString(settings.title),
-        profile: asString(settings.profile) || 'custom',
-      })
-    }
-
-    const channelMap = new Map<string, { id: string, name: string }>()
-    for (const row of channels) {
-      const id = asString(row.id)
-      const settings = asObject(row.settings)
-      if (!id) continue
-      channelMap.set(id, { id, name: asString(settings.name) || id })
-    }
-
-    const projectMap = new Map<string, { id: string, name: string }>()
-    for (const project of projects) {
-      const id = asString(project.id)
-      if (!id) continue
-      projectMap.set(id, { id, name: asString(project.name) || id })
-    }
-
+      return [id, { id, name: asString(settings.name) || id, title: asString(settings.title), profile: asString(settings.profile) || 'custom' }]
+    }))
+    const channels = new Map(catalog.channels.map(row => [String(row.id), asString(asObject(row.settings).name)]))
+    const projectNames = new Map(projects.map(row => [String(row.id), asString(row.name) || String(row.id)]))
     const conversationMap = new Map(conversations.map(row => [String(row.id), row]))
-
     const items: BotOverviewItem[] = []
     const triageOnly: BotOverviewTriageOnlyItem[] = []
+    const jobs = new Map(this.store.extensionRows('job').map(row => [String(row.id), recordedJob(row)]))
 
-    // 1. 普通 Bot 会话与频道轮次
-    const allJobs = this.store.extensionRows('job')
-      .filter(historicalJob)
-      .map(recordedJob)
-      .sort((a, b) => asString(b.updatedAt || b.createdAt).localeCompare(asString(a.updatedAt || a.createdAt)))
-
-    const recentCountByConversation = new Map<string, number>()
-
-    for (const job of allJobs) {
+    for (const [jobId, job] of jobs) {
+      if (!historicalJob(job)) continue
       const bot = asObject(job.bot)
       const conversationId = asString(bot.conversationId)
-      const jobId = asString(job.id)
-      if (!conversationId || !jobId) continue
-
-      const conv = conversationMap.get(conversationId)
-      const ownerId = asString(conv?.ownerId) || null
-      const channel = ownerId ? channelMap.get(ownerId) : undefined
-      const kind: OverviewKind = channel ? 'channel' : 'conversation'
-
-      const assistantId = asString(bot.assistantId) || (!channel ? ownerId : null)
-      const assistant = assistantId ? assistantMap.get(assistantId) : undefined
-      const botName = assistant?.name || asString(bot.assistantName) || '接手助手'
-      const botProfile = assistant?.profile || asString(bot.assistantProfile) || null
-
-      const checkout = asObject(bot.checkout)
-      const projectId = asString(checkout.projectId) || null
-      const projectName = projectId ? (projectMap.get(projectId)?.name || asString(checkout.name) || projectId) : null
-
-      const runtime = asObject(bot.runtime)
-      const host = hostLabel(runtime.host)
-      const prompt = asString(bot.prompt).slice(0, 160) || asString(conv?.title) || '未命名任务'
+      const conversation = conversationMap.get(conversationId)
+      if (!conversation) continue
+      const ownerId = String(conversation.ownerId)
+      const channel = channels.get(ownerId)
+      const botId = asString(bot.assistantId) || (channel ? null : ownerId)
+      const botOwner = botId ? assistants.get(botId) : undefined
+      const projectId = asString(asObject(bot.checkout).projectId) || null
+      if (projectId && !projectNames.has(projectId)) continue
       const updatedAt = asString(job.updatedAt) || asString(job.createdAt) || generatedAt
-      const createdAt = asString(job.createdAt) || updatedAt
-      const requestId = asString(job.requestId) || null
       const status = asString(job.status)
-
-      if (status === 'waitingInput') {
-        items.push({
-          id: `conv:${conversationId}:job:${jobId}`,
-          section: 'attention',
-          kind,
-          stateCode: 'answer',
-          stateLabel: '待你答复',
-          tone: 'attention',
-          title: prompt,
-          description: asString(conv?.title) || '原轮次正在等待你的答复。',
-          context: null,
-          botId: assistantId,
-          botName,
-          botProfile,
-          ownerId,
-          ownerName: channel?.name ?? null,
-          projectId,
-          projectName,
-          host,
-          updatedAt,
-          sortTime: updatedAt,
-          actionLabel: '查看原问题',
-          target: { kind: 'conversation', conversationId, roundId: jobId, jobId, requestId, state: 'answer' },
-          triage: null,
-        })
-        continue
-      }
-
-      if (status === 'stopping') {
-        items.push({
-          id: `conv:${conversationId}:job:${jobId}`,
-          section: 'attention',
-          kind,
-          stateCode: 'stop',
-          stateLabel: '停止待核对',
-          tone: 'attention',
-          title: prompt,
-          description: '已提交停止请求，等待确认原轮停止结果。',
-          context: null,
-          botId: assistantId,
-          botName,
-          botProfile,
-          ownerId,
-          ownerName: channel?.name ?? null,
-          projectId,
-          projectName,
-          host,
-          updatedAt,
-          sortTime: updatedAt,
-          actionLabel: '查看停止记录',
-          target: { kind: 'conversation', conversationId, roundId: jobId, jobId, requestId, state: 'stop' },
-          triage: null,
-        })
-        continue
-      }
-
-      if ((status === 'interrupted' || status === 'recoveryRequired') && !this.store.hasExtension(ATTENTION_REVIEWED_KIND, jobId)) {
-        items.push({
-          id: `conv:${conversationId}:job:${jobId}`,
-          section: 'attention',
-          kind,
-          stateCode: 'interrupted',
-          stateLabel: status === 'recoveryRequired' ? '结果待核对' : '中断待核对',
-          tone: 'attention',
-          title: prompt,
-          description: asString(job.error) || '原轮次已中断，请核对已有写入与结论。',
-          context: null,
-          botId: assistantId,
-          botName,
-          botProfile,
-          ownerId,
-          ownerName: channel?.name ?? null,
-          projectId,
-          projectName,
-          host,
-          updatedAt,
-          sortTime: updatedAt,
-          actionLabel: '查看中断结果',
-          target: { kind: 'conversation', conversationId, roundId: jobId, jobId, requestId, state: 'interrupted' },
-          triage: null,
-        })
-        continue
-      }
-
-      if (status === 'preparing' || status === 'running') {
-        items.push({
-          id: `conv:${conversationId}:job:${jobId}`,
-          section: 'running',
-          kind,
-          stateCode: status,
-          stateLabel: status === 'preparing' ? '准备中' : '运行中',
-          tone: 'running',
-          title: prompt,
-          description: asString(conv?.title) || '原轮次正在执行中。',
-          context: null,
-          botId: assistantId,
-          botName,
-          botProfile,
-          ownerId,
-          ownerName: channel?.name ?? null,
-          projectId,
-          projectName,
-          host,
-          updatedAt,
-          sortTime: createdAt,
-          actionLabel: '查看原轮次',
-          target: { kind: 'conversation', conversationId, roundId: jobId, jobId, requestId, state: status },
-          triage: null,
-        })
-        continue
-      }
-
-      // 终态：纳入近期结果（每个会话最多取最近 MAX_RECENT_PER_CONVERSATION 条）
-      const seen = recentCountByConversation.get(conversationId) ?? 0
-      if (seen >= MAX_RECENT_PER_CONVERSATION) continue
-      recentCountByConversation.set(conversationId, seen + 1)
-
-      const stateLabel = status === 'completed'
-        ? '已结束'
-        : status === 'failed'
-          ? '执行失败'
-          : status === 'canceled'
-            ? '已停止'
-            : '已中断'
-      items.push({
+      const requestId = asString(job.requestId) || null
+      const title = asString(bot.prompt).slice(0, 160) || asString(conversation.title) || '未命名任务'
+      const error = asString(asObject(job.error).message) || asString(job.error)
+      const common = {
         id: `conv:${conversationId}:job:${jobId}`,
-        section: 'recent',
-        kind,
-        stateCode: status,
-        stateLabel,
-        tone: status === 'completed' ? 'success' : 'neutral',
-        title: prompt,
-        description: asString(job.summary) || asString(job.error) || asString(conv?.title) || stateLabel,
+        kind: channel ? 'channel' as const : 'conversation' as const,
+        title,
         context: null,
-        botId: assistantId,
-        botName,
-        botProfile,
+        botId,
+        botName: asString(bot.assistantName) || botOwner?.name || '接手助手',
+        botProfile: asString(bot.assistantProfile) || botOwner?.profile || null,
         ownerId,
-        ownerName: channel?.name ?? null,
+        ownerName: channel || asString(conversation.title) || null,
         projectId,
-        projectName,
-        host,
+        projectName: projectId ? projectNames.get(projectId)! : null,
+        host: hostLabel(job.agentHost ?? asObject(bot.runtime).host),
         updatedAt,
-        sortTime: updatedAt,
-        actionLabel: '查看原回报',
-        target: { kind: 'conversation', conversationId, roundId: jobId, jobId, requestId, state: status },
         triage: null,
-      })
-    }
-
-    // 2. 工程交付任务 + Mandate + UnifiedQueue + MR Triage 统一归并（FR-33～FR-35）
-    const queueItems = this.queue.allItems()
-    const queueByDelivery = new Map<string, StoredQueueItem[]>()
-    const claimedQueueIds = new Set<string>()
-    for (const q of queueItems) {
-      if (q.ref?.deliveryId) {
-        const list = queueByDelivery.get(q.ref.deliveryId) ?? []
-        list.push(q)
-        queueByDelivery.set(q.ref.deliveryId, list)
+      }
+      const target = { kind: 'conversation' as const, conversationId, roundId: jobId, jobId, requestId }
+      if (status === 'waitingInput' && !conversation.archived) {
+        const waiting = this.store.latestJobEvent(jobId, 'inputRequested')
+        const questionId = asString(waiting?.payload.requestId)
+        const questions = asObject(asObject(waiting?.payload.request).params).questions
+        const prompt = Array.isArray(questions) ? asString(asObject(questions[0]).question) : ''
+        items.push({
+          ...common, title: prompt.slice(0, 160) || title,
+          section: 'attention', stateCode: 'answer', stateLabel: '待你答复', tone: 'attention',
+          description: '原轮次正在等待你的答复。', sortTime: waiting?.createdAt ?? updatedAt, actionLabel: '查看原问题',
+          target: { ...target, state: 'answer', ...(questionId ? { questionId } : {}) },
+        })
+      } else if (status === 'stopping') {
+        items.push({
+          ...common, section: 'attention', stateCode: 'stop', stateLabel: '停止待核对', tone: 'attention',
+          description: '已提交停止请求，等待确认原轮停止结果。', sortTime: updatedAt, actionLabel: '查看停止记录',
+          target: { ...target, state: 'stop' },
+        })
+      } else if (['interrupted', 'recoveryRequired'].includes(status) && !this.store.hasExtension(ATTENTION_REVIEWED_KIND, jobId)) {
+        items.push({
+          ...common, section: 'attention', stateCode: 'interrupted', tone: 'attention',
+          stateLabel: status === 'recoveryRequired' ? '结果待核对' : '中断待核对',
+          description: error || '请核对原轮已有写入与结论。', sortTime: this.store.latestJobEvent(jobId, 'finished')?.createdAt ?? updatedAt,
+          actionLabel: '查看中断结果', target: { ...target, state: 'interrupted' },
+        })
+      } else if (status === 'queued' || status === 'preparing' || status === 'running') {
+        const stateLabel = status === 'queued' ? '排队中' : status === 'preparing' ? '准备中' : '运行中'
+        items.push({
+          ...common, section: 'running', stateCode: status, stateLabel, tone: 'running',
+          description: '', sortTime: updatedAt, actionLabel: '查看原轮次', target: { ...target, state: status },
+        })
+      } else if (terminalJobStatus(status)) {
+        const completed = status === 'completed' || status === 'succeeded'
+        const stateLabel = completed ? '已结束' : status === 'failed' ? '执行失败'
+          : ['canceled', 'cancelled', 'stopped'].includes(status) ? '已停止' : '已中断'
+        const finishedAt = this.store.latestJobEvent(jobId, 'finished')?.createdAt || updatedAt
+        items.push({
+          ...common, section: 'recent', stateCode: status, stateLabel, tone: completed ? 'success' : 'neutral',
+          description: asString(job.summary) || error, updatedAt: finishedAt, sortTime: finishedAt,
+          actionLabel: '查看原回报', target: { ...target, state: status },
+        })
       }
     }
 
-    const deliveryTasks = this.store.extensionRows(DELIVERY_TASK_KIND)
-      .map(parseDeliveryTask)
-      .filter((t): t is StoredDeliveryTask => t !== null)
+    const queues = this.queue.allItems()
+    const queuesByDelivery = new Map<string, StoredQueueItem[]>()
+    for (const item of queues) {
+      if (!item.ref.deliveryId) continue
+      const related = queuesByDelivery.get(item.ref.deliveryId) ?? []
+      related.push(item)
+      queuesByDelivery.set(item.ref.deliveryId, related)
+    }
+    const claimedQueues = new Set<string>()
+    const deliveries = this.store.extensionRows(DELIVERY_TASK_KIND).map(asDeliveryTask)
+    for (const task of deliveries) {
+      const scope = task?.scopes.at(-1)
+      if (!scope || !task) continue
+      const related = queuesByDelivery.get(task.id) ?? []
+      for (const queue of related) claimedQueues.add(queue.id)
+      const projectId = scope.implement.projectId
+      const projectName = projectNames.get(projectId)
+      if (!projectName) continue
 
-    for (const task of deliveryTasks) {
-      const scope = currentScope(task)
-      if (!scope) continue
-      const specId = task.source.specId
-      const title = scope.draft.goal || task.source.title || task.id
       const botId = scope.implement.assistantId || null
-      const assistant = botId ? assistantMap.get(botId) : undefined
-      const botName = assistant?.name || scope.implement.assistantName || '工程 Bot'
-      const botProfile = assistant?.profile || 'backend'
-      const projectId = scope.implement.projectId || null
-      const projectName = projectId ? (projectMap.get(projectId)?.name || projectId) : null
+      const bot = botId ? assistants.get(botId) : undefined
+      const title = scope.draft.goal || task.source.title
+      const common = {
+        kind: 'engineering' as const, title, botId, botName: bot?.name || scope.implement.assistantName || '工程 Bot',
+        botProfile: bot?.profile ?? null, ownerId: null, ownerName: task.source.title || null, projectId, projectName,
+      }
+      const triage = this.triageSummary(task.id)
+      const mandate = this.mandates.listForDelivery(task.id).at(-1) ?? null
+      let detail: ReturnType<BotMandateService['getMandate']> | undefined
+      if (mandate) {
+        try { detail = this.mandates.getMandate(mandate.id) } catch { /* The queue may outlive its cycle record. */ }
+      }
+      const queue = [detail?.queueItem, ...related.slice().reverse()].find(row => row
+        && !['completed', 'terminated'].includes(row.status)
+        && (!row.ref.mandateId || row.ref.mandateId === mandate?.id)) ?? null
+      const frozen = task.freezes.findLast(row => row.revision === scope.revision)
+      const attempts = task.attempts.filter(row => row.revision === scope.revision && !row.withdrawn)
+      const currentAttempt = attempts.at(-1)
+      const jobFor = (attempt?: typeof currentAttempt) => attempt?.jobId ? jobs.get(attempt.jobId) : undefined
+      const acceptedHost = jobFor(currentAttempt)?.agentHost
+      const host = hostLabel(queue?.status === 'queued' ? null : (mandate?.implement.runtimeHost ?? acceptedHost))
+      const target: EngineeringTarget = {
+        kind: 'engineering', deliveryId: task.id, specId: task.source.specId, frozenId: frozen?.id ?? null,
+        mandateId: mandate?.id ?? null, queueItemId: queue?.id ?? null, requestId: null, view: 'task',
+      }
+      const revisionLabel = `修订 R${scope.revision} · Spec ${task.source.version.slice(0, 12)}`
+      const recovery = [queue?.status, mandate?.status].find(status =>
+        status === 'revoking' || status === 'revoking_paused' || status === 'paused')
+      const openRequests = this.delivery.acceptanceRequests(task, entry)
+      const currentRequest = openRequests.find(row => row.frozenId === frozen?.id)
+      const relevantReceipts = task.receipts.filter(row => row.source.specId === task.source.specId && row.source.version === task.source.version)
+      const currentReceipt = relevantReceipts.findLast(row => row.frozen.id === frozen?.id)
+      const add = (row: EngineeringRow) => items.push({ ...common, host, triage, ...row })
+      const makeCandidateContext = (ref: (typeof task.freezes)[number]) =>
+        `修订 R${ref.revision} · 冻结 ${ref.digest.slice(0, 12)} · Spec ${task.source.version.slice(0, 12)}`
+      const candidateId = frozen ? `delivery:${task.id}:candidate:${frozen.id}` : ''
+      const waitTime = queue?.updatedAt || mandate?.updatedAt || task.updatedAt
+      const countBeforeTask = items.length
 
-      const taskMandates = this.mandates.listForDelivery(task.id)
-      const latestMandate = taskMandates[0] ?? null
-      let latestCycle: StoredMandateCycle | null = null
-      let linkedQueue: StoredQueueItem | null = null
-      if (latestMandate) {
-        try {
-          const detail = this.mandates.getMandate(latestMandate.id)
-          latestCycle = detail.cycle
-          linkedQueue = detail.queueItem
-        } catch {
-          // 忽略只读读取缺失
-        }
+      for (const request of openRequests) {
+        if (request.state === 'failed') continue
+        const original = task.freezes.find(row => row.id === request.frozenId && row.revision === request.revision)
+        if (request.frozenId === frozen?.id && (recovery || ['admissionPending', 'stopPending', 'canceling'].includes(task.status)
+          || mandate?.status === 'suspended')) continue
+        add({
+          id: `delivery:${task.id}:candidate:${request.frozenId}`, section: 'attention', stateCode: 'accept_pending',
+          stateLabel: '验收结果待核对', tone: 'attention', localOnly: true,
+          description: `原验收决定为「${request.passed ? '通过' : '退回'}」，请核对原请求。`,
+          context: original ? makeCandidateContext(original) : `修订 R${request.revision} · Spec ${request.specVersion.slice(0, 12)}`,
+          updatedAt: request.createdAt, sortTime: request.createdAt, actionLabel: '核对验收结果',
+          target: { ...target, view: 'spec', frozenId: request.frozenId, requestId: request.requestId },
+        })
       }
 
-      const taskQueueItems = queueByDelivery.get(task.id) ?? []
-      for (const q of taskQueueItems) claimedQueueIds.add(q.id)
-      if (linkedQueue) claimedQueueIds.add(linkedQueue.id)
-      const activeQueueItem = linkedQueue
-        ?? taskQueueItems.find(q => ['revoking', 'revoking_paused', 'paused', 'suspended', 'running', 'queued'].includes(q.status))
-        ?? null
-
-      const host = latestMandate?.implement.runtimeHost
-        ? hostLabel(latestMandate.implement.runtimeHost)
-        : task.attempts.length
-          ? hostLabel(task.attempts[task.attempts.length - 1]?.runtimeIdentity)
-          : '宿主待核对'
-
-      // 读取 L0 分诊摘要（严格遵守权限：仅 active 状态展示，解绑或 auth_revoked 收起）
-      let triageSummary: BotOverviewTriageSummary | null = null
-      try {
-        const triageData = this.triage.getForDelivery(task.id)
-        if (triageData.binding && triageData.binding.status === 'active') {
-          const activeTriageItems = triageData.items.filter(item => item.lifecycle === 'active')
-          if (activeTriageItems.length > 0) {
-            const top = activeTriageItems[0]!
-            triageSummary = {
-              mergeRequest: `${triageData.binding.slug} #${triageData.binding.mrNumber}`,
-              itemCount: activeTriageItems.length,
-              latestTitle: top.summary || top.untrustedPayload.title || 'MR 分诊建议',
-              checkedAt: triageData.binding.lastSuccessAt || triageData.binding.updatedAt,
-            }
-          }
+      // Original recovery and job operations take precedence over working on a frozen candidate.
+      const operation = task.status === 'canceling' ? 'cancel' : task.status === 'stopPending' ? 'stop'
+        : task.status === 'admissionPending' || (jobFor(currentAttempt)?.agentDispatchUncertain === true
+          && !currentAttempt?.settledLocallyAt && ['preparing', 'recoveryRequired'].includes(asString(jobFor(currentAttempt)?.status))) ? 'dispatch'
+          : null
+      if (operation) {
+        const unresolved = attempts.filter(row => !row.settledLocallyAt)
+        const attempt = operation === 'stop' ? unresolved.findLast(row => row.stopRequested) ?? unresolved.at(-1) : unresolved.at(-1)
+        const stateLabel = operation === 'cancel' ? '取消待核对' : operation === 'stop' ? '停止待核对' : '受理待核对'
+        add({
+          id: `delivery:${task.id}:op:${operation === 'cancel' ? 'cancel' : attempt?.requestId || operation}`,
+          section: 'attention', stateCode: `op_${operation}`, stateLabel, tone: 'attention',
+          description: operation === 'cancel' ? `父任务取消中，${unresolved.length} 个子请求待核对。`
+            : operation === 'stop' ? '等待原轮回报停止及封闭结果。' : '请核对原轮受理状态与写入占用。',
+          context: operation === 'cancel' || !attempt ? revisionLabel : `${revisionLabel} · 原请求 ${attempt.requestId}`,
+          host: hostLabel(jobFor(attempt)?.agentHost),
+          updatedAt: task.updatedAt, sortTime: operation === 'dispatch' ? attempt?.createdAt || task.updatedAt : task.updatedAt,
+          actionLabel: operation === 'cancel' ? '查看父任务取消' : '核对原请求',
+          target: { ...target, requestId: operation === 'cancel' ? null : attempt?.requestId ?? null },
+        })
+      } else if (recovery) {
+        add({
+          id: `delivery:${task.id}:recovery`, section: 'attention', stateCode: 'recovery',
+          stateLabel: recoveryLabel(recovery, queue), tone: 'attention',
+          description: queue?.pauseReason || '请在原位置核对进程封闭与恢复条件。',
+          context: revisionLabel, updatedAt: waitTime, sortTime: waitTime, actionLabel: queue ? '查看原队列' : '查看原任务',
+          target: { ...target, view: queue ? 'queue' : 'task' },
+        })
+      } else if (mandate && (mandate.status === 'suspended' || (mandate.status === 'manual_handoff' && !frozen))) {
+        const question = detail?.cycle.pendingQuestion
+        const awaitingAnswer = Boolean(question && !question.answeredAt)
+        add({
+          id: `delivery:${task.id}:mandate:${mandate.id}`, section: 'attention', stateCode: 'mandate_suspended',
+          stateLabel: awaitingAnswer ? '待你答复' : mandate.status === 'manual_handoff' ? '待人工接管' : '挂起待处置',
+          tone: 'attention', description: suspendReasonText(mandate, detail?.cycle ?? null),
+          context: `Mandate R${mandate.revisionNo} · ${revisionLabel}`, updatedAt: mandate.updatedAt,
+          sortTime: mandate.updatedAt, actionLabel: '查看原挂起记录', target,
+        })
+      } else if ((!currentRequest || currentRequest.state === 'failed') && frozen && !currentReceipt
+        && !['canceled', 'passed', 'returned'].includes(task.status) && this.store.hasExtension(DELIVERY_FROZEN_KIND, frozen.id)) {
+        const basis = this.delivery.acceptanceBasis(task, frozen)
+        const candidateMandate = mandate?.frozenId === frozen.id ? mandate : null
+        const reviewAttempt = attempts.findLast(row => row.input.role === 'review' && row.frozenId === frozen.id
+          && Boolean(jobFor(row)) && !terminalJobStatus(asString(jobFor(row)?.status)))
+        const autoReviewStatus = candidateMandate?.autoReviewStatus
+        const reviewInFlight = autoReviewStatus === 'running' || Boolean(reviewAttempt)
+        const currentJob = jobFor(currentAttempt)
+        const otherRun = task.status === 'running' && currentJob && !reviewAttempt && !terminalJobStatus(asString(currentJob.status))
+        const awaitingOther = Boolean(otherRun || queue?.status === 'queued' || ['queued', 'running'].includes(mandate?.status ?? ''))
+        const canAddBasis = !task.blocked && ['draft', 'review'].includes(task.status) && !awaitingOther
+        const missing = basis.missing.map(item => `${item.id}（${item.reason}）`)
+        if (basis.reviewRequired && !basis.reviewClear && !reviewInFlight) {
+          const reason = autoReviewStatus === 'failed' ? '独立只读核对失败'
+            : autoReviewStatus === 'timeout' ? '独立只读核对超时'
+              : autoReviewStatus === 'stopped' ? '独立只读核对已停止'
+                : autoReviewStatus === 'skipped_drift' ? '独立只读核对因漂移中止'
+                  : basis.review ? '独立只读核对尚未确认无阻塞' : '缺少独立只读核对回报'
+          missing.push(reason)
         }
-      } catch {
-        // 无分诊记录或不可访问时静默收起
+        if (task.blocked) missing.push(task.blocked)
+        const waiting = awaitingOther || (reviewInFlight && !(canAddBasis && basis.missing.length))
+          || (mandate?.status === 'frozen' && !canAddBasis)
+        const ready = !missing.length && !reviewInFlight && !waiting
+        const shortMissing = missing.join('、')
+        const waitingFor = reviewInFlight ? '等待独立只读核对回报'
+          : queue?.status === 'queued' ? '等待工程队列启动'
+            : currentJob?.status === 'preparing' ? '正在准备工程执行轮' : '等待当前工程执行收尾'
+        const failedDecision = currentRequest?.state === 'failed'
+          ? `原决定「${currentRequest.passed ? '通过' : '退回'}」未写回：${currentRequest.failure || '请核对原请求'}。` : ''
+        add({
+          id: candidateId,
+          section: waiting ? 'running' : 'attention',
+          stateCode: waiting ? 'evidence_waiting' : ready ? 'ready_accept' : 'evidence_missing',
+          stateLabel: waiting ? (reviewInFlight ? '等待在途核对' : waitingFor) : ready ? '待人工验收' : '待补验收依据',
+          tone: waiting ? 'running' : 'attention',
+          description: [
+            shortMissing ? `尚缺有效依据：${shortMissing}。` : '',
+            waiting ? `${waitingFor}，此步骤完成后可继续办理。` : reviewInFlight ? '同时等待独立只读核对回报。' : '',
+            ready && !failedDecision ? '请在原 Spec 核对凭证并提交验收决定。' : '',
+            failedDecision,
+          ].filter(Boolean).join(' '),
+          context: makeCandidateContext(frozen),
+          host: reviewInFlight ? hostLabel(candidateMandate?.autoReview.runtimeHost ?? jobFor(reviewAttempt)?.agentHost) : host,
+          updatedAt: task.updatedAt, sortTime: ready ? basis.readyAt : task.updatedAt,
+          actionLabel: waiting ? '查看核对进度' : ready ? '回原 Spec 验收' : '查看缺项',
+          target: { ...target, view: ready ? 'spec' : 'task', requestId: currentRequest?.requestId ?? null },
+        })
+      } else if (!currentReceipt && !currentRequest && (task.status === 'running' || queue?.status === 'queued'
+        || queue?.status === 'running' || ['queued', 'running', 'frozen', 'auto_review'].includes(mandate?.status ?? ''))) {
+        const currentJob = jobFor(currentAttempt)
+        const verifierRunning = queue?.status === 'running' && this.queue.leasesForItem(queue).some(lease => lease.kind === 'verifier')
+        const phase = queue?.status === 'queued' || mandate?.status === 'queued' ? '排队中'
+          : mandate?.status === 'auto_review' ? '独立只读核对中'
+            : mandate?.status === 'frozen' ? '候选已冻结，准备核对'
+              : verifierRunning ? '受控验证中'
+                : currentJob?.status === 'preparing' ? '已受理 · 准备中' : '执行中'
+        add({
+          id: `delivery:${task.id}:running`, section: 'running', stateCode: 'running', stateLabel: phase, tone: 'running',
+          description: mandate ? `Mandate R${mandate.revisionNo}` : '', context: revisionLabel,
+          updatedAt: waitTime, sortTime: waitTime, actionLabel: '查看执行进度', target,
+        })
       }
 
-      const latestFreeze = task.freezes[task.freezes.length - 1] ?? null
-      const latestAttempt = task.attempts[task.attempts.length - 1] ?? null
-      const beforeItemCount = items.length
-
-      // 历史冻结候选的生效回执（不同于当前冻结候选的，保留历史回看）
-      for (const receipt of task.receipts) {
-        if (latestFreeze && receipt.frozen.id === latestFreeze.id) continue
+      for (const receipt of relevantReceipts) {
+        const current = receipt === currentReceipt
+        if (!current && receipt.frozen.id === frozen?.id) continue
+        if (current && items.slice(countBeforeTask).some(row => row.id === candidateId)) continue
         items.push({
-          id: `delivery:${task.id}:receipt:${receipt.requestId}`,
-          section: 'recent',
-          kind: 'engineering',
-          stateCode: receipt.passed ? 'passed' : 'returned',
-          stateLabel: receipt.passed ? '验收通过' : '验收退回',
-          tone: receipt.passed ? 'success' : 'neutral',
-          title,
-          description: receipt.reason || (receipt.passed ? '已记录人工验收通过回执。' : '已记录人工验收退回回执。'),
-          context: `历史记录 · 修订 R${receipt.frozen.revision} · 冻结 ${receipt.frozen.digest.slice(0, 12)}`,
-          botId,
-          botName,
-          botProfile,
-          ownerId: null,
-          ownerName: task.source.title || null,
-          projectId,
-          projectName,
-          host,
-          updatedAt: receipt.createdAt,
-          sortTime: receipt.createdAt,
-          actionLabel: '查看原回执',
-          target: {
-            kind: 'engineering',
-            deliveryId: task.id,
-            specId,
-            frozenId: receipt.frozen.id,
-            mandateId: latestMandate?.id ?? null,
-            queueItemId: null,
-            requestId: receipt.requestId,
-            view: 'spec',
-          },
-          triage: null,
+          ...common, host,
+          triage: current && items.length === countBeforeTask ? triage : null,
+          id: current ? candidateId : `delivery:${task.id}:receipt:${receipt.requestId}`,
+          section: 'recent', stateCode: receipt.passed ? 'passed' : 'returned',
+          stateLabel: receipt.passed ? '验收通过' : '验收退回', tone: receipt.passed ? 'success' : 'neutral',
+          description: receipt.reason, context: (current ? '' : '历史记录 · ') + makeCandidateContext(receipt.frozen),
+          updatedAt: receipt.createdAt, sortTime: receipt.createdAt, actionLabel: '查看原回执',
+          target: { ...target, view: 'spec', frozenId: receipt.frozen.id, requestId: receipt.requestId },
         })
       }
-
-      // 主状态判定（按 FR-34 / FR-35 优先级：先逐轮操作待核对 / 撤权与暂停 / Mandate 挂起，再候选依据与验收）
-      const pushEngineering = (row: Omit<BotOverviewItem, 'kind' | 'title' | 'botId' | 'botName' | 'botProfile' | 'ownerId' | 'ownerName' | 'projectId' | 'projectName' | 'host' | 'triage'>) => {
-        items.push({
-          ...row,
-          kind: 'engineering',
-          title,
-          botId,
-          botName,
-          botProfile,
-          ownerId: null,
-          ownerName: task.source.title || null,
-          projectId,
-          projectName,
-          host,
-          triage: triageSummary,
-        })
-      }
-
-      if (task.status === 'admissionPending' || task.status === 'stopPending' || task.status === 'canceling') {
-        const isCancel = task.status === 'canceling'
-        const isStop = task.status === 'stopPending'
-        const unresolvedAttempts = task.attempts.filter(a => !a.withdrawn && !a.settledLocallyAt)
-        pushEngineering({
-          id: `delivery:${task.id}:op:${task.status}`,
-          section: 'attention',
-          stateCode: isCancel ? 'op_cancel' : isStop ? 'op_stop' : 'op_dispatch',
-          stateLabel: isCancel ? '取消待核对' : isStop ? '停止待核对' : '受理待核对',
-          tone: 'attention',
-          description: isCancel
-            ? `父任务取消待核对，仍有 ${Math.max(1, unresolvedAttempts.length)} 个子请求等待封闭确认。`
-            : isStop
-              ? '已请求停止当前工程执行轮，等待原轮回报停止结果。'
-              : '逐轮工程派发受理结果待核对，确认前保留原写入占用。',
-          context: latestAttempt ? `原请求 ${latestAttempt.requestId} · 修订 R${scope.revision}` : `修订 R${scope.revision}`,
-          updatedAt: task.updatedAt,
-          sortTime: task.updatedAt,
-          actionLabel: '核对原请求',
-          target: {
-            kind: 'engineering',
-            deliveryId: task.id,
-            specId,
-            frozenId: latestFreeze?.id ?? null,
-            mandateId: latestMandate?.id ?? null,
-            queueItemId: activeQueueItem?.id ?? null,
-            requestId: latestAttempt?.requestId ?? null,
-            view: 'task',
-          },
-        })
-      } else if (
-        activeQueueItem && ['revoking', 'revoking_paused', 'paused'].includes(activeQueueItem.status)
-        || (latestMandate && ['revoking', 'revoking_paused', 'paused'].includes(latestMandate.status))
-      ) {
-        const qStatus = activeQueueItem?.status ?? latestMandate?.status ?? 'paused'
-        const isRevoke = qStatus === 'revoking' || qStatus === 'revoking_paused' || activeQueueItem?.pauseCategory === 'revoking_interrupted'
-        pushEngineering({
-          id: `delivery:${task.id}:recovery`,
-          section: 'attention',
-          stateCode: isRevoke ? 'recovery_revoke' : 'recovery_paused',
-          stateLabel: isRevoke ? '撤权待核对' : '重启后暂停',
-          tone: 'attention',
-          description: activeQueueItem?.pauseReason || (isRevoke ? '旧进程封闭尚待核对，原写入占用继续保留。' : '后台重启后任务已暂停，需核对封闭与检出条件后显式恢复。'),
-          context: `修订 R${scope.revision}${latestMandate ? ` · Mandate R${latestMandate.revisionNo}` : ''}`,
-          updatedAt: activeQueueItem?.updatedAt || latestMandate?.updatedAt || task.updatedAt,
-          sortTime: activeQueueItem?.updatedAt || latestMandate?.updatedAt || task.updatedAt,
-          actionLabel: '查看原队列',
-          target: {
-            kind: 'engineering',
-            deliveryId: task.id,
-            specId,
-            frozenId: latestFreeze?.id ?? null,
-            mandateId: latestMandate?.id ?? null,
-            queueItemId: activeQueueItem?.id ?? null,
-            requestId: activeQueueItem?.requestId ?? null,
-            view: 'queue',
-          },
-        })
-      } else if (latestMandate && (latestMandate.status === 'suspended' || latestMandate.status === 'manual_handoff')) {
-        pushEngineering({
-          id: `delivery:${task.id}:mandate:${latestMandate.id}`,
-          section: 'attention',
-          stateCode: 'mandate_suspended',
-          stateLabel: latestMandate.status === 'manual_handoff' ? '待人工接管' : '待你答复',
-          tone: 'attention',
-          description: suspendReasonText(latestMandate, latestCycle),
-          context: `Mandate R${latestMandate.revisionNo} · Spec ${task.source.version}`,
-          updatedAt: latestMandate.updatedAt,
-          sortTime: latestMandate.updatedAt,
-          actionLabel: '查看原任务',
-          target: {
-            kind: 'engineering',
-            deliveryId: task.id,
-            specId,
-            frozenId: latestMandate.frozenId ?? latestFreeze?.id ?? null,
-            mandateId: latestMandate.id,
-            queueItemId: activeQueueItem?.id ?? null,
-            requestId: null,
-            view: 'task',
-          },
-        })
-      } else if (latestFreeze && task.status !== 'canceled') {
-        const latestReceipt = [...task.receipts].reverse().find(r => r.frozen.id === latestFreeze.id)
-        if (latestReceipt) {
-          pushEngineering({
-            id: `delivery:${task.id}:candidate:${latestFreeze.id}`,
-            section: 'recent',
-            stateCode: latestReceipt.passed ? 'passed' : 'returned',
-            stateLabel: latestReceipt.passed ? '验收通过' : '验收退回',
-            tone: latestReceipt.passed ? 'success' : 'neutral',
-            description: latestReceipt.reason || (latestReceipt.passed ? '已通过人工验收。' : '人工验收已退回。'),
-            context: `修订 R${latestFreeze.revision} · 冻结 ${latestFreeze.digest.slice(0, 12)} · Spec ${task.source.version}`,
-            updatedAt: latestReceipt.createdAt,
-            sortTime: latestReceipt.createdAt,
-            actionLabel: '查看原回执',
-            target: {
-              kind: 'engineering',
-              deliveryId: task.id,
-              specId,
-              frozenId: latestFreeze.id,
-              mandateId: latestMandate?.id ?? null,
-              queueItemId: null,
-              requestId: latestReceipt.requestId,
-              view: 'spec',
-            },
-          })
-        } else {
-          // FR-35 逐项核对必验项凭证与独立只读核对
-          const missingReasons: string[] = []
-          const requiredItemIds = latestMandate?.mandatoryItemIds?.length
-            ? latestMandate.mandatoryItemIds
-            : scope.items.map(item => item.id)
-
-          for (const itemId of requiredItemIds) {
-            const currentEv = [...task.evidences].reverse()
-              .find(e => e.frozenId === latestFreeze.id && e.input.itemId === itemId)
-            if (!currentEv) {
-              const hasOldPassed = task.evidences.some(e => e.frozenId !== latestFreeze.id && e.input.itemId === itemId && e.input.outcome === 'passed')
-              missingReasons.push(`${itemId}（${hasOldPassed ? '仅有旧版凭证' : '尚未执行'}）`)
-              continue
-            }
-            if (currentEv.input.outcome !== 'passed') {
-              const label = currentEv.input.outcome === 'failed' ? '验证失败'
-                : currentEv.input.outcome === 'notRun' ? '尚未执行' : '待核实'
-              missingReasons.push(`${itemId}（${label}）`)
-              continue
-            }
-            const basisOk = isEvidenceBasisAvailable(this.store, currentEv.id, {
-              id: latestFreeze.id,
-              revision: latestFreeze.revision,
-              digest: latestFreeze.digest,
-            })
-            if (!basisOk) {
-              missingReasons.push(`${itemId}（凭证原件缺失）`)
-            }
-          }
-
-          const reviewRequired = Boolean(scope.review) || Boolean(latestMandate?.autoReview?.enabled)
-          const latestReview = [...task.reviews].reverse().find(r => r.frozenId === latestFreeze.id)
-          const reviewInFlight = latestMandate?.status === 'auto_review'
-            || latestMandate?.autoReviewStatus === 'running'
-            || task.attempts.some(a => a.input.role === 'review' && a.frozenId === latestFreeze.id && !a.settledLocallyAt && !a.withdrawn)
-          const reviewClear = Boolean(latestReview?.clear)
-
-          if (reviewRequired && !reviewClear) {
-            if (!reviewInFlight) {
-              const detail = latestMandate?.autoReviewStatus === 'failed' ? '独立只读核对失败'
-                : latestMandate?.autoReviewStatus === 'timeout' ? '独立只读核对超时'
-                  : latestMandate?.autoReviewStatus === 'stopped' ? '独立只读核对已停止'
-                    : latestMandate?.autoReviewStatus === 'skipped_drift' ? '独立只读核对因漂移中止'
-                      : latestReview ? '独立只读核对存在未处理阻塞' : '缺少独立只读核对回报'
-              missingReasons.push(detail)
-            }
-          }
-
-          const candidateCtx = `修订 R${latestFreeze.revision} · 冻结 ${latestFreeze.digest.slice(0, 12)} · Spec ${task.source.version}`
-          if (missingReasons.length === 0 && !reviewInFlight) {
-            pushEngineering({
-              id: `delivery:${task.id}:candidate:${latestFreeze.id}`,
-              section: 'attention',
-              stateCode: 'ready_accept',
-              stateLabel: '待人工验收',
-              tone: 'attention',
-              description: '当前冻结候选的必验凭证与独立只读核对已齐备，等待你在原 Spec 提交验收决定。',
-              context: candidateCtx,
-              updatedAt: task.updatedAt,
-              sortTime: latestFreeze.createdAt || task.updatedAt,
-              actionLabel: '回原 Spec 验收',
-              target: {
-                kind: 'engineering',
-                deliveryId: task.id,
-                specId,
-                frozenId: latestFreeze.id,
-                mandateId: latestMandate?.id ?? null,
-                queueItemId: activeQueueItem?.id ?? null,
-                requestId: null,
-                view: 'spec',
-              },
-            })
-          } else if (missingReasons.length === 0 && reviewInFlight) {
-            pushEngineering({
-              id: `delivery:${task.id}:candidate:${latestFreeze.id}`,
-              section: 'running',
-              stateCode: 'evidence_waiting',
-              stateLabel: '等待在途核对',
-              tone: 'running',
-              description: '独立只读核对已受理，正在等待回报。',
-              context: candidateCtx,
-              updatedAt: task.updatedAt,
-              sortTime: latestFreeze.createdAt || task.updatedAt,
-              actionLabel: '查看核对进度',
-              target: {
-                kind: 'engineering',
-                deliveryId: task.id,
-                specId,
-                frozenId: latestFreeze.id,
-                mandateId: latestMandate?.id ?? null,
-                queueItemId: activeQueueItem?.id ?? null,
-                requestId: null,
-                view: 'task',
-              },
-            })
-          } else {
-            pushEngineering({
-              id: `delivery:${task.id}:candidate:${latestFreeze.id}`,
-              section: 'attention',
-              stateCode: 'evidence_missing',
-              stateLabel: '待补验收依据',
-              tone: 'attention',
-              description: `尚缺有效依据：${missingReasons.slice(0, 3).join('、')}${missingReasons.length > 3 ? ` 等 ${missingReasons.length} 项` : ''}。`,
-              context: reviewInFlight ? `${candidateCtx} · 同时等待独立只读核对` : candidateCtx,
-              updatedAt: task.updatedAt,
-              sortTime: latestFreeze.createdAt || task.updatedAt,
-              actionLabel: '查看缺项',
-              target: {
-                kind: 'engineering',
-                deliveryId: task.id,
-                specId,
-                frozenId: latestFreeze.id,
-                mandateId: latestMandate?.id ?? null,
-                queueItemId: activeQueueItem?.id ?? null,
-                requestId: null,
-                view: 'task',
-              },
-            })
-          }
-        }
-      } else if (
-        task.status === 'running'
-        || (latestMandate && ['queued', 'running', 'frozen', 'auto_review'].includes(latestMandate.status))
-        || (activeQueueItem && ['queued', 'running'].includes(activeQueueItem.status))
-      ) {
-        const subStatus = latestMandate?.status === 'queued' || activeQueueItem?.status === 'queued'
-          ? '排队中'
-          : latestMandate?.status === 'auto_review'
-            ? '独立只读核对中'
-            : latestMandate?.status === 'frozen'
-              ? '候选冻结中'
-              : '执行中'
-        pushEngineering({
-          id: `delivery:${task.id}:running`,
-          section: 'running',
-          stateCode: 'running',
-          stateLabel: subStatus,
-          tone: 'running',
-          description: latestMandate ? `Mandate R${latestMandate.revisionNo} · ${subStatus}` : '工程任务正在执行中。',
-          context: `修订 R${scope.revision} · Spec ${task.source.version}`,
-          updatedAt: latestMandate?.updatedAt || activeQueueItem?.updatedAt || task.updatedAt,
-          sortTime: latestMandate?.issuedAt || task.updatedAt,
-          actionLabel: '查看执行进度',
-          target: {
-            kind: 'engineering',
-            deliveryId: task.id,
-            specId,
-            frozenId: latestFreeze?.id ?? null,
-            mandateId: latestMandate?.id ?? null,
-            queueItemId: activeQueueItem?.id ?? null,
-            requestId: null,
-            view: 'task',
-          },
-        })
-      }
-
-      // 如果该工程任务未产出主行但有绑定的有效 L0 分诊摘要，放入 triageOnly
-      const addedRowForTask = items.slice(beforeItemCount).some(row => row.target.kind === 'engineering' && row.target.deliveryId === task.id && row.triage !== null)
-      if (!addedRowForTask && triageSummary) {
-        triageOnly.push({
-          deliveryId: task.id,
-          specId,
-          title,
-          botId,
-          botName,
-          projectId,
-          projectName,
-          triage: triageSummary,
-        })
+      if (triage && !items.slice(countBeforeTask).some(row => row.triage)) {
+        triageOnly.push({ deliveryId: task.id, specId: task.source.specId, title, botId, botName: common.botName, projectId, projectName, triage })
       }
     }
 
-    // 3. 未归属到任何工程交付任务的独立队列项（如 specWrite）
-    for (const q of queueItems) {
-      if (claimedQueueIds.has(q.id)) continue
-      if (['completed', 'terminated'].includes(q.status)) continue
-      const projectName = projectMap.get(q.projectId)?.name || q.projectId
-      const isAttention = ['revoking', 'revoking_paused', 'paused', 'suspended', 'manual_handoff'].includes(q.status)
+    for (const queue of queues) {
+      const projectName = projectNames.get(queue.projectId)
+      if (!projectName || claimedQueues.has(queue.id) || ['completed', 'terminated'].includes(queue.status)) continue
+      const isAttention = queue.status !== 'running' && queue.status !== 'queued'
+      const stateLabel = queue.status === 'queued' ? '排队中' : queue.status === 'running' ? '执行中'
+        : queue.status === 'suspended' ? '挂起待处置' : queue.status === 'manual_handoff' ? '待人工接管' : recoveryLabel(queue.status, queue)
       items.push({
-        id: `queue:${q.id}`,
-        section: isAttention ? 'attention' : 'running',
-        kind: 'engineering',
-        stateCode: isAttention ? (q.status.startsWith('revoking') ? 'recovery_revoke' : 'recovery_paused') : q.status,
-        stateLabel: q.status === 'queued' ? '排队中'
-          : q.status === 'running' ? '执行中'
-            : q.status.startsWith('revoking') ? '撤权待核对'
-              : q.status === 'paused' ? '重启后暂停' : '待处理',
-        tone: isAttention ? 'attention' : 'running',
-        title: q.title || `队列任务 #${q.seq}`,
-        description: q.pauseReason || `工程队列 #${q.seq}（${q.kind}）`,
-        context: q.writesProject ? '写入占位' : '只读任务',
-        botId: null,
-        botName: '工作台队列',
-        botProfile: null,
-        ownerId: null,
-        ownerName: null,
-        projectId: q.projectId,
-        projectName,
-        host: '工作台',
-        updatedAt: q.updatedAt,
-        sortTime: q.updatedAt,
-        actionLabel: '查看原队列',
+        id: `queue:${queue.id}`, section: isAttention ? 'attention' : 'running', kind: 'engineering',
+        stateCode: queue.status, stateLabel, tone: isAttention ? 'attention' : 'running',
+        title: queue.title, description: queue.pauseReason || '', context: queue.writesProject ? '写入占位' : '只读任务',
+        botId: null, botName: '工作台队列', botProfile: null, ownerId: null, ownerName: null,
+        projectId: queue.projectId, projectName, host: '工作台', updatedAt: queue.updatedAt, sortTime: queue.updatedAt,
+        actionLabel: '查看原队列', triage: null,
         target: {
-          kind: 'engineering',
-          deliveryId: q.ref.deliveryId || '',
-          specId: q.ref.specId || '',
-          frozenId: null,
-          mandateId: q.ref.mandateId || null,
-          queueItemId: q.id,
-          requestId: q.requestId,
-          view: 'queue',
+          kind: 'engineering', deliveryId: queue.ref.deliveryId || '', specId: queue.ref.specId || '',
+          frozenId: null, mandateId: queue.ref.mandateId ?? null, queueItemId: queue.id, requestId: null, view: 'queue',
         },
-        triage: null,
       })
     }
 
-    // 4. 按 FR-33 排序：待办按进入等待时间，近期结果按终态/回执时间从近到远
-    const attentionItems = items
-      .filter(i => i.section === 'attention')
-      .sort((a, b) => a.sortTime.localeCompare(b.sortTime))
-    const runningItems = items
-      .filter(i => i.section === 'running')
-      .sort((a, b) => b.sortTime.localeCompare(a.sortTime))
-    const recentItems = items
-      .filter(i => i.section === 'recent')
-      .sort((a, b) => b.sortTime.localeCompare(a.sortTime))
-      .slice(0, MAX_TOTAL_RECENT)
-
+    const attention = items.filter(row => row.section === 'attention').sort((a, b) => a.sortTime.localeCompare(b.sortTime))
+    const running = items.filter(row => row.section === 'running').sort((a, b) => b.sortTime.localeCompare(a.sortTime))
+    const recentByConversation = new Map<string, number>()
+    const recent = items.filter(row => row.section === 'recent').sort((a, b) => b.sortTime.localeCompare(a.sortTime))
+      .filter(row => {
+        if (row.target.kind !== 'conversation') return true
+        const id = row.target.conversationId
+        const seen = recentByConversation.get(id) ?? 0
+        recentByConversation.set(id, seen + 1)
+        return seen < MAX_RECENT_PER_CONVERSATION
+      }).slice(0, MAX_TOTAL_RECENT)
     return {
-      generatedAt,
-      revision,
-      attentionCount: attentionItems.length,
-      items: [...attentionItems, ...runningItems, ...recentItems],
-      triageOnly,
-      bots: [...assistantMap.values()],
-      projects: [...projectMap.values()],
+      generatedAt, revision, attentionCount: attention.length, items: [...attention, ...running, ...recent], triageOnly,
+      bots: [...assistants.values()], projects: [...projectNames].map(([id, name]) => ({ id, name })),
+    }
+  }
+
+  private triageSummary(deliveryId: string): BotOverviewTriageSummary | null {
+    const { binding, items } = this.triage.getForDelivery(deliveryId)
+    if (binding?.status !== 'active') return null
+    const active = items.filter(item => item.lifecycle === 'active')
+    if (!active.length && !binding.lastSuccessAt) return null
+    return {
+      mergeRequest: `${binding.slug} #${binding.mrNumber}`,
+      itemCount: active.length,
+      latestTitle: active[0]?.summary || active[0]?.untrustedPayload.title || '',
+      checkedAt: binding.lastSuccessAt || '',
     }
   }
 }
