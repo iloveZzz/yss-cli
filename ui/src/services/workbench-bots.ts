@@ -162,11 +162,6 @@ export const createBotObject = (id: string, body: BotCreation) =>
   apiRequest<{ selectedId: string }>('/api/bots/creations/' + encodeURIComponent(id), { body, trackIntent: false, retryUncertain: false })
 export const verifyBotCreation = (id: string) =>
   apiRequest<BotCreationReceipt>('/api/bots/creations/' + encodeURIComponent(id) + '/receipt', { body: {} })
-export interface BotAttentionItem {
-  conversationId: string; owner: string | null; assistant: string | null; prompt: string; jobId: string | null; requestId: string
-  state: 'answer' | 'stop' | 'receipt' | 'interrupted'
-}
-export const getBotAttention = (signal?: AbortSignal) => apiRequest<BotAttentionItem[]>('/api/bots/attention', { signal })
 export const dismissBotAttention = (id: string) =>
   apiRequest('/api/bots/attention/' + encodeURIComponent(id), { body: {} })
 export interface BotArchiveImpact { channels: [string, string][]; defaultFor: [string, string][]; conversations: string[] }
@@ -176,8 +171,10 @@ export const getBotCheckout = (id: string, signal?: AbortSignal) =>
   apiRequest<BotCheckout>('/api/bots/checkout?' + new URLSearchParams({ projectId: id }), { signal })
 export const sendBotTurn = (id: string, body: BotSend) =>
   apiRequest<BotRound>(resource(id) + '/rounds', { body, trackIntent: false, retryUncertain: false })
-export const checkBotReceipt = (id: string, requestId: string) =>
-  apiRequest<BotReceipt>(resource(id) + '/receipt/' + encodeURIComponent(requestId), { body: {} })
+export const checkBotReceipt = (id: string, requestId: string, options: { signal?: AbortSignal; priority?: RequestPriority } = {}) =>
+  apiRequest<BotReceipt>(resource(id) + '/receipt/' + encodeURIComponent(requestId), {
+    body: {}, ...options,
+  })
 export const getBotTrace = (id: string, job: string, signal?: AbortSignal) => apiRequest<BotTrace>(round(id, job) + '/trace', { signal })
 export const getBotMessages = (id: string, job: string, before?: number, signal?: AbortSignal) =>
   apiRequest<Pick<ConversationPage, 'items' | 'hasOlder' | 'cursor' | 'terminal'>>(
@@ -195,6 +192,7 @@ export interface BotOverviewTriageSummary {
   itemCount: number
   latestTitle: string
   checkedAt: string
+  stale: boolean
 }
 
 export interface BotOverviewTriageOnlyItem {
@@ -216,6 +214,7 @@ export type BotOverviewTarget =
     jobId: string | null
     requestId: string | null
     state: string
+    questionId?: string
   }
   | {
     kind: 'engineering'
@@ -225,6 +224,7 @@ export type BotOverviewTarget =
     mandateId: string | null
     queueItemId: string | null
     requestId: string | null
+    record?: 'cancel' | 'mandate' | 'rounds'
     view: 'task' | 'queue' | 'spec' | 'triage'
   }
 
@@ -265,42 +265,3 @@ export interface BotOverviewSnapshot {
 }
 
 export const getBotOverview = (signal?: AbortSignal) => apiRequest<BotOverviewSnapshot>('/api/bots/overview', { signal })
-
-export interface PendingAcceptanceDecision {
-  deliveryId: string
-  requestId: string
-  key: string
-  specId: string
-  frozenId: string
-  passed: boolean
-  reason: string
-  createdAt: string
-}
-
-const PENDING_ACCEPTANCE_KEY = 'yss.bot.delivery.pendingDecisions'
-
-export function readPendingAcceptanceDecisions(): Record<string, PendingAcceptanceDecision> {
-  try {
-    const raw = JSON.parse(localStorage.getItem(PENDING_ACCEPTANCE_KEY) ?? 'null')
-    if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, PendingAcceptanceDecision>
-  } catch { /* Ignore storage errors */ }
-  return {}
-}
-
-export function savePendingAcceptanceDecision(record: PendingAcceptanceDecision) {
-  const all = readPendingAcceptanceDecisions()
-  all[record.deliveryId] = record
-  try { localStorage.setItem(PENDING_ACCEPTANCE_KEY, JSON.stringify(all)) } catch { /* Ignore */ }
-}
-
-export function removePendingAcceptanceDecision(deliveryId: string, requestId?: string) {
-  const all = readPendingAcceptanceDecisions()
-  const existing = all[deliveryId]
-  if (!existing) return
-  if (requestId && existing.requestId !== requestId) return
-  delete all[deliveryId]
-  try {
-    if (Object.keys(all).length) localStorage.setItem(PENDING_ACCEPTANCE_KEY, JSON.stringify(all))
-    else localStorage.removeItem(PENDING_ACCEPTANCE_KEY)
-  } catch { /* Ignore */ }
-}

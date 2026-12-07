@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue'
+import { useRouter } from 'vue-router'
 import { ArrowUpRight, CircleAlert, CircleCheck, Clock3, GitMerge, Inbox, ListTodo, RotateCcw, SlidersHorizontal } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -11,12 +12,9 @@ import type {
   BotOverviewItem, BotOverviewKind, BotOverviewSection, BotOverviewTarget, BotOverviewTriageOnlyItem, BotProfile,
 } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
+import { overviewDestination, type OverviewFilters } from '../overview-navigation'
 
-export interface OverviewFilters {
-  bot: string
-  project: string
-  kind: string
-}
+const router = useRouter()
 
 const props = defineProps<{
   items: BotOverviewItem[]
@@ -31,9 +29,10 @@ const props = defineProps<{
 }>()
 
 const filters = defineModel<OverviewFilters>('filters', { required: true })
+const triageOpen = defineModel<boolean>('triageOpen', { required: true })
 
 const emit = defineEmits<{
-  open: [target: BotOverviewTarget, row?: BotOverviewItem]
+  open: [target: BotOverviewTarget, trigger: string, section?: BotOverviewSection]
   refresh: []
   resetFilters: []
 }>()
@@ -103,17 +102,25 @@ function readScroll() {
   return region.value?.scrollTop ?? 0
 }
 
-function focusPosition(section?: BotOverviewSection, rowId?: string, position?: number) {
+function focusPosition(section?: BotOverviewSection, trigger?: string, position?: number) {
   const scroll = region.value
   if (!scroll) return
   if (position !== undefined) scroll.scrollTop = position
-  const row = rowId ? document.getElementById('bot-overview-row-' + rowId) : null
   const heading = document.getElementById(section ? 'bot-overview-' + section : 'bot-overview-title')
-  const target = row ?? heading ?? document.getElementById('bot-overview-title')
-  if (target) {
-    if (position === undefined || !row) target.scrollIntoView({ block: 'nearest' })
-    target.focus({ preventScroll: true })
-  }
+  const original = trigger ? document.getElementById(trigger) : null
+  const row = !section || heading?.parentElement?.contains(original) ? original : null
+  const target = row || (trigger?.startsWith('bot-overview-triage-') && document.getElementById('bot-overview-triage-toggle'))
+    || heading || document.getElementById('bot-overview-title')
+  target?.scrollIntoView({ block: 'nearest' })
+  target?.focus({ preventScroll: true })
+}
+
+function href(target: BotOverviewTarget) {
+  return router.resolve(overviewDestination(target)).href
+}
+
+function triageDestination(deliveryId: string, specId: string): BotOverviewTarget {
+  return { kind: 'engineering', deliveryId, specId, frozenId: null, mandateId: null, queueItemId: null, requestId: null, view: 'triage' }
 }
 
 defineExpose({ readScroll, focusPosition })
@@ -191,16 +198,16 @@ defineExpose({ readScroll, focusPosition })
           </div>
           <div class="bot-overview-filter-result">
             <span aria-live="polite">
-              <template v-if="isFiltered">匹配 {{ matched.length }} 项 · </template>
+              <template v-if="isFiltered">匹配 {{ sections.reduce((sum, item) => sum + item.rows.length, 0) }} 项（待办 {{ sections[0]?.rows.length ?? 0 }}） · </template>
               全部待办 <strong>{{ totalAttention ?? 0 }}</strong> 项<template v-if="stale"> · 待更新</template>
             </span>
             <Button v-if="isFiltered" type="button" variant="ghost" size="sm" @click="emit('resetFilters')">清除筛选</Button>
           </div>
         </div>
 
-        <Collapsible v-if="visibleTriageOnly.length" class="bot-overview-triage-shelf">
+        <Collapsible v-if="visibleTriageOnly.length" v-model:open="triageOpen" class="bot-overview-triage-shelf">
           <CollapsibleTrigger as-child>
-            <Button type="button" variant="ghost" class="bot-overview-triage-toggle">
+            <Button type="button" variant="ghost" id="bot-overview-triage-toggle" class="bot-overview-triage-toggle">
               <GitMerge aria-hidden="true" />
               <span>工程分诊</span>
               <span class="muted text-xs">{{ visibleTriageOnly.length }}</span>
@@ -212,69 +219,77 @@ defineExpose({ readScroll, focusPosition })
                 <div class="min-w-0">
                   <strong>{{ entry.title }}</strong>
                   <p class="muted text-xs">
-                    {{ entry.projectName || '未关联工程' }} · MR {{ entry.triage.mergeRequest }} · {{ entry.triage.latestTitle }} · 最近核对 {{ formatTime(entry.triage.checkedAt) }}
+                    {{ entry.projectName || '未关联工程' }} · MR {{ entry.triage.mergeRequest }}<template v-if="entry.triage.latestTitle"> · {{ entry.triage.latestTitle }}</template><template v-if="entry.triage.checkedAt"> · 最近核对 {{ formatTime(entry.triage.checkedAt) }}</template><template v-if="entry.triage.stale"> · 待更新</template>
                   </p>
                 </div>
-                <Button type="button" size="sm" variant="outline"
-                  @click="emit('open', { kind: 'engineering', deliveryId: entry.deliveryId, specId: entry.specId, frozenId: null, mandateId: null, queueItemId: null, requestId: null, view: 'triage' })">
-                  查看原分诊<ArrowUpRight aria-hidden="true" />
+                <Button as-child size="sm" variant="outline">
+                  <a :id="'bot-overview-triage-' + entry.deliveryId" :href="href(triageDestination(entry.deliveryId, entry.specId))"
+                    @click.exact.prevent="emit('open', triageDestination(entry.deliveryId, entry.specId), 'bot-overview-triage-' + entry.deliveryId)">
+                    查看原分诊<ArrowUpRight aria-hidden="true" />
+                  </a>
                 </Button>
               </li>
             </ul>
           </CollapsibleContent>
         </Collapsible>
 
-        <section v-for="section in sections" :key="section.id" class="bot-overview-section" :aria-labelledby="'bot-overview-' + section.id">
-          <h3 :id="'bot-overview-' + section.id" class="bot-overview-section-heading" tabindex="-1">
-            <span class="bot-overview-section-icon" :data-section="section.id">
-              <component :is="sectionIcons[section.id]" :size="14" aria-hidden="true" />
-            </span>
-            <span>{{ section.label }}</span>
-            <span class="bot-overview-section-count tabular-nums">{{ section.rows.length }}</span>
-          </h3>
+        <div class="bot-overview-board">
+          <section v-for="section in sections" :key="section.id" class="bot-overview-section" :aria-labelledby="'bot-overview-' + section.id">
+            <h3 :id="'bot-overview-' + section.id" class="bot-overview-section-heading" tabindex="-1">
+              <span class="bot-overview-section-icon" :data-section="section.id">
+                <component :is="sectionIcons[section.id]" :size="14" aria-hidden="true" />
+              </span>
+              <span>{{ section.label }}</span>
+              <span class="bot-overview-section-count tabular-nums">{{ section.rows.length }}</span>
+            </h3>
 
-          <p v-if="!section.rows.length" class="bot-overview-empty">
-            {{ isFiltered ? '没有符合筛选条件的记录' : section.empty }}
-          </p>
+            <p v-if="!section.rows.length" class="bot-overview-empty">
+              {{ isFiltered ? '没有符合筛选条件的记录' : section.empty }}
+            </p>
 
-          <ul v-else class="bot-overview-list">
-            <li v-for="row in section.rows" :key="row.id" class="bot-overview-row">
-              <div class="bot-overview-row-content">
-                <BotAvatar :profile="asProfile(row.botProfile)" :size="34" />
-                <div class="bot-overview-row-copy">
-                  <div class="bot-overview-row-eyebrow">
+            <ul v-else class="bot-overview-list" role="list">
+              <li v-for="row in section.rows" :key="row.id" class="bot-overview-row" :data-tone="row.tone">
+                <a :id="'bot-overview-row-' + row.id" :href="href(row.target)"
+                  :aria-label="row.actionLabel + ' · ' + row.title" class="bot-overview-row-content"
+                  @click.exact.prevent="emit('open', row.target, 'bot-overview-row-' + row.id, section.id)">
+                  <header class="bot-overview-card-header">
+                    <BotAvatar :profile="asProfile(row.botProfile)" :size="28" />
+                    <div class="min-w-0">
+                      <strong>{{ row.botName }}</strong>
+                      <span class="muted">{{ kindLabels[row.kind] }}</span>
+                    </div>
                     <span class="bot-overview-status" :data-tone="row.tone">{{ row.stateLabel }}</span>
-                    <span>{{ kindLabels[row.kind] }}</span>
+                  </header>
+                  <div class="bot-overview-row-copy">
                     <span v-if="row.localOnly" class="bot-overview-local-tag">本入口待核对</span>
+                    <h4>{{ row.title }}</h4>
+                    <p v-if="row.description">{{ row.description }}</p>
+                    <p v-if="row.context" class="bot-overview-row-context">{{ row.context }}</p>
                   </div>
-                  <h4>{{ row.title }}</h4>
-                  <p v-if="row.description">{{ row.description }}</p>
-                  <p v-if="row.context" class="bot-overview-row-context">{{ row.context }}</p>
                   <div class="bot-overview-row-meta">
-                    <span>{{ row.botName }}<template v-if="row.ownerName"> · {{ row.ownerName }}</template></span>
+                    <span v-if="row.ownerName">{{ row.ownerName }}</span>
                     <span>{{ row.projectName || '未关联工程' }}</span>
                     <span>{{ row.host }}</span>
-                    <time v-if="row.updatedAt">{{ formatTime(row.updatedAt) }}</time>
+                    <time v-if="row.updatedAt" :datetime="row.updatedAt">{{ formatTime(row.updatedAt) }}</time>
                   </div>
+                  <span class="bot-overview-row-action">{{ row.actionLabel }}<ArrowUpRight :size="14" aria-hidden="true" /></span>
+                </a>
+                <div v-if="row.triage && row.target.kind === 'engineering'" class="bot-overview-row-triage">
+                  <GitMerge :size="14" aria-hidden="true" />
+                  <span class="min-w-0 flex-1">
+                    MR {{ row.triage.mergeRequest }} · {{ row.triage.itemCount }} 条建议<template v-if="row.triage.latestTitle"> · {{ row.triage.latestTitle }}</template><template v-if="row.triage.checkedAt"> · 最近核对 {{ formatTime(row.triage.checkedAt) }}</template><template v-if="row.triage.stale"> · 待更新</template>
+                  </span>
+                  <Button as-child variant="ghost" size="sm">
+                    <a :id="'bot-overview-row-' + row.id + '-triage'" :href="href(triageDestination(row.target.deliveryId, row.target.specId))"
+                      @click.exact.prevent="emit('open', triageDestination(row.target.deliveryId, row.target.specId), 'bot-overview-row-' + row.id + '-triage', section.id)">
+                      查看原分诊
+                    </a>
+                  </Button>
                 </div>
-                <Button :id="'bot-overview-row-' + row.id" type="button" variant="outline" size="sm"
-                  class="bot-overview-row-action" @click="emit('open', row.target, row)">
-                  {{ row.actionLabel }}<ArrowUpRight aria-hidden="true" />
-                </Button>
-              </div>
-              <div v-if="row.triage && row.target.kind === 'engineering'" class="bot-overview-row-triage">
-                <GitMerge :size="14" aria-hidden="true" />
-                <span class="min-w-0 flex-1 truncate">
-                  MR {{ row.triage.mergeRequest }} · {{ row.triage.itemCount }} 条建议 · {{ row.triage.latestTitle }} · 最近核对 {{ formatTime(row.triage.checkedAt) }}
-                </span>
-                <Button type="button" variant="ghost" size="sm"
-                  @click="emit('open', { ...row.target, view: 'triage' }, row)">
-                  查看原分诊
-                </Button>
-              </div>
-            </li>
-          </ul>
-        </section>
+              </li>
+            </ul>
+          </section>
+        </div>
 
         <p v-if="!items.length && !triageOnly.length" class="bot-overview-footnote muted">
           <ListTodo :size="14" aria-hidden="true" />

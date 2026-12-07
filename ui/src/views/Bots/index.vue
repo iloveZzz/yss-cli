@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { useDshPageActions } from '@/hooks/useDshPageActions'
-import { computed, nextTick, reactive, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useIntervalFn, useMediaQuery, useResizeObserver } from '@vueuse/core'
+import { useEventListener, useIntervalFn, useMediaQuery, useResizeObserver } from '@vueuse/core'
 import { ArrowLeft, ArrowUp, AtSign, Bell, ChevronDown, ClipboardCheck, Folder, FolderInput, LayoutGrid, LockKeyhole, MessageSquarePlus, PanelLeft, PencilLine, Plus, RotateCcw, Settings2, Square, Trash2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -15,14 +15,14 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
-import { errorMessage } from '@/services/workbench'
+import { ApiError, errorMessage, expired } from '@/services/workbench'
 import { agentHostLabels, type PiModel } from '@/services/workbench-platform'
 import {
-  assistantLabel, botProfiles, defaultBotHost, dismissBotAttention, getBotArchiveImpact, getBotAttention,
-  getBotCheckout, getBotConfiguration, getBotOverview, getBotRuntime, readPendingAcceptanceDecisions,
-  removePendingAcceptanceDecision, type Assistant, type AssistantSettings, type BotArchiveImpact,
-  type BotAttentionItem, type BotCheckout, type BotConfiguration, type BotDirectoryScope, type BotFolder,
-  type BotOverviewItem, type BotOverviewSection, type BotOverviewSnapshot, type BotOverviewTarget,
+  assistantLabel, botProfiles, defaultBotHost, dismissBotAttention, getBotArchiveImpact,
+  getBotCheckout, getBotConfiguration, getBotOverview, getBotRuntime,
+  type Assistant, type AssistantSettings, type BotArchiveImpact,
+  type BotCheckout, type BotConfiguration, type BotDirectoryScope, type BotFolder,
+  type BotOverviewItem, type BotOverviewSection, type BotOverviewTarget,
   type BotReference, type BotRound, type BotRuntime, type BotRuntimeStatus, type ChannelSettings
 } from '@/services/workbench-bots'
 import { useBots } from './hooks/useBots'
@@ -32,10 +32,15 @@ import AssistantConfiguration from './components/AssistantConfiguration.vue'
 import type { PreferenceDraft, PreferenceSection } from './components/AssistantPreferences.vue'
 import ChannelFields from './components/ChannelFields.vue'
 import BotSidebar from './components/BotSidebar.vue'
-import BotOverviewPanel, { type OverviewFilters } from './components/BotOverviewPanel.vue'
+import BotOverviewPanel from './components/BotOverviewPanel.vue'
+import {
+  consumePendingOverviewPosition, lastBotOverview, overviewDestination, overviewOrigin, rememberOverviewPosition,
+  returnToBotOverview, type OverviewFilters, type OverviewPosition,
+} from './overview-navigation'
 import BotRuntimeFields from './components/BotRuntimeFields.vue'
 import BotAvatar from './components/BotAvatar.vue'
 import BotChannelAvatar from './components/BotChannelAvatar.vue'
+import BotWorkspaceIcon from '@/components/BotWorkspaceIcon.vue'
 import BotRoundCard from './components/BotRoundCard.vue'
 import '@/views/PiWorkspace/workspace.css'
 import './workspace.css'
@@ -43,16 +48,18 @@ import './workspace.css'
 const route = useRoute()
 const router = useRouter()
 const state = useBots()
-const { catalog, selected, view, editor, active, profileOwner, channelOwner, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen } = state
+const { catalog, selected, view, editor, active, profileOwner, channelOwner, recipient, runtime, hasReceipt, pendingRequestId,
+  inFlight, operation, errors, catalogError, lastSeen } = state
 const isOverview = computed(() => !selected.value)
 const overviewRef = useTemplateRef<InstanceType<typeof BotOverviewPanel>>('overviewRef')
-const overviewSnapshot = shallowRef<BotOverviewSnapshot>()
+const overviewSnapshot = lastBotOverview
 const overviewLoading = shallowRef(false)
 const overviewError = shallowRef('')
 const overviewStale = computed(() => Boolean(overviewError.value && overviewSnapshot.value))
-const overviewFilters = reactive<OverviewFilters>({ bot: 'all', project: 'all', kind: 'all' })
-const overviewReturn = reactive<{ section?: BotOverviewSection; rowId?: string; scroll?: number }>({})
-let overviewRead = 0
+const overviewFilters = shallowRef<OverviewFilters>({ bot: 'all', project: 'all', kind: 'all' })
+const triageOpen = shallowRef(false)
+let overviewRead: Promise<void> | undefined
+let overviewReader: AbortController | undefined
 const conv = computed(() => view.value?.conversation)
 const canChange = computed(() => !!conv.value && !conv.value.archived && !active.value && !hasReceipt.value && !inFlight.has(selected.value))
 const wideNav = useMediaQuery('(min-width: 960px)')
@@ -69,6 +76,11 @@ let followLatest = true
 const scrolledAway = shallowRef(false)
 const unseenUpdates = shallowRef(0)
 const roundLimit = shallowRef(16)
+const conversationPositions = new Map<string, { scroll: number; limit: number }>()
+const routeReceipt = computed(() => typeof route.query.receipt === 'string' ? route.query.receipt : '')
+const routeRound = computed(() => route.query.round || (routeReceipt.value
+  ? view.value?.rounds.find(row => row.requestId === routeReceipt.value)?.id : undefined))
+const routeQuestion = computed(() => typeof route.query.question === 'string' ? route.query.question : undefined)
 const availability = shallowRef<BotRuntimeStatus>()
 const readinessError = shallowRef('')
 const refreshRuntime = shallowRef(0)
@@ -99,10 +111,6 @@ const deleteTarget = shallowRef<Assistant>()
 const deleteError = shallowRef('')
 const deletedName = shallowRef('')
 let deleteTrigger: HTMLElement | undefined
-const attentionItems = shallowRef<BotAttentionItem[]>([])
-const attentionOpen = shallowRef(false)
-const attentionError = shallowRef('')
-let attentionRead = 0
 const folderName = shallowRef('')
 const folder = shallowRef<BotFolder>()
 const moveTarget = shallowRef<{ id: string; name: string }>()
@@ -162,7 +170,14 @@ const effectiveModel = computed(() => runtime.value?.model)
 const runtimeModelLabel = computed(() => effectiveModel.value?.id ?? availability.value?.model?.id ?? '默认模型')
 const settingTitle = computed(() => (channelOwner.value ? '频道设置' : '助手设置') + ' · ' + (channelOwner.value ?? profileOwner.value)?.settings.name)
 
-watch(selected, () => { roundLimit.value = 16; settingsNotice.value = ''; navOpen.value = false; assistantSection.value = ''; deliveryOpen.value = false; sourceMessage.value = undefined })
+watch(selected, (id) => {
+  roundLimit.value = conversationPositions.get(id)?.limit ?? 16
+  settingsNotice.value = ''
+  navOpen.value = false
+  assistantSection.value = ''
+  deliveryOpen.value = false
+  sourceMessage.value = undefined
+}, { immediate: true })
 watch([wideNav, wideSettings], ([nav, settings]) => {
   if (nav) navOpen.value = false
   if (!settings && !conv.value) settingsOpen.value = false
@@ -210,6 +225,10 @@ function rememberScroll() {
   const panel = editorPanel.value
   if (!panel) return
   const atBottom = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 100
+  if (selected.value && selected.value === conv.value?.id) {
+    if (atBottom) conversationPositions.delete(selected.value)
+    else conversationPositions.set(selected.value, { scroll: panel.scrollTop, limit: roundLimit.value })
+  }
   followLatest = atBottom
   scrolledAway.value = !atBottom && panel.scrollHeight > panel.clientHeight + 40
   if (atBottom) unseenUpdates.value = 0
@@ -229,11 +248,34 @@ useResizeObserver(messageList, () => {
   if (followLatest) scrollToLatest()
   else if (scrolledAway.value) unseenUpdates.value++
 })
-watch([selected, () => view.value?.rounds.at(-1)?.id], () => {
-  followLatest = true
-  scrolledAway.value = false
+watch([() => conv.value?.id, routeRound, routeReceipt], async ([id, round, receipt]) => {
+  if (!id) return
+  if (typeof round === 'string') {
+    const rounds = view.value?.rounds ?? []
+    const index = rounds.findIndex(row => row.id === round)
+    if (index >= 0) roundLimit.value = Math.max(roundLimit.value, rounds.length - index)
+  }
+  const saved = conversationPositions.get(id)
+  followLatest = !round && !receipt && !saved
   unseenUpdates.value = 0
-  void nextTick(scrollToLatest)
+  await nextTick()
+  if (id !== conv.value?.id) return
+  if (typeof round === 'string') {
+    const card = document.getElementById('bot-round-' + round)
+    const status = card?.querySelector<HTMLElement>('[data-bot-round-result]')
+    const locator = route.query.record === 'stop' ? document.getElementById('bot-origin-stop') ?? status
+      : route.query.record === 'interrupted' ? status : card
+    const target = locator ?? document.getElementById('bot-origin-unavailable')
+    if (!routeQuestion.value || !card?.contains(document.activeElement)) {
+      target?.scrollIntoView({ block: 'center' })
+      target?.focus({ preventScroll: true })
+    }
+  } else if (receipt) {
+    document.getElementById('bot-origin-receipt')?.focus()
+  } else if (saved && editorPanel.value) {
+    editorPanel.value.scrollTop = saved.scroll
+    scrolledAway.value = true
+  } else scrollToLatest()
 })
 
 function showForm(kind: FormKind) {
@@ -440,257 +482,153 @@ function reviewMemory() {
   assistantSection.value = 'memory'
   settingsOpen.value = true
 }
-const attention = computed(() => {
-  const rows = [...attentionItems.value]
-  for (const [id, receipt] of Object.entries(state.pendingReceipts())) {
-    if (rows.some(row => row.requestId === receipt.requestId)) continue
-    const conversation = catalog.value?.conversations.find(row => row.id === id)
-    const owner = catalog.value?.catalog.assistants.find(row => row.id === conversation?.ownerId)
-      ?? catalog.value?.catalog.channels.find(row => row.id === conversation?.ownerId)
-    rows.unshift({ conversationId: id, owner: owner?.settings.name ?? null, assistant: null,
-      prompt: conversation?.title ?? '受理回执', jobId: null, requestId: receipt.requestId, state: 'receipt' })
-  }
-  for (const [id, job] of Object.entries(state.stopRequests)) {
-    const existing = rows.findIndex(row => row.jobId === job)
-    if (existing >= 0) {
-      rows[existing] = { ...rows[existing]!, state: 'stop' }
-      continue
-    }
-    const conversation = catalog.value?.conversations.find(row => row.id === id)
-    rows.unshift({ conversationId: id, owner: conversation?.title ?? null, assistant: null,
-      prompt: '停止回执', jobId: job, requestId: job, state: 'stop' })
-  }
-  return rows
-})
-const attentionLabel = { answer: '待你答复', stop: '停止结果待核对', receipt: '受理结果待核对', interrupted: '中断待处理' }
-async function refreshAttention() {
-  if (!catalog.value || document.visibilityState === 'hidden') return
-  const sequence = ++attentionRead
-  try {
-    const rows = await getBotAttention()
-    if (sequence === attentionRead) { attentionItems.value = rows; attentionError.value = '' }
-  } catch (cause) {
-    if (sequence === attentionRead) attentionError.value = errorMessage(cause)
-  }
-}
 const overviewItems = computed<BotOverviewItem[]>(() => {
-  const snap = overviewSnapshot.value
-  if (!snap) return []
-  const rows: BotOverviewItem[] = snap.items.map(item => ({ ...item }))
+  const snapshot = overviewSnapshot.value
+  if (!snapshot) return []
+  const rows = [...snapshot.items]
+  const names = new Map(snapshot.projects.map(project => [project.id, project.name]))
 
-  // 合并本入口留存的未知受理请求（FR-33 / AC-58）
-  for (const [convId, receipt] of Object.entries(state.pendingReceipts())) {
-    if (rows.some(row => row.target.kind === 'conversation' && row.target.requestId === receipt.requestId)) continue
-    const conversation = catalog.value?.conversations.find(row => row.id === convId)
-    const ownerBot = catalog.value?.catalog.assistants.find(row => row.id === (receipt.assistantId || conversation?.ownerId))
-    const ownerChannel = catalog.value?.catalog.channels.find(row => row.id === conversation?.ownerId)
-    rows.unshift({
-      id: `local:receipt:${convId}:${receipt.requestId}`,
-      section: 'attention',
-      kind: ownerChannel ? 'channel' : 'conversation',
-      stateCode: 'receipt',
-      stateLabel: '受理待核对',
-      tone: 'attention',
-      title: conversation?.title || '本轮任务受理回执',
-      description: '仅在本入口留存的受理请求，点击回到原会话核对回执。',
+  for (const [conversationId, receipt] of Object.entries(state.pendingReceipts())) {
+    if (rows.some(row => row.target.kind === 'conversation' && row.target.conversationId === conversationId
+      && row.target.requestId === receipt.requestId)) continue
+    const conversation = catalog.value?.conversations.find(row => row.id === conversationId)
+    if (!conversation || (receipt.projectId && !names.has(receipt.projectId))) continue
+    const assistant = snapshot.bots.find(row => row.id === (receipt.assistantId || conversation.ownerId))
+    const channel = catalog.value?.catalog.channels.find(row => row.id === conversation.ownerId)
+    const recordedAt = receipt.createdAt ?? conversation.createdAt ?? snapshot.generatedAt
+    rows.push({
+      id: `local:receipt:${conversationId}:${receipt.requestId}`, section: 'attention',
+      kind: channel ? 'channel' : 'conversation', stateCode: 'receipt', stateLabel: '受理待核对', tone: 'attention',
+      title: conversation.title || '本轮任务受理回执', description: '回到原会话核对该次受理请求。',
       context: `原请求 ${receipt.requestId}`,
-      botId: ownerBot?.id ?? null,
-      botName: ownerBot?.settings.name ?? '接手助手',
-      botProfile: ownerBot?.settings.profile ?? null,
-      ownerId: conversation?.ownerId ?? null,
-      ownerName: ownerChannel?.settings.name ?? null,
-      projectId: null,
-      projectName: null,
-      host: '宿主待核对',
-      updatedAt: snap.generatedAt,
-      sortTime: snap.generatedAt,
-      actionLabel: '核对原请求',
-      target: { kind: 'conversation', conversationId: convId, roundId: null, jobId: null, requestId: receipt.requestId, state: 'receipt' },
-      triage: null,
-      localOnly: true,
+      botId: assistant?.id ?? null, botName: assistant?.name ?? '接手助手', botProfile: assistant?.profile ?? null,
+      ownerId: conversation.ownerId, ownerName: channel?.settings.name ?? null,
+      projectId: receipt.projectId ?? null, projectName: names.get(receipt.projectId ?? '') ?? null,
+      host: '宿主待核对', updatedAt: recordedAt, sortTime: recordedAt, actionLabel: '核对原请求',
+      target: { kind: 'conversation', conversationId, roundId: null, jobId: null, requestId: receipt.requestId, state: 'receipt' },
+      triage: null, localOnly: true,
     })
   }
-
-  // 合并本入口留存的未知验收提交（FR-35 / AC-64）
-  const pendingDecisions = readPendingAcceptanceDecisions()
-  for (const pending of Object.values(pendingDecisions)) {
-    const settled = rows.some(row =>
-      row.section === 'recent'
-      && row.target.kind === 'engineering'
-      && row.target.deliveryId === pending.deliveryId
-      && row.target.frozenId === pending.frozenId
-      && (row.stateCode === 'passed' || row.stateCode === 'returned'),
-    )
-    if (settled) {
-      removePendingAcceptanceDecision(pending.deliveryId, pending.requestId)
-      continue
-    }
-    const existingIndex = rows.findIndex(row =>
-      row.target.kind === 'engineering'
-      && row.target.deliveryId === pending.deliveryId
-      && row.target.frozenId === pending.frozenId,
-    )
-    const pendingOverlay: Partial<BotOverviewItem> = {
-      section: 'attention',
-      stateCode: 'accept_pending',
-      stateLabel: '验收结果待核对',
-      tone: 'attention',
-      description: `已提交「${pending.passed ? '通过' : '退回'}」决定，等待核对原验收回执（${pending.requestId}）。`,
-      actionLabel: '核对验收结果',
-      localOnly: true,
-    }
-    if (existingIndex >= 0) {
-      const currentRow = rows[existingIndex]!
-      rows[existingIndex] = {
-        ...currentRow,
-        ...pendingOverlay,
-        target: currentRow.target.kind === 'engineering'
-          ? { ...currentRow.target, view: 'spec', requestId: pending.requestId }
-          : currentRow.target,
-      }
-    } else {
-      rows.unshift({
-        id: `local:accept:${pending.deliveryId}:${pending.frozenId}`,
-        section: 'attention',
-        kind: 'engineering',
-        stateCode: 'accept_pending',
-        stateLabel: '验收结果待核对',
-        tone: 'attention',
-        title: `工程任务 ${pending.deliveryId.slice(0, 8)}`,
-        description: pendingOverlay.description!,
-        context: `冻结候选 ${pending.frozenId.slice(0, 12)}`,
-        botId: null,
-        botName: '工程交付',
-        botProfile: 'backend',
-        ownerId: null,
-        ownerName: null,
-        projectId: null,
-        projectName: null,
-        host: '工作台',
-        updatedAt: pending.createdAt,
-        sortTime: pending.createdAt,
-        actionLabel: '核对验收结果',
-        target: {
-          kind: 'engineering',
-          deliveryId: pending.deliveryId,
-          specId: pending.specId,
-          frozenId: pending.frozenId,
-          mandateId: null,
-          queueItemId: null,
-          requestId: pending.requestId,
-          view: 'spec',
-        },
-        triage: null,
-        localOnly: true,
-      })
+  for (const [id, jobId] of Object.entries(state.stopRequests)) {
+    const index = rows.findIndex(row => row.target.kind === 'conversation'
+      && row.target.conversationId === id && row.target.jobId === jobId && row.section !== 'recent')
+    const row = rows[index]
+    if (row?.target.kind !== 'conversation' || (row.section === 'attention' && row.stateCode !== 'answer')) continue
+    rows[index] = {
+      ...row, section: 'attention', stateCode: 'stop', stateLabel: '停止待核对', tone: 'attention',
+      description: '请从原轮核对停止结果。', actionLabel: '查看停止记录',
+      target: { ...row.target, state: 'stop', questionId: undefined }, localOnly: true,
     }
   }
-  return rows
+  const attention = rows.filter(row => row.section === 'attention').sort((a, b) => a.sortTime.localeCompare(b.sortTime))
+  return [...attention, ...rows.filter(row => row.section !== 'attention')]
 })
+const overviewTotalAttention = computed(() => overviewSnapshot.value
+  ? overviewItems.value.filter(item => item.section === 'attention').length : null)
+const focusedRoundMissing = computed(() => !!routeRound.value && !!view.value
+  && !view.value.rounds.some(row => row.id === routeRound.value))
+const interruptedAttention = computed(() => new Set(overviewItems.value.flatMap(row =>
+  row.stateCode === 'interrupted' && row.target.kind === 'conversation' ? [row.target.jobId] : [])))
 
-const overviewTotalAttention = computed<number | null>(() => {
-  if (!overviewSnapshot.value) return null
-  return overviewItems.value.filter(item => item.section === 'attention').length
-})
-
-async function refreshOverview() {
-  if (document.visibilityState === 'hidden') return
-  const sequence = ++overviewRead
+function refreshOverview(): Promise<void> {
+  if (overviewRead) return overviewRead
+  if (expired.value || document.visibilityState === 'hidden') return Promise.resolve()
+  const reader = new AbortController()
+  const signal = AbortSignal.any([reader.signal, AbortSignal.timeout(5000)])
+  overviewReader = reader
   overviewLoading.value = true
-  try {
-    const data = await getBotOverview()
-    if (sequence === overviewRead) {
-      overviewSnapshot.value = data
-      overviewError.value = ''
+  overviewRead = getBotOverview(signal).then(async data => {
+    if (reader.signal.aborted) return
+    overviewSnapshot.value = data
+    overviewError.value = ''
+    await state.reconcileOverviewReceipts(data, signal)
+  }).catch(cause => {
+    if (reader.signal.aborted) return
+    if (cause instanceof ApiError && [401, 403].includes(cause.status)) {
+      overviewSnapshot.value = undefined
+      resetOverviewFilters()
+      triageOpen.value = false
     }
-  } catch (cause) {
-    if (sequence === overviewRead) overviewError.value = errorMessage(cause)
-  } finally {
-    if (sequence === overviewRead) overviewLoading.value = false
-  }
+    overviewError.value = cause instanceof DOMException && cause.name === 'TimeoutError'
+      ? 'Bot 记录读取超时' : 'Bot 会话与工程记录：' + errorMessage(cause)
+  }).finally(() => {
+    if (overviewReader === reader) clearOverviewRead()
+  })
+  return overviewRead
+}
+
+function clearOverviewRead() {
+  overviewReader?.abort()
+  overviewReader = undefined
+  overviewRead = undefined
+  overviewLoading.value = false
 }
 
 function resetOverviewFilters() {
-  overviewFilters.bot = 'all'
-  overviewFilters.project = 'all'
-  overviewFilters.kind = 'all'
+  overviewFilters.value = { bot: 'all', project: 'all', kind: 'all' }
 }
 
-async function goOverview(section?: BotOverviewSection) {
+async function focusOverview() {
+  if (!isOverview.value) return
+  const path = route.fullPath
+  const position = window.history.state?.position
+  const saved = (window.history.state?.botOverview as OverviewPosition | undefined) ?? consumePendingOverviewPosition()
+  if (saved) {
+    overviewFilters.value = saved.filters
+    triageOpen.value = saved.triageOpen
+  }
+  const query = route.query.section
+  const section = query === 'attention' || query === 'running' || query === 'recent' ? query : undefined
+  await refreshOverview()
+  await nextTick()
+  if (expired.value || route.fullPath !== path || window.history.state?.position !== position || !overviewRef.value) return
+  if (saved) {
+    window.history.replaceState({ ...window.history.state, botOverview: undefined }, '')
+    overviewRef.value?.focusPosition(saved.section, saved.trigger, saved.scroll)
+  } else if (section) overviewRef.value?.focusPosition(section)
+}
+
+function goOverview(section?: BotOverviewSection) {
   navOpen.value = false
   settingsOpen.value = false
-  if (!isOverview.value) {
-    await state.openOverview(section)
-  }
-  void refreshOverview()
-  await nextTick()
-  overviewRef.value?.focusPosition(
-    section ?? overviewReturn.section,
-    section ? undefined : overviewReturn.rowId,
-    section ? undefined : overviewReturn.scroll,
-  )
-}
-
-async function openOverviewTarget(target: BotOverviewTarget, row?: BotOverviewItem) {
-  if (isOverview.value) {
-    overviewReturn.scroll = overviewRef.value?.readScroll()
-    overviewReturn.section = row?.section
-    overviewReturn.rowId = row?.id
-  }
-  if (target.kind === 'conversation') {
-    if (target.state === 'receipt' && target.requestId && !state.pendingReceipts()[target.conversationId]) {
-      state.rememberReceipt(target.conversationId, { requestId: target.requestId })
-    }
-    await openSource(target.conversationId, target.roundId)
+  if (!section && route.query.from === overviewOrigin) {
+    if (selected.value) void state.saveDraft(selected.value)
+    returnToBotOverview(router)
     return
   }
-  if (target.view === 'spec' && target.specId) {
-    await router.push({
-      path: `/specs/${encodeURIComponent(target.specId)}`,
-      query: {
-        tab: 'delivery',
-        delivery: target.deliveryId,
-        ...(target.frozenId ? { frozen: target.frozenId } : {}),
-        ...(target.requestId ? { request: target.requestId } : {}),
-      },
-    })
-    return
-  }
-  await router.push({
-    name: 'bot-deliveries',
-    params: target.deliveryId ? { deliveryId: target.deliveryId } : undefined,
-    query: {
-      section: target.view,
-      ...(target.frozenId ? { frozen: target.frozenId } : {}),
-      ...(target.mandateId ? { mandate: target.mandateId } : {}),
-      ...(target.queueItemId ? { queue: target.queueItemId } : {}),
-    },
-  })
+  if (!isOverview.value) void state.openOverview(section)
+  else if (section) overviewRef.value?.focusPosition(section)
 }
 
-watch([selected, attentionOpen, () => active.value?.status], () => {
-  void refreshAttention()
-  void refreshOverview()
-}, { immediate: true })
-watch(() => route.query.section, section => {
-  if (isOverview.value && (section === 'attention' || section === 'running' || section === 'recent')) {
-    void nextTick(() => overviewRef.value?.focusPosition(section))
+async function openOverviewTarget(target: BotOverviewTarget, trigger: string, section?: BotOverviewSection) {
+  const saved: OverviewPosition = {
+    filters: { ...overviewFilters.value }, scroll: overviewRef.value?.readScroll() ?? 0,
+    section, trigger, triageOpen: triageOpen.value,
   }
-}, { immediate: true })
-useIntervalFn(() => {
-  void refreshAttention()
-  void refreshOverview()
-}, 6000)
-async function visitAttention(row: BotAttentionItem) {
-  attentionOpen.value = false
-  if (row.state === 'receipt' && !state.pendingReceipts()[row.conversationId]) {
-    state.rememberReceipt(row.conversationId, { requestId: row.requestId })
-  }
-  await openSource(row.conversationId, row.jobId)
+  window.history.replaceState({ ...window.history.state, botOverview: saved }, '')
+  rememberOverviewPosition(saved)
+  await router.push(overviewDestination(target))
 }
+
+watch([isOverview, () => route.query.section], () => {
+  if (isOverview.value) void focusOverview()
+}, { immediate: true, flush: 'post' })
+watch(() => active.value?.status, () => { void refreshOverview() })
+watch(expired, value => {
+  if (value) {
+    clearOverviewRead()
+    resetOverviewFilters()
+    triageOpen.value = false
+  } else if (isOverview.value) void refreshOverview()
+}, { flush: 'sync' })
+onScopeDispose(clearOverviewRead)
+useEventListener(window, 'online', () => { void refreshOverview(); void state.refreshCatalog() })
+useEventListener(document, 'visibilitychange', () => { if (!document.hidden) void refreshOverview() })
+useIntervalFn(() => { void refreshOverview() }, 6000)
+
 async function dismissAttention(id: string) {
-  try { await dismissBotAttention(id); await refreshAttention() }
-  catch (cause) { attentionError.value = errorMessage(cause) }
+  try { await dismissBotAttention(id); await refreshOverview() }
+  catch (cause) { if (selected.value) errors[selected.value] = errorMessage(cause) }
 }
 const referenceTitle = computed(() => {
   const reference = editor.value?.reference
@@ -857,7 +795,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           aria-label="打开助手与频道" title="打开助手与频道" :aria-expanded="navOpen" aria-haspopup="dialog"
           @click="navOpen = true"><PanelLeft aria-hidden="true" /></Button>
         <div class="pi-bar-identity">
-          <span v-if="isOverview" class="bot-overview-bar-icon"><LayoutGrid :size="18" aria-hidden="true" /></span>
+          <BotWorkspaceIcon v-if="isOverview" />
           <BotChannelAvatar v-else-if="channelOwner" :members="members" :size="34" />
           <BotAvatar v-else :profile="profileOwner?.settings.profile" :size="34" />
           <div class="pi-bar-copy">
@@ -905,14 +843,14 @@ const pageActionsInToolbar = useDshPageActions(() => {
     <section class="pi-stage bot-stage">
       <p v-if="deletedName" class="muted px-3 py-2 text-sm" role="status">已删除助手「{{ deletedName }}」。</p>
       <div v-if="catalogError" class="bot-notice" role="alert">{{ catalogError }} <Button size="sm" variant="ghost" @click="state.refreshCatalog()">重新加载</Button></div>
-      <LoadingSkeleton v-if="!catalog && !catalogError" variant="text" :rows="4" label="正在读取助手与频道" class="m-8" />
+      <LoadingSkeleton v-if="!isOverview && !catalog && !catalogError" variant="text" :rows="4" label="正在读取助手与频道" class="m-8" />
       <div v-else-if="selected && !view" class="bot-start">
         <p v-if="errors[selected]" role="alert">{{ errors[selected] }}</p>
         <Button v-if="errors[selected]" variant="outline" @click="state.open(selected)">重试读取</Button>
         <LoadingSkeleton v-else variant="text" :rows="3" label="正在读取会话" />
       </div>
-      <BotOverviewPanel v-else-if="catalog && isOverview" ref="overviewRef"
-        v-model:filters="overviewFilters"
+      <BotOverviewPanel v-else-if="isOverview" ref="overviewRef"
+        v-model:filters="overviewFilters" v-model:triage-open="triageOpen"
         :items="overviewItems"
         :triage-only="overviewSnapshot?.triageOnly ?? []"
         :total-attention="overviewTotalAttention"
@@ -931,6 +869,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <Button v-if="!pageActionsInToolbar" @click="newEntry('assistant')"><Plus />新建助手</Button>
       </div>
       <template v-else-if="view && conv">
+        <p v-if="focusedRoundMissing" id="bot-origin-unavailable" class="bot-notice" tabindex="-1" role="status">原轮次已不可读取，可在当前会话核对其他记录。</p>
         <div class="bot-conversation-shell">
           <div ref="messageArea" v-scroll-edges class="bot-conversation scroll-fade-y" :aria-label="channelOwner ? '频道消息' : '助手消息'" @scroll.passive="rememberScroll">
             <div v-if="!view.rounds.length" class="bot-start">
@@ -945,6 +884,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <Button v-if="view.rounds.length > roundLimit" size="sm" variant="outline" @click="loadEarlier">查看更早任务（还有 {{ view.rounds.length - roundLimit }} 轮）</Button>
               <BotRoundCard v-for="job in view.rounds.slice(-roundLimit)" :key="job.id" :job="job" :archived="conv.archived"
                 :stop-pending="state.stopRequests[conv.id] === job.id"
+                :focus-question="routeRound === job.id ? routeQuestion : undefined"
+                :needs-review="interruptedAttention.has(job.id)" @reviewed="dismissAttention(job.id)"
                 :source-message="sourceMessage?.roundId === job.id ? sourceMessage : undefined"
                 :memory-candidate="!channelOwner ? effectiveConfiguration?.options.memories.find(row => row.roundId === job.id && row.state === 'candidate')?.text : undefined"
                 @review-memory="reviewMemory" @quote="addReference" @source="openReference" @continue="prepareFollowup"
@@ -977,8 +918,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <div v-else-if="errors[conv.id]" class="bot-notice" role="status">{{ errors[conv.id] }}
             <Button v-if="errors[conv.id]?.startsWith('草稿待保存')" size="sm" variant="ghost" @click="state.saveDraft(conv.id)">重试保存</Button>
           </div>
-          <p v-if="hasReceipt" class="bot-notice" role="status">受理结果待核对。<Button size="sm" variant="outline" :disabled="inFlight.has(selected)" @click="state.verifyReceipt()">核对回执</Button></p>
-          <p v-if="state.stopRequests[conv.id]" class="bot-notice" role="status">停止结果待核对。
+          <p v-if="routeReceipt && !routeRound && routeReceipt !== pendingRequestId" id="bot-origin-receipt" class="bot-notice" role="status" tabindex="-1">此入口未找到原请求的受理记录。</p>
+          <p v-if="hasReceipt" :id="!routeReceipt || routeReceipt === pendingRequestId ? 'bot-origin-receipt' : undefined"
+            class="bot-notice" role="status" tabindex="-1">本入口待核对 · 受理结果待核对。<Button size="sm" variant="outline" :disabled="inFlight.has(selected)" @click="state.verifyReceipt()">核对回执</Button></p>
+          <p v-if="state.stopRequests[conv.id]" id="bot-origin-stop" class="bot-notice" role="status" tabindex="-1">停止结果待核对。
             <Button size="sm" variant="outline" :disabled="inFlight.has(selected)" @click="state.verifyStop()">核对停止状态</Button>
           </p>
           <p v-if="active?.status === 'waitingInput'" class="muted mb-1 text-xs">本轮正在等待答复。可在原问题卡提交，底部可准备下一轮。</p>
@@ -1197,25 +1140,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
       </form>
     </DialogContent>
   </Dialog>
-
-  <Sheet v-model:open="attentionOpen">
-    <SheetContent class="bot-scope-sheet">
-      <SheetTitle>待处理</SheetTitle>
-      <SheetDescription>从原会话继续答复或核对任务结果。</SheetDescription>
-      <div class="grid gap-2 px-4 pb-5">
-        <p v-if="attentionError" role="status" class="bot-notice">{{ attentionError }}</p>
-        <p v-if="!attention.length" class="muted">暂无待处理任务。</p>
-        <div v-for="item in attention" :key="item.requestId" class="bot-preference-card">
-          <Button type="button" variant="ghost" class="h-auto flex-col items-start whitespace-normal text-left" @click="visitAttention(item)">
-            <strong>{{ item.owner || 'Bot 会话' }} · {{ attentionLabel[item.state] }}</strong>
-            <span>{{ item.prompt }}</span><small v-if="item.assistant" class="muted">{{ item.assistant }}</small>
-          </Button>
-          <Button v-if="item.state === 'interrupted' && item.jobId && item.conversationId === selected" size="sm" variant="outline" type="button"
-            @click="dismissAttention(item.jobId)">标记已核对</Button>
-        </div>
-      </div>
-    </SheetContent>
-  </Sheet>
 
   <Sheet v-model:open="scopeOpen">
     <SheetContent class="bot-scope-sheet">

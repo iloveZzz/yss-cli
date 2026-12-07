@@ -123,9 +123,6 @@ export async function startServer(
   mandates.setTriageFreshnessChecker((deliveryId, source, specDigest) =>
     triage.verifyTriageSourceFresh(deliveryId, source, specDigest),
   )
-  delivery.setAcceptanceReviewChecker((id, frozenId) =>
-    mandates.listForDelivery(id).some(mandate => mandate.frozenId === frozenId && mandate.autoReview.enabled),
-  )
   const overview = new BotOverviewService(store, bots, delivery, mandates, queue, triage)
   const runActivity = new LocalRunActivities(workbench)
   const views = new WorkbenchViews()

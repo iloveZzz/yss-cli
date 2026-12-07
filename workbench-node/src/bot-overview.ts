@@ -18,6 +18,7 @@ export interface BotOverviewTriageSummary {
   itemCount: number
   latestTitle: string
   checkedAt: string
+  stale: boolean
 }
 
 export interface BotOverviewTriageOnlyItem {
@@ -49,6 +50,7 @@ export type BotOverviewTarget =
     mandateId: string | null
     queueItemId: string | null
     requestId: string | null
+    record?: 'cancel' | 'mandate' | 'rounds'
     view: 'task' | 'queue' | 'spec' | 'triage'
   }
 
@@ -267,7 +269,8 @@ export class BotOverviewService {
         && (!row.ref.mandateId || row.ref.mandateId === mandate?.id)) ?? null
       const frozen = task.freezes.findLast(row => row.revision === scope.revision)
       const attempts = task.attempts.filter(row => row.revision === scope.revision && !row.withdrawn)
-      const currentAttempt = attempts.at(-1)
+      const currentAttempt = attempts.find(row => row.requestId === task.dispatchRequestId)
+        ?? attempts.findLast(row => row.jobId && !row.settledLocallyAt) ?? attempts.at(-1)
       const jobFor = (attempt?: typeof currentAttempt) => attempt?.jobId ? jobs.get(attempt.jobId) : undefined
       const acceptedHost = jobFor(currentAttempt)?.agentHost
       const host = hostLabel(queue?.status === 'queued' ? null : (mandate?.implement.runtimeHost ?? acceptedHost))
@@ -280,38 +283,37 @@ export class BotOverviewService {
         status === 'revoking' || status === 'revoking_paused' || status === 'paused')
       const openRequests = this.delivery.acceptanceRequests(task, entry)
       const currentRequest = openRequests.find(row => row.frozenId === frozen?.id)
-      const relevantReceipts = task.receipts.filter(row => row.source.specId === task.source.specId && row.source.version === task.source.version)
+      const relevantReceipts = task.receipts.filter(row => row.source.specId === task.source.specId)
       const currentReceipt = relevantReceipts.findLast(row => row.frozen.id === frozen?.id)
       const add = (row: EngineeringRow) => items.push({ ...common, host, triage, ...row })
-      const makeCandidateContext = (ref: (typeof task.freezes)[number]) =>
-        `修订 R${ref.revision} · 冻结 ${ref.digest.slice(0, 12)} · Spec ${task.source.version.slice(0, 12)}`
+      const makeCandidateContext = (ref: (typeof task.freezes)[number], specVersion = task.source.version) =>
+        `修订 R${ref.revision} · 冻结 ${ref.digest.slice(0, 12)} · Spec ${specVersion.slice(0, 12)}`
       const candidateId = frozen ? `delivery:${task.id}:candidate:${frozen.id}` : ''
       const waitTime = queue?.updatedAt || mandate?.updatedAt || task.updatedAt
       const countBeforeTask = items.length
-
-      for (const request of openRequests) {
-        if (request.state === 'failed') continue
-        const original = task.freezes.find(row => row.id === request.frozenId && row.revision === request.revision)
-        if (request.frozenId === frozen?.id && (recovery || ['admissionPending', 'stopPending', 'canceling'].includes(task.status)
-          || mandate?.status === 'suspended')) continue
-        add({
-          id: `delivery:${task.id}:candidate:${request.frozenId}`, section: 'attention', stateCode: 'accept_pending',
-          stateLabel: '验收结果待核对', tone: 'attention', localOnly: true,
-          description: `原验收决定为「${request.passed ? '通过' : '退回'}」，请核对原请求。`,
-          context: original ? makeCandidateContext(original) : `修订 R${request.revision} · Spec ${request.specVersion.slice(0, 12)}`,
-          updatedAt: request.createdAt, sortTime: request.createdAt, actionLabel: '核对验收结果',
-          target: { ...target, view: 'spec', frozenId: request.frozenId, requestId: request.requestId },
-        })
-      }
 
       // Original recovery and job operations take precedence over working on a frozen candidate.
       const operation = task.status === 'canceling' ? 'cancel' : task.status === 'stopPending' ? 'stop'
         : task.status === 'admissionPending' || (jobFor(currentAttempt)?.agentDispatchUncertain === true
           && !currentAttempt?.settledLocallyAt && ['preparing', 'recoveryRequired'].includes(asString(jobFor(currentAttempt)?.status))) ? 'dispatch'
           : null
+      for (const request of openRequests) {
+        if (request.state === 'failed') continue
+        const original = task.freezes.find(row => row.id === request.frozenId && row.revision === request.revision)
+        if (request.frozenId === frozen?.id && (operation || recovery || mandate?.status === 'suspended')) continue
+        add({
+          id: `delivery:${task.id}:candidate:${request.frozenId}`, section: 'attention', stateCode: 'accept_pending',
+          stateLabel: '验收结果待核对', tone: 'attention', localOnly: true,
+          description: `原验收决定为「${request.passed ? '通过' : '退回'}」，请核对原请求。`,
+          context: original ? makeCandidateContext(original, request.specVersion) : `修订 R${request.revision} · Spec ${request.specVersion.slice(0, 12)}`,
+          updatedAt: request.createdAt, sortTime: request.createdAt, actionLabel: '核对验收结果',
+          target: { ...target, view: 'spec', frozenId: request.frozenId, requestId: request.requestId },
+        })
+      }
+
       if (operation) {
         const unresolved = attempts.filter(row => !row.settledLocallyAt)
-        const attempt = operation === 'stop' ? unresolved.findLast(row => row.stopRequested) ?? unresolved.at(-1) : unresolved.at(-1)
+        const attempt = operation === 'stop' ? unresolved.findLast(row => row.stopRequested) ?? unresolved.at(-1) : currentAttempt
         const stateLabel = operation === 'cancel' ? '取消待核对' : operation === 'stop' ? '停止待核对' : '受理待核对'
         add({
           id: `delivery:${task.id}:op:${operation === 'cancel' ? 'cancel' : attempt?.requestId || operation}`,
@@ -320,9 +322,10 @@ export class BotOverviewService {
             : operation === 'stop' ? '等待原轮回报停止及封闭结果。' : '请核对原轮受理状态与写入占用。',
           context: operation === 'cancel' || !attempt ? revisionLabel : `${revisionLabel} · 原请求 ${attempt.requestId}`,
           host: hostLabel(jobFor(attempt)?.agentHost),
-          updatedAt: task.updatedAt, sortTime: operation === 'dispatch' ? attempt?.createdAt || task.updatedAt : task.updatedAt,
+          updatedAt: task.updatedAt, sortTime: task.updatedAt,
           actionLabel: operation === 'cancel' ? '查看父任务取消' : '核对原请求',
-          target: { ...target, requestId: operation === 'cancel' ? null : attempt?.requestId ?? null },
+          target: { ...target, record: operation === 'cancel' ? 'cancel' : 'rounds',
+            requestId: operation === 'cancel' ? null : attempt?.requestId ?? null },
         })
       } else if (recovery) {
         add({
@@ -340,7 +343,7 @@ export class BotOverviewService {
           stateLabel: awaitingAnswer ? '待你答复' : mandate.status === 'manual_handoff' ? '待人工接管' : '挂起待处置',
           tone: 'attention', description: suspendReasonText(mandate, detail?.cycle ?? null),
           context: `Mandate R${mandate.revisionNo} · ${revisionLabel}`, updatedAt: mandate.updatedAt,
-          sortTime: mandate.updatedAt, actionLabel: '查看原挂起记录', target,
+          sortTime: mandate.updatedAt, actionLabel: '查看原挂起记录', target: { ...target, record: 'mandate' },
         })
       } else if ((!currentRequest || currentRequest.state === 'failed') && frozen && !currentReceipt
         && !['canceled', 'passed', 'returned'].includes(task.status) && this.store.hasExtension(DELIVERY_FROZEN_KIND, frozen.id)) {
@@ -354,6 +357,9 @@ export class BotOverviewService {
         const otherRun = task.status === 'running' && currentJob && !reviewAttempt && !terminalJobStatus(asString(currentJob.status))
         const awaitingOther = Boolean(otherRun || queue?.status === 'queued' || ['queued', 'running'].includes(mandate?.status ?? ''))
         const canAddBasis = !task.blocked && ['draft', 'review'].includes(task.status) && !awaitingOther
+          && attempts.some(attempt => attempt.readable && (attempt.frozenId === frozen.id
+            || (attempt.input.role === 'implement' && attempt.frozenId === null))
+            && terminalJobStatus(asString(jobFor(attempt)?.status)))
         const missing = basis.missing.map(item => `${item.id}（${item.reason}）`)
         if (basis.reviewRequired && !basis.reviewClear && !reviewInFlight) {
           const reason = autoReviewStatus === 'failed' ? '独立只读核对失败'
@@ -403,7 +409,8 @@ export class BotOverviewService {
         add({
           id: `delivery:${task.id}:running`, section: 'running', stateCode: 'running', stateLabel: phase, tone: 'running',
           description: mandate ? `Mandate R${mandate.revisionNo}` : '', context: revisionLabel,
-          updatedAt: waitTime, sortTime: waitTime, actionLabel: '查看执行进度', target,
+          updatedAt: waitTime, sortTime: waitTime, actionLabel: '查看执行进度',
+          target: { ...target, record: mandate ? 'mandate' : 'rounds', requestId: currentAttempt?.requestId ?? null },
         })
       }
 
@@ -417,7 +424,7 @@ export class BotOverviewService {
           id: current ? candidateId : `delivery:${task.id}:receipt:${receipt.requestId}`,
           section: 'recent', stateCode: receipt.passed ? 'passed' : 'returned',
           stateLabel: receipt.passed ? '验收通过' : '验收退回', tone: receipt.passed ? 'success' : 'neutral',
-          description: receipt.reason, context: (current ? '' : '历史记录 · ') + makeCandidateContext(receipt.frozen),
+          description: receipt.reason, context: (current ? '' : '历史记录 · ') + makeCandidateContext(receipt.frozen, asString(receipt.source.version) || task.source.version),
           updatedAt: receipt.createdAt, sortTime: receipt.createdAt, actionLabel: '查看原回执',
           target: { ...target, view: 'spec', frozenId: receipt.frozen.id, requestId: receipt.requestId },
         })
@@ -474,6 +481,7 @@ export class BotOverviewService {
       itemCount: active.length,
       latestTitle: active[0]?.summary || active[0]?.untrustedPayload.title || '',
       checkedAt: binding.lastSuccessAt || '',
+      stale: Boolean(binding.lastPollError),
     }
   }
 }

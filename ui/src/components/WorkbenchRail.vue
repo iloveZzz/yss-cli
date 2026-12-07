@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue'
 import { useRoute } from 'vue-router'
-import { Bot, CircleDot, CircleUserRound, ClipboardList, GitPullRequest, LayoutDashboard, LibraryBig, Monitor, MonitorCog, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings, Terminal, UserRoundPen } from '@lucide/vue'
+import { CircleDot, CircleUserRound, ClipboardList, GitPullRequest, LayoutDashboard, LibraryBig, Monitor, MonitorCog, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings, Terminal, UserRoundPen } from '@lucide/vue'
+import BotWorkspaceIcon from '@/components/BotWorkspaceIcon.vue'
 import ControlTooltip from '@/components/ControlTooltip.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { Button } from '@/components/ui/button'
@@ -30,7 +31,7 @@ const navigation = [
   { path: '/wiki', label: '知识库', icon: LibraryBig },
   { path: '/merge-requests', label: 'PR/MR', icon: GitPullRequest },
   { path: '/issues', label: 'Issues', icon: CircleDot },
-  { path: '/bots', label: 'Bot 工作区', icon: Bot },
+  { path: '/bots', label: 'Bot 工作区', icon: null },
 ] as const
 const collapseLabel = computed(() => props.collapsed ? '展开侧栏' : '收起侧栏')
 const userTrigger = useTemplateRef<InstanceType<typeof Button>>('userTrigger')
@@ -79,7 +80,8 @@ function restoreMenuFocus(event: Event) {
             :aria-label="item.label"
             :aria-current="indicateCurrent(item.path)"
           >
-            <component :is="item.icon" class="size-[17px]" :stroke-width="1.7" aria-hidden="true" />
+            <component :is="item.icon" v-if="item.icon" class="size-[17px]" :stroke-width="1.7" aria-hidden="true" />
+            <BotWorkspaceIcon v-else compact />
             <span class="rail-label-wide">{{ item.label }}</span>
           </RouterLink>
         </Button>

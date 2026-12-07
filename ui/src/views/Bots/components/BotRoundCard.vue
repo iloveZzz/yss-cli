@@ -21,9 +21,9 @@ import { roundSurface, type RoundContent } from '../schemas/bot-round'
 const BotTraceDialog = defineAsyncComponent(() => import('./BotTraceDialog.vue'))
 
 const props = defineProps<{ job: BotRound; archived: boolean; stopPending?: boolean; memoryCandidate?: string;
-  sourceMessage?: { roundId: string; messageId: number } }>()
+  sourceMessage?: { roundId: string; messageId: number }; focusQuestion?: string; needsReview?: boolean }>()
 const emit = defineEmits<{ updated: [job: BotRound]; reviewMemory: []; quote: [reference: BotReference];
-  source: [reference: BotReference]; continue: [job: BotRound, remaining: string[], retry: boolean] }>()
+  source: [reference: BotReference]; continue: [job: BotRound, remaining: string[], retry: boolean]; reviewed: [] }>()
 const page = shallowRef<Awaited<ReturnType<typeof getBotMessages>>>()
 const rows = shallowRef<JobActivity[]>([])
 const olderAvailable = shallowRef<boolean>()
@@ -110,6 +110,16 @@ const surface = shallowRef<ReturnType<typeof roundSurface>>()
 const invalidSurface = shallowRef(false)
 const display = computed(() => !invalidSurface.value && surface.value ? surface.value.content : raw.value)
 let jumpTarget = ''
+let focusedQuestion: string | undefined
+watch([() => props.focusQuestion, display, card], ([id]) => {
+  if (!id) { focusedQuestion = undefined; return }
+  if (focusedQuestion === id) return
+  const target = card.value?.querySelector<HTMLElement>(`[data-bot-question="${CSS.escape(id)}"]`)
+  if (!target) return
+  focusedQuestion = id
+  target.scrollIntoView({ block: 'center' })
+  target.focus({ preventScroll: true })
+}, { flush: 'post' })
 
 function updateSurface() {
   try {
@@ -320,7 +330,7 @@ function restore(event: Event) {
         <div class="bot-round-meta">
           <strong>{{ job.bot.assistantName }}</strong>
           <span class="muted">{{ hostLabel }}</span>
-          <span ref="round-status" class="muted" role="status">
+          <span ref="round-status" class="muted" role="status" tabindex="-1" data-bot-round-result>
             <span v-if="runningStep" class="workbench-run-dot text-emerald-700" :data-workbench-run-motion="playing || undefined" aria-hidden="true" />
             <template v-if="checkingResult && !terminal">本轮已结束，正在核对结果</template>
             <template v-else>
@@ -390,6 +400,7 @@ function restore(event: Event) {
             <Button size="sm" variant="outline" type="button" @click="emit('reviewMemory')">审核记忆</Button>
           </div>
           <div class="bot-round-actions">
+            <Button v-if="needsReview" type="button" size="sm" variant="outline" @click="emit('reviewed')">标记已核对</Button>
             <Button type="button" size="sm" variant="ghost" data-bot-trace-open aria-haspopup="dialog" @click="openTrace"><Workflow />查看追踪</Button>
             <template v-if="!archived">
               <Button v-if="final" type="button" size="sm" variant="ghost" @click="emit('quote', { kind: 'conclusion', roundId: job.id })">引用结论</Button>

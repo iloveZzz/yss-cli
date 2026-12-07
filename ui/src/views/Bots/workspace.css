@@ -337,19 +337,8 @@
   background: var(--muted);
   color: var(--muted-foreground);
 }
-.bot-overview-bar-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  inline-size: 34px;
-  block-size: 34px;
-  border-radius: 10px;
-  background: var(--accent);
-  color: var(--foreground);
-  flex: none;
-}
-
 .bot-overview-scroll {
+  container: bot-overview / inline-size;
   flex: 1;
   min-block-size: 0;
   overflow: auto;
@@ -357,7 +346,7 @@
   padding: 20px 24px 32px;
 }
 .bot-overview-page {
-  max-inline-size: 920px;
+  max-inline-size: 1200px;
   margin-inline: auto;
   display: grid;
   gap: 16px;
@@ -397,7 +386,7 @@
 }
 .bot-overview-filter-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
   gap: 8px;
 }
 .bot-overview-filter-result {
@@ -437,9 +426,24 @@
   border-radius: 10px;
   background: var(--muted);
 }
+.bot-overview-board {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
 .bot-overview-section {
   display: grid;
-  gap: 10px;
+  align-content: start;
+  gap: 12px;
+  min-inline-size: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--card) 58%, transparent);
+}
+@container bot-overview (inline-size >= 740px) {
+  .bot-overview-board { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .bot-overview-section { min-block-size: 26rem; }
 }
 .bot-overview-section-heading {
   display: flex;
@@ -462,6 +466,10 @@
 .bot-overview-section-icon[data-section="running"] { background: #e6f2fa; color: #1b5e8a; }
 .bot-overview-section-icon[data-section="recent"] { background: #e7f5ec; color: #1f6b43; }
 .bot-overview-section-count {
+  margin-inline-start: auto;
+  padding: 3px 7px;
+  border-radius: 8px;
+  background: var(--card);
   font-size: 12px;
   color: var(--muted-foreground);
   font-weight: 500;
@@ -485,30 +493,53 @@
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--card);
-  padding: 12px 14px;
-  display: grid;
-  gap: 10px;
+  min-inline-size: 0;
+}
+.bot-overview-row[data-tone="attention"] {
+  background: color-mix(in srgb, #a98be1 7%, var(--card));
+}
+.bot-overview-row[data-tone="running"] {
+  background: color-mix(in srgb, #74b5e3 7%, var(--card));
+}
+.bot-overview-row[data-tone="success"] {
+  background: color-mix(in srgb, #69bb91 7%, var(--card));
 }
 .bot-overview-row-content {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-.bot-overview-row-copy {
-  flex: 1;
-  min-inline-size: 0;
   display: grid;
-  gap: 4px;
+  gap: 8px;
+  min-inline-size: 0;
+  padding: 12px;
+  border-radius: inherit;
+  color: var(--foreground);
+  text-decoration: none;
+  overflow-wrap: anywhere;
 }
-.bot-overview-row-eyebrow {
+.bot-overview-row-content:focus-visible,
+.bot-overview-section-heading:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.bot-overview-row-content:hover .bot-overview-row-action {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.bot-overview-card-header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 10px;
+  gap: 6px;
+  font-size: 12px;
+}
+.bot-overview-card-header .muted {
+  display: block;
   font-size: 11px;
-  color: var(--muted-foreground);
+}
+.bot-overview-row-copy {
+  display: grid;
+  gap: 4px;
 }
 .bot-overview-status {
+  margin-inline-start: auto;
   padding: 1px 7px;
   border-radius: 999px;
   font-weight: 580;
@@ -519,6 +550,7 @@
 .bot-overview-status[data-tone="success"] { background: #e7f5ec; color: #1f6b43; }
 .bot-overview-status[data-tone="neutral"] { background: var(--muted); color: var(--muted-foreground); }
 .bot-overview-local-tag {
+  justify-self: start;
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--muted);
@@ -546,17 +578,23 @@
   color: var(--muted-foreground);
 }
 .bot-overview-row-action {
-  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  justify-self: start;
+  font-size: 12px;
+  font-weight: 600;
 }
 .bot-overview-row-triage {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding-block-start: 8px;
+  padding: 6px 10px;
   border-block-start: 1px solid var(--border);
   font-size: 12px;
   color: var(--muted-foreground);
+  overflow-wrap: anywhere;
 }
 .bot-overview-footnote {
   display: flex;
@@ -567,6 +605,4 @@
 
 @media (max-width: 640px) {
   .bot-overview-scroll { padding: 14px 12px 24px; }
-  .bot-overview-row-content { flex-wrap: wrap; }
-  .bot-overview-row-action { inline-size: 100%; }
 }

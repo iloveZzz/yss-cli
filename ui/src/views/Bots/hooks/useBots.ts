@@ -1,11 +1,11 @@
 import { computed, reactive, shallowRef, watch } from 'vue'
-import { useDebounceFn } from '@vueuse/core'
+import { useDebounceFn, useEventListener } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
-import { ApiError, errorMessage } from '@/services/workbench'
+import { ApiError, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { cancelJob, getJob, terminalJob } from '@/services/workbench-platform'
 import {
   botCatalogCommand, botConversationCommand, checkBotReceipt, getBotCatalog, getBotConversation, sendBotTurn,
-  type BotCatalog, type BotConversationView, type BotDraft, type BotReference, type BotRound
+  type BotCatalog, type BotConversationView, type BotDraft, type BotOverviewSnapshot, type BotReference, type BotRound
 } from '@/services/workbench-bots'
 
 interface Editor extends Pick<BotDraft, 'reference' | 'expectedDelivery'> {
@@ -15,7 +15,10 @@ interface Editor extends Pick<BotDraft, 'reference' | 'expectedDelivery'> {
 }
 type CachedDraft = Pick<Editor, 'version' | 'text' | 'assistantId' | 'reference' | 'expectedDelivery'>
   & { selectRecipient?: boolean; reviewDraft?: boolean }
-interface Receipt { requestId: string; grantId?: string | null; assistantId?: string }
+interface Receipt {
+  requestId: string; grantId?: string | null; assistantId?: string
+  createdAt?: string; projectId?: string
+}
 
 function readLocal<T>(key: string): T | undefined {
   try { return JSON.parse(localStorage.getItem(key) ?? 'null') ?? undefined } catch { return undefined }
@@ -30,7 +33,8 @@ function writeLocal(key: string, value: unknown) {
 
 function readReceipt(key: string): Receipt | undefined {
   const saved = readLocal<Receipt | string>(key)
-  return typeof saved === 'string' ? { requestId: saved } : saved
+  if (typeof saved === 'string') return { requestId: saved }
+  return typeof saved?.requestId === 'string' ? saved : undefined
 }
 
 function definitiveRejection(error: unknown) {
@@ -48,8 +52,10 @@ export function useBots() {
   const catalogError = shallowRef('')
   const editors = reactive<Record<string, Editor>>({})
   const lastSeen = reactive(readLocal<Record<string, string>>('yss.bot.lastSeen') ?? {})
-  const receipts = reactive<Record<string, Receipt>>({})
-  const stopRequests = reactive(readLocal<Record<string, string>>('yss.bot.stops') ?? {})
+  const receiptPrefix = dshWorkbenchView.value ? 'yss.bot.dsh.receipt.' : 'yss.bot.receipt.'
+  const receipts = reactive(loadReceipts())
+  const stopKey = dshWorkbenchView.value ? 'yss.bot.dsh.stops' : 'yss.bot.stops'
+  const stopRequests = reactive(readLocal<Record<string, string>>(stopKey) ?? {})
   const inFlight = reactive(new Set<string>())
   const profileOwner = computed(() => catalog.value?.catalog.assistants.find(item => item.id === view.value?.conversation.ownerId))
   const channelOwner = computed(() => catalog.value?.catalog.channels.find(item => item.id === view.value?.conversation.ownerId))
@@ -63,13 +69,21 @@ export function useBots() {
     if (!channelOwner.value.settings.memberIds.includes(named)) return undefined
     return catalog.value?.catalog.assistants.find(bot => bot.id === named && !bot.archived)
   })
-  const hasReceipt = computed(() => !!receipts[selected.value])
+  const pendingRequestId = computed(() => receipts[selected.value]?.requestId)
+  const hasReceipt = computed(() => !!pendingRequestId.value)
   const runtime = computed(() => view.value?.conversation.runtime ?? recipient.value?.settings.runtime)
   const operation = shallowRef(false)
   let catalogRequest = 0
 
   const localDraftKey = (id: string) => 'yss.bot.draft.' + id
-  const receiptKey = (id: string) => 'yss.bot.receipt.' + id
+  const receiptKey = (id: string) => receiptPrefix + id
+  useEventListener(window, 'storage', (event) => {
+    if (event.storageArea !== localStorage || !event.key?.startsWith(receiptPrefix)) return
+    const id = event.key.slice(receiptPrefix.length)
+    const receipt = readReceipt(event.key)
+    if (receipt) receipts[id] = receipt
+    else delete receipts[id]
+  })
   function cacheDraft(id: string, draft: Editor) {
     writeLocal(localDraftKey(id), {
       version: draft.version, text: draft.text, assistantId: draft.assistantId,
@@ -103,6 +117,8 @@ export function useBots() {
 
   function applyView(id: string, data: BotConversationView) {
     if (data.conversation.id !== id) return
+    const pending = receipts[id] ?? readReceipt(receiptKey(id))
+    if (pending && data.rounds.some(round => round.requestId === pending.requestId)) forgetReceipt(id, pending.requestId)
     if (data.rounds.some(round => round.id === stopRequests[id] && terminalJob(round.status))) finishStop(id)
     if (selected.value === id) {
       view.value = data
@@ -312,18 +328,38 @@ export function useBots() {
     finally { inFlight.delete(id) }
   }
 
-  function pendingReceipts() {
-    const pending = { ...receipts }
+  function loadReceipts() {
+    const pending: Record<string, Receipt> = {}
     try {
       for (let index = 0; index < localStorage.length; index++) {
         const key = localStorage.key(index)
-        if (key?.startsWith('yss.bot.receipt.')) {
+        if (key?.startsWith(receiptPrefix)) {
           const receipt = readReceipt(key)
-          if (receipt) pending[key.slice('yss.bot.receipt.'.length)] = receipt
+          if (receipt) pending[key.slice(receiptPrefix.length)] = receipt
         }
       }
     } catch { /* Current session receipts remain available. */ }
     return pending
+  }
+
+  function pendingReceipts() { return { ...receipts } }
+
+  async function reconcileOverviewReceipts(snapshot: BotOverviewSnapshot, signal: AbortSignal) {
+    const pending = Object.entries(receipts)
+    if (!pending.length) return
+    const knownRequests = new Set(snapshot.items.flatMap(({ target }) => target.kind === 'conversation' && target.requestId
+      ? [`${target.conversationId}:${target.requestId}`] : []))
+    const projects = new Set(snapshot.projects.map(row => row.id))
+    await Promise.allSettled(pending.map(async ([id, { requestId, projectId }]) => {
+      if (inFlight.has(id) || (projectId && !projects.has(projectId))) return
+      if (!knownRequests.has(`${id}:${requestId}`)) {
+        const result = await checkBotReceipt(id, requestId, { signal, priority: 'low' })
+        if (result.state !== 'accepted') return
+      }
+      if (signal.aborted || inFlight.has(id) || receipts[id]?.requestId !== requestId) return
+      if (selected.value === id) await open(id, signal)
+      else forgetReceipt(id, requestId)
+    }))
   }
 
   async function send() {
@@ -337,7 +373,10 @@ export function useBots() {
       const conv = view.value?.conversation
       const bot = recipient.value
       if (!record || !conv || !bot || conv.id !== id || conv.archived || record.changes !== record.saved) return
-      pending = { requestId: crypto.randomUUID(), grantId: conv.grant?.id ?? null, assistantId: bot.id }
+      pending = {
+        requestId: crypto.randomUUID(), grantId: conv.grant?.id ?? null, assistantId: bot.id,
+        createdAt: new Date().toISOString(), projectId: conv.checkout?.projectId,
+      }
       rememberReceipt(id, pending)
       const job = await sendBotTurn(id, {
         requestId: pending.requestId, prompt: record.text, assistantId: bot.id, version: conv.version, draftVersion: record.version,
@@ -364,7 +403,7 @@ export function useBots() {
     if (!job || job.status === 'stopping' || inFlight.has(job.bot.conversationId)) return
     inFlight.add(job.bot.conversationId)
     stopRequests[job.bot.conversationId] = job.id
-    writeLocal('yss.bot.stops', stopRequests)
+    writeLocal(stopKey, stopRequests)
     try {
       const updated = await cancelJob(job.id)
       updateRound({ ...job, ...updated })
@@ -373,7 +412,7 @@ export function useBots() {
   }
   function finishStop(id: string) {
     delete stopRequests[id]
-    writeLocal('yss.bot.stops', stopRequests)
+    writeLocal(stopKey, stopRequests)
   }
   async function verifyStop() {
     const id = selected.value
@@ -403,7 +442,7 @@ export function useBots() {
     }
     delete lastSeen[owner]
     writeLocal('yss.bot.lastSeen', lastSeen)
-    writeLocal('yss.bot.stops', stopRequests)
+    writeLocal(stopKey, stopRequests)
     if (ids.includes(readLocal<string>('yss.bot.lastConversation') ?? '')) {
       writeLocal('yss.bot.lastConversation', undefined)
     }
@@ -460,5 +499,6 @@ export function useBots() {
   void refreshCatalog()
   return { catalog, selected, view, editor, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,
     profileOwner, channelOwner, choose, openOverview, refreshCatalog, open, changeCatalog, changeConversation, changeDraft, saveDraft,
-    send, stop, verifyStop, stopRequests, verifyReceipt, updateRound, pendingReceipts, rememberReceipt, changeTaskDetails }
+    send, stop, verifyStop, stopRequests, verifyReceipt, updateRound, pendingReceipts, pendingRequestId, reconcileOverviewReceipts,
+    rememberReceipt, changeTaskDetails }
 }
