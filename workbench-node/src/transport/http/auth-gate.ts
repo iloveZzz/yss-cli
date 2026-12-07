@@ -11,7 +11,7 @@ const SECURITY_CSP = [
 ].join('; ')
 
 const OWNER_ONLY_PATH = /^\/(dsh-view\/(grant|take|close|notices|draft-links)|local-view\/(grant|take)|spec-review|dsh-proposal)$/
-const LOCAL_ADMIN_PATH = /^\/(backups|restore-preview|restore|storage\/maintain|jobs\/[A-Za-z0-9_.:-]+\/resolve-recovery)$/
+const LOCAL_ADMIN_PATH = /^\/(backups|restore-preview|restore|storage\/maintain|jobs\/recovery-required|jobs\/[A-Za-z0-9_.:-]+\/resolve-recovery)$/
 
 const DSH_READONLY_EXACT_PATHS = new Set([
   '/snapshot',
