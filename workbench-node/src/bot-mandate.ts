@@ -2003,15 +2003,38 @@ export class BotMandateService {
       cycle.lastKnownTreeDigest = latestTreeDigest
 
       const passingForLatest = new Map<string, string>()
+      const failedForLatest = new Map<string, StoredMandateCycle['credentials'][number]>()
       for (const rec of cycle.credentials) {
         // Only unfiltered (full) verifier passes satisfy required full-suite freeze gates (FR-02.1 / AC-02).
-        if (rec.status === 'passed' && !rec.filterTarget && rec.worktreeDigestAfter === latestTreeDigest) {
-          passingForLatest.set(rec.verifierId, rec.id)
+        if (!rec.filterTarget && rec.worktreeDigestAfter === latestTreeDigest) {
+          if (rec.status === 'passed') {
+            passingForLatest.set(rec.verifierId, rec.id)
+            failedForLatest.delete(rec.verifierId)
+          } else {
+            failedForLatest.set(rec.verifierId, rec)
+          }
         }
       }
 
-      const missingRequired = mandate.verifiers.required.filter(v => !passingForLatest.has(v.id))
       const failedFeedback: string[] = []
+      for (const reqVerifier of mandate.verifiers.required) {
+        const failedRec = failedForLatest.get(reqVerifier.id)
+        if (failedRec && !passingForLatest.has(reqVerifier.id)) {
+          let detail = ''
+          try {
+            const { credential, logText } = this.verifiers.getCredential(failedRec.id)
+            detail = `，exitCode=${credential.exitCode ?? 'null'}）：\n${logText.slice(-4000)}`
+          } catch {
+            detail = '）'
+          }
+          failedFeedback.push(`- 验证项 ${reqVerifier.id}（${failedRec.status}${detail}`)
+        }
+      }
+
+      // Skip backfill if a required verifier already failed on this exact worktree digest (avoid double-counting same-error circuit breaker).
+      const missingRequired = failedFeedback.length > 0
+        ? []
+        : mandate.verifiers.required.filter(v => !passingForLatest.has(v.id))
 
       for (const reqVerifier of missingRequired) {
         if (controller.signal.aborted) return
