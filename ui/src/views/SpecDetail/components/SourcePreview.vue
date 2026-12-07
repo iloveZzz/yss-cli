@@ -8,7 +8,7 @@ import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingRegion from '@/components/LoadingRegion.vue'
 import { BookOpen, CodeXml, FileText, Search } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, shallowRef, useId, useTemplateRef, watch } from 'vue'
-import { useEventListener, useResizeObserver } from '@vueuse/core'
+import { useEventListener, usePreferredReducedMotion, useResizeObserver } from '@vueuse/core'
 import { Button } from '@/components/ui/button'
 import {
   loadSource,
@@ -83,6 +83,7 @@ const activeOutlineHeading = computed(() => currentHeading.value || headings.val
 const scrollport = computed(() => props.scrollContainer ??
   (props.embedded ? article.value?.closest<HTMLElement>('.resource-body') : null))
 const scrollTarget = computed(() => scrollport.value ?? window)
+const preferredMotion = usePreferredReducedMotion()
 const tables = shallowRef<HTMLElement[]>([])
 const tableResizeTargets = computed(() => tables.value.flatMap((region) => [region, region.querySelector('table')]))
 
@@ -111,36 +112,95 @@ watch([article, html], ([root]) => {
 
 let scrollTimer: ReturnType<typeof setTimeout> | undefined
 let jumpedToScrollTop: number | undefined
+let headingJump: AbortController | undefined
 function getScrollTop() {
   return scrollport.value?.scrollTop ?? window.scrollY
 }
 function toolbarInset() {
   return toolbar.value && props.scrollContainer?.contains(toolbar.value) ? toolbar.value.offsetHeight : 0
 }
+function updateReadingPosition() {
+  if (!props.active || !article.value?.getClientRects().length || headingJump) return
+  if (getScrollTop() === jumpedToScrollTop) return
+  jumpedToScrollTop = undefined
+  const readingLine = (scrollport.value?.getBoundingClientRect().top ?? 0)
+    + (props.scrollContainer ? toolbarInset() + 30 : 80)
+  if (article.value.getBoundingClientRect().top > readingLine && !currentHeading.value) return
+  const current = headings.value.findLast(({ element }) => element.getBoundingClientRect().top <= readingLine)
+    ?? headings.value[0]
+  if (current && current.id !== currentHeading.value) {
+    currentHeading.value = current.id
+    emit('position', current.id)
+  }
+}
 useEventListener(
   scrollTarget,
   'scroll',
   () => {
     clearTimeout(scrollTimer)
-    if (!props.active || !article.value || !headings.value.length) return
-    scrollTimer = setTimeout(() => {
-      if (!props.active || !article.value?.getClientRects().length) return
-      if (getScrollTop() === jumpedToScrollTop) return
-      jumpedToScrollTop = undefined
-      const readingLine = (scrollport.value?.getBoundingClientRect().top ?? 0)
-        + (props.scrollContainer ? toolbarInset() + 30 : 80)
-      if (article.value.getBoundingClientRect().top > readingLine && !currentHeading.value) return
-      const current = headings.value.findLast(({ element }) => element.getBoundingClientRect().top <= readingLine)
-        ?? headings.value[0]
-      if (current && current.id !== currentHeading.value) {
-        currentHeading.value = current.id
-        emit('position', current.id)
-      }
-    }, 220)
+    if (!props.active || !article.value || !headings.value.length || headingJump) return
+    scrollTimer = setTimeout(updateReadingPosition, 220)
   },
   { passive: true }
 )
-onBeforeUnmount(() => clearTimeout(scrollTimer))
+function cancelHeadingJump() {
+  headingJump?.abort()
+  headingJump = undefined
+}
+watch([documentKey, () => props.active, mode, html], cancelHeadingJump, { flush: 'sync' })
+onBeforeUnmount(() => {
+  clearTimeout(scrollTimer)
+  cancelHeadingJump()
+})
+
+function waitForScrollEnd(events: EventTarget, arrived: () => boolean, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    let idle: ReturnType<typeof setTimeout>
+    function finish() {
+      clearTimeout(idle)
+      events.removeEventListener('scrollend', onEnd)
+      events.removeEventListener('scroll', waitForIdle)
+      signal.removeEventListener('abort', finish)
+      resolve()
+    }
+    function onEnd() {
+      if (arrived()) finish()
+    }
+    function waitForIdle() {
+      clearTimeout(idle)
+      idle = setTimeout(finish, 120)
+    }
+    events.addEventListener('scrollend', onEnd)
+    events.addEventListener('scroll', waitForIdle, { passive: true })
+    signal.addEventListener('abort', finish, { once: true })
+    waitForIdle()
+  })
+}
+
+async function smoothlyRevealHeading(element: HTMLElement, signal: AbortSignal) {
+  const pane = scrollport.value
+  const scroller = pane ?? document.scrollingElement ?? document.documentElement
+  const inset = props.scrollContainer ? toolbarInset() + 12
+    : (Number.parseFloat(getComputedStyle(element).scrollMarginBlockStart) || 0)
+      + (Number.parseFloat(getComputedStyle(scroller).scrollPaddingBlockStart) || 0)
+  const paneStart = pane ? pane.getBoundingClientRect().top + pane.clientTop : 0
+  const offset = element.getBoundingClientRect().top - paneStart - inset
+  const top = Math.max(0, Math.min(scroller.scrollTop + offset, scroller.scrollHeight - scroller.clientHeight))
+  const arrived = () => Math.abs(scroller.scrollTop - top) <= 1
+  if (arrived()) return true
+
+  const stop = () => scroller.scrollTo({ top: scroller.scrollTop, behavior: 'instant' })
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    const completion: unknown = scroller.scrollTo({ top, behavior: 'smooth' })
+    if (completion instanceof Promise) await completion
+    if (!arrived() && !signal.aborted) await waitForScrollEnd(pane ?? document, arrived, signal)
+    return arrived()
+  } finally {
+    signal.removeEventListener('abort', stop)
+  }
+}
+
 function revealInReader(element: HTMLElement, block: ScrollLogicalPosition) {
   const pane = props.scrollContainer
   if (pane) {
@@ -150,12 +210,17 @@ function revealInReader(element: HTMLElement, block: ScrollLogicalPosition) {
     element.scrollIntoView({ block, inline: 'nearest', behavior: 'instant' })
   }
 }
-async function scrollFragment(fragment?: string, signal?: AbortSignal) {
-  const document = documentKey.value
-  const canScroll = () => !signal?.aborted && props.active && mode.value === 'preview' && documentKey.value === document
+async function scrollFragment(fragment?: string, { signal, animate = false }: {
+  signal?: AbortSignal
+  animate?: boolean
+} = {}) {
+  const key = documentKey.value
+  const canScroll = () => !signal?.aborted && props.active && mode.value === 'preview' && documentKey.value === key
   if (!fragment || !canScroll()) return false
+  linkError.value = ''
   await nextTick()
   if (!canScroll() || !article.value?.getClientRects().length) return false
+  cancelHeadingJump()
   const target = headings.value.find((heading) => heading.id === fragment)?.element
   if (!target) {
     linkError.value = `已打开文档，但没有找到章节“${fragment}”。`
@@ -166,13 +231,28 @@ async function scrollFragment(fragment?: string, signal?: AbortSignal) {
     }
     return false
   }
-  linkError.value = ''
   clearTimeout(scrollTimer)
+  const previousFocus = document.activeElement
+  if (animate && preferredMotion.value === 'no-preference') {
+    const jump = new AbortController()
+    headingJump = jump
+    const arrived = await smoothlyRevealHeading(target, jump.signal)
+    if (headingJump !== jump) return false
+    headingJump = undefined
+    if (!canScroll() || !target.isConnected) return false
+    if (!arrived) {
+      updateReadingPosition()
+      return false
+    }
+  } else {
+    revealInReader(target, 'start')
+  }
   currentHeading.value = fragment
-  target.tabIndex = -1
-  revealInReader(target, 'start')
   jumpedToScrollTop = getScrollTop()
-  target.focus({ preventScroll: true })
+  if (document.activeElement === previousFocus || document.activeElement === document.body) {
+    target.tabIndex = -1
+    target.focus({ preventScroll: true })
+  }
   reveal(target)
   return true
 }
@@ -181,7 +261,7 @@ async function jumpToHeading(fragment: string) {
     mode.value = 'preview'
     await nextTick()
   }
-  if (await scrollFragment(fragment)) emit('position', fragment)
+  if (await scrollFragment(fragment, { animate: true })) emit('position', fragment)
 }
 defineExpose({ jumpToHeading })
 watch(
@@ -223,7 +303,7 @@ watch(
         displayedVersion = version
         source.value = next
         if (changedDocument || props.fragment !== currentHeading.value)
-          await scrollFragment(props.fragment, controller.signal)
+          await scrollFragment(props.fragment, { signal: controller.signal })
       }
     } catch (e) {
       if (!controller.signal.aborted) error.value = errorMessage(e)

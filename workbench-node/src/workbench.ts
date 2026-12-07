@@ -4,8 +4,11 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { artifactFile, materialDigest, saveSnapshot, type CapturedFile } from './local-artifacts.js'
 import { checkQuestionResponse, contentQuestion, questionAction, questionView } from './local-questions.js'
-import { inside, missing, readLocal } from './paths.js'
+import { inside, missing, projectFile, readLocal } from './paths.js'
 import { digest, identifier, sha256, WorkbenchError } from './protocol.js'
+import {
+  builtPrototypePath, isPrototypeAsset, prototypeDigest, readPrototype, readPrototypeFile, resolvePrototypeEntry,
+} from './prototype-files.js'
 import { lifecycleStages, workStatuses } from './spec-reads.js'
 import { newId, parseJson, type ModelRow, type WorkbenchStore } from './store.js'
 
@@ -115,18 +118,7 @@ export function getRoot(project: ModelRow): string {
   return root
 }
 
-export function projectFile(root: string, relative: string): string {
-  if (relative.includes('\\') || relative.includes(':') || relative.includes('\0') ||
-      relative.split('/').some(part => part === '' || part === '.' || part === '..' || part.toLowerCase() === '.git')) {
-    throw new WorkbenchError('UNSAFE_PATH', '工作台文件须在已登记工程内。')
-  }
-  const path = resolve(root, relative)
-  const canonical = realpathSync(path)
-  if (!inside(root, canonical) || canonical !== path) {
-    throw new WorkbenchError('UNSAFE_PATH', '文件路径越界或发生改变。')
-  }
-  return path
-}
+export { projectFile } from './paths.js'
 
 function markdown(root: string, relative: string) {
   if (!['.md', '.markdown'].includes(extname(relative).toLowerCase())) {
@@ -257,12 +249,64 @@ export class Workbench {
     return { specId: id, sourcePath, text, digest: sha256(bytes), readAt: new Date().toISOString() }
   }
 
-  private resolvedResources(spec: ModelRow, metadata: ReturnType<typeof specMetadata>) {
+  private resolvedResources(spec: ModelRow, metadata: ReturnType<typeof specMetadata>, root?: string) {
     const knownTargets = new Set(z.array(z.string()).parse(spec.sourceResourceTargets ?? []))
     const personal = z.array(resource).parse(spec.resources ?? [])
       .filter(record => !knownTargets.has(`${record.targetType}:${record.target}`))
-    return new Map([...personal, ...(metadata?.resources ?? [])]
-      .map(record => [`${record.targetType}:${record.target}`, record]))
+    const declared = metadata ? metadata.resources ?? [] : z.array(resource).parse(spec.inferredResources ?? [])
+    const resolved = new Map<string, z.infer<typeof resource>>()
+    for (const record of [...personal, ...declared]) {
+      let target = record.target
+      if (root && record.targetType === 'local' && record.kind === 'prototype' && builtPrototypePath(target)) {
+        try { target = resolvePrototypeEntry(root, target).path } catch { /* Preserve the link and report its health. */ }
+      }
+      resolved.set(`${record.targetType}:${target}`, { ...record, target })
+    }
+    const sourcePath = String(spec.sourcePath)
+    const conventional = sourcePath.match(/(?:^|\/)([^/]+)\/\1-spec\.md$/)
+    if (root && conventional) {
+      const key = conventional[1]
+      if (![...resolved.values()].some(record => record.kind === 'interaction')) {
+        const target = sourcePath.slice(0, -'-spec.md'.length) + '-interaction.md'
+        try {
+          if (!resolved.has('local:' + target) && !specMetadata(markdown(root, target).text)) {
+            resolved.set('local:' + target, { kind: 'interaction', targetType: 'local', target, label: '交互说明' })
+          }
+        } catch { /* An optional convention does not register an absent or invalid document. */ }
+      }
+      if (![...resolved.values()].some(record => record.kind === 'prototype')) {
+        const directory = `prototypes/${key}`
+        const source = directory + '/index.html'
+        try {
+          const { path: target } = resolvePrototypeEntry(root, directory + '/dist/index.html')
+          if (!resolved.has('local:' + target)) {
+            resolved.set('local:' + target, { kind: 'prototype', targetType: 'local', target, label: '高保真交互原型' })
+          }
+        } catch {
+          try {
+            if (!resolved.has('local:' + source) && lstatSync(projectFile(root, source)).isFile()) {
+              resolved.set('local:' + source, { kind: 'prototype', targetType: 'local', target: source, label: '高保真交互原型' })
+            }
+          } catch { /* There is no conventional prototype entry. */ }
+        }
+      }
+    }
+    return resolved
+  }
+
+  previewPrototype(id: string, requested: string) {
+    const spec = this.spec(id)
+    const root = getRoot(this.project(String(spec.projectId)))
+    if (inside(root, this.store.directory)) throw new WorkbenchError('UNSAFE_PATH', '工程包含工作台数据目录。', 403)
+    const source = markdown(root, String(spec.sourcePath))
+    const resources = this.resolvedResources(spec, specMetadata(source.text), root)
+    const linked = (path: string) => resources.get('local:' + path)?.kind === 'prototype'
+    if (linked(requested)) return readPrototype(root, requested)
+    const built = builtPrototypePath(requested)
+    if (built && linked(built) && resolvePrototypeEntry(root, requested).path === built) {
+      return readPrototype(root, built)
+    }
+    throw notFound('只能预览此规格已关联的本地原型。')
   }
 
   latestArtifactFile(spec: ModelRow, root: string, path: string) {
@@ -270,12 +314,20 @@ export class Workbench {
     const sourcePath = String(spec.sourcePath)
     const source = markdown(root, sourcePath)
     if (path === sourcePath) return artifactFile(path, source.digest, 'spec', Buffer.from(source.text, 'utf8'))
-    const registered = this.resolvedResources(spec, specMetadata(source.text)).get(`local:${path}`)
-    if (!registered || registered.kind === 'prototype') {
-      throw new WorkbenchError('NOT_FOUND', '当前规格没有可直接读取的关联文件。', 404)
+    const resources = this.resolvedResources(spec, specMetadata(source.text), root)
+    const registered = resources.get('local:' + path)
+    if (registered && registered.kind !== 'prototype') {
+      const bytes = readLocal(projectFile(root, path), 16 * 1024 * 1024)
+      return artifactFile(path, sha256(bytes), registered.kind, bytes)
     }
-    const bytes = readLocal(projectFile(root, path), 16 * 1024 * 1024)
-    return artifactFile(path, sha256(bytes), registered.kind, bytes)
+    for (const record of resources.values()) {
+      if (record.kind !== 'prototype' || record.targetType !== 'local') continue
+      const { path: entry } = resolvePrototypeEntry(root, record.target)
+      if (!isPrototypeAsset(entry, path)) continue
+      const bytes = readPrototypeFile(root, path)
+      return artifactFile(path, sha256(bytes), 'prototype', bytes)
+    }
+    throw notFound('当前规格没有可直接读取的关联文件。')
   }
 
   captureVersion(spec: ModelRow, root: string) {
@@ -289,36 +341,49 @@ export class Workbench {
         this.store.extensionById('specMaterialReview', String(spec.id))) {
       throw new WorkbenchError('NOT_READY', '此候选尚无法核对该规格的现行采用版本。', 409)
     }
-    const conventional = sourcePath.match(/(?:^|\/)([^/]+)\/\1-spec\.md$/)
-    if (conventional) {
-      const key = conventional[1]
-      for (const path of [
-        `${sourcePath.slice(0, sourcePath.lastIndexOf('/'))}/${key}-interaction.md`,
-        `prototypes/${key}/dist/index.html`, `prototypes/${key}/index.html`,
-      ]) {
-        try {
-          lstatSync(resolve(root, path))
-          throw new WorkbenchError('NOT_READY', '此候选尚无法复核自动关联的交互或原型。', 409)
-        } catch (error) {
-          if (!missing(error)) throw error
-        }
-      }
-    }
     const primary = Buffer.from(source.text, 'utf8')
-    const files: CapturedFile[] = [artifactFile(sourcePath, source.digest, 'spec', primary)]
+    const files = new Map([[sourcePath, artifactFile(sourcePath, source.digest, 'spec', primary)]])
+    const inputs = [{ path: sourcePath, sha256: source.digest }]
     let totalBytes = primary.length
-    for (const item of this.resolvedResources(spec, meta).values()) {
-      if (item.targetType !== 'local' || item.kind === 'prototype' || item.target === sourcePath) {
-        throw new WorkbenchError('NOT_READY', '此候选尚无法复核关联原型或外部资料。', 409)
+    const maxBytes = 48 * 1024 * 1024
+    for (const item of this.resolvedResources(spec, meta, root).values()) {
+      if (item.targetType !== 'local') {
+        throw new WorkbenchError('NOT_READY', `${item.label}：外部资料需要关联本地快照。`, 409)
       }
-      const bytes = readLocal(projectFile(root, item.target), 16 * 1024 * 1024)
-      totalBytes += bytes.length
-      if (totalBytes > 48 * 1024 * 1024)
-        throw new WorkbenchError('INVALID_INPUT', '规格材料超过可保存的范围。', 413)
-      files.push(artifactFile(item.target, sha256(bytes), item.kind, bytes))
+      if (item.target === sourcePath) {
+        throw new WorkbenchError('NOT_READY', `${item.label}：主规格已纳入本轮确认范围。`, 409)
+      }
+      try {
+        let captured: CapturedFile[]
+        if (item.kind === 'prototype') {
+          const bundle = readPrototype(root, item.target, maxBytes)
+          captured = [...bundle.files].map(([path, bytes]) => artifactFile(path, sha256(bytes), item.kind, bytes))
+          inputs.push({ path: bundle.entry, sha256: prototypeDigest(captured) })
+        } else {
+          const bytes = readLocal(projectFile(root, item.target), 16 * 1024 * 1024)
+          captured = [artifactFile(item.target, sha256(bytes), item.kind, bytes)]
+          inputs.push(captured[0])
+        }
+        for (const file of captured) {
+          const prior = files.get(file.path)
+          if (prior && prior.sha256 !== file.sha256) {
+            throw new WorkbenchError('CONCURRENT_CHANGE', '材料在读取时发生变化，请重新读取。', 409)
+          }
+          if (prior?.kind === 'prototype') continue
+          if (!prior) totalBytes += file.size
+          if (totalBytes > maxBytes) throw new WorkbenchError('INVALID_INPUT', '规格材料超过可保存的范围。', 413)
+          files.set(file.path, file)
+        }
+      } catch (cause) {
+        if (cause instanceof WorkbenchError) {
+          throw new WorkbenchError(cause.code, `${item.label}：${cause.message}`, cause.status)
+        }
+        const reason = missing(cause) ? '关联文件缺失。' : '关联文件不可读。'
+        throw new WorkbenchError('NOT_READY', `${item.label}：${reason}`, 409)
+      }
     }
-    files.sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)))
-    return { scope: meta.scope, digest: materialDigest(meta.scope, files), files }
+    const byPath = (left: { path: string }, right: { path: string }) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path))
+    return { scope: meta.scope, digest: materialDigest(meta.scope, inputs.sort(byPath)), files: [...files.values()].sort(byPath) }
   }
 
   adoptedVersion(spec: ModelRow, root: string): string {
@@ -347,7 +412,6 @@ export class Workbench {
   specView(record: ModelRow, confirmations: ModelRow[]) {
     const historical = confirmations.filter(item => item.specId === record.id)
     const responses = this.store.questionResponses(String(record.id))
-    const storedResources = z.array(resource).safeParse(record.resources ?? [])
     let sourceHealth = 'available'
     let sourceMessage: string | null = null
     let sourceModifiedAt: string | null = null
@@ -356,7 +420,7 @@ export class Workbench {
     let scope = ''
     let status = 'unmarked'
     let metadataError: string | null = null
-    let declared: z.infer<typeof resource>[] = []
+    let meta: ReturnType<typeof specMetadata>
     let questions: ReturnType<typeof questionView>[] = []
     let currentDigest: string | null = null
     let root: string | undefined
@@ -367,19 +431,21 @@ export class Workbench {
       const block = source.text.match(metadataBlock)
       if (block) {
         try {
-          const meta = metadata.parse(parseJson(block[1]))
+          meta = metadata.parse(parseJson(block[1]))
           scope = meta.scope
-          status = meta.contentStatus ?? 'unmarked'
-          declared = meta.resources ?? []
+          status = meta.contentStatus ? 'draft' : 'unmarked'
           questions = (meta.questions ?? []).map(question => questionView(question, responses))
-          if (status === 'ready') {
+          if (meta.contentStatus === 'ready') {
             try {
               const captured = this.captureVersion(record, root)
               currentDigest = captured.digest
               const adopted = historical.at(-1)
-              if (adopted?.artifactDigest === currentDigest && adopted.scope === scope) status = 'confirmed'
-              canConfirm = status !== 'confirmed' && record.active === true &&
-                this.project(String(record.projectId)).active === true
+              if (adopted?.artifactDigest === currentDigest && adopted.scope === scope) {
+                status = 'confirmed'
+              } else if (record.active === true && this.project(String(record.projectId)).active === true) {
+                status = 'ready'
+                canConfirm = true
+              }
             } catch (cause) {
               blockers.push(cause instanceof WorkbenchError ? cause.message : '当前来源或关联材料的采用状态待核对。')
             }
@@ -392,23 +458,31 @@ export class Workbench {
       sourceHealth = missing(error) ? 'missing' : 'unreadable'
       sourceMessage = '规格来源不可读，已保存的登记和历史仍可查看。'
     }
-    const resources = new Map([...declared, ...(storedResources.success ? storedResources.data : [])]
-      .map(record => [record.target, record]))
+    const availableRoot = root && !inside(root, this.store.directory) ? root : undefined
+    const resources = Array.from(this.resolvedResources(record, meta, availableRoot).values(), record => {
+      if (record.targetType === 'web') return { record, health: 'external', message: null }
+      try {
+        if (!availableRoot) throw new Error()
+        if (record.kind === 'prototype') resolvePrototypeEntry(availableRoot, record.target)
+        else if (!lstatSync(projectFile(availableRoot, record.target)).isFile()) throw new Error()
+        return { record, health: 'available', message: null }
+      } catch (cause) {
+        const health = missing(cause) ? 'missing'
+          : cause instanceof WorkbenchError && cause.code === 'UNSUPPORTED_FORMAT' ? 'unsupported' : 'unreadable'
+        return { record, health, message: cause instanceof WorkbenchError ? cause.message : '关联文件待核对。' }
+      }
+    })
+    const problem = resources.find(item => item.health !== 'available' && item.health !== 'external')
+    const sourceFailure = sourceMessage ?? metadataError
+    const sourceProblem = sourceFailure
+      ? { message: sourceFailure }
+      : problem ? { message: problem.message!, resourcePath: problem.record.target } : undefined
     return {
-      record, sourceHealth, sourceMessage, sourceModifiedAt, progress: null,
-      resources: Array.from(resources.values(), record => {
-        if (record.targetType === 'web') return { record, health: 'external', message: null }
-        try {
-          if (!root || !lstatSync(projectFile(root, record.target)).isFile()) throw new Error()
-          return { record, health: 'available', message: null }
-        } catch {
-          return { record, health: 'unreadable', message: '关联文件待核对。' }
-        }
-      }),
+      record, sourceHealth, sourceMessage, sourceProblem, sourceModifiedAt, resources, progress: null,
       content: {
         status, scope, metadataError, questions, artifactDigest: currentDigest, confirmations: historical,
-        confirmedVersion: historical.at(-1), canConfirm, blockers,
-        needsReconfirmation: historical.length > 0 && status !== 'confirmed',
+        observedArtifactDigest: currentDigest, confirmedVersion: historical.at(-1), canConfirm, blockers,
+        needsReconfirmation: historical.length > 0 && canConfirm,
       },
     }
   }

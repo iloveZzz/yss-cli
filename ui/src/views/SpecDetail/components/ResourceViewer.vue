@@ -126,8 +126,8 @@ function frameLoaded(event: Event) {
         <LoadingSkeleton v-if="previewLoading" variant="detail" :rows="4" label="正在加载原型…" class="preview-status" />
         <div v-if="error" class="preview-status">
           <Alert role="alert" class="notice warning">
-            {{ error }}
-            <Button variant="outline" :disabled="loading" @click="retry++">重新读取</Button>
+            <p>{{ error }}</p>
+            <Button variant="outline" class="w-fit" :disabled="loading" @click="retry++">重新读取</Button>
           </Alert>
         </div>
         <iframe

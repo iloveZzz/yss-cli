@@ -12,10 +12,10 @@ async function tool(name: 'git' | 'gh' | 'glab', signal: AbortSignal) {
     : { name, available: false, path, message: '无法核对本机工具版本。' }
 }
 
-export async function localSystem(store: WorkbenchStore, version: string, signal: AbortSignal) {
+export async function localSystem(store: WorkbenchStore, version: string, signal: AbortSignal, force = false) {
   const [tools, piProbe] = await Promise.all([
     Promise.all([tool('git', signal), tool('gh', signal), tool('glab', signal)]),
-    probePi(store.directory),
+    probePi(store.directory, { force }),
   ])
   const { databaseBytes, storage } = store.storageUsage()
   return {

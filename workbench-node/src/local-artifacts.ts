@@ -1,6 +1,7 @@
 import { extname } from 'node:path'
 import { z } from 'zod'
 import { digest, identifier, sha256, WorkbenchError } from './protocol.js'
+import { isPrototypeAsset, maxPrototypeBytes, prototypeMime, type PrototypeBundle } from './prototype-files.js'
 import type { ModelRow, WorkbenchStore } from './store.js'
 
 const mimeTypes: Record<string, string> = {
@@ -25,7 +26,7 @@ const currentFileRequest = recordedFileRequest.extend({
 })
 
 export function artifactFile(path: string, sha256: string, kind: string, bytes: Buffer): CapturedFile {
-  const mime = mimeTypes[extname(path).toLowerCase()] ?? 'application/octet-stream'
+  const mime = mimeTypes[extname(path).toLowerCase()] ?? prototypeMime(path) ?? 'application/octet-stream'
   return { path, sha256, kind, size: bytes.length, mime, bytes }
 }
 
@@ -67,6 +68,21 @@ export function historicalArtifactFile(store: WorkbenchStore, id: string, query:
   const saved = manifest(store, id).snapshot?.files.find(file => file.path === path)
   if (!saved) throw new WorkbenchError('NOT_FOUND', '历史版本未留存该文件。', 404)
   return artifactFile(saved.path, saved.sha256, saved.kind, Buffer.from(store.readArtifactBlob(saved.sha256, saved.size)))
+}
+
+export function historicalPrototype(store: WorkbenchStore, id: string, entry: string): PrototypeBundle {
+  const saved = manifest(store, id).snapshot?.files ?? []
+  const files = saved.filter(file => file.kind === 'prototype' && isPrototypeAsset(entry, file.path))
+  if (prototypeMime(entry) !== 'text/html' || !files.some(file => file.path === entry)) {
+    throw new WorkbenchError('NOT_FOUND', '历史版本未留存此原型入口。', 404)
+  }
+  if (files.reduce((total, file) => total + file.size, 0) > maxPrototypeBytes) {
+    throw new WorkbenchError('INVALID_INPUT', '历史原型超过可预览的范围。', 413)
+  }
+  return {
+    entry,
+    files: new Map(files.map(file => [file.path, Buffer.from(store.readArtifactBlob(file.sha256, file.size))])),
+  }
 }
 
 export function currentArtifactFile(query: unknown, capture: () => Capture, latest: (path: string) => CapturedFile) {

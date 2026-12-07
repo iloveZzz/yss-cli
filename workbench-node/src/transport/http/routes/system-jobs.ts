@@ -1,5 +1,6 @@
 import type { Express } from 'express'
 import { z } from 'zod'
+import type { EngineeringService } from '../../../engineering.js'
 import { loadJobPreview, setJobVisibility } from '../../../job-preview.js'
 import { jobCursor, localActivities, localActivity } from '../../../local-activities.js'
 import { localHistory } from '../../../local-records.js'
@@ -13,7 +14,9 @@ const storagePreviewSchema = z.discriminatedUnion('action', [
   wireObject({ action: z.literal('archive'), before: z.iso.date() }),
 ])
 
-export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext): void {
+const engineeringInspection = wireObject({ root: z.string().min(1).max(4096) })
+
+export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, engineering: EngineeringService): void {
   app.get('/api/snapshot', (_request, response) => response.json(ctx.workbench.snapshot()))
   app.get('/api/workbench/catalog', (_request, response) => response.json(ctx.workbench.catalog()))
   app.get('/api/workbench/overview', (request, response) => {
@@ -28,9 +31,10 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext): vo
   app.get('/api/revision', (_request, response) => response.json({ revision: ctx.store.revision() }))
   app.get('/api/history', (request, response) => response.json(localHistory(ctx.store, request.query)))
   app.get('/api/system', ctx.localRead(async (request, signal) => {
+    const force = request.query.refresh === '1'
     const [system, runtimeHealth] = await Promise.all([
-      localSystem(ctx.store, ctx.buildVersion, signal),
-      ctx.health.check(request.query.refresh === '1'),
+      localSystem(ctx.store, ctx.buildVersion, signal, force),
+      ctx.health.check(force),
     ])
     return { ...system, runtimeHealth }
   }))
@@ -38,6 +42,14 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext): vo
     const input = storagePreviewSchema.parse(request.body)
     response.json(ctx.store.storagePreview(input.action === 'archive' ? input.before : undefined))
   })
+
+  app.get('/api/engineering/catalog', ctx.localRead((_request, signal) => engineering.catalog(signal)))
+  app.post('/api/engineering/inspect', ctx.localRead((request, signal) =>
+    engineering.inspect(engineeringInspection.parse(request.body).root, signal)))
+  app.post('/api/engineering/preview', ctx.localRead((request, signal) =>
+    engineering.preview(request.body, signal, ctx.assertActive)))
+  app.post('/api/engineering/execute', ctx.localRead((request, signal) =>
+    engineering.start(request.body, signal, ctx.assertActive)))
 
   app.get('/api/workbench/jobs', (request, response) => {
     response.json(Object.keys(request.query).length ? loadJobPreview(ctx.store, request.query) : ctx.allPendingJobs())
@@ -70,6 +82,8 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext): vo
     response.json(ctx.repositories.jobs.getRequired(request.params.id, true))
   })
   app.post('/api/jobs/:id/cancel', (request, response) => {
+    const maintenance = engineering.cancel(request.params.id)
+    if (maintenance) return response.json(maintenance)
     const result = ctx.botRounds.cancelJob(request.params.id)
     ctx.bus.emit('job', { jobId: request.params.id })
     response.json(result)

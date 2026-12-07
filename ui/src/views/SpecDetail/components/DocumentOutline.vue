@@ -114,6 +114,16 @@ function select(id: string) {
   font-weight: 650;
 }
 .outline-link:focus-visible { outline-offset: -2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .outline-toggle > :last-child {
+    transition: rotate var(--workbench-motion-fast) var(--workbench-motion-ease);
+  }
+  @container spec-reader (width < 900px) {
+    .outline-open {
+      animation: workbench-fade-in var(--workbench-motion-fast) var(--workbench-motion-ease);
+    }
+  }
+}
 @container spec-reader (width >= 900px) {
   .document-outline {
     align-self: start;

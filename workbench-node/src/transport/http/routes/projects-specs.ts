@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { receiptHistory } from '../../../history.js'
 import { bindHome, importHome, listHomes } from '../../../home-maps.js'
 import {
-  confirmationDiff, currentArtifactFile, findConfirmation, historicalArtifactFile, manifest, saveSnapshot,
+  confirmationDiff, currentArtifactFile, findConfirmation, historicalArtifactFile, historicalPrototype, manifest, saveSnapshot,
   type CapturedFile,
 } from '../../../local-artifacts.js'
 import { localAdoptedSource, localIssueRound } from '../../../local-issue-lifecycle.js'
@@ -15,6 +15,7 @@ import { wireObject } from '../../../protocol/wire.js'
 import { dshProposal, specCheckout, specEdit, specReview } from '../../../spec-edit.js'
 import { getRoot } from '../../../workbench.js'
 import type { ServerContext } from '../context.js'
+import type { PrototypePreview } from '../prototype-preview.js'
 
 const nodeSpecsQuerySchema = wireObject({
   q: z.string().max(120).optional(),
@@ -25,6 +26,8 @@ const documentRequestSchema = wireObject({
   specId: identifier,
   path: z.string().min(1).max(4096),
 })
+
+const previewRequestSchema = wireObject({ target: z.string().min(1).max(4096) })
 
 const runHistoryQuerySchema = wireObject({
   requestId: identifier.optional(),
@@ -41,7 +44,7 @@ function sendArtifact(response: Response, file: CapturedFile): void {
   response.set('Content-Disposition', 'attachment').type(file.mime).send(file.bytes)
 }
 
-export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext): void {
+export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, previews: PrototypePreview): void {
   app.post('/api/register', (request, response) => {
     const revision = ctx.store.revision()
     const result = ctx.workbench.register(request.body)
@@ -174,6 +177,12 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext): 
 
   app.get('/api/specs/:id/source', (request, response) => response.json(ctx.workbench.source(identifier.parse(request.params.id))))
 
+  app.post('/api/specs/:id/preview', ctx.localRead((request, signal) => {
+    const { target } = previewRequestSchema.parse(request.body)
+    const bundle = ctx.workbench.previewPrototype(opaqueId.parse(request.params.id), target)
+    return previews.open(bundle, ctx.getSession()!.origin, signal)
+  }))
+
   app.get('/api/specs/:id/checkout', (request, response) => {
     response.json(specCheckout(ctx.workbench, opaqueId.parse(request.params.id)))
   })
@@ -253,6 +262,12 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext): 
   app.get('/api/confirmations/:id/file', (request, response) => {
     sendArtifact(response, historicalArtifactFile(ctx.store, request.params.id, request.query))
   })
+
+  app.post('/api/confirmations/:id/preview', ctx.localRead((request, signal) => {
+    const { target } = previewRequestSchema.parse(request.body)
+    const bundle = historicalPrototype(ctx.store, opaqueId.parse(request.params.id), target)
+    return previews.open(bundle, ctx.getSession()!.origin, signal)
+  }))
 
   app.get('/api/specs/:id/file', (request, response) => {
     const spec = ctx.workbench.spec(opaqueId.parse(request.params.id))

@@ -492,11 +492,12 @@ export class UnifiedQueueService {
   }
 
   /**
-   * Claim an exclusive in-process immediate-write lock on a project (manual Bot round, Spec edit, DSH proposal).
+   * Claim an exclusive in-process immediate-write lock on a project (manual Bot round, Spec edit, DSH proposal, maintenance).
    * Prevents UnifiedQueue from dispatching a queued Mandate/write on the same project while the immediate write runs.
    */
   async acquireImmediateWrite(projectRootPath: string, title: string): Promise<ImmediateWriteClaim> {
     const canonicalKey = await resolveCanonicalProjectKey(projectRootPath)
+    if (this.closed) throw new WorkbenchError('UNAVAILABLE', '工作台正在停止。', 503)
     this.assertCanonicalWriteUnlocked(canonicalKey)
     const claimId = newId()
     this.activeImmediateWrites.set(canonicalKey, {
@@ -519,6 +520,12 @@ export class UnifiedQueueService {
         }
       },
     }
+  }
+
+  /** Reserve the canonical project until the maintenance worker has exited. */
+  async claimImmediateWrite(projectRootPath: string): Promise<() => void> {
+    const claim = await this.acquireImmediateWrite(projectRootPath, '工程维护操作')
+    return claim.release
   }
 
   /** Persist a live child process group lease for crash-safe restart closure verification. */

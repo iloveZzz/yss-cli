@@ -8,6 +8,8 @@
 
 点击菜单栏的 Y 可打开概览。面板读取当前服务连接、工程数、本机已关联的 PR/MR 和 Spec 登记及历史记录。点击非零的 Spec 数字可以进入详情或筛选后的列表。按 Esc 或再次点击 Y 可收起面板。右键菜单提供打开工作台、桌面设置和退出。
 
+「工程维护」使用本机兼容的 `yss` CLI 及其内嵌 Bundle。由 `yss workbench` 启动服务时使用发起启动的 CLI。开发验证可在启动工作台前用 `YSS_WORKBENCH_ENGINEERING_CLI` 指定候选 CLI 的绝对路径。单独安装 Electron 后可使用基础工作台，工程维护缺少兼容 CLI 时会提示安装或升级。
+
 将已核对官方 SHA256 的 Node.js 24.14.1 ARM64 二进制及许可证分别放入 `workbench-node/runtime/node` 和 `workbench-node/runtime/LICENSE`。从仓库根目录构建 macOS ARM64 本地候选。
 
 ```text

@@ -483,15 +483,24 @@ fn fingerprint(
 pub fn preview(
     store: &Arc<Mutex<Store>>,
     bundle_bytes: &[u8],
-    mut request: EngineeringRequest,
+    request: EngineeringRequest,
 ) -> Result<EngineeringPreview> {
     let data_dir = lock(store)?.data_dir().to_owned();
-    request.root = checked_root(&request.root, &data_dir)?
-        .display()
-        .to_string();
+    let preview = build_preview(&data_dir, bundle_bytes, request, &Cancellation::new())?;
+    lock(store)?.put_record("engineeringPreview", &preview.id, &preview)?;
+    Ok(preview)
+}
+
+fn build_preview(
+    data_dir: &Path,
+    bundle_bytes: &[u8],
+    mut request: EngineeringRequest,
+    cancel: &Cancellation,
+) -> Result<EngineeringPreview> {
+    request.root = checked_root(&request.root, data_dir)?.display().to_string();
     let bundle = bundle::load(bundle_bytes)?;
     let context = GenerationContext::capture()?;
-    let report = report(&bundle, &request, &context, &Cancellation::new())?;
+    let report = report(&bundle, &request, &context, cancel)?;
     // Pin a moving online latest release to the exact previewed version.
     if matches!(request.operation, EngineeringOperation::Upgrade)
         && let Some(options) = &mut request.upgrade
@@ -502,7 +511,7 @@ pub fn preview(
             .and_then(Value::as_str)
             .map(str::to_owned);
     }
-    let preview = EngineeringPreview {
+    Ok(EngineeringPreview {
         id: fs::unique_id()?,
         fingerprint: fingerprint(&request, &report, &context, &bundle)?,
         request,
@@ -510,15 +519,36 @@ pub fn preview(
         bundle_digest: bundle.digest.as_str().into(),
         created_at: sources::now(),
         context,
-    };
-    lock(store)?.put_record("engineeringPreview", &preview.id, &preview)?;
-    Ok(preview)
+    })
 }
 fn execute(context: JobContext, bundle_bytes: &[u8], preview: EngineeringPreview) -> Result<Value> {
-    let bundle = bundle::load(bundle_bytes)?;
     let data_dir = lock(&context.store)?.data_dir().to_owned();
-    checked_root(&preview.request.root, &data_dir)?;
-    context.cancel.check()?;
+    let result = run_preview(
+        &data_dir,
+        bundle_bytes,
+        preview,
+        &context.cancel,
+        |id, report| {
+            context.emit("plan", json!({"previewId":id,"report":report}))?;
+            context.set_status("running")
+        },
+    )?;
+    if needs_recovery(&result) {
+        context.set_status("recoveryRequired")?;
+    }
+    Ok(result)
+}
+
+fn run_preview(
+    data_dir: &Path,
+    bundle_bytes: &[u8],
+    preview: EngineeringPreview,
+    cancel: &Cancellation,
+    ready: impl FnOnce(&str, &Value) -> Result<()>,
+) -> Result<Value> {
+    checked_root(&preview.request.root, data_dir)?;
+    cancel.check()?;
+    let bundle = bundle::load(bundle_bytes)?;
     let mut project_plan = if matches!(
         preview.request.operation,
         EngineeringOperation::Init
@@ -535,7 +565,7 @@ fn execute(context: JobContext, bundle_bytes: &[u8], preview: EngineeringPreview
     };
     let current = match &project_plan {
         Some(plan) => encode(&plan.report)?,
-        None => report(&bundle, &preview.request, &preview.context, &context.cancel)?,
+        None => report(&bundle, &preview.request, &preview.context, cancel)?,
     };
     if bundle.digest.as_str() != preview.bundle_digest
         || fingerprint(&preview.request, &current, &preview.context, &bundle)?
@@ -546,8 +576,8 @@ fn execute(context: JobContext, bundle_bytes: &[u8], preview: EngineeringPreview
             "工程、Bundle、参数或文件已改变，请重新预览",
         ));
     }
-    context.emit("plan", json!({"previewId":preview.id,"report":current}))?;
-    context.set_status("running")?;
+    ready(&preview.id, &current)?;
+    cancel.check()?;
     let request = &preview.request;
     let result = match request.operation {
         EngineeringOperation::Doctor | EngineeringOperation::SkillsList => current,
@@ -566,31 +596,31 @@ fn execute(context: JobContext, bundle_bytes: &[u8], preview: EngineeringPreview
                     plan.report.installation,
                 );
             }
-            encode(&project::execute(plan, &context.cancel)?)?
+            encode(&project::execute(plan, cancel)?)?
         }
         EngineeringOperation::ScaffoldDdd | EngineeringOperation::ScaffoldMvc => {
             encode(&scaffold::generate_with_context(
                 &bundle,
                 &backend_request(request, false)?,
                 &preview.context,
-                &context.cancel,
+                cancel,
             )?)?
         }
         EngineeringOperation::ScaffoldFrontend => encode(&scaffold::frontend::generate(
             &bundle,
             &frontend_request(request, false)?,
-            &context.cancel,
+            cancel,
         )?)?,
         EngineeringOperation::Recover => encode(&transaction::recover(
             Path::new(&request.root),
             false,
-            &context.cancel,
+            cancel,
         )?)?,
         EngineeringOperation::Upgrade => {
             let plan = updater::prepare(
                 &upgrade_request(request, false)?,
                 &BuildInfo::current(),
-                &context.cancel,
+                cancel,
             )?;
             if plan.report.archive_sha256.as_str()
                 != preview
@@ -610,7 +640,7 @@ fn execute(context: JobContext, bundle_bytes: &[u8], preview: EngineeringPreview
                     "下载升级包期间安装状态已改变，请重新预览",
                 ));
             }
-            let report = updater::execute(plan, &context.cancel)?;
+            let report = updater::execute(plan, cancel)?;
             let process_build = BuildInfo::current();
             let disk_build = updater::doctor(Path::new(&report.root))
                 .ok()
@@ -624,16 +654,65 @@ fn execute(context: JobContext, bundle_bytes: &[u8], preview: EngineeringPreview
             result
         }
     };
-    if result
+    Ok(result)
+}
+
+fn needs_recovery(result: &Value) -> bool {
+    result
         .pointer("/transaction/cleanup")
         .or_else(|| result.get("cleanup"))
         .and_then(Value::as_str)
         == Some("pending")
-    {
-        context.set_status("recoveryRequired")?;
-    }
-    Ok(result)
 }
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum WorkerRequest {
+    Catalog,
+    Inspect {
+        root: String,
+    },
+    Preview {
+        data_dir: PathBuf,
+        request: Box<EngineeringRequest>,
+    },
+    Execute {
+        data_dir: PathBuf,
+        preview: Box<EngineeringPreview>,
+    },
+}
+
+/// Run a single operation for the Node workbench. The caller owns the job database.
+pub fn worker(bundle_bytes: &[u8], bytes: &[u8], cancel: &Cancellation) -> Result<Value> {
+    cancel.check()?;
+    let input: WorkerRequest = codec::decode_json(bytes, codec::Limits::manifest())?;
+    match input {
+        WorkerRequest::Catalog => catalog(bundle_bytes),
+        WorkerRequest::Inspect { root } => inspect(bundle_bytes, &root),
+        WorkerRequest::Preview { data_dir, request } => encode(&build_preview(
+            &fs::absolute(&data_dir)?,
+            bundle_bytes,
+            *request,
+            cancel,
+        )?),
+        WorkerRequest::Execute { data_dir, preview } => {
+            let report = run_preview(
+                &fs::absolute(&data_dir)?,
+                bundle_bytes,
+                *preview,
+                cancel,
+                |_, _| Ok(()),
+            )?;
+            Ok(json!({"recoveryRequired": needs_recovery(&report), "report": report}))
+        }
+    }
+}
+
 pub fn start(
     manager: Arc<JobManager>,
     bundle_bytes: Arc<[u8]>,

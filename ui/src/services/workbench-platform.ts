@@ -498,7 +498,8 @@ export const restartWorkbench = (toolRoot?: string) =>
   apiRequest<{ restarting: boolean; message: string }>('/api/restart', {
     body: { toolRoot: toolRoot || undefined }
   })
-export const getSystem = (signal?: AbortSignal) => apiRequest<SystemInfo>('/api/system', { signal })
+export const getSystem = (signal?: AbortSignal, force = false) =>
+  apiRequest<SystemInfo>(force ? '/api/system?refresh=1' : '/api/system', { signal })
 export type StoragePreviewRequest = { action: 'reclaim' } | { action: 'archive'; before: string }
 export interface StoragePreview {
   previewDigest: string

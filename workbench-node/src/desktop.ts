@@ -249,8 +249,8 @@ async function showWindow(session: SessionInfo, route?: string) {
   created.webContents.on('will-navigate', (event, target) => {
     if (new URL(target).origin !== ownOrigin()) event.preventDefault()
   })
-  created.webContents.on('will-redirect', (event, target) => {
-    if (new URL(target).origin !== ownOrigin()) event.preventDefault()
+  created.webContents.on('will-redirect', (event) => {
+    if (event.isMainFrame && new URL(event.url).origin !== ownOrigin()) event.preventDefault()
   })
   created.webContents.session.setPermissionRequestHandler((_contents, _permission, respond) => respond(false))
   created.webContents.session.setPermissionCheckHandler(() => false)

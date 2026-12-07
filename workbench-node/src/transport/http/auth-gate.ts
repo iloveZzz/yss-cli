@@ -6,7 +6,8 @@ import type { ServerContext } from './context.js'
 const SECURITY_CSP = [
   "default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
   "font-src 'self' data:", "img-src 'self' data: blob:", "connect-src 'self'",
-  "worker-src 'self' blob:", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'self'",
+  "worker-src 'self' blob:", "frame-src http://127.0.0.1:*", "frame-ancestors 'none'",
+  "object-src 'none'", "base-uri 'none'", "form-action 'self'",
 ].join('; ')
 
 const OWNER_ONLY_PATH = /^\/(dsh-view\/(grant|take|close|notices|draft-links)|local-view\/(grant|take)|spec-review|dsh-proposal)$/

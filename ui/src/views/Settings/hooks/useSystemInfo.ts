@@ -7,13 +7,13 @@ export function useSystemInfo() {
   const loading = shallowRef(false)
   const error = shallowRef('')
   let controller: AbortController | undefined
-  async function refresh() {
+  async function load(force: boolean) {
     if (loading.value) return
     const current = new AbortController()
     controller = current
     loading.value = true
     try {
-      const result = await getSystem(current.signal)
+      const result = await getSystem(current.signal, force)
       if (!current.signal.aborted) {
         info.value = result
         readAt.value = new Date().toISOString()
@@ -25,7 +25,8 @@ export function useSystemInfo() {
       if (controller === current) loading.value = false
     }
   }
-  onMounted(refresh)
+  const refresh = () => load(true)
+  onMounted(() => void load(false))
   onBeforeUnmount(() => controller?.abort())
   return { info, readAt, loading, error, refresh }
 }

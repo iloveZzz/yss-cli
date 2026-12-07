@@ -10,6 +10,7 @@ import { AsyncIoHealthProbe, type AsyncIoProbeOptions } from './adapters/health/
 import { BotDeliveryService } from './bot-delivery.js'
 import { BotMandateService } from './bot-mandate.js'
 import { WorkbenchViews } from './dsh-views.js'
+import { EngineeringService } from './engineering.js'
 import { ForgeReads } from './forge-reads.js'
 import { loadJobPreview } from './job-preview.js'
 import { BotRoundsService } from './local-bot-rounds.js'
@@ -34,6 +35,7 @@ import {
   apiAuthGateMiddleware, apiJsonAndActiveMiddleware, securityAndOriginMiddleware,
 } from './transport/http/auth-gate.js'
 import type { ServerContext } from './transport/http/context.js'
+import { PrototypePreview } from './transport/http/prototype-preview.js'
 import { registerBotAndDeliveryRoutes } from './transport/http/routes/bots-deliveries.js'
 import { registerMandateAndQueueRoutes } from './transport/http/routes/mandates-queue.js'
 import { registerProjectAndSpecRoutes } from './transport/http/routes/projects-specs.js'
@@ -109,6 +111,7 @@ export async function startServer(
     () => bus.emit('queue'),
     item => mandates.syncFromQueueItem(item),
   )
+  const engineering = new EngineeringService(store, queue, jobId => bus.emit('job', { jobId }))
   mandates = new BotMandateService(workbench, delivery, verifiers, queue, () => bus.emit('mandate'))
   delivery.setProjectWriteClaimAcquirer((rootPath, title) => queue.acquireImmediateWrite(rootPath, title))
   botRounds.setProjectWriteClaimAcquirer((rootPath, title) => queue.acquireImmediateWrite(rootPath, title))
@@ -265,6 +268,8 @@ export async function startServer(
   }
 
   const realtime = new RealtimeHub(ctx, options.realtime)
+  const previews = new PrototypePreview()
+  lifetime.add('prototype-previews', () => previews.close())
 
   // Middleware & domain routers
   app.use(securityAndOriginMiddleware(ctx))
@@ -273,12 +278,12 @@ export async function startServer(
   app.use('/api', ...apiJsonAndActiveMiddleware(ctx))
 
   registerViewRoutes(app, ctx)
-  registerProjectAndSpecRoutes(app, ctx)
+  registerProjectAndSpecRoutes(app, ctx, previews)
   registerTeamRoutes(app, ctx)
   registerWikiAndForgeRoutes(app, ctx)
   registerBotAndDeliveryRoutes(app, ctx)
   registerMandateAndQueueRoutes(app, ctx)
-  registerSystemAndJobRoutes(app, ctx)
+  registerSystemAndJobRoutes(app, ctx, engineering)
   realtime.mountHttpRoutes(app)
 
   app.use('/api', (_request, _response, next) => {
@@ -301,6 +306,7 @@ export async function startServer(
   realtime.attachUpgrade(server)
 
   try {
+    engineering.startupReconcile()
     botRounds.startupReconcile()
     await delivery.startupReconcile()
     queue.startupReconcile()
@@ -350,7 +356,7 @@ export async function startServer(
       mandates.startupReconcile()
     }
     lifetime.add('writers', async () => {
-      await Promise.all([delivery.close(), botRounds.close(), mandates.close()])
+      await Promise.all([delivery.close(), botRounds.close(), mandates.close(), engineering.close()])
     }, { onTimeout: accountUnclosedWriters })
     lifetime.add('mandates', async () => { await mandates.close() }, { onTimeout: accountUnclosedWriters })
     lifetime.add('queue', () => { queue.close() })

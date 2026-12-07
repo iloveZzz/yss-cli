@@ -22,6 +22,19 @@ export function inside(parent: string, child: string): boolean {
   return move === '' || (move !== '..' && !move.startsWith('..' + sep) && !isAbsolute(move))
 }
 
+export function projectFile(root: string, relative: string): string {
+  if (relative.includes('\\') || relative.includes(':') || relative.includes('\0') ||
+      relative.split('/').some(part => part === '' || part === '.' || part === '..' || part.toLowerCase() === '.git')) {
+    throw new WorkbenchError('UNSAFE_PATH', '工作台文件须在已登记工程内。')
+  }
+  const path = resolve(root, relative)
+  const canonical = realpathSync(path)
+  if (!inside(root, canonical) || canonical !== path) {
+    throw new WorkbenchError('UNSAFE_PATH', '文件路径越界或发生改变。')
+  }
+  return path
+}
+
 function windowsAppData(variable: 'APPDATA' | 'LOCALAPPDATA'): string {
   const directory = process.env[variable]
   if (!directory || !isAbsolute(directory)) {

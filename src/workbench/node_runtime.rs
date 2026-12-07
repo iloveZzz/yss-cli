@@ -444,6 +444,9 @@ impl Runtime {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        if std::env::var_os("YSS_WORKBENCH_ENGINEERING_CLI").is_none() {
+            command.env("YSS_WORKBENCH_ENGINEERING_CLI", std::env::current_exe()?);
+        }
         if initialize {
             command.arg("--initialize");
         } else if !directory.is_dir() {

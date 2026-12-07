@@ -1,6 +1,10 @@
-use std::{ffi::OsString, io};
+use std::{
+    ffi::OsString,
+    io::{self, BufRead, Read},
+};
 use yss::{
     cancel::{self, Cancellation},
+    error::{ErrorCode, YssError},
     model::BuildInfo,
     output::{self, OutputEnvelope},
 };
@@ -17,6 +21,38 @@ const BUNDLE: &[u8] = include_bytes!("../../assets/bundle.tar.gz");
 #[cfg_attr(target_os = "windows", unsafe(link_section = ".yssmeta"))]
 static BUILD_RECORD: [u8; include_bytes!(concat!(env!("OUT_DIR"), "/build-record.bin")).len()] =
     *include_bytes!(concat!(env!("OUT_DIR"), "/build-record.bin"));
+
+fn engineering_worker(cancel: &Cancellation) -> i32 {
+    const COMMAND: &str = "workbench.engineering-worker";
+    let result = (|| {
+        let mut request = Vec::new();
+        io::stdin()
+            .lock()
+            .take(yss::model::MAX_MANIFEST + 1)
+            .read_until(b'\n', &mut request)?;
+        if !request.ends_with(b"\n") || request.len() as u64 > yss::model::MAX_MANIFEST {
+            return Err(YssError::new(ErrorCode::InvalidInput, "工程操作输入无效"));
+        }
+        let parent = cancel.clone();
+        std::thread::spawn(move || {
+            // The caller keeps the pipe open until it stops the operation or exits.
+            let _ = io::stdin().read(&mut [0]);
+            parent.cancel();
+        });
+        yss::workbench::engineering::worker(BUNDLE, &request, cancel)
+    })();
+    let mut stdout = io::stdout().lock();
+    match result {
+        Ok(value) => {
+            i32::from(output::write(&mut stdout, &OutputEnvelope::ok(COMMAND, value)).is_err())
+        }
+        Err(error) => {
+            let _ = output::write(&mut stdout, &OutputEnvelope::<()>::error(COMMAND, &error));
+            error.exit_code()
+        }
+    }
+}
+
 fn main() {
     std::hint::black_box(&BUILD_RECORD);
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -43,6 +79,9 @@ fn main() {
             eprintln!("{error}");
         }
         std::process::exit(error.exit_code());
+    }
+    if args.len() == 1 && args[0] == "--workbench-engineering-worker" {
+        std::process::exit(engineering_worker(&cancel));
     }
     std::process::exit(yss::cli::run(
         args,

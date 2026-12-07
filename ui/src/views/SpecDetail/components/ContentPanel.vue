@@ -375,7 +375,7 @@ async function confirmContent() {
           </ul>
         </CollapsibleContent>
       </Collapsible>
-      <ConfirmationDiff :spec-id="specId" />
+      <ConfirmationDiff v-if="confirmedVersion" :spec-id="specId" />
     </Card>
     <div class="section-heading questions-heading">
       <div>
@@ -416,8 +416,8 @@ async function confirmContent() {
     </div>
     <p v-if="notice" v-workbench-arrival="notice.saved" role="status" class="copy-notice">{{ notice.text }}</p>
     <Alert v-if="error && !confirmOpen" role="alert" class="notice error">{{ error }}</Alert>
-    <p v-if="category === 'ready' && !visibleQuestions.length" class="confirmation-category">
-      “可确认”表示整份 Spec 的内容状态，请在上方核对范围与版本后确认。问题可通过其他事项范围查看。
+    <p v-if="category === 'ready'" class="confirmation-category">
+      {{ canPrepareContentConfirmation(content) ? '请在上方核对范围与版本后确认。' : '当前没有可提交的内容确认。' }}
     </p>
     <QuestionList
       v-else-if="visibleQuestions.length"

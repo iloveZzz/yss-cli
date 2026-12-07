@@ -64,7 +64,7 @@ function specRows(workbench: Workbench, externalRepo: ExternalAndLifecycleReposi
     const project = projects.get(spec.projectId)
     if (!project) return []
     const prior = confirmations.get(spec.id) ?? []
-    const { content, resources, sourceHealth, sourceMessage } = workbench.specView(spec, prior)
+    const { content, sourceProblem } = workbench.specView(spec, prior)
     const specId = String(spec.id)
     const status = z.enum(workStatuses).parse(spec.status)
     const stage = z.enum(['unmarked', ...lifecycleStages]).parse(spec.stage)
@@ -93,9 +93,6 @@ function specRows(workbench: Workbench, externalRepo: ExternalAndLifecycleReposi
       }
     }
     if (content.canConfirm) reminderCounts.ready = 1
-    const problem = resources.find(entry => !['available', 'external'].includes(entry.health))
-    const sourceProblem = sourceMessage ? { message: sourceMessage }
-      : problem ? { message: '关联材料不可读。', resourcePath: problem.record.target } : undefined
     return [{
       spec, activeStages, attention, reminderQuestions,
       item: {

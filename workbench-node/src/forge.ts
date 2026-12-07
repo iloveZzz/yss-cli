@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { accessSync, constants, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { sha256 } from './protocol.js'
@@ -19,11 +19,12 @@ const tokenKeys = {
   gitlab: ['GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN', 'GLAB_TOKEN', 'GLAB_IS_OAUTH2', 'CI_JOB_TOKEN'],
 }
 const run = promisify(execFile)
-type Tool = 'git' | 'gh' | 'glab'
+type Tool = 'git' | 'gh' | 'glab' | 'yss'
 type CommandResult = { code: number, stdout: string, stderr: string }
 
 export function toolPath(tool: Tool) {
   const path = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute)
+  if (tool === 'yss' && process.platform !== 'win32') path.push(join(homedir(), '.local', 'bin'))
   if (process.platform === 'darwin') path.push('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin')
   if (process.platform === 'linux') path.push('/usr/local/bin', '/usr/bin')
   const name = process.platform === 'win32' ? tool + '.exe' : tool

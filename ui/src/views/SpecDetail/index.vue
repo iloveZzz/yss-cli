@@ -195,7 +195,12 @@ watch([() => spec.value?.record.id, adopted, remoteRound], async ([specId, diges
 watch(issueManaged, (active) => {
   if (active) waitingForSharedGoal.value = false
 }, { immediate: true })
-const sourceUsable = computed(() => spec.value?.sourceHealth === 'available' && !spec.value?.content.metadataError && !!spec.value?.content.artifactDigest)
+const sourceReadable = computed(() => spec.value?.sourceHealth === 'available')
+const sourceUsable = computed(() => sourceReadable.value && !spec.value?.content.metadataError && !!spec.value?.content.artifactDigest)
+const sourceRefreshKey = shallowRef(0)
+async function refreshSource() {
+  if (await refresh()) sourceRefreshKey.value += 1
+}
 const focusedResource = computed(() =>
   tab.value === 'resources' && typeof route.query.resource === 'string' ? route.query.resource : undefined
 )
@@ -469,11 +474,13 @@ const pageActionsInToolbar = useDshPageActions(() => {
         </Alert>
         <p v-if="notice" role="status" class="notice">{{ notice }}</p>
         <TabsContent value="overview" as="section">
-          <Alert v-if="!spec.record.active || !sourceUsable || spec.sourceProblem" class="notice warning">
-            <h2 ref="source-diagnostic" tabindex="-1">{{ !spec.record.active ? '登记已停用' : '来源待处理' }}</h2>
-            <p v-if="!sourceUsable || spec.sourceProblem" class="break-all">
+          <Alert v-if="!spec.record.active || !sourceReadable || spec.content.metadataError || spec.sourceProblem" class="notice warning">
+            <h2 ref="source-diagnostic" tabindex="-1">
+              {{ !spec.record.active ? '登记已停用' : spec.sourceProblem?.resourcePath ? '关联资源待处理' : '来源待处理' }}
+            </h2>
+            <p v-if="!sourceReadable || spec.content.metadataError || spec.sourceProblem" class="break-all">
               {{ spec.sourceProblem?.resourcePath || spec.record.sourcePath }} · {{ spec.sourceProblem?.message || spec.sourceMessage || spec.content.metadataError ||
-                (spec.sourceHealth === 'available' ? '规格内容待核实' : healthLabels[spec.sourceHealth]) }}
+                healthLabels[spec.sourceHealth] }}
             </p>
             <p v-if="spec.content.metadataError" class="muted">修正规格元数据后重新读取。</p>
             <div class="inline-actions">
@@ -484,11 +491,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <Button v-if="!spec.record.active || spec.sourceHealth !== 'available'" type="button" variant="outline" @click="tab = 'settings'">
                 {{ spec.record.active ? '核对登记路径' : '打开设置以恢复登记' }}
               </Button>
-              <Button type="button" variant="ghost" :disabled="snapshotLoading" @click="refresh()">重新读取来源</Button>
+              <Button type="button" variant="ghost" :disabled="snapshotLoading" @click="refreshSource">重新读取来源</Button>
             </div>
           </Alert>
-          <div class="notice source-strip" :class="{ warning: spec.sourceHealth !== 'available' }">
-            <span>{{ healthLabels[spec.sourceHealth] }}</span>
+          <div v-if="sourceReadable" class="notice source-strip">
+            <span>正文可读</span>
             <span>文件修改 {{ dateLabel(spec.sourceModifiedAt) }}</span>
           </div>
           <div v-if="spec.resources.length" class="resource-shortcuts">
@@ -518,6 +525,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :spec-id="spec.record.id"
             :source-path="spec.record.sourcePath"
             :supplied="adoptedDocument"
+            :refresh-key="sourceRefreshKey"
             :fragment="sourceSection"
             :active="tab === 'overview'"
             @navigate="openResource"

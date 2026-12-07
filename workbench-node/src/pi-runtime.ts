@@ -1,8 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import {
-  accessSync,
   chmodSync,
-  constants,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -15,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
   DSH_SANDBOX_EXEC_PATH,
@@ -23,7 +21,8 @@ import {
   StderrRingBuffer,
   type EditServerHandle,
 } from './dsh-acp.js'
-import { inside, missing, readLocal } from './paths.js'
+import { readLocal } from './paths.js'
+import { cleanPiEnvironment, resolvePiLaunch, type PiLaunch } from './pi-environment.js'
 import { opaqueId, sha256, WorkbenchError } from './protocol.js'
 
 const execFileAsync = promisify(execFile)
@@ -90,6 +89,9 @@ export interface PiProbeResult {
   runtimeIdentity: string | null
 }
 
+type LocalPiProbe = PiProbeResult & { launch: PiLaunch | null }
+type PiProbeOptions = { force?: boolean, selectedModel?: { provider: string, id: string } | null }
+
 export interface PiPromptOptions {
   dataDir: string
   runId: string
@@ -127,61 +129,6 @@ export interface PiPromptResult {
   stderrTail: string
 }
 
-function isExecutableFile(path: string): boolean {
-  try {
-    accessSync(path, constants.X_OK)
-    return statSync(path).isFile()
-  } catch {
-    return false
-  }
-}
-
-function resolvePiConfigDir(protectedRoots: readonly string[]): string {
-  const rawEnv = process.env.PI_CODING_AGENT_DIR?.trim()
-  const raw = rawEnv
-    ? (rawEnv.startsWith('~/') ? join(homedir(), rawEnv.slice(2)) : resolve(rawEnv))
-    : join(homedir(), '.pi', 'agent')
-  let resolved = raw
-  try {
-    resolved = realpathSync(raw)
-  } catch {
-    resolved = resolve(raw)
-  }
-  for (const root of protectedRoots) {
-    if (inside(root, resolved)) {
-      throw new WorkbenchError('INVALID_INPUT', 'Pi 配置目录须在工程和工作台数据目录之外。')
-    }
-  }
-  return resolved
-}
-
-function locatePiExecutable(protectedRoots: readonly string[]): string {
-  const override = process.env.YSS_PI_EXECUTABLE?.trim()
-  if (override) {
-    if (!isAbsolute(override)) {
-      throw new WorkbenchError('NOT_READY', 'YSS_PI_EXECUTABLE 须使用绝对路径。', 503)
-    }
-    const resolved = realpathChecked(override)
-    if (!isExecutableFile(resolved) || protectedRoots.some(r => inside(r, resolved))) {
-      throw new WorkbenchError('NOT_READY', `YSS_PI_EXECUTABLE 指向的 Pi 无法执行或位于受保护目录：${override}`, 503)
-    }
-    return resolved
-  }
-
-  const dirs = (process.env.PATH ?? '').split(delimiter).filter(p => p && isAbsolute(p))
-  for (const dir of dirs) {
-    const candidate = join(dir, 'pi')
-    if (!isExecutableFile(candidate)) continue
-    try {
-      const resolved = realpathSync(candidate)
-      if (!protectedRoots.some(r => inside(r, resolved))) return resolved
-    } catch {
-      // Ignore broken PATH symlink.
-    }
-  }
-  throw new WorkbenchError('NOT_READY', '未在本机 PATH 找到 Pi，请安装 Pi CLI 或设置 YSS_PI_EXECUTABLE。', 503)
-}
-
 function readSettingsDefaultModel(configDir: string): {
   model: { provider: string, id: string } | null
   thinkingLevel: string | null
@@ -197,43 +144,22 @@ function readSettingsDefaultModel(configDir: string): {
       model: provider && id ? { provider, id } : null,
       thinkingLevel,
     }
-  } catch (error) {
-    if (missing(error)) return { model: null, thinkingLevel: null }
+  } catch {
     return { model: null, thinkingLevel: null }
   }
 }
 
-function buildCleanPiEnv(configDir: string): Record<string, string> {
-  const pathEntries = (process.env.PATH ?? '')
-    .split(delimiter)
-    .filter(p => p && isAbsolute(p))
-  const env: Record<string, string> = {
-    HOME: homedir(),
-    PI_CODING_AGENT_DIR: configDir,
-    PI_TELEMETRY: '0',
-    PATH: pathEntries.length ? pathEntries.join(delimiter) : '/usr/bin:/bin',
-    LANG: process.env.LANG || 'en_US.UTF-8',
-    TMPDIR: process.env.TMPDIR || tmpdir(),
-  }
-  for (const passthrough of ['TERM', 'USER', 'LOGNAME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME']) {
-    const v = process.env[passthrough]
-    if (v) env[passthrough] = v
-  }
-  return env
-}
-
 function runPiRpcCall<T = Record<string, unknown>>(
-  executable: string,
-  configDir: string,
+  launch: PiLaunch,
   cwd: string,
   commands: Array<Record<string, unknown>>,
   timeoutMs = 10_000,
 ): Promise<T[]> {
   return new Promise((resolveAll, rejectAll) => {
     const stderrRing = new StderrRingBuffer()
-    const child = spawn(executable, RPC_BASE_ARGS, {
+    const child = spawn(launch.command, [...launch.args, ...RPC_BASE_ARGS, '--no-session'], {
       cwd,
-      env: buildCleanPiEnv(configDir),
+      env: cleanPiEnvironment(launch),
       stdio: ['pipe', 'pipe', 'pipe'],
     })
     let buf = ''
@@ -293,16 +219,16 @@ function runPiRpcCall<T = Record<string, unknown>>(
   })
 }
 
-async function checkPiCredentials(executable: string, configDir: string, provider: string): Promise<{
+async function checkPiCredentials(launch: PiLaunch, provider: string): Promise<{
   ready: boolean
   issue: string | null
   message: string | null
 }> {
   try {
     const { stdout } = await execFileAsync(
-      executable,
-      ['auth', 'check', '--provider', provider, '--json', '--no-refresh'],
-      { env: buildCleanPiEnv(configDir), timeout: 6_000 },
+      launch.command,
+      [...launch.args, 'auth', 'check', '--provider', provider, '--json', '--no-refresh'],
+      { cwd: tmpdir(), env: cleanPiEnvironment(launch), timeout: 6_000 },
     )
     const parsed = JSON.parse(stdout.trim()) as { status?: string, reason?: string }
     if (parsed.status === 'ready') return { ready: true, issue: null, message: null }
@@ -323,11 +249,11 @@ async function checkPiCredentials(executable: string, configDir: string, provide
 interface PiCacheEntry {
   key: string
   expiresAt: number
-  result: PiProbeResult
+  result: LocalPiProbe
 }
 
 let piCache: PiCacheEntry | null = null
-const piInFlight = new Map<string, Promise<PiProbeResult>>()
+const piInFlight = new Map<string, Promise<LocalPiProbe>>()
 
 function statTag(path: string): string {
   try {
@@ -338,8 +264,7 @@ function statTag(path: string): string {
   }
 }
 
-async function runFreshPiProbe(dataDir: string): Promise<PiProbeResult> {
-  const protectedRoots = [dataDir]
+async function runFreshPiProbe(dataDir: string, launch: PiLaunch | null, discoveryError: string | null): Promise<LocalPiProbe> {
   const hostCommandsSupported = process.platform === 'darwin' || process.platform === 'linux'
   let hostCommandsReady = false
   let hostCommandsMessage: string | null = null
@@ -361,36 +286,39 @@ async function runFreshPiProbe(dataDir: string): Promise<PiProbeResult> {
     sandboxMessage = '当前仅在 macOS 提供 Seatbelt 隔离。'
   }
 
-  let executable: string
-  let configDir: string
+  if (!launch) {
+    return unavailablePiProbe(
+      discoveryError ?? '无法定位本机 Pi。', 'executable',
+      hostCommandsSupported, hostCommandsReady, hostCommandsMessage, sandboxReady, sandboxMessage,
+    )
+  }
+  const { executable, configDir } = launch
   let version: string
   try {
-    executable = locatePiExecutable(protectedRoots)
-    configDir = resolvePiConfigDir(protectedRoots)
-    const { stdout } = await execFileAsync(executable, ['--version'], {
-      env: buildCleanPiEnv(configDir),
+    const { stdout } = await execFileAsync(launch.command, [...launch.args, '--version'], {
+      cwd: tmpdir(),
+      env: cleanPiEnvironment(launch),
       timeout: 8_000,
     })
     version = stdout.trim().replace(/^v/, '')
     if (!version) throw new Error('空版本号')
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error)
+  } catch {
     return unavailablePiProbe(
-      msg,
+      '已找到 Pi，但无法启动或读取版本。请核对该 Pi 安装及其 Node.js 运行环境后重新检测。',
       'executable',
       hostCommandsSupported,
       hostCommandsReady,
       hostCommandsMessage,
       sandboxReady,
       sandboxMessage,
+      launch,
     )
   }
 
   const tempCwd = mkdtempSync(join(tmpdir(), 'yss-pi-probe-'))
   try {
     const [availRes, stateRes] = await runPiRpcCall<Record<string, unknown>>(
-      executable,
-      configDir,
+      launch,
       tempCwd,
       [
         { type: 'get_available_models', id: 'models' },
@@ -425,11 +353,11 @@ async function runFreshPiProbe(dataDir: string): Promise<PiProbeResult> {
           : null)
 
     const credCheck = defaultModel
-      ? await checkPiCredentials(executable, configDir, defaultModel.provider)
+      ? await checkPiCredentials(launch, defaultModel.provider)
       : { ready: false, issue: 'modelUnavailable', message: 'Pi 未配置默认模型。' }
 
     const runtimeIdentity = sha256(
-      JSON.stringify([version, executable, configDir, defaultModel, dataDir]),
+      JSON.stringify([version, executable, launch.command, configDir, defaultModel, dataDir]),
     )
     const thinkingLevel =
       settingsDefault.thinkingLevel ??
@@ -438,6 +366,7 @@ async function runFreshPiProbe(dataDir: string): Promise<PiProbeResult> {
     const available = credCheck.ready && Boolean(defaultModel)
 
     return {
+      launch,
       status: {
         identity: available ? runtimeIdentity : null,
         available,
@@ -466,7 +395,7 @@ async function runFreshPiProbe(dataDir: string): Promise<PiProbeResult> {
         sandboxMessage,
         version,
         executable,
-        nodeExecutable: process.execPath,
+        nodeExecutable: launch.args.length ? launch.command : null,
         configDir,
         model: defaultModel,
         thinkingLevels,
@@ -489,9 +418,8 @@ async function runFreshPiProbe(dataDir: string): Promise<PiProbeResult> {
       hostCommandsMessage,
       sandboxReady,
       sandboxMessage,
+      launch,
       version,
-      executable,
-      configDir,
     )
   } finally {
     rmSync(tempCwd, { recursive: true, force: true })
@@ -506,11 +434,11 @@ function unavailablePiProbe(
   hostCommandsMessage: string | null,
   sandboxReady: boolean,
   sandboxMessage: string | null,
+  launch: PiLaunch | null = null,
   version: string | null = null,
-  executable: string | null = null,
-  configDir: string | null = null,
-): PiProbeResult {
+): LocalPiProbe {
   return {
+    launch,
     status: {
       identity: null,
       available: false,
@@ -525,9 +453,9 @@ function unavailablePiProbe(
       sandboxReady,
       sandboxMessage,
       version,
-      executable,
-      nodeExecutable: process.execPath,
-      configDir,
+      executable: launch?.executable ?? null,
+      nodeExecutable: launch?.args.length ? launch.command : null,
+      configDir: launch?.configDir ?? null,
       model: null,
       thinkingLevels: [],
       thinkingLevel: null,
@@ -544,36 +472,45 @@ function unavailablePiProbe(
 /**
  * Probe local Pi CLI installation, available models, and provider credentials with 20s caching.
  */
-export async function probePi(
-  dataDir: string,
-  options: { force?: boolean, selectedModel?: { provider: string, id: string } | null } = {},
-): Promise<PiProbeResult> {
+export async function probePi(dataDir: string, options?: PiProbeOptions): Promise<PiProbeResult> {
+  const { status, models, runtimeIdentity } = await inspectPi(dataDir, options)
+  return { status, models, runtimeIdentity }
+}
+
+async function inspectPi(dataDir: string, options: PiProbeOptions = {}): Promise<LocalPiProbe> {
   let canonicalDir = dataDir
   try {
     canonicalDir = realpathSync(dataDir)
   } catch {
     canonicalDir = resolve(dataDir)
   }
-  const configDir = process.env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), '.pi', 'agent')
+  let launch: PiLaunch | null = null
+  let discoveryError: string | null = null
+  try {
+    launch = await resolvePiLaunch([canonicalDir], options.force === true)
+  } catch (cause) {
+    discoveryError = cause instanceof WorkbenchError ? cause.message : '无法读取本机 Pi 环境。'
+  }
+  const configDir = launch?.configDir
   const key = sha256(
     JSON.stringify([
       canonicalDir,
-      process.env.YSS_PI_EXECUTABLE ?? '',
-      configDir,
-      statTag(join(configDir, 'settings.json')),
-      statTag(join(configDir, 'auth.json')),
-      statTag(join(configDir, 'models.json')),
+      launch,
+      launch && statTag(launch.executable),
+      launch?.node && statTag(launch.node),
+      configDir && ['settings.json', 'auth.json', 'models.json'].map(file => statTag(join(configDir, file))),
+      discoveryError,
     ]),
   )
 
   const now = Date.now()
-  let result: PiProbeResult
+  let result: LocalPiProbe
   if (!options.force && piCache && piCache.key === key && piCache.expiresAt > now) {
     result = piCache.result
   } else {
     let inflight = piInFlight.get(key)
-    if (!inflight || options.force) {
-      inflight = runFreshPiProbe(canonicalDir).finally(() => {
+    if (!inflight) {
+      inflight = runFreshPiProbe(canonicalDir, launch, discoveryError).finally(() => {
         if (piInFlight.get(key) === inflight) piInFlight.delete(key)
       })
       piInFlight.set(key, inflight)
@@ -587,7 +524,7 @@ export async function probePi(
   }
 
   const selected = options.selectedModel
-  if (!selected || !result.status.executable || !result.status.configDir) return result
+  if (!selected || !result.launch) return result
   const matched = result.models.find(m => m.provider === selected.provider && m.id === selected.id)
   if (!matched) {
     return {
@@ -611,7 +548,7 @@ export async function probePi(
     }
   }
   if (selected.provider !== result.status.model?.provider) {
-    const cred = await checkPiCredentials(result.status.executable, result.status.configDir, selected.provider)
+    const cred = await checkPiCredentials(result.launch, selected.provider)
     return {
       ...result,
       status: {
@@ -805,8 +742,9 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
   if (!opaqueId.safeParse(options.runId).success) {
     throw new WorkbenchError('INVALID_INPUT', 'Pi 运行标识无效。')
   }
-  const probe = await probePi(options.dataDir, { selectedModel: options.model ?? null })
-  if (!probe.status.available || !probe.status.executable || !probe.status.configDir || !probe.runtimeIdentity || !probe.status.version) {
+  const probe = await inspectPi(options.dataDir, { selectedModel: options.model ?? null })
+  const launch = probe.launch
+  if (!probe.status.available || !launch || !probe.runtimeIdentity || !probe.status.version) {
     throw new WorkbenchError('NOT_READY', probe.status.message || 'Pi 运行时未就绪。', 503)
   }
 
@@ -815,10 +753,10 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
   const isolatedConfigDir = join(runReal, 'pi-agent')
   mkdirSync(isolatedConfigDir, { recursive: true, mode: 0o700 })
   try {
-    for (const entry of readdirSync(probe.status.configDir, { withFileTypes: true })) {
+    for (const entry of readdirSync(launch.configDir, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith('.json')) continue
       const dest = join(isolatedConfigDir, entry.name)
-      copyFileSync(join(probe.status.configDir, entry.name), dest)
+      copyFileSync(join(launch.configDir, entry.name), dest)
       chmodSync(dest, 0o600)
     }
   } catch {
@@ -856,13 +794,13 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     ...(extPath ? ['--extension', extPath] : []),
   ]
 
-  let spawnCmd = probe.status.executable
-  let spawnArgs = piArgs
+  let spawnCmd = launch.command
+  let spawnArgs = [...launch.args, ...piArgs]
   if (process.platform !== 'darwin' || !existsSync(DSH_SANDBOX_EXEC_PATH)) {
     throw new WorkbenchError('NOT_READY', '当前宿主平台缺少 Pi 受控沙箱隔离能力（Fail-Closed）。', 503)
   }
   {
-    const readableRoots = resolvePiReadableRoots(probe.status.executable)
+    const readableRoots = resolvePiReadableRoots(launch.executable)
     const cwdReal = realpathChecked(options.privateCwd)
     const hostKeychains = join(homedir(), 'Library', 'Keychains')
     const netRule = options.editServer
@@ -870,7 +808,8 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       : '(allow network-outbound (remote tcp "*:443") (remote tcp "*:53") (remote udp "*:53") (remote unix-socket (literal "/private/var/run/mDNSResponder")))'
     const piRootParams = readableRoots.map((_, idx) => `(subpath (param "PI_ROOT_${idx}"))`).join(' ')
     let sb = `(version 1)(deny default)(import "system.sb")(allow process-fork process-exec*)(allow signal (target same-sandbox))(allow sysctl-read)(allow mach-lookup)(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc") (global-name "com.apple.security.agent") (global-name "com.apple.secd") (global-name-prefix "com.apple.security."))(allow file-read-metadata file-test-existence)`
-    sb += `(allow file-read* file-map-executable (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/Library/Apple") (subpath "/Library/Frameworks") (subpath "/opt") (subpath "/private/etc") (subpath "/private/var/run") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") ${piRootParams} (subpath (param "PROJECT")))`
+    const nodeRule = launch.node ? '(literal (param "PI_NODE"))' : ''
+    sb += `(allow file-read* file-map-executable (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/Library/Apple") (subpath "/Library/Frameworks") (subpath "/opt") (subpath "/private/etc") (subpath "/private/var/run") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") ${piRootParams} ${nodeRule} (subpath (param "PROJECT")))`
     sb += `(allow file-read* file-write* (subpath (param "RUN_ROOT")))`
     sb += `(allow file-write-data (literal "/dev/null"))`
     if (options.sessionsDir) sb += `(allow file-read* file-write* (subpath (param "SESSIONS")))`
@@ -879,6 +818,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     spawnCmd = DSH_SANDBOX_EXEC_PATH
     spawnArgs = [
       ...readableRoots.flatMap((rootPath, idx) => ['-D', `PI_ROOT_${idx}=${rootPath}`]),
+      ...(launch.node ? ['-D', `PI_NODE=${launch.node}`] : []),
       '-D',
       `HOST_KEYCHAINS=${hostKeychains}`,
       '-D',
@@ -888,7 +828,8 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       ...(options.sessionsDir ? ['-D', `SESSIONS=${realpathChecked(options.sessionsDir)}`] : []),
       '-p',
       sb,
-      probe.status.executable,
+      launch.command,
+      ...launch.args,
       ...piArgs,
     ]
   }
@@ -906,7 +847,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
   const stderrRing = new StderrRingBuffer()
   const child: ChildProcess = spawn(spawnCmd, spawnArgs, {
     cwd: realpathChecked(options.privateCwd),
-    env: buildCleanPiEnv(isolatedConfigDir),
+    env: cleanPiEnvironment(launch, isolatedConfigDir),
     stdio: ['pipe', 'pipe', 'pipe'],
     detached: true,
   })
