@@ -76,15 +76,65 @@ async function launch({ directory, initialize, databaseId }: Selection): Promise
   const child = spawn(runtime, args, { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env: environment })
   let failure: Error | undefined
   let output = ''
+  let pendingLine = ''
   let closed = false
-  child.on('error', error => { failure = error })
+  let readySignalResolve: (() => void) | undefined
+  let readyEventSeen = false
+  let exitSignalResolve: (() => void) | undefined
+  const readySignal = new Promise<void>(resolve => { readySignalResolve = resolve })
+  const exitSignal = new Promise<void>(resolve => { exitSignalResolve = resolve })
+
+  child.on('error', error => {
+    failure = error
+    exitSignalResolve?.()
+  })
   child.stdin?.on('error', () => {})
-  child.once('close', () => { closed = true })
+  child.once('close', () => {
+    closed = true
+    exitSignalResolve?.()
+  })
   child.stdout?.setEncoding('utf8').on('data', part => {
     if (output.length < 8192) output += part
+    pendingLine += part
+    const lines = pendingLine.split('\n')
+    pendingLine = lines.pop() ?? ''
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim()
+      if (!trimmed.startsWith('{')) continue
+      try {
+        const envelope = JSON.parse(trimmed) as { command?: unknown, status?: unknown }
+        if (envelope.command === 'workbench.serve' && envelope.status === 'ok') {
+          readyEventSeen = true
+          readySignalResolve?.()
+        }
+      } catch {
+        // Ignore non-JSON or noisy stdout lines without breaking launch readiness (FR-09).
+      }
+    }
   })
+
+  const parseChildFailure = (): { locked: boolean, message?: string } => {
+    const lines = output.trim().split('\n').reverse()
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (!trimmed.startsWith('{')) continue
+      try {
+        const parsed = JSON.parse(trimmed) as { error?: { code?: unknown, message?: unknown } }
+        if (parsed.error?.code === 'LOCKED') return { locked: true }
+        if (typeof parsed.error?.message === 'string') return { locked: false, message: parsed.error.message }
+      } catch {
+        // Keep scanning for a structured error envelope.
+      }
+    }
+    return { locked: false }
+  }
+
   try {
-    for (let attempt = 0; attempt < 100; attempt += 1) {
+    // Event-driven readiness wait (FR-09): immediately verify via HMAC challenge once
+    // `workbench.serve` emits its ready envelope, instead of fixed-interval blind polling.
+    const deadline = performance.now() + 7_500
+    await Promise.race([readySignal, exitSignal, wait(7_500)])
+    while (performance.now() < deadline) {
       if (failure) throw failure
       const found = await connect(dataDir)
       const session = found && check(found)
@@ -94,18 +144,21 @@ async function launch({ directory, initialize, databaseId }: Selection): Promise
         return { session }
       }
       if (closed) {
-        const line = output.trim().split('\n').at(-1)
-        const result = line ? JSON.parse(line) : {}
-        // The other launcher can still be publishing its authenticated session.
-        if (result.error?.code !== 'LOCKED') {
-          throw new Error(result.error?.message ?? '随包服务已退出，请核对安装和数据目录。')
+        const parsed = parseChildFailure()
+        // Concurrent launcher holds the OS lock and may still be publishing its session file.
+        if (!parsed.locked) {
+          throw new Error(parsed.message ?? '随包服务已退出，请核对安装和数据目录。')
         }
+      } else if (!readyEventSeen) {
+        await Promise.race([readySignal, exitSignal, wait(150)])
+        continue
       }
       await wait(75)
     }
     throw new Error('未能核对随包服务是否就绪。')
   } catch (error) {
     child.stdin?.end()
+    if (!closed) child.kill()
     throw error
   }
 }
@@ -330,10 +383,22 @@ async function menuBarSnapshot(fresh: boolean) {
     const session = await reconnectSelected(selected)
     const payload = await call(session, '/api/desktop/overview' + (fresh ? '?fresh=1' : ''), undefined, 2500)
     if (current !== selected || connecting || quitting) throw new Error()
-    const { specs, projects, mergeRequests } = menuBarOverviewResponse.parse(payload)
+    const { specs, projects, mergeRequests, runtimeHealth } = menuBarOverviewResponse.parse(payload)
     const buckets = Object.fromEntries(Object.entries(specs.buckets).map(([scope, { count }]) => [scope, { count }]))
-    return { specs: { verification: specs.verification, buckets }, projects, mergeRequests, serviceVersion: session.version,
-      connection: selected.child?.pid === session.pid ? 'owned' : 'external' }
+    const healthMessage = runtimeHealth?.status === 'stalled'
+      ? (runtimeHealth.message ?? '本机服务异步 I/O 停滞，请核对在途作业后手动重启。')
+      : runtimeHealth?.status === 'unverifiable'
+        ? (runtimeHealth.message ?? '本机服务异步 I/O 状态暂无法核验。')
+        : undefined
+    return {
+      specs: { verification: specs.verification, buckets },
+      projects,
+      mergeRequests,
+      serviceVersion: session.version,
+      connection: selected.child?.pid === session.pid ? 'owned' : 'external',
+      ...(runtimeHealth ? { runtimeHealth } : {}),
+      ...(healthMessage ? { message: healthMessage } : {}),
+    }
   } catch (error) {
     if (error instanceof WorkbenchError && error.status === 501 && current === selected && !connecting) {
       return { connection: selected.child?.pid === selected.session.pid ? 'owned' : 'external',

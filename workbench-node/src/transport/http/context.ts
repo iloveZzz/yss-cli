@@ -1,0 +1,82 @@
+import type { Request, RequestHandler } from 'express'
+import type { AgentRuntimeRegistry } from '../../adapters/agent-runtime/index.js'
+import type { AsyncIoHealthProbe, RuntimeHealthSnapshot } from '../../adapters/health/async-io-probe.js'
+import type { BotDeliveryService } from '../../bot-delivery.js'
+import type { BotMandateService } from '../../bot-mandate.js'
+import type { WorkbenchViews } from '../../dsh-views.js'
+import type { ForgeReads } from '../../forge-reads.js'
+import type { loadJobPreview } from '../../job-preview.js'
+import type { BotRoundsService } from '../../local-bot-rounds.js'
+import type { LocalBotsAdmin } from '../../local-bots-admin.js'
+import type { LocalBots } from '../../local-bots.js'
+import type { LocalDrafts } from '../../local-drafts.js'
+import type { LocalExternal } from '../../local-external.js'
+import type { LocalRunActivities } from '../../local-run-activities.js'
+import type { SessionInfo } from '../../protocol.js'
+import type { CapabilityPolicy } from '../../runtime/capability-policy.js'
+import type { DomainEventBus } from '../../runtime/event-bus.js'
+import type { ScopedVerifierService } from '../../scoped-verifier.js'
+import type { SpecReadModel } from '../../spec-reads.js'
+import type { WorkbenchRepositories } from '../../storage/repositories/index.js'
+import type { WorkbenchStore } from '../../store.js'
+import type { UnifiedQueueService } from '../../unified-queue.js'
+import type { WorkbenchWiki } from '../../wiki.js'
+import type { Workbench } from '../../workbench.js'
+
+export interface SessionView {
+  readonly kind: 'owner' | 'local' | 'dsh'
+  readonly readOnly: boolean
+}
+
+export interface SourceStatePayload {
+  revision: number
+  changeSequence: number
+  sourceVersions: Record<string, unknown>
+  jobsVersion: string
+  activityVersions: unknown
+  externalVersion: string
+  readBasis: 'recorded'
+  verification: 'current' | 'pending'
+  projectionObservationId: number | null
+  projectionRevision: number | null
+  projectionVersion: string | null
+  readAt: string
+  runtimeHealth: RuntimeHealthSnapshot
+}
+
+export interface ServerContext {
+  readonly buildVersion: string
+  readonly store: WorkbenchStore
+  readonly repositories: WorkbenchRepositories
+  readonly agentRuntimes: AgentRuntimeRegistry
+  readonly workbench: Workbench
+  readonly specReads: SpecReadModel
+  readonly wiki: WorkbenchWiki
+  readonly forgeReads: ForgeReads
+  readonly drafts: LocalDrafts
+  readonly external: LocalExternal
+  readonly bots: LocalBots
+  readonly botsAdmin: LocalBotsAdmin
+  readonly botRounds: BotRoundsService
+  readonly delivery: BotDeliveryService
+  readonly verifiers: ScopedVerifierService
+  readonly queue: UnifiedQueueService
+  readonly mandates: BotMandateService
+  readonly runActivity: LocalRunActivities
+  readonly views: WorkbenchViews
+  readonly bus: DomainEventBus
+  readonly capabilities: CapabilityPolicy
+  readonly health: AsyncIoHealthProbe
+  readonly dshNotificationId: string
+  readonly desktopFlushes: Map<string, { editorId: string, ok: boolean, at: number }>
+
+  getSession(): SessionInfo | undefined
+  isClosing(): boolean
+  sessionView(authorization: string | undefined): SessionView | undefined
+  assertActive(): void
+  activeStream(authorization: string | undefined, localOnly?: boolean): boolean
+  sourceState(): SourceStatePayload
+  allPendingJobs(): ReturnType<typeof loadJobPreview>
+  refreshProjection(): number
+  localRead(read: (request: Request, signal: AbortSignal) => Promise<unknown>): RequestHandler
+}

@@ -1,0 +1,162 @@
+import express, { type RequestHandler } from 'express'
+import { isStalledAllowedQueueAction } from '../../application/delivery/queue-state-machine.js'
+import { WorkbenchError } from '../../protocol.js'
+import type { ServerContext } from './context.js'
+
+const SECURITY_CSP = [
+  "default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
+  "font-src 'self' data:", "img-src 'self' data: blob:", "connect-src 'self'",
+  "worker-src 'self' blob:", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'self'",
+].join('; ')
+
+const OWNER_ONLY_PATH = /^\/(dsh-view\/(grant|take|close|notices|draft-links)|local-view\/(grant|take)|spec-review|dsh-proposal)$/
+
+const DSH_READONLY_EXACT_PATHS = new Set([
+  '/snapshot',
+  '/workbench/catalog',
+  '/workbench/overview',
+  '/projects',
+  '/changes',
+  '/source-state',
+  '/queue',
+  '/verifier/capability',
+  '/dsh-view/runs',
+])
+
+const DSH_READONLY_PATTERNS = [
+  /^\/specs\/[0-9a-f]{32}\/(detail|status|source|confirmations)$/,
+  /^\/mandates\/[0-9a-f]{32}$/,
+  /^\/verifiers\/credentials\/[0-9a-f]{32}$/,
+  /^\/bots\/deliveries\/[0-9a-f]{32}\/(mandates|triage)$/,
+  /^\/bots\/deliveries\/[0-9a-f]{32}\/frozen\/[0-9a-f]{32}$/,
+]
+
+/**
+ * In-memory view control-plane endpoints allowed during `stalled` so users can still
+ * reopen windows or inspect diagnostics without mutating persisted business state (FR-04).
+ */
+const STALLED_ALLOWED_CONTROL_PATHS = new Set([
+  '/local-view/grant',
+  '/local-view/open',
+  '/dsh-view/grant',
+  '/dsh-view/open',
+  '/dsh-view/take',
+  '/dsh-view/close',
+  '/dsh-view/notices',
+  '/dsh-view/handoff',
+])
+
+/**
+ * Emergency stop / revocation paths permitted during `stalled` to prevent runaway writers (FR-04).
+ * Note: `/queue/:id/command` is only permitted when `action === 'pause'`.
+ */
+function isStalledEmergencyStop(method: string, path: string, body: unknown): boolean {
+  if (method !== 'POST') return false
+  if (/^\/jobs\/[0-9a-f]{32}\/cancel$/.test(path)) return true
+  if (/^\/mandates\/[0-9a-f]{32}\/revoke$/.test(path)) return true
+  if (/^\/bots\/deliveries\/[0-9a-f]{32}\/requests\/[0-9a-f]{32}\/stop$/.test(path)) return true
+  if (/^\/queue\/[0-9a-f]{32}\/command$/.test(path)) {
+    const action = body && typeof body === 'object' ? (body as Record<string, unknown>).action : undefined
+    return isStalledAllowedQueueAction(action)
+  }
+  return false
+}
+
+export function isDshReadOnlyAllowed(path: string): boolean {
+  return DSH_READONLY_EXACT_PATHS.has(path) || DSH_READONLY_PATTERNS.some(pattern => pattern.test(path))
+}
+
+export function securityAndOriginMiddleware(ctx: ServerContext): RequestHandler {
+  return (request, response, next) => {
+    response.set({
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+      'Content-Security-Policy': SECURITY_CSP,
+      'X-Frame-Options': 'DENY',
+    })
+    const session = ctx.getSession()
+    if (!session || ctx.isClosing()) {
+      return next(new WorkbenchError('UNAVAILABLE', '工作台服务正在准备或退出。', 503))
+    }
+    const origin = request.get('origin')
+    if (
+      request.get('host') !== new URL(session.origin).host ||
+      (origin !== undefined && origin !== session.origin) ||
+      request.get('sec-fetch-site') === 'cross-site'
+    ) {
+      return next(new WorkbenchError('FORBIDDEN', '请求来源无法核对。', 403))
+    }
+    next()
+  }
+}
+
+export function apiAuthGateMiddleware(ctx: ServerContext): RequestHandler {
+  return (request, _response, next) => {
+    const session = ctx.getSession()
+    if (!session) {
+      return next(new WorkbenchError('UNAVAILABLE', '工作台服务正在准备或退出。', 503))
+    }
+    const readOnly = request.method === 'GET' || request.method === 'HEAD'
+    if (!readOnly && request.get('sec-fetch-site') && !request.get('origin')) {
+      return next(new WorkbenchError('FORBIDDEN', '浏览器写入请求缺少来源。', 403))
+    }
+    if (['/local-view/open', '/dsh-view/open'].includes(request.path) && request.method === 'POST') {
+      if (request.get('origin') === session.origin) return next()
+      return next(new WorkbenchError('FORBIDDEN', '无法核对工作台链接的请求来源。', 403))
+    }
+    const view = ctx.sessionView(request.get('authorization'))
+    if (view?.kind === 'owner') return next()
+    if (!view) {
+      return next(new WorkbenchError('SESSION_EXPIRED', '会话失效，请从工作台入口重新打开。', 401))
+    }
+    const ownerOnlyPath = OWNER_ONLY_PATH.test(request.path)
+    if (view.kind === 'local') {
+      if (request.path !== '/desktop/overview' && !ownerOnlyPath) return next()
+      return next(new WorkbenchError('FORBIDDEN', '此操作须从工作台的启动入口办理。', 403))
+    }
+    if (request.path === '/dsh-view/handoff' && request.method === 'POST') return next()
+    if (!view.readOnly) {
+      if (!ownerOnlyPath && !request.path.startsWith('/desktop/')) return next()
+      return next(new WorkbenchError('FORBIDDEN', '此操作须从工作台的启动入口或桌面服务连接办理。', 403))
+    }
+    if (readOnly && isDshReadOnlyAllowed(request.path)) return next()
+    return next(new WorkbenchError('FORBIDDEN', '这个 DSH 候选会话仅供查阅。', 403))
+  }
+}
+
+/**
+ * Blocks new writes and dispatches while the service is in `stalled` runtime health,
+ * while preserving read-only queries, in-memory view control-plane operations, and
+ * emergency stop/revocation controls (FR-04). Never amplifies DSH read-only permissions.
+ */
+export function stalledWriteGateMiddleware(ctx: ServerContext): RequestHandler {
+  return (request, _response, next) => {
+    const readOnly = request.method === 'GET' || request.method === 'HEAD'
+    if (readOnly) return next()
+    if (ctx.health.snapshot().status !== 'stalled') return next()
+    if (STALLED_ALLOWED_CONTROL_PATHS.has(request.path)) return next()
+    if (isStalledEmergencyStop(request.method, request.path, request.body)) return next()
+    return next(
+      new WorkbenchError(
+        'SERVICE_STALLED',
+        '本机工作台服务异步 I/O 停滞，已阻断新的写入与任务派发。请先核对在途作业并保留本地草稿，再手动重启工作台服务。',
+        503,
+        { runtimeHealth: 'stalled', recoveryAction: 'manual_restart_after_review' },
+      ),
+    )
+  }
+}
+
+export function apiJsonAndActiveMiddleware(ctx: ServerContext): RequestHandler[] {
+  return [
+    express.json({ limit: '256kb', strict: true }),
+    (_request, _response, next) => {
+      ctx.assertActive()
+      next()
+    },
+    stalledWriteGateMiddleware(ctx),
+  ]
+}

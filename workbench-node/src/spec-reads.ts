@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import { identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
+import { wireObject } from './protocol/wire.js'
+import { ExternalAndLifecycleRepository } from './storage/repositories/external-repository.js'
 import type { ModelRow } from './store.js'
 import type { Workbench } from './workbench.js'
 
@@ -14,7 +16,7 @@ const reminderKinds = ['decision', 'research', 'overdue', 'writeback', 'ready'] 
 type ReminderKind = typeof reminderKinds[number]
 type ReminderQuestion = { id: string, title: string, blocking: boolean }
 const previewLimit = 20
-const filter = z.object({
+const filter = wireObject({
   entity: z.literal('spec'), progressBasis: z.enum(['effective', 'personal']).optional(), q: z.string().max(1024),
   projectIds: z.array(identifier), specIds: z.array(identifier),
   stages: z.array(z.enum(['unmarked', ...lifecycleStages])), statuses: z.array(z.enum(workStatuses)),
@@ -22,19 +24,23 @@ const filter = z.object({
   contentStatuses: z.array(z.string()).default([]), reminderKinds: z.array(z.string()).default([]),
   needsReconfirmation: z.boolean().default(false), attention: z.array(z.string()).default([]),
   sort: z.enum(['updatedDesc', 'titleAsc']),
-}).strict()
-const pageRequest = z.object({
+})
+const pageRequest = wireObject({
   query: filter, compact: z.literal(true).optional(), offset: z.int().nonnegative().default(0),
   limit: z.int().min(1).max(200).default(100), expectedProjectionVersion: z.string().optional(),
   expectedQueryVersion: z.string().optional(),
-}).strict()
-const view = z.object({
-  projects: z.object({ total: z.int().nonnegative(), active: z.int().nonnegative(), inactive: z.int().nonnegative() }),
-  mergeRequests: z.object({ github: z.int().nonnegative(), gitlab: z.int().nonnegative() }),
-  specs: z.object({
+})
+const view = wireObject({
+  projects: wireObject({ total: z.int().nonnegative(), active: z.int().nonnegative(), inactive: z.int().nonnegative() }),
+  mergeRequests: wireObject({ github: z.int().nonnegative(), gitlab: z.int().nonnegative() }),
+  specs: wireObject({
     verification: z.literal('recorded'),
-    buckets: z.record(menuBarScope, z.object({ count: z.int().nonnegative(), specId: opaqueId.optional() })),
+    buckets: z.record(menuBarScope, wireObject({ count: z.int().nonnegative(), specId: opaqueId.optional() })),
   }),
+  runtimeHealth: wireObject({
+    status: z.enum(['healthy', 'stalled', 'unverifiable']),
+    message: z.string().nullable().optional(),
+  }).optional(),
 })
 export const menuBarOverviewResponse = view
 
@@ -48,12 +54,12 @@ function indexed(records: ModelRow[]) {
   return groups
 }
 
-function specRows(workbench: Workbench) {
+function specRows(workbench: Workbench, externalRepo: ExternalAndLifecycleRepository) {
   const catalog = workbench.catalog()
   const projects = new Map(catalog.projects.map(project => [project.id, project]))
   const stages = indexed(workbench.store.rows('stage_records'))
   const confirmations = indexed(workbench.store.rows('confirmations'))
-  const goals = new Set(workbench.store.extensionRows('lifecycleGoal').map(record => (record.goal as ModelRow | undefined)?.specId))
+  const goals = externalRepo.listLifecycleGoalSpecIds()
   return catalog.specs.flatMap(spec => {
     const project = projects.get(spec.projectId)
     if (!project) return []
@@ -66,7 +72,7 @@ function specRows(workbench: Workbench) {
     const stagesInProgress = (stages.get(spec.id) ?? []).filter(row => row.progress === 'doing' || row.progress === 'blocked')
     const activeStages = new Set([stage, ...stagesInProgress.map(row => String(row.stage))])
     const needsReconfirmation = !!(prior.length && content.status !== 'confirmed')
-    const attention = needsReconfirmation || workbench.store.extensionById('specMaterialReview', specId) ? ['needsReview'] : []
+    const attention = needsReconfirmation || externalRepo.hasSpecMaterialReview(specId) ? ['needsReview'] : []
     if (goals.has(spec.id) && !closed(status)) attention.push('unverified')
     const reminderCounts: Record<ReminderKind, number> = { decision: 0, research: 0, overdue: 0, writeback: 0, ready: 0 }
     const reminderQuestions = new Map<ReminderKind, ReminderQuestion[]>()
@@ -103,10 +109,10 @@ function specRows(workbench: Workbench) {
   })
 }
 
-function linkedReviews(workbench: Workbench) {
+function linkedReviews(externalRepo: ExternalAndLifecycleRepository) {
   const github = new Set<string>()
   const gitlab = new Set<string>()
-  for (const link of workbench.store.extensionRows('externalLink')) {
+  for (const link of externalRepo.listExternalLinks()) {
     if (link.kind !== 'pullRequest' || typeof link.host !== 'string' || typeof link.project !== 'string' ||
         typeof link.number !== 'number' || !Number.isSafeInteger(link.number) || link.number < 1) continue
     try {
@@ -122,13 +128,16 @@ function linkedReviews(workbench: Workbench) {
 
 export class SpecReadModel {
   private cached?: { revision: number, readAt: string, expiresAt: number, version: string, rows: ReturnType<typeof specRows> }
+  private readonly externalRepo: ExternalAndLifecycleRepository
 
-  constructor(private readonly workbench: Workbench) {}
+  constructor(private readonly workbench: Workbench) {
+    this.externalRepo = new ExternalAndLifecycleRepository(workbench.store)
+  }
 
   private read(fresh = false) {
     const revision = this.workbench.store.revision()
     if (fresh || !this.cached || this.cached.revision !== revision || performance.now() >= this.cached.expiresAt) {
-      const rows = specRows(this.workbench)
+      const rows = specRows(this.workbench, this.externalRepo)
       const version = sha256(JSON.stringify(rows.map(({ item, activeStages, attention, reminderQuestions }) =>
         [item, [...activeStages], attention, [...reminderQuestions]])))
       this.cached = { revision, readAt: new Date().toISOString(), expiresAt: performance.now() + 2500, version, rows }
@@ -192,7 +201,7 @@ export class SpecReadModel {
     const projects = this.workbench.store.rows('projects')
     const active = projects.filter(project => project.active).length
     return { projects: { total: projects.length, active, inactive: projects.length - active },
-      mergeRequests: linkedReviews(this.workbench), specs: { verification: 'recorded' as const, buckets } }
+      mergeRequests: linkedReviews(this.externalRepo), specs: { verification: 'recorded' as const, buckets } }
   }
 
   workItems(input: unknown) {

@@ -1,0 +1,146 @@
+import type { Express } from 'express'
+import { z } from 'zod'
+import { digest, opaqueId, proveSession, WorkbenchError } from '../../../protocol.js'
+import { wireObject } from '../../../protocol/wire.js'
+import { dshDraftLinks, validDshSessionId } from '../../../spec-edit.js'
+import type { ServerContext } from '../context.js'
+
+const dshGrantSchema = wireObject({
+  specId: opaqueId.optional(),
+  jobId: opaqueId.optional(),
+  notificationId: opaqueId.optional(),
+  readOnly: z.boolean().optional(),
+})
+
+const dshNoticesSchema = wireObject({
+  after: z.number().int().nonnegative().optional(),
+  notificationId: opaqueId.optional(),
+})
+
+const bridgeTakeSchema = wireObject({
+  bridge: z.union([z.literal(''), opaqueId]),
+})
+
+const bridgeCloseSchema = wireObject({
+  bridge: opaqueId,
+})
+
+const desktopFlushSchema = wireObject({
+  requestId: opaqueId,
+  editorId: opaqueId,
+  ok: z.boolean(),
+})
+
+export function registerPublicChallengeRoute(app: Express, ctx: ServerContext): void {
+  app.get('/api/desktop-challenge', (request, response) => {
+    const challenge = digest.parse(request.query.challenge)
+    ctx.assertActive()
+    const session = ctx.getSession()!
+    response.json({ proof: proveSession(session, challenge), instanceId: session.instanceId })
+  })
+}
+
+export function registerViewRoutes(app: Express, ctx: ServerContext): void {
+
+  app.post('/api/dsh-view/grant', (request, response) => {
+    const body = dshGrantSchema.parse(request.body)
+    if (body.jobId !== undefined) {
+      if (body.specId !== undefined || body.notificationId !== ctx.dshNotificationId) {
+        throw new WorkbenchError('INVALID_INPUT', '此作业通知已失效，请从工作台核对原作业。')
+      }
+      if (!ctx.repositories.jobs.exists(body.jobId)) {
+        throw new WorkbenchError('INVALID_INPUT', '找不到此通知对应的作业。')
+      }
+    }
+    if (body.specId !== undefined) ctx.workbench.spec(body.specId)
+    const session = ctx.getSession()!
+    const defaultReadOnly = ctx.capabilities.defaultDshReadOnly()
+    response.json(ctx.views.issueDsh(session.origin, body.specId ?? null, body.jobId ?? null, body.readOnly ?? defaultReadOnly))
+  })
+
+  app.post('/api/dsh-view/draft-links', (request, response) => {
+    const revision = ctx.store.revision()
+    try {
+      response.json(dshDraftLinks(ctx.workbench, request.body))
+    } finally {
+      if (revision !== ctx.store.revision()) ctx.bus.emit('directory')
+    }
+  })
+
+  app.post('/api/dsh-view/notices', (request, response) => {
+    const body = dshNoticesSchema.parse(request.body ?? {})
+    const page = body.notificationId === ctx.dshNotificationId
+      ? ctx.store.desktopNotificationPage(body.after ?? 0)
+      : { items: [], nextAfter: ctx.store.desktopNotificationCursor(), hasMore: false }
+    response.json({ ...page, notificationId: ctx.dshNotificationId })
+  })
+
+  app.post('/api/local-view/grant', (request, response) => response.json(ctx.views.issueLocal(request.body ?? {})))
+  app.post('/api/local-view/open', (request, response) => response.json(ctx.views.open(request.body, 'local')))
+  app.post('/api/dsh-view/open', (request, response) => response.json(ctx.views.open(request.body, 'dsh')))
+
+  app.post('/api/dsh-view/take', (request, response, next) => {
+    const { bridge } = bridgeTakeSchema.parse(request.body)
+    const cancel = new AbortController()
+    response.once('close', () => cancel.abort())
+    void ctx.views.takeWait(bridge, cancel.signal, 12_000).then(status => {
+      if (cancel.signal.aborted) return
+      ctx.assertActive()
+      response.json(status)
+    }).catch(cause => { if (!cancel.signal.aborted) next(cause) })
+  })
+
+  app.post('/api/dsh-view/close', (request, response) => {
+    const { bridge } = bridgeCloseSchema.parse(request.body)
+    response.json(ctx.views.close(bridge))
+  })
+
+  app.post('/api/dsh-view/handoff', (request, response) => response.json(
+    ctx.views.handoff(request.get('authorization') ?? '', request.body, (id, sessionId) => {
+      ctx.workbench.spec(id)
+      if (sessionId && !validDshSessionId(sessionId, id)) {
+        throw new WorkbenchError('INVALID_INPUT', 'DSH 原会话与 Spec 不匹配。')
+      }
+    }),
+  ))
+
+  app.get('/api/node-session', (_request, response) => {
+    const { token: _credential, ...info } = ctx.getSession()!
+    response.json({
+      ...info,
+      capabilities: ctx.capabilities.capabilities(),
+      runtimeHealth: ctx.health.snapshot(),
+    })
+  })
+
+  app.post('/api/desktop/flush', (request, response) => {
+    const { requestId, editorId, ok } = desktopFlushSchema.parse(request.body)
+    const now = performance.now()
+    for (const [id, value] of ctx.desktopFlushes) {
+      if (now - value.at >= 60_000) ctx.desktopFlushes.delete(id)
+    }
+    const prior = ctx.desktopFlushes.get(requestId)
+    if (prior && (prior.editorId !== editorId || prior.ok !== ok)) {
+      throw new WorkbenchError('CONFLICT', '桌面草稿回执身份不一致。', 409)
+    }
+    if (!prior && ctx.desktopFlushes.size >= 128) {
+      throw new WorkbenchError('UNAVAILABLE', '桌面草稿回执数量超限，请稍后重试。', 503)
+    }
+    ctx.desktopFlushes.set(requestId, prior ?? { editorId, ok, at: now })
+    response.json({ recorded: true })
+  })
+
+  app.get('/api/desktop/flush/:id', (request, response) => {
+    const id = opaqueId.parse(request.params.id)
+    const result = ctx.desktopFlushes.get(id)
+    response.json(result && performance.now() - result.at < 60_000
+      ? { found: true, editorId: result.editorId, ok: result.ok } : { found: false })
+  })
+
+  app.get('/api/desktop/overview', (request, response) => {
+    response.json({
+      ...ctx.specReads.menuBar(request.query.fresh === '1'),
+      runtimeHealth: ctx.health.snapshot(),
+    })
+  })
+}
