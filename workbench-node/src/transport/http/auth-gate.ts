@@ -21,9 +21,15 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/queue',
   '/verifier/capability',
   '/dsh-view/runs',
+  '/team/config',
+  '/team/projects',
+  '/team/specs',
+  '/team/pending',
 ])
 
 const DSH_READONLY_PATTERNS = [
+  /^\/team\/(specs|local)\/[A-Za-z0-9_.:-]+$/,
+  /^\/team\/receipts\/[A-Za-z0-9_.:-]+\/[A-Za-z0-9_.:-]+$/,
   /^\/specs\/[0-9a-f]{32}\/(detail|status|source|confirmations)$/,
   /^\/mandates\/[0-9a-f]{32}$/,
   /^\/verifiers\/credentials\/[0-9a-f]{32}$/,
@@ -123,6 +129,8 @@ export function apiAuthGateMiddleware(ctx: ServerContext): RequestHandler {
       return next(new WorkbenchError('FORBIDDEN', '此操作须从工作台的启动入口或桌面服务连接办理。', 403))
     }
     if (readOnly && isDshReadOnlyAllowed(request.path)) return next()
+    // Team reporting confers no permission to edit local workbench records or make lifecycle decisions.
+    if (request.method === 'POST' && ['/team/report/save', '/team/report/submit'].includes(request.path)) return next()
     return next(new WorkbenchError('FORBIDDEN', '这个 DSH 候选会话仅供查阅。', 403))
   }
 }

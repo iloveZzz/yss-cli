@@ -78,6 +78,58 @@ yss workbench --data-dir /absolute/personal-data
 4. 若出现「决定待处理」，并列核对两端的原决定及依据。本轮有独立报告时仍可预览发布。采用决定时，工作台重新核对共享版本和现用证据。有变化时选择「拉取并重新比较」，可继续使用已填写的确认出处。保存后发布处理结果，另一端拉取即可回查原决定及处理结果。
 5. 共享版本先行变化时，拉取后再预览发布。分支拒绝写入时核对 Git 身份与写权限。显示「发布结果待核对」时先选择「核对发布结果」，按远端实际收录情况继续。同步记录在独立分支的 `workbench-lifecycle.json` 中，单个分支的记录文件当前上限为 1.5 MiB。发布提交接在已核对的远端版本后，Git 在写入时复核该版本。 [Git push 的版本校验](https://git-scm.com/docs/git-push#_options)
 
+## 团队 Spec 生命周期
+
+在 Electron、浏览器或 DSH 工作台的「规格管理 → Spec 详情 → 生命周期」查看团队轮次。团队项目按配置的仓库来源匹配规格登记。个人检出路径、个人登记 ID 和团队 Spec ID 各自独立。规格管理中的「团队规格」按当前账号的项目权限搜索并统计已开的团队轮次。
+
+Electron 和浏览器可按权限开轮、调整目标、逐项签收或退回、处理旧轮归属和结案。DSH 的工作台视图可上报和查回回执，逐项决定通过 Electron 或浏览器办理。CLI 使用团队 Spec ID 查询、上报及核对回执。项目管理员在生命周期页的「项目授权」给已配置的真实账号分配角色。清空该账号的角色可撤销这个项目的访问。同一轮的步骤可按工程和负责人分工。
+
+队列保存在各设备的工作台数据目录里，并按团队服务源与账号凭证隔离。断线打开时显示最近读取时间和共享修订。恢复连接后先核对共享轮次、权限、候选和原操作回执，再由操作者提交待处理报告。采用条件变化时保留原报告，核对后可为适用范围准备新报告。
+
+### 建立隔离团队服务
+
+团队服务使用独立 SQLite 数据目录。先按[构建与安装](build-install.md)准备 Node 工作台，再使用私有配置启动服务。
+
+```sh
+node workbench-node/dist/cli.js team-serve \
+  --data-dir /absolute/team-data --team-config /absolute/team-server.json --port 8089
+```
+
+服务在回环地址监听。跨设备访问使用组织控制的 HTTPS 反向代理，将团队 API 转发给该服务。各设备的本机工作台继续使用自己的回环端口。
+
+服务配置权限设为 `0600`。每个账号使用独立的 32 字节随机凭证，以 64 位小写十六进制文本发放。服务端配置该文本的 SHA-256，设备配置实际凭证。项目的仓库身份使用 `host/group/repo`，省去协议和 `.git`。示例中的摘要需替换为实际值。
+
+```json
+{
+  "accounts": [
+    {"id": "lead", "tokenHash": "<lead-token-sha256>"},
+    {"id": "executor", "tokenHash": "<executor-token-sha256>"}
+  ],
+  "projects": [
+    {
+      "id": "product",
+      "title": "产品研发",
+      "repositories": ["git.example.com/group/project"],
+      "grants": [
+        {"accountId": "lead", "roles": ["view", "manage", "accept", "admin", "origin"]},
+        {"accountId": "executor", "roles": ["view", "report"]}
+      ]
+    }
+  ]
+}
+```
+
+`view` 用于读项目，`manage` 管理轮次与归属，`report` 上报，`accept` 逐项决定，`admin` 管理项目授权，`origin` 许可展示相应项目记录的原件引用。验收权限可进一步限定 `acceptance` 条款编号。原件从所属平台打开，以该平台当前权限为准。团队报告中的摘要和观察面向有项目查看权限的成员。
+
+默认使用 HTTPS 原件链接。仅提供 HTTP 的内网 GitLab 可在原件所属项目的 `httpOriginalOrigins` 中列入实际源地址，例如 `["http://gitlab.example.com:8080"]`。链接须指向该项目已登记的仓库，提交和查看仍受原件权限约束。团队服务的跨设备连接继续使用 HTTPS。
+
+先建立或打开各自的 Node 工作台数据目录，再在目录根写入权限为 `0600` 的 `team-client.json`，内容为 `{"url":"https://team.example.com","token":"<account-token>"}`。独立 CLI 在其 `--data-dir` 下使用同名配置。DSH 的 Node 候选使用其实际选中的工作台数据目录。账户切换时替换设备配置，项目角色由服务端在每次操作时核对。
+
+对照同一 Git 候选时，工作台识别干净检出中 Git 自动转换的文本换行。已采用的材料摘要仍按当时实际文件保存。
+
+发现原本机、Git 同步或主工单轮次时，从原入口核对采用版与覆盖范围。获授权的负责人可在团队生命周期开轮前登记共享的旧轮覆盖事实，或在开轮后处理重叠范围。这些操作保存团队核对和处置依据，原有轮次继续由原入口受理。
+
+
 ## 工程维护与产品 Home
 
 工程详情页与“设置”页提供“工程维护”。先读取工程状态，再选择诊断、技能清单或补装、init、attach、sync、DDD/MVC/Frontend 脚手架、事务恢复或工具升级。表单使用当前 Bundle 的真实技能和配方，生成工程时 root 填输出父目录，升级时填独立工具目录。

@@ -54,6 +54,7 @@ export const router = createRouter({
     { path: '/wiki/projects/:projectId', name: 'project-wiki', component: HomeWiki, meta: { lightweight: true } },
     { path: '/merge-requests', component: MergeRequests, meta: { lightweight: true } },
     { path: '/issues', component: Issues, meta: { lightweight: true } },
+    { path: '/specs/team/:teamSpecId', component: () => import('@/views/SpecDetail/TeamDetail.vue'), meta: { lightweight: true } },
     { path: '/specs/:specId', component: SpecDetail, meta: { lightweight: true, specDetail: true } },
     { path: '/specs/:specId/agent', redirect: legacyAgentDestination },
     { path: '/agent', redirect: '/workbench' },

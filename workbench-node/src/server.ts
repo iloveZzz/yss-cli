@@ -37,6 +37,7 @@ import type { ServerContext } from './transport/http/context.js'
 import { registerBotAndDeliveryRoutes } from './transport/http/routes/bots-deliveries.js'
 import { registerMandateAndQueueRoutes } from './transport/http/routes/mandates-queue.js'
 import { registerProjectAndSpecRoutes } from './transport/http/routes/projects-specs.js'
+import { registerTeamRoutes } from './transport/http/routes/team.js'
 import { registerSystemAndJobRoutes } from './transport/http/routes/system-jobs.js'
 import { registerPublicChallengeRoute, registerViewRoutes } from './transport/http/routes/views.js'
 import { registerWikiAndForgeRoutes } from './transport/http/routes/wiki-forge.js'
@@ -270,6 +271,7 @@ export async function startServer(
 
   registerViewRoutes(app, ctx)
   registerProjectAndSpecRoutes(app, ctx)
+  registerTeamRoutes(app, ctx)
   registerWikiAndForgeRoutes(app, ctx)
   registerBotAndDeliveryRoutes(app, ctx)
   registerMandateAndQueueRoutes(app, ctx)

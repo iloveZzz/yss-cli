@@ -18,6 +18,7 @@ import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import ProgressSummary from '@/components/ProgressSummary.vue'
 import LifecycleOverview from './components/LifecycleOverview.vue'
 import LifecycleSync from './components/LifecycleSync.vue'
+import TeamLifecyclePanel from './components/TeamLifecyclePanel.vue'
 import LifecycleIssue from './components/LifecycleIssue.vue'
 import type { RoundOutcome, RemoteRound, RoundScope } from '@/services/workbench-issue-lifecycle'
 import DraftNotice from '@/components/DraftNotice.vue'
@@ -73,6 +74,7 @@ async function retryDetail(event: MouseEvent) {
 const stageDirty = shallowRef(false)
 const questionDirty = shallowRef(false)
 const lifecycleDirty = shallowRef(false)
+const teamSummary = shallowRef<{ label: string; revision: number; passed: number; total: number; online: boolean }>()
 const waitingForSharedGoal = shallowRef(false)
 const tabs = computed(() => [
   { id: 'overview', label: '规格' },
@@ -255,6 +257,7 @@ watch(
     syncError.value = ''
     stageDirty.value = false
     lifecycleDirty.value = false
+    teamSummary.value = undefined
     questionDirty.value = false
   },
   { flush: 'sync', immediate: true }
@@ -408,13 +411,17 @@ const pageActionsInToolbar = useDshPageActions(() => {
           </template>
         </div>
       </div>
-      <ProgressSummary v-if="!summaryCollapsed && (tab !== 'lifecycle' || !waitingForSharedGoal || progress?.goalVersion)" :progress="progress" :target="progress?.goal?.target" :shared="sharedRound" />
+      <Button v-if="teamSummary && tab !== 'lifecycle'" size="sm" variant="outline" class="justify-self-start" @click="tab = 'lifecycle'">
+        团队轮次 · {{ teamSummary.label }} · 必验 {{ teamSummary.passed }}/{{ teamSummary.total }} · 修订 {{ teamSummary.revision }}
+        {{ teamSummary.online ? '' : ' · 离线缓存' }}
+      </Button>
+      <ProgressSummary v-if="!summaryCollapsed && !teamSummary && (tab !== 'lifecycle' || !waitingForSharedGoal || progress?.goalVersion)" :progress="progress" :target="progress?.goal?.target" :shared="sharedRound" />
       <Alert v-if="snapshotError" role="alert" class="notice error">
         {{ snapshotError }}
         <span v-if="progress?.lastVerifiedAt">上次核实 {{ dateLabel(progress.lastVerifiedAt) }}。</span>
         <Button variant="outline" :disabled="snapshotLoading" @click="refresh()">重试</Button>
       </Alert>
-      <p v-else-if="sourceState?.verification === 'pending' || sourceState?.verification === 'stale'" role="status" class="notice">
+      <p v-else-if="!teamSummary && (sourceState?.verification === 'pending' || sourceState?.verification === 'stale')" role="status" class="notice">
         {{ progress?.lastVerifiedAt ? `正在核对，暂显示上次核实结果（${dateLabel(progress.lastVerifiedAt)}）。` : '进度待核实。' }}
       </p>
       <Tabs :model-value="tab" :unmount-on-hide="false" @update:model-value="tab = String($event)">
@@ -532,6 +539,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
           />
         </TabsContent>
         <TabsContent value="lifecycle" as="section">
+          <TeamLifecyclePanel v-if="!remoteOnly" :key="spec.record.id" :local-id="spec.record.id"
+            @summary="teamSummary = $event" />
           <LifecycleIssue
             v-if="tab === 'lifecycle'"
             :spec-id="spec.record.id"

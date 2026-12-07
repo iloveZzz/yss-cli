@@ -303,7 +303,7 @@ export class WorkbenchStore {
 
   extensionRows(
     kind: string,
-    property?: '$.specId' | '$.basis.specId' | '$.requestId' | '$.bot.conversationId' | '$.agentSelection.deliveryId',
+    property?: '$.goal.specId' | '$.specId' | '$.basis.specId' | '$.requestId' | '$.bot.conversationId' | '$.agentSelection.deliveryId',
     value?: string,
   ): ModelRow[] {
     const statement = property

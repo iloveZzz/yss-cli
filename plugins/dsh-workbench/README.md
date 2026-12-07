@@ -37,7 +37,7 @@ plugin_version="$(node -p 'require("./plugins/dsh-workbench/package.json").versi
 tar -xzf "dist/dsh-plugin-yss-workbench-$plugin_version.tgz" -C dist/dsh-workbench-local --strip-components=1
 ```
 
-插件默认使用随包的 YSS CLI 和该账号的默认工作台目录。测试或自选目录可在启动 DSH Desktop 的环境传入绝对路径 `YSS_DSH_DATA_DIR`。用外部构建排查时，可通过 `YSS_DSH_CLI` 显式指定本机 YSS 可执行文件。验证 Node.js 统一内核候选时，可传入绝对路径 `YSS_DSH_NODE_RUNTIME_ROOT` 指向构建好的 `workbench-node` 目录；当前阶段该模式仅提供只读查阅入口，原生核对、修改建议与 Bot 工程交付待迁入统一内核后开放。包内没有运行组件时可查找已安装的 CLI，完整体验要求 CLI 支持上述工作台命令。
+插件默认使用随包的 YSS CLI 和该账号的默认工作台目录。测试或自选目录可在启动 DSH Desktop 的环境传入绝对路径 `YSS_DSH_DATA_DIR`。用外部构建排查时，可通过 `YSS_DSH_CLI` 显式指定本机 YSS 可执行文件。验证 Node.js 统一内核候选时，可传入绝对路径 `YSS_DSH_NODE_RUNTIME_ROOT` 指向构建好的 `workbench-node` 目录；团队轮次在「规格管理 → Spec 详情 → 生命周期」接续。项目授权允许上报时，可从此保存报告和核对回执。逐项签收、退回和其他团队决定在 Electron 或浏览器办理。团队连接方式见[团队 Spec 生命周期](../../docs/workbench.md#团队-spec-生命周期)。包内没有运行组件时可查找已安装的 CLI，完整体验要求 CLI 支持上述工作台命令。
 
 在宿主的插件页面移除 YSS。工作台记录保存在原 YSS 数据目录中，可从原工作台查看。
 
