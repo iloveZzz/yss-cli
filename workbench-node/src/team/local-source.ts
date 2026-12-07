@@ -1,5 +1,6 @@
 import { isUtf8 } from 'node:buffer'
 import { relative, sep } from 'node:path'
+import { asDeliveryTask, DELIVERY_TASK_KIND } from '../bot-delivery-types.js'
 import { command } from '../forge.js'
 import { materialDigest, type CapturedFile } from '../local-artifacts.js'
 import { localIssueRound } from '../local-issue-lifecycle.js'
@@ -58,6 +59,27 @@ function oldCandidates(workbench: Workbench, specId: string): OldRound[] {
     if (!cancelled) rows.push({
       kind: 'local', id: oldKey(round?.roundId ?? version), targetVersion: oldKey(version), state: 'unknown',
       coverage: 'unknown', items: [], steps: [], reference: '现存本机轮次。请在原本机生命周期入口核对终态及实际覆盖。',
+    })
+  }
+  const deliveries = store.extensionRows(DELIVERY_TASK_KIND)
+    .map(asDeliveryTask)
+    .filter((task): task is NonNullable<typeof task> => task !== null && task.source.specId === specId)
+  for (const task of deliveries) {
+    if (task.teamBinding?.mode === 'localOnly') continue
+    if (task.teamBinding?.bindingState === 'ended') continue
+    if (task.status === 'canceled' || task.status === 'passed') continue
+    const scope = task.scopes.at(-1)
+    if (!scope) continue
+    const validItems = scope.draft.items.filter(item => id.safeParse(item).success)
+    rows.push({
+      kind: 'local',
+      id: oldKey('bot-' + task.id),
+      targetVersion: oldKey(task.source.version),
+      state: 'active',
+      coverage: validItems.length > 0 ? 'selected' : 'all',
+      items: validItems,
+      steps: [],
+      reference: `本机活跃 Bot 工程交付任务（${scope.draft.goal.slice(0, 120)} · 状态 ${task.status}）。请在开轮前核对归属或处置。`,
     })
   }
   return rows

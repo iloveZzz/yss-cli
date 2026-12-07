@@ -5,10 +5,33 @@ import SingleSelect from '@/components/SingleSelect.vue'
 import { assistantLabel, type BotCatalog } from '@/services/workbench-bots'
 import type { DeliveryDraft, DeliveryItem, DeliveryTarget } from '@/services/workbench-delivery'
 
-const props = defineProps<{ sourceItems: DeliveryItem[]; catalog: BotCatalog; initial?: DeliveryDraft; busy: boolean }>()
-const emit = defineEmits<{ save: [draft: DeliveryDraft]; cancel: [] }>()
+export interface ActiveTeamRoundOption {
+  projectId: string
+  teamSpecId: string
+  roundId: string
+  goalVersion: string
+  accountId?: string
+  steps: { id: string; title: string; repository: string; assignee?: string; items: string[] }[]
+}
+
+const props = defineProps<{
+  sourceItems: DeliveryItem[]
+  catalog: BotCatalog
+  initial?: DeliveryDraft
+  busy: boolean
+  teamRound?: ActiveTeamRoundOption | null
+}>()
+const emit = defineEmits<{
+  save: [draft: DeliveryDraft, teamBinding?: Record<string, unknown>]
+  cancel: []
+}>()
 const assistants = props.catalog.catalog.assistants.filter(bot => !bot.archived)
 const emptyTarget = (): DeliveryTarget => ({ projectId: '', assistantId: '', base: null, paths: [] })
+const eligibleTeamSteps = computed(() =>
+  (props.teamRound?.steps ?? []).filter(step => !step.assignee || step.assignee === props.teamRound?.accountId),
+)
+const localOnly = shallowRef(!props.teamRound || eligibleTeamSteps.value.length === 0)
+const selectedStepId = shallowRef(eligibleTeamSteps.value[0]?.id ?? '')
 const draft = reactive({
   goal: props.initial?.goal ?? '', deliverable: props.initial?.deliverable ?? '',
   items: props.sourceItems.filter(item => item.mandatory || props.initial?.items.includes(item.id)).map(item => item.id),
@@ -31,17 +54,47 @@ const projectOptions = computed(() => props.catalog.projects.map((project) => ({
 })))
 
 function save() {
+  const teamBinding = props.teamRound && !props.initial
+    ? (localOnly.value
+        ? { mode: 'localOnly' }
+        : {
+            mode: 'teamBound',
+            projectId: props.teamRound.projectId,
+            teamSpecId: props.teamRound.teamSpecId,
+            roundId: props.teamRound.roundId,
+            goalVersion: props.teamRound.goalVersion,
+            stepId: selectedStepId.value,
+          })
+    : undefined
   emit('save', {
     goal: draft.goal, deliverable: draft.deliverable, items: draft.items,
     implement: { ...draft.implement, paths: lines(implementPaths.value) },
     review: hasReview.value ? { ...draft.review, paths: lines(reviewPaths.value) } : null,
     reviewQuestion: hasReview.value ? draft.reviewQuestion : null,
-  })
+  }, teamBinding)
 }
 </script>
 
 <template>
   <form class="delivery-form" @submit.prevent="save">
+    <fieldset v-if="teamRound && !initial" class="space-y-2">
+      <legend>团队共享轮次绑定</legend>
+      <label class="delivery-check">
+        <input v-model="localOnly" type="checkbox" />
+        仅本机演练（不关联团队轮次，不计入团队进度）
+      </label>
+      <template v-if="!localOnly">
+        <label>
+          绑定团队步骤（默认锁定轮次 {{ teamRound.roundId.slice(0, 8) }} · {{ teamRound.goalVersion.slice(0, 8) }}）
+          <select v-model="selectedStepId" required class="team-control">
+            <option v-for="step in eligibleTeamSteps" :key="step.id" :value="step.id">
+              {{ step.id }} · {{ step.title }}（{{ step.repository }}）
+            </option>
+          </select>
+        </label>
+        <p v-if="!eligibleTeamSteps.length" class="text-sm text-muted-foreground">当前团队轮次暂无可由你绑定的步骤，可勾选「仅本机演练」。</p>
+      </template>
+    </fieldset>
     <label>任务目标<textarea v-model="draft.goal" required rows="2" maxlength="4000" /></label>
     <label>预期交付<textarea v-model="draft.deliverable" required rows="2" maxlength="4000" /></label>
     <fieldset>

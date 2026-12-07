@@ -1,17 +1,22 @@
 import type { Express } from 'express'
 import { z } from 'zod'
-import { WorkbenchError } from '../../../protocol.js'
+import { opaqueId, WorkbenchError } from '../../../protocol.js'
 import { wireObject } from '../../../protocol/wire.js'
 import { localIdentity } from '../../../team/local-source.js'
-import { TeamDevice, pendingQuery, saveReportQuery, submitQuery } from '../../../team/device.js'
-import { id, locator, parseAction, type OldRound } from '../../../team/protocol.js'
+import { pendingQuery, saveReportQuery, submitQuery } from '../../../team/device.js'
+import { digest as digestSchema, id, locator, parseAction, type OldRound } from '../../../team/protocol.js'
 import type { ServerContext } from '../context.js'
 
 const localQuery = wireObject({ project: id.optional() })
 const listQuery = wireObject({ q: z.string().max(300).default(''), project: id.optional() })
 const detailQuery = wireObject({ round: id.optional() })
+const artifactQuery = wireObject({ format: z.enum(['raw', 'text', 'json']).optional() })
+const draftPreviewBody = wireObject({
+  includePatch: z.boolean().optional(),
+  excludedLogIds: z.array(z.string().min(1).max(128)).max(64).optional(),
+})
 export function registerTeamRoutes(app: Express, ctx: ServerContext) {
-  const team = new TeamDevice(ctx.store.directory)
+  const team = ctx.teamBridge.team
   const read: ServerContext['localRead'] = handler => ctx.localRead(async (request, signal) => {
     try {
       return await handler(request, signal)
@@ -85,6 +90,52 @@ export function registerTeamRoutes(app: Express, ctx: ServerContext) {
     const { spec, project, operation } = submitQuery.parse(req.body)
     return team.submit(spec, project, operation)
   }))
+  app.post('/api/team/report/abandon', read(req => {
+    const { spec, project, operation } = submitQuery.parse(req.body)
+    return team.abandonPending(spec, project, operation)
+  }))
+  app.post('/api/team/report/historical', read(req => {
+    const { spec, project, operation } = submitQuery.parse(req.body)
+    return team.convertPendingToHistoricalObservation(spec, project, operation)
+  }))
+  app.get('/api/team/projects/:project/artifacts/:digest', read(async req => {
+    const project = id.parse(req.params.project)
+    const artifactDigest = digestSchema.parse(req.params.digest)
+    const { format } = artifactQuery.parse(req.query)
+    const result = await team.downloadArtifact(project, artifactDigest)
+    if (format === 'text' || format === 'json') {
+      return {
+        digest: result.digest,
+        kind: result.kind,
+        byteLength: result.byteLength,
+        text: result.body.toString('utf8'),
+      }
+    }
+    return result.body
+  }))
+  app.post('/api/team/deliveries/:id/rebind', read(req =>
+    ctx.teamBridge.rebindTeamGoal(opaqueId.parse(req.params.id))))
+  app.post('/api/team/deliveries/:id/exit-readonly', read(async req =>
+    ctx.teamBridge.exitTeamToReadOnly(opaqueId.parse(req.params.id))))
+  app.post('/api/team/deliveries/:id/frozen/:version/draft', read(async req => {
+    const body = draftPreviewBody.parse(req.body ?? {})
+    const { preview } = await ctx.teamBridge.previewTeamReportDraft(
+      opaqueId.parse(req.params.id),
+      opaqueId.parse(req.params.version),
+      body,
+    )
+    return preview
+  }))
+  app.post('/api/team/deliveries/:id/frozen/:version/submit', read(req =>
+    ctx.teamBridge.submitTeamReportDraft(
+      opaqueId.parse(req.params.id),
+      opaqueId.parse(req.params.version),
+      req.body ?? {},
+    )))
+  app.post('/api/team/local/:id/return-draft', read(req =>
+    ctx.teamBridge.draftFromTeamReturn(opaqueId.parse(req.params.id), req.body)))
+  app.post('/api/team/handoff', read(req =>
+    ctx.teamBridge.initCrossMemberHandoff(req.body)))
   app.post('/api/team/actions', read(req => {
     const action = parseAction(req.body)
     if (action.kind !== 'bindWork') workbenchOnly(req.get('authorization'))

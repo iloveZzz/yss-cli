@@ -76,6 +76,20 @@ export function overviewDestination(target: BotOverviewTarget): RouteLocationRaw
     mandate: target.mandateId,
     record: target.record,
   })
+  if (target.view === 'team') {
+    if (target.specId) {
+      return {
+        path: '/specs/' + encodeURIComponent(target.specId),
+        query: compactQuery({ ...baseQuery, tab: 'team' }),
+      }
+    }
+    if (target.teamSpecId) {
+      return {
+        path: '/specs/team/' + encodeURIComponent(target.teamSpecId),
+        query: baseQuery,
+      }
+    }
+  }
   if (target.view === 'spec') {
     return {
       path: '/specs/' + encodeURIComponent(target.specId),

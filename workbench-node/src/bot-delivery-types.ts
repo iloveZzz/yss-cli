@@ -52,10 +52,70 @@ export const basisInputOptionalSchema = z.object({
   text: z.string(),
 }).strict()
 
+export const teamBindingInputSchema = z.object({
+  mode: z.enum(['teamBound', 'localOnly']),
+  projectId: z.string().min(1).max(100).optional(),
+  teamSpecId: z.string().min(1).max(100).optional(),
+  roundId: z.string().min(1).max(100).optional(),
+  goalVersion: z.string().min(1).max(100).optional(),
+  stepId: z.string().min(1).max(100).optional(),
+  offlineDraft: z.boolean().optional(),
+}).strict()
+
+export interface DeliveryTeamBinding {
+  mode: 'teamBound' | 'localOnly'
+  projectId?: string
+  teamSpecId?: string
+  roundId?: string
+  goalVersion?: string
+  stepId?: string
+  repository?: string
+  specDigest?: string
+  roundCandidate?: string
+  lockedItemIds?: string[]
+  bindingId?: string | null
+  bindingState?: 'bound' | 'draftOffline' | 'drifted' | 'exitedReadOnly' | 'ended'
+  driftReason?: string | null
+  driftSpecChanged?: boolean
+  accountId?: string
+  boundAt?: string
+}
+
+export interface DeliveryHandoffOrigin {
+  roundId: string
+  stepId: string
+  reportId: string
+  originalActor: string
+  patchDigest: string
+  baselineHead: string
+  losslessTreeOid: string
+}
+
+export interface DeliveryReturnedOrigin {
+  roundId: string
+  stepId: string
+  itemIds: string[]
+  reasons: Array<{ itemId: string, actor: string, at: string, reason: string }>
+  resolvesReportIds: string[]
+}
+
 export const createSchema = z.object({
   specId: opaqueId,
   specVersion: z.string().min(1).max(256),
   draft: draftSchema,
+  teamBinding: teamBindingInputSchema.optional(),
+  returnedOrigin: z.object({
+    roundId: z.string().min(1).max(100),
+    stepId: z.string().min(1).max(100),
+    itemIds: z.array(z.string().min(1).max(128)).max(200),
+    reasons: z.array(z.object({
+      itemId: z.string().min(1).max(128),
+      actor: z.string().min(1).max(100),
+      at: z.string().min(1).max(64),
+      reason: z.string().min(1).max(4000),
+    }).strict()).max(200),
+    resolvesReportIds: z.array(z.string().min(1).max(100)).max(64).default([]),
+  }).strict().optional(),
 }).strict()
 
 export const acceptanceFields = z.object({
@@ -291,6 +351,9 @@ export interface StoredDeliveryTask {
   evidences: StoredEvidence[]
   reviews: StoredReview[]
   receipts: StoredReceipt[]
+  teamBinding?: DeliveryTeamBinding
+  handoffOrigin?: DeliveryHandoffOrigin
+  returnedOrigin?: DeliveryReturnedOrigin
 }
 
 export interface InFlightRun {
@@ -347,6 +410,9 @@ export function asDeliveryTask(raw: ModelRow | null): StoredDeliveryTask | null 
     evidences: Array.isArray(raw.evidences) ? (raw.evidences as StoredEvidence[]) : [],
     reviews: Array.isArray(raw.reviews) ? (raw.reviews as StoredReview[]) : [],
     receipts: Array.isArray(raw.receipts) ? (raw.receipts as StoredReceipt[]) : [],
+    ...(raw.teamBinding && typeof raw.teamBinding === 'object' ? { teamBinding: raw.teamBinding as DeliveryTeamBinding } : {}),
+    ...(raw.handoffOrigin && typeof raw.handoffOrigin === 'object' ? { handoffOrigin: raw.handoffOrigin as DeliveryHandoffOrigin } : {}),
+    ...(raw.returnedOrigin && typeof raw.returnedOrigin === 'object' ? { returnedOrigin: raw.returnedOrigin as DeliveryReturnedOrigin } : {}),
   }
 }
 

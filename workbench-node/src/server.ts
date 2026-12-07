@@ -10,6 +10,7 @@ import { AsyncIoHealthProbe, type AsyncIoProbeOptions } from './adapters/health/
 import { BotDeliveryService } from './bot-delivery.js'
 import { BotMandateService } from './bot-mandate.js'
 import { BotOverviewService } from './bot-overview.js'
+import { BotTeamBridgeService } from './bot-team-bridge.js'
 import { WorkbenchViews } from './dsh-views.js'
 import { EngineeringService } from './engineering.js'
 import { ForgeReads } from './forge-reads.js'
@@ -114,6 +115,9 @@ export async function startServer(
   )
   const engineering = new EngineeringService(store, queue, jobId => bus.emit('job', { jobId }))
   mandates = new BotMandateService(workbench, delivery, verifiers, queue, () => bus.emit('mandate'))
+  const teamBridge = new BotTeamBridgeService(workbench, delivery, () => bus.emit('delivery'))
+  delivery.setTeamBridge(teamBridge)
+  mandates.setTeamBridge(teamBridge)
   delivery.setProjectWriteClaimAcquirer((rootPath, title) => queue.acquireImmediateWrite(rootPath, title))
   botRounds.setProjectWriteClaimAcquirer((rootPath, title) => queue.acquireImmediateWrite(rootPath, title))
   queue.setBeforeResumeHook((item, options) => mandates.verifyBeforeQueueResume(item, options))
@@ -248,6 +252,7 @@ export async function startServer(
     mandates,
     triage,
     overview,
+    teamBridge,
     runActivity,
     views,
     bus,

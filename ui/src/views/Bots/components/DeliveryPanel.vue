@@ -13,9 +13,13 @@ import {
   type DeliveryFrozen, type DeliveryPreview, type DeliveryReceipt, type DeliveryRoundView, type DeliverySummary,
   type DeliveryView, type DeliveryAcceptanceRequest, type EvidenceBasisInput, type EvidenceInput,
 } from '@/services/workbench-delivery'
-import DeliveryDraftForm from './DeliveryDraftForm.vue'
+import DeliveryDraftForm, { type ActiveTeamRoundOption } from './DeliveryDraftForm.vue'
 import DeliveryEvidenceBasisFields from './DeliveryEvidenceBasisFields.vue'
 import DeliveryAutonomyPanel from './DeliveryAutonomyPanel.vue'
+import {
+  localTeam, teamDetail, teamExitDeliveryReadOnly, teamPreviewDeliveryDraft, teamRebindDeliveryGoal,
+  teamSubmitDeliveryDraft, type TeamReportDraftPreview,
+} from '@/services/workbench-team'
 import { overviewOrigin, returnToBotOverview } from '../overview-navigation'
 
 const props = defineProps<{ specId?: string }>()
@@ -28,7 +32,12 @@ const preview = shallowRef<DeliveryPreview>()
 const history = shallowRef<DeliveryFrozen>()
 const round = shallowRef<DeliveryRoundView>()
 const draftForm = shallowRef<{ data: Awaited<ReturnType<typeof getDeliverySource>>; bots: BotCatalog; requestId: string
-  revision?: { version: number; draft?: DeliveryDraft } }>()
+  revision?: { version: number; draft?: DeliveryDraft }; teamRound?: ActiveTeamRoundOption | null }>()
+const teamDraftPreview = shallowRef<TeamReportDraftPreview>()
+const teamIncludePatch = shallowRef(true)
+const teamExcludedLogs = ref<string[]>([])
+const teamReportSummary = shallowRef('')
+const teamReportState = shallowRef<'doing' | 'done' | 'blocked'>('done')
 const busy = shallowRef(false)
 const failure = shallowRef('')
 const status = shallowRef('')
@@ -74,6 +83,8 @@ const taskLabels: Record<string, string> = { draft: '待办理', review: '待核
 const jobLabels: Record<string, string> = { preparing: '已受理，准备中', running: '运行中', stopping: '停止待核对', completed: '已结束', failed: '执行失败', canceled: '已停止', interrupted: '已中断', recoveryRequired: '结果待核对' }
 const outcomeLabels: Record<EvidenceInput['outcome'], string> = { passed: '通过', failed: '失败', notRun: '未执行', unverified: '待核实' }
 const current = computed(() => view.value?.id === selected.value && (!props.specId || view.value.source.specId === props.specId) ? view.value : undefined)
+const isTeamBound = computed(() => current.value?.teamBinding?.mode === 'teamBound')
+const isLocalOnly = computed(() => current.value?.teamBinding?.mode === 'localOnly')
 const active = computed(() => current.value && activeStates.includes(current.value.status))
 const isOpen = computed(() => !!current.value && !terminalStates.includes(current.value.status))
 const available = computed(() => isOpen.value && !active.value && !current.value?.blocked && !viewingHistory.value)
@@ -383,16 +394,51 @@ function openDraft(mode: 'create' | 'revise') {
     const [data, bots] = await Promise.all([getDeliverySource(specId, signal), getBotCatalog(signal)])
     if (signal.aborted) return
     if (!data.items.length) throw new Error('当前采用版本缺少带编号的验收项。')
-    draftForm.value = { data, bots, revision, requestId: deliveryRequestId() }
+    let teamRound: ActiveTeamRoundOption | null = null
+    if (mode === 'create') {
+      try {
+        const lt = await localTeam(specId, undefined, signal)
+        if (lt.configured && lt.value?.state === 'found' && lt.value.spec?.id && lt.projectId) {
+          const td = await teamDetail(lt.value.spec.id, undefined, signal)
+          const r = td.value.round
+          if (r?.active && td.value.permissions.includes('report')) {
+            teamRound = {
+              projectId: lt.projectId,
+              teamSpecId: lt.value.spec.id,
+              roundId: r.id,
+              goalVersion: r.goal.version,
+              accountId: td.accountId ?? lt.accountId,
+              steps: r.goal.value.steps.map(step => ({
+                id: step.id,
+                title: step.title,
+                repository: step.repository,
+                assignee: step.assignee,
+                items: r.goal.value.items.filter(item => item.step === step.id).map(item => item.id),
+              })),
+            }
+          }
+        }
+      } catch {
+        teamRound = null
+      }
+    }
+    if (signal.aborted) return
+    draftForm.value = { data, bots, revision, teamRound, requestId: deliveryRequestId() }
   }, false)
 }
 
-function saveDraft(draft: DeliveryDraft) {
+function saveDraft(draft: DeliveryDraft, teamBinding?: Record<string, unknown>) {
   const form = draftForm.value, task = current.value
   if (!form) return
   void operate(async (signal) => {
     if (!form.revision) {
-      const result = await createDelivery(form.requestId, form.data.source.specId, form.data.source.version, draft)
+      const result = await createDelivery(
+        form.requestId,
+        form.data.source.specId,
+        form.data.source.version,
+        draft,
+        teamBinding ? { teamBinding } : undefined,
+      )
       if (!signal.aborted) {
         draftForm.value = undefined
         await openTask(result.id)
@@ -404,6 +450,51 @@ function saveDraft(draft: DeliveryDraft) {
         status.value = '已保存新修订。原轮、差异和回执仍可查阅。'
       }
     }
+  })
+}
+
+function refreshTeamDraftPreview() {
+  const task = current.value, freeze = frozen.value
+  if (!task || !freeze || !isTeamBound.value) return
+  void operate(async () => {
+    teamDraftPreview.value = await teamPreviewDeliveryDraft(task.id, freeze.version.id, {
+      includePatch: teamIncludePatch.value,
+      excludedLogIds: teamExcludedLogs.value,
+    })
+  }, false)
+}
+
+function submitTeamDraft(saveOnly = false) {
+  const task = current.value, freeze = frozen.value
+  if (!task || !freeze || !isTeamBound.value) return
+  void operate(async () => {
+    const res = await teamSubmitDeliveryDraft(task.id, freeze.version.id, {
+      summary: teamReportSummary.value.trim() || undefined,
+      state: teamReportState.value,
+      includePatch: teamIncludePatch.value,
+      excludedLogIds: teamExcludedLogs.value,
+      saveOnly,
+    })
+    teamDraftPreview.value = res.preview
+    status.value = `团队报告已${res.pending.state === 'accepted' ? '受理' : '入队（' + res.pending.state + '）'} · 操作 ${res.operationId}`
+  })
+}
+
+function rebindTeamGoal() {
+  const task = current.value
+  if (!task) return
+  void operate(async () => {
+    await teamRebindDeliveryGoal(task.id)
+    status.value = '已重绑至团队最新目标版本并重建团队 bindingId。'
+  })
+}
+
+function exitTeamReadOnly() {
+  const task = current.value
+  if (!task) return
+  void operate(async () => {
+    await teamExitDeliveryReadOnly(task.id)
+    status.value = '已退出团队自驱并保留本机只读参考（不转为单机验收）。'
   })
 }
 
@@ -686,7 +777,7 @@ function showFrozen(id: string) {
     <p v-if="failure" role="alert" class="notice error">{{ failure }}</p>
     <p role="status" class="delivery-feedback">{{ status || (loading && !current ? '正在读取记录…' : '') }}</p>
     <DeliveryDraftForm v-if="draftForm" :source-items="draftForm.data.items" :catalog="draftForm.bots"
-      :initial="draftForm.revision?.draft" :busy="busy" @save="saveDraft" @cancel="draftForm = undefined" />
+      :initial="draftForm.revision?.draft" :team-round="draftForm.teamRound" :busy="busy" @save="saveDraft" @cancel="draftForm = undefined" />
     <ul v-if="!selected && list.length" v-scroll-edges class="delivery-list delivery-list-scroll workbench-scroll scroll-fade-y">
       <li v-for="item in list" :key="item.id">
         <RouterLink :to="specId ? specLink(specId, item.id) : { name: 'bot-deliveries', params: { deliveryId: item.id } }">
@@ -700,8 +791,19 @@ function showFrozen(id: string) {
       <div class="delivery-meta">
         <RouterLink :to="originalSpecLink(current)" :replace="fromOverview">{{ current.source.title }} · 原 Spec 验收</RouterLink>
         <Badge variant="secondary">{{ taskLabels[current.status] || current.status }}</Badge>
+        <Badge v-if="isLocalOnly" variant="outline">仅本机演练 · 不计入团队进度</Badge>
+        <Badge v-if="isTeamBound && current.teamBinding" variant="outline">
+          团队步骤 {{ current.teamBinding.stepId }} · {{ current.teamBinding.bindingState || 'bound' }}
+        </Badge>
         <span v-if="current.scope">修订 {{ current.scope.revision }}</span>
         <span>采用版本 <code :title="current.source.version">{{ current.source.version.slice(0, 12) }}</code></span>
+      </div>
+      <div v-if="isTeamBound && current.teamBinding?.bindingState === 'drifted'" class="delivery-inset" role="status">
+        <p><strong>团队目标已漂移：</strong>{{ current.teamBinding.driftReason || '请核对团队最新目标后再处置。' }}</p>
+        <div class="inline-actions">
+          <Button v-if="!current.teamBinding.driftSpecChanged" type="button" size="sm" :disabled="busy" @click="rebindTeamGoal">核对并重绑新版目标</Button>
+          <Button type="button" size="sm" variant="outline" :disabled="busy" @click="exitTeamReadOnly">退出自驱保留本机只读</Button>
+        </div>
       </div>
       <p v-if="current.blocked" role="status" class="notice">{{ current.blocked }}</p>
       <Button v-if="!current.scope && !draftForm && canRevise" type="button" variant="outline" size="sm" :disabled="busy" @click="openDraft('revise')">核对新修订</Button>
@@ -922,7 +1024,46 @@ function showFrozen(id: string) {
               type="button" :disabled="busy || (acceptanceRequest.passed && !canPass)" @click="decide(acceptanceRequest)">提交原决定</Button>
           </div>
         </div>
-        <form v-if="specId && available && frozen && !pendingDecision && !currentReceipt" class="delivery-form" @submit.prevent="decide()">
+        <div v-if="isTeamBound && frozen" class="delivery-inset space-y-2" aria-label="核对并上送团队轮次">
+          <h4>核对并上送团队共享轮次</h4>
+          <p v-if="dshWorkbenchView" class="muted">绑定团队轮次后，DSH 仅用于产出冻结候选与上送事实；逐条 AC 团队签收/退回请前往 Electron 桌面或浏览器办理。</p>
+          <div class="inline-actions">
+            <Button type="button" size="sm" variant="outline" :disabled="busy" @click="refreshTeamDraftPreview">生成/刷新未入队核对草稿</Button>
+          </div>
+          <template v-if="teamDraftPreview">
+            <p v-if="teamDraftPreview.autoReviewWarning" class="notice error">{{ teamDraftPreview.autoReviewWarning }}</p>
+            <ul v-if="teamDraftPreview.blockingReasons.length" class="notice error">
+              <li v-for="reason in teamDraftPreview.blockingReasons" :key="reason">{{ reason }}</li>
+            </ul>
+            <label class="delivery-check">
+              <input v-model="teamIncludePatch" type="checkbox" @change="refreshTeamDraftPreview" />
+              随报附带受控无损 .patch（{{ teamDraftPreview.patch.byteLength }} B）
+            </label>
+            <div v-for="log in teamDraftPreview.logs" :key="log.id" class="text-sm">
+              <label class="delivery-check">
+                <input type="checkbox" :checked="!teamExcludedLogs.includes(log.id)"
+                  @change="(e) => {
+                    const checked = (e.target as HTMLInputElement).checked
+                    teamExcludedLogs = checked ? teamExcludedLogs.filter(id => id !== log.id) : [...teamExcludedLogs, log.id]
+                    refreshTeamDraftPreview()
+                  }" />
+                附带脱敏日志 {{ log.name }}（{{ log.byteLength }} B，路径相对化 {{ log.relativizedReplacements ?? 0 }} 处）
+              </label>
+              <p v-for="f in log.findings" :key="f.line + f.rule" class="notice error">
+                敏感凭据命中：{{ f.artifactName }} 第 {{ f.line }} 行 [{{ f.rule }}] {{ f.preview }}
+              </p>
+            </div>
+            <p v-for="item in teamDraftPreview.items.filter(i => i.missingOriginalWarning)" :key="'warn-' + item.itemId" class="notice">
+              {{ item.itemId }} 缺少必查原件依据，需清理后重传受控原件或补齐获权外部 originalUrl 方可签收。
+            </p>
+            <label>团队报告摘要（可选）<input v-model="teamReportSummary" maxlength="2000" placeholder="说明本次步骤交付与验证结果" /></label>
+            <div class="inline-actions">
+              <Button type="button" :disabled="busy || !teamDraftPreview.canSubmitWithSelectedArtifacts" @click="submitTeamDraft(false)">提交至团队轮次</Button>
+              <Button type="button" variant="outline" :disabled="busy || !teamDraftPreview.canSubmitWithSelectedArtifacts" @click="submitTeamDraft(true)">仅存离线队列</Button>
+            </div>
+          </template>
+        </div>
+        <form v-else-if="specId && available && frozen && !pendingDecision && !currentReceipt" class="delivery-form" @submit.prevent="decide()">
           <p>当前验收版本 <code>{{ frozen.version.digest }}</code></p>
           <label>人工验收决定<SingleSelect :model-value="decision.passed ? 'true' : 'false'" :options="decisionOptions" @update:model-value="decision.passed = $event === 'true'" /></label>
           <label>验收说明<textarea v-model="decision.reason" required rows="2" maxlength="8000" /></label>

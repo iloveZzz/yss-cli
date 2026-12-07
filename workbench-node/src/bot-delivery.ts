@@ -39,6 +39,7 @@ import {
 } from './dsh-acp.js'
 import { findLatestPiSessionFile, probePi, runPiRpcPrompt } from './pi-runtime.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from './history.js'
+import { recordedDeliveryLifecycle } from './local-records.js'
 import { digest as digestSchema, identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 import { getRoot, Workbench } from './workbench.js'
@@ -71,8 +72,11 @@ import {
   type AcceptanceEntry,
   type AcceptanceFields,
   type AcceptanceRequest,
+  type DeliveryHandoffOrigin,
+  type DeliveryReturnedOrigin,
   type DeliveryScope,
   type DeliveryStatus,
+  type DeliveryTeamBinding,
   type InFlightRun,
   type ResolvedTarget,
   type StoredAttempt,
@@ -109,6 +113,28 @@ export class BotDeliveryService {
   private readonly preparingWorkspaces = new Set<string>()
   private closing = false
   private mandateOccupancyChecker?: (deliveryId: string) => boolean
+  private teamBridge?: {
+    resolveTeamBindingForCreate: (params: {
+      deliveryId: string
+      specId: string
+      specDigest: string
+      implementProjectId: string
+      selectedItems: readonly string[]
+      input?: {
+        mode: 'teamBound' | 'localOnly'
+        projectId?: string
+        teamSpecId?: string
+        roundId?: string
+        goalVersion?: string
+        stepId?: string
+        offlineDraft?: boolean
+      }
+    }) => Promise<DeliveryTeamBinding | undefined>
+    checkTeamConsistency: (
+      task: StoredDeliveryTask,
+      options?: { allowCachedWhenOffline?: boolean, persistDrift?: boolean },
+    ) => Promise<{ ok: boolean, reason?: string }>
+  }
   private projectWriteClaimAcquirer?: (
     rootPath: string,
     title: string,
@@ -121,6 +147,10 @@ export class BotDeliveryService {
 
   setMandateOccupancyChecker(checker: (deliveryId: string) => boolean): void {
     this.mandateOccupancyChecker = checker
+  }
+
+  setTeamBridge(bridge: NonNullable<BotDeliveryService['teamBridge']>): void {
+    this.teamBridge = bridge
   }
 
   setProjectWriteClaimAcquirer(
@@ -422,6 +452,13 @@ export class BotDeliveryService {
   prepareAcceptance(id: string, body: unknown, entry: AcceptanceEntry) {
     assertPlatformSupported()
     const task = this.loadTask(id)
+    if (task.teamBinding?.mode === 'teamBound') {
+      throw new WorkbenchError(
+        'FORBIDDEN',
+        '已绑定团队共享轮次的交付任务不可使用单机直接验收，请在核对后上送团队轮次，由获权验收人在 Electron 桌面或浏览器逐条签收。',
+        403,
+      )
+    }
     const scope = currentScope(task)
     this.assertProjectReadable(scope.implement.projectId)
     const fields = acceptanceFields.strict().parse(body)
@@ -513,6 +550,13 @@ export class BotDeliveryService {
   }
 
   private async applyDecision(task: StoredDeliveryTask, cmd: AcceptanceFields & { version: number }) {
+    if (task.teamBinding?.mode === 'teamBound') {
+      throw new WorkbenchError(
+        'FORBIDDEN',
+        '已绑定团队共享轮次的交付任务不可使用单机直接验收，请在核对后上送团队轮次，由获权验收人在 Electron 桌面或浏览器逐条签收。',
+        403,
+      )
+    }
     if (task.version !== cmd.version) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '交付任务已被更新，请刷新当前状态后重试。', 409)
     }
@@ -1003,6 +1047,9 @@ export class BotDeliveryService {
       evidence,
       reviews,
       receipts: task.receipts,
+      ...(task.teamBinding ? { teamBinding: task.teamBinding } : {}),
+      ...(task.handoffOrigin ? { handoffOrigin: task.handoffOrigin } : {}),
+      ...(task.returnedOrigin ? { returnedOrigin: task.returnedOrigin } : {}),
     }
   }
 
@@ -1234,12 +1281,34 @@ export class BotDeliveryService {
       ? await this.resolveTarget(parsed.draft.review, String(resolved.spec.projectId), 'review')
       : null
 
+    let teamBinding: DeliveryTeamBinding | undefined
+    if (parsed.teamBinding) {
+      if (parsed.teamBinding.mode === 'localOnly') {
+        teamBinding = { mode: 'localOnly' }
+      } else {
+        if (!this.teamBridge) {
+          throw new WorkbenchError('NOT_READY', '当前工作台未启用团队交付桥接。', 501)
+        }
+        const specDigest = resolved.source.version
+        teamBinding = await this.teamBridge.resolveTeamBindingForCreate({
+          deliveryId: taskId,
+          specId: parsed.specId,
+          specDigest,
+          implementProjectId: parsed.draft.implement.projectId,
+          selectedItems: parsed.draft.items,
+          input: parsed.teamBinding,
+        })
+      }
+    }
+
     const now = new Date().toISOString()
+    const lifecycle = teamBinding?.mode === 'teamBound' ? undefined
+      : recordedDeliveryLifecycle(this.store, parsed.specId, parsed.specVersion)
     const task: StoredDeliveryTask = {
       id: taskId,
       version: 1,
       status: 'draft',
-      source: resolved.source,
+      source: { ...resolved.source, ...(lifecycle && { lifecycle }) },
       createdAt: now,
       updatedAt: now,
       blocked: null,
@@ -1258,8 +1327,67 @@ export class BotDeliveryService {
       evidences: [],
       reviews: [],
       receipts: [],
+      ...(teamBinding ? { teamBinding } : {}),
+      ...(parsed.returnedOrigin ? { returnedOrigin: parsed.returnedOrigin as DeliveryReturnedOrigin } : {}),
     }
     this.store.saveExtension(DELIVERY_TASK_KIND, taskId, task as ModelRow)
+    return this.buildView(task)
+  }
+
+  /** Create a brand-new read-only starting delivery task initialized from cross-member handoff (FR-07.2 / AC-10). */
+  async createHandoffTask(params: {
+    deliveryId: string
+    specId: string
+    specVersion: string
+    draft: z.infer<typeof draftSchema>
+    candidate: DeliveryCandidate
+    teamBinding: DeliveryTeamBinding
+    handoffOrigin: DeliveryHandoffOrigin
+  }) {
+    assertPlatformSupported()
+    const taskId = opaqueId.parse(params.deliveryId)
+    if (this.store.hasExtension(DELIVERY_TASK_KIND, taskId)) {
+      throw new WorkbenchError('CONFLICT', '该交付任务标识已存在。', 409)
+    }
+    const resolved = await this.resolveSource(params.specId)
+    if (resolved.source.version !== params.specVersion) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', 'Spec 版本已更新，请刷新后重试跨成员接力。', 409)
+    }
+    const items = this.filterScopeItems(resolved.items, params.draft.items)
+    const implement = await this.resolveTarget(params.draft.implement, String(resolved.spec.projectId), 'implement')
+    const now = new Date().toISOString()
+    const task: StoredDeliveryTask = {
+      id: taskId,
+      version: 1,
+      status: 'draft',
+      source: resolved.source,
+      createdAt: now,
+      updatedAt: now,
+      blocked: null,
+      scopes: [
+        {
+          revision: 1,
+          candidateKey: params.candidate.key,
+          draft: params.draft,
+          items,
+          implement,
+          review: null,
+        },
+      ],
+      attempts: [],
+      freezes: [],
+      evidences: [],
+      reviews: [],
+      receipts: [],
+      teamBinding: params.teamBinding,
+      handoffOrigin: params.handoffOrigin,
+    }
+    this.store.commitEffects({
+      records: [
+        { kind: DELIVERY_CANDIDATE_KIND, id: params.candidate.key, payload: params.candidate as ModelRow },
+        { kind: DELIVERY_TASK_KIND, id: task.id, payload: task as ModelRow },
+      ],
+    })
     return this.buildView(task)
   }
 
@@ -1370,6 +1498,12 @@ export class BotDeliveryService {
             '当前候选工作区存在占用中的 Mandate，请先退出自驱回归手工或完成撤权后再发起逐轮编辑。',
             409,
           )
+        }
+        if (cmd.input.role === 'implement' && cmd.input.edit && task.teamBinding?.mode === 'teamBound' && this.teamBridge) {
+          const consistency = await this.teamBridge.checkTeamConsistency(task, { allowCachedWhenOffline: false, persistDrift: true })
+          if (!consistency.ok) {
+            throw new WorkbenchError('CONFLICT', consistency.reason || '团队目标已漂移或尚未在线建绑，禁止启动写入。', 409)
+          }
         }
         if (cmd.input.role === 'review' && cmd.input.edit) {
           throw new WorkbenchError('INVALID_INPUT', '独立核对轮次只能以只读方式执行。')
@@ -1993,6 +2127,12 @@ export class BotDeliveryService {
         '当前候选工作区存在占用中的 Mandate，禁止并发派发逐轮编辑。',
         409,
       )
+    }
+    if (attempt.input.role === 'implement' && attempt.input.edit && task.teamBinding?.mode === 'teamBound' && this.teamBridge) {
+      const consistency = await this.teamBridge.checkTeamConsistency(task, { allowCachedWhenOffline: false, persistDrift: true })
+      if (!consistency.ok) {
+        throw new WorkbenchError('CONFLICT', consistency.reason || '团队目标已漂移或尚未在线建绑，禁止启动写入。', 409)
+      }
     }
 
     const scope = currentScope(task)

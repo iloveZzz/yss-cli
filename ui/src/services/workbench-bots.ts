@@ -225,7 +225,10 @@ export type BotOverviewTarget =
     queueItemId: string | null
     requestId: string | null
     record?: 'cancel' | 'mandate' | 'rounds'
-    view: 'task' | 'queue' | 'spec' | 'triage'
+    view: 'task' | 'queue' | 'spec' | 'triage' | 'team'
+    teamSpecId?: string
+    teamRoundId?: string
+    teamStepId?: string
   }
 
 export interface BotOverviewItem {
@@ -252,6 +255,7 @@ export interface BotOverviewItem {
   target: BotOverviewTarget
   triage: BotOverviewTriageSummary | null
   localOnly?: boolean
+  teamSync?: { status: 'online' | 'cached'; readAt: string }
 }
 
 export interface BotOverviewSnapshot {

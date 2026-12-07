@@ -21,6 +21,10 @@ const help = [
   'verifier-credential [--data-dir <目录>] --credential-id <凭据 ID>',
   'delivery-frozen [--data-dir <目录>] --delivery-id <交付 ID> --version-id <冻结版本 ID>',
   'triage [--data-dir <目录>] --delivery-id <交付 ID>',
+  'team-show [--data-dir <目录>] --spec-id <团队 Spec ID> [--round <轮次 ID>]',
+  'team-pending [--data-dir <目录>] --project <项目 ID> --spec-id <团队 Spec ID>',
+  'team-artifact [--data-dir <目录>] --project <项目 ID> --digest <SHA-256>',
+  'team-submit [--data-dir <目录>] --project <项目 ID> --spec-id <团队 Spec ID> --operation-id <操作 ID>',
   'command [--data-dir <目录>]     从标准输入读取工作台命令 JSON',
   'adopt --data-dir <旧目录> --backup-dir <新备份目录>',
 ].join('\n')
@@ -62,6 +66,9 @@ async function run(command: string, args: string[]) {
       'include-terminal': { type: 'boolean' },
       'require-passed': { type: 'boolean' },
       patch: { type: 'boolean' },
+      round: { type: 'string' },
+      digest: { type: 'string' },
+      'operation-id': { type: 'string' },
     },
   })
   if (values.help || command === '--help' || command === 'help') return process.stdout.write(help + '\n')
@@ -263,6 +270,37 @@ async function run(command: string, args: string[]) {
     case 'triage': {
       const did = opaqueId.parse(values['delivery-id'])
       result = await call(session, `/api/bots/deliveries/${did}/triage`)
+      break
+    }
+    case 'team-show': {
+      if (!values['spec-id']) throw new WorkbenchError('INVALID_INPUT', '请提供 --spec-id。')
+      const qs = values.round ? `?round=${encodeURIComponent(values.round)}` : ''
+      result = await call(session, `/api/team/specs/${encodeURIComponent(values['spec-id'])}${qs}`)
+      break
+    }
+    case 'team-pending': {
+      if (!values.project || !values['spec-id']) throw new WorkbenchError('INVALID_INPUT', '请提供 --project 与 --spec-id。')
+      const params = new URLSearchParams({ project: values.project, spec: values['spec-id'] })
+      result = await call(session, `/api/team/pending?${params}`)
+      break
+    }
+    case 'team-artifact': {
+      if (!values.project || !values.digest) throw new WorkbenchError('INVALID_INPUT', '请提供 --project 与 --digest。')
+      result = await call(
+        session,
+        `/api/team/projects/${encodeURIComponent(values.project)}/artifacts/${encodeURIComponent(values.digest)}?format=json`,
+      )
+      break
+    }
+    case 'team-submit': {
+      if (!values.project || !values['spec-id'] || !values['operation-id']) {
+        throw new WorkbenchError('INVALID_INPUT', '请提供 --project、--spec-id 与 --operation-id。')
+      }
+      result = await call(session, '/api/team/report/submit', {
+        project: values.project,
+        spec: values['spec-id'],
+        operation: values['operation-id'],
+      })
       break
     }
     default:

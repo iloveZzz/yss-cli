@@ -109,6 +109,19 @@ export class BotMandateService {
         currentSpecDigest: string,
       ) => void)
     | null = null
+  private teamBridge:
+    | {
+        checkTeamConsistency: (
+          task: ReturnType<BotDeliveryService['getTaskRecord']>['task'],
+          options?: { allowCachedWhenOffline?: boolean, persistDrift?: boolean },
+        ) => Promise<{ ok: boolean, canRebind: boolean, specDigestChanged: boolean, reason?: string }>
+        exitTeamToReadOnly: (deliveryId: string) => unknown
+      }
+    | null = null
+
+  setTeamBridge(bridge: NonNullable<BotMandateService['teamBridge']>): void {
+    this.teamBridge = bridge
+  }
 
   constructor(
     private readonly workbench: Workbench,
@@ -283,7 +296,13 @@ export class BotMandateService {
     if (cycle.rollbackLocked) {
       throw new WorkbenchError('CONFLICT', '上次验证源码副作用自动回滚失败，请人工清污并退出回归手工后再处理。', 409)
     }
-    const { candidate } = this.delivery.getTaskRecord(mandate.deliveryId)
+    const { task, candidate } = this.delivery.getTaskRecord(mandate.deliveryId)
+    if (this.teamBridge && task.teamBinding?.mode === 'teamBound') {
+      const check = await this.teamBridge.checkTeamConsistency(task, { allowCachedWhenOffline: false, persistDrift: true })
+      if (!check.ok) {
+        throw new WorkbenchError('CONFLICT', check.reason || '团队目标已漂移，请先核对处置后再恢复队列。', 409)
+      }
+    }
     if (!candidate || !existsSync(candidate.worktree)) {
       throw new WorkbenchError('CONFLICT', '候选工作区目录已丢失，阻断恢复并保留历史可查证据。', 409)
     }
@@ -454,6 +473,12 @@ export class BotMandateService {
     await this.assertCapabilitiesReady('签发前')
 
     const { task, scope, candidate } = this.delivery.getTaskRecord(deliveryId)
+    if (this.teamBridge && task.teamBinding?.mode === 'teamBound') {
+      const check = await this.teamBridge.checkTeamConsistency(task, { allowCachedWhenOffline: false, persistDrift: true })
+      if (!check.ok) {
+        throw new WorkbenchError('CONFLICT', check.reason || '团队目标已漂移或尚未在线建绑，禁止签发 Mandate。', 409)
+      }
+    }
     if (task.status === 'passed' || task.status === 'returned' || task.status === 'canceled' || task.status === 'canceling') {
       throw new WorkbenchError('CONFLICT', `当前交付状态（${task.status}）已终结或撤回中，禁止签发新 Mandate。`, 409)
     }
@@ -823,12 +848,18 @@ export class BotMandateService {
     const now = new Date().toISOString()
 
     if (cmd.action === 'manual_handoff') {
+      const { task: deliveryTask } = this.delivery.getTaskRecord(mandate.deliveryId)
+      if (this.teamBridge && deliveryTask.teamBinding?.mode === 'teamBound') {
+        this.teamBridge.exitTeamToReadOnly(deliveryTask.id)
+      }
       mandate.status = 'manual_handoff'
       this.markLatestEscalationResolved(cycle, 'manual_handoff', now)
       this.saveMandateAndCycle(mandate, cycle)
       const updatedQueue = queueItem
         ? this.queue.transitionInternal(queueItem.id, 'manual_handoff', {
-            pauseReason: '操作者退出自驱回归手工，已保留候选并释放队列。',
+            pauseReason: deliveryTask.teamBinding?.mode === 'teamBound'
+              ? '操作者退出团队自驱并保留本机只读参考（不转为单机验收）。'
+              : '操作者退出自驱回归手工，已保留候选并释放队列。',
           })
         : null
       return { mandate, cycle, queueItem: updatedQueue }
@@ -853,6 +884,18 @@ export class BotMandateService {
     // Resume paths (`answer_question` or `revise_and_resume`):
     // Checkpoint #3: Fail-Closed capability check before recovery (FR-08.3 / AC-15).
     await this.assertCapabilitiesReady('挂起恢复前')
+
+    const { task: resumeTask } = this.delivery.getTaskRecord(mandate.deliveryId)
+    if (this.teamBridge && resumeTask.teamBinding?.mode === 'teamBound') {
+      const teamCheck = await this.teamBridge.checkTeamConsistency(resumeTask, { allowCachedWhenOffline: false, persistDrift: true })
+      if (!teamCheck.ok) {
+        throw new WorkbenchError(
+          'CONFLICT',
+          teamCheck.reason || '团队目标或 specDigest 已变更，严禁原地续跑；若仅目标微调且 specDigest 未变请先执行重绑，否则仅可退出保留本机只读或取消任务。',
+          409,
+        )
+      }
+    }
 
     if (cycle.rollbackLocked) {
       throw new WorkbenchError('CONFLICT', '上次验证源码副作用自动回滚失败，请人工清污并退出回归手工后再处理。', 409)
@@ -1281,9 +1324,26 @@ export class BotMandateService {
     if (mandate.status !== 'queued' && mandate.status !== 'running') {
       return
     }
-    const { candidate } = this.delivery.getTaskRecord(mandate.deliveryId)
+    const { task: dispatchTask, candidate } = this.delivery.getTaskRecord(mandate.deliveryId)
 
-    // Checkpoint #2: Pre-dequeue checks (Spec version change -> terminate; other drift/capability -> suspend).
+    // Checkpoint #2: Pre-dequeue checks (Spec version change -> terminate; team drift / other drift / capability -> suspend).
+    if (this.teamBridge && dispatchTask.teamBinding?.mode === 'teamBound') {
+      const teamCheck = await this.teamBridge.checkTeamConsistency(dispatchTask, { allowCachedWhenOffline: true, persistDrift: true })
+      if (!teamCheck.ok) {
+        await this.suspendMandate(
+          mandate,
+          cycle,
+          candidate,
+          queueItem.id,
+          'team_goal_drifted',
+          teamCheck.reason || '团队目标已漂移，已挂起等待处置。',
+          teamCheck.canRebind
+            ? '仅团队目标微调且 specDigest 未变，请核对差异后显式重绑新版目标并重签继续。'
+            : '团队 specDigest 已变或步骤/权限不再适用，仅可退出保留本机只读或取消任务。',
+        )
+        return
+      }
+    }
     try {
       await this.delivery.verifySpecUnchanged(mandate.deliveryId)
     } catch (error) {
@@ -1456,6 +1516,28 @@ export class BotMandateService {
           '可审批提高 Token 上限签发新修订续跑，或退出回归手工。',
         )
         return
+      }
+
+      // Team consistency check before each sub-turn (FR-02 / AC-03).
+      if (this.teamBridge) {
+        const { task: liveTask } = this.delivery.getTaskRecord(mandate.deliveryId)
+        if (liveTask.teamBinding?.mode === 'teamBound') {
+          const teamCheck = await this.teamBridge.checkTeamConsistency(liveTask, { allowCachedWhenOffline: true, persistDrift: true })
+          if (!teamCheck.ok) {
+            await this.suspendMandate(
+              mandate,
+              cycle,
+              candidate,
+              queueItem.id,
+              'team_goal_drifted',
+              teamCheck.reason || '团队目标已漂移，已停止后续自驱子轮并挂起。',
+              teamCheck.canRebind
+                ? '仅团队目标微调且 specDigest 未变，请核对差异后显式重绑新版目标并重签继续。'
+                : '团队 specDigest 已变或步骤/权限不再适用，仅可退出保留本机只读或取消任务。',
+            )
+            return
+          }
+        }
       }
 
       // Drift check before each sub-turn.
@@ -1864,6 +1946,28 @@ export class BotMandateService {
           argv: credential.argv,
         }
       })
+
+      // Team consistency check right before auto-freeze (FR-02 / AC-03).
+      if (this.teamBridge) {
+        const { task: preFreezeTask } = this.delivery.getTaskRecord(mandate.deliveryId)
+        if (preFreezeTask.teamBinding?.mode === 'teamBound') {
+          const teamCheck = await this.teamBridge.checkTeamConsistency(preFreezeTask, { allowCachedWhenOffline: true, persistDrift: true })
+          if (!teamCheck.ok) {
+            await this.suspendMandate(
+              mandate,
+              cycle,
+              candidate,
+              queueItem.id,
+              'team_goal_drifted',
+              teamCheck.reason || '团队目标已漂移，已阻断自动冻结并挂起等待处置。',
+              teamCheck.canRebind
+                ? '仅团队目标微调且 specDigest 未变，请核对差异后显式重绑新版目标并重签继续。'
+                : '团队 specDigest 已变或步骤/权限不再适用，仅可退出保留本机只读或取消任务。',
+            )
+            return
+          }
+        }
+      }
 
       let frozen: StoredFrozenSnapshot
       try {

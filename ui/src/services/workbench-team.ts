@@ -19,15 +19,37 @@ export type TeamGoal = {
   exclusions: { id: string; reason: string; source: string }[]
 }
 type Entry = { id: string; actor: string; at: string; delegatedBy?: string }
+export type ManagedArtifactRef = {
+  digest?: string
+  kind: 'patch' | 'verifierLog' | 'ciLog'
+  name: string
+  byteLength: number
+  restricted?: boolean
+}
+export type DeliveryArtifact = {
+  repository: string
+  baselineHead: string
+  losslessTreeOid: string
+  frozenDigest: string
+  files: { path: string; kind: 'added' | 'modified' | 'removed' | 'renamed'; previousPath?: string; beforeMode?: number; afterMode?: number }[]
+  patchArtifact?: ManagedArtifactRef
+  logArtifacts: ManagedArtifactRef[]
+  externalLinks: { kind: string; label?: string; originalUrl?: string; originalRestricted?: boolean }[]
+  artifactsRestricted?: boolean
+}
+export type HandoffOrigin = {
+  roundId: string; step: string; reportId: string; originalActor: string; patchDigest: string
+}
 export type Evidence = {
   item: string; kind: 'actual' | 'integration' | 'environment' | 'simulation' | 'ci'; check: string;
   observation: string; result: 'pass' | 'fail'; reference: string; originalUrl?: string; originProjectId?: string;
-  resolves?: string[]
+  managedArtifacts?: string[]; resolves?: string[]
 }
 export type Report = {
   kind: 'report'; operationId: string; projectId: string; roundId: string; goalVersion: string; step: string;
   candidate: string; state: 'doing' | 'done' | 'blocked'; summary: string; next?: string;
   evidence?: Evidence[]; bindingId?: string; historicalObservation?: boolean;
+  deliveryArtifact?: DeliveryArtifact; handoffOrigin?: HandoffOrigin;
   endpoint?: { kind: string; reference: string; observation: string; source: string; originalUrl?: string; originProjectId?: string }
 }
 type Decision = Entry & { input: { decision: 'accept' | 'return'; goalVersion: string; reason: string; source: string }; evidence: string[] }
@@ -41,7 +63,7 @@ export type TeamRound = {
   goal: Entry & { version: string; value: TeamGoal };
   versions: (Entry & { version: string; reason: string; value: TeamGoal })[];
   outcomes: Outcome[];
-  reports: (Entry & { attribution: string; input: Report & { endpoint?: { originalRestricted?: boolean } } })[];
+  reports: (Entry & { attribution: string; invalidated?: boolean; input: Report & { endpoint?: { originalRestricted?: boolean } } })[];
   decisions: Decision[];
   bindings: (Entry & { step: string; source: string })[];
   invalidations: (Entry & { reason: string; source: string; reportId: string })[];
@@ -49,7 +71,7 @@ export type TeamRound = {
   progress: {
     status: string; canClose: boolean; blockers: string[]; acceptance: { passed: number; total: number };
     endpointReport?: string; stages: RoundSummary['stages']; steps: (TeamGoal['steps'][number] & { state: string; next?: string })[];
-    items: (TeamGoal['items'][number] & { state: string; passed: boolean; itemVersion: string; decision?: Decision;
+    items: (TeamGoal['items'][number] & { state: string; passed: boolean; returnedHasNewEvidence?: boolean; itemVersion: string; decision?: Decision;
       evidence: (Omit<Evidence, 'item'> & { reportId: string; originalRestricted?: boolean })[] })[]
   }
 }
@@ -94,6 +116,39 @@ export const teamPending = (spec: string, project: string, signal?: AbortSignal)
 export const saveTeamReport = (spec: string, action: Report) => api<PendingReport>('/report/save', { spec, action })
 export const submitTeamReport = (spec: string, project: string, operation: string) =>
   api<PendingReport>('/report/submit', { spec, project, operation })
+export type TeamSecretFinding = { artifactName: string; line: number; rule: string; preview: string }
+export type TeamManagedArtifactPreview = {
+  kind: 'patch' | 'verifierLog' | 'ciLog'; id: string; name: string; digest: string | null; byteLength: number
+  limitBytes: number; oversize: boolean; losslessAvailable?: boolean; findings: TeamSecretFinding[]
+  relativizedReplacements?: number; previewText?: string; included: boolean; evidenceId?: string; itemId?: string
+}
+export type TeamReportDraftPreview = {
+  deliveryId: string; frozenId: string; projectId: string; teamSpecId: string; roundId: string; goalVersion: string
+  stepId: string; bindingId: string | null; repository: string; baselineHead: string; losslessTreeOid: string | null
+  frozenDigest: string; worktreeDrifted: boolean; autoReviewWarning: string | null
+  patch: TeamManagedArtifactPreview; logs: TeamManagedArtifactPreview[]
+  items: { itemId: string; outcome: 'pass' | 'fail' | 'missing'; evidenceKind: string; originalRequired: boolean
+    missingOriginalWarning: boolean; managedArtifacts: string[]; originalUrl?: string; resolves: string[]; check: string; observation: string }[]
+  canSubmitWithSelectedArtifacts: boolean; blockingReasons: string[]
+}
+export const teamArtifactText = (project: string, digest: string, signal?: AbortSignal) =>
+  api<{ digest: string; kind: string; byteLength: number; text: string }>(`/projects/${encodeURIComponent(project)}/artifacts/${encodeURIComponent(digest)}?format=json`, undefined, signal)
+export const teamAbandonPending = (spec: string, project: string, operation: string) =>
+  api<{ abandoned: boolean; operationId: string }>('/report/abandon', { spec, project, operation })
+export const teamConvertHistorical = (spec: string, project: string, operation: string) =>
+  api<{ originalOperationId: string; historicalOperationId: string; pending: PendingReport }>('/report/historical', { spec, project, operation })
+export const teamPreviewDeliveryDraft = (deliveryId: string, frozenId: string, body?: { includePatch?: boolean; excludedLogIds?: string[] }) =>
+  api<TeamReportDraftPreview>(`/deliveries/${encodeURIComponent(deliveryId)}/frozen/${encodeURIComponent(frozenId)}/draft`, body ?? {})
+export const teamSubmitDeliveryDraft = (deliveryId: string, frozenId: string, body: object) =>
+  api<{ operationId: string; pending: PendingReport; preview: TeamReportDraftPreview }>(`/deliveries/${encodeURIComponent(deliveryId)}/frozen/${encodeURIComponent(frozenId)}/submit`, body)
+export const teamRebindDeliveryGoal = (deliveryId: string) =>
+  api<{ binding: unknown }>(`/deliveries/${encodeURIComponent(deliveryId)}/rebind`, {})
+export const teamExitDeliveryReadOnly = (deliveryId: string) =>
+  api<{ binding: unknown }>(`/deliveries/${encodeURIComponent(deliveryId)}/exit-readonly`, {})
+export const teamDraftFromReturn = (localSpecId: string, body: { teamSpecId: string; roundId: string; stepId: string; reportId?: string }) =>
+  api<{ readOnlyStart: true; specId: string; teamBinding: Record<string, string>; returnedOrigin: Record<string, unknown>; suggestedDraft: { goal: string; deliverable: string; items: string[]; implementProjectId: string | null; assistantId: string | null; paths: string[] } }>(`/local/${encodeURIComponent(localSpecId)}/return-draft`, body)
+export const teamInitHandoff = (body: object) =>
+  api<{ deliveryId: string; bindingId: string; handoffOrigin: HandoffOrigin }>('/handoff', body)
 export const teamReceipt = (project: string, operation: string) =>
   api<TeamReceipt | null>('/receipts/' + encodeURIComponent(project) + '/' + encodeURIComponent(operation))
 export const teamStatus: Record<string, string> = {
