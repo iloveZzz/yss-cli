@@ -18,7 +18,7 @@ import { LocalBots } from './local-bots.js'
 import { LocalDrafts } from './local-drafts.js'
 import { LocalExternal } from './local-external.js'
 import { LocalRunActivities } from './local-run-activities.js'
-import { MrTriageService } from './mr-triage.js'
+import { createIsolatedReadOnlyTriageAnalyzer, MrTriageService } from './mr-triage.js'
 import { missing, publishPrivateFile, readLocal } from './paths.js'
 import {
   errorBody, protocolVersion, sameSecret, sessionFile, sha256, sessionInfo, type SessionInfo, WorkbenchError,
@@ -109,9 +109,12 @@ export async function startServer(
     item => mandates.syncFromQueueItem(item),
   )
   mandates = new BotMandateService(workbench, delivery, verifiers, queue, () => bus.emit('mandate'))
-  delivery.setProjectWriteGuard(async (rootPath) => { await queue.assertImmediateWriteAllowed(rootPath) })
-  queue.setBeforeResumeHook(item => mandates.verifyBeforeQueueResume(item))
-  const triage = new MrTriageService(workbench, delivery, () => bus.emit('triage'))
+  delivery.setProjectWriteClaimAcquirer((rootPath, title) => queue.acquireImmediateWrite(rootPath, title))
+  botRounds.setProjectWriteClaimAcquirer((rootPath, title) => queue.acquireImmediateWrite(rootPath, title))
+  queue.setBeforeResumeHook((item, options) => mandates.verifyBeforeQueueResume(item, options))
+  const triage = new MrTriageService(workbench, delivery, () => bus.emit('triage'), {
+    analyzer: createIsolatedReadOnlyTriageAnalyzer({ dataDir: store.directory }),
+  })
   mandates.setTriageFreshnessChecker((deliveryId, source, specDigest) =>
     triage.verifyTriageSourceFresh(deliveryId, source, specDigest),
   )
@@ -345,10 +348,10 @@ export async function startServer(
       mandates.startupReconcile()
     }
     lifetime.add('writers', async () => {
-      await Promise.all([delivery.close(), botRounds.close()])
+      await Promise.all([delivery.close(), botRounds.close(), mandates.close()])
     }, { onTimeout: accountUnclosedWriters })
+    lifetime.add('mandates', async () => { await mandates.close() }, { onTimeout: accountUnclosedWriters })
     lifetime.add('queue', () => { queue.close() })
-    lifetime.add('mandates', () => { mandates.close() })
     lifetime.add('triage', () => { triage.close() })
     lifetime.add('realtime', () => {
       realtime.close()

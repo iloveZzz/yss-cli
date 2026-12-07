@@ -48,6 +48,8 @@ const mandateDetail = shallowRef<MandateDetailView>()
 const credentialDetail = shallowRef<{ credential: StoredVerifierCredential; logText: string }>()
 const triage = shallowRef<DeliveryTriageView>()
 const activeDraft = shallowRef<StoredTriageDraft>()
+const draftDismissed = shallowRef(false)
+const seededSuspendForId = shallowRef('')
 
 const busy = shallowRef(false)
 const error = shallowRef('')
@@ -56,6 +58,8 @@ let abortCtrl: AbortController | undefined
 let pollTimer: ReturnType<typeof setInterval> | undefined
 
 const mandateForm = reactive({
+  readPathsText: '',
+  forbiddenDirsText: '',
   writePathsText: '',
   requiredVerifierIds: [] as string[],
   optionalVerifierIds: [] as string[],
@@ -63,15 +67,23 @@ const mandateForm = reactive({
   verifierTimeoutSeconds: 120,
   maxActiveMinutes: 30,
   sameErrorThreshold: 3,
+  maxTokens: '' as string | number,
   autoReviewEnabled: false,
+  autoReviewMaterialsText: '',
   autoReviewQuestion: '',
   acknowledgeExistingChanges: false,
 })
 
 const suspendForm = reactive({
   answer: '',
+  addReadPathsText: '',
   addWritePathsText: '',
   additionalRounds: 2,
+  additionalActiveMinutes: 15,
+  sameErrorThreshold: 3,
+  maxTokens: '' as string | number,
+  requiredVerifierIds: [] as string[],
+  optionalVerifierIds: [] as string[],
   contextMode: 'continue' as 'continue' | 'clean',
   acknowledgeExternalModification: false,
 })
@@ -100,7 +112,6 @@ const statusLabels: Record<MandateStatus, string> = {
   paused: '重启已暂停',
   revoking: '撤权封闭中',
   revoking_paused: '撤权中断待核实',
-  freezing: '自动冻结中',
   frozen: '已冻结',
   auto_review: '自动只读核对中',
   ready_accept: '待人工验收',
@@ -121,7 +132,7 @@ const canIssueMandate = computed(() =>
   Boolean(props.delivery.candidate?.created && !props.delivery.candidate.missing && capability.value?.ready && enabledVerifiers.value.length > 0),
 )
 const hasRunningMandate = computed(() =>
-  mandates.value.some(m => ['queued', 'running', 'freezing', 'auto_review', 'revoking'].includes(m.status)),
+  mandates.value.some(m => ['queued', 'running', 'frozen', 'auto_review', 'revoking'].includes(m.status)),
 )
 
 function splitLines(text: string): string[] {
@@ -138,6 +149,20 @@ async function computeRepoDigest(platform: string, origin: string, slug: string)
   const key = `${platform}:${origin.replace(/\/+$/, '')}:${platform === 'github' ? slug.toLowerCase() : slug}`
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key))
   return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('')
+}
+
+function syncSuspendDefaults(detail: MandateDetailView | undefined) {
+  if (!detail || detail.mandate.status !== 'suspended' || seededSuspendForId.value === detail.mandate.id) return
+  seededSuspendForId.value = detail.mandate.id
+  suspendForm.sameErrorThreshold = detail.mandate.budget.sameErrorThreshold
+  suspendForm.maxTokens = detail.mandate.budget.maxTokens ?? ''
+  suspendForm.requiredVerifierIds = detail.mandate.verifiers.required.map(v => v.id)
+  suspendForm.optionalVerifierIds = detail.mandate.verifiers.optional.map(v => v.id)
+}
+
+function dismissDraft() {
+  draftDismissed.value = true
+  activeDraft.value = undefined
 }
 
 async function loadAll(quiet = false) {
@@ -165,6 +190,14 @@ async function loadAll(quiet = false) {
     if (mandateForm.requiredVerifierIds.length === 0 && enabledVerifiers.value.length > 0) {
       mandateForm.requiredVerifierIds = [enabledVerifiers.value[0]!.id]
     }
+    if (!activeDraft.value && !draftDismissed.value && tri.drafts.length > 0 && tri.binding?.status === 'active') {
+      const validDraft = [...tri.drafts]
+        .reverse()
+        .find(d => d.sourceItemIds.every(id => tri.items.some(i => i.id === id && i.lifecycle === 'active' && i.verdict === 'in_spec')))
+      if (validDraft) {
+        activeDraft.value = validDraft
+      }
+    }
     if (tri.binding) {
       bindForm.platform = tri.binding.platform
       bindForm.origin = tri.binding.origin
@@ -178,7 +211,10 @@ async function loadAll(quiet = false) {
     selectedMandateId.value = targetId
     if (targetId) {
       const detail = await getMandateDetail(targetId, ctrl.signal)
-      if (!ctrl.signal.aborted) mandateDetail.value = detail
+      if (!ctrl.signal.aborted) {
+        mandateDetail.value = detail
+        syncSuspendDefaults(detail)
+      }
     } else {
       mandateDetail.value = undefined
     }
@@ -192,6 +228,7 @@ async function selectMandate(id: string) {
   credentialDetail.value = undefined
   try {
     mandateDetail.value = await getMandateDetail(id)
+    syncSuspendDefaults(mandateDetail.value)
   } catch (cause) {
     error.value = errorMessage(cause)
   }
@@ -214,8 +251,11 @@ async function issueMandate() {
   error.value = ''
   notice.value = ''
   try {
+    const parsedMaxTokens = String(mandateForm.maxTokens).trim() ? Number(mandateForm.maxTokens) : null
     const body: Record<string, unknown> = {
       requestId: autonomyRequestId(),
+      readPaths: splitLines(mandateForm.readPathsText),
+      forbiddenDirs: splitLines(mandateForm.forbiddenDirsText),
       writePaths: splitLines(mandateForm.writePathsText),
       requiredVerifierIds: mandateForm.requiredVerifierIds,
       optionalVerifierIds: mandateForm.optionalVerifierIds.filter(id => !mandateForm.requiredVerifierIds.includes(id)),
@@ -225,9 +265,16 @@ async function issueMandate() {
         verifierTimeoutMs: mandateForm.verifierTimeoutSeconds * 1000,
         maxActiveDurationMs: mandateForm.maxActiveMinutes * 60 * 1000,
         sameErrorThreshold: mandateForm.sameErrorThreshold,
+        ...(parsedMaxTokens && Number.isFinite(parsedMaxTokens) && parsedMaxTokens > 0
+          ? { maxTokens: Math.round(parsedMaxTokens) }
+          : {}),
       },
       autoReview: mandateForm.autoReviewEnabled
-        ? { enabled: true, materials: [], question: mandateForm.autoReviewQuestion.trim() || null }
+        ? {
+            enabled: true,
+            materials: splitLines(mandateForm.autoReviewMaterialsText),
+            question: mandateForm.autoReviewQuestion.trim() || null,
+          }
         : { enabled: false },
     }
     if (activeDraft.value) {
@@ -237,6 +284,7 @@ async function issueMandate() {
     selectedMandateId.value = created.mandate.id
     mandateDetail.value = created
     activeDraft.value = undefined
+    draftDismissed.value = true
     mandateForm.acknowledgeExistingChanges = false
     notice.value = `已签发 Mandate v${created.mandate.revisionNo} 并入队执行。`
     await loadAll(true)
@@ -283,13 +331,22 @@ async function resolveSuspended(action: 'answer_question' | 'revise_and_resume' 
         acknowledgeExternalModification: suspendForm.acknowledgeExternalModification,
       }
     } else if (action === 'revise_and_resume') {
+      const parsedSuspendTokens = String(suspendForm.maxTokens).trim() ? Number(suspendForm.maxTokens) : null
       body = {
         action,
         version: detail.mandate.version,
         requestId: autonomyRequestId(),
         contextMode: suspendForm.contextMode,
+        addReadPaths: splitLines(suspendForm.addReadPathsText),
         addWritePaths: splitLines(suspendForm.addWritePathsText),
+        ...(suspendForm.requiredVerifierIds.length ? { requiredVerifierIds: suspendForm.requiredVerifierIds } : {}),
+        optionalVerifierIds: suspendForm.optionalVerifierIds.filter(id => !suspendForm.requiredVerifierIds.includes(id)),
         additionalRounds: suspendForm.additionalRounds,
+        additionalActiveDurationMs: Math.max(0, Math.round(suspendForm.additionalActiveMinutes * 60 * 1000)),
+        sameErrorThreshold: suspendForm.sameErrorThreshold,
+        ...(parsedSuspendTokens && Number.isFinite(parsedSuspendTokens) && parsedSuspendTokens > 0
+          ? { maxTokens: Math.round(parsedSuspendTokens) }
+          : {}),
         acknowledgeExternalModification: suspendForm.acknowledgeExternalModification,
       }
     } else {
@@ -298,7 +355,9 @@ async function resolveSuspended(action: 'answer_question' | 'revise_and_resume' 
     const res = await resolveMandateSuspension(detail.mandate.id, body)
     selectedMandateId.value = res.mandate.id
     mandateDetail.value = res
+    seededSuspendForId.value = ''
     suspendForm.answer = ''
+    suspendForm.addReadPathsText = ''
     suspendForm.addWritePathsText = ''
     suspendForm.acknowledgeExternalModification = false
     notice.value = `已处置挂起 Mandate（当前状态：${statusLabels[res.mandate.status]}）。`
@@ -375,6 +434,7 @@ async function exportDraft(item: StoredTriageItem) {
   notice.value = ''
   try {
     const draft = await createTriageDraft(item.id)
+    draftDismissed.value = false
     activeDraft.value = draft
     if (draft.suggestedWritePaths.length) {
       mandateForm.writePathsText = draft.suggestedWritePaths.join('\n')
@@ -408,9 +468,11 @@ watch(
   () => props.delivery.id,
   () => {
     selectedMandateId.value = ''
+    seededSuspendForId.value = ''
     mandateDetail.value = undefined
     credentialDetail.value = undefined
     activeDraft.value = undefined
+    draftDismissed.value = false
     void loadAll()
   },
   { immediate: true },
@@ -489,6 +551,9 @@ onUnmounted(() => {
             {{ mandateDetail.cycle.roundsUsed }} / {{ mandateDetail.mandate.budget.maxRounds }} 轮 ·
             {{ Math.round(mandateDetail.cycle.activeElapsedMs / 1000) }}s /
             {{ Math.round(mandateDetail.mandate.budget.maxActiveDurationMs / 1000) }}s
+            <template v-if="typeof mandateDetail.mandate.budget.maxTokens === 'number'">
+              · Token {{ mandateDetail.cycle.tokensReported ?? 0 }} / {{ mandateDetail.mandate.budget.maxTokens }}
+            </template>
           </dd>
           <dt v-if="mandateDetail.mandate.autoReview.enabled">链式只读核对</dt>
           <dd v-if="mandateDetail.mandate.autoReview.enabled">
@@ -501,6 +566,18 @@ onUnmounted(() => {
             <code>{{ mandateDetail.mandate.triageSource.headSha.slice(0, 10) }}</code>
           </dd>
         </dl>
+
+        <div
+          v-if="['paused', 'revoking_paused'].includes(mandateDetail.mandate.status)"
+          role="status"
+          class="notice error"
+        >
+          <strong v-if="mandateDetail.mandate.status === 'revoking_paused'">撤权中断待核实：</strong>
+          <strong v-else>服务重启已暂停：</strong>
+          <span>
+            {{ mandateDetail.queueItem?.pauseReason || '请前往「后台任务 → 统一崩溃安全队列」先核实或强制结束关联进程组以确认写入通道封闭，再执行恢复排队、转人工接管或确认终结撤销。' }}
+          </span>
+        </div>
 
         <div
           v-if="['queued', 'running', 'auto_review'].includes(mandateDetail.mandate.status)"
@@ -570,14 +647,57 @@ onUnmounted(() => {
           </template>
 
           <template v-else>
-            <label>
-              增量追加写入路径（可选，每行一个相对路径，签发 v{{ mandateDetail.mandate.revisionNo + 1 }}）
-              <textarea v-model="suspendForm.addWritePathsText" rows="2" />
-            </label>
-            <label>
-              追加轮次预算
-              <input v-model.number="suspendForm.additionalRounds" type="number" min="0" max="24" />
-            </label>
+            <div class="grid gap-3 md:grid-cols-2">
+              <label>
+                新增允许读取路径（可选，每行一个相对路径）
+                <textarea v-model="suspendForm.addReadPathsText" rows="2" />
+              </label>
+              <label>
+                增量追加写入路径（可选，每行一个相对路径，签发 v{{ mandateDetail.mandate.revisionNo + 1 }}）
+                <textarea v-model="suspendForm.addWritePathsText" rows="2" />
+              </label>
+            </div>
+            <div class="grid gap-3 md:grid-cols-4">
+              <label>
+                追加轮次预算
+                <input v-model.number="suspendForm.additionalRounds" type="number" min="0" max="24" />
+              </label>
+              <label>
+                追加活跃时长(分)
+                <input v-model.number="suspendForm.additionalActiveMinutes" type="number" min="0" max="240" />
+              </label>
+              <label>
+                同错熔断阈值
+                <input v-model.number="suspendForm.sameErrorThreshold" type="number" min="1" max="10" />
+              </label>
+              <label>
+                Token 上限(可选)
+                <input v-model="suspendForm.maxTokens" type="number" min="1" placeholder="不限" />
+              </label>
+            </div>
+            <fieldset v-if="enabledVerifiers.length">
+              <legend>续跑锁定必跑验证项（至少保留 1 项）</legend>
+              <label v-for="v in enabledVerifiers" :key="'sus-req-' + v.id" class="delivery-check">
+                <input
+                  type="checkbox"
+                  :checked="suspendForm.requiredVerifierIds.includes(v.id)"
+                  @change="toggleList(suspendForm.requiredVerifierIds, v.id)"
+                />
+                <span>{{ v.name }}（<code>{{ v.id }}</code>）</span>
+              </label>
+            </fieldset>
+            <fieldset v-if="enabledVerifiers.length > 1">
+              <legend>续跑可选受控验证项（按需筛选/辅助验证）</legend>
+              <label v-for="v in enabledVerifiers" :key="'sus-opt-' + v.id" class="delivery-check">
+                <input
+                  type="checkbox"
+                  :checked="suspendForm.optionalVerifierIds.includes(v.id)"
+                  :disabled="suspendForm.requiredVerifierIds.includes(v.id)"
+                  @change="toggleList(suspendForm.optionalVerifierIds, v.id)"
+                />
+                <span>{{ v.name }}（<code>{{ v.id }}</code>）</span>
+              </label>
+            </fieldset>
             <label>
               续跑上下文模式
               <SingleSelect v-model="suspendForm.contextMode" :options="contextModeOptions" />
@@ -599,7 +719,7 @@ onUnmounted(() => {
           <h4>隔离待审 Mandate 草稿（MR #{{ activeDraft.mrNumber }} · <code>{{ activeDraft.headSha.slice(0, 10) }}</code>）</h4>
           <small>已严格剔除同 MR 下超范围与信息不足项；以下分栏区隔已采用 Spec 条款与不可信外部摘录。</small>
         </div>
-        <Button type="button" variant="ghost" size="sm" @click="activeDraft = undefined">清除草稿引用</Button>
+        <Button type="button" variant="ghost" size="sm" @click="dismissDraft">清除草稿引用</Button>
       </div>
       <div class="grid gap-3 md:grid-cols-2">
         <div class="rounded border p-2 text-xs space-y-1">
@@ -630,9 +750,19 @@ onUnmounted(() => {
       <p v-if="enabledVerifiers.length === 0" class="muted">
         当前实现工程尚无启用的预登记受控验证项，请先在「工程详情 → 受控验证器」登记至少 1 项验证命令。
       </p>
+      <div class="grid gap-3 md:grid-cols-2">
+        <label>
+          允许写入白名单（每行一个相对路径）
+          <textarea v-model="mandateForm.writePathsText" rows="2" required />
+        </label>
+        <label>
+          允许读取范围（可选，每行一个相对路径，留空默认为非禁读路径）
+          <textarea v-model="mandateForm.readPathsText" rows="2" placeholder="例如 src/&#10;tests/" />
+        </label>
+      </div>
       <label>
-        允许写入白名单（每行一个相对路径）
-        <textarea v-model="mandateForm.writePathsText" rows="2" required />
+        明确禁止读取/写入目录（可选，每行一个相对路径）
+        <textarea v-model="mandateForm.forbiddenDirsText" rows="2" placeholder="例如 secrets/&#10;deploy/" />
       </label>
       <fieldset v-if="enabledVerifiers.length">
         <legend>必跑受控验证项（至少勾选 1 项）</legend>
@@ -645,14 +775,31 @@ onUnmounted(() => {
           <span>{{ v.name }}（<code>{{ v.id }}</code>）</span>
         </label>
       </fieldset>
-      <div class="grid gap-3 md:grid-cols-4">
+      <fieldset v-if="enabledVerifiers.length > 1">
+        <legend>可选受控验证项（按需筛选运行）</legend>
+        <label v-for="v in enabledVerifiers" :key="'opt-' + v.id" class="delivery-check">
+          <input
+            type="checkbox"
+            :checked="mandateForm.optionalVerifierIds.includes(v.id)"
+            :disabled="mandateForm.requiredVerifierIds.includes(v.id)"
+            @change="toggleList(mandateForm.optionalVerifierIds, v.id)"
+          />
+          <span>{{ v.name }}（<code>{{ v.id }}</code>）</span>
+        </label>
+      </fieldset>
+      <div class="grid gap-3 md:grid-cols-5">
         <label>最大轮次<input v-model.number="mandateForm.maxRounds" type="number" min="1" max="24" required /></label>
         <label>单次验证超时(秒)<input v-model.number="mandateForm.verifierTimeoutSeconds" type="number" min="1" max="1800" required /></label>
         <label>活跃总时长(分)<input v-model.number="mandateForm.maxActiveMinutes" type="number" min="1" max="240" required /></label>
         <label>同错熔断阈值<input v-model.number="mandateForm.sameErrorThreshold" type="number" min="1" max="10" required /></label>
+        <label>Token 上限(可选)<input v-model="mandateForm.maxTokens" type="number" min="1" placeholder="不限" /></label>
       </div>
       <label v-if="delivery.scope?.review" class="delivery-check">
         <input v-model="mandateForm.autoReviewEnabled" type="checkbox" /> 冻结后自动触发预批准只读跨仓核对
+      </label>
+      <label v-if="mandateForm.autoReviewEnabled && delivery.scope?.review">
+        指定预锁定核对仓资料文件（可选，每行一个相对路径，将锁定内容摘要防漂移）
+        <textarea v-model="mandateForm.autoReviewMaterialsText" rows="2" placeholder="例如 docs/arch.md" />
       </label>
       <label v-if="mandateForm.autoReviewEnabled && delivery.scope?.review">
         链式核对重点问题（可选）

@@ -35,7 +35,9 @@ import {
 } from './scoped-verifier.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 import {
+  isProcessGroupAlive,
   isTerminalQueueStatus,
+  terminateProcessGroup,
   UnifiedQueueService,
   type StoredQueueItem,
 } from './unified-queue.js'
@@ -43,6 +45,7 @@ import { getRoot, Workbench } from './workbench.js'
 
 export const BOT_MANDATE_KIND = 'botDeliveryMandate'
 export const BOT_MANDATE_CYCLE_KIND = 'botDeliveryCycle'
+export const BOT_MANDATE_RECEIPT_KIND = 'botDeliveryMandateReceipt'
 
 export const WORKBENCH_BUDGET_CEILINGS = {
   maxRounds: 24,
@@ -140,6 +143,7 @@ export interface StoredMandate {
   startingPaths: string[]
   triageSource: {
     triageItemId: string
+    sourceItemIds?: string[]
     mrId: string
     headSha: string
     contentDigest: string
@@ -189,8 +193,11 @@ export interface StoredMandateCycle {
   suspendedCategory: MandateSuspendCategory | null
   suspendedMessage: string | null
   suspendedTreeDigest: string | null
+  lastKnownTreeDigest?: string | null
   externalModificationDetected: boolean
   rollbackLocked: boolean
+  questionCount?: number
+  failureCountsByVerifier?: Record<string, { lastSignature: string | null, count: number }>
   pendingQuestion: PendingBusinessQuestion | null
   credentials: Array<{
     id: string
@@ -226,7 +233,7 @@ export interface SubTurnExecutionContext {
   sessionId: string | null
   signal: AbortSignal
   onProcessSpawned: (info: { pid: number, pgid: number }) => void
-  onProcessExited: () => void
+  onProcessExited: (closed?: boolean) => void
 }
 
 export interface SubTurnExecutionResult {
@@ -261,6 +268,8 @@ const OCCUPYING_MANDATE_STATUSES = new Set<MandateStatus>([
   'revoking',
   'revoking_paused',
   'paused',
+  'frozen',
+  'auto_review',
 ])
 
 const budgetSchema = z.object({
@@ -287,6 +296,7 @@ const issueMandateSchema = z.object({
   }).strict().default({ enabled: false, materials: [] }),
   triageSource: z.object({
     triageItemId: opaqueId,
+    sourceItemIds: z.array(opaqueId).min(1).max(20).optional(),
     mrId: z.string().min(1).max(256),
     headSha: z.string().min(7).max(64),
     contentDigest: z.string().min(16).max(128),
@@ -314,6 +324,7 @@ const resolveSuspensionSchema = z.discriminatedUnion('action', [
     additionalActiveDurationMs: z.int().min(0).max(WORKBENCH_BUDGET_CEILINGS.maxActiveDurationMs).default(0),
     verifierTimeoutMs: z.int().min(1_000).max(WORKBENCH_BUDGET_CEILINGS.verifierTimeoutMs).optional(),
     sameErrorThreshold: z.int().min(1).max(WORKBENCH_BUDGET_CEILINGS.sameErrorThreshold).optional(),
+    maxTokens: z.int().positive().nullable().optional(),
     acknowledgeExternalModification: z.boolean().default(false),
   }).strict(),
   z.object({
@@ -374,6 +385,7 @@ function mandateSessionsDir(dataDir: string, deliveryId: string, mandateId: stri
  */
 export class BotMandateService {
   private readonly activeControllers = new Map<string, AbortController>()
+  private readonly activeDispatches = new Map<string, Promise<void>>()
   private readonly capabilityProbe: (force?: boolean) => Promise<VerifierCapabilityResult>
   private readonly subTurnExecutor: MandateSubTurnExecutor
   private readonly autoReviewExecutor: MandateAutoReviewExecutor
@@ -381,7 +393,7 @@ export class BotMandateService {
   private triageFreshnessChecker:
     | ((
         deliveryId: string,
-        source: { triageItemId: string, mrId: string, headSha: string, contentDigest: string },
+        source: { triageItemId: string, sourceItemIds?: string[], mrId: string, headSha: string, contentDigest: string },
         currentSpecDigest: string,
       ) => void)
     | null = null
@@ -410,7 +422,7 @@ export class BotMandateService {
   setTriageFreshnessChecker(
     checker: (
       deliveryId: string,
-      source: { triageItemId: string, mrId: string, headSha: string, contentDigest: string },
+      source: { triageItemId: string, sourceItemIds?: string[], mrId: string, headSha: string, contentDigest: string },
       currentSpecDigest: string,
     ) => void,
   ): void {
@@ -482,7 +494,12 @@ export class BotMandateService {
     return { mandate, cycle, queueItem }
   }
 
-  private saveMandateAndCycle(mandate: StoredMandate, cycle: StoredMandateCycle): void {
+  private saveMandateAndCycle(
+    mandate: StoredMandate,
+    cycle: StoredMandateCycle,
+    options: { forbiddenStatuses?: readonly MandateStatus[], skipGuards?: boolean } = {},
+  ): void {
+    const prevVersion = mandate.version
     const now = new Date().toISOString()
     mandate.version += 1
     mandate.updatedAt = now
@@ -492,8 +509,39 @@ export class BotMandateService {
         { kind: BOT_MANDATE_KIND, id: mandate.id, payload: mandate },
         { kind: BOT_MANDATE_CYCLE_KIND, id: cycle.mandateId, payload: cycle },
       ],
+      guards: options.skipGuards
+        ? undefined
+        : [
+            {
+              kind: BOT_MANDATE_KIND,
+              id: mandate.id,
+              expectedVersion: prevVersion,
+              ...(options.forbiddenStatuses ? { forbiddenStatuses: options.forbiddenStatuses } : {}),
+            },
+          ],
     })
     this.onChanged?.()
+  }
+
+  private persistCycleSnapshotOnly(mandateId: string, cycle: StoredMandateCycle): void {
+    const liveMandate = asMandate(this.store.extensionById(BOT_MANDATE_KIND, mandateId))
+    if (!liveMandate || liveMandate.status !== 'running') return
+    cycle.updatedAt = new Date().toISOString()
+    try {
+      this.store.commitEffects({
+        records: [{ kind: BOT_MANDATE_CYCLE_KIND, id: cycle.mandateId, payload: cycle }],
+        guards: [
+          {
+            kind: BOT_MANDATE_KIND,
+            id: mandateId,
+            forbiddenStatuses: ['revoking', 'revoking_paused', 'paused', 'terminated', 'superseded'],
+          },
+        ],
+      })
+      this.onChanged?.()
+    } catch {
+      // Ignore concurrent transition while persisting intermediate tree snapshot.
+    }
   }
 
   /** Fail-Closed capability check across all 4 mandatory checkpoints (FR-08.3 / AC-15). */
@@ -512,7 +560,10 @@ export class BotMandateService {
    * Checkpoint #3 pre-resume check invoked before `paused -> queued` recovery (FR-05.3, FR-08.3 / AC-13, AC-15).
    * Enforces Fail-Closed capability probe, candidate directory existence, and external disk modification check.
    */
-  async verifyBeforeQueueResume(queueItem: StoredQueueItem): Promise<void> {
+  async verifyBeforeQueueResume(
+    queueItem: StoredQueueItem,
+    options: { acknowledgeExternalModification?: boolean } = {},
+  ): Promise<void> {
     const mandateId = queueItem.ref.mandateId
     if (!mandateId) return
     await this.assertCapabilitiesReady('暂停恢复前')
@@ -524,18 +575,25 @@ export class BotMandateService {
     if (!candidate || !existsSync(candidate.worktree)) {
       throw new WorkbenchError('CONFLICT', '候选工作区目录已丢失，阻断恢复并保留历史可查证据。', 409)
     }
-    const expectedDigest = cycle.suspendedTreeDigest ?? mandate.startingTreeDigest
+    const expectedDigest = cycle.suspendedTreeDigest ?? cycle.lastKnownTreeDigest ?? mandate.startingTreeDigest
     if (expectedDigest) {
       const liveAudit = await inspectCandidateAudit(candidate, {
         includePatch: false,
         expectedArtifactPaths: mandate.verifiers.expectedArtifactPaths,
       })
       if (liveAudit.worktreeDigest !== expectedDigest) {
+        if (options.acknowledgeExternalModification) {
+          cycle.externalModificationDetected = false
+          cycle.lastKnownTreeDigest = liveAudit.worktreeDigest
+          if (cycle.suspendedTreeDigest) cycle.suspendedTreeDigest = liveAudit.worktreeDigest
+          this.saveMandateAndCycle(mandate, cycle)
+          return
+        }
         cycle.externalModificationDetected = true
         this.saveMandateAndCycle(mandate, cycle)
         throw new WorkbenchError(
           'CONFLICT',
-          '检测到暂停期间候选工作区被外部修改（来源待核实），已阻断自动恢复，请先核实或退出回归手工处理。',
+          '检测到暂停期间候选工作区与最近已记录快照不一致（可能发生外部修改或重启中断了在途写入），已阻断自动恢复；请核实差异后确认承接再恢复，或退出回归手工。',
           409,
         )
       }
@@ -684,6 +742,9 @@ export class BotMandateService {
     await this.assertCapabilitiesReady('签发前')
 
     const { task, scope, candidate } = this.delivery.getTaskRecord(deliveryId)
+    if (task.status === 'passed' || task.status === 'returned' || task.status === 'canceled' || task.status === 'canceling') {
+      throw new WorkbenchError('CONFLICT', `当前交付状态（${task.status}）已终结或撤回中，禁止签发新 Mandate。`, 409)
+    }
     if (this.delivery.hasActiveManualRound(task.id)) {
       throw new WorkbenchError('CONFLICT', '当前候选工作区存在未终结的逐轮编辑或待核对轮次，禁止签发 Mandate。', 409)
     }
@@ -716,12 +777,20 @@ export class BotMandateService {
       if (this.triageFreshnessChecker) {
         this.triageFreshnessChecker(task.id, parsed.triageSource, liveSpecDigest)
       } else {
-        const triageRec = this.store.extensionById('mrTriageItem', parsed.triageSource.triageItemId)
-        if (!triageRec || triageRec.lifecycle !== 'active' || triageRec.verdict !== 'in_spec') {
-          throw new WorkbenchError('CONFLICT', '来源分诊项已过期或不满足「原 Spec 范围内」条件，禁止盲签。', 409)
-        }
-        if (triageRec.headSha !== parsed.triageSource.headSha || triageRec.contentDigest !== parsed.triageSource.contentDigest) {
-          throw new WorkbenchError('CONCURRENT_CHANGE', '绑定 MR 头提交或评审评论内容已漂移，请重新拉取分诊后再签发。', 409)
+        const idsToCheck = parsed.triageSource.sourceItemIds?.length
+          ? [...new Set([parsed.triageSource.triageItemId, ...parsed.triageSource.sourceItemIds])]
+          : [parsed.triageSource.triageItemId]
+        for (const itemId of idsToCheck) {
+          const triageRec = this.store.extensionById('mrTriageItem', itemId)
+          if (!triageRec || triageRec.lifecycle !== 'active' || triageRec.verdict !== 'in_spec') {
+            throw new WorkbenchError('CONFLICT', '来源分诊项已过期或不满足「原 Spec 范围内」条件，禁止盲签。', 409)
+          }
+          if (triageRec.headSha !== parsed.triageSource.headSha) {
+            throw new WorkbenchError('CONCURRENT_CHANGE', '绑定 MR 头提交已漂移，请重新拉取分诊后再签发。', 409)
+          }
+          if (itemId === parsed.triageSource.triageItemId && triageRec.contentDigest !== parsed.triageSource.contentDigest) {
+            throw new WorkbenchError('CONCURRENT_CHANGE', '绑定 MR 评审评论内容已漂移，请重新拉取分诊后再签发。', 409)
+          }
         }
       }
     }
@@ -831,8 +900,11 @@ export class BotMandateService {
       suspendedCategory: null,
       suspendedMessage: null,
       suspendedTreeDigest: null,
+      lastKnownTreeDigest: startAudit.worktreeDigest,
       externalModificationDetected: false,
       rollbackLocked: false,
+      questionCount: 0,
+      failureCountsByVerifier: {},
       pendingQuestion: null,
       credentials: [],
       subTurns: [],
@@ -841,34 +913,13 @@ export class BotMandateService {
       updatedAt: now,
     }
 
-    // Re-check occupancy right before committing to prevent async TOCTOU double-issuance (FR-07.3).
-    const dupQueue = this.queue.findByRequestId(parsed.requestId)
-    if (dupQueue) {
-      if (dupQueue.requestDigest !== expectedRequestDigest) {
-        throw new WorkbenchError('CONFLICT', '同一 requestId 对应的 Mandate 签发请求内容已变化，拒绝受理。', 409)
-      }
-      if (dupQueue.ref.mandateId) {
-        const existing = this.getMandate(dupQueue.ref.mandateId)
-        return { mandate: existing.mandate, cycle: existing.cycle, queueItem: dupQueue }
-      }
-    }
-    if (this.delivery.hasActiveManualRound(task.id) || this.hasOccupyingMandate(task.id)) {
-      throw new WorkbenchError('CONCURRENT_CHANGE', '当前候选工作区并发状态已变化，请刷新后重试。', 409)
-    }
     for (const artifactPath of mandate.verifiers.expectedArtifactPaths) {
       if (writePaths.some(wp => wp === artifactPath || wp.startsWith(`${artifactPath}/`) || artifactPath.startsWith(`${wp}/`))) {
         throw new WorkbenchError('INVALID_INPUT', `预期验证产物路径不得与业务写入白名单重叠：${artifactPath}`)
       }
     }
 
-    this.store.commitEffects({
-      records: [
-        { kind: BOT_MANDATE_KIND, id: mandate.id, payload: mandate },
-        { kind: BOT_MANDATE_CYCLE_KIND, id: cycle.mandateId, payload: cycle },
-      ],
-    })
-
-    const { item: queueItem } = await this.queue.enqueue({
+    const preparedQueue = await this.queue.prepareEnqueue({
       requestId: parsed.requestId,
       requestPayload: canonicalRequestPayload,
       requestDigest: expectedRequestDigest,
@@ -880,12 +931,40 @@ export class BotMandateService {
       ref: { deliveryId: task.id, mandateId, mandateRevision: nextRevNo, specId: task.source.specId },
       autoPump: false,
     })
+    if (preparedQueue.deduplicated) {
+      if (preparedQueue.item.ref.mandateId) {
+        const existing = this.getMandate(preparedQueue.item.ref.mandateId)
+        return { mandate: existing.mandate, cycle: existing.cycle, queueItem: preparedQueue.item }
+      }
+      throw new WorkbenchError('CONFLICT', '该 requestId 已被其他队列请求占用，拒绝复用。', 409)
+    }
 
-    const fresh = this.getMandate(mandateId)
-    fresh.mandate.queueItemId = queueItem.id
-    this.saveMandateAndCycle(fresh.mandate, fresh.cycle)
+    // Re-check occupancy synchronously right before committing to prevent async TOCTOU double-issuance (FR-07.3).
+    if (this.delivery.hasActiveManualRound(task.id) || this.hasOccupyingMandate(task.id)) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '当前候选工作区并发状态已变化，请刷新后重试。', 409)
+    }
+    const latestTask = this.delivery.getTaskRecord(deliveryId).task
+    if (latestTask.status === 'passed' || latestTask.status === 'returned' || latestTask.status === 'canceled' || latestTask.status === 'canceling') {
+      throw new WorkbenchError('CONFLICT', `当前交付状态（${latestTask.status}）已终结或撤回中，禁止签发新 Mandate。`, 409)
+    }
+
+    mandate.queueItemId = preparedQueue.item.id
+    this.store.commitEffects({
+      records: [
+        { kind: BOT_MANDATE_KIND, id: mandate.id, payload: mandate },
+        { kind: BOT_MANDATE_CYCLE_KIND, id: cycle.mandateId, payload: cycle },
+        ...preparedQueue.records,
+      ],
+      guards: [
+        { kind: BOT_MANDATE_KIND, id: mandate.id, mustNotExist: true },
+        ...preparedQueue.guards,
+      ],
+    })
+
+    preparedQueue.onCommitted()
+    this.onChanged?.()
     void this.queue.pump()
-    return { mandate: fresh.mandate, cycle: fresh.cycle, queueItem }
+    return { mandate, cycle, queueItem: preparedQueue.item }
   }
 
   /**
@@ -973,6 +1052,54 @@ export class BotMandateService {
     body: unknown,
   ): Promise<{ mandate: StoredMandate, cycle: StoredMandateCycle, queueItem: StoredQueueItem | null }> {
     const cmd = resolveSuspensionSchema.parse(body)
+    let receiptDigest: string | null = null
+    if (cmd.action === 'answer_question' || cmd.action === 'revise_and_resume') {
+      const canonical =
+        cmd.action === 'answer_question'
+          ? {
+              mandateId,
+              action: cmd.action,
+              answer: cmd.answer,
+              acknowledgeExternalModification: cmd.acknowledgeExternalModification,
+            }
+          : {
+              mandateId,
+              action: cmd.action,
+              contextMode: cmd.contextMode,
+              addWritePaths: [...new Set(cmd.addWritePaths.map(normalizeRelativePath))].sort(),
+              addReadPaths: [...new Set(cmd.addReadPaths.map(normalizeRelativePath))].sort(),
+              requiredVerifierIds: cmd.requiredVerifierIds ?? null,
+              optionalVerifierIds: cmd.optionalVerifierIds ?? null,
+              additionalRounds: cmd.additionalRounds,
+              additionalActiveDurationMs: cmd.additionalActiveDurationMs,
+              verifierTimeoutMs: cmd.verifierTimeoutMs ?? null,
+              sameErrorThreshold: cmd.sameErrorThreshold ?? null,
+              maxTokens: cmd.maxTokens === undefined ? 'keep' : cmd.maxTokens,
+              acknowledgeExternalModification: cmd.acknowledgeExternalModification,
+            }
+      receiptDigest = sha256(JSON.stringify(canonical))
+      const existingReceipt = this.store.extensionById(BOT_MANDATE_RECEIPT_KIND, cmd.requestId)
+      if (existingReceipt) {
+        if (existingReceipt.actionDigest !== receiptDigest || typeof existingReceipt.resultMandateId !== 'string') {
+          throw new WorkbenchError('CONFLICT', '该 requestId 已用于其他 Mandate 处置请求，拒绝复用。', 409)
+        }
+        return this.getMandate(existingReceipt.resultMandateId)
+      }
+      const existingQueue = this.queue.findByRequestId(cmd.requestId)
+      if (existingQueue) {
+        if (existingQueue.ref.mandateId) {
+          const target = this.getMandate(existingQueue.ref.mandateId)
+          if (target.mandate.id === mandateId || target.mandate.parentMandateId === mandateId) {
+            return target
+          }
+        }
+        throw new WorkbenchError('CONFLICT', '该 requestId 已被其他队列请求占用，拒绝复用。', 409)
+      }
+      if (this.store.mutationReceipt(cmd.requestId) || this.store.jobByRequest(cmd.requestId)) {
+        throw new WorkbenchError('CONFLICT', '该 requestId 已被工作台其他操作占用，拒绝复用。', 409)
+      }
+    }
+
     const { mandate, cycle, queueItem } = this.getMandate(mandateId)
     if (mandate.version !== cmd.version) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '挂起升级单已被另一入口处理，请刷新查看最新权威状态。', 409)
@@ -1065,6 +1192,30 @@ export class BotMandateService {
       }
 
       // Reuse exact same Mandate v(n) (Q11 / FR-02.3 / AC-03)!
+      let preparedQueue: Awaited<ReturnType<UnifiedQueueService['prepareEnqueue']>> | null = null
+      if (!queueItem) {
+        preparedQueue = await this.queue.prepareEnqueue({
+          requestId: cmd.requestId,
+          requestPayload: { deliveryId: mandate.deliveryId, mandateId: mandate.id, action: 'answer_question' },
+          requestDigest: receiptDigest ?? undefined,
+          kind: 'botMandate',
+          writesProject: true,
+          projectId: mandate.implement.projectId,
+          projectRootPath: mandate.implement.checkout.rootPath,
+          title: `Mandate v${mandate.revisionNo}（已答复续跑）· ${task.source.title}`,
+          ref: { deliveryId: mandate.deliveryId, mandateId: mandate.id, mandateRevision: mandate.revisionNo, specId: mandate.specId },
+          autoPump: false,
+        })
+        if (preparedQueue.deduplicated) {
+          return this.getMandate(mandate.id)
+        }
+      }
+
+      const liveAnswerCheck = this.getMandate(mandateId)
+      if (liveAnswerCheck.mandate.version !== cmd.version || liveAnswerCheck.mandate.status !== 'suspended') {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '挂起升级单已被另一入口处理，请刷新查看最新权威状态。', 409)
+      }
+
       cycle.pendingQuestion.answer = cmd.answer
       cycle.pendingQuestion.answeredAt = now
       cycle.suspendedCategory = null
@@ -1072,28 +1223,60 @@ export class BotMandateService {
       cycle.suspendedTreeDigest = null
       this.markLatestEscalationResolved(cycle, `answered:${cmd.answer.slice(0, 120)}`, now)
       mandate.status = 'queued'
-      this.saveMandateAndCycle(mandate, cycle)
+      mandate.version += 1
+      mandate.updatedAt = now
+      cycle.updatedAt = now
+      if (preparedQueue) {
+        mandate.queueItemId = preparedQueue.item.id
+      }
 
+      const records: Array<{ kind: string, id: string, payload: ModelRow | null }> = [
+        { kind: BOT_MANDATE_KIND, id: mandate.id, payload: mandate },
+        { kind: BOT_MANDATE_CYCLE_KIND, id: cycle.mandateId, payload: cycle },
+        {
+          kind: BOT_MANDATE_RECEIPT_KIND,
+          id: cmd.requestId,
+          payload: {
+            requestId: cmd.requestId,
+            actionDigest: receiptDigest,
+            resultMandateId: mandate.id,
+            createdAt: now,
+          },
+        },
+      ]
+      const guards: Array<{
+        kind: string
+        id: string
+        expectedVersion?: number
+        forbiddenStatuses?: readonly string[]
+        mustNotExist?: boolean
+      }> = [
+        { kind: BOT_MANDATE_KIND, id: mandate.id, expectedVersion: cmd.version },
+        { kind: BOT_MANDATE_RECEIPT_KIND, id: cmd.requestId, mustNotExist: true },
+      ]
+
+      let updatedQueue: StoredQueueItem
       if (queueItem) {
-        const updatedQueue = this.queue.transitionInternal(queueItem.id, 'queued', {
+        const liveQueue = this.queue.getItem(queueItem.id)
+        updatedQueue = {
+          ...liveQueue,
+          status: 'queued',
           pauseCategory: null,
           pauseReason: null,
-        })
-        return { mandate, cycle, queueItem: updatedQueue }
+          version: liveQueue.version + 1,
+          updatedAt: now,
+        }
+        records.push({ kind: 'unifiedQueueItem', id: updatedQueue.id, payload: updatedQueue })
+        guards.push({ kind: 'unifiedQueueItem', id: updatedQueue.id, expectedVersion: liveQueue.version })
+      } else {
+        updatedQueue = preparedQueue!.item
+        records.push(...preparedQueue!.records)
+        guards.push(...preparedQueue!.guards)
       }
-      const { item: updatedQueue } = await this.queue.enqueue({
-        requestId: cmd.requestId,
-        requestPayload: { deliveryId: mandate.deliveryId, mandateId: mandate.id, action: 'answer_question' },
-        kind: 'botMandate',
-        writesProject: true,
-        projectId: mandate.implement.projectId,
-        projectRootPath: mandate.implement.checkout.rootPath,
-        title: `Mandate v${mandate.revisionNo}（已答复续跑）· ${task.source.title}`,
-        ref: { deliveryId: mandate.deliveryId, mandateId: mandate.id, mandateRevision: mandate.revisionNo, specId: mandate.specId },
-        autoPump: false,
-      })
-      mandate.queueItemId = updatedQueue.id
-      this.saveMandateAndCycle(mandate, cycle)
+
+      this.store.commitEffects({ records, guards })
+      preparedQueue?.onCommitted()
+      this.onChanged?.()
       void this.queue.pump()
       return { mandate, cycle, queueItem: updatedQueue }
     }
@@ -1121,14 +1304,25 @@ export class BotMandateService {
       cmd.requiredVerifierIds ?? mandate.verifiers.required.map(v => v.id),
       cmd.optionalVerifierIds ?? mandate.verifiers.optional.map(v => v.id),
     )
+    for (const artifactPath of nextVerifiers.expectedArtifactPaths) {
+      if (nextWritePaths.some(wp => wp === artifactPath || wp.startsWith(`${artifactPath}/`) || artifactPath.startsWith(`${wp}/`))) {
+        throw new WorkbenchError('INVALID_INPUT', `预期验证产物路径不得与业务写入白名单重叠：${artifactPath}`)
+      }
+    }
 
     const remainingRounds = Math.max(0, mandate.budget.maxRounds - cycle.roundsUsed)
-    const nextMaxRounds = Math.min(WORKBENCH_BUDGET_CEILINGS.maxRounds, Math.max(1, remainingRounds + cmd.additionalRounds))
+    const rawNextRounds = remainingRounds + cmd.additionalRounds
+    if (rawNextRounds < 1) {
+      throw new WorkbenchError('INVALID_INPUT', '原自驱轮次预算已耗尽，签发新修订续跑须至少追加 1 轮（additionalRounds >= 1）。')
+    }
+    const nextMaxRounds = Math.min(WORKBENCH_BUDGET_CEILINGS.maxRounds, rawNextRounds)
     const remainingActiveMs = Math.max(0, mandate.budget.maxActiveDurationMs - cycle.activeElapsedMs)
-    const nextMaxActiveMs = Math.min(
-      WORKBENCH_BUDGET_CEILINGS.maxActiveDurationMs,
-      Math.max(1_000, remainingActiveMs + cmd.additionalActiveDurationMs),
-    )
+    const rawNextActiveMs = remainingActiveMs + cmd.additionalActiveDurationMs
+    if (rawNextActiveMs < 1_000) {
+      throw new WorkbenchError('INVALID_INPUT', '原活跃自驱时长预算已耗尽，签发新修订续跑须至少追加 1000ms 活跃时长。')
+    }
+    const nextMaxActiveMs = Math.min(WORKBENCH_BUDGET_CEILINGS.maxActiveDurationMs, rawNextActiveMs)
+    const nextMaxTokens = cmd.maxTokens === undefined ? (mandate.budget.maxTokens ?? null) : cmd.maxTokens
 
     const nextId = newId()
     const nextRevNo = mandate.revisionNo + 1
@@ -1152,7 +1346,7 @@ export class BotMandateService {
         verifierTimeoutMs: cmd.verifierTimeoutMs ?? mandate.budget.verifierTimeoutMs,
         maxActiveDurationMs: nextMaxActiveMs,
         sameErrorThreshold: cmd.sameErrorThreshold ?? mandate.budget.sameErrorThreshold,
-        maxTokens: mandate.budget.maxTokens ?? null,
+        maxTokens: nextMaxTokens,
       },
       startingTreeDigest: liveAudit.worktreeDigest,
       startingPaths: [...new Set([...mandate.startingPaths, ...liveAudit.diff.files.map(f => f.path)])].sort(),
@@ -1179,8 +1373,11 @@ export class BotMandateService {
       suspendedCategory: null,
       suspendedMessage: null,
       suspendedTreeDigest: null,
+      lastKnownTreeDigest: liveAudit.worktreeDigest,
       externalModificationDetected: false,
       rollbackLocked: false,
+      questionCount: 0,
+      failureCountsByVerifier: {},
       pendingQuestion: null,
       credentials: [],
       subTurns: [],
@@ -1189,38 +1386,10 @@ export class BotMandateService {
       updatedAt: now,
     }
 
-    // Re-verify persisted mandate version/status right before commit to eliminate async TOCTOU (FR-07.3 / AC-12).
-    const recheckBeforeCommit = this.getMandate(mandateId)
-    if (recheckBeforeCommit.mandate.version !== cmd.version || recheckBeforeCommit.mandate.status !== 'suspended') {
-      throw new WorkbenchError('CONCURRENT_CHANGE', '挂起升级单已被另一入口处理，请刷新查看最新权威状态。', 409)
-    }
-
-    // Mark old revision v(n) as superseded (immutable audit history!) and terminate its queue slot.
-    mandate.status = 'superseded'
-    mandate.supersededById = nextId
-    mandate.version += 1
-    mandate.updatedAt = now
-    this.markLatestEscalationResolved(cycle, `superseded_by:v${nextRevNo}`, now)
-    cycle.updatedAt = now
-
-    this.store.commitEffects({
-      records: [
-        { kind: BOT_MANDATE_KIND, id: mandate.id, payload: mandate },
-        { kind: BOT_MANDATE_CYCLE_KIND, id: cycle.mandateId, payload: cycle },
-        { kind: BOT_MANDATE_KIND, id: nextMandate.id, payload: nextMandate },
-        { kind: BOT_MANDATE_CYCLE_KIND, id: nextCycle.mandateId, payload: nextCycle },
-      ],
-    })
-
-    if (queueItem && !isTerminalQueueStatus(queueItem.status)) {
-      this.queue.transitionInternal(queueItem.id, 'terminated', {
-        pauseReason: `已被新修订 Mandate v${nextRevNo} 替代。`,
-      })
-    }
-
-    const { item: nextQueueItem } = await this.queue.enqueue({
+    const preparedQueue = await this.queue.prepareEnqueue({
       requestId: cmd.requestId,
       requestPayload: { deliveryId: mandate.deliveryId, mandateId: nextId, revisionNo: nextRevNo, contextMode: cmd.contextMode },
+      requestDigest: receiptDigest ?? undefined,
       kind: 'botMandate',
       writesProject: true,
       projectId: nextMandate.implement.projectId,
@@ -1229,12 +1398,80 @@ export class BotMandateService {
       ref: { deliveryId: nextMandate.deliveryId, mandateId: nextId, mandateRevision: nextRevNo, specId: nextMandate.specId },
       autoPump: false,
     })
+    if (preparedQueue.deduplicated) {
+      if (preparedQueue.item.ref.mandateId) {
+        return this.getMandate(preparedQueue.item.ref.mandateId)
+      }
+      throw new WorkbenchError('CONFLICT', '该 requestId 已被其他队列请求占用，拒绝复用。', 409)
+    }
 
-    const freshNext = this.getMandate(nextId)
-    freshNext.mandate.queueItemId = nextQueueItem.id
-    this.saveMandateAndCycle(freshNext.mandate, freshNext.cycle)
+    // Re-verify persisted mandate version/status right before commit to eliminate async TOCTOU (FR-07.3 / AC-12).
+    const recheckBeforeCommit = this.getMandate(mandateId)
+    if (recheckBeforeCommit.mandate.version !== cmd.version || recheckBeforeCommit.mandate.status !== 'suspended') {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '挂起升级单已被另一入口处理，请刷新查看最新权威状态。', 409)
+    }
+
+    // Mark old revision v(n) as superseded (immutable audit history!) and terminate its queue slot atomically with v(n+1).
+    mandate.status = 'superseded'
+    mandate.supersededById = nextId
+    mandate.version += 1
+    mandate.updatedAt = now
+    this.markLatestEscalationResolved(cycle, `superseded_by:v${nextRevNo}`, now)
+    cycle.updatedAt = now
+    nextMandate.queueItemId = preparedQueue.item.id
+
+    const records: Array<{ kind: string, id: string, payload: ModelRow | null }> = [
+      { kind: BOT_MANDATE_KIND, id: mandate.id, payload: mandate },
+      { kind: BOT_MANDATE_CYCLE_KIND, id: cycle.mandateId, payload: cycle },
+      { kind: BOT_MANDATE_KIND, id: nextMandate.id, payload: nextMandate },
+      { kind: BOT_MANDATE_CYCLE_KIND, id: nextCycle.mandateId, payload: nextCycle },
+      {
+        kind: BOT_MANDATE_RECEIPT_KIND,
+        id: cmd.requestId,
+        payload: {
+          requestId: cmd.requestId,
+          actionDigest: receiptDigest,
+          resultMandateId: nextMandate.id,
+          createdAt: now,
+        },
+      },
+      ...preparedQueue.records,
+    ]
+    const guards: Array<{
+      kind: string
+      id: string
+      expectedVersion?: number
+      forbiddenStatuses?: readonly string[]
+      mustNotExist?: boolean
+    }> = [
+      { kind: BOT_MANDATE_KIND, id: mandate.id, expectedVersion: cmd.version },
+      { kind: BOT_MANDATE_KIND, id: nextMandate.id, mustNotExist: true },
+      { kind: BOT_MANDATE_RECEIPT_KIND, id: cmd.requestId, mustNotExist: true },
+      ...preparedQueue.guards,
+    ]
+
+    if (recheckBeforeCommit.queueItem && !isTerminalQueueStatus(recheckBeforeCommit.queueItem.status)) {
+      const oldQ = recheckBeforeCommit.queueItem
+      records.push({
+        kind: 'unifiedQueueItem',
+        id: oldQ.id,
+        payload: {
+          ...oldQ,
+          status: 'terminated',
+          pauseCategory: null,
+          pauseReason: `已被新修订 Mandate v${nextRevNo} 替代。`,
+          version: oldQ.version + 1,
+          updatedAt: now,
+        },
+      })
+      guards.push({ kind: 'unifiedQueueItem', id: oldQ.id, expectedVersion: oldQ.version })
+    }
+
+    this.store.commitEffects({ records, guards })
+    preparedQueue.onCommitted()
+    this.onChanged?.()
     void this.queue.pump()
-    return { mandate: freshNext.mandate, cycle: freshNext.cycle, queueItem: nextQueueItem }
+    return { mandate: nextMandate, cycle: nextCycle, queueItem: preparedQueue.item }
   }
 
   private markLatestEscalationResolved(cycle: StoredMandateCycle, resolution: string, now: string): void {
@@ -1266,11 +1503,19 @@ export class BotMandateService {
         snapshotDigest = null
       }
     }
+    const persisted = asMandate(this.store.extensionById(BOT_MANDATE_KIND, mandate.id))
+    if (
+      !persisted ||
+      ['revoking', 'revoking_paused', 'paused', 'terminated', 'superseded'].includes(persisted.status)
+    ) {
+      return
+    }
     const now = new Date().toISOString()
     mandate.status = 'suspended'
     cycle.suspendedCategory = category
     cycle.suspendedMessage = message
     cycle.suspendedTreeDigest = snapshotDigest
+    if (snapshotDigest) cycle.lastKnownTreeDigest = snapshotDigest
     cycle.escalations.push({
       id: newId(),
       category,
@@ -1280,10 +1525,23 @@ export class BotMandateService {
       resolvedAt: null,
       resolution: null,
     })
-    this.saveMandateAndCycle(mandate, cycle)
-    this.queue.transitionInternal(queueItemId, 'suspended', {
-      pauseReason: message,
-    })
+    try {
+      this.saveMandateAndCycle(mandate, cycle, {
+        forbiddenStatuses: ['revoking', 'revoking_paused', 'paused', 'terminated', 'superseded'],
+      })
+    } catch (error) {
+      if (error instanceof WorkbenchError && (error.code === 'CONCURRENT_CHANGE' || error.code === 'CONFLICT')) {
+        return
+      }
+      throw error
+    }
+    try {
+      this.queue.transitionInternal(queueItemId, 'suspended', {
+        pauseReason: message,
+      })
+    } catch {
+      // Queue item may have already transitioned concurrently (e.g., revoking/paused).
+    }
   }
 
   /**
@@ -1296,8 +1554,21 @@ export class BotMandateService {
       this.queue.transitionInternal(queueItem.id, 'terminated', { pauseReason: '缺少 Mandate 引用。' })
       return
     }
+    const execPromise = this.executeQueueDispatch(mandateId, queueItem)
+    this.activeDispatches.set(mandateId, execPromise)
+    try {
+      await execPromise
+    } finally {
+      this.activeDispatches.delete(mandateId)
+    }
+  }
+
+  private async executeQueueDispatch(mandateId: string, queueItem: StoredQueueItem): Promise<void> {
     const loaded = this.getMandate(mandateId)
     const { mandate, cycle } = loaded
+    if (mandate.status !== 'queued' && mandate.status !== 'running') {
+      return
+    }
     const { candidate } = this.delivery.getTaskRecord(mandate.deliveryId)
 
     // Checkpoint #2: Pre-dequeue checks (Spec version change -> terminate; other drift/capability -> suspend).
@@ -1306,7 +1577,9 @@ export class BotMandateService {
     } catch (error) {
       mandate.status = 'terminated'
       mandate.terminatedReason = error instanceof Error ? error.message : '原 Spec 已换版，排队 Mandate 作废。'
-      this.saveMandateAndCycle(mandate, cycle)
+      this.saveMandateAndCycle(mandate, cycle, {
+        forbiddenStatuses: ['revoking', 'revoking_paused', 'terminated', 'superseded'],
+      })
       this.queue.transitionInternal(queueItem.id, 'terminated', { pauseReason: mandate.terminatedReason })
       return
     }
@@ -1335,27 +1608,58 @@ export class BotMandateService {
       return
     }
 
-    // Enter `running` state
-    mandate.status = 'running'
-    this.saveMandateAndCycle(mandate, cycle)
+    // Re-read before entering `running` to avoid clobbering concurrent `revoke()`.
+    const liveBeforeRun = this.getMandate(mandate.id)
+    if (liveBeforeRun.mandate.status !== 'queued' && liveBeforeRun.mandate.status !== 'running') {
+      return
+    }
+    liveBeforeRun.mandate.status = 'running'
+    this.saveMandateAndCycle(liveBeforeRun.mandate, liveBeforeRun.cycle, {
+      forbiddenStatuses: ['revoking', 'revoking_paused', 'paused', 'terminated', 'superseded'],
+    })
 
     const controller = new AbortController()
-    this.activeControllers.set(mandate.id, controller)
+    this.activeControllers.set(liveBeforeRun.mandate.id, controller)
 
     try {
-      await this.runSelfDriveLoop(mandate, cycle, candidate, queueItem, controller)
+      await this.runSelfDriveLoop(liveBeforeRun.mandate, liveBeforeRun.cycle, candidate, queueItem, controller)
     } finally {
-      this.activeControllers.delete(mandate.id)
-      // If emergency revoke was requested, ensure processes are closed and settle `revoking -> terminated`.
-      const latest = this.getMandate(mandate.id)
+      this.activeControllers.delete(liveBeforeRun.mandate.id)
+      // If emergency revoke was requested, verify OS process groups are genuinely gone before settling.
+      const latest = this.getMandate(liveBeforeRun.mandate.id)
       if (latest.mandate.status === 'revoking') {
-        latest.mandate.status = 'terminated'
-        latest.mandate.terminatedReason = '紧急撤权已确认所有在途执行与验证进程封闭。'
-        this.saveMandateAndCycle(latest.mandate, latest.cycle)
-        this.queue.transitionInternal(queueItem.id, 'terminated', {
-          closureVerified: true,
-          pauseReason: latest.mandate.terminatedReason,
-        })
+        const leases = this.queue.leasesForItem(latest.queueItem ?? queueItem)
+        const stillAlive: number[] = []
+        for (const lease of leases) {
+          if (isProcessGroupAlive(lease.pgid)) {
+            const dead = await terminateProcessGroup(lease.pgid)
+            if (dead) {
+              this.queue.clearProcessLease(lease.id)
+            } else {
+              stillAlive.push(lease.pgid)
+            }
+          } else {
+            this.queue.clearProcessLease(lease.id)
+          }
+        }
+        if (stillAlive.length > 0) {
+          latest.mandate.status = 'revoking_paused'
+          latest.mandate.terminatedReason = `撤权检测到残留进程组未退出（pgid=${stillAlive.join(', ')}），待人工核实封闭。`
+          this.saveMandateAndCycle(latest.mandate, latest.cycle)
+          this.queue.transitionInternal(queueItem.id, 'revoking_paused', {
+            closureVerified: false,
+            pauseCategory: 'revoking_interrupted',
+            pauseReason: latest.mandate.terminatedReason,
+          })
+        } else {
+          latest.mandate.status = 'terminated'
+          latest.mandate.terminatedReason = '紧急撤权已确认所有在途执行与验证进程封闭。'
+          this.saveMandateAndCycle(latest.mandate, latest.cycle)
+          this.queue.transitionInternal(queueItem.id, 'terminated', {
+            closureVerified: true,
+            pauseReason: latest.mandate.terminatedReason,
+          })
+        }
       }
     }
   }
@@ -1494,8 +1798,18 @@ export class BotMandateService {
             evt.kind === 'write' ? `请求将 ${evt.path} 加入写入白名单` : `请求将 ${evt.path} 加入允许读取范围`,
           )
         },
-        onFileWritten: (evt) => {
+        onFileWritten: async (evt) => {
           filesWritten.push(evt.path)
+          try {
+            const postWriteAudit = await inspectCandidateAudit(candidate, {
+              includePatch: false,
+              expectedArtifactPaths: mandate.verifiers.expectedArtifactPaths,
+            })
+            cycle.lastKnownTreeDigest = postWriteAudit.worktreeDigest
+            this.persistCycleSnapshotOnly(mandate.id, cycle)
+          } catch {
+            // Post-turn / verifier audit will capture the digest if intermediate snapshot fails.
+          }
         },
         onAskQuestion: async (input) => {
           cycle.pendingQuestion = {
@@ -1565,6 +1879,8 @@ export class BotMandateService {
             return { text: msg, isError: true }
           }
           this.recordCredentialOnCycle(cycle, cred)
+          cycle.lastKnownTreeDigest = cred.worktreeDigestAfter
+          this.persistCycleSnapshotOnly(mandate.id, cycle)
           const stopCheck = this.evaluateVerifierOutcome(mandate, cycle, cred)
           if (stopCheck) {
             triggerSuspendNow(stopCheck.category, stopCheck.message, stopCheck.minimalRequest)
@@ -1580,6 +1896,7 @@ export class BotMandateService {
       const prompt = this.buildSubTurnPrompt(mandate, cycle, roundNo, nextFeedbackNote)
       nextFeedbackNote = null
 
+      let lastSpawnedPgid: number | null = null
       let subResult: SubTurnExecutionResult = { sessionId: cycle.sessionId, text: '', stopReason: 'end_turn' }
       try {
         editServer.arm()
@@ -1594,6 +1911,7 @@ export class BotMandateService {
           sessionId: cycle.sessionId,
           signal: subTurnAbort.signal,
           onProcessSpawned: (info) => {
+            lastSpawnedPgid = info.pgid
             this.queue.recordProcessLease({
               id: leaseId,
               kind: 'acp',
@@ -1607,8 +1925,12 @@ export class BotMandateService {
               startedAt: new Date().toISOString(),
             })
           },
-          onProcessExited: () => {
-            this.queue.clearProcessLease(leaseId)
+          onProcessExited: (closed) => {
+            const groupDead =
+              closed !== false && (lastSpawnedPgid === null || !isProcessGroupAlive(lastSpawnedPgid))
+            if (groupDead) {
+              this.queue.clearProcessLease(leaseId)
+            }
           },
         })
       } catch (error) {
@@ -1621,12 +1943,28 @@ export class BotMandateService {
         editServer.disarm()
         await editServer.waitSettled(2_000)
         await editServer.close()
-        this.queue.clearProcessLease(leaseId)
+        if (lastSpawnedPgid === null || !isProcessGroupAlive(lastSpawnedPgid)) {
+          this.queue.clearProcessLease(leaseId)
+        } else {
+          const terminated = await terminateProcessGroup(lastSpawnedPgid)
+          if (terminated) {
+            this.queue.clearProcessLease(leaseId)
+          }
+        }
       }
 
       // Accumulate active execution elapsed time ONLY while actively executing (AC-04).
+      // Pure business_question pauses do not burn `maxRounds === 1` unless excessive question churn occurs.
       cycle.activeElapsedMs += Math.max(0, Date.now() - subTurnStartMs)
-      cycle.roundsUsed = roundNo
+      if (suspendTrigger?.category === 'business_question') {
+        const nextQCount = (cycle.questionCount ?? 0) + 1
+        cycle.questionCount = nextQCount
+        if (nextQCount > Math.max(3, mandate.budget.maxRounds * 2)) {
+          cycle.roundsUsed = roundNo
+        }
+      } else {
+        cycle.roundsUsed = roundNo
+      }
       if (subResult.sessionId) cycle.sessionId = subResult.sessionId
       if (typeof subResult.tokensUsed === 'number' && Number.isFinite(subResult.tokensUsed)) {
         cycle.tokensReported = (cycle.tokensReported ?? 0) + subResult.tokensUsed
@@ -1662,6 +2000,7 @@ export class BotMandateService {
         expectedArtifactPaths: mandate.verifiers.expectedArtifactPaths,
       })
       const latestTreeDigest = postTurnAudit.worktreeDigest
+      cycle.lastKnownTreeDigest = latestTreeDigest
 
       const passingForLatest = new Map<string, string>()
       for (const rec of cycle.credentials) {
@@ -1728,6 +2067,8 @@ export class BotMandateService {
         }
         cycle.activeElapsedMs += Math.max(0, Date.now() - backfillStart)
         this.recordCredentialOnCycle(cycle, cred)
+        cycle.lastKnownTreeDigest = cred.worktreeDigestAfter
+        this.persistCycleSnapshotOnly(mandate.id, cycle)
 
         const stopCheck = this.evaluateVerifierOutcome(mandate, cycle, cred)
         if (stopCheck) {
@@ -1754,9 +2095,25 @@ export class BotMandateService {
 
       // If any required verifier failed, feed native failure output back to next self-drive sub-turn (unless budget exhausted).
       if (failedFeedback.length > 0 || passingForLatest.size < mandate.verifiers.required.length) {
-        this.saveMandateAndCycle(mandate, cycle)
+        if (controller.signal.aborted) return
+        try {
+          this.saveMandateAndCycle(mandate, cycle, {
+            forbiddenStatuses: ['revoking', 'revoking_paused', 'paused', 'terminated', 'superseded'],
+          })
+        } catch (error) {
+          if (error instanceof WorkbenchError && (error.code === 'CONCURRENT_CHANGE' || error.code === 'CONFLICT')) {
+            return
+          }
+          throw error
+        }
         nextFeedbackNote = `以下必跑受控验证项针对当前候选工作树未通过，请仅在白名单路径内修复后重新验证：\n${failedFeedback.join('\n')}`
         continue
+      }
+
+      if (controller.signal.aborted) return
+      const liveBeforeFreeze = asMandate(this.store.extensionById(BOT_MANDATE_KIND, mandate.id))
+      if (!liveBeforeFreeze || liveBeforeFreeze.status !== 'running') {
+        return
       }
 
       // All required verifiers PASSED against the exact same latestTreeDigest -> run pre-freeze audit & auto-freeze (FR-04.1)!
@@ -1786,6 +2143,7 @@ export class BotMandateService {
         })
         frozen = committed.frozen
       } catch (error) {
+        if (controller.signal.aborted) return
         await this.suspendMandate(
           mandate,
           cycle,
@@ -1797,10 +2155,25 @@ export class BotMandateService {
         return
       }
 
+      if (controller.signal.aborted) return
+      const liveAfterFreeze = asMandate(this.store.extensionById(BOT_MANDATE_KIND, mandate.id))
+      if (!liveAfterFreeze || liveAfterFreeze.status !== 'running') {
+        return
+      }
+
       // Transition `running -> frozen` AND immediately release the implementation project write lock (FR-04.1)!
       mandate.frozenId = frozen.version.id
       mandate.status = 'frozen'
-      this.saveMandateAndCycle(mandate, cycle)
+      try {
+        this.saveMandateAndCycle(mandate, cycle, {
+          forbiddenStatuses: ['revoking', 'revoking_paused', 'paused', 'terminated', 'superseded'],
+        })
+      } catch (error) {
+        if (error instanceof WorkbenchError && (error.code === 'CONCURRENT_CHANGE' || error.code === 'CONFLICT')) {
+          return
+        }
+        throw error
+      }
       this.queue.transitionInternal(queueItem.id, 'completed', {
         pauseReason: null,
       })
@@ -1848,23 +2221,31 @@ export class BotMandateService {
         message: `受控验证运行器异常（Fail-Closed）：${cred.logExcerpt.slice(0, 500)}`,
       }
     }
+    const byVerifier = (cycle.failureCountsByVerifier ??= {})
     if (cred.status === 'passed') {
-      cycle.lastFailureSignature = null
-      cycle.consecutiveSameErrorCount = 0
+      delete byVerifier[cred.verifierId]
+      const remainingStreaks = Object.values(byVerifier)
+      if (remainingStreaks.length === 0) {
+        cycle.lastFailureSignature = null
+        cycle.consecutiveSameErrorCount = 0
+      } else {
+        const top = remainingStreaks.reduce((a, b) => (b.count > a.count ? b : a))
+        cycle.lastFailureSignature = top.lastSignature
+        cycle.consecutiveSameErrorCount = top.count
+      }
       return null
     }
-    // `failed` or `timeout` counts toward same-error circuit breaker (FR-02.2 / AC-04).
-    const sig = failureSignatureFor(cred)
-    if (cycle.lastFailureSignature === sig) {
-      cycle.consecutiveSameErrorCount += 1
-    } else {
-      cycle.lastFailureSignature = sig
-      cycle.consecutiveSameErrorCount = 1
-    }
-    if (cycle.consecutiveSameErrorCount >= mandate.budget.sameErrorThreshold) {
+    // `failed` or `timeout` counts toward per-verifier same-error circuit breaker (FR-02.2 / AC-04).
+    const sig = `${cred.verifierId}:${failureSignatureFor(cred)}`
+    const prev = byVerifier[cred.verifierId]
+    const nextCount = prev?.lastSignature === sig ? prev.count + 1 : 1
+    byVerifier[cred.verifierId] = { lastSignature: sig, count: nextCount }
+    cycle.lastFailureSignature = sig
+    cycle.consecutiveSameErrorCount = nextCount
+    if (nextCount >= mandate.budget.sameErrorThreshold) {
       return {
         category: 'same_error_circuit_breaker',
-        message: `验证项「${cred.verifierId}」连续 ${cycle.consecutiveSameErrorCount} 次出现相同失败签名（状态：${cred.status}），触发同错熔断挂起。`,
+        message: `验证项「${cred.verifierId}」连续 ${nextCount} 次出现相同失败签名（状态：${cred.status}），触发同错熔断挂起。`,
         minimalRequest: '请核查报错并决定签发新修订（可选干净上下文）或退出回归手工。',
       }
     }
@@ -1877,30 +2258,43 @@ export class BotMandateService {
     frozen: StoredFrozenSnapshot,
     signal: AbortSignal,
   ): Promise<void> {
+    if (signal.aborted) return
+    const liveInitial = asMandate(this.store.extensionById(BOT_MANDATE_KIND, mandate.id))
+    if (!liveInitial || liveInitial.status !== 'frozen') return
+
     if (!mandate.autoReview.enabled) {
       mandate.autoReviewStatus = 'not_requested'
       mandate.status = 'ready_accept'
-      this.saveMandateAndCycle(mandate, cycle)
+      this.saveMandateAndCycle(mandate, cycle, {
+        forbiddenStatuses: ['revoking', 'revoking_paused', 'terminated', 'superseded'],
+      })
       return
     }
 
     // Secondary strong re-check before dispatching pre-approved read-only cross-repo review (FR-04.3 / AC-07).
     const driftReason = await this.verifyAutoReviewStillValid(mandate)
+    if (signal.aborted) return
     if (driftReason) {
       mandate.autoReviewStatus = 'skipped_drift'
       mandate.autoReviewDetail = driftReason
       mandate.status = 'ready_accept'
-      this.saveMandateAndCycle(mandate, cycle)
+      this.saveMandateAndCycle(mandate, cycle, {
+        forbiddenStatuses: ['revoking', 'revoking_paused', 'terminated', 'superseded'],
+      })
       return
     }
 
     mandate.status = 'auto_review'
     mandate.autoReviewStatus = 'running'
-    this.saveMandateAndCycle(mandate, cycle)
+    this.saveMandateAndCycle(mandate, cycle, {
+      forbiddenStatuses: ['revoking', 'revoking_paused', 'terminated', 'superseded'],
+    })
 
     try {
       const reviewRoot = mandate.autoReview.checkout!.rootPath
       const res = await this.autoReviewExecutor({ mandate, frozen, reviewRoot, signal })
+      const liveAfterReview = asMandate(this.store.extensionById(BOT_MANDATE_KIND, mandate.id))
+      if (signal.aborted || !liveAfterReview || liveAfterReview.status !== 'auto_review') return
       this.delivery.recordMandateAutoReview({
         deliveryId: mandate.deliveryId,
         mandateId: mandate.id,
@@ -1910,10 +2304,16 @@ export class BotMandateService {
       })
       mandate.autoReviewStatus = 'completed'
       mandate.autoReviewReport = res.report
-      mandate.autoReviewDetail = '预批准只读跨仓核对已完成，请于原 Spec 验收页核对结论。'
+      mandate.autoReviewDetail = '预批准只读跨仓核对已完成，请于原 Spec 验收页审阅报告并明确确认无阻塞后通过验收。'
       mandate.status = 'ready_accept'
-      this.saveMandateAndCycle(mandate, cycle)
+      this.saveMandateAndCycle(mandate, cycle, {
+        forbiddenStatuses: ['revoking', 'revoking_paused', 'terminated', 'superseded'],
+      })
     } catch (error) {
+      const liveOnErr = asMandate(this.store.extensionById(BOT_MANDATE_KIND, mandate.id))
+      if (!liveOnErr || ['terminated', 'superseded', 'revoking', 'revoking_paused'].includes(liveOnErr.status)) {
+        return
+      }
       const msg = error instanceof Error ? error.message : String(error)
       const isTimeout = error instanceof WorkbenchError && error.code === 'TIMEOUT'
       const isStopped = signal.aborted || (error instanceof WorkbenchError && error.code === 'CANCELED')
@@ -1921,7 +2321,9 @@ export class BotMandateService {
       mandate.autoReviewStatus = isStopped ? 'stopped' : isTimeout ? 'timeout' : 'failed'
       mandate.autoReviewDetail = `自动只读核对未完成（${mandate.autoReviewStatus}）：${msg}；已保留实现仓冻结候选，可手工重派只读核对。`
       mandate.status = 'ready_accept'
-      this.saveMandateAndCycle(mandate, cycle)
+      this.saveMandateAndCycle(mandate, cycle, {
+        forbiddenStatuses: ['revoking', 'revoking_paused', 'terminated', 'superseded'],
+      })
     }
   }
 
@@ -2074,6 +2476,7 @@ export class BotMandateService {
         sessionId: res.sessionId,
         text: res.text,
         stopReason: res.stopReason,
+        tokensUsed: res.tokensUsed ?? null,
       }
     } finally {
       rmSync(privateCwd, { recursive: true, force: true })
@@ -2141,11 +2544,15 @@ export class BotMandateService {
     }
   }
 
-  /** Abort all in-flight Mandate controllers during graceful server shutdown. */
-  close(): void {
+  /** Abort all in-flight Mandate controllers and wait for process closure during graceful server shutdown. */
+  async close(): Promise<void> {
     for (const ctrl of this.activeControllers.values()) {
       ctrl.abort()
     }
     this.activeControllers.clear()
+    const inFlight = [...this.activeDispatches.values()]
+    if (inFlight.length > 0) {
+      await Promise.allSettled(inFlight)
+    }
   }
 }

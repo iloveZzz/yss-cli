@@ -60,7 +60,7 @@ export interface DeliveryView {
   candidate: { path: string; branch: string; created: boolean; missing: boolean } | null
   rounds: DeliveryAttempt[]; frozen: DeliveryFrozen | null; freezes: FrozenReference[]
   evidence: DeliveryEvidence[] | null
-  reviews: { frozenId: string; jobId: string; clear: boolean; basis: string }[] | null
+  reviews: { frozenId: string; jobId: string; clear: boolean; basis: string; reportExcerpt?: string; operator?: string; createdAt?: string }[] | null
   receipts: DeliveryReceipt[] | null
 }
 export interface DeliveryPreview {

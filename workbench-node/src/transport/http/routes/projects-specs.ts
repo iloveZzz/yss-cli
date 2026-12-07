@@ -180,15 +180,18 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext): 
 
   app.post('/api/spec-edit', ctx.localRead(async (request) => {
     const body = request.body as { action?: unknown, specId?: unknown } | undefined
-    if (body?.action === 'execute' && typeof body.specId === 'string') {
-      const spec = ctx.workbench.spec(opaqueId.parse(body.specId))
-      const project = ctx.workbench.project(String(spec.projectId))
-      await ctx.queue.assertImmediateWriteAllowed(getRoot(project))
-    }
+    const writeClaim =
+      body?.action === 'execute' && typeof body.specId === 'string'
+        ? await ctx.queue.acquireImmediateWrite(
+            getRoot(ctx.workbench.project(String(ctx.workbench.spec(opaqueId.parse(body.specId)).projectId))),
+            'Spec 直接编辑',
+          )
+        : null
     const revision = ctx.store.revision()
     try {
       return specEdit(ctx.workbench, request.body)
     } finally {
+      writeClaim?.release()
       if (revision !== ctx.store.revision()) ctx.bus.emit('directory')
     }
   }))
@@ -204,15 +207,18 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext): 
 
   app.post('/api/dsh-proposal', ctx.localRead(async (request) => {
     const body = request.body as { specId?: unknown } | undefined
-    if (typeof body?.specId === 'string') {
-      const spec = ctx.workbench.spec(opaqueId.parse(body.specId))
-      const project = ctx.workbench.project(String(spec.projectId))
-      await ctx.queue.assertImmediateWriteAllowed(getRoot(project))
-    }
+    const writeClaim =
+      typeof body?.specId === 'string'
+        ? await ctx.queue.acquireImmediateWrite(
+            getRoot(ctx.workbench.project(String(ctx.workbench.spec(opaqueId.parse(body.specId)).projectId))),
+            'DSH 提案直接写入',
+          )
+        : null
     const revision = ctx.store.revision()
     try {
       return dshProposal(ctx.workbench, request.body)
     } finally {
+      writeClaim?.release()
       if (revision !== ctx.store.revision()) ctx.bus.emit('directory')
     }
   }))

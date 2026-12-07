@@ -358,8 +358,33 @@ export class WorkbenchStore {
     records?: Array<{ kind: string, id: string, payload: ModelRow | null }>
     blobs?: Array<{ sha256: string, bytes: Uint8Array }>
     events?: Array<{ jobId: string, kind: string, payload: ModelRow, createdAt: string }>
+    guards?: Array<{
+      kind: string
+      id: string
+      expectedVersion?: number
+      forbiddenStatuses?: readonly string[]
+      mustNotExist?: boolean
+    }>
   }): void {
     this.changeExtension(() => {
+      for (const guard of effects.guards ?? []) {
+        const live = this.extensionById(guard.kind, guard.id)
+        if (guard.mustNotExist && live) {
+          throw new WorkbenchError('CONCURRENT_CHANGE', '记录已存在，并发状态已变化，请刷新后重试。', 409)
+        }
+        if (guard.expectedVersion !== undefined) {
+          const liveVersion = typeof live?.version === 'number' ? live.version : null
+          if (!live || liveVersion !== guard.expectedVersion) {
+            throw new WorkbenchError('CONCURRENT_CHANGE', '状态已被另一操作更新，请刷新查看最新权威状态。', 409)
+          }
+        }
+        if (guard.forbiddenStatuses && guard.forbiddenStatuses.length > 0 && live) {
+          const liveStatus = typeof live.status === 'string' ? live.status : ''
+          if (guard.forbiddenStatuses.includes(liveStatus)) {
+            throw new WorkbenchError('CONFLICT', `当前持久化状态（${liveStatus}）禁止覆盖写入。`, 409)
+          }
+        }
+      }
       let changed = false
       const insertBlob = this.db.prepare('INSERT OR IGNORE INTO artifact_blobs (sha256, bytes) VALUES (?, ?)')
       for (const blob of effects.blobs ?? []) {

@@ -46,7 +46,7 @@ export const MANDATE_TRANSITIONS: Readonly<Record<MandateState, readonly Mandate
   suspended: ['queued', 'running', 'revoking', 'manual_handoff', 'superseded', 'terminated'],
   paused: ['queued', 'running', 'revoking', 'manual_handoff', 'superseded', 'terminated'],
   revoking: ['revoking_paused', 'manual_handoff', 'terminated'],
-  revoking_paused: ['revoking', 'manual_handoff', 'terminated'],
+  revoking_paused: ['terminated'],
   frozen: ['auto_review', 'ready_accept', 'suspended', 'revoking', 'terminated'],
   auto_review: ['ready_accept', 'suspended', 'paused', 'revoking', 'manual_handoff', 'terminated'],
   manual_handoff: [],

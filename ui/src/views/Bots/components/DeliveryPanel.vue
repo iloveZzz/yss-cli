@@ -74,6 +74,12 @@ const latestReadOnlyImplement = computed(() => matchedRounds.value.findLast(row 
 const evidenceRounds = computed(() => matchedRounds.value.filter(row => row.job && finishedJobs.includes(row.job.status)
   && (row.edit || row.id === latestReview.value?.id || row.id === latestReadOnlyImplement.value?.id)))
 const reviewRound = computed(() => current.value?.currentReport ? latestReview.value : undefined)
+const latestAutoReviewEntry = computed(() =>
+  frozen.value ? current.value?.reviews?.findLast(row => row.frozenId === frozen.value?.version.id) : undefined,
+)
+const reviewTargetJobId = computed(() =>
+  reviewRound.value?.job?.id ?? (current.value?.currentReport ? latestAutoReviewEntry.value?.jobId : undefined),
+)
 const currentRound = computed(() => typeof route.query.deliveryRound === 'string' ? route.query.deliveryRound : undefined)
 const roleOptions = computed(() => [
   { value: 'implement', label: '实现子任务' },
@@ -370,9 +376,9 @@ function showEvidence(evidenceId: string) {
 }
 
 function recordReview() {
-  if (!frozen.value || !reviewRound.value?.job) return
+  if (!frozen.value || !reviewTargetJobId.value) return
   void operate(async (signal) => {
-    await command({ action: 'review', frozenId: frozen.value?.version.id, jobId: reviewRound.value?.job?.id, clear: reviewClear.value, basis: reviewBasis.value })
+    await command({ action: 'review', frozenId: frozen.value?.version.id, jobId: reviewTargetJobId.value, clear: reviewClear.value, basis: reviewBasis.value })
     if (signal.aborted) return
     reviewBasis.value = ''
     status.value = '已记录本版候选的只读核对结论。'
@@ -621,11 +627,16 @@ function showFrozen(id: string) {
             :require-content="evidence.outcome !== 'unverified'" />
           <Button type="submit" variant="outline" :disabled="busy">保存验收凭证</Button>
         </form>
-        <div v-for="entry in current.reviews" :key="entry.jobId + entry.basis" class="delivery-inset">
-          <p>{{ entry.clear ? '核对无未处理阻塞' : '核对仍有阻塞' }} · {{ entry.frozenId }}</p><p>{{ entry.basis }}</p>
+        <div v-for="entry in current.reviews" :key="entry.jobId + entry.basis + (entry.createdAt ?? '')" class="delivery-inset">
+          <p>{{ entry.clear ? '核对无未处理阻塞' : '待确认 / 仍有阻塞' }} · {{ entry.frozenId }}<template v-if="entry.operator"> · {{ entry.operator }}</template></p>
+          <p>{{ entry.basis }}</p>
+          <details v-if="entry.reportExcerpt">
+            <summary>查看只读核对完整回报摘要</summary>
+            <pre>{{ entry.reportExcerpt }}</pre>
+          </details>
         </div>
         <p v-if="latestReview?.job?.status === 'completed' && !current.currentReport && !current.blocked" role="status" class="notice">当前只读核对轮没有可查回报。</p>
-        <form v-if="available && reviewRound && !viewingHistory" class="delivery-form" @submit.prevent="recordReview">
+        <form v-if="available && reviewTargetJobId && !viewingHistory" class="delivery-form" @submit.prevent="recordReview">
           <label>核对回报的人工结论<textarea v-model="reviewBasis" required rows="2" maxlength="8000" /></label>
           <label class="delivery-check"><input v-model="reviewClear" type="checkbox" /> 已确认无未处理阻塞意见</label>
           <Button type="submit" variant="outline" :disabled="busy">记录只读核对结论</Button>

@@ -240,6 +240,10 @@ export class BotRoundsService {
   private readonly pendingAccepts = new Map<string, string>()
   private readonly activeJobs = new Map<string, ActiveRun>()
   private closing = false
+  private projectWriteClaimAcquirer?: (
+    rootPath: string,
+    title: string,
+  ) => Promise<{ release: () => void }> | { release: () => void }
 
   constructor(
     private readonly workbench: Workbench,
@@ -248,6 +252,12 @@ export class BotRoundsService {
     private readonly onChanged?: () => void,
     private readonly onCancelDelivery?: (jobId: string) => ModelRow | null,
   ) {}
+
+  setProjectWriteClaimAcquirer(
+    acquirer: (rootPath: string, title: string) => Promise<{ release: () => void }> | { release: () => void },
+  ): void {
+    this.projectWriteClaimAcquirer = acquirer
+  }
 
   private get store(): WorkbenchStore {
     return this.workbench.store
@@ -635,113 +645,124 @@ export class BotRoundsService {
           error: null,
         }
 
-        const latestConv = this.store.extensionById(BOT_CONVERSATION_KIND, convId)
-        if (!latestConv || Number(latestConv.version ?? 0) !== convVersion) {
-          throw new WorkbenchError('CONCURRENT_CHANGE', '会话已变化，请刷新后重试。', 409)
-        }
+        const writeClaim =
+          edit && checkoutRoot && this.projectWriteClaimAcquirer
+            ? await this.projectWriteClaimAcquirer(checkoutRoot, `Bot 对话授权编辑 · ${assistantName}`)
+            : null
 
-        const recordsToSave: Array<{ kind: string, id: string, payload: ModelRow }> = [
-          { kind: 'job', id: jobId, payload: encodeDshRecord('job', jobRecord) },
-        ]
-        if (edit && parsed.grantId) {
-          recordsToSave.push({
-            kind: BOT_CONVERSATION_KIND,
-            id: convId,
-            payload: { ...latestConv, grant: null, version: convVersion + 1 },
+        try {
+          const latestConv = this.store.extensionById(BOT_CONVERSATION_KIND, convId)
+          if (!latestConv || Number(latestConv.version ?? 0) !== convVersion) {
+            throw new WorkbenchError('CONCURRENT_CHANGE', '会话已变化，请刷新后重试。', 409)
+          }
+
+          const recordsToSave: Array<{ kind: string, id: string, payload: ModelRow }> = [
+            { kind: 'job', id: jobId, payload: encodeDshRecord('job', jobRecord) },
+          ]
+          if (edit && parsed.grantId) {
+            recordsToSave.push({
+              kind: BOT_CONVERSATION_KIND,
+              id: convId,
+              payload: { ...latestConv, grant: null, version: convVersion + 1 },
+            })
+          }
+
+          this.store.commitEffects({
+            records: recordsToSave,
+            events: [
+              { jobId, kind: 'run', payload: { prompt: trimmedPrompt }, createdAt: now },
+              { jobId, kind: 'userMessage', payload: { text: trimmedPrompt }, createdAt: now },
+              { jobId, kind: 'agentDispatching', payload: { host }, createdAt: now },
+            ],
           })
-        }
+          this.onChanged?.()
 
-        this.store.commitEffects({
-          records: recordsToSave,
-          events: [
-            { jobId, kind: 'run', payload: { prompt: trimmedPrompt }, createdAt: now },
-            { jobId, kind: 'userMessage', payload: { text: trimmedPrompt }, createdAt: now },
-            { jobId, kind: 'agentDispatching', payload: { host }, createdAt: now },
-          ],
-        })
-        this.onChanged?.()
+          const sessionRec = this.store.extensionById(BOT_SESSION_KIND, convId)
+          const dshSessionsDir = join(this.store.directory, 'bot-dsh-sessions', convId)
+          const piSessionsDir = join(this.store.directory, 'bot-pi-sessions', convId)
+          mkdirSync(dshSessionsDir, { recursive: true })
+          mkdirSync(piSessionsDir, { recursive: true })
 
-        const sessionRec = this.store.extensionById(BOT_SESSION_KIND, convId)
-        const dshSessionsDir = join(this.store.directory, 'bot-dsh-sessions', convId)
-        const piSessionsDir = join(this.store.directory, 'bot-pi-sessions', convId)
-        mkdirSync(dshSessionsDir, { recursive: true })
-        mkdirSync(piSessionsDir, { recursive: true })
-
-        const canResumeConsecutiveTurn = Boolean(
-          sessionRec
-          && sessionRec.host === host
-          && sessionRec.assistantId === parsed.assistantId
-          && Number(sessionRec.roundCount ?? -1) === rounds.length,
-        )
-        let priorDshSessionId: string | null = null
-        let priorPiSessionFile: string | null = null
-        if (canResumeConsecutiveTurn && host === 'dsh' && typeof sessionRec?.dshSessionId === 'string') {
-          if (dshSessionAvailable(dshSessionsDir, sessionRec.dshSessionId)) {
-            priorDshSessionId = sessionRec.dshSessionId
+          const canResumeConsecutiveTurn = Boolean(
+            sessionRec
+            && sessionRec.host === host
+            && sessionRec.assistantId === parsed.assistantId
+            && Number(sessionRec.roundCount ?? -1) === rounds.length,
+          )
+          let priorDshSessionId: string | null = null
+          let priorPiSessionFile: string | null = null
+          if (canResumeConsecutiveTurn && host === 'dsh' && typeof sessionRec?.dshSessionId === 'string') {
+            if (dshSessionAvailable(dshSessionsDir, sessionRec.dshSessionId)) {
+              priorDshSessionId = sessionRec.dshSessionId
+            }
           }
-        }
-        if (canResumeConsecutiveTurn && host === 'pi' && typeof sessionRec?.piSessionFile === 'string') {
-          if (existsSync(sessionRec.piSessionFile)) {
-            priorPiSessionFile = sessionRec.piSessionFile
+          if (canResumeConsecutiveTurn && host === 'pi' && typeof sessionRec?.piSessionFile === 'string') {
+            if (existsSync(sessionRec.piSessionFile)) {
+              priorPiSessionFile = sessionRec.piSessionFile
+            }
           }
+
+          const sessionResumed = Boolean(priorDshSessionId || priorPiSessionFile)
+          const fullPrompt = composeBotPrompt({
+            prompt: trimmedPrompt,
+            assistantName,
+            profileInstruction,
+            assistantInstruction,
+            channelInstruction,
+            channelPurpose,
+            memberDuty,
+            memories: savedMemories,
+            skillNames: enabledSkills.map(s => s.name),
+            checkout: checkoutSnapshot,
+            edit,
+            folderScope,
+            referenceText: this.resolveReferenceExcerpt(convId, rawDraft),
+            expectedDelivery,
+            priorTurns: sessionResumed ? [] : this.resolvePriorTurns(convId),
+          })
+
+          const controller = new AbortController()
+          const diffs = new Map<string, FileDiffRecord>()
+          const waiters = new Map<string, { resolve: (value: unknown) => void, reject: (error: Error) => void }>()
+          const nextRoundCount = rounds.length + 1
+          const runPromise = this.executeRound({
+            jobId,
+            convId,
+            assistantId: parsed.assistantId,
+            nextRoundCount,
+            host,
+            prompt: fullPrompt,
+            checkoutSnapshot,
+            checkoutRoot,
+            folderScope,
+            edit,
+            model: actualModel,
+            thinkingLevel,
+            dshSessionsDir,
+            piSessionsDir,
+            priorDshSessionId,
+            priorPiSessionFile,
+            controller,
+            diffs,
+            waiters,
+            writeClaim,
+          }).catch(() => {
+            // executeRound handles error settlement internally; defensive catch prevents unhandled rejection.
+          })
+          this.activeJobs.set(jobId, {
+            jobId,
+            conversationId: convId,
+            controller,
+            promise: runPromise,
+            diffs,
+            waiters,
+          })
+
+          return recordedJob(jobRecord)
+        } catch (error) {
+          writeClaim?.release()
+          throw error
         }
-
-        const sessionResumed = Boolean(priorDshSessionId || priorPiSessionFile)
-        const fullPrompt = composeBotPrompt({
-          prompt: trimmedPrompt,
-          assistantName,
-          profileInstruction,
-          assistantInstruction,
-          channelInstruction,
-          channelPurpose,
-          memberDuty,
-          memories: savedMemories,
-          skillNames: enabledSkills.map(s => s.name),
-          checkout: checkoutSnapshot,
-          edit,
-          folderScope,
-          referenceText: this.resolveReferenceExcerpt(convId, rawDraft),
-          expectedDelivery,
-          priorTurns: sessionResumed ? [] : this.resolvePriorTurns(convId),
-        })
-
-        const controller = new AbortController()
-        const diffs = new Map<string, FileDiffRecord>()
-        const waiters = new Map<string, { resolve: (value: unknown) => void, reject: (error: Error) => void }>()
-        const nextRoundCount = rounds.length + 1
-        const runPromise = this.executeRound({
-          jobId,
-          convId,
-          assistantId: parsed.assistantId,
-          nextRoundCount,
-          host,
-          prompt: fullPrompt,
-          checkoutSnapshot,
-          checkoutRoot,
-          folderScope,
-          edit,
-          model: actualModel,
-          thinkingLevel,
-          dshSessionsDir,
-          piSessionsDir,
-          priorDshSessionId,
-          priorPiSessionFile,
-          controller,
-          diffs,
-          waiters,
-        }).catch(() => {
-          // executeRound handles error settlement internally; defensive catch prevents unhandled rejection.
-        })
-        this.activeJobs.set(jobId, {
-          jobId,
-          conversationId: convId,
-          controller,
-          promise: runPromise,
-          diffs,
-          waiters,
-        })
-
-        return recordedJob(jobRecord)
       })
     } finally {
       this.pendingAccepts.delete(parsed.requestId)
@@ -768,6 +789,7 @@ export class BotRoundsService {
     controller: AbortController
     diffs: Map<string, FileDiffRecord>
     waiters: Map<string, { resolve: (value: unknown) => void, reject: (error: Error) => void }>
+    writeClaim?: { release: () => void } | null
   }): Promise<void> {
     const { jobId, convId, assistantId, nextRoundCount, host, controller, diffs, waiters } = params
     const privateCwd = join(this.store.directory, 'tmp', 'bot-cwd', convId)
@@ -1072,6 +1094,7 @@ export class BotRoundsService {
     } finally {
       await editServer?.close()
       rmSync(privateCwd, { recursive: true, force: true })
+      params.writeClaim?.release()
     }
 
     if (this.closing) {

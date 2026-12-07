@@ -92,9 +92,30 @@ const FORBIDDEN_CACHE_BASENAMES = new Set([
   '.gitconfig',
   '.git-credentials',
   'settings.xml',
+  'settings-security.xml',
   '.env',
   '.credentials.yaml',
+  'credentials',
+  'credentials.toml',
 ])
+
+function isForbiddenHomeParentDir(realDir: string, homeReal: string): boolean {
+  const forbiddenParentDirs = [
+    join(homeReal, '.m2'),
+    join(homeReal, '.npm'),
+    join(homeReal, '.gradle'),
+    join(homeReal, '.cargo'),
+    join(homeReal, '.docker'),
+    join(homeReal, '.kube'),
+    join(homeReal, '.pi'),
+    join(homeReal, 'Library'),
+    join(homeReal, 'Library', 'Application Support'),
+  ]
+  return (
+    forbiddenParentDirs.includes(realDir) ||
+    inside(join(homeReal, 'Library', 'Application Support'), realDir)
+  )
+}
 
 const filterSchema = z.discriminatedUnion('mode', [
   z.object({ mode: z.literal('none') }).strict(),
@@ -250,22 +271,7 @@ export function validateReadOnlyCacheDir(rawDir: string, mainCheckoutRoot: strin
       throw new WorkbenchError('UNSAFE_PATH', `依赖缓存目录包含禁止挂载的凭据或敏感路径：${rawDir}`)
     }
   }
-  // Reject broad parent dirs that contain plaintext credentials alongside caches.
-  const forbiddenParentDirs = [
-    join(homeReal, '.m2'),
-    join(homeReal, '.npm'),
-    join(homeReal, '.gradle'),
-    join(homeReal, '.cargo'),
-    join(homeReal, '.docker'),
-    join(homeReal, '.kube'),
-    join(homeReal, '.pi'),
-    join(homeReal, 'Library'),
-    join(homeReal, 'Library', 'Application Support'),
-  ]
-  if (
-    forbiddenParentDirs.includes(realDir) ||
-    inside(join(homeReal, 'Library', 'Application Support'), realDir)
-  ) {
+  if (isForbiddenHomeParentDir(realDir, homeReal)) {
     throw new WorkbenchError('UNSAFE_PATH', `请仅挂载纯制品子目录（如 ~/.m2/repository），禁止挂载含认证文件或工作台数据的父目录：${rawDir}`)
   }
   return realDir
@@ -289,8 +295,8 @@ export function normalizeVerifierSpec(input: unknown, mainCheckoutRoot: string):
   const expectedArtifactPaths = [...new Set(parsed.expectedArtifactPaths.map(normalizeRelativePath))].sort()
   for (const artifactPath of expectedArtifactPaths) {
     const topSeg = artifactPath.split('/')[0]?.toLowerCase() ?? ''
-    if (FORBIDDEN_ARTIFACT_ROOTS.has(topSeg) && !artifactPath.includes('/')) {
-      throw new WorkbenchError('UNSAFE_PATH', `禁止将业务源码或文档根目录声明为验证缓存产物路径：${artifactPath}`)
+    if (FORBIDDEN_ARTIFACT_ROOTS.has(topSeg)) {
+      throw new WorkbenchError('UNSAFE_PATH', `禁止将业务源码或文档目录声明为验证缓存产物路径：${artifactPath}`)
     }
   }
   const readOnlyCacheDirs = [...new Set(parsed.readOnlyCacheDirs.map(dir => validateReadOnlyCacheDir(dir, mainCheckoutRoot)))].sort()
@@ -412,8 +418,9 @@ function collectSafeRuntimeDirs(executableReal: string, extraDirs: readonly stri
       const real = realpathSync(candidate)
       if (!statSync(real).isDirectory()) return
       if (real === '/' || real === homeReal || real === '/Users') return
+      if (isForbiddenHomeParentDir(real, homeReal)) return
       const lower = real.split('/').filter(Boolean).map(s => s.toLowerCase())
-      if (lower.some(s => FORBIDDEN_CACHE_SEGMENTS.has(s))) return
+      if (lower.some(s => FORBIDDEN_CACHE_SEGMENTS.has(s) || FORBIDDEN_CACHE_BASENAMES.has(s))) return
       dirs.add(real)
     } catch {
       // Ignore missing runtime directory candidates.
@@ -465,8 +472,10 @@ export function buildVerifierSeatbeltPolicy(params: {
     '-D', `HOST_GITCONFIG=${join(homeReal, '.gitconfig')}`,
     '-D', `HOST_GIT_CREDENTIALS=${join(homeReal, '.git-credentials')}`,
     '-D', `HOST_M2_SETTINGS=${join(homeReal, '.m2', 'settings.xml')}`,
+    '-D', `HOST_M2_SECURITY=${join(homeReal, '.m2', 'settings-security.xml')}`,
     '-D', `HOST_GRADLE_PROPS=${join(homeReal, '.gradle', 'gradle.properties')}`,
     '-D', `HOST_CARGO_CREDS=${join(homeReal, '.cargo', 'credentials.toml')}`,
+    '-D', `HOST_CARGO_CREDS_LEGACY=${join(homeReal, '.cargo', 'credentials')}`,
   ]
 
   const extraReadRules: string[] = []
@@ -552,15 +561,19 @@ export function buildVerifierSeatbeltPolicy(params: {
     '  (literal (param "HOST_GITCONFIG"))',
     '  (literal (param "HOST_GIT_CREDENTIALS"))',
     '  (literal (param "HOST_M2_SETTINGS"))',
+    '  (literal (param "HOST_M2_SECURITY"))',
     '  (literal (param "HOST_GRADLE_PROPS"))',
     '  (literal (param "HOST_CARGO_CREDS"))',
+    '  (literal (param "HOST_CARGO_CREDS_LEGACY"))',
     '  (regex #".*/\\.env($|\\..*)$")',
     '  (regex #".*/\\.npmrc$")',
     '  (regex #".*/\\.pypirc$")',
     '  (regex #".*/\\.netrc$")',
     '  (regex #".*/settings\\.xml$")',
+    '  (regex #".*/settings-security\\.xml$")',
     '  (regex #".*/gradle\\.properties$")',
     '  (regex #".*/credentials\\.toml$")',
+    '  (regex #".*/\\.cargo/credentials$")',
     '  (regex #".*/\\.git-credentials$")',
     ')',
   ].join('\n')
@@ -1037,9 +1050,19 @@ export async function runScopedVerifier(options: RunVerifierOptions): Promise<St
       runtimeToolDirs,
     })
 
+    const safeExecBin = dirname(executableReal)
+    const safeNodeBin = dirname(canonicalExistingPath(process.execPath))
+    const pathBins = [
+      ...(runtimeToolDirs.includes(safeExecBin) ? [safeExecBin] : []),
+      ...(runtimeToolDirs.includes(safeNodeBin) ? [safeNodeBin] : []),
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+      '/usr/bin',
+      '/bin',
+    ]
     const cleanEnv: Record<string, string> = {
       ...options.verifier.extraEnv,
-      PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',
+      PATH: [...new Set(pathBins)].join(':'),
       HOME: realpathSync(ephemeralHome),
       TMPDIR: realpathSync(ephemeralTmp),
       LANG: 'en_US.UTF-8',

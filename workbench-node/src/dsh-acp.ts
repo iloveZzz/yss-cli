@@ -334,7 +334,7 @@ export interface DshPromptOptions {
   onText?: (chunk: string) => void
   onEvent?: (kind: string, payload: Record<string, unknown>) => Promise<void> | void
   onProcessSpawned?: (info: { pid: number, pgid: number }) => void
-  onProcessExited?: () => void
+  onProcessExited?: (closed?: boolean) => void
 }
 
 export interface DshPromptResult {
@@ -344,6 +344,7 @@ export interface DshPromptResult {
   model: { provider: string, id: string }
   thinkingLevel: string | null
   stderrTail: string
+  tokensUsed?: number | null
 }
 
 /** Bounded tail ring buffer retaining at most 100 lines / 64 KiB of subprocess stderr. */
@@ -801,8 +802,18 @@ function parseModelOption(raw: unknown): DshModelSpec | null {
 interface AcpConnection {
   sendRpc: (method: string, params: Record<string, unknown>, timeoutMs: number) => Promise<Record<string, unknown>>
   waitAccountModels: (sessionId: string, initialConfig: unknown, needAccount: boolean, timeoutMs: number) => Promise<ReturnType<typeof parseDshConfigOptions>>
-  close: () => Promise<void>
+  close: () => Promise<boolean>
   stderrTail: () => string
+}
+
+function isProcessGroupAlive(pgid: number): boolean {
+  if (!Number.isInteger(pgid) || pgid <= 0) return false
+  try {
+    process.kill(-pgid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+  }
 }
 
 function spawnDshAcpProcess(options: {
@@ -814,7 +825,7 @@ function spawnDshAcpProcess(options: {
   signal?: AbortSignal
   onUpdate?: (update: Record<string, unknown>) => void
   onProcessSpawned?: (info: { pid: number, pgid: number }) => void
-  onProcessExited?: () => void
+  onProcessExited?: (closed: boolean) => void
 }): AcpConnection {
   const appReal = realpathChecked(DSH_APP_PATH)
   const stateReal = realpathChecked(options.stateDir)
@@ -887,7 +898,9 @@ function spawnDshAcpProcess(options: {
   child.stderr?.on('data', (chunk: Buffer) => stderrRing.append(chunk))
   child.on('error', (err) => rejectAll(err))
   child.on('exit', (code, sig) => {
-    options.onProcessExited?.()
+    const pgid = typeof child.pid === 'number' && child.pid > 0 ? child.pid : -1
+    const groupDead = process.platform === 'win32' || pgid <= 0 || !isProcessGroupAlive(pgid)
+    options.onProcessExited?.(groupDead)
     const tail = stderrRing.snapshot()
     const reason = `DSH ACP 进程已退出（code=${code ?? 'null'}, signal=${sig ?? 'none'}）${tail ? `\n${tail}` : ''}`
     rejectAll(new WorkbenchError('IO', reason, 503))
@@ -1039,8 +1052,9 @@ function spawnDshAcpProcess(options: {
     return parsed
   }
 
-  const close = async () => {
+  const close = async (): Promise<boolean> => {
     options.signal?.removeEventListener('abort', onAbort)
+    const pgid = typeof child.pid === 'number' && child.pid > 0 ? child.pid : -1
     if (child.exitCode === null) {
       killProcessTree('SIGTERM')
       await new Promise<void>((done) => {
@@ -1054,6 +1068,19 @@ function spawnDshAcpProcess(options: {
         })
       })
     }
+    if (process.platform === 'win32' || pgid <= 0) {
+      return child.exitCode !== null
+    }
+    if (isProcessGroupAlive(pgid)) {
+      killProcessTree('SIGKILL')
+      const deadline = Date.now() + 800
+      while (Date.now() < deadline && isProcessGroupAlive(pgid)) {
+        await new Promise(r => setTimeout(r, 60))
+      }
+    }
+    const dead = !isProcessGroupAlive(pgid)
+    if (dead) options.onProcessExited?.(true)
+    return dead
   }
 
   return { sendRpc, waitAccountModels, close, stderrTail: () => stderrRing.snapshot() }
@@ -2043,6 +2070,7 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
   }
 
   let fullText = ''
+  let latestUsageTokens: number | null = null
   const activeTools = new Map<string, { title?: string, kind?: string }>()
   let eventQueue = Promise.resolve()
   const queueEvent = (kind: string, payload: Record<string, unknown>) => {
@@ -2107,6 +2135,9 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
       if (kind === 'usage_update') {
         const used = typeof update.used === 'number' ? update.used : null
         const size = typeof update.size === 'number' ? update.size : null
+        if (used !== null && Number.isFinite(used)) {
+          latestUsageTokens = used
+        }
         if (used !== null && size !== null) {
           queueEvent('acpContextUsage', { used, size })
         }
@@ -2216,6 +2247,7 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
       model: actualModel,
       thinkingLevel: actualThinking,
       stderrTail: conn.stderrTail(),
+      tokensUsed: latestUsageTokens,
     }
   } catch (error) {
     const tail = conn.stderrTail()

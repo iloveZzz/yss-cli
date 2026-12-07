@@ -109,6 +109,25 @@ export interface EnqueueInput {
   autoPump?: boolean
 }
 
+export interface PreparedEnqueue {
+  deduplicated: boolean
+  item: StoredQueueItem
+  records: Array<{ kind: string, id: string, payload: ModelRow | null }>
+  guards: Array<{
+    kind: string
+    id: string
+    expectedVersion?: number
+    forbiddenStatuses?: readonly string[]
+    mustNotExist?: boolean
+  }>
+  onCommitted: () => void
+}
+
+export interface ImmediateWriteClaim {
+  canonicalKey: string
+  release: () => void
+}
+
 export type QueueDispatchHandler = (item: StoredQueueItem) => Promise<void>
 
 const TERMINAL_STATUSES = new Set<QueueItemStatus>(['manual_handoff', 'completed', 'terminated'])
@@ -139,7 +158,7 @@ export async function resolveCanonicalProjectKey(rootPath: string): Promise<stri
   }
 }
 
-function isProcessGroupAlive(pgid: number): boolean {
+export function isProcessGroupAlive(pgid: number): boolean {
   if (!Number.isInteger(pgid) || pgid <= 0) return false
   try {
     process.kill(-pgid, 0)
@@ -149,7 +168,7 @@ function isProcessGroupAlive(pgid: number): boolean {
   }
 }
 
-async function terminateProcessGroup(pgid: number, graceMs = 1200): Promise<boolean> {
+export async function terminateProcessGroup(pgid: number, graceMs = 1200): Promise<boolean> {
   if (!isProcessGroupAlive(pgid)) return true
   try {
     process.kill(-pgid, 'SIGTERM')
@@ -193,6 +212,7 @@ function asLease(raw: ModelRow | null): StoredProcessLease | null {
 export class UnifiedQueueService {
   private readonly handlers = new Map<QueueItemKind, QueueDispatchHandler>()
   private readonly activeDispatchIds = new Set<string>()
+  private readonly activeImmediateWrites = new Map<string, { claimId: string, title: string, acquiredAt: string }>()
   private pumping = false
   private pumpAgain = false
   private closed = false
@@ -327,11 +347,15 @@ export class UnifiedQueueService {
     )
   }
 
+  activeImmediateWriteTitle(projectCanonicalKey: string): string | null {
+    return this.activeImmediateWrites.get(projectCanonicalKey)?.title ?? null
+  }
+
   /**
-   * Persist a new queue item with global non-reusable `requestId` idempotency and tamper detection (FR-05.1).
-   * Returns `{ item, deduplicated }` and triggers asynchronous scheduling.
+   * Prepare an atomic queue enqueue effect (records + guards + post-commit hook) so callers such as
+   * BotMandateService can persist domain records and queue entries in a single SQLite transaction.
    */
-  async enqueue(input: EnqueueInput): Promise<{ item: StoredQueueItem, deduplicated: boolean }> {
+  async prepareEnqueue(input: EnqueueInput): Promise<PreparedEnqueue> {
     const rid = identifier.parse(input.requestId)
     const requestDigest = input.requestDigest ?? sha256(
       JSON.stringify({
@@ -342,6 +366,8 @@ export class UnifiedQueueService {
         payload: input.requestPayload,
       }),
     )
+
+    const projectCanonicalKey = await resolveCanonicalProjectKey(input.projectRootPath)
 
     const existingReq = this.store.extensionById(UNIFIED_QUEUE_REQUEST_KIND, rid)
     if (existingReq) {
@@ -355,7 +381,13 @@ export class UnifiedQueueService {
       if (!existingItem) {
         throw new WorkbenchError('RECOVERY_REQUIRED', '原队列请求记录存在但队列项缺失，请先核对。', 409)
       }
-      return { item: existingItem, deduplicated: true }
+      return {
+        deduplicated: true,
+        item: existingItem,
+        records: [],
+        guards: [],
+        onCommitted: () => {},
+      }
     }
 
     // Reject reusing a requestId already consumed by another workbench mutation or job.
@@ -363,7 +395,6 @@ export class UnifiedQueueService {
       throw new WorkbenchError('CONFLICT', '该请求标识已被工作台其他操作占用，请重新生成。', 409)
     }
 
-    const projectCanonicalKey = await resolveCanonicalProjectKey(input.projectRootPath)
     const now = new Date().toISOString()
     const meta = this.loadMeta()
     const item: StoredQueueItem = {
@@ -392,7 +423,9 @@ export class UnifiedQueueService {
       updatedAt: now,
     }
 
-    this.store.commitEffects({
+    return {
+      deduplicated: false,
+      item,
       records: [
         { kind: UNIFIED_QUEUE_META_KIND, id: 'main', payload: nextMeta },
         { kind: UNIFIED_QUEUE_KIND, id: item.id, payload: item },
@@ -402,20 +435,34 @@ export class UnifiedQueueService {
           payload: { queueItemId: item.id, requestDigest, createdAt: now },
         },
       ],
-    })
-    this.onChanged?.()
-    if (input.autoPump !== false) {
-      void this.pump()
+      guards: [{ kind: UNIFIED_QUEUE_REQUEST_KIND, id: rid, mustNotExist: true }],
+      onCommitted: () => {
+        this.onChanged?.()
+        if (input.autoPump !== false) {
+          void this.pump()
+        }
+      },
     }
-    return { item, deduplicated: false }
   }
 
   /**
-   * Synchronously claim and later release a write-lock slot for an immediate non-background Spec write
-   * (`spec-edit` / `dsh-proposal`), rejecting if the same canonical project has an active/blocked head (AC-08).
+   * Persist a new queue item with global non-reusable `requestId` idempotency and tamper detection (FR-05.1).
+   * Returns `{ item, deduplicated }` and triggers asynchronous scheduling.
    */
-  async assertImmediateWriteAllowed(projectRootPath: string): Promise<string> {
-    const canonicalKey = await resolveCanonicalProjectKey(projectRootPath)
+  async enqueue(input: EnqueueInput): Promise<{ item: StoredQueueItem, deduplicated: boolean }> {
+    const prepared = await this.prepareEnqueue(input)
+    if (prepared.deduplicated) {
+      return { item: prepared.item, deduplicated: true }
+    }
+    this.store.commitEffects({
+      records: prepared.records,
+      guards: prepared.guards,
+    })
+    prepared.onCommitted()
+    return { item: prepared.item, deduplicated: false }
+  }
+
+  private assertCanonicalWriteUnlocked(canonicalKey: string): void {
     const blocker = this.blockingWriteItemForProject(canonicalKey)
     if (blocker) {
       throw new WorkbenchError(
@@ -424,7 +471,54 @@ export class UnifiedQueueService {
         409,
       )
     }
+    const immediateTitle = this.activeImmediateWriteTitle(canonicalKey)
+    if (immediateTitle) {
+      throw new WorkbenchError(
+        'LOCKED',
+        `工程当前正由「${immediateTitle}」执行直接写入，同工程写入须严格串行。`,
+        409,
+      )
+    }
+  }
+
+  /**
+   * Synchronously claim and later release a write-lock slot for an immediate non-background Spec write
+   * (`spec-edit` / `dsh-proposal`), rejecting if the same canonical project has an active/blocked head (AC-08).
+   */
+  async assertImmediateWriteAllowed(projectRootPath: string): Promise<string> {
+    const canonicalKey = await resolveCanonicalProjectKey(projectRootPath)
+    this.assertCanonicalWriteUnlocked(canonicalKey)
     return canonicalKey
+  }
+
+  /**
+   * Claim an exclusive in-process immediate-write lock on a project (manual Bot round, Spec edit, DSH proposal).
+   * Prevents UnifiedQueue from dispatching a queued Mandate/write on the same project while the immediate write runs.
+   */
+  async acquireImmediateWrite(projectRootPath: string, title: string): Promise<ImmediateWriteClaim> {
+    const canonicalKey = await resolveCanonicalProjectKey(projectRootPath)
+    this.assertCanonicalWriteUnlocked(canonicalKey)
+    const claimId = newId()
+    this.activeImmediateWrites.set(canonicalKey, {
+      claimId,
+      title,
+      acquiredAt: new Date().toISOString(),
+    })
+    this.onChanged?.()
+    let released = false
+    return {
+      canonicalKey,
+      release: () => {
+        if (released) return
+        released = true
+        const current = this.activeImmediateWrites.get(canonicalKey)
+        if (current?.claimId === claimId) {
+          this.activeImmediateWrites.delete(canonicalKey)
+          this.onChanged?.()
+          if (!this.closed) void this.pump()
+        }
+      },
+    }
   }
 
   /** Persist a live child process group lease for crash-safe restart closure verification. */
@@ -479,7 +573,10 @@ export class UnifiedQueueService {
       ref: details.refPatch ? { ...item.ref, ...details.refPatch } : item.ref,
       updatedAt: now,
     }
-    this.store.saveExtension(UNIFIED_QUEUE_KIND, updated.id, updated)
+    this.store.commitEffects({
+      records: [{ kind: UNIFIED_QUEUE_KIND, id: updated.id, payload: updated }],
+      guards: [{ kind: UNIFIED_QUEUE_KIND, id: updated.id, expectedVersion: item.version }],
+    })
     this.onStatusSynced?.(updated)
     this.onChanged?.()
     if (isTerminalQueueStatus(nextStatus) || nextStatus === 'queued' || nextStatus === 'suspended') {
@@ -581,9 +678,14 @@ export class UnifiedQueueService {
     return { pausedIds, revokingPausedIds, readOnlyReconcileIds }
   }
 
-  private beforeResumeHook?: (item: StoredQueueItem) => Promise<void>
+  private beforeResumeHook?: (
+    item: StoredQueueItem,
+    options: { acknowledgeExternalModification: boolean },
+  ) => Promise<void>
 
-  setBeforeResumeHook(hook: (item: StoredQueueItem) => Promise<void>): void {
+  setBeforeResumeHook(
+    hook: (item: StoredQueueItem, options: { acknowledgeExternalModification: boolean }) => Promise<void>,
+  ): void {
     this.beforeResumeHook = hook
   }
 
@@ -653,7 +755,10 @@ export class UnifiedQueueService {
       updatedAt: now,
     }
     records.push({ kind: UNIFIED_QUEUE_KIND, id: updated.id, payload: updated })
-    this.store.commitEffects({ records })
+    this.store.commitEffects({
+      records,
+      guards: [{ kind: UNIFIED_QUEUE_KIND, id: updated.id, expectedVersion: latest.version }],
+    })
     this.onStatusSynced?.(updated)
     this.onChanged?.()
     return updated
@@ -666,6 +771,7 @@ export class UnifiedQueueService {
     const input = z.object({
       action: z.enum(['resume', 'manual_handoff', 'cancel', 'terminate']),
       version: z.int().nonnegative(),
+      acknowledgeExternalModification: z.boolean().optional(),
     }).strict().parse(body)
     const item = this.getItem(id)
     if (item.version !== input.version) {
@@ -708,7 +814,9 @@ export class UnifiedQueueService {
         )
       }
       if (input.action === 'resume') {
-        await this.beforeResumeHook?.(item)
+        await this.beforeResumeHook?.(item, {
+          acknowledgeExternalModification: Boolean(input.acknowledgeExternalModification),
+        })
         const latest = this.getItem(id)
         if (latest.version !== input.version || latest.status !== 'paused') {
           throw new WorkbenchError('CONCURRENT_CHANGE', '队列项已被更新，请刷新后重试。', 409)
@@ -760,20 +868,23 @@ export class UnifiedQueueService {
 
         // 2. Group non-terminal write items by canonical project key; find each project's head.
         const projectHeads = new Map<string, StoredQueueItem>()
-        let runningWriteCount = 0
+        const activeImmediateKeys = new Set<string>(this.activeImmediateWrites.keys())
+        const runningProjectKeys = new Set<string>(activeImmediateKeys)
         for (const item of items) {
           if (!item.writesProject || isTerminalQueueStatus(item.status)) continue
           if (item.status === 'running' || this.activeDispatchIds.has(item.id)) {
-            runningWriteCount += 1
+            runningProjectKeys.add(item.projectCanonicalKey)
           }
           if (!projectHeads.has(item.projectCanonicalKey)) {
             projectHeads.set(item.projectCanonicalKey, item)
           }
         }
+        let runningWriteCount = runningProjectKeys.size
 
         for (const head of projectHeads.values()) {
           if (runningWriteCount >= meta.maxConcurrentProjects) break
           if (head.status !== 'queued' || this.activeDispatchIds.has(head.id)) continue
+          if (activeImmediateKeys.has(head.projectCanonicalKey)) continue
           const handler = this.handlers.get(head.kind)
           if (!handler) continue
           runningWriteCount += 1

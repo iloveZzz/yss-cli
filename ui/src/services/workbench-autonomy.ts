@@ -135,7 +135,6 @@ export type MandateStatus =
   | 'paused'
   | 'revoking'
   | 'revoking_paused'
-  | 'freezing'
   | 'frozen'
   | 'auto_review'
   | 'ready_accept'
@@ -173,9 +172,16 @@ export interface StoredMandate {
     verifierTimeoutMs: number
     maxActiveDurationMs: number
     sameErrorThreshold: number
+    maxTokens?: number | null
   }
   autoReview: { enabled: boolean; projectId?: string; assistantName?: string; question?: string | null }
-  triageSource: { triageItemId: string; mrId: string; headSha: string; contentDigest: string } | null
+  triageSource: {
+    triageItemId: string
+    sourceItemIds?: string[]
+    mrId: string
+    headSha: string
+    contentDigest: string
+  } | null
   contextMode: 'continue' | 'clean'
   issuedBy: string
   issuedAt: string
@@ -193,6 +199,7 @@ export interface StoredMandateCycle {
   deliveryId: string
   roundsUsed: number
   activeElapsedMs: number
+  tokensReported?: number | null
   consecutiveSameErrorCount: number
   suspendedCategory: string | null
   suspendedMessage: string | null
@@ -311,6 +318,7 @@ export interface StoredTriageDraft {
   sourceItemIds: string[]
   triageSource: {
     triageItemId: string
+    sourceItemIds?: string[]
     mrId: string
     headSha: string
     contentDigest: string
@@ -375,15 +383,19 @@ export const updateQueueSettings = (version: number, maxConcurrentProjects: numb
     ...post,
   })
 
-export const verifyQueueClosure = (itemId: string, version: number) =>
+export const verifyQueueClosure = (itemId: string, version: number, forceKill = false) =>
   apiRequest<StoredQueueItem>(`/api/queue/${encodeURIComponent(itemId)}/verify-closure`, {
-    body: { version },
+    body: forceKill ? { version, forceKill: true } : { version },
     ...post,
   })
 
 export const runQueueCommand = (
   itemId: string,
-  body: { action: 'resume' | 'manual_handoff' | 'cancel' | 'terminate'; version: number },
+  body: {
+    action: 'resume' | 'manual_handoff' | 'cancel' | 'terminate'
+    version: number
+    acknowledgeExternalModification?: boolean
+  },
 ) =>
   apiRequest<StoredQueueItem>(`/api/queue/${encodeURIComponent(itemId)}/command`, { body, ...post })
 

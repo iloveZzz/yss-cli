@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, shallowRef } from 'vue'
+import { onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -71,13 +71,17 @@ async function saveConcurrency() {
   }
 }
 
-async function verifyClosure(item: StoredQueueItem) {
+const ackExternalMap = ref<Record<string, boolean>>({})
+
+async function verifyClosure(item: StoredQueueItem, forceKill = false) {
   busyId.value = item.id
   error.value = ''
   notice.value = ''
   try {
-    await verifyQueueClosure(item.id, item.version)
-    notice.value = `已核实队列项「${item.title}」关联进程封闭状态。`
+    await verifyQueueClosure(item.id, item.version, forceKill)
+    notice.value = forceKill
+      ? `已强制终结残留进程组并确认「${item.title}」写入通道封闭。`
+      : `已核实队列项「${item.title}」关联进程封闭状态。`
     await load()
   } catch (cause) {
     error.value = errorMessage(cause)
@@ -92,7 +96,12 @@ async function dispatchAction(item: StoredQueueItem, action: 'resume' | 'manual_
   error.value = ''
   notice.value = ''
   try {
-    await runQueueCommand(item.id, { action, version: item.version })
+    await runQueueCommand(item.id, {
+      action,
+      version: item.version,
+      ...(action === 'resume' && ackExternalMap.value[item.id] ? { acknowledgeExternalModification: true } : {}),
+    })
+    ackExternalMap.value[item.id] = false
     notice.value = `已对「${item.title}」执行 ${action}。`
     await load()
   } catch (cause) {
@@ -182,17 +191,33 @@ onUnmounted(() => abortCtrl?.abort())
             进程封闭核验：{{ item.closureEvidence.note }}（{{ dateLabel(item.closureEvidence.verifiedAt) }}）
           </p>
         </div>
-        <div class="flex flex-wrap gap-1.5">
+        <div class="flex flex-wrap items-center gap-1.5">
           <Button
-            v-if="(item.status === 'paused' || item.status === 'revoking_paused') && !item.closureVerified"
+            v-if="(item.status === 'paused' || item.status === 'revoking_paused' || item.status === 'revoking') && !item.closureVerified"
             type="button"
             variant="outline"
             size="sm"
             :disabled="busyId === item.id"
-            @click="verifyClosure(item)"
+            @click="verifyClosure(item, false)"
           >
             核实进程封闭
           </Button>
+          <Button
+            v-if="(item.status === 'paused' || item.status === 'revoking_paused' || item.status === 'revoking') && !item.closureVerified"
+            type="button"
+            variant="destructive"
+            size="sm"
+            :disabled="busyId === item.id"
+            @click="verifyClosure(item, true)"
+          >
+            强制结束残留进程
+          </Button>
+          <label
+            v-if="item.status === 'paused' && item.closureVerified"
+            class="flex items-center gap-1 text-xs text-muted-foreground mr-1"
+          >
+            <input v-model="ackExternalMap[item.id]" type="checkbox" /> 确认承接差异并恢复
+          </label>
           <Button
             v-if="item.status === 'paused' && item.closureVerified"
             type="button"

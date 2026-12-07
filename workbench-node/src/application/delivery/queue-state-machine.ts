@@ -34,7 +34,7 @@ export const QUEUE_TRANSITIONS: Readonly<Record<QueueState, readonly QueueState[
   paused: ['queued', 'running', 'revoking', 'manual_handoff', 'terminated'],
   suspended: ['queued', 'running', 'paused', 'revoking', 'manual_handoff', 'terminated'],
   revoking: ['revoking_paused', 'manual_handoff', 'terminated'],
-  revoking_paused: ['revoking', 'manual_handoff', 'terminated'],
+  revoking_paused: ['terminated'],
   manual_handoff: [],
   completed: [],
   terminated: [],
@@ -56,11 +56,11 @@ export function assertQueueTransition(from: QueueState, to: QueueState): void {
 }
 
 /**
- * Determines whether a queue command action is an emergency risk-reduction control
+ * Determines whether a queue command action is an emergency cancellation/termination control
  * permitted while the service is in `stalled` runtime health (FR-04).
  */
 export function isStalledAllowedQueueAction(action: unknown): boolean {
-  return action === 'pause'
+  return action === 'cancel' || action === 'terminate'
 }
 
 /**

@@ -359,7 +359,10 @@ export class BotDeliveryService {
   private readonly activeRuns = new Map<string, InFlightRun>()
   private closing = false
   private mandateOccupancyChecker?: (deliveryId: string) => boolean
-  private projectWriteGuard?: (rootPath: string) => Promise<void> | void
+  private projectWriteClaimAcquirer?: (
+    rootPath: string,
+    title: string,
+  ) => Promise<{ canonicalKey?: string, release: () => void }> | { canonicalKey?: string, release: () => void }
 
   constructor(
     private readonly workbench: Workbench,
@@ -370,8 +373,13 @@ export class BotDeliveryService {
     this.mandateOccupancyChecker = checker
   }
 
-  setProjectWriteGuard(guard: (rootPath: string) => Promise<void> | void): void {
-    this.projectWriteGuard = guard
+  setProjectWriteClaimAcquirer(
+    acquirer: (
+      rootPath: string,
+      title: string,
+    ) => Promise<{ canonicalKey?: string, release: () => void }> | { canonicalKey?: string, release: () => void },
+  ): void {
+    this.projectWriteClaimAcquirer = acquirer
   }
 
   /** Return true when the delivery task has an unsettled manual edit/admission/stop round (FR-01.2 / AC-13). */
@@ -573,8 +581,8 @@ export class BotDeliveryService {
       revision: scope.revision,
       frozenId: params.frozenId,
       jobId,
-      clear: true,
-      basis: `Mandate ${params.mandateId} (v${params.mandateRevision}) 预批准链式只读跨仓核对回报归档`,
+      clear: false,
+      basis: `Mandate ${params.mandateId} (v${params.mandateRevision}) 预批准链式只读跨仓核对回报已归档（待操作者审阅并确认无阻塞）`,
       operator: `Mandate 自动只读核对 (${params.mandateId})`,
       createdAt: now,
     })
@@ -897,6 +905,11 @@ export class BotDeliveryService {
           currentReport = true
         }
       }
+      if (!currentReport) {
+        currentReport = task.reviews.some(
+          r => r.revision === scope.revision && r.frozenId === latestFrozenRef.id && this.hasReport(r.jobId),
+        )
+      }
     }
 
     const project = this.workbench.project(scope.implement.projectId)
@@ -930,7 +943,23 @@ export class BotDeliveryService {
         }
       })
 
-    const reviews = task.reviews.filter(r => r.revision === scope.revision)
+    const reviews = task.reviews
+      .filter(r => r.revision === scope.revision)
+      .map((r) => {
+        const events = this.store.eventsThrough(r.jobId, 0, Number.MAX_SAFE_INTEGER)
+        let reportText = ''
+        for (const evt of events) {
+          if (evt.kind !== 'item/completed') continue
+          const item = evt.payload.item as Record<string, unknown> | undefined
+          if (typeof item?.text === 'string' && item.text.trim()) {
+            reportText = item.text.trim()
+          }
+        }
+        return {
+          ...r,
+          ...(reportText ? { reportExcerpt: reportText.slice(0, 8000) } : {}),
+        }
+      })
 
     return {
       id: task.id,
@@ -1210,6 +1239,9 @@ export class BotDeliveryService {
         if (!['draft', 'review', 'returned'].includes(task.status)) {
           throw new WorkbenchError('CONFLICT', '当前状态不允许修改交付范围。', 409)
         }
+        if (this.mandateOccupancyChecker?.(task.id)) {
+          throw new WorkbenchError('CONFLICT', '当前交付存在占用中的 Mandate，禁止修改交付范围。', 409)
+        }
         const resolved = await this.resolveSource(task.source.specId)
         const items = this.filterScopeItems(resolved.items, cmd.draft.items)
         const implement = await this.resolveTarget(cmd.draft.implement, String(resolved.spec.projectId), 'implement')
@@ -1380,6 +1412,9 @@ export class BotDeliveryService {
       case 'freeze': {
         if (task.status === 'running' || task.status === 'stopPending' || task.status === 'canceling' || task.status === 'canceled') {
           throw new WorkbenchError('CONFLICT', '当前状态无法冻结候选版本。', 409)
+        }
+        if (this.mandateOccupancyChecker?.(task.id)) {
+          throw new WorkbenchError('CONFLICT', '当前交付存在占用中的 Mandate，禁止手工冻结候选版本。', 409)
         }
         const scope = currentScope(task)
         if (task.freezes.filter(f => f.revision === scope.revision).length >= DELIVERY_MAX_ROUNDS) {
@@ -1577,7 +1612,14 @@ export class BotDeliveryService {
         }
         const attempt = task.attempts.find(a => a.revision === scope.revision && a.jobId === cmd.jobId && a.frozenId === cmd.frozenId)
         const job = this.loadJob(cmd.jobId)
-        if (!attempt || attempt.input.role !== 'review' || !job || job.status !== 'completed' || !job.agentStartedAt || !this.hasReport(cmd.jobId)) {
+        const isManualReview = Boolean(
+          attempt && attempt.input.role === 'review' && job && job.status === 'completed' && job.agentStartedAt && this.hasReport(cmd.jobId),
+        )
+        const isMandateAutoReview = Boolean(
+          task.reviews.some(r => r.revision === scope.revision && r.frozenId === frozenRef.id && r.jobId === cmd.jobId) &&
+            this.hasReport(cmd.jobId),
+        )
+        if (!isManualReview && !isMandateAutoReview) {
           throw new WorkbenchError('CONFLICT', '请核对当前冻结版本的只读核对轮完整回报。', 409)
         }
         task.reviews.push({
@@ -1693,6 +1735,9 @@ export class BotDeliveryService {
       }
 
       case 'cancel': {
+        if (this.mandateOccupancyChecker?.(task.id)) {
+          throw new WorkbenchError('CONFLICT', '当前交付存在占用中的 Mandate，请先紧急撤权并核实进程封闭后再取消交付。', 409)
+        }
         return await this.cancelTask(task)
       }
     }
@@ -1789,86 +1834,92 @@ export class BotDeliveryService {
     }
 
     const scope = task.scopes.find(s => s.revision === attempt.revision) ?? currentScope(task)
-    if (attempt.input.role === 'implement' && attempt.input.edit) {
-      await this.projectWriteGuard?.(scope.implement.checkout.rootPath)
-    }
-    await this.verifySpecSourceUnchanged(task)
-    const target = attempt.input.role === 'review' && scope.review ? scope.review : scope.implement
-    this.verifyTargetStillValid(target, attempt.input.edit)
-    await verifyPinnedCheckout(target.checkout)
+    const writeClaim =
+      attempt.input.role === 'implement' && attempt.input.edit && this.projectWriteClaimAcquirer
+        ? await this.projectWriteClaimAcquirer(scope.implement.checkout.rootPath, `Bot 交付手动编辑 · ${task.source.title}`)
+        : null
+    try {
+      await this.verifySpecSourceUnchanged(task)
+      const target = attempt.input.role === 'review' && scope.review ? scope.review : scope.implement
+      this.verifyTargetStillValid(target, attempt.input.edit)
+      await verifyPinnedCheckout(target.checkout)
 
-    const probe = await probeDsh(this.store.directory, { selectedModel: attempt.model })
-    if (!probe.status.available || probe.runtimeIdentity !== attempt.runtimeIdentity) {
-      throw new WorkbenchError('CONCURRENT_CHANGE', 'DSH 运行时配置已变化，请重新预览本轮请求。', 409)
-    }
+      const probe = await probeDsh(this.store.directory, { selectedModel: attempt.model })
+      if (!probe.status.available || probe.runtimeIdentity !== attempt.runtimeIdentity) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', 'DSH 运行时配置已变化，请重新预览本轮请求。', 409)
+      }
 
-    const candidate = this.store.extensionById(DELIVERY_CANDIDATE_KIND, scope.candidateKey) as DeliveryCandidate | null
-    if (attempt.input.role === 'implement' && attempt.input.edit && (!candidate || !existsSync(candidate.worktree))) {
-      throw new WorkbenchError('CONFLICT', '隔离工作树不存在，请先创建候选工作区。', 409)
-    }
+      const candidate = this.store.extensionById(DELIVERY_CANDIDATE_KIND, scope.candidateKey) as DeliveryCandidate | null
+      if (attempt.input.role === 'implement' && attempt.input.edit && (!candidate || !existsSync(candidate.worktree))) {
+        throw new WorkbenchError('CONFLICT', '隔离工作树不存在，请先创建候选工作区。', 409)
+      }
 
-    const jobId = newId()
-    const now = new Date().toISOString()
-    const job: ModelRow = {
-      id: jobId,
-      agentSpecId: task.source.specId,
-      agentHost: 'dsh',
-      agentSelection: {
-        deliveryId: task.id,
-        deliveryRoundId: attempt.id,
-        provider: attempt.model?.provider ?? 'deepseek-official',
-        model: attempt.model?.id ?? 'deepseek-v4-flash',
-        ...(attempt.thinkingLevel ? { thinkingLevel: attempt.thinkingLevel } : {}),
-        runtimeIdentity: attempt.runtimeIdentity,
-      },
-      agentStartedAt: null,
-      kind: 'botDeliveryRound',
-      title: `Bot 交付 · ${attempt.input.role === 'review' ? '只读核对' : '隔离实现'} · ${task.source.title}`,
-      status: 'preparing',
-      requestId: rid,
-      roots: [target.checkout.rootPath],
-      createdAt: now,
-      updatedAt: now,
-      result: null,
-      error: null,
-    }
-
-    attempt.jobId = jobId
-    task.status = 'running'
-    task.version += 1
-    task.updatedAt = now
-
-    this.store.commitEffects({
-      records: [
-        { kind: 'job', id: jobId, payload: encodeDshRecord('job', job) },
-        { kind: DELIVERY_TASK_KIND, id: task.id, payload: task as ModelRow },
-      ],
-      events: [
-        {
-          jobId,
-          kind: 'agentDispatching',
-          payload: {
-            host: 'dsh',
-            role: attempt.input.role,
-            edit: attempt.input.edit,
-            deliveryId: task.id,
-            deliveryRoundId: attempt.id,
-          },
-          createdAt: now,
+      const jobId = newId()
+      const now = new Date().toISOString()
+      const job: ModelRow = {
+        id: jobId,
+        agentSpecId: task.source.specId,
+        agentHost: 'dsh',
+        agentSelection: {
+          deliveryId: task.id,
+          deliveryRoundId: attempt.id,
+          provider: attempt.model?.provider ?? 'deepseek-official',
+          model: attempt.model?.id ?? 'deepseek-v4-flash',
+          ...(attempt.thinkingLevel ? { thinkingLevel: attempt.thinkingLevel } : {}),
+          runtimeIdentity: attempt.runtimeIdentity,
         },
-      ],
-    })
+        agentStartedAt: null,
+        kind: 'botDeliveryRound',
+        title: `Bot 交付 · ${attempt.input.role === 'review' ? '只读核对' : '隔离实现'} · ${task.source.title}`,
+        status: 'preparing',
+        requestId: rid,
+        roots: [target.checkout.rootPath],
+        createdAt: now,
+        updatedAt: now,
+        result: null,
+        error: null,
+      }
 
-    const controller = new AbortController()
-    const done = this.executeAttempt(task.id, attempt.id, jobId, controller.signal).catch(() => {
-      // executeAttempt handles error settlement and cleanup internally.
-    })
-    this.activeRuns.set(jobId, { deliveryId: task.id, jobId, controller, done })
-    done.finally(() => {
-      if (this.activeRuns.get(jobId)?.done === done) this.activeRuns.delete(jobId)
-    })
+      attempt.jobId = jobId
+      task.status = 'running'
+      task.version += 1
+      task.updatedAt = now
 
-    return { jobId }
+      this.store.commitEffects({
+        records: [
+          { kind: 'job', id: jobId, payload: encodeDshRecord('job', job) },
+          { kind: DELIVERY_TASK_KIND, id: task.id, payload: task as ModelRow },
+        ],
+        events: [
+          {
+            jobId,
+            kind: 'agentDispatching',
+            payload: {
+              host: 'dsh',
+              role: attempt.input.role,
+              edit: attempt.input.edit,
+              deliveryId: task.id,
+              deliveryRoundId: attempt.id,
+            },
+            createdAt: now,
+          },
+        ],
+      })
+
+      const controller = new AbortController()
+      const done = this.executeAttempt(task.id, attempt.id, jobId, controller.signal, writeClaim).catch(() => {
+        // executeAttempt handles error settlement and cleanup internally.
+      })
+      this.activeRuns.set(jobId, { deliveryId: task.id, jobId, controller, done })
+      done.finally(() => {
+        if (this.activeRuns.get(jobId)?.done === done) this.activeRuns.delete(jobId)
+      })
+
+      return { jobId }
+    } catch (error) {
+      writeClaim?.release()
+      throw error
+    }
   }
 
   /** Reconcile or request stop on a prepared/running delivery request. */
@@ -1917,14 +1968,21 @@ export class BotDeliveryService {
     attemptId: string,
     jobId: string,
     signal: AbortSignal,
+    writeClaim?: { release: () => void } | null,
   ): Promise<void> {
     const task = this.loadTask(deliveryId)
     const attempt = task.attempts.find(a => a.id === attemptId)
-    if (!attempt) return
+    if (!attempt) {
+      writeClaim?.release()
+      return
+    }
     const scope = task.scopes.find(s => s.revision === attempt.revision) ?? currentScope(task)
     const target = attempt.input.role === 'review' && scope.review ? scope.review : scope.implement
     const candidate = this.store.extensionById(DELIVERY_CANDIDATE_KIND, scope.candidateKey) as DeliveryCandidate | null
-    if (attempt.input.role === 'implement' && attempt.input.edit && !candidate) return
+    if (attempt.input.role === 'implement' && attempt.input.edit && !candidate) {
+      writeClaim?.release()
+      return
+    }
 
     let editServer: EditServerHandle | undefined
     const privateCwd = join(
@@ -2082,6 +2140,7 @@ export class BotDeliveryService {
     } finally {
       await editServer?.close()
       rmSync(privateCwd, { recursive: true, force: true })
+      writeClaim?.release()
     }
 
     if (this.closing) return

@@ -26,8 +26,14 @@ interface EditableVerifier {
   defaultTimeoutSeconds: number
   expectedArtifactPathsText: string
   readOnlyCacheDirsText: string
-  filter?: VerifierSpecInput['filter']
-  extraEnv?: Record<string, string>
+  filterMode: 'none' | 'file' | 'pattern'
+  filterPrefixArgsText: string
+  filterSeparator: 'none' | '--'
+  filterAllowedDirsText: string
+  filterAllowedExtensionsText: string
+  filterFlag: string
+  filterMaxLength: number
+  extraEnvText: string
 }
 
 const capability = shallowRef<VerifierCapabilityResult>()
@@ -40,6 +46,7 @@ const notice = shallowRef('')
 let abortCtrl: AbortController | undefined
 
 function toEditable(spec: StoredVerifierSpec): EditableVerifier {
+  const filter = spec.filter
   return {
     id: spec.id,
     name: spec.name,
@@ -48,9 +55,32 @@ function toEditable(spec: StoredVerifierSpec): EditableVerifier {
     defaultTimeoutSeconds: Math.round(spec.defaultTimeoutMs / 1000),
     expectedArtifactPathsText: spec.expectedArtifactPaths.join('\n'),
     readOnlyCacheDirsText: spec.readOnlyCacheDirs.join('\n'),
-    filter: spec.filter,
-    extraEnv: spec.extraEnv,
+    filterMode: filter?.mode ?? 'none',
+    filterPrefixArgsText: filter?.mode === 'file' ? (filter.prefixArgs ?? []).join('\n') : '',
+    filterSeparator: filter?.mode === 'file' ? (filter.separator ?? 'none') : 'none',
+    filterAllowedDirsText: filter?.mode === 'file' ? (filter.allowedDirs ?? []).join('\n') : '',
+    filterAllowedExtensionsText: filter?.mode === 'file' ? (filter.allowedExtensions ?? []).join('\n') : '',
+    filterFlag: filter?.mode === 'pattern' ? filter.flag : '-k',
+    filterMaxLength: filter?.mode === 'pattern' ? (filter.maxLength ?? 128) : 128,
+    extraEnvText: Object.entries(spec.extraEnv ?? {}).map(([k, v]) => `${k}=${v}`).join('\n'),
   }
+}
+
+function parseExtraEnv(text: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const line of text.split(/\r?\n/).map(l => l.trim()).filter(Boolean)) {
+    const idx = line.indexOf('=')
+    if (idx <= 0) {
+      throw new Error(`环境变量格式须为 KEY=VALUE：${line}`)
+    }
+    const key = line.slice(0, idx).trim()
+    const val = line.slice(idx + 1)
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      throw new Error(`环境变量键名非法：${key}`)
+    }
+    out[key] = val
+  }
+  return out
 }
 
 function splitLines(text: string): string[] {
@@ -88,6 +118,14 @@ function addRow() {
     defaultTimeoutSeconds: 120,
     expectedArtifactPathsText: '',
     readOnlyCacheDirsText: '',
+    filterMode: 'none',
+    filterPrefixArgsText: '',
+    filterSeparator: 'none',
+    filterAllowedDirsText: '',
+    filterAllowedExtensionsText: '',
+    filterFlag: '-k',
+    filterMaxLength: 128,
+    extraEnvText: '',
   })
 }
 
@@ -100,17 +138,35 @@ async function save() {
   error.value = ''
   notice.value = ''
   try {
-    const items: VerifierSpecInput[] = rows.value.map(row => ({
-      id: row.id.trim(),
-      name: row.name.trim(),
-      enabled: row.enabled,
-      command: splitLines(row.commandText),
-      ...(row.filter ? { filter: row.filter } : {}),
-      ...(row.extraEnv ? { extraEnv: row.extraEnv } : {}),
-      expectedArtifactPaths: splitLines(row.expectedArtifactPathsText),
-      readOnlyCacheDirs: splitLines(row.readOnlyCacheDirsText),
-      defaultTimeoutMs: Math.max(1_000, Math.min(30 * 60 * 1000, Math.round(row.defaultTimeoutSeconds * 1000))),
-    }))
+    const items: VerifierSpecInput[] = rows.value.map((row) => {
+      let filter: VerifierSpecInput['filter'] = { mode: 'none' }
+      if (row.filterMode === 'file') {
+        filter = {
+          mode: 'file',
+          prefixArgs: splitLines(row.filterPrefixArgsText),
+          separator: row.filterSeparator,
+          allowedDirs: splitLines(row.filterAllowedDirsText),
+          allowedExtensions: splitLines(row.filterAllowedExtensionsText),
+        }
+      } else if (row.filterMode === 'pattern') {
+        filter = {
+          mode: 'pattern',
+          flag: row.filterFlag.trim() || '-k',
+          maxLength: Math.max(8, Math.min(256, Math.round(row.filterMaxLength || 128))),
+        }
+      }
+      return {
+        id: row.id.trim(),
+        name: row.name.trim(),
+        enabled: row.enabled,
+        command: splitLines(row.commandText),
+        filter,
+        extraEnv: parseExtraEnv(row.extraEnvText),
+        expectedArtifactPaths: splitLines(row.expectedArtifactPathsText),
+        readOnlyCacheDirs: splitLines(row.readOnlyCacheDirsText),
+        defaultTimeoutMs: Math.max(1_000, Math.min(30 * 60 * 1000, Math.round(row.defaultTimeoutSeconds * 1000))),
+      }
+    })
     const saved = await saveProjectVerifiers(props.projectId, version.value, items)
     version.value = saved.version
     rows.value = saved.items.map(toEditable)
@@ -210,6 +266,57 @@ onUnmounted(() => abortCtrl?.abort())
           <label class="grid gap-1 text-sm">
             <span>只读依赖缓存目录（可选，每行一个绝对路径，禁止宿主敏感目录）</span>
             <textarea v-model="row.readOnlyCacheDirsText" rows="2" placeholder="例如 /Users/.../.m2/repository" class="rounded border bg-background px-2.5 py-1.5 font-mono text-xs" />
+          </label>
+        </div>
+        <div class="grid gap-3 md:grid-cols-2">
+          <div class="space-y-2 rounded border p-2.5 text-sm">
+            <label class="grid gap-1">
+              <span>结构化目标筛选策略（Filter）</span>
+              <select v-model="row.filterMode" class="rounded border bg-background px-2.5 py-1.5 text-sm">
+                <option value="none">none（禁止按参数过滤，仅运行全量）</option>
+                <option value="file">file（白名单测试文件列表）</option>
+                <option value="pattern">pattern（受限名称模式 flag）</option>
+              </select>
+            </label>
+            <template v-if="row.filterMode === 'file'">
+              <div class="grid gap-2 sm:grid-cols-2">
+                <label class="grid gap-1 text-xs">
+                  <span>前缀参数（每行一个，如 --testNamePattern 前导参数）</span>
+                  <textarea v-model="row.filterPrefixArgsText" rows="2" class="rounded border bg-background px-2 py-1 font-mono" />
+                </label>
+                <label class="grid gap-1 text-xs">
+                  <span>参数分隔符</span>
+                  <select v-model="row.filterSeparator" class="rounded border bg-background px-2 py-1">
+                    <option value="none">none</option>
+                    <option value="--">--</option>
+                  </select>
+                </label>
+                <label class="grid gap-1 text-xs">
+                  <span>允许目录前缀（每行一个相对路径）</span>
+                  <textarea v-model="row.filterAllowedDirsText" rows="2" placeholder="test/" class="rounded border bg-background px-2 py-1 font-mono" />
+                </label>
+                <label class="grid gap-1 text-xs">
+                  <span>允许文件后缀（每行一个，如 .test.ts）</span>
+                  <textarea v-model="row.filterAllowedExtensionsText" rows="2" placeholder=".test.ts" class="rounded border bg-background px-2 py-1 font-mono" />
+                </label>
+              </div>
+            </template>
+            <template v-else-if="row.filterMode === 'pattern'">
+              <div class="grid gap-2 sm:grid-cols-2">
+                <label class="grid gap-1 text-xs">
+                  <span>筛选参数 Flag（如 -Dtest= 或 -k）</span>
+                  <input v-model="row.filterFlag" required maxlength="64" class="rounded border bg-background px-2 py-1 font-mono" />
+                </label>
+                <label class="grid gap-1 text-xs">
+                  <span>Pattern 最大长度</span>
+                  <input v-model.number="row.filterMaxLength" type="number" min="8" max="256" class="rounded border bg-background px-2 py-1" />
+                </label>
+              </div>
+            </template>
+          </div>
+          <label class="grid gap-1 text-sm">
+            <span>非敏感额外环境变量（可选，每行 KEY=VALUE，禁止 TOKEN/SECRET/KEY/HOME/PATH）</span>
+            <textarea v-model="row.extraEnvText" rows="4" placeholder="MAVEN_OPTS=-DskipTests=false" class="rounded border bg-background px-2.5 py-1.5 font-mono text-xs" />
           </label>
         </div>
       </article>
