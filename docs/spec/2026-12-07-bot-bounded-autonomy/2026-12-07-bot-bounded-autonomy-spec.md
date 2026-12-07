@@ -290,7 +290,7 @@ stateDiagram-v2
 - **实测时间与环境**：2026-12-07 · macOS 27.2.1（Build `26B131`，Darwin `27.2.0` ARM64 / Apple 芯片）· Node.js `v24.22.2` · `dsh@8b7329d` + `bot-mandate.ts` 补跑去重修复；对应双主入口候选包 `dist/electron-candidate-20261207-1707`（Electron 桌面）与 `dist/dsh-plugin-20261207-1707`（`dsh-plugin-yss-workbench-0.1.33.tgz`，DSH 插件）。
 - **实测方式与隔离范围**：全部 17 项均在独立临时数据目录与真实临时 Git 仓库/Worktree 中执行，未改动现役用户数据目录。受控验证运行器使用真实 macOS `sandbox-exec`（Seatbelt）沙箱（`probeScopedVerifierCapability` 返回 `ready: true`、`missingCapabilities: []`）；双主入口协同与冷重启使用真实 `workbench-node` HTTP 服务、`/api/dsh-view/grant` + `/api/dsh-view/open`（`readOnly: false` 交互式 DSH 插件会话）、Electron 桌面会话与真实 `workbench-node/dist/cli.js` 只读查询及取件命令。
 - **实测发现并同步修复的缺陷**：AC-02 首跑发现 `workbench-node/src/bot-mandate.ts` 在必跑验证项已针对当前候选工作树摘要失败时仍执行同轮补跑，导致 `sameErrorThreshold = 2` 在第 1 轮误触同错熔断；已修复为跳过已在当前工作树失败的必跑项并直接回喂下一自驱子轮，复测全部通过且 `workbench-node`（`typecheck`、`check:arch`）与 `plugins/dsh-workbench`（`typecheck`）零违规。
-- **未覆盖边界说明**：为确定性复现越界、熔断、早退、副作用、提示注入与鉴权撤销反例，本轮实测中 Bot 模型子轮、跨仓核对执行器与远端 MR/CI 响应采用可控注入桩；真实外部 LLM 在线模型调用、真实远端 GitLab/GitHub 联网拉取以及 Electron / DSH 桌面窗口的人工视觉点击操作尚未在本次自动化实测中执行。
+- **未覆盖边界说明**：为确定性复现越界、熔断、早退、副作用、提示注入与鉴权撤销反例，上述 AC-01～AC-17 自动化实测中 Bot 模型子轮、跨仓核对执行器与远端 MR/CI 响应采用可控注入桩；后续已补做**零注入桩的真实外部 LLM（Pi 运行时）、真实远端 GitHub 联网 L0 分诊及 Electron 桌面候选窗口点击与视觉验收**（见下节）。受当前本机环境所限，**真实远端 GitLab 联网拉取**（本机 `glab` 仅配置了未启动的 `http://gitlab.localhost:8929`）以及**正式签名版 DSH 宿主在线调用与 DSH 插件窗口视觉点击**（本机 `/Applications/DeepSeek Harness.app` 未通过正式 Apple OU 代码签名校验）仍待在具备对应环境时补测。
 
 | 编号 | 实测结论 | 关键观测证据 |
 | --- | --- | --- |
@@ -311,6 +311,17 @@ stateDiagram-v2
 | **AC-15** | 通过 | 签发前、队列出队前、挂起恢复前与触发受控验证前四处时点均在能力缺失时触发 Fail-Closed 阻断或挂起并列明缺失能力，历史只读查询不受影响。 |
 | **AC-16** | 通过 | 首版手工冻结与退回回执在升级后完整可读；退回后开启新修订默认回到只读 `draft` 起步，重签 Mandate 达标冻结后旧退回回执与旧冻结差异完整保留在历史中。 |
 | **AC-17** | 通过 | macOS ARM64 端到端闭环通过：签发 `Mandate v1`（含预批准链式核对）→ 2 轮受控编辑与真实 Seatbelt 单测自修 → 自动冻结与跨仓只读核对归档 → 原 Spec 确认核对并提交唯一人工验收回执 → 绑定 MR 执行 L0 分诊 → 服务冷重启后 Electron、DSH 插件与 CLI 三端交叉读回完全一致，两份主 Git 检出零漂移。 |
+
+### 真实外部 LLM、GitHub 联网与 Electron 桌面视觉补测（2026-12-07）
+
+在独立临时数据目录与隔离 Git 仓执行（零注入桩，完成后已清理临时目录），对应候选包 `dist/electron-candidate-20261207-1707/mac-arm64/yss-workbench.app`：
+
+| 补测项 | 实测结论 | 关键观测证据 |
+| --- | --- | --- |
+| **真实外部 LLM 有界自驱 + 受控验证闭环** | 通过 | 真实 `workbench-node` + Pi 运行时（`openai/gpt-6.2-sol`，`sandboxReady=true`）+ 真实 macOS Seatbelt 沙箱运行器。签发 `Mandate v1`（写入白名单 `src/math.mjs`，必跑单测 `unit-math`）后，LLM 在 1 轮（活跃耗时 `17.2s`，`stopReason=end_turn`）内自主定位并修复 `return a - b` → `return a + b`；Seatbelt 受控单测通过（`exitCode=0`、`durationMs=210`、`ALL_MATH_TESTS_PASSED`）；自动冻结转入 `ready_accept`，主 Git 检出零变动。 |
+| **真实远端 GitHub 联网 L0 只读分诊** | 通过 | 真实 `gh` 联网拉取：① 绑定已合入 PR `github.com/iloveZzz/yss-cli#42` 返回 `lastMrStatus=merged`、不新建活跃项并停止轮询（符合 AC-11）；② 绑定开放 PR `github.com/iloveZzz/create-yss-spec#23`（`useLlm=true`，耗时 `8.9s`）拉回 6 条真实失败 GitHub Actions 检查，因摘要/日志为空（`logAccessible=false`）严格 Fail-Closed 全部判为 `insufficient_info`，无写入草稿、零远端写操作、零候选写盘。 |
+| **Electron 桌面候选视觉与点击验收** | 通过 | 以隔离 `--user-data-dir` 与 `--data-dir` 启动 `yss-workbench.app`，依次点击「工作台 → Bot 工作区 → 工程任务 → 交付详情」，控制台错误与未捕获异常为 0；核验 `Mandate 版本链`（`v1 · 待人工验收`、宿主 `pi`、`1 / 3 轮 · 17s / 240s`）、点击「查看原生输出」正常展示 `ALL_MATH_TESTS_PASSED`、`L0 只读 MR / CI 分诊` 正确渲染 `ilovezzz/create-yss-spec #23` 与 6 条 `信息不足待核实` 不可信只读卡片，展开「当前冻结差异 · 修改 · src/math.mjs」与「AC-01 · 通过」交互正常。 |
+| **仍未覆盖的外部条件** | 待补测 | ① 真实远端 GitLab 实例联网拉取（本机 `glab` 仅配置未启动的 `http://gitlab.localhost:8929`）；② 正式签名版 DSH 宿主在线模型调用与 DSH 插件桌面窗口点击验收（本机 `/Applications/DeepSeek Harness.app` 未通过正式 Apple OU 代码签名校验）。 |
 
 ## 交付范围与下游衔接
 
