@@ -39,7 +39,11 @@ export function registerMandateAndQueueRoutes(app: Express, ctx: ServerContext):
       typeof request.query.projectCanonicalKey === 'string' && request.query.projectCanonicalKey
         ? request.query.projectCanonicalKey
         : undefined
-    response.json(ctx.queue.list({ includeTerminal, projectCanonicalKey }))
+    const requestId =
+      typeof request.query.requestId === 'string' && request.query.requestId
+        ? request.query.requestId
+        : undefined
+    response.json(ctx.queue.list({ includeTerminal, projectCanonicalKey, requestId }))
   })
   app.put('/api/queue/settings', (request, response) => {
     response.json(ctx.queue.updateSettings(request.body))
@@ -47,7 +51,7 @@ export function registerMandateAndQueueRoutes(app: Express, ctx: ServerContext):
   app.post('/api/queue/:id/verify-closure', ctx.localRead(async (request) => {
     return await ctx.queue.verifyClosure(request.params.id, request.body)
   }))
-  app.post('/api/queue/:id/command', (request, response) => {
-    response.json(ctx.queue.command(request.params.id, request.body))
-  })
+  app.post('/api/queue/:id/command', ctx.localRead(async (request) => {
+    return await ctx.queue.command(request.params.id, request.body)
+  }))
 }

@@ -9,16 +9,18 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
 import {
@@ -50,7 +52,7 @@ const VERIFIER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const SAFE_PATTERN_RE = /^[A-Za-z0-9_.:/@ -]{1,128}$/
 const SHELL_META_RE = /[;|&$`()<>\\\r\n\0"']/
 const SENSITIVE_ENV_KEY_RE =
-  /(?:TOKEN|SECRET|KEY|PASSWORD|PASSWD|AUTH|COOKIE|CREDENTIAL|PRIVATE|CERT|DSH_|YSS_|GH_|GITHUB_|GLAB_|GITLAB_|NPM_|AWS_|AZURE_|GCP_|GOOGLE_|OPENAI_|ANTHROPIC_|DEEPSEEK_)/i
+  /(?:TOKEN|SECRET|KEY|PASSWORD|PASSWD|AUTH|COOKIE|CREDENTIAL|PRIVATE|CERT|DSH_|YSS_|GH_|GITHUB_|GLAB_|GITLAB_|NPM_|AWS_|AZURE_|GCP_|GOOGLE_|OPENAI_|ANTHROPIC_|DEEPSEEK_|^(?:HOME|TMPDIR|PATH|NODE_OPTIONS|BASH_ENV|ENV|IFS|GIT_TERMINAL_PROMPT|GIT_SSH_COMMAND|GIT_ASKPASS)$|^DYLD_|^LD_)/i
 
 const FORBIDDEN_CACHE_SEGMENTS = new Set([
   '.ssh',
@@ -60,7 +62,27 @@ const FORBIDDEN_CACHE_SEGMENTS = new Set([
   '.dsh',
   '.yss',
   '.git',
+  '.docker',
+  '.kube',
+  '.pi',
   'keychains',
+])
+
+const FORBIDDEN_ARTIFACT_ROOTS = new Set([
+  'src',
+  'lib',
+  'app',
+  'packages',
+  'server',
+  'client',
+  'ui',
+  'cmd',
+  'internal',
+  'pkg',
+  'test',
+  'tests',
+  'spec',
+  'docs',
 ])
 
 const FORBIDDEN_CACHE_BASENAMES = new Set([
@@ -188,6 +210,7 @@ interface SnapshotEntry {
   mode: number
   size: number
   isSymlink: boolean
+  symlinkTarget?: string
 }
 
 function canonicalExistingPath(raw: string): string {
@@ -227,9 +250,23 @@ export function validateReadOnlyCacheDir(rawDir: string, mainCheckoutRoot: strin
       throw new WorkbenchError('UNSAFE_PATH', `依赖缓存目录包含禁止挂载的凭据或敏感路径：${rawDir}`)
     }
   }
-  // Reject ~/.m2 root directly so ~/.m2/settings.xml is never exposed alongside ~/.m2/repository.
-  if (realDir === join(homeReal, '.m2') || realDir === join(homeReal, '.npm') || realDir === join(homeReal, 'Library')) {
-    throw new WorkbenchError('UNSAFE_PATH', `请仅挂载纯制品子目录（如 ~/.m2/repository），禁止挂载含认证文件的父目录：${rawDir}`)
+  // Reject broad parent dirs that contain plaintext credentials alongside caches.
+  const forbiddenParentDirs = [
+    join(homeReal, '.m2'),
+    join(homeReal, '.npm'),
+    join(homeReal, '.gradle'),
+    join(homeReal, '.cargo'),
+    join(homeReal, '.docker'),
+    join(homeReal, '.kube'),
+    join(homeReal, '.pi'),
+    join(homeReal, 'Library'),
+    join(homeReal, 'Library', 'Application Support'),
+  ]
+  if (
+    forbiddenParentDirs.includes(realDir) ||
+    inside(join(homeReal, 'Library', 'Application Support'), realDir)
+  ) {
+    throw new WorkbenchError('UNSAFE_PATH', `请仅挂载纯制品子目录（如 ~/.m2/repository），禁止挂载含认证文件或工作台数据的父目录：${rawDir}`)
   }
   return realDir
 }
@@ -250,6 +287,12 @@ export function normalizeVerifierSpec(input: unknown, mainCheckoutRoot: string):
     throw new WorkbenchError('INVALID_INPUT', `验证命令必须使用绝对路径或工作区相对可执行路径（如 ./mvnw）：${executable}`)
   }
   const expectedArtifactPaths = [...new Set(parsed.expectedArtifactPaths.map(normalizeRelativePath))].sort()
+  for (const artifactPath of expectedArtifactPaths) {
+    const topSeg = artifactPath.split('/')[0]?.toLowerCase() ?? ''
+    if (FORBIDDEN_ARTIFACT_ROOTS.has(topSeg) && !artifactPath.includes('/')) {
+      throw new WorkbenchError('UNSAFE_PATH', `禁止将业务源码或文档根目录声明为验证缓存产物路径：${artifactPath}`)
+    }
+  }
   const readOnlyCacheDirs = [...new Set(parsed.readOnlyCacheDirs.map(dir => validateReadOnlyCacheDir(dir, mainCheckoutRoot)))].sort()
   const filter =
     parsed.filter.mode === 'file'
@@ -311,8 +354,13 @@ export function validateVerifierFilterTarget(
     } catch {
       throw new WorkbenchError('NOT_FOUND', `候选工作区中不存在目标测试文件：${rel}`, 404)
     }
-    if (st.isSymbolicLink() || !st.isFile() || !inside(realRoot, realpathSync(abs))) {
+    const realAbs = realpathSync(abs)
+    if (st.isSymbolicLink() || !st.isFile() || !inside(realRoot, realAbs)) {
       throw new WorkbenchError('UNSAFE_PATH', `目标测试文件不是候选工作区内的合法普通文件：${rel}`)
+    }
+    const realRel = relative(realRoot, realAbs).replace(/\\/g, '/')
+    if (verifier.filter.allowedDirs.length > 0 && !matchesPathPrefix(realRel, verifier.filter.allowedDirs)) {
+      throw new WorkbenchError('UNSAFE_PATH', `测试文件解析后的真实路径超出允许目录范围：${realRel}`)
     }
     const args = [...verifier.filter.prefixArgs]
     if (verifier.filter.separator === '--') args.push('--')
@@ -385,6 +433,7 @@ function collectSafeRuntimeDirs(executableReal: string, extraDirs: readonly stri
 /** Build a macOS deny-default Seatbelt SBPL policy with dual credential isolation and zero outbound network. */
 export function buildVerifierSeatbeltPolicy(params: {
   worktreeReal: string
+  candidateProjectReal?: string
   ephemeralHomeReal: string
   ephemeralTmpReal: string
   mainCheckoutReal: string
@@ -393,23 +442,31 @@ export function buildVerifierSeatbeltPolicy(params: {
   runtimeToolDirs: readonly string[]
 }): { policy: string, defines: string[] } {
   const homeReal = canonicalExistingPath(homedir())
+  const writableRoot = params.candidateProjectReal ?? params.worktreeReal
   const defines: string[] = [
-    '-D', `WORKTREE=${params.worktreeReal}`,
+    '-D', `WORKTREE=${writableRoot}`,
+    '-D', `WORKTREE_GIT_POINTER=${join(params.worktreeReal, '.git')}`,
     '-D', `EPHEMERAL_HOME=${params.ephemeralHomeReal}`,
     '-D', `EPHEMERAL_TMP=${params.ephemeralTmpReal}`,
     '-D', `MAIN_CHECKOUT=${params.mainCheckoutReal}`,
     '-D', `COMMON_GIT_DIR=${params.commonGitDirReal}`,
     '-D', `HOST_SSH=${join(homeReal, '.ssh')}`,
     '-D', `HOST_KEYCHAINS=${join(homeReal, 'Library', 'Keychains')}`,
+    '-D', `HOST_APP_SUPPORT=${join(homeReal, 'Library', 'Application Support')}`,
     '-D', `HOST_AWS=${join(homeReal, '.aws')}`,
     '-D', `HOST_GNUPG=${join(homeReal, '.gnupg')}`,
     '-D', `HOST_CONFIG=${join(homeReal, '.config')}`,
+    '-D', `HOST_DOCKER=${join(homeReal, '.docker')}`,
+    '-D', `HOST_KUBE=${join(homeReal, '.kube')}`,
+    '-D', `HOST_PI=${join(homeReal, '.pi')}`,
     '-D', `HOST_NPMRC=${join(homeReal, '.npmrc')}`,
     '-D', `HOST_PYPIRC=${join(homeReal, '.pypirc')}`,
     '-D', `HOST_NETRC=${join(homeReal, '.netrc')}`,
     '-D', `HOST_GITCONFIG=${join(homeReal, '.gitconfig')}`,
     '-D', `HOST_GIT_CREDENTIALS=${join(homeReal, '.git-credentials')}`,
     '-D', `HOST_M2_SETTINGS=${join(homeReal, '.m2', 'settings.xml')}`,
+    '-D', `HOST_GRADLE_PROPS=${join(homeReal, '.gradle', 'gradle.properties')}`,
+    '-D', `HOST_CARGO_CREDS=${join(homeReal, '.cargo', 'credentials.toml')}`,
   ]
 
   const extraReadRules: string[] = []
@@ -475,25 +532,35 @@ export function buildVerifierSeatbeltPolicy(params: {
     ')',
     // Explicit hard denies placed last so they win over any broader subpath allow.
     '(deny file-read* file-write*',
+    '  (literal (param "WORKTREE_GIT_POINTER"))',
+    '  (subpath (param "WORKTREE_GIT_POINTER"))',
     '  (subpath (param "MAIN_CHECKOUT"))',
     '  (subpath (param "COMMON_GIT_DIR"))',
     '  (subpath (param "HOST_SSH"))',
     '  (subpath (param "HOST_KEYCHAINS"))',
+    '  (subpath (param "HOST_APP_SUPPORT"))',
     '  (subpath "/Library/Keychains")',
     '  (subpath (param "HOST_AWS"))',
     '  (subpath (param "HOST_GNUPG"))',
     '  (subpath (param "HOST_CONFIG"))',
+    '  (subpath (param "HOST_DOCKER"))',
+    '  (subpath (param "HOST_KUBE"))',
+    '  (subpath (param "HOST_PI"))',
     '  (literal (param "HOST_NPMRC"))',
     '  (literal (param "HOST_PYPIRC"))',
     '  (literal (param "HOST_NETRC"))',
     '  (literal (param "HOST_GITCONFIG"))',
     '  (literal (param "HOST_GIT_CREDENTIALS"))',
     '  (literal (param "HOST_M2_SETTINGS"))',
+    '  (literal (param "HOST_GRADLE_PROPS"))',
+    '  (literal (param "HOST_CARGO_CREDS"))',
     '  (regex #".*/\\.env($|\\..*)$")',
     '  (regex #".*/\\.npmrc$")',
     '  (regex #".*/\\.pypirc$")',
     '  (regex #".*/\\.netrc$")',
     '  (regex #".*/settings\\.xml$")',
+    '  (regex #".*/gradle\\.properties$")',
+    '  (regex #".*/credentials\\.toml$")',
     '  (regex #".*/\\.git-credentials$")',
     ')',
   ].join('\n')
@@ -529,12 +596,14 @@ function captureBusinessSnapshot(
       if (st.isDirectory()) {
         walk(abs, rel)
       } else if (st.isSymbolicLink()) {
+        const target = readlinkSync(abs)
         entries.set(rel, {
           relPath: rel,
-          digest: sha256(`symlink:${abs}`),
+          digest: sha256(`symlink:${target}`),
           mode: st.mode & 0o777,
           size: st.size,
           isSymlink: true,
+          symlinkTarget: target,
         })
       } else if (st.isFile()) {
         const bytes = readFileSync(abs)
@@ -631,7 +700,21 @@ async function rollbackSideEffects(params: {
         rmSync(abs, { force: true, recursive: true })
         continue
       }
-      if (params.backedUpPaths.has(v.path)) {
+      // Clear any conflicting directory or symlink placed at the target path before restoring.
+      if (existsSync(abs)) {
+        try {
+          const curSt = lstatSync(abs)
+          if (curSt.isDirectory() || curSt.isSymbolicLink() || beforeEntry.isSymlink) {
+            rmSync(abs, { force: true, recursive: true })
+          }
+        } catch {
+          rmSync(abs, { force: true, recursive: true })
+        }
+      }
+      if (beforeEntry.isSymlink && beforeEntry.symlinkTarget !== undefined) {
+        mkdirSync(dirname(abs), { recursive: true })
+        symlinkSync(beforeEntry.symlinkTarget, abs)
+      } else if (params.backedUpPaths.has(v.path)) {
         const backupPath = join(params.backupDir, v.path)
         const bytes = readFileSync(backupPath)
         writeAtomicBytes(abs, bytes, beforeEntry.mode)
@@ -830,7 +913,7 @@ export async function probeScopedVerifierCapability(options: { force?: boolean }
  * detect & automatically roll back any business source side effects, and persist an immutable native credential.
  */
 export async function runScopedVerifier(options: RunVerifierOptions): Promise<StoredVerifierCredential> {
-  const capability = await probeScopedVerifierCapability()
+  const capability = await probeScopedVerifierCapability({ force: true })
   if (!capability.ready) {
     throw new WorkbenchError(
       'NOT_READY',
@@ -844,31 +927,31 @@ export async function runScopedVerifier(options: RunVerifierOptions): Promise<St
     throw new WorkbenchError('CONFLICT', '候选工作区不存在，无法执行受控验证。', 409)
   }
 
-  // Validate filter argument before spawning anything.
+  // Validate filter argument before spawning anything (violations propagate to Mandate suspension).
   const filterArgs = validateVerifierFilterTarget(options.verifier, candidateProjectDir, options.filterTarget)
   const timeoutMs = Math.min(
     Math.max(options.timeoutMs ?? options.verifier.defaultTimeoutMs, MIN_TIMEOUT_MS),
     MAX_TIMEOUT_MS,
   )
 
-  // Re-validate cache dirs against main checkout right before run (Fail-Closed).
-  const safeCacheDirs = options.verifier.readOnlyCacheDirs.map(d =>
-    validateReadOnlyCacheDir(d, options.mainCheckoutRoot),
-  )
-
-  const preAudit = await inspectCandidateAudit(options.candidate, {
-    includePatch: false,
-    expectedArtifactPaths: options.verifier.expectedArtifactPaths,
-  })
-  const preSnap = captureBusinessSnapshot(candidateProjectDir, options.verifier.expectedArtifactPaths)
-
   const runId = newId()
   const startedAt = new Date().toISOString()
   const startedMs = Date.now()
 
-  // Resolve executable — missing command records an immutable runner_error credential (AC-04).
+  // Re-validate cache dirs, pre-audit, snapshot, and executable — infrastructure errors persist runner_error (AC-04).
+  let safeCacheDirs: string[]
+  let preAudit: Awaited<ReturnType<typeof inspectCandidateAudit>>
+  let preSnap: ReturnType<typeof captureBusinessSnapshot>
   let executableReal: string
   try {
+    safeCacheDirs = options.verifier.readOnlyCacheDirs.map(d =>
+      validateReadOnlyCacheDir(d, options.mainCheckoutRoot),
+    )
+    preAudit = await inspectCandidateAudit(options.candidate, {
+      includePatch: false,
+      expectedArtifactPaths: options.verifier.expectedArtifactPaths,
+    })
+    preSnap = captureBusinessSnapshot(candidateProjectDir, options.verifier.expectedArtifactPaths)
     executableReal = resolveExecutablePath(options.verifier.command[0], candidateProjectDir)
   } catch (error) {
     const finishedAt = new Date().toISOString()
@@ -877,8 +960,8 @@ export async function runScopedVerifier(options: RunVerifierOptions): Promise<St
       id: runId,
       argv: [...options.verifier.command, ...filterArgs],
       filterTarget: options.filterTarget?.trim() || null,
-      worktreeDigestBefore: preAudit.worktreeDigest,
-      worktreeDigestAfter: preAudit.worktreeDigest,
+      worktreeDigestBefore: 'unavailable',
+      worktreeDigestAfter: 'unavailable',
       startedAt,
       finishedAt,
       durationMs: Date.now() - startedMs,
@@ -904,14 +987,14 @@ export async function runScopedVerifier(options: RunVerifierOptions): Promise<St
   mkdirSync(backupDir, { recursive: true, mode: 0o700 })
 
   const backedUpPaths = new Set<string>()
-  for (const file of preAudit.diff.files) {
-    if (file.kind === 'removed') continue
-    const src = join(candidateProjectDir, file.path)
+  for (const [relPath, entry] of preSnap.entries) {
+    if (entry.isSymlink) continue
+    const src = join(candidateProjectDir, relPath)
     if (!existsSync(src)) continue
-    const dst = join(backupDir, file.path)
+    const dst = join(backupDir, relPath)
     mkdirSync(dirname(dst), { recursive: true })
     copyFileSync(src, dst)
-    backedUpPaths.add(file.path)
+    backedUpPaths.add(relPath)
   }
 
   const leaseId = `verifier-${runId}`
@@ -945,6 +1028,7 @@ export async function runScopedVerifier(options: RunVerifierOptions): Promise<St
     const runtimeToolDirs = collectSafeRuntimeDirs(executableReal, options.extraReadableToolDirs)
     const { policy, defines } = buildVerifierSeatbeltPolicy({
       worktreeReal,
+      candidateProjectReal,
       ephemeralHomeReal: realpathSync(ephemeralHome),
       ephemeralTmpReal: realpathSync(ephemeralTmp),
       mainCheckoutReal: realpathSync(options.mainCheckoutRoot),
@@ -954,6 +1038,7 @@ export async function runScopedVerifier(options: RunVerifierOptions): Promise<St
     })
 
     const cleanEnv: Record<string, string> = {
+      ...options.verifier.extraEnv,
       PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',
       HOME: realpathSync(ephemeralHome),
       TMPDIR: realpathSync(ephemeralTmp),
@@ -961,7 +1046,6 @@ export async function runScopedVerifier(options: RunVerifierOptions): Promise<St
       CI: 'true',
       NO_COLOR: '1',
       GIT_TERMINAL_PROMPT: '0',
-      ...options.verifier.extraEnv,
     }
 
     const child = spawn(DSH_SANDBOX_EXEC_PATH, [...defines, '-p', policy, ...argv], {
@@ -1010,9 +1094,18 @@ export async function runScopedVerifier(options: RunVerifierOptions): Promise<St
       }, timeoutMs)
 
       const onAbort = () => {
-        void killProcessGroupReliably(pgid).finally(done)
+        void killProcessGroupReliably(pgid).then((killed) => {
+          if (!killed) {
+            runnerErrorMessage = `受控验证中止后未能确认子进程组（pgid=${pgid}）完全回收。`
+          }
+          done()
+        })
       }
-      options.signal?.addEventListener('abort', onAbort, { once: true })
+      if (options.signal?.aborted) {
+        onAbort()
+      } else {
+        options.signal?.addEventListener('abort', onAbort, { once: true })
+      }
 
       child.once('error', (err) => {
         runnerErrorMessage = `受控验证隔离启动失败：${err.message}`
@@ -1031,8 +1124,11 @@ export async function runScopedVerifier(options: RunVerifierOptions): Promise<St
       })
     })
 
-    if (pgid > 0) {
+    const stillAlive = pgid > 0 && !(await killProcessGroupReliably(pgid, 0))
+    if (pgid > 0 && !stillAlive) {
       options.store.deleteExtension(ACTIVE_PROCESS_LEASE_KIND, leaseId)
+    } else if (stillAlive && !runnerErrorMessage) {
+      runnerErrorMessage = `受控验证结束后进程组（pgid=${pgid}）仍存活，已保留进程租约待核对。`
     }
 
     // Post-run side-effect detection & deterministic rollback (FR-03.3 / AC-06).

@@ -301,6 +301,7 @@ export interface EditServerHandle {
   token: string
   allowFileTools: boolean
   interactiveTools: boolean
+  verifierTools: boolean
   descriptor: () => Record<string, unknown>
   arm: () => void
   disarm: () => void
@@ -1608,11 +1609,29 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     }
 
     if (name === 'list_files') {
-      const files = listAllowedFiles(args.dir)
-      return mcpToolResult(files.length ? files.join('\n') : '(无匹配文件)')
+      try {
+        const files = listAllowedFiles(args.dir)
+        return mcpToolResult(files.length ? files.join('\n') : '(无匹配文件)')
+      } catch (error) {
+        if (error instanceof WorkbenchError && error.code === 'UNSAFE_PATH') {
+          await options.onBoundaryViolation?.({ kind: 'read', path: String(args.dir ?? ''), reason: error.message })
+          return mcpToolResult(error.message, true)
+        }
+        throw error
+      }
     }
 
-    const relPath = normalizeRelativePath(args.path)
+    let relPath: string
+    try {
+      relPath = normalizeRelativePath(args.path)
+    } catch (error) {
+      if (error instanceof WorkbenchError && error.code === 'UNSAFE_PATH') {
+        const kind = name === 'read' ? 'read' : 'write'
+        await options.onBoundaryViolation?.({ kind, path: String(args.path ?? ''), reason: error.message })
+        return mcpToolResult(error.message, true)
+      }
+      throw error
+    }
 
     if (name === 'read') {
       if (!allowRead(relPath)) {
@@ -1620,7 +1639,16 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         await options.onBoundaryViolation?.({ kind: 'read', path: relPath, reason })
         return mcpToolResult(reason, true)
       }
-      const { absPath } = resolveWorkspaceTarget(realRoot, relPath)
+      let absPath: string
+      try {
+        absPath = resolveWorkspaceTarget(realRoot, relPath).absPath
+      } catch (error) {
+        if (error instanceof WorkbenchError && error.code === 'UNSAFE_PATH') {
+          await options.onBoundaryViolation?.({ kind: 'read', path: relPath, reason: error.message })
+          return mcpToolResult(error.message, true)
+        }
+        throw error
+      }
       const st = lstatSync(absPath)
       if (!st.isFile()) return mcpToolResult(`路径不是可读取文件：${relPath}`, true)
       if (st.size > MAX_EDIT_FILE_BYTES) return mcpToolResult(`文件过大（超过 512 KiB）：${relPath}`, true)
@@ -1644,7 +1672,16 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       return mcpToolResult(reason, true)
     }
 
-    const { absPath } = resolveWorkspaceTarget(realRoot, relPath)
+    let absPath: string
+    try {
+      absPath = resolveWorkspaceTarget(realRoot, relPath).absPath
+    } catch (error) {
+      if (error instanceof WorkbenchError && error.code === 'UNSAFE_PATH') {
+        await options.onBoundaryViolation?.({ kind: 'write', path: relPath, reason: error.message })
+        return mcpToolResult(error.message, true)
+      }
+      throw error
+    }
     let existed = false
     let prevBytes: Buffer | null = null
     let prevMode = 0o644
@@ -1924,6 +1961,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     token,
     allowFileTools,
     interactiveTools,
+    verifierTools: Boolean(options.onRunVerifier),
     descriptor: () => ({
       name: 'yss',
       type: 'http',

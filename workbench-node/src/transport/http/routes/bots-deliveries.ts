@@ -76,7 +76,8 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
     return result
   }))
   app.get('/api/bots/deliveries/:id/frozen/:version', (request, response) => {
-    response.json(ctx.delivery.frozen(request.params.id, request.params.version))
+    const requirePassed = request.query.requirePassed === '1'
+    response.json(ctx.delivery.frozen(request.params.id, request.params.version, { requirePassed }))
   })
   app.get('/api/bots/deliveries/:id/evidence/:evidenceId', (request, response) => {
     response.json(ctx.delivery.evidence(request.params.id, request.params.evidenceId))
@@ -114,6 +115,29 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
     if (revision !== ctx.store.revision()) ctx.bus.emit('mandate', { deliveryId: request.params.id })
     return result
   }))
+
+  // MR Triage routes (preserved from working tree)
+  app.get('/api/bots/deliveries/:id/triage', (request, response) => {
+    response.json(ctx.triage.getForDelivery(request.params.id))
+  })
+  app.post('/api/bots/deliveries/:id/triage/bind', ctx.localRead(async (request, signal) => {
+    return await ctx.triage.bind(request.params.id, request.body, signal)
+  }))
+  app.post('/api/bots/deliveries/:id/triage/unbind', (request, response) => {
+    response.json(ctx.triage.unbind(request.params.id, request.body))
+  })
+  app.post('/api/bots/deliveries/:id/triage/refresh', ctx.localRead(async (request, signal) => {
+    const useLlm = Boolean(
+      request.body && typeof request.body === 'object' && (request.body as Record<string, unknown>).useLlm === true,
+    )
+    return await ctx.triage.refresh(request.params.id, signal, { useLlm })
+  }))
+  app.post('/api/triage/items/:id/draft', (request, response) => {
+    response.json(ctx.triage.createDraftFromItem(request.params.id, request.body))
+  })
+  app.post('/api/triage/items/:id/ignore', (request, response) => {
+    response.json(ctx.triage.ignoreItem(request.params.id, request.body))
+  })
 
   app.get('/api/bots/deliveries/:id', (request, response) => {
     const specId = typeof request.query.specId === 'string' && request.query.specId ? request.query.specId : undefined

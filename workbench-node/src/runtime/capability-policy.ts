@@ -24,6 +24,7 @@ export const DELIVERY_PLATFORM_CAPABILITIES = [
   'scoped-verifier',
   'unified-queue',
   'bot-mandate',
+  'mr-triage',
 ] as const
 
 export type WorkbenchCapability =

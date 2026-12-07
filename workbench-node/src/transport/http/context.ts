@@ -12,6 +12,7 @@ import type { LocalBots } from '../../local-bots.js'
 import type { LocalDrafts } from '../../local-drafts.js'
 import type { LocalExternal } from '../../local-external.js'
 import type { LocalRunActivities } from '../../local-run-activities.js'
+import type { MrTriageService } from '../../mr-triage.js'
 import type { SessionInfo } from '../../protocol.js'
 import type { CapabilityPolicy } from '../../runtime/capability-policy.js'
 import type { DomainEventBus } from '../../runtime/event-bus.js'
@@ -62,6 +63,7 @@ export interface ServerContext {
   readonly verifiers: ScopedVerifierService
   readonly queue: UnifiedQueueService
   readonly mandates: BotMandateService
+  readonly triage: MrTriageService
   readonly runActivity: LocalRunActivities
   readonly views: WorkbenchViews
   readonly bus: DomainEventBus

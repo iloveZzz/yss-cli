@@ -13,6 +13,7 @@ import { provideProjectDetailWorkbench } from '@/hooks/useProjectDetailWorkbench
 import { useDshPageActions } from '@/hooks/useDshPageActions'
 import ProjectForm from '@/views/Projects/components/ProjectForm.vue'
 import ProjectSpecs from './components/ProjectSpecs.vue'
+import ProjectVerifiersPanel from './components/ProjectVerifiersPanel.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -43,6 +44,7 @@ function editProject() { edit.value = true }
 const sections = [
   { value: 'specs', label: 'Spec 与文件' },
   { value: 'maintenance', label: '工程维护' },
+  { value: 'verifiers', label: '受控验证器' },
   { value: 'external', label: '研发关联' }
 ] as const
 type Section = typeof sections[number]['value']
@@ -146,6 +148,13 @@ const pageActionsInToolbar = useDshPageActions(() => {
       </TabsContent>
       <TabsContent value="maintenance" class="min-w-0">
         <EngineeringPanel v-if="visited.has('maintenance')" :root-path="project.record.rootPath" />
+      </TabsContent>
+      <TabsContent value="verifiers" class="min-w-0">
+        <ProjectVerifiersPanel
+          v-if="visited.has('verifiers')"
+          :project-id="project.record.id"
+          :active="section === 'verifiers'"
+        />
       </TabsContent>
       <TabsContent value="external" class="min-w-0">
         <ExternalLinks v-if="visited.has('external')" :project-id="project.record.id" :active="section === 'external'" />

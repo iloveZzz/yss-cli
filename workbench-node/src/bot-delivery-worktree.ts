@@ -355,7 +355,7 @@ export async function listCandidateInventory(
 /** Collect bounded file changes and unified patch diff from the candidate worktree against `baseHead`. */
 export async function inspectCandidateChanges(
   candidate: Pick<DeliveryCandidate, 'worktree' | 'prefix' | 'baseHead'>,
-  options: { includePatch?: boolean } = {},
+  options: { includePatch?: boolean, expectedArtifactPaths?: readonly string[] } = {},
 ): Promise<CandidateDiffSummary> {
   const head = (await runGit(candidate.worktree, ['rev-parse', 'HEAD'])).stdout.toString('utf8').trim()
   const pathSpec = candidate.prefix ? ['--', candidate.prefix] : []
@@ -436,7 +436,10 @@ export async function inspectCandidateChanges(
     })
   }
 
-  const allFiles = Array.from(filesMap.values()).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  const expectedArtifacts = options.expectedArtifactPaths ?? []
+  const allFiles = Array.from(filesMap.values())
+    .filter(file => expectedArtifacts.length === 0 || !matchesPathPrefix(file.path, expectedArtifacts))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   const baseModes = new Map<string, number>()
   try {
     const lsTree = (await runGit(candidate.worktree, ['ls-tree', '-r', '-z', candidate.baseHead, ...pathSpec])).stdout.toString('utf8')
@@ -477,8 +480,15 @@ export async function inspectCandidateChanges(
   if (options.includePatch !== false) {
     const chunks: string[] = []
     let bytes = 0
+    const excludePathSpecs = expectedArtifacts.map(p => `:(exclude)${toGitRelativePath(candidate.prefix, p)}`)
+    const diffPathSpecs =
+      candidate.prefix
+        ? ['--', candidate.prefix, ...excludePathSpecs]
+        : excludePathSpecs.length > 0
+          ? ['--', '.', ...excludePathSpecs]
+          : []
     const trackedDiff = (
-      await runGit(candidate.worktree, ['diff', '--no-color', '--unified=3', candidate.baseHead, ...pathSpec])
+      await runGit(candidate.worktree, ['diff', '--no-color', '--unified=3', candidate.baseHead, ...diffPathSpecs])
     ).stdout
     if (trackedDiff.length > MAX_WORKTREE_DIFF_BYTES) {
       chunks.push(trackedDiff.subarray(0, MAX_WORKTREE_DIFF_BYTES).toString('utf8'))
@@ -584,13 +594,10 @@ export async function inspectCandidateAudit(
 ): Promise<CandidateAuditResult> {
   const expectedArtifacts = options.expectedArtifactPaths ?? []
   const pathSpec = candidate.prefix ? ['--', candidate.prefix] : []
-  const diff = await inspectCandidateChanges(candidate, { includePatch: options.includePatch })
-
-  // Exclude expected artifact paths from business diff files when computing clean business changes.
-  if (expectedArtifacts.length > 0) {
-    diff.files = diff.files.filter(f => !matchesPathPrefix(f.path, expectedArtifacts))
-    diff.clean = diff.files.length === 0
-  }
+  const diff = await inspectCandidateChanges(candidate, {
+    includePatch: options.includePatch,
+    expectedArtifactPaths: expectedArtifacts,
+  })
 
   const stagedRaw = (await runGit(candidate.worktree, ['diff', '--cached', '--name-only', '-z', ...pathSpec])).stdout.toString('utf8')
   const stagedFiles = stagedRaw

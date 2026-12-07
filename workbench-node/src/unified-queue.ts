@@ -98,6 +98,8 @@ export interface StoredProcessLease extends StoredProcessLeaseBase {
 export interface EnqueueInput {
   requestId: string
   requestPayload: unknown
+  /** Optional caller-computed canonical request digest for idempotent retry matching. */
+  requestDigest?: string
   kind: QueueItemKind
   writesProject: boolean
   projectId: string
@@ -255,9 +257,10 @@ export class UnifiedQueueService {
   }
 
   /** List all persisted queue items ordered by sequence number, plus legacy paused Pi queues for unified visibility. */
-  list(options: { includeTerminal?: boolean, projectCanonicalKey?: string } = {}) {
+  list(options: { includeTerminal?: boolean, projectCanonicalKey?: string, requestId?: string } = {}) {
     const all = this.allItems()
     const filtered = all.filter((item) => {
+      if (options.requestId) return item.requestId === options.requestId
       if (!options.includeTerminal && isTerminalQueueStatus(item.status)) return false
       if (options.projectCanonicalKey && item.projectCanonicalKey !== options.projectCanonicalKey) return false
       return true
@@ -330,7 +333,7 @@ export class UnifiedQueueService {
    */
   async enqueue(input: EnqueueInput): Promise<{ item: StoredQueueItem, deduplicated: boolean }> {
     const rid = identifier.parse(input.requestId)
-    const requestDigest = sha256(
+    const requestDigest = input.requestDigest ?? sha256(
       JSON.stringify({
         kind: input.kind,
         writesProject: input.writesProject,
@@ -578,6 +581,12 @@ export class UnifiedQueueService {
     return { pausedIds, revokingPausedIds, readOnlyReconcileIds }
   }
 
+  private beforeResumeHook?: (item: StoredQueueItem) => Promise<void>
+
+  setBeforeResumeHook(hook: (item: StoredQueueItem) => Promise<void>): void {
+    this.beforeResumeHook = hook
+  }
+
   /**
    * Verify (and optionally force-terminate) all recorded OS process groups for a restart-paused item (FR-05.3 / AC-09).
    * Must succeed before `resume`, `manual_handoff`, or `terminate` is allowed on `was_running` / `revoking_interrupted` items.
@@ -619,6 +628,12 @@ export class UnifiedQueueService {
       )
     }
 
+    // Re-read after async process termination to guard against concurrent updates (FR-07.3).
+    const latest = this.getItem(id)
+    if (latest.version !== input.version) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '队列项已被更新，请刷新后重试。', 409)
+    }
+
     const now = new Date().toISOString()
     const records: Array<{ kind: string, id: string, payload: ModelRow | null }> = leases.map(l => ({
       kind: ACTIVE_PROCESS_LEASE_KIND,
@@ -626,7 +641,7 @@ export class UnifiedQueueService {
       payload: null,
     }))
     const updated: StoredQueueItem = {
-      ...item,
+      ...latest,
       closureVerified: true,
       closureEvidence: {
         verifiedAt: now,
@@ -634,7 +649,7 @@ export class UnifiedQueueService {
         killedPids,
         note: leases.length === 0 ? '未发现存活进程租约，写入通道已封闭。' : `已核实 ${leases.length} 组进程均已退出，写入通道已封闭。`,
       },
-      version: item.version + 1,
+      version: latest.version + 1,
       updatedAt: now,
     }
     records.push({ kind: UNIFIED_QUEUE_KIND, id: updated.id, payload: updated })
@@ -647,7 +662,7 @@ export class UnifiedQueueService {
   /**
    * Execute an operator queue recovery/control command with strict optimistic locking and closure gating (FR-05.3 / AC-09).
    */
-  command(id: string, body: unknown): StoredQueueItem {
+  async command(id: string, body: unknown): Promise<StoredQueueItem> {
     const input = z.object({
       action: z.enum(['resume', 'manual_handoff', 'cancel', 'terminate']),
       version: z.int().nonnegative(),
@@ -693,6 +708,11 @@ export class UnifiedQueueService {
         )
       }
       if (input.action === 'resume') {
+        await this.beforeResumeHook?.(item)
+        const latest = this.getItem(id)
+        if (latest.version !== input.version || latest.status !== 'paused') {
+          throw new WorkbenchError('CONCURRENT_CHANGE', '队列项已被更新，请刷新后重试。', 409)
+        }
         return this.transitionInternal(item.id, 'queued', {
           pauseCategory: null,
           pauseReason: null,

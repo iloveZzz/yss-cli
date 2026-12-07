@@ -101,6 +101,16 @@ impl Command {
                 }
                 Some(WorkbenchCommand::SpecSource { .. }) => "workbench.spec-source",
                 Some(WorkbenchCommand::SpecRuns { .. }) => "workbench.spec-runs",
+                Some(WorkbenchCommand::Queue { .. }) => "workbench.queue",
+                Some(WorkbenchCommand::Mandates { .. }) => "workbench.mandates",
+                Some(WorkbenchCommand::Mandate { .. }) => "workbench.mandate",
+                Some(WorkbenchCommand::VerifierCapability) => "workbench.verifier-capability",
+                Some(WorkbenchCommand::VerifierCredential { .. }) => {
+                    "workbench.verifier-credential"
+                }
+                Some(WorkbenchCommand::Delivery { .. }) => "workbench.delivery",
+                Some(WorkbenchCommand::DeliveryFrozen { .. }) => "workbench.delivery-frozen",
+                Some(WorkbenchCommand::Triage { .. }) => "workbench.triage",
                 Some(WorkbenchCommand::SpecEdit { .. }) => "workbench.spec-edit",
                 Some(WorkbenchCommand::SpecEditResolve { .. }) => "workbench.spec-edit-resolve",
                 Some(WorkbenchCommand::SpecReview { .. }) => "workbench.spec-review",
@@ -292,6 +302,51 @@ pub enum WorkbenchCommand {
         request_id: Option<String>,
         #[arg(long, help = "只查阅这个 DSH 原生会话发起的办理")]
         dsh_session_id: Option<String>,
+    },
+    #[command(about = "只读查看统一工作台队列与并发状态")]
+    Queue {
+        #[arg(long, help = "按规范化工程键筛选")]
+        project: Option<String>,
+        #[arg(long, help = "按原始请求 ID 精确查询队列项")]
+        request_id: Option<String>,
+        #[arg(long, help = "包含已终结的队列项")]
+        include_terminal: bool,
+    },
+    #[command(about = "只读查看指定交付任务详情、冻结版本与验收回执")]
+    Delivery {
+        #[arg(long, help = "交付任务 ID")]
+        delivery_id: String,
+    },
+    #[command(about = "只读列出指定交付任务的 Mandate 版本链")]
+    Mandates {
+        #[arg(long, help = "交付任务 ID")]
+        delivery_id: String,
+    },
+    #[command(about = "只读查看单个 Mandate 详情、自驱轮次与队列状态")]
+    Mandate {
+        #[arg(long, help = "Mandate ID")]
+        mandate_id: String,
+    },
+    #[command(about = "只读查看本机受控验证器沙箱隔离能力")]
+    VerifierCapability,
+    #[command(about = "只读查看单条受控验证器原生凭据与输出摘录")]
+    VerifierCredential {
+        #[arg(long, help = "验证凭据 ID")]
+        credential_id: String,
+    },
+    #[command(about = "只读查看指定交付任务的冻结候选版本快照")]
+    DeliveryFrozen {
+        #[arg(long, help = "交付任务 ID")]
+        delivery_id: String,
+        #[arg(long, help = "冻结版本 ID")]
+        version_id: String,
+        #[arg(long, help = "仅允许提取已获人工验收通过回执的冻结差异")]
+        require_passed: bool,
+    },
+    #[command(about = "只读查看指定交付任务的 L0 MR/CI 分诊绑定、条目与隔离草稿")]
+    Triage {
+        #[arg(long, help = "交付任务 ID")]
+        delivery_id: String,
     },
     #[command(
         about = "只读定位关联 Spec 的材料、报告和待处理项",
@@ -1586,6 +1641,21 @@ fn dispatch<'a>(
                             dsh_session_id.as_deref(),
                             cancel,
                         )?,
+                    ));
+                }
+                Some(
+                    WorkbenchCommand::Queue { .. }
+                    | WorkbenchCommand::Mandates { .. }
+                    | WorkbenchCommand::Mandate { .. }
+                    | WorkbenchCommand::VerifierCapability
+                    | WorkbenchCommand::VerifierCredential { .. }
+                    | WorkbenchCommand::Delivery { .. }
+                    | WorkbenchCommand::DeliveryFrozen { .. }
+                    | WorkbenchCommand::Triage { .. },
+                ) => {
+                    return Err(YssError::new(
+                        ErrorCode::NotReady,
+                        "该只读查询命令需要 Node.js 工作台运行时",
                     ));
                 }
                 Some(WorkbenchCommand::SpecStatus { spec_id }) => {

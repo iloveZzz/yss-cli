@@ -682,6 +682,56 @@ pub(crate) fn execute(
             }
             ("spec-runs", flags)
         }
+        WorkbenchCommand::Queue {
+            project,
+            request_id,
+            include_terminal,
+        } => {
+            let mut flags = Vec::new();
+            if let Some(key) = project {
+                flags.extend([OsString::from("--project"), key.into()]);
+            }
+            if let Some(rid) = request_id {
+                flags.extend([OsString::from("--request-id"), rid.into()]);
+            }
+            if *include_terminal {
+                flags.push("--include-terminal".into());
+            }
+            ("queue", flags)
+        }
+        WorkbenchCommand::Delivery { delivery_id } => {
+            ("delivery", vec!["--delivery-id".into(), delivery_id.into()])
+        }
+        WorkbenchCommand::Mandates { delivery_id } => {
+            ("mandates", vec!["--delivery-id".into(), delivery_id.into()])
+        }
+        WorkbenchCommand::Mandate { mandate_id } => {
+            ("mandate", vec!["--mandate-id".into(), mandate_id.into()])
+        }
+        WorkbenchCommand::VerifierCapability => ("verifier-capability", vec![]),
+        WorkbenchCommand::VerifierCredential { credential_id } => (
+            "verifier-credential",
+            vec!["--credential-id".into(), credential_id.into()],
+        ),
+        WorkbenchCommand::DeliveryFrozen {
+            delivery_id,
+            version_id,
+            require_passed,
+        } => {
+            let mut flags = vec![
+                "--delivery-id".into(),
+                delivery_id.into(),
+                "--version-id".into(),
+                version_id.into(),
+            ];
+            if *require_passed {
+                flags.push("--require-passed".into());
+            }
+            ("delivery-frozen", flags)
+        }
+        WorkbenchCommand::Triage { delivery_id } => {
+            ("triage", vec!["--delivery-id".into(), delivery_id.into()])
+        }
         WorkbenchCommand::Register { root, source } => (
             "register",
             vec![

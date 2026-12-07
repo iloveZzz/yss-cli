@@ -1,0 +1,230 @@
+<script setup lang="ts">
+import { onMounted, onUnmounted, shallowRef } from 'vue'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { dateLabel, errorMessage } from '@/services/workbench'
+import {
+  getUnifiedQueue,
+  runQueueCommand,
+  updateQueueSettings,
+  verifyQueueClosure,
+  type QueueItemStatus,
+  type StoredQueueItem,
+  type UnifiedQueueListResult,
+} from '@/services/workbench-autonomy'
+
+const data = shallowRef<UnifiedQueueListResult>()
+const includeTerminal = shallowRef(false)
+const maxConcurrent = shallowRef(2)
+const collapsed = shallowRef(false)
+const loading = shallowRef(false)
+const busyId = shallowRef('')
+const error = shallowRef('')
+const notice = shallowRef('')
+let abortCtrl: AbortController | undefined
+
+const statusLabels: Record<QueueItemStatus, string> = {
+  queued: '排队中',
+  running: '运行中',
+  paused: '重启已暂停',
+  suspended: '挂起待处置',
+  revoking: '撤权封闭中',
+  revoking_paused: '撤权中断待核实',
+  manual_handoff: '已交人工',
+  completed: '已完成',
+  terminated: '已终结',
+}
+
+async function load() {
+  abortCtrl?.abort()
+  const ctrl = new AbortController()
+  abortCtrl = ctrl
+  loading.value = true
+  error.value = ''
+  try {
+    const res = await getUnifiedQueue(includeTerminal.value, ctrl.signal)
+    if (ctrl.signal.aborted) return
+    data.value = res
+    maxConcurrent.value = res.settings.maxConcurrentProjects
+  } catch (cause) {
+    if (!ctrl.signal.aborted) error.value = errorMessage(cause)
+  } finally {
+    if (abortCtrl === ctrl) loading.value = false
+  }
+}
+
+async function saveConcurrency() {
+  if (!data.value) return
+  busyId.value = 'settings'
+  error.value = ''
+  notice.value = ''
+  try {
+    const updated = await updateQueueSettings(data.value.settings.version, maxConcurrent.value)
+    notice.value = `跨工程并发上限已更新为 ${updated.maxConcurrentProjects}。`
+    await load()
+  } catch (cause) {
+    error.value = errorMessage(cause)
+    await load()
+  } finally {
+    busyId.value = ''
+  }
+}
+
+async function verifyClosure(item: StoredQueueItem) {
+  busyId.value = item.id
+  error.value = ''
+  notice.value = ''
+  try {
+    await verifyQueueClosure(item.id, item.version)
+    notice.value = `已核实队列项「${item.title}」关联进程封闭状态。`
+    await load()
+  } catch (cause) {
+    error.value = errorMessage(cause)
+    await load()
+  } finally {
+    busyId.value = ''
+  }
+}
+
+async function dispatchAction(item: StoredQueueItem, action: 'resume' | 'manual_handoff' | 'cancel' | 'terminate') {
+  busyId.value = item.id
+  error.value = ''
+  notice.value = ''
+  try {
+    await runQueueCommand(item.id, { action, version: item.version })
+    notice.value = `已对「${item.title}」执行 ${action}。`
+    await load()
+  } catch (cause) {
+    error.value = errorMessage(cause)
+    await load()
+  } finally {
+    busyId.value = ''
+  }
+}
+
+onMounted(() => void load())
+onUnmounted(() => abortCtrl?.abort())
+</script>
+
+<template>
+  <section class="panel mb-3 space-y-2.5 flex-none p-3 sm:p-4" aria-label="统一有界自驱队列">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 min-w-0">
+        <h2 class="text-base font-semibold">统一崩溃安全队列</h2>
+        <span v-if="collapsed && data" class="text-xs text-muted-foreground">
+          {{ data.items.length ? `${data.items.length} 项队列` : '无活跃队列项' }}
+        </span>
+        <p v-if="!collapsed" class="text-xs text-muted-foreground basis-full">
+          同工程写操作严格串行，跨工程受控并发；服务重启后按状态停稳，须核实进程封闭后显式恢复。
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <template v-if="!collapsed">
+          <label class="flex items-center gap-1.5 text-xs">
+            <span>跨工程并发上限</span>
+            <input
+              v-model.number="maxConcurrent"
+              type="number"
+              min="1"
+              :max="data?.settings.limit ?? 4"
+              class="w-16 rounded border bg-background px-2 py-1 text-xs"
+            />
+          </label>
+          <Button type="button" variant="outline" size="sm" :disabled="busyId === 'settings' || !data" @click="saveConcurrency">
+            保存并发上限
+          </Button>
+          <label class="flex items-center gap-1.5 text-xs">
+            <input v-model="includeTerminal" type="checkbox" @change="load()" /> 显示已终结
+          </label>
+          <Button type="button" variant="outline" size="sm" :disabled="loading" @click="load()">
+            {{ loading ? '刷新中…' : '刷新队列' }}
+          </Button>
+        </template>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          class="query-collapse-toggle"
+          :aria-expanded="!collapsed"
+          @click="collapsed = !collapsed"
+        >
+          {{ collapsed ? '展开队列' : '收起队列' }}
+        </Button>
+      </div>
+    </div>
+
+    <template v-if="!collapsed">
+      <Alert v-if="error" variant="destructive">
+        <AlertDescription class="text-current">{{ error }}</AlertDescription>
+      </Alert>
+      <p v-if="notice" class="text-xs text-muted-foreground" role="status">{{ notice }}</p>
+
+      <div v-if="data && data.items.length === 0" class="rounded border p-3 text-sm text-muted-foreground">
+        当前无活跃队列项。
+      </div>
+
+    <ul v-else-if="data" v-scroll-edges class="workbench-scroll workbench-scroll-gutter scroll-fade-y max-h-[360px] space-y-2 overflow-y-auto pr-1">
+      <li v-for="item in data.items" :key="item.id" class="flex flex-wrap items-center justify-between gap-2 rounded border p-3 text-sm">
+        <div class="min-w-0 space-y-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <Badge :variant="item.status === 'revoking_paused' || item.status === 'paused' ? 'destructive' : 'secondary'">
+              {{ statusLabels[item.status] }}
+            </Badge>
+            <strong class="truncate">{{ item.title }}</strong>
+            <span class="text-xs text-muted-foreground">#{{ item.seq }} · {{ item.kind }}</span>
+          </div>
+          <p class="text-xs text-muted-foreground">
+            工程键：<code>{{ item.projectCanonicalKey }}</code> · 更新于 {{ dateLabel(item.updatedAt) }}
+          </p>
+          <p v-if="item.pauseReason" class="text-xs text-destructive">{{ item.pauseReason }}</p>
+          <p v-if="item.closureEvidence" class="text-xs text-muted-foreground">
+            进程封闭核验：{{ item.closureEvidence.note }}（{{ dateLabel(item.closureEvidence.verifiedAt) }}）
+          </p>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          <Button
+            v-if="(item.status === 'paused' || item.status === 'revoking_paused') && !item.closureVerified"
+            type="button"
+            variant="outline"
+            size="sm"
+            :disabled="busyId === item.id"
+            @click="verifyClosure(item)"
+          >
+            核实进程封闭
+          </Button>
+          <Button
+            v-if="item.status === 'paused' && item.closureVerified"
+            type="button"
+            size="sm"
+            :disabled="busyId === item.id"
+            @click="dispatchAction(item, 'resume')"
+          >
+            恢复排队
+          </Button>
+          <Button
+            v-if="item.status === 'paused' && item.closureVerified"
+            type="button"
+            variant="outline"
+            size="sm"
+            :disabled="busyId === item.id"
+            @click="dispatchAction(item, 'manual_handoff')"
+          >
+            转人工接管
+          </Button>
+          <Button
+            v-if="item.status === 'queued' || ((item.status === 'paused' || item.status === 'revoking_paused') && item.closureVerified)"
+            type="button"
+            variant="ghost"
+            size="sm"
+            :disabled="busyId === item.id"
+            @click="dispatchAction(item, item.status === 'revoking_paused' ? 'terminate' : 'cancel')"
+          >
+            {{ item.status === 'revoking_paused' ? '确认终结撤销' : '终结取消' }}
+          </Button>
+        </div>
+      </li>
+    </ul>
+    </template>
+  </section>
+</template>

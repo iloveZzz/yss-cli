@@ -113,6 +113,8 @@ export interface PiPromptOptions {
   }) => Promise<void> | void
   onText?: (chunk: string) => void
   onEvent?: (kind: string, payload: Record<string, unknown>) => Promise<void> | void
+  onProcessSpawned?: (info: { pid: number, pgid: number }) => void
+  onProcessExited?: () => void
 }
 
 export interface PiPromptResult {
@@ -644,7 +646,7 @@ export async function probePi(
 function buildPiEditExtensionSource(
   port: number,
   token: string,
-  options: { readOnly: boolean, allowFileTools: boolean, interactiveTools: boolean },
+  options: { readOnly: boolean, allowFileTools: boolean, interactiveTools: boolean, verifierTools: boolean },
 ): string {
   return `import { Type } from "typebox";
 
@@ -722,6 +724,17 @@ export default function yssEditBridge(pi) {
       }), { minItems: 1, maxItems: 20 }),
     }),
     async execute(_id, args, signal) { return callMcp("update_plan", args, signal); }
+  });` : ''}
+  ${options.verifierTools ? `
+  pi.registerTool({
+    name: "run_verifier",
+    label: "运行受控验证",
+    description: "运行当前 Mandate 已锁定的受控验证项（在隔离沙箱与凭据剥离环境下执行），返回退出码与日志摘要。",
+    parameters: Type.Object({
+      verifierId: Type.String({ description: "当前 Mandate 锁定的验证项 ID" }),
+      target: Type.Optional(Type.String({ description: "可选结构化测试目标筛选参数" })),
+    }),
+    async execute(_id, args, signal) { return callMcp("run_verifier", args, signal); }
   });` : ''}
 }
 `
@@ -823,6 +836,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
         readOnly: Boolean(options.readOnly),
         allowFileTools: options.editServer.allowFileTools,
         interactiveTools: options.editServer.interactiveTools,
+        verifierTools: options.editServer.verifierTools,
       }),
       { mode: 0o600 },
     )
@@ -844,25 +858,29 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
 
   let spawnCmd = probe.status.executable
   let spawnArgs = piArgs
-  if (process.platform === 'darwin' && existsSync(DSH_SANDBOX_EXEC_PATH)) {
+  if (process.platform !== 'darwin' || !existsSync(DSH_SANDBOX_EXEC_PATH)) {
+    throw new WorkbenchError('NOT_READY', '当前宿主平台缺少 Pi 受控沙箱隔离能力（Fail-Closed）。', 503)
+  }
+  {
     const readableRoots = resolvePiReadableRoots(probe.status.executable)
-    const configReal = realpathChecked(probe.status.configDir)
     const cwdReal = realpathChecked(options.privateCwd)
+    const hostKeychains = join(homedir(), 'Library', 'Keychains')
     const netRule = options.editServer
       ? `(allow network-outbound (remote tcp "*:443") (remote tcp "*:53") (remote udp "*:53") (remote unix-socket (literal "/private/var/run/mDNSResponder")) (remote tcp "localhost:${options.editServer.port}"))`
       : '(allow network-outbound (remote tcp "*:443") (remote tcp "*:53") (remote udp "*:53") (remote unix-socket (literal "/private/var/run/mDNSResponder")))'
     const piRootParams = readableRoots.map((_, idx) => `(subpath (param "PI_ROOT_${idx}"))`).join(' ')
-    let sb = `(version 1)(deny default)(import "system.sb")(allow process-fork process-exec*)(allow signal (target same-sandbox))(allow sysctl-read)(allow mach-lookup)(allow file-read-metadata file-test-existence)`
-    sb += `(allow file-read* file-map-executable (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/Library") (subpath "/opt") (subpath "/private/etc") (subpath "/private/var/run") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") ${piRootParams} (subpath (param "CONFIG")) (subpath (param "PROJECT")))`
+    let sb = `(version 1)(deny default)(import "system.sb")(allow process-fork process-exec*)(allow signal (target same-sandbox))(allow sysctl-read)(allow mach-lookup)(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc") (global-name "com.apple.security.agent") (global-name "com.apple.secd") (global-name-prefix "com.apple.security."))(allow file-read-metadata file-test-existence)`
+    sb += `(allow file-read* file-map-executable (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/Library/Apple") (subpath "/Library/Frameworks") (subpath "/opt") (subpath "/private/etc") (subpath "/private/var/run") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") ${piRootParams} (subpath (param "PROJECT")))`
     sb += `(allow file-read* file-write* (subpath (param "RUN_ROOT")))`
     sb += `(allow file-write-data (literal "/dev/null"))`
     if (options.sessionsDir) sb += `(allow file-read* file-write* (subpath (param "SESSIONS")))`
+    sb += `(deny file-read* file-write* (subpath "/Library/Keychains") (subpath (param "HOST_KEYCHAINS")))`
     sb += netRule
     spawnCmd = DSH_SANDBOX_EXEC_PATH
     spawnArgs = [
       ...readableRoots.flatMap((rootPath, idx) => ['-D', `PI_ROOT_${idx}=${rootPath}`]),
       '-D',
-      `CONFIG=${configReal}`,
+      `HOST_KEYCHAINS=${hostKeychains}`,
       '-D',
       `PROJECT=${cwdReal}`,
       '-D',
@@ -876,15 +894,39 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
   }
   const runRoot = runReal
 
+  if (options.signal?.aborted) {
+    try {
+      rmSync(runRoot, { recursive: true, force: true })
+    } catch {
+      // Best-effort cleanup before spawn.
+    }
+    throw new WorkbenchError('CANCELED', 'Pi 本轮已停止。', 409)
+  }
+
   const stderrRing = new StderrRingBuffer()
   const child: ChildProcess = spawn(spawnCmd, spawnArgs, {
     cwd: realpathChecked(options.privateCwd),
     env: buildCleanPiEnv(isolatedConfigDir),
     stdio: ['pipe', 'pipe', 'pipe'],
+    detached: true,
   })
-
-  if (options.signal?.aborted) {
-    throw new WorkbenchError('CANCELED', 'Pi 本轮已停止。', 409)
+  if (typeof child.pid === 'number' && child.pid > 0) {
+    options.onProcessSpawned?.({ pid: child.pid, pgid: child.pid })
+  }
+  const killPiGroup = (sig: NodeJS.Signals) => {
+    if (process.platform !== 'win32' && typeof child.pid === 'number' && child.pid > 0) {
+      try {
+        process.kill(-child.pid, sig)
+        return
+      } catch {
+        // Fallback to direct child kill.
+      }
+    }
+    try {
+      child.kill(sig)
+    } catch {
+      // Ignore already exited child.
+    }
   }
 
   let stdoutBuf = ''
@@ -939,7 +981,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
           child.stdin.write(JSON.stringify({ id: 'a1', type: 'abort' }) + '\n')
         }
         abortTimer = setTimeout(() => {
-          if (child.exitCode === null) child.kill('SIGTERM')
+          if (child.exitCode === null) killPiGroup('SIGTERM')
         }, 500)
         abortTimer.unref()
       }
@@ -1125,10 +1167,11 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     options.editServer?.disarm()
     if (options.editServer) await options.editServer.waitSettled(2_000)
     if (child.exitCode === null) {
-      child.kill('SIGTERM')
+      killPiGroup('SIGTERM')
       await new Promise<void>(done => setTimeout(done, 300))
-      if (child.exitCode === null) child.kill('SIGKILL')
+      if (child.exitCode === null) killPiGroup('SIGKILL')
     }
+    options.onProcessExited?.()
     rmSync(runRoot, { recursive: true, force: true })
   }
 }

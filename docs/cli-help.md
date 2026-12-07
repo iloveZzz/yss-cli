@@ -23,6 +23,7 @@
 | 自动核实并确认 | `workbench lifecycle-auto-confirm` | 为已保存且仍有效的阶段证据补记确认 |
 | 记录人工决定 | `workbench lifecycle-confirm` | 记录用户明确作出的确认或退回 |
 | 上报生命周期进展 | `workbench progress set-goal` / `report` / `reconcile` | 主 Spec 的目标、证据和自动确认 |
+| 只读查看自驱队列、Mandate、验证凭据与分诊 | `workbench queue` / `mandates` / `mandate` / `verifier-capability` / `verifier-credential` / `delivery` / `delivery-frozen` / `triage` | Node.js 工作台运行时只读诊断 |
 | 更新 CLI 本身 | `upgrade` | CLI 工具目录，与项目同步分开执行 |
 
 `yss help <命令>` 或 `yss <命令> --help` 查看命令帮助，例如 `yss skills ensure --help`。确认子命令帮助列出 `--dry-run` 后，可加该参数预览。查看结果后去掉该参数执行。预览不创建目标、锁或可保存的执行计划。在线升级预览仍会访问发行信息。使用独立的 `yss version --json` 核对正在运行的程序及内嵌 Bundle。

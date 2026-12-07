@@ -15,6 +15,7 @@ import {
 } from '@/services/workbench-delivery'
 import DeliveryDraftForm from './DeliveryDraftForm.vue'
 import DeliveryEvidenceBasisFields from './DeliveryEvidenceBasisFields.vue'
+import DeliveryAutonomyPanel from './DeliveryAutonomyPanel.vue'
 
 const props = defineProps<{ specId?: string }>()
 const route = useRoute()
@@ -560,6 +561,8 @@ function showFrozen(id: string) {
           </div>
         </section>
       </section>
+
+      <DeliveryAutonomyPanel v-if="current.scope" :delivery="current" @changed="reload(true)" />
 
       <section v-if="current.candidate?.created || current.freezes.length" class="delivery-section">
         <h3>候选差异</h3>

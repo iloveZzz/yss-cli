@@ -45,6 +45,7 @@ import JobStatus from './components/JobStatus.vue'
 import PiRoundPermissions from './components/PiRoundPermissions.vue'
 import PiRoundFileChanges from '@/views/PiWorkspace/components/PiRoundFileChanges.vue'
 import RunArtifacts from './components/RunArtifacts.vue'
+import UnifiedQueuePanel from './components/UnifiedQueuePanel.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -404,6 +405,7 @@ const pageActionsInToolbar = useDshPageActions(() => [
   <Alert v-if="error" variant="destructive" class="notice error">
     <AlertDescription class="text-current">{{ error }}</AlertDescription>
   </Alert>
+  <UnifiedQueuePanel v-if="!jobId" />
   <JobList
     v-if="!jobId"
     ref="job-list"

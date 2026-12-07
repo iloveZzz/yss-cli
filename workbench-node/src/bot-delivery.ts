@@ -215,6 +215,7 @@ export interface StoredFrozenSnapshot {
   deliveryId: string
   baseline: string
   checkout: Record<string, unknown>
+  expectedArtifactPaths?: string[]
   manualBasis: string | null
   changes: StoredFrozenChange[]
   worktreeDigest?: string
@@ -358,6 +359,7 @@ export class BotDeliveryService {
   private readonly activeRuns = new Map<string, InFlightRun>()
   private closing = false
   private mandateOccupancyChecker?: (deliveryId: string) => boolean
+  private projectWriteGuard?: (rootPath: string) => Promise<void> | void
 
   constructor(
     private readonly workbench: Workbench,
@@ -366,6 +368,10 @@ export class BotDeliveryService {
 
   setMandateOccupancyChecker(checker: (deliveryId: string) => boolean): void {
     this.mandateOccupancyChecker = checker
+  }
+
+  setProjectWriteGuard(guard: (rootPath: string) => Promise<void> | void): void {
+    this.projectWriteGuard = guard
   }
 
   /** Return true when the delivery task has an unsettled manual edit/admission/stop round (FR-01.2 / AC-13). */
@@ -482,6 +488,7 @@ export class BotDeliveryService {
       deliveryId: task.id,
       baseline: candidate.baseHead,
       checkout,
+      expectedArtifactPaths: [...params.expectedArtifactPaths],
       manualBasis,
       changes,
       worktreeDigest: audit.worktreeDigest,
@@ -541,6 +548,58 @@ export class BotDeliveryService {
     this.store.commitEffects({ records, blobs })
     this.onChanged?.()
     return { frozen: snapshot, evidenceIds }
+  }
+
+  /**
+   * Archive a completed pre-approved chained `auto_review` report onto the delivery task's reviews
+   * so human acceptance on the Spec page can verify both native verifier credentials and the review report (FR-04.4 / FR-09.2).
+   */
+  recordMandateAutoReview(params: {
+    deliveryId: string
+    mandateId: string
+    mandateRevision: number
+    frozenId: string
+    report: string
+  }): { reviewId: string, jobId: string } {
+    const task = this.loadTask(params.deliveryId)
+    const scope = currentScope(task)
+    const now = new Date().toISOString()
+    const jobId = newId()
+    const reviewId = newId()
+    const reportText = params.report.trim() || '(自动只读跨仓核对已完成，无额外文字回报)'
+
+    task.reviews.push({
+      id: reviewId,
+      revision: scope.revision,
+      frozenId: params.frozenId,
+      jobId,
+      clear: true,
+      basis: `Mandate ${params.mandateId} (v${params.mandateRevision}) 预批准链式只读跨仓核对回报归档`,
+      operator: `Mandate 自动只读核对 (${params.mandateId})`,
+      createdAt: now,
+    })
+    task.version += 1
+    task.updatedAt = now
+    this.store.commitEffects({
+      records: [{ kind: DELIVERY_TASK_KIND, id: task.id, payload: task as ModelRow }],
+      events: [
+        {
+          jobId,
+          kind: 'item/completed',
+          payload: {
+            item: {
+              id: newId(),
+              type: 'agentMessage',
+              phase: 'final_answer',
+              text: reportText,
+            },
+          },
+          createdAt: now,
+        },
+      ],
+    })
+    this.onChanged?.()
+    return { reviewId, jobId }
   }
 
   private get store(): WorkbenchStore {
@@ -620,6 +679,7 @@ export class BotDeliveryService {
     folderMode: 'default' | 'selected' | 'blocked'
     allowedFolders: string[]
     effectiveConfigDigest: string
+    runtimeHost: 'dsh' | 'pi'
   } {
     const catalog = this.store.extensionById('botCatalog', 'main')
     const assistants = Array.isArray(catalog?.assistants) ? (catalog.assistants as ModelRow[]) : []
@@ -629,9 +689,10 @@ export class BotDeliveryService {
     }
     const settings = (assistant.settings ?? {}) as Record<string, unknown>
     const runtime = (settings.runtime ?? {}) as Record<string, unknown>
-    if (runtime.host !== 'dsh') {
-      throw new WorkbenchError('INVALID_INPUT', `Bot 交付当前要求助手 ${String(settings.name ?? assistantId)} 使用 DeepSeek Harness 运行时。`)
+    if (runtime.host !== 'dsh' && runtime.host !== 'pi') {
+      throw new WorkbenchError('INVALID_INPUT', `Bot 交付当前要求助手 ${String(settings.name ?? assistantId)} 使用 DeepSeek Harness 或受隔离的 Pi 运行时。`)
     }
+    const runtimeHost: 'dsh' | 'pi' = runtime.host
     const rawOpts = this.store.extensionById('botAssistantOptions', assistantId)
     const permissionLimit: 'readOnly' | 'requestEdit' =
       rawOpts?.permission === 'readOnly' ? 'readOnly' : 'requestEdit'
@@ -682,7 +743,7 @@ export class BotDeliveryService {
         skills: Object.keys(skillsObj).sort().map(k => [k, skillsObj[k]]),
       }),
     )
-    return { assistant, settings, permissionLimit, folderMode, allowedFolders, effectiveConfigDigest }
+    return { assistant, settings, permissionLimit, folderMode, allowedFolders, effectiveConfigDigest, runtimeHost }
   }
 
   private verifyTargetStillValid(target: ResolvedTarget, requireEdit: boolean): void {
@@ -946,8 +1007,8 @@ export class BotDeliveryService {
     return this.buildView(this.loadTask(id), specId)
   }
 
-  /** Fetch frozen snapshot details for a specific frozen revision ID. */
-  frozen(id: string, versionId: string) {
+  /** Fetch frozen snapshot details for a specific frozen revision ID, with acceptance verification status (FR-07.2). */
+  frozen(id: string, versionId: string, options: { requirePassed?: boolean } = {}) {
     assertPlatformSupported()
     const task = this.loadTask(id)
     const vid = opaqueId.parse(versionId)
@@ -956,7 +1017,20 @@ export class BotDeliveryService {
     }
     const snap = this.store.extensionById(DELIVERY_FROZEN_KIND, vid) as StoredFrozenSnapshot | null
     if (!snap) throw new WorkbenchError('NOT_FOUND', '冻结快照数据已缺失。', 404)
-    return snap
+    const matchingReceipts = task.receipts.filter(r => r.frozen.id === vid)
+    const latestReceipt = matchingReceipts[matchingReceipts.length - 1] ?? null
+    const passed = matchingReceipts.some(r => r.passed === true)
+    if (options.requirePassed && !passed) {
+      throw new WorkbenchError('CONFLICT', '该冻结版本尚未获得人工验收通过回执，拒绝作为已通过候选取件。', 409)
+    }
+    return {
+      ...snap,
+      acceptance: {
+        passed,
+        receiptCount: matchingReceipts.length,
+        latestReceipt,
+      },
+    }
   }
 
   /** Fetch detailed evidence text and basis metadata. */
@@ -1564,7 +1638,10 @@ export class BotDeliveryService {
             throw new WorkbenchError('CONFLICT', '候选工作区已丢失，无法核验冻结版本一致性。', 409)
           }
           const snap = this.store.extensionById(DELIVERY_FROZEN_KIND, frozenRef.id) as StoredFrozenSnapshot | null
-          const audit = await inspectCandidateAudit(candidate, { includePatch: true })
+          const audit = await inspectCandidateAudit(candidate, {
+            includePatch: true,
+            expectedArtifactPaths: snap?.expectedArtifactPaths,
+          })
           const diff = audit.diff
           if (!snap || diff.clean) {
             throw new WorkbenchError('CONFLICT', '冻结快照已缺失或工作区已回空。', 409)
@@ -1712,6 +1789,9 @@ export class BotDeliveryService {
     }
 
     const scope = task.scopes.find(s => s.revision === attempt.revision) ?? currentScope(task)
+    if (attempt.input.role === 'implement' && attempt.input.edit) {
+      await this.projectWriteGuard?.(scope.implement.checkout.rootPath)
+    }
     await this.verifySpecSourceUnchanged(task)
     const target = attempt.input.role === 'review' && scope.review ? scope.review : scope.implement
     this.verifyTargetStillValid(target, attempt.input.edit)

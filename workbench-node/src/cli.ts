@@ -12,6 +12,13 @@ const help = [
   'YSS Node.js 工作台候选',
   'serve [--data-dir <目录>] --assets <Vue 构建目录> [--port <端口>] [--initialize]',
   'inspect [--data-dir <目录>]',
+  'queue [--data-dir <目录>] [--project <规范化键>] [--include-terminal]',
+  'mandates [--data-dir <目录>] --delivery-id <交付 ID>',
+  'mandate [--data-dir <目录>] --mandate-id <Mandate ID>',
+  'verifier-capability [--data-dir <目录>]',
+  'verifier-credential [--data-dir <目录>] --credential-id <凭据 ID>',
+  'delivery-frozen [--data-dir <目录>] --delivery-id <交付 ID> --version-id <冻结版本 ID>',
+  'triage [--data-dir <目录>] --delivery-id <交付 ID>',
   'command [--data-dir <目录>]     从标准输入读取工作台命令 JSON',
   'adopt --data-dir <旧目录> --backup-dir <新备份目录>',
 ].join('\n')
@@ -48,6 +55,10 @@ async function run(command: string, args: string[]) {
       q: { type: 'string' }, project: { type: 'string' }, 'request-id': { type: 'string' }, 'dsh-session-id': { type: 'string' },
       'spec-digest': { type: 'string' }, 'checkout-digest': { type: 'string' },
       path: { type: 'string' }, authorization: { type: 'string' }, 'dry-run': { type: 'boolean' },
+      'delivery-id': { type: 'string' }, 'mandate-id': { type: 'string' },
+      'credential-id': { type: 'string' }, 'version-id': { type: 'string' },
+      'include-terminal': { type: 'boolean' },
+      'require-passed': { type: 'boolean' },
     },
   })
   if (values.help || command === '--help' || command === 'help') return process.stdout.write(help + '\n')
@@ -191,6 +202,50 @@ async function run(command: string, args: string[]) {
         action: 'resolve', specId: values['spec-id'], requestId: values['request-id'],
       })
       break
+    case 'queue': {
+      const params = new URLSearchParams()
+      if (values['include-terminal']) params.set('includeTerminal', '1')
+      if (values.project) params.set('projectCanonicalKey', values.project)
+      if (values['request-id']) params.set('requestId', values['request-id'])
+      const qs = params.toString()
+      result = await call(session, '/api/queue' + (qs ? `?${qs}` : ''))
+      break
+    }
+    case 'delivery': {
+      const did = opaqueId.parse(values['delivery-id'])
+      result = await call(session, `/api/bots/deliveries/${did}`)
+      break
+    }
+    case 'mandates': {
+      const did = opaqueId.parse(values['delivery-id'])
+      result = await call(session, `/api/bots/deliveries/${did}/mandates`)
+      break
+    }
+    case 'mandate': {
+      const mid = opaqueId.parse(values['mandate-id'])
+      result = await call(session, `/api/mandates/${mid}`)
+      break
+    }
+    case 'verifier-capability':
+      result = await call(session, '/api/verifier/capability')
+      break
+    case 'verifier-credential': {
+      const cid = opaqueId.parse(values['credential-id'])
+      result = await call(session, `/api/verifiers/credentials/${cid}`)
+      break
+    }
+    case 'delivery-frozen': {
+      const did = opaqueId.parse(values['delivery-id'])
+      const vid = opaqueId.parse(values['version-id'])
+      const qs = values['require-passed'] ? '?requirePassed=1' : ''
+      result = await call(session, `/api/bots/deliveries/${did}/frozen/${vid}${qs}`)
+      break
+    }
+    case 'triage': {
+      const did = opaqueId.parse(values['delivery-id'])
+      result = await call(session, `/api/bots/deliveries/${did}/triage`)
+      break
+    }
     default:
       throw new WorkbenchError('INVALID_INPUT', '工作台候选命令不存在。')
   }
