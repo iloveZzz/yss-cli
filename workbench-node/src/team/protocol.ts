@@ -1,0 +1,153 @@
+import { z } from 'zod'
+import { sha256, WorkbenchError } from '../protocol.js'
+import { lifecycleStages } from '../spec-reads.js'
+
+export const id = z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/)
+const note = z.string().trim().min(1).max(4000)
+export const digest = z.string().regex(/^[a-f0-9]{64}$/)
+export const candidate = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+export const roles = z.enum(['view', 'manage', 'report', 'accept', 'admin', 'origin'])
+export type Role = z.infer<typeof roles>
+const repo = z.string().min(3).max(512).regex(/^[a-z0-9.-]+(?::[0-9]+)?\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/)
+  .refine(value => !value.split('/').some(part => ['.', '..'].includes(part)))
+const path = z.string().min(1).max(1024).refine(value =>
+  !/[\u0000-\u001f\u007f\\]/.test(value) && value.split('/').every(part => part && !['.', '..'].includes(part)))
+const reference = z.string().max(1600).transform(value => value.trim()).refine(value => {
+  const url = URL.parse(value)
+  return !!url && ['https:', 'http:'].includes(url.protocol) &&
+    !url.username && !url.password && !url.search && !url.hash
+})
+const httpOriginalOrigin = z.string().max(256).refine(value => {
+  const url = URL.parse(value)
+  return url?.protocol === 'http:' && url.origin === value
+}, 'HTTP 原件来源须填写完整源地址。')
+export const source = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('file'), repository: repo, path }).strict(),
+  z.object({ kind: z.literal('issue'), repository: repo, number: z.int().positive() }).strict(),
+])
+export const locator = z.object({ projectId: id, source, title: note.optional(), specDigest: digest.optional(), sourceDigest: digest.optional() }).strict()
+export type Locator = z.infer<typeof locator>
+
+export const grant = z.object({
+  accountId: id, roles: z.array(roles).max(6),
+  acceptance: z.array(id).max(200).optional(),
+}).strict().refine(input => input.roles.length === 0 || input.roles.includes('view'), '项目角色须包含查看权限。')
+export type Grant = z.infer<typeof grant>
+export const configuration = z.object({
+  accounts: z.array(z.object({ id, tokenHash: digest, delegatedBy: id.optional() }).strict()).min(1).max(1000),
+  projects: z.array(z.object({
+    id, title: note, repositories: z.array(repo).min(1).max(200), grants: z.array(grant).max(1000),
+    httpOriginalOrigins: z.array(httpOriginalOrigin).max(32).default([]),
+  }).strict()).min(1).max(200),
+}).strict()
+export type Configuration = z.infer<typeof configuration>
+export type Account = Configuration['accounts'][number]
+
+const terminal = z.enum(['pending', 'specHandoff', 'localAcceptance', 'merge', 'environment'])
+export const goalSchema = z.object({
+  scope: note, specDigest: digest, candidate,
+  target: z.object({ kind: terminal, reference: note.optional() }).strict(),
+  steps: z.array(z.object({
+    id, stage: z.enum(lifecycleStages), repository: repo, title: note, assignee: id.optional(),
+    required: z.boolean().default(true),
+  }).strict()).min(1).max(80),
+  items: z.array(z.object({
+    id, step: id, rule: note, required: z.boolean().default(true), manual: z.boolean().default(true),
+    originalRequired: z.boolean().default(false),
+    evidenceKind: z.enum(['actual', 'integration', 'environment']).default('actual'),
+  }).strict()).max(200),
+  exclusions: z.array(z.object({ id, reason: note, source: note }).strict()).max(200).default([]),
+  autoClose: z.boolean().default(false),
+}).strict().superRefine((goal, ctx) => {
+  const stepIds = new Set(goal.steps.map(step => step.id))
+  const itemIds = new Set(goal.items.map(item => item.id))
+  if (stepIds.size !== goal.steps.length || itemIds.size !== goal.items.length ||
+    goal.items.some(item => !stepIds.has(item.step)) ||
+    new Set(goal.exclusions.map(item => item.id)).size !== goal.exclusions.length ||
+    goal.exclusions.some(item => !itemIds.has(item.id))) {
+    ctx.addIssue({ code: 'custom', message: '步骤、验收项和排除项需要唯一编号和有效归属。' })
+  }
+  if (['merge', 'environment'].includes(goal.target.kind) && !goal.target.reference) {
+    ctx.addIssue({ code: 'custom', message: '请明确目标分支或指定环境。' })
+  }
+})
+export type Goal = z.infer<typeof goalSchema>
+
+export const oldRoundSchema = z.object({
+  kind: z.enum(['local', 'git', 'issue']), id,
+  state: z.enum(['active', 'ended', 'unknown']), targetVersion: id,
+  coverage: z.enum(['all', 'selected', 'unknown']),
+  items: z.array(id).max(200).default([]), steps: z.array(id).max(80).default([]),
+  reference: note, url: reference.optional(), originProjectId: id.optional(),
+}).strict().refine(row => row.coverage !== 'selected' || row.items.length + row.steps.length > 0, '部分覆盖需要可核对的条目或步骤。')
+export type OldRound = z.infer<typeof oldRoundSchema>
+
+const evidence = z.object({
+  kind: z.enum(['actual', 'integration', 'environment', 'simulation', 'ci']),
+  check: note, observation: note, result: z.enum(['pass', 'fail']),
+  reference: note, originalUrl: reference.optional(), originProjectId: id.optional(),
+  resolves: z.array(id).max(30).default([]),
+}).strict()
+const endpointEvidence = z.object({
+  kind: terminal.exclude(['pending']), reference: note, observation: note,
+  source: note, originalUrl: reference.optional(), originProjectId: id.optional(),
+}).strict()
+const round = { roundId: id, goalVersion: id }
+const current = { ...round, revision: z.int().positive() }
+const base = { operationId: id, projectId: id }
+const action = z.discriminatedUnion('kind', [
+  z.object({ ...base, kind: z.literal('grant'), grant }).strict(),
+  z.object({ ...base, kind: z.literal('open'), source, title: note, goal: goalSchema, sourceDigest: digest.optional(),
+    distinctSource: note.optional(), legacy: z.array(oldRoundSchema).max(30).default([]) }).strict(),
+  z.object({ ...base, ...current, kind: z.literal('alias'), source, specDigest: digest, sourceDigest: digest.optional(), reference: note }).strict(),
+  z.object({ ...base, ...current, kind: z.literal('goal'), goal: goalSchema, reason: note }).strict(),
+  z.object({ ...base, ...round, kind: z.literal('bindWork'), step: id, candidate, source: note }).strict(),
+  z.object({ ...base, ...round, kind: z.literal('report'), step: id, candidate,
+    state: z.enum(['doing', 'done', 'blocked']), summary: note, next: note.optional(), bindingId: id.optional(),
+    historicalObservation: z.boolean().default(false),
+    evidence: z.array(z.object({ ...evidence.shape, item: id }).strict()).max(30).default([]),
+    endpoint: endpointEvidence.optional(),
+  }).strict(),
+  z.object({ ...base, ...round, kind: z.literal('decision'), item: id, itemVersion: digest,
+    decision: z.enum(['accept', 'return']), reason: note, source: note,
+    checkedOriginals: z.array(id).max(30).default([]) }).strict(),
+  z.object({ ...base, ...current, kind: z.literal('legacy'), legacy: oldRoundSchema }).strict(),
+  z.object({ ...base, ...current, kind: z.literal('resolveLegacy'), legacy: oldRoundSchema,
+    resolution: z.enum(['redirect', 'resume']), reason: note, source: note }).strict(),
+  z.object({ ...base, ...current, kind: z.enum(['cancel', 'close', 'restore']), reason: note, source: note }).strict(),
+  z.object({ ...base, ...current, kind: z.literal('invalidate'), reportId: id, item: id.optional(),
+    reason: note, source: note }).strict(),
+])
+export const parseAction = (value: unknown): TeamAction => action.parse(value)
+export type TeamAction = z.infer<typeof action>
+export type ReportInput = Extract<TeamAction, { kind: 'report' }>
+export type DecisionInput = Extract<TeamAction, { kind: 'decision' }>
+export type LegacyInput = Extract<TeamAction, { kind: 'resolveLegacy' }>
+
+export function sourceKey(value: Locator['source']): string {
+  return JSON.stringify(value.kind === 'file'
+    ? [value.repository, value.kind, value.path]
+    : [value.repository, value.kind, value.number])
+}
+
+// Object property order is independent of transport and client JSON serialization.
+export function fingerprint(value: unknown): string {
+  function canonical(node: unknown): unknown {
+    if (Array.isArray(node)) return node.map(canonical)
+    if (node && typeof node === 'object') {
+      return Object.fromEntries(Object.entries(node).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+        .map(([key, child]) => [key, canonical(child)]))
+    }
+    return node
+  }
+  return sha256(JSON.stringify(canonical(value)))
+}
+
+export function conflict(message: string, context: Record<string, string> = {}): never {
+  throw new WorkbenchError('CONFLICT', message, 409, context)
+}
+
+export function inaccessible(): never {
+  throw new WorkbenchError('NOT_FOUND', '无法查看该团队项目或轮次。请核对当前账号及项目授权。', 404)
+}
+

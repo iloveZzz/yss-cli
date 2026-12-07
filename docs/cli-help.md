@@ -18,6 +18,7 @@
 | 核实单个 Spec 状态 | `workbench spec-status` | 登记来源、内容确认、问题和有效进度 |
 | 记录已明确的内容确认 | `workbench confirm-content` | 采用当前范围和产物摘要所对应的 Spec 内容版 |
 | 核实生命周期状态 | `workbench lifecycle-status` | 已登记目标、有效阶段、证据与确认 |
+| 查询和上报团队轮次 | `workbench team` | 按项目授权查询、保存报告及核对实际受理 |
 | 管理远程生命周期工单 | `workbench lifecycle-issue` | 对应一个 Spec 轮次的 GitHub Issue 或 GitLab 工作项 |
 | 获取状态建议 | `workbench recommend-status` | 自动建议生命周期状态、阶段和下一步 |
 | 自动核实并确认 | `workbench lifecycle-auto-confirm` | 为已保存且仍有效的阶段证据补记确认 |
@@ -276,6 +277,22 @@ yss workbench lifecycle-status --spec-id "$YSS_SPEC_ID" --json
 ```
 
 `lifecycle-status` 按登记的 Spec ID 读取当前生命周期，沿用原工作台的数据目录。JSON 信封的 `command` 为 `workbench.lifecycle-status`。在 `result` 查看 `sourceHealth`、`sourceMessage` 和 `contentStatus`，在 `result.progress` 查看目标 `goal`、目标版本 `goalVersion`、整体状态 `status`、证据适用性 `validity`、提醒 `attention` 和证据摘要 `evidenceDigest`。各 `stages` 项提供阶段范围、进度、证据及确认记录。存在可自动确认的阶段时，`autoConfirmableStages` 会列出这些阶段。通过 `lifecycle --spec <SpecID> --json` 可查看完整任务、阶段记录和历史。
+
+### 查询和上报团队轮次
+
+先按[团队 Spec 生命周期](workbench.md#团队-spec-生命周期)为本机团队 CLI 数据目录配置账号。`--spec-id` 使用团队 Spec ID。可在团队工作台的详情地址或 `team list` 输出中取得。详情返回同轮的采用版本、候选、共享修订、必验覆盖、历史与签收定位 `workbenchPath`。
+
+```sh
+yss workbench --data-dir "$YSS_TEAM_CLI_DIR" team projects --json
+yss workbench --data-dir "$YSS_TEAM_CLI_DIR" team list --project product --query 规格 --json
+yss workbench --data-dir "$YSS_TEAM_CLI_DIR" team show --spec-id "$YSS_TEAM_SPEC" --json
+yss workbench --data-dir "$YSS_TEAM_CLI_DIR" team report --spec-id "$YSS_TEAM_SPEC" --input report.json --save-only --json
+yss workbench --data-dir "$YSS_TEAM_CLI_DIR" team submit --project product --spec-id "$YSS_TEAM_SPEC" --operation-id "$YSS_TEAM_OPERATION" --json
+```
+
+`team locate --input` 接受项目与来源，文件来源填写 `kind: file`、仓库身份与 Git 根相对路径。工单来源填写 `kind: issue`、仓库身份与工单编号。`team report --input` 接受 `kind: report`、`operationId`、`projectId`、`roundId`、`goalVersion`、`candidate`、`step`、`state` 与 `summary`。`state` 可用 `doing`、`done` 或 `blocked`。逐项凭证在 `evidence` 中填写适用条款、实际检查、观察、结果和出处。运行中的作业可用 `team bind --input` 绑定，使用返回的 `recordId` 作为原轮上报的 `bindingId`。
+
+`team pending` 从本机读回已保存报告，`team receipt` 从共享端核对一次实际受理。重试保留原操作标识和原内容。有权管理成员和验收人从工作台的规格详情办理开轮和决定。
 
 ### 通过远程工单管理生命周期
 

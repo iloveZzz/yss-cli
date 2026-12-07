@@ -67,6 +67,14 @@ function location(raw: string): Location | undefined {
   } catch { return }
 }
 
+export function teamRepositoryIdentity(raw: string): string | undefined {
+  const value = location(raw)
+  if (!value) return
+  const port = value.port && value.web ? ':' + value.port : ''
+  const slug = value.host === 'github.com' ? value.slug.toLowerCase() : value.slug
+  return value.host + port + '/' + slug
+}
+
 export function repoFrom(platform: Platform, source: string, rawSlug: string): Repository | undefined {
   if (!validSlug(rawSlug) || (platform === 'github' && rawSlug.split('/').length !== 2)) return
   if ((source === publicOrigin.github && platform !== 'github') ||

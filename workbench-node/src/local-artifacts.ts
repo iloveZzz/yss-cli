@@ -1,6 +1,6 @@
 import { extname } from 'node:path'
 import { z } from 'zod'
-import { digest, identifier, WorkbenchError } from './protocol.js'
+import { digest, identifier, sha256, WorkbenchError } from './protocol.js'
 import type { ModelRow, WorkbenchStore } from './store.js'
 
 const mimeTypes: Record<string, string> = {
@@ -28,6 +28,11 @@ export function artifactFile(path: string, sha256: string, kind: string, bytes: 
   const mime = mimeTypes[extname(path).toLowerCase()] ?? 'application/octet-stream'
   return { path, sha256, kind, size: bytes.length, mime, bytes }
 }
+
+export function materialDigest(scope: string, files: Pick<CapturedFile, 'path' | 'sha256'>[]) {
+  return sha256(JSON.stringify([scope, files.map(file => [file.path, file.sha256])]) + '\n')
+}
+
 export function saveSnapshot(store: WorkbenchStore, record: z.infer<typeof confirmation>, captured: Capture) {
   if (record.artifactDigest !== captured.digest)
     throw new WorkbenchError('CONCURRENT_CHANGE', '当前材料与确认版本不匹配。', 409)

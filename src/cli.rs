@@ -7,6 +7,7 @@ use crate::{
         model::{Action, Stage},
         progress::{ConfirmationDecision, ConfirmationInput},
         status::ReportKind,
+        team::TeamCommand,
     },
 };
 use clap::{
@@ -90,6 +91,7 @@ impl Command {
         match self {
             Self::Workbench(args) => match &args.command {
                 None => "workbench",
+                Some(WorkbenchCommand::Team(_)) => "workbench.team",
                 Some(WorkbenchCommand::Snapshot) => "workbench.snapshot",
                 Some(WorkbenchCommand::Query(_)) => "workbench.query",
                 Some(WorkbenchCommand::ProjectList) => "workbench.project-list",
@@ -184,6 +186,11 @@ pub struct WorkbenchArgs {
 }
 #[derive(Subcommand)]
 pub enum WorkbenchCommand {
+    #[command(
+        subcommand,
+        about = "查询和上报团队 Spec 轮次。开轮及验收请从工作台规格详情办理"
+    )]
+    Team(TeamCommand),
     #[command(
         about = "登记目标、上报实际成果并核实生命周期进度",
         subcommand,
@@ -1317,6 +1324,15 @@ fn dispatch<'a>(
         Command::Workbench(args) => {
             let path = crate::workbench::store::resolve_data_dir(args.data_dir.as_deref())?;
             match &args.command {
+                Some(WorkbenchCommand::Team(command)) => {
+                    let result = crate::workbench::team::execute(
+                        &path,
+                        command,
+                        |input| progress_input(input, "yss workbench team --help", &["projectId"]),
+                        cancel,
+                    )?;
+                    return Ok(Report::WorkbenchStatus(result));
+                }
                 Some(WorkbenchCommand::LifecycleIssue {
                     spec_id,
                     round,

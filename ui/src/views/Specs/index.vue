@@ -19,6 +19,7 @@ import { Card } from '@/components/ui/card'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingRegion from '@/components/LoadingRegion.vue'
+import TeamSpecList from './components/TeamSpecList.vue'
 import RegisteredSpecs from '@/components/RegisteredSpecs.vue'
 import SingleSelect from '@/components/SingleSelect.vue'
 import WorkItemRows from '@/components/WorkItemRows.vue'
@@ -182,6 +183,7 @@ function all() {
     <WorkbenchBreadcrumb title="规格管理" :ancestors="ancestors" />
     <RouterLink v-if="!pageActionsInToolbar" to="/projects" class="text-link">关联更多 Spec ↗</RouterLink>
   </div>
+  <TeamSpecList />
   <Card class="spec-query gap-0 p-0 shadow-none" role="region" aria-label="Spec 查询与视图" data-glass-surface>
     <div class="query-toolbar" :class="{ 'query-toolbar-collapsed': queryCollapsed }">
       <SavedViews

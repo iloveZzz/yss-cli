@@ -2,7 +2,7 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { basename, extname, isAbsolute, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { artifactFile, saveSnapshot, type CapturedFile } from './local-artifacts.js'
+import { artifactFile, materialDigest, saveSnapshot, type CapturedFile } from './local-artifacts.js'
 import { checkQuestionResponse, contentQuestion, questionAction, questionView } from './local-questions.js'
 import { inside, missing, readLocal } from './paths.js'
 import { digest, identifier, sha256, WorkbenchError } from './protocol.js'
@@ -318,8 +318,7 @@ export class Workbench {
       files.push(artifactFile(item.target, sha256(bytes), item.kind, bytes))
     }
     files.sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)))
-    const inputs = files.map(file => [file.path, file.sha256])
-    return { scope: meta.scope, digest: sha256(JSON.stringify([meta.scope, inputs]) + '\n'), files }
+    return { scope: meta.scope, digest: materialDigest(meta.scope, files), files }
   }
 
   adoptedVersion(spec: ModelRow, root: string): string {

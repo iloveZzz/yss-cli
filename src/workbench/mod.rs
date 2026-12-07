@@ -30,6 +30,7 @@ pub(crate) mod storage_migration;
 pub mod store;
 mod sync;
 pub mod tasks;
+pub(crate) mod team;
 mod wiki;
 
 pub(crate) mod activities;

@@ -5,12 +5,14 @@ import { browserLink, call, connect } from './client.js'
 import { defaultWorkbenchDirectory } from './paths.js'
 import { errorBody, opaqueId, WorkbenchError } from './protocol.js'
 import { startServer } from './server.js'
+import { startTeamServer } from './team/server.js'
 import { adoptLegacy, newId, parseJson } from './store.js'
 
 const build = createRequire(import.meta.url)('../package.json') as { version: string }
 const help = [
   'YSS Node.js 工作台候选',
   'serve [--data-dir <目录>] --assets <Vue 构建目录> [--port <端口>] [--initialize]',
+  'team-serve --data-dir <私有目录> --team-config <私有 JSON> [--port <端口>]',
   'inspect [--data-dir <目录>]',
   'queue [--data-dir <目录>] [--project <规范化键>] [--include-terminal]',
   'mandates [--data-dir <目录>] --delivery-id <交付 ID>',
@@ -48,7 +50,7 @@ async function run(command: string, args: string[]) {
     args,
     options: {
       'data-dir': { type: 'string' }, assets: { type: 'string' }, port: { type: 'string' },
-      'backup-dir': { type: 'string' }, 'parent-stream': { type: 'boolean' }, help: { type: 'boolean' },
+      'team-config': { type: 'string' }, 'backup-dir': { type: 'string' }, 'parent-stream': { type: 'boolean' }, help: { type: 'boolean' },
       initialize: { type: 'boolean' }, 'expect-database': { type: 'string' },
       'expect-instance': { type: 'string' },
       root: { type: 'string' }, source: { type: 'string' }, 'spec-id': { type: 'string' },
@@ -69,6 +71,17 @@ async function run(command: string, args: string[]) {
     throw new WorkbenchError('INVALID_INPUT', '请提供工作台数据目录的绝对路径。')
   }
   const dataDir = requestedDirectory ?? defaultWorkbenchDirectory()
+  if (command === 'team-serve') {
+    if (!requestedDirectory || !values['team-config']) {
+      throw new WorkbenchError('INVALID_INPUT', '请提供团队服务的独立数据目录和私有配置文件。')
+    }
+    const port = Number(values.port ?? '0')
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new WorkbenchError('INVALID_INPUT', '端口必须为 0 到 65535。')
+    const service = await startTeamServer(requestedDirectory, values['team-config'], port)
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, service.close)
+    process.stdout.write(format('workbench.team-serve', 'ok', { origin: service.origin }, null) + '\n')
+    return
+  }
   if (command === 'serve') {
     if (!values.assets) throw new WorkbenchError('INVALID_INPUT', '请提供已构建的 Vue 资源目录。')
     const port = Number(values.port ?? '0')

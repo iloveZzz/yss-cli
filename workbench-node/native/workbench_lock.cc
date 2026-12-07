@@ -1,8 +1,7 @@
 #include <node_api.h>
 
 #ifdef _WIN32
-#include <io.h>
-#include <windows.h>
+#include <uv.h>
 #else
 #include <cerrno>
 #include <sys/file.h>
@@ -31,7 +30,8 @@ static napi_value TryLock(napi_env env, napi_callback_info info) {
   }
   bool locked = false;
 #ifdef _WIN32
-  const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+  // Resolve Node's file descriptor through the runtime that opened it.
+  const HANDLE handle = uv_get_osfhandle(fd);
   if (handle == INVALID_HANDLE_VALUE) {
     napi_throw_error(env, nullptr, "Cannot open Windows lock handle");
     return nullptr;
