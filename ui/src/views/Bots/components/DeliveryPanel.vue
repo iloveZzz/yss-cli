@@ -4,7 +4,10 @@ import { useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import SingleSelect from '@/components/SingleSelect.vue'
-import { getBotCatalog, type BotCatalog } from '@/services/workbench-bots'
+import {
+  getBotCatalog, readPendingAcceptanceDecisions, removePendingAcceptanceDecision, savePendingAcceptanceDecision,
+  type BotCatalog, type PendingAcceptanceDecision,
+} from '@/services/workbench-bots'
 import { ApiError, dateLabel, errorMessage } from '@/services/workbench'
 import {
   createDelivery, deliveryCommand, deliveryRequestId, getDelivery, getDeliveryFrozen, getDeliveryPreview,
@@ -50,8 +53,11 @@ const evidenceLabelId = useId()
 const backfillLabelId = useId()
 const evidenceDetailId = useId()
 const decision = reactive({ passed: true, reason: '' })
-const pendingDecisions = reactive(new Map<string, { requestId: string; key: string }>())
+const pendingDecisions = reactive(new Map<string, PendingAcceptanceDecision>(Object.entries(readPendingAcceptanceDecisions())))
 const pendingDecision = computed(() => pendingDecisions.get(selected.value))
+const requestedFrozen = computed(() => typeof route.query.frozen === 'string' && route.query.frozen ? route.query.frozen : '')
+const requestedFrozenError = shallowRef('')
+const requestedFrozenChanged = computed(() => Boolean(requestedFrozen.value && frozen.value && requestedFrozen.value !== frozen.value.version.id))
 const confirmCancel = shallowRef(false)
 const activeStates = ['running', 'admissionPending', 'stopPending', 'canceling']
 const terminalStates = ['passed', 'returned', 'canceled', 'canceling']
@@ -127,10 +133,27 @@ async function reload(quiet = false) {
       if (read.signal.aborted || signal.aborted) return
       view.value = next
       const pending = pendingDecisions.get(id)
-      if (pending && next.receipts?.some(row => row.requestId === pending.requestId)) {
+      if (pending && next.receipts?.some(row => row.requestId === pending.requestId || row.frozen.id === pending.frozenId)) {
         pendingDecisions.delete(id)
+        removePendingAcceptanceDecision(id, pending.requestId)
         failure.value = ''
         status.value = '已核对原验收回执。'
+      }
+      if (requestedFrozen.value && next.frozen && requestedFrozen.value !== next.frozen.version.id) {
+        try {
+          const oldFrozen = await getDeliveryFrozen(id, requestedFrozen.value)
+          if (!read.signal.aborted && !signal.aborted) {
+            history.value = oldFrozen
+            requestedFrozenError.value = ''
+          }
+        } catch (cause) {
+          if (!read.signal.aborted && !signal.aborted) {
+            history.value = undefined
+            requestedFrozenError.value = errorMessage(cause)
+          }
+        }
+      } else {
+        requestedFrozenError.value = ''
       }
     } else {
       const items = await listDeliveries(specId, read.signal)
@@ -393,9 +416,23 @@ function decide() {
   const pending = pendingDecision.value
   const requestId = pending?.key === key ? pending.requestId : deliveryRequestId()
   void operate(async (signal) => {
-    pendingDecisions.set(task.id, { requestId, key })
+    const record: PendingAcceptanceDecision = {
+      deliveryId: task.id,
+      requestId,
+      key,
+      specId,
+      frozenId: candidate.version.id,
+      passed: decision.passed,
+      reason: decision.reason,
+      createdAt: new Date().toISOString(),
+    }
+    pendingDecisions.set(task.id, record)
+    savePendingAcceptanceDecision(record)
     const settle = () => {
-      if (pendingDecisions.get(task.id)?.requestId === requestId) pendingDecisions.delete(task.id)
+      if (pendingDecisions.get(task.id)?.requestId === requestId) {
+        pendingDecisions.delete(task.id)
+        removePendingAcceptanceDecision(task.id, requestId)
+      }
     }
     try {
       await command({ action: 'decide', requestId, ...fields })
@@ -403,10 +440,20 @@ function decide() {
       if (!signal.aborted) status.value = '验收回执已写入原 Spec 的任务记录。'
     } catch (cause) {
       if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500) settle()
-      else if (!signal.aborted) status.value = '验收结果待核对。请回查原验收回执。'
+      else if (!signal.aborted) status.value = '验收结果待核对（本入口待核对）。请回查原验收回执。'
       throw cause
     }
   })
+}
+
+function switchToCurrentCandidate() {
+  history.value = undefined
+  requestedFrozenError.value = ''
+  if (route.query.frozen) {
+    const query = { ...route.query }
+    delete query.frozen
+    void router.replace({ path: route.path, query })
+  }
 }
 
 function createWorkspace() {
@@ -579,10 +626,22 @@ function showFrozen(id: string) {
         <div v-if="current.freezes.some(item => item.id !== frozen?.version.id)" class="inline-actions">
           <Button v-for="item in current.freezes" :key="item.id" type="button" size="sm" variant="outline" :disabled="busy" @click="showFrozen(item.id)">查看 {{ item.digest.slice(0, 10) }}</Button>
         </div>
+        <div v-if="requestedFrozenChanged || requestedFrozenError" class="delivery-inset" role="status">
+          <div class="delivery-heading">
+            <h4>候选版本已变化</h4>
+            <Button v-if="frozen" type="button" variant="outline" size="sm" @click="switchToCurrentCandidate">查看当前候选</Button>
+          </div>
+          <p v-if="requestedFrozenError">
+            卡片指向的历史候选 <code>{{ requestedFrozen }}</code> 当前不可访问（{{ requestedFrozenError }}）。请显式切换到当前生效候选办理。
+          </p>
+          <p v-else>
+            卡片指向历史候选 <code>{{ requestedFrozen }}</code>，当前生效候选已更新为 <code>{{ frozen?.version.digest.slice(0, 12) }}</code>。当前仅只读回看旧版，如需办理请点击「查看当前候选」。
+          </p>
+        </div>
         <div v-if="displayedFreeze" class="delivery-inset">
           <div class="delivery-heading">
             <h4>{{ viewingHistory ? '历史冻结差异' : '当前冻结差异' }}</h4>
-            <Button v-if="viewingHistory && frozen" type="button" variant="outline" size="sm" @click="history = undefined">回到当前候选</Button>
+            <Button v-if="viewingHistory && frozen" type="button" variant="outline" size="sm" @click="switchToCurrentCandidate">查看当前候选</Button>
           </div>
           <p>冻结摘要 <code>{{ displayedFreeze.version.digest }}</code></p>
           <p v-if="displayedFreeze.manualBasis">人工接收依据 {{ displayedFreeze.manualBasis }}</p>
@@ -641,8 +700,11 @@ function showFrozen(id: string) {
           <label class="delivery-check"><input v-model="reviewClear" type="checkbox" /> 已确认无未处理阻塞意见</label>
           <Button type="submit" variant="outline" :disabled="busy">记录只读核对结论</Button>
         </form>
-        <form v-if="specId && isOpen && !active && frozen && !viewingHistory" class="delivery-form" @submit.prevent="decide">
+        <form v-if="specId && isOpen && !active && frozen && !viewingHistory && !requestedFrozenError" class="delivery-form" @submit.prevent="decide">
           <p>当前验收版本 <code>{{ frozen.version.digest }}</code></p>
+          <p v-if="pendingDecision" class="notice" role="status">
+            本入口待核对 · 原验收请求 <code>{{ pendingDecision.requestId }}</code>（决定：{{ pendingDecision.passed ? '通过' : '退回' }}）结果尚待核对。请先核对验收回执，切勿盲目重复提交。
+          </p>
           <label>人工验收决定<SingleSelect :model-value="decision.passed ? 'true' : 'false'" :options="decisionOptions" @update:model-value="decision.passed = $event === 'true'" /></label>
           <label>验收说明<textarea v-model="decision.reason" :required="!decision.passed" rows="2" maxlength="8000" /></label>
           <div class="inline-actions"><Button type="submit" :disabled="busy">记录验收决定</Button>

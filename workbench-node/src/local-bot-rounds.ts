@@ -1,5 +1,4 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { pinProjectCheckout } from './bot-delivery-worktree.js'
@@ -16,7 +15,7 @@ import { readJob } from './local-activities.js'
 import type { LocalBots } from './local-bots.js'
 import {
   computeBotFolderScope,
-  discoverBotSkills,
+  discoverAssistantSkills,
   parseBotAssistantOptions,
   type BotFolderScope,
   type LocalBotsAdmin,
@@ -584,12 +583,13 @@ export class BotRoundsService {
         const savedMemories = options.memoryEnabled
           ? options.memories.filter(m => m.state === 'saved' && typeof m.text === 'string').map(m => String(m.text))
           : []
-        const discoveredSkills = discoverBotSkills(homedir(), 'user')
-        if (checkoutRoot) discoveredSkills.push(...discoverBotSkills(checkoutRoot, 'project'))
-        const enabledSkills = discoveredSkills.filter((skill) => {
-          const choice = options.skills[skill.id]
-          return skill.available && (choice ? choice.enabled : true)
-        })
+        const discoveredSkills = discoverAssistantSkills(
+          this.workbench,
+          options,
+          checkoutSnapshot?.projectId ? String(checkoutSnapshot.projectId) : null,
+          folderScope?.mode === 'blocked' ? null : checkoutRoot,
+        )
+        const enabledSkills = discoveredSkills.filter(skill => skill.available && skill.enabled)
 
         const expectedDelivery = Array.isArray(rawDraft.expectedDelivery)
           ? rawDraft.expectedDelivery.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)

@@ -434,6 +434,14 @@ export class WorkbenchStore {
     }))
   }
 
+  latestJobEvent(jobId: string, kind: string): { payload: ModelRow, createdAt: string } | null {
+    this.assertCurrent()
+    const row = this.db.prepare(
+      'SELECT payload,created_at FROM job_events WHERE job_id=? AND kind=? ORDER BY id DESC LIMIT 1',
+    ).get(jobId, kind)
+    return row ? { payload: object(row.payload), createdAt: String(row.created_at) } : null
+  }
+
   fileActivityEvents(jobId: string): Array<{ kind: string, payload: ModelRow }> {
     this.assertCurrent()
     const rows = this.db.prepare(

@@ -9,6 +9,7 @@ import { AgentRuntimeRegistry, type AgentRuntimeRegistryOptions } from './adapte
 import { AsyncIoHealthProbe, type AsyncIoProbeOptions } from './adapters/health/async-io-probe.js'
 import { BotDeliveryService } from './bot-delivery.js'
 import { BotMandateService } from './bot-mandate.js'
+import { BotOverviewService } from './bot-overview.js'
 import { WorkbenchViews } from './dsh-views.js'
 import { EngineeringService } from './engineering.js'
 import { ForgeReads } from './forge-reads.js'
@@ -122,6 +123,10 @@ export async function startServer(
   mandates.setTriageFreshnessChecker((deliveryId, source, specDigest) =>
     triage.verifyTriageSourceFresh(deliveryId, source, specDigest),
   )
+  delivery.setAcceptanceReviewChecker((id, frozenId) =>
+    mandates.listForDelivery(id).some(mandate => mandate.frozenId === frozenId && mandate.autoReview.enabled),
+  )
+  const overview = new BotOverviewService(store, bots, delivery, mandates, queue, triage)
   const runActivity = new LocalRunActivities(workbench)
   const views = new WorkbenchViews()
   const dshNotificationId = newId()
@@ -245,6 +250,7 @@ export async function startServer(
     queue,
     mandates,
     triage,
+    overview,
     runActivity,
     views,
     bus,

@@ -31,6 +31,8 @@ interface Workspace {
   runtimeRechecked?: boolean
 }
 
+const localAdmissionRound = 'OV-R02'
+
 function sampleWorkspace(scene: Scene): Workspace {
   const bots = scene === 'empty' || scene === 'lifecycle-empty' ? [] : sampleBots()
   const projects = scene === 'empty' ? [] : sampleProjects()
@@ -39,6 +41,25 @@ function sampleWorkspace(scene: Scene): Workspace {
   const channel = newChannelConversation('scrm-chat-1', 1)
   const channelName = 'SCRM 开发团队'
   const [frontend, spec, backend] = bots
+  if (scene === 'overview' && spec) {
+    const writing = sessions.find(item => item.id === 'frontend-main')
+    if (writing) writing.draft = '复核员工目录空状态，补充窄屏与键盘回焦的检查结果。'
+    const review = sessions.find(item => item.botId === spec.id)
+    if (review) {
+      const question = createImportQuestion(scene)
+      review.title = '联系人批量导入方案'
+      review.rounds.push({
+        id: 'OV-R01', assistant: { ...spec }, prompt: '请确定联系人批量导入的失败行重试范围。',
+        answer: '', engine: spec.engine, model: spec.model, project: null,
+        permission: 'private', status: 'waiting', file: 'none', time: '14:18',
+        activity: ['梳理失败与成功样本', '等待确认重试范围'],
+        plan: taskPlan(true).map((step, index) => ({
+          ...step, status: index === 0 ? 'done' : index === 1 ? 'waiting' : 'pending',
+        })),
+        question, trace: sampleImportTrace(question.id, false),
+      })
+    }
+  }
   if (scene === 'assistant-settings' && frontend && project) {
     sessions[0]?.rounds.push({
       id: 'R-1002', assistant: { ...frontend }, prompt: '以后交付先给结论，再列证据。',
@@ -176,13 +197,18 @@ function readWorkspace(scene: Scene): Workspace {
         }
       }
       for (const conversation of conversations(workspace)) {
+        if (conversation.pending?.roundId === localAdmissionRound) conversation.pending.localOnly = true
         for (const round of conversation.rounds) {
+          if (round.id === localAdmissionRound) {
+            round.activity = round.activity.map(note => note === '原请求已受理，回执尚未在本入口核对' ? '原请求已受理' : note)
+          }
           if (round.status === 'waiting' && round.question?.state === 'saving') {
             round.question.state = 'open'
             round.question.feedback = '答复尚未保存。核对后可再次提交。'
           }
           if (round.status !== 'running' || round.stopRequested) continue
           round.status = 'interrupted'
+          round.endedAt = Date.now()
           settlePlan(round, false)
           if (round.trace) finishTrace(round.trace, 'unknown', round.trace.startedAt)
           round.activity.push('重新打开演练 · 已保留原轮和执行记录')
@@ -197,9 +223,10 @@ function readWorkspace(scene: Scene): Workspace {
   return sampleWorkspace(scene)
 }
 
-export function useBotWorkspace(initialScene: Scene) {
+export function useBotWorkspace(initialScene: Scene, initialOtherEntry = false) {
   const scene = ref(initialScene)
   const data = ref(readWorkspace(initialScene))
+  const otherEntry = shallowRef(initialOtherEntry)
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   const checkingRuntime = shallowRef(false)
   let runtimeTimer: ReturnType<typeof setTimeout> | undefined
@@ -231,7 +258,12 @@ export function useBotWorkspace(initialScene: Scene) {
   })
   const runtime = computed(() => channel.value ? recipient.value : personalSession.value)
   const project = computed(() => data.value.projects.find(item => item.id === session.value?.projectId))
-  const pending = computed(() => session.value?.pending)
+  function pendingFor(current?: Conversation, sharedEntry = otherEntry.value): Conversation['pending'] {
+    const receipt = current?.pending
+    return sharedEntry && receipt?.localOnly ? null : receipt ?? null
+  }
+
+  const pending = computed(() => pendingFor(session.value))
   const activeRun = computed(() => session.value?.rounds.find(roundIsActive))
   const visibleRounds = computed(() => session.value?.rounds.filter(round => round.id !== pending.value?.roundId) ?? [])
   const unavailableIds = computed(() => data.value.bots.filter(item => !runtimeReady(item.engine)).map(item => item.id))
@@ -323,31 +355,81 @@ export function useBotWorkspace(initialScene: Scene) {
     }
   }
 
-  function attentionIn(owner: string, current: Conversation, fallback: string): AttentionItem[] {
+  function attentionIn(owner: string, current: Conversation, fallback: string, sharedEntry: boolean): AttentionItem[] {
+    const receipt = pendingFor(current, sharedEntry)
     const items = current.rounds.flatMap<AttentionItem>(round => {
-      if (round.id === current.pending?.roundId) return []
+      if (round.id === receipt?.roundId) return []
       const state = round.stopRequested ? 'stop' : round.status === 'waiting' ? 'question'
         : round.status === 'interrupted' && !round.reviewed ? 'interrupted' : null
       if (!state) return []
       return [{ conversationId: current.id, roundId: round.id, owner, assistant: round.assistant?.name ?? fallback, prompt: round.prompt, state }]
     })
-    if (current.pending) {
-      const assistant = data.value.bots.find(bot => bot.id === current.pending?.botId)
+    if (receipt) {
+      const assistant = data.value.bots.find(bot => bot.id === receipt.botId)
       items.unshift({
-        conversationId: current.id, roundId: current.pending.roundId, owner, assistant: assistant?.name ?? fallback,
-        prompt: current.pending.prompt, state: 'receipt',
+        conversationId: current.id, roundId: receipt.roundId, owner, assistant: assistant?.name ?? fallback,
+        prompt: receipt.prompt, state: 'receipt', localOnly: receipt.localOnly,
       })
     }
     return items
   }
 
-  const attention = computed(() => [
-    ...data.value.sessions.flatMap(current => {
-      const assistant = data.value.bots.find(item => item.id === current.botId)
-      return assistant ? attentionIn(objectLabel(assistant, data.value.bots), current, assistant.name) : []
-    }),
-    ...data.value.channels.flatMap(owner => owner.conversations.flatMap(current => attentionIn(objectLabel(owner, data.value.channels), current, '接手助手'))),
-  ])
+  function attentionFor(sharedEntry: boolean): AttentionItem[] {
+    return [
+      ...data.value.sessions.flatMap(current => {
+        const assistant = data.value.bots.find(item => item.id === current.botId)
+        return assistant ? attentionIn(objectLabel(assistant, data.value.bots), current, assistant.name, sharedEntry) : []
+      }),
+      ...data.value.channels.flatMap(owner => owner.conversations.flatMap(current =>
+        attentionIn(objectLabel(owner, data.value.channels), current, '接手助手', sharedEntry),
+      )),
+    ]
+  }
+
+  const attention = computed(() => attentionFor(otherEntry.value))
+
+  function simulateOverviewConversation(event: 'answer' | 'admission' | 'channel-stop') {
+    const [frontend, spec] = data.value.bots
+    if (event === 'answer') {
+      const round = data.value.sessions.find(item => item.id === 'spec-main')?.rounds.find(item => item.id === 'OV-R01')
+      if (round?.question?.state !== 'open') return false
+      round.question.state = 'answered'
+      round.question.answer = '只重试失败行'
+      round.status = 'done'
+      round.answer = '已收到另一入口的答复，沿用原批次，只重试失败行。'
+      round.endedAt = Date.now()
+      round.activity.push('已读到另一入口的原问题答复')
+      settlePlan(round, true)
+      finishTraceStep(round.trace, 'import_wait', 'completed', { summary: '已收到原问题的答复。' })
+      finishTrace(round.trace)
+      return true
+    }
+    if (event === 'admission') {
+      const current = data.value.sessions.find(item => item.id === 'frontend-main')
+      if (otherEntry.value || !current || !frontend || current.pending || current.rounds.some(item => item.id === localAdmissionRound)) return false
+      const prompt = '复核员工目录的窄屏布局。'
+      const round: Round = {
+        id: localAdmissionRound, assistant: { ...frontend }, prompt, engine: frontend.engine, model: frontend.model,
+        project: data.value.projects.find(item => item.id === current.projectId) ?? null,
+        permission: 'read', status: 'done', file: 'read', time: '14:25',
+        activity: ['原请求已受理'], answer: '窄屏可从助手抽屉返回目录会话，草稿依旧可编辑。',
+      }
+      current.rounds.push(round)
+      current.pending = { roundId: round.id, prompt, botId: frontend.id, localOnly: true }
+      return true
+    }
+    const current = data.value.channels.find(item => item.id === 'scrm-team')?.conversations[0]
+    if (!current || !spec || current.rounds.some(item => item.id === 'OV-C03')) return false
+    const round: Round = {
+      id: 'OV-C03', assistant: { ...spec }, prompt: '停止整理重复联系人样本。',
+      engine: spec.engine, model: spec.model, project: null,
+      permission: 'private', status: 'running', file: 'none', stopRequested: true,
+      time: '14:22', answer: '', activity: ['原轮已收到停止请求，停止结果待核对'],
+    }
+    current.rounds.push(round)
+    stopping.add(round.id)
+    return true
+  }
 
   function markReviewed(round: Round) {
     if (round.status === 'interrupted' && session.value?.rounds.some(item => item.id === round.id)) round.reviewed = true
@@ -614,7 +696,7 @@ export function useBotWorkspace(initialScene: Scene) {
 
   function selectRecipient(id: string) {
     const current = channelConversation.value
-    if (!current || readOnly.value || current.pending || (id && !members.value.some(item => item.id === id && !item.archived))) return
+    if (!current || readOnly.value || pendingFor(current) || (id && !members.value.some(item => item.id === id && !item.archived))) return
     const last = requestedMemberId.value
     current.recipientId = id
     current.recipientReviewRequired = false
@@ -624,14 +706,14 @@ export function useBotWorkspace(initialScene: Scene) {
 
   function appendDraft(text: string) {
     const current = session.value
-    if (!current || readOnly.value || current.pending || !text.trim()) return
+    if (!current || readOnly.value || pending.value || !text.trim()) return
     if (current.draft.includes(text)) return
     current.draft = [current.draft.trimEnd(), text].filter(Boolean).join('\n\n')
   }
 
   function referenceRound(round: Round, content: 'message' | 'result', followUp = false) {
     const current = session.value
-    if (!current || readOnly.value || current.pending || !current.rounds.includes(round)
+    if (!current || readOnly.value || pending.value || !current.rounds.includes(round)
       || (content === 'result' && roundIsActive(round))) return
     current.reference = {
       conversationId: current.id, roundId: round.id, kind: content, excerpt: (content === 'message' ? round.prompt : round.answer).slice(0, 200),
@@ -817,6 +899,7 @@ export function useBotWorkspace(initialScene: Scene) {
         }
         if (scenario === 'restart') {
           currentRound.status = 'interrupted'
+          currentRound.endedAt = Date.now()
           settlePlan(currentRound, false)
           finishTrace(currentRound.trace, 'unknown')
           currentRound.activity.push('工作台服务已重启 · 本轮中断')
@@ -866,7 +949,7 @@ export function useBotWorkspace(initialScene: Scene) {
     const owner = session.value
     const round = activeRun.value
     const question = round?.question
-    if (!owner || owner.id !== conversationId || readOnly.value || owner.pending || owner.disconnected
+    if (!owner || owner.id !== conversationId || readOnly.value || pending.value || owner.disconnected
       || !round || round.status !== 'waiting' || round.id !== roundId || stopping.has(round.id)
       || !question || question.id !== questionId || question.state !== 'open') return
     return { owner, round, question }
@@ -915,6 +998,7 @@ export function useBotWorkspace(initialScene: Scene) {
       const liveProject = data.value.projects.find(item => item.id === round.project?.id)
       if (round.permission === 'edit' && projectVersion(liveProject) !== projectVersion(round.project ?? undefined)) {
         round.status = 'interrupted'
+        round.endedAt = Date.now()
         round.answer = '答复已保存。原检出已变化，编辑已停止。请核对工程并明确授权后另行发送。'
         settlePlan(round, false)
         finishTrace(round.trace)
@@ -952,8 +1036,8 @@ export function useBotWorkspace(initialScene: Scene) {
 
   function checkReceipt() {
     const current = session.value
-    if (!current?.pending) return
-    const receipt = current.pending
+    const receipt = pending.value
+    if (!current || !receipt) return
     if (receipt.roundId) {
       current.notice = '已找到原轮次 ' + receipt.roundId
       if (current.draft.trim() === receipt.prompt) {
@@ -971,6 +1055,7 @@ export function useBotWorkspace(initialScene: Scene) {
     stopping.delete(round.id)
     round.stopRequested = false
     round.status = 'stopped'
+    round.endedAt = Date.now()
     settlePlan(round, false)
     if (round.question && round.question.state !== 'answered') round.question.state = 'closed'
     finishTraceStep(round.trace, 'stop_request', 'completed', { summary: '已收到原轮停止结果。' })
@@ -1004,7 +1089,7 @@ export function useBotWorkspace(initialScene: Scene) {
     project, pending, activeRun, visibleRounds, ready, checkingRuntime, unavailableIds, permission, permissionText, canGrant, canSend, stopping, readOnly, objectArchived,
     settingsFor, settingsForRun, saveAssistantSettings, reset, switchScene, pick, selectSession, createSession, saveBot, saveChannel, readHistory, startNewDialogue, selectRecipient,
     saveFolder, moveEntry, removeFolder, applyScope, grantBasis, acceptGrant, send, chooseAnswer, draftAnswer, submitAnswer, checkReceipt, stop,
-    attention, openConversation, markReviewed, archiveImpact, archiveObject, restoreObject, submitCreation, checkCreationReceipt,
+    otherEntry, pendingFor, attention, attentionFor, openConversation, simulateOverviewConversation, markReviewed, archiveImpact, archiveObject, restoreObject, submitCreation, checkCreationReceipt,
     referenceRound, referenceOK, appendDraft, recheckRuntime, checkStopReceipt,
   }
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
-import { Bot, ChevronDown, Folder, FolderPlus, Hash, MoreHorizontal, Plus, Search } from '@lucide/vue'
+import { Bot, ChevronDown, Folder, FolderPlus, Hash, LayoutGrid, ListTodo, MoreHorizontal, Plus, Search } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -8,8 +8,17 @@ import type { Assistant, BotCatalog, BotFolder, Channel } from '@/services/workb
 import BotAvatar from './BotAvatar.vue'
 import BotChannelAvatar from './BotChannelAvatar.vue'
 
-const props = defineProps<{ source: BotCatalog; owner?: string; conversation?: string; lastSeen: Record<string, string>; pending: boolean }>()
+const props = defineProps<{
+  source: BotCatalog
+  owner?: string
+  conversation?: string
+  lastSeen: Record<string, string>
+  pending: boolean
+  overviewActive?: boolean
+  overviewTotal?: number | null
+}>()
 const emit = defineEmits<{
+  openOverview: []
   pick: [id: string]; create: [kind: 'assistant' | 'channel' | 'folder']; move: [id: string, name: string, folderId: string | null]
   fold: [folder: BotFolder]; rename: [folder: BotFolder]; remove: [folder: BotFolder]; session: [ownerId: string]
   copy: [assistant: Assistant]; archive: [id: string, name: string, archived: boolean]
@@ -58,6 +67,23 @@ function entryCaption(entry: Entry) {
           <DropdownMenuItem @select="emit('create', 'folder')"><FolderPlus />新建文件夹</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+    </div>
+    <div class="bot-nav-primary">
+      <Button id="bot-nav-overview" type="button" variant="ghost" class="bot-entry-main bot-nav-overview"
+        :data-active="!!overviewActive" :aria-current="overviewActive ? 'page' : undefined"
+        @click="emit('openOverview')">
+        <LayoutGrid :size="16" aria-hidden="true" />
+        <span class="min-w-0 flex-1 text-left"><strong>总览</strong></span>
+        <span v-if="overviewTotal !== undefined" class="bot-nav-badge tabular-nums" :data-unknown="overviewTotal === null">
+          {{ overviewTotal === null ? '?' : overviewTotal }}
+        </span>
+      </Button>
+      <Button variant="ghost" class="bot-entry-main bot-nav-deliveries" as-child>
+        <RouterLink :to="{ name: 'bot-deliveries' }">
+          <ListTodo :size="16" aria-hidden="true" />
+          <span class="min-w-0 flex-1 text-left">工程任务</span>
+        </RouterLink>
+      </Button>
     </div>
     <div class="bot-nav-search relative"><Search class="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2" aria-hidden="true" />
       <Input v-model="query" type="search" aria-label="搜索助手与频道" placeholder="搜索助手与频道" class="pl-8" /></div>

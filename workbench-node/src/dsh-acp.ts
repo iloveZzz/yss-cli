@@ -2072,12 +2072,48 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
   let fullText = ''
   let latestUsageTokens: number | null = null
   const activeTools = new Map<string, { title?: string, kind?: string }>()
+  let itemSeq = 0
+  let currentReasoning: { id: string, text: string, startedAt: number } | null = null
+  let currentMessage: { id: string, text: string } | null = null
+  let emittedMessage = false
   let eventQueue = Promise.resolve()
   const queueEvent = (kind: string, payload: Record<string, unknown>) => {
     if (!options.onEvent) return
     eventQueue = eventQueue.then(() => options.onEvent!(kind, payload)).catch(() => {
       // Event stream listeners handle persistence diagnostics synchronously where required.
     })
+  }
+  const closeReasoning = () => {
+    if (!currentReasoning) return
+    const finished = currentReasoning
+    currentReasoning = null
+    if (finished.text.trim()) {
+      queueEvent('item/completed', {
+        item: {
+          id: finished.id,
+          type: 'piReasoning',
+          text: finished.text,
+          status: 'completed',
+          durationMs: Math.max(0, Date.now() - finished.startedAt),
+        },
+      })
+    }
+  }
+  const closeMessage = () => {
+    if (!currentMessage) return
+    const finished = currentMessage
+    currentMessage = null
+    if (finished.text.trim()) {
+      emittedMessage = true
+      queueEvent('item/completed', {
+        item: {
+          id: finished.id,
+          type: 'agentMessage',
+          text: finished.text,
+          status: 'completed',
+        },
+      })
+    }
   }
 
   const conn = spawnDshAcpProcess({
@@ -2091,15 +2127,48 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
     onProcessExited: options.onProcessExited,
     onUpdate: (update) => {
       const kind = typeof update.sessionUpdate === 'string' ? update.sessionUpdate : ''
+      if (kind === 'agent_thought_chunk') {
+        const content = update.content as { type?: string, text?: string } | undefined
+        const chunkText = content?.type === 'text' && typeof content.text === 'string'
+          ? content.text
+          : typeof update.text === 'string'
+            ? update.text
+            : ''
+        if (chunkText) {
+          if (!currentReasoning) {
+            itemSeq += 1
+            currentReasoning = { id: `reasoning-${itemSeq}`, text: '', startedAt: Date.now() }
+          }
+          currentReasoning.text += chunkText
+          queueEvent('item/piReasoning/delta', {
+            itemId: currentReasoning.id,
+            delta: chunkText,
+            status: 'inProgress',
+          })
+        }
+        return
+      }
       if (kind === 'agent_message_chunk') {
         const content = update.content as { type?: string, text?: string } | undefined
         if (content?.type === 'text' && typeof content.text === 'string') {
+          closeReasoning()
+          if (!currentMessage) {
+            itemSeq += 1
+            currentMessage = { id: `msg-${itemSeq}`, text: '' }
+          }
+          currentMessage.text += content.text
           fullText += content.text
           options.onText?.(content.text)
+          queueEvent('item/agentMessage/delta', {
+            itemId: currentMessage.id,
+            delta: content.text,
+          })
         }
         return
       }
       if (kind === 'tool_call') {
+        closeReasoning()
+        closeMessage()
         const callId = typeof update.toolCallId === 'string' ? update.toolCallId : ''
         const title = typeof update.title === 'string' ? update.title : 'tool'
         activeTools.set(callId, { title, kind: typeof update.kind === 'string' ? update.kind : undefined })
@@ -2227,8 +2296,10 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
       if (options.editServer) await options.editServer.waitSettled(2_000)
     }
 
+    closeReasoning()
+    closeMessage()
     await eventQueue
-    if (fullText.trim()) {
+    if (!emittedMessage && fullText.trim()) {
       await options.onEvent?.('item/completed', {
         item: {
           id: `msg-${Date.now()}`,

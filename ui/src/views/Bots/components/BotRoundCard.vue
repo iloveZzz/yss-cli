@@ -2,11 +2,14 @@
 import { computed, defineAsyncComponent, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { CalendarClock, Workflow } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { useWorkbenchFeedback, useWorkbenchMotion, type WorkbenchFeedbackReceipt } from '@/hooks/useWorkbenchMotion'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import ConversationMessage from '@/views/Jobs/components/ConversationMessage.vue'
+import ConversationReasoning from '@/views/Jobs/components/ConversationReasoning.vue'
+import ConversationTool from '@/views/Jobs/components/ConversationTool.vue'
+import GrokProgress from '@/views/Jobs/components/GrokProgress.vue'
 import PiPlan from '@/views/PiWorkspace/components/PiPlan.vue'
 import { errorMessage } from '@/services/workbench'
 import { jobStatusLabels, objectValue, streamJob, terminalJob, type JobActivity } from '@/services/workbench-platform'
@@ -59,11 +62,17 @@ const current = computed(() => {
 })
 const terminal = computed(() => terminalJob(current.value.status))
 const hostLabel = computed(() => agentHostLabels[props.job.bot.runtime.host ?? 'pi'])
-const messages = computed(() => rows.value.filter(row => row.text.trim()))
+const displayableRows = computed(() => rows.value.filter(row => {
+  if (row.kind === 'message') return Boolean(row.text.trim())
+  if (row.kind === 'reasoning') return Boolean(row.text.trim()) || row.status === 'inProgress'
+  if (row.kind === 'error') return Boolean(row.text.trim())
+  return row.kind === 'tool' || row.kind === 'command' || row.kind === 'files' || row.kind === 'progress'
+}))
+const messages = computed(() => rows.value.filter(row => row.kind === 'message' && row.text.trim()))
 const hasOlder = computed(() => olderAvailable.value ?? page.value?.hasOlder ?? false)
 const final = computed(() => terminal.value ? messages.value.at(-1) : undefined)
 const published = computed(() => [
-  ...messages.value.filter(row => row.id !== final.value?.id).map(row => ({ kind: 'message' as const, order: row.id, row })),
+  ...displayableRows.value.map(row => ({ kind: 'message' as const, order: row.id, row })),
   ...(trace.value?.questions ?? []).map(question => ({ kind: 'question' as const, order: question.eventId, question })),
 ].sort((a, b) => a.order - b.order))
 const status = computed(() => current.value.status === 'waitingInput' ? '待你答复' : jobStatusLabels[current.value.status] ?? current.value.status)
@@ -94,8 +103,8 @@ const raw = computed<RoundContent>(() => ({
   running: !terminal.value,
   plan: trace.value?.plan ?? [],
   published: published.value,
-  result: terminal.value ? { label: '结论总结', final: final.value,
-    fallback: page.value?.terminal || error.value ? `本轮${status.value}，没有收到完整结论。` : '', incomplete: incomplete.value } : undefined,
+  result: terminal.value ? { label: '本轮完成', final: undefined,
+    fallback: !final.value && (page.value?.terminal || error.value) ? `本轮${status.value}，没有收到完整结论。` : '', incomplete: incomplete.value } : undefined,
 }))
 const surface = shallowRef<ReturnType<typeof roundSurface>>()
 const invalidSurface = shallowRef(false)
@@ -299,14 +308,14 @@ function restore(event: Event) {
 <template>
   <article :id="'bot-round-' + job.id" ref="card" class="bot-round" :aria-label="'任务 ' + job.id.slice(0, 8)" tabindex="-1">
     <div class="bot-user">
-      <span class="muted text-xs">你</span><p>{{ job.bot.prompt }}</p>
-      <div class="flex flex-wrap gap-1">
+      <p>{{ job.bot.prompt }}</p>
+      <div v-if="job.bot.reference || !archived" class="bot-user-actions">
         <Button v-if="job.bot.reference" type="button" variant="link" size="sm" @click="emit('source', job.bot.reference)">查看引用来源</Button>
         <Button v-if="!archived" type="button" variant="ghost" size="sm" @click="emit('quote', { kind: 'user', roundId: job.id })">引用消息</Button>
       </div>
     </div>
     <div class="bot-round-assistant">
-      <BotAvatar :profile="job.bot.assistantProfile" :size="32" />
+      <BotAvatar :profile="job.bot.assistantProfile" :size="26" />
       <section class="min-w-0 flex-1">
         <div class="bot-round-meta">
           <strong>{{ job.bot.assistantName }}</strong>
@@ -343,19 +352,27 @@ function restore(event: Event) {
           <span v-if="olderError" class="muted text-xs" role="status">{{ olderError }}</span>
         </div>
         <template v-for="item in display.published" :key="item.kind === 'message' ? item.row.id : item.question.id">
-          <div v-if="item.kind === 'message'" :id="'bot-message-' + item.row.id" tabindex="-1">
-            <ConversationMessage :row="humanMessage(item.row)" :assistant-label="job.bot.assistantName"
-              :streaming="!terminal && !item.row.status" :assistant-ui="true" :round-prompt="job.bot.prompt" />
-            <Button v-if="!archived && (terminal || item.row.status)" type="button" variant="ghost" size="sm"
-              @click="emit('quote', { kind: 'message', roundId: job.id, messageId: item.row.id })">引用消息</Button>
+          <div v-if="item.kind === 'message'" :id="'bot-message-' + item.row.id" tabindex="-1"
+            :class="item.row.kind === 'message' ? 'bot-stream-message' : 'bot-stream-step'">
+            <ConversationReasoning v-if="item.row.kind === 'reasoning'" :row="item.row" :terminal="terminal" />
+            <ConversationTool v-else-if="item.row.kind === 'tool' || item.row.kind === 'command' || item.row.kind === 'files'"
+              :job-id="job.id" :row="item.row" :terminal="terminal" />
+            <GrokProgress v-else-if="item.row.kind === 'progress'" :row="item.row" :terminal="terminal" />
+            <p v-else-if="item.row.kind === 'error'" class="bot-notice" role="status">{{ item.row.text }}</p>
+            <template v-else>
+              <ConversationMessage :row="humanMessage(item.row)" :assistant-label="job.bot.assistantName"
+                :streaming="!terminal && !item.row.status" :assistant-ui="true" :round-prompt="job.bot.prompt" />
+              <div v-if="!archived && (terminal || item.row.status) && item.row.id !== final?.id" class="mt-1">
+                <Button type="button" variant="ghost" size="sm"
+                  @click="emit('quote', { kind: 'message', roundId: job.id, messageId: item.row.id })">引用消息</Button>
+              </div>
+            </template>
           </div>
           <BotQuestionCard v-else :job-id="job.id" :question="item.question" :controls="invalidSurface ? undefined : surface?.questions.get(item.question.id)"
             :disabled="archived || stopPending || current.status === 'stopping' || terminal" @accepted="retry++" />
         </template>
-        <div v-if="display.result" :id="'bot-conclusion-' + job.id" tabindex="-1" class="bot-result">
-          <h3>{{ display.result.label }}</h3>
-          <ConversationMessage v-if="display.result.final" :row="humanMessage(display.result.final)" :assistant-label="job.bot.assistantName" :assistant-ui="true" :round-prompt="job.bot.prompt" />
-          <p v-else-if="display.result.fallback" class="muted">{{ display.result.fallback }}</p>
+        <div v-if="display.result" :id="'bot-conclusion-' + job.id" tabindex="-1" class="bot-round-footer">
+          <p v-if="display.result.fallback" class="muted">{{ display.result.fallback }}</p>
           <p v-if="objectValue(current.error).message" class="bot-notice">{{ objectValue(current.error).message }}</p>
           <p v-if="display.result.incomplete.length" class="muted">未完成 · {{ display.result.incomplete.join('、') }}</p>
           <section v-if="job.bot.expectedDelivery?.length" aria-label="交付核对" class="bot-preference-card">
@@ -372,17 +389,18 @@ function restore(event: Event) {
             <p>待确认的记忆 · {{ memoryCandidate }}</p>
             <Button size="sm" variant="outline" type="button" @click="emit('reviewMemory')">审核记忆</Button>
           </div>
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="bot-round-actions">
             <Button type="button" size="sm" variant="ghost" data-bot-trace-open aria-haspopup="dialog" @click="openTrace"><Workflow />查看追踪</Button>
             <template v-if="!archived">
-              <Button type="button" size="sm" variant="ghost" @click="emit('quote', { kind: 'conclusion', roundId: job.id })">引用结论</Button>
+              <Button v-if="final" type="button" size="sm" variant="ghost" @click="emit('quote', { kind: 'conclusion', roundId: job.id })">引用结论</Button>
               <Button type="button" size="sm" variant="outline" @click="emit('continue', job, remaining, false)">继续处理</Button>
               <Button v-if="current.status !== 'completed'" type="button" size="sm" variant="ghost"
                 @click="emit('continue', job, job.bot.expectedDelivery ?? [], true)">再次尝试</Button>
             </template>
+            <Button type="button" size="sm" variant="ghost" class="text-muted-foreground" :aria-expanded="evidenceVisible"
+              @click="evidenceVisible = !evidenceVisible">{{ evidenceVisible ? '收起依据与差异' : '展开依据与差异' }}</Button>
           </div>
           <Collapsible v-model:open="evidenceVisible">
-            <CollapsibleTrigger as-child><Button type="button" size="sm" variant="outline">{{ evidenceVisible ? '收起依据与差异' : '展开依据与差异' }}</Button></CollapsibleTrigger>
             <CollapsibleContent class="bot-evidence">
               <p>{{ hostLabel }} · ACP<span v-if="trace?.model"> · {{ trace.model.provider }} / {{ trace.model.id }}</span> · {{ job.bot.checkout ? (job.bot.edit ? '本轮编辑' : '只读') + ' · ' + job.bot.checkout.name : '独立范围' }}</p>
               <p v-if="job.bot.checkout" class="muted break-all">{{ job.bot.checkout.path }} · {{ job.bot.checkout.branch ?? '分离 HEAD' }} · {{ job.bot.checkout.head }}</p>

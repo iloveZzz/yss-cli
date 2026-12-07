@@ -93,6 +93,7 @@ function save() {
     </form>
     <AssistantPreferences v-else :assistant-id="bot.id" :section="section" :projects="projects"
       :current-project="currentProject" v-model:draft="preferences" @changed="emit('changed')"
+      @open-folders="open('folders')"
       @source="(conversation, round) => emit('source', conversation, round)" />
   </template>
 </template>

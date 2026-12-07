@@ -176,7 +176,7 @@ export class LocalBots {
     if (object(job.bot).conversationId !== opaqueId.parse(conversation))
       throw new WorkbenchError('NOT_FOUND', '该执行记录不属于当前 Bot 会话。', 404)
     const { before } = z.object({ before: z.string().optional() }).strict().parse(query)
-    const { items, hasOlder, cursor, terminal } = await localActivities(this.store, id, { before, view: 'conversation' }, signal, 'message')
+    const { items, hasOlder, cursor, terminal } = await localActivities(this.store, id, { before, view: 'conversation' }, signal)
     return { items, hasOlder, cursor, terminal }
   }
 }

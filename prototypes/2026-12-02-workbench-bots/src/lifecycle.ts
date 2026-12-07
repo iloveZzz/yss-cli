@@ -26,6 +26,7 @@ export interface AttentionItem {
   assistant: string
   prompt: string
   state: 'question' | 'receipt' | 'stop' | 'interrupted'
+  localOnly?: boolean
 }
 
 export const attentionLabels: Record<AttentionItem['state'], string> = {

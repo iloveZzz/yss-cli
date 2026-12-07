@@ -64,7 +64,8 @@ export interface BotSkill extends BotSkillChoice {
   id: string; name: string; description: string; source: string; available: boolean; reason: string | null
 }
 export interface BotOptions {
-  revision: number; memoryEnabled: boolean; memories: BotMemory[]; permission: BotPermission; skills: Record<string, BotSkillChoice>
+  revision: number; memoryEnabled: boolean; memories: BotMemory[]; permission: BotPermission; includeGlobalSkills?: boolean
+  skills: Record<string, BotSkillChoice>
   folders: Record<string, { mode: BotFolderMode; directories: Record<string, unknown>; review: boolean }>
 }
 export interface BotConfiguration { options: BotOptions; scope: BotDirectoryScope; directories: string[]; skills: BotSkill[] }
@@ -75,6 +76,7 @@ export type BotOptionsChange =
   | { action: 'permission'; permission: BotPermission }
   | { action: 'folders'; projectId: string; mode: BotFolderMode; directories: string[] }
   | { action: 'skills'; choices: Record<string, BotSkillChoice> }
+  | { action: 'includeGlobalSkills'; enabled: boolean }
 export interface BotRound extends JobRecord {
   bot: { conversationId: string; assistantId: string; assistantName: string; assistantProfile: BotProfile
     prompt: string; draftVersion: number; grantId: string | null; runtime: BotRuntime; checkout: BotCheckout | null; edit: boolean
@@ -182,3 +184,123 @@ export const getBotMessages = (id: string, job: string, before?: number, signal?
     round(id, job) + '/messages' + (before === undefined ? '' : '?before=' + before), { signal },
   )
 export const getBotEvidence = (id: string, job: string, signal?: AbortSignal) => apiRequest<BotEvidence>(round(id, job) + '/evidence', { signal })
+
+
+export type BotOverviewSection = 'attention' | 'running' | 'recent'
+export type BotOverviewKind = 'conversation' | 'channel' | 'engineering'
+export type BotOverviewTone = 'attention' | 'running' | 'success' | 'neutral'
+
+export interface BotOverviewTriageSummary {
+  mergeRequest: string
+  itemCount: number
+  latestTitle: string
+  checkedAt: string
+}
+
+export interface BotOverviewTriageOnlyItem {
+  deliveryId: string
+  specId: string
+  title: string
+  botId: string | null
+  botName: string
+  projectId: string | null
+  projectName: string | null
+  triage: BotOverviewTriageSummary
+}
+
+export type BotOverviewTarget =
+  | {
+    kind: 'conversation'
+    conversationId: string
+    roundId: string | null
+    jobId: string | null
+    requestId: string | null
+    state: string
+  }
+  | {
+    kind: 'engineering'
+    deliveryId: string
+    specId: string
+    frozenId: string | null
+    mandateId: string | null
+    queueItemId: string | null
+    requestId: string | null
+    view: 'task' | 'queue' | 'spec' | 'triage'
+  }
+
+export interface BotOverviewItem {
+  id: string
+  section: BotOverviewSection
+  kind: BotOverviewKind
+  stateCode: string
+  stateLabel: string
+  tone: BotOverviewTone
+  title: string
+  description: string
+  context: string | null
+  botId: string | null
+  botName: string
+  botProfile: string | null
+  ownerId: string | null
+  ownerName: string | null
+  projectId: string | null
+  projectName: string | null
+  host: string
+  updatedAt: string
+  sortTime: string
+  actionLabel: string
+  target: BotOverviewTarget
+  triage: BotOverviewTriageSummary | null
+  localOnly?: boolean
+}
+
+export interface BotOverviewSnapshot {
+  generatedAt: string
+  revision: number
+  attentionCount: number
+  items: BotOverviewItem[]
+  triageOnly: BotOverviewTriageOnlyItem[]
+  bots: Array<{ id: string; name: string; title: string; profile: string }>
+  projects: Array<{ id: string; name: string }>
+}
+
+export const getBotOverview = (signal?: AbortSignal) => apiRequest<BotOverviewSnapshot>('/api/bots/overview', { signal })
+
+export interface PendingAcceptanceDecision {
+  deliveryId: string
+  requestId: string
+  key: string
+  specId: string
+  frozenId: string
+  passed: boolean
+  reason: string
+  createdAt: string
+}
+
+const PENDING_ACCEPTANCE_KEY = 'yss.bot.delivery.pendingDecisions'
+
+export function readPendingAcceptanceDecisions(): Record<string, PendingAcceptanceDecision> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PENDING_ACCEPTANCE_KEY) ?? 'null')
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, PendingAcceptanceDecision>
+  } catch { /* Ignore storage errors */ }
+  return {}
+}
+
+export function savePendingAcceptanceDecision(record: PendingAcceptanceDecision) {
+  const all = readPendingAcceptanceDecisions()
+  all[record.deliveryId] = record
+  try { localStorage.setItem(PENDING_ACCEPTANCE_KEY, JSON.stringify(all)) } catch { /* Ignore */ }
+}
+
+export function removePendingAcceptanceDecision(deliveryId: string, requestId?: string) {
+  const all = readPendingAcceptanceDecisions()
+  const existing = all[deliveryId]
+  if (!existing) return
+  if (requestId && existing.requestId !== requestId) return
+  delete all[deliveryId]
+  try {
+    if (Object.keys(all).length) localStorage.setItem(PENDING_ACCEPTANCE_KEY, JSON.stringify(all))
+    else localStorage.removeItem(PENDING_ACCEPTANCE_KEY)
+  } catch { /* Ignore */ }
+}

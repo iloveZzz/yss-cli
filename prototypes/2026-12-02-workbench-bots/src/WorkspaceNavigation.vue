@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
-import { Archive, Bot as BotIcon, ChevronRight, Copy, Folder, FolderInput, FolderPlus, Hash, MoreHorizontal, Pencil, Plus, Search, Trash2 } from '@lucide/vue'
+import { Archive, Bot as BotIcon, ChevronRight, Copy, Folder, FolderInput, FolderPlus, Hash, ListTodo, MoreHorizontal, Pencil, Plus, Search, Trash2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import BotFeltAvatar from './BotFeltAvatar.vue'
+import BotWorkspaceIcon from './BotWorkspaceIcon.vue'
 import ChannelAvatar from './ChannelAvatar.vue'
-import { objectLabel, profiles, roundIsActive, type Bot, type Channel, type ObjectKind, type Session, type SidebarFolder } from './model'
+import { objectLabel, profiles, roundIsActive, type Bot, type Channel, type Conversation, type ObjectKind, type Session, type SidebarFolder } from './model'
+import type { DeliveryTask } from './overview'
 
 const props = defineProps<{
   bots: Bot[]
@@ -19,8 +21,16 @@ const props = defineProps<{
   channelId: string
   sessionId: string
   creationPending: boolean
+  pendingFor: (current?: Conversation) => Conversation['pending']
+  overviewActive?: boolean
+  overviewTotal?: number | null
+  engineeringTasks?: DeliveryTask[]
+  activeEngineeringId?: string
+  engineeringActive?: boolean
 }>()
 const emit = defineEmits<{
+  openOverview: []
+  selectEngineering: [id: string]
   create: [kind: 'bot' | 'channel' | 'folder']
   selectBot: [id: string]
   selectChannel: [id: string]
@@ -55,7 +65,7 @@ const entries = computed(() => {
     return {
       id: channel.id, name: objectLabel(channel, props.channels), subtitle: channel.title || members.length + ' 位成员',
       kind: 'channel' as const, profile: undefined, members,
-      status: conversation?.pending ? '待核对' : round?.status === 'waiting' ? '待答复' : round ? '运行中' : '',
+      status: props.pendingFor(conversation) ? '待核对' : round?.status === 'waiting' ? '待答复' : round ? '运行中' : '',
     }
   })
   return [...channelRows, ...botRows].filter(row => (row.name + ' ' + row.subtitle).toLowerCase().includes(query.value))
@@ -68,7 +78,7 @@ const groups = computed(() => {
 })
 const visibleSessions = computed(() => props.sessions.filter(session => session.archived === archived.value))
 const currentProfile = computed(() => props.bots.find(bot => bot.id === props.botId)?.profile)
-const activeId = computed(() => props.botId || props.channelId)
+const activeId = computed(() => props.overviewActive || props.engineeringActive ? '' : (props.botId || props.channelId))
 const archivedObjects = computed(() => [
   ...props.bots.filter(bot => bot.archived).map(bot => ({ id: bot.id, kind: 'bot' as const, name: objectLabel(bot, props.bots) })),
   ...props.channels.filter(channel => channel.archived).map(channel => ({ id: channel.id, kind: 'channel' as const, name: objectLabel(channel, props.channels) })),
@@ -93,6 +103,15 @@ const activeBotArchived = computed(() => props.bots.some(bot => bot.id === props
     </div>
     <Button v-if="creationPending" id="resume-creation-receipt" type="button" variant="outline" size="sm"
       class="creation-receipt-return" @click="emit('openCreationReceipt')">核对新建结果</Button>
+    <Button id="nav-open-overview" type="button" variant="ghost" class="overview-nav-button pi-session-title"
+      aria-label="Bot 工作区" :data-selected="!!overviewActive" :aria-current="overviewActive ? 'page' : undefined"
+      @click="emit('openOverview')">
+      <BotWorkspaceIcon compact />
+      <span class="row-copy"><strong>Bot 工作区</strong></span>
+      <span v-if="overviewTotal !== undefined" class="overview-nav-badge" :data-unknown="overviewTotal === null">
+        {{ overviewTotal === null ? '?' : overviewTotal }}
+      </span>
+    </Button>
     <div class="bot-search pi-history-search">
       <Search :size="15" aria-hidden="true" />
       <Input v-model="search" aria-label="搜索助手与频道" placeholder="搜索助手与频道" />
@@ -167,7 +186,27 @@ const activeBotArchived = computed(() => props.bots.some(bot => bot.id === props
         </CollapsibleContent>
       </Collapsible>
 
-      <template v-if="botId">
+      <div class="nav-heading pi-history-heading sessions-heading">
+        <Button variant="ghost" class="overview-engineering-nav" @click="emit('selectEngineering', '')">
+          <ListTodo aria-hidden="true" />工程任务
+        </Button>
+      </div>
+      <template v-if="engineeringTasks?.length">
+        <nav aria-label="工程任务列表">
+          <ul class="pi-history-list">
+            <li v-for="task in engineeringTasks" :key="task.id" :data-selected="task.id === activeEngineeringId">
+              <Button variant="ghost" class="session-row pi-session-title"
+                :aria-current="task.id === activeEngineeringId ? 'page' : undefined"
+                @click="emit('selectEngineering', task.id)">
+                <ListTodo :size="15" aria-hidden="true" />
+                <span class="pi-history-folder-title">{{ task.title }}</span>
+              </Button>
+            </li>
+          </ul>
+        </nav>
+      </template>
+
+      <template v-if="botId && !overviewActive && !engineeringActive">
       <div class="nav-heading pi-history-heading sessions-heading">
         <h2>{{ archived ? '归档会话' : '会话' }}</h2>
         <div>
@@ -184,8 +223,8 @@ const activeBotArchived = computed(() => props.bots.some(bot => bot.id === props
               :aria-current="session.id === sessionId ? 'true' : undefined" @click="emit('selectSession', session.id)">
               <BotFeltAvatar :profile="currentProfile" :size="22" />
               <span class="pi-history-folder-title">{{ session.title }}</span>
-              <span v-if="session.pending || session.rounds.some(roundIsActive)" class="session-status">
-                {{ session.pending ? '待核对' : session.rounds.some(round => round.status === 'waiting') ? '待答复' : '运行中' }}
+              <span v-if="pendingFor(session) || session.rounds.some(roundIsActive)" class="session-status">
+                {{ pendingFor(session) ? '待核对' : session.rounds.some(round => round.status === 'waiting') ? '待答复' : '运行中' }}
               </span>
             </Button>
           </li>

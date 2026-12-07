@@ -3,6 +3,7 @@ import type { AgentRuntimeRegistry } from '../../adapters/agent-runtime/index.js
 import type { AsyncIoHealthProbe, RuntimeHealthSnapshot } from '../../adapters/health/async-io-probe.js'
 import type { BotDeliveryService } from '../../bot-delivery.js'
 import type { BotMandateService } from '../../bot-mandate.js'
+import type { BotOverviewService } from '../../bot-overview.js'
 import type { WorkbenchViews } from '../../dsh-views.js'
 import type { ForgeReads } from '../../forge-reads.js'
 import type { loadJobPreview } from '../../job-preview.js'
@@ -64,6 +65,7 @@ export interface ServerContext {
   readonly queue: UnifiedQueueService
   readonly mandates: BotMandateService
   readonly triage: MrTriageService
+  readonly overview: BotOverviewService
   readonly runActivity: LocalRunActivities
   readonly views: WorkbenchViews
   readonly bus: DomainEventBus

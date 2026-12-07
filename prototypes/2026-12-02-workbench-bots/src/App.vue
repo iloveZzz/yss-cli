@@ -3,7 +3,7 @@ import { computed, nextTick, reactive, shallowRef, useTemplateRef, watch } from 
 import { useMediaQuery, usePreferredReducedMotion } from '@vueuse/core'
 import {
   AlertCircle, Archive, ArrowLeft, ArrowUp, AtSign, Check, ChevronDown, FlaskConical,
-  FolderOpen, LockKeyhole, MoreHorizontal, PanelLeft, Plus, Quote, RotateCcw, Settings2, Shield, Square, UserRound, X,
+  FolderOpen, Inbox, LockKeyhole, MoreHorizontal, PanelLeft, Plus, Quote, RotateCcw, Settings2, Shield, Square, UserRound, X,
 } from '@lucide/vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -16,15 +16,20 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { useGlassHighlight } from '@/hooks/useGlassHighlight'
 import BotFeltAvatar from './BotFeltAvatar.vue'
+import BotWorkspaceIcon from './BotWorkspaceIcon.vue'
 import BotFields from './BotFields.vue'
+import BotOverview from './BotOverview.vue'
 import ChannelAvatar from './ChannelAvatar.vue'
 import ChannelFields from './ChannelFields.vue'
+import EngineeringOrigin from './EngineeringOrigin.vue'
 import WorkspaceNavigation from './WorkspaceNavigation.vue'
 import WorkspaceSettings from './WorkspaceSettings.vue'
 import BotTaskSurface from './BotTaskSurface.vue'
 import RoundHandoff from './RoundHandoff.vue'
 import TaskAttention from './TaskAttention.vue'
 import { useBotWorkspace } from './useBotWorkspace'
+import { useBotOverview, type OriginAction, type OverviewDemoAction } from './useBotOverview'
+import type { ConversationTarget, EngineeringTarget, OverviewRow, OverviewSection, OverviewTarget } from './overview'
 import { folderSummary, permissionLimits, type AssistantChange, type AssistantDraft, type AssistantSection, type MemoryEntry } from './assistantSettings'
 import { type AttentionItem } from './lifecycle'
 import {
@@ -45,15 +50,155 @@ const { moveGlassHighlight, clearGlassHighlight } = useGlassHighlight(
   () => preferredMotion.value === 'no-preference' && !staticGlass.value,
 )
 watch([preferredMotion, staticGlass], clearGlassHighlight)
-const sceneParam = new URLSearchParams(window.location.search).get('scene')
-const initialScene = scenes.find(item => item.id === sceneParam)?.id || 'sample'
+const queryParams = new URLSearchParams(window.location.search)
+const sceneParam = queryParams.get('scene')
+const initialScene = scenes.find(item => item.id === sceneParam)?.id || 'overview'
 const unknownScene = shallowRef(!!sceneParam && !scenes.some(item => item.id === sceneParam))
-const workspace = useBotWorkspace(initialScene)
+const workspace = useBotWorkspace(initialScene, initialScene === 'overview' && queryParams.get('entry') === 'shared')
+const overview = useBotOverview(workspace)
+const { filters: overviewFilters, triageOpen: overviewTriageOpen } = overview
 const {
   scene, data, bot, channel, members, botSessions, channelConversation, session, recipient, runtime,
   project, pending, activeRun, visibleRounds, ready, permission, permissionText, canGrant, canSend, stopping,
   attention, readOnly, objectArchived, unavailableIds, referenceOK, checkingRuntime,
 } = workspace
+
+type MainView = 'overview' | 'conversation' | 'engineering'
+const viewMode = shallowRef<MainView>(initialScene.startsWith('overview') ? 'overview' : 'conversation')
+const engineeringTarget = shallowRef<EngineeringTarget | null>(null)
+const originNotice = shallowRef('')
+const missingConversation = shallowRef('')
+let navigatingFromSheet = false
+const overviewRef = useTemplateRef<InstanceType<typeof BotOverview>>('overviewRef')
+const overviewReturn = reactive<{ section?: OverviewSection; rowId?: string; scroll?: number }>({})
+const activeEngineeringTask = computed(() => engineeringTarget.value
+  ? overview.tasks.value.find(item => item.id === engineeringTarget.value?.id) : undefined)
+
+function initFromQuery() {
+  if (unknownScene.value) return
+  const view = queryParams.get('view')
+  const id = queryParams.get('id')
+  if (view === 'conversation' && id) {
+    const state = queryParams.get('state')
+    openOverviewTarget({
+      kind: 'conversation', id, round: queryParams.get('round') ?? undefined,
+      question: queryParams.get('question') ?? undefined,
+      state: state === 'question' || state === 'receipt' || state === 'stop' || state === 'interrupted' ? state : undefined,
+    }, undefined, false)
+  } else if (view === 'engineering' && id !== null) {
+    const tab = queryParams.get('tab')
+    const validTab = tab === 'task' || tab === 'queue' || tab === 'spec' || tab === 'triage' ? tab : 'task'
+    openOverviewTarget({ kind: 'engineering', id, candidate: queryParams.get('candidate') || undefined, view: validTab }, undefined, false)
+  } else if (view === 'overview') viewMode.value = 'overview'
+}
+
+function hrefForOverview(target?: OverviewTarget) {
+  const url = new URL(window.location.href)
+  for (const key of ['view', 'id', 'round', 'question', 'state', 'candidate', 'tab']) url.searchParams.delete(key)
+  url.searchParams.set('scene', scene.value)
+  if (overview.otherEntry.value) url.searchParams.set('entry', 'shared')
+  else url.searchParams.delete('entry')
+  if (target?.kind === 'conversation') {
+    url.searchParams.set('view', 'conversation')
+    url.searchParams.set('id', target.id)
+    if (target.round) url.searchParams.set('round', target.round)
+    if (target.question) url.searchParams.set('question', target.question)
+    if (target.state) url.searchParams.set('state', target.state)
+  } else if (target?.kind === 'engineering') {
+    url.searchParams.set('view', 'engineering')
+    url.searchParams.set('id', target.id)
+    url.searchParams.set('tab', target.view)
+    if (target.candidate) url.searchParams.set('candidate', target.candidate)
+  } else if (viewMode.value === 'overview') url.searchParams.set('view', 'overview')
+  return url.href
+}
+
+function replaceLocation(target?: OverviewTarget) {
+  try { history.replaceState(history.state, '', hrefForOverview(target)) }
+  catch { /* File previews can restrict history updates. */ }
+}
+
+function simulateOverview(action: OverviewDemoAction) {
+  overview.simulate(action)
+  if (action === 'other-entry') replaceLocation()
+}
+
+function closeNavForLocation() {
+  navigatingFromSheet = compactNav.value
+  compactNav.value = false
+  compactPanel.value = false
+}
+
+function openOverview(section?: OverviewSection, restore = true) {
+  viewMode.value = 'overview'
+  engineeringTarget.value = null
+  originNotice.value = ''
+  missingConversation.value = ''
+  closeNavForLocation()
+  replaceLocation()
+  const position = restore && !section ? { ...overviewReturn } : {}
+  Object.assign(overviewReturn, { section: undefined, rowId: undefined, scroll: undefined })
+  nextTick(() => overviewRef.value?.focusPosition(section ?? position.section, position.rowId, position.scroll))
+}
+
+function focusOriginalConversation(target: ConversationTarget) {
+  nextTick(() => {
+    if (missingConversation.value) {
+      document.getElementById('conversation-target-unavailable')?.focus()
+      return
+    }
+    const round = target.round ? document.getElementById('visible-' + target.round) : undefined
+    const pendingOriginal = target.state === 'receipt' && pending.value && pending.value.roundId === target.round
+    const stoppingOriginal = target.state === 'stop' && target.round && stopping.has(target.round)
+    const receipt = pendingOriginal ? document.getElementById('check-task-receipt')
+      : stoppingOriginal ? document.getElementById('check-stop-receipt') : undefined
+    const heading = target.state === 'question' ? round?.querySelector<HTMLElement>('[data-task-node="question_title"]') : undefined
+    const destination = receipt ?? heading ?? round ?? document.getElementById('workspace-chat-title')
+    destination?.scrollIntoView({ block: 'nearest' })
+    destination?.focus({ preventScroll: true })
+  })
+}
+
+function openOverviewTarget(target: OverviewTarget, row?: OverviewRow, write = true) {
+  if (viewMode.value === 'overview') {
+    overviewReturn.scroll = overviewRef.value?.readScroll()
+    overviewReturn.section = row?.section
+    overviewReturn.rowId = target.kind === 'engineering' && target.view === 'triage'
+      ? (row?.id ?? target.id) + '-triage' : row?.id
+  }
+  originNotice.value = ''
+  closeNavForLocation()
+  if (target.kind === 'conversation') {
+    workspace.openConversation(target.id)
+    viewMode.value = 'conversation'
+    engineeringTarget.value = null
+    missingConversation.value = ''
+    const original = session.value?.id === target.id
+    const round = original ? session.value?.rounds.find(item => item.id === target.round) : undefined
+    if (!original) missingConversation.value = '当前范围无法打开这条会话。可从工作区导航打开仍有权限的会话。'
+    else if (target.round && (!round || (target.question && round.question?.id !== target.question))) {
+      missingConversation.value = '这条链接所指的原问题或原轮次已不可访问。'
+    }
+    if (target.question && round?.question?.state === 'answered') overview.observeOriginalAnswer()
+    focusOriginalConversation(target)
+  } else {
+    overview.observeCandidate(target)
+    engineeringTarget.value = target
+    viewMode.value = 'engineering'
+    nextTick(() => document.getElementById('origin-title')?.focus())
+  }
+  if (write) replaceLocation(target)
+}
+
+function selectEngineeringTask(id: string) {
+  const task = overview.tasks.value.find(item => item.id === id)
+  const view = !id || task?.stage === 'recovery' ? 'queue' : task?.stage === 'candidate' ? 'spec' : 'task'
+  openOverviewTarget({ kind: 'engineering', id, candidate: task?.current, view })
+}
+
+function applyOriginAction(target: EngineeringTarget, action: OriginAction) {
+  originNotice.value = overview.apply(target, action)
+}
 
 function showSettingsInitially(scenario: Scene) {
   return scenario === 'channel' || scenario === 'channel-running' || scenario === 'assistant-settings' || scenario === 'lifecycle' || scenario === 'lifecycle-empty'
@@ -64,12 +209,19 @@ const navVersion = shallowRef(0)
 const recipientMenuOpen = shallowRef(false)
 const channelName = computed(() => channel.value && objectLabel(channel.value, data.value.channels))
 const recipientName = computed(() => recipient.value && objectLabel(recipient.value, data.value.bots))
-const title = computed(() => channelName.value || session.value?.title || 'Bot 工作区')
-const subtitle = computed(() => channel.value
-  ? members.value.length + ' 位成员 · ' + (session.value?.archived ? '历史 · ' : '') + session.value?.title
-  : (bot.value?.name || 'YSS 工作台') + (session.value?.archived ? ' · 已归档' : ''))
+const title = computed(() => {
+  if (viewMode.value === 'overview') return 'Bot 工作区'
+  if (viewMode.value === 'engineering') return '工程任务'
+  return channelName.value || session.value?.title || 'Bot 工作区'
+})
+const subtitle = computed(() => {
+  if (viewMode.value !== 'conversation') return ''
+  return channel.value
+    ? members.value.length + ' 位成员 · ' + (session.value?.archived ? '历史 · ' : '') + session.value?.title
+    : (bot.value?.name || 'YSS 工作台') + (session.value?.archived ? ' · 已归档' : '')
+})
 const dockedNavigation = computed(() => !unknownScene.value && wideNavigation.value && historyOpen.value)
-const dockedSettings = computed(() => !unknownScene.value && wideSettings.value && settingsOpen.value && !!data.value.selected.id)
+const dockedSettings = computed(() => !unknownScene.value && wideSettings.value && settingsOpen.value && viewMode.value === 'conversation' && !!data.value.selected.id)
 const rightTitle = computed(() => channel.value ? '频道设置' : '助手设置')
 const canStartNew = computed(() => {
   const current = channel.value?.conversations[0]
@@ -108,6 +260,14 @@ watch([navVersion, () => data.value.selected.id], () => {
 function loadScene(next: Scene, restart = false) {
   if (restart) workspace.reset()
   else workspace.switchScene(next)
+  overview.load(next, restart)
+  viewMode.value = next.startsWith('overview') ? 'overview' : 'conversation'
+  engineeringTarget.value = null
+  originNotice.value = ''
+  missingConversation.value = ''
+  overviewReturn.section = undefined
+  overviewReturn.rowId = undefined
+  overviewReturn.scroll = undefined
   unknownScene.value = false
   compactNav.value = false
   compactPanel.value = false
@@ -123,9 +283,8 @@ function loadScene(next: Scene, restart = false) {
   settingsSaved.value = ''
   readingPositions.clear()
   navVersion.value++
-  const url = new URL(window.location.href)
-  url.searchParams.set('scene', next)
-  try { history.replaceState(history.state, '', url) } catch { /* File previews may block URL changes. */ }
+  replaceLocation()
+  if (viewMode.value === 'overview') nextTick(() => overviewRef.value?.focusPosition())
 }
 
 function focusDraft() {
@@ -168,19 +327,26 @@ function prefill(text: string) {
   workspace.appendDraft(text)
   focusDraft()
 }
-function pick(kind: 'bot' | 'channel', id: string) {
-  workspace.pick(kind, id)
+function showConversationPage() {
+  viewMode.value = 'conversation'
+  engineeringTarget.value = null
+  missingConversation.value = ''
   compactNav.value = false
   compactPanel.value = false
   recipientMenuOpen.value = false
+  replaceLocation(session.value ? { kind: 'conversation', id: session.value.id } : undefined)
+}
+function pick(kind: 'bot' | 'channel', id: string) {
+  workspace.pick(kind, id)
+  showConversationPage()
 }
 function selectSession(id: string) {
   workspace.selectSession(id)
-  compactNav.value = false
+  showConversationPage()
 }
 function createSession() {
   workspace.createSession()
-  compactNav.value = false
+  showConversationPage()
   focusDraft()
 }
 
@@ -451,9 +617,16 @@ function moveEntry() {
 const navProps = computed(() => ({
   bots: data.value.bots, channels: data.value.channels, folders: data.value.folders, assignments: data.value.assignments,
   sessions: botSessions.value, botId: bot.value?.id || '', channelId: channel.value?.id || '', sessionId: session.value?.id || '',
-  creationPending: !!creation.value.receipt,
+  creationPending: !!creation.value.receipt, pendingFor: workspace.pendingFor,
+  overviewActive: viewMode.value === 'overview',
+  overviewTotal: overview.total.value,
+  engineeringTasks: overview.tasks.value,
+  activeEngineeringId: viewMode.value === 'engineering' ? engineeringTarget.value?.id : undefined,
+  engineeringActive: viewMode.value === 'engineering',
 }))
 const navEvents = {
+  openOverview: () => openOverview(undefined, false),
+  selectEngineering: selectEngineeringTask,
   create: showCreate, selectBot: (id: string) => pick('bot', id), selectChannel: (id: string) => pick('channel', id),
   createSession, selectSession, renameFolder: (id: string) => showFolder('folder', id),
   deleteFolder: (id: string) => showFolder('delete-folder', id), moveEntry: showMove,
@@ -526,7 +699,8 @@ function returnDialogFocus(event: Event) {
   else fallback?.focus()
 }
 function returnNavFocus(event: Event) {
-  if (dialog.value) event.preventDefault()
+  if (dialog.value || navigatingFromSheet) event.preventDefault()
+  navigatingFromSheet = false
 }
 
 function send() {
@@ -565,6 +739,7 @@ function onComposerKey(event: KeyboardEvent) {
   event.preventDefault()
   send()
 }
+initFromQuery()
 </script>
 
 <template>
@@ -593,15 +768,31 @@ function onComposerKey(event: KeyboardEvent) {
           </Sheet>
 
           <div class="chat-title pi-bar-identity">
-            <ChannelAvatar v-if="channel" :members="members" :size="36" />
+            <BotWorkspaceIcon v-if="viewMode === 'overview'" />
+            <BotFeltAvatar v-else-if="viewMode === 'engineering'" :profile="activeEngineeringTask?.profile" :size="35" />
+            <ChannelAvatar v-else-if="channel" :members="members" :size="36" />
             <BotFeltAvatar v-else :profile="bot?.profile" :size="35" />
             <div class="pi-bar-copy">
-              <h1>{{ title }}</h1>
-              <span>{{ subtitle }}</span>
+              <h1 id="workspace-chat-title" tabindex="-1">{{ title }}</h1>
+              <span v-if="subtitle">{{ subtitle }}</span>
             </div>
           </div>
-          <div v-if="(bot || channel) && !unknownScene" class="chat-actions">
-            <TaskAttention v-model="attentionOpen" :items="attention" @open-item="openAttentionItem" @close-focus="closeAttention" />
+          <Button v-if="viewMode === 'conversation' && overviewReturn.scroll !== undefined" id="return-overview"
+            size="icon" variant="ghost" aria-label="返回总览" title="返回总览" @click="openOverview()">
+            <ArrowLeft aria-hidden="true" />
+          </Button>
+          <Button v-if="!unknownScene && (scene.startsWith('overview') || viewMode !== 'conversation' || overviewReturn.scroll !== undefined)"
+            id="overview-workspace-attention" size="sm" variant="ghost" class="overview-attention-trigger"
+            :data-freshness="overview.read.value"
+            :aria-label="overview.total.value === null ? '待处理数量未知'
+              : '待处理 ' + overview.total.value + ' 项' + (overview.read.value === 'stale' ? '，待更新' : '')"
+            @click="openOverview('attention')">
+            <Inbox aria-hidden="true" /><span class="overview-attention-label">待处理</span>
+            <span class="overview-inline-count" aria-hidden="true">{{ overview.total.value ?? '—' }}</span>
+          </Button>
+          <div v-if="viewMode === 'conversation' && (bot || channel) && !unknownScene" class="chat-actions">
+            <TaskAttention v-if="!scene.startsWith('overview') && overviewReturn.scroll === undefined"
+              v-model="attentionOpen" :items="attention" @open-item="openAttentionItem" @close-focus="closeAttention" />
             <Button id="open-object-settings" size="icon" variant="ghost" :aria-label="channel ? '频道设置' : '助手设置'"
               :aria-expanded="dockedSettings || compactPanel"
               :title="channel ? '频道设置' : '助手设置'" @click="showSettings"><Settings2 /></Button>
@@ -645,6 +836,22 @@ function onComposerKey(event: KeyboardEvent) {
 
         <div v-if="unknownScene" class="unknown-scene pi-transcript">
           <Alert role="alert"><AlertCircle /><AlertDescription>找不到指定的演练场景。请选择上方已有场景。</AlertDescription></Alert>
+        </div>
+        <BotOverview v-else-if="viewMode === 'overview'" ref="overviewRef"
+          v-model:filters="overviewFilters" v-model:triage-open="overviewTriageOpen"
+          :rows="overview.rows.value" :tasks="overview.tasks.value" :total="overview.total.value"
+          :read="overview.read.value" :stale-source="overview.staleSource.value"
+          :other-entry="overview.otherEntry.value" :notice="overview.demoNotice.value"
+          :bots="data.bots" :projects="data.projects" :scene="scene" :href-for="hrefForOverview"
+          @open="openOverviewTarget" @simulate="simulateOverview" @reset-filters="overview.resetFilters" />
+        <EngineeringOrigin v-else-if="viewMode === 'engineering' && engineeringTarget"
+          :target="engineeringTarget" :task="activeEngineeringTask" :tasks="overview.tasks.value" :read="overview.read.value"
+          :other-entry="overview.otherEntry.value" :notice="originNotice" :href-for="hrefForOverview"
+          @back="openOverview()" @switch-target="openOverviewTarget" @apply="applyOriginAction" />
+        <div v-else-if="missingConversation" class="unknown-scene pi-transcript">
+          <Alert id="conversation-target-unavailable" tabindex="-1">
+            <AlertCircle /><AlertDescription>{{ missingConversation }}</AlertDescription>
+          </Alert>
         </div>
         <div v-else-if="!bot && !channel" class="workspace-empty pi-transcript pi-new-session">
           <span class="pi-welcome-icon"><BotFeltAvatar :size="57" /></span>

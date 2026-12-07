@@ -84,6 +84,11 @@ export function useBots() {
     return router.replace({ name: 'workbench-bots', query: id ? { conversation: id } : {} })
   }
 
+  function openOverview(section?: string) {
+    if (selected.value) void saveDraft(selected.value)
+    return router.replace({ name: 'workbench-bots', query: section ? { section } : {} })
+  }
+
   async function refreshCatalog() {
     const call = ++catalogRequest
     try {
@@ -91,13 +96,6 @@ export function useBots() {
       if (call !== catalogRequest) return
       catalog.value = data
       catalogError.value = ''
-      const previous = readLocal<string>('yss.bot.lastConversation')
-      if (!selected.value && data.conversations.length) {
-        const available = data.conversations.filter(item => !item.archived &&
-          !data.catalog.assistants.some(bot => bot.id === item.ownerId && bot.archived) &&
-          !data.catalog.channels.some(channel => channel.id === item.ownerId && channel.archived))
-        choose(available.find(item => item.id === previous)?.id ?? available[0]?.id ?? data.conversations[0]!.id)
-      }
     } catch (cause) {
       if (call === catalogRequest) catalogError.value = errorMessage(cause)
     }
@@ -461,6 +459,6 @@ export function useBots() {
 
   void refreshCatalog()
   return { catalog, selected, view, editor, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,
-    profileOwner, channelOwner, choose, refreshCatalog, open, changeCatalog, changeConversation, changeDraft, saveDraft,
+    profileOwner, channelOwner, choose, openOverview, refreshCatalog, open, changeCatalog, changeConversation, changeDraft, saveDraft,
     send, stop, verifyStop, stopRequests, verifyReceipt, updateRound, pendingReceipts, rememberReceipt, changeTaskDetails }
 }

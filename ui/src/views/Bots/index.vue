@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { computed, nextTick, reactive, shallowRef, useTemplateRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useIntervalFn, useMediaQuery, useResizeObserver } from '@vueuse/core'
-import { ArrowLeft, ArrowUp, AtSign, Bell, ChevronDown, ClipboardCheck, LockKeyhole, PanelLeft, Plus, RotateCcw, Settings2, Square } from '@lucide/vue'
+import { ArrowLeft, ArrowUp, AtSign, Bell, ChevronDown, ClipboardCheck, Folder, FolderInput, LayoutGrid, LockKeyhole, MessageSquarePlus, PanelLeft, PencilLine, Plus, RotateCcw, Settings2, Square, Trash2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Field, FieldLabel } from '@/components/ui/field'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui/input-group'
@@ -17,9 +19,11 @@ import { errorMessage } from '@/services/workbench'
 import { agentHostLabels, type PiModel } from '@/services/workbench-platform'
 import {
   assistantLabel, botProfiles, defaultBotHost, dismissBotAttention, getBotArchiveImpact, getBotAttention,
-  getBotCheckout, getBotConfiguration, getBotRuntime, type Assistant, type AssistantSettings, type BotArchiveImpact,
-  type BotAttentionItem, type BotCheckout, type BotConfiguration, type BotDirectoryScope, type BotFolder, type BotReference, type BotRound,
-  type BotRuntime, type BotRuntimeStatus, type ChannelSettings
+  getBotCheckout, getBotConfiguration, getBotOverview, getBotRuntime, readPendingAcceptanceDecisions,
+  removePendingAcceptanceDecision, type Assistant, type AssistantSettings, type BotArchiveImpact,
+  type BotAttentionItem, type BotCheckout, type BotConfiguration, type BotDirectoryScope, type BotFolder,
+  type BotOverviewItem, type BotOverviewSection, type BotOverviewSnapshot, type BotOverviewTarget,
+  type BotReference, type BotRound, type BotRuntime, type BotRuntimeStatus, type ChannelSettings
 } from '@/services/workbench-bots'
 import { useBots } from './hooks/useBots'
 import { useBotCreation } from './hooks/useBotCreation'
@@ -28,6 +32,7 @@ import AssistantConfiguration from './components/AssistantConfiguration.vue'
 import type { PreferenceDraft, PreferenceSection } from './components/AssistantPreferences.vue'
 import ChannelFields from './components/ChannelFields.vue'
 import BotSidebar from './components/BotSidebar.vue'
+import BotOverviewPanel, { type OverviewFilters } from './components/BotOverviewPanel.vue'
 import BotRuntimeFields from './components/BotRuntimeFields.vue'
 import BotAvatar from './components/BotAvatar.vue'
 import BotChannelAvatar from './components/BotChannelAvatar.vue'
@@ -35,8 +40,19 @@ import BotRoundCard from './components/BotRoundCard.vue'
 import '@/views/PiWorkspace/workspace.css'
 import './workspace.css'
 
+const route = useRoute()
+const router = useRouter()
 const state = useBots()
 const { catalog, selected, view, editor, active, profileOwner, channelOwner, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen } = state
+const isOverview = computed(() => !selected.value)
+const overviewRef = useTemplateRef<InstanceType<typeof BotOverviewPanel>>('overviewRef')
+const overviewSnapshot = shallowRef<BotOverviewSnapshot>()
+const overviewLoading = shallowRef(false)
+const overviewError = shallowRef('')
+const overviewStale = computed(() => Boolean(overviewError.value && overviewSnapshot.value))
+const overviewFilters = reactive<OverviewFilters>({ bot: 'all', project: 'all', kind: 'all' })
+const overviewReturn = reactive<{ section?: BotOverviewSection; rowId?: string; scroll?: number }>({})
+let overviewRead = 0
 const conv = computed(() => view.value?.conversation)
 const canChange = computed(() => !!conv.value && !conv.value.archived && !active.value && !hasReceipt.value && !inFlight.has(selected.value))
 const wideNav = useMediaQuery('(min-width: 960px)')
@@ -109,9 +125,28 @@ const titles: Record<FormKind, string> = {
   assistant: '新建助手', channel: '新建频道', folder: '文件夹', 'delete-folder': '删除文件夹',
   move: '移动到文件夹', rename: '重命名会话', 'new-dialogue': '开始新对话', grant: '允许本轮编辑', archive: '归档与恢复'
 }
+const formDescriptions: Partial<Record<FormKind, string>> = {
+  rename: '修改当前会话在侧边栏和顶部显示的标题。',
+  folder: '用于归类助手与频道，便于按项目或主题管理。',
+  move: '选择要将当前项归入的文件夹。',
+  grant: '明确授权后，可在下一次发送时直接修改下列检出中的受控文件。'
+}
+const compactForm = computed(() => !!form.value && ['rename', 'folder', 'delete-folder', 'move', 'new-dialogue'].includes(form.value))
+const formIcons: Partial<Record<FormKind, unknown>> = {
+  rename: PencilLine,
+  folder: Folder,
+  'delete-folder': Trash2,
+  move: FolderInput,
+  'new-dialogue': MessageSquarePlus,
+  grant: LockKeyhole
+}
 const members = computed(() => catalog.value?.catalog.assistants.filter(item => channelOwner.value?.settings.memberIds.includes(item.id)) ?? [])
-const headerTitle = computed(() => (channelOwner.value ?? profileOwner.value)?.settings.name ?? 'Bot 工作区')
+const headerTitle = computed(() => isOverview.value ? 'Bot 总览' : ((channelOwner.value ?? profileOwner.value)?.settings.name ?? 'Bot 工作区'))
 const headerSubtitle = computed(() => {
+  if (isOverview.value) {
+    if (overviewTotalAttention.value === null) return '待办数未知'
+    return `全部待办 ${overviewTotalAttention.value} 项` + (overviewStale.value ? ' · 待更新' : '')
+  }
   const conversation = conv.value
   if (!conversation) return ''
   return [
@@ -438,8 +473,214 @@ async function refreshAttention() {
     if (sequence === attentionRead) attentionError.value = errorMessage(cause)
   }
 }
-watch([selected, attentionOpen, () => active.value?.status], refreshAttention)
-useIntervalFn(() => { void refreshAttention() }, 6000)
+const overviewItems = computed<BotOverviewItem[]>(() => {
+  const snap = overviewSnapshot.value
+  if (!snap) return []
+  const rows: BotOverviewItem[] = snap.items.map(item => ({ ...item }))
+
+  // 合并本入口留存的未知受理请求（FR-33 / AC-58）
+  for (const [convId, receipt] of Object.entries(state.pendingReceipts())) {
+    if (rows.some(row => row.target.kind === 'conversation' && row.target.requestId === receipt.requestId)) continue
+    const conversation = catalog.value?.conversations.find(row => row.id === convId)
+    const ownerBot = catalog.value?.catalog.assistants.find(row => row.id === (receipt.assistantId || conversation?.ownerId))
+    const ownerChannel = catalog.value?.catalog.channels.find(row => row.id === conversation?.ownerId)
+    rows.unshift({
+      id: `local:receipt:${convId}:${receipt.requestId}`,
+      section: 'attention',
+      kind: ownerChannel ? 'channel' : 'conversation',
+      stateCode: 'receipt',
+      stateLabel: '受理待核对',
+      tone: 'attention',
+      title: conversation?.title || '本轮任务受理回执',
+      description: '仅在本入口留存的受理请求，点击回到原会话核对回执。',
+      context: `原请求 ${receipt.requestId}`,
+      botId: ownerBot?.id ?? null,
+      botName: ownerBot?.settings.name ?? '接手助手',
+      botProfile: ownerBot?.settings.profile ?? null,
+      ownerId: conversation?.ownerId ?? null,
+      ownerName: ownerChannel?.settings.name ?? null,
+      projectId: null,
+      projectName: null,
+      host: '宿主待核对',
+      updatedAt: snap.generatedAt,
+      sortTime: snap.generatedAt,
+      actionLabel: '核对原请求',
+      target: { kind: 'conversation', conversationId: convId, roundId: null, jobId: null, requestId: receipt.requestId, state: 'receipt' },
+      triage: null,
+      localOnly: true,
+    })
+  }
+
+  // 合并本入口留存的未知验收提交（FR-35 / AC-64）
+  const pendingDecisions = readPendingAcceptanceDecisions()
+  for (const pending of Object.values(pendingDecisions)) {
+    const settled = rows.some(row =>
+      row.section === 'recent'
+      && row.target.kind === 'engineering'
+      && row.target.deliveryId === pending.deliveryId
+      && row.target.frozenId === pending.frozenId
+      && (row.stateCode === 'passed' || row.stateCode === 'returned'),
+    )
+    if (settled) {
+      removePendingAcceptanceDecision(pending.deliveryId, pending.requestId)
+      continue
+    }
+    const existingIndex = rows.findIndex(row =>
+      row.target.kind === 'engineering'
+      && row.target.deliveryId === pending.deliveryId
+      && row.target.frozenId === pending.frozenId,
+    )
+    const pendingOverlay: Partial<BotOverviewItem> = {
+      section: 'attention',
+      stateCode: 'accept_pending',
+      stateLabel: '验收结果待核对',
+      tone: 'attention',
+      description: `已提交「${pending.passed ? '通过' : '退回'}」决定，等待核对原验收回执（${pending.requestId}）。`,
+      actionLabel: '核对验收结果',
+      localOnly: true,
+    }
+    if (existingIndex >= 0) {
+      const currentRow = rows[existingIndex]!
+      rows[existingIndex] = {
+        ...currentRow,
+        ...pendingOverlay,
+        target: currentRow.target.kind === 'engineering'
+          ? { ...currentRow.target, view: 'spec', requestId: pending.requestId }
+          : currentRow.target,
+      }
+    } else {
+      rows.unshift({
+        id: `local:accept:${pending.deliveryId}:${pending.frozenId}`,
+        section: 'attention',
+        kind: 'engineering',
+        stateCode: 'accept_pending',
+        stateLabel: '验收结果待核对',
+        tone: 'attention',
+        title: `工程任务 ${pending.deliveryId.slice(0, 8)}`,
+        description: pendingOverlay.description!,
+        context: `冻结候选 ${pending.frozenId.slice(0, 12)}`,
+        botId: null,
+        botName: '工程交付',
+        botProfile: 'backend',
+        ownerId: null,
+        ownerName: null,
+        projectId: null,
+        projectName: null,
+        host: '工作台',
+        updatedAt: pending.createdAt,
+        sortTime: pending.createdAt,
+        actionLabel: '核对验收结果',
+        target: {
+          kind: 'engineering',
+          deliveryId: pending.deliveryId,
+          specId: pending.specId,
+          frozenId: pending.frozenId,
+          mandateId: null,
+          queueItemId: null,
+          requestId: pending.requestId,
+          view: 'spec',
+        },
+        triage: null,
+        localOnly: true,
+      })
+    }
+  }
+  return rows
+})
+
+const overviewTotalAttention = computed<number | null>(() => {
+  if (!overviewSnapshot.value) return null
+  return overviewItems.value.filter(item => item.section === 'attention').length
+})
+
+async function refreshOverview() {
+  if (document.visibilityState === 'hidden') return
+  const sequence = ++overviewRead
+  overviewLoading.value = true
+  try {
+    const data = await getBotOverview()
+    if (sequence === overviewRead) {
+      overviewSnapshot.value = data
+      overviewError.value = ''
+    }
+  } catch (cause) {
+    if (sequence === overviewRead) overviewError.value = errorMessage(cause)
+  } finally {
+    if (sequence === overviewRead) overviewLoading.value = false
+  }
+}
+
+function resetOverviewFilters() {
+  overviewFilters.bot = 'all'
+  overviewFilters.project = 'all'
+  overviewFilters.kind = 'all'
+}
+
+async function goOverview(section?: BotOverviewSection) {
+  navOpen.value = false
+  settingsOpen.value = false
+  if (!isOverview.value) {
+    await state.openOverview(section)
+  }
+  void refreshOverview()
+  await nextTick()
+  overviewRef.value?.focusPosition(
+    section ?? overviewReturn.section,
+    section ? undefined : overviewReturn.rowId,
+    section ? undefined : overviewReturn.scroll,
+  )
+}
+
+async function openOverviewTarget(target: BotOverviewTarget, row?: BotOverviewItem) {
+  if (isOverview.value) {
+    overviewReturn.scroll = overviewRef.value?.readScroll()
+    overviewReturn.section = row?.section
+    overviewReturn.rowId = row?.id
+  }
+  if (target.kind === 'conversation') {
+    if (target.state === 'receipt' && target.requestId && !state.pendingReceipts()[target.conversationId]) {
+      state.rememberReceipt(target.conversationId, { requestId: target.requestId })
+    }
+    await openSource(target.conversationId, target.roundId)
+    return
+  }
+  if (target.view === 'spec' && target.specId) {
+    await router.push({
+      path: `/specs/${encodeURIComponent(target.specId)}`,
+      query: {
+        tab: 'delivery',
+        delivery: target.deliveryId,
+        ...(target.frozenId ? { frozen: target.frozenId } : {}),
+        ...(target.requestId ? { request: target.requestId } : {}),
+      },
+    })
+    return
+  }
+  await router.push({
+    name: 'bot-deliveries',
+    params: target.deliveryId ? { deliveryId: target.deliveryId } : undefined,
+    query: {
+      section: target.view,
+      ...(target.frozenId ? { frozen: target.frozenId } : {}),
+      ...(target.mandateId ? { mandate: target.mandateId } : {}),
+      ...(target.queueItemId ? { queue: target.queueItemId } : {}),
+    },
+  })
+}
+
+watch([selected, attentionOpen, () => active.value?.status], () => {
+  void refreshAttention()
+  void refreshOverview()
+}, { immediate: true })
+watch(() => route.query.section, section => {
+  if (isOverview.value && (section === 'attention' || section === 'running' || section === 'recent')) {
+    void nextTick(() => overviewRef.value?.focusPosition(section))
+  }
+}, { immediate: true })
+useIntervalFn(() => {
+  void refreshAttention()
+  void refreshOverview()
+}, 6000)
 async function visitAttention(row: BotAttentionItem) {
   attentionOpen.value = false
   if (row.state === 'receipt' && !state.pendingReceipts()[row.conversationId]) {
@@ -600,7 +841,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
 <template>
   <div class="pi-workspace bot-workbench" :data-history="wideNav"
     :data-settings="wideSettings && settingsOpen && !!conv && !(profileOwner?.archived || channelOwner?.archived)">
-    <BotSidebar v-if="catalog && wideNav" :source="catalog" :owner="conv?.ownerId" :conversation="selected" :last-seen="lastSeen" :pending="operation"
+    <BotSidebar v-if="catalog && wideNav" :source="catalog" :owner="isOverview ? undefined : conv?.ownerId" :conversation="selected" :last-seen="lastSeen" :pending="operation"
+      :overview-active="isOverview" :overview-total="overviewTotalAttention"
+      @open-overview="goOverview()"
       @pick="state.choose" @create="newEntry" @move="move" @rename="renameFolder" @remove="deleteFolder" @copy="copyAssistant" @archive="archiveObject"
       @delete-assistant="requestDeleteAssistant"
       @fold="state.changeCatalog({ action: 'foldFolder', id: $event.id, collapsed: !$event.collapsed })"
@@ -614,7 +857,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
           aria-label="打开助手与频道" title="打开助手与频道" :aria-expanded="navOpen" aria-haspopup="dialog"
           @click="navOpen = true"><PanelLeft aria-hidden="true" /></Button>
         <div class="pi-bar-identity">
-          <BotChannelAvatar v-if="channelOwner" :members="members" :size="34" />
+          <span v-if="isOverview" class="bot-overview-bar-icon"><LayoutGrid :size="18" aria-hidden="true" /></span>
+          <BotChannelAvatar v-else-if="channelOwner" :members="members" :size="34" />
           <BotAvatar v-else :profile="profileOwner?.settings.profile" :size="34" />
           <div class="pi-bar-copy">
             <h1 :title="headerTitle">{{ headerTitle }}</h1>
@@ -623,16 +867,19 @@ const pageActionsInToolbar = useDshPageActions(() => {
         </div>
       </div>
       <div v-if="catalog || creationReceipt" class="bot-top-actions">
+        <Button v-if="!isOverview" type="button" variant="ghost" size="sm" @click="goOverview()">
+          <LayoutGrid :size="15" aria-hidden="true" /><span>总览</span>
+        </Button>
         <Button variant="outline" size="sm" as-child>
           <RouterLink :to="{ name: 'bot-deliveries' }">工程任务</RouterLink>
         </Button>
         <Button v-if="creationReceipt" type="button" variant="ghost" size="sm" @click="newEntry(creationReceipt.kind)">
           <ClipboardCheck aria-hidden="true" /><span>核对新建结果</span>
         </Button>
-        <Button v-if="catalog" type="button" :size="attention.length ? 'sm' : 'icon'" variant="ghost"
-          :aria-label="'待处理 ' + attention.length + ' 项'" title="待处理" :aria-expanded="attentionOpen" aria-haspopup="dialog"
-          @click="attentionOpen = true">
-          <Bell aria-hidden="true" /><small v-if="attention.length" aria-hidden="true" class="tabular-nums">{{ attention.length }}</small>
+        <Button v-if="catalog" type="button" :size="overviewTotalAttention !== 0 ? 'sm' : 'icon'" variant="ghost"
+          :aria-label="overviewTotalAttention === null ? '待处理数量未知' : '待处理 ' + overviewTotalAttention + ' 项'" title="待处理"
+          @click="goOverview('attention')">
+          <Bell aria-hidden="true" /><small v-if="overviewTotalAttention === null || overviewTotalAttention > 0" aria-hidden="true" class="tabular-nums">{{ overviewTotalAttention === null ? '?' : overviewTotalAttention }}</small>
         </Button>
         <DropdownMenu v-if="profileOwner && !profileOwner.archived && conv">
           <DropdownMenuTrigger as-child>
@@ -664,6 +911,20 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <Button v-if="errors[selected]" variant="outline" @click="state.open(selected)">重试读取</Button>
         <LoadingSkeleton v-else variant="text" :rows="3" label="正在读取会话" />
       </div>
+      <BotOverviewPanel v-else-if="catalog && isOverview" ref="overviewRef"
+        v-model:filters="overviewFilters"
+        :items="overviewItems"
+        :triage-only="overviewSnapshot?.triageOnly ?? []"
+        :total-attention="overviewTotalAttention"
+        :bots="overviewSnapshot?.bots ?? []"
+        :projects="overviewSnapshot?.projects ?? []"
+        :loading="overviewLoading"
+        :error="overviewError"
+        :stale="overviewStale"
+        :last-read-at="overviewSnapshot?.generatedAt ?? ''"
+        @open="openOverviewTarget"
+        @refresh="refreshOverview"
+        @reset-filters="resetOverviewFilters" />
       <div v-else-if="catalog && !view" class="bot-start">
         <BotAvatar :size="70" /><h2>创建你的第一个助手</h2>
         <p class="muted">设置职责后即可发起独立会话，或把助手组成频道。</p>
@@ -804,7 +1065,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
   <Sheet v-if="catalog" v-model:open="navOpen">
     <SheetContent side="left" class="bot-nav-sheet"><SheetTitle class="sr-only">助手与频道</SheetTitle>
       <SheetDescription class="sr-only">选择助手、频道或会话</SheetDescription>
-      <BotSidebar :source="catalog" :owner="conv?.ownerId" :conversation="selected" :last-seen="lastSeen" :pending="operation"
+      <BotSidebar :source="catalog" :owner="isOverview ? undefined : conv?.ownerId" :conversation="selected" :last-seen="lastSeen" :pending="operation"
+        :overview-active="isOverview" :overview-total="overviewTotalAttention"
+        @open-overview="goOverview()"
         @pick="id => { state.choose(id); navOpen = false }" @create="newEntry" @move="move" @rename="renameFolder" @remove="deleteFolder"
         @copy="copyAssistant" @archive="archiveObject" @delete-assistant="requestDeleteAssistant"
         @fold="state.changeCatalog({ action: 'foldFolder', id: $event.id, collapsed: !$event.collapsed })"
@@ -813,17 +1076,24 @@ const pageActionsInToolbar = useDshPageActions(() => {
   </Sheet>
 
   <Dialog :open="!!deleteTarget" @update:open="!$event && closeDeleteAssistant()">
-    <DialogContent v-if="deleteTarget" class="bot-dialog" :show-close-button="false" @interact-outside.prevent
+    <DialogContent v-if="deleteTarget" class="bot-dialog bot-dialog-compact" :show-close-button="false" @interact-outside.prevent
       @escape-key-down="event => { if (operation) event.preventDefault() }" @close-auto-focus="returnDeleteFocus">
-      <DialogHeader>
-        <DialogTitle>删除助手？</DialogTitle>
-        <DialogDescription class="break-words">
-          「{{ deleteTarget.settings.name }}」的设置、记忆、单聊、草稿和单聊执行记录将从工作台删除，无法恢复。
-          频道历史仍可回看，工程文件和本机宿主会话文件保留。
-        </DialogDescription>
+      <DialogHeader class="bot-dialog-header">
+        <div class="bot-dialog-heading-row">
+          <span class="bot-dialog-icon" data-danger="true" aria-hidden="true"><Trash2 :size="16" /></span>
+          <div class="min-w-0 grid gap-0.5">
+            <DialogTitle class="bot-dialog-title">删除助手？</DialogTitle>
+            <DialogDescription class="bot-dialog-description break-words">
+              「{{ deleteTarget.settings.name }}」的设置、记忆、单聊、草稿和单聊执行记录将从工作台删除，无法恢复。
+              频道历史仍可回看，工程文件和本机宿主会话文件保留。
+            </DialogDescription>
+          </div>
+        </div>
       </DialogHeader>
-      <p v-if="deleteError" class="bot-notice" role="alert">{{ deleteError }}</p>
-      <DialogFooter>
+      <div v-if="deleteError" class="bot-dialog-body">
+        <p class="bot-notice" role="alert">{{ deleteError }}</p>
+      </div>
+      <DialogFooter class="bot-dialog-footer">
         <Button type="button" variant="outline" autofocus :disabled="operation" @click="closeDeleteAssistant">取消</Button>
         <Button type="button" variant="destructive" :disabled="operation" @click="confirmDeleteAssistant">
           {{ operation ? '正在删除…' : '删除助手' }}
@@ -833,12 +1103,21 @@ const pageActionsInToolbar = useDshPageActions(() => {
   </Dialog>
 
   <Dialog :open="!!form" @update:open="!$event && closeForm()">
-    <DialogContent v-if="form" class="bot-dialog" @open-auto-focus="focusGrantCancel">
-      <DialogHeader><DialogTitle>{{ form === 'assistant' && creationSource ? '复用配置新建助手' : titles[form] }}</DialogTitle>
-        <DialogDescription v-if="form === 'grant'">明确授权后，可在下一次发送时直接修改下列检出中的受控文件。</DialogDescription>
-        <DialogDescription v-else class="sr-only">保存本次配置</DialogDescription>
+    <DialogContent v-if="form" :class="['bot-dialog', compactForm && 'bot-dialog-compact']" @open-auto-focus="focusGrantCancel">
+      <DialogHeader class="bot-dialog-header">
+        <div class="bot-dialog-heading-row">
+          <span v-if="formIcons[form]" class="bot-dialog-icon" :data-danger="form === 'delete-folder' || undefined" aria-hidden="true">
+            <component :is="formIcons[form]" :size="16" />
+          </span>
+          <div class="min-w-0 grid gap-0.5">
+            <DialogTitle class="bot-dialog-title">{{ form === 'assistant' && creationSource ? '复用配置新建助手' : titles[form] }}</DialogTitle>
+            <DialogDescription v-if="formDescriptions[form]" class="bot-dialog-description">{{ formDescriptions[form] }}</DialogDescription>
+            <DialogDescription v-else class="sr-only">保存本次配置</DialogDescription>
+          </div>
+        </div>
       </DialogHeader>
-      <form class="grid gap-4" @submit.prevent="commitForm">
+      <form class="bot-dialog-form" @submit.prevent="commitForm">
+        <div class="bot-dialog-body">
         <p v-if="(form === 'assistant' || form === 'channel') && creationReceipt" role="status">
           {{ creationBusy ? '正在保存…' : '新建结果待核对。可以核对同一次请求或稍后处理。' }}
         </p>
@@ -873,15 +1152,24 @@ const pageActionsInToolbar = useDshPageActions(() => {
             </template>
           </template>
         </template>
-        <div v-else-if="form === 'folder'"><Label for="bot-folder-name">文件夹名称</Label><Input id="bot-folder-name" v-model="folderName" maxlength="120" required /></div>
-        <p v-else-if="form === 'delete-folder'">删除「{{ folder?.name }}」后，助手和频道会回到未分组。</p>
-        <Select v-else-if="form === 'move'" :model-value="moveFolder || 'unfiled'" @update:model-value="moveFolder = $event === 'unfiled' ? '' : String($event)">
-          <SelectTrigger :aria-label="'移动 ' + moveTarget?.name"><SelectValue /></SelectTrigger>
-          <SelectContent><SelectItem value="unfiled">未分组</SelectItem>
-            <SelectItem v-for="entry in catalog?.catalog.folders" :key="entry.id" :value="entry.id">{{ entry.name }}</SelectItem></SelectContent>
-        </Select>
-        <div v-else-if="form === 'rename'"><Label for="bot-session-title">会话标题</Label><Input id="bot-session-title" v-model="sessionTitle" maxlength="120" required /></div>
-        <p v-else-if="form === 'new-dialogue'">当前消息、追踪和草稿会移入只读历史。新对话从独立范围开始。</p>
+        <Field v-else-if="form === 'folder'" class="gap-2">
+          <FieldLabel for="bot-folder-name">文件夹名称</FieldLabel>
+          <Input id="bot-folder-name" v-model="folderName" maxlength="120" placeholder="输入文件夹名称" required />
+        </Field>
+        <p v-else-if="form === 'delete-folder'" class="text-sm text-muted-foreground leading-relaxed">删除「{{ folder?.name }}」后，助手和频道会回到未分组。</p>
+        <Field v-else-if="form === 'move'" class="gap-2">
+          <FieldLabel>目标文件夹</FieldLabel>
+          <Select :model-value="moveFolder || 'unfiled'" @update:model-value="moveFolder = $event === 'unfiled' ? '' : String($event)">
+            <SelectTrigger :aria-label="'移动 ' + moveTarget?.name" class="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent><SelectItem value="unfiled">未分组</SelectItem>
+              <SelectItem v-for="entry in catalog?.catalog.folders" :key="entry.id" :value="entry.id">{{ entry.name }}</SelectItem></SelectContent>
+          </Select>
+        </Field>
+        <Field v-else-if="form === 'rename'" class="gap-2">
+          <FieldLabel for="bot-session-title">会话标题</FieldLabel>
+          <Input id="bot-session-title" v-model="sessionTitle" maxlength="120" placeholder="输入新的会话标题" required />
+        </Field>
+        <p v-else-if="form === 'new-dialogue'" class="text-sm text-muted-foreground leading-relaxed">当前消息、追踪和草稿会移入只读历史。新对话从独立范围开始。</p>
         <dl v-else-if="form === 'grant' && editBasis" class="bot-scope-facts">
           <dt>接手助手</dt><dd>{{ editBasis.name }}</dd>
           <dt>宿主与模型</dt><dd>{{ editBasis.runtimeLabel }}</dd>
@@ -891,7 +1179,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <dt>允许编辑的目录</dt><dd>{{ Object.keys(editBasis.basis.folderScope.directories).join('、') || '工程默认范围' }}</dd>
         </dl>
         <p v-if="formError || ((form === 'assistant' || form === 'channel') && creationError)" class="bot-notice" role="alert">{{ formError || creationError }}</p>
-        <DialogFooter>
+        </div>
+        <DialogFooter class="bot-dialog-footer">
           <Button v-if="(form === 'assistant' || form === 'channel') && !creationReceipt" type="button" variant="ghost" :disabled="creationBusy"
             @click="creation.close(true)">放弃草稿</Button>
           <Button :id="form === 'grant' ? 'bot-grant-cancel' : undefined" type="button" variant="outline" :disabled="creationBusy" @click="closeForm">

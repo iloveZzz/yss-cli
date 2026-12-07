@@ -896,6 +896,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       runtimeIdentity: probe.runtimeIdentity,
     })
 
+    let emittedMessage = false
     const stateDone = await new Promise<Record<string, unknown>>((resolveState, rejectState) => {
       let stateSettled = false
       const promptId = 'p1'
@@ -904,6 +905,43 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       let abortTimer: ReturnType<typeof setTimeout> | undefined
       let resolvePrompt!: (r: void) => void
       let rejectPrompt!: (e: Error) => void
+      let itemSeq = 0
+      let currentReasoning: { id: string, text: string, startedAt: number } | null = null
+      let currentMessage: { id: string, text: string } | null = null
+
+      const closeReasoning = () => {
+        if (!currentReasoning) return
+        const finished = currentReasoning
+        currentReasoning = null
+        if (finished.text.trim()) {
+          queueEvent('item/completed', {
+            item: {
+              id: finished.id,
+              type: 'piReasoning',
+              text: finished.text,
+              status: 'completed',
+              durationMs: Math.max(0, Date.now() - finished.startedAt),
+            },
+          })
+        }
+      }
+
+      const closeMessage = () => {
+        if (!currentMessage) return
+        const finished = currentMessage
+        currentMessage = null
+        if (finished.text.trim()) {
+          emittedMessage = true
+          queueEvent('item/completed', {
+            item: {
+              id: finished.id,
+              type: 'agentMessage',
+              text: finished.text,
+              status: 'completed',
+            },
+          })
+        }
+      }
 
       const promptPromise = new Promise<void>((res, rej) => {
         resolvePrompt = res
@@ -1004,14 +1042,46 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
 
           if (evt.type === 'message_update') {
             const delta = evt.assistantMessageEvent as Record<string, unknown> | undefined
-            if (delta?.type === 'text_delta' && typeof delta.delta === 'string') {
+            if (delta?.type === 'thinking_start') {
+              if (!currentReasoning) {
+                itemSeq += 1
+                currentReasoning = { id: `reasoning-${itemSeq}`, text: '', startedAt: Date.now() }
+              }
+            } else if (delta?.type === 'thinking_delta' && typeof delta.delta === 'string') {
+              if (!currentReasoning) {
+                itemSeq += 1
+                currentReasoning = { id: `reasoning-${itemSeq}`, text: '', startedAt: Date.now() }
+              }
+              currentReasoning.text += delta.delta
+              queueEvent('item/piReasoning/delta', {
+                itemId: currentReasoning.id,
+                delta: delta.delta,
+                status: 'inProgress',
+              })
+            } else if (delta?.type === 'thinking_end') {
+              closeReasoning()
+            } else if (delta?.type === 'text_delta' && typeof delta.delta === 'string') {
+              closeReasoning()
+              if (!currentMessage) {
+                itemSeq += 1
+                currentMessage = { id: `msg-${itemSeq}`, text: '' }
+              }
+              currentMessage.text += delta.delta
               fullText += delta.delta
               options.onText?.(delta.delta)
+              queueEvent('item/agentMessage/delta', {
+                itemId: currentMessage.id,
+                delta: delta.delta,
+              })
+            } else if (delta?.type === 'text_end') {
+              closeMessage()
             }
             continue
           }
 
           if (evt.type === 'message_end') {
+            closeReasoning()
+            closeMessage()
             const msg = evt.message as Record<string, unknown> | undefined
             if (msg?.role === 'assistant') {
               const stopReason = typeof msg.stopReason === 'string' ? msg.stopReason : 'stop'
@@ -1030,6 +1100,8 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
           }
 
           if (evt.type === 'tool_execution_start') {
+            closeReasoning()
+            closeMessage()
             const callId = typeof evt.toolCallId === 'string' ? evt.toolCallId : `tool-${Date.now()}`
             const op = typeof evt.toolName === 'string' ? evt.toolName : 'tool'
             queueEvent('piTool', { id: callId, operation: op, name: op, status: 'running' })
@@ -1045,6 +1117,8 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
           }
 
           if (evt.type === 'agent_settled') {
+            closeReasoning()
+            closeMessage()
             const aborted = evt.aborted === true
             if (!promptSettled) {
               promptSettled = true
@@ -1068,7 +1142,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     await promptWait
     await eventQueue
 
-    if (fullText.trim()) {
+    if (!emittedMessage && fullText.trim()) {
       await options.onEvent?.('item/completed', {
         item: {
           id: `msg-${Date.now()}`,

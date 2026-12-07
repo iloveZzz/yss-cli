@@ -22,7 +22,7 @@ const id = useId()
         <SelectTrigger :id="id + '-role'" class="w-full"><SelectValue /></SelectTrigger>
         <SelectContent><SelectItem v-for="(profile, key) in botProfiles" :key="key" :value="key">{{ profile.label }}</SelectItem></SelectContent>
       </Select>
-      <p class="muted">{{ botProfiles[fields.profile].description }}。技能来源包括本机及当前工程，实际分配可在助手设置中核对。</p>
+      <p class="muted">{{ botProfiles[fields.profile].description }}。默认仅读取助手文件夹内的技能（不自动加载全局技能），可在助手设置中调整。</p>
     </div>
     <div v-if="!basicsOnly"><Label :for="id + '-instruction'">角色指令（选填）</Label>
       <Textarea :id="id + '-instruction'" v-model="fields.instruction" :rows="4" maxlength="16000" placeholder="例如，先给结论，再列依据和待确认事项" />

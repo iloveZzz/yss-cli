@@ -164,6 +164,7 @@ export interface Round {
     permissionLimit: PermissionLimit
   }
   time?: string
+  endedAt?: number
   assistant?: Pick<Bot, 'id' | 'name' | 'profile'> & { label?: string }
   channelContext?: { name: string; messageCount: number; lastReply: string }
   plan?: PlanStep[]
@@ -181,7 +182,7 @@ export interface Conversation {
   rounds: Round[]
   archived: boolean
   reference?: TaskReference
-  pending: { roundId?: string; prompt: string; botId: string } | null
+  pending: { roundId?: string; prompt: string; botId: string; localOnly?: boolean } | null
   notice: string
   disconnected: boolean
   unavailable: boolean
@@ -199,6 +200,11 @@ export interface ChannelConversation extends Conversation {
 }
 
 export const scenes = [
+  { id: 'overview', label: '总览 · 跨 Bot 待办' },
+  { id: 'overview-evidence', label: '总览 · 凭证与旧候选' },
+  { id: 'overview-queue', label: '总览 · Mandate 与 L0 分诊' },
+  { id: 'overview-recovery', label: '总览 · 重启与撤权核对' },
+  { id: 'overview-operations', label: '总览 · 工程请求核对' },
   { id: 'sample', label: '示例工作台' },
   { id: 'lifecycle', label: '助手创建、交付与归档' },
   { id: 'lifecycle-empty', label: '从空 Bot 工作区演练' },
@@ -316,6 +322,7 @@ export function sampleSessions(bots: Bot[], project: Project): Session[] {
 
 export function finishRound(round: Round, scene: Scene) {
   round.status = 'done'
+  round.endedAt = Date.now()
 
   if (!round.project) {
     if (round.channelContext) {

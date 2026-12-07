@@ -23,7 +23,7 @@ export interface PreferenceDraft {
 const props = defineProps<{
   assistantId: string; section: PreferenceSection; projects: BotProject[]; currentProject?: string
 }>()
-const emit = defineEmits<{ changed: []; source: [conversation: string, round?: string] }>()
+const emit = defineEmits<{ changed: []; openFolders: []; source: [conversation: string, round?: string] }>()
 const draft = defineModel<PreferenceDraft>('draft', { required: true })
 const uid = useId()
 const data = shallowRef<BotConfiguration>()
@@ -204,7 +204,21 @@ async function saveSkills() {
         </template>
       </template>
       <template v-else>
-        <p v-if="!data.skills.length" class="muted">当前未发现可分配技能。</p>
+        <div class="bot-preference-card">
+          <div class="bot-inline-choice">
+            <Checkbox :id="uid + '-global-skills'" :model-value="Boolean(data.options.includeGlobalSkills)" :disabled="busy || loading"
+              @update:model-value="save({ action: 'includeGlobalSkills', enabled: $event === true })" />
+            <Label :for="uid + '-global-skills'">允许选用全局技能</Label>
+          </div>
+          <p class="muted">默认仅读取助手文件夹（.agents/skills）内的技能，不自动加载全局 ~/.agents/skills。开启后可按需手动勾选全局技能。</p>
+        </div>
+        <div v-if="!data.skills.length" class="bot-preference-card">
+          <p class="muted">当前助手文件夹内未发现可分配技能。</p>
+          <p class="muted">请先在「文件夹」中关联包含 .agents/skills 的工程目录，或开启上方全局技能开关。</p>
+          <div>
+            <Button type="button" variant="outline" size="sm" @click="emit('openFolders')">前往配置文件夹</Button>
+          </div>
+        </div>
         <div v-for="skill in data.skills" :key="skill.id" class="bot-preference-card">
           <Label class="bot-inline-choice">
             <Checkbox :model-value="draft.skills?.[skill.id]?.enabled ?? skill.enabled"
@@ -213,11 +227,11 @@ async function saveSkills() {
             <span>{{ skill.name }}</span>
           </Label>
           <p class="muted">{{ skill.description }}</p>
-          <small class="muted">{{ skill.source }} · {{ skill.fingerprint.slice(0, 8) }}{{ skill.reason ? ' · ' + skill.reason : '' }}</small>
+          <small class="muted">{{ skill.source === 'user' ? '全局' : skill.source }} · {{ skill.fingerprint.slice(0, 8) }}{{ skill.reason ? ' · ' + skill.reason : '' }}</small>
           <Button v-if="skill.reason?.startsWith('技能内容已更新')" type="button" variant="outline" size="sm"
             @click="changeSkill(skill, skill.enabled)">采用当前版本</Button>
         </div>
-        <Button type="button" :disabled="!draft.skills || busy || loading" @click="saveSkills">保存技能</Button>
+        <Button v-if="data.skills.length" type="button" :disabled="!draft.skills || busy || loading" @click="saveSkills">保存技能</Button>
       </template>
     </template>
     <p v-if="notice" role="status">{{ notice }}</p>

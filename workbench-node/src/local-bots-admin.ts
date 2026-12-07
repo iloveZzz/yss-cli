@@ -94,6 +94,11 @@ const optionsChangeSchema = z.discriminatedUnion('action', [
     revision: z.int().nonnegative(),
     choices: z.record(z.string(), skillChoiceSchema),
   }).strict(),
+  z.object({
+    action: z.literal('includeGlobalSkills'),
+    revision: z.int().nonnegative(),
+    enabled: z.boolean(),
+  }).strict(),
 ])
 
 interface StoredCatalog {
@@ -110,6 +115,7 @@ interface StoredOptions {
   memoryEnabled: boolean
   memories: Array<Record<string, unknown>>
   permission: 'readOnly' | 'requestEdit'
+  includeGlobalSkills: boolean
   skills: Record<string, { fingerprint: string, enabled: boolean }>
   folders: Record<string, { mode: 'default' | 'selected' | 'blocked', directories: Record<string, unknown>, review: boolean }>
 }
@@ -146,6 +152,7 @@ function defaultOptions(): StoredOptions {
     memoryEnabled: true,
     memories: [],
     permission: 'requestEdit',
+    includeGlobalSkills: false,
     skills: {},
     folders: {},
   }
@@ -158,6 +165,7 @@ function parseOptions(raw: ModelRow | null): StoredOptions {
     memoryEnabled: raw.memoryEnabled !== false,
     memories: Array.isArray(raw.memories) ? (raw.memories as Array<Record<string, unknown>>) : [],
     permission: raw.permission === 'readOnly' ? 'readOnly' : 'requestEdit',
+    includeGlobalSkills: raw.includeGlobalSkills === true,
     skills:
       raw.skills && typeof raw.skills === 'object' && !Array.isArray(raw.skills)
         ? (raw.skills as Record<string, { fingerprint: string, enabled: boolean }>)
@@ -223,6 +231,67 @@ export function computeBotFolderScope(options: StoredOptions, projectId: string,
 
 export function discoverBotSkills(dir: string, sourceLabel: string) {
   return discoverSkillFiles(dir, sourceLabel)
+}
+
+export function discoverAssistantSkills(
+  workbench: Workbench,
+  options: StoredOptions,
+  currentProjectId?: string | null,
+  currentCheckoutRoot?: string | null,
+) {
+  const seenIds = new Set<string>()
+  const seenRoots = new Set<string>()
+  const collected: Array<ReturnType<typeof discoverSkillFiles>[number]> = []
+
+  const collectFromRoot = (rootPath: string, sourceLabel: string) => {
+    if (!rootPath || seenRoots.has(rootPath)) return
+    seenRoots.add(rootPath)
+    for (const skill of discoverSkillFiles(rootPath, sourceLabel)) {
+      if (seenIds.has(skill.id)) continue
+      seenIds.add(skill.id)
+      collected.push(skill)
+    }
+  }
+
+  if (currentProjectId && options.folders[currentProjectId]?.mode !== 'blocked') {
+    try {
+      const project = workbench.project(currentProjectId)
+      const name = typeof project.name === 'string' && project.name.trim() ? project.name.trim() : 'project'
+      collectFromRoot(currentCheckoutRoot || getRoot(project), `文件夹 · ${name}`)
+    } catch {
+      if (currentCheckoutRoot) collectFromRoot(currentCheckoutRoot, 'project')
+    }
+  } else if (currentCheckoutRoot) {
+    collectFromRoot(currentCheckoutRoot, 'project')
+  }
+
+  for (const [configuredProjectId, rule] of Object.entries(options.folders)) {
+    if (rule.mode === 'blocked') continue
+    try {
+      const project = workbench.project(configuredProjectId)
+      const name = typeof project.name === 'string' && project.name.trim() ? project.name.trim() : configuredProjectId
+      collectFromRoot(getRoot(project), `文件夹 · ${name}`)
+    } catch {
+      // Ignore projects removed from workbench registry.
+    }
+  }
+
+  if (options.includeGlobalSkills) {
+    for (const skill of discoverSkillFiles(homedir(), 'user')) {
+      if (seenIds.has(skill.id)) continue
+      seenIds.add(skill.id)
+      collected.push(skill)
+    }
+  }
+
+  return collected.map((skill) => {
+    const chosen = options.skills[skill.id]
+    const defaultEnabled = skill.source !== 'user'
+    return {
+      ...skill,
+      enabled: chosen ? chosen.enabled : defaultEnabled,
+    }
+  })
 }
 
 function discoverSkillFiles(dir: string, sourceLabel: string): Array<{
@@ -950,7 +1019,6 @@ export class LocalBotsAdmin {
     const id = identifier.parse(assistantId)
     const options = parseOptions(this.store.extensionById(BOT_OPTIONS_KIND, id))
     let directories: string[] = []
-    const skills = discoverSkillFiles(homedir(), 'user')
     let scope: { mode: 'default' | 'selected' | 'blocked', directories: Record<string, unknown>, unavailable: string[], reason: string | null } = {
       mode: 'default',
       directories: {},
@@ -964,18 +1032,11 @@ export class LocalBotsAdmin {
       const rootPath = getRoot(project)
       directories = listTopDirectories(rootPath)
       scope = computeBotFolderScope(options, projectId, rootPath)
-      skills.push(...discoverSkillFiles(rootPath, 'project'))
     } else if (typeof query.path === 'string' && query.path.trim() && existsSync(query.path.trim())) {
       directories = listTopDirectories(query.path.trim())
     }
 
-    const enrichedSkills = skills.map((s) => {
-      const chosen = options.skills[s.id]
-      return {
-        ...s,
-        enabled: chosen ? chosen.enabled : true,
-      }
-    })
+    const enrichedSkills = discoverAssistantSkills(this.workbench, options, projectId)
 
     return {
       options,
@@ -1047,6 +1108,9 @@ export class LocalBotsAdmin {
       }
       case 'skills':
         options.skills = { ...options.skills, ...change.choices }
+        break
+      case 'includeGlobalSkills':
+        options.includeGlobalSkills = change.enabled
         break
     }
 

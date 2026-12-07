@@ -1,7 +1,9 @@
-import type { Express } from 'express'
+import type { Express, Request } from 'express'
 import type { ServerContext } from '../context.js'
 
 export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): void {
+  const entry = (request: Request) =>
+    ctx.sessionView(request.get('authorization'))?.kind === 'dsh' ? 'dsh' as const : 'workbench' as const
   app.get('/api/agent/runtime', ctx.localRead(async (request, signal) => {
     const rawHost = typeof request.query.host === 'string' && request.query.host.trim() ? request.query.host.trim() : 'pi'
     const providerRaw = request.query.selectedProvider ?? request.query.provider
@@ -30,6 +32,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
   }))
 
   app.get('/api/bots', (_request, response) => response.json(ctx.bots.catalog()))
+  app.get('/api/bots/overview', (request, response) => response.json(ctx.overview.snapshot(entry(request))))
   app.get('/api/bots/attention', (_request, response) => response.json(ctx.bots.attention()))
   app.post('/api/bots/attention/:id', (request, response) => {
     const revision = ctx.store.revision()
@@ -78,6 +81,12 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
   app.get('/api/bots/deliveries/:id/frozen/:version', (request, response) => {
     const requirePassed = request.query.requirePassed === '1'
     response.json(ctx.delivery.frozen(request.params.id, request.params.version, { requirePassed }))
+  })
+  app.get('/api/bots/deliveries/:id/acceptance-requests', (request, response) => {
+    response.json(ctx.delivery.readAcceptanceRequests(request.params.id, entry(request)))
+  })
+  app.post('/api/bots/deliveries/:id/acceptance-requests', (request, response) => {
+    response.json(ctx.delivery.prepareAcceptance(request.params.id, request.body, entry(request)))
   })
   app.get('/api/bots/deliveries/:id/evidence/:evidenceId', (request, response) => {
     response.json(ctx.delivery.evidence(request.params.id, request.params.evidenceId))
@@ -145,7 +154,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
   })
   app.post('/api/bots/deliveries/:id', ctx.localRead(async (request) => {
     const revision = ctx.store.revision()
-    const result = await ctx.delivery.command(request.params.id, request.body)
+    const result = await ctx.delivery.command(request.params.id, request.body, entry(request))
     if (revision !== ctx.store.revision()) ctx.bus.emit('delivery', { deliveryId: request.params.id })
     return result
   }))

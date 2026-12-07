@@ -26,7 +26,7 @@ type Activity = {
   id: number, updatedEventId: number, createdAt: unknown, kind: string, text: string, status: string,
   exitCode: number | null, output?: string, itemId?: string, operation?: string,
   projectId?: string, path?: string, error?: string, errorCode?: string,
-  hint?: string, displayPath?: string, question?: ModelRow, citations?: unknown[],
+  hint?: string, displayPath?: string, durationMs?: number, question?: ModelRow, citations?: unknown[],
 }
 function object(value: unknown): ModelRow {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as ModelRow : {}
@@ -85,6 +85,7 @@ function appendActivity(rows: Map<string, Activity>, event: Event) {
     row.text = (delta ? row.text + delta : text(body, row.text, Object.hasOwn(statusLabels, name) ? statusLabels[name] : '', name)).slice(0, cap)
   }
   if (typeof fields.exitCode === 'number') row.exitCode = fields.exitCode
+  if (typeof fields.durationMs === 'number' && Number.isFinite(fields.durationMs)) row.durationMs = fields.durationMs
   const properties = ['operation', 'projectId', 'error', 'errorCode', 'hint', 'displayPath'] as const
   for (const property of properties) {
     if (typeof fields[property] === 'string') row[property] = fields[property]
@@ -135,7 +136,7 @@ export async function localActivities(store: WorkbenchStore, id: string, query: 
   const { job, items, cursor, prompt, pending } = await activityIndex(store, id, signal, allowDelivery)
   const finished = terminalJobStatus(String(job.status))
   const filtered = items.filter(row => (!onlyKind || row.kind === onlyKind) && (before === undefined || row.id < before) &&
-    (view !== 'conversation' || ['message', 'user', 'question', 'error'].includes(row.kind)))
+    (view !== 'conversation' || ['message', 'user', 'reasoning', 'tool', 'command', 'files', 'progress', 'question', 'error'].includes(row.kind)))
   let used = 0
   let start = filtered.length
   for (const row of filtered.slice(-50).reverse()) {

@@ -18,6 +18,7 @@ import {
 import type { ConversationPage, JobActivity } from '@/services/workbench-platform'
 import ConversationMessage from './ConversationMessage.vue'
 import ConversationQuestion from './ConversationQuestion.vue'
+import ConversationReasoning from './ConversationReasoning.vue'
 import ConversationTool from './ConversationTool.vue'
 import GrokProgress from './GrokProgress.vue'
 
@@ -121,6 +122,11 @@ defineExpose({ focusQuestion })
                   :busy="busy"
                   :submitting="answeringRequest === row.question.requestId"
                   :submit="submit"
+                />
+                <ConversationReasoning
+                  v-else-if="row.kind === 'reasoning'"
+                  :row="row"
+                  :terminal="terminal"
                 />
                 <ConversationTool
                   v-else-if="row.kind === 'tool' || row.kind === 'command' || row.kind === 'files'"
