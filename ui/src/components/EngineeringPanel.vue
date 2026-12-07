@@ -601,7 +601,8 @@ function fieldOptions(value: unknown) {
       <Collapsible v-if="skillRows.length">
         <CollapsibleTrigger>技能安装状态（{{ skillRows.length }}）</CollapsibleTrigger>
         <CollapsibleContent>
-          <div class="table-scroll" tabindex="0" role="region" aria-label="技能安装状态">
+          <div class="scroll-frame">
+            <div v-scroll-edges.frame class="table-scroll" tabindex="0" role="region" aria-label="技能安装状态">
             <Table class="spec-table">
               <TableHeader>
                 <TableRow>
@@ -616,6 +617,7 @@ function fieldOptions(value: unknown) {
                 </TableRow>
               </TableBody>
             </Table>
+            </div>
           </div>
         </CollapsibleContent>
       </Collapsible>
@@ -671,13 +673,14 @@ function fieldOptions(value: unknown) {
           >
         </p>
         <p v-for="warning in warnings" :key="warning" class="warning-text">{{ warning }}</p>
-        <div
-          v-if="changes.length"
-          class="table-scroll change-table"
-          tabindex="0"
-          role="region"
-          aria-label="计划文件变化"
-        >
+        <div v-if="changes.length" class="scroll-frame" style="--scroll-edge-top: 36px;">
+          <div
+            v-scroll-edges.frame
+            class="table-scroll change-table"
+            tabindex="0"
+            role="region"
+            aria-label="计划文件变化"
+          >
           <Table class="spec-table">
             <TableCaption class="sr-only">
               逐项计划文件变化
@@ -702,14 +705,16 @@ function fieldOptions(value: unknown) {
             @click="changeLimit += 50"
             >继续显示（还有 {{ changes.length - changeLimit }} 项）</Button
           >
+          </div>
         </div>
-        <div
-          v-if="resultSkillRows.length"
-          class="table-scroll"
-          tabindex="0"
-          role="region"
-          aria-label="可读取的技能状态"
-        >
+        <div v-if="resultSkillRows.length" class="scroll-frame">
+          <div
+            v-scroll-edges.frame
+            class="table-scroll"
+            tabindex="0"
+            role="region"
+            aria-label="可读取的技能状态"
+          >
           <Table class="spec-table">
             <TableHeader>
               <TableRow>
@@ -724,6 +729,7 @@ function fieldOptions(value: unknown) {
               </TableRow>
             </TableBody>
           </Table>
+          </div>
         </div>
         <Collapsible v-if="preserved.length">
           <CollapsibleTrigger>保留的本地内容</CollapsibleTrigger>

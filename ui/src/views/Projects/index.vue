@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
+import ScrollToTopButton from '@/components/ScrollToTopButton.vue'
 import SingleSelect from '@/components/SingleSelect.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import WorkbenchErrorAlert from '@/components/WorkbenchErrorAlert.vue'
@@ -33,11 +34,16 @@ const router = useRouter()
 const ancestors = computed(() => homeLabel.value ? [{ label: homeLabel.value, to: '/projects' }] : [])
 const homeManager = useTemplateRef<InstanceType<typeof HomeManager>>('home-manager')
 const localHeading = useTemplateRef<HTMLHeadingElement>('local-projects-heading')
+const projectListScroll = useTemplateRef<HTMLDivElement>('projectListScroll')
 const open = shallowRef(false)
 const selected = shallowRef<ProjectRecord>()
+const filtersCollapsed = shallowRef(false)
 const showInactive = shallowRef(false)
 const search = shallowRef('')
 const disposition = shallowRef('registered')
+const activeFilterCount = computed(() =>
+  (search.value.trim() ? 1 : 0) + (showInactive.value ? 1 : 0) + (disposition.value !== 'registered' ? 1 : 0)
+)
 const dispositionOptions = [
   { value: 'registered', label: '当前工程' },
   { value: 'archived', label: '已归档' },
@@ -170,7 +176,22 @@ const pageActionsInToolbar = useDshPageActions(() => [
         <h2 id="local-projects-heading" ref="local-projects-heading" tabindex="-1">本机工程</h2>
         <div v-if="catalog" class="project-list-status">
           <LoadingIndicator :active="catalogLoading" label="正在刷新本机工程" />
-          <span class="muted">{{ projects.length }} 项</span>
+          <span class="muted">
+            {{ projects.length !== listedProjects.length ? `已筛出 ${projects.length} / ${listedProjects.length} 项` : `${projects.length} 项` }}
+          </span>
+          <Button v-if="search || showInactive || disposition !== 'registered'" type="button" variant="ghost" size="xs" @click="search = ''; showInactive = false; disposition = 'registered'">
+            重置筛选
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            class="query-collapse-toggle"
+            :aria-expanded="!filtersCollapsed"
+            @click="filtersCollapsed = !filtersCollapsed"
+          >
+            {{ filtersCollapsed ? (activeFilterCount ? `展开筛选（${activeFilterCount}）` : '展开筛选') : '收起筛选' }}
+          </Button>
         </div>
       </div>
       <Alert v-if="catalogError" class="notice warning" role="status">
@@ -180,7 +201,7 @@ const pageActionsInToolbar = useDshPageActions(() => [
       </Alert>
       <WorkbenchErrorAlert v-if="operationError" :feedback="operationError" />
       <p v-if="feedback" class="view-note muted" role="status">{{ feedback }}</p>
-      <div v-if="catalog" class="project-toolbar">
+      <div v-if="catalog && !filtersCollapsed" class="project-toolbar">
         <div role="search" aria-label="搜索工程" class="project-search">
           <FieldLabel for="project-search" class="sr-only">查找工程</FieldLabel>
           <Search :size="16" class="project-search-icon" aria-hidden="true" />
@@ -203,14 +224,15 @@ const pageActionsInToolbar = useDshPageActions(() => [
           </Button>
         </div>
       </div>
-      <LoadingSkeleton v-if="!catalog && !catalogError" variant="cards" :rows="4" class="project-list-skeleton" label="正在读取工程列表" />
-      <ul
-        v-else-if="projectCards.length"
-        class="project-list-grid"
-        role="list"
-        aria-labelledby="local-projects-heading"
-        :aria-busy="catalogLoading"
-      >
+      <div ref="projectListScroll" v-scroll-edges class="project-list-scroll workbench-scroll scroll-fade-y">
+        <LoadingSkeleton v-if="!catalog && !catalogError" variant="cards" :rows="4" class="project-list-skeleton" label="正在读取工程列表" />
+        <ul
+          v-else-if="projectCards.length"
+          class="project-list-grid"
+          role="list"
+          aria-labelledby="local-projects-heading"
+          :aria-busy="catalogLoading"
+        >
         <li v-for="{ project, directory, icon } in projectCards" :key="project.id" class="project-list-item">
           <article class="local-project-card" data-glass-surface :data-inactive="!project.active">
             <header class="project-card-header">
@@ -282,7 +304,9 @@ const pageActionsInToolbar = useDshPageActions(() => [
           <Button v-else-if="listedProjects.length" type="button" variant="outline" @click="showInactive = true">显示停用工程</Button>
           <Button v-else type="button" @click="edit()">登记本机工程</Button>
         </EmptyContent>
-      </Empty>
+        </Empty>
+      </div>
+      <ScrollToTopButton :target="projectListScroll" label="回到工程列表顶部" />
     </section>
     <ProjectForm v-model="open" :project="selected" :revision="catalog?.revision" :refresh-after="refreshCatalog" />
     <ModalDialog v-model="deleteOpen" title="永久删除工程" :busy="saving" :focus-fallback="deleteFocusTarget">
@@ -306,6 +330,18 @@ const pageActionsInToolbar = useDshPageActions(() => [
 <style scoped>
 .local-projects {
   --project-grid-gap: 14px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-block-size: 220px;
+}
+.project-list-scroll {
+  flex: 1 1 0%;
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px;
 }
 .project-list-heading {
   flex-wrap: wrap;

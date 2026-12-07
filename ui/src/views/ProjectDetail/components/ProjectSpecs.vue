@@ -80,6 +80,8 @@ defineExpose({ reloadFailed })
 
 const discoverOpen = shallowRef(false)
 const discoverMounted = shallowRef(false)
+const filtersCollapsed = shallowRef(false)
+const activeFilterCount = computed(() => (showInactive.value ? 1 : 0) + (showClosed.value ? 1 : 0))
 watch(discoverOpen, (open) => {
   if (open) discoverMounted.value = true
 })
@@ -92,9 +94,21 @@ watch(() => props.project.record.rootPath, () => {
 <template>
   <div class="section-heading">
     <h2>已纳管 Spec</h2>
-    <RouterLink :to="allLink">查看项目全部记录 →</RouterLink>
+    <div class="inline-actions">
+      <RouterLink :to="allLink">查看项目全部记录 →</RouterLink>
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        class="query-collapse-toggle"
+        :aria-expanded="!filtersCollapsed"
+        @click="filtersCollapsed = !filtersCollapsed"
+      >
+        {{ filtersCollapsed ? (activeFilterCount ? `展开筛选（${activeFilterCount}）` : '展开筛选') : '收起筛选' }}
+      </Button>
+    </div>
   </div>
-  <div class="toolbar project-spec-toolbar">
+  <div v-if="!filtersCollapsed" class="toolbar project-spec-toolbar">
     <span v-if="coverage" class="project-spec-count">
       共 {{ coverage.total }} 项 · 启用且已关闭 {{ coverage.closed }} · 停用 {{ coverage.inactive }}
     </span>
@@ -128,11 +142,11 @@ watch(() => props.project.record.rootPath, () => {
     Spec 进度待核验。
   </p>
   <p class="sr-only" role="status">{{ delayedRefresh && !refreshing ? refreshLabel : '' }}</p>
-  <div v-if="page" class="relative">
-    <Card class="panel block gap-0 py-0 shadow-none" :aria-busy="loading || refreshing">
-      <div :inert="!resultsCurrent">
+  <div v-if="page" class="relative project-specs-results">
+    <Card class="panel project-specs-card gap-0 py-0 shadow-none" :aria-busy="loading || refreshing">
+      <div class="project-specs-inert" :inert="!resultsCurrent">
         <WorkItemRows v-if="page.items.length || !confirmationUpdating"
-          :items="page.items" :refreshing="listBusy" :refresh-label="refreshLabel">
+          :items="page.items" :refreshing="listBusy" :refresh-label="refreshLabel" bounded>
           <template #empty>
             <Empty>
               <EmptyDescription>
@@ -177,12 +191,25 @@ watch(() => props.project.record.rootPath, () => {
 </template>
 
 <style scoped>
+.project-specs-results,
+.project-specs-card,
+.project-specs-inert {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-block-size: 0;
+}
+.project-specs-results {
+  min-block-size: 200px;
+}
 .project-result-status {
+  flex: none;
   margin: 0 0 8px;
   font-size: 12px;
 }
 .load-more {
   display: flex;
+  flex: none;
   justify-content: center;
   padding-top: 12px;
 }
@@ -196,7 +223,8 @@ watch(() => props.project.record.rootPath, () => {
   }
 }
 .discover-disclosure {
-  margin-top: 22px;
+  flex: none;
+  margin-top: 16px;
   border-top: 1px solid var(--yss-colors-border);
 }
 .discover-disclosure :deep(.discover-panel) {

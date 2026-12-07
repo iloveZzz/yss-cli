@@ -29,6 +29,8 @@ useDshPageActions(() => [{ id: 'refresh', label: '刷新', disabled: busy.value,
 
 const draft = shallowRef<string | number>('')
 const composing = shallowRef(false)
+const filtersCollapsed = shallowRef(false)
+const activeFilterCount = computed(() => (query.value ? 1 : 0))
 const heading = useTemplateRef<InstanceType<typeof WorkbenchBreadcrumb>>('heading')
 const searchField = useTemplateRef<InstanceType<typeof Input>>('search-field')
 const results = useTemplateRef<HTMLElement>('results')
@@ -131,12 +133,24 @@ function changePage(direction: 'back' | 'forward') {
     </Alert>
 
     <Tabs v-if="source" :model-value="state" activation-mode="manual" class="issues-tabs" @update:model-value="changeState">
-      <TabsList class="issue-tabbar" aria-label="Issue 状态" moving-indicator>
-        <TabsTrigger v-for="tab in issueStates" :key="tab.value" :value="tab.value">{{ tab.label }}</TabsTrigger>
-      </TabsList>
+      <div class="issue-tabs-header">
+        <TabsList class="issue-tabbar" aria-label="Issue 状态" moving-indicator>
+          <TabsTrigger v-for="tab in issueStates" :key="tab.value" :value="tab.value">{{ tab.label }}</TabsTrigger>
+        </TabsList>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          class="query-collapse-toggle"
+          :aria-expanded="!filtersCollapsed"
+          @click="filtersCollapsed = !filtersCollapsed"
+        >
+          {{ filtersCollapsed ? (activeFilterCount ? `展开搜索（${activeFilterCount}）` : '展开搜索') : '收起搜索' }}
+        </Button>
+      </div>
 
-      <TabsContent :value="state" :force-mount="true">
-        <div class="issues-toolbar">
+      <TabsContent :value="state" :force-mount="true" class="issues-tab-content">
+        <div v-if="!filtersCollapsed" class="issues-toolbar">
           <form class="issue-search" role="search" aria-label="搜索当前仓库的 Issues" @submit.prevent="submitSearch">
             <div class="search-field">
               <Search class="search-icon" aria-hidden="true" />
@@ -180,7 +194,7 @@ function changePage(direction: 'back' | 'forward') {
             <Button type="button" size="sm" variant="outline" @click="retryResults">{{ retryReadLabel(pageProblem) }}</Button>
           </Alert>
           <LoadingSkeleton v-if="(pageLoading || sourcesLoading) && !pageData" variant="table" :rows="5" label="正在读取 Issues" />
-          <div v-else-if="rows.length" class="relative">
+          <div v-else-if="rows.length" class="relative issues-table-wrap">
             <IssueTable :rows="rows" :source-id="sourceId" @open="showDetail" />
             <TableLoadingOverlay :active="pageLoading || sourcesLoading" label="正在核对 Issues" />
           </div>
@@ -239,13 +253,44 @@ function changePage(direction: 'back' | 'forward') {
 
 <style scoped>
 .issues-heading { margin-block-end: 14px; }
-.issues-panel { container: issue-panel / inline-size; min-width: 0; background-color: var(--workbench-glass-card); }
-.issues-tabs { gap: 0; }
-.issue-tabbar[data-slot='tabs-list'] { display: flex; justify-content: flex-start; align-items: stretch; width: auto; height: auto; min-height: 42px; gap: 20px; margin-inline: 20px; padding: 0; border-radius: 0; border-bottom: 1px solid var(--yss-colors-border); background: transparent; }
+.issues-panel {
+  container: issue-panel / inline-size;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-block-size: 240px;
+  background-color: var(--workbench-glass-card);
+}
+.issues-tabs {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-block-size: 0;
+  gap: 0;
+}
+.issue-tabs-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  gap: 8px;
+  margin-inline: 20px;
+  border-bottom: 1px solid var(--yss-colors-border);
+}
+.issue-tabbar[data-slot='tabs-list'] { display: flex; justify-content: flex-start; align-items: stretch; flex: 1 1 auto; width: auto; height: auto; min-height: 42px; gap: 20px; margin-inline: 0; padding: 0; border-radius: 0; border-bottom: 0; background: transparent; }
 .issue-tabbar :deep([data-slot='tabs-trigger']) { flex: none; min-height: 42px; height: auto; padding-inline: 2px; border: 0; border-radius: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--brand-color-text-secondary); box-shadow: none; font-size: 13px; }
 .issue-tabbar :deep([data-state='active']) { border-bottom-color: var(--yss-color-primary-control); color: var(--yss-color-primary-control-active); font-weight: 650; }
+.issues-tab-content,
+.issue-results,
+.issues-table-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-block-size: 0;
+}
+.issues-toolbar { flex: none; justify-content: space-between; flex-wrap: wrap; gap: 8px 18px; padding: 13px 20px; }
 .issues-toolbar, .issue-search, .issue-order, .issue-pagination { display: flex; align-items: center; }
-.issues-toolbar { justify-content: space-between; flex-wrap: wrap; gap: 8px 18px; padding: 13px 20px; }
 .issue-search { flex: 1; gap: 8px; max-width: 444px; min-width: 0; }
 .search-field { flex: 1; position: relative; min-width: 0; }
 .search-field :deep(input) { padding-inline: 33px 36px; background: var(--workbench-glass-card); }
@@ -260,7 +305,7 @@ function changePage(direction: 'back' | 'forward') {
 .source-warnings { margin: 0 20px 10px; }
 .results-notice { margin: 0 20px 13px; }
 .source-warnings li + li { margin-block-start: 3px; }
-.issue-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; min-height: 55px; gap: 8px; padding: 9px 20px; color: var(--brand-color-text-secondary); font-size: 12px; }
+.issue-footer { display: flex; flex: none; flex-wrap: wrap; justify-content: space-between; align-items: center; min-height: 55px; gap: 8px; padding: 9px 20px; color: var(--brand-color-text-secondary); font-size: 12px; }
 .issue-footer > [role='status'] { min-width: 0; overflow-wrap: anywhere; }
 .issue-pagination { gap: 9px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .issue-pagination [data-slot='button'] { width: 34px; padding: 0; }
@@ -270,7 +315,8 @@ function changePage(direction: 'back' | 'forward') {
   .issue-search { max-width: none; }
 }
 @container issue-panel (width < 440px) {
-  .issue-tabbar[data-slot='tabs-list'] { gap: 13px; margin-inline: 12px; }
+  .issue-tabs-header { margin-inline: 12px; }
+  .issue-tabbar[data-slot='tabs-list'] { gap: 13px; }
   .issues-toolbar, .issue-footer { padding-inline: 12px; }
   .source-warnings, .results-notice { margin-inline: 12px; }
   .issue-search { gap: 5px; }

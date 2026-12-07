@@ -15,9 +15,11 @@ const props = withDefaults(defineProps<{
   caption?: string
   refreshing?: boolean
   refreshLabel?: string
+  bounded?: boolean
 }>(), {
   caption: 'Spec 查询结果',
-  refreshLabel: '正在刷新 Spec 结果'
+  refreshLabel: '正在刷新 Spec 结果',
+  bounded: false
 })
 const route = useRoute()
 const id = useId()
@@ -53,8 +55,17 @@ function review(item: CompactWorkItem) {
 }
 </script>
 <template>
-  <div class="table-scroll work-items-scroll" tabindex="0" role="region" :aria-labelledby="id" :aria-busy="refreshing">
-    <Table class="spec-table work-items">
+  <div class="scroll-frame work-items-frame" :class="{ 'work-items-frame-bounded': bounded }">
+    <div
+      v-scroll-edges.frame
+      class="table-scroll work-items-scroll"
+      :class="{ 'table-scroll-bounded': bounded }"
+      tabindex="0"
+      role="region"
+      :aria-labelledby="id"
+      :aria-busy="refreshing"
+    >
+      <Table class="spec-table work-items">
       <TableCaption :id="id" class="sr-only">{{ caption }}</TableCaption>
       <TableHeader>
         <TableRow>
@@ -122,13 +133,25 @@ function review(item: CompactWorkItem) {
         </TableRow>
       </TableBody>
     </Table>
-    <TableLoadingOverlay :active="!!refreshing && !!items.length" :label="refreshLabel" />
+      <TableLoadingOverlay :active="!!refreshing && !!items.length" :label="refreshLabel" />
+    </div>
   </div>
   <slot v-if="!items.length" name="empty">
       <Empty><EmptyDescription>当前筛选没有匹配记录，可清除条件或查看全部记录。</EmptyDescription></Empty>
   </slot>
 </template>
 <style scoped>
+.work-items-frame {
+  border-radius: inherit;
+  min-width: 0;
+}
+.work-items-frame-bounded {
+  --scroll-edge-top: 36px;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+}
 .work-items-scroll {
   max-width: 100%;
   border-radius: inherit;
@@ -147,6 +170,9 @@ function review(item: CompactWorkItem) {
   inset-inline-start: 0;
   z-index: 2;
   background: #f7f8fa;
+}
+.table-scroll-bounded .work-items thead th:first-child {
+  z-index: 3;
 }
 .work-items tbody th {
   position: sticky;

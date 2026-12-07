@@ -126,11 +126,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
       <Button type="button" variant="outline" :disabled="refreshing" @click="refresh()">重试刷新</Button>
     </Alert>
     <p v-else-if="refreshing && section !== 'specs'" class="view-note muted" role="status">正在核验工程 Spec。</p>
-    <Tabs :key="project.record.id" :model-value="section" :unmount-on-hide="false" activation-mode="manual" @update:model-value="selectSection">
-      <TabsList class="detail-navigation" aria-label="工程详情分组">
+    <Tabs :key="project.record.id" :model-value="section" :unmount-on-hide="false" activation-mode="manual" class="project-detail-tabs min-w-0 gap-0" @update:model-value="selectSection">
+      <TabsList v-scroll-edges class="detail-navigation scroll-fade-x" aria-label="工程详情分组">
         <TabsTrigger v-for="item in sections" :key="item.value" :value="item.value">{{ item.label }}</TabsTrigger>
       </TabsList>
-      <TabsContent value="specs" class="min-w-0">
+      <TabsContent value="specs" class="project-specs-tab min-w-0">
         <ProjectSpecs
           v-if="visited.has('specs')"
           ref="project-specs"
@@ -163,8 +163,21 @@ const pageActionsInToolbar = useDshPageActions(() => {
 </template>
 
 <style scoped>
+.project-detail-tabs {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-block-size: 240px;
+}
+.project-specs-tab[data-state='active'] {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-block-size: 0;
+}
 .detail-navigation {
   display: flex;
+  flex: none;
   justify-content: flex-start;
   width: 100%;
   height: auto;

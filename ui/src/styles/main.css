@@ -12,7 +12,7 @@
   background-attachment: fixed;
   background-repeat: no-repeat;
 }
-* { box-sizing:border-box; } body { margin:0; } button,input,select,textarea { font:inherit; } button,a,input,select,textarea { -webkit-tap-highlight-color:transparent; }
+* { box-sizing:border-box; } html, body { max-inline-size: 100%; overflow-x: clip; } body { margin:0; } button,input,select,textarea { font:inherit; } button,a,input,select,textarea { -webkit-tap-highlight-color:transparent; }
 button { cursor:pointer; } button:disabled { cursor:default; opacity:.55; }
 /* Links rendered by Button use its variant colors and decoration. */
 a:where(:not([data-slot='button'])) { color:inherit; text-decoration:none; }
@@ -568,7 +568,7 @@ html { scroll-padding-block-start: 16px; }
 .single-select-content [data-slot='select-viewport'] {
   min-width: 0;
   min-height: 0;
-  max-height: inherit;
+  flex: 1 1 auto;
   padding: 4px;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -671,4 +671,360 @@ html { scroll-padding-block-start: 16px; }
 }
 @media (forced-colors: active) {
   .single-select-trigger:focus { outline: 2px solid Highlight; outline-offset: 2px; }
+}
+
+/* Unified frosted-glass thin scrollbars, stable gutters, and scroll edge affordances. */
+:is(
+  .workbench-scroll,
+  .table-scroll,
+  .workbench-dialog,
+  .candidate-list,
+  .job-log,
+  .filter-options,
+  .popover-body,
+  .tabs,
+  .lifecycle-track,
+  .outline-list,
+  .wiki-scroll,
+  .bot-entries,
+  .bot-conversation,
+  .bot-settings,
+  .bot-settings-body,
+  .bot-members,
+  .bot-trace-list,
+  .detail-body,
+  .reader-heading,
+  .raw-events,
+  [data-slot='select-viewport'],
+  [data-slot='dropdown-menu-content'],
+  [data-slot='dropdown-menu-sub-content'],
+  .platform-section details pre,
+  .result-details pre,
+  .version-comparison pre,
+  .markdown pre,
+  .markdown table,
+  .bot-file-diff pre
+) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--workbench-scrollbar-thumb) var(--workbench-scrollbar-track);
+}
+
+:is(
+  .workbench-scroll,
+  .table-scroll,
+  .workbench-dialog,
+  .candidate-list,
+  .job-log,
+  .filter-options,
+  .popover-body,
+  .tabs,
+  .lifecycle-track,
+  .outline-list,
+  .wiki-scroll,
+  .bot-entries,
+  .bot-conversation,
+  .bot-settings,
+  .bot-settings-body,
+  .bot-members,
+  .bot-trace-list,
+  .detail-body,
+  .reader-heading,
+  .raw-events,
+  [data-slot='select-viewport'],
+  [data-slot='dropdown-menu-content'],
+  [data-slot='dropdown-menu-sub-content'],
+  .platform-section details pre,
+  .result-details pre,
+  .version-comparison pre,
+  .markdown pre,
+  .markdown table,
+  .bot-file-diff pre
+)::-webkit-scrollbar {
+  width: var(--workbench-scrollbar-size);
+  height: var(--workbench-scrollbar-size);
+}
+
+:is(
+  .workbench-scroll,
+  .table-scroll,
+  .workbench-dialog,
+  .candidate-list,
+  .job-log,
+  .filter-options,
+  .popover-body,
+  .tabs,
+  .lifecycle-track,
+  .outline-list,
+  .wiki-scroll,
+  .bot-entries,
+  .bot-conversation,
+  .bot-settings,
+  .bot-settings-body,
+  .bot-members,
+  .bot-trace-list,
+  .detail-body,
+  .reader-heading,
+  .raw-events,
+  [data-slot='select-viewport'],
+  [data-slot='dropdown-menu-content'],
+  [data-slot='dropdown-menu-sub-content'],
+  .platform-section details pre,
+  .result-details pre,
+  .version-comparison pre,
+  .markdown pre,
+  .markdown table,
+  .bot-file-diff pre
+)::-webkit-scrollbar-track {
+  background: var(--workbench-scrollbar-track);
+}
+
+:is(
+  .workbench-scroll,
+  .table-scroll,
+  .workbench-dialog,
+  .candidate-list,
+  .job-log,
+  .filter-options,
+  .popover-body,
+  .tabs,
+  .lifecycle-track,
+  .outline-list,
+  .wiki-scroll,
+  .bot-entries,
+  .bot-conversation,
+  .bot-settings,
+  .bot-settings-body,
+  .bot-members,
+  .bot-trace-list,
+  .detail-body,
+  .reader-heading,
+  .raw-events,
+  [data-slot='select-viewport'],
+  [data-slot='dropdown-menu-content'],
+  [data-slot='dropdown-menu-sub-content'],
+  .platform-section details pre,
+  .result-details pre,
+  .version-comparison pre,
+  .markdown pre,
+  .markdown table,
+  .bot-file-diff pre
+)::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background-color: var(--workbench-scrollbar-thumb);
+}
+
+:is(
+  .workbench-scroll,
+  .table-scroll,
+  .workbench-dialog,
+  .candidate-list,
+  .job-log,
+  .filter-options,
+  .popover-body,
+  .tabs,
+  .lifecycle-track,
+  .outline-list,
+  .wiki-scroll,
+  .bot-entries,
+  .bot-conversation,
+  .bot-settings,
+  .bot-settings-body,
+  .bot-members,
+  .bot-trace-list,
+  .detail-body,
+  .reader-heading,
+  .raw-events,
+  [data-slot='select-viewport'],
+  [data-slot='dropdown-menu-content'],
+  [data-slot='dropdown-menu-sub-content'],
+  .platform-section details pre,
+  .result-details pre,
+  .version-comparison pre,
+  .markdown pre,
+  .markdown table,
+  .bot-file-diff pre
+)::-webkit-scrollbar-thumb:hover {
+  background-color: var(--workbench-scrollbar-thumb-hover);
+}
+
+:is(
+  .workbench-scroll,
+  .table-scroll,
+  .workbench-dialog,
+  .candidate-list,
+  .job-log,
+  .filter-options,
+  .popover-body,
+  .tabs,
+  .lifecycle-track,
+  .outline-list,
+  .wiki-scroll,
+  .bot-entries,
+  .bot-conversation,
+  .bot-settings,
+  .bot-settings-body,
+  .bot-members,
+  .bot-trace-list,
+  .detail-body,
+  .reader-heading,
+  .raw-events,
+  [data-slot='select-viewport'],
+  [data-slot='dropdown-menu-content'],
+  [data-slot='dropdown-menu-sub-content'],
+  .platform-section details pre,
+  .result-details pre,
+  .version-comparison pre,
+  .markdown pre,
+  .markdown table,
+  .bot-file-diff pre
+)::-webkit-scrollbar-thumb:active {
+  background-color: var(--workbench-scrollbar-thumb-active);
+}
+
+:is(
+  .workbench-scroll-gutter,
+  .candidate-list,
+  .job-log,
+  .popover-body,
+  .outline-list,
+  .bot-entries,
+  .bot-conversation,
+  .bot-settings,
+  .detail-body,
+  .reader-heading,
+  .raw-events,
+  [data-slot='select-viewport']
+) {
+  scrollbar-gutter: stable;
+}
+
+/* Mask-based edge fade for borderless scroll containers (tabs, outlines, popovers, rails). */
+.scroll-fade-x {
+  --_fade-l: 0px;
+  --_fade-r: 0px;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 var(--_fade-l), #000 calc(100% - var(--_fade-r)), transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0, #000 var(--_fade-l), #000 calc(100% - var(--_fade-r)), transparent 100%);
+}
+.scroll-fade-x[data-scroll-left='true'] { --_fade-l: 16px; }
+.scroll-fade-x[data-scroll-right='true'] { --_fade-r: 16px; }
+
+.scroll-fade-y {
+  --_fade-t: 0px;
+  --_fade-b: 0px;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 var(--_fade-t), #000 calc(100% - var(--_fade-b)), transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 var(--_fade-t), #000 calc(100% - var(--_fade-b)), transparent 100%);
+}
+.scroll-fade-y[data-scroll-top='true'] { --_fade-t: 14px; }
+.scroll-fade-y[data-scroll-bottom='true'] { --_fade-b: 14px; }
+
+/* Frame-based edge shadow overlay for bordered/table scrollports without fading sticky headers or borders. */
+.scroll-frame {
+  position: relative;
+  min-width: 0;
+  max-inline-size: 100%;
+  min-height: 0;
+}
+.scroll-frame::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 4;
+  background-repeat: no-repeat;
+  background-image:
+    linear-gradient(180deg, var(--workbench-scroll-edge-shadow), transparent),
+    linear-gradient(0deg, var(--workbench-scroll-edge-shadow), transparent),
+    linear-gradient(90deg, var(--workbench-scroll-edge-shadow), transparent),
+    linear-gradient(270deg, var(--workbench-scroll-edge-shadow), transparent);
+  background-position:
+    0 var(--scroll-edge-top, 0px),
+    0 100%,
+    var(--scroll-edge-left, 0px) 0,
+    100% 0;
+  background-size:
+    100% calc(12px * var(--_st, 0)),
+    100% calc(12px * var(--_sb, 0)),
+    calc(14px * var(--_sl, 0)) 100%,
+    calc(14px * var(--_sr, 0)) 100%;
+}
+.scroll-frame[data-scroll-top='true'] { --_st: 1; }
+.scroll-frame[data-scroll-bottom='true'] { --_sb: 1; }
+.scroll-frame[data-scroll-left='true'] { --_sl: 1; }
+.scroll-frame[data-scroll-right='true'] { --_sr: 1; }
+
+/* Bounded long-table dual-sticky convention (Specs, MergeRequests, Issues, Jobs). */
+.table-scroll-bounded {
+  flex: 1 1 auto;
+  min-height: 180px;
+  max-height: 100%;
+}
+.table-scroll-capped {
+  max-height: min(48dvh, 420px);
+}
+.table-scroll-bounded > table,
+.table-scroll-capped > table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.table-scroll-bounded > table thead th,
+.table-scroll-capped > table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #fafbfc;
+}
+/* Compact collapsible query summary strip shared across list pages. */
+.query-collapse-toggle {
+  gap: 5px;
+  height: 28px;
+  min-height: 28px;
+  padding-inline: 8px;
+  font-size: 12px;
+  color: var(--brand-color-text-secondary);
+}
+@media (width < 720px) {
+  .query-collapse-toggle {
+    min-height: 36px;
+    height: 36px;
+  }
+}
+
+@media (forced-colors: active), (prefers-contrast: more) {
+  :is(
+    .workbench-scroll,
+    .table-scroll,
+    .workbench-dialog,
+    .candidate-list,
+    .job-log,
+    .filter-options,
+    .popover-body,
+    .tabs,
+    .lifecycle-track,
+    .outline-list,
+    .wiki-scroll,
+    .bot-entries,
+    .bot-conversation,
+    .bot-settings,
+    .bot-settings-body,
+    .bot-members,
+    .bot-trace-list,
+    .detail-body,
+    .reader-heading,
+    .raw-events,
+    [data-slot='select-viewport'],
+    [data-slot='dropdown-menu-content'],
+    [data-slot='dropdown-menu-sub-content']
+  ) {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  .scroll-fade-x,
+  .scroll-fade-y {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  .scroll-frame::after {
+    display: none;
+  }
 }

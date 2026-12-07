@@ -190,12 +190,17 @@ function action(job: WorkbenchJob) {
     </div>
     <Card
       v-if="jobs.length"
-      class="panel block gap-0 py-0 shadow-none table-scroll active-jobs"
+      class="panel block gap-0 py-0 shadow-none"
       :aria-busy="pending === 'retry'"
-      tabindex="0"
-      role="region"
-      :aria-labelledby="id"
     >
+      <div class="scroll-frame">
+        <div
+          v-scroll-edges.frame
+          class="table-scroll active-jobs"
+          tabindex="0"
+          role="region"
+          :aria-labelledby="id"
+        >
       <Table class="spec-table">
         <TableCaption class="sr-only">执行与待处理记录</TableCaption>
         <TableHeader>
@@ -248,6 +253,8 @@ function action(job: WorkbenchJob) {
           </TableRow>
         </TableBody>
       </Table>
+        </div>
+      </div>
     </Card>
     <LoadingSkeleton
       v-else-if="initialLoading"

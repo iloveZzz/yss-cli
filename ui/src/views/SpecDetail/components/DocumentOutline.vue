@@ -45,7 +45,7 @@ function select(id: string) {
     </Button>
     <nav :id="id" aria-label="章节目录" class="outline-navigation" :class="{ 'outline-open': open }">
       <p class="outline-title" aria-hidden="true">章节目录</p>
-      <ul ref="list" class="outline-list">
+      <ul ref="list" v-scroll-edges class="outline-list scroll-fade-y">
         <li v-for="heading in headings" :key="heading.id">
           <Button
             type="button"

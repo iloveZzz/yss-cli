@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onScopeDispose, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, reactive, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useDebounceFn, useMediaQuery } from '@vueuse/core'
 import { ListFilter } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -163,6 +163,24 @@ const chips = computed(() => {
   return values
 })
 
+const groupSearch = reactive<Record<string, string>>({})
+const groupOnlySelected = reactive<Record<string, boolean>>({})
+
+function visibleGroupOptions(group: (typeof groups.value)[number]) {
+  const selected = new Set<string>(props.query[group.key])
+  const needle = (groupSearch[group.key] ?? '').trim().toLocaleLowerCase()
+  const onlyChecked = groupOnlySelected[group.key] === true
+  const filtered = group.options.filter((option) => {
+    if (onlyChecked && !selected.has(option.value)) return false
+    if (!needle) return true
+    return option.label.toLocaleLowerCase().includes(needle)
+  })
+  if (group.options.length < 8 || !selected.size) return filtered
+  const checked = filtered.filter((option) => selected.has(option.value))
+  const rest = filtered.filter((option) => !selected.has(option.value))
+  return [...checked, ...rest]
+}
+
 function summary(group: (typeof groups.value)[number]) {
   const selected = props.query[group.key]
   return selected.length === 0
@@ -228,15 +246,19 @@ async function clear() {
           <FilterPopover
             v-for="group in groups"
             :key="group.key"
+            v-model:search="groupSearch[group.key]"
+            v-model:only-selected="groupOnlySelected[group.key]"
             :label="group.label"
             :summary="summary(group)"
             :count="query[group.key].length"
+            :total-count="group.options.length"
             clearable
             @clear="emit('update', { [group.key]: [] })"
           >
             <div v-if="!group.options.length" class="option-empty">{{ catalogReady ? '暂无可选工程' : '尚未读取工程' }}</div>
+            <div v-else-if="!visibleGroupOptions(group).length" class="option-empty">没有匹配的{{ group.label }}</div>
             <label
-              v-for="option in group.options"
+              v-for="option in visibleGroupOptions(group)"
               :key="option.value"
               :for="`${id}-${group.key}-${option.value}`"
               class="filter-option"

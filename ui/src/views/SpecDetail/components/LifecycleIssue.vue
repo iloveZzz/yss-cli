@@ -12,6 +12,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
+import SingleSelect from '@/components/SingleSelect.vue'
 import LifecycleHelpDialog from './LifecycleHelpDialog.vue'
 import { ApiError, dateLabel, errorMessage, stages, type ProgressSummary } from '@/services/workbench'
 import { targetKinds, type DeliveryTarget } from '@/services/workbench-progress'
@@ -43,6 +44,12 @@ const dialogError = ref('')
 const mode = ref<'bind' | 'next' | 'create' | 'cancel' | 'restore' | 'target'>('bind')
 const open = ref(false)
 const candidates = shallowRef<IssueSource[]>([])
+const candidateOptions = computed(() =>
+  candidates.value.map((candidate) => ({
+    value: candidate.id,
+    label: `${platformNames[candidate.platform]} · ${candidate.slug}`,
+  })),
+)
 const source = ref('')
 const number = ref('')
 const newTitle = ref('')
@@ -419,9 +426,7 @@ async function modify(kind: typeof mode.value | 'verify' | 'retry') {
       <template v-if="candidate">
         <div class="grid gap-2">
           <Label :for="`${id}-project`">工单仓库</Label>
-          <select :id="`${id}-project`" v-model="source" class="h-9 min-w-0 rounded-md border bg-background px-3 text-sm" required :disabled="busy">
-            <option v-for="candidate in candidates" :key="candidate.id" :value="candidate.id">{{ platformNames[candidate.platform] }} · {{ candidate.slug }}</option>
-          </select>
+          <SingleSelect :id="`${id}-project`" v-model="source" :options="candidateOptions" required :disabled="busy" />
           <template v-if="mode === 'create'">
             <Label :for="`${id}-new-title`">工单标题</Label>
             <Input :id="`${id}-new-title`" v-model="newTitle" autofocus maxlength="160" required :disabled="busy" />
@@ -454,9 +459,7 @@ async function modify(kind: typeof mode.value | 'verify' | 'retry') {
         <p class="text-sm text-muted-foreground">{{ issueLabel }} · 保留本轮执行计划和已核实凭据。</p>
         <div class="grid gap-2">
           <Label :for="`${id}-target`">终点类型</Label>
-          <select :id="`${id}-target`" v-model="targetKind" class="h-9 rounded-md border bg-background px-3 text-sm" autofocus :disabled="busy">
-            <option v-for="kind in targetOptions" :key="kind" :value="kind">{{ targetKinds[kind] }}</option>
-          </select>
+          <SingleSelect :id="`${id}-target`" v-model="targetKind" :options="targetOptions.map((kind) => ({ value: kind, label: targetKinds[kind] }))" :disabled="busy" />
           <Label :for="`${id}-target-name`">实际终点</Label>
           <Input :id="`${id}-target-name`" v-model="targetName" maxlength="120" required :disabled="busy" />
           <template v-if="needsReference">

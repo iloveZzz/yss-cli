@@ -194,6 +194,7 @@ const stopping = computed(
     (job.value.status === 'stopping' || stopRequestedFor.value === jobId.value)
 )
 const operationBusy = computed(() => busy.value || stopping.value)
+const overviewCollapsed = shallowRef(false)
 function projectNames(item: JobRecord) {
   return item.roots
     .map(
@@ -424,17 +425,30 @@ const pageActionsInToolbar = useDshPageActions(() => [
           <span v-if="effectivePermission" class="muted">{{ effectivePermission }}</span>
           <span v-if="commandExecution" class="muted">{{ piCommandExecutionLabels[commandExecution] }}</span>
         </div>
-        <Button
-          v-if="!terminalJob(job.status)"
-          type="button"
-          variant="outline"
-          :disabled="operationBusy"
-          @click="stop"
-        >
-          <LoadingIndicator :active="operation?.kind === 'stop' || stopping" />
-          {{ operation?.kind === 'stop' || stopping ? '正在停止…' : '停止运行' }}
-        </Button>
+        <div class="inline-actions">
+          <Button
+            v-if="!terminalJob(job.status)"
+            type="button"
+            variant="outline"
+            :disabled="operationBusy"
+            @click="stop"
+          >
+            <LoadingIndicator :active="operation?.kind === 'stop' || stopping" />
+            {{ operation?.kind === 'stop' || stopping ? '正在停止…' : '停止运行' }}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            class="query-collapse-toggle"
+            :aria-expanded="!overviewCollapsed"
+            @click="overviewCollapsed = !overviewCollapsed"
+          >
+            {{ overviewCollapsed ? '展开摘要' : '收起摘要' }}
+          </Button>
+        </div>
       </div>
+      <template v-if="!overviewCollapsed">
       <Alert v-if="job.error" variant="destructive" class="notice error">
         <AlertDescription class="text-current">{{ job.error.message }}</AlertDescription>
       </Alert>
@@ -495,6 +509,7 @@ const pageActionsInToolbar = useDshPageActions(() => [
           <pre>{{ readableValue(job.error ?? job.result) }}</pre>
         </JobDisclosure>
       </JobDisclosure>
+      </template>
     </section>
     <nav v-if="conversation.page.value?.previousJobId || (run && run.jobId !== job.id)" class="job-related" aria-label="相关执行">
       <RouterLink
@@ -534,7 +549,7 @@ const pageActionsInToolbar = useDshPageActions(() => [
           <TabsTrigger value="files">文件变更</TabsTrigger>
         </template>
       </TabsList>
-      <TabsContent v-if="workspaceAgent" value="conversation" force-mount v-show="tab === 'conversation'">
+      <TabsContent v-if="workspaceAgent" value="conversation" force-mount v-show="tab === 'conversation'" class="job-tab-fill">
         <JobConversation
           ref="conversationPanel"
           :key="jobId"
@@ -556,7 +571,7 @@ const pageActionsInToolbar = useDshPageActions(() => [
           @older="conversation.older(jobId)"
         />
       </TabsContent>
-      <TabsContent value="log" force-mount v-show="tab === 'log'">
+      <TabsContent value="log" force-mount v-show="tab === 'log'" class="job-tab-fill">
         <JobActivity
           :key="jobId"
           :job-id="jobId"
@@ -641,6 +656,26 @@ const pageActionsInToolbar = useDshPageActions(() => [
   display: grid;
   gap: 6px;
   padding: 4px 12px 8px;
+}
+.job-tabs {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-block-size: 260px;
+}
+.job-tab-fill[data-slot='tabs-content'] {
+  flex: 1 1 0%;
+  min-block-size: 0;
+  flex-direction: column;
+}
+.job-tab-fill[data-slot='tabs-content']:not([style*='display: none']) {
+  display: flex;
+}
+.job-overview {
+  flex: none;
+}
+.job-tablist {
+  flex: none;
 }
 .job-tablist > [role='tab'] {
   flex: none;

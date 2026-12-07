@@ -50,6 +50,8 @@ const mentionOpen = shallowRef(false)
 const editorPanel = useTemplateRef<HTMLElement>('messageArea')
 const messageList = useTemplateRef<HTMLElement>('messageList')
 let followLatest = true
+const scrolledAway = shallowRef(false)
+const unseenUpdates = shallowRef(0)
 const roundLimit = shallowRef(16)
 const availability = shallowRef<BotRuntimeStatus>()
 const readinessError = shallowRef('')
@@ -165,24 +167,37 @@ watch([runtimeHost, () => effectiveModel.value?.provider, () => effectiveModel.v
 }, { immediate: true })
 function scrollToLatest() {
   if (editorPanel.value) editorPanel.value.scrollTop = editorPanel.value.scrollHeight
+  followLatest = true
+  scrolledAway.value = false
+  unseenUpdates.value = 0
 }
 function rememberScroll() {
   const panel = editorPanel.value
-  if (panel) followLatest = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 100
+  if (!panel) return
+  const atBottom = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 100
+  followLatest = atBottom
+  scrolledAway.value = !atBottom && panel.scrollHeight > panel.clientHeight + 40
+  if (atBottom) unseenUpdates.value = 0
 }
 async function loadEarlier() {
   const panel = editorPanel.value
   if (!panel) return
   followLatest = false
+  scrolledAway.value = true
   const previousHeight = panel.scrollHeight
   const previousTop = panel.scrollTop
   roundLimit.value += 16
   await nextTick()
   panel.scrollTop = previousTop + panel.scrollHeight - previousHeight
 }
-useResizeObserver(messageList, () => { if (followLatest) scrollToLatest() })
+useResizeObserver(messageList, () => {
+  if (followLatest) scrollToLatest()
+  else if (scrolledAway.value) unseenUpdates.value++
+})
 watch([selected, () => view.value?.rounds.at(-1)?.id], () => {
   followLatest = true
+  scrolledAway.value = false
+  unseenUpdates.value = 0
   void nextTick(scrollToLatest)
 })
 
@@ -655,24 +670,31 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <Button v-if="!pageActionsInToolbar" @click="newEntry('assistant')"><Plus />新建助手</Button>
       </div>
       <template v-else-if="view && conv">
-        <div ref="messageArea" class="bot-conversation" :aria-label="channelOwner ? '频道消息' : '助手消息'" @scroll.passive="rememberScroll">
-          <div v-if="!view.rounds.length" class="bot-start">
-            <BotChannelAvatar v-if="channelOwner" :members="members" :size="65" />
-            <BotAvatar v-else :profile="profileOwner?.settings.profile" :size="65" />
-            <h2>{{ channelOwner ? '开始频道对话' : '与 ' + (profileOwner?.settings.name ?? '助手') + ' 对话' }}</h2>
-            <p class="muted">{{ channelOwner?.settings.title || profileOwner?.settings.title || '请输入要处理的任务。' }}</p>
-            <Button v-if="profileOwner && !conv.archived && !editor?.text" type="button" variant="outline" size="sm"
-              @click="state.changeDraft('目标：梳理待处理事项\n预期交付：列出结论、依据和待确认问题')">采用首条任务示例</Button>
+        <div class="bot-conversation-shell">
+          <div ref="messageArea" v-scroll-edges class="bot-conversation scroll-fade-y" :aria-label="channelOwner ? '频道消息' : '助手消息'" @scroll.passive="rememberScroll">
+            <div v-if="!view.rounds.length" class="bot-start">
+              <BotChannelAvatar v-if="channelOwner" :members="members" :size="65" />
+              <BotAvatar v-else :profile="profileOwner?.settings.profile" :size="65" />
+              <h2>{{ channelOwner ? '开始频道对话' : '与 ' + (profileOwner?.settings.name ?? '助手') + ' 对话' }}</h2>
+              <p class="muted">{{ channelOwner?.settings.title || profileOwner?.settings.title || '请输入要处理的任务。' }}</p>
+              <Button v-if="profileOwner && !conv.archived && !editor?.text" type="button" variant="outline" size="sm"
+                @click="state.changeDraft('目标：梳理待处理事项\n预期交付：列出结论、依据和待确认问题')">采用首条任务示例</Button>
+            </div>
+            <div v-else :key="conv.id" ref="messageList" class="bot-messages">
+              <Button v-if="view.rounds.length > roundLimit" size="sm" variant="outline" @click="loadEarlier">查看更早任务（还有 {{ view.rounds.length - roundLimit }} 轮）</Button>
+              <BotRoundCard v-for="job in view.rounds.slice(-roundLimit)" :key="job.id" :job="job" :archived="conv.archived"
+                :stop-pending="state.stopRequests[conv.id] === job.id"
+                :source-message="sourceMessage?.roundId === job.id ? sourceMessage : undefined"
+                :memory-candidate="!channelOwner ? effectiveConfiguration?.options.memories.find(row => row.roundId === job.id && row.state === 'candidate')?.text : undefined"
+                @review-memory="reviewMemory" @quote="addReference" @source="openReference" @continue="prepareFollowup"
+                @updated="state.updateRound" />
+            </div>
           </div>
-          <div v-else :key="conv.id" ref="messageList" class="bot-messages">
-            <Button v-if="view.rounds.length > roundLimit" size="sm" variant="outline" @click="loadEarlier">查看更早任务</Button>
-            <BotRoundCard v-for="job in view.rounds.slice(-roundLimit)" :key="job.id" :job="job" :archived="conv.archived"
-              :stop-pending="state.stopRequests[conv.id] === job.id"
-              :source-message="sourceMessage?.roundId === job.id ? sourceMessage : undefined"
-              :memory-candidate="!channelOwner ? effectiveConfiguration?.options.memories.find(row => row.roundId === job.id && row.state === 'candidate')?.text : undefined"
-              @review-memory="reviewMemory" @quote="addReference" @source="openReference" @continue="prepareFollowup"
-              @updated="state.updateRound" />
-          </div>
+          <Transition name="workbench-feedback">
+            <Button v-if="scrolledAway && view.rounds.length" type="button" size="sm" variant="outline" class="bot-latest-pill" @click="scrollToLatest">
+              {{ unseenUpdates > 0 ? '有新动态 · 回到最新 ↓' : '回到最新 ↓' }}
+            </Button>
+          </Transition>
         </div>
         <div v-if="conv.archived" class="bot-composer">
           <p v-if="conv.draft.text" class="whitespace-pre-wrap break-words"><strong>原对话草稿</strong><br>{{ conv.draft.text }}</p>
@@ -747,7 +769,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
       && !(profileOwner?.archived || channelOwner?.archived)"
       :open="settingsOpen" :class="wideSettings && settingsOpen ? 'bot-settings' : undefined"
       @update:open="settingsOpen = $event">
-      <component :is="wideSettings ? 'div' : SheetContent" v-if="!wideSettings || settingsOpen" class="bot-settings-body">
+      <component :is="wideSettings ? 'div' : SheetContent" v-if="!wideSettings || settingsOpen" v-scroll-edges class="bot-settings-body scroll-fade-y">
         <component :is="wideSettings ? 'h2' : SheetTitle" class="bot-settings-title">{{ settingTitle }}</component>
         <SheetDescription v-if="!wideSettings" class="sr-only">维护选中的助手或频道</SheetDescription>
         <AssistantConfiguration v-if="profileOwner && assistantDrafts[profileOwner.id]" :bot="profileOwner"

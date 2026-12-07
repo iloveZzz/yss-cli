@@ -21,7 +21,9 @@ function openTitle(issue: IssueSummary, event: MouseEvent) {
 </script>
 
 <template>
-  <Table class="issue-table" role="table" aria-label="Issues 列表">
+  <div class="scroll-frame issue-table-frame">
+    <div v-scroll-edges.frame class="table-scroll table-scroll-bounded issue-table-scroll" tabindex="0" role="region" aria-label="Issues 列表">
+      <Table class="issue-table" role="table" aria-label="Issues 列表">
     <TableHeader role="rowgroup">
       <TableRow role="row">
         <TableHead scope="col" role="columnheader">Issue</TableHead>
@@ -54,10 +56,32 @@ function openTitle(issue: IssueSummary, event: MouseEvent) {
       </TableRow>
     </TableBody>
   </Table>
+    </div>
+  </div>
 </template>
 
 <style scoped>
-.issue-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.issue-table-frame {
+  --scroll-edge-top: 34px;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-block-size: 0;
+}
+.issue-table-scroll {
+  flex: 1 1 auto;
+  min-height: 180px;
+  max-height: 100%;
+  max-width: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.issue-table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+.issue-table :deep(thead th) {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
 .issue-table :deep(:is(th, td)) { padding: 7px 12px; text-align: start; }
 .issue-table :deep(:is(th, td):first-child) { padding-inline-start: 20px; }
 .issue-table :deep(:is(th, td):last-child) { padding-inline-end: 20px; }

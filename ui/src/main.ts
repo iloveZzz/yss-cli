@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import './styles/main.css'
 import './styles/glass.css'
+import { vScrollEdges } from './directives/scrollEdges'
 import { registerDesktopSpecNavigation } from '@/services/desktop-spec-navigation'
 import { registerDesktopFlush, restoreDesktopDrafts } from '@/services/desktop-storage'
 import { connectWorkbenchView, restorePendingRequests } from '@/services/workbench'
@@ -14,7 +15,7 @@ async function start() {
     restorePendingRequests()
     registerDesktopFlush()
     registerDesktopSpecNavigation(router)
-    createApp(App).use(router).mount('#app')
+    createApp(App).use(router).directive('scroll-edges', vScrollEdges).mount('#app')
   } catch {
     // No editable page was mounted, so a directory switch can safely detach it.
     registerDesktopFlush()

@@ -1,22 +1,54 @@
 <script setup lang="ts">
-import { nextTick, useId, useTemplateRef } from 'vue'
+import { computed, nextTick, useId, useTemplateRef } from 'vue'
+import { Search, X } from '@lucide/vue'
 import { Popover, PopoverTrigger, PopoverContent, PopoverClose } from '@/components/ui/popover'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 
-defineProps<{ label: string; summary?: string; count?: number; clearable?: boolean }>()
+const props = defineProps<{
+ label: string
+ summary?: string
+ count?: number
+ totalCount?: number
+ clearable?: boolean
+ searchable?: boolean
+ searchPlaceholder?: string
+}>()
 const emit = defineEmits<{ clear: [] }>()
+const search = defineModel<string>('search', { default: '' })
+const onlySelected = defineModel<boolean>('onlySelected', { default: false })
 const id = useId()
 const footer = useTemplateRef<HTMLDivElement>('footer')
+const body = useTemplateRef<HTMLDivElement>('body')
+const searchInput = useTemplateRef<HTMLInputElement>('searchInput')
+const showSearch = computed(() => props.searchable ?? (props.totalCount ?? 0) >= 8)
+
+function onOpenChange(open: boolean) {
+ if (!open) {
+  search.value = ''
+  onlySelected.value = false
+  return
+ }
+ void nextTick(() => {
+  body.value?.querySelector<HTMLElement>('.filter-option.checked')?.scrollIntoView({ block: 'nearest' })
+ })
+}
+
 async function clear() {
  emit('clear')
+ onlySelected.value = false
  await nextTick()
  footer.value?.querySelector<HTMLButtonElement>('[data-filter-done]')?.focus()
+}
+
+function clearSearch() {
+ search.value = ''
+ searchInput.value?.focus()
 }
 </script>
 
 <template>
- <Popover>
+ <Popover @update:open="onOpenChange">
   <PopoverTrigger as-child>
    <Button type="button" variant="outline" class="filter-trigger" :class="{ selected: count }">
     <span>{{ label }}</span>
@@ -27,8 +59,25 @@ async function clear() {
   </PopoverTrigger>
    <PopoverContent as-child class="p-0" align="start" :side-offset="7" :collision-padding="12">
     <div class="filter-popover" :aria-labelledby="id">
-     <div class="popover-heading"><strong :id="id">{{ label }}</strong><span v-if="clearable" class="muted">{{ count ? `已选 ${count} 项` : '全部' }}</span></div>
-     <div class="popover-body"><slot /></div>
+     <div class="popover-heading">
+      <strong :id="id">{{ label }}</strong>
+      <span v-if="clearable" class="muted">
+       {{ count ? (totalCount ? `已选 ${count} / ${totalCount}` : `已选 ${count} 项`) : (totalCount ? `全部（${totalCount}）` : '全部') }}
+      </span>
+     </div>
+     <div v-if="showSearch || (count ?? 0) > 0 && (totalCount ?? 0) >= 8" class="popover-controls">
+      <div v-if="showSearch" class="popover-search">
+       <Search :size="13" aria-hidden="true" />
+       <input ref="searchInput" v-model="search" type="search" :placeholder="searchPlaceholder ?? `搜索${label}`" :aria-label="`搜索${label}`" autocomplete="off" />
+       <button v-if="search" type="button" class="popover-search-clear" aria-label="清除搜索" @click="clearSearch">
+        <X :size="12" aria-hidden="true" />
+       </button>
+      </div>
+      <Button v-if="(count ?? 0) > 0 && (totalCount ?? 0) >= 8" type="button" variant="ghost" size="xs" class="popover-only-selected" :aria-pressed="onlySelected" @click="onlySelected = !onlySelected">
+       {{ onlySelected ? '看全部' : '仅看已选' }}
+      </Button>
+     </div>
+     <div ref="body" v-scroll-edges class="popover-body scroll-fade-y"><slot /></div>
      <div ref="footer" class="popover-footer">
       <Button v-if="clearable" type="button" variant="ghost" :disabled="!count" @click="clear">清除</Button>
       <PopoverClose as-child><Button type="button" variant="outline" data-filter-done>完成</Button></PopoverClose>
@@ -60,8 +109,16 @@ async function clear() {
  overflow:hidden;
 }
 .popover-heading { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px 14px; border-bottom:1px solid #edf0f4; font-size:12px; }
+.popover-controls { display:flex; align-items:center; gap:6px; padding:8px 10px; border-bottom:1px solid #edf0f4; background:#fafbfc; flex:none; }
+.popover-search { position:relative; display:flex; align-items:center; flex:1; min-width:0; }
+.popover-search svg { position:absolute; left:8px; color:var(--brand-color-text-secondary); pointer-events:none; }
+.popover-search input { width:100%; height:28px; min-height:28px; padding:2px 24px 2px 26px; border:1px solid var(--yss-colors-border-control); border-radius:6px; background:#fff; font-size:12px; }
+.popover-search-clear { position:absolute; right:4px; display:grid; place-items:center; width:20px; height:20px; border:0; border-radius:4px; background:transparent; color:var(--brand-color-text-secondary); }
+.popover-search-clear:hover { background:var(--brand-color-fill-secondary); color:var(--brand-color-text); }
+.popover-only-selected { flex:none; height:28px; min-height:28px; padding-inline:8px; font-size:11px; }
+.popover-only-selected[aria-pressed='true'] { background:var(--yss-colors-primary-bg); color:var(--yss-color-primary-control-active); }
 .popover-body { overflow:auto; overscroll-behavior:contain; padding:6px; min-height:0; max-height:320px; }
 .popover-footer { display:flex; justify-content:flex-end; gap:8px; padding:8px 10px; border-top:1px solid #edf0f4; }
 .popover-footer>:first-child:not(:last-child) { margin-right:auto; }
-@media (width < 720px) { .filter-trigger { min-height:44px; }.popover-footer :deep(button) { min-height:44px; } }
+@media (width < 720px) { .filter-trigger { min-height:44px; }.popover-search input { min-height:36px; font-size:16px; }.popover-only-selected { min-height:36px; }.popover-footer :deep(button) { min-height:44px; } }
 </style>

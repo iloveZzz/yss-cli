@@ -22,7 +22,8 @@ watch([table, () => props.focusedPath], ([region, path], _previous, onCleanup) =
 }, { flush: 'post' })
 </script>
 <template>
-  <div ref="table" class="table-scroll resource-table-wrap" tabindex="0" role="region" :aria-labelledby="id">
+  <div class="scroll-frame">
+    <div ref="table" v-scroll-edges.frame class="table-scroll resource-table-wrap" tabindex="0" role="region" :aria-labelledby="id">
     <Table class="spec-table resource-table">
       <TableCaption :id="id" class="sr-only">关联资源、来源与可访问状态</TableCaption>
       <TableHeader>
@@ -77,6 +78,7 @@ watch([table, () => props.focusedPath], ([region, path], _previous, onCleanup) =
         </TableRow>
       </TableBody>
     </Table>
+    </div>
   </div>
   <Empty v-if="!resources.length">
     <EmptyDescription>暂无关联资源，可同步主规格关联或添加个人资源。</EmptyDescription>

@@ -5,6 +5,7 @@ import {
 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import SingleSelect from '@/components/SingleSelect.vue'
 import type { WikiAddress } from '@/services/workbench-wiki'
 import { isWebLink } from '@/views/SpecDetail/schemas/markdown'
 import { addressKey } from '../schemas/tree'
@@ -42,7 +43,31 @@ const listLimit = ref(16)
 const canvas = useTemplateRef<InstanceType<typeof GraphCanvas>>('canvas')
 const detail = useTemplateRef<HTMLElement>('detail')
 const inspector = useTemplateRef<HTMLElement>('inspector')
-const traceInput = useTemplateRef<HTMLSelectElement>('traceInput')
+const traceInput = useTemplateRef<InstanceType<typeof SingleSelect>>('traceInput')
+const traceStartOptions = computed(() => [
+  ...props.graph.pages.map((node) => ({
+    value: node.id,
+    label: node.title,
+    description: node.page.address.path,
+    group: 'Wiki 页面',
+  })),
+  ...materialOptions.value.map((node) => ({
+    value: node.id,
+    label: node.title,
+    description: node.location,
+    group: '关联资料',
+  })),
+])
+const traceTargetOptions = computed(() => [
+  { value: '', label: '选择目标文档' },
+  ...traceStartOptions.value,
+])
+const parallelCitationOptions = computed(() =>
+  parallelCitations.value.map((item, index) => ({
+    value: item.id,
+    label: `${index + 1}. ${edgeDescription(item)}`,
+  })),
+)
 
 const selectedNode = computed(() => props.graph.nodes.get(selected.value))
 const edge = computed(() => activeEdge.value ? props.graph.edges.get(activeEdge.value) : undefined)
@@ -228,27 +253,12 @@ function changePage(offset: number) {
       <div class="graph-trace-pickers">
         <div class="graph-picker">
           <label for="wiki-graph-trace-start">起点</label>
-          <select id="wiki-graph-trace-start" ref="traceInput" v-model="traceStart">
-            <optgroup label="Wiki 页面">
-              <option v-for="node in graph.pages" :key="node.id" :value="node.id">{{ node.title }} · {{ node.page.address.path }}</option>
-            </optgroup>
-            <optgroup v-if="materialOptions.length" label="关联资料">
-              <option v-for="node in materialOptions" :key="node.id" :value="node.id">{{ node.title }} · {{ node.location }}</option>
-            </optgroup>
-          </select>
+          <SingleSelect id="wiki-graph-trace-start" ref="traceInput" v-model="traceStart" :options="traceStartOptions" search-placeholder="搜索 Wiki 页面或资料" />
         </div>
         <Button variant="ghost" size="icon" aria-label="交换起点和终点" :disabled="!traceTarget" @click="swapTrace"><ArrowLeftRight /></Button>
         <div class="graph-picker">
           <label for="wiki-graph-trace-target">终点</label>
-          <select id="wiki-graph-trace-target" v-model="traceTarget">
-            <option value="">选择目标文档</option>
-            <optgroup label="Wiki 页面">
-              <option v-for="node in graph.pages" :key="node.id" :value="node.id">{{ node.title }} · {{ node.page.address.path }}</option>
-            </optgroup>
-            <optgroup v-if="materialOptions.length" label="关联资料">
-              <option v-for="node in materialOptions" :key="node.id" :value="node.id">{{ node.title }} · {{ node.location }}</option>
-            </optgroup>
-          </select>
+          <SingleSelect id="wiki-graph-trace-target" v-model="traceTarget" :options="traceTargetOptions" placeholder="选择目标文档" search-placeholder="搜索目标文档" />
         </div>
       </div>
       <p role="status">
@@ -328,9 +338,7 @@ function changePage(offset: number) {
             </div>
             <div v-if="parallelCitations.length > 1" class="graph-other-citations">
               <label for="wiki-graph-citation-position">同一对文档的引用位置</label>
-              <select id="wiki-graph-citation-position" :value="edge.id" @change="selectEdge(($event.target as HTMLSelectElement).value)">
-                <option v-for="(item, index) in parallelCitations" :key="item.id" :value="item.id">{{ index + 1 }}. {{ edgeDescription(item) }}</option>
-              </select>
+              <SingleSelect id="wiki-graph-citation-position" :model-value="edge.id" :options="parallelCitationOptions" @update:model-value="selectEdge" />
             </div>
           </template>
           <Button v-else variant="ghost" size="sm" @click="selectNode(otherNode(edge, selected).id)">查看相邻节点</Button>

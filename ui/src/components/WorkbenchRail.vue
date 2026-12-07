@@ -69,7 +69,7 @@ function restoreMenuFocus(event: Event) {
 </script>
 
 <template>
-  <aside id="workbench-rail" class="workbench-rail" :data-collapsed="collapsed" aria-label="工作台侧栏">
+  <aside id="workbench-rail" v-scroll-edges class="workbench-rail scroll-fade-y" :data-collapsed="collapsed" aria-label="工作台侧栏">
     <nav class="rail-nav" aria-label="主导航">
       <ControlTooltip v-for="item in navigation" :key="item.path" :label="item.label" side="right">
         <Button variant="ghost" as-child>
@@ -249,6 +249,7 @@ function restoreMenuFocus(event: Event) {
     var(--reka-dropdown-menu-content-available-width, 100vw),
     calc(100vw - 16px)
   );
+  max-block-size: min(320px, var(--reka-dropdown-menu-content-available-height, 320px));
   overscroll-behavior: contain;
 }
 .rail-menu-item { min-block-size: 34px; }

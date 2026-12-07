@@ -41,6 +41,7 @@ const sourceFingerprint = shallowRef('')
 const root = shallowRef('')
 const sourcePath = shallowRef('')
 const editor = shallowRef<'import' | 'binding'>()
+const homeCollapsed = shallowRef(false)
 const importOpen = computed(() => editor.value === 'import')
 const bindingOpen = computed(() => editor.value === 'binding')
 const managedHome = shallowRef<HomeImport>()
@@ -286,10 +287,22 @@ async function save() {
           :rows="1"
           label="正在读取产品 Home"
         />
+        <p v-else-if="homeCollapsed && !importOpen" class="muted">已配置 {{ homeEntries.length }} 个产品 Home</p>
         <p v-else-if="homeEntries.length || importOpen" class="muted">沿用仓库地图，绑定本机工程目录。</p>
         <p v-else-if="!error && !loadError" class="muted">尚未导入仓库地图。</p>
       </div>
       <Button v-if="wikiReturn" as-child variant="ghost"><RouterLink :to="wikiReturn">返回知识库</RouterLink></Button>
+      <Button
+        v-if="homeEntries.length"
+        type="button"
+        variant="ghost"
+        size="xs"
+        class="query-collapse-toggle"
+        :aria-expanded="!homeCollapsed"
+        @click="homeCollapsed = !homeCollapsed"
+      >
+        {{ homeCollapsed ? `展开 Home（${homeEntries.length}）` : '收起 Home' }}
+      </Button>
       <Button
         :id="`${formId}-trigger`"
         type="button"
@@ -297,14 +310,14 @@ async function save() {
         :aria-expanded="importOpen"
         :aria-controls="formId"
         :disabled="busy"
-        @click="beginImport"
+        @click="() => { if (!importOpen) homeCollapsed = false; beginImport() }"
         >{{ importOpen ? '收起导入' : '导入 Home 地图' }}</Button
       >
     </div>
     <Alert v-if="notice && !bindingOpen" role="status" class="notice">{{ notice }}</Alert>
     <WorkbenchErrorAlert v-if="error && !bindingOpen" :feedback="error" />
     <WorkbenchErrorAlert v-if="loadError" :feedback="loadError" />
-    <div v-if="homeEntries.length" class="home-list" :aria-busy="loading">
+    <div v-if="homeEntries.length && (!homeCollapsed || importOpen)" class="home-list" :aria-busy="loading">
       <article v-for="home in homeEntries" :key="home.id" class="home-record">
         <div class="home-record-heading">
           <div class="home-identity">
@@ -334,8 +347,9 @@ async function save() {
             {{ membersOpen ? '收起' : '查看' }}{{ selectedHomeId === home.id ? '关联工程' : '已绑定工程' }}
           </CollapsibleTrigger>
           <CollapsibleContent>
-            <div v-if="selectedHomeId === home.id" class="table-scroll home-member-list" tabindex="0"
-              role="region" aria-label="当前 Home 的关联工程">
+            <div v-if="selectedHomeId === home.id" class="scroll-frame">
+              <div v-scroll-edges.frame class="table-scroll home-member-list" tabindex="0"
+                role="region" aria-label="当前 Home 的关联工程">
               <Table>
                 <TableCaption class="sr-only">关联工程</TableCaption>
                 <TableHeader><TableRow>
@@ -361,6 +375,7 @@ async function save() {
                   </TableRow>
                 </TableBody>
               </Table>
+              </div>
             </div>
             <ul v-else class="binding-list">
               <li v-for="binding in home.bindings" :key="binding.entryId">
@@ -449,12 +464,15 @@ async function save() {
           <fieldset :disabled="busy" class="plain-fieldset form-stack">
             <legend class="sr-only">待核对的工程条目</legend>
             <p class="muted">补齐实际工程身份与资料后采用条目，原仓库地图继续维护关系。</p>
-            <div
-              class="table-scroll home-review"
-              tabindex="0"
-              role="region"
-              aria-label="人工核对的地图条目"
-            >
+            <div class="scroll-frame" :style="manualEntries.length > 8 ? { '--scroll-edge-top': '36px' } : undefined">
+              <div
+                v-scroll-edges.frame
+                class="table-scroll home-review"
+                :class="{ 'table-scroll-capped': manualEntries.length > 8 }"
+                tabindex="0"
+                role="region"
+                aria-label="人工核对的地图条目"
+              >
               <Table class="spec-table">
                 <TableCaption class="sr-only">
                   可编辑的 Home 工程条目
@@ -511,6 +529,7 @@ async function save() {
                   </TableRow>
                 </TableBody>
               </Table>
+              </div>
             </div>
             <div class="inline-actions">
               <Button type="button" variant="outline" :disabled="busy" @click="addEntry"
@@ -539,12 +558,15 @@ async function save() {
           </fieldset>
         </form>
         <template v-else>
-          <div
-            class="table-scroll home-bindings"
-            tabindex="0"
-            role="region"
-            aria-label="Home 本机目录绑定"
-          >
+          <div class="scroll-frame" :style="preview.rows.length > 8 ? { '--scroll-edge-top': '36px' } : undefined">
+            <div
+              v-scroll-edges.frame
+              class="table-scroll home-bindings"
+              :class="{ 'table-scroll-capped': preview.rows.length > 8 }"
+              tabindex="0"
+              role="region"
+              aria-label="Home 本机目录绑定"
+            >
             <Table class="spec-table">
               <TableCaption class="sr-only">
                 地图工程与本机目录
@@ -590,6 +612,7 @@ async function save() {
                 </TableRow>
               </TableBody>
             </Table>
+            </div>
           </div>
           <datalist :id="`${formId}-roots`">
             <option v-for="project in projectRoots" :key="project.root" :value="project.root">

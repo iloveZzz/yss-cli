@@ -35,7 +35,7 @@ watch(rawOpen, (open) => {
       </Alert>
       <LoadingSkeleton v-if="!history.loaded.value && history.loading.value" variant="text" :rows="3" label="正在读取原始事件" />
       <LoadingIndicator :active="history.loaded.value && history.loading.value" label="正在读取原始事件" />
-      <ol v-if="history.loaded.value" class="raw-events" role="list" aria-label="原始事件历史" :aria-busy="history.loading.value">
+      <ol v-if="history.loaded.value" v-scroll-edges class="raw-events scroll-fade-y" role="list" aria-label="原始事件历史" :aria-busy="history.loading.value">
         <li v-for="event in history.items.value" :key="event.id">
           <JobDisclosure>
             <template #label>

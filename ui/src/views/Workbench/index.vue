@@ -178,11 +178,14 @@ function selectFocus(value: string | number) {
                 <Badge variant="secondary" class="tab-count">{{ group.total }}</Badge>
               </TabsTrigger>
             </TabsList>
-            <TabsContent v-for="group in groups" :key="group.id" :value="group.id" class="min-w-0">
-              <div v-if="progressItems.length">
-                <WorkItemRows :items="progressItems" :caption="focus.label + ' Spec'" :refreshing="loading && !!progressItems.length" />
-                <p v-if="progressItems.length < focus.total" class="muted px-4 py-2">
-                  已显示 {{ progressItems.length }} / {{ focus.total }} 个 Spec
+            <TabsContent v-for="group in groups" :key="group.id" :value="group.id" class="min-w-0 home-tab-content">
+              <div v-if="progressItems.length" class="home-progress-wrap">
+                <WorkItemRows :items="progressItems" :caption="focus.label + ' Spec'" :refreshing="loading && !!progressItems.length" bounded />
+                <p v-if="progressItems.length < focus.total" class="home-progress-more muted flex flex-wrap items-center justify-between gap-2 px-4 py-2">
+                  <span>已显示 {{ progressItems.length }} / {{ focus.total }} 个 Spec</span>
+                  <RouterLink class="home-panel-link" :to="specList(focus.query)">
+                    在规格管理中查看全部 {{ focus.total }} 项 <ArrowRight :size="14" aria-hidden="true" />
+                  </RouterLink>
                 </p>
               </div>
               <Empty v-else class="quiet-empty">
@@ -204,7 +207,7 @@ function selectFocus(value: string | number) {
             </TabsContent>
           </Tabs>
         </section>
-        <aside v-if="recent.length || activity.length" class="panel recent-panels" aria-label="近期动态" data-glass-surface>
+        <aside v-if="recent.length || activity.length" class="panel recent-panels workbench-scroll" aria-label="近期动态" data-glass-surface>
           <section v-if="recent.length" class="recent-panel" aria-labelledby="recent-heading">
             <header class="recent-heading">
               <FileClock :size="15" aria-hidden="true" />
@@ -264,11 +267,16 @@ function selectFocus(value: string | number) {
   container: workbench-home / inline-size;
   --home-gap: clamp(12px, 1.3cqi, 22px);
   --home-gutter: clamp(12px, 1.4cqi, 20px);
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
   min-inline-size: 0;
-  padding-block: 4px 28px;
+  min-block-size: 0;
+  padding-block: 4px 12px;
 }
 .home-heading {
   display: grid;
+  flex: none;
   grid-template-columns: minmax(0, 1fr);
   align-items: center;
   gap: 14px 24px;
@@ -595,8 +603,39 @@ function selectFocus(value: string | number) {
   .home-heading { grid-template-columns: minmax(0, 1fr) auto; }
 }
 @container workbench-home (inline-size >= 1040px) {
+  .home-layout {
+    flex: 1 1 0%;
+    min-block-size: 240px;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
   .home-layout:has(.recent-panels) {
     grid-template-columns: minmax(0, 1fr) clamp(252px, 25%, 384px);
+  }
+  .progress-section {
+    display: flex;
+    flex-direction: column;
+    max-block-size: 100%;
+    min-block-size: 0;
+    overflow: hidden;
+  }
+  .home-panel-heading,
+  .workbench-home :deep(.home-tabs),
+  .home-progress-more {
+    flex: none;
+  }
+  .workbench-home :deep(.home-tab-panel),
+  .workbench-home :deep(.home-tab-content[data-state='active']),
+  .home-progress-wrap {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0%;
+    min-block-size: 0;
+  }
+  .recent-panels {
+    max-block-size: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
   .recent-panels:has(> .recent-panel + .recent-panel) { grid-template-columns: minmax(0, 1fr); }
   .recent-panel + .recent-panel {

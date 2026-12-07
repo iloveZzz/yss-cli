@@ -6,13 +6,14 @@ import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui'
 import { ArrowLeft, ArrowUpRight, BookOpen, ChevronRight, FileText, Folder, House, Layers3, Link2, List, Network, RefreshCw, Search, X } from '@lucide/vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
+import ScrollToTopButton from '@/components/ScrollToTopButton.vue'
 import WorkbenchErrorAlert from '@/components/WorkbenchErrorAlert.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import SingleSelect from '@/components/SingleSelect.vue'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { registerWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
@@ -62,6 +63,12 @@ const { catalog: workbenchCatalog } = useWorkbenchCatalog()
 const libraryOpen = ref(false)
 const repositoryOptionPrefix = 'repo:'
 const libraryRepo = ref(repositoryOptionPrefix)
+const libraryRepoOptions = computed(() =>
+  (catalog.value?.repositories ?? [{ id: '', title: scopeTitle.value }]).map((entry) => ({
+    value: repositoryOptionPrefix + entry.id,
+    label: entry.title,
+  })),
+)
 const libraryDirectory = ref('')
 const references = ref('sources')
 const currentChapter = ref('')
@@ -287,13 +294,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
       <form class="wiki-library-form" aria-label="选择 Wiki 目录" @submit.prevent="setLibrary">
         <div class="wiki-field">
           <label for="wiki-repo">所属工程</label>
-          <Select v-model="libraryRepo">
-            <SelectTrigger id="wiki-repo"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="entry in catalog?.repositories ?? [{ id: '', title: scopeTitle }]"
-                :key="entry.id" :value="repositoryOptionPrefix + entry.id">{{ entry.title }}</SelectItem>
-            </SelectContent>
-          </Select>
+          <SingleSelect id="wiki-repo" v-model="libraryRepo" :options="libraryRepoOptions" />
         </div>
         <div class="wiki-field">
           <label for="wiki-directory">工程内相对目录</label>
@@ -331,10 +332,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
       <p v-if="layoutSaveError && !graphView" class="wiki-layout-message muted" role="status">栏宽未能保存，当前布局仍可使用。</p>
       <SplitterGroup v-if="widths" v-show="!graphView" class="wiki-grid" :data-pane="pane" direction="horizontal"
         :keyboard-resize-by="1" @layout="paneLayout = $event">
-        <SplitterPanel class="wiki-panel" data-wiki-pane="directory" size-unit="px"
+        <SplitterPanel class="wiki-panel scroll-frame" data-wiki-pane="directory" size-unit="px"
           :default-size="canResize ? widths.directory : 0"
           :min-size="canResize ? wikiPaneLimits.directory.min : 0" :max-size="wikiPaneLimits.directory.max">
-        <nav class="wiki-directory wiki-scroll wiki-glass wiki-frosted" aria-label="Wiki 页面" tabindex="0">
+        <nav v-scroll-edges.frame class="wiki-directory wiki-scroll wiki-glass wiki-frosted" aria-label="Wiki 页面" tabindex="0">
           <div ref="searchArea" class="wiki-search">
             <label for="wiki-search">搜索 Wiki</label>
             <div class="wiki-search-field">
@@ -413,7 +414,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               </div>
             </div>
           </header>
-          <div ref="documentScroll" class="wiki-document-scroll wiki-scroll" tabindex="0" role="region" aria-label="滚动阅读正文">
+          <div ref="documentScroll" v-scroll-edges class="wiki-document-scroll wiki-scroll scroll-fade-y" tabindex="0" role="region" aria-label="滚动阅读正文">
             <div v-if="openError" class="wiki-empty">
               <h2 ref="heading" tabindex="-1">{{ openError.message }}</h2>
               <p v-if="destinationLabel" class="path-text">{{ destinationLabel }}</p>
@@ -467,6 +468,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <p class="muted">目录中有可读页面，请选择一页继续。</p>
               <Button variant="outline" @click="browseDirectory">查看页面列表</Button>
             </div>
+            <ScrollToTopButton :target="documentScroll" local :threshold="420" label="回到文档顶部" />
           </div>
         </div>
         </SplitterPanel>
@@ -474,10 +476,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
           aria-label="调整正文与目录引用宽度" aria-orientation="vertical" title="调整目录与引用宽度"
           @dragging="onSplitterDrag" @keyup="onSplitterKey" />
 
-        <SplitterPanel class="wiki-panel" data-wiki-pane="references" size-unit="px"
+        <SplitterPanel class="wiki-panel scroll-frame" data-wiki-pane="references" size-unit="px"
           :default-size="canResize ? widths.references : 0"
           :min-size="canResize ? wikiPaneLimits.references.min : 0" :max-size="wikiPaneLimits.references.max">
-        <aside class="wiki-references wiki-scroll wiki-glass wiki-frosted" aria-label="目录与引用" tabindex="0">
+        <aside v-scroll-edges.frame class="wiki-references wiki-scroll wiki-glass wiki-frosted" aria-label="目录与引用" tabindex="0">
           <h2><Link2 :size="16" aria-hidden="true" />目录与引用</h2>
           <Alert v-if="!catalog.complete" class="wiki-partial" role="status">当前仅展示本次成功读取的 Wiki 页面和引用。</Alert>
           <Tabs v-if="work && !openError" v-model="references">

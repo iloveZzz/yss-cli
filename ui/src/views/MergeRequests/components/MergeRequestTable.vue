@@ -12,8 +12,9 @@ const emit = defineEmits<{ open: [row: MergeRequestRow, event: MouseEvent] }>()
 </script>
 
 <template>
-  <div class="requests-table-wrap">
-    <Table class="requests-table" role="table">
+  <div class="requests-table-wrap scroll-frame">
+    <div v-scroll-edges.frame class="table-scroll table-scroll-bounded requests-table-scroll" tabindex="0" role="region" aria-label="PR/MR 列表">
+      <Table class="requests-table" role="table">
       <TableCaption class="sr-only">PR/MR 列表</TableCaption>
       <TableHeader role="rowgroup" class="requests-table-head">
         <TableRow role="row">
@@ -66,15 +67,18 @@ const emit = defineEmits<{ open: [row: MergeRequestRow, event: MouseEvent] }>()
         </TableRow>
       </TableBody>
     </Table>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.requests-table-wrap { container: merge-request-table / inline-size; }
-.requests-table { table-layout: fixed; font-size: 13px; }
+.requests-table-wrap { container: merge-request-table / inline-size; --scroll-edge-top: 36px; display: flex; flex: 1; flex-direction: column; min-block-size: 0; }
+.requests-table-scroll { max-width: 100%; flex: 1 1 auto; min-block-size: 0; }
+.requests-table { table-layout: fixed; font-size: 13px; min-width: 720px; }
 .requests-table-head { background: var(--workbench-glass-card); }
 .requests-table-head th {
   height: 36px;
+  background: #fafbfc;
   color: var(--brand-color-text-secondary);
   font-size: 12px;
   font-weight: 500;

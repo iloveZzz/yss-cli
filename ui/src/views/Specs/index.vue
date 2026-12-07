@@ -2,6 +2,8 @@
 interface DisplayState {
   anchor?: { id: string; top: number }
   scrollTop: number
+  tableTop: number
+  tableLeft: number
 }
 const displays = new Map<string, DisplayState>()
 </script>
@@ -9,6 +11,7 @@ const displays = new Map<string, DisplayState>()
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
 import { computed, reactive, shallowRef, watch, nextTick, useId } from 'vue'
+import { ChevronDown, ChevronUp } from '@lucide/vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
@@ -64,18 +67,40 @@ const displayKey = computed(() => JSON.stringify([scopedHome.value, filters.valu
 const display = computed(() => {
   let value = displays.get(displayKey.value)
   if (!value) {
-    value = reactive({ scrollTop: 0 })
+    value = reactive({ scrollTop: 0, tableTop: 0, tableLeft: 0 })
     displays.set(displayKey.value, value)
     if (displays.size > 20) displays.delete(displays.keys().next().value!)
   }
   return value
 })
 const restorePosition = shallowRef(true)
+const queryCollapsed = shallowRef(false)
+const activeFilterCount = computed(() => {
+  const q = filters.value
+  return (q.q ? 1 : 0) +
+    q.projectIds.length +
+    q.stages.length +
+    q.statuses.length +
+    q.contentStatuses.length +
+    q.reminderKinds.length +
+    q.attention.length +
+    q.specIds.length +
+    Number(q.activity !== 'active') +
+    Number(q.includeClosed) +
+    Number(q.sourceProblemsOnly) +
+    Number(q.needsReconfirmation)
+})
+function tableScrollEl() {
+  return document.querySelector<HTMLElement>('#main .work-items-scroll')
+}
 function rows() {
   return Array.from(document.querySelectorAll<HTMLElement>('#main [data-spec-id]'))
 }
 function rememberPosition(value: DisplayState = display.value) {
   value.scrollTop = window.scrollY
+  const tableEl = tableScrollEl()
+  value.tableTop = tableEl?.scrollTop ?? 0
+  value.tableLeft = tableEl?.scrollLeft ?? 0
   const row = rows().find((element) => {
     const rect = element.getBoundingClientRect()
     return rect.bottom > 0 && rect.right > 0 && rect.left < window.innerWidth
@@ -112,6 +137,8 @@ watch(
     await nextTick()
     if (key === displayKey.value) {
       const saved = display.value
+      const tableEl = tableScrollEl()
+      if (tableEl) tableEl.scrollTo({ top: saved.tableTop, left: saved.tableLeft, behavior: 'instant' })
       const anchor = saved.anchor
       const row = anchor && rows().find((element) => element.dataset.specId === anchor.id)
       const top = anchor && row ? window.scrollY + row.getBoundingClientRect().top - anchor.top : saved.scrollTop
@@ -156,29 +183,43 @@ function all() {
     <RouterLink v-if="!pageActionsInToolbar" to="/projects" class="text-link">关联更多 Spec ↗</RouterLink>
   </div>
   <Card class="spec-query gap-0 p-0 shadow-none" role="region" aria-label="Spec 查询与视图" data-glass-surface>
-    <div class="query-toolbar">
+    <div class="query-toolbar" :class="{ 'query-toolbar-collapsed': queryCollapsed }">
       <SavedViews
         :query="filters"
         :view-id="viewId"
         @apply="apply"
         @removed="detachView"
       />
-      <label class="inline-field sort-control" :for="id + 'sort'">
-        <span>排序</span>
-        <SingleSelect
-          :id="id + 'sort'"
-          :model-value="filters.sort"
-          :options="[
-            { value: 'updatedDesc', label: '最近更新' },
-            { value: 'titleAsc', label: '标题顺序' }
-          ]"
-          name="sort"
-          class="sort-select"
-          @update:model-value="updateFromFilters({ sort: $event as 'updatedDesc' | 'titleAsc' })"
-        />
-      </label>
+      <div class="query-toolbar-right">
+        <label class="inline-field sort-control" :for="id + 'sort'">
+          <span>排序</span>
+          <SingleSelect
+            :id="id + 'sort'"
+            :model-value="filters.sort"
+            :options="[
+              { value: 'updatedDesc', label: '最近更新' },
+              { value: 'titleAsc', label: '标题顺序' }
+            ]"
+            name="sort"
+            class="sort-select"
+            @update:model-value="updateFromFilters({ sort: $event as 'updatedDesc' | 'titleAsc' })"
+          />
+        </label>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          class="query-collapse-toggle"
+          :aria-expanded="!queryCollapsed"
+          @click="queryCollapsed = !queryCollapsed"
+        >
+          <component :is="queryCollapsed ? ChevronDown : ChevronUp" :size="14" aria-hidden="true" />
+          <span>{{ queryCollapsed ? (activeFilterCount ? `展开筛选（${activeFilterCount}）` : '展开筛选') : '收起筛选' }}</span>
+        </Button>
+      </div>
     </div>
     <WorkFilters
+      v-show="!queryCollapsed"
       :query="filters"
       :projects="projects"
       :home-project-ids="scopedHome ? homeProjectIds : undefined"
@@ -228,7 +269,7 @@ function all() {
   </Alert>
   <p v-else-if="verification === 'stale'" class="muted" role="status">正在核对变化，当前显示上次核实结果。</p>
   <p v-else-if="loading && result?.items.length && !resultsCurrent" class="muted view-note">正在载入新结果，以下暂为上次查询。</p>
-  <LoadingRegion :loading="resultsLoading" variant="table" :columns="5" :rows="4" label="正在载入 Spec 列表…">
+  <LoadingRegion :loading="resultsLoading" class="specs-results-region" variant="table" :columns="5" :rows="4" label="正在载入 Spec 列表…">
     <RegisteredSpecs v-if="registered.length" :projects="projects" :specs="registered"
       :failed="!!error || verification === 'failed'" />
     <Empty v-if="!queryEnabled" class="panel query-empty">
@@ -252,7 +293,7 @@ function all() {
         </EmptyContent>
       </Empty>
       <Card v-else-if="result.items.length" class="panel result-list gap-0 p-0 shadow-none" data-glass-surface>
-        <WorkItemRows :items="result.items" :refreshing="loading && !loadingMore" />
+        <WorkItemRows :items="result.items" bounded :refreshing="loading && !loadingMore" />
         <div v-if="!confirmationUpdating && result.total > result.items.length" class="load-more">
           <Button type="button" variant="outline" :disabled="loading || !writable" @click="loadMore()">
             <LoadingIndicator :active="loadingMore" />
@@ -280,8 +321,9 @@ function all() {
 </template>
 <style scoped>
 .spec-query {
+  flex: none;
   min-width: 0;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
   background: var(--workbench-glass-pane);
   border: 1px solid var(--workbench-glass-edge);
   border-radius: 10px;
@@ -291,10 +333,20 @@ function all() {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px 20px;
-  padding: 12px 16px;
+  gap: 10px 16px;
+  padding: 10px 14px;
   border-bottom: 1px solid #edf0f4;
   min-width: 0;
+}
+.query-toolbar-collapsed {
+  border-bottom: 0;
+}
+.query-toolbar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-left: auto;
 }
 .sort-control {
   color: var(--brand-color-text-secondary);
@@ -305,12 +357,17 @@ function all() {
   min-width: 0;
 }
 .results-toolbar {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px 16px;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
+}
+.specs-results-region {
+  flex: 1;
+  min-block-size: 0;
 }
 .result-count {
   color: var(--brand-color-text-secondary);
@@ -337,10 +394,18 @@ function all() {
   gap: 8px;
 }
 .result-list {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+  min-block-size: 0;
+}
+.load-more {
+  flex: none;
 }
 .coverage-note {
-  margin: 16px 0 24px;
+  flex: none;
+  margin: 10px 0 4px;
   color: var(--brand-color-text-secondary);
   font-size: 11px;
 }

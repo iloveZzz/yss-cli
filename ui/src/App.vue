@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingRegion from '@/components/LoadingRegion.vue'
 import ReaderFind from '@/components/ReaderFind.vue'
+import ScrollToTopButton from '@/components/ScrollToTopButton.vue'
 import WorkbenchRail from '@/components/WorkbenchRail.vue'
 import WorkbenchProjectRail from '@/components/WorkbenchProjectRail.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -60,6 +61,7 @@ const staticGlass = useMediaQuery('(prefers-reduced-transparency: reduce), (pref
 const { moveGlassHighlight, clearGlassHighlight } = useGlassHighlight(() => preferredMotion.value === 'no-preference' && !staticGlass.value)
 watch(staticGlass, clearGlassHighlight)
 const surface = useTemplateRef<HTMLElement>('surface')
+const loadingRegion = useTemplateRef<InstanceType<typeof LoadingRegion>>('loadingRegion')
 let pageMotion: Animation | undefined
 let railObserver: ResizeObserver | undefined
 let railReportFrame = 0
@@ -272,6 +274,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
     <div
       class="app-shell"
       :data-wiki-workspace="wikiWorkspace"
+      :data-conversation-workspace="conversationWorkspace"
       :data-rail-collapsed="railCollapsed"
       :data-project-rail-compact="!canExpandRail"
       :data-project-rail-visible="hasProjectRail"
@@ -357,7 +360,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
           正在刷新当前页面…
         </div>
         <div ref="surface" class="workbench-view">
-          <LoadingRegion :loading="initialLoading" :variant="initialLayout" :rows="3" label="正在读取本机工作台…">
+          <LoadingRegion ref="loadingRegion" scroll :loading="initialLoading" :variant="initialLayout" :rows="3" label="正在读取本机工作台…">
             <RouterView v-if="availableRoute && (!conversationWorkspace || !expired)" />
             <Empty v-else-if="!loading && !error && !expired && !failedRoute">
               <EmptyHeader><EmptyTitle>尚未读取工作台</EmptyTitle></EmptyHeader>
@@ -368,6 +371,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
       </main>
     </div>
     <ReaderFind />
+    <ScrollToTopButton v-if="!conversationWorkspace && !wikiWorkspace && !terminalMaximized" :target="loadingRegion?.content" />
   </TooltipProvider>
 </template>
 
@@ -388,7 +392,33 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
     transition: inset-inline-start var(--workbench-motion-panel) var(--workbench-motion-ease);
   }
 }
-.workbench-view { min-width: 0; }
+.workbench-view {
+  min-width: 0;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+  overflow: hidden;
+}
+.app-shell:not([data-conversation-workspace='true']) {
+  display: flex;
+  flex-direction: column;
+  block-size: 100dvh;
+  overflow: hidden;
+}
+.app-shell > .main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+  overflow: hidden;
+}
+.app-shell > .main > .page-footer {
+  flex: none;
+  margin-block-start: 8px;
+  padding-block: 6px 8px;
+  border-color: var(--yss-colors-border);
+}
 .app-shell[data-wiki-workspace='true'] {
   display: flex;
   flex-direction: column;

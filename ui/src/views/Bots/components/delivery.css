@@ -35,6 +35,7 @@
 .delivery-facts dt, .delivery-panel small { color: var(--muted-foreground); }
 .delivery-facts dd { min-width: 0; margin: 0; }
 .delivery-list { list-style: none; margin: 0; padding: 0; }
+.delivery-list-scroll { max-block-size: min(68dvh, 720px); overflow-y: auto; overscroll-behavior: contain; padding-inline-end: 4px; }
 .delivery-list li { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding-block: .65rem; border-bottom: 1px solid var(--border); }
 .delivery-list li > p, .delivery-list li > pre { flex: 1 1 100%; }
 

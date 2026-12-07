@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useTemplateRef } from 'vue'
 import LoadingSkeleton from './LoadingSkeleton.vue'
 
 defineProps<{
@@ -7,7 +8,11 @@ defineProps<{
   variant: 'table' | 'form' | 'detail' | 'spec-detail' | 'cards' | 'text'
   rows?: number
   columns?: 3 | 5
+  scroll?: boolean
 }>()
+
+const content = useTemplateRef<HTMLElement>('content')
+defineExpose({ content })
 
 function hidePreviousPlaceholder(element: Element) {
   element.setAttribute('aria-hidden', 'true')
@@ -20,7 +25,12 @@ function hidePreviousPlaceholder(element: Element) {
       <LoadingSkeleton v-if="loading" :variant="variant" :rows="rows" :columns="columns"
         :label="label" show-status />
     </Transition>
-    <div class="loading-region-content" :aria-busy="loading">
+    <div
+      ref="content"
+      class="loading-region-content"
+      :class="{ 'workbench-scroll': scroll, 'loading-region-scroll': scroll }"
+      :aria-busy="loading"
+    >
       <slot v-if="!loading" />
     </div>
   </div>
@@ -29,7 +39,24 @@ function hidePreviousPlaceholder(element: Element) {
 <style scoped>
 .loading-region {
   position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   min-inline-size: 0;
+  min-block-size: 0;
+  max-inline-size: 100%;
+}
+.loading-region-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+  max-inline-size: 100%;
+}
+.loading-region-scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .loading-region-placeholder-leave-active {
   position: absolute;

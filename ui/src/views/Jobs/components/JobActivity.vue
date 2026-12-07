@@ -30,6 +30,7 @@ const history = shallowRef<ActivityPage>()
 const frozen = shallowRef<ActivityPage>()
 const open = shallowRef<number>()
 const busy = shallowRef(false)
+const unseenCount = shallowRef(0)
 const loadingHistory = useDelayedBusy(busy, () => 180)
 const historyError = shallowRef('')
 const activityError = shallowRef('')
@@ -133,8 +134,38 @@ function scrolled() {
   const el = log.value
   if (!el || !props.visible || history.value || busy.value) return
   if (el.scrollHeight - el.scrollTop - el.clientHeight > 24) frozen.value ??= props.latest
-  else if (!open.value) frozen.value = undefined
+  else if (!open.value) {
+    frozen.value = undefined
+    unseenCount.value = 0
+  }
 }
+function jumpToLatestLogs() {
+  unseenCount.value = 0
+  if (history.value) {
+    browse([])
+    return
+  }
+  frozen.value = undefined
+  open.value = undefined
+  void nextTick(() => {
+    if (log.value) log.value.scrollTop = log.value.scrollHeight
+  })
+}
+watch(
+  () => props.latest?.items.length ?? 0,
+  (nextLen, prevLen) => {
+    if (following.value) {
+      unseenCount.value = 0
+      return
+    }
+    const frozenLast = frozen.value?.items.at(-1)?.id ?? 0
+    const latestItems = props.latest?.items ?? []
+    if (nextLen > prevLen || latestItems.some((row) => row.id > frozenLast)) {
+      const newer = latestItems.filter((row) => row.id > frozenLast).length
+      unseenCount.value = newer || Math.max(0, nextLen - (frozen.value?.items.length ?? 0))
+    }
+  },
+)
 function toggle(id: number) {
   open.value = open.value === id ? undefined : id
   if (open.value && !history.value) frozen.value ??= props.latest
@@ -200,11 +231,12 @@ function summary(text: string, command: boolean) {
     </Alert>
     <p v-if="activityNotice" class="muted" role="status">{{ activityNotice }}</p>
     <LoadingSkeleton v-if="!page && !error" variant="table" label="正在读取执行活动" />
-    <div class="activity-result">
+    <div class="activity-result scroll-frame">
       <div
         v-show="!!page"
         ref="log"
-        class="activity-scroll"
+        v-scroll-edges.frame
+        class="activity-scroll workbench-scroll workbench-scroll-gutter"
         role="region"
         aria-label="执行活动列表"
         tabindex="0"
@@ -275,6 +307,18 @@ function summary(text: string, command: boolean) {
         </Empty>
         <TableLoadingOverlay :active="busy && !!page" label="正在读取执行活动" />
       </div>
+      <Transition name="workbench-feedback">
+        <Button
+          v-if="page && !following"
+          type="button"
+          size="sm"
+          variant="outline"
+          class="activity-latest-pill"
+          @click="jumpToLatestLogs"
+        >
+          {{ unseenCount > 0 ? `有 ${unseenCount} 条新活动 · 回到最新 ↓` : '回到最新日志 ↓' }}
+        </Button>
+      </Transition>
     </div>
     <nav v-if="page" ref="pagination" class="log-nav" aria-label="执行活动分页">
       <Button type="button" variant="outline" :aria-disabled="busy || !page.hasOlder" @click="!busy && page.hasOlder && older()"
@@ -297,7 +341,11 @@ function summary(text: string, command: boolean) {
 </template>
 <style scoped>
 .log-section {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
   min-width: 0;
+  min-block-size: 0;
 }
 .log-heading,
 .log-nav {
@@ -307,10 +355,34 @@ function summary(text: string, command: boolean) {
   flex-wrap: wrap;
 }
 .log-nav {
+  flex: none;
   margin-top: 12px;
 }
 .activity-result {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-block-size: 0;
+  --scroll-edge-top: 40px;
+}
+.activity-latest-pill {
+  position: absolute;
+  inset-block-end: 14px;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  height: 30px;
+  min-height: 30px;
+  padding-inline: 12px;
+  border-radius: 999px;
+  border-color: var(--workbench-glass-edge);
+  background-color: var(--workbench-glass-popup);
+  background-image: var(--workbench-glass-wash);
+  -webkit-backdrop-filter: var(--workbench-glass-blur);
+  backdrop-filter: var(--workbench-glass-blur);
+  box-shadow: var(--workbench-glass-popup-shadow);
+  font-size: 12px;
 }
 .log-nav button[aria-disabled='true'],
 .summary-cell button[aria-disabled='true'] {
@@ -318,7 +390,9 @@ function summary(text: string, command: boolean) {
 }
 .activity-scroll {
   position: relative;
-  max-height: min(54vh, 540px);
+  flex: 1 1 auto;
+  min-height: 220px;
+  max-height: 100%;
   overflow: auto;
   overscroll-behavior: contain;
   overflow-anchor: none;

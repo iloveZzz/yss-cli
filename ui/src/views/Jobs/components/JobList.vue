@@ -36,6 +36,10 @@ const openAll = route.query.scope === 'all'
 const search = shallowRef(openAll ? '' : saved.search)
 const filter = shallowRef(openAll ? 'all' : saved.filter)
 const kind = shallowRef(openAll ? 'all' : saved.kind)
+const filtersCollapsed = shallowRef(false)
+const activeFilterCount = computed(() =>
+  (search.value.trim() ? 1 : 0) + (filter.value !== 'all' ? 1 : 0) + (kind.value !== 'all' ? 1 : 0)
+)
 const scroll = useTemplateRef<HTMLElement>('scroll')
 const summary = useTemplateRef<HTMLElement>('summary')
 const runningSummary = useTemplateRef<HTMLElement>('runningSummary')
@@ -134,7 +138,7 @@ function clearFilters() {
 <template>
   <PendingRequests v-model:open="historyOpen" @count="requestCount = $event" />
   <Card class="jobs-panel gap-0 py-0 shadow-none">
-    <div class="jobs-filters">
+    <div v-if="!filtersCollapsed" class="jobs-filters">
       <div class="jobs-filter-fields">
         <Field class="job-search gap-1.5">
           <FieldLabel for="job-search">搜索</FieldLabel>
@@ -149,22 +153,36 @@ function clearFilters() {
           <SingleSelect id="job-kind" v-model="kind" :options="kindOptions" />
         </Field>
       </div>
+    </div>
+    <div class="jobs-summary-bar">
+      <p v-if="loaded" ref="summary" class="job-count muted" role="status">
+        {{ visibleJobs.length }} 条执行<template v-if="attentionCount"> · {{ attentionCount }} 项待处理</template>
+        <span v-if="runningCount" ref="runningSummary"> · <span
+          class="workbench-run-dot mr-1 text-emerald-700 dark:text-emerald-400"
+          :data-workbench-run-motion="runningMotion || undefined" aria-hidden="true" />{{ runningCount }} 项运行中</span>
+      </p>
+      <span v-else class="job-count muted">筛选与执行记录</span>
       <div class="jobs-filter-actions">
-        <Button v-if="hasFilters" type="button" variant="ghost" @click="clearFilters">清除筛选</Button>
-        <Button v-if="!actionsInToolbar" type="button" variant="outline" @click="openHistory">
+        <Button v-if="hasFilters" type="button" variant="ghost" size="xs" @click="clearFilters">清除筛选</Button>
+        <Button v-if="!actionsInToolbar" type="button" variant="outline" size="xs" @click="openHistory">
           请求历史{{ requestCount == null ? '' : `（${requestCount}）` }}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          class="query-collapse-toggle"
+          :aria-expanded="!filtersCollapsed"
+          @click="filtersCollapsed = !filtersCollapsed"
+        >
+          {{ filtersCollapsed ? (activeFilterCount ? `展开筛选（${activeFilterCount}）` : '展开筛选') : '收起筛选' }}
         </Button>
       </div>
     </div>
-    <p v-if="loaded" ref="summary" class="job-count muted" role="status">
-      {{ visibleJobs.length }} 条执行<template v-if="attentionCount"> · {{ attentionCount }} 项待处理</template>
-      <span v-if="runningCount" ref="runningSummary"> · <span
-        class="workbench-run-dot mr-1 text-emerald-700 dark:text-emerald-400"
-        :data-workbench-run-motion="runningMotion || undefined" aria-hidden="true" />{{ runningCount }} 项运行中</span>
-    </p>
-    <div v-if="loaded" class="jobs-table-result">
+    <div v-if="loaded" class="jobs-table-result scroll-frame">
       <div
         ref="scroll"
+        v-scroll-edges.frame
         class="table-scroll jobs-table-scroll"
         :aria-busy="loading"
         role="region"
@@ -218,16 +236,31 @@ function clearFilters() {
 
 <style scoped>
 .jobs-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
   min-width: 0;
+  min-block-size: 220px;
   overflow: hidden;
 }
 .jobs-filters {
   display: flex;
+  flex: none;
   justify-content: space-between;
   align-items: end;
   flex-wrap: wrap;
   gap: 12px 24px;
-  padding: 16px;
+  padding: 14px 16px 10px;
+}
+.jobs-summary-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--yss-colors-border);
 }
 .jobs-filter-fields {
   flex: 1 1 360px;
@@ -244,14 +277,21 @@ function clearFilters() {
 }
 .job-count {
   margin: 0;
-  padding: 0 16px 10px;
+  padding: 0;
   font-size: 12px;
 }
 .jobs-table-result {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-block-size: 0;
+  --scroll-edge-top: 36px;
 }
 .jobs-table-scroll {
-  max-height: 70vh;
+  flex: 1 1 auto;
+  min-height: 180px;
+  max-height: 100%;
   container-type: inline-size;
 }
 .jobs-table {
@@ -267,7 +307,7 @@ function clearFilters() {
 .jobs-table thead th:first-child {
   position: sticky;
   inset-inline-start: 0;
-  z-index: 1;
+  z-index: 3;
 }
 .jobs-table tbody th {
   position: sticky;

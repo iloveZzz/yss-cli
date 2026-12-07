@@ -40,6 +40,15 @@ const requestedDirectory = shallowRef('')
 const scanError = shallowRef('')
 const resultsCurrent = computed(() => resultDirectory.value === requestedDirectory.value)
 const selected = ref<string[]>([])
+const candidateSearch = shallowRef('')
+const filteredCandidates = computed(() => {
+  const list = result.value?.candidates ?? []
+  const q = candidateSearch.value.trim().toLocaleLowerCase()
+  if (!q) return list
+  return list.filter((candidate) =>
+    `${candidate.title} ${candidate.sourcePath}`.toLocaleLowerCase().includes(q),
+  )
+})
 const outcomes = ref<Record<string, { status: string; message: string }>>({})
 const action = shallowRef<'scan' | 'batch' | 'manual'>()
 const busy = computed(() => !!action.value)
@@ -270,15 +279,31 @@ async function add(paths: string[], kind: 'batch' | 'manual') {
           <Button variant="ghost" :disabled="busy || saving || !resultsCurrent || !selected.length" @click="selected = []">
             清空选择
           </Button>
-          <span class="muted">仅选择当前发现结果，不代表整个项目。</span>
+          <span class="muted">
+            已选 {{ selectedPaths.length }} / {{ result.candidates.length }} 项
+          </span>
         </div>
-        <div
-          class="candidate-list table-scroll"
-          :aria-busy="scanning"
-          tabindex="0"
-          role="region"
-          aria-label="发现的 Spec 文件"
-        >
+        <div v-if="result.candidates.length >= 8" class="mb-2 flex items-center gap-2">
+          <Input
+            v-model="candidateSearch"
+            type="search"
+            placeholder="筛选候选标题或路径"
+            aria-label="筛选发现的 Spec 文件"
+            class="max-w-xs"
+          />
+          <span v-if="candidateSearch" class="muted">
+            匹配 {{ filteredCandidates.length }} / {{ result.candidates.length }}
+          </span>
+        </div>
+        <div class="scroll-frame">
+          <div
+            v-scroll-edges.frame
+            class="candidate-list table-scroll"
+            :aria-busy="scanning"
+            tabindex="0"
+            role="region"
+            aria-label="发现的 Spec 文件"
+          >
           <Table class="spec-table candidate-table">
             <TableCaption class="sr-only">
               发现候选与关联状态
@@ -291,7 +316,7 @@ async function add(paths: string[], kind: 'batch' | 'manual') {
               </TableRow>
             </TableHeader>
             <TableBody>
-              <TableRow v-for="candidate in result.candidates" :key="candidate.sourcePath">
+              <TableRow v-for="candidate in filteredCandidates" :key="candidate.sourcePath">
                 <TableCell>
                   <Checkbox
                     :model-value="selectedPaths.includes(candidate.sourcePath)"
@@ -318,6 +343,7 @@ async function add(paths: string[], kind: 'batch' | 'manual') {
               </TableRow>
             </TableBody>
           </Table>
+          </div>
         </div>
         <Button
           type="button"
@@ -354,7 +380,8 @@ async function add(paths: string[], kind: 'batch' | 'manual') {
     </Collapsible>
     <div v-if="Object.keys(outcomes).length" class="association-results">
       <h3>逐项关联结果</h3>
-      <div class="table-scroll" tabindex="0" role="region" aria-label="逐项关联结果">
+      <div class="scroll-frame">
+        <div v-scroll-edges.frame class="table-scroll" tabindex="0" role="region" aria-label="逐项关联结果">
         <Table class="spec-table candidate-table">
           <TableHeader>
             <TableRow>
@@ -371,6 +398,7 @@ async function add(paths: string[], kind: 'batch' | 'manual') {
             </TableRow>
           </TableBody>
         </Table>
+        </div>
       </div>
     </div>
     <Alert v-if="message" role="status" class="notice">{{ message }}</Alert>

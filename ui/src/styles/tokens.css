@@ -16,6 +16,18 @@
  --workbench-motion-glint: 480ms;
  --workbench-motion-ease: cubic-bezier(.16, 1, .3, 1);
  --workbench-motion-drawer-ease: cubic-bezier(.22, 1, .36, 1);
+ --workbench-scrollbar-size: 6px;
+ --workbench-scrollbar-thumb: rgb(37 48 63 / 18%);
+ --workbench-scrollbar-thumb-hover: rgb(37 48 63 / 36%);
+ --workbench-scrollbar-thumb-active: rgb(62 106 225 / 58%);
+ --workbench-scrollbar-track: transparent;
+ --workbench-scroll-edge-shadow: rgb(25 34 55 / 13%);
+}
+
+@media (pointer: coarse) {
+  :root {
+    --workbench-scrollbar-size: 8px;
+  }
 }
 
 :root {

@@ -2,6 +2,7 @@
 import { computed, useId, useTemplateRef, watch } from 'vue'
 import { ArrowRight, CalendarDays, ExternalLink, GitBranch, GitFork, ListChecks, ShieldCheck } from '@lucide/vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
+import ScrollToTopButton from '@/components/ScrollToTopButton.vue'
 import { useWorkbenchFeedback } from '@/hooks/useWorkbenchMotion'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -142,7 +143,7 @@ watch(result, (next, previous) => {
         </SheetHeader>
 
         <span class="sr-only" role="status">{{ pending ? '正在读取描述与分支' : '' }}</span>
-        <div ref="body" class="detail-body" role="region" aria-label="PR/MR 详情正文" :aria-busy="pending || detail.refreshing" tabindex="0">
+        <div ref="body" v-scroll-edges class="detail-body scroll-fade-y" role="region" aria-label="PR/MR 详情正文" :aria-busy="pending || detail.refreshing" tabindex="0">
           <LoadingIndicator v-if="result" :active="!!detail.refreshing" label="正在核对 PR/MR" />
           <Alert v-if="detail.issue" class="notice warning">
             <AlertTitle>{{ issueLabel(detail.issue) }}</AlertTitle>
@@ -240,6 +241,7 @@ watch(result, (next, previous) => {
               </dl>
             </section>
           </template>
+          <ScrollToTopButton :target="body" local :threshold="360" label="回到顶部" />
         </div>
 
         <footer v-if="result" class="detail-footer">

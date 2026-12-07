@@ -103,7 +103,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
     </Button>
   </div>
   <Tabs :model-value="group" :unmount-on-hide="false" activation-mode="manual" @update:model-value="selectGroup">
-    <TabsList class="settings-navigation" aria-label="设置分组">
+    <TabsList v-scroll-edges class="settings-navigation scroll-fade-x" aria-label="设置分组">
       <TabsTrigger v-for="item in groups" :key="item.value" :value="item.value">{{ item.label }}</TabsTrigger>
     </TabsList>
     <Alert v-if="error" class="notice error" role="alert" variant="destructive">{{ error }}</Alert>
@@ -113,7 +113,8 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
           <h2>本机工作台</h2>
           <Badge variant="outline">YSS {{ info.version.version }}</Badge>
         </div>
-        <div class="table-scroll" tabindex="0" role="region" aria-label="本机运行信息">
+        <div class="scroll-frame">
+          <div v-scroll-edges.frame class="table-scroll" tabindex="0" role="region" aria-label="本机运行信息">
           <Table class="spec-table settings-facts">
             <TableCaption class="sr-only">
               本机工作台运行与存储信息
@@ -151,6 +152,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
               </TableRow>
             </TableBody>
           </Table>
+          </div>
         </div>
         <div class="tools-heading">
           <h3>本机工具</h3>
@@ -159,7 +161,8 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
           </Button>
         </div>
         <p v-if="!desktopSettingsUrl" class="muted tools-help">请在本机安装工具后重新诊断；桌面版可在本机设置中安装。</p>
-        <div class="table-scroll" tabindex="0" role="region" aria-label="本机工具状态">
+        <div class="scroll-frame">
+          <div v-scroll-edges.frame class="table-scroll" tabindex="0" role="region" aria-label="本机工具状态">
           <Table class="spec-table tools-table">
             <TableCaption class="sr-only">
               Git、Pi 与远端平台工具
@@ -216,6 +219,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
               </TableRow>
             </TableBody>
           </Table>
+          </div>
         </div>
         <Collapsible class="advanced-settings" :unmount-on-hide="false">
           <CollapsibleTrigger>程序重启</CollapsibleTrigger>
@@ -249,7 +253,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
         <Collapsible>
           <CollapsibleTrigger>原始诊断数据</CollapsibleTrigger>
           <CollapsibleContent>
-            <pre class="diagnostic-raw">{{ readableValue(info) }}</pre>
+            <pre v-scroll-edges class="diagnostic-raw scroll-fade-y">{{ readableValue(info) }}</pre>
           </CollapsibleContent>
         </Collapsible>
       </Card>

@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, 
 import { useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import SingleSelect from '@/components/SingleSelect.vue'
 import { getBotCatalog, type BotCatalog } from '@/services/workbench-bots'
 import { ApiError, dateLabel, errorMessage } from '@/services/workbench'
 import {
@@ -30,6 +31,7 @@ const busy = shallowRef(false)
 const failure = shallowRef('')
 const status = shallowRef('')
 const loading = shallowRef(false)
+const scopeCollapsed = shallowRef(false)
 const emptyRound = { role: 'implement' as 'implement' | 'review', edit: false, includeSpec: false, note: '', materials: '' }
 const emptyEvidence: EvidenceInput = { itemId: '', jobId: '', outcome: 'unverified', method: '', environment: '', observation: '' }
 const roundInput = reactive({ ...emptyRound })
@@ -72,6 +74,26 @@ const evidenceRounds = computed(() => matchedRounds.value.filter(row => row.job 
   && (row.edit || row.id === latestReview.value?.id || row.id === latestReadOnlyImplement.value?.id)))
 const reviewRound = computed(() => current.value?.currentReport ? latestReview.value : undefined)
 const currentRound = computed(() => typeof route.query.deliveryRound === 'string' ? route.query.deliveryRound : undefined)
+const roleOptions = computed(() => [
+  { value: 'implement', label: '实现子任务' },
+  ...(current.value?.scope?.review && frozen.value ? [{ value: 'review', label: '一层只读交接' }] : []),
+])
+const evidenceItemOptions = computed(() =>
+  (current.value?.scope?.items ?? []).map((item) => ({ value: item.id, label: item.id })),
+)
+const evidenceRoundOptions = computed(() =>
+  evidenceRounds.value
+    .filter((item) => Boolean(item.job?.id))
+    .map((item) => ({
+      value: item.job!.id,
+      label: `${item.role === 'review' ? '核对' : '实现'} · ${item.job!.id}`,
+    })),
+)
+const outcomeOptions = Object.entries(outcomeLabels).map(([value, label]) => ({ value, label }))
+const decisionOptions = [
+  { value: 'true', label: '通过' },
+  { value: 'false', label: '退回' },
+]
 let visit = new AbortController()
 let viewRead: AbortController | undefined
 let roundRead: AbortController | undefined
@@ -441,7 +463,7 @@ function showFrozen(id: string) {
     <p role="status" class="delivery-feedback">{{ status || (loading && !current ? '正在读取记录…' : '') }}</p>
     <DeliveryDraftForm v-if="draftForm" :source-items="draftForm.data.items" :catalog="draftForm.bots"
       :initial="draftForm.revision?.draft" :busy="busy" @save="saveDraft" @cancel="draftForm = undefined" />
-    <ul v-if="!selected && list.length" class="delivery-list">
+    <ul v-if="!selected && list.length" v-scroll-edges class="delivery-list delivery-list-scroll workbench-scroll scroll-fade-y">
       <li v-for="item in list" :key="item.id">
         <RouterLink :to="specId ? specLink(specId, item.id) : { name: 'bot-deliveries', params: { deliveryId: item.id } }">
           {{ item.goal || item.title }}
@@ -462,17 +484,31 @@ function showFrozen(id: string) {
       <p v-if="current.candidate?.missing" role="status" class="notice">原候选工作区已不可访问。已冻结的差异与凭证可继续查阅。</p>
       <section v-if="current.scope && !draftForm" class="delivery-section">
         <div class="delivery-heading"><h3>工程范围</h3>
-          <Button v-if="canRevise" type="button" variant="outline" size="sm" :disabled="busy" @click="openDraft('revise')">核对新修订</Button>
+          <div class="inline-actions">
+            <Button v-if="canRevise" type="button" variant="outline" size="sm" :disabled="busy" @click="openDraft('revise')">核对新修订</Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              class="query-collapse-toggle"
+              :aria-expanded="!scopeCollapsed"
+              @click="scopeCollapsed = !scopeCollapsed"
+            >
+              {{ scopeCollapsed ? '展开范围' : '收起范围' }}
+            </Button>
+          </div>
         </div>
-        <p>{{ current.scope.draft.deliverable }}</p>
-        <dl class="delivery-facts">
-          <dt>实现工程</dt><dd>{{ current.scope.implement.checkout.name }} · <code>{{ current.scope.implement.checkout.path }}</code></dd>
-          <dt>候选基线</dt><dd><code>{{ current.scope.implement.base }}</code></dd>
-          <dt>读写路径</dt><dd>{{ current.scope.implement.paths.join('、') }}</dd>
-          <template v-if="current.scope.review"><dt>只读核对</dt><dd>{{ current.scope.review.checkout.name }} · <code>{{ current.scope.review.checkout.path }}</code><br /><code>{{ current.scope.review.base }}</code></dd></template>
-          <template v-if="current.candidate"><dt>候选工作区</dt><dd><code>{{ current.candidate.path }}</code><br /><code>{{ current.candidate.branch }}</code></dd></template>
-        </dl>
-        <Button v-if="available && current.candidate && !current.candidate.created" type="button" variant="outline" :disabled="busy" @click="createWorkspace">创建候选工作区</Button>
+        <template v-if="!scopeCollapsed">
+          <p>{{ current.scope.draft.deliverable }}</p>
+          <dl class="delivery-facts">
+            <dt>实现工程</dt><dd>{{ current.scope.implement.checkout.name }} · <code>{{ current.scope.implement.checkout.path }}</code></dd>
+            <dt>候选基线</dt><dd><code>{{ current.scope.implement.base }}</code></dd>
+            <dt>读写路径</dt><dd>{{ current.scope.implement.paths.join('、') }}</dd>
+            <template v-if="current.scope.review"><dt>只读核对</dt><dd>{{ current.scope.review.checkout.name }} · <code>{{ current.scope.review.checkout.path }}</code><br /><code>{{ current.scope.review.base }}</code></dd></template>
+            <template v-if="current.candidate"><dt>候选工作区</dt><dd><code>{{ current.candidate.path }}</code><br /><code>{{ current.candidate.branch }}</code></dd></template>
+          </dl>
+          <Button v-if="available && current.candidate && !current.candidate.created" type="button" variant="outline" :disabled="busy" @click="createWorkspace">创建候选工作区</Button>
+        </template>
       </section>
 
       <section class="delivery-section">
@@ -506,7 +542,7 @@ function showFrozen(id: string) {
           <ul v-if="round.trace.steps?.length"><li v-for="step in round.trace.steps" :key="step.id">{{ step.title }} · {{ step.status }}</li></ul>
         </section>
         <form v-if="available && current.scope && !draftForm" class="delivery-form" @submit.prevent="prepare">
-          <label>本轮办理<select v-model="roundInput.role"><option value="implement">实现子任务</option><option v-if="current.scope.review && frozen" value="review">一层只读交接</option></select></label>
+          <label>本轮办理<SingleSelect v-model="roundInput.role" :options="roleOptions" /></label>
           <label v-if="roundInput.role === 'implement' && current.candidate?.created" class="delivery-check"><input v-model="roundInput.edit" type="checkbox" /> 本轮请求候选编辑</label>
           <label class="delivery-check"><input v-model="roundInput.includeSpec" type="checkbox" /> 选入采用的 Spec 全文</label>
           <label>本轮选入的工程文件<textarea v-model="roundInput.materials" rows="2" placeholder="每行一个获准的工程相对文件路径" /></label>
@@ -572,9 +608,9 @@ function showFrozen(id: string) {
         <form v-if="available && frozen && !viewingHistory && evidenceRounds.length" class="delivery-form"
           method="post" :aria-labelledby="evidenceLabelId" @submit.prevent="saveEvidence">
           <h4 :id="evidenceLabelId">添加验证凭证</h4>
-          <label>验收项<select v-model="evidence.itemId" name="itemId" required><option value="" disabled>选择验收项</option><option v-for="item in current.scope?.items" :key="item.id">{{ item.id }}</option></select></label>
-          <label>来源轮次<select v-model="evidence.jobId" name="jobId" required><option value="" disabled>选择原轮</option><option v-for="item in evidenceRounds" :key="item.id" :value="item.job?.id">{{ item.role === 'review' ? '核对' : '实现' }} · {{ item.job?.id }}</option></select></label>
-          <label>验证结果<select v-model="evidence.outcome" name="outcome"><option v-for="(label, value) in outcomeLabels" :key="value" :value="value">{{ label }}</option></select></label>
+          <label>验收项<SingleSelect v-model="evidence.itemId" :options="evidenceItemOptions" name="itemId" placeholder="选择验收项" required /></label>
+          <label>来源轮次<SingleSelect v-model="evidence.jobId" :options="evidenceRoundOptions" name="jobId" placeholder="选择原轮" required /></label>
+          <label>验证结果<SingleSelect v-model="evidence.outcome" :options="outcomeOptions" name="outcome" /></label>
           <label>实际命令、CI 作业或人工检查方式<input v-model="evidence.method" name="method" required maxlength="2200" /></label>
           <label>实际验证环境<input v-model="evidence.environment" name="environment" required maxlength="2200" /></label>
           <label>结果摘要<textarea v-model="evidence.observation" name="observation" required rows="3" maxlength="30000" /></label>
@@ -593,7 +629,7 @@ function showFrozen(id: string) {
         </form>
         <form v-if="specId && isOpen && !active && frozen && !viewingHistory" class="delivery-form" @submit.prevent="decide">
           <p>当前验收版本 <code>{{ frozen.version.digest }}</code></p>
-          <label>人工验收决定<select v-model="decision.passed"><option :value="true">通过</option><option :value="false">退回</option></select></label>
+          <label>人工验收决定<SingleSelect :model-value="decision.passed ? 'true' : 'false'" :options="decisionOptions" @update:model-value="decision.passed = $event === 'true'" /></label>
           <label>验收说明<textarea v-model="decision.reason" :required="!decision.passed" rows="2" maxlength="8000" /></label>
           <div class="inline-actions"><Button type="submit" :disabled="busy">记录验收决定</Button>
             <Button v-if="pendingDecision" type="button" variant="outline" :disabled="busy" @click="reload()">核对验收回执</Button></div>

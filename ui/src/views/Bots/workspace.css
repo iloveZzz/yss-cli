@@ -59,7 +59,26 @@
 .bot-session { min-width: 0; justify-content: start; }
 .bot-session[aria-current="page"] { color: var(--pi-ink); background: color-mix(in srgb, var(--pi-chrome-selected) 65%, transparent); }
 
+.bot-conversation-shell { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .bot-conversation { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.bot-latest-pill {
+  position: absolute;
+  inset-block-end: 12px;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  height: 30px;
+  min-height: 30px;
+  padding-inline: 12px;
+  border-radius: 999px;
+  border-color: var(--workbench-glass-edge);
+  background-color: var(--workbench-glass-popup);
+  background-image: var(--workbench-glass-wash);
+  -webkit-backdrop-filter: var(--workbench-glass-blur);
+  backdrop-filter: var(--workbench-glass-blur);
+  box-shadow: var(--workbench-glass-popup-shadow);
+  font-size: 12px;
+}
 .bot-start { display: grid; justify-items: center; gap: 10px; max-width: 480px; margin: clamp(28px, 13vh, 110px) auto 0; padding: 0 14px; text-align: center; }
 .bot-start h2 { font-size: clamp(21px, 2vw, 26px); font-weight: 670; }
 .bot-start p { margin: 0; }

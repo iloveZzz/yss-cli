@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
-import { ChevronLeft, ChevronRight, CircleAlert, ExternalLink, FolderOpen, RefreshCw, Search, X } from '@lucide/vue'
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleAlert, ExternalLink, FolderOpen, RefreshCw, Search, X } from '@lucide/vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
@@ -44,7 +44,11 @@ const queryValue = computed(() => String(query.value ?? '').trim().toLocaleLower
 const platform = shallowRef('')
 const repositoryId = shallowRef('')
 const order = shallowRef<MergeRequestOrder>('updated')
+const filtersCollapsed = shallowRef(false)
 const hasFilters = computed(() => !!(queryValue.value || platform.value || repositoryId.value || order.value === 'created'))
+const activeFilterCount = computed(() =>
+  (queryValue.value ? 1 : 0) + (platform.value ? 1 : 0) + (repositoryId.value ? 1 : 0) + (order.value === 'created' ? 1 : 0),
+)
 
 const included = computed(() => {
   const repositories = sources.value?.repositories ?? []
@@ -342,12 +346,25 @@ const pageActionsInToolbar = useDshPageActions(() => [
       @update:model-value="value => { if (tabs.some(tab => tab.value === value)) activeTab = value as MergeRequestTab }"
     >
       <div class="request-controls">
-        <TabsList aria-label="PR/MR 状态" class="request-tabs" moving-indicator>
-          <TabsTrigger v-for="tab in tabs" :key="tab.value" :value="tab.value">
-            {{ tab.label }}<span v-if="!sourcesLoading && counts?.[tab.value] !== undefined" class="tab-count">{{ counts[tab.value] }}<span class="sr-only"> 条</span></span>
-          </TabsTrigger>
-        </TabsList>
-        <div class="request-filters" role="search" aria-label="筛选 PR/MR">
+        <div class="request-tabs-row">
+          <TabsList aria-label="PR/MR 状态" class="request-tabs" moving-indicator>
+            <TabsTrigger v-for="tab in tabs" :key="tab.value" :value="tab.value">
+              {{ tab.label }}<span v-if="!sourcesLoading && counts?.[tab.value] !== undefined" class="tab-count">{{ counts[tab.value] }}<span class="sr-only"> 条</span></span>
+            </TabsTrigger>
+          </TabsList>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            class="query-collapse-toggle"
+            :aria-expanded="!filtersCollapsed"
+            @click="filtersCollapsed = !filtersCollapsed"
+          >
+            <component :is="filtersCollapsed ? ChevronDown : ChevronUp" :size="14" aria-hidden="true" />
+            <span>{{ filtersCollapsed ? (activeFilterCount ? `展开筛选（${activeFilterCount}）` : '展开筛选') : '收起筛选' }}</span>
+          </Button>
+        </div>
+        <div v-show="!filtersCollapsed" class="request-filters" role="search" aria-label="筛选 PR/MR">
           <div class="search-field">
             <label for="merge-request-search" class="sr-only">搜索标题或编号</label>
             <Search class="search-icon" aria-hidden="true" />
@@ -457,19 +474,23 @@ const pageActionsInToolbar = useDshPageActions(() => [
 .request-scope { display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: 12px; }
 .request-scope > span + span::before { content: '·'; margin-inline-end: 8px; }
 .heading-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
-.requests-panel { container: requests-panel / inline-size; display: block; background-color: var(--workbench-glass-card); }
-.request-controls { padding: 0 16px 12px; }
+.requests-panel { container: requests-panel / inline-size; display: flex; flex: 1; flex-direction: column; min-block-size: 0; background-color: var(--workbench-glass-card); }
+.request-controls { flex: none; padding: 0 16px 10px; }
+.request-tabs-row { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--yss-colors-border); margin-block-end: 10px; }
+.request-tabs-row .query-collapse-toggle { flex: none; margin-inline-start: auto; }
 .request-tabs[data-slot='tabs-list'] {
-  width: 100%;
+  flex: 1;
+  width: auto;
+  min-width: 0;
   min-height: 44px;
   height: auto;
   justify-content: flex-start;
   align-items: stretch;
   gap: 16px;
   padding: 0;
-  margin-block-end: 12px;
+  margin-block-end: 0;
   border-radius: 0;
-  border-bottom: 1px solid var(--yss-colors-border);
+  border-bottom: 0;
   background: transparent;
 }
 .request-tabs :deep([data-slot='tabs-trigger']) {
@@ -511,16 +532,16 @@ const pageActionsInToolbar = useDshPageActions(() => [
   color: var(--yss-color-primary-control-active);
   background-color: var(--yss-colors-primary-bg);
 }
-.requests-content { border-top: 1px solid var(--yss-colors-border); }
-.repository-issues { margin: 12px 16px; }
+.requests-content { flex: 1; min-block-size: 0; display: flex; flex-direction: column; border-top: 1px solid var(--yss-colors-border); }
+.repository-issues { flex: none; margin: 12px 16px; }
 .repository-issue { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
 .repository-issue + .repository-issue { margin-block-start: 9px; padding-block-start: 9px; border-top: 1px solid var(--yss-colors-border); }
 .repository-issue p { margin: 2px 0 0; }
 .issue-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .issue-actions :deep([data-slot='button']) { margin: 0; }
 .requests-empty { min-height: 238px; gap: 12px; }
-.requests-results { outline-offset: -2px; }
-.request-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 12px; align-items: center; padding: 10px 16px; border-top: 1px solid var(--yss-colors-border); }
+.requests-results { flex: 1; min-block-size: 0; display: flex; flex-direction: column; overflow: hidden; outline-offset: -2px; }
+.request-footer { flex: none; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 12px; align-items: center; padding: 10px 16px; border-top: 1px solid var(--yss-colors-border); }
 .footer-status { color: var(--brand-color-text-secondary); font-size: 12px; }
 .footer-actions, .pagination { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
 .pagination { white-space: nowrap; color: var(--brand-color-text-secondary); font-size: 12px; }

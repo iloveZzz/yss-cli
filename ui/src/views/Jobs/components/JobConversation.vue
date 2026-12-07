@@ -156,13 +156,22 @@ defineExpose({ focusQuestion })
 
 <style scoped>
 .job-conversation-section {
-  margin-bottom: 24px;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-block-size: 0;
+  margin-bottom: 0;
 }
 .job-conversation {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-block-size: 0;
   padding: 0;
   overflow: hidden;
 }
 .conversation-toolbar {
+  flex: none;
   min-height: 48px;
   padding: 6px 16px;
   display: flex;
@@ -175,6 +184,7 @@ defineExpose({ focusQuestion })
   opacity: 0.65;
 }
 .conversation-requirement {
+  flex: none;
   padding: 0 16px;
   border-bottom: 1px solid var(--yss-colors-border);
 }
@@ -184,10 +194,13 @@ defineExpose({ focusQuestion })
   padding-block: 4px 12px;
 }
 .job-conversation > .notice {
+  flex: none;
   margin: 12px 16px 0;
 }
 .conversation-scroller {
-  height: clamp(250px, 52vh, 650px);
+  flex: 1 1 auto;
+  min-height: 240px;
+  height: auto;
 }
 .conversation-scroll-content {
   max-width: 1024px;

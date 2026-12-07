@@ -61,7 +61,7 @@ function entryCaption(entry: Entry) {
     </div>
     <div class="bot-nav-search relative"><Search class="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2" aria-hidden="true" />
       <Input v-model="query" type="search" aria-label="搜索助手与频道" placeholder="搜索助手与频道" class="pl-8" /></div>
-    <div class="bot-entries">
+    <div v-scroll-edges class="bot-entries scroll-fade-y">
       <section v-for="folder in groups" v-show="folder.id ? !query.trim() || matching(folder.id).length : matching('').length" :key="folder.id" class="bot-folder">
         <header class="bot-folder-heading">
           <Button v-if="folder.id" size="sm" variant="ghost" :aria-expanded="!folder.collapsed || !!query.trim()"

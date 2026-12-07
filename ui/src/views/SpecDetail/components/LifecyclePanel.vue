@@ -261,8 +261,9 @@ async function close() {
   </div>
   <Alert v-if="error && !open" role="alert" class="notice error">{{ error }}</Alert>
   <template v-if="spec">
-    <div class="relative">
+    <div class="relative scroll-frame">
       <div
+        v-scroll-edges.frame
         class="panel table-scroll stage-table-wrap"
         tabindex="0"
         role="region"

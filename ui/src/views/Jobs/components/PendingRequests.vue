@@ -151,7 +151,7 @@ onMounted(refresh)
     </Alert>
     <Button v-if="receiptDetails" variant="ghost" @click="open = true">查看完整回执</Button>
   </section>
-  <ModalDialog v-model="open" title="请求历史">
+  <ModalDialog v-model="open" title="请求历史" class="receipts-dialog">
     <div v-if="open">
       <div class="section-heading">
         <span class="muted"
@@ -172,8 +172,8 @@ onMounted(refresh)
         <pre>{{ receiptDetails }}</pre>
       </JobDisclosure>
       <LoadingSkeleton v-if="!historyLoaded && loading" variant="table" :rows="3" label="正在读取请求记录" />
-      <div v-else-if="historyLoaded" class="receipt-result">
-        <div class="table-scroll receipts" tabindex="0" role="region" aria-label="请求回执列表" :aria-busy="loading">
+      <div v-else-if="historyLoaded" class="receipt-result scroll-frame">
+        <div v-scroll-edges.frame class="table-scroll receipts" tabindex="0" role="region" aria-label="请求回执列表" :aria-busy="loading">
           <Table class="spec-table">
             <TableCaption class="sr-only">
               本机请求及保存回执
@@ -190,14 +190,15 @@ onMounted(refresh)
               <TableRow v-for="record in records" :key="record.requestId">
                 <TableHead scope="row">
                   {{ record.kind === 'mutation' ? '保存操作' : (record.kind ?? '本机操作') }}
-                  <small class="path-text">{{ record.requestId }}</small>
+                  <small class="path-text receipt-id" :title="record.requestId">{{ record.requestId }}</small>
                 </TableHead>
                 <TableCell><Badge variant="secondary">{{ jobStatusLabels[record.status ?? ''] ?? record.status ?? '已记录' }}</Badge></TableCell>
                 <TableCell v-if="dated">{{ dateLabel(record.updatedAt ?? record.createdAt ?? null) }}</TableCell>
-                <TableCell>
+                <TableCell class="receipt-actions">
                   <Button
                     type="button"
                     variant="ghost"
+                    size="sm"
                     :aria-disabled="loading"
                     @click="inspect(record.requestId)"
                   >
@@ -222,10 +223,28 @@ onMounted(refresh)
 button[aria-disabled='true'] {
   opacity: 0.65;
 }
+:global(.receipts-dialog) {
+  width: min(680px, calc(100% - 32px));
+}
 .receipts {
   max-height: 60vh;
   overflow: auto;
   margin-top: 12px;
+}
+.receipts :deep(:is(th, td)) {
+  padding: 8px 10px;
+}
+.receipt-id {
+  max-width: 148px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.receipt-actions {
+  white-space: nowrap;
+}
+.receipt-actions :deep([data-slot='button']) {
+  padding-inline: 8px;
 }
 .receipt-result {
   position: relative;

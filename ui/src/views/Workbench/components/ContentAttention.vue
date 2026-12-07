@@ -108,13 +108,14 @@ function location(item: ReminderItem, questionId?: string) {
       </TabsList>
       <TabsContent v-for="group in counts" :key="group.id" :value="group.id" class="min-w-0">
         <p v-if="refreshing" class="muted px-4 py-3" aria-hidden="true">{{ readyStatus }}</p>
-        <div
-          v-if="items.length"
-          class="table-scroll attention-table"
-          tabindex="0"
-          role="region"
-          :aria-label="selectedLabel + '事项'"
-        >
+        <div v-if="items.length" class="scroll-frame">
+          <div
+            v-scroll-edges.frame
+            class="table-scroll attention-table"
+            tabindex="0"
+            role="region"
+            :aria-label="selectedLabel + '事项'"
+          >
           <Table class="spec-table">
             <TableCaption class="sr-only">{{ selectedLabel }}事项</TableCaption>
             <TableHeader>
@@ -172,6 +173,7 @@ function location(item: ReminderItem, questionId?: string) {
               </TableRow>
             </TableBody>
           </Table>
+          </div>
         </div>
         <p v-if="!refreshing && preview && items.length < preview.specTotal" class="muted px-4 py-2">
           已显示 {{ items.length }} / {{ preview.specTotal }} 个 Spec

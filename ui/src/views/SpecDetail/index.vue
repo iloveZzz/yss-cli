@@ -3,6 +3,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Alert } from '@/components/ui/alert'
 import { Checkbox } from '@/components/ui/checkbox'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+const summaryCollapsed = shallowRef(false)
 import { useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -371,7 +372,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <span v-if="!spec.record.active">已停用</span>
             <span v-if="dirty" class="warning-text">有未保存修改</span>
           </div>
-          <p class="spec-origin">
+          <p v-if="!summaryCollapsed" class="spec-origin">
             <RouterLink :to="`/projects/${spec.record.projectId}`">
               {{ project?.record.name ?? '未知工程' }}
             </RouterLink>
@@ -387,6 +388,16 @@ const pageActionsInToolbar = useDshPageActions(() => {
           </p>
         </div>
         <div class="inline-actions">
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            class="query-collapse-toggle"
+            :aria-expanded="!summaryCollapsed"
+            @click="summaryCollapsed = !summaryCollapsed"
+          >
+            {{ summaryCollapsed ? '展开概览' : '收起概览' }}
+          </Button>
           <DshSpecActions v-if="dshWorkbenchView" ref="dsh-actions" :key="spec.record.id" :spec-id="spec.record.id"
             :can-continue="canRequestDsh" :actions-in-toolbar="pageActionsInToolbar" />
           <template v-if="!pageActionsInToolbar">
@@ -397,7 +408,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           </template>
         </div>
       </div>
-      <ProgressSummary v-if="tab !== 'lifecycle' || !waitingForSharedGoal || progress?.goalVersion" :progress="progress" :target="progress?.goal?.target" :shared="sharedRound" />
+      <ProgressSummary v-if="!summaryCollapsed && (tab !== 'lifecycle' || !waitingForSharedGoal || progress?.goalVersion)" :progress="progress" :target="progress?.goal?.target" :shared="sharedRound" />
       <Alert v-if="snapshotError" role="alert" class="notice error">
         {{ snapshotError }}
         <span v-if="progress?.lastVerifiedAt">上次核实 {{ dateLabel(progress.lastVerifiedAt) }}。</span>
@@ -407,7 +418,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         {{ progress?.lastVerifiedAt ? `正在核对，暂显示上次核实结果（${dateLabel(progress.lastVerifiedAt)}）。` : '进度待核实。' }}
       </p>
       <Tabs :model-value="tab" :unmount-on-hide="false" @update:model-value="tab = String($event)">
-        <TabsList class="tabs" aria-label="Spec 内容" moving-indicator>
+        <TabsList v-scroll-edges class="tabs scroll-fade-x" aria-label="Spec 内容" moving-indicator>
           <TabsTrigger v-for="item in tabs" :key="item.id" :value="item.id">
             {{ item.label }}
           </TabsTrigger>

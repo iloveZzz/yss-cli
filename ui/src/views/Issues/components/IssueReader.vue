@@ -3,6 +3,7 @@ import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { computed, useTemplateRef, ref, watch } from 'vue'
 import { BookOpen, CodeXml, ExternalLink, FileText, TriangleAlert } from '@lucide/vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
+import ScrollToTopButton from '@/components/ScrollToTopButton.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -22,6 +23,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; restoreFocus: [event: Event]; retry: [] }>()
 
 const heading = useTemplateRef<InstanceType<typeof SheetTitle>>('heading')
+const readerScroll = useTemplateRef<HTMLElement>('readerScroll')
 const mode = ref('preview')
 const result = computed(() => props.reader?.result)
 const pending = computed(() => !!props.reader && !result.value && !props.reader.problem)
@@ -78,7 +80,7 @@ function retry() {
       @open-auto-focus="focusHeading"
       @close-auto-focus="emit('restoreFocus', $event)"
     >
-      <SheetHeader class="reader-heading">
+      <SheetHeader v-scroll-edges class="reader-heading scroll-fade-y">
         <p v-if="source && result" class="reader-location">
           {{ platformLabels[source.platform] }} · {{ sourceHost(source) }} · {{ source.slug }}
           <span>#{{ result.number }}</span>
@@ -99,7 +101,7 @@ function retry() {
         </template>
       </SheetHeader>
 
-      <div class="reader-scroll" role="region" aria-label="Issue 详情正文" :aria-busy="pending || reader?.busy" tabindex="0">
+      <div ref="readerScroll" v-scroll-edges class="reader-scroll workbench-scroll workbench-scroll-gutter scroll-fade-y" role="region" aria-label="Issue 详情正文" :aria-busy="pending || reader?.busy" tabindex="0">
         <LoadingSkeleton v-if="pending" variant="detail" :rows="5" label="正在读取 Issue 详情" />
         <LoadingIndicator v-if="result" :active="!!reader?.busy" label="正在核对 Issue" />
         <Alert v-if="reader?.problem" class="notice warning reader-problem" role="status">
@@ -148,6 +150,7 @@ function retry() {
             </Empty>
           </template>
         </section>
+        <ScrollToTopButton :target="readerScroll" local :threshold="360" label="回到顶部" />
       </div>
 
       <footer v-if="source && result" class="reader-footer">
