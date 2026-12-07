@@ -312,6 +312,22 @@ stateDiagram-v2
 - 本规格仅定义业务对象语义、权限与安全红线、状态机、跨端交互映射及可观察验收标准；受控原件存储目录结构、HTTP/RPC 接口路径与序列化字段细节由研发在技术设计阶段确定，不在本规格预设实现切片。
 - 本规格完成独立只读上下文正文审查并经用户正式确认「业务规格与验收」后，再进入 Wave 2 研发实现与端到端真机实测。
 
+## 2026-12-07 本机回环端到端实测结果（AC-01～AC-14）
+
+- **实测版本与环境**：`dsh@4ee40fa`（28 个文件实现提交，含 `team/sanitize.ts`、`bot-team-bridge.ts` 及四端 UI/CLI 改动）· macOS Apple 芯片（Darwin ARM64）· Node.js `v24.22.2` · 零外网隔离多仓 Git 夹具 + 真实本地回环 `team-serve` + 真实双工作台实例（成员 A/B 与未配置单机实例）+ 真实 DSH 只读/可办理会话 + 真实 Node CLI（`workbench-node/dist/cli.js`）与 Rust `yss` 二进制。
+- **静态检查与架构边界**：`workbench-node` `tsc --noEmit` 与 `check:arch`（100 文件 0 违规）通过；`ui` `vue-tsc --noEmit` 与 `vite build` 通过；Rust `cargo fmt --all -- --check` 与 `cargo build --bin yss` 通过。
+- **端到端验证结论（14/14 通过）**：
+  - `AC-01` / `AC-02`：验证团队步骤默认绑定、跨负责人（`assignee`）拦截（403）、`localOnly` 隔离禁报（403）、离线绑定草稿（`bindingId: null`）禁止启动写入与签发 Mandate（409）；验证同机开轮前置 `oldCandidates` 准确检出活跃非演练本机 Bot 交付并忽略 `localOnly`，以及开轮后登记重叠使 `step-1` 转 `ownershipPending` 且独立 `step-2` 仍可推进。
+  - `AC-03`：实测在途 `BotMandateService` 在子轮期间遇团队目标换版立即挂起（`suspendedCategory: 'team_goal_drifted'`、零后续子轮、候选与改动保留）；验证同 `specDigest` 显式重绑（`rebindTeamGoal`）放行、而 `specDigest` 变更/改派禁止重绑与续跑（409/403），且 `exitTeamToReadOnly` 保持 `teamBound` 禁止旁路单机验收（403）。
+  - `AC-04` / `AC-05`：验证含新建可执行脚本（`100755`）、修改与删除的无损 `.patch` 字节零改写，异机下载应用后树 OID 精确等于 `losslessTreeOid` 且 `100755` 权限完整保留；验证日志本机绝对路径自动相对化；验证历史旧摘要快照拒传 `.patch`；验证日志私钥（`private_key`）、补丁令牌（`glpat-`）Fail-Closed 拦阻不回显明文、`>4 MiB` 补丁 413 拒传不截断，以及切换仅报摘要时对 `originalRequired` 项输出缺原件警示。
+  - `AC-06` / `AC-07` / `AC-08`：验证 `origin` 权限隔离（无 `origin` 403 且摘要剥离）、跨项目探测 404、未关联已受理报告的孤儿原件对同项目 `origin` 成员仍返回 404、AC 级 `originalRequired` 粒度、撤销 `origin` 即时失效；验证本地暂存 `.patch` 被外部篡改后提交前 SHA-256 复检 Fail-Closed 转 `review`、同 `operationId` 替换 `deliveryArtifact` 返回 409；验证 Q8 签收分界、DSH 只读会话全量 403、DSH 可办理会话禁调团队 `decision`/`close`（403）、`delegatedBy` 账号禁读/禁传受控原件及禁签收（403）。
+  - `AC-09` / `AC-10` / `AC-11`：验证退回后一键只读起草修复（仅锁退回 AC 并带退回原因）、重新上送后 `AC-01` 保持 `passed`、`AC-02` 粘性保持 `returned` 且 `returnedHasNewEvidence: true` 直至新 `itemVersion` 显式签收、作废报告原件留史但禁作接力基线（409）；验证跨成员异机接力（无 `origin` 403、未改派 403、缺 `baselineHead` 409 零改原仓、改派同步后树 OID 逐字节一致、建立 B 的新 `bindingId` 且零继承 A 历史会话）；验证多仓独立 `deliveryArtifact` 共存与旧 `itemVersion` 签收 409 拦截。
+  - `AC-12` / `AC-13` / `AC-14`：验证 Electron 与 DSH 双入口总览 `attentionCount` 严格相等（`2 === 2`、「等待团队签收」归入进行中且 DSH 无签收按钮）、三档撤权与换号隔离；验证轮次取消后带有效 `bindingId` 记 `late`、无绑定草稿转 `review` 并经 `convertPendingToHistoricalObservation` 分配新 `operationId` 留史且原 `operationId` 不可变；验证 Node CLI（`team-show`/`team-pending`/`team-artifact`）与 Rust `yss workbench team artifact` 权限/摘要校验、`stalled` 态 503 `SERVICE_STALLED` 阻断团队写入及无团队配置单机零回退。
+- **0.1.36 DSH 插件候选包与零环境变量冷启动验收（2026-12-08）**：
+  - 候选产物：`dist/dsh-plugin-0.1.36-candidate/dsh-plugin-yss-workbench-0.1.36.tgz`（`58M`，SHA-256 `fbc447055557db9c3c150abcd893b7e938d57775e557729c81bac26ee3afc066`，`engines.dsh: "0.2.3-alpha.4"`）；随包 `yss`（Mach-O ARM64，`73M`，SHA-256 `1dba05236b873bd47e1ddd318979618190f514837651d393f2e5dedcb90aaa2a`）内嵌无符号链接 `workbench-runtime.tar.gz`（`46,682,514` bytes，SHA-256 `e03f5c05a1ea96cedea88f57fcb58b7ab2a26e729d5e1a3db53a67e815be3671`，含 Node `v24.22.2`、`workbench_lock.node` 与打包前端资源）。
+  - 零环境变量冷启动验证：在独立临时 `HOME` 下清除 `YSS_WORKBENCH_NODE_ROOT` / `YSS_DSH_NODE_RUNTIME_ROOT` / `YSS_DSH_CLI`，直接解包并执行 `package/bin/darwin-arm64/yss`，验证 `version --json`（`3.24.0` / `4ee40fa` working-tree）、`workbench team --help`（含 `artifact` 子命令）、随包 Node 冷解压初始化（`snapshot` `revision: 0`）、UI 首页 200、未鉴权 401、`/api/local-view/open` 会话换票、`/api/team/config`（200）、`/api/bots/overview`（200）、`/api/progress-pilot/local/:id`（404 路由就绪）与 `/api/team/deliveries/:id/rebind`（404 路由就绪）全部通过；未覆盖本机日常 `~/.dsh/profiles/desktop` 安装与日常数据目录。
+- **未覆盖边界说明**：上述验证均通过真实 HTTP/服务端/CLI 回环及解包冷启动执行，尚未在可见 Electron / DSH Desktop GUI 窗口中逐页人工点按交互抽检（待用户授权安装 `0.1.36` 后抽检）。
+
 ## 独立正文审查与修订记录（2026-12-07）
 
 - **审查方式**：独立只读子上下文（隔离前序访谈过程），对照 `spec-workflow.md`、5 份上游权威 Spec 及 `dsh@b9c0bcc` 现役 `workbench-node/src/team/` 源码执行全量三项检查。
