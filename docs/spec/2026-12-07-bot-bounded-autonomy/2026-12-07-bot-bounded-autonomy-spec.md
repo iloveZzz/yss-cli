@@ -323,6 +323,12 @@ stateDiagram-v2
 | **Electron 桌面候选视觉与点击验收** | 通过 | 以隔离 `--user-data-dir` 与 `--data-dir` 启动 `yss-workbench.app`，依次点击「工作台 → Bot 工作区 → 工程任务 → 交付详情」，控制台错误与未捕获异常为 0；核验 `Mandate 版本链`（`v1 · 待人工验收`、宿主 `pi`、`1 / 3 轮 · 17s / 240s`）、点击「查看原生输出」正常展示 `ALL_MATH_TESTS_PASSED`、`L0 只读 MR / CI 分诊` 正确渲染 `ilovezzz/create-yss-spec #23` 与 6 条 `信息不足待核实` 不可信只读卡片，展开「当前冻结差异 · 修改 · src/math.mjs」与「AC-01 · 通过」交互正常。 |
 | **仍未覆盖的外部条件** | 待补测 | ① 真实远端 GitLab 实例联网拉取（本机 `glab` 仅配置未启动的 `http://gitlab.localhost:8929`）；② 正式签名版 DSH 宿主在线模型调用与 DSH 插件桌面窗口点击验收（本机 `/Applications/DeepSeek Harness.app` 未通过正式 Apple OU 代码签名校验）。 |
 
+### 2026-12-07 随包 Node 合流与界面收尾（0.1.35）
+
+- **宿主执行与计量对称补齐：** 在 `pi-runtime.ts`、`bot-delivery.ts` 与 `bot-mandate.ts` 补齐 Pi 宿主对 Mandate 子轮的 `tokensUsed` 累计上报，以及 DSH 自动只读核对（`auto_review`）透传模型（`model`）与推理强度（`thinkingLevel`）。
+- **界面交互细节闭环：** 在 `DeliveryAutonomyPanel.vue` 补齐签发前锁定预览（`specDigest`、基线、验证命令/筛选参数/缓存）、验证凭证 `argv` / `filterTarget` / `worktreeDigestAfter` / 副作用拦截详情、`pendingQuestion` 原选项点击及 `out_of_spec` 原 Spec 跳转，并在 `ready_accept` 隐藏新建 Mandate 表单；在 `UnifiedQueuePanel.vue` 按工程规范键分组并增加「打开原任务」回链。
+- **随包插件升级与端到端复用：** 上述改动已并入内嵌 `workbench-node` 的 `0.1.35` 插件包（`dsh-plugin-yss-workbench-0.1.35.tgz`，SHA-256 `bcc28c35...`），并与 [《Spec 驱动的 Bot 工程协作》](../2026-12-06-bot-spec-delivery/2026-12-06-bot-spec-delivery-spec.md) 的无损冻结 `.patch` 取件及 GitHub Actions 联网 CI 核验联合验证通过；真实远端 GitLab 实例与 Apple OU 签名 DSH Desktop 仍按本表条件后续跟踪。
+
 ## 交付范围与下游衔接
 
 - 本规格聚焦业务规则、对象约束、状态异常与可观察验收；物理存储结构、进程间协议接口、验证器沙箱底层封装及轮询调度实现由研发在技术设计阶段确定，不在本规格预设实现切片。

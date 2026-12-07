@@ -113,6 +113,7 @@
 | 跨小版本已授权会话（`healthy`，含未知附加字段） | 允许（忽略未知字段） | 允许（既有契约） | 对端声明能力位则允许；无则拒绝 | 仅当双向安全约束均满足且无未知强制安全字段时允许 | 缺能力位报“需升级对应组件”；未知或缺失强制安全约束 Fail-Closed 拒绝，文件零修改 | FR-01, FR-02 |
 | 任意已授权本地/可编辑会话（`stalled`） | 允许既有权限内只读、诊断与内存态视图重开（CLI 只读照常） | 允许（优先停进程并阻断新调度；落账受阻则明确提示待重启核对） | 拒绝新发起 | 全部拒绝（含新写入、新派发、草稿落盘、CLI 写入；严禁 CLI 回退离线写） | 返回明确“异步 I/O 停滞”错误与手动重启指引；前端保留未保存草稿在本地编辑态 | FR-03, FR-04 |
 | DSH 只读视图会话（`healthy` / `stalled` / 跨版本） | 仅允许既有白名单只读视图；`stalled` 时通过白名单状态获知停滞，不放开完整系统诊断 | 拒绝（非可编辑会话） | 仅允许只读类新能力（有能力位且健康时） | 始终拒绝 | 返回“仅供查阅”拒绝，权限绝不因跨版本或 `stalled` 放大 | FR-02, FR-04, FR-10 |
+| DSH 已核实可办理视图会话（个人本机 Bot 交付） | 允许授权范围内的读写视图与总览核对；`stalled` 时同本地可编辑会话受阻断保护 | 允许（仅限该视图授权的在途作业/交付止损） | 对端声明能力位且健康时允许 | 仅限个人本机单人 Bot 交付授权范围（团队共享轮次启用后，DSH/Bot 仅产冻结候选与上报证据，逐 AC 团队签收/退回统一收敛至 Electron/浏览器） | 遵循双向 Fail-Closed 与 `stalled` 阻断红线，不因 DSH 入口放大权限 | FR-02, FR-04, FR-10 |
 | 任意已授权会话（`unverifiable`） | 允许（同时展示“状态暂无法核验”告警） | 允许 | 按能力位与既有权限允许 | 按既有权限允许（不阻断，不触发目录接管） | 仅按既有业务规则拒绝，持续展示健康不可核验告警 | FR-03, FR-04 |
 | 未认证 / 来源不匹配 / 会话过期 | 拒绝 | 拒绝 | 拒绝 | 拒绝 | 保持既有 401 / 403 拒绝行为 | FR-10 |
 
@@ -214,3 +215,9 @@ stateDiagram-v2
 | --- | --- | --- | --- |
 | 业务与运行时规格及验收 | FR-01～FR-10、AC-01～AC-11；明确排除 D-01～D-03 | `docs/spec/2026-12-07-workbench-node-architecture-foundation/2026-12-07-workbench-node-architecture-foundation-spec.md`（已审查 `ready`，2026-12-07 工作树） | 待用户确认 |
 | 原型与交互说明（按需） | 纯运行时与底层架构规格，无需独立 UI 原型 | 不适用 | 不适用（Q8 已确认） |
+
+### 2026-12-07 分层拆解与校验进展
+
+- 已完成 Bot 域 4 个巨型服务端文件（`dsh-acp.ts`、`local-bot-rounds.ts`、`bot-delivery.ts`、`bot-mandate.ts`）的职责拆解，析出 `dsh-acp-edit-server.ts`、`local-bot-prompt.ts`、`local-bot-trace.ts`、`bot-delivery-types.ts`、`bot-delivery-prompt.ts`、`bot-mandate-types.ts`、`bot-mandate-executors.ts` 7 个独立模块并保持对外导出向后兼容。
+- 同步在 `workbench-node` 通过 `pnpm --dir workbench-node run build` 与 `pnpm --dir workbench-node run check:arch`（91 个源码文件，0 违例）。
+- 明确区分 DSH 会话两档权限边界：「DSH 只读视图会话」严守只读白名单；「DSH 已核实可办理视图会话」仅在个人本机 Bot 交付场景下与 Electron 保持同权办理，后续开启团队共享轮次时，DSH/Bot 仅产出冻结候选与验证证据，逐 AC 团队签收/退回统一收敛至 Electron/浏览器。
