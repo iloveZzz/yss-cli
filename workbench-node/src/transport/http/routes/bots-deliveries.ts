@@ -78,12 +78,18 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
     if (revision !== ctx.store.revision()) ctx.bus.emit('delivery')
     return result
   }))
+  app.get('/api/bots/deliveries/:id/frozen/:version/patch', (request, response) => {
+    const requirePassed = request.query.requirePassed === '1'
+    const payload = ctx.delivery.frozenPatch(request.params.id, request.params.version, { requirePassed })
+    if (request.query.raw === '1') {
+      response.type('text/plain; charset=utf-8').send(payload.patch)
+      return
+    }
+    response.json(payload)
+  })
   app.get('/api/bots/deliveries/:id/frozen/:version', (request, response) => {
     const requirePassed = request.query.requirePassed === '1'
     response.json(ctx.delivery.frozen(request.params.id, request.params.version, { requirePassed }))
-  })
-  app.get('/api/bots/deliveries/:id/acceptance-requests', (request, response) => {
-    response.json(ctx.delivery.readAcceptanceRequests(request.params.id, entry(request)))
   })
   app.post('/api/bots/deliveries/:id/acceptance-requests', (request, response) => {
     response.json(ctx.delivery.prepareAcceptance(request.params.id, request.body, entry(request)))
@@ -150,7 +156,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
 
   app.get('/api/bots/deliveries/:id', (request, response) => {
     const specId = typeof request.query.specId === 'string' && request.query.specId ? request.query.specId : undefined
-    response.json(ctx.delivery.get(request.params.id, specId))
+    response.json(ctx.delivery.get(request.params.id, specId, entry(request)))
   })
   app.post('/api/bots/deliveries/:id', ctx.localRead(async (request) => {
     const revision = ctx.store.revision()

@@ -12,10 +12,12 @@ import {
   type DeliveryAcceptanceItem,
   type FrozenBasisRef,
 } from './bot-delivery-evidence.js'
+import { verifyGitHubCiRun } from './bot-delivery-github-ci.js'
 import { verifyGitLabCiJob } from './bot-delivery-gitlab-ci.js'
 import { mergeRequestSources } from './repository-sources.js'
 import {
   candidateProjectDirectory,
+  captureLosslessFrozenArtifacts,
   inspectCandidateAudit,
   inspectCandidateChanges,
   pinProjectCheckout,
@@ -35,364 +37,78 @@ import {
   startEditServer,
   type EditServerHandle,
 } from './dsh-acp.js'
+import { findLatestPiSessionFile, probePi, runPiRpcPrompt } from './pi-runtime.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from './history.js'
 import { digest as digestSchema, identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 import { getRoot, Workbench } from './workbench.js'
 
-export const DELIVERY_TASK_KIND = 'botDelivery'
-export const DELIVERY_CANDIDATE_KIND = 'botDeliveryCandidate'
-export const DELIVERY_FROZEN_KIND = 'botDeliveryFrozen'
-export const DELIVERY_SESSION_KIND = 'botDeliverySession'
-export const DELIVERY_REQUEST_KIND = 'deliveryRequest'
-export const DELIVERY_MAX_ROUNDS = 48
-const ACCEPTANCE_REQUEST_KIND = 'botDeliveryAcceptanceRequest'
+import { buildRoundPrompt } from './bot-delivery-prompt.js'
+import {
+  ACCEPTANCE_REQUEST_KIND,
+  acceptanceFields,
+  asDeliveryTask,
+  assertPlatformSupported,
+  candidateBranch,
+  candidatePath,
+  commandSchema,
+  createSchema,
+  currentOperator,
+  currentScope,
+  DELIVERY_CANDIDATE_KIND,
+  DELIVERY_FROZEN_KIND,
+  DELIVERY_MAX_ROUNDS,
+  DELIVERY_REQUEST_KIND,
+  DELIVERY_SESSION_KIND,
+  DELIVERY_TASK_KIND,
+  draftSchema,
+  receiptMatches,
+  roundInputSchema,
+  sessionKey,
+  sessionsDirForRound,
+  targetSchema,
+  toBotCheckout,
+  type AcceptanceEntry,
+  type AcceptanceFields,
+  type AcceptanceRequest,
+  type DeliveryScope,
+  type DeliveryStatus,
+  type InFlightRun,
+  type ResolvedTarget,
+  type StoredAttempt,
+  type StoredDeliveryTask,
+  type StoredEvidence,
+  type StoredFrozenChange,
+  type StoredFrozenRef,
+  type StoredFrozenSnapshot,
+  type StoredReceipt,
+  type StoredReview,
+} from './bot-delivery-types.js'
+export {
+  asDeliveryTask,
+  DELIVERY_CANDIDATE_KIND,
+  DELIVERY_FROZEN_KIND,
+  DELIVERY_MAX_ROUNDS,
+  DELIVERY_REQUEST_KIND,
+  DELIVERY_SESSION_KIND,
+  DELIVERY_TASK_KIND,
+  type AcceptanceEntry,
+  type DeliveryScope,
+  type ResolvedTarget,
+  type StoredDeliveryTask,
+  type StoredFrozenChange,
+  type StoredFrozenRef,
+  type StoredFrozenSnapshot,
+} from './bot-delivery-types.js'
 
-const targetSchema = z.object({
-  projectId: identifier,
-  assistantId: identifier,
-  base: z.string().max(512).nullable(),
-  paths: z.array(z.string().max(512)).max(64),
-}).strict()
-
-const draftSchema = z.object({
-  goal: z.string().min(1).max(8 * 1024),
-  deliverable: z.string().min(1).max(8 * 1024),
-  items: z.array(z.string().min(1).max(256)).max(MAX_ACCEPTANCE_ITEMS),
-  implement: targetSchema,
-  review: targetSchema.nullable(),
-  reviewQuestion: z.string().max(8 * 1024).nullable(),
-}).strict()
-
-const roundInputSchema = z.object({
-  role: z.enum(['implement', 'review']),
-  edit: z.boolean(),
-  includeSpec: z.boolean(),
-  note: z.string().max(16 * 1024),
-  materials: z.array(z.string().max(16 * 1024)).max(32),
-}).strict()
-
-const evidenceInputSchema = z.object({
-  itemId: z.string().min(1).max(128),
-  jobId: opaqueId,
-  outcome: z.enum(['passed', 'failed', 'notRun', 'unverified']),
-  method: z.string().min(1).max(2048),
-  environment: z.string().min(1).max(2048),
-  observation: z.string().min(1).max(8 * 1024),
-}).strict()
-
-const basisInputOptionalSchema = z.object({
-  kind: z.enum(['commandOutput', 'ciResult', 'manualObservation']),
-  reference: z.string().nullable().optional(),
-  text: z.string(),
-}).strict()
-
-const createSchema = z.object({
-  specId: opaqueId,
-  specVersion: z.string().min(1).max(256),
-  draft: draftSchema,
-}).strict()
-
-const acceptanceFields = z.object({
-  requestId: opaqueId,
-  specId: opaqueId,
-  frozenId: opaqueId,
-  passed: z.boolean(),
-  reason: z.string().trim().min(1).max(8 * 1024),
-})
-type AcceptanceFields = z.infer<typeof acceptanceFields>
-export type AcceptanceEntry = 'workbench' | 'dsh'
-type AcceptanceRequest = AcceptanceFields & {
-  deliveryId: string
-  entry: AcceptanceEntry
-  revision: number
-  specVersion: string
-  createdAt: string
-  state: 'prepared' | 'pending' | 'failed'
-  failure?: string
-}
-
-const commandSchema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('revise'), version: z.int().nonnegative(), draft: draftSchema }).strict(),
-  z.object({ action: z.literal('workspace'), version: z.int().nonnegative() }).strict(),
-  z.object({
-    action: z.literal('prepare'),
-    version: z.int().nonnegative(),
-    requestId: opaqueId,
-    input: roundInputSchema,
-  }).strict(),
-  z.object({
-    action: z.literal('freeze'),
-    version: z.int().nonnegative(),
-    manualBasis: z.string().max(16 * 1024).nullable().optional(),
-  }).strict(),
-  z.object({
-    action: z.literal('evidence'),
-    version: z.int().nonnegative(),
-    frozenId: opaqueId,
-    input: evidenceInputSchema,
-    basis: basisInputOptionalSchema.nullable().optional(),
-  }).strict(),
-  z.object({
-    action: z.literal('attachEvidence'),
-    version: z.int().nonnegative(),
-    evidenceId: opaqueId,
-    basis: basisInputOptionalSchema,
-  }).strict(),
-  z.object({
-    action: z.literal('verifyGitlabCi'),
-    version: z.int().nonnegative(),
-    frozenId: opaqueId,
-    itemId: z.string().min(1).max(128),
-    jobId: opaqueId,
-    gitlabJobRef: z.string().min(1).max(2048),
-    method: z.string().max(2048).optional(),
-    environment: z.string().max(2048).optional(),
-    observation: z.string().max(8 * 1024).optional(),
-  }).strict(),
-  z.object({
-    action: z.literal('review'),
-    version: z.int().nonnegative(),
-    frozenId: opaqueId,
-    jobId: opaqueId,
-    clear: z.boolean(),
-    basis: z.string().min(1).max(16 * 1024),
-  }).strict(),
-  acceptanceFields.extend({ action: z.literal('decide'), version: z.int().nonnegative() }).strict(),
-  z.object({ action: z.literal('cancel'), version: z.int().nonnegative() }).strict(),
-])
-
-type DeliveryStatus =
-  | 'draft'
-  | 'review'
-  | 'running'
-  | 'admissionPending'
-  | 'stopPending'
-  | 'canceling'
-  | 'canceled'
-  | 'passed'
-  | 'returned'
-
-export interface ResolvedTarget {
-  projectId: string
-  assistantId: string
-  assistantName: string
-  model: { provider: string, id: string } | null
-  thinkingLevel: string | null
-  instruction: string
-  checkout: PinnedCheckout
-  base: string | null
-  paths: string[]
-  effectiveConfigDigest?: string
-  permissionLimit?: 'readOnly' | 'requestEdit'
-  folderMode?: 'default' | 'selected' | 'blocked'
-  allowedFolders?: string[]
-}
-
-export interface DeliveryScope {
-  revision: number
-  candidateKey: string
-  draft: z.infer<typeof draftSchema>
-  items: DeliveryAcceptanceItem[]
-  implement: ResolvedTarget
-  review: ResolvedTarget | null
-}
-
-interface StoredAttempt {
-  id: string
-  requestId: string
-  revision: number
-  input: z.infer<typeof roundInputSchema>
-  previewDigest: string
-  runtimeIdentity: string
-  model: { provider: string, id: string } | null
-  thinkingLevel: string | null
-  prompt: string
-  frozenId: string | null
-  readable: boolean
-  withdrawn: boolean
-  stopRequested: boolean
-  settledLocallyAt: string | null
-  jobId: string | null
-  createdAt: string
-}
-
-export interface StoredFrozenRef {
-  id: string
-  digest: string
-  revision: number
-  createdAt: string
-  anchor: string | null
-}
-
-export interface StoredFrozenChange {
-  path: string
-  before: string | null
-  after: string | null
-  jobId: string | null
-  beforeDescriptor: { mode: number } | null
-  afterDescriptor: { mode: number } | null
-}
-
-export interface StoredFrozenSnapshot {
-  [key: string]: unknown
-  version: StoredFrozenRef
-  deliveryId: string
-  baseline: string
-  checkout: Record<string, unknown>
-  expectedArtifactPaths?: string[]
-  manualBasis: string | null
-  changes: StoredFrozenChange[]
-  worktreeDigest?: string
-  diffText?: string
-}
-
-interface StoredEvidence {
-  id: string
-  revision: number
-  frozenId: string
-  input: z.infer<typeof evidenceInputSchema>
-  checkout: Record<string, unknown>
-  operator: string
-  createdAt: string
-  basisKind: 'commandOutput' | 'ciResult' | 'manualObservation' | null
-}
-
-interface StoredReview {
-  id: string
-  revision: number
-  frozenId: string
-  jobId: string
-  clear: boolean
-  basis: string
-  operator: string
-  createdAt: string
-}
-
-interface StoredReceipt {
-  requestId: string
-  source: Record<string, unknown>
-  frozen: StoredFrozenRef
-  items: string[]
-  evidenceIds: string[]
-  jobIds: string[]
-  passed: boolean
-  reason: string
-  operator: string
-  createdAt: string
-}
-
-function receiptMatches(receipt: StoredReceipt, request: AcceptanceRequest): boolean {
-  return receipt.requestId === request.requestId && receipt.source.specId === request.specId
-    && receipt.source.version === request.specVersion && receipt.frozen.id === request.frozenId
-    && receipt.frozen.revision === request.revision && receipt.passed === request.passed
-    && receipt.reason === request.reason
-}
-
-export interface StoredDeliveryTask {
-  [key: string]: unknown
-  id: string
-  version: number
-  status: DeliveryStatus
-  source: Record<string, unknown> & { specId: string, title: string, version: string }
-  createdAt: string
-  updatedAt: string
-  blocked: string | null
-  scopes: DeliveryScope[]
-  attempts: StoredAttempt[]
-  freezes: StoredFrozenRef[]
-  evidences: StoredEvidence[]
-  reviews: StoredReview[]
-  receipts: StoredReceipt[]
-}
-
-interface InFlightRun {
-  deliveryId: string
-  jobId: string
-  controller: AbortController
-  done: Promise<void>
-}
-
-function currentOperator(): string {
-  const uid = typeof process.geteuid === 'function' ? process.geteuid() : 'user'
-  return `本机操作者 (${uid})`
-}
-
-function assertPlatformSupported(): void {
-  if (process.platform !== 'darwin' || process.arch !== 'arm64') {
-    throw new WorkbenchError(
-      'UNSUPPORTED_PLATFORM',
-      'Bot 工程交付隔离执行当前仅支持 macOS Apple Silicon。',
-      501,
-    )
-  }
-}
-
-function toBotCheckout(project: ModelRow, pinned: PinnedCheckout) {
-  return {
-    projectId: pinned.projectId,
-    name: String(project.name ?? pinned.projectId),
-    path: pinned.rootPath,
-    branch: pinned.expectedBranch,
-    head: pinned.expectedHead,
-    digest: pinned.gitBaseline.indexDigest,
-  }
-}
-
-export function asDeliveryTask(raw: ModelRow | null): StoredDeliveryTask | null {
-  if (!raw || typeof raw.id !== 'string' || typeof raw.version !== 'number' || typeof raw.status !== 'string' || !Array.isArray(raw.scopes)) {
-    return null
-  }
-  const source = raw.source as (Record<string, unknown> & { specId: string, title: string, version: string }) | undefined
-  if (!source || typeof source.specId !== 'string') return null
-  return {
-    id: raw.id,
-    version: raw.version,
-    status: raw.status as DeliveryStatus,
-    source,
-    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : '',
-    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
-    blocked: typeof raw.blocked === 'string' ? raw.blocked : null,
-    scopes: raw.scopes as DeliveryScope[],
-    attempts: Array.isArray(raw.attempts) ? (raw.attempts as StoredAttempt[]) : [],
-    freezes: Array.isArray(raw.freezes) ? (raw.freezes as StoredFrozenRef[]) : [],
-    evidences: Array.isArray(raw.evidences) ? (raw.evidences as StoredEvidence[]) : [],
-    reviews: Array.isArray(raw.reviews) ? (raw.reviews as StoredReview[]) : [],
-    receipts: Array.isArray(raw.receipts) ? (raw.receipts as StoredReceipt[]) : [],
-  }
-}
-
-function currentScope(task: StoredDeliveryTask): DeliveryScope {
-  const scope = task.scopes[task.scopes.length - 1]
-  if (!scope) throw new WorkbenchError('RECOVERY_REQUIRED', '交付任务缺少作用域定义。', 409)
-  return scope
-}
-
-function candidateBranch(key: string): string {
-  return `yss/bot-${key}`
-}
-
-function candidatePath(dataDir: string, key: string): string {
-  return join(dataDir, WORKTREES_DIR, key)
-}
-
-function sessionKey(deliveryId: string, revision: number, role: 'implement' | 'review'): string {
-  return `${deliveryId}:${revision}:${role}`
-}
-
-function sessionsDirForRound(dataDir: string, deliveryId: string, revision: number, role: 'implement' | 'review'): string {
-  return join(dataDir, 'bot-delivery-sessions', `${deliveryId}-r${revision}-${role}`)
-}
-
-/**
- * Coordinates isolated Spec-driven Bot Engineering Delivery on workbench-node (`macOS arm64` + DSH ACP).
- */
 export class BotDeliveryService {
   private readonly activeRuns = new Map<string, InFlightRun>()
-  private readonly accepting = new Set<string>()
+  private readonly dispatching = new Map<string, string>()
+  private readonly canceling = new Set<string>()
+  private readonly accepting = new Map<string, string>()
+  private readonly preparingWorkspaces = new Set<string>()
   private closing = false
   private mandateOccupancyChecker?: (deliveryId: string) => boolean
-  private acceptanceReviewChecker?: (deliveryId: string, frozenId: string) => boolean
   private projectWriteClaimAcquirer?: (
     rootPath: string,
     title: string,
@@ -405,10 +121,6 @@ export class BotDeliveryService {
 
   setMandateOccupancyChecker(checker: (deliveryId: string) => boolean): void {
     this.mandateOccupancyChecker = checker
-  }
-
-  setAcceptanceReviewChecker(checker: (deliveryId: string, frozenId: string) => boolean): void {
-    this.acceptanceReviewChecker = checker
   }
 
   setProjectWriteClaimAcquirer(
@@ -510,16 +222,24 @@ export class BotDeliveryService {
 
     const now = new Date().toISOString()
     const frozenId = newId()
-    const changes: StoredFrozenChange[] = diff.files.map(f => ({
-      path: f.path,
-      before: f.kind === 'added' ? null : diff.baseHead,
-      after: f.kind === 'removed' ? null : (f.afterDigest ?? 'modified'),
-      jobId: params.mandateId,
-      beforeDescriptor: f.kind === 'added' ? null : { mode: f.beforeMode ?? 0o100644 },
-      afterDescriptor: f.kind === 'removed' ? null : { mode: f.afterMode ?? 0o100644 },
-    }))
+    const fullFiles = diff.allFiles ?? diff.files
+    const lossless = await captureLosslessFrozenArtifacts(candidate, fullFiles)
+    const changes: StoredFrozenChange[] = fullFiles.map((f) => {
+      const blob = lossless.fileBlobs.get(f.path)
+      return {
+        path: f.path,
+        ...(f.previousPath ? { previousPath: f.previousPath } : {}),
+        before: f.kind === 'added' ? null : diff.baseHead,
+        after: f.kind === 'removed' ? null : (f.afterDigest ?? 'modified'),
+        afterBlobSha256: f.kind === 'removed' ? null : (blob?.sha256 ?? null),
+        afterByteLength: f.kind === 'removed' ? null : (blob?.size ?? null),
+        jobId: params.mandateId,
+        beforeDescriptor: f.kind === 'added' ? null : { mode: f.beforeMode ?? 0o100644 },
+        afterDescriptor: f.kind === 'removed' ? null : { mode: f.afterMode ?? 0o100644 },
+      }
+    })
     const manualBasis = `Mandate ${params.mandateId} (v${params.mandateRevision}) 自动冻结`
-    const frozenDigest = sha256(JSON.stringify([candidate.baseHead, changes, diff.diff, manualBasis]))
+    const frozenDigest = sha256(JSON.stringify([candidate.baseHead, lossless.losslessTreeOid, changes, diff.diff, manualBasis]))
     const project = this.workbench.project(scope.implement.projectId)
     const checkout = toBotCheckout(project, scope.implement.checkout)
     const version: StoredFrozenRef = {
@@ -533,18 +253,22 @@ export class BotDeliveryService {
       version,
       deliveryId: task.id,
       baseline: candidate.baseHead,
+      prefix: candidate.prefix,
       checkout,
       expectedArtifactPaths: [...params.expectedArtifactPaths],
       manualBasis,
       changes,
       worktreeDigest: audit.worktreeDigest,
+      losslessTreeOid: lossless.losslessTreeOid,
+      patchBlobSha256: lossless.patchBlobSha256,
+      patchByteLength: lossless.patchByteLength,
       diffText: diff.diff,
     }
 
     const records: Array<{ kind: string, id: string, payload: ModelRow | null }> = [
       { kind: DELIVERY_FROZEN_KIND, id: frozenId, payload: snapshot as ModelRow },
     ]
-    const blobs: Array<{ sha256: string, bytes: Uint8Array }> = []
+    const blobs: Array<{ sha256: string, bytes: Uint8Array }> = [...lossless.blobs]
     const evidenceIds: string[] = []
 
     // Attach passing native verifier credentials to all selected acceptance items (FR-09.2).
@@ -674,7 +398,7 @@ export class BotDeliveryService {
                 ? '仅有旧版凭证' : '尚未执行'
       missing.push({ id: item.id, reason })
     }
-    const reviewRequired = Boolean(scope.review || this.acceptanceReviewChecker?.(task.id, frozen.id))
+    const reviewRequired = Boolean(scope.review)
     const review = task.reviews.findLast(row => row.revision === scope.revision && row.frozenId === frozen.id)
     const reviewClear = Boolean(review?.clear && this.hasReport(review.jobId))
     if (reviewClear && review && review.createdAt > readyAt) readyAt = review.createdAt
@@ -698,11 +422,13 @@ export class BotDeliveryService {
   prepareAcceptance(id: string, body: unknown, entry: AcceptanceEntry) {
     assertPlatformSupported()
     const task = this.loadTask(id)
+    const scope = currentScope(task)
+    this.assertProjectReadable(scope.implement.projectId)
     const fields = acceptanceFields.strict().parse(body)
     if (task.source.specId !== fields.specId) {
       throw new WorkbenchError('INVALID_INPUT', '验收请求中的 Spec 与原任务不匹配。')
     }
-    const frozen = task.freezes.findLast(row => row.revision === currentScope(task).revision)
+    const frozen = task.freezes.findLast(row => row.revision === scope.revision)
     if (frozen?.id !== fields.frozenId || !this.store.hasExtension(DELIVERY_FROZEN_KIND, frozen.id)) {
       throw new WorkbenchError('CONFLICT', '冻结候选已更新或不可访问，请重新读取原任务。', 409)
     }
@@ -712,6 +438,15 @@ export class BotDeliveryService {
         throw new WorkbenchError('CONFLICT', '验收请求已绑定到其他办理记录。', 409)
       }
       return existing
+    }
+    if (!['draft', 'review'].includes(task.status) || task.blocked || this.mandateOccupancyChecker?.(task.id)) {
+      throw new WorkbenchError('CONFLICT', '原任务当前无法办理验收，请先核对在途步骤或阻塞。', 409)
+    }
+    if (task.receipts.some(receipt => receipt.frozen.id === frozen.id)) {
+      throw new WorkbenchError('CONFLICT', '该冻结候选已有生效验收回执。', 409)
+    }
+    if (this.acceptanceRequests(task, entry).some(request => request.frozenId === frozen.id && request.state !== 'failed')) {
+      throw new WorkbenchError('CONFLICT', '该候选有一条本入口验收请求尚待核对。', 409)
     }
     const request: AcceptanceRequest = {
       ...fields, deliveryId: task.id, entry, revision: frozen.revision,
@@ -725,20 +460,18 @@ export class BotDeliveryService {
     return (this.store.extensionRows(ACCEPTANCE_REQUEST_KIND, '$.deliveryId', task.id) as AcceptanceRequest[])
       .filter(request => request.entry === entry && request.specId === task.source.specId)
       .filter(request => !task.receipts.some(receipt => receiptMatches(receipt, request)))
-      .map(({ entry: _entry, ...request }) => request)
+      .map(({ entry: _entry, ...request }): Omit<AcceptanceRequest, 'entry'> => {
+        if (request.state === 'prepared' && task.receipts.some(receipt => receipt.frozen.id === request.frozenId)) {
+          return { ...request, state: 'failed', failure: '原决定尚未提交，该候选已有生效验收回执。' }
+        }
+        return request
+      })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-  }
-
-  readAcceptanceRequests(id: string, entry: AcceptanceEntry) {
-    const task = this.loadTask(id)
-    if (this.workbench.project(currentScope(task).implement.projectId).active !== true) {
-      throw new WorkbenchError('NOT_FOUND', '原任务关联的工程已不可访问。', 404)
-    }
-    return this.acceptanceRequests(task, entry)
   }
 
   private async decide(id: string, cmd: AcceptanceFields & { version: number }, entry: AcceptanceEntry) {
     const task = this.loadTask(id)
+    this.assertProjectReadable(currentScope(task).implement.projectId)
     const previous = task.receipts.find(receipt => receipt.requestId === cmd.requestId)
     if (previous) {
       if (previous.source.specId === cmd.specId && previous.frozen.id === cmd.frozenId
@@ -750,10 +483,13 @@ export class BotDeliveryService {
     if (!this.matchesAcceptance(request, task, cmd, entry) || request.state === 'failed') {
       throw new WorkbenchError('CONFLICT', '原验收请求不可再次提交，请回查其结果。', 409)
     }
-    if (this.accepting.has(task.id)) {
-      throw new WorkbenchError('CONCURRENT_CHANGE', '原任务已有验收请求正在核对。', 409)
+    const accepting = this.accepting.get(task.id)
+    if (accepting) {
+      const message = '原任务已有验收请求正在核对。'
+      if (accepting !== cmd.requestId) this.saveAcceptanceRequest({ ...request, state: 'failed', failure: message })
+      throw new WorkbenchError('CONCURRENT_CHANGE', message, 409)
     }
-    this.accepting.add(task.id)
+    this.accepting.set(task.id, cmd.requestId)
     try {
       this.saveAcceptanceRequest({ ...request, state: 'pending' })
       return await this.applyDecision(task, cmd)
@@ -770,6 +506,12 @@ export class BotDeliveryService {
     }
   }
 
+  private assertTaskVersion(task: StoredDeliveryTask) {
+    if (this.loadTask(task.id).version !== task.version) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '交付任务已被更新，请刷新当前状态后重试。', 409)
+    }
+  }
+
   private async applyDecision(task: StoredDeliveryTask, cmd: AcceptanceFields & { version: number }) {
     if (task.version !== cmd.version) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '交付任务已被更新，请刷新当前状态后重试。', 409)
@@ -781,6 +523,9 @@ export class BotDeliveryService {
     }
     if (!['draft', 'review'].includes(task.status) || task.blocked || this.mandateOccupancyChecker?.(task.id)) {
       throw new WorkbenchError('CONFLICT', '原任务当前无法办理验收，请先处理原任务的在途步骤或阻塞。', 409)
+    }
+    if (task.receipts.some(receipt => receipt.frozen.id === frozenRef.id)) {
+      throw new WorkbenchError('CONFLICT', '该冻结候选已有生效验收回执。', 409)
     }
     const currentEvidences = task.evidences.filter(e => e.revision === scope.revision && e.frozenId === frozenRef.id)
     if (cmd.passed) {
@@ -811,16 +556,27 @@ export class BotDeliveryService {
         throw new WorkbenchError('CONFLICT', '候选工作区在冻结后出现暂存区或越界文件变化，请重新冻结后再做决定。', 409)
       }
       const recomputed = sha256(
-        JSON.stringify([
-          candidate.baseHead,
-          snap.changes,
-          diff.diff,
-          snap.manualBasis ?? null,
-        ]),
+        JSON.stringify(
+          snap.losslessTreeOid
+            ? [
+                candidate.baseHead,
+                snap.losslessTreeOid,
+                snap.changes,
+                diff.diff,
+                snap.manualBasis ?? null,
+              ]
+            : [
+                candidate.baseHead,
+                snap.changes,
+                diff.diff,
+                snap.manualBasis ?? null,
+              ],
+        ),
       )
-      const liveByPath = new Map(diff.files.map(f => [f.path, f]))
+      const liveFiles = diff.allFiles ?? diff.files
+      const liveByPath = new Map(liveFiles.map(f => [f.path, f]))
       const manifestMatches =
-        snap.changes.length === diff.files.length &&
+        snap.changes.length === liveFiles.length &&
         snap.changes.every((c) => {
           const live = liveByPath.get(c.path)
           if (!live) return false
@@ -836,6 +592,7 @@ export class BotDeliveryService {
     if (this.loadTask(task.id).version !== task.version || this.mandateOccupancyChecker?.(task.id)) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '验收核对期间原任务已更新，请重新读取。', 409)
     }
+    this.assertProjectReadable(scope.implement.projectId)
     const jobIds = [...new Set(currentEvidences.map(e => e.input.jobId))]
     task.receipts.push({
       requestId: cmd.requestId,
@@ -860,6 +617,12 @@ export class BotDeliveryService {
     const task = asDeliveryTask(this.store.extensionById(DELIVERY_TASK_KIND, opaqueId.parse(id)))
     if (!task) throw new WorkbenchError('NOT_FOUND', 'Bot 交付任务不存在。', 404)
     return task
+  }
+
+  private assertProjectReadable(projectId: string) {
+    if (this.workbench.project(projectId).active !== true) {
+      throw new WorkbenchError('NOT_FOUND', '原任务关联的工程已不可访问。', 404)
+    }
   }
 
   private loadJob(jobId: string): ModelRow | null {
@@ -1049,6 +812,7 @@ export class BotDeliveryService {
       projectId: raw.projectId,
       assistantId: raw.assistantId,
       assistantName: String(settings.name ?? raw.assistantId),
+      runtimeHost: inspected.runtimeHost,
       model,
       thinkingLevel,
       instruction: typeof settings.instruction === 'string' ? settings.instruction : '',
@@ -1161,9 +925,8 @@ export class BotDeliveryService {
       : null
 
     const evidence = task.evidences
-      .filter(ev => ev.revision === scope.revision)
       .map((ev) => {
-        const ref = currentFreezes.find(f => f.id === ev.frozenId)
+        const ref = task.freezes.find(f => f.id === ev.frozenId && f.revision === ev.revision)
         const basisAvailable = ref
           ? isEvidenceBasisAvailable(this.store, ev.id, { id: ref.id, revision: ref.revision, digest: ref.digest })
           : false
@@ -1185,23 +948,21 @@ export class BotDeliveryService {
         }
       })
 
-    const reviews = task.reviews
-      .filter(r => r.revision === scope.revision)
-      .map((r) => {
-        const events = this.store.eventsThrough(r.jobId, 0, Number.MAX_SAFE_INTEGER)
-        let reportText = ''
-        for (const evt of events) {
-          if (evt.kind !== 'item/completed') continue
-          const item = evt.payload.item as Record<string, unknown> | undefined
-          if (typeof item?.text === 'string' && item.text.trim()) {
-            reportText = item.text.trim()
-          }
+    const reviews = task.reviews.map((r) => {
+      const events = this.store.eventsThrough(r.jobId, 0, Number.MAX_SAFE_INTEGER)
+      let reportText = ''
+      for (const evt of events) {
+        if (evt.kind !== 'item/completed') continue
+        const item = evt.payload.item as Record<string, unknown> | undefined
+        if (typeof item?.text === 'string' && item.text.trim()) {
+          reportText = item.text.trim()
         }
-        return {
-          ...r,
-          ...(reportText ? { reportExcerpt: reportText.slice(0, 8000) } : {}),
-        }
-      })
+      }
+      return {
+        ...r,
+        ...(reportText ? { reportExcerpt: reportText.slice(0, 8000) } : {}),
+      }
+    })
 
     return {
       id: task.id,
@@ -1237,7 +998,7 @@ export class BotDeliveryService {
       rounds: attempts,
       attempts,
       frozen: frozenDetail,
-      freezes: currentFreezes,
+      freezes: task.freezes,
       acceptanceBasis: latestFrozenRef && frozenDetail ? this.acceptanceBasis(task, latestFrozenRef) : null,
       evidence,
       reviews,
@@ -1274,18 +1035,18 @@ export class BotDeliveryService {
   }
 
   /** Fetch full view of an existing delivery task. */
-  get(id: string, specId?: string) {
+  get(id: string, specId?: string, entry?: AcceptanceEntry) {
     assertPlatformSupported()
-    return this.buildView(this.loadTask(id), specId)
+    const task = this.loadTask(id)
+    this.assertProjectReadable(currentScope(task).implement.projectId)
+    return { ...this.buildView(task, specId), ...(entry && { acceptanceRequests: this.acceptanceRequests(task, entry) }) }
   }
 
   /** Fetch frozen snapshot details for a specific frozen revision ID, with acceptance verification status (FR-07.2). */
   frozen(id: string, versionId: string, options: { requirePassed?: boolean } = {}) {
     assertPlatformSupported()
     const task = this.loadTask(id)
-    if (this.workbench.project(currentScope(task).implement.projectId).active !== true) {
-      throw new WorkbenchError('NOT_FOUND', '原任务关联的工程已不可访问。', 404)
-    }
+    this.assertProjectReadable(currentScope(task).implement.projectId)
     const vid = opaqueId.parse(versionId)
     if (!task.freezes.some(f => f.id === vid)) {
       throw new WorkbenchError('NOT_FOUND', '找不到指定的冻结版本。', 404)
@@ -1300,6 +1061,7 @@ export class BotDeliveryService {
     }
     return {
       ...snap,
+      lossless: Boolean(snap.patchBlobSha256),
       acceptance: {
         passed,
         receiptCount: matchingReceipts.length,
@@ -1308,10 +1070,39 @@ export class BotDeliveryService {
     }
   }
 
+  /** Export a lossless `git apply`-compatible patch for a frozen version (W0-3 / W1-1). */
+  frozenPatch(id: string, versionId: string, options: { requirePassed?: boolean } = {}) {
+    const snap = this.frozen(id, versionId, options) as StoredFrozenSnapshot & {
+      lossless: boolean
+      acceptance: { passed: boolean, receiptCount: number, latestReceipt: StoredReceipt | null }
+    }
+    let patch: string
+    let lossless = false
+    if (snap.patchBlobSha256) {
+      const bytes = this.store.readArtifactBlob(snap.patchBlobSha256, snap.patchByteLength ?? undefined)
+      patch = Buffer.from(bytes).toString('utf8')
+      lossless = true
+    } else {
+      patch = typeof snap.diffText === 'string' ? snap.diffText : ''
+    }
+    return {
+      deliveryId: snap.deliveryId,
+      version: snap.version,
+      baseline: snap.baseline,
+      prefix: snap.prefix ?? '',
+      lossless,
+      losslessTreeOid: snap.losslessTreeOid ?? null,
+      patch,
+      byteLength: Buffer.byteLength(patch, 'utf8'),
+      acceptance: snap.acceptance,
+    }
+  }
+
   /** Fetch detailed evidence text and basis metadata. */
   evidence(id: string, evidenceId: string) {
     assertPlatformSupported()
     const task = this.loadTask(id)
+    this.assertProjectReadable(currentScope(task).implement.projectId)
     const eid = opaqueId.parse(evidenceId)
     const row = task.evidences.find(e => e.id === eid)
     if (!row) throw new WorkbenchError('NOT_FOUND', '找不到指定验收凭证。', 404)
@@ -1346,6 +1137,7 @@ export class BotDeliveryService {
   round(id: string, attemptId: string) {
     assertPlatformSupported()
     const task = this.loadTask(id)
+    this.assertProjectReadable(currentScope(task).implement.projectId)
     const attempt = task.attempts.find(a => a.id === opaqueId.parse(attemptId))
     if (!attempt || !attempt.jobId) throw new WorkbenchError('NOT_FOUND', '交付轮次不存在。', 404)
     const job = this.loadJob(attempt.jobId)
@@ -1394,6 +1186,7 @@ export class BotDeliveryService {
   preview(id: string, requestId: string) {
     assertPlatformSupported()
     const task = this.loadTask(id)
+    this.assertProjectReadable(currentScope(task).implement.projectId)
     const rid = opaqueId.parse(requestId)
     const attempt = task.attempts.find(a => a.requestId === rid)
     if (!attempt) throw new WorkbenchError('NOT_FOUND', '找不到指定的发轮预览。', 404)
@@ -1477,8 +1270,12 @@ export class BotDeliveryService {
     const cmd = commandSchema.parse(body)
     if (cmd.action === 'decide') return this.decide(taskId, cmd, entry)
     const task = this.loadTask(taskId)
-    if (task.version !== cmd.version) {
-      throw new WorkbenchError('CONCURRENT_CHANGE', '交付任务已被更新，请刷新当前状态后重试。', 409)
+    if (task.version !== cmd.version || this.accepting.has(task.id)) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '交付任务正在核对或已更新，请刷新当前状态后重试。', 409)
+    }
+
+    if (cmd.action !== 'cancel' && (task.status === 'admissionPending' || task.status === 'canceling')) {
+      throw new WorkbenchError('CONFLICT', '原派发或取消仍待核对，请先处理原请求。', 409)
     }
 
     switch (cmd.action) {
@@ -1495,6 +1292,7 @@ export class BotDeliveryService {
         const review = cmd.draft.review
           ? await this.resolveTarget(cmd.draft.review, String(resolved.spec.projectId), 'review')
           : null
+        this.assertTaskVersion(task)
         const nextRev = currentScope(task).revision + 1
         task.source = resolved.source
         task.scopes.push({
@@ -1514,22 +1312,30 @@ export class BotDeliveryService {
       }
 
       case 'workspace': {
+        const scope = currentScope(task)
+        this.assertProjectReadable(scope.implement.projectId)
         if (!['draft', 'review', 'returned'].includes(task.status)) {
           throw new WorkbenchError('CONFLICT', '当前状态无法创建隔离候选工作树。', 409)
         }
-        const scope = currentScope(task)
         const existing = this.store.extensionById(DELIVERY_CANDIDATE_KIND, scope.candidateKey) as DeliveryCandidate | null
         if (existing && existsSync(existing.worktree)) {
           return this.buildView(task)
         }
-        const candidate = await prepareCandidateWorktree({
-          dataDir: this.store.directory,
-          deliveryId: task.id,
-          revision: scope.revision,
-          pinned: scope.implement.checkout,
-          key: scope.candidateKey,
-        })
+        if (this.preparingWorkspaces.has(scope.candidateKey)) {
+          throw new WorkbenchError('CONCURRENT_CHANGE', '原候选工作区正在创建，请刷新后再核对。', 409)
+        }
+        this.preparingWorkspaces.add(scope.candidateKey)
+        let candidate: DeliveryCandidate | undefined
         try {
+          candidate = await prepareCandidateWorktree({
+            dataDir: this.store.directory,
+            deliveryId: task.id,
+            revision: scope.revision,
+            pinned: scope.implement.checkout,
+            key: scope.candidateKey,
+          })
+          this.assertTaskVersion(task)
+          this.assertProjectReadable(scope.implement.projectId)
           task.version += 1
           task.updatedAt = new Date().toISOString()
           this.store.commitEffects({
@@ -1538,9 +1344,11 @@ export class BotDeliveryService {
               { kind: DELIVERY_TASK_KIND, id: task.id, payload: task as ModelRow },
             ],
           })
-        } catch (persistError) {
-          await removeCandidateWorktree(candidate).catch(() => {})
-          throw persistError
+        } catch (error) {
+          if (candidate) await removeCandidateWorktree(candidate).catch(() => {})
+          throw error
+        } finally {
+          this.preparingWorkspaces.delete(scope.candidateKey)
         }
         return this.buildView(task)
       }
@@ -1589,9 +1397,16 @@ export class BotDeliveryService {
           frozenSnapshot = this.store.extensionById(DELIVERY_FROZEN_KIND, latest.id) as StoredFrozenSnapshot | null
         }
 
-        const probe = await probeDsh(this.store.directory, { selectedModel: target.model })
+        const host: 'dsh' | 'pi' = target.runtimeHost ?? 'dsh'
+        const probe = host === 'pi'
+          ? await probePi(this.store.directory, { selectedModel: target.model })
+          : await probeDsh(this.store.directory, { selectedModel: target.model })
         if (!probe.status.available || !probe.runtimeIdentity) {
-          throw new WorkbenchError('NOT_READY', probe.status.message || 'DeepSeek Harness 隔离运行时不可用。', 503)
+          throw new WorkbenchError(
+            'NOT_READY',
+            probe.status.message || (host === 'pi' ? 'Pi 隔离运行时不可用。' : 'DeepSeek Harness 隔离运行时不可用。'),
+            503,
+          )
         }
         const actualModel = probe.status.model ?? target.model
         let specMarkdown = ''
@@ -1614,6 +1429,7 @@ export class BotDeliveryService {
             task.id,
             scope.revision,
             cmd.input,
+            host,
             probe.runtimeIdentity,
             actualModel,
             target.paths,
@@ -1627,6 +1443,7 @@ export class BotDeliveryService {
           revision: scope.revision,
           input: cmd.input,
           previewDigest,
+          runtimeHost: host,
           runtimeIdentity: probe.runtimeIdentity,
           model: actualModel,
           thinkingLevel: target.thinkingLevel ?? probe.status.thinkingLevel,
@@ -1639,6 +1456,7 @@ export class BotDeliveryService {
           jobId: null,
           createdAt: new Date().toISOString(),
         }
+        this.assertTaskVersion(task)
         task.attempts.push(attempt)
         task.version += 1
         task.updatedAt = new Date().toISOString()
@@ -1725,13 +1543,19 @@ export class BotDeliveryService {
           }
         }
 
-        const changes: StoredFrozenChange[] = diff.files.map((f) => {
+        const fullFiles = diff.allFiles ?? diff.files
+        const lossless = await captureLosslessFrozenArtifacts(candidate, fullFiles)
+        const changes: StoredFrozenChange[] = fullFiles.map((f) => {
           const w = writes.get(f.path)
           const matchedJob = w && (!f.afterDigest || !w.afterDigest || w.afterDigest === f.afterDigest) ? w.jobId : null
+          const blob = lossless.fileBlobs.get(f.path)
           return {
             path: f.path,
+            ...(f.previousPath ? { previousPath: f.previousPath } : {}),
             before: f.kind === 'added' ? null : diff.baseHead,
             after: f.kind === 'removed' ? null : (f.afterDigest ?? 'modified'),
+            afterBlobSha256: f.kind === 'removed' ? null : (blob?.sha256 ?? null),
+            afterByteLength: f.kind === 'removed' ? null : (blob?.size ?? null),
             jobId: matchedJob,
             beforeDescriptor: f.kind === 'added' ? null : { mode: f.beforeMode ?? 0o100644 },
             afterDescriptor: f.kind === 'removed' ? null : { mode: f.afterMode ?? 0o100644 },
@@ -1740,7 +1564,7 @@ export class BotDeliveryService {
 
         const manualBasis = cmd.manualBasis?.trim() || null
         const frozenId = newId()
-        const frozenDigest = sha256(JSON.stringify([candidate.baseHead, changes, diff.diff, manualBasis]))
+        const frozenDigest = sha256(JSON.stringify([candidate.baseHead, lossless.losslessTreeOid, changes, diff.diff, manualBasis]))
         const now = new Date().toISOString()
         const project = this.workbench.project(scope.implement.projectId)
         const version: StoredFrozenRef = {
@@ -1754,13 +1578,18 @@ export class BotDeliveryService {
           version,
           deliveryId: task.id,
           baseline: candidate.baseHead,
+          prefix: candidate.prefix,
           checkout: toBotCheckout(project, scope.implement.checkout),
           manualBasis,
           changes,
           worktreeDigest: audit.worktreeDigest,
+          losslessTreeOid: lossless.losslessTreeOid,
+          patchBlobSha256: lossless.patchBlobSha256,
+          patchByteLength: lossless.patchByteLength,
           diffText: diff.diff,
         }
 
+        this.assertTaskVersion(task)
         task.freezes.push(version)
         task.status = 'review'
         task.version += 1
@@ -1770,6 +1599,7 @@ export class BotDeliveryService {
             { kind: DELIVERY_FROZEN_KIND, id: frozenId, payload: snapshot as ModelRow },
             { kind: DELIVERY_TASK_KIND, id: task.id, payload: task as ModelRow },
           ],
+          blobs: lossless.blobs,
         })
         return this.buildView(task)
       }
@@ -1787,7 +1617,13 @@ export class BotDeliveryService {
           throw new WorkbenchError('INVALID_INPUT', `当前范围不含验收项：${cmd.input.itemId}`)
         }
         const attempt = task.attempts.find(a => a.revision === scope.revision && a.jobId === cmd.input.jobId)
-        if (!attempt) {
+        const rawFrozenForEvidence = this.store.extensionById(DELIVERY_FROZEN_KIND, frozenRef.id) as StoredFrozenSnapshot | null
+        const matchesMandateJob = Boolean(
+          cmd.input.jobId === frozenRef.id
+          || rawFrozenForEvidence?.changes?.some(c => c.jobId === cmd.input.jobId)
+          || task.evidences.some(e => e.revision === scope.revision && e.frozenId === frozenRef.id && e.input.jobId === cmd.input.jobId),
+        )
+        if (!attempt && !matchesMandateJob) {
           throw new WorkbenchError('INVALID_INPUT', '凭证关联的交付作业不属于当前修订。')
         }
         await verifyPinnedCheckout(scope.implement.checkout)
@@ -1820,6 +1656,7 @@ export class BotDeliveryService {
           createdAt: now,
           basisKind,
         }
+        this.assertTaskVersion(task)
         task.evidences.push(evRow)
         task.version += 1
         task.updatedAt = now
@@ -1837,6 +1674,7 @@ export class BotDeliveryService {
         await verifyPinnedCheckout(scope.implement.checkout)
 
         const built = buildEvidenceBasis(cmd.basis, frozenRef)
+        this.assertTaskVersion(task)
         ev.basisKind = built.basis.kind
         task.version += 1
         task.updatedAt = new Date().toISOString()
@@ -1850,11 +1688,12 @@ export class BotDeliveryService {
         return this.buildView(task)
       }
 
-      case 'verifyGitlabCi': {
+      case 'verifyGitlabCi':
+      case 'verifyCi': {
         const scope = currentScope(task)
         const frozenRef = task.freezes.find(f => f.id === cmd.frozenId && f.revision === scope.revision)
         if (!frozenRef) {
-          throw new WorkbenchError('CONFLICT', '只能针对当前修订的有效冻结版本核实 GitLab CI 凭证。', 409)
+          throw new WorkbenchError('CONFLICT', '只能针对当前修订的有效冻结版本核实 CI 凭证。', 409)
         }
         if (task.evidences.length >= DELIVERY_MAX_ROUNDS * 4) {
           throw new WorkbenchError('CONFLICT', '当前交付任务的验收凭证数已达上限。', 409)
@@ -1862,16 +1701,20 @@ export class BotDeliveryService {
         if (!scope.items.some(i => i.id === cmd.itemId)) {
           throw new WorkbenchError('INVALID_INPUT', `当前范围不含验收项：${cmd.itemId}`)
         }
-        const attempt = task.attempts.find(a => a.revision === scope.revision && a.jobId === cmd.jobId)
-        if (!attempt) {
-          throw new WorkbenchError('INVALID_INPUT', '凭证关联的交付作业不属于当前修订。')
-        }
-        await verifyPinnedCheckout(scope.implement.checkout)
-
         const rawFrozen = this.store.extensionById(DELIVERY_FROZEN_KIND, frozenRef.id) as StoredFrozenSnapshot | null
         if (!rawFrozen || typeof rawFrozen.baseline !== 'string' || !Array.isArray(rawFrozen.changes)) {
           throw new WorkbenchError('CONFLICT', '找不到目标冻结版本快照，无法核对提交树。', 409)
         }
+        const attempt = task.attempts.find(a => a.revision === scope.revision && a.jobId === cmd.jobId)
+        const matchesMandateJob = Boolean(
+          cmd.jobId === frozenRef.id
+          || rawFrozen.changes.some(c => c.jobId === cmd.jobId)
+          || task.evidences.some(e => e.revision === scope.revision && e.frozenId === frozenRef.id && e.input.jobId === cmd.jobId),
+        )
+        if (!attempt && !matchesMandateJob) {
+          throw new WorkbenchError('INVALID_INPUT', '凭证关联的交付作业不属于当前修订。')
+        }
+        await verifyPinnedCheckout(scope.implement.checkout)
 
         const sources = await mergeRequestSources(this.store, AbortSignal.timeout(15_000))
         const projectMeta = sources.projects.find(p => p.projectId === scope.implement.projectId)
@@ -1881,31 +1724,82 @@ export class BotDeliveryService {
               ...projectMeta.candidates.filter(c => !c.selected).map(c => c.repositoryId),
             ]
           : []
-        const repo = candidateRepoIds
+        const linkedRepos = candidateRepoIds
           .map(rid => sources.repositories.find(r => r.id === rid))
-          .find(r => r?.platform === 'gitlab')
+          .filter((r): r is NonNullable<typeof r> => Boolean(r))
+
+        const ciRef = cmd.action === 'verifyGitlabCi' ? cmd.gitlabJobRef : cmd.ciRef
+        const requestedPlatform = cmd.action === 'verifyGitlabCi' ? 'gitlab' : cmd.platform
+        const inferredFromUrl: 'gitlab' | 'github' | null = /\/-\/jobs\/\d+/i.test(ciRef)
+          ? 'gitlab'
+          : (/\/actions\/runs\/\d+/i.test(ciRef) || /\/runs\/\d+/i.test(ciRef) || /github\.com/i.test(ciRef))
+            ? 'github'
+            : null
+        const targetPlatform = requestedPlatform !== 'auto'
+          ? requestedPlatform
+          : (inferredFromUrl ?? linkedRepos[0]?.platform ?? null)
+
+        const repo = targetPlatform
+          ? linkedRepos.find(r => r.platform === targetPlatform)
+          : linkedRepos[0]
         if (!repo) {
-          throw new WorkbenchError('INVALID_INPUT', '当前实现工程未关联有效的 GitLab 仓库，无法核实 GitLab CI 凭证。')
+          const label = targetPlatform === 'github' ? 'GitHub' : targetPlatform === 'gitlab' ? 'GitLab' : 'GitLab / GitHub'
+          throw new WorkbenchError('INVALID_INPUT', `当前实现工程未关联有效的 ${label} 仓库，无法核实 CI 凭证。`)
         }
 
-        const result = await verifyGitLabCiJob({
-          repoRoot: scope.implement.checkout.rootPath,
-          repo,
-          frozen: {
-            id: frozenRef.id,
-            revision: frozenRef.revision,
-            digest: frozenRef.digest,
-            baseline: rawFrozen.baseline,
-            changes: rawFrozen.changes,
-          },
-          jobRef: cmd.gitlabJobRef,
-        })
+        const frozenInput = {
+          id: frozenRef.id,
+          revision: frozenRef.revision,
+          digest: frozenRef.digest,
+          baseline: rawFrozen.baseline,
+          prefix: rawFrozen.prefix ?? scope.implement.checkout.prefix,
+          losslessTreeOid: rawFrozen.losslessTreeOid ?? null,
+          changes: rawFrozen.changes,
+        }
+        const resolveBlob = (hash: string, size?: number) => this.store.readArtifactBlob(hash, size)
+
+        let outcome: 'passed' | 'unverified'
+        let reference: string
+        let basisText: string
+        let reason: string
+        let defaultMethod: string
+        let defaultEnv: string
+
+        if (repo.platform === 'github') {
+          const result = await verifyGitHubCiRun({
+            repoRoot: scope.implement.checkout.rootPath,
+            repo,
+            frozen: frozenInput,
+            ciRef,
+            resolveBlob,
+          })
+          outcome = result.outcome
+          reference = result.reference
+          basisText = result.basisText
+          reason = result.reason
+          defaultMethod = `GitHub Actions 核验（#${result.targetId ?? '-'}）`
+          defaultEnv = `${result.repoOrigin}/${result.repoSlug}`
+        } else {
+          const result = await verifyGitLabCiJob({
+            repoRoot: scope.implement.checkout.rootPath,
+            repo,
+            frozen: frozenInput,
+            jobRef: ciRef,
+            resolveBlob,
+          })
+          outcome = result.outcome
+          reference = result.reference
+          basisText = result.basisText
+          reason = result.reason
+          defaultMethod = `GitLab CI 核验（Job #${result.jobId ?? '-'}）`
+          defaultEnv = `${result.repoOrigin}/${result.repoSlug}`
+        }
 
         const built = buildEvidenceBasis(
           {
             kind: 'ciResult',
-            reference: result.reference,
-            text: result.basisText,
+            reference,
+            text: basisText,
           },
           {
             id: frozenRef.id,
@@ -1924,16 +1818,17 @@ export class BotDeliveryService {
           input: {
             itemId: cmd.itemId,
             jobId: cmd.jobId,
-            outcome: result.outcome,
-            method: (cmd.method?.trim() || `GitLab CI 核验（Job #${result.jobId ?? '-'}）`).slice(0, 2048),
-            environment: (cmd.environment?.trim() || `${result.repoOrigin}/${result.repoSlug}`).slice(0, 2048),
-            observation: (cmd.observation?.trim() ? `${cmd.observation.trim()}\n${result.reason}` : result.reason).slice(0, 8 * 1024),
+            outcome,
+            method: (cmd.method?.trim() || defaultMethod).slice(0, 2048),
+            environment: (cmd.environment?.trim() || defaultEnv).slice(0, 2048),
+            observation: (cmd.observation?.trim() ? `${cmd.observation.trim()}\n${reason}` : reason).slice(0, 8 * 1024),
           },
           checkout: toBotCheckout(project, scope.implement.checkout),
           operator: currentOperator(),
           createdAt: now,
           basisKind: built.basis.kind,
         }
+        this.assertTaskVersion(task)
         task.evidences.push(evRow)
         task.version += 1
         task.updatedAt = now
@@ -1983,6 +1878,8 @@ export class BotDeliveryService {
       }
 
       case 'cancel': {
+        if (task.status === 'canceled') return this.buildView(task)
+        if (task.status === 'passed') throw new WorkbenchError('CONFLICT', '已通过验收的交付不可取消。', 409)
         if (this.mandateOccupancyChecker?.(task.id)) {
           throw new WorkbenchError('CONFLICT', '当前交付存在占用中的 Mandate，请先紧急撤权并核实进程封闭后再取消交付。', 409)
         }
@@ -1992,6 +1889,25 @@ export class BotDeliveryService {
   }
 
   private async cancelTask(task: StoredDeliveryTask) {
+    if (this.canceling.has(task.id)) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '父任务取消仍在核对。', 409)
+    }
+    this.canceling.add(task.id)
+    try {
+      if (task.status !== 'canceling') {
+        task.status = 'canceling'
+        task.version += 1
+        task.updatedAt = new Date().toISOString()
+        this.store.saveExtension(DELIVERY_TASK_KIND, task.id, task)
+        this.onChanged?.()
+      }
+      return await this.finishCancellation(task)
+    } finally {
+      this.canceling.delete(task.id)
+    }
+  }
+
+  private async finishCancellation(task: StoredDeliveryTask) {
     const running = Array.from(this.activeRuns.values()).filter(r => r.deliveryId === task.id)
     for (const run of running) run.controller.abort()
     if (running.length) {
@@ -2039,6 +1955,7 @@ export class BotDeliveryService {
     }
 
     refreshed.status = 'canceled'
+    delete refreshed.dispatchRequestId
     refreshed.version += 1
     refreshed.updatedAt = now
     records.push({ kind: DELIVERY_TASK_KIND, id: refreshed.id, payload: refreshed as ModelRow })
@@ -2054,23 +1971,20 @@ export class BotDeliveryService {
     const sendCheck = body && typeof body === 'object' && !Array.isArray(body)
       ? z.object({ previewDigest: digestSchema.optional(), edit: z.boolean().optional() }).parse(body)
       : undefined
-    const existingJob = this.store.jobByRequest(rid)
-    if (existingJob) {
-      return { jobId: String(existingJob.id) }
-    }
-
     const task = this.loadTask(taskId)
     const attempt = task.attempts.find(a => a.requestId === rid)
     if (!attempt || attempt.withdrawn) {
       throw new WorkbenchError('NOT_FOUND', '找不到或已撤回指定的发轮请求。', 404)
     }
+    if (attempt.jobId) return { jobId: attempt.jobId }
     if (sendCheck?.previewDigest && sendCheck.previewDigest !== attempt.previewDigest) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '发轮预览摘要已过期，请重新预览后发送。', 409)
     }
     if (sendCheck?.edit !== undefined && sendCheck.edit !== attempt.input.edit) {
       throw new WorkbenchError('INVALID_INPUT', '请求权限与已准备预览不一致。')
     }
-    if (this.activeRuns.size > 0 && Array.from(this.activeRuns.values()).some(r => r.deliveryId === task.id)) {
+    if (!['draft', 'review'].includes(task.status) || this.dispatching.has(task.id)
+      || Array.from(this.activeRuns.values()).some(run => run.deliveryId === task.id)) {
       throw new WorkbenchError('CONFLICT', '同一交付任务一次只能运行一轮 Bot。', 409)
     }
     if (attempt.input.role === 'implement' && attempt.input.edit && this.mandateOccupancyChecker?.(task.id)) {
@@ -2081,25 +1995,47 @@ export class BotDeliveryService {
       )
     }
 
-    const scope = task.scopes.find(s => s.revision === attempt.revision) ?? currentScope(task)
-    const writeClaim =
-      attempt.input.role === 'implement' && attempt.input.edit && this.projectWriteClaimAcquirer
-        ? await this.projectWriteClaimAcquirer(scope.implement.checkout.rootPath, `Bot 交付手动编辑 · ${task.source.title}`)
-        : null
+    const scope = currentScope(task)
+    if (scope.revision !== attempt.revision) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '原预览所属修订已更换，请重新预览。', 409)
+    }
+    const previousStatus = task.status
+    task.status = 'admissionPending'
+    task.dispatchRequestId = rid
+    task.updatedAt = new Date().toISOString()
+    task.version += 1
+    const admissionVersion = task.version
+    this.store.saveExtension(DELIVERY_TASK_KIND, task.id, task)
+    this.dispatching.set(task.id, rid)
+    this.onChanged?.()
+    let writeClaim: { release: () => void } | null = null
     try {
+      if (attempt.input.role === 'implement' && attempt.input.edit && this.projectWriteClaimAcquirer) {
+        writeClaim = await this.projectWriteClaimAcquirer(scope.implement.checkout.rootPath, `Bot 交付手动编辑 · ${task.source.title}`)
+      }
       await this.verifySpecSourceUnchanged(task)
       const target = attempt.input.role === 'review' && scope.review ? scope.review : scope.implement
       this.verifyTargetStillValid(target, attempt.input.edit)
       await verifyPinnedCheckout(target.checkout)
 
-      const probe = await probeDsh(this.store.directory, { selectedModel: attempt.model })
+      const host: 'dsh' | 'pi' = attempt.runtimeHost ?? target.runtimeHost ?? 'dsh'
+      const probe = host === 'pi'
+        ? await probePi(this.store.directory, { selectedModel: attempt.model })
+        : await probeDsh(this.store.directory, { selectedModel: attempt.model })
       if (!probe.status.available || probe.runtimeIdentity !== attempt.runtimeIdentity) {
-        throw new WorkbenchError('CONCURRENT_CHANGE', 'DSH 运行时配置已变化，请重新预览本轮请求。', 409)
+        throw new WorkbenchError(
+          'CONCURRENT_CHANGE',
+          `${host === 'pi' ? 'Pi' : 'DSH'} 运行时配置已变化，请重新预览本轮请求。`,
+          409,
+        )
       }
 
       const candidate = this.store.extensionById(DELIVERY_CANDIDATE_KIND, scope.candidateKey) as DeliveryCandidate | null
       if (attempt.input.role === 'implement' && attempt.input.edit && (!candidate || !existsSync(candidate.worktree))) {
         throw new WorkbenchError('CONFLICT', '隔离工作树不存在，请先创建候选工作区。', 409)
+      }
+      if (this.loadTask(task.id).version !== admissionVersion) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '派发核对期间原任务已更新，请重新读取。', 409)
       }
 
       const jobId = newId()
@@ -2107,12 +2043,12 @@ export class BotDeliveryService {
       const job: ModelRow = {
         id: jobId,
         agentSpecId: task.source.specId,
-        agentHost: 'dsh',
+        agentHost: host,
         agentSelection: {
           deliveryId: task.id,
           deliveryRoundId: attempt.id,
-          provider: attempt.model?.provider ?? 'deepseek-official',
-          model: attempt.model?.id ?? 'deepseek-v4-flash',
+          provider: attempt.model?.provider ?? (host === 'pi' ? 'openai' : 'deepseek-official'),
+          model: attempt.model?.id ?? (host === 'pi' ? 'default' : 'deepseek-v4-flash'),
           ...(attempt.thinkingLevel ? { thinkingLevel: attempt.thinkingLevel } : {}),
           runtimeIdentity: attempt.runtimeIdentity,
         },
@@ -2130,6 +2066,7 @@ export class BotDeliveryService {
 
       attempt.jobId = jobId
       task.status = 'running'
+      delete task.dispatchRequestId
       task.version += 1
       task.updatedAt = now
 
@@ -2166,7 +2103,17 @@ export class BotDeliveryService {
       return { jobId }
     } catch (error) {
       writeClaim?.release()
+      const current = this.loadTask(task.id)
+      if (current.version === admissionVersion && current.status === 'admissionPending') {
+        delete current.dispatchRequestId
+        this.store.saveExtension(DELIVERY_TASK_KIND, task.id, {
+          ...current, status: previousStatus, version: admissionVersion + 1, updatedAt: new Date().toISOString(),
+        })
+        this.onChanged?.()
+      }
       throw error
+    } finally {
+      this.dispatching.delete(task.id)
     }
   }
 
@@ -2177,8 +2124,15 @@ export class BotDeliveryService {
     const rid = opaqueId.parse(requestId)
     const attempt = task.attempts.find(a => a.requestId === rid)
     if (!attempt) throw new WorkbenchError('NOT_FOUND', '找不到指定请求。', 404)
+    if (task.status === 'canceling') {
+      throw new WorkbenchError('CONFLICT', '父任务正在统一核对取消，请从父任务查看子请求。', 409)
+    }
 
     if (!attempt.jobId) {
+      if (attempt.withdrawn) return { state: 'notAccepted' }
+      if (this.dispatching.has(task.id)) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '原派发请求正在受理，写入占用保留至回执明确。', 409)
+      }
       attempt.withdrawn = true
       attempt.stopRequested = stop
       task.version += 1
@@ -2187,28 +2141,16 @@ export class BotDeliveryService {
       return { state: 'notAccepted' }
     }
 
-    if (stop) {
-      const running = this.activeRuns.get(attempt.jobId)
-      if (running) {
-        task.status = 'stopPending'
-        attempt.stopRequested = true
-        task.version += 1
-        task.updatedAt = new Date().toISOString()
-        this.store.saveExtension(DELIVERY_TASK_KIND, task.id, task as ModelRow)
-        running.controller.abort()
-        await Promise.allSettled([running.done])
-        return { state: 'stopPending' }
-      }
-      attempt.stopRequested = true
-      attempt.settledLocallyAt = attempt.settledLocallyAt ?? new Date().toISOString()
-      if (task.status === 'running' || task.status === 'stopPending') task.status = 'review'
-      task.version += 1
-      task.updatedAt = new Date().toISOString()
-      this.store.saveExtension(DELIVERY_TASK_KIND, task.id, task as ModelRow)
-      return { state: 'stopPending' }
+    if (!stop) return { state: 'accepted' }
+    const status = String(this.loadJob(attempt.jobId)?.status)
+    if (terminalJobStatus(status) && (status !== 'recoveryRequired' || attempt.settledLocallyAt)) return { state: 'accepted' }
+    const running = this.activeRuns.get(attempt.jobId)
+    if (!running) {
+      if (attempt.stopRequested && !attempt.settledLocallyAt) return { state: 'stopPending' }
+      throw new WorkbenchError('RECOVERY_REQUIRED', '原轮执行与封闭结果待核对，请从原任务查看。', 409)
     }
-
-    return { state: 'accepted' }
+    if (!running.controller.signal.aborted) this.cancelJob(attempt.jobId)
+    return { state: 'stopPending' }
   }
 
   private async executeAttempt(
@@ -2324,55 +2266,103 @@ export class BotDeliveryService {
         events: [{ jobId, kind: 'agentDispatched', payload: { startedAt: startAt }, createdAt: startAt }],
       })
 
-      const res = await runDshAcpPrompt({
-        dataDir: this.store.directory,
-        runId: jobId,
-        privateCwd,
-        sessionsDir,
-        prompt: attempt.prompt,
-        sessionId: priorSessionId,
-        model: attempt.model,
-        thinkingLevel: attempt.thinkingLevel,
-        readOnly: !attempt.input.edit,
-        delivery: true,
-        editServer,
-        signal,
-        onConfiguration: (cfg) => {
-          this.store.commitEffects({
-            events: [
-              {
-                jobId,
-                kind: 'acpConfiguration',
-                payload: {
-                  host: cfg.host,
-                  provider: cfg.provider,
-                  model: cfg.model,
-                  version: cfg.version,
-                  thinkingLevel: cfg.thinkingLevel,
-                  readOnly: cfg.readOnly,
-                },
-                createdAt: new Date().toISOString(),
+      const host: 'dsh' | 'pi' = attempt.runtimeHost ?? target.runtimeHost ?? 'dsh'
+      const onConfiguration = (cfg: {
+        host: string
+        provider: string
+        model: string
+        version: string | null
+        thinkingLevel: string | null
+        readOnly: boolean
+      }) => {
+        this.store.commitEffects({
+          events: [
+            {
+              jobId,
+              kind: 'acpConfiguration',
+              payload: {
+                host: cfg.host,
+                provider: cfg.provider,
+                model: cfg.model,
+                version: cfg.version,
+                thinkingLevel: cfg.thinkingLevel,
+                readOnly: cfg.readOnly,
               },
-            ],
-          })
-          this.onChanged?.()
-        },
-        onEvent: (kind, payload) => {
-          this.store.commitEffects({
-            events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }],
-          })
-        },
-      })
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        })
+        this.onChanged?.()
+      }
+      const onEvent = (kind: string, payload: Record<string, unknown>) => {
+        this.store.commitEffects({
+          events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }],
+        })
+      }
 
-      this.store.saveExtension(DELIVERY_SESSION_KIND, sessKey, {
-        sessionId: res.sessionId,
-        runtimeIdentity: attempt.runtimeIdentity,
-        updatedAt: new Date().toISOString(),
-      })
-      resultPayload = {
-        sessionId: res.sessionId,
-        stopReason: res.stopReason,
-        model: res.model,
+      if (host === 'pi') {
+        const priorSessionFile =
+          typeof existingSession?.piSessionFile === 'string' && existsSync(existingSession.piSessionFile)
+            ? existingSession.piSessionFile
+            : (priorSessionId ? findLatestPiSessionFile(sessionsDir) : null)
+        const res = await runPiRpcPrompt({
+          dataDir: this.store.directory,
+          runId: jobId,
+          privateCwd,
+          sessionsDir,
+          sessionFile: priorSessionFile,
+          prompt: attempt.prompt,
+          model: attempt.model,
+          thinkingLevel: attempt.thinkingLevel,
+          readOnly: !attempt.input.edit,
+          editServer,
+          signal,
+          onConfiguration,
+          onEvent,
+        })
+        const nextSessionFile = res.sessionFile ?? findLatestPiSessionFile(sessionsDir)
+        this.store.saveExtension(DELIVERY_SESSION_KIND, sessKey, {
+          host: 'pi',
+          sessionId: res.sessionId,
+          ...(nextSessionFile ? { piSessionFile: nextSessionFile } : {}),
+          runtimeIdentity: attempt.runtimeIdentity,
+          updatedAt: new Date().toISOString(),
+        })
+        resultPayload = {
+          sessionId: res.sessionId,
+          ...(nextSessionFile ? { sessionFile: nextSessionFile } : {}),
+          stopReason: res.stopReason,
+          model: res.model,
+          ...(res.tokensUsed !== null ? { tokensUsed: res.tokensUsed } : {}),
+        }
+      } else {
+        const res = await runDshAcpPrompt({
+          dataDir: this.store.directory,
+          runId: jobId,
+          privateCwd,
+          sessionsDir,
+          prompt: attempt.prompt,
+          sessionId: priorSessionId,
+          model: attempt.model,
+          thinkingLevel: attempt.thinkingLevel,
+          readOnly: !attempt.input.edit,
+          delivery: true,
+          editServer,
+          signal,
+          onConfiguration,
+          onEvent,
+        })
+        this.store.saveExtension(DELIVERY_SESSION_KIND, sessKey, {
+          host: 'dsh',
+          sessionId: res.sessionId,
+          runtimeIdentity: attempt.runtimeIdentity,
+          updatedAt: new Date().toISOString(),
+        })
+        resultPayload = {
+          sessionId: res.sessionId,
+          stopReason: res.stopReason,
+          model: res.model,
+        }
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
@@ -2469,6 +2459,7 @@ export class BotDeliveryService {
           if (!attempt.settledLocallyAt) attempt.settledLocallyAt = now
         }
         task.status = task.status === 'canceling' ? 'canceled' : 'review'
+        delete task.dispatchRequestId
         task.version += 1
         task.updatedAt = now
         dirty = true
@@ -2501,7 +2492,7 @@ export class BotDeliveryService {
       { kind: 'job', id: jobId, payload: encodeDshRecord('job', stoppingJob) },
     ]
     if (task && attempt) {
-      task.status = 'stopPending'
+      if (task.status !== 'canceling') task.status = 'stopPending'
       attempt.stopRequested = true
       task.version += 1
       task.updatedAt = now
@@ -2523,70 +2514,4 @@ export class BotDeliveryService {
       new Promise<void>(resolve => setTimeout(resolve, 4_000)),
     ])
   }
-}
-
-function buildRoundPrompt(options: {
-  task: StoredDeliveryTask
-  scope: DeliveryScope
-  target: ResolvedTarget
-  input: z.infer<typeof roundInputSchema>
-  specMarkdown: string
-  frozenId: string | null
-  frozenSnapshot?: StoredFrozenSnapshot | null
-}): string {
-  const { task, scope, target, input, specMarkdown, frozenId, frozenSnapshot } = options
-  const lines: string[] = [
-    `# Bot 工程交付轮次（${input.role === 'review' ? '只读独立核对' : input.edit ? '隔离实现' : '只读探索核对'}）`,
-    `- Spec：${task.source.title} (${task.source.specId}, version=${task.source.version})`,
-    `- 交付目标：${scope.draft.goal}`,
-    `- 预期产物：${scope.draft.deliverable}`,
-    `- 目标工程：${target.projectId}（基线提交：${target.checkout.expectedHead}）`,
-    target.paths.length
-      ? `- 允许路径范围：\n${target.paths.map(p => `  - ${p}`).join('\n')}`
-      : '- 允许路径范围：当前工程全部非受保护文件',
-    '',
-    '## 选定验收条目（AC-*）',
-    ...scope.items.map(item => `- ${item.id} [${item.mandatory ? '必验' : '可选'}${item.independentReview ? ' / 需独立核对' : ''}]: ${item.text}`),
-  ]
-
-  if (target.instruction.trim()) {
-    lines.push('', '## 助手角色指令', target.instruction.trim())
-  }
-  if (input.role === 'review') {
-    lines.push(
-      '',
-      '## 只读核对要求',
-      `- 待核对冻结版本：${frozenId ?? '当前候选版本'}${frozenSnapshot ? `（digest=${frozenSnapshot.version.digest.slice(0, 12)}）` : ''}`,
-      scope.draft.reviewQuestion ? `- 核对重点问题：${scope.draft.reviewQuestion}` : '',
-      '- 你只能使用 `mcp__yss__list_files` / `mcp__yss__read` 读取目标核对工程允许范围内的文件，不得改写工作区。请给出明确结论与逐条依据。',
-    )
-    if (frozenSnapshot) {
-      lines.push(
-        '',
-        '## 实现仓已冻结候选差异摘要',
-        ...frozenSnapshot.changes.map(c => `- ${c.path} (before=${c.before ? c.before.slice(0, 8) : 'added'}, after=${c.after ? c.after.slice(0, 12) : 'removed'})`),
-      )
-      if (typeof frozenSnapshot.diffText === 'string' && frozenSnapshot.diffText.trim()) {
-        lines.push('', '```diff', frozenSnapshot.diffText.slice(0, 48 * 1024), '```')
-      }
-    }
-  } else {
-    lines.push(
-      '',
-      '## 隔离实现约束',
-      input.edit
-        ? '- 工作区已启用隔离模式，所有文件读写必须通过 `mcp__yss__list_files` / `mcp__yss__read` / `mcp__yss__edit` / `mcp__yss__write` MCP 工具完成。'
-        : '- 本轮为只读模式，仅允许使用 `mcp__yss__list_files` / `mcp__yss__read` 读取文件，禁止修改工作区。',
-    )
-  }
-  if (input.note.trim()) {
-    lines.push('', '## 本轮操作者指令', input.note.trim())
-  }
-  if (input.materials.length) {
-    lines.push('', '## 附带材料', ...input.materials.map(m => `- ${m}`))
-  }
-  if (specMarkdown.trim()) {
-    lines.push('', '## Spec 正文参考', specMarkdown.slice(0, 32 * 1024))
-  }
-  return lines.filter(Boolean).join('\n')
 }

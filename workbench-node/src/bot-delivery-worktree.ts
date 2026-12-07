@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { isProtectedFileName, normalizeRelativePath } from './dsh-acp.js'
@@ -14,6 +15,8 @@ export const MAX_WORKTREE_ENTRIES = 25_000
 export const MAX_WORKTREE_DIFF_BYTES = 384 * 1024
 export const MAX_DIFF_FILES = 160
 const MAX_TEXT_PREVIEW_BYTES = 256 * 1024
+const MAX_FROZEN_FILE_BYTES = 4 * 1024 * 1024
+const MAX_FROZEN_TOTAL_BYTES = 32 * 1024 * 1024
 
 export interface GitIdentity {
   volume: number
@@ -71,8 +74,17 @@ export interface CandidateDiffSummary {
   clean: boolean
   truncated: boolean
   files: CandidateFileChange[]
+  allFiles?: CandidateFileChange[]
   diff: string
   inventoryTruncated?: boolean
+}
+
+export interface LosslessFrozenArtifacts {
+  losslessTreeOid: string
+  patchBlobSha256: string
+  patchByteLength: number
+  fileBlobs: Map<string, { sha256: string, size: number }>
+  blobs: Array<{ sha256: string, bytes: Uint8Array }>
 }
 
 export interface CandidateAuditResult {
@@ -530,6 +542,7 @@ export async function inspectCandidateChanges(
     clean: allFiles.length === 0,
     truncated,
     files,
+    allFiles,
     diff,
   }
 }
@@ -659,5 +672,129 @@ export async function inspectCandidateAudit(
     unexpectedIgnoredFiles,
     protectedFiles,
     worktreeDigest,
+  }
+}
+
+async function runGitWithInput(
+  args: string[],
+  options: { cwd?: string, env?: NodeJS.ProcessEnv, input?: Uint8Array, timeoutMs?: number },
+): Promise<Buffer> {
+  return await new Promise<Buffer>((resolveOut, rejectOut) => {
+    const child = execFile(
+      '/usr/bin/git',
+      args,
+      {
+        cwd: options.cwd,
+        env: options.env,
+        encoding: 'buffer',
+        maxBuffer: MAX_FROZEN_TOTAL_BYTES + 1024 * 1024,
+        timeout: options.timeoutMs ?? 20_000,
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          const detail = Buffer.isBuffer(stderr) ? stderr.toString('utf8').trim() : err.message
+          rejectOut(new WorkbenchError('IO', `Git 命令执行失败（git ${args[0] ?? ''}）：${detail || '未知错误'}`, 500))
+          return
+        }
+        resolveOut(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout))
+      },
+    )
+    if (options.input !== undefined && child.stdin) {
+      child.stdin.end(options.input)
+    }
+  })
+}
+
+/**
+ * Capture lossless file blobs, exact Git tree OID, and a full `git apply`-compatible patch
+ * from the candidate worktree using an isolated temporary index & object store (zero side effects).
+ */
+export async function captureLosslessFrozenArtifacts(
+  candidate: Pick<DeliveryCandidate, 'worktree' | 'prefix' | 'baseHead'>,
+  allFiles: CandidateFileChange[],
+): Promise<LosslessFrozenArtifacts> {
+  const gitDir = (await runGit(candidate.worktree, ['rev-parse', '--absolute-git-dir'])).stdout.toString('utf8').trim()
+  const commonDir = (await runGit(candidate.worktree, ['rev-parse', '--git-common-dir'])).stdout.toString('utf8').trim()
+  const realObjectsDir = join(commonDir.startsWith('/') ? commonDir : join(candidate.worktree, commonDir), 'objects')
+
+  const scratch = mkdtempSync(join(tmpdir(), 'yss-frozen-tree-'))
+  const tempIndex = join(scratch, 'index')
+  const tempObjects = join(scratch, 'objects')
+  mkdirSync(tempObjects, { recursive: true })
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_DIR: gitDir,
+    GIT_INDEX_FILE: tempIndex,
+    GIT_OBJECT_DIRECTORY: tempObjects,
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: realObjectsDir,
+  }
+
+  const blobMap = new Map<string, Uint8Array>()
+  const fileBlobs = new Map<string, { sha256: string, size: number }>()
+  let totalBytes = 0
+
+  try {
+    await runGitWithInput(['read-tree', candidate.baseHead], { env })
+    const projectDir = candidateProjectDirectory(candidate)
+
+    for (const file of allFiles) {
+      const gitRel = toGitRelativePath(candidate.prefix, file.path)
+      if (!gitRel || gitRel.includes('..') || gitRel.includes('\0')) {
+        throw new WorkbenchError('UNSAFE_PATH', `冻结文件包含非法路径：${file.path}`)
+      }
+      if (file.kind === 'removed') {
+        await runGitWithInput(['update-index', '--force-remove', '--', gitRel], { env })
+        continue
+      }
+      if (file.kind === 'renamed' && file.previousPath && file.previousPath !== file.path) {
+        const prevGitRel = toGitRelativePath(candidate.prefix, file.previousPath)
+        await runGitWithInput(['update-index', '--force-remove', '--', prevGitRel], { env })
+      }
+      const abs = join(projectDir, file.path)
+      const st = lstatSync(abs)
+      if (!st.isFile() || st.isSymbolicLink()) {
+        throw new WorkbenchError('CONFLICT', `冻结文件不是普通文件：${file.path}`, 409)
+      }
+      if (st.size > MAX_FROZEN_FILE_BYTES) {
+        throw new WorkbenchError('CONFLICT', `冻结单文件超过 4 MiB 上限：${file.path}`, 409)
+      }
+      totalBytes += st.size
+      if (totalBytes > MAX_FROZEN_TOTAL_BYTES) {
+        throw new WorkbenchError('CONFLICT', '冻结候选总文件体积超过 32 MiB 上限。', 409)
+      }
+      const bytes = new Uint8Array(readFileSync(abs))
+      const hash = sha256(bytes)
+      blobMap.set(hash, bytes)
+      fileBlobs.set(file.path, { sha256: hash, size: bytes.byteLength })
+
+      const blobOid = (await runGitWithInput(['hash-object', '-w', '--stdin'], { env, input: bytes })).toString('utf8').trim()
+      const mode = file.afterMode && (file.afterMode & 0o111) !== 0 ? '100755' : '100644'
+      await runGitWithInput(['update-index', '--add', '--cacheinfo', `${mode},${blobOid},${gitRel}`], { env })
+    }
+
+    const losslessTreeOid = (await runGitWithInput(['write-tree'], { env })).toString('utf8').trim()
+    if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(losslessTreeOid)) {
+      throw new WorkbenchError('IO', `冻结树摘要异常：${losslessTreeOid}`, 500)
+    }
+
+    const patchBuf = await runGitWithInput(
+      ['diff', '--binary', '--full-index', '--no-color', candidate.baseHead, losslessTreeOid],
+      { env },
+    )
+    const patchBytes = new Uint8Array(patchBuf)
+    const patchBlobSha256 = sha256(patchBytes)
+    blobMap.set(patchBlobSha256, patchBytes)
+
+    return {
+      losslessTreeOid,
+      patchBlobSha256,
+      patchByteLength: patchBytes.byteLength,
+      fileBlobs,
+      blobs: Array.from(blobMap.entries()).map(([hash, bytes]) => ({ sha256: hash, bytes })),
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
   }
 }

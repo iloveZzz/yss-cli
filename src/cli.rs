@@ -349,6 +349,8 @@ pub enum WorkbenchCommand {
         version_id: String,
         #[arg(long, help = "仅允许提取已获人工验收通过回执的冻结差异")]
         require_passed: bool,
+        #[arg(long, help = "直接输出可被 git apply 使用的无损补丁文本")]
+        patch: bool,
     },
     #[command(about = "只读查看指定交付任务的 L0 MR/CI 分诊绑定、条目与隔离草稿")]
     Triage {
@@ -1210,7 +1212,7 @@ pub enum ScaffoldCommand {
     #[command(about = "查看可选平台、版本与配方")]
     Catalog,
     #[command(
-        about = "生成 DDD 分层 Java 空工程",
+        about = "生成含 client 契约模块的 DDD 分层 Java 空工程",
         after_help = "默认配方（技术参数按 catalog 条件补全）\n  yss scaffold ddd --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --dry-run\n\n选择 3.2\n  yss scaffold ddd --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --yss-components-version 3.2.0-SNAPSHOT --dry-run\n\n完整自定义组合\n  yss scaffold ddd --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --platform-profile spring-boot-3.5-jdk17 --spring-boot-version 3.5.16 --java-version 17 --parent-group-id com.example --parent-artifact-id custom-parent --parent-version 1.0.0 --yss-components-version 3.2.0-SNAPSHOT --dry-run\n\n显式值优先，仅补全唯一组合，有歧义时按提示补充参数。先运行 yss scaffold catalog 查看默认配方与版本。输出目录下不能已有同名工程。需要技能时使用本次已核验的 CLI 执行 nextSteps 中的 attach --profile backend --installation skills。完整工程接入由 Agent 按 setup-yss-harness 的 references/project-onboarding.md 检查 Git 边界，复用或按授权创建本地仓，核实远程、Issue tracker 和按需 Home；scaffold 不执行这些配置。"
     )]
     Ddd(ScaffoldArgs),
@@ -1298,6 +1300,7 @@ enum Report<'a> {
     WorkbenchQuery(crate::workbench::model::QueryResult),
     WorkbenchSource(crate::workbench::model::SourceDocument),
     WorkbenchStatus(serde_json::Value),
+    WorkbenchRawText(String),
     WorkbenchLifecycle(Box<crate::workbench::model::LifecycleView>),
     WorkbenchInputs(crate::workbench::progress::InputObservation),
     Help { help: String },
@@ -2154,8 +2157,20 @@ pub fn run(
                 if let Command::Workbench(ref args) = command
                     && crate::workbench::node_runtime::selected()
                 {
+                    let raw_patch = !json
+                        && matches!(
+                            args.command,
+                            Some(WorkbenchCommand::DeliveryFrozen { patch: true, .. })
+                        );
                     let result = crate::workbench::node_runtime::execute(args, json, cancel, err)
                         .map(|result| match result {
+                            Some(value) if raw_patch => {
+                                if let Some(patch) = value.get("patch").and_then(|v| v.as_str()) {
+                                    Report::WorkbenchRawText(patch.to_owned())
+                                } else {
+                                    Report::WorkbenchStatus(value)
+                                }
+                            }
                             Some(value) => Report::WorkbenchStatus(value),
                             None => Report::Help {
                                 help: String::new(),
@@ -2220,6 +2235,9 @@ pub fn run(
     } else {
         match result {
             Ok(Report::Help { help }) => out.write_all(help.as_bytes()).map_err(Into::into),
+            Ok(Report::WorkbenchRawText(text)) => {
+                out.write_all(text.as_bytes()).map_err(Into::into)
+            }
             Ok(report) => serde_json::to_writer_pretty(&mut *out, &report)
                 .map_err(|_| YssError::new(ErrorCode::Io, "无法写出结果"))
                 .and_then(|()| out.write_all(b"\n").map_err(Into::into)),

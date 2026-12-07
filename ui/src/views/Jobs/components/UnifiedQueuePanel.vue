@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { overviewOrigin, returnToBotOverview } from '@/views/Bots/overview-navigation'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -14,6 +16,9 @@ import {
   type UnifiedQueueListResult,
 } from '@/services/workbench-autonomy'
 
+const route = useRoute()
+const router = useRouter()
+let focusedQueue = ''
 const data = shallowRef<UnifiedQueueListResult>()
 const includeTerminal = shallowRef(false)
 const maxConcurrent = shallowRef(2)
@@ -38,6 +43,7 @@ const statusLabels: Record<QueueItemStatus, string> = {
 
 async function load() {
   abortCtrl?.abort()
+  const requested = typeof route.query.queue === 'string' ? route.query.queue : ''
   const ctrl = new AbortController()
   abortCtrl = ctrl
   loading.value = true
@@ -47,6 +53,14 @@ async function load() {
     if (ctrl.signal.aborted) return
     data.value = res
     maxConcurrent.value = res.settings.maxConcurrentProjects
+    if (requested && requested !== focusedQueue) {
+      await nextTick()
+      if (ctrl.signal.aborted) return
+      const target = document.getElementById('overview-queue-' + requested) ?? document.getElementById('overview-queue-heading')
+      target?.scrollIntoView({ block: 'nearest' })
+      target?.focus({ preventScroll: true })
+      focusedQueue = requested
+    }
   } catch (cause) {
     if (!ctrl.signal.aborted) error.value = errorMessage(cause)
   } finally {
@@ -72,6 +86,28 @@ async function saveConcurrency() {
 }
 
 const ackExternalMap = ref<Record<string, boolean>>({})
+
+const groupedItems = computed(() => {
+  const groups = new Map<string, StoredQueueItem[]>()
+  for (const item of data.value?.items ?? []) {
+    const key = item.projectCanonicalKey || item.projectId
+    const list = groups.get(key)
+    if (list) list.push(item)
+    else groups.set(key, [item])
+  }
+  return Array.from(groups.entries()).map(([projectKey, items]) => ({ projectKey, items }))
+})
+
+function itemDestination(item: StoredQueueItem): string | null {
+  if (item.ref.deliveryId) {
+    const qs = item.ref.mandateId ? `?section=mandate&mandate=${encodeURIComponent(item.ref.mandateId)}` : ''
+    return `/bots/deliveries/${encodeURIComponent(item.ref.deliveryId)}${qs}`
+  }
+  if (item.ref.specId) {
+    return `/specs/${encodeURIComponent(item.ref.specId)}`
+  }
+  return null
+}
 
 async function verifyClosure(item: StoredQueueItem, forceKill = false) {
   busyId.value = item.id
@@ -112,7 +148,14 @@ async function dispatchAction(item: StoredQueueItem, action: 'resume' | 'manual_
   }
 }
 
-onMounted(() => void load())
+watch(() => route.query.queue, requested => {
+  if (requested) {
+    collapsed.value = false
+    includeTerminal.value = true
+  }
+  focusedQueue = ''
+  void load()
+}, { immediate: true })
 onUnmounted(() => abortCtrl?.abort())
 </script>
 
@@ -120,7 +163,9 @@ onUnmounted(() => abortCtrl?.abort())
   <section class="panel mb-3 space-y-2.5 flex-none p-3 sm:p-4" aria-label="统一有界自驱队列">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 min-w-0">
-        <h2 class="text-base font-semibold">统一崩溃安全队列</h2>
+        <a v-if="route.query.from === overviewOrigin" :href="router.resolve('/bots').href" class="release-link"
+          @click.exact.prevent="returnToBotOverview(router)">返回总览</a>
+        <h2 id="overview-queue-heading" tabindex="-1" class="text-base font-semibold">统一崩溃安全队列</h2>
         <span v-if="collapsed && data" class="text-xs text-muted-foreground">
           {{ data.items.length ? `${data.items.length} 项队列` : '无活跃队列项' }}
         </span>
@@ -167,89 +212,101 @@ onUnmounted(() => abortCtrl?.abort())
       <Alert v-if="error" variant="destructive">
         <AlertDescription class="text-current">{{ error }}</AlertDescription>
       </Alert>
+      <p v-if="route.query.queue && data && !data.items.some(item => item.id === route.query.queue)" role="status" class="muted">原队列项已不可访问。</p>
       <p v-if="notice" class="text-xs text-muted-foreground" role="status">{{ notice }}</p>
 
       <div v-if="data && data.items.length === 0" class="rounded border p-3 text-sm text-muted-foreground">
         当前无活跃队列项。
       </div>
 
-    <ul v-else-if="data" v-scroll-edges class="workbench-scroll workbench-scroll-gutter scroll-fade-y max-h-[360px] space-y-2 overflow-y-auto pr-1">
-      <li v-for="item in data.items" :key="item.id" class="flex flex-wrap items-center justify-between gap-2 rounded border p-3 text-sm">
-        <div class="min-w-0 space-y-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <Badge :variant="item.status === 'revoking_paused' || item.status === 'paused' ? 'destructive' : 'secondary'">
-              {{ statusLabels[item.status] }}
-            </Badge>
-            <strong class="truncate">{{ item.title }}</strong>
-            <span class="text-xs text-muted-foreground">#{{ item.seq }} · {{ item.kind }}</span>
+      <div v-else-if="data" v-scroll-edges class="workbench-scroll workbench-scroll-gutter scroll-fade-y max-h-[380px] space-y-3 overflow-y-auto pr-1">
+        <div v-for="group in groupedItems" :key="group.projectKey" class="space-y-1.5">
+          <div class="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span>串行工程组：<code>{{ group.projectKey }}</code></span>
+            <span>{{ group.items.length }} 项</span>
           </div>
-          <p class="text-xs text-muted-foreground">
-            工程键：<code>{{ item.projectCanonicalKey }}</code> · 更新于 {{ dateLabel(item.updatedAt) }}
-          </p>
-          <p v-if="item.pauseReason" class="text-xs text-destructive">{{ item.pauseReason }}</p>
-          <p v-if="item.closureEvidence" class="text-xs text-muted-foreground">
-            进程封闭核验：{{ item.closureEvidence.note }}（{{ dateLabel(item.closureEvidence.verifiedAt) }}）
-          </p>
+          <ul class="space-y-2">
+            <li v-for="item in group.items" :id="'overview-queue-' + item.id" :key="item.id" tabindex="-1" class="flex flex-wrap items-center justify-between gap-2 rounded border p-3 text-sm">
+              <div class="min-w-0 space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <Badge :variant="item.status === 'revoking_paused' || item.status === 'paused' ? 'destructive' : 'secondary'">
+                    {{ statusLabels[item.status] }}
+                  </Badge>
+                  <strong class="truncate">{{ item.title }}</strong>
+                  <span class="text-xs text-muted-foreground">#{{ item.seq }} · {{ item.kind }}</span>
+                  <RouterLink v-if="itemDestination(item)" :to="itemDestination(item)!" class="release-link text-xs">
+                    打开原任务
+                  </RouterLink>
+                </div>
+                <p class="text-xs text-muted-foreground">
+                  工程键：<code>{{ item.projectCanonicalKey }}</code> · 更新于 {{ dateLabel(item.updatedAt) }}
+                </p>
+                <p v-if="item.pauseReason" class="text-xs text-destructive">{{ item.pauseReason }}</p>
+                <p v-if="item.closureEvidence" class="text-xs text-muted-foreground">
+                  进程封闭核验：{{ item.closureEvidence.note }}（{{ dateLabel(item.closureEvidence.verifiedAt) }}）
+                </p>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <Button
+                  v-if="(item.status === 'paused' || item.status === 'revoking_paused' || item.status === 'revoking') && !item.closureVerified"
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  :disabled="busyId === item.id"
+                  @click="verifyClosure(item, false)"
+                >
+                  核实进程封闭
+                </Button>
+                <Button
+                  v-if="(item.status === 'paused' || item.status === 'revoking_paused' || item.status === 'revoking') && !item.closureVerified"
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  :disabled="busyId === item.id"
+                  @click="verifyClosure(item, true)"
+                >
+                  强制结束残留进程
+                </Button>
+                <label
+                  v-if="item.status === 'paused' && item.closureVerified"
+                  class="flex items-center gap-1 text-xs text-muted-foreground mr-1"
+                >
+                  <input v-model="ackExternalMap[item.id]" type="checkbox" /> 确认承接差异并恢复
+                </label>
+                <Button
+                  v-if="item.status === 'paused' && item.closureVerified"
+                  type="button"
+                  size="sm"
+                  :disabled="busyId === item.id"
+                  @click="dispatchAction(item, 'resume')"
+                >
+                  恢复排队
+                </Button>
+                <Button
+                  v-if="item.status === 'paused' && item.closureVerified"
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  :disabled="busyId === item.id"
+                  @click="dispatchAction(item, 'manual_handoff')"
+                >
+                  转人工接管
+                </Button>
+                <Button
+                  v-if="item.status === 'queued' || ((item.status === 'paused' || item.status === 'revoking_paused') && item.closureVerified)"
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  :disabled="busyId === item.id"
+                  @click="dispatchAction(item, item.status === 'revoking_paused' ? 'terminate' : 'cancel')"
+                >
+                  {{ item.status === 'revoking_paused' ? '确认终结撤销' : '终结取消' }}
+                </Button>
+              </div>
+            </li>
+          </ul>
         </div>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <Button
-            v-if="(item.status === 'paused' || item.status === 'revoking_paused' || item.status === 'revoking') && !item.closureVerified"
-            type="button"
-            variant="outline"
-            size="sm"
-            :disabled="busyId === item.id"
-            @click="verifyClosure(item, false)"
-          >
-            核实进程封闭
-          </Button>
-          <Button
-            v-if="(item.status === 'paused' || item.status === 'revoking_paused' || item.status === 'revoking') && !item.closureVerified"
-            type="button"
-            variant="destructive"
-            size="sm"
-            :disabled="busyId === item.id"
-            @click="verifyClosure(item, true)"
-          >
-            强制结束残留进程
-          </Button>
-          <label
-            v-if="item.status === 'paused' && item.closureVerified"
-            class="flex items-center gap-1 text-xs text-muted-foreground mr-1"
-          >
-            <input v-model="ackExternalMap[item.id]" type="checkbox" /> 确认承接差异并恢复
-          </label>
-          <Button
-            v-if="item.status === 'paused' && item.closureVerified"
-            type="button"
-            size="sm"
-            :disabled="busyId === item.id"
-            @click="dispatchAction(item, 'resume')"
-          >
-            恢复排队
-          </Button>
-          <Button
-            v-if="item.status === 'paused' && item.closureVerified"
-            type="button"
-            variant="outline"
-            size="sm"
-            :disabled="busyId === item.id"
-            @click="dispatchAction(item, 'manual_handoff')"
-          >
-            转人工接管
-          </Button>
-          <Button
-            v-if="item.status === 'queued' || ((item.status === 'paused' || item.status === 'revoking_paused') && item.closureVerified)"
-            type="button"
-            variant="ghost"
-            size="sm"
-            :disabled="busyId === item.id"
-            @click="dispatchAction(item, item.status === 'revoking_paused' ? 'terminate' : 'cancel')"
-          >
-            {{ item.status === 'revoking_paused' ? '确认终结撤销' : '终结取消' }}
-          </Button>
-        </div>
-      </li>
-    </ul>
+      </div>
     </template>
   </section>
 </template>

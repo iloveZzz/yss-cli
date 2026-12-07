@@ -12,7 +12,10 @@ const execFileAsync = promisify(execFile)
 
 export interface FrozenChangeForTree {
   path: string
+  previousPath?: string | null
   after: string | null
+  afterBlobSha256?: string | null
+  afterByteLength?: number | null
   afterDescriptor: { mode: number } | null
 }
 
@@ -21,6 +24,8 @@ export interface FrozenSnapshotForGitLabCi {
   revision: number
   digest: string
   baseline: string
+  prefix?: string
+  losslessTreeOid?: string | null
   changes: FrozenChangeForTree[]
 }
 
@@ -48,11 +53,14 @@ export interface VerifyGitLabCiParams {
   frozen: FrozenSnapshotForGitLabCi
   jobRef: string
   signal?: AbortSignal
+  /** Resolve lossless frozen file bytes by SHA-256 from artifact_blobs. */
+  resolveBlob?: (sha256: string, size?: number) => Uint8Array
   /** Optional Forge client override for isolated verification tests. */
   forgeClient?: Forge
 }
 
 const SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i
+const LEGACY_DIGEST_RE = /^[0-9a-f]{64}$/i
 const JOB_ID_RE = /^\d+$/
 
 /**
@@ -109,11 +117,11 @@ export function parseGitLabJobReference(
 
 async function runGit(
   args: string[],
-  options: { cwd?: string, env?: NodeJS.ProcessEnv, input?: string } = {},
+  options: { cwd?: string, env?: NodeJS.ProcessEnv, input?: string | Uint8Array } = {},
 ): Promise<string> {
   const { stdout } = await new Promise<{ stdout: string, stderr: string }>((resolve, reject) => {
     const child = execFile(
-      'git',
+      '/usr/bin/git',
       args,
       {
         cwd: options.cwd,
@@ -131,10 +139,17 @@ async function runGit(
       },
     )
     if (options.input !== undefined && child.stdin) {
-      child.stdin.end(options.input, 'utf8')
+      if (typeof options.input === 'string') child.stdin.end(options.input, 'utf8')
+      else child.stdin.end(options.input)
     }
   })
   return stdout.trim()
+}
+
+function withPrefix(prefix: string | undefined, relPath: string): string {
+  const cleanRel = relPath.replace(/^\/+/, '')
+  const cleanPrefix = (prefix ?? '').replace(/^\/+|\/+$/g, '')
+  return cleanPrefix ? `${cleanPrefix}/${cleanRel}` : cleanRel
 }
 
 /**
@@ -145,10 +160,18 @@ async function runGit(
 export async function computeExpectedFrozenTreeOid(
   repoRoot: string,
   frozen: FrozenSnapshotForGitLabCi,
+  resolveBlob?: (sha256: string, size?: number) => Uint8Array,
 ): Promise<string> {
   if (!SHA_RE.test(frozen.baseline)) {
     throw new WorkbenchError('CONFLICT', `冻结快照基线提交无效：${frozen.baseline}`, 409)
   }
+
+  const nonDeleted = frozen.changes.filter(c => c.after !== null)
+  const allHaveBlobs = Boolean(resolveBlob) && nonDeleted.every(c => typeof c.afterBlobSha256 === 'string' && c.afterBlobSha256.length > 0)
+  if (!allHaveBlobs && frozen.losslessTreeOid && SHA_RE.test(frozen.losslessTreeOid)) {
+    return frozen.losslessTreeOid
+  }
+
   const gitDir = await runGit(['rev-parse', '--absolute-git-dir'], { cwd: repoRoot })
   const commonDir = await runGit(['rev-parse', '--git-common-dir'], { cwd: repoRoot })
   const realObjectsDir = join(commonDir.startsWith('/') ? commonDir : join(repoRoot, commonDir), 'objects')
@@ -160,6 +183,7 @@ export async function computeExpectedFrozenTreeOid(
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
     GIT_DIR: gitDir,
     GIT_INDEX_FILE: tempIndex,
     GIT_OBJECT_DIRECTORY: tempObjects,
@@ -169,14 +193,30 @@ export async function computeExpectedFrozenTreeOid(
   try {
     await runGit(['read-tree', frozen.baseline], { env })
     for (const change of frozen.changes) {
-      const normalizedPath = change.path.replace(/^\/+/, '')
+      const normalizedPath = withPrefix(frozen.prefix, change.path)
       if (!normalizedPath || normalizedPath.includes('..') || normalizedPath.includes('\0')) {
         throw new WorkbenchError('CONFLICT', `冻结快照包含非法路径：${change.path}`, 409)
       }
       if (change.after === null) {
         await runGit(['update-index', '--force-remove', '--', normalizedPath], { env })
       } else {
-        const blobOid = await runGit(['hash-object', '-w', '--stdin'], { env, input: change.after })
+        if (change.previousPath && change.previousPath !== change.path) {
+          const prevNormalized = withPrefix(frozen.prefix, change.previousPath)
+          await runGit(['update-index', '--force-remove', '--', prevNormalized], { env })
+        }
+        let payload: string | Uint8Array
+        if (change.afterBlobSha256 && resolveBlob) {
+          payload = resolveBlob(change.afterBlobSha256, change.afterByteLength ?? undefined)
+        } else if (LEGACY_DIGEST_RE.test(change.after) || change.after === 'modified') {
+          throw new WorkbenchError(
+            'CONFLICT',
+            `历史冻结版本 ${frozen.id} 未保存文件无损正文（${change.path} 仅存摘要），无法精确核算提交树。`,
+            409,
+          )
+        } else {
+          payload = change.after
+        }
+        const blobOid = await runGit(['hash-object', '-w', '--stdin'], { env, input: payload })
         const mode = change.afterDescriptor && (change.afterDescriptor.mode & 0o111) !== 0 ? '100755' : '100644'
         await runGit(['update-index', '--add', '--cacheinfo', `${mode},${blobOid},${normalizedPath}`], { env })
       }
@@ -191,7 +231,7 @@ export async function computeExpectedFrozenTreeOid(
   }
 }
 
-async function resolveLocalCommitTreeOid(repoRoot: string, commitSha: string): Promise<string | null> {
+export async function resolveLocalCommitTreeOid(repoRoot: string, commitSha: string): Promise<string | null> {
   if (!SHA_RE.test(commitSha)) return null
   try {
     const out = await runGit(['rev-parse', '--verify', `${commitSha}^{tree}`], { cwd: repoRoot })
@@ -201,10 +241,10 @@ async function resolveLocalCommitTreeOid(repoRoot: string, commitSha: string): P
   }
 }
 
-function buildBasisText(summaryLines: string[], traceExcerpt: string | null): string {
+export function buildCiBasisText(summaryLines: string[], traceExcerpt: string | null, excerptLabel = 'CI 作业输出摘录'): string {
   const header = summaryLines.join('\n')
   if (!traceExcerpt) return header
-  const prefix = `${header}\n\n--- GitLab Job 输出摘录 ---\n`
+  const prefix = `${header}\n\n--- ${excerptLabel} ---\n`
   const prefixBytes = Buffer.byteLength(prefix, 'utf8')
   const budget = Math.max(0, MAX_BASIS_BYTES - prefixBytes - 64)
   if (budget <= 0) return header
@@ -215,6 +255,10 @@ function buildBasisText(summaryLines: string[], traceExcerpt: string | null): st
     excerpt = '[...已截断前置日志...]\n' + buf.subarray(buf.byteLength - budget).toString('utf8')
   }
   return prefix + excerpt
+}
+
+function buildBasisText(summaryLines: string[], traceExcerpt: string | null): string {
+  return buildCiBasisText(summaryLines, traceExcerpt, 'GitLab Job 输出摘录')
 }
 
 /**
@@ -261,7 +305,7 @@ export async function verifyGitLabCiJob(params: VerifyGitLabCiParams): Promise<G
 
   let expectedTreeOid: string | null = null
   try {
-    expectedTreeOid = await computeExpectedFrozenTreeOid(repoRoot, frozen)
+    expectedTreeOid = await computeExpectedFrozenTreeOid(repoRoot, frozen, params.resolveBlob)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     const reason = `无法基于冻结基线与差异计算目标提交树：${msg}`

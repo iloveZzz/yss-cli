@@ -720,6 +720,7 @@ pub(crate) fn execute(
             delivery_id,
             version_id,
             require_passed,
+            patch,
         } => {
             let mut flags = vec![
                 "--delivery-id".into(),
@@ -729,6 +730,9 @@ pub(crate) fn execute(
             ];
             if *require_passed {
                 flags.push("--require-passed".into());
+            }
+            if *patch {
+                flags.push("--patch".into());
             }
             ("delivery-frozen", flags)
         }

@@ -35,6 +35,7 @@ const notice = shallowRef('')
 const affected = shallowRef<string[]>([])
 const loadError = shallowRef('')
 const reload = ref(0)
+const confirmDeleteMemoryId = shallowRef('')
 const folderProject = computed(() => props.projects.find(item => item.id === projectId.value))
 const configurationProject = computed(() => props.section === 'folders' ? projectId.value : props.currentProject)
 const storedFolder = computed(() => data.value?.options.folders[projectId.value])
@@ -113,6 +114,27 @@ async function saveFolders() {
 function changeSkill(skill: BotSkill, enabled: boolean) {
   draft.value.skills = { ...draft.value.skills, [skill.id]: { enabled, fingerprint: skill.fingerprint } }
 }
+async function forgetMemoryItem(row: BotMemory) {
+  if (row.state === 'saved' && confirmDeleteMemoryId.value !== row.id) {
+    confirmDeleteMemoryId.value = row.id
+    return
+  }
+  confirmDeleteMemoryId.value = ''
+  await save({ action: 'forgetMemory', id: row.id })
+}
+function cancelPermission() {
+  delete draft.value.permission
+}
+function cancelFolders() {
+  if (draft.value.folders) {
+    const next = { ...draft.value.folders }
+    delete next[projectId.value]
+    draft.value.folders = Object.keys(next).length ? next : undefined
+  }
+}
+function cancelSkills() {
+  delete draft.value.skills
+}
 async function saveSkills() {
   if (await save({ action: 'skills', choices: { ...data.value?.options.skills, ...draft.value.skills } })) delete draft.value.skills
 }
@@ -150,8 +172,13 @@ async function saveSkills() {
               <Button v-if="row.conversationId && row.roundId" type="button" variant="link" size="sm"
                 @click="emit('source', row.conversationId, row.roundId)">查看来源</Button>
               <Button type="button" variant="outline" size="sm" @click="editMemory(row)">{{ row.state === 'candidate' ? '审核' : '编辑' }}</Button>
-              <Button type="button" variant="ghost" size="sm" :disabled="busy || loading"
-                @click="save({ action: 'forgetMemory', id: row.id })">{{ row.state === 'candidate' ? '忽略' : '删除' }}</Button>
+              <template v-if="row.state === 'saved' && confirmDeleteMemoryId === row.id">
+                <Button type="button" variant="destructive" size="sm" :disabled="busy || loading"
+                  @click="forgetMemoryItem(row)">确认删除</Button>
+                <Button type="button" variant="ghost" size="sm" @click="confirmDeleteMemoryId = ''">取消</Button>
+              </template>
+              <Button v-else type="button" variant="ghost" size="sm" :disabled="busy || loading"
+                @click="forgetMemoryItem(row)">{{ row.state === 'candidate' ? '忽略' : '删除' }}</Button>
             </div>
           </div>
         </section>
@@ -163,7 +190,10 @@ async function saveSkills() {
           <Label class="bot-inline-choice"><RadioGroupItem value="requestEdit" />可申请本轮编辑</Label>
         </RadioGroup>
         <p class="muted">每轮从只读开始。允许申请时，需再次核对接手助手、检出和允许目录。</p>
-        <Button type="button" :disabled="!draft.permission || busy || loading" @click="savePermission">保存权限</Button>
+        <div class="flex flex-wrap gap-2">
+          <Button v-if="draft.permission" type="button" variant="outline" :disabled="busy || loading" @click="cancelPermission">取消修改</Button>
+          <Button type="button" :disabled="!draft.permission || busy || loading" @click="savePermission">保存权限</Button>
+        </div>
       </template>
       <template v-else-if="section === 'folders'">
         <Select :model-value="projectId" @update:model-value="projectId = String($event); directory = ''">
@@ -200,7 +230,10 @@ async function saveSkills() {
               </li>
             </ul>
           </template>
-          <Button type="button" :disabled="busy || loading" @click="saveFolders">保存文件夹</Button>
+          <div class="flex flex-wrap gap-2">
+            <Button v-if="draft.folders?.[projectId]" type="button" variant="outline" :disabled="busy || loading" @click="cancelFolders">取消修改</Button>
+            <Button type="button" :disabled="busy || loading" @click="saveFolders">保存文件夹</Button>
+          </div>
         </template>
       </template>
       <template v-else>
@@ -231,7 +264,10 @@ async function saveSkills() {
           <Button v-if="skill.reason?.startsWith('技能内容已更新')" type="button" variant="outline" size="sm"
             @click="changeSkill(skill, skill.enabled)">采用当前版本</Button>
         </div>
-        <Button v-if="data.skills.length" type="button" :disabled="!draft.skills || busy || loading" @click="saveSkills">保存技能</Button>
+        <div v-if="data.skills.length" class="flex flex-wrap gap-2">
+          <Button v-if="draft.skills" type="button" variant="outline" :disabled="busy || loading" @click="cancelSkills">取消修改</Button>
+          <Button type="button" :disabled="!draft.skills || busy || loading" @click="saveSkills">保存技能</Button>
+        </div>
       </template>
     </template>
     <p v-if="notice" role="status">{{ notice }}</p>

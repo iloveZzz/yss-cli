@@ -61,6 +61,7 @@ async function run(command: string, args: string[]) {
       'credential-id': { type: 'string' }, 'version-id': { type: 'string' },
       'include-terminal': { type: 'boolean' },
       'require-passed': { type: 'boolean' },
+      patch: { type: 'boolean' },
     },
   })
   if (values.help || command === '--help' || command === 'help') return process.stdout.write(help + '\n')
@@ -251,7 +252,12 @@ async function run(command: string, args: string[]) {
       const did = opaqueId.parse(values['delivery-id'])
       const vid = opaqueId.parse(values['version-id'])
       const qs = values['require-passed'] ? '?requirePassed=1' : ''
-      result = await call(session, `/api/bots/deliveries/${did}/frozen/${vid}${qs}`)
+      result = await call(
+        session,
+        values.patch
+          ? `/api/bots/deliveries/${did}/frozen/${vid}/patch${qs}`
+          : `/api/bots/deliveries/${did}/frozen/${vid}${qs}`,
+      )
       break
     }
     case 'triage': {

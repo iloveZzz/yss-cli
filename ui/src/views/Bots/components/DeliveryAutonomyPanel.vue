@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
+import { RouterLink, useRoute } from 'vue-router'
+import { computed, nextTick, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import SingleSelect from '@/components/SingleSelect.vue'
@@ -32,6 +33,8 @@ import {
 } from '@/services/workbench-autonomy'
 import type { DeliveryView } from '@/services/workbench-delivery'
 
+const route = useRoute()
+let focusedTriage = false
 const props = defineProps<{
   delivery: DeliveryView
 }>()
@@ -127,6 +130,13 @@ const verdictLabels: Record<StoredTriageItem['verdict'], string> = {
 }
 
 const enabledVerifiers = computed(() => projectVerifiers.value.filter(v => v.enabled))
+const selectedRequiredVerifiers = computed(() =>
+  enabledVerifiers.value.filter(v => mandateForm.requiredVerifierIds.includes(v.id)),
+)
+const selectedOptionalVerifiers = computed(() =>
+  enabledVerifiers.value.filter(v => mandateForm.optionalVerifierIds.includes(v.id)),
+)
+const implementProjectId = computed(() => props.delivery.scope?.implement.checkout.projectId ?? '')
 const latestMandate = computed(() => mandates.value[mandates.value.length - 1] ?? null)
 const canIssueMandate = computed(() =>
   Boolean(props.delivery.candidate?.created && !props.delivery.candidate.missing && capability.value?.ready && enabledVerifiers.value.length > 0),
@@ -205,9 +215,9 @@ async function loadAll(quiet = false) {
       bindForm.mrNumber = tri.binding.mrNumber
     }
 
-    const targetId = selectedMandateId.value && list.some(m => m.id === selectedMandateId.value)
-      ? selectedMandateId.value
-      : list[list.length - 1]?.id ?? ''
+    const requested = typeof route.query.mandate === 'string' ? route.query.mandate : ''
+    const targetId = [selectedMandateId.value, requested].find(id => id && list.some(mandate => mandate.id === id))
+      ?? list.at(-1)?.id ?? ''
     selectedMandateId.value = targetId
     if (targetId) {
       const detail = await getMandateDetail(targetId, ctrl.signal)
@@ -217,6 +227,15 @@ async function loadAll(quiet = false) {
       }
     } else {
       mandateDetail.value = undefined
+    }
+    if (route.query.section === 'triage' && !focusedTriage && !ctrl.signal.aborted) {
+      await nextTick()
+      const heading = document.getElementById('delivery-triage-heading')
+      if (heading && !ctrl.signal.aborted) {
+        focusedTriage = true
+        heading.scrollIntoView({ block: 'start' })
+        heading.focus({ preventScroll: true })
+      }
     }
   } catch (cause) {
     if (!ctrl.signal.aborted && !quiet) error.value = errorMessage(cause)
@@ -468,6 +487,7 @@ watch(
   () => props.delivery.id,
   () => {
     selectedMandateId.value = ''
+    focusedTriage = false
     seededSuspendForId.value = ''
     mandateDetail.value = undefined
     credentialDetail.value = undefined
@@ -506,7 +526,7 @@ onUnmounted(() => {
   <section class="delivery-section" aria-label="有界自驱 Mandate 与 L0 分诊">
     <div class="delivery-heading">
       <div>
-        <h3>有界自驱（Mandate）与 L0 只读分诊</h3>
+        <h3 id="delivery-mandate-heading" tabindex="-1">有界自驱（Mandate）与 L0 只读分诊</h3>
         <small>所有写入受不可变 Mandate 路径白名单与受控验证器约束，最终仍须人工验收。</small>
       </div>
       <Button type="button" variant="outline" size="sm" :disabled="busy" @click="loadAll()">刷新自驱状态</Button>
@@ -615,6 +635,18 @@ onUnmounted(() => {
             状态：{{ credentialDetail.credential.status }} · 退出码：{{ credentialDetail.credential.exitCode ?? 'null' }} ·
             副作用回滚：{{ credentialDetail.credential.sideEffect.rollbackStatus }}
           </p>
+          <p class="muted">
+            执行命令：<code>{{ credentialDetail.credential.argv.join(' ') }}</code>
+            <template v-if="credentialDetail.credential.filterTarget"> · 筛选目标：<code>{{ credentialDetail.credential.filterTarget }}</code></template>
+          </p>
+          <p class="muted">
+            验证后工作树摘要：<code>{{ credentialDetail.credential.worktreeDigestAfter.slice(0, 16) }}</code>
+          </p>
+          <ul v-if="credentialDetail.credential.sideEffect.violations.length" class="delivery-list">
+            <li v-for="v in credentialDetail.credential.sideEffect.violations" :key="v.path + v.kind">
+              源码副作用违规：<code>{{ v.path }}</code>（{{ v.kind }}）
+            </li>
+          </ul>
           <pre>{{ credentialDetail.logText || credentialDetail.credential.logExcerpt || '（无输出）' }}</pre>
         </div>
 
@@ -635,6 +667,21 @@ onUnmounted(() => {
 
           <template v-if="mandateDetail.cycle.suspendedCategory === 'business_question' && mandateDetail.cycle.pendingQuestion">
             <p><strong>待答业务问题：</strong>{{ mandateDetail.cycle.pendingQuestion.prompt }}</p>
+            <p v-if="mandateDetail.cycle.pendingQuestion.reason" class="muted">
+              提问背景：{{ mandateDetail.cycle.pendingQuestion.reason }}
+            </p>
+            <div v-if="mandateDetail.cycle.pendingQuestion.options.length" class="inline-actions">
+              <Button
+                v-for="opt in mandateDetail.cycle.pendingQuestion.options"
+                :key="opt"
+                type="button"
+                size="sm"
+                :variant="suspendForm.answer === opt ? 'default' : 'outline'"
+                @click="suspendForm.answer = opt"
+              >
+                {{ opt }}
+              </Button>
+            </div>
             <label>
               业务拍板答复（沿用原 Mandate v{{ mandateDetail.mandate.revisionNo }} 续跑）
               <textarea v-model="suspendForm.answer" rows="2" required />
@@ -745,11 +792,41 @@ onUnmounted(() => {
     </div>
 
     <!-- Issue New Mandate v1 Form -->
-    <form v-if="!latestMandate || ['ready_accept', 'manual_handoff', 'terminated'].includes(latestMandate.status)" class="delivery-form" @submit.prevent="issueMandate">
+    <form v-if="!latestMandate || ['manual_handoff', 'terminated'].includes(latestMandate.status)" class="delivery-form" @submit.prevent="issueMandate">
       <h4>签发不可变 Mandate</h4>
       <p v-if="enabledVerifiers.length === 0" class="muted">
-        当前实现工程尚无启用的预登记受控验证项，请先在「工程详情 → 受控验证器」登记至少 1 项验证命令。
+        当前实现工程尚无启用的预登记受控验证项，请先在
+        <RouterLink v-if="implementProjectId" :to="'/projects/' + encodeURIComponent(implementProjectId) + '?section=verifiers'" class="release-link">
+          工程详情 → 受控验证器
+        </RouterLink>
+        <span v-else>「工程详情 → 受控验证器」</span>
+        登记至少 1 项验证命令。
       </p>
+      <div v-if="delivery.scope" class="delivery-inset">
+        <h5>签发前锁定边界预览（FR-01.3）</h5>
+        <p class="muted">
+          来源 Spec：<code>{{ delivery.source.version }}</code>
+          <template v-if="delivery.source.artifactDigest"> · 摘要 <code>{{ delivery.source.artifactDigest.slice(0, 12) }}</code></template>
+          · 必验项 {{ delivery.scope.items.filter(i => i.mandatory).length }} / {{ delivery.scope.items.length }}
+        </p>
+        <p class="muted">
+          实现工程：{{ delivery.scope.implement.checkout.name }} · 基线 <code>{{ delivery.scope.implement.checkout.head.slice(0, 10) }}</code>
+          · 候选分支 <code>{{ delivery.candidate?.branch ?? '尚未创建' }}</code>
+        </p>
+        <ul v-if="selectedRequiredVerifiers.length || selectedOptionalVerifiers.length" class="delivery-list">
+          <li v-for="v in selectedRequiredVerifiers" :key="'prev-req-' + v.id">
+            <span><strong>[必跑]</strong> {{ v.name }}：<code>{{ v.command.join(' ') }}</code></span>
+            <small>
+              筛选策略：{{ v.filter.mode }}
+              <template v-if="v.readOnlyCacheDirs.length"> · 只读缓存：{{ v.readOnlyCacheDirs.join('、') }}</template>
+            </small>
+          </li>
+          <li v-for="v in selectedOptionalVerifiers" :key="'prev-opt-' + v.id">
+            <span>[可选] {{ v.name }}：<code>{{ v.command.join(' ') }}</code></span>
+            <small>筛选策略：{{ v.filter.mode }}</small>
+          </li>
+        </ul>
+      </div>
       <div class="grid gap-3 md:grid-cols-2">
         <label>
           允许写入白名单（每行一个相对路径）
@@ -817,7 +894,7 @@ onUnmounted(() => {
     <div class="delivery-inset">
       <div class="delivery-heading">
         <div>
-          <h4>L0 只读 MR / CI 分诊</h4>
+          <h4 id="delivery-triage-heading" tabindex="-1">L0 只读 MR / CI 分诊</h4>
           <small>仅监测显式绑定的单个 MR，不自动修改代码、不自动签发 Mandate、不回写远端评论。</small>
         </div>
         <div v-if="triage?.binding && triage.binding.status !== 'unbound'" class="inline-actions">
@@ -875,6 +952,9 @@ onUnmounted(() => {
           <p v-if="item.affectedAcs.length" class="muted">受影响 AC：{{ item.affectedAcs.join('、') }}</p>
           <p v-if="item.verdict === 'out_of_spec'" class="muted">
             治理红线：疑似超出当前已采用 Spec，禁止直接生成写入草稿，请先返回原 Spec 修订并采用新版后再开任务。
+            <RouterLink :to="'/specs/' + encodeURIComponent(delivery.source.specId)" class="release-link">
+              定位原 Spec 发起修订
+            </RouterLink>
           </p>
           <p v-if="item.untrustedPayload.redactedReason" class="muted">{{ item.untrustedPayload.redactedReason }}</p>
           <pre v-else-if="item.untrustedPayload.rawExcerpt">{{ item.untrustedPayload.rawExcerpt }}</pre>

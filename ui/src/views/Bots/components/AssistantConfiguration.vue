@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { botProfiles, type Assistant, type BotConfiguration, type BotProject } from '@/services/workbench-bots'
+import { agentHostLabels } from '@/services/workbench-platform'
 import AssistantPreferences, { type PreferenceDraft, type PreferenceSection } from './AssistantPreferences.vue'
 
 const props = defineProps<{ bot: Assistant; busy: boolean; notice: string; configuration?: BotConfiguration;
@@ -20,13 +21,23 @@ const overview = useTemplateRef<HTMLElement>('overview')
 const saved = computed(() => props.bot.settings.instruction)
 const changed = computed(() => !!draft.value && draft.value.baseline !== saved.value)
 const titles = { basic: '基础与模型', instruction: '指令', memory: '记忆', skills: '技能', permission: '权限', folders: '文件夹' }
+const basicSummary = computed(() => {
+  const host = agentHostLabels[props.bot.settings.runtime.host] ?? props.bot.settings.runtime.host
+  const model = props.bot.settings.runtime.model?.id ?? '默认模型'
+  return `${host} · ${model}`
+})
 const groups = computed(() => {
   const options = props.configuration?.options
   const unknown = props.configurationError ? '读取失败' : '核对中'
+  const savedMem = options ? options.memories.filter(row => row.state === 'saved').length : 0
+  const pendingMem = options ? options.memories.filter(row => row.state === 'candidate').length : 0
+  const memorySummary = options
+    ? (`已保存 ${savedMem} 条` + (pendingMem ? ` · ${pendingMem} 条待确认` : ''))
+    : unknown
   return [
     { title: '知识', rows: [
       { key: 'instruction', icon: FileText, summary: saved.value ? '已配置' : '未配置' },
-      { key: 'memory', icon: BookMarked, summary: options ? '已保存 ' + options.memories.filter(row => row.state === 'saved').length + ' 条' : unknown },
+      { key: 'memory', icon: BookMarked, summary: memorySummary },
       { key: 'skills', icon: Puzzle, summary: props.configuration
         ? '已分配 ' + props.configuration.skills.filter(row => row.enabled).length + ' 个' : unknown }
     ] },
@@ -59,7 +70,7 @@ function save() {
 <template>
   <div v-if="!section" ref="overview" class="bot-assistant-options">
     <Button type="button" variant="outline" class="bot-setting-entry" data-setting="basic" @click="open('basic')">
-      <SlidersHorizontal />基础与模型<ChevronRight class="ms-auto" />
+      <SlidersHorizontal />基础与模型<span class="muted ms-auto">{{ basicSummary }}</span><ChevronRight />
     </Button>
     <template v-for="group in groups" :key="group.title">
       <h3>{{ group.title }}</h3>

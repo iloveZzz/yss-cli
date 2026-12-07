@@ -18,13 +18,26 @@ export interface DeliveryAttempt {
 }
 export interface FrozenReference { id: string; digest: string; revision: number; createdAt: string; anchor: string | null }
 export interface DeliveryFrozen {
-  version: FrozenReference; baseline: string; checkout: BotCheckout; manualBasis: string | null
+  version: FrozenReference; baseline: string; prefix?: string; checkout: BotCheckout; manualBasis: string | null
+  lossless?: boolean; losslessTreeOid?: string | null; patchBlobSha256?: string | null; patchByteLength?: number | null
   changes: { path: string; before: string | null; after: string | null; jobId: string | null
     beforeDescriptor: { mode: number } | null; afterDescriptor: { mode: number } | null }[]
+}
+export interface DeliveryFrozenPatch {
+  deliveryId: string; version: FrozenReference; baseline: string; prefix: string
+  lossless: boolean; losslessTreeOid: string | null; patch: string; byteLength: number
+  acceptance: { passed: boolean; receiptCount: number; latestReceipt: DeliveryReceipt | null }
 }
 export interface DeliveryReceipt {
   requestId: string; source: DeliverySource; frozen: FrozenReference; items: string[]; evidenceIds: string[]
   jobIds: string[]; passed: boolean; reason: string; operator: string; createdAt: string
+}
+export interface AcceptanceDecision {
+  requestId: string; specId: string; frozenId: string; passed: boolean; reason: string
+}
+export interface DeliveryAcceptanceRequest extends AcceptanceDecision {
+  deliveryId: string; revision: number; specVersion: string; createdAt: string
+  state: 'prepared' | 'pending' | 'failed'; failure?: string
 }
 export interface EvidenceInput {
   itemId: string; jobId: string; outcome: 'passed' | 'failed' | 'notRun' | 'unverified'
@@ -59,6 +72,10 @@ export interface DeliveryView {
   } | null
   candidate: { path: string; branch: string; created: boolean; missing: boolean } | null
   rounds: DeliveryAttempt[]; frozen: DeliveryFrozen | null; freezes: FrozenReference[]
+  acceptanceBasis: {
+    missing: { id: string; reason: string }[]; reviewRequired: boolean; reviewClear: boolean
+  } | null
+  acceptanceRequests?: DeliveryAcceptanceRequest[]
   evidence: DeliveryEvidence[] | null
   reviews: { frozenId: string; jobId: string; clear: boolean; basis: string; reportExcerpt?: string; operator?: string; createdAt?: string }[] | null
   receipts: DeliveryReceipt[] | null
@@ -85,6 +102,8 @@ export const getDelivery = (id: string, specId?: string, signal?: AbortSignal) =
 export const createDelivery = (id: string, specId: string, specVersion: string, draft: DeliveryDraft) =>
   apiRequest<{ id: string }>(`${base}/create/${id}`, { body: { specId, specVersion, draft }, ...post })
 export const deliveryCommand = <T = unknown>(id: string, body: object) => apiRequest<T>(task(id), { body, ...post })
+export const prepareAcceptance = (id: string, body: AcceptanceDecision) =>
+  apiRequest<DeliveryAcceptanceRequest>(task(id) + '/acceptance-requests', { body, ...post })
 const request = (id: string, requestId: string) => `${task(id)}/requests/${encodeURIComponent(requestId)}`
 export const getDeliveryPreview = (id: string, requestId: string, signal?: AbortSignal) => apiRequest<DeliveryPreview>(request(id, requestId), { signal })
 export const sendDelivery = (id: string, preview: DeliveryPreview) => apiRequest<{ jobId: string }>(`${request(id, preview.requestId)}/send`, {
@@ -93,5 +112,8 @@ export const sendDelivery = (id: string, preview: DeliveryPreview) => apiRequest
 export const reconcileDelivery = (id: string, requestId: string, stop: boolean) =>
   apiRequest<{ state: string }>(`${request(id, requestId)}/${stop ? 'stop' : 'reconcile'}`, { body: {}, ...post })
 export const getDeliveryRound = (id: string, round: string, signal?: AbortSignal) => apiRequest<DeliveryRoundView>(`${task(id)}/rounds/${encodeURIComponent(round)}`, { signal })
-export const getDeliveryFrozen = (id: string, version: string, signal?: AbortSignal) => apiRequest<DeliveryFrozen>(`${task(id)}/frozen/${encodeURIComponent(version)}`, { signal })
+export const getDeliveryFrozen = (id: string, version: string, signal?: AbortSignal, requirePassed = false) =>
+  apiRequest<DeliveryFrozen>(`${task(id)}/frozen/${encodeURIComponent(version)}${requirePassed ? '?requirePassed=1' : ''}`, { signal })
+export const getDeliveryFrozenPatch = (id: string, version: string, requirePassed = false, signal?: AbortSignal) =>
+  apiRequest<DeliveryFrozenPatch>(`${task(id)}/frozen/${encodeURIComponent(version)}/patch${requirePassed ? '?requirePassed=1' : ''}`, { signal })
 export const getDeliveryEvidence = (id: string, evidenceId: string, signal?: AbortSignal) => apiRequest<DeliveryEvidenceDetail>(`${task(id)}/evidence/${encodeURIComponent(evidenceId)}`, { signal })

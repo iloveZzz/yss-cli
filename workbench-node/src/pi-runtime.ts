@@ -126,6 +126,7 @@ export interface PiPromptResult {
   stopReason: string
   model: { provider: string, id: string }
   thinkingLevel: string | null
+  tokensUsed: number | null
   stderrTail: string
 }
 
@@ -897,6 +898,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     })
 
     let emittedMessage = false
+    let totalTokensUsed = 0
     const stateDone = await new Promise<Record<string, unknown>>((resolveState, rejectState) => {
       let stateSettled = false
       const promptId = 'p1'
@@ -1084,6 +1086,15 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
             closeMessage()
             const msg = evt.message as Record<string, unknown> | undefined
             if (msg?.role === 'assistant') {
+              const usage = msg.usage && typeof msg.usage === 'object' && !Array.isArray(msg.usage)
+                ? (msg.usage as Record<string, unknown>)
+                : null
+              if (usage) {
+                const total = typeof usage.totalTokens === 'number' && Number.isFinite(usage.totalTokens)
+                  ? usage.totalTokens
+                  : (Number(usage.input ?? 0) + Number(usage.output ?? 0) + Number(usage.cacheRead ?? 0) + Number(usage.cacheWrite ?? 0))
+                if (Number.isFinite(total) && total > 0) totalTokensUsed += Math.round(total)
+              }
               const stopReason = typeof msg.stopReason === 'string' ? msg.stopReason : 'stop'
               if (stopReason === 'error') {
                 finalReason = 'error'
@@ -1160,6 +1171,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       stopReason: finalReason,
       model,
       thinkingLevel: thinkingLevel ?? null,
+      tokensUsed: totalTokensUsed > 0 ? totalTokensUsed : null,
       stderrTail: stderrRing.snapshot(),
     }
   } catch (error) {

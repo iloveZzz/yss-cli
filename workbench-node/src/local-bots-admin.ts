@@ -1,10 +1,10 @@
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { pinProjectCheckout } from './bot-delivery-worktree.js'
 import { isProtectedFileName, probeDsh } from './dsh-acp.js'
-import { terminalJobStatus } from './history.js'
+import { recordedJob, terminalJobStatus } from './history.js'
 import type { LocalBots } from './local-bots.js'
 import { missing } from './paths.js'
 import { probePi } from './pi-runtime.js'
@@ -229,40 +229,170 @@ export function computeBotFolderScope(options: StoredOptions, projectId: string,
   }
 }
 
-export function discoverBotSkills(dir: string, sourceLabel: string) {
-  return discoverSkillFiles(dir, sourceLabel)
+const MAX_MEMORY_ENTRIES = 64
+const MAX_MEMORY_TEXT_CHARS = 500
+const MAX_MEMORY_CANDIDATE_BYTES = 240
+const MAX_SKILL_FILE_BYTES = 64 * 1024
+const MAX_SKILL_CONTENT_BUDGET = 48 * 1024
+
+const MEMORY_FORBIDDEN_SUBSTRINGS = [
+  'bearer ',
+  'password',
+  'api_key',
+  'api-key',
+  'secret',
+  'private key',
+  'token=',
+  'http://',
+  'https://',
+  '凭据',
+  '密钥',
+  '密码',
+  '.env',
+  '.git/',
+  '授权码',
+  '日志原文',
+  'sk-',
+]
+
+const PROFILE_DEFAULT_SKILLS: Record<string, readonly string[]> = {
+  custom: [],
+  spec: ['yss-build-spec', 'yss-design-ui', 'yss-research', 'yss-analyze-business'],
+  frontend: ['yss-frontend-application', 'vue-best-practices', 'shadcn-vue'],
+  backend: ['yss-domain', 'yss-application', 'yss-repository', 'yss-web-controller'],
 }
 
-export function discoverAssistantSkills(
+export interface DiscoveredBotSkill {
+  id: string
+  name: string
+  description: string
+  source: string
+  available: boolean
+  reason: string | null
+  fingerprint: string
+  enabled: boolean
+  content: string
+}
+
+export function validateBotMemoryText(raw: string): string {
+  const text = raw.trim()
+  if (!text || [...text].length > MAX_MEMORY_TEXT_CHARS) {
+    throw new WorkbenchError('INVALID_INPUT', '记忆内容不能为空且不超过 500 字。')
+  }
+  const lower = text.toLowerCase()
+  if (
+    text.split(/\r?\n/).length > 4
+    || MEMORY_FORBIDDEN_SUBSTRINGS.some(part => lower.includes(part))
+  ) {
+    throw new WorkbenchError('INVALID_INPUT', '记忆只接受通用偏好和工作约定，请移除凭据、链接和原始日志。')
+  }
+  return text
+}
+
+export function proposeMemoryCandidate(
+  store: WorkbenchStore,
+  assistantId: string,
+  conversationId: string,
+  roundId: string,
+  prompt: string,
+): boolean {
+  const firstSentence = prompt
+    .trim()
+    .split(/[\n。！？]/)[0]
+    ?.trim() ?? ''
+  if (
+    !firstSentence
+    || Buffer.byteLength(firstSentence, 'utf8') > MAX_MEMORY_CANDIDATE_BYTES
+    || !['以后', '今后', '往后', '从现在起', '请记住'].some(prefix => firstSentence.startsWith(prefix))
+    || !['结论', '清单', '语言', '格式', '简要', '详细', '依据', '步骤'].some(keyword => firstSentence.includes(keyword))
+  ) {
+    return false
+  }
+  let text: string
+  try {
+    text = validateBotMemoryText(firstSentence)
+  } catch {
+    return false
+  }
+  const options = parseOptions(store.extensionById(BOT_OPTIONS_KIND, assistantId))
+  if (
+    options.memories.length >= MAX_MEMORY_ENTRIES
+    || options.memories.some(row => row.id === roundId || row.text === text)
+  ) {
+    return false
+  }
+  options.memories.push({
+    id: roundId,
+    text,
+    state: 'candidate',
+    conversationId,
+    roundId,
+    updatedAt: new Date().toISOString(),
+  })
+  options.revision += 1
+  store.saveExtension(BOT_OPTIONS_KIND, assistantId, options)
+  return true
+}
+
+function fingerprintMatches(stored: string, current: string): boolean {
+  if (stored === current) return true
+  // Backward compatibility for legacy 16-hex prefix fingerprints stored before full SHA-256 alignment.
+  return stored.length === 16 && current.startsWith(stored)
+}
+
+function isProfileDefaultSkill(profile: string | undefined, name: string): boolean {
+  const defaults = PROFILE_DEFAULT_SKILLS[profile ?? 'custom'] ?? []
+  return defaults.includes(name)
+}
+
+export function discoverBotSkills(dir: string, sourceLabel: string) {
+  return discoverSkillFiles(dir, sourceLabel).map(({ content: _content, ...rest }) => rest)
+}
+
+export function discoverAssistantSkillsWithContent(
   workbench: Workbench,
   options: StoredOptions,
   currentProjectId?: string | null,
   currentCheckoutRoot?: string | null,
-) {
+  profile?: string,
+  folderScope?: BotFolderScope | null,
+): DiscoveredBotSkill[] {
   const seenIds = new Set<string>()
   const seenRoots = new Set<string>()
   const collected: Array<ReturnType<typeof discoverSkillFiles>[number]> = []
 
-  const collectFromRoot = (rootPath: string, sourceLabel: string) => {
+  const collectFromRoot = (rootPath: string, sourceLabel: string, allowedRelCheck?: (relPath: string) => boolean) => {
     if (!rootPath || seenRoots.has(rootPath)) return
     seenRoots.add(rootPath)
     for (const skill of discoverSkillFiles(rootPath, sourceLabel)) {
       if (seenIds.has(skill.id)) continue
       seenIds.add(skill.id)
-      collected.push(skill)
+      const inAllowedFolder = allowedRelCheck ? allowedRelCheck(skill.relPath) : true
+      collected.push({
+        ...skill,
+        available: skill.available && inAllowedFolder,
+        reason: skill.reason ?? (inAllowedFolder ? null : '技能来源不在本轮允许的工程目录中'),
+      })
     }
+  }
+
+  const currentScopeAllows = (relPath: string) => {
+    if (!folderScope || folderScope.mode === 'default') return true
+    if (folderScope.mode === 'blocked') return false
+    const dirs = Object.keys(folderScope.directories)
+    return dirs.some(prefix => relPath === prefix || relPath.startsWith(`${prefix}/`))
   }
 
   if (currentProjectId && options.folders[currentProjectId]?.mode !== 'blocked') {
     try {
       const project = workbench.project(currentProjectId)
       const name = typeof project.name === 'string' && project.name.trim() ? project.name.trim() : 'project'
-      collectFromRoot(currentCheckoutRoot || getRoot(project), `文件夹 · ${name}`)
+      collectFromRoot(currentCheckoutRoot || getRoot(project), `文件夹 · ${name}`, currentScopeAllows)
     } catch {
-      if (currentCheckoutRoot) collectFromRoot(currentCheckoutRoot, 'project')
+      if (currentCheckoutRoot) collectFromRoot(currentCheckoutRoot, 'project', currentScopeAllows)
     }
-  } else if (currentCheckoutRoot) {
-    collectFromRoot(currentCheckoutRoot, 'project')
+  } else if (currentCheckoutRoot && folderScope?.mode !== 'blocked') {
+    collectFromRoot(currentCheckoutRoot, 'project', currentScopeAllows)
   }
 
   for (const [configuredProjectId, rule] of Object.entries(options.folders)) {
@@ -284,14 +414,106 @@ export function discoverAssistantSkills(
     }
   }
 
-  return collected.map((skill) => {
+  const result: DiscoveredBotSkill[] = collected.map((skill) => {
     const chosen = options.skills[skill.id]
+    const drifted = Boolean(chosen && !fingerprintMatches(chosen.fingerprint, skill.fingerprint))
+    const reason = drifted
+      ? '技能内容已更新，请重新核对这一版本'
+      : skill.reason
     const defaultEnabled = skill.source !== 'user'
+      ? (profile && profile !== 'custom' ? isProfileDefaultSkill(profile, skill.name) || !PROFILE_DEFAULT_SKILLS[profile]?.length : true)
+      : isProfileDefaultSkill(profile, skill.name)
     return {
-      ...skill,
+      id: skill.id,
+      name: skill.name,
+      description: skill.description,
+      source: skill.source,
+      fingerprint: skill.fingerprint,
       enabled: chosen ? chosen.enabled : defaultEnabled,
+      available: reason === null,
+      reason,
+      content: skill.content,
     }
   })
+
+  // Preserve explicitly configured skills whose source is currently missing or unlinked (FR-20).
+  for (const [id, choice] of Object.entries(options.skills)) {
+    if (result.some(skill => skill.id === id)) continue
+    const segments = id.split('/')
+    const derivedName = segments.length >= 2 ? (segments[segments.length - 2] || id) : id
+    const derivedSource = segments.length >= 2 ? segments[0] : '原来源'
+    result.push({
+      id,
+      name: derivedName,
+      description: '',
+      source: derivedSource,
+      fingerprint: choice.fingerprint,
+      enabled: choice.enabled,
+      available: false,
+      reason: '原来源当前未发现或未关联该工程',
+      content: '',
+    })
+  }
+
+  result.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+
+  // Enforce 48 KiB total skill content budget (matches Rust settings/skills.rs).
+  let remainingBudget = MAX_SKILL_CONTENT_BUDGET
+  for (const skill of result) {
+    if (!skill.enabled || !skill.available) continue
+    const byteLen = Buffer.byteLength(skill.content, 'utf8')
+    if (byteLen <= remainingBudget) {
+      remainingBudget -= byteLen
+    } else {
+      skill.available = false
+      skill.reason = '本轮技能内容达到上限'
+    }
+  }
+
+  return result
+}
+
+export function discoverAssistantSkills(
+  workbench: Workbench,
+  options: StoredOptions,
+  currentProjectId?: string | null,
+  currentCheckoutRoot?: string | null,
+  profile?: string,
+  folderScope?: BotFolderScope | null,
+) {
+  return discoverAssistantSkillsWithContent(
+    workbench,
+    options,
+    currentProjectId,
+    currentCheckoutRoot,
+    profile,
+    folderScope,
+  ).map(({ content: _content, ...rest }) => rest)
+}
+
+function parseSkillFrontmatter(text: string): {
+  name?: string
+  description?: string
+  disableModelInvocation: boolean
+} {
+  const normalized = text.replace(/\r\n/g, '\n').replace(/^\uFEFF/, '')
+  const match = normalized.match(/^---\n([\s\S]*?)\n---(?:\n|$)/)
+  if (!match) {
+    const descMatch = normalized.match(/^description:\s*(.+)$/m)
+    return {
+      description: descMatch?.[1]?.trim().replace(/^['"]|['"]$/g, ''),
+      disableModelInvocation: false,
+    }
+  }
+  const header = match[1]
+  const nameMatch = header.match(/^name:\s*(.+)$/m)
+  const descMatch = header.match(/^description:\s*(.+)$/m)
+  const disableMatch = header.match(/^disable-model-invocation:\s*(true)\s*$/m)
+  return {
+    name: nameMatch?.[1]?.trim().replace(/^['"]|['"]$/g, ''),
+    description: descMatch?.[1]?.trim().replace(/^['"]|['"]$/g, ''),
+    disableModelInvocation: Boolean(disableMatch),
+  }
 }
 
 function discoverSkillFiles(dir: string, sourceLabel: string): Array<{
@@ -299,9 +521,11 @@ function discoverSkillFiles(dir: string, sourceLabel: string): Array<{
   name: string
   description: string
   source: string
+  relPath: string
   available: boolean
   reason: string | null
   fingerprint: string
+  content: string
 }> {
   const skillsDir = join(dir, '.agents', 'skills')
   const items: Array<{
@@ -309,9 +533,11 @@ function discoverSkillFiles(dir: string, sourceLabel: string): Array<{
     name: string
     description: string
     source: string
+    relPath: string
     available: boolean
     reason: string | null
     fingerprint: string
+    content: string
   }> = []
   try {
     for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
@@ -319,16 +545,22 @@ function discoverSkillFiles(dir: string, sourceLabel: string): Array<{
       const skillMd = join(skillsDir, entry.name, 'SKILL.md')
       if (!existsSync(skillMd)) continue
       try {
+        const st = statSync(skillMd)
+        if (!st.isFile() || st.size > MAX_SKILL_FILE_BYTES) continue
         const text = readFileSync(skillMd, 'utf8')
-        const descMatch = text.match(/^description:\s*(.+)$/m)
+        const meta = parseSkillFrontmatter(text)
+        if (meta.disableModelInvocation) continue
+        const skillName = meta.name || entry.name
         items.push({
           id: entry.name,
-          name: entry.name,
-          description: descMatch?.[1]?.trim().replace(/^['"]|['"]$/g, '') ?? '',
+          name: skillName,
+          description: (meta.description ?? '').slice(0, 240),
           source: sourceLabel,
+          relPath: `.agents/skills/${entry.name}/SKILL.md`,
           available: true,
           reason: null,
-          fingerprint: sha256(text).slice(0, 16),
+          fingerprint: sha256(text),
+          content: text,
         })
       } catch {
         // Ignore unreadable skill manifest.
@@ -1015,9 +1247,18 @@ export class LocalBotsAdmin {
   }
 
   /** Load assistant preferences, directory scope, and discovered skills. */
-  configuration(assistantId: string, query: { projectId?: unknown, path?: unknown }) {
+  configuration(assistantId: string, query: { projectId?: unknown, path?: unknown, channel?: unknown }) {
     const id = identifier.parse(assistantId)
-    const options = parseOptions(this.store.extensionById(BOT_OPTIONS_KIND, id))
+    const rawOptions = parseOptions(this.store.extensionById(BOT_OPTIONS_KIND, id))
+    const channelView = query.channel === '1' || query.channel === 'true'
+    const options: StoredOptions = channelView
+      ? { ...rawOptions, memories: [] }
+      : rawOptions
+    const catalog = this.loadCatalog()
+    const bot = catalog.assistants.find(item => item.id === id)
+    const profile = typeof (bot?.settings as ModelRow | undefined)?.profile === 'string'
+      ? String((bot?.settings as ModelRow).profile)
+      : 'custom'
     let directories: string[] = []
     let scope: { mode: 'default' | 'selected' | 'blocked', directories: Record<string, unknown>, unavailable: string[], reason: string | null } = {
       mode: 'default',
@@ -1036,7 +1277,7 @@ export class LocalBotsAdmin {
       directories = listTopDirectories(query.path.trim())
     }
 
-    const enrichedSkills = discoverAssistantSkills(this.workbench, options, projectId)
+    const enrichedSkills = discoverAssistantSkills(this.workbench, options, projectId, undefined, profile, scope)
 
     return {
       options,
@@ -1046,64 +1287,182 @@ export class LocalBotsAdmin {
     }
   }
 
+  private collectScopeRevocations(assistantId: string, projectId: string | null): Array<{ kind: string, id: string, payload: ModelRow }> {
+    const applies = (checkout: unknown) => {
+      if (!checkout || typeof checkout !== 'object' || Array.isArray(checkout)) return false
+      const pid = (checkout as ModelRow).projectId
+      return typeof pid === 'string' && (projectId === null || pid === projectId)
+    }
+    const blocked = new Set<string>()
+    for (const convId of this.busyConversations) {
+      const conv = this.store.extensionById(BOT_CONVERSATION_KIND, convId)
+      if (!conv || !applies(conv.checkout)) continue
+      const draft = conv.draft && typeof conv.draft === 'object' && !Array.isArray(conv.draft) ? (conv.draft as ModelRow) : null
+      if (conv.ownerId === assistantId || draft?.assistantId === assistantId) {
+        blocked.add(convId)
+      }
+    }
+    for (const row of this.store.extensionRows('job')) {
+      const job = recordedJob(row)
+      if (terminalJobStatus(String(job.status ?? ''))) continue
+      const bot = job.bot && typeof job.bot === 'object' && !Array.isArray(job.bot) ? (job.bot as ModelRow) : null
+      if (!bot || bot.assistantId !== assistantId) continue
+      if (!applies(bot.checkout)) continue
+      if (typeof bot.conversationId === 'string' && bot.conversationId) {
+        blocked.add(bot.conversationId)
+      }
+    }
+    if (blocked.size > 0) {
+      throw new WorkbenchError(
+        'CONFLICT',
+        '范围仍用于未结束的轮次，请在原会话等待结果或停止运行。',
+        409,
+        { conversations: [...blocked].join(',') },
+      )
+    }
+
+    const updates: Array<{ kind: string, id: string, payload: ModelRow }> = []
+    for (const conv of this.store.extensionRows(BOT_CONVERSATION_KIND)) {
+      if (!applies(conv.checkout)) continue
+      const grant = conv.grant && typeof conv.grant === 'object' && !Array.isArray(conv.grant) ? (conv.grant as ModelRow) : null
+      if (!grant || grant.assistantId !== assistantId) continue
+      updates.push({
+        kind: BOT_CONVERSATION_KIND,
+        id: String(conv.id),
+        payload: {
+          ...conv,
+          grant: null,
+          version: Number(conv.version ?? 0) + 1,
+        },
+      })
+    }
+    return updates
+  }
+
   /** Mutate assistant preferences (`POST /api/bots/assistants/:id/configuration`). */
   changeConfiguration(assistantId: string, body: unknown): StoredOptions {
     const id = identifier.parse(assistantId)
     const change = optionsChangeSchema.parse(body)
+    const catalog = this.loadCatalog()
+    const bot = catalog.assistants.find(item => item.id === id)
+    if (!bot) {
+      throw new WorkbenchError('NOT_FOUND', `找不到助手：${id}`, 404)
+    }
+    if (bot.archived === true) {
+      throw new WorkbenchError('CONFLICT', '请先恢复助手。', 409)
+    }
     const options = parseOptions(this.store.extensionById(BOT_OPTIONS_KIND, id))
+
+    // Idempotent duplicate confirmation of an already-saved candidate memory (FR-19 / AC-30).
+    if (
+      change.action === 'confirmMemory'
+      && options.memories.some(m => m.id === change.id && m.state === 'saved' && m.text === change.text.trim())
+    ) {
+      return options
+    }
+
     if (change.revision !== options.revision) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '助手设置已变更，请刷新后重试。', 409)
     }
+
+    const extraRecords: Array<{ kind: string, id: string, payload: ModelRow }> = []
 
     switch (change.action) {
       case 'memoryEnabled':
         options.memoryEnabled = change.enabled
         break
-      case 'saveMemory':
-      case 'confirmMemory': {
+      case 'saveMemory': {
+        const text = validateBotMemoryText(change.text)
         const now = new Date().toISOString()
-        const existingIdx = options.memories.findIndex(m => m.id === change.id)
-        const nextRow = {
-          id: change.id,
-          text: change.text,
-          state: 'saved',
-          conversationId: existingIdx >= 0 ? (options.memories[existingIdx].conversationId ?? null) : null,
-          roundId: existingIdx >= 0 ? (options.memories[existingIdx].roundId ?? null) : null,
-          updatedAt: now,
+        const existingIdx = options.memories.findIndex(m => m.id === change.id && m.state === 'saved')
+        if (existingIdx >= 0) {
+          options.memories[existingIdx] = {
+            ...options.memories[existingIdx],
+            text,
+            updatedAt: now,
+          }
+        } else {
+          if (
+            change.id.length > 64
+            || !/^[A-Za-z0-9-]+$/.test(change.id)
+            || options.memories.length >= MAX_MEMORY_ENTRIES
+            || options.memories.some(m => m.id === change.id)
+          ) {
+            throw new WorkbenchError('INVALID_INPUT', '新增记忆标识无效，或已达到记忆数量上限。')
+          }
+          options.memories.push({
+            id: change.id,
+            text,
+            state: 'saved',
+            conversationId: null,
+            roundId: null,
+            updatedAt: now,
+          })
         }
-        if (existingIdx >= 0) options.memories[existingIdx] = nextRow
-        else if (options.memories.length < 64) options.memories.push(nextRow)
-        else throw new WorkbenchError('CONFLICT', '助手记忆条目已达 64 条上限。', 409)
         break
       }
-      case 'forgetMemory':
-        options.memories = options.memories.filter(m => m.id !== change.id)
+      case 'confirmMemory': {
+        const text = validateBotMemoryText(change.text)
+        const candidateIdx = options.memories.findIndex(m => m.id === change.id && m.state === 'candidate')
+        if (candidateIdx < 0) {
+          throw new WorkbenchError('CONFLICT', '该候选已处理，请重新核对。', 409)
+        }
+        options.memories[candidateIdx] = {
+          ...options.memories[candidateIdx],
+          text,
+          state: 'saved',
+          updatedAt: new Date().toISOString(),
+        }
         break
+      }
+      case 'forgetMemory': {
+        const target = options.memories.find(m => m.id === change.id)
+        if (target && target.roundId) {
+          target.state = 'ignored'
+          target.text = ''
+          target.updatedAt = new Date().toISOString()
+        } else {
+          options.memories = options.memories.filter(m => m.id !== change.id)
+        }
+        break
+      }
       case 'permission':
-        options.permission = change.permission
+        if (options.permission !== change.permission) {
+          extraRecords.push(...this.collectScopeRevocations(id, null))
+          options.permission = change.permission
+        }
         break
       case 'folders': {
         const project = this.workbench.project(change.projectId)
         const projectRoot = getRoot(project)
         const dirMap: Record<string, unknown> = {}
-        for (const rawDir of change.directories) {
-          const clean = rawDir.trim().replace(/^\/+|\/+$/g, '')
-          const segments = clean.split('/')
-          if (!clean || clean.includes('\\') || clean.includes('\0') || segments.some(s => !s || s === '.' || s === '..' || isProtectedFileName(s))) {
-            throw new WorkbenchError('UNSAFE_PATH', `目录属于工作台保护范围或格式无效：${rawDir}`)
+        if (change.mode === 'selected') {
+          if (change.directories.length > 64) {
+            throw new WorkbenchError('INVALID_INPUT', '最多选择 64 个目录。')
           }
-          const absDir = join(projectRoot, clean)
-          try {
-            if (!existsSync(absDir) || !lstatSync(absDir).isDirectory()) {
+          for (const rawDir of change.directories) {
+            const clean = rawDir.trim().replace(/^\/+|\/+$/g, '')
+            const segments = clean.split('/')
+            if (!clean || clean.includes('\\') || clean.includes('\0') || segments.some(s => !s || s === '.' || s === '..' || isProtectedFileName(s))) {
+              throw new WorkbenchError('UNSAFE_PATH', `目录属于工作台保护范围或格式无效：${rawDir}`)
+            }
+            const absDir = join(projectRoot, clean)
+            try {
+              if (!existsSync(absDir) || !lstatSync(absDir).isDirectory()) {
+                throw new WorkbenchError('INVALID_INPUT', `请选择工程内现有的普通目录：${clean}`)
+              }
+            } catch (error) {
+              if (error instanceof WorkbenchError) throw error
               throw new WorkbenchError('INVALID_INPUT', `请选择工程内现有的普通目录：${clean}`)
             }
-          } catch (error) {
-            if (error instanceof WorkbenchError) throw error
-            throw new WorkbenchError('INVALID_INPUT', `请选择工程内现有的普通目录：${clean}`)
+            dirMap[clean] = true
           }
-          dirMap[clean] = true
         }
-        options.folders[change.projectId] = { mode: change.mode, directories: dirMap, review: false }
+        const nextRule = { mode: change.mode, directories: dirMap, review: false }
+        if (JSON.stringify(options.folders[change.projectId] ?? null) !== JSON.stringify(nextRule)) {
+          extraRecords.push(...this.collectScopeRevocations(id, change.projectId))
+          options.folders[change.projectId] = nextRule
+        }
         break
       }
       case 'skills':
@@ -1115,7 +1474,12 @@ export class LocalBotsAdmin {
     }
 
     options.revision += 1
-    this.store.saveExtension(BOT_OPTIONS_KIND, id, options)
+    this.store.commitEffects({
+      records: [
+        ...extraRecords,
+        { kind: BOT_OPTIONS_KIND, id, payload: options },
+      ],
+    })
     return options
   }
 }

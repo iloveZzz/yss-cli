@@ -15,13 +15,14 @@ import { readJob } from './local-activities.js'
 import type { LocalBots } from './local-bots.js'
 import {
   computeBotFolderScope,
-  discoverAssistantSkills,
+  discoverAssistantSkillsWithContent,
   parseBotAssistantOptions,
+  proposeMemoryCandidate,
   type BotFolderScope,
   type LocalBotsAdmin,
 } from './local-bots-admin.js'
 import { findLatestPiSessionFile, probePi, runPiRpcPrompt } from './pi-runtime.js'
-import { identifier, opaqueId, WorkbenchError } from './protocol.js'
+import { identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 import { getRoot, type Workbench } from './workbench.js'
 
@@ -30,38 +31,18 @@ const BOT_CONVERSATION_KIND = 'botConversation'
 const BOT_OPTIONS_KIND = 'botAssistantOptions'
 const BOT_EVIDENCE_KIND = 'botEvidence'
 const BOT_SESSION_KIND = 'botConversationSession'
-const PREVIEW_BYTES = 16 * 1024
-
-const PROFILE_INSTRUCTIONS: Record<string, string> = {
-  spec: '负责需求澄清、业务规格编制、验收边界设计与原型核对；只依据真实代码、文档和接口，不虚构未确认细节。',
-  frontend: '负责前端页面结构、交互逻辑、状态流与可访问性实现及核对；优先复用现有组件与设计规范。',
-  backend: '负责后端接口、领域建模、持久化映射、并发保护与验证核对；遵循既有工程约定。',
-  custom: '',
-}
-
-const sendSchema = z.object({
-  requestId: identifier,
-  prompt: z.string().max(32 * 1024),
-  assistantId: identifier,
-  version: z.int().nonnegative(),
-  draftVersion: z.int().nonnegative(),
-  grantId: identifier.nullable(),
-}).strict()
-
-const inputSchema = z.object({
-  requestId: z.string().min(1).max(256),
-  value: z.unknown(),
-}).strict()
-
-interface FileDiffRecord {
-  path: string
-  before: string | null
-  after: string | null
-  beforeDigest: string | null
-  afterDigest: string | null
-  beforeTruncated: boolean
-  afterTruncated: boolean
-}
+import {
+  asArray,
+  asObject,
+  composeBotPrompt,
+  decodePreview,
+  inputSchema,
+  PREVIEW_BYTES,
+  PROFILE_INSTRUCTIONS,
+  sendSchema,
+  type FileDiffRecord,
+} from './local-bot-prompt.js'
+import { buildBotRoundTrace } from './local-bot-trace.js'
 
 interface ActiveRun {
   jobId: string
@@ -72,169 +53,6 @@ interface ActiveRun {
   waiters: Map<string, { resolve: (value: unknown) => void, reject: (error: Error) => void }>
 }
 
-interface TraceStep {
-  id: string
-  kind: 'model' | 'tool' | 'wait' | 'request'
-  title: string
-  start: number
-  end: number | null
-  outcome: 'completed' | 'failed' | 'stopped' | 'unknown' | null
-  error: string | null
-  questionId: string | null
-}
-
-function asObject(value: unknown): ModelRow {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as ModelRow) : {}
-}
-
-function asArray(value: unknown): ModelRow[] {
-  return Array.isArray(value) ? value.filter((v): v is ModelRow => Boolean(v && typeof v === 'object' && !Array.isArray(v))) : []
-}
-
-function epochMs(value: unknown): number | null {
-  if (typeof value !== 'string' || !value) return null
-  const parsed = Date.parse(value)
-  return Number.isFinite(parsed) ? parsed : null
-}
-
-function failureLabel(code: unknown): string {
-  switch (typeof code === 'string' ? code : '') {
-    case 'permission_denied':
-    case 'read_only':
-    case 'project_read_only':
-      return '本轮工程权限不允许此操作。'
-    case 'path_outside_scope':
-      return '请求超出本轮工程范围。'
-    case 'protected_path':
-      return '受保护对象无法访问。'
-    case 'path_not_reviewable':
-      return '该文件不支持受控编辑。'
-    case 'missing_path':
-    case 'not_found':
-      return '目标路径不存在。'
-    case 'concurrent_change':
-    case 'workspace_changed':
-    case 'baseline_changed':
-    case 'changed_after_read':
-      return '工程或文件在本轮运行中发生变化。'
-    case 'file_not_observed':
-    case 'read_before_write':
-      return '编辑前需读取当前文件。'
-    case 'edit_match':
-    case 'edit_conflict':
-      return '编辑目标无法唯一匹配。'
-    case 'invalid_input':
-    case 'invalid_path':
-      return '工具参数无效。'
-    default:
-      return '宿主报告该调用未成功。'
-  }
-}
-
-function toolTitle(operation: unknown): string {
-  switch (typeof operation === 'string' ? operation : '') {
-    case 'read':
-      return '读取工程文件'
-    case 'write':
-      return '写入工程文件'
-    case 'edit':
-      return '编辑工程文件'
-    case 'ls':
-      return '列出工程文件'
-    case 'grep':
-      return '搜索工程文件'
-    case 'update_plan':
-      return '更新执行计划'
-    case 'ask_bot_question':
-      return '发布待答问题'
-    default:
-      return '工具调用'
-  }
-}
-
-function decodePreview(bytes?: Buffer | null): { text: string | null, truncated: boolean } {
-  if (!bytes) return { text: null, truncated: false }
-  if (bytes.includes(0)) return { text: null, truncated: bytes.length > PREVIEW_BYTES }
-  const truncated = bytes.length > PREVIEW_BYTES
-  const slice = truncated ? bytes.subarray(0, PREVIEW_BYTES) : bytes
-  try {
-    return {
-      text: new TextDecoder('utf-8', { fatal: !truncated }).decode(slice),
-      truncated,
-    }
-  } catch {
-    return { text: null, truncated }
-  }
-}
-
-function composeBotPrompt(params: {
-  prompt: string
-  assistantName: string
-  profileInstruction: string
-  assistantInstruction: string
-  channelInstruction: string | null
-  channelPurpose?: string
-  memberDuty?: string
-  memories: string[]
-  skillNames: string[]
-  checkout: ModelRow | null
-  edit: boolean
-  folderScope: BotFolderScope | null
-  referenceText: string | null
-  expectedDelivery: string[]
-  priorTurns: Array<{ assistantName: string, prompt: string, reply: string }>
-}): string {
-  const sections: string[] = []
-  sections.push(`你是 YSS 工作台助手「${params.assistantName}」。请直接围绕本轮需求准确作答。`)
-  if (params.profileInstruction) sections.push(`# Profile 默认规则\n${params.profileInstruction}`)
-  if (params.assistantInstruction.trim()) sections.push(`# 角色指令\n${params.assistantInstruction.trim()}`)
-  if (params.channelInstruction !== null) {
-    const channelLines: string[] = []
-    if (params.channelInstruction.trim()) channelLines.push(`频道指令：${params.channelInstruction.trim()}`)
-    if (params.channelPurpose?.trim()) channelLines.push(`频道用途：${params.channelPurpose.trim()}`)
-    if (params.memberDuty?.trim()) channelLines.push(`你的分工：${params.memberDuty.trim()}`)
-    if (channelLines.length) sections.push(`# 频道协作说明\n${channelLines.join('\n')}`)
-  }
-  if (params.memories.length) {
-    sections.push(`# 已保存记忆\n${params.memories.map((m, idx) => `${idx + 1}. ${m}`).join('\n')}`)
-  }
-  if (params.skillNames.length) {
-    sections.push(`# 启用技能\n${params.skillNames.join('、')}`)
-  }
-  if (params.checkout) {
-    const dirs = params.folderScope?.mode === 'selected' ? Object.keys(params.folderScope.directories) : []
-    const scopeLine = dirs.length ? `允许目录：${dirs.join('、')}` : '允许范围：工程内非保护路径'
-    const modeLine = params.edit
-      ? '本轮已获得受控编辑授权，仅可使用 yss 工具的 read / edit / write 在允许范围内修改工程文件。'
-      : '本轮处于只读模式，仅可通过 yss read 工具查看允许范围内的工程文件，禁止修改工程文件。'
-    sections.push(
-      `# 关联工程与权限\n工程：${String(params.checkout.name ?? params.checkout.projectId)}\n分支：${String(params.checkout.branch ?? '分离 HEAD')} (${String(params.checkout.head ?? '')})\n${scopeLine}\n${modeLine}`,
-    )
-  } else {
-    sections.push('# 工作范围\n当前会话未关联登记工程（独立只读讨论模式）。')
-  }
-  sections.push(
-    '# 可用交互工具\n当任务必须由用户做出关键决策、确认取舍或从多个可选方案中选择时，请调用 `ask_bot_question` 工具（或 `mcp__yss__ask_bot_question`）向用户提问并等待答复；复杂多步骤任务可调用 `update_plan`（或 `mcp__yss__update_plan`）汇报并更新执行步骤。',
-  )
-  if (params.referenceText) {
-    sections.push(`# 引用上下文\n${params.referenceText}`)
-  }
-  if (params.expectedDelivery.length) {
-    sections.push(`# 本轮预期交付物\n${params.expectedDelivery.map(d => `- ${d}`).join('\n')}`)
-  }
-  if (params.priorTurns.length) {
-    const historyLines = params.priorTurns.map(
-      (t, i) => `### 第 ${i + 1} 轮\n用户：${t.prompt}\n助手「${t.assistantName}」：${t.reply || '（无文本结论）'}`,
-    )
-    sections.push(`# 同会话前序上下文\n${historyLines.join('\n\n')}`)
-  }
-  sections.push(`# 用户本轮任务\n${params.prompt}`)
-  return sections.join('\n\n')
-}
-
-/**
- * Normal (non-delivery) Bot conversation turn orchestration, trace replay, and workspace evidence service.
- */
 export class BotRoundsService {
   private readonly pendingAccepts = new Map<string, string>()
   private readonly activeJobs = new Map<string, ActiveRun>()
@@ -580,16 +398,26 @@ export class BotRoundsService {
         const memberDuties = channelSettings ? asObject(channelSettings.memberDuties) : {}
         const memberDuty = channelSettings ? String(memberDuties[parsed.assistantId] ?? '') : undefined
 
-        const savedMemories = options.memoryEnabled
+        // FR-19: assistant private memories are strictly isolated to solo chats (never injected into channels).
+        const savedMemories = !channel && options.memoryEnabled
           ? options.memories.filter(m => m.state === 'saved' && typeof m.text === 'string').map(m => String(m.text))
           : []
-        const discoveredSkills = discoverAssistantSkills(
+        const discoveredSkills = discoverAssistantSkillsWithContent(
           this.workbench,
           options,
           checkoutSnapshot?.projectId ? String(checkoutSnapshot.projectId) : null,
           folderScope?.mode === 'blocked' ? null : checkoutRoot,
+          profile,
+          folderScope,
         )
         const enabledSkills = discoveredSkills.filter(skill => skill.available && skill.enabled)
+        const settingsDigest = sha256(JSON.stringify({
+          assistantInstruction,
+          channelInstruction,
+          savedMemories,
+          skills: enabledSkills.map(s => [s.id, s.fingerprint]),
+          folderScope: folderScope ? { mode: folderScope.mode, dirs: Object.keys(folderScope.directories).sort() } : null,
+        }))
 
         const expectedDelivery = Array.isArray(rawDraft.expectedDelivery)
           ? rawDraft.expectedDelivery.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
@@ -687,7 +515,8 @@ export class BotRoundsService {
             sessionRec
             && sessionRec.host === host
             && sessionRec.assistantId === parsed.assistantId
-            && Number(sessionRec.roundCount ?? -1) === rounds.length,
+            && Number(sessionRec.roundCount ?? -1) === rounds.length
+            && (sessionRec.settingsDigest === undefined || sessionRec.settingsDigest === settingsDigest),
           )
           let priorDshSessionId: string | null = null
           let priorPiSessionFile: string | null = null
@@ -712,7 +541,7 @@ export class BotRoundsService {
             channelPurpose,
             memberDuty,
             memories: savedMemories,
-            skillNames: enabledSkills.map(s => s.name),
+            skills: enabledSkills.map(s => ({ name: s.name, content: s.content })),
             checkout: checkoutSnapshot,
             edit,
             folderScope,
@@ -729,6 +558,9 @@ export class BotRoundsService {
             jobId,
             convId,
             assistantId: parsed.assistantId,
+            isChannel: Boolean(channel),
+            rawPrompt: trimmedPrompt,
+            settingsDigest,
             nextRoundCount,
             host,
             prompt: fullPrompt,
@@ -773,6 +605,9 @@ export class BotRoundsService {
     jobId: string
     convId: string
     assistantId: string
+    isChannel: boolean
+    rawPrompt: string
+    settingsDigest: string
     nextRoundCount: number
     host: 'dsh' | 'pi'
     prompt: string
@@ -893,7 +728,17 @@ export class BotRoundsService {
           if (controller.signal.aborted || this.closing) {
             throw new WorkbenchError('CANCELED', '本轮已停止。', 409)
           }
-          const latestRow = this.store.extensionById('job', jobId)
+          const memoryCandidate =
+      !params.isChannel && finalStatus === 'completed'
+        ? proposeMemoryCandidate(this.store, assistantId, convId, jobId, params.rawPrompt)
+        : false
+    if (resultPayload) {
+      resultPayload = { ...resultPayload, memoryCandidate }
+    } else if (memoryCandidate) {
+      resultPayload = { memoryCandidate }
+    }
+
+    const latestRow = this.store.extensionById('job', jobId)
           if (!latestRow) {
             throw new WorkbenchError('NOT_FOUND', '任务记录不存在。', 404)
           }
@@ -1016,6 +861,7 @@ export class BotRoundsService {
           host: 'dsh',
           assistantId,
           roundCount: nextRoundCount,
+          settingsDigest: params.settingsDigest,
           dshSessionId: res.sessionId,
           updatedAt: new Date().toISOString(),
         })
@@ -1070,6 +916,7 @@ export class BotRoundsService {
             host: 'pi',
             assistantId,
             roundCount: nextRoundCount,
+            settingsDigest: params.settingsDigest,
             piSessionFile: nextSessionFile,
             updatedAt: new Date().toISOString(),
           })
@@ -1115,6 +962,16 @@ export class BotRoundsService {
       captured: true,
       changeCount: files.length,
       files,
+    }
+
+    const memoryCandidate =
+      !params.isChannel && finalStatus === 'completed'
+        ? proposeMemoryCandidate(this.store, assistantId, convId, jobId, params.rawPrompt)
+        : false
+    if (resultPayload) {
+      resultPayload = { ...resultPayload, memoryCandidate }
+    } else if (memoryCandidate) {
+      resultPayload = { memoryCandidate }
     }
 
     const latestRow = this.store.extensionById('job', jobId)
@@ -1211,244 +1068,7 @@ export class BotRoundsService {
 
   /** Build step/timeline trace for a normal Bot round (`GET /api/bots/:id/rounds/:job/trace`). */
   trace(conversationId: string, jobId: string): ModelRow {
-    const convId = opaqueId.parse(conversationId)
-    const id = opaqueId.parse(jobId)
-    const job = readJob(this.store, id, true)
-    const bot = asObject(job.bot)
-    if (job.kind !== 'botRound' || bot.conversationId !== convId) {
-      throw new WorkbenchError('NOT_FOUND', '该执行记录不属于当前 Bot 会话。', 404)
-    }
-
-    const origin = epochMs(job.createdAt) ?? Date.now()
-    const cutoff = this.store.lastEventId(id)
-    let duration = 0
-    let partial = false
-    const steps = new Map<string, TraceStep>()
-    let plan: unknown[] = []
-    const questions = new Map<string, ModelRow>()
-    let usage: ModelRow | null = null
-    let model: { provider: string, id: string } | null = null
-
-    const updateStep = (
-      at: number,
-      activity: {
-        id: string
-        kind: 'model' | 'tool' | 'wait' | 'request'
-        title: string
-        eventStatus: string
-        code?: unknown
-        questionId: string | null
-      },
-    ) => {
-      const finished: TraceStep['outcome'] =
-        activity.eventStatus === 'completed'
-          ? 'completed'
-          : activity.eventStatus === 'failed'
-            ? 'failed'
-            : activity.eventStatus === 'stopped' || activity.eventStatus === 'canceled'
-              ? 'stopped'
-              : null
-      const existing = steps.get(activity.id)
-      if (!existing) {
-        steps.set(activity.id, {
-          id: activity.id,
-          kind: activity.kind,
-          title: activity.title,
-          start: at,
-          end: finished ? at : null,
-          outcome: finished,
-          error: finished === 'failed' ? failureLabel(activity.code) : null,
-          questionId: activity.questionId,
-        })
-        return
-      }
-      if (existing.end !== null) return
-      if (finished) {
-        existing.end = Math.max(at, existing.start)
-        existing.outcome = finished
-        if (finished === 'failed') {
-          existing.error = failureLabel(activity.code)
-        }
-      }
-    }
-
-    let cursor = 0
-    while (cursor < cutoff) {
-      const page = this.store.eventsThrough(id, cursor, cutoff)
-      if (!page.length) break
-      for (const evt of page) {
-        const createdMs = epochMs(evt.createdAt)
-        const at = createdMs !== null ? Math.max(0, createdMs - origin) : duration
-        const p = evt.payload
-
-        if (evt.kind === 'finished' && p.status === 'interrupted' && asObject(p.error).code === 'INTERRUPTED') {
-          partial = true
-          continue
-        }
-        duration = Math.max(duration, at)
-
-        switch (evt.kind) {
-          case 'agentDispatching':
-            updateStep(at, { id: 'acp-request', kind: 'request', title: 'ACP 请求', eventStatus: 'running', questionId: null })
-            break
-          case 'finished':
-            if (steps.has('acp-request')) {
-              const s = p.status === 'completed' ? 'completed' : p.status === 'canceled' ? 'stopped' : p.status === 'failed' ? 'failed' : 'running'
-              updateStep(at, { id: 'acp-request', kind: 'request', title: 'ACP 请求', eventStatus: s, questionId: null })
-            }
-            break
-          case 'botModelCall':
-            if (typeof p.index === 'number') {
-              updateStep(at, {
-                id: `model-${p.index}`,
-                kind: 'model',
-                title: '模型调用',
-                eventStatus: typeof p.status === 'string' ? p.status : '',
-                questionId: null,
-              })
-            }
-            break
-          case 'botToolStarted':
-          case 'botToolCompleted':
-          case 'botToolFinished':
-          case 'piTool':
-            if (typeof p.id === 'string' && p.id) {
-              const s = evt.kind === 'botToolStarted'
-                ? 'running'
-                : evt.kind === 'botToolCompleted'
-                  ? 'completed'
-                  : (typeof p.status === 'string' ? p.status : '')
-              updateStep(at, {
-                id: `tool-${p.id}`,
-                kind: 'tool',
-                title: toolTitle(p.operation),
-                eventStatus: s,
-                code: p.errorCode,
-                questionId: null,
-              })
-            }
-            break
-          case 'piPlan':
-            if (Array.isArray(p.steps)) plan = p.steps
-            break
-          case 'inputRequested': {
-            const req = asObject(p.request)
-            if (req.protocolMethod === 'bot/askQuestion' && typeof p.requestId === 'string') {
-              const reqParams = asObject(req.params)
-              const question = asArray(reqParams.questions)[0]
-              const promptText = question && typeof question.question === 'string' ? question.question : null
-              if (promptText) {
-                const options = asArray(question?.options)
-                  .filter(opt => typeof opt.label === 'string')
-                  .map(opt => ({ label: String(opt.label) }))
-                questions.set(p.requestId, {
-                  id: p.requestId,
-                  eventId: evt.id,
-                  prompt: promptText,
-                  options,
-                  reason: typeof reqParams.reason === 'string' ? reqParams.reason : '',
-                  answer: null,
-                  state: 'open',
-                  start: at,
-                })
-              } else {
-                partial = true
-              }
-              updateStep(at, {
-                id: `wait-${p.requestId}`,
-                kind: 'wait',
-                title: '等待用户答复',
-                eventStatus: 'running',
-                questionId: promptText ? p.requestId : null,
-              })
-            }
-            break
-          }
-          case 'botQuestionResult':
-            if (typeof p.requestId === 'string' && questions.has(p.requestId)) {
-              const q = questions.get(p.requestId)!
-              q.answer = p.answer ?? null
-              q.state = 'answered'
-              updateStep(at, {
-                id: `wait-${p.requestId}`,
-                kind: 'wait',
-                title: '等待用户答复',
-                eventStatus: 'completed',
-                questionId: p.requestId,
-              })
-            }
-            break
-          case 'piUsage': {
-            const turn = asObject(p.turn)
-            if (Object.keys(turn).length > 0) {
-              usage = {
-                reportedAt: at,
-                tokens: turn.total,
-                cacheRead: turn.cacheRead,
-                costUsd: turn.cost,
-              }
-            }
-            break
-          }
-          case 'acpConfiguration':
-            if (typeof p.provider === 'string' && typeof p.model === 'string' && p.provider && p.model) {
-              model = { provider: p.provider, id: p.model }
-            }
-            break
-          case 'piStatus': {
-            const m = asObject(p.model)
-            if (typeof m.provider === 'string' && typeof m.id === 'string' && m.provider && m.id) {
-              model = { provider: m.provider, id: m.id }
-            }
-            break
-          }
-        }
-      }
-      cursor = page[page.length - 1].id
-    }
-
-    const terminal = terminalJobStatus(String(job.status ?? ''))
-    if (terminal) {
-      if (job.status !== 'interrupted') {
-        const updatedMs = epochMs(job.updatedAt)
-        if (updatedMs !== null) {
-          duration = Math.max(duration, updatedMs - origin)
-        }
-      }
-      for (const step of steps.values()) {
-        if (step.end !== null) continue
-        if (job.status === 'canceled' && step.kind === 'wait') {
-          step.end = duration
-          step.outcome = 'stopped'
-        } else {
-          step.outcome = 'unknown'
-          partial = true
-        }
-      }
-      for (const q of questions.values()) {
-        if (q.state === 'open') q.state = 'closed'
-      }
-    } else {
-      duration = Math.max(duration, Date.now() - origin)
-    }
-
-    if (![...steps.values()].some(s => s.kind === 'model')) {
-      partial = true
-    }
-
-    const sortedSteps = [...steps.values()].sort((a, b) => a.start - b.start)
-    const sortedQuestions = [...questions.values()].sort((a, b) => Number(a.eventId ?? 0) - Number(b.eventId ?? 0))
-    return {
-      job,
-      terminal,
-      duration,
-      partial,
-      steps: sortedSteps,
-      plan,
-      questions: sortedQuestions,
-      model,
-      usage,
-    }
+    return buildBotRoundTrace(this.store, conversationId, jobId)
   }
 
   /** Build workspace read/write/failure/delivery evidence for a Bot round (`GET /api/bots/:id/rounds/:job/evidence`). */

@@ -43,346 +43,58 @@ import {
 } from './unified-queue.js'
 import { getRoot, Workbench } from './workbench.js'
 
-export const BOT_MANDATE_KIND = 'botDeliveryMandate'
-export const BOT_MANDATE_CYCLE_KIND = 'botDeliveryCycle'
-export const BOT_MANDATE_RECEIPT_KIND = 'botDeliveryMandateReceipt'
+import { executeDefaultMandateAutoReview, executeDefaultMandateSubTurn } from './bot-mandate-executors.js'
+import {
+  asCycle,
+  asMandate,
+  BOT_MANDATE_CYCLE_KIND,
+  BOT_MANDATE_KIND,
+  BOT_MANDATE_RECEIPT_KIND,
+  currentOperator,
+  failureSignatureFor,
+  issueMandateSchema,
+  mandateSessionsDir,
+  OCCUPYING_MANDATE_STATUSES,
+  pathCoveredBy,
+  pathHitsForbidden,
+  resolveSuspensionSchema,
+  WORKBENCH_BUDGET_CEILINGS,
+  type AutoReviewExecutionContext,
+  type BotMandateServiceOptions,
+  type LockedAutoReviewConfig,
+  type MandateAutoReviewExecutor,
+  type MandateBudget,
+  type MandateEscalation,
+  type MandateStatus,
+  type MandateSubTurnExecutor,
+  type MandateSuspendCategory,
+  type PendingBusinessQuestion,
+  type StoredMandate,
+  type StoredMandateCycle,
+  type SubTurnExecutionContext,
+  type SubTurnExecutionResult,
+} from './bot-mandate-types.js'
+export {
+  BOT_MANDATE_CYCLE_KIND,
+  BOT_MANDATE_KIND,
+  BOT_MANDATE_RECEIPT_KIND,
+  WORKBENCH_BUDGET_CEILINGS,
+  type AutoReviewExecutionContext,
+  type BotMandateServiceOptions,
+  type LockedAutoReviewConfig,
+  type MandateAutoReviewExecutor,
+  type MandateBudget,
+  type MandateEscalation,
+  type MandateStatus,
+  type MandateSubTurnExecutor,
+  type MandateSuspendCategory,
+  type PendingBusinessQuestion,
+  type StoredMandate,
+  type StoredMandateCycle,
+  type SubTurnExecutionContext,
+  type SubTurnExecutionResult,
+} from './bot-mandate-types.js'
 
-export const WORKBENCH_BUDGET_CEILINGS = {
-  maxRounds: 24,
-  verifierTimeoutMs: 30 * 60 * 1000,
-  maxActiveDurationMs: 4 * 60 * 60 * 1000,
-  sameErrorThreshold: 10,
-} as const
-
-export type MandateStatus =
-  | 'queued'
-  | 'running'
-  | 'suspended'
-  | 'revoking'
-  | 'revoking_paused'
-  | 'paused'
-  | 'manual_handoff'
-  | 'frozen'
-  | 'auto_review'
-  | 'ready_accept'
-  | 'superseded'
-  | 'terminated'
-
-export type MandateSuspendCategory =
-  | 'path_out_of_bounds'
-  | 'verifier_unauthorized'
-  | 'budget_exhausted'
-  | 'same_error_circuit_breaker'
-  | 'external_drift'
-  | 'verifier_side_effect'
-  | 'verifier_runner_error'
-  | 'freeze_audit_failed'
-  | 'business_question'
-  | 'capability_unavailable'
-
-export interface MandateBudget {
-  maxRounds: number
-  verifierTimeoutMs: number
-  maxActiveDurationMs: number
-  sameErrorThreshold: number
-  maxTokens?: number | null
-}
-
-export interface LockedAutoReviewConfig {
-  enabled: boolean
-  projectId?: string
-  assistantId?: string
-  assistantName?: string
-  runtimeHost?: 'dsh' | 'pi'
-  model?: { provider: string, id: string } | null
-  thinkingLevel?: string | null
-  effectiveConfigDigest?: string
-  checkout?: PinnedCheckout
-  paths?: string[]
-  question?: string | null
-  materialDigests?: Record<string, string>
-}
-
-export interface StoredMandate {
-  [key: string]: unknown
-  id: string
-  deliveryId: string
-  revisionNo: number
-  parentMandateId: string | null
-  version: number
-  status: MandateStatus
-  queueItemId: string | null
-  // Immutable issuance snapshot
-  specId: string
-  specVersion: string
-  specDigest: string
-  selectedItemIds: string[]
-  mandatoryItemIds: string[]
-  implement: {
-    projectId: string
-    assistantId: string
-    assistantName: string
-    runtimeHost?: 'dsh' | 'pi'
-    model: { provider: string, id: string } | null
-    thinkingLevel: string | null
-    instruction: string
-    effectiveConfigDigest: string
-    checkout: PinnedCheckout
-    readPaths: string[]
-    forbiddenDirs: string[]
-    writePaths: string[]
-  }
-  verifiers: {
-    required: StoredVerifierSpec[]
-    optional: StoredVerifierSpec[]
-    expectedArtifactPaths: string[]
-  }
-  budget: MandateBudget
-  autoReview: LockedAutoReviewConfig
-  startingTreeDigest: string
-  startingPaths: string[]
-  triageSource: {
-    triageItemId: string
-    sourceItemIds?: string[]
-    mrId: string
-    headSha: string
-    contentDigest: string
-  } | null
-  contextMode: 'continue' | 'clean'
-  issuedBy: string
-  issuedAt: string
-  // Mutable lifecycle tracking
-  frozenId: string | null
-  autoReviewStatus: 'not_requested' | 'skipped_drift' | 'running' | 'completed' | 'failed' | 'timeout' | 'stopped'
-  autoReviewDetail: string | null
-  autoReviewReport: string | null
-  supersededById: string | null
-  terminatedReason: string | null
-  updatedAt: string
-}
-
-export interface PendingBusinessQuestion {
-  id: string
-  prompt: string
-  reason: string
-  options: string[]
-  askedAt: string
-  answer: string | null
-  answeredAt: string | null
-}
-
-export interface MandateEscalation {
-  id: string
-  category: MandateSuspendCategory
-  message: string
-  minimalRequest: string | null
-  createdAt: string
-  resolvedAt: string | null
-  resolution: string | null
-}
-
-export interface StoredMandateCycle {
-  [key: string]: unknown
-  mandateId: string
-  deliveryId: string
-  roundsUsed: number
-  activeElapsedMs: number
-  tokensReported: number | null
-  lastFailureSignature: string | null
-  consecutiveSameErrorCount: number
-  suspendedCategory: MandateSuspendCategory | null
-  suspendedMessage: string | null
-  suspendedTreeDigest: string | null
-  lastKnownTreeDigest?: string | null
-  externalModificationDetected: boolean
-  rollbackLocked: boolean
-  questionCount?: number
-  failureCountsByVerifier?: Record<string, { lastSignature: string | null, count: number }>
-  pendingQuestion: PendingBusinessQuestion | null
-  credentials: Array<{
-    id: string
-    verifierId: string
-    status: StoredVerifierCredential['status']
-    filterTarget: string | null
-    worktreeDigestAfter: string
-    durationMs: number
-    createdAt: string
-  }>
-  subTurns: Array<{
-    roundNo: number
-    startedAt: string
-    finishedAt: string
-    stopReason: string
-    textExcerpt: string
-    filesWritten: string[]
-    verifiersCalled: string[]
-  }>
-  escalations: MandateEscalation[]
-  sessionId: string | null
-  updatedAt: string
-}
-
-export interface SubTurnExecutionContext {
-  mandate: StoredMandate
-  cycle: StoredMandateCycle
-  candidate: DeliveryCandidate
-  roundNo: number
-  prompt: string
-  editServer: EditServerHandle
-  sessionsDir: string
-  sessionId: string | null
-  signal: AbortSignal
-  onProcessSpawned: (info: { pid: number, pgid: number }) => void
-  onProcessExited: (closed?: boolean) => void
-}
-
-export interface SubTurnExecutionResult {
-  sessionId: string | null
-  text: string
-  stopReason: string
-  tokensUsed?: number | null
-}
-
-export type MandateSubTurnExecutor = (ctx: SubTurnExecutionContext) => Promise<SubTurnExecutionResult>
-
-export interface AutoReviewExecutionContext {
-  mandate: StoredMandate
-  frozen: StoredFrozenSnapshot
-  reviewRoot: string
-  signal: AbortSignal
-}
-
-export type MandateAutoReviewExecutor = (ctx: AutoReviewExecutionContext) => Promise<{ report: string }>
-
-export interface BotMandateServiceOptions {
-  capabilityProbe?: (force?: boolean) => Promise<VerifierCapabilityResult>
-  subTurnExecutor?: MandateSubTurnExecutor
-  autoReviewExecutor?: MandateAutoReviewExecutor
-  requireDshProbeOnIssue?: boolean
-}
-
-const OCCUPYING_MANDATE_STATUSES = new Set<MandateStatus>([
-  'queued',
-  'running',
-  'suspended',
-  'revoking',
-  'revoking_paused',
-  'paused',
-  'frozen',
-  'auto_review',
-])
-
-const budgetSchema = z.object({
-  maxRounds: z.int().min(1).max(WORKBENCH_BUDGET_CEILINGS.maxRounds),
-  verifierTimeoutMs: z.int().min(1_000).max(WORKBENCH_BUDGET_CEILINGS.verifierTimeoutMs),
-  maxActiveDurationMs: z.int().min(1_000).max(WORKBENCH_BUDGET_CEILINGS.maxActiveDurationMs),
-  sameErrorThreshold: z.int().min(1).max(WORKBENCH_BUDGET_CEILINGS.sameErrorThreshold),
-  maxTokens: z.int().positive().nullable().optional(),
-}).strict()
-
-const issueMandateSchema = z.object({
-  requestId: identifier,
-  readPaths: z.array(z.string().max(512)).max(64).default([]),
-  forbiddenDirs: z.array(z.string().max(512)).max(64).default([]),
-  writePaths: z.array(z.string().max(512)).max(64),
-  requiredVerifierIds: z.array(z.string().min(1).max(64)).max(16),
-  optionalVerifierIds: z.array(z.string().min(1).max(64)).max(16).default([]),
-  budget: budgetSchema,
-  acknowledgeExistingChanges: z.boolean().default(false),
-  autoReview: z.object({
-    enabled: z.boolean().default(false),
-    materials: z.array(z.string().max(512)).max(16).default([]),
-    question: z.string().max(8 * 1024).nullable().optional(),
-  }).strict().default({ enabled: false, materials: [] }),
-  triageSource: z.object({
-    triageItemId: opaqueId,
-    sourceItemIds: z.array(opaqueId).min(1).max(20).optional(),
-    mrId: z.string().min(1).max(256),
-    headSha: z.string().min(7).max(64),
-    contentDigest: z.string().min(16).max(128),
-  }).strict().nullable().optional(),
-}).strict()
-
-const resolveSuspensionSchema = z.discriminatedUnion('action', [
-  z.object({
-    action: z.literal('answer_question'),
-    version: z.int().nonnegative(),
-    requestId: identifier,
-    answer: z.string().trim().min(1).max(16 * 1024),
-    acknowledgeExternalModification: z.boolean().default(false),
-  }).strict(),
-  z.object({
-    action: z.literal('revise_and_resume'),
-    version: z.int().nonnegative(),
-    requestId: identifier,
-    contextMode: z.enum(['continue', 'clean']).default('continue'),
-    addWritePaths: z.array(z.string().max(512)).max(64).default([]),
-    addReadPaths: z.array(z.string().max(512)).max(64).default([]),
-    requiredVerifierIds: z.array(z.string().min(1).max(64)).max(16).optional(),
-    optionalVerifierIds: z.array(z.string().min(1).max(64)).max(16).optional(),
-    additionalRounds: z.int().min(0).max(WORKBENCH_BUDGET_CEILINGS.maxRounds).default(0),
-    additionalActiveDurationMs: z.int().min(0).max(WORKBENCH_BUDGET_CEILINGS.maxActiveDurationMs).default(0),
-    verifierTimeoutMs: z.int().min(1_000).max(WORKBENCH_BUDGET_CEILINGS.verifierTimeoutMs).optional(),
-    sameErrorThreshold: z.int().min(1).max(WORKBENCH_BUDGET_CEILINGS.sameErrorThreshold).optional(),
-    maxTokens: z.int().positive().nullable().optional(),
-    acknowledgeExternalModification: z.boolean().default(false),
-  }).strict(),
-  z.object({
-    action: z.literal('manual_handoff'),
-    version: z.int().nonnegative(),
-  }).strict(),
-  z.object({
-    action: z.literal('cancel'),
-    version: z.int().nonnegative(),
-  }).strict(),
-])
-
-function currentOperator(): string {
-  const uid = typeof process.geteuid === 'function' ? process.geteuid() : 'user'
-  return `本机操作者 (${uid})`
-}
-
-function asMandate(raw: ModelRow | null): StoredMandate | null {
-  if (!raw || typeof raw.id !== 'string' || typeof raw.deliveryId !== 'string' || typeof raw.revisionNo !== 'number') {
-    return null
-  }
-  return raw as StoredMandate
-}
-
-function asCycle(raw: ModelRow | null): StoredMandateCycle | null {
-  if (!raw || typeof raw.mandateId !== 'string') return null
-  return raw as StoredMandateCycle
-}
-
-function pathCoveredBy(relPath: string, prefixes: readonly string[]): boolean {
-  if (prefixes.length === 0) return true
-  return prefixes.some(p => relPath === p || relPath.startsWith(`${p}/`))
-}
-
-function pathHitsForbidden(relPath: string, forbidden: readonly string[]): boolean {
-  return forbidden.some(p => relPath === p || relPath.startsWith(`${p}/`))
-}
-
-function failureSignatureFor(cred: StoredVerifierCredential): string {
-  const normalizedHead = cred.logExcerpt
-    .split(/\r?\n/)
-    .map(l => l.trim())
-    .filter(Boolean)
-    .slice(-12)
-    .join('\n')
-    .replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[.\d]*Z\b/g, '<ts>')
-    .replace(/\b\d+ms\b/g, '<ms>')
-  return sha256(JSON.stringify([cred.verifierId, cred.status, cred.exitCode, normalizedHead]))
-}
-
-function mandateSessionsDir(dataDir: string, deliveryId: string, mandateId: string): string {
-  return join(dataDir, 'bot-mandate-sessions', `${deliveryId}-${mandateId}`)
-}
-
-/**
- * Orchestrates immutable Mandate version chains, bounded self-driving loops, early-exit verifier backfill,
- * suspension/recovery, auto-freeze, pre-approved chained auto-review, and emergency revocation (FR-01~04, FR-08~09).
- */
 export class BotMandateService {
   private readonly activeControllers = new Map<string, AbortController>()
   private readonly activeDispatches = new Map<string, Promise<void>>()
@@ -2448,123 +2160,12 @@ export class BotMandateService {
     return lines.filter(Boolean).join('\n')
   }
 
-  private async defaultSubTurnExecutor(ctx: SubTurnExecutionContext): Promise<SubTurnExecutionResult> {
-    const privateCwd = join(this.store.directory, 'tmp', 'mandate-cwd', `${ctx.mandate.id}-r${ctx.roundNo}`)
-    rmSync(privateCwd, { recursive: true, force: true })
-    mkdirSync(privateCwd, { recursive: true, mode: 0o700 })
-    try {
-      if (ctx.mandate.implement.runtimeHost === 'pi') {
-        const existingSessionFile =
-          ctx.sessionId !== null ? findLatestPiSessionFile(ctx.sessionsDir) : null
-        const res = await runPiRpcPrompt({
-          dataDir: this.store.directory,
-          runId: newId(),
-          privateCwd,
-          sessionsDir: ctx.sessionsDir,
-          sessionFile: existingSessionFile,
-          prompt: ctx.prompt,
-          model: ctx.mandate.implement.model,
-          thinkingLevel: ctx.mandate.implement.thinkingLevel,
-          readOnly: false,
-          editServer: ctx.editServer,
-          signal: ctx.signal,
-          onProcessSpawned: ctx.onProcessSpawned,
-          onProcessExited: ctx.onProcessExited,
-        })
-        return {
-          sessionId: res.sessionId,
-          text: res.text,
-          stopReason: res.stopReason,
-        }
-      }
-      const canResume =
-        ctx.sessionId !== null && dshSessionAvailable(ctx.sessionsDir, ctx.sessionId)
-      const res = await runDshAcpPrompt({
-        dataDir: this.store.directory,
-        runId: newId(),
-        privateCwd,
-        sessionsDir: ctx.sessionsDir,
-        prompt: ctx.prompt,
-        sessionId: canResume ? ctx.sessionId : null,
-        model: ctx.mandate.implement.model,
-        thinkingLevel: ctx.mandate.implement.thinkingLevel,
-        readOnly: false,
-        delivery: true,
-        editServer: ctx.editServer,
-        signal: ctx.signal,
-        onProcessSpawned: ctx.onProcessSpawned,
-        onProcessExited: ctx.onProcessExited,
-      })
-      return {
-        sessionId: res.sessionId,
-        text: res.text,
-        stopReason: res.stopReason,
-        tokensUsed: res.tokensUsed ?? null,
-      }
-    } finally {
-      rmSync(privateCwd, { recursive: true, force: true })
-    }
+  private defaultSubTurnExecutor(ctx: SubTurnExecutionContext): Promise<SubTurnExecutionResult> {
+    return executeDefaultMandateSubTurn(this.store.directory, ctx)
   }
 
-  private async defaultAutoReviewExecutor(ctx: AutoReviewExecutionContext): Promise<{ report: string }> {
-    const cfg = ctx.mandate.autoReview
-    const editServer = await startEditServer({
-      root: ctx.reviewRoot,
-      readOnly: true,
-      canReadPath: rel => pathCoveredBy(rel, cfg.paths ?? []),
-      onFileWritten: () => {
-        throw new WorkbenchError('FORBIDDEN', '只读核对模式禁止写入文件。', 403)
-      },
-    })
-    const privateCwd = join(this.store.directory, 'tmp', 'mandate-review-cwd', ctx.mandate.id)
-    rmSync(privateCwd, { recursive: true, force: true })
-    mkdirSync(privateCwd, { recursive: true, mode: 0o700 })
-    try {
-      editServer.arm()
-      const toolHint = cfg.runtimeHost === 'pi'
-        ? '- 你处于严格只读模式，仅允许使用 `list_files` / `read` 读取目标核对仓允许范围内的文件，禁止修改任何文件。'
-        : '- 你处于严格只读模式，仅允许使用 `mcp__yss__list_files` / `mcp__yss__read` 读取目标核对仓允许范围内的文件，禁止修改任何文件。'
-      const prompt = [
-        `# 预批准只读跨仓核对（Mandate v${ctx.mandate.revisionNo}）`,
-        `- 冻结版本：${ctx.frozen.version.id}（digest=${ctx.frozen.version.digest.slice(0, 12)}）`,
-        cfg.question ? `- 核对问题：${cfg.question}` : '',
-        toolHint,
-        '',
-        '## 已冻结实现差异',
-        '```diff',
-        (ctx.frozen.diffText ?? '').slice(0, 48 * 1024),
-        '```',
-      ].filter(Boolean).join('\n')
-      if (cfg.runtimeHost === 'pi') {
-        const res = await runPiRpcPrompt({
-          dataDir: this.store.directory,
-          runId: newId(),
-          privateCwd,
-          prompt,
-          model: cfg.model ?? null,
-          thinkingLevel: cfg.thinkingLevel ?? null,
-          readOnly: true,
-          editServer,
-          signal: ctx.signal,
-        })
-        return { report: res.text }
-      }
-      const res = await runDshAcpPrompt({
-        dataDir: this.store.directory,
-        runId: newId(),
-        privateCwd,
-        prompt,
-        readOnly: true,
-        delivery: true,
-        editServer,
-        signal: ctx.signal,
-      })
-      return { report: res.text }
-    } finally {
-      editServer.disarm()
-      await editServer.close()
-      rmSync(privateCwd, { recursive: true, force: true })
-    }
+  private defaultAutoReviewExecutor(ctx: AutoReviewExecutionContext): Promise<{ report: string }> {
+    return executeDefaultMandateAutoReview(this.store.directory, ctx)
   }
 
   /** Abort all in-flight Mandate controllers and wait for process closure during graceful server shutdown. */
