@@ -72,4 +72,21 @@
 | AV-Q5 | 复用时预选不同头像，可手选来源组合。 | FR-03 |
 | AV-Q6 | 自动优先避重，组合耗尽可复用，手选允许重复。 | FR-02、FR-05 |
 
-本轮交付业务规格和交互说明。整份正文及验收采用版本待用户确认。
+本规格对应实现已于本地提交 `2bccedd` 落地（含 `workbench-node/src/bot-avatar.ts`、`workbench-node/src/local-bots-admin.ts` 迁移与持久化逻辑，以及 `BotAvatar.vue`、`BotAvatarPicker.vue`、`BotChannelAvatar.vue` 等前端集成），并于 2026-12-08 完成本机回环与浏览器端到端验收回写。
+
+## 2026-12-08 本机回环与浏览器端到端实测结果（AV-AC01～AV-AC08）
+
+- **实测版本与环境**：落地提交 `dsh@2bccedd` · 实测基线 `dsh@c79decd`（macOS ARM64 · Node.js `v24.22.2`）· 隔离临时数据目录的真实回环工作台服务（`workbench-node/dist` + 真实 SQLite `workbench_records`）+ 生产构建 `ui/dist` + 真实无头 Chrome（CDP，桌面 `1280×860` / 窄屏 `390×844`）。
+- **静态检查结果**：
+  - `ui`：`pnpm exec vue-tsc --noEmit` 通过（0 错误）；`BotAvatar.vue`、`BotAvatarPicker.vue`、`BotChannelAvatar.vue`、`AssistantFields.vue`、`useBotCreation.ts`、`useBots.ts` 执行 `eslint` 通过（0 错误、0 警告）；`pnpm run build`（Vite 生产构建）通过。
+  - `workbench-node`：头像相关实现文件（`bot-avatar.ts`、`local-bots-admin.ts`、`bot-overview.ts`）自 `2bccedd` 至 `c79decd` 无破坏性变更，本次回环服务端基于 `workbench-node/dist` 运行；注：当前未提交工作树中存在与本规格无关的 DDD 在途重构改动导致 `src/entrypoints/composition.ts`（2 处类型错误）与 `scripts/check-arch.mjs` 报错，未在本轮验收中修改无关代码。
+- **端到端验证结论（8/8 通过）**：
+  - `AV-AC01`：零外网且未登录模型（`runtime: { host: 'pi', model: null }`）条件下，后端回环创建与无头 Chrome UI 新建均可见预选头像；保存后侧栏、会话页头与空会话头像一致，页面刷新与服务端重启后均保持一致。
+  - `AV-AC02`：无头 Chrome 实测头像选择器展示 6 款人物造型与 8 款配色（均带可读中文 `aria-label` / `title` 与选中 `Check` 标记及 `data-state="checked"`）；鼠标点击与键盘（`ArrowRight` 移焦 + `Space` 选中）均即时更新大预览与名称；点击「取消」恢复进入前组合；点击「应用」回填表单且焦点返回「更换 Bot 头像」入口按钮。
+  - `AV-AC03`：算法与回环 API 实测 6×8=48 组内置组合；存在其他未占用组合时「换一个」严格换到未占用组合；47 组合被占用且当前预览为唯一未占用组合时「换一个」仍切换到其他组合；48 组合全部占用时仍可自动创建有效头像，手选已占用组合亦可正常保存。
+  - `AV-AC04`：无头 Chrome 调整并应用头像（`glasses:teal`）后直接刷新页面，新建草稿从 `localStorage` 恢复且保留最后应用的头像与名称；后端回环模拟回执丢失后调用 `POST /api/bots/creations/:id/receipt` 返回 `saved` 及原 `selectedId`，重放同 `requestId`+同内容幂等返回同一 Bot（不重复创建且保留原头像），同 `requestId` 变更头像返回 `409`。
+  - `AV-AC05`：带 `sourceId` 复用配置新建时，自动搭配严格避开来源 Bot 头像；手选来源相同组合亦可保存；来源 Bot 的头像、配置修订号及会话记录均保持不变。
+  - `AV-AC06`：助手设置 → 基础与模型入口实测取消保持原状，保存头像（`stand-collar:plum`）后侧栏、会话页头与总览（`GET /api/bots/overview`）即时同步更新；验证仅改头像不递增助手配置修订号（不触发新对话、宿主任务或工程授权）；验证过时 `catalog.version` 提交返回 `409` 保留旧头像且按最新版本重试成功；验证 DSH 只读会话调用 `setAssistantAvatar` 返回 `403` 拦截，归档助手调用返回 `409` 且恢复后沿用最近一次已保存头像。
+  - `AV-AC07`：在隔离 SQLite 注入升级前目录（3 个同 Profile `backend` 且缺头像的旧 Bot + 1 个已有独立头像的在用 Bot）并启动服务端触发 `initializeAvatars()`，3 个旧 Bot 获得两两不同且避开已有头像的组合，已有独立头像保留；重启服务端、重命名及修改 Profile 后各自头像保持稳定；另实测仅剩 2 个空闲组合（46 个已占用 + 3 个旧 Bot）时，先用完 2 个空闲组合、第 3 个旧 Bot 合法复用。
+  - `AV-AC08`：向历史会话注入已移除 Bot（`deleted-bot-legacy-999`）与无标识（空 `assistantId`）两轮历史记录并在无头 Chrome 分别以桌面（`1280×860`）和窄屏（`390×844`）渲染，分别稳定展示非毛毡确定性回退（`crop:gold`）与通用非毛毡回退（`side-part:slate`），无毛毡图片残留，原轮内容可读，小尺寸头像均与名称同显。
+- **未执行范围与后续项**：本轮仅执行规格实测核验与验收回写，未对本地提交执行远程推送，亦未重新打包桌面端或 CLI 发行产物。
