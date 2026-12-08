@@ -108,6 +108,7 @@ export function useProgressPilot(source: PilotSource, specId: string) {
         return
       }
       if (changed) {
+        if (facts.value) runError.value = ''
         preview.value = undefined
         recent.value = []
         const previous = current.value

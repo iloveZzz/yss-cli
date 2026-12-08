@@ -20,8 +20,8 @@ import { newId } from '../../store.js'
 const sectionsSchema = z.enum(['matrix', 'comparison', 'engineering'])
 const vuePlanSchema = z.strictObject({
   sections: z.array(sectionsSchema).min(1).max(3),
-  project: z.string().regex(/^p[1-9][0-9]*$/).optional(),
-  boundary: z.literal(true).optional(),
+  project: z.string().regex(/^p[1-9][0-9]*$/).nullish().transform(value => value ?? undefined),
+  boundary: z.boolean().nullish().transform(value => (value ? true : undefined)),
 })
 
 const reasonSchema = z.enum(PILOT_REASON_CODES)
@@ -580,13 +580,13 @@ function promptFor(question: string, facts: PilotFacts, mode: PilotMode, previou
       'SummaryCallout(reason, project?, acIds?, compareIndex?) reason∈' + JSON.stringify(PILOT_REASON_CODES),
       'AcEvidenceMatrix(project?, onlyBlocked?, highlightAcIds?, expandAcIds?)（阻塞/具体 AC 设 onlyBlocked=true 并高亮展开）',
       'RoundDiffPanel(compareIndex?, onlyDiff?)（差异问题设 onlyDiff=true 与对应 i）',
-      'EngineeringHandoff(project?, projects?, focusLinkId?)（单工程填 project="pN"，全局填 projects，有交付填 "dN"）',
+      'EngineeringHandoff(project?, projects?, focusLinkId?)（问“谁可以继续”/工程缺口/Bot 接续时必选；单工程填 project="pN"，全局填 projects，有交付填 "dN"）',
       'FollowUpSuggestions(items)（按需输出 1-2 条极简中文追问，每条≤14字、纯文本无URL/未知AC；越界或追问无必要时省略）',
-      '例：',
-      'root = Board([s, m, f])',
+      '例1(阻塞): root = Board([s, m, f])',
       's = SummaryCallout("missing_evidence", null, ["AC-08"])',
       'm = AcEvidenceMatrix(null, true, ["AC-08"], ["AC-08"])',
       'f = FollowUpSuggestions(["只看前端谁继续？", "对比上一轮变化？"])',
+      '例2(接续): root = Board([s, e, f]) / s = SummaryCallout("missing_evidence", "p1", ["AC-08"]) / e = EngineeringHandoff("p1", null, "d1")',
     ].join('\n')
   }
   return [
@@ -776,13 +776,19 @@ export function pilotGenerator(dataDir: string, options?: { model?: { provider: 
         }
 
         if (mode === 'a2ui') {
-          const parsed = parseA2ui(content, false)
-          if (parsed) return { plan: hostSimplePlan(parsed, question, facts), model: buildMetrics(false) }
+          try {
+            const parsed = parseA2ui(content, false)
+            if (parsed) return { plan: hostSimplePlan(parsed, question, facts), model: buildMetrics(false) }
+          } catch { /* Handled uniformly with metrics preserved. */ }
           throw invalid(buildMetrics(true))
         }
 
-        const parsed = vuePlanSchema.parse(JSON.parse(content))
-        return { plan: hostSimplePlan(parsed, question, facts), model: buildMetrics(false) }
+        try {
+          const parsed = vuePlanSchema.parse(JSON.parse(content))
+          return { plan: hostSimplePlan(parsed, question, facts), model: buildMetrics(false) }
+        } catch {
+          throw invalid(buildMetrics(true))
+        }
       }
 
       preview(undefined)
