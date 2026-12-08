@@ -32,7 +32,6 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
   app.post('/api/workbench/refresh', (request, response) => {
     wireObject({}).parse(request.body ?? {})
     const observation = ctx.refreshProjection()
-    ctx.bus.emit('directory')
     response.json({ requested: true, minimumObservationId: observation })
   })
   app.get('/api/revision', (_request, response) => response.json({ revision: ctx.store.revision() }))
@@ -51,12 +50,10 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
   })
   app.post('/api/storage/maintain', (request, response) => {
     const job = executeStorageMaintenance(ctx.store, request.body)
-    ctx.bus.emit('directory')
     response.json(job)
   })
   app.post('/api/backups', ctx.localRead(async (request) => {
     const job = await createBackupArchive(ctx.store, ctx.buildVersion, request.body)
-    ctx.bus.emit('directory')
     return job
   }))
   app.post('/api/restore-preview', (request, response) => {
@@ -64,7 +61,6 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
   })
   app.post('/api/restore', (request, response) => {
     const job = executeRestoreArchive(ctx.store, request.body)
-    ctx.bus.emit('directory')
     response.json(job)
   })
 
@@ -80,9 +76,7 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
     response.json(Object.keys(request.query).length ? loadJobPreview(ctx.store, request.query) : ctx.allPendingJobs())
   })
   app.post('/api/workbench/jobs/:id/visibility', (request, response) => {
-    const revision = ctx.store.revision()
     const value = setJobVisibility(ctx.store, identifier.parse(request.params.id), request.body, request.query)
-    if (revision !== ctx.store.revision()) ctx.bus.emit('job', { jobId: request.params.id })
     response.json(value)
   })
 
@@ -105,8 +99,6 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
   // Mounted before checkJobVisibility so orphaned/withdrawn recoveryRequired jobs remain resolvable by local admin
   app.post('/api/jobs/:id/resolve-recovery', (request, response) => {
     const result = resolveRecoveryJob(ctx.store, opaqueId.parse(request.params.id), request.body)
-    ctx.bus.emit('job', { jobId: request.params.id })
-    ctx.bus.emit('directory')
     response.json(result)
   })
 
@@ -122,12 +114,10 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
     const maintenance = engineering.cancel(request.params.id)
     if (maintenance) return response.json(maintenance)
     const result = ctx.botRounds.cancelJob(request.params.id)
-    ctx.bus.emit('job', { jobId: request.params.id })
     response.json(result)
   })
   app.post('/api/jobs/:id/input', (request, response) => {
     const result = ctx.botRounds.answerInput(request.params.id, request.body)
-    ctx.bus.emit('job', { jobId: request.params.id })
     response.json(result)
   })
   app.get('/api/jobs/:id/event-page', (request, response) => {

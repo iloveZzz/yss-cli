@@ -1,3 +1,5 @@
+import type { BotAvatarChoice } from '../../../workbench-node/src/bot-avatar'
+export { botAvatarColors, botAvatarShapes, chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../workbench-node/src/bot-avatar'
 import { apiRequest } from './workbench'
 import { getDshRuntime, getPiModels, getPiRuntime } from './workbench-agent'
 import { executableAgentHosts, type AgentHost, type ExecutableAgentHost, type ConversationPage, type JobRecord, type PiModel } from './workbench-platform'
@@ -25,7 +27,7 @@ export function getBotRuntime(runtime: BotRuntime, signal?: AbortSignal, refresh
 
 export const getBotModels = (host: ExecutableAgentHost, signal?: AbortSignal, refresh = false) =>
   getPiModels(signal, host, refresh)
-export interface AssistantSettings { name: string; title: string; profile: BotProfile; instruction: string; runtime: BotRuntime }
+export interface AssistantSettings { name: string; title: string; profile: BotProfile; instruction: string; runtime: BotRuntime; avatar?: BotAvatarChoice }
 export interface ChannelSettings { name: string; title: string; instruction: string; memberIds: string[]; defaultAssistantId: string
   purpose: string; expectedDelivery: string; memberDuties: Record<string, string> }
 export interface Assistant { id: string; version: number; folderId: string | null; settings: AssistantSettings; archived: boolean }
@@ -41,10 +43,66 @@ export interface BotDraft {
   reference?: BotReference | null; expectedDelivery?: string[]
 }
 export interface BotDeliveryItem { label: string; state: 'delivered' | 'partial' | 'incomplete' | 'notRun' | 'unverified'; detail: string }
-export interface ConversationSummary { id: string; ownerId: string; title: string; archived: boolean; createdAt: string }
+export interface ConversationSummary { id: string; ownerId: string; title: string; archived: boolean; createdAt: string; version: number }
+export interface BotHandoffSource {
+  conversationId: string
+  title: string
+  handoffDraftId?: string
+  handedOffAt?: string
+  sourceDeleted?: boolean
+  tombstoneLabel?: string
+}
+export interface BotContextUsageSnapshot {
+  used: number | null
+  size: number | null
+  ratio: number | null
+  warningLevel: 'none' | 'warn75' | 'warn90' | 'unknown'
+  model: { provider: string; id: string } | null
+  reportedAt: string
+}
+export interface BotContextSessionSummary {
+  host: 'dsh' | 'pi'
+  roundCount: number
+  hostCompacted: boolean
+  invalidatedNeedsFresh: boolean
+  invalidatedReason: string | null
+  invalidatedAt: string | null
+  waitingRoundInvalidated: boolean
+  contextUsage: BotContextUsageSnapshot | null
+  readSkillIds: string[]
+}
+export interface BotHandoffSections {
+  goalAndStage: string
+  confirmedDecisions: string
+  filesAndState: string
+  excludedAttempts: string
+  pendingConstraints: string
+  nextSteps: string
+}
+export interface BotHandoffDraft {
+  id: string
+  revision: number
+  targetKind: 'conversation' | 'mandate'
+  sourceConversationId: string | null
+  sourceMandateId: string | null
+  sourceDeliveryId: string | null
+  projectId: string | null
+  sourceTitle: string
+  status: 'handoffDrafting' | 'handoffReady' | 'handoffStaleRegular' | 'handoffStaleBlocked' | 'confirmed' | 'discarded' | 'failed'
+  sections: BotHandoffSections
+  renderedMarkdown: string
+  hostUsed: string | null
+  staleReason: string | null
+  failureReason: string | null
+  confirmedConversationId: string | null
+  createdAt: string
+  updatedAt: string
+}
 export interface BotConversation extends ConversationSummary {
-  version: number; draft: BotDraft; runtime: BotRuntime | null; checkout: BotCheckout | null
+  draft: BotDraft; runtime: BotRuntime | null; checkout: BotCheckout | null
   grant: { id: string; assistantId: string } | null
+  handoffSource?: BotHandoffSource | null
+  handoffSummary?: string | null
 }
 export interface BotEffectiveSettings {
   profileInstruction: string; assistantInstruction: string; channelInstruction: string | null
@@ -57,7 +115,8 @@ export interface BotDirectoryScope {
   mode: BotFolderMode; directories: Record<string, unknown>; unavailable: string[]; reason: string | null
 }
 export interface BotMemory {
-  id: string; text: string; topic?: string; pinned?: boolean; archived?: boolean
+  id: string; text: string; topic?: string; pinned?: boolean; locked?: boolean; archived?: boolean
+  aliases?: string[]; pathPrefixes?: string[]
   state: 'candidate' | 'saved' | 'ignored'; conversationId: string | null; roundId: string | null; updatedAt: string
 }
 export interface BotSkillChoice { fingerprint: string; enabled: boolean }
@@ -65,14 +124,27 @@ export interface BotSkill extends BotSkillChoice {
   id: string; name: string; description: string; source: string; available: boolean; reason: string | null
 }
 export interface BotOptions {
-  revision: number; memoryEnabled: boolean; memories: BotMemory[]; permission: BotPermission; includeGlobalSkills?: boolean
+  revision: number; memoryEnabled: boolean; recentWorkEnabled?: boolean; memories: BotMemory[]; permission: BotPermission; includeGlobalSkills?: boolean
   skills: Record<string, BotSkillChoice>
   folders: Record<string, { mode: BotFolderMode; directories: Record<string, unknown>; review: boolean }>
 }
-export interface BotConfiguration { options: BotOptions; scope: BotDirectoryScope; directories: string[]; skills: BotSkill[] }
+export interface BotMemoryBudget {
+  residentLines: number; residentBytes: number; maxLines: number; maxBytes: number; warning: boolean; exceeded: boolean
+}
+export interface BotMemoryJournalItem {
+  id: string; revision: number; action: string; summary: string; createdAt: string; undoneEntryId?: string | null
+}
+export interface BotConfiguration {
+  options: BotOptions; scope: BotDirectoryScope; directories: string[]; skills: BotSkill[]
+  memoryBudget?: BotMemoryBudget; memoryJournal?: BotMemoryJournalItem[]
+  activeMemoryCount?: number; maxMemoryEntries?: number; suppressionCount?: number
+}
 export type BotOptionsChange =
   | { action: 'memoryEnabled'; enabled: boolean }
-  | { action: 'saveMemory' | 'confirmMemory'; id: string; text: string; topic?: string; pinned?: boolean }
+  | { action: 'recentWorkEnabled'; enabled: boolean }
+  | { action: 'saveMemory' | 'confirmMemory'; id: string; text: string; topic?: string; pinned?: boolean; aliases?: string[]; pathPrefixes?: string[]; sensitiveRetraction?: boolean }
+  | { action: 'lockMemory'; id: string; locked: boolean }
+  | { action: 'clearMemorySuppressions' }
   | { action: 'archiveMemory'; id: string }
   | { action: 'undoMemory' }
   | { action: 'forgetMemory'; id: string }
@@ -86,11 +158,21 @@ export interface BotRound extends JobRecord {
     effectiveSettings?: BotEffectiveSettings; reference?: BotReference; expectedDelivery?: string[] }
 }
 export interface BotCatalog {
+  capabilities?: { deleteArchivedConversation?: boolean; deleteArchivedChannel?: boolean }
   catalog: { version: number; assistants: Assistant[]; channels: Channel[]; folders: BotFolder[] }
   conversations: ConversationSummary[]
   projects: BotProject[]
 }
-export interface BotConversationView { conversation: BotConversation; rounds: BotRound[] }
+export interface BotConversationView {
+  conversation: BotConversation
+  rounds: BotRound[]
+  contextSession?: BotContextSessionSummary | null
+  handoffDraft?: BotHandoffDraft | null
+  setupProposals?: BotSetupProposal[]
+  setupReceipts?: BotSetupReceipt[]
+  structuredInputs?: BotStructuredInputCard[]
+  firstRunShapingState?: 'eligible' | 'shaping' | 'completed'
+}
 
 export function assistantLabel(assistant: Assistant, peers: readonly Assistant[]) {
   const { name, title } = assistant.settings
@@ -104,6 +186,7 @@ export interface BotQuestion {
   reason: string
   options: { label: string }[]
   state: 'open' | 'answered' | 'closed'
+  closeReason?: 'interrupted' | 'stopped' | 'unanswered'
   answer: string | null
 }
 export interface BotPlanStep { title: string; status: 'pending' | 'inProgress' | 'completed' }
@@ -127,6 +210,23 @@ export interface BotTrace {
   questions: BotQuestion[]
   model: PiModel | null
   usage: { reportedAt: number; tokens?: number; cacheRead?: number; costUsd?: number } | null
+  contextUsage?: { used: number | null; size: number | null; ratio: number | null; warningLevel: string; reportedAt: number } | null
+  contextInjection?: {
+    sessionResumed: boolean
+    coldRebuildReason: string | null
+    deltaSummary: string[]
+    residentMemoryCount: number
+    dynamicMemoryCount: number
+    residentFactCount: number
+    dynamicFactCount: number
+    repoFactCount: number
+    recentWorkCount: number
+    skillIndexCount: number
+    topicHitReasons: string[]
+    hasHandoffSummary?: boolean
+  } | null
+  hostCompacted?: boolean
+  readOnlyToolCalls?: Array<{ tool: string; query?: string; target?: string; scope: string; hitCount: number; denied: boolean; reason?: string }>
 }
 export interface BotEvidence {
   captured: boolean; changeCount?: number; reads: string[]; writes: string[]; writeFailures: { reason: string }[]
@@ -144,7 +244,11 @@ const round = (id: string, job: string) => resource(id) + '/rounds/' + encodeURI
 export const getBotCatalog = (signal?: AbortSignal) => apiRequest<BotCatalog>('/api/bots', { signal })
 export const getBotConversation = (id: string, signal?: AbortSignal) => apiRequest<BotConversationView>(resource(id), { signal })
 export const botCatalogCommand = (body: object) =>
-  apiRequest<{ selectedId: string | null; deletedConversationIds?: string[] }>('/api/bots', { body })
+  apiRequest<{
+    selectedId: string | null
+    deletedConversationIds?: string[]
+    avatarChange?: { id: string; avatar: BotAvatarChoice; catalogVersion: number }
+  }>('/api/bots', { body })
 export const botConversationCommand = (body: object) => apiRequest<BotConversationView>('/api/bots', { body })
 const configurationPath = (id: string) => '/api/bots/assistants/' + encodeURIComponent(id) + '/configuration'
 export const getBotConfiguration = (id: string, projectId?: string, path?: string, signal?: AbortSignal, channel = false) => {
@@ -240,8 +344,17 @@ export interface BotOverviewInlineProposal {
   revision: number
   questionId?: string
   prompt?: string
+  questionCardType?: string
   assistantId?: string
   projectId?: string
+  deliveryId?: string | null
+  draftAction?: 'update_existing' | 'new_delivery' | 'fix_in_spec'
+  adoptedSpecClauses?: string[]
+  untrustedExternalExcerpts?: string[]
+  suggestedAllowedPaths?: string[]
+  recommendedBudget?: { maxRounds: number; maxActiveDurationMinutes: number }
+  teamContext?: { bindingId?: string | null; roundId?: string | null; stepId?: string | null; online?: boolean } | null
+  availableVerifiers?: Array<{ id: string; name: string; command: string }>
 }
 
 export interface BotOverviewItem {
@@ -311,7 +424,7 @@ export interface BotOverviewSnapshot {
       updatedAt: string
     }>
   }
-  bots: Array<{ id: string; name: string; title: string; profile: string }>
+  bots: Array<{ id: string; name: string; title: string; profile: string; avatar?: BotAvatarChoice }>
   projects: Array<{ id: string; name: string }>
 }
 
@@ -450,27 +563,107 @@ export interface ProjectFactItem {
   text: string
   state: 'candidate' | 'saved' | 'ignored'
   pinned: boolean
+  locked?: boolean
+  aliases?: string[]
+  pathPrefixes?: string[]
   archived: boolean
   updatedAt: string
+}
+
+export interface RepoFactFileResult {
+  path: string
+  status: 'missing' | 'loaded' | 'truncated_budget' | 'blocked_secret' | 'blocked_symlink' | 'blocked_size' | 'blocked_encoding' | 'blocked_unreadable'
+  alert: string | null
+  totalLines: number
+  loadedLines: number
+  remainingLines: number
+  bytes: number
+  loadedText: string
+}
+
+export interface RepoFactsBundle {
+  rootPath: string
+  files: RepoFactFileResult[]
+  residentLines: number
+  residentBytes: number
+  maxLines: number
+  maxBytes: number
+  budgetExceeded: boolean
+  hasBlockedSecret: boolean
+  hasBlockedError: boolean
+  alerts: string[]
+  digest: string
+  securityState: 'clean' | 'blocked_or_removed'
 }
 
 export interface ProjectFactsResponse {
   doc: { projectId: string; revision: number; facts: ProjectFactItem[]; updatedAt: string }
   budget: { residentLines: number; residentBytes: number; maxLines: number; maxBytes: number; warning: boolean; exceeded: boolean }
   journal: Array<{ id: string; revision: number; action: string; summary: string; createdAt: string }>
+  suppressionCount?: number
+  repoFacts?: RepoFactsBundle | null
 }
 
 export interface BotSearchHit {
   id: string
-  type: 'conversation_round' | 'delivery_summary' | 'personal_memory' | 'project_fact'
+  type: 'conversation_round' | 'episodic_log' | 'delivery_summary' | 'personal_memory' | 'project_fact'
   title: string
   snippet: string
   projectId: string | null
   assistantId: string | null
+  channelId?: string | null
   conversationId: string | null
   deliveryId: string | null
   specId: string | null
   roundId: string | null
+  updatedAt: string
+}
+
+export interface BotDistillRunItem {
+  id: string
+  targetKind: 'conversation' | 'delivery' | 'cognitive_review'
+  targetId: string
+  assistantId: string | null
+  projectId: string | null
+  status: 'distilling' | 'proposalPending' | 'filteredEmpty' | 'failed'
+  generatedCount: number
+  skippedDuplicateCount: number
+  skippedLiveStateCount: number
+  blockedSecretCount: number
+  degradedPersonalOnly: boolean
+  notice: string
+  createdCandidateIds: string[]
+  failureReason: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface BotTidyOperation {
+  opId: string
+  kind: 'merge' | 'demote' | 'retire'
+  sourceIds: string[]
+  beforeTexts: string[]
+  mergedText?: string
+  mergedTopic?: string
+  mergedPinned?: boolean
+  reason: string
+}
+
+export interface BotTidyPlanItem {
+  id: string
+  scope: 'personal' | 'project_fact'
+  ownerId: string
+  baseRevision: number
+  status: 'analyzing' | 'planPending' | 'applied' | 'dismissed' | 'staleConflict' | 'noOp' | 'failed'
+  unlockedActiveCount: number
+  exemptLockedCount: number
+  maxReductionAllowed: number
+  highRatioNotice: string | null
+  operations: BotTidyOperation[]
+  appliedOpIds: string[]
+  appliedJournalId: string | null
+  failureReason: string | null
+  createdAt: string
   updatedAt: string
 }
 
@@ -487,6 +680,8 @@ export const convertL1Draft = (id: string, body: Record<string, unknown>) =>
 
 export const listCoordinatorMandates = (signal?: AbortSignal) =>
   apiRequest<{ items: CoordinatorMandateItem[] }>('/api/coordinator-mandates', { signal })
+export const createCoordinatorMandate = (body: Record<string, unknown>) =>
+  apiRequest<CoordinatorMandateItem>('/api/coordinator-mandates', { body })
 export const dispatchCoordinatorMandate = (id: string) =>
   apiRequest<{ mandate: CoordinatorMandateItem }>(`/api/coordinator-mandates/${encodeURIComponent(id)}/dispatch`, { body: {} })
 export const resumeCoordinatorChild = (id: string, projectId: string) =>
@@ -506,6 +701,8 @@ export const listBotWatchers = (includeTerminal = false, signal?: AbortSignal) =
   apiRequest<{ items: BotWatcherItem[] }>(`/api/bots/watchers?includeTerminal=${includeTerminal ? '1' : '0'}`, { signal })
 export const createBotWatcher = (body: Record<string, unknown>) =>
   apiRequest<{ watcher: BotWatcherItem; deduplicated: boolean }>('/api/bots/watchers', { body })
+export const checkBotWatcherOnce = (id: string) =>
+  apiRequest<{ watcher: BotWatcherItem; outcome: string }>(`/api/bots/watchers/${encodeURIComponent(id)}/check`, { body: {} })
 export const markBotWatcherRead = (id: string) =>
   apiRequest<BotWatcherItem>(`/api/bots/watchers/${encodeURIComponent(id)}/read`, { body: {} })
 export const pauseBotWatcher = (id: string) =>
@@ -523,10 +720,16 @@ export const listBotQueuedNotes = (targetKind?: 'mandate' | 'conversation', targ
 }
 export const enqueueBotQueuedNote = (body: Record<string, unknown>) =>
   apiRequest<BotQueuedNoteItem>('/api/bots/queued-notes', { body })
+export const editBotQueuedNote = (id: string, body: { content: string; autoContinueReadOnly?: boolean; expectedRevision?: number }) =>
+  apiRequest<BotQueuedNoteItem>(`/api/bots/queued-notes/${encodeURIComponent(id)}`, { method: 'PATCH', body })
 export const withdrawBotQueuedNote = (id: string) =>
   apiRequest<BotQueuedNoteItem>(`/api/bots/queued-notes/${encodeURIComponent(id)}/withdraw`, { body: {} })
 export const requeueBotQueuedNote = (id: string) =>
   apiRequest<BotQueuedNoteItem>(`/api/bots/queued-notes/${encodeURIComponent(id)}/requeue`, { body: {} })
+export const sendConversationQueuedNotes = (conversationId: string) =>
+  apiRequest<{ notes: BotQueuedNoteItem[]; job: BotRound }>(`/api/bots/conversations/${encodeURIComponent(conversationId)}/queued-notes/send`, { body: {} })
+export const getBotMemoryJournal = (assistantId: string, signal?: AbortSignal) =>
+  apiRequest<{ items: BotMemoryJournalItem[] }>(`/api/bots/assistants/${encodeURIComponent(assistantId)}/memory-journal`, { signal })
 
 export const listCognitiveReviews = (signal?: AbortSignal) =>
   apiRequest<{ items: CognitiveReviewItem[] }>('/api/bots/cognitive-reviews', { signal })
@@ -543,11 +746,53 @@ export const archiveProjectFact = (projectId: string, factId: string, expectedRe
   apiRequest<ProjectFactsResponse>(`/api/projects/${encodeURIComponent(projectId)}/facts/${encodeURIComponent(factId)}/archive`, { body: { expectedRevision } })
 export const undoProjectFact = (projectId: string, expectedRevision?: number) =>
   apiRequest<ProjectFactsResponse & { downgradedToTopicRecall: boolean }>(`/api/projects/${encodeURIComponent(projectId)}/facts/undo`, { body: { expectedRevision } })
+export const lockProjectFact = (projectId: string, factId: string, locked: boolean, expectedRevision?: number) =>
+  apiRequest<ProjectFactsResponse>(`/api/projects/${encodeURIComponent(projectId)}/facts/${encodeURIComponent(factId)}/lock`, { body: { locked, expectedRevision } })
+export const exportProjectFactsMarkdown = (projectId: string, factIds?: string[]) => {
+  const qs = factIds?.length ? `?factIds=${encodeURIComponent(factIds.join(','))}` : ''
+  return apiRequest<{ markdown: string; count: number; targetFileHint: string }>(`/api/projects/${encodeURIComponent(projectId)}/facts/export${qs}`)
+}
+export const clearProjectFactSuppressions = (projectId: string) =>
+  apiRequest<{ ok: boolean; cleared: number }>(`/api/projects/${encodeURIComponent(projectId)}/facts/suppressions/clear`, { body: {} })
 
-export const searchBotRecords = (q: string, options?: { projectId?: string; type?: string }, signal?: AbortSignal) => {
+export const getConversationHandoff = (conversationId: string, signal?: AbortSignal) =>
+  apiRequest<{ draft: BotHandoffDraft | null }>(`/api/bots/conversations/${encodeURIComponent(conversationId)}/handoff`, { signal })
+export const generateConversationHandoff = (conversationId: string) =>
+  apiRequest<{ draft: BotHandoffDraft }>(`/api/bots/conversations/${encodeURIComponent(conversationId)}/handoff`, { body: {} })
+export const confirmConversationHandoff = (handoffId: string, body: { expectedRevision?: number; sections?: Partial<BotHandoffSections>; title?: string }) =>
+  apiRequest<{ draft: BotHandoffDraft; conversation: BotConversation }>(`/api/bots/handoffs/${encodeURIComponent(handoffId)}/confirm`, { body })
+export const discardConversationHandoff = (handoffId: string) =>
+  apiRequest<{ draft: BotHandoffDraft }>(`/api/bots/handoffs/${encodeURIComponent(handoffId)}/discard`, { body: {} })
+export const stopConversationHandoff = (handoffId: string) =>
+  apiRequest<{ draft: BotHandoffDraft; stalledNotice: string | null }>(`/api/bots/handoffs/${encodeURIComponent(handoffId)}/stop`, { body: {} })
+
+export const runMemoryDistill = (targetKind: 'conversation' | 'delivery' | 'cognitive_review', targetId: string) =>
+  apiRequest<{ run: BotDistillRunItem }>('/api/bots/distill', { body: { targetKind, targetId } })
+export const stopMemoryDistill = (runId: string) =>
+  apiRequest<{ run: BotDistillRunItem; stalledNotice: string | null }>(`/api/bots/distill/${encodeURIComponent(runId)}/stop`, { body: {} })
+
+export const listTidyPlans = (scope: 'personal' | 'project_fact', ownerId: string, signal?: AbortSignal) =>
+  apiRequest<{ items: BotTidyPlanItem[] }>(`/api/bots/tidy-plans?scope=${encodeURIComponent(scope)}&ownerId=${encodeURIComponent(ownerId)}`, { signal })
+export const runTidyAnalysis = (scope: 'personal' | 'project_fact', ownerId: string) =>
+  apiRequest<{ plan: BotTidyPlanItem }>('/api/bots/tidy-plans', { body: { scope, ownerId } })
+export const applyTidyPlan = (planId: string, selectedOpIds: string[]) =>
+  apiRequest<{ plan: BotTidyPlanItem; journalId: string }>(`/api/bots/tidy-plans/${encodeURIComponent(planId)}/apply`, { body: { selectedOpIds } })
+export const dismissTidyPlan = (planId: string) =>
+  apiRequest<{ plan: BotTidyPlanItem }>(`/api/bots/tidy-plans/${encodeURIComponent(planId)}/dismiss`, { body: {} })
+export const stopTidyPlan = (planId: string) =>
+  apiRequest<{ plan: BotTidyPlanItem; stalledNotice: string | null }>(`/api/bots/tidy-plans/${encodeURIComponent(planId)}/stop`, { body: {} })
+
+export const searchBotRecords = (
+  q: string,
+  options?: { projectId?: string; assistantId?: string; type?: string; since?: string; until?: string },
+  signal?: AbortSignal,
+) => {
   const params = new URLSearchParams({ q })
   if (options?.projectId) params.set('projectId', options.projectId)
+  if (options?.assistantId) params.set('assistantId', options.assistantId)
   if (options?.type && options.type !== 'all') params.set('type', options.type)
+  if (options?.since) params.set('since', options.since)
+  if (options?.until) params.set('until', options.until)
   return apiRequest<{ query: string; total: number; hits: BotSearchHit[] }>(`/api/bots/search?${params}`, { signal })
 }
 
@@ -559,3 +804,330 @@ export const submitOverviewReviewMemory = (body: { assistantId: string; memoryId
   apiRequest<unknown>('/api/bots/overview/proposals/review-memory', { body })
 export const submitOverviewReviewFact = (body: { projectId: string; factId: string; expectedRevision: number; decision: 'confirm' | 'reject'; text?: string; topic?: string }) =>
   apiRequest<unknown>('/api/bots/overview/proposals/review-fact', { body })
+
+// === Conversational Bot Creation, Structured Input, Config History & Effective Context (FR-02 ~ FR-06) ===
+
+export type SetupOperation =
+  | {
+      kind: 'create_assistant'
+      name: string
+      title?: string
+      avatar?: BotAvatarChoice
+      profile?: BotProfile
+      instruction?: string
+      runtime?: { host: 'pi' | 'dsh'; model: PiModel | null; thinkingLevel?: string }
+      skills?: string[]
+      permission?: BotPermission
+      projectFolders?: Array<{ projectId: string; mode: BotFolderMode; directories: string[] }>
+      folderId?: string | null
+      folderName?: string
+      suggestedPrompts?: string[]
+    }
+  | {
+      kind: 'update_assistant'
+      assistantId: string
+      name?: string
+      title?: string
+      avatar?: BotAvatarChoice
+      profile?: BotProfile
+      instruction?: string
+      runtime?: { host: 'pi' | 'dsh'; model: PiModel | null; thinkingLevel?: string }
+      enableSkills?: string[]
+      disableSkills?: string[]
+      permission?: BotPermission
+      projectFolders?: Array<{ projectId: string; mode: BotFolderMode; directories: string[] }>
+      folderId?: string | null
+      folderName?: string
+    }
+  | {
+      kind: 'create_channel'
+      name: string
+      title?: string
+      purpose?: string
+      expectedDelivery?: string
+      instruction?: string
+      memberIds?: string[]
+      memberNames?: string[]
+      memberDuties?: Record<string, string>
+      defaultAssistantId?: string
+      defaultAssistantName?: string
+      folderId?: string | null
+      folderName?: string
+    }
+  | {
+      kind: 'update_channel'
+      channelId: string
+      name?: string
+      title?: string
+      purpose?: string
+      expectedDelivery?: string
+      instruction?: string
+      addMemberIds?: string[]
+      addMemberNames?: string[]
+      removeMemberIds?: string[]
+      memberDuties?: Record<string, string>
+      defaultAssistantId?: string
+      defaultAssistantName?: string
+      folderId?: string | null
+      folderName?: string
+    }
+  | {
+      kind: 'create_folder'
+      name: string
+    }
+
+export interface AppliedSetupEntity {
+  opIndex: number
+  kind: 'assistant' | 'channel' | 'folder'
+  action: 'created' | 'updated'
+  id: string
+  name: string
+  conversationId: string | null
+  lifecycleState?: 'active' | 'archived' | 'deleted'
+}
+
+export interface BotSetupProposal {
+  id: string
+  conversationId: string
+  jobId: string
+  sessionKind: 'setup_guide' | 'conversation'
+  status: 'pending' | 'applied' | 'dismissed' | 'stale'
+  summary: string
+  operations: SetupOperation[]
+  riskWarnings: string[]
+  requiresRiskAck: boolean
+  advisoryNotes: string[]
+  inFlightNotice: string | null
+  targetRevisions: Record<string, number>
+  staleReasons: string[]
+  staleUnrecoverable: boolean
+  appliedIdempotencyKey: string | null
+  appliedAt: string | null
+  appliedEntities: AppliedSetupEntity[]
+  requireNewChatHint: boolean
+  dismissFeedback: string | null
+  dismissedAt: string | null
+  receiptSyncState: 'none' | 'synced' | 'failed' | 'skipped_readonly'
+  receiptId: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface BotSetupReceipt {
+  id: string
+  proposalId: string
+  conversationId: string
+  sessionKind: 'setup_guide' | 'conversation'
+  summary: string
+  feedback: string | null
+  text: string
+  createdAt: string
+}
+
+export interface BotStructuredInputField {
+  id: string
+  label: string
+  type: 'text' | 'textarea' | 'select' | 'date'
+  required?: boolean
+  placeholder?: string
+  options?: string[]
+  defaultValue?: string
+}
+
+export interface BotStructuredInputCard {
+  id: string
+  jobId: string
+  conversationId: string
+  sessionKind: 'setup_guide' | 'conversation'
+  isChannel: boolean
+  isEditRound: boolean
+  cardType: 'choice' | 'form' | 'draft' | 'confirm'
+  title: string
+  reason: string
+  multiSelect: boolean
+  options: Array<{ label: string; description?: string }>
+  fields: BotStructuredInputField[]
+  draftLabel: string | null
+  draftContent: string | null
+  confirmPreview: string | null
+  confirmActions: string[]
+  status: 'pending' | 'submitting' | 'answered' | 'cancelled' | 'deliveryFailed' | 'expired'
+  lockedAction: 'submit' | 'cancel' | null
+  lockedPayload: unknown
+  readableSummary: string | null
+  deliveryError: string | null
+  expiredReason: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface BotSetupGuideView {
+  session: {
+    id: string
+    status: 'idle' | 'running' | 'waitingInput' | 'cleared'
+    runtime: { host: 'pi' | 'dsh'; model: PiModel | null; thinkingLevel?: string }
+    draft: string
+    activeJobId: string | null
+    roundIds: string[]
+    createdAt: string
+    updatedAt: string
+  }
+  rounds: Array<{
+    id: string
+    status: string
+    prompt: string
+    reply: string
+    host: string
+    error: { code?: string; message?: string } | null
+    createdAt: string
+    updatedAt: string
+  }>
+  proposals: BotSetupProposal[]
+  receipts: BotSetupReceipt[]
+  structuredInputs: BotStructuredInputCard[]
+  hostAvailability: {
+    pi: { available: boolean; message: string | null; model: PiModel | null }
+    dsh: { available: boolean; message: string | null; model: PiModel | null }
+  }
+  anyHostReady: boolean
+}
+
+export interface BotConfigSnapshot {
+  id: string
+  targetKind: 'assistant' | 'channel'
+  targetId: string
+  revision: number
+  source: 'manual' | 'proposal' | 'rollback'
+  summary: string
+  windowStartedAt: string
+  createdAt: string
+  updatedAt: string
+  snapshot: {
+    name: string
+    title: string
+    folderId: string | null
+    settings: Record<string, unknown>
+    options?: {
+      permission: BotPermission
+      includeGlobalSkills: boolean
+      skills: Record<string, BotSkillChoice>
+      folders: Record<string, { mode: BotFolderMode; directories: Record<string, unknown>; review: boolean }>
+    }
+  }
+}
+
+export interface BotRollbackPreview {
+  snapshot: BotConfigSnapshot
+  currentVersion: number
+  blockedReason: string | null
+  warnings: string[]
+  riskWarnings: string[]
+  requiresConfirm: boolean
+  requiresRiskAck: boolean
+}
+
+export interface BotEffectiveContextPreview {
+  assistantId: string
+  assistantName: string
+  soloContextNotice: string
+  selectedProject: { id: string; name: string } | null
+  sections: {
+    profileRule: { profile: string; text: string; chars: number; estimatedTokens: number }
+    assistantInstruction: { text: string; chars: number; estimatedTokens: number }
+    personalMemory: {
+      enabled: boolean
+      pausedNotice: string | null
+      residentCount: number
+      topicRecallCount: number
+      budget: BotMemoryBudget
+      previewItems: Array<{ topic: string; text: string }>
+    }
+    projectFacts: {
+      projectId: string
+      projectName: string
+      count: number
+      residentCount: number
+      budget: BotMemoryBudget
+      items: Array<{ topic: string; text: string; pinned: boolean }>
+    } | null
+    skills: {
+      loadingMode: 'full_inline' | 'on_demand_index'
+      totalEnabled: number
+      totalBytes: number
+      maxBytes: number
+      driftedCount: number
+      items: Array<{ id: string; name: string; source: string; bytes: number; available: boolean; drifted: boolean; reason: string | null }>
+    }
+  }
+  totalChars: number
+  estimatedTokens: number
+  boundaries: string[]
+}
+
+export const getSetupGuide = (signal?: AbortSignal) =>
+  apiRequest<BotSetupGuideView>('/api/bots/setup-guide', { signal })
+export const saveSetupGuideDraft = (draft: string) =>
+  apiRequest<BotSetupGuideView['session']>('/api/bots/setup-guide/draft', { body: { draft } })
+export const setSetupGuideRuntime = (runtime: { host: 'pi' | 'dsh'; model: PiModel | null; thinkingLevel?: string }) =>
+  apiRequest<BotSetupGuideView['session']>('/api/bots/setup-guide/runtime', { body: runtime })
+export const sendSetupGuideMessage = (prompt: string) =>
+  apiRequest<{ session: BotSetupGuideView['session']; jobId: string }>('/api/bots/setup-guide/send', { body: { prompt } })
+export const stopSetupGuide = () =>
+  apiRequest<{ stopped: boolean; session: BotSetupGuideView['session']; stalledNotice: string | null }>('/api/bots/setup-guide/stop', { body: {} })
+export const resetSetupGuide = (mode: 'clear' | 'new') =>
+  apiRequest<{ previousSessionId: string; dismissedProposalCount: number; session: BotSetupGuideView['session'] }>('/api/bots/setup-guide/reset', { body: { mode } })
+
+export const dryRunBotSetupProposal = (body: { summary: string; operations: SetupOperation[] }) =>
+  apiRequest<{
+    summary: string
+    operations: SetupOperation[]
+    riskWarnings: string[]
+    requiresRiskAck: boolean
+    advisoryNotes: string[]
+    inFlightNotice: string | null
+  }>('/api/bots/setup/proposals/dry-run', { body })
+export const applyBotSetupProposal = (
+  proposalId: string,
+  body: { idempotencyKey: string; riskAcknowledged: boolean; operationsOverride?: SetupOperation[] },
+) =>
+  apiRequest<{ proposal: BotSetupProposal; appliedEntities: AppliedSetupEntity[]; idempotentReplay: boolean; requireNewChatHint: boolean }>(
+    `/api/bots/setup/proposals/${encodeURIComponent(proposalId)}/apply`,
+    { body },
+  )
+export const dismissBotSetupProposal = (proposalId: string, body: { feedback?: string } = {}) =>
+  apiRequest<{ proposal: BotSetupProposal; receipt: BotSetupReceipt | null }>(
+    `/api/bots/setup/proposals/${encodeURIComponent(proposalId)}/dismiss`,
+    { body },
+  )
+export const retryBotSetupReceipt = (proposalId: string) =>
+  apiRequest<{ proposal: BotSetupProposal; receipt: BotSetupReceipt | null }>(
+    `/api/bots/setup/proposals/${encodeURIComponent(proposalId)}/retry-receipt`,
+    { body: {} },
+  )
+
+export const submitStructuredInput = (cardId: string, value: unknown) =>
+  apiRequest<BotStructuredInputCard>(`/api/bots/structured-inputs/${encodeURIComponent(cardId)}/submit`, { body: { value } })
+export const cancelStructuredInput = (cardId: string, reason?: string) =>
+  apiRequest<BotStructuredInputCard>(`/api/bots/structured-inputs/${encodeURIComponent(cardId)}/cancel`, { body: { reason } })
+export const retryStructuredInput = (cardId: string) =>
+  apiRequest<BotStructuredInputCard>(`/api/bots/structured-inputs/${encodeURIComponent(cardId)}/retry`, { body: {} })
+
+export const listBotConfigHistory = (targetKind: 'assistants' | 'channels', id: string, signal?: AbortSignal) =>
+  apiRequest<{ items: BotConfigSnapshot[] }>(`/api/bots/${targetKind}/${encodeURIComponent(id)}/history`, { signal })
+export const previewBotConfigRollback = (targetKind: 'assistants' | 'channels', id: string, snapshotId: string) =>
+  apiRequest<BotRollbackPreview>(`/api/bots/${targetKind}/${encodeURIComponent(id)}/history/${encodeURIComponent(snapshotId)}/preview`)
+export const executeBotConfigRollback = (
+  targetKind: 'assistants' | 'channels',
+  id: string,
+  snapshotId: string,
+  body: { expectedVersion: number; confirmWarnings: boolean; riskAcknowledged: boolean },
+) =>
+  apiRequest<{ targetKind: string; targetId: string; newVersion: number; warnings: string[]; requireNewChatHint: boolean }>(
+    `/api/bots/${targetKind}/${encodeURIComponent(id)}/history/${encodeURIComponent(snapshotId)}/rollback`,
+    { body },
+  )
+
+export const getBotEffectiveContext = (assistantId: string, projectId?: string, signal?: AbortSignal) => {
+  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''
+  return apiRequest<BotEffectiveContextPreview>(`/api/bots/assistants/${encodeURIComponent(assistantId)}/effective-context${qs}`, { signal })
+}

@@ -83,6 +83,7 @@ export interface WatcherCheckOutcome {
 
 export interface WatcherHostCallbacks {
   isConversationBusy?: (conversationId: string) => boolean
+  isConversationInvalidated?: (conversationId: string) => boolean
   hasPendingAutoContinue?: (conversationId: string) => boolean
   validateConversationIsSingleChat?: (conversationId: string) => { ok: boolean, assistantId?: string, projectId?: string | null, reason?: string }
   validateMrBound?: (deliveryId: string) => { ok: boolean, projectId?: string, specId?: string, mrKey?: string, reason?: string }
@@ -161,12 +162,36 @@ export class BotWatcherService {
     return w
   }
 
-  /** FR-02.4: Cold-restart reconciliation — expired items go straight to `expired`, unexpired `active`/`alerted` forced to `paused`. */
+  /**
+   * FR-02.4 & DDD FR-03.3: Cold-restart reconciliation — closes lingering watchers whose
+   * owning assistant/conversation was archived or deleted, marks expired items `expired`,
+   * and forces unexpired `active`/`alerted` items to `paused`.
+   */
   startupReconcile(): void {
     const nowMs = Date.now()
     const nowIso = new Date(nowMs).toISOString()
+    const catalog = this.store.extensionById('botCatalog', 'main')
+    const assistants = Array.isArray(catalog?.assistants) ? (catalog.assistants as ModelRow[]) : []
+    const activeAssistantIds = new Set(
+      assistants.filter(a => a.archived !== true && typeof a.id === 'string').map(a => String(a.id)),
+    )
     for (const w of this.allWatchers()) {
       if (w.status === 'expired' || w.status === 'closed') continue
+      if (w.assistantId && catalog && !activeAssistantIds.has(w.assistantId)) {
+        this.closeInternal(w, '归属助手已归档或删除，启动对账自动收敛关闭', false, nowIso)
+        continue
+      }
+      if (w.conversationId) {
+        const conv = this.store.extensionById('botConversation', w.conversationId)
+        if (!conv || conv.archived === true) {
+          this.closeInternal(w, '归属会话已归档或删除，启动对账自动收敛关闭', false, nowIso)
+          continue
+        }
+      }
+      if (w.kind === 'conversation_heartbeat' && w.conversationId && this.callbacks.isConversationInvalidated?.(w.conversationId)) {
+        this.closeInternal(w, '原会话上下文已失效，请新建干净会话后按需重设', false, nowIso)
+        continue
+      }
       const expired = Date.parse(w.expiresAt) <= nowMs
       if (expired) {
         const next: StoredBotWatcher = {
@@ -234,6 +259,9 @@ export class BotWatcherService {
     if (isHeartbeat) {
       if (!conversationId) {
         throw new WorkbenchError('INVALID_INPUT', '创建会话跟进（Heartbeat）必须指定存量普通单聊会话 ID。', 400)
+      }
+      if (this.callbacks.isConversationInvalidated?.(conversationId)) {
+        throw new WorkbenchError('CONFLICT', '原会话上下文已失效，请新建干净会话后再创建会话跟进（Heartbeat）。', 409)
       }
       if (this.callbacks.validateConversationIsSingleChat) {
         const check = this.callbacks.validateConversationIsSingleChat(conversationId)
@@ -357,6 +385,10 @@ export class BotWatcherService {
       }
 
       if (current.kind === 'conversation_heartbeat') {
+        if (current.conversationId && this.callbacks.isConversationInvalidated?.(current.conversationId)) {
+          const closed = this.closeInternal(current, '原会话上下文已失效，请新建干净会话后按需重设', false, now)
+          return { watcher: closed, outcome: 'no_change' }
+        }
         if (current.conversationId && this.callbacks.validateConversationIsSingleChat) {
           const valid = this.callbacks.validateConversationIsSingleChat(current.conversationId)
           if (!valid.ok) {
@@ -364,7 +396,7 @@ export class BotWatcherService {
             return { watcher: closed, outcome: 'no_change' }
           }
         }
-        // FR-02.3 strict non-preemption: busy conversation or pending FR-04 auto-continue -> deterministic skipped_busy without consuming checksUsed!
+        // FR-02.3 & FR-03.2 strict non-preemption: busy conversation, handoffDrafting, or pending FR-04 auto-continue -> deterministic skipped_busy without consuming checksUsed!
         const busy = Boolean(
           current.conversationId && (
             this.callbacks.isConversationBusy?.(current.conversationId) ||
@@ -375,7 +407,7 @@ export class BotWatcherService {
           const log: WatcherCheckLogEntry = {
             at: now,
             outcome: 'skipped_busy',
-            summary: '会话当前忙碌或存在待触发的队列自动接续，本次跟进跳过（不扣减检查次数、不抢占用户交互）。',
+            summary: '会话当前忙碌、正在生成交接摘要或存在待触发的队列自动接续，本次跟进跳过（不扣减检查次数、不抢占用户交互）。',
           }
           const updated: StoredBotWatcher = {
             ...current,
@@ -390,10 +422,31 @@ export class BotWatcherService {
           return { watcher: updated, outcome: 'skipped_busy' }
         }
 
-        const summary = overrideOutcome?.summary
-          ?? (this.callbacks.runReadOnlyHeartbeatTurn
-            ? await this.callbacks.runReadOnlyHeartbeatTurn(current)
-            : `只读跟进提醒：${current.prompt || current.title}`)
+        let summary: string
+        try {
+          if (overrideOutcome?.summary) {
+            summary = overrideOutcome.summary
+          } else if (this.callbacks.runReadOnlyHeartbeatTurn) {
+            summary = await this.callbacks.runReadOnlyHeartbeatTurn(current)
+          } else {
+            throw new WorkbenchError('NOT_READY', '未装配只读跟进执行回调，已禁止输出静态占位文案。', 503)
+          }
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err)
+          const log: WatcherCheckLogEntry = { at: now, outcome: 'transient_error', summary: errMsg }
+          const updated: StoredBotWatcher = {
+            ...current,
+            revision: current.revision + 1,
+            lastCheckedAt: now,
+            lastError: errMsg,
+            recentLogs: [...current.recentLogs.slice(-19), log],
+            updatedAt: now,
+          }
+          this.store.saveExtension(BOT_WATCHER_KIND, updated.id, updated as unknown as ModelRow)
+          this.scheduleNext(updated)
+          this.callbacks.onChanged?.()
+          return { watcher: updated, outcome: 'transient_error' }
+        }
         const nextChecks = current.checksUsed + 1
         const reachedLimit = nextChecks >= current.maxChecks
         const log: WatcherCheckLogEntry = { at: now, outcome: 'changed', summary }
@@ -583,6 +636,10 @@ export class BotWatcherService {
     const now = new Date(nowMs).toISOString()
     if (Date.parse(w.expiresAt) <= nowMs || w.checksUsed >= w.maxChecks) {
       return this.finishExpired(w, now).watcher
+    }
+    if (w.kind === 'conversation_heartbeat' && w.conversationId && this.callbacks.isConversationInvalidated?.(w.conversationId)) {
+      this.closeInternal(w, '原会话上下文已失效，请新建干净会话后按需重设', false, now)
+      throw new WorkbenchError('CONFLICT', '原会话上下文已失效，该会话跟进已直转关闭，请新建干净会话后按需重设。', 409)
     }
     if (w.kind === 'conversation_heartbeat' && w.conversationId && this.callbacks.validateConversationIsSingleChat) {
       const check = this.callbacks.validateConversationIsSingleChat(w.conversationId)

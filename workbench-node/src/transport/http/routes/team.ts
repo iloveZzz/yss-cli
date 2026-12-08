@@ -34,7 +34,6 @@ export function registerTeamRoutes(app: Express, ctx: ServerContext) {
   }
   const notifyTeamChange = async <T>(operation: Promise<T>) => {
     const result = await operation
-    ctx.bus.emit('directory')
     return result
   }
   app.get('/api/team/config', (_req, res) => res.json({ configured: team.configured() }))
@@ -94,7 +93,6 @@ export function registerTeamRoutes(app: Express, ctx: ServerContext) {
   app.post('/api/team/report/submit', read(async req => {
     const { spec, project, operation } = submitQuery.parse(req.body)
     const result = await team.submit(spec, project, operation)
-    if (result.state === 'accepted') ctx.bus.emit('directory')
     return result
   }))
   app.post('/api/team/report/abandon', read(req => {

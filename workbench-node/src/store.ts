@@ -151,6 +151,16 @@ function verifyDatabase(db: DatabaseSync, id: string, legacy = false, allowSplit
 export type ModelRow = Record<string, unknown>
 type MutationReceipt = { requestDigest: string, result: ModelRow, legacy: boolean }
 
+export interface WalCloseCheckpointStatus {
+  journalMode: string
+  checked: boolean
+  ok: boolean
+  busy: number | null
+  log: number | null
+  checkpointed: number | null
+  error: string | null
+}
+
 function object(text: unknown): ModelRow {
   if (typeof text !== 'string') throw new WorkbenchError('UNSUPPORTED_FORMAT', '数据库中的记录格式无效。')
   const data = parseJson(text)
@@ -169,9 +179,29 @@ type Table = 'projects' | 'specs' | 'tasks' | 'stage_records' | 'saved_views' | 
 type AppTable = 'projects' | 'specs' | 'confirmations'
 type HeldLock = ReturnType<typeof acquireDirectoryLock>
 
+import type { DomainEventEnvelope } from './runtime/event-bus.js'
+
+export interface CommittedMutation {
+  readonly kind: string
+  readonly id: string
+  readonly op: 'write' | 'delete' | 'event'
+}
+
+export interface PostCommitBatch {
+  readonly revision: number
+  readonly mutations: readonly CommittedMutation[]
+  readonly stagedEvents: readonly DomainEventEnvelope[]
+}
+
+export type PostCommitListener = (batch: PostCommitBatch) => void
+
 export class WorkbenchStore {
   readonly databaseId: string
   private readonly identity: { dev: number, ino: number }
+  private readonly postCommitListeners = new Set<PostCommitListener>()
+  private txMutations: CommittedMutation[] | null = null
+  private txStagedEvents: DomainEventEnvelope[] | null = null
+  lastCloseCheckpoint: WalCloseCheckpointStatus | null = null
 
   private constructor(readonly directory: string, id: string, private readonly db: DatabaseSync, private readonly lock: HeldLock) {
     this.databaseId = id
@@ -247,15 +277,71 @@ export class WorkbenchStore {
     }
   }
 
-  close(): void {
+  close(
+    onDiagnostic?: (event: {
+      level: 'warn'
+      event: 'wal_checkpoint_blocked'
+      directory: string
+      databaseId: string
+      busy: number | null
+      log: number | null
+      checkpointed: number | null
+      error: string | null
+      message: string
+      timestamp: string
+    }) => void,
+  ): WalCloseCheckpointStatus {
+    let status: WalCloseCheckpointStatus = {
+      journalMode: 'unknown',
+      checked: false,
+      ok: true,
+      busy: null,
+      log: null,
+      checkpointed: null,
+      error: null,
+    }
     try {
       try {
-        if (String(this.db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase() === 'wal') {
-          this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+        const mode = String(this.db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase()
+        status.journalMode = mode || 'unknown'
+        if (mode === 'wal') {
+          status.checked = true
+          const ckpt = this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as Record<string, unknown> | undefined
+          const busy = Number(ckpt?.busy ?? 1)
+          const log = Number(ckpt?.log ?? -1)
+          const checkpointed = Number(ckpt?.checkpointed ?? -2)
+          status.busy = busy
+          status.log = log
+          status.checkpointed = checkpointed
+          status.ok = busy === 0 && log === checkpointed
         }
-      } catch { /* Best-effort checkpoint on shutdown; close must still release lock. */ }
+      } catch (cause) {
+        status.checked = true
+        status.ok = false
+        status.error = cause instanceof Error ? cause.message : String(cause)
+      }
+      this.lastCloseCheckpoint = status
+      if (status.checked && !status.ok) {
+        const diagnostic = {
+          level: 'warn' as const,
+          event: 'wal_checkpoint_blocked' as const,
+          directory: this.directory,
+          databaseId: this.databaseId,
+          busy: status.busy,
+          log: status.log,
+          checkpointed: status.checkpointed,
+          error: status.error,
+          message: 'WAL 停服检查点截断受阻，可能存在外部只读连接占用；已继续关闭数据库并释放目录锁。',
+          timestamp: new Date().toISOString(),
+        }
+        onDiagnostic?.(diagnostic)
+        process.stderr.write(JSON.stringify(diagnostic) + '\n')
+      }
       this.db.close()
-    } finally { this.lock.close() }
+    } finally {
+      this.lock.close()
+    }
+    return status
   }
 
   schemaVersion(): number {
@@ -313,33 +399,43 @@ export class WorkbenchStore {
   }
 
   saveProject(record: ModelRow & { id: string }): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare(`INSERT INTO projects (id,position,payload)
       VALUES (?,COALESCE((SELECT MAX(position)+1 FROM projects),0),?)
       ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`).run(record.id, JSON.stringify(record))
+    this.recordMutation('project', record.id, 'write')
   }
 
   saveSpec(record: ModelRow & { id: string, projectId: string }): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare(`INSERT INTO specs (id,position,payload,project_id)
       VALUES (?,COALESCE((SELECT MAX(position)+1 FROM specs),0),?,?)
       ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`).run(record.id, JSON.stringify(record), record.projectId)
+    this.recordMutation('spec', record.id, 'write')
   }
 
   saveStageRecord(record: ModelRow & { specId: string, stage: string }): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare(`INSERT INTO stage_records (spec_id,stage,position,payload)
       VALUES (?,?,COALESCE((SELECT MAX(position)+1 FROM stage_records),0),?)
       ON CONFLICT(spec_id,stage) DO UPDATE SET payload=excluded.payload`).run(record.specId, record.stage, JSON.stringify(record))
+    this.recordMutation('stageRecord', record.specId, 'write')
   }
 
   saveQuestionResponse(record: ModelRow & { id: string, specId: string }): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare(`INSERT INTO question_responses (id,spec_id,position,payload)
       VALUES (?,?,COALESCE((SELECT MAX(position)+1 FROM question_responses),0),?)`)
       .run(record.id, record.specId, JSON.stringify(record))
+    this.recordMutation('questionResponse', record.specId, 'write')
   }
 
   saveConfirmation(record: ModelRow & { id: string, specId: string }): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare(`INSERT INTO confirmations (id,spec_id,position,payload)
       VALUES (?,?,COALESCE((SELECT MAX(position)+1 FROM confirmations),0),?)`)
       .run(record.id, record.specId, JSON.stringify(record))
+    this.recordMutation('confirmation', record.specId, 'write')
   }
 
   storeArtifactBlob(hash: string, bytes: Uint8Array): void {
@@ -357,6 +453,7 @@ export class WorkbenchStore {
   }
 
   appendHistory(payload: ModelRow): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare('INSERT INTO history (position,payload) SELECT COALESCE(MAX(position)+1,0),? FROM history').run(JSON.stringify(payload))
   }
 
@@ -392,12 +489,14 @@ export class WorkbenchStore {
     if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare(`INSERT INTO workbench_records (kind,id,payload) VALUES (?,?,?)
       ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload`).run(kind, id, JSON.stringify(payload))
+    this.recordMutation(kind, id, 'write')
   }
 
   appendJobEvent(id: string, kind: string, payload: ModelRow, at: string): void {
     if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare('INSERT INTO job_events (job_id,kind,payload,created_at) VALUES (?,?,?,?)')
       .run(id, kind, JSON.stringify(payload), at)
+    this.recordMutation('jobEvent', id, 'event')
   }
 
   deleteExtension(kind: string, id: string): boolean {
@@ -410,11 +509,115 @@ export class WorkbenchStore {
   deleteExtensionInTx(kind: string, id: string): boolean {
     if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     const result = this.db.prepare('DELETE FROM workbench_records WHERE kind=? AND id=?').run(kind, id)
-    return Number(result.changes) > 0
+    const deleted = Number(result.changes) > 0
+    if (deleted) this.recordMutation(kind, id, 'delete')
+    return deleted
+  }
+
+  onPostCommit(listener: PostCommitListener): () => void {
+    this.postCommitListeners.add(listener)
+    return () => { this.postCommitListeners.delete(listener) }
+  }
+
+  stageDomainEvent(event: DomainEventEnvelope): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
+    if (!this.txStagedEvents) this.txStagedEvents = []
+    this.txStagedEvents.push(event)
+  }
+
+  private recordMutation(kind: string, id: string, op: 'write' | 'delete' | 'event'): void {
+    if (!this.txMutations) this.txMutations = []
+    this.txMutations.push({ kind, id, op })
+  }
+
+  private beginTxBuffers(): void {
+    this.txMutations = []
+    this.txStagedEvents = []
+  }
+
+  private clearTxBuffers(): void {
+    this.txMutations = null
+    this.txStagedEvents = null
+  }
+
+  private flushPostCommit(revision: number): void {
+    const mutations = this.txMutations ?? []
+    const stagedEvents = this.txStagedEvents ?? []
+    this.clearTxBuffers()
+    if (mutations.length === 0 && stagedEvents.length === 0) return
+    for (const listener of [...this.postCommitListeners]) {
+      listener({ revision, mutations, stagedEvents })
+    }
+  }
+
+  commitEffectsInTx(effects: {
+    records?: Array<{ kind: string, id: string, payload: ModelRow | null }>
+    deleteJobEvents?: string[]
+    blobs?: Array<{ sha256: string, bytes: Uint8Array }>
+    events?: Array<{ jobId: string, kind: string, payload: ModelRow, createdAt: string }>
+    guards?: Array<{
+      kind: string
+      id: string
+      expectedVersion?: number
+      forbiddenStatuses?: readonly string[]
+      mustNotExist?: boolean
+    }>
+  }): boolean {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
+    for (const guard of effects.guards ?? []) {
+      const live = this.extensionById(guard.kind, guard.id)
+      if (guard.mustNotExist && live) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '记录已存在，并发状态已变化，请刷新后重试。', 409)
+      }
+      if (guard.expectedVersion !== undefined) {
+        const liveVersion = typeof live?.version === 'number' ? live.version : null
+        if (!live || liveVersion !== guard.expectedVersion) {
+          throw new WorkbenchError('CONCURRENT_CHANGE', '状态已被另一操作更新，请刷新查看最新权威状态。', 409)
+        }
+      }
+      if (guard.forbiddenStatuses && guard.forbiddenStatuses.length > 0 && live) {
+        const liveStatus = typeof live.status === 'string' ? live.status : ''
+        if (guard.forbiddenStatuses.includes(liveStatus)) {
+          throw new WorkbenchError('CONFLICT', `当前持久化状态（${liveStatus}）禁止覆盖写入。`, 409)
+        }
+      }
+    }
+    let changed = false
+    const insertBlob = this.db.prepare('INSERT OR IGNORE INTO artifact_blobs (sha256, bytes) VALUES (?, ?)')
+    for (const blob of effects.blobs ?? []) {
+      const expected = digest.parse(blob.sha256)
+      if (sha256(blob.bytes) !== expected) {
+        throw new WorkbenchError('UNSUPPORTED_FORMAT', '制品内容摘要与校验值不一致。')
+      }
+      const inserted = insertBlob.run(expected, blob.bytes)
+      if (Number(inserted.changes) > 0) changed = true
+    }
+    for (const rec of effects.records ?? []) {
+      if (rec.payload === null) {
+        if (this.deleteExtensionInTx(rec.kind, rec.id)) changed = true
+      } else {
+        this.writeExtension(rec.kind, rec.id, rec.payload)
+        changed = true
+      }
+    }
+    if (effects.deleteJobEvents?.length) {
+      const deleteEvents = this.db.prepare('DELETE FROM job_events WHERE job_id=?')
+      for (const id of effects.deleteJobEvents) {
+        if (Number(deleteEvents.run(id).changes) > 0) {
+          this.recordMutation('job', id, 'delete')
+          changed = true
+        }
+      }
+    }
+    for (const evt of effects.events ?? []) {
+      this.appendJobEvent(evt.jobId, evt.kind, evt.payload, evt.createdAt)
+    }
+    return changed
   }
 
   commitEffects(effects: {
     records?: Array<{ kind: string, id: string, payload: ModelRow | null }>
+    deleteJobEvents?: string[]
     blobs?: Array<{ sha256: string, bytes: Uint8Array }>
     events?: Array<{ jobId: string, kind: string, payload: ModelRow, createdAt: string }>
     guards?: Array<{
@@ -426,45 +629,7 @@ export class WorkbenchStore {
     }>
   }): void {
     this.changeExtension(() => {
-      for (const guard of effects.guards ?? []) {
-        const live = this.extensionById(guard.kind, guard.id)
-        if (guard.mustNotExist && live) {
-          throw new WorkbenchError('CONCURRENT_CHANGE', '记录已存在，并发状态已变化，请刷新后重试。', 409)
-        }
-        if (guard.expectedVersion !== undefined) {
-          const liveVersion = typeof live?.version === 'number' ? live.version : null
-          if (!live || liveVersion !== guard.expectedVersion) {
-            throw new WorkbenchError('CONCURRENT_CHANGE', '状态已被另一操作更新，请刷新查看最新权威状态。', 409)
-          }
-        }
-        if (guard.forbiddenStatuses && guard.forbiddenStatuses.length > 0 && live) {
-          const liveStatus = typeof live.status === 'string' ? live.status : ''
-          if (guard.forbiddenStatuses.includes(liveStatus)) {
-            throw new WorkbenchError('CONFLICT', `当前持久化状态（${liveStatus}）禁止覆盖写入。`, 409)
-          }
-        }
-      }
-      let changed = false
-      const insertBlob = this.db.prepare('INSERT OR IGNORE INTO artifact_blobs (sha256, bytes) VALUES (?, ?)')
-      for (const blob of effects.blobs ?? []) {
-        const expected = digest.parse(blob.sha256)
-        if (sha256(blob.bytes) !== expected) {
-          throw new WorkbenchError('UNSUPPORTED_FORMAT', '制品内容摘要与校验值不一致。')
-        }
-        const inserted = insertBlob.run(expected, blob.bytes)
-        if (Number(inserted.changes) > 0) changed = true
-      }
-      for (const rec of effects.records ?? []) {
-        if (rec.payload === null) {
-          if (this.deleteExtensionInTx(rec.kind, rec.id)) changed = true
-        } else {
-          this.writeExtension(rec.kind, rec.id, rec.payload)
-          changed = true
-        }
-      }
-      for (const evt of effects.events ?? []) {
-        this.appendJobEvent(evt.jobId, evt.kind, evt.payload, evt.createdAt)
-      }
+      const changed = this.commitEffectsInTx(effects)
       return { record: undefined, changed }
     })
   }
@@ -515,13 +680,17 @@ export class WorkbenchStore {
   private changeExtension<T>(apply: () => { record: T, changed: boolean }): T {
     this.assertCurrent()
     this.db.exec('BEGIN IMMEDIATE')
+    this.beginTxBuffers()
     try {
       const { record, changed } = apply()
-      if (changed) this.db.prepare('UPDATE workbench_meta SET revision=? WHERE id=1').run(integer(this.revision() + 1))
+      const nextRev = changed ? integer(this.revision() + 1) : this.revision()
+      if (changed) this.db.prepare('UPDATE workbench_meta SET revision=? WHERE id=1').run(nextRev)
       this.assertCurrent()
       this.db.exec('COMMIT')
+      this.flushPostCommit(nextRev)
       return record
     } catch (error) {
+      this.clearTxBuffers()
       if (this.db.isTransaction) this.db.exec('ROLLBACK')
       throw error
     }
@@ -750,6 +919,7 @@ export class WorkbenchStore {
   }
 
   acknowledgeRequest(id: string) {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.assertCurrent()
     this.db.prepare("INSERT OR IGNORE INTO workbench_records (kind,id,payload) VALUES ('requestAck',?,?)")
       .run(id, JSON.stringify(new Date().toISOString()))
@@ -789,6 +959,7 @@ export class WorkbenchStore {
   }
 
   saveReceipt(id: string, fingerprint: string, result: ModelRow): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.assertCurrent()
     this.db.prepare('INSERT OR REPLACE INTO node_receipts VALUES(?,?,?)').run(id, fingerprint, JSON.stringify(result))
   }
@@ -796,16 +967,20 @@ export class WorkbenchStore {
   mutateExtension<T extends ModelRow>(run: () => { changed: boolean, result: T }): T {
     this.assertCurrent()
     this.db.exec('BEGIN IMMEDIATE')
+    this.beginTxBuffers()
     try {
       const before = this.revision()
       const change = run()
+      const nextRev = change.changed ? integer(before + 1) : before
       if (change.changed) {
-        this.db.prepare('UPDATE workbench_meta SET revision=? WHERE id=1').run(integer(before + 1))
+        this.db.prepare('UPDATE workbench_meta SET revision=? WHERE id=1').run(nextRev)
       }
       this.assertCurrent()
       this.db.exec('COMMIT')
+      this.flushPostCommit(nextRev)
       return change.result
     } catch (error) {
+      this.clearTxBuffers()
       if (this.db.isTransaction) this.db.exec('ROLLBACK')
       throw error
     }
@@ -814,10 +989,12 @@ export class WorkbenchStore {
   mutate(id: string, fingerprint: string, expected: number | undefined, run: () => { changed: boolean, result: ModelRow }): ModelRow {
     this.assertCurrent()
     this.db.exec('BEGIN IMMEDIATE')
+    this.beginTxBuffers()
     try {
       const stored = this.db.prepare('SELECT fingerprint,result FROM node_receipts WHERE id=?').get(id)
       if (stored) {
         if (stored.fingerprint !== fingerprint) throw new WorkbenchError('CONFLICT', '请求标识已用于不同操作。', 409)
+        this.clearTxBuffers()
         this.db.exec('COMMIT')
         return object(stored.result)
       }
@@ -837,8 +1014,10 @@ export class WorkbenchStore {
       this.db.prepare('INSERT INTO node_receipts VALUES(?,?,?)').run(id, fingerprint, JSON.stringify(result))
       this.assertCurrent()
       this.db.exec('COMMIT')
+      this.flushPostCommit(revision)
       return result
     } catch (error) {
+      this.clearTxBuffers()
       if (this.db.isTransaction) this.db.exec('ROLLBACK')
       throw error
     }

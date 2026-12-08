@@ -181,7 +181,9 @@ struct Fault {
 impl Fault {
     fn into_error(self) -> YssError {
         let code = match self.code.as_str() {
-            "INVALID_INPUT" | "NOT_FOUND" => ErrorCode::InvalidInput,
+            "INVALID_INPUT" | "NOT_FOUND" | "UNSUPPORTED_SECURITY_CONSTRAINT" => {
+                ErrorCode::InvalidInput
+            }
             "RECOVERY_REQUIRED" | "LEGACY_DATA" => ErrorCode::RecoveryRequired,
             "LOCKED" => ErrorCode::Locked,
             "CONCURRENT_CHANGE" => ErrorCode::ConcurrentChange,
@@ -189,9 +191,12 @@ impl Fault {
             "UNSAFE_PATH" | "FORBIDDEN" => ErrorCode::UnsafePath,
             "UNSUPPORTED_FORMAT" => ErrorCode::UnsupportedFormat,
             "UNSUPPORTED_PLATFORM" => ErrorCode::UnsupportedPlatform,
-            "NOT_READY" | "UNAVAILABLE" | "SESSION_EXPIRED" | "NOT_IMPLEMENTED" => {
-                ErrorCode::NotReady
-            }
+            "NOT_READY"
+            | "UNAVAILABLE"
+            | "SESSION_EXPIRED"
+            | "NOT_IMPLEMENTED"
+            | "CLIENT_UPGRADE_REQUIRED"
+            | "CAPABILITY_UNSUPPORTED" => ErrorCode::NotReady,
             _ => ErrorCode::Io,
         };
         YssError::new(code, self.message)
@@ -527,6 +532,32 @@ impl Runtime {
     }
 }
 
+fn read_json_input(input: &str, limit: u64) -> Result<Vec<u8>> {
+    if input == "-" {
+        let mut bytes = Vec::new();
+        std::io::stdin().take(limit + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
+            return Err(YssError::new(
+                ErrorCode::InvalidInput,
+                "工作台输入超过大小限制",
+            ));
+        }
+        Ok(bytes)
+    } else {
+        let path = crate::fs::absolute(Path::new(input))?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| YssError::new(ErrorCode::InvalidInput, "输入路径无效"))?;
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| YssError::new(ErrorCode::InvalidInput, "输入文件名无效"))?;
+        Ok(Root::open(&fs::canonicalize(parent)?)?
+            .read_checked(&RelPath::new(name)?, limit)?
+            .bytes)
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn platform_check(cancel: &Cancellation) -> Result<()> {
     let bytes = super::process::run(
@@ -637,6 +668,18 @@ pub(crate) fn execute(
                 .call("storage-downgrade-delete", &directory, &[], None, cancel)
                 .map(Some);
         }
+        WorkbenchCommand::DshView { input } => {
+            let bytes = read_json_input(input, 256 * 1024)?;
+            return runtime
+                .call("dsh-view", &directory, &[], Some(bytes), cancel)
+                .map(Some);
+        }
+        WorkbenchCommand::DshProposal { input } => {
+            let bytes = read_json_input(input, 256 * 1024)?;
+            return runtime
+                .call("dsh-proposal", &directory, &[], Some(bytes), cancel)
+                .map(Some);
+        }
         _ => {}
     }
 
@@ -659,7 +702,7 @@ pub(crate) fn execute(
             dry_run,
             request_id,
             authorization,
-            dsh_session_id: None,
+            dsh_session_id,
         } => {
             const LIMIT: u64 = 16 * 1024;
             let mut bytes = Vec::new();
@@ -690,21 +733,49 @@ pub(crate) fn execute(
                     proof.into(),
                 ]);
             }
+            if let Some(id) = dsh_session_id {
+                flags.extend([OsString::from("--dsh-session-id"), id.into()]);
+            }
             ("spec-edit", flags)
         }
         WorkbenchCommand::SpecEditResolve {
             spec_id,
             request_id,
-            dsh_session_id: None,
-        } => (
-            "spec-edit-resolve",
-            vec![
-                "--spec-id".into(),
+            dsh_session_id,
+        } => {
+            let mut flags = vec![
+                OsString::from("--spec-id"),
                 spec_id.into(),
-                "--request-id".into(),
+                OsString::from("--request-id"),
                 request_id.into(),
-            ],
-        ),
+            ];
+            if let Some(id) = dsh_session_id {
+                flags.extend([OsString::from("--dsh-session-id"), id.into()]);
+            }
+            ("spec-edit-resolve", flags)
+        }
+        WorkbenchCommand::SpecReview {
+            spec_id,
+            request_id,
+            spec_digest,
+            checkout_digest,
+            dsh_session_id,
+        } => {
+            let mut flags = vec![
+                OsString::from("--spec-id"),
+                spec_id.into(),
+                OsString::from("--request-id"),
+                request_id.into(),
+                OsString::from("--spec-digest"),
+                spec_digest.into(),
+                OsString::from("--checkout-digest"),
+                checkout_digest.into(),
+            ];
+            if let Some(id) = dsh_session_id {
+                flags.extend([OsString::from("--dsh-session-id"), id.into()]);
+            }
+            ("spec-review", flags)
+        }
         WorkbenchCommand::SpecRuns {
             spec_id,
             request_id,

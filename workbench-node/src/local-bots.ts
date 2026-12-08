@@ -1,4 +1,8 @@
 import { z } from 'zod'
+import { BOT_SETUP_PROPOSAL_KIND, BOT_SETUP_RECEIPT_KIND } from './local-bot-prompt.js'
+import { BOT_STRUCTURED_INPUT_KIND } from './bot-structured-input.js'
+import { BOT_SESSION_KIND, type StoredConversationSession } from './bot-context-sync.js'
+import { BOT_HANDOFF_DRAFT_KIND, type StoredHandoffDraft } from './bot-handoff.js'
 import { historicalJob, recordedJob } from './history.js'
 import { localActivities, readJob } from './local-activities.js'
 import { identifier, opaqueId, WorkbenchError } from './protocol.js'
@@ -37,9 +41,16 @@ export class LocalBots {
 
   catalog() {
     const conversations = this.store.extensionRows('botConversation')
-      .map(({ id, ownerId, title, archived, createdAt }) => ({ id, ownerId, title, archived, createdAt }))
+      .map(({ id, ownerId, title, archived, createdAt, version }) => ({
+        id, ownerId, title, archived, createdAt, version: typeof version === 'number' ? version : 0,
+      }))
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-    return { catalog: this.records(), conversations, projects: this.workbench.catalog().projects.filter(row => row.active) }
+    return {
+      catalog: this.records(),
+      conversations,
+      projects: this.workbench.catalog().projects.filter(row => row.active),
+      capabilities: { deleteArchivedConversation: true, deleteArchivedChannel: true },
+    }
   }
 
   conversation(id: string) {
@@ -89,10 +100,117 @@ export class LocalBots {
         grant = rawGrant
       }
     }
-    const conversation: ModelRow & { archived: boolean, draft: ModelRow } = {
-      ...saved, archived: saved.archived === true || owner?.archived === true, draft, grant,
+    const rawSession = this.store.extensionById(BOT_SESSION_KIND, id) as StoredConversationSession | null
+    const contextSession = rawSession
+      ? {
+          invalidatedNeedsFresh: rawSession.invalidatedNeedsFresh === true,
+          invalidatedReason: rawSession.invalidatedReason ?? null,
+          invalidatedAt: rawSession.invalidatedAt ?? null,
+          hostCompacted: rawSession.hostCompacted === true,
+          waitingRoundInvalidated: rawSession.waitingRoundInvalidated === true,
+          contextUsage: rawSession.contextUsage ?? null,
+        }
+      : {
+          invalidatedNeedsFresh: false,
+          invalidatedReason: null,
+          invalidatedAt: null,
+          hostCompacted: false,
+          waitingRoundInvalidated: false,
+          contextUsage: null,
+        }
+    const latestHandoff = this.store.extensionRows(BOT_HANDOFF_DRAFT_KIND)
+      .map(r => r as unknown as StoredHandoffDraft)
+      .filter(d => d.targetKind === 'conversation' && d.sourceConversationId === id && d.status !== 'discarded' && d.status !== 'failed')
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0] ?? null
+
+    // FR-03.2: Safe tombstone degradation when handoff source conversation S1 has been permanently deleted!
+    let handoffSource = saved.handoffSource && typeof saved.handoffSource === 'object' && !Array.isArray(saved.handoffSource)
+      ? ({ ...(saved.handoffSource as ModelRow) })
+      : null
+    if (handoffSource && typeof handoffSource.conversationId === 'string') {
+      const sourceExists = this.store.hasExtension('botConversation', handoffSource.conversationId)
+      if (!sourceExists) {
+        handoffSource = {
+          ...handoffSource,
+          sourceDeleted: true,
+          tombstoneLabel: '原交接会话已删除',
+        }
+      } else {
+        handoffSource = { ...handoffSource, sourceDeleted: false }
+      }
     }
-    return { conversation, rounds }
+
+    const conversation: ModelRow & { archived: boolean, draft: ModelRow } = {
+      ...saved,
+      archived: saved.archived === true || owner?.archived === true,
+      draft: contextSession.invalidatedNeedsFresh ? { ...draft, reference: null } : draft,
+      grant,
+      contextSession,
+      handoffDraft: latestHandoff,
+      ...(handoffSource ? { handoffSource } : {}),
+    }
+    const assistantById = new Map(catalog.assistants.map(a => [String(a.id), a]))
+    const channelById = new Map(catalog.channels.map(c => [String(c.id), c]))
+    const setupProposals = this.store.extensionRows(BOT_SETUP_PROPOSAL_KIND)
+      .filter(p => String(p.conversationId ?? '') === id)
+      .sort((a, b) => String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')))
+      .map(p => ({
+        ...p,
+        appliedEntities: Array.isArray(p.appliedEntities)
+          ? (p.appliedEntities as ModelRow[]).map(ent => {
+              if (ent.kind === 'assistant') {
+                const cur = assistantById.get(String(ent.id))
+                return { ...ent, lifecycleState: !cur ? 'deleted' : cur.archived === true ? 'archived' : 'active' }
+              }
+              if (ent.kind === 'channel') {
+                const cur = channelById.get(String(ent.id))
+                return { ...ent, lifecycleState: !cur ? 'deleted' : cur.archived === true ? 'archived' : 'active' }
+              }
+              return ent
+            })
+          : [],
+      }))
+    const setupReceipts = this.store.extensionRows(BOT_SETUP_RECEIPT_KIND)
+      .filter(r => String(r.conversationId ?? '') === id)
+      .sort((a, b) => String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')))
+    const structuredInputs = this.store.extensionRows(BOT_STRUCTURED_INPUT_KIND)
+      .filter(c => String(c.conversationId ?? '') === id)
+      .sort((a, b) => String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')))
+
+    const isChannel = catalog.channels.some(c => String(c.id) === String(saved.ownerId))
+    let firstRunShapingState: 'eligible' | 'shaping' | 'completed' = 'completed'
+    if (!isChannel && owner && owner.archived !== true) {
+      const storedShaping = this.store.extensionById('botFirstRunShaping', String(owner.id))
+      const instruction = String(object(owner.settings).instruction ?? '').trim()
+      if (storedShaping?.state === 'completed' || instruction.length > 0) {
+        firstRunShapingState = 'completed'
+      } else if (storedShaping?.state === 'shaping') {
+        firstRunShapingState = 'shaping'
+      } else {
+        const ownedConvIds = new Set(
+          this.store.extensionRows('botConversation')
+            .filter(c => String(c.ownerId) === String(owner.id))
+            .map(c => String(c.id)),
+        )
+        const hasCompletedSolo = this.store.extensionRows('job').some(row => {
+          const rec = recordedJob(row)
+          const b = object(rec.bot)
+          return rec.kind === 'botRound' && !b.delivery && ownedConvIds.has(String(b.conversationId ?? '')) && rec.status === 'completed'
+        })
+        firstRunShapingState = hasCompletedSolo ? 'completed' : 'eligible'
+      }
+    }
+
+    return {
+      conversation,
+      rounds,
+      setupProposals,
+      setupReceipts,
+      structuredInputs,
+      firstRunShapingState,
+      contextSession,
+      handoffDraft: latestHandoff,
+    }
   }
 
   save(input: unknown) {
@@ -107,6 +225,11 @@ export class LocalBots {
     const view = this.conversation(fields.id)
     const conversation = view.conversation
     if (conversation.archived) throw new WorkbenchError('CONFLICT', '归档会话仅供查看。', 409)
+    // FR-02.3: Block saving pre-invalidation round reference (including FR-13 prepared continuation) on Category B invalidated sessions!
+    const sessRow = this.store.extensionById(BOT_SESSION_KIND, fields.id) as StoredConversationSession | null
+    if (sessRow?.invalidatedNeedsFresh === true && fields.reference) {
+      throw new WorkbenchError('FORBIDDEN', '当前会话已触发类别 B 敏感失效，禁止引用失效前轮次或准备续办，请新建干净会话继续。', 403)
+    }
     if (fields.reference && !view.rounds.some(row => row.id === fields.reference?.roundId))
       throw new WorkbenchError('INVALID_INPUT', '引用须来自当前 Bot 会话。')
     const current = conversation.draft

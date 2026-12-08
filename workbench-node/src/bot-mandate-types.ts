@@ -1,9 +1,16 @@
 import { join } from 'node:path'
 import { z } from 'zod'
+import {
+  ACTIVE_MANDATE_STATUSES,
+  MANDATE_STATUSES,
+  TERMINAL_MANDATE_STATUSES,
+  type MandateState,
+} from './application/delivery/mandate-state-machine.js'
 import type { StoredFrozenSnapshot } from './bot-delivery.js'
 import type { DeliveryCandidate, PinnedCheckout } from './bot-delivery-worktree.js'
-import type { EditServerHandle } from './dsh-acp.js'
-import { identifier, opaqueId, sha256 } from './protocol.js'
+import type { EditServerHandle } from './contexts/agent-runtime/index.js'
+import { identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
+import { assertMandatorySecurityConstraints, parseSecurityConstraintObject } from './protocol/wire.js'
 import type { StoredVerifierCredential, StoredVerifierSpec, VerifierCapabilityResult } from './scoped-verifier.js'
 import type { ModelRow } from './store.js'
 
@@ -18,19 +25,8 @@ export const WORKBENCH_BUDGET_CEILINGS = {
   sameErrorThreshold: 10,
 } as const
 
-export type MandateStatus =
-  | 'queued'
-  | 'running'
-  | 'suspended'
-  | 'revoking'
-  | 'revoking_paused'
-  | 'paused'
-  | 'manual_handoff'
-  | 'frozen'
-  | 'auto_review'
-  | 'ready_accept'
-  | 'superseded'
-  | 'terminated'
+export { MANDATE_STATUSES, TERMINAL_MANDATE_STATUSES }
+export type MandateStatus = MandateState
 
 export type MandateSuspendCategory =
   | 'path_out_of_bounds'
@@ -44,6 +40,27 @@ export type MandateSuspendCategory =
   | 'business_question'
   | 'capability_unavailable'
   | 'team_goal_drifted'
+  | 'project_facts_invalidated'
+
+export interface MandateLockedSkill {
+  id: string
+  name: string
+  description: string
+  source: string
+  projectId: string | null
+  relPath: string
+  absPath?: string
+  fingerprint: string
+  content: string
+}
+
+export interface CoordinatorUpstreamFreezeSummary {
+  projectId: string
+  frozenOid: string | null
+  frozenVersionId?: string | null
+  changedFiles?: string[]
+  contractSummary?: string | null
+}
 
 export interface MandateBudget {
   maxRounds: number
@@ -114,6 +131,14 @@ export interface StoredMandate {
     contentDigest: string
   } | null
   contextMode: 'continue' | 'clean'
+  /** FR-02.2: Immutable locked skill snapshot at Mandate issuance/revision (replaces full dump; read on demand via read_skill). */
+  lockedSkills?: MandateLockedSkill[]
+  /** GAP-04: Upstream frozen change summaries injected by Coordinator Mandate. */
+  upstreamFreezeSummaries?: CoordinatorUpstreamFreezeSummary[]
+  /** FR-03.3: Optional manually confirmed 6-section handoff summary when revising with `contextMode: 'clean'`. */
+  cleanHandoffSummary?: string | null
+  /** Tracked repo facts security state at issuance/sub-turn start for Category B transition checks. */
+  repoFactsSecurityState?: 'clean' | 'blocked_or_removed'
   issuedBy: string
   issuedAt: string
   // Mutable lifecycle tracking
@@ -185,6 +210,7 @@ export interface StoredMandateCycle {
   }>
   escalations: MandateEscalation[]
   sessionId: string | null
+  hostCompacted?: boolean
   updatedAt: string
 }
 
@@ -207,6 +233,7 @@ export interface SubTurnExecutionResult {
   text: string
   stopReason: string
   tokensUsed?: number | null
+  hostCompacted?: boolean
 }
 
 export type MandateSubTurnExecutor = (ctx: SubTurnExecutionContext) => Promise<SubTurnExecutionResult>
@@ -216,6 +243,11 @@ export interface AutoReviewExecutionContext {
   frozen: StoredFrozenSnapshot
   reviewRoot: string
   signal: AbortSignal
+  readonlyTools?: {
+    onSearchMemoryAndHistory: (input: { query: string, scope?: string, since?: string, cursor?: string }) => Promise<{ text: string, isError?: boolean }>
+    onReadProjectWiki: (input: { action: 'list' | 'search' | 'read', target?: 'project' | 'home', path?: string, query?: string }) => Promise<{ text: string, isError?: boolean }>
+    onReadSkill: (input: { skillId: string }) => Promise<{ text: string, isError?: boolean }>
+  } | null
 }
 
 export type MandateAutoReviewExecutor = (ctx: AutoReviewExecutionContext) => Promise<{ report: string }>
@@ -227,26 +259,41 @@ export interface BotMandateServiceOptions {
   requireDshProbeOnIssue?: boolean
 }
 
-export const OCCUPYING_MANDATE_STATUSES = new Set<MandateStatus>([
-  'queued',
-  'running',
-  'suspended',
-  'revoking',
-  'revoking_paused',
-  'paused',
-  'frozen',
-  'auto_review',
-])
+export const OCCUPYING_MANDATE_STATUSES: ReadonlySet<MandateStatus> = ACTIVE_MANDATE_STATUSES
 
-const budgetSchema = z.object({
+const budgetShape = {
   maxRounds: z.int().min(1).max(WORKBENCH_BUDGET_CEILINGS.maxRounds),
   verifierTimeoutMs: z.int().min(1_000).max(WORKBENCH_BUDGET_CEILINGS.verifierTimeoutMs),
   maxActiveDurationMs: z.int().min(1_000).max(WORKBENCH_BUDGET_CEILINGS.maxActiveDurationMs),
   sameErrorThreshold: z.int().min(1).max(WORKBENCH_BUDGET_CEILINGS.sameErrorThreshold),
   maxTokens: z.int().positive().nullable().optional(),
-}).strict()
+}
 
-export const issueMandateSchema = z.object({
+const autoReviewShape = {
+  enabled: z.boolean().default(false),
+  materials: z.array(z.string().max(512)).max(16).default([]),
+  question: z.string().max(8 * 1024).nullable().optional(),
+}
+
+const triageSourceShape = {
+  triageItemId: opaqueId,
+  sourceItemIds: z.array(opaqueId).min(1).max(20).optional(),
+  mrId: z.string().min(1).max(256),
+  headSha: z.string().min(7).max(64),
+  contentDigest: z.string().min(16).max(128),
+}
+
+const upstreamFreezeSummaryShape = {
+  projectId: identifier,
+  frozenOid: z.string().max(128).nullable(),
+  frozenVersionId: z.string().max(128).nullable().optional(),
+  changedFiles: z.array(z.string().max(512)).max(64).optional(),
+  contractSummary: z.string().max(4096).nullable().optional(),
+}
+
+const budgetSchema = z.object(budgetShape)
+
+const issueMandateShape = {
   requestId: identifier,
   readPaths: z.array(z.string().max(512)).max(64).default([]),
   forbiddenDirs: z.array(z.string().max(512)).max(64).default([]),
@@ -255,53 +302,118 @@ export const issueMandateSchema = z.object({
   optionalVerifierIds: z.array(z.string().min(1).max(64)).max(16).default([]),
   budget: budgetSchema,
   acknowledgeExistingChanges: z.boolean().default(false),
-  autoReview: z.object({
-    enabled: z.boolean().default(false),
-    materials: z.array(z.string().max(512)).max(16).default([]),
-    question: z.string().max(8 * 1024).nullable().optional(),
-  }).strict().default({ enabled: false, materials: [] }),
-  triageSource: z.object({
-    triageItemId: opaqueId,
-    sourceItemIds: z.array(opaqueId).min(1).max(20).optional(),
-    mrId: z.string().min(1).max(256),
-    headSha: z.string().min(7).max(64),
-    contentDigest: z.string().min(16).max(128),
-  }).strict().nullable().optional(),
-}).strict()
+  autoReview: z.object(autoReviewShape).default({ enabled: false, materials: [] }),
+  triageSource: z.object(triageSourceShape).nullable().optional(),
+  upstreamFreezeSummaries: z.array(z.object(upstreamFreezeSummaryShape)).max(16).optional(),
+}
+
+export const issueMandateSchema = z.object(issueMandateShape)
+
+export type IssueMandateInput = z.infer<typeof issueMandateSchema>
+
+export function parseIssueMandateInput(body: unknown): IssueMandateInput {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new WorkbenchError('INVALID_INPUT', 'Mandate 授权签发格式无效。', 400)
+  }
+  const raw = body as Record<string, unknown>
+  assertMandatorySecurityConstraints(raw, ['requestId', 'writePaths', 'requiredVerifierIds', 'budget'], 'Mandate 授权签发')
+  if (raw.budget && typeof raw.budget === 'object' && !Array.isArray(raw.budget)) {
+    assertMandatorySecurityConstraints(
+      raw.budget as Record<string, unknown>,
+      ['maxRounds', 'verifierTimeoutMs', 'maxActiveDurationMs', 'sameErrorThreshold'],
+      'Mandate 预算约束',
+    )
+    parseSecurityConstraintObject(budgetShape, raw.budget, 'Mandate 预算约束')
+  }
+  if (raw.autoReview !== undefined) {
+    parseSecurityConstraintObject(autoReviewShape, raw.autoReview, 'Mandate 链式核对约束')
+  }
+  if (raw.triageSource !== undefined && raw.triageSource !== null) {
+    parseSecurityConstraintObject(triageSourceShape, raw.triageSource, 'Mandate 分诊来源约束')
+  }
+  if (Array.isArray(raw.upstreamFreezeSummaries)) {
+    for (const item of raw.upstreamFreezeSummaries) {
+      parseSecurityConstraintObject(upstreamFreezeSummaryShape, item, 'Mandate 上游冻结约束')
+    }
+  }
+  return parseSecurityConstraintObject(issueMandateShape, body, 'Mandate 授权签发')
+}
+
+const resolveAnswerQuestionShape = {
+  action: z.literal('answer_question'),
+  version: z.int().nonnegative(),
+  requestId: identifier,
+  answer: z.string().trim().min(1).max(16 * 1024),
+  acknowledgeExternalModification: z.boolean().default(false),
+}
+
+const resolveReviseAndResumeShape = {
+  action: z.literal('revise_and_resume'),
+  version: z.int().nonnegative(),
+  requestId: identifier,
+  contextMode: z.enum(['continue', 'clean']).default('continue'),
+  addWritePaths: z.array(z.string().max(512)).max(64).default([]),
+  addReadPaths: z.array(z.string().max(512)).max(64).default([]),
+  requiredVerifierIds: z.array(z.string().min(1).max(64)).max(16).optional(),
+  optionalVerifierIds: z.array(z.string().min(1).max(64)).max(16).optional(),
+  additionalRounds: z.int().min(0).max(WORKBENCH_BUDGET_CEILINGS.maxRounds).default(0),
+  additionalActiveDurationMs: z.int().min(0).max(WORKBENCH_BUDGET_CEILINGS.maxActiveDurationMs).default(0),
+  verifierTimeoutMs: z.int().min(1_000).max(WORKBENCH_BUDGET_CEILINGS.verifierTimeoutMs).optional(),
+  sameErrorThreshold: z.int().min(1).max(WORKBENCH_BUDGET_CEILINGS.sameErrorThreshold).optional(),
+  maxTokens: z.int().positive().nullable().optional(),
+  cleanHandoffSummary: z.string().max(12 * 1024).nullable().optional(),
+  acknowledgeExternalModification: z.boolean().default(false),
+}
+
+const resolveManualHandoffShape = {
+  action: z.literal('manual_handoff'),
+  version: z.int().nonnegative(),
+}
+
+const resolveCancelShape = {
+  action: z.literal('cancel'),
+  version: z.int().nonnegative(),
+}
 
 export const resolveSuspensionSchema = z.discriminatedUnion('action', [
-  z.object({
-    action: z.literal('answer_question'),
-    version: z.int().nonnegative(),
-    requestId: identifier,
-    answer: z.string().trim().min(1).max(16 * 1024),
-    acknowledgeExternalModification: z.boolean().default(false),
-  }).strict(),
-  z.object({
-    action: z.literal('revise_and_resume'),
-    version: z.int().nonnegative(),
-    requestId: identifier,
-    contextMode: z.enum(['continue', 'clean']).default('continue'),
-    addWritePaths: z.array(z.string().max(512)).max(64).default([]),
-    addReadPaths: z.array(z.string().max(512)).max(64).default([]),
-    requiredVerifierIds: z.array(z.string().min(1).max(64)).max(16).optional(),
-    optionalVerifierIds: z.array(z.string().min(1).max(64)).max(16).optional(),
-    additionalRounds: z.int().min(0).max(WORKBENCH_BUDGET_CEILINGS.maxRounds).default(0),
-    additionalActiveDurationMs: z.int().min(0).max(WORKBENCH_BUDGET_CEILINGS.maxActiveDurationMs).default(0),
-    verifierTimeoutMs: z.int().min(1_000).max(WORKBENCH_BUDGET_CEILINGS.verifierTimeoutMs).optional(),
-    sameErrorThreshold: z.int().min(1).max(WORKBENCH_BUDGET_CEILINGS.sameErrorThreshold).optional(),
-    maxTokens: z.int().positive().nullable().optional(),
-    acknowledgeExternalModification: z.boolean().default(false),
-  }).strict(),
-  z.object({
-    action: z.literal('manual_handoff'),
-    version: z.int().nonnegative(),
-  }).strict(),
-  z.object({
-    action: z.literal('cancel'),
-    version: z.int().nonnegative(),
-  }).strict(),
+  z.object(resolveAnswerQuestionShape),
+  z.object(resolveReviseAndResumeShape),
+  z.object(resolveManualHandoffShape),
+  z.object(resolveCancelShape),
 ])
+
+export type ResolveSuspensionInput = z.infer<typeof resolveSuspensionSchema>
+
+export function parseResolveSuspensionInput(body: unknown): ResolveSuspensionInput {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new WorkbenchError('INVALID_INPUT', 'Mandate 挂起处置格式无效。', 400)
+  }
+  const raw = body as Record<string, unknown>
+  assertMandatorySecurityConstraints(raw, ['action', 'version'], 'Mandate 挂起处置')
+  switch (raw.action) {
+    case 'answer_question':
+      assertMandatorySecurityConstraints(raw, ['requestId', 'answer'], 'Mandate 答复续跑')
+      return parseSecurityConstraintObject(resolveAnswerQuestionShape, body, 'Mandate 答复续跑')
+    case 'revise_and_resume':
+      assertMandatorySecurityConstraints(raw, ['requestId'], 'Mandate 升版续跑')
+      return parseSecurityConstraintObject(resolveReviseAndResumeShape, body, 'Mandate 升版续跑')
+    case 'manual_handoff':
+      return parseSecurityConstraintObject(resolveManualHandoffShape, body, 'Mandate 回归手工')
+    case 'cancel':
+      return parseSecurityConstraintObject(resolveCancelShape, body, 'Mandate 取消终结')
+    default:
+      throw new WorkbenchError('INVALID_INPUT', '未知的 Mandate 挂起处置动作。', 400)
+  }
+}
+
+export function parseRevokeMandateInput(body: unknown): { version: number } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new WorkbenchError('INVALID_INPUT', 'Mandate 撤权请求格式无效。', 400)
+  }
+  const raw = body as Record<string, unknown>
+  assertMandatorySecurityConstraints(raw, ['version'], 'Mandate 撤权')
+  return parseSecurityConstraintObject({ version: z.int().nonnegative() }, body, 'Mandate 撤权')
+}
 
 export function currentOperator(): string {
   const uid = typeof process.geteuid === 'function' ? process.geteuid() : 'user'

@@ -46,9 +46,7 @@ function sendArtifact(response: Response, file: CapturedFile): void {
 
 export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, previews: PrototypePreview): void {
   app.post('/api/register', (request, response) => {
-    const revision = ctx.store.revision()
     const result = ctx.workbench.register(request.body)
-    if (revision !== ctx.store.revision()) ctx.bus.emit('directory')
     response.json(result)
   })
 
@@ -76,15 +74,12 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   })
 
   app.post('/api/home/import', (request, response) => {
-    const revision = ctx.store.revision()
     const value = importHome(ctx.store, request.body)
-    if (revision !== ctx.store.revision()) ctx.bus.emit('directory')
     response.json(value)
   })
 
   app.post('/api/home/bind', (request, response, next) => {
     void bindHome(ctx.workbench, request.body).then(value => {
-      ctx.bus.emit('directory')
       response.json(value)
     }).catch(next)
   })
@@ -124,16 +119,12 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   app.post('/api/targets', (request, response) => response.json(ctx.workbench.editableTarget(request.body)))
 
   app.put('/api/drafts/:id', (request, response) => {
-    const revision = ctx.store.revision()
     const draft = ctx.drafts.save(request.params.id, request.body)
-    if (ctx.store.revision() !== revision) ctx.bus.emit('directory')
     response.json(draft)
   })
 
   app.delete('/api/drafts/:id', (request, response) => {
-    const revision = ctx.store.revision()
     const outcome = ctx.drafts.remove(request.params.id, request.body)
-    if (ctx.store.revision() !== revision) ctx.bus.emit('directory')
     response.json(outcome)
   })
 
@@ -208,21 +199,17 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
             'Spec 直接编辑',
           )
         : null
-    const revision = ctx.store.revision()
     try {
       return specEdit(ctx.workbench, request.body)
     } finally {
       writeClaim?.release()
-      if (revision !== ctx.store.revision()) ctx.bus.emit('directory')
     }
   }))
 
   app.post('/api/spec-review', (request, response) => {
-    const revision = ctx.store.revision()
     try {
       response.json(specReview(ctx.workbench, request.body))
     } finally {
-      if (revision !== ctx.store.revision()) ctx.bus.emit('directory')
     }
   })
 
@@ -235,12 +222,10 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
             'DSH 提案直接写入',
           )
         : null
-    const revision = ctx.store.revision()
     try {
       return dshProposal(ctx.workbench, request.body)
     } finally {
       writeClaim?.release()
-      if (revision !== ctx.store.revision()) ctx.bus.emit('directory')
     }
   }))
 
@@ -299,7 +284,6 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
     const result = ctx.store.mutate('confirmation-snapshot-' + id, digest.parse(record.artifactDigest), undefined, () => ({
       changed: true, result: { baselineAvailable: true, snapshot: saveSnapshot(ctx.store, record, captured) },
     }))
-    ctx.bus.emit('directory')
     response.json(result)
   })
 
@@ -311,9 +295,7 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   })
 
   app.post('/api/commands', (request, response) => {
-    const revision = ctx.store.revision()
     const result = ctx.workbench.command(request.body)
-    if (revision !== ctx.store.revision()) ctx.bus.emit('directory')
     response.json(result)
   })
 
@@ -326,7 +308,11 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   })
 
   app.post('/api/receipts/:id/ack', (request, response) => {
-    ctx.store.acknowledgeRequest(identifier.parse(request.params.id))
+    const requestId = identifier.parse(request.params.id)
+    ctx.store.mutateExtension(() => {
+      ctx.store.acknowledgeRequest(requestId)
+      return { changed: false, result: { acknowledged: true } }
+    })
     response.json({ acknowledged: true })
   })
 

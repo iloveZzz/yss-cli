@@ -8,6 +8,7 @@ import { gunzipSync, gzipSync } from 'node:zlib'
 import { z } from 'zod'
 import { dataDirectory, inside, missing, publishPrivateFile, readLocal } from './paths.js'
 import { digest, identifier, sha256, WorkbenchError } from './protocol.js'
+import { assertMandatorySecurityConstraints, parseSecurityConstraintObject } from './protocol/wire.js'
 import { newId, parseJson, type ModelRow, type WorkbenchStore } from './store.js'
 
 const ACTIVE_JOB_STATUSES = new Set(['running', 'preparing', 'waitingInput', 'canceling', 'queued', 'dispatching'])
@@ -17,10 +18,10 @@ const MARKER_NAME = 'state.json'
 const MANIFEST_NAME = 'manifest.json'
 const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 
-const backupRequestSchema = z.object({
+const backupRequestShape = {
   targetPath: z.string().min(1).max(4096),
   requestId: z.string().min(1).max(128),
-})
+}
 
 const mappingSchema = z.object({
   projectId: identifier,
@@ -35,31 +36,46 @@ const restorePreviewSchema = z.object({
   mappings: z.array(mappingSchema).optional().default([]),
 })
 
-const restoreExecuteSchema = z.object({
+const restoreExecuteShape = {
   archivePath: z.string().min(1).max(4096),
   targetPath: z.string().min(1).max(4096),
   requestId: z.string().min(1).max(128),
   archiveDigest: digest.optional(),
   checkedDigest: digest.optional(),
   mappings: z.array(mappingSchema).optional().default([]),
-})
+}
 
-const storageMaintainSchema = z.discriminatedUnion('action', [
-  z.object({
-    action: z.literal('reclaim'),
-    previewDigest: digest,
-    compact: z.boolean().optional().default(false),
-    requestId: z.string().min(1).max(128),
-  }),
-  z.object({
-    action: z.literal('archive'),
-    before: z.iso.date(),
-    archivePath: z.string().min(1).max(4096),
-    previewDigest: digest,
-    compact: z.boolean().optional().default(false),
-    requestId: z.string().min(1).max(128),
-  }),
-])
+const storageMaintainReclaimShape = {
+  action: z.literal('reclaim'),
+  previewDigest: digest,
+  compact: z.boolean().optional().default(false),
+  requestId: z.string().min(1).max(128),
+}
+
+const storageMaintainArchiveShape = {
+  action: z.literal('archive'),
+  before: z.iso.date(),
+  archivePath: z.string().min(1).max(4096),
+  previewDigest: digest,
+  compact: z.boolean().optional().default(false),
+  requestId: z.string().min(1).max(128),
+}
+
+function parseStorageMaintainInput(body: unknown) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new WorkbenchError('INVALID_INPUT', '存储维护请求格式无效。', 400)
+  }
+  const raw = body as Record<string, unknown>
+  assertMandatorySecurityConstraints(raw, ['action', 'previewDigest', 'requestId'], '存储维护')
+  if (raw.action === 'reclaim') {
+    return parseSecurityConstraintObject(storageMaintainReclaimShape, body, '存储空间回收')
+  }
+  if (raw.action === 'archive') {
+    assertMandatorySecurityConstraints(raw, ['before', 'archivePath'], '存储历史归档')
+    return parseSecurityConstraintObject(storageMaintainArchiveShape, body, '存储历史归档')
+  }
+  throw new WorkbenchError('INVALID_INPUT', '未知的存储维护动作。', 400)
+}
 
 const manifestSchema = z.object({
   schemaVersion: z.number().int().positive(),
@@ -195,9 +211,11 @@ function assertNoMaintenanceBlockers(store: WorkbenchStore, actionLabel: string)
   }
 }
 
-function recordLocalAdminJob(store: WorkbenchStore, input: {
-  kind: string, title: string, result: ModelRow,
-}): ModelRow {
+function recordLocalAdminJob(
+  store: WorkbenchStore,
+  input: { kind: string, title: string, result: ModelRow },
+  receipt?: { key: string, fingerprint: string },
+): ModelRow {
   const now = new Date().toISOString()
   const job: ModelRow = {
     id: newId(),
@@ -210,8 +228,17 @@ function recordLocalAdminJob(store: WorkbenchStore, input: {
     result: input.result,
     error: null,
   }
-  store.saveExtension('job', String(job.id), job)
-  return job
+  return store.mutateExtension(() => {
+    if (receipt) {
+      const existing = store.findReceipt(receipt.key, receipt.fingerprint)
+      if (existing) return { changed: false, result: existing }
+    }
+    store.writeExtension('job', String(job.id), job)
+    if (receipt) {
+      store.saveReceipt(receipt.key, receipt.fingerprint, job)
+    }
+    return { changed: true, result: job }
+  })
 }
 
 export async function createBackupArchive(
@@ -219,7 +246,11 @@ export async function createBackupArchive(
   buildVersion: string,
   body: unknown,
 ): Promise<ModelRow> {
-  const input = backupRequestSchema.parse(body)
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new WorkbenchError('INVALID_INPUT', '工作台备份请求格式无效。', 400)
+  }
+  assertMandatorySecurityConstraints(body as Record<string, unknown>, ['targetPath', 'requestId'], '工作台备份')
+  const input = parseSecurityConstraintObject(backupRequestShape, body, '工作台备份')
   const receiptKey = `backup:${input.requestId}`
   const fingerprint = sha256(JSON.stringify({ kind: 'backup', targetPath: resolve(input.targetPath) }))
   const existing = store.findReceipt(receiptKey, fingerprint)
@@ -259,19 +290,21 @@ export async function createBackupArchive(
     const tarGz = gzipSync(packTar(entries))
     publishPrivateFile(targetPath, tarGz)
     const archiveSha = sha256(tarGz)
-    const job = recordLocalAdminJob(store, {
-      kind: 'backup',
-      title: '工作台容灾备份',
-      result: {
-        archivePath: targetPath,
-        archiveSha256: archiveSha,
-        archiveBytes: tarGz.length,
-        revision: snap.revision,
-        userVersion: snap.schemaVersion,
+    return recordLocalAdminJob(
+      store,
+      {
+        kind: 'backup',
+        title: '工作台容灾备份',
+        result: {
+          archivePath: targetPath,
+          archiveSha256: archiveSha,
+          archiveBytes: tarGz.length,
+          revision: snap.revision,
+          userVersion: snap.schemaVersion,
+        },
       },
-    })
-    store.saveReceipt(receiptKey, fingerprint, job)
-    return job
+      { key: receiptKey, fingerprint },
+    )
   } finally {
     rmSync(stageDir, { recursive: true, force: true })
   }
@@ -456,7 +489,11 @@ export function previewRestoreArchive(store: WorkbenchStore, body: unknown) {
 }
 
 export function executeRestoreArchive(store: WorkbenchStore, body: unknown): ModelRow {
-  const input = restoreExecuteSchema.parse(body)
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new WorkbenchError('INVALID_INPUT', '工作台还原请求格式无效。', 400)
+  }
+  assertMandatorySecurityConstraints(body as Record<string, unknown>, ['archivePath', 'targetPath', 'requestId'], '工作台还原')
+  const input = parseSecurityConstraintObject(restoreExecuteShape, body, '工作台还原')
   const receiptKey = `restore:${input.requestId}`
   const fingerprint = sha256(JSON.stringify({
     kind: 'restore', archivePath: resolve(input.archivePath), targetPath: resolve(input.targetPath),
@@ -536,18 +573,20 @@ export function executeRestoreArchive(store: WorkbenchStore, body: unknown): Mod
     }
     renameSync(opened.stageDir, target)
     moved = true
-    const job = recordLocalAdminJob(store, {
-      kind: 'restore',
-      title: '工作台容灾还原',
-      result: {
-        archivePath: resolve(input.archivePath),
-        targetPath: target,
-        revision: opened.manifest.revision,
-        projectCount: mapped.length,
+    return recordLocalAdminJob(
+      store,
+      {
+        kind: 'restore',
+        title: '工作台容灾还原',
+        result: {
+          archivePath: resolve(input.archivePath),
+          targetPath: target,
+          revision: opened.manifest.revision,
+          projectCount: mapped.length,
+        },
       },
-    })
-    store.saveReceipt(receiptKey, fingerprint, job)
-    return job
+      { key: receiptKey, fingerprint },
+    )
   } finally {
     if (!moved) {
       try { opened.db.close() } catch { /* already closed */ }
@@ -557,7 +596,7 @@ export function executeRestoreArchive(store: WorkbenchStore, body: unknown): Mod
 }
 
 export function executeStorageMaintenance(store: WorkbenchStore, body: unknown): ModelRow {
-  const input = storageMaintainSchema.parse(body)
+  const input = parseStorageMaintainInput(body)
   const receiptKey = `storage-maintain:${input.requestId}`
   const fingerprint = sha256(JSON.stringify({
     kind: 'storage-maintain',
@@ -599,15 +638,17 @@ export function executeStorageMaintenance(store: WorkbenchStore, body: unknown):
         }
       : undefined,
   })
-  const job = recordLocalAdminJob(store, {
-    kind: 'storageMaintenance',
-    title: input.action === 'archive' ? '存储历史归档清理' : '存储空间回收',
-    result: {
-      action: input.action,
-      ...outcome,
-      ...(archiveTarget ? { archivePath: archiveTarget, archiveSha256 } : {}),
+  return recordLocalAdminJob(
+    store,
+    {
+      kind: 'storageMaintenance',
+      title: input.action === 'archive' ? '存储历史归档清理' : '存储空间回收',
+      result: {
+        action: input.action,
+        ...outcome,
+        ...(archiveTarget ? { archivePath: archiveTarget, archiveSha256 } : {}),
+      },
     },
-  })
-  store.saveReceipt(receiptKey, fingerprint, job)
-  return job
+    { key: receiptKey, fingerprint },
+  )
 }

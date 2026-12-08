@@ -5,7 +5,7 @@ import { ApiError, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { cancelJob, getJob, terminalJob } from '@/services/workbench-platform'
 import {
   botCatalogCommand, botConversationCommand, checkBotReceipt, getBotCatalog, getBotConversation, sendBotTurn,
-  type BotCatalog, type BotConversationView, type BotDraft, type BotOverviewSnapshot, type BotReference, type BotRound
+  type BotAvatarChoice, type BotCatalog, type BotConversationView, type BotDraft, type BotOverviewSnapshot, type BotReference, type BotRound
 } from '@/services/workbench-bots'
 
 interface Editor extends Pick<BotDraft, 'reference' | 'expectedDelivery'> {
@@ -50,6 +50,7 @@ export function useBots() {
   const view = shallowRef<BotConversationView>()
   const errors = reactive<Record<string, string>>({})
   const catalogError = shallowRef('')
+  const avatarError = shallowRef('')
   const editors = reactive<Record<string, Editor>>({})
   const lastSeen = reactive(readLocal<Record<string, string>>('yss.bot.lastSeen') ?? {})
   const receiptPrefix = dshWorkbenchView.value ? 'yss.bot.dsh.receipt.' : 'yss.bot.receipt.'
@@ -74,6 +75,7 @@ export function useBots() {
   const runtime = computed(() => view.value?.conversation.runtime ?? recipient.value?.settings.runtime)
   const operation = shallowRef(false)
   let catalogRequest = 0
+  let conversationRead = 0
 
   const localDraftKey = (id: string) => 'yss.bot.draft.' + id
   const receiptKey = (id: string) => receiptPrefix + id
@@ -107,9 +109,10 @@ export function useBots() {
     const call = ++catalogRequest
     try {
       const data = await getBotCatalog()
-      if (call !== catalogRequest) return
+      if (call !== catalogRequest || data.catalog.version < (catalog.value?.catalog.version ?? 0)) return
       catalog.value = data
       catalogError.value = ''
+      return data
     } catch (cause) {
       if (call === catalogRequest) catalogError.value = errorMessage(cause)
     }
@@ -149,13 +152,17 @@ export function useBots() {
   }
 
   async function open(id: string, signal?: AbortSignal) {
+    if (id !== selected.value || signal?.aborted) return
+    const request = ++conversationRead
+    if (!view.value) errors[id] = ''
+    const stillCurrent = () => request === conversationRead && !signal?.aborted && selected.value === id
     try {
       const data = await getBotConversation(id, signal)
-      if (signal?.aborted || selected.value !== id) return
+      if (!stillCurrent()) return
       applyView(id, data)
       errors[id] = ''
     } catch (cause) {
-      if (!signal?.aborted && selected.value === id) errors[id] = errorMessage(cause)
+      if (stillCurrent()) errors[id] = errorMessage(cause)
     }
   }
 
@@ -431,7 +438,7 @@ export function useBots() {
     finally { inFlight.delete(id) }
   }
 
-  async function removeDeletedConversations(owner: string, ids: string[]) {
+  async function removeDeletedConversations(ids: string[], deletedOwner?: string) {
     for (const id of ids) {
       delete editors[id]
       delete receipts[id]
@@ -440,7 +447,9 @@ export function useBots() {
       writeLocal(localDraftKey(id), undefined)
       writeLocal(receiptKey(id), undefined)
     }
-    delete lastSeen[owner]
+    for (const [owner, id] of Object.entries(lastSeen)) {
+      if (owner === deletedOwner || ids.includes(id)) delete lastSeen[owner]
+    }
     writeLocal('yss.bot.lastSeen', lastSeen)
     writeLocal(stopKey, stopRequests)
     if (ids.includes(readLocal<string>('yss.bot.lastConversation') ?? '')) {
@@ -450,55 +459,128 @@ export function useBots() {
     if (current) {
       catalog.value = {
         ...current,
-        catalog: { ...current.catalog, assistants: current.catalog.assistants.filter(bot => bot.id !== owner) },
-        conversations: current.conversations.filter(row => row.ownerId !== owner),
+        catalog: {
+          ...current.catalog,
+          assistants: current.catalog.assistants.filter(bot => bot.id !== deletedOwner),
+          channels: current.catalog.channels.filter(channel => channel.id !== deletedOwner),
+        },
+        conversations: current.conversations.filter(row => row.ownerId !== deletedOwner && !ids.includes(row.id)),
       }
     }
-    if (ids.includes(selected.value)) await choose('')
+    if (ids.includes(selected.value)) {
+      const owner = current?.conversations.find(row => row.id === selected.value)?.ownerId
+      const next = catalog.value?.conversations.find(row => row.ownerId === owner && !row.archived)
+      await choose(next?.id ?? '')
+    }
   }
 
-  async function changeCatalog(command: { action: string } & Record<string, unknown>) {
+  async function changeCatalog(command: { action: string } & Record<string, unknown>, onError?: (cause: unknown) => void) {
     if (!catalog.value || operation.value) return false
     operation.value = true
     try {
-      const result = await botCatalogCommand({ ...command, version: catalog.value.catalog.version })
-      if (command.action === 'deleteArchivedAssistant' && typeof command.id === 'string' && result.deletedConversationIds) {
-        await removeDeletedConversations(command.id, result.deletedConversationIds)
+      const result = await botCatalogCommand({ version: catalog.value.catalog.version, ...command })
+      if (result.deletedConversationIds) {
+        const deletesOwner = command.action === 'deleteArchivedAssistant' || command.action === 'deleteArchivedChannel'
+        const deletedOwner = deletesOwner && typeof command.id === 'string' ? command.id : undefined
+        await removeDeletedConversations(result.deletedConversationIds, deletedOwner)
       }
       await refreshCatalog()
       if (result.selectedId) choose(result.selectedId)
       else if (selected.value && ['saveChannel', 'saveAssistant', 'saveAssistantInstruction', 'setObjectArchived', 'deleteArchivedAssistant'].includes(command.action)) await open(selected.value)
       return true
     } catch (cause) {
-      catalogError.value = errorMessage(cause)
-      if (cause instanceof ApiError && cause.status === 409) {
-        const message = catalogError.value
-        await refreshCatalog()
-        catalogError.value = message
-      }
+      if (cause instanceof ApiError && cause.status === 409) await refreshCatalog()
+      if (onError) onError(cause)
+      else catalogError.value = errorMessage(cause)
       return false
     } finally { operation.value = false }
   }
 
-  async function changeConversation(command: object) {
-    const conv = view.value?.conversation
-    if (!conv || operation.value) return false
+  async function saveAssistantAvatar(id: string, avatar: BotAvatarChoice) {
+    const snapshot = catalog.value
+    if (!snapshot || operation.value) return false
+    const matches = (data: BotCatalog | undefined) => {
+      const current = data?.catalog.assistants.find(bot => bot.id === id)
+      return current?.settings.avatar?.shape === avatar.shape && current.settings.avatar.color === avatar.color
+    }
     operation.value = true
+    avatarError.value = ''
     try {
-      if (!conv.archived && !await saveDraft(conv.id)) return false
-      const data = await botConversationCommand({ ...command, id: conv.id, version: conv.version })
-      applyView(conv.id, data)
+      const { avatarChange } = await botCatalogCommand({ action: 'setAssistantAvatar', id, avatar, version: snapshot.catalog.version })
+      const current = catalog.value
+      if (avatarChange?.id === id && current) {
+        if (current.catalog.version === avatarChange.catalogVersion - 1) {
+          catalog.value = {
+            ...current,
+            catalog: {
+              ...current.catalog,
+              version: avatarChange.catalogVersion,
+              assistants: current.catalog.assistants.map(bot => bot.id === id
+                ? { ...bot, settings: { ...bot.settings, avatar: avatarChange.avatar } }
+                : bot),
+            },
+          }
+          return true
+        }
+        if (current.catalog.version >= avatarChange.catalogVersion && matches(current)) return true
+      }
+      if (matches(await refreshCatalog())) return true
+      avatarError.value = '头像已提交，当前显示尚未核对。请重新加载后查看。'
+      return false
+    } catch (cause) {
+      const uncertain = !definitiveRejection(cause)
+      if (uncertain || (cause instanceof ApiError && cause.status === 409)) {
+        const latest = await refreshCatalog()
+        if (uncertain && matches(latest)) return true
+        if (uncertain && !latest) {
+          avatarError.value = '暂时无法核对头像是否已保存。连接恢复后请重试。'
+          return false
+        }
+      }
+      avatarError.value = errorMessage(cause)
+      return false
+    } finally { operation.value = false }
+  }
+
+  function sessionBlocked(id: string) {
+    return inFlight.has(id) || !!receipts[id] || (selected.value === id && !!active.value)
+  }
+
+  async function changeConversation(command: { action: string; title?: string } & Record<string, unknown>, id = selected.value) {
+    const sessionAction = command.action === 'saveConversation'
+    if (!id || operation.value || (!sessionAction && view.value?.conversation.id !== id)) return false
+    operation.value = true
+    errors[id] = ''
+    try {
+      if (sessionAction && sessionBlocked(id)) throw new Error('当前会话还有待确认的任务，处理后可重试。')
+      const current = view.value?.conversation.id === id ? view.value.conversation : undefined
+      const target = current ?? (await getBotConversation(id)).conversation
+      if (!target.archived && editors[id] && !await saveDraft(id)) return false
+      const data = await botConversationCommand({ ...command, id, version: target.version,
+        ...(sessionAction ? { title: command.title ?? target.title } : {}) })
+      if (selected.value === id) conversationRead++
+      applyView(id, data)
+      if (sessionAction && catalog.value) {
+        const { title, archived, version } = data.conversation
+        catalog.value = { ...catalog.value, conversations: catalog.value.conversations.map(row =>
+          row.id === id ? { ...row, title, archived, version } : row) }
+      }
       void refreshCatalog()
       return true
     } catch (cause) {
-      errors[conv.id] = errorMessage(cause)
+      errors[id] = errorMessage(cause)
       return false
     } finally { operation.value = false }
+  }
+
+  function saveConversation(id: string, archived: boolean, title?: string) {
+    const command = { action: 'saveConversation', title, archived }
+    return changeConversation(command, id)
   }
 
   void refreshCatalog()
   return { catalog, selected, view, editor, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,
     profileOwner, channelOwner, choose, openOverview, refreshCatalog, open, changeCatalog, changeConversation, changeDraft, saveDraft,
     send, stop, verifyStop, stopRequests, verifyReceipt, updateRound, pendingReceipts, pendingRequestId, reconcileOverviewReceipts,
-    rememberReceipt, changeTaskDetails }
+    rememberReceipt, changeTaskDetails, sessionBlocked, saveConversation, saveAssistantAvatar, avatarError }
 }

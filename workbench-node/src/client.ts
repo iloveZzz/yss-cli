@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { dataDirectory, missing, readLocal } from './paths.js'
 import { digest, opaqueId, proveSession, sameSecret, sessionFile, sessionInfo, WorkbenchError, type SessionInfo } from './protocol.js'
+import { assertServerCapability } from './protocol/wire.js'
 
 export async function connect(raw: string): Promise<SessionInfo | null> {
   let directory: string
@@ -61,4 +62,16 @@ export async function call(session: SessionInfo, path: string, body?: unknown, t
 export async function browserLink(session: SessionInfo, route?: string): Promise<string> {
   const { grant } = z.object({ grant: digest }).parse(await call(session, '/api/local-view/grant', { route }))
   return `${session.origin}/#connect=${grant}`
+}
+
+export async function assertRemoteCapability(
+  session: SessionInfo,
+  requiredCapability: string,
+  actionLabel?: string,
+): Promise<void> {
+  const handshake = await call(session, '/api/node-session') as { capabilities?: unknown }
+  const advertised = Array.isArray(handshake?.capabilities)
+    ? handshake.capabilities.filter((item): item is string => typeof item === 'string')
+    : undefined
+  assertServerCapability(advertised, requiredCapability, actionLabel)
 }

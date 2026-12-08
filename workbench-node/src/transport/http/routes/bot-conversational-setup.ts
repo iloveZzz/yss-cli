@@ -1,0 +1,168 @@
+import type { Express, Request } from 'express'
+import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
+import type { ServerContext } from '../context.js'
+
+function extractSetupActor(request: Request, ctx: ServerContext) {
+  const view = ctx.sessionView(request.get('authorization'))
+  const delegatedBy = typeof request.get('x-yss-delegated-by') === 'string' && request.get('x-yss-delegated-by')!.trim()
+    ? request.get('x-yss-delegated-by')!.trim()
+    : null
+  const allowedHeader = request.get('x-yss-allowed-projects')
+  const allowedProjectIds = typeof allowedHeader === 'string' && allowedHeader.trim()
+    ? new Set(allowedHeader.split(',').map(s => s.trim()).filter(Boolean))
+    : null
+  return {
+    delegatedBy,
+    allowedProjectIds,
+    dshReadOnly: Boolean(view?.kind === 'dsh' && view.readOnly),
+  }
+}
+
+export function registerBotConversationalSetupRoutes(app: Express, ctx: ServerContext): void {
+  // === FR-04.1: System-level "用对话搭建" Setup Guide Session (403 for DSH read-only & delegatedBy) ===
+  app.get('/api/bots/setup-guide', ctx.localRead(async (request) => {
+    const actor = extractSetupActor(request, ctx)
+    return ctx.setupGuide.getView(actor)
+  }))
+
+  app.post('/api/bots/setup-guide/draft', (request, response) => {
+    const actor = extractSetupActor(request, ctx)
+    response.json(ctx.setupGuide.saveDraft(request.body, actor))
+  })
+
+  app.post('/api/bots/setup-guide/runtime', (request, response) => {
+    const actor = extractSetupActor(request, ctx)
+    response.json(ctx.setupGuide.setRuntime(request.body, actor))
+  })
+
+  app.post('/api/bots/setup-guide/send', ctx.localRead(async (request) => {
+    const actor = extractSetupActor(request, ctx)
+    return ctx.setupGuide.send(request.body, actor)
+  }))
+
+  app.post('/api/bots/setup-guide/stop', (request, response) => {
+    const actor = extractSetupActor(request, ctx)
+    const stalled = ctx.health.snapshot().status === 'stalled'
+    response.json(ctx.setupGuide.stop(stalled, actor))
+  })
+
+  app.post('/api/bots/setup-guide/reset', (request, response) => {
+    const actor = extractSetupActor(request, ctx)
+    const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
+    const mode = body.mode === 'clear' ? 'clear' : 'new'
+    response.json(ctx.setupGuide.clearOrReset(mode, actor))
+  })
+
+  // === FR-02 & FR-03: Controlled Setup Inspect & Declarative Batch Setup Proposals ===
+  app.get('/api/bots/setup/inspect', ctx.localRead(async (request) => {
+    const actor = extractSetupActor(request, ctx)
+    const scope = request.query.scope === 'assistant' || request.query.scope === 'channel' ? request.query.scope : 'overview'
+    const id = typeof request.query.id === 'string' && request.query.id.trim() ? request.query.id.trim() : undefined
+    const name = typeof request.query.name === 'string' && request.query.name.trim() ? request.query.name.trim() : undefined
+    return ctx.conversationalSetup.inspectBotSetup({ scope, id, name }, actor)
+  }))
+
+  app.post('/api/bots/setup/proposals/dry-run', ctx.localRead(async (request) => {
+    const actor = extractSetupActor(request, ctx)
+    if (actor.dshReadOnly) {
+      throw new WorkbenchError('FORBIDDEN', 'DSH 只读会话禁止校验或提交配置提案。', 403)
+    }
+    return ctx.conversationalSetup.dryRunProposal(request.body, { actor })
+  }))
+
+  app.get('/api/bots/setup/proposals/:id', (request, response) => {
+    const actor = extractSetupActor(request, ctx)
+    if (actor.delegatedBy) {
+      throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止查看个人工作台配置提案卡。', 403)
+    }
+    const proposal = ctx.conversationalSetup.getProposal(opaqueId.parse(request.params.id))
+    if (actor.dshReadOnly && proposal.sessionKind === 'setup_guide') {
+      throw new WorkbenchError('FORBIDDEN', 'DSH 只读会话禁止查阅系统搭建引导会话内容。', 403)
+    }
+    response.json(proposal)
+  })
+
+  app.post('/api/bots/setup/proposals/:id/apply', ctx.localRead(async (request) => {
+    const actor = extractSetupActor(request, ctx)
+    const out = await ctx.conversationalSetup.applyProposal(opaqueId.parse(request.params.id), request.body, actor)
+    return out
+  }))
+
+  app.post('/api/bots/setup/proposals/:id/dismiss', (request, response) => {
+    const actor = extractSetupActor(request, ctx)
+    const out = ctx.conversationalSetup.dismissProposal(opaqueId.parse(request.params.id), request.body, actor)
+    response.json(out)
+  })
+
+  app.post('/api/bots/setup/proposals/:id/retry-receipt', (request, response) => {
+    const actor = extractSetupActor(request, ctx)
+    const out = ctx.conversationalSetup.retryDismissReceipt(opaqueId.parse(request.params.id), actor)
+    response.json(out)
+  })
+
+  // === FR-05: Structured Interactive Input Cards ===
+  app.get('/api/bots/structured-inputs/:id', (request, response) => {
+    const actor = extractSetupActor(request, ctx)
+    if (actor.delegatedBy) {
+      throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止查看个人结构化收集卡。', 403)
+    }
+    const card = ctx.structuredInputs.get(opaqueId.parse(request.params.id))
+    if (actor.dshReadOnly && card.sessionKind === 'setup_guide') {
+      throw new WorkbenchError('FORBIDDEN', 'DSH 只读会话禁止查阅系统搭建引导收集卡。', 403)
+    }
+    response.json(card)
+  })
+
+  app.post('/api/bots/structured-inputs/:id/submit', (request, response) => {
+    const actor = extractSetupActor(request, ctx)
+    const card = ctx.structuredInputs.submit(opaqueId.parse(request.params.id), request.body, actor)
+    response.json(card)
+  })
+
+  app.post('/api/bots/structured-inputs/:id/cancel', (request, response) => {
+    const actor = extractSetupActor(request, ctx)
+    const card = ctx.structuredInputs.cancel(opaqueId.parse(request.params.id), request.body, actor)
+    response.json(card)
+  })
+
+  app.post('/api/bots/structured-inputs/:id/retry', (request, response) => {
+    const actor = extractSetupActor(request, ctx)
+    const card = ctx.structuredInputs.retryDelivery(opaqueId.parse(request.params.id), actor)
+    response.json(card)
+  })
+
+  // === FR-06.1: Config History Snapshots & Rollback ===
+  app.get('/api/bots/:targetKind(assistants|channels)/:id/history', (request, response) => {
+    const actor = extractSetupActor(request, ctx)
+    const targetKind = request.params.targetKind === 'channels' ? 'channel' : 'assistant'
+    const targetId = identifier.parse(request.params.id)
+    response.json({ items: ctx.conversationalSetup.listConfigSnapshots(targetKind, targetId, actor) })
+  })
+
+  app.get('/api/bots/:targetKind(assistants|channels)/:id/history/:snapshotId/preview', (request, response) => {
+    const actor = extractSetupActor(request, ctx)
+    const targetKind = request.params.targetKind === 'channels' ? 'channel' : 'assistant'
+    const targetId = identifier.parse(request.params.id)
+    const snapshotId = opaqueId.parse(request.params.snapshotId)
+    response.json(ctx.conversationalSetup.previewRollback(targetKind, targetId, snapshotId, actor))
+  })
+
+  app.post('/api/bots/:targetKind(assistants|channels)/:id/history/:snapshotId/rollback', (request, response) => {
+    const actor = extractSetupActor(request, ctx)
+    const targetKind = request.params.targetKind === 'channels' ? 'channel' : 'assistant'
+    const targetId = identifier.parse(request.params.id)
+    const snapshotId = opaqueId.parse(request.params.snapshotId)
+    const out = ctx.conversationalSetup.executeRollback(targetKind, targetId, snapshotId, request.body, actor)
+    response.json(out)
+  })
+
+  // === FR-06.2: Effective Context & Capability Boundaries Transparent Panel ===
+  app.get('/api/bots/assistants/:id/effective-context', (request, response) => {
+    const actor = extractSetupActor(request, ctx)
+    const assistantId = identifier.parse(request.params.id)
+    const projectId = typeof request.query.projectId === 'string' && request.query.projectId.trim()
+      ? request.query.projectId.trim()
+      : null
+    response.json(ctx.conversationalSetup.getEffectiveContextPreview(assistantId, projectId, actor))
+  })
+}

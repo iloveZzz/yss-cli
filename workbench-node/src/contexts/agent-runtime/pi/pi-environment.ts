@@ -2,8 +2,8 @@ import { spawn } from 'node:child_process'
 import { accessSync, closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs'
 import { homedir, tmpdir, userInfo } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
-import { inside } from './paths.js'
-import { WorkbenchError } from './protocol.js'
+import { inside } from '../../../kernel/paths.js'
+import { WorkbenchError } from '../../../protocol.js'
 
 const loginKeys = ['PATH', 'YSS_PI_EXECUTABLE', 'PI_CODING_AGENT_DIR', 'PNPM_HOME', 'NPM_CONFIG_PREFIX', 'npm_config_prefix'] as const
 type LoginEnvironment = Partial<Record<typeof loginKeys[number], string>>

@@ -5,7 +5,7 @@
   box-shadow: var(--workbench-glass-panel-shadow);
 }
 
-.app-shell :is(.workbench-rail, .project-rail, .pi-bar, .pi-history-pane) {
+.app-shell :is(.pi-bar, .pi-history-pane) {
   background-image: var(--workbench-glass-chrome-wash);
   box-shadow: var(--workbench-glass-rim);
 }

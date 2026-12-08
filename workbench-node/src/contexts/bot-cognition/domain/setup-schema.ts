@@ -1,0 +1,221 @@
+import { z } from 'zod'
+import { botAvatarColors, botAvatarShapes } from '../../../bot-avatar.js'
+import { identifier } from '../../../protocol.js'
+import type { ModelRow } from '../../../store.js'
+
+export const BOT_SETUP_PROPOSAL_KIND = 'botSetupProposal'
+export const BOT_SETUP_RECEIPT_KIND = 'botSetupReceipt'
+export const BOT_CONFIG_SNAPSHOT_KIND = 'botConfigSnapshot'
+export const BOT_SETUP_GUIDE_KIND = 'botSetupGuide'
+
+export const BOT_CATALOG_KIND = 'botCatalog'
+export const BOT_CONVERSATION_KIND = 'botConversation'
+export const BOT_OPTIONS_KIND = 'botAssistantOptions'
+export const MAX_PROPOSAL_OPS = 10
+export const MAX_CONFIG_SNAPSHOTS = 20
+export const MANUAL_SNAPSHOT_MERGE_WINDOW_MS = 60_000
+
+const avatarSchema = z.object({
+  shape: z.enum(botAvatarShapes),
+  color: z.enum(botAvatarColors),
+})
+
+const runtimeInputSchema = z.object({
+  host: z.enum(['pi', 'dsh']),
+  model: z.object({
+    provider: z.string().trim().min(1).max(64),
+    id: z.string().trim().min(1).max(128),
+  }).nullable().optional().default(null),
+  thinkingLevel: z.string().trim().max(32).optional(),
+})
+
+const projectFolderRuleInputSchema = z.object({
+  projectId: identifier,
+  mode: z.enum(['default', 'selected', 'blocked']),
+  directories: z.array(z.string().trim().min(1).max(512)).max(64).optional().default([]),
+})
+
+const createAssistantOpSchema = z.object({
+  kind: z.literal('create_assistant'),
+  name: z.string().trim().min(1, '助手名称不能为空').max(128, '助手名称过长'),
+  title: z.string().trim().max(256).optional().default(''),
+  avatar: avatarSchema.optional(),
+  profile: z.enum(['custom', 'spec', 'frontend', 'backend']).optional().default('custom'),
+  instruction: z.string().max(32 * 1024).optional().default(''),
+  runtime: runtimeInputSchema.optional(),
+  skills: z.array(z.string().trim().min(1).max(128)).max(32).optional().default([]),
+  permission: z.enum(['readOnly', 'requestEdit']).optional().default('readOnly'),
+  projectFolders: z.array(projectFolderRuleInputSchema).max(16).optional().default([]),
+  folderId: identifier.nullable().optional(),
+  folderName: z.string().trim().min(1).max(64).optional(),
+  suggestedPrompts: z.array(z.string().trim().min(1).max(500)).max(2).optional().default([]),
+})
+
+const updateAssistantOpSchema = z.object({
+  kind: z.literal('update_assistant'),
+  assistantId: identifier,
+  name: z.string().trim().min(1).max(128).optional(),
+  title: z.string().trim().max(256).optional(),
+  avatar: avatarSchema.optional(),
+  profile: z.enum(['custom', 'spec', 'frontend', 'backend']).optional(),
+  instruction: z.string().max(32 * 1024).optional(),
+  runtime: runtimeInputSchema.optional(),
+  enableSkills: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
+  disableSkills: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
+  permission: z.enum(['readOnly', 'requestEdit']).optional(),
+  projectFolders: z.array(projectFolderRuleInputSchema).max(16).optional(),
+  folderId: identifier.nullable().optional(),
+  folderName: z.string().trim().min(1).max(64).optional(),
+})
+
+const createChannelOpSchema = z.object({
+  kind: z.literal('create_channel'),
+  name: z.string().trim().min(1, '频道名称不能为空').max(128, '频道名称过长'),
+  title: z.string().trim().max(256).optional().default(''),
+  purpose: z.string().max(32 * 1024).optional().default(''),
+  expectedDelivery: z.string().max(32 * 1024).optional().default(''),
+  instruction: z.string().max(32 * 1024).optional().default(''),
+  memberIds: z.array(identifier).max(50).optional().default([]),
+  memberNames: z.array(z.string().trim().min(1).max(128)).max(50).optional().default([]),
+  memberDuties: z.record(z.string(), z.string().max(2048)).optional().default({}),
+  defaultAssistantId: identifier.optional(),
+  defaultAssistantName: z.string().trim().min(1).max(128).optional(),
+  folderId: identifier.nullable().optional(),
+  folderName: z.string().trim().min(1).max(64).optional(),
+})
+
+const updateChannelOpSchema = z.object({
+  kind: z.literal('update_channel'),
+  channelId: identifier,
+  name: z.string().trim().min(1).max(128).optional(),
+  title: z.string().trim().max(256).optional(),
+  purpose: z.string().max(32 * 1024).optional(),
+  expectedDelivery: z.string().max(32 * 1024).optional(),
+  instruction: z.string().max(32 * 1024).optional(),
+  addMemberIds: z.array(identifier).max(50).optional(),
+  addMemberNames: z.array(z.string().trim().min(1).max(128)).max(50).optional(),
+  removeMemberIds: z.array(identifier).max(50).optional(),
+  memberDuties: z.record(z.string(), z.string().max(2048)).optional(),
+  defaultAssistantId: identifier.optional(),
+  defaultAssistantName: z.string().trim().min(1).max(128).optional(),
+  folderId: identifier.nullable().optional(),
+  folderName: z.string().trim().min(1).max(64).optional(),
+})
+
+const createFolderOpSchema = z.object({
+  kind: z.literal('create_folder'),
+  name: z.string().trim().min(1, '文件夹名称不能为空').max(64, '文件夹名称过长'),
+})
+
+export const setupOperationSchema = z.discriminatedUnion('kind', [
+  createAssistantOpSchema,
+  updateAssistantOpSchema,
+  createChannelOpSchema,
+  updateChannelOpSchema,
+  createFolderOpSchema,
+])
+
+export type SetupOperation = z.infer<typeof setupOperationSchema>
+
+export const proposeBotSetupInputSchema = z.object({
+  summary: z.string().trim().min(1, '请提供一句话提案摘要').max(400),
+  operations: z.array(setupOperationSchema).min(1, '至少包含 1 项配置子操作').max(MAX_PROPOSAL_OPS, `单批提案最多包含 ${MAX_PROPOSAL_OPS} 项子操作`),
+})
+
+export type SetupProposalStatus = 'pending' | 'applied' | 'dismissed' | 'stale'
+
+export interface AppliedSetupEntity {
+  opIndex: number
+  kind: 'assistant' | 'channel' | 'folder'
+  action: 'created' | 'updated'
+  id: string
+  name: string
+  conversationId: string | null
+}
+
+export interface StoredBotSetupProposal {
+  id: string
+  conversationId: string
+  jobId: string
+  sessionKind: 'setup_guide' | 'conversation'
+  status: SetupProposalStatus
+  summary: string
+  operations: SetupOperation[]
+  riskWarnings: string[]
+  requiresRiskAck: boolean
+  advisoryNotes: string[]
+  inFlightNotice: string | null
+  targetRevisions: Record<string, number>
+  staleReasons: string[]
+  staleUnrecoverable: boolean
+  appliedIdempotencyKey: string | null
+  appliedAt: string | null
+  appliedEntities: AppliedSetupEntity[]
+  requireNewChatHint: boolean
+  dismissFeedback: string | null
+  dismissedAt: string | null
+  receiptSyncState: 'none' | 'synced' | 'failed' | 'skipped_readonly'
+  receiptId: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface StoredBotSetupReceipt {
+  id: string
+  proposalId: string
+  conversationId: string
+  sessionKind: 'setup_guide' | 'conversation'
+  summary: string
+  feedback: string | null
+  text: string
+  createdAt: string
+}
+
+export interface StoredBotConfigSnapshot {
+  id: string
+  targetKind: 'assistant' | 'channel'
+  targetId: string
+  revision: number
+  source: 'manual' | 'proposal' | 'rollback'
+  summary: string
+  windowStartedAt: string
+  createdAt: string
+  updatedAt: string
+  snapshot: {
+    name: string
+    title: string
+    folderId: string | null
+    settings: ModelRow
+    options?: {
+      permission: 'readOnly' | 'requestEdit'
+      includeGlobalSkills: boolean
+      skills: Record<string, { fingerprint: string, enabled: boolean }>
+      folders: Record<string, { mode: 'default' | 'selected' | 'blocked', directories: Record<string, unknown>, review: boolean }>
+    }
+  }
+}
+
+export interface StoredCatalog {
+  [key: string]: unknown
+  version: number
+  assistants: ModelRow[]
+  channels: ModelRow[]
+  folders: ModelRow[]
+}
+
+export interface SetupActorContext {
+  readonly viewKind?: 'owner' | 'local' | 'dsh'
+  readonly readOnly?: boolean
+  readonly dshReadOnly?: boolean
+  readonly delegatedBy?: string | null
+  readonly allowedProjectIds?: ReadonlySet<string> | null
+}
+
+export interface SetupInFlightChecker {
+  hasAssistantInFlight(assistantId: string): boolean
+  hasChannelInFlight(channelId: string): boolean
+}
+
+export function batchCreatedChannelsCheck(ops: SetupOperation[], lowerName: string): boolean {
+  return ops.some(o => o.kind === 'create_channel' && o.name.trim().toLowerCase() === lowerName)
+}

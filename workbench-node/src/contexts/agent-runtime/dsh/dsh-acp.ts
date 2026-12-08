@@ -25,8 +25,10 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import yaml from 'js-yaml'
 import { z } from 'zod'
-import { inside, missing, publishPrivateFile, readLocal } from './paths.js'
-import { opaqueId, sameSecret, sha256, WorkbenchError } from './protocol.js'
+import { inside, missing, publishPrivateFile, readLocal, realpathChecked } from '../../../kernel/paths.js'
+import { DSH_SANDBOX_EXEC_PATH } from '../shared/constants.js'
+import { StderrRingBuffer } from '../shared/stderr-ring-buffer.js'
+import { opaqueId, sameSecret, sha256, WorkbenchError } from '../../../protocol.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -35,7 +37,7 @@ export const DSH_BINARY_PATH = `${DSH_APP_PATH}/Contents/MacOS/DeepSeek Harness`
 export const DSH_INFO_PLIST_PATH = `${DSH_APP_PATH}/Contents/Info.plist`
 export const DSH_APP_ASAR_PATH = `${DSH_APP_PATH}/Contents/Resources/app.asar`
 export const DSH_CLI_ENTRY_PATH = `${DSH_APP_ASAR_PATH}/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js`
-export const DSH_SANDBOX_EXEC_PATH = '/usr/bin/sandbox-exec'
+export { DSH_SANDBOX_EXEC_PATH }
 export const DSH_CODESIGN_REQUIREMENT =
   'anchor apple generic and certificate leaf[subject.OU] = "NAN929V4UM" and (identifier "com.deepseek.dsh" or identifier "com.deepseek.harness")'
 export const MIN_DSH_VERSION = '0.2.3-alpha.4'
@@ -69,6 +71,10 @@ export const DELIVERY_DISABLED_PLUGINS: readonly string[] = [
   'tool-todo',
   'tool-goal',
   'mcp-resources',
+  // FR-02.1: Disable host-side silent auto-compaction & silent tool-result pruning inside isolated YSS runs.
+  'compaction-basic',
+  'command-compact',
+  'tool-result-pruner',
 ]
 
 export const KNOWN_DSH_PLUGINS = new Set<string>([
@@ -273,8 +279,8 @@ export {
   type DshFileWriteEvent,
   type EditServerHandle,
   type EditServerOptions,
-} from './dsh-acp-edit-server.js'
-import type { EditServerHandle } from './dsh-acp-edit-server.js'
+} from '../shared/edit-server.js'
+import type { EditServerHandle } from '../shared/edit-server.js'
 
 export interface DshPromptOptions {
   dataDir: string
@@ -314,36 +320,14 @@ export interface DshPromptResult {
   tokensUsed?: number | null
   outputTokens?: number | null
   outputTokensReason?: string
+  /** FR-03.1: Latest single-call context occupancy tokens & model context window size. */
+  latestContextUsed?: number | null
+  latestContextSize?: number | null
+  /** FR-02.1: True if host unexpectedly reported context compaction -> caller must cold-rebuild baseline. */
+  hostCompacted?: boolean
 }
 
-/** Bounded tail ring buffer retaining at most 100 lines / 64 KiB of subprocess stderr. */
-export class StderrRingBuffer {
-  private lines: string[] = []
-  private partial = ''
-  private totalBytes = 0
-
-  append(chunk: string | Buffer): void {
-    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
-    const parts = (this.partial + text).split('\n')
-    this.partial = parts.pop() ?? ''
-    for (const raw of parts) {
-      const line = raw.replace(/\r$/, '')
-      const bytes = Buffer.byteLength(line, 'utf8') + 1
-      this.lines.push(line)
-      this.totalBytes += bytes
-      while (this.lines.length > MAX_STDERR_LINES || this.totalBytes > MAX_STDERR_BYTES) {
-        const dropped = this.lines.shift()
-        if (dropped === undefined) break
-        this.totalBytes -= Buffer.byteLength(dropped, 'utf8') + 1
-      }
-    }
-  }
-
-  snapshot(): string {
-    const all = this.partial ? [...this.lines, this.partial] : this.lines
-    return all.join('\n').trim()
-  }
-}
+export { StderrRingBuffer }
 
 interface ParsedSemver {
   major: number
@@ -611,13 +595,7 @@ function buildCordisPatchYaml(autoDisabledUnknown: readonly string[]): string {
   return entries.join('\n')
 }
 
-export function realpathChecked(path: string): string {
-  try {
-    return realpathSync(path)
-  } catch {
-    throw new WorkbenchError('NOT_READY', `无法解析路径：${path}`, 503)
-  }
-}
+export { realpathChecked }
 
 export function buildSeatbeltPolicy(params: {
   hasSessions: boolean
@@ -1114,7 +1092,16 @@ async function runFreshProbe(dataDir: string, signal?: AbortSignal): Promise<Dsh
         version,
       )
     }
-    await verifyCodesign(DSH_APP_PATH, sourceCdHash)
+    try {
+      await verifyCodesign(DSH_APP_PATH, sourceCdHash)
+    } catch (cause) {
+      const message = cause instanceof WorkbenchError
+        ? cause.message
+        : sourceCdHash
+          ? 'DeepSeek Harness 源码包未通过签名摘要核验。请核对隔离联调配置和当前安装包，再重新检测。'
+          : '当前 DeepSeek Harness 安装包未通过官方签名验证。请使用官方签名版，或在隔离 Profile 中联调源码包。'
+      return unavailableProbe('signature', message, [], [], null, version)
+    }
     const cordisInfo = inspectAsarCordis(DSH_APP_ASAR_PATH)
     unknownPlugins = cordisInfo.unknownPlugins
     autoDisabledUnknown = cordisInfo.autoDisabledUnknown
@@ -1351,6 +1338,9 @@ function toolOperationFromTitle(title: string): string {
     || clean === 'edit'
     || clean === 'write'
     || clean === 'ask_bot_question'
+    || clean === 'ask_structured_input'
+    || clean === 'inspect_bot_setup'
+    || clean === 'propose_bot_setup'
     || clean === 'update_plan'
   ) {
     return clean
@@ -1387,7 +1377,9 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
 
   let fullText = ''
   let latestUsageTokens: number | null = null
+  let latestContextSize: number | null = null
   let latestOutputTokens: number | null = null
+  let hostCompacted = false
   const activeTools = new Map<string, { title?: string, kind?: string }>()
   let itemSeq = 0
   let currentReasoning: { id: string, text: string, startedAt: number } | null = null
@@ -1518,6 +1510,16 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
         })
         return
       }
+      if (
+        kind === 'compaction'
+        || kind === 'context_compacted'
+        || kind === 'session_compacted'
+        || update.compacted === true
+      ) {
+        hostCompacted = true
+        queueEvent('hostCompacted', { host: 'dsh', kind: kind || 'compacted' })
+        return
+      }
       if (kind === 'usage_update') {
         const used = typeof update.used === 'number' ? update.used : null
         const size = typeof update.size === 'number' ? update.size : null
@@ -1529,11 +1531,15 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
         if (typeof outputCandidate === 'number' && Number.isFinite(outputCandidate) && outputCandidate >= 0) {
           latestOutputTokens = Math.round(outputCandidate)
         }
+        // FR-03.1: Always overwrite with the LATEST single call context usage (never accumulate across tool calls).
         if (used !== null && Number.isFinite(used)) {
-          latestUsageTokens = used
+          latestUsageTokens = Math.round(used)
         }
-        if (used !== null && size !== null) {
-          queueEvent('acpContextUsage', { used, size })
+        if (size !== null && Number.isFinite(size) && size > 0) {
+          latestContextSize = Math.round(size)
+        }
+        if (used !== null) {
+          queueEvent('acpContextUsage', { used: Math.round(used), size: latestContextSize })
         }
       }
     },
@@ -1656,6 +1662,9 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
       stderrTail: conn.stderrTail(),
       tokensUsed: latestUsageTokens,
       outputTokens: latestOutputTokens,
+      latestContextUsed: latestUsageTokens,
+      latestContextSize,
+      hostCompacted,
       ...(outputTokensReason ? { outputTokensReason } : {}),
     }
   } catch (error) {

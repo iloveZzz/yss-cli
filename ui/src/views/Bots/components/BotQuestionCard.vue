@@ -10,10 +10,13 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { answerJob } from '@/services/workbench-platform'
 import { errorMessage } from '@/services/workbench'
-import type { BotQuestion } from '@/services/workbench-bots'
+import { getBotTrace, type BotQuestion } from '@/services/workbench-bots'
 import { questionNodeId, type QuestionControls } from '../schemas/bot-round'
 
-const props = defineProps<{ jobId: string; question: BotQuestion; controls?: QuestionControls; disabled: boolean }>()
+const props = defineProps<{
+  conversationId: string; jobId: string; question: BotQuestion; controls?: QuestionControls; disabled: boolean;
+  prepareContinuation?: (answer: string) => Promise<boolean>;
+}>()
 const emit = defineEmits<{ accepted: [] }>()
 const localId = useId()
 const key = computed(() => props.jobId + ':' + props.question.id)
@@ -21,7 +24,9 @@ const heading = useTemplateRef<HTMLElement>('heading')
 const draft = shallowRef(drafts.get(key.value) ?? '')
 const notice = shallowRef('')
 const busy = shallowRef(false)
-watch(() => props.question.state, state => { if (state !== 'open') drafts.delete(key.value) })
+watch([() => props.question.state, () => props.question.closeReason], ([state, reason]) => {
+  if (state !== 'open' && reason !== 'interrupted') drafts.delete(key.value)
+})
 watch(() => props.controls, (controls, _, cleanup) => {
   if (!controls) return
   controls.write(draft.value)
@@ -43,12 +48,29 @@ function update(value: string) {
 }
 
 async function submit() {
-  if (busy.value || props.disabled || props.question.state !== 'open') return
-  if (!draft.value.trim()) { notice.value = '请选择一个选项或填写答复。'; return }
+  if (busy.value || props.disabled || (props.question.state !== 'open' && !props.prepareContinuation)) return
+  const answer = draft.value.trim()
+  if (!answer) { notice.value = '请选择一个选项或填写答复。'; return }
   busy.value = true
   notice.value = ''
   try {
-    await answerJob(props.jobId, props.question.id, draft.value.trim())
+    if (props.prepareContinuation) {
+      if (await props.prepareContinuation(answer)) {
+        drafts.delete(key.value)
+        draft.value = ''
+        notice.value = '已准备只读续办草稿，请在底部核对后发送。'
+      } else {
+        notice.value = '续办草稿未准备好，答复仍保留在这里。'
+      }
+      return
+    }
+    try {
+      await answerJob(props.jobId, props.question.id, answer)
+    } catch (cause) {
+      const trace = await getBotTrace(props.conversationId, props.jobId).catch(() => undefined)
+      const receipt = trace?.questions.find(question => question.id === props.question.id)
+      if (receipt?.state !== 'answered' || receipt.answer !== answer) throw cause
+    }
     notice.value = '答复已收到，正在核对原轮。'
     await nextTick()
     heading.value?.focus({ preventScroll: true })
@@ -63,8 +85,13 @@ async function submit() {
     <h3 :id="localId + '-question'" ref="heading" tabindex="-1" :data-bot-question="question.id">{{ question.prompt }}</h3>
     <p v-if="question.reason" class="muted">{{ question.reason }}</p>
     <p v-if="question.state === 'answered'" role="status">已收到答复 · {{ question.answer }}</p>
-    <p v-else-if="question.state === 'closed'" class="muted">此问题已关闭。</p>
-    <template v-else>
+    <p v-else-if="question.state === 'closed'" class="muted">
+      <template v-if="prepareContinuation">原轮已中断。补充答复后可准备只读续办草稿。</template>
+      <template v-else-if="question.closeReason === 'stopped'">原轮已停止，未收到答复。</template>
+      <template v-else-if="question.closeReason === 'interrupted'">原轮中断时未收到答复。</template>
+      <template v-else>原轮结束时未收到答复。</template>
+    </p>
+    <template v-if="question.state === 'open' || prepareContinuation">
       <div class="flex flex-wrap gap-2">
         <template v-if="controls">
           <Button v-for="(choice, index) in controls.choices" :key="index" variant="outline" type="button"
@@ -80,7 +107,7 @@ async function submit() {
         :disabled="disabled || busy" placeholder="选择上方的选项，也可以填写自己的答复" @update:model-value="update(String($event))" />
       <div class="flex flex-wrap items-center gap-2">
         <Button type="button" :disabled="disabled || busy" @click="controls ? controls.submit.activate() : submit()">
-          {{ busy ? '正在提交…' : controls?.submit.label ?? '提交答复' }}
+          {{ prepareContinuation ? (busy ? '正在准备…' : '准备续办') : (busy ? '正在提交…' : controls?.submit.label ?? '提交答复') }}
         </Button>
         <span v-if="notice" role="status" class="muted">{{ notice }}</span>
       </div>

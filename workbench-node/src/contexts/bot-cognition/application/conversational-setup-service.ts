@@ -1,0 +1,2148 @@
+import { existsSync, lstatSync } from 'node:fs'
+import { join } from 'node:path'
+import { z } from 'zod'
+import {
+  chooseBotAvatar,
+  isBotAvatar,
+  type BotAvatarChoice,
+} from '../../../bot-avatar.js'
+import {
+  assertNoMemorySecrets,
+  computeMemoryBudget,
+  type BotMemoryFactsService,
+  type MemoryBudgetSnapshot,
+} from '../../../bot-memory-facts.js'
+import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
+import { isProtectedFileName } from '../../../kernel/paths.js'
+import { recordedJob, terminalJobStatus } from '../../../history.js'
+import { PROFILE_INSTRUCTIONS } from '../../../local-bot-prompt.js'
+import {
+  computeBotFolderScope,
+  discoverAssistantSkillsWithContent,
+  parseBotAssistantOptions,
+  type BotFolderScope,
+} from '../../../local-bots-admin.js'
+import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
+import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
+import { getRoot, type Workbench } from '../../../workbench.js'
+import {
+  batchCreatedChannelsCheck,
+  BOT_CATALOG_KIND,
+  BOT_CONFIG_SNAPSHOT_KIND,
+  BOT_CONVERSATION_KIND,
+  BOT_OPTIONS_KIND,
+  BOT_SETUP_GUIDE_KIND,
+  BOT_SETUP_PROPOSAL_KIND,
+  BOT_SETUP_RECEIPT_KIND,
+  MANUAL_SNAPSHOT_MERGE_WINDOW_MS,
+  MAX_CONFIG_SNAPSHOTS,
+  MAX_PROPOSAL_OPS,
+  proposeBotSetupInputSchema,
+  setupOperationSchema,
+  type AppliedSetupEntity,
+  type SetupActorContext,
+  type SetupInFlightChecker,
+  type SetupOperation,
+  type SetupProposalStatus,
+  type StoredBotConfigSnapshot,
+  type StoredBotSetupProposal,
+  type StoredBotSetupReceipt,
+  type StoredCatalog,
+} from '../domain/setup-schema.js'
+import { asProposal, asReceipt, asSnapshot, BotSetupRepository } from '../infrastructure/setup-repository.js'
+
+export {
+  BOT_CONFIG_SNAPSHOT_KIND,
+  BOT_SETUP_GUIDE_KIND,
+  BOT_SETUP_PROPOSAL_KIND,
+  BOT_SETUP_RECEIPT_KIND,
+  BotSetupRepository,
+  proposeBotSetupInputSchema,
+  type AppliedSetupEntity,
+  type SetupActorContext,
+  type SetupInFlightChecker,
+  type SetupOperation,
+  type SetupProposalStatus,
+  type StoredBotConfigSnapshot,
+  type StoredBotSetupProposal,
+  type StoredBotSetupReceipt,
+}
+
+function asArray(value: unknown): ModelRow[] {
+  return Array.isArray(value) ? value.filter((x): x is ModelRow => Boolean(x && typeof x === 'object' && !Array.isArray(x))) : []
+}
+
+function asObject(value: unknown): ModelRow {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as ModelRow) : {}
+}
+
+
+function freshConversation(ownerId: string, title: string, runtime: unknown): ModelRow {
+  return {
+    id: newId(),
+    ownerId,
+    title,
+    archived: false,
+    createdAt: new Date().toISOString(),
+    version: 0,
+    runtime: runtime ?? null,
+    checkout: null,
+    draft: {
+      version: 0,
+      text: '',
+      assistantId: null,
+      needsRecipient: false,
+      reference: null,
+      expectedDelivery: [],
+    },
+    grant: null,
+  }
+}
+
+const FORBIDDEN_OP_KINDS = new Set([
+  'archive',
+  'archive_assistant',
+  'archive_channel',
+  'delete',
+  'delete_assistant',
+  'delete_channel',
+  'delete_folder',
+  'delete_conversation',
+  'clear_memory',
+  'clear_facts',
+  'install_skill',
+  'issue_mandate',
+  'grant_edit',
+])
+
+const PROFILE_METADATA = [
+  { id: 'spec', label: 'Spec', description: '负责梳理业务规格、待决定的问题和可验证的验收条件', defaultRule: PROFILE_INSTRUCTIONS.spec },
+  { id: 'frontend', label: 'Frontend', description: '负责页面、组件、交互、可访问性与前端工程证据', defaultRule: PROFILE_INSTRUCTIONS.frontend },
+  { id: 'backend', label: 'Backend', description: '负责领域行为、应用服务、接口与数据边界', defaultRule: PROFILE_INSTRUCTIONS.backend },
+  { id: 'custom', label: '自定义', description: '使用助手的角色指令', defaultRule: '' },
+]
+
+
+/**
+ * Unified service for FR-02 (inspect & dry-run batch setup proposals),
+ * FR-03 (dual-path apply with TOCTOU, 5-state in-flight check, idempotency, dismiss read-only receipt),
+ * and FR-06 (config history snapshots with 60s manual merge & dependency-verified rollback,
+ * plus read-only effective context & capability boundary preview).
+ */
+export class BotConversationalSetupService {
+  private memoryFacts?: BotMemoryFactsService
+  private inFlightChecker?: SetupInFlightChecker
+  private onChanged?: () => void
+
+  constructor(
+    private readonly workbench: Workbench,
+    callbacks?: {
+      memoryFacts?: BotMemoryFactsService
+      inFlightChecker?: SetupInFlightChecker
+      onChanged?: () => void
+    },
+  ) {
+    this.memoryFacts = callbacks?.memoryFacts
+    this.inFlightChecker = callbacks?.inFlightChecker
+    this.onChanged = callbacks?.onChanged
+  }
+
+  setCallbacks(callbacks: {
+    memoryFacts?: BotMemoryFactsService
+    inFlightChecker?: SetupInFlightChecker
+    onChanged?: () => void
+  }): void {
+    if (callbacks.memoryFacts) this.memoryFacts = callbacks.memoryFacts
+    if (callbacks.inFlightChecker) this.inFlightChecker = callbacks.inFlightChecker
+    if (callbacks.onChanged) this.onChanged = callbacks.onChanged
+  }
+
+  private get store(): WorkbenchStore {
+    return this.workbench.store
+  }
+
+  private get setupRepo(): BotSetupRepository {
+    return new BotSetupRepository(this.store)
+  }
+
+  private loadCatalog(): StoredCatalog {
+    const raw = this.store.extensionById(BOT_CATALOG_KIND, 'main')
+    return {
+      version: typeof raw?.version === 'number' ? raw.version : 0,
+      assistants: asArray(raw?.assistants),
+      channels: asArray(raw?.channels),
+      folders: asArray(raw?.folders),
+    }
+  }
+
+  private occupiedAvatars(catalog: StoredCatalog): BotAvatarChoice[] {
+    return catalog.assistants.flatMap(a => {
+      const avatar = asObject(a.settings).avatar
+      return a.archived !== true && isBotAvatar(avatar) ? [avatar] : []
+    })
+  }
+
+  private listVisibleProjects(allowedProjectIds?: ReadonlySet<string> | null): ModelRow[] {
+    const rows = this.store.rows('projects')
+    return rows.filter(p => {
+      if (p.active !== true) return false
+      const pid = String(p.id ?? '')
+      if (!pid) return false
+      if (allowedProjectIds && !allowedProjectIds.has(pid)) return false
+      return true
+    })
+  }
+
+  private discoverVisibleSkillsMap(allowedProjectIds?: ReadonlySet<string> | null): Map<string, { id: string, name: string, source: string, fingerprint: string, projectId: string | null }> {
+    const map = new Map<string, { id: string, name: string, source: string, fingerprint: string, projectId: string | null }>()
+    const emptyOpts = parseBotAssistantOptions(null)
+    for (const p of this.listVisibleProjects(allowedProjectIds)) {
+      const pid = String(p.id)
+      try {
+        const rootPath = getRoot(p)
+        const skills = discoverAssistantSkillsWithContent(this.workbench, emptyOpts, pid, rootPath, 'custom', null)
+        for (const s of skills) {
+          if (!map.has(s.id)) {
+            map.set(s.id, { id: s.id, name: s.name, source: s.source, fingerprint: s.fingerprint, projectId: pid })
+          }
+        }
+      } catch {
+        // Ignore projects whose root directory is temporarily unreachable.
+      }
+    }
+    const globalOpts = { ...emptyOpts, includeGlobalSkills: true }
+    for (const s of discoverAssistantSkillsWithContent(this.workbench, globalOpts, null, null, 'custom', null)) {
+      if (!map.has(s.id)) {
+        map.set(s.id, { id: s.id, name: s.name, source: s.source, fingerprint: s.fingerprint, projectId: null })
+      }
+    }
+    return map
+  }
+
+  private async probeAvailableRuntimes(): Promise<{
+    hosts: Array<{ host: 'pi' | 'dsh', available: boolean, defaultModel: { provider: string, id: string } | null, models: Array<{ provider: string, id: string, displayName?: string }>, message: string | null }>
+    defaultRuntime: { host: 'pi' | 'dsh', model: { provider: string, id: string } | null }
+  }> {
+    const registry = getDefaultAgentRuntimeRegistry()
+    const [piRes, dshRes] = await Promise.all([
+      registry.probe('pi', { dataDir: this.store.directory }).catch(() => null),
+      registry.probe('dsh', { dataDir: this.store.directory }).catch(() => null),
+    ])
+    const hosts: Array<{
+      host: 'pi' | 'dsh'
+      available: boolean
+      defaultModel: { provider: string, id: string } | null
+      models: Array<{ provider: string, id: string, displayName?: string }>
+      message: string | null
+    }> = [
+      {
+        host: 'pi',
+        available: Boolean(piRes?.status.available),
+        defaultModel: piRes?.status.model ?? null,
+        models: (piRes?.models ?? []).map(m => ({ provider: m.provider, id: m.id, ...(m.displayName ? { displayName: m.displayName } : {}) })),
+        message: piRes?.status.message ?? null,
+      },
+      {
+        host: 'dsh',
+        available: Boolean(dshRes?.status.available),
+        defaultModel: dshRes?.status.model ?? null,
+        models: (dshRes?.models ?? []).map(m => ({ provider: m.provider, id: m.id, ...(m.displayName ? { displayName: m.displayName } : {}) })),
+        message: dshRes?.status.message ?? null,
+      },
+    ]
+    const ready = hosts.find(h => h.available) ?? hosts[0]!
+    return {
+      hosts,
+      defaultRuntime: { host: ready.host, model: ready.defaultModel },
+    }
+  }
+
+  /**
+   * FR-02.2: Controlled read-only setup inspection returning stable IDs and strictly sanitized metadata.
+   * NEVER exposes private personal memories, chat transcripts, delivery diffs, credentials, or unauthorized/archived projects.
+   */
+  async inspectBotSetup(
+    input: { scope?: 'overview' | 'assistant' | 'channel', id?: string, name?: string },
+    actor: SetupActorContext = {},
+  ): Promise<Record<string, unknown>> {
+    if (actor.delegatedBy) {
+      throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止盘点个人工作台助手与频道目录配置。', 403)
+    }
+    const catalog = this.loadCatalog()
+    const activeAssistants = catalog.assistants.filter(a => a.archived !== true)
+    const activeChannels = catalog.channels.filter(c => c.archived !== true)
+    const visibleProjects = this.listVisibleProjects(actor.allowedProjectIds)
+    const runtimes = await this.probeAvailableRuntimes()
+
+    const serializeAssistant = (a: ModelRow) => {
+      const settings = asObject(a.settings)
+      const opts = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, String(a.id)))
+      const enabledSkills = Object.entries(opts.skills)
+        .filter(([, choice]) => choice.enabled)
+        .map(([sid]) => sid)
+      return {
+        id: String(a.id),
+        version: Number(a.version ?? 0),
+        name: String(settings.name ?? a.id),
+        title: String(settings.title ?? ''),
+        profile: String(settings.profile ?? 'custom'),
+        runtime: asObject(settings.runtime),
+        instruction: String(settings.instruction ?? ''),
+        permission: opts.permission,
+        enabledSkills,
+        folderId: typeof a.folderId === 'string' ? a.folderId : null,
+      }
+    }
+
+    const serializeChannel = (c: ModelRow) => {
+      const settings = asObject(c.settings)
+      return {
+        id: String(c.id),
+        version: Number(c.version ?? 0),
+        name: String(settings.name ?? c.id),
+        title: String(settings.title ?? ''),
+        purpose: String(settings.purpose ?? ''),
+        expectedDelivery: String(settings.expectedDelivery ?? ''),
+        instruction: String(settings.instruction ?? ''),
+        memberIds: Array.isArray(settings.memberIds) ? settings.memberIds.map(String) : [],
+        memberDuties: asObject(settings.memberDuties),
+        defaultAssistantId: String(settings.defaultAssistantId ?? ''),
+        folderId: typeof c.folderId === 'string' ? c.folderId : null,
+      }
+    }
+
+    if (input.scope === 'assistant') {
+      if (input.id) {
+        const hit = activeAssistants.find(a => String(a.id) === input.id)
+        if (!hit) return { scope: 'assistant', matches: [], note: `未找到在用助手 ID：${input.id}` }
+        return { scope: 'assistant', matches: [serializeAssistant(hit)] }
+      }
+      if (input.name) {
+        const q = input.name.trim().toLowerCase()
+        // FR-02.2: Return ALL active assistants matching the name (never silently pick one!)
+        const hits = activeAssistants.filter(a => String(asObject(a.settings).name ?? '').trim().toLowerCase() === q)
+        return {
+          scope: 'assistant',
+          queryName: input.name,
+          matches: hits.map(serializeAssistant),
+          ...(hits.length > 1 ? { disambiguationNotice: `存在 ${hits.length} 个同名在用助手「${input.name}」，请根据稳定 id 精准指定修改目标。` } : {}),
+        }
+      }
+    }
+
+    if (input.scope === 'channel') {
+      if (input.id) {
+        const hit = activeChannels.find(c => String(c.id) === input.id)
+        if (!hit) return { scope: 'channel', matches: [], note: `未找到在用频道 ID：${input.id}` }
+        return { scope: 'channel', matches: [serializeChannel(hit)] }
+      }
+      if (input.name) {
+        const q = input.name.trim().toLowerCase()
+        const hits = activeChannels.filter(c => String(asObject(c.settings).name ?? '').trim().toLowerCase() === q)
+        return {
+          scope: 'channel',
+          queryName: input.name,
+          matches: hits.map(serializeChannel),
+          ...(hits.length > 1 ? { disambiguationNotice: `存在 ${hits.length} 个同名在用频道「${input.name}」，请根据稳定 id 精准指定修改目标。` } : {}),
+        }
+      }
+    }
+
+    const emptyOpts = parseBotAssistantOptions(null)
+    const projectsSummary = visibleProjects.map(p => {
+      const pid = String(p.id)
+      let skills: string[] = []
+      try {
+        skills = discoverAssistantSkillsWithContent(this.workbench, emptyOpts, pid, getRoot(p), 'custom', null)
+          .map(s => s.id)
+      } catch {
+        skills = []
+      }
+      return {
+        id: pid,
+        name: String(p.name ?? pid),
+        discoveredSkills: skills,
+      }
+    })
+    const globalSkills = discoverAssistantSkillsWithContent(
+      this.workbench,
+      { ...emptyOpts, includeGlobalSkills: true },
+      null,
+      null,
+      'custom',
+      null,
+    ).map(s => s.id)
+
+    return {
+      scope: 'overview',
+      profiles: PROFILE_METADATA,
+      runtimes: runtimes.hosts,
+      defaultRuntime: runtimes.defaultRuntime,
+      assistants: activeAssistants.map(serializeAssistant),
+      channels: activeChannels.map(serializeChannel),
+      folders: catalog.folders.map(f => ({ id: String(f.id), name: String(f.name ?? f.id) })),
+      projects: projectsSummary,
+      globalSkills,
+    }
+  }
+
+  private scanOperationSecrets(op: SetupOperation, idx: number): void {
+    const fields: Array<[string, string | undefined]> = []
+    if (op.kind === 'create_assistant' || op.kind === 'update_assistant') {
+      fields.push(['name', op.name], ['title', op.title], ['instruction', op.instruction])
+      if (op.kind === 'create_assistant' && op.suggestedPrompts) {
+        op.suggestedPrompts.forEach((p, i) => fields.push([`suggestedPrompts[${i}]`, p]))
+      }
+    } else if (op.kind === 'create_channel' || op.kind === 'update_channel') {
+      fields.push(['name', op.name], ['title', op.title], ['purpose', op.purpose], ['expectedDelivery', op.expectedDelivery], ['instruction', op.instruction])
+      if (op.memberDuties) {
+        for (const [k, v] of Object.entries(op.memberDuties)) fields.push([`memberDuties.${k}`, v])
+      }
+    } else if (op.kind === 'create_folder') {
+      fields.push(['name', op.name])
+    }
+    for (const [fieldName, value] of fields) {
+      if (!value) continue
+      try {
+        assertNoMemorySecrets(`setup-proposal-op-${idx + 1}-${fieldName}`, value)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '检测到敏感凭据'
+        throw new WorkbenchError('FORBIDDEN', `子操作 #${idx + 1}（${fieldName}）触发敏感凭据拦截：${msg}`, 403)
+      }
+    }
+  }
+
+  /**
+   * FR-02.4 & FR-03.2: Deterministic server-side dry-run validation, auto-avatar pre-selection,
+   * risk warning classification, and target revision snapshot.
+   * Does NOT reject on in-flight rounds during dry-run (so self-edit & first-run shaping succeed!).
+   */
+  async dryRunProposal(
+    rawInput: unknown,
+    options: {
+      actor?: SetupActorContext
+      shapingOnlyAssistantId?: string | null
+    } = {},
+  ): Promise<{
+    summary: string
+    operations: SetupOperation[]
+    riskWarnings: string[]
+    requiresRiskAck: boolean
+    advisoryNotes: string[]
+    inFlightNotice: string | null
+    targetRevisions: Record<string, number>
+  }> {
+    if (options.actor?.delegatedBy) {
+      throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止提交配置变更提案。', 403)
+    }
+    // Check explicitly for forbidden operation kinds before Zod parse to give crystal-clear model feedback
+    if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
+      const rawOps = (rawInput as Record<string, unknown>).operations
+      if (Array.isArray(rawOps)) {
+        for (let i = 0; i < rawOps.length; i += 1) {
+          const op = rawOps[i]
+          const kind = op && typeof op === 'object' ? String((op as Record<string, unknown>).kind ?? '') : ''
+          if (FORBIDDEN_OP_KINDS.has(kind)) {
+            throw new WorkbenchError(
+              'FORBIDDEN',
+              `子操作 #${i + 1} 请求了禁止操作「${kind}」：对话配置提案严禁归档、永久删除、清空记忆、安装外部技能、签发 Mandate 或授予本轮编辑权。`,
+              403,
+            )
+          }
+        }
+      }
+    }
+
+    const parsed = proposeBotSetupInputSchema.safeParse(rawInput)
+    if (!parsed.success) {
+      const first = parsed.error.issues[0]
+      throw new WorkbenchError('INVALID_INPUT', `配置提案干跑校验未通过：${first?.path.join('.') || 'input'} - ${first?.message || '格式无效'}`, 400)
+    }
+
+    const { summary, operations } = parsed.data
+    assertNoMemorySecrets('setup-proposal-summary', summary)
+
+    // FR-04.2: First-run shaping strict scope enforcement
+    if (options.shapingOnlyAssistantId) {
+      if (operations.length !== 1 || operations[0]!.kind !== 'update_assistant' || operations[0]!.assistantId !== options.shapingOnlyAssistantId) {
+        throw new WorkbenchError(
+          'FORBIDDEN',
+          '显式首轮任务塑形仅允许提交 1 项修改当前助手自身的提案（仅限角色指令、称号与推荐已发现技能），严禁改动其他对象或放宽权限/目录。',
+          403,
+        )
+      }
+      const op = operations[0]!
+      if (op.permission !== undefined || (op.projectFolders && op.projectFolders.length > 0) || op.folderId !== undefined || op.folderName !== undefined || op.runtime !== undefined || op.name !== undefined || op.profile !== undefined) {
+        throw new WorkbenchError(
+          'FORBIDDEN',
+          '显式首轮塑形固化提案仅允许填写角色指令（instruction）、称号（title）与推荐技能（enableSkills），严禁顺带修改权限、工程目录、宿主或文件夹。',
+          403,
+        )
+      }
+    }
+
+    const catalog = this.loadCatalog()
+    const visibleProjects = new Map(this.listVisibleProjects(options.actor?.allowedProjectIds).map(p => [String(p.id), p]))
+    const discoveredSkills = this.discoverVisibleSkillsMap(options.actor?.allowedProjectIds)
+    const runtimes = await this.probeAvailableRuntimes()
+    const runtimeByHost = new Map(runtimes.hosts.map(h => [h.host, h]))
+
+    const activeAssistantNames = new Set(
+      catalog.assistants.filter(a => a.archived !== true).map(a => String(asObject(a.settings).name ?? '').trim().toLowerCase()),
+    )
+    const activeChannelNames = new Set(
+      catalog.channels.filter(c => c.archived !== true).map(c => String(asObject(c.settings).name ?? '').trim().toLowerCase()),
+    )
+    const activeFolderNames = new Set(
+      catalog.folders.map(f => String(f.name ?? '').trim().toLowerCase()),
+    )
+    const activeAssistantById = new Map(catalog.assistants.filter(a => a.archived !== true).map(a => [String(a.id), a]))
+    const activeChannelById = new Map(catalog.channels.filter(c => c.archived !== true).map(c => [String(c.id), c]))
+    const activeFolderById = new Map(catalog.folders.map(f => [String(f.id), f]))
+
+    const batchCreatedAssistants = new Map<string, { name: string, opIndex: number }>()
+    const batchCreatedFolders = new Map<string, { name: string, opIndex: number }>()
+    const occupiedAvatars = [...this.occupiedAvatars(catalog)]
+
+    const normalizedOps: SetupOperation[] = []
+    const riskWarnings: string[] = []
+    const advisoryNotes: string[] = []
+    const inFlightTargets: string[] = []
+    const targetRevisions: Record<string, number> = {}
+
+    const validateRuntime = (rt: { host: 'pi' | 'dsh', model: { provider: string, id: string } | null, thinkingLevel?: string } | undefined, idx: number) => {
+      const effective = rt ?? runtimes.defaultRuntime
+      const hostInfo = runtimeByHost.get(effective.host)
+      if (!hostInfo) {
+        throw new WorkbenchError('INVALID_INPUT', `子操作 #${idx + 1}：不支持的宿主「${effective.host}」，合法候选：pi、dsh。`, 400)
+      }
+      if (!hostInfo.available) {
+        advisoryNotes.push(`子操作 #${idx + 1} 所选宿主「${effective.host}」当前尚未登录或未就绪（仍可先保存配置，待宿主就绪后再使用）。`)
+        return effective
+      }
+      if (effective.model) {
+        const matched = hostInfo.models.find(m => m.provider === effective.model!.provider && m.id === effective.model!.id)
+        if (!matched) {
+          const sample = hostInfo.models.slice(0, 6).map(m => `${m.provider}/${m.id}`).join('、')
+          throw new WorkbenchError(
+            'INVALID_INPUT',
+            `子操作 #${idx + 1}：宿主 ${effective.host} 不提供模型 ${effective.model.provider}/${effective.model.id}。合法候选：${sample || '留空继承默认模型'}。`,
+            400,
+          )
+        }
+      }
+      return effective
+    }
+
+    const validateSkills = (skillRefs: readonly string[], idx: number): string[] => {
+      const resolved: string[] = []
+      for (const ref of skillRefs) {
+        const byId = discoveredSkills.get(ref)
+        const byName = byId ?? [...discoveredSkills.values()].find(s => s.name === ref)
+        if (!byName) {
+          const sample = [...discoveredSkills.values()].slice(0, 8).map(s => s.id).join('、')
+          throw new WorkbenchError(
+            'INVALID_INPUT',
+            `子操作 #${idx + 1}：未发现技能「${ref}」（严禁引用未发现或外部技能）。当前已发现候选：${sample || '暂无'}。`,
+            400,
+          )
+        }
+        resolved.push(byName.id)
+      }
+      return [...new Set(resolved)]
+    }
+
+    const validateProjectFolders = (rules: Array<{ projectId: string, mode: 'default' | 'selected' | 'blocked', directories: string[] }>, idx: number) => {
+      for (const rule of rules) {
+        const project = visibleProjects.get(rule.projectId)
+        if (!project) {
+          throw new WorkbenchError('FORBIDDEN', `子操作 #${idx + 1}：工程「${rule.projectId}」不存在、已停用或当前账号无 view 权。`, 403)
+        }
+        if (rule.mode === 'selected') {
+          const rootPath = getRoot(project)
+          for (const dir of rule.directories) {
+            const clean = dir.trim().replace(/^\/+|\/+$/g, '')
+            const segs = clean.split('/')
+            if (!clean || clean.includes('\\') || clean.includes('\0') || segs.some(s => !s || s === '.' || s === '..' || isProtectedFileName(s))) {
+              throw new WorkbenchError('UNSAFE_PATH', `子操作 #${idx + 1}：工程目录路径不安全或属于受保护路径：${dir}`, 400)
+            }
+            const abs = join(rootPath, clean)
+            if (!existsSync(abs) || !lstatSync(abs).isDirectory()) {
+              throw new WorkbenchError('INVALID_INPUT', `子操作 #${idx + 1}：工程 ${rule.projectId} 中不存在目录「${clean}」。`, 400)
+            }
+          }
+        }
+      }
+    }
+
+    const validateFolderRef = (folderId: string | null | undefined, folderName: string | undefined, idx: number) => {
+      if (folderId !== undefined && folderId !== null) {
+        if (!activeFolderById.has(folderId)) {
+          throw new WorkbenchError('INVALID_INPUT', `子操作 #${idx + 1}：引用的文件夹 ID「${folderId}」不存在。`, 400)
+        }
+      }
+      if (folderName !== undefined) {
+        if (!batchCreatedFolders.has(folderName.toLowerCase())) {
+          throw new WorkbenchError('INVALID_INPUT', `子操作 #${idx + 1}：按名引用的新文件夹「${folderName}」必须在同批次前序 create_folder 中先创建（已有文件夹请改用稳定 folderId）。`, 400)
+        }
+      }
+    }
+
+    for (let i = 0; i < operations.length; i += 1) {
+      const op = operations[i]!
+      this.scanOperationSecrets(op, i)
+
+      if (op.kind === 'create_folder') {
+        const lower = op.name.toLowerCase()
+        if (activeFolderNames.has(lower) || batchCreatedFolders.has(lower)) {
+          throw new WorkbenchError('CONFLICT', `子操作 #${i + 1}：文件夹名称「${op.name}」与现有在用文件夹或同批次新建文件夹重名，请更换名称。`, 409)
+        }
+        batchCreatedFolders.set(lower, { name: op.name, opIndex: i })
+        normalizedOps.push(op)
+        continue
+      }
+
+      if (op.kind === 'create_assistant') {
+        const lower = op.name.toLowerCase()
+        if (activeAssistantNames.has(lower) || batchCreatedAssistants.has(lower)) {
+          throw new WorkbenchError('CONFLICT', `子操作 #${i + 1}：助手名称「${op.name}」与在用助手或同批次新建助手重名，请使用唯一名称。`, 409)
+        }
+        const effectiveRuntime = validateRuntime(op.runtime, i)
+        const resolvedSkills = validateSkills(op.skills, i)
+        validateProjectFolders(op.projectFolders, i)
+        validateFolderRef(op.folderId, op.folderName, i)
+
+        // FR-02.4: Auto-select deduplicated avatar (degrades cleanly when all 48 occupied)
+        const chosenAvatar = op.avatar && isBotAvatar(op.avatar)
+          ? op.avatar
+          : chooseBotAvatar(occupiedAvatars, `proposal:${op.name}:${i}`)
+        occupiedAvatars.push(chosenAvatar)
+
+        if (op.permission === 'requestEdit') {
+          riskWarnings.push(`新建助手「${op.name}」请求将工程权限上限设为「可申请本轮编辑（requestEdit）」。`)
+        }
+        if (op.projectFolders.length > 0) {
+          riskWarnings.push(`新建助手「${op.name}」预设了 ${op.projectFolders.length} 项工程目录范围（落盘时将统一保持「待核对关闭」，需人工在规则→文件夹核对后手动启用）。`)
+        }
+        batchCreatedAssistants.set(lower, { name: op.name, opIndex: i })
+        normalizedOps.push({
+          ...op,
+          avatar: chosenAvatar,
+          runtime: effectiveRuntime,
+          skills: resolvedSkills,
+        })
+        continue
+      }
+
+      if (op.kind === 'update_assistant') {
+        const existing = activeAssistantById.get(op.assistantId)
+        if (!existing) {
+          throw new WorkbenchError('NOT_FOUND', `子操作 #${i + 1}：目标在用助手 ID「${op.assistantId}」不存在或已归档。`, 404)
+        }
+        const existingSettings = asObject(existing.settings)
+        const existingName = String(existingSettings.name ?? op.assistantId)
+        const existingOpts = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, op.assistantId))
+        targetRevisions[`assistant:${op.assistantId}`] = Number(existing.version ?? 0)
+        targetRevisions[`assistantOptions:${op.assistantId}`] = existingOpts.revision
+
+        if (op.name && op.name.trim().toLowerCase() !== existingName.trim().toLowerCase()) {
+          const lower = op.name.trim().toLowerCase()
+          if (activeAssistantNames.has(lower) || batchCreatedAssistants.has(lower)) {
+            throw new WorkbenchError('CONFLICT', `子操作 #${i + 1}：改名目标「${op.name}」与其他在用助手重名。`, 409)
+          }
+        }
+        const effectiveRuntime = op.runtime ? validateRuntime(op.runtime, i) : undefined
+        const resolvedEnableSkills = op.enableSkills ? validateSkills(op.enableSkills, i) : undefined
+        if (op.projectFolders) validateProjectFolders(op.projectFolders, i)
+        validateFolderRef(op.folderId, op.folderName, i)
+
+        // Risk warnings (pure tightening / pure rename / pure avatar / pure folder move do NOT trigger!)
+        if (op.permission === 'requestEdit' && existingOpts.permission !== 'requestEdit') {
+          riskWarnings.push(`助手「${existingName}」权限上限将从「仅只读」放宽为「可申请本轮编辑（requestEdit）」。`)
+        }
+        if (op.projectFolders && op.projectFolders.length > 0) {
+          for (const rule of op.projectFolders) {
+            const prev = existingOpts.folders[rule.projectId]
+            const isRelaxing = !prev
+              || (prev.mode === 'blocked' && rule.mode !== 'blocked')
+              || (prev.mode === 'selected' && rule.mode === 'default')
+              || (rule.mode === 'selected' && rule.directories.some(d => !prev.directories[d]))
+            if (isRelaxing) {
+              riskWarnings.push(`助手「${existingName}」将新增或放宽工程 ${rule.projectId} 的目录范围（落盘时统一保持「待核对关闭」，须人工核对启用）。`)
+            }
+          }
+        }
+        if (op.instruction !== undefined && op.instruction !== String(existingSettings.instruction ?? '')) {
+          riskWarnings.push(`将修改已有助手「${existingName}」的角色指令（修改前自动留存配置历史快照）。`)
+        }
+        if (op.profile !== undefined && op.profile !== String(existingSettings.profile ?? 'custom')) {
+          riskWarnings.push(`将切换已有助手「${existingName}」的 Profile（${String(existingSettings.profile ?? 'custom')} → ${op.profile}）。`)
+        }
+        if (resolvedEnableSkills && resolvedEnableSkills.some(sid => !existingOpts.skills[sid]?.enabled)) {
+          riskWarnings.push(`将为已有助手「${existingName}」新启用技能：${resolvedEnableSkills.join('、')}。`)
+        }
+        if (this.inFlightChecker?.hasAssistantInFlight(op.assistantId)) {
+          inFlightTargets.push(`助手「${existingName}」`)
+        }
+        normalizedOps.push({
+          ...op,
+          ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
+          ...(resolvedEnableSkills ? { enableSkills: resolvedEnableSkills } : {}),
+        })
+        continue
+      }
+
+      if (op.kind === 'create_channel') {
+        const lower = op.name.toLowerCase()
+        if (activeChannelNames.has(lower) || batchCreatedChannelsCheck(normalizedOps, lower)) {
+          throw new WorkbenchError('CONFLICT', `子操作 #${i + 1}：频道名称「${op.name}」与在用频道或同批次新建频道重名。`, 409)
+        }
+        validateFolderRef(op.folderId, op.folderName, i)
+        const resolvedMemberKeys = new Set<string>()
+        for (const mid of op.memberIds) {
+          if (!activeAssistantById.has(mid)) {
+            throw new WorkbenchError('INVALID_INPUT', `子操作 #${i + 1}：频道成员助手 ID「${mid}」不存在或已归档。`, 400)
+          }
+          resolvedMemberKeys.add(`id:${mid}`)
+        }
+        for (const mName of op.memberNames) {
+          const hit = batchCreatedAssistants.get(mName.toLowerCase())
+          if (!hit) {
+            throw new WorkbenchError('INVALID_INPUT', `子操作 #${i + 1}：按名引用的新助手「${mName}」必须在同批次前序 create_assistant 中先创建（已有助手请使用稳定 memberIds）。`, 400)
+          }
+          resolvedMemberKeys.add(`name:${hit.name.toLowerCase()}`)
+        }
+        if (resolvedMemberKeys.size === 0) {
+          throw new WorkbenchError('INVALID_INPUT', `子操作 #${i + 1}：新建频道「${op.name}」必须至少包含 1 位成员助手。`, 400)
+        }
+        let defaultKey: string | null = null
+        if (op.defaultAssistantId) defaultKey = `id:${op.defaultAssistantId}`
+        else if (op.defaultAssistantName) defaultKey = `name:${op.defaultAssistantName.toLowerCase()}`
+        else defaultKey = [...resolvedMemberKeys][0]!
+
+        if (!resolvedMemberKeys.has(defaultKey)) {
+          throw new WorkbenchError('INVALID_INPUT', `子操作 #${i + 1}：频道「${op.name}」的默认接手助手必须属于频道成员列表。`, 400)
+        }
+        normalizedOps.push({
+          ...op,
+          ...(op.defaultAssistantId || op.defaultAssistantName
+            ? {}
+            : op.memberIds[0]
+              ? { defaultAssistantId: op.memberIds[0] }
+              : { defaultAssistantName: op.memberNames[0] }),
+        })
+        continue
+      }
+
+      if (op.kind === 'update_channel') {
+        const existing = activeChannelById.get(op.channelId)
+        if (!existing) {
+          throw new WorkbenchError('NOT_FOUND', `子操作 #${i + 1}：目标在用频道 ID「${op.channelId}」不存在或已归档。`, 404)
+        }
+        const existingSettings = asObject(existing.settings)
+        const existingName = String(existingSettings.name ?? op.channelId)
+        targetRevisions[`channel:${op.channelId}`] = Number(existing.version ?? 0)
+        validateFolderRef(op.folderId, op.folderName, i)
+
+        const currentMembers = Array.isArray(existingSettings.memberIds) ? existingSettings.memberIds.map(String) : []
+        const removedSet = new Set(op.removeMemberIds ?? [])
+        const nextMemberKeys = new Set<string>(currentMembers.filter(m => !removedSet.has(m)).map(m => `id:${m}`))
+        for (const mid of op.addMemberIds ?? []) {
+          if (!activeAssistantById.has(mid)) {
+            throw new WorkbenchError('INVALID_INPUT', `子操作 #${i + 1}：新增频道成员 ID「${mid}」不存在或已归档。`, 400)
+          }
+          nextMemberKeys.add(`id:${mid}`)
+        }
+        for (const mName of op.addMemberNames ?? []) {
+          const hit = batchCreatedAssistants.get(mName.toLowerCase())
+          if (!hit) {
+            throw new WorkbenchError('INVALID_INPUT', `子操作 #${i + 1}：按名引用的新成员「${mName}」未在同批前序创建。`, 400)
+          }
+          nextMemberKeys.add(`name:${hit.name.toLowerCase()}`)
+        }
+        if (nextMemberKeys.size === 0) {
+          throw new WorkbenchError('INVALID_INPUT', `子操作 #${i + 1}：频道「${existingName}」修改后至少须保留 1 位在用成员。`, 400)
+        }
+        const nextDefaultKey = op.defaultAssistantId
+          ? `id:${op.defaultAssistantId}`
+          : op.defaultAssistantName
+            ? `name:${op.defaultAssistantName.toLowerCase()}`
+            : `id:${String(existingSettings.defaultAssistantId ?? '')}`
+        if (!nextMemberKeys.has(nextDefaultKey)) {
+          throw new WorkbenchError('INVALID_INPUT', `子操作 #${i + 1}：频道「${existingName}」修改后的默认助手不在有效成员中，请同步指定新默认助手。`, 400)
+        }
+
+        if ((op.removeMemberIds?.length ?? 0) > 0 && op.removeMemberIds!.some(id => currentMembers.includes(id))) {
+          riskWarnings.push(`将从频道「${existingName}」移除成员，受影响草稿的 @点名与待发送编辑授权将作废。`)
+        }
+        if (
+          (op.defaultAssistantId && op.defaultAssistantId !== String(existingSettings.defaultAssistantId ?? ''))
+          || Boolean(op.defaultAssistantName)
+        ) {
+          riskWarnings.push(`将更换频道「${existingName}」的默认接手助手。`)
+        }
+        if (op.instruction !== undefined && op.instruction !== String(existingSettings.instruction ?? '')) {
+          riskWarnings.push(`将改写频道「${existingName}」的频道指令（修改前自动留存配置历史快照）。`)
+        }
+        if (this.inFlightChecker?.hasChannelInFlight(op.channelId)) {
+          inFlightTargets.push(`频道「${existingName}」`)
+        }
+        normalizedOps.push(op)
+      }
+    }
+
+    return {
+      summary,
+      operations: normalizedOps,
+      riskWarnings,
+      requiresRiskAck: riskWarnings.length > 0,
+      advisoryNotes,
+      inFlightNotice: inFlightTargets.length
+        ? `${[...new Set(inFlightTargets)].join('、')}当前存在在途轮次，需待其结束后方可点击应用。`
+        : null,
+      targetRevisions,
+    }
+  }
+
+  /** Persist a dry-run validated setup proposal inside a conversation round (`FR-02.4`). */
+  async createProposal(
+    params: {
+      conversationId: string
+      jobId: string
+      sessionKind: 'setup_guide' | 'conversation'
+      rawInput: unknown
+      actor?: SetupActorContext
+      shapingOnlyAssistantId?: string | null
+    },
+  ): Promise<StoredBotSetupProposal> {
+    const dryRun = await this.dryRunProposal(params.rawInput, {
+      actor: params.actor,
+      shapingOnlyAssistantId: params.shapingOnlyAssistantId,
+    })
+    const now = new Date().toISOString()
+    const proposal: StoredBotSetupProposal = {
+      id: newId(),
+      conversationId: params.conversationId,
+      jobId: params.jobId,
+      sessionKind: params.sessionKind,
+      status: 'pending',
+      summary: dryRun.summary,
+      operations: dryRun.operations,
+      riskWarnings: dryRun.riskWarnings,
+      requiresRiskAck: dryRun.requiresRiskAck,
+      advisoryNotes: dryRun.advisoryNotes,
+      inFlightNotice: dryRun.inFlightNotice,
+      targetRevisions: dryRun.targetRevisions,
+      staleReasons: [],
+      staleUnrecoverable: false,
+      appliedIdempotencyKey: null,
+      appliedAt: null,
+      appliedEntities: [],
+      requireNewChatHint: false,
+      dismissFeedback: null,
+      dismissedAt: null,
+      receiptSyncState: 'none',
+      receiptId: null,
+      createdAt: now,
+      updatedAt: now,
+    }
+    this.store.saveExtension(BOT_SETUP_PROPOSAL_KIND, proposal.id, proposal as unknown as ModelRow)
+    this.onChanged?.()
+    return proposal
+  }
+
+  listProposalsForConversation(conversationId: string): StoredBotSetupProposal[] {
+    const catalog = this.loadCatalog()
+    const assistantById = new Map(catalog.assistants.map(a => [String(a.id), a]))
+    const channelById = new Map(catalog.channels.map(c => [String(c.id), c]))
+    return this.store.extensionRows(BOT_SETUP_PROPOSAL_KIND)
+      .map(asProposal)
+      .filter((p): p is StoredBotSetupProposal => p !== null && p.conversationId === conversationId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map(p => ({
+        ...p,
+        // FR-03.3: Annotate applied objects if later archived or deleted without ever reopening creation
+        appliedEntities: p.appliedEntities.map(ent => {
+          if (ent.kind === 'assistant') {
+            const cur = assistantById.get(ent.id)
+            const lifecycleState = !cur ? 'deleted' : cur.archived === true ? 'archived' : 'active'
+            return { ...ent, lifecycleState } as AppliedSetupEntity & { lifecycleState: string }
+          }
+          if (ent.kind === 'channel') {
+            const cur = channelById.get(ent.id)
+            const lifecycleState = !cur ? 'deleted' : cur.archived === true ? 'archived' : 'active'
+            return { ...ent, lifecycleState } as AppliedSetupEntity & { lifecycleState: string }
+          }
+          return ent
+        }),
+      }))
+  }
+
+  listReceiptsForConversation(conversationId: string): StoredBotSetupReceipt[] {
+    return this.store.extensionRows(BOT_SETUP_RECEIPT_KIND)
+      .map(asReceipt)
+      .filter((r): r is StoredBotSetupReceipt => r !== null && r.conversationId === conversationId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  }
+
+  getProposal(proposalId: string): StoredBotSetupProposal {
+    const p = asProposal(this.store.extensionById(BOT_SETUP_PROPOSAL_KIND, opaqueId.parse(proposalId)))
+    if (!p) throw new WorkbenchError('NOT_FOUND', '找不到指定的配置提案卡。', 404)
+    return p
+  }
+
+  /**
+   * FR-03.3: Dual-path atomic apply (Path A one-click & Path B tweaked form/drawer) sharing `proposalId` & `idempotencyKey`.
+   * Enforces TOCTOU revision re-check, 5-state in-flight conflict check, preset folder review guardrail,
+   * grant invalidation, config snapshot append, and ZERO automatic model execution.
+   */
+  async applyProposal(
+    proposalId: string,
+    body: unknown,
+    actor: SetupActorContext = {},
+  ): Promise<{
+    proposal: StoredBotSetupProposal
+    appliedEntities: AppliedSetupEntity[]
+    idempotentReplay: boolean
+    requireNewChatHint: boolean
+  }> {
+    if (actor.delegatedBy || actor.dshReadOnly) {
+      throw new WorkbenchError('FORBIDDEN', '当前入口或受托账号禁止应用配置提案卡。', 403)
+    }
+    const input = z.object({
+      idempotencyKey: z.string().trim().min(1).max(128).optional(),
+      riskAcknowledged: z.boolean().optional().default(false),
+      operationsOverride: z.array(setupOperationSchema).max(MAX_PROPOSAL_OPS).optional(),
+    }).parse(body ?? {})
+
+    const proposal = this.getProposal(proposalId)
+    const idempotencyKey = input.idempotencyKey ?? `apply_${proposal.id}`
+
+    if (proposal.status === 'applied') {
+      if (proposal.appliedIdempotencyKey && proposal.appliedIdempotencyKey === idempotencyKey && !input.operationsOverride) {
+        return {
+          proposal,
+          appliedEntities: proposal.appliedEntities,
+          idempotentReplay: true,
+          requireNewChatHint: proposal.requireNewChatHint,
+        }
+      }
+      throw new WorkbenchError(
+        'CONFLICT',
+        '该配置提案已由其他端或先前请求应用，请查看已落盘对象（绝不重复创建）。',
+        409,
+        { status: 'applied', proposalId: proposal.id },
+      )
+    }
+    if (proposal.status === 'dismissed') {
+      throw new WorkbenchError('CONFLICT', '该配置提案已「暂不采用」或作废，不可再应用。', 409)
+    }
+    if (input.operationsOverride && input.operationsOverride.length === 0) {
+      throw new WorkbenchError('INVALID_INPUT', '请至少保留 1 项配置子操作，或改用「暂不采用」。', 400)
+    }
+    if (proposal.status === 'stale' && proposal.staleUnrecoverable && !input.operationsOverride) {
+      throw new WorkbenchError('CONFLICT', '该提案唯一目标已被归档或删除，无法修复应用，请点击「暂不采用」关闭卡片。', 409)
+    }
+
+    const effectiveOperations = input.operationsOverride ?? proposal.operations
+
+    // TOCTOU revision & existence re-check BEFORE applying (only when applying original ops or unmodified target refs)
+    const catalog = this.loadCatalog()
+    const staleReasons: string[] = []
+    let unrecoverable = false
+    for (let i = 0; i < effectiveOperations.length; i += 1) {
+      const op = effectiveOperations[i]!
+      if (op.kind === 'update_assistant') {
+        const cur = catalog.assistants.find(a => String(a.id) === op.assistantId)
+        if (!cur || cur.archived === true) {
+          staleReasons.push(`子操作 #${i + 1}：目标助手「${op.assistantId}」已被归档或删除。`)
+          if (effectiveOperations.length === 1) unrecoverable = true
+        } else if (!input.operationsOverride) {
+          const expectedVer = proposal.targetRevisions[`assistant:${op.assistantId}`]
+          const expectedOptsRev = proposal.targetRevisions[`assistantOptions:${op.assistantId}`]
+          const curOpts = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, op.assistantId))
+          if (expectedVer !== undefined && Number(cur.version ?? 0) !== expectedVer) {
+            staleReasons.push(`子操作 #${i + 1}：助手「${String(asObject(cur.settings).name ?? op.assistantId)}」配置已被修改（修订冲突）。`)
+          } else if (expectedOptsRev !== undefined && curOpts.revision !== expectedOptsRev) {
+            staleReasons.push(`子操作 #${i + 1}：助手「${String(asObject(cur.settings).name ?? op.assistantId)}」权限/技能/目录设置已被修改。`)
+          }
+        }
+      } else if (op.kind === 'update_channel') {
+        const cur = catalog.channels.find(c => String(c.id) === op.channelId)
+        if (!cur || cur.archived === true) {
+          staleReasons.push(`子操作 #${i + 1}：目标频道「${op.channelId}」已被归档或删除。`)
+          if (effectiveOperations.length === 1) unrecoverable = true
+        } else if (!input.operationsOverride) {
+          const expectedVer = proposal.targetRevisions[`channel:${op.channelId}`]
+          if (expectedVer !== undefined && Number(cur.version ?? 0) !== expectedVer) {
+            staleReasons.push(`子操作 #${i + 1}：频道「${String(asObject(cur.settings).name ?? op.channelId)}」配置已被修改（修订冲突）。`)
+          }
+        }
+      }
+    }
+
+    if (staleReasons.length > 0) {
+      const staleUpdated: StoredBotSetupProposal = {
+        ...proposal,
+        status: 'stale',
+        staleReasons,
+        staleUnrecoverable: unrecoverable,
+        updatedAt: new Date().toISOString(),
+      }
+      this.store.saveExtension(BOT_SETUP_PROPOSAL_KIND, proposal.id, staleUpdated as unknown as ModelRow)
+      this.onChanged?.()
+      throw new WorkbenchError('CONCURRENT_CHANGE', `提案已过期需微调：${staleReasons.join('；')}`, 409)
+    }
+
+    // Re-run full dry-run validation on effectiveOperations (TOCTOU names, folders, projects, skills, secrets)
+    let dryRun: Awaited<ReturnType<BotConversationalSetupService['dryRunProposal']>>
+    try {
+      dryRun = await this.dryRunProposal(
+        { summary: proposal.summary, operations: effectiveOperations },
+        { actor },
+      )
+    } catch (err) {
+      if (err instanceof WorkbenchError && (err.status === 409 || err.status === 404 || err.status === 403 || err.status === 400)) {
+        // Only flip to stale if this was not a pure validation mistake inside user's tweak drawer, or if dependency vanished
+        if (!input.operationsOverride) {
+          const staleUpdated: StoredBotSetupProposal = {
+            ...proposal,
+            status: 'stale',
+            staleReasons: [err.message],
+            staleUnrecoverable: false,
+            updatedAt: new Date().toISOString(),
+          }
+          this.store.saveExtension(BOT_SETUP_PROPOSAL_KIND, proposal.id, staleUpdated as unknown as ModelRow)
+          this.onChanged?.()
+        }
+      }
+      throw err
+    }
+
+    if (dryRun.requiresRiskAck && !input.riskAcknowledged) {
+      throw new WorkbenchError(
+        'CONFLICT',
+        '该提案包含敏感权限、工程目录或指令/成员变更，须先勾选「我已核对以上权限/范围变更风险」后方可应用。',
+        409,
+      )
+    }
+
+    // Precise 5-state in-flight round check (FR-03.3)
+    for (const op of dryRun.operations) {
+      if (op.kind === 'update_assistant') {
+        const isPureAvatarOnly = Boolean(op.avatar)
+          && op.name === undefined && op.title === undefined && op.profile === undefined
+          && op.instruction === undefined && op.runtime === undefined
+          && op.enableSkills === undefined && op.disableSkills === undefined
+          && op.permission === undefined && op.projectFolders === undefined
+          && op.folderId === undefined && op.folderName === undefined
+        if (!isPureAvatarOnly && this.inFlightChecker?.hasAssistantInFlight(op.assistantId)) {
+          throw new WorkbenchError(
+            'CONFLICT',
+            `目标助手（${op.assistantId}）当前在单聊、频道或工程交付中存在未终态在途轮次，请待其结束后再应用提案。`,
+            409,
+          )
+        }
+      } else if (op.kind === 'update_channel') {
+        // Only channel's own conversations block channel update (NOT member busy in another solo chat!)
+        if (this.inFlightChecker?.hasChannelInFlight(op.channelId)) {
+          throw new WorkbenchError(
+            'CONFLICT',
+            `目标频道（${op.channelId}）当前存在未终态在途轮次，请待本轮结束后再应用提案。`,
+            409,
+          )
+        }
+      }
+    }
+
+    const now = new Date().toISOString()
+    const records: Array<{ kind: string, id: string, payload: ModelRow | null }> = []
+    const createdFolderIdsByName = new Map<string, string>()
+    const createdAssistantIdsByName = new Map<string, string>()
+    const discoveredSkills = this.discoverVisibleSkillsMap(actor.allowedProjectIds)
+    const appliedEntities: AppliedSetupEntity[] = []
+    const affectedAssistantIds = new Set<string>()
+    const channelMemberUpdates = new Map<string, { removed: Set<string>, defaultChanged: boolean }>()
+    let requireNewChatHint = false
+
+    const resolveFolderId = (folderId?: string | null, folderName?: string): string | null | undefined => {
+      if (folderName !== undefined) return createdFolderIdsByName.get(folderName.toLowerCase()) ?? null
+      return folderId
+    }
+
+    const resolveBatchAssistantId = (id?: string, name?: string): string => {
+      if (id) return id
+      if (name) {
+        const hit = createdAssistantIdsByName.get(name.toLowerCase())
+        if (hit) return hit
+      }
+      throw new WorkbenchError('INVALID_INPUT', '无法解析通道或成员助手引用。')
+    }
+
+    for (let i = 0; i < dryRun.operations.length; i += 1) {
+      const op = dryRun.operations[i]!
+      if (op.kind === 'create_folder') {
+        const fid = newId()
+        catalog.folders.push({ id: fid, name: op.name, collapsed: false })
+        createdFolderIdsByName.set(op.name.toLowerCase(), fid)
+        appliedEntities.push({ opIndex: i, kind: 'folder', action: 'created', id: fid, name: op.name, conversationId: null })
+        continue
+      }
+
+      if (op.kind === 'create_assistant') {
+        const aid = newId()
+        const fid = resolveFolderId(op.folderId, op.folderName) ?? null
+        const rt = op.runtime ?? { host: 'pi', model: null }
+        const conv = freshConversation(aid, '新会话', rt)
+        const convId = String(conv.id)
+        if (op.suggestedPrompts && op.suggestedPrompts.length > 0) {
+          conv.suggestedPrompts = op.suggestedPrompts
+        }
+        records.push({ kind: BOT_CONVERSATION_KIND, id: convId, payload: conv })
+
+        const skillsRecord: Record<string, { fingerprint: string, enabled: boolean }> = {}
+        let needsGlobalSkills = false
+        for (const sid of op.skills ?? []) {
+          const meta = discoveredSkills.get(sid)
+          if (meta) {
+            skillsRecord[meta.id] = { fingerprint: meta.fingerprint, enabled: true }
+            if (meta.source === 'user') needsGlobalSkills = true
+          }
+        }
+        // FR-03.2 / FR-25 Guardrail: ALL project folders preset via conversational proposal MUST land as review=true (待核对关闭)!
+        const foldersRecord: Record<string, { mode: 'default' | 'selected' | 'blocked', directories: Record<string, unknown>, review: boolean }> = {}
+        for (const rule of op.projectFolders ?? []) {
+          const dirs: Record<string, unknown> = {}
+          if (rule.mode === 'selected') {
+            for (const d of rule.directories) dirs[d.trim().replace(/^\/+|\/+$/g, '')] = true
+          }
+          foldersRecord[rule.projectId] = {
+            mode: rule.mode,
+            directories: dirs,
+            review: true,
+          }
+        }
+        records.push({
+          kind: BOT_OPTIONS_KIND,
+          id: aid,
+          payload: {
+            revision: 0,
+            memoryEnabled: true,
+            memories: [],
+            permission: op.permission ?? 'readOnly',
+            includeGlobalSkills: needsGlobalSkills,
+            skills: skillsRecord,
+            folders: foldersRecord,
+          },
+        })
+        catalog.assistants.push({
+          id: aid,
+          version: 0,
+          folderId: fid,
+          settings: {
+            name: op.name,
+            title: op.title ?? '',
+            profile: op.profile ?? 'custom',
+            avatar: op.avatar,
+            instruction: op.instruction ?? '',
+            runtime: rt,
+          },
+          archived: false,
+          ...(op.suggestedPrompts?.length ? { suggestedPrompts: op.suggestedPrompts } : {}),
+        })
+        createdAssistantIdsByName.set(op.name.toLowerCase(), aid)
+        appliedEntities.push({ opIndex: i, kind: 'assistant', action: 'created', id: aid, name: op.name, conversationId: convId })
+        continue
+      }
+
+      if (op.kind === 'update_assistant') {
+        const idx = catalog.assistants.findIndex(a => String(a.id) === op.assistantId)
+        if (idx < 0) throw new WorkbenchError('NOT_FOUND', `助手 ${op.assistantId} 不存在。`, 404)
+        const existing = catalog.assistants[idx]!
+        const existingSettings = asObject(existing.settings)
+        const existingOpts = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, op.assistantId))
+
+        const isPureAvatarOnly = Boolean(op.avatar)
+          && op.name === undefined && op.title === undefined && op.profile === undefined
+          && op.instruction === undefined && op.runtime === undefined
+          && op.enableSkills === undefined && op.disableSkills === undefined
+          && op.permission === undefined && op.projectFolders === undefined
+          && op.folderId === undefined && op.folderName === undefined
+
+        if (!isPureAvatarOnly) {
+          // FR-06.1: Record immutable pre-change config snapshot (source='proposal', never merged)
+          const snapRecord = this.prepareSnapshotRecord('assistant', op.assistantId, existing, existingOpts, 'proposal', `应用对话提案：${proposal.summary}`)
+          records.push(...snapRecord)
+          affectedAssistantIds.add(op.assistantId)
+        }
+
+        const nextSettings: ModelRow = {
+          ...existingSettings,
+          ...(op.name !== undefined ? { name: op.name } : {}),
+          ...(op.title !== undefined ? { title: op.title } : {}),
+          ...(op.profile !== undefined ? { profile: op.profile } : {}),
+          ...(op.instruction !== undefined ? { instruction: op.instruction } : {}),
+          ...(op.runtime !== undefined ? { runtime: op.runtime } : {}),
+          ...(op.avatar !== undefined ? { avatar: op.avatar } : {}),
+        }
+        const resolvedFolder = resolveFolderId(op.folderId, op.folderName)
+        const nextFolderId = resolvedFolder !== undefined ? resolvedFolder : (existing.folderId ?? null)
+
+        catalog.assistants[idx] = {
+          ...existing,
+          folderId: nextFolderId,
+          settings: nextSettings,
+          version: isPureAvatarOnly ? Number(existing.version ?? 0) : Number(existing.version ?? 0) + 1,
+        }
+
+        let optsChanged = false
+        const nextOpts = structuredClone(existingOpts)
+        if (op.permission !== undefined && op.permission !== nextOpts.permission) {
+          nextOpts.permission = op.permission
+          optsChanged = true
+        }
+        if (op.enableSkills?.length) {
+          for (const sid of op.enableSkills) {
+            const meta = discoveredSkills.get(sid)
+            if (meta) {
+              nextOpts.skills[meta.id] = { fingerprint: meta.fingerprint, enabled: true }
+              if (meta.source === 'user') nextOpts.includeGlobalSkills = true
+              optsChanged = true
+              requireNewChatHint = true
+            }
+          }
+        }
+        if (op.disableSkills?.length) {
+          for (const sid of op.disableSkills) {
+            if (nextOpts.skills[sid]) {
+              nextOpts.skills[sid] = { ...nextOpts.skills[sid]!, enabled: false }
+              optsChanged = true
+              requireNewChatHint = true
+            }
+          }
+        }
+        if (op.projectFolders?.length) {
+          for (const rule of op.projectFolders) {
+            const dirs: Record<string, unknown> = {}
+            if (rule.mode === 'selected') {
+              for (const d of rule.directories) dirs[d.trim().replace(/^\/+|\/+$/g, '')] = true
+            }
+            const prev = nextOpts.folders[rule.projectId]
+            const isRelaxing = !prev
+              || (prev.mode === 'blocked' && rule.mode !== 'blocked')
+              || (prev.mode === 'selected' && rule.mode === 'default')
+              || (rule.mode === 'selected' && Object.keys(dirs).some(d => !prev.directories[d]))
+            // FR-03.2 guardrail: any added or relaxed folder range MUST land with review=true (待核对关闭)!
+            nextOpts.folders[rule.projectId] = {
+              mode: rule.mode,
+              directories: dirs,
+              review: isRelaxing ? true : (prev?.review ?? false),
+            }
+            optsChanged = true
+          }
+        }
+        if (op.instruction !== undefined && op.instruction !== String(existingSettings.instruction ?? '')) {
+          requireNewChatHint = true
+        }
+        if (optsChanged) {
+          nextOpts.revision += 1
+          records.push({ kind: BOT_OPTIONS_KIND, id: op.assistantId, payload: nextOpts as unknown as ModelRow })
+        }
+
+        const primaryConv = this.store.extensionRows(BOT_CONVERSATION_KIND).find(c => c.ownerId === op.assistantId && c.archived !== true)
+        appliedEntities.push({
+          opIndex: i,
+          kind: 'assistant',
+          action: 'updated',
+          id: op.assistantId,
+          name: String(nextSettings.name ?? op.assistantId),
+          conversationId: primaryConv ? String(primaryConv.id) : null,
+        })
+        continue
+      }
+
+      if (op.kind === 'create_channel') {
+        const cid = newId()
+        const fid = resolveFolderId(op.folderId, op.folderName) ?? null
+        const memberIds = [...new Set([
+          ...op.memberIds,
+          ...(op.memberNames ?? []).map(n => resolveBatchAssistantId(undefined, n)),
+        ])]
+        const defaultAssistantId = op.defaultAssistantId ?? (op.defaultAssistantName ? resolveBatchAssistantId(undefined, op.defaultAssistantName) : memberIds[0]!)
+        const memberDuties: Record<string, string> = {}
+        for (const [key, duty] of Object.entries(op.memberDuties ?? {})) {
+          const resolvedId = createdAssistantIdsByName.get(key.toLowerCase()) ?? key
+          if (memberIds.includes(resolvedId)) memberDuties[resolvedId] = duty
+        }
+        const conv = freshConversation(cid, '对话 1', null)
+        const convId = String(conv.id)
+        records.push({ kind: BOT_CONVERSATION_KIND, id: convId, payload: conv })
+        catalog.channels.push({
+          id: cid,
+          version: 0,
+          folderId: fid,
+          currentId: convId,
+          settings: {
+            name: op.name,
+            title: op.title ?? '',
+            purpose: op.purpose ?? '',
+            expectedDelivery: op.expectedDelivery ?? '',
+            instruction: op.instruction ?? '',
+            memberIds,
+            defaultAssistantId,
+            memberDuties,
+          },
+          archived: false,
+        })
+        appliedEntities.push({ opIndex: i, kind: 'channel', action: 'created', id: cid, name: op.name, conversationId: convId })
+        continue
+      }
+
+      if (op.kind === 'update_channel') {
+        const idx = catalog.channels.findIndex(c => String(c.id) === op.channelId)
+        if (idx < 0) throw new WorkbenchError('NOT_FOUND', `频道 ${op.channelId} 不存在。`, 404)
+        const existing = catalog.channels[idx]!
+        const existingSettings = asObject(existing.settings)
+        records.push(...this.prepareSnapshotRecord('channel', op.channelId, existing, undefined, 'proposal', `应用对话提案：${proposal.summary}`))
+
+        const currentMembers = Array.isArray(existingSettings.memberIds) ? existingSettings.memberIds.map(String) : []
+        const removedSet = new Set(op.removeMemberIds ?? [])
+        const addedIds = [
+          ...(op.addMemberIds ?? []),
+          ...(op.addMemberNames ?? []).map(n => resolveBatchAssistantId(undefined, n)),
+        ]
+        const nextMembers = [...new Set([...currentMembers.filter(m => !removedSet.has(m)), ...addedIds])]
+        const nextDefault = op.defaultAssistantId
+          ?? (op.defaultAssistantName ? resolveBatchAssistantId(undefined, op.defaultAssistantName) : String(existingSettings.defaultAssistantId ?? nextMembers[0]!))
+        const nextDuties: Record<string, string> = { ...asObject(existingSettings.memberDuties) as Record<string, string> }
+        for (const rem of removedSet) delete nextDuties[rem]
+        for (const [key, duty] of Object.entries(op.memberDuties ?? {})) {
+          const resolvedId = createdAssistantIdsByName.get(key.toLowerCase()) ?? key
+          if (nextMembers.includes(resolvedId)) nextDuties[resolvedId] = duty
+        }
+        const resolvedFolder = resolveFolderId(op.folderId, op.folderName)
+        const nextFolderId = resolvedFolder !== undefined ? resolvedFolder : (existing.folderId ?? null)
+        const nextSettings: ModelRow = {
+          ...existingSettings,
+          ...(op.name !== undefined ? { name: op.name } : {}),
+          ...(op.title !== undefined ? { title: op.title } : {}),
+          ...(op.purpose !== undefined ? { purpose: op.purpose } : {}),
+          ...(op.expectedDelivery !== undefined ? { expectedDelivery: op.expectedDelivery } : {}),
+          ...(op.instruction !== undefined ? { instruction: op.instruction } : {}),
+          memberIds: nextMembers,
+          defaultAssistantId: nextDefault,
+          memberDuties: nextDuties,
+        }
+        catalog.channels[idx] = {
+          ...existing,
+          folderId: nextFolderId,
+          settings: nextSettings,
+          version: Number(existing.version ?? 0) + 1,
+        }
+        const actuallyRemoved = new Set(currentMembers.filter(m => !nextMembers.includes(m)))
+        const defaultChanged = nextDefault !== String(existingSettings.defaultAssistantId ?? '')
+        if (actuallyRemoved.size > 0 || defaultChanged) {
+          channelMemberUpdates.set(op.channelId, { removed: actuallyRemoved, defaultChanged })
+        }
+        appliedEntities.push({
+          opIndex: i,
+          kind: 'channel',
+          action: 'updated',
+          id: op.channelId,
+          name: String(nextSettings.name ?? op.channelId),
+          conversationId: typeof existing.currentId === 'string' ? existing.currentId : null,
+        })
+      }
+    }
+
+    // FR-03.3: Invalidate pending edit grants for affected assistants & stale @mentions for modified channels (preserve drafts!)
+    if (affectedAssistantIds.size > 0 || channelMemberUpdates.size > 0) {
+      for (const conv of this.store.extensionRows(BOT_CONVERSATION_KIND)) {
+        const cid = String(conv.id)
+        const ownerId = String(conv.ownerId ?? '')
+        const grant = conv.grant && typeof conv.grant === 'object' && !Array.isArray(conv.grant) ? (conv.grant as ModelRow) : null
+        const draft = asObject(conv.draft)
+        let dirty = false
+        let nextGrant: ModelRow | null = grant
+        const nextDraft: ModelRow = { ...draft }
+
+        if (grant && typeof grant.assistantId === 'string' && affectedAssistantIds.has(grant.assistantId)) {
+          nextGrant = null
+          dirty = true
+        }
+        const chChange = channelMemberUpdates.get(ownerId)
+        if (chChange) {
+          if (typeof draft.assistantId === 'string' && chChange.removed.has(draft.assistantId)) {
+            nextDraft.assistantId = null
+            nextDraft.needsRecipient = true
+            nextDraft.version = Number(draft.version ?? 0) + 1
+            dirty = true
+          }
+          if (nextGrant && (chChange.defaultChanged || (typeof nextGrant.assistantId === 'string' && chChange.removed.has(nextGrant.assistantId)))) {
+            nextGrant = null
+            dirty = true
+          }
+        }
+        if (dirty) {
+          records.push({
+            kind: BOT_CONVERSATION_KIND,
+            id: cid,
+            payload: {
+              ...conv,
+              draft: nextDraft,
+              grant: nextGrant,
+              version: Number(conv.version ?? 0) + 1,
+            },
+          })
+        }
+      }
+    }
+
+    const appliedProposal: StoredBotSetupProposal = {
+      ...proposal,
+      status: 'applied',
+      operations: dryRun.operations,
+      riskWarnings: dryRun.riskWarnings,
+      requiresRiskAck: dryRun.requiresRiskAck,
+      staleReasons: [],
+      staleUnrecoverable: false,
+      appliedIdempotencyKey: idempotencyKey,
+      appliedAt: now,
+      appliedEntities,
+      requireNewChatHint,
+      updatedAt: now,
+    }
+
+    catalog.version += 1
+    records.push({ kind: BOT_CATALOG_KIND, id: 'main', payload: catalog })
+    records.push({ kind: BOT_SETUP_PROPOSAL_KIND, id: proposal.id, payload: appliedProposal as unknown as ModelRow })
+    this.store.commitEffects({ records })
+    this.onChanged?.()
+
+    return {
+      proposal: appliedProposal,
+      appliedEntities,
+      idempotentReplay: false,
+      requireNewChatHint,
+    }
+  }
+
+  /**
+   * FR-03.4: Dismiss proposal -> writes persistent read-only system receipt record, ZERO model execution!
+   */
+  dismissProposal(
+    proposalId: string,
+    body: unknown,
+    actor: SetupActorContext = {},
+  ): { proposal: StoredBotSetupProposal, receipt: StoredBotSetupReceipt | null } {
+    if (actor.delegatedBy || actor.dshReadOnly) {
+      throw new WorkbenchError('FORBIDDEN', '当前入口或受托账号禁止操作配置提案卡。', 403)
+    }
+    const input = z.object({
+      feedback: z.string().trim().max(1000).optional(),
+      simulateReceiptFailure: z.boolean().optional(),
+    }).parse(body ?? {})
+
+    if (input.feedback) {
+      assertNoMemorySecrets('setup-proposal-dismiss-feedback', input.feedback)
+    }
+
+    const proposal = this.getProposal(proposalId)
+    if (proposal.status === 'applied') {
+      throw new WorkbenchError('CONFLICT', '该提案已应用落盘，无法改为「暂不采用」。', 409)
+    }
+    if (proposal.status === 'dismissed') {
+      const existingReceipt = proposal.receiptId ? asReceipt(this.store.extensionById(BOT_SETUP_RECEIPT_KIND, proposal.receiptId)) : null
+      return { proposal, receipt: existingReceipt }
+    }
+
+    const now = new Date().toISOString()
+    const canWriteConversationReceipt = this.isConversationWritableForReceipt(proposal)
+    let receipt: StoredBotSetupReceipt | null = null
+    let receiptSyncState: StoredBotSetupProposal['receiptSyncState'] = 'skipped_readonly'
+
+    if (canWriteConversationReceipt) {
+      if (input.simulateReceiptFailure) {
+        receiptSyncState = 'failed'
+      } else {
+        receipt = this.buildReceipt(proposal, input.feedback ?? null, now)
+        receiptSyncState = 'synced'
+      }
+    }
+
+    const updated: StoredBotSetupProposal = {
+      ...proposal,
+      status: 'dismissed',
+      dismissFeedback: input.feedback ?? null,
+      dismissedAt: now,
+      receiptSyncState,
+      receiptId: receipt?.id ?? null,
+      updatedAt: now,
+    }
+    const records: Array<{ kind: string, id: string, payload: ModelRow }> = [
+      { kind: BOT_SETUP_PROPOSAL_KIND, id: proposal.id, payload: updated as unknown as ModelRow },
+    ]
+    if (receipt) {
+      records.push({ kind: BOT_SETUP_RECEIPT_KIND, id: receipt.id, payload: receipt as unknown as ModelRow })
+    }
+    this.store.commitEffects({ records })
+    this.onChanged?.()
+    return { proposal: updated, receipt }
+  }
+
+  /** FR-03.4: Retry writing a missing read-only dismiss receipt (never changes proposal status, never runs model). */
+  retryDismissReceipt(proposalId: string, actor: SetupActorContext = {}): { proposal: StoredBotSetupProposal, receipt: StoredBotSetupReceipt | null } {
+    if (actor.delegatedBy || actor.dshReadOnly) {
+      throw new WorkbenchError('FORBIDDEN', '当前入口或受托账号禁止重试回执。', 403)
+    }
+    const proposal = this.getProposal(proposalId)
+    if (proposal.status !== 'dismissed') {
+      throw new WorkbenchError('CONFLICT', '仅「暂不采用」状态的提案支持补写只读回执。', 409)
+    }
+    if (proposal.receiptSyncState === 'synced' && proposal.receiptId) {
+      return {
+        proposal,
+        receipt: asReceipt(this.store.extensionById(BOT_SETUP_RECEIPT_KIND, proposal.receiptId)),
+      }
+    }
+    const now = new Date().toISOString()
+    if (!this.isConversationWritableForReceipt(proposal)) {
+      const skipped: StoredBotSetupProposal = { ...proposal, receiptSyncState: 'skipped_readonly', updatedAt: now }
+      this.store.saveExtension(BOT_SETUP_PROPOSAL_KIND, proposal.id, skipped as unknown as ModelRow)
+      this.onChanged?.()
+      return { proposal: skipped, receipt: null }
+    }
+    const receipt = this.buildReceipt(proposal, proposal.dismissFeedback, now)
+    const synced: StoredBotSetupProposal = {
+      ...proposal,
+      receiptSyncState: 'synced',
+      receiptId: receipt.id,
+      updatedAt: now,
+    }
+    this.store.commitEffects({
+      records: [
+        { kind: BOT_SETUP_PROPOSAL_KIND, id: proposal.id, payload: synced as unknown as ModelRow },
+        { kind: BOT_SETUP_RECEIPT_KIND, id: receipt.id, payload: receipt as unknown as ModelRow },
+      ],
+    })
+    this.onChanged?.()
+    return { proposal: synced, receipt }
+  }
+
+  /** Mark all pending/stale proposals of a conversation (e.g. setup guide on clear/reset) as dismissed without touching applied objects. */
+  dismissAllPendingInConversation(conversationId: string): number {
+    const now = new Date().toISOString()
+    const targets = this.store.extensionRows(BOT_SETUP_PROPOSAL_KIND)
+      .map(asProposal)
+      .filter((p): p is StoredBotSetupProposal =>
+        p !== null && p.conversationId === conversationId && (p.status === 'pending' || p.status === 'stale'),
+      )
+    if (targets.length === 0) return 0
+    this.store.commitEffects({
+      records: targets.map(p => ({
+        kind: BOT_SETUP_PROPOSAL_KIND,
+        id: p.id,
+        payload: {
+          ...p,
+          status: 'dismissed',
+          dismissFeedback: '会话清空或开启新搭建，未应用提案已作废。',
+          dismissedAt: now,
+          receiptSyncState: 'skipped_readonly',
+          updatedAt: now,
+        } as unknown as ModelRow,
+      })),
+    })
+    this.onChanged?.()
+    return targets.length
+  }
+
+  private isConversationWritableForReceipt(proposal: StoredBotSetupProposal): boolean {
+    if (proposal.sessionKind === 'setup_guide') {
+      const guide = this.store.extensionById(BOT_SETUP_GUIDE_KIND, proposal.conversationId)
+      return Boolean(guide && guide.status !== 'cleared')
+    }
+    const conv = this.store.extensionById(BOT_CONVERSATION_KIND, proposal.conversationId)
+    if (!conv || conv.archived === true) return false
+    const catalog = this.loadCatalog()
+    const owner = [...catalog.assistants, ...catalog.channels].find(o => String(o.id) === String(conv.ownerId))
+    if (!owner || owner.archived === true) return false
+    const channel = catalog.channels.find(c => String(c.id) === String(conv.ownerId))
+    if (channel && String(channel.currentId) !== proposal.conversationId) return false
+    return true
+  }
+
+  private buildReceipt(proposal: StoredBotSetupProposal, feedback: string | null, createdAt: string): StoredBotSetupReceipt {
+    return {
+      id: newId(),
+      proposalId: proposal.id,
+      conversationId: proposal.conversationId,
+      sessionKind: proposal.sessionKind,
+      summary: proposal.summary,
+      feedback,
+      text: feedback
+        ? `【配置提案已暂不采用】${proposal.summary}（修改意见：${feedback}；未改动任何配置，未自动运行模型）`
+        : `【配置提案已暂不采用】${proposal.summary}（未改动任何配置，未自动运行模型）`,
+      createdAt,
+    }
+  }
+
+  // ==================== FR-06.1: Config History Snapshots & Rollback ====================
+
+  /**
+   * Build extension records to append (or 60s-merge for manual edits) a pre-change config snapshot
+   * and prune beyond 20 snapshots per object.
+   */
+  prepareSnapshotRecord(
+    targetKind: 'assistant' | 'channel',
+    targetId: string,
+    beforeObject: ModelRow,
+    beforeOptions: ReturnType<typeof parseBotAssistantOptions> | undefined,
+    source: 'manual' | 'proposal' | 'rollback',
+    summary: string,
+  ): Array<{ kind: string, id: string, payload: ModelRow | null }> {
+    const nowMs = Date.now()
+    const now = new Date(nowMs).toISOString()
+    const existing = this.listConfigSnapshots(targetKind, targetId)
+    const beforeSettings = structuredClone(asObject(beforeObject.settings))
+    // Pure avatar is independent and never stored/overwritten by config history
+    delete beforeSettings.avatar
+
+    // FR-06.1: 60-second merge window ONLY for consecutive manual edits; preserves pre-window baseline snapshot!
+    if (source === 'manual' && existing.length > 0) {
+      const latest = existing[0]!
+      if (latest.source === 'manual' && nowMs - Date.parse(latest.windowStartedAt) <= MANUAL_SNAPSHOT_MERGE_WINDOW_MS) {
+        const merged: StoredBotConfigSnapshot = {
+          ...latest,
+          summary,
+          updatedAt: now,
+        }
+        return [{ kind: BOT_CONFIG_SNAPSHOT_KIND, id: merged.id, payload: merged as unknown as ModelRow }]
+      }
+    }
+
+    const snap: StoredBotConfigSnapshot = {
+      id: newId(),
+      targetKind,
+      targetId,
+      revision: Number(beforeObject.version ?? 0),
+      source,
+      summary,
+      windowStartedAt: now,
+      createdAt: now,
+      updatedAt: now,
+      snapshot: {
+        name: String(beforeSettings.name ?? targetId),
+        title: String(beforeSettings.title ?? ''),
+        folderId: typeof beforeObject.folderId === 'string' ? beforeObject.folderId : null,
+        settings: beforeSettings,
+        ...(targetKind === 'assistant' && beforeOptions
+          ? {
+              options: {
+                permission: beforeOptions.permission,
+                includeGlobalSkills: beforeOptions.includeGlobalSkills,
+                skills: structuredClone(beforeOptions.skills),
+                folders: structuredClone(beforeOptions.folders),
+              },
+            }
+          : {}),
+      },
+    }
+
+    const records: Array<{ kind: string, id: string, payload: ModelRow | null }> = [
+      { kind: BOT_CONFIG_SNAPSHOT_KIND, id: snap.id, payload: snap as unknown as ModelRow },
+    ]
+    // Retain latest MAX_CONFIG_SNAPSHOTS (20) snapshots per object
+    if (existing.length >= MAX_CONFIG_SNAPSHOTS) {
+      for (const old of existing.slice(MAX_CONFIG_SNAPSHOTS - 1)) {
+        records.push({ kind: BOT_CONFIG_SNAPSHOT_KIND, id: old.id, payload: null })
+      }
+    }
+    return records
+  }
+
+  /** Record a manual snapshot immediately before a manual edit outside conversational proposals. */
+  recordManualSnapshot(
+    targetKind: 'assistant' | 'channel',
+    targetId: string,
+    beforeObject: ModelRow,
+    beforeOptions: ReturnType<typeof parseBotAssistantOptions> | undefined,
+    summary: string,
+  ): Array<{ kind: string, id: string, payload: ModelRow | null }> {
+    return this.prepareSnapshotRecord(targetKind, targetId, beforeObject, beforeOptions, 'manual', summary)
+  }
+
+  listConfigSnapshots(targetKind: 'assistant' | 'channel', targetId: string, actor?: SetupActorContext): StoredBotConfigSnapshot[] {
+    if (actor?.delegatedBy) {
+      throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止查阅个人助手或频道配置历史快照。', 403)
+    }
+    return this.store.extensionRows(BOT_CONFIG_SNAPSHOT_KIND)
+      .map(asSnapshot)
+      .filter((s): s is StoredBotConfigSnapshot => s !== null && s.targetKind === targetKind && s.targetId === targetId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  }
+
+  /** Preview dependencies, warnings, risk escalations, and hard blockers for rolling back to a snapshot. */
+  previewRollback(
+    targetKind: 'assistant' | 'channel',
+    targetId: string,
+    snapshotId: string,
+    actor: SetupActorContext = {},
+  ): {
+    snapshot: StoredBotConfigSnapshot
+    currentVersion: number
+    blockedReason: string | null
+    warnings: string[]
+    riskWarnings: string[]
+    requiresConfirm: boolean
+    requiresRiskAck: boolean
+  } {
+    if (actor.delegatedBy) {
+      throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止查阅或回滚配置快照。', 403)
+    }
+    const snap = asSnapshot(this.store.extensionById(BOT_CONFIG_SNAPSHOT_KIND, opaqueId.parse(snapshotId)))
+    if (!snap || snap.targetKind !== targetKind || snap.targetId !== targetId) {
+      throw new WorkbenchError('NOT_FOUND', '找不到指定的配置历史快照。', 404)
+    }
+    const catalog = this.loadCatalog()
+    const folderIds = new Set(catalog.folders.map(f => String(f.id)))
+    const warnings: string[] = []
+    const riskWarnings: string[] = []
+    let blockedReason: string | null = null
+
+    if (snap.snapshot.folderId && !folderIds.has(snap.snapshot.folderId)) {
+      warnings.push('原归属文件夹已被删除，恢复后将自动落回「未分组」。')
+    }
+
+    if (targetKind === 'channel') {
+      const current = catalog.channels.find(c => String(c.id) === targetId)
+      if (!current || current.archived === true) {
+        throw new WorkbenchError('CONFLICT', '目标频道不存在或已归档，无法回滚。', 409)
+      }
+      const activeAssistants = new Map(catalog.assistants.filter(a => a.archived !== true).map(a => [String(a.id), a]))
+      const snapSettings = asObject(snap.snapshot.settings)
+      const snapMembers = Array.isArray(snapSettings.memberIds) ? snapSettings.memberIds.map(String) : []
+      const snapDefault = String(snapSettings.defaultAssistantId ?? '')
+      const invalidMembers = snapMembers.filter(mid => !activeAssistants.has(mid))
+      const validMembers = snapMembers.filter(mid => activeAssistants.has(mid))
+
+      if (!activeAssistants.has(snapDefault) || validMembers.length === 0) {
+        blockedReason = `原快照的默认助手（${snapDefault}）或全部成员已归档/永久删除，无法安全回滚该频道快照（409）。`
+      } else if (invalidMembers.length > 0) {
+        warnings.push(`将跳过已归档或已删除的非默认成员：${invalidMembers.join('、')}。`)
+      }
+      return {
+        snapshot: snap,
+        currentVersion: Number(current.version ?? 0),
+        blockedReason,
+        warnings,
+        riskWarnings,
+        requiresConfirm: warnings.length > 0,
+        requiresRiskAck: false,
+      }
+    }
+
+    const current = catalog.assistants.find(a => String(a.id) === targetId)
+    if (!current || current.archived === true) {
+      throw new WorkbenchError('CONFLICT', '目标助手不存在或已归档，无法回滚。', 409)
+    }
+    const curOpts = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, targetId))
+    const snapOpts = snap.snapshot.options
+    const visibleProjects = new Map(this.listVisibleProjects(actor.allowedProjectIds).map(p => [String(p.id), p]))
+
+    if (snapOpts) {
+      if (snapOpts.permission === 'requestEdit' && curOpts.permission !== 'requestEdit') {
+        riskWarnings.push('回滚后该助手的工程权限上限将从「仅只读」放宽为「可申请本轮编辑（requestEdit）」。')
+      }
+      for (const [pid, rule] of Object.entries(snapOpts.folders)) {
+        const project = visibleProjects.get(pid)
+        if (!project) {
+          warnings.push(`工程「${pid}」已取消登记或当前无 view 权，回滚时将自动跳过且不恢复。`)
+          continue
+        }
+        const curRule = curOpts.folders[pid]
+        if (!curRule || (curRule.mode === 'blocked' && rule.mode !== 'blocked') || (curRule.mode === 'selected' && rule.mode === 'default')) {
+          riskWarnings.push(`回滚将放宽工程「${String(project.name ?? pid)}」的目录访问范围。`)
+        }
+        if (rule.mode === 'selected') {
+          const rootPath = getRoot(project)
+          const missingDirs = Object.keys(rule.directories).filter(d => {
+            try {
+              const abs = join(rootPath, d)
+              return !existsSync(abs) || !lstatSync(abs).isDirectory()
+            } catch {
+              return true
+            }
+          })
+          if (missingDirs.length > 0) {
+            warnings.push(`工程「${String(project.name ?? pid)}」中历史目录已不存在（${missingDirs.join('、')}），将标为「目录已失效」且绝不回退工程默认范围。`)
+          }
+        }
+      }
+      const discovered = this.discoverVisibleSkillsMap(actor.allowedProjectIds)
+      for (const [sid, choice] of Object.entries(snapOpts.skills)) {
+        if (!choice.enabled) continue
+        const found = discovered.get(sid)
+        if (!found) {
+          warnings.push(`技能「${sid}」当前未发现，将保留分配记录并标为「不可用待核对」（不静默换源）。`)
+        } else if (found.fingerprint !== choice.fingerprint) {
+          warnings.push(`技能「${found.name}」版本已变化，将保留分配记录并标为「版本变化待核对」。`)
+        }
+      }
+    }
+
+    return {
+      snapshot: snap,
+      currentVersion: Number(current.version ?? 0),
+      blockedReason,
+      warnings,
+      riskWarnings,
+      requiresConfirm: warnings.length > 0,
+      requiresRiskAck: riskWarnings.length > 0,
+    }
+  }
+
+  /** FR-06.1: Execute dependency-verified, concurrency-checked rollback preserving independent avatar & revoking pending grants. */
+  executeRollback(
+    targetKind: 'assistant' | 'channel',
+    targetId: string,
+    snapshotId: string,
+    body: unknown,
+    actor: SetupActorContext = {},
+  ): {
+    targetKind: 'assistant' | 'channel'
+    targetId: string
+    newVersion: number
+    warnings: string[]
+    requireNewChatHint: boolean
+  } {
+    if (actor.delegatedBy || actor.dshReadOnly) {
+      throw new WorkbenchError('FORBIDDEN', '当前入口或受托账号禁止回滚配置历史快照。', 403)
+    }
+    const input = z.object({
+      expectedVersion: z.number().int().nonnegative(),
+      confirmWarnings: z.boolean().optional().default(false),
+      riskAcknowledged: z.boolean().optional().default(false),
+    }).parse(body ?? {})
+
+    const preview = this.previewRollback(targetKind, targetId, snapshotId, actor)
+    if (preview.currentVersion !== input.expectedVersion) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '目标配置修订号已变化，请刷新配置历史后重试。', 409)
+    }
+    if (preview.blockedReason) {
+      throw new WorkbenchError('CONFLICT', preview.blockedReason, 409)
+    }
+    if (preview.requiresConfirm && !input.confirmWarnings) {
+      throw new WorkbenchError('CONFLICT', `回滚前存在依赖变化提醒，须人工确认后再恢复：${preview.warnings.join('；')}`, 409)
+    }
+    if (preview.requiresRiskAck && !input.riskAcknowledged) {
+      throw new WorkbenchError('CONFLICT', `回滚将放宽权限或目录范围，须勾选风险确认后再恢复：${preview.riskWarnings.join('；')}`, 409)
+    }
+
+    if (targetKind === 'assistant' && this.inFlightChecker?.hasAssistantInFlight(targetId)) {
+      throw new WorkbenchError('CONFLICT', '该助手当前存在未终态在途轮次，请待结束后再执行回滚。', 409)
+    }
+    if (targetKind === 'channel' && this.inFlightChecker?.hasChannelInFlight(targetId)) {
+      throw new WorkbenchError('CONFLICT', '该频道当前存在未终态在途轮次，请待结束后再执行回滚。', 409)
+    }
+
+    const catalog = this.loadCatalog()
+    const folderIds = new Set(catalog.folders.map(f => String(f.id)))
+    const records: Array<{ kind: string, id: string, payload: ModelRow | null }> = []
+    let newVersion = 0
+    let requireNewChatHint = false
+
+    if (targetKind === 'channel') {
+      const idx = catalog.channels.findIndex(c => String(c.id) === targetId)
+      if (idx < 0) throw new WorkbenchError('NOT_FOUND', '目标频道不存在。', 404)
+      const current = catalog.channels[idx]!
+      const activeAssistants = new Set(catalog.assistants.filter(a => a.archived !== true).map(a => String(a.id)))
+      records.push(...this.prepareSnapshotRecord('channel', targetId, current, undefined, 'rollback', `一键回滚至修订 ${preview.snapshot.revision}`))
+
+      const snapSettings = structuredClone(asObject(preview.snapshot.snapshot.settings))
+      const validMembers = (Array.isArray(snapSettings.memberIds) ? snapSettings.memberIds.map(String) : []).filter(m => activeAssistants.has(m))
+      const duties = asObject(snapSettings.memberDuties)
+      const nextDuties: Record<string, string> = {}
+      for (const m of validMembers) {
+        if (typeof duties[m] === 'string') nextDuties[m] = duties[m]
+      }
+      snapSettings.memberIds = validMembers
+      snapSettings.memberDuties = nextDuties
+      const nextFolderId = preview.snapshot.snapshot.folderId && folderIds.has(preview.snapshot.snapshot.folderId)
+        ? preview.snapshot.snapshot.folderId
+        : null
+      newVersion = Number(current.version ?? 0) + 1
+      catalog.channels[idx] = {
+        ...current,
+        folderId: nextFolderId,
+        settings: snapSettings,
+        version: newVersion,
+      }
+      // Invalidate pending grants & invalid @mentions on channel conversations (preserve drafts, never resurrect grants)
+      const validSet = new Set(validMembers)
+      for (const conv of this.store.extensionRows(BOT_CONVERSATION_KIND)) {
+        if (String(conv.ownerId) !== targetId) continue
+        const draft = asObject(conv.draft)
+        const nextDraft = { ...draft }
+        let dirty = Boolean(conv.grant)
+        if (typeof draft.assistantId === 'string' && !validSet.has(draft.assistantId)) {
+          nextDraft.assistantId = null
+          nextDraft.needsRecipient = true
+          nextDraft.version = Number(draft.version ?? 0) + 1
+          dirty = true
+        }
+        if (dirty) {
+          records.push({
+            kind: BOT_CONVERSATION_KIND,
+            id: String(conv.id),
+            payload: { ...conv, draft: nextDraft, grant: null, version: Number(conv.version ?? 0) + 1 },
+          })
+        }
+      }
+    } else {
+      const idx = catalog.assistants.findIndex(a => String(a.id) === targetId)
+      if (idx < 0) throw new WorkbenchError('NOT_FOUND', '目标助手不存在。', 404)
+      const current = catalog.assistants[idx]!
+      const curSettings = asObject(current.settings)
+      const curOpts = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, targetId))
+      records.push(...this.prepareSnapshotRecord('assistant', targetId, current, curOpts, 'rollback', `一键回滚至修订 ${preview.snapshot.revision}`))
+
+      const snapSettings = structuredClone(asObject(preview.snapshot.snapshot.settings))
+      // FR-06.1: NEVER overwrite current independent avatar!
+      if (curSettings.avatar !== undefined) {
+        snapSettings.avatar = curSettings.avatar
+      }
+      if (String(snapSettings.instruction ?? '') !== String(curSettings.instruction ?? '')) {
+        requireNewChatHint = true
+      }
+      const nextFolderId = preview.snapshot.snapshot.folderId && folderIds.has(preview.snapshot.snapshot.folderId)
+        ? preview.snapshot.snapshot.folderId
+        : null
+      newVersion = Number(current.version ?? 0) + 1
+      catalog.assistants[idx] = {
+        ...current,
+        folderId: nextFolderId,
+        settings: snapSettings,
+        version: newVersion,
+      }
+
+      if (preview.snapshot.snapshot.options) {
+        const snapOpts = preview.snapshot.snapshot.options
+        const visibleProjectIds = new Set(this.listVisibleProjects(actor.allowedProjectIds).map(p => String(p.id)))
+        const nextFolders: typeof curOpts.folders = {}
+        for (const [pid, rule] of Object.entries(snapOpts.folders)) {
+          if (!visibleProjectIds.has(pid)) continue // Never restore revoked/unregistered project!
+          nextFolders[pid] = structuredClone(rule)
+        }
+        if (JSON.stringify(snapOpts.skills) !== JSON.stringify(curOpts.skills)) {
+          requireNewChatHint = true
+        }
+        records.push({
+          kind: BOT_OPTIONS_KIND,
+          id: targetId,
+          payload: {
+            ...curOpts,
+            revision: curOpts.revision + 1,
+            permission: snapOpts.permission,
+            includeGlobalSkills: snapOpts.includeGlobalSkills,
+            skills: structuredClone(snapOpts.skills),
+            folders: nextFolders,
+          },
+        })
+      }
+
+      // Immediately revoke pending edit grants for this assistant across solo & channel drafts (preserve drafts, never resurrect!)
+      for (const conv of this.store.extensionRows(BOT_CONVERSATION_KIND)) {
+        const grant = conv.grant && typeof conv.grant === 'object' && !Array.isArray(conv.grant) ? (conv.grant as ModelRow) : null
+        if (!grant || String(grant.assistantId) !== targetId) continue
+        records.push({
+          kind: BOT_CONVERSATION_KIND,
+          id: String(conv.id),
+          payload: { ...conv, grant: null, version: Number(conv.version ?? 0) + 1 },
+        })
+      }
+    }
+
+    catalog.version += 1
+    records.push({ kind: BOT_CATALOG_KIND, id: 'main', payload: catalog })
+    this.store.commitEffects({ records })
+    this.onChanged?.()
+
+    return {
+      targetKind,
+      targetId,
+      newVersion,
+      warnings: preview.warnings,
+      requireNewChatHint,
+    }
+  }
+
+  // ==================== FR-06.2: Effective Context & Capability Boundaries Preview ====================
+
+  getEffectiveContextPreview(
+    assistantId: string,
+    projectId: string | null,
+    actor: SetupActorContext = {},
+  ): Record<string, unknown> {
+    if (actor.delegatedBy) {
+      throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止查看个人助手生效提示词与能力边界面板。', 403)
+    }
+    const id = identifier.parse(assistantId)
+    const catalog = this.loadCatalog()
+    const bot = catalog.assistants.find(a => String(a.id) === id)
+    if (!bot) throw new WorkbenchError('NOT_FOUND', `找不到助手：${id}`, 404)
+
+    const settings = asObject(bot.settings)
+    const options = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, id))
+    const profile = typeof settings.profile === 'string' ? settings.profile : 'custom'
+    const profileInstruction = PROFILE_INSTRUCTIONS[profile] ?? ''
+    const assistantInstruction = String(settings.instruction ?? '')
+
+    let selectedProject: { id: string, name: string, rootPath: string } | null = null
+    let folderScope: BotFolderScope | null = null
+    if (projectId) {
+      const pid = identifier.parse(projectId)
+      if (actor.allowedProjectIds && !actor.allowedProjectIds.has(pid)) {
+        throw new WorkbenchError('FORBIDDEN', '当前账号无权预览该工程上下文。', 403)
+      }
+      const proj = this.workbench.project(pid)
+      if (proj.active !== true) {
+        throw new WorkbenchError('CONFLICT', '该工程已停用，无法预览其上下文。', 409)
+      }
+      const rootPath = getRoot(proj)
+      selectedProject = { id: pid, name: String(proj.name ?? pid), rootPath }
+      folderScope = computeBotFolderScope(options, pid, rootPath)
+    }
+
+    const activeSavedMemories = options.memories.filter(m => m.state === 'saved' && m.archived !== true && typeof m.text === 'string')
+    const residentMemories = activeSavedMemories.filter(m => m.pinned !== false)
+    const topicMemories = activeSavedMemories.filter(m => m.pinned === false)
+    const memoryBudget: MemoryBudgetSnapshot = computeMemoryBudget(residentMemories.map(m => String(m.text)))
+
+    let projectFactsInfo: {
+      projectId: string
+      projectName: string
+      count: number
+      residentCount: number
+      budget: MemoryBudgetSnapshot
+      items: Array<{ topic: string, text: string, pinned: boolean }>
+    } | null = null
+    if (selectedProject && this.memoryFacts) {
+      const bundle = this.memoryFacts.getProjectFacts(selectedProject.id)
+      const activeFacts = bundle.doc.facts.filter(f => f.state === 'saved' && !f.archived)
+      projectFactsInfo = {
+        projectId: selectedProject.id,
+        projectName: selectedProject.name,
+        count: activeFacts.length,
+        residentCount: activeFacts.filter(f => f.pinned).length,
+        budget: bundle.budget,
+        items: activeFacts.slice(0, 20).map(f => ({ topic: f.topic, text: f.text, pinned: f.pinned })),
+      }
+    }
+
+    const skills = discoverAssistantSkillsWithContent(
+      this.workbench,
+      options,
+      selectedProject?.id ?? null,
+      folderScope?.mode === 'blocked' ? null : (selectedProject?.rootPath ?? null),
+      profile,
+      folderScope,
+    )
+    const enabledSkills = skills.filter(s => s.enabled)
+    const totalSkillBytes = enabledSkills
+      .filter(s => s.available)
+      .reduce((sum, s) => sum + Buffer.byteLength(s.content, 'utf8'), 0)
+
+    const memoryTextLen = options.memoryEnabled
+      ? residentMemories.reduce((sum, m) => sum + String(m.text).length, 0)
+      : 0
+    const factsTextLen = projectFactsInfo
+      ? projectFactsInfo.items.filter(f => f.pinned).reduce((sum, f) => sum + f.text.length, 0)
+      : 0
+    const skillsTextLen = enabledSkills
+      .filter(s => s.available)
+      .reduce((sum, s) => sum + s.content.length, 0)
+
+    const totalChars = profileInstruction.length + assistantInstruction.length + memoryTextLen + factsTextLen + skillsTextLen
+    const estimatedTokens = Math.ceil(totalChars / 2.6)
+
+    // Dynamic plain-language capability boundary checklist ("本助手不会做什么")
+    const boundaries: string[] = [
+      '每次新轮次默认严格只读起步，不会未经人工本轮显式授权直接修改任何工程文件。',
+      options.permission === 'readOnly'
+        ? '当前工程权限上限为「仅只读」，严禁申请或执行任何文件写入与编辑。'
+        : '当前允许在关联工程下申请一次性本轮编辑授权（每轮需人工核对检出与目录范围后放行）。',
+    ]
+    if (!selectedProject) {
+      boundaries.push('未关联登记工程时处于独立只读讨论模式，不访问任何本地仓库文件。')
+    } else if (options.folders[selectedProject.id]?.review) {
+      boundaries.push(`对工程「${selectedProject.name}」的目录范围当前处于「待核对关闭」状态，工程文件访问已关闭，绝不自动回退工程默认范围。`)
+    } else if (folderScope?.mode === 'blocked') {
+      boundaries.push(`对工程「${selectedProject.name}」已设为「禁止访问工程文件」，无法读取或修改该工程任何路径。`)
+    } else if (folderScope?.mode === 'selected') {
+      const validDirs = Object.keys(folderScope.directories)
+      boundaries.push(
+        validDirs.length > 0
+          ? `对工程「${selectedProject.name}」仅限访问已选定目录（${validDirs.join('、')}），禁止越界读取其他目录或受保护路径（.git/.yss/.env）。`
+          : `对工程「${selectedProject.name}」当前没有有效已选目录（${folderScope.reason ?? '已关闭'}），已关闭工程文件访问。`,
+      )
+    } else {
+      boundaries.push(`对工程「${selectedProject.name}」按工程默认范围只读访问，始终屏蔽 .git、.yss、.env 与密钥文件。`)
+    }
+    boundaries.push(
+      '个人单聊记忆严格隔离于该助手个人单聊，绝不注入频道或泄漏给其他助手；不会静默写入长期记忆。',
+      '对话中提交的配置提案未经你显式点击「确认应用」或「微调后应用」绝不落盘，且禁止通过对话提案归档或删除任何助手、频道或文件夹。',
+      '不会自动签发 Mandate、不会自动推送代码/合入 PR、不会在保存配置或点击「暂不采用」后偷跑模型。',
+    )
+
+    return {
+      assistantId: id,
+      assistantName: String(settings.name ?? id),
+      soloContextNotice: '此预览对应个人单聊生效上下文（在频道中不注入个人单聊记忆，并叠加所属频道指令）。',
+      selectedProject: selectedProject ? { id: selectedProject.id, name: selectedProject.name } : null,
+      sections: {
+        profileRule: {
+          profile,
+          text: profileInstruction,
+          chars: profileInstruction.length,
+          estimatedTokens: Math.ceil(profileInstruction.length / 2.6),
+        },
+        assistantInstruction: {
+          text: assistantInstruction,
+          chars: assistantInstruction.length,
+          estimatedTokens: Math.ceil(assistantInstruction.length / 2.6),
+        },
+        personalMemory: {
+          enabled: options.memoryEnabled,
+          pausedNotice: options.memoryEnabled ? null : '个人记忆已暂停，当前不注入',
+          residentCount: residentMemories.length,
+          topicRecallCount: topicMemories.length,
+          budget: memoryBudget,
+          previewItems: options.memoryEnabled
+            ? residentMemories.slice(0, 12).map(m => ({ topic: String(m.topic || '默认'), text: String(m.text) }))
+            : [],
+        },
+        projectFacts: projectFactsInfo,
+        skills: {
+          loadingMode: 'full_inline' as const,
+          totalEnabled: enabledSkills.length,
+          totalBytes: totalSkillBytes,
+          maxBytes: 48 * 1024,
+          driftedCount: enabledSkills.filter(s => s.reason?.includes('已更新')).length,
+          items: enabledSkills.map(s => ({
+            id: s.id,
+            name: s.name,
+            source: s.source,
+            bytes: Buffer.byteLength(s.content, 'utf8'),
+            available: s.available,
+            drifted: Boolean(s.reason?.includes('已更新')),
+            reason: s.reason,
+          })),
+        },
+      },
+      totalChars,
+      estimatedTokens,
+      boundaries,
+    }
+  }
+}
+

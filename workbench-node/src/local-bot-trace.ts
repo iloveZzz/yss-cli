@@ -10,7 +10,7 @@ export function buildBotRoundTrace(store: WorkbenchStore, conversationId: string
     const id = opaqueId.parse(jobId)
     const job = readJob(store, id, true)
     const bot = asObject(job.bot)
-    if (job.kind !== 'botRound' || bot.conversationId !== convId) {
+    if ((job.kind !== 'botRound' && job.kind !== 'bot') || bot.conversationId !== convId) {
       throw new WorkbenchError('NOT_FOUND', '该执行记录不属于当前 Bot 会话。', 404)
     }
 
@@ -22,6 +22,10 @@ export function buildBotRoundTrace(store: WorkbenchStore, conversationId: string
     let plan: unknown[] = []
     const questions = new Map<string, ModelRow>()
     let usage: ModelRow | null = null
+    let contextUsage: ModelRow | null = null
+    let contextInjection: ModelRow | null = null
+    let hostCompacted = false
+    const readOnlyToolCalls: ModelRow[] = []
     let model: { provider: string, id: string } | null = null
 
     const updateStep = (
@@ -173,6 +177,28 @@ export function buildBotRoundTrace(store: WorkbenchStore, conversationId: string
               })
             }
             break
+          case 'acpContextUsage': {
+            const used = typeof p.used === 'number' && Number.isFinite(p.used) ? p.used : null
+            const size = typeof p.size === 'number' && Number.isFinite(p.size) && p.size > 0 ? p.size : null
+            if (used !== null) {
+              contextUsage = {
+                reportedAt: at,
+                used,
+                size,
+                ratio: size ? Number((used / size).toFixed(4)) : null,
+              }
+            }
+            break
+          }
+          case 'botContextInjection':
+            contextInjection = p
+            break
+          case 'hostCompacted':
+            hostCompacted = true
+            break
+          case 'botReadOnlyToolCall':
+            readOnlyToolCalls.push({ at, ...p })
+            break
           case 'piUsage': {
             const turn = asObject(p.turn)
             if (Object.keys(turn).length > 0) {
@@ -221,7 +247,11 @@ export function buildBotRoundTrace(store: WorkbenchStore, conversationId: string
         }
       }
       for (const q of questions.values()) {
-        if (q.state === 'open') q.state = 'closed'
+        if (q.state !== 'open') continue
+        q.state = 'closed'
+        q.closeReason = job.status === 'interrupted' || job.status === 'recoveryRequired'
+          ? 'interrupted'
+          : ['canceled', 'cancelled', 'stopped'].includes(String(job.status)) ? 'stopped' : 'unanswered'
       }
     } else {
       duration = Math.max(duration, Date.now() - origin)
@@ -243,6 +273,10 @@ export function buildBotRoundTrace(store: WorkbenchStore, conversationId: string
       questions: sortedQuestions,
       model,
       usage,
+      contextUsage,
+      contextInjection,
+      hostCompacted,
+      readOnlyToolCalls,
     }
   }
 

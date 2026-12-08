@@ -15,15 +15,13 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import {
-  DSH_SANDBOX_EXEC_PATH,
-  realpathChecked,
-  StderrRingBuffer,
-  type EditServerHandle,
-} from './dsh-acp.js'
-import { readLocal } from './paths.js'
+import { realpathChecked } from '../../../kernel/paths.js'
+import { DSH_SANDBOX_EXEC_PATH } from '../shared/constants.js'
+import type { EditServerHandle } from '../shared/edit-server.js'
+import { StderrRingBuffer } from '../shared/stderr-ring-buffer.js'
+import { readLocal } from '../../../kernel/paths.js'
 import { cleanPiEnvironment, resolvePiLaunch, type PiLaunch } from './pi-environment.js'
-import { opaqueId, sha256, WorkbenchError } from './protocol.js'
+import { opaqueId, sha256, WorkbenchError } from '../../../protocol.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -128,6 +126,11 @@ export interface PiPromptResult {
   thinkingLevel: string | null
   tokensUsed: number | null
   outputTokens?: number | null
+  /** FR-03.1: Latest single-call context occupancy tokens & actual selected model context window (never cumulative!). */
+  latestContextUsed?: number | null
+  latestContextSize?: number | null
+  /** FR-02.1: True if Pi unexpectedly emitted a compaction event -> caller must cold-rebuild baseline. */
+  hostCompacted?: boolean
   stderrTail: string
 }
 
@@ -221,30 +224,49 @@ function runPiRpcCall<T = Record<string, unknown>>(
   })
 }
 
-async function checkPiCredentials(launch: PiLaunch, provider: string): Promise<{
+const piReauthMessage = 'Pi 模型供应商的登录已失效，请在 Pi 中重新登录后重试。'
+
+function piAuthRejected(diagnostic: unknown): boolean {
+  return typeof diagnostic === 'string' && /\binvalid_grant\b|refresh token.{0,100}(?:expired|invalid|revoked|already used)/i.test(diagnostic)
+}
+
+function piModelConnectionFailed(diagnostic: unknown): boolean {
+  return typeof diagnostic === 'string' &&
+    /\b(?:fetch failed|network error|connection error|unable to connect|socket hang up|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT)\b/i.test(diagnostic)
+}
+
+async function checkPiCredentials(launch: PiLaunch, provider: string, options: { refresh?: boolean, signal?: AbortSignal } = {}): Promise<{
   ready: boolean
   issue: string | null
   message: string | null
 }> {
   try {
-    const { stdout } = await execFileAsync(
-      launch.command,
-      [...launch.args, 'auth', 'check', '--provider', provider, '--json', '--no-refresh'],
-      { cwd: tmpdir(), env: cleanPiEnvironment(launch), timeout: 6_000 },
-    )
+    const args = [...launch.args, 'auth', 'check', '--provider', provider, '--json']
+    if (!options.refresh) args.push('--no-refresh')
+    const stdout = await execFileAsync(
+      launch.command, args,
+      { cwd: tmpdir(), env: cleanPiEnvironment(launch), timeout: options.refresh ? 15_000 : 6_000, signal: options.signal },
+    ).then(result => result.stdout, (cause: unknown) => {
+      const result = cause as { code?: unknown, stdout?: unknown, stderr?: unknown }
+      if ((result.code === 1 || result.code === 2) && typeof result.stdout === 'string' && result.stdout.trim()) return result.stdout
+      if (piAuthRejected(result.stderr)) return '{"status":"invalid","reason":"invalid_grant"}'
+      throw cause
+    })
     const parsed = JSON.parse(stdout.trim()) as { status?: string, reason?: string }
     if (parsed.status === 'ready') return { ready: true, issue: null, message: null }
     if (parsed.reason === 'provider_not_found') {
       return { ready: false, issue: 'modelUnavailable', message: `本机 Pi 中未找到模型提供方 ${provider}。` }
+    }
+    if (parsed.status === 'invalid' || piAuthRejected(parsed.reason)) {
+      return { ready: false, issue: 'authFailed', message: piReauthMessage }
     }
     return {
       ready: false,
       issue: 'credentials',
       message: `Pi 未找到 ${provider} 的有效凭证，请先在本机 Pi 中登录或配置 API Key。`,
     }
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error)
-    return { ready: false, issue: 'credentials', message: `无法校验 Pi 凭证：${msg}` }
+  } catch {
+    return { ready: false, issue: 'credentials', message: '暂时无法核对 Pi 凭证，请在 Pi 中检查登录和连接后重试。' }
   }
 }
 
@@ -585,29 +607,70 @@ async function inspectPi(dataDir: string, options: PiProbeOptions = {}): Promise
 function buildPiEditExtensionSource(
   port: number,
   token: string,
-  options: { readOnly: boolean, allowFileTools: boolean, interactiveTools: boolean, verifierTools: boolean },
+  options: {
+    readOnly: boolean
+    allowFileTools: boolean
+    interactiveTools: boolean
+    structuredInputTools?: boolean
+    setupTools?: boolean
+    verifierTools: boolean
+    readonlyRetrievalTools?: boolean
+  },
 ): string {
   return `import { Type } from "typebox";
+import { request } from "node:http";
+
+const endpoint = "http://127.0.0.1:${port}/mcp";
+const headers = {
+  "Content-Type": "application/json",
+  "Authorization": ${JSON.stringify(`Bearer ${token}`)}
+};
+
+function requestQuestion(body, signal) {
+  // A human answer can take longer than fetch's response headers timeout.
+  return new Promise((resolve, reject) => {
+    const req = request(endpoint, { method: "POST", headers, signal, agent: false }, res => {
+      let reply = "";
+      res.setEncoding("utf8");
+      res.on("data", chunk => { reply += chunk; });
+      res.once("error", reject);
+      res.once("end", () => resolve({ status: res.statusCode, reply }));
+    });
+    req.once("error", reject);
+    req.end(body);
+  });
+}
+
+function toolError(text, code) {
+  return { content: [{ type: "text", text }], isError: true, details: { yssErrorCode: code } };
+}
 
 async function callMcp(name, args, signal) {
-  const res = await fetch("http://127.0.0.1:${port}/mcp", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": ${JSON.stringify(`Bearer ${token}`)}
-    },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: Date.now(),
-      method: "tools/call",
-      params: { name, arguments: args }
-    }),
-    signal
+  const body = JSON.stringify({
+    jsonrpc: "2.0",
+    id: Date.now(),
+    method: "tools/call",
+    params: { name, arguments: args }
   });
-  if (!res.ok) return { content: [{ type: "text", text: "MCP HTTP " + res.status }], isError: true };
-  const body = await res.json();
-  if (body.error) return { content: [{ type: "text", text: body.error.message || "MCP error" }], isError: true };
-  return body.result;
+  try {
+    let response;
+    if (name === "ask_bot_question" || name === "ask_structured_input") {
+      const { status, reply } = await requestQuestion(body, signal);
+      if (status !== 200) return toolError("MCP HTTP " + status, "tool_unavailable");
+      response = JSON.parse(reply);
+    } else {
+      const res = await fetch(endpoint, { method: "POST", headers, body, signal });
+      if (!res.ok) return toolError("MCP HTTP " + res.status, "tool_unavailable");
+      response = await res.json();
+    }
+    if (response.error) return toolError(response.error.message || "MCP error", "tool_unavailable");
+    const result = response.result;
+    if (result.isError) return { ...result, details: { yssErrorCode: result.structuredContent?.errorCode } };
+    return result;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return toolError("工作台工具连接中断。", "tool_connection_lost");
+  }
 }
 
 export default function yssEditBridge(pi) {
@@ -664,6 +727,55 @@ export default function yssEditBridge(pi) {
     }),
     async execute(_id, args, signal) { return callMcp("update_plan", args, signal); }
   });` : ''}
+  ${options.structuredInputTools ? `
+  pi.registerTool({
+    name: "ask_structured_input",
+    label: "结构化收集卡",
+    description: "发起结构化交互收集卡（choice 单/多选、form 最多 6 字段短表单、draft 可编辑草稿、confirm 简单确认）；严禁索取密码、私钥或凭据。",
+    parameters: Type.Object({
+      cardType: Type.Union([Type.Literal("choice"), Type.Literal("form"), Type.Literal("draft"), Type.Literal("confirm")]),
+      title: Type.String(),
+      reason: Type.Optional(Type.String()),
+      multiSelect: Type.Optional(Type.Boolean()),
+      options: Type.Optional(Type.Array(Type.Object({ label: Type.String(), description: Type.Optional(Type.String()) }))),
+      fields: Type.Optional(Type.Array(Type.Object({
+        id: Type.String(),
+        label: Type.String(),
+        type: Type.Union([Type.Literal("text"), Type.Literal("textarea"), Type.Literal("select"), Type.Literal("date")]),
+        required: Type.Optional(Type.Boolean()),
+        placeholder: Type.Optional(Type.String()),
+        options: Type.Optional(Type.Array(Type.String())),
+        defaultValue: Type.Optional(Type.String()),
+      }), { maxItems: 6 })),
+      draftLabel: Type.Optional(Type.String()),
+      draftContent: Type.Optional(Type.String()),
+      confirmPreview: Type.Optional(Type.String()),
+      confirmActions: Type.Optional(Type.Array(Type.String(), { minItems: 2, maxItems: 3 })),
+    }),
+    async execute(_id, args, signal) { return callMcp("ask_structured_input", args, signal); }
+  });` : ''}
+  ${options.setupTools ? `
+  pi.registerTool({
+    name: "inspect_bot_setup",
+    label: "盘点配置",
+    description: "受控只读盘点当前工作台内置 Profile、就绪宿主模型、在用助手与频道（含稳定 ID）、文件夹与具权工程/已发现技能；不含私有记忆原文与凭据。",
+    parameters: Type.Object({
+      scope: Type.Optional(Type.Union([Type.Literal("overview"), Type.Literal("assistant"), Type.Literal("channel")])),
+      id: Type.Optional(Type.String()),
+      name: Type.Optional(Type.String()),
+    }),
+    async execute(_id, args, signal) { return callMcp("inspect_bot_setup", args, signal); }
+  });
+  pi.registerTool({
+    name: "propose_bot_setup",
+    label: "提交配置提案",
+    description: "提交声明式批量配置变更提案（最多 10 项：create_assistant/update_assistant/create_channel/update_channel/create_folder；严禁归档或删除）；已有对象用稳定 ID 引用，同批新建按名向前引用；服务端干跑校验通过后呈现提案卡供用户人工确认。",
+    parameters: Type.Object({
+      summary: Type.String(),
+      operations: Type.Array(Type.Record(Type.String(), Type.Unknown()), { minItems: 1, maxItems: 10 }),
+    }),
+    async execute(_id, args, signal) { return callMcp("propose_bot_setup", args, signal); }
+  });` : ''}
   ${options.verifierTools ? `
   pi.registerTool({
     name: "run_verifier",
@@ -674,6 +786,40 @@ export default function yssEditBridge(pi) {
       target: Type.Optional(Type.String({ description: "可选结构化测试目标筛选参数" })),
     }),
     async execute(_id, args, signal) { return callMcp("run_verifier", args, signal); }
+  });` : ''}
+  ${options.readonlyRetrievalTools ? `
+  pi.registerTool({
+    name: "search_memory_and_history",
+    label: "检索历史与记忆",
+    description: "在当前会话合法权限作用域内只读检索历史问答、情景日志、已确认记忆/项目事实与交付验收摘要。",
+    parameters: Type.Object({
+      query: Type.Optional(Type.String({ description: "中英文关键词或多词空格交集检索词" })),
+      scope: Type.Optional(Type.String({ description: "可选类型过滤" })),
+      since: Type.Optional(Type.String({ description: "可选 ISO 起始时间" })),
+      cursor: Type.Optional(Type.String({ description: "可选本会话翻页游标（15 分钟有效）" })),
+    }),
+    async execute(_id, args, signal) { return callMcp("search_memory_and_history", args, signal); }
+  });
+  pi.registerTool({
+    name: "read_project_wiki",
+    label: "读取项目 Wiki",
+    description: "只读浏览、搜索或读取当前绑定工程或唯一活跃产品 Home 自身 wiki/ 目录下的 Markdown 文档。",
+    parameters: Type.Object({
+      action: Type.Union([Type.Literal("list"), Type.Literal("search"), Type.Literal("read")]),
+      target: Type.Optional(Type.Union([Type.Literal("project"), Type.Literal("home")])),
+      path: Type.Optional(Type.String()),
+      query: Type.Optional(Type.String()),
+    }),
+    async execute(_id, args, signal) { return callMcp("read_project_wiki", args, signal); }
+  });
+  pi.registerTool({
+    name: "read_skill",
+    label: "读取启用技能",
+    description: "按需只读获取当前会话/Mandate 已启用且通过校验的技能正文（SKILL.md）。",
+    parameters: Type.Object({
+      skillId: Type.String({ description: "技能索引中提供的带命名空间技能标识" }),
+    }),
+    async execute(_id, args, signal) { return callMcp("read_skill", args, signal); }
   });` : ''}
 }
 `
@@ -750,6 +896,15 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     throw new WorkbenchError('NOT_READY', probe.status.message || 'Pi 运行时未就绪。', 503)
   }
 
+  const model = options.model ?? probe.status.model!
+  // Refresh through Pi in its original profile before copying credentials into the isolated run.
+  const credentials = await checkPiCredentials(launch, model.provider, { refresh: true, signal: options.signal })
+  if (options.signal?.aborted) throw new WorkbenchError('CANCELED', 'Pi 本轮已停止。', 409)
+  if (!credentials.ready) {
+    throw new WorkbenchError(credentials.issue === 'authFailed' ? 'AUTH_FAILED' : 'NOT_READY',
+      credentials.message ?? 'Pi 凭证未就绪。', 503)
+  }
+
   const runReal = realpathChecked(mkdtempSync(join(tmpdir(), 'yss-pi-run-')))
   chmodSync(runReal, 0o700)
   const isolatedConfigDir = join(runReal, 'pi-agent')
@@ -764,6 +919,25 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
   } catch {
     // Missing or optional config entries fall back cleanly inside isolated directory.
   }
+  // FR-02.1: Explicitly disable Pi host-side silent auto-compaction inside the isolated run config.
+  try {
+    const settingsPath = join(isolatedConfigDir, 'settings.json')
+    let settingsObj: Record<string, unknown> = {}
+    if (existsSync(settingsPath)) {
+      const parsed = JSON.parse(readLocal(settingsPath, PI_SETTINGS_LIMIT).toString('utf8'))
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        settingsObj = parsed as Record<string, unknown>
+      }
+    }
+    const prevCompaction = settingsObj.compaction && typeof settingsObj.compaction === 'object' && !Array.isArray(settingsObj.compaction)
+      ? (settingsObj.compaction as Record<string, unknown>)
+      : {}
+    settingsObj.compaction = { ...prevCompaction, enabled: false }
+    settingsObj.autoCompaction = false
+    writeFileSync(settingsPath, JSON.stringify(settingsObj, null, 2), { mode: 0o600 })
+  } catch {
+    // Best-effort settings override; RPC command and compaction event detection also guard this.
+  }
   mkdirSync(options.privateCwd, { recursive: true, mode: 0o700 })
   if (options.sessionsDir) mkdirSync(options.sessionsDir, { recursive: true, mode: 0o700 })
 
@@ -776,13 +950,15 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
         readOnly: Boolean(options.readOnly),
         allowFileTools: options.editServer.allowFileTools,
         interactiveTools: options.editServer.interactiveTools,
+        structuredInputTools: options.editServer.structuredInputTools,
+        setupTools: options.editServer.setupTools,
         verifierTools: options.editServer.verifierTools,
+        readonlyRetrievalTools: options.editServer.readonlyRetrievalTools,
       }),
       { mode: 0o600 },
     )
   }
 
-  const model = options.model ?? probe.status.model!
   const thinkingLevel = options.thinkingLevel ?? probe.status.thinkingLevel
   const piArgs = [
     ...RPC_BASE_ARGS,
@@ -875,6 +1051,8 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
   let stdoutBuf = ''
   let fullText = ''
   let finalReason = 'end_turn'
+  let modelAuthRejected = false
+  let modelConnectionFailed = false
   let sessionId = options.runId
   let sessionFile: string | null = options.sessionFile ?? null
   let modelCallIndex = 0
@@ -901,14 +1079,17 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     let emittedMessage = false
     let totalTokensUsed = 0
     let outputTokens = 0
-    const stateDone = await new Promise<Record<string, unknown>>((resolveState, rejectState) => {
-      let stateSettled = false
+    let latestContextUsed: number | null = null
+    let latestContextSize: number | null = typeof probe.status.contextWindow === 'number' && probe.status.contextWindow > 0
+      ? probe.status.contextWindow
+      : null
+    let hostCompacted = false
+    await new Promise<void>((resolvePrompt, rejectPrompt) => {
+      let stateReceived = false
       const promptId = 'p1'
       let promptSettled = false
       let promptAborted = false
       let abortTimer: ReturnType<typeof setTimeout> | undefined
-      let resolvePrompt!: (r: void) => void
-      let rejectPrompt!: (e: Error) => void
       let itemSeq = 0
       let currentReasoning: { id: string, text: string, startedAt: number } | null = null
       let currentMessage: { id: string, text: string } | null = null
@@ -947,11 +1128,6 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
         }
       }
 
-      const promptPromise = new Promise<void>((res, rej) => {
-        resolvePrompt = res
-        rejectPrompt = rej
-      })
-
       const cleanupTimersAndSignal = () => {
         if (abortTimer) clearTimeout(abortTimer)
         options.signal?.removeEventListener('abort', onAbort)
@@ -971,30 +1147,18 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       options.signal?.addEventListener('abort', onAbort, { once: true })
       if (options.signal?.aborted) onAbort()
 
+      const failPrompt = (error: Error) => {
+        if (promptSettled) return
+        promptSettled = true
+        cleanupTimersAndSignal()
+        rejectPrompt(promptAborted ? new WorkbenchError('CANCELED', 'Pi 本轮已停止。', 409) : error)
+      }
       child.stderr?.on('data', (c: Buffer) => stderrRing.append(c))
-      child.on('error', (err) => {
-        cleanupTimersAndSignal()
-        if (!stateSettled) {
-          stateSettled = true
-          rejectState(promptAborted ? new WorkbenchError('CANCELED', 'Pi 本轮已停止。', 409) : err)
-        } else if (!promptSettled) {
-          promptSettled = true
-          rejectPrompt(promptAborted ? new WorkbenchError('CANCELED', 'Pi 本轮已停止。', 409) : err)
-        }
-      })
+      child.stdin?.on('error', failPrompt)
+      child.on('error', failPrompt)
       child.on('exit', (code) => {
-        cleanupTimersAndSignal()
         const tail = stderrRing.snapshot()
-        const err = promptAborted
-          ? new WorkbenchError('CANCELED', 'Pi 本轮已停止。', 409)
-          : new WorkbenchError('IO', `Pi 进程意外退出（code=${code ?? 'null'}）${tail ? `\n${tail}` : ''}`, 503)
-        if (!stateSettled) {
-          stateSettled = true
-          rejectState(err)
-        } else if (!promptSettled) {
-          promptSettled = true
-          rejectPrompt(err)
-        }
+        failPrompt(new WorkbenchError('IO', `Pi 进程意外退出（code=${code ?? 'null'}）${tail ? `\n${tail}` : ''}`, 503))
       })
 
       child.stdout?.setEncoding('utf8')
@@ -1012,26 +1176,28 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
           }
 
           if (evt.type === 'response' && evt.id === 's0') {
-            if (evt.success !== true) {
-              stateSettled = true
-              rejectState(new WorkbenchError('NOT_READY', String(evt.error ?? '无法读取 Pi 状态'), 503))
+            if (promptSettled || stateReceived) continue
+            if (promptAborted || evt.success !== true) {
+              failPrompt(new WorkbenchError('NOT_READY', String(evt.error ?? '无法读取 Pi 状态'), 503))
               return
             }
+            stateReceived = true
             const data = (evt.data ?? {}) as Record<string, unknown>
             if (typeof data.sessionId === 'string' && data.sessionId) sessionId = data.sessionId
             if (typeof data.sessionFile === 'string' && data.sessionFile) sessionFile = data.sessionFile
-            stateSettled = true
+            const stateModel = data.model && typeof data.model === 'object' ? (data.model as { contextWindow?: unknown }) : null
+            if (typeof stateModel?.contextWindow === 'number' && Number.isFinite(stateModel.contextWindow) && stateModel.contextWindow > 0) {
+              latestContextSize = Math.round(stateModel.contextWindow)
+            }
+            // FR-02.1: Also disable auto-compaction via RPC command if supported by this Pi version.
+            child.stdin?.write(JSON.stringify({ id: 'c0', type: 'set_auto_compaction', enabled: false }) + '\n')
             options.editServer?.arm()
             child.stdin?.write(JSON.stringify({ id: promptId, type: 'prompt', message: options.prompt }) + '\n')
-            resolveState({ data, promptPromise })
             continue
           }
 
           if (evt.type === 'response' && evt.id === promptId && evt.success !== true) {
-            if (!promptSettled) {
-              promptSettled = true
-              rejectPrompt(new WorkbenchError('IO', String(evt.error ?? 'Pi 请求被拒绝'), 503))
-            }
+            failPrompt(new WorkbenchError('IO', String(evt.error ?? 'Pi 请求被拒绝'), 503))
             continue
           }
 
@@ -1083,6 +1249,17 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
             continue
           }
 
+          if (
+            evt.type === 'auto_compaction_start'
+            || evt.type === 'auto_compaction_end'
+            || evt.type === 'compaction_start'
+            || evt.type === 'compaction_end'
+          ) {
+            hostCompacted = true
+            queueEvent('hostCompacted', { host: 'pi', kind: String(evt.type) })
+            continue
+          }
+
           if (evt.type === 'message_end') {
             closeReasoning()
             closeMessage()
@@ -1095,13 +1272,21 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
                 const total = typeof usage.totalTokens === 'number' && Number.isFinite(usage.totalTokens)
                   ? usage.totalTokens
                   : (Number(usage.input ?? 0) + Number(usage.output ?? 0) + Number(usage.cacheRead ?? 0) + Number(usage.cacheWrite ?? 0))
-                if (Number.isFinite(total) && total > 0) totalTokensUsed += Math.round(total)
+                if (Number.isFinite(total) && total > 0) {
+                  const rounded = Math.round(total)
+                  totalTokensUsed += rounded
+                  // FR-03.1: Context window occupancy uses ONLY the LATEST single model call (NEVER cumulative across tool calls!).
+                  latestContextUsed = rounded
+                  queueEvent('acpContextUsage', { used: latestContextUsed, size: latestContextSize })
+                }
                 const output = Number(usage.output ?? 0)
                 if (Number.isFinite(output) && output > 0) outputTokens += Math.round(output)
               }
               const stopReason = typeof msg.stopReason === 'string' ? msg.stopReason : 'stop'
               if (stopReason === 'error') {
                 finalReason = 'error'
+                modelAuthRejected ||= piAuthRejected(msg.errorMessage)
+                modelConnectionFailed = piModelConnectionFailed(msg.errorMessage)
               } else if (stopReason === 'length') {
                 finalReason = 'length'
               } else if (stopReason === 'aborted') {
@@ -1127,7 +1312,10 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
             const callId = typeof evt.toolCallId === 'string' ? evt.toolCallId : ''
             const op = typeof evt.toolName === 'string' ? evt.toolName : 'tool'
             const isError = evt.isError === true
-            queueEvent('piTool', { id: callId, operation: op, name: op, status: isError ? 'failed' : 'completed', isError })
+            const result = evt.result as { details?: { yssErrorCode?: unknown } } | undefined
+            const code = result?.details?.yssErrorCode
+            const errorCode = isError && typeof code === 'string' && /^[a-z_]{1,48}$/.test(code) ? code : undefined
+            queueEvent('piTool', { id: callId, operation: op, name: op, status: isError ? 'failed' : 'completed', isError, errorCode })
             continue
           }
 
@@ -1141,7 +1329,9 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
               if (aborted || finalReason === 'aborted') {
                 rejectPrompt(new WorkbenchError('CANCELED', 'Pi 本轮已停止。', 409))
               } else if (finalReason === 'error') {
-                rejectPrompt(new WorkbenchError('IO', 'Pi 本轮模型调用失败。', 503))
+                rejectPrompt(modelConnectionFailed
+                  ? new WorkbenchError('MODEL_CONNECTION_FAILED', 'Pi 未能连接所选模型服务。请核对网络和当前模型，再试一次。', 503)
+                  : new WorkbenchError('IO', 'Pi 本轮模型调用失败。', 503))
               } else {
                 resolvePrompt()
               }
@@ -1153,8 +1343,6 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       child.stdin?.write(JSON.stringify({ id: 's0', type: 'get_state' }) + '\n')
     })
 
-    const promptWait = stateDone.promptPromise as Promise<void>
-    await promptWait
     await eventQueue
 
     if (!emittedMessage && fullText.trim()) {
@@ -1177,6 +1365,9 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       thinkingLevel: thinkingLevel ?? null,
       tokensUsed: totalTokensUsed > 0 ? totalTokensUsed : null,
       outputTokens: outputTokens > 0 ? outputTokens : null,
+      latestContextUsed,
+      latestContextSize,
+      hostCompacted,
       stderrTail: stderrRing.snapshot(),
     }
   } catch (error) {
@@ -1184,10 +1375,14 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       modelCallOpen = false
       const isCancel = options.signal?.aborted || (error instanceof WorkbenchError && error.code === 'CANCELED')
       queueEvent('botModelCall', { index: modelCallIndex, status: isCancel ? 'stopped' : 'failed' })
-      await eventQueue
     }
+    await eventQueue
     const tail = stderrRing.snapshot()
+    if (!options.signal?.aborted && (modelAuthRejected || piAuthRejected(tail))) {
+      throw new WorkbenchError('AUTH_FAILED', piReauthMessage, 503)
+    }
     if (error instanceof WorkbenchError) {
+      if (error.code === 'MODEL_CONNECTION_FAILED') throw error
       if (tail && !error.message.includes(tail)) {
         throw new WorkbenchError(error.code, `${error.message}\nPi stderr:\n${tail}`, error.status, error.context)
       }

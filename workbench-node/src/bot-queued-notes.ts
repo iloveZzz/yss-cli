@@ -318,6 +318,63 @@ export class BotQueuedNotesService {
     return { action: 'ready_to_send', notes: ready, combinedPrompt: null }
   }
 
+  /** GAP-01: Revert consumed notes back to `unconsumed_retained` when follow-up round fails to start. */
+  revertConsumedToRetained(noteIds: readonly string[], reason: string): StoredQueuedNote[] {
+    const idSet = new Set(noteIds)
+    const targets = this.allNotes().filter(n => idSet.has(n.id) && n.status === 'consumed')
+    if (targets.length === 0) return []
+    const now = new Date().toISOString()
+    const reverted: StoredQueuedNote[] = []
+    this.store.mutateExtension(() => {
+      for (const note of targets) {
+        const next: StoredQueuedNote = {
+          ...note,
+          revision: note.revision + 1,
+          status: 'unconsumed_retained',
+          autoContinueReadOnly: false,
+          consumedAt: null,
+          consumedInSubTurn: null,
+          retainedReason: reason,
+          updatedAt: now,
+        }
+        this.store.writeExtension(BOT_QUEUED_NOTE_KIND, note.id, next as unknown as ModelRow)
+        reverted.push(next)
+      }
+      return { changed: true, result: { count: reverted.length } }
+    })
+    this.onChanged?.()
+    return reverted
+  }
+
+  /** FR-02.3: Category B invalidation immediately disarms auto-continue and moves queued/ready notes to `unconsumed_retained`. */
+  cancelForCategoryB(conversationId: string, reason: string): StoredQueuedNote[] {
+    const pending = this.allNotes().filter(
+      n => n.targetKind === 'conversation'
+        && n.targetId === conversationId
+        && (n.status === 'queued' || n.status === 'readyToSend'),
+    )
+    if (pending.length === 0) return []
+    const now = new Date().toISOString()
+    const retained: StoredQueuedNote[] = []
+    this.store.mutateExtension(() => {
+      for (const note of pending) {
+        const next: StoredQueuedNote = {
+          ...note,
+          revision: note.revision + 1,
+          status: 'unconsumed_retained',
+          autoContinueReadOnly: false,
+          retainedReason: reason,
+          updatedAt: now,
+        }
+        this.store.writeExtension(BOT_QUEUED_NOTE_KIND, note.id, next as unknown as ModelRow)
+        retained.push(next)
+      }
+      return { changed: true, result: { count: retained.length } }
+    })
+    this.onChanged?.()
+    return retained
+  }
+
   /** Manual one-click send of `readyToSend` notes for a single-chat conversation (strictly read-only). */
   consumeReadyToSend(conversationId: string): { notes: StoredQueuedNote[], combinedPrompt: string } {
     const ready = this.allNotes().filter(

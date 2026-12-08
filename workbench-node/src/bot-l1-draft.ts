@@ -1,8 +1,7 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { probeDsh, runDshAcpPrompt } from './dsh-acp.js'
-import { probePi, runPiRpcPrompt } from './pi-runtime.js'
+import { getDefaultAgentRuntimeRegistry } from './contexts/agent-runtime/index.js'
 import { identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 
@@ -237,12 +236,13 @@ export function createIsolatedReadOnlyL1PreAnalyzer(options: {
 }): PreAnalysisRunner {
   const timeoutMs = Math.max(5_000, Math.min(options.timeoutMs ?? 30_000, 90_000))
   return async (draft) => {
-    const piProbe = await probePi(options.dataDir).catch(() => null)
-    const usePi = Boolean(piProbe?.status.available && piProbe?.status.sandboxReady)
-    const dshProbe = !usePi ? await probeDsh(options.dataDir).catch(() => null) : null
-    const useDsh = Boolean(!usePi && dshProbe?.status.available && dshProbe?.credentialsJson && dshProbe?.runtimeIdentity)
+    const registry = getDefaultAgentRuntimeRegistry()
+    const resolved = await registry.resolveAvailableHost(options.dataDir, {
+      preferredOrder: ['pi', 'dsh'],
+      requireIsolated: true,
+    })
 
-    if (!usePi && !useDsh) {
+    if (!resolved) {
       throw new WorkbenchError(
         'NOT_READY',
         '当前本机无可用的 Pi 或 DeepSeek Harness 隔离只读运行时，无法执行真实只读预分析（已禁止返回静态占位内容）。',
@@ -272,23 +272,14 @@ export function createIsolatedReadOnlyL1PreAnalyzer(options: {
     ].join('\n\n')
 
     try {
-      const result = usePi
-        ? await runPiRpcPrompt({
-            dataDir: options.dataDir,
-            runId,
-            privateCwd,
-            prompt,
-            readOnly: true,
-            signal: controller.signal,
-          })
-        : await runDshAcpPrompt({
-            dataDir: options.dataDir,
-            runId,
-            privateCwd,
-            prompt,
-            readOnly: true,
-            signal: controller.signal,
-          })
+      const result = await registry.runTurn(resolved.host, {
+        dataDir: options.dataDir,
+        runId,
+        privateCwd,
+        prompt,
+        readOnly: true,
+        signal: controller.signal,
+      })
       const rawText = (result.text || '').trim()
       const parsed = preAnalysisJsonSchema.safeParse(extractJsonObject(rawText))
       if (!parsed.success) {
@@ -298,14 +289,14 @@ export function createIsolatedReadOnlyL1PreAnalyzer(options: {
         return {
           rootCauseSummary: rawText.slice(0, 1500),
           suggestedFiles: sanitizeSuggestedPaths(draft.suggestedAllowedPaths),
-          host: usePi ? 'pi' : 'dsh',
+          host: resolved.host,
           mode: 'readonly_model',
         }
       }
       return {
         rootCauseSummary: parsed.data.rootCauseSummary,
         suggestedFiles: sanitizeSuggestedPaths(parsed.data.suggestedFiles),
-        host: usePi ? 'pi' : 'dsh',
+        host: resolved.host,
         mode: 'readonly_model',
       }
     } finally {

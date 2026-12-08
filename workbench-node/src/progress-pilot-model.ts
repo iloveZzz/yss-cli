@@ -2,8 +2,7 @@ import { createLibrary, createParser, defineComponent, mergeStatements, type Ele
 import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { probeDsh, runDshAcpPrompt } from './dsh-acp.js'
-import { probePi, runPiRpcPrompt } from './pi-runtime.js'
+import { getDefaultAgentRuntimeRegistry } from './contexts/agent-runtime/index.js'
 import { WorkbenchError } from './protocol.js'
 import {
   PILOT_REASON_CODES,
@@ -649,17 +648,18 @@ export function pilotGenerator(dataDir: string, options?: { model?: { provider: 
     const runSignal = AbortSignal.any([signal, AbortSignal.timeout(45_000)])
     const selectedModel = options?.model ?? configuredPilotModel()
     try {
-      const dsh = await probeDsh(dataDir, { signal: runSignal }).catch(() => undefined)
-      const native = !!(dsh?.status.available && dsh.credentialsJson && dsh.runtimeIdentity)
-      let availableThinkingLevels: string[] | undefined = native ? dsh.status.thinkingLevels : undefined
-      if (!native) {
-        const pi = await probePi(dataDir).catch(() => undefined)
-        if (!pi?.status.available || !pi.status.sandboxReady) {
-          throw new WorkbenchError('UNAVAILABLE', '没有通过核对的只读研判模型。', 503)
-        }
-        availableThinkingLevels = pi.status.thinkingLevels
+      const registry = getDefaultAgentRuntimeRegistry()
+      const resolved = await registry.resolveAvailableHost(dataDir, {
+        preferredOrder: ['dsh', 'pi'],
+        requireIsolated: true,
+        signal: runSignal,
+      })
+      if (!resolved) {
+        throw new WorkbenchError('UNAVAILABLE', '没有通过核对的只读研判模型。', 503)
       }
-      const invokePrompt = native ? runDshAcpPrompt : runPiRpcPrompt
+      const availableThinkingLevels = [...resolved.probe.status.thinkingLevels]
+      const invokePrompt = (opts: Omit<Parameters<typeof registry.runTurn>[1], 'dataDir'> & { dataDir: string }) =>
+        registry.runTurn(resolved.host, opts)
       const basePrompt = promptFor(question, facts, mode, previous)
       const maxAttempts = mode === 'openui' ? 2 : 1
 

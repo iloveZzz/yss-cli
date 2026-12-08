@@ -1,16 +1,17 @@
 import { z } from 'zod'
 import { DELIVERY_REQUEST_KIND, DELIVERY_TASK_KIND } from './bot-delivery-types.js'
 import { sha256, WorkbenchError } from './protocol.js'
+import { assertMandatorySecurityConstraints, parseSecurityConstraintObject } from './protocol/wire.js'
 import type { ModelRow, WorkbenchStore } from './store.js'
 
 const ATTENTION_REVIEWED_KIND = 'botAttentionReviewed'
 
-const resolveRecoverySchema = z.object({
+const resolveRecoveryShape = {
   status: z.enum(['interrupted', 'failed']),
   reason: z.string().trim().min(1).max(500),
   confirmedNoActiveProcess: z.literal(true),
   requestId: z.string().min(1).max(128).optional(),
-})
+}
 
 function extractJobProjectIds(job: ModelRow): string[] {
   const ids = new Set<string>()
@@ -50,7 +51,15 @@ export function listRecoveryRequiredJobs(store: WorkbenchStore): ModelRow[] {
 }
 
 export function resolveRecoveryJob(store: WorkbenchStore, jobId: string, body: unknown): ModelRow {
-  const input = resolveRecoverySchema.parse(body)
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new WorkbenchError('INVALID_INPUT', '待核对作业终态处置格式无效。', 400)
+  }
+  assertMandatorySecurityConstraints(
+    body as Record<string, unknown>,
+    ['status', 'reason', 'confirmedNoActiveProcess'],
+    '待核对作业终态处置',
+  )
+  const input = parseSecurityConstraintObject(resolveRecoveryShape, body, '待核对作业终态处置')
   const receiptKey = input.requestId ? `resolve-recovery:${jobId}:${input.requestId}` : null
   const fingerprint = sha256(JSON.stringify({ jobId, status: input.status, reason: input.reason }))
   if (receiptKey) {
@@ -81,8 +90,12 @@ export function resolveRecoveryJob(store: WorkbenchStore, jobId: string, body: u
     agentDispatchUncertain: false,
   }
 
-  // Single-transaction atomic convergence: update job + attention marker + linked Bot delivery attempts + increment revision.
-  const result = store.mutateExtension(() => {
+  // Single-transaction atomic convergence: update job + attention marker + linked Bot delivery attempts + receipt + increment revision.
+  return store.mutateExtension(() => {
+    if (receiptKey) {
+      const existingInTx = store.findReceipt(receiptKey, fingerprint)
+      if (existingInTx) return { changed: false, result: existingInTx }
+    }
     store.writeExtension('job', jobId, updated)
     store.writeExtension(ATTENTION_REVIEWED_KIND, jobId, {
       reviewed: true,
@@ -112,19 +125,18 @@ export function resolveRecoveryJob(store: WorkbenchStore, jobId: string, body: u
         }
       }
     }
+    const response: ModelRow = {
+      job: updated,
+      settledDeliveryAttempts: settledAttempts,
+      releasedProjectIds: extractJobProjectIds(updated),
+      revision: store.revision() + 1,
+    }
+    if (receiptKey) {
+      store.saveReceipt(receiptKey, fingerprint, response)
+    }
     return {
       changed: true,
-      result: {
-        job: updated,
-        settledDeliveryAttempts: settledAttempts,
-        releasedProjectIds: extractJobProjectIds(updated),
-      },
+      result: response,
     }
   })
-
-  const response: ModelRow = { ...result, revision: store.revision() }
-  if (receiptKey) {
-    store.saveReceipt(receiptKey, fingerprint, response)
-  }
-  return response
 }

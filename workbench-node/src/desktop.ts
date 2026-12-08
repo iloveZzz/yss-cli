@@ -35,11 +35,12 @@ function resources() {
       menuBar: join(process.resourcesPath, 'workbench-menu-bar'),
     }
   }
+  const desktopAssets = join(application, 'src', 'entrypoints', 'desktop', 'assets')
   return {
     assets: join(dirname(application), 'ui', 'dist'),
     runtime: localPath(process.env.YSS_ELECTRON_NODE ?? process.env.npm_node_execpath ?? ''),
-    icon: join(dirname(application), 'desktop', 'icons', '32x32.png'),
-    menuBar: join(dirname(application), 'desktop', 'frontend'),
+    icon: join(desktopAssets, '32x32.png'),
+    menuBar: desktopAssets,
   }
 }
 
@@ -245,6 +246,16 @@ async function showWindow(session: SessionInfo, route?: string) {
   })
   window = created
   const ownOrigin = () => current?.session.origin ?? session.origin
+  created.webContents.ipc.on('yss:desktop-open-external-link', (event, target: unknown) => {
+    const frame = event.senderFrame
+    if (!frame || frame !== created.webContents.mainFrame || URL.parse(frame.url)?.origin !== ownOrigin()) return
+    const url = typeof target === 'string' && URL.parse(target)
+    if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+        url.origin === ownOrigin()) return
+    void shell.openExternal(url.href).catch(() => {
+      dialog.showErrorBox('无法打开外部浏览器', '请核对系统默认浏览器设置后重试。')
+    })
+  })
   created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   created.webContents.on('will-navigate', (event, target) => {
     if (new URL(target).origin !== ownOrigin()) event.preventDefault()

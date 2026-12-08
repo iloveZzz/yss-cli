@@ -1,9 +1,17 @@
 import { z } from 'zod'
-import type { BotFolderScope } from './local-bots-admin.js'
+import {
+  compileMemoryContext,
+  formatSkillPointerIndexBlock,
+  type BotFolderScope,
+} from './contexts/bot-cognition/application/memory-context-compiler.js'
 import { identifier } from './protocol.js'
 import type { ModelRow } from './store.js'
 
+export type { BotFolderScope }
+
 export const PREVIEW_BYTES = 16 * 1024
+export const BOT_SETUP_PROPOSAL_KIND = 'botSetupProposal'
+export const BOT_SETUP_RECEIPT_KIND = 'botSetupReceipt'
 
 export const PROFILE_INSTRUCTIONS: Record<string, string> = {
   spec: '负责需求澄清、业务规格编制、验收边界设计与原型核对；只依据真实代码、文档和接口，不虚构未确认细节。',
@@ -69,6 +77,8 @@ export function failureLabel(code: unknown): string {
       return '本轮工程权限不允许此操作。'
     case 'path_outside_scope':
       return '请求超出本轮工程范围。'
+    case 'unsafe_path':
+      return '目标路径受保护、超出范围或无法安全访问。'
     case 'protected_path':
       return '受保护对象无法访问。'
     case 'path_not_reviewable':
@@ -90,6 +100,12 @@ export function failureLabel(code: unknown): string {
     case 'invalid_input':
     case 'invalid_path':
       return '工具参数无效。'
+    case 'no_checkout':
+      return '会话未关联工程。'
+    case 'tool_unavailable':
+      return '本轮工作台工具通道不可用。'
+    case 'tool_connection_lost':
+      return '工作台工具连接中断。'
     default:
       return '宿主报告该调用未成功。'
   }
@@ -104,6 +120,7 @@ export function toolTitle(operation: unknown): string {
     case 'edit':
       return '编辑工程文件'
     case 'ls':
+    case 'list_files':
       return '列出工程文件'
     case 'grep':
       return '搜索工程文件'
@@ -111,6 +128,20 @@ export function toolTitle(operation: unknown): string {
       return '更新执行计划'
     case 'ask_bot_question':
       return '发布待答问题'
+    case 'ask_structured_input':
+      return '发起结构化收集卡'
+    case 'inspect_bot_setup':
+      return '盘点工作台配置'
+    case 'propose_bot_setup':
+      return '生成配置变更提案'
+    case 'run_verifier':
+      return '运行受控验证'
+    case 'search_memory_and_history':
+      return '检索历史与记忆'
+    case 'read_project_wiki':
+      return '读取项目 Wiki'
+    case 'read_skill':
+      return '按需读取技能'
     default:
       return '工具调用'
   }
@@ -131,6 +162,12 @@ export function decodePreview(bytes?: Buffer | null): { text: string | null, tru
   }
 }
 
+export function formatSkillPointerIndex(
+  skills: ReadonlyArray<{ id: string, name: string, description: string, source: string }>,
+): string | null {
+  return formatSkillPointerIndexBlock(skills)
+}
+
 export function composeBotPrompt(params: {
   prompt: string
   assistantName: string
@@ -140,8 +177,16 @@ export function composeBotPrompt(params: {
   channelPurpose?: string
   memberDuty?: string
   memories: string[]
+  dynamicMemories?: Array<{ topic: string, text: string }>
   projectFacts?: Array<{ topic: string, text: string }>
-  skills: Array<{ name: string, content: string }>
+  dynamicProjectFacts?: Array<{ topic: string, text: string }>
+  repoFactsBlock?: string | null
+  recentWorkBrief?: string | null
+  handoffSummaryBlock?: string | null
+  deltaBlock?: string | null
+  skillIndex?: Array<{ id: string, name: string, description: string, source: string }>
+  skills?: Array<{ name: string, content: string }>
+  resumedTurn?: boolean
   checkout: ModelRow | null
   edit: boolean
   folderScope: BotFolderScope | null
@@ -149,64 +194,7 @@ export function composeBotPrompt(params: {
   expectedDelivery: string[]
   priorTurns: Array<{ assistantName: string, prompt: string, reply: string }>
 }): string {
-  const sections: string[] = []
-  sections.push(`你是 YSS 工作台助手「${params.assistantName}」。请直接围绕本轮需求准确作答。`)
-  if (params.profileInstruction) sections.push(`# Profile 默认规则\n${params.profileInstruction}`)
-  if (params.assistantInstruction.trim()) sections.push(`# 角色指令\n${params.assistantInstruction.trim()}`)
-  if (params.channelInstruction !== null) {
-    const channelLines: string[] = []
-    if (params.channelInstruction.trim()) channelLines.push(`频道指令：${params.channelInstruction.trim()}`)
-    if (params.channelPurpose?.trim()) channelLines.push(`频道用途：${params.channelPurpose.trim()}`)
-    if (params.memberDuty?.trim()) channelLines.push(`你的分工：${params.memberDuty.trim()}`)
-    if (channelLines.length) sections.push(`# 频道协作说明\n${channelLines.join('\n')}`)
-  }
-  if (params.memories.length) {
-    sections.push(
-      `# 已保存记忆\n以下为经用户确认的长期偏好，请按当前任务相关性采用，明确的本轮要求优先：\n${params.memories.map((m, idx) => `${idx + 1}. ${m}`).join('\n')}`,
-    )
-  }
-  if (params.projectFacts?.length) {
-    sections.push(
-      `# 项目只读共享事实（按当前工程隔离）\n以下为经人工审核确认的工程客观约束与术语事实，仅适用于当前工程：\n${params.projectFacts.map((f, idx) => `${idx + 1}. [${f.topic}] ${f.text}`).join('\n')}`,
-    )
-  }
-  if (params.skills.length) {
-    const skillBlocks = params.skills.map(skill =>
-      skill.content.trim()
-        ? `## 已分配技能「${skill.name}」\n仅在任务适用时遵循以下技能规范，且不得越过本轮权限边界：\n${skill.content.trim()}`
-        : `## 已分配技能「${skill.name}」`,
-    )
-    sections.push(`# 启用技能\n${skillBlocks.join('\n\n')}`)
-  }
-  if (params.checkout) {
-    const dirs = params.folderScope?.mode === 'selected' ? Object.keys(params.folderScope.directories) : []
-    const scopeLine = dirs.length ? `允许目录：${dirs.join('、')}` : '允许范围：工程内非保护路径'
-    const modeLine = params.edit
-      ? '本轮已获得受控编辑授权，仅可使用 yss 工具的 read / edit / write 在允许范围内修改工程文件。'
-      : '本轮处于只读模式，仅可通过 yss read 工具查看允许范围内的工程文件，禁止修改工程文件。'
-    sections.push(
-      `# 关联工程与权限\n工程：${String(params.checkout.name ?? params.checkout.projectId)}\n分支：${String(params.checkout.branch ?? '分离 HEAD')} (${String(params.checkout.head ?? '')})\n${scopeLine}\n${modeLine}`,
-    )
-  } else {
-    sections.push('# 工作范围\n当前会话未关联登记工程（独立只读讨论模式）。')
-  }
-  sections.push(
-    '# 可用交互工具\n当任务必须由用户做出关键决策、确认取舍或从多个可选方案中选择时，请调用 `ask_bot_question` 工具（或 `mcp__yss__ask_bot_question`）向用户提问并等待答复；复杂多步骤任务可调用 `update_plan`（或 `mcp__yss__update_plan`）汇报并更新执行步骤。',
-  )
-  if (params.referenceText) {
-    sections.push(`# 引用上下文\n${params.referenceText}`)
-  }
-  if (params.expectedDelivery.length) {
-    sections.push(`# 本轮预期交付物\n${params.expectedDelivery.map(d => `- ${d}`).join('\n')}`)
-  }
-  if (params.priorTurns.length) {
-    const historyLines = params.priorTurns.map(
-      (t, i) => `### 第 ${i + 1} 轮\n用户：${t.prompt}\n助手「${t.assistantName}」：${t.reply || '（无文本结论）'}`,
-    )
-    sections.push(`# 同会话前序上下文\n${historyLines.join('\n\n')}`)
-  }
-  sections.push(`# 用户本轮任务\n${params.prompt}`)
-  return sections.join('\n\n')
+  return compileMemoryContext(params).prompt
 }
 
 /**

@@ -2,8 +2,7 @@ import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { COGNITIVE_REVIEW_KIND } from './bot-baseline-metrics.js'
-import { probeDsh, runDshAcpPrompt } from './dsh-acp.js'
-import { probePi, runPiRpcPrompt } from './pi-runtime.js'
+import { getDefaultAgentRuntimeRegistry } from './contexts/agent-runtime/index.js'
 import { identifier, opaqueId, WorkbenchError } from './protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 
@@ -210,16 +209,10 @@ export class BotCognitiveReviewService {
   }
 
   private async defaultProbeModels(): Promise<ReviewModelCandidate[]> {
-    const out: ReviewModelCandidate[] = []
-    const piProbe = await probePi(this.store.directory).catch(() => null)
-    if (piProbe?.status.available && piProbe?.status.sandboxReady) {
-      out.push({ host: 'pi', modelLabel: piProbe.status.model?.id ?? 'pi-default' })
-    }
-    const dshProbe = await probeDsh(this.store.directory).catch(() => null)
-    if (dshProbe?.status.available && dshProbe?.credentialsJson && dshProbe?.runtimeIdentity) {
-      out.push({ host: 'dsh', modelLabel: dshProbe.status.model?.id ?? 'dsh-default' })
-    }
-    return out
+    const hosts = await getDefaultAgentRuntimeRegistry().listAvailableIsolatedHosts(this.store.directory, {
+      preferredOrder: ['pi', 'dsh'],
+    })
+    return hosts.map(item => ({ host: item.host, modelLabel: item.modelLabel }))
   }
 
   private async defaultModelRunner(params: Parameters<ReviewModelRunner>[0]): ReturnType<ReviewModelRunner> {
@@ -247,23 +240,14 @@ export class BotCognitiveReviewService {
     ].filter(Boolean).join('\n\n')
 
     try {
-      const res = params.candidate.host === 'pi'
-        ? await runPiRpcPrompt({
-            dataDir: this.store.directory,
-            runId,
-            privateCwd,
-            prompt,
-            readOnly: true,
-            signal: params.signal,
-          })
-        : await runDshAcpPrompt({
-            dataDir: this.store.directory,
-            runId,
-            privateCwd,
-            prompt,
-            readOnly: true,
-            signal: params.signal,
-          })
+      const res = await getDefaultAgentRuntimeRegistry().runTurn(params.candidate.host, {
+        dataDir: this.store.directory,
+        runId,
+        privateCwd,
+        prompt,
+        readOnly: true,
+        signal: params.signal,
+      })
       const raw = (res.text || '').trim()
       const parsed = memberOutputJsonSchema.safeParse(extractJsonObject(raw))
       if (!parsed.success) {

@@ -33,6 +33,9 @@
 :root {
   --workbench-glass-canvas: #f5f5f6;
   --workbench-glass-chrome: #e8e8eb;
+  --workbench-sidebar-surface: #edeff0;
+  --workbench-sidebar-wash: linear-gradient(180deg, rgb(219 234 243 / 85%), rgb(221 232 239 / 40%) 96px, transparent 240px);
+  --workbench-sidebar-divider: rgb(48 58 73 / 6%);
   --workbench-glass-pane: #fafafb;
   --workbench-glass-card: #fff;
   --workbench-glass-popup: #fdfdfe;
@@ -50,6 +53,7 @@
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   :root {
     --workbench-glass-chrome: rgb(230 230 234 / 88%);
+    --workbench-sidebar-surface: rgb(233 236 238 / 90%);
     --workbench-glass-pane: rgb(255 255 255 / 58%);
     --workbench-glass-card: rgb(255 255 255 / 88%);
     --workbench-glass-popup: rgb(255 255 255 / 94%);
@@ -62,6 +66,9 @@
   :root {
     --workbench-glass-canvas: var(--brand-color-bg-layout);
     --workbench-glass-chrome: var(--brand-color-bg-container);
+    --workbench-sidebar-surface: var(--brand-color-bg-container);
+    --workbench-sidebar-wash: none;
+    --workbench-sidebar-divider: var(--yss-colors-border);
     --workbench-glass-pane: var(--brand-color-bg-container);
     --workbench-glass-card: var(--brand-color-bg-container);
     --workbench-glass-popup: var(--brand-color-bg-elevated);

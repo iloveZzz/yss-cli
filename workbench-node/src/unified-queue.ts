@@ -1,7 +1,16 @@
 import { realpathSync, statSync } from 'node:fs'
 import { z } from 'zod'
+import {
+  assertQueueTransition,
+  PROJECT_BLOCKING_QUEUE_STATUSES,
+  QUEUE_STATUSES,
+  requiresClosureVerification,
+  TERMINAL_QUEUE_STATUSES,
+  type QueueState,
+} from './application/delivery/queue-state-machine.js'
 import { probeGitBaseline } from './bot-delivery-worktree.js'
 import { identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
+import { assertMandatorySecurityConstraints, parseSecurityConstraintObject } from './protocol/wire.js'
 import { ACTIVE_PROCESS_LEASE_KIND } from './scoped-verifier.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 
@@ -14,16 +23,8 @@ export const MAX_ALLOWED_CONCURRENT_PROJECTS = 4
 
 export type QueueItemKind = 'specWrite' | 'botRound' | 'botMandate' | 'readOnlyReview'
 
-export type QueueItemStatus =
-  | 'queued'
-  | 'running'
-  | 'paused'
-  | 'suspended'
-  | 'revoking'
-  | 'revoking_paused'
-  | 'manual_handoff'
-  | 'completed'
-  | 'terminated'
+export { QUEUE_STATUSES }
+export type QueueItemStatus = QueueState
 
 export type QueuePauseCategory =
   | 'was_running'
@@ -130,17 +131,8 @@ export interface ImmediateWriteClaim {
 
 export type QueueDispatchHandler = (item: StoredQueueItem) => Promise<void>
 
-const TERMINAL_STATUSES = new Set<QueueItemStatus>(['manual_handoff', 'completed', 'terminated'])
-const PROJECT_BLOCKING_STATUSES = new Set<QueueItemStatus>([
-  'running',
-  'paused',
-  'suspended',
-  'revoking',
-  'revoking_paused',
-])
-
 export function isTerminalQueueStatus(status: QueueItemStatus): boolean {
-  return TERMINAL_STATUSES.has(status)
+  return TERMINAL_QUEUE_STATUSES.has(status)
 }
 
 /**
@@ -252,10 +244,18 @@ export class UnifiedQueueService {
 
   /** Update configurable concurrency within safe upper bound (FR-05.2). */
   updateSettings(body: unknown): { version: number, maxConcurrentProjects: number, limit: number } {
-    const input = z.object({
-      version: z.int().nonnegative(),
-      maxConcurrentProjects: z.int().min(1).max(MAX_ALLOWED_CONCURRENT_PROJECTS),
-    }).strict().parse(body)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new WorkbenchError('INVALID_INPUT', '队列配置格式无效。', 400)
+    }
+    assertMandatorySecurityConstraints(body as Record<string, unknown>, ['version', 'maxConcurrentProjects'], '队列并发配置')
+    const input = parseSecurityConstraintObject(
+      {
+        version: z.int().nonnegative(),
+        maxConcurrentProjects: z.int().min(1).max(MAX_ALLOWED_CONCURRENT_PROJECTS),
+      },
+      body,
+      '队列并发配置',
+    )
     const meta = this.loadMeta()
     if (meta.version !== input.version) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '队列配置已被更新，请刷新后重试。', 409)
@@ -342,7 +342,7 @@ export class UnifiedQueueService {
           item.projectCanonicalKey === projectCanonicalKey &&
           item.id !== excludeItemId &&
           !isTerminalQueueStatus(item.status) &&
-          (PROJECT_BLOCKING_STATUSES.has(item.status) || item.status === 'queued'),
+          (PROJECT_BLOCKING_QUEUE_STATUSES.has(item.status) || item.status === 'queued'),
       ) ?? null
     )
   }
@@ -569,6 +569,7 @@ export class UnifiedQueueService {
     } = {},
   ): StoredQueueItem {
     const item = this.getItem(itemId)
+    assertQueueTransition(item.status, nextStatus)
     const now = new Date().toISOString()
     const updated: StoredQueueItem = {
       ...item,
@@ -611,6 +612,7 @@ export class UnifiedQueueService {
 
       if (!item.writesProject) {
         if (item.status === 'running' || item.status === 'queued') {
+          assertQueueTransition(item.status, 'paused')
           const next: StoredQueueItem = {
             ...item,
             status: 'paused',
@@ -628,6 +630,7 @@ export class UnifiedQueueService {
       }
 
       if (item.status === 'revoking' || item.status === 'revoking_paused') {
+        assertQueueTransition(item.status, 'revoking_paused')
         const next: StoredQueueItem = {
           ...item,
           status: 'revoking_paused',
@@ -645,6 +648,7 @@ export class UnifiedQueueService {
       }
 
       if (item.status === 'running') {
+        assertQueueTransition(item.status, 'paused')
         const next: StoredQueueItem = {
           ...item,
           status: 'paused',
@@ -662,6 +666,7 @@ export class UnifiedQueueService {
       }
 
       if (item.status === 'queued') {
+        assertQueueTransition(item.status, 'paused')
         const next: StoredQueueItem = {
           ...item,
           status: 'paused',
@@ -701,10 +706,18 @@ export class UnifiedQueueService {
    * Must succeed before `resume`, `manual_handoff`, or `terminate` is allowed on `was_running` / `revoking_interrupted` items.
    */
   async verifyClosure(id: string, body: unknown): Promise<StoredQueueItem> {
-    const input = z.object({
-      version: z.int().nonnegative(),
-      forceKill: z.boolean().default(false),
-    }).strict().parse(body)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new WorkbenchError('INVALID_INPUT', '队列进程封闭核实格式无效。', 400)
+    }
+    assertMandatorySecurityConstraints(body as Record<string, unknown>, ['version'], '队列进程封闭核实')
+    const input = parseSecurityConstraintObject(
+      {
+        version: z.int().nonnegative(),
+        forceKill: z.boolean().default(false),
+      },
+      body,
+      '队列进程封闭核实',
+    )
     const item = this.getItem(id)
     if (item.version !== input.version) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '队列项已被更新，请刷新后重试。', 409)
@@ -775,11 +788,19 @@ export class UnifiedQueueService {
    * Execute an operator queue recovery/control command with strict optimistic locking and closure gating (FR-05.3 / AC-09).
    */
   async command(id: string, body: unknown): Promise<StoredQueueItem> {
-    const input = z.object({
-      action: z.enum(['resume', 'manual_handoff', 'cancel', 'terminate']),
-      version: z.int().nonnegative(),
-      acknowledgeExternalModification: z.boolean().optional(),
-    }).strict().parse(body)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new WorkbenchError('INVALID_INPUT', '队列恢复控制格式无效。', 400)
+    }
+    assertMandatorySecurityConstraints(body as Record<string, unknown>, ['action', 'version'], '队列恢复控制')
+    const input = parseSecurityConstraintObject(
+      {
+        action: z.enum(['resume', 'manual_handoff', 'cancel', 'terminate']),
+        version: z.int().nonnegative(),
+        acknowledgeExternalModification: z.boolean().optional(),
+      },
+      body,
+      '队列恢复控制',
+    )
     const item = this.getItem(id)
     if (item.version !== input.version) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '队列项已被更新，请刷新后重试。', 409)
@@ -796,7 +817,7 @@ export class UnifiedQueueService {
     }
 
     if (item.status === 'revoking_paused') {
-      if (!item.closureVerified) {
+      if (requiresClosureVerification(item)) {
         throw new WorkbenchError('LOCKED', '写入通道尚未核实封闭，禁止终结或推进该撤权项。', 409)
       }
       if (input.action !== 'terminate' && input.action !== 'cancel') {
@@ -813,7 +834,7 @@ export class UnifiedQueueService {
     }
 
     if (item.status === 'paused') {
-      if (!item.closureVerified) {
+      if (requiresClosureVerification(item)) {
         throw new WorkbenchError(
           'LOCKED',
           '尚未证实旧执行与验证进程写入通道已彻底封闭，禁止恢复、跳过或开启新写入轮。',

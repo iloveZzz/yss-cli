@@ -997,6 +997,40 @@
           "adapted_digest": "sha256:e3340e7550873fea4d20f512e9d84e8bc4f5dfcd674a9866c0e59226bd07c129"
         }
       ]
+    },
+    {
+      "repository": "https://github.com/unovue/shadcn-vue",
+      "revision": "67c9a3926dc0a854507b325c6337ff2210d16379",
+      "style": "new-york-v4",
+      "component_groups": [
+        "context-menu"
+      ],
+      "components": [
+        {
+          "path": "ui/context-menu/ContextMenu.vue",
+          "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/context-menu/ContextMenu.vue",
+          "source_digest": "sha256:5c5275d2f3f0de0d182f357ccf94d8980c6dd2ca4fc2c4ee8d5ea5d3163a4cde",
+          "adapted_digest": "sha256:5c5275d2f3f0de0d182f357ccf94d8980c6dd2ca4fc2c4ee8d5ea5d3163a4cde"
+        },
+        {
+          "path": "ui/context-menu/ContextMenuContent.vue",
+          "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/context-menu/ContextMenuContent.vue",
+          "source_digest": "sha256:d337aeeade1ed73b16e40fb74394701df5839a1b0e4402b43ef1b7745c8ecfb2",
+          "adapted_digest": "sha256:b49526a5d4c332e4fb1ff39234425c1124f364dfa1159548ddab9765eff95630"
+        },
+        {
+          "path": "ui/context-menu/ContextMenuItem.vue",
+          "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/context-menu/ContextMenuItem.vue",
+          "source_digest": "sha256:2eb839de041205fad9e95adcd0dc4c537ae19a551a7975daaf7f6e26119fd9a4",
+          "adapted_digest": "sha256:2eb839de041205fad9e95adcd0dc4c537ae19a551a7975daaf7f6e26119fd9a4"
+        },
+        {
+          "path": "ui/context-menu/ContextMenuTrigger.vue",
+          "source_url": "https://github.com/unovue/shadcn-vue/blob/67c9a3926dc0a854507b325c6337ff2210d16379/apps/v4/registry/new-york-v4/ui/context-menu/ContextMenuTrigger.vue",
+          "source_digest": "sha256:afc6f57e4cffadc27fa34b1f68d4e61f0fa2032d271db837a35e8037cfab1ff9",
+          "adapted_digest": "sha256:afc6f57e4cffadc27fa34b1f68d4e61f0fa2032d271db837a35e8037cfab1ff9"
+        }
+      ]
     }
   ]
 }

@@ -86,7 +86,7 @@ export function useBotCreation() {
       const result = await verifyBotCreation(pending.id)
       if (result.state === 'saved') return accept(pending.kind, result.selectedId)
       receipt.value = undefined
-      error.value = result.state === 'deleted' ? '原请求创建的助手已删除。' : '已确认原请求未保存，草稿可以重新提交。'
+      error.value = result.state === 'deleted' ? '原请求创建的对象已删除。' : '已确认原请求未保存，草稿可以重新提交。'
     } catch (cause) {
       error.value = errorMessage(cause)
     } finally { busy.value = false }

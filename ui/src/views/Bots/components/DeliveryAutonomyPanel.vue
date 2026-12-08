@@ -4,7 +4,8 @@ import { computed, nextTick, onUnmounted, reactive, ref, shallowRef, watch } fro
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import SingleSelect from '@/components/SingleSelect.vue'
-import { dateLabel, errorMessage } from '@/services/workbench'
+import BotQueuedNotesBar from './BotQueuedNotesBar.vue'
+import { dateLabel, dshReadOnlyView, errorMessage } from '@/services/workbench'
 import {
   autonomyRequestId,
   bindDeliveryTriage,
@@ -613,6 +614,14 @@ onUnmounted(() => {
             紧急停止并撤销 Mandate
           </Button>
         </div>
+
+        <BotQueuedNotesBar
+          target-kind="mandate"
+          :target-id="mandateDetail.mandate.id"
+          :active="['queued', 'running', 'auto_review'].includes(mandateDetail.mandate.status)"
+          :read-only="dshReadOnlyView"
+          @changed="emit('changed')"
+        />
 
         <!-- Verifier Credentials -->
         <div v-if="mandateDetail.cycle.credentials.length">

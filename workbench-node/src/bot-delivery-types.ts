@@ -253,6 +253,10 @@ export interface StoredAttempt {
   stopRequested: boolean
   settledLocallyAt: string | null
   jobId: string | null
+  /** FR-02.3: Category B project-fact invalidation marker (forces 409 on prepare->send). */
+  projectFactsInvalidated?: boolean
+  projectFactsInvalidatedReason?: string | null
+  repoFactsSecurityState?: 'clean' | 'blocked_or_removed'
   createdAt: string
 }
 

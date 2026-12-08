@@ -41,7 +41,7 @@ export const ACTIVE_MANDATE_STATUSES: ReadonlySet<MandateState> = new Set([
  * deterministically without real Git worktrees, SQLite, or ACP subprocesses.
  */
 export const MANDATE_TRANSITIONS: Readonly<Record<MandateState, readonly MandateState[]>> = {
-  queued: ['running', 'paused', 'revoking', 'superseded', 'terminated'],
+  queued: ['running', 'suspended', 'paused', 'revoking', 'superseded', 'terminated'],
   running: ['suspended', 'paused', 'revoking', 'frozen', 'manual_handoff', 'terminated'],
   suspended: ['queued', 'running', 'revoking', 'manual_handoff', 'superseded', 'terminated'],
   paused: ['queued', 'running', 'revoking', 'manual_handoff', 'superseded', 'terminated'],

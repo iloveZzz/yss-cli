@@ -1,26 +1,39 @@
 <script setup lang="ts">
 import { computed, nextTick, useId, useTemplateRef } from 'vue'
-import { ArrowLeft, BookMarked, ChevronRight, FileText, Folder, Puzzle, Shield, SlidersHorizontal } from '@lucide/vue'
+import { ArrowLeft, BookMarked, ChevronRight, Eye, FileText, Folder, History, Puzzle, Shield, SlidersHorizontal } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { botProfiles, type Assistant, type BotConfiguration, type BotProject } from '@/services/workbench-bots'
 import { agentHostLabels } from '@/services/workbench-platform'
 import AssistantPreferences, { type PreferenceDraft, type PreferenceSection } from './AssistantPreferences.vue'
+import BotConfigHistoryPanel from './BotConfigHistoryPanel.vue'
+import BotEffectiveContextPanel from './BotEffectiveContextPanel.vue'
+
+export type AssistantSettingSection = '' | 'basic' | 'instruction' | 'history' | 'effectiveContext' | PreferenceSection
 
 const props = defineProps<{ bot: Assistant; busy: boolean; notice: string; configuration?: BotConfiguration;
-  configurationError: string; projects: BotProject[]; currentProject?: string }>()
+  configurationError: string; projects: BotProject[]; currentProject?: string; readOnly?: boolean }>()
 const emit = defineEmits<{ saveInstruction: [expected: string, instruction: string]; changed: [];
   source: [conversation: string, round?: string] }>()
 const draft = defineModel<{ baseline: string; text: string }>('draft')
-const section = defineModel<'' | 'basic' | 'instruction' | PreferenceSection>('section', { required: true })
+const section = defineModel<AssistantSettingSection>('section', { required: true })
 const preferences = defineModel<PreferenceDraft>('preferences', { required: true })
 const id = useId()
 const heading = useTemplateRef<HTMLElement>('heading')
 const overview = useTemplateRef<HTMLElement>('overview')
 const saved = computed(() => props.bot.settings.instruction)
 const changed = computed(() => !!draft.value && draft.value.baseline !== saved.value)
-const titles = { basic: '基础与模型', instruction: '指令', memory: '记忆', skills: '技能', permission: '权限', folders: '文件夹' }
+const titles: Record<Exclude<AssistantSettingSection, ''>, string> = {
+  basic: '基础与模型',
+  instruction: '指令',
+  memory: '记忆',
+  skills: '技能',
+  permission: '权限',
+  folders: '文件夹',
+  history: '配置历史',
+  effectiveContext: '生效上下文与边界',
+}
 const basicSummary = computed(() => {
   const host = agentHostLabels[props.bot.settings.runtime.host] ?? props.bot.settings.runtime.host
   const model = props.bot.settings.runtime.model?.id ?? '默认模型'
@@ -44,7 +57,11 @@ const groups = computed(() => {
     { title: '规则', rows: [
       { key: 'permission', icon: Shield, summary: options ? (options.permission === 'readOnly' ? '仅只读' : '可申请本轮编辑') : unknown },
       { key: 'folders', icon: Folder, summary: options ? (Object.keys(options.folders).length ? '已设置目录范围' : '工程默认范围') : unknown }
-    ] }
+    ] },
+    { title: '透明与历史', rows: [
+      { key: 'effectiveContext', icon: Eye, summary: '提示词预算与边界清单' },
+      { key: 'history', icon: History, summary: `修订 ${props.bot.version} · 快照回滚` },
+    ] },
   ] as const
 })
 
@@ -102,6 +119,10 @@ function save() {
         <Button type="submit" :disabled="!draft || busy">{{ changed ? '按最新版本保存' : '保存指令' }}</Button>
       </div>
     </form>
+    <BotConfigHistoryPanel v-else-if="section === 'history'" target-kind="assistants" :target-id="bot.id" :read-only="readOnly"
+      @restored="emit('changed')" />
+    <BotEffectiveContextPanel v-else-if="section === 'effectiveContext'" :assistant-id="bot.id"
+      :projects="projects" :current-project="currentProject" />
     <AssistantPreferences v-else :assistant-id="bot.id" :section="section" :projects="projects"
       :current-project="currentProject" v-model:draft="preferences" @changed="emit('changed')"
       @open-folders="open('folders')"

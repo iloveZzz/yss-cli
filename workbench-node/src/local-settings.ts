@@ -1,5 +1,5 @@
 import { command, toolPath } from './forge.js'
-import { probePi } from './pi-runtime.js'
+import { getDefaultAgentRuntimeRegistry } from './contexts/agent-runtime/index.js'
 import type { WorkbenchStore } from './store.js'
 
 async function tool(name: 'git' | 'gh' | 'glab', signal: AbortSignal) {
@@ -15,7 +15,7 @@ async function tool(name: 'git' | 'gh' | 'glab', signal: AbortSignal) {
 export async function localSystem(store: WorkbenchStore, version: string, signal: AbortSignal, force = false) {
   const [tools, piProbe] = await Promise.all([
     Promise.all([tool('git', signal), tool('gh', signal), tool('glab', signal)]),
-    probePi(store.directory, { force }),
+    getDefaultAgentRuntimeRegistry().probe('pi', { dataDir: store.directory, force }),
   ])
   const { databaseBytes, storage } = store.storageUsage()
   return {

@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import SingleSelect from '@/components/SingleSelect.vue'
-import { getBotCatalog, type BotCatalog } from '@/services/workbench-bots'
+import { getBotCatalog, runMemoryDistill, type BotCatalog } from '@/services/workbench-bots'
 import { ApiError, apiRequest, dateLabel, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import {
   createDelivery, deliveryCommand, deliveryRequestId, getDelivery, getDeliveryFrozen, getDeliveryFrozenPatch,
@@ -773,6 +773,21 @@ function showFrozen(id: string) {
   lastFocus = ''
   void router.replace({ path: route.path, query: { ...route.query, frozen: id, request: undefined } })
 }
+
+const distillBusy = ref(false)
+async function distillDeliveryFacts() {
+  if (!current.value || distillBusy.value || dshWorkbenchView.value) return
+  distillBusy.value = true
+  failure.value = ''
+  try {
+    const res = await runMemoryDistill('delivery', current.value.id)
+    status.value = res.run.notice || `已提炼 ${res.run.generatedCount} 条项目事实候选，请到 Bot 总览或项目事实面板审阅确认。`
+  } catch (err) {
+    failure.value = errorMessage(err)
+  } finally {
+    distillBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -1095,6 +1110,16 @@ function showFrozen(id: string) {
           <p>验收项 {{ receipt.items.join('、') }}</p>
           <p v-if="receipt.reason">{{ receipt.reason }}</p>
           <Button type="button" variant="outline" size="sm" :disabled="busy" @click="showFrozen(receipt.frozen.id)">查看回执对应差异</Button>
+          <Button
+            v-if="!dshWorkbenchView && !viewingHistory"
+            type="button"
+            variant="ghost"
+            size="sm"
+            :disabled="busy || distillBusy"
+            @click="distillDeliveryFacts"
+          >
+            {{ distillBusy ? '正在提炼经验…' : '提炼本次经验为项目事实候选' }}
+          </Button>
           <ul v-if="receipt.evidenceIds.length" class="delivery-list">
             <li v-for="row in receiptEvidence(receipt)" :key="row.id">
               <span>{{ row.input.itemId }} · {{ row.input.method }}</span>

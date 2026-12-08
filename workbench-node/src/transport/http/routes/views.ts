@@ -59,11 +59,9 @@ export function registerViewRoutes(app: Express, ctx: ServerContext): void {
   })
 
   app.post('/api/dsh-view/draft-links', (request, response) => {
-    const revision = ctx.store.revision()
     try {
       response.json(dshDraftLinks(ctx.workbench, request.body))
     } finally {
-      if (revision !== ctx.store.revision()) ctx.bus.emit('directory')
     }
   })
 

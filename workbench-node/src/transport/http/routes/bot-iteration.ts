@@ -1,5 +1,7 @@
 import type { Express, Request } from 'express'
+import { loadRepoProjectFacts } from '../../../bot-repo-facts.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
+import { getRoot } from '../../../workbench.js'
 import type { ServerContext } from '../context.js'
 
 function extractActor(request: Request) {
@@ -58,32 +60,27 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
   app.post('/api/bots/watchers', (request, response) => {
     const actor = extractActor(request)
     const out = ctx.watchers.create(request.body, { delegatedBy: actor.delegatedBy })
-    ctx.bus.emit('directory')
     response.json(out)
   })
 
   app.post('/api/bots/watchers/:id/check', ctx.localRead(async (request) => {
     const out = await ctx.watchers.runCheckOnce(opaqueId.parse(request.params.id))
-    ctx.bus.emit('directory')
     return out
   }))
 
   app.post('/api/bots/watchers/:id/read', (request, response) => {
     const updated = ctx.watchers.markRead(opaqueId.parse(request.params.id))
-    ctx.bus.emit('directory')
     response.json(updated)
   })
 
   app.post('/api/bots/watchers/:id/pause', (request, response) => {
     const updated = ctx.watchers.pause(opaqueId.parse(request.params.id))
-    ctx.bus.emit('directory')
     response.json(updated)
   })
 
   app.post('/api/bots/watchers/:id/resume', (request, response) => {
     const actor = extractActor(request)
     const updated = ctx.watchers.resume(opaqueId.parse(request.params.id), { delegatedBy: actor.delegatedBy })
-    ctx.bus.emit('directory')
     response.json(updated)
   })
 
@@ -93,7 +90,6 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
       ? String((request.body as Record<string, unknown>).reason)
       : 'manual_stopped'
     const out = ctx.watchers.stopOrClose(opaqueId.parse(request.params.id), reason, stalled)
-    ctx.bus.emit('directory')
     response.json(out)
   })
 
@@ -112,27 +108,23 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
   app.post('/api/bots/queued-notes', (request, response) => {
     const actor = extractActor(request)
     const note = ctx.queuedNotes.enqueue(request.body, { delegatedBy: actor.delegatedBy })
-    ctx.bus.emit('directory')
     response.json(note)
   })
 
   app.patch('/api/bots/queued-notes/:id', (request, response) => {
     const actor = extractActor(request)
     const updated = ctx.queuedNotes.edit(opaqueId.parse(request.params.id), request.body, { delegatedBy: actor.delegatedBy })
-    ctx.bus.emit('directory')
     response.json(updated)
   })
 
   app.post('/api/bots/queued-notes/:id/withdraw', (request, response) => {
     const actor = extractActor(request)
     const updated = ctx.queuedNotes.withdraw(opaqueId.parse(request.params.id), { delegatedBy: actor.delegatedBy })
-    ctx.bus.emit('directory')
     response.json(updated)
   })
 
   app.post('/api/bots/queued-notes/:id/requeue', (request, response) => {
     const updated = ctx.queuedNotes.requeueRetained(opaqueId.parse(request.params.id))
-    ctx.bus.emit('directory')
     response.json(updated)
   })
 
@@ -143,20 +135,29 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
       throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止发送个人单聊队列条目。', 403)
     }
     const { notes, combinedPrompt } = ctx.queuedNotes.consumeReadyToSend(convId)
-    const view = ctx.bots.conversation(convId)
-    const conv = view.conversation as Record<string, unknown>
-    const draft = (conv.draft && typeof conv.draft === 'object' ? conv.draft : {}) as Record<string, unknown>
-    const assistantId = typeof conv.ownerId === 'string' ? conv.ownerId : ''
-    const job = await ctx.botRounds.start(convId, {
-      requestId: `qsend_${notes[0]!.id.slice(0, 18)}`,
-      prompt: combinedPrompt,
-      assistantId,
-      version: Number(conv.version ?? 0),
-      draftVersion: Number(draft.version ?? 0),
-      grantId: null, // Strictly read-only
-    })
-    ctx.bus.emit('job')
-    return { notes, job }
+    try {
+      const view = ctx.bots.conversation(convId)
+      const conv = view.conversation as Record<string, unknown>
+      const draft = (conv.draft && typeof conv.draft === 'object' ? conv.draft : {}) as Record<string, unknown>
+      const assistantId = typeof conv.ownerId === 'string' ? conv.ownerId : ''
+      const job = await ctx.botRounds.start(
+        convId,
+        {
+          requestId: `qsend_${notes[0]!.id.slice(0, 18)}`,
+          prompt: combinedPrompt,
+          assistantId,
+          version: Number(conv.version ?? 0),
+          draftVersion: Number(draft.version ?? 0),
+          grantId: null, // Strictly read-only
+        },
+        { fromQueuedNote: true },
+      )
+      return { notes, job }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      ctx.queuedNotes.revertConsumedToRetained(notes.map(n => n.id), `手动只读续跑未能启动：${msg}`)
+      throw error
+    }
   }))
 
   // === FR-05: Zero-Write Heterogeneous Read-Only Cognitive Review (Advisor / Committee) ===
@@ -190,14 +191,12 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
       actor: { delegatedBy: actor.delegatedBy },
       awaitCompletion,
     })
-    ctx.bus.emit('directory')
     return review
   }))
 
   app.post('/api/bots/cognitive-reviews/:id/stop', (request, response) => {
     const stalled = ctx.health.snapshot().status === 'stalled'
     const out = ctx.cognitiveReviews.stop(opaqueId.parse(request.params.id), stalled)
-    ctx.bus.emit('directory')
     response.json(out)
   })
 
@@ -213,7 +212,51 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
     if (actor.allowedProjectIds && !actor.allowedProjectIds.has(projectId)) {
       throw new WorkbenchError('FORBIDDEN', '当前账号无权查阅该项目共享事实。', 403)
     }
-    response.json(ctx.memoryFacts.getProjectFacts(projectId))
+    const local = ctx.memoryFacts.getProjectFacts(projectId)
+    let repoFacts = null
+    try {
+      const project = ctx.workbench.project(projectId)
+      if (project.active === true) {
+        const root = getRoot(project)
+        if (root) repoFacts = loadRepoProjectFacts(root)
+      }
+    } catch {
+      repoFacts = null
+    }
+    response.json({ ...local, repoFacts })
+  })
+
+  // FR-08.2: Export selected local project facts as Markdown fragment (read-only: allowed for view, DSH read-only, delegatedBy, stalled).
+  app.get('/api/projects/:projectId/facts/export', (request, response) => {
+    const actor = extractActor(request)
+    const projectId = identifier.parse(request.params.projectId)
+    if (actor.allowedProjectIds && !actor.allowedProjectIds.has(projectId)) {
+      throw new WorkbenchError('FORBIDDEN', '当前账号无权导出该项目共享事实。', 403)
+    }
+    const rawIds = typeof request.query.factIds === 'string' && request.query.factIds.trim()
+      ? request.query.factIds.split(',').map(s => s.trim()).filter(Boolean)
+      : undefined
+    response.json(ctx.memoryFacts.exportMarkdownFragment(projectId, rawIds))
+  })
+
+  app.post('/api/projects/:projectId/facts/:factId/lock', (request, response) => {
+    const actor = extractActor(request)
+    const projectId = identifier.parse(request.params.projectId)
+    const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
+    const locked = body.locked === true
+    const expectedRevision = typeof body.expectedRevision === 'number' ? body.expectedRevision : undefined
+    const out = ctx.memoryFacts.setFactLocked(projectId, request.params.factId, locked, expectedRevision, actor)
+    response.json(out)
+  })
+
+  app.post('/api/projects/:projectId/facts/suppressions/clear', (request, response) => {
+    const actor = extractActor(request)
+    if (actor.delegatedBy || !actor.hasProjectReportPermission) {
+      throw new WorkbenchError('FORBIDDEN', '仅具备项目 report 权限的成员可清除项目事实抑重记录。', 403)
+    }
+    const projectId = identifier.parse(request.params.projectId)
+    const cleared = ctx.memoryFacts.clearSuppressions('project_fact', projectId)
+    response.json({ ok: true, cleared })
   })
 
   app.post('/api/projects/:projectId/facts', (request, response) => {
@@ -223,7 +266,6 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
       delegatedBy: actor.delegatedBy,
       hasProjectReportPermission: actor.hasProjectReportPermission,
     })
-    ctx.bus.emit('directory')
     response.json(out)
   })
 
@@ -233,7 +275,6 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
     const expectedRevision = typeof body.expectedRevision === 'number' ? body.expectedRevision : undefined
     const out = ctx.memoryFacts.archiveOrDeleteFact(projectId, request.params.factId, 'archive', expectedRevision, actor)
-    ctx.bus.emit('directory')
     response.json(out)
   })
 
@@ -243,7 +284,6 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
     const expectedRevision = typeof body.expectedRevision === 'number' ? body.expectedRevision : undefined
     const out = ctx.memoryFacts.archiveOrDeleteFact(projectId, request.params.factId, 'reject', expectedRevision, actor)
-    ctx.bus.emit('directory')
     response.json(out)
   })
 
@@ -253,7 +293,6 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
     const rawRev = request.query.expectedRevision
     const expectedRevision = typeof rawRev === 'string' && rawRev ? Number(rawRev) : undefined
     const out = ctx.memoryFacts.archiveOrDeleteFact(projectId, request.params.factId, 'delete', expectedRevision, actor)
-    ctx.bus.emit('directory')
     response.json(out)
   })
 
@@ -263,7 +302,6 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
     const expectedRevision = typeof body.expectedRevision === 'number' ? body.expectedRevision : undefined
     const out = ctx.memoryFacts.undoProjectFact(projectId, expectedRevision, actor)
-    ctx.bus.emit('directory')
     response.json(out)
   })
 
@@ -277,7 +315,11 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
     const assistantId = typeof request.query.assistantId === 'string' && request.query.assistantId
       ? identifier.parse(request.query.assistantId) : undefined
     const rawType = typeof request.query.type === 'string' ? request.query.type : undefined
-    const type = rawType === 'conversation_round' || rawType === 'delivery_summary' || rawType === 'personal_memory' || rawType === 'project_fact'
+    const type = rawType === 'conversation_round'
+      || rawType === 'episodic_log'
+      || rawType === 'delivery_summary'
+      || rawType === 'personal_memory'
+      || rawType === 'project_fact'
       ? rawType : undefined
     const since = typeof request.query.since === 'string' && request.query.since ? request.query.since : undefined
     const until = typeof request.query.until === 'string' && request.query.until ? request.query.until : undefined
@@ -317,12 +359,19 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
     if (!matched || matched.inlineProposal?.kind !== 'solo_readonly_question') {
       throw new WorkbenchError(
         'CONFLICT',
-        '该待答属于已授权编辑轮、频道或 Mandate 挂起等高风险事项，禁止在总览原地提交，请跳转原页办理。',
+        '该待答属于已授权编辑轮、频道、多字段表单/草稿收集卡或 Mandate 挂起等事项，禁止在总览原地提交，请跳转原页办理。',
         409,
       )
     }
+    if (matched.inlineProposal.questionCardType) {
+      const card = ctx.structuredInputs.submit(requestId, { value: body.value }, {
+        delegatedBy: actor.delegatedBy,
+        fromOverviewInline: true,
+      })
+      response.json(card)
+      return
+    }
     const out = ctx.botRounds.answerInput(jobId, { requestId, value: body.value })
-    ctx.bus.emit('job')
     response.json(out)
   })
 
@@ -331,10 +380,8 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
     const draftId = opaqueId.parse(body.draftId)
     const updated = await ctx.l1Drafts.convert(draftId, body, {
       disallowInlineLocalOnlySwitch: true,
-      requireRealMandate: body.requireRealMandate !== false,
+      requireRealMandate: true,
     })
-    ctx.bus.emit('directory')
-    ctx.bus.emit('mandate')
     return updated
   }))
 
@@ -364,7 +411,6 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
           ...(typeof body.topic === 'string' && body.topic.trim() ? { topic: body.topic.trim() } : {}),
           ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
         })
-    ctx.bus.emit('directory')
     response.json(result)
   })
 
@@ -390,7 +436,188 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
           pinned: body.pinned !== false,
           state: 'saved',
         }, actor)
-    ctx.bus.emit('directory')
     response.json(result)
+  })
+
+  // === FR-05: Deterministic Zero-LLM Episodic Work Logs ===
+  app.get('/api/bots/episodic-logs', (request, response) => {
+    const actor = extractActor(request)
+    const view = ctx.sessionView(request.get('authorization'))
+    const scopeKind = request.query.scopeKind === 'solo'
+      || request.query.scopeKind === 'channel'
+      || request.query.scopeKind === 'delivery'
+      || request.query.scopeKind === 'mandate'
+      ? request.query.scopeKind : undefined
+    const projectId = typeof request.query.projectId === 'string' && request.query.projectId
+      ? identifier.parse(request.query.projectId) : undefined
+    const assistantId = typeof request.query.assistantId === 'string' && request.query.assistantId
+      ? identifier.parse(request.query.assistantId) : undefined
+    const conversationId = typeof request.query.conversationId === 'string' && request.query.conversationId
+      ? opaqueId.parse(request.query.conversationId) : undefined
+    const limit = typeof request.query.limit === 'string' && request.query.limit ? Number(request.query.limit) : 50
+    response.json({
+      items: ctx.episodicLog.list({
+        scopeKind,
+        projectId,
+        assistantId,
+        conversationId,
+        allowedProjectIds: actor.allowedProjectIds,
+        delegatedBy: actor.delegatedBy,
+        dshReadOnly: Boolean(view?.kind === 'dsh' && view.readOnly),
+        limit,
+      }),
+    })
+  })
+
+  // === FR-03.2 & FR-03.3: Structured 6-Section Handoff Summary ===
+  app.get('/api/bots/conversations/:id/handoff', (request, response) => {
+    const convId = opaqueId.parse(request.params.id)
+    response.json({ draft: ctx.handoff.getLatestForConversation(convId) })
+  })
+
+  app.post('/api/bots/conversations/:id/handoff', ctx.localRead(async (request) => {
+    const convId = opaqueId.parse(request.params.id)
+    const actor = extractActor(request)
+    const draft = await ctx.handoff.generateForConversation(convId, { delegatedBy: actor.delegatedBy })
+    return { draft }
+  }))
+
+  app.post('/api/bots/handoffs/:id/confirm', (request, response) => {
+    const draftId = opaqueId.parse(request.params.id)
+    const actor = extractActor(request)
+    const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
+    const out = ctx.handoff.confirmAndOpenNewConversation(draftId, body, { delegatedBy: actor.delegatedBy })
+    response.json(out)
+  })
+
+  app.post('/api/bots/handoffs/:id/discard', (request, response) => {
+    const draftId = opaqueId.parse(request.params.id)
+    const actor = extractActor(request)
+    const draft = ctx.handoff.discard(draftId, { delegatedBy: actor.delegatedBy })
+    response.json({ draft })
+  })
+
+  app.post('/api/bots/handoffs/:id/stop', (request, response) => {
+    const draftId = opaqueId.parse(request.params.id)
+    const stalled = ctx.health.snapshot().status === 'stalled'
+    const out = ctx.handoff.stop(draftId, stalled)
+    response.json(out)
+  })
+
+  app.post('/api/mandates/:id/handoff', ctx.localRead(async (request) => {
+    const mandateId = opaqueId.parse(request.params.id)
+    const actor = extractActor(request)
+    const { mandate, cycle } = ctx.mandates.getMandate(mandateId)
+    const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
+    const safeContextText = [
+      `Spec: ${mandate.specId} (${mandate.specVersion})`,
+      `项目: ${mandate.implement.projectId}`,
+      `挂起原因: ${cycle.suspendedCategory ?? 'none'} - ${cycle.suspendedMessage ?? ''}`,
+      ...cycle.subTurns.slice(-4).map(t => `子轮#${t.roundNo} (${t.stopReason}): ${t.textExcerpt.slice(0, 800)}`),
+      ...cycle.credentials.slice(-6).map(c => `验证 ${c.verifierId}: ${c.status}`),
+    ].join('\n\n')
+    const draft = await ctx.handoff.generateForMandateCleanRevision({
+      mandateId: mandate.id,
+      deliveryId: mandate.deliveryId,
+      projectId: mandate.implement.projectId,
+      title: `Mandate v${mandate.revisionNo} 干净续跑交接`,
+      safeContextText,
+      manualSections: body.sections as Record<string, unknown> | undefined,
+      actor: { delegatedBy: actor.delegatedBy },
+    })
+    return { draft }
+  }))
+
+  // === FR-06: Explicit /learn & Closure-Guided Smart Distillation ===
+  app.get('/api/bots/distill', (request, response) => {
+    const actor = extractActor(request)
+    const targetKind = request.query.targetKind === 'conversation'
+      || request.query.targetKind === 'delivery'
+      || request.query.targetKind === 'cognitive_review'
+      ? request.query.targetKind : undefined
+    const targetId = typeof request.query.targetId === 'string' && request.query.targetId
+      ? opaqueId.parse(request.query.targetId) : undefined
+    const items = ctx.memoryEvolution.listDistillRuns(targetKind, targetId).filter((r) => {
+      if (actor.delegatedBy && r.targetKind === 'conversation' && !r.projectId) return false
+      if (actor.allowedProjectIds && r.projectId && !actor.allowedProjectIds.has(r.projectId)) return false
+      return true
+    })
+    response.json({ items })
+  })
+
+  app.post('/api/bots/distill', ctx.localRead(async (request) => {
+    const actor = extractActor(request)
+    const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
+    const targetKind = body.targetKind === 'conversation'
+      || body.targetKind === 'delivery'
+      || body.targetKind === 'cognitive_review'
+      ? body.targetKind : null
+    const targetId = typeof body.targetId === 'string' && body.targetId.trim() ? opaqueId.parse(body.targetId) : ''
+    if (!targetKind || !targetId) {
+      throw new WorkbenchError('INVALID_INPUT', '请指定有效的蒸馏目标类型（targetKind）与标识（targetId）。', 400)
+    }
+    const run = await ctx.memoryEvolution.runDistill(targetKind, targetId, actor)
+    return { run }
+  }))
+
+  app.post('/api/bots/distill/:id/stop', (request, response) => {
+    const runId = opaqueId.parse(request.params.id)
+    const actor = extractActor(request)
+    const stalled = ctx.health.snapshot().status === 'stalled'
+    const out = ctx.memoryEvolution.stopDistill(runId, stalled, actor)
+    response.json(out)
+  })
+
+  // === FR-07: On-Demand Guided Memory Tidy-up ===
+  app.get('/api/bots/tidy-plans', (request, response) => {
+    const actor = extractActor(request)
+    const scope = request.query.scope === 'personal' || request.query.scope === 'project_fact'
+      ? request.query.scope : undefined
+    const ownerId = typeof request.query.ownerId === 'string' && request.query.ownerId
+      ? identifier.parse(request.query.ownerId) : undefined
+    const items = ctx.memoryEvolution.listTidyPlans(scope, ownerId).filter((p) => {
+      if (actor.delegatedBy && p.scope === 'personal') return false
+      if (actor.allowedProjectIds && p.scope === 'project_fact' && !actor.allowedProjectIds.has(p.ownerId)) return false
+      return true
+    })
+    response.json({ items })
+  })
+
+  app.post('/api/bots/tidy-plans', ctx.localRead(async (request) => {
+    const actor = extractActor(request)
+    const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
+    const scope = body.scope === 'personal' || body.scope === 'project_fact' ? body.scope : null
+    const ownerId = typeof body.ownerId === 'string' && body.ownerId.trim() ? identifier.parse(body.ownerId) : ''
+    if (!scope || !ownerId) {
+      throw new WorkbenchError('INVALID_INPUT', '请指定有效的记忆体检范围（scope）与归属标识（ownerId）。', 400)
+    }
+    const plan = await ctx.memoryEvolution.runTidyAnalysis(scope, ownerId, actor)
+    return { plan }
+  }))
+
+  app.post('/api/bots/tidy-plans/:id/apply', (request, response) => {
+    const planId = opaqueId.parse(request.params.id)
+    const actor = extractActor(request)
+    const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
+    const selectedOpIds = Array.isArray(body.selectedOpIds)
+      ? body.selectedOpIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      : []
+    const out = ctx.memoryEvolution.applyTidyPlan(planId, selectedOpIds, actor)
+    response.json(out)
+  })
+
+  app.post('/api/bots/tidy-plans/:id/dismiss', (request, response) => {
+    const planId = opaqueId.parse(request.params.id)
+    const actor = extractActor(request)
+    const plan = ctx.memoryEvolution.dismissTidyPlan(planId, actor)
+    response.json({ plan })
+  })
+
+  app.post('/api/bots/tidy-plans/:id/stop', (request, response) => {
+    const planId = opaqueId.parse(request.params.id)
+    const actor = extractActor(request)
+    const stalled = ctx.health.snapshot().status === 'stalled'
+    const out = ctx.memoryEvolution.stopTidy(planId, stalled, actor)
+    response.json(out)
   })
 }

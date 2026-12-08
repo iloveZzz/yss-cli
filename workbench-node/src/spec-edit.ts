@@ -7,6 +7,7 @@ import { editHistory } from './history.js'
 import { assertHomeWriteAllowed } from './home-maps.js'
 import { inside, readLocal } from './paths.js'
 import { digest, identifier, opaqueId, sameSecret, sha256, WorkbenchError } from './protocol.js'
+import { assertMandatorySecurityConstraints, parseSecurityConstraintObject } from './protocol/wire.js'
 import { newId, type ModelRow } from './store.js'
 import { getRoot, projectFile, type Workbench } from './workbench.js'
 
@@ -17,16 +18,41 @@ const proposalKind = 'specDshProposal'
 const draftLinkKind = 'dshDraftLink'
 const unacceptedKind = 'specFileEditUnaccepted'
 const uuidV4Pattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-const edit = z.object({
+const editShape = {
   specId: opaqueId, path: z.string().min(1).max(1024),
   text: z.string().max(limit).refine(value => !value.includes('\0') && Buffer.byteLength(value) <= limit),
   dshSessionId: z.string().min(1).max(250).nullable().optional(),
-})
-const request = z.discriminatedUnion('action', [
-  edit.extend({ action: z.literal('preview') }).strict(),
-  edit.extend({ action: z.literal('execute'), requestId: identifier, authorization: digest }).strict(),
-  z.object({ action: z.literal('resolve'), specId: opaqueId, requestId: identifier, dshSessionId: z.string().min(1).max(250).nullable().optional() }).strict(),
-])
+}
+const edit = z.object(editShape)
+const editPreviewShape = { ...editShape, action: z.literal('preview') }
+const editExecuteShape = { ...editShape, action: z.literal('execute'), requestId: identifier, authorization: digest }
+const editResolveShape = {
+  action: z.literal('resolve'),
+  specId: opaqueId,
+  requestId: identifier,
+  dshSessionId: z.string().min(1).max(250).nullable().optional(),
+}
+
+function parseSpecEditInput(input: unknown) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new WorkbenchError('INVALID_INPUT', 'Spec 文件编辑请求格式无效。', 400)
+  }
+  const raw = input as Record<string, unknown>
+  assertMandatorySecurityConstraints(raw, ['action', 'specId'], 'Spec 文件编辑')
+  switch (raw.action) {
+    case 'preview':
+      assertMandatorySecurityConstraints(raw, ['path', 'text'], 'Spec 文件编辑预览')
+      return parseSecurityConstraintObject(editPreviewShape, input, 'Spec 文件编辑预览')
+    case 'execute':
+      assertMandatorySecurityConstraints(raw, ['path', 'text', 'requestId', 'authorization'], 'Spec 文件编辑写入')
+      return parseSecurityConstraintObject(editExecuteShape, input, 'Spec 文件编辑写入')
+    case 'resolve':
+      assertMandatorySecurityConstraints(raw, ['requestId'], 'Spec 文件编辑核实')
+      return parseSecurityConstraintObject(editResolveShape, input, 'Spec 文件编辑核实')
+    default:
+      throw new WorkbenchError('INVALID_INPUT', '未知的 Spec 文件编辑操作类型。', 400)
+  }
+}
 
 export function validDshSessionId(id: string, specId: string): boolean {
   const prefix = `yss-local-draft-${specId}-`
@@ -178,7 +204,7 @@ function recoveryEvidence(workbench: Workbench, record: ModelRow) {
 }
 
 export function specEdit(workbench: Workbench, input: unknown) {
-  const command = request.parse(input)
+  const command = parseSpecEditInput(input)
   const store = workbench.store
   if (command.action === 'preview') return editBasis(workbench, command).preview
   const { requestId, specId } = command
@@ -305,13 +331,25 @@ export function dshDraftLinks(workbench: Workbench, input: unknown) {
   return { sessionIds: sessions }
 }
 
-const reviewInput = z.object({
+const reviewShape = {
   specId: opaqueId,
   requestId: identifier,
   specDigest: digest,
   checkoutDigest: digest,
   dshSessionId: z.string().min(1).max(250).nullable().optional(),
-}).strict()
+}
+
+function parseSpecReviewInput(input: unknown) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new WorkbenchError('INVALID_INPUT', 'Spec 只读核对请求格式无效。', 400)
+  }
+  assertMandatorySecurityConstraints(
+    input as Record<string, unknown>,
+    ['specId', 'requestId', 'specDigest', 'checkoutDigest'],
+    'Spec 只读核对',
+  )
+  return parseSecurityConstraintObject(reviewShape, input, 'Spec 只读核对')
+}
 
 function reviewHistory(receipt: ModelRow) {
   const checkout = receipt.checkout as ModelRow
@@ -332,7 +370,7 @@ function reviewHistory(receipt: ModelRow) {
 }
 
 export function specReview(workbench: Workbench, input: unknown) {
-  const parsed = reviewInput.parse(input)
+  const parsed = parseSpecReviewInput(input)
   const dshSessionId = parsed.dshSessionId ?? null
   if (dshSessionId && !validDshSessionId(dshSessionId, parsed.specId)) {
     throw new WorkbenchError('INVALID_INPUT', 'DSH 原生草稿会话与 Spec 不匹配。')
@@ -370,31 +408,90 @@ export function specReview(workbench: Workbench, input: unknown) {
   return reviewHistory(receipt)
 }
 
-const proposalBasis = z.object({
+const proposalBasisShape = {
   specId: opaqueId,
   sessionId: z.string().min(1).max(250),
   requestId: identifier,
   specDigest: digest,
   checkoutDigest: digest,
-}).strict()
+}
+const proposalBasis = z.object(proposalBasisShape)
 
-const proposalOperation = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('target'), path: z.string().min(1).max(1024) }).strict(),
-  z.object({ action: z.literal('start'), path: z.string().min(1).max(1024), baseline: digest }).strict(),
-  z.object({ action: z.literal('complete'), replacement: z.string() }).strict(),
-  z.object({ action: z.literal('failed') }).strict(),
-  z.object({ action: z.literal('status') }).strict(),
-  z.object({ action: z.literal('preview') }).strict(),
-  z.object({ action: z.literal('cancel') }).strict(),
-  z.object({ action: z.literal('apply'), authorization: digest }).strict(),
-])
-
-const proposalRequest = z.object({
-  basis: proposalBasis,
-  operation: proposalOperation,
-}).strict()
+const proposalOpTargetShape = { action: z.literal('target'), path: z.string().min(1).max(1024) }
+const proposalOpStartShape = { action: z.literal('start'), path: z.string().min(1).max(1024), baseline: digest }
+const proposalOpCompleteShape = { action: z.literal('complete'), replacement: z.string() }
+const proposalOpFailedShape = { action: z.literal('failed') }
+const proposalOpStatusShape = { action: z.literal('status') }
+const proposalOpPreviewShape = { action: z.literal('preview') }
+const proposalOpCancelShape = { action: z.literal('cancel') }
+const proposalOpApplyShape = { action: z.literal('apply'), authorization: digest }
 
 type ProposalBasis = z.infer<typeof proposalBasis>
+
+function parseProposalRequest(input: unknown) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new WorkbenchError('INVALID_INPUT', 'DSH 修改建议请求格式无效。', 400)
+  }
+  const raw = input as Record<string, unknown>
+  assertMandatorySecurityConstraints(raw, ['basis', 'operation'], 'DSH 修改建议')
+  parseSecurityConstraintObject({ basis: z.unknown(), operation: z.unknown() }, input, 'DSH 修改建议')
+  if (!raw.basis || typeof raw.basis !== 'object' || Array.isArray(raw.basis)) {
+    throw new WorkbenchError('INVALID_INPUT', 'DSH 修改建议 basis 格式无效。', 400)
+  }
+  assertMandatorySecurityConstraints(
+    raw.basis as Record<string, unknown>,
+    ['specId', 'sessionId', 'requestId', 'specDigest', 'checkoutDigest'],
+    'DSH 修改建议基线',
+  )
+  const basis = parseSecurityConstraintObject(proposalBasisShape, raw.basis, 'DSH 修改建议基线')
+  if (!raw.operation || typeof raw.operation !== 'object' || Array.isArray(raw.operation)) {
+    throw new WorkbenchError('INVALID_INPUT', 'DSH 修改建议 operation 格式无效。', 400)
+  }
+  const rawOp = raw.operation as Record<string, unknown>
+  assertMandatorySecurityConstraints(rawOp, ['action'], 'DSH 修改建议动作')
+  let operation:
+    | z.infer<z.ZodObject<typeof proposalOpTargetShape>>
+    | z.infer<z.ZodObject<typeof proposalOpStartShape>>
+    | z.infer<z.ZodObject<typeof proposalOpCompleteShape>>
+    | z.infer<z.ZodObject<typeof proposalOpFailedShape>>
+    | z.infer<z.ZodObject<typeof proposalOpStatusShape>>
+    | z.infer<z.ZodObject<typeof proposalOpPreviewShape>>
+    | z.infer<z.ZodObject<typeof proposalOpCancelShape>>
+    | z.infer<z.ZodObject<typeof proposalOpApplyShape>>
+  switch (rawOp.action) {
+    case 'target':
+      assertMandatorySecurityConstraints(rawOp, ['path'], 'DSH 修改建议目标')
+      operation = parseSecurityConstraintObject(proposalOpTargetShape, rawOp, 'DSH 修改建议目标')
+      break
+    case 'start':
+      assertMandatorySecurityConstraints(rawOp, ['path', 'baseline'], 'DSH 修改建议启动')
+      operation = parseSecurityConstraintObject(proposalOpStartShape, rawOp, 'DSH 修改建议启动')
+      break
+    case 'complete':
+      assertMandatorySecurityConstraints(rawOp, ['replacement'], 'DSH 修改建议完成')
+      operation = parseSecurityConstraintObject(proposalOpCompleteShape, rawOp, 'DSH 修改建议完成')
+      break
+    case 'failed':
+      operation = parseSecurityConstraintObject(proposalOpFailedShape, rawOp, 'DSH 修改建议失败')
+      break
+    case 'status':
+      operation = parseSecurityConstraintObject(proposalOpStatusShape, rawOp, 'DSH 修改建议状态')
+      break
+    case 'preview':
+      operation = parseSecurityConstraintObject(proposalOpPreviewShape, rawOp, 'DSH 修改建议预览')
+      break
+    case 'cancel':
+      operation = parseSecurityConstraintObject(proposalOpCancelShape, rawOp, 'DSH 修改建议取消')
+      break
+    case 'apply':
+      assertMandatorySecurityConstraints(rawOp, ['authorization'], 'DSH 修改建议落盘')
+      operation = parseSecurityConstraintObject(proposalOpApplyShape, rawOp, 'DSH 修改建议落盘')
+      break
+    default:
+      throw new WorkbenchError('INVALID_INPUT', '未知的 DSH 修改建议操作。', 400)
+  }
+  return { basis, operation }
+}
 
 function proposalHistory(proposal: ModelRow) {
   const basis = proposal.basis as ModelRow
@@ -435,7 +532,7 @@ function proposalTarget(workbench: Workbench, basis: ProposalBasis, path: string
 }
 
 export function dshProposal(workbench: Workbench, input: unknown) {
-  const { basis, operation } = proposalRequest.parse(input)
+  const { basis, operation } = parseProposalRequest(input)
   if (!basis.requestId.startsWith('dsh-edit-') || !validDshSessionId(basis.sessionId, basis.specId)) {
     throw new WorkbenchError('INVALID_INPUT', '修改建议的原生轮次无效。')
   }

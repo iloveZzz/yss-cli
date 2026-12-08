@@ -5,43 +5,19 @@ import type { AddressInfo } from 'node:net'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import express, { type Request, type Response } from 'express'
-import { AgentRuntimeRegistry, type AgentRuntimeRegistryOptions } from './adapters/agent-runtime/index.js'
-import { AsyncIoHealthProbe, type AsyncIoProbeOptions } from './adapters/health/async-io-probe.js'
-import { BotBaselineMetricsService } from './bot-baseline-metrics.js'
-import { BotCognitiveReviewService } from './bot-cognitive-review.js'
-import { BotCoordinatorMandateService } from './bot-coordinator-mandate.js'
-import { BotDeliveryService } from './bot-delivery.js'
-import { BotL1DraftService } from './bot-l1-draft.js'
-import { BotMandateService } from './bot-mandate.js'
-import { BotMemoryFactsService } from './bot-memory-facts.js'
-import { BotOverviewService } from './bot-overview.js'
-import { BotQueuedNotesService } from './bot-queued-notes.js'
-import { BotSearchService } from './bot-search.js'
-import { BotTeamBridgeService } from './bot-team-bridge.js'
-import { BotWatcherService } from './bot-watchers.js'
-import { WorkbenchViews } from './dsh-views.js'
-import { EngineeringService } from './engineering.js'
-import { ForgeReads } from './forge-reads.js'
+import type { AsyncIoProbeOptions } from './adapters/health/async-io-probe.js'
+import type { AgentRuntimeRegistryOptions } from './contexts/agent-runtime/index.js'
+import { composeWorkbenchServices } from './entrypoints/composition.js'
 import { loadJobPreview } from './job-preview.js'
-import { BotRoundsService } from './local-bot-rounds.js'
-import { LocalBotsAdmin } from './local-bots-admin.js'
-import { LocalBots } from './local-bots.js'
-import { LocalDrafts } from './local-drafts.js'
-import { LocalExternal } from './local-external.js'
-import { LocalRunActivities } from './local-run-activities.js'
-import { createIsolatedReadOnlyTriageAnalyzer, MrTriageService } from './mr-triage.js'
 import { missing, publishPrivateFile, readLocal } from './paths.js'
 import { ProgressPilot } from './progress-pilot.js'
 import type { PilotGenerator } from './progress-pilot-model.js'
 import {
   errorBody, protocolVersion, sameSecret, sessionFile, sha256, sessionInfo, type SessionInfo, WorkbenchError,
 } from './protocol.js'
-import { CapabilityPolicy, type PlatformIdentity } from './runtime/capability-policy.js'
-import { DomainEventBus } from './runtime/event-bus.js'
+import type { PlatformIdentity } from './runtime/capability-policy.js'
 import { ServiceLifetime, type LifetimeStopResult } from './runtime/lifetime.js'
-import { ScopedVerifierService } from './scoped-verifier.js'
-import { SpecReadModel } from './spec-reads.js'
-import { createWorkbenchRepositories } from './storage/repositories/index.js'
+import type { SpecReadModel } from './spec-reads.js'
 import { newId, parseJson, WorkbenchStore } from './store.js'
 import {
   apiAuthGateMiddleware, apiJsonAndActiveMiddleware, securityAndOriginMiddleware,
@@ -49,19 +25,17 @@ import {
 import type { ServerContext } from './transport/http/context.js'
 import { PrototypePreview } from './transport/http/prototype-preview.js'
 import { registerAutonomyPhase2Routes } from './transport/http/routes/autonomy-phase2.js'
+import { registerBotConversationalSetupRoutes } from './transport/http/routes/bot-conversational-setup.js'
 import { registerBotIterationRoutes } from './transport/http/routes/bot-iteration.js'
 import { registerBotAndDeliveryRoutes } from './transport/http/routes/bots-deliveries.js'
 import { registerMandateAndQueueRoutes } from './transport/http/routes/mandates-queue.js'
 import { registerProjectAndSpecRoutes } from './transport/http/routes/projects-specs.js'
 import { registerProgressPilotRoutes } from './transport/http/routes/progress-pilot.js'
-import { registerTeamRoutes } from './transport/http/routes/team.js'
 import { registerSystemAndJobRoutes } from './transport/http/routes/system-jobs.js'
+import { registerTeamRoutes } from './transport/http/routes/team.js'
 import { registerPublicChallengeRoute, registerViewRoutes } from './transport/http/routes/views.js'
 import { registerWikiAndForgeRoutes } from './transport/http/routes/wiki-forge.js'
 import { RealtimeHub, type RealtimeHubOptions } from './transport/realtime/hub.js'
-import { UnifiedQueueService } from './unified-queue.js'
-import { WorkbenchWiki } from './wiki.js'
-import { Workbench } from './workbench.js'
 
 const build = createRequire(import.meta.url)('../package.json') as { version: string }
 
@@ -82,217 +56,26 @@ export async function startServer(
   expectedId?: string,
   options: StartServerOptions = {},
 ) {
-  // Resolve required assets before taking directory ownership.
   readLocal(join(assetDir, 'index.html'), 1024 * 1024)
 
   const lifetime = new ServiceLifetime(options.cleanupTimeoutMs)
   const store = WorkbenchStore.open(dataDir, initialize, expectedId)
   lifetime.add('store', () => { store.close() })
 
+  const services = composeWorkbenchServices(store, {
+    platform: options.platform,
+    healthProbe: options.healthProbe,
+    agentRuntimes: options.agentRuntimes,
+  })
+  const {
+    bus, unitOfWork, capabilities, health, specReads, external, runActivity, views,
+    botsAdmin, engineering, botRounds, delivery, queue, mandates, triage, watchers,
+    cognitiveReviews, handoff, memoryEvolution, structuredInputs, setupGuide, coordinatorMandates,
+  } = services
+  lifetime.add('unit-of-work', () => { unitOfWork.close() })
+
   const sessionPath = join(store.directory, sessionFile)
-  const workbench = new Workbench(store)
-  const specReads = new SpecReadModel(workbench)
-  const wiki = new WorkbenchWiki(workbench)
-  const forgeReads = new ForgeReads(store)
-  const drafts = new LocalDrafts(workbench)
-  const external = new LocalExternal(workbench)
-  const bus = new DomainEventBus()
-  const capabilities = new CapabilityPolicy(options.platform)
-  const repositories = createWorkbenchRepositories(store)
-  const agentRuntimes = new AgentRuntimeRegistry(capabilities, options.agentRuntimes)
-  const health = new AsyncIoHealthProbe({
-    ...options.healthProbe,
-    onTransition: (next, previous, snapshot) => {
-      bus.emit('health')
-      options.healthProbe?.onTransition?.(next, previous, snapshot)
-    },
-  })
-
-  let botRounds: BotRoundsService
-  let delivery: BotDeliveryService
-  const bots = new LocalBots(workbench, (convId, reqId) => botRounds.isPendingRequest(convId, reqId))
-  const botsAdmin = new LocalBotsAdmin(workbench, bots)
-  botRounds = new BotRoundsService(
-    workbench,
-    bots,
-    botsAdmin,
-    () => bus.emit('job'),
-    jobId => delivery.cancelJob(jobId),
-  )
-  delivery = new BotDeliveryService(workbench, () => bus.emit('delivery'))
-  const verifiers = new ScopedVerifierService(workbench)
-  let mandates: BotMandateService
-  const queue = new UnifiedQueueService(
-    store,
-    () => bus.emit('queue'),
-    item => mandates.syncFromQueueItem(item),
-  )
-  const engineering = new EngineeringService(store, queue, jobId => bus.emit('job', { jobId }))
-  mandates = new BotMandateService(workbench, delivery, verifiers, queue, () => bus.emit('mandate'))
-  const teamBridge = new BotTeamBridgeService(workbench, delivery, () => bus.emit('delivery'))
-  delivery.setTeamBridge(teamBridge)
-  mandates.setTeamBridge(teamBridge)
-  delivery.setProjectWriteClaimAcquirer((rootPath, title) => queue.acquireImmediateWrite(rootPath, title))
-  botRounds.setProjectWriteClaimAcquirer((rootPath, title) => queue.acquireImmediateWrite(rootPath, title))
-  queue.setBeforeResumeHook((item, options) => mandates.verifyBeforeQueueResume(item, options))
-  const triage = new MrTriageService(workbench, delivery, () => bus.emit('triage'), {
-    analyzer: createIsolatedReadOnlyTriageAnalyzer({ dataDir: store.directory }),
-  })
-  mandates.setTriageFreshnessChecker((deliveryId, source, specDigest) =>
-    triage.verifyTriageSourceFresh(deliveryId, source, specDigest),
-  )
-  const l1Drafts = new BotL1DraftService(store)
-  l1Drafts.setMandateIssuer(async (params) => {
-    const out = await mandates.issue(params.deliveryId, {
-      requestId: params.requestId,
-      readPaths: params.readPaths,
-      forbiddenDirs: params.forbiddenDirs,
-      writePaths: params.writePaths,
-      requiredVerifierIds: params.requiredVerifierIds,
-      optionalVerifierIds: params.optionalVerifierIds,
-      budget: params.budget,
-      acknowledgeExistingChanges: params.acknowledgeExistingChanges,
-      autoReview: params.autoReview,
-      triageSource: params.triageSource,
-    })
-    return { mandateId: out.mandate.id }
-  })
-  triage.setL1DraftSink(l1Drafts)
-  teamBridge.setL1DraftSink(l1Drafts)
-
-  const coordinatorMandates = new BotCoordinatorMandateService(
-    store,
-    workbench,
-    (deliveryId, reason) => {
-      // Flip any saved offline team pending reports referencing this downstream delivery to `review` atomically (FR-04.2)
-      for (const row of store.extensionRows('teamPendingReport')) {
-        if (row.status === 'saved' && (row.deliveryId === deliveryId || (row.payload as Record<string, unknown> | undefined)?.deliveryId === deliveryId)) {
-          store.writeExtension('teamPendingReport', String(row.id), {
-            ...row,
-            status: 'review',
-            reviewReason: reason,
-            updatedAt: new Date().toISOString(),
-          })
-        }
-      }
-    },
-    {
-      queue,
-      verifiers,
-      childDispatcher: async ({ coordinator, child }) => {
-        if (!child.deliveryId) {
-          throw new WorkbenchError('CONFLICT', `子仓 ${child.projectId} 尚未绑定交付任务。`, 409)
-        }
-        const out = await mandates.issue(child.deliveryId, {
-          requestId: `coord_${coordinator.id.slice(0, 12)}_${child.projectId.slice(0, 12)}_r${child.usedRounds}`,
-          readPaths: child.allowedPaths,
-          forbiddenDirs: [],
-          writePaths: child.allowedPaths,
-          requiredVerifierIds: child.requiredVerifiers,
-          optionalVerifierIds: [],
-          budget: {
-            maxRounds: child.budget.maxRounds,
-            verifierTimeoutMs: 10 * 60 * 1000,
-            maxActiveDurationMs: child.budget.maxActiveDurationMs,
-            sameErrorThreshold: 3,
-          },
-          acknowledgeExistingChanges: false,
-          autoReview: { enabled: false },
-          triageSource: null,
-        })
-        return { mandateId: out.mandate.id }
-      },
-    },
-  )
-  mandates.setOnMandateSettled(async (mandate, cycle, frozenOid) => {
-    await coordinatorMandates.syncFromChildMandate(mandate, cycle, frozenOid)
-  })
-
-  const memoryFacts = new BotMemoryFactsService(store, () => bus.emit('directory'))
-  botsAdmin.setMemoryFacts(memoryFacts)
-  botRounds.setMemoryFacts(memoryFacts)
-
-  const queuedNotes = new BotQueuedNotesService(store, () => bus.emit('directory'))
-  mandates.setQueuedNotes(queuedNotes)
-  botRounds.setQueuedNotes(queuedNotes)
-
-  const watchers = new BotWatcherService(
-    store,
-    {
-      isConversationBusy: convId => botRounds.isConversationBusy(convId),
-      hasPendingAutoContinue: convId => queuedNotes.hasPendingAutoContinue(convId),
-      validateConversationIsSingleChat: (convId) => {
-        const { catalog, conversations } = bots.catalog()
-        const conv = conversations.find(c => String(c.id) === convId)
-        if (!conv || conv.archived === true) {
-          return { ok: false, reason: '目标会话不存在或已归档，禁止绑定会话跟进（Heartbeat）。' }
-        }
-        const ownerId = String(conv.ownerId)
-        const isChannel = catalog.channels.some(ch => String(ch.id) === ownerId)
-        if (isChannel) {
-          return { ok: false, reason: 'Heartbeat 严禁绑定频道多人群聊，仅允许绑定存量普通单聊会话。' }
-        }
-        const assistant = catalog.assistants.find(a => String(a.id) === ownerId)
-        if (!assistant || assistant.archived === true) {
-          return { ok: false, reason: '所属助手不存在或已归档。' }
-        }
-        const fullConv = store.extensionById('botConversation', convId)
-        const checkout = fullConv?.checkout && typeof fullConv.checkout === 'object' ? fullConv.checkout as Record<string, unknown> : null
-        return {
-          ok: true,
-          assistantId: ownerId,
-          projectId: typeof checkout?.projectId === 'string' ? checkout.projectId : null,
-        }
-      },
-      validateMrBound: (deliveryId) => {
-        try {
-          const { binding } = triage.getForDelivery(deliveryId)
-          if (!binding || binding.status !== 'active') {
-            return { ok: false, reason: '目标交付任务未绑定活跃 MR 或鉴权已失效。' }
-          }
-          const { task, scope } = delivery.getTaskRecord(deliveryId)
-          return { ok: true, projectId: scope.implement.projectId, specId: task.source.specId, mrKey: binding.mrKey }
-        } catch {
-          return { ok: false, reason: '目标交付任务不存在或 MR 未绑定。' }
-        }
-      },
-      onChanged: () => bus.emit('directory'),
-    },
-    l1Drafts,
-  )
-  botsAdmin.setLifecycleEventHook((evt) => {
-    if (evt.kind === 'assistant_archived' || evt.kind === 'assistant_deleted') {
-      watchers.closeByTarget({ assistantId: evt.id, reason: evt.kind })
-    } else if (evt.kind === 'conversation_archived') {
-      watchers.closeByTarget({ conversationId: evt.id, reason: evt.kind })
-    }
-  })
-
-  const cognitiveReviews = new BotCognitiveReviewService(store, {
-    isStalled: () => health.snapshot().status === 'stalled',
-    isL1DraftPending: (draftId) => {
-      try {
-        const d = l1Drafts.get(draftId)
-        return d.status === 'pendingReview'
-          ? { ok: true }
-          : { ok: false, reason: `L1-Draft 已处于 ${d.status} 状态。` }
-      } catch {
-        return { ok: false, reason: '找不到有效的 L1-Draft 草稿。' }
-      }
-    },
-    onChanged: () => bus.emit('directory'),
-  })
-
-  const baselineMetrics = new BotBaselineMetricsService(store)
-  const botSearch = new BotSearchService(store, bots)
-  const overview = new BotOverviewService(
-    store, bots, delivery, mandates, queue, triage, l1Drafts, coordinatorMandates,
-    watchers, cognitiveReviews, memoryFacts, queuedNotes,
-  )
-  const runActivity = new LocalRunActivities(workbench)
-  const views = new WorkbenchViews()
   const dshNotificationId = newId()
-
   const app = express()
   app.disable('x-powered-by')
   app.enable('case sensitive routing')
@@ -396,37 +179,7 @@ export async function startServer(
   const ctx: ServerContext = {
     buildVersion: build.version,
     store,
-    repositories,
-    agentRuntimes,
-    workbench,
-    specReads,
-    wiki,
-    forgeReads,
-    drafts,
-    external,
-    bots,
-    botsAdmin,
-    botRounds,
-    delivery,
-    verifiers,
-    queue,
-    mandates,
-    triage,
-    l1Drafts,
-    coordinatorMandates,
-    baselineMetrics,
-    watchers,
-    queuedNotes,
-    cognitiveReviews,
-    memoryFacts,
-    botSearch,
-    overview,
-    teamBridge,
-    runActivity,
-    views,
-    bus,
-    capabilities,
-    health,
+    ...services,
     dshNotificationId,
     desktopFlushes,
     getSession: () => session,
@@ -439,6 +192,7 @@ export async function startServer(
     refreshProjection: () => {
       projection = specReads.refresh()
       observation += 1
+      bus.emit('directory', { aggregateId: 'projection' })
       return observation
     },
     localRead,
@@ -446,11 +200,13 @@ export async function startServer(
 
   const realtime = new RealtimeHub(ctx, options.realtime)
   const previews = new PrototypePreview()
-  const progressPilot = new ProgressPilot(ctx, options.progressPilot?.enabled ?? process.env.YSS_WORKBENCH_PROGRESS_PILOT === '1',
-    options.progressPilot?.generator)
+  const progressPilot = new ProgressPilot(
+    ctx,
+    options.progressPilot?.enabled ?? process.env.YSS_WORKBENCH_PROGRESS_PILOT === '1',
+    options.progressPilot?.generator,
+  )
   lifetime.add('prototype-previews', () => previews.close())
 
-  // Middleware & domain routers
   app.use(securityAndOriginMiddleware(ctx))
   registerPublicChallengeRoute(app, ctx)
   app.use('/api', apiAuthGateMiddleware(ctx))
@@ -465,6 +221,7 @@ export async function startServer(
   registerMandateAndQueueRoutes(app, ctx)
   registerAutonomyPhase2Routes(app, ctx)
   registerBotIterationRoutes(app, ctx)
+  registerBotConversationalSetupRoutes(app, ctx)
   registerSystemAndJobRoutes(app, ctx, engineering)
   realtime.mountHttpRoutes(app)
 
@@ -488,13 +245,19 @@ export async function startServer(
   realtime.attachUpgrade(server)
 
   try {
+    botsAdmin.initializeAvatars()
     engineering.startupReconcile()
     botRounds.startupReconcile()
     await delivery.startupReconcile()
     queue.startupReconcile()
     mandates.startupReconcile()
+    coordinatorMandates.startupReconcile()
     watchers.startupReconcile()
     cognitiveReviews.startupReconcile()
+    handoff.startupReconcile()
+    memoryEvolution.startupReconcile()
+    structuredInputs.startupReconcile()
+    setupGuide.startupReconcile()
 
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject)
@@ -521,7 +284,6 @@ export async function startServer(
     session = activeSession
     store.assertCurrent()
     publishPrivateFile(sessionPath, JSON.stringify(activeSession))
-    // Ownership invariant (FR-08): only unlink the session file if it still belongs to this instanceId.
     lifetime.add('session-file', () => {
       try {
         store.assertCurrent()
@@ -534,19 +296,19 @@ export async function startServer(
       }
     })
 
-    // Register writer/executor teardown in LIFO order with timeout closure accounting (FR-08).
     const accountUnclosedWriters = () => {
       queue.startupReconcile()
       mandates.startupReconcile()
     }
     lifetime.add('writers', async () => {
-      await Promise.all([delivery.close(), botRounds.close(), mandates.close(), engineering.close()])
+      await Promise.all([delivery.close(), botRounds.close(), mandates.close(), engineering.close(), setupGuide.close()])
     }, { onTimeout: accountUnclosedWriters })
-    lifetime.add('mandates', async () => { await mandates.close() }, { onTimeout: accountUnclosedWriters })
     lifetime.add('queue', () => { queue.close() })
     lifetime.add('triage', () => { triage.close() })
     lifetime.add('watchers', () => { watchers.close() })
     lifetime.add('cognitive-reviews', () => { cognitiveReviews.close() })
+    lifetime.add('handoff', () => { handoff.close() })
+    lifetime.add('memory-evolution', () => { memoryEvolution.close() })
     lifetime.add('coordinator-mandates', () => { coordinatorMandates.close() })
     lifetime.add('progress-pilot', () => progressPilot.close())
     lifetime.add('realtime', () => {
@@ -569,7 +331,7 @@ export async function startServer(
   async function close(): Promise<LifetimeStopResult> {
     if (closing) return lifetime.stop()
     closing = true
-    bus.emit('directory')
+    bus.emit('directory', { aggregateId: 'server' })
     const result = await lifetime.stop()
     if (result.accountingFailed) {
       throw new WorkbenchError('RECOVERY_REQUIRED', '工作台退出时未封闭写者落账失败，请核对数据目录与残留进程。', 500)
@@ -577,5 +339,5 @@ export async function startServer(
     return result
   }
 
-  return { session: session!, close, health, capabilities, bus }
+  return { session: session!, close, health, capabilities, bus, unitOfWork }
 }

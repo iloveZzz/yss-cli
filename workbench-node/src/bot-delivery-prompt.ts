@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { getDefaultAgentRuntimeRegistry } from './contexts/agent-runtime/index.js'
 import {
   roundInputSchema,
   type DeliveryScope,
@@ -6,6 +7,7 @@ import {
   type StoredDeliveryTask,
   type StoredFrozenSnapshot,
 } from './bot-delivery-types.js'
+import { formatSkillPointerIndex } from './local-bot-prompt.js'
 
 export function buildRoundPrompt(options: {
   task: StoredDeliveryTask
@@ -15,6 +17,14 @@ export function buildRoundPrompt(options: {
   specMarkdown: string
   frozenId: string | null
   frozenSnapshot?: StoredFrozenSnapshot | null
+  /** GAP-03: Local project shared facts (resident + topic-recalled, strictly isolated by target.projectId). */
+  projectFacts?: Array<{ topic: string, text: string }>
+  /** FR-08: Fenced Git repo project facts (`CONTEXT.md` + `docs/project-facts.md`, read-only). */
+  repoFactsBlock?: string | null
+  /** FR-05.2: Fenced 48h project-layer Recent Work brief. */
+  recentWorkBrief?: string | null
+  /** FR-02.2: Enabled skills lightweight pointer index (read on demand via `read_skill`). */
+  skillIndex?: Array<{ id: string, name: string, description: string, source: string }>
 }): string {
   const { task, scope, target, input, specMarkdown, frozenId, frozenSnapshot } = options
   const lines: string[] = [
@@ -34,6 +44,28 @@ export function buildRoundPrompt(options: {
   if (target.instruction.trim()) {
     lines.push('', '## 助手角色指令', target.instruction.trim())
   }
+  if (options.projectFacts?.length) {
+    lines.push(
+      '',
+      '## 项目只读共享事实（本机确认 · 仅适用当前工程）',
+      ...options.projectFacts.map((f, idx) => `${idx + 1}. [${f.topic}] ${f.text}`),
+    )
+  }
+  if (options.repoFactsBlock) {
+    lines.push('', '## 随仓受控工程事实（只读）', options.repoFactsBlock)
+  }
+  if (options.recentWorkBrief) {
+    lines.push('', '## 本工程 48h 近期交付工作简报（仅作背景参考）', options.recentWorkBrief)
+  }
+  const skillIndexText = options.skillIndex?.length ? formatSkillPointerIndex(options.skillIndex) : null
+  if (skillIndexText) {
+    lines.push('', skillIndexText)
+  }
+  lines.push(
+    '',
+    '## 受控只读检索工具',
+    getDefaultAgentRuntimeRegistry().formatToolHint(target.runtimeHost ?? 'dsh', 'delivery_search_readonly'),
+  )
   if (input.role === 'review') {
     lines.push(
       '',
@@ -56,13 +88,10 @@ export function buildRoundPrompt(options: {
     lines.push(
       '',
       '## 隔离实现约束',
-      input.edit
-        ? (target.runtimeHost === 'pi'
-            ? '- 工作区已启用隔离模式，所有文件读写必须通过 `list_files` / `read` / `edit` / `write` 工具完成。'
-            : '- 工作区已启用隔离模式，所有文件读写必须通过 `mcp__yss__list_files` / `mcp__yss__read` / `mcp__yss__edit` / `mcp__yss__write` MCP 工具完成。')
-        : (target.runtimeHost === 'pi'
-            ? '- 本轮为只读模式，仅允许使用 `list_files` / `read` 读取文件，禁止修改工作区。'
-            : '- 本轮为只读模式，仅允许使用 `mcp__yss__list_files` / `mcp__yss__read` 读取文件，禁止修改工作区。'),
+      getDefaultAgentRuntimeRegistry().formatToolHint(
+        target.runtimeHost ?? 'dsh',
+        input.edit ? 'delivery_writable' : 'delivery_readonly',
+      ),
     )
   }
   if (input.note.trim()) {

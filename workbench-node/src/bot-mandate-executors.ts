@@ -1,7 +1,6 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { dshSessionAvailable, runDshAcpPrompt, startEditServer } from './dsh-acp.js'
-import { findLatestPiSessionFile, runPiRpcPrompt } from './pi-runtime.js'
+import { getDefaultAgentRuntimeRegistry, startEditServer } from './contexts/agent-runtime/index.js'
 import { WorkbenchError } from './protocol.js'
 import { newId } from './store.js'
 import {
@@ -16,40 +15,20 @@ import {
     rmSync(privateCwd, { recursive: true, force: true })
     mkdirSync(privateCwd, { recursive: true, mode: 0o700 })
     try {
-      if (ctx.mandate.implement.runtimeHost === 'pi') {
-        const existingSessionFile =
-          ctx.sessionId !== null ? findLatestPiSessionFile(ctx.sessionsDir) : null
-        const res = await runPiRpcPrompt({
-          dataDir: dataDir,
-          runId: newId(),
-          privateCwd,
-          sessionsDir: ctx.sessionsDir,
-          sessionFile: existingSessionFile,
-          prompt: ctx.prompt,
-          model: ctx.mandate.implement.model,
-          thinkingLevel: ctx.mandate.implement.thinkingLevel,
-          readOnly: false,
-          editServer: ctx.editServer,
-          signal: ctx.signal,
-          onProcessSpawned: ctx.onProcessSpawned,
-          onProcessExited: ctx.onProcessExited,
-        })
-        return {
-          sessionId: res.sessionId,
-          text: res.text,
-          stopReason: res.stopReason,
-          tokensUsed: res.tokensUsed ?? null,
-        }
-      }
-      const canResume =
-        ctx.sessionId !== null && dshSessionAvailable(ctx.sessionsDir, ctx.sessionId)
-      const res = await runDshAcpPrompt({
-        dataDir: dataDir,
+      const registry = getDefaultAgentRuntimeRegistry()
+      const host = ctx.mandate.implement.runtimeHost ?? 'dsh'
+      const prepared = ctx.sessionId !== null
+        ? registry.prepareSession(host, { sessionsDir: ctx.sessionsDir, sessionId: ctx.sessionId })
+        : null
+      const res = await registry.runTurn(host, {
+        dataDir,
         runId: newId(),
         privateCwd,
         sessionsDir: ctx.sessionsDir,
+        sessionId: prepared?.sessionId ?? null,
+        sessionFile: prepared?.sessionFile ?? null,
+        sessionRef: prepared?.sessionRef ?? null,
         prompt: ctx.prompt,
-        sessionId: canResume ? ctx.sessionId : null,
         model: ctx.mandate.implement.model,
         thinkingLevel: ctx.mandate.implement.thinkingLevel,
         readOnly: false,
@@ -64,6 +43,7 @@ import {
         text: res.text,
         stopReason: res.stopReason,
         tokensUsed: res.tokensUsed ?? null,
+        hostCompacted: Boolean(res.hostCompacted),
       }
     } finally {
       rmSync(privateCwd, { recursive: true, force: true })
@@ -75,19 +55,27 @@ import {
     const editServer = await startEditServer({
       root: ctx.reviewRoot,
       readOnly: true,
+      allowRepoFactWrite: () => false,
       canReadPath: rel => pathCoveredBy(rel, cfg.paths ?? []),
       onFileWritten: () => {
         throw new WorkbenchError('FORBIDDEN', '只读核对模式禁止写入文件。', 403)
       },
+      ...(ctx.readonlyTools
+        ? {
+            onSearchMemoryAndHistory: ctx.readonlyTools.onSearchMemoryAndHistory,
+            onReadProjectWiki: ctx.readonlyTools.onReadProjectWiki,
+            onReadSkill: ctx.readonlyTools.onReadSkill,
+          }
+        : {}),
     })
     const privateCwd = join(dataDir, 'tmp', 'mandate-review-cwd', ctx.mandate.id)
     rmSync(privateCwd, { recursive: true, force: true })
     mkdirSync(privateCwd, { recursive: true, mode: 0o700 })
     try {
       editServer.arm()
-      const toolHint = cfg.runtimeHost === 'pi'
-        ? '- 你处于严格只读模式，仅允许使用 `list_files` / `read` 读取目标核对仓允许范围内的文件，禁止修改任何文件。'
-        : '- 你处于严格只读模式，仅允许使用 `mcp__yss__list_files` / `mcp__yss__read` 读取目标核对仓允许范围内的文件，禁止修改任何文件。'
+      const registry = getDefaultAgentRuntimeRegistry()
+      const reviewHost = cfg.runtimeHost ?? registry.resolveDefaultHost()
+      const toolHint = `- 你处于严格只读模式，${registry.formatToolHint(reviewHost, 'mandate_review')}`
       const prompt = [
         `# 预批准只读跨仓核对（Mandate v${ctx.mandate.revisionNo}）`,
         `- 冻结版本：${ctx.frozen.version.id}（digest=${ctx.frozen.version.digest.slice(0, 12)}）`,
@@ -99,22 +87,8 @@ import {
         (ctx.frozen.diffText ?? '').slice(0, 48 * 1024),
         '```',
       ].filter(Boolean).join('\n')
-      if (cfg.runtimeHost === 'pi') {
-        const res = await runPiRpcPrompt({
-          dataDir: dataDir,
-          runId: newId(),
-          privateCwd,
-          prompt,
-          model: cfg.model ?? null,
-          thinkingLevel: cfg.thinkingLevel ?? null,
-          readOnly: true,
-          editServer,
-          signal: ctx.signal,
-        })
-        return { report: res.text }
-      }
-      const res = await runDshAcpPrompt({
-        dataDir: dataDir,
+      const res = await registry.runTurn(reviewHost, {
+        dataDir,
         runId: newId(),
         privateCwd,
         prompt,

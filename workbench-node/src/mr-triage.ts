@@ -14,8 +14,7 @@ import {
   type Repository,
 } from './forge.js'
 import { verifyRepository } from './forge-reads.js'
-import { probeDsh, runDshAcpPrompt } from './dsh-acp.js'
-import { probePi, runPiRpcPrompt } from './pi-runtime.js'
+import { getDefaultAgentRuntimeRegistry } from './contexts/agent-runtime/index.js'
 import { digest, opaqueId, sha256, WorkbenchError } from './protocol.js'
 import { mergeRequestSources } from './repository-sources.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
@@ -529,14 +528,14 @@ export function createIsolatedReadOnlyTriageAnalyzer(options: {
       return defaultReadOnlyAnalyzer(input)
     }
 
-    const piProbe = await probePi(options.dataDir).catch(() => null)
-    const usePi = Boolean(piProbe?.status.available && piProbe?.status.sandboxReady)
-    const dshProbe = !usePi
-      ? await probeDsh(options.dataDir, { signal }).catch(() => null)
-      : null
-    const useDsh = Boolean(!usePi && dshProbe?.status.available && dshProbe?.credentialsJson && dshProbe?.runtimeIdentity)
+    const registry = getDefaultAgentRuntimeRegistry()
+    const resolved = await registry.resolveAvailableHost(options.dataDir, {
+      preferredOrder: ['pi', 'dsh'],
+      requireIsolated: true,
+      signal,
+    })
 
-    if (!usePi && !useDsh) {
+    if (!resolved) {
       return defaultReadOnlyAnalyzer(input)
     }
 
@@ -570,25 +569,15 @@ export function createIsolatedReadOnlyTriageAnalyzer(options: {
         '<<<UNTRUSTED_EXTERNAL_EXCERPT_END>>>',
       ].filter(Boolean).join('\n')
 
-      const res = usePi
-        ? await runPiRpcPrompt({
-            dataDir: options.dataDir,
-            runId,
-            privateCwd,
-            prompt,
-            readOnly: true,
-            // Intentionally omit editServer: zero tools exposed to the isolated classifier.
-            signal: controller.signal,
-          })
-        : await runDshAcpPrompt({
-            dataDir: options.dataDir,
-            runId,
-            privateCwd,
-            prompt,
-            readOnly: true,
-            // Intentionally omit editServer: zero MCP edit/fs tools exposed inside Seatbelt.
-            signal: controller.signal,
-          })
+      const res = await registry.runTurn(resolved.host, {
+        dataDir: options.dataDir,
+        runId,
+        privateCwd,
+        prompt,
+        readOnly: true,
+        // Intentionally omit editServer: zero tools exposed to the isolated classifier.
+        signal: controller.signal,
+      })
       const parsed = llmTriageOutputSchema.safeParse(extractJsonObject(res.text))
       if (!parsed.success) {
         return defaultReadOnlyAnalyzer(input)

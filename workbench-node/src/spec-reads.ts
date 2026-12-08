@@ -1,16 +1,15 @@
 import { z } from 'zod'
-import { identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
+import { identifier, lifecycleStages, opaqueId, sha256, WorkbenchError, workStatuses } from './protocol.js'
 import { wireObject } from './protocol/wire.js'
 import { ExternalAndLifecycleRepository } from './storage/repositories/external-repository.js'
 import type { ModelRow } from './store.js'
 import type { Workbench } from './workbench.js'
 
-export const lifecycleStages = ['research', 'analysis', 'spec', 'prototype', 'handoff', 'implementation', 'verification', 'delivery'] as const
+export { lifecycleStages, workStatuses }
 export const menuBarScope = z.enum(['pendingConfirmation', 'pendingVerification', 'pendingHandling', ...lifecycleStages])
 export type MenuBarScope = z.infer<typeof menuBarScope>
 type Bucket = { count: number, specId?: string }
 
-export const workStatuses = ['unmarked', 'todo', 'doing', 'blocked', 'done', 'canceled'] as const
 const closed = (status: string) => status === 'done' || status === 'canceled'
 const reminderKinds = ['decision', 'research', 'overdue', 'writeback', 'ready'] as const
 type ReminderKind = typeof reminderKinds[number]

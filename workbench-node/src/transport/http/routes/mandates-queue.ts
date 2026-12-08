@@ -8,9 +8,7 @@ export function registerMandateAndQueueRoutes(app: Express, ctx: ServerContext):
     response.json(ctx.verifiers.listProjectVerifiers(request.params.id))
   })
   app.put('/api/projects/:id/verifiers', (request, response) => {
-    const revision = ctx.store.revision()
     const result = ctx.verifiers.saveProjectVerifiers(request.params.id, request.body)
-    if (revision !== ctx.store.revision()) ctx.bus.emit('directory')
     response.json(result)
   })
   app.get('/api/verifiers/credentials/:id', (request, response) => {
@@ -21,15 +19,11 @@ export function registerMandateAndQueueRoutes(app: Express, ctx: ServerContext):
     response.json(ctx.mandates.getMandate(request.params.id))
   })
   app.post('/api/mandates/:id/resolve', ctx.localRead(async (request) => {
-    const revision = ctx.store.revision()
     const result = await ctx.mandates.resolveSuspension(request.params.id, request.body)
-    if (revision !== ctx.store.revision()) ctx.bus.emit('mandate', { mandateId: request.params.id })
     return result
   }))
   app.post('/api/mandates/:id/revoke', ctx.localRead(async (request) => {
-    const revision = ctx.store.revision()
     const result = await ctx.mandates.revoke(request.params.id, request.body)
-    if (revision !== ctx.store.revision()) ctx.bus.emit('mandate', { mandateId: request.params.id })
     return result
   }))
 

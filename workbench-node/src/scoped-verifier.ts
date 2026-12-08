@@ -30,7 +30,8 @@ import {
   toGitRelativePath,
   type DeliveryCandidate,
 } from './bot-delivery-worktree.js'
-import { DSH_SANDBOX_EXEC_PATH, normalizeRelativePath } from './dsh-acp.js'
+import { DSH_SANDBOX_EXEC_PATH } from './contexts/agent-runtime/index.js'
+import { normalizeRelativePath } from './kernel/paths.js'
 import { inside } from './paths.js'
 import { identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'

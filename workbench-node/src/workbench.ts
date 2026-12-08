@@ -5,11 +5,10 @@ import { z } from 'zod'
 import { artifactFile, materialDigest, observedWithArchivedMaterials, saveSnapshot, type CapturedFile } from './local-artifacts.js'
 import { checkQuestionResponse, contentQuestion, inspectQuestions, questionAction, questionView } from './local-questions.js'
 import { inside, missing, projectFile, readLocal } from './paths.js'
-import { digest, identifier, sha256, WorkbenchError } from './protocol.js'
+import { digest, identifier, lifecycleStages, sha256, WorkbenchError, workStatuses } from './protocol.js'
 import {
   builtPrototypePath, isPrototypeAsset, prototypeDigest, readPrototype, readPrototypeFile, resolvePrototypeEntry,
 } from './prototype-files.js'
-import { lifecycleStages, workStatuses } from './spec-reads.js'
 import { newId, parseJson, type ModelRow, type WorkbenchStore } from './store.js'
 
 const shortText = z.string().trim().min(1).max(200)

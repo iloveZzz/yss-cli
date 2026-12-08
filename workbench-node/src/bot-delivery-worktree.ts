@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathS
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { isProtectedFileName, normalizeRelativePath } from './dsh-acp.js'
+import { isProtectedFileName, normalizeRelativePath } from './kernel/paths.js'
 import { inside, missing } from './paths.js'
 import { sha256, WorkbenchError } from './protocol.js'
 import { newId } from './store.js'

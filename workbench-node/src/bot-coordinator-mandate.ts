@@ -8,8 +8,10 @@ import {
   type CoordinatorChildStatus,
   type CoordinatorDagNode,
 } from './application/delivery/coordinator-state-machine.js'
-import type { StoredMandate, StoredMandateCycle } from './bot-mandate-types.js'
+import { DELIVERY_FROZEN_KIND, type StoredFrozenSnapshot } from './bot-delivery.js'
+import type { CoordinatorUpstreamFreezeSummary, StoredMandate, StoredMandateCycle } from './bot-mandate-types.js'
 import { identifier, opaqueId, WorkbenchError } from './protocol.js'
+import { assertMandatorySecurityConstraints, parseSecurityConstraintObject } from './protocol/wire.js'
 import type { ScopedVerifierService } from './scoped-verifier.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 import type { ImmediateWriteClaim, UnifiedQueueService } from './unified-queue.js'
@@ -67,48 +69,48 @@ export interface CoordinatorMandateRecord {
   updatedAt: string
 }
 
-const childSpecSchema = z.object({
+const childBudgetShape = {
+  maxRounds: z.number().int().min(1).max(20),
+  maxActiveDurationMs: z.number().int().min(1000).max(24 * 60 * 60 * 1000),
+}
+
+const childTeamBindingShape = {
+  mode: z.enum(['teamBound', 'localOnly']),
+  roundId: z.string().nullable().optional().default(null),
+  stepId: z.string().nullable().optional().default(null),
+  bindingId: z.string().nullable().optional().default(null),
+  hasReportPermission: z.boolean().default(true),
+  hasOriginPermission: z.boolean().default(true),
+  delegatedBy: z.string().nullable().optional().default(null),
+}
+
+const childSpecShape = {
   projectId: identifier,
   dependsOn: z.array(identifier).default([]),
   deliveryId: opaqueId.nullable().optional().default(null),
   allowedPaths: z.array(z.string().min(1)).min(1),
   requiredVerifiers: z.array(z.string().min(1)).min(1),
-  budget: z.object({
-    maxRounds: z.number().int().min(1).max(20),
-    maxActiveDurationMs: z.number().int().min(1000).max(24 * 60 * 60 * 1000),
-  }),
-  teamBinding: z.object({
-    mode: z.enum(['teamBound', 'localOnly']),
-    roundId: z.string().nullable().optional().default(null),
-    stepId: z.string().nullable().optional().default(null),
-    bindingId: z.string().nullable().optional().default(null),
-    hasReportPermission: z.boolean().default(true),
-    hasOriginPermission: z.boolean().default(true),
-    delegatedBy: z.string().nullable().optional().default(null),
-  }).nullable().optional().default(null),
-})
+  budget: z.object(childBudgetShape),
+  teamBinding: z.object(childTeamBindingShape).nullable().optional().default(null),
+}
 
-const issueCoordinatorSchema = z.object({
+const globalBudgetShape = {
+  maxTotalRounds: z.number().int().min(1).max(100),
+  maxTotalActiveDurationMs: z.number().int().min(1000).max(72 * 60 * 60 * 1000),
+}
+
+const issueCoordinatorShape = {
   specId: identifier,
   specDigest: z.string().min(1).max(128),
-  globalBudget: z.object({
-    maxTotalRounds: z.number().int().min(1).max(100),
-    maxTotalActiveDurationMs: z.number().int().min(1000).max(72 * 60 * 60 * 1000),
-  }),
+  globalBudget: z.object(globalBudgetShape),
   verifierIsolationAvailable: z.boolean().optional().default(true),
-  children: z.array(childSpecSchema),
-})
+  children: z.array(z.object(childSpecShape)),
+}
 
-const revisionSchema = z.object({
-  globalBudget: z.object({
-    maxTotalRounds: z.number().int().min(1).max(100),
-    maxTotalActiveDurationMs: z.number().int().min(1000).max(72 * 60 * 60 * 1000),
-  }),
-  childBudgetOverrides: z.record(z.string(), z.object({
-    maxRounds: z.number().int().min(1).max(20),
-    maxActiveDurationMs: z.number().int().min(1000).max(24 * 60 * 60 * 1000),
-  })).optional().default({}),
-})
+const revisionShape = {
+  globalBudget: z.object(globalBudgetShape),
+  childBudgetOverrides: z.record(z.string(), z.object(childBudgetShape)).optional().default({}),
+}
 
 const freezeSchema = z.object({
   projectId: identifier,
@@ -124,12 +126,12 @@ const failSchema = z.object({
   activeDurationMs: z.number().int().nonnegative().default(0),
 })
 
-const resolveUpstreamSchema = z.object({
+const resolveUpstreamShape = {
   projectId: identifier,
   action: z.enum(['rerun', 'waive']),
   reason: z.string().trim().min(1).max(500).optional(),
   operator: z.string().trim().min(1).max(120).optional().default('local-owner'),
-})
+}
 
 const teamDriftSchema = z.object({
   kind: z.enum(['spec_digest_changed', 'single_project_drift']),
@@ -137,10 +139,40 @@ const teamDriftSchema = z.object({
   reason: z.string().min(1).max(300).default('team_goal_drifted'),
 })
 
-const revokeSchema = z.object({
+const revokeShape = {
   projectId: identifier.optional(),
   reason: z.string().max(300).optional(),
-})
+}
+
+function parseIssueCoordinatorInput(body: unknown) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new WorkbenchError('INVALID_INPUT', '跨仓 Coordinator Mandate 签发格式无效。', 400)
+  }
+  const raw = body as Record<string, unknown>
+  assertMandatorySecurityConstraints(raw, ['specId', 'specDigest', 'globalBudget', 'children'], '跨仓 Coordinator Mandate 签发')
+  if (raw.globalBudget && typeof raw.globalBudget === 'object' && !Array.isArray(raw.globalBudget)) {
+    assertMandatorySecurityConstraints(raw.globalBudget as Record<string, unknown>, ['maxTotalRounds', 'maxTotalActiveDurationMs'], '跨仓全局预算约束')
+    parseSecurityConstraintObject(globalBudgetShape, raw.globalBudget, '跨仓全局预算约束')
+  }
+  if (Array.isArray(raw.children)) {
+    for (const child of raw.children) {
+      if (!child || typeof child !== 'object' || Array.isArray(child)) {
+        throw new WorkbenchError('INVALID_INPUT', '跨仓子仓节点格式无效。', 400)
+      }
+      const c = child as Record<string, unknown>
+      assertMandatorySecurityConstraints(c, ['projectId', 'allowedPaths', 'requiredVerifiers', 'budget'], '跨仓子仓授权约束')
+      if (c.budget && typeof c.budget === 'object' && !Array.isArray(c.budget)) {
+        assertMandatorySecurityConstraints(c.budget as Record<string, unknown>, ['maxRounds', 'maxActiveDurationMs'], '跨仓子仓预算约束')
+        parseSecurityConstraintObject(childBudgetShape, c.budget, '跨仓子仓预算约束')
+      }
+      if (c.teamBinding !== undefined && c.teamBinding !== null) {
+        parseSecurityConstraintObject(childTeamBindingShape, c.teamBinding, '跨仓子仓团队绑定约束')
+      }
+      parseSecurityConstraintObject(childSpecShape, child, '跨仓子仓授权约束')
+    }
+  }
+  return parseSecurityConstraintObject(issueCoordinatorShape, body, '跨仓 Coordinator Mandate 签发')
+}
 
 function asCoordinator(row: ModelRow | null): CoordinatorMandateRecord | null {
   if (!row || typeof row.id !== 'string') return null
@@ -164,7 +196,7 @@ function summarizeParentStatus(record: CoordinatorMandateRecord): CoordinatorMan
 export type CoordinatorChildMandateDispatcher = (params: {
   coordinator: CoordinatorMandateRecord
   child: CoordinatorChildRecord
-  upstreamFreezeSummaries: Array<{ projectId: string, frozenOid: string | null }>
+  upstreamFreezeSummaries: CoordinatorUpstreamFreezeSummary[]
 }) => Promise<{ mandateId: string }>
 
 export class BotCoordinatorMandateService {
@@ -222,19 +254,51 @@ export class BotCoordinatorMandateService {
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
 
-  /** FR-03.4: Crash recovery forces all non-terminal write nodes to paused and revoking to revoking_paused. */
+  /**
+   * FR-03.4 & DDD FR-03.3: Crash recovery forces all non-terminal write nodes to paused
+   * and revoking to revoking_paused, while safely backfilling persisted `frozenOid` for
+   * child mandates that already settled prior to restart (read-only convergence, zero auto-dispatch).
+   */
   reconcileAfterRestart(): void {
     const now = new Date().toISOString()
     for (const rec of this.allRecords()) {
       if (rec.status === 'completed' || rec.status === 'revoked' || rec.status === 'superseded') continue
-      const changed = applyCrashRecoveryToNodes(rec.children)
+      let changed = applyCrashRecoveryToNodes(rec.children)
+      for (const child of rec.children) {
+        if (!child.activeMandateId || child.frozenOid) continue
+        const childMandate = this.store.extensionById('botDeliveryMandate', child.activeMandateId)
+        if (!childMandate) continue
+        const mStatus = typeof childMandate.status === 'string' ? childMandate.status : ''
+        if (mStatus !== 'frozen' && mStatus !== 'ready_accept' && mStatus !== 'auto_review') continue
+        const directOid = typeof childMandate.frozenOid === 'string' ? childMandate.frozenOid : null
+        const latestCycleId = typeof childMandate.latestCycleId === 'string' ? childMandate.latestCycleId : null
+        const cycle = latestCycleId ? this.store.extensionById('botDeliveryCycle', latestCycleId) : null
+        const cycleOid = typeof cycle?.frozenOid === 'string' ? cycle.frozenOid : null
+        const frozenId = typeof cycle?.frozenId === 'string' ? cycle.frozenId : null
+        const frozenRec = frozenId ? this.store.extensionById('botDeliveryFrozen', frozenId) : null
+        const snapOid = typeof frozenRec?.losslessTreeOid === 'string' ? frozenRec.losslessTreeOid : null
+        const resolvedOid = directOid ?? cycleOid ?? snapOid
+        if (resolvedOid) {
+          child.frozenOid = resolvedOid
+          if (child.status !== 'frozen' && child.status !== 'frozenWaived' && child.status !== 'upstreamChanged') {
+            child.status = 'frozen'
+          }
+          changed = true
+        }
+      }
       if (changed) {
         rec.status = summarizeParentStatus(rec)
-        rec.suspendedReason = 'restart_paused'
+        if (rec.status !== 'completed') {
+          rec.suspendedReason = 'restart_paused'
+        }
         rec.updatedAt = now
         this.store.saveExtension(COORDINATOR_MANDATE_KIND, rec.id, rec as unknown as ModelRow)
       }
     }
+  }
+
+  startupReconcile(): void {
+    this.reconcileAfterRestart()
   }
 
   list(filter?: { specId?: string, includeSuperseded?: boolean }): CoordinatorMandateRecord[] {
@@ -254,7 +318,7 @@ export class BotCoordinatorMandateService {
   /** FR-03.1 & FR-05.1: Validate DAG, project availability, Wave 1 child red lines, and Wave 2 team permissions. */
   async issue(body: unknown): Promise<CoordinatorMandateRecord> {
     const rawObj = body && typeof body === 'object' ? body as Record<string, unknown> : {}
-    const input = issueCoordinatorSchema.parse(body)
+    const input = parseIssueCoordinatorInput(body)
     if (!input.verifierIsolationAvailable) {
       throw new WorkbenchError('NOT_READY', '本机受控验证沙箱能力不可用，按四时点 Fail-Closed 红线拒绝签发。', 409)
     }
@@ -347,7 +411,15 @@ export class BotCoordinatorMandateService {
     if (prev.status === 'superseded' || prev.status === 'revoked') {
       throw new WorkbenchError('CONFLICT', `父 Mandate 已处于 ${prev.status}，不可升版。`, 409)
     }
-    const input = revisionSchema.parse(body)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new WorkbenchError('INVALID_INPUT', '跨仓 Coordinator Mandate 升版格式无效。', 400)
+    }
+    const rawRev = body as Record<string, unknown>
+    assertMandatorySecurityConstraints(rawRev, ['globalBudget'], '跨仓 Coordinator Mandate 升版')
+    if (rawRev.globalBudget && typeof rawRev.globalBudget === 'object' && !Array.isArray(rawRev.globalBudget)) {
+      parseSecurityConstraintObject(globalBudgetShape, rawRev.globalBudget, '跨仓全局预算约束')
+    }
+    const input = parseSecurityConstraintObject(revisionShape, body, '跨仓 Coordinator Mandate 升版')
     const now = new Date().toISOString()
     const nextId = newId()
     const nextChildren = prev.children.map(c => {
@@ -489,9 +561,32 @@ export class BotCoordinatorMandateService {
       }
       try {
         const reserved = await this.reserveChildRound(parentId, child.projectId)
-        const upstreamFreezeSummaries = child.dependsOn.map(dep => {
+        let remainingContractChars = 8_000
+        const upstreamFreezeSummaries: CoordinatorUpstreamFreezeSummary[] = child.dependsOn.map((dep) => {
           const up = reserved.mandate.children.find(u => u.projectId === dep)
-          return { projectId: dep, frozenOid: up?.frozenOid ?? null }
+          const frozenSnap = up?.frozenVersionId
+            ? (this.store.extensionById(DELIVERY_FROZEN_KIND, up.frozenVersionId) as StoredFrozenSnapshot | null)
+            : null
+          const changedFiles = Array.isArray(frozenSnap?.changes)
+            ? frozenSnap.changes.map(c => c.path).slice(0, 32)
+            : []
+          let contractSummary: string | null = null
+          if (frozenSnap && remainingContractChars > 200) {
+            const rawExcerpt = typeof frozenSnap.diffText === 'string' && frozenSnap.diffText.trim()
+              ? frozenSnap.diffText.trim().slice(0, Math.min(2000, remainingContractChars))
+              : (frozenSnap.manualBasis ? String(frozenSnap.manualBasis).slice(0, Math.min(1000, remainingContractChars)) : '')
+            if (rawExcerpt) {
+              contractSummary = rawExcerpt
+              remainingContractChars -= rawExcerpt.length
+            }
+          }
+          return {
+            projectId: dep,
+            frozenOid: up?.frozenOid ?? null,
+            frozenVersionId: up?.frozenVersionId ?? null,
+            changedFiles,
+            contractSummary,
+          }
         })
         this.releaseProjectWriteLock(child.projectId)
         const out = await this.childDispatcher({
@@ -656,7 +751,11 @@ export class BotCoordinatorMandateService {
 
   /** FR-04.2: Resolve `upstreamChanged` via top-down rerun or audited waiver (frozen nodes only!). */
   resolveUpstreamChanged(parentId: string, body: unknown): CoordinatorMandateRecord {
-    const input = resolveUpstreamSchema.parse(body)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new WorkbenchError('INVALID_INPUT', '上游变更处置请求格式无效。', 400)
+    }
+    assertMandatorySecurityConstraints(body as Record<string, unknown>, ['projectId', 'action'], '上游变更处置')
+    const input = parseSecurityConstraintObject(resolveUpstreamShape, body, '上游变更处置')
     return this.store.mutateExtension(() => {
       const rec = this.get(parentId)
       const child = rec.children.find(c => c.projectId === input.projectId)
@@ -785,7 +884,7 @@ export class BotCoordinatorMandateService {
   revoke(parentId: string, body: unknown, stalled = false): {
     mandate: CoordinatorMandateRecord, stalledNotice: string | null,
   } {
-    const input = revokeSchema.parse(body ?? {})
+    const input = parseSecurityConstraintObject(revokeShape, body ?? {}, '跨仓 Coordinator Mandate 撤权')
     let stalledNotice: string | null = null
     try {
       const mandate = this.store.mutateExtension(() => {

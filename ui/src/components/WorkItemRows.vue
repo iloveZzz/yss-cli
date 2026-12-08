@@ -81,7 +81,7 @@ function review(item: CompactWorkItem) {
           <TableHead scope="row" class="item-title">
             <RouterLink :to="detail(item)">{{ item.title }}</RouterLink>
             <span class="row-sub">{{ item.projectName }}{{ !item.active ? ' · 已停用' : '' }}</span>
-            <span class="row-sub">{{ path }}</span>
+            <span class="row-sub item-path" :title="path">{{ path }}</span>
             <RouterLink
               v-if="item.hasSourceProblem"
               :to="sourceDetails(item)"

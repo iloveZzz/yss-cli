@@ -1,12 +1,10 @@
+import { randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { parseArgs } from 'node:util'
 import { isAbsolute, resolve } from 'node:path'
-import { browserLink, call, connect } from './client.js'
+import { assertRemoteCapability, browserLink, call, connect } from './client.js'
 import { defaultWorkbenchDirectory } from './paths.js'
 import { errorBody, opaqueId, WorkbenchError } from './protocol.js'
-import { startServer } from './server.js'
-import { startTeamServer } from './team/server.js'
-import { adoptLegacy, downgradeToDelete, newId, parseJson, upgradeToWal } from './store.js'
 
 const build = createRequire(import.meta.url)('../package.json') as { version: string }
 const help = [
@@ -48,7 +46,12 @@ async function inputBytes(limit: number): Promise<Buffer> {
 }
 
 async function readInput(): Promise<unknown> {
-  return parseJson(await inputBytes(256 * 1024))
+  const bytes = await inputBytes(256 * 1024)
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+  } catch {
+    throw new WorkbenchError('UNSUPPORTED_FORMAT', '工作台 JSON 无效，原文件已保留。')
+  }
 }
 
 async function run(command: string, args: string[]) {
@@ -88,6 +91,7 @@ async function run(command: string, args: string[]) {
     }
     const port = Number(values.port ?? '0')
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new WorkbenchError('INVALID_INPUT', '端口必须为 0 到 65535。')
+    const { startTeamServer } = await import('./team/server.js')
     const service = await startTeamServer(requestedDirectory, values['team-config'], port)
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, service.close)
     process.stdout.write(format('workbench.team-serve', 'ok', { origin: service.origin }, null) + '\n')
@@ -98,6 +102,7 @@ async function run(command: string, args: string[]) {
     const port = Number(values.port ?? '0')
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new WorkbenchError('INVALID_INPUT', '端口必须为 0 到 65535。')
     const expected = opaqueId.optional().parse(values['expect-database'])
+    const { startServer } = await import('./server.js')
     const server = await startServer(dataDir, resolve(values.assets), port, values.initialize ?? false, expected)
     const { token: _credential, ...status } = server.session
     const stop = () => {
@@ -114,6 +119,7 @@ async function run(command: string, args: string[]) {
   }
   if (command === 'adopt') {
     if (!values['backup-dir']) throw new WorkbenchError('INVALID_INPUT', '请提供独立的旧数据备份目录。')
+    const { adoptLegacy } = await import('./store.js')
     const state = await adoptLegacy(dataDir, values['backup-dir'], {
       carryRecoveryRequired: values['carry-recovery-required'] === true,
     })
@@ -121,10 +127,12 @@ async function run(command: string, args: string[]) {
   }
   if (command === 'storage-upgrade-wal') {
     if (!values['cold-backup']) throw new WorkbenchError('INVALID_INPUT', '请提供升级前独立冷备文件路径。')
+    const { upgradeToWal } = await import('./store.js')
     const state = await upgradeToWal(dataDir, values['cold-backup'])
     return process.stdout.write(format('workbench.storage-upgrade-wal', 'ok', state, null) + '\n')
   }
   if (command === 'storage-downgrade-delete') {
+    const { downgradeToDelete } = await import('./store.js')
     const state = await downgradeToDelete(dataDir)
     return process.stdout.write(format('workbench.storage-downgrade-delete', 'ok', state, null) + '\n')
   }
@@ -168,6 +176,7 @@ async function run(command: string, args: string[]) {
       break
     }
     case 'spec-review':
+      await assertRemoteCapability(session, 'dsh-review', 'Spec 只读办理')
       result = await call(session, '/api/spec-review', {
         specId: values['spec-id'],
         requestId: values['request-id'],
@@ -177,6 +186,7 @@ async function run(command: string, args: string[]) {
       })
       break
     case 'dsh-proposal':
+      await assertRemoteCapability(session, 'dsh-proposal', 'DSH 修改建议')
       result = await call(session, '/api/dsh-proposal', await readInput())
       break
     case 'command':
@@ -184,7 +194,7 @@ async function run(command: string, args: string[]) {
       break
     case 'register':
       result = await call(session, '/api/register', {
-        root: values.root, source: values.source, requestId: newId(),
+        root: values.root, source: values.source, requestId: randomBytes(16).toString('hex'),
       })
       break
     case 'url':
@@ -221,20 +231,30 @@ async function run(command: string, args: string[]) {
       result = await call(session, `/api/specs/${encodeURIComponent(values['spec-id'])}/${command.slice('spec-'.length)}`)
       break
     case 'spec-edit': {
+      await assertRemoteCapability(session, 'spec-file-edit', 'Spec 文件编辑')
       const bytes = await inputBytes(16 * 1024)
       let text: string
       try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch {
         throw new WorkbenchError('INVALID_INPUT', '新内容不是 UTF-8 文本。')
       }
-      const request = { specId: values['spec-id'], path: values.path, text }
+      const request = {
+        specId: values['spec-id'],
+        path: values.path,
+        text,
+        ...(values['dsh-session-id'] ? { dshSessionId: values['dsh-session-id'] } : {}),
+      }
       result = await call(session, '/api/spec-edit', values['dry-run']
         ? { action: 'preview', ...request }
         : { action: 'execute', ...request, requestId: values['request-id'], authorization: values.authorization })
       break
     }
     case 'spec-edit-resolve':
+      await assertRemoteCapability(session, 'spec-file-edit', 'Spec 文件编辑核实')
       result = await call(session, '/api/spec-edit', {
-        action: 'resolve', specId: values['spec-id'], requestId: values['request-id'],
+        action: 'resolve',
+        specId: values['spec-id'],
+        requestId: values['request-id'],
+        ...(values['dsh-session-id'] ? { dshSessionId: values['dsh-session-id'] } : {}),
       })
       break
     case 'queue': {

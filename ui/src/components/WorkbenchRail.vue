@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue'
 import { useRoute } from 'vue-router'
-import { CircleDot, CircleUserRound, ClipboardList, GitPullRequest, LayoutDashboard, LibraryBig, Monitor, MonitorCog, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings, Terminal, UserRoundPen } from '@lucide/vue'
-import BotWorkspaceIcon from '@/components/BotWorkspaceIcon.vue'
+import { CircleUserRound, Monitor, RefreshCw } from '@lucide/vue'
 import ControlTooltip from '@/components/ControlTooltip.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
+import WorkbenchRailIcon from '@/components/WorkbenchRailIcon.vue'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
@@ -25,13 +25,13 @@ const emit = defineEmits<{ refresh: []; toggleCollapse: [] }>()
 const route = useRoute()
 const desktopSettingsUrl = (window as Window & { __YSS_DESKTOP_SETTINGS_URL__?: string }).__YSS_DESKTOP_SETTINGS_URL__
 const navigation = [
-  { path: '/workbench', label: '工作台', icon: LayoutDashboard },
-  { path: '/projects', label: '产品工程', icon: UserRoundPen },
-  { path: '/specs', label: '规格管理', icon: ClipboardList },
-  { path: '/wiki', label: '知识库', icon: LibraryBig },
-  { path: '/merge-requests', label: 'PR/MR', icon: GitPullRequest },
-  { path: '/issues', label: 'Issues', icon: CircleDot },
-  { path: '/bots', label: 'Bot 工作区', icon: null },
+  { path: '/workbench', label: '工作台', icon: 'workbench' },
+  { path: '/projects', label: '产品工程', icon: 'projects' },
+  { path: '/specs', label: '规格管理', icon: 'specs' },
+  { path: '/wiki', label: '知识库', icon: 'wiki' },
+  { path: '/merge-requests', label: 'PR/MR', icon: 'changes' },
+  { path: '/issues', label: 'Issues', icon: 'issues' },
+  { path: '/bots', label: 'Bot 工作区', icon: 'bot' },
 ] as const
 const collapseLabel = computed(() => props.collapsed ? '展开侧栏' : '收起侧栏')
 const userTrigger = useTemplateRef<InstanceType<typeof Button>>('userTrigger')
@@ -80,8 +80,7 @@ function restoreMenuFocus(event: Event) {
             :aria-label="item.label"
             :aria-current="indicateCurrent(item.path)"
           >
-            <component :is="item.icon" v-if="item.icon" class="size-[17px]" :stroke-width="1.7" aria-hidden="true" />
-            <BotWorkspaceIcon v-else compact />
+            <WorkbenchRailIcon :name="item.icon" />
             <span class="rail-label-wide">{{ item.label }}</span>
           </RouterLink>
         </Button>
@@ -92,7 +91,7 @@ function restoreMenuFocus(event: Event) {
       <ControlTooltip v-if="terminalUrl" label="终端" side="right">
         <Button variant="ghost" as-child>
           <a :href="terminalUrl" class="rail-link" aria-label="终端" draggable="false" :aria-expanded="terminalVisible">
-            <Terminal class="size-[17px]" :stroke-width="1.7" aria-hidden="true" />
+            <WorkbenchRailIcon name="terminal" />
             <span class="rail-label-wide">终端</span>
           </a>
         </Button>
@@ -100,7 +99,7 @@ function restoreMenuFocus(event: Event) {
       <ControlTooltip v-if="desktopSettingsUrl" label="桌面设置" side="right">
         <Button variant="ghost" as-child>
           <a :href="desktopSettingsUrl" class="rail-link" aria-label="桌面设置" draggable="false">
-            <MonitorCog class="size-[17px]" :stroke-width="1.7" aria-hidden="true" />
+            <WorkbenchRailIcon name="desktop" />
             <span class="rail-label-wide">桌面设置</span>
           </a>
         </Button>
@@ -108,7 +107,7 @@ function restoreMenuFocus(event: Event) {
       <ControlTooltip label="本机设置" side="right">
         <Button variant="ghost" as-child>
           <RouterLink to="/settings" class="rail-link" aria-label="本机设置" :aria-current="indicateCurrent('/settings')">
-            <Settings class="size-[17px]" :stroke-width="1.7" aria-hidden="true" />
+            <WorkbenchRailIcon name="settings" />
             <span class="rail-label-wide">本机设置</span>
           </RouterLink>
         </Button>
@@ -117,7 +116,7 @@ function restoreMenuFocus(event: Event) {
       <DropdownMenu :modal="false" @update:open="recordOpening">
         <DropdownMenuTrigger as-child>
           <Button ref="userTrigger" variant="ghost" class="rail-link" aria-label="本机用户菜单">
-            <CircleUserRound class="size-[17px]" :stroke-width="1.7" aria-hidden="true" />
+            <WorkbenchRailIcon name="profile" />
             <span class="rail-label-wide">本机用户</span>
           </Button>
         </DropdownMenuTrigger>
@@ -156,7 +155,7 @@ function restoreMenuFocus(event: Event) {
           aria-controls="workbench-rail"
           @click="emit('toggleCollapse')"
         >
-          <component :is="collapsed ? PanelLeftOpen : PanelLeftClose" class="size-[17px]" :stroke-width="1.7" aria-hidden="true" />
+          <WorkbenchRailIcon :name="collapsed ? 'open' : 'close'" />
           <span class="rail-label-wide">{{ collapseLabel }}</span>
         </Button>
       </ControlTooltip>
@@ -166,6 +165,7 @@ function restoreMenuFocus(event: Event) {
 
 <style scoped>
 .workbench-rail {
+  --workbench-rail-icon-size: 26px;
   position: fixed;
   z-index: 20;
   inset-block: 0;
@@ -178,8 +178,8 @@ function restoreMenuFocus(event: Event) {
   overflow-x: hidden;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  border-inline-end: 1px solid var(--workbench-glass-edge);
-  background: var(--workbench-glass-chrome);
+  border-inline-end: 1px solid var(--workbench-sidebar-divider);
+  background: var(--workbench-sidebar-wash) var(--workbench-sidebar-surface);
   -webkit-backdrop-filter: var(--workbench-glass-blur);
   backdrop-filter: var(--workbench-glass-blur);
 }
@@ -200,10 +200,10 @@ function restoreMenuFocus(event: Event) {
   display: flex;
   justify-content: flex-start;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   inline-size: 100%;
-  min-block-size: 44px;
-  padding: 4px 8px;
+  min-block-size: 48px;
+  padding: 8px 10px;
   color: var(--brand-color-text-secondary);
   font-size: var(--workbench-nav-font-size);
   line-height: 1.2;
@@ -257,8 +257,11 @@ function restoreMenuFocus(event: Event) {
 .rail-menu-item { min-block-size: 34px; }
 .user-summary { display: flex; align-items: center; gap: 8px; }
 
-.workbench-rail[data-collapsed='true'] { padding-inline: 4px; }
-.workbench-rail[data-collapsed='true'] .rail-link { justify-content: center; padding-inline: 2px; }
+.workbench-rail[data-collapsed='true'] {
+  --workbench-rail-icon-size: 32px;
+  padding-inline: 4px;
+}
+.workbench-rail[data-collapsed='true'] .rail-link { justify-content: center; padding-inline: 8px; }
 .workbench-rail[data-collapsed='true'] .rail-label-wide { display: none; }
 @media (prefers-reduced-motion: no-preference) {
   .workbench-rail { transition: inline-size var(--workbench-motion-panel) var(--workbench-motion-ease); }

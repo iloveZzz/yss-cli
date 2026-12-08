@@ -3,14 +3,21 @@ import type { AgentRuntimeRegistry } from '../../adapters/agent-runtime/index.js
 import type { AsyncIoHealthProbe, RuntimeHealthSnapshot } from '../../adapters/health/async-io-probe.js'
 import type { BotBaselineMetricsService } from '../../bot-baseline-metrics.js'
 import type { BotCognitiveReviewService } from '../../bot-cognitive-review.js'
+import type { BotContextSyncService } from '../../bot-context-sync.js'
+import type { BotConversationalSetupService } from '../../contexts/bot-cognition/index.js'
 import type { BotCoordinatorMandateService } from '../../bot-coordinator-mandate.js'
 import type { BotDeliveryService } from '../../bot-delivery.js'
+import type { BotEpisodicLogService } from '../../bot-episodic-log.js'
+import type { BotHandoffService } from '../../bot-handoff.js'
 import type { BotL1DraftService } from '../../bot-l1-draft.js'
 import type { BotMandateService } from '../../bot-mandate.js'
+import type { BotMemoryEvolutionService } from '../../bot-memory-evolution.js'
 import type { BotMemoryFactsService } from '../../bot-memory-facts.js'
 import type { BotOverviewService } from '../../bot-overview.js'
 import type { BotQueuedNotesService } from '../../bot-queued-notes.js'
 import type { BotSearchService } from '../../bot-search.js'
+import type { BotSetupGuideService } from '../../bot-setup-guide.js'
+import type { BotStructuredInputService } from '../../bot-structured-input.js'
 import type { BotTeamBridgeService } from '../../bot-team-bridge.js'
 import type { BotWatcherService } from '../../bot-watchers.js'
 import type { WorkbenchViews } from '../../dsh-views.js'
@@ -81,7 +88,14 @@ export interface ServerContext {
   readonly queuedNotes: BotQueuedNotesService
   readonly cognitiveReviews: BotCognitiveReviewService
   readonly memoryFacts: BotMemoryFactsService
+  readonly episodicLog: BotEpisodicLogService
+  readonly contextSync: BotContextSyncService
+  readonly handoff: BotHandoffService
+  readonly memoryEvolution: BotMemoryEvolutionService
   readonly botSearch: BotSearchService
+  readonly conversationalSetup: BotConversationalSetupService
+  readonly structuredInputs: BotStructuredInputService
+  readonly setupGuide: BotSetupGuideService
   readonly overview: BotOverviewService
   readonly teamBridge: BotTeamBridgeService
   readonly runActivity: LocalRunActivities

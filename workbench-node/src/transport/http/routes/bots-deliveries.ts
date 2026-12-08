@@ -38,16 +38,12 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
   }))
   app.get('/api/bots/attention', (_request, response) => response.json(ctx.bots.attention()))
   app.post('/api/bots/attention/:id', (request, response) => {
-    const revision = ctx.store.revision()
     const result = ctx.bots.review(request.params.id)
-    if (revision !== ctx.store.revision()) ctx.bus.emit('directory')
     response.json(result)
   })
 
   app.post('/api/bots/creations/:id', ctx.localRead(async (request) => {
-    const revision = ctx.store.revision()
     const result = await ctx.botsAdmin.create(request.params.id, request.body)
-    if (revision !== ctx.store.revision()) ctx.bus.emit('directory')
     return result
   }))
   app.post('/api/bots/creations/:id/receipt', (request, response) => {
@@ -60,9 +56,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
     response.json(ctx.botsAdmin.configuration(request.params.id, request.query))
   })
   app.post('/api/bots/assistants/:id/configuration', (request, response) => {
-    const revision = ctx.store.revision()
     const result = ctx.botsAdmin.changeConfiguration(request.params.id, request.body)
-    if (revision !== ctx.store.revision()) ctx.bus.emit('directory')
     response.json(result)
   })
   app.get('/api/bots/checkout', ctx.localRead((request) =>
@@ -76,9 +70,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
   app.get('/api/bots/deliveries/source/:specId', ctx.localRead((request) =>
     ctx.delivery.source(request.params.specId)))
   app.post('/api/bots/deliveries/create/:id', ctx.localRead(async (request) => {
-    const revision = ctx.store.revision()
     const result = await ctx.delivery.create(request.params.id, request.body)
-    if (revision !== ctx.store.revision()) ctx.bus.emit('delivery')
     return result
   }))
   app.get('/api/bots/deliveries/:id/frozen/:version/patch', (request, response) => {
@@ -107,30 +99,22 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
     response.json(ctx.delivery.preview(request.params.id, request.params.requestId))
   })
   app.post('/api/bots/deliveries/:id/requests/:requestId/send', ctx.localRead(async (request) => {
-    const revision = ctx.store.revision()
     const result = await ctx.delivery.send(request.params.id, request.params.requestId, request.body)
-    if (revision !== ctx.store.revision()) ctx.bus.emit('delivery', { deliveryId: request.params.id })
     return result
   }))
   app.post('/api/bots/deliveries/:id/requests/:requestId/reconcile', ctx.localRead(async (request) => {
-    const revision = ctx.store.revision()
     const result = await ctx.delivery.reconcile(request.params.id, request.params.requestId, false)
-    if (revision !== ctx.store.revision()) ctx.bus.emit('delivery', { deliveryId: request.params.id })
     return result
   }))
   app.post('/api/bots/deliveries/:id/requests/:requestId/stop', ctx.localRead(async (request) => {
-    const revision = ctx.store.revision()
     const result = await ctx.delivery.reconcile(request.params.id, request.params.requestId, true)
-    if (revision !== ctx.store.revision()) ctx.bus.emit('delivery', { deliveryId: request.params.id })
     return result
   }))
   app.get('/api/bots/deliveries/:id/mandates', (request, response) => {
     response.json({ items: ctx.mandates.listForDelivery(request.params.id) })
   })
   app.post('/api/bots/deliveries/:id/mandates', ctx.localRead(async (request) => {
-    const revision = ctx.store.revision()
     const result = await ctx.mandates.issue(request.params.id, request.body)
-    if (revision !== ctx.store.revision()) ctx.bus.emit('mandate', { deliveryId: request.params.id })
     return result
   }))
 
@@ -162,18 +146,14 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
     response.json(ctx.delivery.get(request.params.id, specId, entry(request)))
   })
   app.post('/api/bots/deliveries/:id', ctx.localRead(async (request) => {
-    const revision = ctx.store.revision()
     const result = await ctx.delivery.command(request.params.id, request.body, entry(request))
-    if (revision !== ctx.store.revision()) ctx.bus.emit('delivery', { deliveryId: request.params.id })
     return result
   }))
 
   app.get('/api/bots/:id([0-9a-f]{32})', (request, response) => response.json(ctx.bots.conversation(request.params.id)))
   app.post('/api/bots', ctx.localRead(async (request) => {
-    const revision = ctx.store.revision()
     const isDraft = Boolean(request.body && typeof request.body === 'object' && (request.body as Record<string, unknown>).action === 'saveDraft')
     const result = isDraft ? ctx.bots.save(request.body) : await ctx.botsAdmin.command(request.body)
-    if (revision !== ctx.store.revision()) ctx.bus.emit('directory')
     return result
   }))
   app.post('/api/bots/:id/receipt/:requestId', (request, response) => {
@@ -181,7 +161,6 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
   })
   app.post('/api/bots/:id/rounds', ctx.localRead(async (request) => {
     const job = await ctx.botRounds.start(request.params.id, request.body)
-    ctx.bus.emit('job', typeof (job as { id?: unknown })?.id === 'string' ? { jobId: (job as { id: string }).id } : undefined)
     return job
   }))
   app.get('/api/bots/:id/rounds/:job/trace', (request, response) => {

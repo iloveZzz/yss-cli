@@ -1,0 +1,340 @@
+import { WorkbenchError } from '../../protocol.js'
+import type { EditServerHandle } from './shared/edit-server.js'
+
+/**
+ * Active agent runtime host identifiers. Protocol-agnostic port contract reserves
+ * future extension points (e.g., standard Zed ACP / Claude Code / Codex in Phase 3).
+ */
+export type AgentHostKind = 'pi' | 'dsh'
+export type ActiveAgentHostId = AgentHostKind
+
+export type AgentLifecycleState = 'initializing' | 'idle' | 'running' | 'error' | 'closed'
+
+export type AgentErrorCategory =
+  | 'host_missing'
+  | 'platform_unsupported'
+  | 'auth_or_connection_failed'
+  | 'canceled'
+  | 'execution_failed'
+
+export interface NormalizedAgentError {
+  readonly category: AgentErrorCategory
+  readonly retryable: boolean
+  readonly message: string
+}
+
+export interface AgentModelSpec {
+  readonly provider: string
+  readonly id: string
+  readonly displayName?: string
+  readonly reasoning?: boolean
+  readonly custom?: boolean
+}
+
+export interface AgentCapabilityBadge {
+  readonly state: 'available' | 'blocked' | 'unsupported'
+  readonly reason: string | null
+  readonly reasonCode?: string | null
+  readonly isolation: 'piTools' | 'offline' | 'none'
+}
+
+export interface AgentRuntimeStatus {
+  readonly host: string
+  readonly available: boolean
+  readonly lifecycleState: AgentLifecycleState
+  readonly errorCategory: AgentErrorCategory | null
+  readonly legacyReadOnly: boolean
+  readonly identity?: string | null
+  readonly version: string | null
+  readonly executable: string | null
+  readonly nodeExecutable?: string | null
+  readonly configDir?: string | null
+  readonly model: { readonly provider: string, readonly id: string } | null
+  readonly thinkingLevels: readonly string[]
+  readonly thinkingLevel: string | null
+  readonly contextWindow?: number | null
+  readonly credentialsReady?: boolean | null
+  readonly sandboxReady?: boolean
+  readonly sandboxMessage?: string | null
+  readonly hostCommandsSupported?: boolean
+  readonly hostCommandsReady?: boolean
+  readonly hostCommandsMessage?: string | null
+  readonly capabilities?: {
+    readonly pi: AgentCapabilityBadge
+    readonly sandbox: AgentCapabilityBadge
+    readonly hostCommands: AgentCapabilityBadge
+  }
+  readonly unknownPlugins?: readonly string[]
+  readonly isolationWarning?: string | null
+  readonly issue: string | null
+  readonly message: string | null
+}
+
+export interface AgentProbeInput {
+  readonly dataDir: string
+  readonly force?: boolean
+  readonly selectedModel?: { readonly provider: string, readonly id: string } | null
+  readonly signal?: AbortSignal
+}
+
+export type RuntimeProbeInput = AgentProbeInput
+
+export interface AgentModelListInput {
+  readonly dataDir: string
+  readonly force?: boolean
+  readonly signal?: AbortSignal
+}
+
+export type RuntimeModelListInput = AgentModelListInput
+
+export interface AgentProbeResult {
+  readonly status: AgentRuntimeStatus
+  readonly models: readonly AgentModelSpec[]
+  readonly runtimeIdentity: string | null
+  readonly unknownPlugins?: readonly string[]
+  readonly autoDisabledUnknown?: readonly string[]
+  readonly isolationWarning?: string | null
+  readonly credentialsJson?: string | null
+  readonly profileDir?: string | null
+  readonly loopbackPort?: number | null
+  readonly hasAccountAuth?: boolean
+}
+
+export type NormalizedProbeResult<S extends AgentRuntimeStatus = AgentRuntimeStatus> = {
+  readonly status: S
+  readonly models: readonly AgentModelSpec[]
+  readonly runtimeIdentity?: string | null
+  readonly unknownPlugins?: readonly string[]
+  readonly autoDisabledUnknown?: readonly string[]
+  readonly isolationWarning?: string | null
+  readonly hasAccountAuth?: boolean
+}
+
+export interface NormalizedModelListResult {
+  readonly host: string
+  readonly models: readonly AgentModelSpec[]
+  readonly errorCategory: AgentErrorCategory | null
+  readonly legacyReadOnly: boolean
+  readonly message?: string
+}
+
+export type AgentModelRole = 'chat' | 'delivery' | 'triage' | 'review' | 'pilot' | 'setup'
+export type AgentCanonicalTool =
+  | 'list_files'
+  | 'read'
+  | 'search'
+  | 'grep'
+  | 'edit'
+  | 'write'
+  | 'search_memory_and_history'
+  | 'read_project_wiki'
+  | 'read_skill'
+export type AgentToolHintMode =
+  | 'delivery_readonly'
+  | 'delivery_writable'
+  | 'delivery_search_readonly'
+  | 'mandate_implement'
+  | 'mandate_subturn'
+  | 'mandate_review'
+
+export interface SessionPrepareInput {
+  readonly sessionsDir: string
+  readonly sessionId?: string | null
+  readonly sessionFile?: string | null
+  readonly sessionRef?: string | null
+}
+
+export interface PreparedSessionHandle {
+  readonly host: AgentHostKind
+  readonly available: boolean
+  readonly sessionRef: string | null
+  readonly sessionId: string | null
+  readonly sessionFile: string | null
+}
+
+export interface AgentTurnConfiguration {
+  readonly host: AgentHostKind
+  readonly provider: string
+  readonly model: string
+  readonly version: string
+  readonly thinkingLevel: string | null
+  readonly readOnly: boolean
+  readonly runtimeIdentity: string
+}
+
+export interface AgentTurnRequest {
+  readonly dataDir: string
+  readonly runId: string
+  readonly privateCwd: string
+  readonly sessionsDir?: string
+  readonly sessionId?: string | null
+  readonly sessionFile?: string | null
+  readonly sessionRef?: string | null
+  readonly prompt: string
+  readonly model?: { readonly provider: string, readonly id: string } | null
+  readonly thinkingLevel?: string | null
+  readonly readOnly?: boolean
+  readonly delivery?: boolean
+  readonly editServer?: EditServerHandle
+  readonly signal?: AbortSignal
+  readonly onConfiguration?: (config: AgentTurnConfiguration) => Promise<void> | void
+  readonly onText?: (chunk: string) => void
+  readonly onEvent?: (kind: string, payload: Record<string, unknown>) => Promise<void> | void
+  readonly onProcessSpawned?: (info: { pid: number, pgid: number }) => void
+  readonly onProcessExited?: (closed?: boolean) => void
+}
+
+export interface AgentTurnResult {
+  readonly host: AgentHostKind
+  readonly sessionId: string
+  readonly sessionFile: string | null
+  readonly sessionRef: string | null
+  readonly text: string
+  readonly stopReason: string
+  readonly model: { readonly provider: string, readonly id: string }
+  readonly thinkingLevel: string | null
+  readonly stderrTail: string
+  readonly tokensUsed: number | null
+  readonly outputTokens?: number | null
+  readonly outputTokensReason?: string
+  readonly latestContextUsed?: number | null
+  readonly latestContextSize?: number | null
+  readonly hostCompacted?: boolean
+}
+
+export interface AgentExecutionPort {
+  readonly hostId: AgentHostKind
+  readonly displayName: string
+  readonly unavailableMessage: string
+  readonly configChangedMessage: string
+  probe(input: AgentProbeInput): Promise<AgentProbeResult>
+  isIsolatedReady(probe: AgentProbeResult | null | undefined): boolean
+  listModels(input: AgentModelListInput): Promise<NormalizedModelListResult>
+  resolveDefaultModel(role: AgentModelRole): { readonly provider: string, readonly id: string } | null
+  resolveToolName(tool: AgentCanonicalTool): string
+  formatToolHint(mode: AgentToolHintMode): string
+  prepareSession(input: SessionPrepareInput): PreparedSessionHandle
+  runTurn(request: AgentTurnRequest): Promise<AgentTurnResult>
+}
+
+const ACTIVE_HOSTS: ReadonlySet<string> = new Set<AgentHostKind>(['pi', 'dsh'])
+const LEGACY_READONLY_HOSTS = new Set(['grok', 'grok-build', 'grok_build'])
+
+export function isActiveAgentHost(host: unknown): host is AgentHostKind {
+  return typeof host === 'string' && ACTIVE_HOSTS.has(host.trim().toLowerCase())
+}
+
+export function normalizeActiveAgentHost(host: unknown): AgentHostKind | null {
+  if (typeof host !== 'string') return null
+  const normalized = host.trim().toLowerCase()
+  return ACTIVE_HOSTS.has(normalized) ? (normalized as AgentHostKind) : null
+}
+
+export function isLegacyReadOnlyHost(host: string): boolean {
+  return LEGACY_READONLY_HOSTS.has(host.trim().toLowerCase())
+}
+
+export function classifyAgentError(input: {
+  issue?: string | null
+  message?: string | null
+  credentialsReady?: boolean | null
+  cause?: unknown
+  aborted?: boolean
+}): NormalizedAgentError {
+  if (input.aborted) {
+    return {
+      category: 'canceled',
+      retryable: true,
+      message: input.message ?? 'Agent 运行已取消。',
+    }
+  }
+
+  const cause = input.cause
+  if (cause instanceof Error) {
+    if (cause.name === 'AbortError' || /abort|cancel/i.test(cause.message)) {
+      return { category: 'canceled', retryable: true, message: cause.message || 'Agent 运行已取消。' }
+    }
+    if (cause instanceof WorkbenchError) {
+      if (cause.code === 'UNSUPPORTED_PLATFORM' || cause.code === 'CAPABILITY_UNSUPPORTED') {
+        return { category: 'platform_unsupported', retryable: false, message: cause.message }
+      }
+      if (cause.code === 'NOT_FOUND' || cause.code === 'MISSING_BINARY') {
+        return { category: 'host_missing', retryable: false, message: cause.message }
+      }
+      if (cause.code === 'UNAUTHORIZED' || cause.code === 'SESSION_EXPIRED' || cause.code === 'AUTH_FAILED') {
+        return { category: 'auth_or_connection_failed', retryable: true, message: cause.message }
+      }
+    }
+    const errno = (cause as NodeJS.ErrnoException).code
+    if (errno === 'ENOENT') {
+      return { category: 'host_missing', retryable: false, message: cause.message }
+    }
+    if (errno === 'ECONNREFUSED' || errno === 'ECONNRESET' || errno === 'ETIMEDOUT') {
+      return { category: 'auth_or_connection_failed', retryable: true, message: cause.message }
+    }
+  }
+
+  const issue = (input.issue ?? '').toLowerCase()
+  const msg = (input.message ?? '').toLowerCase()
+
+  if (issue.includes('cancel') || issue.includes('abort') || msg.includes('已取消')) {
+    return { category: 'canceled', retryable: true, message: input.message ?? 'Agent 运行已取消。' }
+  }
+  if (
+    issue.includes('platform') ||
+    issue.includes('unsupported') ||
+    issue.includes('sandbox') ||
+    issue.includes('arch') ||
+    issue.includes('legacy') ||
+    msg.includes('不支持的平台') ||
+    msg.includes('apple 芯片') ||
+    msg.includes('不支持的 agent 宿主')
+  ) {
+    return {
+      category: 'platform_unsupported',
+      retryable: false,
+      message: input.message ?? '当前平台或宿主不受支持。',
+    }
+  }
+  if (
+    issue.includes('missing') ||
+    issue.includes('not_found') ||
+    issue.includes('not-found') ||
+    issue.includes('executable') ||
+    issue.includes('binary') ||
+    issue.includes('install') ||
+    msg.includes('未安装') ||
+    msg.includes('找不到')
+  ) {
+    return {
+      category: 'host_missing',
+      retryable: false,
+      message: input.message ?? '未找到可用的 Agent 宿主可执行文件。',
+    }
+  }
+  if (
+    input.credentialsReady === false ||
+    issue.includes('auth') ||
+    issue.includes('cred') ||
+    issue.includes('login') ||
+    issue.includes('connect') ||
+    issue.includes('rpc') ||
+    issue.includes('timeout') ||
+    msg.includes('登录') ||
+    msg.includes('凭据') ||
+    msg.includes('认证') ||
+    msg.includes('连接')
+  ) {
+    return {
+      category: 'auth_or_connection_failed',
+      retryable: true,
+      message: input.message ?? 'Agent 宿主认证或连接失败。',
+    }
+  }
+
+  return {
+    category: 'execution_failed',
+    retryable: true,
+    message: input.message ?? 'Agent 宿主运行失败。',
+  }
+}

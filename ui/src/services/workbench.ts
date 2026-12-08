@@ -23,19 +23,24 @@ import type {
 export const expired = shallowRef(false)
 const desktopTokenKey = 'workbench.token'
 const dshTokenKey = 'workbench.dsh-view'
+const dshReadOnlyKey = 'workbench.dsh-readonly'
 export const dshWorkbenchView = shallowRef(false)
+export const dshReadOnlyView = shallowRef(false)
 const mainPanel = new URLSearchParams(location.search).get('dsh-panel') === '1'
 export const dshWorkbenchPanel = computed(() => mainPanel && dshWorkbenchView.value)
 let token = sessionStorage.getItem(desktopTokenKey) ?? sessionStorage.getItem(dshTokenKey) ?? ''
 dshWorkbenchView.value = !!token && !sessionStorage.getItem(desktopTokenKey)
+dshReadOnlyView.value = dshWorkbenchView.value && sessionStorage.getItem(dshReadOnlyKey) === '1'
 function consumeToken() {
   if (!location.hash.startsWith('#token=')) return false
   const incoming = location.hash.slice(7)
   if (/^[0-9a-f]{64}$/.test(incoming)) {
     token = incoming
     sessionStorage.removeItem(dshTokenKey)
+    sessionStorage.removeItem(dshReadOnlyKey)
     sessionStorage.setItem(desktopTokenKey, token)
     dshWorkbenchView.value = false
+    dshReadOnlyView.value = false
     expired.value = false
   }
   history.replaceState(null, '', location.pathname + location.search + '#/workbench')
@@ -52,9 +57,11 @@ export async function connectWorkbenchView() {
   history.replaceState(null, '', location.pathname + location.search + '#/workbench')
   sessionStorage.removeItem(desktopTokenKey)
   sessionStorage.removeItem(dshTokenKey)
+  sessionStorage.removeItem(dshReadOnlyKey)
   token = ''
   expired.value = true
   dshWorkbenchView.value = dsh
+  dshReadOnlyView.value = false
   if (!/^[0-9a-f]{64}$/.test(grant)) return '/workbench'
   try {
     const response = await fetch(dsh ? '/api/dsh-view/open' : '/api/local-view/open', {
@@ -70,6 +77,10 @@ export async function connectWorkbenchView() {
     if (typeof result.token !== 'string' || !/^[0-9a-f]{64}$/.test(result.token)) return '/workbench'
     token = result.token
     sessionStorage.setItem(dsh ? dshTokenKey : desktopTokenKey, token)
+    const isReadOnly = dsh && result.readOnly === true
+    dshReadOnlyView.value = isReadOnly
+    if (isReadOnly) sessionStorage.setItem(dshReadOnlyKey, '1')
+    else sessionStorage.removeItem(dshReadOnlyKey)
     expired.value = false
     if (!dsh) return specRoute(result.route) ?? '/workbench'
     if (typeof result.jobId === 'string' && /^[a-f0-9]{32}$/.test(result.jobId)) {

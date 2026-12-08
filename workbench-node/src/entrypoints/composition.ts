@@ -1,0 +1,446 @@
+import { AsyncIoHealthProbe, type AsyncIoProbeOptions } from '../adapters/health/async-io-probe.js'
+import { BotBaselineMetricsService } from '../bot-baseline-metrics.js'
+import { BotCognitiveReviewService } from '../bot-cognitive-review.js'
+import { BotContextSyncService } from '../bot-context-sync.js'
+import {
+  BotConversationalSetupService,
+  createWatcherTargetCallbacks,
+} from '../contexts/bot-cognition/index.js'
+import { BotCoordinatorMandateService } from '../bot-coordinator-mandate.js'
+import { BotDeliveryService } from '../bot-delivery.js'
+import { BotEpisodicLogService } from '../bot-episodic-log.js'
+import { BotHandoffService } from '../bot-handoff.js'
+import { BotL1DraftService } from '../bot-l1-draft.js'
+import { BotMandateService } from '../bot-mandate.js'
+import { BotMemoryEvolutionService } from '../bot-memory-evolution.js'
+import { BotMemoryFactsService } from '../bot-memory-facts.js'
+import { BotOverviewService } from '../bot-overview.js'
+import { BotQueuedNotesService } from '../bot-queued-notes.js'
+import { BotSearchService } from '../bot-search.js'
+import { BotSetupGuideService } from '../bot-setup-guide.js'
+import { BotStructuredInputService } from '../bot-structured-input.js'
+import { BotTeamBridgeService } from '../bot-team-bridge.js'
+import { BotWatcherService } from '../bot-watchers.js'
+import {
+  AgentRuntimeRegistry,
+  setDefaultAgentRuntimeRegistry,
+  type AgentRuntimeRegistryOptions,
+} from '../contexts/agent-runtime/index.js'
+import { WorkbenchViews } from '../dsh-views.js'
+import { EngineeringService } from '../engineering.js'
+import { ForgeReads } from '../forge-reads.js'
+import {
+  DOMAIN_EVENT_TYPES,
+  markTeamPendingReportsReviewInTx,
+} from '../kernel/ports/cross-context-ports.js'
+import { DomainEventBus } from '../kernel/runtime/event-bus.js'
+import { UnitOfWork } from '../kernel/storage/unit-of-work.js'
+import { BotRoundsService } from '../local-bot-rounds.js'
+import { LocalBotsAdmin } from '../local-bots-admin.js'
+import { LocalBots } from '../local-bots.js'
+import { LocalDrafts } from '../local-drafts.js'
+import { LocalExternal } from '../local-external.js'
+import { LocalRunActivities } from '../local-run-activities.js'
+import { createIsolatedReadOnlyTriageAnalyzer, MrTriageService } from '../mr-triage.js'
+import { WorkbenchError } from '../protocol.js'
+import { CapabilityPolicy, type PlatformIdentity } from '../runtime/capability-policy.js'
+import { ScopedVerifierService } from '../scoped-verifier.js'
+import { SpecReadModel } from '../spec-reads.js'
+import { createWorkbenchRepositories } from '../storage/repositories/index.js'
+import { type WorkbenchStore } from '../store.js'
+import { UnifiedQueueService, type StoredQueueItem } from '../unified-queue.js'
+import { WorkbenchWiki } from '../wiki.js'
+import { Workbench } from '../workbench.js'
+
+export interface ComposeWorkbenchOptions {
+  readonly healthProbe?: AsyncIoProbeOptions
+  readonly platform?: PlatformIdentity
+  readonly agentRuntimes?: AgentRuntimeRegistryOptions
+}
+
+/**
+ * Three-way cross-context composition root (FR-03 / AC-03):
+ * - Type A: Synchronous pre-write guards / read queries (BeforeResumePolicy, TriageFreshnessQuery, ProjectWriteClaim)
+ * - Type B: Same-transaction atomic cross-aggregate flip (Wave 2 FR-04.2 `markTeamPendingReportsReviewInTx`)
+ * - Type C: UnitOfWork post-commit strongly-typed domain events via `DomainEventBus`
+ */
+export function composeWorkbenchServices(store: WorkbenchStore, options: ComposeWorkbenchOptions = {}) {
+  const workbench = new Workbench(store)
+  const specReads = new SpecReadModel(workbench)
+  const wiki = new WorkbenchWiki(workbench)
+  const forgeReads = new ForgeReads(store)
+  const drafts = new LocalDrafts(workbench)
+  const external = new LocalExternal(workbench)
+  const bus = new DomainEventBus()
+  const unitOfWork = new UnitOfWork(store, bus)
+  const capabilities = new CapabilityPolicy(options.platform)
+  const repositories = createWorkbenchRepositories(store)
+  const agentRuntimes = new AgentRuntimeRegistry(capabilities, options.agentRuntimes)
+  setDefaultAgentRuntimeRegistry(agentRuntimes)
+
+  const health = new AsyncIoHealthProbe({
+    ...options.healthProbe,
+    onTransition: (next, previous, snapshot) => {
+      bus.emit('health', { aggregateId: 'health' })
+      options.healthProbe?.onTransition?.(next, previous, snapshot)
+    },
+  })
+
+  // Core services (zero manual bus.emit callbacks needed for DB writes — UnitOfWork emits post-commit!)
+  const delivery = new BotDeliveryService(workbench)
+  const verifiers = new ScopedVerifierService(workbench)
+  const queue = new UnifiedQueueService(
+    store,
+    undefined,
+    (item) => {
+      unitOfWork.publishNow({
+        type: DOMAIN_EVENT_TYPES.QUEUE_ITEM_TRANSITIONED,
+        aggregateId: item.id,
+        projectId: item.projectId ?? undefined,
+        payload: { item },
+      })
+    },
+  )
+  const engineering = new EngineeringService(store, queue, () => {})
+  const mandates = new BotMandateService(workbench, delivery, verifiers, queue)
+  const teamBridge = new BotTeamBridgeService(workbench, delivery)
+  const triage = new MrTriageService(workbench, delivery, undefined, {
+    analyzer: createIsolatedReadOnlyTriageAnalyzer({ dataDir: store.directory }),
+  })
+  const l1Drafts = new BotL1DraftService(store)
+
+  // Type B: Same-transaction atomic flip for Wave 2 FR-04.2 (never downgraded to post-commit event!)
+  const coordinatorMandates = new BotCoordinatorMandateService(
+    store,
+    workbench,
+    (deliveryId, reason) => { markTeamPendingReportsReviewInTx(store, deliveryId, reason) },
+    {
+      queue,
+      verifiers,
+      childDispatcher: async ({ coordinator, child, upstreamFreezeSummaries }) => {
+        if (!child.deliveryId) {
+          throw new WorkbenchError('CONFLICT', `子仓 ${child.projectId} 尚未绑定交付任务。`, 409)
+        }
+        const out = await mandates.issue(child.deliveryId, {
+          requestId: `coord_${coordinator.id.slice(0, 12)}_${child.projectId.slice(0, 12)}_r${child.usedRounds}`,
+          readPaths: child.allowedPaths,
+          forbiddenDirs: [],
+          writePaths: child.allowedPaths,
+          requiredVerifierIds: child.requiredVerifiers,
+          optionalVerifierIds: [],
+          budget: {
+            maxRounds: child.budget.maxRounds,
+            verifierTimeoutMs: 10 * 60 * 1000,
+            maxActiveDurationMs: child.budget.maxActiveDurationMs,
+            sameErrorThreshold: 3,
+          },
+          acknowledgeExistingChanges: false,
+          autoReview: { enabled: false },
+          triageSource: null,
+          upstreamFreezeSummaries,
+        })
+        return { mandateId: out.mandate.id }
+      },
+    },
+  )
+
+  let botRoundsRef: BotRoundsService | null = null
+  const bots = new LocalBots(workbench, (convId, reqId) => botRoundsRef?.isPendingRequest(convId, reqId) ?? false)
+  const botsAdmin = new LocalBotsAdmin(workbench, bots)
+  const botRounds = new BotRoundsService(
+    workbench,
+    bots,
+    botsAdmin,
+    undefined,
+    jobId => delivery.cancelJob(jobId),
+  )
+  botRoundsRef = botRounds
+
+  const memoryFacts = new BotMemoryFactsService(store)
+  const episodicLog = new BotEpisodicLogService(store)
+  const contextSync = new BotContextSyncService(store)
+  const handoff = new BotHandoffService(store, contextSync, {
+    isStalled: () => health.snapshot().status === 'stalled',
+    isConversationBusy: convId => botRounds.isConversationBusy(convId),
+  })
+  const memoryEvolution = new BotMemoryEvolutionService(store, memoryFacts, botsAdmin, contextSync, {
+    isStalled: () => health.snapshot().status === 'stalled',
+    isConversationBusy: convId => botRounds.isConversationBusy(convId),
+  })
+  const botSearch = new BotSearchService(store, bots)
+  const queuedNotes = new BotQueuedNotesService(store)
+  const watchers = new BotWatcherService(
+    store,
+    createWatcherTargetCallbacks({
+      store,
+      bots,
+      botRounds,
+      contextSync,
+      queuedNotes,
+      triage,
+      delivery,
+      l1Drafts,
+      teamBridge,
+    }),
+    l1Drafts,
+  )
+  const cognitiveReviews = new BotCognitiveReviewService(store, {
+    isStalled: () => health.snapshot().status === 'stalled',
+    isL1DraftPending: (draftId) => {
+      try {
+        const d = l1Drafts.get(draftId)
+        return d.status === 'pendingReview'
+          ? { ok: true }
+          : { ok: false, reason: `L1-Draft 已处于 ${d.status} 状态。` }
+      } catch {
+        return { ok: false, reason: '找不到有效的 L1-Draft 草稿。' }
+      }
+    },
+  })
+  const baselineMetrics = new BotBaselineMetricsService(store)
+  const structuredInputs = new BotStructuredInputService(store)
+  const conversationalSetup = new BotConversationalSetupService(workbench, {
+    memoryFacts,
+    inFlightChecker: {
+      hasAssistantInFlight: assistantId => botRounds.hasAssistantInFlight(assistantId),
+      hasChannelInFlight: channelId => botRounds.hasChannelInFlight(channelId),
+    },
+  })
+  const setupGuide = new BotSetupGuideService(store, conversationalSetup, structuredInputs)
+
+  // Type A: Synchronous pre-write guards & direct ports
+  delivery.setTeamBridge(teamBridge)
+  mandates.setTeamBridge(teamBridge)
+  delivery.setProjectWriteClaimAcquirer((rootPath, title) => queue.acquireImmediateWrite(rootPath, title))
+  botRounds.setProjectWriteClaimAcquirer((rootPath, title) => queue.acquireImmediateWrite(rootPath, title))
+  queue.setBeforeResumeHook((item, resumeOpts) => mandates.verifyBeforeQueueResume(item, resumeOpts))
+  mandates.setTriageFreshnessChecker((deliveryId, source, specDigest) =>
+    triage.verifyTriageSourceFresh(deliveryId, source, specDigest),
+  )
+  l1Drafts.setMandateIssuer(async (params) => {
+    const out = await mandates.issue(params.deliveryId, {
+      requestId: params.requestId,
+      readPaths: params.readPaths,
+      forbiddenDirs: params.forbiddenDirs,
+      writePaths: params.writePaths,
+      requiredVerifierIds: params.requiredVerifierIds,
+      optionalVerifierIds: params.optionalVerifierIds,
+      budget: params.budget,
+      acknowledgeExistingChanges: params.acknowledgeExistingChanges,
+      autoReview: params.autoReview,
+      triageSource: params.triageSource,
+    })
+    return { mandateId: out.mandate.id }
+  })
+  triage.setL1DraftSink(l1Drafts)
+  teamBridge.setL1DraftSink(l1Drafts)
+
+  // Read-only memory/context ports wired into cognition & delivery consumers
+  botsAdmin.setMemoryFacts(memoryFacts)
+  botRounds.setMemoryFacts(memoryFacts)
+  botRounds.setContextSync(contextSync)
+  botRounds.setEpisodicLog(episodicLog)
+  botRounds.setHandoff(handoff)
+  botRounds.setBotSearch(botSearch)
+  botRounds.setQueuedNotes(queuedNotes)
+  botRounds.setConversationalSetup(conversationalSetup)
+  botRounds.setStructuredInputs(structuredInputs)
+  delivery.setMemoryFacts(memoryFacts)
+  delivery.setEpisodicLog(episodicLog)
+  delivery.setBotSearch(botSearch)
+  mandates.setMemoryFacts(memoryFacts)
+  mandates.setEpisodicLog(episodicLog)
+  mandates.setBotSearch(botSearch)
+  mandates.setQueuedNotes(queuedNotes)
+
+  // Type B (Same-Transaction): Manual config snapshot records committed atomically inside botsAdmin's commitEffects
+  botsAdmin.setManualConfigSnapshotHook((targetKind, targetId, beforeObject, beforeOptions, summary) =>
+    conversationalSetup.recordManualSnapshot(targetKind, targetId, beforeObject, beforeOptions, summary),
+  )
+
+  // Type C: Strongly-typed DomainEventBus subscriptions (isolated error handling, zero circular callbacks!)
+  bus.subscribeDomainEvent<{ item: StoredQueueItem }>(
+    DOMAIN_EVENT_TYPES.QUEUE_ITEM_TRANSITIONED,
+    (env) => { mandates.syncFromQueueItem(env.payload.item) },
+  )
+  bus.subscribeDomainEvent<{ mandate: Parameters<typeof coordinatorMandates.syncFromChildMandate>[0], cycle: Parameters<typeof coordinatorMandates.syncFromChildMandate>[1], frozenOid: string | null }>(
+    DOMAIN_EVENT_TYPES.MANDATE_SETTLED,
+    async (env) => {
+      await coordinatorMandates.syncFromChildMandate(env.payload.mandate, env.payload.cycle, env.payload.frozenOid)
+    },
+  )
+  bus.subscribeDomainEvent<{ conversationId: string, reason: string }>(
+    DOMAIN_EVENT_TYPES.BOT_CONVERSATION_INVALIDATED,
+    (env) => {
+      queuedNotes.cancelForCategoryB(env.payload.conversationId, env.payload.reason)
+      watchers.closeByTarget({
+        conversationId: env.payload.conversationId,
+        reason: '原会话上下文已失效，请新建干净会话后按需重设',
+      })
+      handoff.onCategoryBInvalidated(env.payload.conversationId, env.payload.reason)
+      episodicLog.excludeConversationFromBriefs(env.payload.conversationId)
+    },
+  )
+  bus.subscribeDomainEvent<{ projectId: string, reason: string }>(
+    DOMAIN_EVENT_TYPES.BOT_PROJECT_INVALIDATED,
+    (env) => {
+      delivery.invalidatePreparedAttemptsForProject(env.payload.projectId, env.payload.reason)
+      mandates.suspendRunningForProjectCategoryB(env.payload.projectId, env.payload.reason)
+    },
+  )
+  bus.subscribeDomainEvent<{ category: string, projectId: string, summary?: string, reason: string }>(
+    DOMAIN_EVENT_TYPES.BOT_PROJECT_FACT_CHANGED,
+    (env) => {
+      if (env.payload.category === 'B') {
+        contextSync.invalidateProjectBoundContexts(env.payload.projectId, env.payload.summary || env.payload.reason)
+      }
+    },
+  )
+  bus.subscribeDomainEvent<{
+    scope: string
+    category: string
+    assistantId?: string
+    channelId?: string
+    summary?: string
+    reason: string
+    disabledSkillIds: string[]
+    changedSkillIds: string[]
+  }>(
+    DOMAIN_EVENT_TYPES.BOT_CONTEXT_MUTATED,
+    (env) => {
+      const evt = env.payload
+      if (evt.scope === 'personal' && evt.category === 'B' && evt.assistantId) {
+        contextSync.invalidatePersonalSoloChats(evt.assistantId, evt.summary || evt.reason)
+      } else if (evt.scope === 'channel' && evt.category === 'B' && evt.channelId) {
+        contextSync.invalidateChannelConversations(evt.channelId, evt.summary || evt.reason)
+      } else if (evt.scope === 'skill' && evt.assistantId && (evt.disabledSkillIds.length || evt.changedSkillIds.length)) {
+        contextSync.handleSkillChanges(evt.assistantId, evt.disabledSkillIds, evt.changedSkillIds)
+      }
+    },
+  )
+  bus.subscribeDomainEvent<{ kind: string, id: string }>(
+    DOMAIN_EVENT_TYPES.BOT_ENTITY_LIFECYCLE,
+    (env) => {
+      const evt = env.payload
+      if (evt.kind === 'assistant_archived' || evt.kind === 'assistant_deleted') {
+        watchers.closeByTarget({ assistantId: evt.id, reason: evt.kind })
+        if (evt.kind === 'assistant_deleted') {
+          episodicLog.deleteByFilter({ assistantId: evt.id })
+          handoff.deleteByOwner(evt.id)
+          memoryEvolution.cleanupByTarget({ assistantId: evt.id })
+        }
+      } else if (evt.kind === 'channel_archived' || evt.kind === 'channel_deleted') {
+        if (evt.kind === 'channel_deleted') {
+          episodicLog.deleteByFilter({ channelId: evt.id })
+          handoff.deleteByOwner(evt.id)
+        }
+      } else {
+        watchers.closeByTarget({ conversationId: evt.id, reason: evt.kind })
+        if (evt.kind === 'conversation_deleted') {
+          episodicLog.deleteByFilter({ conversationIds: [evt.id] })
+          handoff.deleteByConversation(evt.id)
+          memoryEvolution.cleanupByTarget({ conversationIds: [evt.id] })
+        }
+      }
+    },
+  )
+  // Publish domain events from producer hooks onto DomainEventBus
+  mandates.setOnMandateSettled(async (mandate, cycle, frozenOid) => {
+    unitOfWork.publishNow({
+      type: DOMAIN_EVENT_TYPES.MANDATE_SETTLED,
+      aggregateId: mandate.id,
+      projectId: mandate.implement.projectId,
+      payload: { mandate, cycle, frozenOid },
+    })
+  })
+  contextSync.setCallbacks({
+    onConversationInvalidated: (convId, reason) => {
+      unitOfWork.publishNow({
+        type: DOMAIN_EVENT_TYPES.BOT_CONVERSATION_INVALIDATED,
+        aggregateId: convId,
+        payload: { conversationId: convId, reason },
+      })
+    },
+    onProjectInvalidated: (projectId, reason) => {
+      unitOfWork.publishNow({
+        type: DOMAIN_EVENT_TYPES.BOT_PROJECT_INVALIDATED,
+        aggregateId: projectId,
+        projectId,
+        payload: { projectId, reason },
+      })
+    },
+  })
+  memoryFacts.setOnProjectFactChange((evt) => {
+    unitOfWork.publishNow({
+      type: DOMAIN_EVENT_TYPES.BOT_PROJECT_FACT_CHANGED,
+      aggregateId: evt.projectId,
+      projectId: evt.projectId,
+      payload: evt,
+    })
+  })
+  botsAdmin.setContextMutationHook((evt) => {
+    const aggregateId = evt.scope === 'channel' ? evt.channelId : evt.assistantId
+    unitOfWork.publishNow({
+      type: DOMAIN_EVENT_TYPES.BOT_CONTEXT_MUTATED,
+      aggregateId: aggregateId || 'global',
+      payload: evt,
+    })
+  })
+  botsAdmin.setLifecycleEventHook((evt) => {
+    unitOfWork.publishNow({
+      type: DOMAIN_EVENT_TYPES.BOT_ENTITY_LIFECYCLE,
+      aggregateId: evt.id,
+      payload: evt,
+    })
+  })
+
+  const overview = new BotOverviewService(
+    store, bots, delivery, mandates, queue, triage, l1Drafts, coordinatorMandates,
+    watchers, cognitiveReviews, memoryFacts, queuedNotes, verifiers,
+  )
+  const runActivity = new LocalRunActivities(workbench)
+  const views = new WorkbenchViews()
+
+  return {
+    workbench,
+    specReads,
+    wiki,
+    forgeReads,
+    drafts,
+    external,
+    bus,
+    unitOfWork,
+    capabilities,
+    repositories,
+    agentRuntimes,
+    health,
+    bots,
+    botsAdmin,
+    botRounds,
+    delivery,
+    verifiers,
+    queue,
+    engineering,
+    mandates,
+    teamBridge,
+    triage,
+    l1Drafts,
+    coordinatorMandates,
+    baselineMetrics,
+    watchers,
+    queuedNotes,
+    cognitiveReviews,
+    memoryFacts,
+    episodicLog,
+    contextSync,
+    handoff,
+    memoryEvolution,
+    botSearch,
+    conversationalSetup,
+    structuredInputs,
+    setupGuide,
+    overview,
+    runActivity,
+    views,
+  }
+}
