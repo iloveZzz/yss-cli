@@ -34,6 +34,7 @@ CREATE TABLE artifact_blobs (sha256 TEXT PRIMARY KEY NOT NULL, bytes BLOB NOT NU
 CREATE TABLE job_events (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL)";
 
 const JOB_EVENT_INDEX: &str = "CREATE INDEX job_events_job_id_id ON job_events(job_id,id)";
+const NODE_RECEIPTS: &str = "CREATE TABLE node_receipts (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL)";
 
 #[derive(Clone)]
 pub(crate) struct RecordWrite {
@@ -280,6 +281,7 @@ pub(crate) struct Database {
     identity: DatabaseIdentity,
     schema_version: i64,
     data_version: i64,
+    node_projection: bool,
 }
 
 fn invalid(message: &str) -> YssError {
@@ -376,9 +378,13 @@ fn configure(connection: &Connection) -> Result<()> {
     Ok(())
 }
 fn check_schema(connection: &Connection) -> Result<i64> {
+    check_projection_schema(connection, false)
+}
+fn check_projection_schema(connection: &Connection, node_projection: bool) -> Result<i64> {
     let version = scalar(connection, "PRAGMA user_version")?;
     if scalar(connection, "PRAGMA application_id")? != APPLICATION_ID
         || !(1..=SCHEMA_VERSION).contains(&version)
+        || node_projection && version != SCHEMA_VERSION
     {
         return Err(invalid("不支持的工作台数据库版本；原文件已保留"));
     }
@@ -396,6 +402,9 @@ fn check_schema(connection: &Connection) -> Result<i64> {
         .map_err(sql_error)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sql_error)?;
+    if node_projection && actual.iter().any(|sql| sql == NODE_RECEIPTS) {
+        expected.push(NODE_RECEIPTS);
+    }
     expected.sort();
     actual.sort();
     if actual != expected {
@@ -754,10 +763,15 @@ impl Database {
         }
         Ok(())
     }
-    fn open_existing(root: &Root, name: &RelPath, writable: bool) -> Result<Self> {
+    fn open_existing(
+        root: &Root,
+        name: &RelPath,
+        writable: bool,
+        node_projection: bool,
+    ) -> Result<Self> {
         let (mut connection, file_identity) = open(root, name, writable)?;
         let transaction = connection.transaction().map_err(sql_error)?;
-        let schema_version = check_schema(&transaction)?;
+        let schema_version = check_projection_schema(&transaction, node_projection)?;
         let (identity, _) = metadata(&transaction)?;
         let data_version = scalar(&transaction, "PRAGMA data_version")?;
         transaction.commit().map_err(sql_error)?;
@@ -769,10 +783,14 @@ impl Database {
             identity,
             schema_version,
             data_version,
+            node_projection,
         })
     }
     pub(crate) fn open_read_only(root: &Root, name: &RelPath) -> Result<Self> {
-        Self::open_existing(root, name, false)
+        Self::open_existing(root, name, false, false)
+    }
+    pub(super) fn open_node_projection(root: &Root, name: &RelPath) -> Result<Self> {
+        Self::open_existing(root, name, false, true)
     }
     pub(crate) fn open_read_write(
         root: &Root,
@@ -781,7 +799,7 @@ impl Database {
         marker: &FileSnapshot,
     ) -> Result<Self> {
         storage_migration::revalidate_active_snapshot(root, marker)?;
-        let database = Self::open_existing(root, name, true)?;
+        let database = Self::open_existing(root, name, true, false)?;
         if database.identity() != expected {
             return Err(YssError::new(
                 ErrorCode::RecoveryRequired,
@@ -884,7 +902,7 @@ impl Database {
     ) -> Result<(WorkbenchState, ExtensionRecords)> {
         self.revalidate(root)?;
         let transaction = self.connection.transaction().map_err(sql_error)?;
-        check_schema(&transaction)?;
+        check_projection_schema(&transaction, self.node_projection)?;
         let integrity: String = transaction
             .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
             .map_err(sql_error)?;
@@ -918,8 +936,21 @@ impl Database {
         load!(history, 7);
         validate(&state)?;
         store::validate_state_limits(&state)?;
-        for (expected, actual) in records(&state)?.iter().zip(stored) {
-            if expected.iter().map(|r| &r.values).ne(actual.iter()) {
+        for ((expected, actual), table) in records(&state)?.iter().zip(stored).zip(TABLES) {
+            // Node writes the same typed rows with a different JSON serialization.
+            // Keep checking identities, foreign keys and order after typed decode.
+            let same_rows =
+                if self.node_projection {
+                    expected.len() == actual.len()
+                        && expected.iter().zip(&actual).all(|(expected, actual)| {
+                            expected.values.iter().zip(actual).enumerate().all(
+                                |(index, (left, right))| index == table.payload || left == right,
+                            )
+                        })
+                } else {
+                    expected.iter().map(|r| &r.values).eq(actual.iter())
+                };
+            if !same_rows {
                 return Err(invalid("数据库键、顺序与记录内容不一致"));
             }
         }

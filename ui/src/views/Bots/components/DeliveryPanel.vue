@@ -188,16 +188,19 @@ let roundRead: AbortController | undefined
 let lastFocus = ''
 
 function focusSource() {
-  if (route.query.from !== overviewOrigin || route.query.section === 'triage' || !current.value) return
+  if (![overviewOrigin, 'progress-pilot'].includes(String(route.query.from)) || route.query.section === 'triage' || !current.value) return
   const request = requestedRequest.value
   const requestTargets = request ? [
-    'delivery-receipt-' + request, 'delivery-acceptance-request-' + request, 'delivery-original-request-' + request,
+    'delivery-receipt-' + request, 'delivery-acceptance-request-' + request,
   ] : []
   const fallback = viewingHistory.value ? 'delivery-history-heading'
     : route.query.record === 'cancel' ? 'delivery-cancel-heading'
     : route.query.record === 'mandate' ? 'delivery-mandate-heading'
+      : currentRound.value ? 'delivery-rounds-heading'
       : props.specId || requestedFrozen.value ? 'delivery-acceptance-heading' : 'delivery-rounds-heading'
-  const target = [...requestTargets, fallback].map(id => document.getElementById(id)).find(Boolean)
+  const target = [...requestTargets, ...(round.value ? ['delivery-original-round-heading'] : []),
+    ...(request ? ['delivery-original-request-' + request] : []), fallback]
+    .map(id => document.getElementById(id)).find(Boolean)
   if (!target || lastFocus === target.id) return
   lastFocus = target.id
   target.scrollIntoView({ block: 'start' })
@@ -265,7 +268,11 @@ async function loadRound() {
   roundRead = read
   try {
     const result = await getDeliveryRound(id, attempt, read.signal)
-    if (!read.signal.aborted) round.value = result
+    if (!read.signal.aborted) {
+      round.value = result
+      await nextTick()
+      if (!read.signal.aborted) focusSource()
+    }
   } catch (cause) {
     if (!read.signal.aborted) failure.value = errorMessage(cause)
   } finally { if (roundRead === read) roundRead = undefined }
@@ -655,6 +662,15 @@ function showEvidence(evidenceId: string) {
   }, false)
 }
 
+let focusedEvidence = ''
+watch([() => route.query.evidence, () => current.value?.id, () => frozen.value?.version.id], ([id, task, version]) => {
+  if (route.query.from !== 'progress-pilot' || typeof id !== 'string' || !task || !version) return
+  const key = [task, version, id].join(':')
+  if (key === focusedEvidence || !current.value?.evidence?.some(proof => proof.id === id && proof.frozenId === version)) return
+  focusedEvidence = key
+  showEvidence(id)
+}, { flush: 'post' })
+
 function recordReview() {
   if (!frozen.value || !reviewTargetJobId.value) return
   void operate(async (signal) => {
@@ -858,10 +874,11 @@ function showFrozen(id: string) {
             <p v-if="item.job?.error" class="muted">{{ item.job.error.message }}</p>
           </li>
         </ul>
-        <p v-if="requestedRequest && !specId && !current.rounds.some(item => item.requestId === requestedRequest)
-          && !current.acceptanceRequests?.some(item => item.requestId === requestedRequest)" class="muted" role="status">原请求已结束或不可读取，可核对当前任务记录。</p>
+        <p v-if="requestedRequest && !current.rounds.some(item => item.requestId === requestedRequest)
+          && !current.acceptanceRequests?.some(item => item.requestId === requestedRequest)
+          && !current.receipts?.some(item => item.requestId === requestedRequest)" class="muted" role="status">原请求已结束或不可读取，可核对当前任务记录。</p>
         <section v-if="round" class="delivery-inset" aria-label="原 Bot 轮次">
-          <div class="delivery-heading"><h4>原 Bot 轮次</h4>
+          <div class="delivery-heading"><h4 id="delivery-original-round-heading" tabindex="-1">原 Bot 轮次</h4>
             <Button type="button" size="sm" variant="ghost" @click="router.replace({ query: { ...route.query, deliveryRound: null } })">收起原轮</Button>
           </div>
           <p><code>{{ round.job.id }}</code> · {{ jobLabels[round.job.status] || round.job.status }}</p>

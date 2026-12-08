@@ -60,6 +60,16 @@ export async function command(executable: string, args: string[], signal: AbortS
   }
 }
 
+export async function gitBytes(root: string, args: string[], signal: AbortSignal): Promise<Buffer> {
+  const git = toolPath('git')
+  if (!git) throw new Error('找不到 Git。')
+  signal.throwIfAborted()
+  const { stdout } = await run(git, ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', root, ...args], {
+    env: commandEnv(), signal, timeout: 5000, maxBuffer: 16 * 1024 * 1024, encoding: 'buffer', windowsHide: true,
+  })
+  return stdout
+}
+
 export function origin(value: string, scheme = 'https:') {
   if (!value || value.length > 2048 || /[\s\p{Cc}%\\?#]/u.test(value)) return
   const address = value.includes('://') ? value : scheme + '//' + value

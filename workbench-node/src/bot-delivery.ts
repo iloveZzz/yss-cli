@@ -1424,7 +1424,8 @@ export class BotDeliveryService {
           : null
         this.assertTaskVersion(task)
         const nextRev = currentScope(task).revision + 1
-        task.source = resolved.source
+        const lifecycle = task.source.version === resolved.source.version ? task.source.lifecycle : undefined
+        task.source = lifecycle && typeof lifecycle === 'object' ? { ...resolved.source, lifecycle } : resolved.source
         task.scopes.push({
           revision: nextRev,
           candidateKey: newId(),

@@ -25,6 +25,8 @@ import { LocalExternal } from './local-external.js'
 import { LocalRunActivities } from './local-run-activities.js'
 import { createIsolatedReadOnlyTriageAnalyzer, MrTriageService } from './mr-triage.js'
 import { missing, publishPrivateFile, readLocal } from './paths.js'
+import { ProgressPilot } from './progress-pilot.js'
+import type { PilotGenerator } from './progress-pilot-model.js'
 import {
   errorBody, protocolVersion, sameSecret, sessionFile, sha256, sessionInfo, type SessionInfo, WorkbenchError,
 } from './protocol.js'
@@ -44,6 +46,7 @@ import { registerAutonomyPhase2Routes } from './transport/http/routes/autonomy-p
 import { registerBotAndDeliveryRoutes } from './transport/http/routes/bots-deliveries.js'
 import { registerMandateAndQueueRoutes } from './transport/http/routes/mandates-queue.js'
 import { registerProjectAndSpecRoutes } from './transport/http/routes/projects-specs.js'
+import { registerProgressPilotRoutes } from './transport/http/routes/progress-pilot.js'
 import { registerTeamRoutes } from './transport/http/routes/team.js'
 import { registerSystemAndJobRoutes } from './transport/http/routes/system-jobs.js'
 import { registerPublicChallengeRoute, registerViewRoutes } from './transport/http/routes/views.js'
@@ -61,6 +64,7 @@ export interface StartServerOptions {
   readonly realtime?: RealtimeHubOptions
   readonly agentRuntimes?: AgentRuntimeRegistryOptions
   readonly cleanupTimeoutMs?: number
+  readonly progressPilot?: { readonly enabled: boolean; readonly generator?: PilotGenerator }
 }
 
 export async function startServer(
@@ -296,6 +300,8 @@ export async function startServer(
 
   const realtime = new RealtimeHub(ctx, options.realtime)
   const previews = new PrototypePreview()
+  const progressPilot = new ProgressPilot(ctx, options.progressPilot?.enabled ?? process.env.YSS_WORKBENCH_PROGRESS_PILOT === '1',
+    options.progressPilot?.generator)
   lifetime.add('prototype-previews', () => previews.close())
 
   // Middleware & domain routers
@@ -306,6 +312,7 @@ export async function startServer(
 
   registerViewRoutes(app, ctx)
   registerProjectAndSpecRoutes(app, ctx, previews)
+  registerProgressPilotRoutes(app, ctx, progressPilot)
   registerTeamRoutes(app, ctx)
   registerWikiAndForgeRoutes(app, ctx)
   registerBotAndDeliveryRoutes(app, ctx)
@@ -389,6 +396,7 @@ export async function startServer(
     lifetime.add('mandates', async () => { await mandates.close() }, { onTimeout: accountUnclosedWriters })
     lifetime.add('queue', () => { queue.close() })
     lifetime.add('triage', () => { triage.close() })
+    lifetime.add('progress-pilot', () => progressPilot.close())
     lifetime.add('realtime', () => {
       realtime.close()
       bus.removeAllListeners()

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
-import { computed, shallowRef, watch, onBeforeUnmount } from 'vue'
+import { computed, nextTick, shallowRef, watch, onBeforeUnmount } from 'vue'
+import { useRoute } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
@@ -27,8 +28,10 @@ import ProgressEvidence from './ProgressEvidence.vue'
 import { sorted } from '@/lib/collections'
 const props = defineProps<{ specId: string; goalVersion: string | null; roundId?: string | null }>()
 const emit = defineEmits<{ currentRound: [] }>()
+const route = useRoute()
+const requestedReport = computed(() => typeof route.query.progressReport === 'string' ? route.query.progressReport : '')
 const { snapshot } = useWorkbench()
-const expanded = shallowRef(false)
+const expanded = shallowRef(!!requestedReport.value)
 const history = shallowRef<ProgressHistory>()
 const limit = shallowRef(50)
 const error = shallowRef('')
@@ -62,7 +65,7 @@ watch(
     () => snapshot.value?.revision,
     () => snapshot.value?.progress?.[props.specId]?.evidenceDigest
   ],
-  () => void read()
+  () => void read(), { immediate: true }
 )
 onBeforeUnmount(() => controller?.abort())
 type HistoryEntry =
@@ -108,6 +111,23 @@ const entries = computed<HistoryEntry[]>(() => {
   ]
   return sorted(result, (left, right) => right.at.localeCompare(left.at))
 })
+const visibleEntries = computed(() => {
+  const list = entries.value.slice(0, limit.value)
+  const report = entries.value.find(entry => entry.kind === 'report' && entry.id === requestedReport.value)
+  return report && !list.includes(report) ? [report, ...list] : list
+})
+watch(requestedReport, value => { if (value) expanded.value = true })
+let focused = ''
+watch([visibleEntries, requestedReport], async ([entries, id]) => {
+  if (!id || focused === id || !entries.some(entry => entry.kind === 'report' && entry.id === id)) return
+  await nextTick()
+  if (requestedReport.value !== id) return
+  const report = document.getElementById('lifecycle-report-' + id)
+  if (!report) return
+  focused = id
+  report.scrollIntoView({ block: 'center' })
+  report.querySelector('button')?.focus({ preventScroll: true })
+}, { immediate: true })
 const historicalReviews = computed(() => {
   const byGoal = new Map<string, HistoricalReview[]>()
   for (const review of history.value?.historicalReviews ?? []) {
@@ -169,10 +189,11 @@ function participantsFor(goalVersion: string) {
         </p>
         <ol v-if="entries.length" class="history-entries">
           <li
-            v-for="entry in entries.slice(0, limit)"
+            v-for="entry in visibleEntries"
+            :id="entry.kind === 'report' ? 'lifecycle-report-' + entry.id : undefined"
             :key="entry.kind + ':' + entry.id"
           >
-            <Collapsible class="history-entry">
+            <Collapsible class="history-entry" :default-open="entry.kind === 'report' && entry.id === requestedReport">
               <CollapsibleTrigger>
                 <span>
                   <strong>{{ entry.kind === 'decision' ? decisionLabel(entry.record) : labels[entry.kind] }}</strong>

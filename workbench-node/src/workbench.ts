@@ -2,8 +2,8 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { basename, extname, isAbsolute, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { artifactFile, materialDigest, saveSnapshot, type CapturedFile } from './local-artifacts.js'
-import { checkQuestionResponse, contentQuestion, questionAction, questionView } from './local-questions.js'
+import { artifactFile, materialDigest, observedWithArchivedMaterials, saveSnapshot, type CapturedFile } from './local-artifacts.js'
+import { checkQuestionResponse, contentQuestion, inspectQuestions, questionAction, questionView } from './local-questions.js'
 import { inside, missing, projectFile, readLocal } from './paths.js'
 import { digest, identifier, sha256, WorkbenchError } from './protocol.js'
 import {
@@ -50,7 +50,8 @@ const metadata = z.object({
   scope: z.string(),
   contentStatus: z.enum(['draft', 'ready']).optional(),
   resources: z.array(resource).max(100).optional(),
-  questions: z.array(contentQuestion).max(100).optional(),
+  questions: z.array(contentQuestion).max(100)
+    .refine(items => new Set(items.map(item => item.id)).size === items.length).optional(),
 })
 
 export function specMetadata(text: string) {
@@ -331,16 +332,47 @@ export class Workbench {
   }
 
   captureVersion(spec: ModelRow, root: string) {
+    return this.captureSpecVersion(spec, root)
+  }
+
+  observeArchivedVersion(spec: ModelRow, root: string) {
+    const review = this.store.extensionById('specMaterialReview', String(spec.id))
+    const saved = z.object({ observedSources: digest, input: z.object({ specId: z.string(),
+      bindings: z.array(z.unknown()).nullish() }), adopted: z.record(z.string(), z.object({ digest,
+      confirmationId: identifier.nullish(), binding: digest.nullish(),
+    })), }).safeParse(review)
+    if (review && (!saved.success || saved.data.input.specId !== spec.id || saved.data.input.bindings?.length ||
+        Object.values(saved.data.adopted).some(item => item.binding))) return
+    const captured = this.captureSpecVersion(spec, root, undefined, 'archive')
+    const source = captured.files.find(file => file.kind === 'spec')
+    if (!source) return
+    const history = this.store.rows('confirmations').filter(item => item.specId === spec.id && item.scope === captured.scope)
+    let observed = captured.digest
+    if (!history.some(item => item.artifactDigest === observed) && history.length && (!saved.success || observed !== saved.data.observedSources)) {
+      const archived = observedWithArchivedMaterials(this.store, history.at(-1)!, captured, saved.success ? saved.data.adopted : {})
+      if (saved.success && !archived) return
+      observed = archived ?? observed
+    }
+    return { scope: captured.scope, digest: observed, text: source.bytes.toString('utf8') }
+  }
+
+  private captureSpecVersion(spec: ModelRow, root: string, observed?: {
+    source: ReturnType<typeof markdown>
+    meta: z.infer<typeof metadata>
+    questionReview: ReturnType<typeof inspectQuestions>
+  }, mode: 'candidate' | 'archive' = 'candidate') {
     if (inside(root, this.store.directory)) throw new WorkbenchError('UNSAFE_PATH', '工程包含工作台数据目录。', 403)
     const sourcePath = String(spec.sourcePath)
-    const source = markdown(root, sourcePath)
-    const meta = specMetadata(source.text)
+    const source = observed?.source ?? markdown(root, sourcePath)
+    const meta = observed?.meta ?? specMetadata(source.text)
     if (!meta || !meta.scope.trim() || meta.contentStatus !== 'ready' ||
         (source.text.match(/<!-- yss-spec/g)?.length ?? 0) !== 1 ||
-        (meta.questions?.length ?? 0) > 0 ||
-        this.store.extensionById('specMaterialReview', String(spec.id))) {
+        mode === 'candidate' && this.store.extensionById('specMaterialReview', String(spec.id))) {
       throw new WorkbenchError('NOT_READY', '此候选尚无法核对该规格的现行采用版本。', 409)
     }
+    const { scope, blockers } = observed?.questionReview ??
+      inspectQuestions(meta.scope, meta.questions ?? [], this.store.questionResponses(String(spec.id)))
+    if (blockers.length) throw new WorkbenchError('NOT_READY', blockers.join('\n'), 409)
     const primary = Buffer.from(source.text, 'utf8')
     const files = new Map([[sourcePath, artifactFile(sourcePath, source.digest, 'spec', primary)]])
     const inputs = [{ path: sourcePath, sha256: source.digest }]
@@ -383,7 +415,8 @@ export class Workbench {
       }
     }
     const byPath = (left: { path: string }, right: { path: string }) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path))
-    return { scope: meta.scope, digest: materialDigest(meta.scope, inputs.sort(byPath)), files: [...files.values()].sort(byPath) }
+    inputs.sort(byPath)
+    return { scope, digest: materialDigest(scope, inputs), inputs, files: [...files.values()].sort(byPath) }
   }
 
   adoptedVersion(spec: ModelRow, root: string): string {
@@ -432,12 +465,14 @@ export class Workbench {
       if (block) {
         try {
           meta = metadata.parse(parseJson(block[1]))
-          scope = meta.scope
+          const questionReview = inspectQuestions(meta.scope, meta.questions ?? [], responses)
+          scope = questionReview.scope
+          questions = questionReview.questions
+          blockers.push(...questionReview.blockers)
           status = meta.contentStatus ? 'draft' : 'unmarked'
-          questions = (meta.questions ?? []).map(question => questionView(question, responses))
-          if (meta.contentStatus === 'ready') {
+          if (meta.contentStatus === 'ready' && !blockers.length) {
             try {
-              const captured = this.captureVersion(record, root)
+              const captured = this.captureSpecVersion(record, root, { source, meta, questionReview })
               currentDigest = captured.digest
               const adopted = historical.at(-1)
               if (adopted?.artifactDigest === currentDigest && adopted.scope === scope) {

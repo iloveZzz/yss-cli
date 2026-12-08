@@ -163,19 +163,11 @@ pub fn resolve_inputs(bundle: &Bundle, requested: &ScaffoldInputOptions) -> Resu
     context::resolve(&context::catalog(bundle)?, requested)
 }
 fn modules(architecture: Architecture) -> Vec<String> {
-    match architecture {
-        Architecture::Ddd => vec![
-            "domain",
-            "application",
-            "infrastructure",
-            "adapter",
-            "bootstrap",
-        ],
-        Architecture::Mvc => vec!["server", "service", "repository"],
-    }
-    .into_iter()
-    .map(str::to_owned)
-    .collect()
+    let names = match architecture {
+        Architecture::Ddd => ddd::MODULES,
+        Architecture::Mvc => &["server", "service", "repository"],
+    };
+    names.iter().map(|&name| name.to_owned()).collect()
 }
 pub fn render(
     bundle: &Bundle,

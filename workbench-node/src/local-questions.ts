@@ -34,11 +34,15 @@ export function questionDigest(question: Question) {
 function review(question: Question, digest: string, record: ModelRow): [State, string] | undefined {
   if (record.questionDigest !== digest) return ['needsReview', '问题内容已变化，原答复只适用于原问题版本。']
   if (record.kind !== 'defer') return
-  if (question.blocking && String(record.excludedScope ?? '').trim() !== question.affectedScope.trim())
+  const { excludedScope } = record
+  if (typeof excludedScope !== 'string' || !excludedScope.trim() ||
+      (!record.reviewAt && !String(record.reviewWhen ?? '').trim()))
+    return ['needsReview', '原延期的排除范围或复查安排需要核对。']
+  if (question.blocking && excludedScope.trim() !== question.affectedScope.trim())
     return ['needsReview', '原延期的排除范围未覆盖当前问题。']
   if (record.reviewAt) {
     const offset = record.reviewUtcOffsetMinutes
-    if (typeof offset !== 'number' || !date(String(record.reviewAt)))
+    if (typeof offset !== 'number' || !Number.isInteger(offset) || Math.abs(offset) > 840 || !date(String(record.reviewAt)))
       return ['needsReview', '原延期复查日期需要核对。']
     if (String(record.reviewAt) <= reviewDay(offset)) return ['overdue', '原延期已到复查日期。']
   }
@@ -71,6 +75,31 @@ export function questionView(question: Question, responses: ModelRow[]) {
       sourceResolution: question.appliedDecisionId === record.id && question.resolution.trim() ? question.resolution : undefined })
   }
   return { question, digest, state, response, history }
+}
+
+const confirmationBlockers = {
+  open: '待处理',
+  needsReview: '原答复的适用性待复查',
+  overdue: '延期已到复查日期',
+  pendingWriteback: '答复待回写',
+  responseUnverified: '原规格已有结论，答复记录待核对',
+}
+
+export function inspectQuestions(scope: string, questions: Question[], responses: ModelRow[]) {
+  const views = questions.map(question => questionView(question, responses))
+  const ids = new Set(questions.map(question => question.id))
+  const removed = new Set(responses.map(response => String(response.questionId)).filter(id => !ids.has(id)))
+  const blockers = Array.from(removed, id => `问题 ${id} 已从来源移除，须恢复并核对答复历史。`)
+  const exclusions: string[] = []
+  for (const { question, state, response } of views) {
+    if (state === 'resolved') continue
+    if (state === 'deferred') {
+      exclusions.push(`；本次排除：${String(response?.excludedScope)}（${question.id}）`)
+    } else {
+      blockers.push(`${question.id}：${question.title}（${confirmationBlockers[state]}）`)
+    }
+  }
+  return { questions: views, scope: scope + exclusions.join(''), blockers }
 }
 
 export function checkQuestionResponse(question: Question, action: z.infer<typeof questionAction>) {

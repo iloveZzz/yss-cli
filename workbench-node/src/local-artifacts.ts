@@ -1,7 +1,7 @@
 import { extname } from 'node:path'
 import { z } from 'zod'
 import { digest, identifier, sha256, WorkbenchError } from './protocol.js'
-import { isPrototypeAsset, maxPrototypeBytes, prototypeMime, type PrototypeBundle } from './prototype-files.js'
+import { isPrototypeAsset, maxPrototypeBytes, prototypeDigest, prototypeMime, type PrototypeBundle } from './prototype-files.js'
 import type { ModelRow, WorkbenchStore } from './store.js'
 
 const mimeTypes: Record<string, string> = {
@@ -19,6 +19,9 @@ const confirmation = z.object({ id: identifier, specId: identifier, artifactDige
 const snapshot = z.object({ confirmationId: identifier, specId: identifier, artifactDigest: digest,
   capturedAt: z.string(), files: z.array(file),
 })
+const archivedSnapshot = snapshot.extend({ materials: z.array(z.object({ target: z.string(), digest,
+  paths: z.array(z.string()).min(1), shared: z.boolean().default(false), binding: digest.nullish(),
+})) })
 const artifactPath = z.string().min(1).max(4096)
 const recordedFileRequest = z.strictObject({ path: artifactPath })
 const currentFileRequest = recordedFileRequest.extend({
@@ -32,6 +35,39 @@ export function artifactFile(path: string, sha256: string, kind: string, bytes: 
 
 export function materialDigest(scope: string, files: Pick<CapturedFile, 'path' | 'sha256'>[]) {
   return sha256(JSON.stringify([scope, files.map(file => [file.path, file.sha256])]) + '\n')
+}
+
+export function observedWithArchivedMaterials(store: WorkbenchStore, record: ModelRow,
+  capture: { scope: string; inputs: Pick<CapturedFile, 'path' | 'sha256'>[] },
+  adopted: Record<string, { digest: string; confirmationId?: string | null }>) {
+  const saved = archivedSnapshot.safeParse(store.extensionById('confirmationSnapshot', String(record.id)))
+  if (!saved.success || saved.data.confirmationId !== record.id || saved.data.specId !== record.specId ||
+      saved.data.artifactDigest !== record.artifactDigest || record.scope !== capture.scope) return
+  const materials = new Map(saved.data.materials.map(item => [item.target, item]))
+  const files = new Map(saved.data.files.map(item => [item.path, item]))
+  if (materials.size !== saved.data.materials.length || files.size !== saved.data.files.length || materials.size !== capture.inputs.length) return
+  const chosen = []
+  for (const current of capture.inputs) {
+    const previous = materials.get(current.path)
+    if (!previous || previous.binding) return
+    const adoption = Object.hasOwn(adopted, current.path) ? adopted[current.path] : undefined
+    if (previous.digest === current.sha256 || adoption?.confirmationId === record.id && adoption.digest === current.sha256) {
+      chosen.push(current)
+      continue
+    }
+    if (!previous.shared) return
+    const group = previous.paths.map(path => files.get(path))
+    const entry = files.get(current.path)
+    if (!entry || !previous.paths.includes(current.path) || group.some(item => !item)) return
+    const present = group.filter((item): item is File => !!item)
+    const currentHash = entry.kind === 'prototype' && present.every(item => item.kind === 'prototype' && isPrototypeAsset(entry.path, item.path))
+      ? prototypeDigest(present) : present.length === 1 ? entry.sha256 : undefined
+    if (currentHash !== previous.digest) return
+    for (const item of present) store.readArtifactBlob(item.sha256, item.size)
+    chosen.push({ path: current.path, sha256: previous.digest })
+  }
+  const observed = materialDigest(capture.scope, chosen)
+  if (observed === record.artifactDigest) return observed
 }
 
 export function saveSnapshot(store: WorkbenchStore, record: z.infer<typeof confirmation>, captured: Capture) {

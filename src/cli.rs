@@ -1714,10 +1714,8 @@ fn dispatch<'a>(
                     )?));
                 }
                 Some(WorkbenchCommand::Lifecycle { spec }) => {
-                    let snapshot =
-                        crate::workbench::service::read_snapshot_scoped(&path, Some(spec), cancel)?;
                     return Ok(Report::WorkbenchLifecycle(Box::new(
-                        crate::workbench::lifecycle::build_lifecycle(&snapshot, spec)?,
+                        crate::workbench::service::read_lifecycle(&path, spec, cancel)?,
                     )));
                 }
                 Some(WorkbenchCommand::LifecycleStatus { spec_id }) => {

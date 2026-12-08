@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { ApiError, dateLabel, dshWorkbenchView, errorMessage } from '@/services/workbench'
@@ -13,13 +14,15 @@ import TeamReportEditor from './TeamReportEditor.vue'
 
 const props = defineProps<{ localId?: string; sharedId?: string }>()
 const emit = defineEmits<{ summary: [value?: { label: string; revision: number; passed: number; total: number; online: boolean }] }>()
+const route = useRoute()
 
 const local = ref<LocalTeam>()
 const detail = ref<TeamDetail>()
 const projects = ref<TeamProject[]>([])
 const account = ref<string>()
 const project = ref('')
-const historical = ref('')
+const requestedRound = () => props.sharedId && typeof route.query.round === 'string' ? route.query.round : ''
+const historical = ref(requestedRound())
 const readAt = ref('')
 const online = ref(false)
 const error = ref('')
@@ -46,6 +49,7 @@ const lastRequest = new Map<string, string>()
 let checkedGoalBasis: ReturnType<typeof basis> | undefined
 let lookup: AbortController | undefined
 let timer: number | undefined
+let focusedItem = ''
 
 const round = computed(() => detail.value?.round)
 const localNeedsReview = computed(() => {
@@ -216,6 +220,23 @@ onMounted(() => {
   timer = window.setInterval(() => { if (configured.value && !document.hidden) void refresh() }, 5000)
 })
 onUnmounted(() => { lookup?.abort(); window.clearInterval(timer) })
+watch(requestedRound, value => {
+  if (historical.value === value) return
+  historical.value = value
+  void refresh(true)
+})
+watch([round, () => route.query.item], async ([value, item]) => {
+  if (!props.sharedId || !value || typeof item !== 'string' || !value.progress.items.some(entry => entry.id === item)) return
+  const key = value.id + ':' + item
+  if (key === focusedItem) return
+  await nextTick()
+  if (round.value?.id !== value.id || route.query.item !== item) return
+  const target = document.getElementById('team-acceptance-' + item)
+  if (!target) return
+  focusedItem = key
+  target.scrollIntoView({ block: 'center' })
+  target.focus({ preventScroll: true })
+})
 
 function reselect() {
   historical.value = ''

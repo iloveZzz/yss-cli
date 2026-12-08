@@ -313,6 +313,66 @@ pub(crate) fn read_state_with_records(
     Ok((state, records))
 }
 
+// The Node service owns writes. Reuse the Rust projection only against its
+// validated, active SQLite location and keep the normal Rust writer gate intact.
+pub(super) fn read_node_projection(
+    data_dir: &Path,
+    kinds: &[&str],
+) -> Result<Option<(WorkbenchState, ExtensionRecords)>> {
+    let path = match std::fs::canonicalize(resolve_data_dir(Some(data_dir))?) {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    reject_git(&path)?;
+    let root = Root::open(&path)?;
+    let marker = state_path()?;
+    let file = match root.read_checked(&marker, MAX_STATE) {
+        Ok(file) => file,
+        Err(error)
+            if error
+                .context
+                .get("kind")
+                .is_some_and(|kind| kind == "NotFound") =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let value: serde_json::Value = codec::decode_json(&file.bytes, state_limits())?;
+    if value.get("format").and_then(serde_json::Value::as_str) != Some("yss.workbench.node") {
+        return Ok(None);
+    }
+    let private = root.read_private_checked(&marker, 16 * 1024)?;
+    let database_id = value.get("databaseId").and_then(serde_json::Value::as_str);
+    if value.get("version").and_then(serde_json::Value::as_u64) != Some(1)
+        || value.get("phase").and_then(serde_json::Value::as_str) != Some("active")
+        || private.snapshot != file.snapshot
+        || private.bytes != file.bytes
+    {
+        return Err(YssError::new(
+            ErrorCode::RecoveryRequired,
+            "Node 工作台存储标记尚未确认",
+        ));
+    }
+    let mut database = Database::open_node_projection(&root, &RelPath::new(DATABASE_NAME)?)?;
+    if Some(database.identity().id.as_str()) != database_id {
+        return Err(YssError::new(
+            ErrorCode::RecoveryRequired,
+            "Node 工作台数据库与存储标记不匹配",
+        ));
+    }
+    let result = database.load_state_with_records(&root, kinds)?;
+    let after = root.read_private_checked(&marker, 16 * 1024)?;
+    if after.snapshot != private.snapshot || after.bytes != private.bytes {
+        return Err(YssError::new(
+            ErrorCode::ConcurrentChange,
+            "读取期间 Node 工作台存储标记发生变化",
+        ));
+    }
+    Ok(Some(result))
+}
+
 pub(super) fn read_state_with_identity(
     data_dir: &Path,
     kinds: &[&str],

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { archiveProjectVisible, archiveReportProjects, readArchiveRecords } from './local-progress-archive-records.js'
 import { identifier } from './protocol.js'
 import { lifecycleStages, workStatuses } from './spec-reads.js'
 import type { ModelRow, WorkbenchStore } from './store.js'
@@ -16,21 +17,31 @@ export function localHistory(store: WorkbenchStore, input: unknown) {
   return { total: history.length, items: history.reverse().slice(offset, offset + Math.max(1, Math.min(size, 200))) }
 }
 
-export function recordedProgress(store: WorkbenchStore, specId: string) {
-  const rows = (kind: string, key?: string) => store.extensionRows(kind).filter(record =>
-    (key ? (record[key] as ModelRow | undefined)?.specId : record.specId) === specId)
-  const goals = rows('lifecycleGoal', 'goal').sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
-  return {
-    goals, roundIds: Object.fromEntries(rows('lifecycleGoalRound').map(row => [row.goalVersion, row.roundId])),
-    reports: rows('progressEvidence', 'report'), overrides: rows('progressOverride', 'value'),
-    decisions: [...rows('progressDecision', 'confirmation'), ...rows('automaticProgressDecision', 'confirmation')],
-    cancellations: rows('lifecycleGoalCancellation'), reopens: rows('lifecycleGoalReopen'),
-    lateReports: rows('historicalProgressReport'),
-  }
+export function recordedDeliveryLifecycle(store: WorkbenchStore, specId: string, adopted: string) {
+  const target = store.extensionById('currentLifecycleGoal', specId)?.goalVersion
+  if (typeof target !== 'string') return
+  const goals = [...store.extensionRows('lifecycleGoal', '$.specId', specId),
+    ...store.extensionRows('lifecycleGoal', '$.goal.specId', specId)]
+  const current = goals.find(goal => goal.goalVersion === target)
+  if (!current || (current.specDigest ?? (current.goal as ModelRow | undefined)?.specDigest) !== adopted ||
+      store.hasExtension('lifecycleGoalCancellation', specId + ':' + target)) return
+  const round = store.extensionRows('lifecycleGoalRound', '$.specId', specId).find(row => row.goalVersion === target)
+  // A target version is unique to its lifecycle round, including when old records lack a separate ID.
+  return { source: 'local', specId, goalVersion: target, ...(typeof round?.roundId === 'string' && { roundId: round.roundId }) }
 }
 
 export function localLifecycle(workbench: Workbench, specId: string) {
   const snapshot = workbench.snapshot(specId)
+  const spec = snapshot.specs[0]
+  const { history } = readArchiveRecords(workbench.store, specId)
+  const owner = String(spec?.record.projectId ?? '')
+  const visibility = new Map<string, boolean>()
+  const visible = (project: string) => {
+    if (!visibility.has(project)) visibility.set(project, archiveProjectVisible(workbench, project))
+    return visibility.get(project) === true
+  }
+  const reports = history.reports.filter(report => archiveReportProjects(report, owner).every(visible))
+  const reportIds = new Set(reports.map(report => report.id))
   const tasks = snapshot.tasks.filter(({ record }) => record.specId === specId)
   const stages = lifecycleStages.map(stage => {
     const taskCounts = Object.fromEntries(['total', ...workStatuses].map(status => [status, 0]))
@@ -42,7 +53,7 @@ export function localLifecycle(workbench: Workbench, specId: string) {
     }
     return { stage, record: snapshot.stageRecords.find(record => record.specId === specId && record.stage === stage) ?? null, taskCounts }
   })
-  return { revision: snapshot.revision, spec: snapshot.specs[0], stages, tasks,
+  return { revision: snapshot.revision, spec, stages, tasks,
     events: snapshot.history.filter(event => event.specId === specId),
-    progressHistory: recordedProgress(workbench.store, specId) }
+    progressHistory: { ...history, reports, lateReports: history.lateReports.filter(entry => reportIds.has(String(entry.reportId))) } }
 }

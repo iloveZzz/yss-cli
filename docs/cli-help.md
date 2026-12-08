@@ -111,7 +111,7 @@ yss sync --root ./my-spec
 
 ## 生成 Java 工程
 
-先使用 `yss scaffold catalog` 查看内嵌默认配方、平台和证据。MVC 与 DDD 共用参数补全规则，当前默认 YSS `4.0.0-SNAPSHOT` / Boot `4.1.2` / Java `17`。简短命令只需五项工程参数，工程自己的版本继续显式指定。
+先使用 `yss scaffold catalog` 查看内嵌默认配方、平台和证据。MVC 与 DDD 共用参数补全规则。简短命令只需五项工程参数，工程自己的版本继续显式指定。DDD 会生成 `*-client` 契约模块及其 POM，Application 和 Web 通过项目自身版本引用该模块。
 
 ```sh
 yss scaffold mvc --project-name sample-app --base-package com.example.sample --output-dir . --group-id com.example --project-version 1.0.0-SNAPSHOT --dry-run

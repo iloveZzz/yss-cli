@@ -2,7 +2,7 @@
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
 import { Checkbox } from '@/components/ui/checkbox'
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 const summaryCollapsed = shallowRef(false)
 import { useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
@@ -49,6 +49,9 @@ import { canPrepareContentConfirmation, contentReminders, materialNeedsReview } 
 import { isWebLink } from './schemas/markdown'
 import { readAdoptedSpec } from '@/services/workbench-issue-lifecycle'
 import { dshWorkbenchView, type SourceDocument } from '@/services/workbench'
+import { useProgressPilotCapability } from './progress-pilot/useProgressPilot'
+const ProgressPilotPanel = defineAsyncComponent(() => import('./progress-pilot/ProgressPilotPanel.vue'))
+const progressPilot = useProgressPilotCapability()
 const route = useRoute()
 const router = useRouter()
 const workbench = provideSpecDetailWorkbench(() =>
@@ -80,6 +83,7 @@ const tabs = computed(() => [
   { id: 'overview', label: '规格' },
   { id: 'content', label: '待确认事项' },
   { id: 'lifecycle', label: '生命周期' },
+  ...(progressPilot.value ? [{ id: 'analysis', label: '下一步与依据' }] : []),
   { id: 'resources', label: '关联资源' },
   { id: 'development', label: '研发关联' },
   { id: 'delivery', label: 'Bot 工程任务' },
@@ -420,13 +424,13 @@ const pageActionsInToolbar = useDshPageActions(() => {
         团队轮次 · {{ teamSummary.label }} · 必验 {{ teamSummary.passed }}/{{ teamSummary.total }} · 修订 {{ teamSummary.revision }}
         {{ teamSummary.online ? '' : ' · 离线缓存' }}
       </Button>
-      <ProgressSummary v-if="!summaryCollapsed && !teamSummary && (tab !== 'lifecycle' || !waitingForSharedGoal || progress?.goalVersion)" :progress="progress" :target="progress?.goal?.target" :shared="sharedRound" />
+      <ProgressSummary v-if="tab !== 'analysis' && !summaryCollapsed && !teamSummary && (tab !== 'lifecycle' || !waitingForSharedGoal || progress?.goalVersion)" :progress="progress" :target="progress?.goal?.target" :shared="sharedRound" />
       <Alert v-if="snapshotError" role="alert" class="notice error">
         {{ snapshotError }}
         <span v-if="progress?.lastVerifiedAt">上次核实 {{ dateLabel(progress.lastVerifiedAt) }}。</span>
         <Button variant="outline" :disabled="snapshotLoading" @click="refresh()">重试</Button>
       </Alert>
-      <p v-else-if="!teamSummary && (sourceState?.verification === 'pending' || sourceState?.verification === 'stale')" role="status" class="notice">
+      <p v-else-if="tab !== 'analysis' && !teamSummary && (sourceState?.verification === 'pending' || sourceState?.verification === 'stale')" role="status" class="notice">
         {{ progress?.lastVerifiedAt ? `正在核对，暂显示上次核实结果（${dateLabel(progress.lastVerifiedAt)}）。` : '进度待核实。' }}
       </p>
       <Tabs :model-value="tab" :unmount-on-hide="false" @update:model-value="tab = String($event)">
@@ -623,6 +627,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
               />
             </CollapsibleContent>
           </Collapsible>
+        </TabsContent>
+        <TabsContent v-if="progressPilot && tab === 'analysis'" value="analysis" as="section">
+          <ProgressPilotPanel :key="spec.record.id" source="local" :spec-id="spec.record.id" />
         </TabsContent>
         <TabsContent value="resources" as="section">
           <div class="platform-section">

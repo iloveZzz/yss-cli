@@ -5,6 +5,16 @@ use crate::{
     model::{RelPath, RenderedTree},
 };
 use std::collections::BTreeMap;
+
+pub(super) const MODULES: &[&str] = &[
+    "client",
+    "domain",
+    "application",
+    "infrastructure",
+    "adapter",
+    "bootstrap",
+];
+
 pub(super) fn render(
     bundle: &Bundle,
     input: &ScaffoldInputs,
@@ -13,18 +23,22 @@ pub(super) fn render(
 ) -> Result<()> {
     let name = &input.project_name;
     let package = input.base_package.replace('.', "/");
-    for module in [
-        "domain",
-        "application",
-        "infrastructure",
-        "adapter",
-        "bootstrap",
-    ] {
+    for module in MODULES {
+        let module_dir = format!("{name}-{module}");
         tree.directories.insert(RelPath::new(format!(
-            "{name}-{module}/src/main/java/{package}"
+            "{module_dir}/src/main/java/{package}"
         ))?);
         tree.directories
-            .insert(RelPath::new(format!("{name}-{module}/src/main/resources"))?);
+            .insert(RelPath::new(format!("{module_dir}/src/main/resources"))?);
+        put(
+            tree,
+            &format!("{module_dir}/pom.xml"),
+            template(
+                bundle,
+                &format!("{ASSETS}/templates/pom/{module}-pom.xml.template"),
+                vars,
+            )?,
+        )?;
     }
     tree.directories.insert(RelPath::new(format!(
         "{name}-adapter/{name}-web/src/main/java/{package}/rest"
@@ -32,12 +46,7 @@ pub(super) fn render(
     tree.directories.insert(RelPath::new("db")?);
     for (source, target) in [
         ("parent", "pom.xml".into()),
-        ("domain", format!("{name}-domain/pom.xml")),
-        ("application", format!("{name}-application/pom.xml")),
-        ("infrastructure", format!("{name}-infrastructure/pom.xml")),
-        ("adapter", format!("{name}-adapter/pom.xml")),
         ("web", format!("{name}-adapter/{name}-web/pom.xml")),
-        ("bootstrap", format!("{name}-bootstrap/pom.xml")),
     ] {
         put(
             tree,

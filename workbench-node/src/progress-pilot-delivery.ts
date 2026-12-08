@@ -1,0 +1,208 @@
+import { asDeliveryTask, DELIVERY_TASK_KIND, type DeliveryScope, type StoredFrozenRef } from './bot-delivery-types.js'
+import { allowedSpec, fingerprint, localProjectVisible, pilotPath, row, str } from './progress-pilot-local.js'
+import type { SharedPilot } from './progress-pilot-team.js'
+import type { PilotBasis, PilotEvidence, PilotFacts, PilotLink, PilotRoute } from './protocol/progress-pilot.js'
+import type { ServerContext, SessionView } from './transport/http/context.js'
+
+type DeliveryView = ReturnType<ServerContext['delivery']['get']>
+type DeliverySelection = { task: DeliveryView; project: string; scope: DeliveryScope; specId: string; dispatchRequestId?: string }
+export type PilotDeliveryAccess = { observations: Map<string, string>; readableTasks: Set<string> }
+const acceptedStatus = new Set(['queued', 'running', 'paused', 'suspended', 'revoking', 'revoking_paused'])
+const liveJob = new Set(['preparing', 'queued', 'starting', 'running', 'stopping', 'cancelling', 'canceling', 'dispatching', 'awaitingInput', 'waitingForInput'])
+
+export function pilotDelivery(ctx: ServerContext, view: SessionView, localId: string | undefined,
+  basis: PilotBasis, facts: Partial<PilotFacts>, canContinue: boolean, evidence: Map<string, PilotEvidence>,
+  links: Map<string, PilotRoute>, selected?: PilotBasis, team?: SharedPilot['team']) {
+  const access: PilotDeliveryAccess = { observations: new Map(), readableTasks: new Set() }
+  if (view.readOnly || basis.source === 'issue' || (!localId && !team)) return { facts, ...access }
+  const items = facts.items ?? []
+  const state = facts.delivery ?? []
+  const compare = facts.comparisons ?? []
+  const fallback = localId ? pilotPath('local', localId) : pilotPath('team', basis.original)
+  const fallbackQuery: Record<string, string> = localId ? { tab: 'delivery' } : { round: basis.round }
+  const entry = view.kind === 'dsh' ? 'dsh' : 'workbench'
+  const action = (label: string, identity: unknown, path: string, query: Record<string, string>): PilotLink => {
+    const id = fingerprint([basis.source, basis.original, basis.round, basis.target, basis.adopted, identity])
+    links.set(id, { path, query })
+    return { id, label }
+  }
+  const fallbackState = (label: string) => {
+    state.push({ label, link: action(localId ? '打开 Spec 原交付页' : '打开原团队轮次', 'delivery-list', fallback, fallbackQuery) })
+    return { ...access, facts: { ...facts, delivery: state } }
+  }
+  if (!selected && !canContinue) return facts.state === 'conflict'
+    ? fallbackState('任务归属或候选待核对') : { facts, ...access }
+
+  const projectsVisible = (scope: DeliveryScope) => localProjectVisible(ctx.workbench, scope.implement.projectId) &&
+    (!scope.review || localProjectVisible(ctx.workbench, scope.review.projectId))
+  const taskKey = ({ task, project, scope }: DeliverySelection) => fingerprint([
+    task.id, project, scope.implement.projectId, scope.review?.projectId,
+  ])
+  const taskQuery = (task: DeliveryView) => ({ tab: 'delivery', delivery: task.id, from: 'progress-pilot' })
+  const frozenReadable = (taskId: string, frozen: StoredFrozenRef) => {
+    try {
+      const snapshot = ctx.delivery.frozen(taskId, frozen.id)
+      return snapshot.deliveryId === taskId && snapshot.version.digest === frozen.digest
+    } catch { return false }
+  }
+  const readProof = ({ task, specId }: DeliverySelection, frozen: string, id: string, itemId: string): PilotEvidence | undefined => {
+    try {
+      const proof = ctx.delivery.evidence(task.id, id)
+      if (proof.frozenId !== frozen || proof.itemId !== itemId) return
+      const key = fingerprint([task.id, frozen, id, proof.basis.digest])
+      const link = action('打开 Bot 原凭证', [task.id, frozen, id], pilotPath('local', specId),
+        { ...taskQuery(task), frozen, evidence: id })
+      const result: PilotEvidence = { id: key, label: 'Bot ' + proof.basis.kind, at: proof.basis.createdAt, state: 'available', link }
+      evidence.set(key, result)
+      return result
+    } catch {
+      return
+    }
+  }
+  const selectable: DeliverySelection[] = []
+  const historicalCandidates = new Set(basis.candidate)
+  let uncertain = false
+  try {
+    const tasks = team ? ctx.store.extensionRows(DELIVERY_TASK_KIND).map(asDeliveryTask).flatMap(task =>
+      task && row(task.teamBinding).teamSpecId === basis.original ? [task.id] : [])
+      : ctx.delivery.list(localId).map(summary => summary.id)
+    for (const id of tasks) {
+      const { task, scope } = ctx.delivery.getTaskRecord(id)
+      if (!projectsVisible(scope)) continue
+      try { allowedSpec(ctx.workbench, task.source.specId) } catch { continue }
+      const pin = row(task.source.lifecycle)
+      const shared = row(task.teamBinding)
+      if (shared.mode === 'teamBound' && (!team?.account || shared.accountId !== team.account || shared.projectId !== team.project)) continue
+      const explicitScope = team ? shared.mode === 'teamBound' && shared.teamSpecId === basis.original &&
+        shared.roundId === basis.round && shared.goalVersion === basis.target && shared.specDigest === basis.adopted &&
+        basis.candidate.includes(str(shared.roundCandidate)) && team.bindings.has(str(shared.bindingId)) &&
+        ['bound', ...(selected ? ['drifted', 'ended', 'exitedReadOnly'] : [])].includes(str(shared.bindingState))
+        : (!pin.roundId || pin.roundId === basis.round) && pin.goalVersion === basis.target &&
+          pin.source === basis.source && pin.specId === basis.original && task.source.specId === basis.original
+      if (task.source.version !== basis.adopted || !explicitScope) {
+        uncertain ||= task.source.version === basis.adopted
+        continue
+      }
+      const delivery = ctx.delivery.get(task.id, task.source.specId, entry)
+      const selection = { task: delivery, project: team ? str(shared.repository) : scope.implement.projectId,
+        scope, specId: task.source.specId, dispatchRequestId: task.dispatchRequestId }
+      if (selected) {
+        access.readableTasks.add(taskKey(selection))
+        for (const frozen of task.freezes.filter(ref => selected.candidate.includes(ref.id))) {
+          const originalScope = task.scopes.find(scope => scope.revision === frozen.revision)
+          if (!originalScope || !projectsVisible(originalScope) || !frozenReadable(task.id, frozen)) continue
+          historicalCandidates.add(frozen.id)
+          const allowedItems = new Set(originalScope.items.map(item => item.id))
+          for (const proof of delivery.evidence) {
+            if (proof.frozenId === frozen.id && allowedItems.has(proof.input.itemId)) readProof(selection, frozen.id, proof.id, proof.input.itemId)
+          }
+        }
+        continue
+      }
+      if (!team && basis.candidate.length && !basis.candidate.some(candidate => [
+        delivery.frozen?.version.id, delivery.frozen?.version.digest, delivery.frozen?.version.anchor, delivery.frozen?.worktreeDigest,
+        delivery.frozen?.losslessTreeOid,
+      ].includes(candidate))) {
+        uncertain = true
+        continue
+      }
+      selectable.push(selection)
+    }
+  } catch {
+    uncertain = true
+  }
+  if (selected) return { ...access, facts: { ...facts, basis: { ...basis, candidate: [...historicalCandidates] } } }
+  if (selectable.length > 1) return fallbackState('多个任务符合范围，请核对原列表')
+  const selection = selectable[0]
+  if (!selection) {
+    if (uncertain) return fallbackState('任务归属或候选待核对')
+    if (localId && items.some(item => item.state !== 'passed')) return fallbackState('本轮暂无已核对的可接续任务')
+    return { facts, ...access }
+  }
+  const { task, project, scope, specId, dispatchRequestId } = selection
+  const allowedItems = new Set(scope.items.map(item => item.id))
+  const destination = pilotPath('local', specId)
+  const running = task.rounds.findLast(attempt => attempt.revision === scope.revision && attempt.readable && !attempt.withdrawn &&
+    attempt.job && liveJob.has(attempt.job.status))
+  const assignee = running?.job?.assistant
+  const original = taskQuery(task)
+  const latest = task.frozen?.version
+  const related = [...new Set([...basis.candidate, ...(latest ? [latest.id] : [])])]
+  for (const proof of task.evidence) {
+    if (proof.frozenId !== latest?.id || !allowedItems.has(proof.input.itemId)) continue
+    const record = readProof(selection, proof.frozenId, proof.id, proof.input.itemId)
+    const item = items.find(item => item.id === proof.input.itemId)
+    // Frozen delivery evidence is an observation. The lifecycle/acceptance projection owns the item state.
+    if (item && item.state !== 'restricted') item.evidence.push(record ?? {
+      id: fingerprint([task.id, proof.frozenId, proof.id]), label: 'Bot 原凭证待核对', state: 'unavailable',
+    })
+  }
+  if (latest) {
+    const prior = task.freezes.findLast(frozen => frozen.revision === latest.revision && frozen.id !== latest.id)
+    if (prior && !frozenReadable(task.id, prior)) facts = { ...facts, comparisonProblem: '上一冻结候选的原记录暂时无法核对。' }
+    else if (prior) {
+      const link = action('打开上一冻结候选', [task.id, prior.id], destination, { ...original, frozen: prior.id })
+      compare.unshift({
+        basis: { ...basis, candidate: [prior.id], revision: prior.digest, readAt: prior.createdAt, status: 'historical' },
+        stages: facts.stages ?? [], items: items.filter(item => allowedItems.has(item.id)).map(item => ({
+          ...item, state: 'review', evidence: task.evidence.filter(proof => proof.frozenId === prior.id && proof.input.itemId === item.id)
+            .flatMap(proof => readProof(selection, proof.frozenId, proof.id, proof.input.itemId) ?? []),
+        })),
+        origin: link, problem: '上一冻结候选的凭证仅供原版本核对。',
+      })
+    }
+  }
+  const receipt = task.receipts.findLast(receipt => receipt.frozen.id === latest?.id)
+  const receiptText = receipt ? (receipt.passed ? '原验收回执已通过' : '原验收回执已退回') + ' · ' + receipt.createdAt : undefined
+  const add = (label: string, status: string, identity: unknown, path: string,
+    query: Record<string, string>, handler = assignee, detail = receiptText) => {
+    const link = action(label, identity, path, query)
+    access.observations.set(link.id, taskKey(selection))
+    state.push({ project, label, state: status, assignee: handler, receipt: detail, link })
+  }
+  const mandates = ctx.mandates.listForDelivery(task.id).filter(value => !value.supersededById &&
+    value.specId === specId && value.specVersion === basis.adopted && value.implement.projectId === scope.implement.projectId)
+  const queue = ctx.queue.list().items.filter(item => item.ref.deliveryId === task.id && item.ref.specId === specId &&
+    item.projectId === scope.implement.projectId && acceptedStatus.has(item.status) && mandates.some(value =>
+      value.queueItemId === item.id && item.ref.mandateId === value.id && item.ref.mandateRevision === value.revisionNo))
+  const pending = mandates.findLast(value => ['suspended', 'paused'].includes(value.status))
+  let question
+  if (pending) {
+    try { question = ctx.mandates.getMandate(pending.id).cycle.pendingQuestion } catch { /* Original request needs checking. */ }
+  }
+  if (pending && question && !question.answeredAt) {
+    add('定位 Bot 原问题', '待答', [pending.id, question], destination,
+      { ...original, mandate: pending.id, record: 'mandate' }, pending.implement.assistantName)
+  } else if (['admissionPending', 'stopPending', 'canceling'].includes(task.status)) {
+    const attempt = task.status === 'admissionPending' ? task.rounds.find(value => value.requestId === dispatchRequestId)
+      : task.rounds.findLast(value => value.revision === scope.revision && value.stopRequested && !value.settledLocallyAt)
+    const request = attempt?.requestId
+    add(task.status === 'canceling' ? '核对原取消请求' : '定位原受理请求', '受理结果待核对', [task.id, request], destination,
+      { ...original, ...(request && { request }), ...(task.status === 'canceling' && { record: 'cancel' }) })
+  } else if (queue.length > 1) {
+    add('查看原交付任务', '多个队列记录待核对', [task.id, 'queue'], destination, original)
+  } else if (queue[0]) {
+    const queued = queue[0]
+    add('打开原队列项', queued.status === 'queued' ? '排队中' : '已受理', [queued.id, queued.status], '/jobs',
+      { queue: queued.id }, mandates.find(value => value.id === queued.ref.mandateId)?.implement.assistantName)
+  } else {
+    const request = task.acceptanceRequests?.find(value => value.frozenId === latest?.id && value.revision === scope.revision &&
+      value.specVersion === basis.adopted && value.state !== 'failed')
+    if (running) {
+      add('打开原 Bot 执行轮', '执行中', [running.id, running.job?.status], destination, { ...original, deliveryRound: running.id })
+    } else if (!team && latest && !receipt && request?.state === 'pending') {
+      add('核对原验收请求', '验收回执待核对', [latest.id, request.requestId], destination,
+        { ...original, frozen: latest.id, request: request.requestId })
+    } else if (!team && latest && !receipt && !task.blocked && !ctx.mandates.hasOccupyingMandate(task.id) &&
+        ['draft', 'review'].includes(task.status) && task.acceptanceBasis?.missing.length === 0 &&
+        (!task.acceptanceBasis.reviewRequired || task.acceptanceBasis.reviewClear)) {
+      add('打开冻结候选验收区', '待验收', [latest.id, request?.requestId], destination,
+        { ...original, frozen: latest.id, ...(request && { request: request.requestId }) })
+    } else {
+      add('打开原交付任务', '核对候选与缺项', [task.id, latest?.id], destination, { ...original, ...(latest && { frozen: latest.id }) },
+        undefined, receiptText || str(task.blocked) || undefined)
+    }
+  }
+  return { ...access, facts: { ...facts, basis: { ...basis, candidate: related },
+    delivery: state, comparisons: compare } }
+}
