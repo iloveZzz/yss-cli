@@ -1,11 +1,23 @@
 import { z } from 'zod'
 import { pilotDelivery, type PilotDeliveryAccess } from './progress-pilot-delivery.js'
 import { allowedSpec, fingerprint, localFacts, pilotPath, readLocalPilot, str } from './progress-pilot-local.js'
-import { pilotGenerator, type PilotGenerator } from './progress-pilot-model.js'
+import { PilotGenerationError, pilotGenerator, type PilotGenerator } from './progress-pilot-model.js'
 import { onlineTeam, teamFacts } from './progress-pilot-team.js'
 import { digest, opaqueId, WorkbenchError } from './protocol.js'
-import type {
-  PilotBasis, PilotEvidence, PilotFacts, PilotFinding, PilotPlan, PilotResult, PilotRoute, PilotRun, PilotSource,
+import {
+  PILOT_REASON_LABELS,
+  serializePilotOpenUi,
+  type PilotBasis,
+  type PilotEvidence,
+  type PilotFacts,
+  type PilotFinding,
+  type PilotModelMetrics,
+  type PilotPlan,
+  type PilotResult,
+  type PilotRoute,
+  type PilotRun,
+  type PilotSource,
+  type PilotViewBlock,
 } from './protocol/progress-pilot.js'
 import type { ModelRow } from './store.js'
 import { TeamDevice } from './team/device.js'
@@ -33,6 +45,8 @@ type Inflight = {
   hash: string; actor: string; scope: Scope; original: PilotBasis; basisKey: string;
   promise: Promise<void>; preview?: PilotPlan;
 }
+type FailedRecord = { message: string; hash: string; until: number; model?: PilotModelMetrics }
+
 const recordKind = 'personalSpecProgressAnalysis'
 const permissionError = () => new WorkbenchError('NOT_FOUND', '当前无法查阅该研判记录。', 404)
 const staleError = () => new WorkbenchError('CONFLICT', '依据已更新，请先核对当前轮次与采用版。', 409)
@@ -42,6 +56,96 @@ const stateLabels = { missing: '缺凭证', failed: '未通过', awaitingAccepta
 
 function generalFinding(text: string): StoredFinding {
   return { text, general: true, items: [], evidence: [] }
+}
+
+function sanitizePlan(plan: PilotPlan | undefined, projection: Projection, dropFollowUps: boolean): { plan: PilotPlan | undefined; redacted: boolean } {
+  if (!plan?.blocks?.length) return { plan, redacted: false }
+  const projectIds = new Set(projection.facts.projects.map(item => item.id))
+  const readableItems = readableItemIds(projection)
+  const linkIds = new Set(projection.facts.delivery.map(item => item.link?.id).filter((id): id is string => !!id))
+  const hasRestricted = projection.facts.items.some(item => item.state === 'restricted')
+  let redacted = false
+  const blocks: PilotViewBlock[] = []
+  for (const block of plan.blocks) {
+    if (block.type === 'FollowUpSuggestions') {
+      if (dropFollowUps || hasRestricted || redacted || projection.facts.state !== 'ready') {
+        redacted = redacted || dropFollowUps || hasRestricted
+        continue
+      }
+      blocks.push(block)
+      continue
+    }
+    if (block.type === 'SummaryCallout') {
+      const project = block.project && projectIds.has(block.project) ? block.project : undefined
+      if (block.project && !project) redacted = true
+      const acIds = block.acIds?.filter(id => readableItems.has(id))
+      if (block.acIds && acIds && acIds.length !== block.acIds.length) redacted = true
+      const compareIndex = block.compareIndex !== undefined && block.compareIndex < projection.facts.comparisons.length
+        ? block.compareIndex : undefined
+      if (block.compareIndex !== undefined && compareIndex === undefined) redacted = true
+      blocks.push({
+        type: 'SummaryCallout',
+        reason: block.reason,
+        ...(project ? { project } : {}),
+        ...(acIds?.length ? { acIds } : {}),
+        ...(compareIndex !== undefined ? { compareIndex } : {}),
+      })
+      continue
+    }
+    if (block.type === 'AcEvidenceMatrix') {
+      const project = block.project && projectIds.has(block.project) ? block.project : undefined
+      if (block.project && !project) redacted = true
+      const highlightAcIds = block.highlightAcIds?.filter(id => readableItems.has(id))
+      const expandAcIds = block.expandAcIds?.filter(id => readableItems.has(id))
+      if ((block.highlightAcIds && highlightAcIds && highlightAcIds.length !== block.highlightAcIds.length) ||
+          (block.expandAcIds && expandAcIds && expandAcIds.length !== block.expandAcIds.length)) redacted = true
+      blocks.push({
+        type: 'AcEvidenceMatrix',
+        ...(project ? { project } : {}),
+        ...(block.onlyBlocked !== undefined ? { onlyBlocked: block.onlyBlocked } : {}),
+        ...(highlightAcIds?.length ? { highlightAcIds } : {}),
+        ...(expandAcIds?.length ? { expandAcIds } : {}),
+      })
+      continue
+    }
+    if (block.type === 'RoundDiffPanel') {
+      const compareIndex = block.compareIndex !== undefined && block.compareIndex < projection.facts.comparisons.length
+        ? block.compareIndex : undefined
+      if (block.compareIndex !== undefined && compareIndex === undefined) redacted = true
+      blocks.push({
+        type: 'RoundDiffPanel',
+        ...(compareIndex !== undefined ? { compareIndex } : {}),
+        ...(block.onlyDiff !== undefined ? { onlyDiff: block.onlyDiff } : {}),
+      })
+      continue
+    }
+    if (block.type === 'EngineeringHandoff') {
+      const project = block.project && projectIds.has(block.project) ? block.project : undefined
+      if (block.project && !project) redacted = true
+      const projects = block.projects?.filter(id => projectIds.has(id))
+      if (block.projects && projects && projects.length !== block.projects.length) redacted = true
+      const focusLinkId = block.focusLinkId && linkIds.has(block.focusLinkId) ? block.focusLinkId : undefined
+      if (block.focusLinkId && !focusLinkId) redacted = true
+      blocks.push({
+        type: 'EngineeringHandoff',
+        ...(project ? { project } : {}),
+        ...(projects?.length ? { projects } : {}),
+        ...(focusLinkId ? { focusLinkId } : {}),
+      })
+    }
+  }
+  // If any block was redacted due to permission revocation, uniformly strip FollowUpSuggestions.
+  const finalBlocks = redacted ? blocks.filter(block => block.type !== 'FollowUpSuggestions') : blocks
+  if (!finalBlocks.length) return { plan: undefined, redacted: true }
+  return {
+    plan: {
+      ...plan,
+      ...(plan.project && !projectIds.has(plan.project) ? { project: undefined } : {}),
+      blocks: finalBlocks,
+      openui: serializePilotOpenUi(finalBlocks),
+    },
+    redacted,
+  }
 }
 
 function findings({ facts, observations }: Projection, plan: PilotPlan): StoredFinding[] {
@@ -55,7 +159,8 @@ function findings({ facts, observations }: Projection, plan: PilotPlan): StoredF
   })) : [{ ...generalFinding(plan.project ? '该工程没有可唯一归属的本轮验收项。请从原轮核对适用范围。'
     : '本轮没有可核对的验收项。'), ...(plan.project && { projects: [plan.project] }) }]
   if (plan.sections.includes('comparison')) {
-    const prior = facts.comparisons[0]
+    const compareBlock = plan.blocks?.find(block => block.type === 'RoundDiffPanel')
+    const prior = facts.comparisons[compareBlock?.compareIndex ?? 0] ?? facts.comparisons[0]
     if (!prior) results.unshift(generalFinding('尚无可核对的上一轮或候选。'))
     else if ([...facts.items, ...prior.items].some(item => item.state === 'restricted')) {
       results.unshift(generalFinding('对照有访问受限的验收项，差异待核对。'))
@@ -82,6 +187,17 @@ function findings({ facts, observations }: Projection, plan: PilotPlan): StoredF
     })
     results.unshift(...(actionable.length ? actionable : [generalFinding('当前范围暂无已核对的办理任务。')]))
   }
+  const summaryBlock = plan.blocks?.find(block => block.type === 'SummaryCallout')
+  if (summaryBlock) {
+    const focusLabel = summaryBlock.acIds?.length ? ' · ' + summaryBlock.acIds.join('、') : ''
+    results.unshift({
+      text: PILOT_REASON_LABELS[summaryBlock.reason] + focusLabel,
+      items: summaryBlock.acIds ?? [],
+      evidence: [],
+      ...(summaryBlock.project ? { projects: [summaryBlock.project] } : {}),
+      ...(!summaryBlock.acIds?.length ? { general: true as const } : {}),
+    })
+  }
   return results
 }
 
@@ -89,7 +205,12 @@ function readableItemIds(projection: Projection) {
   return new Set(projection.facts.items.filter(item => item.state !== 'restricted').map(item => item.id))
 }
 
-async function visibleResult(result: StoredResult, read: ReadOriginal, signal: AbortSignal): Promise<PilotResult> {
+async function visibleResult(
+  result: StoredResult,
+  read: ReadOriginal,
+  signal: AbortSignal,
+  options?: { historyReplay?: boolean },
+): Promise<PilotResult> {
   const original = await read(result.basis)
   const projects = new Set(original.facts.projects.map(item => item.id))
   const now = readableItemIds(original)
@@ -116,10 +237,16 @@ async function visibleResult(result: StoredResult, read: ReadOriginal, signal: A
     }
     visible.push({ ...finding, evidence: evidence.flatMap(proof => original.evidence.get(proof.id) ?? []) })
   }
-  const hidden = candidateHidden || visible.length !== result.findings.length
+  const findingsRedacted = candidateHidden || visible.length !== result.findings.length
+  const sanitized = options?.historyReplay
+    ? { plan: undefined, redacted: false }
+    : sanitizePlan(result.plan, original, findingsRedacted)
+  const hidden = findingsRedacted || sanitized.redacted
   return {
-    ...result, basis: { ...result.basis, candidate }, hidden,
-    ...(hidden && { question: undefined, plan: undefined }),
+    ...result,
+    basis: { ...result.basis, candidate },
+    hidden,
+    ...(hidden ? { question: undefined, plan: undefined } : { plan: sanitized.plan }),
     findings: visible,
   }
 }
@@ -129,7 +256,7 @@ export class ProgressPilot {
   private readonly generate: PilotGenerator
   private readonly controller = new AbortController()
   private readonly pending = new Map<string, Inflight>()
-  private readonly failed = new Map<string, { message: string; hash: string; until: number }>()
+  private readonly failed = new Map<string, FailedRecord>()
   private readonly reads = new Map<string, { revision: number; readAt: number; value: Awaited<ReturnType<typeof readLocalPilot>> }>()
   private readonly reading = new Map<string, { revision: number; value: ReturnType<typeof readLocalPilot> }>()
   private readonly localActor: string
@@ -284,7 +411,7 @@ export class ProgressPilot {
 
   private async original(scope: Scope, view: SessionView, signal: AbortSignal, basis: PilotBasis, actor: string) {
     if (scope.source === 'team' && (basis.source !== 'team' || basis.original !== scope.id)) throw permissionError()
-    const original = await this.project(scope, view, signal, basis)
+    const original = await this.project(scope, view, signal, basis, true)
     const authority = original.facts.basis
     if (original.actor !== actor || !authority || authority.source !== basis.source || authority.original !== basis.original ||
         authority.round !== basis.round || authority.target !== basis.target || authority.adopted !== basis.adopted) throw permissionError()
@@ -331,12 +458,29 @@ export class ProgressPilot {
       // Recheck access before the model sees the bounded UI prompt.
       const latest = await this.project(run.scope, view, signal, undefined, true)
       if (latest.actor !== run.actor || latest.facts.basisKey !== run.basisKey) throw staleError()
-      const generated = await this.generate({ question: input.question, facts: latest.facts, mode: input.mode, previous, signal,
-        preview: layout => { if (!previous && !signal.aborted) run.preview = layout } })
-      await this.original(run.scope, view, signal, run.original, run.actor)
+      const generated = await this.generate({
+        question: input.question,
+        facts: latest.facts,
+        mode: input.mode,
+        previous,
+        signal,
+        preview: layout => { if (!previous && !signal.aborted) run.preview = layout },
+        canContinueCorrection: async () => {
+          try {
+            const recheck = await this.project(run.scope, view, signal, undefined, true)
+            return recheck.actor === run.actor && recheck.facts.basisKey === run.basisKey
+          } catch {
+            return false
+          }
+        },
+      })
+      // Re-verify permissions at response arrival time; full revocation silently discards without error or history.
+      const verifiedOriginal = await this.original(run.scope, view, signal, run.original, run.actor)
+      const sanitized = sanitizePlan(generated.plan, verifiedOriginal, false)
+      const effectivePlan = sanitized.plan ?? { sections: generated.plan.sections, ...(generated.plan.boundary ? { boundary: true } : {}) }
       const result: StoredResult = {
         id: input.id, mode: input.mode, question: input.question, basis: run.original, basisKey: run.basisKey,
-        createdAt: new Date().toISOString(), findings: findings(projection, generated.plan), plan: generated.plan, model: generated.model,
+        createdAt: new Date().toISOString(), findings: findings(projection, effectivePlan), plan: effectivePlan, model: generated.model,
       }
       const stored: Stored = { specId: run.scope.id, source: run.scope.source, actor: run.actor, hash: run.hash, result }
       // The late result keeps its original basis. History and every subsequent read apply current permissions.
@@ -344,11 +488,21 @@ export class ProgressPilot {
       this.ctx.assertActive()
       if (!this.stored(key)) this.ctx.store.saveExtension(recordKind, key, stored)
     } catch (cause) {
-      if (!signal.aborted) this.failed.set(key, {
-        hash: run.hash, until: Date.now() + 30 * 60_000,
-        message: cause instanceof WorkbenchError && ['UNVERIFIED_LAYOUT', 'CONFLICT'].includes(cause.code)
-          ? cause.message : '本次研判未完成。请核对模型连接或权限，当前事实仍可查看。',
-      })
+      // Full permission revocation discards silently without surfacing a stale failure banner.
+      if (cause instanceof WorkbenchError && [403, 404].includes(cause.status)) {
+        this.failed.delete(key)
+        return
+      }
+      if (!signal.aborted) {
+        const metrics = cause instanceof PilotGenerationError ? cause.metrics : undefined
+        this.failed.set(key, {
+          hash: run.hash,
+          until: Date.now() + 30 * 60_000,
+          message: cause instanceof WorkbenchError && ['UNVERIFIED_LAYOUT', 'CONFLICT'].includes(cause.code)
+            ? cause.message : '本次研判未完成。请核对模型连接或权限，当前事实仍可查看。',
+          ...(metrics ? { model: metrics } : {}),
+        })
+      }
       for (const [id, record] of this.failed) {
         if (record.until <= Date.now() || this.failed.size > 64) this.failed.delete(id)
       }
@@ -372,7 +526,7 @@ export class ProgressPilot {
         ...(current.facts.basisKey === pending.basisKey && { preview: pending.preview }) }
     }
     const failure = this.failed.get(key)
-    if (failure) return { state: 'failed', message: failure.message }
+    if (failure) return { state: 'failed', message: failure.message, ...(failure.model ? { model: failure.model } : {}) }
     throw permissionError()
   }
 
@@ -384,7 +538,7 @@ export class ProgressPilot {
     const read = this.originalReader(scope, view, signal, current.actor)
     const items: PilotResult[] = []
     for (const record of records) {
-      try { items.push(await visibleResult(record.result, read, signal)) }
+      try { items.push(await visibleResult(record.result, read, signal, { historyReplay: true })) }
       catch (cause) {
         if (!(cause instanceof WorkbenchError && cause.status === 404)) throw cause
       }
@@ -400,7 +554,7 @@ export class ProgressPilot {
     if (record) {
       const read = this.originalReader(scope, view, signal, current.actor)
       const original = await read(record.result.basis)
-      const visible = await visibleResult(record.result, read, signal)
+      const visible = await visibleResult(record.result, read, signal, { historyReplay: true })
       if (record.result.basisKey !== input.basisKey ||
           !visible.findings.some(finding => finding.evidence.some(proof => proof.link?.id === input.link))) throw permissionError()
       const route = original.links.get(input.link)

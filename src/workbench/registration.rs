@@ -393,7 +393,7 @@ pub fn register(
 }
 
 pub(super) fn request_digest(root_path: &str, source_path: &str) -> Result<String> {
-    super::api::job_fingerprint(
+    super::jobs::job_fingerprint(
         "/api/register",
         &serde_json::json!([root_path, source_path]),
     )

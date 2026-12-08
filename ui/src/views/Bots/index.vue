@@ -15,7 +15,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
-import { ApiError, errorMessage, expired } from '@/services/workbench'
+import { ApiError, dshWorkbenchView, errorMessage, expired } from '@/services/workbench'
 import { agentHostLabels, type PiModel } from '@/services/workbench-platform'
 import {
   assistantLabel, botProfiles, defaultBotHost, dismissBotAttention, getBotArchiveImpact,
@@ -853,6 +853,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
         v-model:filters="overviewFilters" v-model:triage-open="triageOpen"
         :items="overviewItems"
         :triage-only="overviewSnapshot?.triageOnly ?? []"
+        :restart-paused-watchers="overviewSnapshot?.restartPausedWatchers"
+        :pending-proposals="overviewSnapshot?.pendingProposals"
+        :read-only="dshWorkbenchView"
         :total-attention="overviewTotalAttention"
         :bots="overviewSnapshot?.bots ?? []"
         :projects="overviewSnapshot?.projects ?? []"

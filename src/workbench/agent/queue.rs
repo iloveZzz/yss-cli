@@ -1,7 +1,6 @@
 use super::*;
 use crate::workbench::{
-    api::job_fingerprint,
-    jobs::{DELETED_REQUEST, job_by_request},
+    jobs::{DELETED_REQUEST, job_by_request, job_fingerprint},
     progress::{load_goal_canceled, load_goal_version},
 };
 
@@ -259,7 +258,6 @@ pub(in crate::workbench) fn put(
 ) -> Result<Queue> {
     let _gate = gate()?;
     let mut store = lock_store(&manager.store)?;
-    super::super::server::desktop::check_admission(manager)?;
     let run = load(&mut store, id)?;
     ensure_queueable(&run)?;
     let mut queue = current(&mut store, &run)?;
@@ -456,7 +454,6 @@ fn dispatch(manager: &Arc<JobManager>, id: &str, user: Option<Resume>) -> Result
     let _gate = gate()?;
     let (mut queue, request) = {
         let mut store = lock_store(&manager.store)?;
-        super::super::server::desktop::check_admission(manager)?;
         let run = load(&mut store, id)?;
         let mut queue = current(&mut store, &run)?;
         if let Some(user) = &user {
@@ -604,7 +601,6 @@ pub(in crate::workbench) fn desktop_pending(store: &mut Store) -> Result<usize> 
 pub(in crate::workbench) fn desktop_pause(manager: &JobManager) -> Result<usize> {
     let _gate = gate()?;
     let mut store = lock_store(&manager.store)?;
-    super::super::server::desktop::check_admission(manager)?;
     let mut queues = store.records::<Queue>(KIND)?;
     if queues
         .iter()

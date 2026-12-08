@@ -1609,8 +1609,6 @@ fn complete_binding(
     )
 }
 
-pub(super) use adopted::document as adopted_document;
-
 fn resume(
     store: &Arc<Mutex<Store>>,
     binding: &mut Binding,

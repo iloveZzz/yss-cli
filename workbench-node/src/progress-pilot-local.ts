@@ -93,11 +93,11 @@ export function localFacts(workbench: Workbench, id: string, spec: ModelRow, rea
     || (selected.source === 'issue' && !localIssueRound(workbench, id, { round: selected.round }).summary))) return base
 
   if (!selected && currentBasis) {
-    const link = { id: 'origin', label: '打开原工单轮次' }
+    const link = { id: 'origin', label: '打开原工单入口' }
     links.set(link.id, { path: pilotPath('local', id), query: { tab: 'lifecycle', round: issueRound } })
     return { ...base, facts: {
       basis: currentBasis, state: 'unknown', original: link,
-      problem: '主工单轮次有本机留存。当前远端目标、候选与权限需在原工单入口核对。',
+      problem: '当前记录由主工单承接，本试点暂不支持发起研判，请从原工单入口查阅。',
     } }
   }
   if (!goal.goalVersion) return { ...base, facts: { state: 'unopened' } }

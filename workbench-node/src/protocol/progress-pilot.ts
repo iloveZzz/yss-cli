@@ -1,3 +1,7 @@
+import type { PilotViewBlock } from './progress-pilot-openui.js'
+
+export * from './progress-pilot-openui.js'
+
 export type PilotSource = 'local' | 'team'
 export type PilotMode = 'vue' | 'openui' | 'a2ui'
 export type PilotSection = 'matrix' | 'comparison' | 'engineering'
@@ -27,14 +31,33 @@ export type PilotFacts = {
   comparisons: PilotCompare[]; comparisonProblem?: string; original?: PilotLink;
   generation: boolean;
 }
-export type PilotPlan = { sections: PilotSection[]; project?: string; boundary?: boolean }
+export type PilotPlan = {
+  sections: PilotSection[];
+  project?: string;
+  boundary?: boolean;
+  blocks?: PilotViewBlock[];
+  openui?: string;
+}
 export type PilotFinding = { text: string; items: string[]; evidence: PilotEvidence[] }
+export type PilotModelMetrics = {
+  provider: string;
+  id: string;
+  tokens: number | null;
+  outputTokens: number | null;
+  outputTokensReason?: string;
+  characters: number;
+  durationMs: number;
+  firstReadableMs?: number | null;
+  attempts?: number;
+  selfCorrected?: boolean;
+  fallback?: boolean;
+}
 export type PilotResult = {
   id: string; basis: PilotBasis; basisKey: string; mode: PilotMode; createdAt: string; question?: string;
   findings: PilotFinding[]; hidden?: boolean; plan?: PilotPlan;
-  model?: { provider: string; id: string; tokens: number | null; outputTokens?: number | null; characters: number; durationMs: number };
+  model?: PilotModelMetrics;
 }
 export type PilotRun =
   | { state: 'pending'; basisKey: string; preview?: PilotPlan }
-  | { state: 'failed'; message: string }
+  | { state: 'failed'; message: string; model?: PilotModelMetrics }
   | { state: 'complete'; result: PilotResult };

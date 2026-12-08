@@ -7,7 +7,6 @@ pub(in crate::workbench) mod providers;
 pub(in crate::workbench) mod repositories;
 
 pub(super) use repositories::SourceCache;
-pub(super) use repositories::{discover, save};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "lowercase")]

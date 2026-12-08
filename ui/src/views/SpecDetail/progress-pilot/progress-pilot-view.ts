@@ -14,12 +14,22 @@ export type PilotViewAction =
   | { kind: 'open'; id: string }
   | { kind: 'project'; id: string }
   | { kind: 'evidence'; id: string }
+  | { kind: 'focus_ac'; id: string }
+  | { kind: 'compare'; index: number }
+  | { kind: 'toggle_diff'; value: boolean }
+  | { kind: 'suggestion'; text: string }
 
 export interface PilotView {
   facts: Readonly<Ref<PilotFacts | undefined>>;
   project: Readonly<Ref<string>>;
   blocked: Readonly<Ref<boolean>>;
   expanded: Readonly<Ref<Set<string>>>;
+  compareIndex: Readonly<Ref<number>>;
+  onlyDiff: Readonly<Ref<boolean>>;
+  highlightAcIds: Readonly<Ref<Set<string>>>;
+  focusLinkId: Readonly<Ref<string>>;
+  prioritizedProjects: Readonly<Ref<string[]>>;
+  allowSuggestions: Readonly<Ref<boolean>>;
   action: (action: PilotViewAction) => void;
 }
 export const pilotView: InjectionKey<PilotView> = Symbol('spec progress')

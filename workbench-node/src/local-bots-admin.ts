@@ -3,6 +3,13 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { pinProjectCheckout } from './bot-delivery-worktree.js'
+import {
+  assertNoMemorySecrets,
+  computeMemoryBudget,
+  type BotMemoryFactsService,
+  type MemoryBudgetSnapshot,
+  type MemoryJournalEntry,
+} from './bot-memory-facts.js'
 import { isProtectedFileName, probeDsh } from './dsh-acp.js'
 import { recordedJob, terminalJobStatus } from './history.js'
 import type { LocalBots } from './local-bots.js'
@@ -75,7 +82,11 @@ const optionsChangeSchema = z.discriminatedUnion('action', [
     revision: z.int().nonnegative(),
     id: z.string().min(1).max(128),
     text: z.string().min(1).max(600),
+    topic: z.string().trim().min(1).max(64).optional(),
+    pinned: z.boolean().optional(),
   }).strict(),
+  z.object({ action: z.literal('archiveMemory'), revision: z.int().nonnegative(), id: z.string().min(1).max(128) }).strict(),
+  z.object({ action: z.literal('undoMemory'), revision: z.int().nonnegative() }).strict(),
   z.object({ action: z.literal('forgetMemory'), revision: z.int().nonnegative(), id: z.string().min(1).max(128) }).strict(),
   z.object({
     action: z.literal('permission'),
@@ -279,6 +290,7 @@ export function validateBotMemoryText(raw: string): string {
   if (!text || [...text].length > MAX_MEMORY_TEXT_CHARS) {
     throw new WorkbenchError('INVALID_INPUT', '记忆内容不能为空且不超过 500 字。')
   }
+  assertNoMemorySecrets('personal-memory', text)
   const lower = text.toLowerCase()
   if (
     text.split(/\r?\n/).length > 4
@@ -594,8 +606,18 @@ function listTopDirectories(rootPath: string): string[] {
  */
 export class LocalBotsAdmin {
   private readonly busyConversations = new Set<string>()
+  private memoryFacts?: BotMemoryFactsService
+  private onLifecycleEvent?: (event: { kind: 'assistant_archived' | 'assistant_deleted' | 'conversation_archived', id: string }) => void
 
   constructor(private readonly workbench: Workbench, private readonly bots: LocalBots) {}
+
+  setMemoryFacts(service: BotMemoryFactsService): void {
+    this.memoryFacts = service
+  }
+
+  setLifecycleEventHook(cb: (event: { kind: 'assistant_archived' | 'assistant_deleted' | 'conversation_archived', id: string }) => void): void {
+    this.onLifecycleEvent = cb
+  }
 
   runWithConversationLock<T>(conversationId: string, fn: () => Promise<T>): Promise<T> {
     if (this.busyConversations.has(conversationId)) {
@@ -801,6 +823,7 @@ export class LocalBotsAdmin {
             }
           }
           catalog.assistants[aIdx] = { ...catalog.assistants[aIdx], archived }
+          if (archived) this.onLifecycleEvent?.({ kind: 'assistant_archived', id })
         } else {
           const cIdx = catalog.channels.findIndex(c => c.id === id)
           if (cIdx >= 0) {
@@ -824,6 +847,7 @@ export class LocalBotsAdmin {
                 version: (typeof conv.version === 'number' ? conv.version : 0) + 1,
               },
             })
+            if (archived) this.onLifecycleEvent?.({ kind: 'conversation_archived', id })
           }
         }
         break
@@ -848,6 +872,7 @@ export class LocalBotsAdmin {
           records.push({ kind: 'botConversationSession', id: cid, payload: null })
         }
         records.push({ kind: BOT_OPTIONS_KIND, id, payload: null })
+        this.onLifecycleEvent?.({ kind: 'assistant_deleted', id })
         break
       }
 
@@ -1366,6 +1391,13 @@ export class LocalBotsAdmin {
     }
 
     const extraRecords: Array<{ kind: string, id: string, payload: ModelRow }> = []
+    const beforeMemories = structuredClone(options.memories)
+    let memoryMutated = false
+    let memoryAction: MemoryJournalEntry['action'] = 'edit'
+    let memorySummary = ''
+    let memoryUndoneEntryId: string | null = null
+    let requireNewChatHint = false
+    let downgradedToTopicRecall = false
 
     switch (change.action) {
       case 'memoryEnabled':
@@ -1373,14 +1405,22 @@ export class LocalBotsAdmin {
         break
       case 'saveMemory': {
         const text = validateBotMemoryText(change.text)
+        const topic = change.topic?.trim() || '默认'
+        const pinned = change.pinned !== false
         const now = new Date().toISOString()
         const existingIdx = options.memories.findIndex(m => m.id === change.id && m.state === 'saved')
         if (existingIdx >= 0) {
           options.memories[existingIdx] = {
             ...options.memories[existingIdx],
             text,
+            topic: change.topic?.trim() || (typeof options.memories[existingIdx]!.topic === 'string' ? options.memories[existingIdx]!.topic : '默认'),
+            pinned: change.pinned !== undefined ? change.pinned : (options.memories[existingIdx]!.pinned !== false),
+            archived: false,
             updatedAt: now,
           }
+          memoryAction = 'edit'
+          memorySummary = `编辑个人记忆（${topic}）`
+          requireNewChatHint = true
         } else {
           if (
             change.id.length > 64
@@ -1393,16 +1433,35 @@ export class LocalBotsAdmin {
           options.memories.push({
             id: change.id,
             text,
+            topic,
+            pinned,
+            archived: false,
             state: 'saved',
             conversationId: null,
             roundId: null,
             updatedAt: now,
           })
+          memoryAction = 'create'
+          memorySummary = `新增个人记忆（${topic}）`
         }
+        const residentTexts = options.memories
+          .filter(m => m.state === 'saved' && m.pinned !== false && m.archived !== true && typeof m.text === 'string')
+          .map(m => String(m.text))
+        const budget = computeMemoryBudget(residentTexts)
+        if (budget.exceeded && pinned) {
+          throw new WorkbenchError(
+            'CONFLICT',
+            `个人记忆常驻注入已超出体积上限（${budget.residentLines}/${budget.maxLines} 行，${budget.residentBytes}/${budget.maxBytes} 字节），请先归档精简或设为专题按需召回。`,
+            409,
+          )
+        }
+        memoryMutated = true
         break
       }
       case 'confirmMemory': {
         const text = validateBotMemoryText(change.text)
+        const topic = change.topic?.trim() || '默认'
+        const pinned = change.pinned !== false
         const candidateIdx = options.memories.findIndex(m => m.id === change.id && m.state === 'candidate')
         if (candidateIdx < 0) {
           throw new WorkbenchError('CONFLICT', '该候选已处理，请重新核对。', 409)
@@ -1410,9 +1469,64 @@ export class LocalBotsAdmin {
         options.memories[candidateIdx] = {
           ...options.memories[candidateIdx],
           text,
+          topic,
+          pinned,
+          archived: false,
           state: 'saved',
           updatedAt: new Date().toISOString(),
         }
+        const residentTexts = options.memories
+          .filter(m => m.state === 'saved' && m.pinned !== false && m.archived !== true && typeof m.text === 'string')
+          .map(m => String(m.text))
+        const budget = computeMemoryBudget(residentTexts)
+        if (budget.exceeded && pinned) {
+          throw new WorkbenchError(
+            'CONFLICT',
+            `个人记忆常驻注入已超出体积上限（${budget.residentLines}/${budget.maxLines} 行，${budget.residentBytes}/${budget.maxBytes} 字节），请先归档精简或取消常驻。`,
+            409,
+          )
+        }
+        memoryAction = 'confirm'
+        memorySummary = `确认候选个人记忆（${topic}）`
+        memoryMutated = true
+        break
+      }
+      case 'archiveMemory': {
+        const target = options.memories.find(m => m.id === change.id && m.state === 'saved')
+        if (!target) throw new WorkbenchError('NOT_FOUND', '未找到可归档的已确认记忆。', 404)
+        target.archived = true
+        target.pinned = false
+        target.updatedAt = new Date().toISOString()
+        memoryAction = 'archive'
+        memorySummary = '归档个人记忆'
+        requireNewChatHint = true
+        memoryMutated = true
+        break
+      }
+      case 'undoMemory': {
+        if (!this.memoryFacts) {
+          throw new WorkbenchError('UNAVAILABLE', '记忆变更流水服务尚未就绪。', 503)
+        }
+        const latest = this.memoryFacts.findLatestUndoableJournal('personal', id)
+        if (!latest || !Array.isArray(latest.beforeSnapshot)) {
+          throw new WorkbenchError('CONFLICT', '当前助手没有可回滚的记忆变更流水。', 409)
+        }
+        let restored = structuredClone(latest.beforeSnapshot) as Array<Record<string, unknown>>
+        const budget = computeMemoryBudget(
+          restored
+            .filter(m => m.state === 'saved' && m.pinned !== false && m.archived !== true && typeof m.text === 'string')
+            .map(m => String(m.text)),
+        )
+        if (budget.exceeded) {
+          downgradedToTopicRecall = true
+          restored = restored.map(m => (m.state === 'saved' && m.archived !== true ? { ...m, pinned: false } : m))
+        }
+        options.memories = restored
+        memoryAction = 'undo'
+        memorySummary = `LIFO 回滚至修订 ${latest.revision} 之前快照${downgradedToTopicRecall ? '（超预算条目已降级为专题召回）' : ''}`
+        memoryUndoneEntryId = latest.id
+        requireNewChatHint = true
+        memoryMutated = true
         break
       }
       case 'forgetMemory': {
@@ -1424,6 +1538,10 @@ export class LocalBotsAdmin {
         } else {
           options.memories = options.memories.filter(m => m.id !== change.id)
         }
+        memoryAction = 'delete'
+        memorySummary = '遗忘/删除个人记忆'
+        requireNewChatHint = true
+        memoryMutated = true
         break
       }
       case 'permission':
@@ -1480,6 +1598,27 @@ export class LocalBotsAdmin {
         { kind: BOT_OPTIONS_KIND, id, payload: options },
       ],
     })
-    return options
+    if (memoryMutated && this.memoryFacts) {
+      this.memoryFacts.recordJournal({
+        scope: 'personal',
+        ownerId: id,
+        revision: options.revision,
+        action: memoryAction,
+        summary: memorySummary,
+        ...(memoryUndoneEntryId ? { undoneEntryId: memoryUndoneEntryId } : {}),
+        beforeSnapshot: beforeMemories,
+        afterSnapshot: structuredClone(options.memories),
+      })
+    }
+    const residentTexts = options.memories
+      .filter(m => m.state === 'saved' && m.pinned !== false && m.archived !== true && typeof m.text === 'string')
+      .map(m => String(m.text))
+    const memoryBudget: MemoryBudgetSnapshot = computeMemoryBudget(residentTexts)
+    return {
+      ...options,
+      memoryBudget,
+      ...(requireNewChatHint ? { requireNewChatHint: true, newChatHintMessage: '若当前单聊使用宿主原生续接，建议新建单聊以使更新后的记忆设置干净生效（FR-19）。' } : {}),
+      ...(downgradedToTopicRecall ? { downgradedToTopicRecall: true } : {}),
+    } as StoredOptions
   }
 }

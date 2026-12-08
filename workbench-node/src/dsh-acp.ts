@@ -312,6 +312,8 @@ export interface DshPromptResult {
   thinkingLevel: string | null
   stderrTail: string
   tokensUsed?: number | null
+  outputTokens?: number | null
+  outputTokensReason?: string
 }
 
 /** Bounded tail ring buffer retaining at most 100 lines / 64 KiB of subprocess stderr. */
@@ -1385,6 +1387,7 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
 
   let fullText = ''
   let latestUsageTokens: number | null = null
+  let latestOutputTokens: number | null = null
   const activeTools = new Map<string, { title?: string, kind?: string }>()
   let itemSeq = 0
   let currentReasoning: { id: string, text: string, startedAt: number } | null = null
@@ -1518,6 +1521,14 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
       if (kind === 'usage_update') {
         const used = typeof update.used === 'number' ? update.used : null
         const size = typeof update.size === 'number' ? update.size : null
+        const nestedUsage = update.usage && typeof update.usage === 'object' && !Array.isArray(update.usage)
+          ? (update.usage as Record<string, unknown>)
+          : null
+        const outputCandidate = update.outputTokens ?? update.output_tokens ?? update.output
+          ?? nestedUsage?.outputTokens ?? nestedUsage?.output_tokens ?? nestedUsage?.output
+        if (typeof outputCandidate === 'number' && Number.isFinite(outputCandidate) && outputCandidate >= 0) {
+          latestOutputTokens = Math.round(outputCandidate)
+        }
         if (used !== null && Number.isFinite(used)) {
           latestUsageTokens = used
         }
@@ -1624,6 +1635,17 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
       })
     }
 
+    const promptUsage = promptResult.usage && typeof promptResult.usage === 'object' && !Array.isArray(promptResult.usage)
+      ? (promptResult.usage as Record<string, unknown>)
+      : null
+    const promptOutputCandidate = promptUsage?.outputTokens ?? promptUsage?.output_tokens ?? promptUsage?.output
+      ?? promptResult.outputTokens ?? promptResult.output_tokens
+    if (typeof promptOutputCandidate === 'number' && Number.isFinite(promptOutputCandidate) && promptOutputCandidate >= 0) {
+      latestOutputTokens = Math.round(promptOutputCandidate)
+    }
+    const outputTokensReason = latestOutputTokens === null
+      ? 'DSH ACP 未返回独立输出 token 计数（仅上报上下文用量）'
+      : undefined
     await conn.sendRpc('session/close', { sessionId }, 2_000).catch(() => {})
     return {
       sessionId,
@@ -1633,6 +1655,8 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
       thinkingLevel: actualThinking,
       stderrTail: conn.stderrTail(),
       tokensUsed: latestUsageTokens,
+      outputTokens: latestOutputTokens,
+      ...(outputTokensReason ? { outputTokensReason } : {}),
     }
   } catch (error) {
     const tail = conn.stderrTail()

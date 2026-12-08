@@ -57,7 +57,8 @@ export interface BotDirectoryScope {
   mode: BotFolderMode; directories: Record<string, unknown>; unavailable: string[]; reason: string | null
 }
 export interface BotMemory {
-  id: string; text: string; state: 'candidate' | 'saved' | 'ignored'; conversationId: string | null; roundId: string | null; updatedAt: string
+  id: string; text: string; topic?: string; pinned?: boolean; archived?: boolean
+  state: 'candidate' | 'saved' | 'ignored'; conversationId: string | null; roundId: string | null; updatedAt: string
 }
 export interface BotSkillChoice { fingerprint: string; enabled: boolean }
 export interface BotSkill extends BotSkillChoice {
@@ -71,7 +72,9 @@ export interface BotOptions {
 export interface BotConfiguration { options: BotOptions; scope: BotDirectoryScope; directories: string[]; skills: BotSkill[] }
 export type BotOptionsChange =
   | { action: 'memoryEnabled'; enabled: boolean }
-  | { action: 'saveMemory' | 'confirmMemory'; id: string; text: string }
+  | { action: 'saveMemory' | 'confirmMemory'; id: string; text: string; topic?: string; pinned?: boolean }
+  | { action: 'archiveMemory'; id: string }
+  | { action: 'undoMemory' }
   | { action: 'forgetMemory'; id: string }
   | { action: 'permission'; permission: BotPermission }
   | { action: 'folders'; projectId: string; mode: BotFolderMode; directories: string[] }
@@ -231,6 +234,16 @@ export type BotOverviewTarget =
     teamStepId?: string
   }
 
+export interface BotOverviewInlineProposal {
+  kind: 'solo_readonly_question' | 'l1_draft' | 'candidate_memory' | 'candidate_project_fact'
+  targetId: string
+  revision: number
+  questionId?: string
+  prompt?: string
+  assistantId?: string
+  projectId?: string
+}
+
 export interface BotOverviewItem {
   id: string
   section: BotOverviewSection
@@ -256,6 +269,9 @@ export interface BotOverviewItem {
   triage: BotOverviewTriageSummary | null
   localOnly?: boolean
   teamSync?: { status: 'online' | 'cached'; readAt: string }
+  inlineProposal?: BotOverviewInlineProposal | null
+  unconsumedQueuedCount?: number
+  disagreementBadge?: string | null
 }
 
 export interface BotOverviewSnapshot {
@@ -264,8 +280,282 @@ export interface BotOverviewSnapshot {
   attentionCount: number
   items: BotOverviewItem[]
   triageOnly: BotOverviewTriageOnlyItem[]
+  restartPausedWatchers?: {
+    count: number
+    items: Array<{
+      id: string
+      kind: string
+      title: string
+      projectId: string | null
+      conversationId: string | null
+      expiresAt: string
+    }>
+  }
+  pendingProposals?: {
+    memories: Array<{
+      assistantId: string
+      assistantName: string
+      memoryId: string
+      text: string
+      topic: string
+      revision: number
+      updatedAt: string
+    }>
+    projectFacts: Array<{
+      projectId: string
+      projectName: string
+      factId: string
+      text: string
+      topic: string
+      revision: number
+      updatedAt: string
+    }>
+  }
   bots: Array<{ id: string; name: string; title: string; profile: string }>
   projects: Array<{ id: string; name: string }>
 }
 
 export const getBotOverview = (signal?: AbortSignal) => apiRequest<BotOverviewSnapshot>('/api/bots/overview', { signal })
+
+// === Wave 3 Closure & Iteration Enhancements (FR-01 ~ FR-07) ===
+
+export interface L1DraftItem {
+  id: string
+  revision: number
+  projectId: string
+  specId: string
+  deliveryId: string | null
+  sourceKind: 'mr_triage' | 'team_return' | 'team_goal_drift'
+  sourceId: string
+  sourceRevision: string
+  targetSpecDigest: string
+  draftAction: 'fix_in_spec' | 'rebind_resume' | 'new_delivery'
+  status: 'pendingReview' | 'converted' | 'dismissed' | 'stale'
+  staleReason: string | null
+  title: string
+  goalSummary: string
+  affectedAcceptanceIds: string[]
+  adoptedSpecClauses: string[]
+  untrustedExternalExcerpts: string[]
+  suggestedAllowedPaths: string[]
+  recommendedBudget: { maxRounds: number; maxActiveDurationMinutes: number }
+  preAnalysis: { ranAt: string; mode: string; host: string | null; rootCauseSummary: string; suggestedFiles: string[] } | null
+  convertedMandateId: string | null
+  updatedAt: string
+}
+
+export interface CoordinatorChildItem {
+  projectId: string
+  dependsOn: string[]
+  deliveryId: string | null
+  activeMandateId?: string | null
+  status: string
+  frozenOid: string | null
+  usedRounds: number
+  budget: { maxRounds: number; maxActiveDurationMs: number }
+  suspendedReason: string | null
+  mixedModeNotice: string | null
+  teamUpstreamStaleWarning: string | null
+}
+
+export interface CoordinatorMandateItem {
+  id: string
+  version: number
+  specId: string
+  specDigest: string
+  status: string
+  suspendedReason: string | null
+  globalBudget: { maxTotalRounds: number; maxTotalActiveDurationMs: number }
+  usedTotalRounds: number
+  usedTotalActiveDurationMs: number
+  children: CoordinatorChildItem[]
+  updatedAt: string
+}
+
+export interface BaselineMetricsSnapshot {
+  generatedAt: string
+  windowDays: number | null
+  projectId: string | null
+  mandates: {
+    total: number
+    completed: number
+    runningOrQueued: number
+    suspended: number
+    revoked: number
+    circuitBroken: number
+    failureReasons: Array<{ reason: string; count: number }>
+    avgHumanInterventions: number | null
+    interventionBasis: string
+    sampleStatus: 'ready' | 'empty'
+    emptyNotice: string | null
+  }
+  l1Drafts: { total: number; pendingReview: number; converted: number; dismissed: number; stale: number; adoptionRate: number | null }
+  coordinatorMandates: { total: number; active: number; completed: number; suspended: number; revoked: number }
+  cognitiveReviews: { total: number; advisorCount: number; committeeCount: number; convergedCount: number; splitVerdictCount: number; partialFailedCount: number; findingsTotal: number }
+  l1ShadowGate: { readyForReview: boolean; reason: string }
+}
+
+export interface BotWatcherItem {
+  id: string
+  revision: number
+  kind: 'mr_watcher' | 'team_watcher' | 'conversation_heartbeat'
+  status: 'active' | 'alerted' | 'paused' | 'expired' | 'closed'
+  projectId: string | null
+  deliveryId: string | null
+  conversationId: string | null
+  title: string
+  prompt: string
+  intervalMinutes: number
+  maxChecks: number
+  checksUsed: number
+  expiresAt: string
+  lastChangeSummary: string | null
+  lastError: string | null
+  pauseReason: 'manual' | 'restart_paused' | null
+  updatedAt: string
+}
+
+export interface BotQueuedNoteItem {
+  id: string
+  revision: number
+  targetKind: 'mandate' | 'conversation'
+  targetId: string
+  status: 'queued' | 'consumed' | 'readyToSend' | 'unconsumed_retained' | 'withdrawn'
+  content: string
+  autoContinueReadOnly: boolean
+  retainedReason: string | null
+  updatedAt: string
+}
+
+export interface CognitiveReviewItem {
+  id: string
+  mode: 'advisor' | 'committee'
+  targetKind: 'spec' | 'l1_draft' | 'frozen_candidate'
+  targetId: string
+  projectId: string | null
+  status: 'blindReview' | 'debateR1' | 'debateR2' | 'converged' | 'splitVerdict' | 'partialFailed'
+  degradedHomogeneous: boolean
+  degradedWarning: string | null
+  rounds: Array<{ roundNo: number; stage: string; outputs: Array<{ reviewerId: string; host: string; modelLabel: string; perspective: string; verdict: string; summary: string }> }>
+  consensus: Array<{ severity: string; title: string; evidence: string; suggestion: string }>
+  disagreements: Array<{ topic: string; sideA: { verdict: string; summary: string; evidence: string }; sideB: { verdict: string; summary: string; evidence: string } }>
+  failureReason: string | null
+  updatedAt: string
+}
+
+export interface ProjectFactItem {
+  id: string
+  projectId: string
+  topic: string
+  text: string
+  state: 'candidate' | 'saved' | 'ignored'
+  pinned: boolean
+  archived: boolean
+  updatedAt: string
+}
+
+export interface ProjectFactsResponse {
+  doc: { projectId: string; revision: number; facts: ProjectFactItem[]; updatedAt: string }
+  budget: { residentLines: number; residentBytes: number; maxLines: number; maxBytes: number; warning: boolean; exceeded: boolean }
+  journal: Array<{ id: string; revision: number; action: string; summary: string; createdAt: string }>
+}
+
+export interface BotSearchHit {
+  id: string
+  type: 'conversation_round' | 'delivery_summary' | 'personal_memory' | 'project_fact'
+  title: string
+  snippet: string
+  projectId: string | null
+  assistantId: string | null
+  conversationId: string | null
+  deliveryId: string | null
+  specId: string | null
+  roundId: string | null
+  updatedAt: string
+}
+
+export const listL1Drafts = (includeStale = true, signal?: AbortSignal) =>
+  apiRequest<{ items: L1DraftItem[] }>(`/api/l1-drafts?includeStale=${includeStale ? '1' : '0'}`, { signal })
+export const runL1PreAnalysis = (id: string) =>
+  apiRequest<L1DraftItem>(`/api/l1-drafts/${encodeURIComponent(id)}/pre-analysis`, { body: {} })
+export const updateL1Draft = (id: string, body: Record<string, unknown>) =>
+  apiRequest<L1DraftItem>(`/api/l1-drafts/${encodeURIComponent(id)}`, { method: 'PATCH', body })
+export const dismissL1Draft = (id: string) =>
+  apiRequest<L1DraftItem>(`/api/l1-drafts/${encodeURIComponent(id)}/dismiss`, { body: {} })
+export const convertL1Draft = (id: string, body: Record<string, unknown>) =>
+  apiRequest<L1DraftItem>(`/api/l1-drafts/${encodeURIComponent(id)}/convert`, { body })
+
+export const listCoordinatorMandates = (signal?: AbortSignal) =>
+  apiRequest<{ items: CoordinatorMandateItem[] }>('/api/coordinator-mandates', { signal })
+export const dispatchCoordinatorMandate = (id: string) =>
+  apiRequest<{ mandate: CoordinatorMandateItem }>(`/api/coordinator-mandates/${encodeURIComponent(id)}/dispatch`, { body: {} })
+export const resumeCoordinatorChild = (id: string, projectId: string) =>
+  apiRequest<CoordinatorMandateItem>(`/api/coordinator-mandates/${encodeURIComponent(id)}/children/${encodeURIComponent(projectId)}/resume`, { body: {} })
+export const resolveCoordinatorUpstream = (id: string, body: { projectId: string; action: 'rerun' | 'waive'; reason?: string }) =>
+  apiRequest<CoordinatorMandateItem>(`/api/coordinator-mandates/${encodeURIComponent(id)}/resolve-upstream`, { body })
+export const revokeCoordinatorMandate = (id: string, body: { projectId?: string; reason?: string } = {}) =>
+  apiRequest<{ mandate: CoordinatorMandateItem; stalledNotice: string | null }>(`/api/coordinator-mandates/${encodeURIComponent(id)}/revoke`, { body })
+
+export const getBotBaselineMetrics = (windowDays: number | 'all' = 30, projectId?: string, signal?: AbortSignal) => {
+  const params = new URLSearchParams({ windowDays: String(windowDays) })
+  if (projectId) params.set('projectId', projectId)
+  return apiRequest<BaselineMetricsSnapshot>(`/api/bots/baseline-metrics?${params}`, { signal })
+}
+
+export const listBotWatchers = (includeTerminal = false, signal?: AbortSignal) =>
+  apiRequest<{ items: BotWatcherItem[] }>(`/api/bots/watchers?includeTerminal=${includeTerminal ? '1' : '0'}`, { signal })
+export const createBotWatcher = (body: Record<string, unknown>) =>
+  apiRequest<{ watcher: BotWatcherItem; deduplicated: boolean }>('/api/bots/watchers', { body })
+export const markBotWatcherRead = (id: string) =>
+  apiRequest<BotWatcherItem>(`/api/bots/watchers/${encodeURIComponent(id)}/read`, { body: {} })
+export const pauseBotWatcher = (id: string) =>
+  apiRequest<BotWatcherItem>(`/api/bots/watchers/${encodeURIComponent(id)}/pause`, { body: {} })
+export const resumeBotWatcher = (id: string) =>
+  apiRequest<BotWatcherItem>(`/api/bots/watchers/${encodeURIComponent(id)}/resume`, { body: {} })
+export const stopBotWatcher = (id: string) =>
+  apiRequest<{ watcher: BotWatcherItem; stalledNotice: string | null }>(`/api/bots/watchers/${encodeURIComponent(id)}/stop`, { body: {} })
+
+export const listBotQueuedNotes = (targetKind?: 'mandate' | 'conversation', targetId?: string, signal?: AbortSignal) => {
+  const params = new URLSearchParams()
+  if (targetKind) params.set('targetKind', targetKind)
+  if (targetId) params.set('targetId', targetId)
+  return apiRequest<{ items: BotQueuedNoteItem[] }>(`/api/bots/queued-notes${params.size ? '?' + params : ''}`, { signal })
+}
+export const enqueueBotQueuedNote = (body: Record<string, unknown>) =>
+  apiRequest<BotQueuedNoteItem>('/api/bots/queued-notes', { body })
+export const withdrawBotQueuedNote = (id: string) =>
+  apiRequest<BotQueuedNoteItem>(`/api/bots/queued-notes/${encodeURIComponent(id)}/withdraw`, { body: {} })
+export const requeueBotQueuedNote = (id: string) =>
+  apiRequest<BotQueuedNoteItem>(`/api/bots/queued-notes/${encodeURIComponent(id)}/requeue`, { body: {} })
+
+export const listCognitiveReviews = (signal?: AbortSignal) =>
+  apiRequest<{ items: CognitiveReviewItem[] }>('/api/bots/cognitive-reviews', { signal })
+export const startCognitiveReview = (body: Record<string, unknown>) =>
+  apiRequest<CognitiveReviewItem>('/api/bots/cognitive-reviews', { body })
+export const stopCognitiveReview = (id: string) =>
+  apiRequest<{ review: CognitiveReviewItem; stalledNotice: string | null }>(`/api/bots/cognitive-reviews/${encodeURIComponent(id)}/stop`, { body: {} })
+
+export const getProjectFacts = (projectId: string, signal?: AbortSignal) =>
+  apiRequest<ProjectFactsResponse>(`/api/projects/${encodeURIComponent(projectId)}/facts`, { signal })
+export const upsertProjectFact = (projectId: string, body: Record<string, unknown>) =>
+  apiRequest<ProjectFactsResponse>(`/api/projects/${encodeURIComponent(projectId)}/facts`, { body })
+export const archiveProjectFact = (projectId: string, factId: string, expectedRevision?: number) =>
+  apiRequest<ProjectFactsResponse>(`/api/projects/${encodeURIComponent(projectId)}/facts/${encodeURIComponent(factId)}/archive`, { body: { expectedRevision } })
+export const undoProjectFact = (projectId: string, expectedRevision?: number) =>
+  apiRequest<ProjectFactsResponse & { downgradedToTopicRecall: boolean }>(`/api/projects/${encodeURIComponent(projectId)}/facts/undo`, { body: { expectedRevision } })
+
+export const searchBotRecords = (q: string, options?: { projectId?: string; type?: string }, signal?: AbortSignal) => {
+  const params = new URLSearchParams({ q })
+  if (options?.projectId) params.set('projectId', options.projectId)
+  if (options?.type && options.type !== 'all') params.set('type', options.type)
+  return apiRequest<{ query: string; total: number; hits: BotSearchHit[] }>(`/api/bots/search?${params}`, { signal })
+}
+
+export const submitOverviewAnswerProposal = (body: { jobId: string; requestId: string; value: unknown }) =>
+  apiRequest<unknown>('/api/bots/overview/proposals/answer-question', { body })
+export const submitOverviewSignL1Draft = (body: Record<string, unknown>) =>
+  apiRequest<L1DraftItem>('/api/bots/overview/proposals/sign-l1-draft', { body })
+export const submitOverviewReviewMemory = (body: { assistantId: string; memoryId: string; revision: number; decision: 'confirm' | 'reject'; text?: string; topic?: string }) =>
+  apiRequest<unknown>('/api/bots/overview/proposals/review-memory', { body })
+export const submitOverviewReviewFact = (body: { projectId: string; factId: string; expectedRevision: number; decision: 'confirm' | 'reject'; text?: string; topic?: string }) =>
+  apiRequest<unknown>('/api/bots/overview/proposals/review-fact', { body })

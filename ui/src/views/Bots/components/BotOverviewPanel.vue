@@ -1,17 +1,25 @@
 <script setup lang="ts">
-import { computed, useTemplateRef } from 'vue'
+import { computed, ref, useTemplateRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { ArrowUpRight, CircleAlert, CircleCheck, Clock3, GitMerge, Inbox, ListTodo, RotateCcw, SlidersHorizontal } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
-import { dateLabel } from '@/services/workbench'
-import type {
-  BotOverviewItem, BotOverviewKind, BotOverviewSection, BotOverviewTarget, BotOverviewTriageOnlyItem, BotProfile,
+import { dateLabel, errorMessage } from '@/services/workbench'
+import {
+  resumeBotWatcher,
+  stopBotWatcher,
+  submitOverviewAnswerProposal,
+  submitOverviewReviewFact,
+  submitOverviewReviewMemory,
+  submitOverviewSignL1Draft,
+  type BotOverviewItem, type BotOverviewKind, type BotOverviewSection, type BotOverviewSnapshot, type BotOverviewTarget, type BotOverviewTriageOnlyItem, type BotProfile,
 } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
+import BotIterationWorkspace from './BotIterationWorkspace.vue'
 import { overviewDestination, type OverviewFilters } from '../overview-navigation'
 
 const router = useRouter()
@@ -19,6 +27,9 @@ const router = useRouter()
 const props = defineProps<{
   items: BotOverviewItem[]
   triageOnly: BotOverviewTriageOnlyItem[]
+  restartPausedWatchers?: BotOverviewSnapshot['restartPausedWatchers']
+  pendingProposals?: BotOverviewSnapshot['pendingProposals']
+  readOnly?: boolean
   totalAttention: number | null
   bots: Array<{ id: string; name: string; title: string; profile: string }>
   projects: Array<{ id: string; name: string }>
@@ -81,6 +92,137 @@ const visibleTriageOnly = computed(() =>
 )
 
 const firstLoadFailed = computed(() => Boolean(props.error) && !props.stale && props.totalAttention === null)
+
+const proposalBusy = ref(false)
+const proposalNotice = ref('')
+const proposalError = ref('')
+const openProposalRowId = ref<string | null>(null)
+const inlineAnswerText = ref('')
+const inlineDraftGoal = ref('')
+const inlineDraftPaths = ref('')
+const inlineDraftRounds = ref(3)
+const restartBannerOpen = ref(false)
+const proposalsGroupOpen = ref(false)
+
+const pendingProposalCount = computed(() =>
+  (props.pendingProposals?.memories.length ?? 0) + (props.pendingProposals?.projectFacts.length ?? 0),
+)
+
+function toggleInlineProposal(row: BotOverviewItem) {
+  proposalNotice.value = ''
+  proposalError.value = ''
+  if (openProposalRowId.value === row.id) {
+    openProposalRowId.value = null
+    return
+  }
+  openProposalRowId.value = row.id
+  inlineAnswerText.value = ''
+  inlineDraftGoal.value = row.description || ''
+  inlineDraftPaths.value = ''
+  inlineDraftRounds.value = 3
+}
+
+async function submitInlineAnswer(row: BotOverviewItem) {
+  if (!row.inlineProposal || row.inlineProposal.kind !== 'solo_readonly_question' || !row.inlineProposal.questionId) return
+  if (!inlineAnswerText.value.trim()) return
+  proposalBusy.value = true
+  proposalError.value = ''
+  try {
+    await submitOverviewAnswerProposal({
+      jobId: row.inlineProposal.targetId,
+      requestId: row.inlineProposal.questionId,
+      value: inlineAnswerText.value.trim(),
+    })
+    openProposalRowId.value = null
+    proposalNotice.value = '已原地提交答复并同步刷新总览。'
+    emit('refresh')
+  } catch (err) {
+    proposalError.value = errorMessage(err)
+  } finally {
+    proposalBusy.value = false
+  }
+}
+
+async function submitInlineDraftSign(row: BotOverviewItem) {
+  if (!row.inlineProposal || row.inlineProposal.kind !== 'l1_draft') return
+  proposalBusy.value = true
+  proposalError.value = ''
+  try {
+    const paths = inlineDraftPaths.value.split(',').map(s => s.trim()).filter(Boolean)
+    await submitOverviewSignL1Draft({
+      draftId: row.inlineProposal.targetId,
+      expectedRevision: row.inlineProposal.revision,
+      ...(inlineDraftGoal.value.trim() ? { goalSummary: inlineDraftGoal.value.trim() } : {}),
+      ...(paths.length ? { suggestedAllowedPaths: paths } : {}),
+      recommendedBudget: { maxRounds: inlineDraftRounds.value, maxActiveDurationMinutes: 20 },
+      requireRealMandate: false,
+    })
+    openProposalRowId.value = null
+    proposalNotice.value = '已原地微调并签发该草稿。'
+    emit('refresh')
+  } catch (err) {
+    proposalError.value = errorMessage(err)
+  } finally {
+    proposalBusy.value = false
+  }
+}
+
+async function handleProposalMemory(item: NonNullable<BotOverviewSnapshot['pendingProposals']>['memories'][number], decision: 'confirm' | 'reject') {
+  proposalBusy.value = true
+  proposalError.value = ''
+  try {
+    await submitOverviewReviewMemory({
+      assistantId: item.assistantId,
+      memoryId: item.memoryId,
+      revision: item.revision,
+      decision,
+      text: item.text,
+      topic: item.topic,
+    })
+    proposalNotice.value = decision === 'confirm' ? '已原地确认入库个人记忆。' : '已拒绝该候选记忆。'
+    emit('refresh')
+  } catch (err) {
+    proposalError.value = errorMessage(err)
+  } finally {
+    proposalBusy.value = false
+  }
+}
+
+async function handleProposalFact(item: NonNullable<BotOverviewSnapshot['pendingProposals']>['projectFacts'][number], decision: 'confirm' | 'reject') {
+  proposalBusy.value = true
+  proposalError.value = ''
+  try {
+    await submitOverviewReviewFact({
+      projectId: item.projectId,
+      factId: item.factId,
+      expectedRevision: item.revision,
+      decision,
+      text: item.text,
+      topic: item.topic,
+    })
+    proposalNotice.value = decision === 'confirm' ? '已原地确认入库项目共享事实。' : '已拒绝该候选项目事实。'
+    emit('refresh')
+  } catch (err) {
+    proposalError.value = errorMessage(err)
+  } finally {
+    proposalBusy.value = false
+  }
+}
+
+async function handleRestartWatcherAction(id: string, action: 'resume' | 'stop') {
+  proposalBusy.value = true
+  proposalError.value = ''
+  try {
+    if (action === 'resume') await resumeBotWatcher(id)
+    else await stopBotWatcher(id)
+    proposalNotice.value = action === 'resume' ? '已恢复该盯盘。' : '已关闭该盯盘。'
+    emit('refresh')
+  } catch (err) {
+    proposalError.value = errorMessage(err)
+  } finally {
+    proposalBusy.value = false
+  }
+}
 
 function setFilter(key: keyof OverviewFilters, value: unknown) {
   if (typeof value === 'string') {
@@ -205,6 +347,73 @@ defineExpose({ readScroll, focusPosition })
           </div>
         </div>
 
+        <Alert v-if="proposalError" class="bot-overview-alert" role="alert">
+          <CircleAlert aria-hidden="true" />
+          <AlertTitle>原地办理未通过校验</AlertTitle>
+          <AlertDescription>{{ proposalError }}</AlertDescription>
+        </Alert>
+        <p v-if="proposalNotice" class="rounded bg-muted/70 px-3 py-1.5 text-xs text-foreground" role="status">{{ proposalNotice }}</p>
+
+        <!-- FR-02.4 & FR-07.1: Unified cold-restart paused watchers summary banner (counts as 1 in attentionCount) -->
+        <Collapsible v-if="restartPausedWatchers && restartPausedWatchers.count > 0" v-model:open="restartBannerOpen" class="bot-overview-triage-shelf">
+          <CollapsibleTrigger as-child>
+            <Button type="button" variant="ghost" class="bot-overview-triage-toggle">
+              <Clock3 aria-hidden="true" />
+              <span>重启待恢复盯盘</span>
+              <span class="muted text-xs">{{ restartPausedWatchers.count }} 项待确认</span>
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <ul class="bot-overview-triage-items">
+              <li v-for="w in restartPausedWatchers.items" :key="w.id">
+                <div class="min-w-0">
+                  <strong>{{ w.title }}</strong>
+                  <p class="muted text-xs">{{ w.kind }} · 截止 {{ formatTime(w.expiresAt) }}</p>
+                </div>
+                <div v-if="!readOnly" class="flex gap-1.5">
+                  <Button type="button" size="sm" variant="outline" :disabled="proposalBusy" @click="handleRestartWatcherAction(w.id, 'resume')">恢复盯盘</Button>
+                  <Button type="button" size="sm" variant="ghost" :disabled="proposalBusy" @click="handleRestartWatcherAction(w.id, 'stop')">关闭</Button>
+                </div>
+              </li>
+            </ul>
+          </CollapsibleContent>
+        </Collapsible>
+
+        <!-- FR-03 & FR-07.1: Separate pending memory / project fact proposals group (NOT counted in attentionCount) -->
+        <Collapsible v-if="pendingProposalCount > 0" v-model:open="proposalsGroupOpen" class="bot-overview-triage-shelf">
+          <CollapsibleTrigger as-child>
+            <Button type="button" variant="ghost" class="bot-overview-triage-toggle">
+              <ListTodo aria-hidden="true" />
+              <span>待审记忆 / 项目事实提案（不计入主待办角标）</span>
+              <span class="muted text-xs">{{ pendingProposalCount }}</span>
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <ul class="bot-overview-triage-items">
+              <li v-for="m in pendingProposals?.memories ?? []" :key="`mem-${m.assistantId}-${m.memoryId}`">
+                <div class="min-w-0">
+                  <strong>个人记忆 · {{ m.assistantName }}（{{ m.topic }}）</strong>
+                  <p class="muted text-xs">{{ m.text }}</p>
+                </div>
+                <div v-if="!readOnly" class="flex gap-1.5">
+                  <Button type="button" size="sm" variant="outline" :disabled="proposalBusy" @click="handleProposalMemory(m, 'confirm')">确认入库</Button>
+                  <Button type="button" size="sm" variant="ghost" :disabled="proposalBusy" @click="handleProposalMemory(m, 'reject')">拒绝</Button>
+                </div>
+              </li>
+              <li v-for="f in pendingProposals?.projectFacts ?? []" :key="`fact-${f.projectId}-${f.factId}`">
+                <div class="min-w-0">
+                  <strong>项目共享事实 · {{ f.projectName }}（{{ f.topic }}）</strong>
+                  <p class="muted text-xs">{{ f.text }}</p>
+                </div>
+                <div v-if="!readOnly" class="flex gap-1.5">
+                  <Button type="button" size="sm" variant="outline" :disabled="proposalBusy" @click="handleProposalFact(f, 'confirm')">确认入库</Button>
+                  <Button type="button" size="sm" variant="ghost" :disabled="proposalBusy" @click="handleProposalFact(f, 'reject')">拒绝</Button>
+                </div>
+              </li>
+            </ul>
+          </CollapsibleContent>
+        </Collapsible>
+
         <Collapsible v-if="visibleTriageOnly.length" v-model:open="triageOpen" class="bot-overview-triage-shelf">
           <CollapsibleTrigger as-child>
             <Button type="button" variant="ghost" id="bot-overview-triage-toggle" class="bot-overview-triage-toggle">
@@ -263,6 +472,8 @@ defineExpose({ readScroll, focusPosition })
                   <div class="bot-overview-row-copy">
                     <span v-if="row.localOnly" class="bot-overview-local-tag">本入口待核对</span>
                     <span v-if="row.teamSync?.status === 'cached'" class="bot-overview-local-tag">团队同步待更新 · {{ formatTime(row.teamSync.readAt) }}</span>
+                    <span v-if="row.unconsumedQueuedCount" class="bot-overview-local-tag">未消费队列 {{ row.unconsumedQueuedCount }} 条</span>
+                    <span v-if="row.disagreementBadge" class="bot-overview-local-tag">{{ row.disagreementBadge }}</span>
                     <h4>{{ row.title }}</h4>
                     <p v-if="row.description">{{ row.description }}</p>
                     <p v-if="row.context" class="bot-overview-row-context">{{ row.context }}</p>
@@ -275,6 +486,24 @@ defineExpose({ readScroll, focusPosition })
                   </div>
                   <span class="bot-overview-row-action">{{ row.actionLabel }}<ArrowUpRight :size="14" aria-hidden="true" /></span>
                 </a>
+                <!-- FR-03: Inline editable proposal card strictly limited to solo read-only question & L1-Draft -->
+                <div v-if="!readOnly && row.inlineProposal" class="border-t border-border/60 px-3 py-2 text-xs">
+                  <Button type="button" size="sm" variant="outline" @click="toggleInlineProposal(row)">
+                    {{ openProposalRowId === row.id ? '收起原地提案卡' : '原地编辑并办理' }}
+                  </Button>
+                  <div v-if="openProposalRowId === row.id && row.inlineProposal.kind === 'solo_readonly_question'" class="mt-2 flex flex-wrap gap-2">
+                    <Input v-model="inlineAnswerText" class="flex-1" placeholder="输入答复内容（仅普通单聊只读轮支持原地答复）" />
+                    <Button type="button" size="sm" :disabled="proposalBusy || !inlineAnswerText.trim()" @click="submitInlineAnswer(row)">原地提交答复</Button>
+                  </div>
+                  <div v-else-if="openProposalRowId === row.id && row.inlineProposal.kind === 'l1_draft'" class="mt-2 space-y-2">
+                    <Input v-model="inlineDraftGoal" placeholder="微调目标摘要" />
+                    <div class="flex flex-wrap gap-2">
+                      <Input v-model="inlineDraftPaths" class="flex-1" placeholder="写入白名单路径（逗号分隔，留空沿用建议）" />
+                      <Input v-model.number="inlineDraftRounds" type="number" min="1" max="24" class="w-24" aria-label="最大轮次" />
+                      <Button type="button" size="sm" :disabled="proposalBusy" @click="submitInlineDraftSign(row)">显式签发 Mandate</Button>
+                    </div>
+                  </div>
+                </div>
                 <div v-if="row.triage && row.target.kind === 'engineering'" class="bot-overview-row-triage">
                   <GitMerge :size="14" aria-hidden="true" />
                   <span class="min-w-0 flex-1">
@@ -291,6 +520,8 @@ defineExpose({ readScroll, focusPosition })
             </ul>
           </section>
         </div>
+
+        <BotIterationWorkspace :projects="projects" :read-only="Boolean(readOnly)" @refresh-overview="emit('refresh')" />
 
         <p v-if="!items.length && !triageOnly.length" class="bot-overview-footnote muted">
           <ListTodo :size="14" aria-hidden="true" />

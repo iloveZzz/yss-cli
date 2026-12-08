@@ -1,3 +1,4 @@
+import type { BotCognitiveReviewService } from './bot-cognitive-review.js'
 import type { BotCoordinatorMandateService } from './bot-coordinator-mandate.js'
 import {
   asDeliveryTask, DELIVERY_FROZEN_KIND, DELIVERY_TASK_KIND,
@@ -5,7 +6,10 @@ import {
 } from './bot-delivery.js'
 import type { BotL1DraftService } from './bot-l1-draft.js'
 import type { BotMandateService, StoredMandate, StoredMandateCycle } from './bot-mandate.js'
+import type { BotMemoryFactsService } from './bot-memory-facts.js'
+import type { BotQueuedNotesService } from './bot-queued-notes.js'
 import type { TeamOverviewContext } from './bot-team-bridge.js'
+import type { BotWatcherService } from './bot-watchers.js'
 import { historicalJob, recordedJob, terminalJobStatus } from './history.js'
 import type { LocalBots } from './local-bots.js'
 import type { MrTriageService } from './mr-triage.js'
@@ -60,6 +64,16 @@ export type BotOverviewTarget =
     teamStepId?: string
   }
 
+export interface BotOverviewInlineProposal {
+  kind: 'solo_readonly_question' | 'l1_draft' | 'candidate_memory' | 'candidate_project_fact'
+  targetId: string
+  revision: number
+  questionId?: string
+  prompt?: string
+  assistantId?: string
+  projectId?: string
+}
+
 export interface BotOverviewItem {
   id: string
   section: OverviewSection
@@ -85,6 +99,9 @@ export interface BotOverviewItem {
   triage: BotOverviewTriageSummary | null
   localOnly?: boolean
   teamSync?: { status: 'online' | 'cached', readAt: string }
+  inlineProposal?: BotOverviewInlineProposal | null
+  unconsumedQueuedCount?: number
+  disagreementBadge?: string | null
 }
 
 export interface BotOverviewSnapshot {
@@ -93,6 +110,37 @@ export interface BotOverviewSnapshot {
   attentionCount: number
   items: BotOverviewItem[]
   triageOnly: BotOverviewTriageOnlyItem[]
+  restartPausedWatchers: {
+    count: number
+    items: Array<{
+      id: string
+      kind: string
+      title: string
+      projectId: string | null
+      conversationId: string | null
+      expiresAt: string
+    }>
+  }
+  pendingProposals: {
+    memories: Array<{
+      assistantId: string
+      assistantName: string
+      memoryId: string
+      text: string
+      topic: string
+      revision: number
+      updatedAt: string
+    }>
+    projectFacts: Array<{
+      projectId: string
+      projectName: string
+      factId: string
+      text: string
+      topic: string
+      revision: number
+      updatedAt: string
+    }>
+  }
   bots: Array<{ id: string, name: string, title: string, profile: string }>
   projects: Array<{ id: string, name: string }>
 }
@@ -146,6 +194,10 @@ export class BotOverviewService {
     private readonly triage: MrTriageService,
     private readonly l1Drafts?: BotL1DraftService,
     private readonly coordinatorMandates?: BotCoordinatorMandateService,
+    private readonly watchers?: BotWatcherService,
+    private readonly cognitiveReviews?: BotCognitiveReviewService,
+    private readonly memoryFacts?: BotMemoryFactsService,
+    private readonly queuedNotes?: BotQueuedNotesService,
   ) {}
 
   snapshot(entry: AcceptanceEntry = 'workbench', teamContext?: TeamOverviewContext): BotOverviewSnapshot {
@@ -203,11 +255,18 @@ export class BotOverviewService {
         const questionId = asString(waiting?.payload.requestId)
         const questions = asObject(asObject(waiting?.payload.request).params).questions
         const prompt = Array.isArray(questions) ? asString(asObject(questions[0]).question) : ''
+        // FR-03.1: ONLY solo read-only Bot rounds qualify for inline overview proposal answer!
+        const canInlineAnswer = !channel && bot.edit !== true && Boolean(questionId)
         items.push({
           ...common, title: prompt.slice(0, 160) || title,
           section: 'attention', stateCode: 'answer', stateLabel: '待你答复', tone: 'attention',
-          description: '原轮次正在等待你的答复。', sortTime: waiting?.createdAt ?? updatedAt, actionLabel: '查看原问题',
+          description: bot.edit === true ? '本轮已授权编辑，请返回原会话核对范围后答复。' : '原轮次正在等待你的答复。',
+          sortTime: waiting?.createdAt ?? updatedAt,
+          actionLabel: canInlineAnswer && entry !== 'dsh' ? '原地答复 / 查看原问题' : '查看原问题',
           target: { ...target, state: 'answer', ...(questionId ? { questionId } : {}) },
+          inlineProposal: canInlineAnswer
+            ? { kind: 'solo_readonly_question', targetId: jobId, revision: 1, questionId, prompt: prompt || title }
+            : null,
         })
       } else if (status === 'stopping') {
         items.push({
@@ -663,57 +722,9 @@ export class BotOverviewService {
         return seen < MAX_RECENT_PER_CONVERSATION
       }).slice(0, MAX_TOTAL_RECENT)
 
-    // Wave 3 FR-06.1: Merge active L1-Drafts (deduped against same-source Wave 2 team returns) & Coordinator Mandates
-    if (this.l1Drafts) {
-      const existingTeamReturnKeys = new Set(
-        attention
-          .filter(item => item.stateCode === 'team_returned' && item.target.kind === 'engineering' && item.target.teamRoundId && item.target.teamStepId)
-          .map(item => `${(item.target as EngineeringTarget).teamRoundId}:${(item.target as EngineeringTarget).teamStepId}`),
-      )
-      for (const draft of this.l1Drafts.list({ includeStale: false })) {
-        if (draft.sourceKind === 'team_return' && draft.teamContext?.roundId && draft.teamContext?.stepId) {
-          const key = `${draft.teamContext.roundId}:${draft.teamContext.stepId}`
-          if (existingTeamReturnKeys.has(key)) continue
-        }
-        attention.push({
-          id: `l1-draft:${draft.id}`,
-          section: 'attention',
-          kind: 'engineering',
-          stateCode: 'l1_draft_pending',
-          stateLabel: draft.sourceKind === 'mr_triage' ? 'MR 失败待核对草稿'
-            : draft.sourceKind === 'team_return' ? '团队退回待核对草稿' : '团队换版待核对草稿',
-          tone: 'attention',
-          title: draft.title,
-          description: draft.goalSummary,
-          context: draft.sourceId,
-          botId: null,
-          botName: 'L1-Draft 自动起草',
-          botProfile: null,
-          ownerId: null,
-          ownerName: null,
-          projectId: draft.projectId,
-          projectName: projectNames.get(draft.projectId) ?? draft.projectId,
-          host: '只读起草',
-          updatedAt: draft.updatedAt,
-          sortTime: draft.updatedAt,
-          actionLabel: entry === 'dsh' ? '查看草稿' : '核对并签发',
-          target: {
-            kind: 'engineering',
-            deliveryId: draft.deliveryId ?? draft.id,
-            specId: draft.specId,
-            frozenId: null,
-            mandateId: null,
-            queueItemId: null,
-            requestId: null,
-            view: draft.sourceKind === 'mr_triage' ? 'triage' : 'team',
-            ...(draft.teamContext?.roundId ? { teamRoundId: draft.teamContext.roundId } : {}),
-            ...(draft.teamContext?.stepId ? { teamStepId: draft.teamContext.stepId } : {}),
-          },
-          triage: null,
-        })
-      }
-    }
-
+    // Track projects/deliveries covered by attention Coordinator Mandates so child Watchers/L1-Drafts dedupe into the parent (FR-07.1).
+    const attentionCoordinatorProjects = new Set<string>()
+    const attentionCoordinatorDeliveries = new Set<string>()
     if (this.coordinatorMandates) {
       for (const coord of this.coordinatorMandates.list({ includeSuperseded: false })) {
         if (coord.status === 'completed' || coord.status === 'revoked') continue
@@ -721,6 +732,12 @@ export class BotOverviewService {
           ['blockedByDependency', 'upstreamChanged', 'paused', 'failedOrSuspended', 'revoking_paused'].includes(c.status),
         )
         const needsAttention = attentionChildren.length > 0
+        if (needsAttention) {
+          for (const ch of coord.children) {
+            attentionCoordinatorProjects.add(ch.projectId)
+            if (ch.deliveryId) attentionCoordinatorDeliveries.add(ch.deliveryId)
+          }
+        }
         const primaryProject = coord.children[0]?.projectId ?? null
         const row: BotOverviewItem = {
           id: `coordinator:${coord.id}`,
@@ -758,15 +775,290 @@ export class BotOverviewService {
             view: 'task',
           },
           triage: null,
+          inlineProposal: null,
         }
         if (needsAttention) attention.push(row)
         else running.push(row)
       }
     }
 
+    // Wave 3 FR-06.1 & Iteration FR-03/FR-07.1: Merge active L1-Drafts (deduped against team_returned & attention Coordinator Mandate)
+    const activeL1DraftIds = new Set<string>()
+    if (this.l1Drafts) {
+      const existingTeamReturnKeys = new Set(
+        attention
+          .filter(item => item.stateCode === 'team_returned' && item.target.kind === 'engineering' && item.target.teamRoundId && item.target.teamStepId)
+          .map(item => `${(item.target as EngineeringTarget).teamRoundId}:${(item.target as EngineeringTarget).teamStepId}`),
+      )
+      for (const draft of this.l1Drafts.list({ includeStale: false })) {
+        activeL1DraftIds.add(draft.id)
+        if (draft.deliveryId && attentionCoordinatorDeliveries.has(draft.deliveryId)) continue
+        if (attentionCoordinatorProjects.has(draft.projectId)) continue
+        if (draft.sourceKind === 'team_return' && draft.teamContext?.roundId && draft.teamContext?.stepId) {
+          const key = `${draft.teamContext.roundId}:${draft.teamContext.stepId}`
+          if (existingTeamReturnKeys.has(key)) continue
+        }
+        attention.push({
+          id: `l1-draft:${draft.id}`,
+          section: 'attention',
+          kind: 'engineering',
+          stateCode: 'l1_draft_pending',
+          stateLabel: draft.sourceKind === 'mr_triage' ? 'MR 失败待核对草稿'
+            : draft.sourceKind === 'team_return' ? '团队退回待核对草稿' : '团队换版待核对草稿',
+          tone: 'attention',
+          title: draft.title,
+          description: draft.goalSummary,
+          context: draft.sourceId,
+          botId: null,
+          botName: 'L1-Draft 自动起草',
+          botProfile: null,
+          ownerId: null,
+          ownerName: null,
+          projectId: draft.projectId,
+          projectName: projectNames.get(draft.projectId) ?? draft.projectId,
+          host: '只读起草',
+          updatedAt: draft.updatedAt,
+          sortTime: draft.updatedAt,
+          actionLabel: entry === 'dsh' ? '查看草稿' : '原地微调并签发',
+          target: {
+            kind: 'engineering',
+            deliveryId: draft.deliveryId ?? draft.id,
+            specId: draft.specId,
+            frozenId: null,
+            mandateId: null,
+            queueItemId: null,
+            requestId: null,
+            view: draft.sourceKind === 'mr_triage' ? 'triage' : 'team',
+            ...(draft.teamContext?.roundId ? { teamRoundId: draft.teamContext.roundId } : {}),
+            ...(draft.teamContext?.stepId ? { teamStepId: draft.teamContext.stepId } : {}),
+          },
+          triage: null,
+          inlineProposal: {
+            kind: 'l1_draft',
+            targetId: draft.id,
+            revision: draft.revision,
+            projectId: draft.projectId,
+          },
+        })
+      }
+    }
+
+    // Iteration FR-02 & FR-07.1: Merge active Watchers/Heartbeats & unified cold-restart paused summary (1 count)
+    const restartPausedList: BotOverviewSnapshot['restartPausedWatchers']['items'] = []
+    if (this.watchers) {
+      for (const w of this.watchers.list({ includeTerminal: false })) {
+        if (w.status === 'paused' && w.pauseReason === 'restart_paused') {
+          restartPausedList.push({
+            id: w.id,
+            kind: w.kind,
+            title: w.title,
+            projectId: w.projectId,
+            conversationId: w.conversationId,
+            expiresAt: w.expiresAt,
+          })
+          continue
+        }
+        if (w.status === 'paused') continue // Manual pause does NOT enter attentionCount
+        if (w.status === 'alerted') {
+          // Dedupe alerted Watcher linked to same-source active L1-Draft or attention Coordinator Mandate
+          if (w.linkedL1DraftId && activeL1DraftIds.has(w.linkedL1DraftId)) continue
+          if (w.deliveryId && attentionCoordinatorDeliveries.has(w.deliveryId)) continue
+          if (w.projectId && w.kind !== 'conversation_heartbeat' && attentionCoordinatorProjects.has(w.projectId)) continue
+          attention.push({
+            id: `watcher:${w.id}`,
+            section: 'attention',
+            kind: w.kind === 'conversation_heartbeat' ? 'conversation' : 'engineering',
+            stateCode: 'watcher_alerted',
+            stateLabel: w.kind === 'conversation_heartbeat' ? '会话跟进提醒' : '主动盯盘命中变化',
+            tone: 'attention',
+            title: w.title,
+            description: w.lastChangeSummary || '盯盘对象已检测到新变化（仅只读摘要，未写盘）。',
+            context: `${w.checksUsed}/${w.maxChecks} 次检查`,
+            botId: w.assistantId,
+            botName: w.kind === 'conversation_heartbeat' ? '会话跟进' : '主动盯盘',
+            botProfile: null,
+            ownerId: null,
+            ownerName: null,
+            projectId: w.projectId,
+            projectName: w.projectId ? (projectNames.get(w.projectId) ?? w.projectId) : null,
+            host: '只读盯盘',
+            updatedAt: w.updatedAt,
+            sortTime: w.updatedAt,
+            actionLabel: '查看并标记已阅',
+            target: w.kind === 'conversation_heartbeat'
+              ? { kind: 'conversation', conversationId: w.conversationId ?? '', roundId: null, jobId: null, requestId: null, state: 'heartbeat' }
+              : { kind: 'engineering', deliveryId: w.deliveryId ?? w.id, specId: w.specId ?? '', frozenId: null, mandateId: null, queueItemId: null, requestId: null, view: 'triage' },
+            triage: null,
+            inlineProposal: null,
+          })
+        } else if (w.status === 'active') {
+          running.push({
+            id: `watcher:${w.id}`,
+            section: 'running',
+            kind: w.kind === 'conversation_heartbeat' ? 'conversation' : 'engineering',
+            stateCode: 'watcher_active',
+            stateLabel: w.kind === 'conversation_heartbeat' ? '会话跟进中' : '外部盯盘中',
+            tone: 'running',
+            title: w.title,
+            description: `已检查 ${w.checksUsed}/${w.maxChecks} 次 · 截止 ${w.expiresAt}`,
+            context: null,
+            botId: w.assistantId,
+            botName: w.kind === 'conversation_heartbeat' ? '会话跟进' : '主动盯盘',
+            botProfile: null,
+            ownerId: null,
+            ownerName: null,
+            projectId: w.projectId,
+            projectName: w.projectId ? (projectNames.get(w.projectId) ?? w.projectId) : null,
+            host: '只读盯盘',
+            updatedAt: w.updatedAt,
+            sortTime: w.updatedAt,
+            actionLabel: '管理盯盘',
+            target: w.kind === 'conversation_heartbeat'
+              ? { kind: 'conversation', conversationId: w.conversationId ?? '', roundId: null, jobId: null, requestId: null, state: 'heartbeat' }
+              : { kind: 'engineering', deliveryId: w.deliveryId ?? w.id, specId: w.specId ?? '', frozenId: null, mandateId: null, queueItemId: null, requestId: null, view: 'triage' },
+            triage: null,
+            inlineProposal: null,
+          })
+        }
+      }
+      if (restartPausedList.length > 0) {
+        attention.unshift({
+          id: 'watchers:restart_paused_summary',
+          section: 'attention',
+          kind: 'engineering',
+          stateCode: 'watchers_restart_paused',
+          stateLabel: `重启待恢复盯盘（${restartPausedList.length} 项）`,
+          tone: 'attention',
+          title: `工作台冷重启已暂停 ${restartPausedList.length} 条未过期盯盘/会话跟进`,
+          description: '为遵守零静默后台重启红线，请展开按工程/单聊逐项一键恢复或关闭。',
+          context: null,
+          botId: null,
+          botName: '主动盯盘',
+          botProfile: null,
+          ownerId: null,
+          ownerName: null,
+          projectId: restartPausedList[0]?.projectId ?? null,
+          projectName: restartPausedList[0]?.projectId ? (projectNames.get(restartPausedList[0].projectId) ?? restartPausedList[0].projectId) : null,
+          host: '只读盯盘',
+          updatedAt: generatedAt,
+          sortTime: generatedAt,
+          actionLabel: '逐项恢复或关闭',
+          target: { kind: 'engineering', deliveryId: '', specId: '', frozenId: null, mandateId: null, queueItemId: null, requestId: null, view: 'queue' },
+          triage: null,
+          inlineProposal: null,
+        })
+      }
+    }
+
+    // Iteration FR-05 & FR-07.1: Merge Advisor/Committee reviews (running -> running; terminal -> recent, splitVerdict badged without adding to attentionCount)
+    if (this.cognitiveReviews) {
+      for (const rev of this.cognitiveReviews.list().slice(0, 20)) {
+        const isRunning = rev.status === 'blindReview' || rev.status === 'debateR1' || rev.status === 'debateR2'
+        const row: BotOverviewItem = {
+          id: `cognitive:${rev.id}`,
+          section: isRunning ? 'running' : 'recent',
+          kind: 'engineering',
+          stateCode: `cognitive_${rev.status}`,
+          stateLabel: isRunning
+            ? (rev.mode === 'committee' ? '双模型辩论中' : '顾问二审中')
+            : rev.status === 'converged'
+              ? '协同复核已收敛'
+              : rev.status === 'splitVerdict'
+                ? '存在未收敛分歧待裁决'
+                : '协同复核部分中断',
+          tone: isRunning ? 'running' : rev.status === 'converged' ? 'success' : 'neutral',
+          title: `${rev.mode === 'committee' ? 'Committee 辩论' : 'Advisor 二审'} · ${rev.targetKind} (${rev.targetId.slice(0, 12)})`,
+          description: rev.degradedHomogeneous
+            ? `单模型降级盲审 · ${rev.consensus.length} 项共识 / ${rev.disagreements.length} 项分歧`
+            : rev.failureReason || `${rev.rounds.length} 轮只读复核 · ${rev.consensus.length} 项共识 / ${rev.disagreements.length} 项分歧`,
+          context: rev.targetVersion,
+          botId: null,
+          botName: rev.mode === 'committee' ? 'Committee 协同' : 'Advisor 二审',
+          botProfile: null,
+          ownerId: null,
+          ownerName: null,
+          projectId: rev.projectId,
+          projectName: rev.projectId ? (projectNames.get(rev.projectId) ?? rev.projectId) : null,
+          host: rev.degradedHomogeneous ? '单模型降级' : '异构只读',
+          updatedAt: rev.updatedAt,
+          sortTime: rev.updatedAt,
+          actionLabel: '查看复核结论',
+          target: { kind: 'engineering', deliveryId: rev.targetId, specId: rev.targetKind === 'spec' ? rev.targetId : '', frozenId: null, mandateId: null, queueItemId: null, requestId: null, view: 'task' },
+          triage: null,
+          inlineProposal: null,
+          disagreementBadge: rev.status === 'splitVerdict' ? '存在未收敛分歧待裁决' : null,
+        }
+        if (isRunning) running.push(row)
+        else recent.push(row)
+      }
+    }
+
+    // Iteration FR-04.3 & FR-07.1: Attach unconsumed_retained badge onto matching cards without adding to attentionCount
+    if (this.queuedNotes) {
+      const retainedCounts = this.queuedNotes.countRetainedByTarget()
+      for (const row of [...attention, ...running, ...recent]) {
+        const key = row.target.kind === 'conversation'
+          ? `conversation:${row.target.conversationId}`
+          : (row.target.mandateId ? `mandate:${row.target.mandateId}` : '')
+        const count = key ? (retainedCounts.get(key) ?? 0) : 0
+        if (count > 0) row.unconsumedQueuedCount = count
+      }
+    }
+
+    // Iteration FR-03 & FR-07.1: Collect pending personal memory & project fact proposals into separate group (NOT counted in attentionCount)
+    const pendingMemories: BotOverviewSnapshot['pendingProposals']['memories'] = []
+    for (const assistant of catalog.assistants) {
+      if (assistant.archived === true) continue
+      const aid = String(assistant.id)
+      const rawOpts = this.store.extensionById('botAssistantOptions', aid)
+      const rev = typeof rawOpts?.revision === 'number' ? rawOpts.revision : 0
+      const memories = Array.isArray(rawOpts?.memories) ? (rawOpts.memories as Array<Record<string, unknown>>) : []
+      const assistantName = asString(asObject(assistant.settings).name) || aid
+      for (const mem of memories) {
+        if (mem.state !== 'candidate') continue
+        pendingMemories.push({
+          assistantId: aid,
+          assistantName,
+          memoryId: asString(mem.id),
+          text: asString(mem.text),
+          topic: asString(mem.topic) || '默认',
+          revision: rev,
+          updatedAt: asString(mem.updatedAt) || generatedAt,
+        })
+      }
+    }
+    const pendingProjectFacts: BotOverviewSnapshot['pendingProposals']['projectFacts'] = []
+    if (this.memoryFacts) {
+      for (const fact of this.memoryFacts.listPendingFactCandidates()) {
+        const doc = this.memoryFacts.getProjectFacts(fact.projectId).doc
+        pendingProjectFacts.push({
+          projectId: fact.projectId,
+          projectName: projectNames.get(fact.projectId) ?? fact.projectId,
+          factId: fact.id,
+          text: fact.text,
+          topic: fact.topic,
+          revision: doc.revision,
+          updatedAt: fact.updatedAt,
+        })
+      }
+    }
+
     return {
-      generatedAt, revision, attentionCount: attention.length, items: [...attention, ...running, ...recent], triageOnly,
-      bots: [...assistants.values()], projects: [...projectNames].map(([id, name]) => ({ id, name })),
+      generatedAt,
+      revision,
+      attentionCount: attention.length,
+      items: [...attention, ...running, ...recent],
+      triageOnly,
+      restartPausedWatchers: {
+        count: restartPausedList.length,
+        items: restartPausedList,
+      },
+      pendingProposals: {
+        memories: pendingMemories,
+        projectFacts: pendingProjectFacts,
+      },
+      bots: [...assistants.values()],
+      projects: [...projectNames].map(([id, name]) => ({ id, name })),
     }
   }
 

@@ -140,6 +140,7 @@ export function composeBotPrompt(params: {
   channelPurpose?: string
   memberDuty?: string
   memories: string[]
+  projectFacts?: Array<{ topic: string, text: string }>
   skills: Array<{ name: string, content: string }>
   checkout: ModelRow | null
   edit: boolean
@@ -162,6 +163,11 @@ export function composeBotPrompt(params: {
   if (params.memories.length) {
     sections.push(
       `# 已保存记忆\n以下为经用户确认的长期偏好，请按当前任务相关性采用，明确的本轮要求优先：\n${params.memories.map((m, idx) => `${idx + 1}. ${m}`).join('\n')}`,
+    )
+  }
+  if (params.projectFacts?.length) {
+    sections.push(
+      `# 项目只读共享事实（按当前工程隔离）\n以下为经人工审核确认的工程客观约束与术语事实，仅适用于当前工程：\n${params.projectFacts.map((f, idx) => `${idx + 1}. [${f.topic}] ${f.text}`).join('\n')}`,
     )
   }
   if (params.skills.length) {

@@ -1,4 +1,4 @@
-.pilot-panel, .pilot-blocks { display: grid; gap: 1rem; min-width: 0; }
+.pilot-panel, .pilot-blocks, .pilot-preview { display: grid; gap: 1rem; min-width: 0; }
 .pilot-panel { margin-block: 1rem; }
 .pilot-panel h2 { font-size: 1.25rem; font-weight: 650; }
 .pilot-panel h3 { font-size: 1rem; font-weight: 650; }
@@ -8,14 +8,21 @@
   display: flex; flex-wrap: wrap; align-items: center; gap: .5rem;
 }
 .pilot-header, .pilot-engineering, .pilot-delivery-list li { justify-content: space-between; }
-.pilot-context, .pilot-block, .pilot-form, .pilot-result {
+.pilot-context, .pilot-block, .pilot-form, .pilot-result, .pilot-metrics {
   padding: 1rem; background: var(--card); color: var(--card-foreground); border: 1px solid var(--border); border-radius: var(--radius);
 }
-.pilot-context dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem 1rem; margin: 0; }
-.pilot-context dl > div { min-width: 0; display: grid; gap: .15rem; }
+.pilot-context dl, .pilot-metrics dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem 1rem; margin: 0; }
+.pilot-context dl > div, .pilot-metrics dl > div { min-width: 0; display: grid; gap: .15rem; }
+.pilot-metrics summary { cursor: pointer; font-size: .825rem; font-weight: 600; color: var(--muted-foreground); }
+.pilot-metrics[open] summary { margin-block-end: .65rem; }
 .pilot-panel dt { color: var(--muted-foreground); font-size: .78rem; }
 .pilot-panel dd { margin: 0; font-size: .875rem; }
 .pilot-block, .pilot-form, .pilot-result { display: grid; gap: .65rem; min-width: 0; }
+.pilot-block-slot { min-width: 0; }
+.pilot-summary-callout { border-inline-start: 3px solid var(--primary); }
+.pilot-summary-head { display: grid; gap: .25rem; }
+.pilot-summary-text { font-size: .925rem; font-weight: 500; margin: 0; }
+.pilot-preview { padding: .75rem; border: 1px dashed var(--border); border-radius: var(--radius); background: color-mix(in oklab, var(--muted) 45%, transparent); }
 .pilot-control, .pilot-check { font-size: .875rem; }
 .pilot-control { display: grid; gap: .25rem; min-width: 0; }
 .pilot-controls { align-items: flex-end; }
@@ -32,6 +39,8 @@
 .pilot-table table { border-collapse: separate; border-spacing: 0; inline-size: 100%; min-inline-size: 30rem; font-size: .875rem; }
 .pilot-table thead { position: sticky; inset-block-start: 0; z-index: 2; background: var(--muted); }
 .pilot-table tbody th { position: sticky; inset-inline-start: 0; z-index: 1; background: var(--card); }
+.pilot-table tr[data-highlighted="true"] > th,
+.pilot-table tr[data-highlighted="true"] > td { background: color-mix(in oklab, var(--primary) 8%, var(--card)); }
 .pilot-table th, .pilot-table td { text-align: start; vertical-align: top; padding: .45rem .6rem; border-block-end: 1px solid var(--border); }
 .pilot-table th:first-child { min-width: 6.6rem; }
 .pilot-table th .pilot-item-state { white-space: nowrap; }
@@ -43,6 +52,11 @@
 .pilot-proof-list > li { overflow-wrap: anywhere; }
 .pilot-proof-list button { max-inline-size: 100%; white-space: normal; }
 .pilot-delivery-list li, .pilot-engineering { border-block-start: 1px solid var(--border); padding-block: .5rem; }
+.pilot-delivery-list li[data-primary="true"] {
+  border-inline-start: 3px solid var(--primary);
+  padding-inline-start: .65rem;
+  background: color-mix(in oklab, var(--primary) 6%, transparent);
+}
 .pilot-stages { grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); }
 .pilot-stages li { display: grid; gap: .1rem; }
 .pilot-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .65rem; }
