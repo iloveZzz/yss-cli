@@ -61,9 +61,21 @@ jobs:
             Where-Object Name -notin '.bin', '.modules.yaml', '.pnpm' |
             Copy-Item -Destination $modules -Recurse -Force
 
-          $node = (Get-Command node.exe -CommandType Application).Source
-          Copy-Item -LiteralPath $node -Destination (Join-Path $runtime 'node.exe')
-          Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $node) 'LICENSE') -Destination $runtime
+          $nodeVersion = node -p 'process.versions.node'
+          $nodeName = "node-v$nodeVersion-win-x64"
+          $nodeUrl = "https://nodejs.org/dist/v$nodeVersion"
+          $nodeZip = Join-Path $env:RUNNER_TEMP "$nodeName.zip"
+          $nodeChecksums = Join-Path $env:RUNNER_TEMP "$nodeName-SHASUMS256.txt"
+          Invoke-WebRequest -Uri "$nodeUrl/$nodeName.zip" -OutFile $nodeZip
+          Invoke-WebRequest -Uri "$nodeUrl/SHASUMS256.txt" -OutFile $nodeChecksums
+          $pattern = '(?m)^([0-9a-f]{64})[ \t]+' + [regex]::Escape("$nodeName.zip") + '\r?$'
+          $expected = [regex]::Match((Get-Content -Raw -LiteralPath $nodeChecksums), $pattern).Groups[1].Value
+          if (!$expected -or (Get-FileHash $nodeZip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+            throw 'Official Windows Node.js archive digest mismatch'
+          }
+          $nodeDist = Join-Path $env:RUNNER_TEMP 'yss-node-dist'
+          Expand-Archive -LiteralPath $nodeZip -DestinationPath $nodeDist
+          Copy-Item -LiteralPath (Join-Path $nodeDist "$nodeName/node.exe"), (Join-Path $nodeDist "$nodeName/LICENSE") -Destination $runtime
           Copy-Item -LiteralPath 'workbench-node/package.json' -Destination $workbench
           Copy-Item -LiteralPath 'workbench-node/dist' -Destination $workbench -Recurse
           Copy-Item -LiteralPath 'workbench-node/build/Release/workbench_lock.node' -Destination $native
