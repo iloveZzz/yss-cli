@@ -1,6 +1,6 @@
 # YSS CLI 使用与命令参考
 
-本指南适用于 Rust YSS CLI `3.24.0` 源码。先运行 `yss version` 和 `yss --help`，以实际命令、参数和内嵌模板为准。[发布说明与安装包](releases/README.md)
+本指南适用于 Rust YSS CLI `3.25.0` 源码。先运行 `yss version` 和 `yss --help`，以实际命令、参数和内嵌模板为准。[发布说明与安装包](releases/README.md)
 
 ## 选择操作
 
@@ -20,10 +20,7 @@
 | 核实生命周期状态 | `workbench lifecycle-status` | 已登记目标、有效阶段、证据与确认 |
 | 查询和上报团队轮次 | `workbench team` | 按项目授权查询、保存报告及核对实际受理 |
 | 管理远程生命周期工单 | `workbench lifecycle-issue` | 对应一个 Spec 轮次的 GitHub Issue 或 GitLab 工作项 |
-| 获取状态建议 | `workbench recommend-status` | 自动建议生命周期状态、阶段和下一步 |
-| 自动核实并确认 | `workbench lifecycle-auto-confirm` | 为已保存且仍有效的阶段证据补记确认 |
-| 记录人工决定 | `workbench lifecycle-confirm` | 记录用户明确作出的确认或退回 |
-| 上报生命周期进展 | `workbench progress set-goal` / `report` / `reconcile` | 主 Spec 的目标、证据和自动确认 |
+| 查看或上报团队 Spec | `workbench team` | 查询团队轮次和上报研发结果 |
 | 只读查看自驱队列、Mandate、验证凭据与分诊 | `workbench queue` / `mandates` / `mandate` / `verifier-capability` / `verifier-credential` / `delivery` / `delivery-frozen` / `triage` | Node.js 工作台运行时只读诊断 |
 | 更新 CLI 本身 | `upgrade` | CLI 工具目录，与项目同步分开执行 |
 
@@ -214,6 +211,8 @@ dry-run、sync、skills ensure 的 `nextSteps` 为 `[]`；错误或取消仍返�
 CLI `3.3.0` 新增 `yss scaffold frontend --project-name my-frontend --output-dir .`，先核对实际 `yss scaffold frontend --help`。它生成最小 Vue 工程，不安装依赖；`init/attach --profile frontend` 仍只安装技能及资料。生成与运行边界见 [脚手架说明](scaffold.md)。
 
 ## 个人 Spec 工作台
+
+从 3.25.0 起，本机工作台使用随包 Node.js。已有 Rust 工作台先停服，再以 `yss workbench --data-dir <原数据目录> adopt --backup-dir <新备份目录>` 接管 SQLite 数据。下文的旧单机生命周期写入和旧 Agent 作业命令用于查阅旧版本操作记录。新版团队操作使用 `yss workbench team`，本机进度研判和历史作业处置从工作台办理。
 
 `yss workbench` 启动本机浏览器工作台；`--no-open` 只打印入口，`--port 0` 自动分配端口，`--data-dir <绝对路径>` 指定个人数据目录。服务本身不接受 `--json`。关闭浏览器后活动作业继续运行，退出 CLI 会停止服务并中断作业。旧版已安装程序不会自动获得本轮源码增强。
 

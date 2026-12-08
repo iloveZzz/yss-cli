@@ -2,7 +2,7 @@
 
 YSS 使用 Rust 安装项目模板、按需补装 Skills、生成 Java / Vue 空骨架和更新自身。CLI 命令与工作台界面由单个 `yss`（Windows 为 `yss.exe`）提供，无需 Go、Bun、Node 或 Python；当前源码的 Pi Agent 作业另需本机 Pi 及其运行环境，由工作台探测实际可用性。处理 Git 工作树时需要 Git；生成 Java 工程不执行 Maven，实际构建需要对应 JDK。
 
-当前源码版本为 Rust `3.24.0`，发行目标为 macOS ARM64 与 Windows x86_64，实际内嵌模板和发行产物以 GitHub Release 为准。旧 Go 安装请使用新目录安装 Rust 版本。`spec`、`backend`、`frontend` 是三种 Profile，`project` 和 `skills` 是项目内的两种安装范围。
+当前源码版本为 Rust `3.25.0`，发行目标为 macOS ARM64 与 Windows x86_64，实际内嵌模板和发行产物以 GitHub Release 为准。旧 Go 安装请使用新目录安装 Rust 版本。`spec`、`backend`、`frontend` 是三种 Profile，`project` 和 `skills` 是项目内的两种安装范围。
 
 独立桌面应用位于 `desktop/`，与 CLI 分别安装，并使用随包的 `yss` 提供工作台服务。当前桌面构建仅提供未签名候选；签名、公证及平台验证的范围以实际产物为准。构建方式见[桌面应用构建与发行](docs/desktop-build.md)。
 
@@ -28,10 +28,11 @@ pnpm --dir ui typecheck
 pnpm --dir ui lint
 pnpm --dir ui build
 cargo run --locked --bin yss-bundle -- --source-root /absolute/template --out assets/bundle.tar.gz
-cargo build --locked --release --bin yss
+cargo run --locked --bin yss-bundle -- workbench-runtime --source-root /absolute/workbench-staging --out /absolute/workbench-runtime.tar.gz
+YSS_WORKBENCH_NODE_ARCHIVE=/absolute/workbench-runtime.tar.gz cargo build --locked --release --bin yss
 ```
 
-Rust 工具链锁定在 `rust-toolchain.toml`。Bundle 来自实际模板内容并随程序内嵌，必须先生成。只分发用户程序，内部 `yss-bundle` 用于构建和打包。
+Rust 工具链锁定在 `rust-toolchain.toml`。Bundle 来自实际模板内容并随程序内嵌，必须先生成。发行构建还需要暂存本机工作台组件。只分发用户程序，内部 `yss-bundle` 用于构建和打包。
 
 - [命令与输出](docs/cli-help.md)
 - [构建、发行包与安装](docs/build-install.md)
@@ -43,13 +44,15 @@ Rust 工具链锁定在 `rust-toolchain.toml`。Bundle 来自实际模板内容�
 
 ## 最近两个版本
 
-`3.24.0` 内嵌 Template `5.24.0`。工作台分别展示执行阶段和逐项验收覆盖，按有效证据与审查决定核对结案条件。新增用户明确委托的本地验收续修，并记录授权范围和运行额度。
+`3.25.0` 内嵌 Template `5.25.0`。本机工作台使用随包 Node.js，支持团队 Spec 与 Bot 协作、OpenUI 进度研判、备份及显式 SQLite WAL 升降级。Apple 芯片上的新版工作台需要 macOS 13.5 或以上。
 
-`3.23.2` 内嵌 Template `5.23.2`。简化 Spec 阶段上报，完善 Agent 作业收尾、回执与桌面服务连接。工作台设置新增 SQLite 用量查看、日志归档和空间回收。
+`3.24.0` 内嵌 Template `5.24.0`。工作台分别展示执行阶段和逐项验收覆盖，按有效证据与审查决定核对结案条件。新增用户明确委托的本地验收续修，并记录授权范围和运行额度。
 
 [发布说明与安装包](docs/releases/README.md)
 
 ## 个人 Spec 工作台
+
+已有 Rust 工作台 SQLite 数据须在停服后通过 `workbench adopt` 显式接管和备份。
 
 工作台提供自动生命周期汇总、主 Spec 登记、关联文档与原型阅读、草稿问题提醒、答复与延期、Agent 回写及范围版本确认。三个 Profile 均可取得所需设计模板。来源声明与个人工作标记分别保存，草稿始终可阅读。
 
@@ -64,4 +67,4 @@ yss workbench register --root /absolute/project --source docs/spec/users/spec.md
 
 问题答复保存后显示待回写，可复制要求或授权 Pi 在原工程更新规格与原型。支持草稿的表单显示本机保存与冲突恢复入口，新确认版本保存正文与资源快照，旧确认缺少正文时明确提示。设置页可在线备份个人数据，并恢复到新的或空的个人数据目录。关闭浏览器后作业继续，退出 CLI 会中断活动作业。工作台说明列出完整操作与旧版离线备份的适用步骤。[工作台说明](docs/workbench.md)
 
-当前源码使用 `workbench.sqlite3` 保存个人数据。旧 JSON v1/v2/v3 在首次启动新版工作台或执行写入命令时自动备份并迁入 SQLite，即使该业务写入最终没有状态变化也会完成迁移；纯查询继续只读旧文件。迁移保留已有记录，`state.json` 随后仅作为存储标记保留；旧版程序不能读写迁移后的目录。
+当前源码使用 `workbench.sqlite3` 保存个人数据。尚处于旧 JSON v1/v2/v3 的目录先使用兼容的旧版 CLI 转为 SQLite，再由新版工作台显式接管。工作台接管及 WAL 升级均应保留独立备份。

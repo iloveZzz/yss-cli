@@ -17,7 +17,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: 1.99.1
       YSS_TARGET: x86_64-pc-windows-msvc
-      YSS_TEMPLATE_COMMIT: d97a8b99621ffe85952a8e96510c646410eb840c
+      YSS_TEMPLATE_COMMIT: efef60c2f7abd4989849d0ac10f0cc11f6784be6
     steps:
       - name: Preserve source line endings
         run: git config --global core.autocrlf false
@@ -42,12 +42,39 @@ jobs:
           pnpm --dir ui lint
           pnpm --dir ui build
 
+      - name: Stage the native Node workbench
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          pnpm --dir workbench-node install --frozen-lockfile --ignore-scripts
+          pnpm --dir workbench-node check:arch
+          pnpm --dir workbench-node build
+
+          $workbench = Join-Path $env:RUNNER_TEMP 'yss-workbench-runtime'
+          $dependencies = Join-Path $env:RUNNER_TEMP 'yss-workbench-dependencies'
+          $runtime = Join-Path $workbench 'runtime'
+          $native = Join-Path $workbench 'build/Release'
+          $modules = Join-Path $workbench 'node_modules'
+          New-Item -ItemType Directory -Path $dependencies, $runtime, $native, $modules -Force | Out-Null
+          Copy-Item -Path 'workbench-node/package.json', 'workbench-node/pnpm-lock.yaml' -Destination $dependencies
+          pnpm --dir $dependencies install --prod --frozen-lockfile --ignore-scripts --config.node-linker=hoisted --config.package-import-method=copy
+          Get-ChildItem -LiteralPath (Join-Path $dependencies 'node_modules') -Force |
+            Where-Object Name -notin '.bin', '.modules.yaml', '.pnpm' |
+            Copy-Item -Destination $modules -Recurse -Force
+
+          $node = (Get-Command node.exe -CommandType Application).Source
+          Copy-Item -LiteralPath $node -Destination (Join-Path $runtime 'node.exe')
+          Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $node) 'LICENSE') -Destination $runtime
+          Copy-Item -LiteralPath 'workbench-node/package.json' -Destination $workbench
+          Copy-Item -LiteralPath 'workbench-node/dist' -Destination $workbench -Recurse
+          Copy-Item -LiteralPath 'workbench-node/build/Release/workbench_lock.node' -Destination $native
+          Copy-Item -LiteralPath 'ui/dist' -Destination (Join-Path $runtime 'ui') -Recurse
+
       - name: Install the pinned Rust toolchain
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target $env:YSS_TARGET
 
-      - name: Build and statically verify the Windows package
+      - name: Build and verify the Windows package
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if ($env:YSS_TEMPLATE_COMMIT -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid template commit' }
@@ -60,17 +87,29 @@ jobs:
           if ($templateCommit -cne $env:YSS_TEMPLATE_COMMIT) { throw 'Template commit and checkout differ' }
           Write-Host "Template commit $templateCommit"
 
-          cargo run --locked --bin yss-bundle -- --source-root $template --out assets/bundle.tar.gz
+          $bundle = cargo run --locked --bin yss-bundle -- --source-root $template --out assets/bundle.tar.gz | ConvertFrom-Json
+          if ($bundle.source.commit -ne $env:YSS_TEMPLATE_COMMIT -or $bundle.source.state -ne 'committed') { throw 'Bundle source differs from the pinned template' }
+          Write-Host "Template bundle SHA-256: $($bundle.sha256)"
+          $workbench = Join-Path $env:RUNNER_TEMP 'yss-workbench-runtime'
+          $runtimeArchive = Join-Path $env:RUNNER_TEMP 'yss-workbench-runtime.tar.gz'
+          cargo run --locked --bin yss-bundle -- workbench-runtime --source-root $workbench --out $runtimeArchive
+          $env:YSS_WORKBENCH_NODE_ARCHIVE = $runtimeArchive
           $env:RUSTFLAGS = '-C target-feature=+crt-static'
           cargo build --locked --release --bin yss --target $env:YSS_TARGET
-          Remove-Item Env:RUSTFLAGS
+          Remove-Item Env:RUSTFLAGS, Env:YSS_WORKBENCH_NODE_ARCHIVE
+
+          $program = "target/$env:YSS_TARGET/release/yss.exe"
+          $env:YSS_WORKBENCH_NODE_CACHE = Join-Path $env:RUNNER_TEMP 'yss-workbench-cache'
+          $snapshot = & $program workbench snapshot --json | ConvertFrom-Json
+          if ($snapshot.status -ne 'ok' -or -not $snapshot.result) { throw 'The shipped Node workbench did not start' }
           $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           $version = ($metadata.packages | Where-Object name -eq 'yss-cli').version
           New-Item -ItemType Directory dist -Force | Out-Null
           $archive = "dist/yss_${version}_${env:YSS_TARGET}.zip"
-          $package = cargo run --locked --bin yss-bundle -- package --binary "target/$env:YSS_TARGET/release/yss.exe" --version $version --target $env:YSS_TARGET --out $archive | ConvertFrom-Json
+          $package = cargo run --locked --bin yss-bundle -- package --binary $program --version $version --target $env:YSS_TARGET --out $archive | ConvertFrom-Json
           if ($package.manifest.build.source.commit -ne $env:GITHUB_SHA -or $package.manifest.build.source.state -ne 'committed') { throw 'Package source is not the triggering commit' }
           $digest = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($package.manifest.build.bundleDigest -ne $bundle.sha256) { throw 'Packaged bundle digest differs from the pinned template build' }
           if ($package.sha256 -ne $digest) { throw 'Archive digest mismatch' }
           "$digest  $([IO.Path]::GetFileName($archive))" | Set-Content -Encoding ascii dist/SHA256SUMS
 
