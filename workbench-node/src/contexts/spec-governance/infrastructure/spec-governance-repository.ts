@@ -1,5 +1,5 @@
-import { receiptHistory } from '../../../history.js'
-import { listHomes, importHome } from '../../../home-maps.js'
+import { receiptHistory } from '../../../kernel/storage/history.js'
+import { listHomes, importHome } from './home-maps.js'
 import {
   confirmationDiff,
   findConfirmation,
@@ -7,11 +7,11 @@ import {
   historicalPrototype,
   manifest,
   saveSnapshot,
-} from '../../../local-artifacts.js'
+} from './local-artifacts.js'
 import { assertRecordKindOwner } from '../../../kernel/storage/record-ownership.js'
 import { digest } from '../../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
-import { getRoot, type Workbench } from '../../../workbench.js'
+import { getRoot, type Workbench } from './workbench.js'
 
 /**
  * Single-writer repository & application facade for `spec-governance`

@@ -7,8 +7,8 @@ import {
   recordWorktreeCleanupFailure,
   type DeliveryCandidate,
   type WorktreeCleanupFailure,
-} from '../../../bot-delivery-worktree.js'
-import { missing } from '../../../paths.js'
+} from './delivery-worktree.js'
+import { missing } from '../../../kernel/app-paths.js'
 
 export interface OrphanSweepReport {
   readonly removedWorktreeDirs: string[]

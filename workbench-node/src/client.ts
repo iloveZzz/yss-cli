@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { dataDirectory, missing, readLocal } from './paths.js'
+import { dataDirectory, missing, readLocal } from './kernel/app-paths.js'
 import { digest, opaqueId, proveSession, sameSecret, sessionFile, sessionInfo, WorkbenchError, type SessionInfo } from './protocol.js'
 import { assertServerCapability } from './protocol/wire.js'
 

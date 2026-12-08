@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { botAvatarColors, botAvatarShapes } from '../../../bot-avatar.js'
+import { botAvatarColors, botAvatarShapes } from '../../../protocol/bot-avatar.js'
 import { identifier } from '../../../protocol.js'
 
 type ModelRow = Record<string, unknown>

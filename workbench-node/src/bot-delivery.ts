@@ -11,10 +11,10 @@ import {
   readEvidenceBasisText,
   type DeliveryAcceptanceItem,
   type FrozenBasisRef,
-} from './bot-delivery-evidence.js'
-import { verifyGitHubCiRun } from './bot-delivery-github-ci.js'
-import { verifyGitLabCiJob } from './bot-delivery-gitlab-ci.js'
-import { mergeRequestSources } from './repository-sources.js'
+} from './contexts/delivery-autonomy/index.js'
+import { verifyGitHubCiRun } from './contexts/team-forge/index.js'
+import { verifyGitLabCiJob } from './contexts/team-forge/index.js'
+import { mergeRequestSources } from './contexts/team-forge/index.js'
 import {
   candidateProjectDirectory,
   captureLosslessFrozenArtifacts,
@@ -28,7 +28,7 @@ import {
   WORKTREES_DIR,
   type DeliveryCandidate,
   type PinnedCheckout,
-} from './bot-delivery-worktree.js'
+} from './contexts/execution-sandbox/index.js'
 import { assertDeliveryTransition } from './contexts/delivery-autonomy/index.js'
 import {
   getDefaultAgentRuntimeRegistry,
@@ -38,24 +38,24 @@ import {
   type EditServerHandle,
 } from './contexts/agent-runtime/index.js'
 import { normalizeRelativePath } from './kernel/paths.js'
-import type { BotEpisodicLogService } from './bot-episodic-log.js'
-import type { BotMemoryFactsService } from './bot-memory-facts.js'
-import { createScopedReadOnlyTools } from './bot-readonly-tools.js'
+import type { BotEpisodicLogService } from './contexts/bot-cognition/index.js'
+import type { BotMemoryFactsService } from './contexts/bot-cognition/index.js'
+import { createScopedReadOnlyTools } from './contexts/bot-cognition/index.js'
 import {
   formatRepoFactsForPrompt,
   isRepoFactExplicitlyAuthorized,
   loadRepoProjectFacts,
-} from './bot-repo-facts.js'
+} from './contexts/bot-cognition/index.js'
 import type { BotSearchService } from './bot-search.js'
-import { discoverAssistantSkillsWithContent, parseBotAssistantOptions } from './local-bots-admin.js'
-import { encodeDshRecord, recordedJob, terminalJobStatus } from './history.js'
-import { assertProjectNotLockedByRecovery } from './local-recovery-disposal.js'
-import { recordedDeliveryLifecycle } from './local-records.js'
+import { discoverAssistantSkillsWithContent, parseBotAssistantOptions } from './contexts/bot-cognition/index.js'
+import { encodeDshRecord, recordedJob, terminalJobStatus } from './kernel/storage/history.js'
+import { assertProjectNotLockedByRecovery } from './kernel/storage/local-recovery-disposal.js'
+import { recordedDeliveryLifecycle } from './kernel/storage/local-records.js'
 import { digest as digestSchema, identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
-import { getRoot, Workbench } from './workbench.js'
+import { getRoot, Workbench } from './contexts/spec-governance/index.js'
 
-import { buildRoundPrompt } from './bot-delivery-prompt.js'
+import { buildRoundPrompt } from './contexts/delivery-autonomy/index.js'
 import {
   ACCEPTANCE_REQUEST_KIND,
   acceptanceFields,
@@ -98,7 +98,7 @@ import {
   type StoredFrozenSnapshot,
   type StoredReceipt,
   type StoredReview,
-} from './bot-delivery-types.js'
+} from './contexts/delivery-autonomy/index.js'
 export {
   asDeliveryTask,
   DELIVERY_CANDIDATE_KIND,
@@ -114,7 +114,7 @@ export {
   type StoredFrozenChange,
   type StoredFrozenRef,
   type StoredFrozenSnapshot,
-} from './bot-delivery-types.js'
+} from './contexts/delivery-autonomy/index.js'
 
 export class BotDeliveryService {
   private readonly activeRuns = new Map<string, InFlightRun>()

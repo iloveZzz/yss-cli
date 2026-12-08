@@ -62,7 +62,7 @@ const current = computed(() => {
   return snapshot
 })
 const terminal = computed(() => terminalJob(current.value.status))
-const hostLabel = computed(() => agentHostLabels[props.job.bot.runtime.host ?? 'pi'])
+const hostLabel = computed(() => agentHostLabels[props.job.bot?.runtime?.host ?? 'pi'])
 const resultError = computed(() => {
   const message = objectValue(current.value.error).message
   return typeof message === 'string' ? message.trim() : ''

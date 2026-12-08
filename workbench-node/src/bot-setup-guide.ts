@@ -6,13 +6,13 @@ import {
   type BotConversationalSetupService,
   type SetupActorContext,
 } from './contexts/bot-cognition/index.js'
-import type { BotStructuredInputService } from './bot-structured-input.js'
+import type { BotStructuredInputService } from './contexts/bot-cognition/index.js'
 import {
   getDefaultAgentRuntimeRegistry,
   startEditServer,
   type EditServerHandle,
 } from './contexts/agent-runtime/index.js'
-import { encodeDshRecord, recordedJob, terminalJobStatus } from './history.js'
+import { encodeDshRecord, recordedJob, terminalJobStatus } from './kernel/storage/history.js'
 import { WorkbenchError } from './protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 

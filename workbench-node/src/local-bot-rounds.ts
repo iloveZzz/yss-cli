@@ -11,17 +11,17 @@ import {
   type StoredConversationSession,
 } from './bot-context-sync.js'
 import type { BotConversationalSetupService } from './contexts/bot-cognition/index.js'
-import { pinProjectCheckout } from './bot-delivery-worktree.js'
-import type { BotEpisodicLogService } from './bot-episodic-log.js'
+import { pinProjectCheckout } from './contexts/execution-sandbox/index.js'
+import type { BotEpisodicLogService } from './contexts/bot-cognition/index.js'
 import { formatConfirmedHandoffForPrompt, type BotHandoffService } from './bot-handoff.js'
-import type { BotMemoryFactsService } from './bot-memory-facts.js'
-import { matchTopicRecall } from './bot-memory-security.js'
-import type { BotQueuedNotesService } from './bot-queued-notes.js'
-import { createScopedReadOnlyTools } from './bot-readonly-tools.js'
-import { formatRepoFactsForPrompt, loadRepoProjectFacts, type RepoFactsBundle } from './bot-repo-facts.js'
+import type { BotMemoryFactsService } from './contexts/bot-cognition/index.js'
+import { matchTopicRecall } from './contexts/bot-cognition/index.js'
+import type { BotQueuedNotesService } from './contexts/bot-cognition/index.js'
+import { createScopedReadOnlyTools } from './contexts/bot-cognition/index.js'
+import { formatRepoFactsForPrompt, loadRepoProjectFacts, type RepoFactsBundle } from './contexts/bot-cognition/index.js'
 import type { BotSearchService } from './bot-search.js'
-import type { BotStructuredInputService } from './bot-structured-input.js'
-import type { StoredBotWatcher } from './bot-watchers.js'
+import type { BotStructuredInputService } from './contexts/bot-cognition/index.js'
+import type { StoredBotWatcher } from './contexts/bot-cognition/index.js'
 import {
   getDefaultAgentRuntimeRegistry,
   normalizeActiveAgentHost,
@@ -30,8 +30,8 @@ import {
   type DshFileWriteEvent,
   type EditServerHandle,
 } from './contexts/agent-runtime/index.js'
-import { encodeDshRecord, recordedJob, terminalJobStatus } from './history.js'
-import { readJob } from './local-activities.js'
+import { encodeDshRecord, recordedJob, terminalJobStatus } from './kernel/storage/history.js'
+import { readJob } from './kernel/storage/local-activities.js'
 import type { LocalBots } from './local-bots.js'
 import {
   computeBotFolderScope,
@@ -41,10 +41,10 @@ import {
   type BotFolderScope,
   type DiscoveredBotSkill,
   type LocalBotsAdmin,
-} from './local-bots-admin.js'
+} from './contexts/bot-cognition/index.js'
 import { identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
-import { getRoot, type Workbench } from './workbench.js'
+import { getRoot, type Workbench } from './contexts/spec-governance/index.js'
 
 const BOT_CATALOG_KIND = 'botCatalog'
 const BOT_CONVERSATION_KIND = 'botConversation'
@@ -62,8 +62,8 @@ import {
   PROFILE_INSTRUCTIONS,
   sendSchema,
   type FileDiffRecord,
-} from './local-bot-prompt.js'
-import { buildBotRoundTrace } from './local-bot-trace.js'
+} from './contexts/bot-cognition/index.js'
+import { buildBotRoundTrace } from './contexts/bot-cognition/index.js'
 
 interface ActiveRun {
   jobId: string

@@ -1,17 +1,17 @@
 import type { Express, Request, Response } from 'express'
 import { z } from 'zod'
-import { bindHome } from '../../../home-maps.js'
+import { bindHome } from '../../../contexts/spec-governance/index.js'
 import {
   currentArtifactFile,
   type CapturedFile,
-} from '../../../local-artifacts.js'
-import { localAdoptedSource, localIssueRound } from '../../../local-issue-lifecycle.js'
-import { localLifecycle } from '../../../local-records.js'
-import { discoverProjectSpecs, readProjectSummary } from '../../../project-reads.js'
+} from '../../../contexts/spec-governance/index.js'
+import { localAdoptedSource, localIssueRound } from '../../../contexts/spec-governance/index.js'
+import { localLifecycle } from '../../../kernel/storage/local-records.js'
+import { discoverProjectSpecs, readProjectSummary } from '../../../contexts/spec-governance/index.js'
 import { identifier, opaqueId } from '../../../protocol.js'
 import { wireObject } from '../../../protocol/wire.js'
-import { dshProposal, specCheckout, specEdit, specReview } from '../../../spec-edit.js'
-import { getRoot } from '../../../workbench.js'
+import { dshProposal, specCheckout, specEdit, specReview } from '../../../contexts/spec-governance/index.js'
+import { getRoot } from '../../../contexts/spec-governance/index.js'
 import type { ServerContext } from '../context.js'
 import type { PrototypePreview } from '../prototype-preview.js'
 
@@ -134,7 +134,7 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   app.get('/api/specs/:id/lifecycle', ctx.localRead(async (request, signal) => {
     const specId = identifier.parse(request.params.id)
     const base = localLifecycle(ctx.workbench, specId)
-    const archiveModulePath = '../../../local-progress-archive.js'
+    const archiveModulePath = '../../../contexts/spec-governance/index.js'
     const archiveMod = await (import(archiveModulePath) as Promise<{
       readLocalArchive?: (wb: typeof ctx.workbench, id: string, sig: AbortSignal) => Promise<{ progress?: unknown } | undefined>
     }>).catch(() => null)

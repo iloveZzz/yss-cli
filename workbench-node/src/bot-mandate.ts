@@ -4,7 +4,7 @@ import {
   assertMandateTransition,
   canTransitionMandate,
   evaluateMandateBudget,
-} from './application/delivery/mandate-state-machine.js'
+} from './contexts/delivery-autonomy/index.js'
 import {
   BotDeliveryService,
   type DeliveryScope,
@@ -16,30 +16,30 @@ import {
   verifyPinnedCheckout,
   type DeliveryCandidate,
   type PinnedCheckout,
-} from './bot-delivery-worktree.js'
+} from './contexts/execution-sandbox/index.js'
 import {
   getDefaultAgentRuntimeRegistry,
   startEditServer,
   type EditServerHandle,
 } from './contexts/agent-runtime/index.js'
 import { normalizeRelativePath } from './kernel/paths.js'
-import type { BotEpisodicLogService } from './bot-episodic-log.js'
+import type { BotEpisodicLogService } from './contexts/bot-cognition/index.js'
 import { formatConfirmedHandoffForPrompt } from './bot-handoff.js'
-import { assertNoStructuredSecrets } from './bot-memory-security.js'
-import type { BotMemoryFactsService } from './bot-memory-facts.js'
-import { createScopedReadOnlyTools } from './bot-readonly-tools.js'
+import { assertNoStructuredSecrets } from './contexts/bot-cognition/index.js'
+import type { BotMemoryFactsService } from './contexts/bot-cognition/index.js'
+import { createScopedReadOnlyTools } from './contexts/bot-cognition/index.js'
 import {
   formatRepoFactsForPrompt,
   isRepoFactExplicitlyAuthorized,
   loadRepoProjectFacts,
-} from './bot-repo-facts.js'
+} from './contexts/bot-cognition/index.js'
 import type { BotSearchService } from './bot-search.js'
-import { formatSkillPointerIndex } from './local-bot-prompt.js'
+import { formatSkillPointerIndex } from './contexts/bot-cognition/index.js'
 import {
   discoverAssistantSkillsWithContent,
   parseBotAssistantOptions,
   type DiscoveredBotSkill,
-} from './local-bots-admin.js'
+} from './contexts/bot-cognition/index.js'
 import { MR_TRIAGE_ITEM_KIND, sanitizeUntrustedText, type StoredTriageItem } from './mr-triage.js'
 import { identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
 import {
@@ -50,7 +50,7 @@ import {
   type StoredVerifierCredential,
   type StoredVerifierSpec,
   type VerifierCapabilityResult,
-} from './scoped-verifier.js'
+} from './contexts/execution-sandbox/index.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 import {
   isProcessGroupAlive,
@@ -58,10 +58,10 @@ import {
   terminateProcessGroup,
   UnifiedQueueService,
   type StoredQueueItem,
-} from './unified-queue.js'
-import { getRoot, Workbench } from './workbench.js'
+} from './contexts/delivery-autonomy/index.js'
+import { getRoot, Workbench } from './contexts/spec-governance/index.js'
 
-import { executeDefaultMandateAutoReview, executeDefaultMandateSubTurn } from './bot-mandate-executors.js'
+import { executeDefaultMandateAutoReview, executeDefaultMandateSubTurn } from './contexts/delivery-autonomy/index.js'
 import {
   asCycle,
   asMandate,
@@ -94,8 +94,8 @@ import {
   type StoredMandateCycle,
   type SubTurnExecutionContext,
   type SubTurnExecutionResult,
-} from './bot-mandate-types.js'
-import type { BotQueuedNotesService } from './bot-queued-notes.js'
+} from './contexts/delivery-autonomy/index.js'
+import type { BotQueuedNotesService } from './contexts/bot-cognition/index.js'
 export {
   BOT_MANDATE_CYCLE_KIND,
   BOT_MANDATE_KIND,
@@ -117,7 +117,7 @@ export {
   type StoredMandateCycle,
   type SubTurnExecutionContext,
   type SubTurnExecutionResult,
-} from './bot-mandate-types.js'
+} from './contexts/delivery-autonomy/index.js'
 
 export class BotMandateService {
   private readonly activeControllers = new Map<string, AbortController>()

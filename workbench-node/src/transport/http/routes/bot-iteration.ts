@@ -1,7 +1,7 @@
 import type { Express, Request } from 'express'
-import { loadRepoProjectFacts } from '../../../bot-repo-facts.js'
+import { loadRepoProjectFacts } from '../../../contexts/bot-cognition/index.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
-import { getRoot } from '../../../workbench.js'
+import { getRoot } from '../../../contexts/spec-governance/index.js'
 import type { ServerContext } from '../context.js'
 
 function extractActor(request: Request) {

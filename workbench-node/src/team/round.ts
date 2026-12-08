@@ -1,4 +1,4 @@
-import { lifecycleStages } from '../spec-reads.js'
+import { lifecycleStages } from '../protocol.js'
 import { WorkbenchError } from '../protocol.js'
 import {
   conflict, fingerprint, type DecisionInput, type DeliveryArtifact, type Goal, type OldRound, type ReportInput, type TeamAction,

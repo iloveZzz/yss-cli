@@ -7,6 +7,7 @@ import {
   botCatalogCommand, botConversationCommand, checkBotReceipt, getBotCatalog, getBotConversation, sendBotTurn,
   type BotAvatarChoice, type BotCatalog, type BotConversationView, type BotDraft, type BotOverviewSnapshot, type BotReference, type BotRound
 } from '@/services/workbench-bots'
+import { useBotDraftStore } from '@/stores/bot-draft'
 
 interface Editor extends Pick<BotDraft, 'reference' | 'expectedDelivery'> {
   version: number; text: string; assistantId: string | null; needsRecipient: boolean; selectRecipient: boolean
@@ -45,6 +46,7 @@ function definitiveRejection(error: unknown) {
 export function useBots() {
   const route = useRoute()
   const router = useRouter()
+  const draftStore = useBotDraftStore()
   const catalog = shallowRef<BotCatalog>()
   const selected = computed(() => typeof route.query.conversation === 'string' ? route.query.conversation : '')
   const view = shallowRef<BotConversationView>()
@@ -144,8 +146,17 @@ export function useBots() {
         reference: restore ? restore.reference ?? null : draft.reference, expectedDelivery: restore ? restore.expectedDelivery ?? [] : draft.expectedDelivery,
         selectRecipient: !!restore?.selectRecipient, reviewDraft, changes: restore ? 1 : 0, saved: 0 }
       if (!restore && cached) writeLocal(localDraftKey(id), undefined)
+      if (restore) {
+        const entry = draftStore.updateLocal(id, restore.text, draft.version)
+        if (reviewDraft) {
+          entry.conflict = { serverVersion: draft.version, serverText: draft.text, detectedAt: new Date().toISOString() }
+        }
+      } else {
+        draftStore.hydrateFromServerIfClean(id, draft.text, draft.version)
+      }
     } else if (!record.saving && record.changes === record.saved) {
       Object.assign(record, draft)
+      draftStore.hydrateFromServerIfClean(id, draft.text, draft.version)
     } else if (draft.needsRecipient && !record.selectRecipient) {
       record.needsRecipient = true
     }
@@ -195,6 +206,7 @@ export function useBots() {
       view.value = { ...current, conversation: { ...current.conversation, grant: null } }
     }
     cacheDraft(id, record)
+    draftStore.updateLocal(id, text, record.version)
     void debounceDraft(id)
   }
 
@@ -238,14 +250,33 @@ export function useBots() {
           record.reviewDraft = false
           record.needsRecipient = data.conversation.draft.needsRecipient
           writeLocal(localDraftKey(id), undefined)
+          const entry = draftStore.getOrCreate(id, record.text, record.version)
+          entry.text = record.text
+          entry.baseVersion = record.version
+          entry.dirty = false
+          entry.stalled = false
+          entry.conflict = null
+          entry.errorMessage = null
+          entry.lastSavedAt = new Date().toISOString()
         } else cacheDraft(id, record)
         return true
       } catch (cause) {
         errors[id] = '草稿待保存。' + errorMessage(cause)
+        const entry = draftStore.getOrCreate(id, record.text, record.version)
+        entry.dirty = true
+        entry.errorMessage = errors[id]
+        if (cause instanceof ApiError && cause.status === 503) {
+          entry.stalled = true
+        }
         if (cause instanceof ApiError && cause.status === 409) {
           const latest = await getBotConversation(id).catch(() => undefined)
           if (latest) {
             record.reviewDraft = true
+            entry.conflict = {
+              serverVersion: latest.conversation.draft.version,
+              serverText: latest.conversation.draft.text,
+              detectedAt: new Date().toISOString(),
+            }
             applyView(id, latest)
             // Keep the original revision in storage so a reload still offers the unsaved draft for review.
             cacheDraft(id, record)

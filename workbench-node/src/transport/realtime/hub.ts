@@ -3,8 +3,8 @@ import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import type { Express, Response } from 'express'
 import { WebSocketServer, type WebSocket } from 'ws'
-import { terminalJobStatus } from '../../history.js'
-import { jobCursor } from '../../local-activities.js'
+import { terminalJobStatus } from '../../kernel/storage/history.js'
+import { jobCursor } from '../../kernel/storage/local-activities.js'
 import { opaqueId, WorkbenchError } from '../../protocol.js'
 import {
   parseRealtimeTopic,

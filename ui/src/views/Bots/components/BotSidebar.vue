@@ -67,10 +67,10 @@ function entryCaption(entry: Entry) {
 <template>
   <nav class="bot-navigation" aria-label="助手与频道导航">
     <div class="bot-nav-head"><h2>助手与频道</h2>
-      <DropdownMenu>
+      <DropdownMenu v-if="!readOnly">
         <DropdownMenuTrigger as-child><Button size="icon" aria-label="新建"><Plus :size="16" /></Button></DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem v-if="!readOnly" @select="emit('openSetupGuide')"><Sparkles />用对话搭建</DropdownMenuItem>
+          <DropdownMenuItem @select="emit('openSetupGuide')"><Sparkles />用对话搭建</DropdownMenuItem>
           <DropdownMenuItem @select="emit('create', 'assistant')"><Bot />新建助手</DropdownMenuItem>
           <DropdownMenuItem @select="emit('create', 'channel')"><Hash />新建频道</DropdownMenuItem>
           <DropdownMenuItem @select="emit('create', 'folder')"><FolderPlus />新建文件夹</DropdownMenuItem>

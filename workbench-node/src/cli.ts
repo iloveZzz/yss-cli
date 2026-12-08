@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { parseArgs } from 'node:util'
 import { isAbsolute, resolve } from 'node:path'
 import { assertRemoteCapability, browserLink, call, connect } from './client.js'
-import { defaultWorkbenchDirectory } from './paths.js'
+import { defaultWorkbenchDirectory } from './kernel/app-paths.js'
 import { errorBody, opaqueId, WorkbenchError } from './protocol.js'
 
 const build = createRequire(import.meta.url)('../package.json') as { version: string }
@@ -102,7 +102,7 @@ async function run(command: string, args: string[]) {
     const port = Number(values.port ?? '0')
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new WorkbenchError('INVALID_INPUT', '端口必须为 0 到 65535。')
     const expected = opaqueId.optional().parse(values['expect-database'])
-    const { startServer } = await import('./server.js')
+    const { startServer } = await import('./entrypoints/server.js')
     const server = await startServer(dataDir, resolve(values.assets), port, values.initialize ?? false, expected)
     const { token: _credential, ...status } = server.session
     const stop = () => {

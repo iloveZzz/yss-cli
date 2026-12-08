@@ -2,13 +2,13 @@ import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import type { BotContextSyncService } from './bot-context-sync.js'
-import { assertNoStructuredSecrets, fenceReferenceBlock } from './bot-memory-security.js'
+import { assertNoStructuredSecrets, fenceReferenceBlock } from './contexts/bot-cognition/index.js'
 import {
   getDefaultAgentRuntimeRegistry,
   normalizeActiveAgentHost,
   type AgentHostKind,
 } from './contexts/agent-runtime/index.js'
-import { historicalJob, recordedJob, terminalJobStatus } from './history.js'
+import { historicalJob, recordedJob, terminalJobStatus } from './kernel/storage/history.js'
 import { opaqueId, WorkbenchError } from './protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 

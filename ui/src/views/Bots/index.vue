@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
-import { computed, nextTick, onScopeDispose, reactive, shallowRef, useTemplateRef, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
-import { useEventListener, useMediaQuery, useResizeObserver } from '@vueuse/core'
-import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
-import { ArrowLeft, ArrowUp, AtSign, Bell, ChevronDown, ClipboardCheck, Folder, FolderInput, Gauge, GitBranch, History, LayoutGrid, LockKeyhole, MessageSquarePlus, PanelLeft, PencilLine, Plus, RotateCcw, Settings2, ShieldAlert, Sparkles, Square, Trash2 } from '@lucide/vue'
+import { computed, nextTick, reactive, shallowRef, useTemplateRef, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { useMediaQuery, useResizeObserver } from '@vueuse/core'
+import { ArrowLeft, ArrowUp, AtSign, Bell, ChevronDown, ClipboardCheck, Folder, FolderInput, LayoutGrid, LockKeyhole, MessageSquarePlus, PanelLeft, PencilLine, Plus, RotateCcw, Settings2, Sparkles, Square, Trash2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldLabel } from '@/components/ui/field'
@@ -20,16 +19,17 @@ import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { ApiError, dshReadOnlyView, errorMessage, expired } from '@/services/workbench'
 import { agentHostLabels, type PiModel } from '@/services/workbench-platform'
 import {
-  assistantLabel, botProfiles, chooseBotAvatar, isBotAvatar, defaultBotHost, dismissBotAttention,
-  generateConversationHandoff, getBotArchiveImpact, getBotCheckout, getBotConfiguration, getBotOverview,
+  assistantLabel, chooseBotAvatar, isBotAvatar, defaultBotHost,
+  generateConversationHandoff, getBotArchiveImpact, getBotCheckout, getBotConfiguration,
   getBotRuntime, runMemoryDistill, stopMemoryDistill,
   type AppliedSetupEntity, type Assistant, type AssistantSettings, type BotArchiveImpact, type BotAvatarChoice,
   type BotCheckout, type BotConfiguration, type BotDirectoryScope, type BotDistillRunItem, type BotFolder,
-  type ConversationSummary, type BotOverviewItem, type BotOverviewSection, type BotOverviewTarget,
+  type ConversationSummary,
   type BotQuestion, type BotReference, type BotRound, type BotRuntime, type BotRuntimeStatus, type Channel, type ChannelSettings
 } from '@/services/workbench-bots'
 import { useBots } from './hooks/useBots'
 import { useBotCreation } from './hooks/useBotCreation'
+import { useBotOverviewState } from './hooks/useBotOverviewState'
 import AssistantFields from './components/AssistantFields.vue'
 import AssistantConfiguration, { type AssistantSettingSection } from './components/AssistantConfiguration.vue'
 import type { PreferenceDraft } from './components/AssistantPreferences.vue'
@@ -40,38 +40,62 @@ import BotSetupGuidePanel from './components/BotSetupGuidePanel.vue'
 import BotSetupProposalCard from './components/BotSetupProposalCard.vue'
 import BotStructuredInputCard from './components/BotStructuredInputCard.vue'
 import BotConfigHistoryPanel from './components/BotConfigHistoryPanel.vue'
-import {
-  consumePendingOverviewPosition, lastBotOverview, overviewDestination, overviewOrigin, rememberOverviewPosition,
-  returnToBotOverview, type OverviewFilters, type OverviewPosition,
-} from './overview-navigation'
-import BotRuntimeFields from './components/BotRuntimeFields.vue'
+import BotContextBanners from './components/BotContextBanners.vue'
+import BotScopeSheet from './components/BotScopeSheet.vue'
+import BotDeleteDialog, { type BotDeleteTarget } from './components/BotDeleteDialog.vue'
 import BotAvatar from './components/BotAvatar.vue'
 import BotChannelAvatar from './components/BotChannelAvatar.vue'
 import BotWorkspaceIcon from '@/components/BotWorkspaceIcon.vue'
 import BotRoundCard from './components/BotRoundCard.vue'
 import BotQueuedNotesBar from './components/BotQueuedNotesBar.vue'
-import BotHandoffPanel from './components/BotHandoffPanel.vue'
 import '@/views/PiWorkspace/workspace.css'
 import './workspace.css'
 
 const route = useRoute()
-const router = useRouter()
 const state = useBots()
 const { catalog, selected, view, editor, active, profileOwner, channelOwner, recipient, runtime, hasReceipt, pendingRequestId,
   inFlight, operation, errors, catalogError, lastSeen, avatarError } = state
 const assistantsById = computed(() => new Map(catalog.value?.catalog.assistants.map(bot => [bot.id, bot])))
 const occupiedAvatars = computed(() => catalog.value?.catalog.assistants.flatMap(bot =>
   !bot.archived && isBotAvatar(bot.settings.avatar) ? [bot.settings.avatar] : []) ?? [])
-const isOverview = computed(() => !selected.value)
 const overviewRef = useTemplateRef<InstanceType<typeof BotOverviewPanel>>('overviewRef')
-const overviewSnapshot = lastBotOverview
-const overviewLoading = shallowRef(false)
-const overviewError = shallowRef('')
-const overviewStale = computed(() => Boolean(overviewError.value && overviewSnapshot.value))
-const overviewFilters = shallowRef<OverviewFilters>({ bot: 'all', project: 'all', kind: 'all' })
-const triageOpen = shallowRef(false)
-let overviewRead: Promise<void> | undefined
-let overviewReader: AbortController | undefined
+const navOpen = shallowRef(false)
+const settingsOpen = shallowRef(false)
+const {
+  isOverview,
+  overviewSnapshot,
+  overviewLoading,
+  overviewError,
+  overviewStale,
+  overviewFilters,
+  triageOpen,
+  overviewItems,
+  overviewTotalAttention,
+  interruptedAttention,
+  clearOverviewRead,
+  resetOverviewFilters,
+  refreshOverview,
+  focusOverview,
+  goOverview,
+  openOverviewTarget,
+  dismissAttention,
+} = useBotOverviewState({
+  catalog,
+  selected,
+  active,
+  errors,
+  stopRequests: state.stopRequests,
+  overviewRef,
+  pendingReceipts: () => state.pendingReceipts(),
+  saveDraft: id => state.saveDraft(id),
+  openOverview: section => state.openOverview(section),
+  refreshCatalog: () => state.refreshCatalog(),
+  reconcileOverviewReceipts: (snapshot, signal) => state.reconcileOverviewReceipts(snapshot, signal),
+  onNavigate: () => {
+    navOpen.value = false
+    settingsOpen.value = false
+  },
+})
 const conv = computed(() => view.value?.conversation)
 const selectedSummary = computed(() => conv.value ?? catalog.value?.conversations.find(item => item.id === selected.value))
 const selectedOwner = computed(() => {
@@ -85,8 +109,6 @@ const selectedOwner = computed(() => {
 const canChange = computed(() => !!conv.value && !conv.value.archived && !operation.value && !state.sessionBlocked(selected.value))
 const wideNav = useMediaQuery('(min-width: 960px)')
 const wideSettings = useMediaQuery('(min-width: 1280px)')
-const navOpen = shallowRef(false)
-const settingsOpen = shallowRef(false)
 const deliveryOpen = shallowRef(false)
 const sourceMessage = shallowRef<{ roundId: string; messageId: number }>()
 const scopeOpen = shallowRef(false)
@@ -114,6 +136,9 @@ const assistantDrafts = reactive<Record<string, AssistantSettings>>({})
 const instructionDrafts = reactive<Record<string, { baseline: string; text: string }>>({})
 const assistantSection = shallowRef<AssistantSettingSection>('')
 const setupGuideOpen = shallowRef(false)
+watch(selected, (id, prev) => {
+  if (id && id !== prev) setupGuideOpen.value = false
+})
 const hasActiveAssistants = computed(() => Boolean(catalog.value?.catalog.assistants.some(a => !a.archived)))
 
 function openSetupGuide() {
@@ -149,11 +174,7 @@ const copyError = shallowRef('')
 const copyRefresh = shallowRef(0)
 const archiveTarget = shallowRef<{ id: string; name: string; archived: boolean }>()
 const archiveImpact = shallowRef<BotArchiveImpact>()
-const deleteTarget = shallowRef<
-  | { kind: 'assistant'; assistant: Assistant; name: string }
-  | { kind: 'session'; session: ConversationSummary; name: string }
-  | { kind: 'channel'; channel: Channel; name: string; version: number }
->()
+const deleteTarget = shallowRef<BotDeleteTarget>()
 const deleteError = shallowRef('')
 const deleteNeedsReconnect = computed(() => {
   if (deleteTarget.value?.kind === 'session') return catalog.value?.capabilities?.deleteArchivedConversation !== true
@@ -652,135 +673,8 @@ function reviewMemory() {
   assistantSection.value = 'memory'
   settingsOpen.value = true
 }
-const overviewItems = computed<BotOverviewItem[]>(() => {
-  const snapshot = overviewSnapshot.value
-  if (!snapshot) return []
-  const rows = [...snapshot.items]
-  const names = new Map(snapshot.projects.map(project => [project.id, project.name]))
-
-  for (const [conversationId, receipt] of Object.entries(state.pendingReceipts())) {
-    if (rows.some(row => row.target.kind === 'conversation' && row.target.conversationId === conversationId
-      && row.target.requestId === receipt.requestId)) continue
-    const conversation = catalog.value?.conversations.find(row => row.id === conversationId)
-    if (!conversation || (receipt.projectId && !names.has(receipt.projectId))) continue
-    const assistant = snapshot.bots.find(row => row.id === (receipt.assistantId || conversation.ownerId))
-    const channel = catalog.value?.catalog.channels.find(row => row.id === conversation.ownerId)
-    const recordedAt = receipt.createdAt ?? conversation.createdAt ?? snapshot.generatedAt
-    rows.push({
-      id: `local:receipt:${conversationId}:${receipt.requestId}`, section: 'attention',
-      kind: channel ? 'channel' : 'conversation', stateCode: 'receipt', stateLabel: '受理待核对', tone: 'attention',
-      title: conversation.title || '本轮任务受理回执', description: '回到原会话核对该次受理请求。',
-      context: `原请求 ${receipt.requestId}`,
-      botId: assistant?.id ?? null, botName: assistant?.name ?? '接手助手', botProfile: assistant?.profile ?? null,
-      ownerId: conversation.ownerId, ownerName: channel?.settings.name ?? null,
-      projectId: receipt.projectId ?? null, projectName: names.get(receipt.projectId ?? '') ?? null,
-      host: '宿主待核对', updatedAt: recordedAt, sortTime: recordedAt, actionLabel: '核对原请求',
-      target: { kind: 'conversation', conversationId, roundId: null, jobId: null, requestId: receipt.requestId, state: 'receipt' },
-      triage: null, localOnly: true,
-    })
-  }
-  for (const [id, jobId] of Object.entries(state.stopRequests)) {
-    const index = rows.findIndex(row => row.target.kind === 'conversation'
-      && row.target.conversationId === id && row.target.jobId === jobId && row.section !== 'recent')
-    const row = rows[index]
-    if (row?.target.kind !== 'conversation' || (row.section === 'attention' && row.stateCode !== 'answer')) continue
-    rows[index] = {
-      ...row, section: 'attention', stateCode: 'stop', stateLabel: '停止待核对', tone: 'attention',
-      description: '请从原轮核对停止结果。', actionLabel: '查看停止记录',
-      target: { ...row.target, state: 'stop', questionId: undefined }, localOnly: true,
-    }
-  }
-  const attention = rows.filter(row => row.section === 'attention').sort((a, b) =>
-    String(a.sortTime ?? a.updatedAt ?? '').localeCompare(String(b.sortTime ?? b.updatedAt ?? '')),
-  )
-  return [...attention, ...rows.filter(row => row.section !== 'attention')]
-})
-const overviewTotalAttention = computed(() => overviewSnapshot.value
-  ? overviewItems.value.filter(item => item.section === 'attention').length : null)
 const focusedRoundMissing = computed(() => !!routeRound.value && !!view.value
   && !view.value.rounds.some(row => row.id === routeRound.value))
-const interruptedAttention = computed(() => new Set(overviewItems.value.flatMap(row =>
-  row.stateCode === 'interrupted' && row.target.kind === 'conversation' ? [row.target.jobId] : [])))
-
-function refreshOverview(force = false): Promise<void> {
-  if (overviewRead) return overviewRead
-  if (expired.value || (!force && document.visibilityState === 'hidden')) return Promise.resolve()
-  const reader = new AbortController()
-  const signal = AbortSignal.any([reader.signal, AbortSignal.timeout(5000)])
-  overviewReader = reader
-  overviewLoading.value = true
-  overviewRead = getBotOverview(signal).then(async data => {
-    if (reader.signal.aborted) return
-    overviewSnapshot.value = data
-    overviewError.value = ''
-    await state.reconcileOverviewReceipts(data, signal)
-  }).catch(cause => {
-    if (reader.signal.aborted) return
-    if (cause instanceof ApiError && [401, 403].includes(cause.status)) {
-      overviewSnapshot.value = undefined
-      resetOverviewFilters()
-      triageOpen.value = false
-    }
-    overviewError.value = cause instanceof DOMException && cause.name === 'TimeoutError'
-      ? 'Bot 记录读取超时' : 'Bot 会话与工程记录：' + errorMessage(cause)
-  }).finally(() => {
-    if (overviewReader === reader) clearOverviewRead()
-  })
-  return overviewRead
-}
-
-function clearOverviewRead() {
-  overviewReader?.abort()
-  overviewReader = undefined
-  overviewRead = undefined
-  overviewLoading.value = false
-}
-
-function resetOverviewFilters() {
-  overviewFilters.value = { bot: 'all', project: 'all', kind: 'all' }
-}
-
-async function focusOverview() {
-  if (!isOverview.value) return
-  const path = route.fullPath
-  const position = window.history.state?.position
-  const saved = (window.history.state?.botOverview as OverviewPosition | undefined) ?? consumePendingOverviewPosition()
-  if (saved) {
-    overviewFilters.value = saved.filters
-    triageOpen.value = saved.triageOpen
-  }
-  const query = route.query.section
-  const section = query === 'attention' || query === 'running' || query === 'recent' ? query : undefined
-  await refreshOverview(true)
-  await nextTick()
-  if (expired.value || route.fullPath !== path || window.history.state?.position !== position || !overviewRef.value) return
-  if (saved) {
-    window.history.replaceState({ ...window.history.state, botOverview: undefined }, '')
-    overviewRef.value?.focusPosition(saved.section, saved.trigger, saved.scroll)
-  } else if (section) overviewRef.value?.focusPosition(section)
-}
-
-function goOverview(section?: BotOverviewSection) {
-  navOpen.value = false
-  settingsOpen.value = false
-  if (!section && route.query.from === overviewOrigin) {
-    if (selected.value) void state.saveDraft(selected.value)
-    returnToBotOverview(router)
-    return
-  }
-  if (!isOverview.value) void state.openOverview(section)
-  else if (section) overviewRef.value?.focusPosition(section)
-}
-
-async function openOverviewTarget(target: BotOverviewTarget, trigger: string, section?: BotOverviewSection) {
-  const saved: OverviewPosition = {
-    filters: { ...overviewFilters.value }, scroll: overviewRef.value?.readScroll() ?? 0,
-    section, trigger, triageOpen: triageOpen.value,
-  }
-  window.history.replaceState({ ...window.history.state, botOverview: saved }, '')
-  rememberOverviewPosition(saved)
-  await router.push(overviewDestination(target))
-}
 
 watch([isOverview, () => route.query.section], () => {
   if (isOverview.value) void focusOverview()
@@ -793,15 +687,6 @@ watch(expired, value => {
     triageOpen.value = false
   } else if (isOverview.value) void refreshOverview()
 }, { flush: 'sync' })
-onScopeDispose(clearOverviewRead)
-useEventListener(window, 'online', () => { void refreshOverview(); void state.refreshCatalog() })
-useEventListener(document, 'visibilitychange', () => { if (!document.hidden) void refreshOverview() })
-useRealtimeTopic(['bots:overview', 'queue', 'directory'], () => { void refreshOverview() })
-
-async function dismissAttention(id: string) {
-  try { await dismissBotAttention(id); await refreshOverview() }
-  catch (cause) { if (selected.value) errors[selected.value] = errorMessage(cause) }
-}
 const referenceTitle = computed(() => {
   const reference = editor.value?.reference
   if (!reference) return ''
@@ -935,16 +820,6 @@ function selectAssistant(id: string | null) {
 }
 const contextSession = computed(() => view.value?.contextSession ?? null)
 const isInvalidatedSession = computed(() => contextSession.value?.invalidatedNeedsFresh === true)
-const contextUsage = computed(() => contextSession.value?.contextUsage ?? null)
-const contextUsageLabel = computed(() => {
-  const u = contextUsage.value
-  if (!u) return null
-  if (u.warningLevel === 'unknown' || u.ratio === null || u.used === null || u.size === null) {
-    return '窗口占用未知（单次最新调用）'
-  }
-  const pct = Math.round(u.ratio * 100)
-  return `上下文占用 ${pct}%（${u.used.toLocaleString('zh-CN')} / ${u.size.toLocaleString('zh-CN')} tokens）`
-})
 const handoffBusy = shallowRef(false)
 const distillBusy = shallowRef(false)
 const distillRun = shallowRef<BotDistillRunItem | null>(null)
@@ -1179,158 +1054,23 @@ const pageActionsInToolbar = useDshPageActions(() => {
       <template v-else-if="view && conv">
         <p v-if="focusedRoundMissing" id="bot-origin-unavailable" class="bot-notice" tabindex="-1" role="status">原轮次已不可读取，可在当前会话核对其他记录。</p>
 
-        <!-- FR-02.3 Category B Invalidation Banner -->
-        <Transition name="bot-panel-reveal" appear>
-          <div
-            v-if="isInvalidatedSession"
-            class="bot-ui-surface mx-4 mt-2.5 flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
-            data-tone="danger"
-            data-glass-surface
-            data-a2ui-surface="category-b-banner"
-            role="alert"
-          >
-            <div class="flex items-start gap-2.5 min-w-0 flex-1">
-              <span class="bot-ui-icon-badge mt-0.5" data-tone="danger">
-                <ShieldAlert :size="14" aria-hidden="true" />
-              </span>
-              <div class="min-w-0 space-y-0.5">
-                <div class="flex flex-wrap items-center gap-2">
-                  <strong class="text-[12.5px] font-semibold text-[#a12229]">当前会话上下文已失效（类别 B 安全封闭）</strong>
-                  <span class="bot-ui-pill" data-tone="danger">
-                    <span class="bot-ui-dot" aria-hidden="true" />
-                    旧轮续办与交接已冻结
-                  </span>
-                </div>
-                <p class="text-[#7f2d32] leading-relaxed">
-                  {{ contextSession?.invalidatedReason || '发生敏感撤回、已读技能停用或权限变更，请新建干净会话继续（原轮准备续办与交接已禁用）。' }}
-                </p>
-              </div>
-            </div>
-            <Button
-              v-if="!dshReadOnlyView && !conv.archived"
-              type="button"
-              size="sm"
-              class="bg-[#3e6ae1] text-white hover:bg-[#345cc9] shrink-0"
-              @click="openFreshConversationForOwner"
-            >
-              <MessageSquarePlus :size="13" aria-hidden="true" />
-              <span>新建干净会话</span>
-            </Button>
-          </div>
-        </Transition>
-
-        <!-- FR-03.1 Context Occupancy & Handoff Provenance Bar -->
-        <Transition name="bot-panel-reveal" appear>
-          <div
-            v-if="!conv.archived && (contextUsageLabel || conv.handoffSource || (view.rounds.length > 0 && !isInvalidatedSession && !dshReadOnlyView))"
-            class="bot-context-strip"
-            :data-level="contextUsage?.warningLevel ?? 'none'"
-            data-glass-surface
-            data-openui-surface="context-strip"
-          >
-            <div class="flex flex-wrap items-center gap-2.5 min-w-0 flex-1">
-              <div v-if="contextUsageLabel" class="flex flex-wrap items-center gap-2 min-w-0">
-                <span
-                  class="bot-ui-icon-badge"
-                  :data-tone="contextUsage?.warningLevel === 'warn90' ? 'danger' : contextUsage?.warningLevel === 'warn75' ? 'warn' : 'brand'"
-                >
-                  <Gauge :size="14" aria-hidden="true" />
-                </span>
-                <div class="flex flex-wrap items-center gap-2 min-w-0">
-                  <span
-                    class="bot-ui-pill"
-                    :data-tone="contextUsage?.warningLevel === 'warn90' ? 'danger' : contextUsage?.warningLevel === 'warn75' ? 'warn' : 'neutral'"
-                  >
-                    <span class="bot-ui-dot" aria-hidden="true" />
-                    {{ contextUsageLabel }}
-                    <template v-if="contextUsage?.warningLevel === 'warn90'"> · 强烈建议生成交接摘要</template>
-                    <template v-else-if="contextUsage?.warningLevel === 'warn75'"> · 建议择机生成交接摘要</template>
-                  </span>
-                  <div
-                    v-if="contextUsage && contextUsage.ratio !== null"
-                    class="bot-ui-meter w-24 shrink-0"
-                    :title="`最新单次调用上下文窗口占比 ${Math.round(contextUsage.ratio * 100)}%`"
-                  >
-                    <div
-                      class="bot-ui-meter-fill"
-                      :data-tone="contextUsage.warningLevel === 'warn90' ? 'danger' : contextUsage.warningLevel === 'warn75' ? 'warn' : 'brand'"
-                      :style="{ width: `${Math.min(100, Math.max(4, Math.round(contextUsage.ratio * 100)))}%` }"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div v-if="conv.handoffSource" class="flex flex-wrap items-center gap-1.5 min-w-0">
-                <span class="bot-ui-pill" :data-tone="conv.handoffSource.sourceDeleted ? 'neutral' : 'brand'">
-                  <History v-if="conv.handoffSource.sourceDeleted" :size="12" aria-hidden="true" />
-                  <GitBranch v-else :size="12" aria-hidden="true" />
-                  <span>交接来源：</span>
-                  <template v-if="conv.handoffSource.sourceDeleted">
-                    <span>{{ conv.handoffSource.tombstoneLabel || '原交接会话已删除' }}</span>
-                  </template>
-                  <Button
-                    v-else
-                    type="button"
-                    variant="link"
-                    size="sm"
-                    class="h-auto min-h-0 p-0 text-[11px] font-semibold text-[#2f55be]"
-                    @click="state.choose(conv.handoffSource.conversationId)"
-                  >
-                    {{ conv.handoffSource.title }}
-                  </Button>
-                </span>
-              </div>
-            </div>
-
-            <div v-if="!dshReadOnlyView && view.rounds.length > 0 && !isInvalidatedSession" class="flex flex-wrap items-center gap-1.5 shrink-0">
-              <Button
-                type="button"
-                size="sm"
-                :variant="contextUsage?.warningLevel === 'warn90' ? 'default' : 'outline'"
-                :class="contextUsage?.warningLevel === 'warn90' ? 'bg-[#3e6ae1] text-white hover:bg-[#345cc9]' : ''"
-                :disabled="handoffBusy || Boolean(active) || view.handoffDraft?.status === 'handoffDrafting'"
-                @click="handleGenerateHandoff"
-              >
-                <GitBranch :size="13" aria-hidden="true" />
-                <span>{{ handoffBusy || view.handoffDraft?.status === 'handoffDrafting' ? '正在提取交接摘要…' : '生成交接摘要' }}</span>
-              </Button>
-            </div>
-          </div>
-        </Transition>
-
-        <!-- FR-03.2 Structured 6-Section Handoff Panel -->
-        <BotHandoffPanel
-          v-if="view.handoffDraft"
-          :conversation-id="conv.id"
-          :draft="view.handoffDraft"
-          :invalidated-needs-fresh="isInvalidatedSession"
-          :read-only="dshReadOnlyView || conv.archived"
-          @updated="state.open(conv.id)"
-          @opened-new-conversation="handleHandoffOpened"
-          @create-fresh-conversation="openFreshConversationForOwner"
+        <BotContextBanners
+          :view="view"
+          :is-channel="Boolean(channelOwner)"
+          :read-only="dshReadOnlyView"
+          :has-active-round="Boolean(active)"
+          :handoff-busy="handoffBusy"
+          :distill-busy="distillBusy"
+          :distill-error="distillError"
+          :distill-notice="distillNotice"
+          @open-fresh-conversation="openFreshConversationForOwner"
+          @choose-conversation="state.choose($event)"
+          @generate-handoff="handleGenerateHandoff"
+          @handoff-updated="state.open(conv.id)"
+          @handoff-opened="handleHandoffOpened"
+          @retry-distill="handleLearnDistill"
+          @clear-distill-banner="distillError = ''; distillNotice = ''"
         />
-
-        <!-- FR-06 /learn Distillation Feedback Banner -->
-        <div
-          v-if="distillError || distillNotice"
-          class="mx-4 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-1.5 text-xs"
-          :class="distillError ? 'border-destructive/40 bg-destructive/10 text-destructive' : 'border-border bg-muted/40 text-foreground'"
-          role="status"
-        >
-          <span>{{ distillError || distillNotice }}</span>
-          <div class="flex gap-1.5">
-            <Button v-if="distillError && !distillBusy" type="button" size="sm" variant="outline" @click="handleLearnDistill">重试蒸馏</Button>
-            <Button type="button" size="sm" variant="ghost" @click="distillError = ''; distillNotice = ''">关闭</Button>
-          </div>
-        </div>
-
-        <div
-          v-if="!channelOwner && !conv.archived && view.firstRunShapingState === 'eligible'"
-          class="mx-4 mt-2 rounded-md border border-primary/35 bg-primary/5 px-3 py-2 text-xs text-foreground"
-          role="status"
-        >
-          尚未填写角色指令——直接发第一个真实任务，我先只读完成一小块工作，再为你整理可一键保存的角色指令提案。
-        </div>
         <div class="bot-conversation-shell">
           <div ref="messageArea" v-scroll-edges class="bot-conversation scroll-fade-y" :aria-label="channelOwner ? '频道消息' : '助手消息'" @scroll.passive="rememberScroll">
             <div v-if="!view.rounds.length && !(view.setupProposals?.length)" class="bot-start">
@@ -1552,34 +1292,17 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </SheetContent>
   </Sheet>
 
-  <Dialog :open="!!deleteTarget" @update:open="!$event && closeDeleteDialog()">
-    <DialogContent v-if="deleteTarget" class="bot-dialog bot-dialog-compact" :show-close-button="false" @interact-outside.prevent
-      @escape-key-down="event => { if (operation) event.preventDefault() }" @close-auto-focus="returnDeleteFocus">
-      <DialogHeader class="bot-dialog-header">
-        <div class="bot-dialog-heading-row">
-          <span class="bot-dialog-icon" data-danger="true" aria-hidden="true"><Trash2 :size="16" /></span>
-          <div class="min-w-0 grid gap-0.5">
-            <DialogTitle class="bot-dialog-title">删除{{ deleteKindLabel }}？</DialogTitle>
-            <DialogDescription class="bot-dialog-description break-words">
-              <template v-if="deleteTarget.kind === 'session'">「{{ deleteTarget.name }}」的消息、草稿和工作台执行记录将永久删除。</template>
-              <template v-else-if="deleteTarget.kind === 'channel'">「{{ deleteTarget.name }}」及其全部对话、草稿和工作台执行记录将永久删除。成员助手及其单聊保留。</template>
-              <template v-else>「{{ deleteTarget.name }}」的设置、记忆、单聊、草稿和单聊执行记录将从工作台删除，无法恢复。频道历史仍可回看。</template>
-              工程文件和本机宿主会话文件保留。
-            </DialogDescription>
-          </div>
-        </div>
-      </DialogHeader>
-      <div v-if="deleteError || deleteNeedsReconnect" class="bot-dialog-body">
-        <p class="bot-notice" role="alert">{{ deleteError || deleteReconnectMessage }}</p>
-      </div>
-      <DialogFooter class="bot-dialog-footer">
-        <Button type="button" variant="outline" autofocus :disabled="operation" @click="closeDeleteDialog">取消</Button>
-        <Button type="button" variant="destructive" :disabled="operation || deleteNeedsReconnect" @click="confirmDelete">
-          {{ operation ? '正在删除…' : '删除' + deleteKindLabel }}
-        </Button>
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>
+  <BotDeleteDialog
+    :target="deleteTarget"
+    :kind-label="deleteKindLabel"
+    :operation="operation"
+    :delete-error="deleteError"
+    :needs-reconnect="deleteNeedsReconnect"
+    :reconnect-message="deleteReconnectMessage"
+    @close="closeDeleteDialog"
+    @confirm="confirmDelete"
+    @return-focus="returnDeleteFocus"
+  />
 
   <Dialog :open="!!form" @update:open="!$event && closeForm()">
     <DialogContent v-if="form" :class="['bot-dialog', compactForm && 'bot-dialog-compact', form === 'channel' && 'bot-channel-dialog']" @open-auto-focus="focusGrantCancel" @close-auto-focus="returnRenameFocus">
@@ -1682,47 +1405,29 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </DialogContent>
   </Dialog>
 
-  <Sheet v-model:open="scopeOpen">
-    <SheetContent class="bot-scope-sheet">
-      <SheetTitle>运行设置</SheetTitle>
-      <SheetDescription>核对本会话的工程、检出、模型和本轮权限。</SheetDescription>
-      <div v-if="conv" class="grid gap-4 px-4 pb-5">
-        <Select :model-value="scopeProject || 'private'" :disabled="!!view?.rounds.length || !canChange"
-          @update:model-value="scopeProject = $event === 'private' ? '' : String($event)">
-          <SelectTrigger aria-label="关联工程" class="w-full"><SelectValue /></SelectTrigger>
-          <SelectContent><SelectItem value="private">独立范围</SelectItem>
-            <SelectItem v-for="project in catalog?.projects" :key="project.id" :value="project.id">{{ project.name }}</SelectItem>
-          </SelectContent>
-        </Select>
-        <p v-if="checkBusy" role="status" class="muted">正在核对工程…</p>
-        <p v-if="scopeError || errors[selected]" class="bot-notice" role="alert">{{ scopeError || errors[selected] }}</p>
-        <dl v-if="stagedScope" class="bot-scope-facts"><dt>工程路径</dt><dd>{{ stagedScope.path }}</dd>
-          <dt>分支及版本</dt><dd>{{ stagedScope.branch ?? '分离 HEAD' }} · {{ stagedScope.head }}</dd>
-        </dl>
-        <BotRuntimeFields v-if="scopeRuntime && !view?.rounds.length" v-model="scopeRuntime" host-label="本会话宿主" model-label="本会话模型" :disabled="!canChange" />
-        <p v-else class="muted">{{ runtimeLabel }} · ACP · {{ runtimeModelLabel }}</p>
-        <dl v-if="recipient && effectiveConfiguration" class="bot-scope-facts">
-          <dt>接手助手</dt><dd>{{ recipient.settings.name }}</dd>
-          <dt>指令来源</dt><dd>{{ botProfiles[recipient.settings.profile].label }} Profile{{ recipient.settings.instruction ? ' · 角色指令' : '' }}{{ channelOwner?.settings.instruction ? ' · 频道指令' : '' }}</dd>
-          <dt>记忆</dt><dd>{{ channelOwner ? '频道不使用私有记忆' : effectiveConfiguration.options.memoryEnabled
-            ? '已启用 · ' + effectiveConfiguration.options.memories.filter(row => row.state === 'saved').length + ' 条' : '已暂停' }}</dd>
-          <dt>可用技能</dt><dd>{{ effectiveConfiguration.skills.filter(skill => skill.enabled && skill.available).map(skill => skill.name).join('、') || '暂无' }}</dd>
-          <template v-if="effectiveConfiguration.skills.some(skill => skill.enabled && !skill.available)">
-            <dt>待核对技能</dt><dd>{{ effectiveConfiguration.skills.filter(skill => skill.enabled && !skill.available).map(skill => skill.name + ' · ' + skill.reason).join('、') }}</dd>
-          </template>
-          <template v-if="conv.checkout">
-            <dt>目录范围</dt><dd>{{ effectiveConfiguration.scope.reason || Object.keys(effectiveConfiguration.scope.directories).join('、') || '工程默认范围' }}</dd>
-          </template>
-        </dl>
-        <p v-else-if="configurationError" class="bot-notice" role="status">{{ configurationError }}</p>
-        <p class="muted">{{ conv.grant ? '本轮编辑待发送' : conv.checkout ? effectiveConfiguration?.scope.reason || '只读' : '独立范围' }}</p>
-        <Button :disabled="!canChange || checkBusy || (!!scopeProject && !stagedScope) || operation" @click="saveScope">采用设置</Button>
-        <Button v-if="conv.grant" type="button" variant="outline" :disabled="!canChange" @click="state.changeConversation({ action: 'revokeEdit' })">撤回本轮编辑</Button>
-        <Button v-else-if="conv.checkout && canRequestEdit" type="button" variant="outline" :disabled="!canChange || !availability?.available" @click="prepareGrant">
-          <LockKeyhole />申请本轮编辑
-        </Button>
-        <p v-else-if="conv.checkout && effectiveConfiguration?.options.permission === 'readOnly'" class="muted">接手助手的工程权限上限为仅只读。</p>
-      </div>
-    </SheetContent>
-  </Sheet>
+  <BotScopeSheet
+    v-model:open="scopeOpen"
+    v-model:scope-project="scopeProject"
+    v-model:scope-runtime="scopeRuntime"
+    :conv="conv"
+    :has-rounds="Boolean(view?.rounds.length)"
+    :projects="catalog?.projects ?? []"
+    :staged-scope="stagedScope"
+    :check-busy="checkBusy"
+    :scope-error="scopeError"
+    :conversation-error="errors[selected] ?? ''"
+    :can-change="canChange"
+    :operation="operation"
+    :runtime-label="runtimeLabel"
+    :runtime-model-label="runtimeModelLabel"
+    :recipient="recipient"
+    :channel-owner="channelOwner"
+    :effective-configuration="effectiveConfiguration"
+    :configuration-error="configurationError"
+    :can-request-edit="canRequestEdit"
+    :availability="availability"
+    @save-scope="saveScope"
+    @revoke-edit="state.changeConversation({ action: 'revokeEdit' })"
+    @prepare-grant="prepareGrant"
+  />
 </template>

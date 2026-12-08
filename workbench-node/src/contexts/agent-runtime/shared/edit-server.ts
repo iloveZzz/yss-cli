@@ -19,9 +19,8 @@ import {
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { dirname, join, relative, resolve } from 'node:path'
 import { z } from 'zod'
-import { assertNoMemorySecrets } from '../../../bot-memory-facts.js'
-import { isRepoFactFile } from '../../../bot-repo-facts.js'
-import { inside, isProtectedFileName, isRelativeWithinRoot, missing, normalizeRelativePath } from '../../../kernel/paths.js'
+import { assertNoMemorySecrets } from '../../../kernel/runtime/memory-security.js'
+import { inside, isProtectedFileName, isRelativeWithinRoot, isRepoFactFile, missing, normalizeRelativePath } from '../../../kernel/paths.js'
 import { sameSecret, sha256, WorkbenchError } from '../../../protocol.js'
 
 const MAX_EDIT_FILE_BYTES = 512 * 1024

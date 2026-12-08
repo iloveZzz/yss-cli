@@ -110,7 +110,15 @@ export class UnitOfWork {
           ...ev,
           revision,
         }))
-        this.bus.publishDomainEvents(finalized)
+        try {
+          this.bus.publishDomainEvents(finalized)
+          this.store.markOutboxDispatched(finalized.map(ev => ev.eventId))
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          for (const ev of finalized) {
+            try { this.store.markOutboxError(ev.eventId, msg) } catch { /* best-effort diagnostic */ }
+          }
+        }
       }
     })
   }
@@ -181,6 +189,31 @@ export class UnitOfWork {
       ...(input.projectId ? { projectId: input.projectId } : {}),
       payload: input.payload,
     })
+  }
+
+  /**
+   * Replays committed-but-undispatched `domain_event_outbox` records on startup (Schema v5).
+   * Strictly preserves crash-pause invariants: read-only subscribers settle projections without re-dispatching writes.
+   */
+  replayPendingOutbox(limit = 200): { replayed: number, failed: number } {
+    const pending = this.store.listPendingOutboxEvents(limit)
+    let replayed = 0
+    let failed = 0
+    for (const ev of pending) {
+      try {
+        this.bus.publishDomainEvent(ev)
+        this.store.markOutboxDispatched([ev.eventId])
+        replayed += 1
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        try { this.store.markOutboxError(ev.eventId, msg) } catch { /* best-effort diagnostic */ }
+        failed += 1
+      }
+    }
+    if (replayed > 0) {
+      try { this.store.pruneDispatchedOutbox(2000) } catch { /* best-effort retention */ }
+    }
+    return { replayed, failed }
   }
 
   close(): void {

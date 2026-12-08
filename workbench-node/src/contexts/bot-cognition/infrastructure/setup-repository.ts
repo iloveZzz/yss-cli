@@ -1,6 +1,8 @@
+import { assertRecordKindOwner } from '../../../kernel/storage/record-ownership.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
 import {
   BOT_CONFIG_SNAPSHOT_KIND,
+  BOT_SETUP_GUIDE_KIND,
   BOT_SETUP_PROPOSAL_KIND,
   BOT_SETUP_RECEIPT_KIND,
   type StoredBotConfigSnapshot,
@@ -31,7 +33,24 @@ export class BotSetupRepository {
   constructor(private readonly store: WorkbenchStore) {}
 
   findProposal(proposalId: string): StoredBotSetupProposal | null {
+    assertRecordKindOwner(BOT_SETUP_PROPOSAL_KIND, 'bot-cognition')
     return asProposal(this.store.extensionById(BOT_SETUP_PROPOSAL_KIND, proposalId))
+  }
+
+  saveProposal(proposal: StoredBotSetupProposal): StoredBotSetupProposal {
+    assertRecordKindOwner(BOT_SETUP_PROPOSAL_KIND, 'bot-cognition')
+    this.store.saveExtension(BOT_SETUP_PROPOSAL_KIND, proposal.id, proposal as unknown as ModelRow)
+    return proposal
+  }
+
+  findReceipt(receiptId: string): StoredBotSetupReceipt | null {
+    assertRecordKindOwner(BOT_SETUP_RECEIPT_KIND, 'bot-cognition')
+    return asReceipt(this.store.extensionById(BOT_SETUP_RECEIPT_KIND, receiptId))
+  }
+
+  findGuide(guideId: string): ModelRow | null {
+    assertRecordKindOwner(BOT_SETUP_GUIDE_KIND, 'bot-cognition')
+    return this.store.extensionById(BOT_SETUP_GUIDE_KIND, guideId)
   }
 
   listAllProposals(): StoredBotSetupProposal[] {

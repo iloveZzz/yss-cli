@@ -1,7 +1,7 @@
 import type { Express } from 'express'
 import { z } from 'zod'
 import type { EngineeringService } from '../../../engineering.js'
-import { jobCursor } from '../../../local-activities.js'
+import { jobCursor } from '../../../kernel/storage/local-activities.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 import { wireObject } from '../../../protocol/wire.js'
 import type { ServerContext } from '../context.js'

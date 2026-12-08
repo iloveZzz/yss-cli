@@ -6,7 +6,7 @@ import { isAbsolute, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import express, { type Request, type Response, type NextFunction } from 'express'
 import { z } from 'zod'
-import { dataDirectory, readLocal } from '../paths.js'
+import { dataDirectory, readLocal } from '../kernel/app-paths.js'
 import { errorBody, sameSecret, sha256, WorkbenchError } from '../protocol.js'
 import {
   configuration, conflict, digest, fingerprint, id, inaccessible, locator, managedArtifactKind, oldRoundSchema, parseAction, source, sourceKey,

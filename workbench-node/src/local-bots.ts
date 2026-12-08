@@ -1,14 +1,14 @@
 import { z } from 'zod'
 const BOT_SETUP_PROPOSAL_KIND = 'botSetupProposal'
 const BOT_SETUP_RECEIPT_KIND = 'botSetupReceipt'
-import { BOT_STRUCTURED_INPUT_KIND } from './bot-structured-input.js'
+import { BOT_STRUCTURED_INPUT_KIND } from './contexts/bot-cognition/index.js'
 import { BOT_SESSION_KIND, type StoredConversationSession } from './bot-context-sync.js'
 import { BOT_HANDOFF_DRAFT_KIND, type StoredHandoffDraft } from './bot-handoff.js'
-import { historicalJob, recordedJob } from './history.js'
-import { localActivities, readJob } from './local-activities.js'
+import { historicalJob, recordedJob } from './kernel/storage/history.js'
+import { localActivities, readJob } from './kernel/storage/local-activities.js'
 import { identifier, opaqueId, WorkbenchError } from './protocol.js'
 import type { ModelRow, WorkbenchStore } from './store.js'
-import type { Workbench } from './workbench.js'
+import type { Workbench } from './contexts/spec-governance/index.js'
 
 const object = (value: unknown): ModelRow => value && typeof value === 'object' && !Array.isArray(value) ? value as ModelRow : {}
 const rows = (value: unknown) => Array.isArray(value) ? value.map(object) : []

@@ -1,21 +1,28 @@
 #!/usr/bin/env node
 /**
- * Static architecture boundary gate for `workbench-node` (Phase 0: FR-01 / FR-11 / AC-01).
+ * Static architecture boundary gate for `workbench-node` (Phase 0–2: FR-01 / FR-11 / AC-01, R1–R12).
  * Runs in pure Node.js with zero Rust toolchain or external AST dependencies.
  *
- * Phase 0 Enforced invariants:
+ * Enforced invariants (all 12 Phase 0–2 rules active):
  * - R1  LEAF_BOUNDARY: `protocol.ts`, `protocol/*`, `client.ts`, `kernel/client.ts` must never import
  *       server/runtime/transport/storage/adapters/application/contexts/entrypoints or express/ws/node:sqlite.
  * - R2  ENTRY_ISOLATION: `desktop.ts`, `entrypoints/desktop/*`, `cli.ts`, `entrypoints/cli.ts` must never
  *       statically import server/store/transport/runtime/application/storage/contexts or express/ws/node:sqlite.
  *       (CLI may dynamically lazy-import server/store only inside serve/team-serve/offline-maintenance branches.)
  * - R3  ROOT_FREEZE: `workbench-node/src/*.ts|*.cts` is frozen to the explicit legacy allowlist (only shrinks).
+ * - R4  CONTEXT_BARREL_ONLY: cross-context imports into `contexts/<bc>/*` must target `contexts/<bc>/index.ts`.
  * - R5  NO_CIRCULAR_IMPORTS: zero static import/re-export cycles across `workbench-node/src/**`.
+ * - R6  DOMAIN_PURITY: `contexts/<bc>/domain/**` must stay pure zero-I/O (no fs/child_process/http/store/runtime).
+ * - R7  SINGLE_WRITER_STORE: 82 active record kinds registered in `kernel/storage/record-ownership.ts`;
+ *       layered modules (`runtime/`, `transport/`, `application/`, `kernel/ports/`, `contexts/<bc>/(domain|application)/`)
+ *       must never call raw store extension methods; context modules may access only their own kinds.
+ * - R8  NO_RAW_STORE_IN_TRANSPORT: `transport/**` must never import `store.ts` or reference `WorkbenchStore`/`ctx.store`.
+ * - R9  NO_DIRECT_AGENT_HOST: code outside `contexts/agent-runtime/` must use `AgentExecutionPort` (zero pi/dsh branches).
  * - R10 NO_ROUTE_PLATFORM_HARDCODE: `transport/http/routes/*` must query CapabilityPolicy instead of process.platform/arch.
  * - R11 WIRE_SCHEMA_POLICY: `transport/http/routes/*` and `protocol/contracts/*` must not use `.strict()` / `strictObject()`;
  *       high-sensitivity write entrypoints must wire `protocol/wire.ts` Fail-Closed helpers.
- * - Retained layered gates: NO_RAW_EXTENSION_STORE (`runtime/`, `transport/`, `application/`),
- *       NO_DIRECT_AGENT_HOST_IN_ROUTES (`transport/http/routes/`), PURE_STATE_MACHINE_BOUNDARY (`application/*-state-machine.ts`).
+ * - R12 MEMORY_SOVEREIGNTY: `team-forge` / `team/` / `bot-team-bridge` / `mr-triage` must never import or reference
+ *       private memory or local project fact modules/record kinds.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
@@ -29,92 +36,28 @@ const srcDir = join(rootDir, 'src')
  * Aligned with the 2026-12-08 baseline; strictly shrinks as modules migrate into `contexts/` / `kernel/` / `entrypoints/`.
  */
 const ROOT_LEGACY_ALLOWLIST = new Set([
-  'bot-avatar.ts',
-  'bot-baseline-metrics.ts',
-  'bot-cognitive-review.ts',
   'bot-context-sync.ts',
-  'bot-coordinator-mandate.ts',
-  'bot-delivery-evidence.ts',
-  'bot-delivery-github-ci.ts',
-  'bot-delivery-gitlab-ci.ts',
-  'bot-delivery-prompt.ts',
-  'bot-delivery-types.ts',
-  'bot-delivery-worktree.ts',
   'bot-delivery.ts',
-  'bot-episodic-log.ts',
   'bot-handoff.ts',
-  'bot-l1-draft.ts',
-  'bot-mandate-executors.ts',
-  'bot-mandate-types.ts',
   'bot-mandate.ts',
   'bot-memory-evolution.ts',
-  'bot-memory-facts.ts',
-  'bot-memory-security.ts',
   'bot-overview.ts',
-  'bot-queued-notes.ts',
-  'bot-readonly-tools.ts',
-  'bot-repo-facts.ts',
   'bot-search.ts',
   'bot-setup-guide.ts',
-  'bot-structured-input.ts',
   'bot-team-bridge.ts',
-  'bot-watchers.ts',
   'cli.ts',
   'client.ts',
-  'desktop-selection.ts',
   'desktop.ts',
-  'dsh-views.ts',
   'engineering.ts',
-  'forge-reads.ts',
-  'forge.ts',
-  'history.ts',
-  'home-maps.ts',
-  'job-preview.ts',
   'js-yaml.d.ts',
-  'local-activities.ts',
-  'local-artifacts.ts',
-  'local-backup-maintenance.ts',
-  'local-bot-prompt.ts',
   'local-bot-rounds.ts',
-  'local-bot-trace.ts',
-  'local-bots-admin.ts',
   'local-bots.ts',
-  'local-drafts.ts',
   'local-external.ts',
-  'local-issue-lifecycle.ts',
-  'local-progress-acceptance-rules.ts',
-  'local-progress-archive-evidence.ts',
-  'local-progress-archive-records.ts',
-  'local-progress-archive.ts',
-  'local-progress-observation.ts',
-  'local-questions.ts',
-  'local-records.ts',
-  'local-recovery-disposal.ts',
-  'local-run-activities.ts',
-  'local-settings.ts',
   'menu-bar-preload.cts',
-  'menu-bar.ts',
   'mr-triage.ts',
-  'paths.ts',
-  'progress-pilot-delivery.ts',
-  'progress-pilot-local.ts',
-  'progress-pilot-model.ts',
-  'progress-pilot-team.ts',
-  'progress-pilot.ts',
-  'project-reads.ts',
   'protocol.ts',
-  'prototype-files.ts',
-  'repository-sources.ts',
-  'scoped-verifier.ts',
-  'server.ts',
-  'spec-edit.ts',
-  'spec-reads.ts',
   'store.ts',
-  'unified-queue.ts',
-  'wiki-files.ts',
-  'wiki.ts',
   'workbench-navigation-preload.cts',
-  'workbench.ts',
 ])
 
 function walkTs(dir) {
@@ -295,12 +238,12 @@ for (const file of allFiles) {
 
   // R11: High-sensitivity write entrypoints must wire bidirectional Fail-Closed gates from protocol/wire.ts
   if (
-    rel === 'spec-edit.ts' ||
-    rel === 'bot-mandate-types.ts' ||
-    rel === 'bot-coordinator-mandate.ts' ||
-    rel === 'unified-queue.ts' ||
-    rel === 'local-recovery-disposal.ts' ||
-    rel === 'local-backup-maintenance.ts'
+    rel === 'contexts/spec-governance/infrastructure/spec-edit.ts' ||
+    rel === 'contexts/delivery-autonomy/application/bot-mandate-types.ts' ||
+    rel === 'contexts/delivery-autonomy/infrastructure/bot-coordinator-mandate.ts' ||
+    rel === 'contexts/delivery-autonomy/infrastructure/unified-queue.ts' ||
+    rel === 'kernel/storage/local-recovery-disposal.ts' ||
+    rel === 'kernel/storage/local-backup-maintenance.ts'
   ) {
     const importsWire = edges.some(e => resolveImportPath(file, e.specifier) === 'protocol/wire.ts')
     if (!importsWire || !/\bparseSecurityConstraintObject\s*\(/.test(source) || !/\bassertMandatorySecurityConstraints\s*\(/.test(source)) {
@@ -347,11 +290,11 @@ for (const file of allFiles) {
     for (const imp of edges) {
       const target = resolveImportPath(file, imp.specifier)
       if (
-        target === 'bot-memory-facts.ts' ||
-        target === 'bot-episodic-log.ts' ||
+        target === 'contexts/bot-cognition/infrastructure/bot-memory-facts.ts' ||
+        target === 'contexts/bot-cognition/infrastructure/bot-episodic-log.ts' ||
         target === 'bot-memory-evolution.ts' ||
-        target === 'bot-memory-security.ts' ||
-        target === 'bot-repo-facts.ts' ||
+        target === 'contexts/bot-cognition/domain/bot-memory-security.ts' ||
+        target === 'contexts/bot-cognition/application/bot-repo-facts.ts' ||
         target === 'bot-handoff.ts' ||
         target === 'bot-context-sync.ts' ||
         target.includes('bot-cognition/application/memory-context-compiler') ||
@@ -389,14 +332,10 @@ for (const file of allFiles) {
       rel.startsWith('runtime/') ||
       rel.startsWith('transport/') ||
       rel.startsWith('application/') ||
+      rel.startsWith('kernel/ports/') ||
       /^contexts\/[^/]+\/(domain|application)\//.test(rel)
 
-    // Allowlisted transitional application services inside bot-cognition that still receive WorkbenchStore via constructor
-    const isTransitionalContextApp =
-      rel === 'contexts/bot-cognition/application/conversational-setup-service.ts' ||
-      rel === 'contexts/bot-cognition/application/watcher-target-adapter.ts'
-
-    if (isProtectedLayered && !isRepositoryOrStorage && !isTransitionalContextApp) {
+    if (isProtectedLayered && !isRepositoryOrStorage) {
       if (/\.(extensionRows|extensionById|writeExtension|saveExtension|deleteExtension)\s*\(/.test(source)) {
         fail(file, 'SINGLE_WRITER_STORE', `Module "${rel}" must use its owning bounded-context repository instead of raw store extension calls.`)
       }

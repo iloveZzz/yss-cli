@@ -6,12 +6,13 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { acquireDirectoryLock, dataDirectory, inside, missing, publishPrivateFile, readLocal, syncDirectory } from './paths.js'
+import { acquireDirectoryLock, dataDirectory, inside, missing, publishPrivateFile, readLocal, syncDirectory } from './kernel/app-paths.js'
 import { digest, maxStateBytes, opaqueId, sha256, WorkbenchError } from './protocol.js'
 
 const applicationId = 0x59535357
 const dataVersion = 3
 const walDataVersion = 4
+const v5DataVersion = 5
 const databaseName = 'workbench.sqlite3'
 const markerName = 'state.json'
 const migrationName = 'workbench-migration.json'
@@ -61,6 +62,16 @@ CREATE TABLE job_events (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT N
 `
 const eventIndex = 'CREATE INDEX job_events_job_id_id ON job_events(job_id,id)'
 const receiptsTable = 'CREATE TABLE node_receipts (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL)'
+const outboxTable = 'CREATE TABLE domain_event_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE, event_type TEXT NOT NULL, aggregate_id TEXT NOT NULL, project_id TEXT, revision INTEGER NOT NULL, occurred_at TEXT NOT NULL, payload TEXT NOT NULL, dispatched_at TEXT, dispatch_error TEXT)'
+const v5Indexes = [
+  "CREATE INDEX idx_workbench_records_spec_id ON workbench_records(kind, json_extract(payload, '$.specId'))",
+  "CREATE INDEX idx_workbench_records_project_id ON workbench_records(kind, json_extract(payload, '$.projectId'))",
+  "CREATE INDEX idx_workbench_records_status ON workbench_records(kind, json_extract(payload, '$.status'))",
+  "CREATE INDEX idx_workbench_records_conv_id ON workbench_records(kind, json_extract(payload, '$.bot.conversationId'))",
+  "CREATE INDEX idx_workbench_records_request_id ON workbench_records(kind, json_extract(payload, '$.requestId'))",
+  "CREATE INDEX idx_workbench_records_delivery_id ON workbench_records(kind, json_extract(payload, '$.deliveryId'))",
+  'CREATE INDEX idx_domain_event_outbox_pending ON domain_event_outbox(dispatched_at, seq)',
+] as const
 
 export function newId(): string {
   return randomBytes(16).toString('hex')
@@ -108,18 +119,30 @@ function expectedSchemaObjects(version: number, includeReceipts: boolean): strin
   }
   if (version >= 3) expected.push(eventIndex)
   if (includeReceipts) expected.push(receiptsTable)
+  if (version >= v5DataVersion) {
+    expected.push(outboxTable, ...v5Indexes)
+  }
   return expected
+}
+
+function applyV5SchemaMigration(db: DatabaseSync): void {
+  db.exec(receiptsTable.replace('CREATE TABLE', 'CREATE TABLE IF NOT EXISTS'))
+  db.exec(outboxTable.replace('CREATE TABLE', 'CREATE TABLE IF NOT EXISTS'))
+  for (const idx of v5Indexes) {
+    db.exec(idx.replace('CREATE INDEX', 'CREATE INDEX IF NOT EXISTS'))
+  }
+  db.exec(`PRAGMA user_version=${v5DataVersion}`)
 }
 
 function verifyDatabase(db: DatabaseSync, id: string, legacy = false, allowSplit = false) {
   const app = rowValue(db.prepare('PRAGMA application_id').get(), 'application_id')
   const version = integer(rowValue(db.prepare('PRAGMA user_version').get(), 'user_version'))
-  const maxVersion = legacy ? dataVersion : walDataVersion
+  const maxVersion = legacy ? dataVersion : v5DataVersion
   if (app !== applicationId || version < (legacy ? 1 : dataVersion) || version > maxVersion) {
     throw new WorkbenchError('UNSUPPORTED_FORMAT', '该工作台数据库版本尚不支持，请保留原数据。')
   }
-  const observed = db.prepare('SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL LIMIT 64').all().map(row => row.sql)
-  const expected = expectedSchemaObjects(version, !legacy && observed.includes(receiptsTable))
+  const observed = db.prepare('SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL LIMIT 128').all().map(row => row.sql)
+  const expected = expectedSchemaObjects(version, !legacy && (version >= v5DataVersion || observed.includes(receiptsTable)))
   const journalMode = String(db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase()
   if (JSON.stringify(observed.sort()) !== JSON.stringify(expected.sort()) ||
       db.prepare('SELECT COUNT(*) AS total FROM workbench_meta').get()?.total !== 1) {
@@ -130,7 +153,11 @@ function verifyDatabase(db: DatabaseSync, id: string, legacy = false, allowSplit
     if (isSplit && !allowSplit) {
       throw new WorkbenchError('RECOVERY_REQUIRED', '工作台数据库处于日志模式升级/降级中断分裂态，请先执行对应续跑命令。', 409)
     }
-    const validMode = (version === dataVersion && journalMode === 'delete') || (version === walDataVersion && journalMode === 'wal') || (allowSplit && isSplit)
+    const validMode =
+      (version === dataVersion && journalMode === 'delete') ||
+      (version === walDataVersion && journalMode === 'wal') ||
+      (version === v5DataVersion && (journalMode === 'delete' || journalMode === 'wal')) ||
+      (allowSplit && isSplit)
     if (!validMode) {
       throw new WorkbenchError('UNSUPPORTED_FORMAT', '无法核对工作台数据库结构或日志模式，原数据已保留。')
     }
@@ -258,13 +285,26 @@ export class WorkbenchStore {
         try {
           db.exec(modelSchema + extensionSchema + eventIndex)
           db.prepare('INSERT INTO workbench_meta VALUES (1,?,NULL,0,?,0)').run(state.databaseId, dataVersion)
-          db.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=${dataVersion}; COMMIT`)
+          db.exec(`PRAGMA application_id=${applicationId}`)
+          applyV5SchemaMigration(db)
+          db.exec('COMMIT')
         } catch (error) {
           if (db.isTransaction) db.exec('ROLLBACK')
           throw error
         }
       }
-      verifyDatabase(db, state.databaseId)
+      const verified = verifyDatabase(db, state.databaseId)
+      if (verified.version < v5DataVersion) {
+        db.exec('BEGIN IMMEDIATE')
+        try {
+          applyV5SchemaMigration(db)
+          db.exec('COMMIT')
+        } catch (error) {
+          if (db.isTransaction) db.exec('ROLLBACK')
+          throw error
+        }
+        verifyDatabase(db, state.databaseId)
+      }
       db.exec(receiptsTable.replace('CREATE TABLE', 'CREATE TABLE IF NOT EXISTS'))
       if (state.phase === 'preparing') {
         lock.assertHeld()
@@ -462,10 +502,23 @@ export class WorkbenchStore {
     property?: '$.goal.specId' | '$.specId' | '$.basis.specId' | '$.requestId' | '$.bot.conversationId' | '$.agentSelection.deliveryId' | '$.deliveryId',
     value?: string,
   ): ModelRow[] {
-    const statement = property
-      ? this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload,?)=? ORDER BY id')
-      : this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? ORDER BY id')
-    return (property ? statement.all(kind, property, value ?? '') : statement.all(kind)).map(row => object(row.payload))
+    if (!property) {
+      return this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? ORDER BY id').all(kind).map(row => object(row.payload))
+    }
+    // Use literal JSON path expressions for indexed properties so SQLite query planner utilizes Schema v5 expression indexes.
+    const indexedSql: Partial<Record<typeof property, string>> = {
+      '$.specId': "SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.specId')=? ORDER BY id",
+      '$.requestId': "SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.requestId')=? ORDER BY id",
+      '$.bot.conversationId': "SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.bot.conversationId')=? ORDER BY id",
+      '$.deliveryId': "SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.deliveryId')=? ORDER BY id",
+    }
+    const sql = indexedSql[property]
+    if (sql) {
+      return this.db.prepare(sql).all(kind, value ?? '').map(row => object(row.payload))
+    }
+    return this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload,?)=? ORDER BY id')
+      .all(kind, property, value ?? '')
+      .map(row => object(row.payload))
   }
 
   extensionById(kind: string, id: string): ModelRow | null {
@@ -538,6 +591,65 @@ export class WorkbenchStore {
   private clearTxBuffers(): void {
     this.txMutations = null
     this.txStagedEvents = null
+  }
+
+  private persistStagedOutboxInTx(revision: number): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
+    const staged = this.txStagedEvents
+    if (!staged || staged.length === 0) return
+    const stmt = this.db.prepare(
+      'INSERT OR IGNORE INTO domain_event_outbox (event_id, event_type, aggregate_id, project_id, revision, occurred_at, payload, dispatched_at, dispatch_error) VALUES (?,?,?,?,?,?,?,NULL,NULL)',
+    )
+    for (const ev of staged) {
+      stmt.run(
+        ev.eventId,
+        ev.type,
+        ev.aggregateId,
+        ev.projectId ?? null,
+        revision,
+        ev.occurredAt,
+        JSON.stringify(ev.payload ?? null),
+      )
+    }
+  }
+
+  listPendingOutboxEvents(limit = 200): DomainEventEnvelope[] {
+    this.assertCurrent()
+    const rows = this.db.prepare(
+      'SELECT event_id, event_type, aggregate_id, project_id, revision, occurred_at, payload FROM domain_event_outbox WHERE dispatched_at IS NULL ORDER BY seq ASC LIMIT ?',
+    ).all(limit) as Array<Record<string, unknown>>
+    return rows.map(row => ({
+      eventId: String(row.event_id),
+      type: String(row.event_type),
+      aggregateId: String(row.aggregate_id),
+      ...(typeof row.project_id === 'string' && row.project_id ? { projectId: row.project_id } : {}),
+      revision: Number(row.revision ?? 0),
+      occurredAt: String(row.occurred_at),
+      payload: parseJson(String(row.payload ?? 'null')),
+    }))
+  }
+
+  markOutboxDispatched(eventIds: readonly string[]): void {
+    if (eventIds.length === 0) return
+    this.assertCurrent()
+    const now = new Date().toISOString()
+    const stmt = this.db.prepare('UPDATE domain_event_outbox SET dispatched_at=?, dispatch_error=NULL WHERE event_id=? AND dispatched_at IS NULL')
+    for (const id of eventIds) {
+      stmt.run(now, id)
+    }
+  }
+
+  markOutboxError(eventId: string, errorMessage: string): void {
+    this.assertCurrent()
+    this.db.prepare('UPDATE domain_event_outbox SET dispatch_error=? WHERE event_id=?').run(errorMessage.slice(0, 1000), eventId)
+  }
+
+  pruneDispatchedOutbox(retainCount = 2000): number {
+    this.assertCurrent()
+    const res = this.db.prepare(
+      'DELETE FROM domain_event_outbox WHERE dispatched_at IS NOT NULL AND seq NOT IN (SELECT seq FROM domain_event_outbox WHERE dispatched_at IS NOT NULL ORDER BY seq DESC LIMIT ?)',
+    ).run(retainCount)
+    return Number(res.changes ?? 0)
   }
 
   private flushPostCommit(revision: number): void {
@@ -975,6 +1087,7 @@ export class WorkbenchStore {
       if (change.changed) {
         this.db.prepare('UPDATE workbench_meta SET revision=? WHERE id=1').run(nextRev)
       }
+      this.persistStagedOutboxInTx(nextRev)
       this.assertCurrent()
       this.db.exec('COMMIT')
       this.flushPostCommit(nextRev)
@@ -1012,6 +1125,7 @@ export class WorkbenchStore {
       if (change.changed) this.db.prepare('UPDATE workbench_meta SET revision=? WHERE id=1').run(revision)
       const result = { ...change.result, revision }
       this.db.prepare('INSERT INTO node_receipts VALUES(?,?,?)').run(id, fingerprint, JSON.stringify(result))
+      this.persistStagedOutboxInTx(revision)
       this.assertCurrent()
       this.db.exec('COMMIT')
       this.flushPostCommit(revision)
@@ -1409,9 +1523,9 @@ export async function upgradeToWal(raw: string, coldBackupPath: string): Promise
     db.exec('PRAGMA busy_timeout=1500; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;')
     const info = verifyDatabase(db, databaseId, false, true)
     verifyIntegrity(db)
-    if (info.version === walDataVersion && info.journalMode === 'wal') {
+    if ((info.version === walDataVersion || info.version === v5DataVersion) && info.journalMode === 'wal') {
       return {
-        dataDir: directory, databaseId, schemaVersion: walDataVersion, journalMode: 'wal',
+        dataDir: directory, databaseId, schemaVersion: info.version, journalMode: 'wal',
         coldBackupPath: null, coldBackupSha256: null, resumedSplitState: false,
       }
     }
@@ -1427,7 +1541,8 @@ export async function upgradeToWal(raw: string, coldBackupPath: string): Promise
         coldBackupPath: null, coldBackupSha256: null, resumedSplitState: true,
       }
     }
-    // Normal (v3, delete) -> mandatory standalone delete cold backup -> WAL -> v4
+    // Normal (v3 or v5, delete) -> mandatory standalone delete cold backup -> WAL -> v5 (or v4)
+    const targetVersion = info.version >= v5DataVersion ? v5DataVersion : walDataVersion
     const projectRoots = db.prepare('SELECT payload FROM projects').all()
       .map(r => String(object(r.payload).rootPath ?? '')).filter(Boolean)
     const targetCold = assertSafeColdBackupPath(directory, coldBackupPath, projectRoots)
@@ -1437,7 +1552,7 @@ export async function upgradeToWal(raw: string, coldBackupPath: string): Promise
     verifySnap.exec('PRAGMA trusted_schema=OFF')
     verifyIntegrity(verifySnap)
     const snapInfo = verifyDatabase(verifySnap, databaseId, false, false)
-    if (snapInfo.version !== dataVersion || snapInfo.journalMode !== 'delete' || snapInfo.revision !== info.revision) {
+    if (snapInfo.version !== info.version || snapInfo.journalMode !== 'delete' || snapInfo.revision !== info.revision) {
       throw new WorkbenchError('RECOVERY_REQUIRED', 'WAL 升级前冷备校验失败，已中止升级且原库未改。', 409)
     }
     const coldHash = createHash('sha256')
@@ -1452,10 +1567,12 @@ export async function upgradeToWal(raw: string, coldBackupPath: string): Promise
     if (modeAfter !== 'wal') {
       throw new WorkbenchError('RECOVERY_REQUIRED', '切换 SQLite WAL 日志模式失败。', 409)
     }
-    db.exec(`PRAGMA user_version=${walDataVersion}`)
+    if (targetVersion !== info.version) {
+      db.exec(`PRAGMA user_version=${targetVersion}`)
+    }
     verifyDatabase(db, databaseId, false, false)
     return {
-      dataDir: directory, databaseId, schemaVersion: walDataVersion, journalMode: 'wal',
+      dataDir: directory, databaseId, schemaVersion: targetVersion, journalMode: 'wal',
       coldBackupPath: targetCold, coldBackupSha256, resumedSplitState: false,
     }
   } finally {
@@ -1481,12 +1598,15 @@ export async function downgradeToDelete(raw: string): Promise<{
     assertDatabaseFiles(directory)
     db = new DatabaseSync(join(directory, databaseName), { enableForeignKeyConstraints: true })
     db.exec('PRAGMA busy_timeout=1500; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;')
-    // Schema whitelist check BEFORE verifyDatabase so unknown schema objects fail with explicit downgrade message
-    assertV3DowngradeSchemaCompatible(db)
+    const currentVer = integer(rowValue(db.prepare('PRAGMA user_version').get(), 'user_version'))
+    if (currentVer < v5DataVersion) {
+      // Schema whitelist check BEFORE verifyDatabase so unknown schema objects fail with explicit downgrade message
+      assertV3DowngradeSchemaCompatible(db)
+    }
     const info = verifyDatabase(db, databaseId, false, true)
     verifyIntegrity(db)
-    if (info.version === dataVersion && info.journalMode === 'delete') {
-      return { dataDir: directory, databaseId, schemaVersion: dataVersion, journalMode: 'delete', resumedSplitState: false }
+    if ((info.version === dataVersion || info.version === v5DataVersion) && info.journalMode === 'delete') {
+      return { dataDir: directory, databaseId, schemaVersion: info.version, journalMode: 'delete', resumedSplitState: false }
     }
     if (info.version === dataVersion && info.journalMode === 'wal') {
       throw new WorkbenchError('RECOVERY_REQUIRED', '数据库处于升级中断分裂态（v3 wal），请先完成 WAL 升级再降级。', 409)
@@ -1516,10 +1636,13 @@ export async function downgradeToDelete(raw: string): Promise<{
         if (!missing(cause)) throw cause
       }
     }
-    db.exec(`PRAGMA user_version=${dataVersion}`)
+    const targetVersion = info.version >= v5DataVersion ? v5DataVersion : dataVersion
+    if (targetVersion !== info.version) {
+      db.exec(`PRAGMA user_version=${targetVersion}`)
+    }
     verifyIntegrity(db)
     verifyDatabase(db, databaseId, false, false)
-    return { dataDir: directory, databaseId, schemaVersion: dataVersion, journalMode: 'delete', resumedSplitState }
+    return { dataDir: directory, databaseId, schemaVersion: targetVersion, journalMode: 'delete', resumedSplitState }
   } finally {
     try { db?.close() } finally { lock.close() }
   }

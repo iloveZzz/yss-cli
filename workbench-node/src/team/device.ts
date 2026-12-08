@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { dataDirectory, inside, missing, publishPrivateFile, readLocal } from '../paths.js'
+import { dataDirectory, inside, missing, publishPrivateFile, readLocal } from '../kernel/app-paths.js'
 import { sha256, WorkbenchError } from '../protocol.js'
 import {
   conflict, digest as digestSchema, fingerprint, id, locator, parseAction,

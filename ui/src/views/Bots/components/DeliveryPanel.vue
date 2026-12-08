@@ -17,6 +17,11 @@ import {
 import DeliveryDraftForm, { type ActiveTeamRoundOption } from './DeliveryDraftForm.vue'
 import DeliveryEvidenceBasisFields from './DeliveryEvidenceBasisFields.vue'
 import DeliveryAutonomyPanel from './DeliveryAutonomyPanel.vue'
+import CandidateWorktreeCard from './CandidateWorktreeCard.vue'
+import FreezeSnapshotActions from './FreezeSnapshotActions.vue'
+import CiVerificationSection, { type CiVerifyFormState } from './CiVerificationSection.vue'
+import TeamDeliveryUploadCard from './TeamDeliveryUploadCard.vue'
+import { deliveryStatusLabel, useDeliveryActions } from '../hooks/useDeliveryActions'
 import {
   localTeam, teamDetail, teamExitDeliveryReadOnly, teamPreviewDeliveryDraft, teamRebindDeliveryGoal,
   teamSubmitDeliveryDraft, type TeamReportDraftPreview,
@@ -51,18 +56,13 @@ const manualBasis = shallowRef('')
 const reviewBasis = shallowRef('')
 const reviewClear = shallowRef(false)
 const evidence = reactive<EvidenceInput>({ ...emptyEvidence })
-const ciVerify = reactive({
+const ciVerify = ref<CiVerifyFormState>({
   itemId: '',
   jobId: '',
-  platform: 'auto' as 'auto' | 'gitlab' | 'github',
+  platform: 'auto',
   ciRef: '',
   observation: '',
 })
-const ciPlatformOptions = [
-  { value: 'auto', label: '自动识别（GitLab / GitHub Actions）' },
-  { value: 'gitlab', label: 'GitLab CI Job' },
-  { value: 'github', label: 'GitHub Actions Run / Job' },
-]
 const emptyBasis: EvidenceBasisInput = { kind: 'commandOutput', reference: '', text: '' }
 const evidenceBasis = ref<EvidenceBasisInput>({ ...emptyBasis })
 const backfillBasis = ref<EvidenceBasisInput>({ ...emptyBasis })
@@ -80,10 +80,11 @@ const confirmCancel = shallowRef(false)
 const activeStates = ['running', 'admissionPending', 'stopPending', 'canceling']
 const terminalStates = ['passed', 'returned', 'canceled', 'canceling']
 const finishedJobs = ['completed', 'failed', 'canceled', 'interrupted', 'recoveryRequired']
-const taskLabels: Record<string, string> = { draft: '待办理', review: '待核对或验收', running: '运行中', admissionPending: '受理待核对', stopPending: '停止待核对', canceling: '取消待核对', canceled: '已取消', passed: '已通过', returned: '已退回' }
 const jobLabels: Record<string, string> = { preparing: '已受理，准备中', running: '运行中', stopping: '停止待核对', completed: '已结束', failed: '执行失败', canceled: '已停止', interrupted: '已中断', recoveryRequired: '结果待核对' }
 const outcomeLabels: Record<EvidenceInput['outcome'], string> = { passed: '通过', failed: '失败', notRun: '未执行', unverified: '待核实' }
 const current = computed(() => view.value?.id === selected.value && (!props.specId || view.value.source.specId === props.specId) ? view.value : undefined)
+const currentStatus = computed(() => current.value?.status)
+const deliveryActions = useDeliveryActions(currentStatus)
 const isTeamBound = computed(() => current.value?.teamBinding?.mode === 'teamBound')
 const isLocalOnly = computed(() => current.value?.teamBinding?.mode === 'localOnly')
 const active = computed(() => current.value && activeStates.includes(current.value.status))
@@ -574,22 +575,22 @@ function saveEvidence() {
 
 function submitCiVerification() {
   const frozenId = frozen.value?.version.id
-  const itemId = ciVerify.itemId || evidenceItemOptions.value[0]?.value || ''
-  const jobId = ciVerify.jobId || evidenceRoundOptions.value[0]?.value || frozenId || ''
-  if (!frozenId || !itemId || !jobId || !ciVerify.ciRef.trim()) return
+  const form = ciVerify.value
+  const itemId = form.itemId || evidenceItemOptions.value[0]?.value || ''
+  const jobId = form.jobId || evidenceRoundOptions.value[0]?.value || frozenId || ''
+  if (!frozenId || !itemId || !jobId || !form.ciRef.trim()) return
   void operate(async (signal) => {
     await command({
       action: 'verifyCi',
       frozenId,
       itemId,
       jobId,
-      platform: ciVerify.platform,
-      ciRef: ciVerify.ciRef.trim(),
-      ...(ciVerify.observation.trim() ? { observation: ciVerify.observation.trim() } : {}),
+      platform: form.platform,
+      ciRef: form.ciRef.trim(),
+      ...(form.observation.trim() ? { observation: form.observation.trim() } : {}),
     })
     if (signal.aborted) return
-    ciVerify.ciRef = ''
-    ciVerify.observation = ''
+    ciVerify.value = { ...form, ciRef: '', observation: '' }
     status.value = '已完成远端 CI 提交树核验并记入验收凭证（未核实项自动标为「待核实」）。'
   })
 }
@@ -819,14 +820,14 @@ async function distillDeliveryFacts() {
         <RouterLink :to="specId ? specLink(specId, item.id) : { name: 'bot-deliveries', params: { deliveryId: item.id } }">
           {{ item.goal || item.title }}
         </RouterLink>
-        <span>{{ item.title }}</span><Badge variant="secondary">{{ taskLabels[item.status] || item.status }}</Badge>
+        <span>{{ item.title }}</span><Badge variant="secondary">{{ deliveryStatusLabel(item.status) }}</Badge>
       </li>
     </ul>
     <p v-else-if="!selected && !draftForm && !loading && !failure" class="muted">{{ specId ? '该 Spec 暂无 Bot 任务。' : '从已采用的 Spec 创建 Bot 任务。' }}</p>
     <template v-if="current">
       <div class="delivery-meta">
         <RouterLink :to="originalSpecLink(current)" :replace="fromOverview">{{ current.source.title }} · 原 Spec 验收</RouterLink>
-        <Badge variant="secondary">{{ taskLabels[current.status] || current.status }}</Badge>
+        <Badge variant="secondary">{{ deliveryActions.label.value }}</Badge>
         <Badge v-if="isLocalOnly" variant="outline">仅本机演练 · 不计入团队进度</Badge>
         <Badge v-if="isTeamBound && current.teamBinding" variant="outline">
           团队步骤 {{ current.teamBinding.stepId }} · {{ current.teamBinding.bindingState || 'bound' }}
@@ -844,34 +845,16 @@ async function distillDeliveryFacts() {
       <p v-if="current.blocked" role="status" class="notice">{{ current.blocked }}</p>
       <Button v-if="!current.scope && !draftForm && canRevise" type="button" variant="outline" size="sm" :disabled="busy" @click="openDraft('revise')">核对新修订</Button>
       <p v-if="current.candidate?.missing" role="status" class="notice">原候选工作区已不可访问。已冻结的差异与凭证可继续查阅。</p>
-      <section v-if="current.scope && !draftForm" class="delivery-section">
-        <div class="delivery-heading"><h3>工程范围</h3>
-          <div class="inline-actions">
-            <Button v-if="canRevise" type="button" variant="outline" size="sm" :disabled="busy" @click="openDraft('revise')">核对新修订</Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              class="query-collapse-toggle"
-              :aria-expanded="!scopeCollapsed"
-              @click="scopeCollapsed = !scopeCollapsed"
-            >
-              {{ scopeCollapsed ? '展开范围' : '收起范围' }}
-            </Button>
-          </div>
-        </div>
-        <template v-if="!scopeCollapsed">
-          <p>{{ current.scope.draft.deliverable }}</p>
-          <dl class="delivery-facts">
-            <dt>实现工程</dt><dd>{{ current.scope.implement.checkout.name }} · <code>{{ current.scope.implement.checkout.path }}</code></dd>
-            <dt>候选基线</dt><dd><code>{{ current.scope.implement.base }}</code></dd>
-            <dt>读写路径</dt><dd>{{ current.scope.implement.paths.join('、') }}</dd>
-            <template v-if="current.scope.review"><dt>只读核对</dt><dd>{{ current.scope.review.checkout.name }} · <code>{{ current.scope.review.checkout.path }}</code><br /><code>{{ current.scope.review.base }}</code></dd></template>
-            <template v-if="current.candidate"><dt>候选工作区</dt><dd><code>{{ current.candidate.path }}</code><br /><code>{{ current.candidate.branch }}</code></dd></template>
-          </dl>
-          <Button v-if="available && current.candidate && !current.candidate.created" type="button" variant="outline" :disabled="busy" @click="createWorkspace">创建候选工作区</Button>
-        </template>
-      </section>
+      <CandidateWorktreeCard
+        v-if="current.scope && !draftForm"
+        v-model:collapsed="scopeCollapsed"
+        :current="current"
+        :can-revise="Boolean(canRevise)"
+        :available="available"
+        :busy="busy"
+        @open-revise="openDraft('revise')"
+        @create-workspace="createWorkspace"
+      />
 
       <section class="delivery-section">
         <h3 id="delivery-rounds-heading" tabindex="-1">原轮与派发</h3>
@@ -939,52 +922,22 @@ async function distillDeliveryFacts() {
 
       <DeliveryAutonomyPanel v-if="current.scope && !viewingHistory" :delivery="current" @changed="reload(true)" />
 
-      <section v-if="current.candidate?.created || current.freezes.length || requestedFrozen" class="delivery-section">
-        <h3>候选差异</h3>
-        <form v-if="available && !viewingHistory && current.candidate?.created && !current.candidate.missing" class="delivery-form" @submit.prevent="freezeCandidate">
-          <label>人工核对与接收依据<textarea v-model="manualBasis" rows="2" placeholder="存在来源待核实的变化时填写" maxlength="8000" /></label>
-          <Button type="submit" variant="outline" :disabled="busy">核对并冻结差异</Button>
-        </form>
-        <div v-if="current.freezes.some(item => item.id !== frozen?.version.id)" class="inline-actions">
-          <Button v-for="item in current.freezes" :key="item.id" type="button" size="sm" variant="outline" :disabled="busy" @click="showFrozen(item.id)">查看 {{ item.digest.slice(0, 10) }}</Button>
-        </div>
-        <div v-if="viewingHistory" class="delivery-inset" role="status">
-          <div class="delivery-heading">
-            <h4 id="delivery-history-heading" tabindex="-1">候选版本已变化</h4>
-            <Button v-if="frozen" type="button" variant="outline" size="sm" @click="switchToCurrentCandidate">查看当前候选</Button>
-          </div>
-          <p v-if="requestedFrozenError">
-            卡片指向的历史候选 <code>{{ requestedFrozen }}</code> 当前不可访问（{{ requestedFrozenError }}）。请显式切换到当前生效候选办理。
-          </p>
-          <p v-else-if="history">
-            当前查看修订 R{{ history.version.revision }} 的历史冻结候选。<template v-if="frozen">当前生效候选已更新为 <code>{{ frozen.version.digest.slice(0, 12) }}</code>。</template><template v-else>当前修订尚无生效冻结候选。</template>
-          </p>
-          <p v-else>正在核对卡片指向的历史候选。</p>
-        </div>
-        <div v-if="displayedFreeze" class="delivery-inset">
-          <div class="delivery-heading">
-            <h4>{{ viewingHistory ? '历史冻结差异' : '当前冻结差异' }}</h4>
-            <div class="inline-actions">
-              <Button type="button" size="sm" variant="outline" :disabled="busy" @click="exportFrozenPatch('download')">导出 .patch</Button>
-              <Button type="button" size="sm" variant="outline" :disabled="busy" @click="exportFrozenPatch('copy')">复制无损差异</Button>
-              <Button type="button" size="sm" variant="ghost" @click="exportFrozenPatch('cli')">复制 CLI 取件命令</Button>
-            </div>
-          </div>
-          <p>
-            冻结摘要 <code>{{ displayedFreeze.version.digest }}</code>
-            <template v-if="displayedFreeze.losslessTreeOid"> · 无损树 <code>{{ displayedFreeze.losslessTreeOid.slice(0, 12) }}</code></template>
-          </p>
-          <p v-if="displayedFreeze.manualBasis">人工接收依据 {{ displayedFreeze.manualBasis }}</p>
-          <details v-for="file in displayedFreeze.changes" :key="file.path">
-            <summary>{{ file.before === null ? '新增' : file.after === null ? '删除' : '修改' }} · {{ file.path }}</summary>
-            <p v-if="file.beforeDescriptor && file.afterDescriptor && file.beforeDescriptor.mode !== file.afterDescriptor.mode">
-              文件权限 <code>{{ file.beforeDescriptor.mode.toString(8) }} → {{ file.afterDescriptor.mode.toString(8) }}</code>
-            </p>
-            <p v-if="file.jobId">写入轮次 <code>{{ file.jobId }}</code></p>
-            <div class="delivery-diff"><div><h4>修改前</h4><pre>{{ file.before ?? '文件不存在' }}</pre></div><div><h4>修改后</h4><pre>{{ file.after ?? '文件不存在' }}</pre></div></div>
-          </details>
-        </div>
-      </section>
+      <FreezeSnapshotActions
+        v-model:manual-basis="manualBasis"
+        :current="current"
+        :available="available"
+        :busy="busy"
+        :viewing-history="viewingHistory"
+        :frozen="frozen"
+        :history="history"
+        :displayed-freeze="displayedFreeze"
+        :requested-frozen="requestedFrozen"
+        :requested-frozen-error="requestedFrozenError"
+        @freeze-candidate="freezeCandidate"
+        @show-frozen="showFrozen"
+        @switch-to-current="switchToCurrentCandidate"
+        @export-patch="exportFrozenPatch"
+      />
 
       <section v-if="frozen || requestedFrozen || current.receipts?.length" class="delivery-section">
         <h3 id="delivery-acceptance-heading" tabindex="-1">逐项证据与验收</h3>
@@ -1024,17 +977,14 @@ async function distillDeliveryFacts() {
             :require-content="evidence.outcome !== 'unverified'" />
           <Button type="submit" variant="outline" :disabled="busy">保存验收凭证</Button>
         </form>
-        <form v-if="available && frozen && !viewingHistory && evidenceRoundOptions.length" class="delivery-form"
-          method="post" @submit.prevent="submitCiVerification">
-          <h4>核验远端 CI 凭证（GitLab CI / GitHub Actions）</h4>
-          <label>验收项<SingleSelect v-model="ciVerify.itemId" :options="evidenceItemOptions" placeholder="选择验收项" required /></label>
-          <label>来源轮次<SingleSelect v-model="ciVerify.jobId" :options="evidenceRoundOptions" placeholder="选择原轮或自驱轮" required /></label>
-          <label>托管平台<SingleSelect v-model="ciVerify.platform" :options="ciPlatformOptions" /></label>
-          <label>CI 作业链接或编号<input v-model="ciVerify.ciRef" required maxlength="2048"
-            placeholder="GitLab Job URL/ID 或 GitHub Actions Run/Job URL/ID" /></label>
-          <label>补充核验备注（可选）<input v-model="ciVerify.observation" maxlength="2000" placeholder="说明本次 CI 覆盖的验证范围" /></label>
-          <Button type="submit" variant="outline" :disabled="busy || !ciVerify.ciRef.trim()">核验提交树并记入凭证</Button>
-        </form>
+        <CiVerificationSection
+          v-if="available && frozen && !viewingHistory && evidenceRoundOptions.length"
+          v-model="ciVerify"
+          :item-options="evidenceItemOptions"
+          :round-options="evidenceRoundOptions"
+          :busy="busy"
+          @submit="submitCiVerification"
+        />
         <div v-for="entry in visibleReviews" :key="entry.jobId + entry.basis + (entry.createdAt ?? '')" class="delivery-inset">
           <p>{{ entry.clear ? '核对无未处理阻塞' : '待确认 / 仍有阻塞' }} · {{ entry.frozenId }}<template v-if="entry.operator"> · {{ entry.operator }}</template></p>
           <p>{{ entry.basis }}</p>
@@ -1061,45 +1011,17 @@ async function distillDeliveryFacts() {
               type="button" :disabled="busy || (acceptanceRequest.passed && !canPass)" @click="decide(acceptanceRequest)">提交原决定</Button>
           </div>
         </div>
-        <div v-if="isTeamBound && frozen" class="delivery-inset space-y-2" aria-label="核对并上送团队轮次">
-          <h4>核对并上送团队共享轮次</h4>
-          <p v-if="dshWorkbenchView" class="muted">绑定团队轮次后，DSH 仅用于产出冻结候选与上送事实；逐条 AC 团队签收/退回请前往 Electron 桌面或浏览器办理。</p>
-          <div class="inline-actions">
-            <Button type="button" size="sm" variant="outline" :disabled="busy" @click="refreshTeamDraftPreview">生成/刷新未入队核对草稿</Button>
-          </div>
-          <template v-if="teamDraftPreview">
-            <p v-if="teamDraftPreview.autoReviewWarning" class="notice error">{{ teamDraftPreview.autoReviewWarning }}</p>
-            <ul v-if="teamDraftPreview.blockingReasons.length" class="notice error">
-              <li v-for="reason in teamDraftPreview.blockingReasons" :key="reason">{{ reason }}</li>
-            </ul>
-            <label class="delivery-check">
-              <input v-model="teamIncludePatch" type="checkbox" @change="refreshTeamDraftPreview" />
-              随报附带受控无损 .patch（{{ teamDraftPreview.patch.byteLength }} B）
-            </label>
-            <div v-for="log in teamDraftPreview.logs" :key="log.id" class="text-sm">
-              <label class="delivery-check">
-                <input type="checkbox" :checked="!teamExcludedLogs.includes(log.id)"
-                  @change="(e) => {
-                    const checked = (e.target as HTMLInputElement).checked
-                    teamExcludedLogs = checked ? teamExcludedLogs.filter(id => id !== log.id) : [...teamExcludedLogs, log.id]
-                    refreshTeamDraftPreview()
-                  }" />
-                附带脱敏日志 {{ log.name }}（{{ log.byteLength }} B，路径相对化 {{ log.relativizedReplacements ?? 0 }} 处）
-              </label>
-              <p v-for="f in log.findings" :key="f.line + f.rule" class="notice error">
-                敏感凭据命中：{{ f.artifactName }} 第 {{ f.line }} 行 [{{ f.rule }}] {{ f.preview }}
-              </p>
-            </div>
-            <p v-for="item in teamDraftPreview.items.filter(i => i.missingOriginalWarning)" :key="'warn-' + item.itemId" class="notice">
-              {{ item.itemId }} 缺少必查原件依据，需清理后重传受控原件或补齐获权外部 originalUrl 方可签收。
-            </p>
-            <label>团队报告摘要（可选）<input v-model="teamReportSummary" maxlength="2000" placeholder="说明本次步骤交付与验证结果" /></label>
-            <div class="inline-actions">
-              <Button type="button" :disabled="busy || !teamDraftPreview.canSubmitWithSelectedArtifacts" @click="submitTeamDraft(false)">提交至团队轮次</Button>
-              <Button type="button" variant="outline" :disabled="busy || !teamDraftPreview.canSubmitWithSelectedArtifacts" @click="submitTeamDraft(true)">仅存离线队列</Button>
-            </div>
-          </template>
-        </div>
+        <TeamDeliveryUploadCard
+          v-if="isTeamBound && frozen"
+          v-model:include-patch="teamIncludePatch"
+          v-model:excluded-logs="teamExcludedLogs"
+          v-model:summary="teamReportSummary"
+          :dsh-workbench-view="dshWorkbenchView"
+          :busy="busy"
+          :preview="teamDraftPreview"
+          @refresh="refreshTeamDraftPreview"
+          @submit="submitTeamDraft"
+        />
         <form v-else-if="specId && available && frozen && !pendingDecision && !currentReceipt" class="delivery-form" @submit.prevent="decide()">
           <p>当前验收版本 <code>{{ frozen.version.digest }}</code></p>
           <label>人工验收决定<SingleSelect :model-value="decision.passed ? 'true' : 'false'" :options="decisionOptions" @update:model-value="decision.passed = $event === 'true'" /></label>

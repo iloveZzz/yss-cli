@@ -1,5 +1,6 @@
 import { sha256 } from '../../../protocol.js'
-import type { ModelRow, WorkbenchStore } from '../../../store.js'
+import type { ModelRow } from '../../../store.js'
+import type { BotDirectoryRepository } from '../infrastructure/bot-cognition-repositories.js'
 
 export interface WatcherTargetSnapshot {
   readonly id: string
@@ -98,7 +99,7 @@ export interface WatcherTargetCallbacks {
 }
 
 export interface WatcherTargetAdapterDeps {
-  readonly store: WorkbenchStore
+  readonly botDirectory: Pick<BotDirectoryRepository, 'find'>
   readonly bots: WatcherBotsCatalogPort
   readonly botRounds: WatcherBotRoundsPort
   readonly contextSync: WatcherContextSyncPort
@@ -115,7 +116,7 @@ export interface WatcherTargetAdapterDeps {
  * cleanly inside `contexts/bot-cognition`.
  */
 export function createWatcherTargetCallbacks(deps: WatcherTargetAdapterDeps): WatcherTargetCallbacks {
-  const { store, bots, botRounds, contextSync, queuedNotes, triage, delivery, l1Drafts, teamBridge } = deps
+  const { botDirectory, bots, botRounds, contextSync, queuedNotes, triage, delivery, l1Drafts, teamBridge } = deps
   return {
     isConversationBusy: convId => botRounds.isConversationBusy(convId),
     isConversationInvalidated: convId => contextSync.isConversationInvalidated(convId),
@@ -135,7 +136,7 @@ export function createWatcherTargetCallbacks(deps: WatcherTargetAdapterDeps): Wa
       if (!assistant || assistant.archived === true) {
         return { ok: false, reason: '所属助手不存在或已归档。' }
       }
-      const fullConv = store.extensionById('botConversation', convId)
+      const fullConv = botDirectory.find('botConversation', convId)
       const checkout = fullConv?.checkout && typeof fullConv.checkout === 'object' ? fullConv.checkout as Record<string, unknown> : null
       return {
         ok: true,

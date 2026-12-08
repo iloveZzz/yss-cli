@@ -1,5 +1,5 @@
 import express, { type RequestHandler } from 'express'
-import { isStalledAllowedQueueAction } from '../../application/delivery/queue-state-machine.js'
+import { isStalledAllowedQueueAction } from '../../contexts/delivery-autonomy/index.js'
 import { WorkbenchError } from '../../protocol.js'
 import type { ServerContext } from './context.js'
 

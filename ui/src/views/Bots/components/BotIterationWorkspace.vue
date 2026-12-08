@@ -1121,10 +1121,22 @@ onMounted(() => { void loadTabData(activeTab.value) })
                     :data-tone="rf.status.startsWith('blocked') ? 'danger' : rf.status === 'missing' ? 'neutral' : 'success'"
                   >
                     <span class="bot-ui-dot" aria-hidden="true" />
-                    {{ rf.status === 'loaded' ? `已加载 ${rf.loadedLines} 行` : rf.status === 'truncated_budget' ? `已加载 ${rf.loadedLines} 行（剩余 ${rf.remainingLines} 行）` : rf.status === 'missing' ? '未建立' : rf.status }}
+                    {{
+                      rf.status === 'loaded' ? `已加载 ${rf.loadedLines} 行`
+                        : rf.status === 'truncated_budget' ? `已加载 ${rf.loadedLines} 行（剩余 ${rf.remainingLines} 行）`
+                          : rf.status === 'missing' ? '未建立'
+                            : rf.status === 'blocked_secret' ? '敏感密钥已阻断'
+                              : rf.status === 'blocked_symlink' ? '软链越界已阻断'
+                                : rf.status === 'blocked_size' ? '超体积已阻断'
+                                  : rf.status === 'blocked_encoding' ? '编码异常已阻断'
+                                    : '读取受阻'
+                    }}
                   </span>
                 </div>
                 <pre v-if="rf.loadedText" class="bot-ui-code-sheet-body">{{ rf.loadedText }}</pre>
+                <p v-else-if="rf.status.startsWith('blocked')" class="px-3 py-2.5 text-[11.5px] text-destructive">
+                  {{ rf.alert || '出于安全护栏已阻断加载该随仓事实文件。' }}
+                </p>
                 <p v-else class="px-3 py-2.5 text-[11.5px] text-muted-foreground">仓库中尚未建立该随仓事实文件。</p>
               </article>
             </div>

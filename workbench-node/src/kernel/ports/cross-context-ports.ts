@@ -1,5 +1,3 @@
-import type { WorkbenchStore } from '../../store.js'
-
 /**
  * Type A (Pre-write synchronous guards & read queries) — dependency-inverted ports
  * that reject invalid writes synchronously (409) before any transaction commits (FR-03.1).
@@ -18,28 +16,11 @@ export interface ProjectWriteClaimPort {
 
 /**
  * Type B (Same-transaction strong-consistency cross-aggregate flip — Wave 2 FR-04.2).
- * Flips saved offline `teamPendingReport` rows referencing a stale downstream delivery
- * to `review` atomically inside the caller's active SQLite BEGIN IMMEDIATE transaction.
+ * Implemented by `TeamForgeRepository` (the single owner of `teamPendingReport`) and injected
+ * into `delivery-autonomy` so `kernel` never directly writes `team-forge` records.
  */
-export function markTeamPendingReportsReviewInTx(
-  store: WorkbenchStore,
-  deliveryId: string,
-  reason: string,
-): number {
-  let flipped = 0
-  for (const row of store.extensionRows('teamPendingReport')) {
-    const payload = row.payload as Record<string, unknown> | undefined
-    if (row.status === 'saved' && (row.deliveryId === deliveryId || payload?.deliveryId === deliveryId)) {
-      store.writeExtension('teamPendingReport', String(row.id), {
-        ...row,
-        status: 'review',
-        reviewReason: reason,
-        updatedAt: new Date().toISOString(),
-      })
-      flipped += 1
-    }
-  }
-  return flipped
+export interface TeamPendingReportTxPort {
+  markTeamPendingReportsReviewInTx(deliveryId: string, reason: string): number
 }
 
 /**

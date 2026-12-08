@@ -1,6 +1,6 @@
 import { AsyncIoHealthProbe, type AsyncIoProbeOptions } from '../adapters/health/async-io-probe.js'
-import { BotBaselineMetricsService } from '../bot-baseline-metrics.js'
-import { BotCognitiveReviewService } from '../bot-cognitive-review.js'
+import { BotBaselineMetricsService } from '../contexts/delivery-autonomy/index.js'
+import { BotCognitiveReviewService } from '../contexts/bot-cognition/index.js'
 import { BotContextSyncService } from '../bot-context-sync.js'
 import {
   BotConversationalSetupService,
@@ -18,51 +18,50 @@ import { OrphanGcService, SandboxLeaseRepository } from '../contexts/execution-s
 import { SpecGovernanceRepository } from '../contexts/spec-governance/index.js'
 import { TeamForgeRepository } from '../contexts/team-forge/index.js'
 import { JobLedgerRepository } from '../kernel/storage/job-ledger-repository.js'
-import { BotCoordinatorMandateService } from '../bot-coordinator-mandate.js'
+import { BotCoordinatorMandateService } from '../contexts/delivery-autonomy/index.js'
 import { BotDeliveryService } from '../bot-delivery.js'
-import { BotEpisodicLogService } from '../bot-episodic-log.js'
+import { BotEpisodicLogService } from '../contexts/bot-cognition/index.js'
 import { BotHandoffService } from '../bot-handoff.js'
-import { BotL1DraftService } from '../bot-l1-draft.js'
+import { BotL1DraftService } from '../contexts/delivery-autonomy/index.js'
 import { BotMandateService } from '../bot-mandate.js'
 import { BotMemoryEvolutionService } from '../bot-memory-evolution.js'
-import { BotMemoryFactsService } from '../bot-memory-facts.js'
+import { BotMemoryFactsService } from '../contexts/bot-cognition/index.js'
 import { BotOverviewService } from '../bot-overview.js'
-import { BotQueuedNotesService } from '../bot-queued-notes.js'
+import { BotQueuedNotesService } from '../contexts/bot-cognition/index.js'
 import { BotSearchService } from '../bot-search.js'
 import { BotSetupGuideService } from '../bot-setup-guide.js'
-import { BotStructuredInputService } from '../bot-structured-input.js'
+import { BotStructuredInputService } from '../contexts/bot-cognition/index.js'
 import { BotTeamBridgeService } from '../bot-team-bridge.js'
-import { BotWatcherService } from '../bot-watchers.js'
+import { BotWatcherService } from '../contexts/bot-cognition/index.js'
 import {
   AgentRuntimeRegistry,
   setDefaultAgentRuntimeRegistry,
   type AgentRuntimeRegistryOptions,
 } from '../contexts/agent-runtime/index.js'
-import { WorkbenchViews } from '../dsh-views.js'
+import { WorkbenchViews } from '../contexts/spec-governance/index.js'
 import { EngineeringService } from '../engineering.js'
-import { ForgeReads } from '../forge-reads.js'
+import { ForgeReads } from '../contexts/team-forge/index.js'
 import {
   DOMAIN_EVENT_TYPES,
-  markTeamPendingReportsReviewInTx,
 } from '../kernel/ports/cross-context-ports.js'
 import { DomainEventBus } from '../kernel/runtime/event-bus.js'
 import { UnitOfWork } from '../kernel/storage/unit-of-work.js'
 import { BotRoundsService } from '../local-bot-rounds.js'
-import { LocalBotsAdmin } from '../local-bots-admin.js'
+import { LocalBotsAdmin } from '../contexts/bot-cognition/index.js'
 import { LocalBots } from '../local-bots.js'
-import { LocalDrafts } from '../local-drafts.js'
+import { LocalDrafts } from '../contexts/spec-governance/index.js'
 import { LocalExternal } from '../local-external.js'
-import { LocalRunActivities } from '../local-run-activities.js'
+import { LocalRunActivities } from '../kernel/storage/local-run-activities.js'
 import { createIsolatedReadOnlyTriageAnalyzer, MrTriageService } from '../mr-triage.js'
 import { WorkbenchError } from '../protocol.js'
 import { CapabilityPolicy, type PlatformIdentity } from '../runtime/capability-policy.js'
-import { ScopedVerifierService } from '../scoped-verifier.js'
-import { SpecReadModel } from '../spec-reads.js'
+import { ScopedVerifierService } from '../contexts/execution-sandbox/index.js'
+import { SpecReadModel } from '../contexts/spec-governance/index.js'
 import { createWorkbenchRepositories } from '../storage/repositories/index.js'
 import { type WorkbenchStore } from '../store.js'
-import { UnifiedQueueService, type StoredQueueItem } from '../unified-queue.js'
-import { WorkbenchWiki } from '../wiki.js'
-import { Workbench } from '../workbench.js'
+import { UnifiedQueueService, type StoredQueueItem } from '../contexts/delivery-autonomy/index.js'
+import { WorkbenchWiki } from '../contexts/spec-governance/index.js'
+import { Workbench } from '../contexts/spec-governance/index.js'
 
 export interface ComposeWorkbenchOptions {
   readonly healthProbe?: AsyncIoProbeOptions
@@ -87,6 +86,15 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
   const unitOfWork = new UnitOfWork(store, bus)
   const capabilities = new CapabilityPolicy(options.platform)
   const repositories = createWorkbenchRepositories(store)
+  const jobLedger = new JobLedgerRepository(store)
+  const specGovernance = new SpecGovernanceRepository(store, workbench)
+  const deliveryRepo = new DeliveryRepository(store)
+  const mandateRepo = new MandateRepository(store)
+  const queueRepo = new QueueRepository(store)
+  const botDirectoryRepo = new BotDirectoryRepository(store)
+  const botMemoryRepo = new BotMemoryRepository(store)
+  const teamForgeRepo = new TeamForgeRepository(store, forgeReads)
+  const sandboxLeaseRepo = new SandboxLeaseRepository(store)
   const agentRuntimes = new AgentRuntimeRegistry(capabilities, options.agentRuntimes)
   setDefaultAgentRuntimeRegistry(agentRuntimes)
 
@@ -112,6 +120,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
         payload: { item },
       })
     },
+    sandboxLeaseRepo,
   )
   const engineering = new EngineeringService(store, queue, () => {})
   const mandates = new BotMandateService(workbench, delivery, verifiers, queue)
@@ -125,7 +134,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
   const coordinatorMandates = new BotCoordinatorMandateService(
     store,
     workbench,
-    (deliveryId, reason) => { markTeamPendingReportsReviewInTx(store, deliveryId, reason) },
+    (deliveryId, reason) => { teamForgeRepo.markTeamPendingReportsReviewInTx(deliveryId, reason) },
     {
       queue,
       verifiers,
@@ -184,7 +193,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
   const watchers = new BotWatcherService(
     store,
     createWatcherTargetCallbacks({
-      store,
+      botDirectory: botDirectoryRepo,
       bots,
       botRounds,
       contextSync,
@@ -409,15 +418,6 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     })
   })
 
-  const jobLedger = new JobLedgerRepository(store)
-  const specGovernance = new SpecGovernanceRepository(store, workbench)
-  const deliveryRepo = new DeliveryRepository(store)
-  const mandateRepo = new MandateRepository(store)
-  const queueRepo = new QueueRepository(store)
-  const botDirectoryRepo = new BotDirectoryRepository(store)
-  const botMemoryRepo = new BotMemoryRepository(store)
-  const teamForgeRepo = new TeamForgeRepository(store, forgeReads)
-  const sandboxLeaseRepo = new SandboxLeaseRepository(store)
   const orphanGc = new OrphanGcService(store.directory)
 
   const overviewService = new BotOverviewService(

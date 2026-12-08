@@ -11,20 +11,20 @@ import {
   computeMemoryBudget,
   type BotMemoryFactsService,
   type StoredProjectFact,
-} from './bot-memory-facts.js'
+} from './contexts/bot-cognition/index.js'
 import {
   computeSuppressionFingerprint,
   detectLiveWorkStatePollution,
   scanStructuredSecrets,
-} from './bot-memory-security.js'
-import { historicalJob, recordedJob, terminalJobStatus } from './history.js'
+} from './contexts/bot-cognition/index.js'
+import { historicalJob, recordedJob, terminalJobStatus } from './kernel/storage/history.js'
 import {
   countActiveSavedMemories,
   MAX_MEMORY_ENTRIES,
   parseBotAssistantOptions,
   validateBotMemoryText,
   type LocalBotsAdmin,
-} from './local-bots-admin.js'
+} from './contexts/bot-cognition/index.js'
 import { identifier, opaqueId, WorkbenchError } from './protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 

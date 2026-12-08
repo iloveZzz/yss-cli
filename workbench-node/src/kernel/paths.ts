@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs'
 import { isAbsolute, relative, resolve } from 'node:path'
 import { WorkbenchError } from '../protocol.js'
 
-export * from '../paths.js'
+export * from './app-paths.js'
 
 /** Resolve a canonical realpath, converting missing/unreadable paths into a 503 NOT_READY error. */
 export function realpathChecked(path: string): string {
@@ -54,4 +54,10 @@ export function normalizeRelativePath(raw: unknown): string {
 export function isRelativeWithinRoot(root: string, candidate: string): boolean {
   const rel = relative(resolve(root), resolve(candidate))
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
+/** Check whether a workspace-relative path targets a managed repo project-facts file (CM-Q10 / FR-08.2). */
+export function isRepoFactFile(relPath: string): boolean {
+  const normalized = relPath.trim().replace(/^\/+/, '').toLowerCase()
+  return normalized === 'context.md' || normalized === 'docs/project-facts.md'
 }

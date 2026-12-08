@@ -1,5 +1,5 @@
-import type { BotAvatarChoice } from '../../../workbench-node/src/bot-avatar'
-export { botAvatarColors, botAvatarShapes, chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../workbench-node/src/bot-avatar'
+import type { BotAvatarChoice } from '../../../workbench-node/src/protocol/bot-avatar'
+export { botAvatarColors, botAvatarShapes, chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../workbench-node/src/protocol/bot-avatar'
 import { apiRequest } from './workbench'
 import { getDshRuntime, getPiModels, getPiRuntime } from './workbench-agent'
 import { executableAgentHosts, type AgentHost, type ExecutableAgentHost, type ConversationPage, type JobRecord, type PiModel } from './workbench-platform'

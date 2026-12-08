@@ -16,3 +16,54 @@ export {
   type TriageMrStatus,
 } from './domain/mr-triage-state-machine.js'
 export { TeamForgeRepository } from './infrastructure/team-forge-repository.js'
+
+export interface TeamPendingReportTxPort {
+  markTeamPendingReportsReviewInTx(deliveryId: string, reason: string): number
+}
+
+// Auto-consolidated bounded-context facade exports
+export {
+  ForgeReads,
+  verifyRepository,
+} from './infrastructure/forge-reads.js'
+export {
+  ForgeReadError,
+  command,
+  configuredTokenOrigin,
+  connectForge,
+  forgeText,
+  gitBytes,
+  gitlabInstance,
+  malformed,
+  nextPage,
+  origin,
+  problem,
+  publicOrigin,
+  record,
+  records,
+  setting,
+  toolPath,
+  type Forge,
+  type Platform,
+  type ReadProblem,
+  type Repository,
+} from './infrastructure/forge.js'
+export {
+  parseGitHubCiReference,
+  verifyGitHubCiRun,
+  type GitHubCiVerificationResult,
+  type ParsedGitHubCiRef,
+  type VerifyGitHubCiParams,
+} from './infrastructure/github-ci.js'
+export {
+  buildCiBasisText,
+  computeExpectedFrozenTreeOid,
+  parseGitLabJobReference,
+  resolveLocalCommitTreeOid,
+  verifyGitLabCiJob,
+  type FrozenChangeForTree,
+  type FrozenSnapshotForGitLabCi,
+  type GitLabCiVerificationResult,
+  type VerifyGitLabCiParams,
+} from './infrastructure/gitlab-ci.js'
+export { issueSources, mergeRequestSources, repoFrom, saveMergeRequestSources, teamRepositoryIdentity, type IssueSource } from './infrastructure/repository-sources.js'

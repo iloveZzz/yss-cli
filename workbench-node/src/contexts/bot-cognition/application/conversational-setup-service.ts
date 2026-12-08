@@ -5,26 +5,26 @@ import {
   chooseBotAvatar,
   isBotAvatar,
   type BotAvatarChoice,
-} from '../../../bot-avatar.js'
+} from '../../../protocol/bot-avatar.js'
 import {
   assertNoMemorySecrets,
   computeMemoryBudget,
   type BotMemoryFactsService,
   type MemoryBudgetSnapshot,
-} from '../../../bot-memory-facts.js'
+} from '../infrastructure/bot-memory-facts.js'
 import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
 import { isProtectedFileName } from '../../../kernel/paths.js'
-import { recordedJob, terminalJobStatus } from '../../../history.js'
+import { recordedJob, terminalJobStatus } from '../../../kernel/storage/history.js'
 import { PROFILE_INSTRUCTIONS } from './memory-context-compiler.js'
 import {
   computeBotFolderScope,
   discoverAssistantSkillsWithContent,
   parseBotAssistantOptions,
   type BotFolderScope,
-} from '../../../local-bots-admin.js'
+} from '../infrastructure/local-bots-admin.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
-import { getRoot, type Workbench } from '../../../workbench.js'
+import { getRoot, type Workbench } from '../../spec-governance/index.js'
 import {
   batchCreatedChannelsCheck,
   BOT_CATALOG_KIND,
@@ -49,6 +49,7 @@ import {
   type StoredBotSetupReceipt,
   type StoredCatalog,
 } from '../domain/setup-schema.js'
+import { BotDirectoryRepository } from '../infrastructure/bot-cognition-repositories.js'
 import { asProposal, asReceipt, asSnapshot, BotSetupRepository } from '../infrastructure/setup-repository.js'
 
 export {
@@ -165,8 +166,12 @@ export class BotConversationalSetupService {
     return new BotSetupRepository(this.store)
   }
 
+  private get directoryRepo(): BotDirectoryRepository {
+    return new BotDirectoryRepository(this.store)
+  }
+
   private loadCatalog(): StoredCatalog {
-    const raw = this.store.extensionById(BOT_CATALOG_KIND, 'main')
+    const raw = this.directoryRepo.find(BOT_CATALOG_KIND, 'main')
     return {
       version: typeof raw?.version === 'number' ? raw.version : 0,
       assistants: asArray(raw?.assistants),
@@ -276,7 +281,7 @@ export class BotConversationalSetupService {
 
     const serializeAssistant = (a: ModelRow) => {
       const settings = asObject(a.settings)
-      const opts = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, String(a.id)))
+      const opts = parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, String(a.id)))
       const enabledSkills = Object.entries(opts.skills)
         .filter(([, choice]) => choice.enabled)
         .map(([sid]) => sid)
@@ -641,7 +646,7 @@ export class BotConversationalSetupService {
         }
         const existingSettings = asObject(existing.settings)
         const existingName = String(existingSettings.name ?? op.assistantId)
-        const existingOpts = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, op.assistantId))
+        const existingOpts = parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, op.assistantId))
         targetRevisions[`assistant:${op.assistantId}`] = Number(existing.version ?? 0)
         targetRevisions[`assistantOptions:${op.assistantId}`] = existingOpts.revision
 
@@ -846,7 +851,7 @@ export class BotConversationalSetupService {
       createdAt: now,
       updatedAt: now,
     }
-    this.store.saveExtension(BOT_SETUP_PROPOSAL_KIND, proposal.id, proposal as unknown as ModelRow)
+    this.setupRepo.saveProposal(proposal)
     this.onChanged?.()
     return proposal
   }
@@ -855,10 +860,7 @@ export class BotConversationalSetupService {
     const catalog = this.loadCatalog()
     const assistantById = new Map(catalog.assistants.map(a => [String(a.id), a]))
     const channelById = new Map(catalog.channels.map(c => [String(c.id), c]))
-    return this.store.extensionRows(BOT_SETUP_PROPOSAL_KIND)
-      .map(asProposal)
-      .filter((p): p is StoredBotSetupProposal => p !== null && p.conversationId === conversationId)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    return this.setupRepo.listProposalsForConversation(conversationId)
       .map(p => ({
         ...p,
         // FR-03.3: Annotate applied objects if later archived or deleted without ever reopening creation
@@ -879,14 +881,11 @@ export class BotConversationalSetupService {
   }
 
   listReceiptsForConversation(conversationId: string): StoredBotSetupReceipt[] {
-    return this.store.extensionRows(BOT_SETUP_RECEIPT_KIND)
-      .map(asReceipt)
-      .filter((r): r is StoredBotSetupReceipt => r !== null && r.conversationId === conversationId)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    return this.setupRepo.listReceiptsForConversation(conversationId)
   }
 
   getProposal(proposalId: string): StoredBotSetupProposal {
-    const p = asProposal(this.store.extensionById(BOT_SETUP_PROPOSAL_KIND, opaqueId.parse(proposalId)))
+    const p = this.setupRepo.findProposal(opaqueId.parse(proposalId))
     if (!p) throw new WorkbenchError('NOT_FOUND', '找不到指定的配置提案卡。', 404)
     return p
   }
@@ -960,7 +959,7 @@ export class BotConversationalSetupService {
         } else if (!input.operationsOverride) {
           const expectedVer = proposal.targetRevisions[`assistant:${op.assistantId}`]
           const expectedOptsRev = proposal.targetRevisions[`assistantOptions:${op.assistantId}`]
-          const curOpts = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, op.assistantId))
+          const curOpts = parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, op.assistantId))
           if (expectedVer !== undefined && Number(cur.version ?? 0) !== expectedVer) {
             staleReasons.push(`子操作 #${i + 1}：助手「${String(asObject(cur.settings).name ?? op.assistantId)}」配置已被修改（修订冲突）。`)
           } else if (expectedOptsRev !== undefined && curOpts.revision !== expectedOptsRev) {
@@ -989,7 +988,7 @@ export class BotConversationalSetupService {
         staleUnrecoverable: unrecoverable,
         updatedAt: new Date().toISOString(),
       }
-      this.store.saveExtension(BOT_SETUP_PROPOSAL_KIND, proposal.id, staleUpdated as unknown as ModelRow)
+      this.setupRepo.saveProposal(staleUpdated)
       this.onChanged?.()
       throw new WorkbenchError('CONCURRENT_CHANGE', `提案已过期需微调：${staleReasons.join('；')}`, 409)
     }
@@ -1012,7 +1011,7 @@ export class BotConversationalSetupService {
             staleUnrecoverable: false,
             updatedAt: new Date().toISOString(),
           }
-          this.store.saveExtension(BOT_SETUP_PROPOSAL_KIND, proposal.id, staleUpdated as unknown as ModelRow)
+          this.setupRepo.saveProposal(staleUpdated)
           this.onChanged?.()
         }
       }
@@ -1160,7 +1159,7 @@ export class BotConversationalSetupService {
         if (idx < 0) throw new WorkbenchError('NOT_FOUND', `助手 ${op.assistantId} 不存在。`, 404)
         const existing = catalog.assistants[idx]!
         const existingSettings = asObject(existing.settings)
-        const existingOpts = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, op.assistantId))
+        const existingOpts = parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, op.assistantId))
 
         const isPureAvatarOnly = Boolean(op.avatar)
           && op.name === undefined && op.title === undefined && op.profile === undefined
@@ -1249,7 +1248,7 @@ export class BotConversationalSetupService {
           records.push({ kind: BOT_OPTIONS_KIND, id: op.assistantId, payload: nextOpts as unknown as ModelRow })
         }
 
-        const primaryConv = this.store.extensionRows(BOT_CONVERSATION_KIND).find(c => c.ownerId === op.assistantId && c.archived !== true)
+        const primaryConv = this.directoryRepo.list(BOT_CONVERSATION_KIND).find(c => c.ownerId === op.assistantId && c.archived !== true)
         appliedEntities.push({
           opIndex: i,
           kind: 'assistant',
@@ -1357,7 +1356,7 @@ export class BotConversationalSetupService {
 
     // FR-03.3: Invalidate pending edit grants for affected assistants & stale @mentions for modified channels (preserve drafts!)
     if (affectedAssistantIds.size > 0 || channelMemberUpdates.size > 0) {
-      for (const conv of this.store.extensionRows(BOT_CONVERSATION_KIND)) {
+      for (const conv of this.directoryRepo.list(BOT_CONVERSATION_KIND)) {
         const cid = String(conv.id)
         const ownerId = String(conv.ownerId ?? '')
         const grant = conv.grant && typeof conv.grant === 'object' && !Array.isArray(conv.grant) ? (conv.grant as ModelRow) : null
@@ -1452,7 +1451,7 @@ export class BotConversationalSetupService {
       throw new WorkbenchError('CONFLICT', '该提案已应用落盘，无法改为「暂不采用」。', 409)
     }
     if (proposal.status === 'dismissed') {
-      const existingReceipt = proposal.receiptId ? asReceipt(this.store.extensionById(BOT_SETUP_RECEIPT_KIND, proposal.receiptId)) : null
+      const existingReceipt = proposal.receiptId ? this.setupRepo.findReceipt(proposal.receiptId) : null
       return { proposal, receipt: existingReceipt }
     }
 
@@ -1502,13 +1501,13 @@ export class BotConversationalSetupService {
     if (proposal.receiptSyncState === 'synced' && proposal.receiptId) {
       return {
         proposal,
-        receipt: asReceipt(this.store.extensionById(BOT_SETUP_RECEIPT_KIND, proposal.receiptId)),
+        receipt: this.setupRepo.findReceipt(proposal.receiptId),
       }
     }
     const now = new Date().toISOString()
     if (!this.isConversationWritableForReceipt(proposal)) {
       const skipped: StoredBotSetupProposal = { ...proposal, receiptSyncState: 'skipped_readonly', updatedAt: now }
-      this.store.saveExtension(BOT_SETUP_PROPOSAL_KIND, proposal.id, skipped as unknown as ModelRow)
+      this.setupRepo.saveProposal(skipped)
       this.onChanged?.()
       return { proposal: skipped, receipt: null }
     }
@@ -1532,11 +1531,8 @@ export class BotConversationalSetupService {
   /** Mark all pending/stale proposals of a conversation (e.g. setup guide on clear/reset) as dismissed without touching applied objects. */
   dismissAllPendingInConversation(conversationId: string): number {
     const now = new Date().toISOString()
-    const targets = this.store.extensionRows(BOT_SETUP_PROPOSAL_KIND)
-      .map(asProposal)
-      .filter((p): p is StoredBotSetupProposal =>
-        p !== null && p.conversationId === conversationId && (p.status === 'pending' || p.status === 'stale'),
-      )
+    const targets = this.setupRepo.listProposalsForConversation(conversationId)
+      .filter(p => p.status === 'pending' || p.status === 'stale')
     if (targets.length === 0) return 0
     this.store.commitEffects({
       records: targets.map(p => ({
@@ -1558,10 +1554,10 @@ export class BotConversationalSetupService {
 
   private isConversationWritableForReceipt(proposal: StoredBotSetupProposal): boolean {
     if (proposal.sessionKind === 'setup_guide') {
-      const guide = this.store.extensionById(BOT_SETUP_GUIDE_KIND, proposal.conversationId)
+      const guide = this.setupRepo.findGuide(proposal.conversationId)
       return Boolean(guide && guide.status !== 'cleared')
     }
-    const conv = this.store.extensionById(BOT_CONVERSATION_KIND, proposal.conversationId)
+    const conv = this.directoryRepo.find(BOT_CONVERSATION_KIND, proposal.conversationId)
     if (!conv || conv.archived === true) return false
     const catalog = this.loadCatalog()
     const owner = [...catalog.assistants, ...catalog.channels].find(o => String(o.id) === String(conv.ownerId))
@@ -1675,10 +1671,7 @@ export class BotConversationalSetupService {
     if (actor?.delegatedBy) {
       throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止查阅个人助手或频道配置历史快照。', 403)
     }
-    return this.store.extensionRows(BOT_CONFIG_SNAPSHOT_KIND)
-      .map(asSnapshot)
-      .filter((s): s is StoredBotConfigSnapshot => s !== null && s.targetKind === targetKind && s.targetId === targetId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    return this.setupRepo.listSnapshotsForTarget(targetKind, targetId)
   }
 
   /** Preview dependencies, warnings, risk escalations, and hard blockers for rolling back to a snapshot. */
@@ -1699,7 +1692,7 @@ export class BotConversationalSetupService {
     if (actor.delegatedBy) {
       throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止查阅或回滚配置快照。', 403)
     }
-    const snap = asSnapshot(this.store.extensionById(BOT_CONFIG_SNAPSHOT_KIND, opaqueId.parse(snapshotId)))
+    const snap = this.setupRepo.findSnapshot(opaqueId.parse(snapshotId))
     if (!snap || snap.targetKind !== targetKind || snap.targetId !== targetId) {
       throw new WorkbenchError('NOT_FOUND', '找不到指定的配置历史快照。', 404)
     }
@@ -1745,7 +1738,7 @@ export class BotConversationalSetupService {
     if (!current || current.archived === true) {
       throw new WorkbenchError('CONFLICT', '目标助手不存在或已归档，无法回滚。', 409)
     }
-    const curOpts = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, targetId))
+    const curOpts = parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, targetId))
     const snapOpts = snap.snapshot.options
     const visibleProjects = new Map(this.listVisibleProjects(actor.allowedProjectIds).map(p => [String(p.id), p]))
 
@@ -1879,7 +1872,7 @@ export class BotConversationalSetupService {
       }
       // Invalidate pending grants & invalid @mentions on channel conversations (preserve drafts, never resurrect grants)
       const validSet = new Set(validMembers)
-      for (const conv of this.store.extensionRows(BOT_CONVERSATION_KIND)) {
+      for (const conv of this.directoryRepo.list(BOT_CONVERSATION_KIND)) {
         if (String(conv.ownerId) !== targetId) continue
         const draft = asObject(conv.draft)
         const nextDraft = { ...draft }
@@ -1903,7 +1896,7 @@ export class BotConversationalSetupService {
       if (idx < 0) throw new WorkbenchError('NOT_FOUND', '目标助手不存在。', 404)
       const current = catalog.assistants[idx]!
       const curSettings = asObject(current.settings)
-      const curOpts = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, targetId))
+      const curOpts = parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, targetId))
       records.push(...this.prepareSnapshotRecord('assistant', targetId, current, curOpts, 'rollback', `一键回滚至修订 ${preview.snapshot.revision}`))
 
       const snapSettings = structuredClone(asObject(preview.snapshot.snapshot.settings))
@@ -1951,7 +1944,7 @@ export class BotConversationalSetupService {
       }
 
       // Immediately revoke pending edit grants for this assistant across solo & channel drafts (preserve drafts, never resurrect!)
-      for (const conv of this.store.extensionRows(BOT_CONVERSATION_KIND)) {
+      for (const conv of this.directoryRepo.list(BOT_CONVERSATION_KIND)) {
         const grant = conv.grant && typeof conv.grant === 'object' && !Array.isArray(conv.grant) ? (conv.grant as ModelRow) : null
         if (!grant || String(grant.assistantId) !== targetId) continue
         records.push({
@@ -1992,7 +1985,7 @@ export class BotConversationalSetupService {
     if (!bot) throw new WorkbenchError('NOT_FOUND', `找不到助手：${id}`, 404)
 
     const settings = asObject(bot.settings)
-    const options = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, id))
+    const options = parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, id))
     const profile = typeof settings.profile === 'string' ? settings.profile : 'custom'
     const profileInstruction = PROFILE_INSTRUCTIONS[profile] ?? ''
     const assistantInstruction = String(settings.instruction ?? '')

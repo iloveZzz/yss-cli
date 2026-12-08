@@ -15,7 +15,6 @@ pub mod preview;
 pub mod progress;
 #[allow(dead_code)]
 pub mod progress_agent;
-pub mod progress_tracking;
 mod project_lifecycle;
 #[allow(dead_code)]
 pub(crate) mod quality_loop;
@@ -77,7 +76,6 @@ mod ci_job;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[allow(dead_code)]
 mod command_recovery;
-pub mod desktop_protocol;
 #[allow(dead_code)]
 mod dsh;
 pub mod engineering;

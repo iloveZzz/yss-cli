@@ -12,17 +12,17 @@ import {
   type Forge,
   type Platform,
   type Repository,
-} from './forge.js'
-import { verifyRepository } from './forge-reads.js'
+} from './contexts/team-forge/index.js'
+import { verifyRepository } from './contexts/team-forge/index.js'
 import { getDefaultAgentRuntimeRegistry } from './contexts/agent-runtime/index.js'
 import {
   assertTriageBindingTransition,
   assertTriageMrStatusTransition,
 } from './contexts/team-forge/index.js'
 import { digest, opaqueId, sha256, WorkbenchError } from './protocol.js'
-import { mergeRequestSources } from './repository-sources.js'
+import { mergeRequestSources } from './contexts/team-forge/index.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
-import { getRoot, type Workbench } from './workbench.js'
+import { getRoot, type Workbench } from './contexts/spec-governance/index.js'
 
 export const MR_TRIAGE_BINDING_KIND = 'mrTriageBinding'
 export const MR_TRIAGE_ITEM_KIND = 'mrTriageItem'

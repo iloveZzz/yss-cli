@@ -5,11 +5,11 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { app, BrowserWindow, dialog, Menu, nativeImage, screen, shell, Tray, type MenuItemConstructorOptions } from 'electron'
 import { z } from 'zod'
 import { browserLink, call, connect } from './client.js'
-import { localPath, rememberedSelection, type Selection } from './desktop-selection.js'
-import { createMenuBarPanel, type MenuBarAction } from './menu-bar.js'
-import { missing, publishPrivateFile, readLocal } from './paths.js'
+import { localPath, rememberedSelection, type Selection } from './entrypoints/desktop/desktop-selection.js'
+import { createMenuBarPanel, type MenuBarAction } from './entrypoints/desktop/menu-bar.js'
+import { missing, publishPrivateFile, readLocal } from './kernel/app-paths.js'
 import { type SessionInfo, WorkbenchError } from './protocol.js'
-import { menuBarOverviewResponse, type MenuBarScope } from './spec-reads.js'
+import { menuBarOverviewResponse, type MenuBarScope } from './protocol/menu-bar.js'
 
 function argument(name: string): string | undefined {
   const position = process.argv.indexOf(name)

@@ -1,4 +1,4 @@
-import { fenceReferenceBlock } from './bot-memory-security.js'
+import { fenceReferenceBlock } from './contexts/bot-cognition/index.js'
 import { sha256 } from './protocol.js'
 import type { ModelRow, WorkbenchStore } from './store.js'
 

@@ -1,5 +1,5 @@
-import { historicalJob, recordedJob } from '../../history.js'
-import { readJob } from '../../local-activities.js'
+import { historicalJob, recordedJob } from '../../kernel/storage/history.js'
+import { readJob } from '../../kernel/storage/local-activities.js'
 import { identifier, opaqueId, WorkbenchError } from '../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../store.js'
 

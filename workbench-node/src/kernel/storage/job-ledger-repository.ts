@@ -1,14 +1,14 @@
-import { loadJobPreview, setJobVisibility } from '../../job-preview.js'
-import { localActivities, localActivity, readJob } from '../../local-activities.js'
+import { loadJobPreview, setJobVisibility } from './job-preview.js'
+import { localActivities, localActivity, readJob } from './local-activities.js'
 import {
   createBackupArchive,
   executeRestoreArchive,
   executeStorageMaintenance,
   previewRestoreArchive,
-} from '../../local-backup-maintenance.js'
-import { localHistory } from '../../local-records.js'
-import { listRecoveryRequiredJobs, resolveRecoveryJob } from '../../local-recovery-disposal.js'
-import { localSystem } from '../../local-settings.js'
+} from './local-backup-maintenance.js'
+import { localHistory } from './local-records.js'
+import { listRecoveryRequiredJobs, resolveRecoveryJob } from './local-recovery-disposal.js'
+import { localSystem } from '../runtime/local-settings.js'
 import type { ModelRow, WorkbenchStore } from '../../store.js'
 import { assertRecordKindOwner } from './record-ownership.js'
 

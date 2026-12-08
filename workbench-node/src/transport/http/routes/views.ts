@@ -2,7 +2,7 @@ import type { Express } from 'express'
 import { z } from 'zod'
 import { digest, opaqueId, proveSession, WorkbenchError } from '../../../protocol.js'
 import { wireObject } from '../../../protocol/wire.js'
-import { dshDraftLinks, validDshSessionId } from '../../../spec-edit.js'
+import { dshDraftLinks, validDshSessionId } from '../../../contexts/spec-governance/index.js'
 import type { ServerContext } from '../context.js'
 
 const dshGrantSchema = wireObject({

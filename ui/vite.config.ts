@@ -16,7 +16,6 @@ export default defineConfig({
     fs: {
       allow: [
         searchForWorkspaceRoot(fileURLToPath(new URL('.', import.meta.url))),
-        fileURLToPath(new URL('../workbench-node/src/bot-avatar.ts', import.meta.url)),
         fileURLToPath(new URL('../workbench-node/src/protocol', import.meta.url)),
       ],
     },

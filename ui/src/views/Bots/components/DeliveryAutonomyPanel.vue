@@ -2,11 +2,9 @@
 import { RouterLink, useRoute } from 'vue-router'
 import { computed, nextTick, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import SingleSelect from '@/components/SingleSelect.vue'
-import BotQueuedNotesBar from './BotQueuedNotesBar.vue'
-import { dateLabel, dshReadOnlyView, errorMessage } from '@/services/workbench'
+import { dshReadOnlyView, errorMessage } from '@/services/workbench'
 import {
   generateMandateHandoff,
   runMemoryDistill,
@@ -34,7 +32,6 @@ import {
   unbindDeliveryTriage,
   type DeliveryTriageView,
   type MandateDetailView,
-  type MandateStatus,
   type StoredMandate,
   type StoredTriageDraft,
   type StoredTriageItem,
@@ -43,6 +40,9 @@ import {
   type VerifierCapabilityResult,
 } from '@/services/workbench-autonomy'
 import type { DeliveryView } from '@/services/workbench-delivery'
+import { useAutonomyActions } from '../hooks/useAutonomyActions'
+import MandateChainCard from './MandateChainCard.vue'
+import MrTriageSection, { type MrBindFormState } from './MrTriageSection.vue'
 
 const route = useRoute()
 let focusedTriage = false
@@ -77,14 +77,14 @@ const cleanHandoffSections = reactive<BotHandoffSections>({
 const distillBusy = shallowRef(false)
 const distillRun = shallowRef<BotDistillRunItem | null>(null)
 
-const handoffFieldDefs: Array<{ key: keyof BotHandoffSections; label: string; hint: string }> = [
-  { key: 'goalAndStage', label: '任务目标与当前阶段', hint: '明确交接终点与当前进展' },
-  { key: 'confirmedDecisions', label: '已确认的业务决策与口径', hint: '新修订须直接沿用的共识' },
-  { key: 'filesAndState', label: '涉及文件路径与当前状态', hint: '候选工作树、修改与验证现状' },
-  { key: 'excludedAttempts', label: '已尝试并排除的方案及原因', hint: '避免新修订重复踩坑' },
-  { key: 'pendingConstraints', label: '必须保留的未决约束与红线', hint: '路径白名单与验证境界' },
-  { key: 'nextSteps', label: '推荐的下一步动作', hint: '干净续跑首轮即可执行' },
-]
+const {
+  statusLabels,
+  handoffFieldDefs,
+  splitLines,
+  toggleList,
+  computeRepoDigest,
+  renderHandoffMarkdown,
+} = useAutonomyActions()
 
 function clearCleanHandoff() {
   mandateHandoffDraft.value = null
@@ -92,13 +92,7 @@ function clearCleanHandoff() {
 }
 
 function renderCleanHandoffMarkdown(): string | null {
-  const parts = handoffFieldDefs
-    .map(def => {
-      const value = cleanHandoffSections[def.key].trim()
-      return value ? `# ${def.label}\n${value}` : ''
-    })
-    .filter(Boolean)
-  return parts.length > 0 ? parts.join('\n\n') : null
+  return renderHandoffMarkdown(cleanHandoffSections)
 }
 
 const busy = shallowRef(false)
@@ -137,8 +131,8 @@ const suspendForm = reactive({
   acknowledgeExternalModification: false,
 })
 
-const bindForm = reactive({
-  platform: 'github' as 'github' | 'gitlab',
+const bindForm = ref<MrBindFormState>({
+  platform: 'github',
   origin: 'https://github.com',
   slug: '',
   mrNumber: 1,
@@ -147,33 +141,8 @@ const contextModeOptions = [
   { value: 'continue', label: '延续已有会话' },
   { value: 'clean', label: '干净上下文重开' },
 ]
-const bindPlatformOptions = [
-  { value: 'github', label: 'GitHub' },
-  { value: 'gitlab', label: 'GitLab' },
-]
 
 const ignoreReasonMap = ref<Record<string, string>>({})
-
-const statusLabels: Record<MandateStatus, string> = {
-  queued: '排队等待',
-  running: '有界自驱中',
-  suspended: '挂起待处置',
-  paused: '重启已暂停',
-  revoking: '撤权封闭中',
-  revoking_paused: '撤权中断待核实',
-  frozen: '已冻结',
-  auto_review: '自动只读核对中',
-  ready_accept: '待人工验收',
-  superseded: '已被新修订替代',
-  manual_handoff: '已回归手工',
-  terminated: '已终结',
-}
-
-const verdictLabels: Record<StoredTriageItem['verdict'], string> = {
-  in_spec: 'Spec 内缺陷（可导草稿）',
-  out_of_spec: '超范围 / 需修 Spec',
-  insufficient_info: '信息不足待核实',
-}
 
 const enabledVerifiers = computed(() => projectVerifiers.value.filter(v => v.enabled))
 const selectedRequiredVerifiers = computed(() =>
@@ -190,22 +159,6 @@ const canIssueMandate = computed(() =>
 const hasRunningMandate = computed(() =>
   mandates.value.some(m => ['queued', 'running', 'frozen', 'auto_review', 'revoking'].includes(m.status)),
 )
-
-function splitLines(text: string): string[] {
-  return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-}
-
-function toggleList(list: string[], id: string) {
-  const idx = list.indexOf(id)
-  if (idx >= 0) list.splice(idx, 1)
-  else list.push(id)
-}
-
-async function computeRepoDigest(platform: string, origin: string, slug: string): Promise<string> {
-  const key = `${platform}:${origin.replace(/\/+$/, '')}:${platform === 'github' ? slug.toLowerCase() : slug}`
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key))
-  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('')
-}
 
 function syncSuspendDefaults(detail: MandateDetailView | undefined) {
   if (!detail || detail.mandate.status !== 'suspended' || seededSuspendForId.value === detail.mandate.id) return
@@ -257,10 +210,12 @@ async function loadAll(quiet = false) {
       }
     }
     if (tri.binding) {
-      bindForm.platform = tri.binding.platform
-      bindForm.origin = tri.binding.origin
-      bindForm.slug = tri.binding.slug
-      bindForm.mrNumber = tri.binding.mrNumber
+      bindForm.value = {
+        platform: tri.binding.platform,
+        origin: tri.binding.origin,
+        slug: tri.binding.slug,
+        mrNumber: tri.binding.mrNumber,
+      }
     }
 
     const requested = typeof route.query.mandate === 'string' ? route.query.mandate : ''
@@ -513,17 +468,18 @@ async function bindMr() {
   error.value = ''
   notice.value = ''
   try {
-    const slug = bindForm.slug.trim()
-    const origin = bindForm.origin.trim().replace(/\/+$/, '')
-    const repositoryId = await computeRepoDigest(bindForm.platform, origin, slug)
+    const form = bindForm.value
+    const slug = form.slug.trim()
+    const origin = form.origin.trim().replace(/\/+$/, '')
+    const repositoryId = await computeRepoDigest(form.platform, origin, slug)
     await bindDeliveryTriage(props.delivery.id, {
       repositoryId,
-      mrNumber: bindForm.mrNumber,
-      platform: bindForm.platform,
+      mrNumber: form.mrNumber,
+      platform: form.platform,
       origin,
       slug,
     })
-    notice.value = `已显式绑定 ${bindForm.platform} ${slug} #${bindForm.mrNumber}。`
+    notice.value = `已显式绑定 ${form.platform} ${slug} #${form.mrNumber}。`
     await loadAll(true)
   } catch (cause) {
     error.value = errorMessage(cause)
@@ -651,175 +607,26 @@ onUnmounted(() => {
       <span>{{ capability.reason || capability.missingCapabilities.join(', ') }}</span>
     </div>
 
-    <!-- Mandate Version Chain -->
-    <div v-if="mandates.length" class="delivery-inset">
-      <h4>Mandate 版本链</h4>
-      <div class="inline-actions">
-        <Button
-          v-for="m in mandates"
-          :key="m.id"
-          type="button"
-          size="sm"
-          :variant="selectedMandateId === m.id ? 'default' : 'outline'"
-          @click="selectMandate(m.id)"
-        >
-          v{{ m.revisionNo }} · {{ statusLabels[m.status] }}
-        </Button>
-      </div>
-
-      <template v-if="mandateDetail">
-        <dl class="delivery-facts">
-          <dt>当前修订</dt>
-          <dd>
-            v{{ mandateDetail.mandate.revisionNo }} ·
-            <Badge variant="secondary">{{ statusLabels[mandateDetail.mandate.status] }}</Badge>
-            · 宿主 {{ mandateDetail.mandate.implement.runtimeHost ?? 'dsh' }}
-          </dd>
-          <dt>写入白名单</dt>
-          <dd><code>{{ mandateDetail.mandate.implement.writePaths.join(', ') }}</code></dd>
-          <dt>已用轮次 / 活跃耗时</dt>
-          <dd>
-            {{ mandateDetail.cycle.roundsUsed }} / {{ mandateDetail.mandate.budget.maxRounds }} 轮 ·
-            {{ Math.round(mandateDetail.cycle.activeElapsedMs / 1000) }}s /
-            {{ Math.round(mandateDetail.mandate.budget.maxActiveDurationMs / 1000) }}s
-            <template v-if="typeof mandateDetail.mandate.budget.maxTokens === 'number'">
-              · Token {{ mandateDetail.cycle.tokensReported ?? 0 }} / {{ mandateDetail.mandate.budget.maxTokens }}
-            </template>
-          </dd>
-          <dt v-if="mandateDetail.mandate.autoReview.enabled">链式只读核对</dt>
-          <dd v-if="mandateDetail.mandate.autoReview.enabled">
-            {{ mandateDetail.mandate.autoReviewStatus }}
-            <span v-if="mandateDetail.mandate.autoReviewDetail"> · {{ mandateDetail.mandate.autoReviewDetail }}</span>
-          </dd>
-          <dt v-if="mandateDetail.mandate.triageSource">来源分诊条目</dt>
-          <dd v-if="mandateDetail.mandate.triageSource">
-            <code>{{ mandateDetail.mandate.triageSource.mrId }}</code> @
-            <code>{{ mandateDetail.mandate.triageSource.headSha.slice(0, 10) }}</code>
-          </dd>
-        </dl>
-
-        <div
-          v-if="['paused', 'revoking_paused'].includes(mandateDetail.mandate.status)"
-          role="status"
-          class="notice error"
-        >
-          <strong v-if="mandateDetail.mandate.status === 'revoking_paused'">撤权中断待核实：</strong>
-          <strong v-else>服务重启已暂停：</strong>
-          <span>
-            {{ mandateDetail.queueItem?.pauseReason || '请前往「后台任务 → 统一崩溃安全队列」先核实或强制结束关联进程组以确认写入通道封闭，再执行恢复排队、转人工接管或确认终结撤销。' }}
-          </span>
-        </div>
-
-        <div
-          v-if="['queued', 'running', 'auto_review'].includes(mandateDetail.mandate.status)"
-          class="inline-actions"
-        >
-          <Button
-            type="button"
-            variant="destructive"
-            size="sm"
-            :disabled="busy"
-            @click="revokeCurrentMandate(mandateDetail.mandate)"
-          >
-            紧急停止并撤销 Mandate
-          </Button>
-        </div>
-
-        <div
-          v-else-if="!dshReadOnlyView"
-          class="inline-actions"
-        >
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            :disabled="busy || distillBusy"
-            @click="handleDistillMandate"
-          >
-            {{ distillBusy ? '正在提炼经验…' : '提炼本次 Mandate 为项目事实候选 (/learn)' }}
-          </Button>
-          <Button
-            v-if="distillBusy && distillRun"
-            type="button"
-            variant="destructive"
-            size="sm"
-            @click="handleStopDistillMandate"
-          >
-            停止蒸馏
-          </Button>
-        </div>
-
-        <div
-          v-if="mandateDetail.cycle.subTurns.some(st => st.topicHitReasons?.length || st.readOnlyToolCalls?.length) || mandateDetail.cycle.autoReviewToolCalls?.length"
-          class="delivery-inset space-y-1 text-xs"
-        >
-          <h4>受控上下文召回与只读检索追踪</h4>
-          <template v-for="st in mandateDetail.cycle.subTurns" :key="'trace-' + st.roundNo">
-            <p v-if="st.topicHitReasons?.length" class="muted">
-              第 {{ st.roundNo }} 轮专题命中：{{ st.topicHitReasons.join('；') }}
-            </p>
-            <ul v-if="st.readOnlyToolCalls?.length" class="delivery-list">
-              <li v-for="(call, idx) in st.readOnlyToolCalls" :key="'tc-' + st.roundNo + '-' + idx">
-                第 {{ st.roundNo }} 轮 · <code>{{ call.tool }}</code>（{{ call.scope }}）· {{ call.query || call.target || '-' }} ·
-                {{ call.denied ? `已拒访：${call.reason || '403'}` : `命中 ${call.hitCount}` }}
-              </li>
-            </ul>
-          </template>
-          <ul v-if="mandateDetail.cycle.autoReviewToolCalls?.length" class="delivery-list">
-            <li v-for="(call, idx) in mandateDetail.cycle.autoReviewToolCalls" :key="'ar-tc-' + idx">
-              链式核对 · <code>{{ call.tool }}</code>（{{ call.scope }}）· {{ call.query || call.target || '-' }} ·
-              {{ call.denied ? `已拒访：${call.reason || '403'}` : `命中 ${call.hitCount}` }}
-            </li>
-          </ul>
-        </div>
-
-        <BotQueuedNotesBar
-          target-kind="mandate"
-          :target-id="mandateDetail.mandate.id"
-          :active="['queued', 'running', 'auto_review'].includes(mandateDetail.mandate.status)"
-          :read-only="dshReadOnlyView"
-          @changed="emit('changed')"
-        />
-
-        <!-- Verifier Credentials -->
-        <div v-if="mandateDetail.cycle.credentials.length">
-          <h4>受控验证原生凭据</h4>
-          <ul class="delivery-list">
-            <li v-for="cred in mandateDetail.cycle.credentials" :key="cred.id">
-              <Badge :variant="cred.status === 'passed' ? 'secondary' : 'destructive'">{{ cred.status }}</Badge>
-              <span>{{ cred.verifierId }} · {{ cred.durationMs }}ms</span>
-              <small>{{ dateLabel(cred.createdAt) }}</small>
-              <Button type="button" variant="outline" size="sm" :disabled="busy" @click="inspectCredential(cred.id)">
-                查看原生输出
-              </Button>
-            </li>
-          </ul>
-        </div>
-
-        <div v-if="credentialDetail" class="delivery-inset">
-          <h4>验证凭据详情 · {{ credentialDetail.credential.verifierName }}</h4>
-          <p>
-            状态：{{ credentialDetail.credential.status }} · 退出码：{{ credentialDetail.credential.exitCode ?? 'null' }} ·
-            副作用回滚：{{ credentialDetail.credential.sideEffect.rollbackStatus }}
-          </p>
-          <p class="muted">
-            执行命令：<code>{{ credentialDetail.credential.argv.join(' ') }}</code>
-            <template v-if="credentialDetail.credential.filterTarget"> · 筛选目标：<code>{{ credentialDetail.credential.filterTarget }}</code></template>
-          </p>
-          <p class="muted">
-            验证后工作树摘要：<code>{{ credentialDetail.credential.worktreeDigestAfter.slice(0, 16) }}</code>
-          </p>
-          <ul v-if="credentialDetail.credential.sideEffect.violations.length" class="delivery-list">
-            <li v-for="v in credentialDetail.credential.sideEffect.violations" :key="v.path + v.kind">
-              源码副作用违规：<code>{{ v.path }}</code>（{{ v.kind }}）
-            </li>
-          </ul>
-          <pre>{{ credentialDetail.logText || credentialDetail.credential.logExcerpt || '（无输出）' }}</pre>
-        </div>
-
+    <MandateChainCard
+      :mandates="mandates"
+      :selected-mandate-id="selectedMandateId"
+      :mandate-detail="mandateDetail"
+      :credential-detail="credentialDetail"
+      :busy="busy"
+      :read-only="dshReadOnlyView"
+      :distill-busy="distillBusy"
+      :distill-run="distillRun"
+      @select-mandate="selectMandate"
+      @revoke-mandate="revokeCurrentMandate"
+      @distill-mandate="handleDistillMandate"
+      @stop-distill-mandate="handleStopDistillMandate"
+      @inspect-credential="inspectCredential"
+      @changed="emit('changed')"
+    >
+      <template #suspended>
         <!-- Suspended Escalation Resolution Card -->
         <form
-          v-if="mandateDetail.mandate.status === 'suspended'"
+          v-if="mandateDetail && mandateDetail.mandate.status === 'suspended'"
           class="delivery-form"
           @submit.prevent="resolveSuspended(mandateDetail.cycle.suspendedCategory === 'business_question' && mandateDetail.cycle.pendingQuestion ? 'answer_question' : 'revise_and_resume')"
         >
@@ -954,39 +761,7 @@ onUnmounted(() => {
           </template>
         </form>
       </template>
-    </div>
-
-    <!-- Isolated Draft Dual-Column Preview (Always visible when exported) -->
-    <div v-if="activeDraft" class="delivery-inset">
-      <div class="delivery-heading">
-        <div>
-          <h4>隔离待审 Mandate 草稿（MR #{{ activeDraft.mrNumber }} · <code>{{ activeDraft.headSha.slice(0, 10) }}</code>）</h4>
-          <small>已严格剔除同 MR 下超范围与信息不足项；以下分栏区隔已采用 Spec 条款与不可信外部摘录。</small>
-        </div>
-        <Button type="button" variant="ghost" size="sm" @click="dismissDraft">清除草稿引用</Button>
-      </div>
-      <div class="grid gap-3 md:grid-cols-2">
-        <div class="rounded border p-2 text-xs space-y-1">
-          <strong>已采用 Spec 条款（可信依据）</strong>
-          <p class="muted">Spec 摘要：<code>{{ activeDraft.adoptedSpecSection.specDigest.slice(0, 12) }}</code></p>
-          <p v-if="activeDraft.adoptedSpecSection.affectedAcs.length">
-            受影响 AC：{{ activeDraft.adoptedSpecSection.affectedAcs.join('、') }}
-          </p>
-          <pre>{{ activeDraft.adoptedSpecSection.specExcerpt }}</pre>
-        </div>
-        <div class="rounded border p-2 text-xs space-y-1">
-          <strong>不可信外部上下文（仅作参考，不可扩权）</strong>
-          <div v-for="ext in activeDraft.untrustedExternalSection" :key="ext.triageItemId" class="space-y-1">
-            <p>
-              <Badge variant="outline">不可信外部输入</Badge>
-              · {{ ext.author ?? '未知作者' }}
-              <a v-if="ext.url" :href="ext.url" target="_blank" rel="noreferrer">查看原文</a>
-            </p>
-            <pre>{{ ext.untrustedExcerpt }}</pre>
-          </div>
-        </div>
-      </div>
-    </div>
+    </MandateChainCard>
 
     <!-- Issue New Mandate v1 Form -->
     <form v-if="!latestMandate || ['manual_handoff', 'terminated'].includes(latestMandate.status)" class="delivery-form" @submit.prevent="issueMandate">
@@ -1087,94 +862,20 @@ onUnmounted(() => {
       </Button>
     </form>
 
-    <!-- L0 Read-Only MR Triage Section -->
-    <div class="delivery-inset">
-      <div class="delivery-heading">
-        <div>
-          <h4 id="delivery-triage-heading" tabindex="-1">L0 只读 MR / CI 分诊</h4>
-          <small>仅监测显式绑定的单个 MR，不自动修改代码、不自动签发 Mandate、不回写远端评论。</small>
-        </div>
-        <div v-if="triage?.binding && triage.binding.status !== 'unbound'" class="inline-actions">
-          <Button type="button" variant="outline" size="sm" :disabled="busy" @click="refreshTriage(false)">立即刷新</Button>
-          <Button type="button" variant="outline" size="sm" :disabled="busy" @click="refreshTriage(true)">只读 LLM 深度分诊</Button>
-          <Button type="button" variant="ghost" size="sm" :disabled="busy" @click="unbindMr">解绑 MR</Button>
-        </div>
-      </div>
-
-      <div v-if="triage?.binding && triage.binding.status !== 'unbound'">
-        <p>
-          <Badge :variant="triage.binding.status === 'active' ? 'secondary' : 'destructive'">{{ triage.binding.status }}</Badge>
-          · <a :href="triage.binding.mrUrl" target="_blank" rel="noreferrer">{{ triage.binding.slug }} #{{ triage.binding.mrNumber }}</a>
-          · MR 状态：{{ triage.binding.lastMrStatus }}
-          <span v-if="triage.binding.lastHeadSha"> · HEAD <code>{{ triage.binding.lastHeadSha.slice(0, 10) }}</code></span>
-          <span v-if="triage.binding.lastSuccessAt"> · 上次成功拉取：{{ dateLabel(triage.binding.lastSuccessAt) }}</span>
-        </p>
-        <p v-if="triage.binding.lastPollError" class="notice error">
-          最近拉取告警（{{ triage.binding.lastPollError.code }}）：{{ triage.binding.lastPollError.message }}
-        </p>
-      </div>
-
-      <form v-else class="delivery-form" @submit.prevent="bindMr">
-        <div class="grid gap-3 md:grid-cols-4">
-          <label>
-            平台
-            <SingleSelect v-model="bindForm.platform" :options="bindPlatformOptions" />
-          </label>
-          <label>实例 Origin<input v-model="bindForm.origin" type="url" required placeholder="https://github.com" /></label>
-          <label>仓库路径（owner/repo）<input v-model="bindForm.slug" required placeholder="owner/repo" /></label>
-          <label>PR / MR 编号<input v-model.number="bindForm.mrNumber" type="number" min="1" required /></label>
-        </div>
-        <Button type="submit" variant="outline" size="sm" :disabled="busy">显式绑定 MR</Button>
-      </form>
-
-      <ul v-if="triage?.items.length" class="delivery-list">
-        <li v-for="item in triage.items" :key="item.id">
-          <Badge :variant="item.verdict === 'in_spec' ? 'secondary' : 'destructive'">
-            {{ verdictLabels[item.verdict] }}
-          </Badge>
-          <Badge variant="outline">不可信外部上下文</Badge>
-          <Badge v-if="item.injectionDetected" variant="destructive">已拦截疑似注入</Badge>
-          <Badge variant="outline">{{ item.lifecycle }}</Badge>
-          <span>{{ item.summary }}</span>
-          <small>
-            {{ item.sourceKind }} · {{ item.untrustedPayload.author ?? '未知' }}
-            <template v-if="item.untrustedPayload.createdAt"> · {{ dateLabel(item.untrustedPayload.createdAt) }}</template>
-            <template v-if="item.untrustedPayload.filePath">
-              · <code>{{ item.untrustedPayload.filePath }}<template v-if="item.untrustedPayload.line">:{{ item.untrustedPayload.line }}</template></code>
-            </template>
-            <template v-if="item.untrustedPayload.url">
-              · <a :href="item.untrustedPayload.url" target="_blank" rel="noreferrer">查看原文</a>
-            </template>
-          </small>
-          <p v-if="item.affectedAcs.length" class="muted">受影响 AC：{{ item.affectedAcs.join('、') }}</p>
-          <p v-if="item.verdict === 'out_of_spec'" class="muted">
-            治理红线：疑似超出当前已采用 Spec，禁止直接生成写入草稿，请先返回原 Spec 修订并采用新版后再开任务。
-            <RouterLink :to="'/specs/' + encodeURIComponent(delivery.source.specId)" class="release-link">
-              定位原 Spec 发起修订
-            </RouterLink>
-          </p>
-          <p v-if="item.untrustedPayload.redactedReason" class="muted">{{ item.untrustedPayload.redactedReason }}</p>
-          <pre v-else-if="item.untrustedPayload.rawExcerpt">{{ item.untrustedPayload.rawExcerpt }}</pre>
-          <div v-if="item.lifecycle === 'active'" class="inline-actions">
-            <Button
-              v-if="item.verdict === 'in_spec'"
-              type="button"
-              size="sm"
-              variant="outline"
-              :disabled="busy"
-              @click="exportDraft(item)"
-            >
-              导出隔离 Mandate 草稿
-            </Button>
-            <input
-              v-model="ignoreReasonMap[item.id]"
-              placeholder="忽略理由（可选）"
-              class="rounded border bg-background px-2 py-1 text-xs"
-            />
-            <Button type="button" size="sm" variant="ghost" :disabled="busy" @click="ignoreItem(item)">忽略</Button>
-          </div>
-        </li>
-      </ul>
-    </div>
+    <MrTriageSection
+      v-model:bind-form="bindForm"
+      :spec-id="delivery.source.specId"
+      :triage="triage"
+      :active-draft="activeDraft"
+      :ignore-reason-map="ignoreReasonMap"
+      :busy="busy"
+      @update:ignore-reason="(id, val) => { ignoreReasonMap[id] = val }"
+      @dismiss-draft="dismissDraft"
+      @bind-mr="bindMr"
+      @unbind-mr="unbindMr"
+      @refresh-triage="refreshTriage"
+      @export-draft="exportDraft"
+      @ignore-item="ignoreItem"
+    />
   </section>
 </template>
