@@ -1,6 +1,6 @@
 # YSS 工作台 DDD 模块化单体与全栈实时架构演进
 
-2026-12-08 · 业务与运行时架构规格（Q1–Q7 已于 2026-12-08 澄清确认；已通过独立只读上下文正文审查并完成全部 P0/P1/P2 修订与定点复查，待用户正式确认；纯架构与运行时治理规格，不改变既有产品页面视觉与交互流程，无需独立 UI 原型）
+2026-12-08 · 业务与运行时架构规格（Q1–Q7 与本轮追加 Phase 3 收敛项已于 2026-12-08 经用户确认；Phase 0–2 与所选 4 项 Phase 3 演进已于本地 `dsh` 分支提交 `fc6f6fa`、`c79decd`、`6a6a3bd` 落地并完成全栈构建、架构门禁与 SQLite Schema v5 隔离实测回写；纯架构与运行时治理规格，不改变既有产品页面视觉与交互流程，无需独立 UI 原型）
 
 <!-- yss-spec
 {
@@ -224,3 +224,44 @@ flowchart TB
 | **Q5** | 前端异步状态与实时同步 | **全面切换 `WS /api/changes/ws` 主题订阅（经 `realtime-topics-v2` 协商与旧服降级）+ 引入 `@pinia/colada`（配 Pinia）做统一查询缓存与精准失效**：按资源 Key 精准 `invalidateQueries`，彻底消灭 11 处业务定时轮询与 `provide/inject` 局部伪造 Snapshot，断线重连自动按主题重同步。 | FR-08, AC-08, AC-09 |
 | **Q6** | Agent 防腐层与 Bot 认知域收编范围 | **专注 DSH/Pi 双宿主彻底防腐隔离 + 将 2026-12-08 记忆与对话式创建收编进 `contexts/bot-cognition`**：消灭 14 个执行模块的 25 处 `pi/dsh` 分支与共享工具反向引用，抽离独立 `Memory & Context Compiler` 并拆解 `bot-conversational-setup`；第三运行时与 MCP 仅在端口契约预留扩展位，留待 Phase 3。 | FR-05, FR-06, AC-05, AC-06 |
 | **Q7** | Spec 归属与产物形态 | **在 `yss-cli` 新建独立主规格 + 配套 DDD 架构设计附文（不新建 UI 原型）**：落盘至 `docs/spec/2026-12-08-workbench-ddd-architecture-evolution/`，承接并演进自 2026-12-07 架构底座规格，暂不自动执行工作台登记或生产代码改造。 | 文件落盘路径、元数据与交付边界 |
+
+## 2026-12-08 确认、实施与实测状态回写
+
+### 确认与范围演进记录
+
+- **Phase 0–2 确认落地**：Q1–Q7 已于 2026-12-08 经用户确认并陆续落地于 `dsh` 本地提交 `fc6f6fa`（后端 7 限界上下文、82 类单一写仓储与 WS `realtime-topics-v2`）、`c79decd`（统一 Zod v4 共享契约、Pinia Colada + WS 主题订阅并消灭 11 处业务轮询）以及 `6a6a3bd`（补齐 R7 `SINGLE_WRITER_STORE` 最后缺口并移除 `isTransitionalContextApp` 过渡豁免、删除冗余 `application/delivery/*-state-machine.ts` 垫片、拆解 `views/Bots/` 三大千行 SFC 为 9 个子组件与独立 Store/Composable）。
+- **追加确认的 Phase 3 收敛项（同提交 `6a6a3bd` 落地）**：在 Phase 0–2 完成后，经用户进一步明确授权，本轮额外完成了原 Phase 3 中的 4 项治理工作：
+  1. **物理删除零引用旧 Tauri `desktop/` 目录**，同步将 `ui/vite.terminal.config.ts` 中残留 `outDir` 调整为 `./dist-terminal`；
+  2. **物理迁出 64 个 `workbench-node/src/` 根目录历史模块**至 `entrypoints/`、`protocol/`、`kernel/` 与 6 个限界上下文，`ROOT_LEGACY_ALLOWLIST` 由 86 收窄至 22（根目录代码文件下降 74.4%）；
+  3. **升级 SQLite Schema v5**：在 `workbench-node/src/store.ts` 新增 6 个高频 JSON 表达式索引（`$.specId`、`$.projectId`、`$.status`、`$.bot.conversationId`、`$.requestId`、`$.deliveryId`）与持久化 `domain_event_outbox` 表及索引；`WorkbenchStore.open()` 支持新库直建 v5 与旧库 v3/v4 → v5 原地原子迁移并保持 `delete ↔ wal` 双向切换；`UnitOfWork` 在主事务内原子写 Outbox、提交后标记已派发，并于 `entrypoints/server.ts` `startupReconcile` 末尾接入 `replayPendingOutbox()` 崩溃补发；`local-backup-maintenance.ts` 备份清单允许的 `userVersion` 上限提升至 `5`；
+  4. **清理 Rust `src/workbench/` 不可达死代码**：按 `src/cli.rs` 可达图审计后删除零引用的 `src/workbench/desktop_protocol.rs`（48 行）与 `src/workbench/progress_tracking.rs`（691 行），合计移除 739 行，保留 `node_runtime`、`team`、`engineering` 与现役 `src/cli.rs` 依赖链路。
+- **仍暂缓项**：第三 Agent 运行时适配器按用户确认继续暂缓，未在本轮实现。
+
+### 实测版本与执行结果（基线 `dsh@6a6a3bd` · macOS ARM64）
+
+以下全部命令均在 `6a6a3bd` 对应代码快照上实际运行并通过：
+
+| 验证项 | 执行命令 / 场景 | 实际结果 |
+| --- | --- | --- |
+| 全域静态架构门禁 | `node workbench-node/scripts/check-arch.mjs` | **通过**（`177 files verified, 0 violations`，R1–R12 全开且 0 豁免，`ROOT_LEGACY_ALLOWLIST` 22 项） |
+| 后端类型检查与编译 | `pnpm --dir workbench-node typecheck` & `pnpm --dir workbench-node build` | **通过**（0 类型错误，`workbench_lock.node` 与 `tsc` 产物生成通过） |
+| SQLite Schema v5 隔离实测（8 项，临时目录已清理） | 独立临时数据目录运行 `WorkbenchStore` + `UnitOfWork` 全链路脚本 | **8/8 通过**：① 新库直建 `user_version=5`；② 事务内 `domain_event_outbox` 原子落库与提交后状态标记；③ 事务回滚零 Outbox / 零事件泄漏；④ `extensionRows('job', '$.specId', ...)` 精确命中；⑤ `EXPLAIN QUERY PLAN` 验证 `SEARCH workbench_records USING INDEX idx_workbench_records_spec_id`；⑥ v5 `delete → wal → delete` 双向往返与 `verifyDatabase()` 重开校验；⑦ 崩溃残留未派发 Outbox 经 `replayPendingOutbox()` 成功补发并标记完成 |
+| 前端类型检查、静态规范与生产构建 | `pnpm --dir ui typecheck`、`pnpm --dir ui lint`、`pnpm --dir ui build` | **通过**（`vue-tsc` 0 错误、`eslint . --max-warnings 0` 0 告警、`vite build` 2.10s） |
+| DSH 工作台插件构建 | `node plugins/dsh-workbench/build.mjs` | **通过**（退出码 0，脱离旧 `desktop/` 目录独立构建） |
+| Rust 格式与全目标编译校验 | `cargo fmt --check`、`cargo check --locked --all-targets` | **通过**（格式一致，全目标 9.17s 零错误） |
+
+### AC-01～AC-12 对照与未覆盖边界说明
+
+- **已通过静态门禁、构建、代码核验或隔离实测闭环**：
+  - `AC-01`（R1–R12 全开 177 文件 0 违例、`ROOT_LEGACY_ALLOWLIST` 收窄至 22，纯 Node.js 零 Rust 依赖）、`AC-04`（7 限界上下文、82 类单一写仓储与 R7/R8 全开 0 豁免）、`AC-05`（R9 `NO_DIRECT_AGENT_HOST` 0 违例）、`AC-06`（R12 `MEMORY_SOVEREIGNTY` 0 违例）、`AC-07`（Zod v4 统一与三端 typecheck/build 全通过）。
+  - `AC-02`、`AC-03`、`AC-09`（8 个纯状态机实装并删除冗余垫片、`UnitOfWork` 事务后派发 + Schema v5 持久化 Outbox 与回滚零泄漏实测、`views/Bots/` 三大 SFC 拆解与独立 Store/Composable 接线并通过 `vue-tsc`/`eslint`/`vite build`）。
+  - `AC-12` 说明：原 Phase 0–2 要求维持 Schema v3/v4 且不删 `desktop/`；因本轮在 Phase 0–2 完成后经用户显式授权追加执行 Phase 3 收敛项，当前基线已合法演进至 Schema v5 并移除零引用的旧 `desktop/` 目录，仍保持零 `pnpm-workspace.yaml` 与保留 `src/workbench/` 现役 Rust 依赖。
+- **尚未在 `6a6a3bd` 上重新执行专项端到端实测的范围（待按需补验）**：
+  - `AC-08` / `AC-11` 中的真实多窗口浏览器端到端回归（含连旧版 `realtime-topics-v1` 服务降级、DSH 只读越权订阅拒绝、`stalled` 503 态下草稿零丢失、Seatbelt 沙箱与团队 Q8 签收权实机联调）。
+  - `AC-10` 中的脱离 `desktop/` 后新一轮 Electron 桌面候选包重打包、菜单栏冷启动实测及随包 `yss workbench` CLI 子命令真机冒烟。
+
+### 剩余遗留项与未执行动作
+
+- `workbench-node/src/` 根目录剩余 **22 个文件**（8 个核心入口/协议契约文件 + 14 个重度跨上下文历史文件，继续受 R3 `ROOT_FREEZE` 保护按需下沉）。
+- `src/workbench/` 仍保留约 7.6 万行经由 `src/cli.rs` 旧回退分支可达的代码；后续若需彻底移除，须先将 `src/cli.rs` 对应回退分支改为转发至 `node_runtime`（同时继续保留 `team` / `engineering` / `node_runtime`）。
+- 尚未对 `dsh` 本地提交执行远程推送（`origin` / `yss`），亦未重新打包 Electron 桌面端或 Rust CLI 发行产物。
