@@ -74,6 +74,7 @@ import {
   type SubTurnExecutionContext,
   type SubTurnExecutionResult,
 } from './bot-mandate-types.js'
+import type { BotQueuedNotesService } from './bot-queued-notes.js'
 export {
   BOT_MANDATE_CYCLE_KIND,
   BOT_MANDATE_KIND,
@@ -119,8 +120,23 @@ export class BotMandateService {
       }
     | null = null
 
+  private queuedNotes: BotQueuedNotesService | null = null
+  private onMandateSettled:
+    | ((mandate: StoredMandate, cycle: StoredMandateCycle | null, frozenOid?: string | null) => Promise<void> | void)
+    | null = null
+
   setTeamBridge(bridge: NonNullable<BotMandateService['teamBridge']>): void {
     this.teamBridge = bridge
+  }
+
+  setQueuedNotes(notes: BotQueuedNotesService): void {
+    this.queuedNotes = notes
+  }
+
+  setOnMandateSettled(
+    cb: (mandate: StoredMandate, cycle: StoredMandateCycle | null, frozenOid?: string | null) => Promise<void> | void,
+  ): void {
+    this.onMandateSettled = cb
   }
 
   constructor(
@@ -184,6 +200,9 @@ export class BotMandateService {
       mandate.terminatedReason = item.pauseReason
     }
     this.store.saveExtension(BOT_MANDATE_KIND, mandate.id, mandate)
+    if (mapped === 'paused' || mapped === 'revoking_paused' || mapped === 'terminated') {
+      this.queuedNotes?.retainUnconsumed('mandate', mandate.id, `mandate_${mapped}`)
+    }
     this.onChanged?.()
   }
 
@@ -739,6 +758,7 @@ export class BotMandateService {
       }
       const controller = this.activeControllers.get(mandate.id)
       controller?.abort()
+      this.queuedNotes?.retainUnconsumed('mandate', mandate.id, 'mandate_revoking')
       return this.getMandate(mandate.id).mandate
     }
 
@@ -1297,6 +1317,8 @@ export class BotMandateService {
     } catch {
       // Queue item may have already transitioned concurrently (e.g., revoking/paused).
     }
+    this.queuedNotes?.retainUnconsumed('mandate', mandate.id, `mandate_suspended:${category}`)
+    void Promise.resolve(this.onMandateSettled?.(mandate, cycle, null)).catch(() => {})
   }
 
   /**
@@ -1687,7 +1709,11 @@ export class BotMandateService {
       })
 
       const leaseId = `acp-${mandate.id}-r${roundNo}`
-      const prompt = this.buildSubTurnPrompt(mandate, cycle, roundNo, nextFeedbackNote)
+      const queuedBatch = this.queuedNotes
+        ? this.queuedNotes.consumeForMandateSubTurn(mandate.id, roundNo)
+        : { consumed: [], promptSection: null }
+      const mergedFeedback = [nextFeedbackNote, queuedBatch.promptSection].filter(Boolean).join('\n\n') || null
+      const prompt = this.buildSubTurnPrompt(mandate, cycle, roundNo, mergedFeedback)
       nextFeedbackNote = null
 
       let lastSpawnedPgid: number | null = null
@@ -1771,6 +1797,16 @@ export class BotMandateService {
         textExcerpt: subResult.text.slice(0, 2000),
         filesWritten: [...new Set(filesWritten)],
         verifiersCalled: [...verifiersCalled],
+        ...(queuedBatch.consumed.length > 0
+          ? {
+              queuedNotesConsumed: queuedBatch.consumed.map(n => ({
+                id: n.id,
+                author: n.author,
+                content: n.content,
+                createdAt: n.createdAt,
+              })),
+            }
+          : {}),
       })
 
       if (controller.signal.aborted) return
@@ -2016,6 +2052,12 @@ export class BotMandateService {
       this.queue.transitionInternal(queueItem.id, 'completed', {
         pauseReason: null,
       })
+      // FR-04.3: Retain any unconsumed queued notes on freeze without ever auto-unfreezing.
+      this.queuedNotes?.retainUnconsumed('mandate', mandate.id, 'mandate_frozen')
+      const settledOid = typeof frozen.losslessTreeOid === 'string'
+        ? frozen.losslessTreeOid
+        : (typeof frozen.digest === 'string' ? frozen.digest : null)
+      void Promise.resolve(this.onMandateSettled?.(mandate, cycle, settledOid)).catch(() => {})
 
       // Handle default exit vs pre-approved chained read-only cross-repo review (FR-04.2~04.4 / AC-07).
       await this.handlePostFreezeReview(mandate, cycle, frozen, controller.signal)

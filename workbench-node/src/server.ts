@@ -7,12 +7,18 @@ import { join } from 'node:path'
 import express, { type Request, type Response } from 'express'
 import { AgentRuntimeRegistry, type AgentRuntimeRegistryOptions } from './adapters/agent-runtime/index.js'
 import { AsyncIoHealthProbe, type AsyncIoProbeOptions } from './adapters/health/async-io-probe.js'
+import { BotBaselineMetricsService } from './bot-baseline-metrics.js'
+import { BotCognitiveReviewService } from './bot-cognitive-review.js'
 import { BotCoordinatorMandateService } from './bot-coordinator-mandate.js'
 import { BotDeliveryService } from './bot-delivery.js'
 import { BotL1DraftService } from './bot-l1-draft.js'
 import { BotMandateService } from './bot-mandate.js'
+import { BotMemoryFactsService } from './bot-memory-facts.js'
 import { BotOverviewService } from './bot-overview.js'
+import { BotQueuedNotesService } from './bot-queued-notes.js'
+import { BotSearchService } from './bot-search.js'
 import { BotTeamBridgeService } from './bot-team-bridge.js'
+import { BotWatcherService } from './bot-watchers.js'
 import { WorkbenchViews } from './dsh-views.js'
 import { EngineeringService } from './engineering.js'
 import { ForgeReads } from './forge-reads.js'
@@ -43,6 +49,7 @@ import {
 import type { ServerContext } from './transport/http/context.js'
 import { PrototypePreview } from './transport/http/prototype-preview.js'
 import { registerAutonomyPhase2Routes } from './transport/http/routes/autonomy-phase2.js'
+import { registerBotIterationRoutes } from './transport/http/routes/bot-iteration.js'
 import { registerBotAndDeliveryRoutes } from './transport/http/routes/bots-deliveries.js'
 import { registerMandateAndQueueRoutes } from './transport/http/routes/mandates-queue.js'
 import { registerProjectAndSpecRoutes } from './transport/http/routes/projects-specs.js'
@@ -135,20 +142,153 @@ export async function startServer(
     triage.verifyTriageSourceFresh(deliveryId, source, specDigest),
   )
   const l1Drafts = new BotL1DraftService(store)
-  const coordinatorMandates = new BotCoordinatorMandateService(store, workbench, (deliveryId, reason) => {
-    // Flip any saved offline team pending reports referencing this downstream delivery to `review` atomically (FR-04.2)
-    for (const row of store.extensionRows('teamPendingReport')) {
-      if (row.status === 'saved' && (row.deliveryId === deliveryId || (row.payload as Record<string, unknown> | undefined)?.deliveryId === deliveryId)) {
-        store.writeExtension('teamPendingReport', String(row.id), {
-          ...row,
-          status: 'review',
-          reviewReason: reason,
-          updatedAt: new Date().toISOString(),
-        })
+  l1Drafts.setMandateIssuer(async (params) => {
+    const out = await mandates.issue(params.deliveryId, {
+      requestId: params.requestId,
+      readPaths: params.readPaths,
+      forbiddenDirs: params.forbiddenDirs,
+      writePaths: params.writePaths,
+      requiredVerifierIds: params.requiredVerifierIds,
+      optionalVerifierIds: params.optionalVerifierIds,
+      budget: params.budget,
+      acknowledgeExistingChanges: params.acknowledgeExistingChanges,
+      autoReview: params.autoReview,
+      triageSource: params.triageSource,
+    })
+    return { mandateId: out.mandate.id }
+  })
+  triage.setL1DraftSink(l1Drafts)
+  teamBridge.setL1DraftSink(l1Drafts)
+
+  const coordinatorMandates = new BotCoordinatorMandateService(
+    store,
+    workbench,
+    (deliveryId, reason) => {
+      // Flip any saved offline team pending reports referencing this downstream delivery to `review` atomically (FR-04.2)
+      for (const row of store.extensionRows('teamPendingReport')) {
+        if (row.status === 'saved' && (row.deliveryId === deliveryId || (row.payload as Record<string, unknown> | undefined)?.deliveryId === deliveryId)) {
+          store.writeExtension('teamPendingReport', String(row.id), {
+            ...row,
+            status: 'review',
+            reviewReason: reason,
+            updatedAt: new Date().toISOString(),
+          })
+        }
       }
+    },
+    {
+      queue,
+      verifiers,
+      childDispatcher: async ({ coordinator, child }) => {
+        if (!child.deliveryId) {
+          throw new WorkbenchError('CONFLICT', `子仓 ${child.projectId} 尚未绑定交付任务。`, 409)
+        }
+        const out = await mandates.issue(child.deliveryId, {
+          requestId: `coord_${coordinator.id.slice(0, 12)}_${child.projectId.slice(0, 12)}_r${child.usedRounds}`,
+          readPaths: child.allowedPaths,
+          forbiddenDirs: [],
+          writePaths: child.allowedPaths,
+          requiredVerifierIds: child.requiredVerifiers,
+          optionalVerifierIds: [],
+          budget: {
+            maxRounds: child.budget.maxRounds,
+            verifierTimeoutMs: 10 * 60 * 1000,
+            maxActiveDurationMs: child.budget.maxActiveDurationMs,
+            sameErrorThreshold: 3,
+          },
+          acknowledgeExistingChanges: false,
+          autoReview: { enabled: false },
+          triageSource: null,
+        })
+        return { mandateId: out.mandate.id }
+      },
+    },
+  )
+  mandates.setOnMandateSettled(async (mandate, cycle, frozenOid) => {
+    await coordinatorMandates.syncFromChildMandate(mandate, cycle, frozenOid)
+  })
+
+  const memoryFacts = new BotMemoryFactsService(store, () => bus.emit('directory'))
+  botsAdmin.setMemoryFacts(memoryFacts)
+  botRounds.setMemoryFacts(memoryFacts)
+
+  const queuedNotes = new BotQueuedNotesService(store, () => bus.emit('directory'))
+  mandates.setQueuedNotes(queuedNotes)
+  botRounds.setQueuedNotes(queuedNotes)
+
+  const watchers = new BotWatcherService(
+    store,
+    {
+      isConversationBusy: convId => botRounds.isConversationBusy(convId),
+      hasPendingAutoContinue: convId => queuedNotes.hasPendingAutoContinue(convId),
+      validateConversationIsSingleChat: (convId) => {
+        const { catalog, conversations } = bots.catalog()
+        const conv = conversations.find(c => String(c.id) === convId)
+        if (!conv || conv.archived === true) {
+          return { ok: false, reason: '目标会话不存在或已归档，禁止绑定会话跟进（Heartbeat）。' }
+        }
+        const ownerId = String(conv.ownerId)
+        const isChannel = catalog.channels.some(ch => String(ch.id) === ownerId)
+        if (isChannel) {
+          return { ok: false, reason: 'Heartbeat 严禁绑定频道多人群聊，仅允许绑定存量普通单聊会话。' }
+        }
+        const assistant = catalog.assistants.find(a => String(a.id) === ownerId)
+        if (!assistant || assistant.archived === true) {
+          return { ok: false, reason: '所属助手不存在或已归档。' }
+        }
+        const fullConv = store.extensionById('botConversation', convId)
+        const checkout = fullConv?.checkout && typeof fullConv.checkout === 'object' ? fullConv.checkout as Record<string, unknown> : null
+        return {
+          ok: true,
+          assistantId: ownerId,
+          projectId: typeof checkout?.projectId === 'string' ? checkout.projectId : null,
+        }
+      },
+      validateMrBound: (deliveryId) => {
+        try {
+          const { binding } = triage.getForDelivery(deliveryId)
+          if (!binding || binding.status !== 'active') {
+            return { ok: false, reason: '目标交付任务未绑定活跃 MR 或鉴权已失效。' }
+          }
+          const { task, scope } = delivery.getTaskRecord(deliveryId)
+          return { ok: true, projectId: scope.implement.projectId, specId: task.source.specId, mrKey: binding.mrKey }
+        } catch {
+          return { ok: false, reason: '目标交付任务不存在或 MR 未绑定。' }
+        }
+      },
+      onChanged: () => bus.emit('directory'),
+    },
+    l1Drafts,
+  )
+  botsAdmin.setLifecycleEventHook((evt) => {
+    if (evt.kind === 'assistant_archived' || evt.kind === 'assistant_deleted') {
+      watchers.closeByTarget({ assistantId: evt.id, reason: evt.kind })
+    } else if (evt.kind === 'conversation_archived') {
+      watchers.closeByTarget({ conversationId: evt.id, reason: evt.kind })
     }
   })
-  const overview = new BotOverviewService(store, bots, delivery, mandates, queue, triage, l1Drafts, coordinatorMandates)
+
+  const cognitiveReviews = new BotCognitiveReviewService(store, {
+    isStalled: () => health.snapshot().status === 'stalled',
+    isL1DraftPending: (draftId) => {
+      try {
+        const d = l1Drafts.get(draftId)
+        return d.status === 'pendingReview'
+          ? { ok: true }
+          : { ok: false, reason: `L1-Draft 已处于 ${d.status} 状态。` }
+      } catch {
+        return { ok: false, reason: '找不到有效的 L1-Draft 草稿。' }
+      }
+    },
+    onChanged: () => bus.emit('directory'),
+  })
+
+  const baselineMetrics = new BotBaselineMetricsService(store)
+  const botSearch = new BotSearchService(store, bots)
+  const overview = new BotOverviewService(
+    store, bots, delivery, mandates, queue, triage, l1Drafts, coordinatorMandates,
+    watchers, cognitiveReviews, memoryFacts, queuedNotes,
+  )
   const runActivity = new LocalRunActivities(workbench)
   const views = new WorkbenchViews()
   const dshNotificationId = newId()
@@ -274,6 +414,12 @@ export async function startServer(
     triage,
     l1Drafts,
     coordinatorMandates,
+    baselineMetrics,
+    watchers,
+    queuedNotes,
+    cognitiveReviews,
+    memoryFacts,
+    botSearch,
     overview,
     teamBridge,
     runActivity,
@@ -318,6 +464,7 @@ export async function startServer(
   registerBotAndDeliveryRoutes(app, ctx)
   registerMandateAndQueueRoutes(app, ctx)
   registerAutonomyPhase2Routes(app, ctx)
+  registerBotIterationRoutes(app, ctx)
   registerSystemAndJobRoutes(app, ctx, engineering)
   realtime.mountHttpRoutes(app)
 
@@ -346,6 +493,8 @@ export async function startServer(
     await delivery.startupReconcile()
     queue.startupReconcile()
     mandates.startupReconcile()
+    watchers.startupReconcile()
+    cognitiveReviews.startupReconcile()
 
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject)
@@ -396,6 +545,9 @@ export async function startServer(
     lifetime.add('mandates', async () => { await mandates.close() }, { onTimeout: accountUnclosedWriters })
     lifetime.add('queue', () => { queue.close() })
     lifetime.add('triage', () => { triage.close() })
+    lifetime.add('watchers', () => { watchers.close() })
+    lifetime.add('cognitive-reviews', () => { cognitiveReviews.close() })
+    lifetime.add('coordinator-mandates', () => { coordinatorMandates.close() })
     lifetime.add('progress-pilot', () => progressPilot.close())
     lifetime.add('realtime', () => {
       realtime.close()

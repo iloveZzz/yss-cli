@@ -1,12 +1,18 @@
 import type { Request, RequestHandler } from 'express'
 import type { AgentRuntimeRegistry } from '../../adapters/agent-runtime/index.js'
 import type { AsyncIoHealthProbe, RuntimeHealthSnapshot } from '../../adapters/health/async-io-probe.js'
+import type { BotBaselineMetricsService } from '../../bot-baseline-metrics.js'
+import type { BotCognitiveReviewService } from '../../bot-cognitive-review.js'
 import type { BotCoordinatorMandateService } from '../../bot-coordinator-mandate.js'
 import type { BotDeliveryService } from '../../bot-delivery.js'
 import type { BotL1DraftService } from '../../bot-l1-draft.js'
 import type { BotMandateService } from '../../bot-mandate.js'
+import type { BotMemoryFactsService } from '../../bot-memory-facts.js'
 import type { BotOverviewService } from '../../bot-overview.js'
+import type { BotQueuedNotesService } from '../../bot-queued-notes.js'
+import type { BotSearchService } from '../../bot-search.js'
 import type { BotTeamBridgeService } from '../../bot-team-bridge.js'
+import type { BotWatcherService } from '../../bot-watchers.js'
 import type { WorkbenchViews } from '../../dsh-views.js'
 import type { ForgeReads } from '../../forge-reads.js'
 import type { loadJobPreview } from '../../job-preview.js'
@@ -70,6 +76,12 @@ export interface ServerContext {
   readonly triage: MrTriageService
   readonly l1Drafts: BotL1DraftService
   readonly coordinatorMandates: BotCoordinatorMandateService
+  readonly baselineMetrics: BotBaselineMetricsService
+  readonly watchers: BotWatcherService
+  readonly queuedNotes: BotQueuedNotesService
+  readonly cognitiveReviews: BotCognitiveReviewService
+  readonly memoryFacts: BotMemoryFactsService
+  readonly botSearch: BotSearchService
   readonly overview: BotOverviewService
   readonly teamBridge: BotTeamBridgeService
   readonly runActivity: LocalRunActivities

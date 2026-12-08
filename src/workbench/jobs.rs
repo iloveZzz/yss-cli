@@ -1,11 +1,16 @@
 use super::{
-    agent::AgentHost, agent_scope::ContinuationSource, process, sources::now, sqlite::EventWrite,
+    agent::AgentHost,
+    agent_scope::ContinuationSource,
+    process,
+    sources::{self, now},
+    sqlite::EventWrite,
     store::Store,
 };
 use crate::{
     cancel::Cancellation,
     error::{ErrorCode, Result, YssError},
     fs,
+    model::Sha256,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -49,7 +54,7 @@ pub struct JobRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) local_project_task: Option<LocalProjectTask>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) bot: Option<super::bots::Round>,
+    pub(super) bot: Option<Value>,
     pub request_id: String,
     pub roots: Vec<String>,
     pub created_at: String,
@@ -551,6 +556,26 @@ pub(super) fn check_roots(
     Ok(())
 }
 
+pub(super) fn job_fingerprint(path: &str, request: &Value) -> Result<String> {
+    let normalized;
+    let request = if let Some(fields) = request.as_object().filter(|fields| {
+        path == "/api/agent/start"
+            && fields.get("hostExecutionConfirmed") == Some(&Value::Bool(false))
+    }) {
+        let mut fields = fields.clone();
+        fields.remove("hostExecutionConfirmed");
+        normalized = Value::Object(fields);
+        &normalized
+    } else {
+        request
+    };
+    Ok(Sha256::of(
+        &serde_json::to_vec(&(path, request)).map_err(|_| sources::invalid("执行请求编码失败"))?,
+    )
+    .as_str()
+    .to_owned())
+}
+
 pub struct JobManager {
     pub store: Arc<Mutex<Store>>,
     #[cfg(any(
@@ -559,7 +584,6 @@ pub struct JobManager {
     ))]
     pub(super) warm_sessions: Arc<super::agent_sessions::WarmSessions>,
     pub(crate) activity_cache: Mutex<super::activities::ActivityCache>,
-    pub(crate) desktop: Mutex<super::server::desktop::DesktopState>,
     controls: Mutex<BTreeMap<String, Arc<Control>>>,
     handles: Mutex<Vec<std::thread::JoinHandle<()>>>,
     stopping: Cancellation,
@@ -665,7 +689,11 @@ impl JobContext {
                     && !job.terminal()
             })
             .filter(|job| {
-                !job.roots.is_empty() || job.bot.as_ref().is_some_and(|turn| !turn.has_checkout())
+                !job.roots.is_empty()
+                    || job
+                        .bot
+                        .as_ref()
+                        .is_some_and(|turn| turn.get("checkout").is_none())
             })
             .ok_or_else(|| YssError::new(ErrorCode::Conflict, "ACP 轮次未核对工程或独立范围"))?;
         if store.has_record(GROK_CLEANUP_LEASE, &self.id)? {
@@ -1019,7 +1047,6 @@ impl JobManager {
                 all(target_os = "windows", target_arch = "x86_64")
             ))]
             warm_sessions: Arc::new(super::agent_sessions::WarmSessions::new()?),
-            desktop: Mutex::new(super::server::desktop::DesktopState::new()?),
             controls: Mutex::new(BTreeMap::new()),
             handles: Mutex::new(Vec::new()),
             stopping: Cancellation::new(),
@@ -1033,8 +1060,6 @@ impl JobManager {
     pub fn list(&self) -> Result<Vec<JobRecord>> {
         let mut store = lock_store(&self.store)?;
         let mut jobs = store.records::<JobRecord>("job")?;
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        jobs.retain(|job| super::bots::check_delivery_job_visibility(&mut store, job).is_ok());
         jobs.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
         Ok(jobs)
     }
@@ -1278,7 +1303,6 @@ impl JobManager {
         };
         let admission = {
             let mut store = lock_store(&self.store)?;
-            super::server::desktop::check_admission(self)?;
             ensure_request_not_deleted(&mut store, &job.request_id)?;
             let fingerprint = agent
                 .as_ref()
@@ -1364,10 +1388,7 @@ impl JobManager {
             let fingerprint = if let Some(fingerprint) = fingerprint {
                 Some(fingerprint.clone())
             } else if let Some(task) = &job.local_project_task {
-                Some(super::api::job_fingerprint(
-                    "agentLocalProjectTask",
-                    &json!(task),
-                )?)
+                Some(job_fingerprint("agentLocalProjectTask", &json!(task))?)
             } else {
                 None
             };
@@ -1634,19 +1655,7 @@ impl JobManager {
                 "该输入请求已处理或已失效",
             ));
         }
-        if let Some(request) =
-            pending.filter(|request| request["protocolMethod"] == "bot/askQuestion")
-        {
-            let answer = super::bots::input_value(request, &value)?;
-            lock_store(&self.store)?.append_event(
-                id,
-                "botQuestionResult",
-                &json!({"requestId":request_id,"answer":answer}),
-            )?;
-            input.answers.insert(request_id.into(), json!(answer));
-            control.changed.notify_all();
-            return Ok(());
-        }
+        let _ = id;
         input.answers.insert(request_id.into(), value);
         control.changed.notify_all();
         Ok(())

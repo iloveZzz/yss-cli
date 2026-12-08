@@ -29,6 +29,11 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/team/pending',
   '/progress-pilot',
   '/bots/overview',
+  '/bots/baseline-metrics',
+  '/bots/watchers',
+  '/bots/queued-notes',
+  '/bots/cognitive-reviews',
+  '/bots/search',
   '/l1-drafts',
   '/coordinator-mandates',
 ])
@@ -40,6 +45,9 @@ const DSH_READONLY_PATTERNS = [
   /^\/mandates\/[0-9a-f]{32}$/,
   /^\/l1-drafts\/[0-9a-f]{32}$/,
   /^\/coordinator-mandates\/[0-9a-f]{32}$/,
+  /^\/bots\/cognitive-reviews\/[0-9a-f]{32}$/,
+  /^\/bots\/assistants\/[A-Za-z0-9_.:-]+\/memory-journal$/,
+  /^\/projects\/[A-Za-z0-9_.:-]+\/facts$/,
   /^\/verifiers\/credentials\/[0-9a-f]{32}$/,
   /^\/bots\/deliveries\/[0-9a-f]{32}\/(mandates|triage)$/,
   /^\/bots\/deliveries\/[0-9a-f]{32}\/frozen\/[0-9a-f]{32}$/,
@@ -70,6 +78,8 @@ function isStalledEmergencyStop(method: string, path: string, body: unknown): bo
   if (/^\/jobs\/[0-9a-f]{32}\/cancel$/.test(path)) return true
   if (/^\/mandates\/[0-9a-f]{32}\/revoke$/.test(path)) return true
   if (/^\/coordinator-mandates\/[0-9a-f]{32}\/revoke$/.test(path)) return true
+  if (/^\/bots\/watchers\/[0-9a-f]{32}\/stop$/.test(path)) return true
+  if (/^\/bots\/cognitive-reviews\/[0-9a-f]{32}\/stop$/.test(path)) return true
   if (/^\/bots\/deliveries\/[0-9a-f]{32}\/requests\/[0-9a-f]{32}\/stop$/.test(path)) return true
   if (/^\/queue\/[0-9a-f]{32}\/command$/.test(path)) {
     const action = body && typeof body === 'object' ? (body as Record<string, unknown>).action : undefined

@@ -59,11 +59,12 @@ export function registerAutonomyPhase2Routes(app: Express, ctx: ServerContext): 
     response.json(updated)
   })
 
-  app.post('/api/l1-drafts/:id/convert', (request, response) => {
-    const updated = ctx.l1Drafts.convert(opaqueId.parse(request.params.id), request.body)
+  app.post('/api/l1-drafts/:id/convert', ctx.localRead(async (request) => {
+    const updated = await ctx.l1Drafts.convert(opaqueId.parse(request.params.id), request.body)
     ctx.bus.emit('directory')
-    response.json(updated)
-  })
+    ctx.bus.emit('mandate')
+    return updated
+  }))
 
   app.post('/api/l1-drafts/invalidate', (request, response) => {
     const out = ctx.l1Drafts.invalidate(request.body)
@@ -83,11 +84,17 @@ export function registerAutonomyPhase2Routes(app: Express, ctx: ServerContext): 
     response.json(ctx.coordinatorMandates.get(opaqueId.parse(request.params.id)))
   })
 
-  app.post('/api/coordinator-mandates', (request, response) => {
-    const rec = ctx.coordinatorMandates.issue(request.body)
+  app.post('/api/coordinator-mandates', ctx.localRead(async (request) => {
+    const rec = await ctx.coordinatorMandates.issue(request.body)
     ctx.bus.emit('mandate')
-    response.json(rec)
-  })
+    return rec
+  }))
+
+  app.post('/api/coordinator-mandates/:id/dispatch', ctx.localRead(async (request) => {
+    const out = await ctx.coordinatorMandates.dispatchReadyChildren(opaqueId.parse(request.params.id))
+    ctx.bus.emit('mandate')
+    return out
+  }))
 
   app.post('/api/coordinator-mandates/:id/revisions', (request, response) => {
     const rec = ctx.coordinatorMandates.issueRevision(opaqueId.parse(request.params.id), request.body)
@@ -95,11 +102,11 @@ export function registerAutonomyPhase2Routes(app: Express, ctx: ServerContext): 
     response.json(rec)
   })
 
-  app.post('/api/coordinator-mandates/:id/children/:projectId/reserve-round', (request, response) => {
-    const out = ctx.coordinatorMandates.reserveChildRound(opaqueId.parse(request.params.id), identifier.parse(request.params.projectId))
+  app.post('/api/coordinator-mandates/:id/children/:projectId/reserve-round', ctx.localRead(async (request) => {
+    const out = await ctx.coordinatorMandates.reserveChildRound(opaqueId.parse(request.params.id), identifier.parse(request.params.projectId))
     ctx.bus.emit('mandate')
-    response.json(out)
-  })
+    return out
+  }))
 
   app.post('/api/coordinator-mandates/:id/freeze', (request, response) => {
     const rec = ctx.coordinatorMandates.recordChildFrozen(opaqueId.parse(request.params.id), request.body)

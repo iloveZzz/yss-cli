@@ -1118,21 +1118,6 @@ impl Broker {
             Operation::AskSpecQuestion { question_id } if !self.access.bot() => {
                 ask(&self.context, &question_id)?
             }
-            Operation::AskBotQuestion {
-                prompt,
-                reason,
-                options,
-            } if self.access.bot() => self
-                .control_call(id, "ask_bot_question", || {
-                    crate::workbench::bots::ask_question(&self.context, &prompt, &reason, options)
-                })
-                .map_err(|error| {
-                    if error.code == ErrorCode::ConcurrentChange {
-                        self.stop_commands_after(error)
-                    } else {
-                        error
-                    }
-                })?,
             Operation::AskSpecQuestion { .. } | Operation::AskBotQuestion { .. } => {
                 return Err(invalid("提问不属于当前会话类型"));
             }

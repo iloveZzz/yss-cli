@@ -35,13 +35,11 @@ mod acceptance;
     all(target_os = "windows", target_arch = "x86_64")
 ))]
 pub(super) mod acp;
+pub(super) mod activity;
 mod admission;
 mod capabilities;
-pub(super) use capabilities::with_runtime_capabilities;
 pub(super) mod citations;
 mod diff_hunks;
-pub(super) use admission::start_async;
-pub(super) mod activity;
 pub(super) mod local_tasks;
 pub(super) mod native_fork;
 pub(super) mod queue;

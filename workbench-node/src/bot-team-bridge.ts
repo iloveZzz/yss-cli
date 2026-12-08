@@ -262,8 +262,16 @@ const isHttpUrl = (value: string | null | undefined): string | undefined => {
   return trimmed
 }
 
+export interface TeamBridgeL1DraftSink {
+  ingestTeamReturn(body: unknown): { created: boolean, reused: boolean, draft?: { id: string } | null }
+  openOrRecreateForTeamReturn(body: unknown): { created: boolean, reused: boolean, draft?: { id: string } | null }
+  ingestTeamDrift(body: unknown): { created: boolean, reused: boolean }
+  invalidate(body: unknown): { affected: number }
+}
+
 export class BotTeamBridgeService {
   readonly team: TeamDevice
+  private l1DraftSink?: TeamBridgeL1DraftSink
 
   constructor(
     private readonly workbench: Workbench,
@@ -271,6 +279,10 @@ export class BotTeamBridgeService {
     private readonly onChanged?: () => void,
   ) {
     this.team = new TeamDevice(workbench.store.directory)
+  }
+
+  setL1DraftSink(sink: TeamBridgeL1DraftSink): void {
+    this.l1DraftSink = sink
   }
 
   private get store(): WorkbenchStore {
@@ -569,6 +581,25 @@ export class BotTeamBridgeService {
 
     const specDigestChanged = goal.specDigest !== binding.specDigest
     if (specDigestChanged) {
+      if (this.l1DraftSink && binding.projectId && binding.roundId && binding.stepId) {
+        try {
+          this.l1DraftSink.ingestTeamDrift({
+            projectId: binding.projectId,
+            specId: task.source.specId,
+            deliveryId: task.id,
+            roundId: binding.roundId,
+            stepId: binding.stepId,
+            goalVersion: round.goal.version,
+            previousSpecDigest: binding.specDigest || '',
+            newSpecDigest: goal.specDigest,
+            roundActive: round.active,
+            stepValid: Boolean(step),
+            hasReportAndAssignee: detail.permissions.includes('report') && (!step.assignee || step.assignee === detailRes.accountId),
+            bindingId: binding.bindingId ?? null,
+            adoptedSpecClauses: [],
+          })
+        } catch {}
+      }
       return this.recordDrift(task, {
         ok: false,
         canRebind: false,
@@ -580,6 +611,25 @@ export class BotTeamBridgeService {
     }
 
     if (round.goal.version !== binding.goalVersion) {
+      if (this.l1DraftSink && binding.projectId && binding.roundId && binding.stepId) {
+        try {
+          this.l1DraftSink.ingestTeamDrift({
+            projectId: binding.projectId,
+            specId: task.source.specId,
+            deliveryId: task.id,
+            roundId: binding.roundId,
+            stepId: binding.stepId,
+            goalVersion: round.goal.version,
+            previousSpecDigest: binding.specDigest || goal.specDigest,
+            newSpecDigest: goal.specDigest,
+            roundActive: round.active,
+            stepValid: Boolean(step),
+            hasReportAndAssignee: detail.permissions.includes('report') && (!step.assignee || step.assignee === detailRes.accountId),
+            bindingId: binding.bindingId ?? null,
+            adoptedSpecClauses: [],
+          })
+        } catch {}
+      }
       return this.recordDrift(task, {
         ok: false,
         canRebind: true,
@@ -1131,6 +1181,7 @@ export class BotTeamBridgeService {
   async draftFromTeamReturn(localSpecId: string, rawInput: unknown): Promise<{
     readOnlyStart: true
     specId: string
+    l1DraftId?: string | null
     teamBinding: {
       mode: 'teamBound'
       projectId: string
@@ -1216,9 +1267,34 @@ export class BotTeamBridgeService {
     const prevScope = previousTask?.scopes.at(-1)
 
     const reasonLines = reasons.map(r => `- [${r.itemId}] ${r.actor} (${r.at}): ${r.reason}`).join('\n')
+    let l1DraftId: string | null = null
+    const hasReturnedItem = returnedItems.some(i => i.state === 'returned' || i.state === 'failed')
+    if (this.l1DraftSink && hasReturnedItem) {
+      try {
+        const res = this.l1DraftSink.openOrRecreateForTeamReturn({
+          projectId: prevScope?.implement.projectId ?? detail.spec.projectId,
+          specId: String(spec.id),
+          deliveryId: previousTask?.id ?? null,
+          roundId: round.id,
+          stepId: input.stepId,
+          itemVersion: `${round.goal.version}:${targetItemIds.slice().sort().join(',')}`,
+          targetSpecDigest: round.goal.value.specDigest,
+          eventType: 'returned',
+          hasReportAndAssignee: detail.permissions.includes('report') && (!step.assignee || step.assignee === detailRes.accountId),
+          resolvesReportId: [...resolvesReportIds][0] ?? null,
+          bindingId: previousTask?.teamBinding?.bindingId ?? null,
+          reason: reasonLines || `步骤 ${input.stepId} 收到退回意见`,
+          affectedAcceptanceIds: targetItemIds,
+          adoptedSpecClauses: [],
+          suggestedAllowedPaths: prevScope?.implement.paths ?? [],
+        })
+        l1DraftId = res.draft?.id ?? null
+      } catch {}
+    }
     return {
       readOnlyStart: true,
       specId: String(spec.id),
+      l1DraftId,
       teamBinding: {
         mode: 'teamBound',
         projectId: detail.spec.projectId,

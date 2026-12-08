@@ -7,6 +7,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{path::Path, sync::Arc, time::Duration};
 
 #[derive(Serialize, Deserialize)]
@@ -31,6 +32,45 @@ impl Drop for SessionGuard {
 
 fn invalid(message: &str) -> YssError {
     YssError::new(ErrorCode::InvalidInput, message)
+}
+
+/// Prove possession of the secret without disclosing it to an unknown listener.
+/// Token and nonce are their ASCII hex encodings, not decoded bytes.
+fn challenge(bearer: &str, query: &str) -> Result<Value> {
+    let nonce = query
+        .strip_prefix("nonce=")
+        .filter(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        })
+        .ok_or_else(|| YssError::new(ErrorCode::InvalidInput, "桌面挑战参数无效"))?;
+    let token = bearer
+        .strip_prefix("Bearer ")
+        .filter(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        })
+        .ok_or_else(|| YssError::new(ErrorCode::Io, "工作台会话无效"))?;
+    let mut inner_pad = [0x36_u8; 64];
+    let mut outer_pad = [0x5c_u8; 64];
+    for (index, byte) in token.bytes().enumerate() {
+        inner_pad[index] ^= byte;
+        outer_pad[index] ^= byte;
+    }
+    let mut inner = Sha256::new();
+    inner.update(inner_pad);
+    inner.update(nonce.as_bytes());
+    let mut outer = Sha256::new();
+    outer.update(outer_pad);
+    outer.update(inner.finalize());
+    let proof: String = outer
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(json!({"proof": proof}))
 }
 
 #[derive(Deserialize)]
@@ -114,7 +154,7 @@ pub(super) fn dsh_request(data_dir: &Path, route: &str, body: Value) -> Result<O
     let client = client(Duration::from_secs(30))?;
     let nonce = format!("{}{}", fs::unique_id()?, fs::unique_id()?);
     let query = format!("nonce={nonce}");
-    let expected = super::server::desktop::challenge(&format!("Bearer {}", session.token), &query)?;
+    let expected = challenge(&format!("Bearer {}", session.token), &query)?;
     let origin = session.origin.trim_end_matches('/');
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

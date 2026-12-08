@@ -181,6 +181,7 @@ export interface StoredMandateCycle {
     textExcerpt: string
     filesWritten: string[]
     verifiersCalled: string[]
+    queuedNotesConsumed?: Array<{ id: string, author: string, content: string, createdAt: string }>
   }>
   escalations: MandateEscalation[]
   sessionId: string | null

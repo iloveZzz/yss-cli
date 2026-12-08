@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { join } from 'node:path'
 import { z } from 'zod'
 import { pinProjectCheckout } from './bot-delivery-worktree.js'
+import type { BotMemoryFactsService } from './bot-memory-facts.js'
+import type { BotQueuedNotesService } from './bot-queued-notes.js'
 import {
   dshSessionAvailable,
   probeDsh,
@@ -57,6 +59,8 @@ export class BotRoundsService {
   private readonly pendingAccepts = new Map<string, string>()
   private readonly activeJobs = new Map<string, ActiveRun>()
   private closing = false
+  private memoryFacts?: BotMemoryFactsService
+  private queuedNotes?: BotQueuedNotesService
   private projectWriteClaimAcquirer?: (
     rootPath: string,
     title: string,
@@ -69,6 +73,32 @@ export class BotRoundsService {
     private readonly onChanged?: () => void,
     private readonly onCancelDelivery?: (jobId: string) => ModelRow | null,
   ) {}
+
+  setMemoryFacts(service: BotMemoryFactsService): void {
+    this.memoryFacts = service
+  }
+
+  setQueuedNotes(service: BotQueuedNotesService): void {
+    this.queuedNotes = service
+  }
+
+  /** FR-02.3: True whenever conversation has an active, pending-accept, waiting-input, or unverified round. */
+  isConversationBusy(conversationId: string): boolean {
+    for (const cid of this.pendingAccepts.values()) {
+      if (cid === conversationId) return true
+    }
+    for (const run of this.activeJobs.values()) {
+      if (run.conversationId === conversationId) return true
+    }
+    for (const row of this.store.extensionRows('job')) {
+      const rec = recordedJob(row)
+      if (rec.kind !== 'botRound') continue
+      const bot = asObject(rec.bot)
+      if (bot.delivery || bot.conversationId !== conversationId) continue
+      if (!terminalJobStatus(String(rec.status ?? ''))) return true
+    }
+    return false
+  }
 
   setProjectWriteClaimAcquirer(
     acquirer: (rootPath: string, title: string) => Promise<{ release: () => void }> | { release: () => void },
@@ -398,10 +428,25 @@ export class BotRoundsService {
         const memberDuties = channelSettings ? asObject(channelSettings.memberDuties) : {}
         const memberDuty = channelSettings ? String(memberDuties[parsed.assistantId] ?? '') : undefined
 
-        // FR-19: assistant private memories are strictly isolated to solo chats (never injected into channels).
+        // FR-19 & FR-06.1: assistant private memories are strictly isolated to solo chats (never injected into channels),
+        // excluding archived entries and recalling topic-tagged entries on demand.
         const savedMemories = !channel && options.memoryEnabled
-          ? options.memories.filter(m => m.state === 'saved' && typeof m.text === 'string').map(m => String(m.text))
+          ? options.memories
+              .filter(m => m.state === 'saved' && m.archived !== true && typeof m.text === 'string')
+              .filter(m => {
+                if (m.pinned !== false) return true
+                const topic = typeof m.topic === 'string' ? m.topic.toLowerCase() : ''
+                return Boolean(topic && trimmedPrompt.toLowerCase().includes(topic))
+              })
+              .map(m => String(m.text))
           : []
+        // FR-06.2: Project Shared Facts strictly isolated by bound projectId (injected into both solo & channel chats bound to this project).
+        const boundProjectId = checkoutSnapshot?.projectId ? String(checkoutSnapshot.projectId) : null
+        const projectFactBundle = boundProjectId && this.memoryFacts
+          ? this.memoryFacts.getInjectableFactsForProject(boundProjectId, trimmedPrompt)
+          : { resident: [], topicRecalled: [] }
+        const projectFacts = [...projectFactBundle.resident, ...projectFactBundle.topicRecalled]
+          .map(f => ({ topic: f.topic, text: f.text }))
         const discoveredSkills = discoverAssistantSkillsWithContent(
           this.workbench,
           options,
@@ -541,6 +586,7 @@ export class BotRoundsService {
             channelPurpose,
             memberDuty,
             memories: savedMemories,
+            projectFacts,
             skills: enabledSkills.map(s => ({ name: s.name, content: s.content })),
             checkout: checkoutSnapshot,
             edit,
@@ -1004,6 +1050,29 @@ export class BotRoundsService {
     }
 
     this.activeJobs.delete(jobId)
+    // FR-04.2: Settle queued notes for solo conversations (readyToSend by default, at most 1 strictly read-only auto-continue,
+    // or retain as unconsumed_retained on failure/stop/cancel).
+    if (!params.isChannel && this.queuedNotes) {
+      const settled = this.queuedNotes.onConversationRoundFinished(convId, {
+        succeeded: finalStatus === 'completed',
+        isHeartbeatRound: false,
+        reason: finalStatus,
+      })
+      if (settled.action === 'auto_continue_readonly' && settled.combinedPrompt) {
+        const liveConv = this.store.extensionById(BOT_CONVERSATION_KIND, convId)
+        if (liveConv && liveConv.archived !== true) {
+          const liveDraft = asObject(liveConv.draft)
+          void this.start(convId, {
+            requestId: `qauto_${newId().slice(0, 16)}`,
+            prompt: settled.combinedPrompt,
+            assistantId,
+            version: Number(liveConv.version ?? 0),
+            draftVersion: Number(liveDraft.version ?? 0),
+            grantId: null, // Strictly read-only: NEVER inherits edit authorization!
+          }).catch(() => {})
+        }
+      }
+    }
     this.onChanged?.()
   }
 

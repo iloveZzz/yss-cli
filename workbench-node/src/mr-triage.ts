@@ -812,12 +812,18 @@ export async function fetchGitlabMrEvents(
  * Strictly limited to explicitly bound MRs; never mutates worktrees, never issues Mandates automatically,
  * and never replies to GitHub/GitLab.
  */
+export interface TriageL1DraftSink {
+  ingestMrTriage(body: unknown): { created: boolean, reused: boolean }
+  invalidate(body: unknown): { affected: number }
+}
+
 export class MrTriageService {
   private readonly fetcher: TriageFetcher
   private readonly analyzer: TriageAnalyzer
   private readonly pollTimers = new Map<string, NodeJS.Timeout>()
   private readonly inFlightRefreshes = new Set<string>()
   private readonly enableBackgroundPolling: boolean
+  private l1DraftSink?: TriageL1DraftSink
   private closed = false
 
   constructor(
@@ -829,6 +835,10 @@ export class MrTriageService {
     this.fetcher = options.fetcher ?? ((binding, signal) => this.defaultFetch(binding, signal))
     this.analyzer = options.analyzer ?? defaultReadOnlyAnalyzer
     this.enableBackgroundPolling = options.enableBackgroundPolling ?? true
+  }
+
+  setL1DraftSink(sink: TriageL1DraftSink): void {
+    this.l1DraftSink = sink
   }
 
   private get store(): WorkbenchStore {
@@ -992,6 +1002,13 @@ export class MrTriageService {
       }
     }
     this.store.commitEffects({ records: recordsToSave })
+    this.l1DraftSink?.invalidate({
+      deliveryId: did,
+      sourceKind: 'mr_triage',
+      sourceId: existing.mrKey,
+      reason: 'mr_unbound',
+      hideAccess: true,
+    })
     this.onChanged?.()
     return updated
   }
@@ -1273,6 +1290,50 @@ export class MrTriageService {
       }
       recordsToSave.push({ kind: MR_TRIAGE_BINDING_KIND, id: nextBinding.id, payload: nextBinding })
       this.store.commitEffects({ records: recordsToSave })
+
+      if (this.l1DraftSink) {
+        const projectId = task.scopes.at(-1)?.implement.projectId
+        if (!projectId) {
+          // No bound project on delivery task; skip L1-Draft ingestion.
+        } else if (mrClosedOrMerged) {
+          this.l1DraftSink.invalidate({
+            deliveryId: did,
+            sourceKind: 'mr_triage',
+            sourceId: binding.mrKey,
+            reason: `mr_${snapshot.mrStatus}`,
+            hideAccess: false,
+          })
+        } else if (newItemIds.length > 0) {
+          const allNow = this.rawItemsForDelivery(did)
+          const newlyInSpec = allNow.filter(item =>
+            newItemIds.includes(item.id) && item.lifecycle === 'active' && item.verdict === 'in_spec')
+          if (newlyInSpec.length > 0) {
+            const failureDigest = sha256(newlyInSpec.map(i => `${i.externalId}:${i.contentDigest}`).sort().join('|'))
+            const suggestedPaths = newlyInSpec
+              .map(i => i.untrustedPayload.filePath)
+              .filter((p): p is string => typeof p === 'string' && p.length > 0 && !p.startsWith('/') && !p.includes('..'))
+            try {
+              this.l1DraftSink.ingestMrTriage({
+                projectId,
+                specId: task.source.specId,
+                deliveryId: did,
+                mrId: binding.mrKey,
+                headSha,
+                failureSetDigest: failureDigest,
+                targetSpecDigest: specDigest,
+                verdict: 'in_spec',
+                title: newlyInSpec[0]!.summary || newlyInSpec[0]!.untrustedPayload.title || `${binding.slug} #${binding.mrNumber}`,
+                adoptedSpecClauses: extractSpecClauseHighlights(specText, 2400).split('\n').filter(Boolean).slice(0, 12),
+                untrustedExternalExcerpts: newlyInSpec.map(i => i.untrustedPayload.rawExcerpt || i.summary).slice(0, 8),
+                affectedAcceptanceIds: [...new Set(newlyInSpec.flatMap(i => i.affectedAcs))],
+                suggestedAllowedPaths: suggestedPaths,
+              })
+            } catch {
+              // Resilient sink: do not fail triage refresh if L1-Draft ingestion rejects edge input.
+            }
+          }
+        }
+      }
 
       if (mrClosedOrMerged) {
         this.clearBindingPoll(did)

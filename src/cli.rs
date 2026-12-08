@@ -2148,7 +2148,6 @@ pub fn run(
     cancel: &Cancellation,
     out: &mut dyn Write,
     err: &mut dyn Write,
-    assets: crate::workbench::server::AssetLoader,
 ) -> i32 {
     let json = args
         .iter()
@@ -2207,7 +2206,6 @@ pub fn run(
                 } else if let Command::Workbench(ref args) = command
                     && args.command.is_none()
                 {
-                    let _ = assets;
                     let result = if json {
                         Err(YssError::new(
                             ErrorCode::Argument,
