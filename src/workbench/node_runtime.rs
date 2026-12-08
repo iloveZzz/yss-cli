@@ -156,6 +156,36 @@ pub fn package_runtime(source: &Path, output: &Path) -> Result<RuntimePackage> {
     })
 }
 
+#[cfg(windows)]
+fn node_compatible_path(path: PathBuf) -> Result<PathBuf> {
+    use std::path::{Component, Prefix};
+
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return Ok(path);
+    };
+    let mut compatible = match prefix.kind() {
+        Prefix::VerbatimDisk(disk) => PathBuf::from(format!("{}:", char::from(disk))),
+        Prefix::VerbatimUNC(server, share) => {
+            let mut unc = OsString::from(r"\\");
+            unc.push(server);
+            unc.push(r"\");
+            unc.push(share);
+            PathBuf::from(unc)
+        }
+        _ => return Ok(path),
+    };
+    compatible.push(components.as_path());
+    if fs::canonicalize(&compatible)? != path {
+        return Err(YssError::new(
+            ErrorCode::UnsafePath,
+            "Node.js 工作台路径与已核对的组件位置不一致",
+        )
+        .at(path.display()));
+    }
+    Ok(compatible)
+}
+
 struct Runtime {
     program: PathBuf,
     entry: PathBuf,
@@ -364,6 +394,9 @@ impl Runtime {
             .parent()
             .expect("checked asset has a parent")
             .to_owned();
+        // Node’s Windows script loader cannot resolve a verbatim path.
+        #[cfg(windows)]
+        let (entry, assets) = (node_compatible_path(entry)?, node_compatible_path(assets)?);
         Ok(Self {
             program,
             entry,

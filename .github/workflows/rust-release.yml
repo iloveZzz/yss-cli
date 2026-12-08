@@ -104,12 +104,13 @@ jobs:
           if ($templateCommit -cne $env:YSS_TEMPLATE_COMMIT) { throw 'Template commit and checkout differ' }
           Write-Host "Template commit $templateCommit"
 
-          $bundle = cargo run --locked --bin yss-bundle -- --source-root $template --out assets/bundle.tar.gz | ConvertFrom-Json
+          $bundleArgs = @('--locked', '--config', 'profile.dev.package.miniz_oxide.opt-level=3')
+          $bundle = cargo run @bundleArgs --bin yss-bundle -- --source-root $template --out assets/bundle.tar.gz | ConvertFrom-Json
           if ($bundle.source.commit -ne $env:YSS_TEMPLATE_COMMIT -or $bundle.source.state -ne 'committed') { throw 'Bundle source differs from the pinned template' }
           Write-Host "Template bundle SHA-256: $($bundle.sha256)"
           $workbench = Join-Path $env:RUNNER_TEMP 'yss-workbench-runtime'
           $runtimeArchive = Join-Path $env:RUNNER_TEMP 'yss-workbench-runtime.tar.gz'
-          cargo run --locked --bin yss-bundle -- workbench-runtime --source-root $workbench --out $runtimeArchive
+          cargo run @bundleArgs --bin yss-bundle -- workbench-runtime --source-root $workbench --out $runtimeArchive
           $env:YSS_WORKBENCH_NODE_ARCHIVE = $runtimeArchive
           $env:RUSTFLAGS = '-C target-feature=+crt-static'
           cargo build --locked --release --bin yss --target $env:YSS_TARGET
@@ -117,13 +118,19 @@ jobs:
 
           $program = "target/$env:YSS_TARGET/release/yss.exe"
           $env:YSS_WORKBENCH_NODE_CACHE = Join-Path $env:RUNNER_TEMP 'yss-workbench-cache'
-          $snapshot = & $program workbench snapshot --json | ConvertFrom-Json
-          if ($snapshot.status -ne 'ok' -or -not $snapshot.result) { throw 'The shipped Node workbench did not start' }
+          $PSNativeCommandUseErrorActionPreference = $false
+          $reply = & $program workbench snapshot --json
+          $exit = $LASTEXITCODE
+          $PSNativeCommandUseErrorActionPreference = $true
+          $snapshot = $reply | ConvertFrom-Json
+          if ($exit -ne 0 -or $snapshot.status -ne 'ok' -or -not $snapshot.result) {
+            throw "The shipped Node workbench did not start ($exit): $reply"
+          }
           $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           $version = ($metadata.packages | Where-Object name -eq 'yss-cli').version
           New-Item -ItemType Directory dist -Force | Out-Null
           $archive = "dist/yss_${version}_${env:YSS_TARGET}.zip"
-          $package = cargo run --locked --bin yss-bundle -- package --binary $program --version $version --target $env:YSS_TARGET --out $archive | ConvertFrom-Json
+          $package = cargo run @bundleArgs --bin yss-bundle -- package --binary $program --version $version --target $env:YSS_TARGET --out $archive | ConvertFrom-Json
           if ($package.manifest.build.source.commit -ne $env:GITHUB_SHA -or $package.manifest.build.source.state -ne 'committed') { throw 'Package source is not the triggering commit' }
           $digest = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($package.manifest.build.bundleDigest -ne $bundle.sha256) { throw 'Packaged bundle digest differs from the pinned template build' }
