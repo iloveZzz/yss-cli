@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { botAvatarColors, botAvatarShapes } from '../../../bot-avatar.js'
 import { identifier } from '../../../protocol.js'
-import type { ModelRow } from '../../../store.js'
+
+type ModelRow = Record<string, unknown>
 
 export const BOT_SETUP_PROPOSAL_KIND = 'botSetupProposal'
 export const BOT_SETUP_RECEIPT_KIND = 'botSetupReceipt'

@@ -1,29 +1,112 @@
-import type { BotContextSyncService } from '../../../bot-context-sync.js'
-import type { BotDeliveryService } from '../../../bot-delivery.js'
-import type { BotL1DraftService } from '../../../bot-l1-draft.js'
-import type { BotQueuedNotesService } from '../../../bot-queued-notes.js'
-import type { BotTeamBridgeService } from '../../../bot-team-bridge.js'
-import type { StoredBotWatcher, WatcherHostCallbacks } from '../../../bot-watchers.js'
-import type { LocalBots } from '../../../local-bots.js'
-import type { MrTriageService } from '../../../mr-triage.js'
 import { sha256 } from '../../../protocol.js'
-import type { WorkbenchStore } from '../../../store.js'
+import type { ModelRow, WorkbenchStore } from '../../../store.js'
+
+export interface WatcherTargetSnapshot {
+  readonly id: string
+  readonly kind: 'mr_watcher' | 'team_watcher' | 'conversation_heartbeat'
+  readonly projectId: string | null
+  readonly specId: string | null
+  readonly deliveryId: string | null
+  readonly linkedL1DraftId: string | null
+  readonly lastCheckedAt: string | null
+  readonly recentLogs: ReadonlyArray<{ readonly summary: string }>
+}
 
 export interface WatcherBotRoundsPort {
   isConversationBusy(convId: string): boolean
-  runReadOnlyHeartbeat(watcher: StoredBotWatcher): Promise<string>
+  runReadOnlyHeartbeat(watcher: WatcherTargetSnapshot): Promise<string>
+}
+
+export interface WatcherBotsCatalogPort {
+  catalog(): {
+    catalog: {
+      assistants: ReadonlyArray<ModelRow>
+      channels: ReadonlyArray<ModelRow>
+    }
+    conversations: ReadonlyArray<ModelRow>
+  }
+}
+
+export interface WatcherContextSyncPort {
+  isConversationInvalidated(convId: string): boolean
+}
+
+export interface WatcherQueuedNotesPort {
+  hasPendingAutoContinue(convId: string): boolean
+}
+
+export interface WatcherMrTriagePort {
+  getForDelivery(deliveryId: string): {
+    binding: { status: string, mrKey: string } | null
+  }
+  refresh(deliveryId: string, signal?: AbortSignal, options?: { useLlm?: boolean }): Promise<{
+    binding: { status: string, lastMrState?: string, slug: string, mrNumber: number }
+    error?: { message?: string } | null
+    newItemIds: readonly string[]
+    supersededItemIds: readonly string[]
+    staledItemIds: readonly string[]
+    items: ReadonlyArray<{ lifecycle: string }>
+  }>
+}
+
+export interface WatcherDeliveryLookupPort {
+  getTaskRecord(deliveryId: string): {
+    task: { source: { specId: string } }
+    scope: { implement: { projectId: string } }
+  }
+}
+
+export interface WatcherL1DraftLookupPort {
+  list(filter?: { includeStale?: boolean }): ReadonlyArray<{
+    id: string
+    revision: number
+    deliveryId: string | null
+    projectId: string
+    specId: string
+    status: string
+    sourceKind: string
+    title: string
+  }>
+}
+
+export interface WatcherTeamBridgePort {
+  overviewContext(): Promise<{
+    configured: boolean
+    freshness: unknown
+    permissionsByProject: ReadonlyMap<string, readonly unknown[]>
+    roundsBySpecKey: ReadonlyMap<string, { detail: unknown }>
+    pendingByDelivery: ReadonlyMap<string, readonly unknown[]>
+  }>
+}
+
+export interface WatcherTargetCallbacks {
+  isConversationBusy?: (conversationId: string) => boolean
+  isConversationInvalidated?: (conversationId: string) => boolean
+  hasPendingAutoContinue?: (conversationId: string) => boolean
+  validateConversationIsSingleChat?: (conversationId: string) => { ok: boolean, assistantId?: string, projectId?: string | null, reason?: string }
+  validateMrBound?: (deliveryId: string) => { ok: boolean, projectId?: string, specId?: string, mrKey?: string, reason?: string }
+  runReadOnlyHeartbeatTurn?: (watcher: WatcherTargetSnapshot) => Promise<string>
+  checkExternalTarget?: (watcher: WatcherTargetSnapshot) => Promise<{
+    kind: 'no_change' | 'changed' | 'transient_error'
+    summary: string
+    mrClosedOrMerged?: boolean
+    authRevoked?: boolean
+    targetTerminated?: boolean
+    l1DraftId?: string | null
+  }>
+  onChanged?: () => void
 }
 
 export interface WatcherTargetAdapterDeps {
   readonly store: WorkbenchStore
-  readonly bots: LocalBots
+  readonly bots: WatcherBotsCatalogPort
   readonly botRounds: WatcherBotRoundsPort
-  readonly contextSync: BotContextSyncService
-  readonly queuedNotes: BotQueuedNotesService
-  readonly triage: MrTriageService
-  readonly delivery: BotDeliveryService
-  readonly l1Drafts: BotL1DraftService
-  readonly teamBridge: BotTeamBridgeService
+  readonly contextSync: WatcherContextSyncPort
+  readonly queuedNotes: WatcherQueuedNotesPort
+  readonly triage: WatcherMrTriagePort
+  readonly delivery: WatcherDeliveryLookupPort
+  readonly l1Drafts: WatcherL1DraftLookupPort
+  readonly teamBridge: WatcherTeamBridgePort
 }
 
 /**
@@ -31,7 +114,7 @@ export interface WatcherTargetAdapterDeps {
  * bridges `BotWatcherService` target validation and external MR/Team diff checks
  * cleanly inside `contexts/bot-cognition`.
  */
-export function createWatcherTargetCallbacks(deps: WatcherTargetAdapterDeps): WatcherHostCallbacks {
+export function createWatcherTargetCallbacks(deps: WatcherTargetAdapterDeps): WatcherTargetCallbacks {
   const { store, bots, botRounds, contextSync, queuedNotes, triage, delivery, l1Drafts, teamBridge } = deps
   return {
     isConversationBusy: convId => botRounds.isConversationBusy(convId),
@@ -72,7 +155,7 @@ export function createWatcherTargetCallbacks(deps: WatcherTargetAdapterDeps): Wa
         return { ok: false, reason: '目标交付任务不存在或 MR 未绑定。' }
       }
     },
-    checkExternalTarget: async (watcher: StoredBotWatcher) => {
+    checkExternalTarget: async (watcher: WatcherTargetSnapshot) => {
       if (watcher.kind === 'mr_watcher') {
         if (!watcher.deliveryId) {
           return { kind: 'no_change', summary: '未绑定交付任务。', targetTerminated: true }

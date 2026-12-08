@@ -579,7 +579,11 @@ export async function startTeamServer(directory: string, configFile: string, por
     }, express.json({ limit: '256kb' }))
     const route = (handler: (account: Account, request: Request) => unknown) =>
       (request: Request, response: Response) => response.json(handler(response.locals.account as Account, request))
-    app.get('/v1/team/projects', route(account => ({ accountId: account.id, items: store.projects(account) })))
+    app.get('/v1/team/projects', route(account => ({
+      accountId: account.id,
+      ...(account.delegatedBy ? { delegatedBy: account.delegatedBy } : {}),
+      items: store.projects(account),
+    })))
     app.get('/v1/team/specs', route((account, req) =>
       store.list(account, id.optional().parse(req.query.project), z.string().max(300).optional().parse(req.query.q))))
     app.post('/v1/team/locate', route((account, req) => store.locate(account, req.body)))

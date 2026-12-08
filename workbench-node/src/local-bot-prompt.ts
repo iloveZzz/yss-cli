@@ -3,7 +3,7 @@ import {
   compileMemoryContext,
   formatSkillPointerIndexBlock,
   type BotFolderScope,
-} from './contexts/bot-cognition/application/memory-context-compiler.js'
+} from './contexts/bot-cognition/index.js'
 import { identifier } from './protocol.js'
 import type { ModelRow } from './store.js'
 

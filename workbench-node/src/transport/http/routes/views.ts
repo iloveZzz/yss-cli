@@ -68,8 +68,8 @@ export function registerViewRoutes(app: Express, ctx: ServerContext): void {
   app.post('/api/dsh-view/notices', (request, response) => {
     const body = dshNoticesSchema.parse(request.body ?? {})
     const page = body.notificationId === ctx.dshNotificationId
-      ? ctx.store.desktopNotificationPage(body.after ?? 0)
-      : { items: [], nextAfter: ctx.store.desktopNotificationCursor(), hasMore: false }
+      ? ctx.jobLedger.desktopNotificationPage(body.after ?? 0)
+      : { items: [], nextAfter: ctx.jobLedger.desktopNotificationCursor(), hasMore: false }
     response.json({ ...page, notificationId: ctx.dshNotificationId })
   })
 

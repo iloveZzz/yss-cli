@@ -15,7 +15,12 @@ import {
 } from './bot-memory-facts.js'
 import { getDefaultAgentRuntimeRegistry } from './contexts/agent-runtime/index.js'
 import { recordedJob, terminalJobStatus } from './history.js'
-import type { BotFolderScope } from './local-bot-prompt.js'
+export interface BotFolderScope {
+  mode: 'default' | 'selected' | 'blocked'
+  directories: Record<string, unknown>
+  unavailable: string[]
+  reason: string | null
+}
 import type { LocalBots } from './local-bots.js'
 import { inside, isProtectedFileName, missing } from './kernel/paths.js'
 import { identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
@@ -219,7 +224,6 @@ function parseOptions(raw: ModelRow | null): StoredOptions {
   }
 }
 
-export type { BotFolderScope }
 
 export function parseBotAssistantOptions(raw: ModelRow | null): StoredOptions {
   return parseOptions(raw)
@@ -1565,6 +1569,7 @@ export class LocalBotsAdmin {
         ...Array.from(roundIds, id => [
           { kind: 'job', id, payload: null },
           { kind: 'botAttentionReviewed', id, payload: null },
+          { kind: 'botEvidence', id, payload: null },
         ]).flat(),
         ...notes.map(note => ({ kind: BOT_QUEUED_NOTE_KIND, id: String(note.id), payload: null })),
       ],

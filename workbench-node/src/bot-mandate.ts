@@ -25,6 +25,7 @@ import {
 import { normalizeRelativePath } from './kernel/paths.js'
 import type { BotEpisodicLogService } from './bot-episodic-log.js'
 import { formatConfirmedHandoffForPrompt } from './bot-handoff.js'
+import { assertNoStructuredSecrets } from './bot-memory-security.js'
 import type { BotMemoryFactsService } from './bot-memory-facts.js'
 import { createScopedReadOnlyTools } from './bot-readonly-tools.js'
 import {
@@ -84,6 +85,7 @@ import {
   type MandateBudget,
   type MandateEscalation,
   type MandateLockedSkill,
+  type MandateReadOnlyToolTrace,
   type MandateStatus,
   type MandateSubTurnExecutor,
   type MandateSuspendCategory,
@@ -106,6 +108,7 @@ export {
   type MandateBudget,
   type MandateEscalation,
   type MandateLockedSkill,
+  type MandateReadOnlyToolTrace,
   type MandateStatus,
   type MandateSubTurnExecutor,
   type MandateSuspendCategory,
@@ -946,6 +949,9 @@ export class BotMandateService {
     if (mandate.status !== 'suspended') {
       throw new WorkbenchError('CONFLICT', '只有处于挂起待处置（suspended）的 Mandate 可执行处置。', 409)
     }
+    if (cmd.action === 'revise_and_resume' && cmd.contextMode === 'clean' && cmd.cleanHandoffSummary?.trim()) {
+      assertNoStructuredSecrets(`mandate-clean-handoff:${mandate.id}`, cmd.cleanHandoffSummary.trim())
+    }
 
     const now = new Date().toISOString()
 
@@ -1719,6 +1725,7 @@ export class BotMandateService {
         reason: null,
         enabled: true,
       }))
+      const readOnlyToolCalls: MandateReadOnlyToolTrace[] = []
       const scopedReadOnlyTools = this.botSearch
         ? createScopedReadOnlyTools({
             sessionKey: `mandate:${mandate.id}:r${roundNo}`,
@@ -1728,6 +1735,9 @@ export class BotMandateService {
             scope: { kind: 'mandate', projectId: mandate.implement.projectId },
             forbiddenDirs: mandate.implement.forbiddenDirs,
             enabledSkills: lockedSkillsAsDiscovered,
+            onTrace: (evt) => {
+              readOnlyToolCalls.push({ at: new Date().toISOString(), ...evt })
+            },
           })
         : null
 
@@ -1856,10 +1866,12 @@ export class BotMandateService {
         ? this.queuedNotes.consumeForMandateSubTurn(mandate.id, roundNo)
         : { consumed: [], promptSection: null }
       const mergedFeedback = [nextFeedbackNote, queuedBatch.promptSection].filter(Boolean).join('\n\n') || null
-      const prompt = this.buildSubTurnPrompt(mandate, cycle, roundNo, mergedFeedback, candidateDir)
+      const topicHitReasons: string[] = []
+      const prompt = this.buildSubTurnPrompt(mandate, cycle, roundNo, mergedFeedback, candidateDir, topicHitReasons)
       nextFeedbackNote = null
 
       let lastSpawnedPgid: number | null = null
+      let observedHostCompacted = false
       let subResult: SubTurnExecutionResult = { sessionId: cycle.sessionId, text: '', stopReason: 'end_turn' }
       try {
         editServer.arm()
@@ -1873,6 +1885,9 @@ export class BotMandateService {
           sessionsDir,
           sessionId: cycle.sessionId,
           signal: subTurnAbort.signal,
+          onHostCompacted: () => {
+            observedHostCompacted = true
+          },
           onProcessSpawned: (info) => {
             lastSpawnedPgid = info.pgid
             this.queue.recordProcessLease({
@@ -1928,7 +1943,7 @@ export class BotMandateService {
       } else {
         cycle.roundsUsed = roundNo
       }
-      if (subResult.hostCompacted) {
+      if (observedHostCompacted || subResult.hostCompacted) {
         // FR-02.1: On unexpected host compaction, drop native sessionId so next sub-turn cold-rebuilds with full baseline.
         cycle.sessionId = null
         cycle.hostCompacted = true
@@ -1947,6 +1962,8 @@ export class BotMandateService {
         textExcerpt: subResult.text.slice(0, 2000),
         filesWritten: [...new Set(filesWritten)],
         verifiersCalled: [...verifiersCalled],
+        ...(topicHitReasons.length > 0 ? { topicHitReasons } : {}),
+        ...(readOnlyToolCalls.length > 0 ? { readOnlyToolCalls } : {}),
         ...(queuedBatch.consumed.length > 0
           ? {
               queuedNotesConsumed: queuedBatch.consumed.map(n => ({
@@ -2332,9 +2349,18 @@ export class BotMandateService {
       forbiddenStatuses: ['revoking', 'revoking_paused', 'terminated', 'superseded'],
     })
 
+    const autoReviewToolCalls: MandateReadOnlyToolTrace[] = []
     try {
       const reviewRoot = mandate.autoReview.checkout!.rootPath
-      const res = await this.autoReviewExecutor({ mandate, frozen, reviewRoot, signal })
+      const res = await this.autoReviewExecutor({
+        mandate,
+        frozen,
+        reviewRoot,
+        signal,
+        onReadOnlyToolTrace: (evt) => {
+          autoReviewToolCalls.push(evt)
+        },
+      })
       const liveAfterReview = asMandate(this.store.extensionById(BOT_MANDATE_KIND, mandate.id))
       if (signal.aborted || !liveAfterReview || liveAfterReview.status !== 'auto_review') return
       this.delivery.recordMandateAutoReview({
@@ -2344,6 +2370,9 @@ export class BotMandateService {
         frozenId: frozen.version.id,
         report: res.report,
       })
+      if (autoReviewToolCalls.length > 0) {
+        cycle.autoReviewToolCalls = autoReviewToolCalls
+      }
       mandate.autoReviewStatus = 'completed'
       mandate.autoReviewReport = res.report
       mandate.autoReviewDetail = '预批准只读跨仓核对已完成，请于原 Spec 验收页审阅报告并明确确认无阻塞后通过验收。'
@@ -2355,6 +2384,9 @@ export class BotMandateService {
       const liveOnErr = asMandate(this.store.extensionById(BOT_MANDATE_KIND, mandate.id))
       if (!liveOnErr || ['terminated', 'superseded', 'revoking', 'revoking_paused'].includes(liveOnErr.status)) {
         return
+      }
+      if (autoReviewToolCalls.length > 0) {
+        cycle.autoReviewToolCalls = autoReviewToolCalls
       }
       const msg = error instanceof Error ? error.message : String(error)
       const isTimeout = error instanceof WorkbenchError && error.code === 'TIMEOUT'
@@ -2413,6 +2445,7 @@ export class BotMandateService {
     roundNo: number,
     feedbackNote: string | null,
     candidateDir?: string,
+    outTopicHitReasons?: string[],
   ): string {
     const lines = [
       `# Mandate v${mandate.revisionNo} 有界自驱子轮（第 ${roundNo}/${mandate.budget.maxRounds} 轮）`,
@@ -2456,6 +2489,9 @@ export class BotMandateService {
     if (this.memoryFacts) {
       const recallInput = `${scopeAcText}\n${feedbackNote ?? ''}\n${mandate.implement.writePaths.join(' ')}`
       const factBundle = this.memoryFacts.getInjectableFactsForProject(mandate.implement.projectId, recallInput)
+      for (const reason of factBundle.topicHitReasons) {
+        outTopicHitReasons?.push(`项目事实[${reason.topic}]: ${reason.hitReason}`)
+      }
       const facts = [...factBundle.resident, ...factBundle.topicRecalled]
       if (facts.length > 0) {
         lines.push(
@@ -2588,6 +2624,9 @@ export class BotMandateService {
         searchService: this.botSearch,
         scope: { kind: 'auto_review', projectId: cfg.projectId },
         enabledSkills: reviewSkills,
+        onTrace: (evt) => {
+          ctx.onReadOnlyToolTrace?.({ at: new Date().toISOString(), ...evt })
+        },
       })
     }
     return executeDefaultMandateAutoReview(this.store.directory, { ...ctx, readonlyTools })

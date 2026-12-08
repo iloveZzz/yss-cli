@@ -1,8 +1,11 @@
-import { mkdirSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
 import { z } from 'zod'
 import type { BotContextSyncService } from './bot-context-sync.js'
 import { asDeliveryTask, DELIVERY_TASK_KIND } from './bot-delivery.js'
+import {
+  resolvePreferredZeroToolRuntime,
+  runIsolatedZeroToolPrompt,
+  type PreferredZeroToolRuntime,
+} from './bot-handoff.js'
 import {
   assertNoMemorySecrets,
   computeMemoryBudget,
@@ -14,7 +17,6 @@ import {
   detectLiveWorkStatePollution,
   scanStructuredSecrets,
 } from './bot-memory-security.js'
-import { getDefaultAgentRuntimeRegistry } from './contexts/agent-runtime/index.js'
 import { historicalJob, recordedJob, terminalJobStatus } from './history.js'
 import {
   countActiveSavedMemories,
@@ -285,32 +287,20 @@ export class BotMemoryEvolutionService {
     }
   }
 
-  private async runZeroToolPrompt(prompt: string, signal: AbortSignal, dirPrefix: string): Promise<string> {
-    const registry = getDefaultAgentRuntimeRegistry()
-    const resolved = await registry.resolveAvailableHost(this.store.directory, {
-      preferredOrder: ['pi', 'dsh'],
-      requireIsolated: true,
+  private async runZeroToolPrompt(
+    prompt: string,
+    signal: AbortSignal,
+    dirPrefix: string,
+    preferredRuntime?: PreferredZeroToolRuntime | null,
+  ): Promise<string> {
+    const { text } = await runIsolatedZeroToolPrompt({
+      dataDir: this.store.directory,
+      dirPrefix,
+      prompt,
       signal,
+      preferredRuntime,
     })
-    if (!resolved) {
-      throw new WorkbenchError('NOT_READY', '当前本机无可用的 Pi 或 DeepSeek Harness 隔离只读运行时。', 503)
-    }
-    const runId = newId()
-    const privateCwd = join(this.store.directory, 'tmp', dirPrefix, runId)
-    mkdirSync(privateCwd, { recursive: true, mode: 0o700 })
-    try {
-      const res = await registry.runTurn(resolved.host, {
-        dataDir: this.store.directory,
-        runId,
-        privateCwd,
-        prompt,
-        readOnly: true,
-        signal,
-      })
-      return (res.text || '').trim()
-    } finally {
-      try { rmSync(privateCwd, { recursive: true, force: true }) } catch {}
-    }
+    return text
   }
 
   // ==================== FR-06: /learn Smart Distillation ====================
@@ -608,7 +598,14 @@ export class BotMemoryEvolutionService {
           src.sourceText || '（无正文内容）',
           '<<<DISTILL_SOURCE_END>>>',
         ].join('\n\n')
-        const raw = await this.runZeroToolPrompt(prompt, controller.signal, 'distill')
+        const preferredRuntime = resolvePreferredZeroToolRuntime(this.store, {
+          conversationId: targetKind === 'conversation' ? targetId : null,
+          deliveryId: targetKind === 'delivery' ? targetId : null,
+          mandateId: targetKind === 'mandate' ? targetId : null,
+          assistantId: src.assistantId,
+          projectId: src.projectId,
+        })
+        const raw = await this.runZeroToolPrompt(prompt, controller.signal, 'distill', preferredRuntime)
         const parsed = distillModelOutputSchema.safeParse(extractJsonObject(raw))
         rawCandidates = parsed.success ? parsed.data.candidates : []
       }
@@ -986,7 +983,11 @@ export class BotMemoryEvolutionService {
           '## 当前活跃条目快照',
           JSON.stringify(entries, null, 2).slice(0, 32_000),
         ].join('\n\n')
-        const raw = await this.runZeroToolPrompt(prompt, controller.signal, 'tidy-up')
+        const preferredRuntime = resolvePreferredZeroToolRuntime(this.store, {
+          assistantId: scope === 'personal' ? ownerId : null,
+          projectId: scope === 'project_fact' ? ownerId : null,
+        })
+        const raw = await this.runZeroToolPrompt(prompt, controller.signal, 'tidy-up', preferredRuntime)
         const parsed = tidyModelOutputSchema.safeParse(extractJsonObject(raw))
         rawOps = parsed.success ? parsed.data.operations : []
       }

@@ -13,7 +13,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
     const selectedModel = provider && id ? { provider, id } : null
     const force = request.query.refresh === '1'
     const probed = await ctx.agentRuntimes.probe(rawHost, {
-      dataDir: ctx.store.directory,
+      dataDir: ctx.dataDir,
       force,
       selectedModel,
       signal,
@@ -25,7 +25,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
     const rawHost = typeof request.query.host === 'string' && request.query.host.trim() ? request.query.host.trim() : 'pi'
     const force = request.query.refresh === '1'
     return ctx.agentRuntimes.listModels(rawHost, {
-      dataDir: ctx.store.directory,
+      dataDir: ctx.dataDir,
       force,
       signal,
     })

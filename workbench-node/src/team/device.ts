@@ -15,7 +15,7 @@ const teamConfig = z.object({ url: z.string().url(), token: z.string().regex(/^[
 const limit = 16 * 1024 * 1024
 type Connection = { origin: string, token: string, directory: string }
 type Cache<T> = { value: T, readAt: string, sourceDigest?: string }
-type ProjectList = { accountId: string, items: { id: string, title: string, repositories: string[], permissions: Role[] }[] }
+type ProjectList = { accountId: string, delegatedBy?: string, items: { id: string, title: string, repositories: string[], permissions: Role[] }[] }
 export type TeamTarget = { spec: { id: string, projectId: string, title: string, source: Locator['source'] }, permissions: Role[],
   round: ReturnType<typeof roundView> | null,
   history: { id: string, active: boolean, revision: number, goal: string, openedAt: string }[] }
@@ -233,7 +233,7 @@ export class TeamDevice {
       const sourceDigest = path === '/locate' ? (body as Locator).sourceDigest ?? (body as Locator).specDigest : undefined
       const result = { value, readAt: new Date().toISOString(), sourceDigest }
       write(location, result)
-      return { ...result, freshness: 'online' as const, accountId: access.value.accountId }
+      return { ...result, freshness: 'online' as const, accountId: access.value.accountId, delegatedBy: access.value.delegatedBy ?? null }
     } catch (error) {
       this.check(client)
       if (!disconnected(error)) {
@@ -251,9 +251,9 @@ export class TeamDevice {
       if (Array.isArray(scoped.items)) {
         const items = scoped.items.filter(item => allowed(item.projectId))
         return { ...result, value: { ...result.value, items, total: items.length },
-          freshness: 'cached' as const, accountId: access.value.accountId }
+          freshness: 'cached' as const, accountId: access.value.accountId, delegatedBy: access.value.delegatedBy ?? null }
       }
-      return { ...result, freshness: 'cached' as const, accountId: access.value.accountId }
+      return { ...result, freshness: 'cached' as const, accountId: access.value.accountId, delegatedBy: access.value.delegatedBy ?? null }
     }
   }
 

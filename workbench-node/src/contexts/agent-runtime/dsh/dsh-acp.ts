@@ -1342,6 +1342,9 @@ function toolOperationFromTitle(title: string): string {
     || clean === 'inspect_bot_setup'
     || clean === 'propose_bot_setup'
     || clean === 'update_plan'
+    || clean === 'search_memory_and_history'
+    || clean === 'read_project_wiki'
+    || clean === 'read_skill'
   ) {
     return clean
   }

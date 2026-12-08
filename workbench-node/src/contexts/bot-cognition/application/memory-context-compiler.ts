@@ -1,5 +1,12 @@
 import type { ModelRow } from '../../../store.js'
 
+export const PROFILE_INSTRUCTIONS: Record<string, string> = {
+  spec: '负责需求澄清、业务规格编制、验收边界设计与原型核对；只依据真实代码、文档和接口，不虚构未确认细节。',
+  frontend: '负责前端页面结构、交互逻辑、状态流与可访问性实现及核对；优先复用现有组件与设计规范。',
+  backend: '负责后端接口、领域建模、持久化映射、并发保护与验证核对；遵循既有工程约定。',
+  custom: '',
+}
+
 export interface BotFolderScope {
   mode: 'default' | 'selected' | 'blocked'
   directories: Record<string, unknown>

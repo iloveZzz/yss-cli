@@ -2,6 +2,7 @@ import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { getDefaultAgentRuntimeRegistry } from './contexts/agent-runtime/index.js'
+import { assertL1DraftTransition } from './contexts/delivery-autonomy/index.js'
 import { identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 
@@ -656,9 +657,7 @@ export class BotL1DraftService {
 
   dismiss(id: string, expectedRevision?: number): L1DraftRecord {
     const draft = this.get(id)
-    if (draft.status === 'converted') {
-      throw new WorkbenchError('CONFLICT', '已签发转正的草稿不可忽略关闭。', 409)
-    }
+    assertL1DraftTransition(draft.status, 'dismissed')
     if (expectedRevision !== undefined && expectedRevision !== draft.revision) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '该草稿已被其他入口更新，请刷新后重试。', 409)
     }
@@ -689,13 +688,7 @@ export class BotL1DraftService {
     },
   ): Promise<L1DraftRecord> {
     const draft = this.get(id)
-    if (draft.status !== 'pendingReview') {
-      throw new WorkbenchError(
-        'CONFLICT',
-        `草稿已处于 ${draft.status}${draft.staleReason ? `（${draft.staleReason}）` : ''} 状态，禁止盲签；请基于最新基线重新核对生成。`,
-        409,
-      )
-    }
+    assertL1DraftTransition(draft.status, 'converted')
     const input = convertDraftSchema.parse(body ?? {})
     if (input.expectedRevision !== undefined && input.expectedRevision !== draft.revision) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '该草稿已被其他入口修改或已签发，请刷新核对最新状态。', 409)

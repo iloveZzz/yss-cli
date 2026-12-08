@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { COGNITIVE_REVIEW_KIND } from './bot-baseline-metrics.js'
 import { getDefaultAgentRuntimeRegistry } from './contexts/agent-runtime/index.js'
+import { assertCognitiveReviewTransition } from './contexts/bot-cognition/index.js'
 import { identifier, opaqueId, WorkbenchError } from './protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 
@@ -548,6 +549,7 @@ export class BotCognitiveReviewService {
         })
       }
       if (r0Errors.length > 0) {
+        assertCognitiveReviewTransition(liveAfterR0.status, 'partialFailed')
         liveAfterR0.revision += 1
         liveAfterR0.status = 'partialFailed'
         liveAfterR0.failureReason = `盲审阶段异常/超时：${r0Errors.join('；')}`
@@ -573,8 +575,10 @@ export class BotCognitiveReviewService {
 
       // Advisor mode OR single-model degraded mode OR immediate consensus -> finish after Round 0!
       if (liveAfterR0.mode === 'advisor' || liveAfterR0.degradedHomogeneous || evalRes.converged) {
+        const terminalStatus = evalRes.converged ? 'converged' : 'splitVerdict'
+        assertCognitiveReviewTransition(liveAfterR0.status, terminalStatus)
         liveAfterR0.revision += 1
-        liveAfterR0.status = evalRes.converged ? 'converged' : 'splitVerdict'
+        liveAfterR0.status = terminalStatus
         liveAfterR0.consensus = evalRes.consensus
         liveAfterR0.disagreements = evalRes.disagreements
         liveAfterR0.updatedAt = new Date().toISOString()
@@ -591,6 +595,7 @@ export class BotCognitiveReviewService {
           return
         }
         const stage = roundNo === 1 ? 'debateR1' as const : 'debateR2' as const
+        assertCognitiveReviewTransition(liveAfterR0.status, stage)
         liveAfterR0.revision += 1
         liveAfterR0.status = stage
         liveAfterR0.updatedAt = new Date().toISOString()
@@ -632,6 +637,7 @@ export class BotCognitiveReviewService {
         latestOutputs = roundOutputs
         evalRes = this.summarizeOutputs(latestOutputs)
         if (evalRes.converged) {
+          assertCognitiveReviewTransition(liveAfterR0.status, 'converged')
           liveAfterR0.revision += 1
           liveAfterR0.status = 'converged'
           liveAfterR0.consensus = evalRes.consensus
@@ -644,6 +650,7 @@ export class BotCognitiveReviewService {
       }
 
       // Max debate rounds reached without consensus -> splitVerdict with side-by-side evidence
+      assertCognitiveReviewTransition(liveAfterR0.status, 'splitVerdict')
       liveAfterR0.revision += 1
       liveAfterR0.status = 'splitVerdict'
       liveAfterR0.consensus = evalRes.consensus

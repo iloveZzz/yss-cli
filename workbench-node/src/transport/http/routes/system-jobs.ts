@@ -1,17 +1,7 @@
 import type { Express } from 'express'
 import { z } from 'zod'
 import type { EngineeringService } from '../../../engineering.js'
-import { loadJobPreview, setJobVisibility } from '../../../job-preview.js'
-import { jobCursor, localActivities, localActivity } from '../../../local-activities.js'
-import {
-  createBackupArchive,
-  executeRestoreArchive,
-  executeStorageMaintenance,
-  previewRestoreArchive,
-} from '../../../local-backup-maintenance.js'
-import { listRecoveryRequiredJobs, resolveRecoveryJob } from '../../../local-recovery-disposal.js'
-import { localHistory } from '../../../local-records.js'
-import { localSystem } from '../../../local-settings.js'
+import { jobCursor } from '../../../local-activities.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 import { wireObject } from '../../../protocol/wire.js'
 import type { ServerContext } from '../context.js'
@@ -34,33 +24,33 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
     const observation = ctx.refreshProjection()
     response.json({ requested: true, minimumObservationId: observation })
   })
-  app.get('/api/revision', (_request, response) => response.json({ revision: ctx.store.revision() }))
-  app.get('/api/history', (request, response) => response.json(localHistory(ctx.store, request.query)))
+  app.get('/api/revision', (_request, response) => response.json({ revision: ctx.jobLedger.revision() }))
+  app.get('/api/history', (request, response) => response.json(ctx.jobLedger.history(request.query)))
   app.get('/api/system', ctx.localRead(async (request, signal) => {
     const force = request.query.refresh === '1'
     const [system, runtimeHealth] = await Promise.all([
-      localSystem(ctx.store, ctx.buildVersion, signal, force),
+      ctx.jobLedger.systemInfo(ctx.buildVersion, signal, force),
       ctx.health.check(force),
     ])
-    return { ...system, runtimeHealth }
+    return { ...(system as Record<string, unknown>), runtimeHealth }
   }))
   app.post('/api/storage/preview', (request, response) => {
     const input = storagePreviewSchema.parse(request.body)
-    response.json(ctx.store.storagePreview(input.action === 'archive' ? input.before : undefined))
+    response.json(ctx.jobLedger.storagePreview(input.action === 'archive' ? input.before : undefined))
   })
   app.post('/api/storage/maintain', (request, response) => {
-    const job = executeStorageMaintenance(ctx.store, request.body)
+    const job = ctx.jobLedger.executeStorageMaintenance(request.body)
     response.json(job)
   })
   app.post('/api/backups', ctx.localRead(async (request) => {
-    const job = await createBackupArchive(ctx.store, ctx.buildVersion, request.body)
+    const job = await ctx.jobLedger.createBackupArchive(ctx.buildVersion, request.body)
     return job
   }))
   app.post('/api/restore-preview', (request, response) => {
-    response.json(previewRestoreArchive(ctx.store, request.body))
+    response.json(ctx.jobLedger.previewRestoreArchive(request.body))
   })
   app.post('/api/restore', (request, response) => {
-    const job = executeRestoreArchive(ctx.store, request.body)
+    const job = ctx.jobLedger.executeRestoreArchive(request.body)
     response.json(job)
   })
 
@@ -73,10 +63,10 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
     engineering.start(request.body, signal, ctx.assertActive)))
 
   app.get('/api/workbench/jobs', (request, response) => {
-    response.json(Object.keys(request.query).length ? loadJobPreview(ctx.store, request.query) : ctx.allPendingJobs())
+    response.json(Object.keys(request.query).length ? ctx.jobLedger.loadJobPreview(request.query) : ctx.allPendingJobs())
   })
   app.post('/api/workbench/jobs/:id/visibility', (request, response) => {
-    const value = setJobVisibility(ctx.store, identifier.parse(request.params.id), request.body, request.query)
+    const value = ctx.jobLedger.setJobVisibility(identifier.parse(request.params.id), request.body, request.query)
     response.json(value)
   })
 
@@ -93,12 +83,12 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
   })
 
   app.get('/api/jobs/recovery-required', (_request, response) => {
-    response.json({ items: listRecoveryRequiredJobs(ctx.store) })
+    response.json({ items: ctx.jobLedger.listRecoveryRequiredJobs() })
   })
 
   // Mounted before checkJobVisibility so orphaned/withdrawn recoveryRequired jobs remain resolvable by local admin
   app.post('/api/jobs/:id/resolve-recovery', (request, response) => {
-    const result = resolveRecoveryJob(ctx.store, opaqueId.parse(request.params.id), request.body)
+    const result = ctx.jobLedger.resolveRecoveryJob(opaqueId.parse(request.params.id), request.body)
     response.json(result)
   })
 
@@ -127,9 +117,9 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
     response.json(ctx.repositories.jobs.events(id, after))
   })
   app.get('/api/jobs/:id/activities', ctx.localRead((request, signal) =>
-    localActivities(ctx.store, request.params.id, request.query, signal, undefined, true)))
+    ctx.jobLedger.activities(request.params.id, request.query, signal)))
   app.get('/api/jobs/:id/activities/:first', ctx.localRead((request, signal) =>
-    localActivity(ctx.store, request.params.id, request.params.first, signal, true)))
+    ctx.jobLedger.activity(request.params.id, request.params.first, signal)))
 
   app.get('/api/agent/:run/queue', (request, response) => {
     response.json(ctx.repositories.jobs.getAgentQueue(request.params.run))

@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { BOT_SETUP_PROPOSAL_KIND, BOT_SETUP_RECEIPT_KIND } from './local-bot-prompt.js'
+const BOT_SETUP_PROPOSAL_KIND = 'botSetupProposal'
+const BOT_SETUP_RECEIPT_KIND = 'botSetupReceipt'
 import { BOT_STRUCTURED_INPUT_KIND } from './bot-structured-input.js'
 import { BOT_SESSION_KIND, type StoredConversationSession } from './bot-context-sync.js'
 import { BOT_HANDOFF_DRAFT_KIND, type StoredHandoffDraft } from './bot-handoff.js'

@@ -15,7 +15,7 @@ import {
 import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
 import { isProtectedFileName } from '../../../kernel/paths.js'
 import { recordedJob, terminalJobStatus } from '../../../history.js'
-import { PROFILE_INSTRUCTIONS } from '../../../local-bot-prompt.js'
+import { PROFILE_INSTRUCTIONS } from './memory-context-compiler.js'
 import {
   computeBotFolderScope,
   discoverAssistantSkillsWithContent,

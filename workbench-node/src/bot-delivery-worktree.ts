@@ -266,25 +266,71 @@ export async function prepareCandidateWorktree(options: {
     return candidate
   } catch (error) {
     if (created) {
-      await removeCandidateWorktree(candidate).catch(() => {})
+      await removeCandidateWorktree(candidate).catch((cleanupError) => {
+        recordWorktreeCleanupFailure('rollback_created_worktree', candidate.worktree, cleanupError)
+      })
     } else {
-      rmSync(worktree, { recursive: true, force: true })
+      try {
+        rmSync(worktree, { recursive: true, force: true })
+      } catch (cleanupError) {
+        recordWorktreeCleanupFailure('rollback_uncreated_worktree_dir', worktree, cleanupError)
+      }
     }
     throw error
   }
 }
 
+export interface WorktreeCleanupFailure {
+  readonly operation: string
+  readonly target: string
+  readonly message: string
+  readonly timestamp: string
+}
+
+const worktreeCleanupFailures: WorktreeCleanupFailure[] = []
+
+export function recordWorktreeCleanupFailure(operation: string, target: string, error: unknown): void {
+  const entry: WorktreeCleanupFailure = {
+    operation,
+    target,
+    message: error instanceof Error ? error.message : String(error),
+    timestamp: new Date().toISOString(),
+  }
+  worktreeCleanupFailures.push(entry)
+  if (worktreeCleanupFailures.length > 200) worktreeCleanupFailures.shift()
+}
+
+export function recentWorktreeCleanupFailures(): readonly WorktreeCleanupFailure[] {
+  return [...worktreeCleanupFailures]
+}
+
+export function clearWorktreeCleanupFailures(): void {
+  worktreeCleanupFailures.length = 0
+}
+
 /** Remove a candidate Git worktree directory and delete its temporary `yss/bot-*` branch. */
 export async function removeCandidateWorktree(candidate: Pick<DeliveryCandidate, 'worktree' | 'gitRoot' | 'branch'>): Promise<void> {
   try {
-    await runGit(candidate.gitRoot, ['worktree', 'remove', '--force', candidate.worktree], 10_000).catch(() => {})
-  } catch {
-    // Ignore git removal error when repository or worktree is already gone.
+    await runGit(candidate.gitRoot, ['worktree', 'remove', '--force', candidate.worktree], 10_000)
+  } catch (error) {
+    recordWorktreeCleanupFailure('git_worktree_remove', candidate.worktree, error)
   }
-  rmSync(candidate.worktree, { recursive: true, force: true })
-  await runGit(candidate.gitRoot, ['worktree', 'prune']).catch(() => {})
+  try {
+    rmSync(candidate.worktree, { recursive: true, force: true })
+  } catch (error) {
+    recordWorktreeCleanupFailure('fs_rm_worktree', candidate.worktree, error)
+  }
+  try {
+    await runGit(candidate.gitRoot, ['worktree', 'prune'])
+  } catch (error) {
+    recordWorktreeCleanupFailure('git_worktree_prune', candidate.gitRoot, error)
+  }
   if (candidate.branch.startsWith('yss/bot-')) {
-    await runGit(candidate.gitRoot, ['branch', '-D', candidate.branch]).catch(() => {})
+    try {
+      await runGit(candidate.gitRoot, ['branch', '-D', candidate.branch])
+    } catch (error) {
+      recordWorktreeCleanupFailure('git_branch_delete', `${candidate.gitRoot}:${candidate.branch}`, error)
+    }
   }
 }
 
@@ -295,11 +341,23 @@ export async function pruneOrphanDeliveryWorktrees(
   dataDir: string,
   activeCandidates: ReadonlyArray<Pick<DeliveryCandidate, 'key' | 'worktree' | 'gitRoot' | 'branch'>>,
   extraGitRoots: ReadonlyArray<string> = [],
-): Promise<{ removedDirs: string[], removedBranches: string[] }> {
+): Promise<{ removedDirs: string[], removedBranches: string[], failures: WorktreeCleanupFailure[] }> {
   const activeKeys = new Set(activeCandidates.map(c => c.key))
   const activeBranches = new Set(activeCandidates.map(c => c.branch))
   const removedDirs: string[] = []
   const removedBranches: string[] = []
+  const failures: WorktreeCleanupFailure[] = []
+
+  const trackFailure = (operation: string, target: string, error: unknown) => {
+    const entry: WorktreeCleanupFailure = {
+      operation,
+      target,
+      message: error instanceof Error ? error.message : String(error),
+      timestamp: new Date().toISOString(),
+    }
+    failures.push(entry)
+    recordWorktreeCleanupFailure(operation, target, error)
+  }
 
   const gitRoots = new Set<string>(extraGitRoots)
   for (const c of activeCandidates) gitRoots.add(c.gitRoot)
@@ -317,31 +375,45 @@ export async function pruneOrphanDeliveryWorktrees(
           const idx = gitdirMatch[1].indexOf('/.git/worktrees/')
           if (idx > 0) gitRoots.add(gitdirMatch[1].slice(0, idx))
         }
-      } catch {
-        // Unlinked or incomplete orphan worktree directory.
+      } catch (error) {
+        trackFailure('inspect_orphan_worktree_gitfile', orphanDir, error)
       }
-      rmSync(orphanDir, { recursive: true, force: true })
-      removedDirs.push(orphanDir)
+      try {
+        rmSync(orphanDir, { recursive: true, force: true })
+        removedDirs.push(orphanDir)
+      } catch (error) {
+        trackFailure('remove_orphan_worktree_dir', orphanDir, error)
+      }
     }
   } catch (error) {
-    if (!missing(error)) throw error
+    if (!missing(error)) {
+      trackFailure('scan_orphan_worktrees', baseDir, error)
+    }
   }
 
   for (const gitRoot of gitRoots) {
     try {
-      await runGit(gitRoot, ['worktree', 'prune']).catch(() => {})
+      try {
+        await runGit(gitRoot, ['worktree', 'prune'])
+      } catch (error) {
+        trackFailure('git_worktree_prune', gitRoot, error)
+      }
       const refsOut = await runGit(gitRoot, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/yss/bot-*'])
       for (const ref of refsOut.stdout.toString('utf8').split('\n').map(s => s.trim()).filter(Boolean)) {
         if (!ref.startsWith('yss/bot-') || activeBranches.has(ref)) continue
-        await runGit(gitRoot, ['branch', '-D', ref])
-        removedBranches.push(ref)
+        try {
+          await runGit(gitRoot, ['branch', '-D', ref])
+          removedBranches.push(ref)
+        } catch (error) {
+          trackFailure('remove_orphan_branch', `${gitRoot}:${ref}`, error)
+        }
       }
-    } catch {
-      // Ignore vanished external git repositories during startup cleanup.
+    } catch (error) {
+      trackFailure('scan_orphan_branches', gitRoot, error)
     }
   }
 
-  return { removedDirs, removedBranches }
+  return { removedDirs, removedBranches, failures }
 }
 
 /** List non-ignored files inside the candidate project folder (up to 25,000 entries). */

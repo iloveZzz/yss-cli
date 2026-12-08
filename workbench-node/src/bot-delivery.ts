@@ -29,6 +29,7 @@ import {
   type DeliveryCandidate,
   type PinnedCheckout,
 } from './bot-delivery-worktree.js'
+import { assertDeliveryTransition } from './contexts/delivery-autonomy/index.js'
 import {
   getDefaultAgentRuntimeRegistry,
   isActiveAgentHost,
@@ -704,7 +705,9 @@ export class BotDeliveryService {
       operator: currentOperator(),
       createdAt: new Date().toISOString(),
     })
-    task.status = cmd.passed ? 'passed' : 'returned'
+    const nextStatus = cmd.passed ? 'passed' : 'returned'
+    assertDeliveryTransition(task.status, nextStatus)
+    task.status = nextStatus
     task.version += 1
     task.updatedAt = new Date().toISOString()
     this.store.saveExtension(DELIVERY_TASK_KIND, task.id, task as ModelRow)
@@ -1646,10 +1649,11 @@ export class BotDeliveryService {
         })
 
         // FR-05.2: 48h project-layer Recent Work brief (zero solo/channel leakage).
-        const recentWorkBrief = this.episodicLog?.buildRecentWorkBrief({
+        const recentBriefObj = this.episodicLog?.buildRecentWorkBrief({
           layer: 'project',
           projectId: target.projectId,
-        }).text ?? null
+        }) ?? null
+        const recentWorkBrief = recentBriefObj?.text ?? null
 
         // FR-02.2: Enabled skills lightweight pointer index scoped to target.projectId.
         const rawTargetOpts = parseBotAssistantOptions(this.store.extensionById('botAssistantOptions', target.assistantId))
@@ -1704,6 +1708,20 @@ export class BotDeliveryService {
           settledLocallyAt: null,
           jobId: null,
           repoFactsSecurityState: repoFactsBundle.securityState,
+          contextInjection: {
+            sessionResumed: false,
+            coldRebuildReason: null,
+            deltaSummary: [],
+            residentMemoryCount: 0,
+            dynamicMemoryCount: 0,
+            residentFactCount: projectFactBundle.resident.length,
+            dynamicFactCount: projectFactBundle.topicRecalled.length,
+            repoFactCount: repoFactsBundle.files.filter(f => f.status === 'loaded' || f.status === 'truncated_budget').length,
+            recentWorkCount: recentBriefObj?.count ?? 0,
+            skillIndexCount: targetSkills.length,
+            topicHitReasons: projectFactBundle.topicHitReasons.map(r => `项目事实[${r.topic}]: ${r.hitReason}`),
+            hasHandoffSummary: false,
+          },
           createdAt: new Date().toISOString(),
         }
         this.assertTaskVersion(task)
@@ -2155,6 +2173,7 @@ export class BotDeliveryService {
     this.canceling.add(task.id)
     try {
       if (task.status !== 'canceling') {
+        assertDeliveryTransition(task.status, 'canceling')
         task.status = 'canceling'
         task.version += 1
         task.updatedAt = new Date().toISOString()
@@ -2472,6 +2491,9 @@ export class BotDeliveryService {
     let finalStatus = 'completed'
     let finalError: { code: string, message: string } | null = null
     let resultPayload: Record<string, unknown> | null = null
+    const sessKey = sessionKey(deliveryId, attempt.revision, attempt.input.role)
+    const existingSession = this.store.extensionById(DELIVERY_SESSION_KIND, sessKey)
+    let observedHostCompacted = false
 
     try {
       const editRoot =
@@ -2482,8 +2504,6 @@ export class BotDeliveryService {
             : target.checkout.rootPath
       const sessionsDir = sessionsDirForRound(this.store.directory, deliveryId, attempt.revision, attempt.input.role)
       mkdirSync(sessionsDir, { recursive: true, mode: 0o700 })
-      const sessKey = sessionKey(deliveryId, attempt.revision, attempt.input.role)
-      const existingSession = this.store.extensionById(DELIVERY_SESSION_KIND, sessKey)
       const priorSessionId = typeof existingSession?.sessionId === 'string' ? existingSession.sessionId : null
 
       const allowedPaths = target.paths
@@ -2621,6 +2641,9 @@ export class BotDeliveryService {
         this.onChanged?.()
       }
       const onEvent = (kind: string, payload: Record<string, unknown>) => {
+        if (kind === 'hostCompacted' || kind === 'botHostCompacted') {
+          observedHostCompacted = true
+        }
         this.store.commitEffects({
           events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }],
         })
@@ -2635,6 +2658,22 @@ export class BotDeliveryService {
             sessionFile: typeof existingSession?.piSessionFile === 'string' ? existingSession.piSessionFile : null,
           })
         : null
+      if (attempt.contextInjection) {
+        this.store.commitEffects({
+          events: [
+            {
+              jobId,
+              kind: 'botContextInjection',
+              payload: {
+                ...attempt.contextInjection,
+                sessionResumed: Boolean(preparedSession),
+                coldRebuildReason: wasHostCompacted ? '检测到上次宿主发生压缩，已强制冷重建并重注静态基线。' : attempt.contextInjection.coldRebuildReason,
+              },
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        })
+      }
       const res = await registry.runTurn(host, {
         dataDir: this.store.directory,
         runId: jobId,
@@ -2653,12 +2692,25 @@ export class BotDeliveryService {
         onConfiguration,
         onEvent,
       })
+      const turnCompacted = observedHostCompacted || Boolean(res.hostCompacted)
+      if (turnCompacted && !observedHostCompacted) {
+        this.store.commitEffects({
+          events: [
+            {
+              jobId,
+              kind: 'hostCompacted',
+              payload: { host, notice: '检测到宿主发生压缩，下轮将自动冷重建并重注静态基线。' },
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        })
+      }
       const nextSessionFile = res.sessionFile ?? registry.prepareSession(host, { sessionsDir }).sessionFile
       this.store.saveExtension(DELIVERY_SESSION_KIND, sessKey, {
         host,
         sessionId: res.sessionId,
         ...(nextSessionFile ? { piSessionFile: nextSessionFile } : {}),
-        hostCompacted: Boolean(res.hostCompacted),
+        hostCompacted: turnCompacted,
         runtimeIdentity: attempt.runtimeIdentity,
         updatedAt: new Date().toISOString(),
       })
@@ -2668,9 +2720,18 @@ export class BotDeliveryService {
         stopReason: res.stopReason,
         model: res.model,
         ...(res.tokensUsed !== null ? { tokensUsed: res.tokensUsed } : {}),
-        ...(res.hostCompacted ? { hostCompacted: true } : {}),
+        ...(turnCompacted ? { hostCompacted: true } : {}),
       }
     } catch (error) {
+      if (observedHostCompacted) {
+        this.store.saveExtension(DELIVERY_SESSION_KIND, sessKey, {
+          ...(existingSession ?? {}),
+          host: attempt.runtimeHost ?? target.runtimeHost ?? 'dsh',
+          hostCompacted: true,
+          runtimeIdentity: attempt.runtimeIdentity,
+          updatedAt: new Date().toISOString(),
+        })
+      }
       const msg = error instanceof Error ? error.message : String(error)
       const isCancel =
         signal.aborted || (error instanceof WorkbenchError && error.code === 'CANCELED')

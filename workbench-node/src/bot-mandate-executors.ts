@@ -35,6 +35,11 @@ import {
         delivery: true,
         editServer: ctx.editServer,
         signal: ctx.signal,
+        onEvent: (kind) => {
+          if (kind === 'hostCompacted' || kind === 'botHostCompacted') {
+            ctx.onHostCompacted?.()
+          }
+        },
         onProcessSpawned: ctx.onProcessSpawned,
         onProcessExited: ctx.onProcessExited,
       })

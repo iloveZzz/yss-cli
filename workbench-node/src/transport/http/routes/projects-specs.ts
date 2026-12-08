@@ -1,16 +1,14 @@
 import type { Express, Request, Response } from 'express'
 import { z } from 'zod'
-import { receiptHistory } from '../../../history.js'
-import { bindHome, importHome, listHomes } from '../../../home-maps.js'
+import { bindHome } from '../../../home-maps.js'
 import {
-  confirmationDiff, currentArtifactFile, findConfirmation, historicalArtifactFile, historicalPrototype, manifest, saveSnapshot,
+  currentArtifactFile,
   type CapturedFile,
 } from '../../../local-artifacts.js'
 import { localAdoptedSource, localIssueRound } from '../../../local-issue-lifecycle.js'
-import { readJob } from '../../../local-activities.js'
 import { localLifecycle } from '../../../local-records.js'
 import { discoverProjectSpecs, readProjectSummary } from '../../../project-reads.js'
-import { digest, identifier, opaqueId } from '../../../protocol.js'
+import { identifier, opaqueId } from '../../../protocol.js'
 import { wireObject } from '../../../protocol/wire.js'
 import { dshProposal, specCheckout, specEdit, specReview } from '../../../spec-edit.js'
 import { getRoot } from '../../../workbench.js'
@@ -67,14 +65,14 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   app.post('/api/discover', ctx.localRead((request, signal) => discoverProjectSpecs(ctx.workbench, request.body, signal)))
 
   app.get('/api/homes', (_request, response, next) => {
-    void listHomes(ctx.store).then(value => {
+    void ctx.specGovernance.listHomes().then(value => {
       ctx.assertActive()
       response.json(value)
     }).catch(next)
   })
 
   app.post('/api/home/import', (request, response) => {
-    const value = importHome(ctx.store, request.body)
+    const value = ctx.specGovernance.importHome(request.body)
     response.json(value)
   })
 
@@ -106,10 +104,10 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   app.get('/api/specs/:id/status', (request, response) => {
     const spec = ctx.workbench.spec(identifier.parse(request.params.id))
     const project = ctx.workbench.project(String(spec.projectId))
-    const view = ctx.workbench.specView(spec, ctx.store.rows('confirmations'))
+    const view = ctx.specGovernance.specView(spec)
     response.json({
       ...view, specId: spec.id, projectId: project.id, title: spec.title,
-      sourcePath: spec.sourcePath, projectRoot: project.rootPath, revision: ctx.store.revision(),
+      sourcePath: spec.sourcePath, projectRoot: project.rootPath, revision: ctx.specGovernance.revision(),
       active: spec.active, progress: { nextAction: spec.nextAction, blocker: spec.blocker },
     })
   })
@@ -163,7 +161,7 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
 
   app.get('/api/specs/:id/content', (request, response) => {
     const spec = ctx.workbench.spec(identifier.parse(request.params.id))
-    response.json(ctx.workbench.specView(spec, ctx.store.rows('confirmations')).content)
+    response.json(ctx.specGovernance.specView(spec).content)
   })
 
   app.get('/api/specs/:id/request', (request, response) => {
@@ -172,11 +170,14 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
 
   app.post('/api/work-items', (request, response) => response.json(ctx.specReads.workItems(request.body)))
 
-  app.get('/api/specs/:id/detail', (request, response) => response.json({
-    snapshot: ctx.workbench.snapshot(identifier.parse(request.params.id)),
-    observationId: ctx.store.revision(),
-    specVersion: `node-${ctx.store.revision()}`,
-  }))
+  app.get('/api/specs/:id/detail', (request, response) => {
+    const rev = ctx.specGovernance.revision()
+    response.json({
+      snapshot: ctx.workbench.snapshot(identifier.parse(request.params.id)),
+      observationId: rev,
+      specVersion: `node-${rev}`,
+    })
+  })
 
   app.get('/api/specs/:id/source', (request, response) => response.json(ctx.workbench.source(identifier.parse(request.params.id))))
 
@@ -232,7 +233,7 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   function runHistory(request: Request, specId: string) {
     const query = runHistoryQuerySchema.parse(request.query)
     ctx.workbench.spec(specId)
-    return receiptHistory(ctx.store, specId, query.requestId, query.sessionId)
+    return ctx.specGovernance.receiptHistory(specId, query.requestId, query.sessionId)
   }
 
   app.get('/api/specs/:id/runs', (request, response) => response.json(runHistory(request, opaqueId.parse(request.params.id))))
@@ -240,29 +241,29 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   app.get('/api/dsh-view/runs', (request, response) => {
     const { specId, requestId, sessionId } = dshViewRunsQuerySchema.parse(request.query)
     ctx.workbench.spec(specId)
-    response.json(receiptHistory(ctx.store, specId, requestId, sessionId))
+    response.json(ctx.specGovernance.receiptHistory(specId, requestId, sessionId))
   })
 
   app.get('/api/specs/:id/confirmations', (request, response) => {
     const id = opaqueId.parse(request.params.id)
     ctx.workbench.spec(id)
-    response.json(ctx.store.rows('confirmations').filter(item => item.specId === id).map(item => {
-      const historical = manifest(ctx.store, String(item.id))
+    response.json(ctx.specGovernance.listConfirmations(id).map(item => {
+      const historical = ctx.specGovernance.confirmationManifest(String(item.id))
       return { ...item, baselineAvailable: historical.baselineAvailable, capturedAt: historical.snapshot?.capturedAt ?? null }
     }))
   })
 
   app.get('/api/confirmations/:id/artifacts', (request, response) => {
-    response.json(manifest(ctx.store, request.params.id))
+    response.json(ctx.specGovernance.confirmationManifest(request.params.id))
   })
 
   app.get('/api/confirmations/:id/file', (request, response) => {
-    sendArtifact(response, historicalArtifactFile(ctx.store, request.params.id, request.query))
+    sendArtifact(response, ctx.specGovernance.historicalArtifactFile(request.params.id, request.query))
   })
 
   app.post('/api/confirmations/:id/preview', ctx.localRead((request, signal) => {
     const { target } = previewRequestSchema.parse(request.body)
-    const bundle = historicalPrototype(ctx.store, opaqueId.parse(request.params.id), target)
+    const bundle = ctx.specGovernance.historicalPrototype(opaqueId.parse(request.params.id), target)
     return previews.open(bundle, ctx.getSession()!.origin, signal)
   }))
 
@@ -276,22 +277,12 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   app.post('/api/confirmations/:id/snapshot', (request, response) => {
     wireObject({}).parse(request.body ?? {})
     const id = identifier.parse(request.params.id)
-    const prior = manifest(ctx.store, id)
-    if (prior.snapshot) return response.json(prior)
-    const record = findConfirmation(ctx.store, id)
-    const spec = ctx.workbench.spec(record.specId)
-    const captured = ctx.workbench.captureVersion(spec, getRoot(ctx.workbench.project(String(spec.projectId))))
-    const result = ctx.store.mutate('confirmation-snapshot-' + id, digest.parse(record.artifactDigest), undefined, () => ({
-      changed: true, result: { baselineAvailable: true, snapshot: saveSnapshot(ctx.store, record, captured) },
-    }))
-    response.json(result)
+    response.json(ctx.specGovernance.captureConfirmationSnapshot(id))
   })
 
   app.post('/api/specs/:id/diff', (request, response) => {
     const id = identifier.parse(request.params.id)
-    const spec = ctx.workbench.spec(id)
-    response.json(confirmationDiff(ctx.store, id, request.body, () =>
-      ctx.workbench.captureVersion(spec, getRoot(ctx.workbench.project(String(spec.projectId))))))
+    response.json(ctx.specGovernance.confirmationDiff(id, request.body))
   })
 
   app.post('/api/commands', (request, response) => {
@@ -300,7 +291,7 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   })
 
   app.get(['/api/receipts', '/api/receipts/:id'], (request, response) => {
-    response.json(ctx.store.requestReceipt(identifier.parse(request.params.id ?? request.query.requestId)))
+    response.json(ctx.jobLedger.requestReceipt(identifier.parse(request.params.id ?? request.query.requestId)))
   })
 
   app.post('/api/receipts/:id/match', (request, response) => {
@@ -309,19 +300,16 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
 
   app.post('/api/receipts/:id/ack', (request, response) => {
     const requestId = identifier.parse(request.params.id)
-    ctx.store.mutateExtension(() => {
-      ctx.store.acknowledgeRequest(requestId)
-      return { changed: false, result: { acknowledged: true } }
-    })
+    ctx.jobLedger.acknowledgeRequest(requestId)
     response.json({ acknowledged: true })
   })
 
   app.get('/api/requests', (_request, response) => {
-    const pending = ctx.store.pendingRequests()
+    const pending = ctx.jobLedger.pendingRequests()
     const items = pending.items.filter((item) => {
       if (typeof item.jobId !== 'string') return true
       try {
-        ctx.delivery.checkJobVisibility(readJob(ctx.store, item.jobId, true))
+        ctx.delivery.checkJobVisibility(ctx.jobLedger.readJob(item.jobId, true))
         return true
       } catch {
         return false

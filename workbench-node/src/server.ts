@@ -178,7 +178,6 @@ export async function startServer(
 
   const ctx: ServerContext = {
     buildVersion: build.version,
-    store,
     ...services,
     dshNotificationId,
     desktopFlushes,

@@ -262,9 +262,9 @@ export class ProgressPilot {
   private readonly localActor: string
 
   constructor(private readonly ctx: ServerContext, readonly enabled: boolean, generate?: PilotGenerator) {
-    this.team = new TeamDevice(ctx.store.directory)
-    this.generate = generate ?? pilotGenerator(ctx.store.directory)
-    this.localActor = fingerprint([ctx.store.databaseId, process.getuid?.() ?? process.env.USERNAME ?? 'local'])
+    this.team = new TeamDevice(ctx.dataDir)
+    this.generate = generate ?? pilotGenerator(ctx.dataDir)
+    this.localActor = fingerprint([ctx.databaseId, process.getuid?.() ?? process.env.USERNAME ?? 'local'])
   }
 
   scope(source: unknown, id: unknown): Scope {
@@ -279,7 +279,7 @@ export class ProgressPilot {
   }
 
   private async localRead(id: string, signal: AbortSignal, fresh = false) {
-    const revision = this.ctx.store.revision()
+    const revision = this.ctx.specGovernance.revision()
     const cached = this.reads.get(id)
     if (!fresh && cached && cached.revision === revision && performance.now() - cached.readAt < 750) return cached.value
     let shared = this.reading.get(id)
@@ -406,7 +406,7 @@ export class ProgressPilot {
   }
 
   private stored(key: string) {
-    return this.ctx.store.extensionById(recordKind, key) as Stored | null
+    return this.ctx.specGovernance.readOwnedRecord(recordKind, key) as Stored | null
   }
 
   private async original(scope: Scope, view: SessionView, signal: AbortSignal, basis: PilotBasis, actor: string) {
@@ -486,7 +486,7 @@ export class ProgressPilot {
       // The late result keeps its original basis. History and every subsequent read apply current permissions.
       signal.throwIfAborted()
       this.ctx.assertActive()
-      if (!this.stored(key)) this.ctx.store.saveExtension(recordKind, key, stored)
+      if (!this.stored(key)) this.ctx.specGovernance.writeOwnedRecord(recordKind, key, stored)
     } catch (cause) {
       // Full permission revocation discards silently without surfacing a stale failure banner.
       if (cause instanceof WorkbenchError && [403, 404].includes(cause.status)) {
@@ -532,7 +532,7 @@ export class ProgressPilot {
 
   async history(scope: Scope, view: SessionView, signal: AbortSignal) {
     const current = await this.project(scope, view, signal)
-    const records = (this.ctx.store.extensionRows(recordKind, '$.specId', scope.id) as Stored[])
+    const records = (this.ctx.specGovernance.listOwnedRecordsBySpecId(recordKind, scope.id) as Stored[])
       .filter(entry => entry.actor === current.actor && entry.source === scope.source)
       .sort((a, b) => b.result.createdAt.localeCompare(a.result.createdAt)).slice(0, 50)
     const read = this.originalReader(scope, view, signal, current.actor)

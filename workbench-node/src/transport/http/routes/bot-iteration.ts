@@ -499,8 +499,9 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
 
   app.post('/api/bots/handoffs/:id/stop', (request, response) => {
     const draftId = opaqueId.parse(request.params.id)
+    const actor = extractActor(request)
     const stalled = ctx.health.snapshot().status === 'stalled'
-    const out = ctx.handoff.stop(draftId, stalled)
+    const out = ctx.handoff.stop(draftId, stalled, { delegatedBy: actor.delegatedBy })
     response.json(out)
   })
 
@@ -508,6 +509,56 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
     const mandateId = opaqueId.parse(request.params.id)
     const actor = extractActor(request)
     const { mandate, cycle } = ctx.mandates.getMandate(mandateId)
+    if (actor.allowedProjectIds && !actor.allowedProjectIds.has(mandate.implement.projectId)) {
+      throw new WorkbenchError('FORBIDDEN', '无权访问该 Mandate 所属工程。', 403)
+    }
+    const { task } = ctx.delivery.getTaskRecord(mandate.deliveryId)
+    let effectiveDelegatedBy = actor.delegatedBy
+    let hasProjectReportPermission = actor.hasProjectReportPermission
+    let isDelegatedAssignee = false
+    if (task.teamBinding?.mode === 'teamBound') {
+      if (ctx.teamBridge.team.configured() && task.teamBinding.teamSpecId && task.teamBinding.roundId) {
+        try {
+          const detailRes = await ctx.teamBridge.team.detail(task.teamBinding.teamSpecId, task.teamBinding.roundId) as unknown as {
+            value: {
+              permissions: string[]
+              round?: { goal: { value: { steps: Array<{ id: string, assignee?: string }> } } } | null
+            }
+            accountId: string
+            delegatedBy?: string | null
+          }
+          const teamDelegatedBy = detailRes.delegatedBy ?? null
+          if (actor.delegatedBy && teamDelegatedBy && actor.delegatedBy !== teamDelegatedBy) {
+            throw new WorkbenchError('FORBIDDEN', '请求声明的委托人与当前团队凭证主体不一致，拒绝办理（403）。', 403)
+          }
+          effectiveDelegatedBy = actor.delegatedBy ?? teamDelegatedBy
+          hasProjectReportPermission = hasProjectReportPermission && detailRes.value.permissions.includes('report')
+          const step = detailRes.value.round?.goal.value.steps.find(s => s.id === task.teamBinding!.stepId)
+          const matchesAccount = !task.teamBinding.accountId || task.teamBinding.accountId === detailRes.accountId
+          const matchesAssignee = Boolean(
+            step && (!step.assignee || step.assignee === (teamDelegatedBy ?? detailRes.accountId)),
+          )
+          if (effectiveDelegatedBy) {
+            isDelegatedAssignee = matchesAccount && matchesAssignee
+          }
+        } catch (error) {
+          if (error instanceof WorkbenchError && (error.status === 401 || error.status === 403 || error.status === 404)) {
+            throw new WorkbenchError('FORBIDDEN', error.message || '当前团队账号无权为该 Mandate 生成交接摘要。', 403)
+          }
+          if (effectiveDelegatedBy) {
+            const headerAssignee = request.get('x-yss-delegated-assignee')
+            const headerAccountId = request.get('x-yss-account-id')
+            const matchesAccount = !headerAccountId || !task.teamBinding.accountId || task.teamBinding.accountId === headerAccountId
+            isDelegatedAssignee = matchesAccount && (headerAssignee === '1' || headerAssignee === 'true')
+          }
+        }
+      } else if (effectiveDelegatedBy) {
+        const headerAssignee = request.get('x-yss-delegated-assignee')
+        const headerAccountId = request.get('x-yss-account-id')
+        const matchesAccount = !headerAccountId || !task.teamBinding.accountId || task.teamBinding.accountId === headerAccountId
+        isDelegatedAssignee = matchesAccount && (headerAssignee === '1' || headerAssignee === 'true')
+      }
+    }
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
     const safeContextText = [
       `Spec: ${mandate.specId} (${mandate.specVersion})`,
@@ -523,7 +574,11 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
       title: `Mandate v${mandate.revisionNo} 干净续跑交接`,
       safeContextText,
       manualSections: body.sections as Record<string, unknown> | undefined,
-      actor: { delegatedBy: actor.delegatedBy },
+      actor: {
+        delegatedBy: effectiveDelegatedBy,
+        hasProjectReportPermission,
+        isDelegatedAssignee,
+      },
     })
     return { draft }
   }))
@@ -533,6 +588,7 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
     const actor = extractActor(request)
     const targetKind = request.query.targetKind === 'conversation'
       || request.query.targetKind === 'delivery'
+      || request.query.targetKind === 'mandate'
       || request.query.targetKind === 'cognitive_review'
       ? request.query.targetKind : undefined
     const targetId = typeof request.query.targetId === 'string' && request.query.targetId
@@ -550,6 +606,7 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
     const targetKind = body.targetKind === 'conversation'
       || body.targetKind === 'delivery'
+      || body.targetKind === 'mandate'
       || body.targetKind === 'cognitive_review'
       ? body.targetKind : null
     const targetId = typeof body.targetId === 'string' && body.targetId.trim() ? opaqueId.parse(body.targetId) : ''

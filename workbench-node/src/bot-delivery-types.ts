@@ -257,6 +257,20 @@ export interface StoredAttempt {
   projectFactsInvalidated?: boolean
   projectFactsInvalidatedReason?: string | null
   repoFactsSecurityState?: 'clean' | 'blocked_or_removed'
+  contextInjection?: {
+    sessionResumed: boolean
+    coldRebuildReason: string | null
+    deltaSummary: string[]
+    residentMemoryCount: number
+    dynamicMemoryCount: number
+    residentFactCount: number
+    dynamicFactCount: number
+    repoFactCount: number
+    recentWorkCount: number
+    skillIndexCount: number
+    topicHitReasons: string[]
+    hasHandoffSummary: boolean
+  }
   createdAt: string
 }
 

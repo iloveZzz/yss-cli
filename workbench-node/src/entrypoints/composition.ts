@@ -4,8 +4,20 @@ import { BotCognitiveReviewService } from '../bot-cognitive-review.js'
 import { BotContextSyncService } from '../bot-context-sync.js'
 import {
   BotConversationalSetupService,
+  BotDirectoryRepository,
+  BotMemoryRepository,
+  BotOverviewReadModel,
   createWatcherTargetCallbacks,
 } from '../contexts/bot-cognition/index.js'
+import {
+  DeliveryRepository,
+  MandateRepository,
+  QueueRepository,
+} from '../contexts/delivery-autonomy/index.js'
+import { OrphanGcService, SandboxLeaseRepository } from '../contexts/execution-sandbox/index.js'
+import { SpecGovernanceRepository } from '../contexts/spec-governance/index.js'
+import { TeamForgeRepository } from '../contexts/team-forge/index.js'
+import { JobLedgerRepository } from '../kernel/storage/job-ledger-repository.js'
 import { BotCoordinatorMandateService } from '../bot-coordinator-mandate.js'
 import { BotDeliveryService } from '../bot-delivery.js'
 import { BotEpisodicLogService } from '../bot-episodic-log.js'
@@ -318,7 +330,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
       }
     },
   )
-  bus.subscribeDomainEvent<{ kind: string, id: string }>(
+  bus.subscribeDomainEvent<{ kind: string, id: string, conversationIds?: string[] }>(
     DOMAIN_EVENT_TYPES.BOT_ENTITY_LIFECYCLE,
     (env) => {
       const evt = env.payload
@@ -333,6 +345,9 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
         if (evt.kind === 'channel_deleted') {
           episodicLog.deleteByFilter({ channelId: evt.id })
           handoff.deleteByOwner(evt.id)
+          if (evt.conversationIds?.length) {
+            memoryEvolution.cleanupByTarget({ conversationIds: evt.conversationIds })
+          }
         }
       } else {
         watchers.closeByTarget({ conversationId: evt.id, reason: evt.kind })
@@ -394,14 +409,39 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     })
   })
 
-  const overview = new BotOverviewService(
+  const jobLedger = new JobLedgerRepository(store)
+  const specGovernance = new SpecGovernanceRepository(store, workbench)
+  const deliveryRepo = new DeliveryRepository(store)
+  const mandateRepo = new MandateRepository(store)
+  const queueRepo = new QueueRepository(store)
+  const botDirectoryRepo = new BotDirectoryRepository(store)
+  const botMemoryRepo = new BotMemoryRepository(store)
+  const teamForgeRepo = new TeamForgeRepository(store, forgeReads)
+  const sandboxLeaseRepo = new SandboxLeaseRepository(store)
+  const orphanGc = new OrphanGcService(store.directory)
+
+  const overviewService = new BotOverviewService(
     store, bots, delivery, mandates, queue, triage, l1Drafts, coordinatorMandates,
     watchers, cognitiveReviews, memoryFacts, queuedNotes, verifiers,
   )
+  const overview = new BotOverviewReadModel(overviewService)
+  bus.onAny(() => { overview.invalidate() })
   const runActivity = new LocalRunActivities(workbench)
   const views = new WorkbenchViews()
 
   return {
+    dataDir: store.directory,
+    databaseId: store.databaseId,
+    jobLedger,
+    specGovernance,
+    deliveryRepo,
+    mandateRepo,
+    queueRepo,
+    botDirectoryRepo,
+    botMemoryRepo,
+    teamForgeRepo,
+    sandboxLeaseRepo,
+    orphanGc,
     workbench,
     specReads,
     wiki,

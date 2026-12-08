@@ -19,7 +19,7 @@ type Ticket = { until: number } & (
 )
 type View = { until: number } & (
   { kind: 'local', readOnly: false }
-  | { kind: 'dsh', bridge: string, readOnly: boolean, pending?: Handoff }
+  | { kind: 'dsh', bridge: string, specId: string | null, jobId: string | null, readOnly: boolean, pending?: Handoff }
 )
 
 export class WorkbenchViews {
@@ -70,15 +70,18 @@ export class WorkbenchViews {
       this.views.set(`Bearer ${token}`, { until, kind: 'local', readOnly: false })
       return { token, route: ticket.route }
     }
-    this.views.set(`Bearer ${token}`, { until, kind: 'dsh', bridge: ticket.bridge, readOnly: ticket.readOnly })
+    this.views.set(`Bearer ${token}`, { until, kind: 'dsh', bridge: ticket.bridge, specId: ticket.specId, jobId: ticket.jobId, readOnly: ticket.readOnly })
     return { token, specId: ticket.specId, jobId: ticket.jobId, readOnly: ticket.readOnly }
   }
 
-  describe(authorization: string | undefined): { kind: 'local' | 'dsh', readOnly: boolean } | undefined {
+  describe(authorization: string | undefined): { kind: 'local' | 'dsh', readOnly: boolean, specId?: string | null, jobId?: string | null } | undefined {
     this.expire()
     if (authorization === undefined) return undefined
     const view = this.views.get(authorization)
-    return view ? { kind: view.kind, readOnly: view.readOnly } : undefined
+    if (!view) return undefined
+    return view.kind === 'dsh'
+      ? { kind: view.kind, readOnly: view.readOnly, specId: view.specId, jobId: view.jobId }
+      : { kind: view.kind, readOnly: view.readOnly }
   }
 
   kind(authorization: string | undefined) {

@@ -15,6 +15,10 @@ import {
 } from './forge.js'
 import { verifyRepository } from './forge-reads.js'
 import { getDefaultAgentRuntimeRegistry } from './contexts/agent-runtime/index.js'
+import {
+  assertTriageBindingTransition,
+  assertTriageMrStatusTransition,
+} from './contexts/team-forge/index.js'
 import { digest, opaqueId, sha256, WorkbenchError } from './protocol.js'
 import { mergeRequestSources } from './repository-sources.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
@@ -1062,6 +1066,7 @@ export class MrTriageService {
 
         if (AUTH_REVOKED_CODES.has(code)) {
           // Auth revoked / permission lost -> stop polling immediately & redact remote excerpts (FR-06.2 / AC-11)!
+          assertTriageBindingTransition(binding.status, 'auth_revoked')
           this.clearBindingPoll(did)
           const revoked: StoredTriageBinding = {
             ...binding,
@@ -1107,6 +1112,7 @@ export class MrTriageService {
 
       // Account switch check: if previously bound under identity A and now authenticated as identity B -> auth_revoked!
       if (binding.lastIdentity && snapshot.identity !== binding.lastIdentity) {
+        assertTriageBindingTransition(binding.status, 'auth_revoked')
         this.clearBindingPoll(did)
         const revoked: StoredTriageBinding = {
           ...binding,
@@ -1266,6 +1272,8 @@ export class MrTriageService {
         }
       }
 
+      assertTriageBindingTransition(binding.status, 'active')
+      assertTriageMrStatusTransition(binding.lastMrStatus, snapshot.mrStatus)
       const nextBinding: StoredTriageBinding = {
         ...binding,
         status: 'active',

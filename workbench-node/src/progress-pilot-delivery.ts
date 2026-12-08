@@ -63,7 +63,7 @@ export function pilotDelivery(ctx: ServerContext, view: SessionView, localId: st
   const historicalCandidates = new Set(basis.candidate)
   let uncertain = false
   try {
-    const tasks = team ? ctx.store.extensionRows(DELIVERY_TASK_KIND).map(asDeliveryTask).flatMap(task =>
+    const tasks = team ? ctx.deliveryRepo.list(DELIVERY_TASK_KIND).map(asDeliveryTask).flatMap(task =>
       task && row(task.teamBinding).teamSpecId === basis.original ? [task.id] : [])
       : ctx.delivery.list(localId).map(summary => summary.id)
     for (const id of tasks) {

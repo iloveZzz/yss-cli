@@ -3,7 +3,11 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import type { BotContextSyncService } from './bot-context-sync.js'
 import { assertNoStructuredSecrets, fenceReferenceBlock } from './bot-memory-security.js'
-import { getDefaultAgentRuntimeRegistry } from './contexts/agent-runtime/index.js'
+import {
+  getDefaultAgentRuntimeRegistry,
+  normalizeActiveAgentHost,
+  type AgentHostKind,
+} from './contexts/agent-runtime/index.js'
 import { historicalJob, recordedJob, terminalJobStatus } from './history.js'
 import { opaqueId, WorkbenchError } from './protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
@@ -62,9 +66,145 @@ export const handoffSectionsSchema = z.object({
   nextSteps: z.string().trim().max(2500).default(''),
 })
 
+export interface PreferredZeroToolRuntime {
+  host: AgentHostKind
+  model: { provider: string, id: string } | null
+}
+
+function parseStoredZeroToolRuntime(raw: unknown): PreferredZeroToolRuntime | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const r = raw as ModelRow
+  const host = normalizeActiveAgentHost(r.host ?? r.runtimeHost)
+  if (!host) return null
+  const m = r.model && typeof r.model === 'object' && !Array.isArray(r.model)
+    ? (r.model as ModelRow)
+    : null
+  const model = m && typeof m.provider === 'string' && m.provider.trim() && typeof m.id === 'string' && m.id.trim()
+    ? { provider: m.provider.trim(), id: m.id.trim() }
+    : null
+  return { host, model }
+}
+
+/** Resolve the preferred isolated host & model configured on the target conversation, assistant, delivery, or mandate. */
+export function resolvePreferredZeroToolRuntime(
+  store: WorkbenchStore,
+  target: {
+    conversationId?: string | null
+    assistantId?: string | null
+    deliveryId?: string | null
+    mandateId?: string | null
+    projectId?: string | null
+  },
+): PreferredZeroToolRuntime | null {
+  const catalog = store.extensionById('botCatalog', 'main')
+  const assistants = Array.isArray(catalog?.assistants) ? (catalog.assistants as ModelRow[]) : []
+  const channels = Array.isArray(catalog?.channels) ? (catalog.channels as ModelRow[]) : []
+  const lookupAssistantRuntime = (id: unknown): PreferredZeroToolRuntime | null => {
+    if (typeof id !== 'string' || !id) return null
+    const bot = assistants.find(a => a.id === id)
+    if (!bot) return null
+    const settings = (bot.settings && typeof bot.settings === 'object' ? bot.settings : null) as ModelRow | null
+    return parseStoredZeroToolRuntime(settings?.runtime)
+  }
+
+  if (target.conversationId) {
+    const conv = store.extensionById('botConversation', target.conversationId)
+    const direct = parseStoredZeroToolRuntime(conv?.runtime)
+    if (direct) return direct
+    if (conv?.ownerId) {
+      const asstRt = lookupAssistantRuntime(conv.ownerId)
+      if (asstRt) return asstRt
+      const ch = channels.find(c => c.id === conv.ownerId)
+      const chSettings = (ch?.settings && typeof ch.settings === 'object' ? ch.settings : null) as ModelRow | null
+      const defRt = lookupAssistantRuntime(chSettings?.defaultAssistantId)
+      if (defRt) return defRt
+    }
+  }
+  if (target.mandateId) {
+    const mandate = store.extensionById('botDeliveryMandate', target.mandateId)
+    const implement = (mandate?.implement && typeof mandate.implement === 'object' ? mandate.implement : null) as ModelRow | null
+    const direct = parseStoredZeroToolRuntime(implement)
+    if (direct) return direct
+    const asstRt = lookupAssistantRuntime(implement?.assistantId)
+    if (asstRt) return asstRt
+  }
+  if (target.deliveryId) {
+    const task = store.extensionById('botDelivery', target.deliveryId)
+    const scopes = Array.isArray(task?.scopes) ? (task.scopes as ModelRow[]) : []
+    const latest = scopes.at(-1)
+    const implement = (latest?.implement && typeof latest.implement === 'object' ? latest.implement : null) as ModelRow | null
+    const asstRt = lookupAssistantRuntime(implement?.assistantId)
+    if (asstRt) return asstRt
+  }
+  if (target.assistantId) {
+    const asstRt = lookupAssistantRuntime(target.assistantId)
+    if (asstRt) return asstRt
+  }
+  if (target.projectId) {
+    for (const conv of store.extensionRows('botConversation')) {
+      if (conv.archived === true) continue
+      const checkout = conv.checkout && typeof conv.checkout === 'object' && !Array.isArray(conv.checkout)
+        ? (conv.checkout as ModelRow)
+        : null
+      if (checkout?.projectId !== target.projectId) continue
+      const convRt = parseStoredZeroToolRuntime(conv.runtime) ?? lookupAssistantRuntime(conv.ownerId)
+      if (convRt) return convRt
+    }
+  }
+  return null
+}
+
+/** Run an isolated zero-tool read-only model turn honoring preferred runtime/model configuration. */
+export async function runIsolatedZeroToolPrompt(params: {
+  dataDir: string
+  dirPrefix: string
+  prompt: string
+  signal: AbortSignal
+  preferredRuntime?: PreferredZeroToolRuntime | null
+  unavailableMessage?: string
+}): Promise<{ text: string, host: AgentHostKind }> {
+  const registry = getDefaultAgentRuntimeRegistry()
+  const pref = params.preferredRuntime ?? null
+  const resolved = await registry.resolveAvailableHost(params.dataDir, {
+    ...(pref ? { preferredHost: pref.host, selectedModel: pref.model } : {}),
+    preferredOrder: ['pi', 'dsh'],
+    requireIsolated: true,
+    signal: params.signal,
+  })
+  if (!resolved) {
+    throw new WorkbenchError(
+      'NOT_READY',
+      params.unavailableMessage ?? '当前本机无可用的 Pi 或 DeepSeek Harness 隔离只读运行时。',
+      503,
+    )
+  }
+
+  const runId = newId()
+  const privateCwd = join(params.dataDir, 'tmp', params.dirPrefix, runId)
+  mkdirSync(privateCwd, { recursive: true, mode: 0o700 })
+  try {
+    const model = resolved.host === pref?.host && pref.model
+      ? (resolved.model ?? pref.model)
+      : undefined
+    const res = await registry.runTurn(resolved.host, {
+      dataDir: params.dataDir,
+      runId,
+      privateCwd,
+      prompt: params.prompt,
+      ...(model ? { model } : {}),
+      readOnly: true,
+      signal: params.signal,
+    })
+    return { text: (res.text || '').trim(), host: resolved.host }
+  } finally {
+    try { rmSync(privateCwd, { recursive: true, force: true }) } catch {}
+  }
+}
+
 export type HandoffModelRunner = (params: {
   sourceTitle: string
   transcript: string
+  preferredRuntime?: PreferredZeroToolRuntime | null
   signal: AbortSignal
 }) => Promise<{ sections: HandoffSixSections, host: string | null }>
 
@@ -310,20 +450,9 @@ export class BotHandoffService {
   private async defaultModelRunner(params: {
     sourceTitle: string
     transcript: string
+    preferredRuntime?: PreferredZeroToolRuntime | null
     signal: AbortSignal
   }): Promise<{ sections: HandoffSixSections, host: string | null }> {
-    const registry = getDefaultAgentRuntimeRegistry()
-    const resolved = await registry.resolveAvailableHost(this.store.directory, {
-      preferredOrder: ['pi', 'dsh'],
-      requireIsolated: true,
-    })
-    if (!resolved) {
-      throw new WorkbenchError('NOT_READY', '当前本机无可用的 Pi 或 DeepSeek Harness 隔离只读运行时，无法生成结构化交接摘要。', 503)
-    }
-
-    const runId = newId()
-    const privateCwd = join(this.store.directory, 'tmp', 'handoff-summary', runId)
-    mkdirSync(privateCwd, { recursive: true, mode: 0o700 })
     const prompt = [
       '你是严格只读、零工具、零写盘的 YSS 上下文结构化交接摘要生成器。',
       '请把下方对话内容提炼为 6 栏结构化交接摘要，总字数严格控制在 8000 字以内，严禁抄录任何真实密钥/Token/私钥。',
@@ -335,34 +464,29 @@ export class BotHandoffService {
       '<<<HANDOFF_SOURCE_TRANSCRIPT_END>>>',
     ].join('\n\n')
 
-    try {
-      const res = await registry.runTurn(resolved.host, {
-        dataDir: this.store.directory,
-        runId,
-        privateCwd,
-        prompt,
-        readOnly: true,
-        signal: params.signal,
-      })
-      const raw = (res.text || '').trim()
-      const parsed = handoffSectionsSchema.safeParse(extractJsonObject(raw))
-      if (!parsed.success) {
-        return {
-          sections: {
-            goalAndStage: raw.slice(0, 2000) || `承接原会话「${params.sourceTitle}」的任务目标`,
-            confirmedDecisions: '',
-            filesAndState: '',
-            excludedAttempts: '',
-            pendingConstraints: '',
-            nextSteps: '请审阅并补充交接细节后开启新干净会话。',
-          },
-          host: resolved.host,
-        }
+    const { text: raw, host } = await runIsolatedZeroToolPrompt({
+      dataDir: this.store.directory,
+      dirPrefix: 'handoff-summary',
+      prompt,
+      signal: params.signal,
+      preferredRuntime: params.preferredRuntime,
+      unavailableMessage: '当前本机无可用的 Pi 或 DeepSeek Harness 隔离只读运行时，无法生成结构化交接摘要。',
+    })
+    const parsed = handoffSectionsSchema.safeParse(extractJsonObject(raw))
+    if (!parsed.success) {
+      return {
+        sections: {
+          goalAndStage: raw.slice(0, 2000) || `承接原会话「${params.sourceTitle}」的任务目标`,
+          confirmedDecisions: '',
+          filesAndState: '',
+          excludedAttempts: '',
+          pendingConstraints: '',
+          nextSteps: '请审阅并补充交接细节后开启新干净会话。',
+        },
+        host,
       }
-      return { sections: parsed.data, host: resolved.host }
-    } finally {
-      try { rmSync(privateCwd, { recursive: true, force: true }) } catch {}
     }
+    return { sections: parsed.data, host }
   }
 
   /** FR-03.2: Trigger zero-tool read-only structured 6-section handoff summary generation for an idle conversation. */
@@ -444,8 +568,9 @@ export class BotHandoffService {
     this.callbacks.onChanged?.()
 
     try {
+      const preferredRuntime = resolvePreferredZeroToolRuntime(this.store, { conversationId: cid, projectId })
       const runner = this.runnerOverride ?? (p => this.defaultModelRunner(p))
-      const result = await runner({ sourceTitle: title, transcript, signal: controller.signal })
+      const result = await runner({ sourceTitle: title, transcript, preferredRuntime, signal: controller.signal })
 
       // Re-check Category B invalidation that may have occurred while drafting!
       if (this.contextSync.isConversationInvalidated(cid) || !this.store.extensionById(BOT_HANDOFF_DRAFT_KIND, draftId)) {
@@ -762,8 +887,13 @@ export class BotHandoffService {
     const controller = new AbortController()
     this.activeControllers.set(draftId, controller)
     try {
+      const preferredRuntime = resolvePreferredZeroToolRuntime(this.store, {
+        mandateId: params.mandateId,
+        deliveryId: params.deliveryId,
+        projectId: params.projectId,
+      })
       const runner = this.runnerOverride ?? (p => this.defaultModelRunner(p))
-      const res = await runner({ sourceTitle: params.title, transcript: params.safeContextText, signal: controller.signal })
+      const res = await runner({ sourceTitle: params.title, transcript: params.safeContextText, preferredRuntime, signal: controller.signal })
       const rendered = renderHandoffMarkdown(res.sections).slice(0, MAX_HANDOFF_SUMMARY_CHARS)
       assertNoStructuredSecrets(`mandate-handoff:${params.mandateId}`, rendered)
       const finished: StoredHandoffDraft = {

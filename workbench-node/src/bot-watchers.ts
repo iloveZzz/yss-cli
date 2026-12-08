@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { BotL1DraftService } from './bot-l1-draft.js'
+import { assertWatcherTransition } from './contexts/bot-cognition/index.js'
 import { identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 
@@ -607,9 +608,7 @@ export class BotWatcherService {
 
   pause(id: string): StoredBotWatcher {
     const w = this.get(id)
-    if (w.status !== 'active' && w.status !== 'alerted') {
-      throw new WorkbenchError('CONFLICT', `当前状态（${w.status}）不可暂停。`, 409)
-    }
+    assertWatcherTransition(w.status, 'paused')
     this.clearTimer(w.id)
     const updated: StoredBotWatcher = {
       ...w,
@@ -632,6 +631,7 @@ export class BotWatcherService {
     if (w.status !== 'paused') {
       throw new WorkbenchError('CONFLICT', `仅 paused 状态允许恢复盯盘（当前：${w.status}）。`, 409)
     }
+    assertWatcherTransition(w.status, 'active')
     const nowMs = Date.now()
     const now = new Date(nowMs).toISOString()
     if (Date.parse(w.expiresAt) <= nowMs || w.checksUsed >= w.maxChecks) {

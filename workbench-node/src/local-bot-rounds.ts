@@ -610,7 +610,7 @@ export class BotRoundsService {
           ? this.memoryFacts.getInjectableFactsForProject(boundProjectId, trimmedPrompt)
           : { resident: [], topicRecalled: [], topicHitReasons: [] }
         for (const reason of projectFactBundle.topicHitReasons) {
-          topicHitReasons.push(`项目事实: ${reason}`)
+          topicHitReasons.push(`项目事实[${reason.topic}]: ${reason.hitReason}`)
         }
         const residentProjectFacts = projectFactBundle.resident.map(f => ({ topic: f.topic, text: f.text }))
         const dynamicProjectFacts = projectFactBundle.topicRecalled.map(f => ({ topic: f.topic, text: f.text }))
@@ -1066,6 +1066,7 @@ export class BotRoundsService {
     let finalError: { code: string, message: string } | null = null
     let resultPayload: ModelRow | null = null
     let questionDisconnected = false
+    let observedHostCompacted = false
     const readSkillsInTurn = new Set<string>(params.priorReadSkillIds)
 
     try {
@@ -1445,6 +1446,9 @@ export class BotRoundsService {
           this.onChanged?.()
         },
         onEvent: (kind, payload) => {
+          if (kind === 'hostCompacted' || kind === 'botHostCompacted') {
+            observedHostCompacted = true
+          }
           this.store.commitEffects({
             events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }],
           })
@@ -1458,12 +1462,13 @@ export class BotRoundsService {
         size: res.latestContextSize,
         model: res.model ?? params.model,
       })
-      if (res.hostCompacted) {
+      const turnCompacted = observedHostCompacted || Boolean(res.hostCompacted)
+      if (turnCompacted && !observedHostCompacted) {
         this.store.commitEffects({
           events: [
             {
               jobId,
-              kind: 'botHostCompacted',
+              kind: 'hostCompacted',
               payload: { host, notice: '检测到宿主发生压缩，下轮将自动冷重建并重注静态基线。' },
               createdAt: new Date().toISOString(),
             },
@@ -1483,7 +1488,7 @@ export class BotRoundsService {
         seenRepoFactsDigest: params.seenRepoFactsDigest,
         seenRepoFactsSecurityState: params.seenRepoFactsSecurityState,
         readSkillIds: [...readSkillsInTurn],
-        hostCompacted: Boolean(res.hostCompacted),
+        hostCompacted: turnCompacted,
         invalidatedNeedsFresh: liveSession?.invalidatedNeedsFresh === true,
         invalidatedReason: liveSession?.invalidatedReason ?? null,
         invalidatedAt: liveSession?.invalidatedAt ?? null,
@@ -1497,9 +1502,19 @@ export class BotRoundsService {
         stopReason: res.stopReason,
         model: res.model,
         contextUsage: usageSnapshot,
-        ...(res.hostCompacted ? { hostCompacted: true } : {}),
+        ...(turnCompacted ? { hostCompacted: true } : {}),
       }
     } catch (error) {
+      if (observedHostCompacted) {
+        const prevSess = this.store.extensionById(BOT_SESSION_KIND, convId)
+        this.store.saveExtension(BOT_SESSION_KIND, convId, {
+          ...(prevSess ?? {}),
+          host,
+          assistantId,
+          hostCompacted: true,
+          updatedAt: new Date().toISOString(),
+        } as ModelRow)
+      }
       const msg = error instanceof Error ? error.message : String(error)
       const isCancel = controller.signal.aborted || (error instanceof WorkbenchError && error.code === 'CANCELED')
       finalStatus = isCancel ? 'canceled' : 'failed'

@@ -171,6 +171,17 @@ export interface MandateEscalation {
   resolution: string | null
 }
 
+export interface MandateReadOnlyToolTrace {
+  at: string
+  tool: string
+  query?: string
+  target?: string
+  scope: string
+  hitCount: number
+  denied: boolean
+  reason?: string
+}
+
 export interface StoredMandateCycle {
   [key: string]: unknown
   mandateId: string
@@ -207,7 +218,10 @@ export interface StoredMandateCycle {
     filesWritten: string[]
     verifiersCalled: string[]
     queuedNotesConsumed?: Array<{ id: string, author: string, content: string, createdAt: string }>
+    topicHitReasons?: string[]
+    readOnlyToolCalls?: MandateReadOnlyToolTrace[]
   }>
+  autoReviewToolCalls?: MandateReadOnlyToolTrace[]
   escalations: MandateEscalation[]
   sessionId: string | null
   hostCompacted?: boolean
@@ -224,6 +238,7 @@ export interface SubTurnExecutionContext {
   sessionsDir: string
   sessionId: string | null
   signal: AbortSignal
+  onHostCompacted?: () => void
   onProcessSpawned: (info: { pid: number, pgid: number }) => void
   onProcessExited: (closed?: boolean) => void
 }
@@ -248,6 +263,7 @@ export interface AutoReviewExecutionContext {
     onReadProjectWiki: (input: { action: 'list' | 'search' | 'read', target?: 'project' | 'home', path?: string, query?: string }) => Promise<{ text: string, isError?: boolean }>
     onReadSkill: (input: { skillId: string }) => Promise<{ text: string, isError?: boolean }>
   } | null
+  onReadOnlyToolTrace?: (evt: MandateReadOnlyToolTrace) => void
 }
 
 export type MandateAutoReviewExecutor = (ctx: AutoReviewExecutionContext) => Promise<{ report: string }>
