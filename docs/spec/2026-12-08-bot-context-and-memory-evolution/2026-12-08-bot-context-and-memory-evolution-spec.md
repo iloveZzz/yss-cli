@@ -417,3 +417,21 @@ stateDiagram-v2
 | **CM-Q9** | Spec 归属位置与交付物形态 | 在 `yss-cli` 新建独立演进主 Spec（`docs/spec/2026-12-08-bot-context-and-memory-evolution/`），内嵌状态图、权限矩阵、精简交互映射与增量 GUI 验收矩阵 M9～M12，不另建独立高保真原型工程 | 另建独立高保真原型工程；或并入上轮已合入主干的 Spec | 全文、第 4.4 节、M9～M12 / AC-09 |
 | **CM-Q10** | 随仓工程事实文件的写保护边界（审查 P0-5 / 代码终审 P0-1） | 记忆/蒸馏/体检子系统与普通单聊/频道编辑轮一律禁写 `CONTEXT.md` 与 `docs/project-facts.md`（403）；仅当研发在 Spec 交付或 Mandate 隔离候选 worktree 中显式将二者列入 `writePaths`（走人工验收与 Git PR 审阅）时放行，未列明一律 403；`.yss/` 维持全目录禁写 | 包括 Mandate 显式 `writePaths` 在内的全部 Bot 轮均硬禁写 | FR-08.2 / AC-08 |
 | **CM-Q11** | 手工修改既有记忆正文的类别 A/B 判据（审查 P1-1） | 常规正文修订默认走类别 A（围栏 Delta `~修订` 保活会话），编辑弹窗提供显式勾选「含敏感撤回，立即断开旧原生会话」（勾选即走类别 B）；纯新增、专题/常驻/锁定切换恒走类别 A；删除、归档、LIFO Undo、暂停记忆恒走类别 B | 凡改动既有正文一律强制走类别 B 断开原生会话 | FR-02.3 / AC-02 |
+
+## 9. 2026-12-08 隔离 Electron GUI 与回环端到端实测结果（M9～M12）
+
+- **实测版本与环境**：落地提交 `dsh@2bccedd` · 实测基线 `dsh@c79decd`～`6a6a3bd` · macOS ARM64 · Electron `44.12.1` + Node.js `v24.22.2` · 隔离临时数据目录（`--data-dir` + `--user-data-dir`，日常工作台数据目录零触碰）+ 2 个隔离本地 Git 仓库夹具（`alpha-core` 含正常「密码/凭据/secret/.env」架构词 `CONTEXT.md`、`docs/project-facts.md`、`wiki/architecture.md` 与多级子目录；`beta-audit` 含第 124 行真实 RSA 私钥块 `CONTEXT.md` 与 136 行超预算 `docs/project-facts.md`）+ 真实回环 HTTP/SQLite/CDP 驱动与逐张截图人工核对。
+- **静态检查与 GUI 验收期发现并修复的 3 处界面缺陷**：
+  - `ui`：`pnpm --dir ui typecheck`（`vue-tsc --noEmit`）与 `pnpm --dir ui build` 通过；`workbench-node`：`tsc --noEmit` 与 `pnpm --dir workbench-node build` 通过（注：GUI 验收过程中发现的 3 处界面缺陷已同步修复并合入 `6a6a3bd`）：
+    1. `BotRoundCard.vue`：`props.job.bot.runtime.host` 缺少可选链防御，历史/异常轮次缺 `runtime` 时会抛 `TypeError`，已补齐 `props.job.bot?.runtime?.host ?? 'pi'` 防御；
+    2. `BotIterationWorkspace.vue`：随仓事实命中密钥或安全拦截时原直接裸显英文枚举 `blocked_secret` 且卡片正文误显示「仓库中尚未建立该随仓事实文件」，已修正为中文状态徽章（`敏感密钥已阻断` 等）并展示真实告警正文；
+    3. `BotSidebar.vue`：DSH 只读视图下原仍展示左栏顶部 `+` 新建下拉按钮，已改为 `v-if="!readOnly"` 完整隐藏。
+- **增量 GUI 验收矩阵实测结论（M9～M12 全部通过，Electron 主视图渲染进程 `console.error: 0` / `pageerror: 0`）**：
+  - **M9 · 断链收口与上下文瘦身/分类热同步**：验证 `Queued Note` 消费留痕；在真实 Electron 中打开续接轮 `BotTraceDialog`，核对并截屏确认「原生续接轮（静态基线已去重）」、常驻/动态记忆与项目事实计数、技能索引计数、`Delta 热同步` 与 `专题召回命中依据` 完整呈现；验证类别 B 敏感失效会话顶部红色封闭提示条、禁止引用失效前轮次（`saveDraft` 携带 `reference` 返回 `403`）、中断提问卡隐藏 `FR-13` 准备续办入口；核对助手设置页记忆编辑器内「敏感撤回（立即失效旧单聊上下文）」勾选框与「常驻注入」开关。
+  - **M10 · 上下文窗口精准预警、结构化交接与受控检索工具**：核对并截屏 92% 红色上下文预警条（`184,000 / 200,000 tokens`，单次最新占用口径）与 78% 黄色提醒条；在 6 栏结构化交接摘要卡片点击「确认并开启干净新会话」，实测生成新干净会话 `S2`，验证归档并永久删除源会话 `S1`（`saveConversation(archived: true)` → `deleteArchivedConversation(conversationVersion)`）成功放行；核对类别 B 失效会话的 `handoffStaleBlocked` 状态卡片（隐藏重新生成按钮，仅留「新建干净会话」）；核对 `BotTraceDialog` 内 `受控只读检索工具记录`（`search_history_and_memory` 命中 3、`read_project_wiki` 读 `wiki/architecture.md` 命中 1、跨仓读取 `../beta-audit/wiki/secret.md` 记 `已拒访：403`）；在迭代工作台「项目事实与全文检索」输入中文多词 `分布式锁 防雪崩`，实测 FTS5 命中 4 条（覆盖 `project_fact`、`episodic_log`、`conversation_round` Bot 回复正文）并呈现四维筛选器。
+  - **M11 · 48h 近况简报、`/learn` 蒸馏与记忆体检**：核对并截屏总览「待审记忆 / 项目事实提案（不计入主待办角标）」独立分组（含个人偏好与项目事实候选各 1 条，不叠加主待办角标）；核对并截屏助手设置页「记忆」完整治理面板（48h 近况自动注入开关、活跃 `46/64` 条不含已归档条目验证 `GAP-10`、`165/200` 行 / `14.1/24 KiB` 达 80% 温和预警、强约束锁定条目、流水与抑重计数）；核对并截屏「记忆体检提案」diff 卡片（`已豁免锁定 2 条`、`未锁定 44 条 · 本次最多净减 11 条`、`合并去重` 与 `归档退役`），在 Electron 内实测点击「应用勾选 (2 项)」（活跃 `46 → 44`、抑重 `1 → 4`）随后点击「LIFO 回滚 (Undo)」（活跃 `44 → 46`、抑重 `4 → 1` 整批精确还原并同步撤销抑重指纹）。
+  - **M12 · 双源项目共享事实、权限矩阵与容灾回归**：在「项目事实与全文检索」分别切换 `alpha-core` 与 `beta-audit` 截屏核对：① `alpha-core` 同时呈现「来源一：本机私有沉淀（含锁定/专题别名/待审候选与 Markdown 片段导出）」与「来源二：随仓 Git 共享（只读 · PR 评审维护，`10/120 行`，`CONTEXT.md` 正常含密码/凭据/secret/.env 词汇无误杀、`docs/project-facts.md` 正常加载）」；② `beta-audit` 精确呈现 `CONTEXT.md` 第 124 行 `private_key` 触发「敏感密钥已阻断」红徽章与告警条、以及 `docs/project-facts.md` 超 120 行预算告警（`已加载 120 行（剩余 16 行）`）；③ 签发真实 DSH 只读会话（`POST /api/dsh-view/grant { readOnly: true }`）在 Electron 窗口打开核对 `DSH 只读视图` 标识与隐藏写/新建入口，实测 Electron 与 DSH 双端 `attentionCount` 严格相等（`1 === 1`），DSH 只读调写接口（`/facts`、`/tidy-plans`、`/distill`）全返 `403`，`delegatedBy` 账号调个人体检/蒸馏/锁定均返 `403` 而授权项目只读导出放行 `200`。
+- **清理与未覆盖边界说明**：
+  - 全部临时驱动脚本、截图与隔离数据目录已于验收后清理，仓库工作树无残留测试套件或日常目录污染；
+  - DSH 只读视图加载主 App 壳层时，非 Bots 全局壳层接口 `/api/workbench/jobs` 与 `/api/node-session` 仍触发 2 次预期内 403（不影响 Bots 只读视图渲染）；
+  - 本轮未连接外部在线 LLM 模型实跑流式多轮对话与实时 `Watcher`/`Heartbeat` 外部 GitLab/GitHub 回调，未在正式 Apple 签名 DSH Desktop 宿主窗格内实机抽检，亦未执行本地提交推送或 DMG / DSH 插件重打包。
