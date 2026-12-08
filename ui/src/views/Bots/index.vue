@@ -3,7 +3,8 @@ import { vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { computed, nextTick, onScopeDispose, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useEventListener, useIntervalFn, useMediaQuery, useResizeObserver } from '@vueuse/core'
+import { useEventListener, useMediaQuery, useResizeObserver } from '@vueuse/core'
+import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { ArrowLeft, ArrowUp, AtSign, Bell, ChevronDown, ClipboardCheck, Folder, FolderInput, Gauge, GitBranch, History, LayoutGrid, LockKeyhole, MessageSquarePlus, PanelLeft, PencilLine, Plus, RotateCcw, Settings2, ShieldAlert, Sparkles, Square, Trash2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -257,7 +258,12 @@ watch([profileOwner, channelOwner], ([bot, channel]) => {
     preferenceDrafts[bot.id] = {}
   }
   if (channel && !channelDrafts[channel.id]) {
-    channelDrafts[channel.id] = { ...channel.settings, memberIds: [...channel.settings.memberIds], memberDuties: { ...channel.settings.memberDuties } }
+    channelDrafts[channel.id] = {
+      ...channel.settings,
+      recentWorkEnabled: channel.settings.recentWorkEnabled !== false,
+      memberIds: [...channel.settings.memberIds],
+      memberDuties: { ...channel.settings.memberDuties },
+    }
   }
 }, { immediate: true })
 watch([() => recipient.value?.id, () => recipient.value?.version, () => conv.value?.checkout?.projectId,
@@ -790,7 +796,7 @@ watch(expired, value => {
 onScopeDispose(clearOverviewRead)
 useEventListener(window, 'online', () => { void refreshOverview(); void state.refreshCatalog() })
 useEventListener(document, 'visibilitychange', () => { if (!document.hidden) void refreshOverview() })
-useIntervalFn(() => { void refreshOverview() }, 6000)
+useRealtimeTopic(['bots:overview', 'queue', 'directory'], () => { void refreshOverview() })
 
 async function dismissAttention(id: string) {
   try { await dismissBotAttention(id); await refreshOverview() }

@@ -1,5 +1,6 @@
 import { until } from '@vueuse/core'
 import { computed, onScopeDispose, shallowRef } from 'vue'
+import { getRealtimeClient } from '@/services/realtime-client'
 import { errorMessage } from '@/services/workbench'
 import { requestWorkbenchReadRefresh } from '@/services/workbench-read'
 import { useWorkbench } from './useWorkbench'
@@ -32,26 +33,30 @@ export function useWorkbenchVerification() {
       if (published >= minimumObservationId) return 'success'
       return undefined
     })
-    let statusTimer: ReturnType<typeof setInterval> | undefined
     let checkingStatus = false
+    let unsubscribeDirectory: (() => void) | undefined
     const statusController = new AbortController()
+    const recheckOnce = async () => {
+      if (checkingStatus || completion.value) return
+      checkingStatus = true
+      try {
+        const statusDeadline = withTimeout(statusController.signal, 5_000)
+        try {
+          await checkChanges(statusDeadline.signal, true)
+        } finally {
+          statusDeadline.dispose()
+        }
+      } finally {
+        checkingStatus = false
+      }
+    }
     try {
       if (!completion.value) {
-        // A connected stream can still deliver late. The status response is sequence-checked.
-        statusTimer = setInterval(async () => {
-          if (checkingStatus || completion.value) return
-          checkingStatus = true
-          try {
-            const statusDeadline = withTimeout(statusController.signal, 5_000)
-            try {
-              await checkChanges(statusDeadline.signal, true)
-            } finally {
-              statusDeadline.dispose()
-            }
-          } finally {
-            checkingStatus = false
-          }
-        }, 2_000)
+        // Driven by WS directory topic updates instead of periodic polling (FR-08 / AC-08).
+        unsubscribeDirectory = getRealtimeClient().subscribe('directory', () => {
+          void recheckOnce()
+        })
+        void recheckOnce()
         await until(completion).toBeTruthy()
       }
       if (completion.value === 'stopped') {
@@ -61,7 +66,7 @@ export function useWorkbenchVerification() {
       }
       if (completion.value === 'failed') throw new Error(sourceState.value?.verificationError || failureMessage)
     } finally {
-      clearInterval(statusTimer)
+      unsubscribeDirectory?.()
       statusController.abort()
       waitSignal.removeEventListener('abort', stop)
       waitDeadline.dispose()

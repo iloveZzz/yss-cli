@@ -21,6 +21,9 @@ import type {
   ProjectDocument
 } from './workbench-model'
 export const expired = shallowRef(false)
+export function currentSessionToken(): string {
+  return token
+}
 const desktopTokenKey = 'workbench.token'
 const dshTokenKey = 'workbench.dsh-view'
 const dshReadOnlyKey = 'workbench.dsh-readonly'

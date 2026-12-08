@@ -29,7 +29,7 @@ export const getBotModels = (host: ExecutableAgentHost, signal?: AbortSignal, re
   getPiModels(signal, host, refresh)
 export interface AssistantSettings { name: string; title: string; profile: BotProfile; instruction: string; runtime: BotRuntime; avatar?: BotAvatarChoice }
 export interface ChannelSettings { name: string; title: string; instruction: string; memberIds: string[]; defaultAssistantId: string
-  purpose: string; expectedDelivery: string; memberDuties: Record<string, string> }
+  purpose: string; expectedDelivery: string; memberDuties: Record<string, string>; recentWorkEnabled?: boolean }
 export interface Assistant { id: string; version: number; folderId: string | null; settings: AssistantSettings; archived: boolean }
 export interface Channel { id: string; folderId: string | null; currentId: string; settings: ChannelSettings; archived: boolean }
 export interface BotFolder { id: string; name: string; collapsed: boolean }
@@ -765,8 +765,10 @@ export const discardConversationHandoff = (handoffId: string) =>
   apiRequest<{ draft: BotHandoffDraft }>(`/api/bots/handoffs/${encodeURIComponent(handoffId)}/discard`, { body: {} })
 export const stopConversationHandoff = (handoffId: string) =>
   apiRequest<{ draft: BotHandoffDraft; stalledNotice: string | null }>(`/api/bots/handoffs/${encodeURIComponent(handoffId)}/stop`, { body: {} })
+export const generateMandateHandoff = (mandateId: string, body?: { sections?: Partial<BotHandoffSections> }) =>
+  apiRequest<{ draft: BotHandoffDraft }>(`/api/mandates/${encodeURIComponent(mandateId)}/handoff`, { body: body ?? {} })
 
-export const runMemoryDistill = (targetKind: 'conversation' | 'delivery' | 'cognitive_review', targetId: string) =>
+export const runMemoryDistill = (targetKind: 'conversation' | 'delivery' | 'mandate' | 'cognitive_review', targetId: string) =>
   apiRequest<{ run: BotDistillRunItem }>('/api/bots/distill', { body: { targetKind, targetId } })
 export const stopMemoryDistill = (runId: string) =>
   apiRequest<{ run: BotDistillRunItem; stalledNotice: string | null }>(`/api/bots/distill/${encodeURIComponent(runId)}/stop`, { body: {} })

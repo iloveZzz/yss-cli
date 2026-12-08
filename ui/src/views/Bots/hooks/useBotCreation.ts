@@ -7,7 +7,7 @@ const key = 'yss.bot.creation'
 const assistant = (): AssistantSettings => ({ name: '', title: '', instruction: '', profile: 'custom',
   runtime: { host: defaultBotHost, model: null } })
 const channel = (): ChannelSettings => ({ name: '', title: '', instruction: '', purpose: '', expectedDelivery: '',
-  memberDuties: {}, memberIds: [], defaultAssistantId: '' })
+  memberDuties: {}, memberIds: [], defaultAssistantId: '', recentWorkEnabled: true })
 interface SavedDrafts {
   assistant: AssistantSettings; channel: ChannelSettings; open?: CreationKind; nested: boolean
   sourceId?: string; receipt?: { id: string; kind: CreationKind }

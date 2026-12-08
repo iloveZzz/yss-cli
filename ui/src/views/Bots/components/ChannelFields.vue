@@ -152,6 +152,14 @@ function toggle(memberId: string, include: boolean) {
           <div><Label :for="id + '-purpose'">频道用途</Label><Input :id="id + '-purpose'" v-model="fields.purpose" maxlength="2000" /></div>
           <div><Label :for="id + '-delivery'">常用交付要求</Label><Textarea :id="id + '-delivery'" v-model="fields.expectedDelivery" rows="2" maxlength="16000" /></div>
           <div><Label :for="id + '-instruction'">频道指令</Label><Textarea :id="id + '-instruction'" v-model="fields.instruction" rows="3" maxlength="16000" /></div>
+          <div class="bot-inline-choice">
+            <Checkbox
+              :id="id + '-recent-work'"
+              :model-value="fields.recentWorkEnabled !== false"
+              @update:model-value="fields.recentWorkEnabled = $event === true"
+            />
+            <Label :for="id + '-recent-work'">启用本频道 48h 近期工作简报（仅注入本频道及绑定工程近况，严格隔离私聊）</Label>
+          </div>
         </CollapsibleContent>
       </Collapsible>
     </div>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { ArrowLeft, ArrowUp, PlusCircle, RotateCcw, Sparkles, Square, Trash2 } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -30,7 +31,6 @@ const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
-let pollTimer: ReturnType<typeof setInterval> | undefined
 
 const isRunning = computed(() =>
   view.value?.session.status === 'running' || view.value?.session.status === 'waitingInput',
@@ -53,13 +53,10 @@ async function load(syncDraft = false) {
 
 onMounted(() => {
   void load(true)
-  pollTimer = setInterval(() => {
-    if (isRunning.value) void load(false)
-  }, 2500)
 })
 
-onUnmounted(() => {
-  if (pollTimer) clearInterval(pollTimer)
+useRealtimeTopic('bots:setup', () => {
+  void load(false)
 })
 
 async function handleDraftBlur() {

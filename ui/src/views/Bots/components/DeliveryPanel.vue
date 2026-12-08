@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, useId, watch } from 'vue'
+import { computed, nextTick, onUnmounted, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import SingleSelect from '@/components/SingleSelect.vue'
@@ -355,18 +356,22 @@ watch(() => current.value?.evidence, rows => {
     backfillBasis.value = { ...emptyBasis }
   }
 })
-let timer = 0
-onMounted(() => { timer = window.setInterval(() => {
-  if (active.value && current.value?.rounds.some(row => row.job && !finishedJobs.includes(row.job.status))) {
-    if (!busy.value && !loading.value) void reload(true)
-    if (!busy.value && !roundRead && currentRound.value) void loadRound()
-  }
-}, 2500) })
+useRealtimeTopic(
+  () => {
+    const id = current.value?.id
+    return id && /^[0-9a-f]{32}$/.test(id) ? [`delivery:${id}`, 'queue'] : ['bots:overview', 'queue']
+  },
+  () => {
+    if (active.value && current.value?.rounds.some(row => row.job && !finishedJobs.includes(row.job.status))) {
+      if (!busy.value && !loading.value) void reload(true)
+      if (!busy.value && !roundRead && currentRound.value) void loadRound()
+    }
+  },
+)
 onUnmounted(() => {
   visit.abort()
   viewRead?.abort()
   roundRead?.abort()
-  window.clearInterval(timer)
 })
 
 async function operate(action: (signal: AbortSignal) => Promise<void>, refresh = true) {

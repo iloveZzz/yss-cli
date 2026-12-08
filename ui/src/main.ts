@@ -1,9 +1,12 @@
 import { createApp } from 'vue'
+import { createPinia } from 'pinia'
+import { PiniaColada, useQueryCache } from '@pinia/colada'
 import './styles/main.css'
 import './styles/glass.css'
 import { vScrollEdges } from './directives/scrollEdges'
 import { registerDesktopSpecNavigation } from '@/services/desktop-spec-navigation'
 import { registerDesktopFlush, restoreDesktopDrafts } from '@/services/desktop-storage'
+import { getRealtimeClient } from '@/services/realtime-client'
 import { connectWorkbenchView, restorePendingRequests } from '@/services/workbench'
 
 async function start() {
@@ -15,7 +18,17 @@ async function start() {
     restorePendingRequests()
     registerDesktopFlush()
     registerDesktopSpecNavigation(router)
-    createApp(App).use(router).directive('scroll-edges', vScrollEdges).mount('#app')
+    const pinia = createPinia()
+    const app = createApp(App)
+      .use(pinia)
+      .use(PiniaColada)
+      .use(router)
+      .directive('scroll-edges', vScrollEdges)
+    const queryCache = useQueryCache(pinia)
+    getRealtimeClient().setQueryCache({
+      invalidateQueries: filter => queryCache.invalidateQueries({ key: [...filter.key] as string[] }),
+    })
+    app.mount('#app')
   } catch {
     // No editable page was mounted, so a directory switch can safely detach it.
     registerDesktopFlush()

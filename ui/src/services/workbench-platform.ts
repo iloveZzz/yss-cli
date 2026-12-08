@@ -11,10 +11,10 @@ import {
   type QueryResult,
   type WorkQuery
 } from './workbench'
+import type { AgentHost, ExecutableAgentHost } from '@yss/protocol'
 import type { AgentContinuationSource, AgentProjectAccess, ReviewExcerpt } from './workbench-agent'
 
-export type ExecutableAgentHost = 'pi' | 'dsh'
-export type AgentHost = ExecutableAgentHost | 'grok'
+export type { AgentHost, ExecutableAgentHost }
 export const defaultAgentHost: ExecutableAgentHost = 'pi'
 export const executableAgentHosts: readonly ExecutableAgentHost[] = ['pi', 'dsh']
 export const isExecutableAgentHost = (host: unknown): host is ExecutableAgentHost => host === 'pi' || host === 'dsh'

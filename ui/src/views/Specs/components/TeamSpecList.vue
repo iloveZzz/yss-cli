@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
+import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { dateLabel, errorMessage } from '@/services/workbench'
@@ -17,7 +18,6 @@ const count = ref(0)
 const readAt = ref('')
 const freshness = ref('')
 const error = ref('')
-let timer: number | undefined
 let controller: AbortController | undefined
 
 async function read(restart = false) {
@@ -67,9 +67,11 @@ function toggle() {
 }
 onMounted(async () => {
   configured.value = (await teamConfig().catch(() => ({ configured: false }))).configured
-  if (configured.value) timer = window.setInterval(() => { if (!document.hidden) void read() }, 5000)
 })
-onUnmounted(() => { controller?.abort(); window.clearInterval(timer) })
+useRealtimeTopic(() => (configured.value ? 'team' : null), () => {
+  if (!document.hidden) void read()
+})
+onUnmounted(() => { controller?.abort() })
 </script>
 
 <template>

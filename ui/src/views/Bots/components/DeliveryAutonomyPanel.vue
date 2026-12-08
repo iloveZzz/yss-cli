@@ -1,11 +1,21 @@
 <script setup lang="ts">
 import { RouterLink, useRoute } from 'vue-router'
 import { computed, nextTick, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
+import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import SingleSelect from '@/components/SingleSelect.vue'
 import BotQueuedNotesBar from './BotQueuedNotesBar.vue'
 import { dateLabel, dshReadOnlyView, errorMessage } from '@/services/workbench'
+import {
+  generateMandateHandoff,
+  runMemoryDistill,
+  stopConversationHandoff,
+  stopMemoryDistill,
+  type BotDistillRunItem,
+  type BotHandoffDraft,
+  type BotHandoffSections,
+} from '@/services/workbench-bots'
 import {
   autonomyRequestId,
   bindDeliveryTriage,
@@ -54,12 +64,47 @@ const triage = shallowRef<DeliveryTriageView>()
 const activeDraft = shallowRef<StoredTriageDraft>()
 const draftDismissed = shallowRef(false)
 const seededSuspendForId = shallowRef('')
+const mandateHandoffDraft = shallowRef<BotHandoffDraft | null>(null)
+const handoffBusy = shallowRef(false)
+const cleanHandoffSections = reactive<BotHandoffSections>({
+  goalAndStage: '',
+  confirmedDecisions: '',
+  filesAndState: '',
+  excludedAttempts: '',
+  pendingConstraints: '',
+  nextSteps: '',
+})
+const distillBusy = shallowRef(false)
+const distillRun = shallowRef<BotDistillRunItem | null>(null)
+
+const handoffFieldDefs: Array<{ key: keyof BotHandoffSections; label: string; hint: string }> = [
+  { key: 'goalAndStage', label: '任务目标与当前阶段', hint: '明确交接终点与当前进展' },
+  { key: 'confirmedDecisions', label: '已确认的业务决策与口径', hint: '新修订须直接沿用的共识' },
+  { key: 'filesAndState', label: '涉及文件路径与当前状态', hint: '候选工作树、修改与验证现状' },
+  { key: 'excludedAttempts', label: '已尝试并排除的方案及原因', hint: '避免新修订重复踩坑' },
+  { key: 'pendingConstraints', label: '必须保留的未决约束与红线', hint: '路径白名单与验证境界' },
+  { key: 'nextSteps', label: '推荐的下一步动作', hint: '干净续跑首轮即可执行' },
+]
+
+function clearCleanHandoff() {
+  mandateHandoffDraft.value = null
+  for (const field of handoffFieldDefs) cleanHandoffSections[field.key] = ''
+}
+
+function renderCleanHandoffMarkdown(): string | null {
+  const parts = handoffFieldDefs
+    .map(def => {
+      const value = cleanHandoffSections[def.key].trim()
+      return value ? `# ${def.label}\n${value}` : ''
+    })
+    .filter(Boolean)
+  return parts.length > 0 ? parts.join('\n\n') : null
+}
 
 const busy = shallowRef(false)
 const error = shallowRef('')
 const notice = shallowRef('')
 let abortCtrl: AbortController | undefined
-let pollTimer: ReturnType<typeof setInterval> | undefined
 
 const mandateForm = reactive({
   readPathsText: '',
@@ -182,7 +227,9 @@ async function loadAll(quiet = false) {
   abortCtrl = ctrl
   if (!quiet) error.value = ''
   try {
-    const projectId = props.delivery.scope?.draft.implement.projectId
+    const projectId =
+      (props.delivery.scope?.draft as { implement?: { projectId?: string } } | undefined)?.implement?.projectId
+      ?? props.delivery.scope?.implement?.checkout?.projectId
     const [cap, list, tri, projVer] = await Promise.all([
       getVerifierCapability(false, ctrl.signal),
       listDeliveryMandates(props.delivery.id, ctrl.signal),
@@ -246,11 +293,77 @@ async function loadAll(quiet = false) {
 async function selectMandate(id: string) {
   selectedMandateId.value = id
   credentialDetail.value = undefined
+  distillRun.value = null
+  clearCleanHandoff()
   try {
     mandateDetail.value = await getMandateDetail(id)
     syncSuspendDefaults(mandateDetail.value)
   } catch (cause) {
     error.value = errorMessage(cause)
+  }
+}
+
+async function handleGenerateMandateHandoff() {
+  const detail = mandateDetail.value
+  if (!detail || handoffBusy.value || dshReadOnlyView.value) return
+  handoffBusy.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const res = await generateMandateHandoff(detail.mandate.id)
+    mandateHandoffDraft.value = res.draft
+    for (const field of handoffFieldDefs) {
+      cleanHandoffSections[field.key] = res.draft.sections[field.key] ?? ''
+    }
+    notice.value = '已生成 6 栏干净续跑交接摘要，可按需核对微调后签发续跑。'
+  } catch (cause) {
+    error.value = errorMessage(cause)
+  } finally {
+    handoffBusy.value = false
+  }
+}
+
+async function handleStopMandateHandoff() {
+  if (!mandateHandoffDraft.value || !handoffBusy.value) return
+  try {
+    const res = await stopConversationHandoff(mandateHandoffDraft.value.id)
+    mandateHandoffDraft.value = res.draft
+    notice.value = res.stalledNotice || '已停止本次 Mandate 交接摘要生成。'
+  } catch (cause) {
+    error.value = errorMessage(cause)
+  } finally {
+    handoffBusy.value = false
+  }
+}
+
+async function handleDistillMandate() {
+  const detail = mandateDetail.value
+  if (!detail || distillBusy.value || dshReadOnlyView.value) return
+  distillBusy.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const res = await runMemoryDistill('mandate', detail.mandate.id)
+    distillRun.value = res.run
+    notice.value = res.run.notice || `已完成 Mandate 项目事实蒸馏：生成 ${res.run.generatedCount} 条待确认候选（跳重 ${res.run.skippedDuplicateCount} / 过滤活体态 ${res.run.skippedLiveStateCount} / 拦截密钥 ${res.run.blockedSecretCount}）。`
+    emit('changed')
+  } catch (cause) {
+    error.value = errorMessage(cause)
+  } finally {
+    distillBusy.value = false
+  }
+}
+
+async function handleStopDistillMandate() {
+  if (!distillRun.value || !distillBusy.value) return
+  try {
+    const res = await stopMemoryDistill(distillRun.value.id)
+    distillRun.value = res.run
+    notice.value = res.stalledNotice || '已停止本次 Mandate 经验蒸馏任务。'
+  } catch (cause) {
+    error.value = errorMessage(cause)
+  } finally {
+    distillBusy.value = false
   }
 }
 
@@ -367,6 +480,9 @@ async function resolveSuspended(action: 'answer_question' | 'revise_and_resume' 
         ...(parsedSuspendTokens && Number.isFinite(parsedSuspendTokens) && parsedSuspendTokens > 0
           ? { maxTokens: Math.round(parsedSuspendTokens) }
           : {}),
+        ...(suspendForm.contextMode === 'clean' && renderCleanHandoffMarkdown()
+          ? { cleanHandoffSummary: renderCleanHandoffMarkdown() }
+          : {}),
         acknowledgeExternalModification: suspendForm.acknowledgeExternalModification,
       }
     } else {
@@ -376,6 +492,7 @@ async function resolveSuspended(action: 'answer_question' | 'revise_and_resume' 
     selectedMandateId.value = res.mandate.id
     mandateDetail.value = res
     seededSuspendForId.value = ''
+    clearCleanHandoff()
     suspendForm.answer = ''
     suspendForm.addReadPathsText = ''
     suspendForm.addWritePathsText = ''
@@ -499,27 +616,20 @@ watch(
   { immediate: true },
 )
 
-watch(
-  hasRunningMandate,
-  (running) => {
-    if (pollTimer) {
-      clearInterval(pollTimer)
-      pollTimer = undefined
-    }
-    if (running) {
-      pollTimer = setInterval(() => {
-        void loadAll(true).then(() => {
-          if (!hasRunningMandate.value) emit('changed')
-        })
-      }, 2500)
-    }
+useRealtimeTopic(
+  () => {
+    const id = props.delivery.id
+    return id && /^[0-9a-f]{32}$/.test(id) ? [`delivery:${id}`, 'queue'] : 'queue'
   },
-  { immediate: true },
+  () => {
+    void loadAll(true).then(() => {
+      if (!hasRunningMandate.value) emit('changed')
+    })
+  },
 )
 
 onUnmounted(() => {
   abortCtrl?.abort()
-  if (pollTimer) clearInterval(pollTimer)
 })
 </script>
 
@@ -613,6 +723,54 @@ onUnmounted(() => {
           >
             紧急停止并撤销 Mandate
           </Button>
+        </div>
+
+        <div
+          v-else-if="!dshReadOnlyView"
+          class="inline-actions"
+        >
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            :disabled="busy || distillBusy"
+            @click="handleDistillMandate"
+          >
+            {{ distillBusy ? '正在提炼经验…' : '提炼本次 Mandate 为项目事实候选 (/learn)' }}
+          </Button>
+          <Button
+            v-if="distillBusy && distillRun"
+            type="button"
+            variant="destructive"
+            size="sm"
+            @click="handleStopDistillMandate"
+          >
+            停止蒸馏
+          </Button>
+        </div>
+
+        <div
+          v-if="mandateDetail.cycle.subTurns.some(st => st.topicHitReasons?.length || st.readOnlyToolCalls?.length) || mandateDetail.cycle.autoReviewToolCalls?.length"
+          class="delivery-inset space-y-1 text-xs"
+        >
+          <h4>受控上下文召回与只读检索追踪</h4>
+          <template v-for="st in mandateDetail.cycle.subTurns" :key="'trace-' + st.roundNo">
+            <p v-if="st.topicHitReasons?.length" class="muted">
+              第 {{ st.roundNo }} 轮专题命中：{{ st.topicHitReasons.join('；') }}
+            </p>
+            <ul v-if="st.readOnlyToolCalls?.length" class="delivery-list">
+              <li v-for="(call, idx) in st.readOnlyToolCalls" :key="'tc-' + st.roundNo + '-' + idx">
+                第 {{ st.roundNo }} 轮 · <code>{{ call.tool }}</code>（{{ call.scope }}）· {{ call.query || call.target || '-' }} ·
+                {{ call.denied ? `已拒访：${call.reason || '403'}` : `命中 ${call.hitCount}` }}
+              </li>
+            </ul>
+          </template>
+          <ul v-if="mandateDetail.cycle.autoReviewToolCalls?.length" class="delivery-list">
+            <li v-for="(call, idx) in mandateDetail.cycle.autoReviewToolCalls" :key="'ar-tc-' + idx">
+              链式核对 · <code>{{ call.tool }}</code>（{{ call.scope }}）· {{ call.query || call.target || '-' }} ·
+              {{ call.denied ? `已拒访：${call.reason || '403'}` : `命中 ${call.hitCount}` }}
+            </li>
+          </ul>
         </div>
 
         <BotQueuedNotesBar
@@ -758,6 +916,36 @@ onUnmounted(() => {
               续跑上下文模式
               <SingleSelect v-model="suspendForm.contextMode" :options="contextModeOptions" />
             </label>
+            <div v-if="suspendForm.contextMode === 'clean'" class="delivery-inset space-y-2 text-xs">
+              <div class="delivery-heading">
+                <div>
+                  <h5>6 栏干净续跑交接摘要（FR-03.3 · 可选）</h5>
+                  <small>仅读取安全摘要与验证状态（不触碰受控原生大日志），人工核对并过密钥扫描后注入 v{{ mandateDetail.mandate.revisionNo + 1 }} 首轮。</small>
+                </div>
+                <div class="inline-actions">
+                  <Button type="button" size="sm" variant="outline" :disabled="busy || handoffBusy || dshReadOnlyView" @click="handleGenerateMandateHandoff">
+                    {{ handoffBusy ? '正在生成摘要…' : '生成 6 栏交接摘要' }}
+                  </Button>
+                  <Button v-if="handoffBusy && mandateHandoffDraft" type="button" size="sm" variant="destructive" @click="handleStopMandateHandoff">
+                    停止生成
+                  </Button>
+                  <Button v-if="mandateHandoffDraft || renderCleanHandoffMarkdown()" type="button" size="sm" variant="ghost" @click="clearCleanHandoff">
+                    清空交接摘要
+                  </Button>
+                </div>
+              </div>
+              <div class="grid gap-2 md:grid-cols-2">
+                <label v-for="def in handoffFieldDefs" :key="def.key" class="space-y-1">
+                  <span>{{ def.label }}</span>
+                  <textarea
+                    v-model="cleanHandoffSections[def.key]"
+                    rows="2"
+                    :placeholder="def.hint"
+                    class="w-full rounded border bg-background px-2 py-1 text-xs"
+                  />
+                </label>
+              </div>
+            </div>
             <div class="inline-actions">
               <Button type="submit" :disabled="busy">签发新修订 v{{ mandateDetail.mandate.revisionNo + 1 }} 续跑</Button>
               <Button type="button" variant="outline" :disabled="busy" @click="resolveSuspended('manual_handoff')">回归手工</Button>
@@ -819,7 +1007,7 @@ onUnmounted(() => {
           · 必验项 {{ delivery.scope.items.filter(i => i.mandatory).length }} / {{ delivery.scope.items.length }}
         </p>
         <p class="muted">
-          实现工程：{{ delivery.scope.implement.checkout.name }} · 基线 <code>{{ delivery.scope.implement.checkout.head.slice(0, 10) }}</code>
+          实现工程：{{ delivery.scope.implement.checkout.name }} · 基线 <code>{{ (delivery.scope.implement.checkout.head ?? '').slice(0, 10) }}</code>
           · 候选分支 <code>{{ delivery.candidate?.branch ?? '尚未创建' }}</code>
         </p>
         <ul v-if="selectedRequiredVerifiers.length || selectedOptionalVerifiers.length" class="delivery-list">

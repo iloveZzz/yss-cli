@@ -22,6 +22,7 @@ export interface PreferenceDraft {
     text: string
     topic: string
     aliases: string
+    pathPrefixes: string
     pinned: boolean
     candidate: boolean
     isEdit: boolean
@@ -127,6 +128,7 @@ function editMemory(row?: BotMemory) {
     text: row?.text ?? '',
     topic: row?.topic?.trim() || '默认',
     aliases: Array.isArray(row?.aliases) ? row!.aliases.join(', ') : '',
+    pathPrefixes: Array.isArray(row?.pathPrefixes) ? row!.pathPrefixes.join(', ') : '',
     pinned: row ? row.pinned !== false : !memoryBudget.value.exceeded,
     candidate: row?.state === 'candidate',
     isEdit: Boolean(row && row.state === 'saved'),
@@ -141,12 +143,14 @@ async function saveMemory() {
     return
   }
   const aliases = memory.aliases.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+  const pathPrefixes = memory.pathPrefixes.split(/[,，]/).map(s => s.trim()).filter(Boolean)
   const ok = await save({
     action: memory.candidate ? 'confirmMemory' : 'saveMemory',
     id: memory.id,
     text: memory.text,
     topic: memory.topic.trim() || '默认',
     aliases,
+    pathPrefixes,
     pinned: memory.pinned,
     ...(memory.isEdit && memory.sensitiveRetraction ? { sensitiveRetraction: true } : {}),
   })
@@ -347,6 +351,10 @@ async function saveSkills() {
                 <Label :for="uid + '-memory-aliases'">召回别名（逗号分隔，按需精确匹配）</Label>
                 <Input :id="uid + '-memory-aliases'" v-model="draft.memory.aliases" maxlength="200" placeholder="例如：sql, mybatis, 分页" />
               </div>
+            </div>
+            <div>
+              <Label :for="uid + '-memory-paths'">路径前缀（逗号分隔，命中工作区文件前缀时按需召回）</Label>
+              <Input :id="uid + '-memory-paths'" v-model="draft.memory.pathPrefixes" maxlength="240" placeholder="例如：workbench-node/src/, ui/src/views/Bots/" />
             </div>
             <div class="flex flex-wrap items-center gap-4">
               <div class="bot-inline-choice">

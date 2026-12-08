@@ -134,10 +134,10 @@ function focusHeading(event: Event) {
       </header>
       <div v-if="error" class="bot-notice" role="status">{{ error }} <Button size="sm" variant="ghost" @click="emit('retry')">重试读取</Button></div>
       <p v-if="!trace" class="p-5 muted" role="status">{{ error ? '等待重新读取本轮记录' : '正在读取本轮追踪…' }}</p>
-      <div v-else-if="!trace.steps.length" class="p-5 muted" role="status">{{ trace.terminal ? '暂无追踪记录' : '正在等待宿主记录调用' }}</div>
+      <div v-else-if="!trace.steps.length && !trace.contextInjection && !trace.hostCompacted && !trace.readOnlyToolCalls?.length" class="p-5 muted" role="status">{{ trace.terminal ? '暂无追踪记录' : '正在等待宿主记录调用' }}</div>
       <template v-else>
         <div class="bot-trace-stats-wrap">
-          <dl class="bot-trace-stats" :aria-label="cursor === undefined ? '本轮统计' : '截至回放位置的统计'">
+          <dl v-if="trace.steps.length" class="bot-trace-stats" :aria-label="cursor === undefined ? '本轮统计' : '截至回放位置的统计'">
             <div v-for="metric in stats" :key="metric.key" :data-stat="metric.key">
               <dt>{{ metric.name }}</dt><dd>{{ metric.value }}</dd>
             </div>
@@ -177,7 +177,7 @@ function focusHeading(event: Event) {
             </div>
           </div>
         </div>
-        <section class="bot-trace-list" aria-label="执行步骤与时间线">
+        <section v-if="trace.steps.length" class="bot-trace-list" aria-label="执行步骤与时间线">
           <div class="bot-trace-columns bot-trace-axis">
             <div class="flex items-center justify-between gap-2 px-3">
               <span>步骤</span><Button type="button" variant="ghost" size="sm" :aria-pressed="failedOnly" @click="failedOnly = !failedOnly; group = true">
@@ -211,7 +211,7 @@ function focusHeading(event: Event) {
           </ol>
           <p v-else-if="group" class="p-4 muted" role="status">{{ search || failedOnly ? '当前范围没有匹配的步骤。' : '此时点尚无步骤。' }}</p>
         </section>
-        <footer class="bot-trace-footer">
+        <footer v-if="trace.steps.length" class="bot-trace-footer">
           <div v-if="canReplay" class="bot-replay">
             <div class="flex items-center gap-1">
               <Button type="button" variant="outline" size="sm" @click="play"><Pause v-if="playback.isActive.value" /><Play v-else />{{ playback.isActive.value ? '暂停' : '回放' }}</Button>

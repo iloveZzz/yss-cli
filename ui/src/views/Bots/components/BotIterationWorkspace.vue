@@ -117,10 +117,14 @@ const newReviewPrompt = ref('')
 const selectedFactProject = ref('')
 const factsBundle = ref<ProjectFactsResponse | null>(null)
 const newFactTopic = ref('架构约束')
+const newFactAliases = ref('')
+const newFactPathPrefixes = ref('')
 const newFactText = ref('')
 const newFactPinned = ref(true)
 const editingFactId = ref<string | null>(null)
 const editingFactTopic = ref('')
+const editingFactAliases = ref('')
+const editingFactPathPrefixes = ref('')
 const editingFactText = ref('')
 const editingFactPinned = ref(true)
 const editingFactSensitive = ref(false)
@@ -358,21 +362,29 @@ async function handleStartCognitiveReview() {
 
 async function handleAddFact() {
   if (!selectedFactProject.value || !newFactText.value.trim()) return
+  const aliases = newFactAliases.value.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+  const pathPrefixes = newFactPathPrefixes.value.split(/[,，]/).map(s => s.trim()).filter(Boolean)
   await runAction(async () => {
     await upsertProjectFact(selectedFactProject.value, {
       expectedRevision: factsBundle.value?.doc.revision,
       topic: newFactTopic.value.trim() || '默认',
       text: newFactText.value.trim(),
+      ...(aliases.length ? { aliases } : {}),
+      ...(pathPrefixes.length ? { pathPrefixes } : {}),
       pinned: newFactPinned.value,
       state: 'saved',
     })
     newFactText.value = ''
+    newFactAliases.value = ''
+    newFactPathPrefixes.value = ''
   }, '已通过凭据扫描与预算检查，人工确认入库项目共享事实。')
 }
 
 function startEditFact(f: ProjectFactItem) {
   editingFactId.value = f.id
   editingFactTopic.value = f.topic
+  editingFactAliases.value = Array.isArray(f.aliases) ? f.aliases.join(', ') : ''
+  editingFactPathPrefixes.value = Array.isArray(f.pathPrefixes) ? f.pathPrefixes.join(', ') : ''
   editingFactText.value = f.text
   editingFactPinned.value = f.pinned
   editingFactSensitive.value = false
@@ -380,12 +392,16 @@ function startEditFact(f: ProjectFactItem) {
 
 async function handleSaveEditFact(f: ProjectFactItem) {
   if (!selectedFactProject.value || !editingFactText.value.trim()) return
+  const aliases = editingFactAliases.value.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+  const pathPrefixes = editingFactPathPrefixes.value.split(/[,，]/).map(s => s.trim()).filter(Boolean)
   await runAction(async () => {
     await upsertProjectFact(selectedFactProject.value, {
       expectedRevision: factsBundle.value?.doc.revision,
       id: f.id,
       topic: editingFactTopic.value.trim() || '默认',
       text: editingFactText.value.trim(),
+      aliases,
+      pathPrefixes,
       pinned: editingFactPinned.value,
       state: 'saved',
       ...(editingFactSensitive.value ? { sensitiveRetraction: true } : {}),
@@ -956,22 +972,28 @@ onMounted(() => { void loadTabData(activeTab.value) })
               </div>
             </Transition>
 
-            <div v-if="!readOnly" class="flex flex-wrap items-center gap-2 rounded-xl border border-border/75 bg-white/75 p-2.5">
-              <Input v-model="newFactTopic" class="w-32 bg-white" placeholder="专题标签" />
-              <Input v-model="newFactText" class="min-w-[220px] flex-1 bg-white" placeholder="输入经人工核对的项目客观约束或术语事实（严禁凭据/密钥）" />
-              <label class="inline-flex items-center gap-1.5 px-1 text-muted-foreground cursor-pointer select-none">
-                <input v-model="newFactPinned" type="checkbox" />
-                <span>常驻</span>
-              </label>
-              <Button
-                type="button"
-                size="sm"
-                class="bg-[#3e6ae1] text-white hover:bg-[#345cc9]"
-                :disabled="busy || !newFactText.trim()"
-                @click="handleAddFact"
-              >
-                人工确认入库
-              </Button>
+            <div v-if="!readOnly" class="space-y-2 rounded-xl border border-border/75 bg-white/75 p-2.5">
+              <div class="flex flex-wrap items-center gap-2">
+                <Input v-model="newFactTopic" class="w-32 bg-white" placeholder="专题标签" />
+                <Input v-model="newFactText" class="min-w-[220px] flex-1 bg-white" placeholder="输入经人工核对的项目客观约束或术语事实（严禁凭据/密钥）" />
+                <label class="inline-flex items-center gap-1.5 px-1 text-muted-foreground cursor-pointer select-none">
+                  <input v-model="newFactPinned" type="checkbox" />
+                  <span>常驻</span>
+                </label>
+                <Button
+                  type="button"
+                  size="sm"
+                  class="bg-[#3e6ae1] text-white hover:bg-[#345cc9]"
+                  :disabled="busy || !newFactText.trim()"
+                  @click="handleAddFact"
+                >
+                  人工确认入库
+                </Button>
+              </div>
+              <div class="grid gap-2 sm:grid-cols-2">
+                <Input v-model="newFactAliases" class="bg-white text-xs" placeholder="召回别名（可选，逗号分隔，例如：sql, flyway）" />
+                <Input v-model="newFactPathPrefixes" class="bg-white text-xs" placeholder="路径前缀（可选，逗号分隔，例如：src/domain/, migrations/）" />
+              </div>
             </div>
 
             <TransitionGroup name="bot-list-flow" tag="ul" class="space-y-2">
@@ -986,6 +1008,10 @@ onMounted(() => { void loadTabData(activeTab.value) })
                   <div class="flex flex-wrap gap-2">
                     <Input v-model="editingFactTopic" class="w-32 bg-white" placeholder="专题标签" />
                     <Input v-model="editingFactText" class="flex-1 bg-white" />
+                  </div>
+                  <div class="grid gap-2 sm:grid-cols-2">
+                    <Input v-model="editingFactAliases" class="bg-white text-xs" placeholder="召回别名（逗号分隔）" />
+                    <Input v-model="editingFactPathPrefixes" class="bg-white text-xs" placeholder="路径前缀（逗号分隔）" />
                   </div>
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="flex flex-wrap items-center gap-3">
@@ -1024,6 +1050,11 @@ onMounted(() => { void loadTabData(activeTab.value) })
                         </span>
                       </div>
                       <p class="text-[12.5px] leading-relaxed text-foreground break-words">{{ f.text }}</p>
+                      <p v-if="f.aliases?.length || f.pathPrefixes?.length" class="text-[11px] text-muted-foreground">
+                        <template v-if="f.aliases?.length">别名：{{ f.aliases.join('、') }}</template>
+                        <template v-if="f.aliases?.length && f.pathPrefixes?.length"> · </template>
+                        <template v-if="f.pathPrefixes?.length">路径前缀：<code>{{ f.pathPrefixes.join(', ') }}</code></template>
+                      </p>
                     </div>
                   </div>
                   <div v-if="!readOnly" class="flex shrink-0 flex-wrap items-center gap-1">

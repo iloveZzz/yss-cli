@@ -4,7 +4,7 @@ import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import { computed, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useIntervalFn } from '@vueuse/core'
+import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { Button } from '@/components/ui/button'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Separator } from '@/components/ui/separator'
@@ -324,9 +324,15 @@ watch(() => sourceState.value?.jobsVersion, (version, previous) => {
   liveListUpdate = jobsLoaded.value ? feedback.captureLive() : undefined
   void refresh(false)
 })
-useIntervalFn(() => {
-  if (!document.hidden) void refresh(false)
-}, 5000)
+useRealtimeTopic(
+  () => {
+    const id = jobId.value
+    return id && /^[0-9a-f]{32}$/.test(id) ? [`job:${id}`, 'queue'] : 'queue'
+  },
+  () => {
+    if (!document.hidden) void refresh(false)
+  },
+)
 onBeforeUnmount(() => {
   active = false
   refreshGeneration++

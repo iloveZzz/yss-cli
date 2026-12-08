@@ -1,96 +1,25 @@
+import type {
+  QueueItemStatus,
+  StoredProjectVerifiers,
+  StoredVerifierCredential,
+  StoredVerifierSpec,
+  VerifierCapabilityResult,
+  VerifierFilterSpec,
+  VerifierSpecInput,
+} from '@yss/protocol'
 import { apiRequest } from './workbench'
 
+export type {
+  QueueItemStatus,
+  StoredProjectVerifiers,
+  StoredVerifierCredential,
+  StoredVerifierSpec,
+  VerifierCapabilityResult,
+  VerifierFilterSpec,
+  VerifierSpecInput,
+}
+
 const post = { trackIntent: false as const, retryUncertain: false }
-
-export type VerifierFilterSpec =
-  | { mode: 'none' }
-  | {
-    mode: 'file'
-    prefixArgs?: string[]
-    separator?: '--' | 'none'
-    allowedDirs?: string[]
-    allowedExtensions?: string[]
-  }
-  | {
-    mode: 'pattern'
-    flag: string
-    maxLength?: number
-  }
-
-export interface VerifierSpecInput {
-  id: string
-  name: string
-  enabled?: boolean
-  command: string[]
-  filter?: VerifierFilterSpec
-  expectedArtifactPaths?: string[]
-  readOnlyCacheDirs?: string[]
-  extraEnv?: Record<string, string>
-  defaultTimeoutMs?: number
-}
-
-export interface StoredVerifierSpec extends Required<VerifierSpecInput> {
-  configDigest: string
-}
-
-export interface StoredProjectVerifiers {
-  projectId: string
-  version: number
-  updatedAt: string
-  items: StoredVerifierSpec[]
-}
-
-export interface VerifierCapabilityResult {
-  ready: boolean
-  platform: string
-  arch: string
-  missingCapabilities: string[]
-  reason: string | null
-  probedAt: string
-}
-
-export interface StoredVerifierCredential {
-  id: string
-  deliveryId: string | null
-  mandateId: string | null
-  mandateRevision: number | null
-  projectId: string
-  verifierId: string
-  verifierName: string
-  verifierConfigDigest: string
-  argv: string[]
-  filterTarget: string | null
-  worktreeDigestBefore: string
-  worktreeDigestAfter: string
-  startedAt: string
-  finishedAt: string
-  durationMs: number
-  exitCode: number | null
-  signal: string | null
-  status: 'passed' | 'failed' | 'timeout' | 'runner_error' | 'side_effect_blocked'
-  sideEffect: {
-    detected: boolean
-    violations: Array<{ path: string; kind: 'added' | 'modified' | 'removed' | 'mode_changed' }>
-    rollbackStatus: 'not_needed' | 'rolled_back' | 'rollback_failed'
-    rollbackError: string | null
-  }
-  artifactPathsObserved: string[]
-  logBlobSha256: string
-  logBytes: number
-  logTruncated: boolean
-  logExcerpt: string
-}
-
-export type QueueItemStatus =
-  | 'queued'
-  | 'running'
-  | 'paused'
-  | 'suspended'
-  | 'revoking'
-  | 'revoking_paused'
-  | 'manual_handoff'
-  | 'completed'
-  | 'terminated'
 
 export interface StoredQueueItem {
   id: string
@@ -231,7 +160,10 @@ export interface StoredMandateCycle {
     textExcerpt: string
     filesWritten: string[]
     verifiersCalled: string[]
+    topicHitReasons?: string[]
+    readOnlyToolCalls?: Array<{ at: string; tool: string; query?: string; target?: string; scope: string; hitCount: number; denied: boolean; reason?: string }>
   }>
+  autoReviewToolCalls?: Array<{ at: string; tool: string; query?: string; target?: string; scope: string; hitCount: number; denied: boolean; reason?: string }>
   escalations: Array<{
     id: string
     category: string

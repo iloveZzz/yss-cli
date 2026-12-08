@@ -1,4 +1,5 @@
 import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
+import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { ApiError, errorMessage, expired } from '@/services/workbench'
 import {
@@ -51,7 +52,6 @@ export function useProgressPilot(source: PilotSource, specId: string) {
   let historyController: AbortController | undefined
   let runController: AbortController | undefined
   let runTimer: ReturnType<typeof setTimeout> | undefined
-  let interval: ReturnType<typeof setInterval> | undefined
   let input: PilotInput | undefined
   let latestAttempt = ''
   let uncertain = false
@@ -291,7 +291,6 @@ export function useProgressPilot(source: PilotSource, specId: string) {
 
   onMounted(() => {
     void refresh()
-    interval = setInterval(recheck, 2400)
     document.addEventListener('visibilitychange', recheck)
     window.addEventListener('focus', recheck)
     const previous = sessionStorage.getItem(key)
@@ -301,6 +300,10 @@ export function useProgressPilot(source: PilotSource, specId: string) {
       void checkOriginal()
     }
   })
+  useRealtimeTopic(
+    () => (source === 'team' ? ['team', `spec:${specId}`] : `spec:${specId}`),
+    () => recheck(),
+  )
   watch(() => sourceState.value?.changeSequence ?? sourceState.value?.revision, () => {
     if (document.visibilityState === 'visible') void refresh()
   })
@@ -328,7 +331,6 @@ export function useProgressPilot(source: PilotSource, specId: string) {
   })
   onScopeDispose(() => {
     owner.abort()
-    clearInterval(interval)
     clearTimeout(runTimer)
     document.removeEventListener('visibilitychange', recheck)
     window.removeEventListener('focus', recheck)

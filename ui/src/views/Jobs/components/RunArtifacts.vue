@@ -2,7 +2,7 @@
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
-import { useIntervalFn } from '@vueuse/core'
+import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { Button } from '@/components/ui/button'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -58,9 +58,17 @@ watch(() => [props.runId, props.specId, props.jobId, props.running], () => {
   refreshing.value = false
   void refresh()
 }, { immediate: true })
-useIntervalFn(() => {
-  if (props.running && !loading.value && !document.hidden) void refresh()
-}, 5000)
+useRealtimeTopic(
+  () => {
+    if (!props.running) return null
+    return props.jobId && /^[0-9a-f]{32}$/.test(props.jobId)
+      ? [`job:${props.jobId}`, `spec:${props.specId}`]
+      : ['queue', `spec:${props.specId}`]
+  },
+  () => {
+    if (props.running && !loading.value && !document.hidden) void refresh()
+  },
+)
 function navigate(path: string, fragment = '') {
   resource.value = { path, fragment }
 }
