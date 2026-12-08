@@ -7,6 +7,11 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "strict": true,
     "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@yss/protocol": ["../../workbench-node/src/protocol/index.ts"],
+      "@yss/protocol/*": ["../../workbench-node/src/protocol/*.ts"]
+    },
     "types": ["node", "react"]
   },
   "include": ["src"]

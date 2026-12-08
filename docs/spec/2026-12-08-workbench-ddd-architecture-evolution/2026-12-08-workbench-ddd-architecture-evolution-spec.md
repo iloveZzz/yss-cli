@@ -1,6 +1,6 @@
 # YSS 工作台 DDD 模块化单体与全栈实时架构演进
 
-2026-12-08 · 业务与运行时架构规格（Q1–Q7 与本轮追加 Phase 3 收敛项已于 2026-12-08 经用户确认；Phase 0–2 与所选 4 项 Phase 3 演进已于本地 `dsh` 分支提交 `fc6f6fa`、`c79decd`、`6a6a3bd` 落地并完成全栈构建、架构门禁与 SQLite Schema v5 隔离实测回写；纯架构与运行时治理规格，不改变既有产品页面视觉与交互流程，无需独立 UI 原型）
+2026-12-08 · 业务与运行时架构规格（Q1–Q7 与本轮追加 Phase 3 收敛项已于 2026-12-08 经用户确认；Phase 0–2 与所选 4 项 Phase 3 演进已落地于本地 `dsh` 分支提交 `fc6f6fa`、`c79decd`、`6a6a3bd`，并于 2026-12-09 在 `dsh@b49159b` 工作树补齐 AC-08 / AC-09 / AC-10 / AC-11 全量端到端实测、修复 3 项实测检出缺陷并完成脱离 `desktop/` 的 macOS ARM64 Electron 重打包与冷启动闭环；纯架构与运行时治理规格，不改变既有产品页面视觉与交互流程，无需独立 UI 原型）
 
 <!-- yss-spec
 {
@@ -250,18 +250,39 @@ flowchart TB
 | DSH 工作台插件构建 | `node plugins/dsh-workbench/build.mjs` | **通过**（退出码 0，脱离旧 `desktop/` 目录独立构建） |
 | Rust 格式与全目标编译校验 | `cargo fmt --check`、`cargo check --locked --all-targets` | **通过**（格式一致，全目标 9.17s 零错误） |
 
-### AC-01～AC-12 对照与未覆盖边界说明
+### 2026-12-09 补验闭环实测与缺陷修复（基线 `dsh@b49159b` + 本轮修复工作树 · macOS ARM64）
 
-- **已通过静态门禁、构建、代码核验或隔离实测闭环**：
-  - `AC-01`（R1–R12 全开 177 文件 0 违例、`ROOT_LEGACY_ALLOWLIST` 收窄至 22，纯 Node.js 零 Rust 依赖）、`AC-04`（7 限界上下文、82 类单一写仓储与 R7/R8 全开 0 豁免）、`AC-05`（R9 `NO_DIRECT_AGENT_HOST` 0 违例）、`AC-06`（R12 `MEMORY_SOVEREIGNTY` 0 违例）、`AC-07`（Zod v4 统一与三端 typecheck/build 全通过）。
-  - `AC-02`、`AC-03`、`AC-09`（8 个纯状态机实装并删除冗余垫片、`UnitOfWork` 事务后派发 + Schema v5 持久化 Outbox 与回滚零泄漏实测、`views/Bots/` 三大 SFC 拆解与独立 Store/Composable 接线并通过 `vue-tsc`/`eslint`/`vite build`）。
-  - `AC-12` 说明：原 Phase 0–2 要求维持 Schema v3/v4 且不删 `desktop/`；因本轮在 Phase 0–2 完成后经用户显式授权追加执行 Phase 3 收敛项，当前基线已合法演进至 Schema v5 并移除零引用的旧 `desktop/` 目录，仍保持零 `pnpm-workspace.yaml` 与保留 `src/workbench/` 现役 Rust 依赖。
-- **尚未在 `6a6a3bd` 上重新执行专项端到端实测的范围（待按需补验）**：
-  - `AC-08` / `AC-11` 中的真实多窗口浏览器端到端回归（含连旧版 `realtime-topics-v1` 服务降级、DSH 只读越权订阅拒绝、`stalled` 503 态下草稿零丢失、Seatbelt 沙箱与团队 Q8 签收权实机联调）。
-  - `AC-10` 中的脱离 `desktop/` 后新一轮 Electron 桌面候选包重打包、菜单栏冷启动实测及随包 `yss workbench` CLI 子命令真机冒烟。
+本轮针对上轮留存的欠项 ①（`AC-08` / `AC-11`）与欠项 ②（`AC-10`）执行了隔离端到端实测，检出并修复 **3 处真实缺陷**，所有临时脚本与隔离数据目录均已清理：
 
-### 剩余遗留项与未执行动作
+#### 实测检出并修复的缺陷（3 项）
 
-- `workbench-node/src/` 根目录剩余 **22 个文件**（8 个核心入口/协议契约文件 + 14 个重度跨上下文历史文件，继续受 R3 `ROOT_FREEZE` 保护按需下沉）。
+1. **Electron 重打包隐式漏打原生锁模块（`workbench-node/electron-builder.yml`）**：`electron-builder` 默认 `directories.buildResources` 为 `build`，自动注入 `!build{,/**/*}` 过滤规则导致 `build/Release/workbench_lock.node` 未打入 `.app/Contents/Resources/app/`；已显式配置 `directories.buildResources: icons` 并重新打包核验通过。
+2. **容灾还原到既有空目录抛 `ERR_FS_EISDIR`（`workbench-node/src/kernel/storage/local-backup-maintenance.ts`）**：`executeRestoreArchive` 移除既有空目标目录时原调用 `rmSync(target, { recursive: false })`，在 Node 24 下对空目录恒抛 `ERR_FS_EISDIR`（HTTP 500）；已修正为 `rmdirSync(target)` 并实测还原重开通过。
+3. **前端实时客户端 `v1` 旧服回退流与无 token 竞态（`ui/src/services/realtime-client.ts`）**：`connect()` 在尚未写入 session token 时原会过早将 `negotiatedMode` 锁死为 `v1-fallback`，且单例 `getRealtimeClient()` 未接线 `/api/changes` NDJSON 回退流；已修正为无 token 早返回不锁态，并在 `v1-fallback` 下挂载 `/api/changes` 断线指数退避重连流驱动 `v2` 主题失效刷新（同时保留 `auth-gate.ts` / `views.ts` 对 DSH 只读 `/api/node-session` 的脱敏放行，使其正常协商 `realtime-topics-v2` 且零本机路径泄漏）。
+
+#### 补验实测矩阵与结果
+
+| 验收项 | 实测方式与隔离环境 | 实际结果 |
+| --- | --- | --- |
+| **AC-08 后端实时协议与 `stalled` 熔断** | 隔离 `startServer` + `ws` 客户端 + 可控 `AsyncIoHealthProbe` | **通过**：`/api/node-session` 声明 `v1`+`v2`；WS 首帧拒绝 `Bearer ` 前缀（`1008`）仅接受纯 64-hex token；`owner` 全量主题订阅与非法格式 `INVALID_INPUT`；DSH 只读白名单 `directory`/`spec:<A>`/`project:<A>` 放行、越权 `queue`/`bots:setup`/`bots:overview`/`team`/`spec:<B>`/`project:<B>`/`delivery` 均 `FORBIDDEN` 且不断连、载荷零 `dataDir`/`pid`/`runtimeHealth` 泄漏；6 次突发写折叠为 WS 1 帧与 `/api/changes` 1 帧；慢连接背压隔离不影响健康端；`stalled` 下常规写入与队列 `resume` 均 `503 SERVICE_STALLED`，只读与紧急止损（`setup-guide/stop`、`queue cancel/terminate`）放行，恢复需在途探针结束后经全新探针通过 |
+| **AC-08 7 窗口真实 Electron 端到端** | Electron `44.12.1` + 随包 Node `v24.22.2` 分进程 + 4 个 `v2` 窗口（总览/Spec/Bots/Jobs）+ 2 个模拟 `v1` 旧服窗口 + 1 个 DSH 只读窗口 | **通过**：4 窗口同步加载 `console.error: 0`、单窗口单一 WS、首帧纯 64-hex token；3.5s 静置期 4 窗口业务轮询请求 **0 次**；触发 Bots 变更后 Bots 精准刷新、Spec 详情 **0 次**冗余重拉 `/detail`；Bots 编辑器未保存草稿经 `503 SERVICE_STALLED` + 强制断开全部 WS 自动重连（`3 → 6`）+ 恢复后 WS 推送均 **零丢失**；模拟 `v1` 旧服（剥离 `realtime-topics-v2` 并对 `v2` 主题回 `INVALID_INPUT`）下发送 `v2` 主题 **0 次**、`INVALID_INPUT` **0 次**、`/api/changes` 回退流生效并驱动 Bots 自动刷新；DSH 只读窗口正常协商 `v2` 并订阅白名单 `spec:<id>` 零报错 |
+| **AC-09 `useBotDraftSync` 独立确定性验证** | `jiti` 脱离 SFC 直接运行 `useBotDraftSync` | **通过**：防抖保存与乐观回执、503 `SERVICE_STALLED` 草稿保留、脏态免疫 `syncFromServer` 覆盖、409 冲突检测与 3 路合并（`merge`）及洁态同步全部通过 |
+| **AC-11 五大历史护栏与 DSH 插件契约** | 隔离临时数据目录 + 真实 `startServer` + 真实 `startTeamServer` + 真实 legacy Rust v3 SQLite 夹具 + `plugins/dsh-workbench/build.mjs` | **通过**：① 单写者 OS 锁（二次打开 `LOCKED`）、Schema v5 `delete ↔ wal` 双向往返、自包含在线备份→预检→空目录还原重开通过；② `adopt` 拒绝含 `running` 作业与未带 `--carry-recovery-required` 的 `recoveryRequired` 作业，带参数接管 legacy v3 并保留 `recoveryRequired`，`resolve-recovery` 单事务处置与同 `requestId` 幂等回放通过；③ 五档身份边界验证通过，`team-serve` Q8 签收（`decision`）对 DSH 可办理与 `delegatedBy` 账号均返回 `403`，`stalled` 下 DSH 只读调用止损仍 `403`（零提权）；④ `ServiceLifetime` 严格 LIFO 清理与 `onTimeout` 落账通过；⑤ 原型 4 层隔离预览（独立回环端口、无 Cookie `401`、`/__open/<token>` `303` + `HttpOnly; SameSite=Strict`、`sandbox` + `frame-ancestors` CSP、穿越 `404`）、`/api/desktop-challenge` HMAC 校验、macOS ARM64 Seatbelt 探测（`ready: true`）与 `.yss` 保护通过；DSH 插件脱离 `desktop/` 独立构建通过且零运行时 `zod` 依赖 |
+| **AC-10 脱离 `desktop/` 重打包 macOS ARM64 Electron 候选与冷启动** | 无 `desktop/` 仓库快照，输出至隔离目录 `workbench-node/release/ddd-closure-2026-12-09/` | **通过**：<br>- DMG：`/Users/zhudaoming/Projects/yss-cli/workbench-node/release/ddd-closure-2026-12-09/YSS Workbench Candidate-0.1.0-arm64.dmg`（SHA-256：`4ba3ea077eb60650ae047c8000123bd43f282b3aca31063f9347c30909b58da4`），`hdiutil verify` **VALID**<br>- ZIP：`/Users/zhudaoming/Projects/yss-cli/workbench-node/release/ddd-closure-2026-12-09/YSS Workbench Candidate-0.1.0-arm64-mac.zip`（SHA-256：`fcaff567408766c75ffea746b3e1981e1356d8f603119880def0a2d2fd0c4e0c`），`ditto` 解压核验通过<br>- 版本 `0.1.0` / Bundle ID `com.ysstech.yss-workbench.electron-candidate` / `LSMinimumSystemVersion=13.5` / `codesign` 为未签名 `adhoc` 开发候选；`lipo -archs` 核对 Electron 主程序、随包 Node `v24.22.2`（SHA-256 `b6fb419f...a70e4a`）与 `workbench_lock.node` 均为 `arm64`；全部 13 项资源（含 `workbench-icon.png` 与 `workbench-menu-bar/*` 模板图标）字节一致；随包 Node 试跑 `serve`/`inspect` 通过<br>- **真实 `.app` 冷启动**：以隔离 `--data-dir --initialize-data-dir --user-data-dir` 冷启动 `yss-workbench.app`，自动拉起随包 Node 后端、`/api/desktop/overview` 返回 `200 healthy`、主 `BrowserWindow` 渲染「YSS · 个人 Spec 工作台」正常、`SIGTERM` 优雅退出码 `0` 且 OS 目录锁完整释放 |
+| **AC-10 Rust CLI 转发、WAL 停服校验、事务守卫与清理可观测** | `cargo build --locked --bin yss` + `YSS_WORKBENCH_NODE_ROOT` + 隔离 SQLite WAL / `OrphanGcService` | **通过**：`yss workbench` 5 项新转发子命令（`dsh-view`、`dsh-proposal`、`spec-review`、`spec-edit --dsh-session-id`、`spec-edit-resolve --dsh-session-id`）全部正确路由至 `workbench-node`（零 `NOT_IMPLEMENTED`），`yss workbench team` 10 个子命令继续由 Rust 原生承接；`/api/receipts/:id/ack` 单事务提交通过；`saveReceipt`/`acknowledgeRequest`/`appendHistory` 事务外调用均被 `db.isTransaction` 守卫阻断；WAL 正常停服 `ok: true, busy: 0`，存在外部只读事务占用时检出 `ok: false, busy: 1, log: 9, checkpointed: 0` 输出 `wal_checkpoint_blocked` 告警且仍关闭 DB 并释放 OS 目录锁；`OrphanGcService` 回收孤儿临时目录、保留活跃目录并将权限受阻删除记录进 `failures` 与 `recentFailures()` |
+| **全栈最终回归门禁** | `check:arch`、`workbench-node typecheck`、`ui typecheck/lint/build`、`plugins/dsh-workbench build`、`cargo fmt --check`、`cargo check --locked --all-targets` | **全部通过**（`check:arch` 177 files / 0 violations，`vue-tsc` 0 错，`eslint` 0 告警，`vite build` 1.57s，`cargo check` 3.99s） |
+
+### AC-01～AC-12 对照与闭环边界说明
+
+- **全部主验收项（AC-01～AC-12）已完成代码落地与端到端闭环验证**：
+  - `AC-01`、`AC-04`、`AC-05`、`AC-06`、`AC-07`：静态门禁 R1–R12 全开 177 文件 0 违例、7 限界上下文与 82 类单一写仓储、Agent 防腐层、认知记忆主权与 Zod v4 统一三端构建全部通过。
+  - `AC-02`、`AC-03`、`AC-09`：8 个纯状态机、`UnitOfWork` + Schema v5 持久化 Outbox、`views/Bots/` 拆解及 `useBotDraftSync` 独立确定性验证全部通过。
+  - `AC-08`、`AC-10`、`AC-11`：已于 2026-12-09 补齐 7 窗口 Electron 实测、`v1` 旧服降级、`stalled` 503 草稿零丢失、五大历史护栏（含 `team-serve` Q8 `delegatedBy` 与 legacy v3 `adopt`）、脱离 `desktop/` 的 macOS ARM64 Electron 重打包与 `.app` 冷启动、Rust CLI 5 项转发 + 原生 `team`、WAL 正常/受阻停服校验与 `OrphanGcService` 清理可观测性闭环。
+  - `AC-12` 说明：原 Phase 0–2 要求维持 Schema v3/v4 且不删 `desktop/`；因在 Phase 0–2 完成后经用户显式授权追加执行 Phase 3 收敛项，当前基线已合法演进至 Schema v5 并物理移除零引用旧 `desktop/` 目录，仍保持零 `pnpm-workspace.yaml` 与保留 `src/workbench/` 现役 Rust 依赖。
+
+### 按规划延后项与未执行动作
+
+- `workbench-node/src/` 根目录剩余 **22 个文件**（8 个核心入口/协议契约文件 + 14 个重度跨上下文历史文件，继续受 R3 `ROOT_FREEZE` 保护按规划延后下沉）。
 - `src/workbench/` 仍保留约 7.6 万行经由 `src/cli.rs` 旧回退分支可达的代码；后续若需彻底移除，须先将 `src/cli.rs` 对应回退分支改为转发至 `node_runtime`（同时继续保留 `team` / `engineering` / `node_runtime`）。
-- 尚未对 `dsh` 本地提交执行远程推送（`origin` / `yss`），亦未重新打包 Electron 桌面端或 Rust CLI 发行产物。
+- 第三 Agent 运行时适配器与 Shadow Git / MCP 出口按规划延后，留待后续独立立项。
+- 本轮 3 项修复与文档回写已完成本地 `git commit`；尚未执行远程推送（`origin` / `yss`），亦未执行 Apple Developer ID 正式签名/公证、Windows x64 候选构建或正式 Release 发布（需对应动作明确授权）。

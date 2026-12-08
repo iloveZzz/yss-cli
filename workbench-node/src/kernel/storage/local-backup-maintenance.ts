@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import {
-  chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync,
+  chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -567,7 +567,7 @@ export function executeRestoreArchive(store: WorkbenchStore, body: unknown): Mod
     opened.db.close()
     // Remove empty pre-existing target dir if present, then atomically rename staged dir into place
     try {
-      if (lstatSync(target).isDirectory()) rmSync(target, { recursive: false })
+      if (lstatSync(target).isDirectory()) rmdirSync(target)
     } catch (cause) {
       if (!missing(cause)) throw cause
     }

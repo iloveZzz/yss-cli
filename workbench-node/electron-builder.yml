@@ -3,6 +3,7 @@ productName: YSS Workbench Candidate
 executableName: yss-workbench
 directories:
   output: release
+  buildResources: icons
 asar: false
 npmRebuild: false
 files:

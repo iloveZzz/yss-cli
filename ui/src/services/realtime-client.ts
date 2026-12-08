@@ -305,6 +305,7 @@ export function createRealtimeTopicClient(deps: RealtimeClientDeps): RealtimeTop
     if (connecting) return connecting
     connecting = (async () => {
       try {
+        if (!deps.getToken()) return
         if (negotiatedMode === 'pending') {
           const caps = await deps.fetchCapabilities().catch(() => [] as string[])
           negotiatedMode = caps.includes(REALTIME_CAPABILITY_V2) ? 'v2' : 'v1-fallback'
@@ -408,6 +409,60 @@ export function getRealtimeClient(): RealtimeTopicClient {
         return Array.isArray(json.capabilities)
           ? json.capabilities.filter((c): c is string => typeof c === 'string')
           : []
+      },
+      fallbackPollChanges: (onSignal, signal) => {
+        let lastRevision: number | undefined
+        let delay = 500
+        const streamLoop = async () => {
+          while (!signal.aborted) {
+            const token = sessionStorage.getItem('workbench.token') ?? sessionStorage.getItem('workbench.dsh-view') ?? ''
+            if (!token) break
+            try {
+              const res = await fetch('/api/changes', {
+                headers: { Authorization: `Bearer ${token}` },
+                credentials: 'same-origin',
+                signal,
+              })
+              if (!res.ok || !res.body) throw new Error(`changes ${res.status}`)
+              delay = 500
+              const reader = res.body.getReader()
+              const decoder = new TextDecoder()
+              let pending = ''
+              while (!signal.aborted) {
+                const { done, value } = await reader.read()
+                if (done) break
+                pending += decoder.decode(value, { stream: true })
+                const lines = pending.split('\n')
+                pending = lines.pop() ?? ''
+                for (const line of lines) {
+                  const trimmed = line.trim()
+                  if (!trimmed) continue
+                  try {
+                    const state = JSON.parse(trimmed) as { revision?: unknown }
+                    const rev = typeof state.revision === 'number' ? state.revision : undefined
+                    if (rev !== undefined && rev !== lastRevision) {
+                      const shouldNotify = lastRevision !== undefined
+                      lastRevision = rev
+                      if (shouldNotify) onSignal(rev)
+                    }
+                  } catch {
+                    // Ignore malformed NDJSON chunk
+                  }
+                }
+              }
+            } catch {
+              if (signal.aborted) return
+            }
+            if (!signal.aborted) {
+              await new Promise<void>((resolve) => {
+                const t = setTimeout(resolve, delay)
+                signal.addEventListener('abort', () => { clearTimeout(t); resolve() }, { once: true })
+              })
+              delay = Math.min(delay * 2, 5000)
+            }
+          }
+        }
+        void streamLoop()
       },
     })
   }
