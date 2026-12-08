@@ -127,6 +127,7 @@ export interface PiPromptResult {
   model: { provider: string, id: string }
   thinkingLevel: string | null
   tokensUsed: number | null
+  outputTokens?: number | null
   stderrTail: string
 }
 
@@ -899,6 +900,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
 
     let emittedMessage = false
     let totalTokensUsed = 0
+    let outputTokens = 0
     const stateDone = await new Promise<Record<string, unknown>>((resolveState, rejectState) => {
       let stateSettled = false
       const promptId = 'p1'
@@ -1094,6 +1096,8 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
                   ? usage.totalTokens
                   : (Number(usage.input ?? 0) + Number(usage.output ?? 0) + Number(usage.cacheRead ?? 0) + Number(usage.cacheWrite ?? 0))
                 if (Number.isFinite(total) && total > 0) totalTokensUsed += Math.round(total)
+                const output = Number(usage.output ?? 0)
+                if (Number.isFinite(output) && output > 0) outputTokens += Math.round(output)
               }
               const stopReason = typeof msg.stopReason === 'string' ? msg.stopReason : 'stop'
               if (stopReason === 'error') {
@@ -1172,6 +1176,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       model,
       thinkingLevel: thinkingLevel ?? null,
       tokensUsed: totalTokensUsed > 0 ? totalTokensUsed : null,
+      outputTokens: outputTokens > 0 ? outputTokens : null,
       stderrTail: stderrRing.snapshot(),
     }
   } catch (error) {

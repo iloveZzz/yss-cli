@@ -27,6 +27,7 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/team/projects',
   '/team/specs',
   '/team/pending',
+  '/progress-pilot',
   '/bots/overview',
   '/l1-drafts',
   '/coordinator-mandates',
@@ -42,6 +43,7 @@ const DSH_READONLY_PATTERNS = [
   /^\/verifiers\/credentials\/[0-9a-f]{32}$/,
   /^\/bots\/deliveries\/[0-9a-f]{32}\/(mandates|triage)$/,
   /^\/bots\/deliveries\/[0-9a-f]{32}\/frozen\/[0-9a-f]{32}$/,
+  /^\/progress-pilot\/(local|team)\/[A-Za-z0-9_.:-]+(?:\/(?:history|open|requests\/[0-9a-f]{32}))?$/,
 ]
 
 /**
@@ -137,6 +139,8 @@ export function apiAuthGateMiddleware(ctx: ServerContext): RequestHandler {
       return next(new WorkbenchError('FORBIDDEN', '此操作须从工作台的本地桌面或浏览器入口办理。', 403))
     }
     if (readOnly && isDshReadOnlyAllowed(request.path)) return next()
+    // A pilot submission stores a personal analysis. It confers no business write or dispatch permission.
+    if (request.method === 'POST' && /^\/progress-pilot\/(local|team)\/[A-Za-z0-9_.:-]+\/requests$/.test(request.path)) return next()
     return next(new WorkbenchError('FORBIDDEN', '这个 DSH 候选会话仅供查阅。', 403))
   }
 }

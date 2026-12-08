@@ -16,7 +16,7 @@ const captureKey = (specId: string, adopted: string) => sha256(JSON.stringify([s
 function matchesRound(store: WorkbenchStore, specId: string, bindings: ModelRow[], round?: string) {
   if (round) return bindings.find(entry => object(entry.summary).round === round)
   const pointer = store.extensionById('currentLifecycleGoal', specId)
-  const goals = store.extensionRows('lifecycleGoal').filter(row => object(row.goal).specId === specId)
+  const goals = store.extensionRows('lifecycleGoal').filter(row => (row.specId ?? object(row.goal).specId) === specId)
   const goal = pointer ? goals.find(row => row.goalVersion === pointer.goalVersion)
     : goals.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0]
   if (!goal) return

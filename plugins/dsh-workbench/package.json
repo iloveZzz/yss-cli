@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-yss-workbench",
-  "version": "0.1.35",
+  "version": "0.1.36",
   "description": "Open the existing YSS workbench and its native session handoff in DSH Desktop",
   "icon": "./lib/icon.png",
   "type": "module",

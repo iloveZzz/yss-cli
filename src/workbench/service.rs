@@ -80,6 +80,27 @@ pub(crate) fn read_snapshot_scoped(
     cancel: &Cancellation,
 ) -> Result<Snapshot> {
     let (state, records) = super::store::read_state_with_records(data_dir, &record_kinds())?;
+    project_records(state, records, spec_id, cancel)
+}
+
+pub(crate) fn read_lifecycle(
+    data_dir: &Path,
+    spec_id: &str,
+    cancel: &Cancellation,
+) -> Result<LifecycleView> {
+    let snapshot = match super::store::read_node_projection(data_dir, &record_kinds())? {
+        Some((state, records)) => project_records(state, records, Some(spec_id), cancel)?,
+        None => read_snapshot_scoped(data_dir, Some(spec_id), cancel)?,
+    };
+    super::lifecycle::build_lifecycle(&snapshot, spec_id)
+}
+
+fn project_records(
+    state: WorkbenchState,
+    records: super::sqlite::ExtensionRecords,
+    spec_id: Option<&str>,
+    cancel: &Cancellation,
+) -> Result<Snapshot> {
     let materials = super::materials::Records::from_raw(&records)?;
     let mut progress = super::progress::ProgressRecords::from_raw(&records)?;
     if let Some(id) = spec_id {

@@ -1,6 +1,6 @@
 # 构建、发行包与安装
 
-当前源码为 Rust CLI `3.24.0`，构建固定 Template 5.24.0。新建 Backend 默认采用 YSS `4.0.0-SNAPSHOT`、Boot `4.1.2` 和 Java `17`，支持显式版本选择。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。yss 二进制包含 CLI、工作台界面和模板资源。macOS ARM64 和 Windows x64 的 Agent 作业使用本机 Pi 及其运行依赖，实际可用性由工作台探测。
+当前源码为 Rust CLI `3.24.0`，CI 构建固定 Template 开发提交（见下文）。新建 Backend 默认采用 YSS `4.0.0-SNAPSHOT`、Boot `4.1.2` 和 Java `17`，支持显式版本选择。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。yss 二进制包含 CLI、工作台界面和模板资源。macOS ARM64 和 Windows x64 的 Agent 作业使用本机 Pi 及其运行依赖，实际可用性由工作台探测。
 
 工作台存储使用 `rusqlite` 的 `bundled` 功能，构建时编译并链接随依赖提供的 SQLite C 源码。构建机需要对应目标平台的 C 编译/链接工具；用户运行时不需安装 SQLite 服务、命令行程序或动态库。依赖版本随 `Cargo.lock` 固定，不使用用户机器上的任意 SQLite 版本。
 
@@ -72,7 +72,7 @@ Windows 使用日志登记的候选、旧程序保留路径和发布步骤；当
 
 CI 镜像锁定 `rust:1.99.1-trixie@sha256:09027f873d45b8ecd1dc86f1fa13b7a62b875c961f017a0e331267b350430137`，摘要已从 registry 核验。保留固定 GitLab CA、`/api/v4/job` Job Token 身份核验；模板从 GitHub 固定公开仓库按完整提交读取；不向 CI 注入 PAT。
 
-GitHub 构建使用 Template `v5.24.0` 对应的提交 `dfce00212bfda4a46637218c4111c287e397d63d`。默认技能数为 Spec 22、Backend 45、Frontend 24。GitLab 默认使用同一提交，也可通过 `YSS_TEMPLATE_COMMIT` 覆盖。两者均核对实际检出提交。推送触发 CLI CI 前，先确认固定的远端模板仓可获取该提交。发行产物记录实际模板来源，`docs/template-release.json` 记录模板发行标签。
+GitHub 构建使用 Template 开发提交 `d97a8b99621ffe85952a8e96510c646410eb840c`。GitLab 默认使用同一提交，也可通过 `YSS_TEMPLATE_COMMIT` 覆盖。两者均核对实际检出提交。该提交位于正式版本 `v5.24.0` 之后，尚未作为新的 Template 版本发布；`docs/template-release.json` 仍记录最近的正式发行标签 `v5.24.0`。推送触发 CLI CI 前，先确认固定的远端模板仓可获取该提交。构建产物记录实际模板来源。
 
 CLI 的发行目标为 `aarch64-apple-darwin` 和 `x86_64-pc-windows-msvc`。GitHub Actions 的 Windows 工作流固定 Rust 1.99.1，从触发提交和固定模板提交构建，由内部打包器静态核对来源、架构和摘要。Windows 发行构建为指定 `--target` 的 Cargo build 设置 `RUSTFLAGS=-C target-feature=+crt-static`，静态链接 C 运行库。正式发行使用最终主分支提交的产物，统一提供两个归档的 SHA256SUMS。
 

@@ -161,7 +161,13 @@ fn validate_catalog(input: &CatalogInput) -> Result<()> {
         {
             return Err(invalid("平台目录有重复或非精确版本"));
         }
-        for value in [&p.web_starter, &p.aop_starter, &p.swagger_artifact] {
+        for value in [
+            &p.web_starter,
+            &p.aop_starter,
+            &p.swagger_artifact,
+            &p.validation_group,
+            &p.validation_artifact,
+        ] {
             if !coordinate(value) {
                 return Err(invalid("平台依赖坐标不合法"));
             }
@@ -640,6 +646,8 @@ pub(super) fn variables(
         ("web_starter", platform.web_starter.clone()),
         ("aop_starter", platform.aop_starter.clone()),
         ("swagger_artifact", platform.swagger_artifact.clone()),
+        ("validation_group", platform.validation_group.clone()),
+        ("validation_artifact", platform.validation_artifact.clone()),
         ("db_dependency", String::new()),
     ] {
         vars.insert(key.into(), value);

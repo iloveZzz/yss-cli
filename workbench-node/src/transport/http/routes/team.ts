@@ -32,6 +32,11 @@ export function registerTeamRoutes(app: Express, ctx: ServerContext) {
   const workbenchOnly = (auth: string | undefined) => {
     if (dsh(auth)) throw new WorkbenchError('FORBIDDEN', '请从规格详情的工作台入口办理此操作。', 403)
   }
+  const notifyTeamChange = async <T>(operation: Promise<T>) => {
+    const result = await operation
+    ctx.bus.emit('directory')
+    return result
+  }
   app.get('/api/team/config', (_req, res) => res.json({ configured: team.configured() }))
   app.get('/api/team/projects', read(() => team.projects()))
   app.get('/api/team/specs', read(req => {
@@ -73,7 +78,7 @@ export function registerTeamRoutes(app: Express, ctx: ServerContext) {
         }
       }
     }
-    return team.action({ ...input, sourceDigest: local.sourceDigest })
+    return notifyTeamChange(team.action({ ...input, sourceDigest: local.sourceDigest }))
   }))
   app.post('/api/team/locate', read(req => team.locate(locator.parse(req.body))))
   app.get('/api/team/pending', read(req => {
@@ -86,9 +91,11 @@ export function registerTeamRoutes(app: Express, ctx: ServerContext) {
     const { spec, action } = saveReportQuery.parse(req.body)
     return team.saveReport(spec, action)
   }))
-  app.post('/api/team/report/submit', read(req => {
+  app.post('/api/team/report/submit', read(async req => {
     const { spec, project, operation } = submitQuery.parse(req.body)
-    return team.submit(spec, project, operation)
+    const result = await team.submit(spec, project, operation)
+    if (result.state === 'accepted') ctx.bus.emit('directory')
+    return result
   }))
   app.post('/api/team/report/abandon', read(req => {
     const { spec, project, operation } = submitQuery.parse(req.body)
@@ -139,11 +146,11 @@ export function registerTeamRoutes(app: Express, ctx: ServerContext) {
   app.post('/api/team/actions', read(req => {
     const action = parseAction(req.body)
     if (action.kind !== 'bindWork') workbenchOnly(req.get('authorization'))
-    return team.action(action)
+    return notifyTeamChange(team.action(action))
   }))
   app.post('/api/team/legacy', read(req => {
     workbenchOnly(req.get('authorization'))
-    return team.legacy(req.body)
+    return notifyTeamChange(team.legacy(req.body))
   }))
 }
 
