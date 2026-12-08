@@ -15,6 +15,7 @@ const LOCAL_ADMIN_PATH = /^\/(backups|restore-preview|restore|storage\/maintain|
 
 const DSH_READONLY_EXACT_PATHS = new Set([
   '/snapshot',
+  '/node-session',
   '/workbench/catalog',
   '/workbench/overview',
   '/projects',

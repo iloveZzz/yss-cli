@@ -102,12 +102,26 @@ export function registerViewRoutes(app: Express, ctx: ServerContext): void {
     }),
   ))
 
-  app.get('/api/node-session', (_request, response) => {
-    const { token: _credential, ...info } = ctx.getSession()!
+  app.get('/api/node-session', (request, response) => {
+    const session = ctx.getSession()!
+    const view = ctx.sessionView(request.get('authorization'))
+    const capabilities = ctx.capabilities.capabilities()
+    const runtimeHealth = ctx.health.snapshot()
+    if (view?.kind === 'dsh' && view.readOnly) {
+      response.json({
+        protocolVersion: session.protocolVersion,
+        runtime: session.runtime,
+        version: session.version,
+        capabilities,
+        runtimeHealth,
+      })
+      return
+    }
+    const { token: _credential, ...info } = session
     response.json({
       ...info,
-      capabilities: ctx.capabilities.capabilities(),
-      runtimeHealth: ctx.health.snapshot(),
+      capabilities,
+      runtimeHealth,
     })
   })
 
