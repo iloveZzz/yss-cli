@@ -20,7 +20,7 @@ cargo run --locked --bin yss-bundle -- workbench-runtime --source-root /absolute
 YSS_WORKBENCH_NODE_ARCHIVE=/absolute/workbench-runtime.tar.gz cargo build --locked --release --bin yss --target aarch64-apple-darwin
 ```
 
-暂存目录包含已校验的 Node.js 24.14.1、许可证、Vue 产物、Node 服务、生产依赖和本机锁组件。装配布局见[离线 CLI 候选](desktop-build.md#离线-cli-候选)。Bundle 缺失时用户程序编译失败；内部 Bundle 工具可先独立构建。只分发 `yss`，不分发 `yss-bundle`。JSON 输出不混入进度日志，`version --json` 展示实际构建来源。
+暂存目录包含已校验的 Node.js 24.14.1、Vue 产物、Node 服务、生产依赖和本机锁组件。上游归档提供的许可声明可随运行时携带。装配布局见[离线 CLI 候选](desktop-build.md#离线-cli-候选)。Bundle 缺失时用户程序编译失败；内部 Bundle 工具可先独立构建。只分发 `yss`，不分发 `yss-bundle`。JSON 输出不混入进度日志，`version --json` 展示实际构建来源。
 
 ## 打包
 

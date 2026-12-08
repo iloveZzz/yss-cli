@@ -75,7 +75,12 @@ jobs:
           }
           $nodeDist = Join-Path $env:RUNNER_TEMP 'yss-node-dist'
           Expand-Archive -LiteralPath $nodeZip -DestinationPath $nodeDist
-          Copy-Item -LiteralPath (Join-Path $nodeDist "$nodeName/node.exe"), (Join-Path $nodeDist "$nodeName/LICENSE") -Destination $runtime
+          $nodeRoot = Join-Path $nodeDist $nodeName
+          Copy-Item -LiteralPath (Join-Path $nodeRoot 'node.exe') -Destination $runtime
+          $notice = Join-Path $nodeRoot 'LICENSE'
+          if (Test-Path -LiteralPath $notice -PathType Leaf) {
+            Copy-Item -LiteralPath $notice -Destination $runtime
+          }
           Copy-Item -LiteralPath 'workbench-node/package.json' -Destination $workbench
           Copy-Item -LiteralPath 'workbench-node/dist' -Destination $workbench -Recurse
           Copy-Item -LiteralPath 'workbench-node/build/Release/workbench_lock.node' -Destination $native
