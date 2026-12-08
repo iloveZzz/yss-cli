@@ -1,6 +1,7 @@
 import { apiRequest } from './workbench'
 import type { PilotFacts, PilotMode, PilotResult, PilotRoute, PilotRun, PilotSource } from '../../../workbench-node/src/protocol/progress-pilot'
 
+export * from '../../../workbench-node/src/protocol/progress-pilot-openui'
 export type * from '../../../workbench-node/src/protocol/progress-pilot'
 
 const api = '/api/progress-pilot'

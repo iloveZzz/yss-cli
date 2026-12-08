@@ -3,7 +3,7 @@ import { useWorkbench } from '@/hooks/useWorkbench'
 import { ApiError, errorMessage, expired } from '@/services/workbench'
 import {
   pilotRequestId, progressPilotApi, readPilotCapability,
-  type PilotFacts, type PilotInput, type PilotMode, type PilotPlan, type PilotResult, type PilotSource
+  type PilotFacts, type PilotInput, type PilotMode, type PilotModelMetrics, type PilotPlan, type PilotResult, type PilotSource
 } from '@/services/workbench-progress-pilot'
 
 export function useProgressPilotCapability() {
@@ -33,6 +33,8 @@ export function useProgressPilot(source: PilotSource, specId: string) {
   const current = shallowRef<PilotResult>()
   const preview = shallowRef<PilotPlan>()
   const recent = shallowRef<PilotResult[]>([])
+  const lastMetrics = shallowRef<PilotModelMetrics>()
+  const failureSeq = shallowRef(0)
   const error = shallowRef('')
   const runError = shallowRef('')
   const historyError = shallowRef('')
@@ -66,6 +68,7 @@ export function useProgressPilot(source: PilotSource, specId: string) {
     current.value = undefined
     recent.value = []
     preview.value = undefined
+    lastMetrics.value = undefined
   }
 
   async function refreshHistory() {
@@ -113,6 +116,7 @@ export function useProgressPilot(source: PilotSource, specId: string) {
         if (previous && next.state !== 'unknown') void api.run(previous.id, owner.signal).then(status => {
           if (owner.signal.aborted || current.value || facts.value?.basisKey !== next.basisKey || status.state !== 'complete') return
           current.value = status.result
+          if (status.result.model) lastMetrics.value = status.result.model
         }).catch(() => {})
       }
       facts.value = next
@@ -150,6 +154,13 @@ export function useProgressPilot(source: PilotSource, specId: string) {
     remember('')
   }
 
+  function cancelActive() {
+    runController?.abort()
+    latestAttempt = ''
+    finishRequest()
+    runError.value = ''
+  }
+
   async function readRun(id: string) {
     runController?.abort()
     const read = new AbortController()
@@ -167,12 +178,20 @@ export function useProgressPilot(source: PilotSource, specId: string) {
         return
       }
       finishRequest()
-      if (run.state === 'failed') runError.value = run.message
+      if (run.state === 'failed') {
+        if (run.model) lastMetrics.value = run.model
+        runError.value = run.message
+        failureSeq.value += 1
+      }
       if (run.state === 'complete') {
         await refresh()
         if (owner.signal.aborted || latestAttempt !== id) return
-        if (facts.value?.basisKey === run.result.basisKey) current.value = run.result
-        else runError.value = '研判已保存到原轮。当前依据已更新，可在个人历史回看。'
+        if (facts.value?.basisKey === run.result.basisKey) {
+          current.value = run.result
+          if (run.result.model) lastMetrics.value = run.result.model
+        } else {
+          runError.value = '研判已保存到原轮。当前依据已更新，可在个人历史回看。'
+        }
         if (historyOpen.value) void refreshHistory()
       }
     } catch (cause) {
@@ -197,16 +216,23 @@ export function useProgressPilot(source: PilotSource, specId: string) {
           runError.value = errorMessage(retry)
           if (denied(retry)) clearPrivate()
           void refresh()
+          failureSeq.value += 1
           return
         }
       }
       if (cause instanceof ApiError && [401, 403].includes(cause.status)) {
         finishRequest()
         clearPrivate()
-      } else if (cause instanceof ApiError && cause.status === 404) finishRequest()
-      else busy.value = false
+      } else if (cause instanceof ApiError && cause.status === 404) {
+        finishRequest()
+        // If Spec access was revoked mid-flight, recheck facts cleanly without flashing a stale error.
+        void refresh()
+      } else {
+        busy.value = false
+        failureSeq.value += 1
+      }
       runError.value = cause instanceof ApiError && cause.status === 404
-        ? '未找到已受理结果，可以提交新的研判。' : errorMessage(cause)
+        ? '' : errorMessage(cause)
     } finally {
       if (runController === read) runController = undefined
     }
@@ -247,6 +273,7 @@ export function useProgressPilot(source: PilotSource, specId: string) {
         runError.value = errorMessage(cause)
         if (denied(cause)) clearPrivate()
         void refresh()
+        failureSeq.value += 1
       } else {
         uncertain = true
         await readRun(request.id)
@@ -307,6 +334,10 @@ export function useProgressPilot(source: PilotSource, specId: string) {
     window.removeEventListener('focus', recheck)
   })
 
-  return { api, signal: owner.signal, facts, current, preview, recent, lastRead, error, runError, historyError, historyLoading,
-    pendingId, busy, loading, historyOpen, basisUpdated, oldRequest, refresh, refreshHistory, submit, checkOriginal, clearPrivate }
+  return {
+    api, signal: owner.signal, facts, current, preview, recent, lastMetrics, failureSeq,
+    lastRead, error, runError, historyError, historyLoading,
+    pendingId, busy, loading, historyOpen, basisUpdated, oldRequest,
+    refresh, refreshHistory, submit, checkOriginal, cancelActive, clearPrivate,
+  }
 }
