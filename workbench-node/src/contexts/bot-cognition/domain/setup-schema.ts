@@ -1,3 +1,4 @@
+import type { BotPermission } from '../../../protocol/contracts/bot-access.js'
 import { z } from 'zod'
 import { botAvatarColors, botAvatarShapes } from '../../../protocol/bot-avatar.js'
 import { identifier } from '../../../protocol.js'
@@ -188,7 +189,8 @@ export interface StoredBotConfigSnapshot {
     folderId: string | null
     settings: ModelRow
     options?: {
-      permission: 'readOnly' | 'requestEdit'
+      permission: BotPermission
+      projectBinding?: { enabled: boolean; projectId: string | null }
       includeGlobalSkills: boolean
       skills: Record<string, { fingerprint: string, enabled: boolean }>
       folders: Record<string, { mode: 'default' | 'selected' | 'blocked', directories: Record<string, unknown>, review: boolean }>

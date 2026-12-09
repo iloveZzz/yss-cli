@@ -93,21 +93,28 @@ function review(item: CompactWorkItem) {
           </TableHead>
           <TableCell class="item-progress">
             <template v-if="item.progress?.goalVersion">
+              <span v-if="item.progress.sourceKind === 'archive'" class="row-sub">历史归档</span>
+              <span v-else-if="item.progress.sourceKind === 'team'" class="row-sub">
+                {{ item.progress.teamFreshness === 'cached'
+                  ? `团队轮次（离线缓存${item.progress.teamReadAt ? ` · ${dateLabel(item.progress.teamReadAt)}` : ''}）`
+                  : '团队轮次' }}
+              </span>
               <StatusBadge :status="item.progress.status" />
               <span v-if="item.progress.primaryStage !== 'unmarked'" class="row-sub">{{ stages[item.progress.primaryStage] }}</span>
               <span class="row-sub">进展 {{ validityLabels[item.progress.validity] }}</span>
             </template>
-            <span v-else class="row-sub">
+            <span v-else class="row-sub" :title="item.verificationReason">
               {{ item.goalState === 'missing' || (!item.goalState && item.progress) ? '未设置本轮目标' : '待核实' }}
             </span>
           </TableCell>
           <TableCell class="item-content">
             <RouterLink
               :to="detail(item, { tab: 'content', category: 'ready', ...((item.needsReconfirmation || item.materialReview) ? { focus: 'materials' } : {}) })"
-              :class="item.needsReconfirmation || item.materialReview ? 'reconfirm-link' : 'content-state'"
+              :class="item.needsReconfirmation || item.materialReview || item.ledgerIssue ? 'reconfirm-link' : 'content-state'"
             >
               {{ item.needsReconfirmation ? '新版待确认' : item.materialReview
-                ? '材料待核实' : contentStatuses[item.contentStatus ?? 'unmarked'] }}
+                ? '材料待核实' : item.ledgerIssue
+                  ? '账本待核对' : contentStatuses[item.contentStatus ?? 'unmarked'] }}
             </RouterLink>
             <div v-if="pending.length" class="reminder-links">
               <RouterLink

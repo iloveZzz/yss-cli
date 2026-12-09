@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { botPermissionLabels } from '@/services/workbench-bots'
 import { ref, watch } from 'vue'
 import { AlertTriangle, History, RotateCcw } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -140,7 +141,7 @@ async function confirmRollback() {
             <strong>指令：</strong>{{ snap.snapshot.settings.instruction || '（空）' }}
           </p>
           <p v-if="snap.snapshot.options">
-            <strong>权限上限：</strong>{{ snap.snapshot.options.permission === 'readOnly' ? '仅只读' : '可申请本轮编辑' }}
+            <strong>权限上限：</strong>{{ botPermissionLabels[snap.snapshot.options.permission] }}
             · <strong>工程目录规则：</strong>{{ Object.keys(snap.snapshot.options.folders).length }} 项
           </p>
         </div>

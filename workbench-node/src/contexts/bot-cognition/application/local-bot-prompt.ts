@@ -1,3 +1,4 @@
+import type { BotPermission } from '../../../protocol/contracts/bot-access.js'
 import { z } from 'zod'
 import {
   compileMemoryContext,
@@ -5,6 +6,7 @@ import {
 } from './memory-context-compiler.js'
 import type { BotFolderScope } from '../infrastructure/local-bots-admin.js'
 import { identifier } from '../../../protocol.js'
+import { composerReferences } from '../../../protocol/contracts/bot-composer.js'
 import type { ModelRow } from '../../../store.js'
 
 export type { BotFolderScope }
@@ -27,6 +29,7 @@ export const sendSchema = z.object({
   version: z.int().nonnegative(),
   draftVersion: z.int().nonnegative(),
   grantId: identifier.nullable(),
+  composerReferences: composerReferences.optional(),
 }).strict()
 
 export const inputSchema = z.object({
@@ -189,12 +192,19 @@ export function composeBotPrompt(params: {
   resumedTurn?: boolean
   checkout: ModelRow | null
   edit: boolean
+  accessMode?: BotPermission
   folderScope: BotFolderScope | null
   referenceText: string | null
   expectedDelivery: string[]
   priorTurns: Array<{ assistantName: string, prompt: string, reply: string }>
 }): string {
-  return compileMemoryContext(params).prompt
+  const mode = params.accessMode === 'requestEdit'
+    ? '本轮访问权限为「先询问」。通过受控工具读取允许的文件，首个合法 write 或 edit 调用由工作台暂停并请求操作人确认。'
+    : params.accessMode === 'fullAccess'
+      ? '本轮访问权限为「完全访问」，在有效工作区范围内通过受控工具直接读写。'
+      : params.accessMode === 'readOnly' ? '本轮为只读，只使用允许的读取工具。' : ''
+  const prompt = compileMemoryContext(params).prompt
+  return mode && params.resumedTurn ? mode + '\n\n' + prompt : prompt
 }
 
 /**

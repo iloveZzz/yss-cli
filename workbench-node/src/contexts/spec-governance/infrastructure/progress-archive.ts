@@ -3,8 +3,7 @@ import { archiveCoverage, archiveReportValidity, inArchiveRound, mergeArchiveVal
 import { archiveReportProjects, compareArchiveRecords, readArchiveRecords, type ArchiveDecision, type ArchiveGoal, type ArchiveOverride,
   type ArchiveProgress, type ArchiveRecords, type ArchiveReport, type ArchiveStage, type ArchiveValidity } from './progress-archive-records.js'
 import { ArchivedObservations } from '../application/progress-observation.js'
-import { digest, sha256 } from '../../../protocol.js'
-import { lifecycleStages } from '../application/spec-reads.js'
+import { digest, lifecycleStages, sha256 } from '../../../protocol.js'
 import { getRoot, type Workbench } from './workbench.js'
 
 type SpecView = ReturnType<Workbench['specView']>
@@ -213,7 +212,11 @@ export async function readLocalArchive(workbench: Workbench, id: string, signal:
   const remote = store.extensionRows('issueLifecycleBinding', '$.specId', id).filter(item => item.localRound === roundId)
   const source = sourceForArchive(workbench, spec)
   if (source) {
-    const confirmed = spec.content.confirmations.some(item => item.artifactDigest === source.digest && item.scope === source.scope)
+    const confirmed = spec.content.confirmations.some(item =>
+      item.scope === source.scope && (
+        item.artifactDigest === source.digest ||
+        (source.normalizedDigest && (item.artifactDigest === source.normalizedDigest || item.normalizedDigest === source.normalizedDigest))
+      ))
     spec.content.status = confirmed ? 'confirmed' : 'ready'
     spec.content.scope = source.scope
     spec.content.blockers = []

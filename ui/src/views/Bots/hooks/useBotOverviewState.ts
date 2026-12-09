@@ -56,6 +56,7 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
   const triageOpen = shallowRef(false)
   let overviewRead: Promise<void> | undefined
   let overviewReader: AbortController | undefined
+  let disposed = false
 
   const overviewItems = computed<BotOverviewItem[]>(() => {
     const snapshot = overviewSnapshot.value
@@ -101,8 +102,8 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     return [...attention, ...rows.filter(row => row.section !== 'attention')]
   })
 
-  const overviewTotalAttention = computed(() => overviewSnapshot.value
-    ? overviewItems.value.filter(item => item.section === 'attention').length : null)
+  const attentionItems = computed(() => overviewItems.value.filter(item => item.section === 'attention'))
+  const overviewTotalAttention = computed(() => overviewSnapshot.value ? attentionItems.value.length : null)
   const interruptedAttention = computed(() => new Set(overviewItems.value.flatMap(row =>
     row.stateCode === 'interrupted' && row.target.kind === 'conversation' ? [row.target.jobId] : [])))
 
@@ -119,7 +120,7 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
 
   function refreshOverview(force = false): Promise<void> {
     if (overviewRead) return overviewRead
-    if (expired.value || (!force && document.visibilityState === 'hidden')) return Promise.resolve()
+    if (disposed || expired.value || (!force && document.visibilityState === 'hidden')) return Promise.resolve()
     const reader = new AbortController()
     const signal = AbortSignal.any([reader.signal, AbortSignal.timeout(5000)])
     overviewReader = reader
@@ -144,6 +145,12 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     return overviewRead
   }
 
+  async function refreshChangedOverview() {
+    // A read started before a successful write may still return the old count.
+    await overviewRead
+    await refreshOverview(true)
+  }
+
   async function focusOverview() {
     if (!isOverview.value) return
     const path = route.fullPath
@@ -161,6 +168,8 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     if (saved) {
       window.history.replaceState({ ...window.history.state, botOverview: undefined }, '')
       deps.overviewRef.value?.focusPosition(saved.section, saved.trigger, saved.scroll)
+    } else if (query === 'restart-watchers') {
+      deps.overviewRef.value?.focusPosition(undefined, 'bot-overview-restart-watchers')
     } else if (section) deps.overviewRef.value?.focusPosition(section)
   }
 
@@ -194,7 +203,10 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     }
   }
 
-  onScopeDispose(clearOverviewRead)
+  onScopeDispose(() => {
+    disposed = true
+    clearOverviewRead()
+  })
   useEventListener(window, 'online', () => { void refreshOverview(); void deps.refreshCatalog() })
   useEventListener(document, 'visibilitychange', () => { if (!document.hidden) void refreshOverview() })
   useRealtimeTopic(['bots:overview', 'queue', 'directory'], () => { void refreshOverview() })
@@ -208,11 +220,13 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     overviewFilters,
     triageOpen,
     overviewItems,
+    attentionItems,
     overviewTotalAttention,
     interruptedAttention,
     clearOverviewRead,
     resetOverviewFilters,
     refreshOverview,
+    refreshChangedOverview,
     focusOverview,
     goOverview,
     openOverviewTarget,

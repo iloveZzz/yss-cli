@@ -1,3 +1,5 @@
+import type { BotPermission } from '../../../workbench-node/src/protocol/contracts/bot-access'
+export { botPermissions, botPermissionLabels, limitBotPermission, type BotPermission } from '../../../workbench-node/src/protocol/contracts/bot-access'
 import type { BotAvatarChoice } from '../../../workbench-node/src/protocol/bot-avatar'
 export { botAvatarColors, botAvatarShapes, chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../workbench-node/src/protocol/bot-avatar'
 import { apiRequest } from './workbench'
@@ -34,13 +36,17 @@ export interface Assistant { id: string; version: number; folderId: string | nul
 export interface Channel { id: string; folderId: string | null; currentId: string; settings: ChannelSettings; archived: boolean }
 export interface BotFolder { id: string; name: string; collapsed: boolean }
 export interface BotProject { id: string; name: string; rootPath: string }
-export interface BotCheckout { projectId: string; name: string; path: string; branch: string | null; head: string; digest: string }
+export interface BotCheckout { projectId: string; name: string; path: string; branch: string | null; head: string; digest: string; identity?: string }
 export type BotReference =
   | { kind: 'user' | 'conclusion'; roundId: string }
   | { kind: 'message'; roundId: string; messageId: number }
+export type BotComposerReference =
+  | { kind: 'assistant'; id: string; name: string }
+  | { kind: 'skill'; id: string; name: string; fingerprint: string }
 export interface BotDraft {
   version: number; text: string; assistantId: string | null; needsRecipient: boolean
   reference?: BotReference | null; expectedDelivery?: string[]
+  composerReferences?: BotComposerReference[]
 }
 export interface BotDeliveryItem { label: string; state: 'delivered' | 'partial' | 'incomplete' | 'notRun' | 'unverified'; detail: string }
 export interface ConversationSummary { id: string; ownerId: string; title: string; archived: boolean; createdAt: string; version: number }
@@ -100,6 +106,8 @@ export interface BotHandoffDraft {
 }
 export interface BotConversation extends ConversationSummary {
   draft: BotDraft; runtime: BotRuntime | null; checkout: BotCheckout | null
+  permission?: BotPermission | null
+  unavailableProject?: { id: string; name: string; reason: string } | null
   grant: { id: string; assistantId: string } | null
   handoffSource?: BotHandoffSource | null
   handoffSummary?: string | null
@@ -109,7 +117,12 @@ export interface BotEffectiveSettings {
   memoryCount?: number; skills?: string[]; scope?: BotDirectoryScope
   channelPurpose?: string; memberDuty?: string
 }
-export type BotPermission = 'readOnly' | 'requestEdit'
+export interface BotProjectBinding { enabled: boolean; projectId: string | null }
+export const botPermissionDescriptions: Record<BotPermission, string> = {
+  readOnly: '读取允许的项目文件。',
+  requestEdit: '首次写入前询问，批准后按本轮确认范围修改。',
+  fullAccess: '直接读写工作区内允许的项目文件。',
+}
 export type BotFolderMode = 'default' | 'selected' | 'blocked'
 export interface BotDirectoryScope {
   mode: BotFolderMode; directories: Record<string, unknown>; unavailable: string[]; reason: string | null
@@ -122,9 +135,12 @@ export interface BotMemory {
 export interface BotSkillChoice { fingerprint: string; enabled: boolean }
 export interface BotSkill extends BotSkillChoice {
   id: string; name: string; description: string; source: string; available: boolean; reason: string | null
+  projectId?: string | null
+  manualOnly?: boolean
 }
 export interface BotOptions {
   revision: number; memoryEnabled: boolean; recentWorkEnabled?: boolean; memories: BotMemory[]; permission: BotPermission; includeGlobalSkills?: boolean
+  projectBinding?: BotProjectBinding
   skills: Record<string, BotSkillChoice>
   folders: Record<string, { mode: BotFolderMode; directories: Record<string, unknown>; review: boolean }>
 }
@@ -136,6 +152,7 @@ export interface BotMemoryJournalItem {
 }
 export interface BotConfiguration {
   options: BotOptions; scope: BotDirectoryScope; directories: string[]; skills: BotSkill[]
+  composerSkills?: BotSkill[]
   memoryBudget?: BotMemoryBudget; memoryJournal?: BotMemoryJournalItem[]
   activeMemoryCount?: number; maxMemoryEntries?: number; suppressionCount?: number
 }
@@ -149,13 +166,22 @@ export type BotOptionsChange =
   | { action: 'undoMemory' }
   | { action: 'forgetMemory'; id: string }
   | { action: 'permission'; permission: BotPermission }
+  | ({ action: 'projectBinding' } & BotProjectBinding)
   | { action: 'folders'; projectId: string; mode: BotFolderMode; directories: string[] }
   | { action: 'skills'; choices: Record<string, BotSkillChoice> }
   | { action: 'includeGlobalSkills'; enabled: boolean }
+export interface BotWriteApproval {
+  id: string; project: string; checkoutPath: string; branch: string | null; head: string
+  path: string; action: 'write' | 'edit'; directories: string[]
+  status: 'pending' | 'checking' | 'approved' | 'denied' | 'invalidated'
+  message?: string
+}
 export interface BotRound extends JobRecord {
   bot: { conversationId: string; assistantId: string; assistantName: string; assistantProfile: BotProfile
     prompt: string; draftVersion: number; grantId: string | null; runtime: BotRuntime; checkout: BotCheckout | null; edit: boolean
-    effectiveSettings?: BotEffectiveSettings; reference?: BotReference; expectedDelivery?: string[] }
+    accessMode?: BotPermission; writeApproval?: BotWriteApproval
+    effectiveSettings?: BotEffectiveSettings; reference?: BotReference; expectedDelivery?: string[]
+    composerReferences?: (BotComposerReference & { source?: string })[] }
 }
 export interface BotCatalog {
   capabilities?: { deleteArchivedConversation?: boolean; deleteArchivedChannel?: boolean }
@@ -236,6 +262,7 @@ export interface BotEvidence {
 }
 export interface BotSend {
   requestId: string; prompt: string; assistantId: string; version: number; draftVersion: number; grantId: string | null
+  composerReferences?: BotComposerReference[]
 }
 type BotReceipt = { state: 'accepted'; job: BotRound } | { state: 'pending' | 'notAccepted' }
 
@@ -251,11 +278,12 @@ export const botCatalogCommand = (body: object) =>
   }>('/api/bots', { body })
 export const botConversationCommand = (body: object) => apiRequest<BotConversationView>('/api/bots', { body })
 const configurationPath = (id: string) => '/api/bots/assistants/' + encodeURIComponent(id) + '/configuration'
-export const getBotConfiguration = (id: string, projectId?: string, path?: string, signal?: AbortSignal, channel = false) => {
+export const getBotConfiguration = (id: string, projectId?: string, path?: string, signal?: AbortSignal, channel = false, composer = false) => {
   const query = new URLSearchParams()
   if (projectId) query.set('projectId', projectId)
   if (path !== undefined) query.set('path', path)
   if (channel) query.set('channel', '1')
+  if (composer) query.set('composer', '1')
   return apiRequest<BotConfiguration>(configurationPath(id) + (query.size ? '?' + query : ''), { signal })
 }
 export const updateBotOptions = (id: string, revision: number, change: BotOptionsChange) =>

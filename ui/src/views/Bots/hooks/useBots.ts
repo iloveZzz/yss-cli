@@ -5,16 +5,17 @@ import { ApiError, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { cancelJob, getJob, terminalJob } from '@/services/workbench-platform'
 import {
   botCatalogCommand, botConversationCommand, checkBotReceipt, getBotCatalog, getBotConversation, sendBotTurn,
-  type BotAvatarChoice, type BotCatalog, type BotConversationView, type BotDraft, type BotOverviewSnapshot, type BotReference, type BotRound
+  type BotAvatarChoice, type BotCatalog, type BotComposerReference, type BotConversationView, type BotDraft, type BotOverviewSnapshot,
+  type BotReference, type BotRound
 } from '@/services/workbench-bots'
 import { useBotDraftStore } from '@/stores/bot-draft'
 
-interface Editor extends Pick<BotDraft, 'reference' | 'expectedDelivery'> {
+interface Editor extends Pick<BotDraft, 'reference' | 'expectedDelivery' | 'composerReferences'> {
   version: number; text: string; assistantId: string | null; needsRecipient: boolean; selectRecipient: boolean
   reviewDraft: boolean
   changes: number; saved: number; saving?: Promise<boolean>
 }
-type CachedDraft = Pick<Editor, 'version' | 'text' | 'assistantId' | 'reference' | 'expectedDelivery'>
+type CachedDraft = Pick<Editor, 'version' | 'text' | 'assistantId' | 'reference' | 'expectedDelivery' | 'composerReferences'>
   & { selectRecipient?: boolean; reviewDraft?: boolean }
 interface Receipt {
   requestId: string; grantId?: string | null; assistantId?: string
@@ -63,6 +64,7 @@ export function useBots() {
   const profileOwner = computed(() => catalog.value?.catalog.assistants.find(item => item.id === view.value?.conversation.ownerId))
   const channelOwner = computed(() => catalog.value?.catalog.channels.find(item => item.id === view.value?.conversation.ownerId))
   const editor = computed(() => editors[selected.value])
+  const hasTask = computed(() => !!editor.value?.text.trim() || !!editor.value?.composerReferences?.some(ref => ref.kind === 'skill'))
   const active = computed(() => view.value?.rounds.find(job => !terminalJob(job.status)))
   const recipient = computed(() => {
     if (!channelOwner.value) return profileOwner.value?.archived ? undefined : profileOwner.value
@@ -92,6 +94,7 @@ export function useBots() {
     writeLocal(localDraftKey(id), {
       version: draft.version, text: draft.text, assistantId: draft.assistantId,
       reference: draft.reference, expectedDelivery: draft.expectedDelivery,
+      composerReferences: draft.composerReferences,
       selectRecipient: draft.selectRecipient, reviewDraft: draft.reviewDraft,
     } satisfies CachedDraft)
   }
@@ -139,11 +142,13 @@ export function useBots() {
     if (!record) {
       const restore = cached && (cached.text !== draft.text || cached.assistantId !== draft.assistantId || cached.selectRecipient
         || JSON.stringify(cached.reference ?? null) !== JSON.stringify(draft.reference ?? null)
-        || JSON.stringify(cached.expectedDelivery ?? []) !== JSON.stringify(draft.expectedDelivery ?? [])) ? cached : undefined
+        || JSON.stringify(cached.expectedDelivery ?? []) !== JSON.stringify(draft.expectedDelivery ?? [])
+        || JSON.stringify(cached.composerReferences ?? []) !== JSON.stringify(draft.composerReferences ?? [])) ? cached : undefined
       const reviewDraft = !!restore && (restore.reviewDraft === true || restore.version !== draft.version)
       editors[id] = { version: draft.version, text: restore?.text ?? draft.text,
         assistantId: restore ? restore.assistantId : draft.assistantId, needsRecipient: draft.needsRecipient,
         reference: restore ? restore.reference ?? null : draft.reference, expectedDelivery: restore ? restore.expectedDelivery ?? [] : draft.expectedDelivery,
+        composerReferences: (restore ?? draft).composerReferences ?? [],
         selectRecipient: !!restore?.selectRecipient, reviewDraft, changes: restore ? 1 : 0, saved: 0 }
       if (!restore && cached) writeLocal(localDraftKey(id), undefined)
       if (restore) {
@@ -155,7 +160,7 @@ export function useBots() {
         draftStore.hydrateFromServerIfClean(id, draft.text, draft.version)
       }
     } else if (!record.saving && record.changes === record.saved) {
-      Object.assign(record, draft)
+      Object.assign(record, draft, { composerReferences: draft.composerReferences ?? [] })
       draftStore.hydrateFromServerIfClean(id, draft.text, draft.version)
     } else if (draft.needsRecipient && !record.selectRecipient) {
       record.needsRecipient = true
@@ -210,11 +215,13 @@ export function useBots() {
     void debounceDraft(id)
   }
 
-  function changeTaskDetails(details: { reference?: BotReference | null; expectedDelivery?: string[]; text?: string }) {
+  function changeTaskDetails(details: { reference?: BotReference | null; expectedDelivery?: string[]; text?: string
+    composerReferences?: BotComposerReference[] }) {
     const record = editor.value
     if (!record || view.value?.conversation.archived) return
     if ('reference' in details) record.reference = details.reference
     if (details.expectedDelivery) record.expectedDelivery = details.expectedDelivery
+    if (details.composerReferences) record.composerReferences = details.composerReferences
     changeDraft(details.text ?? record.text)
   }
 
@@ -233,10 +240,11 @@ export function useBots() {
     const selectRecipient = record.selectRecipient
     const reference = record.reference ?? null
     const expectedDelivery = record.expectedDelivery ?? []
+    const composerReferences = record.composerReferences ?? []
     const save = async () => {
       try {
         const data = await botConversationCommand({ action: 'saveDraft', id, version, text, assistantId, selectRecipient,
-          reference, expectedDelivery })
+          reference, expectedDelivery, composerReferences })
         record.version = data.conversation.draft.version
         record.saved = changes
         if (selected.value === id && view.value) {
@@ -339,6 +347,7 @@ export function useBots() {
       record.needsRecipient = false
       record.reference = null
       record.expectedDelivery = []
+      record.composerReferences = []
     }
     const current = view.value
     if (job.bot.grantId && current?.conversation.id === id && current.conversation.grant?.id === job.bot.grantId) {
@@ -402,7 +411,7 @@ export function useBots() {
 
   async function send() {
     const id = selected.value
-    if (!editor.value?.text.trim() || !recipient.value || active.value || hasReceipt.value || inFlight.has(id)) return
+    if (!hasTask.value || !recipient.value || active.value || hasReceipt.value || inFlight.has(id)) return
     inFlight.add(id)
     let pending: Receipt | undefined
     try {
@@ -412,13 +421,14 @@ export function useBots() {
       const bot = recipient.value
       if (!record || !conv || !bot || conv.id !== id || conv.archived || record.changes !== record.saved) return
       pending = {
-        requestId: crypto.randomUUID(), grantId: conv.grant?.id ?? null, assistantId: bot.id,
+        requestId: crypto.randomUUID(), grantId: null, assistantId: bot.id,
         createdAt: new Date().toISOString(), projectId: conv.checkout?.projectId,
       }
       rememberReceipt(id, pending)
       const job = await sendBotTurn(id, {
         requestId: pending.requestId, prompt: record.text, assistantId: bot.id, version: conv.version, draftVersion: record.version,
-        grantId: conv.grant?.id ?? null
+        grantId: null,
+        ...(record.composerReferences?.length ? { composerReferences: record.composerReferences } : {}),
       })
       await accept(id, job)
     } catch (cause) {
@@ -587,7 +597,7 @@ export function useBots() {
       const current = view.value?.conversation.id === id ? view.value.conversation : undefined
       const target = current ?? (await getBotConversation(id)).conversation
       if (!target.archived && editors[id] && !await saveDraft(id)) return false
-      const data = await botConversationCommand({ ...command, id, version: target.version,
+      const data = await botConversationCommand({ id, version: target.version, ...command,
         ...(sessionAction ? { title: command.title ?? target.title } : {}) })
       if (selected.value === id) conversationRead++
       applyView(id, data)
@@ -599,6 +609,23 @@ export function useBots() {
       void refreshCatalog()
       return true
     } catch (cause) {
+      if (command.action === 'setRunSettings' && !definitiveRejection(cause)) {
+        try {
+          const result = await getBotConversation(id)
+          applyView(id, result)
+          const actual = result.conversation
+          if ((actual.checkout?.projectId ?? null) === command.projectId &&
+              (actual.checkout?.identity ?? null) === command.checkout &&
+              (actual.permission ?? null) === command.permission &&
+              (!command.runtime || JSON.stringify(actual.runtime) === JSON.stringify(command.runtime)) &&
+              !actual.unavailableProject) {
+            return true
+          }
+        } catch {
+          errors[id] = '采用结果待核对。请重新读取运行设置。'
+          return false
+        }
+      }
       errors[id] = errorMessage(cause)
       return false
     } finally { operation.value = false }
@@ -610,7 +637,7 @@ export function useBots() {
   }
 
   void refreshCatalog()
-  return { catalog, selected, view, editor, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,
+  return { catalog, selected, view, editor, hasTask, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,
     profileOwner, channelOwner, choose, openOverview, refreshCatalog, open, changeCatalog, changeConversation, changeDraft, saveDraft,
     send, stop, verifyStop, stopRequests, verifyReceipt, updateRound, pendingReceipts, pendingRequestId, reconcileOverviewReceipts,
     rememberReceipt, changeTaskDetails, sessionBlocked, saveConversation, saveAssistantAvatar, avatarError }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { Activity, ArrowUpRight, BookOpen, Copy, Database, Download, Eye, FileCode2, GitBranch, Lock, Search, ShieldAlert, Sparkles, Undo2, Unlock } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -66,7 +67,9 @@ const emit = defineEmits<{
 }>()
 
 type WorkspaceTab = 'wave3' | 'watchers' | 'cognitive' | 'memory_search'
-const activeTab = ref<WorkspaceTab>('wave3')
+const route = useRoute()
+const focusedWatcher = computed(() => typeof route.query.watcher === 'string' ? route.query.watcher : '')
+const activeTab = ref<WorkspaceTab>(focusedWatcher.value ? 'watchers' : 'wave3')
 const statusBanner = ref('')
 const errorBanner = ref('')
 const busy = ref(false)
@@ -505,6 +508,13 @@ async function handleSearch() {
 }
 
 watch(activeTab, tab => { void loadTabData(tab) })
+watch(focusedWatcher, id => { if (id) activeTab.value = 'watchers' })
+watch([focusedWatcher, activeTab, watchers], ([id, tab]) => {
+  if (!id || tab !== 'watchers') return
+  const row = document.getElementById('bot-watcher-' + id)
+  row?.scrollIntoView({ block: 'nearest' })
+  row?.focus({ preventScroll: true })
+}, { flush: 'post' })
 watch(metricsWindow, () => { if (activeTab.value === 'wave3') void loadTabData('wave3') })
 watch(selectedFactProject, () => { if (activeTab.value === 'memory_search') void loadTabData('memory_search') })
 const searchTypeLabels: Record<BotSearchHit['type'], { label: string; tone: 'brand' | 'neutral' | 'success' | 'warn' }> = {
@@ -736,7 +746,7 @@ onMounted(() => { void loadTabData(activeTab.value) })
       </div>
       <p v-if="!watchers.length" class="text-xs text-muted-foreground">当前没有活跃的外部盯盘或会话跟进（均严格零自动写盘、强制次数与超时上限）。</p>
       <ul v-else class="space-y-2">
-        <li v-for="w in watchers" :key="w.id" class="rounded-md border border-border p-3 text-xs">
+        <li v-for="w in watchers" :id="'bot-watcher-' + w.id" :key="w.id" tabindex="-1" class="rounded-md border border-border p-3 text-xs">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <strong>{{ w.title }}</strong>
             <span>{{ w.kind }} · {{ w.status }}<template v-if="w.pauseReason === 'restart_paused'">（冷重启暂停）</template></span>

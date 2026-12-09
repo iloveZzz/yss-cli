@@ -1,5 +1,14 @@
 export * from './infrastructure/workbench.js'
-export { SpecReadModel } from './application/spec-reads.js'
+export {
+  SpecReadModel,
+  type ProjectedProgressSummary,
+  type TeamProgressResolution,
+  type TeamProgressResolver,
+} from './application/spec-reads.js'
+export {
+  projectLocalArchiveSummary,
+  type LocalArchiveProjectionResult,
+} from './infrastructure/archive-progress-projection.js'
 export { SpecGovernanceRepository } from './infrastructure/spec-governance-repository.js'
 
 // Auto-consolidated bounded-context facade exports
@@ -7,6 +16,7 @@ export {
   WorkbenchViews,
 } from './application/dsh-views.js'
 export {
+  activeQuestionLeafIds,
   checkQuestionResponse,
   contentQuestion,
   inspectQuestions,
@@ -14,6 +24,31 @@ export {
   questionDigest,
   questionView,
 } from './application/local-questions.js'
+export {
+  SPEC_LEDGER_DIR,
+  SPEC_LEDGER_PENDING_KIND,
+  deterministicLedgerConfirmId,
+  isSafeLedgerRelativePath,
+  ledgerEventFilename,
+  ledgerEventSchema,
+  normalizeUtf8Bytes,
+  resolveRenameChain,
+  type LedgerAnomaly,
+  type LedgerConfirmEvent,
+  type LedgerEvent,
+  type LedgerFileEntry,
+  type LedgerQuestionDecisionEvent,
+  type LedgerRenameEvent,
+  type RenameChainResolution,
+} from './domain/spec-ledger-types.js'
+export {
+  listPendingLedgerEvents,
+  readRepoLedger,
+  resolveGitHistoricalText,
+  writeLedgerEvent,
+  type PendingLedgerRecord,
+  type RepoLedgerSnapshot,
+} from './infrastructure/spec-ledger.js'
 export {
   discoverProjectSpecs,
   readProjectSummary,

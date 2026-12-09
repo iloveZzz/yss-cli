@@ -91,8 +91,10 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
       record.active && projects.has(record.projectId) &&
       (!query.project || query.project === record.projectId) &&
       (!keyword || [record.title, record.sourcePath].some(value => String(value).toLowerCase().includes(keyword))))
+    const allConfirmations = ctx.specGovernance.listConfirmations()
+    const ledgerCache = new Map()
     const items = matches.slice(0, 50).map(record => {
-      const content = ctx.workbench.specView(record, []).content
+      const content = ctx.workbench.specView(record, allConfirmations, ledgerCache).content
       return {
         specId: record.id, title: record.title, projectId: record.projectId, projectName: projects.get(record.projectId)?.name,
         contentStatus: content.status, nextAction: record.nextAction,
@@ -168,16 +170,20 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
     response.json(ctx.workbench.requestMaterial(identifier.parse(request.params.id)))
   })
 
-  app.post('/api/work-items', (request, response) => response.json(ctx.specReads.workItems(request.body)))
+  app.post('/api/work-items', ctx.localRead(async (request, signal) => {
+    await ctx.specReads.syncTeam(false, signal)
+    return ctx.specReads.workItems(request.body)
+  }))
 
-  app.get('/api/specs/:id/detail', (request, response) => {
+  app.get('/api/specs/:id/detail', ctx.localRead(async (request, signal) => {
+    await ctx.specReads.syncTeam(false, signal)
     const rev = ctx.specGovernance.revision()
-    response.json({
-      snapshot: ctx.workbench.snapshot(identifier.parse(request.params.id)),
+    return {
+      snapshot: ctx.workbench.snapshot(identifier.parse(request.params.id), ctx.specReads.progressBySpecId()),
       observationId: rev,
       specVersion: `node-${rev}`,
-    })
-  })
+    }
+  }))
 
   app.get('/api/specs/:id/source', (request, response) => response.json(ctx.workbench.source(identifier.parse(request.params.id))))
 
@@ -247,10 +253,7 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   app.get('/api/specs/:id/confirmations', (request, response) => {
     const id = opaqueId.parse(request.params.id)
     ctx.workbench.spec(id)
-    response.json(ctx.specGovernance.listConfirmations(id).map(item => {
-      const historical = ctx.specGovernance.confirmationManifest(String(item.id))
-      return { ...item, baselineAvailable: historical.baselineAvailable, capturedAt: historical.snapshot?.capturedAt ?? null }
-    }))
+    response.json(ctx.specGovernance.listConfirmationsWithManifest(id))
   })
 
   app.get('/api/confirmations/:id/artifacts', (request, response) => {

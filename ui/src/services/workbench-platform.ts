@@ -228,6 +228,7 @@ export interface ArtifactChange {
   binary?: boolean
   beforeText?: string
   afterText?: string
+  degradedMessage?: string
   lines?: { kind: 'context' | 'remove' | 'add'; text: string }[]
 }
 export interface ConfirmationSnapshot {
@@ -236,20 +237,29 @@ export interface ConfirmationSnapshot {
   scope: string
   artifactDigest: string
   createdAt: string
+  actor?: string
+  _source?: 'local' | 'ledger' | 'both'
   baselineAvailable?: boolean
+  verifiedByLedger?: boolean
 }
 export type ComparisonBasis = 'candidate' | 'latest'
 export interface ConfirmationDiff {
   baselineAvailable: boolean
+  verifiedByLedger?: boolean
+  currentMatchesConfirmed?: boolean
   baseConfirmationId: string
   baseDigest?: string
   currentDigest?: string
   basis?: ComparisonBasis
   files: ArtifactChange[]
+  manifest?: ArtifactFile[]
   message?: string
 }
 export interface ConfirmationArtifacts {
   baselineAvailable: boolean
+  verifiedByLedger?: boolean
+  ledgerManifest?: ArtifactFile[] | null
+  message?: string | null
   snapshot: {
     confirmationId: string
     specId: string

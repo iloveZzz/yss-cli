@@ -2,6 +2,8 @@ import { extname } from 'node:path'
 import { z } from 'zod'
 import { digest, identifier, sha256, WorkbenchError } from '../../../protocol.js'
 import { isPrototypeAsset, maxPrototypeBytes, prototypeDigest, prototypeMime, type PrototypeBundle } from '../application/prototype-files.js'
+import { normalizeUtf8Bytes, type LedgerConfirmEvent, type LedgerFileEntry } from '../domain/spec-ledger-types.js'
+import { resolveGitHistoricalText } from './spec-ledger.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
 
 const mimeTypes: Record<string, string> = {
@@ -13,8 +15,8 @@ const mimeTypes: Record<string, string> = {
 }
 const file = z.object({ path: z.string(), sha256: digest, size: z.int().nonnegative(), kind: z.string(), mime: z.string() })
 type File = z.infer<typeof file>
-export type CapturedFile = File & { bytes: Buffer }
-type Capture = { digest: string, files: CapturedFile[] }
+export type CapturedFile = File & { bytes: Buffer, normalizedSha256?: string, isText?: boolean }
+type Capture = { scope?: string, digest: string, normalizedDigest?: string, files: CapturedFile[] }
 const confirmation = z.object({ id: identifier, specId: identifier, artifactDigest: digest, scope: z.string(), createdAt: z.string() })
 const snapshot = z.object({ confirmationId: identifier, specId: identifier, artifactDigest: digest,
   capturedAt: z.string(), files: z.array(file),
@@ -28,9 +30,19 @@ const currentFileRequest = recordedFileRequest.extend({
   sha256: digest.optional(), basis: z.enum(['candidate', 'latest']).default('candidate'),
 })
 
-export function artifactFile(path: string, sha256: string, kind: string, bytes: Buffer): CapturedFile {
+export function artifactFile(path: string, sha256Hash: string, kind: string, bytes: Buffer): CapturedFile {
   const mime = mimeTypes[extname(path).toLowerCase()] ?? prototypeMime(path) ?? 'application/octet-stream'
-  return { path, sha256, kind, size: bytes.length, mime, bytes }
+  const norm = normalizeUtf8Bytes(bytes)
+  return {
+    path,
+    sha256: sha256Hash,
+    kind,
+    size: bytes.length,
+    mime,
+    bytes,
+    isText: norm.isText,
+    normalizedSha256: norm.normalizedSha256,
+  }
 }
 
 export function materialDigest(scope: string, files: Pick<CapturedFile, 'path' | 'sha256'>[]) {
@@ -71,13 +83,13 @@ export function observedWithArchivedMaterials(store: WorkbenchStore, record: Mod
 }
 
 export function saveSnapshot(store: WorkbenchStore, record: z.infer<typeof confirmation>, captured: Capture) {
-  if (record.artifactDigest !== captured.digest)
+  if (record.artifactDigest !== captured.digest && record.artifactDigest !== captured.normalizedDigest)
     throw new WorkbenchError('CONCURRENT_CHANGE', '当前材料与确认版本不匹配。', 409)
-  const files = captured.files.map(({ bytes, ...file }) => {
+  const files = captured.files.map(({ bytes, normalizedSha256: _norm, isText: _isText, ...file }) => {
     store.storeArtifactBlob(file.sha256, bytes)
     return file
   })
-  const snapshot = { specId: record.specId, confirmationId: record.id, artifactDigest: captured.digest,
+  const snapshot = { specId: record.specId, confirmationId: record.id, artifactDigest: record.artifactDigest,
     capturedAt: new Date().toISOString(), files }
   store.writeExtension('confirmationSnapshot', record.id, snapshot)
   return snapshot
@@ -89,27 +101,55 @@ export function findConfirmation(store: WorkbenchStore, id: string) {
   return confirmation.parse(value)
 }
 
-export function manifest(store: WorkbenchStore, id: string) {
-  const confirmation = findConfirmation(store, id)
-  const raw = store.extensionById('confirmationSnapshot', id)
-  const value = raw ? snapshot.parse(raw) : null
-  if (value && (value.specId !== confirmation.specId || value.confirmationId !== id ||
-      value.artifactDigest !== confirmation.artifactDigest))
-    throw new WorkbenchError('RECOVERY_REQUIRED', '确认快照身份不一致。', 409)
-  return { baselineAvailable: !!value, snapshot: value }
+export function manifest(store: WorkbenchStore, id: string, ledgerConfirmations?: LedgerConfirmEvent[]) {
+  const parsedId = identifier.parse(id)
+  const localRow = store.find('confirmations', parsedId)
+  if (localRow) {
+    const record = confirmation.parse(localRow)
+    const raw = store.extensionById('confirmationSnapshot', parsedId)
+    const value = raw ? snapshot.parse(raw) : null
+    if (value && (value.specId !== record.specId || value.confirmationId !== parsedId ||
+        value.artifactDigest !== record.artifactDigest))
+      throw new WorkbenchError('RECOVERY_REQUIRED', '确认快照身份不一致。', 409)
+    if (value) return { baselineAvailable: true, snapshot: value, verifiedByLedger: false, ledgerManifest: null as LedgerFileEntry[] | null, message: null as string | null }
+  }
+  const ledgerMatch = ledgerConfirmations?.find(item => item.id === parsedId)
+  if (ledgerMatch) {
+    return {
+      baselineAvailable: false,
+      snapshot: null,
+      verifiedByLedger: true,
+      ledgerManifest: ledgerMatch.files,
+      message: '已确认版本摘要已核验，历史构建包留存于原确认主机。',
+    }
+  }
+  if (localRow) {
+    return { baselineAvailable: false, snapshot: null, verifiedByLedger: false, ledgerManifest: null as LedgerFileEntry[] | null, message: null as string | null }
+  }
+  throw new WorkbenchError('NOT_FOUND', '确认记录不存在。', 404)
 }
 
-export function historicalArtifactFile(store: WorkbenchStore, id: string, query: unknown) {
+export function historicalArtifactFile(store: WorkbenchStore, id: string, query: unknown, ledgerConfirmations?: LedgerConfirmEvent[]) {
   const { path } = recordedFileRequest.parse(query)
-  const saved = manifest(store, id).snapshot?.files.find(file => file.path === path)
-  if (!saved) throw new WorkbenchError('NOT_FOUND', '历史版本未留存该文件。', 404)
+  const info = manifest(store, id, ledgerConfirmations)
+  const saved = info.snapshot?.files.find(file => file.path === path)
+  if (!saved) {
+    if (info.verifiedByLedger && info.ledgerManifest?.some(file => file.path === path)) {
+      throw new WorkbenchError('NOT_FOUND', '已确认版本摘要已核验，历史构建包留存于原确认主机。', 404)
+    }
+    throw new WorkbenchError('NOT_FOUND', '历史版本未留存该文件。', 404)
+  }
   return artifactFile(saved.path, saved.sha256, saved.kind, Buffer.from(store.readArtifactBlob(saved.sha256, saved.size)))
 }
 
-export function historicalPrototype(store: WorkbenchStore, id: string, entry: string): PrototypeBundle {
-  const saved = manifest(store, id).snapshot?.files ?? []
+export function historicalPrototype(store: WorkbenchStore, id: string, entry: string, ledgerConfirmations?: LedgerConfirmEvent[]): PrototypeBundle {
+  const info = manifest(store, id, ledgerConfirmations)
+  const saved = info.snapshot?.files ?? []
   const files = saved.filter(file => file.kind === 'prototype' && isPrototypeAsset(entry, file.path))
   if (prototypeMime(entry) !== 'text/html' || !files.some(file => file.path === entry)) {
+    if (info.verifiedByLedger && info.ledgerManifest?.some(file => file.kind === 'prototype' && isPrototypeAsset(entry, file.path))) {
+      throw new WorkbenchError('NOT_FOUND', '已确认版本摘要已核验，历史构建包留存于原确认主机。', 404)
+    }
     throw new WorkbenchError('NOT_FOUND', '历史版本未留存此原型入口。', 404)
   }
   if (files.reduce((total, file) => total + file.size, 0) > maxPrototypeBytes) {
@@ -152,15 +192,140 @@ function lineDiff(before: string, after: string) {
     ...right.slice(right.length - tail).map(text => ({ kind: 'context', text }))]
 }
 
-export function confirmationDiff(store: WorkbenchStore, specId: string, input: unknown, capture: () => Capture) {
+function fileMatchesLedgerEntry(oldEntry: LedgerFileEntry, currentFile: CapturedFile | null): boolean {
+  if (!currentFile) return false
+  if (oldEntry.sha256 === currentFile.sha256) return true
+  if (oldEntry.normalizedSha256 && currentFile.normalizedSha256 && oldEntry.normalizedSha256 === currentFile.normalizedSha256) {
+    return true
+  }
+  return false
+}
+
+export function confirmationDiff(
+  store: WorkbenchStore,
+  specId: string,
+  input: unknown,
+  capture: () => Capture,
+  options?: { root?: string, currentSpecPath?: string, ledgerConfirmations?: LedgerConfirmEvent[] },
+) {
   const { baseConfirmationId, path, basis } = differenceRequest.parse(input)
-  if (findConfirmation(store, baseConfirmationId).specId !== specId)
-    throw new WorkbenchError('INVALID_INPUT', '确认版本不属于当前规格。')
-  const baseline = manifest(store, baseConfirmationId).snapshot
-  if (!baseline) return { baseConfirmationId, baselineAvailable: false, files: [], message: '历史正文未留存。', basis }
+  const localRow = store.find('confirmations', baseConfirmationId)
+  const ledgerConfirm = options?.ledgerConfirmations?.find(item => item.id === baseConfirmationId)
+  if (localRow) {
+    if (confirmation.parse(localRow).specId !== specId) {
+      throw new WorkbenchError('INVALID_INPUT', '确认版本不属于当前规格。')
+    }
+  } else if (!ledgerConfirm) {
+    throw new WorkbenchError('NOT_FOUND', '确认记录不存在。', 404)
+  }
+
+  const info = manifest(store, baseConfirmationId, options?.ledgerConfirmations)
+  const baseline = info.snapshot
   const observed = capture()
+
+  if (!baseline) {
+    if (!ledgerConfirm) {
+      return { baseConfirmationId, baselineAvailable: false, files: [], message: '历史正文未留存。', basis }
+    }
+    const matchesCurrent = observed.digest === ledgerConfirm.artifactDigest ||
+      Boolean(ledgerConfirm.normalizedDigest && observed.normalizedDigest === ledgerConfirm.normalizedDigest) ||
+      Boolean(observed.normalizedDigest && observed.normalizedDigest === ledgerConfirm.artifactDigest)
+    if (matchesCurrent) {
+      return {
+        baselineAvailable: false,
+        verifiedByLedger: true,
+        currentMatchesConfirmed: true,
+        baseConfirmationId,
+        baseDigest: ledgerConfirm.artifactDigest,
+        currentDigest: observed.digest,
+        files: [],
+        manifest: ledgerConfirm.files,
+        sourceErrors: [],
+        message: '当前工作区与该确认版本一致。',
+        basis,
+      }
+    }
+
+    // Critical #5: Map renamed main spec path so pre-rename confirmation diffs compare cleanly
+    const currentSpecPath = options?.currentSpecPath
+    const mappedBeforeFiles = ledgerConfirm.files.map(entry =>
+      currentSpecPath && ledgerConfirm.specPath !== currentSpecPath && entry.path === ledgerConfirm.specPath
+        ? { ...entry, path: currentSpecPath, _originalPath: entry.path }
+        : { ...entry, _originalPath: entry.path })
+    const beforeMap = new Map(mappedBeforeFiles.map(entry => [entry.path, entry]))
+    const afterMap = new Map(observed.files.map(entry => [entry.path, entry]))
+    const allPaths = [...new Set([...beforeMap.keys(), ...afterMap.keys()])].sort()
+    let missingTextCount = 0
+    let missingBinaryCount = 0
+    const files = allPaths.flatMap(name => {
+      const old = beforeMap.get(name) ?? null
+      const next = afterMap.get(name) ?? null
+      if (old && fileMatchesLedgerEntry(old, next)) return []
+      const change: ModelRow = {
+        path: name,
+        status: !old ? 'added' : !next ? 'removed' : 'modified',
+        before: old ? { path: old.path, sha256: old.sha256, size: old.size, kind: old.kind, mime: '' } : null,
+        after: next ? { path: next.path, sha256: next.sha256, size: next.size, kind: next.kind, mime: next.mime } : null,
+      }
+      const isBinaryAsset = old?.kind === 'prototype' || old?.isText === false || next?.kind === 'prototype' || next?.isText === false
+      if (isBinaryAsset) {
+        missingBinaryCount++
+        change.binary = true
+        change.degradedMessage = '已确认版本摘要已核验，历史构建包留存于原确认主机。'
+      } else if (name === path && old) {
+        // Major #7: Only run bounded Git historical lookup on demand when inspecting a specific file!
+        const gitLookupPath = old._originalPath ?? name
+        const recovered = options?.root
+          ? (resolveGitHistoricalText(options.root, gitLookupPath, old.sha256, old.normalizedSha256) ??
+             (gitLookupPath !== name ? resolveGitHistoricalText(options.root, name, old.sha256, old.normalizedSha256) : null))
+          : null
+        if (recovered) {
+          try {
+            const beforeText = decoder.decode(recovered)
+            const afterText = next ? decoder.decode(next.bytes) : ''
+            Object.assign(change, { binary: false, beforeText, afterText, lines: lineDiff(beforeText, afterText) })
+          } catch {
+            missingBinaryCount++
+            change.binary = true
+            change.degradedMessage = '已确认版本摘要已核验，历史构建包留存于原确认主机。'
+          }
+        } else {
+          missingTextCount++
+          change.binary = false
+          change.degradedMessage = '该历史确认版本正文留存于原确认主机。'
+        }
+      }
+      return [change]
+    })
+
+    const currentMatchesConfirmed = files.length === 0
+    const notices: string[] = []
+    if (currentMatchesConfirmed) {
+      notices.push('当前工作区内容与仓库账本中的已确认版本一致（无本地历史快照）。')
+    }
+    if (missingBinaryCount > 0 || ledgerConfirm.files.some(f => f.kind === 'prototype' || f.isText === false)) {
+      notices.push('已确认版本摘要已核验，历史构建包留存于原确认主机。')
+    }
+    if (missingTextCount > 0) notices.push('该历史确认版本正文留存于原确认主机。')
+    if (!notices.length) notices.push('已确认版本摘要已核验，点击具体文本文件可按 Git 历史核对差异。')
+
+    return {
+      baselineAvailable: false,
+      verifiedByLedger: true,
+      currentMatchesConfirmed,
+      baseConfirmationId,
+      baseDigest: ledgerConfirm.artifactDigest,
+      currentDigest: observed.digest,
+      files,
+      manifest: ledgerConfirm.files,
+      sourceErrors: [],
+      message: notices.join(' '),
+      basis,
+    }
+  }
+
   const before = new Map(baseline.files.map(file => [file.path, file]))
-  const after = new Map(observed.files.map(({ bytes, ...file }) => [file.path, file]))
+  const after = new Map(observed.files.map(({ bytes, normalizedSha256: _n, isText: _t, ...file }) => [file.path, file]))
   const allPaths = [...new Set([...before.keys(), ...after.keys()])].sort()
   const files = allPaths.flatMap(name => {
     const old = before.get(name) ?? null

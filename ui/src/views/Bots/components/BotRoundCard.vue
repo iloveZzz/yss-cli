@@ -11,10 +11,10 @@ import ConversationReasoning from '@/views/Jobs/components/ConversationReasoning
 import ConversationTool from '@/views/Jobs/components/ConversationTool.vue'
 import GrokProgress from '@/views/Jobs/components/GrokProgress.vue'
 import PiPlan from '@/views/PiWorkspace/components/PiPlan.vue'
-import { errorMessage } from '@/services/workbench'
-import { jobStatusLabels, objectValue, streamJob, terminalJob, type JobActivity } from '@/services/workbench-platform'
+import { dshReadOnlyView, errorMessage } from '@/services/workbench'
+import { answerJob, jobStatusLabels, objectValue, streamJob, terminalJob, type JobActivity } from '@/services/workbench-platform'
 import { agentHostLabels } from '@/services/workbench-platform'
-import { getBotEvidence, getBotMessages, getBotTrace, type BotAvatarChoice, type BotEvidence, type BotQuestion, type BotReference, type BotRound, type BotTrace } from '@/services/workbench-bots'
+import { botPermissionLabels, getBotEvidence, getBotMessages, getBotTrace, type BotAvatarChoice, type BotEvidence, type BotQuestion, type BotReference, type BotRound, type BotTrace } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
 import BotQuestionCard from './BotQuestionCard.vue'
 import { roundSurface, type RoundContent } from '../schemas/bot-round'
@@ -62,6 +62,33 @@ const current = computed(() => {
   return snapshot
 })
 const terminal = computed(() => terminalJob(current.value.status))
+const approval = computed(() => current.value.bot.writeApproval)
+const approvalBusy = shallowRef(false)
+const approvalError = shallowRef('')
+const approvalLabel = computed(() => {
+  switch (approval.value?.status) {
+    case 'pending': return terminal.value ? '写入确认已失效' : '等待确认'
+    case 'checking': return terminal.value ? '写入确认已失效' : '正在核对写入范围'
+    case 'approved': return '已允许本轮写入'
+    case 'denied': return '本轮继续只读'
+    case 'invalidated': return '写入确认已失效'
+    default: return ''
+  }
+})
+async function decideWrite(choice: 'allow' | 'deny') {
+  const pending = approval.value
+  if (dshReadOnlyView.value || props.archived || terminal.value || pending?.status !== 'pending' || approvalBusy.value) return
+  approvalBusy.value = true
+  approvalError.value = ''
+  try {
+    await answerJob(props.job.id, pending.id, choice)
+  } catch (cause) {
+    approvalError.value = errorMessage(cause)
+  } finally {
+    approvalBusy.value = false
+    retry.value++
+  }
+}
 const hostLabel = computed(() => agentHostLabels[props.job.bot?.runtime?.host ?? 'pi'])
 const resultError = computed(() => {
   const message = objectValue(current.value.error).message
@@ -83,7 +110,7 @@ const published = computed(() => [
 const unanswered = computed(() => trace.value?.questions.some(question => question.state === 'closed') ?? false)
 const interrupted = computed(() => current.value.status === 'interrupted' || current.value.status === 'recoveryRequired')
 const status = computed(() => {
-  if (current.value.status === 'waitingInput') return '待你答复'
+  if (current.value.status === 'waitingInput') return approval.value?.status === 'pending' ? '待你答复 · 写入确认' : '待你答复'
   if (current.value.status === 'completed' && unanswered.value) return '本轮已结束 · 有问题待补充'
   return jobStatusLabels[current.value.status] ?? current.value.status
 })
@@ -122,7 +149,7 @@ const invalidSurface = shallowRef(false)
 const display = computed(() => !invalidSurface.value && surface.value ? surface.value.content : raw.value)
 let jumpTarget = ''
 let focusedQuestion: string | undefined
-watch([() => props.focusQuestion, display, card], ([id]) => {
+watch([() => props.focusQuestion, display, card, approval], ([id]) => {
   if (!id) { focusedQuestion = undefined; return }
   if (focusedQuestion === id) return
   const target = card.value?.querySelector<HTMLElement>(`[data-bot-question="${CSS.escape(id)}"]`)
@@ -329,7 +356,15 @@ function restore(event: Event) {
 <template>
   <article :id="'bot-round-' + job.id" ref="card" class="bot-round" :aria-label="'任务 ' + job.id.slice(0, 8)" tabindex="-1">
     <div class="bot-user">
-      <p>{{ job.bot.prompt }}</p>
+      <div class="min-w-0">
+        <p v-if="job.bot.prompt">{{ job.bot.prompt }}</p>
+        <div v-if="job.bot.composerReferences?.length" class="flex flex-wrap gap-1.5 px-3 py-1 text-xs" aria-label="本轮引用">
+          <span v-for="reference in job.bot.composerReferences" :key="reference.kind + ':' + reference.id"
+            class="max-w-full rounded-md border px-1.5 py-0.5 break-all" :title="reference.source">
+            {{ reference.kind === 'skill' ? '$' : '@' }}{{ reference.name }}
+          </span>
+        </div>
+      </div>
       <div v-if="job.bot.reference || !archived" class="bot-user-actions">
         <Button v-if="job.bot.reference" type="button" variant="ghost" size="icon-sm" aria-label="查看引用来源" title="查看引用来源"
           @click="emit('source', job.bot.reference)"><Link2 aria-hidden="true" /></Button>
@@ -341,7 +376,7 @@ function restore(event: Event) {
       <header class="bot-round-meta">
         <BotAvatar :avatar="avatar" :identity="job.bot.assistantId" :size="24" />
         <strong>{{ job.bot.assistantName }}</strong>
-        <span class="muted">{{ hostLabel }}</span>
+        <span class="muted">{{ hostLabel }}<template v-if="current.bot.accessMode"> · {{ botPermissionLabels[current.bot.accessMode] }}</template></span>
         <span ref="round-status" class="muted" role="status" tabindex="-1" data-bot-round-result>
           <span v-if="runningStep" class="workbench-run-dot text-emerald-700" :data-workbench-run-motion="playing || undefined" aria-hidden="true" />
           <template v-if="checkingResult && !terminal">本轮已结束，正在核对结果</template>
@@ -356,9 +391,6 @@ function restore(event: Event) {
         <span role="status">{{ error }}</span>
         <Button type="button" size="sm" variant="ghost" @click="retry++">补读原轮</Button>
       </div>
-      <p v-if="invalidSurface" class="bot-notice" role="status">卡片更新暂不可用，可以继续阅读和答复。
-        <Button size="sm" variant="ghost" type="button" @click="updateSurface">重试显示</Button>
-      </p>
       <div v-if="sourcePreview || sourceError" :id="'bot-source-' + job.id" tabindex="-1" class="bot-preference-card">
         <strong>引用来源</strong>
         <ConversationMessage v-if="sourcePreview" :row="humanMessage(sourcePreview)" :assistant-label="job.bot.assistantName" />
@@ -369,6 +401,23 @@ function restore(event: Event) {
         <p v-else class="muted inline-flex items-center gap-1 text-xs"><CalendarClock :size="14" />已受理任务</p>
         <Button v-if="display.running" type="button" size="sm" variant="ghost" data-bot-trace-open aria-haspopup="dialog" @click="openTrace"><Workflow />查看追踪</Button>
       </div>
+      <section v-if="approval" class="bot-preference-card space-y-2" aria-label="写入确认" :data-bot-question="approval.id" tabindex="-1">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h4 class="text-sm font-semibold">写入确认</h4>
+          <span class="text-xs text-muted-foreground" role="status">{{ approvalLabel }}</span>
+        </div>
+        <p class="text-sm">{{ current.bot.assistantName }} · {{ approval.project }} · {{ approval.branch ?? '分离 HEAD' }}</p>
+        <dl class="bot-scope-facts text-xs">
+          <dt>检出</dt><dd>{{ approval.checkoutPath }} · <code>{{ approval.head }}</code></dd>
+          <dt>{{ approval.action === 'write' ? '写入' : '编辑' }}目标</dt><dd><code>{{ approval.path }}</code></dd>
+          <dt>拟批准范围</dt><dd>{{ approval.directories.includes('.') ? '有效工作区内允许的文件' : approval.directories.join('、') }}</dd>
+        </dl>
+        <p v-if="approval.message || approvalError" class="bot-notice" role="status">{{ approval.message || approvalError }}</p>
+        <div v-if="approval.status === 'pending' && !terminal && !archived && !dshReadOnlyView" class="flex flex-wrap justify-end gap-2">
+          <Button type="button" size="sm" variant="outline" :disabled="approvalBusy || stopPending" @click="decideWrite('deny')">继续只读</Button>
+          <Button type="button" size="sm" :disabled="approvalBusy || stopPending" @click="decideWrite('allow')">允许本轮写入</Button>
+        </div>
+      </section>
       <LoadingSkeleton v-if="!page && !error" variant="text" :rows="2" label="正在读取本轮会话" />
       <div v-if="hasOlder" class="flex flex-wrap items-center gap-2">
         <Button type="button" size="sm" variant="outline" :aria-disabled="loadingOlder" @click="readOlder">

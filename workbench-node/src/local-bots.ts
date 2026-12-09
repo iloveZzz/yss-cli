@@ -7,6 +7,7 @@ import { BOT_HANDOFF_DRAFT_KIND, type StoredHandoffDraft } from './bot-handoff.j
 import { historicalJob, recordedJob } from './kernel/storage/history.js'
 import { localActivities, readJob } from './kernel/storage/local-activities.js'
 import { identifier, opaqueId, WorkbenchError } from './protocol.js'
+import { composerReferences } from './protocol/contracts/bot-composer.js'
 import type { ModelRow, WorkbenchStore } from './store.js'
 import type { Workbench } from './contexts/spec-governance/index.js'
 
@@ -21,6 +22,7 @@ const reference = z.discriminatedUnion('kind', [
 const draft = z.object({
   action: z.literal('saveDraft'), id: opaqueId, version: z.int().nonnegative(), text: z.string().max(32_768),
   assistantId: identifier.nullish(), selectRecipient: z.boolean().optional(), reference: reference.nullish(),
+  composerReferences: composerReferences.optional(),
   expectedDelivery: z.array(z.string().trim().min(1).max(200)).max(30).default([]),
 }).strict()
 
@@ -68,7 +70,7 @@ export class LocalBots {
       return bot.draftVersion === original.version && bot.prompt === String(original.text ?? '').trim()
     })
     const draft = consumed ? { ...original, text: '', assistantId: null, needsRecipient: false,
-      reference: null, expectedDelivery: [] } : original
+      reference: null, expectedDelivery: [], composerReferences: [] } : original
     const rawGrant = saved.grant && typeof saved.grant === 'object' && !Array.isArray(saved.grant)
       ? (saved.grant as ModelRow)
       : null
@@ -250,7 +252,8 @@ export class LocalBots {
     if (version !== fields.version) throw versionConflict()
     const nextDraft = { version: version + 1, text: fields.text, assistantId: fields.assistantId ?? null,
       needsRecipient: current.needsRecipient === true && !selected, reference: fields.reference ?? null,
-      expectedDelivery: [...new Set(fields.expectedDelivery)] }
+      expectedDelivery: [...new Set(fields.expectedDelivery)],
+      composerReferences: fields.composerReferences ?? current.composerReferences ?? [] }
     const source = this.store.extensionById('botConversation', fields.id)!
     this.store.saveExtension('botConversation', fields.id, { ...source, draft: nextDraft,
       ...(selected ? { grant: null } : {}) })

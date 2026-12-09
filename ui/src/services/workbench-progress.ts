@@ -9,7 +9,7 @@ export type Progress =
   | 'done'
   | 'skipped'
 export type Validity = 'current' | 'unverified' | 'needsSync' | 'needsReview'
-export type EffectiveGoalState = 'unverified' | 'missing' | 'active' | 'completed' | 'canceled'
+export type EffectiveGoalState = 'present' | 'unverified' | 'missing' | 'active' | 'completed' | 'canceled'
 export type ParticipantRole = 'spec' | 'backend' | 'frontend' | 'integration'
 export type ProgressSource =
   | 'unmarked'
@@ -259,6 +259,9 @@ export interface StageSummary {
   overrideRecord: OverrideRecord | null
 }
 export interface ProgressSummary {
+  sourceKind?: 'team' | 'archive'
+  teamFreshness?: 'online' | 'cached'
+  teamReadAt?: string
   remoteIssue?: RemoteRound | null
   roundId?: string | null
   autoConfirmableStages?: Stage[]
@@ -302,7 +305,7 @@ export interface AcceptanceCoverage {
   total: number | null
   adoptedSourceCurrent?: boolean
   pendingAdoption?: string[]
-  items: {
+  items?: {
     reference: string
     status: 'missing' | 'pendingSignoff' | 'passed' | 'failed' | 'rejected' | 'pendingReview'
     reportId: string | null

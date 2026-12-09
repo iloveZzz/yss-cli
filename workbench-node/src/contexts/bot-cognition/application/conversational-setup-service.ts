@@ -1,3 +1,4 @@
+import { botPermissionLabels, botPermissions } from '../../../protocol/contracts/bot-access.js'
 import { existsSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -662,7 +663,7 @@ export class BotConversationalSetupService {
         validateFolderRef(op.folderId, op.folderName, i)
 
         // Risk warnings (pure tightening / pure rename / pure avatar / pure folder move do NOT trigger!)
-        if (op.permission === 'requestEdit' && existingOpts.permission !== 'requestEdit') {
+        if (op.permission === 'requestEdit' && existingOpts.permission === 'readOnly') {
           riskWarnings.push(`助手「${existingName}」权限上限将从「仅只读」放宽为「可申请本轮编辑（requestEdit）」。`)
         }
         if (op.projectFolders && op.projectFolders.length > 0) {
@@ -1635,6 +1636,7 @@ export class BotConversationalSetupService {
           ? {
               options: {
                 permission: beforeOptions.permission,
+                projectBinding: { ...beforeOptions.projectBinding },
                 includeGlobalSkills: beforeOptions.includeGlobalSkills,
                 skills: structuredClone(beforeOptions.skills),
                 folders: structuredClone(beforeOptions.folders),
@@ -1743,8 +1745,12 @@ export class BotConversationalSetupService {
     const visibleProjects = new Map(this.listVisibleProjects(actor.allowedProjectIds).map(p => [String(p.id), p]))
 
     if (snapOpts) {
-      if (snapOpts.permission === 'requestEdit' && curOpts.permission !== 'requestEdit') {
-        riskWarnings.push('回滚后该助手的工程权限上限将从「仅只读」放宽为「可申请本轮编辑（requestEdit）」。')
+      if (botPermissions.indexOf(snapOpts.permission) > botPermissions.indexOf(curOpts.permission)) {
+        riskWarnings.push(`回滚将权限上限从「${botPermissionLabels[curOpts.permission]}」调整为「${botPermissionLabels[snapOpts.permission]}」。`)
+      }
+      const boundProject = snapOpts.projectBinding?.projectId
+      if (boundProject && !visibleProjects.has(boundProject)) {
+        warnings.push(`默认项目「${boundProject}」已失效，回滚时保留当前绑定。`)
       }
       for (const [pid, rule] of Object.entries(snapOpts.folders)) {
         const project = visibleProjects.get(pid)
@@ -1936,6 +1942,8 @@ export class BotConversationalSetupService {
             ...curOpts,
             revision: curOpts.revision + 1,
             permission: snapOpts.permission,
+            ...(snapOpts.projectBinding && (!snapOpts.projectBinding.projectId ||
+              visibleProjectIds.has(snapOpts.projectBinding.projectId)) ? { projectBinding: snapOpts.projectBinding } : {}),
             includeGlobalSkills: snapOpts.includeGlobalSkills,
             skills: structuredClone(snapOpts.skills),
             folders: nextFolders,
@@ -2060,10 +2068,8 @@ export class BotConversationalSetupService {
 
     // Dynamic plain-language capability boundary checklist ("本助手不会做什么")
     const boundaries: string[] = [
-      '每次新轮次默认严格只读起步，不会未经人工本轮显式授权直接修改任何工程文件。',
-      options.permission === 'readOnly'
-        ? '当前工程权限上限为「仅只读」，严禁申请或执行任何文件写入与编辑。'
-        : '当前允许在关联工程下申请一次性本轮编辑授权（每轮需人工核对检出与目录范围后放行）。',
+      `助手的工程权限上限为「${botPermissionLabels[options.permission]}」。本轮能力依据会话档位、有效检出及目录规则确定。`,
+      ...(options.permission === 'requestEdit' ? ['首次实际写入时由工作台请求本轮确认。'] : []),
     ]
     if (!selectedProject) {
       boundaries.push('未关联登记工程时处于独立只读讨论模式，不访问任何本地仓库文件。')

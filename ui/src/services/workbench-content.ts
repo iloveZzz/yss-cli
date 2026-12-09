@@ -72,6 +72,8 @@ export function responseText(response: QuestionResponse): string {
   ].join('\n')
 }
 export function questionStateLabel(item: QuestionView): string {
+  if (item.tampered) return '账本篡改待核查'
+  if (item.conflict) return '冲突待裁决'
   const state = questionState(item)
   if (state === 'deferred' && item.response?.reviewWhen.trim()) return '已延期，需核对条件'
   if (state === 'open') return item.question.kind === 'research' ? '待补充' : '待你决定'
@@ -110,7 +112,10 @@ export function formatQuestionReplies(
       `问题摘要：${item.digest}`,
       `涉及范围：${item.question.affectedScope || '未说明'}`,
       `答复 ID：${response.id}`,
-      `状态：${questionStateLabel(item)} · ${responseUse(item, response)}`
+      `状态：${questionStateLabel(item)} · ${responseUse(item, response)}`,
+      ...(item.pendingLedgerFlush
+        ? ['警告：该答复尚未写入仓库账本（.yss/spec-ledger/），提交 Git 前请先完成落盘。']
+        : [])
     ]
     if (response.kind === 'answer') {
       lines.push(

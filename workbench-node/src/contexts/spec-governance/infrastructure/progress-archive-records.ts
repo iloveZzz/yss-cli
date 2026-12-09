@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { digest, sha256 } from '../../../protocol.js'
-import { lifecycleStages } from '../application/spec-reads.js'
+import { digest, lifecycleStages, sha256 } from '../../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
 import type { Workbench } from './workbench.js'
 

@@ -4,7 +4,7 @@ import { ArrowLeft, BookMarked, ChevronRight, Eye, FileText, Folder, History, Pu
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { botProfiles, type Assistant, type BotConfiguration, type BotProject } from '@/services/workbench-bots'
+import { botPermissionLabels, botProfiles, type Assistant, type BotConfiguration, type BotProject } from '@/services/workbench-bots'
 import { agentHostLabels } from '@/services/workbench-platform'
 import AssistantPreferences, { type PreferenceDraft, type PreferenceSection } from './AssistantPreferences.vue'
 import BotConfigHistoryPanel from './BotConfigHistoryPanel.vue'
@@ -24,12 +24,20 @@ const heading = useTemplateRef<HTMLElement>('heading')
 const overview = useTemplateRef<HTMLElement>('overview')
 const saved = computed(() => props.bot.settings.instruction)
 const changed = computed(() => !!draft.value && draft.value.baseline !== saved.value)
+const settingsProject = computed(() => {
+  const folders = props.configuration?.options.folders
+  return props.projects.find(project => project.id === preferences.value.projectId)?.id
+    ?? props.projects.find(project => project.id === props.currentProject)?.id
+    ?? props.projects.find(project => folders?.[project.id])?.id
+    ?? props.projects[0]?.id
+})
 const titles: Record<Exclude<AssistantSettingSection, ''>, string> = {
   basic: '基础与模型',
   instruction: '指令',
   memory: '记忆',
   skills: '技能',
-  permission: '权限',
+  permission: '访问权限',
+  projectBinding: '绑定项目',
   folders: '文件夹',
   history: '配置历史',
   effectiveContext: '生效上下文与边界',
@@ -47,15 +55,21 @@ const groups = computed(() => {
   const memorySummary = options
     ? (`已保存 ${savedMem} 条` + (pendingMem ? ` · ${pendingMem} 条待确认` : ''))
     : unknown
+  const skillSummary = props.configuration
+    ? `已分配 ${props.configuration.skills.filter(row => row.enabled).length} 个`
+    : unknown
   return [
     { title: '知识', rows: [
       { key: 'instruction', icon: FileText, summary: saved.value ? '已配置' : '未配置' },
       { key: 'memory', icon: BookMarked, summary: memorySummary },
-      { key: 'skills', icon: Puzzle, summary: props.configuration
-        ? '已分配 ' + props.configuration.skills.filter(row => row.enabled).length + ' 个' : unknown }
+      { key: 'skills', icon: Puzzle, summary: !props.currentProject && settingsProject.value ? '查看工程技能' : skillSummary }
     ] },
     { title: '规则', rows: [
-      { key: 'permission', icon: Shield, summary: options ? (options.permission === 'readOnly' ? '仅只读' : '可申请本轮编辑') : unknown },
+      { key: 'projectBinding', icon: Folder, summary: options ? (options.projectBinding?.projectId
+        ? (props.projects.find(project => project.id === options.projectBinding?.projectId)?.name ?? '已绑定项目不可用') +
+          (options.projectBinding.enabled ? '' : ' · 已关闭继承')
+        : '独立范围') : unknown },
+      { key: 'permission', icon: Shield, summary: options ? botPermissionLabels[options.permission] : unknown },
       { key: 'folders', icon: Folder, summary: options ? (Object.keys(options.folders).length ? '已设置目录范围' : '工程默认范围') : unknown }
     ] },
     { title: '透明与历史', rows: [
@@ -124,7 +138,8 @@ function save() {
     <BotEffectiveContextPanel v-else-if="section === 'effectiveContext'" :assistant-id="bot.id"
       :projects="projects" :current-project="currentProject" />
     <AssistantPreferences v-else :assistant-id="bot.id" :section="section" :projects="projects"
-      :current-project="currentProject" v-model:draft="preferences" @changed="emit('changed')"
+      :current-project="currentProject" :settings-project="settingsProject" :read-only="readOnly"
+      v-model:draft="preferences" @changed="emit('changed')"
       @open-folders="open('folders')"
       @source="(conversation, round) => emit('source', conversation, round)" />
   </template>

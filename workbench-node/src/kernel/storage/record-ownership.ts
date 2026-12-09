@@ -1,6 +1,6 @@
 /**
  * Authoritative Single-Writer Record Ownership Registry (FR-04 / AC-04, SQLite Schema v3/v4 zero DDL change).
- * Registers all 8 business core tables, 4 system tables, 82 active `workbench_records.kind` entries,
+ * Registers all 8 business core tables, 4 system tables, 83 active `workbench_records.kind` entries,
  * and 3 adopt-only legacy lease kinds. Consumed by `check-arch.mjs` rule R7 (`SINGLE_WRITER_STORE`).
  */
 
@@ -48,6 +48,7 @@ export const SPEC_GOVERNANCE_RECORD_KINDS = [
   'specDshProposal',
   'specFileEdit',
   'specFileEditUnaccepted',
+  'specLedgerPending',
   'specMaterialReview',
   'specReadOnlyReview',
   'uiPreference',
@@ -62,7 +63,7 @@ export const SPEC_GOVERNANCE_RECORD_KINDS = [
   'lifecycleReportDetails',
   'lifecycleSyncBinding',
   'lifecycleSyncProjection',
-] as const // 25
+] as const // 26
 
 export const DELIVERY_AUTONOMY_RECORD_KINDS = [
   'botDelivery',

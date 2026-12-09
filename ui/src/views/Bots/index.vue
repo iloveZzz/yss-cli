@@ -2,28 +2,28 @@
 import { vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { computed, nextTick, reactive, shallowRef, useTemplateRef, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { useMediaQuery, useResizeObserver } from '@vueuse/core'
-import { ArrowLeft, ArrowUp, AtSign, Bell, ChevronDown, ClipboardCheck, Folder, FolderInput, LayoutGrid, LockKeyhole, MessageSquarePlus, PanelLeft, PencilLine, Plus, RotateCcw, Settings2, Sparkles, Square, Trash2 } from '@lucide/vue'
+import { ArrowLeft, ArrowUp, AtSign, ChevronDown, ClipboardCheck, Folder, FolderInput, LayoutGrid, MessageSquarePlus, PanelLeft, PencilLine, Plus, RotateCcw, Settings2, Sparkles, Square, Trash2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui/input-group'
+import { InputGroup, InputGroupAddon } from '@/components/ui/input-group'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { ApiError, dshReadOnlyView, errorMessage, expired } from '@/services/workbench'
-import { agentHostLabels, type PiModel } from '@/services/workbench-platform'
+import { agentHostLabels } from '@/services/workbench-platform'
 import {
-  assistantLabel, chooseBotAvatar, isBotAvatar, defaultBotHost,
+  assistantLabel, botPermissionLabels, limitBotPermission, chooseBotAvatar, isBotAvatar, defaultBotHost,
   generateConversationHandoff, getBotArchiveImpact, getBotCheckout, getBotConfiguration,
   getBotRuntime, runMemoryDistill, stopMemoryDistill,
   type AppliedSetupEntity, type Assistant, type AssistantSettings, type BotArchiveImpact, type BotAvatarChoice,
-  type BotCheckout, type BotConfiguration, type BotDirectoryScope, type BotDistillRunItem, type BotFolder,
+  type BotCheckout, type BotConfiguration, type BotPermission, type BotDistillRunItem, type BotFolder,
   type ConversationSummary,
   type BotQuestion, type BotReference, type BotRound, type BotRuntime, type BotRuntimeStatus, type Channel, type ChannelSettings
 } from '@/services/workbench-bots'
@@ -36,24 +36,28 @@ import type { PreferenceDraft } from './components/AssistantPreferences.vue'
 import ChannelFields from './components/ChannelFields.vue'
 import BotSidebar from './components/BotSidebar.vue'
 import BotOverviewPanel from './components/BotOverviewPanel.vue'
+import BotReminders from './components/BotReminders.vue'
 import BotSetupGuidePanel from './components/BotSetupGuidePanel.vue'
 import BotSetupProposalCard from './components/BotSetupProposalCard.vue'
 import BotStructuredInputCard from './components/BotStructuredInputCard.vue'
 import BotConfigHistoryPanel from './components/BotConfigHistoryPanel.vue'
 import BotContextBanners from './components/BotContextBanners.vue'
-import BotScopeSheet from './components/BotScopeSheet.vue'
+import BotContextStatus from './components/BotContextStatus.vue'
+import BotScopeDialog from './components/BotScopeDialog.vue'
 import BotDeleteDialog, { type BotDeleteTarget } from './components/BotDeleteDialog.vue'
 import BotAvatar from './components/BotAvatar.vue'
 import BotChannelAvatar from './components/BotChannelAvatar.vue'
 import BotWorkspaceIcon from '@/components/BotWorkspaceIcon.vue'
 import BotRoundCard from './components/BotRoundCard.vue'
+import BotComposerInput from './components/BotComposerInput.vue'
 import BotQueuedNotesBar from './components/BotQueuedNotesBar.vue'
 import '@/views/PiWorkspace/workspace.css'
 import './workspace.css'
 
 const route = useRoute()
+const router = useRouter()
 const state = useBots()
-const { catalog, selected, view, editor, active, profileOwner, channelOwner, recipient, runtime, hasReceipt, pendingRequestId,
+const { catalog, selected, view, editor, hasTask, active, profileOwner, channelOwner, recipient, runtime, hasReceipt, pendingRequestId,
   inFlight, operation, errors, catalogError, lastSeen, avatarError } = state
 const assistantsById = computed(() => new Map(catalog.value?.catalog.assistants.map(bot => [bot.id, bot])))
 const occupiedAvatars = computed(() => catalog.value?.catalog.assistants.flatMap(bot =>
@@ -70,11 +74,13 @@ const {
   overviewFilters,
   triageOpen,
   overviewItems,
+  attentionItems,
   overviewTotalAttention,
   interruptedAttention,
   clearOverviewRead,
   resetOverviewFilters,
   refreshOverview,
+  refreshChangedOverview,
   focusOverview,
   goOverview,
   openOverviewTarget,
@@ -132,6 +138,12 @@ const stagedScope = shallowRef<BotCheckout>()
 const scopeError = shallowRef('')
 const scopeProject = shallowRef('')
 const scopeRuntime = shallowRef<BotRuntime>()
+const scopePermission = shallowRef<BotPermission | null>(null)
+const scopeConfiguration = shallowRef<BotConfiguration>()
+const scopeConfigError = shallowRef('')
+const scopeVersion = shallowRef<number>()
+let scopeTrigger: HTMLElement | undefined
+const scopeRefresh = shallowRef(0)
 const assistantDrafts = reactive<Record<string, AssistantSettings>>({})
 const instructionDrafts = reactive<Record<string, { baseline: string; text: string }>>({})
 const assistantSection = shallowRef<AssistantSettingSection>('')
@@ -163,8 +175,14 @@ const preferenceDrafts = reactive<Record<string, PreferenceDraft>>({})
 const effectiveConfiguration = shallowRef<BotConfiguration>()
 const configurationError = shallowRef('')
 const configurationRevision = shallowRef(0)
-const canRequestEdit = computed(() => effectiveConfiguration.value?.options.permission === 'requestEdit'
-  && !effectiveConfiguration.value.scope.reason)
+const accessSummary = computed(() => {
+  if (conv.value?.unavailableProject) return conv.value.unavailableProject.name + ' · 项目不可用'
+  if (!conv.value?.checkout) return '独立范围'
+  const label = effectiveConfiguration.value?.scope.reason ? '访问关闭' : effectiveConfiguration.value
+    ? botPermissionLabels[limitBotPermission(conv.value.permission, effectiveConfiguration.value.options.permission)]
+    : '权限待核对'
+  return conv.value.checkout.name + ' · ' + label
+})
 const channelDrafts = reactive<Record<string, ChannelSettings>>({})
 const creation = useBotCreation()
 const { assistantForm, channelForm, active: creationKind, receipt: creationReceipt, nested: nestedCreation,
@@ -196,15 +214,7 @@ let renameTrigger: HTMLElement | undefined
 const sessionActionError = shallowRef('')
 const formError = shallowRef('')
 const settingsNotice = shallowRef('')
-const editBasis = shallowRef<{
-  conversationId: string
-  checkout: BotCheckout
-  assistantId: string
-  name: string
-  runtimeLabel: string
-  basis: { assistantVersion: number; runtime: BotRuntime; model: PiModel | null; folderScope: BotDirectoryScope }
-}>()
-type FormKind = 'assistant' | 'channel' | 'folder' | 'delete-folder' | 'move' | 'rename' | 'new-dialogue' | 'grant' | 'archive'
+type FormKind = 'assistant' | 'channel' | 'folder' | 'delete-folder' | 'move' | 'rename' | 'new-dialogue' | 'archive'
 const form = shallowRef<FormKind | undefined>(creationKind.value)
 watch(creationKind, kind => { if (kind || form.value === 'assistant' || form.value === 'channel') form.value = kind })
 watch([creationKind, catalog], ([kind, source]) => {
@@ -214,12 +224,11 @@ watch([creationKind, catalog], ([kind, source]) => {
 }, { immediate: true })
 const titles: Record<FormKind, string> = {
   assistant: '新建助手', channel: '新建频道', folder: '文件夹', 'delete-folder': '删除文件夹',
-  move: '移动到文件夹', rename: '重命名会话', 'new-dialogue': '开始新对话', grant: '允许本轮编辑', archive: '归档与恢复'
+  move: '移动到文件夹', rename: '重命名会话', 'new-dialogue': '开始新对话', archive: '归档与恢复'
 }
 const formDescriptions: Partial<Record<FormKind, string>> = {
   folder: '用于归类助手与频道，便于按项目或主题管理。',
   move: '选择要将当前项归入的文件夹。',
-  grant: '明确授权后，可在下一次发送时直接修改下列检出中的受控文件。'
 }
 const compactForm = computed(() => !!form.value && ['rename', 'folder', 'delete-folder', 'move', 'new-dialogue'].includes(form.value))
 const formIcons: Partial<Record<FormKind, unknown>> = {
@@ -228,12 +237,14 @@ const formIcons: Partial<Record<FormKind, unknown>> = {
   'delete-folder': Trash2,
   move: FolderInput,
   'new-dialogue': MessageSquarePlus,
-  grant: LockKeyhole
 }
 const members = computed(() => {
   const ids = selectedOwner.value.channel?.settings.memberIds
   return ids ? catalog.value?.catalog.assistants.filter(item => ids.includes(item.id)) ?? [] : []
 })
+const composerAssistants = computed(() => channelOwner.value
+  ? members.value.filter(item => !item.archived)
+  : (catalog.value?.catalog.assistants ?? []).filter(item => !item.archived && item.id !== profileOwner.value?.id))
 const headerTitle = computed(() => isOverview.value ? 'Bot 总览'
   : ((selectedOwner.value.channel ?? selectedOwner.value.assistant)?.settings.name ?? 'Bot 工作区'))
 const headerSubtitle = computed(() => {
@@ -294,7 +305,7 @@ watch([() => recipient.value?.id, () => recipient.value?.version, () => conv.val
   if (!assistant) return
   const controller = new AbortController()
   cleanup(() => controller.abort())
-  void getBotConfiguration(assistant, project, undefined, controller.signal, channel)
+  void getBotConfiguration(assistant, project, undefined, controller.signal, channel, true)
     .then(value => { if (!controller.signal.aborted) effectiveConfiguration.value = value })
     .catch(cause => { if (!controller.signal.aborted) configurationError.value = errorMessage(cause) })
 }, { immediate: true })
@@ -608,13 +619,7 @@ async function commitForm() {
       if (conv.value && !await state.saveDraft(conv.value.id)) break
       ok = await state.changeCatalog({ action: 'newConversation', ownerId: conv.value?.ownerId })
       break
-    case 'grant':
-      if (!editBasis.value || editBasis.value.conversationId !== selected.value) break
-      ok = await state.changeConversation({
-        action: 'grantEdit', checkout: editBasis.value.checkout.digest, assistantId: editBasis.value.assistantId,
-        basis: editBasis.value.basis
-      })
-      break
+
   }
   if (form.value !== choice) return
   if (ok) form.value = undefined
@@ -648,12 +653,8 @@ async function saveInstruction(expectedInstruction: string, instruction: string)
   if (profileOwner.value?.id === bot.id) settingsNotice.value = saved ? '指令已保存' : catalogError.value || '无法保存指令。'
 }
 async function refreshConfiguration() {
-  const previous = conv.value
   configurationRevision.value++
   if (selected.value) await state.open(selected.value)
-  if (previous?.grant && conv.value?.id === previous.id && !conv.value.grant) {
-    errors[previous.id] = '范围已更新，原编辑授权失效。任务草稿已保留。'
-  }
 }
 async function openSource(conversation: string, round?: string | null) {
   settingsOpen.value = false
@@ -678,6 +679,7 @@ const focusedRoundMissing = computed(() => !!routeRound.value && !!view.value
 
 watch([isOverview, () => route.query.section], () => {
   if (isOverview.value) void focusOverview()
+  else void refreshOverview()
 }, { immediate: true, flush: 'post' })
 watch(() => active.value?.status, () => { void refreshOverview() })
 watch(expired, value => {
@@ -749,18 +751,31 @@ function bringDelivery() {
   deliveryOpen.value = true
   void nextTick(() => document.getElementById('bot-expected-delivery')?.focus())
 }
-function showScope() {
-  scopeProject.value = conv.value?.checkout?.projectId ?? ''
-  stagedScope.value = conv.value?.checkout ?? undefined
-  scopeRuntime.value = conv.value?.runtime ? { ...conv.value.runtime } : undefined
+function showScope(event: MouseEvent) {
+  const current = conv.value
+  if (!current) return
+  scopeTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
+  scopeProject.value = current.checkout?.projectId ?? current.unavailableProject?.id ?? ''
+  stagedScope.value = current.checkout ?? undefined
+  scopeRuntime.value = current.runtime ? { ...current.runtime } : undefined
+  scopePermission.value = current.permission ?? null
+  scopeVersion.value = current.version
   scopeError.value = ''
+  errors[current.id] = ''
   scopeOpen.value = true
 }
-watch([scopeProject, scopeOpen], ([id, open], _, cleanup) => {
+function closeScopeFocus(event: Event) {
+  if (!scopeTrigger?.isConnected) return
+  event.preventDefault()
+  scopeTrigger.focus()
+}
+watch(selected, () => { scopeOpen.value = false })
+watch([scopeProject, scopeOpen, scopeRefresh], ([id, open], _, cleanup) => {
+  if (!open) return
   stagedScope.value = undefined
   scopeError.value = ''
   checkBusy.value = false
-  if (!id || !open) return
+  if (!id) return
   const controller = new AbortController()
   cleanup(() => controller.abort())
   checkBusy.value = true
@@ -770,51 +785,43 @@ watch([scopeProject, scopeOpen], ([id, open], _, cleanup) => {
     if (!controller.signal.aborted) scopeError.value = errorMessage(cause)
   }).finally(() => { if (!controller.signal.aborted) checkBusy.value = false })
 })
+watch([scopeProject, scopeOpen, recipient, configurationRevision, scopeRefresh], ([id, open, bot], _, cleanup) => {
+  if (!open) return
+  const currentProject = conv.value?.checkout?.projectId ?? ''
+  scopeConfiguration.value = id === currentProject ? effectiveConfiguration.value : undefined
+  scopeConfigError.value = ''
+  if (!bot) return
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  void getBotConfiguration(bot.id, id || undefined, undefined, controller.signal, !!channelOwner.value)
+    .then(data => { if (!controller.signal.aborted) scopeConfiguration.value = data })
+    .catch(cause => { if (!controller.signal.aborted) scopeConfigError.value = errorMessage(cause) })
+})
+async function recheckScope() {
+  const id = selected.value
+  await state.open(id)
+  if (selected.value !== id || !conv.value || errors[id]) return
+  scopeVersion.value = conv.value.version
+  scopeRefresh.value++
+}
 async function saveScope() {
-  if (!conv.value || !canChange.value || (scopeProject.value && !stagedScope.value)) return
+  if (!conv.value || !canChange.value || checkBusy.value || (scopeProject.value && !stagedScope.value)) return
   const original = conv.value
   const draftRuntime = scopeRuntime.value
-  if (original.checkout?.digest !== stagedScope.value?.digest) {
-    const saved = await state.changeConversation({ action: 'setCheckout', projectId: scopeProject.value || null, checkout: stagedScope.value?.digest ?? null })
-    if (!saved || original.id !== selected.value) return
-  }
-  if (draftRuntime && !view.value?.rounds.length && JSON.stringify(original.runtime) !== JSON.stringify(draftRuntime)) {
-    if (!await state.changeConversation({ action: 'setRuntime', runtime: draftRuntime })) return
-  }
-  scopeOpen.value = false
+  const ceiling = scopeConfiguration.value?.options.permission
+  const saved = await state.changeConversation({
+    action: 'setRunSettings',
+    version: scopeVersion.value,
+    projectId: scopeProject.value || null,
+    checkout: stagedScope.value?.identity ?? null,
+    permission: scopePermission.value && ceiling ? limitBotPermission(scopePermission.value, ceiling) : scopePermission.value,
+    ...(draftRuntime && !view.value?.rounds.length && JSON.stringify(original.runtime) !== JSON.stringify(draftRuntime)
+      ? { runtime: draftRuntime } : {}),
+  })
+  if (saved && original.id === selected.value) scopeOpen.value = false
 }
-async function prepareGrant() {
-  const original = conv.value
-  const checkout = original?.checkout
-  if (!canChange.value || !canRequestEdit.value || !recipient.value || !original || !checkout || !runtime.value || !availability.value?.available) return
-  const bot = recipient.value
-  const basis = { assistantVersion: bot.version, runtime: { ...runtime.value }, model: availability.value.model ?? effectiveModel.value ?? null }
-  const checkedRuntime = runtimeLabel.value + ' · ' + runtimeModelLabel.value
-  try {
-    const [current, configuration] = await Promise.all([getBotCheckout(checkout.projectId),
-      getBotConfiguration(bot.id, checkout.projectId, undefined, undefined, !!channelOwner.value)])
-    if (conv.value?.id !== original.id) return
-    if (recipient.value?.id !== bot.id || recipient.value.version !== bot.version ||
-      JSON.stringify(runtime.value) !== JSON.stringify(basis.runtime)) {
-      errors[original.id] = '接手助手或宿主设置已变化，请重新核对。'
-      return
-    }
-    if (current.digest !== checkout.digest) {
-      errors[original.id] = '工程检出已变化，请在运行设置重新核对。'
-      return
-    }
-    if (configuration.options.permission === 'readOnly' || configuration.scope.reason) {
-      errors[original.id] = configuration.scope.reason ?? '助手的工程权限上限为仅只读。'
-      return
-    }
-    editBasis.value = { conversationId: original.id, checkout: current, assistantId: bot.id, name: bot.settings.name,
-      runtimeLabel: checkedRuntime, basis: { ...basis, folderScope: configuration.scope } }
-    scopeOpen.value = false
-    showForm('grant')
-  } catch (cause) { errors[original.id] = errorMessage(cause) }
-}
-function selectAssistant(id: string | null) {
-  state.changeDraft(editor.value?.text ?? '', id, true)
+function selectAssistant(id: string | null, text = editor.value?.text ?? '') {
+  state.changeDraft(text, id, true)
   mentionOpen.value = false
   void nextTick(() => document.getElementById('bot-draft')?.focus())
 }
@@ -887,32 +894,29 @@ async function handleHandoffOpened(newConvId: string) {
 function send() {
   const raw = editor.value?.text.trim() ?? ''
   // FR-06.1: Intercept `/learn` explicitly WITHOUT mutating draft, WITHOUT consuming edit grant, WITHOUT sending chat round!
-  if (raw === '/learn' && conv.value && !conv.value.archived && !dshReadOnlyView.value) {
+  if (raw === '/learn' && !editor.value?.composerReferences?.length && conv.value && !conv.value.archived && !dshReadOnlyView.value) {
     void handleLearnDistill()
     return
   }
   if (!availability.value?.available || !canChange.value || isInvalidatedSession.value) return
   void state.send()
 }
-function composerKey(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229) return
-  if (event.key === '@' && channelOwner.value && event.target instanceof HTMLTextAreaElement) {
-    const at = event.target.selectionStart
-    if (at === 0 || /\s/u.test(event.target.value[at - 1] ?? '')) {
-      event.preventDefault()
-      mentionOpen.value = true
-    }
-  }
-  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send() }
-}
 function readConversation(id: string) {
   state.choose(id)
   if (!wideSettings.value) settingsOpen.value = false
 }
-function focusGrantCancel(event: Event) {
-  if (form.value !== 'grant') return
-  event.preventDefault()
-  document.getElementById('bot-grant-cancel')?.focus()
+
+async function openReminderSource(to: RouteLocationRaw) {
+  const target = router.resolve(to)
+  if (target.fullPath !== route.fullPath) {
+    const leavesConversation = target.name !== 'workbench-bots' || target.query.conversation !== selected.value
+    if (leavesConversation && editor.value && !conv.value?.archived && !dshReadOnlyView.value && !await state.saveDraft(selected.value)) return false
+    if (await router.push(to)) return false
+  }
+  setupGuideOpen.value = false
+  navOpen.value = false
+  settingsOpen.value = false
+  return true
 }
 function newBotConversation() {
   const owner = profileOwner.value
@@ -959,6 +963,14 @@ const pageActionsInToolbar = useDshPageActions(() => {
           </div>
         </div>
       </div>
+      <div v-if="catalog || creationReceipt" class="bot-top-status" aria-label="状态与提醒" role="group">
+        <BotContextStatus v-if="view && !isOverview" :key="view.conversation.id" :view="view"
+          :read-only="dshReadOnlyView" :has-active-round="Boolean(active)" :handoff-busy="handoffBusy"
+          @choose-conversation="readConversation" @generate-handoff="handleGenerateHandoff" />
+        <BotReminders v-if="catalog" :items="attentionItems" :total="overviewTotalAttention"
+          :loading="overviewLoading" :error="overviewError" :stale="overviewStale" :read-only="dshReadOnlyView"
+          :refresh="() => refreshOverview(true)" :refresh-after-change="refreshChangedOverview" :navigate="openReminderSource" />
+      </div>
       <div v-if="catalog || creationReceipt" class="bot-top-actions">
         <Button v-if="!isOverview" type="button" variant="ghost" size="sm" @click="goOverview()">
           <LayoutGrid :size="15" aria-hidden="true" /><span>总览</span>
@@ -968,11 +980,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
         </Button>
         <Button v-if="creationReceipt" type="button" variant="ghost" size="sm" @click="newEntry(creationReceipt.kind)">
           <ClipboardCheck aria-hidden="true" /><span>核对新建结果</span>
-        </Button>
-        <Button v-if="catalog" type="button" :size="overviewTotalAttention !== 0 ? 'sm' : 'icon'" variant="ghost"
-          :aria-label="overviewTotalAttention === null ? '待处理数量未知' : '待处理 ' + overviewTotalAttention + ' 项'" title="待处理"
-          @click="goOverview('attention')">
-          <Bell aria-hidden="true" /><small v-if="overviewTotalAttention === null || overviewTotalAttention > 0" aria-hidden="true" class="tabular-nums">{{ overviewTotalAttention === null ? '?' : overviewTotalAttention }}</small>
         </Button>
         <DropdownMenu v-if="selectedOwner.assistant && !selectedOwner.assistant.archived && selectedSummary">
           <DropdownMenuTrigger as-child>
@@ -1058,14 +1065,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
           :view="view"
           :is-channel="Boolean(channelOwner)"
           :read-only="dshReadOnlyView"
-          :has-active-round="Boolean(active)"
-          :handoff-busy="handoffBusy"
           :distill-busy="distillBusy"
           :distill-error="distillError"
           :distill-notice="distillNotice"
           @open-fresh-conversation="openFreshConversationForOwner"
-          @choose-conversation="state.choose($event)"
-          @generate-handoff="handleGenerateHandoff"
           @handoff-updated="state.open(conv.id)"
           @handoff-opened="handleHandoffOpened"
           @retry-distill="handleLearnDistill"
@@ -1188,12 +1191,16 @@ const pageActionsInToolbar = useDshPageActions(() => {
             @changed="state.open(conv.id)"
           />
           <InputGroup class="bot-input">
-            <InputGroupTextarea id="bot-draft" :model-value="editor?.text ?? ''" aria-label="本轮任务" rows="2" maxlength="32000"
+            <BotComposerInput :key="conv.id" :text="editor?.text ?? ''" :references="editor?.composerReferences ?? []"
+              :assistants="composerAssistants" :skills="effectiveConfiguration?.composerSkills ?? []" :channel="!!channelOwner"
+              :skills-loading="!!recipient && !effectiveConfiguration && !configurationError" :skills-error="configurationError"
               :disabled="isInvalidatedSession"
-              :placeholder="isInvalidatedSession ? '当前会话已触发类别 B 封闭，请点击上方「新建干净会话」继续…' : '向助手发送任务…'" @update:model-value="state.changeDraft(String($event))" @keydown="composerKey" />
+              :placeholder="isInvalidatedSession ? '当前会话已触发类别 B 封闭，请点击上方「新建干净会话」继续…' : '向助手发送任务…'"
+              @text="state.changeDraft($event)" @references="(text, composerReferences) => state.changeTaskDetails({ text, composerReferences })"
+              @recipient="(text, id) => selectAssistant(id, text)" @skills-open="configurationRevision++" @send="send" />
             <InputGroupAddon align="block-end" class="bot-composer-tools">
               <div class="bot-composer-options">
-                <Button size="sm" type="button" variant="ghost" aria-label="运行设置" title="运行设置" @click="showScope"><Settings2 /></Button>
+                <Button size="sm" type="button" variant="ghost" aria-label="运行设置" aria-haspopup="dialog" title="运行设置" @click="showScope"><Settings2 /></Button>
                 <Button size="sm" type="button" variant="ghost" :aria-expanded="deliveryOpen" @click="deliveryOpen = !deliveryOpen">交付要求</Button>
                 <Button v-if="channelOwner?.settings.expectedDelivery" size="sm" type="button" variant="ghost" @click="bringDelivery">带入交付要求</Button>
                 <Button
@@ -1209,7 +1216,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   <span>{{ distillBusy ? '正在提炼…' : '提炼记忆/事实' }}</span>
                 </Button>
                 <Button v-if="distillBusy && distillRun" size="sm" type="button" variant="destructive" @click="handleStopDistill">停止蒸馏</Button>
-                <span class="muted min-w-0 truncate text-xs">{{ conv.checkout ? conv.checkout.name + ' · ' + (conv.grant ? '本轮编辑待发送' : effectiveConfiguration?.scope.reason ? '访问关闭' : '只读') : '独立范围' }}</span>
+                <span class="muted min-w-0 truncate text-xs">{{ accessSummary }}</span>
               </div>
               <div class="bot-composer-actions">
                 <DropdownMenu v-if="channelOwner" v-model:open="mentionOpen">
@@ -1224,7 +1231,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <Button v-if="active" size="icon" type="button" variant="outline" aria-label="停止运行"
                   :disabled="active.status === 'stopping' || inFlight.has(selected)" @click="state.stop()"><Square /></Button>
                 <Button v-else size="icon" type="button" aria-label="发送任务"
-                  :disabled="isInvalidatedSession || !editor?.text.trim() || editor.reviewDraft || !recipient || !availability?.available || !canChange" @click="send"><ArrowUp /></Button>
+                  :disabled="isInvalidatedSession || !hasTask || editor?.reviewDraft || !recipient || !availability?.available || !canChange" @click="send"><ArrowUp /></Button>
               </div>
             </InputGroupAddon>
           </InputGroup>
@@ -1305,7 +1312,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
   />
 
   <Dialog :open="!!form" @update:open="!$event && closeForm()">
-    <DialogContent v-if="form" :class="['bot-dialog', compactForm && 'bot-dialog-compact', form === 'channel' && 'bot-channel-dialog']" @open-auto-focus="focusGrantCancel" @close-auto-focus="returnRenameFocus">
+    <DialogContent v-if="form" :class="['bot-dialog', compactForm && 'bot-dialog-compact', form === 'channel' && 'bot-channel-dialog']" @close-auto-focus="returnRenameFocus">
       <DialogHeader class="bot-dialog-header">
         <div class="bot-dialog-heading-row">
           <span v-if="formIcons[form]" class="bot-dialog-icon" :data-danger="form === 'delete-folder' || undefined" aria-hidden="true">
@@ -1327,7 +1334,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <template v-else-if="form === 'assistant'">
           <div v-if="creationSource" class="bot-scope-facts">
             <p>{{ catalog?.catalog.assistants.find(bot => bot.id === creationSource)?.settings.name }} · {{ copyError || (copyPreview ? '核对复用配置' : '正在读取配置…') }}</p>
-            <p v-if="copyPreview">{{ copyPreview.options.permission === 'readOnly' ? '仅只读' : '可申请本轮编辑' }} · {{ copyPreview.skills.filter(skill => skill.enabled).map(skill => skill.name).join('、') || '暂未发现技能' }}</p>
+            <p v-if="copyPreview">{{ botPermissionLabels[copyPreview.options.permission] }} · {{ copyPreview.skills.filter(skill => skill.enabled).map(skill => skill.name).join('、') || '暂未发现技能' }}</p>
             <template v-if="copyPreview && Object.keys(copyPreview.options.folders).length">
               <p>复制的目录限制需重新核对后生效。</p>
               <p v-for="(rule, project) in copyPreview.options.folders" :key="project" class="break-all">
@@ -1377,27 +1384,19 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <Input id="bot-session-title" v-model="sessionTitle" maxlength="120" placeholder="输入新的会话标题" required />
         </Field>
         <p v-else-if="form === 'new-dialogue'" class="text-sm text-muted-foreground leading-relaxed">当前消息、追踪和草稿会移入只读历史。新对话从独立范围开始。</p>
-        <dl v-else-if="form === 'grant' && editBasis" class="bot-scope-facts">
-          <dt>接手助手</dt><dd>{{ editBasis.name }}</dd>
-          <dt>宿主与模型</dt><dd>{{ editBasis.runtimeLabel }}</dd>
-          <dt>会话</dt><dd>{{ channelOwner?.settings.name ? channelOwner.settings.name + ' · ' : '' }}{{ conv?.title }}</dd>
-          <dt>工程路径</dt><dd>{{ editBasis.checkout.path }}</dd>
-          <dt>分支及版本</dt><dd>{{ editBasis.checkout.branch ?? '分离 HEAD' }} · {{ editBasis.checkout.head }}</dd>
-          <dt>允许编辑的目录</dt><dd>{{ Object.keys(editBasis.basis.folderScope.directories).join('、') || '工程默认范围' }}</dd>
-        </dl>
         <p v-if="formError || ((form === 'assistant' || form === 'channel') && creationError)" class="bot-notice" role="alert">{{ formError || creationError }}</p>
         </div>
         <DialogFooter class="bot-dialog-footer">
           <Button v-if="(form === 'assistant' || form === 'channel') && !creationReceipt" type="button" variant="ghost" :disabled="creationBusy"
             @click="creation.close(true)">放弃草稿</Button>
-          <Button :id="form === 'grant' ? 'bot-grant-cancel' : undefined" type="button" variant="outline" :disabled="creationBusy" @click="closeForm">
-            {{ form === 'grant' ? '继续只读' : form === 'assistant' && nestedCreation ? '返回频道草稿' : (form === 'assistant' || form === 'channel') && creationReceipt ? '稍后处理' : '取消' }}
+          <Button type="button" variant="outline" :disabled="creationBusy" @click="closeForm">
+            {{ form === 'assistant' && nestedCreation ? '返回频道草稿' : (form === 'assistant' || form === 'channel') && creationReceipt ? '稍后处理' : '取消' }}
           </Button>
           <Button v-if="(form === 'assistant' || form === 'channel') && creationReceipt" type="button" :disabled="creationBusy"
             @click="async () => created(await creation.check())">核对保存结果</Button>
           <Button v-else type="submit" :disabled="operation || creationBusy || (form === 'assistant' && !!creationSource && !copyPreview)
             || (form === 'archive' && !archiveTarget?.archived && (!archiveImpact || !!archiveImpact.defaultFor.length || !!archiveImpact.conversations.length))">
-            {{ form === 'grant' ? '允许本轮编辑' : form === 'delete-folder' ? '删除文件夹' : form === 'new-dialogue' ? '开始新对话'
+            {{ form === 'delete-folder' ? '删除文件夹' : form === 'new-dialogue' ? '开始新对话'
               : form === 'archive' ? (archiveTarget?.archived ? '恢复' : '归档') : '保存' }}
           </Button>
         </DialogFooter>
@@ -1405,10 +1404,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </DialogContent>
   </Dialog>
 
-  <BotScopeSheet
+  <BotScopeDialog
     v-model:open="scopeOpen"
     v-model:scope-project="scopeProject"
     v-model:scope-runtime="scopeRuntime"
+    v-model:permission="scopePermission"
     :conv="conv"
     :has-rounds="Boolean(view?.rounds.length)"
     :projects="catalog?.projects ?? []"
@@ -1416,18 +1416,17 @@ const pageActionsInToolbar = useDshPageActions(() => {
     :check-busy="checkBusy"
     :scope-error="scopeError"
     :conversation-error="errors[selected] ?? ''"
-    :can-change="canChange"
+    :can-change="canChange && !dshReadOnlyView"
     :operation="operation"
     :runtime-label="runtimeLabel"
     :runtime-model-label="runtimeModelLabel"
     :recipient="recipient"
     :channel-owner="channelOwner"
-    :effective-configuration="effectiveConfiguration"
-    :configuration-error="configurationError"
-    :can-request-edit="canRequestEdit"
-    :availability="availability"
+    :effective-configuration="scopeConfiguration"
+    :configuration-error="scopeConfigError"
+    :runtime-reason="availability?.available === false ? (availability.message ?? '宿主暂不可用。') : ''"
     @save-scope="saveScope"
-    @revoke-edit="state.changeConversation({ action: 'revokeEdit' })"
-    @prepare-grant="prepareGrant"
+    @recheck="recheckScope"
+    @return-focus="closeScopeFocus"
   />
 </template>

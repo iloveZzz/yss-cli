@@ -80,6 +80,7 @@ export interface EditServerOptions {
   allowedPath?: (relPath: string) => boolean
   canReadPath?: (relPath: string) => boolean
   canWritePath?: (relPath: string) => boolean
+  beforeWrite?: (target: { path: string; action: 'edit' | 'write' }, signal: AbortSignal) => Promise<void>
   onFileRead?: (event: DshFileReadEvent) => Promise<void> | void
   onFileWritten: (event: DshFileWriteEvent) => Promise<void> | void
   onFileWriteFailed?: (event: { path: string, reason: string }) => Promise<void> | void
@@ -607,6 +608,29 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     if (nextBytes.length > MAX_EDIT_FILE_BYTES) {
       return mcpToolResult(`写入内容超过 512 KiB 限制：${relPath}`, true)
     }
+    if (options.beforeWrite && questionSignal) {
+      await options.beforeWrite({ path: relPath, action: name }, questionSignal)
+      if (closed || !armed || questionSignal.aborted) {
+        return mcpToolResult('写入请求已失效。', true, 'canceled')
+      }
+      const target = resolveWorkspaceTarget(realRoot, relPath)
+      if (target.absPath !== absPath || !allowWrite(relPath)) {
+        return mcpToolResult('目标路径已变化，请重新核对。', true, 'concurrent_change')
+      }
+      let currentBytes: Buffer | null = null
+      try {
+        const current = lstatSync(absPath)
+        if (!current.isFile() || current.size > MAX_EDIT_FILE_BYTES || (existed && (current.mode & 0o777) !== prevMode)) {
+          return mcpToolResult('目标文件已变化，请重新读取。', true, 'concurrent_change')
+        }
+        currentBytes = readFileSync(absPath)
+      } catch (error) {
+        if (!missing(error)) throw error
+      }
+      if (existed !== (currentBytes !== null) || (prevBytes && !prevBytes.equals(currentBytes!))) {
+        return mcpToolResult('目标文件内容已变化，请重新读取。', true, 'concurrent_change')
+      }
+    }
     mkdirSync(dirname(absPath), { recursive: true })
     writeAtomicRegularFile(absPath, nextBytes, prevMode)
 
@@ -938,7 +962,9 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
 
     if (rpc.method === 'tools/call') {
       const toolName = typeof params.name === 'string' ? params.name : ''
-      const questionConnection = (toolName === 'ask_bot_question' || toolName === 'ask_structured_input') ? new AbortController() : undefined
+      const observeDisconnect = toolName === 'ask_bot_question' || toolName === 'ask_structured_input'
+        || (options.beforeWrite && (toolName === 'edit' || toolName === 'write'))
+      const questionConnection = observeDisconnect ? new AbortController() : undefined
       function disconnectQuestion() {
         if (!res.writableFinished) questionConnection?.abort()
       }

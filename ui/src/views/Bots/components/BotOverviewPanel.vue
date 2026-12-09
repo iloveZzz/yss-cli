@@ -308,6 +308,7 @@ function focusPosition(section?: BotOverviewSection, trigger?: string, position?
   const row = !section || heading?.parentElement?.contains(original) ? original : null
   const target = row || (trigger?.startsWith('bot-overview-triage-') && document.getElementById('bot-overview-triage-toggle'))
     || heading || document.getElementById('bot-overview-title')
+  if (row?.id === 'bot-overview-restart-watchers') restartBannerOpen.value = true
   target?.scrollIntoView({ block: 'nearest' })
   target?.focus({ preventScroll: true })
 }
@@ -412,7 +413,7 @@ defineExpose({ readScroll, focusPosition })
         <!-- FR-02.4 & FR-07.1: Unified cold-restart paused watchers summary banner (counts as 1 in attentionCount) -->
         <Collapsible v-if="restartPausedWatchers && restartPausedWatchers.count > 0" v-model:open="restartBannerOpen" class="bot-overview-triage-shelf">
           <CollapsibleTrigger as-child>
-            <Button type="button" variant="ghost" class="bot-overview-triage-toggle">
+            <Button id="bot-overview-restart-watchers" type="button" variant="ghost" class="bot-overview-triage-toggle">
               <Clock3 aria-hidden="true" />
               <span>重启待恢复盯盘</span>
               <span class="muted text-xs">{{ restartPausedWatchers.count }} 项待确认</span>

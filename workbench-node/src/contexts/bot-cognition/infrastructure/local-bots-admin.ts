@@ -13,7 +13,7 @@ import {
   type MemoryBudgetSnapshot,
   type MemoryJournalEntry,
 } from './bot-memory-facts.js'
-import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
+import { botPermissions, limitBotPermission, type BotPermission } from '../../../protocol/contracts/bot-access.js'
 import { recordedJob, terminalJobStatus } from '../../../kernel/storage/history.js'
 export interface BotFolderScope {
   mode: 'default' | 'selected' | 'blocked'
@@ -127,7 +127,13 @@ const optionsChangeSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('permission'),
     revision: z.int().nonnegative(),
-    permission: z.enum(['readOnly', 'requestEdit']),
+    permission: z.enum(botPermissions),
+  }).strict(),
+  z.object({
+    action: z.literal('projectBinding'),
+    revision: z.int().nonnegative(),
+    enabled: z.boolean(),
+    projectId: identifier.nullable(),
   }).strict(),
   z.object({
     action: z.literal('folders'),
@@ -162,7 +168,8 @@ export interface StoredOptions {
   memoryEnabled: boolean
   recentWorkEnabled: boolean
   memories: Array<Record<string, unknown>>
-  permission: 'readOnly' | 'requestEdit'
+  permission: BotPermission
+  projectBinding: { enabled: boolean; projectId: string | null }
   includeGlobalSkills: boolean
   skills: Record<string, { fingerprint: string, enabled: boolean }>
   folders: Record<string, { mode: 'default' | 'selected' | 'blocked', directories: Record<string, unknown>, review: boolean }>
@@ -201,6 +208,7 @@ function defaultOptions(): StoredOptions {
     recentWorkEnabled: true,
     memories: [],
     permission: 'requestEdit',
+    projectBinding: { enabled: true, projectId: null },
     includeGlobalSkills: false,
     skills: {},
     folders: {},
@@ -209,12 +217,14 @@ function defaultOptions(): StoredOptions {
 
 function parseOptions(raw: ModelRow | null): StoredOptions {
   if (!raw) return defaultOptions()
+  const binding = z.object({ enabled: z.boolean(), projectId: identifier.nullable() }).safeParse(raw.projectBinding)
   return {
     revision: typeof raw.revision === 'number' ? raw.revision : 0,
     memoryEnabled: raw.memoryEnabled !== false,
     recentWorkEnabled: raw.recentWorkEnabled !== false,
     memories: Array.isArray(raw.memories) ? (raw.memories as Array<Record<string, unknown>>) : [],
-    permission: raw.permission === 'readOnly' ? 'readOnly' : 'requestEdit',
+    permission: z.enum(botPermissions).safeParse(raw.permission).data ?? 'requestEdit',
+    projectBinding: binding.data ?? defaultOptions().projectBinding,
     includeGlobalSkills: raw.includeGlobalSkills === true,
     skills:
       raw.skills && typeof raw.skills === 'object' && !Array.isArray(raw.skills)
@@ -304,6 +314,8 @@ export interface DiscoveredBotSkill {
   reason: string | null
   fingerprint: string
   enabled: boolean
+  manualOnly?: boolean
+  selectable?: boolean
   content: string
 }
 
@@ -410,6 +422,7 @@ export function discoverAssistantSkillsWithContent(
   currentCheckoutRoot?: string | null,
   profile?: string,
   folderScope?: BotFolderScope | null,
+  includeManual = false,
 ): DiscoveredBotSkill[] {
   const seenIds = new Set<string>()
   const collected: Array<ReturnType<typeof discoverSkillFiles>[number]> = []
@@ -422,7 +435,7 @@ export function discoverAssistantSkillsWithContent(
     allowedRelCheck?: (relPath: string) => boolean,
   ) => {
     if (!rootPath) return
-    for (const skill of discoverSkillFiles(rootPath, sourceLabel, namespacePrefix, projectId)) {
+    for (const skill of discoverSkillFiles(rootPath, sourceLabel, namespacePrefix, projectId, includeManual)) {
       if (seenIds.has(skill.id)) continue
       seenIds.add(skill.id)
       const inAllowedFolder = allowedRelCheck ? allowedRelCheck(skill.relPath) : true
@@ -465,7 +478,7 @@ export function discoverAssistantSkillsWithContent(
   }
 
   if (options.includeGlobalSkills) {
-    for (const skill of discoverSkillFiles(homedir(), 'user', 'user', null)) {
+    for (const skill of discoverSkillFiles(homedir(), 'user', 'user', null, includeManual)) {
       if (seenIds.has(skill.id)) continue
       seenIds.add(skill.id)
       collected.push(skill)
@@ -474,13 +487,14 @@ export function discoverAssistantSkillsWithContent(
 
   const result: DiscoveredBotSkill[] = collected.map((skill) => {
     const chosen = options.skills[skill.id] ?? options.skills[skill.rawDirName]
-    const drifted = Boolean(chosen && !fingerprintMatches(chosen.fingerprint, skill.fingerprint))
+    const drifted = Boolean(chosen && !skill.manualOnly && !fingerprintMatches(chosen.fingerprint, skill.fingerprint))
     const reason = drifted
       ? '技能内容已更新，请重新核对这一版本'
       : skill.reason
     const defaultEnabled = skill.source !== 'user'
       ? (profile && profile !== 'custom' ? isProfileDefaultSkill(profile, skill.name) || !PROFILE_DEFAULT_SKILLS[profile]?.length : true)
       : isProfileDefaultSkill(profile, skill.name)
+    const enabled = !skill.manualOnly && (chosen ? chosen.enabled : defaultEnabled)
     return {
       id: skill.id,
       name: skill.name,
@@ -490,7 +504,11 @@ export function discoverAssistantSkillsWithContent(
       relPath: skill.relPath,
       absPath: skill.absPath,
       fingerprint: skill.fingerprint,
-      enabled: chosen ? chosen.enabled : defaultEnabled,
+      enabled,
+      ...(includeManual ? {
+        manualOnly: skill.manualOnly === true,
+        selectable: reason === null && (skill.manualOnly ? chosen?.enabled !== false : enabled),
+      } : {}),
       available: reason === null,
       reason,
       content: skill.content,
@@ -535,6 +553,7 @@ export function discoverAssistantSkills(
   currentCheckoutRoot?: string | null,
   profile?: string,
   folderScope?: BotFolderScope | null,
+  includeManual = false,
 ) {
   return discoverAssistantSkillsWithContent(
     workbench,
@@ -543,6 +562,7 @@ export function discoverAssistantSkills(
     currentCheckoutRoot,
     profile,
     folderScope,
+    includeManual,
   ).map(({ content: _content, absPath: _abs, ...rest }) => rest)
 }
 
@@ -576,6 +596,7 @@ function discoverSkillFiles(
   sourceLabel: string,
   namespacePrefix: string,
   projectId: string | null,
+  includeManual = false,
 ): Array<{
   id: string
   rawDirName: string
@@ -589,6 +610,7 @@ function discoverSkillFiles(
   reason: string | null
   fingerprint: string
   content: string
+  manualOnly?: boolean
 }> {
   const skillsDir = join(dir, '.agents', 'skills')
   const items: Array<{
@@ -604,6 +626,7 @@ function discoverSkillFiles(
     reason: string | null
     fingerprint: string
     content: string
+    manualOnly?: boolean
   }> = []
   let realBaseRoot: string
   let realSkillsDir: string
@@ -632,7 +655,7 @@ function discoverSkillFiles(
         if (!st.isFile() || st.size > MAX_SKILL_FILE_BYTES) continue
         const text = readFileSync(realSkillMd, 'utf8')
         const meta = parseSkillFrontmatter(text)
-        if (meta.disableModelInvocation) continue
+        if (meta.disableModelInvocation && !includeManual) continue
         const skillName = meta.name || entry.name
         items.push({
           id: `${namespacePrefix}/${entry.name}`,
@@ -647,6 +670,7 @@ function discoverSkillFiles(
           reason: null,
           fingerprint: sha256(text),
           content: text,
+          ...(meta.disableModelInvocation ? { manualOnly: true } : {}),
         })
       } catch {
         // Ignore unreadable or escaping skill manifest.
@@ -892,6 +916,7 @@ export class LocalBotsAdmin {
         } else {
           const id = newId()
           let sourceAvatar: BotAvatarChoice | undefined
+          let newOptions: StoredOptions = { ...defaultOptions(), permission: 'fullAccess' }
           if (typeof body.sourceId === 'string') {
             const sourceId = identifier.parse(body.sourceId)
             const source = catalog.assistants.find(assistant => assistant.id === sourceId)
@@ -905,18 +930,10 @@ export class LocalBotsAdmin {
             for (const [pid, cfg] of Object.entries(sourceOpts.folders)) {
               copiedFolders[pid] = { ...cfg, review: true }
             }
-            // FR-25: Never copy private personal memories when duplicating an assistant.
-            records.push({
-              kind: BOT_OPTIONS_KIND,
-              id,
-              payload: {
-                ...sourceOpts,
-                revision: 0,
-                memories: [],
-                folders: copiedFolders,
-              },
-            })
+            // Private memories and workspace association do not follow a copied assistant.
+            newOptions = { ...sourceOpts, revision: 0, memories: [], folders: copiedFolders, projectBinding: defaultOptions().projectBinding }
           }
+          records.push({ kind: BOT_OPTIONS_KIND, id, payload: newOptions })
           const conv = freshConversation(id, '新会话', settings.runtime)
           selectedId = String(conv.id)
           records.push({ kind: BOT_CONVERSATION_KIND, id: selectedId, payload: conv })
@@ -1220,6 +1237,24 @@ export class LocalBotsAdmin {
           if (assistant.archived === true) throw new WorkbenchError('CONFLICT', '请先恢复已归档助手。', 409)
           const settings = (assistant.settings ?? {}) as Record<string, unknown>
           const conv = freshConversation(ownerId, '新会话', settings.runtime)
+          const options = parseOptions(this.store.extensionById(BOT_OPTIONS_KIND, ownerId))
+          const binding = options.projectBinding
+          if (binding.enabled && binding.projectId) {
+            const projectId = binding.projectId
+            try {
+              conv.checkout = await this.checkout(projectId)
+            } catch (cause) {
+              const project = this.workbench.catalog().projects.find(item => item.id === projectId)
+              conv.unavailableProject = {
+                id: projectId, name: project?.name ?? projectId,
+                reason: cause instanceof WorkbenchError ? cause.message : '绑定项目当前无法核对。',
+              }
+            }
+            const current = parseOptions(this.store.extensionById(BOT_OPTIONS_KIND, ownerId))
+            if (current.revision !== options.revision || this.loadCatalog().version !== catalog.version) {
+              throw new WorkbenchError('CONCURRENT_CHANGE', '助手配置已变化，请重新创建会话。', 409)
+            }
+          }
           selectedId = String(conv.id)
           records.push({ kind: BOT_CONVERSATION_KIND, id: selectedId, payload: conv })
         } else if (channelIdx >= 0) {
@@ -1345,122 +1380,57 @@ export class LocalBotsAdmin {
         return this.bots.conversation(id)
       }
 
-      case 'grantEdit': {
-        const id = opaqueId.parse(body.id)
-        const assistantId = identifier.parse(body.assistantId)
-        const requestedDigest = z.string().min(1).max(256).parse(body.checkout)
-        const conv = this.store.extensionById(BOT_CONVERSATION_KIND, id)
-        if (!conv) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
-        const currentVersion = typeof conv.version === 'number' ? conv.version : 0
-        if (typeof body.version === 'number' && body.version !== currentVersion) {
-          throw new WorkbenchError('CONCURRENT_CHANGE', '对话已变更，请刷新后重试。', 409)
-        }
-        this.assertEditableConversation(conv, catalog, id)
-        const view = this.bots.conversation(id)
-        const effectiveDraft = (view.conversation.draft ?? {}) as ModelRow
-        if (effectiveDraft.needsRecipient === true) {
-          throw new WorkbenchError('CONFLICT', '点名助手已移出过，请重新选择接手助手。', 409)
-        }
-        const storedCheckout = conv.checkout && typeof conv.checkout === 'object' && !Array.isArray(conv.checkout)
-          ? (conv.checkout as ModelRow)
-          : null
-        if (!storedCheckout || typeof storedCheckout.projectId !== 'string') {
-          throw new WorkbenchError('INVALID_INPUT', '请先关联登记工程。')
-        }
-        const checked = await this.checkout(storedCheckout.projectId)
-        if (requestedDigest !== checked.digest || storedCheckout.digest !== checked.digest) {
-          throw new WorkbenchError('CONFLICT', '编辑授权未生效，检出已变化，请重新核对。', 409)
-        }
-        const bot = this.resolveRecipient(
-          catalog,
-          conv,
-          typeof effectiveDraft.assistantId === 'string' ? effectiveDraft.assistantId : null,
-        )
-        if (bot.id !== assistantId) {
-          throw new WorkbenchError('CONFLICT', '接手助手已变化，请重新核对。', 409)
-        }
-        const options = parseOptions(this.store.extensionById(BOT_OPTIONS_KIND, String(bot.id)))
-        const folderScope = computeBotFolderScope(options, checked.projectId, checked.path)
-        if (folderScope.reason) {
-          throw new WorkbenchError('CONFLICT', folderScope.reason, 409)
-        }
-        if (options.permission === 'readOnly') {
-          throw new WorkbenchError('CONFLICT', '助手的工程权限上限为仅只读。', 409)
-        }
-        const botSettings = (bot.settings ?? {}) as ModelRow
-        const runtime = botRuntimeSchema.parse(conv.runtime ?? botSettings.runtime)
-        const basis = body.basis && typeof body.basis === 'object' && !Array.isArray(body.basis)
-          ? (body.basis as ModelRow)
-          : null
-        if (basis) {
-          if (typeof basis.assistantVersion === 'number' && basis.assistantVersion !== Number(bot.version ?? 0)) {
-            throw new WorkbenchError('CONFLICT', '接手助手或宿主设置已变化，请重新授权。', 409)
+      case 'setRunSettings': {
+        const change = z.object({
+          action: z.literal('setRunSettings'),
+          id: opaqueId,
+          version: z.int().nonnegative(),
+          projectId: identifier.nullable(),
+          checkout: z.string().nullable(),
+          permission: z.enum(botPermissions).nullable(),
+          runtime: botRuntimeSchema.optional(),
+        }).strict().parse(body)
+        const readCurrent = () => {
+          const current = this.store.extensionById(BOT_CONVERSATION_KIND, change.id)
+          if (!current) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
+          if (Number(current.version ?? 0) !== change.version) {
+            throw new WorkbenchError('CONCURRENT_CHANGE', '会话设置已变化，请刷新并核对后重试。', 409)
           }
-          if (basis.runtime && JSON.stringify(botRuntimeSchema.parse(basis.runtime)) !== JSON.stringify(runtime)) {
-            throw new WorkbenchError('CONFLICT', '接手助手或宿主设置已变化，请重新授权。', 409)
-          }
-          if (basis.folderScope && typeof basis.folderScope === 'object' && !Array.isArray(basis.folderScope)) {
-            const basisScope = basis.folderScope as ModelRow
-            const basisDirs = Object.keys(
-              basisScope.directories && typeof basisScope.directories === 'object' && !Array.isArray(basisScope.directories)
-                ? (basisScope.directories as Record<string, unknown>)
-                : {},
-            ).sort()
-            const scopeDirs = Object.keys(folderScope.directories).sort()
-            if (
-              basisScope.mode !== folderScope.mode
-              || basisDirs.length !== scopeDirs.length
-              || basisDirs.some((d, idx) => d !== scopeDirs[idx])
-            ) {
-              throw new WorkbenchError('CONFLICT', '目录范围已变化，请重新核对后授权。', 409)
-            }
+          return current
+        }
+        const conv = readCurrent()
+        const currentProject = (conv.checkout as ModelRow | null)?.projectId ?? null
+        const rounds = this.assertEditableConversation(conv, catalog, change.id)
+        if (rounds.length && change.projectId !== currentProject) {
+          throw new WorkbenchError('CONFLICT', '本段已经受理任务，换项目请开始新会话。', 409)
+        }
+        if (change.runtime && (rounds.length || conv.runtime == null)) {
+          throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
+        }
+        const checkout = change.projectId ? await this.checkout(change.projectId) : null
+        if (checkout && checkout.identity !== change.checkout) {
+          throw new WorkbenchError('CONFLICT', '项目检出已变化，请重新核对。', 409)
+        }
+        const latest = readCurrent()
+        const latestCatalog = this.loadCatalog()
+        this.assertEditableConversation(latest, latestCatalog, change.id)
+        if (change.permission) {
+          const draft = (this.bots.conversation(change.id).conversation.draft ?? {}) as ModelRow
+          const recipient = this.resolveRecipient(latestCatalog, latest, typeof draft.assistantId === 'string' ? draft.assistantId : null)
+          const ceiling = parseOptions(this.store.extensionById(BOT_OPTIONS_KIND, String(recipient.id))).permission
+          if (limitBotPermission(change.permission, ceiling) !== change.permission) {
+            throw new WorkbenchError('FORBIDDEN', '所选权限超过接手助手的权限上限。', 403)
           }
         }
-        const registry = getDefaultAgentRuntimeRegistry()
-        if (!registry.isSupportedHost(runtime.host)) {
-          throw new WorkbenchError('NOT_IMPLEMENTED', `暂不支持 ${runtime.host} 宿主编辑授权。`, 501)
-        }
-        const probe = await registry.probe(runtime.host, {
-          dataDir: this.store.directory,
-          selectedModel: runtime.model,
+        this.store.saveExtension(BOT_CONVERSATION_KIND, change.id, {
+          ...latest, checkout, unavailableProject: null, permission: change.permission,
+          runtime: change.runtime ?? latest.runtime, grant: null, version: change.version + 1,
         })
-        if (!probe.status.available) {
-          throw new WorkbenchError('CONFLICT', probe.status.message || `当前 ${registry.displayName(runtime.host)} 宿主暂不可用。`, 409)
-        }
-        const runtimeIdentity = probe.runtimeIdentity
-        const expectedModel = probe.status.model
-        const basisModel = basis?.model && typeof basis.model === 'object' && !Array.isArray(basis.model)
-          ? (basis.model as { provider?: unknown, id?: unknown })
-          : null
-        if (
-          basisModel
-          && typeof basisModel.provider === 'string'
-          && typeof basisModel.id === 'string'
-          && (basisModel.provider !== expectedModel?.provider || basisModel.id !== expectedModel?.id)
-        ) {
-          throw new WorkbenchError('CONFLICT', '实际模型已变化，请重新核对后授权。', 409)
-        }
-        const latestConv = this.store.extensionById(BOT_CONVERSATION_KIND, id)
-        if (!latestConv || Number(latestConv.version ?? 0) !== currentVersion) {
-          throw new WorkbenchError('CONCURRENT_CHANGE', '对话已变更，请刷新后重试。', 409)
-        }
-        const grant = {
-          id: newId(),
-          assistantId: String(bot.id),
-          assistantVersion: Number(bot.version ?? 0),
-          checkout: checked.digest,
-          runtime,
-          runtimeIdentity,
-          expectedModel,
-          folderScope,
-        }
-        this.store.saveExtension(BOT_CONVERSATION_KIND, id, {
-          ...latestConv,
-          grant,
-          version: currentVersion + 1,
-        })
-        return this.bots.conversation(id)
+        return this.bots.conversation(change.id)
       }
+
+      case 'grantEdit':
+        throw new WorkbenchError('CONFLICT', '请在运行设置选择权限。「先询问」会在首次写入前请求确认。', 409)
 
       case 'revokeEdit': {
         const id = opaqueId.parse(body.id)
@@ -1626,6 +1596,7 @@ export class LocalBotsAdmin {
   async checkout(projectId: string) {
     const pid = identifier.parse(projectId)
     const project = this.workbench.project(pid)
+    if (project.active !== true) throw new WorkbenchError('CONFLICT', '所关联项目已停用，请重新选择。', 409)
     const pinned = await pinProjectCheckout(pid, getRoot(project))
     return {
       projectId: pinned.projectId,
@@ -1634,11 +1605,12 @@ export class LocalBotsAdmin {
       branch: pinned.expectedBranch,
       head: pinned.expectedHead,
       digest: pinned.gitBaseline.indexDigest,
+      identity: sha256(JSON.stringify(pinned)),
     }
   }
 
   /** Load assistant preferences, directory scope, and discovered skills. */
-  configuration(assistantId: string, query: { projectId?: unknown, path?: unknown, channel?: unknown }) {
+  configuration(assistantId: string, query: { projectId?: unknown, path?: unknown, channel?: unknown, composer?: unknown }) {
     const id = identifier.parse(assistantId)
     const rawOptions = parseOptions(this.store.extensionById(BOT_OPTIONS_KIND, id))
     const channelView = query.channel === '1' || query.channel === 'true'
@@ -1669,7 +1641,8 @@ export class LocalBotsAdmin {
       directories = listTopDirectories(subPath)
     }
 
-    const enrichedSkills = discoverAssistantSkills(this.workbench, options, projectId, undefined, profile, scope)
+    const composer = query.composer === '1'
+    const enrichedSkills = discoverAssistantSkills(this.workbench, options, projectId, undefined, profile, scope, composer)
     const residentTexts = options.memories
       .filter(m => m.state === 'saved' && m.pinned !== false && m.archived !== true && typeof m.text === 'string')
       .map(m => String(m.text))
@@ -1682,7 +1655,8 @@ export class LocalBotsAdmin {
       options,
       scope,
       directories,
-      skills: enrichedSkills,
+      skills: composer ? enrichedSkills.filter(skill => !skill.manualOnly) : enrichedSkills,
+      ...(composer ? { composerSkills: enrichedSkills.filter(skill => skill.selectable) } : {}),
       memoryBudget,
       memoryJournal,
       activeMemoryCount,
@@ -2001,6 +1975,20 @@ export class LocalBotsAdmin {
       }
       case 'clearMemorySuppressions': {
         this.memoryFacts?.clearSuppressions('personal', id)
+        break
+      }
+      case 'projectBinding': {
+        if (change.projectId && change.projectId !== options.projectBinding.projectId) {
+          const project = this.workbench.project(change.projectId)
+          if (project.active !== true) throw new WorkbenchError('CONFLICT', '所选项目已停用，请重新选择。', 409)
+          getRoot(project)
+        }
+        if (JSON.stringify(options.projectBinding) !== JSON.stringify({ enabled: change.enabled, projectId: change.projectId })) {
+          if (this.onManualConfigSnapshot) {
+            extraRecords.push(...this.onManualConfigSnapshot('assistant', id, bot, structuredClone(options), '修改新会话的默认项目'))
+          }
+          options.projectBinding = { enabled: change.enabled, projectId: change.projectId }
+        }
         break
       }
       case 'permission':

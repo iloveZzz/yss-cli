@@ -68,7 +68,7 @@ const acceptanceLabel = computed(() => {
   const coverage = acceptance.value
   return coverage?.total == null ? '覆盖待核对' : `${coverage.passed} / ${coverage.total}`
 })
-const acceptanceIssues = computed(() => acceptance.value?.items.filter((item) => item.status !== 'passed') ?? [])
+const acceptanceIssues = computed(() => acceptance.value?.items?.filter((item) => item.status !== 'passed') ?? [])
 const resultText = {
   passed: '通过', failed: '失败', missing: '缺依据', pendingSignoff: '待业务方签收',
   rejected: '已人工退回', pendingReview: '验收条件变化，待复核',
@@ -140,10 +140,10 @@ const reviewText = {
         {{ acceptanceIssues.slice(0, 2).map((item) => `${item.reference} ${resultText[item.status]}`).join(' · ') }}
         <template v-if="acceptanceIssues.length > 2"> · 另有 {{ acceptanceIssues.length - 2 }} 项</template>
       </p>
-      <details v-else-if="!compact && acceptance.items.length" :open="acceptanceIssues.length > 0 || undefined">
+      <details v-else-if="!compact && acceptance.items?.length" :open="acceptanceIssues.length > 0 || undefined">
         <summary>逐项验收</summary>
         <ul>
-          <li v-for="item in acceptance.items" :key="item.reference">
+          <li v-for="item in acceptance.items ?? []" :key="item.reference">
             <span>{{ item.reference }} · {{ resultText[item.status] }}</span>
             <small v-if="item.reportId">报告 {{ item.reportId }}</small>
             <small v-if="item.observedAt">{{ dateLabel(item.observedAt) }}</small>

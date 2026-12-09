@@ -10,13 +10,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea'
 import { ApiError, errorMessage } from '@/services/workbench'
 import {
-  getBotConfiguration, updateBotOptions, type BotConfiguration, type BotFolderMode, type BotMemory, type BotOptionsChange,
-  type BotPermission, type BotProject, type BotSkill, type BotSkillChoice
+  botPermissions, botPermissionLabels, botPermissionDescriptions, getBotConfiguration, updateBotOptions, type BotConfiguration, type BotFolderMode, type BotMemory, type BotOptionsChange,
+  type BotPermission, type BotProject, type BotProjectBinding, type BotSkill, type BotSkillChoice
 } from '@/services/workbench-bots'
 import BotMemoryTidyDrawer from './BotMemoryTidyDrawer.vue'
 
-export type PreferenceSection = 'memory' | 'skills' | 'permission' | 'folders'
+export type PreferenceSection = 'memory' | 'skills' | 'permission' | 'folders' | 'projectBinding'
 export interface PreferenceDraft {
+  projectId?: string
+  projectBinding?: BotProjectBinding
   memory?: {
     id: string
     text: string
@@ -34,13 +36,13 @@ export interface PreferenceDraft {
 }
 
 const props = defineProps<{
-  assistantId: string; section: PreferenceSection; projects: BotProject[]; currentProject?: string
+  assistantId: string; section: PreferenceSection; projects: BotProject[]; currentProject?: string; settingsProject?: string; readOnly?: boolean
 }>()
 const emit = defineEmits<{ changed: []; openFolders: []; source: [conversation: string, round?: string] }>()
 const draft = defineModel<PreferenceDraft>('draft', { required: true })
 const uid = useId()
 const data = shallowRef<BotConfiguration>()
-const projectId = ref('')
+const projectId = computed(() => props.settingsProject ?? '')
 const directory = ref('')
 const busy = shallowRef(false)
 const loading = shallowRef(false)
@@ -53,10 +55,18 @@ const showArchivedMemories = shallowRef(false)
 const showMemoryJournal = shallowRef(false)
 const memoryContinuationHint = shallowRef('')
 const folderProject = computed(() => props.projects.find(item => item.id === projectId.value))
-const configurationProject = computed(() => props.section === 'folders' ? projectId.value : props.currentProject)
+const configurationProject = computed(() => props.section === 'folders' || props.section === 'skills'
+  ? props.settingsProject : undefined)
+const configurationDirectory = computed(() => props.section === 'folders' && projectId.value ? directory.value : undefined)
 const storedFolder = computed(() => data.value?.options.folders[projectId.value])
 const folderDraft = computed(() => draft.value.folders?.[projectId.value]
   ?? { mode: storedFolder.value?.mode ?? 'default', directories: Object.keys(storedFolder.value?.directories ?? {}) })
+const projectSkills = computed(() => data.value?.skills.filter(skill => skill.projectId === projectId.value) ?? [])
+const availableProjectSkills = computed(() => projectSkills.value.filter(skill => skill.available).length)
+const visibleSkillChanges = computed(() => Object.fromEntries(
+  Object.entries(draft.value.skills ?? {}).filter(([id]) => data.value?.skills.some(skill => skill.id === id)),
+))
+const skillsChanged = computed(() => Object.keys(visibleSkillChanges.value).length > 0)
 const memoryGroups = computed(() => [
   { label: '待确认', entries: data.value?.options.memories.filter(row => row.state === 'candidate') ?? [] },
   { label: '已保存', entries: data.value?.options.memories.filter(row => row.state === 'saved' && !row.archived) ?? [] },
@@ -80,24 +90,30 @@ const memoryBytePercent = computed(() =>
   Math.min(100, Math.round((memoryBudget.value.residentBytes / Math.max(1, memoryBudget.value.maxBytes)) * 100)),
 )
 const permission = computed(() => draft.value.permission ?? data.value?.options.permission ?? 'requestEdit')
+const projectBinding = computed(() => draft.value.projectBinding ?? data.value?.options.projectBinding ?? { enabled: true, projectId: null })
+const boundProjectMissing = computed(() => Boolean(projectBinding.value.projectId &&
+  !props.projects.some(project => project.id === projectBinding.value.projectId)))
+async function saveBinding() {
+  if (await save({ action: 'projectBinding', ...projectBinding.value })) delete draft.value.projectBinding
+}
 
-watch(() => props.assistantId, () => {
-  projectId.value = props.currentProject ?? props.projects[0]?.id ?? ''
+watch([() => props.assistantId, projectId], () => {
   directory.value = ''
-}, { immediate: true })
-watch([() => props.assistantId, configurationProject, directory, reload, () => props.section], ([id, project, path, , section], _, cleanup) => {
+})
+watch([() => props.assistantId, configurationProject, configurationDirectory, reload], ([id, project, path], previous, cleanup) => {
   const controller = new AbortController()
   cleanup(() => controller.abort())
+  if (id !== previous[0] || project !== previous[1]) data.value = undefined
   loadError.value = ''
   loading.value = true
-  void getBotConfiguration(id, project, section === 'folders' && project ? path : undefined, controller.signal)
+  void getBotConfiguration(id, project, path, controller.signal)
     .then(value => { if (!controller.signal.aborted) data.value = value })
     .catch(cause => { if (!controller.signal.aborted) loadError.value = errorMessage(cause) })
     .finally(() => { if (!controller.signal.aborted) loading.value = false })
 }, { immediate: true })
 
 async function save(change: BotOptionsChange) {
-  if (!data.value || busy.value || loading.value) return false
+  if (props.readOnly || !data.value || busy.value || loading.value) return false
   const id = props.assistantId
   notice.value = ''
   affected.value = []
@@ -221,16 +237,26 @@ function cancelFolders() {
     draft.value.folders = Object.keys(next).length ? next : undefined
   }
 }
-function cancelSkills() {
-  delete draft.value.skills
+function clearSkillChanges(changes: Record<string, BotSkillChoice> = visibleSkillChanges.value) {
+  const remaining = { ...draft.value.skills }
+  for (const id of Object.keys(changes)) delete remaining[id]
+  draft.value.skills = Object.keys(remaining).length ? remaining : undefined
 }
 async function saveSkills() {
-  if (await save({ action: 'skills', choices: { ...data.value?.options.skills, ...draft.value.skills } })) delete draft.value.skills
+  const choices = visibleSkillChanges.value
+  if (await save({ action: 'skills', choices })) clearSkillChanges(choices)
 }
 </script>
 
 <template>
   <div class="bot-fields bot-preferences">
+    <div v-if="(section === 'folders' || section === 'skills') && projects.length" class="space-y-1.5">
+      <Label :for="uid + '-project'">登记工程</Label>
+      <Select :model-value="projectId" :disabled="busy" @update:model-value="draft.projectId = String($event)">
+        <SelectTrigger :id="uid + '-project'" class="w-full"><SelectValue placeholder="选择登记工程" /></SelectTrigger>
+        <SelectContent><SelectItem v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</SelectItem></SelectContent>
+      </Select>
+    </div>
     <p v-if="loading" role="status" class="muted">正在核对设置…</p>
     <p v-if="loadError" role="status" class="bot-notice">{{ loadError }}
       <Button type="button" variant="ghost" size="sm" @click="reload++">重新读取</Button>
@@ -464,26 +490,51 @@ async function saveSkills() {
           </Transition>
         </section>
       </template>
+      <template v-else-if="section === 'projectBinding'">
+        <div class="bot-preference-card space-y-3">
+          <Label :for="uid + '-binding'">绑定项目</Label>
+          <Select :model-value="projectBinding.projectId ?? 'standalone'" :disabled="readOnly || busy || loading"
+            @update:model-value="draft.projectBinding = { ...projectBinding, projectId: $event === 'standalone' ? null : String($event) }">
+            <SelectTrigger :id="uid + '-binding'" class="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="standalone">独立范围</SelectItem>
+              <SelectItem v-if="boundProjectMissing && projectBinding.projectId" :value="projectBinding.projectId" disabled>
+                {{ projectBinding.projectId }} · 不可用
+              </SelectItem>
+              <SelectItem v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</SelectItem>
+            </SelectContent>
+          </Select>
+          <div class="bot-inline-choice">
+            <Checkbox :id="uid + '-inherit'" :model-value="projectBinding.enabled" :disabled="readOnly || busy || loading"
+              @update:model-value="draft.projectBinding = { ...projectBinding, enabled: $event === true }" />
+            <Label :for="uid + '-inherit'">新会话使用绑定项目</Label>
+          </div>
+          <p class="muted">{{ boundProjectMissing ? '绑定项目当前不可用，请重新选择。' : '新单聊可以在首次发送前改选项目。' }}</p>
+        </div>
+        <div v-if="!readOnly" class="flex flex-wrap justify-end gap-2">
+          <Button v-if="draft.projectBinding" type="button" variant="outline" :disabled="busy" @click="delete draft.projectBinding">取消修改</Button>
+          <Button type="button" :disabled="!draft.projectBinding || busy || loading" @click="saveBinding">保存绑定</Button>
+        </div>
+      </template>
       <template v-else-if="section === 'permission'">
-        <RadioGroup :model-value="permission" aria-label="工程权限上限" orientation="vertical"
+        <RadioGroup :model-value="permission" aria-label="助手访问权限" orientation="vertical" :disabled="readOnly || busy || loading"
           @update:model-value="draft.permission = $event as BotPermission">
-          <Label class="bot-inline-choice"><RadioGroupItem value="readOnly" />仅只读</Label>
-          <Label class="bot-inline-choice"><RadioGroupItem value="requestEdit" />可申请本轮编辑</Label>
+          <Label v-for="mode in botPermissions" :key="mode" class="bot-inline-choice items-start">
+            <RadioGroupItem :value="mode" />
+            <span>{{ botPermissionLabels[mode] }}<span class="muted block text-xs">{{ botPermissionDescriptions[mode] }}</span></span>
+          </Label>
         </RadioGroup>
-        <p class="muted">每轮从只读开始。允许申请时，需再次核对接手助手、检出和允许目录。</p>
-        <div class="flex flex-wrap gap-2">
+        <p class="muted">新会话默认采用此档，可在运行设置降低权限。</p>
+        <div v-if="!readOnly" class="flex flex-wrap gap-2">
           <Button v-if="draft.permission" type="button" variant="outline" :disabled="busy || loading" @click="cancelPermission">取消修改</Button>
           <Button type="button" :disabled="!draft.permission || busy || loading" @click="savePermission">保存权限</Button>
         </div>
       </template>
       <template v-else-if="section === 'folders'">
-        <Select :model-value="projectId" @update:model-value="projectId = String($event); directory = ''">
-          <SelectTrigger aria-label="登记工程" class="w-full"><SelectValue placeholder="选择登记工程" /></SelectTrigger>
-          <SelectContent><SelectItem v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</SelectItem></SelectContent>
-        </Select>
         <p v-if="!folderProject" class="muted">请选择登记工程。</p>
         <template v-else>
           <p class="muted break-all">{{ folderProject.rootPath }}</p>
+          <p class="muted">这里保存助手在该工程的访问范围。会话使用哪个工程，在「运行设置」中选择。</p>
           <p v-if="storedFolder?.review" class="bot-notice">待核对关闭：复制或对话提案预设的目录范围须重新核对并保存后方可生效。</p>
           <RadioGroup :model-value="folderDraft.mode" aria-label="目录访问范围" orientation="vertical"
             @update:model-value="setFolder({ mode: $event as BotFolderMode })">
@@ -518,36 +569,39 @@ async function saveSkills() {
         </template>
       </template>
       <template v-else>
+        <template v-if="folderProject">
+          <div v-if="data.scope.reason" class="bot-notice">
+            <p>{{ data.scope.reason }}</p>
+            <Button type="button" variant="ghost" size="sm" @click="emit('openFolders')">查看目录范围</Button>
+          </div>
+          <p v-else-if="!projectSkills.length" class="muted">该工程的 <code>.agents/skills</code> 中未发现可分配的技能。</p>
+          <p v-else class="muted">发现 {{ projectSkills.length }} 个工程技能，{{ availableProjectSkills }} 个可用。</p>
+          <p v-if="projectId !== currentProject" class="muted">要在会话中使用这些技能，请在新会话的「运行设置」中关联 {{ folderProject.name }}。</p>
+        </template>
+        <p v-else class="muted">登记工程后可查看其 <code>.agents/skills</code> 中的技能。</p>
         <div class="bot-preference-card">
           <div class="bot-inline-choice">
             <Checkbox :id="uid + '-global-skills'" :model-value="Boolean(data.options.includeGlobalSkills)" :disabled="busy || loading"
               @update:model-value="save({ action: 'includeGlobalSkills', enabled: $event === true })" />
             <Label :for="uid + '-global-skills'">允许选用全局技能</Label>
           </div>
-          <p class="muted">默认仅读取助手文件夹（.agents/skills）内的技能，不自动加载全局 ~/.agents/skills。开启后可按需手动勾选全局技能。</p>
-        </div>
-        <div v-if="!data.skills.length" class="bot-preference-card">
-          <p class="muted">当前助手文件夹内未发现可分配技能。</p>
-          <p class="muted">请先在「文件夹」中关联包含 .agents/skills 的工程目录，或开启上方全局技能开关。</p>
-          <div>
-            <Button type="button" variant="outline" size="sm" @click="emit('openFolders')">前往配置文件夹</Button>
-          </div>
+          <p class="muted">开启后可选用 <code>~/.agents/skills</code> 中的全局技能。</p>
         </div>
         <div v-for="skill in data.skills" :key="skill.id" class="bot-preference-card">
           <Label class="bot-inline-choice">
             <Checkbox :model-value="draft.skills?.[skill.id]?.enabled ?? skill.enabled"
-              :disabled="!skill.available && !skill.reason?.startsWith('技能内容已更新')"
+              :disabled="busy || loading || (!skill.available && !skill.reason?.startsWith('技能内容已更新'))"
               @update:model-value="changeSkill(skill, $event === true)" />
             <span>{{ skill.name }}</span>
           </Label>
           <p class="muted">{{ skill.description }}</p>
           <small class="muted">{{ skill.source === 'user' ? '全局' : skill.source }} · {{ skill.fingerprint.slice(0, 8) }}{{ skill.reason ? ' · ' + skill.reason : '' }}</small>
           <Button v-if="skill.reason?.startsWith('技能内容已更新')" type="button" variant="outline" size="sm"
-            @click="changeSkill(skill, skill.enabled)">采用当前版本</Button>
+            :disabled="busy || loading" @click="changeSkill(skill, skill.enabled)">采用当前版本</Button>
         </div>
         <div v-if="data.skills.length" class="flex flex-wrap gap-2">
-          <Button v-if="draft.skills" type="button" variant="outline" :disabled="busy || loading" @click="cancelSkills">取消修改</Button>
-          <Button type="button" :disabled="!draft.skills || busy || loading" @click="saveSkills">保存技能</Button>
+          <Button v-if="skillsChanged" type="button" variant="outline" :disabled="busy || loading" @click="clearSkillChanges()">取消修改</Button>
+          <Button type="button" :disabled="!skillsChanged || busy || loading" @click="saveSkills">保存技能</Button>
         </div>
       </template>
     </template>

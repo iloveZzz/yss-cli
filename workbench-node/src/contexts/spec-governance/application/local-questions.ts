@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { digest, identifier, sha256, WorkbenchError } from '../../../protocol.js'
 import type { ModelRow } from '../../../store.js'
+import { substantiveDecisionSignature } from '../domain/spec-ledger-types.js'
 
 export const contentQuestion = z.object({
   id: identifier, title: z.string(), kind: z.enum(['research', 'decision']), impact: z.string(),
@@ -17,6 +18,11 @@ export const questionAction = z.object({
 }).strict()
 type Question = z.infer<typeof contentQuestion>
 type State = 'resolved' | 'open' | 'needsReview' | 'overdue' | 'pendingWriteback' | 'deferred' | 'responseUnverified'
+
+export interface QuestionConflictContext {
+  tamperedQuestionIds?: Set<string>
+  pendingLedgerResponseIds?: Set<string>
+}
 
 function reviewDay(offset: number) {
   return new Date(Date.now() + offset * 60_000).toISOString().slice(0, 10)
@@ -50,9 +56,129 @@ function review(question: Question, digest: string, record: ModelRow): [State, s
     return ['needsReview', '原规格已重新打开该条件延期。']
 }
 
-export function questionView(question: Question, responses: ModelRow[]) {
-  const records = responses.filter(row => row.questionId === question.id).reverse()
+function parentIdsOf(record: ModelRow): string[] {
+  return Array.isArray(record.parentIds)
+    ? record.parentIds.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : []
+}
+
+function compareByTime(a: ModelRow, b: ModelRow): number {
+  const left = String(a.createdAt ?? '')
+  const right = String(b.createdAt ?? '')
+  return left.localeCompare(right) || String(a.id ?? '').localeCompare(String(b.id ?? ''))
+}
+
+function computeActiveLeaves(recordsChronological: ModelRow[], currentDigest: string): ModelRow[] {
+  const matching = recordsChronological.filter(row => row.questionDigest === currentDigest)
+  if (matching.length <= 1) return matching
+
+  const superseded = new Set<string>()
+  for (const row of matching) {
+    for (const parent of parentIdsOf(row)) superseded.add(parent)
+  }
+
+  // Legacy local records saved before parentIds existed form a linear sequence per question;
+  // do not falsely flag sequential pre-ledger local edits as concurrent multi-host conflicts.
+  const hasExplicitLedgerEvent = matching.some(row => row._source === 'ledger' || Array.isArray(row.parentIds))
+  if (!hasExplicitLedgerEvent) {
+    return [matching[matching.length - 1]!]
+  }
+
+  // For legacy local rows with no parentIds and _source !== 'ledger', treat older legacy rows
+  // as superseded by newer legacy rows so only the latest legacy local row competes with ledger leaves.
+  const legacyLocal = matching.filter(row => row._source !== 'ledger' && !Array.isArray(row.parentIds))
+  for (let i = 0; i < legacyLocal.length - 1; i++) {
+    superseded.add(String(legacyLocal[i]!.id))
+  }
+
+  const leaves = matching.filter(row => !superseded.has(String(row.id)))
+  return leaves.length ? leaves : [matching[matching.length - 1]!]
+}
+
+export function activeQuestionLeafIds(question: Question, responses: ModelRow[]): string[] {
   const digest = questionDigest(question)
+  const chronological = responses
+    .filter(row => row.questionId === question.id)
+    .sort(compareByTime)
+  const leaves = computeActiveLeaves(chronological, digest)
+  return [...new Set(leaves.map(row => String(row.id)).filter(Boolean))].sort()
+}
+
+export function questionView(
+  question: Question,
+  responses: ModelRow[],
+  context?: QuestionConflictContext,
+) {
+  const chronological = responses
+    .filter(row => row.questionId === question.id)
+    .sort(compareByTime)
+  const digest = questionDigest(question)
+  const tampered = context?.tamperedQuestionIds?.has(question.id) ?? false
+  const pendingIds = context?.pendingLedgerResponseIds ?? new Set<string>()
+
+  if (tampered) {
+    return {
+      question,
+      digest,
+      state: 'needsReview' as State,
+      response: null as ModelRow | null,
+      conflict: true,
+      tampered: true,
+      pendingLedgerFlush: false,
+      conflictEntries: [] as ModelRow[],
+      history: [...chronological].reverse().map(record => ({
+        response: record,
+        reason: '账本中存在同 ID 篡改冲突事件，已隔离待人工核查。',
+        sourceResolution: question.appliedDecisionId === record.id && question.resolution.trim()
+          ? question.resolution : undefined,
+      })),
+    }
+  }
+
+  const leaves = computeActiveLeaves(chronological, digest)
+  const distinctLeafSignatures = new Set(leaves.map(leaf => substantiveDecisionSignature(leaf)))
+  if (leaves.length > 1 && distinctLeafSignatures.size > 1) {
+    const leafIdSet = new Set(leaves.map(leaf => String(leaf.id)))
+    const orderedLeaves = [...leaves].sort(compareByTime)
+    const history = [
+      ...orderedLeaves.map(record => ({
+        response: record,
+        reason: '多主机离线并发产生互斥决定，待人工裁决。',
+        sourceResolution: question.appliedDecisionId === record.id && question.resolution.trim()
+          ? question.resolution : undefined,
+      })),
+      ...[...chronological].reverse()
+        .filter(record => !leafIdSet.has(String(record.id)))
+        .map(record => {
+          const invalid = review(question, digest, record)
+          return {
+            response: record,
+            reason: invalid?.[1] ?? '历史答复记录，供追溯。',
+            sourceResolution: question.appliedDecisionId === record.id && question.resolution.trim()
+              ? question.resolution : undefined,
+          }
+        }),
+    ]
+    return {
+      question,
+      digest,
+      state: 'needsReview' as State,
+      response: null as ModelRow | null,
+      conflict: true,
+      tampered: false,
+      pendingLedgerFlush: orderedLeaves.some(item => pendingIds.has(String(item.id))),
+      conflictEntries: orderedLeaves,
+      history,
+    }
+  }
+
+  const effectiveLeaf = leaves.length
+    ? (leaves.find(row => String(row.id) === question.appliedDecisionId) ?? leaves[leaves.length - 1]!)
+    : undefined
+  const records = effectiveLeaf
+    ? [effectiveLeaf, ...[...chronological].reverse().filter(row => String(row.id) !== String(effectiveLeaf.id))]
+    : [...chronological].reverse()
+
   let state: State = question.kind === 'research' && question.status === 'resolved' && question.resolution.trim()
     ? 'resolved' : !records.length && question.status !== 'open' && question.appliedDecisionId && question.resolution.trim()
       ? 'responseUnverified' : 'open'
@@ -71,10 +197,20 @@ export function questionView(question: Question, responses: ModelRow[]) {
         continue
       }
     }
-    history.push({ response: record, reason: invalid?.[1] ?? '已有更新的个人答复，此记录供追溯。',
+    history.push({ response: record, reason: invalid?.[1] ?? '已有更新的答复或裁决，此记录供追溯。',
       sourceResolution: question.appliedDecisionId === record.id && question.resolution.trim() ? question.resolution : undefined })
   }
-  return { question, digest, state, response, history }
+  return {
+    question,
+    digest,
+    state,
+    response,
+    conflict: false,
+    tampered: false,
+    pendingLedgerFlush: response ? pendingIds.has(String(response.id)) : false,
+    conflictEntries: [] as ModelRow[],
+    history,
+  }
 }
 
 const confirmationBlockers = {
@@ -85,16 +221,26 @@ const confirmationBlockers = {
   responseUnverified: '原规格已有结论，答复记录待核对',
 }
 
-export function inspectQuestions(scope: string, questions: Question[], responses: ModelRow[]) {
-  const views = questions.map(question => questionView(question, responses))
+export function inspectQuestions(
+  scope: string,
+  questions: Question[],
+  responses: ModelRow[],
+  context?: QuestionConflictContext,
+) {
+  const views = questions.map(question => questionView(question, responses, context))
   const ids = new Set(questions.map(question => question.id))
   const removed = new Set(responses.map(response => String(response.questionId)).filter(id => !ids.has(id)))
   const blockers = Array.from(removed, id => `问题 ${id} 已从来源移除，须恢复并核对答复历史。`)
   const exclusions: string[] = []
-  for (const { question, state, response } of views) {
+  for (const view of views) {
+    const { question, state, response, conflict, tampered } = view
     if (state === 'resolved') continue
     if (state === 'deferred') {
       exclusions.push(`；本次排除：${String(response?.excludedScope)}（${question.id}）`)
+    } else if (tampered) {
+      blockers.push(`${question.id}：${question.title}（账本同 ID 篡改冲突，待人工核查）`)
+    } else if (conflict) {
+      blockers.push(`${question.id}：${question.title}（多主机并发冲突待裁决）`)
     } else {
       blockers.push(`${question.id}：${question.title}（${confirmationBlockers[state]}）`)
     }

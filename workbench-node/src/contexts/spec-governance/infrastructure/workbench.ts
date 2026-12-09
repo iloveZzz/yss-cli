@@ -3,7 +3,27 @@ import { basename, extname, isAbsolute, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { artifactFile, materialDigest, observedWithArchivedMaterials, saveSnapshot, type CapturedFile } from './local-artifacts.js'
-import { checkQuestionResponse, contentQuestion, inspectQuestions, questionAction, questionView } from '../application/local-questions.js'
+import { activeQuestionLeafIds, checkQuestionResponse, contentQuestion, inspectQuestions, questionAction, questionView } from '../application/local-questions.js'
+import {
+  deterministicLedgerConfirmId,
+  resolveRenameChain,
+  type LedgerAnomaly,
+  type LedgerConfirmEvent,
+  type LedgerEvent,
+  type LedgerQuestionDecisionEvent,
+  type LedgerRenameEvent,
+  type RenameChainResolution,
+} from '../domain/spec-ledger-types.js'
+import {
+  clearPendingLedgerEvent,
+  listPendingLedgerEvents,
+  readRepoLedger,
+  resolveLedgerActor,
+  savePendingLedgerEvent,
+  writeLedgerEvent,
+  type PendingLedgerRecord,
+  type RepoLedgerSnapshot,
+} from './spec-ledger.js'
 import { inside, missing, projectFile, readLocal } from '../../../kernel/app-paths.js'
 import { digest, identifier, lifecycleStages, sha256, WorkbenchError, workStatuses } from '../../../protocol.js'
 import {
@@ -14,9 +34,13 @@ import { newId, parseJson, type ModelRow, type WorkbenchStore } from '../../../s
 
 const shortText = z.string().trim().min(1).max(200)
 const localPath = z.string().min(1).max(4096)
+const resourceUsage = z.enum(['confirm', 'reference'])
 const resource = z.object({
   kind: z.enum(['supplement', 'prototype', 'interaction', 'other']),
-  targetType: z.enum(['local', 'web']), label: z.string(), target: z.string(),
+  targetType: z.enum(['local', 'web']),
+  label: z.string(),
+  target: z.string(),
+  usage: resourceUsage.optional(),
 })
 const resources = z.array(resource.strict().extend({ label: shortText, target: localPath })).max(100)
 const disposition = z.enum(['registered', 'archived', 'removed'])
@@ -39,6 +63,8 @@ const actions = z.discriminatedUnion('kind', [
   questionAction,
   z.object({ kind: z.literal('confirmContent'), specId: identifier, scope: z.string().min(1).max(16_384),
     artifactDigest: digest }).strict(),
+  z.object({ kind: z.literal('exportSpecLedger'), specId: identifier }).strict(),
+  z.object({ kind: z.literal('retryLedgerFlush'), specId: identifier }).strict(),
 ])
 const mutation = z.object({
   expectedRevision: z.int().nonnegative(), expectedTarget: z.string().nullish(),
@@ -67,7 +93,6 @@ function sortedObject(value: unknown): unknown {
 }
 
 function legacyMutationDigest(action: z.infer<typeof actions>, input: z.infer<typeof mutation>): string {
-  // The Rust receipt hashes the serialized Action enum in field order, paired with its target version.
   if (action.kind === 'addProject') {
     return sha256(JSON.stringify([{ kind: action.kind, rootPath: action.rootPath, name: input.action.name ?? null }, input.expectedTarget ?? null]))
   }
@@ -128,7 +153,7 @@ function markdown(root: string, relative: string) {
   const path = projectFile(root, relative)
   const bytes = readLocal(path, 2 * 1024 * 1024)
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
-  return { text, digest: sha256(bytes), modifiedAt: lstatSync(path).mtime.toISOString() }
+  return { text, bytes, digest: sha256(bytes), modifiedAt: lstatSync(path).mtime.toISOString() }
 }
 
 function projectView(record: ModelRow) {
@@ -143,6 +168,83 @@ function projectView(record: ModelRow) {
 function historyField(before: ModelRow | null, after: ModelRow) {
   return Object.fromEntries(Object.entries(after).filter(([key, value]) => before?.[key] !== value)
     .map(([key, value]) => [key, { before: before?.[key] ?? null, after: value }]))
+}
+
+export interface MaterialChangeItem {
+  target: string
+  kind: 'changed' | 'sharedUpdated' | 'dependencyReview' | 'unavailable' | 'historyUnavailable'
+  reason: string
+  confirmedDigest: string | null
+  observedDigest: string | null
+}
+
+interface SpecLedgerContext {
+  ledger: RepoLedgerSnapshot
+  renameChain: RenameChainResolution
+  confirmations: ModelRow[]
+  ledgerConfirmations: LedgerConfirmEvent[]
+  responses: ModelRow[]
+  anomalies: LedgerAnomaly[]
+  tamperedQuestionIds: Set<string>
+  pendingEvents: PendingLedgerRecord[]
+  pendingResponseIds: Set<string>
+}
+
+function confirmationMatchesCaptured(
+  record: ModelRow,
+  scope: string,
+  captured: { digest: string, normalizedDigest: string, inputs?: Array<{ path: string, sha256: string }>, files?: CapturedFile[] },
+  currentSourcePath?: string,
+): boolean {
+  if (record.scope !== scope) return false
+  if (record.artifactDigest === captured.digest) return true
+  if (record.artifactDigest === captured.normalizedDigest) return true
+  if (typeof record.normalizedDigest === 'string' && record.normalizedDigest === captured.normalizedDigest) return true
+  // FR-05 / Q11: If confirmation was recorded under an earlier path in a verified rename chain,
+  // re-verify cryptographic equality with the renamed main spec path mapped to currentSourcePath
+  // (supporting both non-prototype files and prototype asset bundles).
+  if (currentSourcePath && typeof record._ledgerSpecPath === 'string' && record._ledgerSpecPath !== currentSourcePath && Array.isArray(record.ledgerFiles)) {
+    const files = record.ledgerFiles as Array<{ path: string, sha256: string, normalizedSha256?: string, isText?: boolean, kind: string }>
+    const rawInputs: Array<{ path: string, sha256: string }> = []
+    const normInputs: Array<{ path: string, sha256: string }> = []
+    for (const f of files) {
+      if (f.kind === 'prototype') continue
+      const mappedPath = f.path === record._ledgerSpecPath ? currentSourcePath : f.path
+      rawInputs.push({ path: mappedPath, sha256: f.sha256 })
+      normInputs.push({ path: mappedPath, sha256: f.isText && f.normalizedSha256 ? f.normalizedSha256 : f.sha256 })
+    }
+    const protoFiles = files.filter(f => f.kind === 'prototype')
+    if (protoFiles.length > 0) {
+      // Match prototype entries against captured inputs (entry paths in captured.inputs whose files are prototype assets)
+      const protoEntryPaths = (captured.inputs ?? [])
+        .map(inp => inp.path)
+        .filter(entryPath => protoFiles.some(f => isPrototypeAsset(entryPath, f.path)))
+      if (!protoEntryPaths.length) return false
+      for (const entryPath of protoEntryPaths) {
+        const bundle = protoFiles.filter(f => isPrototypeAsset(entryPath, f.path))
+        if (!bundle.length) return false
+        rawInputs.push({ path: entryPath, sha256: prototypeDigest(bundle.map(f => ({ path: f.path, sha256: f.sha256 }))) })
+        normInputs.push({
+          path: entryPath,
+          sha256: prototypeDigest(bundle.map(f => ({ path: f.path, sha256: f.isText && f.normalizedSha256 ? f.normalizedSha256 : f.sha256 }))),
+        })
+      }
+    }
+    const byPath = (a: { path: string }, b: { path: string }) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path))
+    rawInputs.sort(byPath)
+    normInputs.sort(byPath)
+    if (materialDigest(scope, rawInputs) === captured.digest || materialDigest(scope, normInputs) === captured.normalizedDigest) {
+      return true
+    }
+  }
+  return false
+}
+
+function confirmationDedupeKey(record: ModelRow): string {
+  const digestKey = typeof record.normalizedDigest === 'string' && record.normalizedDigest
+    ? record.normalizedDigest
+    : String(record.artifactDigest ?? '')
+  return `${String(record.scope ?? '')}::${digestKey}`
 }
 
 export class Workbench {
@@ -173,6 +275,163 @@ export class Workbench {
     }
   }
 
+  specLedgerContext(
+    spec: ModelRow,
+    root?: string,
+    localConfirmations?: ModelRow[],
+    ledgerCache?: Map<string, RepoLedgerSnapshot>,
+  ): SpecLedgerContext {
+    const specId = String(spec.id)
+    const sourcePath = String(spec.sourcePath)
+    const pendingEvents = listPendingLedgerEvents(this.store, specId)
+    const pendingResponseIds = new Set(
+      pendingEvents
+        .filter(item => item.event.kind === 'questionDecision')
+        .map(item => item.event.id),
+    )
+
+    const ownLocalConfirmations: ModelRow[] = (localConfirmations ?? this.store.rows('confirmations'))
+      .filter(item => item.specId === specId)
+      .map(item => ({ ...item, _source: 'local' }))
+    const ownLocalResponses: ModelRow[] = this.store.questionResponses(specId)
+      .map(item => ({ ...item, _source: 'local' }))
+
+    if (!root) {
+      return {
+        ledger: {
+          confirmations: [], decisions: [], renames: [], anomalies: [],
+          tamperedIds: new Set(), tamperedQuestionKeys: new Set(), tamperedConfirmSpecPaths: new Set(),
+        },
+        renameChain: { paths: new Set([sourcePath]), ambiguous: false },
+        confirmations: ownLocalConfirmations,
+        ledgerConfirmations: [],
+        responses: ownLocalResponses,
+        anomalies: [],
+        tamperedQuestionIds: new Set(),
+        pendingEvents,
+        pendingResponseIds,
+      }
+    }
+
+    let ledger = ledgerCache?.get(root)
+    if (!ledger) {
+      ledger = readRepoLedger(root)
+      ledgerCache?.set(root, ledger)
+    }
+    const registeredPaths = new Set(
+      this.store.rows('specs')
+        .filter(row => row.projectId === spec.projectId)
+        .map(row => String(row.sourcePath)),
+    )
+    const renameChain = resolveRenameChain(sourcePath, ledger.renames, registeredPaths)
+    const matchedPaths = renameChain.paths
+
+    const matchedLedgerConfirmations = ledger.confirmations.filter(item => matchedPaths.has(item.specPath))
+    const mergedConfirmations: ModelRow[] = []
+    const seenConfirmKeys = new Map<string, number>()
+
+    for (const row of ownLocalConfirmations) {
+      if (ledger.tamperedIds.has(String(row.id))) continue
+      const key = confirmationDedupeKey(row)
+      seenConfirmKeys.set(key, mergedConfirmations.length)
+      mergedConfirmations.push(row)
+    }
+
+    for (const item of matchedLedgerConfirmations) {
+      const asRow: ModelRow = {
+        id: item.id,
+        specId,
+        scope: item.scope,
+        artifactDigest: item.artifactDigest,
+        normalizedDigest: item.normalizedDigest,
+        createdAt: item.createdAt,
+        actor: item.actor,
+        ledgerFiles: item.files,
+        _ledgerSpecPath: item.specPath,
+        _source: 'ledger',
+      }
+      const exactKey = `${item.scope}::${item.artifactDigest}`
+      const normKey = item.normalizedDigest ? `${item.scope}::${item.normalizedDigest}` : exactKey
+      const existingIdx = seenConfirmKeys.get(normKey) ?? seenConfirmKeys.get(exactKey)
+      if (existingIdx !== undefined) {
+        const existing = mergedConfirmations[existingIdx]!
+        mergedConfirmations[existingIdx] = {
+          ...existing,
+          normalizedDigest: item.normalizedDigest ?? existing.normalizedDigest,
+          ledgerEventId: item.id,
+          ledgerFiles: item.files,
+          _ledgerSpecPath: item.specPath,
+          actor: item.actor,
+          _source: 'both',
+        }
+        seenConfirmKeys.set(exactKey, existingIdx)
+        seenConfirmKeys.set(normKey, existingIdx)
+      } else {
+        const idx = mergedConfirmations.length
+        mergedConfirmations.push(asRow)
+        seenConfirmKeys.set(exactKey, idx)
+        seenConfirmKeys.set(normKey, idx)
+      }
+    }
+    mergedConfirmations.sort((a, b) =>
+      String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')) ||
+      String(a.id ?? '').localeCompare(String(b.id ?? '')))
+
+    const responseById = new Map<string, ModelRow>()
+    for (const row of ownLocalResponses) {
+      if (ledger.tamperedIds.has(String(row.id))) continue
+      responseById.set(String(row.id), row)
+    }
+    for (const item of ledger.decisions) {
+      if (!matchedPaths.has(item.specPath)) continue
+      const existing = responseById.get(item.id)
+      responseById.set(item.id, {
+        ...(existing ?? {}),
+        id: item.id,
+        specId,
+        questionId: item.questionId,
+        questionDigest: item.questionDigest,
+        kind: item.responseKind,
+        answer: item.answer,
+        reason: item.reason,
+        impact: item.impact,
+        excludedScope: item.excludedScope,
+        reviewAt: item.reviewAt,
+        reviewWhen: item.reviewWhen,
+        reviewUtcOffsetMinutes: item.reviewUtcOffsetMinutes,
+        parentIds: item.parentIds,
+        actor: item.actor,
+        createdAt: item.createdAt,
+        _source: existing ? 'both' : 'ledger',
+      })
+    }
+    const mergedResponses = [...responseById.values()].sort((a, b) =>
+      String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')) ||
+      String(a.id ?? '').localeCompare(String(b.id ?? '')))
+
+    const tamperedQuestionIds = new Set<string>()
+    for (const key of ledger.tamperedQuestionKeys) {
+      const sep = key.lastIndexOf('::')
+      if (sep < 0) continue
+      const pathPart = key.slice(0, sep)
+      const qId = key.slice(sep + 2)
+      if (matchedPaths.has(pathPart)) tamperedQuestionIds.add(qId)
+    }
+
+    const anomalies = ledger.anomalies.filter(item => !item.specPath || matchedPaths.has(item.specPath))
+    return {
+      ledger,
+      renameChain,
+      confirmations: mergedConfirmations,
+      ledgerConfirmations: matchedLedgerConfirmations,
+      responses: mergedResponses,
+      anomalies,
+      tamperedQuestionIds,
+      pendingEvents,
+      pendingResponseIds,
+    }
+  }
+
   editableTarget(input: unknown) {
     const request = z.object({ action: z.object({ kind: z.enum(['editSpec', 'setStageRecord', 'respondQuestion']),
       specId: identifier, stage: stage.optional(), questionId: identifier.optional(),
@@ -196,7 +455,11 @@ export class Workbench {
       values = { responseKind: response?.kind ?? 'answer', answer: response?.answer ?? '', reason: response?.reason ?? '',
         impact: response?.impact ?? '', excludedScope: response?.excludedScope ?? '', reviewAt: response?.reviewAt ?? '',
         reviewWhen: response?.reviewWhen ?? '', reviewUtcOffsetMinutes: response?.reviewUtcOffsetMinutes ?? 0 }
-      guard = { questionDigest: question.digest, responseId: response?.id ?? null }
+      guard = {
+        questionDigest: question.digest,
+        responseId: response?.id ?? null,
+        conflictLeafIds: question.conflictEntries.map(item => String(item.id)),
+      }
       return { token: sha256(JSON.stringify(sortedObject({ values, guard }))), values, question }
     }
     return { values, token: sha256(JSON.stringify(sortedObject({ values, guard }))) }
@@ -206,14 +469,21 @@ export class Workbench {
     const spec = this.spec(id)
     const project = this.project(String(spec.projectId))
     const sourcePath = String(spec.sourcePath)
-    return { specId: id, sourcePath, ...markdown(getRoot(project), sourcePath), readAt: new Date().toISOString() }
+    const md = markdown(getRoot(project), sourcePath)
+    return { specId: id, sourcePath, text: md.text, digest: md.digest, modifiedAt: md.modifiedAt, readAt: new Date().toISOString() }
   }
 
   private question(specId: string, questionId: string) {
-    const meta = specMetadata(this.source(specId).text)
+    const spec = this.spec(specId)
+    const root = getRoot(this.project(String(spec.projectId)))
+    const meta = specMetadata(markdown(root, String(spec.sourcePath)).text)
     const candidate = meta?.questions?.find(question => question.id === questionId)
     if (!candidate) throw notFound('问题已从原规格移除或不存在。')
-    return questionView(candidate, this.store.questionResponses(specId))
+    const ledgerCtx = this.specLedgerContext(spec, root)
+    return questionView(candidate, ledgerCtx.responses, {
+      tamperedQuestionIds: ledgerCtx.tamperedQuestionIds,
+      pendingLedgerResponseIds: ledgerCtx.pendingResponseIds,
+    })
   }
 
   requestMaterial(specId: string) {
@@ -224,11 +494,20 @@ export class Workbench {
     const questions = view.content.questions.map(item => ({
       ...item, usage: item.state === 'pendingWriteback' ? 'copyAnswer' : item.state,
     }))
+    const pendingFlush = view.content.ledger.pendingFlushCount > 0
+    const lines = [
+      '# ' + spec.title,
+      '',
+      '主规格  ' + source.sourcePath,
+      '已声明范围  ' + (view.content.scope || '尚未声明'),
+    ]
+    if (pendingFlush) {
+      lines.push('', '警告：该规格存在尚未写入仓库账本（.yss/spec-ledger/）的本机答复或确认记录，提交 Git 前请先完成「重试落盘」，避免他机出现答复待核对。')
+    }
+    lines.push('', ...questions.filter(item => item.state !== 'resolved').map(item => '- ' + item.question.id + '  ' + item.question.title))
     return { specId, projectRoot: project.rootPath, sourcePath: source.sourcePath, sourceDigest: source.digest,
-      readAt: source.readAt, questions, history: questions.flatMap(item => item.history), text: [
-        '# ' + spec.title, '', '主规格  ' + source.sourcePath, '已声明范围  ' + (view.content.scope || '尚未声明'),
-        '', ...questions.filter(item => item.state !== 'resolved').map(item => '- ' + item.question.id + '  ' + item.question.title),
-      ].join('\n'),
+      readAt: source.readAt, pendingLedgerFlush: pendingFlush, questions, history: questions.flatMap(item => item.history),
+      text: lines.join('\n'),
     }
   }
 
@@ -256,13 +535,21 @@ export class Workbench {
       .filter(record => !knownTargets.has(`${record.targetType}:${record.target}`))
     const declared = metadata ? metadata.resources ?? [] : z.array(resource).parse(spec.inferredResources ?? [])
     const resolved = new Map<string, z.infer<typeof resource>>()
+    const explicitReferenceTargets = new Set<string>()
+
     for (const record of [...personal, ...declared]) {
       let target = record.target
       if (root && record.targetType === 'local' && record.kind === 'prototype' && builtPrototypePath(target)) {
         try { target = resolvePrototypeEntry(root, target).path } catch { /* Preserve the link and report its health. */ }
       }
-      resolved.set(`${record.targetType}:${target}`, { ...record, target })
+      const key = `${record.targetType}:${target}`
+      if (record.usage === 'reference') {
+        explicitReferenceTargets.add(key)
+        explicitReferenceTargets.add(`${record.targetType}:${record.target}`)
+      }
+      resolved.set(key, { ...record, target })
     }
+
     const sourcePath = String(spec.sourcePath)
     const conventional = sourcePath.match(/(?:^|\/)([^/]+)\/\1-spec\.md$/)
     if (root && conventional) {
@@ -270,7 +557,7 @@ export class Workbench {
       if (![...resolved.values()].some(record => record.kind === 'interaction')) {
         const target = sourcePath.slice(0, -'-spec.md'.length) + '-interaction.md'
         try {
-          if (!resolved.has('local:' + target) && !specMetadata(markdown(root, target).text)) {
+          if (!resolved.has('local:' + target) && !explicitReferenceTargets.has('local:' + target) && !specMetadata(markdown(root, target).text)) {
             resolved.set('local:' + target, { kind: 'interaction', targetType: 'local', target, label: '交互说明' })
           }
         } catch { /* An optional convention does not register an absent or invalid document. */ }
@@ -280,12 +567,12 @@ export class Workbench {
         const source = directory + '/index.html'
         try {
           const { path: target } = resolvePrototypeEntry(root, directory + '/dist/index.html')
-          if (!resolved.has('local:' + target)) {
+          if (!resolved.has('local:' + target) && !explicitReferenceTargets.has('local:' + target) && !explicitReferenceTargets.has('local:' + source)) {
             resolved.set('local:' + target, { kind: 'prototype', targetType: 'local', target, label: '高保真交互原型' })
           }
         } catch {
           try {
-            if (!resolved.has('local:' + source) && lstatSync(projectFile(root, source)).isFile()) {
+            if (!resolved.has('local:' + source) && !explicitReferenceTargets.has('local:' + source) && lstatSync(projectFile(root, source)).isFile()) {
               resolved.set('local:' + source, { kind: 'prototype', targetType: 'local', target: source, label: '高保真交互原型' })
             }
           } catch { /* There is no conventional prototype entry. */ }
@@ -314,7 +601,7 @@ export class Workbench {
     if (inside(root, this.store.directory)) throw new WorkbenchError('UNSAFE_PATH', '工程包含工作台数据目录。', 403)
     const sourcePath = String(spec.sourcePath)
     const source = markdown(root, sourcePath)
-    if (path === sourcePath) return artifactFile(path, source.digest, 'spec', Buffer.from(source.text, 'utf8'))
+    if (path === sourcePath) return artifactFile(path, source.digest, 'spec', Buffer.from(source.bytes))
     const resources = this.resolvedResources(spec, specMetadata(source.text), root)
     const registered = resources.get('local:' + path)
     if (registered && registered.kind !== 'prototype') {
@@ -353,32 +640,46 @@ export class Workbench {
       if (saved.success && !archived) return
       observed = archived ?? observed
     }
-    return { scope: captured.scope, digest: observed, text: source.bytes.toString('utf8') }
+    return { scope: captured.scope, digest: observed, normalizedDigest: captured.normalizedDigest, text: source.bytes.toString('utf8') }
   }
 
   private captureSpecVersion(spec: ModelRow, root: string, observed?: {
     source: ReturnType<typeof markdown>
     meta: z.infer<typeof metadata>
     questionReview: ReturnType<typeof inspectQuestions>
-  }, mode: 'candidate' | 'archive' = 'candidate') {
+  }, _mode: 'candidate' | 'archive' = 'candidate') {
     if (inside(root, this.store.directory)) throw new WorkbenchError('UNSAFE_PATH', '工程包含工作台数据目录。', 403)
     const sourcePath = String(spec.sourcePath)
     const source = observed?.source ?? markdown(root, sourcePath)
     const meta = observed?.meta ?? specMetadata(source.text)
     if (!meta || !meta.scope.trim() || meta.contentStatus !== 'ready' ||
-        (source.text.match(/<!-- yss-spec/g)?.length ?? 0) !== 1 ||
-        mode === 'candidate' && this.store.extensionById('specMaterialReview', String(spec.id))) {
-      throw new WorkbenchError('NOT_READY', '此候选尚无法核对该规格的现行采用版本。', 409)
+        (source.text.match(/<!-- yss-spec/g)?.length ?? 0) !== 1) {
+      throw new WorkbenchError('NOT_READY', '主规格尚未声明可确认的内容状态和确认范围。', 409)
     }
+    const personalResources = z.array(resource).safeParse(spec.resources ?? [])
+    if (
+      meta.resources?.some(item => item.targetType === 'local' && item.target === sourcePath && item.usage === 'reference') ||
+      (personalResources.success && personalResources.data.some(item => item.targetType === 'local' && item.target === sourcePath && item.usage === 'reference'))
+    ) {
+      throw new WorkbenchError('INVALID_INPUT', '主规格正文不可声明为参考资料。', 400)
+    }
+    const ledgerCtx = observed ? undefined : this.specLedgerContext(spec, root)
     const { scope, blockers } = observed?.questionReview ??
-      inspectQuestions(meta.scope, meta.questions ?? [], this.store.questionResponses(String(spec.id)))
+      inspectQuestions(meta.scope, meta.questions ?? [], ledgerCtx?.responses ?? this.store.questionResponses(String(spec.id)), {
+        tamperedQuestionIds: ledgerCtx?.tamperedQuestionIds,
+        pendingLedgerResponseIds: ledgerCtx?.pendingResponseIds,
+      })
     if (blockers.length) throw new WorkbenchError('NOT_READY', blockers.join('\n'), 409)
-    const primary = Buffer.from(source.text, 'utf8')
-    const files = new Map([[sourcePath, artifactFile(sourcePath, source.digest, 'spec', primary)]])
-    const inputs = [{ path: sourcePath, sha256: source.digest }]
+    const primary = Buffer.from(source.bytes)
+    const primaryFile = artifactFile(sourcePath, source.digest, 'spec', primary)
+    const files = new Map([[sourcePath, primaryFile]])
+    const inputs = [{ path: sourcePath, sha256: primaryFile.sha256 }]
+    const normalizedInputs = [{ path: sourcePath, sha256: primaryFile.isText && primaryFile.normalizedSha256 ? primaryFile.normalizedSha256 : primaryFile.sha256 }]
     let totalBytes = primary.length
     const maxBytes = 48 * 1024 * 1024
     for (const item of this.resolvedResources(spec, meta, root).values()) {
+      // FR-02 & Q9: Explicit reference resources (both local and web) are excluded from confirmation digest.
+      if (item.usage === 'reference') continue
       if (item.targetType !== 'local') {
         throw new WorkbenchError('NOT_READY', `${item.label}：外部资料需要关联本地快照。`, 409)
       }
@@ -391,10 +692,22 @@ export class Workbench {
           const bundle = readPrototype(root, item.target, maxBytes)
           captured = [...bundle.files].map(([path, bytes]) => artifactFile(path, sha256(bytes), item.kind, bytes))
           inputs.push({ path: bundle.entry, sha256: prototypeDigest(captured) })
+          normalizedInputs.push({
+            path: bundle.entry,
+            sha256: prototypeDigest(captured.map(f => ({
+              path: f.path,
+              sha256: f.isText && f.normalizedSha256 ? f.normalizedSha256 : f.sha256,
+            }))),
+          })
         } else {
           const bytes = readLocal(projectFile(root, item.target), 16 * 1024 * 1024)
-          captured = [artifactFile(item.target, sha256(bytes), item.kind, bytes)]
-          inputs.push(captured[0])
+          const fileEntry = artifactFile(item.target, sha256(bytes), item.kind, bytes)
+          captured = [fileEntry]
+          inputs.push({ path: fileEntry.path, sha256: fileEntry.sha256 })
+          normalizedInputs.push({
+            path: fileEntry.path,
+            sha256: fileEntry.isText && fileEntry.normalizedSha256 ? fileEntry.normalizedSha256 : fileEntry.sha256,
+          })
         }
         for (const file of captured) {
           const prior = files.get(file.path)
@@ -416,39 +729,58 @@ export class Workbench {
     }
     const byPath = (left: { path: string }, right: { path: string }) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path))
     inputs.sort(byPath)
-    return { scope, digest: materialDigest(scope, inputs), inputs, files: [...files.values()].sort(byPath) }
+    normalizedInputs.sort(byPath)
+    return {
+      scope,
+      digest: materialDigest(scope, inputs),
+      normalizedDigest: materialDigest(scope, normalizedInputs),
+      inputs,
+      files: [...files.values()].sort(byPath),
+    }
   }
 
   adoptedVersion(spec: ModelRow, root: string): string {
     const captured = this.captureVersion(spec, root)
-    const confirmation = this.store.latestConfirmation(String(spec.id))
-    if (confirmation?.scope !== captured.scope || confirmation?.artifactDigest !== captured.digest) {
+    const ledgerCtx = this.specLedgerContext(spec, root)
+    const sourcePath = String(spec.sourcePath)
+    const confirmation = [...ledgerCtx.confirmations]
+      .reverse()
+      .find(item => confirmationMatchesCaptured(item, captured.scope, captured, sourcePath))
+    if (!confirmation) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '当前资料与原采用版本不一致，请先独立核对。', 409)
     }
-    return captured.digest
+    return String(confirmation.artifactDigest)
   }
 
-  snapshot(filter?: string) {
+  snapshot(filter?: string, progressBySpecId?: Record<string, unknown>) {
     const catalog = this.catalog()
     const sources = filter ? [this.spec(filter)] : catalog.specs
     const projects = catalog.projects.map(projectView)
     const confirmations = this.store.rows('confirmations')
+    const progress = progressBySpecId ?? {}
+    const ledgerCache = new Map<string, RepoLedgerSnapshot>()
     return {
       ...catalog, projects,
-      specs: sources.map(record => this.specView(record, confirmations)),
+      specs: sources.map(record => {
+        const view = this.specView(record, confirmations, ledgerCache)
+        const specProgress = progress[String(record.id)] ?? null
+        return { ...view, progress: specProgress }
+      }),
       history: this.store.rows('history'),
       tasks: this.store.rows('tasks').map(record => ({ record, resources: [] })),
-      stageRecords: this.store.rows('stage_records'), progress: {},
+      stageRecords: this.store.rows('stage_records'),
+      progress,
     }
   }
 
-  specView(record: ModelRow, confirmations: ModelRow[]) {
-    const historical = confirmations.filter(item => item.specId === record.id)
-    const responses = this.store.questionResponses(String(record.id))
+  specView(record: ModelRow, confirmations: ModelRow[], ledgerCache?: Map<string, RepoLedgerSnapshot>) {
+    const specId = String(record.id)
+    let root: string | undefined
     let sourceHealth = 'available'
     let sourceMessage: string | null = null
     let sourceModifiedAt: string | null = null
     const blockers: string[] = []
+    const materialChanges: MaterialChangeItem[] = []
     let canConfirm = false
     let scope = ''
     let status = 'unmarked'
@@ -456,68 +788,211 @@ export class Workbench {
     let meta: ReturnType<typeof specMetadata>
     let questions: ReturnType<typeof questionView>[] = []
     let currentDigest: string | null = null
-    let root: string | undefined
+    let observedNormalizedDigest: string | null = null
+    let confirmedVersion: ModelRow | undefined
+    let frozenLegacyConfirmed = false
+    let capturedForExport: ReturnType<Workbench['captureSpecVersion']> | undefined
+
     try {
       root = getRoot(this.project(String(record.projectId)))
+    } catch {
+      root = undefined
+    }
+    const availableRoot = root && !inside(root, this.store.directory) ? root : undefined
+    const ledgerCtx = this.specLedgerContext(record, availableRoot, confirmations, ledgerCache)
+    const historical = ledgerCtx.confirmations
+
+    try {
+      if (!root) root = getRoot(this.project(String(record.projectId)))
       const source = markdown(root, String(record.sourcePath))
       sourceModifiedAt = source.modifiedAt
       const block = source.text.match(metadataBlock)
       if (block) {
         try {
           meta = metadata.parse(parseJson(block[1]))
-          const questionReview = inspectQuestions(meta.scope, meta.questions ?? [], responses)
-          scope = questionReview.scope
-          questions = questionReview.questions
-          blockers.push(...questionReview.blockers)
-          status = meta.contentStatus ? 'draft' : 'unmarked'
-          if (meta.contentStatus === 'ready' && !blockers.length) {
-            try {
-              const captured = this.captureSpecVersion(record, root, { source, meta, questionReview })
-              currentDigest = captured.digest
-              const adopted = historical.at(-1)
-              if (adopted?.artifactDigest === currentDigest && adopted.scope === scope) {
-                status = 'confirmed'
-              } else if (record.active === true && this.project(String(record.projectId)).active === true) {
-                status = 'ready'
-                canConfirm = true
+          const personalRes = z.array(resource).safeParse(record.resources ?? [])
+          if (
+            meta.resources?.some(item => item.targetType === 'local' && item.target === String(record.sourcePath) && item.usage === 'reference') ||
+            (personalRes.success && personalRes.data.some(item => item.targetType === 'local' && item.target === String(record.sourcePath) && item.usage === 'reference'))
+          ) {
+            metadataError = '主规格正文不可声明为参考资料。'
+          } else {
+            const questionReview = inspectQuestions(meta.scope, meta.questions ?? [], ledgerCtx.responses, {
+              tamperedQuestionIds: ledgerCtx.tamperedQuestionIds,
+              pendingLedgerResponseIds: ledgerCtx.pendingResponseIds,
+            })
+            scope = questionReview.scope
+            questions = questionReview.questions
+            blockers.push(...questionReview.blockers)
+            status = meta.contentStatus ? 'draft' : 'unmarked'
+            if (meta.contentStatus === 'ready' && !blockers.length) {
+              try {
+                const captured = this.captureSpecVersion(record, root, { source, meta, questionReview })
+                capturedForExport = captured
+                currentDigest = captured.digest
+                observedNormalizedDigest = captured.normalizedDigest
+                const matched = [...historical].reverse().find(item => confirmationMatchesCaptured(item, scope, captured, String(record.sourcePath)))
+                if (matched) {
+                  status = 'confirmed'
+                  confirmedVersion = matched
+                } else {
+                  const legacyReview = this.store.extensionById('specMaterialReview', specId)
+                  let recoveredByFrozen = false
+                  if (legacyReview) {
+                    try {
+                      const archived = this.observeArchivedVersion(record, root)
+                      const archivedMatch = archived
+                        ? [...historical].reverse().find(item => item.scope === archived.scope && item.artifactDigest === archived.digest)
+                        : undefined
+                      if (archivedMatch) {
+                        status = 'confirmed'
+                        confirmedVersion = archivedMatch
+                        frozenLegacyConfirmed = true
+                        recoveredByFrozen = true
+                        materialChanges.push({
+                          target: String(record.sourcePath),
+                          kind: 'sharedUpdated',
+                          reason: '沿用历史冻结材料快照',
+                          confirmedDigest: String(archivedMatch.artifactDigest),
+                          observedDigest: currentDigest,
+                        })
+                      } else {
+                        const reviewInput = (legacyReview.input ?? {}) as Record<string, unknown>
+                        const adoptedObj = (legacyReview.adopted ?? {}) as Record<string, { binding?: unknown }>
+                        const hasBindings = Array.isArray(reviewInput.bindings) && reviewInput.bindings.length > 0
+                        const hasAdoptedBinding = Object.values(adoptedObj).some(item => item && item.binding != null)
+                        const reviewSchemaValid = z.object({
+                          observedSources: digest,
+                          input: z.object({ specId: z.string() }),
+                        }).safeParse(legacyReview).success
+                        const latestLocal = [...historical].reverse().find(item => item._source !== 'ledger') ?? historical.at(-1)
+                        const rawSnap = latestLocal ? this.store.extensionById('confirmationSnapshot', String(latestLocal.id)) : null
+                        const snapValid = Boolean(rawSnap && Array.isArray(rawSnap.files) && Array.isArray(rawSnap.materials))
+                        const reason = hasBindings || hasAdoptedBinding
+                          ? '原历史冻结基线包含条款级绑定无法核对，核对当前最新材料后可直接确认新版以解除旧锁定。'
+                          : !reviewSchemaValid
+                            ? '原历史材料核实记录格式损坏无法核对，核对当前最新材料后可直接确认新版以解除旧锁定。'
+                            : !rawSnap
+                              ? '原历史冻结快照缺失无法核对，核对当前最新材料后可直接确认新版以解除旧锁定。'
+                              : !snapValid
+                                ? '原历史冻结快照内容不完整无法核对，核对当前最新材料后可直接确认新版以解除旧锁定。'
+                                : null
+                        if (reason) {
+                          materialChanges.push({
+                            target: String(record.sourcePath),
+                            kind: 'historyUnavailable',
+                            reason,
+                            confirmedDigest: latestLocal ? String(latestLocal.artifactDigest) : null,
+                            observedDigest: currentDigest,
+                          })
+                        }
+                      }
+                    } catch {
+                      const latestLocal = historical.at(-1)
+                      materialChanges.push({
+                        target: String(record.sourcePath),
+                        kind: 'historyUnavailable',
+                        reason: '原历史冻结基线无法核对，核对当前最新材料后可直接确认新版以解除旧锁定。',
+                        confirmedDigest: latestLocal ? String(latestLocal.artifactDigest) : null,
+                        observedDigest: currentDigest,
+                      })
+                    }
+                  }
+                  if (!recoveredByFrozen && record.active === true && this.project(String(record.projectId)).active === true) {
+                    status = 'ready'
+                    canConfirm = true
+                  }
+                }
+              } catch (cause) {
+                blockers.push(cause instanceof WorkbenchError ? cause.message : '当前来源或关联材料的采用状态待核对。')
               }
-            } catch (cause) {
-              blockers.push(cause instanceof WorkbenchError ? cause.message : '当前来源或关联材料的采用状态待核对。')
             }
           }
         } catch {
-          metadataError = '规格元数据无法核对。'
+          metadataError = '规格元数据无法核对（含非法用途属性或格式错误）。'
         }
       }
     } catch (error) {
       sourceHealth = missing(error) ? 'missing' : 'unreadable'
       sourceMessage = '规格来源不可读，已保存的登记和历史仍可查看。'
     }
-    const availableRoot = root && !inside(root, this.store.directory) ? root : undefined
-    const resources = Array.from(this.resolvedResources(record, meta, availableRoot).values(), record => {
-      if (record.targetType === 'web') return { record, health: 'external', message: null }
+
+    const resources = Array.from(this.resolvedResources(record, meta, availableRoot).values(), resRecord => {
+      if (resRecord.targetType === 'web') return { record: resRecord, health: 'external', message: null }
       try {
         if (!availableRoot) throw new Error()
-        if (record.kind === 'prototype') resolvePrototypeEntry(availableRoot, record.target)
-        else if (!lstatSync(projectFile(availableRoot, record.target)).isFile()) throw new Error()
-        return { record, health: 'available', message: null }
+        if (resRecord.kind === 'prototype') resolvePrototypeEntry(availableRoot, resRecord.target)
+        else if (!lstatSync(projectFile(availableRoot, resRecord.target)).isFile()) throw new Error()
+        return { record: resRecord, health: 'available', message: null }
       } catch (cause) {
         const health = missing(cause) ? 'missing'
           : cause instanceof WorkbenchError && cause.code === 'UNSUPPORTED_FORMAT' ? 'unsupported' : 'unreadable'
-        return { record, health, message: cause instanceof WorkbenchError ? cause.message : '关联文件待核对。' }
+        return { record: resRecord, health, message: cause instanceof WorkbenchError ? cause.message : '关联文件待核对。' }
       }
     })
-    const problem = resources.find(item => item.health !== 'available' && item.health !== 'external')
+
+    // FR-02: Missing/unreadable reference resources keep health warnings in resources[],
+    // but do NOT produce a spec-level sourceProblem that degrades confirmed status.
+    const problem = resources.find(item =>
+      item.record.usage !== 'reference' && item.health !== 'available' && item.health !== 'external')
     const sourceFailure = sourceMessage ?? metadataError
     const sourceProblem = sourceFailure
       ? { message: sourceFailure }
       : problem ? { message: problem.message!, resourcePath: problem.record.target } : undefined
+
+    // Minor #1: Deduplicate legacy local raw-byte confirmation against equivalent ledger confirmation matching current capture
+    let displayConfirmations = historical
+    if (capturedForExport) {
+      const matchedLedger = historical.find(item =>
+        (item._source === 'ledger' || item._source === 'both') &&
+        confirmationMatchesCaptured(item, scope, capturedForExport!, String(record.sourcePath)))
+      if (matchedLedger) {
+        displayConfirmations = historical.filter(item =>
+          item === matchedLedger ||
+          !(item._source === 'local' && !item.normalizedDigest &&
+            confirmationMatchesCaptured(item, scope, capturedForExport!, String(record.sourcePath))))
+      }
+    }
+
+    const needsReconfirmation = displayConfirmations.length > 0 && canConfirm
+    const hasLocalOnlyConfirmation = Boolean(
+      capturedForExport && !frozenLegacyConfirmed &&
+      displayConfirmations.some(item => item._source === 'local' && confirmationMatchesCaptured(item, scope, capturedForExport!, String(record.sourcePath))),
+    )
+    const hasLocalOnlyResponse = questions.some(item => item.response && item.response._source === 'local')
+    const canExportLocal = !frozenLegacyConfirmed && (hasLocalOnlyConfirmation || hasLocalOnlyResponse) &&
+      record.active === true && Boolean(availableRoot)
+    const exportBlockedReason = frozenLegacyConfirmed
+      ? '当前规格仅靠历史冻结快照维持确认且工作区材料已变化，请先将共用资料标为参考资料或核对最新材料重签后再导出账本。'
+      : null
+
     return {
-      record, sourceHealth, sourceMessage, sourceProblem, sourceModifiedAt, resources, progress: null,
+      record, sourceHealth, sourceMessage, sourceProblem, sourceModifiedAt, resources, progress: null as unknown,
       content: {
-        status, scope, metadataError, questions, artifactDigest: currentDigest, confirmations: historical,
-        observedArtifactDigest: currentDigest, confirmedVersion: historical.at(-1), canConfirm, blockers,
-        needsReconfirmation: historical.length > 0 && canConfirm,
+        status,
+        scope,
+        metadataError,
+        questions,
+        artifactDigest: currentDigest,
+        observedArtifactDigest: currentDigest,
+        normalizedArtifactDigest: observedNormalizedDigest,
+        confirmations: displayConfirmations,
+        confirmedVersion: confirmedVersion ?? displayConfirmations.at(-1),
+        canConfirm,
+        blockers,
+        needsReconfirmation,
+        materialChanges,
+        ledger: {
+          pendingFlushCount: ledgerCtx.pendingEvents.length,
+          pendingEvents: ledgerCtx.pendingEvents,
+          anomalies: ledgerCtx.anomalies,
+          renameAmbiguous: ledgerCtx.renameChain.ambiguous,
+          renameAmbiguityReason: ledgerCtx.renameChain.reason ?? null,
+          renameCandidates: ledgerCtx.renameChain.candidates ?? [],
+          frozenLegacyConfirmed,
+          canExportLocal,
+          exportBlockedReason,
+        },
       },
     }
   }
@@ -603,12 +1078,31 @@ export class Workbench {
     const byTarget = request.expectedTarget != null
     if (byTarget && action.kind !== 'editSpec' && action.kind !== 'setStageRecord' && action.kind !== 'respondQuestion')
       throw new WorkbenchError('INVALID_INPUT', '此操作使用工作台版本校验。')
+
+    // Major #9: Pre-resolve Git actor OUTSIDE SQLite BEGIN IMMEDIATE write lock to avoid blocking busy_timeout.
+    let preResolvedActor = 'local-user'
+    if (
+      action.kind === 'confirmContent' ||
+      action.kind === 'respondQuestion' ||
+      action.kind === 'exportSpecLedger' ||
+      action.kind === 'editSpec'
+    ) {
+      try {
+        const specRow = this.store.find('specs', action.specId)
+        if (specRow) {
+          const projRow = this.store.find('projects', String(specRow.projectId))
+          if (projRow) preResolvedActor = resolveLedgerActor(getRoot(projRow))
+        }
+      } catch { /* Fallback to local-user if project unavailable; validation inside mutate will handle it. */ }
+    }
+
+    const postCommitFlushes: Array<{ root: string, projectId: string, specId: string, event: LedgerEvent, at: string }> = []
     const fingerprint = mutationDigest(action, request.expectedTarget)
-    return this.store.mutate(request.requestId, fingerprint, byTarget ? undefined : request.expectedRevision, () => {
+    const outcome = this.store.mutate(request.requestId, fingerprint, byTarget ? undefined : request.expectedRevision, () => {
       if (byTarget && this.editableTarget({ action }).token !== request.expectedTarget)
         throw new WorkbenchError('CONCURRENT_CHANGE', '编辑对象已变化，请重新核对后保存。', 409)
       const time = new Date().toISOString()
-      const mutation = (projectId: string, specId: string | null, before: ModelRow | null, after: ModelRow, lifecycleStage: string | null = null) => {
+      const mutationResult = (projectId: string, specId: string | null, before: ModelRow | null, after: ModelRow, lifecycleStage: string | null = null) => {
         const changed = !isDeepStrictEqual(before, after)
         if (changed) this.store.appendHistory({ id: newId(), projectId, specId, taskId: null, lifecycleStage,
           at: time, changes: historyField(before, after) })
@@ -628,7 +1122,7 @@ export class Workbench {
         if (old) return { changed: false, result: { projectId: parent.id, specId: old.id, taskIds: [], viewId: null } }
         const record = this.newSpec(action.projectId, action.sourcePath, source.text, time)
         this.store.saveSpec(record)
-        return mutation(action.projectId, record.id, null, record)
+        return mutationResult(action.projectId, record.id, null, record)
       }
       if (action.kind === 'updateProject' || action.kind === 'setProjectDisposition') {
         const before = this.project(action.projectId)
@@ -655,42 +1149,233 @@ export class Workbench {
           after = { ...after, updatedAt: time }
           this.store.saveProject(after)
         }
-        return mutation(after.id, null, before, after)
+        return mutationResult(after.id, null, before, after)
       }
       const before = this.spec(action.specId)
       const projectId = String(before.projectId)
+
       if (action.kind === 'confirmContent') {
         const project = this.project(projectId)
         if (project.active !== true || before.active !== true)
           throw new WorkbenchError('CONFLICT', '请先恢复原工程和规格。', 409)
-        this.assertProjectIdle(String(project.rootPath))
-        const captured = this.captureVersion(before, getRoot(project))
-        if (captured.scope !== action.scope || captured.digest !== action.artifactDigest)
+        const root = getRoot(project)
+        this.assertProjectIdle(root)
+        const captured = this.captureVersion(before, root)
+        if (captured.scope !== action.scope || (captured.digest !== action.artifactDigest && captured.normalizedDigest !== action.artifactDigest))
           throw new WorkbenchError('CONCURRENT_CHANGE', '来源或确认范围已改变，请重新核对。', 409)
-        const prior = this.store.latestConfirmation(action.specId)
-        if (prior?.scope === captured.scope && prior.artifactDigest === captured.digest)
+        const ledgerCtx = this.specLedgerContext(before, root)
+        const prior = [...ledgerCtx.confirmations]
+          .reverse()
+          .find(item => confirmationMatchesCaptured(item, captured.scope, captured, String(before.sourcePath)))
+        if (prior) {
           return { changed: false, result: { projectId, specId: action.specId, taskIds: [], viewId: null, confirmation: prior } }
-        const record = { id: newId(), specId: action.specId, scope: captured.scope,
-          artifactDigest: captured.digest, createdAt: time }
+        }
+        // Blocker #2: Use unique event ID per host confirmation so parallel offline confirmations
+        // never collide on filename in Git; read-side confirmationDedupeKey performs idempotent dedupe.
+        const confirmId = newId()
+        const record = {
+          id: confirmId,
+          specId: action.specId,
+          scope: captured.scope,
+          artifactDigest: captured.digest,
+          normalizedDigest: captured.normalizedDigest,
+          createdAt: time,
+        }
         saveSnapshot(this.store, record, captured)
         this.store.saveConfirmation(record)
-        const { result } = mutation(projectId, action.specId, null, record)
+        // FR-01: Supersede/archive legacy specMaterialReview when user confirms a new version.
+        this.store.deleteExtensionInTx('specMaterialReview', action.specId)
+        const ledgerEvent: LedgerConfirmEvent = {
+          schemaVersion: 1,
+          kind: 'confirm',
+          id: confirmId,
+          specPath: String(before.sourcePath),
+          scope: captured.scope,
+          artifactDigest: captured.digest,
+          normalizedDigest: captured.normalizedDigest,
+          files: captured.files.map(f => ({
+            path: f.path,
+            kind: f.kind,
+            size: f.size,
+            sha256: f.sha256,
+            normalizedSha256: f.normalizedSha256,
+            isText: f.isText,
+          })),
+          actor: preResolvedActor,
+          createdAt: time,
+        }
+        postCommitFlushes.push({ root, projectId, specId: action.specId, event: ledgerEvent, at: time })
+        const { result } = mutationResult(projectId, action.specId, null, record)
         return { changed: true, result: { ...result, confirmation: record } }
       }
+
       if (action.kind === 'respondQuestion') {
         const project = this.project(projectId)
         if (project.active !== true || before.active !== true)
           throw new WorkbenchError('CONFLICT', '请先恢复原工程和规格。', 409)
-        this.assertProjectIdle(String(project.rootPath))
+        const root = getRoot(project)
+        this.assertProjectIdle(root)
         const { question } = this.question(action.specId, action.questionId)
         checkQuestionResponse(question, action)
+        const ledgerCtx = this.specLedgerContext(before, root)
+        const parentIds = activeQuestionLeafIds(question, ledgerCtx.responses)
+        const actor = preResolvedActor
         const { kind: _kind, responseKind, ...fields } = action
-        const response = { ...fields, id: newId(), kind: responseKind, createdAt: time }
+        const responseId = newId()
+        const response = { ...fields, id: responseId, kind: responseKind, parentIds, actor, createdAt: time }
         this.store.saveQuestionResponse(response)
         this.store.saveSpec({ ...before, id: action.specId, projectId, updatedAt: time })
-        const { result } = mutation(projectId, action.specId, null, response)
+        const ledgerEvent: LedgerQuestionDecisionEvent = {
+          schemaVersion: 1,
+          kind: 'questionDecision',
+          id: responseId,
+          specPath: String(before.sourcePath),
+          questionId: action.questionId,
+          questionDigest: action.questionDigest,
+          responseKind,
+          answer: action.answer,
+          reason: action.reason,
+          impact: action.impact,
+          excludedScope: action.excludedScope,
+          reviewAt: action.reviewAt,
+          reviewWhen: action.reviewWhen,
+          reviewUtcOffsetMinutes: action.reviewUtcOffsetMinutes,
+          parentIds,
+          actor,
+          createdAt: time,
+        }
+        postCommitFlushes.push({ root, projectId, specId: action.specId, event: ledgerEvent, at: time })
+        const { result } = mutationResult(projectId, action.specId, null, response)
         return { changed: true, result: { ...result, responseId: response.id } }
       }
+
+      if (action.kind === 'exportSpecLedger') {
+        const project = this.project(projectId)
+        if (project.active !== true || before.active !== true)
+          throw new WorkbenchError('CONFLICT', '请先恢复原工程和规格。', 409)
+        const root = getRoot(project)
+        this.assertProjectIdle(root)
+        const view = this.specView(before, this.store.rows('confirmations'))
+        if (view.content.ledger.frozenLegacyConfirmed) {
+          throw new WorkbenchError('CONFLICT', '当前规格仅靠历史冻结快照维持确认且工作区材料已变化，请先将共用资料标为参考资料或核对最新材料重签后再导出账本。', 409)
+        }
+        const actor = preResolvedActor
+        const exportedPaths: string[] = []
+        let exportedCount = 0
+
+        // Export active local question decisions (preserving original response IDs)
+        for (const qView of view.content.questions) {
+          const resp = qView.response
+          if (!resp || resp._source === 'ledger' || resp._source === 'both') continue
+          const event: LedgerQuestionDecisionEvent = {
+            schemaVersion: 1,
+            kind: 'questionDecision',
+            id: String(resp.id),
+            specPath: String(before.sourcePath),
+            questionId: qView.question.id,
+            questionDigest: String(resp.questionDigest),
+            responseKind: resp.kind === 'defer' ? 'defer' : 'answer',
+            answer: String(resp.answer ?? ''),
+            reason: String(resp.reason ?? ''),
+            impact: String(resp.impact ?? ''),
+            excludedScope: String(resp.excludedScope ?? ''),
+            reviewAt: String(resp.reviewAt ?? ''),
+            reviewWhen: String(resp.reviewWhen ?? ''),
+            reviewUtcOffsetMinutes: Number(resp.reviewUtcOffsetMinutes ?? 0),
+            parentIds: Array.isArray(resp.parentIds) ? resp.parentIds.map(String) : [],
+            actor: typeof resp.actor === 'string' && resp.actor ? resp.actor : actor,
+            createdAt: String(resp.createdAt ?? time),
+          }
+          const written = writeLedgerEvent(root, event)
+          clearPendingLedgerEvent(this.store, event.id)
+          if (written.created) exportedCount++
+          exportedPaths.push(written.path)
+        }
+
+        // Export current worktree-matching confirmation using per-record stable ID (idempotent same-host, conflict-free cross-host)
+        if (view.content.status === 'confirmed' && view.content.confirmedVersion && view.content.confirmedVersion._source === 'local') {
+          const captured = this.captureVersion(before, root)
+          const conf = view.content.confirmedVersion
+          if (!confirmationMatchesCaptured(conf, captured.scope, captured, String(before.sourcePath))) {
+            throw new WorkbenchError('CONFLICT', '当前工作区材料与已确认版本不匹配，无法直接导出为跨机账本。', 409)
+          }
+          const stableId = deterministicLedgerConfirmId(
+            String(conf.id),
+            String(before.sourcePath),
+            captured.scope,
+            String(conf.artifactDigest),
+            String(conf.createdAt ?? ''),
+            actor,
+          )
+          const event: LedgerConfirmEvent = {
+            schemaVersion: 1,
+            kind: 'confirm',
+            id: stableId,
+            specPath: String(before.sourcePath),
+            scope: captured.scope,
+            artifactDigest: String(conf.artifactDigest),
+            normalizedDigest: captured.normalizedDigest,
+            files: captured.files.map(f => ({
+              path: f.path,
+              kind: f.kind,
+              size: f.size,
+              sha256: f.sha256,
+              normalizedSha256: f.normalizedSha256,
+              isText: f.isText,
+            })),
+            actor,
+            createdAt: String(conf.createdAt ?? time),
+          }
+          const written = writeLedgerEvent(root, event)
+          clearPendingLedgerEvent(this.store, String(conf.id))
+          clearPendingLedgerEvent(this.store, stableId)
+          if (written.created) exportedCount++
+          exportedPaths.push(written.path)
+        }
+
+        return {
+          changed: exportedCount > 0,
+          result: { projectId, specId: action.specId, taskIds: [], viewId: null, exportedCount, paths: exportedPaths },
+        }
+      }
+
+      if (action.kind === 'retryLedgerFlush') {
+        const project = this.project(projectId)
+        if (project.active !== true || before.active !== true)
+          throw new WorkbenchError('CONFLICT', '请先恢复原工程和规格。', 409)
+        const root = getRoot(project)
+        this.assertProjectIdle(root)
+        const pending = listPendingLedgerEvents(this.store, action.specId)
+        let flushedCount = 0
+        const errors: Array<{ id: string, message: string }> = []
+        const paths: string[] = []
+        for (const item of pending) {
+          try {
+            const written = writeLedgerEvent(root, item.event)
+            clearPendingLedgerEvent(this.store, item.id)
+            flushedCount++
+            paths.push(written.path)
+          } catch (cause) {
+            const message = cause instanceof Error ? cause.message : '重试写入仓库账本失败。'
+            savePendingLedgerEvent(this.store, { ...item, failedAt: time, errorMessage: message })
+            errors.push({ id: item.id, message })
+          }
+        }
+        return {
+          changed: flushedCount > 0,
+          result: {
+            projectId,
+            specId: action.specId,
+            taskIds: [],
+            viewId: null,
+            flushedCount,
+            remainingCount: errors.length,
+            paths,
+            errors,
+          },
+        }
+      }
+
       if (action.kind === 'editSpec' || action.kind === 'setStageRecord') {
         const project = this.project(projectId)
         if (project.active !== true || action.kind === 'setStageRecord' && before.active !== true)
@@ -707,33 +1392,76 @@ export class Workbench {
           const record = { ...values, updatedAt: time }
           this.store.saveStageRecord(record)
           this.store.saveSpec({ ...before, id: action.specId, projectId, updatedAt: time })
-          return mutation(projectId, action.specId, prior, record, action.stage)
+          return mutationResult(projectId, action.specId, prior, record, action.stage)
         }
         const { kind: _kind, specId, ...fields } = action
+        if (fields.resources.some(item => item.targetType === 'local' && item.target === fields.sourcePath && item.usage === 'reference'))
+          throw new WorkbenchError('INVALID_INPUT', '主规格文件不能标记为仅参考资料。')
         if (fields.status === 'blocked' && !fields.blocker.trim())
           throw new WorkbenchError('INVALID_INPUT', '阻塞状态必须填写说明。')
         if (!['.md', '.markdown'].includes(extname(fields.sourcePath).toLowerCase()))
           throw new WorkbenchError('UNSUPPORTED_FORMAT', '工作台规格须使用 Markdown。', 422)
+        const root = getRoot(project)
         if (fields.sourcePath !== before.sourcePath || fields.active !== before.active)
-          this.assertProjectIdle(String(project.rootPath))
+          this.assertProjectIdle(root)
         if (fields.sourcePath !== before.sourcePath) {
           const normalized = fields.sourcePath.normalize('NFC').toLowerCase()
           const other = this.store.rows('specs').some(row => row.id !== specId && row.projectId === projectId &&
             String(row.sourcePath).normalize('NFC').toLowerCase() === normalized)
           if (other) throw new WorkbenchError('CONFLICT', '该规格文件已登记。', 409)
-          markdown(getRoot(project), fields.sourcePath)
+          markdown(root, fields.sourcePath)
+          const renameEvent: LedgerRenameEvent = {
+            schemaVersion: 1,
+            kind: 'renameSpec',
+            id: newId(),
+            fromPath: String(before.sourcePath),
+            toPath: fields.sourcePath,
+            actor: preResolvedActor,
+            createdAt: time,
+          }
+          postCommitFlushes.push({ root, projectId, specId, event: renameEvent, at: time })
         }
         let after: ModelRow & { id: string, projectId: string } = { ...before, ...fields, id: specId, projectId }
         if (!isDeepStrictEqual(before, after)) {
           after = { ...after, updatedAt: time }
           this.store.saveSpec(after)
         }
-        return mutation(projectId, specId, before, after)
+        return mutationResult(projectId, specId, before, after)
       }
       const after = { ...before, id: action.specId, projectId: String(before.projectId), lastVisitedAt: time }
       this.store.saveSpec(after)
-      return mutation(after.projectId, after.id, before, after)
+      return mutationResult(after.projectId, after.id, before, after)
     })
+
+    // Major #9: Flush ledger events to disk AFTER SQLite commit succeeds (no lock held, no orphan files on rollback).
+    if (postCommitFlushes.length) {
+      let lastFlush: { written: boolean, path: string | null, errorMessage: string | null } | undefined
+      for (const item of postCommitFlushes) {
+        lastFlush = this.flushLedgerOrQueuePostCommit(item.root, item.projectId, item.specId, item.event, item.at)
+      }
+      if (outcome && typeof outcome === 'object' && lastFlush) {
+        return { ...(outcome as ModelRow), ledgerFlush: lastFlush }
+      }
+    }
+    return outcome
+  }
+
+  private flushLedgerOrQueuePostCommit(root: string, projectId: string, specId: string, event: LedgerEvent, at: string) {
+    try {
+      const written = writeLedgerEvent(root, event)
+      return { written: true, path: written.path, errorMessage: null as string | null }
+    } catch (cause) {
+      const errorMessage = cause instanceof Error ? cause.message : '仓库账本写入失败。'
+      this.store.saveExtension('specLedgerPending', event.id, {
+        id: event.id,
+        specId,
+        projectId,
+        event: event as unknown as ModelRow,
+        failedAt: at,
+        errorMessage,
+      })
+      return { written: false, path: null as string | null, errorMessage }
+    }
   }
 
   private assertProjectIdle(root: string) {

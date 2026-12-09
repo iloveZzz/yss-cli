@@ -6,7 +6,7 @@ import tailwindcss from '@tailwindcss/vite'
 export default defineConfig({
   plugins: [vue(), tailwindcss()],
   resolve: {
-    dedupe: ['zod'],
+    // Let each package resolve its own Zod major. @a2ui/web_core inspects Zod 3 schemas at runtime.
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
       '@yss/protocol': fileURLToPath(new URL('../workbench-node/src/protocol', import.meta.url)),

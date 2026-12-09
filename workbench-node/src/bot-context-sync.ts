@@ -52,6 +52,8 @@ export interface StoredConversationSession {
   readSkillIds?: string[]
   /** Set when host reports unexpected compaction so next turn forces deterministic cold rebuild (FR-02.1). */
   hostCompacted?: boolean
+  /** A manually invoked skill must not be carried to the next native turn. */
+  usedManualSkill?: boolean
   /** Category B terminal invalidation state — forbids native resume, handoff, FR-13 continuation & auto-continue. */
   invalidatedNeedsFresh?: boolean
   invalidatedReason?: string | null

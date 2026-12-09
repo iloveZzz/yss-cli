@@ -87,7 +87,8 @@ export interface PiProbeResult {
   runtimeIdentity: string | null
 }
 
-type LocalPiProbe = PiProbeResult & { launch: PiLaunch | null }
+type LocalPiModel = PiModelSpec & { loopbackOrigin: string | null }
+type LocalPiProbe = Omit<PiProbeResult, 'models'> & { launch: PiLaunch | null, models: LocalPiModel[] }
 type PiProbeOptions = { force?: boolean, selectedModel?: { provider: string, id: string } | null }
 
 export interface PiPromptOptions {
@@ -235,6 +236,14 @@ function piModelConnectionFailed(diagnostic: unknown): boolean {
     /\b(?:fetch failed|network error|connection error|unable to connect|socket hang up|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT)\b/i.test(diagnostic)
 }
 
+function piLoopbackOrigin(baseUrl: unknown): string | null {
+  if (typeof baseUrl !== 'string') return null
+  const url = URL.parse(baseUrl)
+  if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:') || url.port === '0') return null
+  if (url.hostname !== 'localhost' && url.hostname !== '127.0.0.1' && url.hostname !== '[::1]') return null
+  return url.origin
+}
+
 async function checkPiCredentials(launch: PiLaunch, provider: string, options: { refresh?: boolean, signal?: AbortSignal } = {}): Promise<{
   ready: boolean
   issue: string | null
@@ -351,7 +360,7 @@ async function runFreshPiProbe(dataDir: string, launch: PiLaunch | null, discove
       10_000,
     )
     const rawModels = Array.isArray(availRes.models) ? availRes.models : []
-    const models: PiModelSpec[] = []
+    const models: LocalPiModel[] = []
     for (const m of rawModels) {
       if (!m || typeof m !== 'object') continue
       const row = m as Record<string, unknown>
@@ -359,6 +368,7 @@ async function runFreshPiProbe(dataDir: string, launch: PiLaunch | null, discove
         models.push({
           provider: row.provider,
           id: row.id,
+          loopbackOrigin: piLoopbackOrigin(row.baseUrl),
           ...(typeof row.name === 'string' ? { displayName: row.name } : {}),
           ...(typeof row.reasoning === 'boolean' ? { reasoning: row.reasoning } : {}),
         })
@@ -498,7 +508,7 @@ function unavailablePiProbe(
  */
 export async function probePi(dataDir: string, options?: PiProbeOptions): Promise<PiProbeResult> {
   const { status, models, runtimeIdentity } = await inspectPi(dataDir, options)
-  return { status, models, runtimeIdentity }
+  return { status, models: models.map(({ loopbackOrigin: _origin, ...model }) => model), runtimeIdentity }
 }
 
 async function inspectPi(dataDir: string, options: PiProbeOptions = {}): Promise<LocalPiProbe> {
@@ -654,7 +664,7 @@ async function callMcp(name, args, signal) {
   });
   try {
     let response;
-    if (name === "ask_bot_question" || name === "ask_structured_input") {
+    if (name === "ask_bot_question" || name === "ask_structured_input" || name === "edit" || name === "write") {
       const { status, reply } = await requestQuestion(body, signal);
       if (status !== 200) return toolError("MCP HTTP " + status, "tool_unavailable");
       response = JSON.parse(reply);
@@ -897,6 +907,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
   }
 
   const model = options.model ?? probe.status.model!
+  const loopbackOrigin = probe.models.find(row => row.provider === model.provider && row.id === model.id)?.loopbackOrigin ?? null
   // Refresh through Pi in its original profile before copying credentials into the isolated run.
   const credentials = await checkPiCredentials(launch, model.provider, { refresh: true, signal: options.signal })
   if (options.signal?.aborted) throw new WorkbenchError('CANCELED', 'Pi 本轮已停止。', 409)
@@ -981,9 +992,19 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     const readableRoots = resolvePiReadableRoots(launch.executable)
     const cwdReal = realpathChecked(options.privateCwd)
     const hostKeychains = join(homedir(), 'Library', 'Keychains')
-    const netRule = options.editServer
-      ? `(allow network-outbound (remote tcp "*:443") (remote tcp "*:53") (remote udp "*:53") (remote unix-socket (literal "/private/var/run/mDNSResponder")) (remote tcp "localhost:${options.editServer.port}"))`
-      : '(allow network-outbound (remote tcp "*:443") (remote tcp "*:53") (remote udp "*:53") (remote unix-socket (literal "/private/var/run/mDNSResponder")))'
+    const netRules = [
+      '(remote tcp "*:443")', '(remote tcp "*:53")', '(remote udp "*:53")',
+      '(remote unix-socket (literal "/private/var/run/mDNSResponder"))',
+    ]
+    if (options.editServer) netRules.push(`(remote tcp "localhost:${options.editServer.port}")`)
+    const modelEndpointArgs: string[] = []
+    if (loopbackOrigin) {
+      const url = new URL(loopbackOrigin)
+      const port = url.port || (url.protocol === 'https:' ? '443' : '80')
+      // Seatbelt uses the localhost selector for both loopback address families.
+      netRules.push('(remote tcp (param "PI_MODEL_LOOPBACK"))')
+      modelEndpointArgs.push('-D', `PI_MODEL_LOOPBACK=localhost:${port}`)
+    }
     const piRootParams = readableRoots.map((_, idx) => `(subpath (param "PI_ROOT_${idx}"))`).join(' ')
     let sb = `(version 1)(deny default)(import "system.sb")(allow process-fork process-exec*)(allow signal (target same-sandbox))(allow sysctl-read)(allow mach-lookup)(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc") (global-name "com.apple.security.agent") (global-name "com.apple.secd") (global-name-prefix "com.apple.security."))(allow file-read-metadata file-test-existence)`
     const nodeRule = launch.node ? '(literal (param "PI_NODE"))' : ''
@@ -992,7 +1013,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     sb += `(allow file-write-data (literal "/dev/null"))`
     if (options.sessionsDir) sb += `(allow file-read* file-write* (subpath (param "SESSIONS")))`
     sb += `(deny file-read* file-write* (subpath "/Library/Keychains") (subpath (param "HOST_KEYCHAINS")))`
-    sb += netRule
+    sb += `(allow network-outbound ${netRules.join(' ')})`
     spawnCmd = DSH_SANDBOX_EXEC_PATH
     spawnArgs = [
       ...readableRoots.flatMap((rootPath, idx) => ['-D', `PI_ROOT_${idx}=${rootPath}`]),
@@ -1004,6 +1025,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       '-D',
       `RUN_ROOT=${runReal}`,
       ...(options.sessionsDir ? ['-D', `SESSIONS=${realpathChecked(options.sessionsDir)}`] : []),
+      ...modelEndpointArgs,
       '-p',
       sb,
       launch.command,
@@ -1185,7 +1207,14 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
             const data = (evt.data ?? {}) as Record<string, unknown>
             if (typeof data.sessionId === 'string' && data.sessionId) sessionId = data.sessionId
             if (typeof data.sessionFile === 'string' && data.sessionFile) sessionFile = data.sessionFile
-            const stateModel = data.model && typeof data.model === 'object' ? (data.model as { contextWindow?: unknown }) : null
+            const stateModel = data.model && typeof data.model === 'object'
+              ? data.model as { provider?: unknown, id?: unknown, baseUrl?: unknown, contextWindow?: unknown }
+              : null
+            if (piLoopbackOrigin(stateModel?.baseUrl) !== loopbackOrigin ||
+                (loopbackOrigin && (stateModel?.provider !== model.provider || stateModel.id !== model.id))) {
+              failPrompt(new WorkbenchError('NOT_READY', 'Pi 隔离进程的模型或本地网关与预检结果不一致。请重新核对 Pi 的模型配置。', 503))
+              return
+            }
             if (typeof stateModel?.contextWindow === 'number' && Number.isFinite(stateModel.contextWindow) && stateModel.contextWindow > 0) {
               latestContextSize = Math.round(stateModel.contextWindow)
             }
@@ -1330,7 +1359,9 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
                 rejectPrompt(new WorkbenchError('CANCELED', 'Pi 本轮已停止。', 409))
               } else if (finalReason === 'error') {
                 rejectPrompt(modelConnectionFailed
-                  ? new WorkbenchError('MODEL_CONNECTION_FAILED', 'Pi 未能连接所选模型服务。请核对网络和当前模型，再试一次。', 503)
+                  ? new WorkbenchError('MODEL_CONNECTION_FAILED', loopbackOrigin
+                    ? `Pi 无法通过本地模型网关 ${loopbackOrigin} 连接所选模型。请核对网关运行状态及当前模型。`
+                    : 'Pi 未能连接所选模型服务。请核对网络和当前模型，再试一次。', 503)
                   : new WorkbenchError('IO', 'Pi 本轮模型调用失败。', 503))
               } else {
                 resolvePrompt()

@@ -274,23 +274,25 @@ export class BotOverviewService {
         const waiting = this.store.latestJobEvent(jobId, 'inputRequested')
         const questionId = asString(waiting?.payload.requestId)
         const structuredCardType = asString(waiting?.payload.structuredCardType) || null
-        const questions = asObject(asObject(waiting?.payload.request).params).questions
+        const request = asObject(waiting?.payload.request)
+        const writeApproval = request.protocolMethod === 'bot/requestWrite'
+        const questions = asObject(request.params).questions
         const prompt = Array.isArray(questions) ? asString(asObject(questions[0]).question) : ''
         // FR-03.1 & FR-05.1: ONLY solo read-only Bot rounds with legacy single-question, `choice`, or `confirm` qualify inline!
         // Multi-field `form`, `draft`, edit-granted solo rounds, and ALL channel cards MUST redirect to origin conversation.
         const structuredInlineAllowed = !structuredCardType || structuredCardType === 'choice' || structuredCardType === 'confirm'
-        const canInlineAnswer = !channel && bot.edit !== true && Boolean(questionId) && structuredInlineAllowed
-        const waitDesc = bot.edit === true
+        const canInlineAnswer = !writeApproval && !channel && bot.edit !== true && Boolean(questionId) && structuredInlineAllowed
+        const waitDesc = writeApproval ? '请返回原会话核对并答复写入范围。' : bot.edit === true
           ? '本轮已授权编辑，请返回原会话核对范围后答复。'
           : !structuredInlineAllowed
             ? '本轮包含多字段表单或可编辑草稿收集卡，请前往原会话填写。'
             : '原轮次正在等待你的答复。'
         items.push({
           ...common, title: prompt.slice(0, 160) || title,
-          section: 'attention', stateCode: 'answer', stateLabel: '待你答复', tone: 'attention',
+          section: 'attention', stateCode: 'answer', stateLabel: writeApproval ? '待你答复 · 写入确认' : '待你答复', tone: 'attention',
           description: waitDesc,
           sortTime: waiting?.createdAt ?? updatedAt,
-          actionLabel: canInlineAnswer && entry !== 'dsh' ? '原地答复 / 查看原问题' : (structuredInlineAllowed ? '查看原问题' : '前往原会话填写'),
+          actionLabel: writeApproval ? '查看写入确认' : canInlineAnswer && entry !== 'dsh' ? '原地答复 / 查看原问题' : (structuredInlineAllowed ? '查看原问题' : '前往原会话填写'),
           target: { ...target, state: 'answer', ...(questionId ? { questionId } : {}) },
           inlineProposal: canInlineAnswer
             ? {

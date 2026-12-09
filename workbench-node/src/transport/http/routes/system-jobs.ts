@@ -14,11 +14,16 @@ const storagePreviewSchema = z.discriminatedUnion('action', [
 const engineeringInspection = wireObject({ root: z.string().min(1).max(4096) })
 
 export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, engineering: EngineeringService): void {
-  app.get('/api/snapshot', (_request, response) => response.json(ctx.workbench.snapshot()))
+  app.get('/api/snapshot', ctx.localRead(async (_request, signal) => {
+    await ctx.specReads.syncTeam(false, signal)
+    return ctx.workbench.snapshot(undefined, ctx.specReads.progressBySpecId())
+  }))
   app.get('/api/workbench/catalog', (_request, response) => response.json(ctx.workbench.catalog()))
-  app.get('/api/workbench/overview', (request, response) => {
-    response.json(ctx.specReads.overview(identifier.optional().parse(request.query.project), request.query.fresh === '1'))
-  })
+  app.get('/api/workbench/overview', ctx.localRead(async (request, signal) => {
+    const fresh = request.query.fresh === '1'
+    await ctx.specReads.syncTeam(fresh, signal)
+    return ctx.specReads.overview(identifier.optional().parse(request.query.project), fresh)
+  }))
   app.post('/api/workbench/refresh', (request, response) => {
     wireObject({}).parse(request.body ?? {})
     const observation = ctx.refreshProjection()

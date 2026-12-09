@@ -1,3 +1,4 @@
+import type { BotPermission } from '../../../protocol/contracts/bot-access.js'
 import type { ModelRow } from '../../../store.js'
 
 export const PROFILE_INSTRUCTIONS: Record<string, string> = {
@@ -55,6 +56,7 @@ export interface MemoryContextCompileInput {
   readonly resumedTurn?: boolean
   readonly checkout: ModelRow | null
   readonly edit: boolean
+  readonly accessMode?: BotPermission
   readonly folderScope: BotFolderScope | null
   readonly referenceText: string | null
   readonly expectedDelivery: readonly string[]
@@ -204,7 +206,9 @@ export function compileMemoryContext(input: MemoryContextCompileInput): Compiled
     if (input.checkout) {
       const dirs = input.folderScope?.mode === 'selected' ? Object.keys(input.folderScope.directories) : []
       const scopeLine = dirs.length ? `允许目录：${dirs.join('、')}` : '允许范围：工程内非保护路径'
-      const modeLine = input.edit
+      const modeLine = input.accessMode === 'requestEdit'
+        ? '首次实际写入由工作台暂停，等用户确认本轮范围后执行。'
+        : input.edit
         ? '本轮已获得受控编辑授权，仅可使用 yss 工具的 read / edit / write 在允许范围内修改工程文件（严禁修改 .yss/、CONTEXT.md、docs/project-facts.md）。'
         : '本轮处于只读模式，仅可通过 yss read 工具查看允许范围内的工程文件，禁止修改工程文件。'
       archivalSections.push(
