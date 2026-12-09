@@ -37,6 +37,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           npm install --global pnpm@10.15.0
+          pnpm --dir workbench-node install --frozen-lockfile --ignore-scripts
           pnpm --dir ui install --frozen-lockfile
           pnpm --dir ui typecheck
           pnpm --dir ui lint
@@ -45,7 +46,6 @@ jobs:
       - name: Stage the native Node workbench
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          pnpm --dir workbench-node install --frozen-lockfile --ignore-scripts
           pnpm --dir workbench-node check:arch
           pnpm --dir workbench-node build
 

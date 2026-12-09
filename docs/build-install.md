@@ -9,6 +9,7 @@
 模板源必须是明确的 Git 工作树，生成器读取实际文件；支持未提交的修改和删除，记录 HEAD、工作树状态、内容摘要。源在生成过程中发生变化会拒绝本次构建；不要把旧标签指向工作树。
 
 ```text
+pnpm --dir workbench-node install --frozen-lockfile --ignore-scripts
 pnpm --dir ui install --frozen-lockfile
 pnpm --dir ui typecheck
 pnpm --dir ui lint

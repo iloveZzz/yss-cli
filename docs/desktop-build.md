@@ -13,9 +13,9 @@
 将已核对官方 SHA256 的 Node.js 24.14.1 ARM64 二进制及许可证分别放入 `workbench-node/runtime/node` 和 `workbench-node/runtime/LICENSE`。从仓库根目录构建 macOS ARM64 本地候选。
 
 ```text
+pnpm --dir workbench-node install --frozen-lockfile
 pnpm --dir ui install --frozen-lockfile
 pnpm --dir ui build
-pnpm --dir workbench-node install --frozen-lockfile
 MACOSX_DEPLOYMENT_TARGET=13.5 pnpm --dir workbench-node build
 CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --dir workbench-node run package --mac --arm64
 ```

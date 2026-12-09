@@ -27,6 +27,7 @@ workbench-ui:
   cache: []
   script:
     - npm install --global pnpm@10.15.0
+    - pnpm --dir workbench-node install --frozen-lockfile --ignore-scripts
     - pnpm --dir ui install --frozen-lockfile
     - pnpm --dir ui typecheck
     - pnpm --dir ui lint
