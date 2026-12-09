@@ -259,6 +259,10 @@ export class SpecReadModel {
     return map
   }
 
+  specRow(specId: string, fresh = false) {
+    return this.read(fresh).rows.find(row => row.item.specId === specId)
+  }
+
   overview(projectId: string | undefined, fresh: boolean) {
     const { rows, version, revision, readAt } = this.read(fresh)
     const projectCount = this.workbench.store.rows('projects')

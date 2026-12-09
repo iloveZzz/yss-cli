@@ -1,4 +1,5 @@
 import type { ContentView, QuestionHistoryEntry, QuestionResponse, QuestionView } from './workbench-model'
+import { formatCliDataDirFlag } from './workbench-session-info'
 
 function validReviewOffset(offset: QuestionResponse['reviewUtcOffsetMinutes']): offset is number {
   return typeof offset === 'number' && Number.isInteger(offset) && Math.abs(offset) <= 840
@@ -101,7 +102,7 @@ export function formatQuestionReplies(
   sourcePath: string,
   items: QuestionView[],
   projectRoot?: string,
-  context?: { specId: string; dataDir?: string }
+  context?: { specId: string; dataDir?: string; isDefaultDataDir?: boolean }
 ): string {
   const replies = items.flatMap((item) => {
     const response = currentQuestionResponse(item)
@@ -135,7 +136,13 @@ export function formatQuestionReplies(
     ...(projectRoot ? [`项目根目录：${projectRoot}`] : []),
     `主规格：${sourcePath}`,
     ...(context ? [`Spec ID：${context.specId}`] : []),
-    ...(context?.dataDir ? [`后续工作台命令沿用 --data-dir：${context.dataDir}`] : []),
+    ...(context?.dataDir
+      ? [
+          context.isDefaultDataDir === false
+            ? `工作台数据目录（--data-dir）：${context.dataDir}（非默认自定义目录；后续工作台命令请务必沿用：${formatCliDataDirFlag(context.dataDir)}）`
+            : `工作台数据目录（--data-dir）：${context.dataDir}（默认目录；后续工作台命令可沿用：${formatCliDataDirFlag(context.dataDir)}）`
+        ]
+      : []),
     '',
     replies.join('\n\n'),
     '',

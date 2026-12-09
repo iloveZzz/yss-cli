@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { bindHome } from '../../../contexts/spec-governance/index.js'
 import {
   currentArtifactFile,
+  recommendSpecStatus,
   type CapturedFile,
 } from '../../../contexts/spec-governance/index.js'
 import { localAdoptedSource, localIssueRound, readLocalLifecycleSync } from '../../../contexts/spec-governance/index.js'
@@ -18,6 +19,11 @@ import type { PrototypePreview } from '../prototype-preview.js'
 const nodeSpecsQuerySchema = wireObject({
   q: z.string().max(120).optional(),
   project: opaqueId.optional(),
+})
+
+const resolveSpecQuerySchema = wireObject({
+  root: z.string().min(1).max(4096),
+  source: z.string().min(1).max(4096),
 })
 
 const documentRequestSchema = wireObject({
@@ -46,6 +52,11 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   app.post('/api/register', (request, response) => {
     const result = ctx.workbench.register(request.body)
     response.json(result)
+  })
+
+  app.get('/api/specs/resolve', (request, response) => {
+    const query = resolveSpecQuerySchema.parse(request.query)
+    response.json(ctx.workbench.resolveSpecBySource(query.root, query.source))
   })
 
   app.get('/api/projects', (_request, response) => {
@@ -103,16 +114,125 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
     response.json({ items, total: matches.length })
   })
 
-  app.get('/api/specs/:id/status', (request, response) => {
-    const spec = ctx.workbench.spec(identifier.parse(request.params.id))
+  app.get('/api/specs/:id/status', ctx.localRead(async (request, signal) => {
+    await ctx.specReads.syncTeam(false, signal)
+    const specId = identifier.parse(request.params.id)
+    const spec = ctx.workbench.spec(specId)
     const project = ctx.workbench.project(String(spec.projectId))
     const view = ctx.specGovernance.specView(spec)
-    response.json({
-      ...view, specId: spec.id, projectId: project.id, title: spec.title,
-      sourcePath: spec.sourcePath, projectRoot: project.rootPath, revision: ctx.specGovernance.revision(),
-      active: spec.active, progress: { nextAction: spec.nextAction, blocker: spec.blocker },
+    const row = ctx.specReads.specRow(specId)
+    const stageRecords = ctx.specGovernance.listStageRecords(specId)
+    const goalState = row?.item.goalState ?? (view.sourceHealth !== 'available' ? 'unverified' : 'missing')
+    const verificationReason = row?.item.verificationReason
+    const effectiveProgress = row?.progress
+    const effective = {
+      status: effectiveProgress?.status ?? 'unmarked',
+      primaryStage: effectiveProgress?.primaryStage ?? 'unmarked',
+      activeStages: effectiveProgress?.activeStages ?? [],
+      source: effectiveProgress?.sourceKind ?? null,
+      validity: effectiveProgress?.validity ?? null,
+      attention: row?.attention ?? [],
+      goalState,
+      ...(verificationReason ? { verificationReason } : {}),
+      goalVersion: effectiveProgress?.goalVersion ?? null,
+      nextAction: effectiveProgress?.nextAction ?? '',
+      blocker: effectiveProgress?.blocker ?? '',
+      ...(effectiveProgress?.acceptance ? { acceptance: effectiveProgress.acceptance } : {}),
+      ...(effectiveProgress?.teamFreshness ? { teamFreshness: effectiveProgress.teamFreshness } : {}),
+      ...(effectiveProgress?.teamReadAt ? { teamReadAt: effectiveProgress.teamReadAt } : {}),
+    }
+    const personal = {
+      stage: String(spec.stage ?? 'unmarked'),
+      status: String(spec.status ?? 'unmarked'),
+      nextAction: String(spec.nextAction ?? ''),
+      blocker: String(spec.blocker ?? ''),
+      notes: String(spec.notes ?? ''),
+      stages: stageRecords,
+    }
+    return {
+      ...view,
+      specId: spec.id,
+      projectId: project.id,
+      title: spec.title,
+      sourcePath: spec.sourcePath,
+      projectRoot: project.rootPath,
+      revision: ctx.specGovernance.revision(),
+      readAt: new Date().toISOString(),
+      active: Boolean(project.active && spec.active),
+      goalState,
+      ...(verificationReason ? { verificationReason } : {}),
+      effective,
+      personal,
+      stageRecords,
+      progress: {
+        ...(effectiveProgress ?? {}),
+        sourceKind: effectiveProgress?.sourceKind ?? null,
+        goalState,
+        ...(verificationReason ? { verificationReason } : {}),
+        nextAction: effectiveProgress?.nextAction || String(spec.nextAction ?? ''),
+        blocker: effectiveProgress?.blocker || String(spec.blocker ?? ''),
+      },
+    }
+  }))
+
+  app.get('/api/specs/:id/recommend-status', ctx.localRead(async (request, signal) => {
+    await ctx.specReads.syncTeam(false, signal)
+    const specId = identifier.parse(request.params.id)
+    const spec = ctx.workbench.spec(specId)
+    const project = ctx.workbench.project(String(spec.projectId))
+    const view = ctx.specGovernance.specView(spec)
+    const row = ctx.specReads.specRow(specId)
+    const stageRecords = ctx.specGovernance.listStageRecords(specId)
+    const effectiveProgress = row?.progress
+    const goalState = row?.item.goalState ?? (view.sourceHealth !== 'available' ? 'unverified' : 'missing')
+    return recommendSpecStatus({
+      spec: {
+        id: String(spec.id),
+        projectId: String(spec.projectId),
+        title: String(spec.title),
+        sourcePath: String(spec.sourcePath),
+        active: spec.active === true,
+        stage: String(spec.stage ?? 'unmarked'),
+        status: String(spec.status ?? 'unmarked'),
+        nextAction: String(spec.nextAction ?? ''),
+        blocker: String(spec.blocker ?? ''),
+      },
+      project: {
+        id: String(project.id),
+        name: String(project.name),
+        rootPath: String(project.rootPath),
+        active: project.active === true,
+      },
+      sourceHealth: view.sourceHealth,
+      sourceMessage: view.sourceMessage,
+      content: {
+        status: view.content.status,
+        scope: view.content.scope,
+        canConfirm: view.content.canConfirm,
+        blockers: view.content.blockers,
+        metadataError: view.content.metadataError,
+        artifactDigest: view.content.artifactDigest,
+        needsReconfirmation: view.content.needsReconfirmation,
+        materialChanges: view.content.materialChanges,
+        questions: view.content.questions,
+        ledger: view.content.ledger,
+      },
+      effective: {
+        status: effectiveProgress?.status ?? 'unmarked',
+        primaryStage: effectiveProgress?.primaryStage ?? 'unmarked',
+        activeStages: effectiveProgress?.activeStages ?? [],
+        source: effectiveProgress?.sourceKind ?? null,
+        validity: effectiveProgress?.validity ?? null,
+        attention: row?.attention ?? [],
+        goalState,
+        verificationReason: row?.item.verificationReason,
+        goalVersion: effectiveProgress?.goalVersion ?? null,
+        nextAction: effectiveProgress?.nextAction ?? '',
+        blocker: effectiveProgress?.blocker ?? '',
+      },
+      personalStages: stageRecords,
     })
-  })
+  }))
 
   app.get('/api/drafts', (request, response) => response.json(ctx.drafts.list(request.query)))
   app.get('/api/drafts/:id', (request, response) => response.json(ctx.drafts.read(request.params.id)))
@@ -134,8 +254,14 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   })
 
   app.get('/api/specs/:id/lifecycle', ctx.localRead(async (request, signal) => {
+    await ctx.specReads.syncTeam(false, signal)
     const specId = identifier.parse(request.params.id)
     const base = localLifecycle(ctx.workbench, specId)
+    const spec = ctx.workbench.spec(specId)
+    const row = ctx.specReads.specRow(specId)
+    const stageRecords = ctx.specGovernance.listStageRecords(specId)
+    const effectiveProgress = row?.progress
+    const goalState = row?.item.goalState ?? 'missing'
     const archiveModulePath = '../../../contexts/spec-governance/index.js'
     const archiveMod = await (import(archiveModulePath) as Promise<{
       readLocalArchive?: (wb: typeof ctx.workbench, id: string, sig: AbortSignal) => Promise<{ progress?: unknown } | undefined>
@@ -145,6 +271,31 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
       : undefined
     return {
       ...base,
+      revision: ctx.specGovernance.revision(),
+      goalState,
+      ...(row?.item.verificationReason ? { verificationReason: row.item.verificationReason } : {}),
+      effective: {
+        status: effectiveProgress?.status ?? 'unmarked',
+        primaryStage: effectiveProgress?.primaryStage ?? 'unmarked',
+        activeStages: effectiveProgress?.activeStages ?? [],
+        source: effectiveProgress?.sourceKind ?? null,
+        validity: effectiveProgress?.validity ?? null,
+        attention: row?.attention ?? [],
+        goalState,
+        ...(row?.item.verificationReason ? { verificationReason: row.item.verificationReason } : {}),
+        goalVersion: effectiveProgress?.goalVersion ?? null,
+        nextAction: effectiveProgress?.nextAction ?? '',
+        blocker: effectiveProgress?.blocker ?? '',
+        ...(effectiveProgress?.acceptance ? { acceptance: effectiveProgress.acceptance } : {}),
+      },
+      personal: {
+        stage: String(spec.stage ?? 'unmarked'),
+        status: String(spec.status ?? 'unmarked'),
+        nextAction: String(spec.nextAction ?? ''),
+        blocker: String(spec.blocker ?? ''),
+        notes: String(spec.notes ?? ''),
+        stages: stageRecords,
+      },
       progress: archived?.progress ?? null,
     }
   }))
@@ -171,7 +322,9 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   })
 
   app.get('/api/specs/:id/request', (request, response) => {
-    response.json(ctx.workbench.requestMaterial(identifier.parse(request.params.id)))
+    const view = ctx.sessionView(request.get('authorization'))
+    const hideHostPaths = view?.kind === 'dsh' && view.readOnly
+    response.json(ctx.workbench.requestMaterial(identifier.parse(request.params.id), { hideHostPaths }))
   })
 
   app.post('/api/work-items', ctx.localRead(async (request, signal) => {

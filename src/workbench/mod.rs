@@ -2,8 +2,10 @@
 pub mod content;
 pub mod history;
 pub(crate) mod impact;
+pub(crate) mod instance_registry;
 pub(crate) mod legacy_recovery;
 pub mod lifecycle;
+pub(crate) mod local_scan;
 pub(crate) mod materials;
 pub mod migration;
 #[allow(dead_code)]

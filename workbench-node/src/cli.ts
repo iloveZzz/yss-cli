@@ -59,6 +59,7 @@ async function run(command: string, args: string[]) {
     args,
     options: {
       'data-dir': { type: 'string' }, assets: { type: 'string' }, port: { type: 'string' },
+      'source-kind': { type: 'string' },
       'team-config': { type: 'string' }, 'backup-dir': { type: 'string' }, 'cold-backup': { type: 'string' },
       'carry-recovery-required': { type: 'boolean' }, 'parent-stream': { type: 'boolean' }, help: { type: 'boolean' },
       initialize: { type: 'boolean' }, 'expect-database': { type: 'string' },
@@ -71,6 +72,7 @@ async function run(command: string, args: string[]) {
       'credential-id': { type: 'string' }, 'version-id': { type: 'string' },
       'include-terminal': { type: 'boolean' },
       'require-passed': { type: 'boolean' },
+      'refresh-only': { type: 'boolean' },
       patch: { type: 'boolean' },
       round: { type: 'string' },
       digest: { type: 'string' },
@@ -102,8 +104,10 @@ async function run(command: string, args: string[]) {
     const port = Number(values.port ?? '0')
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new WorkbenchError('INVALID_INPUT', '端口必须为 0 到 65535。')
     const expected = opaqueId.optional().parse(values['expect-database'])
+    const rawKind = (values['source-kind'] ?? process.env.YSS_WORKBENCH_SOURCE_KIND ?? 'manual').trim().toLowerCase()
+    const sourceKind = rawKind === 'desktop' || rawKind === 'cli' ? rawKind : 'manual'
     const { startServer } = await import('./entrypoints/server.js')
-    const server = await startServer(dataDir, resolve(values.assets), port, values.initialize ?? false, expected)
+    const server = await startServer(dataDir, resolve(values.assets), port, values.initialize ?? false, expected, { sourceKind })
     const { token: _credential, ...status } = server.session
     const stop = () => {
       void server.close().catch(() => { process.exitCode = 1 })
@@ -194,9 +198,34 @@ async function run(command: string, args: string[]) {
       break
     case 'register':
       result = await call(session, '/api/register', {
-        root: values.root, source: values.source, requestId: randomBytes(16).toString('hex'),
+        root: values.root,
+        source: values.source,
+        requestId: values['request-id'] || randomBytes(16).toString('hex'),
+        ...(values['refresh-only'] ? { refreshOnly: true } : {}),
       })
       break
+    case 'query':
+      result = await call(session, '/api/work-items', await readInput())
+      break
+    case 'lifecycle':
+    case 'lifecycle-status':
+      if (!values['spec-id']) throw new WorkbenchError('INVALID_INPUT', '请选择已登记的规格。')
+      result = await call(session, `/api/specs/${encodeURIComponent(values['spec-id'])}/lifecycle`)
+      break
+    case 'recommend-status':
+      if (!values['spec-id']) throw new WorkbenchError('INVALID_INPUT', '请选择已登记的规格。')
+      result = await call(session, `/api/specs/${encodeURIComponent(values['spec-id'])}/recommend-status`)
+      break
+    case 'request':
+      if (!values['spec-id']) throw new WorkbenchError('INVALID_INPUT', '请选择已登记的规格。')
+      result = await call(session, `/api/specs/${encodeURIComponent(values['spec-id'])}/request`)
+      break
+    case 'lifecycle-issue': {
+      if (!values['spec-id']) throw new WorkbenchError('INVALID_INPUT', '请选择已登记的规格。')
+      const qs = values.round ? `?round=${encodeURIComponent(values.round)}` : ''
+      result = await call(session, `/api/specs/${encodeURIComponent(values['spec-id'])}/lifecycle-issue${qs}`)
+      break
+    }
     case 'url':
       result = { url: await browserLink(session) }
       break

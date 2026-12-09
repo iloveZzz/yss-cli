@@ -127,6 +127,12 @@ export {
   readLocalArchive,
 } from './infrastructure/progress-archive.js'
 export {
+  recommendSpecStatus,
+  type RecommendationItem,
+  type SpecRecommendationInput,
+  type SpecRecommendationResult,
+} from './domain/spec-recommendation.js'
+export {
   dshDraftLinks,
   dshProposal,
   specCheckout,

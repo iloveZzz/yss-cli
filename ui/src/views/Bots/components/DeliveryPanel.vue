@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, reactive, ref, shallowRef, useId, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import SingleSelect from '@/components/SingleSelect.vue'
 import { getBotCatalog, runMemoryDistill, type BotCatalog } from '@/services/workbench-bots'
-import { ApiError, apiRequest, dateLabel, dshWorkbenchView, errorMessage } from '@/services/workbench'
+import { ApiError, apiRequest, dateLabel, dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
+import { ensureNodeSession, formatCliDataDirFlag, nodeSession } from '@/services/workbench-session-info'
 import {
   createDelivery, deliveryCommand, deliveryRequestId, getDelivery, getDeliveryFrozen, getDeliveryFrozenPatch,
   getDeliveryPreview, getDeliveryRound, getDeliverySource, listDeliveries, prepareAcceptance, reconcileDelivery,
@@ -29,6 +30,9 @@ import {
 import { overviewOrigin, returnToBotOverview } from '../overview-navigation'
 
 const props = defineProps<{ specId?: string }>()
+onMounted(() => {
+  void ensureNodeSession()
+})
 const route = useRoute()
 const router = useRouter()
 const selected = computed(() => props.specId ? String(route.query.delivery ?? '') : String(route.params.deliveryId ?? ''))
@@ -601,7 +605,11 @@ function exportFrozenPatch(mode: 'download' | 'copy' | 'cli') {
   if (!task || !target) return
   const hasPassed = (task.receipts ?? []).some(r => r.frozen.id === target.version.id && r.passed)
   if (mode === 'cli') {
-    const cmd = `yss workbench delivery-frozen --delivery-id ${task.id} --version-id ${target.version.id}${hasPassed ? ' --require-passed' : ''} --patch`
+    const dataDirFlag =
+      !dshReadOnlyView.value && nodeSession.value?.dataDir && nodeSession.value.isDefaultDataDir === false
+        ? ` ${formatCliDataDirFlag(nodeSession.value.dataDir)}`
+        : ''
+    const cmd = `yss workbench${dataDirFlag} delivery-frozen --delivery-id ${task.id} --version-id ${target.version.id}${hasPassed ? ' --require-passed' : ''} --patch`
     void navigator.clipboard?.writeText(cmd).then(() => {
       status.value = '已复制 CLI 无损补丁取件命令（可直接管道给 git apply）。'
     }).catch(() => {

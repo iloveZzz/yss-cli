@@ -5,8 +5,9 @@ import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import { Alert } from '@/components/ui/alert'
 import { Input } from '@/components/ui/input'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '@/components/ui/table'
-import { computed, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { Check, Copy } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -20,7 +21,8 @@ import { useDshPageActions } from '@/hooks/useDshPageActions'
 import BackupForms from './components/BackupForms.vue'
 import PiSettingsPanel from './components/PiSettingsPanel.vue'
 import StorageMaintenance from './components/StorageMaintenance.vue'
-import { dshWorkbenchView } from '@/services/workbench'
+import { dshReadOnlyView, dshWorkbenchView } from '@/services/workbench'
+import { ensureNodeSession, formatCliDataDirFlag, nodeSession } from '@/services/workbench-session-info'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { useSystemInfo } from './hooks/useSystemInfo'
 import { byteLabel } from './schemas/system'
@@ -92,6 +94,32 @@ const piCapabilities = computed(() => {
   ] : []
 })
 const desktopSettingsUrl = (window as Window & { __YSS_DESKTOP_SETTINGS_URL__?: string }).__YSS_DESKTOP_SETTINGS_URL__
+const dataDirCopied = shallowRef(false)
+let dataDirCopyTimer: ReturnType<typeof setTimeout> | undefined
+const dataDirKindLabel = computed(() => {
+  if (dshReadOnlyView.value || nodeSession.value?.isDefaultDataDir === undefined) return ''
+  return nodeSession.value.isDefaultDataDir ? '默认目录' : '自定义目录'
+})
+onMounted(() => {
+  void ensureNodeSession()
+})
+onBeforeUnmount(() => {
+  if (dataDirCopyTimer) clearTimeout(dataDirCopyTimer)
+})
+async function copyDataDirFlag() {
+  const dir = info.value?.dataDir
+  if (!dir || dshReadOnlyView.value) return
+  try {
+    await navigator.clipboard.writeText(formatCliDataDirFlag(dir))
+    dataDirCopied.value = true
+    if (dataDirCopyTimer) clearTimeout(dataDirCopyTimer)
+    dataDirCopyTimer = setTimeout(() => {
+      dataDirCopied.value = false
+    }, 2000)
+  } catch {
+    dataDirCopied.value = false
+  }
+}
 function openPiManagement(install = false) {
   void router.push({
     query: {
@@ -144,7 +172,29 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
               </TableRow>
               <TableRow>
                 <TableHead scope="row">数据目录</TableHead>
-                <TableCell class="path-text">{{ info.dataDir }}</TableCell>
+                <TableCell class="path-text">
+                  <div class="data-dir-cell">
+                    <span>{{ info.dataDir }}</span>
+                    <Badge
+                      v-if="dataDirKindLabel"
+                      :variant="nodeSession?.isDefaultDataDir === false ? 'outline' : 'secondary'"
+                      :class="{ 'warning-text': nodeSession?.isDefaultDataDir === false }"
+                    >
+                      {{ dataDirKindLabel }}
+                    </Badge>
+                    <Button
+                      v-if="!dshReadOnlyView && info.dataDir"
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      @click="copyDataDirFlag"
+                    >
+                      <Check v-if="dataDirCopied" class="size-3.5" aria-hidden="true" />
+                      <Copy v-else class="size-3.5" aria-hidden="true" />
+                      {{ dataDirCopied ? '已复制 --data-dir' : '复制 --data-dir' }}
+                    </Button>
+                  </div>
+                </TableCell>
               </TableRow>
               <TableRow>
                 <TableHead scope="row">运行程序</TableHead>
@@ -320,6 +370,12 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
 .settings-facts :deep(td) {
   white-space: normal;
   overflow-wrap: anywhere;
+}
+.data-dir-cell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 @media (width < 720px) {
   .settings-facts :deep(th) {

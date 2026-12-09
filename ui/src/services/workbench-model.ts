@@ -73,7 +73,7 @@ export interface QuestionResponse { id: string; specId: string; questionId: stri
 export interface QuestionHistoryEntry { response: QuestionResponse; reason: string; sourceResolution?: string }
 export interface QuestionView { question: ContentQuestion; digest: string; state: 'open' | 'pendingWriteback' | 'resolved' | 'deferred' | 'overdue' | 'needsReview' | 'responseUnverified'; response: QuestionResponse | null; conflict?: boolean; tampered?: boolean; pendingLedgerFlush?: boolean; conflictEntries?: QuestionResponse[]; history?: QuestionHistoryEntry[] }
 export interface AgentQuestion extends QuestionView { usage: string }
-export interface AgentRequest { specId: string; text: string; readAt: string; projectRoot?: string; sourcePath?: string; sourceDigest?: string; dataDir?: string; progress?: ProgressSummary; goalState?: EffectiveGoalState; questions?: AgentQuestion[]; history?: QuestionHistoryEntry[] }
+export interface AgentRequest { specId: string; text: string; readAt: string; projectRoot?: string; sourcePath?: string; sourceDigest?: string; dataDir?: string; databaseId?: string; isDefaultDataDir?: boolean; progress?: ProgressSummary; goalState?: EffectiveGoalState; questions?: AgentQuestion[]; history?: QuestionHistoryEntry[] }
 export interface ConfirmationRecord { id: string; specId: string; scope: string; artifactDigest: string; createdAt: string; actor?: string; _source?: 'local' | 'ledger' | 'both' }
 export interface MaterialChange {
   target: string

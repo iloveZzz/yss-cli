@@ -42,6 +42,10 @@ export class SpecGovernanceRepository {
     return this.workbench.specView(spec, this.listConfirmations())
   }
 
+  listStageRecords(specId: string) {
+    return this.workbench.stageRecords(specId)
+  }
+
   listHomes() {
     return listHomes(this.store)
   }

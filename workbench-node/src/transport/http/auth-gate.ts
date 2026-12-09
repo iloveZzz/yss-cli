@@ -50,7 +50,7 @@ const DSH_READONLY_EXACT_PATHS = new Set([
 const DSH_READONLY_PATTERNS = [
   /^\/team\/(specs|local)\/[A-Za-z0-9_.:-]+$/,
   /^\/team\/receipts\/[A-Za-z0-9_.:-]+\/[A-Za-z0-9_.:-]+$/,
-  /^\/specs\/[0-9a-f]{32}\/(detail|status|source|confirmations)$/,
+  /^\/specs\/[0-9a-f]{32}\/(detail|status|source|confirmations|recommend-status|lifecycle|lifecycle-issue|request)$/,
   /^\/mandates\/[0-9a-f]{32}$/,
   /^\/l1-drafts\/[0-9a-f]{32}$/,
   /^\/coordinator-mandates\/[0-9a-f]{32}$/,

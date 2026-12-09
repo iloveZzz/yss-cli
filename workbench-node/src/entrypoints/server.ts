@@ -10,6 +10,12 @@ import type { AgentRuntimeRegistryOptions } from '../contexts/agent-runtime/inde
 import { composeWorkbenchServices } from './composition.js'
 import { loadJobPreview } from '../kernel/storage/job-preview.js'
 import { missing, publishPrivateFile, readLocal } from '../kernel/app-paths.js'
+import {
+  isDefaultWorkbenchDataDir,
+  registerActiveInstance,
+  unregisterActiveInstance,
+  type InstanceSourceKind,
+} from '../kernel/instance-registry.js'
 import { ProgressPilot } from './progress-pilot/progress-pilot.js'
 import type { PilotGenerator } from './progress-pilot/progress-pilot-model.js'
 import {
@@ -47,6 +53,7 @@ export interface StartServerOptions {
   readonly agentRuntimes?: AgentRuntimeRegistryOptions
   readonly cleanupTimeoutMs?: number
   readonly progressPilot?: { readonly enabled: boolean; readonly generator?: PilotGenerator }
+  readonly sourceKind?: InstanceSourceKind
 }
 
 export async function startServer(
@@ -274,6 +281,7 @@ export async function startServer(
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
     })
 
+    const boundPort = (server.address() as AddressInfo).port
     const activeSession: SessionInfo = {
       protocolVersion,
       runtime: 'node',
@@ -282,12 +290,27 @@ export async function startServer(
       dataDir: store.directory,
       databaseId: store.databaseId,
       instanceId: newId(),
-      origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      origin: `http://127.0.0.1:${boundPort}`,
       token: randomBytes(32).toString('hex'),
     }
     session = activeSession
     store.assertCurrent()
     publishPrivateFile(sessionPath, JSON.stringify(activeSession))
+    const startedAt = new Date().toISOString()
+    registerActiveInstance({
+      schemaVersion: 1,
+      dataDir: store.directory,
+      databaseId: store.databaseId,
+      instanceId: activeSession.instanceId,
+      pid: activeSession.pid,
+      port: boundPort,
+      startedAt,
+      isDefault: isDefaultWorkbenchDataDir(store.directory),
+      sourceKind: options.sourceKind ?? 'manual',
+    })
+    lifetime.add('instance-registry', () => {
+      unregisterActiveInstance(store.directory, activeSession.instanceId)
+    })
     lifetime.add('session-file', () => {
       try {
         store.assertCurrent()

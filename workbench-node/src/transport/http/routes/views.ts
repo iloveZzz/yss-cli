@@ -1,6 +1,7 @@
 import type { Express } from 'express'
 import { z } from 'zod'
 import { digest, opaqueId, proveSession, WorkbenchError } from '../../../protocol.js'
+import { isDefaultWorkbenchDataDir } from '../../../kernel/instance-registry.js'
 import { wireObject } from '../../../protocol/wire.js'
 import { dshDraftLinks, validDshSessionId } from '../../../contexts/spec-governance/index.js'
 import type { ServerContext } from '../context.js'
@@ -120,8 +121,22 @@ export function registerViewRoutes(app: Express, ctx: ServerContext): void {
     const { token: _credential, ...info } = session
     response.json({
       ...info,
+      isDefaultDataDir: isDefaultWorkbenchDataDir(session.dataDir),
       capabilities,
       runtimeHealth,
+    })
+  })
+
+  app.get('/api/instance-summary', (request, response) => {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (view?.kind === 'dsh' && view.readOnly) {
+      throw new WorkbenchError('FORBIDDEN', '只读 DSH 会话不可读取宿主机实例目录摘要。', 403)
+    }
+    const session = ctx.getSession()!
+    response.json({
+      ...ctx.workbench.instanceSummary(),
+      instanceId: session.instanceId,
+      pid: session.pid,
     })
   })
 

@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { computed, useTemplateRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { CircleUserRound, Monitor, RefreshCw } from '@lucide/vue'
+import { Check, CircleUserRound, Copy, Monitor, RefreshCw } from '@lucide/vue'
 import ControlTooltip from '@/components/ControlTooltip.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import WorkbenchRailIcon from '@/components/WorkbenchRailIcon.vue'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Separator } from '@/components/ui/separator'
+import { dshReadOnlyView, expired } from '@/services/workbench'
+import { ensureNodeSession, formatCliDataDirFlag, nodeSession } from '@/services/workbench-session-info'
 
 const props = defineProps<{
   collapsed: boolean
@@ -36,6 +39,35 @@ const navigation = [
 const collapseLabel = computed(() => props.collapsed ? '展开侧栏' : '收起侧栏')
 const userTrigger = useTemplateRef<InstanceType<typeof Button>>('userTrigger')
 let openedUserMenu: { path: string; linkSelected: boolean } | undefined
+const visibleDataDir = computed(() => (dshReadOnlyView.value ? undefined : nodeSession.value?.dataDir))
+const isCustomDataDir = computed(() => Boolean(visibleDataDir.value && nodeSession.value?.isDefaultDataDir === false))
+const copiedDataDir = shallowRef(false)
+let copiedTimer: ReturnType<typeof setTimeout> | undefined
+
+onMounted(() => {
+  void ensureNodeSession()
+})
+watch(expired, (isExpired) => {
+  if (!isExpired) void ensureNodeSession()
+})
+onBeforeUnmount(() => {
+  if (copiedTimer) clearTimeout(copiedTimer)
+})
+
+async function copyDataDirFlag() {
+  const dir = visibleDataDir.value
+  if (!dir) return
+  try {
+    await navigator.clipboard.writeText(formatCliDataDirFlag(dir))
+    copiedDataDir.value = true
+    if (copiedTimer) clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => {
+      copiedDataDir.value = false
+    }, 2000)
+  } catch {
+    copiedDataDir.value = false
+  }
+}
 
 function indicateCurrent(path: string) {
   if (route.path === path) return 'page'
@@ -44,7 +76,10 @@ function indicateCurrent(path: string) {
 }
 
 function recordOpening(open: boolean) {
-  if (open) openedUserMenu = { path: route.path, linkSelected: false }
+  if (open) {
+    openedUserMenu = { path: route.path, linkSelected: false }
+    void ensureNodeSession()
+  }
 }
 
 function recordLinkSelection() {
@@ -115,20 +150,49 @@ function restoreMenuFocus(event: Event) {
       <Separator class="rail-divider" decorative />
       <DropdownMenu :modal="false" @update:open="recordOpening">
         <DropdownMenuTrigger as-child>
-          <Button ref="userTrigger" variant="ghost" class="rail-link" aria-label="本机用户菜单">
-            <WorkbenchRailIcon name="profile" />
+          <Button
+            ref="userTrigger"
+            variant="ghost"
+            class="rail-link"
+            :aria-label="isCustomDataDir ? '本机用户菜单（当前使用自定义工作台数据目录）' : '本机用户菜单'"
+          >
+            <span class="rail-profile-icon">
+              <WorkbenchRailIcon name="profile" />
+              <span v-if="isCustomDataDir" class="custom-dir-dot" aria-hidden="true" />
+            </span>
             <span class="rail-label-wide">本机用户</span>
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent
-          class="workbench-rail-user-menu"
+          :class="['workbench-rail-user-menu', { 'has-data-dir': !!visibleDataDir }]"
           side="right"
           align="end"
           :side-offset="8"
           :collision-padding="8"
           @close-auto-focus="restoreMenuFocus"
         >
-          <DropdownMenuLabel class="user-summary"><CircleUserRound class="size-4" aria-hidden="true" />本机用户</DropdownMenuLabel>
+          <DropdownMenuLabel class="user-summary">
+            <CircleUserRound class="size-4" aria-hidden="true" />
+            <span>本机用户</span>
+            <Badge
+              v-if="visibleDataDir"
+              :variant="isCustomDataDir ? 'outline' : 'secondary'"
+              :class="['dir-kind-badge', { 'custom-dir-badge': isCustomDataDir }]"
+            >
+              {{ isCustomDataDir ? '自定义目录' : '默认目录' }}
+            </Badge>
+          </DropdownMenuLabel>
+          <template v-if="visibleDataDir">
+            <div class="user-data-dir" :title="visibleDataDir">
+              <span class="user-data-dir-label">工作台数据目录</span>
+              <code class="user-data-dir-path">{{ visibleDataDir }}</code>
+            </div>
+            <DropdownMenuItem class="rail-menu-item" @select.prevent="copyDataDirFlag">
+              <Check v-if="copiedDataDir" class="size-4" aria-hidden="true" />
+              <Copy v-else class="size-4" aria-hidden="true" />
+              {{ copiedDataDir ? '已复制 --data-dir 参数' : '复制 --data-dir 参数' }}
+            </DropdownMenuItem>
+          </template>
           <DropdownMenuSeparator />
           <DropdownMenuItem as-child class="rail-menu-item" @select="recordLinkSelection">
             <RouterLink to="/settings"><Monitor aria-hidden="true" />本机设置</RouterLink>
@@ -256,11 +320,50 @@ function restoreMenuFocus(event: Event) {
     var(--reka-dropdown-menu-content-available-width, 100vw),
     calc(100vw - 16px)
   );
-  max-block-size: min(320px, var(--reka-dropdown-menu-content-available-height, 320px));
+  max-block-size: min(360px, var(--reka-dropdown-menu-content-available-height, 360px));
   overscroll-behavior: contain;
+}
+:global(.workbench-rail-user-menu.has-data-dir) {
+  inline-size: 276px;
+}
+.rail-profile-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.custom-dir-dot {
+  position: absolute;
+  inset-block-start: -1px;
+  inset-inline-end: -1px;
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 999px;
+  background: var(--yss-color-warning, #d97706);
+  box-shadow: 0 0 0 2px var(--workbench-sidebar-surface);
 }
 .rail-menu-item { min-block-size: 34px; }
 .user-summary { display: flex; align-items: center; gap: 8px; }
+.dir-kind-badge { margin-inline-start: auto; font-size: 11px; font-weight: 500; }
+.custom-dir-badge { border-color: var(--yss-color-warning, #d97706); color: var(--yss-color-warning, #b45309); }
+.user-data-dir {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 8px 6px;
+}
+.user-data-dir-label {
+  font-size: 11px;
+  color: var(--brand-color-text-secondary);
+}
+.user-data-dir-path {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--brand-color-text);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
 
 .workbench-rail[data-collapsed='true'] {
   --workbench-rail-icon-size: 32px;

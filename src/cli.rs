@@ -92,9 +92,10 @@ impl Command {
             Self::Workbench(args) => match &args.command {
                 None => "workbench",
                 Some(WorkbenchCommand::Team(_)) => "workbench.team",
-                Some(WorkbenchCommand::Snapshot) => "workbench.snapshot",
+                Some(WorkbenchCommand::Instances { .. }) => "workbench.instances",
+                Some(WorkbenchCommand::Snapshot { .. }) => "workbench.snapshot",
                 Some(WorkbenchCommand::Query(_)) => "workbench.query",
-                Some(WorkbenchCommand::ProjectList) => "workbench.project-list",
+                Some(WorkbenchCommand::ProjectList { .. }) => "workbench.project-list",
                 Some(WorkbenchCommand::DshView { .. }) => "workbench.dsh-view",
                 Some(WorkbenchCommand::DshProposal { .. }) => "workbench.dsh-proposal",
                 Some(WorkbenchCommand::RecoveryInventory) => "workbench.recovery-inventory",
@@ -123,7 +124,11 @@ impl Command {
                 Some(WorkbenchCommand::SpecReview { .. }) => "workbench.spec-review",
                 Some(WorkbenchCommand::SpecCheckout { .. }) => "workbench.spec-checkout",
                 Some(WorkbenchCommand::SpecStatus { .. }) => "workbench.spec-status",
+                Some(WorkbenchCommand::SpecAdvance(_)) => "workbench.spec-advance",
                 Some(WorkbenchCommand::ConfirmContent { .. }) => "workbench.confirm-content",
+                Some(WorkbenchCommand::LedgerExport { .. }) => "workbench.ledger-export",
+                Some(WorkbenchCommand::LedgerRetry { .. }) => "workbench.ledger-retry",
+                Some(WorkbenchCommand::LocalScan { .. }) => "workbench.local-scan",
                 Some(WorkbenchCommand::Impact { .. }) => "workbench.impact",
                 Some(WorkbenchCommand::LifecycleStatus { .. }) => "workbench.lifecycle-status",
                 Some(WorkbenchCommand::LifecycleIssue { .. }) => "workbench.lifecycle-issue",
@@ -186,6 +191,12 @@ pub struct WorkbenchArgs {
         help = "独立个人数据目录（绝对路径，不能位于 Git 工作树或项目内）"
     )]
     pub data_dir: Option<PathBuf>,
+    #[arg(
+        long,
+        global = true,
+        help = "仅复用已在线的 Node.js 工作台服务；未运行时不冷启动"
+    )]
+    pub if_running: bool,
     #[command(subcommand)]
     pub command: Option<WorkbenchCommand>,
 }
@@ -211,14 +222,23 @@ pub enum WorkbenchCommand {
         root: PathBuf,
         #[arg(long, help = "主 Spec 相对工程根的路径")]
         source: String,
+        #[arg(long, help = "仅刷新已登记的主规格索引，未登记时不新建记录")]
+        refresh_only: bool,
+        #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
+        request_id: Option<String>,
+    },
+    #[command(about = "只读列出本机当前存活的工作台实例、数据目录、端口与 Spec 数量（绝不冷启动）")]
+    Instances {
+        #[arg(long, help = "可选：按指定工程根目录核对匹配状态")]
+        root: Option<PathBuf>,
     },
     #[command(
         about = "只读生成包含问题答复的 Agent 续办要求",
         after_help = WORKBENCH_REQUEST_HELP
     )]
     Request {
-        #[arg(long, help = "已登记的实际 Spec ID")]
-        spec_id: String,
+        #[command(flatten)]
+        selector: WorkbenchSpecSelector,
     },
     #[command(about = "保存用户已明确给出的答复或延期；答复不等于解决")]
     Respond(WorkbenchResponseArgs),
@@ -231,14 +251,20 @@ pub enum WorkbenchCommand {
         about = "只读输出个人状态与来源健康",
         after_help = WORKBENCH_SNAPSHOT_HELP
     )]
-    Snapshot,
+    Snapshot {
+        #[arg(long, help = "可选：指定工程根目录以按仓库定位运行中工作台")]
+        root: Option<PathBuf>,
+    },
     #[command(
         about = "只读筛选已纳管的 Spec 或任务",
         after_help = WORKBENCH_QUERY_HELP
     )]
     Query(WorkbenchQueryArgs),
     #[command(about = "只读列出启用的工程登记与本机根目录")]
-    ProjectList,
+    ProjectList {
+        #[arg(long, help = "可选：指定工程根目录以按仓库定位运行中工作台")]
+        root: Option<PathBuf>,
+    },
     #[command(about = "为 DSH 原生插件打开现有工作台或取回页面交接")]
     DshView {
         #[arg(long, help = "连接请求 JSON 文件；使用 - 从标准输入读取")]
@@ -258,16 +284,16 @@ pub enum WorkbenchCommand {
     },
     #[command(about = "只读获取已登记 Spec 的正文与内容摘要")]
     SpecSource {
-        #[arg(long, help = "已登记的实际 Spec ID")]
-        spec_id: String,
+        #[command(flatten)]
+        selector: WorkbenchSpecSelector,
     },
     #[command(
         about = "预览或执行一个 Spec 授权范围内的单文件文本编辑",
         after_help = "从标准输入读取完整的新文件内容。先用 --dry-run 核对版本、检出、路径及前后内容，再使用返回的 authorization 和稳定请求 ID 提交。往后可用 spec-runs 核对回执。"
     )]
     SpecEdit {
-        #[arg(long)]
-        spec_id: String,
+        #[command(flatten)]
+        selector: WorkbenchSpecSelector,
         #[arg(long, help = "相对登记工程根的已有文件")]
         path: String,
         #[arg(long, conflicts_with_all = ["request_id", "authorization"])]
@@ -281,8 +307,8 @@ pub enum WorkbenchCommand {
     },
     #[command(about = "核实单文件编辑是否受理，未受理时阻止旧请求迟到后执行")]
     SpecEditResolve {
-        #[arg(long)]
-        spec_id: String,
+        #[command(flatten)]
+        selector: WorkbenchSpecSelector,
         #[arg(long)]
         request_id: String,
         #[arg(long, hide = true)]
@@ -290,13 +316,13 @@ pub enum WorkbenchCommand {
     },
     #[command(about = "核对已采用版本、登记工程和本机 Git 检出")]
     SpecCheckout {
-        #[arg(long)]
-        spec_id: String,
+        #[command(flatten)]
+        selector: WorkbenchSpecSelector,
     },
     #[command(about = "按已核对的采用版本和检出完成只读办理并保留零写入回执")]
     SpecReview {
-        #[arg(long)]
-        spec_id: String,
+        #[command(flatten)]
+        selector: WorkbenchSpecSelector,
         #[arg(long)]
         request_id: String,
         #[arg(long)]
@@ -308,8 +334,8 @@ pub enum WorkbenchCommand {
     },
     #[command(about = "只读查阅已登记 Spec 的实际作业和文件写入记录")]
     SpecRuns {
-        #[arg(long, help = "已登记的实际 Spec ID")]
-        spec_id: String,
+        #[command(flatten)]
+        selector: WorkbenchSpecSelector,
         #[arg(long, help = "只查阅本地办理的原始请求 ID")]
         request_id: Option<String>,
         #[arg(long, help = "只查阅这个 DSH 原生会话发起的办理")]
@@ -399,35 +425,69 @@ pub enum WorkbenchCommand {
         after_help = WORKBENCH_SPEC_STATUS_HELP
     )]
     SpecStatus {
-        #[arg(long, help = "已登记的实际 Spec ID")]
-        spec_id: String,
+        #[command(flatten)]
+        selector: WorkbenchSpecSelector,
     },
+    #[command(
+        about = "推进已登记 Spec 的本机个人阶段、工作状态与下一步（不跨主机同步）",
+        after_help = "仅更新本机个人设备态（关注阶段、整体状态、八阶段记录、nextAction 与 blocker）。若存在在办团队轮次，共享步骤推进请使用 yss workbench team report。"
+    )]
+    SpecAdvance(WorkbenchSpecAdvanceArgs),
     #[command(
         about = "记录用户对当前 Spec 内容版本的明确确认",
         after_help = WORKBENCH_CONFIRM_CONTENT_HELP
     )]
     ConfirmContent {
-        #[arg(long, help = "已登记的实际 Spec ID")]
-        spec_id: String,
+        #[command(flatten)]
+        selector: WorkbenchSpecSelector,
         #[arg(long, help = "用户已核对的完整内容范围")]
         scope: String,
         #[arg(long, help = "用户确认版本的产物摘要")]
         artifact_digest: String,
         #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
         request_id: String,
+        #[arg(long, help = "写入前核对的工作台修订号（乐观锁）")]
+        expected_revision: Option<u64>,
+    },
+    #[command(about = "将当前工作区仍匹配的本机有效确认与答复显式导出到 .yss/spec-ledger/")]
+    LedgerExport {
+        #[command(flatten)]
+        selector: WorkbenchSpecSelector,
+        #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
+        request_id: String,
+        #[arg(long, help = "写入前核对的工作台修订号（乐观锁）")]
+        expected_revision: Option<u64>,
+    },
+    #[command(about = "幂等重试该 Spec 尚未落盘到 .yss/spec-ledger/ 的本机账本事件")]
+    LedgerRetry {
+        #[command(flatten)]
+        selector: WorkbenchSpecSelector,
+        #[arg(long, help = "可选稳定请求 ID，重试时沿用同一 ID")]
+        request_id: Option<String>,
+        #[arg(long, help = "写入前核对的工作台修订号（乐观锁）")]
+        expected_revision: Option<u64>,
+    },
+    #[command(
+        about = "纯本地离线快速扫描仓库 Spec 元数据与 .yss/spec-ledger/ 账本（不启动工作台服务）"
+    )]
+    LocalScan {
+        #[arg(long, default_value = ".", help = "目标工程根目录")]
+        root: PathBuf,
+        #[arg(long, help = "可选：仅校验单个仓库相对路径文件")]
+        spec_path: Option<String>,
     },
     #[command(
         about = "只读核实 Spec 生命周期阶段、证据、目标和确认状态",
         after_help = WORKBENCH_LIFECYCLE_STATUS_HELP
     )]
     LifecycleStatus {
-        #[arg(long, help = "已登记的实际 Spec ID")]
-        spec_id: String,
+        #[command(flatten)]
+        selector: WorkbenchSpecSelector,
     },
     #[command(about = "读取远程工单轮次或提交经核对的绑定、推进和人工决定", after_help = WORKBENCH_ISSUE_HELP)]
     LifecycleIssue {
-        #[arg(long, help = "已登记的实际 Spec ID")]
-        spec_id: String,
+        #[command(flatten)]
+        selector: WorkbenchSpecSelector,
         #[arg(long, conflicts_with = "input", help = "只读查看指定历史轮次")]
         round: Option<String>,
         #[arg(long, help = "工单操作 JSON 文件，- 从标准输入读取；省略时只读")]
@@ -453,16 +513,29 @@ pub enum WorkbenchCommand {
         after_help = WORKBENCH_RECOMMEND_STATUS_HELP
     )]
     RecommendStatus {
-        #[arg(long, help = "已登记的实际 Spec ID")]
-        spec_id: String,
+        #[command(flatten)]
+        selector: WorkbenchSpecSelector,
     },
     #[command(
         about = "只读查看 Spec 八阶段、任务与实际历史",
-        after_help = WORKBENCH_LIFECYCLE_HELP
+        after_help = WORKBENCH_LIFECYCLE_HELP,
+        group(clap::ArgGroup::new("lifecycle_spec_target").required(true).args(["spec", "source"]))
     )]
     Lifecycle {
-        #[arg(long, help = "已登记的实际 Spec ID")]
-        spec: String,
+        #[arg(long, conflicts_with = "source", help = "已登记的实际 Spec ID")]
+        spec: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "spec",
+            help = "已登记主 Spec 的仓库相对路径（与 --spec 二选一）"
+        )]
+        source: Option<String>,
+        #[arg(
+            long,
+            requires = "source",
+            help = "配合 --source 使用的工程根目录（省略时默认当前 Git 根）"
+        )]
+        root: Option<PathBuf>,
     },
 }
 
@@ -566,26 +639,36 @@ const WORKBENCH_HELP: &str = r#"启动本机浏览器工作台
   yss workbench
   yss workbench --no-open
 
-只读定位、查看或续办已登记的 Spec
+只读定位、查看、推荐或离线扫描 Spec
   yss workbench snapshot --json
   yss workbench query --entity spec --progress-basis effective --q "<标题或主文件路径关键词>" --activity all --include-closed --json
   yss workbench spec-status --spec-id "<实际 Spec ID>" --json
   yss workbench lifecycle-status --spec-id "<实际 Spec ID>" --json
   yss workbench recommend-status --spec-id "<实际 Spec ID>" --json
-  yss workbench impact --spec-id "<实际 Spec ID>" --json
   yss workbench lifecycle --spec "<实际 Spec ID>" --json
   yss workbench request --spec-id "<实际 Spec ID>" --json
+  yss workbench local-scan --root "<工程根目录>" --json
 
-目标或进度写入时核实并自动确认有效证据。主动触发可用 yss workbench lifecycle-auto-confirm --help。
-采用版本的内容确认见 yss workbench confirm-content --help。阶段决定见 yss workbench lifecycle-confirm --help。
+刷新登记、推进个人客观进度、团队上报与账本同步
+  yss workbench register --root "<工程根目录>" --source "docs/spec/<key>/<key>-spec.md" --refresh-only --json
+  yss workbench spec-advance --spec-id "<实际 Spec ID>" --stage spec --stage-progress done --next-action "<下一步>" --request-id "<稳定请求 ID>" --json
+  yss workbench confirm-content --spec-id "<实际 Spec ID>" --scope "<已确认完整范围>" --artifact-digest "<产物摘要>" --request-id "<稳定请求 ID>" --json
+  yss workbench respond --spec-id "<实际 Spec ID>" --question-id "OQ-01" --question-digest "<问题摘要>" --kind answer --answer "<用户答复>" --request-id "<稳定请求 ID>" --json
+  yss workbench ledger-export --spec-id "<实际 Spec ID>" --request-id "<稳定请求 ID>" --json
+  yss workbench ledger-retry --spec-id "<实际 Spec ID>" --json
+  yss workbench team --help
+
+钩子或脚本查询请加 --if-running，仅复用运行中的工作台而不冷启动 Node 服务。
 启动持续服务时不能使用 --json。读取数据时使用对应子命令。
 如原工作台使用自定义数据目录，每条命令都在 workbench 后加原 --data-dir "<绝对路径>"。
 续办时核对查询结果对应的工程根与主文件，沿用已登记的 Spec ID。"#;
 
 const WORKBENCH_REGISTER_HELP: &str = r#"以实际工程根及主 Spec 路径登记或刷新
   yss workbench register --root "/absolute/project" --source "docs/spec/topic/spec.md" --json
+  yss workbench --if-running register --root "/absolute/project" --source "docs/spec/topic/spec.md" --refresh-only --json
 
-替换示例路径。--source 相对 --root，沿用同一主文件刷新已有登记。
+替换示例路径。--source 相对 --root，沿用同一主文件刷新已有登记及标题。
+加上 --refresh-only 时仅刷新已登记的启用 Spec，未登记路径不会新建重复条目。
 保存 result.projectId 和 result.specId 供后续操作使用。result.revision 为返回的工作台修订号。
 使用自定义目录时，在 workbench 后加原 --data-dir。"#;
 
@@ -610,17 +693,13 @@ const WORKBENCH_QUERY_HELP: &str = r#"按标题或主文件路径定位现有 Sp
   yss workbench query --entity spec --progress-basis effective --attention needsReview --json
 
 默认查询启用的 Spec，隐藏已完成和已取消项，按最近更新排序。
-缺省 personal 使用个人标记。effective 使用证据和当前版本的人工更正汇总 Spec 进度。
+缺省 personal 使用个人标记；effective 按团队共享轮次 > 个人/归档证据 > 个人状态三层投影汇总有效进度。
+Node.js 工作台已移除单机任务实体，--entity task 不再支持。
 result.items 的 goalState 区分未设目标和待核实，--attention 筛选进度汇总中的关注项。
-在 result.items 查看命中条目，specId 为所属 Spec ID，projectId 为所属工程 ID，
-id 为当前 Spec 或任务 ID。使用自定义目录时，在 workbench 后加原 --data-dir。"#;
+使用自定义目录时，在 workbench 后加原 --data-dir。"#;
 
-const WORKBENCH_IMPACT_HELP: &str = r#"执行前可用以下命令获取现存提醒基线。
-  yss workbench impact --spec-id "<实际 Spec ID>" --json
-保存 result.baseline 为 JSON。收尾提供本轮实际变更路径，可包含已登记但被 Git 忽略的生成输入。
-  yss workbench impact --spec-id "<实际 Spec ID>" --change "<工程 ID>:<相对路径>" --baseline before.json --json
-未提供变更时，列出本轮所属及参与工程的现有材料和证据提醒。缺少可比基线时，提醒归属为 unknown。
-结果只表示路径交集及当前证据状态，按原 FR/AC 核实实际业务影响后再上报。"#;
+const WORKBENCH_IMPACT_HELP: &str = r#"历史 Rust 单机工作台的关联影响分析入口。
+Node.js 3.25.x 工作台已退役该单机命令；请改用 spec-status、recommend-status 或团队工作台视图核查影响。"#;
 
 const WORKBENCH_SPEC_STATUS_HELP: &str = r#"核实一个已登记的 Spec
   yss workbench spec-status --spec-id "<实际 Spec ID>"
@@ -629,19 +708,18 @@ const WORKBENCH_SPEC_STATUS_HELP: &str = r#"核实一个已登记的 Spec
 未知 ID 可先用 query --entity spec --q "<标题或路径关键词>" --activity all --include-closed --json 定位。
 核对 projectRoot 和 sourcePath，并沿用原工作台的 --data-dir。
 
-查看 sourceHealth、content.status、content.questions、content.blockers、content.materialChanges 及 progress。
-content.artifactDigest 是当前采用的产物摘要，content.observedArtifactDigest 是登记工程当前可观察的产物摘要，
-content.confirmedVersion 是已有内容确认，progress.goalSpecDigest 是已登记目标采用的摘要。
-来源缺失会在结果中显示，未登记的 Spec ID 会报错。此命令只读，旧数据保持原格式。
+查看 sourceHealth、content.status、content.questions、content.blockers、content.materialChanges、effective、personal、stageRecords 及 progress。
+effective 与 personal 严格分离，互不覆盖。
+来源缺失会在结果中显示，未登记的 Spec ID 会报错。此命令只读。
 默认输出格式化 JSON，--json 将报告放在统一信封的 result。阶段的当前证据可用 lifecycle-status 查看。"#;
 
 const WORKBENCH_CONFIRM_CONTENT_HELP: &str = r#"先用 yss workbench spec-status --spec-id "<实际 Spec ID>" --json 核对材料和范围。
-用户明确确认该版本后，使用 result.content.scope 和 result.content.artifactDigest 原值写入：
+仅在用户明确确认该版本后，使用 result.content.scope 和 result.content.artifactDigest 原值写入：
 
   yss workbench confirm-content --spec-id "<实际 Spec ID>" --scope "<已确认完整范围>" \
     --artifact-digest "<用户采用版本的摘要>" --request-id "<稳定请求 ID>" --json
 
-保存后用 spec-status 回读 result.content.confirmedVersion。内容范围或采用版本变化时重新核对原决定。
+可附 --expected-revision 校验修订号；保存后用 spec-status 回读 result.content.confirmedVersion。
 同一请求重试沿用原参数。沿用原工作台的数据目录和 Spec ID。"#;
 
 const WORKBENCH_LIFECYCLE_STATUS_HELP: &str = r#"只读核实当前生命周期
@@ -652,67 +730,34 @@ confirmation.origin 为 automatic 时，表示由当前证据自动核实。
 进度与证据有效性分别判断。progress.autoConfirmableStages 列出当前可自动确认的阶段，无候选时可省略。
 使用自定义目录时，在 workbench 后加原 --data-dir。完整任务与历史可用 lifecycle 查看。"#;
 
-const WORKBENCH_LIFECYCLE_CONFIRM_HELP: &str = r#"需要记录用户明确决定时，先用 lifecycle-status --spec-id "<实际 Spec ID>" --json 核对当前范围及证据。
-按用户实际核对并明确给出的决定填写参数。--scope 须与 progress.goal.scope 逐字相同。
+const WORKBENCH_LIFECYCLE_CONFIRM_HELP: &str = r#"历史 Rust 单机生命周期人工确认命令。
+Node.js 3.25.x 工作台已退役单机生命周期确认写入；团队验收决定请到团队工作台网页端办理。"#;
 
-  yss workbench lifecycle-confirm --spec-id "<实际 Spec ID>" --goal-version "<目标版本>" \
-    --stage verification --scope "<用户核对的完整范围>" --evidence-digest "<证据摘要>" \
-    --decision confirm --source "<实际确认人或答复出处>" --request-id "<稳定请求 ID>" --json
+const WORKBENCH_LIFECYCLE_AUTO_CONFIRM_HELP: &str = r#"历史 Rust 单机生命周期自动确认命令。
+Node.js 3.25.x 工作台已退役单机自动确认写入；单机模式请使用 spec-advance 推进个人进度，团队轮次请使用 yss workbench team report。"#;
 
-spec 对应规格，verification 对应业务验收，delivery 对应最终交付。
-写入前复核当前版本、范围和证据，变化后须重新读取并核对用户决定。重试沿用同一请求 ID 和参数。
-使用自定义目录时，在 workbench 后加原 --data-dir。保存的决定可用 lifecycle 查历史。"#;
-
-const WORKBENCH_LIFECYCLE_AUTO_CONFIRM_HELP: &str = r#"核实当前证据，并自动记录符合条件的规格、验证及交付确认
-  yss workbench lifecycle-auto-confirm --spec-id "<实际 Spec ID>" --request-id "<本次写入的稳定请求 ID>" --json
-
-程序读取当前目标、范围、有效证据和已有决定。同一目标的明确退回优先于自动确认。
-验证报告须包含通过凭证，并覆盖目标中登记的验收引用。没有验收引用时，可自动确认有范围依据的验证跳过。
-证据缺失、失败或过期时保留待核实状态。
-核实后的阶段与确认来源见 lifecycle-status。请求重试沿用原 --request-id；证据更新后重新触发用新 ID。
-使用自定义目录时，在 workbench 后加原 --data-dir。"#;
-
-const WORKBENCH_RECOMMEND_STATUS_HELP: &str = r#"自动推荐当前生命周期状态及下一步
+const WORKBENCH_RECOMMEND_STATUS_HELP: &str = r#"按确定性优先级（1-7）只读推荐当前 Spec 状态及下一步动作
   yss workbench recommend-status --spec-id "<实际 Spec ID>" --json
 
-自动核对登记工程的当前来源、目标和已保存证据，无需交互输入，只读返回推荐。
-observedStatus 为当前观察结果，goalState 表示目标状态。recommendedStatus、recommendedStage 和 validity 分别给出建议状态、阶段和证据有效性。
-recommendationItems 说明原因及已知的受影响工程。未设目标、目标取消或无法核实时，按 recommendedAction 核对原因。
-旧交付已验收且新材料需复核时，仍可看到历史 observedStatus。autoConfirm 表示有适用阶段可按证据写入自动确认。
+自动核对登记工程的当前来源、元数据、账本与团队/个人状态，无需交互输入，只读返回推荐。
+observedStatus 为有效状态，recommendedAction 与 recommendedStatus、recommendedStage 给出下一步建议；
+不触发自动内容确认或自动业务验收。
 使用自定义目录时，在 workbench 后加原 --data-dir。"#;
 
 const WORKBENCH_LIFECYCLE_HELP: &str = r#"  yss workbench lifecycle --spec "<实际 Spec ID>" --json
 
-result.spec.record 和 result.stages 各项的 record 保存个人标记，各阶段的 taskCounts 为任务计数。
-result.progress.stages 展示有效阶段进度，result.progressHistory 保留目标、取消、重开、报告、更正和决定。
-result.spec.content.artifactDigest 为当前产物摘要。已登记目标的采用摘要在 result.progress.goal.specDigest，
-目标版本在 result.progress.goalVersion。使用自定义目录时，在 workbench 后加原 --data-dir。"#;
+返回 Spec 详情、个人阶段记录、有效进度汇总（effective）、个人标记（personal）及团队共享摘要。
+使用自定义目录时，在 workbench 后加原 --data-dir。"#;
 
-const WORKBENCH_PROGRESS_HELP: &str = r#"先用 yss workbench lifecycle --spec "<实际 Spec ID>" --json 核对当前产物及已登记目标。
-已授权开展工作时可用 begin 开始本轮。用 set-goal 明确或补齐终点。读 lifecycle 取得目标版本后上报实际进展。
-需要记录用户明确决定时可使用 confirm。
-用 cancel-goal 取消当前目标，用 reopen-goal 从已完成或已取消的目标开启独立轮次。
-参与工程或产物变化后使用 reconcile，再读 lifecycle 核对影响。
-使用自定义目录时，每条命令都在 workbench 后加原 --data-dir。
-写入时用稳定的 --request-id，同一写入重试沿用原 ID 和原输入。"#;
+const WORKBENCH_PROGRESS_HELP: &str = r#"历史 Rust 单机生命周期进度写入命令组。
+Node.js 3.25.x 工作台已按 W2-DEF-01 退役该单机写入入口：
+- 单机模式个人阶段/状态推进：yss workbench spec-advance --help
+- 团队协作轮次上报：yss workbench team --help"#;
 
-const WORKBENCH_ISSUE_HELP: &str = r#"读取、预览和写入使用相同的 Spec ID 与数据目录。
+const WORKBENCH_ISSUE_HELP: &str = r#"只读查看已登记 Spec 的工单与共享生命周期关联
   yss workbench lifecycle-issue --spec-id "<实际 Spec ID>" --json
 
-首次授权推进可提交 {"kind":"start","requestId":"<稳定请求 ID>","goal":<本轮目标 JSON>}。
-goal 沿用 progress set-goal 的输入，并包含 steps，各步提供 id、stage、title、dependsOn、acceptanceRefs 和可选的 projectId。
-已开启的共享轮次可省略 goal 接手。target.kind 可用 pending 保存尚未明确的终点，或用 handoff 记录规格交接。
-前一共享轮次已结束时，可在授权后用 start 提交后继目标，复用匹配的新工单或自动创建。
-在同一开放轮明确终点时使用 kind=setTarget、version、requestId 和 target。范围内调整步骤使用 kind=updatePlan、version、requestId 和 steps。
-预览已有工单的 JSON：
-  {"kind":"preview","sourceId":"<工单来源 ID>","number":184}
-确认预览返回的范围后提交：
-  {"kind":"bind","sourceId":"<同一工单来源 ID>","number":184,"token":"<预览的 token>","requestId":"<稳定请求 ID>"}
-核实使用本次读取返回的 version：
-  {"kind":"verify","version":"<当前远程版本>","requestId":"<稳定请求 ID>"}
-回执中断后沿用同一请求 ID，或提交 {"kind":"resumePending"} 核对待回读操作。
-取消使用 kind=cancel、当前 version、requestId 和经确认可共享的 reason。
-把 JSON 保存为文件或通过标准输入传给 --input。省略 --input 只读取平台结果。"#;
+Node.js 3.25.x 工作台仅保留只读查询；传入 --input 的历史单机工单写入已退役，请改用团队工作台或 yss workbench team。"#;
 
 const PROGRESS_SET_GOAL_HELP: &str = r#"先运行 yss workbench lifecycle --spec "<实际 Spec ID>" --json。
 使用自定义目录时，每条命令都在 workbench 后加原 --data-dir。
@@ -1081,10 +1126,81 @@ fn progress_action(
         }
     })
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "camelCase")]
+pub enum PersonalStageProgress {
+    Unmarked,
+    Doing,
+    Blocked,
+    Done,
+    Skipped,
+}
+#[derive(Args, Clone, Debug)]
+#[command(group(
+    clap::ArgGroup::new("spec_target")
+        .required(true)
+        .args(["spec_id", "source"])
+))]
+pub struct WorkbenchSpecSelector {
+    #[arg(long, conflicts_with = "source", help = "已登记的实际 Spec ID")]
+    pub spec_id: Option<String>,
+    #[arg(
+        long,
+        conflicts_with = "spec_id",
+        help = "已登记主 Spec 的仓库相对路径（与 --spec-id 二选一）"
+    )]
+    pub source: Option<String>,
+    #[arg(
+        long,
+        requires = "source",
+        help = "配合 --source 使用的工程根目录（省略时默认当前 Git 根）"
+    )]
+    pub root: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct WorkbenchSpecAdvanceArgs {
+    #[command(flatten)]
+    pub selector: WorkbenchSpecSelector,
+    #[arg(
+        long,
+        value_enum,
+        help = "当前关注阶段，或配合 --stage-progress 指定要更新的生命周期阶段"
+    )]
+    pub stage: Option<crate::workbench::model::Stage>,
+    #[arg(long, value_enum, help = "本机个人整体工作状态")]
+    pub status: Option<crate::workbench::model::Status>,
+    #[arg(long, value_enum, help = "指定 --stage 的阶段进展标记")]
+    pub stage_progress: Option<PersonalStageProgress>,
+    #[arg(
+        long,
+        conflicts_with = "clear_stage_note",
+        help = "阶段进展说明（stage-progress 为 blocked/skipped 时必填）"
+    )]
+    pub stage_note: Option<String>,
+    #[arg(long, help = "清空指定阶段的进展说明")]
+    pub clear_stage_note: bool,
+    #[arg(long, help = "下一步动作说明")]
+    pub next_action: Option<String>,
+    #[arg(
+        long,
+        conflicts_with = "clear_blocker",
+        help = "阻塞原因（status 为 blocked 时必填）"
+    )]
+    pub blocker: Option<String>,
+    #[arg(long, help = "清空当前阻塞原因")]
+    pub clear_blocker: bool,
+    #[arg(long, help = "个人备注")]
+    pub notes: Option<String>,
+    #[arg(long, help = "写入前核对的工作台修订号（乐观锁）")]
+    pub expected_revision: Option<u64>,
+    #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
+    pub request_id: String,
+}
 #[derive(Args)]
 pub struct WorkbenchResponseArgs {
-    #[arg(long)]
-    pub spec_id: String,
+    #[command(flatten)]
+    pub selector: WorkbenchSpecSelector,
     #[arg(long)]
     pub question_id: String,
     #[arg(long, help = "当前问题摘要，见 snapshot 或 request")]
@@ -1105,9 +1221,15 @@ pub struct WorkbenchResponseArgs {
     pub review_when: String,
     #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
     pub review_utc_offset_minutes: i16,
+    #[arg(long, help = "稳定请求 ID，重试时沿用同一 ID")]
+    pub request_id: Option<String>,
+    #[arg(long, help = "写入前核对的工作台修订号（乐观锁）")]
+    pub expected_revision: Option<u64>,
 }
 #[derive(Args)]
 pub struct WorkbenchQueryArgs {
+    #[arg(long, help = "可选：指定工程根目录以按仓库定位运行中工作台")]
+    pub root: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "personal", help = "Spec 进度口径")]
     pub progress_basis: crate::workbench::progress::ProgressBasis,
     #[arg(
@@ -1351,6 +1473,14 @@ fn dispatch<'a>(
     match command {
         Command::Workbench(args) => {
             let path = crate::workbench::store::resolve_data_dir(args.data_dir.as_deref())?;
+            fn legacy_spec_id(selector: &WorkbenchSpecSelector) -> Result<&str> {
+                selector.spec_id.as_deref().ok_or_else(|| {
+                    YssError::new(
+                        ErrorCode::NotReady,
+                        "--source 自然路径寻址需要 Node.js 工作台运行时",
+                    )
+                })
+            }
             match &args.command {
                 Some(WorkbenchCommand::Team(command)) => {
                     let result = crate::workbench::team::execute(
@@ -1361,11 +1491,20 @@ fn dispatch<'a>(
                     )?;
                     return Ok(Report::WorkbenchStatus(result));
                 }
+                Some(WorkbenchCommand::Instances { root }) => {
+                    let result = crate::workbench::node_runtime::run_instances(root.as_deref())?;
+                    return Ok(Report::WorkbenchStatus(result));
+                }
+                Some(WorkbenchCommand::LocalScan { root, spec_path }) => {
+                    let result = crate::workbench::local_scan::execute(root, spec_path.as_deref())?;
+                    return Ok(Report::WorkbenchStatus(result));
+                }
                 Some(WorkbenchCommand::LifecycleIssue {
-                    spec_id,
+                    selector,
                     round,
                     input,
                 }) => {
+                    let spec_id = legacy_spec_id(selector)?;
                     let request = input
                         .as_deref()
                         .map(|input| {
@@ -1477,13 +1616,14 @@ fn dispatch<'a>(
                     let (action, request_id) = match args.command.as_ref().expect("write command") {
                         WorkbenchCommand::Progress(command) => progress_action(command)?,
                         WorkbenchCommand::ConfirmContent {
-                            spec_id,
+                            selector,
                             scope,
                             artifact_digest,
                             request_id,
+                            ..
                         } => (
                             Action::ConfirmContent {
-                                spec_id: spec_id.clone(),
+                                spec_id: legacy_spec_id(selector)?.to_owned(),
                                 scope: scope.clone(),
                                 artifact_digest: artifact_digest.clone(),
                             },
@@ -1533,7 +1673,7 @@ fn dispatch<'a>(
                     )?;
                     return Ok(Report::WorkbenchMutation(result));
                 }
-                Some(WorkbenchCommand::Register { root, source }) => {
+                Some(WorkbenchCommand::Register { root, source, .. }) => {
                     let root = crate::fs::absolute(root)?;
                     let root = root.to_str().ok_or_else(|| {
                         YssError::new(ErrorCode::InvalidInput, "项目路径不是 UTF-8")
@@ -1551,12 +1691,14 @@ fn dispatch<'a>(
                         )?,
                     ));
                 }
-                Some(WorkbenchCommand::Request { spec_id }) => {
+                Some(WorkbenchCommand::Request { selector }) => {
+                    let spec_id = legacy_spec_id(selector)?;
                     return Ok(Report::WorkbenchRequest(Box::new(
                         crate::workbench::service::read_agent_request(&path, spec_id, cancel)?,
                     )));
                 }
-                Some(WorkbenchCommand::SpecSource { spec_id }) => {
+                Some(WorkbenchCommand::SpecSource { selector }) => {
+                    let spec_id = legacy_spec_id(selector)?;
                     let state = crate::workbench::store::read_state(&path)?;
                     return Ok(Report::WorkbenchSource(
                         crate::workbench::sources::read_source(&state, spec_id)?,
@@ -1572,7 +1714,7 @@ fn dispatch<'a>(
                         crate::workbench::legacy_recovery::desktop_draft(&path, editor_id, cancel)?,
                     ));
                 }
-                Some(WorkbenchCommand::ProjectList) => {
+                Some(WorkbenchCommand::ProjectList { .. }) => {
                     let state = crate::workbench::store::read_state(&path)?;
                     let items: Vec<_> = state
                         .projects
@@ -1608,13 +1750,14 @@ fn dispatch<'a>(
                     ));
                 }
                 Some(WorkbenchCommand::SpecEdit {
-                    spec_id,
+                    selector,
                     path: target,
                     request_id,
                     authorization,
                     dsh_session_id,
                     ..
                 }) => {
+                    let spec_id = legacy_spec_id(selector)?;
                     let authorization = authorization
                         .clone()
                         .map(crate::model::Sha256::try_from)
@@ -1633,18 +1776,20 @@ fn dispatch<'a>(
                         )?,
                     ));
                 }
-                Some(WorkbenchCommand::SpecCheckout { spec_id }) => {
+                Some(WorkbenchCommand::SpecCheckout { selector }) => {
+                    let spec_id = legacy_spec_id(selector)?;
                     return Ok(Report::WorkbenchStatus(
                         crate::workbench::spec_edit::checkout(&path, spec_id, cancel)?,
                     ));
                 }
                 Some(WorkbenchCommand::SpecReview {
-                    spec_id,
+                    selector,
                     request_id,
                     spec_digest,
                     checkout_digest,
                     dsh_session_id,
                 }) => {
+                    let spec_id = legacy_spec_id(selector)?;
                     return Ok(Report::WorkbenchStatus(
                         crate::workbench::spec_edit::complete_review(
                             &path,
@@ -1658,10 +1803,11 @@ fn dispatch<'a>(
                     ));
                 }
                 Some(WorkbenchCommand::SpecEditResolve {
-                    spec_id,
+                    selector,
                     request_id,
                     dsh_session_id,
                 }) => {
+                    let spec_id = legacy_spec_id(selector)?;
                     return Ok(Report::WorkbenchStatus(
                         crate::workbench::spec_edit::resolve(
                             &path,
@@ -1673,10 +1819,11 @@ fn dispatch<'a>(
                     ));
                 }
                 Some(WorkbenchCommand::SpecRuns {
-                    spec_id,
+                    selector,
                     request_id,
                     dsh_session_id,
                 }) => {
+                    let spec_id = legacy_spec_id(selector)?;
                     return Ok(Report::WorkbenchStatus(
                         crate::workbench::store::read_spec_runs(
                             &path,
@@ -1698,14 +1845,18 @@ fn dispatch<'a>(
                     | WorkbenchCommand::Triage { .. }
                     | WorkbenchCommand::Adopt { .. }
                     | WorkbenchCommand::StorageUpgradeWal { .. }
-                    | WorkbenchCommand::StorageDowngradeDelete,
+                    | WorkbenchCommand::StorageDowngradeDelete
+                    | WorkbenchCommand::SpecAdvance(_)
+                    | WorkbenchCommand::LedgerExport { .. }
+                    | WorkbenchCommand::LedgerRetry { .. },
                 ) => {
                     return Err(YssError::new(
                         ErrorCode::NotReady,
                         "该工作台命令需要 Node.js 工作台运行时",
                     ));
                 }
-                Some(WorkbenchCommand::SpecStatus { spec_id }) => {
+                Some(WorkbenchCommand::SpecStatus { selector }) => {
+                    let spec_id = legacy_spec_id(selector)?;
                     return Ok(Report::WorkbenchStatus(crate::workbench::status::read(
                         &path,
                         spec_id,
@@ -1713,12 +1864,19 @@ fn dispatch<'a>(
                         cancel,
                     )?));
                 }
-                Some(WorkbenchCommand::Lifecycle { spec }) => {
+                Some(WorkbenchCommand::Lifecycle { spec, .. }) => {
+                    let spec = spec.as_deref().ok_or_else(|| {
+                        YssError::new(
+                            ErrorCode::NotReady,
+                            "--source 自然路径寻址需要 Node.js 工作台运行时",
+                        )
+                    })?;
                     return Ok(Report::WorkbenchLifecycle(Box::new(
                         crate::workbench::service::read_lifecycle(&path, spec, cancel)?,
                     )));
                 }
-                Some(WorkbenchCommand::LifecycleStatus { spec_id }) => {
+                Some(WorkbenchCommand::LifecycleStatus { selector }) => {
+                    let spec_id = legacy_spec_id(selector)?;
                     return Ok(Report::WorkbenchStatus(crate::workbench::status::read(
                         &path,
                         spec_id,
@@ -1726,7 +1884,8 @@ fn dispatch<'a>(
                         cancel,
                     )?));
                 }
-                Some(WorkbenchCommand::RecommendStatus { spec_id }) => {
+                Some(WorkbenchCommand::RecommendStatus { selector }) => {
+                    let spec_id = legacy_spec_id(selector)?;
                     return Ok(Report::WorkbenchStatus(crate::workbench::status::read(
                         &path,
                         spec_id,
@@ -1736,7 +1895,7 @@ fn dispatch<'a>(
                 }
                 Some(WorkbenchCommand::Respond(r)) => {
                     let action = crate::workbench::model::Action::RespondQuestion {
-                        spec_id: r.spec_id.clone(),
+                        spec_id: legacy_spec_id(&r.selector)?.to_owned(),
                         question_id: r.question_id.clone(),
                         question_digest: r.question_digest.clone(),
                         response_kind: r.response_kind,
@@ -2180,7 +2339,14 @@ pub fn run(
             Some(command) => {
                 let name = command.name();
                 if let Command::Workbench(ref args) = command
-                    && !matches!(args.command, Some(WorkbenchCommand::Team(_)))
+                    && !matches!(
+                        args.command,
+                        Some(
+                            WorkbenchCommand::Team(_)
+                                | WorkbenchCommand::LocalScan { .. }
+                                | WorkbenchCommand::Instances { .. }
+                        )
+                    )
                     && crate::workbench::node_runtime::selected()
                 {
                     let raw_patch = !json

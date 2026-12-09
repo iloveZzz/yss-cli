@@ -3,6 +3,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Alert } from '@/components/ui/alert'
 import { Textarea } from '@/components/ui/textarea'
 import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import ModalDialog from '@/components/ModalDialog.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
@@ -132,6 +133,13 @@ async function copy() {
       <template v-else>
         <ProgressSummary :progress="request.progress" :target="request.progress?.goal?.target" />
         <p class="muted">查询时间 {{ dateLabel(request.readAt) }}</p>
+        <p v-if="request.dataDir" class="muted request-data-dir">
+          <span>工作台目录</span>
+          <Badge :variant="request.isDefaultDataDir === false ? 'outline' : 'secondary'">
+            {{ request.isDefaultDataDir === false ? '自定义目录' : '默认目录' }}
+          </Badge>
+          <code>{{ request.dataDir }}</code>
+        </p>
         <template v-if="request.questions">
           <section v-for="section in sections" :key="section.title" :aria-label="section.title">
             <h3>{{ section.title }}</h3>
@@ -177,6 +185,8 @@ async function copy() {
 .handoff article p { margin-top: 4px; }
 .handoff article p:first-child { margin-top: 0; }
 .handoff .muted { font-size: 12px; }
+.request-data-dir { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.request-data-dir code { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 11px; }
 .handoff [data-slot='collapsible-trigger'] { cursor: pointer; }
 .handoff [data-slot='collapsible'] textarea { margin-top: 8px; width: 100%; }
 </style>

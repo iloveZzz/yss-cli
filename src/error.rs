@@ -18,6 +18,8 @@ pub enum ErrorCode {
     Cancelled,
     Network,
     NotReady,
+    NotFound,
+    AmbiguousWorkbench,
     DigestMismatch,
     UnsupportedPlatform,
     VersionConflict,
@@ -31,6 +33,8 @@ pub struct YssError {
     pub message: String,
     pub path: Option<String>,
     pub context: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<Box<serde_json::Value>>,
 }
 
 impl YssError {
@@ -40,6 +44,7 @@ impl YssError {
             message: message.into(),
             path: None,
             context: BTreeMap::new(),
+            details: None,
         }
     }
     pub fn at(mut self, path: impl ToString) -> Self {
@@ -48,6 +53,10 @@ impl YssError {
     }
     pub fn context(mut self, key: &str, value: impl ToString) -> Self {
         self.context.insert(key.into(), value.to_string());
+        self
+    }
+    pub fn details(mut self, value: serde_json::Value) -> Self {
+        self.details = Some(Box::new(value));
         self
     }
     pub fn exit_code(&self) -> i32 {

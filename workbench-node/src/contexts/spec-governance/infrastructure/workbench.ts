@@ -25,6 +25,7 @@ import {
   type RepoLedgerSnapshot,
 } from './spec-ledger.js'
 import { inside, missing, projectFile, readLocal } from '../../../kernel/app-paths.js'
+import { isDefaultWorkbenchDataDir } from '../../../kernel/instance-registry.js'
 import { digest, identifier, lifecycleStages, sha256, WorkbenchError, workStatuses } from '../../../protocol.js'
 import {
   builtPrototypePath, isPrototypeAsset, prototypeDigest, readPrototype, readPrototypeFile, resolvePrototypeEntry,
@@ -60,6 +61,20 @@ const actions = z.discriminatedUnion('kind', [
   editableSpec.extend({ kind: z.literal('editSpec'), specId: identifier }).strict(),
   z.object({ kind: z.literal('setStageRecord'), specId: identifier, stage: z.enum(lifecycleStages),
     progress: stageProgress, note: z.string().max(16_384), resources }).strict(),
+  z.object({
+    kind: z.literal('advanceSpec'),
+    specId: identifier,
+    stage: stage.optional(),
+    status: z.enum(workStatuses).optional(),
+    nextAction: z.string().max(16_384).optional(),
+    blocker: z.string().max(16_384).optional(),
+    notes: z.string().max(65_536).optional(),
+    stageRecord: z.object({
+      stage: z.enum(lifecycleStages),
+      progress: stageProgress,
+      note: z.string().max(16_384),
+    }).strict().optional(),
+  }).strict(),
   questionAction,
   z.object({ kind: z.literal('confirmContent'), specId: identifier, scope: z.string().min(1).max(16_384),
     artifactDigest: digest }).strict(),
@@ -486,7 +501,7 @@ export class Workbench {
     })
   }
 
-  requestMaterial(specId: string) {
+  requestMaterial(specId: string, options?: { hideHostPaths?: boolean }) {
     const spec = this.spec(specId)
     const project = this.project(String(spec.projectId))
     const source = this.source(specId)
@@ -495,19 +510,135 @@ export class Workbench {
       ...item, usage: item.state === 'pendingWriteback' ? 'copyAnswer' : item.state,
     }))
     const pendingFlush = view.content.ledger.pendingFlushCount > 0
+    const hideHostPaths = options?.hideHostPaths === true
+    const dataDir = this.store.directory
+    const databaseId = this.store.databaseId
+    const isDefaultDataDir = isDefaultWorkbenchDataDir(dataDir)
+    const quotedDataDir = process.platform === 'win32'
+      ? `"${dataDir.replace(/"/g, '\\"')}"`
+      : `'${dataDir.replace(/'/g, "'\\''")}'`
     const lines = [
       '# ' + spec.title,
       '',
+      ...(hideHostPaths ? [] : [`项目根目录  ${project.rootPath}`]),
       '主规格  ' + source.sourcePath,
+      'Spec ID  ' + specId,
+      ...(hideHostPaths
+        ? []
+        : [
+            isDefaultDataDir
+              ? `工作台数据目录（--data-dir）  ${dataDir}（默认目录；后续工作台命令可沿用 --data-dir ${quotedDataDir}）`
+              : `工作台数据目录（--data-dir）  ${dataDir}（非默认自定义目录；后续工作台命令请务必沿用 --data-dir ${quotedDataDir}）`,
+          ]),
       '已声明范围  ' + (view.content.scope || '尚未声明'),
     ]
     if (pendingFlush) {
       lines.push('', '警告：该规格存在尚未写入仓库账本（.yss/spec-ledger/）的本机答复或确认记录，提交 Git 前请先完成「重试落盘」，避免他机出现答复待核对。')
     }
     lines.push('', ...questions.filter(item => item.state !== 'resolved').map(item => '- ' + item.question.id + '  ' + item.question.title))
-    return { specId, projectRoot: project.rootPath, sourcePath: source.sourcePath, sourceDigest: source.digest,
+    const { content } = view
+    const confirmation = content.confirmedVersion
+    const confirmationImpact = content.needsReconfirmation ? '当前材料需要重新确认。'
+      : content.ledger.frozenLegacyConfirmed ? '当前确认沿用历史冻结快照。' : null
+    return {
+      specId,
+      ...(hideHostPaths ? {} : { projectRoot: project.rootPath, dataDir, databaseId, isDefaultDataDir }),
+      sourcePath: source.sourcePath,
+      sourceDigest: source.digest,
       readAt: source.readAt, pendingLedgerFlush: pendingFlush, questions, history: questions.flatMap(item => item.history),
+      contentStatus: content.status, observedArtifactDigest: content.observedArtifactDigest,
+      confirmation: confirmation ? { id: confirmation.id, scope: confirmation.scope, createdAt: confirmation.createdAt,
+        artifactDigest: confirmation.artifactDigest, source: confirmation._source,
+        appliesTo: content.status !== 'confirmed' ? 'historical' : content.ledger.frozenLegacyConfirmed ? 'frozen' : 'observed',
+      } : null,
+      needsReconfirmation: content.needsReconfirmation, confirmationImpact, materialChanges: content.materialChanges,
       text: lines.join('\n'),
+    }
+  }
+
+  resolveSpecBySource(rootInput: string, sourceInput: string) {
+    if (!isAbsolute(rootInput)) {
+      throw new WorkbenchError('INVALID_INPUT', '请选择工程的绝对路径。')
+    }
+    const rootPath = absoluteDirectory(rootInput)
+    if (inside(rootPath, this.store.directory)) {
+      throw new WorkbenchError('UNSAFE_PATH', '工程目录不能包含工作台数据目录。')
+    }
+    const normalizedRel = sourceInput.replace(/\\/g, '/')
+    if (
+      !normalizedRel ||
+      normalizedRel.startsWith('/') ||
+      normalizedRel.includes(':') ||
+      normalizedRel.includes('\0') ||
+      normalizedRel.split('/').some(part => part === '' || part === '.' || part === '..' || part.toLowerCase() === '.git')
+    ) {
+      throw new WorkbenchError('UNSAFE_PATH', '主规格路径须为登记工程内的安全相对路径。')
+    }
+    // 校验已存在路径段无符号链接（允许目标文件本身已被删除，以便继续诊断 sourceHealth: missing）
+    let cur = rootPath
+    for (const part of normalizedRel.split('/')) {
+      cur = resolve(cur, part)
+      try {
+        const st = lstatSync(cur)
+        if (st.isSymbolicLink()) {
+          throw new WorkbenchError('UNSAFE_PATH', '主规格路径不允许包含符号链接。')
+        }
+      } catch (error) {
+        if (error instanceof WorkbenchError) throw error
+        if (!missing(error)) throw error
+        break
+      }
+    }
+    const project = this.store.rows('projects').find(row => String(row.rootPath) === rootPath)
+    if (!project) {
+      return { found: false as const, projectFound: false, rootPath, sourcePath: normalizedRel }
+    }
+    const targetKey = normalizedRel.normalize('NFC').toLowerCase()
+    const spec = this.store.rows('specs').find(
+      row => row.projectId === project.id && String(row.sourcePath).normalize('NFC').toLowerCase() === targetKey,
+    )
+    if (!spec) {
+      return {
+        found: false as const,
+        projectFound: true,
+        projectId: String(project.id),
+        projectActive: project.active === true,
+        rootPath,
+        sourcePath: normalizedRel,
+      }
+    }
+    return {
+      found: true as const,
+      specId: String(spec.id),
+      projectId: String(project.id),
+      projectActive: project.active === true,
+      specActive: spec.active === true,
+      rootPath,
+      sourcePath: String(spec.sourcePath),
+      title: String(spec.title ?? ''),
+    }
+  }
+
+  instanceSummary() {
+    const projects = this.store.rows('projects').map(row => ({
+      id: String(row.id),
+      rootPath: String(row.rootPath),
+      active: row.active === true,
+    }))
+    const specs = this.store.rows('specs').map(row => ({
+      id: String(row.id),
+      projectId: String(row.projectId),
+      sourcePath: String(row.sourcePath),
+      active: row.active === true,
+    }))
+    return {
+      dataDir: this.store.directory,
+      databaseId: this.store.databaseId,
+      isDefault: isDefaultWorkbenchDataDir(this.store.directory),
+      projectCount: projects.filter(p => p.active).length,
+      specCount: specs.filter(s => s.active).length,
+      projects,
+      specs,
     }
   }
 
@@ -1012,29 +1143,65 @@ export class Workbench {
   }
 
   register(input: unknown) {
-    const request = z.object({ root: localPath, source: localPath, requestId: identifier }).strict().parse(input)
+    const request = z.object({
+      root: localPath,
+      source: localPath,
+      requestId: identifier,
+      refreshOnly: z.boolean().optional(),
+    }).strict().parse(input)
     if (!isAbsolute(request.root)) throw new WorkbenchError('INVALID_INPUT', '请选择工程的绝对路径。')
     let rootPath = resolve(request.root)
     try { rootPath = realpathSync(rootPath) } catch (error) {
       if (!missing(error)) throw error
     }
-    const fingerprint = sha256(JSON.stringify(['register', rootPath, request.source]))
+    const fingerprint = sha256(JSON.stringify(['register', rootPath, request.source, request.refreshOnly === true]))
     return this.store.mutate(request.requestId, fingerprint, undefined, () => {
       if (absoluteDirectory(rootPath) !== rootPath || inside(rootPath, this.store.directory)) {
         throw new WorkbenchError('UNSAFE_PATH', '工程目录身份已改变或包含工作台数据目录。')
       }
       const source = markdown(rootPath, request.source)
       const at = new Date().toISOString()
+      const existingProject = this.store.rows('projects').find(record => record.rootPath === rootPath)
+      if (!existingProject && request.refreshOnly === true) {
+        return { changed: false, result: { projectId: null, specId: null, registered: false, refreshed: false, taskIds: [], viewId: null } }
+      }
       const { project } = this.ensureProject(rootPath, undefined, at)
       if (!project.active) throw new WorkbenchError('CONFLICT', '该工程已停用。', 409)
       const projectId = project.id
       const prior = this.store.rows('specs').find(spec => spec.projectId === projectId && spec.sourcePath === request.source)
-      if (prior) return { changed: false, result: { projectId, specId: prior.id, taskIds: [], viewId: null } }
+      if (prior) {
+        if (prior.active !== true) {
+          throw new WorkbenchError('CONFLICT', '该规格已停用，请先从原入口恢复。', 409)
+        }
+        const nextTitle = (source.text.match(/^#\s+(.+)$/m)?.[1].trim() || basename(request.source)).slice(0, 200)
+        if (nextTitle !== prior.title) {
+          const updated = { ...prior, id: String(prior.id), projectId, title: nextTitle, updatedAt: at }
+          this.store.saveSpec(updated)
+          this.store.appendHistory({ id: newId(), projectId, specId: String(prior.id), taskId: null, lifecycleStage: null, at, changes: historyField(prior, updated) })
+          return { changed: true, result: { projectId, specId: prior.id, title: nextTitle, registered: true, refreshed: true, taskIds: [], viewId: null } }
+        }
+        return { changed: false, result: { projectId, specId: prior.id, title: prior.title, registered: true, refreshed: true, taskIds: [], viewId: null } }
+      }
+      if (request.refreshOnly === true) {
+        return { changed: false, result: { projectId, specId: null, registered: false, refreshed: false, taskIds: [], viewId: null } }
+      }
       const record = this.newSpec(projectId, request.source, source.text, at)
       this.store.saveSpec(record)
       this.store.appendHistory({ id: newId(), projectId, specId: record.id, taskId: null, lifecycleStage: null, at, changes: historyField(null, record) })
-      return { changed: true, result: { projectId, specId: record.id, taskIds: [], viewId: null } }
+      return { changed: true, result: { projectId, specId: record.id, title: record.title, registered: true, refreshed: false, taskIds: [], viewId: null } }
     })
+  }
+
+  stageRecords(specId: string) {
+    return this.store.rows('stage_records')
+      .filter(row => row.specId === specId)
+      .map(row => ({
+        stage: String(row.stage),
+        progress: String(row.progress ?? 'unmarked'),
+        note: String(row.note ?? ''),
+        resources: Array.isArray(row.resources) ? row.resources : [],
+        updatedAt: typeof row.updatedAt === 'string' ? row.updatedAt : null,
+      }))
   }
 
   private newSpec(projectId: string, sourcePath: string, document: string, time: string) {
@@ -1164,6 +1331,12 @@ export class Workbench {
         if (captured.scope !== action.scope || (captured.digest !== action.artifactDigest && captured.normalizedDigest !== action.artifactDigest))
           throw new WorkbenchError('CONCURRENT_CHANGE', '来源或确认范围已改变，请重新核对。', 409)
         const ledgerCtx = this.specLedgerContext(before, root)
+        if (ledgerCtx.renameChain.ambiguous) {
+          throw new WorkbenchError('CONFLICT', ledgerCtx.renameChain.reason || '主规格存在改名归属歧义，请先人工核对后再确认。', 409)
+        }
+        if (ledgerCtx.anomalies.some(item => item.kind === 'tamperedId')) {
+          throw new WorkbenchError('CONFLICT', '仓库账本存在同标识篡改隔离记录，请先人工核查后再确认。', 409)
+        }
         const prior = [...ledgerCtx.confirmations]
           .reverse()
           .find(item => confirmationMatchesCaptured(item, captured.scope, captured, String(before.sourcePath)))
@@ -1376,11 +1549,89 @@ export class Workbench {
         }
       }
 
+      if (action.kind === 'advanceSpec') {
+        const project = this.project(projectId)
+        if (project.active !== true || before.active !== true)
+          throw new WorkbenchError('CONFLICT', '请先恢复原工程和规格。', 409)
+        const root = getRoot(project)
+        this.assertProjectIdle(root)
+
+        const nextStage = action.stage ?? String(before.stage ?? 'unmarked')
+        const nextStatus = action.status ?? String(before.status ?? 'unmarked')
+        const nextAction = action.nextAction ?? String(before.nextAction ?? '')
+        const nextBlocker = action.blocker ?? String(before.blocker ?? '')
+        const nextNotes = action.notes ?? String(before.notes ?? '')
+
+        if (nextStatus === 'blocked' && !nextBlocker.trim())
+          throw new WorkbenchError('INVALID_INPUT', '阻塞状态必须填写说明。')
+        if (action.stageRecord && ['blocked', 'skipped'].includes(action.stageRecord.progress) && !action.stageRecord.note.trim())
+          throw new WorkbenchError('INVALID_INPUT', '受阻或跳过阶段必须填写说明。')
+
+        let anyChanged = false
+        let specAfter: ModelRow & { id: string, projectId: string } = {
+          ...before,
+          id: action.specId,
+          projectId,
+          stage: nextStage,
+          status: nextStatus,
+          nextAction,
+          blocker: nextBlocker,
+          notes: nextNotes,
+        }
+        const specDiff = !isDeepStrictEqual(before, specAfter)
+
+        let stageChanged = false
+        let stagePrior: ModelRow | null = null
+        let stageAfter: (ModelRow & { specId: string, stage: string }) | null = null
+        if (action.stageRecord) {
+          stagePrior = this.store.rows('stage_records')
+            .find(row => row.specId === action.specId && row.stage === action.stageRecord!.stage) ?? null
+          const priorResources = Array.isArray(stagePrior?.resources) ? stagePrior.resources : []
+          const nextRecValues = {
+            specId: action.specId,
+            stage: action.stageRecord.stage,
+            progress: action.stageRecord.progress,
+            note: action.stageRecord.note,
+            resources: priorResources,
+          }
+          const isNoopStage =
+            (!stagePrior && nextRecValues.progress === 'unmarked' && !nextRecValues.note && !priorResources.length) ||
+            (stagePrior !== null && Object.entries(nextRecValues).every(([key, value]) => isDeepStrictEqual(stagePrior![key], value)))
+          if (!isNoopStage) {
+            stageChanged = true
+            stageAfter = { ...nextRecValues, updatedAt: time }
+          }
+        }
+
+        if (specDiff || stageChanged) {
+          anyChanged = true
+          specAfter = { ...specAfter, updatedAt: time }
+          this.store.saveSpec(specAfter)
+          if (specDiff) {
+            this.store.appendHistory({
+              id: newId(), projectId, specId: action.specId, taskId: null, lifecycleStage: null,
+              at: time, changes: historyField(before, specAfter),
+            })
+          }
+          if (stageChanged && stageAfter) {
+            this.store.saveStageRecord(stageAfter)
+            this.store.appendHistory({
+              id: newId(), projectId, specId: action.specId, taskId: null, lifecycleStage: stageAfter.stage,
+              at: time, changes: historyField(stagePrior, stageAfter),
+            })
+          }
+        }
+        return { changed: anyChanged, result: { projectId, specId: action.specId, taskIds: [], viewId: null } }
+      }
+
       if (action.kind === 'editSpec' || action.kind === 'setStageRecord') {
         const project = this.project(projectId)
-        if (project.active !== true || action.kind === 'setStageRecord' && before.active !== true)
+        if (project.active !== true || (action.kind === 'setStageRecord' && before.active !== true) ||
+            (action.kind === 'editSpec' && before.active !== true && action.active !== true))
           throw new WorkbenchError('CONFLICT', '请先恢复原工程和规格。', 409)
         validateResources(action.resources)
+        const root = getRoot(project)
+        this.assertProjectIdle(root)
         if (action.kind === 'setStageRecord') {
           const { kind: _kind, ...values } = action
           if (['blocked', 'skipped'].includes(action.progress) && !action.note.trim())
@@ -1401,9 +1652,6 @@ export class Workbench {
           throw new WorkbenchError('INVALID_INPUT', '阻塞状态必须填写说明。')
         if (!['.md', '.markdown'].includes(extname(fields.sourcePath).toLowerCase()))
           throw new WorkbenchError('UNSUPPORTED_FORMAT', '工作台规格须使用 Markdown。', 422)
-        const root = getRoot(project)
-        if (fields.sourcePath !== before.sourcePath || fields.active !== before.active)
-          this.assertProjectIdle(root)
         if (fields.sourcePath !== before.sourcePath) {
           const normalized = fields.sourcePath.normalize('NFC').toLowerCase()
           const other = this.store.rows('specs').some(row => row.id !== specId && row.projectId === projectId &&

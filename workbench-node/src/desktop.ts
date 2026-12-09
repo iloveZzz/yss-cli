@@ -70,7 +70,7 @@ async function launch({ directory, initialize, databaseId }: Selection): Promise
   delete environment.NODE_PATH
   delete environment.ELECTRON_RUN_AS_NODE
   const args = [
-    join(app.getAppPath(), 'dist', 'cli.js'), 'serve', '--data-dir', dataDir, '--assets', assets, '--parent-stream',
+    join(app.getAppPath(), 'dist', 'cli.js'), 'serve', '--data-dir', dataDir, '--assets', assets, '--source-kind', 'desktop', '--parent-stream',
   ]
   if (initialize) args.push('--initialize')
   if (databaseId) args.push('--expect-database', databaseId)
