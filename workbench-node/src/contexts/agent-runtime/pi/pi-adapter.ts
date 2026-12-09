@@ -47,7 +47,7 @@ const PI_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
 export class PiExecutionAdapter implements AgentExecutionPort {
   readonly hostId = 'pi' as const
   readonly displayName = 'Pi'
-  readonly unavailableMessage = 'Pi 隔离运行时不可用。'
+  readonly unavailableMessage = 'Pi 运行时不可用。'
   readonly configChangedMessage = 'Pi 运行时配置已变化，请重新预览本轮请求。'
 
   private readonly probeFn: NonNullable<PiAdapterDeps['probeFn']>
@@ -92,8 +92,15 @@ export class PiExecutionAdapter implements AgentExecutionPort {
     }
   }
 
-  isIsolatedReady(probe: AgentProbeResult | null | undefined): boolean {
-    return Boolean(probe?.status.available && probe.status.sandboxReady)
+  isIsolatedReady(
+    probe: AgentProbeResult | null | undefined,
+    options?: { readonly sandboxMode?: 'off' | 'required' },
+  ): boolean {
+    if (!probe?.status.available) return false
+    if (options?.sandboxMode === 'required') {
+      return Boolean(probe.status.sandboxReady)
+    }
+    return true
   }
 
   async listModels(input: AgentModelListInput): Promise<NormalizedModelListResult> {
@@ -155,12 +162,17 @@ export class PiExecutionAdapter implements AgentExecutionPort {
       dataDir: request.dataDir,
       runId: request.runId,
       privateCwd: request.privateCwd,
+      workingDir: request.workingDir,
       sessionsDir: request.sessionsDir,
       sessionFile: request.sessionFile ?? request.sessionRef ?? null,
       prompt: request.prompt,
       model: request.model ? { provider: request.model.provider, id: request.model.id } : request.model,
       thinkingLevel: request.thinkingLevel,
       readOnly: request.readOnly,
+      sandboxMode: request.sandboxMode,
+      extensionPolicy: request.extensionPolicy,
+      extensionSkipReason: request.extensionSkipReason,
+      hasProjectCheckout: request.hasProjectCheckout,
       editServer: request.editServer,
       signal: request.signal,
       onConfiguration: request.onConfiguration,

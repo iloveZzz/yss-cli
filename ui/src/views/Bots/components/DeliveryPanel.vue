@@ -908,7 +908,10 @@ async function distillDeliveryFacts() {
           <h4>核对后发送</h4>
           <p>
             {{ preview.plan.round.assistantName }} · {{ preview.plan.round.edit ? '编辑候选' : '只读' }}
-            · {{ preview.plan.runtimeIdentity.startsWith('pi:') ? 'Pi 隔离运行' : 'DSH ACP' }} {{ preview.plan.actualModel?.id }}
+            · {{ preview.plan.runtimeIdentity.startsWith('pi:') ? 'Pi 候选 worktree 直跑' : 'DSH ACP' }} {{ preview.plan.actualModel?.id }}
+          </p>
+          <p v-if="preview.plan.runtimeIdentity.startsWith('pi:')" class="muted">
+            交付与 Mandate 轮次自动跳过全部潜在写盘扩展与外部 MCP，且工作目录隔离于独立候选 worktree（若实现助手开启默认安全沙箱则同步按安全沙箱执行）。
           </p>
           <p><code>{{ preview.plan.candidatePath || preview.plan.project.path }}</code> · <code>{{ preview.plan.baseline }}</code></p>
           <p v-if="preview.plan.paths.length" class="muted">允许路径：<code>{{ preview.plan.paths.join('、') }}</code></p>

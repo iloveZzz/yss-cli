@@ -16,14 +16,25 @@ export const botProfiles: Record<BotProfile, { label: string; description: strin
 export interface BotRuntime { host: AgentHost; model: PiModel | null }
 export const botHosts = executableAgentHosts
 export const defaultBotHost: AgentHost = 'pi'
-export interface BotRuntimeStatus { available: boolean; model?: PiModel | null; message?: string | null }
+export interface BotRuntimeStatus {
+  available: boolean
+  model?: PiModel | null
+  message?: string | null
+  issue?: string | null
+  executable?: string | null
+  version?: string | null
+  versionCompatible?: boolean
+  credentialsReady?: boolean | null
+  sandboxReady?: boolean
+  sandboxMessage?: string | null
+}
 
 export function getBotRuntime(runtime: BotRuntime, signal?: AbortSignal, refresh = false): Promise<BotRuntimeStatus> {
   const target = { selectedModel: runtime.model ?? undefined }
   switch (runtime.host) {
     case 'grok': return Promise.resolve({ available: false, message: 'Grok Build 已下线，请为 Bot 选择 Pi 或 DeepSeek Harness。' })
     case 'dsh': return getDshRuntime(target, signal, refresh)
-    case 'pi': return getPiRuntime(target, signal)
+    case 'pi': return getPiRuntime(target, signal, refresh)
   }
 }
 
@@ -107,6 +118,7 @@ export interface BotHandoffDraft {
 export interface BotConversation extends ConversationSummary {
   draft: BotDraft; runtime: BotRuntime | null; checkout: BotCheckout | null
   permission?: BotPermission | null
+  sandboxMode?: 'off' | 'required'
   unavailableProject?: { id: string; name: string; reason: string } | null
   grant: { id: string; assistantId: string } | null
   handoffSource?: BotHandoffSource | null
@@ -139,7 +151,7 @@ export interface BotSkill extends BotSkillChoice {
   manualOnly?: boolean
 }
 export interface BotOptions {
-  revision: number; memoryEnabled: boolean; recentWorkEnabled?: boolean; memories: BotMemory[]; permission: BotPermission; includeGlobalSkills?: boolean
+  revision: number; memoryEnabled: boolean; recentWorkEnabled?: boolean; memories: BotMemory[]; permission: BotPermission; defaultSandbox?: boolean; includeGlobalSkills?: boolean
   projectBinding?: BotProjectBinding
   skills: Record<string, BotSkillChoice>
   folders: Record<string, { mode: BotFolderMode; directories: Record<string, unknown>; review: boolean }>
@@ -166,6 +178,7 @@ export type BotOptionsChange =
   | { action: 'undoMemory' }
   | { action: 'forgetMemory'; id: string }
   | { action: 'permission'; permission: BotPermission }
+  | { action: 'sandbox'; enabled: boolean }
   | ({ action: 'projectBinding' } & BotProjectBinding)
   | { action: 'folders'; projectId: string; mode: BotFolderMode; directories: string[] }
   | { action: 'skills'; choices: Record<string, BotSkillChoice> }

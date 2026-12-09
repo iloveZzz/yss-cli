@@ -29,6 +29,7 @@ import { registerBotConversationalSetupRoutes } from '../transport/http/routes/b
 import { registerBotIterationRoutes } from '../transport/http/routes/bot-iteration.js'
 import { registerBotAndDeliveryRoutes } from '../transport/http/routes/bots-deliveries.js'
 import { registerMandateAndQueueRoutes } from '../transport/http/routes/mandates-queue.js'
+import { registerPiRuntimeRoutes } from '../transport/http/routes/pi-runtime.js'
 import { registerProjectAndSpecRoutes } from '../transport/http/routes/projects-specs.js'
 import { registerProgressPilotRoutes } from '../transport/http/routes/progress-pilot.js'
 import { registerSystemAndJobRoutes } from '../transport/http/routes/system-jobs.js'
@@ -71,6 +72,7 @@ export async function startServer(
     bus, unitOfWork, capabilities, health, specReads, external, runActivity, views,
     botsAdmin, engineering, botRounds, delivery, queue, mandates, triage, watchers,
     cognitiveReviews, handoff, memoryEvolution, structuredInputs, setupGuide, coordinatorMandates,
+    piManager,
   } = services
   lifetime.add('unit-of-work', () => { unitOfWork.close() })
 
@@ -221,6 +223,7 @@ export async function startServer(
   registerAutonomyPhase2Routes(app, ctx)
   registerBotIterationRoutes(app, ctx)
   registerBotConversationalSetupRoutes(app, ctx)
+  registerPiRuntimeRoutes(app, ctx)
   registerSystemAndJobRoutes(app, ctx, engineering)
   realtime.mountHttpRoutes(app)
 
@@ -257,6 +260,7 @@ export async function startServer(
     memoryEvolution.startupReconcile()
     structuredInputs.startupReconcile()
     setupGuide.startupReconcile()
+    piManager.startupReconcile()
     unitOfWork.replayPendingOutbox()
 
     await new Promise<void>((resolve, reject) => {
@@ -311,6 +315,7 @@ export async function startServer(
     lifetime.add('memory-evolution', () => { memoryEvolution.close() })
     lifetime.add('coordinator-mandates', () => { coordinatorMandates.close() })
     lifetime.add('progress-pilot', () => progressPilot.close())
+    lifetime.add('pi-manager', () => { piManager.close() })
     lifetime.add('realtime', () => {
       realtime.close()
       bus.removeAllListeners()

@@ -7,6 +7,9 @@ import type { EditServerHandle } from './shared/edit-server.js'
  */
 export type AgentHostKind = 'pi' | 'dsh'
 export type ActiveAgentHostId = AgentHostKind
+export type AgentSandboxMode = 'off' | 'required'
+export type AgentExtensionPolicy = 'none' | 'readonly_only' | 'full'
+export type PiRuntimeSourceKind = 'env' | 'external' | 'managed' | 'none'
 
 export type AgentLifecycleState = 'initializing' | 'idle' | 'running' | 'error' | 'closed'
 
@@ -46,6 +49,8 @@ export interface AgentRuntimeStatus {
   readonly legacyReadOnly: boolean
   readonly identity?: string | null
   readonly version: string | null
+  readonly versionCompatible?: boolean
+  readonly source?: PiRuntimeSourceKind
   readonly executable: string | null
   readonly nodeExecutable?: string | null
   readonly configDir?: string | null
@@ -159,6 +164,8 @@ export interface AgentTurnConfiguration {
   readonly version: string
   readonly thinkingLevel: string | null
   readonly readOnly: boolean
+  readonly sandboxMode?: AgentSandboxMode
+  readonly extensionPolicy?: AgentExtensionPolicy
   readonly runtimeIdentity: string
 }
 
@@ -166,6 +173,7 @@ export interface AgentTurnRequest {
   readonly dataDir: string
   readonly runId: string
   readonly privateCwd: string
+  readonly workingDir?: string | null
   readonly sessionsDir?: string
   readonly sessionId?: string | null
   readonly sessionFile?: string | null
@@ -175,6 +183,10 @@ export interface AgentTurnRequest {
   readonly thinkingLevel?: string | null
   readonly readOnly?: boolean
   readonly delivery?: boolean
+  readonly sandboxMode?: AgentSandboxMode
+  readonly extensionPolicy?: AgentExtensionPolicy
+  readonly extensionSkipReason?: string | null
+  readonly hasProjectCheckout?: boolean
   readonly editServer?: EditServerHandle
   readonly signal?: AbortSignal
   readonly onConfiguration?: (config: AgentTurnConfiguration) => Promise<void> | void
@@ -208,7 +220,7 @@ export interface AgentExecutionPort {
   readonly unavailableMessage: string
   readonly configChangedMessage: string
   probe(input: AgentProbeInput): Promise<AgentProbeResult>
-  isIsolatedReady(probe: AgentProbeResult | null | undefined): boolean
+  isIsolatedReady(probe: AgentProbeResult | null | undefined, options?: { readonly sandboxMode?: AgentSandboxMode }): boolean
   listModels(input: AgentModelListInput): Promise<NormalizedModelListResult>
   resolveDefaultModel(role: AgentModelRole): { readonly provider: string, readonly id: string } | null
   resolveToolName(tool: AgentCanonicalTool): string

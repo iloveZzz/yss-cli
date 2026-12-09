@@ -531,6 +531,20 @@ async function saveSkills() {
           <Button v-if="draft.permission" type="button" variant="outline" :disabled="busy || loading" @click="cancelPermission">取消修改</Button>
           <Button type="button" :disabled="!draft.permission || busy || loading" @click="savePermission">保存权限</Button>
         </div>
+        <div class="bot-preference-card mt-3 space-y-1.5 border-t border-border pt-3">
+          <div class="bot-inline-choice">
+            <Checkbox
+              :id="uid + '-default-sandbox'"
+              :model-value="Boolean(data.options.defaultSandbox)"
+              :disabled="readOnly || busy || loading"
+              @update:model-value="save({ action: 'sandbox', enabled: $event === true })"
+            />
+            <Label :for="uid + '-default-sandbox'" class="cursor-pointer font-medium">默认启用安全沙箱隔离</Label>
+          </div>
+          <p class="muted text-xs leading-relaxed">
+            开启后，该助手新建的单聊、交付任务默认在 OS 安全沙箱中运行，且在频道中由该助手接手时自动按安全沙箱执行，全部扩展与外部 MCP 将停用。不改写已存在的存量单聊。
+          </p>
+        </div>
       </template>
       <template v-else-if="section === 'folders'">
         <p v-if="!folderProject" class="muted">请选择登记工程。</p>

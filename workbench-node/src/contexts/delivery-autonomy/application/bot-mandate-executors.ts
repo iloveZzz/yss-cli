@@ -1,6 +1,7 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { getDefaultAgentRuntimeRegistry, startEditServer } from '../../agent-runtime/index.js'
+import { candidateProjectDirectory } from '../../execution-sandbox/index.js'
 import { WorkbenchError } from '../../../protocol.js'
 import { newId } from '../../../store.js'
 import {
@@ -20,10 +21,12 @@ import {
       const prepared = ctx.sessionId !== null
         ? registry.prepareSession(host, { sessionsDir: ctx.sessionsDir, sessionId: ctx.sessionId })
         : null
+      const candidateRootDir = candidateProjectDirectory(ctx.candidate)
       const res = await registry.runTurn(host, {
         dataDir,
         runId: newId(),
         privateCwd,
+        workingDir: candidateRootDir,
         sessionsDir: ctx.sessionsDir,
         sessionId: prepared?.sessionId ?? null,
         sessionFile: prepared?.sessionFile ?? null,
@@ -33,6 +36,10 @@ import {
         thinkingLevel: ctx.mandate.implement.thinkingLevel,
         readOnly: false,
         delivery: true,
+        sandboxMode: ctx.mandate.sandboxMode ?? 'off',
+        extensionPolicy: 'readonly_only',
+        extensionSkipReason: 'delivery_or_mandate',
+        hasProjectCheckout: true,
         editServer: ctx.editServer,
         signal: ctx.signal,
         onEvent: (kind) => {
@@ -96,11 +103,16 @@ import {
         dataDir,
         runId: newId(),
         privateCwd,
+        workingDir: ctx.reviewRoot,
         prompt,
         model: cfg.model ?? null,
         thinkingLevel: cfg.thinkingLevel ?? null,
         readOnly: true,
         delivery: true,
+        sandboxMode: ctx.mandate.sandboxMode ?? 'off',
+        extensionPolicy: 'readonly_only',
+        extensionSkipReason: 'delivery_or_mandate',
+        hasProjectCheckout: Boolean(ctx.reviewRoot),
         editServer,
         signal: ctx.signal,
       })

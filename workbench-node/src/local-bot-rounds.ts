@@ -25,7 +25,9 @@ import {
   getDefaultAgentRuntimeRegistry,
   normalizeActiveAgentHost,
   startEditServer,
+  type AgentExtensionPolicy,
   type AgentHostKind,
+  type AgentSandboxMode,
   type DshFileWriteEvent,
   type EditServerHandle,
 } from './contexts/agent-runtime/index.js'
@@ -550,6 +552,60 @@ export class BotRoundsService {
           throw new WorkbenchError('CONFLICT', '项目检出已变化，请在运行设置中核对并采用当前检出。', 409)
         }
 
+        // FR-01.2 & Q10: Solo inherits conversation sandboxMode; Channel takes stricter of channel vs taking-over assistant.
+        const convSandboxMode: AgentSandboxMode = conv.sandboxMode === 'required' ? 'required' : 'off'
+        const sandboxMode: AgentSandboxMode = convSandboxMode === 'required' || (channel && options.defaultSandbox)
+          ? 'required' : 'off'
+        const sandboxTriggerSource: 'none' | 'session' | 'channel' | 'assistant' = sandboxMode === 'off'
+          ? 'none'
+          : channel
+            ? (convSandboxMode === 'required' ? 'channel' : 'assistant')
+            : 'session'
+
+        // FR-01.3, FR-02, Q6 & Q9: Compute extension policy & workingDir from final dynamically resolved effective permission.
+        const hasValidCheckout = Boolean(checkoutSnapshot && checkoutRoot && !folderScope?.reason && folderScope?.mode !== 'blocked')
+        let extensionPolicy: AgentExtensionPolicy = 'readonly_only'
+        let extensionSkipReason: string | null = null
+        let workingDir: string | null = null
+        if (sandboxMode === 'required') {
+          extensionPolicy = 'none'
+          extensionSkipReason = 'sandbox_mode'
+          workingDir = null
+        } else if (!checkoutSnapshot) {
+          extensionPolicy = 'readonly_only'
+          extensionSkipReason = 'standalone'
+          workingDir = null
+        } else if (folderScope?.mode === 'blocked' || folderScope?.reason) {
+          extensionPolicy = 'readonly_only'
+          extensionSkipReason = 'folder_blocked'
+          workingDir = null
+        } else if (fromQueuedNote) {
+          extensionPolicy = 'readonly_only'
+          extensionSkipReason = 'queued_note_readonly'
+          workingDir = checkoutRoot
+        } else if (accessMode === 'readOnly') {
+          extensionPolicy = 'readonly_only'
+          extensionSkipReason = conv.permission === 'fullAccess' && options.permission !== 'fullAccess'
+            ? 'assistant_ceiling'
+            : 'read_only'
+          workingDir = checkoutRoot
+        } else if (accessMode === 'requestEdit') {
+          extensionPolicy = 'readonly_only'
+          extensionSkipReason = conv.permission === 'fullAccess' && options.permission !== 'fullAccess'
+            ? 'assistant_ceiling'
+            : 'request_edit'
+          workingDir = checkoutRoot
+        } else if (folderScope?.mode === 'selected') {
+          // Q9: Explicit restricted directory rules skip potential write extensions even under fullAccess.
+          extensionPolicy = 'readonly_only'
+          extensionSkipReason = 'restricted_directory'
+          workingDir = checkoutRoot
+        } else {
+          extensionPolicy = 'full'
+          extensionSkipReason = null
+          workingDir = checkoutRoot
+        }
+
         const registry = getDefaultAgentRuntimeRegistry()
         const probe = await registry.probe(host, {
           dataDir: this.store.directory,
@@ -557,6 +613,13 @@ export class BotRoundsService {
         })
         if (!probe.status.available) {
           throw new WorkbenchError('NOT_READY', probe.status.message || `${registry.displayName(host)} 宿主当前不可用。`, 503)
+        }
+        if (sandboxMode === 'required' && !registry.isIsolatedReady(host, probe, { sandboxMode: 'required' })) {
+          throw new WorkbenchError(
+            'NOT_READY',
+            probe.status.sandboxMessage || '当前宿主平台不支持特别指定的 OS 安全沙箱隔离。',
+            503,
+          )
         }
         const actualModel = probe.status.model
 
@@ -1050,6 +1113,12 @@ export class BotRoundsService {
             checkoutRoot,
             folderScope,
             accessMode,
+            sandboxMode,
+            sandboxTriggerSource,
+            extensionPolicy,
+            extensionSkipReason,
+            workingDir,
+            hasValidCheckout,
             model: actualModel,
             thinkingLevel,
             dshSessionsDir,
@@ -1110,6 +1179,12 @@ export class BotRoundsService {
     checkoutRoot: string | null
     folderScope: BotFolderScope | null
     accessMode: BotPermission
+    sandboxMode: AgentSandboxMode
+    sandboxTriggerSource: 'none' | 'session' | 'channel' | 'assistant'
+    extensionPolicy: AgentExtensionPolicy
+    extensionSkipReason: string | null
+    workingDir: string | null
+    hasValidCheckout: boolean
     model: { provider: string, id: string } | null
     thinkingLevel: string | null
     dshSessionsDir: string
@@ -1603,6 +1678,7 @@ export class BotRoundsService {
         dataDir: this.store.directory,
         runId: jobId,
         privateCwd,
+        workingDir: params.workingDir,
         sessionsDir,
         sessionId: params.priorDshSessionId,
         sessionFile: params.priorPiSessionFile,
@@ -1610,6 +1686,10 @@ export class BotRoundsService {
         model: params.model,
         thinkingLevel: params.thinkingLevel,
         readOnly: params.accessMode === 'readOnly',
+        sandboxMode: params.sandboxMode,
+        extensionPolicy: params.extensionPolicy,
+        extensionSkipReason: params.extensionSkipReason,
+        hasProjectCheckout: params.hasValidCheckout,
         editServer,
         signal: controller.signal,
         onConfiguration: (cfg) => {
@@ -1625,6 +1705,9 @@ export class BotRoundsService {
                   version: cfg.version,
                   thinkingLevel: cfg.thinkingLevel,
                   readOnly: cfg.readOnly,
+                  sandboxMode: params.sandboxMode,
+                  sandboxTriggerSource: params.sandboxTriggerSource,
+                  extensionPolicy: params.extensionPolicy,
                 },
                 createdAt: new Date().toISOString(),
               },

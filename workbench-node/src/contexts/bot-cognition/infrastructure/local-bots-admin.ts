@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { botAvatarColors, botAvatarShapes, chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../protocol/bot-avatar.js'
 import { BOT_QUEUED_NOTE_KIND } from './bot-queued-notes.js'
+import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
 import { pinProjectCheckout } from '../../execution-sandbox/index.js'
 import {
   assertNoMemorySecrets,
@@ -136,6 +137,11 @@ const optionsChangeSchema = z.discriminatedUnion('action', [
     projectId: identifier.nullable(),
   }).strict(),
   z.object({
+    action: z.literal('sandbox'),
+    revision: z.int().nonnegative(),
+    enabled: z.boolean(),
+  }).strict(),
+  z.object({
     action: z.literal('folders'),
     revision: z.int().nonnegative(),
     projectId: identifier,
@@ -170,6 +176,7 @@ export interface StoredOptions {
   memories: Array<Record<string, unknown>>
   permission: BotPermission
   projectBinding: { enabled: boolean; projectId: string | null }
+  defaultSandbox: boolean
   includeGlobalSkills: boolean
   skills: Record<string, { fingerprint: string, enabled: boolean }>
   folders: Record<string, { mode: 'default' | 'selected' | 'blocked', directories: Record<string, unknown>, review: boolean }>
@@ -209,6 +216,7 @@ function defaultOptions(): StoredOptions {
     memories: [],
     permission: 'requestEdit',
     projectBinding: { enabled: true, projectId: null },
+    defaultSandbox: false,
     includeGlobalSkills: false,
     skills: {},
     folders: {},
@@ -225,6 +233,7 @@ function parseOptions(raw: ModelRow | null): StoredOptions {
     memories: Array.isArray(raw.memories) ? (raw.memories as Array<Record<string, unknown>>) : [],
     permission: z.enum(botPermissions).safeParse(raw.permission).data ?? 'requestEdit',
     projectBinding: binding.data ?? defaultOptions().projectBinding,
+    defaultSandbox: raw.defaultSandbox === true,
     includeGlobalSkills: raw.includeGlobalSkills === true,
     skills:
       raw.skills && typeof raw.skills === 'object' && !Array.isArray(raw.skills)
@@ -1249,6 +1258,7 @@ export class LocalBotsAdmin {
           const settings = (assistant.settings ?? {}) as Record<string, unknown>
           const conv = freshConversation(ownerId, '新会话', settings.runtime)
           const options = parseOptions(this.store.extensionById(BOT_OPTIONS_KIND, ownerId))
+          conv.sandboxMode = options.defaultSandbox ? 'required' : 'off'
           const binding = options.projectBinding
           if (binding.enabled && binding.projectId) {
             const projectId = binding.projectId
@@ -1396,6 +1406,7 @@ export class LocalBotsAdmin {
           projectId: identifier.nullable(),
           checkout: z.string().nullable(),
           permission: z.enum(botPermissions).nullable(),
+          sandboxMode: z.enum(['off', 'required']).optional(),
           runtime: botRuntimeSchema.optional(),
         }).strict().parse(body)
         const readCurrent = () => {
@@ -1410,6 +1421,30 @@ export class LocalBotsAdmin {
         const rounds = this.assertCheckoutChange(conv, catalog, change.id, change.projectId)
         if (change.runtime && (rounds.length || conv.runtime == null)) {
           throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
+        }
+        const currentSandboxMode = conv.sandboxMode === 'required' ? 'required' : 'off'
+        const sandboxChanged = change.sandboxMode !== undefined && change.sandboxMode !== currentSandboxMode
+        if (sandboxChanged) {
+          const hasQueuedOrPaused = this.store.extensionRows(BOT_QUEUED_NOTE_KIND).some(
+            note => note.conversationId === change.id && (note.status === 'queued' || note.status === 'paused'),
+          )
+          if (hasQueuedOrPaused) {
+            throw new WorkbenchError('CONFLICT', '存在排队中或暂停待核对的队列项，暂不能修改安全沙箱设置。', 409)
+          }
+          if (change.sandboxMode === 'required') {
+            const targetRuntime = (change.runtime ?? conv.runtime ?? {}) as ModelRow
+            const targetHost = typeof targetRuntime.host === 'string' && targetRuntime.host.trim()
+              ? targetRuntime.host.trim()
+              : getDefaultAgentRuntimeRegistry().resolveDefaultHost()
+            const probed = await getDefaultAgentRuntimeRegistry().probe(targetHost, { dataDir: this.store.directory })
+            if (!probed.status.sandboxReady) {
+              throw new WorkbenchError(
+                'NOT_READY',
+                probed.status.sandboxMessage || '当前宿主平台不支持特别指定的 OS 安全沙箱隔离。',
+                503,
+              )
+            }
+          }
         }
         const checkout = change.projectId ? await this.checkout(change.projectId) : null
         if ((checkout?.identity ?? null) !== change.checkout) {
@@ -1431,6 +1466,7 @@ export class LocalBotsAdmin {
         }
         this.store.saveExtension(BOT_CONVERSATION_KIND, change.id, {
           ...latest, checkout, unavailableProject: null, permission: change.permission,
+          sandboxMode: change.sandboxMode ?? (latest.sandboxMode === 'required' ? 'required' : 'off'),
           runtime: change.runtime ?? latest.runtime, grant: null, version: change.version + 1,
         })
         return this.bots.conversation(change.id)
@@ -2002,6 +2038,15 @@ export class LocalBotsAdmin {
             extraRecords.push(...this.onManualConfigSnapshot('assistant', id, bot, structuredClone(options), '修改新会话的默认项目'))
           }
           options.projectBinding = { enabled: change.enabled, projectId: change.projectId }
+        }
+        break
+      }
+      case 'sandbox': {
+        if (options.defaultSandbox !== change.enabled) {
+          if (this.onManualConfigSnapshot) {
+            extraRecords.push(...this.onManualConfigSnapshot('assistant', id, bot, structuredClone(options), '修改默认安全沙箱隔离策略'))
+          }
+          options.defaultSandbox = change.enabled
         }
         break
       }

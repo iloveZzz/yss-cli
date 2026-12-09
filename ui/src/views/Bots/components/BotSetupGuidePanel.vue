@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, shallowRef } from 'vue'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
+import { useWorkbench } from '@/hooks/useWorkbench'
 import { ArrowLeft, ArrowUp, PlusCircle, RotateCcw, Sparkles, Square, Trash2 } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { errorMessage } from '@/services/workbench'
+import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
+import { classifyPiNotReady } from '@/services/workbench-pi'
+import PiInstallWizardDialog from '@/views/Settings/components/PiInstallWizardDialog.vue'
 import {
   getSetupGuide,
   resetSetupGuide,
@@ -36,6 +39,18 @@ const isRunning = computed(() =>
   view.value?.session.status === 'running' || view.value?.session.status === 'waitingInput',
 )
 const anyHostReady = computed(() => Boolean(view.value?.anyHostReady))
+const { sourceState } = useWorkbench()
+const isStalled = computed(() =>
+  (sourceState.value as { runtimeHealth?: { status?: string } } | undefined)?.runtimeHealth?.status === 'stalled'
+)
+const canManagePi = computed(() => !dshWorkbenchView.value && !isStalled.value)
+const canRefresh = computed(() => !dshReadOnlyView.value && !isStalled.value)
+const wizardOpen = shallowRef(false)
+const piNotReadyKind = computed(() => {
+  const piStatus = view.value?.hostAvailability.pi
+  if (!piStatus || piStatus.available) return 'ready'
+  return classifyPiNotReady({ available: false, message: piStatus.message })
+})
 
 async function load(syncDraft = false) {
   loading.value = !view.value
@@ -191,10 +206,37 @@ function handleFillDraft(text: string) {
 
         <Alert v-if="view && !anyHostReady" role="status">
           <AlertTitle>本机暂未就绪可用模型宿主</AlertTitle>
-          <AlertDescription>
-            请先完成 Pi 或 DeepSeek Harness 登录配置后再发送新的搭建需求；本引导会话内已生成的「待确认」配置提案卡仍可离线查看、微调与应用。
+          <AlertDescription class="space-y-2">
+            <p v-if="piNotReadyKind === 'missing_or_incompatible'">
+              {{ view.hostAvailability.pi.message || '尚未安装兼容版本的 Pi（需 1.8.x）。' }}
+              <template v-if="!canManagePi">请在本机桌面或本机浏览器工作台安装 / 升级 Pi（或待服务恢复后操作）。</template>
+            </p>
+            <p v-else>
+              请先完成 Pi（终端执行 <code>pi</code> 与 <code>/login</code>）或 DeepSeek Harness 登录配置后再发送新的搭建需求；本引导会话内已生成的「待确认」配置提案卡仍可离线查看、微调与应用。
+            </p>
+            <div class="flex flex-wrap items-center gap-2">
+              <Button
+                v-if="piNotReadyKind === 'missing_or_incompatible' && canManagePi"
+                type="button"
+                size="sm"
+                @click="wizardOpen = true"
+              >
+                安装 / 升级 Pi
+              </Button>
+              <Button
+                v-if="canRefresh"
+                type="button"
+                size="sm"
+                variant="outline"
+                :disabled="loading"
+                @click="load(false)"
+              >
+                {{ piNotReadyKind === 'credentials' ? '重新核对凭证' : '重新检测' }}
+              </Button>
+            </div>
           </AlertDescription>
         </Alert>
+        <PiInstallWizardDialog v-model:open="wizardOpen" @completed="load(false)" />
 
         <div v-if="view && !view.rounds.length && !view.proposals.length" class="rounded-lg border border-dashed border-border p-5 text-center text-xs text-muted-foreground">
           <p class="text-sm font-medium text-foreground">用自然语言描述你想搭建的助手、协作频道或分组</p>

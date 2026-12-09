@@ -36,9 +36,12 @@ import { BotTeamBridgeService } from '../bot-team-bridge.js'
 import { BotWatcherService } from '../contexts/bot-cognition/index.js'
 import {
   AgentRuntimeRegistry,
+  isPiAgentHost,
+  PiRuntimeManager,
   setDefaultAgentRuntimeRegistry,
   type AgentRuntimeRegistryOptions,
 } from '../contexts/agent-runtime/index.js'
+import { recordedJob, terminalJobStatus } from '../kernel/storage/history.js'
 import { WorkbenchViews } from '../contexts/spec-governance/index.js'
 import { EngineeringService } from '../engineering.js'
 import { ForgeReads } from '../contexts/team-forge/index.js'
@@ -600,6 +603,42 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
   bus.onAny(() => { overview.invalidate() })
   const runActivity = new LocalRunActivities(workbench)
   const views = new WorkbenchViews()
+  const piManager = new PiRuntimeManager({
+    dataDir: store.directory,
+    hasBlockingPiBotJobs: () => {
+      let count = 0
+      for (const row of store.extensionRows('job')) {
+        const job = recordedJob(row)
+        const status = String(job.status ?? '')
+        if (terminalJobStatus(status)) continue
+        const sel = job.agentSelection && typeof job.agentSelection === 'object'
+          ? (job.agentSelection as Record<string, unknown>)
+          : null
+        if (isPiAgentHost(job.agentHost) || isPiAgentHost(sel?.host)) {
+          count += 1
+        }
+      }
+      for (const row of store.extensionRows('botDelivery')) {
+        if (row.pendingRequest != null) count += 1
+      }
+      for (const row of store.extensionRows('botQueuedNote')) {
+        if (row.status === 'queued' || row.status === 'dispatching') count += 1
+      }
+      for (const row of store.extensionRows('botMandate')) {
+        if (row.status === 'running' || row.status === 'pausing') count += 1
+      }
+      return {
+        blocked: count > 0,
+        count,
+        reason: count > 0
+          ? `当前存在 ${count} 项运行中、待答复、排队中或待核对的 Pi 相关作业，请待作业结束后再执行此操作。`
+          : null,
+      }
+    },
+    onJobChanged: (job) => {
+      bus.emit('job', { jobId: job.id, aggregateId: job.id })
+    },
+  })
 
   return {
     dataDir: store.directory,
@@ -625,6 +664,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     capabilities,
     repositories,
     agentRuntimes,
+    piManager,
     health,
     bots,
     botsAdmin,

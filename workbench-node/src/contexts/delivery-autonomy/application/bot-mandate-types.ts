@@ -139,6 +139,8 @@ export interface StoredMandate {
   cleanHandoffSummary?: string | null
   /** Tracked repo facts security state at issuance/sub-turn start for Category B transition checks. */
   repoFactsSecurityState?: 'clean' | 'blocked_or_removed'
+  /** FR-01.2: Immutable sandbox mode locked at Mandate issuance (defaults to implement assistant setting). */
+  sandboxMode?: 'off' | 'required'
   issuedBy: string
   issuedAt: string
   // Mutable lifecycle tracking
@@ -321,6 +323,7 @@ const issueMandateShape = {
   autoReview: z.object(autoReviewShape).default({ enabled: false, materials: [] }),
   triageSource: z.object(triageSourceShape).nullable().optional(),
   upstreamFreezeSummaries: z.array(z.object(upstreamFreezeSummaryShape)).max(16).optional(),
+  sandboxMode: z.enum(['off', 'required']).optional(),
 }
 
 export const issueMandateSchema = z.object(issueMandateShape)

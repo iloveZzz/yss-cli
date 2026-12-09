@@ -634,6 +634,8 @@ export class BotMandateService {
       writePaths,
       true,
     )
+    const implementOpts = parseBotAssistantOptions(this.store.extensionById('botAssistantOptions', scope.implement.assistantId))
+    const lockedSandboxMode: 'off' | 'required' = parsed.sandboxMode ?? (implementOpts.defaultSandbox ? 'required' : 'off')
     if (this.requireDshProbeOnIssue) {
       const registry = getDefaultAgentRuntimeRegistry()
       const host = implementInspected.runtimeHost
@@ -641,7 +643,7 @@ export class BotMandateService {
         dataDir: this.store.directory,
         selectedModel: scope.implement.model,
       })
-      if (!probe.status.available || !registry.isIsolatedReady(host, probe) || !probe.runtimeIdentity) {
+      if (!probe.status.available || !registry.isIsolatedReady(host, probe, { sandboxMode: lockedSandboxMode }) || !probe.runtimeIdentity) {
         throw new WorkbenchError(
           'NOT_READY',
           probe.status.message || probe.status.sandboxMessage || registry.unavailableMessage(host),
@@ -719,6 +721,7 @@ export class BotMandateService {
       lockedSkills,
       ...(parsed.upstreamFreezeSummaries?.length ? { upstreamFreezeSummaries: parsed.upstreamFreezeSummaries } : {}),
       repoFactsSecurityState: initialRepoFacts.securityState,
+      sandboxMode: lockedSandboxMode,
       issuedBy: currentOperator(),
       issuedAt: now,
       frozenId: null,

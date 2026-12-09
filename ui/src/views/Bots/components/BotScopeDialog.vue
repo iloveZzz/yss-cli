@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { ChevronDown, FolderOpen, GitBranch, Info, Settings2, ShieldCheck } from '@lucide/vue'
+import { Alert } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Label } from '@/components/ui/label'
@@ -13,6 +16,12 @@ import {
   type BotPermission, type BotRuntime, type Channel,
 } from '@/services/workbench-bots'
 import { agentHostLabels } from '@/services/workbench-platform'
+import {
+  previewPiTurnExtensions,
+  type PiExtensionPolicy,
+  type PiSandboxMode,
+  type TurnExtensionPlanPreview,
+} from '@/services/workbench-pi'
 import AssistantPreferences, { type PreferenceDraft } from './AssistantPreferences.vue'
 import BotRuntimeFields from './BotRuntimeFields.vue'
 
@@ -34,12 +43,16 @@ const props = defineProps<{
   effectiveConfiguration?: BotConfiguration
   configurationBusy: boolean
   configurationError: string
+  sandboxLocked?: boolean
+  sandboxReady?: boolean
+  sandboxMessage?: string | null
 }>()
 
 const open = defineModel<boolean>('open', { required: true })
 const scopeProject = defineModel<string>('scopeProject', { required: true })
 const scopeRuntime = defineModel<BotRuntime | undefined>('scopeRuntime', { required: true })
 const permission = defineModel<BotPermission | null>('permission', { required: true })
+const sandboxMode = defineModel<PiSandboxMode>('sandboxMode', { default: 'off' })
 type AssistantSetting = 'projectBinding' | 'permission'
 const emit = defineEmits<{ saveScope: []; recheck: []; returnFocus: [event: Event]; assistantSettingChanged: [section: AssistantSetting] }>()
 const fieldId = useId()
@@ -65,8 +78,53 @@ const checkoutReady = computed(() => Boolean(scopeProject.value && props.stagedS
   props.stagedScope.projectId === scopeProject.value && !props.checkBusy))
 const configurationReady = computed(() => !props.configurationBusy && !props.configurationError && Boolean(ceiling.value))
 const standalone = computed(() => !props.channelOwner && !scopeProject.value)
-const canAdoptScope = computed(() => standalone.value || (
-  checkoutReady.value && !stagedPermissionUnavailable.value && (!props.recipient || configurationReady.value)))
+const activeHost = computed(() =>
+  stagedRuntimeChanged.value && scopeRuntime.value
+    ? scopeRuntime.value.host
+    : (props.conv?.runtime?.host ?? props.recipient?.settings.runtime.host ?? 'pi')
+)
+const isPiHost = computed(() => activeHost.value === 'pi')
+const assistantDefaultSandbox = computed(() => Boolean(props.effectiveConfiguration?.options.defaultSandbox))
+const effectiveSandboxMode = computed<PiSandboxMode>(() => {
+  if (props.channelOwner) {
+    return sandboxMode.value === 'required' || assistantDefaultSandbox.value ? 'required' : 'off'
+  }
+  return sandboxMode.value
+})
+const sandboxTriggeredByAssistant = computed(() =>
+  Boolean(props.channelOwner && sandboxMode.value !== 'required' && assistantDefaultSandbox.value)
+)
+const sandboxUnavailableBlock = computed(() =>
+  isPiHost.value && effectiveSandboxMode.value === 'required' && props.sandboxReady === false
+)
+const canAdoptScope = computed(() => !sandboxUnavailableBlock.value && (standalone.value || (
+  checkoutReady.value && !stagedPermissionUnavailable.value && (!props.recipient || configurationReady.value))))
+
+const previewPlan = shallowRef<TurnExtensionPlanPreview | null>(null)
+const previewLoading = shallowRef(false)
+const previewError = shallowRef('')
+
+const previewPolicyInfo = computed<{ policy: PiExtensionPolicy; skipReason: string | null }>(() => {
+  if (effectiveSandboxMode.value === 'required') {
+    return { policy: 'none', skipReason: 'sandbox_required' }
+  }
+  if (standalone.value) {
+    return { policy: 'readonly_only', skipReason: 'standalone' }
+  }
+  if (blockedReason.value) {
+    return { policy: 'readonly_only', skipReason: 'folder_blocked' }
+  }
+  if (permissionMode.value === 'fullAccess') {
+    if (props.effectiveConfiguration?.scope.mode === 'selected') {
+      return { policy: 'readonly_only', skipReason: 'restricted_directory' }
+    }
+    return { policy: 'full', skipReason: null }
+  }
+  if (permissionMode.value === 'readOnly') {
+    return { policy: 'readonly_only', skipReason: 'read_only' }
+  }
+  return { policy: 'readonly_only', skipReason: 'request_edit' }
+})
 const assistantSetting = shallowRef<{ assistant: Assistant; section: AssistantSetting }>()
 const assistantDraft = ref<PreferenceDraft>({})
 const savingAssistant = shallowRef(false)
@@ -92,8 +150,36 @@ watch(open, shown => {
     scrollHeight.value = undefined
     assistantSetting.value = undefined
     savedAssistantSetting.value = undefined
+    previewPlan.value = null
+    previewError.value = ''
   }
 })
+
+watch(
+  [open, detailsOpen, isPiHost, effectiveSandboxMode, previewPolicyInfo, standalone],
+  ([isOpen, isDetails, isPi, mode, policyInfo, isStandalone], _, cleanup) => {
+    if (!isOpen || !isDetails || !isPi) return
+    const controller = new AbortController()
+    cleanup(() => controller.abort())
+    previewLoading.value = true
+    previewError.value = ''
+    void previewPiTurnExtensions(
+      {
+        sandboxMode: mode,
+        extensionPolicy: policyInfo.policy,
+        extensionSkipReason: policyInfo.skipReason,
+        hasProjectCheckout: !isStandalone && !blockedReason.value,
+      },
+      controller.signal,
+    ).then((plan) => {
+      if (!controller.signal.aborted) previewPlan.value = plan
+    }).catch(() => {
+      if (!controller.signal.aborted) previewError.value = '暂无法预览共享扩展列表。'
+    }).finally(() => {
+      if (!controller.signal.aborted) previewLoading.value = false
+    })
+  },
+)
 
 async function showAssistantSetting(section?: AssistantSetting) {
   if (section && !props.recipient) return
@@ -257,6 +343,79 @@ function handleEscape(event: Event) {
                 <BotRuntimeFields v-if="scopeRuntime && !hasRounds" :model-value="scopeRuntime"
                   host-label="本会话宿主" model-label="本会话模型" :disabled="locked"
                   @update:model-value="scopeRuntime = $event" />
+                <div v-if="isPiHost" class="rounded-md border border-border p-3 space-y-2.5 text-xs">
+                  <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <span class="font-medium text-foreground">运行模式与安全沙箱</span>
+                    <Badge :variant="effectiveSandboxMode === 'required' ? 'secondary' : 'outline'">
+                      {{ effectiveSandboxMode === 'required' ? '已启用安全沙箱隔离（全部扩展已关闭）' : '直跑模式 · 工作台逻辑权限受控' }}
+                    </Badge>
+                  </div>
+                  <p v-if="sandboxTriggeredByAssistant" class="text-muted-foreground">
+                    当前频道由接手助手「{{ recipient?.settings.name }}」的默认安全沙箱策略触发隔离运行。
+                  </p>
+                  <div class="flex items-start gap-2">
+                    <Checkbox
+                      :id="fieldId + '-sandbox'"
+                      :model-value="sandboxMode === 'required'"
+                      :disabled="locked || Boolean(sandboxLocked)"
+                      @update:model-value="sandboxMode = $event === true ? 'required' : 'off'"
+                    />
+                    <Label :for="fieldId + '-sandbox'" class="cursor-pointer font-normal leading-snug">
+                      特别指定：启用安全沙箱隔离
+                    </Label>
+                  </div>
+                  <p v-if="sandboxLocked" class="text-muted-foreground">
+                    当前会话存在运行中、待答复、排队中或结果待核对轮次，已锁定安全沙箱开关，请待收敛后再调整。
+                  </p>
+                  <Alert v-else-if="sandboxUnavailableBlock" variant="destructive" role="alert">
+                    {{ sandboxMessage || '当前宿主平台不支持 OS 安全沙箱，无法采用此设置。' }}
+                  </Alert>
+                  <p v-else-if="effectiveSandboxMode === 'required'" class="text-muted-foreground">
+                    开启后本会话将在 OS 安全沙箱中运行，全部扩展与外部 MCP 将停用，文件操作仅经工作台受控工具。
+                  </p>
+
+                  <Alert
+                    v-if="effectiveSandboxMode === 'off' && previewPlan?.hasWriteCapableLoaded"
+                    variant="destructive"
+                    role="status"
+                  >
+                    直跑模式下已放行的写盘扩展与本机账号拥有同等权限，不受 OS 跨仓硬隔离约束；如需强隔离请开启上方「安全沙箱隔离」或在设置中跳过对应扩展。
+                  </Alert>
+
+                  <Collapsible>
+                    <CollapsibleTrigger type="button" class="underline underline-offset-4 cursor-pointer text-muted-foreground hover:text-foreground">
+                      <template v-if="previewLoading">正在核对拟加载与将跳过扩展…</template>
+                      <template v-else-if="previewPlan">
+                        查看扩展明细（拟加载 {{ previewPlan.loaded.length }} · 将跳过 {{ previewPlan.skipped.length }}）
+                      </template>
+                      <template v-else>查看扩展明细</template>
+                    </CollapsibleTrigger>
+                    <CollapsibleContent class="pt-2 space-y-2">
+                      <p v-if="previewError" class="text-muted-foreground">{{ previewError }}</p>
+                      <div v-else-if="previewPlan" class="grid gap-2 sm:grid-cols-2">
+                        <div class="space-y-1">
+                          <div class="font-medium text-foreground">本轮拟加载扩展（{{ previewPlan.loaded.length }}）</div>
+                          <p v-if="!previewPlan.loaded.length" class="text-muted-foreground">无</p>
+                          <ul v-else class="space-y-1">
+                            <li v-for="item in previewPlan.loaded" :key="item.id" class="font-mono text-[11px]">
+                              {{ item.id }}
+                            </li>
+                          </ul>
+                        </div>
+                        <div class="space-y-1">
+                          <div class="font-medium text-foreground">本轮将跳过扩展（{{ previewPlan.skipped.length }}）</div>
+                          <p v-if="!previewPlan.skipped.length" class="text-muted-foreground">无</p>
+                          <ul v-else class="space-y-1">
+                            <li v-for="item in previewPlan.skipped" :key="item.id" class="text-[11px]">
+                              <span class="font-mono">{{ item.id }}</span>
+                              <span v-if="item.reason" class="text-muted-foreground"> · {{ item.reason }}</span>
+                            </li>
+                          </ul>
+                        </div>
+                      </div>
+                    </CollapsibleContent>
+                  </Collapsible>
+                </div>
                 <dl class="bot-run-facts">
                   <template v-if="stagedScope">
                     <dt>项目路径</dt><dd>{{ stagedScope.path }}</dd>

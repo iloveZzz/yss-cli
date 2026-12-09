@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
+import { useWorkbench } from '@/hooks/useWorkbench'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { computed, nextTick, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
@@ -16,7 +17,8 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
-import { ApiError, dshReadOnlyView, errorMessage, expired } from '@/services/workbench'
+import { ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage, expired } from '@/services/workbench'
+import { classifyPiNotReady, type PiSandboxMode } from '@/services/workbench-pi'
 import { agentHostLabels } from '@/services/workbench-platform'
 import {
   assistantLabel, botPermissionLabels, limitBotPermission, chooseBotAvatar, isBotAvatar, defaultBotHost,
@@ -51,6 +53,7 @@ import BotWorkspaceIcon from '@/components/BotWorkspaceIcon.vue'
 import BotRoundCard from './components/BotRoundCard.vue'
 import BotComposerInput from './components/BotComposerInput.vue'
 import BotQueuedNotesBar from './components/BotQueuedNotesBar.vue'
+import PiInstallWizardDialog from '@/views/Settings/components/PiInstallWizardDialog.vue'
 import '@/views/PiWorkspace/workspace.css'
 import './workspace.css'
 
@@ -139,6 +142,19 @@ const scopeError = shallowRef('')
 const scopeProject = shallowRef('')
 const scopeRuntime = shallowRef<BotRuntime>()
 const scopePermission = shallowRef<BotPermission | null>(null)
+const scopeSandboxMode = shallowRef<PiSandboxMode>('off')
+const piWizardOpen = shallowRef(false)
+const { sourceState } = useWorkbench()
+const isStalled = computed(() =>
+  (sourceState.value as { runtimeHealth?: { status?: string } } | undefined)?.runtimeHealth?.status === 'stalled'
+)
+const canManagePi = computed(() => !dshWorkbenchView.value && !isStalled.value)
+const canRefreshRuntime = computed(() => !dshReadOnlyView.value && !isStalled.value)
+const piNotReadyKind = computed(() =>
+  runtimeHost.value === 'pi' && availability.value?.available === false
+    ? classifyPiNotReady(availability.value)
+    : 'other'
+)
 const scopeConfiguration = shallowRef<BotConfiguration>()
 const scopeConfigBusy = shallowRef(false)
 const scopeAssistantRefreshing = shallowRef(false)
@@ -791,6 +807,7 @@ function showScope(event: MouseEvent) {
   stagedScope.value = current.checkout ?? undefined
   scopeRuntime.value = current.runtime ? { ...current.runtime } : undefined
   scopePermission.value = current.permission ?? null
+  scopeSandboxMode.value = current.sandboxMode === 'required' ? 'required' : 'off'
   scopeVersion.value = current.version
   scopeError.value = ''
   errors[current.id] = ''
@@ -856,6 +873,7 @@ async function saveScope() {
     projectId,
     checkout: checkoutIdentity,
     permission: projectId ? scopePermission.value : null,
+    sandboxMode: scopeSandboxMode.value,
     ...(draftRuntime && !view.value?.rounds.length && JSON.stringify(original.runtime) !== JSON.stringify(draftRuntime)
       ? { runtime: draftRuntime } : {}),
   })
@@ -1210,10 +1228,36 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <Button size="sm" variant="outline" :disabled="inFlight.has(selected)" @click="state.verifyStop()">核对停止状态</Button>
           </p>
           <p v-if="active?.status === 'waitingInput'" class="muted mb-1 text-xs">本轮正在等待答复。可在原问题卡提交，底部可准备下一轮。</p>
-          <p v-else-if="availability?.available === false || readinessError" class="bot-notice" role="status">
-            {{ availability?.message || readinessError || runtimeLabel + ' 尚未就绪' }}
-            <Button size="sm" variant="ghost" @click="refreshRuntime++">重新检测</Button>
-          </p>
+          <div v-else-if="availability?.available === false || readinessError" class="bot-notice space-y-1.5" role="status">
+            <p>
+              {{ availability?.message || readinessError || runtimeLabel + ' 尚未就绪' }}
+            </p>
+            <p v-if="piNotReadyKind === 'missing_or_incompatible' && !canManagePi" class="text-xs text-muted-foreground">
+              请在本机桌面或本机浏览器工作台安装 / 升级 Pi（或待服务恢复后操作）。
+            </p>
+            <p v-else-if="piNotReadyKind === 'credentials'" class="text-xs text-muted-foreground">
+              请在本机终端运行 <code>pi</code> 并执行 <code>/login</code> 完成登录，然后点击「重新核对凭证」。
+            </p>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Button
+                v-if="piNotReadyKind === 'missing_or_incompatible' && canManagePi"
+                size="sm"
+                type="button"
+                @click="piWizardOpen = true"
+              >
+                安装 / 升级 Pi
+              </Button>
+              <Button
+                v-if="canRefreshRuntime"
+                size="sm"
+                variant="ghost"
+                type="button"
+                @click="refreshRuntime++"
+              >
+                {{ piNotReadyKind === 'credentials' ? '重新核对凭证' : '重新检测' }}
+              </Button>
+            </div>
+          </div>
           <p v-if="channelOwner && !recipient" class="bot-notice" role="status">请重新选择点名助手。原草稿已保留。</p>
           <div v-if="needsProject && !isInvalidatedSession && !dshReadOnlyView" class="bot-notice" role="status">
             <span v-if="view.rounds.length">当前会话没有可用项目。请新建会话并绑定项目后发送。原历史和草稿已保留。</span>
@@ -1288,7 +1332,13 @@ const pageActionsInToolbar = useDshPageActions(() => {
               </div>
             </InputGroupAddon>
           </InputGroup>
-          <p class="bot-composer-runtime muted">{{ availability ? runtimeLabel + ' · ACP · ' + runtimeModelLabel : '正在核对 ' + runtimeLabel }}</p>
+          <p class="bot-composer-runtime muted">
+            {{
+              availability
+                ? runtimeLabel + ' · ' + (runtimeHost === 'dsh' ? 'ACP' : (conv.sandboxMode === 'required' ? '安全沙箱' : '直跑')) + ' · ' + runtimeModelLabel
+                : '正在核对 ' + runtimeLabel
+            }}
+          </p>
         </div>
       </template>
     </section>
@@ -1462,6 +1512,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     v-model:scope-project="scopeProject"
     v-model:scope-runtime="scopeRuntime"
     v-model:permission="scopePermission"
+    v-model:sandbox-mode="scopeSandboxMode"
     :conv="conv"
     :has-rounds="Boolean(view?.rounds.length)"
     :projects="catalog?.projects ?? []"
@@ -1478,10 +1529,17 @@ const pageActionsInToolbar = useDshPageActions(() => {
     :effective-configuration="scopeConfiguration"
     :configuration-busy="scopeConfigBusy || scopeAssistantRefreshing"
     :configuration-error="scopeConfigError"
+    :sandbox-locked="Boolean(active || hasReceipt || (conv && state.stopRequests[conv.id]))"
+    :sandbox-ready="availability?.sandboxReady ?? true"
+    :sandbox-message="availability?.sandboxMessage ?? null"
     :runtime-reason="availability?.available === false ? (availability.message ?? '宿主暂不可用。') : ''"
     @save-scope="saveScope"
     @assistant-setting-changed="refreshScopeAssistantSetting"
     @recheck="recheckScope"
     @return-focus="closeScopeFocus"
+  />
+  <PiInstallWizardDialog
+    v-model:open="piWizardOpen"
+    @completed="refreshRuntime++; configurationRevision++"
   />
 </template>

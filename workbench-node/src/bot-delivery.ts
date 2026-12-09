@@ -2674,10 +2674,12 @@ export class BotDeliveryService {
           ],
         })
       }
+      const deliverySandboxMode = rawTargetOpts.defaultSandbox ? 'required' as const : 'off' as const
       const res = await registry.runTurn(host, {
         dataDir: this.store.directory,
         runId: jobId,
         privateCwd,
+        workingDir: editRoot,
         sessionsDir,
         sessionId: preparedSession?.sessionId ?? null,
         sessionFile: preparedSession?.sessionFile ?? null,
@@ -2687,6 +2689,10 @@ export class BotDeliveryService {
         thinkingLevel: attempt.thinkingLevel,
         readOnly: !attempt.input.edit,
         delivery: true,
+        sandboxMode: deliverySandboxMode,
+        extensionPolicy: 'readonly_only',
+        extensionSkipReason: 'delivery_or_mandate',
+        hasProjectCheckout: Boolean(editRoot),
         editServer,
         signal,
         onConfiguration,

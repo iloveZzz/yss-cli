@@ -1,5 +1,6 @@
 import type { Request, RequestHandler } from 'express'
 import type { AgentRuntimeRegistry } from '../../adapters/agent-runtime/index.js'
+import type { PiRuntimeManager } from '../../contexts/agent-runtime/index.js'
 import type { AsyncIoHealthProbe, RuntimeHealthSnapshot } from '../../adapters/health/async-io-probe.js'
 import type { BotBaselineMetricsService } from '../../contexts/delivery-autonomy/index.js'
 import type { BotCognitiveReviewService } from '../../contexts/bot-cognition/index.js'
@@ -83,6 +84,7 @@ export interface ServerContext {
   readonly orphanGc: OrphanGcService
   readonly repositories: WorkbenchRepositories
   readonly agentRuntimes: AgentRuntimeRegistry
+  readonly piManager: PiRuntimeManager
   readonly workbench: Workbench
   readonly specReads: SpecReadModel
   readonly wiki: WorkbenchWiki

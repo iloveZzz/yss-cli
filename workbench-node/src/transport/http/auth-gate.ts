@@ -11,7 +11,7 @@ const SECURITY_CSP = [
 ].join('; ')
 
 const OWNER_ONLY_PATH = /^\/(dsh-view\/(grant|take|close|notices|draft-links)|local-view\/(grant|take)|spec-review|dsh-proposal)$/
-const LOCAL_ADMIN_PATH = /^\/(backups|restore-preview|restore|storage\/maintain|jobs\/recovery-required|jobs\/[A-Za-z0-9_.:-]+\/resolve-recovery)$/
+const LOCAL_ADMIN_PATH = /^\/(backups|restore-preview|restore|storage\/maintain|jobs\/recovery-required|jobs\/[A-Za-z0-9_.:-]+\/resolve-recovery|runtime\/pi\/(check-updates|install|update|rollback|source|network|wizard|jobs\/[0-9a-f]{32}\/cancel|extensions\/(preset|install|uninstall|update|builtin|resolve-mcp-conflict|workbench-skip|web-access(?:\/safe-defaults)?)))$/
 
 const DSH_READONLY_EXACT_PATHS = new Set([
   '/snapshot',
@@ -41,6 +41,10 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/bots',
   '/l1-drafts',
   '/coordinator-mandates',
+  '/runtime/pi',
+  '/runtime/pi/extensions/catalog',
+  '/runtime/pi/extensions/preview-turn',
+  '/runtime/pi/jobs',
 ])
 
 const DSH_READONLY_PATTERNS = [
@@ -62,6 +66,7 @@ const DSH_READONLY_PATTERNS = [
   /^\/bots\/deliveries\/[0-9a-f]{32}\/(mandates|triage)$/,
   /^\/bots\/deliveries\/[0-9a-f]{32}\/frozen\/[0-9a-f]{32}$/,
   /^\/progress-pilot\/(local|team)\/[A-Za-z0-9_.:-]+(?:\/(?:history|open|requests\/[0-9a-f]{32}))?$/,
+  /^\/runtime\/pi\/jobs\/[0-9a-f]{32}$/,
 ]
 
 /**
@@ -86,6 +91,7 @@ const STALLED_ALLOWED_CONTROL_PATHS = new Set([
 function isStalledEmergencyStop(method: string, path: string, body: unknown): boolean {
   if (method !== 'POST') return false
   if (/^\/jobs\/[0-9a-f]{32}\/cancel$/.test(path)) return true
+  if (/^\/runtime\/pi\/jobs\/[0-9a-f]{32}\/cancel$/.test(path)) return true
   if (/^\/mandates\/[0-9a-f]{32}\/revoke$/.test(path)) return true
   if (/^\/coordinator-mandates\/[0-9a-f]{32}\/revoke$/.test(path)) return true
   if (/^\/bots\/watchers\/[0-9a-f]{32}\/stop$/.test(path)) return true

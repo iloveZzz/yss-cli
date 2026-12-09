@@ -181,9 +181,13 @@ export interface AgentModelOption extends PiModel {
   custom?: boolean
 }
 
-export const getPiModels = (signal?: AbortSignal, host: AgentHost = 'pi', refresh = false) =>
-  apiRequest<{ models: AgentModelOption[]; message?: string }>(host === 'pi' ? '/api/agent/models'
-    : '/api/agent/models?host=' + host + (refresh ? '&refresh=1' : ''), { signal })
+export const getPiModels = (signal?: AbortSignal, host: AgentHost = 'pi', refresh = false) => {
+  const query = new URLSearchParams()
+  if (host !== 'pi') query.set('host', host)
+  if (refresh) query.set('refresh', '1')
+  const suffix = query.toString()
+  return apiRequest<{ models: AgentModelOption[]; message?: string }>(`/api/agent/models${suffix ? `?${suffix}` : ''}`, { signal })
+}
 
 type RuntimeModel = { selectedModel?: PiModel }
 
@@ -199,8 +203,8 @@ function runtimeQuery({ selectedModel }: RuntimeModel, host: AgentHost, refresh 
   return params ? '?' + params : ''
 }
 
-export const getPiRuntime = (target: RuntimeModel, signal?: AbortSignal) =>
-  apiRequest<PiRuntimeStatus>('/api/agent/runtime' + runtimeQuery(target, 'pi'), { signal })
+export const getPiRuntime = (target: RuntimeModel, signal?: AbortSignal, refresh = false) =>
+  apiRequest<PiRuntimeStatus>('/api/agent/runtime' + runtimeQuery(target, 'pi', refresh), { signal })
 
 export const getDshRuntime = (target: RuntimeModel, signal?: AbortSignal, refresh = false) =>
   apiRequest<DshRuntimeStatus>('/api/agent/runtime' + runtimeQuery(target, 'dsh', refresh), { signal })

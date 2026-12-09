@@ -1,7 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import {
   chmodSync,
-  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -20,26 +19,55 @@ import { DSH_SANDBOX_EXEC_PATH } from '../shared/constants.js'
 import type { EditServerHandle } from '../shared/edit-server.js'
 import { StderrRingBuffer } from '../shared/stderr-ring-buffer.js'
 import { readLocal } from '../../../kernel/paths.js'
-import { cleanPiEnvironment, resolvePiLaunch, type PiLaunch } from './pi-environment.js'
+import { cleanPiEnvironment, clearPiLoginCache, resolvePiLaunch, type PiLaunch, type PiLaunchSource } from './pi-environment.js'
+import { isPiVersionCompatible, piVersionCompatibilityReason } from './pi-catalog.js'
+import {
+  classifyPiToolSource,
+  preparePiRunConfigDir,
+  resolveTurnExtensionPlan,
+} from './pi-extensions-resolver.js'
+import type { AgentExtensionPolicy, AgentSandboxMode, PiRuntimeSourceKind } from '../types.js'
 import { opaqueId, sha256, WorkbenchError } from '../../../protocol.js'
 
 const execFileAsync = promisify(execFile)
 
 const PI_CACHE_TTL_MS = 20_000
 const PI_SETTINGS_LIMIT = 1024 * 1024
-const RPC_BASE_ARGS = [
+const RPC_BASE_ARGS_NO_MCP = [
   '--mode',
   'rpc',
   '--offline',
   '--no-builtin-tools',
   '--no-extensions',
-  '--no-mcp',
   '--no-approve',
   '--no-prompt-templates',
   '--no-context-files',
   '--no-themes',
   '--no-skills',
 ]
+const RPC_BASE_ARGS = [...RPC_BASE_ARGS_NO_MCP, '--no-mcp']
+const WORKBENCH_BRIDGE_TOOLS: ReadonlySet<string> = new Set([
+  'list_files',
+  'read',
+  'edit',
+  'write',
+  'ask_bot_question',
+  'update_plan',
+  'ask_structured_input',
+  'inspect_bot_setup',
+  'propose_bot_setup',
+  'run_verifier',
+  'search_memory_and_history',
+  'read_project_wiki',
+  'read_skill',
+])
+const FIRE_AND_FORGET_UI_METHODS: ReadonlySet<string> = new Set([
+  'notify',
+  'setStatus',
+  'setWidget',
+  'setTitle',
+  'set_editor_text',
+])
 
 export interface PiModelSpec {
   provider: string
@@ -69,6 +97,8 @@ export interface PiRuntimeStatus {
   sandboxReady: boolean
   sandboxMessage: string | null
   version: string | null
+  versionCompatible: boolean
+  source: PiRuntimeSourceKind
   executable: string | null
   nodeExecutable: string | null
   configDir: string | null
@@ -95,12 +125,17 @@ export interface PiPromptOptions {
   dataDir: string
   runId: string
   privateCwd: string
+  workingDir?: string | null
   sessionsDir?: string
   sessionFile?: string | null
   prompt: string
   model?: { provider: string, id: string } | null
   thinkingLevel?: string | null
   readOnly?: boolean
+  sandboxMode?: AgentSandboxMode
+  extensionPolicy?: AgentExtensionPolicy
+  extensionSkipReason?: string | null
+  hasProjectCheckout?: boolean
   editServer?: EditServerHandle
   signal?: AbortSignal
   onConfiguration?: (config: {
@@ -110,6 +145,8 @@ export interface PiPromptOptions {
     version: string
     thinkingLevel: string | null
     readOnly: boolean
+    sandboxMode?: AgentSandboxMode
+    extensionPolicy?: AgentExtensionPolicy
     runtimeIdentity: string
   }) => Promise<void> | void
   onText?: (chunk: string) => void
@@ -288,6 +325,11 @@ interface PiCacheEntry {
 let piCache: PiCacheEntry | null = null
 const piInFlight = new Map<string, Promise<LocalPiProbe>>()
 
+export function clearPiProbeCache(): void {
+  piCache = null
+  clearPiLoginCache()
+}
+
 function statTag(path: string): string {
   try {
     const st = statSync(path)
@@ -345,6 +387,21 @@ async function runFreshPiProbe(dataDir: string, launch: PiLaunch | null, discove
       sandboxReady,
       sandboxMessage,
       launch,
+    )
+  }
+
+  const versionCompatible = isPiVersionCompatible(version)
+  if (!versionCompatible) {
+    return unavailablePiProbe(
+      piVersionCompatibilityReason(version) ?? `Pi 版本 ${version} 不受当前工作台支持。`,
+      'versionIncompatible',
+      hostCommandsSupported,
+      hostCommandsReady,
+      hostCommandsMessage,
+      sandboxReady,
+      sandboxMessage,
+      launch,
+      version,
     )
   }
 
@@ -428,6 +485,8 @@ async function runFreshPiProbe(dataDir: string, launch: PiLaunch | null, discove
         sandboxReady,
         sandboxMessage,
         version,
+        versionCompatible: true,
+        source: launch.source,
         executable,
         nodeExecutable: launch.args.length ? launch.command : null,
         configDir,
@@ -487,6 +546,8 @@ function unavailablePiProbe(
       sandboxReady,
       sandboxMessage,
       version,
+      versionCompatible: isPiVersionCompatible(version),
+      source: (launch?.source ?? 'none') as PiRuntimeSourceKind,
       executable: launch?.executable ?? null,
       nodeExecutable: launch?.args.length ? launch.command : null,
       configDir: launch?.configDir ?? null,
@@ -521,7 +582,7 @@ async function inspectPi(dataDir: string, options: PiProbeOptions = {}): Promise
   let launch: PiLaunch | null = null
   let discoveryError: string | null = null
   try {
-    launch = await resolvePiLaunch([canonicalDir], options.force === true)
+    launch = await resolvePiLaunch([canonicalDir], options.force === true, { dataDir: canonicalDir })
   } catch (cause) {
     discoveryError = cause instanceof WorkbenchError ? cause.message : '无法读取本机 Pi 环境。'
   }
@@ -655,7 +716,7 @@ function toolError(text, code) {
   return { content: [{ type: "text", text }], isError: true, details: { yssErrorCode: code } };
 }
 
-async function callMcp(name, args, signal) {
+async function callMcp(name, args, signal, longRunning = false) {
   const body = JSON.stringify({
     jsonrpc: "2.0",
     id: Date.now(),
@@ -664,7 +725,7 @@ async function callMcp(name, args, signal) {
   });
   try {
     let response;
-    if (name === "ask_bot_question" || name === "ask_structured_input" || name === "edit" || name === "write") {
+    if (longRunning || name === "ask_bot_question" || name === "ask_structured_input" || name === "edit" || name === "write") {
       const { status, reply } = await requestQuestion(body, signal);
       if (status !== 200) return toolError("MCP HTTP " + status, "tool_unavailable");
       response = JSON.parse(reply);
@@ -916,41 +977,37 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       credentials.message ?? 'Pi 凭证未就绪。', 503)
   }
 
+  const sandboxMode: AgentSandboxMode = options.sandboxMode ?? 'off'
+  const extensionPolicy: AgentExtensionPolicy = sandboxMode === 'required'
+    ? 'none'
+    : (options.extensionPolicy ?? 'none')
+  if (sandboxMode === 'required' && (process.platform !== 'darwin' || !existsSync(DSH_SANDBOX_EXEC_PATH))) {
+    throw new WorkbenchError('NOT_READY', '当前宿主平台不支持特别指定的 OS 安全沙箱隔离能力（仅 macOS 支持 Seatbelt）。', 503)
+  }
+
+  const extensionPlan = resolveTurnExtensionPlan({
+    configDir: launch.configDir,
+    dataDir: options.dataDir,
+    sandboxMode,
+    extensionPolicy,
+    extensionSkipReason: options.extensionSkipReason,
+    hasProjectCheckout: options.hasProjectCheckout,
+  })
+
   const runReal = realpathChecked(mkdtempSync(join(tmpdir(), 'yss-pi-run-')))
   chmodSync(runReal, 0o700)
-  const isolatedConfigDir = join(runReal, 'pi-agent')
-  mkdirSync(isolatedConfigDir, { recursive: true, mode: 0o700 })
-  try {
-    for (const entry of readdirSync(launch.configDir, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith('.json')) continue
-      const dest = join(isolatedConfigDir, entry.name)
-      copyFileSync(join(launch.configDir, entry.name), dest)
-      chmodSync(dest, 0o600)
-    }
-  } catch {
-    // Missing or optional config entries fall back cleanly inside isolated directory.
-  }
-  // FR-02.1: Explicitly disable Pi host-side silent auto-compaction inside the isolated run config.
-  try {
-    const settingsPath = join(isolatedConfigDir, 'settings.json')
-    let settingsObj: Record<string, unknown> = {}
-    if (existsSync(settingsPath)) {
-      const parsed = JSON.parse(readLocal(settingsPath, PI_SETTINGS_LIMIT).toString('utf8'))
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        settingsObj = parsed as Record<string, unknown>
-      }
-    }
-    const prevCompaction = settingsObj.compaction && typeof settingsObj.compaction === 'object' && !Array.isArray(settingsObj.compaction)
-      ? (settingsObj.compaction as Record<string, unknown>)
-      : {}
-    settingsObj.compaction = { ...prevCompaction, enabled: false }
-    settingsObj.autoCompaction = false
-    writeFileSync(settingsPath, JSON.stringify(settingsObj, null, 2), { mode: 0o600 })
-  } catch {
-    // Best-effort settings override; RPC command and compaction event detection also guard this.
-  }
+  const { runConfigDir: isolatedConfigDir } = preparePiRunConfigDir({
+    runReal,
+    sharedConfigDir: launch.configDir,
+    sandboxMode,
+    linkSharedDirs: extensionPlan.loaded.length > 0,
+  })
   mkdirSync(options.privateCwd, { recursive: true, mode: 0o700 })
   if (options.sessionsDir) mkdirSync(options.sessionsDir, { recursive: true, mode: 0o700 })
+
+  const effectiveCwd = sandboxMode === 'off' && options.workingDir && existsSync(options.workingDir)
+    ? realpathChecked(options.workingDir)
+    : realpathChecked(options.privateCwd)
 
   let extPath: string | null = null
   if (options.editServer) {
@@ -971,8 +1028,9 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
   }
 
   const thinkingLevel = options.thinkingLevel ?? probe.status.thinkingLevel
+  const baseRpcArgs = extensionPlan.enableBuiltinMcp ? RPC_BASE_ARGS_NO_MCP : RPC_BASE_ARGS
   const piArgs = [
-    ...RPC_BASE_ARGS,
+    ...baseRpcArgs,
     '--provider',
     model.provider,
     '--model',
@@ -981,14 +1039,12 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     ...(options.sessionsDir ? ['--session-dir', realpathChecked(options.sessionsDir)] : ['--no-session']),
     ...(options.sessionFile && existsSync(options.sessionFile) ? ['--session', realpathChecked(options.sessionFile)] : []),
     ...(extPath ? ['--extension', extPath] : []),
+    ...extensionPlan.extensionArgs,
   ]
 
   let spawnCmd = launch.command
   let spawnArgs = [...launch.args, ...piArgs]
-  if (process.platform !== 'darwin' || !existsSync(DSH_SANDBOX_EXEC_PATH)) {
-    throw new WorkbenchError('NOT_READY', '当前宿主平台缺少 Pi 受控沙箱隔离能力（Fail-Closed）。', 503)
-  }
-  {
+  if (sandboxMode === 'required') {
     const readableRoots = resolvePiReadableRoots(launch.executable)
     const cwdReal = realpathChecked(options.privateCwd)
     const hostKeychains = join(homedir(), 'Library', 'Keychains')
@@ -1046,10 +1102,10 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
 
   const stderrRing = new StderrRingBuffer()
   const child: ChildProcess = spawn(spawnCmd, spawnArgs, {
-    cwd: realpathChecked(options.privateCwd),
+    cwd: effectiveCwd,
     env: cleanPiEnvironment(launch, isolatedConfigDir),
     stdio: ['pipe', 'pipe', 'pipe'],
-    detached: true,
+    detached: process.platform !== 'win32',
   })
   if (typeof child.pid === 'number' && child.pid > 0) {
     options.onProcessSpawned?.({ pid: child.pid, pgid: child.pid })
@@ -1095,7 +1151,18 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       version: probe.status.version,
       thinkingLevel: thinkingLevel ?? null,
       readOnly: Boolean(options.readOnly),
+      sandboxMode,
+      extensionPolicy,
       runtimeIdentity: probe.runtimeIdentity,
+    })
+
+    queueEvent('piExtensionsResolved', {
+      sandboxMode,
+      extensionPolicy,
+      loaded: extensionPlan.loaded,
+      skipped: extensionPlan.skipped,
+      hasWriteCapableLoaded: extensionPlan.hasWriteCapableLoaded,
+      webAccessPopupSuppressed: extensionPlan.webAccessPopupSuppressed,
     })
 
     let emittedMessage = false
@@ -1328,23 +1395,53 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
             continue
           }
 
+          if (evt.type === 'extension_ui_request') {
+            const reqId = typeof evt.id === 'string' ? evt.id : ''
+            const method = typeof evt.method === 'string' ? evt.method : 'unknown'
+            if (FIRE_AND_FORGET_UI_METHODS.has(method)) {
+              queueEvent('piExtensionUiNotice', {
+                method,
+                message: typeof evt.message === 'string' ? evt.message : undefined,
+                notifyType: typeof evt.notifyType === 'string' ? evt.notifyType : undefined,
+                statusKey: typeof evt.statusKey === 'string' ? evt.statusKey : undefined,
+                statusText: typeof evt.statusText === 'string' ? evt.statusText : undefined,
+                widgetKey: typeof evt.widgetKey === 'string' ? evt.widgetKey : undefined,
+                widgetLines: Array.isArray(evt.widgetLines) ? evt.widgetLines : undefined,
+              })
+            } else {
+              // FR-02.3: Fail-safe auto-cancel unsupported blocking RPC extension dialogs so the turn never hangs.
+              if (reqId && child.stdin && child.exitCode === null) {
+                child.stdin.write(JSON.stringify({ type: 'extension_ui_response', id: reqId, cancelled: true }) + '\n')
+              }
+              queueEvent('piExtensionUiBlocked', {
+                id: reqId,
+                method,
+                title: typeof evt.title === 'string' ? evt.title : undefined,
+                reason: '工作台尚未桥接该阻塞型扩展弹窗，已自动返回取消以防止本轮挂起。',
+              })
+            }
+            continue
+          }
+
           if (evt.type === 'tool_execution_start') {
             closeReasoning()
             closeMessage()
             const callId = typeof evt.toolCallId === 'string' ? evt.toolCallId : `tool-${Date.now()}`
             const op = typeof evt.toolName === 'string' ? evt.toolName : 'tool'
-            queueEvent('piTool', { id: callId, operation: op, name: op, status: 'running' })
+            const source = classifyPiToolSource(op, WORKBENCH_BRIDGE_TOOLS)
+            queueEvent('piTool', { id: callId, operation: op, name: op, source, status: 'running' })
             continue
           }
 
           if (evt.type === 'tool_execution_end') {
             const callId = typeof evt.toolCallId === 'string' ? evt.toolCallId : ''
             const op = typeof evt.toolName === 'string' ? evt.toolName : 'tool'
+            const source = classifyPiToolSource(op, WORKBENCH_BRIDGE_TOOLS)
             const isError = evt.isError === true
             const result = evt.result as { details?: { yssErrorCode?: unknown } } | undefined
             const code = result?.details?.yssErrorCode
             const errorCode = isError && typeof code === 'string' && /^[a-z_]{1,48}$/.test(code) ? code : undefined
-            queueEvent('piTool', { id: callId, operation: op, name: op, status: isError ? 'failed' : 'completed', isError, errorCode })
+            queueEvent('piTool', { id: callId, operation: op, name: op, source, status: isError ? 'failed' : 'completed', isError, errorCode })
             continue
           }
 

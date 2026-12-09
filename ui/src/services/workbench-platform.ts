@@ -150,6 +150,8 @@ export interface PiRuntimeStatus {
   sandboxReady: boolean
   sandboxMessage?: string | null
   version: string | null
+  versionCompatible?: boolean
+  source?: 'env' | 'external' | 'managed' | 'none'
   executable: string | null
   nodeExecutable?: string | null
   configDir: string | null

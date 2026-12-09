@@ -69,7 +69,7 @@ const groups = computed(() => {
         ? (props.projects.find(project => project.id === options.projectBinding?.projectId)?.name ?? '已绑定项目不可用') +
           (options.projectBinding.enabled ? '' : ' · 已关闭继承')
         : '未设置默认项目') : unknown },
-      { key: 'permission', icon: Shield, summary: options ? botPermissionLabels[options.permission] : unknown },
+      { key: 'permission', icon: Shield, summary: options ? (botPermissionLabels[options.permission] + (options.defaultSandbox ? ' · 默认安全沙箱' : '')) : unknown },
       { key: 'folders', icon: Folder, summary: options ? (Object.keys(options.folders).length ? '已设置目录范围' : '工程默认范围') : unknown }
     ] },
     { title: '透明与历史', rows: [

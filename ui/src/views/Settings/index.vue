@@ -18,7 +18,10 @@ import ExternalLinks from '@/components/ExternalLinks.vue'
 import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
 import BackupForms from './components/BackupForms.vue'
+import PiSettingsPanel from './components/PiSettingsPanel.vue'
 import StorageMaintenance from './components/StorageMaintenance.vue'
+import { dshWorkbenchView } from '@/services/workbench'
+import { useWorkbench } from '@/hooks/useWorkbench'
 import { useSystemInfo } from './hooks/useSystemInfo'
 import { byteLabel } from './schemas/system'
 import { piCapabilityLabels, piCommandCapability, piRuntimeAvailable, restartWorkbench, readableValue } from '@/services/workbench-platform'
@@ -26,8 +29,14 @@ const { info, readAt, loading, error, refresh } = useSystemInfo()
 registerWorkbenchRouteReads({ busy: loading, readAt, refresh })
 const route = useRoute()
 const router = useRouter()
+const { sourceState } = useWorkbench()
+const canManagePi = computed(() => {
+  const stalled = (sourceState.value as { runtimeHealth?: { status?: string } } | undefined)?.runtimeHealth?.status === 'stalled'
+  return !dshWorkbenchView.value && !stalled
+})
 const groups = [
   { value: 'general', label: '本机与诊断' },
+  { value: 'pi', label: 'Pi 与扩展' },
   { value: 'backup', label: '备份与恢复' },
   { value: 'storage', label: '存储维护' },
   { value: 'engineering', label: '工程维护' },
@@ -83,7 +92,16 @@ const piCapabilities = computed(() => {
   ] : []
 })
 const desktopSettingsUrl = (window as Window & { __YSS_DESKTOP_SETTINGS_URL__?: string }).__YSS_DESKTOP_SETTINGS_URL__
-function installUrl(tool: 'git' | 'gh' | 'glab' | 'pi' | 'missing') {
+function openPiManagement(install = false) {
+  void router.push({
+    query: {
+      ...route.query,
+      section: 'pi',
+      ...(install ? { action: 'install' } : { action: undefined })
+    }
+  })
+}
+function installUrl(tool: 'git' | 'gh' | 'glab' | 'missing') {
   if (!desktopSettingsUrl) return undefined
   const url = new URL(desktopSettingsUrl)
   url.searchParams.set('tools', tool)
@@ -172,7 +190,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
                 <TableHead scope="col">工具</TableHead>
                 <TableHead scope="col">状态</TableHead>
                 <TableHead scope="col">版本或处理提示</TableHead>
-                <TableHead v-if="desktopSettingsUrl" scope="col">操作</TableHead>
+                <TableHead scope="col">操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -197,9 +215,13 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
                     </div>
                   </dl>
                 </TableCell>
-                <TableCell v-if="desktopSettingsUrl">
-                  <Button v-if="!info.pi.executable" as-child variant="outline" size="sm">
-                    <a :href="installUrl('pi')">安装</a>
+                <TableCell>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    @click="openPiManagement(canManagePi && !info.pi.executable)"
+                  >
+                    {{ !canManagePi ? '查看状态' : info.pi.executable ? '管理与扩展' : '安装与配置' }}
                   </Button>
                 </TableCell>
               </TableRow>
@@ -211,8 +233,8 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
                   </Badge>
                 </TableCell>
                 <TableCell>{{ [tool.version || tool.message || '请核对本机安装', tool.path].filter(Boolean).join(' · ') }}</TableCell>
-                <TableCell v-if="desktopSettingsUrl">
-                  <Button v-if="!tool.available && !tool.path && installableTool(tool.name)" as-child variant="outline" size="sm">
+                <TableCell>
+                  <Button v-if="desktopSettingsUrl && !tool.available && !tool.path && installableTool(tool.name)" as-child variant="outline" size="sm">
                     <a :href="installUrl(installableTool(tool.name)!)">安装</a>
                   </Button>
                 </TableCell>
@@ -265,6 +287,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
         label="正在读取本机信息"
       />
     </TabsContent>
+    <TabsContent value="pi" class="min-w-0"><PiSettingsPanel :active="group === 'pi'" /></TabsContent>
     <TabsContent value="backup" class="min-w-0"><BackupForms /></TabsContent>
     <TabsContent value="storage" class="min-w-0"><StorageMaintenance :active="group === 'storage'" /></TabsContent>
     <TabsContent value="engineering" class="min-w-0"><EngineeringPanel :root-path="typeof route.query.root === 'string' ? route.query.root : undefined" /></TabsContent>

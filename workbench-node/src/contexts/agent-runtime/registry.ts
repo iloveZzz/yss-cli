@@ -68,9 +68,13 @@ export class AgentRuntimeRegistry {
     return [...this.ports.keys()]
   }
 
-  isIsolatedReady(rawHost: string, probe: AgentProbeResult | null | undefined): boolean {
+  isIsolatedReady(
+    rawHost: string,
+    probe: AgentProbeResult | null | undefined,
+    options?: { readonly sandboxMode?: 'off' | 'required' },
+  ): boolean {
     const port = this.get(rawHost)
-    return port ? port.isIsolatedReady(probe) : false
+    return port ? port.isIsolatedReady(probe, options) : false
   }
 
   async listAvailableIsolatedHosts(
