@@ -109,9 +109,11 @@ pub(crate) fn registry_dir() -> Result<PathBuf> {
 pub(crate) fn canonical_string(path: &Path) -> String {
     let raw = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let s = raw.to_string_lossy();
-    #[cfg(windows)]
-    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
-    s.into_owned()
+    if cfg!(windows) {
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned()
+    } else {
+        s.into_owned()
+    }
 }
 
 pub(crate) fn normalize_compare_path(path: &str) -> String {
