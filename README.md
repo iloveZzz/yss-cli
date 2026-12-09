@@ -2,7 +2,7 @@
 
 YSS 使用 Rust 安装项目模板、按需补装 Skills、生成 Java / Vue 空骨架和更新自身。CLI 命令与工作台界面由单个 `yss`（Windows 为 `yss.exe`）提供，无需 Go、Bun、Node 或 Python；当前源码的 Pi Agent 作业另需本机 Pi 及其运行环境，由工作台探测实际可用性。处理 Git 工作树时需要 Git；生成 Java 工程不执行 Maven，实际构建需要对应 JDK。
 
-当前源码版本为 Rust `3.25.0`，发行目标为 macOS ARM64 与 Windows x86_64，实际内嵌模板和发行产物以 GitHub Release 为准。旧 Go 安装请使用新目录安装 Rust 版本。`spec`、`backend`、`frontend` 是三种 Profile，`project` 和 `skills` 是项目内的两种安装范围。
+当前源码版本为 Rust `3.25.1`，发行目标为 macOS ARM64 与 Windows x86_64，实际内嵌模板和发行产物以 GitHub Release 为准。旧 Go 安装请使用新目录安装 Rust 版本。`spec`、`backend`、`frontend` 是三种 Profile，`project` 和 `skills` 是项目内的两种安装范围。
 
 独立桌面应用位于 `desktop/`，与 CLI 分别安装，并使用随包的 `yss` 提供工作台服务。当前桌面构建仅提供未签名候选；签名、公证及平台验证的范围以实际产物为准。构建方式见[桌面应用构建与发行](docs/desktop-build.md)。
 
@@ -44,7 +44,7 @@ Rust 工具链锁定在 `rust-toolchain.toml`。Bundle 来自实际模板内容�
 
 ## 最近两个版本
 
-`3.25.0` 内嵌 Template `5.25.0`。本机工作台使用随包 Node.js，支持团队 Spec 与 Bot 协作、OpenUI 进度研判、备份及显式 SQLite WAL 升降级。Apple 芯片上的新版工作台需要 macOS 13.5 或以上。
+`3.25.1` 内嵌 Template `5.25.1`。本机工作台使用随包 Node.js，支持团队 Spec 与 Bot 协作、OpenUI 进度研判、备份及显式 SQLite WAL 升降级。Apple 芯片上的新版工作台需要 macOS 13.5 或以上。
 
 `3.24.0` 内嵌 Template `5.24.0`。工作台分别展示执行阶段和逐项验收覆盖，按有效证据与审查决定核对结案条件。新增用户明确委托的本地验收续修，并记录授权范围和运行额度。
 

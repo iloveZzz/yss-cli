@@ -1,6 +1,6 @@
 # YSS CLI 使用与命令参考
 
-本指南适用于 Rust YSS CLI `3.25.0` 源码。先运行 `yss version` 和 `yss --help`，以实际命令、参数和内嵌模板为准。[发布说明与安装包](releases/README.md)
+本指南适用于 Rust YSS CLI `3.25.1` 源码。先运行 `yss version` 和 `yss --help`，以实际命令、参数和内嵌模板为准。[发布说明与安装包](releases/README.md)
 
 ## 选择操作
 
