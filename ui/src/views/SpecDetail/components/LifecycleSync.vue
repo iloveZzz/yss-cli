@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { GitBranch } from '@lucide/vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -19,7 +19,10 @@ const emit = defineEmits<{ refresh: []; waiting: [value: boolean] }>()
 const panelTitle = useTemplateRef<HTMLElement>('panel')
 const id = useId()
 const status = shallowRef<SyncStatus>()
-watch(status, (value) => emit('waiting', !value || Boolean(value.configured && !value.hasRead)), { immediate: true })
+const retired = computed(() => status.value?.readOnly === true)
+const readOnly = computed(() => props.archived || retired.value)
+const waiting = computed(() => !readOnly.value && (!status.value || (status.value.configured && !status.value.hasRead)))
+watch(waiting, value => emit('waiting', value), { immediate: true })
 const preview = shallowRef<SyncPreview>()
 const activeConflict = shallowRef<SyncConflict>()
 const configOpen = ref(false)
@@ -72,7 +75,7 @@ async function change(
   label: string, request: Parameters<typeof changeLifecycleSync>[1],
   completed: (state: SyncStatus) => void, modal = false,
 ) {
-  if (busy.value) return
+  if (busy.value || readOnly.value || !props.enabled) return
   read?.abort()
   busy.value = label
   problem.value = ''
@@ -130,7 +133,7 @@ function pull() {
   })
 }
 async function showPreview() {
-  if (busy.value) return
+  if (busy.value || readOnly.value || !props.enabled) return
   preview.value = undefined
   formError.value = ''
   previewOpen.value = true
@@ -210,12 +213,14 @@ const fallback = () => panelTitle.value
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div>
         <h2 :id="`${id}-heading`" ref="panel" tabindex="-1" class="flex items-center gap-2 text-base font-semibold">
-          <GitBranch class="size-4" aria-hidden="true" />{{ archived ? '切换前的 Git 分支同步记录' : '生命周期同步' }}
+          <GitBranch class="size-4" aria-hidden="true" />{{ readOnly ? 'Git 分支同步记录' : '生命周期同步' }}
         </h2>
         <p v-if="status?.configured" class="mt-1 break-all text-sm text-muted-foreground">{{ status.repository }} · {{ status.branch }}</p>
-        <p v-else class="mt-1 text-sm text-muted-foreground">{{ archived ? '切换前没有配置 Git 分支同步。' : '在另一台设备拉取并继续本轮目标。' }}</p>
+        <p v-else-if="status && readOnly" class="mt-1 text-sm text-muted-foreground">本机没有留存此轮的 Git 同步记录。</p>
+        <p v-else-if="status" class="mt-1 text-sm text-muted-foreground">在另一台设备拉取并继续本轮目标。</p>
+        <p v-if="retired" class="mt-1 text-sm text-muted-foreground">旧版同步已退役。跨设备协作请使用本页的「团队生命周期」。</p>
       </div>
-      <div v-if="status && !archived" class="flex flex-wrap gap-2">
+      <div v-if="status && !readOnly" class="flex flex-wrap gap-2">
         <Button v-if="!status.configured" size="sm" :disabled="!enabled || !!busy" @click="editBinding">配置同步</Button>
         <template v-else>
           <Button variant="outline" size="sm" :disabled="!enabled || !!busy" @click="pull">
@@ -235,8 +240,8 @@ const fallback = () => panelTitle.value
 
     <template v-if="status?.configured">
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-        <Badge v-if="status.unknown" variant="outline">发布结果待核对</Badge>
-        <Badge v-else-if="!status.hasRead" variant="outline">尚未读取共享进度</Badge>
+        <Badge v-if="status.unknown" variant="outline">{{ retired ? '退役前发布结果待核对' : '发布结果待核对' }}</Badge>
+        <Badge v-else-if="!status.hasRead" variant="outline">{{ retired ? '本机未留存共享版本' : '尚未读取共享进度' }}</Badge>
         <Badge v-else-if="status.head" variant="secondary">共享版本 {{ status.head.slice(0, 8) }}</Badge>
         <span v-else>共享分支尚无记录</span>
         <span v-if="status.pending.length">本机待发布 {{ status.pending.length }} 条</span>
@@ -244,15 +249,15 @@ const fallback = () => panelTitle.value
       </div>
       <Alert v-if="status.goalDiverged">
         <AlertDescription>
-          <p>两端的当前目标各有更新，请核对后采用共享目标。</p>
+          <p>{{ retired ? '退役前两端的目标存在分歧。' : '两端的当前目标各有更新，请核对后采用共享目标。' }}</p>
           <p class="break-all">本机 {{ status.localGoal }}<br />共享 {{ status.sharedGoal }}</p>
-          <Button v-if="!archived" type="button" variant="outline" size="sm" class="mt-2" :disabled="!!busy || !enabled" @click="adoptSharedGoal">采用共享目标</Button>
+          <Button v-if="!readOnly" type="button" variant="outline" size="sm" class="mt-2" :disabled="!!busy || !enabled" @click="adoptSharedGoal">采用共享目标</Button>
         </AlertDescription>
       </Alert>
       <div v-for="conflict in status.conflicts" :key="conflict.local.id + conflict.remote.id" class="grid gap-3 rounded-md border p-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h3 class="text-sm font-semibold">决定待处理 · {{ stages[conflict.stage] }}</h3>
-          <Button v-if="!archived" variant="outline" size="sm" :disabled="!!busy || !enabled" @click="compare(conflict)">核对并处理</Button>
+          <Button v-if="!readOnly" variant="outline" size="sm" :disabled="!!busy || !enabled" @click="compare(conflict)">核对并处理</Button>
         </div>
         <div class="grid gap-3 sm:grid-cols-2">
           <LifecycleSyncRecord :record="conflict.local" />
@@ -302,7 +307,7 @@ const fallback = () => panelTitle.value
     </template>
   </section>
 
-  <ModalDialog v-model="configOpen" title="配置生命周期同步" :busy="!!busy" :focus-fallback="fallback">
+  <ModalDialog v-if="!readOnly" v-model="configOpen" title="配置生命周期同步" :busy="!!busy" :focus-fallback="fallback">
     <form class="grid gap-4 p-4" @submit.prevent="configure">
       <div v-if="status && !status.configured" class="grid gap-1 text-sm">
         <p>主 Spec · <span class="break-all font-mono">{{ status.path }}</span></p>
@@ -326,7 +331,7 @@ const fallback = () => panelTitle.value
     </form>
   </ModalDialog>
 
-  <ModalDialog v-model="previewOpen" title="发布进度预览" :busy="!!busy" :focus-fallback="fallback">
+  <ModalDialog v-if="!readOnly" v-model="previewOpen" title="发布进度预览" :busy="!!busy" :focus-fallback="fallback">
     <div class="grid gap-3 p-4">
       <LoadingIndicator active v-if="busy" :label="busy" />
       <Alert v-if="formError" variant="destructive" role="alert"><AlertDescription>{{ formError }}</AlertDescription></Alert>
@@ -352,7 +357,7 @@ const fallback = () => panelTitle.value
     </div>
   </ModalDialog>
 
-  <ModalDialog v-model="conflictOpen" title="核对互斥决定" :busy="!!busy" :focus-fallback="fallback">
+  <ModalDialog v-if="!readOnly" v-model="conflictOpen" title="核对互斥决定" :busy="!!busy" :focus-fallback="fallback">
     <form v-if="activeConflict" class="grid gap-3 p-4" @submit.prevent="resolve">
       <p class="break-words text-sm">{{ stages[activeConflict.stage] }} · {{ activeConflict.scope }}</p>
       <fieldset class="grid gap-2" :disabled="!activeConflict.canResolve || !!busy">

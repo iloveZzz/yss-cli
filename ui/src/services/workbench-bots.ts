@@ -1060,7 +1060,7 @@ export interface BotEffectiveContextPreview {
   assistantId: string
   assistantName: string
   soloContextNotice: string
-  selectedProject: { id: string; name: string } | null
+  selectedProject: { id: string; name: string }
   sections: {
     profileRule: { profile: string; text: string; chars: number; estimatedTokens: number }
     assistantInstruction: { text: string; chars: number; estimatedTokens: number }
@@ -1083,6 +1083,7 @@ export interface BotEffectiveContextPreview {
     skills: {
       loadingMode: 'full_inline' | 'on_demand_index'
       totalEnabled: number
+      availableCount: number
       totalBytes: number
       maxBytes: number
       driftedCount: number
@@ -1144,6 +1145,8 @@ export const retryStructuredInput = (cardId: string) =>
 
 export const listBotConfigHistory = (targetKind: 'assistants' | 'channels', id: string, signal?: AbortSignal) =>
   apiRequest<{ items: BotConfigSnapshot[] }>(`/api/bots/${targetKind}/${encodeURIComponent(id)}/history`, { signal })
+export const deleteBotConfigSnapshot = (targetKind: 'assistants' | 'channels', id: string, snapshotId: string) =>
+  apiRequest<void>(`/api/bots/${targetKind}/${encodeURIComponent(id)}/history/${encodeURIComponent(snapshotId)}`, { method: 'DELETE' })
 export const previewBotConfigRollback = (targetKind: 'assistants' | 'channels', id: string, snapshotId: string) =>
   apiRequest<BotRollbackPreview>(`/api/bots/${targetKind}/${encodeURIComponent(id)}/history/${encodeURIComponent(snapshotId)}/preview`)
 export const executeBotConfigRollback = (
@@ -1157,7 +1160,5 @@ export const executeBotConfigRollback = (
     { body },
   )
 
-export const getBotEffectiveContext = (assistantId: string, projectId?: string, signal?: AbortSignal) => {
-  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''
-  return apiRequest<BotEffectiveContextPreview>(`/api/bots/assistants/${encodeURIComponent(assistantId)}/effective-context${qs}`, { signal })
-}
+export const getBotEffectiveContext = (assistantId: string, signal?: AbortSignal) =>
+  apiRequest<BotEffectiveContextPreview>(`/api/bots/assistants/${encodeURIComponent(assistantId)}/effective-context`, { signal })

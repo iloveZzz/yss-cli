@@ -44,7 +44,7 @@ const uid = useId()
 const data = shallowRef<BotConfiguration>()
 const projectId = computed(() => props.settingsProject ?? '')
 const directory = ref('')
-const busy = shallowRef(false)
+const busy = defineModel<boolean>('saving', { default: false })
 const loading = shallowRef(false)
 const notice = shallowRef('')
 const affected = shallowRef<string[]>([])
@@ -91,6 +91,7 @@ const memoryBytePercent = computed(() =>
 )
 const permission = computed(() => draft.value.permission ?? data.value?.options.permission ?? 'requestEdit')
 const projectBinding = computed(() => draft.value.projectBinding ?? data.value?.options.projectBinding ?? { enabled: true, projectId: null })
+const currentProjectName = computed(() => props.projects.find(project => project.id === props.currentProject)?.name)
 const boundProjectMissing = computed(() => Boolean(projectBinding.value.projectId &&
   !props.projects.some(project => project.id === projectBinding.value.projectId)))
 async function saveBinding() {
@@ -492,12 +493,12 @@ async function saveSkills() {
       </template>
       <template v-else-if="section === 'projectBinding'">
         <div class="bot-preference-card space-y-3">
-          <Label :for="uid + '-binding'">绑定项目</Label>
+          <Label :for="uid + '-binding'">默认项目</Label>
           <Select :model-value="projectBinding.projectId ?? 'standalone'" :disabled="readOnly || busy || loading"
             @update:model-value="draft.projectBinding = { ...projectBinding, projectId: $event === 'standalone' ? null : String($event) }">
             <SelectTrigger :id="uid + '-binding'" class="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="standalone">独立范围</SelectItem>
+              <SelectItem value="standalone">未设置默认项目</SelectItem>
               <SelectItem v-if="boundProjectMissing && projectBinding.projectId" :value="projectBinding.projectId" disabled>
                 {{ projectBinding.projectId }} · 不可用
               </SelectItem>
@@ -509,7 +510,8 @@ async function saveSkills() {
               @update:model-value="draft.projectBinding = { ...projectBinding, enabled: $event === true }" />
             <Label :for="uid + '-inherit'">新会话使用绑定项目</Label>
           </div>
-          <p class="muted">{{ boundProjectMissing ? '绑定项目当前不可用，请重新选择。' : '新单聊可以在首次发送前改选项目。' }}</p>
+          <p v-if="currentProjectName" class="muted">当前会话 · {{ currentProjectName }}</p>
+          <p class="muted">{{ boundProjectMissing ? '绑定项目当前不可用，请重新选择。' : '默认项目用于新建单聊。' }}</p>
         </div>
         <div v-if="!readOnly" class="flex flex-wrap justify-end gap-2">
           <Button v-if="draft.projectBinding" type="button" variant="outline" :disabled="busy" @click="delete draft.projectBinding">取消修改</Button>

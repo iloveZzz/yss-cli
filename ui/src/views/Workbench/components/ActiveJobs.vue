@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowRight, CircleCheck } from '@lucide/vue'
+import { ArrowRight, CircleCheck, ListRestart } from '@lucide/vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { Alert } from '@/components/ui/alert'
@@ -7,7 +7,6 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCap
 import { computed, nextTick, onBeforeUnmount, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card } from '@/components/ui/card'
 import { ApiError, dateLabel, errorMessage } from '@/services/workbench'
 import { jobStatusLabels } from '@/services/workbench-platform'
 import { loadWorkbenchJobs, setWorkbenchJobDismissed, type WorkbenchJob, type WorkbenchJobs } from '@/services/workbench-read'
@@ -150,21 +149,27 @@ function action(job: WorkbenchJob) {
 }
 </script>
 <template>
-  <section ref="region" :class="idle ? 'home-status' : 'work-section'" :aria-labelledby="id">
-    <div :class="idle ? 'home-status-row' : 'section-heading jobs-heading'">
-      <CircleCheck v-if="idle" class="home-status-icon" aria-hidden="true" />
-      <div :class="{ 'home-status-copy': idle }">
-        <h2 :id="id" ref="heading" tabindex="-1">执行与待处理</h2>
-        <p v-if="idle">暂无待处理的执行</p>
+  <section ref="region" :class="idle ? 'home-status' : 'panel active-jobs-panel'" :aria-labelledby="id" data-glass-surface>
+    <div :class="idle ? 'home-status-row' : 'home-panel-heading'">
+      <div :class="idle ? 'contents' : 'home-panel-title'">
+        <CircleCheck v-if="idle" class="home-status-icon" aria-hidden="true" />
+        <span v-else class="home-panel-icon"><ListRestart :size="17" aria-hidden="true" /></span>
+        <div :class="{ 'home-status-copy': idle }">
+          <h2 :id="id" ref="heading" tabindex="-1">执行与待处理</h2>
+          <p v-if="idle">暂无待处理的执行</p>
+          <div v-else-if="runningCount || attentionCount || jobs.length < total" class="jobs-meta muted">
+            <span v-if="runningCount" ref="runningSummary">
+              <span class="workbench-run-dot mr-1 text-emerald-700 dark:text-emerald-400"
+                :data-workbench-run-motion="runningMotion || undefined" aria-hidden="true" />{{ runningCount }} 项运行中
+            </span>
+            <span v-if="attentionCount">{{ attentionCount }} 项待处理</span>
+            <span v-if="jobs.length < total">已显示 {{ jobs.length }} / {{ total }} 条</span>
+          </div>
+        </div>
       </div>
-      <span v-if="!idle && jobs.length < total" class="muted text-xs">已显示 {{ jobs.length }} / {{ total }} 条</span>
-      <span v-if="runningCount" ref="runningSummary" class="muted text-xs">
-        <span class="workbench-run-dot mr-1 text-emerald-700 dark:text-emerald-400"
-          :data-workbench-run-motion="runningMotion || undefined" aria-hidden="true" />{{ runningCount }} 项运行中
-      </span>
-      <span v-if="attentionCount" class="muted text-xs">{{ attentionCount }} 项待处理</span>
-      <RouterLink ref="attentionSummary" :to="{ path: '/jobs', query: { scope: 'all' } }" :class="{ 'home-status-link': idle }">
-        全部执行记录 <ArrowRight v-if="idle" aria-hidden="true" /><span v-else aria-hidden="true">→</span>
+      <RouterLink ref="attentionSummary" :to="{ path: '/jobs', query: { scope: 'all' } }"
+        :class="idle ? 'home-status-link' : 'home-panel-link'">
+        全部执行记录 <ArrowRight :size="14" aria-hidden="true" />
       </RouterLink>
     </div>
     <Alert v-if="error" role="alert" class="notice warning">
@@ -188,74 +193,69 @@ function action(job: WorkbenchJob) {
         {{ changing === lastChange.job.id ? '撤销中…' : '撤销' }}
       </Button>
     </div>
-    <Card
-      v-if="jobs.length"
-      class="panel block gap-0 py-0 shadow-none"
-      :aria-busy="pending === 'retry'"
-    >
-      <div class="scroll-frame">
-        <div
-          v-scroll-edges.frame
-          class="table-scroll active-jobs"
-          tabindex="0"
-          role="region"
-          :aria-labelledby="id"
-        >
-      <Table class="spec-table">
-        <TableCaption class="sr-only">执行与待处理记录</TableCaption>
-        <TableHeader>
-          <TableRow>
-            <TableHead scope="col">执行</TableHead>
-            <TableHead scope="col">状态</TableHead>
-            <TableHead scope="col">最近更新</TableHead>
-            <TableHead scope="col">操作</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          <TableRow v-for="job in jobs" :key="job.id">
-            <TableHead scope="row">
-              <RouterLink :to="`/jobs/${job.id}`">{{ job.title }}</RouterLink>
-              <span
-                v-if="job.roots.length"
-                class="row-sub job-roots"
-                :title="job.roots.join(' · ')"
-              >
-                {{ job.roots.join(' · ') }}
-              </span>
-            </TableHead>
-            <TableCell>
-              <Badge
-                v-if="canDismiss(job)"
-                variant="outline"
-                class="warning-text"
-              >
-                {{ jobStatusLabels[job.status] ?? job.status }}
-              </Badge>
-              <Badge v-else variant="secondary">{{ jobStatusLabels[job.status] ?? job.status }}</Badge>
-            </TableCell>
-            <TableCell class="job-time">
-              <time :datetime="job.updatedAt">{{ dateLabel(job.updatedAt) }}</time>
-            </TableCell>
-            <TableCell>
-              <div class="job-actions">
-                <RouterLink :to="{ path: '/jobs/' + job.id, query: job.status === 'waitingApproval' ? { detail: '1' } : {} }"
-                  class="job-action" :data-workbench-job="job.id">
-                  {{ action(job) }} →
-                </RouterLink>
-                <Button v-if="canDismiss(job)" type="button" variant="ghost" size="xs"
-                  :disabled="changing !== undefined || expired"
-                  :aria-label="`从执行与待处理中移除：${job.title}`"
-                  @click="changeVisibility(job, true, $event)">
-                  {{ changing === job.id ? '移除中…' : '移除' }}
-                </Button>
-              </div>
-            </TableCell>
-          </TableRow>
-        </TableBody>
-      </Table>
-        </div>
+    <div v-if="jobs.length" class="scroll-frame">
+      <div
+        v-scroll-edges.frame
+        class="table-scroll table-scroll-capped active-jobs"
+        tabindex="0"
+        role="region"
+        :aria-labelledby="id"
+        :aria-busy="pending === 'retry'"
+      >
+        <Table class="spec-table">
+          <TableCaption class="sr-only">执行与待处理记录</TableCaption>
+          <TableHeader>
+            <TableRow>
+              <TableHead scope="col">执行</TableHead>
+              <TableHead scope="col">状态</TableHead>
+              <TableHead scope="col">最近更新</TableHead>
+              <TableHead scope="col">操作</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow v-for="job in jobs" :key="job.id">
+              <TableHead scope="row">
+                <RouterLink :to="`/jobs/${job.id}`">{{ job.title }}</RouterLink>
+                <span
+                  v-if="job.roots.length"
+                  class="row-sub job-roots"
+                  :title="job.roots.join(' · ')"
+                >
+                  {{ job.roots.join(' · ') }}
+                </span>
+              </TableHead>
+              <TableCell>
+                <Badge
+                  v-if="canDismiss(job)"
+                  variant="outline"
+                  class="warning-text"
+                >
+                  {{ jobStatusLabels[job.status] ?? job.status }}
+                </Badge>
+                <Badge v-else variant="secondary">{{ jobStatusLabels[job.status] ?? job.status }}</Badge>
+              </TableCell>
+              <TableCell class="job-time">
+                <time :datetime="job.updatedAt">{{ dateLabel(job.updatedAt) }}</time>
+              </TableCell>
+              <TableCell>
+                <div class="job-actions">
+                  <RouterLink :to="{ path: '/jobs/' + job.id, query: job.status === 'waitingApproval' ? { detail: '1' } : {} }"
+                    class="job-action" :data-workbench-job="job.id">
+                    {{ action(job) }} <ArrowRight :size="13" aria-hidden="true" />
+                  </RouterLink>
+                  <Button v-if="canDismiss(job)" type="button" variant="ghost" size="xs"
+                    :disabled="changing !== undefined || expired"
+                    :aria-label="`从执行与待处理中移除：${job.title}`"
+                    @click="changeVisibility(job, true, $event)">
+                    {{ changing === job.id ? '移除中…' : '移除' }}
+                  </Button>
+                </div>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
       </div>
-    </Card>
+    </div>
     <LoadingSkeleton
       v-else-if="initialLoading"
       variant="table"
@@ -265,44 +265,54 @@ function action(job: WorkbenchJob) {
   </section>
 </template>
 <style scoped>
-.jobs-heading { flex-wrap: wrap; column-gap: 10px; row-gap: 2px; }
-.job-actions, .jobs-feedback { display: flex; align-items: center; gap: 8px; }
-.jobs-feedback { flex-wrap: wrap; font-size: 12px; }
-.jobs-feedback-visible { padding: 4px 0; }
-.active-jobs :deep(table) {
-  min-width: 620px;
-  width: 100%;
-  border-collapse: separate;
-  border-spacing: 0;
+.active-jobs-panel { container: jobs-panel / inline-size; }
+.jobs-meta,
+.job-actions,
+.jobs-feedback {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 10px;
 }
+.jobs-meta,
+.jobs-feedback { font-size: 11px; }
+.jobs-feedback-visible,
+.active-jobs-panel :deep(.notice) { margin: 4px var(--home-gutter) 8px; }
+.active-jobs-panel > .scroll-frame { border-block-start: 1px solid var(--yss-colors-border); }
+.active-jobs {
+  max-block-size: var(--home-jobs-limit);
+  scroll-padding-block-start: var(--home-table-header-size);
+}
+.active-jobs :deep(.spec-table) { min-inline-size: 560px; }
 .active-jobs :deep(tbody th) {
-  position: sticky;
-  inset-inline-start: 0;
-  z-index: 1;
-  background: #fff;
-  min-width: 190px;
-  max-width: 340px;
-  padding: 12px 16px;
-  text-align: left;
-  font-size: 12px;
-  font-weight: 550;
+  min-inline-size: 160px;
+  text-align: start;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+@container jobs-panel (inline-size < 560px) {
+  .active-jobs :deep(tbody th) { inline-size: 160px; }
+}
+@container jobs-panel (440px <= inline-size < 560px) {
+  .active-jobs { scroll-padding-inline-start: 160px; }
 }
 .job-roots {
-  max-width: 310px;
+  max-inline-size: min(320px, 36cqi);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 400;
 }
-.active-jobs :deep(td) {
-  font-size: 12px;
-  white-space: nowrap;
-}
+.active-jobs :deep(td) { white-space: nowrap; }
 .job-time {
   color: var(--brand-color-text-secondary);
-  font-size: 11px !important;
+  font-variant-numeric: tabular-nums;
 }
 .job-action {
-  color: #315dcf;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-block-size: 28px;
+  color: var(--yss-color-primary-control-active);
 }
 </style>

@@ -15,7 +15,7 @@ export interface BotFolderScope {
   reason: string | null
 }
 
-const MAX_SKILL_INDEX_BYTES = 8 * 1024
+export const MAX_SKILL_INDEX_BYTES = 8 * 1024
 
 export interface MemoryContextBudgetConfig {
   readonly coreMaxBytes?: number

@@ -181,6 +181,7 @@ export interface StoredBotConfigSnapshot {
   source: 'manual' | 'proposal' | 'rollback'
   summary: string
   windowStartedAt: string
+  mergeClosed?: boolean
   createdAt: string
   updatedAt: string
   snapshot: {

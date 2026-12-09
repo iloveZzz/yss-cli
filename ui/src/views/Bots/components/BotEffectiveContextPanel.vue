@@ -2,69 +2,65 @@
 import { ref, watch } from 'vue'
 import { Eye, ShieldCheck } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
-import { errorMessage } from '@/services/workbench'
+import { ApiError, errorMessage } from '@/services/workbench'
 import {
   getBotEffectiveContext,
   type BotEffectiveContextPreview,
-  type BotProject,
 } from '@/services/workbench-bots'
 
 const props = defineProps<{
   assistantId: string
-  projects: BotProject[]
-  currentProject?: string
 }>()
+const emit = defineEmits<{ openProjectBinding: [] }>()
 
-const selectedProjectId = ref(props.currentProject ?? '')
+const refresh = ref(0)
 const preview = ref<BotEffectiveContextPreview | null>(null)
 const loading = ref(false)
-const error = ref('')
+const error = ref<{ message: string; checkBinding: boolean } | null>(null)
 
-async function load() {
-  if (!props.assistantId) return
+watch([() => props.assistantId, refresh], async ([assistantId], _, onCleanup) => {
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  preview.value = null
+  error.value = null
   loading.value = true
-  error.value = ''
   try {
-    preview.value = await getBotEffectiveContext(props.assistantId, selectedProjectId.value || undefined)
+    const result = await getBotEffectiveContext(assistantId, controller.signal)
+    if (!controller.signal.aborted) preview.value = result
   } catch (err) {
-    error.value = errorMessage(err)
+    if (!controller.signal.aborted) {
+      error.value = {
+        message: errorMessage(err),
+        checkBinding: err instanceof ApiError && err.context.kind === 'assistantProjectBinding',
+      }
+    }
   } finally {
-    loading.value = false
+    if (!controller.signal.aborted) loading.value = false
   }
-}
-
-watch(() => props.assistantId, () => {
-  selectedProjectId.value = props.currentProject ?? ''
-  void load()
 }, { immediate: true })
-
-watch(selectedProjectId, () => {
-  void load()
-})
 </script>
 
 <template>
   <section class="space-y-3 text-xs" aria-label="生效上下文与能力边界预览">
-    <div class="rounded-md border border-primary/40 bg-primary/5 p-2.5 font-medium">
-      {{ preview?.soloContextNotice || '此预览对应个人单聊生效上下文（在频道中不注入个人单聊记忆，并叠加所属频道指令）。' }}
-    </div>
-
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <select
-        v-model="selectedProjectId"
-        class="h-8 flex-1 rounded-md border border-input bg-background px-2 text-xs"
-        aria-label="选择预览关联工程"
-      >
-        <option value="">未关联工程（独立只读讨论模式）</option>
-        <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option>
-      </select>
-      <Button type="button" size="sm" variant="ghost" :disabled="loading" @click="load">刷新预览</Button>
+      <p v-if="preview" class="min-w-0 break-words text-muted-foreground">
+        绑定项目 <strong class="text-foreground">{{ preview.selectedProject.name }}</strong>
+      </p>
+      <Button type="button" size="sm" variant="ghost" class="ms-auto" :disabled="loading" @click="refresh += 1">刷新预览</Button>
     </div>
 
-    <p v-if="error" role="alert" class="text-destructive">{{ error }}</p>
-    <p v-if="loading && !preview" class="text-muted-foreground">正在装配生效提示词与能力边界预览…</p>
+    <div v-if="error" class="space-y-2 rounded-md border border-border p-3">
+      <p role="alert" class="text-destructive">{{ error.message }}</p>
+      <Button v-if="error.checkBinding" type="button" size="sm" variant="outline" @click="emit('openProjectBinding')">
+        检查绑定项目
+      </Button>
+    </div>
+    <p v-if="loading" role="status" class="text-muted-foreground">正在装配生效提示词与能力边界预览…</p>
 
     <template v-if="preview">
+      <div class="rounded-md border border-primary/40 bg-primary/5 p-2.5 font-medium">
+        {{ preview.soloContextNotice }}
+      </div>
       <!-- Effective Prompt Sections & Budget -->
       <div class="rounded-md border border-border p-3 space-y-2.5">
         <div class="flex items-center justify-between">
@@ -120,7 +116,7 @@ watch(selectedProjectId, () => {
                 {{ preview.sections.projectFacts.budget.residentLines }}/{{ preview.sections.projectFacts.budget.maxLines }} 行 ·
                 {{ (preview.sections.projectFacts.budget.residentBytes / 1024).toFixed(1) }}/{{ (preview.sections.projectFacts.budget.maxBytes / 1024).toFixed(0) }} KiB
               </span>
-              <span v-else class="text-muted-foreground">未关联工程</span>
+              <span v-else class="text-muted-foreground">共享事实暂不可用</span>
             </div>
             <p v-if="preview.sections.projectFacts" class="mt-1 text-muted-foreground">
               工程「{{ preview.sections.projectFacts.projectName }}」已确认 {{ preview.sections.projectFacts.count }} 条（常驻 {{ preview.sections.projectFacts.residentCount }} 条，按 projectId 严格隔离）
@@ -132,16 +128,14 @@ watch(selectedProjectId, () => {
               <span>5. 启用技能（{{ preview.sections.skills.loadingMode === 'on_demand_index' ? '轻索引按需加载' : '全文拼接模式' }}）</span>
               <span class="tabular-nums text-muted-foreground">
                 <template v-if="preview.sections.skills.loadingMode === 'on_demand_index'">
-                  已索引 {{ preview.sections.skills.totalEnabled }} 个
+                  {{ preview.sections.skills.availableCount }} 个可按需读取 ·
                 </template>
-                <template v-else>
-                  {{ (preview.sections.skills.totalBytes / 1024).toFixed(1) }}/{{ (preview.sections.skills.maxBytes / 1024).toFixed(0) }} KiB
-                </template>
+                {{ (preview.sections.skills.totalBytes / 1024).toFixed(1) }}/{{ (preview.sections.skills.maxBytes / 1024).toFixed(0) }} KiB
               </span>
             </div>
             <ul v-if="preview.sections.skills.items.length" class="mt-1 space-y-0.5 text-muted-foreground">
               <li v-for="s in preview.sections.skills.items" :key="s.id">
-                · {{ s.name }}（{{ s.source }}，{{ (s.bytes / 1024).toFixed(1) }} KiB）
+                · {{ s.name }}（{{ s.source }}<template v-if="s.available">，正文 {{ (s.bytes / 1024).toFixed(1) }} KiB</template>）
                 <span v-if="s.drifted" class="text-amber-700 dark:text-amber-300"> · 版本变化待核对</span>
                 <span v-else-if="!s.available && s.reason" class="text-amber-700 dark:text-amber-300"> · {{ s.reason }}</span>
               </li>

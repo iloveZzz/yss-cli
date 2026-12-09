@@ -267,6 +267,7 @@ watch(
     stageDirty.value = false
     lifecycleDirty.value = false
     teamSummary.value = undefined
+    waitingForSharedGoal.value = false
     questionDirty.value = false
   },
   { flush: 'sync', immediate: true }
@@ -599,6 +600,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <CollapsibleTrigger>{{ issueManaged || historicalRound ? '切换前的 Git 同步记录' : 'Git 分支同步' }}</CollapsibleTrigger>
             <CollapsibleContent>
               <LifecycleSync
+                :key="[spec.record.id, remoteRound].join(':')"
                 :spec-id="spec.record.id"
                 :round="remoteRound"
                 :refresh-key="[snapshot?.revision, progress?.evidenceDigest, progress?.status].join(':')"

@@ -20,6 +20,7 @@ const props = defineProps<{
   targetId: string
   active: boolean
   readOnly?: boolean
+  projectUnavailable?: boolean
 }>()
 
 const emit = defineEmits<{ changed: [] }>()
@@ -132,6 +133,7 @@ async function handleRequeue(id: string) {
 }
 
 async function handleSendReady() {
+  if (props.projectUnavailable) return
   busy.value = true
   error.value = ''
   notice.value = ''
@@ -161,12 +163,15 @@ async function handleSendReady() {
         type="button"
         size="sm"
         variant="outline"
-        :disabled="busy"
+        :disabled="busy || projectUnavailable"
         @click="handleSendReady"
       >
         一键以只读发送队列
       </Button>
     </div>
+    <p v-if="!readOnly && hasReadyToSend && !active && projectUnavailable" class="mt-1.5 text-muted-foreground">
+      当前会话的绑定项目不可用，待发送的队列补充已保留。
+    </p>
 
     <div v-if="!readOnly && active" class="mt-2 space-y-1.5">
       <div class="flex flex-wrap gap-2">

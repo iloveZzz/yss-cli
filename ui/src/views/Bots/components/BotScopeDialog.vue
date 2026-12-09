@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { ChevronDown, FolderOpen, GitBranch, Info, Settings2, ShieldCheck } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -13,6 +13,7 @@ import {
   type BotPermission, type BotRuntime, type Channel,
 } from '@/services/workbench-bots'
 import { agentHostLabels } from '@/services/workbench-platform'
+import AssistantPreferences, { type PreferenceDraft } from './AssistantPreferences.vue'
 import BotRuntimeFields from './BotRuntimeFields.vue'
 
 const props = defineProps<{
@@ -31,6 +32,7 @@ const props = defineProps<{
   recipient?: Assistant
   channelOwner?: Channel
   effectiveConfiguration?: BotConfiguration
+  configurationBusy: boolean
   configurationError: string
 }>()
 
@@ -38,15 +40,38 @@ const open = defineModel<boolean>('open', { required: true })
 const scopeProject = defineModel<string>('scopeProject', { required: true })
 const scopeRuntime = defineModel<BotRuntime | undefined>('scopeRuntime', { required: true })
 const permission = defineModel<BotPermission | null>('permission', { required: true })
-const emit = defineEmits<{ saveScope: []; recheck: []; returnFocus: [event: Event] }>()
+type AssistantSetting = 'projectBinding' | 'permission'
+const emit = defineEmits<{ saveScope: []; recheck: []; returnFocus: [event: Event]; assistantSettingChanged: [section: AssistantSetting] }>()
 const fieldId = useId()
 const ceiling = computed(() => props.effectiveConfiguration?.options.permission)
-const permissionMode = computed(() => ceiling.value ? limitBotPermission(permission.value, ceiling.value) : undefined)
+const defaultBinding = computed(() => props.effectiveConfiguration?.options.projectBinding)
+const defaultProjectName = computed(() => {
+  const id = defaultBinding.value?.projectId
+  if (!id) return '未设置'
+  return props.projects.find(project => project.id === id)?.name ?? id + ' · 不可用'
+})
+const defaultDiffers = computed(() => defaultBinding.value &&
+  (defaultBinding.value.projectId !== (scopeProject.value || null) || !defaultBinding.value.enabled))
 const missingProject = computed(() => scopeProject.value && !props.projects.some(project => project.id === scopeProject.value)
   ? props.conv?.unavailableProject?.name ?? props.conv?.checkout?.name ?? scopeProject.value : '')
-const blockedReason = computed(() => scopeProject.value ? props.effectiveConfiguration?.scope.reason : '独立会话可对话，工程文件访问关闭。')
+const blockedReason = computed(() => scopeProject.value ? props.effectiveConfiguration?.scope.reason : '')
 const exceedsCeiling = (mode: BotPermission) => !ceiling.value || limitBotPermission(mode, ceiling.value) !== mode
+const stagedPermissionUnavailable = computed(() => Boolean(ceiling.value && permission.value &&
+  permission.value !== (props.conv?.permission ?? null) && exceedsCeiling(permission.value)))
+const permissionMode = computed(() => ceiling.value && !stagedPermissionUnavailable.value
+  ? limitBotPermission(permission.value, ceiling.value) : undefined)
 const locked = computed(() => !props.canChange || props.operation)
+const checkoutReady = computed(() => Boolean(scopeProject.value && props.stagedScope?.identity &&
+  props.stagedScope.projectId === scopeProject.value && !props.checkBusy))
+const configurationReady = computed(() => !props.configurationBusy && !props.configurationError && Boolean(ceiling.value))
+const standalone = computed(() => !props.channelOwner && !scopeProject.value)
+const canAdoptScope = computed(() => standalone.value || (
+  checkoutReady.value && !stagedPermissionUnavailable.value && (!props.recipient || configurationReady.value)))
+const assistantSetting = shallowRef<{ assistant: Assistant; section: AssistantSetting }>()
+const assistantDraft = ref<PreferenceDraft>({})
+const savingAssistant = shallowRef(false)
+const savedAssistantSetting = shallowRef<AssistantSetting>()
+const busy = computed(() => props.operation || savingAssistant.value)
 const stagedRuntimeChanged = computed(() => Boolean(scopeRuntime.value && !props.hasRounds &&
   JSON.stringify(scopeRuntime.value) !== JSON.stringify(props.conv?.runtime)))
 const runtimeSummary = computed(() => {
@@ -59,13 +84,40 @@ const limitNotice = computed(() => blockedReason.value || (!stagedRuntimeChanged
 
 const detailsOpen = shallowRef(false)
 const scrollArea = useTemplateRef<HTMLElement>('scrollArea')
+const title = useTemplateRef<InstanceType<typeof DialogTitle>>('title')
 const scrollHeight = shallowRef<number>()
 watch(open, shown => {
   if (shown) {
     detailsOpen.value = false
     scrollHeight.value = undefined
+    assistantSetting.value = undefined
+    savedAssistantSetting.value = undefined
   }
 })
+
+async function showAssistantSetting(section?: AssistantSetting) {
+  if (section && !props.recipient) return
+  if (section) {
+    assistantDraft.value = section === 'projectBinding'
+      ? { projectBinding: { enabled: true, projectId: scopeProject.value || null } }
+      : {}
+  }
+  const setting = section && props.recipient ? { assistant: props.recipient, section } : undefined
+  assistantSetting.value = setting
+  await nextTick()
+  if (!open.value || assistantSetting.value !== setting) return
+  scrollArea.value?.scrollTo({ top: 0 })
+  const heading = title.value?.$el
+  if (heading instanceof HTMLElement) heading.focus({ preventScroll: true })
+}
+
+function assistantSettingChanged() {
+  const section = assistantSetting.value?.section
+  if (!section) return
+  savedAssistantSetting.value = section
+  emit('assistantSettingChanged', section)
+  void showAssistantSetting()
+}
 
 async function toggleDetails(value: boolean) {
   const area = scrollArea.value
@@ -82,123 +134,164 @@ async function toggleDetails(value: boolean) {
 }
 
 
-function dismissWhileSaving(event: Event) {
-  if (props.operation) event.preventDefault()
+function handleEscape(event: Event) {
+  if (busy.value || assistantSetting.value) event.preventDefault()
+  if (!busy.value && assistantSetting.value) void showAssistantSetting()
 }
 </script>
 
 <template>
-  <Dialog :open="open" @update:open="value => { if (!operation) open = value }">
-    <DialogContent class="bot-run-dialog" :show-close-button="!operation"
-      :aria-busy="operation" @escape-key-down="dismissWhileSaving" @interact-outside.prevent
+  <Dialog :open="open" @update:open="value => { if (!busy) open = value }">
+    <DialogContent class="bot-run-dialog" :show-close-button="!busy"
+      :aria-busy="busy" @escape-key-down="handleEscape" @interact-outside.prevent
       @close-auto-focus="emit('returnFocus', $event)">
       <DialogHeader class="bot-run-header">
         <span class="bot-run-header-icon" aria-hidden="true"><Settings2 :size="20" /></span>
         <div class="min-w-0 space-y-1">
-          <DialogTitle class="text-lg leading-tight font-semibold">运行设置</DialogTitle>
-          <DialogDescription>核对本会话的项目、访问权限和运行详情。</DialogDescription>
+          <DialogTitle ref="title" tabindex="-1" class="text-lg leading-tight font-semibold focus:outline-none">
+            {{ assistantSetting ? (assistantSetting.section === 'permission' ? '助手权限' : '助手默认项目') +
+              ' · ' + assistantSetting.assistant.settings.name : '运行设置' }}
+          </DialogTitle>
+          <DialogDescription v-if="assistantSetting?.section === 'permission'">此设置决定该助手的默认权限和会话可选上限。</DialogDescription>
+          <DialogDescription v-else-if="assistantSetting">为该助手的新单聊设置默认项目。</DialogDescription>
+          <DialogDescription v-else>核对本会话的项目、访问权限和运行详情。</DialogDescription>
         </div>
       </DialogHeader>
       <div v-if="conv" ref="scrollArea" class="bot-run-scroll"
-        :style="scrollHeight ? { '--bot-run-scroll-height': scrollHeight + 'px' } : undefined">
-        <div class="bot-run-project">
-          <Label :for="fieldId + '-project'" class="bot-run-section-label"><FolderOpen :size="16" />绑定项目</Label>
-          <div class="min-w-0 space-y-1.5">
-            <Select :model-value="scopeProject || 'standalone'" :disabled="locked || hasRounds"
-              @update:model-value="scopeProject = $event === 'standalone' ? '' : String($event)">
-              <SelectTrigger :id="fieldId + '-project'" class="bot-run-project-select w-full bg-background">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="standalone">独立范围</SelectItem>
-                <SelectItem v-if="missingProject" :value="scopeProject" disabled>{{ missingProject }} · 不可用</SelectItem>
-                <SelectItem v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</SelectItem>
-              </SelectContent>
-            </Select>
-            <div class="min-h-4 break-words text-xs text-muted-foreground">
-              <span v-if="checkBusy" role="status">正在核对检出…</span>
-              <span v-else-if="stagedScope" class="inline-flex max-w-full flex-wrap items-center gap-x-1.5">
-                <GitBranch :size="13" aria-hidden="true" />{{ stagedScope.branch ?? '分离 HEAD' }}<span aria-hidden="true">·</span>
-                <code>{{ stagedScope.head.slice(0, 8) }}</code>
-              </span>
-              <span v-else-if="!scopeProject">使用独立会话。</span>
-            </div>
-            <p v-if="hasRounds" class="text-xs text-muted-foreground">切换项目需要新建会话。</p>
-          </div>
-        </div>
-
-        <section class="bot-run-access" :aria-labelledby="fieldId + '-permission'">
-          <div class="bot-run-access-heading">
-            <h3 :id="fieldId + '-permission'" class="bot-run-section-label"><ShieldCheck :size="16" />访问权限</h3>
-            <p v-if="ceiling && ceiling !== 'fullAccess'" class="text-xs text-muted-foreground">
-              助手上限 · {{ botPermissionLabels[ceiling] }}
-            </p>
-          </div>
-          <RadioGroup :model-value="permissionMode" :disabled="locked || !ceiling" orientation="vertical" class="bot-run-permissions"
-            :aria-labelledby="fieldId + '-permission'" @update:model-value="permission = $event as BotPermission">
-            <Label v-for="mode in botPermissions" :key="mode" :for="fieldId + '-' + mode" class="bot-run-permission"
-              :data-selected="permissionMode === mode" :data-locked="locked || exceedsCeiling(mode)">
-              <RadioGroupItem :id="fieldId + '-' + mode" :value="mode" :disabled="exceedsCeiling(mode)"
-                :aria-labelledby="fieldId + '-' + mode + '-name'" :aria-describedby="fieldId + '-' + mode + '-desc'" />
-              <span class="grid min-w-0 gap-0.5">
-                <span :id="fieldId + '-' + mode + '-name'" class="font-medium">{{ botPermissionLabels[mode] }}</span>
-                <span :id="fieldId + '-' + mode + '-desc'" class="text-xs leading-relaxed text-muted-foreground">
-                  {{ botPermissionDescriptions[mode] }}
+        :style="scrollHeight && !assistantSetting ? { '--bot-run-scroll-height': scrollHeight + 'px' } : undefined">
+        <AssistantPreferences v-if="assistantSetting" :section="assistantSetting.section"
+          :assistant-id="assistantSetting.assistant.id" :projects="projects" :read-only="!canChange"
+          :current-project="conv.checkout?.projectId"
+          v-model:draft="assistantDraft" v-model:saving="savingAssistant"
+          @changed="assistantSettingChanged" />
+        <template v-else>
+          <div class="bot-run-project">
+            <Label :for="fieldId + '-project'" class="bot-run-section-label"><FolderOpen :size="16" />绑定项目</Label>
+            <div class="min-w-0 space-y-1.5">
+              <Select :model-value="scopeProject || (standalone ? 'standalone' : undefined)"
+                :disabled="locked || hasRounds || (!!channelOwner && !projects.length)"
+                @update:model-value="scopeProject = typeof $event === 'string' && $event !== 'standalone' ? $event : ''">
+                <SelectTrigger :id="fieldId + '-project'" class="bot-run-project-select w-full bg-background">
+                  <SelectValue :placeholder="hasRounds ? '未绑定项目' : '请选择项目'" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem v-if="!channelOwner" value="standalone">独立范围</SelectItem>
+                  <SelectItem v-if="missingProject" :value="scopeProject" disabled>{{ missingProject }} · 不可用</SelectItem>
+                  <SelectItem v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</SelectItem>
+                </SelectContent>
+              </Select>
+              <div class="min-h-4 break-words text-xs text-muted-foreground">
+                <span v-if="checkBusy" role="status">正在核对检出…</span>
+                <span v-else-if="stagedScope" class="inline-flex max-w-full flex-wrap items-center gap-x-1.5">
+                  <GitBranch :size="13" aria-hidden="true" />{{ stagedScope.branch ?? '分离 HEAD' }}<span aria-hidden="true">·</span>
+                  <code>{{ stagedScope.head.slice(0, 8) }}</code>
                 </span>
-              </span>
-            </Label>
-          </RadioGroup>
-          <p v-if="limitNotice" class="bot-run-limit" role="status">
-            <Info :size="14" class="mt-px shrink-0" aria-hidden="true" />{{ limitNotice }}
-          </p>
-        </section>
-
-        <div v-if="scopeError || conversationError || configurationError" class="bot-notice bot-run-error">
-          <p role="alert">{{ scopeError || conversationError || configurationError }}</p>
-          <Button type="button" variant="ghost" size="sm" :disabled="operation || checkBusy" @click="emit('recheck')">重新核对</Button>
-        </div>
-        <Collapsible :open="detailsOpen" class="bot-run-details" @update:open="toggleDetails">
-          <CollapsibleTrigger type="button" class="bot-run-details-trigger">
-            <span class="font-medium">运行详情</span>
-            <span class="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-              <span class="truncate">{{ runtimeSummary }}</span>
-              <ChevronDown :size="15" class="bot-run-details-arrow shrink-0" aria-hidden="true" />
-            </span>
-          </CollapsibleTrigger>
-          <CollapsibleContent class="bot-run-details-content">
-            <div class="bot-run-details-inner">
-              <BotRuntimeFields v-if="scopeRuntime && !hasRounds" :model-value="scopeRuntime"
-                host-label="本会话宿主" model-label="本会话模型" :disabled="locked"
-                @update:model-value="scopeRuntime = $event" />
-              <dl class="bot-run-facts">
-                <template v-if="stagedScope">
-                  <dt>项目路径</dt><dd>{{ stagedScope.path }}</dd>
-                  <dt>完整版本</dt><dd><code>{{ stagedScope.head }}</code></dd>
-                </template>
-                <template v-if="recipient">
-                  <dt>接手助手</dt><dd>{{ recipient.settings.name }}</dd>
-                  <dt>指令来源</dt><dd>{{ botProfiles[recipient.settings.profile].label }} Profile{{ recipient.settings.instruction ? ' · 角色指令' : '' }}{{ channelOwner?.settings.instruction ? ' · 频道指令' : '' }}</dd>
-                </template>
-                <template v-if="effectiveConfiguration">
-                  <dt>记忆</dt><dd>{{ channelOwner ? '频道不使用私有记忆' : effectiveConfiguration.options.memoryEnabled
-                    ? '已启用 · ' + effectiveConfiguration.options.memories.filter(row => row.state === 'saved').length + ' 条' : '已暂停' }}</dd>
-                  <dt>可用技能</dt><dd>{{ effectiveConfiguration.skills.filter(skill => skill.enabled && skill.available).map(skill => skill.name).join('、') || '暂无' }}</dd>
-                  <template v-if="effectiveConfiguration.skills.some(skill => skill.enabled && !skill.available)">
-                    <dt>待核对技能</dt><dd>{{ effectiveConfiguration.skills.filter(skill => skill.enabled && !skill.available).map(skill => skill.name + ' · ' + skill.reason).join('、') }}</dd>
-                  </template>
-                  <template v-if="scopeProject">
-                    <dt>目录范围</dt><dd>{{ effectiveConfiguration.scope.reason || Object.keys(effectiveConfiguration.scope.directories).join('、') || '工程默认范围' }}</dd>
-                  </template>
-                </template>
-              </dl>
+                <span v-else-if="!projects.length && !standalone">请先到项目页面登记项目。</span>
+                <span v-else-if="channelOwner && !scopeProject && !hasRounds">采用项目后即可发送。</span>
+              </div>
+              <p v-if="hasRounds" class="text-xs text-muted-foreground">
+                {{ scopeProject || standalone ? '切换项目需要新建会话。' : '请新建会话并绑定项目后发送。原历史和草稿已保留。' }}
+              </p>
+              <div v-if="!channelOwner && defaultDiffers" class="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                <span>助手默认项目 · {{ defaultProjectName }}{{ defaultBinding?.projectId && !defaultBinding.enabled ? ' · 已关闭继承' : '' }}</span>
+                <Button v-if="recipient && checkoutReady && !locked" type="button" variant="link" size="sm"
+                  class="h-auto p-0 text-xs" @click="showAssistantSetting('projectBinding')">设为助手默认项目</Button>
+              </div>
+              <p v-if="savedAssistantSetting === 'projectBinding'" class="text-xs text-muted-foreground" role="status">
+                助手默认项目已保存。
+              </p>
             </div>
-          </CollapsibleContent>
-        </Collapsible>
+          </div>
+
+          <section class="bot-run-access" :aria-labelledby="fieldId + '-permission'">
+            <div class="bot-run-access-heading">
+              <h3 :id="fieldId + '-permission'" class="bot-run-section-label"><ShieldCheck :size="16" />访问权限</h3>
+              <span v-if="!standalone && configurationBusy" role="status" class="text-xs text-muted-foreground">正在核对助手权限…</span>
+              <div v-else-if="!standalone && ceiling && ceiling !== 'fullAccess'" class="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                <span>助手上限 · {{ botPermissionLabels[ceiling] }}</span>
+                <Button v-if="canChange && recipient" variant="link" size="sm" class="h-auto p-0 text-xs"
+                  type="button" :disabled="busy" @click="showAssistantSetting('permission')">调整助手权限</Button>
+              </div>
+            </div>
+            <p v-if="standalone" class="text-xs text-muted-foreground">本会话可继续讨论，工程文件工具已关闭。</p>
+            <p v-else-if="stagedPermissionUnavailable" role="status" class="text-xs text-muted-foreground">
+              待采用的权限已超过助手上限。请重新选择档位或调整助手权限。
+            </p>
+            <p v-else-if="savedAssistantSetting === 'permission' && configurationReady" role="status" class="text-xs text-muted-foreground">
+              助手权限已保存。请选择本会话的档位并采用设置。
+            </p>
+            <RadioGroup v-if="!standalone" :model-value="permissionMode" :disabled="locked || !checkoutReady || !configurationReady"
+              orientation="vertical" class="bot-run-permissions"
+              :aria-labelledby="fieldId + '-permission'" @update:model-value="permission = $event as BotPermission">
+              <Label v-for="mode in botPermissions" :key="mode" :for="fieldId + '-' + mode" class="bot-run-permission"
+                :data-selected="permissionMode === mode" :data-locked="locked || !checkoutReady || !configurationReady || exceedsCeiling(mode)">
+                <RadioGroupItem :id="fieldId + '-' + mode" :value="mode" :disabled="exceedsCeiling(mode)"
+                  :aria-labelledby="fieldId + '-' + mode + '-name'" :aria-describedby="fieldId + '-' + mode + '-desc'" />
+                <span class="grid min-w-0 gap-0.5">
+                  <span :id="fieldId + '-' + mode + '-name'" class="font-medium">{{ botPermissionLabels[mode] }}</span>
+                  <span :id="fieldId + '-' + mode + '-desc'" class="text-xs leading-relaxed text-muted-foreground">
+                    {{ botPermissionDescriptions[mode] }}
+                  </span>
+                </span>
+              </Label>
+            </RadioGroup>
+            <p v-if="limitNotice" class="bot-run-limit" role="status">
+              <Info :size="14" class="mt-px shrink-0" aria-hidden="true" />{{ limitNotice }}
+            </p>
+          </section>
+
+          <div v-if="scopeError || conversationError || configurationError" class="bot-notice bot-run-error">
+            <p role="alert">{{ scopeError || conversationError || configurationError }}</p>
+            <Button type="button" variant="ghost" size="sm" :disabled="operation || checkBusy" @click="emit('recheck')">重新核对</Button>
+          </div>
+          <Collapsible :open="detailsOpen" class="bot-run-details" @update:open="toggleDetails">
+            <CollapsibleTrigger type="button" class="bot-run-details-trigger">
+              <span class="font-medium">运行详情</span>
+              <span class="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+                <span class="truncate">{{ runtimeSummary }}</span>
+                <ChevronDown :size="15" class="bot-run-details-arrow shrink-0" aria-hidden="true" />
+              </span>
+            </CollapsibleTrigger>
+            <CollapsibleContent class="bot-run-details-content">
+              <div class="bot-run-details-inner">
+                <BotRuntimeFields v-if="scopeRuntime && !hasRounds" :model-value="scopeRuntime"
+                  host-label="本会话宿主" model-label="本会话模型" :disabled="locked"
+                  @update:model-value="scopeRuntime = $event" />
+                <dl class="bot-run-facts">
+                  <template v-if="stagedScope">
+                    <dt>项目路径</dt><dd>{{ stagedScope.path }}</dd>
+                    <dt>完整版本</dt><dd><code>{{ stagedScope.head }}</code></dd>
+                  </template>
+                  <template v-if="recipient">
+                    <dt>接手助手</dt><dd>{{ recipient.settings.name }}</dd>
+                    <dt>指令来源</dt><dd>{{ botProfiles[recipient.settings.profile].label }} Profile{{ recipient.settings.instruction ? ' · 角色指令' : '' }}{{ channelOwner?.settings.instruction ? ' · 频道指令' : '' }}</dd>
+                  </template>
+                  <template v-if="effectiveConfiguration">
+                    <dt>记忆</dt><dd>{{ channelOwner ? '频道不使用私有记忆' : effectiveConfiguration.options.memoryEnabled
+                      ? '已启用 · ' + effectiveConfiguration.options.memories.filter(row => row.state === 'saved').length + ' 条' : '已暂停' }}</dd>
+                    <dt>可用技能</dt><dd>{{ effectiveConfiguration.skills.filter(skill => skill.enabled && skill.available).map(skill => skill.name).join('、') || '暂无' }}</dd>
+                    <template v-if="effectiveConfiguration.skills.some(skill => skill.enabled && !skill.available)">
+                      <dt>待核对技能</dt><dd>{{ effectiveConfiguration.skills.filter(skill => skill.enabled && !skill.available).map(skill => skill.name + ' · ' + skill.reason).join('、') }}</dd>
+                    </template>
+                    <template v-if="scopeProject">
+                      <dt>目录范围</dt><dd>{{ effectiveConfiguration.scope.reason || Object.keys(effectiveConfiguration.scope.directories).join('、') || '工程默认范围' }}</dd>
+                    </template>
+                  </template>
+                </dl>
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
+        </template>
       </div>
       <DialogFooter class="bot-run-actions">
-        <Button type="button" variant="ghost" :disabled="operation" @click="open = false">{{ canChange ? '取消' : '关闭' }}</Button>
-        <Button v-if="canChange || operation" type="button" :disabled="locked || checkBusy || (!!scopeProject && !stagedScope?.identity)"
-          @click="emit('saveScope')">{{ operation ? '正在采用…' : '采用设置' }}</Button>
+        <Button v-if="assistantSetting" type="button" variant="ghost" :disabled="busy"
+          @click="showAssistantSetting()">返回运行设置</Button>
+        <template v-else>
+          <Button type="button" variant="ghost" :disabled="operation" @click="open = false">{{ canChange ? '取消' : '关闭' }}</Button>
+          <Button v-if="canChange || operation" type="button"
+            :disabled="locked || !canAdoptScope"
+            @click="emit('saveScope')">{{ operation ? '正在采用…' : '采用设置' }}</Button>
+        </template>
       </DialogFooter>
     </DialogContent>
   </Dialog>

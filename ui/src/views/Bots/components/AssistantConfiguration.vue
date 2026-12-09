@@ -68,7 +68,7 @@ const groups = computed(() => {
       { key: 'projectBinding', icon: Folder, summary: options ? (options.projectBinding?.projectId
         ? (props.projects.find(project => project.id === options.projectBinding?.projectId)?.name ?? '已绑定项目不可用') +
           (options.projectBinding.enabled ? '' : ' · 已关闭继承')
-        : '独立范围') : unknown },
+        : '未设置默认项目') : unknown },
       { key: 'permission', icon: Shield, summary: options ? botPermissionLabels[options.permission] : unknown },
       { key: 'folders', icon: Folder, summary: options ? (Object.keys(options.folders).length ? '已设置目录范围' : '工程默认范围') : unknown }
     ] },
@@ -133,10 +133,10 @@ function save() {
         <Button type="submit" :disabled="!draft || busy">{{ changed ? '按最新版本保存' : '保存指令' }}</Button>
       </div>
     </form>
-    <BotConfigHistoryPanel v-else-if="section === 'history'" target-kind="assistants" :target-id="bot.id" :read-only="readOnly"
+    <BotConfigHistoryPanel v-else-if="section === 'history'" :key="bot.id" target-kind="assistants" :target-id="bot.id" :read-only="readOnly"
       @restored="emit('changed')" />
     <BotEffectiveContextPanel v-else-if="section === 'effectiveContext'" :assistant-id="bot.id"
-      :projects="projects" :current-project="currentProject" />
+      @open-project-binding="open('projectBinding')" />
     <AssistantPreferences v-else :assistant-id="bot.id" :section="section" :projects="projects"
       :current-project="currentProject" :settings-project="settingsProject" :read-only="readOnly"
       v-model:draft="preferences" @changed="emit('changed')"
