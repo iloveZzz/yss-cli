@@ -68,7 +68,7 @@ pub(crate) fn scaffold_next_steps(profile: Profile, root: &Path) -> Vec<NextStep
             "frontend",
             "源码已生成；如需项目技能，使用本次已核验的 CLI 接入 Frontend skills，再按 setup-yss-harness 的工程接入参考继续已授权工作。",
         ),
-        Profile::Spec => return Vec::new(),
+        Profile::Spec | Profile::Test | Profile::Deploy | Profile::Maintain => return Vec::new(),
     };
     let mut steps = vec![NextStep {
         id: "attach-skills",

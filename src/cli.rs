@@ -95,6 +95,7 @@ impl Command {
                 Some(WorkbenchCommand::Instances { .. }) => "workbench.instances",
                 Some(WorkbenchCommand::Snapshot { .. }) => "workbench.snapshot",
                 Some(WorkbenchCommand::Query(_)) => "workbench.query",
+                Some(WorkbenchCommand::Clauses(_)) => "workbench.clauses",
                 Some(WorkbenchCommand::ProjectList { .. }) => "workbench.project-list",
                 Some(WorkbenchCommand::DshView { .. }) => "workbench.dsh-view",
                 Some(WorkbenchCommand::DshProposal { .. }) => "workbench.dsh-proposal",
@@ -260,6 +261,11 @@ pub enum WorkbenchCommand {
         after_help = WORKBENCH_QUERY_HELP
     )]
     Query(WorkbenchQueryArgs),
+    #[command(
+        about = "只读查询、检索与统计 Spec 中的 FR 与 AC 条款及聚合状态",
+        after_help = WORKBENCH_CLAUSES_HELP
+    )]
+    Clauses(WorkbenchClausesArgs),
     #[command(about = "只读列出启用的工程登记与本机根目录")]
     ProjectList {
         #[arg(long, help = "可选：指定工程根目录以按仓库定位运行中工作台")]
@@ -700,6 +706,16 @@ result.items 的 goalState 区分未设目标和待核实，--attention 筛选�
 
 const WORKBENCH_IMPACT_HELP: &str = r#"历史 Rust 单机工作台的关联影响分析入口。
 Node.js 3.25.x 工作台已退役该单机命令；请改用 spec-status、recommend-status 或团队工作台视图核查影响。"#;
+
+const WORKBENCH_CLAUSES_HELP: &str = r#"与工作台界面共享同一 FR/AC 解析与 9 互斥状态桶聚合口径（纯只读）：
+  # 单 Spec 查询（--source、--spec-id、--team-spec-id 三者互斥）
+  yss workbench clauses --source docs/spec/<key>/<key>-spec.md --root . --json
+  yss workbench clauses --spec-id "<实际 Spec ID>" --scope adopted --json
+  yss workbench clauses --team-spec-id "<TeamSpecID>" --json
+  # 作用域跨 Spec 全局索引与统计（不传上述三项时）
+  yss workbench clauses --root . --dimension ac --bucket failedOrReturned --json
+  yss workbench clauses --dimension fr --uncovered-only --json
+  yss workbench --if-running clauses --root . --json"#;
 
 const WORKBENCH_SPEC_STATUS_HELP: &str = r#"核实一个已登记的 Spec
   yss workbench spec-status --spec-id "<实际 Spec ID>"
@@ -1271,6 +1287,98 @@ pub struct WorkbenchQueryArgs {
     pub sort: crate::workbench::model::WorkSort,
 }
 #[derive(Args)]
+pub struct WorkbenchClausesArgs {
+    #[arg(
+        long,
+        help = "单 Spec 寻址：已登记 Spec ID（与 --source、--team-spec-id 互斥）"
+    )]
+    pub spec_id: Option<String>,
+    #[arg(
+        long,
+        help = "单 Spec 寻址：主 Spec 相对路径（配合 --root，与 --spec-id、--team-spec-id 互斥）"
+    )]
+    pub source: Option<String>,
+    #[arg(
+        long,
+        help = "单 Spec 寻址：获准团队 Spec ID（与 --spec-id、--source 互斥）"
+    )]
+    pub team_spec_id: Option<String>,
+    #[arg(
+        long,
+        help = "可选：工程根目录（单 Spec 配合 --source 或全局按仓库定位/筛选）"
+    )]
+    pub root: Option<PathBuf>,
+    #[arg(
+        long,
+        value_parser = ["disk", "adopted"],
+        default_value = "disk",
+        help = "单 Spec 视角：disk 磁盘正文基准（默认）或 adopted 仅本轮采用范围"
+    )]
+    pub scope: String,
+    #[arg(long, help = "单 Spec 寻址时允许查阅已停用记录")]
+    pub include_inactive: bool,
+    #[arg(
+        long,
+        value_parser = ["fr", "ac"],
+        default_value = "ac",
+        help = "全局汇总维度：fr 或 ac"
+    )]
+    pub dimension: String,
+    #[arg(
+        long,
+        default_value = "",
+        help = "全局关键词检索（匹配编号、标题、规则或 Spec 标题）"
+    )]
+    pub q: String,
+    #[arg(long = "project", help = "全局按已登记工程 ID 筛选，可重复指定")]
+    pub project_ids: Vec<String>,
+    #[arg(long = "team-project", help = "全局按团队项目 ID 筛选，可重复指定")]
+    pub team_project_ids: Vec<String>,
+    #[arg(long = "spec", help = "全局按已登记 Spec ID 筛选，可重复指定")]
+    pub spec_ids: Vec<String>,
+    #[arg(
+        long = "bucket",
+        value_parser = [
+            "failedOrReturned",
+            "ownershipPending",
+            "awaitingOrReview",
+            "missingEvidence",
+            "passed",
+            "offlineUnverified",
+            "unadoptedAdded",
+            "excluded",
+            "noEvidenceSource",
+        ],
+        help = "全局按 AC 客观状态桶筛选，可重复指定"
+    )]
+    pub status_buckets: Vec<String>,
+    #[arg(
+        long = "authority-source",
+        value_parser = ["team", "teamOfflineUnverified", "teamCancelled", "localArchive", "botLocal", "none"],
+        help = "全局按权威状态来源筛选，可重复指定"
+    )]
+    pub authority_sources: Vec<String>,
+    #[arg(long, help = "全局 FR 维度仅看无 AC 覆盖项")]
+    pub uncovered_only: bool,
+    #[arg(long, help = "全局仅看受非解决态 OQ 影响的条款")]
+    pub pending_oq_only: bool,
+    #[arg(long, help = "全局仅看存在采用版差异的条款")]
+    pub drift_only: bool,
+    #[arg(
+        long,
+        value_enum,
+        default_value = "active",
+        help = "全局按启用状态筛选"
+    )]
+    pub activity: crate::workbench::model::ActivityScope,
+    #[arg(long, help = "全局包含已完成与已取消 Spec")]
+    pub include_closed: bool,
+    #[arg(long, default_value_t = 0, help = "全局明细分页偏移量")]
+    pub offset: usize,
+    #[arg(long, default_value_t = 100, help = "全局明细分页条数（1–200）")]
+    pub limit: usize,
+}
+#[derive(Args)]
 pub struct Variables {
     #[arg(long, help = "模板中的项目名；新安装默认使用目录名")]
     pub project_name: Option<String>,
@@ -1286,7 +1394,7 @@ pub struct InstallArgs {
     #[arg(
         long,
         value_enum,
-        help = "项目类型：spec 业务规格、产品设计与产品 Home 工程会话入口；backend 后端研发；frontend 前端研发"
+        help = "工程类型：spec 业务规格与产品 Home、backend 后端研发、frontend 前端研发、test 测试与联调、deploy 应用部署、maintain 运行维护"
     )]
     pub profile: Profile,
     #[arg(
@@ -1952,6 +2060,10 @@ fn dispatch<'a>(
                         },
                     )?))
                 }
+                Some(WorkbenchCommand::Clauses(_)) => Err(YssError::new(
+                    ErrorCode::NotReady,
+                    "workbench clauses 仅由 Node.js 3.25.x 工作台提供，请使用 Node.js 工作台运行",
+                )),
                 Some(WorkbenchCommand::Impact {
                     spec_id,
                     changes,

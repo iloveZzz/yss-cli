@@ -839,7 +839,7 @@ watch(
                         查看权限分级联动与 OS 同权边界说明
                       </CollapsibleTrigger>
                       <CollapsibleContent class="pt-2 text-xs text-muted-foreground space-y-1">
-                        <p>• 「独立范围」「仅工作区」「先询问」、Spec 交付、Mandate 及显式受限目录规则下，工作台自动跳过全部潜在写盘扩展与外部 MCP（如 pi-subagents、builtin:mcp、pi-mcp-adapter、betterwright 及未知包）。</p>
+                        <p>• 「独立范围」「仅工作区」「先询问」、Spec 交付、Mandate 及显式受限目录规则下，工作台自动跳过全部潜在写盘扩展与外部 MCP（如 pi-subagents、pi-background-tasks、@ian-pascoe/pi-lsp、builtin:mcp、pi-mcp-adapter、betterwright 及未知包）。</p>
                         <p>• 仅当会话选择「完全访问」且采用默认全目录时才放行潜在写盘扩展；被放行的写盘扩展与本机账号拥有同等 OS 权限。</p>
                         <p>• 开启「特别指定：启用安全沙箱隔离」后，工作台启用 OS 安全沙箱、切为空目录并关闭全部扩展与外部 MCP。</p>
                       </CollapsibleContent>

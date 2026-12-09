@@ -1,7 +1,7 @@
 import { z } from 'zod'
 const BOT_SETUP_PROPOSAL_KIND = 'botSetupProposal'
 const BOT_SETUP_RECEIPT_KIND = 'botSetupReceipt'
-import { BOT_STRUCTURED_INPUT_KIND } from './contexts/bot-cognition/index.js'
+import { BOT_STRUCTURED_INPUT_KIND, BotCanvasSnapshotRepository } from './contexts/bot-cognition/index.js'
 import { BOT_SESSION_KIND, type StoredConversationSession } from './bot-context-sync.js'
 import { BOT_HANDOFF_DRAFT_KIND, type StoredHandoffDraft } from './bot-handoff.js'
 import { historicalJob, recordedJob } from './kernel/storage/history.js'
@@ -44,10 +44,30 @@ export class LocalBots {
 
   catalog() {
     const conversations = this.store.extensionRows('botConversation')
-      .map(({ id, ownerId, title, archived, createdAt, version }) => ({
-        id, ownerId, title, archived, createdAt, version: typeof version === 'number' ? version : 0,
-      }))
-      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+      .map(({ id, ownerId, title, archived, pinned, pinnedAt, branchSource, createdAt, version }) => {
+        const isArchived = archived === true
+        const isPinned = !isArchived && pinned === true
+        return {
+          id,
+          ownerId,
+          title,
+          archived: isArchived,
+          pinned: isPinned,
+          pinnedAt: isPinned && typeof pinnedAt === 'string' ? pinnedAt : null,
+          isBranch: Boolean(branchSource && typeof branchSource === 'object'),
+          createdAt,
+          version: typeof version === 'number' ? version : 0,
+        }
+      })
+      .sort((a, b) => {
+        const pinDiff = Number(b.pinned) - Number(a.pinned)
+        if (pinDiff !== 0) return pinDiff
+        if (a.pinned && b.pinned) {
+          const pinnedAtDiff = String(b.pinnedAt ?? '').localeCompare(String(a.pinnedAt ?? ''))
+          if (pinnedAtDiff !== 0) return pinnedAtDiff
+        }
+        return String(b.createdAt).localeCompare(String(a.createdAt))
+      })
     return {
       catalog: this.records(),
       conversations,
@@ -143,14 +163,38 @@ export class LocalBots {
       }
     }
 
+    // Safe tombstone degradation when branch source topic has been permanently deleted
+    let branchSource = saved.branchSource && typeof saved.branchSource === 'object' && !Array.isArray(saved.branchSource)
+      ? ({ ...(saved.branchSource as ModelRow) })
+      : null
+    if (branchSource && typeof branchSource.conversationId === 'string') {
+      const sourceExists = this.store.hasExtension('botConversation', branchSource.conversationId)
+      if (!sourceExists) {
+        branchSource = {
+          ...branchSource,
+          sourceDeleted: true,
+          tombstoneLabel: '原分支话题已删除',
+        }
+      } else {
+        branchSource = { ...branchSource, sourceDeleted: false }
+      }
+    }
+    const branchHistory = Array.isArray(saved.branchHistory) ? saved.branchHistory : []
+
+    const isArchived = saved.archived === true || owner?.archived === true
+    const isPinned = !isArchived && saved.pinned === true
     const conversation: ModelRow & { archived: boolean, draft: ModelRow } = {
       ...saved,
-      archived: saved.archived === true || owner?.archived === true,
+      archived: isArchived,
+      pinned: isPinned,
+      pinnedAt: isPinned && typeof saved.pinnedAt === 'string' ? saved.pinnedAt : null,
       draft: contextSession.invalidatedNeedsFresh ? { ...draft, reference: null } : draft,
       grant,
       contextSession,
       handoffDraft: latestHandoff,
       ...(handoffSource ? { handoffSource } : {}),
+      ...(branchSource ? { branchSource } : {}),
+      ...(branchHistory.length ? { branchHistory } : {}),
     }
     const assistantById = new Map(catalog.assistants.map(a => [String(a.id), a]))
     const channelById = new Map(catalog.channels.map(c => [String(c.id), c]))
@@ -204,9 +248,12 @@ export class LocalBots {
       }
     }
 
+    const canvases = new BotCanvasSnapshotRepository(this.store).listForConversation(id)
+
     return {
       conversation,
       rounds,
+      canvases,
       setupProposals,
       setupReceipts,
       structuredInputs,
@@ -305,5 +352,25 @@ export class LocalBots {
     const { before } = z.object({ before: z.string().optional() }).strict().parse(query)
     const { items, hasOlder, cursor, terminal } = await localActivities(this.store, id, { before, view: 'conversation' }, signal)
     return { items, hasOlder, cursor, terminal }
+  }
+
+  canvasesForConversation(id: string) {
+    const convId = opaqueId.parse(id)
+    const saved = this.store.extensionById('botConversation', convId)
+    if (!saved) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
+    return new BotCanvasSnapshotRepository(this.store).listForConversation(convId)
+  }
+
+  canvasesForRound(jobId: string) {
+    const id = opaqueId.parse(jobId)
+    const job = readJob(this.store, id, true)
+    const bot = object(job.bot)
+    const conversationId = typeof bot.conversationId === 'string' ? bot.conversationId : null
+    const items = new BotCanvasSnapshotRepository(this.store).listForRound(id)
+    return {
+      jobId: id,
+      conversationId,
+      items,
+    }
   }
 }

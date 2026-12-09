@@ -112,7 +112,7 @@ pub fn catalog(bundle_bytes: &[u8]) -> Result<Value> {
         "工程类型",
         "select",
         true,
-        json!(["spec", "backend", "frontend"]),
+        json!(bundle.manifest.profiles.keys().collect::<Vec<_>>()),
     );
     let installation = field(
         "installation",
@@ -216,7 +216,7 @@ pub fn catalog(bundle_bytes: &[u8]) -> Result<Value> {
         operations.push(json!({"id":id,"label":label,"mutating":mutating,"fields":fields}));
     }
     let mut profiles = BTreeMap::new();
-    for profile in [Profile::Spec, Profile::Backend, Profile::Frontend] {
+    for &profile in bundle.manifest.profiles.keys() {
         profiles.insert(
             format!("{profile:?}").to_ascii_lowercase(),
             bundle.profile(profile)?.skills(),

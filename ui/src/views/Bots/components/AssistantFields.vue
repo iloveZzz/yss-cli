@@ -27,17 +27,32 @@ const id = useId()
         :save="saveAvatar" :save-error="avatarError" :disabled="pending" @update:model-value="fields.avatar = $event" />
       <div class="min-w-0 flex-1">
         <Label :for="id + '-name'">名称</Label>
-        <Input :id="id + '-name'" v-model="fields.name" maxlength="120" required placeholder="例如 YSS Frontend" />
+        <Input :id="id + '-name'" v-model="fields.name" maxlength="120" required placeholder="例如 产品需求工程师 / 前端开发工程师" />
       </div>
     </div>
     <div><Label :for="id + '-title'">称号</Label><Input :id="id + '-title'" v-model="fields.title" maxlength="120" /></div>
     <div>
-      <Label :for="id + '-role'">YSS Profile</Label>
+      <Label :for="id + '-role'">角色类型</Label>
       <Select :model-value="fields.profile" @update:model-value="fields.profile = $event as BotProfile">
-        <SelectTrigger :id="id + '-role'" class="w-full"><SelectValue /></SelectTrigger>
-        <SelectContent><SelectItem v-for="(profile, key) in botProfiles" :key="key" :value="key">{{ profile.label }}</SelectItem></SelectContent>
+        <SelectTrigger :id="id + '-role'" aria-label="角色类型" class="w-full">
+          <SelectValue>{{ botProfiles[fields.profile].label }}</SelectValue>
+        </SelectTrigger>
+        <SelectContent class="w-(--reka-select-trigger-width)">
+          <SelectItem
+            v-for="(profile, key) in botProfiles"
+            :key="key"
+            :value="key"
+            :text-value="profile.label"
+            class="items-start py-2"
+          >
+            <div class="grid min-w-0 gap-0.5">
+              <span class="leading-tight font-medium">{{ profile.label }}</span>
+              <span class="text-xs leading-snug text-muted-foreground whitespace-normal">{{ profile.description }}</span>
+            </div>
+          </SelectItem>
+        </SelectContent>
       </Select>
-      <p class="muted">{{ botProfiles[fields.profile].description }}。默认仅读取助手文件夹内的技能（不自动加载全局技能），可在助手设置中调整。</p>
+      <p class="muted">{{ botProfiles[fields.profile].description }}。工程技能按当前关联工程及允许的目录发现，用户级技能可在助手设置中启用。</p>
     </div>
     <div v-if="!basicsOnly"><Label :for="id + '-instruction'">角色指令（选填）</Label>
       <Textarea :id="id + '-instruction'" v-model="fields.instruction" :rows="4" maxlength="16000" placeholder="例如，先给结论，再列依据和待确认事项" />

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
-import { ArrowRight, ChevronRight, FileClock, History, ListChecks, ListFilter, RefreshCw } from '@lucide/vue'
+import { ArrowRight, ChevronRight, FileClock, ListChecks, ListFilter, RefreshCw } from '@lucide/vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -18,8 +18,7 @@ import { registerWorkbenchRouteReads, useWorkbenchCatalog, useWorkbenchRefreshAc
 import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { useProjectScope } from '@/hooks/useProjectScope'
-import { dateLabel, stages, type ChangeEvent } from '@/services/workbench'
-import { eventDescription } from '@/services/workbench-history'
+import { dateLabel } from '@/services/workbench'
 import { withSavedContentConfirmation, type WorkbenchOverview } from '@/services/workbench-read'
 import { useWorkbenchOverview } from './hooks/useWorkbenchOverview'
 
@@ -86,15 +85,6 @@ const pageActionsInToolbar = useDshPageActions(() => [
   { id: 'specs', label: projectId.value ? '工程 Spec' : '全部 Spec', primary: true, run: () => router.push(specList()) }
 ])
 const recentSpecList = computed(() => specList({ progressBasis: 'effective', showClosed: 'true', sort: 'updatedDesc' }))
-const activity = computed(() => overview.value?.activity ?? [])
-function target(event: ChangeEvent) {
-  const title = event.specId
-    ? catalog.value?.specs.find((spec) => spec.id === event.specId)?.title
-    : catalog.value?.projects.find((project) => project.id === event.projectId)?.name
-  return event.lifecycleStage
-    ? `${title ?? '未知记录'} · ${stages[event.lifecycleStage]}阶段`
-    : (title ?? '未知记录')
-}
 function selectFocus(value: string | number) {
   if (typeof value === 'string' && value !== route.query.focus)
     void router.replace({ query: { ...route.query, focus: value } })
@@ -181,12 +171,6 @@ function selectFocus(value: string | number) {
             <TabsContent v-for="group in groups" :key="group.id" :value="group.id" class="min-w-0 home-tab-content">
               <div v-if="progressItems.length" class="home-progress-wrap">
                 <WorkItemRows :items="progressItems" :caption="focus.label + ' Spec'" :refreshing="loading && !!progressItems.length" bounded />
-                <p v-if="progressItems.length < focus.total" class="home-progress-more muted flex flex-wrap items-center justify-between gap-2 px-4 py-2">
-                  <span>已显示 {{ progressItems.length }} / {{ focus.total }} 个 Spec</span>
-                  <RouterLink class="home-panel-link" :to="specList(focus.query)">
-                    在规格管理中查看全部 {{ focus.total }} 项 <ArrowRight :size="14" aria-hidden="true" />
-                  </RouterLink>
-                </p>
               </div>
               <Empty v-else class="quiet-empty">
                 <EmptyHeader>
@@ -206,67 +190,48 @@ function selectFocus(value: string | number) {
               </Empty>
             </TabsContent>
           </Tabs>
+          <footer class="home-panel-footer">
+            <RouterLink class="home-panel-link" :to="specList(focus.total > 0 ? focus.query : {})">
+              {{ focus.total > 0 ? '查看完整列表' : '查看完整规格列表' }} <ArrowRight :size="14" aria-hidden="true" />
+            </RouterLink>
+            <span v-if="focus.total > 0" class="home-panel-footer-count muted">
+              {{ progressItems.length < focus.total ? `已显示 ${progressItems.length} / ${focus.total} 个 Spec` : `共 ${focus.total} 个 Spec` }}
+            </span>
+          </footer>
         </section>
-        <aside v-if="recent.length || activity.length" class="recent-panels" aria-label="近期动态">
-          <section v-if="recent.length" class="panel home-primary-panel recent-panel" data-glass-surface aria-labelledby="recent-heading">
-            <header class="home-panel-heading recent-primary-heading">
-              <div class="home-panel-title">
-                <span class="home-panel-icon"><FileClock :size="17" aria-hidden="true" /></span>
-                <h2 id="recent-heading">最近更新的规格</h2>
-              </div>
-            </header>
-            <div class="scroll-frame">
-              <div v-scroll-edges.frame class="workbench-scroll recent-scroll" tabindex="0" role="region" aria-labelledby="recent-heading">
-                <ul class="compact-records">
-                  <li v-for="spec in recent" :key="spec.id">
-                    <RouterLink
-                      class="home-recent-link"
-                      :to="{ path: `/specs/${spec.id}`, query: { return: route.fullPath } }"
-                    >
-                      <div class="home-recent-copy">
-                        <span class="home-recent-title">{{ spec.title }}</span>
-                        <time :datetime="spec.updatedAt">{{ dateLabel(spec.updatedAt) }}</time>
-                      </div>
-                      <ChevronRight :size="14" aria-hidden="true" />
-                    </RouterLink>
-                  </li>
-                </ul>
-              </div>
+        <aside v-if="recent.length" class="panel home-primary-panel recent-panel" data-glass-surface aria-labelledby="recent-heading">
+          <header class="home-panel-heading recent-primary-heading">
+            <div class="home-panel-title">
+              <span class="home-panel-icon"><FileClock :size="17" aria-hidden="true" /></span>
+              <h2 id="recent-heading">最近更新的规格</h2>
             </div>
-            <RouterLink v-if="overview && recent.length < overview.activeSpecCount" :to="recentSpecList" class="home-panel-link recent-list-link">
+          </header>
+          <div class="scroll-frame">
+            <div v-scroll-edges.frame class="workbench-scroll recent-scroll" tabindex="0" role="region" aria-labelledby="recent-heading">
+              <ul class="compact-records">
+                <li v-for="spec in recent" :key="spec.id">
+                  <RouterLink
+                    class="home-recent-link"
+                    :to="{ path: `/specs/${spec.id}`, query: { return: route.fullPath } }"
+                  >
+                    <div class="home-recent-copy">
+                      <span class="home-recent-title">{{ spec.title }}</span>
+                      <time :datetime="spec.updatedAt">{{ dateLabel(spec.updatedAt) }}</time>
+                    </div>
+                    <ChevronRight :size="14" aria-hidden="true" />
+                  </RouterLink>
+                </li>
+              </ul>
+            </div>
+          </div>
+          <footer class="home-panel-footer">
+            <RouterLink :to="recentSpecList" class="home-panel-link">
               查看完整规格列表 <ArrowRight :size="14" aria-hidden="true" />
             </RouterLink>
-          </section>
-          <section v-if="activity.length" class="panel recent-panel" data-glass-surface aria-labelledby="activity-heading">
-            <header class="recent-heading">
-              <History :size="15" aria-hidden="true" />
-              <h2 id="activity-heading">最近操作</h2>
-            </header>
-            <div class="scroll-frame">
-              <div v-scroll-edges.frame class="workbench-scroll recent-scroll" tabindex="0" role="region" aria-labelledby="activity-heading">
-                <ol class="compact-records activity-records">
-                  <li v-for="event in activity" :key="event.id">
-                    <RouterLink
-                      class="home-recent-link"
-                      :to="{
-                        path: event.specId ? `/specs/${event.specId}` : `/projects/${event.projectId}`,
-                        query: { return: route.fullPath }
-                      }"
-                    >
-                      <div class="home-recent-copy">
-                        <span class="home-recent-title">{{ target(event) }}</span>
-                        <span class="record-meta">
-                          <span>{{ eventDescription(event) }}</span>
-                          <time :datetime="event.at">{{ dateLabel(event.at) }}</time>
-                        </span>
-                      </div>
-                      <ChevronRight :size="14" aria-hidden="true" />
-                    </RouterLink>
-                  </li>
-                </ol>
-              </div>
-            </div>
-          </section>
+            <span v-if="overview?.activeSpecCount" class="home-panel-footer-count muted">
+              共 {{ overview.activeSpecCount }} 个 Spec
+            </span>
+          </footer>
         </aside>
       </div>
     </LoadingRegion>
@@ -280,7 +245,6 @@ function selectFocus(value: string | number) {
   --home-table-header-size: 34px;
   --home-panel-height: calc((100dvh - 13rem - 40px) / 2);
   --home-jobs-limit: clamp(108px, 20dvh, 260px);
-  --home-activity-limit: clamp(104px, 17dvh, 228px);
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
@@ -376,8 +340,24 @@ function selectFocus(value: string | number) {
 }
 :deep(.home-primary-panel .home-panel-heading),
 :deep(.home-primary-panel .home-tabs),
-.home-progress-more {
+:deep(.home-primary-panel .home-panel-footer) {
   flex: none;
+}
+:deep(.home-panel-footer) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 4px var(--home-gutter);
+  border-block-start: 1px solid var(--yss-colors-border);
+}
+:deep(.home-panel-footer) > .home-panel-link {
+  margin-inline-start: -7px;
+}
+:deep(.home-panel-footer-count) {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
 }
 .home-inbox,
 .home-layout { align-items: start; }
@@ -590,40 +570,16 @@ function selectFocus(value: string | number) {
   color: var(--yss-color-primary-control-active);
   background: var(--yss-colors-primary-bg);
 }
-.recent-panels {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: start;
-  gap: var(--home-gap);
-}
 .recent-panel { min-inline-size: 0; }
 .recent-primary-heading {
   padding-block-end: 9px;
   border-block-end: 1px solid var(--yss-colors-border);
 }
-.recent-heading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px var(--home-gutter) 10px;
-  border-block-end: 1px solid var(--yss-colors-border);
-}
-.recent-heading svg { flex: none; color: var(--brand-color-text-secondary); }
-.recent-heading h2 { font-size: 14px; }
-.recent-list-link {
-  flex: none;
-  align-self: flex-start;
-  margin: 4px calc(var(--home-gutter) - 7px);
-}
 .recent-scroll {
+  flex: 1;
   min-block-size: 0;
-  max-block-size: var(--home-activity-limit);
   overflow-y: auto;
   scroll-padding-block: 3px;
-}
-.home-primary-panel .recent-scroll {
-  flex: 1;
-  max-block-size: none;
 }
 .recent-scroll:focus-visible { outline-offset: -2px; }
 .compact-records {
@@ -632,7 +588,6 @@ function selectFocus(value: string | number) {
   padding: 0 max(6px, calc(var(--home-gutter) - 6px));
 }
 .compact-records li + li { border-block-start: 1px solid var(--yss-colors-border); }
-.recent-panel:has(.recent-list-link) > .scroll-frame { border-block-end: 1px solid var(--yss-colors-border); }
 .home-recent-link {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -660,16 +615,10 @@ function selectFocus(value: string | number) {
   outline-offset: 1px;
   background: var(--yss-colors-primary-bg);
 }
-.compact-records time,
-.record-meta {
+.compact-records time {
   color: var(--brand-color-text-secondary);
   font-size: 11px;
-}
-.compact-records time { font-variant-numeric: tabular-nums; }
-.record-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 8px;
+  font-variant-numeric: tabular-nums;
 }
 @media (hover: hover) {
   .home-recent-link:hover,
@@ -689,8 +638,7 @@ function selectFocus(value: string | number) {
   }
 }
 @container workbench-home (inline-size >= 680px) {
-  .home-inbox:has(> .home-status + .home-status),
-  .recent-panels:has(> .recent-panel + .recent-panel) {
+  .home-inbox:has(> .home-status + .home-status) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .home-inbox:has(> .home-status + .home-status) > :deep(.home-status + .home-status) {
@@ -702,10 +650,9 @@ function selectFocus(value: string | number) {
   .home-heading { grid-template-columns: minmax(0, 1fr) auto; }
 }
 @container workbench-home (inline-size >= 1040px) {
-  .home-layout:has(.recent-panels) {
+  .home-layout:has(> .recent-panel) {
     grid-template-columns: minmax(0, 1fr) clamp(252px, 26%, 384px);
   }
-  .recent-panels:has(> .recent-panel + .recent-panel) { grid-template-columns: minmax(0, 1fr); }
 }
 @container workbench-home (inline-size >= 1420px) {
   .home-inbox:has(> .content-attention):has(> .active-jobs-panel) {

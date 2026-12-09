@@ -2,7 +2,10 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSyn
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
+import { botProfileIds, deliveryRoleSkill, deliveryRoleSkills, type RoleSkillStatus } from '../../../protocol/contracts/bot-profiles.js'
 import { botAvatarColors, botAvatarShapes, chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../protocol/bot-avatar.js'
+import { BotHomeWorkspaceRepository } from './home-workspace-repository.js'
+import { BotCanvasSnapshotRepository } from './canvas-snapshot-repository.js'
 import { BOT_QUEUED_NOTE_KIND } from './bot-queued-notes.js'
 import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
 import { pinProjectCheckout } from '../../execution-sandbox/index.js'
@@ -45,7 +48,7 @@ export type BotContextMutationEvent =
   | { scope: 'personal', assistantId: string, category: 'A' | 'B', reason: string, summary: string }
   | { scope: 'channel', channelId: string, category: 'A' | 'B', reason: string, summary: string }
   | { scope: 'skill', assistantId: string, disabledSkillIds: string[], addedSkillIds: string[], changedSkillIds: string[] }
-const botProfileSchema = z.enum(['custom', 'spec', 'frontend', 'backend'])
+const botProfileSchema = z.enum(botProfileIds)
 const piModelSchema = z.object({
   provider: z.string().min(1).max(64),
   id: z.string().min(1).max(128),
@@ -306,7 +309,25 @@ const MEMORY_FORBIDDEN_SUBSTRINGS = [
 
 const PROFILE_DEFAULT_SKILLS: Record<string, readonly string[]> = {
   custom: [],
-  spec: ['yss-build-spec', 'yss-design-ui', 'yss-research', 'yss-analyze-business'],
+  test: [deliveryRoleSkills.test],
+  deploy: [deliveryRoleSkills.deploy],
+  spec: [
+    'yss-build-spec',
+    'yss-design-ui',
+    'yss-research',
+    'yss-analyze-business',
+    'grilling',
+    'yss-prototype-logic',
+    'prototype-review',
+    'yss-a2ui-prototype',
+    'yss-technical-design',
+    'yss-openapi-governance',
+    'yss-spec-progress',
+    'yss-spec-autopilot',
+    'yss-home-repo',
+    'domain-modeling',
+    'yss-write-docs',
+  ],
   frontend: ['yss-frontend-application', 'vue-best-practices', 'shadcn-vue'],
   backend: ['yss-domain', 'yss-application', 'yss-repository', 'yss-web-controller'],
 }
@@ -494,15 +515,27 @@ export function discoverAssistantSkillsWithContent(
     }
   }
 
+  // Keep a persisted source choice even when that source disappears or its content changes.
+  const requiredSkill = deliveryRoleSkill(profile)
+  const hasSourceChoice = requiredSkill && (Object.keys(options.skills).some(id =>
+    id === requiredSkill || id.endsWith('/' + requiredSkill)) ||
+    collected.some(skill => skill.name === requiredSkill && options.skills[skill.id]))
+  const defaultSource = requiredSkill && !hasSourceChoice
+    ? collected.find(skill => skill.name === requiredSkill && skill.rawDirName === requiredSkill
+      && skill.available && !skill.manualOnly)?.id
+    : undefined
+
   const result: DiscoveredBotSkill[] = collected.map((skill) => {
-    const chosen = options.skills[skill.id] ?? options.skills[skill.rawDirName]
+    const legacyChoice = options.skills[skill.rawDirName]
+    // A legacy name-only opt-in cannot identify which delivery method the user selected.
+    const chosen = options.skills[skill.id] ?? (skill.name === requiredSkill && legacyChoice?.enabled ? undefined : legacyChoice)
     const drifted = Boolean(chosen && !skill.manualOnly && !fingerprintMatches(chosen.fingerprint, skill.fingerprint))
     const reason = drifted
       ? '技能内容已更新，请重新核对这一版本'
       : skill.reason
-    const defaultEnabled = skill.source !== 'user'
-      ? (profile && profile !== 'custom' ? isProfileDefaultSkill(profile, skill.name) || !PROFILE_DEFAULT_SKILLS[profile]?.length : true)
-      : isProfileDefaultSkill(profile, skill.name)
+    const defaultEnabled = requiredSkill
+      ? skill.id === defaultSource
+      : (skill.source !== 'user' && (!profile || profile === 'custom')) || isProfileDefaultSkill(profile, skill.name)
     const enabled = !skill.manualOnly && (chosen ? chosen.enabled : defaultEnabled)
     return {
       id: skill.id,
@@ -553,6 +586,22 @@ export function discoverAssistantSkillsWithContent(
 
   result.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
   return result
+}
+
+function roleSkillStatus(
+  profile: string, skills: Pick<DiscoveredBotSkill, 'id' | 'name' | 'enabled' | 'available' | 'reason'>[],
+  choices: StoredOptions['skills'],
+): RoleSkillStatus | null {
+  const name = deliveryRoleSkill(profile)
+  if (!name) return null
+  const matches = skills.filter(skill => skill.name === name)
+  if (matches.some(skill => skill.enabled && skill.available)) return { name, state: 'ready' }
+  if (matches.some(skill => skill.reason?.startsWith('技能内容已更新'))) return { name, state: 'review' }
+  if (matches.some(skill => skill.available && (choices[skill.id] ?? choices[name])?.enabled === false)) {
+    return { name, state: 'disabled' }
+  }
+  if (choices[name]?.enabled && matches.some(skill => skill.available)) return { name, state: 'review' }
+  return { name, state: 'missing' }
 }
 
 export function discoverAssistantSkills(
@@ -954,7 +1003,7 @@ export class LocalBotsAdmin {
             newOptions = { ...sourceOpts, revision: 0, memories: [], folders: copiedFolders, projectBinding: defaultOptions().projectBinding }
           }
           records.push({ kind: BOT_OPTIONS_KIND, id, payload: newOptions })
-          const conv = freshConversation(id, '新会话', settings.runtime)
+          const conv = freshConversation(id, '新话题', settings.runtime)
           selectedId = String(conv.id)
           records.push({ kind: BOT_CONVERSATION_KIND, id: selectedId, payload: conv })
           catalog.assistants.push({
@@ -1074,7 +1123,7 @@ export class LocalBotsAdmin {
           }
         } else {
           const id = newId()
-          const conv = freshConversation(id, '对话 1', null)
+          const conv = freshConversation(id, '话题 1', null)
           selectedId = String(conv.id)
           records.push({ kind: BOT_CONVERSATION_KIND, id: selectedId, payload: conv })
           catalog.channels.push({
@@ -1256,7 +1305,7 @@ export class LocalBotsAdmin {
         if (assistant) {
           if (assistant.archived === true) throw new WorkbenchError('CONFLICT', '请先恢复已归档助手。', 409)
           const settings = (assistant.settings ?? {}) as Record<string, unknown>
-          const conv = freshConversation(ownerId, '新会话', settings.runtime)
+          const conv = freshConversation(ownerId, '新话题', settings.runtime)
           const options = parseOptions(this.store.extensionById(BOT_OPTIONS_KIND, ownerId))
           conv.sandboxMode = options.defaultSandbox ? 'required' : 'off'
           const binding = options.projectBinding
@@ -1293,7 +1342,7 @@ export class LocalBotsAdmin {
             }
           }
           const count = this.store.extensionRows(BOT_CONVERSATION_KIND).filter(c => c.ownerId === ownerId).length
-          const conv = freshConversation(ownerId, `对话 ${count + 1}`, null)
+          const conv = freshConversation(ownerId, `话题 ${count + 1}`, null)
           selectedId = String(conv.id)
           catalog.channels[channelIdx] = { ...channel, currentId: selectedId }
           records.push({ kind: BOT_CONVERSATION_KIND, id: selectedId, payload: conv })
@@ -1335,16 +1384,111 @@ export class LocalBotsAdmin {
         }
         const title = z.string().trim().min(1).max(256).parse(body.title)
         const archived = typeof body.archived === 'boolean' ? body.archived : conv.archived === true
+        const hasPinned = typeof body.pinned === 'boolean'
+        const pinned = archived ? false : (hasPinned ? Boolean(body.pinned) : conv.pinned === true)
+        const pinnedAt = pinned
+          ? (conv.pinned === true && typeof conv.pinnedAt === 'string' ? conv.pinnedAt : new Date().toISOString())
+          : null
+        const isManualRename = title !== conv.title || (!hasPinned && archived === (conv.archived === true))
         this.assertEditableConversation(conv, catalog, id, archived === false)
         this.store.saveExtension(BOT_CONVERSATION_KIND, id, {
           ...conv,
           title,
+          ...(isManualRename ? { titleSource: 'manual' } : {}),
           archived,
+          pinned,
+          pinnedAt,
           ...(archived ? { grant: null } : {}),
           version: currentVersion + 1,
         })
         if (archived && conv.archived !== true) this.onLifecycleEvent?.({ kind: 'conversation_archived', id })
         return this.bots.conversation(id)
+      }
+
+      case 'branchConversation': {
+        const id = opaqueId.parse(body.id)
+        const roundId = opaqueId.parse(body.roundId)
+        const conv = this.store.extensionById(BOT_CONVERSATION_KIND, id)
+        if (!conv) throw new WorkbenchError('NOT_FOUND', '原话题不存在。', 404)
+        const assistant = catalog.assistants.find(a => a.id === conv.ownerId)
+        if (!assistant) {
+          throw new WorkbenchError('INVALID_INPUT', '仅支持从助手独立话题分支到新话题。')
+        }
+        if (assistant.archived === true) {
+          throw new WorkbenchError('CONFLICT', '请先恢复已归档助手后再分支话题。', 409)
+        }
+        const sourceSession = this.store.extensionById('botConversationSession', id)
+        if (sourceSession?.invalidatedNeedsFresh === true) {
+          throw new WorkbenchError('FORBIDDEN', '当前话题上下文已失效，无法从中分支，请新建干净话题继续。', 403)
+        }
+        const rounds = this.bots.conversation(id).rounds
+          .filter(row => {
+            const status = String(row.status ?? '')
+            return status !== 'queued' && status !== 'draft'
+          })
+        const targetIndex = rounds.findIndex(row => String(row.id) === roundId)
+        if (targetIndex < 0) {
+          throw new WorkbenchError('NOT_FOUND', '指定的分支轮次不存在于当前话题中。', 404)
+        }
+        const priorBranchHistory = Array.isArray(conv.branchHistory)
+          ? (conv.branchHistory as ModelRow[]).filter(item => item && typeof item === 'object')
+          : []
+        const assistantSettings = (assistant.settings ?? {}) as Record<string, unknown>
+        const fallbackAssistantName = String(assistantSettings.name ?? '助手')
+        const extractedTurns: ModelRow[] = rounds.slice(0, targetIndex + 1).map(row => {
+          const bot = (row.bot && typeof row.bot === 'object' && !Array.isArray(row.bot) ? row.bot : {}) as Record<string, unknown>
+          const rawPrompt = String(bot.prompt ?? '').trim().slice(0, 4000)
+          const rawReply = this.extractRoundReplyText(String(row.id))
+          return {
+            roundId: String(row.id),
+            createdAt: String(row.createdAt ?? new Date().toISOString()),
+            assistantName: String(bot.assistantName ?? fallbackAssistantName),
+            prompt: rawPrompt,
+            reply: rawReply,
+            status: String(row.status ?? 'completed'),
+          }
+        })
+        const allInherited = [...priorBranchHistory, ...extractedTurns]
+        const MAX_BRANCH_TURNS = 40
+        const truncatedCount = Math.max(0, allInherited.length - MAX_BRANCH_TURNS)
+        const branchHistory = truncatedCount > 0 ? allInherited.slice(-MAX_BRANCH_TURNS) : allInherited
+        const rawSourceTitle = String(conv.title ?? '新话题').trim() || '新话题'
+        const cleanBaseTitle = rawSourceTitle.replace(/（分支）$/u, '').trim() || '新话题'
+        const branchTitle = `${cleanBaseTitle.slice(0, 240)}（分支）`
+        const nextConv = freshConversation(String(conv.ownerId), branchTitle, conv.runtime ?? assistantSettings.runtime ?? null)
+        if (conv.checkout && typeof conv.checkout === 'object') {
+          nextConv.checkout = structuredClone(conv.checkout)
+        }
+        if (typeof conv.permission === 'string') {
+          nextConv.permission = conv.permission
+        }
+        if (conv.sandboxMode === 'off' || conv.sandboxMode === 'required') {
+          nextConv.sandboxMode = conv.sandboxMode
+        }
+        if (conv.unavailableProject && typeof conv.unavailableProject === 'object') {
+          nextConv.unavailableProject = structuredClone(conv.unavailableProject)
+        }
+        nextConv.titleSource = 'branch'
+        nextConv.branchSource = {
+          conversationId: id,
+          title: rawSourceTitle,
+          roundId,
+          roundIndex: targetIndex + 1,
+          totalInherited: branchHistory.length,
+          truncatedCount,
+          branchedAt: new Date().toISOString(),
+        }
+        nextConv.branchHistory = branchHistory
+        const newIdStr = String(nextConv.id)
+        this.store.saveExtension(BOT_CONVERSATION_KIND, newIdStr, nextConv)
+        const homeRepo = new BotHomeWorkspaceRepository(this.store)
+        const sourceHomeSelection = homeRepo.selection(id)
+        if (sourceHomeSelection) {
+          homeRepo.saveSelection(newIdStr, structuredClone(sourceHomeSelection))
+        }
+        const includedRoundIds = new Set(rounds.slice(0, targetIndex + 1).map(row => String(row.id)))
+        new BotCanvasSnapshotRepository(this.store).cloneForBranch(id, newIdStr, includedRoundIds)
+        return this.bots.conversation(newIdStr)
       }
 
       case 'setRuntime': {
@@ -1588,6 +1732,7 @@ export class LocalBotsAdmin {
           { kind: 'botEvidence', id, payload: null },
         ]).flat(),
         ...notes.map(note => ({ kind: BOT_QUEUED_NOTE_KIND, id: String(note.id), payload: null })),
+        ...new BotCanvasSnapshotRepository(this.store).deletionRecordsForConversations(conversationIds),
       ],
     }
   }
@@ -1706,6 +1851,7 @@ export class LocalBotsAdmin {
       scope,
       directories,
       skills: composer ? enrichedSkills.filter(skill => !skill.manualOnly) : enrichedSkills,
+      roleSkill: channelView ? null : roleSkillStatus(profile, enrichedSkills.filter(skill => !skill.manualOnly), options.skills),
       ...(composer ? { composerSkills: enrichedSkills.filter(skill => skill.selectable) } : {}),
       memoryBudget,
       memoryJournal,
@@ -2246,5 +2392,41 @@ export class LocalBotsAdmin {
       summary,
     })
     return { options: nextOptions, budget, journalId }
+  }
+
+  private extractRoundReplyText(jobId: string): string {
+    let cursor = 0
+    let latest = ''
+    let streamingId: unknown
+    let streaming = ''
+    for (;;) {
+      const page = this.store.jobEvents(jobId, cursor)
+      for (const evt of page.items) {
+        if (evt.kind === 'item/agentMessage/delta') {
+          const payload = evt.payload && typeof evt.payload === 'object' && !Array.isArray(evt.payload)
+            ? (evt.payload as Record<string, unknown>)
+            : null
+          if (!payload || typeof payload.delta !== 'string') continue
+          if (streamingId !== payload.itemId) streaming = ''
+          streamingId = payload.itemId
+          streaming = (streaming + payload.delta).slice(0, 4000)
+        } else if (evt.kind === 'item/completed') {
+          const payload = evt.payload && typeof evt.payload === 'object' && !Array.isArray(evt.payload)
+            ? (evt.payload as Record<string, unknown>)
+            : null
+          const item = payload?.item && typeof payload.item === 'object' && !Array.isArray(payload.item)
+            ? (payload.item as Record<string, unknown>)
+            : null
+          if (item?.type === 'agentMessage' && typeof item.text === 'string' && item.text.trim()) {
+            latest = item.text.trim().slice(0, 4000)
+            streaming = ''
+          }
+        }
+      }
+      if (!page.hasMore || page.items.length === 0) break
+      cursor = page.nextAfter
+    }
+    const raw = (streaming.trim() || latest).trim()
+    return (raw.split('\n```bot-delivery')[0] ?? raw).trim().slice(0, 4000)
   }
 }

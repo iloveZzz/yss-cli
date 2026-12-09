@@ -17,6 +17,23 @@ pub enum Profile {
     Spec,
     Backend,
     Frontend,
+    Test,
+    Deploy,
+    Maintain,
+}
+impl Profile {
+    pub const ORIGINAL: [Self; 3] = [Self::Spec, Self::Backend, Self::Frontend];
+    pub const ALL: [Self; 6] = [
+        Self::Spec,
+        Self::Backend,
+        Self::Frontend,
+        Self::Test,
+        Self::Deploy,
+        Self::Maintain,
+    ];
+    pub const fn is_delivery(self) -> bool {
+        matches!(self, Self::Test | Self::Deploy | Self::Maintain)
+    }
 }
 #[derive(
     Debug,

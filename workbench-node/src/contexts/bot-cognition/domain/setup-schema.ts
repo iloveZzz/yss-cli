@@ -1,5 +1,6 @@
 import type { BotPermission } from '../../../protocol/contracts/bot-access.js'
 import { z } from 'zod'
+import { botProfileIds } from '../../../protocol/contracts/bot-profiles.js'
 import { botAvatarColors, botAvatarShapes } from '../../../protocol/bot-avatar.js'
 import { identifier } from '../../../protocol.js'
 
@@ -42,7 +43,7 @@ const createAssistantOpSchema = z.object({
   name: z.string().trim().min(1, '助手名称不能为空').max(128, '助手名称过长'),
   title: z.string().trim().max(256).optional().default(''),
   avatar: avatarSchema.optional(),
-  profile: z.enum(['custom', 'spec', 'frontend', 'backend']).optional().default('custom'),
+  profile: z.enum(botProfileIds).optional().default('custom'),
   instruction: z.string().max(32 * 1024).optional().default(''),
   runtime: runtimeInputSchema.optional(),
   skills: z.array(z.string().trim().min(1).max(128)).max(32).optional().default([]),
@@ -59,7 +60,7 @@ const updateAssistantOpSchema = z.object({
   name: z.string().trim().min(1).max(128).optional(),
   title: z.string().trim().max(256).optional(),
   avatar: avatarSchema.optional(),
-  profile: z.enum(['custom', 'spec', 'frontend', 'backend']).optional(),
+  profile: z.enum(botProfileIds).optional(),
   instruction: z.string().max(32 * 1024).optional(),
   runtime: runtimeInputSchema.optional(),
   enableSkills: z.array(z.string().trim().min(1).max(128)).max(32).optional(),

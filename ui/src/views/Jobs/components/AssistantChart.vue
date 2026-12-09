@@ -1,13 +1,25 @@
 <script setup lang="ts">
-import { ChevronDown } from '@lucide/vue'
-import { computed, defineAsyncComponent, onErrorCaptured, ref, useId, watch } from 'vue'
+import { ChevronDown, Maximize2 } from '@lucide/vue'
+import { computed, defineAsyncComponent, inject, onErrorCaptured, ref, useId, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { assistantVisualHostKey } from '../schemas/assistant-visual-host'
 import AssistantCodeBlock from './AssistantCodeBlock.vue'
 import { parseAssistantChart } from './assistantChartData'
 
 const props = defineProps<{ code: string }>()
+const visualHost = inject(assistantVisualHostKey, null)
+
+function inspectChart(event: MouseEvent) {
+  if (!visualHost || !chart.value) return
+  visualHost.openDiagram({
+    kind: 'chart',
+    code: props.code,
+    title: chart.value.title,
+    triggerEl: event.currentTarget instanceof HTMLElement ? event.currentTarget : null,
+  })
+}
 
 const AssistantChartPlot = defineAsyncComponent({ loader: () => import('./AssistantChartPlot.vue'), timeout: 15_000 })
 const chart = computed(() => parseAssistantChart(props.code))
@@ -45,14 +57,28 @@ onErrorCaptured(() => {
           <span class="assistant-chart-title">{{ chart.title }}</span>
           <span v-if="chart.unit" class="assistant-chart-unit">（{{ chart.unit }}）</span>
         </div>
-        <CollapsibleTrigger as-child>
-          <Button type="button" variant="ghost" size="sm" class="assistant-chart-toggle"
-            :aria-label="`数据表 · ${chart.title}`"
+        <div class="assistant-chart-actions">
+          <Button
+            v-if="visualHost && plotSupported && !plotFailed"
+            type="button"
+            variant="ghost"
+            size="sm"
+            class="assistant-chart-toggle"
+            :aria-label="`放大查看 · ${chart.title}`"
+            @click="inspectChart"
           >
-            数据表
-            <ChevronDown aria-hidden="true" class="size-4" />
+            <Maximize2 aria-hidden="true" class="size-3.5" />
+            放大查看
           </Button>
-        </CollapsibleTrigger>
+          <CollapsibleTrigger as-child>
+            <Button type="button" variant="ghost" size="sm" class="assistant-chart-toggle"
+              :aria-label="`数据表 · ${chart.title}`"
+            >
+              数据表
+              <ChevronDown aria-hidden="true" class="size-4" />
+            </Button>
+          </CollapsibleTrigger>
+        </div>
       </figcaption>
       <div v-if="plotSupported && !plotFailed" class="assistant-chart-area">
         <AssistantChartPlot :chart="chart" />
@@ -96,6 +122,12 @@ onErrorCaptured(() => {
   align-items: flex-start;
   justify-content: space-between;
   gap: 0.5rem;
+}
+.assistant-chart-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
 }
 .assistant-chart-caption {
   align-self: center;

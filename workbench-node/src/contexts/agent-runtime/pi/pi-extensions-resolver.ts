@@ -550,7 +550,7 @@ export function preparePiRunConfigDir(input: {
           input.linkSharedDirs &&
           input.sandboxMode === 'off' &&
           entry.isDirectory() &&
-          ['npm', 'git', 'pi-web-access', 'pi-subagents', 'web-search-cache', 'skills', 'bin'].includes(entry.name)
+          ['npm', 'git', 'pi-web-access', 'pi-subagents', 'pi-background-tasks', 'background-tasks', 'web-search-cache', 'skills', 'bin'].includes(entry.name)
         ) {
           try {
             symlinkSync(src, dest, 'dir')

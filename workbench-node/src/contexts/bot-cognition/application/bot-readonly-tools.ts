@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
-import { extname, join, resolve } from 'node:path'
+import { dirname, extname, join, posix, resolve } from 'node:path'
 import { fenceReferenceBlock, scanStructuredSecrets } from '../domain/bot-memory-security.js'
 export type BotSearchRecordType =
   | 'conversation_round'
@@ -52,7 +52,8 @@ import {
   type BotFolderScope,
   type DiscoveredBotSkill,
 } from '../infrastructure/local-bots-admin.js'
-import { inside, missing } from '../../../kernel/app-paths.js'
+import { inside, missing, projectFile, readLocal } from '../../../kernel/app-paths.js'
+import { deliveryRoleSkills } from '../../../protocol/contracts/bot-profiles.js'
 import { sha256 } from '../../../protocol.js'
 import { newId, type WorkbenchStore } from '../../../store.js'
 import { wikiPathKey } from '../../spec-governance/index.js'
@@ -136,6 +137,7 @@ export interface ScopedReadOnlyToolHandlers {
   }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
   onReadSkill: (input: {
     skillId: string
+    reference?: 'references/example.md'
   }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
 }
 
@@ -620,13 +622,19 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
 
     // Re-verify live file on disk against SHA-256 fingerprint & realpath symlink containment (FR-20)
     let body = matched.content
+    let contentDigest = matched.fingerprint
+    const reference = input.reference
+    if (reference && (!matched.absPath || reference !== 'references/example.md' ||
+      !Object.values(deliveryRoleSkills).some(name => name === matched.name))) {
+      return deny('该技能没有可从此入口读取的专项场景示例。', 'invalid_input')
+    }
     if (matched.absPath) {
       try {
         const realSkillPath = realpathSync(matched.absPath)
         const baseRoot = matched.projectId
           ? realpathSync(getRoot(config.workbench.project(matched.projectId)))
           : null
-        if (baseRoot && !inside(baseRoot, realSkillPath)) {
+        if (realSkillPath !== matched.absPath || (baseRoot && !inside(baseRoot, realSkillPath))) {
           return deny(`技能路径越出工程根目录边界（符号链接逃逸，Fail-Closed 403）：${matched.id}`, 'unsafe_path')
         }
         const st = lstatSync(realSkillPath)
@@ -639,8 +647,23 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
           return deny(`技能「${matched.id}」内容摘要已漂移（需重新核对），按 FR-20 红线拒绝读取（403）。`)
         }
         body = liveText
+        if (reference) {
+          if (!liveText.includes('](' + reference + ')')) return deny('当前技能版本未引用该示例。', 'not_found')
+          const relative = posix.join(posix.dirname(matched.relPath), reference)
+          const selected = config.folderScope
+          if (matched.projectId && (selected?.mode === 'blocked' || (selected?.mode === 'selected' &&
+            !Object.keys(selected.directories).some(dir => relative.startsWith(dir + '/'))))) {
+            return deny('示例不在本轮获准的工程目录内。')
+          }
+          if (matched.projectId && config.forbiddenDirs?.some(dir => relative === dir || relative.startsWith(dir + '/'))) {
+            return deny('示例所在的工程目录已限制访问。')
+          }
+          const resource = baseRoot ? projectFile(baseRoot, relative) : projectFile(dirname(realSkillPath), reference)
+          body = readLocal(resource, MAX_SKILL_FILE_BYTES).toString('utf8')
+          contentDigest = sha256(body)
+        }
       } catch {
-        return deny(`技能「${matched.id}」原文件不可读或已移除（403）。`, 'not_found')
+        return deny(`技能「${matched.id}」的 ${reference ?? 'SKILL.md'} 不可读或路径已改变。`, 'not_found')
       }
     }
 
@@ -651,7 +674,7 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
     config.onSkillRead?.(matched.id)
     config.onTrace?.({
       tool: 'read_skill',
-      target: matched.id,
+      target: reference ? matched.id + '/' + reference : matched.id,
       scope: scopeLabel,
       hitCount: 1,
       denied: false,
@@ -660,7 +683,9 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
     return {
       text: fenceReferenceBlock(
         'ENABLED_SKILL_CONTENT',
-        `以下为已核验启用技能「${matched.name}」(id=${matched.id}, source=${matched.source}, sha256=${matched.fingerprint.slice(0, 12)}) 正文；仅在任务适用且不越过本轮权限边界时遵循：`,
+        reference
+          ? `已核验技能「${matched.name}」的 ${reference}（来源 ${matched.source}，SHA-256 ${contentDigest}）。请按本轮任务和授权范围使用。`
+          : `以下为已核验启用技能「${matched.name}」(id=${matched.id}, source=${matched.source}, sha256=${matched.fingerprint.slice(0, 12)}) 正文；仅在任务适用且不越过本轮权限边界时遵循：`,
         body,
       ),
     }

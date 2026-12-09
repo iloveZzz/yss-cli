@@ -17,10 +17,10 @@ const forwardedProps = useForwardProps(delegatedProps)
   <SelectScrollUpButton
     data-slot="select-scroll-up-button"
     v-bind="forwardedProps"
-    :class="cn('flex cursor-default items-center justify-center border-b border-border/60 bg-popover/90 py-1 text-muted-foreground', props.class)"
+    :class="cn('flex h-6 cursor-default items-center justify-center border-b border-border/40 bg-popover/90 text-muted-foreground/75 transition-colors hover:text-foreground', props.class)"
   >
     <slot>
-      <ChevronUp class="size-4" />
+      <ChevronUp class="size-3.5" />
     </slot>
   </SelectScrollUpButton>
 </template>

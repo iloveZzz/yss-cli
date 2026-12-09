@@ -6,6 +6,7 @@ import { useRoute } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { dateLabel, type QuestionView } from '@/services/workbench'
+import { splitAffectedScopeSegments } from '@/services/workbench-clauses'
 import { currentQuestionResponse, questionHistory, questionState, questionStateLabel, responseText, responseUse, reviewDateLabel } from '@/services/workbench-content'
 import QuestionHistory from './QuestionHistory.vue'
 const { reveal } = useWorkbenchFeedback()
@@ -14,11 +15,17 @@ const props = defineProps<{
   sourcePath: string
   items: QuestionView[]
   saving: boolean
+  knownFrIds?: string[]
+  knownAcIds?: string[]
 }>()
 const emit = defineEmits<{
   answer: [item: QuestionView, trigger: HTMLButtonElement]
   copy: [item: QuestionView]
+  locateClause: [clauseIds: string[]]
 }>()
+function scopeSegments(scope: string) {
+  return splitAffectedScopeSegments(scope, props.knownFrIds ?? [], props.knownAcIds ?? [])
+}
 const route = useRoute()
 const id = useId()
 const expanded = shallowRef<string[]>([])
@@ -134,8 +141,22 @@ const rows = computed(() => props.items.map((item) => {
               <span v-if="item.question.blocking" class="blocking-label">影响本次确认</span>
             </TableCell>
             <TableCell role="cell" data-label="涉及范围" class="question-scope">
-              <p :title="item.question.affectedScope">
-                {{ item.question.affectedScope || '未说明' }}
+              <p :title="item.question.affectedScope" class="scope-segments">
+                <template v-if="item.question.affectedScope">
+                  <template v-for="(seg, segIdx) in scopeSegments(item.question.affectedScope)" :key="segIdx">
+                    <button
+                      v-if="seg.kind === 'clause' && seg.clauseIds?.length"
+                      type="button"
+                      class="scope-clause-chip"
+                      :title="`定位至规则与验收：${seg.clauseIds.join('、')}`"
+                      @click="emit('locateClause', seg.clauseIds)"
+                    >
+                      {{ seg.text }}
+                    </button>
+                    <span v-else>{{ seg.text }}</span>
+                  </template>
+                </template>
+                <template v-else>未说明</template>
               </p>
             </TableCell>
             <TableCell role="cell" data-label="答复摘要" class="question-response">
@@ -180,7 +201,23 @@ const rows = computed(() => props.items.map((item) => {
                   <dl>
                     <div>
                       <dt>涉及范围</dt>
-                      <dd>{{ item.question.affectedScope || '未说明' }}</dd>
+                      <dd class="scope-segments">
+                        <template v-if="item.question.affectedScope">
+                          <template v-for="(seg, segIdx) in scopeSegments(item.question.affectedScope)" :key="segIdx">
+                            <button
+                              v-if="seg.kind === 'clause' && seg.clauseIds?.length"
+                              type="button"
+                              class="scope-clause-chip"
+                              :title="`定位至规则与验收：${seg.clauseIds.join('、')}`"
+                              @click="emit('locateClause', seg.clauseIds)"
+                            >
+                              {{ seg.text }}
+                            </button>
+                            <span v-else>{{ seg.text }}</span>
+                          </template>
+                        </template>
+                        <template v-else>未说明</template>
+                      </dd>
                     </div>
                     <div>
                       <dt>影响</dt>
@@ -353,6 +390,23 @@ const rows = computed(() => props.items.map((item) => {
 .question-scope {
   min-width: 125px;
   max-width: 210px;
+}
+.scope-clause-chip {
+  display: inline-flex;
+  align-items: center;
+  margin: 0 2px;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--yss-color-primary-control) 50%, var(--yss-colors-border));
+  border-radius: 6px;
+  background: var(--yss-colors-primary-bg);
+  color: var(--yss-color-primary-control);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.scope-clause-chip:hover {
+  border-color: var(--yss-color-primary-control);
+  text-decoration: underline;
 }
 .question-response {
   min-width: 170px;

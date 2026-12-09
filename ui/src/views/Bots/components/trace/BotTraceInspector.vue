@@ -1,0 +1,546 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import {
+  AlertTriangle,
+  Brain,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Copy,
+  Cpu,
+  ExternalLink,
+  Layers,
+  ShieldAlert,
+  Terminal,
+  Wrench,
+  X,
+} from '@lucide/vue'
+import { Button } from '@/components/ui/button'
+import type { BotTrace, BotTraceReadOnlyToolCall } from '@/services/workbench-bots'
+import {
+  cleanCommandLog,
+  formatCount,
+  formatTraceTime,
+  STEP_KIND_LABELS,
+  TOOL_SOURCE_LABELS,
+  WAIT_RESOLUTION_LABELS,
+  WAIT_TYPE_LABELS,
+  type NormalizedTokenBreakdown,
+  type RepeatedAnomalyGroup,
+  type TraceRenderRow,
+  type WallClockSegment,
+} from './trace-model'
+
+const props = defineProps<{
+  trace: BotTrace
+  selectedRow: TraceRenderRow | null
+  selectedHiddenByFilter: boolean
+  activeTab: 'step' | 'overview'
+  allRows: readonly TraceRenderRow[]
+  totalDuration: number
+  wallClockSegments: readonly WallClockSegment[]
+  tokenBreakdown: NormalizedTokenBreakdown | null
+  repeatedAnomalies: readonly RepeatedAnomalyGroup[]
+  readOnlyCallsAtCursor: readonly BotTraceReadOnlyToolCall[]
+  isDrawer: boolean
+}>()
+
+const emit = defineEmits<{
+  'update:activeTab': [tab: 'step' | 'overview']
+  selectStep: [stepId: string]
+  jumpTimestamp: [ms: number]
+  jumpQuestion: [requestId: string]
+  jumpAnomaly: [kind: 'failed' | 'denied']
+  closeDrawer: []
+}>()
+
+const copiedKey = ref('')
+const reasoningExpanded = ref(false)
+const errorDetailExpanded = ref(true)
+const expandedCommands = ref<Record<string, boolean>>({})
+
+watch(() => props.selectedRow?.step.id, () => {
+  reasoningExpanded.value = false
+  errorDetailExpanded.value = true
+})
+
+const stepDurationMs = computed(() => {
+  const row = props.selectedRow
+  if (!row) return 0
+  return Math.max(0, row.end - row.step.start)
+})
+
+const stepSharePct = computed(() => {
+  if (!props.selectedRow || props.totalDuration <= 0) return 0
+  return Math.round((stepDurationMs.value / props.totalDuration) * 1000) / 10
+})
+
+const failedCount = computed(() => props.allRows.filter(row => row.outcome === 'failed').length)
+const deniedCount = computed(() => props.allRows.filter(row => row.outcome === 'denied').length)
+
+const injectionItems = computed(() => {
+  const inj = props.trace.contextInjection
+  if (!inj) return []
+  return [
+    { key: 'residentMemory', label: '常驻记忆', count: inj.residentMemoryCount ?? 0 },
+    { key: 'dynamicMemory', label: '动态召回记忆', count: inj.dynamicMemoryCount ?? 0 },
+    { key: 'residentFact', label: '项目常驻事实', count: inj.residentFactCount ?? 0 },
+    { key: 'dynamicFact', label: '项目动态事实', count: inj.dynamicFactCount ?? 0 },
+    { key: 'repoFact', label: '随仓事实', count: inj.repoFactCount ?? 0 },
+    { key: 'recentWork', label: '近况摘要', count: inj.recentWorkCount ?? 0 },
+    { key: 'skillIndex', label: '技能索引', count: inj.skillIndexCount ?? 0 },
+  ]
+})
+
+const hasAnyInjection = computed(() => injectionItems.value.some(item => item.count > 0))
+const maxInjectionCount = computed(() => Math.max(1, ...injectionItems.value.map(item => item.count)))
+
+async function copyText(key: string, text: string | null | undefined) {
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    copiedKey.value = key
+    window.setTimeout(() => {
+      if (copiedKey.value === key) copiedKey.value = ''
+    }, 1500)
+  } catch {
+    // Clipboard unavailable in restricted context.
+  }
+}
+
+function handleReadOnlyCallClick(call: BotTraceReadOnlyToolCall) {
+  if (call.stepId) {
+    emit('selectStep', call.stepId)
+  } else if (typeof call.at === 'number') {
+    emit('jumpTimestamp', call.at)
+  }
+}
+
+function toggleCommand(id: string) {
+  expandedCommands.value = {
+    ...expandedCommands.value,
+    [id]: !expandedCommands.value[id],
+  }
+}
+</script>
+
+<template>
+  <aside class="bt-inspector" :data-drawer="isDrawer || undefined" aria-label="步骤与上下文检查器">
+    <div class="bt-inspector-tabs" role="tablist">
+      <button
+        type="button"
+        role="tab"
+        class="bt-inspector-tab"
+        :aria-selected="activeTab === 'step'"
+        :data-active="activeTab === 'step' || undefined"
+        :disabled="!selectedRow"
+        @click="emit('update:activeTab', 'step')"
+      >
+        当前步骤
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="bt-inspector-tab"
+        :aria-selected="activeTab === 'overview'"
+        :data-active="activeTab === 'overview' || undefined"
+        @click="emit('update:activeTab', 'overview')"
+      >
+        本轮总览与上下文
+      </button>
+      <Button
+        v-if="isDrawer"
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        class="ml-auto"
+        aria-label="关闭检查器抽屉"
+        @click="emit('closeDrawer')"
+      >
+        <X :size="15" />
+      </Button>
+    </div>
+
+    <div v-if="trace.viewerAccess?.restricted" class="bt-inspector-banner bt-banner-warn" role="note">
+      <ShieldAlert :size="14" aria-hidden="true" />
+      <span>{{ trace.viewerAccess.reason || '当前查阅权限受限，已收起受限工程命令输出与目标路径细节。' }}</span>
+    </div>
+
+    <div v-if="activeTab === 'step' && selectedRow && selectedHiddenByFilter" class="bt-inspector-banner bt-banner-info" role="status">
+      <span>当前步已被筛选隐藏</span>
+      <button type="button" class="bt-inline-link" @click="emit('update:activeTab', 'overview')">切回总览</button>
+    </div>
+
+    <div class="bt-inspector-body">
+      <!-- STEP DETAIL VIEW -->
+      <template v-if="activeTab === 'step' && selectedRow">
+        <header class="bt-step-header">
+          <div class="bt-step-badges">
+            <span class="bt-chip-badge" :data-kind="selectedRow.step.kind">
+              <Cpu v-if="selectedRow.step.kind === 'model'" :size="12" aria-hidden="true" />
+              <Brain v-else-if="selectedRow.step.kind === 'reasoning'" :size="12" aria-hidden="true" />
+              <Wrench v-else-if="selectedRow.step.kind === 'tool'" :size="12" aria-hidden="true" />
+              <Clock v-else :size="12" aria-hidden="true" />
+              {{ STEP_KIND_LABELS[selectedRow.step.kind] }}
+            </span>
+            <span v-if="selectedRow.step.source" class="bt-chip-badge bt-chip-neutral">
+              {{ TOOL_SOURCE_LABELS[selectedRow.step.source] ?? selectedRow.step.source }}
+            </span>
+            <span class="bt-chip-badge" :data-outcome="selectedRow.outcome ?? 'running'">
+              {{ selectedRow.state }}
+            </span>
+            <span v-if="selectedRow.step.masked || selectedRow.step.truncated" class="bt-chip-badge bt-chip-neutral">
+              {{ selectedRow.step.masked && selectedRow.step.truncated ? '已脱敏 · 已截断' : selectedRow.step.masked ? '已脱敏' : '已截断' }}
+            </span>
+          </div>
+          <h3 class="bt-step-title">{{ selectedRow.step.title }}</h3>
+          <dl class="bt-meta-grid tabular-nums">
+            <div>
+              <dt>起点</dt>
+              <dd>{{ formatTraceTime(selectedRow.step.start) }}</dd>
+            </div>
+            <div>
+              <dt>耗时</dt>
+              <dd>{{ selectedRow.outcome === 'unknown' ? '耗时未知' : formatTraceTime(stepDurationMs) }}</dd>
+            </div>
+            <div>
+              <dt>占本轮耗时</dt>
+              <dd>{{ selectedRow.outcome === 'unknown' ? '—' : `${stepSharePct}%` }}</dd>
+            </div>
+          </dl>
+        </header>
+
+        <!-- ERROR / POLICY DENIAL DIAGNOSTIC CARD -->
+        <section
+          v-if="selectedRow.outcome === 'failed' || selectedRow.outcome === 'denied'"
+          class="bt-diag-card"
+          :data-severity="selectedRow.outcome"
+          aria-label="异常诊断"
+        >
+          <div class="bt-diag-head">
+            <span class="bt-diag-title">
+              <ShieldAlert v-if="selectedRow.outcome === 'denied'" :size="15" aria-hidden="true" />
+              <AlertTriangle v-else :size="15" aria-hidden="true" />
+              {{ selectedRow.outcome === 'denied' ? '策略拒访诊断' : '执行失败诊断' }}
+            </span>
+            <div class="bt-diag-tags">
+              <span v-if="selectedRow.step.exitCode !== null && selectedRow.step.exitCode !== undefined" class="bt-code-pill tabular-nums">
+                退出码 {{ selectedRow.step.exitCode }}
+              </span>
+              <span v-if="selectedRow.step.errorCode" class="bt-code-pill">
+                {{ selectedRow.step.errorCode }}
+              </span>
+            </div>
+          </div>
+          <p class="bt-diag-summary">{{ selectedRow.error || '宿主未返回详细错误正文。' }}</p>
+
+          <div v-if="selectedRow.errorDetail" class="bt-code-section">
+            <div class="bt-code-toolbar">
+              <button type="button" class="bt-collapse-btn" @click="errorDetailExpanded = !errorDetailExpanded">
+                <ChevronDown v-if="errorDetailExpanded" :size="13" aria-hidden="true" />
+                <ChevronRight v-else :size="13" aria-hidden="true" />
+                <span>错误详情（已脱敏）</span>
+              </button>
+              <button type="button" class="bt-copy-btn" @click="copyText('err-detail', selectedRow.errorDetail)">
+                <Check v-if="copiedKey === 'err-detail'" :size="12" aria-hidden="true" />
+                <Copy v-else :size="12" aria-hidden="true" />
+                {{ copiedKey === 'err-detail' ? '已复制' : '复制详情' }}
+              </button>
+            </div>
+            <pre v-if="errorDetailExpanded" class="bt-code-block">{{ selectedRow.errorDetail }}</pre>
+          </div>
+          <p v-else class="bt-muted-note">
+            宿主未返回详细错误正文（仅提供上述状态与摘要）。
+          </p>
+        </section>
+
+        <!-- MODEL STEP DETAILS -->
+        <section v-if="selectedRow.step.kind === 'model'" class="bt-card">
+          <h4 class="bt-card-title">模型调用信息</h4>
+          <dl class="bt-kv-list">
+            <div>
+              <dt>模型</dt>
+              <dd>{{ trace.model ? `${trace.model.provider} / ${trace.model.id}` : '未记录模型信息' }}</dd>
+            </div>
+            <div>
+              <dt>执行宿主</dt>
+              <dd>{{ trace.runtime?.hostLabel ?? '未知宿主' }}<span v-if="trace.runtime?.thinkingLevel"> · 思考强度 {{ trace.runtime.thinkingLevel }}</span></dd>
+            </div>
+            <div v-if="tokenBreakdown">
+              <dt>轮次累计用量</dt>
+              <dd class="tabular-nums">
+                总计 {{ formatCount(tokenBreakdown.total) }}（输入 {{ formatCount(tokenBreakdown.totalInput) }} · 输出 {{ formatCount(tokenBreakdown.output) }}）
+              </dd>
+            </div>
+          </dl>
+        </section>
+
+        <!-- REASONING STEP DETAILS -->
+        <section v-if="selectedRow.step.kind === 'reasoning'" class="bt-card">
+          <div class="bt-card-head">
+            <h4 class="bt-card-title">
+              思考内容（脱敏）
+              <span v-if="selectedRow.step.charCount" class="bt-muted-inline tabular-nums">{{ formatCount(selectedRow.step.charCount) }} 字</span>
+            </h4>
+            <div class="bt-card-actions">
+              <button
+                v-if="selectedRow.step.detail"
+                type="button"
+                class="bt-copy-btn"
+                @click="copyText('reasoning', selectedRow.step.detail)"
+              >
+                <Check v-if="copiedKey === 'reasoning'" :size="12" aria-hidden="true" />
+                <Copy v-else :size="12" aria-hidden="true" />
+                {{ copiedKey === 'reasoning' ? '已复制' : '复制' }}
+              </button>
+            </div>
+          </div>
+          <template v-if="selectedRow.step.detail">
+            <p v-if="!reasoningExpanded" class="bt-reasoning-preview">
+              {{ selectedRow.step.detail.slice(0, 220) }}{{ selectedRow.step.detail.length > 220 ? '…' : '' }}
+            </p>
+            <pre v-else class="bt-code-block bt-prose-pre">{{ selectedRow.step.detail }}</pre>
+            <button
+              v-if="selectedRow.step.detail.length > 220"
+              type="button"
+              class="bt-inline-link mt-1.5"
+              @click="reasoningExpanded = !reasoningExpanded"
+            >
+              {{ reasoningExpanded ? '收起思考内容' : '展开全部（脱敏）' }}
+            </button>
+          </template>
+          <p v-else class="bt-muted-note">本思考步骤暂无正文片段。</p>
+        </section>
+
+        <!-- TOOL STEP DETAILS -->
+        <section v-if="selectedRow.step.kind === 'tool'" class="bt-card">
+          <div class="bt-card-head">
+            <h4 class="bt-card-title">工具与目标</h4>
+            <button
+              v-if="selectedRow.step.target"
+              type="button"
+              class="bt-copy-btn"
+              @click="copyText('tool-target', selectedRow.step.target)"
+            >
+              <Check v-if="copiedKey === 'tool-target'" :size="12" aria-hidden="true" />
+              <Copy v-else :size="12" aria-hidden="true" />
+              {{ copiedKey === 'tool-target' ? '已复制' : '复制目标' }}
+            </button>
+          </div>
+          <dl class="bt-kv-list">
+            <div>
+              <dt>工具操作</dt>
+              <dd><code>{{ selectedRow.step.operation || 'tool' }}</code></dd>
+            </div>
+            <div>
+              <dt>来源</dt>
+              <dd>{{ selectedRow.step.source ? (TOOL_SOURCE_LABELS[selectedRow.step.source] ?? selectedRow.step.source) : '未标注' }}</dd>
+            </div>
+            <div v-if="selectedRow.step.target">
+              <dt>参数 / 目标路径</dt>
+              <dd><pre class="bt-code-inline">{{ selectedRow.step.target }}</pre></dd>
+            </div>
+          </dl>
+        </section>
+
+        <!-- WAIT STEP DETAILS -->
+        <section v-if="selectedRow.step.kind === 'wait'" class="bt-card">
+          <h4 class="bt-card-title">人工等待详情</h4>
+          <dl class="bt-kv-list">
+            <div>
+              <dt>等待类型</dt>
+              <dd>{{ selectedRow.step.waitType ? (WAIT_TYPE_LABELS[selectedRow.step.waitType] ?? selectedRow.step.waitType) : '人工交互' }}</dd>
+            </div>
+            <div>
+              <dt>终态结果</dt>
+              <dd>{{ selectedRow.step.waitResolution ? (WAIT_RESOLUTION_LABELS[selectedRow.step.waitResolution] ?? selectedRow.state) : selectedRow.state }}</dd>
+            </div>
+            <div v-if="selectedRow.step.detail">
+              <dt>摘要</dt>
+              <dd class="whitespace-pre-wrap">{{ selectedRow.step.detail }}</dd>
+            </div>
+          </dl>
+          <div v-if="selectedRow.step.questionId" class="mt-3">
+            <Button type="button" size="sm" variant="outline" @click="emit('jumpQuestion', selectedRow.step.questionId)">
+              <ExternalLink :size="13" aria-hidden="true" />
+              {{ selectedRow.step.waitType === 'question' ? '查看原问题' : '定位原卡片' }}
+            </Button>
+          </div>
+        </section>
+      </template>
+
+      <!-- OVERVIEW & CONTEXT VIEW -->
+      <template v-else>
+        <!-- Wall-clock breakdown -->
+        <section class="bt-card">
+          <h4 class="bt-card-title"><Layers :size="14" aria-hidden="true" />本轮去重墙钟耗时构成</h4>
+          <div class="bt-breakdown-bar" role="img" aria-label="去重墙钟耗时占比条">
+            <span
+              v-for="seg in wallClockSegments"
+              :key="seg.key"
+              class="bt-breakdown-seg"
+              :data-seg="seg.key"
+              :style="{ width: `${seg.percent}%` }"
+              :title="`${seg.label}：${formatTraceTime(seg.ms)}（${seg.percent}%）`"
+            />
+          </div>
+          <ul class="bt-breakdown-legend tabular-nums">
+            <li v-for="seg in wallClockSegments" :key="seg.key">
+              <span class="bt-legend-dot" :data-seg="seg.key" />
+              <span>{{ seg.label }}</span>
+              <strong>{{ formatTraceTime(seg.ms) }} ({{ seg.percent }}%)</strong>
+            </li>
+          </ul>
+        </section>
+
+        <!-- Anomaly Summary -->
+        <section v-if="failedCount > 0 || deniedCount > 0" class="bt-card">
+          <h4 class="bt-card-title">异常与拒访快速入口</h4>
+          <div class="bt-anomaly-actions">
+            <Button v-if="failedCount > 0" type="button" size="sm" variant="outline" class="bt-btn-fail" @click="emit('jumpAnomaly', 'failed')">
+              <AlertTriangle :size="13" aria-hidden="true" />定位执行失败（{{ failedCount }}）
+            </Button>
+            <Button v-if="deniedCount > 0" type="button" size="sm" variant="outline" class="bt-btn-deny" @click="emit('jumpAnomaly', 'denied')">
+              <ShieldAlert :size="13" aria-hidden="true" />定位策略拒访（{{ deniedCount }}）
+            </Button>
+          </div>
+          <ul v-if="repeatedAnomalies.length" class="bt-repeat-list">
+            <li v-for="group in repeatedAnomalies" :key="group.key">
+              <button type="button" class="bt-repeat-btn" :data-kind="group.kind" @click="emit('selectStep', group.stepIds[0]!)">
+                <span class="min-w-0 truncate">{{ group.kind === 'denied' ? '[策略拒访]' : '[重复失败]' }} {{ group.label }}</span>
+                <strong class="shrink-0 tabular-nums">{{ group.count }} 次</strong>
+              </button>
+            </li>
+          </ul>
+        </section>
+
+        <!-- Context Injection & Compaction -->
+        <section v-if="trace.contextInjection || trace.hostCompacted" class="bt-card">
+          <h4 class="bt-card-title">上下文注入与会话连续性</h4>
+          <div v-if="trace.hostCompacted" class="bt-alert-inline" role="alert">
+            <AlertTriangle :size="14" aria-hidden="true" />
+            <span>本轮检测到宿主发生异常压缩，下轮将自动冷重建并重注静态基线。</span>
+          </div>
+          <template v-if="trace.contextInjection">
+            <div class="bt-ctx-status">
+              <span class="bt-chip-badge" :data-outcome="trace.contextInjection.sessionResumed ? 'completed' : 'denied'">
+                {{ trace.contextInjection.sessionResumed ? '原生续接轮（静态基线已去重）' : '冷启动完整基线注入' }}
+              </span>
+              <span v-if="trace.contextInjection.hasHandoffSummary" class="bt-chip-badge bt-chip-neutral">已载入交接摘要</span>
+              <span v-if="trace.contextInjection.coldRebuildReason" class="bt-chip-badge" data-outcome="denied">
+                冷重建原因：{{ trace.contextInjection.coldRebuildReason }}
+              </span>
+            </div>
+
+            <!-- Compact pill grid when all 7 counts are 0 (typical resumed turn); full bar chart when > 0 -->
+            <div v-if="hasAnyInjection" class="bt-injection-bars tabular-nums">
+              <div v-for="item in injectionItems" :key="item.key" class="bt-inj-row">
+                <span class="bt-inj-label">{{ item.label }}</span>
+                <span class="bt-inj-track">
+                  <span class="bt-inj-fill" :style="{ width: `${item.count > 0 ? Math.max(6, (item.count / maxInjectionCount) * 100) : 0}%` }" />
+                </span>
+                <strong class="bt-inj-val">{{ item.count }}</strong>
+              </div>
+            </div>
+            <div v-else class="bt-injection-compact tabular-nums" aria-label="7 项注入计数">
+              <span v-for="item in injectionItems" :key="item.key" class="bt-inj-pill">
+                <span>{{ item.label }}</span>
+                <strong>{{ item.count }}</strong>
+              </span>
+            </div>
+
+            <div v-if="trace.contextInjection.deltaSummary?.length" class="bt-sub-block">
+              <h5>围栏 Delta 增量热同步</h5>
+              <ul class="bt-bullet-list">
+                <li v-for="(line, idx) in trace.contextInjection.deltaSummary" :key="idx">{{ line }}</li>
+              </ul>
+            </div>
+            <div v-if="trace.contextInjection.topicHitReasons?.length" class="bt-sub-block">
+              <h5>非常驻专题召回命中原因</h5>
+              <ul class="bt-bullet-list">
+                <li v-for="(line, idx) in trace.contextInjection.topicHitReasons" :key="idx">{{ line }}</li>
+              </ul>
+            </div>
+          </template>
+        </section>
+
+        <!-- Scoped Read-only Retrieval Table -->
+        <section v-if="readOnlyCallsAtCursor.length" class="bt-card">
+          <h4 class="bt-card-title">受控只读检索工具记录（{{ readOnlyCallsAtCursor.length }} 次）</h4>
+          <ul class="bt-ro-list">
+            <li v-for="(call, idx) in readOnlyCallsAtCursor" :key="idx">
+              <button type="button" class="bt-ro-item" :data-denied="call.denied || undefined" @click="handleReadOnlyCallClick(call)">
+                <div class="bt-ro-top">
+                  <span class="bt-ro-tool"><code>{{ call.tool }}</code></span>
+                  <span v-if="typeof call.at === 'number'" class="bt-ro-at tabular-nums">{{ formatTraceTime(call.at) }}</span>
+                  <span class="bt-chip-badge" :data-outcome="call.denied ? 'denied' : 'completed'">
+                    {{ call.denied ? '策略拒访' : `命中 ${call.hitCount}` }}
+                  </span>
+                </div>
+                <p class="bt-ro-meta">{{ call.scope }} · {{ call.query || call.target || '-' }}</p>
+                <p v-if="call.denied && call.reason" class="bt-ro-reason">{{ call.reason }}</p>
+              </button>
+            </li>
+          </ul>
+        </section>
+
+        <!-- Home Commands (overflow-proof!) -->
+        <section v-if="trace.homeCommands?.length" class="bt-card">
+          <h4 class="bt-card-title"><Terminal :size="14" aria-hidden="true" />Home 命令执行清单（{{ trace.homeCommands.length }}）</h4>
+          <ul class="bt-cmd-list">
+            <li v-for="cmd in trace.homeCommands" :key="cmd.commandId" class="bt-cmd-item">
+              <div class="bt-cmd-head">
+                <button
+                  type="button"
+                  class="bt-cmd-trigger"
+                  :aria-expanded="Boolean(expandedCommands[cmd.commandId])"
+                  :title="`${cmd.project} · ${cmd.argv.join(' ')}`"
+                  @click="toggleCommand(cmd.commandId)"
+                >
+                  <ChevronDown v-if="expandedCommands[cmd.commandId]" :size="13" class="shrink-0" aria-hidden="true" />
+                  <ChevronRight v-else :size="13" class="shrink-0" aria-hidden="true" />
+                  <span class="bt-cmd-label">{{ cmd.project }} · <code>{{ cmd.argv.join(' ') }}</code></span>
+                </button>
+                <span class="bt-chip-badge bt-cmd-status tabular-nums" :data-outcome="cmd.status === 'failed' ? 'failed' : cmd.status === 'completed' ? 'completed' : 'unknown'">
+                  {{ cmd.status === 'unknown' ? '待核对' : cmd.status === 'running' ? '运行中' : cmd.code == null ? cmd.status : `退出码 ${cmd.code}` }}
+                </span>
+              </div>
+              <div v-if="expandedCommands[cmd.commandId]" class="bt-cmd-body">
+                <p class="bt-muted-note break-all">{{ cmd.checkout }} · {{ cmd.branch ?? '分离 HEAD' }} · {{ cmd.head }}</p>
+                <p v-if="cmd.reason" class="bt-muted-note">{{ cmd.reason }}</p>
+                <p v-if="cmd.restricted" class="bt-muted-note">当前查阅权限受限，命令输出已收起。</p>
+                <template v-else-if="cmd.output">
+                  <div class="bt-code-toolbar">
+                    <span class="bt-muted-inline">{{ cmd.masked ? '已脱敏' : '' }}{{ cmd.truncated ? ' · 已截断' : '' }}</span>
+                    <button type="button" class="bt-copy-btn" @click="copyText(`cmd-${cmd.commandId}`, cleanCommandLog(cmd.output))">
+                      <Check v-if="copiedKey === `cmd-${cmd.commandId}`" :size="12" aria-hidden="true" />
+                      <Copy v-else :size="12" aria-hidden="true" />
+                      {{ copiedKey === `cmd-${cmd.commandId}` ? '已复制' : '复制输出' }}
+                    </button>
+                  </div>
+                  <pre class="bt-code-block">{{ cleanCommandLog(cmd.output) }}</pre>
+                </template>
+              </div>
+            </li>
+          </ul>
+        </section>
+
+        <!-- Plan & Questions -->
+        <section v-if="trace.plan?.length || trace.questions?.length" class="bt-card">
+          <h4 class="bt-card-title">关联计划与问题</h4>
+          <ul v-if="trace.plan?.length" class="bt-bullet-list">
+            <li v-for="(step, idx) in trace.plan" :key="idx">
+              [{{ step.status === 'completed' ? '已完成' : step.status === 'inProgress' ? '进行中' : '待执行' }}] {{ step.title }}
+            </li>
+          </ul>
+          <ul v-if="trace.questions?.length" class="bt-bullet-list mt-2">
+            <li v-for="q in trace.questions" :key="q.id">
+              <strong>问题：</strong>{{ q.prompt }}（{{ q.state === 'answered' ? '已答复' : q.state === 'open' ? '待答复' : '已关闭' }}）
+            </li>
+          </ul>
+        </section>
+      </template>
+    </div>
+  </aside>
+</template>

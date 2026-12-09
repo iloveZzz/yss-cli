@@ -97,21 +97,30 @@ export function conversationEvent(
     })
   }
   if (event.kind === 'piTool') {
-    const toolCallId = text(payload.toolCallId)
+    const toolCallId = text(payload.toolCallId) || text(payload.id)
+    const rawSource = payload.toolSource ?? payload.source
+    const toolSource = rawSource === 'workbench' || rawSource === 'builtin' || rawSource === 'extension'
+      ? rawSource
+      : undefined
+    const durationMs = typeof payload.durationMs === 'number' && Number.isFinite(payload.durationMs)
+      ? payload.durationMs
+      : undefined
     if (toolCallId) {
       const previous = find('tool', toolCallId)
       const incoming = text(payload.status)
       let status = previous?.status || 'pending'
       if (incoming === 'completed' || incoming === 'failed') status = incoming
       else if (['running', 'inProgress'].includes(incoming) && !['completed', 'failed'].includes(status)) status = 'inProgress'
-      const body = typeof payload.message === 'string' ? payload.message : previous?.text || ''
+      const body = typeof payload.message === 'string' && payload.message ? payload.message : previous?.text || ''
       const operation = text(payload.operation) || previous?.operation
       const details = {
         operation,
+        toolSource: toolSource ?? previous?.toolSource,
         displayPath: text(payload.displayPath) || previous?.displayPath,
         error: text(payload.error) || previous?.error,
         errorCode: text(payload.errorCode) || previous?.errorCode,
-        hint: text(payload.hint) || previous?.hint
+        hint: text(payload.hint) || previous?.hint,
+        durationMs: durationMs ?? previous?.durationMs
       }
       return previous
         ? update(previous, { text: body, status, ...details })
@@ -121,12 +130,14 @@ export function conversationEvent(
       ...row('tool', text(payload.message), text(payload.status) || 'completed'),
       itemId: text(payload.id) || undefined,
       operation: text(payload.operation) || undefined,
+      toolSource,
       projectId: text(payload.projectId) || undefined,
       path: text(payload.reviewPath) || text(payload.path) || undefined,
       displayPath: text(payload.displayPath) || undefined,
       error: text(payload.error) || undefined,
       errorCode: text(payload.errorCode) || undefined,
       hint: text(payload.hint) || undefined,
+      durationMs,
       commandExecution: payload.commandExecution === 'host' || payload.commandExecution === 'sandbox' ? payload.commandExecution : undefined
     }
   }

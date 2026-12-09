@@ -35,6 +35,7 @@ import ConfirmationDiff from './ConfirmationDiff.vue'
 import QuestionList from './QuestionList.vue'
 import AgentRequestPreview from './AgentRequestPreview.vue'
 import { getAgentRequest, getSpecContent } from '@/services/workbench-platform'
+import { loadSpecClauses } from '@/services/workbench-clauses'
 const { reveal } = useWorkbenchFeedback()
 const props = defineProps<{
   specId: string
@@ -42,8 +43,30 @@ const props = defineProps<{
   projectRoot?: string
   content: ContentView
   focusMaterials?: boolean
+  knownFrIds?: string[]
+  knownAcIds?: string[]
   confirmLeave: (required: boolean) => boolean | Promise<boolean>
 }>()
+const fallbackFrIds = shallowRef<string[]>([])
+const fallbackAcIds = shallowRef<string[]>([])
+const resolvedFrIds = computed(() => (props.knownFrIds?.length ? props.knownFrIds : fallbackFrIds.value))
+const resolvedAcIds = computed(() => (props.knownAcIds?.length ? props.knownAcIds : fallbackAcIds.value))
+watch(
+  [() => props.specId, () => props.content.questions.length, () => props.knownFrIds?.length],
+  async ([specId, questionCount, supplied], _prev, cleanup) => {
+    if (!questionCount || supplied) return
+    const controller = new AbortController()
+    cleanup(() => controller.abort())
+    try {
+      const res = await loadSpecClauses(specId, { includeInactive: true }, controller.signal)
+      if (!controller.signal.aborted) {
+        fallbackFrIds.value = res.frs.map(f => f.id)
+        fallbackAcIds.value = res.acs.map(a => a.id)
+      }
+    } catch { /* non-blocking enhancement */ }
+  },
+  { immediate: true },
+)
 const route = useRoute()
 const router = useRouter()
 const id = useId()
@@ -98,7 +121,7 @@ const visibleQuestions = computed(() =>
     return item.state !== 'resolved' || showResolved.value
   })
 )
-const emit = defineEmits<{ dirty: [value: boolean]; saved: [] }>()
+const emit = defineEmits<{ dirty: [value: boolean]; saved: []; locateClause: [clauseIds: string[]] }>()
 const { snapshot, submit, saving } = useWorkbench()
 const selected = shallowRef<QuestionView | null>(null)
 let responseTrigger: HTMLButtonElement | undefined
@@ -493,8 +516,11 @@ async function confirmContent() {
       :source-path="sourcePath"
       :items="visibleQuestions"
       :saving="saving"
+      :known-fr-ids="resolvedFrIds"
+      :known-ac-ids="resolvedAcIds"
       @answer="openQuestion"
       @copy="copyReplies"
+      @locate-clause="emit('locateClause', $event)"
     />
     <Empty v-else class="question-empty">
       <EmptyDescription v-if="!content.questions.length">主规格尚未列出待确认事项。</EmptyDescription>

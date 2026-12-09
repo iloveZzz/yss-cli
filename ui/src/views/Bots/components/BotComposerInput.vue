@@ -195,14 +195,23 @@ function keyup(event: KeyboardEvent) {
   z-index: 10;
   inset-inline: 0;
   bottom: calc(100% + 6px);
-  border: 1px solid var(--pi-panel-edge);
+  overflow: clip;
+  border: 1px solid var(--workbench-glass-edge);
   border-radius: 12px;
-  background: var(--pi-panel);
-  box-shadow: var(--pi-panel-shadow);
+  background-color: var(--brand-color-bg-elevated);
+  background-image: var(--workbench-glass-wash);
+  box-shadow: var(--workbench-glass-popup-shadow);
 }
 .bot-picker-header { display: flex; justify-content: space-between; padding: 8px 12px 4px; font-size: 12px; color: var(--muted-foreground); }
 .bot-picker-status { margin: 0; padding: 7px 12px 11px; color: var(--muted-foreground); font-size: 13px; }
-.bot-picker-list { margin: 0; padding: 4px; max-height: min(15rem, 38vh); overflow: auto; list-style: none; }
+.bot-picker-list {
+  margin: 0;
+  padding: 4px;
+  max-height: min(15rem, 38vh);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  list-style: none;
+}
 .bot-picker-option { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 7px; cursor: pointer; }
 .bot-picker-option[aria-selected="true"], .bot-picker-option:hover { background: var(--accent); color: var(--accent-foreground); }
 .bot-picker-option > svg { flex: none; color: var(--muted-foreground); }

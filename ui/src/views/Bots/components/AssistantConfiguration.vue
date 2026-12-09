@@ -4,7 +4,7 @@ import { ArrowLeft, BookMarked, ChevronRight, Eye, FileText, Folder, History, Pu
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { botPermissionLabels, botProfiles, type Assistant, type BotConfiguration, type BotProject } from '@/services/workbench-bots'
+import { botPermissionLabels, botProfiles, botRoleSkillText, type Assistant, type BotConfiguration, type BotProject } from '@/services/workbench-bots'
 import { agentHostLabels } from '@/services/workbench-platform'
 import AssistantPreferences, { type PreferenceDraft, type PreferenceSection } from './AssistantPreferences.vue'
 import BotConfigHistoryPanel from './BotConfigHistoryPanel.vue'
@@ -62,7 +62,7 @@ const groups = computed(() => {
     { title: '知识', rows: [
       { key: 'instruction', icon: FileText, summary: saved.value ? '已配置' : '未配置' },
       { key: 'memory', icon: BookMarked, summary: memorySummary },
-      { key: 'skills', icon: Puzzle, summary: !props.currentProject && settingsProject.value ? '查看工程技能' : skillSummary }
+      { key: 'skills', icon: Puzzle, summary: botRoleSkillText(props.configuration?.roleSkill) || (!props.currentProject && settingsProject.value ? '查看工程技能' : skillSummary) }
     ] },
     { title: '规则', rows: [
       { key: 'projectBinding', icon: Folder, summary: options ? (options.projectBinding?.projectId
@@ -125,7 +125,7 @@ function save() {
         <Textarea :id="id + '-instruction'" :model-value="draft?.text ?? saved" rows="5" maxlength="16000"
           @update:model-value="edit(String($event))" />
       </div>
-      <p class="muted">{{ botProfiles[bot.settings.profile].label }} Profile · {{ botProfiles[bot.settings.profile].description }}</p>
+      <p class="muted">{{ botProfiles[bot.settings.profile].label }} · {{ botProfiles[bot.settings.profile].description }}</p>
       <p v-if="changed" role="status" class="bot-notice">指令已更新。当前保存值 · {{ saved || '未填写' }}</p>
       <p v-if="notice" role="status" class="muted">{{ notice }}</p>
       <div class="flex flex-wrap justify-end gap-2">

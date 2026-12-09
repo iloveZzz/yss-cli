@@ -87,10 +87,13 @@ export const DELIVERY_AUTONOMY_RECORD_KINDS = [
 export const BOT_COGNITION_RECORD_KINDS = [
   'botAssistantOptions',
   'botAttentionReviewed',
+  'botCanvasSnapshot',
   'botCatalog',
   'botCognitiveReview',
   'botConfigSnapshot',
   'botConversation',
+  'botHomeSelection',
+  'botHomeRestore',
   'botConversationSession',
   'botCreation',
   'botDistillRun',

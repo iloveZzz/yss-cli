@@ -11,6 +11,9 @@ import {
   createWatcherTargetCallbacks,
 } from '../contexts/bot-cognition/index.js'
 import {
+  asDeliveryTask,
+  currentScope,
+  DELIVERY_TASK_KIND,
   DeliveryRepository,
   MandateRepository,
   QueueRepository,
@@ -50,6 +53,7 @@ import {
 } from '../kernel/ports/cross-context-ports.js'
 import { DomainEventBus } from '../kernel/runtime/event-bus.js'
 import { UnitOfWork } from '../kernel/storage/unit-of-work.js'
+import { BotHomeService } from '../contexts/bot-cognition/index.js'
 import { BotRoundsService } from '../local-bot-rounds.js'
 import { LocalBotsAdmin } from '../contexts/bot-cognition/index.js'
 import { LocalBots } from '../local-bots.js'
@@ -61,6 +65,7 @@ import { sha256, WorkbenchError } from '../protocol.js'
 import { CapabilityPolicy, type PlatformIdentity } from '../runtime/capability-policy.js'
 import { ScopedVerifierService } from '../contexts/execution-sandbox/index.js'
 import {
+  SpecClausesService,
   SpecReadModel,
   type ProjectedProgressSummary,
   type TeamProgressResolution,
@@ -300,6 +305,58 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     }
   }
   specReads.setTeamResolver(createTeamProgressResolver())
+  const specClauses = new SpecClausesService(workbench, specReads, teamBridge.team, {
+    resolveRepoIdentity: async (root, signal) => {
+      const activeSignal = signal ?? new AbortController().signal
+      const [topOut, remoteOut] = await Promise.all([
+        command('git', ['-C', root, 'rev-parse', '--show-toplevel'], activeSignal),
+        command('git', ['-C', root, 'remote', 'get-url', '--all', 'origin'], activeSignal),
+      ])
+      const repos = remoteOut.code === 0
+        ? [...new Set(remoteOut.stdout.trim().split('\n').map(line => teamRepositoryIdentity(line)).filter((v): v is string => typeof v === 'string' && v.length > 0))]
+        : []
+      if (repos.length !== 1 || topOut.code !== 0) return null
+      return { repo: repos[0]!, prefix: relative(topOut.stdout.trim(), root).split(sep).filter(Boolean).join('/') }
+    },
+    listLocalDeliveriesForSpec: (specId) => {
+      const out = []
+      for (const raw of deliveryRepo.list(DELIVERY_TASK_KIND)) {
+        const task = asDeliveryTask(raw)
+        if (!task || task.source.specId !== specId) continue
+        if (task.teamBinding?.mode === 'teamBound') continue
+        let scopedItemIds: string[] = []
+        try {
+          const scope = currentScope(task)
+          scopedItemIds = [...new Set([...scope.items.map(i => i.id), ...scope.draft.items])]
+        } catch {
+          continue
+        }
+        const latestFreeze = task.freezes[task.freezes.length - 1]
+        out.push({
+          id: task.id,
+          status: task.status,
+          sourceVersion: String(task.source.version ?? ''),
+          scopedItemIds,
+          latestFreezeId: latestFreeze?.id ?? null,
+          evidences: task.evidences.map(ev => ({
+            itemId: ev.input.itemId,
+            frozenId: ev.frozenId,
+            outcome: ev.input.outcome,
+            method: ev.input.method,
+            observation: ev.input.observation,
+          })),
+          receipts: task.receipts.map(r => ({
+            frozenId: r.frozen.id,
+            items: r.items,
+            passed: r.passed,
+            operator: r.operator,
+            reason: r.reason,
+          })),
+        })
+      }
+      return out
+    },
+  })
   const triage = new MrTriageService(workbench, delivery, undefined, {
     analyzer: createIsolatedReadOnlyTriageAnalyzer({ dataDir: store.directory }),
   })
@@ -438,6 +495,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
   botRounds.setEpisodicLog(episodicLog)
   botRounds.setHandoff(handoff)
   botRounds.setBotSearch(botSearch)
+  botRounds.setHomeWorkspace(new BotHomeService(workbench, specReads))
   botRounds.setQueuedNotes(queuedNotes)
   botRounds.setConversationalSetup(conversationalSetup)
   botRounds.setStructuredInputs(structuredInputs)
@@ -655,6 +713,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     orphanGc,
     workbench,
     specReads,
+    specClauses,
     wiki,
     forgeReads,
     drafts,

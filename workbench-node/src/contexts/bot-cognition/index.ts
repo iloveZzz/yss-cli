@@ -171,3 +171,41 @@ export {
 } from './infrastructure/bot-watchers.js'
 export * from './infrastructure/local-bots-admin.js'
 export { asArray, asObject, composeBotPrompt, decodePreview, epochMs, failureLabel, formatSkillPointerIndex, inputSchema, PREVIEW_BYTES, PROFILE_INSTRUCTIONS, sendSchema, toolTitle, type FileDiffRecord, type TraceStep } from './application/local-bot-prompt.js'
+
+export { BotHomeService } from './application/home-workspace.js'
+export { BOT_HOME_SELECTION_KIND } from './infrastructure/home-workspace-repository.js'
+export {
+  BotAutoTitleService,
+  DEFAULT_SOLO_CONVERSATION_TITLE,
+  deriveFallbackConversationTitle,
+  sanitizeConversationTitle,
+  shouldAutoTitleConversation,
+  type AutoTitleScheduleInput,
+} from './application/bot-auto-title.js'
+export {
+  BOT_CANVAS_SNAPSHOT_KIND,
+  BOT_VISUALIZATION_GUIDANCE,
+  MAX_CANVAS_HTML_BYTES,
+  MAX_CANVAS_LOGICAL_ID_CHARS,
+  MAX_CANVAS_PREVIEW_SNIPPET_CHARS,
+  MAX_CANVAS_SUMMARY_CHARS,
+  MAX_CANVAS_TITLE_CHARS,
+  MAX_CANVASES_PER_ROUND,
+  explicitlyRequestsCanvas,
+  extractCanvasBlocks,
+  matchCanvasFenceOpening,
+  sanitizeLogicalId,
+  scanCanvasExternalResources,
+  validateCanvasBlock,
+  wantsNoCanvas,
+  wantsPlainTextOnly,
+  type CanvasSnapshotStatus,
+  type ExternalResourceScanResult,
+  type ParsedCanvasBlock,
+  type StoredCanvasSnapshot,
+  type ValidatedCanvasBlock,
+} from './domain/canvas-snapshots.js'
+export {
+  BotCanvasSnapshotRepository,
+  type RecordRoundCanvasesInput,
+} from './infrastructure/canvas-snapshot-repository.js'

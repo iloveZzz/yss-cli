@@ -1,5 +1,6 @@
 import type { Express } from 'express'
 import { z } from 'zod'
+import { syncAllActiveProjectSpecs } from '../../../contexts/spec-governance/index.js'
 import type { EngineeringService } from '../../../engineering.js'
 import { jobCursor } from '../../../kernel/storage/local-activities.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
@@ -14,13 +15,21 @@ const storagePreviewSchema = z.discriminatedUnion('action', [
 const engineeringInspection = wireObject({ root: z.string().min(1).max(4096) })
 
 export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, engineering: EngineeringService): void {
-  app.get('/api/snapshot', ctx.localRead(async (_request, signal) => {
+  app.get('/api/snapshot', ctx.localRead(async (request, signal) => {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (!(view?.kind === 'dsh' && view.readOnly) && ctx.health.snapshot().status !== 'stalled') {
+      await syncAllActiveProjectSpecs(ctx.workbench, signal)
+    }
     await ctx.specReads.syncTeam(false, signal)
     return ctx.workbench.snapshot(undefined, ctx.specReads.progressBySpecId())
   }))
   app.get('/api/workbench/catalog', (_request, response) => response.json(ctx.workbench.catalog()))
   app.get('/api/workbench/overview', ctx.localRead(async (request, signal) => {
     const fresh = request.query.fresh === '1'
+    const view = ctx.sessionView(request.get('authorization'))
+    if (!(view?.kind === 'dsh' && view.readOnly) && ctx.health.snapshot().status !== 'stalled') {
+      await syncAllActiveProjectSpecs(ctx.workbench, signal, { force: fresh })
+    }
     await ctx.specReads.syncTeam(fresh, signal)
     return ctx.specReads.overview(identifier.optional().parse(request.query.project), fresh)
   }))
@@ -112,7 +121,8 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
     response.json(result)
   })
   app.post('/api/jobs/:id/input', (request, response) => {
-    const result = ctx.botRounds.answerInput(request.params.id, request.body)
+    const result = ctx.botRounds.answerInput(request.params.id, request.body,
+      ctx.sessionView(request.get('authorization'))?.kind === 'owner')
     response.json(result)
   })
   app.get('/api/jobs/:id/event-page', (request, response) => {
@@ -125,6 +135,9 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
     ctx.jobLedger.activities(request.params.id, request.query, signal)))
   app.get('/api/jobs/:id/activities/:first', ctx.localRead((request, signal) =>
     ctx.jobLedger.activity(request.params.id, request.params.first, signal)))
+  app.get('/api/jobs/:id/canvases', (request, response) => {
+    response.json(ctx.bots.canvasesForRound(request.params.id))
+  })
 
   app.get('/api/agent/:run/queue', (request, response) => {
     response.json(ctx.repositories.jobs.getAgentQueue(request.params.run))

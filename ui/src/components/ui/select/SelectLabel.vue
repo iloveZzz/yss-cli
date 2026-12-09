@@ -10,7 +10,7 @@ const props = defineProps<SelectLabelProps & { class?: HTMLAttributes["class"] }
 <template>
   <SelectLabel
     data-slot="select-label"
-    :class="cn('text-muted-foreground px-2 py-1.5 text-xs', props.class)"
+    :class="cn('px-2.5 pt-2 pb-1 text-[11px] font-semibold tracking-wide text-muted-foreground/85', props.class)"
   >
     <slot />
   </SelectLabel>

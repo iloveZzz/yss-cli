@@ -11,7 +11,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { ApiError, errorMessage } from '@/services/workbench'
 import {
   botPermissions, botPermissionLabels, botPermissionDescriptions, getBotConfiguration, updateBotOptions, type BotConfiguration, type BotFolderMode, type BotMemory, type BotOptionsChange,
-  type BotPermission, type BotProject, type BotProjectBinding, type BotSkill, type BotSkillChoice
+  botRoleSkillText, type BotPermission, type BotProject, type BotProjectBinding, type BotSkill, type BotSkillChoice
 } from '@/services/workbench-bots'
 import BotMemoryTidyDrawer from './BotMemoryTidyDrawer.vue'
 
@@ -585,6 +585,7 @@ async function saveSkills() {
         </template>
       </template>
       <template v-else>
+        <p v-if="data.roleSkill" class="muted" role="status">{{ botRoleSkillText(data.roleSkill) }}</p>
         <template v-if="folderProject">
           <div v-if="data.scope.reason" class="bot-notice">
             <p>{{ data.scope.reason }}</p>

@@ -1,7 +1,67 @@
 import type { Express, Request } from 'express'
 import type { ServerContext } from '../context.js'
 
+const CANVAS_SANDBOX_CSP = [
+  "default-src 'none'",
+  "script-src 'unsafe-inline'",
+  "style-src 'unsafe-inline'",
+  'img-src data: blob:',
+  'font-src data:',
+  "connect-src 'none'",
+  "worker-src 'none'",
+  "child-src 'none'",
+  "frame-src 'none'",
+  "object-src 'none'",
+  "media-src 'none'",
+  "manifest-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'self'",
+].join('; ')
+
+const CANVAS_SANDBOX_BOOTSTRAP_HTML = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
+  <title>YSS Canvas Sandbox</title>
+</head>
+<body>
+<script>
+(function () {
+  var params = new URLSearchParams(location.search);
+  var mount = params.get('mount') || '';
+  if (!/^[a-f0-9]{16,64}$/.test(mount)) return;
+  function onMessage(ev) {
+    if (ev.source !== window.parent) return;
+    var data = ev.data;
+    if (!data || typeof data !== 'object' || data.type !== 'yss-canvas-render' || data.mount !== mount) return;
+    if (typeof data.html !== 'string') return;
+    window.removeEventListener('message', onMessage);
+    document.open('text/html', 'replace');
+    document.write(data.html);
+    document.close();
+  }
+  window.addEventListener('message', onMessage);
+  try { window.parent.postMessage({ type: 'yss-canvas-ready', mount: mount }, '*'); } catch (_) {}
+})();
+</script>
+</body>
+</html>`
+
 export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): void {
+  // Dedicated zero-data offline sandbox shell (no parent script-src 'self' inheritance; zero same-origin when mounted with sandbox="allow-scripts").
+  app.get('/bot-canvas-sandbox', (_request, response) => {
+    response.set({
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'X-Frame-Options': 'SAMEORIGIN',
+      'Content-Security-Policy': CANVAS_SANDBOX_CSP,
+    })
+    response.send(CANVAS_SANDBOX_BOOTSTRAP_HTML)
+  })
   const entry = (request: Request) =>
     ctx.sessionView(request.get('authorization'))?.kind === 'dsh' ? 'dsh' as const : 'workbench' as const
   app.get('/api/agent/runtime', ctx.localRead(async (request, signal) => {
@@ -151,6 +211,9 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
   }))
 
   app.get('/api/bots/:id([0-9a-f]{32})', (request, response) => response.json(ctx.bots.conversation(request.params.id)))
+  app.get('/api/bots/:id([0-9a-f]{32})/canvases', (request, response) => {
+    response.json({ items: ctx.bots.canvasesForConversation(request.params.id) })
+  })
   app.post('/api/bots', ctx.localRead(async (request) => {
     const isDraft = Boolean(request.body && typeof request.body === 'object' && (request.body as Record<string, unknown>).action === 'saveDraft')
     const result = isDraft ? ctx.bots.save(request.body) : await ctx.botsAdmin.command(request.body)
@@ -159,12 +222,20 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
   app.post('/api/bots/:id/receipt/:requestId', (request, response) => {
     response.json(ctx.bots.receipt(request.params.id, request.params.requestId))
   })
+  const localOwner = (request: Request) => ctx.sessionView(request.get('authorization'))?.kind === 'owner'
+  app.get('/api/bots/:id/home-workspace', ctx.localRead(async (request) =>
+    localOwner(request) ? ctx.botRounds.homeWorkspace(request.params.id, typeof request.query.home === 'string' ? request.query.home : undefined) : null))
   app.post('/api/bots/:id/rounds', ctx.localRead(async (request) => {
-    const job = await ctx.botRounds.start(request.params.id, request.body)
+    const job = await ctx.botRounds.start(request.params.id, request.body, { homeOwner: localOwner(request) })
     return job
   }))
   app.get('/api/bots/:id/rounds/:job/trace', (request, response) => {
-    response.json(ctx.botRounds.trace(request.params.id, request.params.job))
+    const owner = localOwner(request)
+    response.json(ctx.botRounds.trace(
+      request.params.id,
+      request.params.job,
+      owner ? undefined : { restricted: true, reason: '当前处于只读受限查阅会话，已收起受限工程命令输出与目标路径细节。' },
+    ))
   })
   app.get('/api/bots/:id/rounds/:job/evidence', (request, response) => {
     response.json(ctx.botRounds.evidence(request.params.id, request.params.job))

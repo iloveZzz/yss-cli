@@ -126,7 +126,7 @@
   :is([data-slot='input'], [data-slot='textarea'], [data-slot='select-trigger'], [data-slot='checkbox'], [data-slot='radio-group-item']) {
     transition: border-color var(--workbench-motion-fast), background-color var(--workbench-motion-fast), box-shadow var(--workbench-motion-fast);
   }
-  :is(.pi-tool-chevron, .pi-file-tree-chevron, .single-select-trigger > svg),
+  :is(.pi-tool-chevron, .pi-file-tree-chevron, .single-select-trigger > svg, [data-slot='select-trigger'] > svg),
   [data-slot='collapsible-trigger']:not([class])::before {
     transition: transform var(--workbench-motion-panel) var(--workbench-motion-ease);
   }
@@ -150,10 +150,10 @@
   :is([data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content']) {
     transform-origin: var(--reka-dropdown-menu-content-transform-origin, center);
   }
-  :is([data-slot='popover-content'], [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='tooltip-content'])[data-side='bottom'] { --popover-y: -7px; }
-  :is([data-slot='popover-content'], [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='tooltip-content'])[data-side='top'] { --popover-y: 7px; }
-  :is([data-slot='popover-content'], [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='tooltip-content'])[data-side='right'] { --popover-x: -7px; }
-  :is([data-slot='popover-content'], [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='tooltip-content'])[data-side='left'] { --popover-x: 7px; }
+  :is([data-slot='popover-content'], [data-slot='select-content'], [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='tooltip-content'])[data-side='bottom'] { --popover-y: -6px; }
+  :is([data-slot='popover-content'], [data-slot='select-content'], [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='tooltip-content'])[data-side='top'] { --popover-y: 6px; }
+  :is([data-slot='popover-content'], [data-slot='select-content'], [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='tooltip-content'])[data-side='right'] { --popover-x: -6px; }
+  :is([data-slot='popover-content'], [data-slot='select-content'], [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='tooltip-content'])[data-side='left'] { --popover-x: 6px; }
   :is([data-slot='popover-content'], [data-slot='select-content'], [data-slot='dropdown-menu-content'],
       [data-slot='dropdown-menu-sub-content'], [data-slot='tooltip-content'])[data-state$='open'] {
     animation: workbench-pop-in 185ms var(--workbench-motion-ease);

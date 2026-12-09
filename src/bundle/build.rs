@@ -48,6 +48,9 @@ fn prefix(profile: Profile) -> &'static str {
         Profile::Spec => "",
         Profile::Backend => "profiles/backend/",
         Profile::Frontend => "profiles/frontend/",
+        Profile::Test => "profiles/test/",
+        Profile::Deploy => "profiles/deploy/",
+        Profile::Maintain => "profiles/maintain/",
     }
 }
 fn kernel(path: &str) -> bool {
@@ -61,22 +64,21 @@ fn kernel(path: &str) -> bool {
     .any(|p| manifest::beneath(path, p))
 }
 fn admitted(path: &str, policies: &BTreeMap<Profile, SourcePolicy>) -> bool {
-    for profile in [Profile::Spec, Profile::Backend, Profile::Frontend] {
+    for (&profile, policy) in policies {
         let path = path.strip_prefix(prefix(profile)).unwrap_or(path);
         let path = path.strip_prefix("profiles/_specialist/").unwrap_or(path);
-        if policies[&profile].manifest.includes(path) {
+        if policy.manifest.includes(path) {
             return true;
         }
     }
     false
 }
-fn policy_paths() -> [RelPath; 3] {
-    [
-        RelPath::new(".template-source/distribution/bundle-profile.json").unwrap(),
-        RelPath::new("profiles/backend/.template-source/distribution/bundle-profile.json").unwrap(),
-        RelPath::new("profiles/frontend/.template-source/distribution/bundle-profile.json")
-            .unwrap(),
-    ]
+fn policy_path(profile: Profile) -> RelPath {
+    RelPath::new(format!(
+        "{}.template-source/distribution/bundle-profile.json",
+        prefix(profile)
+    ))
+    .expect("valid built-in profile path")
 }
 fn source_snapshot(root: &Root, policies: &BTreeMap<Profile, SourcePolicy>) -> Result<Snapshot> {
     let commit = String::from_utf8(git::output(
@@ -112,7 +114,7 @@ fn source_snapshot(root: &Root, policies: &BTreeMap<Profile, SourcePolicy>) -> R
             std::str::from_utf8(path).map_err(|_| invalid("模板含非 UTF-8 路径"))?,
         )?);
     }
-    let mut needed: BTreeSet<RelPath> = policy_paths().into_iter().collect();
+    let mut needed: BTreeSet<RelPath> = policies.keys().copied().map(policy_path).collect();
     for (&profile, policy) in policies {
         for installation in policy.installations.values() {
             for path in installation.entries.values() {
@@ -289,10 +291,11 @@ pub fn build(source_root: &Path, out: &Path) -> Result<BundleBuildReport> {
     let root = Root::open(source_root)?;
     let mut policies = BTreeMap::new();
     let mut policy_bytes = BTreeMap::new();
-    for (profile, path) in [Profile::Spec, Profile::Backend, Profile::Frontend]
-        .into_iter()
-        .zip(policy_paths())
-    {
+    for profile in Profile::ALL {
+        let path = policy_path(profile);
+        if profile.is_delivery() && root.is_link(&path)?.is_none() {
+            continue;
+        }
         let bytes = root.read_checked(&path, MAX_MANIFEST)?.bytes;
         let policy: SourcePolicy =
             codec::decode_json(&bytes, Limits::manifest()).map_err(|e| e.at(&path))?;
@@ -331,14 +334,18 @@ pub fn build(source_root: &Path, out: &Path) -> Result<BundleBuildReport> {
     for (profile, policy) in policies.iter() {
         let mut selected: BTreeMap<RelPath, &SourceFile> = BTreeMap::new();
         for (path, file) in &before.files {
-            if (*profile == Profile::Spec || kernel(path.as_str()))
+            if (*profile == Profile::Spec || profile.is_delivery() || kernel(path.as_str()))
                 && policy.manifest.includes(path.as_str())
             {
                 selected.insert(path.clone(), file);
             }
         }
         if *profile != Profile::Spec {
-            for overlay in ["profiles/_specialist/", prefix(*profile)] {
+            let overlays = (!profile.is_delivery())
+                .then_some("profiles/_specialist/")
+                .into_iter()
+                .chain(std::iter::once(prefix(*profile)));
+            for overlay in overlays {
                 for (path, file) in &before.files {
                     if let Some(path) = path.as_str().strip_prefix(overlay)
                         && policy.manifest.includes(path)

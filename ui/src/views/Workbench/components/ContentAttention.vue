@@ -187,9 +187,17 @@ function location(item: ReminderItem, questionId?: string) {
     <Collapsible class="reminder-help">
       <div class="attention-footer">
         <CollapsibleTrigger>提醒规则</CollapsibleTrigger>
-        <p v-if="!refreshing && preview && items.length < preview.specTotal" class="attention-preview-count">
-          已显示 {{ items.length }} / {{ preview.specTotal }} 个 Spec
-        </p>
+        <div class="attention-footer-right">
+          <p v-if="!refreshing && preview && preview.specTotal > 0" class="attention-preview-count">
+            {{ items.length < preview.specTotal ? `已显示 ${items.length} / ${preview.specTotal} 个 Spec` : `共 ${preview.specTotal} 个 Spec` }}
+          </p>
+          <RouterLink
+            :to="{ path: '/specs', query: { reminder: selected, progressBasis: 'effective', showClosed: 'true', project: projectId } }"
+            class="home-panel-link"
+          >
+            查看完整列表 <ArrowRight :size="14" aria-hidden="true" />
+          </RouterLink>
+        </div>
       </div>
       <CollapsibleContent class="workbench-scroll reminder-help-copy" tabindex="0" role="region" aria-label="提醒规则">
         <p>
@@ -289,6 +297,13 @@ function location(item: ReminderItem, questionId?: string) {
   align-items: center;
   justify-content: space-between;
   gap: 2px 12px;
+  padding-block: 3px;
+}
+.attention-footer-right {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
 }
 .attention-preview-count { font-variant-numeric: tabular-nums; }
 .reminder-help-copy {

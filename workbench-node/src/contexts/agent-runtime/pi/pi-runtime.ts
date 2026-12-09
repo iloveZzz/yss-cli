@@ -56,6 +56,7 @@ const WORKBENCH_BRIDGE_TOOLS: ReadonlySet<string> = new Set([
   'ask_structured_input',
   'inspect_bot_setup',
   'propose_bot_setup',
+  'home_workspace',
   'run_verifier',
   'search_memory_and_history',
   'read_project_wiki',
@@ -68,6 +69,239 @@ const FIRE_AND_FORGET_UI_METHODS: ReadonlySet<string> = new Set([
   'setTitle',
   'set_editor_text',
 ])
+
+const PI_TOOL_SECRET_KEY_RE = /key|token|secret|password|passwd|auth|cookie|credential|private/i
+const PI_TOOL_SKIP_VALUE_KEYS = new Set(['content', 'code', 'oldText', 'newText', 'patch', 'diff', 'draftContent'])
+const PI_TOOL_PREFERRED_KEYS = ['action', 'command', 'cmd', 'query', 'path', 'file', 'filePath', 'dir', 'url', 'symbol', 'name', 'tool', 'server', 'method', 'title', 'target', 'scope', 'id']
+const HOME_WORKSPACE_ACTION_LABELS: Readonly<Record<string, string>> = {
+  select: '选择仓',
+  list: '列目录',
+  read: '读文件',
+  edit: '编辑文件',
+  write: '写文件',
+  run: '运行命令',
+  stop: '停止服务',
+  spec_list: '查 Spec 清单',
+  spec_request: '读 Spec 详情',
+}
+
+function truncateInline(value: string, maxLen = 140): string {
+  const compact = value.replace(/\s+/g, ' ').trim()
+  if (compact.length <= maxLen) return compact
+  return `${compact.slice(0, maxLen - 1)}…`
+}
+
+function summarizePiToolCall(op: string, rawArgs: unknown): { displayPath?: string, message?: string } {
+  if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) return {}
+  const args = rawArgs as Record<string, unknown>
+  const str = (key: string): string => {
+    const val = args[key]
+    return typeof val === 'string' && val.trim() ? val.trim() : ''
+  }
+
+  if (op === 'home_workspace') {
+    const action = str('action')
+    const actionLabel = HOME_WORKSPACE_ACTION_LABELS[action] ?? action
+    const project = str('project')
+    const path = str('path')
+    const specId = str('specId')
+    const query = str('query')
+    const argv = Array.isArray(args.argv)
+      ? args.argv.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).join(' ')
+      : ''
+    const detail = path || (specId ? `spec:${specId}` : '') || (query ? `"${truncateInline(query, 60)}"` : '') || (argv ? truncateInline(argv, 80) : '')
+    const parts = [actionLabel, project, detail].filter(Boolean)
+    return parts.length ? { message: truncateInline(parts.join(' · '), 160) } : {}
+  }
+
+  if (op === 'read' || op === 'edit' || op === 'write') {
+    const p = str('path') || str('file_path') || str('filePath')
+    return p ? { displayPath: truncateInline(p, 160) } : {}
+  }
+
+  if (op === 'list_files' || op === 'ls') {
+    const dir = str('dir') || str('path') || '.'
+    return { displayPath: truncateInline(dir, 160) }
+  }
+
+  if (op === 'grep' || op === 'find' || op === 'glob') {
+    const pattern = str('pattern') || str('query')
+    const path = str('path') || str('dir')
+    const parts = [pattern ? `"${truncateInline(pattern, 60)}"` : '', path].filter(Boolean)
+    return parts.length ? { message: truncateInline(parts.join(' · '), 160) } : {}
+  }
+
+  if (op === 'bash' || op === 'command') {
+    const cmd = str('command') || str('cmd')
+    return cmd ? { message: truncateInline(cmd, 140) } : {}
+  }
+
+  if (op === 'read_skill') {
+    const skillId = str('skillId') || str('name')
+    return skillId ? { message: truncateInline(skillId, 120) } : {}
+  }
+
+  if (op === 'read_project_wiki') {
+    const parts = [str('action'), str('target'), str('path') || (str('query') ? `"${truncateInline(str('query'), 60)}"` : '')].filter(Boolean)
+    return parts.length ? { message: truncateInline(parts.join(' · '), 160) } : {}
+  }
+
+  if (op === 'search_memory_and_history') {
+    const parts = [str('scope'), str('query') ? `"${truncateInline(str('query'), 80)}"` : ''].filter(Boolean)
+    return parts.length ? { message: truncateInline(parts.join(' · '), 160) } : {}
+  }
+
+  if (op === 'inspect_bot_setup') {
+    const parts = [str('scope'), str('name') || str('id')].filter(Boolean)
+    return parts.length ? { message: truncateInline(parts.join(' · '), 140) } : {}
+  }
+
+  if (op === 'propose_bot_setup') {
+    const summary = str('summary')
+    return summary ? { message: truncateInline(summary, 140) } : {}
+  }
+
+  if (op === 'ask_bot_question') {
+    const prompt = str('prompt')
+    return prompt ? { message: truncateInline(prompt, 120) } : {}
+  }
+
+  if (op === 'ask_structured_input') {
+    const parts = [str('cardType'), str('title')].filter(Boolean)
+    return parts.length ? { message: truncateInline(parts.join(' · '), 140) } : {}
+  }
+
+  if (op === 'update_plan') {
+    const steps = Array.isArray(args.steps) ? args.steps : []
+    return steps.length ? { message: `${steps.length} 项步骤` } : {}
+  }
+
+  if (op === 'run_verifier') {
+    const parts = [str('verifierId'), str('target')].filter(Boolean)
+    return parts.length ? { message: truncateInline(parts.join(' · '), 140) } : {}
+  }
+
+  if (op === 'web_search') {
+    const queries = Array.isArray(args.queries)
+      ? args.queries.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).slice(0, 2).join(' / ')
+      : str('query')
+    return queries ? { message: truncateInline(queries, 140) } : {}
+  }
+
+  if (op === 'fetch_content' || op === 'fetch') {
+    const url = str('url') || (Array.isArray(args.urls) && typeof args.urls[0] === 'string' ? args.urls[0].trim() : '')
+    return url ? { message: truncateInline(url, 140) } : {}
+  }
+
+  if (op === 'get_search_content') {
+    const id = str('responseId') || str('query')
+    return id ? { message: truncateInline(id, 120) } : {}
+  }
+
+  if (op === 'subagent') {
+    const parts = [str('agent') || str('role'), str('task') || str('prompt')].filter(Boolean)
+    return parts.length ? { message: truncateInline(parts.join(' · '), 140) } : {}
+  }
+
+  const orderedKeys = [
+    ...PI_TOOL_PREFERRED_KEYS.filter(key => Object.hasOwn(args, key)),
+    ...Object.keys(args).filter(key => !PI_TOOL_PREFERRED_KEYS.includes(key)),
+  ]
+  const snippets: string[] = []
+  for (const key of orderedKeys) {
+    if (snippets.length >= 2) break
+    if (PI_TOOL_SECRET_KEY_RE.test(key) || PI_TOOL_SKIP_VALUE_KEYS.has(key)) continue
+    const val = args[key]
+    if (typeof val === 'string') {
+      const cleaned = val.trim()
+      if (!cleaned || cleaned.length > 200) continue
+      snippets.push(snippets.length === 0 && PI_TOOL_PREFERRED_KEYS.includes(key) ? truncateInline(cleaned, 90) : `${key}=${truncateInline(cleaned, 60)}`)
+    } else if (typeof val === 'number' || typeof val === 'boolean') {
+      snippets.push(`${key}=${String(val)}`)
+    }
+  }
+  return snippets.length ? { message: truncateInline(snippets.join(' · '), 140) } : {}
+}
+
+function extractPiToolError(rawResult: unknown): string | undefined {
+  if (!rawResult || typeof rawResult !== 'object') return undefined
+  const res = rawResult as { content?: unknown, error?: unknown, message?: unknown }
+  const parseText = (raw: string): string | undefined => {
+    const trimmed = raw.trim()
+    if (!trimmed) return undefined
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const obj = JSON.parse(trimmed) as Record<string, unknown>
+        if (typeof obj.reason === 'string' && obj.reason.trim()) return truncateInline(obj.reason, 200)
+        if (typeof obj.error === 'string' && obj.error.trim()) return truncateInline(obj.error, 200)
+        if (typeof obj.message === 'string' && obj.message.trim()) return truncateInline(obj.message, 200)
+        const code = typeof obj.code === 'number' ? obj.code : null
+        const output = typeof obj.output === 'string' ? obj.output : ''
+        const meaningfulLine = output
+          .split(/\r?\n/)
+          .map(line => line.trim())
+          .find(line => line.length > 0 && !line.startsWith('--') && !line.startsWith('-['))
+        if (code !== null && code !== 0) {
+          return meaningfulLine
+            ? truncateInline(`退出码 ${code}：${meaningfulLine}`, 200)
+            : `命令退出码 ${code}`
+        }
+        if (meaningfulLine) return truncateInline(meaningfulLine, 200)
+      } catch {
+        // Fall through to plain line extraction.
+      }
+    }
+    const line = trimmed
+      .split(/\r?\n/)
+      .map(item => item.trim())
+      .find(item => item.length > 0 && item !== '{' && item !== '}')
+    return line ? truncateInline(line, 200) : undefined
+  }
+  if (Array.isArray(res.content)) {
+    for (const part of res.content) {
+      if (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string') {
+        const line = parseText((part as { text: string }).text)
+        if (line) return line
+      }
+    }
+  }
+  if (typeof res.error === 'string') return parseText(res.error)
+  if (typeof res.message === 'string') return parseText(res.message)
+  return undefined
+}
+
+function extractPiToolErrorDetail(rawResult: unknown): { detail?: string, exitCode?: number } {
+  if (!rawResult || typeof rawResult !== 'object') return {}
+  const res = rawResult as { content?: unknown, error?: unknown, message?: unknown }
+  const texts: string[] = []
+  if (Array.isArray(res.content)) {
+    for (const part of res.content) {
+      if (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string') {
+        const t = (part as { text: string }).text.trim()
+        if (t) texts.push(t)
+      }
+    }
+  }
+  if (!texts.length && typeof res.error === 'string' && res.error.trim()) texts.push(res.error.trim())
+  if (!texts.length && typeof res.message === 'string' && res.message.trim()) texts.push(res.message.trim())
+  const joined = texts.join('\n').trim()
+  if (!joined) return {}
+
+  let exitCode: number | undefined
+  let formatted = joined
+  if (joined.startsWith('{') && joined.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(joined) as Record<string, unknown>
+      const rawCode = parsed.code ?? parsed.exitCode
+      if (typeof rawCode === 'number' && Number.isFinite(rawCode)) exitCode = rawCode
+      formatted = JSON.stringify(parsed, null, 2)
+    } catch {
+      // Keep raw string when not valid JSON.
+    }
+  }
+  const detail = formatted.length > 4096 ? `${formatted.slice(0, 4095)}…` : formatted
+  return { detail, ...(exitCode !== undefined ? { exitCode } : {}) }
+}
 
 export interface PiModelSpec {
   provider: string
@@ -685,6 +919,7 @@ function buildPiEditExtensionSource(
     structuredInputTools?: boolean
     setupTools?: boolean
     verifierTools: boolean
+    homeWorkspaceTools?: boolean
     readonlyRetrievalTools?: boolean
   },
 ): string {
@@ -847,6 +1082,29 @@ export default function yssEditBridge(pi) {
     }),
     async execute(_id, args, signal) { return callMcp("propose_bot_setup", args, signal); }
   });` : ''}
+  ${options.homeWorkspaceTools ? `
+  pi.registerTool({
+    name: "home_workspace",
+    label: "Home 工程与规格",
+    description: "当前 Home 内选择仓库、读写文件、运行有界本地开发命令，或读取工作台的未关闭 Spec。除 spec_list / spec_request 外，必须传入 project 参数为当前 Home 地图中的成员标识（如 home、web）。首次进入成员先调用 select，读取目标仓 AGENTS.md 和适用技能。已移除成员由工作台在原轮次询问恢复。文件路径以成员根为基准。run 的 argv 是直接参数数组。启动本地开发服务时可用 background: true，stop 停止该成员的服务。spec_request 使用 spec_list 返回的 ID。",
+    parameters: Type.Object({
+      action: Type.Union([
+        Type.Literal("select"), Type.Literal("list"), Type.Literal("read"), Type.Literal("edit"),
+        Type.Literal("write"), Type.Literal("run"), Type.Literal("stop"), Type.Literal("spec_list"), Type.Literal("spec_request")
+      ]),
+      project: Type.Optional(Type.String()),
+      path: Type.Optional(Type.String()),
+      oldText: Type.Optional(Type.String()),
+      newText: Type.Optional(Type.String()),
+      content: Type.Optional(Type.String()),
+      argv: Type.Optional(Type.Array(Type.String())),
+      background: Type.Optional(Type.Boolean()),
+      specId: Type.Optional(Type.String()),
+      offset: Type.Optional(Type.Number()),
+      query: Type.Optional(Type.String()),
+    }),
+    async execute(_id, args, signal) { return callMcp("home_workspace", args, signal, args.action === "select" || args.action === "run"); }
+  });` : ''}
   ${options.verifierTools ? `
   pi.registerTool({
     name: "run_verifier",
@@ -886,9 +1144,10 @@ export default function yssEditBridge(pi) {
   pi.registerTool({
     name: "read_skill",
     label: "读取启用技能",
-    description: "按需只读获取当前会话/Mandate 已启用且通过校验的技能正文（SKILL.md）。",
+    description: "读取已启用的技能正文。读取测试或部署技能引用的随包示例时可指定 reference。",
     parameters: Type.Object({
       skillId: Type.String({ description: "技能索引中提供的带命名空间技能标识" }),
+      reference: Type.Optional(Type.Literal("references/example.md")),
     }),
     async execute(_id, args, signal) { return callMcp("read_skill", args, signal); }
   });` : ''}
@@ -977,6 +1236,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       credentials.message ?? 'Pi 凭证未就绪。', 503)
   }
 
+  // Default direct-run unless OS sandbox is explicitly requested (FR-01).
   const sandboxMode: AgentSandboxMode = options.sandboxMode ?? 'off'
   const extensionPolicy: AgentExtensionPolicy = sandboxMode === 'required'
     ? 'none'
@@ -1021,6 +1281,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
         structuredInputTools: options.editServer.structuredInputTools,
         setupTools: options.editServer.setupTools,
         verifierTools: options.editServer.verifierTools,
+        homeWorkspaceTools: options.editServer.homeWorkspaceTools,
         readonlyRetrievalTools: options.editServer.readonlyRetrievalTools,
       }),
       { mode: 0o600 },
@@ -1167,6 +1428,12 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
 
     let emittedMessage = false
     let totalTokensUsed = 0
+    let turnInputTokens = 0
+    let turnCacheReadTokens = 0
+    let turnCacheWriteTokens = 0
+    let turnCostUsd = 0
+    let hasReportedUsage = false
+    let hasReportedCost = false
     let outputTokens = 0
     let latestContextUsed: number | null = null
     let latestContextSize: number | null = typeof probe.status.contextWindow === 'number' && probe.status.contextWindow > 0
@@ -1182,6 +1449,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       let itemSeq = 0
       let currentReasoning: { id: string, text: string, startedAt: number } | null = null
       let currentMessage: { id: string, text: string } | null = null
+      const toolCallMeta = new Map<string, { displayPath?: string, message?: string, startedAt: number }>()
 
       const closeReasoning = () => {
         if (!currentReasoning) return
@@ -1365,18 +1633,53 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
                 ? (msg.usage as Record<string, unknown>)
                 : null
               if (usage) {
+                const input = Number(usage.input ?? 0)
+                const output = Number(usage.output ?? 0)
+                const cacheRead = Number(usage.cacheRead ?? 0)
+                const cacheWrite = Number(usage.cacheWrite ?? 0)
+                const hasNumericUsage = [usage.totalTokens, usage.input, usage.output, usage.cacheRead, usage.cacheWrite]
+                  .some(val => typeof val === 'number' && Number.isFinite(val))
+                if (Number.isFinite(input) && input >= 0) turnInputTokens += Math.round(input)
+                if (Number.isFinite(output) && output >= 0) outputTokens += Math.round(output)
+                if (Number.isFinite(cacheRead) && cacheRead >= 0) turnCacheReadTokens += Math.round(cacheRead)
+                if (Number.isFinite(cacheWrite) && cacheWrite >= 0) turnCacheWriteTokens += Math.round(cacheWrite)
+
+                const costField = usage.cost
+                const rawCost = typeof costField === 'number'
+                  ? costField
+                  : (costField && typeof costField === 'object' && typeof (costField as { total?: unknown }).total === 'number'
+                      ? (costField as { total: number }).total
+                      : null)
+                if (rawCost !== null && Number.isFinite(rawCost) && rawCost >= 0) {
+                  turnCostUsd += rawCost
+                  hasReportedCost = true
+                }
+
                 const total = typeof usage.totalTokens === 'number' && Number.isFinite(usage.totalTokens)
                   ? usage.totalTokens
-                  : (Number(usage.input ?? 0) + Number(usage.output ?? 0) + Number(usage.cacheRead ?? 0) + Number(usage.cacheWrite ?? 0))
-                if (Number.isFinite(total) && total > 0) {
+                  : (input + output + cacheRead + cacheWrite)
+                if (Number.isFinite(total) && total >= 0 && hasNumericUsage) {
                   const rounded = Math.round(total)
                   totalTokensUsed += rounded
-                  // FR-03.1: Context window occupancy uses ONLY the LATEST single model call (NEVER cumulative across tool calls!).
-                  latestContextUsed = rounded
-                  queueEvent('acpContextUsage', { used: latestContextUsed, size: latestContextSize })
+                  hasReportedUsage = true
+                  if (rounded > 0) {
+                    // FR-03.1: Context window occupancy uses ONLY the LATEST single model call (NEVER cumulative across tool calls!).
+                    latestContextUsed = rounded
+                    queueEvent('acpContextUsage', { used: latestContextUsed, size: latestContextSize })
+                  }
                 }
-                const output = Number(usage.output ?? 0)
-                if (Number.isFinite(output) && output > 0) outputTokens += Math.round(output)
+                if (hasReportedUsage) {
+                  queueEvent('piUsage', {
+                    turn: {
+                      input: turnInputTokens,
+                      output: outputTokens,
+                      cacheRead: turnCacheReadTokens,
+                      cacheWrite: turnCacheWriteTokens,
+                      total: totalTokensUsed,
+                      ...(hasReportedCost ? { cost: Number(turnCostUsd.toFixed(6)) } : {}),
+                    },
+                  })
+                }
               }
               const stopReason = typeof msg.stopReason === 'string' ? msg.stopReason : 'stop'
               if (stopReason === 'error') {
@@ -1426,10 +1729,21 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
           if (evt.type === 'tool_execution_start') {
             closeReasoning()
             closeMessage()
-            const callId = typeof evt.toolCallId === 'string' ? evt.toolCallId : `tool-${Date.now()}`
+            const callId = typeof evt.toolCallId === 'string' && evt.toolCallId ? evt.toolCallId : `tool-${Date.now()}-${++itemSeq}`
             const op = typeof evt.toolName === 'string' ? evt.toolName : 'tool'
             const source = classifyPiToolSource(op, WORKBENCH_BRIDGE_TOOLS)
-            queueEvent('piTool', { id: callId, operation: op, name: op, source, status: 'running' })
+            const summary = summarizePiToolCall(op, evt.args)
+            toolCallMeta.set(callId, { ...summary, startedAt: Date.now() })
+            queueEvent('piTool', {
+              id: callId,
+              toolCallId: callId,
+              operation: op,
+              name: op,
+              source,
+              status: 'running',
+              ...(summary.displayPath ? { displayPath: summary.displayPath } : {}),
+              ...(summary.message ? { message: summary.message } : {}),
+            })
             continue
           }
 
@@ -1441,7 +1755,27 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
             const result = evt.result as { details?: { yssErrorCode?: unknown } } | undefined
             const code = result?.details?.yssErrorCode
             const errorCode = isError && typeof code === 'string' && /^[a-z_]{1,48}$/.test(code) ? code : undefined
-            queueEvent('piTool', { id: callId, operation: op, name: op, source, status: isError ? 'failed' : 'completed', isError, errorCode })
+            const prev = callId ? toolCallMeta.get(callId) : undefined
+            if (callId) toolCallMeta.delete(callId)
+            const durationMs = prev ? Math.max(0, Date.now() - prev.startedAt) : undefined
+            const errorMsg = isError ? extractPiToolError(evt.result) : undefined
+            const errorMeta = isError ? extractPiToolErrorDetail(evt.result) : {}
+            queueEvent('piTool', {
+              id: callId,
+              toolCallId: callId,
+              operation: op,
+              name: op,
+              source,
+              status: isError ? 'failed' : 'completed',
+              isError,
+              errorCode,
+              ...(errorMsg ? { error: errorMsg } : {}),
+              ...(errorMeta.detail ? { errorDetail: errorMeta.detail } : {}),
+              ...(errorMeta.exitCode !== undefined ? { exitCode: errorMeta.exitCode } : {}),
+              ...(durationMs !== undefined ? { durationMs } : {}),
+              ...(prev?.displayPath ? { displayPath: prev.displayPath } : {}),
+              ...(prev?.message ? { message: prev.message } : {}),
+            })
             continue
           }
 

@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { dateLabel, errorMessage } from '@/services/workbench'
 import {
@@ -44,6 +45,7 @@ const overviewAvatars = computed(() => new Map(props.bots.map(bot => [bot.id, bo
 
 const filters = defineModel<OverviewFilters>('filters', { required: true })
 const triageOpen = defineModel<boolean>('triageOpen', { required: true })
+const iterationDrawerOpen = defineModel<boolean>('iterationDrawerOpen', { default: false })
 
 const emit = defineEmits<{
   open: [target: BotOverviewTarget, trigger: string, section?: BotOverviewSection]
@@ -97,6 +99,7 @@ const visibleTriageOnly = computed(() =>
 const firstLoadFailed = computed(() => Boolean(props.error) && !props.stale && props.totalAttention === null)
 
 function handleSearchHitNavigate(hit: BotSearchHit) {
+  iterationDrawerOpen.value = false
   if (hit.conversationId) {
     emit('open', {
       kind: 'conversation',
@@ -612,13 +615,32 @@ defineExpose({ readScroll, focusPosition })
           </section>
         </div>
 
-        <BotIterationWorkspace :projects="projects" :bots="bots" :read-only="Boolean(readOnly)" @refresh-overview="emit('refresh')" @navigate-search-hit="handleSearchHitNavigate" />
-
         <p v-if="!items.length && !triageOnly.length" class="bot-overview-footnote muted">
           <ListTodo :size="14" aria-hidden="true" />
           <span>当前没有待办或运行记录，可从左栏打开助手、频道或工程任务。</span>
         </p>
       </template>
     </div>
+
+    <Sheet v-model:open="iterationDrawerOpen">
+      <SheetContent side="right" class="flex w-full flex-col gap-0 p-0 sm:max-w-[780px]">
+        <SheetHeader class="border-b border-border px-5 py-4 text-start">
+          <SheetTitle class="text-base font-semibold">治理与协同工具</SheetTitle>
+          <SheetDescription class="text-xs">
+            Wave 3 闭环与基线、轻量盯盘、队列协同复核与项目事实全文检索
+          </SheetDescription>
+        </SheetHeader>
+        <div class="flex-1 overflow-y-auto p-5">
+          <BotIterationWorkspace
+            v-if="iterationDrawerOpen"
+            :projects="projects"
+            :bots="bots"
+            :read-only="Boolean(readOnly)"
+            @refresh-overview="emit('refresh')"
+            @navigate-search-hit="handleSearchHitNavigate"
+          />
+        </div>
+      </SheetContent>
+    </Sheet>
   </div>
 </template>

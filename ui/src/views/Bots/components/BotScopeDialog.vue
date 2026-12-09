@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
-import { ChevronDown, FolderOpen, GitBranch, Info, Settings2, ShieldCheck } from '@lucide/vue'
+import { ChevronDown, FileText, FolderOpen, GitBranch, Info, Layers, Settings2, ShieldCheck, Terminal } from '@lucide/vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import {
   botPermissions, botPermissionDescriptions, botPermissionLabels, botProfiles, limitBotPermission,
   type Assistant, type BotCatalog, type BotCheckout, type BotConfiguration, type BotConversation,
-  type BotPermission, type BotRuntime, type Channel,
+  type BotPermission, type BotRuntime, type BotHomeWorkspace, type Channel,
 } from '@/services/workbench-bots'
 import { agentHostLabels } from '@/services/workbench-platform'
 import {
@@ -43,6 +43,8 @@ const props = defineProps<{
   effectiveConfiguration?: BotConfiguration
   configurationBusy: boolean
   configurationError: string
+  homeWorkspace?: BotHomeWorkspace | null
+  homeError?: string
   sandboxLocked?: boolean
   sandboxReady?: boolean
   sandboxMessage?: string | null
@@ -141,12 +143,14 @@ const runtimeSummary = computed(() => {
 const limitNotice = computed(() => blockedReason.value || (!stagedRuntimeChanged.value && props.runtimeReason))
 
 const detailsOpen = shallowRef(false)
+const openHomeIds = ref<Record<string, boolean>>({})
 const scrollArea = useTemplateRef<HTMLElement>('scrollArea')
 const title = useTemplateRef<InstanceType<typeof DialogTitle>>('title')
 const scrollHeight = shallowRef<number>()
 watch(open, shown => {
   if (shown) {
     detailsOpen.value = false
+    openHomeIds.value = {}
     scrollHeight.value = undefined
     assistantSetting.value = undefined
     savedAssistantSetting.value = undefined
@@ -154,6 +158,16 @@ watch(open, shown => {
     previewError.value = ''
   }
 })
+
+function homeChoiceStatus(choice: BotHomeWorkspace['homes'][number]['members'][number]['choices'][number]): {
+  label: string
+  tone: 'ready' | 'available' | 'muted' | 'blocked'
+} {
+  if (choice.scope === 'blocked') return { label: '访问关闭', tone: 'blocked' }
+  if (choice.disposition === 'archived') return { label: '已归档', tone: 'muted' }
+  if (choice.disposition === 'removed' && !choice.restored) return { label: '首次使用时恢复', tone: 'muted' }
+  return choice.active ? { label: '可用', tone: 'ready' } : { label: 'Home 内可用', tone: 'available' }
+}
 
 watch(
   [open, detailsOpen, isPiHost, effectiveSandboxMode, previewPolicyInfo, standalone],
@@ -251,6 +265,80 @@ function handleEscape(event: Event) {
           v-model:draft="assistantDraft" v-model:saving="savingAssistant"
           @changed="assistantSettingChanged" />
         <template v-else>
+          <section v-if="homeWorkspace || homeError" class="bot-run-home-section" aria-label="Home 工作区">
+            <p v-if="homeError" role="status" class="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">{{ homeError }}</p>
+            <template v-if="homeWorkspace">
+              <div v-for="home in homeWorkspace.homes" :key="home.id" class="bot-run-home-card">
+                <div class="bot-run-home-header">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex min-w-0 items-center gap-2">
+                      <span class="bot-run-home-icon" aria-hidden="true"><Layers :size="15" /></span>
+                      <h3 class="truncate text-sm font-semibold text-foreground">{{ home.name }} Home</h3>
+                    </div>
+                    <Badge variant="secondary" class="bot-run-home-perm">
+                      {{ botPermissionLabels[homeWorkspace.permission] }}
+                    </Badge>
+                  </div>
+                  <div class="bot-run-home-caps">
+                    <span class="bot-run-home-cap">
+                      <Terminal :size="12" aria-hidden="true" />
+                      {{ homeWorkspace.terminal ? '支持本地终端' : '终端不可用' }}
+                    </span>
+                    <span class="bot-run-home-cap">
+                      <FileText :size="12" aria-hidden="true" />
+                      Spec 实时查询
+                    </span>
+                    <span class="bot-run-home-cap">
+                      <FolderOpen :size="12" aria-hidden="true" />
+                      {{ home.members.length }} 个成员仓
+                    </span>
+                  </div>
+                </div>
+                <Collapsible
+                  :open="Boolean(openHomeIds[home.id])"
+                  class="bot-run-home-disclosure"
+                  @update:open="value => { openHomeIds = { ...openHomeIds, [home.id]: value } }"
+                >
+                  <CollapsibleTrigger type="button" class="bot-run-home-trigger">
+                    <span>查看成员仓及本机检出</span>
+                    <ChevronDown :size="14" class="bot-run-home-arrow shrink-0" aria-hidden="true" />
+                  </CollapsibleTrigger>
+                  <CollapsibleContent class="bot-run-home-members-wrap">
+                    <ul class="bot-run-home-members">
+                      <li v-for="member in home.members" :key="member.key" class="bot-run-home-member">
+                        <div class="bot-run-home-member-top">
+                          <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                            <code class="bot-run-home-key">{{ member.key }}</code>
+                            <Badge v-if="member.readOnly" variant="outline" class="h-5 px-1.5 text-[10px] font-normal">只读参考</Badge>
+                            <span v-if="member.reason" class="text-[11px] text-muted-foreground">{{ member.reason }}</span>
+                          </div>
+                          <Badge
+                            v-if="member.choices.length === 1"
+                            variant="outline"
+                            class="bot-run-member-status"
+                            :data-tone="homeChoiceStatus(member.choices[0]!).tone"
+                          >
+                            {{ homeChoiceStatus(member.choices[0]!).label }}
+                          </Badge>
+                        </div>
+                        <div v-for="choice in member.choices" :key="choice.root" class="bot-run-home-choice">
+                          <code class="bot-run-home-path">{{ choice.root }}</code>
+                          <Badge
+                            v-if="member.choices.length > 1"
+                            variant="outline"
+                            class="bot-run-member-status shrink-0"
+                            :data-tone="homeChoiceStatus(choice).tone"
+                          >
+                            {{ homeChoiceStatus(choice).label }}
+                          </Badge>
+                        </div>
+                      </li>
+                    </ul>
+                  </CollapsibleContent>
+                </Collapsible>
+              </div>
+            </template>
+          </section>
           <div class="bot-run-project">
             <Label :for="fieldId + '-project'" class="bot-run-section-label"><FolderOpen :size="16" />绑定项目</Label>
             <div class="min-w-0 space-y-1.5">
@@ -276,7 +364,8 @@ function handleEscape(event: Event) {
                 <span v-else-if="channelOwner && !scopeProject && !hasRounds">采用项目后即可发送。</span>
               </div>
               <p v-if="hasRounds" class="text-xs text-muted-foreground">
-                {{ scopeProject || standalone ? '切换项目需要新建会话。' : '请新建会话并绑定项目后发送。原历史和草稿已保留。' }}
+                {{ homeWorkspace ? '会话按任务选择 Home 内的工程和检出。'
+                  : scopeProject || standalone ? '切换项目需要新建会话。' : '请新建会话并绑定项目后发送。原历史和草稿已保留。' }}
               </p>
               <div v-if="!channelOwner && defaultDiffers" class="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
                 <span>助手默认项目 · {{ defaultProjectName }}{{ defaultBinding?.projectId && !defaultBinding.enabled ? ' · 已关闭继承' : '' }}</span>
@@ -298,8 +387,11 @@ function handleEscape(event: Event) {
                 <Button v-if="canChange && recipient" variant="link" size="sm" class="h-auto p-0 text-xs"
                   type="button" :disabled="busy" @click="showAssistantSetting('permission')">调整助手权限</Button>
               </div>
+              <Badge v-else-if="!standalone && permissionMode" variant="outline" class="h-5 px-2 text-[11px] font-normal text-muted-foreground">
+                当前：{{ botPermissionLabels[permissionMode] }}
+              </Badge>
             </div>
-            <p v-if="standalone" class="text-xs text-muted-foreground">本会话可继续讨论，工程文件工具已关闭。</p>
+            <p v-if="standalone && !homeWorkspace" class="text-xs text-muted-foreground">本会话可继续讨论，工程文件工具已关闭。</p>
             <p v-else-if="stagedPermissionUnavailable" role="status" class="text-xs text-muted-foreground">
               待采用的权限已超过助手上限。请重新选择档位或调整助手权限。
             </p>
@@ -310,12 +402,17 @@ function handleEscape(event: Event) {
               orientation="vertical" class="bot-run-permissions"
               :aria-labelledby="fieldId + '-permission'" @update:model-value="permission = $event as BotPermission">
               <Label v-for="mode in botPermissions" :key="mode" :for="fieldId + '-' + mode" class="bot-run-permission"
-                :data-selected="permissionMode === mode" :data-locked="locked || !checkoutReady || !configurationReady || exceedsCeiling(mode)">
-                <RadioGroupItem :id="fieldId + '-' + mode" :value="mode" :disabled="exceedsCeiling(mode)"
+                :data-selected="permissionMode === mode" :data-locked="locked || !checkoutReady || !configurationReady || exceedsCeiling(mode)"
+                :data-exceeds="exceedsCeiling(mode) || undefined">
+                <RadioGroupItem :id="fieldId + '-' + mode" :value="mode" :disabled="exceedsCeiling(mode)" class="mt-0.5"
                   :aria-labelledby="fieldId + '-' + mode + '-name'" :aria-describedby="fieldId + '-' + mode + '-desc'" />
-                <span class="grid min-w-0 gap-0.5">
-                  <span :id="fieldId + '-' + mode + '-name'" class="font-medium">{{ botPermissionLabels[mode] }}</span>
-                  <span :id="fieldId + '-' + mode + '-desc'" class="text-xs leading-relaxed text-muted-foreground">
+                <span class="grid min-w-0 gap-1">
+                  <span class="flex items-center justify-between gap-2">
+                    <span :id="fieldId + '-' + mode + '-name'" class="bot-run-permission-title">{{ botPermissionLabels[mode] }}</span>
+                    <span v-if="permissionMode === mode" class="bot-run-permission-active">当前</span>
+                    <span v-else-if="exceedsCeiling(mode)" class="text-[11px] font-normal text-muted-foreground">超出助手上限</span>
+                  </span>
+                  <span :id="fieldId + '-' + mode + '-desc'" class="text-xs font-normal leading-relaxed text-muted-foreground">
                     {{ botPermissionDescriptions[mode] }}
                   </span>
                 </span>
@@ -347,7 +444,7 @@ function handleEscape(event: Event) {
                   <div class="flex items-center justify-between gap-2 flex-wrap">
                     <span class="font-medium text-foreground">运行模式与安全沙箱</span>
                     <Badge :variant="effectiveSandboxMode === 'required' ? 'secondary' : 'outline'">
-                      {{ effectiveSandboxMode === 'required' ? '已启用安全沙箱隔离（全部扩展已关闭）' : '直跑模式 · 工作台逻辑权限受控' }}
+                      {{ effectiveSandboxMode === 'required' ? '安全沙箱 · 外部扩展已关闭' : '直跑模式 · 工作台逻辑权限受控' }}
                     </Badge>
                   </div>
                   <p v-if="sandboxTriggeredByAssistant" class="text-muted-foreground">
@@ -423,7 +520,7 @@ function handleEscape(event: Event) {
                   </template>
                   <template v-if="recipient">
                     <dt>接手助手</dt><dd>{{ recipient.settings.name }}</dd>
-                    <dt>指令来源</dt><dd>{{ botProfiles[recipient.settings.profile].label }} Profile{{ recipient.settings.instruction ? ' · 角色指令' : '' }}{{ channelOwner?.settings.instruction ? ' · 频道指令' : '' }}</dd>
+                    <dt>指令来源</dt><dd>{{ botProfiles[recipient.settings.profile].label }}{{ recipient.settings.instruction ? ' · 角色指令' : '' }}{{ channelOwner?.settings.instruction ? ' · 频道指令' : '' }}</dd>
                   </template>
                   <template v-if="effectiveConfiguration">
                     <dt>记忆</dt><dd>{{ channelOwner ? '频道不使用私有记忆' : effectiveConfiguration.options.memoryEnabled
@@ -513,48 +610,252 @@ function handleEscape(event: Event) {
   min-height: 0;
   block-size: var(--bot-run-scroll-height, auto);
   max-block-size: 100%;
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 18px;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 18px var(--bot-run-padding) 20px;
 }
 
-.bot-run-project, .bot-run-access { display: grid; gap: 8px; }
-.bot-run-project { grid-template-columns: 124px minmax(0, 1fr); }
+.bot-run-scroll > * {
+  flex: none;
+}
+
+.bot-run-home-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bot-run-home-card {
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--color-muted) 28%, var(--color-background));
+  overflow: hidden;
+}
+
+.bot-run-home-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+}
+
+.bot-run-home-icon {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  flex: none;
+  border-radius: 7px;
+  color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 10%, var(--color-background));
+}
+
+.bot-run-home-perm {
+  height: 22px;
+  padding-inline: 8px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.bot-run-home-caps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bot-run-home-cap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 80%, transparent);
+  background: var(--color-background);
+  color: var(--color-muted-foreground);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.bot-run-home-disclosure {
+  border-block-start: 1px solid var(--color-border);
+}
+
+.bot-run-home-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 9px 14px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-muted-foreground);
+  background: transparent;
+  cursor: pointer;
+  text-align: start;
+  transition: color 130ms ease-out, background-color 130ms ease-out;
+}
+
+.bot-run-home-trigger:hover {
+  color: var(--color-foreground);
+  background: color-mix(in srgb, var(--color-accent) 60%, transparent);
+}
+
+.bot-run-home-trigger:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: -2px;
+}
+
+.bot-run-home-arrow {
+  transition: rotate 160ms ease-out;
+}
+
+.bot-run-home-trigger[data-state="open"] .bot-run-home-arrow {
+  rotate: 180deg;
+}
+
+.bot-run-home-members-wrap {
+  border-block-start: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
+  background: var(--color-background);
+}
+
+.bot-run-home-members {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bot-run-home-member {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 14px;
+}
+
+.bot-run-home-member + .bot-run-home-member {
+  border-block-start: 1px solid color-mix(in srgb, var(--color-border) 65%, transparent);
+}
+
+.bot-run-home-member-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bot-run-home-key {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--color-muted) 70%, var(--color-background));
+  color: var(--color-foreground);
+  font-size: 11px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.bot-run-home-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bot-run-home-path {
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--color-muted-foreground);
+  word-break: break-all;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.bot-run-member-status {
+  height: 20px;
+  padding-inline: 6px;
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.bot-run-member-status[data-tone="ready"] {
+  border-color: color-mix(in srgb, var(--color-primary) 35%, transparent);
+  background: color-mix(in srgb, var(--color-primary) 8%, var(--color-background));
+  color: var(--color-primary);
+}
+
+.bot-run-member-status[data-tone="available"] {
+  border-color: var(--color-border);
+  background: color-mix(in srgb, var(--color-muted) 45%, var(--color-background));
+  color: var(--color-foreground);
+}
+
+.bot-run-member-status[data-tone="blocked"] {
+  border-color: color-mix(in srgb, var(--color-destructive) 35%, transparent);
+  color: var(--color-destructive);
+}
+
+.bot-run-project, .bot-run-access { display: grid; gap: 10px; }
+.bot-run-project { grid-template-columns: 116px minmax(0, 1fr); align-items: start; }
 .bot-run-project > .bot-run-section-label { min-height: 36px; align-self: start; }
 .bot-run-project-select { min-height: 36px; }
 .bot-run-section-label { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 650; }
 .bot-run-section-label > svg { flex: none; color: var(--color-muted-foreground); }
 
-.bot-run-access-heading { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.bot-run-access {
+  border-block-start: 1px solid var(--color-border);
+  padding-block-start: 16px;
+}
+.bot-run-access-heading { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; }
 .bot-run-permissions {
   display: grid;
   gap: 0;
   overflow: clip;
   border: 1px solid var(--color-border);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--color-muted) 34%, var(--color-background));
+  border-radius: 12px;
+  background: var(--color-background);
 }
 
 .bot-run-permission {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr);
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  min-height: 50px;
+  align-items: start;
+  gap: 12px;
+  padding: 12px 14px;
+  min-height: 56px;
   cursor: pointer;
+}
+
+.bot-run-permission-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-foreground);
+}
+
+.bot-run-permission-active {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-primary) 12%, var(--color-background));
+  color: var(--color-primary);
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .bot-run-permission + .bot-run-permission { border-block-start: 1px solid var(--color-border); }
 .bot-run-permission[data-locked="true"] { cursor: default; }
-.bot-run-permission:hover:not([data-locked="true"]) { background: var(--color-accent); }
+.bot-run-permission[data-exceeds="true"] { opacity: 0.55; }
+.bot-run-permission:hover:not([data-locked="true"]) { background: color-mix(in srgb, var(--color-accent) 60%, var(--color-background)); }
 .bot-run-permission[data-selected="true"],
-.bot-run-permission[data-selected="true"]:hover { background: color-mix(in srgb, var(--color-primary) 9%, var(--color-background)); }
+.bot-run-permission[data-selected="true"]:hover {
+  background: color-mix(in srgb, var(--color-primary) 7%, var(--color-background));
+  box-shadow: inset 3px 0 0 var(--color-primary);
+}
+.bot-run-permission[data-selected="true"] .bot-run-permission-title { color: var(--color-primary); }
 .bot-run-permission[data-selected="true"] [data-slot="radio-group-item"] { border-color: var(--color-primary); }
 .bot-run-permission [data-slot="radio-group-indicator"] { animation: none; }
 .bot-run-permission:focus-within { box-shadow: inset 0 0 0 1px var(--color-ring); }
+.bot-run-permission[data-selected="true"]:focus-within { box-shadow: inset 3px 0 0 var(--color-primary), inset 0 0 0 1px var(--color-ring); }
 .bot-run-limit { display: flex; gap: 7px; align-items: start; color: var(--color-muted-foreground); font-size: 12px; line-height: 1.5; }
 
 .bot-run-details { border-block-start: 1px solid var(--color-border); }

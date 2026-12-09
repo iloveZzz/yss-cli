@@ -6,18 +6,25 @@ import {
 } from '../../SpecDetail/schemas/assistant-citation-markdown'
 import { isWebLink } from '../../SpecDetail/schemas/markdown'
 import { renderAssistantMarkdownFallback } from './assistant-markdown-fallback'
-import { withoutAssistantUi } from './assistant-ui-markdown'
+import { parseCanvasFenceInfo, withoutAssistantUi, withoutCanvasBlocks, type CanvasFenceInfo } from './assistant-ui-markdown'
 
 export const assistantMarkdownScope = 'yss-assistant-markdown'
-const richFenceOpening = /(?:^|[\r\n]) {0,3}(?:`{3,}|~{3,})[ \t]*(?:mermaid|chart|a2ui)(?=$|[ \t\r\n])/i
+const richFenceOpening = /(?:^|[\r\n]) {0,3}(?:`{3,}|~{3,})[ \t]*(?:mermaid|chart|a2ui|canvas|yss-canvas|html-canvas|html[ \t]+[^\r\n]*(?:canvas|yss-canvas|preview|(?:id|title|summary)\s*=))(?=$|[ \t\r\n])/i
 
 export type AssistantMarkdownResult = { sources: AssistantCitation[] } & (
   { nodes: ParsedNode[]; html?: never } | { nodes?: never; html: string }
 )
 
+export interface AssistantCanvasFenceMeta extends CanvasFenceInfo {
+  indexInRound: number
+  closesAtEof: boolean
+  closed: boolean
+}
+
 export interface AssistantFenceNode extends CodeBlockNode {
-  closedRichFence?: 'mermaid' | 'chart' | 'a2ui'
+  closedRichFence?: 'mermaid' | 'chart' | 'a2ui' | 'canvas'
   assistantUiClosesAtEof?: boolean
+  canvasFence?: AssistantCanvasFenceMeta
 }
 
 export function citationNumber(node: { type: string; meta?: unknown }): number | undefined {
@@ -75,10 +82,22 @@ export function createAssistantMarkdown(id: string) {
     return md
   }
 
-  return (text: string, streaming: boolean, pending: boolean, candidates: AssistantCitation[], allowAssistantUi = false): AssistantMarkdownResult => {
+  return (
+    text: string,
+    streaming: boolean,
+    pending: boolean,
+    candidates: AssistantCitation[],
+    allowAssistantUi = false,
+    allowCanvas = false,
+  ): AssistantMarkdownResult => {
     if (!text) return { nodes: [], sources: [] }
     const useCitationRules = candidates.length > 0 || needsAssistantCitationRules(text, pending)
     const includeSourceMap = richFenceOpening.test(text)
+    const sanitizeFallbackText = (raw: string) => {
+      let next = allowAssistantUi ? withoutAssistantUi(raw, streaming) : raw
+      if (allowCanvas) next = withoutCanvasBlocks(next, streaming)
+      return next
+    }
 
     try {
       citationState = useCitationRules ? { pending, verified: new Map(candidates.map(item => [item.marker, item.number])) } : undefined
@@ -91,11 +110,12 @@ export function createAssistantMarkdown(id: string) {
       const visible = candidates.length ? shownCitations(parsed) : undefined
       if (visible) {
         const counts = new Map<number, number>()
-        const fallback = renderAssistantMarkdownFallback(id, allowAssistantUi ? withoutAssistantUi(text, streaming) : text, pending, candidates, counts)
+        const fallback = renderAssistantMarkdownFallback(id, sanitizeFallbackText(text), pending, candidates, counts)
         if (visible.size !== counts.size || [...counts].some(([number, count]) => visible.get(number) !== count)) return fallback
       }
 
       let lines: string[] | undefined
+      let canvasIndex = 0
       const nodes = includeSourceMap ? parsed.map((node) => {
         if (node.type !== 'code_block') return node
         const fence = node as CodeBlockNode
@@ -109,6 +129,28 @@ export function createAssistantMarkdown(id: string) {
             : { ...fence, loading: streaming, assistantUiClosesAtEof: closesAtEof }
           return assistantUiFence
         }
+        if (allowCanvas) {
+          lines ??= text.split(/\r\n?|\n/)
+          const startLine = fence.sourceMap?.startLine
+          const openingLine = startLine !== undefined ? (lines[startLine] ?? '') : ''
+          const rawInfoFromOpening = openingLine.replace(/^ {0,3}(?:`{3,}|~{3,})/, '').trim()
+          const canvasInfo = parseCanvasFenceInfo(rawInfoFromOpening || fence.language)
+          if (canvasInfo) {
+            const closesAtEof = hasClosedFence(fence, lines, false)
+            const closed = closesAtEof && (!streaming || (fence.sourceMap?.endLine ?? lines.length) < lines.length)
+            const canvasNode: AssistantFenceNode = {
+              ...fence,
+              ...(closed ? { closedRichFence: 'canvas' as const } : { loading: streaming }),
+              canvasFence: {
+                ...canvasInfo,
+                indexInRound: canvasIndex++,
+                closesAtEof,
+                closed,
+              },
+            }
+            return canvasNode
+          }
+        }
         if (language !== 'mermaid' && language !== 'chart') return node
         if (!hasClosedFence(fence, lines ??= text.split(/\r\n?|\n/), streaming)) return node
         let closed = closedFences.get(node)
@@ -120,7 +162,7 @@ export function createAssistantMarkdown(id: string) {
       }) : parsed
       return { nodes, sources: visible ? candidates.filter(source => visible.has(source.number)) : [] }
     } catch {
-      return renderAssistantMarkdownFallback(id, allowAssistantUi ? withoutAssistantUi(text, streaming) : text, pending, candidates)
+      return renderAssistantMarkdownFallback(id, sanitizeFallbackText(text), pending, candidates)
     } finally {
       citationState = undefined
     }

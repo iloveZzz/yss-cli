@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
-import { CalendarClock, CornerUpLeft, Link2, Workflow } from '@lucide/vue'
+import { Check, ChevronDown, ChevronUp, Copy, CornerDownRight, CornerUpLeft, GitBranchPlus, Link2, Quote, RotateCcw, Workflow } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
@@ -14,17 +14,25 @@ import PiPlan from '@/views/PiWorkspace/components/PiPlan.vue'
 import { dshReadOnlyView, errorMessage } from '@/services/workbench'
 import { answerJob, jobStatusLabels, objectValue, streamJob, terminalJob, type JobActivity } from '@/services/workbench-platform'
 import { agentHostLabels } from '@/services/workbench-platform'
-import { botPermissionLabels, getBotEvidence, getBotMessages, getBotTrace, type BotAvatarChoice, type BotEvidence, type BotQuestion, type BotReference, type BotRound, type BotTrace } from '@/services/workbench-bots'
+import { botPermissionLabels, getBotEvidence, getBotMessages, getBotTrace, type BotAvatarChoice, type BotCanvasSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound, type BotTrace } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
 import BotQuestionCard from './BotQuestionCard.vue'
 import { roundSurface, type RoundContent } from '../schemas/bot-round'
+import { cleanCommandLog } from './trace/trace-model'
 const BotTraceDialog = defineAsyncComponent(() => import('./BotTraceDialog.vue'))
 
 const props = defineProps<{ job: BotRound; archived: boolean; avatar?: BotAvatarChoice; stopPending?: boolean; memoryCandidate?: string;
   sourceMessage?: { roundId: string; messageId: number }; focusQuestion?: string; needsReview?: boolean;
+  canBranch?: boolean; branchBusy?: boolean;
+  isLatestRound?: boolean;
+  canFillAssistantUi?: boolean;
+  appendAssistantUi?: (text: string) => Promise<boolean>;
+  roundCanvases?: readonly BotCanvasSnapshot[];
+  latestVersionByLogical?: Readonly<Record<string, number>>;
   prepareQuestionContinuation?: (job: BotRound, question: BotQuestion, answer: string) => Promise<boolean> }>()
 const emit = defineEmits<{ updated: [job: BotRound]; reviewMemory: []; quote: [reference: BotReference];
-  source: [reference: BotReference]; continue: [job: BotRound, remaining: string[], retry: boolean]; reviewed: [] }>()
+  source: [reference: BotReference]; continue: [job: BotRound, remaining: string[], retry: boolean]; reviewed: [];
+  branch: [roundId: string] }>()
 const page = shallowRef<Awaited<ReturnType<typeof getBotMessages>>>()
 const rows = shallowRef<JobActivity[]>([])
 const olderAvailable = shallowRef<boolean>()
@@ -40,6 +48,55 @@ const evidenceVisible = shallowRef(false)
 const evidence = shallowRef<BotEvidence>()
 const evidenceError = shallowRef('')
 const evidenceRetry = shallowRef(0)
+const copiedPrompt = shallowRef(false)
+const copiedCommandId = shallowRef('')
+let copyTimer: ReturnType<typeof setTimeout> | undefined
+let copyCmdTimer: ReturnType<typeof setTimeout> | undefined
+const copyablePrompt = computed(() => {
+  const prompt = props.job.bot.prompt?.trim() ?? ''
+  if (prompt) return props.job.bot.prompt
+  const refs = props.job.bot.composerReferences ?? []
+  return refs.map(ref => `${ref.kind === 'skill' ? '$' : '@'}${ref.name}`).join(' ').trim()
+})
+async function writeClipboard(text: string): Promise<boolean> {
+  if (!text) return false
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // Fall back to execCommand below.
+  }
+  try {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.setAttribute('readonly', '')
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    document.body.appendChild(textarea)
+    textarea.select()
+    const ok = document.execCommand('copy')
+    textarea.remove()
+    return ok
+  } catch {
+    return false
+  }
+}
+async function copyPrompt() {
+  if (!await writeClipboard(copyablePrompt.value)) return
+  copiedPrompt.value = true
+  clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => { copiedPrompt.value = false }, 1800)
+}
+async function copyCommandOutput(commandId: string, output: string) {
+  if (!await writeClipboard(cleanCommandLog(output))) return
+  copiedCommandId.value = commandId
+  clearTimeout(copyCmdTimer)
+  copyCmdTimer = setTimeout(() => {
+    if (copiedCommandId.value === commandId) copiedCommandId.value = ''
+  }, 1800)
+}
 const card = useTemplateRef<HTMLElement>('card')
 const statusTarget = useTemplateRef<HTMLElement>('round-status')
 const sourcePreview = shallowRef<JobActivity>()
@@ -168,7 +225,7 @@ function updateSurface() {
   } catch { invalidSurface.value = true }
 }
 watch(raw, updateSurface, { immediate: true })
-onScopeDispose(() => { surface.value?.dispose(); historyRequest.abort() })
+onScopeDispose(() => { surface.value?.dispose(); historyRequest.abort(); clearTimeout(copyTimer); clearTimeout(copyCmdTimer) })
 
 function mergeMessages(incoming: JobActivity[]) {
   const updates = new Map(rows.value.map(row => [row.id, row] as const))
@@ -365,7 +422,13 @@ function restore(event: Event) {
           </span>
         </div>
       </div>
-      <div v-if="job.bot.reference || !archived" class="bot-user-actions">
+      <div v-if="copyablePrompt || job.bot.reference || !archived" class="bot-user-actions">
+        <Button v-if="copyablePrompt" type="button" variant="ghost" size="icon-sm"
+          :aria-label="copiedPrompt ? '已复制' : '复制消息'" :title="copiedPrompt ? '已复制' : '复制消息'"
+          @click="copyPrompt">
+          <Check v-if="copiedPrompt" class="text-emerald-600" aria-hidden="true" />
+          <Copy v-else aria-hidden="true" />
+        </Button>
         <Button v-if="job.bot.reference" type="button" variant="ghost" size="icon-sm" aria-label="查看引用来源" title="查看引用来源"
           @click="emit('source', job.bot.reference)"><Link2 aria-hidden="true" /></Button>
         <Button v-if="!archived" type="button" variant="ghost" size="icon-sm" aria-label="引用消息" title="引用消息"
@@ -374,7 +437,9 @@ function restore(event: Event) {
     </div>
     <section class="bot-round-assistant">
       <header class="bot-round-meta">
-        <BotAvatar :avatar="avatar" :identity="job.bot.assistantId" :size="24" />
+        <span class="bot-avatar-live" :data-active="(!terminal && !error) || undefined">
+          <BotAvatar :avatar="avatar" :identity="job.bot.assistantId" :size="24" />
+        </span>
         <strong>{{ job.bot.assistantName }}</strong>
         <span class="muted">{{ hostLabel }}<template v-if="current.bot.accessMode"> · {{ botPermissionLabels[current.bot.accessMode] }}</template></span>
         <span ref="round-status" class="muted" role="status" tabindex="-1" data-bot-round-result>
@@ -398,7 +463,10 @@ function restore(event: Event) {
       </div>
       <div v-if="display.plan.length || display.running" class="bot-round-plan">
         <PiPlan v-if="display.plan.length" :steps="display.plan" :terminal="terminal" :waiting="current.status === 'waitingInput'" />
-        <p v-else class="muted inline-flex items-center gap-1 text-xs"><CalendarClock :size="14" />已受理任务</p>
+        <div v-else class="bot-live-status">
+          <span class="bot-typing-dots" aria-hidden="true"><i /><i /><i /></span>
+          <span class="bot-shimmer-text">{{ runningStep ? runningStep.title : '正在思考并规划执行…' }}</span>
+        </div>
         <Button v-if="display.running" type="button" size="sm" variant="ghost" data-bot-trace-open aria-haspopup="dialog" @click="openTrace"><Workflow />查看追踪</Button>
       </div>
       <section v-if="approval" class="bot-preference-card space-y-2" aria-label="写入确认" :data-bot-question="approval.id" tabindex="-1">
@@ -418,7 +486,11 @@ function restore(event: Event) {
           <Button type="button" size="sm" :disabled="approvalBusy || stopPending" @click="decideWrite('allow')">允许本轮写入</Button>
         </div>
       </section>
-      <LoadingSkeleton v-if="!page && !error" variant="text" :rows="2" label="正在读取本轮会话" />
+      <LoadingSkeleton v-if="!page && !error && terminal" variant="text" :rows="2" label="正在读取本轮话题" />
+      <div v-else-if="!terminal && !display.published.length && !display.running && !error" class="bot-live-status bot-live-status-inline">
+        <span class="bot-typing-dots" aria-hidden="true"><i /><i /><i /></span>
+        <span class="bot-shimmer-text">助手正在组织回复…</span>
+      </div>
       <div v-if="hasOlder" class="flex flex-wrap items-center gap-2">
         <Button type="button" size="sm" variant="outline" :aria-disabled="loadingOlder" @click="readOlder">
           <LoadingIndicator :active="loadingOlder" />
@@ -428,15 +500,26 @@ function restore(event: Event) {
       </div>
       <template v-for="item in display.published" :key="item.kind === 'message' ? item.row.id : item.question.id">
         <div v-if="item.kind === 'message'" :id="'bot-message-' + item.row.id" tabindex="-1"
-          :class="item.row.kind === 'message' ? 'bot-stream-message' : 'bot-stream-step'">
+          :class="item.row.kind === 'message' ? 'bot-stream-message' : 'bot-stream-step'"
+          :data-streaming="(item.row.kind === 'message' && !terminal && !item.row.status) || undefined">
           <ConversationReasoning v-if="item.row.kind === 'reasoning'" :row="item.row" :terminal="terminal" />
           <ConversationTool v-else-if="item.row.kind === 'tool' || item.row.kind === 'command' || item.row.kind === 'files'"
             :job-id="job.id" :row="item.row" :terminal="terminal" />
           <GrokProgress v-else-if="item.row.kind === 'progress'" :row="item.row" :terminal="terminal" />
           <p v-else-if="item.row.kind === 'error'" class="bot-notice" role="status">{{ item.row.text }}</p>
           <template v-else>
-            <ConversationMessage :row="humanMessage(item.row)" :assistant-label="job.bot.assistantName"
-              :streaming="!terminal && !item.row.status" :assistant-ui="false" :round-prompt="job.bot.prompt" />
+            <ConversationMessage
+              :row="humanMessage(item.row)"
+              :job-id="job.id"
+              :assistant-label="job.bot.assistantName"
+              :streaming="!terminal && !item.row.status"
+              :assistant-ui="true"
+              :append-assistant-ui="isLatestRound && canFillAssistantUi ? appendAssistantUi : undefined"
+              :round-prompt="job.bot.prompt"
+              :allow-canvas="true"
+              :round-canvases="roundCanvases"
+              :latest-version-by-logical="latestVersionByLogical"
+            />
             <div v-if="!archived && (terminal || item.row.status) && item.row.id !== final?.id" class="mt-1">
               <Button type="button" variant="ghost" size="sm"
                 @click="emit('quote', { kind: 'message', roundId: job.id, messageId: item.row.id })">引用消息</Button>
@@ -469,21 +552,68 @@ function restore(event: Event) {
           <Button size="sm" variant="outline" type="button" @click="emit('reviewMemory')">审核记忆</Button>
         </div>
         <div class="bot-round-actions">
-          <Button v-if="needsReview" type="button" size="sm" variant="outline" @click="emit('reviewed')">标记已核对</Button>
-          <Button type="button" size="sm" variant="ghost" data-bot-trace-open aria-haspopup="dialog" @click="openTrace"><Workflow />查看追踪</Button>
+          <Button v-if="needsReview" type="button" size="sm" variant="outline" class="bot-round-action-btn" @click="emit('reviewed')">
+            <Check :size="13" aria-hidden="true" /><span>标记已核对</span>
+          </Button>
+          <Button type="button" size="sm" variant="ghost" class="bot-round-action-btn" data-bot-trace-open aria-haspopup="dialog" @click="openTrace">
+            <Workflow :size="13" aria-hidden="true" /><span>查看追踪</span>
+          </Button>
           <template v-if="!archived">
-            <Button v-if="final" type="button" size="sm" variant="ghost" @click="emit('quote', { kind: 'conclusion', roundId: job.id })">引用结论</Button>
-            <Button type="button" size="sm" variant="outline" @click="emit('continue', job, remaining, false)">继续处理</Button>
-            <Button v-if="current.status !== 'completed'" type="button" size="sm" variant="ghost"
-              @click="emit('continue', job, job.bot.expectedDelivery ?? [], true)">再次尝试</Button>
+            <Button v-if="final" type="button" size="sm" variant="ghost" class="bot-round-action-btn" @click="emit('quote', { kind: 'conclusion', roundId: job.id })">
+              <Quote :size="13" aria-hidden="true" /><span>引用结论</span>
+            </Button>
+            <Button v-if="canBranch && terminal" type="button" size="sm" variant="ghost" class="bot-round-action-btn"
+              :disabled="branchBusy" title="复制截至本轮的上下文并分支到独立新话题" @click="emit('branch', job.id)">
+              <GitBranchPlus :size="13" aria-hidden="true" /><span>{{ branchBusy ? '分支中…' : '分支到新话题' }}</span>
+            </Button>
+            <Button type="button" size="sm" variant="outline" class="bot-round-action-btn bot-round-action-primary" @click="emit('continue', job, remaining, false)">
+              <CornerDownRight :size="13" aria-hidden="true" /><span>继续处理</span>
+            </Button>
+            <Button v-if="current.status !== 'completed'" type="button" size="sm" variant="ghost" class="bot-round-action-btn"
+              @click="emit('continue', job, job.bot.expectedDelivery ?? [], true)">
+              <RotateCcw :size="13" aria-hidden="true" /><span>再次尝试</span>
+            </Button>
           </template>
-          <Button type="button" size="sm" variant="ghost" class="text-muted-foreground" :aria-expanded="evidenceVisible"
-            @click="evidenceVisible = !evidenceVisible">{{ evidenceVisible ? '收起依据与差异' : '展开依据与差异' }}</Button>
+          <Button type="button" size="sm" variant="ghost" class="bot-round-action-btn bot-round-action-muted" :aria-expanded="evidenceVisible"
+            @click="evidenceVisible = !evidenceVisible">
+            <ChevronUp v-if="evidenceVisible" :size="13" aria-hidden="true" />
+            <ChevronDown v-else :size="13" aria-hidden="true" />
+            <span>{{ evidenceVisible ? '收起依据与差异' : '展开依据与差异' }}</span>
+          </Button>
         </div>
         <Collapsible v-model:open="evidenceVisible">
           <CollapsibleContent class="bot-evidence">
-            <p>{{ hostLabel }} · ACP<span v-if="trace?.model"> · {{ trace.model.provider }} / {{ trace.model.id }}</span> · {{ job.bot.checkout ? (job.bot.edit ? '本轮编辑' : '只读') + ' · ' + job.bot.checkout.name : '独立范围' }}</p>
+            <p>{{ hostLabel }} · ACP<span v-if="trace?.model"> · {{ trace.model.provider }} / {{ trace.model.id }}</span> · {{ job.bot.homeWorkspace ? 'Home 工作区' : job.bot.checkout ? (job.bot.edit ? '本轮编辑' : '只读') + ' · ' + job.bot.checkout.name : '独立范围' }}</p>
             <p v-if="job.bot.checkout" class="muted break-all">{{ job.bot.checkout.path }} · {{ job.bot.checkout.branch ?? '分离 HEAD' }} · {{ job.bot.checkout.head }}</p>
+            <details v-for="command in trace?.homeCommands ?? []" :key="command.commandId" class="bot-cmd-card">
+              <summary class="bot-cmd-summary">
+                <span class="bot-cmd-main">
+                  <span class="bot-cmd-project">{{ command.project }}</span>
+                  <code class="bot-cmd-argv">{{ command.argv.join(' ') }}</code>
+                </span>
+                <span class="bot-cmd-badge tabular-nums"
+                  :data-tone="command.status === 'failed' || (command.code != null && command.code !== 0) ? 'fail'
+                    : command.status === 'running' ? 'running'
+                    : command.code === 0 ? 'ok' : 'muted'">
+                  {{ command.status === 'unknown' ? '结果待核对' : command.status === 'running' ? '运行中'
+                    : command.code == null ? '未取得退出码' : '退出码 ' + command.code }}
+                </span>
+              </summary>
+              <div class="bot-cmd-body">
+                <div class="bot-cmd-meta-bar">
+                  <span class="muted min-w-0 break-all">{{ command.checkout }} · {{ command.branch ?? '分离 HEAD' }} · <code>{{ command.head.slice(0, 8) }}</code></span>
+                  <button v-if="command.output" type="button" class="bot-cmd-copy"
+                    @click="copyCommandOutput(command.commandId, command.output)">
+                    <Check v-if="copiedCommandId === command.commandId" :size="12" class="text-emerald-600" aria-hidden="true" />
+                    <Copy v-else :size="12" aria-hidden="true" />
+                    <span>{{ copiedCommandId === command.commandId ? '已复制' : '复制日志' }}</span>
+                  </button>
+                </div>
+                <p v-if="command.reason" class="bot-notice">{{ command.reason }}</p>
+                <pre v-if="command.output" class="bot-cmd-output">{{ cleanCommandLog(command.output) }}</pre>
+                <p v-else class="muted text-xs">无标准输出</p>
+              </div>
+            </details>
             <details v-if="job.bot.effectiveSettings">
               <summary>生效的助手设置</summary>
               <dl class="bot-round-settings">

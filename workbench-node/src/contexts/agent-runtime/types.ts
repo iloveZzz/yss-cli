@@ -216,6 +216,7 @@ export interface AgentTurnResult {
 
 export interface AgentExecutionPort {
   readonly hostId: AgentHostKind
+  readonly supportsHomeWorkspace?: boolean
   readonly displayName: string
   readonly unavailableMessage: string
   readonly configChangedMessage: string

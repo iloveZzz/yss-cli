@@ -29,13 +29,16 @@ import {
 } from '@/services/workbench-team'
 import { overviewOrigin, returnToBotOverview } from '../overview-navigation'
 
-const props = defineProps<{ specId?: string }>()
+const props = defineProps<{ specId?: string; embedded?: boolean }>()
 onMounted(() => {
   void ensureNodeSession()
 })
 const route = useRoute()
 const router = useRouter()
-const selected = computed(() => props.specId ? String(route.query.delivery ?? '') : String(route.params.deliveryId ?? ''))
+const localSelected = shallowRef('')
+const selected = computed(() => props.embedded
+  ? localSelected.value
+  : props.specId ? String(route.query.delivery ?? '') : String(route.params.deliveryId ?? ''))
 const view = shallowRef<DeliveryView>()
 const list = shallowRef<DeliverySummary[]>([])
 const preview = shallowRef<DeliveryPreview>()
@@ -225,6 +228,10 @@ function originalSpecLink(task: DeliveryView) {
   } }
 }
 function openTask(id: string) {
+  if (props.embedded) {
+    localSelected.value = id
+    return
+  }
   return router.push(props.specId ? specLink(props.specId, id) : { name: 'bot-deliveries', params: { deliveryId: id } })
 }
 const listLink = computed(() => props.specId ? specLink(props.specId) : { name: 'bot-deliveries' })
@@ -808,10 +815,11 @@ async function distillDeliveryFacts() {
   <section class="delivery-panel" aria-label="Bot 工程任务">
     <header class="delivery-heading">
       <div>
-        <a v-if="route.query.from === overviewOrigin" :href="router.resolve('/bots').href" class="release-link"
+        <button v-if="embedded && selected" type="button" class="release-link" @click="localSelected = ''">全部 Bot 工程任务</button>
+        <a v-else-if="!embedded && route.query.from === overviewOrigin" :href="router.resolve('/bots').href" class="release-link"
           @click.exact.prevent="returnToBotOverview(router)">返回总览</a>
-        <RouterLink v-else-if="selected" :to="listLink" class="release-link">全部 Bot 工程任务</RouterLink>
-        <RouterLink v-else-if="!specId" to="/bots" class="release-link">返回 Bot 工作区</RouterLink>
+        <RouterLink v-else-if="!embedded && selected" :to="listLink" class="release-link">全部 Bot 工程任务</RouterLink>
+        <RouterLink v-else-if="!embedded && !specId" to="/bots" class="release-link">返回 Bot 工作区</RouterLink>
         <h2>{{ current?.scope?.draft.goal || 'Bot 工程任务' }}</h2>
       </div>
       <div class="inline-actions">
@@ -825,7 +833,11 @@ async function distillDeliveryFacts() {
       :initial="draftForm.revision?.draft" :team-round="draftForm.teamRound" :busy="busy" @save="saveDraft" @cancel="draftForm = undefined" />
     <ul v-if="!selected && list.length" v-scroll-edges class="delivery-list delivery-list-scroll workbench-scroll scroll-fade-y">
       <li v-for="item in list" :key="item.id">
-        <RouterLink :to="specId ? specLink(specId, item.id) : { name: 'bot-deliveries', params: { deliveryId: item.id } }">
+        <button v-if="embedded" type="button" class="text-left font-medium text-primary underline-offset-4 hover:underline"
+          @click="localSelected = item.id">
+          {{ item.goal || item.title }}
+        </button>
+        <RouterLink v-else :to="specId ? specLink(specId, item.id) : { name: 'bot-deliveries', params: { deliveryId: item.id } }">
           {{ item.goal || item.title }}
         </RouterLink>
         <span>{{ item.title }}</span><Badge variant="secondary">{{ deliveryStatusLabel(item.status) }}</Badge>

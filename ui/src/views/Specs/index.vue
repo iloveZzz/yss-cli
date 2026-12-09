@@ -10,7 +10,7 @@ const displays = new Map<string, DisplayState>()
 <script setup lang="ts">
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Alert } from '@/components/ui/alert'
-import { computed, reactive, shallowRef, watch, nextTick, useId } from 'vue'
+import { computed, reactive, shallowRef, watch, nextTick, useId, useTemplateRef } from 'vue'
 import { ChevronDown, ChevronUp } from '@lucide/vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
@@ -31,6 +31,7 @@ import { useSpecFilters } from './hooks/useSpecFilters'
 import { useSpecWorkItems } from './hooks/useSpecWorkItems'
 import SavedViews from './components/SavedViews.vue'
 import WorkFilters from './components/WorkFilters.vue'
+import GlobalClausesView from './components/GlobalClausesView.vue'
 const { catalog, catalogError, refreshCatalog } = useWorkbenchCatalog()
 const { selectedHomeId, activeHome, homeLabel, homeProjectIds, homeIssue, loading: homeLoading, refreshHomes, selectHome } = useWorkbenchHomes()
 const route = useRoute()
@@ -169,11 +170,26 @@ const missingScope = computed(
 )
 const coverage = computed(() => resultsCurrent.value ? result.value?.coverage : undefined)
 const router = useRouter()
+const globalClausesRef = useTemplateRef<InstanceType<typeof GlobalClausesView>>('global-clauses-view')
+const specsViewMode = computed<'specs' | 'clauses'>({
+  get: () => (route.query.view === 'clauses' ? 'clauses' : 'specs'),
+  set: (v) => {
+    void router.replace({ query: { ...route.query, view: v === 'clauses' ? 'clauses' : undefined } })
+  }
+})
 const refreshLabel = computed(() => loading.value && !loadingMore.value && result.value ? '刷新中…' : '刷新结果')
-const pageActionsInToolbar = useDshPageActions(() => [
-  { id: 'refresh', label: refreshLabel.value, disabled: loading.value || !queryEnabled.value, run: refresh },
-  { id: 'associate-spec', label: '关联更多 Spec', run: () => router.push('/projects') }
-])
+const pageActionsInToolbar = useDshPageActions(() => {
+  if (specsViewMode.value === 'clauses') {
+    return [
+      { id: 'refresh-clauses', label: '刷新条款统计', run: () => { void globalClausesRef.value?.refresh() } },
+      { id: 'associate-spec', label: '关联更多 Spec', run: () => router.push('/projects') }
+    ]
+  }
+  return [
+    { id: 'refresh', label: refreshLabel.value, disabled: loading.value || !queryEnabled.value, run: refresh },
+    { id: 'associate-spec', label: '关联更多 Spec', run: () => router.push('/projects') }
+  ]
+})
 function all() {
   update({ activity: 'all', includeClosed: true, statuses: [] })
 }
@@ -181,8 +197,38 @@ function all() {
 <template>
   <div class="page-heading specs-heading">
     <WorkbenchBreadcrumb title="规格管理" :ancestors="ancestors" />
-    <RouterLink v-if="!pageActionsInToolbar" to="/projects" class="text-link">关联更多 Spec ↗</RouterLink>
+    <div class="specs-heading-right">
+      <div class="segmented" role="group" aria-label="规格管理视图切换">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          :aria-pressed="specsViewMode === 'specs'"
+          @click="specsViewMode = 'specs'"
+        >
+          Spec 列表
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          :aria-pressed="specsViewMode === 'clauses'"
+          @click="specsViewMode = 'clauses'"
+        >
+          FR / AC 索引与统计
+        </Button>
+      </div>
+      <RouterLink v-if="!pageActionsInToolbar" to="/projects" class="text-link">关联更多 Spec ↗</RouterLink>
+    </div>
   </div>
+  <GlobalClausesView
+    v-if="specsViewMode === 'clauses'"
+    ref="global-clauses-view"
+    :projects="projects"
+    :home-project-ids="scopedHome ? homeProjectIds : undefined"
+    :hide-refresh-button="pageActionsInToolbar"
+  />
+  <template v-else>
   <TeamSpecList />
   <Card class="spec-query gap-0 p-0 shadow-none" role="region" aria-label="Spec 查询与视图" data-glass-surface>
     <div class="query-toolbar" :class="{ 'query-toolbar-collapsed': queryCollapsed }">
@@ -320,8 +366,15 @@ function all() {
       </div>
     </CollapsibleContent>
   </Collapsible>
+  </template>
 </template>
 <style scoped>
+.specs-heading-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
 .spec-query {
   flex: none;
   min-width: 0;

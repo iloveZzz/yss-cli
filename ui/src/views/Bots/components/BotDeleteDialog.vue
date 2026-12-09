@@ -42,9 +42,9 @@ const emit = defineEmits<{
             <DialogTitle class="bot-dialog-title">删除{{ kindLabel }}？</DialogTitle>
             <DialogDescription class="bot-dialog-description break-words">
               <template v-if="target.kind === 'session'">「{{ target.name }}」的消息、草稿和工作台执行记录将永久删除。</template>
-              <template v-else-if="target.kind === 'channel'">「{{ target.name }}」及其全部对话、草稿和工作台执行记录将永久删除。成员助手及其单聊保留。</template>
-              <template v-else>「{{ target.name }}」的设置、记忆、单聊、草稿和单聊执行记录将从工作台删除，无法恢复。频道历史仍可回看。</template>
-              工程文件和本机宿主会话文件保留。
+              <template v-else-if="target.kind === 'channel'">「{{ target.name }}」及其全部话题、草稿和工作台执行记录将永久删除。成员助手及其独立话题保留。</template>
+              <template v-else>「{{ target.name }}」的设置、记忆、话题、草稿和话题执行记录将从工作台删除，无法恢复。频道历史仍可回看。</template>
+              工程文件和本机宿主上下文文件保留。
             </DialogDescription>
           </div>
         </div>

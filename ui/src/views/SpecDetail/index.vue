@@ -41,7 +41,9 @@ import ResourceEditor from './components/ResourceEditor.vue'
 import ResourceList from './components/ResourceList.vue'
 import LifecyclePanel from './components/LifecyclePanel.vue'
 import ContentPanel from './components/ContentPanel.vue'
+import SpecClausesPanel from './components/SpecClausesPanel.vue'
 import DshSpecActions from './components/DshSpecActions.vue'
+import type { ClauseTargetLink, SpecClausesResponse } from '@/services/workbench-clauses'
 import DeliveryPanel from '@/views/Bots/components/DeliveryPanel.vue'
 import ResourceViewer from './components/ResourceViewer.vue'
 import PagedHistory from './components/PagedHistory.vue'
@@ -61,7 +63,11 @@ const { snapshot, submit, sourceState, loading: snapshotLoading, error: snapshot
 const detailHeading = useTemplateRef<InstanceType<typeof WorkbenchBreadcrumb>>('detail-heading')
 const detailRetry = useTemplateRef<InstanceType<typeof Button>>('detail-retry')
 const contentPanel = useTemplateRef<InstanceType<typeof ContentPanel>>('content-panel')
+const clausesPanel = useTemplateRef<InstanceType<typeof SpecClausesPanel>>('clauses-panel')
 const dshActions = useTemplateRef<InstanceType<typeof DshSpecActions>>('dsh-actions')
+const clausesData = shallowRef<SpecClausesResponse | null>(null)
+const knownFrIds = computed(() => clausesData.value?.frs.map(f => f.id) ?? [])
+const knownAcIds = computed(() => clausesData.value?.acs.map(a => a.id) ?? [])
 
 async function retryDetail(event: MouseEvent) {
   const specId = route.params.specId
@@ -81,6 +87,7 @@ const teamSummary = shallowRef<{ label: string; revision: number; passed: number
 const waitingForSharedGoal = shallowRef(false)
 const tabs = computed(() => [
   { id: 'overview', label: '规格' },
+  { id: 'clauses', label: '规则与验收' },
   { id: 'content', label: '待确认事项' },
   { id: 'lifecycle', label: '生命周期' },
   ...(progressPilot.value ? [{ id: 'analysis', label: '下一步与依据' }] : []),
@@ -158,6 +165,50 @@ const stageFocus = shallowRef<{ stage: Stage }>()
 const sourceSection = computed(() =>
   typeof route.query.section === 'string' ? route.query.section : ''
 )
+const sourceClause = computed(() =>
+  typeof route.query.locate === 'string' ? route.query.locate : ''
+)
+const sourceClauseSection = computed(() =>
+  typeof route.query.locateSection === 'string' ? route.query.locateSection : ''
+)
+function locateClauseInSource(clauseId: string, sectionHeading: string) {
+  setQuery({
+    tab: undefined,
+    locate: clauseId,
+    locateSection: sectionHeading || undefined,
+  })
+}
+function openClauseEvidence(link: ClauseTargetLink) {
+  if (link.kind === 'team') {
+    setQuery({
+      tab: 'lifecycle',
+      round: link.roundId || undefined,
+      item: link.itemId || undefined,
+    })
+  } else if (link.kind === 'archive') {
+    setQuery({
+      tab: 'lifecycle',
+      stage: link.stage || 'verification',
+    })
+  } else if (link.kind === 'bot') {
+    setQuery({
+      tab: 'delivery',
+      delivery: link.deliveryId || undefined,
+    })
+  }
+}
+function locateClauseFromQuestion(clauseIds: string[]) {
+  if (!clauseIds.length) return
+  const first = clauseIds[0]!
+  const isAc = first.startsWith('AC') || first.startsWith('AV-AC')
+  setQuery({
+    tab: 'clauses',
+    cView: isAc ? 'ac' : undefined,
+    cBucket: undefined,
+    cFilter: undefined,
+    clause: clauseIds.join(','),
+  })
+}
 const progress = computed(
   () => snapshot.value?.progress?.[spec.value?.record.id ?? ''] ?? spec.value?.progress
 )
@@ -364,6 +415,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
   const primary = nextSpecAction(current, available)
   return [
     ...(primary ? [primary] : []),
+    ...(tab.value === 'clauses' ? [{ id: 'refresh-clauses', label: '刷新条款', run: () => { void clausesPanel.value?.refresh() } }] : []),
     ...(available?.hasReceipts() ? [{ id: 'receipts', label: '执行回执', focusContent: true, run: () => available.readHistory() }] : []),
     ...(draft.value && (dirty.value || showEditor.value)
       ? [{ id: 'save-spec', label: savingSpec.value ? '正在保存…' : '保存修改', disabled: editBusy.value || !dirty.value, run: save }]
@@ -532,9 +584,27 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :supplied="adoptedDocument"
             :refresh-key="sourceRefreshKey"
             :fragment="sourceSection"
+            :clause="sourceClause"
+            :fallback-section="sourceClauseSection"
             :active="tab === 'overview'"
             @navigate="openResource"
             @position="setQuery({ section: $event })"
+            @clear-clause="setQuery({ locate: undefined, locateSection: undefined })"
+          />
+        </TabsContent>
+        <TabsContent value="clauses" as="section">
+          <SpecClausesPanel
+            v-if="tab === 'clauses'"
+            ref="clauses-panel"
+            :key="spec.record.id"
+            :spec-id="spec.record.id"
+            :include-inactive="!spec.record.active || project?.record.active === false"
+            :hide-refresh-button="pageActionsInToolbar"
+            @locate-source="locateClauseInSource"
+            @open-question="setQuery({ tab: 'content', questionId: $event })"
+            @open-evidence="openClauseEvidence"
+            @open-raw-source="setQuery({ tab: undefined })"
+            @loaded="clausesData = $event"
           />
         </TabsContent>
         <TabsContent value="content" as="section">
@@ -547,8 +617,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :project-root="project?.record.rootPath"
             :content="spec.content"
             :focus-materials="tab === 'content' && route.query.focus === 'materials'"
+            :known-fr-ids="knownFrIds"
+            :known-ac-ids="knownAcIds"
             :confirm-leave="allowLeave"
             @dirty="questionDirty = $event"
+            @locate-clause="locateClauseFromQuestion"
           />
         </TabsContent>
         <TabsContent value="lifecycle" as="section">

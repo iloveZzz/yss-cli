@@ -15,6 +15,30 @@ type MarkdownEnvironment = MarkdownOptions & {
   headings: Map<string, number>
   documentHeadingIds: Set<string>
   tableSection?: string
+  seenClauseIds?: Set<string>
+  inResultWriteback?: boolean
+  writebackDepth?: number
+  inAcceptanceSection?: boolean
+  acceptanceDepth?: number
+  inTableHead?: boolean
+}
+const MD_FR_ID_RE = /^(?:FR(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\d+)/
+const MD_AC_ID_RE = /^(?:AC(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\d+|AV-AC\d+)/
+const MD_COMBINED_RE = /^(FR(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\d+)\s*\/\s*(AC(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\d+|AV-AC\d+)/
+const MD_WRITEBACK_SECTION_RE = /(?:实测结果|实测回写|实测验证|实测记录|实测矩阵|闭环实测|补验[\s\S]*实测|验收结果回写|测试回写|运行实测|回写记录)/
+const MD_ACCEPTANCE_SECTION_RE = /(?:验收|acceptance|\bAC\b)/i
+function claimClauseId(env: MarkdownEnvironment, id: string): boolean {
+  if (!env.seenClauseIds) env.seenClauseIds = new Set()
+  if (env.seenClauseIds.has(id)) return false
+  env.seenClauseIds.add(id)
+  return true
+}
+function extractInlinePlain(token: { children?: Array<{ content?: string }> | null; content?: string } | undefined): string {
+  if (!token) return ''
+  if (Array.isArray(token.children) && token.children.length > 0) {
+    return token.children.map(c => c.content ?? '').join('').trim()
+  }
+  return (token.content ?? '').trim()
 }
 installAssistantCitationRules(markdown, env => (env as MarkdownEnvironment).assistantCitations)
 
@@ -98,6 +122,30 @@ markdown.renderer.rules.heading_open = (tokens, index, options, rawEnv, renderer
   const title = tokens[index + 1]?.children?.map(t => t.content).join('') ?? ''
   const id = headingId(title, env)
   tokens[index]?.attrSet('id', (env.headingPrefix ?? '') + id)
+  if (env.documentPreview) {
+    const depth = Number(tokens[index]?.tag.slice(1) ?? 2)
+    if (env.inResultWriteback && env.writebackDepth !== undefined && depth <= env.writebackDepth) {
+      env.inResultWriteback = false
+    }
+    if (MD_WRITEBACK_SECTION_RE.test(title)) {
+      env.inResultWriteback = true
+      env.writebackDepth = depth
+      env.inAcceptanceSection = false
+    } else {
+      if (env.inAcceptanceSection && env.acceptanceDepth !== undefined && depth <= env.acceptanceDepth) {
+        env.inAcceptanceSection = false
+      }
+      if (MD_ACCEPTANCE_SECTION_RE.test(title)) {
+        env.inAcceptanceSection = true
+        env.acceptanceDepth = depth
+      }
+      const cleanTitle = title.replace(/^[`*_]+/, '').trim()
+      const clauseMatch = MD_FR_ID_RE.exec(cleanTitle) ?? (env.inAcceptanceSection || depth >= 3 ? MD_AC_ID_RE.exec(cleanTitle) : null)
+      if (clauseMatch && claimClauseId(env, clauseMatch[0])) {
+        tokens[index]?.attrSet('data-clause-id', clauseMatch[0])
+      }
+    }
+  }
   return renderer.renderToken(tokens, index, options)
 }
 
@@ -163,6 +211,86 @@ markdown.renderer.rules.table_close = (tokens, index, options, env, renderer) =>
 markdown.renderer.rules.th_open = (tokens, index, options, rawEnv, renderer) => {
   const env = rawEnv as MarkdownEnvironment
   if (env.documentPreview || env.staticExternalLink) tokens[index]?.attrSet('scope', 'col')
+  return renderer.renderToken(tokens, index, options)
+}
+
+markdown.renderer.rules.thead_open = (tokens, index, options, rawEnv, renderer) => {
+  (rawEnv as MarkdownEnvironment).inTableHead = true
+  return renderer.renderToken(tokens, index, options)
+}
+
+markdown.renderer.rules.thead_close = (tokens, index, options, rawEnv, renderer) => {
+  (rawEnv as MarkdownEnvironment).inTableHead = false
+  return renderer.renderToken(tokens, index, options)
+}
+
+markdown.renderer.rules.tr_open = (tokens, index, options, rawEnv, renderer) => {
+  const env = rawEnv as MarkdownEnvironment
+  if (env.documentPreview && !env.inTableHead && !env.inResultWriteback) {
+    // Look ahead to the first td's inline token
+    let cellInline: string | undefined
+    for (let i = index + 1; i < Math.min(tokens.length, index + 8); i++) {
+      const t = tokens[i]
+      if (!t || t.type === 'tr_close' || t.type === 'td_close') break
+      if (t.type === 'inline') {
+        cellInline = extractInlinePlain(t).replace(/^[`*_]+/, '').trim()
+        break
+      }
+    }
+    if (cellInline) {
+      const combined = MD_COMBINED_RE.exec(cellInline)
+      if (combined) {
+        if (claimClauseId(env, combined[1]!)) tokens[index]?.attrSet('data-clause-id', combined[1]!)
+        if (claimClauseId(env, combined[2]!)) tokens[index]?.attrSet('data-clause-alt-id', combined[2]!)
+      } else {
+        const acMatch = MD_AC_ID_RE.exec(cellInline)
+        if (acMatch && claimClauseId(env, acMatch[0])) {
+          tokens[index]?.attrSet('data-clause-id', acMatch[0])
+        } else {
+          const frMatch = MD_FR_ID_RE.exec(cellInline)
+          if (frMatch && !env.inAcceptanceSection && claimClauseId(env, frMatch[0])) {
+            tokens[index]?.attrSet('data-clause-id', frMatch[0])
+          }
+        }
+      }
+    }
+  }
+  return renderer.renderToken(tokens, index, options)
+}
+
+markdown.renderer.rules.paragraph_open = (tokens, index, options, rawEnv, renderer) => {
+  const env = rawEnv as MarkdownEnvironment
+  if (env.documentPreview && !env.inResultWriteback && !env.inAcceptanceSection) {
+    const inline = tokens[index + 1]
+    if (inline?.type === 'inline' && inline.children?.[0]?.type === 'strong_open') {
+      const firstStrongText = inline.children[1]?.content?.trim() ?? ''
+      const frMatch = MD_FR_ID_RE.exec(firstStrongText)
+      if (frMatch && claimClauseId(env, frMatch[0])) {
+        tokens[index]?.attrSet('data-clause-id', frMatch[0])
+      }
+    }
+  }
+  return renderer.renderToken(tokens, index, options)
+}
+
+markdown.renderer.rules.list_item_open = (tokens, index, options, rawEnv, renderer) => {
+  const env = rawEnv as MarkdownEnvironment
+  if (env.documentPreview && env.inAcceptanceSection && !env.inResultWriteback) {
+    for (let i = index + 1; i < Math.min(tokens.length, index + 6); i++) {
+      const t = tokens[i]
+      if (!t || t.type === 'list_item_close') break
+      if (t.type === 'inline') {
+        const plain = extractInlinePlain(t)
+        if (!/^\[[ xX]\]\s/.test(plain)) {
+          const acMatch = MD_AC_ID_RE.exec(plain.replace(/^[`*_]+/, '').trim())
+          if (acMatch && claimClauseId(env, acMatch[0])) {
+            tokens[index]?.attrSet('data-clause-id', acMatch[0])
+          }
+        }
+        break
+      }
+    }
+  }
   return renderer.renderToken(tokens, index, options)
 }
 

@@ -45,7 +45,12 @@ impl Bundle {
             self.manifest.format_version,
             "yss.bundle",
         )?;
-        if self.manifest.profiles.len() != 3
+        let expected = if self.manifest.profiles.len() == Profile::ORIGINAL.len() {
+            &Profile::ORIGINAL[..]
+        } else {
+            &Profile::ALL[..]
+        };
+        if self.manifest.profiles.len() != expected.len()
             || !matches!(
                 self.manifest.source.state.as_str(),
                 "committed" | "working-tree"
@@ -64,7 +69,7 @@ impl Bundle {
             ));
         }
         let mut used = BTreeSet::new();
-        for profile in [Profile::Spec, Profile::Backend, Profile::Frontend] {
+        for &profile in expected {
             let bundle = self.profile(profile)?;
             let available = bundle.skills();
             for (name, retired) in &bundle.retired_skills {

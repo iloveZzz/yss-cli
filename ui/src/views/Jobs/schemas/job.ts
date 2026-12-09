@@ -64,12 +64,43 @@ export function activityRunning(row: JobActivity) {
 }
 
 const toolOperations: Readonly<Record<string, string>> = {
-  read: '读取文件', ls: '列出目录', grep: '搜索文件', write: '写入文件', edit: '编辑文件',
-  bash: '执行离线命令', command: '执行命令', compact: '压缩上下文', fetch: '读取外部资源',
-  delete: '删除文件', move: '移动文件'
+  read: '读取文件',
+  ls: '列出目录',
+  list_files: '列出文件',
+  grep: '搜索文件',
+  find: '查找文件',
+  glob: '查找文件',
+  write: '写入文件',
+  edit: '编辑文件',
+  bash: '执行离线命令',
+  command: '执行命令',
+  compact: '压缩上下文',
+  fetch: '读取外部资源',
+  delete: '删除文件',
+  move: '移动文件',
+  home_workspace: 'Home 工程与规格',
+  read_skill: '读取技能',
+  read_project_wiki: '读取项目 Wiki',
+  search_memory_and_history: '检索历史与记忆',
+  inspect_bot_setup: '盘点配置',
+  propose_bot_setup: '提交配置提案',
+  ask_bot_question: '询问用户',
+  ask_structured_input: '结构化收集卡',
+  update_plan: '更新计划',
+  run_verifier: '受控验证',
+  web_search: '联网搜索',
+  fetch_content: '抓取网页',
+  get_search_content: '读取搜索详情',
+  subagent: '委派子代理',
+  codemode: '代码沙箱',
+  tool_search: '检索扩展工具',
+  lsp: '语言服务',
+  mcp: 'MCP 工具'
 }
 export function toolOperationLabel(row: JobActivity) {
-  return toolOperations[row.operation ?? '']
+  const op = row.operation?.trim()
+  if (!op) return undefined
+  return toolOperations[op] ?? op
 }
 
 export function stepResult(row: JobActivity) {

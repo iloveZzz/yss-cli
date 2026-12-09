@@ -6,7 +6,7 @@ import type { ServerContext } from './context.js'
 const SECURITY_CSP = [
   "default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
   "font-src 'self' data:", "img-src 'self' data: blob:", "connect-src 'self'",
-  "worker-src 'self' blob:", "frame-src http://127.0.0.1:*", "frame-ancestors 'none'",
+  "worker-src 'self' blob:", "frame-src 'self' http://127.0.0.1:*", "frame-ancestors 'none'",
   "object-src 'none'", "base-uri 'none'", "form-action 'self'",
 ].join('; ')
 
@@ -18,6 +18,7 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/node-session',
   '/workbench/catalog',
   '/workbench/overview',
+  '/clauses',
   '/projects',
   '/changes',
   '/source-state',
@@ -49,13 +50,15 @@ const DSH_READONLY_EXACT_PATHS = new Set([
 
 const DSH_READONLY_PATTERNS = [
   /^\/team\/(specs|local)\/[A-Za-z0-9_.:-]+$/,
+  /^\/team\/specs\/[A-Za-z0-9_.:-]+\/clauses$/,
   /^\/team\/receipts\/[A-Za-z0-9_.:-]+\/[A-Za-z0-9_.:-]+$/,
-  /^\/specs\/[0-9a-f]{32}\/(detail|status|source|confirmations|recommend-status|lifecycle|lifecycle-issue|request)$/,
+  /^\/specs\/[0-9a-f]{32}\/(detail|status|source|clauses|confirmations|recommend-status|lifecycle|lifecycle-issue|request)$/,
   /^\/mandates\/[0-9a-f]{32}$/,
   /^\/l1-drafts\/[0-9a-f]{32}$/,
   /^\/coordinator-mandates\/[0-9a-f]{32}$/,
   /^\/bots\/cognitive-reviews\/[0-9a-f]{32}$/,
   /^\/bots\/[0-9a-f]{32}$/,
+  /^\/bots\/[0-9a-f]{32}\/canvases$/,
   /^\/bots\/setup\/proposals\/[0-9a-f]{32}$/,
   /^\/bots\/structured-inputs\/[0-9a-f]{32}$/,
   /^\/bots\/(assistants|channels)\/[A-Za-z0-9_.:-]+\/history(?:\/[0-9a-f]{32}\/preview)?$/,
@@ -169,6 +172,7 @@ export function apiAuthGateMiddleware(ctx: ServerContext): RequestHandler {
       return next(new WorkbenchError('FORBIDDEN', '此操作须从工作台的本地桌面或浏览器入口办理。', 403))
     }
     if (readOnly && isDshReadOnlyAllowed(request.path)) return next()
+    if (request.method === 'POST' && request.path === '/clauses/query') return next()
     // A pilot submission stores a personal analysis. It confers no business write or dispatch permission.
     if (request.method === 'POST' && /^\/progress-pilot\/(local|team)\/[A-Za-z0-9_.:-]+\/requests$/.test(request.path)) return next()
     return next(new WorkbenchError('FORBIDDEN', '这个 DSH 候选会话仅供查阅。', 403))
@@ -186,6 +190,7 @@ export function stalledWriteGateMiddleware(ctx: ServerContext): RequestHandler {
     if (readOnly) return next()
     if (ctx.health.snapshot().status !== 'stalled') return next()
     if (STALLED_ALLOWED_CONTROL_PATHS.has(request.path)) return next()
+    if (request.method === 'POST' && request.path === '/clauses/query') return next()
     if (isStalledEmergencyStop(request.method, request.path, request.body)) return next()
     return next(
       new WorkbenchError(

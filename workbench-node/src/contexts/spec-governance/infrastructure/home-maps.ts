@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
-import { lstatSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { lstatSync, readdirSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
 import { inside, missing, readLocal } from '../../../kernel/app-paths.js'
@@ -243,7 +243,7 @@ export function importHome(store: WorkbenchStore, input: unknown) {
   return store.saveExtension('homeImport', id, home)
 }
 
-async function verifyCheckout(row: HomeRow, directory: Directory) {
+async function verifyCheckout(row: HomeRow, directory: Directory, exactRoot = false) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
   async function git(...args: string[]) {
     try {
@@ -255,7 +255,7 @@ async function verifyCheckout(row: HomeRow, directory: Directory) {
     }
   }
   const expectedRemote = rowRemote(row)
-  const subpath = rowSubpath(row)
+  const subpath = rowSubpath(row) ?? (exactRoot ? '.' : undefined)
   const gitRoot = expectedRemote || subpath !== undefined
     ? absoluteDirectory(await git('rev-parse', '--show-toplevel')) : undefined
   if (expectedRemote && expectedRemote !== remoteKey(await git('remote', 'get-url', 'origin'))) {
@@ -377,5 +377,185 @@ export function assertHomeWriteAllowed(store: WorkbenchStore, projectId: string,
     if (home && homeType.parse(home).rows.some(row => row.readOnly && entries.some(entry => entry.entryId === row.id))) {
       throw issue('所选文件属于 Home 地图标记的只读参考工程。', undefined, 403, 'FORBIDDEN')
     }
+  }
+}
+
+
+export interface BotHomeMember {
+  key: string
+  description: string
+  readOnly: boolean
+  choices: { root: string, projectId?: string, disposition: string, active: boolean, updatedAt?: string }[]
+  fingerprint: string
+  reason?: string
+}
+
+export interface BotHomeMap {
+  id: string
+  name: string
+  root: string
+  sourcePath: string
+  members: BotHomeMember[]
+}
+
+function memberFingerprint(row: HomeRow) {
+  return sha256(JSON.stringify([row.id, rowRemote(row), rowSubpath(row), Boolean(row.readOnly)]))
+}
+
+function botMapRows(store: WorkbenchStore, root: Directory, sourcePath: string, home?: Home) {
+  const { source, sourceDigest } = readMap(store, root, sourcePath)
+  const parsed = parseTable(source)
+  const rows = parsed.warnings.length
+    ? home?.sourceDigest === sourceDigest && !home.requiresReview ? home.rows : null
+    : checkRows(parsed.rows, [...parsed.rows, ...(home?.rows ?? [])])
+  if (!rows) throw issue('仓库地图需要核对字段。', undefined, 409, 'CONFLICT')
+  return { name: mapTitle(source) ?? basename(root.path), rows }
+}
+
+async function candidateCheckout(row: HomeRow, raw: string) {
+  try {
+    const dir = checkoutDirectory(raw)
+    if (dir.path !== resolve(raw)) return null
+    await verifyCheckout(row, dir, true)
+    return dir.path
+  } catch {
+    return null
+  }
+}
+
+function* relativeLinks(text: string) {
+  for (const [, href] of text.matchAll(/\]\(([^\s()#?]+)(?:#[^)]*)?\)/g)) {
+    let path: string
+    try { path = decodeURIComponent(href) } catch { continue }
+    if (path.startsWith('../') && !/[:\\\p{Cc}]/u.test(path)) yield path
+  }
+}
+
+function linkedDirectories(text: string, root: string) {
+  const paths = new Set<string>()
+  for (const link of relativeLinks(text)) {
+    const parts = link.split('/')
+    while (parts[0] === '..') parts.shift()
+    const first = parts[0]
+    if (!first || first === '.' || parts.includes('..')) continue
+    const base = resolve(root, link.split('/').slice(0, -parts.length).join('/'))
+    const end = link.endsWith('/') ? parts.length - 1 : Math.max(1, parts.length - 1)
+    for (let index = 1; index <= end; index += 1) {
+      paths.add(resolve(base, ...parts.slice(0, index)))
+      if (paths.size === 32) return [...paths]
+    }
+  }
+  return [...paths]
+}
+
+function upstreamHomeRoots(root: string) {
+  const roots = new Set<string>()
+  for (const file of ['README.md', 'AGENTS.md']) {
+    let source: string
+    try {
+      source = readLocal(projectFile(root, file), 512 * 1024).toString('utf8')
+    } catch { continue }
+    for (const path of relativeLinks(source)) {
+      if (basename(path) !== 'REPOSITORIES.md' || path.endsWith('/')) continue
+      roots.add(resolve(root, dirname(path)))
+      if (roots.size === 32) return roots
+    }
+  }
+  return roots
+}
+
+async function gitWorktreePaths(path: string, row: HomeRow) {
+  try {
+    const { stdout } = await runGit('git', ['-C', path, 'worktree', 'list', '--porcelain', '-z'], {
+      env: { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
+        GIT_OPTIONAL_LOCKS: '0' },
+      timeout: 4000, maxBuffer: 32 * 1024,
+    })
+    const subpath = rowSubpath(row) ?? '.'
+    return stdout.split('\0').filter(line => line.startsWith('worktree '))
+      .slice(0, 32).map(line => resolve(line.slice(9), subpath))
+  } catch {
+    return []
+  }
+}
+
+export async function discoverBotHomeMaps(store: WorkbenchStore, anchor: string, pinned?: string, priorAnchor?: string): Promise<BotHomeMap[]> {
+  const root = checkoutDirectory(anchor).path
+  const imports = recordedHomes(store)
+  const candidates = new Map<string, { root: string, sourcePath: string, home?: Home }>()
+  const add = (rootPath: string, sourcePath = 'REPOSITORIES.md', home?: Home) => {
+    candidates.set(JSON.stringify([rootPath, sourcePath]), { root: rootPath, sourcePath, home })
+  }
+  const siblingRoots: string[] = []
+  try {
+    for (const entry of readdirSync(dirname(root), { withFileTypes: true })) {
+      if (entry.isDirectory() && !entry.name.startsWith('.')) siblingRoots.push(join(dirname(root), entry.name))
+      if (siblingRoots.length >= 160) break
+    }
+  } catch { /* The explicit root and recorded bindings remain usable. */ }
+  for (const path of new Set([root, ...upstreamHomeRoots(root), ...siblingRoots])) add(path)
+  for (const home of imports) add(home.root, home.sourcePath, home)
+  const projects = store.rows('projects')
+  const maps: BotHomeMap[] = []
+
+  for (const candidate of candidates.values()) {
+    const id = sha256(JSON.stringify([candidate.root, candidate.sourcePath])).slice(0, 32)
+    if (pinned && id !== pinned) continue
+    let map: ReturnType<typeof botMapRows>
+    let dir: Directory
+    try {
+      dir = checkoutDirectory(candidate.root)
+      if (dir.path !== candidate.root) continue
+      map = botMapRows(store, dir, candidate.sourcePath, candidate.home)
+    } catch { continue }
+    const rootRows = map.rows.filter(row => rowRemote(row))
+    if (root !== dir.path && !(await Promise.all(rootRows.map(row => candidateCheckout(row, root)))).some(Boolean)) continue
+    const binding = candidate.home
+      ? bindingRecord.safeParse(store.extensionById('homeBinding', candidate.home.id)).data
+      : undefined
+    const members = await Promise.all(rootRows.map(async row => {
+      const remote = rowRemote(row)!
+      const checkoutName = basename(remote)
+      const links = linkedDirectories(row.documents, dir.path)
+      const inProject = projects.filter(p => {
+        const path = String(p.rootPath)
+        return basename(path) === checkoutName || path === dir.path || links.includes(path)
+      }).map(p => String(p.rootPath))
+      const stored = binding?.bindings.find(entry => entry.entryId === row.id)?.rootPath
+      const likely = new Set([dir.path, root, ...(priorAnchor ? [priorAnchor] : []), ...links, ...inProject,
+        resolve(dirname(dir.path), checkoutName, rowSubpath(row) ?? '.')])
+      const saved = stored ? await candidateCheckout(row, stored) : null
+      if (saved) likely.add(saved)
+      const verified = (await Promise.all([...likely].map(path => candidateCheckout(row, path)))).filter(Boolean) as string[]
+      const otherTrees = saved ? [] : (await Promise.all(verified.map(path => gitWorktreePaths(path, row)))).flat()
+      const verifiedRoots = saved ? [saved] : [...new Set([...verified, ...(await Promise.all(
+        [...new Set(otherTrees)].filter(path => !verified.includes(path)).map(path => candidateCheckout(row, path)),
+      )).filter(Boolean) as string[]])]
+      return {
+        key: row.id,
+        description: row.responsibility,
+        readOnly: row.readOnly === true,
+        fingerprint: memberFingerprint(row),
+        choices: verifiedRoots.map(path => {
+          const project = projects.find(item => item.rootPath === path)
+          return { root: path, ...(project ? { projectId: String(project.id) } : {}),
+            disposition: String(project?.disposition ?? 'registered'), active: project?.active === true,
+            ...(typeof project?.updatedAt === 'string' ? { updatedAt: project.updatedAt } : {}) }
+        }),
+        ...(!verifiedRoots.length ? { reason: '未找到身份匹配的本机检出。' } : {}),
+      }
+    }))
+    if (!members.some(member => member.choices.some(choice => choice.root === dir.path))) continue
+    maps.push({ id, name: map.name, root: dir.path, sourcePath: candidate.sourcePath, members })
+  }
+  return maps
+}
+
+export async function verifyBotHomeMember(store: WorkbenchStore, map: BotHomeMap, member: BotHomeMember, root: string) {
+  const existing = recordedHomes(store).find(home => home.root === map.root && home.sourcePath === map.sourcePath)
+  const { rows } = botMapRows(store, checkoutDirectory(map.root), map.sourcePath, existing)
+  const row = rows.find(item => item.id === member.key)
+  if (!row || memberFingerprint(row) !== member.fingerprint || !await candidateCheckout(row, root)) {
+    throw issue('Home 成员或检出身份已变化，请重新核对。', member.key, 409, 'CONCURRENT_CHANGE')
   }
 }

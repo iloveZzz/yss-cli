@@ -49,12 +49,24 @@ function loadGrammar(language: CodeLanguage) {
 </script>
 
 <script setup lang="ts">
-import { Check, Code, Copy, Workflow } from '@lucide/vue'
-import { computed, onBeforeUnmount, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import { Check, Code, Copy, Maximize2, Workflow } from '@lucide/vue'
+import { computed, inject, onBeforeUnmount, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { renderMermaid } from '@/lib/renderMermaid'
+import { assistantVisualHostKey } from '../schemas/assistant-visual-host'
 
 const props = defineProps<{ code: string; language?: string; diagram?: boolean }>()
+const visualHost = inject(assistantVisualHostKey, null)
+
+function inspectMermaid(event: MouseEvent) {
+  if (!visualHost || !svg.value) return
+  visualHost.openDiagram({
+    kind: 'mermaid',
+    code: props.code,
+    title: 'Mermaid 图解',
+    triggerEl: event.currentTarget instanceof HTMLElement ? event.currentTarget : null,
+  })
+}
 const syntax = computed(() => {
   const name = props.language?.toLowerCase() ?? ''
   return Object.hasOwn(grammars, name) ? name as CodeLanguage : aliases.get(name)
@@ -158,6 +170,17 @@ watch(
       </div>
       <div class="code-actions">
         <Button
+          v-if="svg && visualHost"
+          type="button"
+          size="sm"
+          variant="ghost"
+          aria-label="放大查看 Mermaid 图解"
+          @click="inspectMermaid"
+        >
+          <Maximize2 aria-hidden="true" />
+          放大查看
+        </Button>
+        <Button
           v-if="svg"
           type="button"
           size="sm"
@@ -188,7 +211,7 @@ watch(
     <span class="sr-only" role="status">{{
       copyStatus === 'copied' ? '已复制源码' : copyStatus === 'failed' ? '复制失败，请选中源码文本后手动复制。' : ''
     }}</span>
-    <p v-if="diagramFailed" class="code-notice" role="alert">图表无法预览，已显示源码。</p>
+    <p v-if="diagramFailed" class="code-notice" role="alert">Mermaid 图解语法解析失败或包含受限外部资源，已安全拦截并保留源码查看。</p>
     <p v-else-if="diagram && !svg" class="code-notice" role="status">正在生成图表…</p>
     <!-- The shared strict Mermaid renderer sanitizes SVG and strips embedded media and navigation. -->
     <div v-if="svg" v-show="!sourceVisible" :id="diagramId" class="diagram-viewport" role="region"

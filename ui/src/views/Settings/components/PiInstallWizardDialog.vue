@@ -62,7 +62,7 @@ const offlineTarballInput = shallowRef('')
 const step1Error = shallowRef('')
 
 // Step 2 state
-const selectedPresetId = shallowRef<PiPresetId>('standard')
+const selectedPresetId = shallowRef<PiPresetId>('code-engineering')
 const customSelection = ref<string[]>([])
 const customSelectionTouched = shallowRef(false)
 const lspExclusionHint = shallowRef('')
@@ -361,9 +361,9 @@ async function initializeWizard() {
     activeJob.value = null
     step.value = 1
     sourceChoice.value = ov.installations.external?.compatible ? 'reuse_external' : 'managed'
-    selectedPresetId.value = 'standard'
-    const std = cat.presets.find((p) => p.id === 'standard')
-    customSelection.value = [...(std?.extensions ?? [])]
+    const defaultPreset = cat.presets.find((p) => p.recommended) ?? cat.presets.find((p) => p.id === 'code-engineering')
+    selectedPresetId.value = defaultPreset?.id ?? 'code-engineering'
+    customSelection.value = [...(defaultPreset?.extensions ?? [])]
     customSelectionTouched.value = false
     lspExclusionHint.value = ''
   } catch (cause) {

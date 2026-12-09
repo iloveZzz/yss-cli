@@ -234,7 +234,7 @@ watch(requestedRound, value => {
   void refresh(true)
 })
 watch([round, () => route.query.item], async ([value, item]) => {
-  if (!props.sharedId || !value || typeof item !== 'string' || !value.progress.items.some(entry => entry.id === item)) return
+  if (!value || typeof item !== 'string' || !value.progress.items.some(entry => entry.id === item)) return
   const key = value.id + ':' + item
   if (key === focusedItem) return
   await nextTick()
@@ -242,7 +242,7 @@ watch([round, () => route.query.item], async ([value, item]) => {
   const target = document.getElementById('team-acceptance-' + item)
   if (!target) return
   focusedItem = key
-  target.scrollIntoView({ block: 'center' })
+  target.scrollIntoView({ block: 'center', behavior: 'smooth' })
   target.focus({ preventScroll: true })
 })
 

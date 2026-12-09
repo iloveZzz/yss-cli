@@ -44,7 +44,7 @@ import type { SessionInfo } from '../../protocol.js'
 import type { CapabilityPolicy } from '../../runtime/capability-policy.js'
 import type { DomainEventBus } from '../../runtime/event-bus.js'
 import type { ScopedVerifierService } from '../../contexts/execution-sandbox/index.js'
-import type { SpecReadModel } from '../../contexts/spec-governance/index.js'
+import type { SpecClausesService, SpecReadModel } from '../../contexts/spec-governance/index.js'
 import type { WorkbenchRepositories } from '../../storage/repositories/index.js'
 import type { UnifiedQueueService } from '../../contexts/delivery-autonomy/index.js'
 import type { WorkbenchWiki } from '../../contexts/spec-governance/index.js'
@@ -87,6 +87,7 @@ export interface ServerContext {
   readonly piManager: PiRuntimeManager
   readonly workbench: Workbench
   readonly specReads: SpecReadModel
+  readonly specClauses: SpecClausesService
   readonly wiki: WorkbenchWiki
   readonly forgeReads: ForgeReads
   readonly drafts: LocalDrafts

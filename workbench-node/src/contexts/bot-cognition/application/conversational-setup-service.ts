@@ -1,3 +1,4 @@
+import { botProfiles } from '../../../protocol/contracts/bot-profiles.js'
 import { botPermissionLabels, botPermissions } from '../../../protocol/contracts/bot-access.js'
 import { existsSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
@@ -117,6 +118,7 @@ const FORBIDDEN_OP_KINDS = new Set([
 ])
 
 const PROFILE_METADATA = [
+  ...(['test', 'deploy'] as const).map(id => ({ id, ...botProfiles[id], defaultRule: PROFILE_INSTRUCTIONS[id] })),
   { id: 'spec', label: 'Spec', description: '负责梳理业务规格、待决定的问题和可验证的验收条件', defaultRule: PROFILE_INSTRUCTIONS.spec },
   { id: 'frontend', label: 'Frontend', description: '负责页面、组件、交互、可访问性与前端工程证据', defaultRule: PROFILE_INSTRUCTIONS.frontend },
   { id: 'backend', label: 'Backend', description: '负责领域行为、应用服务、接口与数据边界', defaultRule: PROFILE_INSTRUCTIONS.backend },
@@ -1092,7 +1094,7 @@ export class BotConversationalSetupService {
         const aid = newId()
         const fid = resolveFolderId(op.folderId, op.folderName) ?? null
         const rt = op.runtime ?? { host: 'pi', model: null }
-        const conv = freshConversation(aid, '新会话', rt)
+        const conv = freshConversation(aid, '新话题', rt)
         const convId = String(conv.id)
         if (op.suggestedPrompts && op.suggestedPrompts.length > 0) {
           conv.suggestedPrompts = op.suggestedPrompts
@@ -1273,7 +1275,7 @@ export class BotConversationalSetupService {
           const resolvedId = createdAssistantIdsByName.get(key.toLowerCase()) ?? key
           if (memberIds.includes(resolvedId)) memberDuties[resolvedId] = duty
         }
-        const conv = freshConversation(cid, '对话 1', null)
+        const conv = freshConversation(cid, '话题 1', null)
         const convId = String(conv.id)
         records.push({ kind: BOT_CONVERSATION_KIND, id: convId, payload: conv })
         catalog.channels.push({

@@ -29,6 +29,8 @@ const props = withDefaults(defineProps<{
   sourcePath: string
   documentPath?: string
   fragment?: string
+  clause?: string
+  fallbackSection?: string
   embedded?: boolean
   runId?: string
   jobId?: string
@@ -45,11 +47,14 @@ const emit = defineEmits<{
   navigate: [path: string, fragment: string]
   position: [fragment: string]
   follow: [href: string]
+  clearClause: []
 }>()
 const { snapshot, sourceVersions } = useWorkbench()
 const source = shallowRef<SourceDocument>()
 const error = shallowRef('')
 const linkError = shallowRef('')
+const clauseNotice = shallowRef<{ id: string; fallback?: boolean } | null>(null)
+const highlightedClauseEl = shallowRef<HTMLElement | null>(null)
 const loading = shallowRef(false)
 const retry = shallowRef(0)
 const mode = shallowRef<'preview' | 'source'>('preview')
@@ -263,7 +268,81 @@ async function jumpToHeading(fragment: string) {
   }
   if (await scrollFragment(fragment, { animate: true })) emit('position', fragment)
 }
-defineExpose({ jumpToHeading })
+function clearClauseHighlight() {
+  if (highlightedClauseEl.value) {
+    highlightedClauseEl.value.classList.remove('clause-focus-highlight')
+    highlightedClauseEl.value = null
+  }
+  clauseNotice.value = null
+}
+function dismissClauseBanner() {
+  clearClauseHighlight()
+  emit('clearClause')
+}
+async function scrollClause(clauseId?: string, { signal, animate = true }: {
+  signal?: AbortSignal
+  animate?: boolean
+} = {}) {
+  clearClauseHighlight()
+  const key = documentKey.value
+  const canScroll = () => !signal?.aborted && props.active && documentKey.value === key
+  if (!clauseId || !canScroll()) return false
+  if (mode.value === 'source') {
+    mode.value = 'preview'
+    await nextTick()
+  }
+  await nextTick()
+  if (!canScroll() || !article.value?.getClientRects().length) return false
+  const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+    ? CSS.escape(clauseId)
+    : clauseId.replace(/["\\]/g, '\\$&')
+  const target = article.value.querySelector<HTMLElement>(
+    `[data-clause-id="${escaped}"], [data-clause-alt-id="${escaped}"]`,
+  )
+  if (!target) {
+    // Graceful fallback to nearest section heading when external edit removed the clause node (FR-07 #1 / AC-10)
+    const fallbackTitle = props.fallbackSection?.trim().toLowerCase()
+    const fallbackHeading = fallbackTitle
+      ? headings.value.find(h => h.title.trim().toLowerCase() === fallbackTitle || h.title.trim().toLowerCase().includes(fallbackTitle))
+      : headings.value[0]
+    if (fallbackHeading) {
+      await scrollFragment(fallbackHeading.id, { signal, animate })
+    }
+    clauseNotice.value = { id: clauseId, fallback: true }
+    return false
+  }
+  // Ensure horizontal scroll inside wide tables brings sticky first-column identifier into full view
+  const tableScroll = target.closest<HTMLElement>('.document-table-scroll')
+  if (tableScroll) {
+    tableScroll.scrollLeft = 0
+  }
+  // If inside sticky thead table, add extra top clearance so the row isn't hidden under sticky header
+  const stickyHeaderHeight = tableScroll?.querySelector<HTMLElement>('thead')?.getBoundingClientRect().height ?? 0
+  cancelHeadingJump()
+  if (animate && preferredMotion.value === 'no-preference') {
+    const jump = new AbortController()
+    headingJump = jump
+    await smoothlyRevealHeading(target, jump.signal)
+    if (headingJump === jump) headingJump = undefined
+  } else {
+    revealInReader(target, 'center')
+  }
+  if (stickyHeaderHeight > 0 && tableScroll) {
+    const rowTop = target.getBoundingClientRect().top
+    const scrollTop = tableScroll.getBoundingClientRect().top + stickyHeaderHeight + 8
+    if (rowTop < scrollTop) {
+      tableScroll.scrollTop = Math.max(0, tableScroll.scrollTop - (scrollTop - rowTop))
+    }
+  }
+  target.classList.add('clause-focus-highlight')
+  highlightedClauseEl.value = target
+  target.tabIndex = -1
+  target.focus({ preventScroll: true })
+  reveal(target)
+  clauseNotice.value = { id: clauseId, fallback: false }
+  return true
+}
+defineExpose({ jumpToHeading, jumpToClause: (clauseId: string) => scrollClause(clauseId, { animate: true }) })
 watch(
   [readVersion, () => props.active],
   async ([version, active], _previous, cleanup) => {
@@ -302,8 +381,11 @@ watch(
         displayedDocument = document
         displayedVersion = version
         source.value = next
-        if (changedDocument || props.fragment !== currentHeading.value)
+        if (props.clause) {
+          await scrollClause(props.clause, { signal: controller.signal, animate: false })
+        } else if (changedDocument || props.fragment !== currentHeading.value) {
           await scrollFragment(props.fragment, { signal: controller.signal })
+        }
       }
     } catch (e) {
       if (!controller.signal.aborted) error.value = errorMessage(e)
@@ -315,8 +397,18 @@ watch(
 )
 watch([() => props.fragment, () => props.active, mode], ([fragment]) => {
   if (!fragment) linkError.value = ''
-  if (source.value && !loading.value && fragment !== currentHeading.value) void scrollFragment(fragment)
+  if (!props.clause && source.value && !loading.value && fragment !== currentHeading.value) void scrollFragment(fragment)
 })
+watch([() => props.clause, () => props.active], ([clause, active]) => {
+  if (!clause) {
+    clearClauseHighlight()
+    return
+  }
+  if (active && source.value && !loading.value) {
+    void scrollClause(clause, { animate: true })
+  }
+})
+onBeforeUnmount(() => clearClauseHighlight())
 function retrySource(event: MouseEvent) {
   (event.currentTarget as HTMLElement).closest<HTMLElement>('.preview')?.focus({ preventScroll: true })
   retry.value++
@@ -386,6 +478,25 @@ function followLink(event: MouseEvent) {
     <div v-if="linkError" ref="linkNotice" class="notice warning" role="alert" tabindex="-1">
       <p>{{ linkError }}</p>
       <slot name="link-recovery" />
+    </div>
+    <div
+      v-if="clauseNotice"
+      class="clause-locate-banner"
+      :class="{ 'is-fallback': clauseNotice.fallback }"
+      role="status"
+    >
+      <span>
+        <template v-if="clauseNotice.fallback">
+          原条款 <strong>{{ clauseNotice.id }}</strong> 位置已变化，已定位至邻近章节并建议刷新。
+        </template>
+        <template v-else>
+          已定位条款 <strong>{{ clauseNotice.id }}</strong>（非纯色轮廓高亮）
+        </template>
+      </span>
+      <div class="clause-locate-actions">
+        <Button v-if="clauseNotice.fallback" type="button" variant="outline" size="sm" @click="retry++">刷新正文</Button>
+        <Button type="button" variant="ghost" size="sm" @click="dismissClauseBanner">关闭提示</Button>
+      </div>
     </div>
     <LoadingRegion :loading="loading && !source" variant="text" :rows="5" label="正在读取正文…" class="source-read">
       <div v-if="source && mode === 'preview'" class="reader-layout" :class="{ 'with-outline': showOutline && headings.length > 1 }">
@@ -544,6 +655,50 @@ function followLink(event: MouseEvent) {
 .document-markdown :deep(:is(h1,h2,h3,h4,h5,h6)[tabindex="-1"]:focus) {
   outline: 2px solid var(--yss-color-primary-control);
   outline-offset: 2px;
+}
+.document-markdown :deep(.clause-focus-highlight) {
+  outline: 2px solid var(--yss-color-primary-control);
+  outline-offset: 3px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--yss-colors-primary-bg) 85%, transparent);
+  scroll-margin-block-start: 72px;
+}
+.document-markdown :deep(tr.clause-focus-highlight td) {
+  background: color-mix(in srgb, var(--yss-colors-primary-bg) 92%, transparent) !important;
+  box-shadow: inset 0 2px 0 var(--yss-color-primary-control), inset 0 -2px 0 var(--yss-color-primary-control);
+}
+.document-markdown :deep(tr.clause-focus-highlight td:first-child) {
+  box-shadow:
+    inset 4px 0 0 var(--yss-color-primary-control),
+    inset 0 2px 0 var(--yss-color-primary-control),
+    inset 0 -2px 0 var(--yss-color-primary-control);
+}
+.clause-locate-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-block-end: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--yss-color-primary-control);
+  border-radius: 8px;
+  background: var(--yss-colors-primary-bg);
+  font-size: 13px;
+}
+.clause-locate-banner.is-fallback {
+  border-color: var(--yss-colors-warning-border, #d99b26);
+  background: var(--yss-colors-warning-bg, #fff9ec);
+}
+.clause-locate-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+@media (forced-colors: active) {
+  .document-markdown :deep(.clause-focus-highlight) {
+    outline: 3px solid Highlight;
+  }
 }
 .document-markdown :deep(.document-table-scroll:focus-visible) {
   outline-offset: 2px;

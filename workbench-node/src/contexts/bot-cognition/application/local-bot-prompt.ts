@@ -15,12 +15,7 @@ export const PREVIEW_BYTES = 16 * 1024
 export const BOT_SETUP_PROPOSAL_KIND = 'botSetupProposal'
 export const BOT_SETUP_RECEIPT_KIND = 'botSetupReceipt'
 
-export const PROFILE_INSTRUCTIONS: Record<string, string> = {
-  spec: '负责需求澄清、业务规格编制、验收边界设计与原型核对；只依据真实代码、文档和接口，不虚构未确认细节。',
-  frontend: '负责前端页面结构、交互逻辑、状态流与可访问性实现及核对；优先复用现有组件与设计规范。',
-  backend: '负责后端接口、领域建模、持久化映射、并发保护与验证核对；遵循既有工程约定。',
-  custom: '',
-}
+export { PROFILE_INSTRUCTIONS } from '../../../protocol/contracts/bot-profiles.js'
 
 export const sendSchema = z.object({
   requestId: identifier,
@@ -30,6 +25,7 @@ export const sendSchema = z.object({
   draftVersion: z.int().nonnegative(),
   grantId: identifier.nullable(),
   composerReferences: composerReferences.optional(),
+  homeId: identifier.optional(),
 }).strict()
 
 export const inputSchema = z.object({
@@ -49,13 +45,25 @@ export interface FileDiffRecord {
 
 export interface TraceStep {
   id: string
-  kind: 'model' | 'tool' | 'wait' | 'request'
+  kind: 'model' | 'reasoning' | 'tool' | 'wait'
   title: string
   start: number
   end: number | null
-  outcome: 'completed' | 'failed' | 'stopped' | 'unknown' | null
+  outcome: 'completed' | 'failed' | 'denied' | 'stopped' | 'unknown' | null
   error: string | null
+  errorDetail?: string | null
+  errorCode?: string | null
+  exitCode?: number | null
+  masked?: boolean
+  truncated?: boolean
   questionId: string | null
+  source?: 'workbench' | 'builtin' | 'extension' | null
+  operation?: string | null
+  target?: string | null
+  detail?: string | null
+  waitType?: 'question' | 'structuredInput' | 'writeApproval' | null
+  waitResolution?: 'pending' | 'answered' | 'approved' | 'denied' | 'invalidated' | 'stopped' | 'closed' | null
+  charCount?: number | null
 }
 
 export function asObject(value: unknown): ModelRow {
@@ -115,7 +123,10 @@ export function failureLabel(code: unknown): string {
 }
 
 export function toolTitle(operation: unknown): string {
-  switch (typeof operation === 'string' ? operation : '') {
+  const op = typeof operation === 'string' ? operation.trim() : ''
+  switch (op) {
+    case 'home_workspace':
+      return '操作 Home 工程与规格'
     case 'read':
       return '读取工程文件'
     case 'write':
@@ -127,6 +138,12 @@ export function toolTitle(operation: unknown): string {
       return '列出工程文件'
     case 'grep':
       return '搜索工程文件'
+    case 'find':
+    case 'glob':
+      return '查找工程文件'
+    case 'bash':
+    case 'command':
+      return '执行命令'
     case 'update_plan':
       return '更新执行计划'
     case 'ask_bot_question':
@@ -145,8 +162,25 @@ export function toolTitle(operation: unknown): string {
       return '读取项目 Wiki'
     case 'read_skill':
       return '按需读取技能'
+    case 'web_search':
+      return '联网搜索'
+    case 'fetch_content':
+    case 'fetch':
+      return '抓取网页内容'
+    case 'get_search_content':
+      return '读取搜索详情'
+    case 'subagent':
+      return '委派子代理'
+    case 'codemode':
+      return '执行代码沙箱'
+    case 'tool_search':
+      return '检索扩展工具'
+    case 'lsp':
+      return '语言服务查询'
+    case 'mcp':
+      return '调用 MCP 工具'
     default:
-      return '工具调用'
+      return op || '工具调用'
   }
 }
 
@@ -192,6 +226,7 @@ export function composeBotPrompt(params: {
   resumedTurn?: boolean
   checkout: ModelRow | null
   edit: boolean
+  homeWorkspace?: boolean
   accessMode?: BotPermission
   folderScope: BotFolderScope | null
   referenceText: string | null
@@ -201,7 +236,9 @@ export function composeBotPrompt(params: {
   const mode = params.accessMode === 'requestEdit'
     ? '本轮访问权限为「先询问」。通过受控工具读取允许的文件，首个合法 write 或 edit 调用由工作台暂停并请求操作人确认。'
     : params.accessMode === 'fullAccess'
-      ? '本轮访问权限为「完全访问」，在有效工作区范围内通过受控工具直接读写。'
+      ? (params.homeWorkspace
+          ? '本轮访问权限为「完全访问」，可直接通过 home_workspace（先 select 再 edit / write）在有效工作区范围内读写工程文件。'
+          : '本轮访问权限为「完全访问」，在有效工作区范围内通过受控工具直接读写。')
       : params.accessMode === 'readOnly' ? '本轮为只读，只使用允许的读取工具。' : ''
   const prompt = compileMemoryContext(params).prompt
   return mode && params.resumedTurn ? mode + '\n\n' + prompt : prompt

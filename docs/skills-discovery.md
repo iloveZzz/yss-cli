@@ -1,6 +1,8 @@
 # 技能选择与所有权
 
-`spec`、`backend` 与 `frontend` 各自从 Bundle 读取安装范围、默认技能、依赖与资源。`3.2.0` 源码新增 `frontend` Profile，此前的 `3.1.4` 构建不支持；正式产物以 GitHub Release 为准。`project` 安装技能及必要项目文档；`skills` 安装技能、宿主入口和必要引用资源。两者都是项目目录内的受管安装，不是全局技能安装。
+本地候选 Bundle 包含 `spec`、`backend`、`frontend`、`test`、`deploy`、`maintain`。每个工程选择一个 Profile。`project` 安装技能及项目资料，`skills` 安装技能、宿主入口和必要引用资源。已发行版本的安装能力以实际帮助和内嵌 Bundle 为准。
+
+Test、Deploy、Maintain 工程各默认安装本职方法、`yss-help` 和 `setup-yss-harness`。六类工程都可按需补装 `yss-integration-testing`、`yss-application-deploy` 或 `yss-service-maintenance`。工作台的测试助手和部署助手可从已允许的来源读取工程安装的同一份方法。工程和角色的实际操作权限由目标环境与任务授权决定。
 
 ```text
 yss skills list --root /absolute/project --json

@@ -31,7 +31,7 @@ const occupancy = computed(() => {
   }
 })
 const warning = computed(() => {
-  if (usage.value?.warningLevel === 'warn90') return '接近上下文上限，建议生成交接摘要并开启新会话。'
+  if (usage.value?.warningLevel === 'warn90') return '接近上下文上限，建议生成交接摘要并开启新话题。'
   if (usage.value?.warningLevel === 'warn75') return '上下文较长，可按需整理交接。'
   return ''
 })
@@ -72,7 +72,7 @@ const label = computed(() => occupancy.value ? `上下文 ${occupancy.value.perc
       <div v-if="source || canHandoff" class="bot-context-handoff">
         <div v-if="source" class="bot-context-source">
           <span>交接来源</span>
-          <p v-if="source.sourceDeleted">{{ source.tombstoneLabel || '原交接会话已删除' }}</p>
+          <p v-if="source.sourceDeleted">{{ source.tombstoneLabel || '原交接话题已删除' }}</p>
           <Button v-else type="button" variant="link" size="sm" class="h-auto max-w-full px-0"
             @click="open = false; emit('chooseConversation', source.conversationId)">
             <span class="truncate" :title="source.title">{{ source.title }}</span>

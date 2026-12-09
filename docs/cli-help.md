@@ -71,7 +71,7 @@ Issue tracker 位于消费工程 `.template-spec/agents/issue-tracker.md`，与 
 | 参数 | 说明 |
 | --- | --- |
 | `--root <目录>` | `init`、`attach` 必填；`sync`、`skills` 和 `doctor` 默认当前目录 `.`。`recover` 也默认 `.` |
-| `--profile spec\|backend\|frontend` | `init`、`attach` 必填；`sync`、`skills list`、`skills ensure` 和项目 `doctor` 可选，指定时须与已安装类型一致，不能用于切换类型 |
+| `--profile` | 本地候选支持 `spec`、`backend`、`frontend`、`test`、`deploy`、`maintain`。`init`、`attach` 须选择类型。对已安装工程指定此参数时须与收据一致。 |
 | `--installation project\|skills` | `init`、`attach` 新安装默认 `project`；`sync` 默认沿用原范围，显式指定时切换范围 |
 | `--project-name <名称>` | `init`、`attach`、`sync` 的模板变量；新安装默认使用目标目录名 |
 | `--business-domain <领域>` | 同上，模板中的业务领域；新安装默认 `待补充` |
@@ -215,7 +215,7 @@ CLI `3.3.0` 新增 `yss scaffold frontend --project-name my-frontend --output-di
 从 3.25.0 起，本机工作台使用随包 Node.js。已有 Rust 工作台先停服，再以 `yss workbench --data-dir <原数据目录> adopt --backup-dir <新备份目录>` 接管 SQLite 数据。
 
 **Node.js 3.25.x 现役 CLI 能力边界**：
-- **现役只读查询**：`instances`（查看本机全部存活工作台实例，不冷启动）、`snapshot`、`project-list`、`query --entity spec`（均支持可选 `--root <工程目录>`；`query` 支持 `--progress-basis effective|personal`）、`spec-status`、`spec-source`、`spec-checkout`、`spec-runs`、`lifecycle`、`lifecycle-status`、`recommend-status`、`request`、`lifecycle-issue`（纯只读），以及无需 Node 工作台的纯离线 `local-scan`。
+- **现役只读查询**：`instances`（查看本机全部存活工作台实例，不冷启动）、`snapshot`、`project-list`、`query --entity spec`、`clauses`（与界面共享同一 FR/AC 解析与 9 互斥状态桶统计口径，支持 `--source` / `--spec-id` / `--team-spec-id` 单 Spec 查询及按 `--root` 跨 Spec 汇总查询）、`spec-status`、`spec-source`、`spec-checkout`、`spec-runs`、`lifecycle`、`lifecycle-status`、`recommend-status`、`request`、`lifecycle-issue`（纯只读），以及无需 Node 工作台的纯离线 `local-scan`。
 - **现役单机与账本写入**：`register`（支持 `--refresh-only` 仅刷新已登记启用项，不新建重复条目）、`spec-advance`（推进单机个人 8 阶段记录与 `stage`/`status`/`nextAction`/`blocker`）、`confirm-content`（仅限用户明确确认后，支持 `--expected-revision`）、`respond`（仅限用户真实答复/延期后，支持 `--request-id` 与 `--expected-revision`）、`ledger-export`、`ledger-retry`、`spec-edit`、`spec-edit-resolve`、`spec-review`。
 - **单 Spec 自然路径寻址（`--source` / `--root`）**：上述全部 17 项现役单 Spec 读写命令均支持 `--source <主Spec相对路径>`（配合可选 `--root <工程目录>`）与原有 `--spec-id <SpecID>`（`lifecycle` 为 `--spec <SpecID>`）二选一互斥；同时传入或均未传入返回 `ARGUMENT`（退出码 `2`）。未登记路径返回 `NOT_FOUND`（退出码 `1`，绝不自动新建重复 Spec），停用记录返回 `CONFLICT`，包含 `..`/`.git`/符号链接返回 `UNSAFE_PATH`；主 Spec 文件已删除时仍可通过 `--source` 查询 `spec-status` 获得 `sourceHealth: missing` 诊断。
 - **数据目录解析优先级与活跃实例自动发现**：CLI 依次按「① 显式 `--data-dir` > ② 环境变量 `YSS_WORKBENCH_DATA_DIR` > ③ 本机已核验的活跃运行中工作台实例（按 `--root`/当前仓、按 `--spec-id`、或仓库外唯一在线只读实例）> ④ 默认工作台数据目录」定位目标实例。命中多个候选或新仓执行新建 `register` 时存在非默认运行中实例，统一阻断并返回 `AMBIGUOUS_WORKBENCH`（退出码 `1`，附结构化 `details.candidates` 列表），绝不静默串库。全部依赖数据目录的 CLI 命令均在 stdout JSON 中回显 `dataDir`（及 `databaseId`）；非默认实例自动命中的人类提示仅输出到 stderr，不污染 stdout JSON。
@@ -234,6 +234,8 @@ yss workbench query --entity spec --content-status ready --reminder ready --json
 yss workbench query --entity spec --needs-reconfirmation --json
 yss workbench query --entity spec --progress-basis effective --attention needsReview --json
 yss workbench spec-status --source docs/spec/topic/topic-spec.md --json
+yss workbench clauses --source docs/spec/topic/topic-spec.md --root . --json
+yss workbench --if-running clauses --root . --dimension ac --bucket failedOrReturned --json
 yss workbench lifecycle --spec <SpecID> --json
 yss workbench local-scan --root /absolute/project --json
 ```

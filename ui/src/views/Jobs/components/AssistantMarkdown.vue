@@ -7,9 +7,12 @@ import { citationToken } from '../../SpecDetail/schemas/assistant-citation-markd
 import { assistantMarkdownScope, citationNumber, type AssistantFenceNode } from '../schemas/assistant-markdown'
 import AssistantCodeBlock from './AssistantCodeBlock.vue'
 import AssistantChart from './AssistantChart.vue'
+import AssistantCanvasCard from './AssistantCanvasCard.vue'
 import AssistantMath from './AssistantMath.vue'
 import AssistantMarkdownTable from './AssistantMarkdownTable.vue'
 import { assistantUiUnavailable } from '../schemas/assistant-ui-markdown'
+import { assistantCanvasContextKey } from '../schemas/assistant-visual-host'
+import type { BotCanvasSnapshot } from '@/services/workbench-bots'
 
 export { createAssistantMarkdown } from '../schemas/assistant-markdown'
 
@@ -40,6 +43,9 @@ const assistantUiKey: InjectionKey<AssistantUiControls> = Symbol('assistant-ui')
 
 const AssistantFence: FunctionalComponent<{ node: AssistantFenceNode }> = ({ node }) => {
   if (node.closedRichFence === 'chart') return h(AssistantChart, { code: node.code })
+  if (node.canvasFence) {
+    return h(AssistantCanvasCard, { code: node.code, meta: node.canvasFence })
+  }
   const controls = inject(assistantUiKey)
   if (controls?.enabled && node.language.trim().toLowerCase() === 'a2ui') {
     if (node.closedRichFence === 'a2ui' || (node.assistantUiClosesAtEof && !controls.streaming)) {
@@ -81,6 +87,11 @@ const props = defineProps<{
   assistantUi?: boolean
   assistantUiOwner?: string
   appendAssistantUi?: (text: string) => Promise<boolean>
+  allowCanvas?: boolean
+  roundId?: string
+  assistantName?: string
+  roundCanvases?: readonly BotCanvasSnapshot[]
+  latestVersionByLogical?: Readonly<Record<string, number>>
 }>()
 
 // Keep the live blocks mounted through completion so a focused card stays usable.
@@ -113,6 +124,14 @@ provide(assistantUiKey, {
   get streaming() { return props.streaming === true },
   get owner() { return props.assistantUiOwner },
   get append() { return props.appendAssistantUi },
+})
+provide(assistantCanvasContextKey, {
+  get enabled() { return props.allowCanvas === true },
+  get streaming() { return props.streaming === true },
+  get roundId() { return props.roundId },
+  get assistantName() { return props.assistantName },
+  get roundCanvases() { return props.roundCanvases ?? [] },
+  get latestVersionByLogical() { return props.latestVersionByLogical ?? {} },
 })
 </script>
 

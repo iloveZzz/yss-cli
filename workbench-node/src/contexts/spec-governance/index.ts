@@ -52,6 +52,8 @@ export {
 export {
   discoverProjectSpecs,
   readProjectSummary,
+  syncAllActiveProjectSpecs,
+  syncConventionalProjectSpecs,
 } from './application/project-reads.js'
 export {
   builtPrototypePath,
@@ -78,6 +80,10 @@ export {
 export {
   assertHomeWriteAllowed,
   bindHome,
+  discoverBotHomeMaps,
+  verifyBotHomeMember,
+  type BotHomeMap,
+  type BotHomeMember,
   homeIdForProject,
   importHome,
   listHomes,
@@ -140,3 +146,47 @@ export {
   specReview,
   validDshSessionId,
 } from './infrastructure/spec-edit.js'
+export {
+  clauseFingerprint,
+  expandClauseReferences,
+  normalizeClauseText,
+  parseSpecClauses,
+  type AcSourceKind,
+  type FrSourceKind,
+  type ParsedAcClause,
+  type ParsedFrClause,
+  type ParsedSpecClauses,
+  type ParseWarning,
+  type ParseWarningKind,
+  type ReferenceExpansionResult,
+} from './domain/spec-clauses-parser.js'
+export {
+  AC_STATUS_BUCKETS,
+  addBucketCounts,
+  emptyBucketCounts,
+  mapArchiveItemStateToBucket,
+  mapPendingQuestionImpacts,
+  mapTeamItemStateToBucket,
+  projectSpecClauses,
+  sumBucketCounts,
+  type AcStatusBucket,
+  type AuthorityAcRecord,
+  type AuthoritySourceKind,
+  type BucketCounts,
+  type ClauseDriftState,
+  type FrSummaryState,
+  type NonResolvedQuestionState,
+  type OqImpactRef,
+  type ProjectedAcClause,
+  type ProjectedFrClause,
+  type UnmappedQuestionSummary,
+} from './domain/spec-clauses-model.js'
+export {
+  globalClausesQuerySchema,
+  SpecClausesService,
+  type GlobalAcRow,
+  type GlobalClausesQuery,
+  type GlobalClausesResponse,
+  type GlobalFrRow,
+  type SpecClausesResponse,
+} from './application/spec-clauses-service.js'

@@ -25,9 +25,17 @@ import { useOptionalMessageScrollerContext } from '@/components/ui/message-scrol
 import { Button } from '@/components/ui/button'
 import { dateLabel } from '@/services/workbench'
 import { getCitationCurrentVersion, type CitationCurrentVersion, type JobActivity } from '@/services/workbench-platform'
+import type { BotCanvasSnapshot } from '@/services/workbench-bots'
 import type { AssistantMarkdownResult } from '../schemas/assistant-markdown'
 import { renderAssistantMarkdownFallback } from '../schemas/assistant-markdown-fallback'
-import { assistantUiUnavailable, plainAssistantUiContent, wantsPlainAssistantReply, withoutAssistantUi } from '../schemas/assistant-ui-markdown'
+import {
+  assistantUiUnavailable,
+  plainAssistantUiContent,
+  wantsNoCanvasReply,
+  wantsPlainAssistantReply,
+  withoutAssistantUi,
+  withoutCanvasBlocks,
+} from '../schemas/assistant-ui-markdown'
 import { assistantCitations } from '../schemas/conversation'
 
 const props = defineProps<{
@@ -42,10 +50,14 @@ const props = defineProps<{
   assistantUi?: boolean
   roundPrompt?: string | null
   appendAssistantUi?: (text: string) => Promise<boolean>
+  allowCanvas?: boolean
+  roundCanvases?: readonly BotCanvasSnapshot[]
+  latestVersionByLogical?: Readonly<Record<string, number>>
 }>()
 
 const text = computed(() => props.row?.text ?? props.text ?? '')
 const allowAssistantUi = computed(() => props.assistantUi === true && !wantsPlainAssistantReply(props.roundPrompt))
+const allowCanvas = computed(() => props.allowCanvas === true && !wantsNoCanvasReply(props.roundPrompt))
 const AssistantA2uiText = defineAsyncComponent({
   loader: () => import('./AssistantA2ui.vue'),
   errorComponent: { render: () => h('p', assistantUiUnavailable) },
@@ -103,11 +115,14 @@ const formatted = computed<AssistantMarkdownResult>(() => {
   const pending = props.citationStreaming ?? props.streaming ?? false
   const candidates = pending ? [] : assistantCitations(props.row?.citations)
   const streaming = props.streaming ?? false
-  const fallback = props.assistantUi && (!allowAssistantUi.value || !markdown.value)
-  const source = fallback ? withoutAssistantUi(text.value, streaming) : text.value
+  const stripA2ui = props.assistantUi && (!allowAssistantUi.value || !markdown.value)
+  const stripCanvas = props.allowCanvas && (!allowCanvas.value || !markdown.value)
+  let source = text.value
+  if (stripA2ui) source = withoutAssistantUi(source, streaming)
+  if (stripCanvas) source = withoutCanvasBlocks(source, streaming)
   if (!markdown.value) return renderAssistantMarkdownFallback(markdownId, source, pending, candidates)
   formatAssistant ??= markdown.value.createAssistantMarkdown(markdownId)
-  return formatAssistant(source, streaming, pending, candidates, allowAssistantUi.value)
+  return formatAssistant(source, streaming, pending, candidates, allowAssistantUi.value, allowCanvas.value)
 })
 
 const completedEventId = computed(() => {
@@ -227,7 +242,12 @@ function onSourceEscape(event: KeyboardEvent) {
             <div v-else-if="formatted.html !== undefined" ref="fallbackContent" v-html="formatted.html" />
             <component v-else-if="markdown" :is="markdown.default" :nodes="formatted.nodes" :streaming="streaming"
               :assistant-ui="allowAssistantUi" :append-assistant-ui="appendAssistantUi"
-              :assistant-ui-owner="jobId && rowId !== undefined ? jobId + ':' + rowId : undefined" />
+              :assistant-ui-owner="jobId && rowId !== undefined ? jobId + ':' + rowId : undefined"
+              :allow-canvas="allowCanvas"
+              :round-id="jobId"
+              :assistant-name="assistantLabel"
+              :round-canvases="roundCanvases"
+              :latest-version-by-logical="latestVersionByLogical" />
           </div>
         </div>
         <details v-if="formatted.sources.length" ref="sourcesPanel" class="conversation-sources"

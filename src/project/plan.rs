@@ -244,6 +244,8 @@ pub fn plan(bundle: &Bundle, request: &ProjectRequest) -> Result<ProjectPlan> {
         installation,
         status: "planned".into(),
         dry_run,
+        default_skills: selection.defaults,
+        explicit_skills: explicit.clone(),
         changes: Vec::new(),
         preserved: Vec::new(),
         diagnostics,

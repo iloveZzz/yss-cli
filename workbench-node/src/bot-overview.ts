@@ -281,7 +281,7 @@ export class BotOverviewService {
         // FR-03.1 & FR-05.1: ONLY solo read-only Bot rounds with legacy single-question, `choice`, or `confirm` qualify inline!
         // Multi-field `form`, `draft`, edit-granted solo rounds, and ALL channel cards MUST redirect to origin conversation.
         const structuredInlineAllowed = !structuredCardType || structuredCardType === 'choice' || structuredCardType === 'confirm'
-        const canInlineAnswer = !writeApproval && !channel && bot.edit !== true && Boolean(questionId) && structuredInlineAllowed
+        const canInlineAnswer = !writeApproval && !channel && bot.edit !== true && bot.homeWorkspace !== true && Boolean(questionId) && structuredInlineAllowed
         const waitDesc = writeApproval ? '请返回原会话核对并答复写入范围。' : bot.edit === true
           ? '本轮已授权编辑，请返回原会话核对范围后答复。'
           : !structuredInlineAllowed

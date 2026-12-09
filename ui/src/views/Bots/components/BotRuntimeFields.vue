@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from 'vue'
+import { computed, shallowRef, useId, watch } from 'vue'
 import { Button } from '@/components/ui/button'
+import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
@@ -13,6 +14,7 @@ import BotModelSelect from './BotModelSelect.vue'
 
 defineProps<{ hostLabel: string; modelLabel: string; disabled?: boolean }>()
 const runtime = defineModel<BotRuntime>({ required: true })
+const id = useId()
 const models = shallowRef<AgentModelOption[]>([])
 const failure = shallowRef('')
 const retry = shallowRef(0)
@@ -56,18 +58,18 @@ function selectHost(host: unknown) {
 
 <template>
   <div class="grid gap-3">
-    <div>
-      <p class="text-sm font-medium">{{ hostLabel }}</p>
+    <div class="grid gap-1">
+      <Label :for="id + '-host'">{{ hostLabel }}</Label>
       <Select :model-value="runtime.host" :disabled="disabled" @update:model-value="selectHost">
-        <SelectTrigger :aria-label="hostLabel" class="w-full"><SelectValue placeholder="选择 CLI" /></SelectTrigger>
-        <SelectContent>
+        <SelectTrigger :id="id + '-host'" :aria-label="hostLabel" class="w-full"><SelectValue placeholder="选择 CLI" /></SelectTrigger>
+        <SelectContent class="w-(--reka-select-trigger-width)">
           <SelectItem v-for="host in botHosts" :key="host" :value="host">{{ agentHostLabels[host] }}</SelectItem>
         </SelectContent>
       </Select>
     </div>
-    <div>
-      <p class="text-sm font-medium">{{ modelLabel }}</p>
-      <BotModelSelect v-model="runtime.model" :host="runtime.host" :models="models" :label="modelLabel" :disabled="disabled" />
+    <div class="grid gap-1">
+      <Label :for="id + '-model'">{{ modelLabel }}</Label>
+      <BotModelSelect :id="id + '-model'" v-model="runtime.model" :host="runtime.host" :models="models" :label="modelLabel" :disabled="disabled" />
       <div v-if="failure" class="muted space-y-1 text-xs" role="status">
         <p>{{ failure }}</p>
         <p v-if="failureKind === 'missing_or_incompatible' && !canManagePi">

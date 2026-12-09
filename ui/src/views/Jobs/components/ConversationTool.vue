@@ -31,9 +31,27 @@ const label = computed(() =>
   props.row.commandExecution ? piCommandExecutionLabels[props.row.commandExecution]
     : command.value ? '执行命令' : toolOperationLabel(props.row) ?? (props.row.kind === 'tool' ? '工具操作' : '文件操作')
 )
-const detail = computed(() =>
-  props.row.displayPath ?? props.row.path ?? (props.row.error && props.row.operation ? '' : props.row.text)
+const toolSourceLabels: Readonly<Record<NonNullable<JobActivity['toolSource']>, string>> = {
+  workbench: '工作台',
+  builtin: '内置',
+  extension: '扩展'
+}
+const sourceLabel = computed(() =>
+  props.row.toolSource ? toolSourceLabels[props.row.toolSource] : undefined
 )
+const durationLabel = computed(() => {
+  if (running.value || typeof props.row.durationMs !== 'number' || !Number.isFinite(props.row.durationMs) || props.row.durationMs < 0)
+    return undefined
+  return props.row.durationMs < 1000
+    ? `${Math.round(props.row.durationMs)}ms`
+    : `${(props.row.durationMs / 1000).toFixed(1)}s`
+})
+const detail = computed(() => {
+  const candidate = props.row.displayPath
+    ?? props.row.path
+    ?? (props.row.text && props.row.text !== props.row.error ? props.row.text : '')
+  return candidate === 'piTool' ? '' : candidate
+})
 </script>
 
 <template>
@@ -59,10 +77,12 @@ const detail = computed(() =>
       <TraceLine class="tool-line">
         <TraceIcon><span class="tool-mark" aria-hidden="true" /></TraceIcon>
         <TraceTitle>{{ label }}</TraceTitle>
+        <Badge v-if="sourceLabel" variant="outline" class="tool-source">{{ sourceLabel }}</Badge>
         <Badge variant="secondary" class="tool-state">
           <LoadingIndicator :active="running && !terminal" />
           {{ state }}
         </Badge>
+        <span v-if="durationLabel" class="tool-duration">{{ durationLabel }}</span>
         <code v-if="detail" class="tool-detail">{{ detail }}</code>
       </TraceLine>
       <div v-if="row.error || row.hint" class="tool-diagnostic" :data-error-code="row.errorCode">
@@ -105,6 +125,17 @@ const detail = computed(() =>
   padding-inline: 6px;
   border-radius: 5px;
   background: var(--brand-color-bg-layout);
+}
+.tool-source {
+  font-size: 10px;
+  padding-inline: 5px;
+  border-radius: 5px;
+  color: var(--brand-color-text-tertiary);
+}
+.tool-duration {
+  font-size: 11px;
+  color: var(--brand-color-text-tertiary);
+  font-variant-numeric: tabular-nums;
 }
 .conversation-tool[data-failed] .tool-state, .tool-error {
   color: var(--brand-color-error-active);

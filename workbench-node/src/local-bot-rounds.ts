@@ -33,6 +33,11 @@ import {
 } from './contexts/agent-runtime/index.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from './kernel/storage/history.js'
 import { readJob } from './kernel/storage/local-activities.js'
+import {
+  BOT_HOME_SELECTION_KIND,
+  BotCanvasSnapshotRepository,
+  type BotHomeService,
+} from './contexts/bot-cognition/index.js'
 import type { LocalBots } from './local-bots.js'
 import {
   computeBotFolderScope,
@@ -48,7 +53,7 @@ import { identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
 import { composerReferences } from './protocol/contracts/bot-composer.js'
 import { limitBotPermission, type BotPermission } from './protocol/contracts/bot-access.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
-import { getRoot, type Workbench } from './contexts/spec-governance/index.js'
+import { getRoot, type BotHomeMap, type Workbench } from './contexts/spec-governance/index.js'
 
 const BOT_CATALOG_KIND = 'botCatalog'
 const BOT_CONVERSATION_KIND = 'botConversation'
@@ -59,6 +64,7 @@ const BOT_FIRST_RUN_SHAPING_KIND = 'botFirstRunShaping'
 import {
   asArray,
   asObject,
+  BotAutoTitleService,
   composeBotPrompt,
   decodePreview,
   inputSchema,
@@ -105,6 +111,24 @@ export class BotRoundsService {
   private episodicLog?: BotEpisodicLogService
   private handoff?: BotHandoffService
   private botSearch?: BotSearchService
+  private home?: BotHomeService
+  private readonly autoTitle: BotAutoTitleService
+
+  setHomeWorkspace(service: BotHomeService): void {
+    this.home = service
+  }
+
+  async homeWorkspace(conversationId: string, preferredHome?: string) {
+    const id = identifier.parse(conversationId)
+    const conv = this.store.extensionById(BOT_CONVERSATION_KIND, id)
+    const catalog = this.store.extensionById(BOT_CATALOG_KIND, 'main')
+    if (!conv || !this.home || !asArray(catalog?.assistants).some(a => a.id === conv.ownerId && !a.archived)) return null
+    const assistant = asArray(catalog?.assistants).find(a => a.id === conv.ownerId)
+    const host = normalizeActiveAgentHost(asObject(conv.runtime ?? asObject(assistant?.settings).runtime).host)
+    if (!host || !getDefaultAgentRuntimeRegistry().get(host)?.supportsHomeWorkspace) return null
+    const maps = await this.home.discover(conv, preferredHome)
+    return maps.length ? this.home.preview(conv, maps) : null
+  }
   private projectWriteClaimAcquirer?: (
     rootPath: string,
     title: string,
@@ -116,7 +140,9 @@ export class BotRoundsService {
     private readonly admin: LocalBotsAdmin,
     private readonly onChanged?: () => void,
     private readonly onCancelDelivery?: (jobId: string) => ModelRow | null,
-  ) {}
+  ) {
+    this.autoTitle = new BotAutoTitleService(this.workbench.store, this.onChanged)
+  }
 
   setMemoryFacts(service: BotMemoryFactsService): void {
     this.memoryFacts = service
@@ -283,16 +309,37 @@ export class BotRoundsService {
           },
         ],
       })
+      const convId = typeof bot.conversationId === 'string' ? bot.conversationId : ''
+      if (convId) {
+        const partialReply = this.readFullRoundAgentText(jobId)
+        if (partialReply) {
+          new BotCanvasSnapshotRepository(this.store).recordRoundCanvases({
+            conversationId: convId,
+            roundId: jobId,
+            roundIndex: typeof bot.roundIndex === 'number' ? bot.roundIndex : 0,
+            rawPrompt: String(bot.prompt ?? ''),
+            replyText: partialReply,
+            assistantId: String(bot.assistantId ?? ''),
+            assistantName: String(bot.assistantName ?? '助手'),
+            createdAt: now,
+          })
+        }
+      }
     }
     const tmpCwdRoot = join(this.store.directory, 'tmp', 'bot-cwd')
     if (existsSync(tmpCwdRoot)) {
       rmSync(tmpCwdRoot, { recursive: true, force: true })
+    }
+    const tmpTitleRoot = join(this.store.directory, 'tmp', 'bot-auto-title')
+    if (existsSync(tmpTitleRoot)) {
+      rmSync(tmpTitleRoot, { recursive: true, force: true })
     }
   }
 
   /** Abort active Bot rounds and wait briefly for temp workspaces and edit servers to close cleanly. */
   async close(): Promise<void> {
     this.closing = true
+    this.autoTitle.close()
     const runs = [...this.activeJobs.values()]
     for (const run of runs) {
       for (const [, waiter] of run.waiters) {
@@ -301,6 +348,7 @@ export class BotRoundsService {
       run.waiters.clear()
       run.controller.abort()
     }
+    await this.home?.close()
     if (runs.length) {
       await Promise.race([
         Promise.allSettled(runs.map(r => r.promise)),
@@ -336,6 +384,49 @@ export class BotRoundsService {
       cursor = page.nextAfter
     }
     return streaming.trim() || latest
+  }
+
+  /** Read full agent reply text for a round (up to 2 MB, never truncated at 4000 chars) for canvas snapshot extraction. */
+  private readFullRoundAgentText(jobId: string): string {
+    const MAX_ROUND_TEXT_CHARS = 2 * 1024 * 1024
+    let cursor = 0
+    const completedParts: string[] = []
+    let streamingId: unknown
+    let streaming = ''
+    let totalChars = 0
+
+    for (;;) {
+      const page = this.store.jobEvents(jobId, cursor)
+      for (const evt of page.items) {
+        if (evt.kind === 'item/agentMessage/delta') {
+          const payload = asObject(evt.payload)
+          if (typeof payload.delta !== 'string') continue
+          if (streamingId !== payload.itemId) streaming = ''
+          streamingId = payload.itemId
+          if (totalChars + streaming.length < MAX_ROUND_TEXT_CHARS) {
+            streaming += payload.delta.slice(0, Math.max(0, MAX_ROUND_TEXT_CHARS - totalChars - streaming.length))
+          }
+        } else if (evt.kind === 'item/completed') {
+          const payload = asObject(evt.payload)
+          const item = asObject(payload.item)
+          if (item.type === 'agentMessage' && typeof item.text === 'string' && item.text.trim()) {
+            const remaining = Math.max(0, MAX_ROUND_TEXT_CHARS - totalChars)
+            if (remaining > 0) {
+              const chunk = item.text.slice(0, remaining)
+              completedParts.push(chunk)
+              totalChars += chunk.length
+            }
+            streaming = ''
+            streamingId = undefined
+          }
+        }
+      }
+      if (!page.hasMore || page.items.length === 0) break
+      cursor = page.nextAfter
+    }
+
+    if (streaming.trim()) completedParts.push(streaming)
+    return completedParts.join('\n\n')
   }
 
   private resolveReferenceExcerpt(conversationId: string, draft: ModelRow): string | null {
@@ -381,7 +472,7 @@ export class BotRoundsService {
   }
 
   /** Accept and dispatch a normal Bot conversation turn (`POST /api/bots/:id/rounds`). */
-  async start(conversationId: string, body: unknown, internal?: { fromQueuedNote?: boolean }): Promise<ModelRow> {
+  async start(conversationId: string, body: unknown, internal?: { fromQueuedNote?: boolean, homeOwner?: boolean }): Promise<ModelRow> {
     if (this.closing) {
       throw new WorkbenchError('CONFLICT', '工作台正在关闭，暂不受理新任务。', 409)
     }
@@ -403,6 +494,7 @@ export class BotRoundsService {
         && bot.assistantId === parsed.assistantId
         && bot.prompt === trimmedPrompt
         && (bot.grantId ?? null) === parsed.grantId
+        && bot.preferredHomeId === parsed.homeId
         && selectionKey(asArray(bot.composerReferences)) === requestedSelection
         && (!requestedReferences.length || bot.draftVersion === parsed.draftVersion)
       ) {
@@ -522,28 +614,36 @@ export class BotRoundsService {
         if (parsed.grantId) {
           throw new WorkbenchError('CONFLICT', '旧编辑授权已失效。请重新核对运行设置后发送。', 409)
         }
-        if (conv.unavailableProject) {
-          throw new WorkbenchError('CONFLICT', '默认绑定项目已失效，请在运行设置中重新选择项目。', 409)
-        }
-
         let checkoutSnapshot: Awaited<ReturnType<LocalBotsAdmin['checkout']>> | null = null
         let folderScope: BotFolderScope | null = null
         const storedCheckout = asObject(conv.checkout)
+        const homeMaps = !channel && !fromQueuedNote && getDefaultAgentRuntimeRegistry().get(host)?.supportsHomeWorkspace && internal?.homeOwner && this.home
+          ? await this.home.discover(conv, parsed.homeId) : []
+        const useHome = homeMaps.length > 0
+        if (conv.unavailableProject && !useHome) {
+          throw new WorkbenchError('CONFLICT', '默认绑定项目已失效，请在运行设置中重新选择项目。', 409)
+        }
+
         if (channel && typeof storedCheckout.projectId !== 'string') {
           throw new WorkbenchError('CONFLICT', rounds.length
             ? '本会话没有绑定项目。请新建会话并绑定项目后发送，原历史和草稿已保留。'
             : '请在运行设置绑定项目后发送，原草稿已保留。', 409)
         }
         if (typeof storedCheckout.projectId === 'string') {
-          checkoutSnapshot = await this.admin.checkout(storedCheckout.projectId)
-          folderScope = computeBotFolderScope(options, checkoutSnapshot.projectId, checkoutSnapshot.path)
+          try {
+            checkoutSnapshot = await this.admin.checkout(storedCheckout.projectId)
+            folderScope = computeBotFolderScope(options, checkoutSnapshot.projectId, checkoutSnapshot.path)
+          } catch (error) {
+            if (!useHome) throw error
+          }
         }
 
-        const accessMode = fromQueuedNote || !checkoutSnapshot || folderScope?.reason
-          ? 'readOnly' : limitBotPermission(conv.permission, options.permission)
+        const accessMode = useHome || (!fromQueuedNote && checkoutSnapshot && !folderScope?.reason)
+          ? limitBotPermission(conv.permission, options.permission) : 'readOnly'
         const edit = accessMode === 'fullAccess'
+        const needsUpfrontWriteClaim = !useHome && edit
         const checkoutRoot = checkoutSnapshot?.path ?? null
-        if (accessMode !== 'readOnly' && checkoutSnapshot && !(
+        if (!useHome && accessMode !== 'readOnly' && checkoutSnapshot && !(
           storedCheckout.identity
             ? storedCheckout.identity === checkoutSnapshot.identity
             : storedCheckout.path === checkoutSnapshot.path && storedCheckout.branch === checkoutSnapshot.branch &&
@@ -553,6 +653,7 @@ export class BotRoundsService {
         }
 
         // FR-01.2 & Q10: Solo inherits conversation sandboxMode; Channel takes stricter of channel vs taking-over assistant.
+        // Never force OS sandbox unless explicitly designated by user/assistant (including Home workspaces).
         const convSandboxMode: AgentSandboxMode = conv.sandboxMode === 'required' ? 'required' : 'off'
         const sandboxMode: AgentSandboxMode = convSandboxMode === 'required' || (channel && options.defaultSandbox)
           ? 'required' : 'off'
@@ -563,7 +664,9 @@ export class BotRoundsService {
             : 'session'
 
         // FR-01.3, FR-02, Q6 & Q9: Compute extension policy & workingDir from final dynamically resolved effective permission.
-        const hasValidCheckout = Boolean(checkoutSnapshot && checkoutRoot && !folderScope?.reason && folderScope?.mode !== 'blocked')
+        const homeRoot = useHome ? (homeMaps[0]?.root ?? null) : null
+        const effectiveRoot = checkoutRoot ?? homeRoot
+        const hasValidCheckout = Boolean((checkoutSnapshot && checkoutRoot && !folderScope?.reason && folderScope?.mode !== 'blocked') || homeRoot)
         let extensionPolicy: AgentExtensionPolicy = 'readonly_only'
         let extensionSkipReason: string | null = null
         let workingDir: string | null = null
@@ -571,39 +674,39 @@ export class BotRoundsService {
           extensionPolicy = 'none'
           extensionSkipReason = 'sandbox_mode'
           workingDir = null
-        } else if (!checkoutSnapshot) {
+        } else if (!checkoutSnapshot && !useHome) {
           extensionPolicy = 'readonly_only'
           extensionSkipReason = 'standalone'
           workingDir = null
-        } else if (folderScope?.mode === 'blocked' || folderScope?.reason) {
+        } else if (!useHome && (folderScope?.mode === 'blocked' || folderScope?.reason)) {
           extensionPolicy = 'readonly_only'
           extensionSkipReason = 'folder_blocked'
           workingDir = null
         } else if (fromQueuedNote) {
           extensionPolicy = 'readonly_only'
           extensionSkipReason = 'queued_note_readonly'
-          workingDir = checkoutRoot
+          workingDir = effectiveRoot
         } else if (accessMode === 'readOnly') {
           extensionPolicy = 'readonly_only'
           extensionSkipReason = conv.permission === 'fullAccess' && options.permission !== 'fullAccess'
             ? 'assistant_ceiling'
             : 'read_only'
-          workingDir = checkoutRoot
+          workingDir = effectiveRoot
         } else if (accessMode === 'requestEdit') {
           extensionPolicy = 'readonly_only'
           extensionSkipReason = conv.permission === 'fullAccess' && options.permission !== 'fullAccess'
             ? 'assistant_ceiling'
             : 'request_edit'
-          workingDir = checkoutRoot
+          workingDir = effectiveRoot
         } else if (folderScope?.mode === 'selected') {
           // Q9: Explicit restricted directory rules skip potential write extensions even under fullAccess.
           extensionPolicy = 'readonly_only'
           extensionSkipReason = 'restricted_directory'
-          workingDir = checkoutRoot
+          workingDir = effectiveRoot
         } else {
           extensionPolicy = 'full'
           extensionSkipReason = null
-          workingDir = checkoutRoot
+          workingDir = effectiveRoot
         }
 
         const registry = getDefaultAgentRuntimeRegistry()
@@ -728,6 +831,8 @@ export class BotRoundsService {
           memberDuty,
           folderScope,
           boundProjectId,
+          accessMode,
+          homeWorkspace: useHome,
         })
 
         // FR-02.3: If repo facts transitioned from clean -> blocked_or_removed since last turn, trigger Category B!
@@ -796,6 +901,8 @@ export class BotRoundsService {
               ...(thinkingLevel ? { thinkingLevel } : {}),
             },
             checkout: checkoutSnapshot,
+            ...(useHome ? { homeWorkspace: true } : {}),
+            ...(parsed.homeId ? { preferredHomeId: parsed.homeId } : {}),
             edit,
             effectiveSettings,
             ...(referenceObj ? { reference: referenceObj } : {}),
@@ -804,11 +911,11 @@ export class BotRoundsService {
           error: null,
         }
 
-        if (edit && !this.projectWriteClaimAcquirer) {
+        if (needsUpfrontWriteClaim && !this.projectWriteClaimAcquirer) {
           throw new WorkbenchError('NOT_READY', '工程写入占用服务不可用。', 503)
         }
         const writeClaim =
-          edit && checkoutRoot && this.projectWriteClaimAcquirer
+          needsUpfrontWriteClaim && checkoutRoot && this.projectWriteClaimAcquirer
             ? await this.projectWriteClaimAcquirer(checkoutRoot, `Bot 对话授权编辑 · ${assistantName}`)
             : null
 
@@ -817,7 +924,7 @@ export class BotRoundsService {
           if (!latestConv || Number(latestConv.version ?? 0) !== convVersion) {
             throw new WorkbenchError('CONCURRENT_CHANGE', '会话已变化，请刷新后重试。', 409)
           }
-          if (checkoutSnapshot) {
+          if (checkoutSnapshot && !useHome) {
             const project = this.workbench.project(checkoutSnapshot.projectId)
             if (project.active !== true || getRoot(project) !== checkoutSnapshot.path) {
               throw new WorkbenchError('CONCURRENT_CHANGE', '所绑定项目已停用或目录已变化，请重新核对后发送。', 409)
@@ -855,6 +962,10 @@ export class BotRoundsService {
           const recordsToSave: Array<{ kind: string, id: string, payload: ModelRow }> = [
             { kind: 'job', id: jobId, payload: encodeDshRecord('job', jobRecord) },
           ]
+          if (homeMaps.length === 1 && !this.store.extensionById(BOT_HOME_SELECTION_KIND, convId)) {
+            const map = homeMaps[0]
+            recordsToSave.push({ kind: BOT_HOME_SELECTION_KIND, id: convId, payload: { homeId: map.id, root: map.root } })
+          }
           if (latestConv.grant) {
             recordsToSave.push({
               kind: BOT_CONVERSATION_KIND,
@@ -872,6 +983,16 @@ export class BotRoundsService {
             ],
           })
           this.onChanged?.()
+          if (!fromQueuedNote) {
+            this.autoTitle.schedule({
+              conversationId: convId,
+              host,
+              model: actualModel,
+              prompt: trimmedPrompt,
+              selectedSkillNames: selectedSkills.map(skill => skill.name),
+              isChannel: Boolean(channel),
+            })
+          }
 
           const sessionRec = priorSession
           const dshSessionsDir = join(this.store.directory, 'bot-dsh-sessions', convId)
@@ -926,11 +1047,17 @@ export class BotRoundsService {
               })
             : { text: null, summary: [] as string[] }
 
-          // FR-05.2: 48h Recent Work Brief on cold start ONLY (strict 3-layer isolation, excludes handoff source S1).
+          // FR-05.2: 48h Recent Work Brief on cold start ONLY (strict 3-layer isolation, excludes handoff/branch source).
           const handoffSourceObj = conv.handoffSource && typeof conv.handoffSource === 'object' && !Array.isArray(conv.handoffSource)
             ? (conv.handoffSource as ModelRow)
             : null
-          const excludeSourceConvIds = typeof handoffSourceObj?.conversationId === 'string' ? [handoffSourceObj.conversationId] : []
+          const branchSourceObj = conv.branchSource && typeof conv.branchSource === 'object' && !Array.isArray(conv.branchSource)
+            ? (conv.branchSource as ModelRow)
+            : null
+          const excludeSourceConvIds = [
+            ...(typeof handoffSourceObj?.conversationId === 'string' ? [handoffSourceObj.conversationId] : []),
+            ...(typeof branchSourceObj?.conversationId === 'string' ? [branchSourceObj.conversationId] : []),
+          ]
           const recentWorkEnabled = channel
             ? channelSettings?.recentWorkEnabled !== false
             : options.recentWorkEnabled !== false
@@ -946,14 +1073,42 @@ export class BotRoundsService {
               })
             : { text: null, count: 0, ids: [] }
 
-          // FR-03.2/3.3: Confirmed handoff summary on clean child session S2 OR non-Category-B cold recovery.
+          // FR-03.2/3.3: Confirmed handoff summary OR inherited branch context on clean child topic cold start.
           let handoffSummaryBlock: string | null = null
           if (!sessionResumed) {
             if (typeof conv.handoffSummary === 'string' && conv.handoffSummary.trim()) {
               handoffSummaryBlock = formatConfirmedHandoffForPrompt(
                 conv.handoffSummary,
-                String(handoffSourceObj?.title ?? '原会话'),
+                String(handoffSourceObj?.title ?? '原话题'),
               )
+            } else if (Array.isArray(conv.branchHistory) && conv.branchHistory.length > 0) {
+              const rawTurns = (conv.branchHistory as ModelRow[]).filter(item => item && typeof item === 'object')
+              const MAX_BRANCH_PROMPT_CHARS = 24_000
+              const formattedTurns: string[] = []
+              let budget = 0
+              for (let i = rawTurns.length - 1; i >= 0; i--) {
+                const t = rawTurns[i]!
+                const turnNo = i + 1
+                const userText = String(t.prompt ?? '').trim()
+                const replyText = String(t.reply ?? '').trim()
+                const block = [
+                  `[承接轮次 ${turnNo}]`,
+                  userText ? `用户：${userText}` : '',
+                  replyText ? `${String(t.assistantName ?? '助手')}：${replyText}` : '（该轮无文本答复）',
+                ].filter(Boolean).join('\n')
+                if (budget + block.length > MAX_BRANCH_PROMPT_CHARS && formattedTurns.length > 0) break
+                formattedTurns.unshift(block)
+                budget += block.length
+              }
+              if (formattedTurns.length > 0) {
+                const sourceTitle = String(branchSourceObj?.title ?? '原话题')
+                const omitted = rawTurns.length - formattedTurns.length
+                handoffSummaryBlock = fenceReferenceBlock(
+                  'BOT_BRANCH_CONTEXT',
+                  `以下为从原话题「${sourceTitle}」分支时复制过来的历史对话脉络${omitted > 0 ? `（保留最近 ${formattedTurns.length} 轮，略去更早 ${omitted} 轮）` : ''}。本话题此后独立演进，与原话题后续消息隔离；记忆、技能、设置与工作区文件共享。`,
+                  formattedTurns.join('\n\n'),
+                )
+              }
             } else if (rounds.length > 0 && this.handoff) {
               const latestConfirmed = this.handoff.getLatestConfirmedForConversation(convId)
               if (latestConfirmed?.renderedMarkdown) {
@@ -1028,12 +1183,13 @@ export class BotRoundsService {
               ].join('\n')
             : ''
 
-          // On cold rebuild with existing turns, prefer confirmed handoff summary if present; else fall back to 6 prior turns.
+          // On cold rebuild with existing turns, prefer confirmed handoff summary if present; for branched topics retain own rounds alongside branch context.
+          const hasBranchHistory = Array.isArray(conv.branchHistory) && conv.branchHistory.length > 0
           const priorTurns = sessionResumed
             ? []
-            : (handoffSummaryBlock && rounds.length === 0)
+            : (handoffSummaryBlock && !hasBranchHistory)
               ? []
-              : (handoffSummaryBlock ? [] : this.resolvePriorTurns(convId))
+              : this.resolvePriorTurns(convId)
 
           const composedBase = composeBotPrompt({
             prompt: trimmedPrompt || '请使用本轮选中的技能处理当前会话中的任务。',
@@ -1060,6 +1216,7 @@ export class BotRoundsService {
             resumedTurn: sessionResumed,
             checkout: checkoutSnapshot,
             edit,
+            homeWorkspace: useHome,
             accessMode,
             folderScope,
             referenceText: fromQueuedNote ? null : this.resolveReferenceExcerpt(convId, rawDraft),
@@ -1077,7 +1234,16 @@ export class BotRoundsService {
             : ''
           const skillSections = selectedSkills.map(skill => fenceReferenceBlock('BOT_SELECTED_SKILL',
             `用户明确选用了技能「${skill.name}」（${skill.source}）。请在本轮按任务和已有权限使用以下正文。`, skill.content))
-          const fullPrompt = [shapingGuidance, receiptSection, composedBase, referenceSection, ...skillSections]
+          const homePrompt = useHome
+            ? [
+                '本轮使用个人 Home 工作区。通过 home_workspace 按任务选择成员（除 spec_list / spec_request 外，均须传 project 参数为当前 Home 地图中的成员标识，例如 home）。先 select 并阅读目标仓 AGENTS.md 和适用技能，再编辑或运行命令。',
+                '用户询问未关闭 Spec 时调用 spec_list，分页覆盖所需清单，按需用 spec_request 读取当前答复。需要时附上工具返回的工作台规格链接。不要用 Markdown 状态代替工作台数据。',
+                '遇到多个工作树或已移除成员，home_workspace 会在当前轮次获取用户选择。用户取消时继续独立部分。',
+                '运行测试时使用目标仓脚本，返回实际命令和退出码。授权以每个工具返回的有效能力为准。',
+                ...homeMaps.map(map => map.name + ' · ' + map.members.map(member => member.key + '（' + member.description + '）').join('、')),
+              ].join('\n')
+            : ''
+          const fullPrompt = [shapingGuidance, receiptSection, composedBase, homePrompt, referenceSection, ...skillSections]
             .filter(Boolean).join('\n\n')
 
           const controller = new AbortController()
@@ -1111,6 +1277,7 @@ export class BotRoundsService {
             prompt: fullPrompt,
             checkoutSnapshot,
             checkoutRoot,
+            ...(useHome ? { home: { conversation: conv, maps: homeMaps } } : {}),
             folderScope,
             accessMode,
             sandboxMode,
@@ -1177,6 +1344,7 @@ export class BotRoundsService {
     prompt: string
     checkoutSnapshot: ModelRow | null
     checkoutRoot: string | null
+    home?: { conversation: ModelRow, maps: BotHomeMap[] }
     folderScope: BotFolderScope | null
     accessMode: BotPermission
     sandboxMode: AgentSandboxMode
@@ -1359,9 +1527,93 @@ export class BotRoundsService {
             },
           })
         : null
+      const askQuestion = async ({ prompt, reason, options }:
+        { prompt: string, reason: string, options: string[] }, questionSignal: AbortSignal) => {
+        if (controller.signal.aborted || this.closing || questionSignal.aborted) {
+          throw new WorkbenchError('CANCELED', '本轮已停止。', 409)
+        }
+        const latestRow = this.store.extensionById('job', jobId)
+        if (!latestRow) {
+          throw new WorkbenchError('NOT_FOUND', '任务记录不存在。', 404)
+        }
+        const current = recordedJob(latestRow)
+        if (terminalJobStatus(String(current.status ?? ''))) {
+          throw new WorkbenchError('CONFLICT', '当前任务已结束。', 409)
+        }
+        const requestId = newId()
+        const answer = await new Promise<unknown>((resolveWait, rejectWait) => {
+          const cleanup = () => {
+            controller.signal.removeEventListener('abort', onAbort)
+            questionSignal.removeEventListener('abort', onDisconnect)
+            waiters.delete(requestId)
+          }
+          const onAbort = () => {
+            cleanup()
+            rejectWait(new WorkbenchError('CANCELED', '本轮已被取消。', 409))
+          }
+          const onDisconnect = () => {
+            if (controller.signal.aborted) return
+            questionDisconnected = true
+            editServer?.disarm()
+            controller.abort()
+          }
+
+          const askAt = new Date().toISOString()
+          const waitingJob: ModelRow = { ...current, status: 'waitingInput', updatedAt: askAt }
+          this.store.commitEffects({
+            records: [{ kind: 'job', id: jobId, payload: encodeDshRecord('job', waitingJob) }],
+            events: [
+              {
+                jobId,
+                kind: 'inputRequested',
+                payload: {
+                  requestId,
+                  request: {
+                    protocolMethod: 'bot/askQuestion',
+                    params: {
+                      reason,
+                      questions: [
+                        {
+                          question: prompt,
+                          options: options.map(label => ({ label })),
+                        },
+                      ],
+                    },
+                  },
+                },
+                createdAt: askAt,
+              },
+            ],
+          })
+          waiters.set(requestId, {
+            resolve: (val) => {
+              cleanup()
+              resolveWait(val)
+            },
+            reject: (err) => {
+              cleanup()
+              rejectWait(err)
+            },
+          })
+          controller.signal.addEventListener('abort', onAbort, { once: true })
+          questionSignal.addEventListener('abort', onDisconnect, { once: true })
+          this.onChanged?.()
+        })
+        return typeof answer === 'string' ? answer : JSON.stringify(answer ?? '')
+      }
+      const emitHomeEvent = (kind: string, payload: ModelRow) => {
+        this.store.commitEffects({ events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }] })
+        this.onChanged?.()
+      }
       editServer = await startEditServer({
         root: params.checkoutRoot ?? privateCwd,
-        allowFileTools: hasCheckout,
+        allowFileTools: hasCheckout && !params.home,
+        ...(params.home && this.home ? {
+          onHomeWorkspace: this.home.round({
+            ...params.home, assistantId, sandboxMode: params.sandboxMode, ask: askQuestion, claim: this.projectWriteClaimAcquirer,
+            signal: controller.signal, emit: emitHomeEvent,
+          }),
+        } : {}),
         readOnly: params.accessMode === 'readOnly',
         ...(params.accessMode !== 'readOnly' ? {
           beforeWrite: async (target, signal) => {
@@ -1461,79 +1713,7 @@ export class BotRoundsService {
           })
           this.onChanged?.()
         },
-        onAskQuestion: async ({ prompt, reason, options }, questionSignal) => {
-          if (controller.signal.aborted || this.closing || questionSignal.aborted) {
-            throw new WorkbenchError('CANCELED', '本轮已停止。', 409)
-          }
-          const latestRow = this.store.extensionById('job', jobId)
-          if (!latestRow) {
-            throw new WorkbenchError('NOT_FOUND', '任务记录不存在。', 404)
-          }
-          const current = recordedJob(latestRow)
-          if (terminalJobStatus(String(current.status ?? ''))) {
-            throw new WorkbenchError('CONFLICT', '当前任务已结束。', 409)
-          }
-          const requestId = newId()
-          const answer = await new Promise<unknown>((resolveWait, rejectWait) => {
-            const cleanup = () => {
-              controller.signal.removeEventListener('abort', onAbort)
-              questionSignal.removeEventListener('abort', onDisconnect)
-              waiters.delete(requestId)
-            }
-            const onAbort = () => {
-              cleanup()
-              rejectWait(new WorkbenchError('CANCELED', '本轮已被取消。', 409))
-            }
-            const onDisconnect = () => {
-              if (controller.signal.aborted) return
-              questionDisconnected = true
-              editServer?.disarm()
-              controller.abort()
-            }
-
-            const askAt = new Date().toISOString()
-            const waitingJob: ModelRow = { ...current, status: 'waitingInput', updatedAt: askAt }
-            this.store.commitEffects({
-              records: [{ kind: 'job', id: jobId, payload: encodeDshRecord('job', waitingJob) }],
-              events: [
-                {
-                  jobId,
-                  kind: 'inputRequested',
-                  payload: {
-                    requestId,
-                    request: {
-                      protocolMethod: 'bot/askQuestion',
-                      params: {
-                        reason,
-                        questions: [
-                          {
-                            question: prompt,
-                            options: options.map(label => ({ label })),
-                          },
-                        ],
-                      },
-                    },
-                  },
-                  createdAt: askAt,
-                },
-              ],
-            })
-            waiters.set(requestId, {
-              resolve: (val) => {
-                cleanup()
-                resolveWait(val)
-              },
-              reject: (err) => {
-                cleanup()
-                rejectWait(err)
-              },
-            })
-            controller.signal.addEventListener('abort', onAbort, { once: true })
-            questionSignal.addEventListener('abort', onDisconnect, { once: true })
-            this.onChanged?.()
-          })
-          return typeof answer === 'string' ? answer : JSON.stringify(answer ?? '')
-        },
+        onAskQuestion: askQuestion,
         onAskStructuredInput: this.structuredInputs
           ? async (req, questionSignal) => {
               if (controller.signal.aborted || this.closing || questionSignal.aborted) {
@@ -1853,9 +2033,11 @@ export class BotRoundsService {
     }
 
     const finalReplyText = this.readLatestAgentText(jobId)
+    const fullRoundReplyText = this.readFullRoundAgentText(jobId)
     const latestRow = this.store.extensionById('job', jobId)
     if (latestRow) {
       const latest = recordedJob(latestRow)
+      const latestBot = asObject(latest.bot)
       const settledJob: ModelRow = {
         ...latest,
         status: finalStatus,
@@ -1882,6 +2064,18 @@ export class BotRoundsService {
           },
         ],
       })
+      if (fullRoundReplyText) {
+        new BotCanvasSnapshotRepository(this.store).recordRoundCanvases({
+          conversationId: convId,
+          roundId: jobId,
+          roundIndex: nextRoundCount,
+          rawPrompt: params.rawPrompt,
+          replyText: fullRoundReplyText,
+          assistantId,
+          assistantName: String(latestBot.assistantName ?? '助手'),
+          createdAt: endAt,
+        })
+      }
     }
 
     // FR-05.1: Deterministic zero-LLM episodic work log write (Fail-Closed secret scan inside service).
@@ -2078,11 +2272,14 @@ export class BotRoundsService {
   }
 
   /** Submit an answer for a waiting question input (`POST /api/jobs/:id/input`). */
-  answerInput(jobId: string, body: unknown): ModelRow {
+  answerInput(jobId: string, body: unknown, homeOwner = false): ModelRow {
     const id = opaqueId.parse(jobId)
     const parsed = inputSchema.parse(body)
     const job = readJob(this.store, id, true)
     const bot = asObject(job.bot)
+    if (bot.homeWorkspace === true && !homeOwner) {
+      throw new WorkbenchError('FORBIDDEN', 'Home 会话的答复请从本机工作台办理。', 403)
+    }
     const approval = asObject(bot.writeApproval)
     const isWriteApproval = approval.id === parsed.requestId
     if (isWriteApproval && approval.answer != null) {
@@ -2123,8 +2320,8 @@ export class BotRoundsService {
   }
 
   /** Build step/timeline trace for a normal Bot round (`GET /api/bots/:id/rounds/:job/trace`). */
-  trace(conversationId: string, jobId: string): ModelRow {
-    return buildBotRoundTrace(this.store, conversationId, jobId)
+  trace(conversationId: string, jobId: string, viewer?: { restricted?: boolean, reason?: string | null }): ModelRow {
+    return buildBotRoundTrace(this.store, conversationId, jobId, viewer)
   }
 
   /** Build workspace read/write/failure/delivery evidence for a Bot round (`GET /api/bots/:id/rounds/:job/evidence`). */

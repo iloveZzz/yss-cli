@@ -256,6 +256,14 @@ function action(job: WorkbenchJob) {
         </Table>
       </div>
     </div>
+    <footer v-if="jobs.length" class="home-panel-footer">
+      <RouterLink to="/jobs" class="home-panel-link">
+        查看完整执行记录 <ArrowRight :size="14" aria-hidden="true" />
+      </RouterLink>
+      <span v-if="total > 0" class="home-panel-footer-count muted">
+        {{ jobs.length < total ? `已显示 ${jobs.length} / ${total} 条` : `共 ${total} 条` }}
+      </span>
+    </footer>
     <LoadingSkeleton
       v-else-if="initialLoading"
       variant="table"

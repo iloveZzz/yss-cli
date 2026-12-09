@@ -8,7 +8,12 @@ import {
 } from '../../../contexts/spec-governance/index.js'
 import { localAdoptedSource, localIssueRound, readLocalLifecycleSync } from '../../../contexts/spec-governance/index.js'
 import { localLifecycle } from '../../../kernel/storage/local-records.js'
-import { discoverProjectSpecs, readProjectSummary } from '../../../contexts/spec-governance/index.js'
+import {
+  discoverProjectSpecs,
+  readProjectSummary,
+  syncAllActiveProjectSpecs,
+  syncConventionalProjectSpecs,
+} from '../../../contexts/spec-governance/index.js'
 import { identifier, opaqueId } from '../../../protocol.js'
 import { wireObject } from '../../../protocol/wire.js'
 import { dshProposal, specCheckout, specEdit, specReview } from '../../../contexts/spec-governance/index.js'
@@ -24,6 +29,11 @@ const nodeSpecsQuerySchema = wireObject({
 const resolveSpecQuerySchema = wireObject({
   root: z.string().min(1).max(4096),
   source: z.string().min(1).max(4096),
+})
+
+const specClausesQuerySchema = wireObject({
+  scope: z.enum(['disk', 'adopted']).optional(),
+  includeInactive: z.enum(['true', 'false', '1', '0']).optional(),
 })
 
 const documentRequestSchema = wireObject({
@@ -59,6 +69,68 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
     response.json(ctx.workbench.resolveSpecBySource(query.root, query.source))
   })
 
+  app.get('/api/specs/:id/clauses', ctx.localRead(async (request, signal) => {
+    const specId = identifier.parse(request.params.id)
+    const query = specClausesQuerySchema.parse(request.query)
+    return ctx.specClauses.readSpecClauses(specId, {
+      scope: query.scope,
+      includeInactive: query.includeInactive === 'true' || query.includeInactive === '1',
+      signal,
+    })
+  }))
+
+  app.get('/api/team/specs/:id/clauses', ctx.localRead(async (request) => {
+    const teamSpecId = z.string().min(1).max(128).regex(/^[A-Za-z0-9_.:-]+$/).parse(request.params.id)
+    return ctx.specClauses.readTeamSpecClauses(teamSpecId)
+  }))
+
+  const parseGlobalClausesGetQuery = (raw: Request['query']) => {
+    const asList = (v: unknown): string[] =>
+      Array.isArray(v) ? v.flatMap(item => String(item).split(',')).map(s => s.trim()).filter(Boolean)
+        : typeof v === 'string' ? v.split(',').map(s => s.trim()).filter(Boolean) : []
+    const asBool = (v: unknown): boolean | undefined =>
+      v === 'true' || v === '1' ? true : v === 'false' || v === '0' ? false : undefined
+    const asInt = (v: unknown): number | undefined => {
+      if (typeof v !== 'string' || !v.trim()) return undefined
+      const n = Number.parseInt(v, 10)
+      return Number.isSafeInteger(n) ? n : undefined
+    }
+    return {
+      ...(typeof raw.dimension === 'string' ? { dimension: raw.dimension } : {}),
+      ...(typeof raw.q === 'string' ? { q: raw.q } : {}),
+      ...(raw.projectIds !== undefined ? { projectIds: asList(raw.projectIds) } : {}),
+      ...(raw.teamProjectIds !== undefined ? { teamProjectIds: asList(raw.teamProjectIds) } : {}),
+      ...(raw.specIds !== undefined ? { specIds: asList(raw.specIds) } : {}),
+      ...(typeof raw.activity === 'string' ? { activity: raw.activity } : {}),
+      ...(asBool(raw.includeClosed) !== undefined ? { includeClosed: asBool(raw.includeClosed) } : {}),
+      ...(raw.contentStatuses !== undefined ? { contentStatuses: asList(raw.contentStatuses) } : {}),
+      ...(raw.statusBuckets !== undefined ? { statusBuckets: asList(raw.statusBuckets) } : {}),
+      ...(raw.authoritySources !== undefined ? { authoritySources: asList(raw.authoritySources) } : {}),
+      ...(typeof raw.coverage === 'string' ? { coverage: raw.coverage } : {}),
+      ...(asBool(raw.hasPendingOq) !== undefined ? { hasPendingOq: asBool(raw.hasPendingOq) } : {}),
+      ...(asBool(raw.hasDrift) !== undefined ? { hasDrift: asBool(raw.hasDrift) } : {}),
+      ...(asBool(raw.includePureTeam) !== undefined ? { includePureTeam: asBool(raw.includePureTeam) } : {}),
+      ...(asInt(raw.offset) !== undefined ? { offset: asInt(raw.offset) } : {}),
+      ...(asInt(raw.limit) !== undefined ? { limit: asInt(raw.limit) } : {}),
+    }
+  }
+
+  app.get('/api/clauses', ctx.localRead(async (request, signal) => {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (!view?.readOnly && ctx.health.snapshot().status !== 'stalled') {
+      await syncAllActiveProjectSpecs(ctx.workbench, signal)
+    }
+    return ctx.specClauses.queryGlobalClauses(parseGlobalClausesGetQuery(request.query), signal)
+  }))
+
+  app.post('/api/clauses/query', ctx.localRead(async (request, signal) => {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (!view?.readOnly && ctx.health.snapshot().status !== 'stalled') {
+      await syncAllActiveProjectSpecs(ctx.workbench, signal)
+    }
+    return ctx.specClauses.queryGlobalClauses(request.body ?? {}, signal)
+  }))
+
   app.get('/api/projects', (_request, response) => {
     const items = ctx.workbench.catalog().projects
       .filter(project => project.active)
@@ -82,16 +154,21 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
     }).catch(next)
   })
 
-  app.post('/api/home/import', (request, response) => {
+  app.post('/api/home/import', ctx.localRead(async (request, signal) => {
     const value = ctx.specGovernance.importHome(request.body)
-    response.json(value)
-  })
+    if (ctx.health.snapshot().status !== 'stalled') {
+      await syncAllActiveProjectSpecs(ctx.workbench, signal, { force: true })
+    }
+    return value
+  }))
 
-  app.post('/api/home/bind', (request, response, next) => {
-    void bindHome(ctx.workbench, request.body).then(value => {
-      response.json(value)
-    }).catch(next)
-  })
+  app.post('/api/home/bind', ctx.localRead(async (request, signal) => {
+    const value = await bindHome(ctx.workbench, request.body)
+    if (ctx.health.snapshot().status !== 'stalled') {
+      await syncAllActiveProjectSpecs(ctx.workbench, signal, { force: true })
+    }
+    return value
+  }))
 
   app.get('/api/node-specs', (request, response) => {
     const query = nodeSpecsQuerySchema.parse(request.query)
@@ -328,6 +405,10 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   })
 
   app.post('/api/work-items', ctx.localRead(async (request, signal) => {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (!(view?.kind === 'dsh' && view.readOnly) && ctx.health.snapshot().status !== 'stalled') {
+      await syncAllActiveProjectSpecs(ctx.workbench, signal)
+    }
     await ctx.specReads.syncTeam(false, signal)
     return ctx.specReads.workItems(request.body)
   }))
@@ -445,10 +526,15 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
     response.json(ctx.specGovernance.confirmationDiff(id, request.body))
   })
 
-  app.post('/api/commands', (request, response) => {
+  app.post('/api/commands', ctx.localRead(async (request, signal) => {
     const result = ctx.workbench.command(request.body)
-    response.json(result)
-  })
+    const actionKind = (request.body as { action?: { kind?: unknown } } | undefined)?.action?.kind
+    const projectId = (result as { projectId?: unknown } | undefined)?.projectId
+    if (actionKind === 'addProject' && typeof projectId === 'string' && ctx.health.snapshot().status !== 'stalled') {
+      await syncConventionalProjectSpecs(ctx.workbench, projectId, signal, { force: true })
+    }
+    return result
+  }))
 
   app.get(['/api/receipts', '/api/receipts/:id'], (request, response) => {
     response.json(ctx.jobLedger.requestReceipt(identifier.parse(request.params.id ?? request.query.requestId)))

@@ -359,6 +359,7 @@ export interface JobActivity {
   output?: string
   itemId?: string
   operation?: string
+  toolSource?: 'workbench' | 'builtin' | 'extension'
   path?: string
   projectId?: string
   error?: string

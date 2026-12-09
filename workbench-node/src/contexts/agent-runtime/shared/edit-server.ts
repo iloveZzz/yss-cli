@@ -88,13 +88,16 @@ export interface EditServerOptions {
   onAskQuestion?: (input: { prompt: string, reason: string, options: string[] }, signal: AbortSignal) => Promise<string>
   onAskStructuredInput?: (input: StructuredInputRequest, signal: AbortSignal) => Promise<string>
   onUpdatePlan?: (steps: Array<{ title: string, status: 'pending' | 'inProgress' | 'completed' }>) => Promise<void> | void
+  onHomeWorkspace?: (args: Record<string, unknown>, signal: AbortSignal) => Promise<{
+    text: string, isError?: boolean, errorCode?: string
+  }>
   onRunVerifier?: (input: { verifierId: string, target?: string }) => Promise<{ text: string, isError?: boolean }>
   onInspectBotSetup?: (input: { scope?: 'overview' | 'assistant' | 'channel', id?: string, name?: string }) => Promise<{ text: string, isError?: boolean }>
   onProposeBotSetup?: (input: Record<string, unknown>) => Promise<{ text: string, isError?: boolean }>
   /** FR-04.2: Strictly read-only retrieval tools — denials NEVER trigger Mandate onBoundaryViolation! */
   onSearchMemoryAndHistory?: (input: { query: string, scope?: string, since?: string, cursor?: string }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
   onReadProjectWiki?: (input: { action: 'list' | 'search' | 'read', target?: 'project' | 'home', path?: string, query?: string }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
-  onReadSkill?: (input: { skillId: string }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
+  onReadSkill?: (input: { skillId: string, reference?: 'references/example.md' }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
   /** FR-08.2 / CM-Q10: Explicit authorization predicate for CONTEXT.md / docs/project-facts.md writes (default false). */
   allowRepoFactWrite?: (relPath: string) => boolean
 }
@@ -107,6 +110,8 @@ export interface EditServerHandle {
   structuredInputTools: boolean
   setupTools: boolean
   verifierTools: boolean
+  homeWorkspaceTools?: boolean
+  invoke?: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<ReturnType<typeof mcpToolResult>>
   readonlyRetrievalTools: boolean
   descriptor: () => Record<string, unknown>
   arm: () => void
@@ -292,7 +297,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
   }
 
   const handleToolCall = async (name: string, args: Record<string, unknown>, questionSignal?: AbortSignal) => {
-    if (!armed || closed) return mcpToolResult('工具通道当前未启用或已撤回。', true, 'tool_unavailable')
+    if (!armed || closed || questionSignal?.aborted) return mcpToolResult('工具通道当前未启用或已撤回。', true, 'tool_unavailable')
 
     if (name === 'ask_bot_question') {
       if (!options.onAskQuestion || !questionSignal) {
@@ -425,6 +430,12 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       return mcpToolResult('已更新本轮执行计划。')
     }
 
+    if (name === 'home_workspace') {
+      if (!options.onHomeWorkspace || !questionSignal) return mcpToolResult('当前会话没有 Home 工作区。', true, 'tool_unavailable')
+      const result = await options.onHomeWorkspace(args, questionSignal)
+      return mcpToolResult(result.text, result.isError, result.errorCode)
+    }
+
     if (name === 'run_verifier') {
       if (!options.onRunVerifier) {
         return mcpToolResult('当前会话未启用受控验证运行器。', true)
@@ -481,6 +492,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       }
       const parsed = z.object({
         skillId: z.string().trim().min(1, 'skillId 不能为空').max(256),
+        reference: z.literal('references/example.md').optional(),
       }).safeParse(args)
       if (!parsed.success) {
         return mcpToolResult(parsed.error.issues[0]?.message ?? 'read_skill 参数无效。', true, 'invalid_input')
@@ -946,11 +958,12 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       if (options.onReadSkill) {
         tools.push({
           name: 'read_skill',
-          description: '按需只读获取当前会话/Mandate 已启用且通过校验的技能正文（SKILL.md）。',
+          description: '读取已启用的技能正文。读取测试或部署技能引用的随包示例时可指定 reference。',
           inputSchema: {
             type: 'object',
             properties: {
               skillId: { type: 'string', description: '技能索引中提供的带命名空间技能标识' },
+              reference: { type: 'string', enum: ['references/example.md'] },
             },
             required: ['skillId'],
           },
@@ -962,7 +975,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
 
     if (rpc.method === 'tools/call') {
       const toolName = typeof params.name === 'string' ? params.name : ''
-      const observeDisconnect = toolName === 'ask_bot_question' || toolName === 'ask_structured_input'
+      const observeDisconnect = toolName === 'home_workspace' || toolName === 'ask_bot_question' || toolName === 'ask_structured_input'
         || (options.beforeWrite && (toolName === 'edit' || toolName === 'write'))
       const questionConnection = observeDisconnect ? new AbortController() : undefined
       function disconnectQuestion() {
@@ -1015,6 +1028,8 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     structuredInputTools: Boolean(options.onAskStructuredInput),
     setupTools: Boolean(options.onInspectBotSetup || options.onProposeBotSetup),
     verifierTools: Boolean(options.onRunVerifier),
+    homeWorkspaceTools: Boolean(options.onHomeWorkspace),
+    invoke: handleToolCall,
     readonlyRetrievalTools: Boolean(options.onSearchMemoryAndHistory || options.onReadProjectWiki || options.onReadSkill),
     descriptor: () => ({
       name: 'yss',

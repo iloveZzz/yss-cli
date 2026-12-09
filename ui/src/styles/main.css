@@ -523,6 +523,11 @@ html { scroll-padding-block-start: 16px; }
   transform: translateY(-0.22em) rotate(45deg);
 }
 
+[data-slot='select-item']:focus-visible,
+[data-slot='select-trigger']:focus-visible {
+  outline: none;
+}
+
 .single-select-trigger {
   min-width: 0;
   max-width: 100%;
@@ -670,7 +675,9 @@ html { scroll-padding-block-start: 16px; }
   [data-slot='skeleton'], [data-slot='spinner'] { animation: none; }
 }
 @media (forced-colors: active) {
-  .single-select-trigger:focus { outline: 2px solid Highlight; outline-offset: 2px; }
+  .single-select-trigger:focus,
+  [data-slot='select-trigger']:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  [data-slot='select-item'][data-highlighted] { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 
 /* Unified frosted-glass thin scrollbars, stable gutters, and scroll edge affordances. */

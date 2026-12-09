@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
-import { computed, nextTick, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, shallowRef, useTemplateRef, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Card } from '@/components/ui/card'
@@ -16,11 +17,16 @@ import {
   MessageScrollerViewport
 } from '@/components/ui/message-scroller'
 import type { ConversationPage, JobActivity } from '@/services/workbench-platform'
+import { getJobCanvases, type BotCanvasSnapshot } from '@/services/workbench-bots'
+import { assistantVisualHostKey, type CanvasOpenRequest, type DiagramInspectTarget } from '../schemas/assistant-visual-host'
 import ConversationMessage from './ConversationMessage.vue'
 import ConversationQuestion from './ConversationQuestion.vue'
 import ConversationReasoning from './ConversationReasoning.vue'
 import ConversationTool from './ConversationTool.vue'
 import GrokProgress from './GrokProgress.vue'
+
+const BotCanvasPane = defineAsyncComponent(() => import('@/views/Bots/components/canvas/BotCanvasPane.vue'))
+const BotDiagramViewerPane = defineAsyncComponent(() => import('@/views/Bots/components/canvas/BotDiagramViewerPane.vue'))
 
 const props = defineProps<{
   jobId: string
@@ -39,8 +45,99 @@ const props = defineProps<{
   submit: (requestId: string, value: unknown) => Promise<string | void>
 }>()
 const emit = defineEmits<{ retry: []; older: [] }>()
+const router = useRouter()
 const section = useTemplateRef<HTMLElement>('section')
 const grokMessage = computed(() => props.page?.host === 'grok' ? props.items.findLast(row => row.kind === 'message')?.id : undefined)
+
+const roundCanvases = shallowRef<BotCanvasSnapshot[]>([])
+const sourceConversationId = shallowRef<string | null>(null)
+const drawerMode = shallowRef<'closed' | 'canvas' | 'diagram'>('closed')
+const activeCanvasLogicalId = shallowRef('')
+const activeCanvasVersion = shallowRef<number | null>(null)
+const liveOverlayCanvas = shallowRef<BotCanvasSnapshot | null>(null)
+const activeDiagram = shallowRef<DiagramInspectTarget | null>(null)
+let drawerTriggerEl: HTMLElement | null = null
+
+const mergedRoundCanvases = computed<BotCanvasSnapshot[]>(() => {
+  if (!liveOverlayCanvas.value) return roundCanvases.value
+  const exists = roundCanvases.value.some(c => c.roundId === liveOverlayCanvas.value!.roundId && c.indexInRound === liveOverlayCanvas.value!.indexInRound)
+  return exists ? roundCanvases.value : [...roundCanvases.value, liveOverlayCanvas.value]
+})
+
+const latestVersionByLogical = computed<Record<string, number>>(() => {
+  const map: Record<string, number> = {}
+  for (const snap of mergedRoundCanvases.value) {
+    if (snap.status === 'ready' && snap.version !== null) {
+      map[snap.logicalId] = Math.max(map[snap.logicalId] ?? 0, snap.version)
+    }
+  }
+  return map
+})
+
+watch([() => props.jobId, () => props.terminal], ([id], _prev, onCleanup) => {
+  if (!id) {
+    roundCanvases.value = []
+    sourceConversationId.value = null
+    return
+  }
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  void getJobCanvases(id, controller.signal)
+    .then((res) => {
+      if (controller.signal.aborted) return
+      roundCanvases.value = res.items
+      sourceConversationId.value = res.conversationId
+    })
+    .catch(() => {
+      // Non-Bot jobs or unavailable canvases simply stay empty.
+    })
+}, { immediate: true })
+
+function openJobCanvas(request: CanvasOpenRequest) {
+  if (request.liveSnapshot) liveOverlayCanvas.value = request.liveSnapshot
+  activeCanvasLogicalId.value = request.logicalId
+  activeCanvasVersion.value = request.version ?? null
+  drawerTriggerEl = request.triggerEl ?? null
+  drawerMode.value = 'canvas'
+}
+
+function openJobDiagram(target: DiagramInspectTarget) {
+  activeDiagram.value = target
+  drawerTriggerEl = target.triggerEl ?? null
+  drawerMode.value = 'diagram'
+}
+
+function closeDrawer() {
+  drawerMode.value = 'closed'
+  activeDiagram.value = null
+  const trigger = drawerTriggerEl
+  drawerTriggerEl = null
+  if (trigger?.isConnected) void nextTick(() => trigger.focus({ preventScroll: true }))
+}
+
+function openSourceConversation() {
+  if (!sourceConversationId.value) return
+  closeDrawer()
+  void router.push({
+    name: 'workbench-bots',
+    query: { conversation: sourceConversationId.value, round: props.jobId },
+  })
+}
+
+function onDrawerEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || drawerMode.value === 'closed') return
+  event.preventDefault()
+  event.stopPropagation()
+  closeDrawer()
+}
+
+onMounted(() => window.addEventListener('keydown', onDrawerEscape))
+onBeforeUnmount(() => window.removeEventListener('keydown', onDrawerEscape))
+
+provide(assistantVisualHostKey, {
+  openCanvas: openJobCanvas,
+  openDiagram: openJobDiagram,
+})
 
 watch(() => props.hasOlder, async (hasOlder) => {
   if (hasOlder || document.activeElement !== section.value?.querySelector('[data-load-older]')) return
@@ -110,6 +207,9 @@ defineExpose({ focusQuestion })
                   :job-id="jobId"
                   :assistant-label="assistantLabel"
                   assistant-ui
+                  allow-canvas
+                  :round-canvases="mergedRoundCanvases"
+                  :latest-version-by-logical="latestVersionByLogical"
                   :round-prompt="page.prompt"
                   :citation-streaming="row.kind === 'message' && !row.status"
                   :streaming="row.kind === 'message' && !row.status && !terminal && (page.host !== 'grok' || row.id === grokMessage)"
@@ -157,6 +257,31 @@ defineExpose({ focusQuestion })
         label="正在读取本轮会话"
       />
     </Card>
+    <div v-if="drawerMode !== 'closed'" class="job-visual-overlay" role="dialog" aria-modal="true" :aria-label="drawerMode === 'canvas' ? '单轮画布只读预览' : '图表与图解大图检视'">
+      <BotCanvasPane
+        v-if="drawerMode === 'canvas'"
+        :conversation-id="sourceConversationId ?? jobId"
+        :snapshots="mergedRoundCanvases"
+        :active-logical-id="activeCanvasLogicalId"
+        :active-version="activeCanvasVersion"
+        :can-fill-draft="false"
+        read-only-reason="单轮执行回看页仅供只读查看；点击「打开原会话」可返回 Bot 会话查看跨轮多版本与差异。"
+        :fullscreen="false"
+        drawer-mode
+        :source-conversation-link="sourceConversationId ? { path: `/bots?conversation=${encodeURIComponent(sourceConversationId)}&round=${encodeURIComponent(jobId)}`, label: '打开原会话' } : null"
+        @select-canvas="(logicalId, ver) => { activeCanvasLogicalId = logicalId; activeCanvasVersion = ver }"
+        @open-source-conversation="openSourceConversation"
+        @close="closeDrawer"
+      />
+      <BotDiagramViewerPane
+        v-else-if="drawerMode === 'diagram' && activeDiagram"
+        :target="activeDiagram"
+        :fullscreen="false"
+        drawer-mode
+        return-label="关闭"
+        @close="closeDrawer"
+      />
+    </div>
   </section>
 </template>
 
@@ -228,5 +353,13 @@ defineExpose({ focusQuestion })
   .conversation-scroll-content {
     padding-inline: 12px;
   }
+}
+.job-visual-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: var(--color-background, #ffffff);
+  display: flex;
+  flex-direction: column;
 }
 </style>

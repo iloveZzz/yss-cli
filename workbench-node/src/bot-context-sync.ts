@@ -103,6 +103,8 @@ export function computeStaticBaselineDigest(params: {
   memberDuty?: string
   folderScope: { mode: string, directories: Record<string, unknown> } | null
   boundProjectId: string | null
+  accessMode?: string
+  homeWorkspace?: boolean
 }): string {
   return sha256(JSON.stringify({
     profileInstruction: params.profileInstruction,
@@ -111,6 +113,8 @@ export function computeStaticBaselineDigest(params: {
     channelPurpose: params.channelPurpose ?? '',
     memberDuty: params.memberDuty ?? '',
     boundProjectId: params.boundProjectId,
+    accessMode: params.accessMode ?? 'readOnly',
+    homeWorkspace: Boolean(params.homeWorkspace),
     folderScope: params.folderScope
       ? { mode: params.folderScope.mode, dirs: Object.keys(params.folderScope.directories).sort() }
       : null,

@@ -78,7 +78,7 @@ const request = computed<EngineeringRequest>(() => ({
     ? values.profile
     : undefined,
   installation: selected.value?.fields.some((field) => field.name === 'installation')
-    ? values.installation
+    ? (values.installation === 'installedScope' ? undefined : values.installation)
     : undefined,
   variables: selected.value?.fields.some((field) => field.name === 'variables')
     ? Object.fromEntries(Object.entries(variables).filter(([, value]) => value.trim()))
@@ -114,6 +114,17 @@ watch(
     if (value) values.root = value
   }
 )
+let requestRevision = 0
+watch(request, () => {
+  requestRevision++
+  previewSource.value = ''
+  error.value = undefined
+}, { flush: 'sync' })
+watch(() => values.root, () => { inspection.value = undefined }, { flush: 'sync' })
+watch(operation, (id, previous) => {
+  if (id === 'sync') values.installation = 'installedScope'
+  else if (previous === 'sync') values.installation = 'project'
+}, { flush: 'sync' })
 watch(recipe, (id) => {
   const choice = recipes.value.find((item) => item.id === id)
   if (!choice) return
@@ -150,7 +161,9 @@ async function inspect() {
   action.value = 'inspect'
   error.value = undefined
   try {
-    inspection.value = await inspectEngineering(values.root ?? '')
+    const root = values.root ?? ''
+    const result = await inspectEngineering(root)
+    if (root === values.root) inspection.value = result
   } catch (cause) {
     error.value = errorFeedback(cause)
   } finally {
@@ -164,9 +177,10 @@ async function prepare() {
   action.value = 'prepare'
   error.value = undefined
   try {
+    const revision = requestRevision
     const encoded = JSON.stringify(request.value)
     preview.value = await previewEngineering(request.value)
-    previewSource.value = encoded
+    if (revision === requestRevision) previewSource.value = encoded
   } catch (cause) {
     error.value = errorFeedback(cause)
   } finally {
@@ -179,8 +193,10 @@ async function execute() {
   error.value = undefined
   try {
     const job = await executeEngineering(preview.value.id)
+    previewSource.value = ''
     await router.push(`/jobs/${job.id}`)
   } catch (cause) {
+    previewSource.value = ''
     error.value = errorFeedback(cause)
   } finally {
     action.value = undefined
@@ -224,6 +240,10 @@ const labels: Record<string, string> = {
   spec: 'Spec / 产品 Home',
   backend: 'Java 后端',
   frontend: 'Vue 前端',
+  test: '测试与联调（Test）',
+  deploy: '应用部署（Deploy）',
+  maintain: '运行维护（Maintain）',
+  installedScope: '沿用已安装范围',
   project: '项目资料与技能',
   skills: '技能与必要资源'
 }
@@ -277,6 +297,12 @@ const facts = computed(() => {
   ]
   if (data.profile)
     values.push({ label: '工程类型', value: labels[String(data.profile)] ?? String(data.profile) })
+  for (const [label, items] of [
+    ['默认技能', data.defaultSkills ?? data.defaults], ['显式选择', data.explicitSkills ?? data.explicit],
+    ['可用技能', data.available]
+  ] as const) {
+    if (Array.isArray(items)) values.push({ label, value: items.join('、') || '无' })
+  }
   const project = objectValue(data.installation)
   if (project.profile)
     values.push({
@@ -388,7 +414,7 @@ function fieldOptions(value: unknown) {
               v-model="values[field.name]"
               :name="field.name"
               :aria-label="field.label"
-              :options="fieldOptions(field.options)"
+              :options="fieldOptions(field.name === 'installation' && operation === 'sync' ? ['installedScope', ...options(field.options)] : field.options)"
               :required="field.required"
               :disabled="busy"
             />
@@ -568,6 +594,11 @@ function fieldOptions(value: unknown) {
               }}
             </TableCell>
           </TableRow>
+          <template v-if="installation.profile">
+            <TableRow><TableHead scope="row">安装范围</TableHead><TableCell>{{ labels[String(installation.installation)] }}</TableCell></TableRow>
+            <TableRow><TableHead scope="row">默认技能</TableHead><TableCell>{{ options(inspectionSkills.defaults).join('、') || '无' }}</TableCell></TableRow>
+            <TableRow><TableHead scope="row">显式选择</TableHead><TableCell>{{ options(inspectionSkills.explicit).join('、') || '无' }}</TableCell></TableRow>
+          </template>
           <TableRow v-if="installation.profile">
             <TableHead scope="row">受管内容</TableHead>
             <TableCell>
@@ -745,7 +776,7 @@ function fieldOptions(value: unknown) {
             <pre>{{ readableValue(preview.report) }}</pre>
           </CollapsibleContent>
         </Collapsible>
-        <Alert v-if="!previewCurrent && action !== 'prepare'" class="notice warning">参数已变化，请重新查看执行内容。</Alert>
+        <Alert v-if="!previewCurrent && action !== 'prepare'" class="notice warning">请按当前参数和工程状态重新查看执行内容。</Alert>
         <div class="form-actions">
           <Button type="button" :disabled="busy || !previewCurrent" @click="execute">
             <LoadingIndicator :active="action === 'execute'" />

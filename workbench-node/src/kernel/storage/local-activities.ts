@@ -24,7 +24,7 @@ const errorKinds = new Set(['error', 'failed', 'progressError', 'unsupportedRequ
 type Event = ReturnType<WorkbenchStore['jobEvents']>['items'][number]
 type Activity = {
   id: number, updatedEventId: number, createdAt: unknown, kind: string, text: string, status: string,
-  exitCode: number | null, output?: string, itemId?: string, operation?: string,
+  exitCode: number | null, output?: string, itemId?: string, operation?: string, toolSource?: string,
   projectId?: string, path?: string, error?: string, errorCode?: string,
   hint?: string, displayPath?: string, durationMs?: number, question?: ModelRow, citations?: unknown[],
 }
@@ -62,7 +62,9 @@ function appendActivity(rows: Map<string, Activity>, event: Event) {
   const item = object(payload.item)
   const name = String(event.kind)
   const kind = eventKind(name, payload, item)
-  const itemId = kind === 'question' ? text(payload.requestId) : text(payload.itemId, payload.toolCallId, item.id)
+  const itemId = kind === 'question'
+    ? text(payload.requestId)
+    : text(payload.itemId, payload.toolCallId, kind === 'tool' ? payload.id : '', item.id)
   const key = itemId ? JSON.stringify([kind, text(payload.turnId), itemId]) : String(event.id)
   let row = rows.get(key)
   const body = text(message(item), message(payload))
@@ -81,6 +83,8 @@ function appendActivity(rows: Map<string, Activity>, event: Event) {
   if (kind === 'command') {
     row.text = text(fields.command, row.text, body).slice(0, cap)
     row.output = (text(fields.aggregatedOutput, fields.output, row.output) + delta).slice(0, cap)
+  } else if (kind === 'tool') {
+    row.text = (delta ? row.text + delta : text(body, row.text)).slice(0, cap)
   } else {
     row.text = (delta ? row.text + delta : text(body, row.text, Object.hasOwn(statusLabels, name) ? statusLabels[name] : '', name)).slice(0, cap)
   }
@@ -90,6 +94,8 @@ function appendActivity(rows: Map<string, Activity>, event: Event) {
   for (const property of properties) {
     if (typeof fields[property] === 'string') row[property] = fields[property]
   }
+  const source = text(fields.toolSource, kind === 'tool' ? fields.source : '')
+  if (source) row.toolSource = source
   row.path = text(fields.reviewPath, fields.path, row.path) || undefined
   if (Array.isArray(fields.citations)) row.citations = fields.citations
   if (kind === 'question' && itemId) {

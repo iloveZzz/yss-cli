@@ -2,8 +2,8 @@ use crate::{
     bundle::archive::{self, Entry},
     cancel::Cancellation,
     cli::{
-        WorkbenchArgs, WorkbenchCommand, WorkbenchQueryArgs, WorkbenchResponseArgs,
-        WorkbenchSpecAdvanceArgs, WorkbenchSpecSelector,
+        WorkbenchArgs, WorkbenchClausesArgs, WorkbenchCommand, WorkbenchQueryArgs,
+        WorkbenchResponseArgs, WorkbenchSpecAdvanceArgs, WorkbenchSpecSelector,
     },
     error::{ErrorCode, Result, YssError},
     fs::{FileSnapshot, Root},
@@ -1102,6 +1102,7 @@ fn is_direct_http_command(command: &WorkbenchCommand) -> bool {
             | WorkbenchCommand::ProjectList { .. }
             | WorkbenchCommand::Register { .. }
             | WorkbenchCommand::Query(_)
+            | WorkbenchCommand::Clauses(_)
             | WorkbenchCommand::SpecStatus { .. }
             | WorkbenchCommand::SpecSource { .. }
             | WorkbenchCommand::SpecCheckout { .. }
@@ -1150,6 +1151,13 @@ fn command_spec_selector(command: &WorkbenchCommand) -> Option<WorkbenchSpecSele
             source: source.clone(),
             root: root.clone(),
         }),
+        WorkbenchCommand::Clauses(c) if c.spec_id.is_some() || c.source.is_some() => {
+            Some(WorkbenchSpecSelector {
+                spec_id: c.spec_id.clone(),
+                source: c.source.clone(),
+                root: c.root.clone(),
+            })
+        }
         _ => None,
     }
 }
@@ -1430,9 +1438,10 @@ fn resolve_target_workbench(
         });
     }
 
-    // Case D: Global read-only commands (Query / ProjectList / Snapshot) with optional --root
+    // Case D: Global read-only commands (Query / Clauses / ProjectList / Snapshot) with optional --root
     let explicit_query_root = match command {
         WorkbenchCommand::Query(q) => q.root.as_deref(),
+        WorkbenchCommand::Clauses(c) => c.root.as_deref(),
         WorkbenchCommand::ProjectList { root } | WorkbenchCommand::Snapshot { root } => {
             root.as_deref()
         }
@@ -1441,6 +1450,7 @@ fn resolve_target_workbench(
     let is_global_readonly = matches!(
         command,
         WorkbenchCommand::Query(_)
+            | WorkbenchCommand::Clauses(_)
             | WorkbenchCommand::ProjectList { .. }
             | WorkbenchCommand::Snapshot { .. }
     );
@@ -1501,6 +1511,22 @@ fn resolve_spec_id_on_session(
     pre_normalized: Option<&NormalizedSpecSource>,
     other_live_instances: &[LiveInstance],
 ) -> Result<String> {
+    resolve_spec_id_on_session_opts(
+        direct,
+        selector,
+        pre_normalized,
+        other_live_instances,
+        false,
+    )
+}
+
+fn resolve_spec_id_on_session_opts(
+    direct: &DirectNodeSession,
+    selector: &WorkbenchSpecSelector,
+    pre_normalized: Option<&NormalizedSpecSource>,
+    other_live_instances: &[LiveInstance],
+    allow_inactive: bool,
+) -> Result<String> {
     if let Some(id) = &selector.spec_id {
         return Ok(id.clone());
     }
@@ -1526,7 +1552,7 @@ fn resolve_spec_id_on_session(
             .get("specActive")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        if !project_active || !spec_active {
+        if (!project_active || !spec_active) && !allow_inactive {
             return Err(YssError::new(
                 ErrorCode::Conflict,
                 "该规格或所属工程已停用，请先从原入口恢复",
@@ -1596,6 +1622,114 @@ fn attach_other_instances_hint(mut error: YssError, other_live: &[LiveInstance])
         error = error.context("hint", format_other_instances_hint(other_live));
     }
     error
+}
+
+fn validate_clauses_args(args: &WorkbenchClausesArgs) -> Result<()> {
+    let selectors = usize::from(args.spec_id.is_some())
+        + usize::from(args.source.is_some())
+        + usize::from(args.team_spec_id.is_some());
+    if selectors > 1 {
+        return Err(YssError::new(
+            ErrorCode::Argument,
+            "--spec-id、--source 与 --team-spec-id 三者互斥，单 Spec 查询请至多指定一项",
+        ));
+    }
+    if args.limit == 0 || args.limit > 200 {
+        return Err(YssError::new(
+            ErrorCode::Argument,
+            "--limit 须在 1 到 200 之间",
+        ));
+    }
+    Ok(())
+}
+
+fn run_clauses_direct(
+    direct: &DirectNodeSession,
+    c: &WorkbenchClausesArgs,
+    pre_normalized_source: Option<&NormalizedSpecSource>,
+    other_live_instances: &[LiveInstance],
+) -> Result<Value> {
+    if let Some(team_id) = c.team_spec_id.as_deref() {
+        if team_id.trim().is_empty() {
+            return Err(YssError::new(
+                ErrorCode::Argument,
+                "--team-spec-id 不能为空",
+            ));
+        }
+        return direct.call(
+            &format!(
+                "/api/team/specs/{}/clauses",
+                encode_uri_segment(team_id.trim())
+            ),
+            None,
+        );
+    }
+
+    if c.spec_id.is_some() || c.source.is_some() {
+        let selector = WorkbenchSpecSelector {
+            spec_id: c.spec_id.clone(),
+            source: c.source.clone(),
+            root: c.root.clone(),
+        };
+        let spec_id = resolve_spec_id_on_session_opts(
+            direct,
+            &selector,
+            pre_normalized_source,
+            other_live_instances,
+            c.include_inactive,
+        )?;
+        let url = format!(
+            "/api/specs/{}/clauses?scope={}&includeInactive={}",
+            encode_uri_segment(&spec_id),
+            encode_uri_segment(&c.scope),
+            if c.include_inactive { "true" } else { "false" },
+        );
+        return direct.call(&url, None);
+    }
+
+    // Global scoped clauses query
+    let mut project_ids = c.project_ids.clone();
+    if project_ids.is_empty()
+        && let Some(root) = c.root.as_deref()
+    {
+        let abs_root = resolve_explicit_root(root)?;
+        let target_root = canonical_string(&abs_root);
+        let projects_resp = direct.call("/api/projects", None)?;
+        if let Some(items) = projects_resp.get("items").and_then(Value::as_array) {
+            for item in items {
+                let Some(rp) = item.get("rootPath").and_then(Value::as_str) else {
+                    continue;
+                };
+                if canonical_string(Path::new(rp)) == target_root
+                    && let Some(pid) = item.get("id").and_then(Value::as_str)
+                {
+                    project_ids.push(pid.to_owned());
+                }
+            }
+        }
+    }
+
+    let mut payload = json!({
+        "dimension": c.dimension,
+        "q": c.q,
+        "projectIds": project_ids,
+        "teamProjectIds": c.team_project_ids,
+        "specIds": c.spec_ids,
+        "statusBuckets": c.status_buckets,
+        "authoritySources": c.authority_sources,
+        "coverage": if c.uncovered_only { "uncovered" } else { "all" },
+        "activity": c.activity,
+        "includeClosed": c.include_closed,
+        "offset": c.offset,
+        "limit": c.limit,
+    });
+    if c.pending_oq_only {
+        payload["hasPendingOq"] = json!(true);
+    }
+    if c.drift_only {
+        payload["hasDrift"] = json!(true);
+    }
+    direct.call("/api/clauses/query", Some(&payload))
 }
 
 fn run_query_direct(direct: &DirectNodeSession, q: &WorkbenchQueryArgs) -> Result<Value> {
@@ -1877,6 +2011,9 @@ fn execute_direct_http(
             direct.call("/api/register", Some(&payload))
         }
         WorkbenchCommand::Query(q) => run_query_direct(direct, q),
+        WorkbenchCommand::Clauses(c) => {
+            run_clauses_direct(direct, c, pre_normalized_source, other_live_instances)
+        }
         WorkbenchCommand::SpecStatus { selector } => {
             let spec_id = resolve_id(selector)?;
             direct.call(
@@ -2054,6 +2191,9 @@ pub(crate) fn execute(
     }
     if let Some(command) = &args.command {
         check_retired_or_unsupported(command)?;
+        if let WorkbenchCommand::Clauses(c) = command {
+            validate_clauses_args(c)?;
+        }
     }
 
     // Pre-validate and normalize --source (+ optional --root) before instance discovery

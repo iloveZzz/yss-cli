@@ -61,6 +61,8 @@ pub struct ProjectReport {
     pub installation: InstallationKind,
     pub status: String,
     pub dry_run: bool,
+    pub default_skills: BTreeSet<String>,
+    pub explicit_skills: BTreeSet<String>,
     pub changes: Vec<PathChange>,
     pub preserved: Vec<RelPath>,
     pub diagnostics: Vec<SkillDiagnostic>,

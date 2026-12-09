@@ -127,3 +127,117 @@ export async function discoverProjectSpecs(workbench: Workbench, input: unknown,
   candidates.sort((a, b) => a.sourcePath.localeCompare(b.sourcePath))
   return { candidates, warnings, complete }
 }
+
+const AUTO_SYNC_TTL_MS = 5_000
+const autoSyncTimestamps = new Map<string, number>()
+
+function isAutoRegistrableSpecPath(sourcePath: string, text: string): boolean {
+  if (specMetadata(text)) return true
+  const base = posix.basename(sourcePath).toLowerCase()
+  return base === 'spec.md' || (base.endsWith('-spec.md') && base !== '-spec.md')
+}
+
+/**
+ * Automatically discover and register conventional Specs (`docs/spec`, `docs/specs`, `specs`, `.work`)
+ * for an active registered project so users and Bots do not need manual spec association.
+ * Idempotent: skips any already-registered or previously archived/deactivated spec paths.
+ */
+export async function syncConventionalProjectSpecs(
+  workbench: Workbench,
+  projectId: string,
+  signal: AbortSignal,
+  options?: { readonly force?: boolean },
+): Promise<{ readonly registeredCount: number, readonly specIds: string[] }> {
+  const project = workbench.store.find('projects', projectId)
+  if (!project || project.active !== true || (project.disposition ?? 'registered') !== 'registered') {
+    return { registeredCount: 0, specIds: [] }
+  }
+  const cacheKey = `${workbench.store.databaseId}:${projectId}`
+  const now = performance.now()
+  if (!options?.force) {
+    const prev = autoSyncTimestamps.get(cacheKey)
+    if (prev !== undefined && now - prev < AUTO_SYNC_TTL_MS) {
+      return { registeredCount: 0, specIds: [] }
+    }
+  }
+  autoSyncTimestamps.set(cacheKey, now)
+
+  const root = String(project.rootPath)
+  let files: ProjectFiles
+  try {
+    files = await openWikiFiles(root, workbench.store.directory, signal)
+  } catch (cause) {
+    signal.throwIfAborted()
+    return { registeredCount: 0, specIds: [] }
+  }
+
+  const dirs = sourceDirectories(files)
+  if (!dirs.length) return { registeredCount: 0, specIds: [] }
+
+  const registered = new Set(
+    workbench.store.rows('specs')
+      .filter(record => record.projectId === projectId)
+      .map(record => wikiPathKey(String(record.sourcePath))),
+  )
+  const pending = dirs.map(path => ({ path, depth: 0 }))
+  const toRegister: Array<{ sourcePath: string, text: string }> = []
+  let left = maxEntries
+
+  while (pending.length && left > 0) {
+    const { path, depth } = pending.pop()!
+    try {
+      files.assertRoot()
+      const entries = await opendir(files.locate(path).path)
+      for await (const entry of entries) {
+        signal.throwIfAborted()
+        if (left-- <= 0) break
+        if (excluded.has(entry.name.toLowerCase())) continue
+        const sourcePath = path ? `${path}/${entry.name}` : entry.name
+        if (entry.isDirectory()) {
+          if (depth < maxDepth) pending.push({ path: sourcePath, depth: depth + 1 })
+          continue
+        }
+        if (!entry.isFile() || !/\.md$/i.test(entry.name)) continue
+        if (registered.has(wikiPathKey(sourcePath))) continue
+        try {
+          const { bytes } = files.read(sourcePath, maxFile)
+          const text = decoder.decode(bytes)
+          if (!isMainSpec(files, sourcePath, text)) continue
+          if (!isAutoRegistrableSpecPath(sourcePath, text)) continue
+          toRegister.push({ sourcePath, text })
+        } catch (cause) {
+          signal.throwIfAborted()
+        }
+      }
+    } catch (cause) {
+      signal.throwIfAborted()
+    }
+  }
+
+  if (!toRegister.length) return { registeredCount: 0, specIds: [] }
+  toRegister.sort((a, b) => a.sourcePath.localeCompare(b.sourcePath))
+  try {
+    files.assertRoot()
+    return workbench.autoRegisterSpecs(projectId, toRegister)
+  } catch (cause) {
+    signal.throwIfAborted()
+    return { registeredCount: 0, specIds: [] }
+  }
+}
+
+export async function syncAllActiveProjectSpecs(
+  workbench: Workbench,
+  signal: AbortSignal,
+  options?: { readonly force?: boolean },
+): Promise<number> {
+  const activeProjects = workbench.store.rows('projects').filter(
+    row => row.active === true && (row.disposition ?? 'registered') === 'registered',
+  )
+  let total = 0
+  for (const project of activeProjects) {
+    signal.throwIfAborted()
+    const res = await syncConventionalProjectSpecs(workbench, String(project.id), signal, options)
+    total += res.registeredCount
+  }
+  return total
+}

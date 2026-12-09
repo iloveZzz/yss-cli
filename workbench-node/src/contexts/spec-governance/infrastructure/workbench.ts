@@ -1212,6 +1212,47 @@ export class Workbench {
     }
   }
 
+  autoRegisterSpecs(
+    projectId: string,
+    entries: ReadonlyArray<{ readonly sourcePath: string, readonly text: string }>,
+  ): { readonly registeredCount: number, readonly specIds: string[] } {
+    if (!entries.length) return { registeredCount: 0, specIds: [] }
+    return this.store.mutateExtension(() => {
+      const parent = this.store.find('projects', projectId)
+      if (!parent || parent.active !== true || (parent.disposition ?? 'registered') !== 'registered') {
+        return { changed: false, result: { registeredCount: 0, specIds: [] } }
+      }
+      const existingKeys = new Set(
+        this.store.rows('specs')
+          .filter(spec => spec.projectId === projectId)
+          .map(spec => String(spec.sourcePath).normalize('NFD').toLowerCase()),
+      )
+      const time = new Date().toISOString()
+      const specIds: string[] = []
+      for (const entry of entries) {
+        const key = entry.sourcePath.normalize('NFD').toLowerCase()
+        if (existingKeys.has(key)) continue
+        existingKeys.add(key)
+        const record = this.newSpec(projectId, entry.sourcePath, entry.text, time)
+        this.store.saveSpec(record)
+        this.store.appendHistory({
+          id: newId(),
+          projectId,
+          specId: record.id,
+          taskId: null,
+          lifecycleStage: null,
+          at: time,
+          changes: historyField(null, record),
+        })
+        specIds.push(record.id)
+      }
+      return {
+        changed: specIds.length > 0,
+        result: { registeredCount: specIds.length, specIds },
+      }
+    })
+  }
+
   matchReceipt(id: string, input: unknown) {
     const request = mutation.parse(input)
     if (id !== request.requestId) throw new WorkbenchError('INVALID_INPUT', '请求 ID 与原操作不一致。')

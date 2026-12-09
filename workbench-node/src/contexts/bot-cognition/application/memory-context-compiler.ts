@@ -1,12 +1,8 @@
 import type { BotPermission } from '../../../protocol/contracts/bot-access.js'
 import type { ModelRow } from '../../../store.js'
+import { BOT_VISUALIZATION_GUIDANCE } from '../domain/canvas-snapshots.js'
 
-export const PROFILE_INSTRUCTIONS: Record<string, string> = {
-  spec: '负责需求澄清、业务规格编制、验收边界设计与原型核对；只依据真实代码、文档和接口，不虚构未确认细节。',
-  frontend: '负责前端页面结构、交互逻辑、状态流与可访问性实现及核对；优先复用现有组件与设计规范。',
-  backend: '负责后端接口、领域建模、持久化映射、并发保护与验证核对；遵循既有工程约定。',
-  custom: '',
-}
+export { PROFILE_INSTRUCTIONS } from '../../../protocol/contracts/bot-profiles.js'
 
 export interface BotFolderScope {
   mode: 'default' | 'selected' | 'blocked'
@@ -56,6 +52,7 @@ export interface MemoryContextCompileInput {
   readonly resumedTurn?: boolean
   readonly checkout: ModelRow | null
   readonly edit: boolean
+  readonly homeWorkspace?: boolean
   readonly accessMode?: BotPermission
   readonly folderScope: BotFolderScope | null
   readonly referenceText: string | null
@@ -181,11 +178,16 @@ export function compileMemoryContext(input: MemoryContextCompileInput): Compiled
         : null
     if (indexBlock) coreSections.push(indexBlock)
   } else {
-    if (input.checkout) {
+    if (input.checkout || input.homeWorkspace) {
+      const toolHint = input.homeWorkspace
+        ? '通过 home_workspace（先 select 后 edit / write）'
+        : '在允许目录内通过受控工具'
       coreSections.push(
-        input.edit
-          ? '（本续接轮已获受控编辑授权，可在允许目录内编辑非受保护文件；严禁修改 .yss/、CONTEXT.md、docs/project-facts.md。）'
-          : '（本续接轮为只读模式，禁止修改工程文件。）',
+        input.accessMode === 'requestEdit'
+          ? `（本续接轮访问权限为「先询问」，可读取允许的文件；首次实际写入${toolHint}时将由工作台暂停并请用户确认。）`
+          : (input.edit || input.accessMode === 'fullAccess')
+            ? `（本续接轮已获「完全访问」编辑授权，可直接${toolHint}修改非受保护工程文件；严禁修改 .yss/、CONTEXT.md、docs/project-facts.md。）`
+            : '（本续接轮为只读模式，禁止修改工程文件。）',
       )
     }
     if (input.deltaBlock) {
@@ -206,15 +208,18 @@ export function compileMemoryContext(input: MemoryContextCompileInput): Compiled
     if (input.checkout) {
       const dirs = input.folderScope?.mode === 'selected' ? Object.keys(input.folderScope.directories) : []
       const scopeLine = dirs.length ? `允许目录：${dirs.join('、')}` : '允许范围：工程内非保护路径'
+      const editToolHint = input.homeWorkspace
+        ? 'home_workspace（先 select 再 edit / write）'
+        : 'yss 工具的 read / edit / write'
       const modeLine = input.accessMode === 'requestEdit'
-        ? '首次实际写入由工作台暂停，等用户确认本轮范围后执行。'
-        : input.edit
-        ? '本轮已获得受控编辑授权，仅可使用 yss 工具的 read / edit / write 在允许范围内修改工程文件（严禁修改 .yss/、CONTEXT.md、docs/project-facts.md）。'
-        : '本轮处于只读模式，仅可通过 yss read 工具查看允许范围内的工程文件，禁止修改工程文件。'
+        ? '本轮访问权限为「先询问」，首次实际写入由工作台暂停，等用户确认本轮范围后执行。'
+        : (input.edit || input.accessMode === 'fullAccess')
+          ? `本轮已获「完全访问」编辑授权，可直接通过 ${editToolHint} 在允许范围内修改工程文件（严禁修改 .yss/、CONTEXT.md、docs/project-facts.md）。`
+          : '本轮处于只读模式，仅可通过允许的读取工具查看工程文件，禁止修改工程文件。'
       archivalSections.push(
         `# 关联工程与权限\n工程：${String(input.checkout.name ?? input.checkout.projectId)}\n分支：${String(input.checkout.branch ?? '分离 HEAD')} (${String(input.checkout.head ?? '')})\n${scopeLine}\n${modeLine}`,
       )
-    } else {
+    } else if (!input.homeWorkspace) {
       archivalSections.push('# 工作范围\n当前会话未关联登记工程（独立只读讨论模式）。')
     }
   }
@@ -235,6 +240,7 @@ export function compileMemoryContext(input: MemoryContextCompileInput): Compiled
     recallSections.push(
       '# 可用交互与受控只读检索工具\n当任务必须由用户做出关键决策、确认取舍或从多个可选方案中选择时，可调用 `ask_bot_question` 或结构化收集卡 `ask_structured_input`（支持 choice/form/draft/confirm，严禁索取密码/密钥）向用户询问并等待答复；当用户希望新建或调整助手、频道或文件夹时，先调用 `inspect_bot_setup` 只读盘点当前目录（获取稳定 ID），再调用 `propose_bot_setup` 提交声明式批量提案卡供用户人工确认（严禁提案归档或删除）；复杂多步骤任务可调用 `update_plan` 汇报并更新执行步骤。需要查阅历史讨论/记忆/项目事实时可调用 `search_memory_and_history`，查阅当前工程或唯一产品 Home 的 `wiki/` 文档时可调用 `read_project_wiki`，按需读取启用技能正文时可调用 `read_skill`（均为严格受控只读工具）。',
     )
+    recallSections.push(BOT_VISUALIZATION_GUIDANCE)
   }
   if (input.dynamicMemories?.length) {
     recallSections.push(
