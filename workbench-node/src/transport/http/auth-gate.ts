@@ -93,6 +93,7 @@ const STALLED_ALLOWED_CONTROL_PATHS = new Set([
  */
 function isStalledEmergencyStop(method: string, path: string, body: unknown): boolean {
   if (method !== 'POST') return false
+  if (/^\/bot-cli\/requests\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\/stop$/.test(path)) return true
   if (/^\/jobs\/[0-9a-f]{32}\/cancel$/.test(path)) return true
   if (/^\/runtime\/pi\/jobs\/[0-9a-f]{32}\/cancel$/.test(path)) return true
   if (/^\/mandates\/[0-9a-f]{32}\/revoke$/.test(path)) return true

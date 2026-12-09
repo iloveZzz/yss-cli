@@ -248,6 +248,24 @@ yss workbench local-scan --root /absolute/project --json
 
 首次登记时，`register --root` 指定工程根，`--source` 使用相对该根的主 Spec 路径；加上 `--refresh-only` 时仅刷新已登记启用项的来源元数据与 H1 标题，对未登记路径返回 `registered: false` 而不新建重复 Spec（停用项返回 `CONFLICT`）。接续时使用 `workbench request --spec-id "$YSS_PROGRESS_SPEC_ID" --json`。`result.text` 供 Agent 或人员直接阅读，`result.projectRoot`、`result.sourcePath` 和 `result.questions` 可供结构化处理。使用自定义工作台目录的所有命令沿用同一 `--data-dir`。
 
+### 调用普通 Bot
+
+先启动对应的本机工作台。多个实例同时在线时，可用 `workbench --data-dir <目录> bot` 明确目标。首次交办用已登记的助手、工程、任务和稳定请求号，回执包含 `requestId`、`conversationId` 和 `jobId`。
+
+```sh
+yss workbench bot run --assistant "验收助手" --project "导出演练" --task "核对导出规则" --request-id export-check-01 --json
+yss workbench bot status --request-id export-check-01 --wait 30 --json
+# 首轮完成后，conversation_id 取首次回执中的 conversationId
+yss workbench bot run --conversation "$conversation_id" --task "按上轮结论补充用例" --request-id export-case-02 --json
+yss workbench bot result --request-id export-case-02 --json
+# 需要提前结束时使用
+yss workbench bot stop --request-id export-case-02 --json
+```
+
+每个独立任务默认新开会话。原请求断线时使用 `status` 回查，再次提交相同指令须沿用原号。同号改任务返回 `requestMismatch`。新请求指定忙碌的会话时返回 `conversationBusy` 和未受理状态，待原轮终结后可用该指令原号再次交办。空闲会话的人工草稿和所选资料会保留。
+
+`status` 分别返回受理状态和作业状态，等待到期见 `waitExpired`，待答复问题见 `pendingInputIds`。`result` 返回公开答复、文件证据及按作业关联的正式验收回执。答复不完整时，`replyIncompleteReason` 给出原因。已留存的单条活动超过长度上限时为 `activityTextTruncated`。文件证据未采集完整时，`evidence.changeCount` 为 `null`。查询成功的退出码表明查询操作成功，业务结果应读取答复及原验收回执。`stop` 后用 `status` 核对实际终态。
+
 ### 推进单机个人进度与纯离线扫描
 
 单机模式（未绑定活跃团队共享轮次）使用 `spec-advance` 推进工作台中的个人阶段与客观状态；写入时校验 `requestId` 幂等（同 ID 同载荷返回原结果，同 ID 异载荷拒绝）与可选 `--expected-revision` 乐观锁，且项目存在活动/待恢复作业时返回 `LOCKED`、停用 Spec 拒绝更新：

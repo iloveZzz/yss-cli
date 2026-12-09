@@ -272,6 +272,14 @@ export class BotRoundsService {
     return this.pendingAccepts.get(requestId) === conversationId
   }
 
+  isAcceptingRequest(requestId: string): boolean {
+    return this.pendingAccepts.has(requestId)
+  }
+
+  pendingInputIds(jobId: string): string[] {
+    return [...(this.activeJobs.get(jobId)?.waiters.keys() ?? [])]
+  }
+
   /** Reconcile stale running normal Bot rounds after process restart and clear leftover temp CWDs. */
   startupReconcile(): void {
     const now = new Date().toISOString()
@@ -472,13 +480,18 @@ export class BotRoundsService {
   }
 
   /** Accept and dispatch a normal Bot conversation turn (`POST /api/bots/:id/rounds`). */
-  async start(conversationId: string, body: unknown, internal?: { fromQueuedNote?: boolean, homeOwner?: boolean }): Promise<ModelRow> {
+  async start(conversationId: string, body: unknown, internal?: { fromQueuedNote?: boolean, homeOwner?: boolean, externalRequest?: boolean }): Promise<ModelRow> {
     if (this.closing) {
       throw new WorkbenchError('CONFLICT', '工作台正在关闭，暂不受理新任务。', 409)
     }
     const convId = opaqueId.parse(conversationId)
     const parsed = sendSchema.parse(body)
     const fromQueuedNote = internal?.fromQueuedNote === true
+    const externalRequest = internal?.externalRequest === true
+    const usesDesktopDraft = !externalRequest && !fromQueuedNote
+    if (!externalRequest && this.store.extensionById('botExternalRequest', parsed.requestId)) {
+      throw new WorkbenchError('CONFLICT', '请求标识已用于外部 Bot 交办。', 409, { reason: 'requestMismatch' })
+    }
     if (fromQueuedNote && parsed.grantId !== null) {
       throw new WorkbenchError('FORBIDDEN', '队列补充轮次必须严格只读，严禁继承或携带编辑授权。', 403)
     }
@@ -490,6 +503,7 @@ export class BotRoundsService {
       const bot = asObject(rec.bot)
       if (
         rec.kind === 'botRound'
+        && (bot.submissionSource === 'cli') === externalRequest
         && bot.conversationId === convId
         && bot.assistantId === parsed.assistantId
         && bot.prompt === trimmedPrompt
@@ -547,15 +561,15 @@ export class BotRoundsService {
         const view = this.bots.conversation(convId)
         const rounds = view.rounds
         if (rounds.some(r => !terminalJobStatus(String(r.status ?? '')))) {
-          throw new WorkbenchError('CONFLICT', '当前仍有未结束的执行轮次。', 409)
+          throw new WorkbenchError('CONFLICT', '当前仍有未结束的执行轮次。', 409, { reason: 'conversationBusy' })
         }
 
-        const rawDraft = asObject(conv.draft)
+        const rawDraft = usesDesktopDraft ? asObject(conv.draft) : {}
         const pickedReferences = fromQueuedNote ? [] : composerReferences.parse(rawDraft.composerReferences ?? [])
         if (!trimmedPrompt && !pickedReferences.some(item => item.kind === 'skill')) {
           throw new WorkbenchError('INVALID_INPUT', '请输入任务描述或选择本轮技能。')
         }
-        if (!fromQueuedNote) {
+        if (usesDesktopDraft) {
           if (Number(rawDraft.version ?? 0) !== parsed.draftVersion) {
             throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿已变化，请重新保存草稿。', 409)
           }
@@ -890,8 +904,9 @@ export class BotRoundsService {
             assistantName,
             assistantProfile: profile,
             prompt: trimmedPrompt,
-            // GAP-01: Queued note continuations must NEVER mark the user's unsent draft as consumed.
-            draftVersion: fromQueuedNote ? -1 : parsed.draftVersion,
+            // Only a desktop submission consumes its matching draft revision.
+            draftVersion: usesDesktopDraft ? parsed.draftVersion : -1,
+            ...(externalRequest ? { submissionSource: 'cli' } : {}),
             fromQueuedNote,
             grantId: null,
             accessMode,
@@ -966,7 +981,7 @@ export class BotRoundsService {
             const map = homeMaps[0]
             recordsToSave.push({ kind: BOT_HOME_SELECTION_KIND, id: convId, payload: { homeId: map.id, root: map.root } })
           }
-          if (latestConv.grant) {
+          if (latestConv.grant && !externalRequest) {
             recordsToSave.push({
               kind: BOT_CONVERSATION_KIND,
               id: convId,

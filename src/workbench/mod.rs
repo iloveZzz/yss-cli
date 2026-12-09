@@ -1,3 +1,4 @@
+mod bot_cli;
 #[allow(dead_code)]
 pub mod content;
 pub mod history;

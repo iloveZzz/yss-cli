@@ -1111,7 +1111,7 @@ export class WorkbenchStore {
         this.db.exec('COMMIT')
         return object(stored.result)
       }
-      if (this.extensionById('mutationReceipt', id) || this.db.prepare(
+      if (this.hasExtension('botExternalRequest', id) || this.extensionById('mutationReceipt', id) || this.db.prepare(
         "SELECT 1 FROM workbench_records WHERE (kind='jobRequest' AND id=?) OR (kind='job' AND json_extract(payload,'$.requestId')=?) LIMIT 1",
       ).get(id, id)) {
         throw new WorkbenchError('CONFLICT', '请求标识已由旧工作台受理，请查阅原回执。', 409)

@@ -87,7 +87,7 @@ export class LocalBots {
     const original = object(saved.draft)
     const consumed = rounds.some(row => {
       const bot = object(row.bot)
-      return bot.draftVersion === original.version && bot.prompt === String(original.text ?? '').trim()
+      return bot.submissionSource !== 'cli' && bot.draftVersion === original.version && bot.prompt === String(original.text ?? '').trim()
     })
     const draft = consumed ? { ...original, text: '', assistantId: null, needsRecipient: false,
       reference: null, expectedDelivery: [], composerReferences: [] } : original

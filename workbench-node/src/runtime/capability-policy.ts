@@ -10,6 +10,7 @@ export const BASE_CAPABILITIES = [
   'spec-registration',
   'spec-read',
   'receipts',
+  'bot-cli-v1',
   'dsh-view',
   'protocol-append-only',
   'async-io-health-v1',

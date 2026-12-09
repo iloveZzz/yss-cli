@@ -213,6 +213,12 @@ function freshConversation(ownerId: string, title: string, runtime: unknown): Mo
   }
 }
 
+export function freshAssistantConversation(assistant: ModelRow, options: StoredOptions): ModelRow {
+  const settings = (assistant.settings ?? {}) as ModelRow
+  return { ...freshConversation(String(assistant.id), '新话题', settings.runtime),
+    sandboxMode: options.defaultSandbox ? 'required' : 'off' }
+}
+
 function defaultOptions(): StoredOptions {
   return {
     revision: 0,
@@ -1317,10 +1323,8 @@ export class LocalBotsAdmin {
         const channelIdx = catalog.channels.findIndex(c => c.id === ownerId)
         if (assistant) {
           if (assistant.archived === true) throw new WorkbenchError('CONFLICT', '请先恢复已归档助手。', 409)
-          const settings = (assistant.settings ?? {}) as Record<string, unknown>
-          const conv = freshConversation(ownerId, '新话题', settings.runtime)
           const options = parseOptions(this.store.extensionById(BOT_OPTIONS_KIND, ownerId))
-          conv.sandboxMode = options.defaultSandbox ? 'required' : 'off'
+          const conv = freshAssistantConversation(assistant, options)
           const binding = options.projectBinding
           if (binding.enabled && binding.projectId) {
             const projectId = binding.projectId

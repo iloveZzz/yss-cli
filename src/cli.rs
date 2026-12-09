@@ -92,6 +92,7 @@ impl Command {
             Self::Workbench(args) => match &args.command {
                 None => "workbench",
                 Some(WorkbenchCommand::Team(_)) => "workbench.team",
+                Some(WorkbenchCommand::Bot(action)) => action.name(),
                 Some(WorkbenchCommand::Instances { .. }) => "workbench.instances",
                 Some(WorkbenchCommand::Snapshot { .. }) => "workbench.snapshot",
                 Some(WorkbenchCommand::Query(_)) => "workbench.query",
@@ -201,8 +202,85 @@ pub struct WorkbenchArgs {
     #[command(subcommand)]
     pub command: Option<WorkbenchCommand>,
 }
+#[derive(Args)]
+pub struct BotRequestArgs {
+    #[arg(long, value_parser = bot_request_id, help = "调用方提供的稳定请求号，重试时沿用原号")]
+    pub request_id: String,
+}
+
+fn bot_request_id(value: &str) -> std::result::Result<String, String> {
+    if value.len() <= 128
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    {
+        Ok(value.to_owned())
+    } else {
+        Err("请求号须以字母或数字开头，最多 128 个 ASCII 字符，可包含 .、_ 和 -".into())
+    }
+}
+
+#[derive(Subcommand)]
+pub enum BotCommand {
+    #[command(about = "新开独立会话，或在指定的原会话继续交办")]
+    Run {
+        #[command(flatten)]
+        request: BotRequestArgs,
+        #[arg(
+            long,
+            required_unless_present = "conversation",
+            conflicts_with = "conversation",
+            help = "已登记助手的名称或 ID"
+        )]
+        assistant: Option<String>,
+        #[arg(
+            long,
+            required_unless_present = "conversation",
+            conflicts_with = "conversation",
+            help = "已登记工程的名称、根路径或 ID"
+        )]
+        project: Option<String>,
+        #[arg(long, help = "继续交办的原会话 ID，新指令使用新请求号")]
+        conversation: Option<String>,
+        #[arg(long, help = "本轮独立的任务正文")]
+        task: String,
+    },
+    #[command(about = "按原请求号查受理情况、待答问题和真实运行状态")]
+    Status {
+        #[command(flatten)]
+        request: BotRequestArgs,
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            help = "最多等待的秒数，待答、终态或明确未受理时提前返回"
+        )]
+        wait: Option<u32>,
+    },
+    #[command(about = "读取公开答复、文件证据和关联验收回执")]
+    Result(BotRequestArgs),
+    #[command(about = "请求停止原作业，再用 status 核对实际终态")]
+    Stop(BotRequestArgs),
+}
+
+impl BotCommand {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Run { .. } => "workbench.bot.run",
+            Self::Status { .. } => "workbench.bot.status",
+            Self::Result(_) => "workbench.bot.result",
+            Self::Stop(_) => "workbench.bot.stop",
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub enum WorkbenchCommand {
+    #[command(subcommand, about = "在本机工作台交办、续办和核对普通 Bot 任务")]
+    Bot(BotCommand),
     #[command(
         subcommand,
         about = "查询和上报团队 Spec 轮次。开轮及验收请从工作台规格详情办理"
@@ -1943,7 +2021,8 @@ fn dispatch<'a>(
                     ));
                 }
                 Some(
-                    WorkbenchCommand::Queue { .. }
+                    WorkbenchCommand::Bot(_)
+                    | WorkbenchCommand::Queue { .. }
                     | WorkbenchCommand::Mandates { .. }
                     | WorkbenchCommand::Mandate { .. }
                     | WorkbenchCommand::VerifierCapability

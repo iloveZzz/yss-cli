@@ -169,6 +169,7 @@ export {
   type WatcherHostCallbacks,
   type WatcherKind,
 } from './infrastructure/bot-watchers.js'
+export { BotExternalRequests } from './infrastructure/external-requests.js'
 export * from './infrastructure/local-bots-admin.js'
 export { asArray, asObject, composeBotPrompt, decodePreview, epochMs, failureLabel, formatSkillPointerIndex, inputSchema, PREVIEW_BYTES, PROFILE_INSTRUCTIONS, sendSchema, toolTitle, type FileDiffRecord, type TraceStep } from './application/local-bot-prompt.js'
 

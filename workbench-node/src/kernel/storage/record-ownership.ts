@@ -96,6 +96,7 @@ export const BOT_COGNITION_RECORD_KINDS = [
   'botHomeRestore',
   'botConversationSession',
   'botCreation',
+  'botExternalRequest',
   'botDistillRun',
   'botEpisodicLog',
   'botEvidence',

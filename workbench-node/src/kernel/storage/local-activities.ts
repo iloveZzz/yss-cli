@@ -24,7 +24,7 @@ const errorKinds = new Set(['error', 'failed', 'progressError', 'unsupportedRequ
 type Event = ReturnType<WorkbenchStore['jobEvents']>['items'][number]
 type Activity = {
   id: number, updatedEventId: number, createdAt: unknown, kind: string, text: string, status: string,
-  exitCode: number | null, output?: string, itemId?: string, operation?: string, toolSource?: string,
+  exitCode: number | null, output?: string, textTruncated?: boolean, itemId?: string, operation?: string, toolSource?: string,
   projectId?: string, path?: string, error?: string, errorCode?: string,
   hint?: string, displayPath?: string, durationMs?: number, question?: ModelRow, citations?: unknown[],
 }
@@ -86,7 +86,12 @@ function appendActivity(rows: Map<string, Activity>, event: Event) {
   } else if (kind === 'tool') {
     row.text = (delta ? row.text + delta : text(body, row.text)).slice(0, cap)
   } else {
-    row.text = (delta ? row.text + delta : text(body, row.text, Object.hasOwn(statusLabels, name) ? statusLabels[name] : '', name)).slice(0, cap)
+    const next = delta ? row.text + delta : text(body, row.text, Object.hasOwn(statusLabels, name) ? statusLabels[name] : '', name)
+    if (kind === 'message') {
+      if (next.length > cap) row.textTruncated = true
+      else if (body && !delta) delete row.textTruncated
+    }
+    row.text = next.slice(0, cap)
   }
   if (typeof fields.exitCode === 'number') row.exitCode = fields.exitCode
   if (typeof fields.durationMs === 'number' && Number.isFinite(fields.durationMs)) row.durationMs = fields.durationMs
@@ -134,6 +139,14 @@ async function activityIndex(store: WorkbenchStore, id: string, signal: AbortSig
     await tick(undefined, { signal })
   }
   return { job, items: [...rows.values()], cursor, prompt, pending: [...pending.values()] }
+}
+
+/** Read the public assistant messages from the same paged event stream as the conversation view. */
+export async function publicJobReply(store: WorkbenchStore, id: string, signal: AbortSignal) {
+  const { items } = await activityIndex(store, id, signal)
+  const messages = items.filter(item => item.kind === 'message')
+  const truncated = messages.some(item => item.textTruncated)
+  return { text: messages.map(item => item.text).join('\n\n'), truncated }
 }
 
 export async function localActivities(store: WorkbenchStore, id: string, query: unknown, signal: AbortSignal,

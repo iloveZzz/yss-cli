@@ -220,6 +220,8 @@ struct Reply {
 struct Fault {
     code: String,
     message: String,
+    #[serde(default)]
+    context: BTreeMap<String, String>,
 }
 
 impl Fault {
@@ -245,7 +247,9 @@ impl Fault {
             | "GONE" => ErrorCode::NotReady,
             _ => ErrorCode::Io,
         };
-        YssError::new(code, self.message)
+        let mut error = YssError::new(code, self.message);
+        error.context = self.context;
+        error
     }
 }
 
@@ -1022,6 +1026,15 @@ impl DirectNodeSession {
     }
 
     pub(crate) fn call(&self, path: &str, body: Option<&Value>) -> Result<Value> {
+        self.call_with_timeout(path, body, None)
+    }
+
+    pub(super) fn call_with_timeout(
+        &self,
+        path: &str,
+        body: Option<&Value>,
+        timeout: Option<Duration>,
+    ) -> Result<Value> {
         if !path.starts_with("/api/") {
             return Err(YssError::new(ErrorCode::InvalidInput, "工作台接口路径无效"));
         }
@@ -1036,6 +1049,9 @@ impl DirectNodeSession {
                 })?),
             None => self.client.get(&url),
         };
+        if let Some(limit) = timeout {
+            req = req.timeout(limit.min(Duration::from_secs(15)));
+        }
         req = req.header(
             reqwest::header::AUTHORIZATION,
             format!("Bearer {}", self.session.token),
@@ -2215,6 +2231,24 @@ pub(crate) fn execute(
             "[yss workbench] 已自动连接运行中的非默认工作台：dataDir={}",
             canonical_string(&directory)
         );
+    }
+
+    if let Some(WorkbenchCommand::Bot(action)) = &args.command {
+        let direct = match target.connected {
+            Some(session) => session,
+            None => DirectNodeSession::try_connect(&directory)?.ok_or_else(|| {
+                YssError::new(
+                    ErrorCode::NotReady,
+                    "请先启动对应的常驻工作台，再交办或核对 Bot 任务",
+                )
+            })?,
+        };
+        let result = super::bot_cli::execute(&direct, action, cancel)?;
+        return Ok(Some(enrich_with_data_dir(
+            result,
+            direct.data_dir(),
+            Some(direct.database_id()),
+        )));
     }
 
     // Fast path: directly attach to an already-running verified Node.js workbench over loopback HTTP,

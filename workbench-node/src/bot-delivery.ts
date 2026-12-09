@@ -1126,6 +1126,19 @@ export class BotDeliveryService {
     }
   }
 
+  receiptsForJob(jobId: string) {
+    const matches = []
+    for (const row of this.store.extensionRows(DELIVERY_TASK_KIND)) {
+      const task = asDeliveryTask(row)
+      if (!task) continue
+      const receipts = task.receipts.filter(receipt => Array.isArray(receipt.jobIds) && receipt.jobIds.includes(jobId))
+      if (!receipts.length) continue
+      this.assertProjectReadable(currentScope(task).implement.projectId)
+      for (const receipt of receipts) matches.push({ deliveryId: task.id, ...receipt })
+    }
+    return matches
+  }
+
   /** List delivery task summaries, optionally filtered by `specId`. */
   list(specId?: string) {
     assertPlatformSupported()

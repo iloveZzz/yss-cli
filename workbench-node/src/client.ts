@@ -54,9 +54,12 @@ export async function call(session: SessionInfo, path: string, body?: unknown, t
   })
   const value = await response.json()
   if (response.ok) return value
-  const problem = z.object({ error: z.object({ code: z.string(), message: z.string() }) }).safeParse(value)
+  const problem = z.object({ error: z.object({
+    code: z.string(), message: z.string(), context: z.record(z.string(), z.string()).optional(),
+  }) }).safeParse(value)
   if (!problem.success) throw new WorkbenchError('IO', '工作台响应无法核对。', response.status)
-  throw new WorkbenchError(problem.data.error.code, problem.data.error.message, response.status)
+  const { code, message, context } = problem.data.error
+  throw new WorkbenchError(code, message, response.status, context)
 }
 
 export async function browserLink(session: SessionInfo, route?: string): Promise<string> {

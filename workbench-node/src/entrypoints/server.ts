@@ -238,14 +238,16 @@ export async function startServer(
     next(new WorkbenchError('NOT_IMPLEMENTED', '此工作台接口尚未迁移。', 501))
   })
   app.use(express.static(assetDir, { fallthrough: false, dotfiles: 'deny', redirect: false }))
-  app.use((cause: unknown, _request: Request, response: Response, _next: express.NextFunction) => {
+  app.use((cause: unknown, request: Request, response: Response, _next: express.NextFunction) => {
     if (response.headersSent) return response.end()
     const fault = cause as { type?: string, status?: number }
+    const rejectedBotRun = request.path === '/api/bot-cli/run' && cause instanceof WorkbenchError
+      && cause.context?.receiptState === 'notAccepted'
     const error = fault?.type === 'entity.parse.failed'
       ? new WorkbenchError('INVALID_INPUT', '工作台请求的 JSON 无效。')
       : fault?.status === 413
         ? new WorkbenchError('INVALID_INPUT', '工作台请求超出大小限制。', 413)
-        : fault?.status === 404
+        : fault?.status === 404 && !rejectedBotRun
           ? new WorkbenchError('NOT_FOUND', '资源不存在。', 404)
           : cause
     const result = errorBody(error)

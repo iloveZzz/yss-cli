@@ -378,6 +378,6 @@ void run(command, args).catch(error => {
     ? new WorkbenchError('INVALID_INPUT', (error as Error).message)
     : error
   const details = errorBody(value).value.error
-  process.stdout.write(format(`workbench.${command}`, 'error', null, { ...details, context: {} }) + '\n')
+  process.stdout.write(format(`workbench.${command}`, 'error', null, { ...details, context: details.context ?? {} }) + '\n')
   process.exitCode = 1
 })

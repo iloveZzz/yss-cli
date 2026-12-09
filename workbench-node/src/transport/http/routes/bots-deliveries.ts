@@ -1,5 +1,7 @@
 import type { Express, Request } from 'express'
 import type { ServerContext } from '../context.js'
+import { BotExternalRequests } from '../../../contexts/bot-cognition/index.js'
+import { WorkbenchError } from '../../../protocol.js'
 
 const CANVAS_SANDBOX_CSP = [
   "default-src 'none'",
@@ -50,6 +52,16 @@ const CANVAS_SANDBOX_BOOTSTRAP_HTML = `<!DOCTYPE html>
 </html>`
 
 export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): void {
+  const external = new BotExternalRequests(ctx.workbench, ctx.botsAdmin, ctx.botRounds, id => ctx.delivery.receiptsForJob(id))
+  app.use('/api/bot-cli', (request, _response, next) => {
+    if (ctx.sessionView(request.get('authorization'))?.kind === 'owner') return next()
+    next(new WorkbenchError('FORBIDDEN', 'CLI 交办需要已核验的本机工作台连接。', 403))
+  })
+  app.post('/api/bot-cli/run', ctx.localRead(request => external.run(request.body)))
+  app.get('/api/bot-cli/requests/:id', (request, response) => response.json(external.status(request.params.id)))
+  app.get('/api/bot-cli/requests/:id/result', ctx.localRead((request, signal) => external.result(request.params.id, signal)))
+  app.post('/api/bot-cli/requests/:id/stop', (request, response) => response.json(external.stop(request.params.id)))
+
   // Dedicated zero-data offline sandbox shell (no parent script-src 'self' inheritance; zero same-origin when mounted with sandbox="allow-scripts").
   app.get('/bot-canvas-sandbox', (_request, response) => {
     response.set({
