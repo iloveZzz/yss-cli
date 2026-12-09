@@ -100,6 +100,9 @@ const tabs = computed(() => [
 function setQuery(patch: Record<string, string | undefined>) {
   void router.replace({ query: { ...route.query, ...patch } })
 }
+function pushQuery(patch: Record<string, string | undefined>) {
+  void router.push({ query: { ...route.query, ...patch } })
+}
 const tab = computed({
   get: () =>
     tabs.value.some((item) => item.id === route.query.tab) ? String(route.query.tab) : 'overview',
@@ -172,7 +175,7 @@ const sourceClauseSection = computed(() =>
   typeof route.query.locateSection === 'string' ? route.query.locateSection : ''
 )
 function locateClauseInSource(clauseId: string, sectionHeading: string) {
-  setQuery({
+  pushQuery({
     tab: undefined,
     locate: clauseId,
     locateSection: sectionHeading || undefined,
@@ -180,18 +183,18 @@ function locateClauseInSource(clauseId: string, sectionHeading: string) {
 }
 function openClauseEvidence(link: ClauseTargetLink) {
   if (link.kind === 'team') {
-    setQuery({
+    pushQuery({
       tab: 'lifecycle',
       round: link.roundId || undefined,
       item: link.itemId || undefined,
     })
   } else if (link.kind === 'archive') {
-    setQuery({
+    pushQuery({
       tab: 'lifecycle',
       stage: link.stage || 'verification',
     })
   } else if (link.kind === 'bot') {
-    setQuery({
+    pushQuery({
       tab: 'delivery',
       delivery: link.deliveryId || undefined,
     })
@@ -201,16 +204,21 @@ function locateClauseFromQuestion(clauseIds: string[]) {
   if (!clauseIds.length) return
   const first = clauseIds[0]!
   const isAc = first.startsWith('AC') || first.startsWith('AV-AC')
-  setQuery({
+  pushQuery({
     tab: 'clauses',
     cView: isAc ? 'ac' : undefined,
     cBucket: undefined,
     cFilter: undefined,
+    locate: undefined,
+    locateSection: undefined,
     clause: clauseIds.join(','),
   })
 }
 const progress = computed(
   () => snapshot.value?.progress?.[spec.value?.record.id ?? ''] ?? spec.value?.progress
+)
+const localLifecycleProgress = computed(() =>
+  progress.value?.sourceKind === 'team' ? undefined : progress.value
 )
 const remoteRound = computed(() => typeof route.query.round === 'string' ? route.query.round : undefined)
 const issueSource = computed(() => typeof route.query.issueSource === 'string' ? route.query.issueSource : undefined)
@@ -654,7 +662,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :source-usable="sourceUsable"
             :remote-can-write="remoteCanWrite"
             :remote-outcome="remoteOutcome"
-            :progress="progress"
+            :progress="localLifecycleProgress"
             :waiting-for-shared-goal="waitingForSharedGoal"
             :initial-stage="selectedStage"
             :stage-focus="stageFocus"

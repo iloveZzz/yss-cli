@@ -372,10 +372,10 @@ defineExpose({ refresh, data })
           </div>
 
           <!-- 纯团队无正文 / 源不可读提示 -->
-          <Alert v-if="data.pureTeamNoDisk" role="status" class="clauses-banner tone-info">
+          <Alert v-if="data.pureTeamNoDisk" role="status" class="!flex flex-wrap items-center justify-between gap-2 text-left clauses-banner tone-info">
             {{ data.sourceMessage }}
           </Alert>
-          <Alert v-else-if="data.sourceHealth !== 'available'" role="alert" class="clauses-banner tone-warning">
+          <Alert v-else-if="data.sourceHealth !== 'available'" role="alert" class="!flex flex-wrap items-center justify-between gap-2 text-left clauses-banner tone-warning">
             <strong>来源异常：</strong>{{ data.sourceMessage }}
             <template v-if="data.summary.adoptedScopeAcTotal > 0">
               当前仅展示缓存采用版（{{ data.summary.adoptedScopeAcTotal }} 条 AC），磁盘正文不可读。
@@ -383,7 +383,7 @@ defineExpose({ refresh, data })
           </Alert>
 
           <!-- 版本差异提示 -->
-          <Alert v-if="data.hasDrift" role="status" class="clauses-banner tone-warning">
+          <Alert v-if="data.hasDrift" role="status" class="!flex flex-wrap items-center justify-between gap-2 text-left clauses-banner tone-warning">
             <ShieldAlert :size="15" aria-hidden="true" />
             <span>
               <strong>当前磁盘正文与本轮采用版本存在差异</strong>
@@ -490,7 +490,7 @@ defineExpose({ refresh, data })
         </Card>
 
         <!-- DSH 团队人工签收指引提示 -->
-        <Alert v-if="dshSignoffNotice" role="status" class="clauses-banner tone-info">
+        <Alert v-if="dshSignoffNotice" role="status" class="!flex flex-wrap items-center justify-between gap-2 text-left clauses-banner tone-info">
           <span>
             DSH 视图仅供查阅与定位；如需对 <strong>{{ dshSignoffNotice.acId }}</strong> 办理团队人工签收或退回，请前往 Electron 桌面端或浏览器工作台规格详情办理。
           </span>

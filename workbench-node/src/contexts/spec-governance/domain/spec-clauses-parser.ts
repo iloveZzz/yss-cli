@@ -517,21 +517,17 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
         continue
       }
 
-      if (inAcceptanceSection && depth <= acceptanceDepth) {
-        inAcceptanceSection = false
-      }
-      if (ACCEPTANCE_SECTION_RE.test(headingText) && !RESULT_WRITEBACK_SECTION_RE.test(headingText)) {
-        inAcceptanceSection = true
-        acceptanceDepth = depth
-      }
-
       if (activeFrHeadingId && depth <= activeFrHeadingDepth) {
         activeFrHeadingId = null
       }
 
-      // Check FR heading (e.g. "### FR-01 标题" or "### FR-01 · 标题")
+      // Check FR heading FIRST (e.g. "### FR-01 孤立规则（无 AC 覆盖）") so FR titles mentioning "AC"/"验收"
+      // never falsely flip `inAcceptanceSection = true` and suppress bold/table FRs underneath!
       const frH = HEADING_FR_RE.exec(trimmed)
       if (frH && !inResultWritebackSection) {
+        if (inAcceptanceSection && depth <= acceptanceDepth) {
+          inAcceptanceSection = false
+        }
         const id = frH[2]!
         const title = cleanInlineMarkdown(frH[3] ?? '')
         addFr({
@@ -547,6 +543,14 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
         activeFrHeadingDepth = depth
         idx++
         continue
+      }
+
+      if (inAcceptanceSection && depth <= acceptanceDepth) {
+        inAcceptanceSection = false
+      }
+      if (ACCEPTANCE_SECTION_RE.test(headingText) && !RESULT_WRITEBACK_SECTION_RE.test(headingText)) {
+        inAcceptanceSection = true
+        acceptanceDepth = depth
       }
 
       // Check non-table heading AC (e.g. "### AC-07 比较与通过标准")
@@ -721,6 +725,7 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
             sectionHeading: currentH2 || currentSection,
             subClauseRefs: [],
           }, 2, frPriorities)
+          activeFrHeadingId = null
           idx++
           continue
         }
@@ -745,6 +750,7 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
         sectionHeading: currentH2 || currentSection,
         subClauseRefs: [],
       }, 2, frPriorities)
+      activeFrHeadingId = null
       idx++
       continue
     }

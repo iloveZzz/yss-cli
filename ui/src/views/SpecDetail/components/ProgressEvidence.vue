@@ -13,7 +13,7 @@ const props = defineProps<{
   participants: Participant[]
 }>()
 function projectLabel(projectId: string) {
-  const participants = props.participants.filter(
+  const participants = (props.participants ?? []).filter(
     (entry) => entry.projectId === projectId
   )
   return participants.length
@@ -27,7 +27,7 @@ function projectLabel(projectId: string) {
 }
 const versionRows = computed(() => {
   const uniqueVersions = new Map<string, ProjectVersion>()
-  for (const version of props.versions) {
+  for (const version of props.versions ?? []) {
     const key = JSON.stringify([
       version.projectId,
       version.commit,
@@ -49,7 +49,7 @@ const currentVersionRows = computed(() =>
 </script>
 <template>
   <dl class="evidence-facts">
-    <div v-if="evidence.length">
+    <div v-if="evidence?.length">
       <dt>补充依据</dt>
       <dd>
         <ul>

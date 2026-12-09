@@ -135,12 +135,13 @@ markdown.renderer.rules.heading_open = (tokens, index, options, rawEnv, renderer
       if (env.inAcceptanceSection && env.acceptanceDepth !== undefined && depth <= env.acceptanceDepth) {
         env.inAcceptanceSection = false
       }
-      if (MD_ACCEPTANCE_SECTION_RE.test(title)) {
+      const cleanTitle = title.replace(/^[`*_]+/, '').trim()
+      const frHeadingMatch = MD_FR_ID_RE.exec(cleanTitle)
+      if (!frHeadingMatch && MD_ACCEPTANCE_SECTION_RE.test(title)) {
         env.inAcceptanceSection = true
         env.acceptanceDepth = depth
       }
-      const cleanTitle = title.replace(/^[`*_]+/, '').trim()
-      const clauseMatch = MD_FR_ID_RE.exec(cleanTitle) ?? (env.inAcceptanceSection || depth >= 3 ? MD_AC_ID_RE.exec(cleanTitle) : null)
+      const clauseMatch = frHeadingMatch ?? (env.inAcceptanceSection || depth >= 3 ? MD_AC_ID_RE.exec(cleanTitle) : null)
       if (clauseMatch && claimClauseId(env, clauseMatch[0])) {
         tokens[index]?.attrSet('data-clause-id', clauseMatch[0])
       }
@@ -262,9 +263,16 @@ markdown.renderer.rules.paragraph_open = (tokens, index, options, rawEnv, render
   const env = rawEnv as MarkdownEnvironment
   if (env.documentPreview && !env.inResultWriteback && !env.inAcceptanceSection) {
     const inline = tokens[index + 1]
-    if (inline?.type === 'inline' && inline.children?.[0]?.type === 'strong_open') {
-      const firstStrongText = inline.children[1]?.content?.trim() ?? ''
-      const frMatch = MD_FR_ID_RE.exec(firstStrongText)
+    const children = inline?.type === 'inline' ? (inline.children ?? []) : []
+    const firstNonEmptyIdx = children.findIndex(c => c.type !== 'text' || c.content.trim().length > 0)
+    if (firstNonEmptyIdx >= 0 && children[firstNonEmptyIdx]?.type === 'strong_open') {
+      let strongText = ''
+      for (let i = firstNonEmptyIdx + 1; i < children.length; i++) {
+        const child = children[i]
+        if (!child || child.type === 'strong_close') break
+        if (child.type === 'text' || child.type === 'code_inline') strongText += child.content
+      }
+      const frMatch = MD_FR_ID_RE.exec(strongText.trim())
       if (frMatch && claimClauseId(env, frMatch[0])) {
         tokens[index]?.attrSet('data-clause-id', frMatch[0])
       }

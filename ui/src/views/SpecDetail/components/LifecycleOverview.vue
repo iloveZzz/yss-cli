@@ -66,7 +66,7 @@ const selectedStage = computed(() =>
   'research'
 )
 const selected = computed(
-  () => props.progress?.stages.find((stage) => stage.stage === selectedStage.value)
+  () => props.progress?.stages?.find((stage) => stage.stage === selectedStage.value)
 )
 const sharedStages = computed(() => new Map(props.remoteOutcome?.stages.map((stage) => [stage.stage, stage])))
 function displayedStage(stage: NonNullable<typeof selected.value>) {
@@ -267,7 +267,7 @@ async function reconcile() {
         </CollapsibleContent>
       </Collapsible>
     </div>
-    <ul v-if="progress?.conflicts.length" class="notice warning">
+    <ul v-if="progress?.conflicts?.length" class="notice warning">
       <li v-for="conflict in progress.conflicts" :key="conflict">
         {{ conflict }}
       </li>
@@ -365,7 +365,7 @@ async function reconcile() {
       <p v-if="selected.overrideRecord" class="override-reason">
         人工更正原因 · {{ selected.overrideRecord.reason }}
       </p>
-      <ul v-if="selected.conflicts.length" class="notice warning">
+      <ul v-if="selected.conflicts?.length" class="notice warning">
         <li v-for="conflict in selected.conflicts" :key="conflict">
           {{ conflict }}
         </li>
@@ -376,31 +376,31 @@ async function reconcile() {
         :spec-id="specId" :stage="selected.stage" :goal-version="progress.goalVersion" :spec-digest="progress.goal.specDigest"
       />
       <ProgressEvidence
-        :evidence="selected.evidence"
-        :versions="selected.versions"
+        :evidence="selected.evidence ?? []"
+        :versions="selected.versions ?? []"
         :current-versions="progress.currentVersions"
-        :participants="progress.participants"
+        :participants="progress.participants ?? []"
       />
       <dl class="stage-meta">
-        <div v-if="selected.applicable">
+        <div v-if="selected.applicable !== false && selected.progress">
           <dt>阶段进度</dt>
           <dd>{{ progressLabels[selected.progress] }}</dd>
         </div>
-        <div v-if="selected.applicable">
+        <div v-if="selected.applicable !== false && selected.validity">
           <dt>进展有效性</dt>
           <dd>{{ validityLabels[selected.validity] }}</dd>
         </div>
-        <div>
+        <div v-if="selected.source">
           <dt>进展来源</dt>
           <dd>{{ sourceLabels[selected.source] }}</dd>
         </div>
-        <div>
+        <div v-if="selected.lastVerifiedAt">
           <dt>最近核实</dt>
           <dd>{{ dateLabel(selected.lastVerifiedAt) }}</dd>
         </div>
       </dl>
       <ProgressConfirmation
-        v-if="progress.status !== 'canceled'"
+        v-if="progress.status !== 'canceled' && selected.confirmationRequired != null"
         :key="selected.stage"
         :spec-id="specId"
         :progress="progress"
@@ -410,7 +410,7 @@ async function reconcile() {
         @saved="emit('saved')"
       />
       <ParticipantProgressList
-        :participants="selected.participants"
+        :participants="selected.participants ?? []"
         :busy="busy || !!pending"
         :can-correct="canCancel"
         @correct="correct"

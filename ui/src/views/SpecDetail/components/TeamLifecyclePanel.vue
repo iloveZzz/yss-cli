@@ -233,18 +233,38 @@ watch(requestedRound, value => {
   historical.value = value
   void refresh(true)
 })
-watch([round, () => route.query.item], async ([value, item]) => {
-  if (!value || typeof item !== 'string' || !value.progress.items.some(entry => entry.id === item)) return
-  const key = value.id + ':' + item
-  if (key === focusedItem) return
-  await nextTick()
-  if (round.value?.id !== value.id || route.query.item !== item) return
-  const target = document.getElementById('team-acceptance-' + item)
-  if (!target) return
-  focusedItem = key
-  target.scrollIntoView({ block: 'center', behavior: 'smooth' })
-  target.focus({ preventScroll: true })
-})
+const highlightedItemId = ref<string | null>(null)
+watch(
+  [round, () => route.query.item, () => route.query.tab],
+  async ([value, item, activeTab], _prev, onCleanup) => {
+    const isLifecycleVisible = Boolean(props.sharedId) || activeTab === 'lifecycle'
+    if (!isLifecycleVisible || !value || typeof item !== 'string' || !value.progress.items.some(entry => entry.id === item)) {
+      if (typeof item !== 'string') highlightedItemId.value = null
+      return
+    }
+    const key = `${value.id}:${item}:${String(activeTab ?? '')}`
+    if (key === focusedItem && highlightedItemId.value === item) return
+    let cancelled = false
+    onCleanup(() => { cancelled = true })
+    await nextTick()
+    let target: HTMLElement | null = null
+    for (let attempt = 0; attempt < 8; attempt++) {
+      if (cancelled) return
+      const candidate = document.getElementById('team-acceptance-' + item)
+      if (candidate && candidate.getClientRects().length > 0) {
+        target = candidate
+        break
+      }
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    }
+    if (cancelled || !target || round.value?.id !== value.id || route.query.item !== item) return
+    focusedItem = key
+    highlightedItemId.value = item
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    target.focus({ preventScroll: true })
+  },
+  { immediate: true, flush: 'post' },
+)
 
 function reselect() {
   historical.value = ''
@@ -538,10 +558,20 @@ function switchRound(id: string) {
       </section>
       <section v-if="round.progress.items.length" class="space-y-2" aria-label="逐项验收">
         <h4 class="font-medium">逐项验收</h4>
-        <div v-for="item in round.progress.items" :id="'team-acceptance-' + item.id" :key="item.id" tabindex="-1" class="space-y-2 rounded border p-3">
+        <div
+          v-for="item in round.progress.items"
+          :id="'team-acceptance-' + item.id"
+          :key="item.id"
+          tabindex="-1"
+          :class="[
+            'space-y-2 rounded border p-3 transition-colors',
+            highlightedItemId === item.id ? 'border-primary ring-2 ring-primary/40 bg-primary/5 team-acceptance-focused' : '',
+          ]"
+        >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2">
               <strong>{{ item.id }} · {{ situation(item.state) }}</strong>
+              <Badge v-if="highlightedItemId === item.id" variant="default">已定位</Badge>
               <Badge v-if="item.returnedHasNewEvidence" variant="outline">已有新提交证据待复核</Badge>
             </div>
             <div v-if="canDecide && item.state !== 'ownershipPending' && (!detail.acceptanceScope || detail.acceptanceScope.includes(item.id))" class="flex gap-2">

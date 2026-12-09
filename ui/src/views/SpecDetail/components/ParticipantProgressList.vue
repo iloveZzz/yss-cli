@@ -21,7 +21,7 @@ const emit = defineEmits<{
 </script>
 <template>
   <section
-    v-if="participants.length"
+    v-if="participants?.length"
     class="participant-section"
     aria-label="跨仓进展"
   >
@@ -56,8 +56,8 @@ const emit = defineEmits<{
             下一步 · {{ participant.nextAction }}
           </p>
           <ProgressEvidence
-            :evidence="participant.evidence"
-            :versions="participant.versions"
+            :evidence="participant.evidence ?? []"
+            :versions="participant.versions ?? []"
             :participants="[participant]"
           />
           <p v-if="participant.currentVersion" class="current-version">
@@ -70,7 +70,7 @@ const emit = defineEmits<{
           <p v-if="participant.overrideRecord" class="override-reason">
             人工更正原因 · {{ participant.overrideRecord.reason }}
           </p>
-          <ul v-if="participant.conflicts.length" class="notice warning">
+          <ul v-if="participant.conflicts?.length" class="notice warning">
             <li v-for="conflict in participant.conflicts" :key="conflict">
               {{ conflict }}
             </li>

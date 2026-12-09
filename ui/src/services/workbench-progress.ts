@@ -340,7 +340,7 @@ export function decisionLabel(record: DecisionRecord) {
 
 export function stageState(stage: StageSummary, autoConfirmableStages?: Stage[]) {
   if (
-    !stage.applicable &&
+    stage.applicable === false &&
     !(stage.stage === 'delivery' && stage.confirmationRequired)
   )
     return '不适用'
@@ -348,7 +348,7 @@ export function stageState(stage: StageSummary, autoConfirmableStages?: Stage[])
   if (stage.stage === 'delivery' && stage.confirmation?.decision === 'confirm' && stage.source === 'historical') {
     return stage.confirmation.origin === 'automatic' ? '该版本已自动核实' : '该版本已验收'
   }
-  if (stage.validity !== 'current') return validityLabels[stage.validity]
+  if (stage.validity && stage.validity !== 'current') return validityLabels[stage.validity]
   if (stage.progress === 'done' || stage.progress === 'skipped') {
     if (stage.confirmationRequired && !stage.confirmation) {
       return autoConfirmableStages?.includes(stage.stage) ? '待自动核实' : '待确认'

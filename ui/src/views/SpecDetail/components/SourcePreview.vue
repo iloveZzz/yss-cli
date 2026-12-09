@@ -279,6 +279,15 @@ function dismissClauseBanner() {
   clearClauseHighlight()
   emit('clearClause')
 }
+async function waitForVisibleArticle(canScroll: () => boolean): Promise<boolean> {
+  await nextTick()
+  for (let attempt = 0; attempt < 8; attempt++) {
+    if (!canScroll()) return false
+    if (article.value?.getClientRects().length) return true
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+  }
+  return Boolean(canScroll() && article.value?.getClientRects().length)
+}
 async function scrollClause(clauseId?: string, { signal, animate = true }: {
   signal?: AbortSignal
   animate?: boolean
@@ -291,8 +300,7 @@ async function scrollClause(clauseId?: string, { signal, animate = true }: {
     mode.value = 'preview'
     await nextTick()
   }
-  await nextTick()
-  if (!canScroll() || !article.value?.getClientRects().length) return false
+  if (!(await waitForVisibleArticle(canScroll)) || !article.value) return false
   const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
     ? CSS.escape(clauseId)
     : clauseId.replace(/["\\]/g, '\\$&')
@@ -305,10 +313,10 @@ async function scrollClause(clauseId?: string, { signal, animate = true }: {
     const fallbackHeading = fallbackTitle
       ? headings.value.find(h => h.title.trim().toLowerCase() === fallbackTitle || h.title.trim().toLowerCase().includes(fallbackTitle))
       : headings.value[0]
+    clauseNotice.value = { id: clauseId, fallback: true }
     if (fallbackHeading) {
       await scrollFragment(fallbackHeading.id, { signal, animate })
     }
-    clauseNotice.value = { id: clauseId, fallback: true }
     return false
   }
   // Ensure horizontal scroll inside wide tables brings sticky first-column identifier into full view
@@ -316,16 +324,21 @@ async function scrollClause(clauseId?: string, { signal, animate = true }: {
   if (tableScroll) {
     tableScroll.scrollLeft = 0
   }
-  // If inside sticky thead table, add extra top clearance so the row isn't hidden under sticky header
+  // Apply non-color-only focus highlight & notice before scrolling so it is never lost on scroll interruption
+  target.classList.add('clause-focus-highlight')
+  highlightedClauseEl.value = target
+  clauseNotice.value = { id: clauseId, fallback: false }
+
   const stickyHeaderHeight = tableScroll?.querySelector<HTMLElement>('thead')?.getBoundingClientRect().height ?? 0
   cancelHeadingJump()
-  if (animate && preferredMotion.value === 'no-preference') {
-    const jump = new AbortController()
-    headingJump = jump
-    await smoothlyRevealHeading(target, jump.signal)
-    if (headingJump === jump) headingJump = undefined
-  } else {
+  if (props.scrollContainer) {
     revealInReader(target, 'center')
+  } else {
+    target.scrollIntoView({
+      block: 'center',
+      inline: 'nearest',
+      behavior: animate && preferredMotion.value === 'no-preference' ? 'smooth' : 'instant',
+    })
   }
   if (stickyHeaderHeight > 0 && tableScroll) {
     const rowTop = target.getBoundingClientRect().top
@@ -334,12 +347,9 @@ async function scrollClause(clauseId?: string, { signal, animate = true }: {
       tableScroll.scrollTop = Math.max(0, tableScroll.scrollTop - (scrollTop - rowTop))
     }
   }
-  target.classList.add('clause-focus-highlight')
-  highlightedClauseEl.value = target
   target.tabIndex = -1
   target.focus({ preventScroll: true })
   reveal(target)
-  clauseNotice.value = { id: clauseId, fallback: false }
   return true
 }
 defineExpose({ jumpToHeading, jumpToClause: (clauseId: string) => scrollClause(clauseId, { animate: true }) })
@@ -399,15 +409,21 @@ watch([() => props.fragment, () => props.active, mode], ([fragment]) => {
   if (!fragment) linkError.value = ''
   if (!props.clause && source.value && !loading.value && fragment !== currentHeading.value) void scrollFragment(fragment)
 })
-watch([() => props.clause, () => props.active], ([clause, active]) => {
-  if (!clause) {
-    clearClauseHighlight()
-    return
-  }
-  if (active && source.value && !loading.value) {
-    void scrollClause(clause, { animate: true })
-  }
-})
+watch(
+  [() => props.clause, () => props.active, () => source.value],
+  ([clause, active, loaded], _prev, onCleanup) => {
+    if (!clause) {
+      clearClauseHighlight()
+      return
+    }
+    if (active && loaded && !loading.value) {
+      const controller = new AbortController()
+      onCleanup(() => controller.abort())
+      void scrollClause(clause, { signal: controller.signal, animate: true })
+    }
+  },
+  { flush: 'post', immediate: true },
+)
 onBeforeUnmount(() => clearClauseHighlight())
 function retrySource(event: MouseEvent) {
   (event.currentTarget as HTMLElement).closest<HTMLElement>('.preview')?.focus({ preventScroll: true })
