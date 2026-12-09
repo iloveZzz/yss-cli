@@ -58,8 +58,8 @@ defineProps<{ name: keyof typeof artwork }>()
   }
 }
 .rail-glyph {
-  inline-size: .82em;
-  block-size: .82em;
+  inline-size: var(--workbench-rail-glyph-size, .82em);
+  aspect-ratio: 1;
   background: url('../assets/rail-felt-glyphs.webp') no-repeat;
   background-size: 400% 400%;
   background-position: calc(var(--column) * 100% / 3) calc(var(--row) * 100% / 3);
