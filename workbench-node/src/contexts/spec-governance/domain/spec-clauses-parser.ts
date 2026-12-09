@@ -72,7 +72,7 @@ const TABLE_FR_CELL_RE = new RegExp(
   `^(?:\\*{1,2}|\`)?(${FR_ID_BODY})(?:\\*{1,2}|\`)?(?:(?:\\s*[·\\u3000:：—–-]\\s*|\\s+)(.*))?$`,
 )
 const TABLE_AC_CELL_RE = new RegExp(
-  `^(?:\\*{1,2}|\`)?(${AC_ID_BODY})(?:\\*{1,2}|\`)?(?:(?:\\s*[·\\u3000:：—–-]\\s*|\\s+)(.*))?$`,
+  `^(?:\\*{1,2}|\`)?(${AC_ID_BODY})(?:\\*{1,2}|\`)?(?:(?:\\s*[·\\u3000:：—–-]\\s*|\\s+|(?=[（(]))(.*))?$`,
 )
 const LIST_AC_RE = new RegExp(
   `^(?:[-*+]|\\d+[.)])\\s+(?:\\*{1,2}|\`)?(${AC_ID_BODY})(?:\\*{1,2}|\`)?(?:(?:\\s*[·\\u3000:：—–-]\\s*|\\s+)(.*))?$`,
@@ -607,7 +607,15 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
       const isNonRuleSection = NON_RULE_TABLE_SECTION_RE.test(currentH2) || NON_RULE_TABLE_SECTION_RE.test(currentSection)
 
       idx += 2 // skip header + separator
-      while (idx < lines.length && lines[idx]!.trimmed.startsWith('|')) {
+      while (idx < lines.length) {
+        if (!lines[idx]!.trimmed) {
+          while (idx < lines.length && !lines[idx]!.trimmed) idx++
+          // Acceptance authors sometimes separate rows with a blank line without repeating the header.
+          const nextCell = splitTableRow(lines[idx]?.trimmed ?? '')?.[0] ?? ''
+          if (!inAcceptanceSection || !TABLE_AC_CELL_RE.test(cleanInlineMarkdown(nextCell))) break
+        }
+        if (!lines[idx]!.trimmed.startsWith('|')) break
+        if (idx + 1 < lines.length && isTableSeparator(lines[idx + 1]!.trimmed)) break
         const rowItem = lines[idx]!
         const cells = splitTableRow(rowItem.trimmed)
         if (!cells || cells.length === 0) {
@@ -691,7 +699,7 @@ export function parseSpecClauses(source: string): ParsedSpecClauses {
             .map(c => cleanInlineMarkdown(c))
             .filter(Boolean)
           const acSummary = summaryCols.join(' · ').slice(0, 300)
-          const acTitle = (tail && !/^FR/i.test(tail) ? tail : summaryCols[0] ?? acId).slice(0, 120)
+          const acTitle = (tail && !/^[（(]?\s*FR-/i.test(tail) ? tail : summaryCols[0] ?? acId).slice(0, 120)
           acMap.set(acId, {
             id: acId,
             title: acTitle || acId,
