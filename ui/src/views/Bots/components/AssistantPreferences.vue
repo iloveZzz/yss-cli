@@ -216,7 +216,7 @@ async function saveFolders() {
   if (await save({ action: 'folders', projectId: project, ...folderDraft.value })) delete draft.value.folders?.[project]
 }
 function changeSkill(skill: BotSkill, enabled: boolean) {
-  draft.value.skills = { ...draft.value.skills, [skill.id]: { enabled, fingerprint: skill.fingerprint } }
+  draft.value.skills = { ...draft.value.skills, [skill.id]: { enabled, fingerprint: skill.fingerprint, name: skill.name } }
 }
 async function forgetMemoryItem(row: BotMemory) {
   if (row.state === 'saved' && confirmDeleteMemoryId.value !== row.id) {

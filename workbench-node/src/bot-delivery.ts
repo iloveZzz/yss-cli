@@ -8,6 +8,7 @@ import {
   MAX_ACCEPTANCE_ITEMS,
   MAX_ACCEPTANCE_TEXT_BYTES,
   parseSpecAcceptanceItems,
+  pathCoveredBy,
   readEvidenceBasisText,
   type DeliveryAcceptanceItem,
   type FrozenBasisRef,
@@ -47,7 +48,7 @@ import {
   loadRepoProjectFacts,
 } from './contexts/bot-cognition/index.js'
 import type { BotSearchService } from './bot-search.js'
-import { discoverAssistantSkillsWithContent, parseBotAssistantOptions } from './contexts/bot-cognition/index.js'
+import { discoverDeliverySkills, parseBotAssistantOptions } from './contexts/bot-cognition/index.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from './kernel/storage/history.js'
 import { assertProjectNotLockedByRecovery } from './kernel/storage/local-recovery-disposal.js'
 import { recordedDeliveryLifecycle } from './kernel/storage/local-records.js'
@@ -1657,12 +1658,8 @@ export class BotDeliveryService {
 
         // FR-02.2: Enabled skills lightweight pointer index scoped to target.projectId.
         const rawTargetOpts = parseBotAssistantOptions(this.store.extensionById('botAssistantOptions', target.assistantId))
-        const targetSkills = discoverAssistantSkillsWithContent(
-          this.workbench,
-          rawTargetOpts,
-          target.projectId,
-          repoFactsRoot,
-        ).filter(s => s.available && s.enabled)
+        const targetSkills = discoverDeliverySkills(this.workbench, target.assistantId, target.projectId,
+          repoFactsRoot, rawTargetOpts, path => pathCoveredBy(path, target.paths))
 
         const prompt = buildRoundPrompt({
           task,
@@ -2508,12 +2505,9 @@ export class BotDeliveryService {
 
       const allowedPaths = target.paths
       const rawTargetOpts = parseBotAssistantOptions(this.store.extensionById('botAssistantOptions', target.assistantId))
-      const enabledSkills = discoverAssistantSkillsWithContent(
-        this.workbench,
-        rawTargetOpts,
-        target.projectId,
-        editRoot,
-      ).filter(s => s.available && s.enabled)
+      const skillPathAllowed = (path: string) => pathCoveredBy(path, allowedPaths)
+      const enabledSkills = discoverDeliverySkills(this.workbench, target.assistantId, target.projectId,
+        editRoot, rawTargetOpts, skillPathAllowed)
       const scopedReadOnlyTools = this.botSearch
         ? createScopedReadOnlyTools({
             sessionKey: `delivery:${deliveryId}:${jobId}`,
@@ -2521,6 +2515,8 @@ export class BotDeliveryService {
             store: this.store,
             searchService: this.botSearch,
             scope: { kind: 'delivery', projectId: target.projectId },
+            skillCheckoutRoot: editRoot,
+            skillPathAllowed,
             enabledSkills,
             onTrace: (evt) => {
               this.store.commitEffects({
@@ -2541,10 +2537,7 @@ export class BotDeliveryService {
         readOnly: !attempt.input.edit,
         // FR-08.2 / CM-Q10: CONTEXT.md & docs/project-facts.md writable ONLY when explicitly listed in allowedPaths inside isolated candidate worktree.
         allowRepoFactWrite: relPath => attempt.input.edit && isRepoFactExplicitlyAuthorized(relPath, allowedPaths),
-        allowedPath: (relPath) => {
-          if (!allowedPaths.length) return true
-          return allowedPaths.some(p => relPath === p || relPath.startsWith(`${p}/`))
-        },
+        allowedPath: skillPathAllowed,
         ...(scopedReadOnlyTools
           ? {
               onSearchMemoryAndHistory: scopedReadOnlyTools.onSearchMemoryAndHistory,

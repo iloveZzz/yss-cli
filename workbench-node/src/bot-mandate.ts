@@ -36,7 +36,7 @@ import {
 import type { BotSearchService } from './bot-search.js'
 import { formatSkillPointerIndex } from './contexts/bot-cognition/index.js'
 import {
-  discoverAssistantSkillsWithContent,
+  discoverDeliverySkills,
   parseBotAssistantOptions,
   type DiscoveredBotSkill,
 } from './contexts/bot-cognition/index.js'
@@ -187,10 +187,11 @@ export class BotMandateService {
     return flagged
   }
 
-  private captureLockedSkills(assistantId: string, projectId: string, rootDir: string): MandateLockedSkill[] {
+  private captureLockedSkills(assistantId: string, projectId: string, rootDir: string,
+    readPaths: readonly string[], forbiddenDirs: readonly string[]): MandateLockedSkill[] {
     const rawOpts = parseBotAssistantOptions(this.store.extensionById('botAssistantOptions', assistantId))
-    return discoverAssistantSkillsWithContent(this.workbench, rawOpts, projectId, rootDir)
-      .filter(s => s.available && s.enabled)
+    return discoverDeliverySkills(this.workbench, assistantId, projectId, rootDir, rawOpts,
+      path => pathCoveredBy(path, readPaths) && !pathHitsForbidden(path, forbiddenDirs))
       .map(s => ({
         id: s.id,
         name: s.name,
@@ -681,7 +682,8 @@ export class BotMandateService {
     const mandateId = newId()
     const now = new Date().toISOString()
     const candidateRootDir = candidateProjectDirectory(candidate)
-    const lockedSkills = this.captureLockedSkills(scope.implement.assistantId, scope.implement.projectId, candidateRootDir)
+    const lockedSkills = this.captureLockedSkills(scope.implement.assistantId, scope.implement.projectId,
+      candidateRootDir, readPaths, forbiddenDirs)
     const initialRepoFacts = loadRepoProjectFacts(candidateRootDir)
 
     const mandate: StoredMandate = {
@@ -1193,7 +1195,8 @@ export class BotMandateService {
     const nextId = newId()
     const nextRevNo = mandate.revisionNo + 1
     const revCandidateDir = candidateProjectDirectory(candidate)
-    const nextLockedSkills = this.captureLockedSkills(mandate.implement.assistantId, mandate.implement.projectId, revCandidateDir)
+    const nextLockedSkills = this.captureLockedSkills(mandate.implement.assistantId, mandate.implement.projectId,
+      revCandidateDir, nextReadPaths, mandate.implement.forbiddenDirs)
     const nextRepoFacts = loadRepoProjectFacts(revCandidateDir)
     const nextMandate: StoredMandate = {
       ...mandate,
@@ -1736,6 +1739,8 @@ export class BotMandateService {
             store: this.store,
             searchService: this.botSearch,
             scope: { kind: 'mandate', projectId: mandate.implement.projectId },
+            skillCheckoutRoot: candidateDir,
+            skillPathAllowed: path => pathCoveredBy(path, mandate.implement.readPaths),
             forbiddenDirs: mandate.implement.forbiddenDirs,
             enabledSkills: lockedSkillsAsDiscovered,
             onTrace: (evt) => {
@@ -2614,18 +2619,17 @@ export class BotMandateService {
     let readonlyTools: AutoReviewExecutionContext['readonlyTools'] = null
     if (this.botSearch && cfg.projectId && cfg.assistantId) {
       const reviewOpts = parseBotAssistantOptions(this.store.extensionById('botAssistantOptions', cfg.assistantId))
-      const reviewSkills = discoverAssistantSkillsWithContent(
-        this.workbench,
-        reviewOpts,
-        cfg.projectId,
-        ctx.reviewRoot,
-      ).filter(s => s.available && s.enabled)
+      const skillPathAllowed = (path: string) => pathCoveredBy(path, cfg.paths ?? [])
+      const reviewSkills = discoverDeliverySkills(this.workbench, cfg.assistantId, cfg.projectId,
+        ctx.reviewRoot, reviewOpts, skillPathAllowed)
       readonlyTools = createScopedReadOnlyTools({
         sessionKey: `auto-review:${ctx.mandate.id}`,
         workbench: this.workbench,
         store: this.store,
         searchService: this.botSearch,
         scope: { kind: 'auto_review', projectId: cfg.projectId },
+        skillCheckoutRoot: ctx.reviewRoot,
+        skillPathAllowed,
         enabledSkills: reviewSkills,
         onTrace: (evt) => {
           ctx.onReadOnlyToolTrace?.({ at: new Date().toISOString(), ...evt })

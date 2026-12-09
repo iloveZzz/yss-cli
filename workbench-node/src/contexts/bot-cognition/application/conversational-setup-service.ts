@@ -209,7 +209,7 @@ export class BotConversationalSetupService {
         const rootPath = getRoot(p)
         const skills = discoverAssistantSkillsWithContent(this.workbench, emptyOpts, pid, rootPath, 'custom', null)
         for (const s of skills) {
-          if (!map.has(s.id)) {
+          if (s.available && !map.has(s.id)) {
             map.set(s.id, { id: s.id, name: s.name, source: s.source, fingerprint: s.fingerprint, projectId: pid })
           }
         }
@@ -219,7 +219,7 @@ export class BotConversationalSetupService {
     }
     const globalOpts = { ...emptyOpts, includeGlobalSkills: true }
     for (const s of discoverAssistantSkillsWithContent(this.workbench, globalOpts, null, null, 'custom', null)) {
-      if (!map.has(s.id)) {
+      if (s.available && !map.has(s.id)) {
         map.set(s.id, { id: s.id, name: s.name, source: s.source, fingerprint: s.fingerprint, projectId: null })
       }
     }
@@ -545,8 +545,11 @@ export class BotConversationalSetupService {
       const resolved: string[] = []
       for (const ref of skillRefs) {
         const byId = discoveredSkills.get(ref)
-        const byName = byId ?? [...discoveredSkills.values()].find(s => s.name === ref)
-        if (!byName) {
+        const matches = byId ? [byId] : [...discoveredSkills.values()].filter(s => s.name === ref)
+        if (matches.length > 1) {
+          throw new WorkbenchError('CONFLICT', `技能「${ref}」有多个来源，请选择具体的技能 ID：${matches.map(s => s.id).join('、')}。`, 409)
+        }
+        if (!matches.length) {
           const sample = [...discoveredSkills.values()].slice(0, 8).map(s => s.id).join('、')
           throw new WorkbenchError(
             'INVALID_INPUT',
@@ -554,7 +557,7 @@ export class BotConversationalSetupService {
             400,
           )
         }
-        resolved.push(byName.id)
+        resolved.push(matches[0].id)
       }
       return [...new Set(resolved)]
     }
@@ -660,6 +663,8 @@ export class BotConversationalSetupService {
         }
         const effectiveRuntime = op.runtime ? validateRuntime(op.runtime, i) : undefined
         const resolvedEnableSkills = op.enableSkills ? validateSkills(op.enableSkills, i) : undefined
+        const resolvedDisableSkills = op.disableSkills?.map(ref =>
+          Object.hasOwn(existingOpts.skills, ref) ? ref : validateSkills([ref], i)[0])
         if (op.projectFolders) validateProjectFolders(op.projectFolders, i)
         validateFolderRef(op.folderId, op.folderName, i)
 
@@ -695,6 +700,7 @@ export class BotConversationalSetupService {
           ...op,
           ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
           ...(resolvedEnableSkills ? { enableSkills: resolvedEnableSkills } : {}),
+          ...(resolvedDisableSkills ? { disableSkills: resolvedDisableSkills } : {}),
         })
         continue
       }
@@ -1101,12 +1107,12 @@ export class BotConversationalSetupService {
         }
         records.push({ kind: BOT_CONVERSATION_KIND, id: convId, payload: conv })
 
-        const skillsRecord: Record<string, { fingerprint: string, enabled: boolean }> = {}
+        const skillsRecord: Record<string, { name: string, fingerprint: string, enabled: boolean }> = {}
         let needsGlobalSkills = false
         for (const sid of op.skills ?? []) {
           const meta = discoveredSkills.get(sid)
           if (meta) {
-            skillsRecord[meta.id] = { fingerprint: meta.fingerprint, enabled: true }
+            skillsRecord[meta.id] = { name: meta.name, fingerprint: meta.fingerprint, enabled: true }
             if (meta.source === 'user') needsGlobalSkills = true
           }
         }
@@ -1206,7 +1212,7 @@ export class BotConversationalSetupService {
           for (const sid of op.enableSkills) {
             const meta = discoveredSkills.get(sid)
             if (meta) {
-              nextOpts.skills[meta.id] = { fingerprint: meta.fingerprint, enabled: true }
+              nextOpts.skills[meta.id] = { name: meta.name, fingerprint: meta.fingerprint, enabled: true }
               if (meta.source === 'user') nextOpts.includeGlobalSkills = true
               optsChanged = true
               requireNewChatHint = true
@@ -1215,8 +1221,9 @@ export class BotConversationalSetupService {
         }
         if (op.disableSkills?.length) {
           for (const sid of op.disableSkills) {
-            if (nextOpts.skills[sid]) {
-              nextOpts.skills[sid] = { ...nextOpts.skills[sid]!, enabled: false }
+            const choice = nextOpts.skills[sid] ?? discoveredSkills.get(sid)
+            if (choice) {
+              nextOpts.skills[sid] = { name: choice.name, fingerprint: choice.fingerprint, enabled: false }
               optsChanged = true
               requireNewChatHint = true
             }

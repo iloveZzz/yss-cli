@@ -1,5 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
-import { dirname, extname, join, posix, resolve } from 'node:path'
+import { dirname, extname, join, relative, resolve, sep } from 'node:path'
+import { homedir } from 'node:os'
 import { fenceReferenceBlock, scanStructuredSecrets } from '../domain/bot-memory-security.js'
 export type BotSearchRecordType =
   | 'conversation_round'
@@ -52,8 +53,8 @@ import {
   type BotFolderScope,
   type DiscoveredBotSkill,
 } from '../infrastructure/local-bots-admin.js'
-import { inside, missing, projectFile, readLocal } from '../../../kernel/app-paths.js'
-import { deliveryRoleSkills } from '../../../protocol/contracts/bot-profiles.js'
+import { inside, missing } from '../../../kernel/app-paths.js'
+import { readSkillVersion, SKILL_EXAMPLE } from '../infrastructure/bot-skill-source.js'
 import { sha256 } from '../../../protocol.js'
 import { newId, type WorkbenchStore } from '../../../store.js'
 import { wikiPathKey } from '../../spec-governance/index.js'
@@ -108,6 +109,9 @@ export interface ScopedReadOnlyToolsConfig {
     | { kind: 'auto_review', projectId: string }
   /** Optional FR-22 folder scope for solo/channel sessions. */
   folderScope?: BotFolderScope | null
+  /** Checkout and path scope selected by the server for this project round. */
+  skillCheckoutRoot?: string
+  skillPathAllowed?: (relPath: string) => boolean
   /** Optional Mandate forbidden directories list. */
   forbiddenDirs?: readonly string[]
   /** Team/delegatedBy access control. */
@@ -624,43 +628,47 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
     let body = matched.content
     let contentDigest = matched.fingerprint
     const reference = input.reference
-    if (reference && (!matched.absPath || reference !== 'references/example.md' ||
-      !Object.values(deliveryRoleSkills).some(name => name === matched.name))) {
+    if (reference && (!matched.absPath || reference !== SKILL_EXAMPLE)) {
       return deny('该技能没有可从此入口读取的专项场景示例。', 'invalid_input')
     }
     if (matched.absPath) {
       try {
         const realSkillPath = realpathSync(matched.absPath)
         const baseRoot = matched.projectId
-          ? realpathSync(getRoot(config.workbench.project(matched.projectId)))
-          : null
-        if (realSkillPath !== matched.absPath || (baseRoot && !inside(baseRoot, realSkillPath))) {
+          ? realpathSync(config.skillCheckoutRoot ?? getRoot(config.workbench.project(matched.projectId)))
+          : matched.source === 'user' ? realpathSync(homedir()) : dirname(realSkillPath)
+        const manifest = matched.projectId || matched.source === 'user' ? matched.relPath : 'SKILL.md'
+        if (realSkillPath !== matched.absPath || !inside(baseRoot, realSkillPath)
+          || realpathSync(join(baseRoot, manifest)) !== realSkillPath) {
           return deny(`技能路径越出工程根目录边界（符号链接逃逸，Fail-Closed 403）：${matched.id}`, 'unsafe_path')
         }
         const st = lstatSync(realSkillPath)
         if (!st.isFile() || st.size > MAX_SKILL_FILE_BYTES) {
           return deny(`技能文件超出 64 KiB 上限或不是普通文件（403）：${matched.id}`)
         }
+        const allowed = (path: string) => {
+          if (!matched.projectId) return true
+          const within = (dir: string) => path === dir || path.startsWith(dir + '/')
+          const selected = config.folderScope
+          return selected?.mode !== 'blocked'
+            && (selected?.mode !== 'selected' || Object.keys(selected.directories).some(within))
+            && !config.forbiddenDirs?.some(within) && (config.skillPathAllowed?.(path) ?? true)
+        }
+        if (!allowed(manifest) || !allowed(relative(baseRoot, realSkillPath).split(sep).join('/'))) {
+          return deny('技能不在本轮获准的工程目录内。')
+        }
         const liveText = readFileSync(realSkillPath, 'utf8')
-        const liveSha = sha256(liveText)
-        if (liveSha !== matched.fingerprint) {
+        const version = readSkillVersion(matched.name, liveText, baseRoot, manifest, allowed)
+        contentDigest = sha256(liveText)
+        // Older locked rounds selected the manifest alone. They may still read those exact bytes.
+        if (version.fingerprint !== matched.fingerprint && (reference || contentDigest !== matched.fingerprint)) {
           return deny(`技能「${matched.id}」内容摘要已漂移（需重新核对），按 FR-20 红线拒绝读取（403）。`)
         }
         body = liveText
         if (reference) {
-          if (!liveText.includes('](' + reference + ')')) return deny('当前技能版本未引用该示例。', 'not_found')
-          const relative = posix.join(posix.dirname(matched.relPath), reference)
-          const selected = config.folderScope
-          if (matched.projectId && (selected?.mode === 'blocked' || (selected?.mode === 'selected' &&
-            !Object.keys(selected.directories).some(dir => relative.startsWith(dir + '/'))))) {
-            return deny('示例不在本轮获准的工程目录内。')
-          }
-          if (matched.projectId && config.forbiddenDirs?.some(dir => relative === dir || relative.startsWith(dir + '/'))) {
-            return deny('示例所在的工程目录已限制访问。')
-          }
-          const resource = baseRoot ? projectFile(baseRoot, relative) : projectFile(dirname(realSkillPath), reference)
-          body = readLocal(resource, MAX_SKILL_FILE_BYTES).toString('utf8')
-          contentDigest = sha256(body)
+          if (!version.example) return deny(version.reason ?? '当前技能版本未引用该示例。', 'not_found')
+          body = version.example.toString('utf8')
+          contentDigest = sha256(version.example)
         }
       } catch {
         return deny(`技能「${matched.id}」的 ${reference ?? 'SKILL.md'} 不可读或路径已改变。`, 'not_found')
@@ -685,7 +693,7 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
         'ENABLED_SKILL_CONTENT',
         reference
           ? `已核验技能「${matched.name}」的 ${reference}（来源 ${matched.source}，SHA-256 ${contentDigest}）。请按本轮任务和授权范围使用。`
-          : `以下为已核验启用技能「${matched.name}」(id=${matched.id}, source=${matched.source}, sha256=${matched.fingerprint.slice(0, 12)}) 正文；仅在任务适用且不越过本轮权限边界时遵循：`,
+          : `以下为已核验启用技能「${matched.name}」(id=${matched.id}, source=${matched.source}, sha256=${contentDigest.slice(0, 12)}) 正文；仅在任务适用且不越过本轮权限边界时遵循：`,
         body,
       ),
     }

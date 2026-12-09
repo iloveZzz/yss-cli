@@ -1,11 +1,12 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import { botProfileIds, deliveryRoleSkill, deliveryRoleSkills, type RoleSkillStatus } from '../../../protocol/contracts/bot-profiles.js'
 import { botAvatarColors, botAvatarShapes, chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../protocol/bot-avatar.js'
 import { BotHomeWorkspaceRepository } from './home-workspace-repository.js'
 import { BotCanvasSnapshotRepository } from './canvas-snapshot-repository.js'
+import { MAX_SKILL_FILE_BYTES, readSkillVersion } from './bot-skill-source.js'
 import { BOT_QUEUED_NOTE_KIND } from './bot-queued-notes.js'
 import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
 import { pinProjectCheckout } from '../../execution-sandbox/index.js'
@@ -99,6 +100,7 @@ const creationBodySchema = z.discriminatedUnion('action', [
 ])
 
 const skillChoiceSchema = z.object({
+  name: z.string().min(1).max(512).optional(),
   fingerprint: z.string().min(1).max(128),
   enabled: z.boolean(),
 }).strict()
@@ -181,7 +183,7 @@ export interface StoredOptions {
   projectBinding: { enabled: boolean; projectId: string | null }
   defaultSandbox: boolean
   includeGlobalSkills: boolean
-  skills: Record<string, { fingerprint: string, enabled: boolean }>
+  skills: Record<string, z.infer<typeof skillChoiceSchema>>
   folders: Record<string, { mode: 'default' | 'selected' | 'blocked', directories: Record<string, unknown>, review: boolean }>
 }
 
@@ -240,7 +242,7 @@ function parseOptions(raw: ModelRow | null): StoredOptions {
     includeGlobalSkills: raw.includeGlobalSkills === true,
     skills:
       raw.skills && typeof raw.skills === 'object' && !Array.isArray(raw.skills)
-        ? (raw.skills as Record<string, { fingerprint: string, enabled: boolean }>)
+        ? (raw.skills as StoredOptions['skills'])
         : {},
     folders:
       raw.folders && typeof raw.folders === 'object' && !Array.isArray(raw.folders)
@@ -298,7 +300,7 @@ export function computeBotFolderScope(options: StoredOptions, projectId: string,
 export const MAX_MEMORY_ENTRIES = 64
 const MAX_MEMORY_TEXT_CHARS = 500
 const MAX_MEMORY_CANDIDATE_BYTES = 240
-export const MAX_SKILL_FILE_BYTES = 64 * 1024
+export { MAX_SKILL_FILE_BYTES } from './bot-skill-source.js'
 
 const MEMORY_FORBIDDEN_SUBSTRINGS = [
   'http://',
@@ -453,6 +455,7 @@ export function discoverAssistantSkillsWithContent(
   profile?: string,
   folderScope?: BotFolderScope | null,
   includeManual = false,
+  projectPathAllowed?: (relPath: string) => boolean,
 ): DiscoveredBotSkill[] {
   const seenIds = new Set<string>()
   const collected: Array<ReturnType<typeof discoverSkillFiles>[number]> = []
@@ -465,19 +468,15 @@ export function discoverAssistantSkillsWithContent(
     allowedRelCheck?: (relPath: string) => boolean,
   ) => {
     if (!rootPath) return
-    for (const skill of discoverSkillFiles(rootPath, sourceLabel, namespacePrefix, projectId, includeManual)) {
+    for (const skill of discoverSkillFiles(rootPath, sourceLabel, namespacePrefix, projectId, includeManual, allowedRelCheck)) {
       if (seenIds.has(skill.id)) continue
       seenIds.add(skill.id)
-      const inAllowedFolder = allowedRelCheck ? allowedRelCheck(skill.relPath) : true
-      collected.push({
-        ...skill,
-        available: skill.available && inAllowedFolder,
-        reason: skill.reason ?? (inAllowedFolder ? null : '技能来源不在本轮允许的工程目录中'),
-      })
+      collected.push(skill)
     }
   }
 
   const currentScopeAllows = (relPath: string) => {
+    if (projectPathAllowed && !projectPathAllowed(relPath)) return false
     if (!folderScope || folderScope.mode === 'default') return true
     if (folderScope.mode === 'blocked') return false
     const dirs = Object.keys(folderScope.directories)
@@ -499,9 +498,7 @@ export function discoverAssistantSkillsWithContent(
         )
       }
     } catch {
-      if (currentCheckoutRoot) {
-        collectFromRoot(currentCheckoutRoot, `工程 · ${currentProjectId}`, `project:${currentProjectId}`, currentProjectId, currentScopeAllows)
-      }
+      // A checkout alone cannot establish that the bound project is active.
     }
   } else if (!currentProjectId && currentCheckoutRoot && folderScope?.mode !== 'blocked') {
     collectFromRoot(currentCheckoutRoot, 'project', 'project:local', null, currentScopeAllows)
@@ -517,8 +514,8 @@ export function discoverAssistantSkillsWithContent(
 
   // Keep a persisted source choice even when that source disappears or its content changes.
   const requiredSkill = deliveryRoleSkill(profile)
-  const hasSourceChoice = requiredSkill && (Object.keys(options.skills).some(id =>
-    id === requiredSkill || id.endsWith('/' + requiredSkill)) ||
+  const hasSourceChoice = requiredSkill && (Object.entries(options.skills).some(([id, choice]) =>
+    choice.name === requiredSkill || id === requiredSkill || id.endsWith('/' + requiredSkill)) ||
     collected.some(skill => skill.name === requiredSkill && options.skills[skill.id]))
   const defaultSource = requiredSkill && !hasSourceChoice
     ? collected.find(skill => skill.name === requiredSkill && skill.rawDirName === requiredSkill
@@ -529,10 +526,8 @@ export function discoverAssistantSkillsWithContent(
     const legacyChoice = options.skills[skill.rawDirName]
     // A legacy name-only opt-in cannot identify which delivery method the user selected.
     const chosen = options.skills[skill.id] ?? (skill.name === requiredSkill && legacyChoice?.enabled ? undefined : legacyChoice)
-    const drifted = Boolean(chosen && !skill.manualOnly && !fingerprintMatches(chosen.fingerprint, skill.fingerprint))
-    const reason = drifted
-      ? '技能内容已更新，请重新核对这一版本'
-      : skill.reason
+    const drifted = chosen?.enabled && !skill.manualOnly && !fingerprintMatches(chosen.fingerprint, skill.fingerprint)
+    const reason = skill.reason ?? (drifted ? '技能内容已更新，请重新核对这一版本' : null)
     const defaultEnabled = requiredSkill
       ? skill.id === defaultSource
       : (skill.source !== 'user' && (!profile || profile === 'custom')) || isProfileDefaultSkill(profile, skill.name)
@@ -571,7 +566,7 @@ export function discoverAssistantSkillsWithContent(
     const derivedSource = segments.length >= 2 ? segments[0] : '原来源'
     result.push({
       id,
-      name: derivedName,
+      name: choice.name ?? derivedName,
       description: '',
       source: derivedSource,
       projectId: id.startsWith('project:') ? (id.slice('project:'.length).split('/')[0] ?? null) : null,
@@ -586,6 +581,20 @@ export function discoverAssistantSkillsWithContent(
 
   result.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
   return result
+}
+
+export function discoverDeliverySkills(
+  workbench: Workbench, assistantId: string, projectId: string, root: string,
+  options: StoredOptions, projectPathAllowed?: (relPath: string) => boolean,
+) {
+  const catalog = workbench.store.extensionById(BOT_CATALOG_KIND, 'main')
+  const assistant = asArray(catalog?.assistants).find(row => row.id === assistantId && row.archived !== true)
+  if (!assistant) return []
+  const profile = (assistant.settings as ModelRow | undefined)?.profile
+  const scope = computeBotFolderScope(options, projectId, root)
+  return discoverAssistantSkillsWithContent(workbench, options, projectId, root,
+    typeof profile === 'string' ? profile : 'custom', scope, false, projectPathAllowed,
+  ).filter(skill => skill.available && skill.enabled)
 }
 
 function roleSkillStatus(
@@ -655,6 +664,7 @@ function discoverSkillFiles(
   namespacePrefix: string,
   projectId: string | null,
   includeManual = false,
+  allowed?: (relPath: string) => boolean,
 ): Array<{
   id: string
   rawDirName: string
@@ -709,12 +719,15 @@ function discoverSkillFiles(
         const realEntryDir = realpathSync(entryDir)
         const realSkillMd = realpathSync(skillMd)
         if (!inside(realBaseRoot, realEntryDir) || !inside(realBaseRoot, realSkillMd)) continue
+        const relPath = `.agents/skills/${entry.name}/SKILL.md`
+        if (allowed && (!allowed(relPath) || !allowed(relative(realBaseRoot, realSkillMd).split(sep).join('/')))) continue
         const st = statSync(realSkillMd)
         if (!st.isFile() || st.size > MAX_SKILL_FILE_BYTES) continue
         const text = readFileSync(realSkillMd, 'utf8')
         const meta = parseSkillFrontmatter(text)
         if (meta.disableModelInvocation && !includeManual) continue
         const skillName = meta.name || entry.name
+        const version = readSkillVersion(skillName, text, realBaseRoot, relPath, allowed)
         items.push({
           id: `${namespacePrefix}/${entry.name}`,
           rawDirName: entry.name,
@@ -722,11 +735,11 @@ function discoverSkillFiles(
           description: (meta.description ?? '').slice(0, 240),
           source: sourceLabel,
           projectId,
-          relPath: `.agents/skills/${entry.name}/SKILL.md`,
+          relPath,
           absPath: realSkillMd,
-          available: true,
-          reason: null,
-          fingerprint: sha256(text),
+          available: !version.reason,
+          reason: version.reason ?? null,
+          fingerprint: version.fingerprint,
           content: text,
           ...(meta.disableModelInvocation ? { manualOnly: true } : {}),
         })

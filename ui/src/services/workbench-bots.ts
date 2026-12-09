@@ -170,7 +170,7 @@ export interface BotMemory {
   aliases?: string[]; pathPrefixes?: string[]
   state: 'candidate' | 'saved' | 'ignored'; conversationId: string | null; roundId: string | null; updatedAt: string
 }
-export interface BotSkillChoice { fingerprint: string; enabled: boolean }
+export interface BotSkillChoice { fingerprint: string; enabled: boolean; name?: string }
 export interface BotSkill extends BotSkillChoice {
   id: string; name: string; description: string; source: string; available: boolean; reason: string | null
   projectId?: string | null
