@@ -1,6 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { z } from 'zod'
+import {
+  assertMandateTransition,
+  canTransitionMandate,
+  evaluateMandateBudget,
+} from './contexts/delivery-autonomy/index.js'
 import {
   BotDeliveryService,
   type DeliveryScope,
@@ -12,16 +16,30 @@ import {
   verifyPinnedCheckout,
   type DeliveryCandidate,
   type PinnedCheckout,
-} from './bot-delivery-worktree.js'
+} from './contexts/execution-sandbox/index.js'
 import {
-  dshSessionAvailable,
-  normalizeRelativePath,
-  probeDsh,
-  runDshAcpPrompt,
+  getDefaultAgentRuntimeRegistry,
   startEditServer,
   type EditServerHandle,
-} from './dsh-acp.js'
-import { findLatestPiSessionFile, probePi, runPiRpcPrompt } from './pi-runtime.js'
+} from './contexts/agent-runtime/index.js'
+import { normalizeRelativePath } from './kernel/paths.js'
+import type { BotEpisodicLogService } from './contexts/bot-cognition/index.js'
+import { formatConfirmedHandoffForPrompt } from './bot-handoff.js'
+import { assertNoStructuredSecrets } from './contexts/bot-cognition/index.js'
+import type { BotMemoryFactsService } from './contexts/bot-cognition/index.js'
+import { createScopedReadOnlyTools } from './contexts/bot-cognition/index.js'
+import {
+  formatRepoFactsForPrompt,
+  isRepoFactExplicitlyAuthorized,
+  loadRepoProjectFacts,
+} from './contexts/bot-cognition/index.js'
+import type { BotSearchService } from './bot-search.js'
+import { formatSkillPointerIndex } from './contexts/bot-cognition/index.js'
+import {
+  discoverAssistantSkillsWithContent,
+  parseBotAssistantOptions,
+  type DiscoveredBotSkill,
+} from './contexts/bot-cognition/index.js'
 import { MR_TRIAGE_ITEM_KIND, sanitizeUntrustedText, type StoredTriageItem } from './mr-triage.js'
 import { identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
 import {
@@ -32,7 +50,7 @@ import {
   type StoredVerifierCredential,
   type StoredVerifierSpec,
   type VerifierCapabilityResult,
-} from './scoped-verifier.js'
+} from './contexts/execution-sandbox/index.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 import {
   isProcessGroupAlive,
@@ -40,10 +58,10 @@ import {
   terminateProcessGroup,
   UnifiedQueueService,
   type StoredQueueItem,
-} from './unified-queue.js'
-import { getRoot, Workbench } from './workbench.js'
+} from './contexts/delivery-autonomy/index.js'
+import { getRoot, Workbench } from './contexts/spec-governance/index.js'
 
-import { executeDefaultMandateAutoReview, executeDefaultMandateSubTurn } from './bot-mandate-executors.js'
+import { executeDefaultMandateAutoReview, executeDefaultMandateSubTurn } from './contexts/delivery-autonomy/index.js'
 import {
   asCycle,
   asMandate,
@@ -52,12 +70,13 @@ import {
   BOT_MANDATE_RECEIPT_KIND,
   currentOperator,
   failureSignatureFor,
-  issueMandateSchema,
   mandateSessionsDir,
   OCCUPYING_MANDATE_STATUSES,
+  parseIssueMandateInput,
+  parseResolveSuspensionInput,
+  parseRevokeMandateInput,
   pathCoveredBy,
   pathHitsForbidden,
-  resolveSuspensionSchema,
   WORKBENCH_BUDGET_CEILINGS,
   type AutoReviewExecutionContext,
   type BotMandateServiceOptions,
@@ -65,6 +84,8 @@ import {
   type MandateAutoReviewExecutor,
   type MandateBudget,
   type MandateEscalation,
+  type MandateLockedSkill,
+  type MandateReadOnlyToolTrace,
   type MandateStatus,
   type MandateSubTurnExecutor,
   type MandateSuspendCategory,
@@ -73,8 +94,8 @@ import {
   type StoredMandateCycle,
   type SubTurnExecutionContext,
   type SubTurnExecutionResult,
-} from './bot-mandate-types.js'
-import type { BotQueuedNotesService } from './bot-queued-notes.js'
+} from './contexts/delivery-autonomy/index.js'
+import type { BotQueuedNotesService } from './contexts/bot-cognition/index.js'
 export {
   BOT_MANDATE_CYCLE_KIND,
   BOT_MANDATE_KIND,
@@ -86,6 +107,8 @@ export {
   type MandateAutoReviewExecutor,
   type MandateBudget,
   type MandateEscalation,
+  type MandateLockedSkill,
+  type MandateReadOnlyToolTrace,
   type MandateStatus,
   type MandateSubTurnExecutor,
   type MandateSuspendCategory,
@@ -94,7 +117,7 @@ export {
   type StoredMandateCycle,
   type SubTurnExecutionContext,
   type SubTurnExecutionResult,
-} from './bot-mandate-types.js'
+} from './contexts/delivery-autonomy/index.js'
 
 export class BotMandateService {
   private readonly activeControllers = new Map<string, AbortController>()
@@ -121,6 +144,10 @@ export class BotMandateService {
     | null = null
 
   private queuedNotes: BotQueuedNotesService | null = null
+  private memoryFacts: BotMemoryFactsService | null = null
+  private episodicLog: BotEpisodicLogService | null = null
+  private botSearch: BotSearchService | null = null
+  private readonly pendingCategoryBSuspend = new Map<string, string>() // mandateId -> reason
   private onMandateSettled:
     | ((mandate: StoredMandate, cycle: StoredMandateCycle | null, frozenOid?: string | null) => Promise<void> | void)
     | null = null
@@ -131,6 +158,50 @@ export class BotMandateService {
 
   setQueuedNotes(notes: BotQueuedNotesService): void {
     this.queuedNotes = notes
+  }
+
+  setMemoryFacts(service: BotMemoryFactsService): void {
+    this.memoryFacts = service
+  }
+
+  setEpisodicLog(service: BotEpisodicLogService): void {
+    this.episodicLog = service
+  }
+
+  setBotSearch(service: BotSearchService): void {
+    this.botSearch = service
+  }
+
+  /** FR-02.3: Flag running/queued Mandates for a project so they safely suspend at sub-turn boundary on Category B project-fact retraction. */
+  suspendRunningForProjectCategoryB(projectId: string, reason: string): number {
+    let flagged = 0
+    for (const row of this.store.extensionRows(BOT_MANDATE_KIND)) {
+      const m = asMandate(row)
+      if (!m || m.implement.projectId !== projectId) continue
+      if (m.status === 'running' || m.status === 'queued') {
+        this.pendingCategoryBSuspend.set(m.id, reason)
+        flagged += 1
+      }
+    }
+    if (flagged > 0) this.onChanged?.()
+    return flagged
+  }
+
+  private captureLockedSkills(assistantId: string, projectId: string, rootDir: string): MandateLockedSkill[] {
+    const rawOpts = parseBotAssistantOptions(this.store.extensionById('botAssistantOptions', assistantId))
+    return discoverAssistantSkillsWithContent(this.workbench, rawOpts, projectId, rootDir)
+      .filter(s => s.available && s.enabled)
+      .map(s => ({
+        id: s.id,
+        name: s.name,
+        description: s.description,
+        source: s.source,
+        projectId: s.projectId,
+        relPath: s.relPath,
+        ...(s.absPath ? { absPath: s.absPath } : {}),
+        fingerprint: s.fingerprint,
+        content: s.content,
+      }))
   }
 
   setOnMandateSettled(
@@ -174,6 +245,11 @@ export class BotMandateService {
     return this.workbench.store
   }
 
+  private transitionMandateStatus(mandate: StoredMandate, to: MandateStatus): void {
+    assertMandateTransition(mandate.status, to)
+    mandate.status = to
+  }
+
   /** Called by UnifiedQueueService whenever a queue item changes state (e.g., startupReconcile or operator command). */
   syncFromQueueItem(item: StoredQueueItem): void {
     const mandateId = item.ref.mandateId
@@ -192,8 +268,9 @@ export class BotMandateService {
     if (!mapped || mandate.status === mapped) return
     // Do not overwrite terminal/post-freeze states (`frozen`/`auto_review`/`ready_accept`/`superseded`).
     if (['frozen', 'auto_review', 'ready_accept', 'superseded'].includes(mandate.status)) return
+    if (!canTransitionMandate(mandate.status, mapped)) return
 
-    mandate.status = mapped
+    this.transitionMandateStatus(mandate, mapped)
     mandate.version += 1
     mandate.updatedAt = new Date().toISOString()
     if (mapped === 'terminated' && item.pauseReason) {
@@ -456,7 +533,7 @@ export class BotMandateService {
    * Explicitly issue immutable `Mandate v1` and enqueue it into the unified crash-safe queue (FR-01 / AC-01, AC-13, AC-15).
    */
   async issue(deliveryId: string, body: unknown): Promise<{ mandate: StoredMandate, cycle: StoredMandateCycle, queueItem: StoredQueueItem }> {
-    const parsed = issueMandateSchema.parse(body)
+    const parsed = parseIssueMandateInput(body)
 
     const readPaths = [...new Set(parsed.readPaths.map(normalizeRelativePath))].sort()
     const forbiddenDirs = [...new Set(parsed.forbiddenDirs.map(normalizeRelativePath))].sort()
@@ -558,16 +635,18 @@ export class BotMandateService {
       true,
     )
     if (this.requireDshProbeOnIssue) {
-      if (implementInspected.runtimeHost === 'pi') {
-        const probe = await probePi(this.store.directory, { selectedModel: scope.implement.model })
-        if (!probe.status.available || !probe.status.sandboxReady || !probe.runtimeIdentity) {
-          throw new WorkbenchError('NOT_READY', probe.status.message || probe.status.sandboxMessage || 'Pi 隔离运行时不可用。', 503)
-        }
-      } else {
-        const probe = await probeDsh(this.store.directory, { selectedModel: scope.implement.model })
-        if (!probe.status.available || !probe.runtimeIdentity) {
-          throw new WorkbenchError('NOT_READY', probe.status.message || 'DeepSeek Harness 隔离运行时不可用。', 503)
-        }
+      const registry = getDefaultAgentRuntimeRegistry()
+      const host = implementInspected.runtimeHost
+      const probe = await registry.probe(host, {
+        dataDir: this.store.directory,
+        selectedModel: scope.implement.model,
+      })
+      if (!probe.status.available || !registry.isIsolatedReady(host, probe) || !probe.runtimeIdentity) {
+        throw new WorkbenchError(
+          'NOT_READY',
+          probe.status.message || probe.status.sandboxMessage || registry.unavailableMessage(host),
+          503,
+        )
       }
     }
 
@@ -599,6 +678,9 @@ export class BotMandateService {
     const nextRevNo = (priorMandates[priorMandates.length - 1]?.revisionNo ?? 0) + 1
     const mandateId = newId()
     const now = new Date().toISOString()
+    const candidateRootDir = candidateProjectDirectory(candidate)
+    const lockedSkills = this.captureLockedSkills(scope.implement.assistantId, scope.implement.projectId, candidateRootDir)
+    const initialRepoFacts = loadRepoProjectFacts(candidateRootDir)
 
     const mandate: StoredMandate = {
       id: mandateId,
@@ -634,6 +716,9 @@ export class BotMandateService {
       startingPaths,
       triageSource: parsed.triageSource ?? null,
       contextMode: 'continue',
+      lockedSkills,
+      ...(parsed.upstreamFreezeSummaries?.length ? { upstreamFreezeSummaries: parsed.upstreamFreezeSummaries } : {}),
+      repoFactsSecurityState: initialRepoFacts.securityState,
       issuedBy: currentOperator(),
       issuedAt: now,
       frozenId: null,
@@ -728,14 +813,14 @@ export class BotMandateService {
    * Keeps write occupancy locked in `revoking` until all associated processes are confirmed closed.
    */
   async revoke(mandateId: string, body: unknown): Promise<StoredMandate> {
-    const input = z.object({ version: z.int().nonnegative() }).strict().parse(body)
+    const input = parseRevokeMandateInput(body)
     const { mandate, cycle, queueItem } = this.getMandate(mandateId)
     if (mandate.version !== input.version) {
       throw new WorkbenchError('CONCURRENT_CHANGE', 'Mandate 状态已被更新，请刷新后重试。', 409)
     }
 
     if (mandate.status === 'queued') {
-      mandate.status = 'terminated'
+      this.transitionMandateStatus(mandate, 'terminated')
       mandate.terminatedReason = '操作者撤回待启动 Mandate。'
       this.saveMandateAndCycle(mandate, cycle)
       if (queueItem && !isTerminalQueueStatus(queueItem.status)) {
@@ -747,7 +832,7 @@ export class BotMandateService {
     }
 
     if (mandate.status === 'running') {
-      mandate.status = 'revoking'
+      this.transitionMandateStatus(mandate, 'revoking')
       mandate.terminatedReason = '操作者触发紧急停止并撤销 Mandate，等待在途进程封闭。'
       this.saveMandateAndCycle(mandate, cycle)
       if (queueItem) {
@@ -770,7 +855,7 @@ export class BotMandateService {
       }
       mandate.autoReviewStatus = 'stopped'
       mandate.autoReviewDetail = '操作者手动停止自动只读核对，已保留冻结实现候选，可手工重派只读核对。'
-      mandate.status = 'ready_accept'
+      this.transitionMandateStatus(mandate, 'ready_accept')
       this.saveMandateAndCycle(mandate, cycle)
       return mandate
     }
@@ -789,7 +874,7 @@ export class BotMandateService {
         const cycle = asCycle(this.store.extensionById(BOT_MANDATE_CYCLE_KIND, mandate.id))
         mandate.autoReviewStatus = 'stopped'
         mandate.autoReviewDetail = '服务重启中断了自动只读核对，已保留冻结实现候选，可按原基线手工重派只读核对。'
-        mandate.status = 'ready_accept'
+        this.transitionMandateStatus(mandate, 'ready_accept')
         if (cycle) {
           this.saveMandateAndCycle(mandate, cycle)
         } else {
@@ -808,7 +893,7 @@ export class BotMandateService {
     mandateId: string,
     body: unknown,
   ): Promise<{ mandate: StoredMandate, cycle: StoredMandateCycle, queueItem: StoredQueueItem | null }> {
-    const cmd = resolveSuspensionSchema.parse(body)
+    const cmd = parseResolveSuspensionInput(body)
     let receiptDigest: string | null = null
     if (cmd.action === 'answer_question' || cmd.action === 'revise_and_resume') {
       const canonical =
@@ -864,6 +949,9 @@ export class BotMandateService {
     if (mandate.status !== 'suspended') {
       throw new WorkbenchError('CONFLICT', '只有处于挂起待处置（suspended）的 Mandate 可执行处置。', 409)
     }
+    if (cmd.action === 'revise_and_resume' && cmd.contextMode === 'clean' && cmd.cleanHandoffSummary?.trim()) {
+      assertNoStructuredSecrets(`mandate-clean-handoff:${mandate.id}`, cmd.cleanHandoffSummary.trim())
+    }
 
     const now = new Date().toISOString()
 
@@ -872,7 +960,7 @@ export class BotMandateService {
       if (this.teamBridge && deliveryTask.teamBinding?.mode === 'teamBound') {
         this.teamBridge.exitTeamToReadOnly(deliveryTask.id)
       }
-      mandate.status = 'manual_handoff'
+      this.transitionMandateStatus(mandate, 'manual_handoff')
       this.markLatestEscalationResolved(cycle, 'manual_handoff', now)
       this.saveMandateAndCycle(mandate, cycle)
       const updatedQueue = queueItem
@@ -889,7 +977,7 @@ export class BotMandateService {
       if (queueItem && this.queue.leasesForItem(queueItem).length > 0) {
         throw new WorkbenchError('LOCKED', '检测到仍有未清理的关联进程租约，请先核实进程封闭后再取消。', 409)
       }
-      mandate.status = 'terminated'
+      this.transitionMandateStatus(mandate, 'terminated')
       mandate.terminatedReason = '操作者在挂起态取消并终结交付。'
       this.markLatestEscalationResolved(cycle, 'canceled', now)
       this.saveMandateAndCycle(mandate, cycle)
@@ -997,7 +1085,7 @@ export class BotMandateService {
       cycle.suspendedMessage = null
       cycle.suspendedTreeDigest = null
       this.markLatestEscalationResolved(cycle, `answered:${cmd.answer.slice(0, 120)}`, now)
-      mandate.status = 'queued'
+      this.transitionMandateStatus(mandate, 'queued')
       mandate.version += 1
       mandate.updatedAt = now
       cycle.updatedAt = now
@@ -1101,6 +1189,9 @@ export class BotMandateService {
 
     const nextId = newId()
     const nextRevNo = mandate.revisionNo + 1
+    const revCandidateDir = candidateProjectDirectory(candidate)
+    const nextLockedSkills = this.captureLockedSkills(mandate.implement.assistantId, mandate.implement.projectId, revCandidateDir)
+    const nextRepoFacts = loadRepoProjectFacts(revCandidateDir)
     const nextMandate: StoredMandate = {
       ...mandate,
       id: nextId,
@@ -1126,6 +1217,9 @@ export class BotMandateService {
       startingTreeDigest: liveAudit.worktreeDigest,
       startingPaths: [...new Set([...mandate.startingPaths, ...liveAudit.diff.files.map(f => f.path)])].sort(),
       contextMode: cmd.contextMode,
+      lockedSkills: nextLockedSkills,
+      cleanHandoffSummary: cmd.contextMode === 'clean' ? (cmd.cleanHandoffSummary ?? null) : null,
+      repoFactsSecurityState: nextRepoFacts.securityState,
       issuedBy: currentOperator(),
       issuedAt: now,
       frozenId: null,
@@ -1187,7 +1281,7 @@ export class BotMandateService {
     }
 
     // Mark old revision v(n) as superseded (immutable audit history!) and terminate its queue slot atomically with v(n+1).
-    mandate.status = 'superseded'
+    this.transitionMandateStatus(mandate, 'superseded')
     mandate.supersededById = nextId
     mandate.version += 1
     mandate.updatedAt = now
@@ -1286,7 +1380,7 @@ export class BotMandateService {
       return
     }
     const now = new Date().toISOString()
-    mandate.status = 'suspended'
+    this.transitionMandateStatus(mandate, 'suspended')
     cycle.suspendedCategory = category
     cycle.suspendedMessage = message
     cycle.suspendedTreeDigest = snapshotDigest
@@ -1318,6 +1412,17 @@ export class BotMandateService {
       // Queue item may have already transitioned concurrently (e.g., revoking/paused).
     }
     this.queuedNotes?.retainUnconsumed('mandate', mandate.id, `mandate_suspended:${category}`)
+    this.episodicLog?.record({
+      scopeKind: 'mandate',
+      projectId: mandate.implement.projectId,
+      deliveryId: mandate.deliveryId,
+      mandateId: mandate.id,
+      specId: mandate.specId,
+      title: `Mandate v${mandate.revisionNo} 挂起（${category}）`,
+      summary: message.slice(0, 240),
+      filesChangedCount: 0,
+      outcome: 'suspended',
+    })
     void Promise.resolve(this.onMandateSettled?.(mandate, cycle, null)).catch(() => {})
   }
 
@@ -1369,7 +1474,7 @@ export class BotMandateService {
     try {
       await this.delivery.verifySpecUnchanged(mandate.deliveryId)
     } catch (error) {
-      mandate.status = 'terminated'
+      this.transitionMandateStatus(mandate, 'terminated')
       mandate.terminatedReason = error instanceof Error ? error.message : '原 Spec 已换版，排队 Mandate 作废。'
       this.saveMandateAndCycle(mandate, cycle, {
         forbiddenStatuses: ['revoking', 'revoking_paused', 'terminated', 'superseded'],
@@ -1407,7 +1512,7 @@ export class BotMandateService {
     if (liveBeforeRun.mandate.status !== 'queued' && liveBeforeRun.mandate.status !== 'running') {
       return
     }
-    liveBeforeRun.mandate.status = 'running'
+    this.transitionMandateStatus(liveBeforeRun.mandate, 'running')
     this.saveMandateAndCycle(liveBeforeRun.mandate, liveBeforeRun.cycle, {
       forbiddenStatuses: ['revoking', 'revoking_paused', 'paused', 'terminated', 'superseded'],
     })
@@ -1437,7 +1542,7 @@ export class BotMandateService {
           }
         }
         if (stillAlive.length > 0) {
-          latest.mandate.status = 'revoking_paused'
+          this.transitionMandateStatus(latest.mandate, 'revoking_paused')
           latest.mandate.terminatedReason = `撤权检测到残留进程组未退出（pgid=${stillAlive.join(', ')}），待人工核实封闭。`
           this.saveMandateAndCycle(latest.mandate, latest.cycle)
           this.queue.transitionInternal(queueItem.id, 'revoking_paused', {
@@ -1446,7 +1551,7 @@ export class BotMandateService {
             pauseReason: latest.mandate.terminatedReason,
           })
         } else {
-          latest.mandate.status = 'terminated'
+          this.transitionMandateStatus(latest.mandate, 'terminated')
           latest.mandate.terminatedReason = '紧急撤权已确认所有在途执行与验证进程封闭。'
           this.saveMandateAndCycle(latest.mandate, latest.cycle)
           this.queue.transitionInternal(queueItem.id, 'terminated', {
@@ -1502,40 +1607,27 @@ export class BotMandateService {
       : null
 
     while (!controller.signal.aborted) {
-      // Budget check before starting next sub-turn.
-      if (cycle.roundsUsed >= mandate.budget.maxRounds) {
+      // Budget check before starting next sub-turn via pure mandate-state-machine evaluator.
+      const budgetEval = evaluateMandateBudget(
+        {
+          roundsUsed: cycle.roundsUsed,
+          activeDurationMs: cycle.activeElapsedMs,
+          consecutiveSameErrorCount: cycle.consecutiveSameErrorCount,
+          tokensUsed: cycle.tokensReported ?? undefined,
+        },
+        mandate.budget,
+      )
+      if (budgetEval.exceeded) {
         await this.suspendMandate(
           mandate,
           cycle,
           candidate,
           queueItem.id,
-          'budget_exhausted',
-          `已达最大自驱轮次上限（${cycle.roundsUsed}/${mandate.budget.maxRounds} 轮）。`,
-          '可审批追加自驱轮次签发新修订续跑，或退出回归手工。',
-        )
-        return
-      }
-      if (cycle.activeElapsedMs >= mandate.budget.maxActiveDurationMs) {
-        await this.suspendMandate(
-          mandate,
-          cycle,
-          candidate,
-          queueItem.id,
-          'budget_exhausted',
-          `已达总活跃自驱时长上限（${Math.round(cycle.activeElapsedMs / 1000)}s / ${Math.round(mandate.budget.maxActiveDurationMs / 1000)}s）。`,
-          '可审批追加活跃自驱时长签发新修订续跑。',
-        )
-        return
-      }
-      if (typeof mandate.budget.maxTokens === 'number' && (cycle.tokensReported ?? 0) >= mandate.budget.maxTokens) {
-        await this.suspendMandate(
-          mandate,
-          cycle,
-          candidate,
-          queueItem.id,
-          'budget_exhausted',
-          `已达 Token 用量上限（${cycle.tokensReported}/${mandate.budget.maxTokens}）。`,
-          '可审批提高 Token 上限签发新修订续跑，或退出回归手工。',
+          budgetEval.reason,
+          budgetEval.detail,
+          budgetEval.reason === 'same_error_circuit_breaker'
+            ? '请核查报错并决定签发新修订（可选干净上下文）或退出回归手工。'
+            : '可审批追加预算签发新修订续跑，或退出回归手工。',
         )
         return
       }
@@ -1582,6 +1674,35 @@ export class BotMandateService {
         return
       }
 
+      // FR-02.3: Category B safe-boundary check (project shared fact sensitive retraction OR repo fact clean -> blocked_or_removed).
+      const categoryBReason = this.pendingCategoryBSuspend.get(mandate.id)
+      if (categoryBReason) {
+        this.pendingCategoryBSuspend.delete(mandate.id)
+        await this.suspendMandate(
+          mandate,
+          cycle,
+          candidate,
+          queueItem.id,
+          'project_facts_invalidated',
+          `项目事实敏感撤回或随仓拒载待核对：${categoryBReason}`,
+          '请核对最新项目事实后签发新修订（推荐干净上下文模式）续跑。',
+        )
+        return
+      }
+      const liveRepoFacts = loadRepoProjectFacts(candidateDir)
+      if (mandate.repoFactsSecurityState === 'clean' && liveRepoFacts.securityState === 'blocked_or_removed') {
+        await this.suspendMandate(
+          mandate,
+          cycle,
+          candidate,
+          queueItem.id,
+          'project_facts_invalidated',
+          '候选工作区中的随仓工程事实（CONTEXT.md / docs/project-facts.md）触发密钥拒载或安全拦截，已挂起等待核对。',
+          '请清理敏感内容或核对后签发新修订（推荐干净上下文模式）续跑。',
+        )
+        return
+      }
+
       const roundNo = cycle.roundsUsed + 1
       const subTurnStartMs = Date.now()
       const subTurnStartedAt = new Date().toISOString()
@@ -1598,15 +1719,47 @@ export class BotMandateService {
         subTurnAbort.abort()
       }
 
+      const lockedSkillsAsDiscovered: DiscoveredBotSkill[] = (mandate.lockedSkills ?? []).map(s => ({
+        ...s,
+        available: true,
+        reason: null,
+        enabled: true,
+      }))
+      const readOnlyToolCalls: MandateReadOnlyToolTrace[] = []
+      const scopedReadOnlyTools = this.botSearch
+        ? createScopedReadOnlyTools({
+            sessionKey: `mandate:${mandate.id}:r${roundNo}`,
+            workbench: this.workbench,
+            store: this.store,
+            searchService: this.botSearch,
+            scope: { kind: 'mandate', projectId: mandate.implement.projectId },
+            forbiddenDirs: mandate.implement.forbiddenDirs,
+            enabledSkills: lockedSkillsAsDiscovered,
+            onTrace: (evt) => {
+              readOnlyToolCalls.push({ at: new Date().toISOString(), ...evt })
+            },
+          })
+        : null
+
       const editServer = await startEditServer({
         root: candidateDir,
         readOnly: false,
+        // FR-08.2 / CM-Q10: CONTEXT.md / docs/project-facts.md writable ONLY when explicitly listed in mandate.implement.writePaths!
+        allowRepoFactWrite: rel => isRepoFactExplicitlyAuthorized(rel, mandate.implement.writePaths),
         canReadPath: rel =>
           !pathHitsForbidden(rel, mandate.implement.forbiddenDirs) &&
           pathCoveredBy(rel, mandate.implement.readPaths),
         canWritePath: rel =>
           !pathHitsForbidden(rel, mandate.implement.forbiddenDirs) &&
           pathCoveredBy(rel, mandate.implement.writePaths),
+        // FR-04.2: Scoped read-only retrieval tools return structured 403 error and NEVER trigger onBoundaryViolation!
+        ...(scopedReadOnlyTools
+          ? {
+              onSearchMemoryAndHistory: scopedReadOnlyTools.onSearchMemoryAndHistory,
+              onReadProjectWiki: scopedReadOnlyTools.onReadProjectWiki,
+              onReadSkill: scopedReadOnlyTools.onReadSkill,
+            }
+          : {}),
         onBoundaryViolation: (evt) => {
           triggerSuspendNow(
             'path_out_of_bounds',
@@ -1713,10 +1866,12 @@ export class BotMandateService {
         ? this.queuedNotes.consumeForMandateSubTurn(mandate.id, roundNo)
         : { consumed: [], promptSection: null }
       const mergedFeedback = [nextFeedbackNote, queuedBatch.promptSection].filter(Boolean).join('\n\n') || null
-      const prompt = this.buildSubTurnPrompt(mandate, cycle, roundNo, mergedFeedback)
+      const topicHitReasons: string[] = []
+      const prompt = this.buildSubTurnPrompt(mandate, cycle, roundNo, mergedFeedback, candidateDir, topicHitReasons)
       nextFeedbackNote = null
 
       let lastSpawnedPgid: number | null = null
+      let observedHostCompacted = false
       let subResult: SubTurnExecutionResult = { sessionId: cycle.sessionId, text: '', stopReason: 'end_turn' }
       try {
         editServer.arm()
@@ -1730,6 +1885,9 @@ export class BotMandateService {
           sessionsDir,
           sessionId: cycle.sessionId,
           signal: subTurnAbort.signal,
+          onHostCompacted: () => {
+            observedHostCompacted = true
+          },
           onProcessSpawned: (info) => {
             lastSpawnedPgid = info.pgid
             this.queue.recordProcessLease({
@@ -1785,7 +1943,14 @@ export class BotMandateService {
       } else {
         cycle.roundsUsed = roundNo
       }
-      if (subResult.sessionId) cycle.sessionId = subResult.sessionId
+      if (observedHostCompacted || subResult.hostCompacted) {
+        // FR-02.1: On unexpected host compaction, drop native sessionId so next sub-turn cold-rebuilds with full baseline.
+        cycle.sessionId = null
+        cycle.hostCompacted = true
+      } else if (subResult.sessionId) {
+        cycle.sessionId = subResult.sessionId
+        cycle.hostCompacted = false
+      }
       if (typeof subResult.tokensUsed === 'number' && Number.isFinite(subResult.tokensUsed)) {
         cycle.tokensReported = (cycle.tokensReported ?? 0) + subResult.tokensUsed
       }
@@ -1797,6 +1962,8 @@ export class BotMandateService {
         textExcerpt: subResult.text.slice(0, 2000),
         filesWritten: [...new Set(filesWritten)],
         verifiersCalled: [...verifiersCalled],
+        ...(topicHitReasons.length > 0 ? { topicHitReasons } : {}),
+        ...(readOnlyToolCalls.length > 0 ? { readOnlyToolCalls } : {}),
         ...(queuedBatch.consumed.length > 0
           ? {
               queuedNotesConsumed: queuedBatch.consumed.map(n => ({
@@ -2038,7 +2205,7 @@ export class BotMandateService {
 
       // Transition `running -> frozen` AND immediately release the implementation project write lock (FR-04.1)!
       mandate.frozenId = frozen.version.id
-      mandate.status = 'frozen'
+      this.transitionMandateStatus(mandate, 'frozen')
       try {
         this.saveMandateAndCycle(mandate, cycle, {
           forbiddenStatuses: ['revoking', 'revoking_paused', 'paused', 'terminated', 'superseded'],
@@ -2054,6 +2221,17 @@ export class BotMandateService {
       })
       // FR-04.3: Retain any unconsumed queued notes on freeze without ever auto-unfreezing.
       this.queuedNotes?.retainUnconsumed('mandate', mandate.id, 'mandate_frozen')
+      this.episodicLog?.record({
+        scopeKind: 'mandate',
+        projectId: mandate.implement.projectId,
+        deliveryId: mandate.deliveryId,
+        mandateId: mandate.id,
+        specId: mandate.specId,
+        title: `Mandate v${mandate.revisionNo} 自动冻结成功`,
+        summary: `完成 ${cycle.roundsUsed} 轮自驱并冻结 ${frozen.changes.length} 项改动（${frozen.changes.slice(0, 5).map(c => c.path).join(', ')}）`,
+        filesChangedCount: frozen.changes.length,
+        outcome: 'frozen',
+      })
       const settledOid = typeof frozen.losslessTreeOid === 'string'
         ? frozen.losslessTreeOid
         : (typeof frozen.digest === 'string' ? frozen.digest : null)
@@ -2145,7 +2323,7 @@ export class BotMandateService {
 
     if (!mandate.autoReview.enabled) {
       mandate.autoReviewStatus = 'not_requested'
-      mandate.status = 'ready_accept'
+      this.transitionMandateStatus(mandate, 'ready_accept')
       this.saveMandateAndCycle(mandate, cycle, {
         forbiddenStatuses: ['revoking', 'revoking_paused', 'terminated', 'superseded'],
       })
@@ -2158,22 +2336,31 @@ export class BotMandateService {
     if (driftReason) {
       mandate.autoReviewStatus = 'skipped_drift'
       mandate.autoReviewDetail = driftReason
-      mandate.status = 'ready_accept'
+      this.transitionMandateStatus(mandate, 'ready_accept')
       this.saveMandateAndCycle(mandate, cycle, {
         forbiddenStatuses: ['revoking', 'revoking_paused', 'terminated', 'superseded'],
       })
       return
     }
 
-    mandate.status = 'auto_review'
+    this.transitionMandateStatus(mandate, 'auto_review')
     mandate.autoReviewStatus = 'running'
     this.saveMandateAndCycle(mandate, cycle, {
       forbiddenStatuses: ['revoking', 'revoking_paused', 'terminated', 'superseded'],
     })
 
+    const autoReviewToolCalls: MandateReadOnlyToolTrace[] = []
     try {
       const reviewRoot = mandate.autoReview.checkout!.rootPath
-      const res = await this.autoReviewExecutor({ mandate, frozen, reviewRoot, signal })
+      const res = await this.autoReviewExecutor({
+        mandate,
+        frozen,
+        reviewRoot,
+        signal,
+        onReadOnlyToolTrace: (evt) => {
+          autoReviewToolCalls.push(evt)
+        },
+      })
       const liveAfterReview = asMandate(this.store.extensionById(BOT_MANDATE_KIND, mandate.id))
       if (signal.aborted || !liveAfterReview || liveAfterReview.status !== 'auto_review') return
       this.delivery.recordMandateAutoReview({
@@ -2183,10 +2370,13 @@ export class BotMandateService {
         frozenId: frozen.version.id,
         report: res.report,
       })
+      if (autoReviewToolCalls.length > 0) {
+        cycle.autoReviewToolCalls = autoReviewToolCalls
+      }
       mandate.autoReviewStatus = 'completed'
       mandate.autoReviewReport = res.report
       mandate.autoReviewDetail = '预批准只读跨仓核对已完成，请于原 Spec 验收页审阅报告并明确确认无阻塞后通过验收。'
-      mandate.status = 'ready_accept'
+      this.transitionMandateStatus(mandate, 'ready_accept')
       this.saveMandateAndCycle(mandate, cycle, {
         forbiddenStatuses: ['revoking', 'revoking_paused', 'terminated', 'superseded'],
       })
@@ -2195,13 +2385,16 @@ export class BotMandateService {
       if (!liveOnErr || ['terminated', 'superseded', 'revoking', 'revoking_paused'].includes(liveOnErr.status)) {
         return
       }
+      if (autoReviewToolCalls.length > 0) {
+        cycle.autoReviewToolCalls = autoReviewToolCalls
+      }
       const msg = error instanceof Error ? error.message : String(error)
       const isTimeout = error instanceof WorkbenchError && error.code === 'TIMEOUT'
       const isStopped = signal.aborted || (error instanceof WorkbenchError && error.code === 'CANCELED')
       // Always preserve frozen candidate and transition to ready_accept (FR-04.4 / AC-07).
       mandate.autoReviewStatus = isStopped ? 'stopped' : isTimeout ? 'timeout' : 'failed'
       mandate.autoReviewDetail = `自动只读核对未完成（${mandate.autoReviewStatus}）：${msg}；已保留实现仓冻结候选，可手工重派只读核对。`
-      mandate.status = 'ready_accept'
+      this.transitionMandateStatus(mandate, 'ready_accept')
       this.saveMandateAndCycle(mandate, cycle, {
         forbiddenStatuses: ['revoking', 'revoking_paused', 'terminated', 'superseded'],
       })
@@ -2251,6 +2444,8 @@ export class BotMandateService {
     cycle: StoredMandateCycle,
     roundNo: number,
     feedbackNote: string | null,
+    candidateDir?: string,
+    outTopicHitReasons?: string[],
   ): string {
     const lines = [
       `# Mandate v${mandate.revisionNo} 有界自驱子轮（第 ${roundNo}/${mandate.budget.maxRounds} 轮）`,
@@ -2260,12 +2455,113 @@ export class BotMandateService {
       mandate.implement.forbiddenDirs.length ? `- 禁止读取目录：${mandate.implement.forbiddenDirs.join(', ')}` : '',
       `- 必跑受控验证项（必须全部针对最终候选工作树通过）：${mandate.verifiers.required.map(v => `${v.id}(${v.name})`).join(', ')}`,
       mandate.verifiers.optional.length ? `- 可选受控验证项：${mandate.verifiers.optional.map(v => `${v.id}(${v.name})`).join(', ')}` : '',
-      mandate.implement.runtimeHost === 'pi'
-        ? '- 请使用 `list_files` / `read` / `edit` / `write` 操作文件，使用 `run_verifier` 触发受控验证；遇需人拍板的业务歧义请调用 `ask_bot_question`。'
-        : '- 请使用 `mcp__yss__list_files` / `mcp__yss__read` / `mcp__yss__edit` / `mcp__yss__write` 操作文件，使用 `mcp__yss__run_verifier` 触发受控验证；遇需人拍板的业务歧义请调用 `mcp__yss__ask_bot_question`。',
+      getDefaultAgentRuntimeRegistry().formatToolHint(mandate.implement.runtimeHost ?? 'dsh', 'mandate_subturn'),
     ]
     if (mandate.implement.instruction.trim()) {
       lines.push('', '## 助手角色指令', mandate.implement.instruction.trim())
+    }
+
+    // GAP-04: Inject Target AC Checklist + Spec Core Summary (<= 12 KiB budget).
+    let scopeAcText = ''
+    try {
+      const { task, scope } = this.delivery.getTaskRecord(mandate.deliveryId)
+      const selectedSet = new Set(mandate.selectedItemIds)
+      const targetItems = scope.items.filter(i => selectedSet.size === 0 || selectedSet.has(i.id))
+      if (targetItems.length > 0) {
+        const acLines = targetItems.map(i => `- ${i.id} [${i.mandatory ? '必验' : '可选'}]: ${i.text}`)
+        scopeAcText = acLines.join('\n')
+        lines.push('', '## 目标验收清单（Target AC）', scopeAcText)
+      }
+      const src = this.workbench.source(task.source.specId)
+      const specText = typeof src.text === 'string' ? src.text.trim() : ''
+      if (specText) {
+        const maxSpecBytes = 12 * 1024
+        const excerpt = Buffer.byteLength(specText, 'utf8') > maxSpecBytes
+          ? `${Buffer.from(specText, 'utf8').subarray(0, maxSpecBytes).toString('utf8')}\n\n（Spec 节选达 12 KiB 上限，完整规格可结合目标验收清单核对）`
+          : specText
+        lines.push('', `## Spec 核心摘要（${task.source.title} · ${task.source.specId}）`, excerpt)
+      }
+    } catch {
+      // Best-effort Spec/AC context enrichment; Mandate execution continues safely if source is unavailable.
+    }
+
+    // GAP-03: Inject Project Shared Facts strictly isolated by implement.projectId.
+    if (this.memoryFacts) {
+      const recallInput = `${scopeAcText}\n${feedbackNote ?? ''}\n${mandate.implement.writePaths.join(' ')}`
+      const factBundle = this.memoryFacts.getInjectableFactsForProject(mandate.implement.projectId, recallInput)
+      for (const reason of factBundle.topicHitReasons) {
+        outTopicHitReasons?.push(`项目事实[${reason.topic}]: ${reason.hitReason}`)
+      }
+      const facts = [...factBundle.resident, ...factBundle.topicRecalled]
+      if (facts.length > 0) {
+        lines.push(
+          '',
+          '## 项目只读共享事实（本机确认 · 仅适用当前实现工程）',
+          ...facts.map((f, idx) => `${idx + 1}. [${f.topic}] ${f.text}`),
+        )
+      }
+    }
+
+    // FR-08: Inject Git repo project facts strictly from the isolated candidate worktree.
+    if (candidateDir) {
+      const repoBundle = loadRepoProjectFacts(candidateDir)
+      const repoBlock = formatRepoFactsForPrompt(repoBundle, rel =>
+        !pathHitsForbidden(rel, mandate.implement.forbiddenDirs)
+        && pathCoveredBy(rel, mandate.implement.readPaths),
+      )
+      if (repoBlock) {
+        lines.push('', '## 随仓受控工程事实（只读 · 候选工作树）', repoBlock)
+      }
+    }
+
+    // GAP-04: Inject Coordinator upstream frozen summaries (<= 8 KiB budget).
+    if (mandate.upstreamFreezeSummaries?.length) {
+      let remaining = 8_000
+      const upLines: string[] = []
+      for (const up of mandate.upstreamFreezeSummaries) {
+        const header = `- 上游工程 ${up.projectId}（frozenOid=${up.frozenOid ?? '未知'}${up.frozenVersionId ? `, version=${up.frozenVersionId}` : ''}）`
+        upLines.push(header)
+        remaining -= header.length
+        if (up.changedFiles?.length && remaining > 100) {
+          const fl = `  改动文件：${up.changedFiles.slice(0, 24).join(', ')}`
+          upLines.push(fl)
+          remaining -= fl.length
+        }
+        if (up.contractSummary && remaining > 100) {
+          const snippet = up.contractSummary.slice(0, Math.min(2000, remaining))
+          upLines.push(`  冻结契约摘要：\n\`\`\`diff\n${snippet}\n\`\`\``)
+          remaining -= snippet.length
+        }
+      }
+      if (upLines.length) {
+        lines.push('', '## 上游子仓冻结摘要（只读参考 · Coordinator 协同）', ...upLines)
+      }
+    }
+
+    // FR-02.2: Locked skills pointer index (read on demand via read_skill).
+    if (mandate.lockedSkills?.length) {
+      const skillIndex = formatSkillPointerIndex(mandate.lockedSkills)
+      if (skillIndex) lines.push('', skillIndex)
+    }
+
+    // FR-05.2: 48h project-layer brief ONLY when contextMode !== 'clean' (suppressed by default in Mandate clean!).
+    if (this.episodicLog && roundNo === 1 && mandate.contextMode !== 'clean') {
+      const brief = this.episodicLog.buildRecentWorkBrief({
+        layer: 'project',
+        projectId: mandate.implement.projectId,
+        isMandateClean: false,
+      })
+      if (brief.text) {
+        lines.push('', '## 本工程 48h 近期交付工作简报（仅作背景参考）', brief.text)
+      }
+    }
+
+    // FR-03.3: Confirmed 6-section handoff summary when revising with `contextMode: 'clean'`.
+    if (mandate.contextMode === 'clean' && roundNo === 1 && mandate.cleanHandoffSummary?.trim()) {
+      lines.push(
+        '',
+        formatConfirmedHandoffForPrompt(mandate.cleanHandoffSummary.trim(), `Mandate v${Math.max(1, mandate.revisionNo - 1)}`),
+      )
     }
     if (mandate.triageSource) {
       const rawItem = this.store.extensionById(MR_TRIAGE_ITEM_KIND, mandate.triageSource.triageItemId)
@@ -2311,7 +2607,29 @@ export class BotMandateService {
   }
 
   private defaultAutoReviewExecutor(ctx: AutoReviewExecutionContext): Promise<{ report: string }> {
-    return executeDefaultMandateAutoReview(this.store.directory, ctx)
+    const cfg = ctx.mandate.autoReview
+    let readonlyTools: AutoReviewExecutionContext['readonlyTools'] = null
+    if (this.botSearch && cfg.projectId && cfg.assistantId) {
+      const reviewOpts = parseBotAssistantOptions(this.store.extensionById('botAssistantOptions', cfg.assistantId))
+      const reviewSkills = discoverAssistantSkillsWithContent(
+        this.workbench,
+        reviewOpts,
+        cfg.projectId,
+        ctx.reviewRoot,
+      ).filter(s => s.available && s.enabled)
+      readonlyTools = createScopedReadOnlyTools({
+        sessionKey: `auto-review:${ctx.mandate.id}`,
+        workbench: this.workbench,
+        store: this.store,
+        searchService: this.botSearch,
+        scope: { kind: 'auto_review', projectId: cfg.projectId },
+        enabledSkills: reviewSkills,
+        onTrace: (evt) => {
+          ctx.onReadOnlyToolTrace?.({ at: new Date().toISOString(), ...evt })
+        },
+      })
+    }
+    return executeDefaultMandateAutoReview(this.store.directory, { ...ctx, readonlyTools })
   }
 
   /** Abort all in-flight Mandate controllers and wait for process closure during graceful server shutdown. */

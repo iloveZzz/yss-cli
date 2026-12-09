@@ -2,7 +2,7 @@ import type { Express } from 'express'
 import { z } from 'zod'
 import { digest, opaqueId, proveSession, WorkbenchError } from '../../../protocol.js'
 import { wireObject } from '../../../protocol/wire.js'
-import { dshDraftLinks, validDshSessionId } from '../../../spec-edit.js'
+import { dshDraftLinks, validDshSessionId } from '../../../contexts/spec-governance/index.js'
 import type { ServerContext } from '../context.js'
 
 const dshGrantSchema = wireObject({
@@ -59,19 +59,17 @@ export function registerViewRoutes(app: Express, ctx: ServerContext): void {
   })
 
   app.post('/api/dsh-view/draft-links', (request, response) => {
-    const revision = ctx.store.revision()
     try {
       response.json(dshDraftLinks(ctx.workbench, request.body))
     } finally {
-      if (revision !== ctx.store.revision()) ctx.bus.emit('directory')
     }
   })
 
   app.post('/api/dsh-view/notices', (request, response) => {
     const body = dshNoticesSchema.parse(request.body ?? {})
     const page = body.notificationId === ctx.dshNotificationId
-      ? ctx.store.desktopNotificationPage(body.after ?? 0)
-      : { items: [], nextAfter: ctx.store.desktopNotificationCursor(), hasMore: false }
+      ? ctx.jobLedger.desktopNotificationPage(body.after ?? 0)
+      : { items: [], nextAfter: ctx.jobLedger.desktopNotificationCursor(), hasMore: false }
     response.json({ ...page, notificationId: ctx.dshNotificationId })
   })
 
@@ -104,12 +102,26 @@ export function registerViewRoutes(app: Express, ctx: ServerContext): void {
     }),
   ))
 
-  app.get('/api/node-session', (_request, response) => {
-    const { token: _credential, ...info } = ctx.getSession()!
+  app.get('/api/node-session', (request, response) => {
+    const session = ctx.getSession()!
+    const view = ctx.sessionView(request.get('authorization'))
+    const capabilities = ctx.capabilities.capabilities()
+    const runtimeHealth = ctx.health.snapshot()
+    if (view?.kind === 'dsh' && view.readOnly) {
+      response.json({
+        protocolVersion: session.protocolVersion,
+        runtime: session.runtime,
+        version: session.version,
+        capabilities,
+        runtimeHealth,
+      })
+      return
+    }
+    const { token: _credential, ...info } = session
     response.json({
       ...info,
-      capabilities: ctx.capabilities.capabilities(),
-      runtimeHealth: ctx.health.snapshot(),
+      capabilities,
+      runtimeHealth,
     })
   })
 

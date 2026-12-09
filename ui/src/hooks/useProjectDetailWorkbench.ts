@@ -1,4 +1,6 @@
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
+import { useQuery } from '@pinia/colada'
+import { useRealtimeTopic } from './useRealtimeTopic'
 import { provideWorkbenchScope, useWorkbench } from './useWorkbench'
 import { registerWorkbenchRouteReads, useWorkbenchCatalog } from './useWorkbenchReads'
 import { useWorkbenchVerification } from './useWorkbenchVerification'
@@ -99,6 +101,22 @@ export function provideProjectDetailWorkbench(
     refreshOwner.value?.abort()
     refreshOwner.value = undefined
   }
+  // Bind `@pinia/colada` query cache entry keyed by `['project', projectId]` and subscribe to `project:<id>` WS topic.
+  useQuery({
+    key: () => ['project', projectId() ?? ''],
+    query: async () => summary.value ?? null,
+    enabled: () => Boolean(projectId() && !expired.value),
+  })
+  useRealtimeTopic(
+    () => {
+      const id = projectId()
+      return id ? `project:${id}` : null
+    },
+    () => {
+      if (!pending) void reloadProject()
+    },
+  )
+
   watch(projectId, () => {
     resetRequests()
     summary.value = undefined

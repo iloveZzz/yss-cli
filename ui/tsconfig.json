@@ -18,6 +18,12 @@
     "paths": {
       "@/*": [
         "src/*"
+      ],
+      "@yss/protocol": [
+        "../workbench-node/src/protocol/index.ts"
+      ],
+      "@yss/protocol/*": [
+        "../workbench-node/src/protocol/*"
       ]
     },
     "noEmit": true

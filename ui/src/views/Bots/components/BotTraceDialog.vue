@@ -60,6 +60,15 @@ const rows = computed(() => (props.trace?.steps ?? []).filter(step => step.start
 }))
 const matches = computed(() => rows.value.filter(row => (!failedOnly.value || row.outcome === 'failed')
   && [row.step.title, labels[row.step.kind], row.state, row.error].join(' ').toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())))
+const repeatedFailures = computed(() => {
+  const counts = new Map<string, number>()
+  for (const row of matches.value) {
+    if (row.step.kind !== 'tool' || row.outcome !== 'failed') continue
+    const label = row.step.title + (row.error ? ' · ' + row.error : '')
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  return [...counts].filter(([, count]) => count > 1)
+})
 const stats = computed(() => {
   const usage = props.trace?.usage
   const known = usage && usage.reportedAt <= at.value ? usage : undefined
@@ -125,17 +134,50 @@ function focusHeading(event: Event) {
       </header>
       <div v-if="error" class="bot-notice" role="status">{{ error }} <Button size="sm" variant="ghost" @click="emit('retry')">重试读取</Button></div>
       <p v-if="!trace" class="p-5 muted" role="status">{{ error ? '等待重新读取本轮记录' : '正在读取本轮追踪…' }}</p>
-      <div v-else-if="!trace.steps.length" class="p-5 muted" role="status">{{ trace.terminal ? '暂无追踪记录' : '正在等待宿主记录调用' }}</div>
+      <div v-else-if="!trace.steps.length && !trace.contextInjection && !trace.hostCompacted && !trace.readOnlyToolCalls?.length" class="p-5 muted" role="status">{{ trace.terminal ? '暂无追踪记录' : '正在等待宿主记录调用' }}</div>
       <template v-else>
         <div class="bot-trace-stats-wrap">
-          <dl class="bot-trace-stats" :aria-label="cursor === undefined ? '本轮统计' : '截至回放位置的统计'">
+          <dl v-if="trace.steps.length" class="bot-trace-stats" :aria-label="cursor === undefined ? '本轮统计' : '截至回放位置的统计'">
             <div v-for="metric in stats" :key="metric.key" :data-stat="metric.key">
               <dt>{{ metric.name }}</dt><dd>{{ metric.value }}</dd>
             </div>
           </dl>
           <p v-if="trace.partial" class="bot-trace-partial">已保留部分记录。统计以已收到的记录为准。</p>
+          <div v-if="trace.contextInjection || trace.hostCompacted || trace.readOnlyToolCalls?.length" class="mt-2 space-y-1.5 rounded border border-border/70 bg-muted/30 px-3 py-2 text-xs">
+            <div v-if="trace.contextInjection" class="flex flex-wrap items-center gap-2">
+              <strong>上下文注入：</strong>
+              <span>{{ trace.contextInjection.sessionResumed ? '原生续接轮（静态基线已去重）' : '冷启动完整基线注入' }}</span>
+              <span v-if="trace.contextInjection.coldRebuildReason" class="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-800 dark:text-amber-200">
+                {{ trace.contextInjection.coldRebuildReason }}
+              </span>
+              <span class="text-muted-foreground">
+                常驻记忆 {{ trace.contextInjection.residentMemoryCount }} · 动态召回记忆 {{ trace.contextInjection.dynamicMemoryCount }} ·
+                项目事实 {{ trace.contextInjection.residentFactCount }}+{{ trace.contextInjection.dynamicFactCount }} ·
+                随仓事实 {{ trace.contextInjection.repoFactCount }} · 近况 {{ trace.contextInjection.recentWorkCount }} ·
+                技能索引 {{ trace.contextInjection.skillIndexCount }}
+              </span>
+            </div>
+            <p v-if="trace.contextInjection?.deltaSummary?.length" class="text-muted-foreground">
+              Delta 热同步：{{ trace.contextInjection.deltaSummary.join('；') }}
+            </p>
+            <p v-if="trace.contextInjection?.topicHitReasons?.length" class="text-muted-foreground">
+              专题召回命中依据：{{ trace.contextInjection.topicHitReasons.join('；') }}
+            </p>
+            <p v-if="trace.hostCompacted" class="text-amber-800 dark:text-amber-200">
+              本轮检测到宿主发生压缩，下轮将自动冷重建并重注静态基线。
+            </p>
+            <div v-if="trace.readOnlyToolCalls?.length" class="space-y-0.5 pt-1">
+              <strong>受控只读检索工具记录（{{ trace.readOnlyToolCalls.length }} 次）：</strong>
+              <ul class="space-y-0.5 text-muted-foreground">
+                <li v-for="(call, idx) in trace.readOnlyToolCalls" :key="idx">
+                  {{ call.tool }}（{{ call.scope }}）· {{ call.query || call.target || '-' }} ·
+                  {{ call.denied ? `已拒访：${call.reason || '403'}` : `命中 ${call.hitCount}` }}
+                </li>
+              </ul>
+            </div>
+          </div>
         </div>
-        <section class="bot-trace-list" aria-label="执行步骤与时间线">
+        <section v-if="trace.steps.length" class="bot-trace-list" aria-label="执行步骤与时间线">
           <div class="bot-trace-columns bot-trace-axis">
             <div class="flex items-center justify-between gap-2 px-3">
               <span>步骤</span><Button type="button" variant="ghost" size="sm" :aria-pressed="failedOnly" @click="failedOnly = !failedOnly; group = true">
@@ -145,6 +187,9 @@ function focusHeading(event: Event) {
             <div class="bot-trace-ruler" aria-hidden="true"><span v-for="mark in [0, .25, .5, .75, 1]" :key="mark">{{ timeLabel(scale * mark) }}</span></div>
           </div>
           <Button type="button" variant="ghost" class="bot-trace-group" :aria-expanded="group" @click="group = !group">{{ assistant }} · {{ matches.length }} 步</Button>
+          <ul v-if="group && repeatedFailures.length" class="grid gap-1 px-3 py-2 text-xs muted" aria-label="重复失败">
+            <li v-for="[label, count] in repeatedFailures" :key="label">{{ label }} · {{ count }} 次</li>
+          </ul>
           <ol v-if="group && matches.length" class="bot-trace-steps">
             <li v-for="row in matches" :key="row.step.id">
               <Button type="button" variant="ghost" class="bot-trace-columns bot-trace-step"
@@ -166,7 +211,7 @@ function focusHeading(event: Event) {
           </ol>
           <p v-else-if="group" class="p-4 muted" role="status">{{ search || failedOnly ? '当前范围没有匹配的步骤。' : '此时点尚无步骤。' }}</p>
         </section>
-        <footer class="bot-trace-footer">
+        <footer v-if="trace.steps.length" class="bot-trace-footer">
           <div v-if="canReplay" class="bot-replay">
             <div class="flex items-center gap-1">
               <Button type="button" variant="outline" size="sm" @click="play"><Pause v-if="playback.isActive.value" /><Play v-else />{{ playback.isActive.value ? '暂停' : '回放' }}</Button>

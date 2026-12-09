@@ -1,4 +1,6 @@
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
+import { useQuery } from '@pinia/colada'
+import { useRealtimeTopic } from './useRealtimeTopic'
 import { provideWorkbenchScope, useWorkbench } from './useWorkbench'
 import { registerWorkbenchRouteReads, useWorkbenchCatalog } from './useWorkbenchReads'
 import { ApiError, errorMessage, type Snapshot } from '@/services/workbench'
@@ -127,6 +129,22 @@ export function provideSpecDetailWorkbench(specId: () => string | undefined) {
     pending = undefined
     loading.value = false
   }
+
+  // Bind `@pinia/colada` query cache entry keyed by `['spec', specId]` and subscribe to `spec:<id>` WS topic.
+  useQuery({
+    key: () => ['spec', specId() ?? ''],
+    query: async () => detail.value ?? null,
+    enabled: () => Boolean(specId() && !expired.value),
+  })
+  useRealtimeTopic(
+    () => {
+      const id = specId()
+      return id ? `spec:${id}` : null
+    },
+    () => {
+      if (!pending) void read(false)
+    },
+  )
 
   watch(specId, () => {
     clearRequest()

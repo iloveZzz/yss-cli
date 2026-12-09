@@ -1,0 +1,1054 @@
+import { randomBytes } from 'node:crypto'
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { dirname, join, relative, resolve } from 'node:path'
+import { z } from 'zod'
+import { assertNoMemorySecrets } from '../../../kernel/runtime/memory-security.js'
+import { inside, isProtectedFileName, isRelativeWithinRoot, isRepoFactFile, missing, normalizeRelativePath } from '../../../kernel/paths.js'
+import { sameSecret, sha256, WorkbenchError } from '../../../protocol.js'
+
+const MAX_EDIT_FILE_BYTES = 512 * 1024
+const MAX_MCP_BODY_BYTES = 4 * 1024 * 1024
+
+function realpathChecked(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    throw new WorkbenchError('NOT_FOUND', `找不到目标路径：${path}`, 404)
+  }
+}
+
+export interface DshFileReadEvent {
+  path: string
+  digest: string
+  bytes: number
+}
+
+export interface DshFileWriteEvent {
+  path: string
+  beforeDigest: string | null
+  afterDigest: string
+  bytesWritten: number
+  mode: 'edit' | 'write'
+  beforeBytes?: Buffer | null
+  afterBytes?: Buffer
+}
+
+export interface StructuredInputField {
+  id: string
+  label: string
+  type: 'text' | 'textarea' | 'select' | 'date'
+  required?: boolean
+  placeholder?: string
+  options?: string[]
+  defaultValue?: string
+}
+
+export interface StructuredInputRequest {
+  cardType: 'choice' | 'form' | 'draft' | 'confirm'
+  title: string
+  reason: string
+  multiSelect?: boolean
+  options?: Array<{ label: string, description?: string }>
+  fields?: StructuredInputField[]
+  draftLabel?: string
+  draftContent?: string
+  confirmPreview?: string
+  confirmActions?: string[]
+}
+
+export interface EditServerOptions {
+  root: string
+  readOnly?: boolean
+  allowFileTools?: boolean
+  allowedPath?: (relPath: string) => boolean
+  canReadPath?: (relPath: string) => boolean
+  canWritePath?: (relPath: string) => boolean
+  beforeWrite?: (target: { path: string; action: 'edit' | 'write' }, signal: AbortSignal) => Promise<void>
+  onFileRead?: (event: DshFileReadEvent) => Promise<void> | void
+  onFileWritten: (event: DshFileWriteEvent) => Promise<void> | void
+  onFileWriteFailed?: (event: { path: string, reason: string }) => Promise<void> | void
+  onBoundaryViolation?: (event: { kind: 'read' | 'write', path: string, reason: string }) => Promise<void> | void
+  onAskQuestion?: (input: { prompt: string, reason: string, options: string[] }, signal: AbortSignal) => Promise<string>
+  onAskStructuredInput?: (input: StructuredInputRequest, signal: AbortSignal) => Promise<string>
+  onUpdatePlan?: (steps: Array<{ title: string, status: 'pending' | 'inProgress' | 'completed' }>) => Promise<void> | void
+  onRunVerifier?: (input: { verifierId: string, target?: string }) => Promise<{ text: string, isError?: boolean }>
+  onInspectBotSetup?: (input: { scope?: 'overview' | 'assistant' | 'channel', id?: string, name?: string }) => Promise<{ text: string, isError?: boolean }>
+  onProposeBotSetup?: (input: Record<string, unknown>) => Promise<{ text: string, isError?: boolean }>
+  /** FR-04.2: Strictly read-only retrieval tools — denials NEVER trigger Mandate onBoundaryViolation! */
+  onSearchMemoryAndHistory?: (input: { query: string, scope?: string, since?: string, cursor?: string }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
+  onReadProjectWiki?: (input: { action: 'list' | 'search' | 'read', target?: 'project' | 'home', path?: string, query?: string }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
+  onReadSkill?: (input: { skillId: string }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
+  /** FR-08.2 / CM-Q10: Explicit authorization predicate for CONTEXT.md / docs/project-facts.md writes (default false). */
+  allowRepoFactWrite?: (relPath: string) => boolean
+}
+
+export interface EditServerHandle {
+  port: number
+  token: string
+  allowFileTools: boolean
+  interactiveTools: boolean
+  structuredInputTools: boolean
+  setupTools: boolean
+  verifierTools: boolean
+  readonlyRetrievalTools: boolean
+  descriptor: () => Record<string, unknown>
+  arm: () => void
+  disarm: () => void
+  waitSettled: (timeoutMs?: number) => Promise<boolean>
+  close: () => Promise<void>
+}
+
+export { isProtectedFileName, isRelativeWithinRoot, normalizeRelativePath }
+
+function resolveWorkspaceTarget(realRoot: string, relPath: string): { absPath: string, realParent: string } {
+  const segments = relPath.split('/')
+  let current = realRoot
+  for (let i = 0; i < segments.length; i += 1) {
+    const next = join(current, segments[i])
+    try {
+      const st = lstatSync(next)
+      if (st.isSymbolicLink()) throw new WorkbenchError('UNSAFE_PATH', `禁止经过符号链接访问：${relPath}`)
+      if (i < segments.length - 1 && !st.isDirectory()) {
+        throw new WorkbenchError('UNSAFE_PATH', `父路径不是目录：${relPath}`)
+      }
+      if (i === segments.length - 1 && !st.isFile()) {
+        throw new WorkbenchError('UNSAFE_PATH', `目标不是普通文件：${relPath}`)
+      }
+      current = realpathSync(next)
+      if (!inside(realRoot, current)) {
+        throw new WorkbenchError('UNSAFE_PATH', `路径越出工作区边界：${relPath}`)
+      }
+    } catch (error) {
+      if (!missing(error)) throw error
+      for (let j = i; j < segments.length - 1; j += 1) {
+        current = join(current, segments[j])
+      }
+      const absPath = resolve(realRoot, relPath)
+      if (!inside(realRoot, absPath) || absPath === realRoot) {
+        throw new WorkbenchError('UNSAFE_PATH', `路径越出工作区边界：${relPath}`)
+      }
+      return { absPath, realParent: dirname(absPath) }
+    }
+  }
+  const absPath = resolve(realRoot, relPath)
+  if (!inside(realRoot, absPath) || absPath === realRoot) {
+    throw new WorkbenchError('UNSAFE_PATH', `路径越出工作区边界：${relPath}`)
+  }
+  return { absPath, realParent: dirname(absPath) }
+}
+
+function writeAtomicRegularFile(absPath: string, bytes: Buffer, mode = 0o644): void {
+  const dir = dirname(absPath)
+  const tmp = join(dir, `.yss-edit-${process.pid}-${randomBytes(6).toString('hex')}.tmp`)
+  try {
+    writeFileSync(tmp, bytes, { mode, flag: 'wx' })
+    renameSync(tmp, absPath)
+  } catch (error) {
+    try {
+      unlinkSync(tmp)
+    } catch {
+      // Best-effort cleanup of temp file.
+    }
+    throw error
+  }
+}
+
+function rollbackWorkspaceFile(absPath: string, existed: boolean, prevBytes: Buffer | null, prevMode: number): void {
+  if (existed && prevBytes !== null) {
+    writeAtomicRegularFile(absPath, prevBytes, prevMode)
+  } else {
+    rmSync(absPath, { force: true })
+  }
+}
+
+function readJsonBody(req: IncomingMessage, limitBytes: number): Promise<unknown> {
+  return new Promise((resolveBody, rejectBody) => {
+    const chunks: Buffer[] = []
+    let total = 0
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.length
+      if (total > limitBytes) {
+        rejectBody(new WorkbenchError('INVALID_INPUT', 'MCP 请求体积超过限制。'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      try {
+        resolveBody(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      } catch {
+        rejectBody(new WorkbenchError('INVALID_INPUT', 'MCP JSON 无效。'))
+      }
+    })
+    req.on('error', rejectBody)
+  })
+}
+
+function mcpToolResult(text: string, isError = false, errorCode?: string) {
+  return {
+    content: [{ type: 'text', text }],
+    ...(isError ? { isError: true } : {}),
+    ...(errorCode ? { structuredContent: { errorCode } } : {}),
+  }
+}
+
+function respondJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'Content-Type': 'application/json' })
+  res.end(JSON.stringify(body))
+}
+
+/**
+ * Start a loopback authenticated HTTP MCP file server (`read`, `edit`, `write`) for isolated DSH Delivery turns.
+ * Guarantees strong SQLite write persistence by atomically rolling back workspace files if persistence fails.
+ */
+export async function startEditServer(options: EditServerOptions): Promise<EditServerHandle> {
+  const allowFileTools = options.allowFileTools !== false
+  const interactiveTools = Boolean(options.onAskQuestion || options.onUpdatePlan)
+  const realRoot = allowFileTools ? realpathChecked(options.root) : ''
+  const token = randomBytes(24).toString('hex')
+  const expectedAuth = `Bearer ${token}`
+  let armed = false
+  let closed = false
+  let inFlight = 0
+  const idleWaiters: Array<() => void> = []
+
+  const finishOp = () => {
+    inFlight -= 1
+    if (inFlight <= 0) {
+      inFlight = 0
+      while (idleWaiters.length) idleWaiters.shift()?.()
+    }
+  }
+
+  const allowRead = (relPath: string): boolean => {
+    if (options.canReadPath) return options.canReadPath(relPath)
+    if (options.allowedPath) return options.allowedPath(relPath)
+    return true
+  }
+
+  const allowWrite = (relPath: string): boolean => {
+    if (options.canWritePath) return options.canWritePath(relPath)
+    if (options.allowedPath) return options.allowedPath(relPath)
+    return true
+  }
+
+  const listAllowedFiles = (subDirRaw: unknown, limit = 200): string[] => {
+    let baseRel = ''
+    if (typeof subDirRaw === 'string' && subDirRaw.trim() && subDirRaw.trim() !== '.') {
+      baseRel = normalizeRelativePath(subDirRaw)
+    }
+    const startDir = baseRel ? resolve(realRoot, baseRel) : realRoot
+    const results: string[] = []
+    const walk = (dir: string, relPrefix: string) => {
+      if (results.length >= limit) return
+      let entries
+      try {
+        entries = readdirSync(dir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      for (const entry of entries) {
+        if (results.length >= limit) break
+        if (entry.isSymbolicLink() || isProtectedFileName(entry.name) || entry.name === 'node_modules') continue
+        const childRel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name
+        const childAbs = join(dir, entry.name)
+        if (entry.isDirectory()) {
+          walk(childAbs, childRel)
+        } else if (entry.isFile() && allowRead(childRel)) {
+          results.push(childRel)
+        }
+      }
+    }
+    try {
+      const st = lstatSync(startDir)
+      if (st.isSymbolicLink() || !st.isDirectory() || !inside(realRoot, realpathSync(startDir))) {
+        throw new WorkbenchError('UNSAFE_PATH', `目录不在允许范围内：${baseRel || '.'}`)
+      }
+    } catch (error) {
+      if (error instanceof WorkbenchError) throw error
+      throw new WorkbenchError('NOT_FOUND', `目录不存在：${baseRel || '.'}`, 404)
+    }
+    walk(startDir, baseRel)
+    return results
+  }
+
+  const handleToolCall = async (name: string, args: Record<string, unknown>, questionSignal?: AbortSignal) => {
+    if (!armed || closed) return mcpToolResult('工具通道当前未启用或已撤回。', true, 'tool_unavailable')
+
+    if (name === 'ask_bot_question') {
+      if (!options.onAskQuestion || !questionSignal) {
+        return mcpToolResult('当前会话未启用提问工具。', true, 'tool_unavailable')
+      }
+      const parsed = z.object({
+        prompt: z.string().trim().min(1, '问题内容不能为空').max(4000, '问题内容过长'),
+        reason: z.string().trim().max(4000, '说明内容过长').optional().default(''),
+        options: z.array(z.string().trim().min(1, '选项不能为空').max(512, '选项过长')).max(5, '选项最多 5 项').optional().default([]),
+      }).safeParse(args)
+      if (!parsed.success) {
+        return mcpToolResult(parsed.error.issues[0]?.message ?? '提问参数无效。', true, 'invalid_input')
+      }
+      const answer = await options.onAskQuestion(parsed.data, questionSignal)
+      return mcpToolResult(answer.trim() ? answer : '（用户未填写文字，已确认继续）')
+    }
+
+    if (name === 'ask_structured_input') {
+      if (!options.onAskStructuredInput || !questionSignal) {
+        return mcpToolResult('当前会话未启用结构化交互收集卡工具。', true, 'tool_unavailable')
+      }
+      const forbiddenSecretKeyRe = /(password|passwd|pwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|bearer|credential|auth[_-]?code|密码|私钥|密钥|凭据|口令|令牌)/i
+      const parsed = z.object({
+        cardType: z.enum(['choice', 'form', 'draft', 'confirm']),
+        title: z.string().trim().min(1, '标题不能为空').max(400),
+        reason: z.string().trim().max(1000).optional().default(''),
+        multiSelect: z.boolean().optional().default(false),
+        options: z.array(z.object({
+          label: z.string().trim().min(1).max(200),
+          description: z.string().trim().max(400).optional(),
+        })).max(10).optional(),
+        fields: z.array(z.object({
+          id: z.string().trim().min(1).max(64),
+          label: z.string().trim().min(1).max(120),
+          type: z.enum(['text', 'textarea', 'select', 'date']),
+          required: z.boolean().optional().default(false),
+          placeholder: z.string().trim().max(200).optional(),
+          options: z.array(z.string().trim().min(1).max(120)).max(20).optional(),
+          defaultValue: z.string().max(1000).optional(),
+        })).max(6, '短表单字段上限为 6 个').optional(),
+        draftLabel: z.string().trim().max(120).optional(),
+        draftContent: z.string().max(16 * 1024).optional(),
+        confirmPreview: z.string().max(4000).optional(),
+        confirmActions: z.array(z.string().trim().min(1).max(64)).min(2).max(3).optional(),
+      }).safeParse(args)
+      if (!parsed.success) {
+        return mcpToolResult(parsed.error.issues[0]?.message ?? '结构化收集卡参数无效。', true, 'invalid_input')
+      }
+      const data = parsed.data
+      // FR-05.2: Hard secret-collection guardrail before card creation
+      if (forbiddenSecretKeyRe.test(data.title) || forbiddenSecretKeyRe.test(data.reason)) {
+        return mcpToolResult('结构化收集卡严禁索取密码、私钥、API Key、Token 或凭据。', true, 'forbidden')
+      }
+      if (data.cardType === 'choice' && (!data.options || data.options.length === 0)) {
+        return mcpToolResult('choice 收集卡须至少提供 1 个选项。', true, 'invalid_input')
+      }
+      if (data.cardType === 'form') {
+        if (!data.fields || data.fields.length === 0) {
+          return mcpToolResult('form 收集卡须至少提供 1 个字段（最多 6 个）。', true, 'invalid_input')
+        }
+        for (const f of data.fields) {
+          if (forbiddenSecretKeyRe.test(f.id) || forbiddenSecretKeyRe.test(f.label)) {
+            return mcpToolResult(`字段「${f.label}」疑似索取敏感密钥或密码，按安全红线已拦截。`, true, 'forbidden')
+          }
+          if (f.defaultValue) {
+            try {
+              assertNoMemorySecrets(`structured-card-default-${f.id}`, f.defaultValue)
+            } catch (e) {
+              return mcpToolResult(e instanceof Error ? e.message : '字段默认值触发敏感凭据拦截。', true, 'forbidden')
+            }
+          }
+        }
+      }
+      if (data.cardType === 'draft' && data.draftContent) {
+        try {
+          assertNoMemorySecrets('structured-card-draft-prefill', data.draftContent)
+        } catch (e) {
+          return mcpToolResult(e instanceof Error ? e.message : '草稿预填文本触发敏感凭据拦截。', true, 'forbidden')
+        }
+      }
+      if (data.confirmPreview) {
+        try {
+          assertNoMemorySecrets('structured-card-confirm-preview', data.confirmPreview)
+        } catch (e) {
+          return mcpToolResult(e instanceof Error ? e.message : '确认预览文本触发敏感凭据拦截。', true, 'forbidden')
+        }
+      }
+      const answer = await options.onAskStructuredInput(data, questionSignal)
+      return mcpToolResult(answer.trim() ? answer : '（用户已完成或取消本次结构化收集）')
+    }
+
+    if (name === 'inspect_bot_setup') {
+      if (!options.onInspectBotSetup) {
+        return mcpToolResult('当前会话类型不允许盘点工作台 Bot 配置（仅系统搭建引导与普通单聊/频道开放）。', true, 'tool_unavailable')
+      }
+      const parsed = z.object({
+        scope: z.enum(['overview', 'assistant', 'channel']).optional().default('overview'),
+        id: z.string().trim().max(128).optional(),
+        name: z.string().trim().max(128).optional(),
+      }).safeParse(args)
+      if (!parsed.success) {
+        return mcpToolResult(parsed.error.issues[0]?.message ?? 'inspect_bot_setup 参数无效。', true, 'invalid_input')
+      }
+      const res = await options.onInspectBotSetup(parsed.data)
+      return mcpToolResult(res.text, res.isError === true)
+    }
+
+    if (name === 'propose_bot_setup') {
+      if (!options.onProposeBotSetup) {
+        return mcpToolResult('当前会话类型不允许提交 Bot 配置变更提案（仅系统搭建引导与普通单聊/频道开放）。', true, 'tool_unavailable')
+      }
+      const res = await options.onProposeBotSetup(args)
+      return mcpToolResult(res.text, res.isError === true)
+    }
+
+    if (name === 'update_plan') {
+      if (!options.onUpdatePlan) {
+        return mcpToolResult('当前会话未启用计划工具。', true)
+      }
+      const parsed = z.object({
+        steps: z.array(z.object({
+          title: z.string().trim().min(1).max(512),
+          status: z.enum(['pending', 'inProgress', 'completed']),
+        })).min(1).max(20),
+      }).safeParse(args)
+      if (!parsed.success) {
+        return mcpToolResult('update_plan 参数无效：steps 须包含 1 到 20 条有效步骤。', true)
+      }
+      await options.onUpdatePlan(parsed.data.steps)
+      return mcpToolResult('已更新本轮执行计划。')
+    }
+
+    if (name === 'run_verifier') {
+      if (!options.onRunVerifier) {
+        return mcpToolResult('当前会话未启用受控验证运行器。', true)
+      }
+      const parsed = z.object({
+        verifierId: z.string().trim().min(1, 'verifierId 不能为空').max(64),
+        target: z.string().trim().max(256).optional(),
+      }).safeParse(args)
+      if (!parsed.success) {
+        return mcpToolResult(parsed.error.issues[0]?.message ?? 'run_verifier 参数无效。', true)
+      }
+      const res = await options.onRunVerifier(parsed.data)
+      return mcpToolResult(res.text, res.isError === true)
+    }
+
+    // FR-04.2: Strictly read-only retrieval tools — denials return structured tool error ONLY and NEVER trigger onBoundaryViolation!
+    if (name === 'search_memory_and_history') {
+      if (!options.onSearchMemoryAndHistory) {
+        return mcpToolResult('当前会话未启用历史与记忆只读检索工具。', true, 'tool_unavailable')
+      }
+      const parsed = z.object({
+        query: z.string().max(400).optional().default(''),
+        scope: z.string().max(64).optional(),
+        since: z.string().max(64).optional(),
+        cursor: z.string().max(128).optional(),
+      }).safeParse(args)
+      if (!parsed.success) {
+        return mcpToolResult('search_memory_and_history 参数无效。', true, 'invalid_input')
+      }
+      const res = await options.onSearchMemoryAndHistory(parsed.data)
+      return mcpToolResult(res.text, res.isError === true, res.errorCode)
+    }
+
+    if (name === 'read_project_wiki') {
+      if (!options.onReadProjectWiki) {
+        return mcpToolResult('当前会话未启用项目 Wiki 只读工具。', true, 'tool_unavailable')
+      }
+      const parsed = z.object({
+        action: z.enum(['list', 'search', 'read']).default('list'),
+        target: z.enum(['project', 'home']).optional().default('project'),
+        path: z.string().max(512).optional(),
+        query: z.string().max(256).optional(),
+      }).safeParse(args)
+      if (!parsed.success) {
+        return mcpToolResult('read_project_wiki 参数无效。', true, 'invalid_input')
+      }
+      const res = await options.onReadProjectWiki(parsed.data)
+      return mcpToolResult(res.text, res.isError === true, res.errorCode)
+    }
+
+    if (name === 'read_skill') {
+      if (!options.onReadSkill) {
+        return mcpToolResult('当前会话未启用技能只读读取工具。', true, 'tool_unavailable')
+      }
+      const parsed = z.object({
+        skillId: z.string().trim().min(1, 'skillId 不能为空').max(256),
+      }).safeParse(args)
+      if (!parsed.success) {
+        return mcpToolResult(parsed.error.issues[0]?.message ?? 'read_skill 参数无效。', true, 'invalid_input')
+      }
+      const res = await options.onReadSkill(parsed.data)
+      return mcpToolResult(res.text, res.isError === true, res.errorCode)
+    }
+
+    if (!allowFileTools) {
+      return mcpToolResult('当前会话未关联登记工程，不支持工程文件工具。', true, 'no_checkout')
+    }
+
+    if (name === 'list_files') {
+      try {
+        const files = listAllowedFiles(args.dir)
+        return mcpToolResult(files.length ? files.join('\n') : '(无匹配文件)')
+      } catch (error) {
+        if (error instanceof WorkbenchError && error.code === 'UNSAFE_PATH') {
+          await options.onBoundaryViolation?.({ kind: 'read', path: String(args.dir ?? ''), reason: error.message })
+          return mcpToolResult(error.message, true, 'unsafe_path')
+        }
+        throw error
+      }
+    }
+
+    let relPath: string
+    try {
+      relPath = normalizeRelativePath(args.path)
+    } catch (error) {
+      if (error instanceof WorkbenchError && error.code === 'UNSAFE_PATH') {
+        const kind = name === 'read' ? 'read' : 'write'
+        await options.onBoundaryViolation?.({ kind, path: String(args.path ?? ''), reason: error.message })
+        return mcpToolResult(error.message, true, 'unsafe_path')
+      }
+      throw error
+    }
+
+    if (name === 'read') {
+      if (!allowRead(relPath)) {
+        const reason = `路径不在本轮允许读取范围内：${relPath}`
+        await options.onBoundaryViolation?.({ kind: 'read', path: relPath, reason })
+        return mcpToolResult(reason, true, 'path_outside_scope')
+      }
+      let absPath: string
+      try {
+        absPath = resolveWorkspaceTarget(realRoot, relPath).absPath
+      } catch (error) {
+        if (error instanceof WorkbenchError && error.code === 'UNSAFE_PATH') {
+          await options.onBoundaryViolation?.({ kind: 'read', path: relPath, reason: error.message })
+          return mcpToolResult(error.message, true, 'unsafe_path')
+        }
+        throw error
+      }
+      const st = lstatSync(absPath)
+      if (!st.isFile()) return mcpToolResult(`路径不是可读取文件：${relPath}`, true)
+      if (st.size > MAX_EDIT_FILE_BYTES) return mcpToolResult(`文件过大（超过 512 KiB）：${relPath}`, true)
+      const bytes = readFileSync(absPath)
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+      await options.onFileRead?.({ path: relPath, digest: sha256(bytes), bytes: bytes.length })
+      return mcpToolResult(text)
+    }
+
+    if (options.readOnly) {
+      const reason = '当前为只读核对模式，禁止修改文件。'
+      await options.onBoundaryViolation?.({ kind: 'write', path: relPath, reason })
+      return mcpToolResult(reason, true, 'read_only')
+    }
+    if (name !== 'edit' && name !== 'write') {
+      return mcpToolResult(`未知工具：${name}`, true)
+    }
+    // FR-08.2 / CM-Q10: CONTEXT.md & docs/project-facts.md are protected read-only by default (403);
+    // only explicitly listed writePaths in isolated Delivery/Mandate worktrees allow writes!
+    if (isRepoFactFile(relPath) && !options.allowRepoFactWrite?.(relPath)) {
+      const reason = `随仓受控工程事实文件（${relPath}）在普通编辑轮或未显式列明 writePaths 时禁止修改（403）。`
+      await options.onBoundaryViolation?.({ kind: 'write', path: relPath, reason })
+      return mcpToolResult(reason, true, 'protected_path')
+    }
+    if (!allowWrite(relPath)) {
+      const reason = `路径不在本轮允许写入白名单内：${relPath}`
+      await options.onBoundaryViolation?.({ kind: 'write', path: relPath, reason })
+      return mcpToolResult(reason, true, 'path_outside_scope')
+    }
+
+    let absPath: string
+    try {
+      absPath = resolveWorkspaceTarget(realRoot, relPath).absPath
+    } catch (error) {
+      if (error instanceof WorkbenchError && error.code === 'UNSAFE_PATH') {
+        await options.onBoundaryViolation?.({ kind: 'write', path: relPath, reason: error.message })
+        return mcpToolResult(error.message, true)
+      }
+      throw error
+    }
+    let existed = false
+    let prevBytes: Buffer | null = null
+    let prevMode = 0o644
+    try {
+      const st = lstatSync(absPath)
+      if (!st.isFile()) return mcpToolResult(`目标不是普通文件：${relPath}`, true)
+      if (st.size > MAX_EDIT_FILE_BYTES) return mcpToolResult(`原文件过大：${relPath}`, true)
+      existed = true
+      prevBytes = readFileSync(absPath)
+      prevMode = st.mode & 0o777
+    } catch (error) {
+      if (!missing(error)) throw error
+      if (name === 'edit') return mcpToolResult(`待编辑文件不存在：${relPath}`, true)
+    }
+
+    let nextContent: string
+    if (name === 'edit') {
+      if (typeof args.oldText !== 'string' || typeof args.newText !== 'string' || !args.oldText.length) {
+        return mcpToolResult('edit 工具需要非空 oldText 和 newText 字符串。', true)
+      }
+      const prevText = new TextDecoder('utf-8', { fatal: true }).decode(prevBytes!)
+      const matches = prevText.split(args.oldText).length - 1
+      if (matches === 0) return mcpToolResult(`未在 ${relPath} 中找到匹配 oldText。`, true)
+      if (matches > 1) return mcpToolResult(`${relPath} 中存在多处匹配 oldText，请补充更精确上下文。`, true)
+      nextContent = prevText.replace(args.oldText, () => String(args.newText))
+    } else {
+      if (typeof args.content !== 'string') return mcpToolResult('write 工具需要 content 字符串。', true)
+      nextContent = args.content
+    }
+
+    const nextBytes = Buffer.from(nextContent, 'utf8')
+    if (nextBytes.length > MAX_EDIT_FILE_BYTES) {
+      return mcpToolResult(`写入内容超过 512 KiB 限制：${relPath}`, true)
+    }
+    if (options.beforeWrite && questionSignal) {
+      await options.beforeWrite({ path: relPath, action: name }, questionSignal)
+      if (closed || !armed || questionSignal.aborted) {
+        return mcpToolResult('写入请求已失效。', true, 'canceled')
+      }
+      const target = resolveWorkspaceTarget(realRoot, relPath)
+      if (target.absPath !== absPath || !allowWrite(relPath)) {
+        return mcpToolResult('目标路径已变化，请重新核对。', true, 'concurrent_change')
+      }
+      let currentBytes: Buffer | null = null
+      try {
+        const current = lstatSync(absPath)
+        if (!current.isFile() || current.size > MAX_EDIT_FILE_BYTES || (existed && (current.mode & 0o777) !== prevMode)) {
+          return mcpToolResult('目标文件已变化，请重新读取。', true, 'concurrent_change')
+        }
+        currentBytes = readFileSync(absPath)
+      } catch (error) {
+        if (!missing(error)) throw error
+      }
+      if (existed !== (currentBytes !== null) || (prevBytes && !prevBytes.equals(currentBytes!))) {
+        return mcpToolResult('目标文件内容已变化，请重新读取。', true, 'concurrent_change')
+      }
+    }
+    mkdirSync(dirname(absPath), { recursive: true })
+    writeAtomicRegularFile(absPath, nextBytes, prevMode)
+
+    const beforeDigest = prevBytes ? sha256(prevBytes) : null
+    const afterDigest = sha256(nextBytes)
+    try {
+      await options.onFileWritten({
+        path: relPath,
+        beforeDigest,
+        afterDigest,
+        bytesWritten: nextBytes.length,
+        mode: name,
+        beforeBytes: prevBytes,
+        afterBytes: nextBytes,
+      })
+    } catch (persistError) {
+      const reason = persistError instanceof Error ? persistError.message : String(persistError)
+      try {
+        rollbackWorkspaceFile(absPath, existed, prevBytes, prevMode)
+      } catch (rollbackError) {
+        const rbMsg = rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
+        try {
+          await options.onFileWriteFailed?.({ path: relPath, reason: `持久化及回滚均失败：${reason}; ${rbMsg}` })
+        } catch {
+          // Best-effort audit record after double failure.
+        }
+        return mcpToolResult(`写入记录持久化失败且文件回滚受阻（${rbMsg}），请核查工作树。`, true)
+      }
+      try {
+        await options.onFileWriteFailed?.({ path: relPath, reason })
+      } catch {
+        // Best-effort failure record; file rollback already succeeded.
+      }
+      return mcpToolResult(`写入记录持久化失败，已自动回滚工作区文件 ${relPath}：${reason}`, true)
+    }
+
+    return mcpToolResult(`已${name === 'edit' ? '编辑' : '写入'} ${relPath}（${nextBytes.length} bytes）`)
+  }
+
+  const server = createServer(async (req, res) => {
+    if (req.headers.origin !== undefined || !sameSecret(req.headers.authorization, expectedAuth)) {
+      res.writeHead(403).end()
+      return
+    }
+    if (req.method !== 'POST' || req.url !== '/mcp') {
+      res.writeHead(404).end()
+      return
+    }
+
+    let body: unknown
+    try {
+      body = await readJsonBody(req, MAX_MCP_BODY_BYTES)
+    } catch {
+      respondJson(res, 200, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
+      return
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      respondJson(res, 200, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } })
+      return
+    }
+    const rpc = body as { jsonrpc?: unknown, id?: unknown, method?: unknown, params?: Record<string, unknown> }
+    if (rpc.jsonrpc !== '2.0' || typeof rpc.method !== 'string') {
+      respondJson(res, 200, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } })
+      return
+    }
+    if (rpc.id === undefined) {
+      res.writeHead(202).end()
+      return
+    }
+
+    const params = rpc.params ?? {}
+    if (rpc.method === 'initialize') {
+      const reqVer = typeof params.protocolVersion === 'string' ? params.protocolVersion : ''
+      const protocolVersion =
+        reqVer === '2025-03-26' || reqVer === '2025-06-18' || reqVer === '2025-11-25' ? reqVer : '2025-11-25'
+      respondJson(res, 200, {
+        jsonrpc: '2.0',
+        id: rpc.id,
+        result: {
+          protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: { name: 'yss', version: '0.1.0' },
+        },
+      })
+      return
+    }
+
+    if (rpc.method === 'ping') {
+      respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result: {} })
+      return
+    }
+
+    if (rpc.method === 'tools/list') {
+      const tools: Array<Record<string, unknown>> = []
+      if (allowFileTools) {
+        tools.push(
+          {
+            name: 'list_files',
+            description: '列出工作区允许读取范围内的普通文件路径（最多 200 条）。',
+            inputSchema: {
+              type: 'object',
+              properties: { dir: { type: 'string', description: '可选相对目录路径，默认工作区根路径' } },
+            },
+          },
+          {
+            name: 'read',
+            description: '读取工作区允许范围内的文本文件。',
+            inputSchema: {
+              type: 'object',
+              properties: { path: { type: 'string', description: '相对工作区根路径的文件路径' } },
+              required: ['path'],
+            },
+          },
+        )
+        if (!options.readOnly) {
+          tools.push(
+            {
+              name: 'edit',
+              description: '对允许编辑的文件做精确唯一文本替换。',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  path: { type: 'string' },
+                  oldText: { type: 'string' },
+                  newText: { type: 'string' },
+                },
+                required: ['path', 'oldText', 'newText'],
+              },
+            },
+            {
+              name: 'write',
+              description: '创建或覆写允许范围内的文本文件。',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  path: { type: 'string' },
+                  content: { type: 'string' },
+                },
+                required: ['path', 'content'],
+              },
+            },
+          )
+        }
+      }
+      if (options.onAskQuestion) {
+        tools.push({
+          name: 'ask_bot_question',
+          description: '任务必须由用户决定时，在本轮询问并等待答复。可用自然语言给出建议和可选答复（最多 5 项）。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              prompt: { type: 'string', description: '需要用户回答的具体问题' },
+              reason: { type: 'string', description: '这个决定如何影响原任务' },
+              options: {
+                type: 'array',
+                items: { type: 'string' },
+                maxItems: 5,
+                description: '一种可选答复列表（最多 5 项）',
+              },
+            },
+            required: ['prompt', 'reason'],
+          },
+        })
+      }
+      if (options.onUpdatePlan) {
+        tools.push({
+          name: 'update_plan',
+          description: '在复杂任务中报告本轮实际步骤。每次提交完整列表，随执行更新状态。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              steps: {
+                type: 'array',
+                minItems: 1,
+                maxItems: 20,
+                items: {
+                  type: 'object',
+                  properties: {
+                    title: { type: 'string', minLength: 1, maxLength: 512 },
+                    status: { type: 'string', enum: ['pending', 'inProgress', 'completed'] },
+                  },
+                  required: ['title', 'status'],
+                },
+              },
+            },
+            required: ['steps'],
+          },
+        })
+      }
+      if (options.onAskStructuredInput) {
+        tools.push({
+          name: 'ask_structured_input',
+          description: '在搭建引导、普通单聊或频道中发起结构化交互收集卡（单/多选 choice、最多 6 字段短表单 form、可编辑草稿 draft、简单确认 confirm）；严禁索取任何密码、私钥或 API Key。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              cardType: { type: 'string', enum: ['choice', 'form', 'draft', 'confirm'] },
+              title: { type: 'string', description: '收集卡标题或核心问题' },
+              reason: { type: 'string', description: '收集这些信息的用途说明' },
+              multiSelect: { type: 'boolean', description: 'choice 卡片是否允许多选' },
+              options: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: { label: { type: 'string' }, description: { type: 'string' } },
+                  required: ['label'],
+                },
+              },
+              fields: {
+                type: 'array',
+                maxItems: 6,
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'string' },
+                    label: { type: 'string' },
+                    type: { type: 'string', enum: ['text', 'textarea', 'select', 'date'] },
+                    required: { type: 'boolean' },
+                    placeholder: { type: 'string' },
+                    options: { type: 'array', items: { type: 'string' } },
+                    defaultValue: { type: 'string' },
+                  },
+                  required: ['id', 'label', 'type'],
+                },
+              },
+              draftLabel: { type: 'string' },
+              draftContent: { type: 'string' },
+              confirmPreview: { type: 'string' },
+              confirmActions: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 3 },
+            },
+            required: ['cardType', 'title'],
+          },
+        })
+      }
+      if (options.onInspectBotSetup) {
+        tools.push({
+          name: 'inspect_bot_setup',
+          description: '受控只读盘点当前工作台的内置 Profile、就绪宿主模型、在用助手与频道（返回稳定 ID，同名返回全部供区分）、左栏文件夹及具权工程与已发现技能；不含私有记忆原文与凭据。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              scope: { type: 'string', enum: ['overview', 'assistant', 'channel'] },
+              id: { type: 'string', description: '按稳定 ID 精确查询助手或频道' },
+              name: { type: 'string', description: '按名称查询助手或频道（同名返回全部项及稳定 ID）' },
+            },
+          },
+        })
+      }
+      if (options.onProposeBotSetup) {
+        tools.push({
+          name: 'propose_bot_setup',
+          description: '提交声明式批量 Bot 配置变更提案（最多 10 项原子操作：create_assistant / update_assistant / create_channel / update_channel / create_folder；严禁归档或删除）；已有对象用稳定 ID 引用，同批新建可按批内唯一名称向前引用；服务端前置干跑校验通过后渲染提案卡供用户人工确认。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              summary: { type: 'string', description: '一句话提案摘要' },
+              operations: {
+                type: 'array',
+                minItems: 1,
+                maxItems: 10,
+                items: { type: 'object' },
+              },
+            },
+            required: ['summary', 'operations'],
+          },
+        })
+      }
+      if (options.onRunVerifier) {
+        tools.push({
+          name: 'run_verifier',
+          description: '通过工作台受控验证运行器执行当前 Mandate 锁定的预登记测试/检查项，产出原生验证凭证。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              verifierId: { type: 'string', description: '当前 Mandate 已锁定的验证项标识' },
+              target: { type: 'string', description: '可选单个测试文件路径或安全测试用例筛选标识（仅当该验证项允许筛选）' },
+            },
+            required: ['verifierId'],
+          },
+        })
+      }
+      if (options.onSearchMemoryAndHistory) {
+        tools.push({
+          name: 'search_memory_and_history',
+          description: '在当前会话合法权限作用域内只读检索历史问答、情景日志、已确认记忆/项目事实与交付验收摘要。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              query: { type: 'string', description: '中英文关键词或多词空格交集检索词' },
+              scope: { type: 'string', description: '可选记录类型：conversation_round | episodic_log | delivery_summary | personal_memory | project_fact' },
+              since: { type: 'string', description: '可选 ISO 起始时间过滤' },
+              cursor: { type: 'string', description: '可选本会话翻页游标（15 分钟内有效）' },
+            },
+          },
+        })
+      }
+      if (options.onReadProjectWiki) {
+        tools.push({
+          name: 'read_project_wiki',
+          description: '只读浏览、搜索或读取当前绑定工程或唯一活跃产品 Home 自身 wiki/ 目录下的 Markdown 文档（严禁访问其他兄弟仓）。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              action: { type: 'string', enum: ['list', 'search', 'read'], description: '操作类型' },
+              target: { type: 'string', enum: ['project', 'home'], description: 'project=当前绑定工程 wiki/；home=唯一活跃产品 Home 自身 wiki/' },
+              path: { type: 'string', description: 'action=read 时的 wiki 相对路径，如 index.md' },
+              query: { type: 'string', description: 'action=search 时的检索关键词' },
+            },
+            required: ['action'],
+          },
+        })
+      }
+      if (options.onReadSkill) {
+        tools.push({
+          name: 'read_skill',
+          description: '按需只读获取当前会话/Mandate 已启用且通过校验的技能正文（SKILL.md）。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              skillId: { type: 'string', description: '技能索引中提供的带命名空间技能标识' },
+            },
+            required: ['skillId'],
+          },
+        })
+      }
+      respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result: { tools } })
+      return
+    }
+
+    if (rpc.method === 'tools/call') {
+      const toolName = typeof params.name === 'string' ? params.name : ''
+      const observeDisconnect = toolName === 'ask_bot_question' || toolName === 'ask_structured_input'
+        || (options.beforeWrite && (toolName === 'edit' || toolName === 'write'))
+      const questionConnection = observeDisconnect ? new AbortController() : undefined
+      function disconnectQuestion() {
+        if (!res.writableFinished) questionConnection?.abort()
+      }
+      if (questionConnection) {
+        res.once('close', disconnectQuestion)
+        if (res.destroyed) disconnectQuestion()
+      }
+      inFlight += 1
+      try {
+        const toolArgs =
+          params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
+            ? (params.arguments as Record<string, unknown>)
+            : {}
+        const result = await handleToolCall(toolName, toolArgs, questionConnection?.signal)
+        if (!res.destroyed) respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result })
+      } catch (error) {
+        if (!res.destroyed) {
+          const msg = error instanceof Error ? error.message : String(error)
+          const code = error instanceof WorkbenchError ? error.code.toLowerCase() : 'tool_failed'
+          respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result: mcpToolResult(msg, true, code) })
+        }
+      } finally {
+        if (questionConnection) res.removeListener('close', disconnectQuestion)
+        finishOp()
+      }
+      return
+    }
+
+    respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, error: { code: -32601, message: 'Method not found' } })
+  })
+
+  server.requestTimeout = 0
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once('error', rejectListen)
+    server.listen(0, '127.0.0.1', () => {
+      server.removeListener('error', rejectListen)
+      resolveListen()
+    })
+  })
+  const addr = server.address()
+  if (!addr || typeof addr === 'string') throw new WorkbenchError('IO', '无法获取 EditServer 监听端口。')
+
+  return {
+    port: addr.port,
+    token,
+    allowFileTools,
+    interactiveTools,
+    structuredInputTools: Boolean(options.onAskStructuredInput),
+    setupTools: Boolean(options.onInspectBotSetup || options.onProposeBotSetup),
+    verifierTools: Boolean(options.onRunVerifier),
+    readonlyRetrievalTools: Boolean(options.onSearchMemoryAndHistory || options.onReadProjectWiki || options.onReadSkill),
+    descriptor: () => ({
+      name: 'yss',
+      type: 'http',
+      url: `http://127.0.0.1:${addr.port}/mcp`,
+      headers: [{ name: 'Authorization', value: expectedAuth }],
+    }),
+    arm: () => {
+      armed = true
+    },
+    disarm: () => {
+      armed = false
+    },
+    waitSettled: async (timeoutMs = 2_000) => {
+      if (inFlight === 0) return true
+      return new Promise<boolean>((resolveWait) => {
+        const timer = setTimeout(() => {
+          const idx = idleWaiters.indexOf(onIdle)
+          if (idx >= 0) idleWaiters.splice(idx, 1)
+          resolveWait(false)
+        }, timeoutMs)
+        function onIdle() {
+          clearTimeout(timer)
+          resolveWait(true)
+        }
+        idleWaiters.push(onIdle)
+      })
+    },
+    close: async () => {
+      closed = true
+      armed = false
+      await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
+    },
+  }
+}
+
+/** Check whether `path` falls strictly inside a resolved workspace root using relative path rules. */

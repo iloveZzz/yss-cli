@@ -11,8 +11,8 @@ import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import DraftNotice from '@/components/DraftNotice.vue'
 import ConflictResolver from '@/components/ConflictResolver.vue'
 import { useWorkbench } from '@/hooks/useWorkbench'
-import { currentQuestionResponse, questionHistory, reviewDateLabel } from '@/services/workbench-content'
-import type { QuestionView } from '@/services/workbench'
+import { dateLabel, type QuestionResponse, type QuestionView } from '@/services/workbench'
+import { currentQuestionResponse, questionHistory, responseText, reviewDateLabel } from '@/services/workbench-content'
 import { useQuestionResponseEditor } from '../hooks/useQuestionResponseEditor'
 import QuestionHistory from './QuestionHistory.vue'
 
@@ -57,6 +57,22 @@ async function reuseAnswer() {
   await nextTick()
   answerField.value?.focus()
 }
+async function adoptConflictEntry(entry: QuestionResponse) {
+  form.responseKind = entry.kind
+  if (entry.kind === 'answer') {
+    form.answer = entry.answer
+  } else {
+    form.reason = entry.reason
+    form.impact = entry.impact
+    form.excludedScope = entry.excludedScope
+    form.reviewAt = entry.reviewAt
+    form.reviewWhen = entry.reviewWhen
+  }
+  error.value = ''
+  notice.value = `已填入候选决定 ${entry.id}（${entry.actor || '未知提交者'}），确认或微调后点击保存即可完成裁决。`
+  await nextTick()
+  if (entry.kind === 'answer') answerField.value?.focus()
+}
 async function submitForm() {
   await save()
   if (error.value && form.responseKind === 'answer' && !form.answer.trim())
@@ -72,6 +88,25 @@ async function submitForm() {
         <p class="preserve-lines">涉及范围 · {{ question.question.affectedScope || '未说明' }}</p>
         <p v-if="question.question.impact" class="muted preserve-lines">影响 · {{ question.question.impact }}</p>
       </header>
+      <section v-if="question.conflict && question.conflictEntries?.length" class="conflict-candidates" aria-label="并发冲突候选决定">
+        <header>
+          <strong>并发冲突裁决（{{ question.conflictEntries.length }} 条并行决定）</strong>
+          <span>选择一条采纳或在下方录入新的最终裁决</span>
+        </header>
+        <article v-for="entry in question.conflictEntries" :key="entry.id" class="conflict-candidate">
+          <div class="conflict-candidate-head">
+            <span class="muted">
+              {{ entry.kind === 'defer' ? '延期' : '答复' }} · {{ entry.id }}
+              <template v-if="entry.actor"> · {{ entry.actor }}</template>
+              <template v-if="entry.createdAt"> · {{ dateLabel(entry.createdAt) }}</template>
+            </span>
+            <Button type="button" variant="outline" size="sm" :disabled="busy || saving || !basis" @click="adoptConflictEntry(entry)">
+              采纳此方案
+            </Button>
+          </div>
+          <p class="preserve-lines">{{ responseText(entry) }}</p>
+        </article>
+      </section>
       <QuestionHistory :entries="history" />
       <LoadingSkeleton v-if="reading" variant="form" :rows="3" label="正在核对当前问题…" />
       <template v-if="basis">
@@ -172,6 +207,36 @@ async function submitForm() {
 .question-heading { overflow-wrap: anywhere; }
 .question-heading h3 { margin: 4px 0; font-size: 15px; }
 .question-heading .muted { font-size: 12px; }
+.conflict-candidates {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid #e7c6a0;
+  border-radius: 8px;
+  background: #fff7eb;
+  overflow-wrap: anywhere;
+}
+.conflict-candidates header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.conflict-candidates header span { font-size: 12px; color: #8c5310; }
+.conflict-candidate + .conflict-candidate {
+  border-top: 1px solid #ecd6ba;
+  margin-top: 10px;
+  padding-top: 10px;
+}
+.conflict-candidate-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.conflict-candidate-head .muted { font-size: 12px; }
 .answer-field { display: grid; gap: 6px; }
 .answer-label { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .answer-label label { font-weight: 550; }

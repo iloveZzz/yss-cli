@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
-import { CalendarClock, Workflow } from '@lucide/vue'
+import { CalendarClock, CornerUpLeft, Link2, Workflow } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
@@ -11,17 +11,18 @@ import ConversationReasoning from '@/views/Jobs/components/ConversationReasoning
 import ConversationTool from '@/views/Jobs/components/ConversationTool.vue'
 import GrokProgress from '@/views/Jobs/components/GrokProgress.vue'
 import PiPlan from '@/views/PiWorkspace/components/PiPlan.vue'
-import { errorMessage } from '@/services/workbench'
-import { jobStatusLabels, objectValue, streamJob, terminalJob, type JobActivity } from '@/services/workbench-platform'
+import { dshReadOnlyView, errorMessage } from '@/services/workbench'
+import { answerJob, jobStatusLabels, objectValue, streamJob, terminalJob, type JobActivity } from '@/services/workbench-platform'
 import { agentHostLabels } from '@/services/workbench-platform'
-import { getBotEvidence, getBotMessages, getBotTrace, type BotEvidence, type BotReference, type BotRound, type BotTrace } from '@/services/workbench-bots'
+import { botPermissionLabels, getBotEvidence, getBotMessages, getBotTrace, type BotAvatarChoice, type BotEvidence, type BotQuestion, type BotReference, type BotRound, type BotTrace } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
 import BotQuestionCard from './BotQuestionCard.vue'
 import { roundSurface, type RoundContent } from '../schemas/bot-round'
 const BotTraceDialog = defineAsyncComponent(() => import('./BotTraceDialog.vue'))
 
-const props = defineProps<{ job: BotRound; archived: boolean; stopPending?: boolean; memoryCandidate?: string;
-  sourceMessage?: { roundId: string; messageId: number }; focusQuestion?: string; needsReview?: boolean }>()
+const props = defineProps<{ job: BotRound; archived: boolean; avatar?: BotAvatarChoice; stopPending?: boolean; memoryCandidate?: string;
+  sourceMessage?: { roundId: string; messageId: number }; focusQuestion?: string; needsReview?: boolean;
+  prepareQuestionContinuation?: (job: BotRound, question: BotQuestion, answer: string) => Promise<boolean> }>()
 const emit = defineEmits<{ updated: [job: BotRound]; reviewMemory: []; quote: [reference: BotReference];
   source: [reference: BotReference]; continue: [job: BotRound, remaining: string[], retry: boolean]; reviewed: [] }>()
 const page = shallowRef<Awaited<ReturnType<typeof getBotMessages>>>()
@@ -61,11 +62,42 @@ const current = computed(() => {
   return snapshot
 })
 const terminal = computed(() => terminalJob(current.value.status))
-const hostLabel = computed(() => agentHostLabels[props.job.bot.runtime.host ?? 'pi'])
+const approval = computed(() => current.value.bot.writeApproval)
+const approvalBusy = shallowRef(false)
+const approvalError = shallowRef('')
+const approvalLabel = computed(() => {
+  switch (approval.value?.status) {
+    case 'pending': return terminal.value ? '写入确认已失效' : '等待确认'
+    case 'checking': return terminal.value ? '写入确认已失效' : '正在核对写入范围'
+    case 'approved': return '已允许本轮写入'
+    case 'denied': return '本轮继续只读'
+    case 'invalidated': return '写入确认已失效'
+    default: return ''
+  }
+})
+async function decideWrite(choice: 'allow' | 'deny') {
+  const pending = approval.value
+  if (dshReadOnlyView.value || props.archived || terminal.value || pending?.status !== 'pending' || approvalBusy.value) return
+  approvalBusy.value = true
+  approvalError.value = ''
+  try {
+    await answerJob(props.job.id, pending.id, choice)
+  } catch (cause) {
+    approvalError.value = errorMessage(cause)
+  } finally {
+    approvalBusy.value = false
+    retry.value++
+  }
+}
+const hostLabel = computed(() => agentHostLabels[props.job.bot?.runtime?.host ?? 'pi'])
+const resultError = computed(() => {
+  const message = objectValue(current.value.error).message
+  return typeof message === 'string' ? message.trim() : ''
+})
 const displayableRows = computed(() => rows.value.filter(row => {
   if (row.kind === 'message') return Boolean(row.text.trim())
   if (row.kind === 'reasoning') return Boolean(row.text.trim()) || row.status === 'inProgress'
-  if (row.kind === 'error') return Boolean(row.text.trim())
+  if (row.kind === 'error') return Boolean(row.text.trim()) && (!terminal.value || row.text.trim() !== resultError.value)
   return row.kind === 'tool' || row.kind === 'command' || row.kind === 'files' || row.kind === 'progress'
 }))
 const messages = computed(() => rows.value.filter(row => row.kind === 'message' && row.text.trim()))
@@ -75,7 +107,13 @@ const published = computed(() => [
   ...displayableRows.value.map(row => ({ kind: 'message' as const, order: row.id, row })),
   ...(trace.value?.questions ?? []).map(question => ({ kind: 'question' as const, order: question.eventId, question })),
 ].sort((a, b) => a.order - b.order))
-const status = computed(() => current.value.status === 'waitingInput' ? '待你答复' : jobStatusLabels[current.value.status] ?? current.value.status)
+const unanswered = computed(() => trace.value?.questions.some(question => question.state === 'closed') ?? false)
+const interrupted = computed(() => current.value.status === 'interrupted' || current.value.status === 'recoveryRequired')
+const status = computed(() => {
+  if (current.value.status === 'waitingInput') return approval.value?.status === 'pending' ? '待你答复 · 写入确认' : '待你答复'
+  if (current.value.status === 'completed' && unanswered.value) return '本轮已结束 · 有问题待补充'
+  return jobStatusLabels[current.value.status] ?? current.value.status
+})
 const runningStep = computed(() => {
   if (terminal.value || checkingResult.value || props.archived || current.value.status !== 'running') return undefined
   const index = trace.value?.plan.findIndex(step => step.status === 'inProgress') ?? -1
@@ -103,15 +141,15 @@ const raw = computed<RoundContent>(() => ({
   running: !terminal.value,
   plan: trace.value?.plan ?? [],
   published: published.value,
-  result: terminal.value ? { label: '本轮完成', final: undefined,
-    fallback: !final.value && (page.value?.terminal || error.value) ? `本轮${status.value}，没有收到完整结论。` : '', incomplete: incomplete.value } : undefined,
+  result: terminal.value ? { label: status.value, final: undefined,
+    fallback: !final.value && (page.value?.terminal || error.value) ? '本轮没有留下完整结论。' : '', incomplete: incomplete.value } : undefined,
 }))
 const surface = shallowRef<ReturnType<typeof roundSurface>>()
 const invalidSurface = shallowRef(false)
 const display = computed(() => !invalidSurface.value && surface.value ? surface.value.content : raw.value)
 let jumpTarget = ''
 let focusedQuestion: string | undefined
-watch([() => props.focusQuestion, display, card], ([id]) => {
+watch([() => props.focusQuestion, display, card, approval], ([id]) => {
   if (!id) { focusedQuestion = undefined; return }
   if (focusedQuestion === id) return
   const target = card.value?.querySelector<HTMLElement>(`[data-bot-question="${CSS.escape(id)}"]`)
@@ -318,143 +356,173 @@ function restore(event: Event) {
 <template>
   <article :id="'bot-round-' + job.id" ref="card" class="bot-round" :aria-label="'任务 ' + job.id.slice(0, 8)" tabindex="-1">
     <div class="bot-user">
-      <p>{{ job.bot.prompt }}</p>
-      <div v-if="job.bot.reference || !archived" class="bot-user-actions">
-        <Button v-if="job.bot.reference" type="button" variant="link" size="sm" @click="emit('source', job.bot.reference)">查看引用来源</Button>
-        <Button v-if="!archived" type="button" variant="ghost" size="sm" @click="emit('quote', { kind: 'user', roundId: job.id })">引用消息</Button>
-      </div>
-    </div>
-    <div class="bot-round-assistant">
-      <BotAvatar :profile="job.bot.assistantProfile" :size="26" />
-      <section class="min-w-0 flex-1">
-        <div class="bot-round-meta">
-          <strong>{{ job.bot.assistantName }}</strong>
-          <span class="muted">{{ hostLabel }}</span>
-          <span ref="round-status" class="muted" role="status" tabindex="-1" data-bot-round-result>
-            <span v-if="runningStep" class="workbench-run-dot text-emerald-700" :data-workbench-run-motion="playing || undefined" aria-hidden="true" />
-            <template v-if="checkingResult && !terminal">本轮已结束，正在核对结果</template>
-            <template v-else>
-              <template v-if="checkingConnection && !terminal">实时连接待核对 · 最近已知：</template>
-              {{ status }}<template v-if="runningStep"> · {{ runningStep.title }}</template>
-            </template>
+      <div class="min-w-0">
+        <p v-if="job.bot.prompt">{{ job.bot.prompt }}</p>
+        <div v-if="job.bot.composerReferences?.length" class="flex flex-wrap gap-1.5 px-3 py-1 text-xs" aria-label="本轮引用">
+          <span v-for="reference in job.bot.composerReferences" :key="reference.kind + ':' + reference.id"
+            class="max-w-full rounded-md border px-1.5 py-0.5 break-all" :title="reference.source">
+            {{ reference.kind === 'skill' ? '$' : '@' }}{{ reference.name }}
           </span>
         </div>
-        <div v-if="error" class="bot-notice" role="status">{{ error }} <Button type="button" size="sm" variant="ghost" @click="retry++">补读原轮</Button></div>
-        <p v-if="invalidSurface" class="bot-notice" role="status">卡片更新暂不可用，可以继续阅读和答复。
-          <Button size="sm" variant="ghost" type="button" @click="updateSurface">重试显示</Button>
-        </p>
-        <div v-if="sourcePreview || sourceError" :id="'bot-source-' + job.id" tabindex="-1" class="bot-preference-card">
-          <strong>引用来源</strong>
-          <ConversationMessage v-if="sourcePreview" :row="humanMessage(sourcePreview)" :assistant-label="job.bot.assistantName" />
-          <p v-else role="status">{{ sourceError }}</p>
+      </div>
+      <div v-if="job.bot.reference || !archived" class="bot-user-actions">
+        <Button v-if="job.bot.reference" type="button" variant="ghost" size="icon-sm" aria-label="查看引用来源" title="查看引用来源"
+          @click="emit('source', job.bot.reference)"><Link2 aria-hidden="true" /></Button>
+        <Button v-if="!archived" type="button" variant="ghost" size="icon-sm" aria-label="引用消息" title="引用消息"
+          @click="emit('quote', { kind: 'user', roundId: job.id })"><CornerUpLeft aria-hidden="true" /></Button>
+      </div>
+    </div>
+    <section class="bot-round-assistant">
+      <header class="bot-round-meta">
+        <BotAvatar :avatar="avatar" :identity="job.bot.assistantId" :size="24" />
+        <strong>{{ job.bot.assistantName }}</strong>
+        <span class="muted">{{ hostLabel }}<template v-if="current.bot.accessMode"> · {{ botPermissionLabels[current.bot.accessMode] }}</template></span>
+        <span ref="round-status" class="muted" role="status" tabindex="-1" data-bot-round-result>
+          <span v-if="runningStep" class="workbench-run-dot text-emerald-700" :data-workbench-run-motion="playing || undefined" aria-hidden="true" />
+          <template v-if="checkingResult && !terminal">本轮已结束，正在核对结果</template>
+          <template v-else>
+            <template v-if="checkingConnection && !terminal">实时连接待核对 · 最近已知：</template>
+            {{ status }}<template v-if="runningStep"> · {{ runningStep.title }}</template>
+          </template>
+        </span>
+      </header>
+      <div v-if="error" class="bot-notice bot-round-read-error"
+        :class="{ 'bot-round-read-note': current.status === 'completed' && final }">
+        <span role="status">{{ error }}</span>
+        <Button type="button" size="sm" variant="ghost" @click="retry++">补读原轮</Button>
+      </div>
+      <div v-if="sourcePreview || sourceError" :id="'bot-source-' + job.id" tabindex="-1" class="bot-preference-card">
+        <strong>引用来源</strong>
+        <ConversationMessage v-if="sourcePreview" :row="humanMessage(sourcePreview)" :assistant-label="job.bot.assistantName" />
+        <p v-else role="status">{{ sourceError }}</p>
+      </div>
+      <div v-if="display.plan.length || display.running" class="bot-round-plan">
+        <PiPlan v-if="display.plan.length" :steps="display.plan" :terminal="terminal" :waiting="current.status === 'waitingInput'" />
+        <p v-else class="muted inline-flex items-center gap-1 text-xs"><CalendarClock :size="14" />已受理任务</p>
+        <Button v-if="display.running" type="button" size="sm" variant="ghost" data-bot-trace-open aria-haspopup="dialog" @click="openTrace"><Workflow />查看追踪</Button>
+      </div>
+      <section v-if="approval" class="bot-preference-card space-y-2" aria-label="写入确认" :data-bot-question="approval.id" tabindex="-1">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h4 class="text-sm font-semibold">写入确认</h4>
+          <span class="text-xs text-muted-foreground" role="status">{{ approvalLabel }}</span>
         </div>
-        <div v-if="display.plan.length || display.running" class="bot-round-plan">
-          <PiPlan v-if="display.plan.length" :steps="display.plan" :terminal="terminal" :waiting="current.status === 'waitingInput'" />
-          <p v-else class="muted inline-flex items-center gap-1 text-xs"><CalendarClock :size="14" />已受理任务</p>
-          <Button v-if="display.running" type="button" size="sm" variant="ghost" data-bot-trace-open aria-haspopup="dialog" @click="openTrace"><Workflow />查看追踪</Button>
-        </div>
-        <LoadingSkeleton v-if="!page && !error" variant="text" :rows="2" label="正在读取本轮会话" />
-        <div v-if="hasOlder" class="flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" variant="outline" :aria-disabled="loadingOlder" @click="readOlder">
-            <LoadingIndicator :active="loadingOlder" />
-            {{ loadingOlder ? '正在读取早期消息' : '查看本轮早期消息' }}
-          </Button>
-          <span v-if="olderError" class="muted text-xs" role="status">{{ olderError }}</span>
-        </div>
-        <template v-for="item in display.published" :key="item.kind === 'message' ? item.row.id : item.question.id">
-          <div v-if="item.kind === 'message'" :id="'bot-message-' + item.row.id" tabindex="-1"
-            :class="item.row.kind === 'message' ? 'bot-stream-message' : 'bot-stream-step'">
-            <ConversationReasoning v-if="item.row.kind === 'reasoning'" :row="item.row" :terminal="terminal" />
-            <ConversationTool v-else-if="item.row.kind === 'tool' || item.row.kind === 'command' || item.row.kind === 'files'"
-              :job-id="job.id" :row="item.row" :terminal="terminal" />
-            <GrokProgress v-else-if="item.row.kind === 'progress'" :row="item.row" :terminal="terminal" />
-            <p v-else-if="item.row.kind === 'error'" class="bot-notice" role="status">{{ item.row.text }}</p>
-            <template v-else>
-              <ConversationMessage :row="humanMessage(item.row)" :assistant-label="job.bot.assistantName"
-                :streaming="!terminal && !item.row.status" :assistant-ui="true" :round-prompt="job.bot.prompt" />
-              <div v-if="!archived && (terminal || item.row.status) && item.row.id !== final?.id" class="mt-1">
-                <Button type="button" variant="ghost" size="sm"
-                  @click="emit('quote', { kind: 'message', roundId: job.id, messageId: item.row.id })">引用消息</Button>
-              </div>
-            </template>
-          </div>
-          <BotQuestionCard v-else :job-id="job.id" :question="item.question" :controls="invalidSurface ? undefined : surface?.questions.get(item.question.id)"
-            :disabled="archived || stopPending || current.status === 'stopping' || terminal" @accepted="retry++" />
-        </template>
-        <div v-if="display.result" :id="'bot-conclusion-' + job.id" tabindex="-1" class="bot-round-footer">
-          <p v-if="display.result.fallback" class="muted">{{ display.result.fallback }}</p>
-          <p v-if="objectValue(current.error).message" class="bot-notice">{{ objectValue(current.error).message }}</p>
-          <p v-if="display.result.incomplete.length" class="muted">未完成 · {{ display.result.incomplete.join('、') }}</p>
-          <section v-if="job.bot.expectedDelivery?.length" aria-label="交付核对" class="bot-preference-card">
-            <h4 class="text-sm font-semibold">交付核对</h4>
-            <p v-if="evidenceError" role="status">{{ evidenceError }} <Button type="button" variant="ghost" size="sm" @click="evidenceRetry++">重新核对</Button></p>
-            <p v-else-if="!evidence" class="muted">正在核对交付依据…</p>
-            <ul v-else class="grid gap-2">
-              <li v-for="item in evidence.delivery" :key="item.label">
-                <strong>{{ deliveryLabels[item.state] }} · {{ item.label }}</strong><p class="muted">{{ item.detail }}</p>
-              </li>
-            </ul>
-          </section>
-          <div v-if="memoryCandidate" class="bot-preference-card">
-            <p>待确认的记忆 · {{ memoryCandidate }}</p>
-            <Button size="sm" variant="outline" type="button" @click="emit('reviewMemory')">审核记忆</Button>
-          </div>
-          <div class="bot-round-actions">
-            <Button v-if="needsReview" type="button" size="sm" variant="outline" @click="emit('reviewed')">标记已核对</Button>
-            <Button type="button" size="sm" variant="ghost" data-bot-trace-open aria-haspopup="dialog" @click="openTrace"><Workflow />查看追踪</Button>
-            <template v-if="!archived">
-              <Button v-if="final" type="button" size="sm" variant="ghost" @click="emit('quote', { kind: 'conclusion', roundId: job.id })">引用结论</Button>
-              <Button type="button" size="sm" variant="outline" @click="emit('continue', job, remaining, false)">继续处理</Button>
-              <Button v-if="current.status !== 'completed'" type="button" size="sm" variant="ghost"
-                @click="emit('continue', job, job.bot.expectedDelivery ?? [], true)">再次尝试</Button>
-            </template>
-            <Button type="button" size="sm" variant="ghost" class="text-muted-foreground" :aria-expanded="evidenceVisible"
-              @click="evidenceVisible = !evidenceVisible">{{ evidenceVisible ? '收起依据与差异' : '展开依据与差异' }}</Button>
-          </div>
-          <Collapsible v-model:open="evidenceVisible">
-            <CollapsibleContent class="bot-evidence">
-              <p>{{ hostLabel }} · ACP<span v-if="trace?.model"> · {{ trace.model.provider }} / {{ trace.model.id }}</span> · {{ job.bot.checkout ? (job.bot.edit ? '本轮编辑' : '只读') + ' · ' + job.bot.checkout.name : '独立范围' }}</p>
-              <p v-if="job.bot.checkout" class="muted break-all">{{ job.bot.checkout.path }} · {{ job.bot.checkout.branch ?? '分离 HEAD' }} · {{ job.bot.checkout.head }}</p>
-              <details v-if="job.bot.effectiveSettings">
-                <summary>生效的助手设置</summary>
-                <dl class="bot-round-settings">
-                  <dt>Profile 默认规则</dt><dd>{{ job.bot.effectiveSettings.profileInstruction || '未配置' }}</dd>
-                  <dt>角色指令</dt><dd>{{ job.bot.effectiveSettings.assistantInstruction || '未填写' }}</dd>
-                  <template v-if="job.bot.effectiveSettings.channelInstruction !== null">
-                    <dt>频道指令</dt><dd>{{ job.bot.effectiveSettings.channelInstruction || '未填写' }}</dd>
-                    <dt v-if="job.bot.effectiveSettings.channelPurpose">频道用途</dt><dd v-if="job.bot.effectiveSettings.channelPurpose">{{ job.bot.effectiveSettings.channelPurpose }}</dd>
-                    <dt v-if="job.bot.effectiveSettings.memberDuty">接手职责</dt><dd v-if="job.bot.effectiveSettings.memberDuty">{{ job.bot.effectiveSettings.memberDuty }}</dd>
-                  </template>
-                  <dt>提供给本轮的记忆</dt><dd>{{ job.bot.effectiveSettings.memoryCount ?? 0 }} 条</dd>
-                  <dt>可用技能</dt><dd>{{ job.bot.effectiveSettings.skills?.join('、') || '暂无' }}</dd>
-                  <template v-if="job.bot.checkout && job.bot.effectiveSettings.scope">
-                    <dt>目录范围</dt><dd>{{ job.bot.effectiveSettings.scope.reason || Object.keys(job.bot.effectiveSettings.scope.directories).join('、') || '工程默认范围' }}</dd>
-                  </template>
-                </dl>
-              </details>
-              <p v-else class="muted">生效的助手设置 · 未记录</p>
-              <p v-if="evidenceError" role="status">{{ evidenceError }} <Button size="sm" variant="ghost" @click="evidenceRetry++">重新读取</Button></p>
-              <p v-else-if="!evidence" class="muted" role="status">正在读取原轮证据…</p>
-              <template v-else>
-                <p v-if="job.bot.checkout" class="muted">{{ evidence.captured ? ('已观察 ' + (evidence.changeCount ?? 0) + ' 项工程差异') : '本轮工程快照未完整留存' }}</p>
-                <p v-if="evidence.reads.length" class="muted break-all">已读取 · {{ evidence.reads.join('、') }}</p>
-                <p v-for="(failure, index) in evidence.writeFailures" :key="'failure-' + index" class="bot-notice">写入未成功 · {{ failure.reason }}</p>
-                <p v-if="evidence.writes.length" class="muted">工具写入记录 · {{ evidence.writes.join('、') }}</p>
-                <details v-for="file in evidence.files" :key="file.path">
-                  <summary>{{ file.path }} · {{ file.confirmed ? '已确认写入' : '来源待核对' }}</summary>
-                  <div class="bot-file-diff">
-                    <div><strong>运行前</strong><pre>{{ file.before ?? (file.beforeDigest ? '无可显示的文本' : '文件不存在') }}</pre></div>
-                    <div><strong>运行后</strong><pre>{{ file.after ?? (file.afterDigest ? '无可显示的文本' : '文件不存在') }}</pre></div>
-                  </div>
-                  <small v-if="file.truncated" class="muted">文本预览已节选。</small>
-                </details>
-              </template>
-              <RouterLink :to="'/jobs/' + job.id" class="underline">打开工作台执行记录</RouterLink>
-            </CollapsibleContent>
-          </Collapsible>
+        <p class="text-sm">{{ current.bot.assistantName }} · {{ approval.project }} · {{ approval.branch ?? '分离 HEAD' }}</p>
+        <dl class="bot-scope-facts text-xs">
+          <dt>检出</dt><dd>{{ approval.checkoutPath }} · <code>{{ approval.head }}</code></dd>
+          <dt>{{ approval.action === 'write' ? '写入' : '编辑' }}目标</dt><dd><code>{{ approval.path }}</code></dd>
+          <dt>拟批准范围</dt><dd>{{ approval.directories.includes('.') ? '有效工作区内允许的文件' : approval.directories.join('、') }}</dd>
+        </dl>
+        <p v-if="approval.message || approvalError" class="bot-notice" role="status">{{ approval.message || approvalError }}</p>
+        <div v-if="approval.status === 'pending' && !terminal && !archived && !dshReadOnlyView" class="flex flex-wrap justify-end gap-2">
+          <Button type="button" size="sm" variant="outline" :disabled="approvalBusy || stopPending" @click="decideWrite('deny')">继续只读</Button>
+          <Button type="button" size="sm" :disabled="approvalBusy || stopPending" @click="decideWrite('allow')">允许本轮写入</Button>
         </div>
       </section>
-    </div>
+      <LoadingSkeleton v-if="!page && !error" variant="text" :rows="2" label="正在读取本轮会话" />
+      <div v-if="hasOlder" class="flex flex-wrap items-center gap-2">
+        <Button type="button" size="sm" variant="outline" :aria-disabled="loadingOlder" @click="readOlder">
+          <LoadingIndicator :active="loadingOlder" />
+          {{ loadingOlder ? '正在读取早期消息' : '查看本轮早期消息' }}
+        </Button>
+        <span v-if="olderError" class="muted text-xs" role="status">{{ olderError }}</span>
+      </div>
+      <template v-for="item in display.published" :key="item.kind === 'message' ? item.row.id : item.question.id">
+        <div v-if="item.kind === 'message'" :id="'bot-message-' + item.row.id" tabindex="-1"
+          :class="item.row.kind === 'message' ? 'bot-stream-message' : 'bot-stream-step'">
+          <ConversationReasoning v-if="item.row.kind === 'reasoning'" :row="item.row" :terminal="terminal" />
+          <ConversationTool v-else-if="item.row.kind === 'tool' || item.row.kind === 'command' || item.row.kind === 'files'"
+            :job-id="job.id" :row="item.row" :terminal="terminal" />
+          <GrokProgress v-else-if="item.row.kind === 'progress'" :row="item.row" :terminal="terminal" />
+          <p v-else-if="item.row.kind === 'error'" class="bot-notice" role="status">{{ item.row.text }}</p>
+          <template v-else>
+            <ConversationMessage :row="humanMessage(item.row)" :assistant-label="job.bot.assistantName"
+              :streaming="!terminal && !item.row.status" :assistant-ui="false" :round-prompt="job.bot.prompt" />
+            <div v-if="!archived && (terminal || item.row.status) && item.row.id !== final?.id" class="mt-1">
+              <Button type="button" variant="ghost" size="sm"
+                @click="emit('quote', { kind: 'message', roundId: job.id, messageId: item.row.id })">引用消息</Button>
+            </div>
+          </template>
+        </div>
+        <BotQuestionCard v-else :conversation-id="job.bot.conversationId" :job-id="job.id" :question="item.question"
+          :controls="invalidSurface || item.question.state !== 'open' ? undefined : surface?.questions.get(item.question.id)"
+          :disabled="archived || stopPending || current.status === 'stopping' || (terminal && (!interrupted || item.question.state !== 'closed'))"
+          :prepare-continuation="!archived && interrupted && item.question.state === 'closed' && prepareQuestionContinuation
+            ? answer => prepareQuestionContinuation!(current, item.question, answer) : undefined"
+          @accepted="retry++" />
+      </template>
+      <div v-if="display.result" :id="'bot-conclusion-' + job.id" tabindex="-1" class="bot-round-footer">
+        <p v-if="display.result.fallback" class="muted">{{ display.result.fallback }}</p>
+        <p v-if="resultError" class="bot-notice" role="status">{{ resultError }}</p>
+        <p v-if="display.result.incomplete.length" class="muted">未完成 · {{ display.result.incomplete.join('、') }}</p>
+        <section v-if="job.bot.expectedDelivery?.length" aria-label="交付核对" class="bot-preference-card">
+          <h4 class="text-sm font-semibold">交付核对</h4>
+          <p v-if="evidenceError" role="status">{{ evidenceError }} <Button type="button" variant="ghost" size="sm" @click="evidenceRetry++">重新核对</Button></p>
+          <p v-else-if="!evidence" class="muted">正在核对交付依据…</p>
+          <ul v-else class="grid gap-2">
+            <li v-for="item in evidence.delivery" :key="item.label">
+              <strong>{{ deliveryLabels[item.state] }} · {{ item.label }}</strong><p class="muted">{{ item.detail }}</p>
+            </li>
+          </ul>
+        </section>
+        <div v-if="memoryCandidate" class="bot-preference-card">
+          <p>待确认的记忆 · {{ memoryCandidate }}</p>
+          <Button size="sm" variant="outline" type="button" @click="emit('reviewMemory')">审核记忆</Button>
+        </div>
+        <div class="bot-round-actions">
+          <Button v-if="needsReview" type="button" size="sm" variant="outline" @click="emit('reviewed')">标记已核对</Button>
+          <Button type="button" size="sm" variant="ghost" data-bot-trace-open aria-haspopup="dialog" @click="openTrace"><Workflow />查看追踪</Button>
+          <template v-if="!archived">
+            <Button v-if="final" type="button" size="sm" variant="ghost" @click="emit('quote', { kind: 'conclusion', roundId: job.id })">引用结论</Button>
+            <Button type="button" size="sm" variant="outline" @click="emit('continue', job, remaining, false)">继续处理</Button>
+            <Button v-if="current.status !== 'completed'" type="button" size="sm" variant="ghost"
+              @click="emit('continue', job, job.bot.expectedDelivery ?? [], true)">再次尝试</Button>
+          </template>
+          <Button type="button" size="sm" variant="ghost" class="text-muted-foreground" :aria-expanded="evidenceVisible"
+            @click="evidenceVisible = !evidenceVisible">{{ evidenceVisible ? '收起依据与差异' : '展开依据与差异' }}</Button>
+        </div>
+        <Collapsible v-model:open="evidenceVisible">
+          <CollapsibleContent class="bot-evidence">
+            <p>{{ hostLabel }} · ACP<span v-if="trace?.model"> · {{ trace.model.provider }} / {{ trace.model.id }}</span> · {{ job.bot.checkout ? (job.bot.edit ? '本轮编辑' : '只读') + ' · ' + job.bot.checkout.name : '独立范围' }}</p>
+            <p v-if="job.bot.checkout" class="muted break-all">{{ job.bot.checkout.path }} · {{ job.bot.checkout.branch ?? '分离 HEAD' }} · {{ job.bot.checkout.head }}</p>
+            <details v-if="job.bot.effectiveSettings">
+              <summary>生效的助手设置</summary>
+              <dl class="bot-round-settings">
+                <dt>Profile 默认规则</dt><dd>{{ job.bot.effectiveSettings.profileInstruction || '未配置' }}</dd>
+                <dt>角色指令</dt><dd>{{ job.bot.effectiveSettings.assistantInstruction || '未填写' }}</dd>
+                <template v-if="job.bot.effectiveSettings.channelInstruction !== null">
+                  <dt>频道指令</dt><dd>{{ job.bot.effectiveSettings.channelInstruction || '未填写' }}</dd>
+                  <dt v-if="job.bot.effectiveSettings.channelPurpose">频道用途</dt><dd v-if="job.bot.effectiveSettings.channelPurpose">{{ job.bot.effectiveSettings.channelPurpose }}</dd>
+                  <dt v-if="job.bot.effectiveSettings.memberDuty">接手职责</dt><dd v-if="job.bot.effectiveSettings.memberDuty">{{ job.bot.effectiveSettings.memberDuty }}</dd>
+                </template>
+                <dt>提供给本轮的记忆</dt><dd>{{ job.bot.effectiveSettings.memoryCount ?? 0 }} 条</dd>
+                <dt>可用技能</dt><dd>{{ job.bot.effectiveSettings.skills?.join('、') || '暂无' }}</dd>
+                <template v-if="job.bot.checkout && job.bot.effectiveSettings.scope">
+                  <dt>目录范围</dt><dd>{{ job.bot.effectiveSettings.scope.reason || Object.keys(job.bot.effectiveSettings.scope.directories).join('、') || '工程默认范围' }}</dd>
+                </template>
+              </dl>
+            </details>
+            <p v-else class="muted">生效的助手设置 · 未记录</p>
+            <p v-if="evidenceError" role="status">{{ evidenceError }} <Button size="sm" variant="ghost" @click="evidenceRetry++">重新读取</Button></p>
+            <p v-else-if="!evidence" class="muted" role="status">正在读取原轮证据…</p>
+            <template v-else>
+              <p v-if="job.bot.checkout" class="muted">{{ evidence.captured ? ('已观察 ' + (evidence.changeCount ?? 0) + ' 项工程差异') : '本轮工程快照未完整留存' }}</p>
+              <p v-if="evidence.reads.length" class="muted break-all">已读取 · {{ evidence.reads.join('、') }}</p>
+              <p v-for="(failure, index) in evidence.writeFailures" :key="'failure-' + index" class="bot-notice">写入未成功 · {{ failure.reason }}</p>
+              <p v-if="evidence.writes.length" class="muted">工具写入记录 · {{ evidence.writes.join('、') }}</p>
+              <details v-for="file in evidence.files" :key="file.path">
+                <summary>{{ file.path }} · {{ file.confirmed ? '已确认写入' : '来源待核对' }}</summary>
+                <div class="bot-file-diff">
+                  <div><strong>运行前</strong><pre>{{ file.before ?? (file.beforeDigest ? '无可显示的文本' : '文件不存在') }}</pre></div>
+                  <div><strong>运行后</strong><pre>{{ file.after ?? (file.afterDigest ? '无可显示的文本' : '文件不存在') }}</pre></div>
+                </div>
+                <small v-if="file.truncated" class="muted">文本预览已节选。</small>
+              </details>
+            </template>
+            <RouterLink :to="'/jobs/' + job.id" class="underline">打开工作台执行记录</RouterLink>
+          </CollapsibleContent>
+        </Collapsible>
+      </div>
+    </section>
     <BotTraceDialog v-if="traceRequested" v-model="traceOpen" :trace="trace" :assistant="job.bot.assistantName"
       :conversation-id="job.bot.conversationId" :job-id="job.id" :error="error" @question="jump" @retry="retry++" @closed="restore" />
   </article>

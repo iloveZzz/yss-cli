@@ -27,7 +27,7 @@ export default defineConfig({
   },
   build: {
     target: ['safari15.6', 'chrome107'],
-    outDir: fileURLToPath(new URL('../desktop/target/terminal-web', import.meta.url)),
+    outDir: fileURLToPath(new URL('./dist-terminal', import.meta.url)),
     emptyOutDir: true,
     modulePreload: { polyfill: false },
     rolldownOptions: {

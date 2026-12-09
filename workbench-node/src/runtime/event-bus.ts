@@ -13,22 +13,62 @@ export type DomainEventKind =
 export interface DomainEvent {
   readonly kind: DomainEventKind
   readonly sequence: number
+  readonly aggregateId?: string
   readonly jobId?: string
   readonly deliveryId?: string
   readonly mandateId?: string
+  readonly specId?: string
+  readonly projectId?: string
+  readonly conversationId?: string
+  readonly setupId?: string
 }
 
+export interface DomainEventEnvelope<TType extends string = string, TPayload = unknown> {
+  readonly eventId: string
+  readonly type: TType
+  readonly occurredAt: string
+  readonly revision: number
+  readonly aggregateId: string
+  readonly projectId?: string
+  readonly payload: TPayload
+}
+
+export interface DomainEventErrorDiagnostic {
+  readonly level: 'error'
+  readonly event: 'domain_event_subscriber_failed'
+  readonly eventType: string
+  readonly eventId: string
+  readonly aggregateId: string
+  readonly message: string
+  readonly timestamp: string
+}
+
+export type DomainEventHandler<TPayload = unknown> = (
+  envelope: DomainEventEnvelope<string, TPayload>,
+) => void | Promise<void>
+
 /**
- * Topic-aware in-process domain event bus replacing the untyped global `changes` EventEmitter.
- * Isolates unrelated writes (such as UI preference updates) from waking job event streams,
- * while retaining a unified sequence counter for legacy `/api/changes` consumers.
+ * Topic-aware in-process domain event bus supporting both:
+ * 1) Precise RealtimeHub invalidation topics (`job`, `delivery`, `mandate`, `queue`, `triage`, `directory`, `preference`, `health`)
+ * 2) Strongly-typed cross-context `DomainEventEnvelope` pub/sub with per-subscriber error isolation (FR-03 / AC-03).
  */
 export class DomainEventBus {
   private readonly emitter = new EventEmitter().setMaxListeners(0)
+  private readonly domainSubscribers = new Map<string, Set<DomainEventHandler>>()
+  private readonly errorDiagnostics: DomainEventErrorDiagnostic[] = []
+  private readonly onError?: (diag: DomainEventErrorDiagnostic) => void
   private seq = 0
+
+  constructor(options?: { onSubscriberError?: (diag: DomainEventErrorDiagnostic) => void }) {
+    this.onError = options?.onSubscriberError
+  }
 
   get sequence(): number {
     return this.seq
+  }
+
+  recentSubscriberErrors(): readonly DomainEventErrorDiagnostic[] {
+    return this.errorDiagnostics
   }
 
   emit(kind: DomainEventKind, detail?: Omit<DomainEvent, 'kind' | 'sequence'>): DomainEvent {
@@ -43,6 +83,47 @@ export class DomainEventBus {
       this.emitter.emit(`delivery:${detail.deliveryId}`, event)
     }
     return event
+  }
+
+  subscribeDomainEvent<TPayload = unknown>(
+    type: string,
+    handler: DomainEventHandler<TPayload>,
+  ): () => void {
+    let set = this.domainSubscribers.get(type)
+    if (!set) {
+      set = new Set()
+      this.domainSubscribers.set(type, set)
+    }
+    const wrapped = handler as DomainEventHandler
+    set.add(wrapped)
+    return () => {
+      set?.delete(wrapped)
+      if (set && set.size === 0) this.domainSubscribers.delete(type)
+    }
+  }
+
+  publishDomainEvent<TPayload = unknown>(envelope: DomainEventEnvelope<string, TPayload>): void {
+    if (!envelope.aggregateId || !envelope.aggregateId.trim()) {
+      throw new Error(`DomainEvent "${envelope.type}" must carry a non-empty aggregateId.`)
+    }
+    const handlers = this.domainSubscribers.get(envelope.type)
+    if (!handlers || handlers.size === 0) return
+    for (const handler of [...handlers]) {
+      try {
+        const res = handler(envelope)
+        if (res && typeof (res as Promise<void>).catch === 'function') {
+          void (res as Promise<void>).catch((err) => this.recordSubscriberError(envelope, err))
+        }
+      } catch (err) {
+        this.recordSubscriberError(envelope, err)
+      }
+    }
+  }
+
+  publishDomainEvents(envelopes: readonly DomainEventEnvelope[]): void {
+    for (const envelope of envelopes) {
+      this.publishDomainEvent(envelope)
+    }
   }
 
   emitVerify(): void {
@@ -97,5 +178,25 @@ export class DomainEventBus {
 
   removeAllListeners(): void {
     this.emitter.removeAllListeners()
+    this.domainSubscribers.clear()
+  }
+
+  private recordSubscriberError(envelope: DomainEventEnvelope, err: unknown): void {
+    const diag: DomainEventErrorDiagnostic = {
+      level: 'error',
+      event: 'domain_event_subscriber_failed',
+      eventType: envelope.type,
+      eventId: envelope.eventId,
+      aggregateId: envelope.aggregateId,
+      message: err instanceof Error ? err.message : String(err),
+      timestamp: new Date().toISOString(),
+    }
+    this.errorDiagnostics.push(diag)
+    if (this.errorDiagnostics.length > 100) this.errorDiagnostics.shift()
+    if (this.onError) {
+      this.onError(diag)
+    } else {
+      console.error(JSON.stringify(diag))
+    }
   }
 }

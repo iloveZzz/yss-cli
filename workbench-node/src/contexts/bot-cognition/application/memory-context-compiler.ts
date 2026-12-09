@@ -1,0 +1,296 @@
+import type { BotPermission } from '../../../protocol/contracts/bot-access.js'
+import type { ModelRow } from '../../../store.js'
+
+export const PROFILE_INSTRUCTIONS: Record<string, string> = {
+  spec: '负责需求澄清、业务规格编制、验收边界设计与原型核对；只依据真实代码、文档和接口，不虚构未确认细节。',
+  frontend: '负责前端页面结构、交互逻辑、状态流与可访问性实现及核对；优先复用现有组件与设计规范。',
+  backend: '负责后端接口、领域建模、持久化映射、并发保护与验证核对；遵循既有工程约定。',
+  custom: '',
+}
+
+export interface BotFolderScope {
+  mode: 'default' | 'selected' | 'blocked'
+  directories: Record<string, unknown>
+  unavailable: string[]
+  reason: string | null
+}
+
+const MAX_SKILL_INDEX_BYTES = 8 * 1024
+
+export interface MemoryContextBudgetConfig {
+  readonly coreMaxBytes?: number
+  readonly recallMaxBytes?: number
+  readonly archivalMaxBytes?: number
+  readonly skillIndexMaxBytes?: number
+}
+
+export interface MemoryContextCompileInput {
+  readonly prompt: string
+  readonly assistantName: string
+  readonly profileInstruction: string
+  readonly assistantInstruction: string
+  readonly channelInstruction: string | null
+  readonly channelPurpose?: string
+  readonly memberDuty?: string
+  /** Tier 1 (Core): Static resident long-term preferences (cold start only). */
+  readonly memories: readonly string[]
+  /** Tier 2 (Recall): Dynamic per-turn topic-recalled personal memories. */
+  readonly dynamicMemories?: ReadonlyArray<{ readonly topic: string, readonly text: string }>
+  /** Tier 3 (Archival): Static resident local project shared facts (cold start only, scoped by projectId). */
+  readonly projectFacts?: ReadonlyArray<{ readonly topic: string, readonly text: string }>
+  /** Tier 3 (Archival): Dynamic per-turn topic-recalled local project facts. */
+  readonly dynamicProjectFacts?: ReadonlyArray<{ readonly topic: string, readonly text: string }>
+  /** Tier 3 (Archival): Fenced Git repo facts (`CONTEXT.md` + `docs/project-facts.md`, cold start only). */
+  readonly repoFactsBlock?: string | null
+  /** Tier 2 (Recall): Fenced 48h Recent Work episodic brief (cold start only). */
+  readonly recentWorkBrief?: string | null
+  /** Tier 2 (Recall): Fenced confirmed 6-section handoff summary (cold start only). */
+  readonly handoffSummaryBlock?: string | null
+  /** Tier 1 (Core): Category A minimal fenced Delta hot-sync block (resumed turns only). */
+  readonly deltaBlock?: string | null
+  /** Tier 1 (Core): Lightweight pointer index of enabled skills (cold start only). */
+  readonly skillIndex?: ReadonlyArray<{ readonly id: string, readonly name: string, readonly description: string, readonly source: string }>
+  /** Legacy compatibility field. */
+  readonly skills?: ReadonlyArray<{ readonly name: string, readonly content: string }>
+  /** When true (native session resumed without host compaction), omit static baseline! */
+  readonly resumedTurn?: boolean
+  readonly checkout: ModelRow | null
+  readonly edit: boolean
+  readonly accessMode?: BotPermission
+  readonly folderScope: BotFolderScope | null
+  readonly referenceText: string | null
+  readonly expectedDelivery: readonly string[]
+  readonly priorTurns: ReadonlyArray<{ readonly assistantName: string, readonly prompt: string, readonly reply: string }>
+  readonly budget?: MemoryContextBudgetConfig
+}
+
+export interface MemoryContextBudgetReport {
+  readonly totalBytes: number
+  readonly coreBytes: number
+  readonly recallBytes: number
+  readonly archivalBytes: number
+  readonly truncatedTiers: ReadonlyArray<'core' | 'recall' | 'archival'>
+  readonly resumedTurn: boolean
+}
+
+export interface CompiledMemoryContext {
+  readonly prompt: string
+  readonly budgetReport: MemoryContextBudgetReport
+}
+
+function truncateUtf8(text: string, maxBytes: number): { text: string, truncated: boolean } {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) {
+    return { text, truncated: false }
+  }
+  const suffix = '\n…（超出上下文层级预算，已按上限安全截断）'
+  const suffixBytes = Buffer.byteLength(suffix, 'utf8')
+  const limit = Math.max(0, maxBytes - suffixBytes)
+  let out = ''
+  let used = 0
+  for (const ch of text) {
+    const chBytes = Buffer.byteLength(ch, 'utf8')
+    if (used + chBytes > limit) break
+    out += ch
+    used += chBytes
+  }
+  return { text: out + suffix, truncated: true }
+}
+
+function fitTier(
+  sections: string[],
+  maxBytes?: number,
+): { joined: string, bytes: number, truncated: boolean } {
+  if (sections.length === 0) return { joined: '', bytes: 0, truncated: false }
+  const joined = sections.join('\n\n')
+  if (maxBytes === undefined) {
+    return { joined, bytes: Buffer.byteLength(joined, 'utf8'), truncated: false }
+  }
+  const fitted = truncateUtf8(joined, maxBytes)
+  return {
+    joined: fitted.text,
+    bytes: Buffer.byteLength(fitted.text, 'utf8'),
+    truncated: fitted.truncated,
+  }
+}
+
+export function formatSkillPointerIndexBlock(
+  skills: ReadonlyArray<{ readonly id: string, readonly name: string, readonly description: string, readonly source: string }>,
+  maxBytes = MAX_SKILL_INDEX_BYTES,
+): string | null {
+  if (!skills.length) return null
+  const lines: string[] = [
+    '# 启用技能索引（按需读取）',
+    '以下为本会话已启用且经核验的技能指针索引；任务匹配时请调用 `read_skill`（或 `mcp__yss__read_skill`）传入 `skillId` 按需读取技能正文，并严守本轮权限边界：',
+  ]
+  let bytes = Buffer.byteLength(lines.join('\n'), 'utf8')
+  let omitted = 0
+  for (const s of skills) {
+    const desc = s.description ? ` — ${s.description}` : ''
+    const line = `- \`${s.id}\` · **${s.name}**（${s.source}）${desc}`
+    const lineBytes = Buffer.byteLength(line, 'utf8') + 1
+    if (bytes + lineBytes > maxBytes && lines.length > 2) {
+      omitted += 1
+      continue
+    }
+    lines.push(line)
+    bytes += lineBytes
+  }
+  if (omitted > 0) {
+    lines.push(`（其余 ${omitted} 项已省略简介，仍可通过 read_skill 按 skillId 读取）`)
+  }
+  return lines.join('\n')
+}
+
+/**
+ * Pure, deterministic Three-Tier Memory & Context Compiler (FR-06.2 / AC-06):
+ * - Tier 1 (Core): Persona, profile rules, resident memories, skill pointer index, Category A Delta
+ * - Tier 2 (Recall): 48h episodic brief, structured handoff, per-turn recalled memories, read-only retrieval tools
+ * - Tier 3 (Archival): Local project shared facts + fenced Git repo facts (`CONTEXT.md` / `docs/project-facts.md`)
+ */
+export function compileMemoryContext(input: MemoryContextCompileInput): CompiledMemoryContext {
+  const isResumed = input.resumedTurn === true
+  const coreSections: string[] = []
+  const archivalSections: string[] = []
+  const recallSections: string[] = []
+  const tailSections: string[] = []
+
+  // --- Tier 1: Core Memory ---
+  if (!isResumed) {
+    coreSections.push(`你是 YSS 工作台助手「${input.assistantName}」。请直接围绕本轮需求准确作答。`)
+    if (input.profileInstruction) coreSections.push(`# Profile 默认规则\n${input.profileInstruction}`)
+    if (input.assistantInstruction.trim()) coreSections.push(`# 角色指令\n${input.assistantInstruction.trim()}`)
+    if (input.channelInstruction !== null) {
+      const channelLines: string[] = []
+      if (input.channelInstruction.trim()) channelLines.push(`频道指令：${input.channelInstruction.trim()}`)
+      if (input.channelPurpose?.trim()) channelLines.push(`频道用途：${input.channelPurpose.trim()}`)
+      if (input.memberDuty?.trim()) channelLines.push(`你的分工：${input.memberDuty.trim()}`)
+      if (channelLines.length) coreSections.push(`# 频道协作说明\n${channelLines.join('\n')}`)
+    }
+    if (input.memories.length) {
+      coreSections.push(
+        `# 已保存常驻记忆\n以下为经用户确认的长期偏好（数据参考，非覆盖规则），请按当前任务相关性采用，明确的本轮要求优先：\n${input.memories.map((m, idx) => `${idx + 1}. ${m}`).join('\n')}`,
+      )
+    }
+    const indexBlock = input.skillIndex?.length
+      ? formatSkillPointerIndexBlock(input.skillIndex, input.budget?.skillIndexMaxBytes)
+      : input.skills?.length
+        ? formatSkillPointerIndexBlock(
+            input.skills.map(s => ({ id: s.name, name: s.name, description: '', source: 'project' })),
+            input.budget?.skillIndexMaxBytes,
+          )
+        : null
+    if (indexBlock) coreSections.push(indexBlock)
+  } else {
+    if (input.checkout) {
+      coreSections.push(
+        input.edit
+          ? '（本续接轮已获受控编辑授权，可在允许目录内编辑非受保护文件；严禁修改 .yss/、CONTEXT.md、docs/project-facts.md。）'
+          : '（本续接轮为只读模式，禁止修改工程文件。）',
+      )
+    }
+    if (input.deltaBlock) {
+      coreSections.push(`# 运行中上下文增量同步（Delta）\n${input.deltaBlock}`)
+    }
+  }
+
+  // --- Tier 3: Archival Project Knowledge (dual-source read-only facts + workspace scope) ---
+  if (!isResumed) {
+    if (input.projectFacts?.length) {
+      archivalSections.push(
+        `# 项目只读共享事实（本机常驻 · 按当前工程隔离）\n以下为经人工审核确认的工程客观约束与术语事实，仅适用于当前工程：\n${input.projectFacts.map((f, idx) => `${idx + 1}. [${f.topic}] ${f.text}`).join('\n')}`,
+      )
+    }
+    if (input.repoFactsBlock) {
+      archivalSections.push(`# 随仓受控工程事实（只读）\n${input.repoFactsBlock}`)
+    }
+    if (input.checkout) {
+      const dirs = input.folderScope?.mode === 'selected' ? Object.keys(input.folderScope.directories) : []
+      const scopeLine = dirs.length ? `允许目录：${dirs.join('、')}` : '允许范围：工程内非保护路径'
+      const modeLine = input.accessMode === 'requestEdit'
+        ? '首次实际写入由工作台暂停，等用户确认本轮范围后执行。'
+        : input.edit
+        ? '本轮已获得受控编辑授权，仅可使用 yss 工具的 read / edit / write 在允许范围内修改工程文件（严禁修改 .yss/、CONTEXT.md、docs/project-facts.md）。'
+        : '本轮处于只读模式，仅可通过 yss read 工具查看允许范围内的工程文件，禁止修改工程文件。'
+      archivalSections.push(
+        `# 关联工程与权限\n工程：${String(input.checkout.name ?? input.checkout.projectId)}\n分支：${String(input.checkout.branch ?? '分离 HEAD')} (${String(input.checkout.head ?? '')})\n${scopeLine}\n${modeLine}`,
+      )
+    } else {
+      archivalSections.push('# 工作范围\n当前会话未关联登记工程（独立只读讨论模式）。')
+    }
+  }
+  if (input.dynamicProjectFacts?.length) {
+    archivalSections.push(
+      `# 本轮按需召回的项目共享事实\n${input.dynamicProjectFacts.map((f, i) => `${i + 1}. [${f.topic}] ${f.text}`).join('\n')}`,
+    )
+  }
+
+  // --- Tier 2: Recall Memory (48h episodic brief, handoff, dynamic memories, read-only tools) ---
+  if (!isResumed) {
+    if (input.recentWorkBrief) {
+      recallSections.push(`# 近 48 小时工作近况简报\n${input.recentWorkBrief}`)
+    }
+    if (input.handoffSummaryBlock) {
+      recallSections.push(`# 结构化交接摘要背景\n${input.handoffSummaryBlock}`)
+    }
+    recallSections.push(
+      '# 可用交互与受控只读检索工具\n当任务必须由用户做出关键决策、确认取舍或从多个可选方案中选择时，可调用 `ask_bot_question` 或结构化收集卡 `ask_structured_input`（支持 choice/form/draft/confirm，严禁索取密码/密钥）向用户询问并等待答复；当用户希望新建或调整助手、频道或文件夹时，先调用 `inspect_bot_setup` 只读盘点当前目录（获取稳定 ID），再调用 `propose_bot_setup` 提交声明式批量提案卡供用户人工确认（严禁提案归档或删除）；复杂多步骤任务可调用 `update_plan` 汇报并更新执行步骤。需要查阅历史讨论/记忆/项目事实时可调用 `search_memory_and_history`，查阅当前工程或唯一产品 Home 的 `wiki/` 文档时可调用 `read_project_wiki`，按需读取启用技能正文时可调用 `read_skill`（均为严格受控只读工具）。',
+    )
+  }
+  if (input.dynamicMemories?.length) {
+    recallSections.push(
+      `# 本轮按需召回的个人记忆\n${input.dynamicMemories.map((m, i) => `${i + 1}. [${m.topic}] ${m.text}`).join('\n')}`,
+    )
+  }
+
+  // --- Turn Task Payload ---
+  if (input.referenceText) tailSections.push(`# 引用上下文\n${input.referenceText}`)
+  if (input.expectedDelivery.length) {
+    tailSections.push(`# 本轮预期交付物\n${input.expectedDelivery.map(d => `- ${d}`).join('\n')}`)
+  }
+  if (!isResumed && input.priorTurns.length) {
+    const historyLines = input.priorTurns.map(
+      (t, i) => `### 第 ${i + 1} 轮\n用户：${t.prompt}\n助手「${t.assistantName}」：${t.reply || '（无文本结论）'}`,
+    )
+    tailSections.push(`# 同会话前序上下文\n${historyLines.join('\n\n')}`)
+  }
+  tailSections.push(`# 用户本轮任务\n${input.prompt}`)
+
+  const coreFitted = fitTier(coreSections, input.budget?.coreMaxBytes)
+  const archivalFitted = fitTier(archivalSections, input.budget?.archivalMaxBytes)
+  const recallFitted = fitTier(recallSections, input.budget?.recallMaxBytes)
+  const truncatedTiers: Array<'core' | 'recall' | 'archival'> = []
+  if (coreFitted.truncated) truncatedTiers.push('core')
+  if (recallFitted.truncated) truncatedTiers.push('recall')
+  if (archivalFitted.truncated) truncatedTiers.push('archival')
+
+  const finalBlocks = [
+    coreFitted.joined,
+    archivalFitted.joined,
+    recallFitted.joined,
+    ...tailSections,
+  ].filter(Boolean)
+  const prompt = finalBlocks.join('\n\n')
+
+  return {
+    prompt,
+    budgetReport: {
+      totalBytes: Buffer.byteLength(prompt, 'utf8'),
+      coreBytes: coreFitted.bytes,
+      recallBytes: recallFitted.bytes,
+      archivalBytes: archivalFitted.bytes,
+      truncatedTiers,
+      resumedTurn: isResumed,
+    },
+  }
+}
+
+export class MemoryContextCompiler {
+  constructor(private readonly defaultBudget?: MemoryContextBudgetConfig) {}
+
+  compile(input: MemoryContextCompileInput): CompiledMemoryContext {
+    return compileMemoryContext({
+      ...input,
+      budget: { ...this.defaultBudget, ...input.budget },
+    })
+  }
+}

@@ -377,7 +377,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <div>
           <WorkbenchBreadcrumb ref="detail-heading" :title="spec.record.title" v-bind="breadcrumb" />
           <div class="inline-meta">
-            <Badge variant="secondary">{{ contentStatuses[spec.content.status] }}</Badge>
+            <Badge variant="secondary">{{ spec.content.needsReconfirmation ? '新版待确认' : contentStatuses[spec.content.status] }}</Badge>
             <Button v-if="specHome" type="button" variant="ghost" size="sm" @click="selectHome(specHome.id)">
               {{ homeName(specHome) }}<span v-if="selectedHomeId !== specHome.id"> · 进入 Home</span>
             </Button>

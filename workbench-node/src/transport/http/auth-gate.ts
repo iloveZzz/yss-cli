@@ -1,5 +1,5 @@
 import express, { type RequestHandler } from 'express'
-import { isStalledAllowedQueueAction } from '../../application/delivery/queue-state-machine.js'
+import { isStalledAllowedQueueAction } from '../../contexts/delivery-autonomy/index.js'
 import { WorkbenchError } from '../../protocol.js'
 import type { ServerContext } from './context.js'
 
@@ -15,6 +15,7 @@ const LOCAL_ADMIN_PATH = /^\/(backups|restore-preview|restore|storage\/maintain|
 
 const DSH_READONLY_EXACT_PATHS = new Set([
   '/snapshot',
+  '/node-session',
   '/workbench/catalog',
   '/workbench/overview',
   '/projects',
@@ -34,6 +35,10 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/bots/queued-notes',
   '/bots/cognitive-reviews',
   '/bots/search',
+  '/bots/episodic-logs',
+  '/bots/distill',
+  '/bots/tidy-plans',
+  '/bots',
   '/l1-drafts',
   '/coordinator-mandates',
 ])
@@ -46,8 +51,13 @@ const DSH_READONLY_PATTERNS = [
   /^\/l1-drafts\/[0-9a-f]{32}$/,
   /^\/coordinator-mandates\/[0-9a-f]{32}$/,
   /^\/bots\/cognitive-reviews\/[0-9a-f]{32}$/,
-  /^\/bots\/assistants\/[A-Za-z0-9_.:-]+\/memory-journal$/,
-  /^\/projects\/[A-Za-z0-9_.:-]+\/facts$/,
+  /^\/bots\/[0-9a-f]{32}$/,
+  /^\/bots\/setup\/proposals\/[0-9a-f]{32}$/,
+  /^\/bots\/structured-inputs\/[0-9a-f]{32}$/,
+  /^\/bots\/(assistants|channels)\/[A-Za-z0-9_.:-]+\/history(?:\/[0-9a-f]{32}\/preview)?$/,
+  /^\/bots\/assistants\/[A-Za-z0-9_.:-]+\/(memory-journal|effective-context|configuration)$/,
+  /^\/bots\/conversations\/[0-9a-f]{32}\/handoff$/,
+  /^\/projects\/[A-Za-z0-9_.:-]+\/facts(?:\/export)?$/,
   /^\/verifiers\/credentials\/[0-9a-f]{32}$/,
   /^\/bots\/deliveries\/[0-9a-f]{32}\/(mandates|triage)$/,
   /^\/bots\/deliveries\/[0-9a-f]{32}\/frozen\/[0-9a-f]{32}$/,
@@ -80,6 +90,10 @@ function isStalledEmergencyStop(method: string, path: string, body: unknown): bo
   if (/^\/coordinator-mandates\/[0-9a-f]{32}\/revoke$/.test(path)) return true
   if (/^\/bots\/watchers\/[0-9a-f]{32}\/stop$/.test(path)) return true
   if (/^\/bots\/cognitive-reviews\/[0-9a-f]{32}\/stop$/.test(path)) return true
+  if (/^\/bots\/handoffs\/[0-9a-f]{32}\/stop$/.test(path)) return true
+  if (/^\/bots\/distill\/[0-9a-f]{32}\/stop$/.test(path)) return true
+  if (/^\/bots\/tidy-plans\/[0-9a-f]{32}\/stop$/.test(path)) return true
+  if (/^\/bots\/setup-guide\/stop$/.test(path)) return true
   if (/^\/bots\/deliveries\/[0-9a-f]{32}\/requests\/[0-9a-f]{32}\/stop$/.test(path)) return true
   if (/^\/queue\/[0-9a-f]{32}\/command$/.test(path)) {
     const action = body && typeof body === 'object' ? (body as Record<string, unknown>).action : undefined

@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { maxPrototypeBytes, prototypeDirectory, prototypeMime, type PrototypeBundle } from '../../prototype-files.js'
+import { maxPrototypeBytes, prototypeDirectory, prototypeMime, type PrototypeBundle } from '../../contexts/spec-governance/index.js'
 import { WorkbenchError } from '../../protocol.js'
 
 const maxSessions = 32

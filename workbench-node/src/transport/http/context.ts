@@ -1,42 +1,59 @@
 import type { Request, RequestHandler } from 'express'
 import type { AgentRuntimeRegistry } from '../../adapters/agent-runtime/index.js'
 import type { AsyncIoHealthProbe, RuntimeHealthSnapshot } from '../../adapters/health/async-io-probe.js'
-import type { BotBaselineMetricsService } from '../../bot-baseline-metrics.js'
-import type { BotCognitiveReviewService } from '../../bot-cognitive-review.js'
-import type { BotCoordinatorMandateService } from '../../bot-coordinator-mandate.js'
+import type { BotBaselineMetricsService } from '../../contexts/delivery-autonomy/index.js'
+import type { BotCognitiveReviewService } from '../../contexts/bot-cognition/index.js'
+import type { BotContextSyncService } from '../../bot-context-sync.js'
+import type {
+  BotConversationalSetupService,
+  BotOverviewReadModel,
+} from '../../contexts/bot-cognition/index.js'
+import type { DeliveryRepository } from '../../contexts/delivery-autonomy/index.js'
+import type { OrphanGcService } from '../../contexts/execution-sandbox/index.js'
+import type { SpecGovernanceRepository } from '../../contexts/spec-governance/index.js'
+import type { TeamForgeRepository } from '../../contexts/team-forge/index.js'
+import type { JobLedgerPort } from '../../kernel/storage/job-ledger-repository.js'
+import type { BotCoordinatorMandateService } from '../../contexts/delivery-autonomy/index.js'
 import type { BotDeliveryService } from '../../bot-delivery.js'
-import type { BotL1DraftService } from '../../bot-l1-draft.js'
+import type { BotEpisodicLogService } from '../../contexts/bot-cognition/index.js'
+import type { BotHandoffService } from '../../bot-handoff.js'
+import type { BotL1DraftService } from '../../contexts/delivery-autonomy/index.js'
 import type { BotMandateService } from '../../bot-mandate.js'
-import type { BotMemoryFactsService } from '../../bot-memory-facts.js'
-import type { BotOverviewService } from '../../bot-overview.js'
-import type { BotQueuedNotesService } from '../../bot-queued-notes.js'
+import type { BotMemoryEvolutionService } from '../../bot-memory-evolution.js'
+import type { BotMemoryFactsService } from '../../contexts/bot-cognition/index.js'
+import type { BotOverviewSnapshot } from '../../bot-overview.js'
+import type { TeamOverviewContext } from '../../bot-team-bridge.js'
+import type { BotQueuedNotesService } from '../../contexts/bot-cognition/index.js'
 import type { BotSearchService } from '../../bot-search.js'
+import type { BotSetupGuideService } from '../../bot-setup-guide.js'
+import type { BotStructuredInputService } from '../../contexts/bot-cognition/index.js'
 import type { BotTeamBridgeService } from '../../bot-team-bridge.js'
-import type { BotWatcherService } from '../../bot-watchers.js'
-import type { WorkbenchViews } from '../../dsh-views.js'
-import type { ForgeReads } from '../../forge-reads.js'
-import type { loadJobPreview } from '../../job-preview.js'
+import type { BotWatcherService } from '../../contexts/bot-cognition/index.js'
+import type { WorkbenchViews } from '../../contexts/spec-governance/index.js'
+import type { ForgeReads } from '../../contexts/team-forge/index.js'
+import type { loadJobPreview } from '../../kernel/storage/job-preview.js'
 import type { BotRoundsService } from '../../local-bot-rounds.js'
-import type { LocalBotsAdmin } from '../../local-bots-admin.js'
+import type { LocalBotsAdmin } from '../../contexts/bot-cognition/index.js'
 import type { LocalBots } from '../../local-bots.js'
-import type { LocalDrafts } from '../../local-drafts.js'
+import type { LocalDrafts } from '../../contexts/spec-governance/index.js'
 import type { LocalExternal } from '../../local-external.js'
-import type { LocalRunActivities } from '../../local-run-activities.js'
+import type { LocalRunActivities } from '../../kernel/storage/local-run-activities.js'
 import type { MrTriageService } from '../../mr-triage.js'
 import type { SessionInfo } from '../../protocol.js'
 import type { CapabilityPolicy } from '../../runtime/capability-policy.js'
 import type { DomainEventBus } from '../../runtime/event-bus.js'
-import type { ScopedVerifierService } from '../../scoped-verifier.js'
-import type { SpecReadModel } from '../../spec-reads.js'
+import type { ScopedVerifierService } from '../../contexts/execution-sandbox/index.js'
+import type { SpecReadModel } from '../../contexts/spec-governance/index.js'
 import type { WorkbenchRepositories } from '../../storage/repositories/index.js'
-import type { WorkbenchStore } from '../../store.js'
-import type { UnifiedQueueService } from '../../unified-queue.js'
-import type { WorkbenchWiki } from '../../wiki.js'
-import type { Workbench } from '../../workbench.js'
+import type { UnifiedQueueService } from '../../contexts/delivery-autonomy/index.js'
+import type { WorkbenchWiki } from '../../contexts/spec-governance/index.js'
+import type { Workbench } from '../../contexts/spec-governance/index.js'
 
 export interface SessionView {
   readonly kind: 'owner' | 'local' | 'dsh'
   readonly readOnly: boolean
+  readonly specId?: string | null
+  readonly jobId?: string | null
 }
 
 export interface SourceStatePayload {
@@ -57,7 +74,13 @@ export interface SourceStatePayload {
 
 export interface ServerContext {
   readonly buildVersion: string
-  readonly store: WorkbenchStore
+  readonly dataDir: string
+  readonly databaseId: string
+  readonly jobLedger: JobLedgerPort
+  readonly specGovernance: SpecGovernanceRepository
+  readonly deliveryRepo: DeliveryRepository
+  readonly teamForgeRepo: TeamForgeRepository
+  readonly orphanGc: OrphanGcService
   readonly repositories: WorkbenchRepositories
   readonly agentRuntimes: AgentRuntimeRegistry
   readonly workbench: Workbench
@@ -81,8 +104,15 @@ export interface ServerContext {
   readonly queuedNotes: BotQueuedNotesService
   readonly cognitiveReviews: BotCognitiveReviewService
   readonly memoryFacts: BotMemoryFactsService
+  readonly episodicLog: BotEpisodicLogService
+  readonly contextSync: BotContextSyncService
+  readonly handoff: BotHandoffService
+  readonly memoryEvolution: BotMemoryEvolutionService
   readonly botSearch: BotSearchService
-  readonly overview: BotOverviewService
+  readonly conversationalSetup: BotConversationalSetupService
+  readonly structuredInputs: BotStructuredInputService
+  readonly setupGuide: BotSetupGuideService
+  readonly overview: BotOverviewReadModel<BotOverviewSnapshot, TeamOverviewContext>
   readonly teamBridge: BotTeamBridgeService
   readonly runActivity: LocalRunActivities
   readonly views: WorkbenchViews

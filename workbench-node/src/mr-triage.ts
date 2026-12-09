@@ -12,14 +12,17 @@ import {
   type Forge,
   type Platform,
   type Repository,
-} from './forge.js'
-import { verifyRepository } from './forge-reads.js'
-import { probeDsh, runDshAcpPrompt } from './dsh-acp.js'
-import { probePi, runPiRpcPrompt } from './pi-runtime.js'
+} from './contexts/team-forge/index.js'
+import { verifyRepository } from './contexts/team-forge/index.js'
+import { getDefaultAgentRuntimeRegistry } from './contexts/agent-runtime/index.js'
+import {
+  assertTriageBindingTransition,
+  assertTriageMrStatusTransition,
+} from './contexts/team-forge/index.js'
 import { digest, opaqueId, sha256, WorkbenchError } from './protocol.js'
-import { mergeRequestSources } from './repository-sources.js'
+import { mergeRequestSources } from './contexts/team-forge/index.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
-import { getRoot, type Workbench } from './workbench.js'
+import { getRoot, type Workbench } from './contexts/spec-governance/index.js'
 
 export const MR_TRIAGE_BINDING_KIND = 'mrTriageBinding'
 export const MR_TRIAGE_ITEM_KIND = 'mrTriageItem'
@@ -529,14 +532,14 @@ export function createIsolatedReadOnlyTriageAnalyzer(options: {
       return defaultReadOnlyAnalyzer(input)
     }
 
-    const piProbe = await probePi(options.dataDir).catch(() => null)
-    const usePi = Boolean(piProbe?.status.available && piProbe?.status.sandboxReady)
-    const dshProbe = !usePi
-      ? await probeDsh(options.dataDir, { signal }).catch(() => null)
-      : null
-    const useDsh = Boolean(!usePi && dshProbe?.status.available && dshProbe?.credentialsJson && dshProbe?.runtimeIdentity)
+    const registry = getDefaultAgentRuntimeRegistry()
+    const resolved = await registry.resolveAvailableHost(options.dataDir, {
+      preferredOrder: ['pi', 'dsh'],
+      requireIsolated: true,
+      signal,
+    })
 
-    if (!usePi && !useDsh) {
+    if (!resolved) {
       return defaultReadOnlyAnalyzer(input)
     }
 
@@ -570,25 +573,15 @@ export function createIsolatedReadOnlyTriageAnalyzer(options: {
         '<<<UNTRUSTED_EXTERNAL_EXCERPT_END>>>',
       ].filter(Boolean).join('\n')
 
-      const res = usePi
-        ? await runPiRpcPrompt({
-            dataDir: options.dataDir,
-            runId,
-            privateCwd,
-            prompt,
-            readOnly: true,
-            // Intentionally omit editServer: zero tools exposed to the isolated classifier.
-            signal: controller.signal,
-          })
-        : await runDshAcpPrompt({
-            dataDir: options.dataDir,
-            runId,
-            privateCwd,
-            prompt,
-            readOnly: true,
-            // Intentionally omit editServer: zero MCP edit/fs tools exposed inside Seatbelt.
-            signal: controller.signal,
-          })
+      const res = await registry.runTurn(resolved.host, {
+        dataDir: options.dataDir,
+        runId,
+        privateCwd,
+        prompt,
+        readOnly: true,
+        // Intentionally omit editServer: zero tools exposed to the isolated classifier.
+        signal: controller.signal,
+      })
       const parsed = llmTriageOutputSchema.safeParse(extractJsonObject(res.text))
       if (!parsed.success) {
         return defaultReadOnlyAnalyzer(input)
@@ -1073,6 +1066,7 @@ export class MrTriageService {
 
         if (AUTH_REVOKED_CODES.has(code)) {
           // Auth revoked / permission lost -> stop polling immediately & redact remote excerpts (FR-06.2 / AC-11)!
+          assertTriageBindingTransition(binding.status, 'auth_revoked')
           this.clearBindingPoll(did)
           const revoked: StoredTriageBinding = {
             ...binding,
@@ -1118,6 +1112,7 @@ export class MrTriageService {
 
       // Account switch check: if previously bound under identity A and now authenticated as identity B -> auth_revoked!
       if (binding.lastIdentity && snapshot.identity !== binding.lastIdentity) {
+        assertTriageBindingTransition(binding.status, 'auth_revoked')
         this.clearBindingPoll(did)
         const revoked: StoredTriageBinding = {
           ...binding,
@@ -1277,6 +1272,8 @@ export class MrTriageService {
         }
       }
 
+      assertTriageBindingTransition(binding.status, 'active')
+      assertTriageMrStatusTransition(binding.lastMrStatus, snapshot.mrStatus)
       const nextBinding: StoredTriageBinding = {
         ...binding,
         status: 'active',

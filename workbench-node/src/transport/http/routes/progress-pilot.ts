@@ -1,6 +1,6 @@
 import type { Express, Request } from 'express'
 import { opaqueId, WorkbenchError } from '../../../protocol.js'
-import type { ProgressPilot } from '../../../progress-pilot.js'
+import type { ProgressPilot } from '../../../entrypoints/progress-pilot/progress-pilot.js'
 import type { ServerContext } from '../context.js'
 
 export function registerProgressPilotRoutes(app: Express, ctx: ServerContext, pilot: ProgressPilot) {

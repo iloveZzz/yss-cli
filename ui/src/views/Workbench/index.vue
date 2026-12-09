@@ -496,12 +496,53 @@ function selectFocus(value: string | number) {
   padding-block: 8px;
   padding-inline: 12px;
 }
-.progress-section :deep(.work-items tbody tr),
-.progress-section :deep(.work-items tbody th) { background: var(--brand-color-bg-elevated); }
-.progress-section :deep(.work-items tbody tr:last-child th) { border-block-end: 0; }
-.progress-section :deep(.work-items tbody tr:hover) { background: var(--brand-color-bg-layout); }
-.progress-section :deep(.work-items tbody tr:hover th),
-.progress-section :deep(.work-items tbody tr:hover td) { background: var(--brand-color-bg-layout); }
+.progress-section {
+  --progress-table-header-size: 34px;
+}
+.progress-section :deep(.work-items-scroll) {
+  scroll-padding-block-start: var(--progress-table-header-size);
+}
+.progress-section :deep(.work-items-frame[data-scroll-top='true']) { --_st: 0; }
+.progress-section :deep(.work-items-frame[data-scroll-left='true']) { --_sl: 0; }
+.progress-section :deep(.work-items) {
+  min-inline-size: 660px;
+  table-layout: fixed;
+}
+.progress-section :deep(.work-items thead th) {
+  block-size: var(--progress-table-header-size);
+  background: var(--brand-color-bg-layout);
+  border-block-end: 1px solid var(--yss-colors-border);
+  font-weight: 600;
+}
+.progress-section :deep(.work-items thead th:nth-child(1)) { inline-size: 32%; }
+.progress-section :deep(.work-items thead th:nth-child(2)) { inline-size: 13%; }
+.progress-section :deep(.work-items thead th:nth-child(3)) { inline-size: 17%; }
+.progress-section :deep(.work-items thead th:last-child) { inline-size: 138px; }
+.progress-section :deep(.work-items tbody :is(th[scope='row'], td)) {
+  background: var(--brand-color-bg-elevated);
+  border-block-end: 1px solid var(--yss-colors-border);
+  line-height: 1.45;
+}
+.progress-section :deep(.work-items tbody tr:last-child > *) { border-block-end: 0; }
+.progress-section :deep(.work-items tbody tr:focus-within > *) { background: var(--brand-color-bg-layout); }
+.progress-section :deep(.work-items-frame[data-scroll-left='true'] .work-items tr > :first-child) {
+  box-shadow: inset -1px 0 var(--yss-colors-border);
+}
+.progress-section :deep(.work-items .item-title > a:first-child) {
+  color: var(--brand-color-text);
+  font-weight: 600;
+}
+.progress-section :deep(.work-items .item-title > a:first-child:is(:hover, :focus-visible)) {
+  color: var(--yss-color-primary-control-active);
+}
+.progress-section :deep(.work-items .item-path) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.progress-section :deep(.work-items .reconfirm-link) { margin-block-start: 0; }
+.progress-section :deep(.work-items .item-updated time) { font-variant-numeric: tabular-nums; }
+.progress-section :deep(.work-items .row-open) { margin-block-start: 4px; }
 .quiet-empty {
   border: 0;
   min-block-size: 118px;
@@ -602,6 +643,9 @@ function selectFocus(value: string | number) {
 @container workbench-home (inline-size >= 760px) {
   .home-heading { grid-template-columns: minmax(0, 1fr) auto; }
 }
+@container workbench-home (inline-size < 1040px) {
+  .progress-section :deep(.work-items-scroll) { max-block-size: min(55dvh, 440px); }
+}
 @container workbench-home (inline-size >= 1040px) {
   .home-layout {
     flex: 1 1 0%;
@@ -643,13 +687,9 @@ function selectFocus(value: string | number) {
     border-block-start: 1px solid var(--yss-colors-border);
   }
 }
-@container home-progress (inline-size < 840px) {
-  .progress-section :deep(.work-items) { min-width: 660px; }
-  .progress-section :deep(.work-items .item-title) { min-width: 132px; max-width: 172px; }
-  .progress-section :deep(.work-items .item-progress) { min-width: 88px; }
-  .progress-section :deep(.work-items .item-content) { min-width: 126px; }
-  .progress-section :deep(.work-items .item-next) { min-width: 176px; }
-  .progress-section :deep(.work-items .item-updated) { min-width: 138px; }
+@container home-progress (inline-size < 660px) {
+  .progress-section :deep(.work-items-scroll) { scroll-padding-inline-start: 164px; }
+  .progress-section :deep(.work-items thead th:first-child) { inline-size: 164px; }
 }
 @container workbench-home (inline-size < 476px) {
   .home-meta-detail { padding-inline-start: 0; border-inline-start: 0; }

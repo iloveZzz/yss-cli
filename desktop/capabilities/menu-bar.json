@@ -1,8 +1,0 @@
-{
-  "$schema": "../gen/schemas/desktop-schema.json",
-  "identifier": "menu-bar",
-  "description": "菜单栏面板可读取本机工作台概览并执行原生操作",
-  "platforms": ["macOS"],
-  "windows": ["menu-bar"],
-  "permissions": ["allow-menubar-snapshot", "allow-menubar-action"]
-}

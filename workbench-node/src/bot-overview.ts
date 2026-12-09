@@ -1,20 +1,22 @@
-import type { BotCognitiveReviewService } from './bot-cognitive-review.js'
-import type { BotCoordinatorMandateService } from './bot-coordinator-mandate.js'
+import { isBotAvatar, type BotAvatarChoice } from './protocol/bot-avatar.js'
+import type { BotCognitiveReviewService } from './contexts/bot-cognition/index.js'
+import type { BotCoordinatorMandateService } from './contexts/delivery-autonomy/index.js'
 import {
   asDeliveryTask, DELIVERY_FROZEN_KIND, DELIVERY_TASK_KIND,
   type AcceptanceEntry, type BotDeliveryService, type StoredDeliveryTask,
 } from './bot-delivery.js'
-import type { BotL1DraftService } from './bot-l1-draft.js'
+import type { BotL1DraftService } from './contexts/delivery-autonomy/index.js'
 import type { BotMandateService, StoredMandate, StoredMandateCycle } from './bot-mandate.js'
-import type { BotMemoryFactsService } from './bot-memory-facts.js'
-import type { BotQueuedNotesService } from './bot-queued-notes.js'
+import type { BotMemoryFactsService } from './contexts/bot-cognition/index.js'
+import type { BotQueuedNotesService } from './contexts/bot-cognition/index.js'
 import type { TeamOverviewContext } from './bot-team-bridge.js'
-import type { BotWatcherService } from './bot-watchers.js'
-import { historicalJob, recordedJob, terminalJobStatus } from './history.js'
+import type { BotWatcherService } from './contexts/bot-cognition/index.js'
+import { historicalJob, recordedJob, terminalJobStatus } from './kernel/storage/history.js'
 import type { LocalBots } from './local-bots.js'
 import type { MrTriageService } from './mr-triage.js'
+import type { ScopedVerifierService } from './contexts/execution-sandbox/index.js'
 import type { ModelRow, WorkbenchStore } from './store.js'
-import type { StoredQueueItem, UnifiedQueueService } from './unified-queue.js'
+import type { StoredQueueItem, UnifiedQueueService } from './contexts/delivery-autonomy/index.js'
 
 export type OverviewSection = 'attention' | 'running' | 'recent'
 export type OverviewKind = 'conversation' | 'channel' | 'engineering'
@@ -70,8 +72,22 @@ export interface BotOverviewInlineProposal {
   revision: number
   questionId?: string
   prompt?: string
+  questionCardType?: string
   assistantId?: string
   projectId?: string
+  deliveryId?: string | null
+  draftAction?: 'update_existing' | 'new_delivery' | 'fix_in_spec' | 'rebind_resume'
+  adoptedSpecClauses?: string[]
+  untrustedExternalExcerpts?: string[]
+  suggestedAllowedPaths?: string[]
+  recommendedBudget?: { maxRounds: number, maxActiveDurationMinutes: number }
+  teamContext?: {
+    bindingId?: string | null
+    roundId?: string | null
+    stepId?: string | null
+    online?: boolean
+  } | null
+  availableVerifiers?: Array<{ id: string, name: string, command: string }>
 }
 
 export interface BotOverviewItem {
@@ -141,7 +157,7 @@ export interface BotOverviewSnapshot {
       updatedAt: string
     }>
   }
-  bots: Array<{ id: string, name: string, title: string, profile: string }>
+  bots: Array<{ id: string, name: string, title: string, profile: string, avatar?: BotAvatarChoice }>
   projects: Array<{ id: string, name: string }>
 }
 
@@ -198,6 +214,7 @@ export class BotOverviewService {
     private readonly cognitiveReviews?: BotCognitiveReviewService,
     private readonly memoryFacts?: BotMemoryFactsService,
     private readonly queuedNotes?: BotQueuedNotesService,
+    private readonly verifiers?: ScopedVerifierService,
   ) {}
 
   snapshot(entry: AcceptanceEntry = 'workbench', teamContext?: TeamOverviewContext): BotOverviewSnapshot {
@@ -207,7 +224,10 @@ export class BotOverviewService {
     const assistants = new Map(catalog.assistants.map(row => {
       const id = String(row.id)
       const settings = asObject(row.settings)
-      return [id, { id, name: asString(settings.name) || id, title: asString(settings.title), profile: asString(settings.profile) || 'custom' }]
+      return [id, {
+        id, name: asString(settings.name) || id, title: asString(settings.title), profile: asString(settings.profile) || 'custom',
+        ...(isBotAvatar(settings.avatar) ? { avatar: settings.avatar } : {}),
+      }]
     }))
     const channels = new Map(catalog.channels.map(row => [String(row.id), asString(asObject(row.settings).name)]))
     const projectNames = new Map(projects.map(row => [String(row.id), asString(row.name) || String(row.id)]))
@@ -253,19 +273,36 @@ export class BotOverviewService {
       if (status === 'waitingInput' && !conversation.archived) {
         const waiting = this.store.latestJobEvent(jobId, 'inputRequested')
         const questionId = asString(waiting?.payload.requestId)
-        const questions = asObject(asObject(waiting?.payload.request).params).questions
+        const structuredCardType = asString(waiting?.payload.structuredCardType) || null
+        const request = asObject(waiting?.payload.request)
+        const writeApproval = request.protocolMethod === 'bot/requestWrite'
+        const questions = asObject(request.params).questions
         const prompt = Array.isArray(questions) ? asString(asObject(questions[0]).question) : ''
-        // FR-03.1: ONLY solo read-only Bot rounds qualify for inline overview proposal answer!
-        const canInlineAnswer = !channel && bot.edit !== true && Boolean(questionId)
+        // FR-03.1 & FR-05.1: ONLY solo read-only Bot rounds with legacy single-question, `choice`, or `confirm` qualify inline!
+        // Multi-field `form`, `draft`, edit-granted solo rounds, and ALL channel cards MUST redirect to origin conversation.
+        const structuredInlineAllowed = !structuredCardType || structuredCardType === 'choice' || structuredCardType === 'confirm'
+        const canInlineAnswer = !writeApproval && !channel && bot.edit !== true && Boolean(questionId) && structuredInlineAllowed
+        const waitDesc = writeApproval ? '请返回原会话核对并答复写入范围。' : bot.edit === true
+          ? '本轮已授权编辑，请返回原会话核对范围后答复。'
+          : !structuredInlineAllowed
+            ? '本轮包含多字段表单或可编辑草稿收集卡，请前往原会话填写。'
+            : '原轮次正在等待你的答复。'
         items.push({
           ...common, title: prompt.slice(0, 160) || title,
-          section: 'attention', stateCode: 'answer', stateLabel: '待你答复', tone: 'attention',
-          description: bot.edit === true ? '本轮已授权编辑，请返回原会话核对范围后答复。' : '原轮次正在等待你的答复。',
+          section: 'attention', stateCode: 'answer', stateLabel: writeApproval ? '待你答复 · 写入确认' : '待你答复', tone: 'attention',
+          description: waitDesc,
           sortTime: waiting?.createdAt ?? updatedAt,
-          actionLabel: canInlineAnswer && entry !== 'dsh' ? '原地答复 / 查看原问题' : '查看原问题',
+          actionLabel: writeApproval ? '查看写入确认' : canInlineAnswer && entry !== 'dsh' ? '原地答复 / 查看原问题' : (structuredInlineAllowed ? '查看原问题' : '前往原会话填写'),
           target: { ...target, state: 'answer', ...(questionId ? { questionId } : {}) },
           inlineProposal: canInlineAnswer
-            ? { kind: 'solo_readonly_question', targetId: jobId, revision: 1, questionId, prompt: prompt || title }
+            ? {
+                kind: 'solo_readonly_question',
+                targetId: jobId,
+                revision: 1,
+                questionId,
+                prompt: prompt || title,
+                ...(structuredCardType ? { questionCardType: structuredCardType } : {}),
+              }
             : null,
         })
       } else if (status === 'stopping') {
@@ -838,6 +875,34 @@ export class BotOverviewService {
             targetId: draft.id,
             revision: draft.revision,
             projectId: draft.projectId,
+            deliveryId: draft.deliveryId,
+            draftAction: draft.draftAction,
+            adoptedSpecClauses: draft.adoptedSpecClauses,
+            untrustedExternalExcerpts: draft.untrustedExternalExcerpts,
+            suggestedAllowedPaths: draft.suggestedAllowedPaths,
+            recommendedBudget: draft.recommendedBudget,
+            teamContext: draft.teamContext
+              ? {
+                  bindingId: draft.teamContext.bindingId ?? null,
+                  roundId: draft.teamContext.roundId ?? null,
+                  stepId: draft.teamContext.stepId ?? null,
+                  online: Boolean(draft.teamContext.bindingId),
+                }
+              : null,
+            availableVerifiers: (() => {
+              if (!this.verifiers) return []
+              try {
+                return this.verifiers.listProjectVerifiers(draft.projectId).items
+                  .filter(v => v.enabled !== false)
+                  .map(v => ({
+                    id: v.id,
+                    name: v.name,
+                    command: v.command.join(' '),
+                  }))
+              } catch {
+                return []
+              }
+            })(),
           },
         })
       }
@@ -1015,7 +1080,7 @@ export class BotOverviewService {
       const memories = Array.isArray(rawOpts?.memories) ? (rawOpts.memories as Array<Record<string, unknown>>) : []
       const assistantName = asString(asObject(assistant.settings).name) || aid
       for (const mem of memories) {
-        if (mem.state !== 'candidate') continue
+        if (mem.state !== 'candidate' || mem.archived === true) continue
         pendingMemories.push({
           assistantId: aid,
           assistantName,

@@ -5,11 +5,11 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { app, BrowserWindow, dialog, Menu, nativeImage, screen, shell, Tray, type MenuItemConstructorOptions } from 'electron'
 import { z } from 'zod'
 import { browserLink, call, connect } from './client.js'
-import { localPath, rememberedSelection, type Selection } from './desktop-selection.js'
-import { createMenuBarPanel, type MenuBarAction } from './menu-bar.js'
-import { missing, publishPrivateFile, readLocal } from './paths.js'
+import { localPath, rememberedSelection, type Selection } from './entrypoints/desktop/desktop-selection.js'
+import { createMenuBarPanel, type MenuBarAction } from './entrypoints/desktop/menu-bar.js'
+import { missing, publishPrivateFile, readLocal } from './kernel/app-paths.js'
 import { type SessionInfo, WorkbenchError } from './protocol.js'
-import { menuBarOverviewResponse, type MenuBarScope } from './spec-reads.js'
+import { menuBarOverviewResponse, type MenuBarScope } from './protocol/menu-bar.js'
 
 function argument(name: string): string | undefined {
   const position = process.argv.indexOf(name)
@@ -35,11 +35,12 @@ function resources() {
       menuBar: join(process.resourcesPath, 'workbench-menu-bar'),
     }
   }
+  const desktopAssets = join(application, 'src', 'entrypoints', 'desktop', 'assets')
   return {
     assets: join(dirname(application), 'ui', 'dist'),
     runtime: localPath(process.env.YSS_ELECTRON_NODE ?? process.env.npm_node_execpath ?? ''),
-    icon: join(dirname(application), 'desktop', 'icons', '32x32.png'),
-    menuBar: join(dirname(application), 'desktop', 'frontend'),
+    icon: join(desktopAssets, '32x32.png'),
+    menuBar: desktopAssets,
   }
 }
 
@@ -245,6 +246,16 @@ async function showWindow(session: SessionInfo, route?: string) {
   })
   window = created
   const ownOrigin = () => current?.session.origin ?? session.origin
+  created.webContents.ipc.on('yss:desktop-open-external-link', (event, target: unknown) => {
+    const frame = event.senderFrame
+    if (!frame || frame !== created.webContents.mainFrame || URL.parse(frame.url)?.origin !== ownOrigin()) return
+    const url = typeof target === 'string' && URL.parse(target)
+    if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+        url.origin === ownOrigin()) return
+    void shell.openExternal(url.href).catch(() => {
+      dialog.showErrorBox('无法打开外部浏览器', '请核对系统默认浏览器设置后重试。')
+    })
+  })
   created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   created.webContents.on('will-navigate', (event, target) => {
     if (new URL(target).origin !== ownOrigin()) event.preventDefault()

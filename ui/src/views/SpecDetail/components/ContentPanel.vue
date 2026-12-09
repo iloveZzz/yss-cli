@@ -263,6 +263,37 @@ function focusMaterialReview() {
   heading?.scrollIntoView({ block: 'start', behavior: 'instant' })
 }
 defineExpose({ prepareConfirmation, focusQuestions, focusMaterialReview })
+async function exportLedger() {
+  if (saving.value) return
+  error.value = ''
+  try {
+    await submit({ kind: 'exportSpecLedger', specId: props.specId }, snapshot.value?.revision ?? 0)
+    notice.value = { text: '已将当前有效的本机确认与答复导出到仓库账本（.yss/spec-ledger/），请随正常 Git 工作流提交。', saved: ++saveCount }
+    emit('saved')
+  } catch (e) {
+    error.value = errorMessage(e)
+  }
+}
+async function retryLedgerFlush() {
+  if (saving.value) return
+  error.value = ''
+  notice.value = undefined
+  try {
+    const result = await submit({ kind: 'retryLedgerFlush', specId: props.specId }, snapshot.value?.revision ?? 0)
+    if (result.remainingCount && result.remainingCount > 0) {
+      const detail = result.errors?.map((item) => item.message).filter(Boolean).join('；')
+      error.value = `仍有 ${result.remainingCount} 条账本记录未能落盘${detail ? `：${detail}` : '，请检查文件权限或工作区状态后重试。'}`
+    } else {
+      notice.value = {
+        text: `已将 ${result.flushedCount ?? 0} 条待落盘记录写入仓库账本（.yss/spec-ledger/）。`,
+        saved: ++saveCount
+      }
+    }
+    emit('saved')
+  } catch (e) {
+    error.value = errorMessage(e)
+  }
+}
 async function confirmContent() {
   if (!accepted.value || !confirmation.value) return
   try {
@@ -297,9 +328,20 @@ async function confirmContent() {
           <p v-if="confirmedVersion" class="muted">
             已确认版本 {{ confirmedVersion.artifactDigest.slice(0, 12) }} ·
             {{ dateLabel(confirmedVersion.createdAt) }}
+            <template v-if="confirmedVersion.actor"> · {{ confirmedVersion.actor }}</template>
+            <template v-if="confirmedVersion._source"> · {{ confirmedVersion._source === 'local' ? '仅本机留存' : '已落盘仓库账本' }}</template>
           </p>
         </div>
         <div class="inline-actions">
+          <Button
+            v-if="content.ledger?.canExportLocal"
+            type="button"
+            variant="outline"
+            :disabled="saving"
+            @click="exportLedger"
+          >
+            导出到仓库账本
+          </Button>
           <Button type="button" variant="outline" @click="requestOpen = true">查看 Agent 续办文本</Button>
           <Button
             :disabled="!canPrepareContentConfirmation(content) || saving"
@@ -325,6 +367,32 @@ async function confirmContent() {
       </div>
       <Alert v-if="content.metadataError" role="alert" class="notice error">
         {{ content.metadataError }}
+      </Alert>
+      <div v-if="content.ledger?.pendingFlushCount" class="notice warning">
+        <strong>本机待落盘到仓库账本（{{ content.ledger.pendingFlushCount }}）</strong>
+        <p>部分确认或答复记录尚未写入 .yss/spec-ledger/，提交 Git 前请修复权限并重试落盘。</p>
+        <ul v-if="content.ledger.pendingEvents?.length">
+          <li v-for="entry in content.ledger.pendingEvents" :key="entry.id">
+            <code>{{ entry.id }}</code>（{{ dateLabel(entry.failedAt) }}）：{{ entry.errorMessage }}
+          </li>
+        </ul>
+        <Button type="button" variant="outline" size="sm" :disabled="saving" @click="retryLedgerFlush">
+          重试落盘
+        </Button>
+      </div>
+      <div v-if="content.ledger?.frozenLegacyConfirmed && content.ledger.exportBlockedReason" class="notice warning">
+        <strong>历史冻结确认暂不可导出账本</strong>：{{ content.ledger.exportBlockedReason }}
+      </div>
+      <Alert v-if="content.ledger?.renameAmbiguous" role="alert" class="notice warning">
+        <strong>更名历史归属待人工核对</strong>：{{ content.ledger.renameAmbiguityReason }}
+      </Alert>
+      <Alert v-if="content.ledger?.anomalies?.length" role="alert" class="notice error">
+        <strong>仓库账本存在异常文件（已隔离）</strong>
+        <ul>
+          <li v-for="anomaly in content.ledger.anomalies" :key="`${anomaly.file}:${anomaly.kind}`">
+            <code>{{ anomaly.file }}</code>：{{ anomaly.message }}
+          </li>
+        </ul>
       </Alert>
       <div v-if="content.needsReconfirmation || materialsNeedReview" class="notice warning">
         <h3 ref="material-heading" tabindex="-1">{{ content.needsReconfirmation ? '新版待确认' : '材料待核实' }}</h3>

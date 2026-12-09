@@ -1,0 +1,631 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, ExternalLink, Pencil, RotateCcw, Sparkles, XCircle } from '@lucide/vue'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { Textarea } from '@/components/ui/textarea'
+import { errorMessage } from '@/services/workbench'
+import {
+  applyBotSetupProposal,
+  botProfiles,
+  dismissBotSetupProposal,
+  dryRunBotSetupProposal,
+  retryBotSetupReceipt,
+  type AppliedSetupEntity,
+  type BotSetupProposal,
+  type SetupOperation,
+} from '@/services/workbench-bots'
+import BotAvatar from './BotAvatar.vue'
+import BotAvatarPicker from './BotAvatarPicker.vue'
+
+const props = defineProps<{
+  proposal: BotSetupProposal
+  readOnly?: boolean
+}>()
+
+const emit = defineEmits<{
+  changed: []
+  openEntity: [entity: AppliedSetupEntity]
+  fillDraft: [text: string]
+}>()
+
+const expanded = ref(false)
+const riskAck = ref(false)
+const dismissOpen = ref(false)
+const dismissFeedback = ref('')
+const busy = ref(false)
+const error = ref('')
+const notice = ref('')
+const clientIdempotencyKey = ref(`prop_${props.proposal.id}_${crypto.randomUUID().slice(0, 8)}`)
+
+// Path B tweak drawer state
+const tweakOpen = ref(false)
+const tweakItems = ref<Array<{ included: boolean; op: SetupOperation }>>([])
+const tweakRiskWarnings = ref<string[]>([])
+const tweakRequiresRiskAck = ref(false)
+const tweakRiskAck = ref(false)
+const tweakSyncNotice = ref('')
+const tweakError = ref('')
+const tweakDryRunBusy = ref(false)
+
+const statusBadge = computed(() => {
+  switch (props.proposal.status) {
+    case 'applied': return { label: '已应用', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' }
+    case 'dismissed': return { label: '已暂不采用', cls: 'bg-muted text-muted-foreground' }
+    case 'stale': return { label: '已过期需微调', cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300' }
+    default: return { label: '待确认', cls: 'bg-primary/15 text-primary' }
+  }
+})
+
+const canAct = computed(() =>
+  !props.readOnly && (props.proposal.status === 'pending' || props.proposal.status === 'stale'),
+)
+
+const canOneClickApply = computed(() =>
+  !props.readOnly
+  && props.proposal.status === 'pending'
+  && (!props.proposal.requiresRiskAck || riskAck.value),
+)
+
+function opTitle(op: SetupOperation): string {
+  switch (op.kind) {
+    case 'create_assistant': return `新建助手 · ${op.name}`
+    case 'update_assistant': return `修改助手 · ${op.name || op.assistantId}`
+    case 'create_channel': return `新建频道 · ${op.name}`
+    case 'update_channel': return `修改频道 · ${op.name || op.channelId}`
+    case 'create_folder': return `新建文件夹 · ${op.name}`
+  }
+}
+
+function opSubtitle(op: SetupOperation): string {
+  if (op.kind === 'create_assistant') {
+    const profileLabel = botProfiles[op.profile ?? 'custom']?.label ?? op.profile ?? '自定义'
+    const perm = op.permission === 'requestEdit' ? '可申请本轮编辑' : '仅只读（默认）'
+    const host = op.runtime?.host ?? '默认宿主'
+    const dirs = op.projectFolders?.length ? ` · 预设目录 ${op.projectFolders.length} 项（待核对关闭）` : ''
+    return `${op.title ? op.title + ' · ' : ''}${profileLabel} · ${host} · ${perm}${dirs}`
+  }
+  if (op.kind === 'update_assistant') {
+    const changes: string[] = []
+    if (op.name) changes.push(`改名→${op.name}`)
+    if (op.title !== undefined) changes.push(`称号`)
+    if (op.profile) changes.push(`Profile→${op.profile}`)
+    if (op.instruction !== undefined) changes.push('角色指令')
+    if (op.permission) changes.push(`权限→${op.permission === 'requestEdit' ? '可申请编辑' : '仅只读'}`)
+    if (op.enableSkills?.length) changes.push(`启用技能 ${op.enableSkills.length} 个`)
+    if (op.projectFolders?.length) changes.push(`预设目录 ${op.projectFolders.length} 项（待核对关闭）`)
+    if (op.folderId === null) changes.push('移回未分组')
+    else if (op.folderId || op.folderName) changes.push(`移入文件夹 ${op.folderName || op.folderId}`)
+    return `稳定 ID ${op.assistantId} · 调整：${changes.join('、') || '配置微调'}`
+  }
+  if (op.kind === 'create_channel') {
+    const members = [...(op.memberIds ?? []), ...(op.memberNames ?? [])]
+    return `成员 ${members.length} 位 · 默认助手：${op.defaultAssistantName || op.defaultAssistantId || members[0] || '未定'}`
+  }
+  if (op.kind === 'update_channel') {
+    return `稳定 ID ${op.channelId} · ${op.removeMemberIds?.length ? `移出 ${op.removeMemberIds.length} 人 · ` : ''}${op.instruction !== undefined ? '更新频道指令' : '调整频道配置'}`
+  }
+  return '左栏文件夹分组'
+}
+
+// Compute dangling batch-forward references inside tweak drawer
+const danglingRefs = computed(() => {
+  const createdAssistants = new Set<string>()
+  const createdFolders = new Set<string>()
+  const issues = new Map<number, string[]>()
+
+  for (let i = 0; i < tweakItems.value.length; i += 1) {
+    const item = tweakItems.value[i]!
+    if (!item.included) continue
+    const op = item.op
+    const errs: string[] = []
+    if (op.kind === 'create_folder') {
+      createdFolders.add(op.name.trim().toLowerCase())
+    } else if (op.kind === 'create_assistant') {
+      if (op.folderName && !createdFolders.has(op.folderName.trim().toLowerCase())) {
+        errs.push(`归属新建文件夹「${op.folderName}」已取消勾选或不存在`)
+      }
+      createdAssistants.add(op.name.trim().toLowerCase())
+    } else if (op.kind === 'update_assistant') {
+      if (op.folderName && !createdFolders.has(op.folderName.trim().toLowerCase())) {
+        errs.push(`归属新建文件夹「${op.folderName}」已取消勾选或不存在`)
+      }
+    } else if (op.kind === 'create_channel') {
+      if (op.folderName && !createdFolders.has(op.folderName.trim().toLowerCase())) {
+        errs.push(`归属新建文件夹「${op.folderName}」已取消勾选或不存在`)
+      }
+      for (const m of op.memberNames ?? []) {
+        if (!createdAssistants.has(m.trim().toLowerCase())) {
+          errs.push(`成员「${m}」所属前序新建助手已取消勾选`)
+        }
+      }
+      if (op.defaultAssistantName && !createdAssistants.has(op.defaultAssistantName.trim().toLowerCase())) {
+        errs.push(`默认助手「${op.defaultAssistantName}」所属前序新建助手已取消勾选`)
+      }
+    } else if (op.kind === 'update_channel') {
+      if (op.folderName && !createdFolders.has(op.folderName.trim().toLowerCase())) {
+        errs.push(`归属新建文件夹「${op.folderName}」已取消勾选或不存在`)
+      }
+      for (const m of op.addMemberNames ?? []) {
+        if (!createdAssistants.has(m.trim().toLowerCase())) {
+          errs.push(`新增成员「${m}」所属前序新建助手已取消勾选`)
+        }
+      }
+    }
+    if (errs.length) issues.set(i, errs)
+  }
+  return issues
+})
+
+const includedTweakOps = computed(() => tweakItems.value.filter(it => it.included).map(it => it.op))
+
+function openTweakDrawer() {
+  tweakItems.value = props.proposal.operations.map(op => ({
+    included: true,
+    op: JSON.parse(JSON.stringify(op)) as typeof op,
+  }))
+  tweakRiskWarnings.value = [...props.proposal.riskWarnings]
+  tweakRequiresRiskAck.value = props.proposal.requiresRiskAck
+  tweakRiskAck.value = riskAck.value
+  tweakSyncNotice.value = ''
+  tweakError.value = ''
+  tweakOpen.value = true
+}
+
+function handleRenameOp(idx: number, nextName: string) {
+  const item = tweakItems.value[idx]
+  if (!item) return
+  const op = item.op
+  const prevName = 'name' in op && typeof op.name === 'string' ? op.name : ''
+  if ('name' in op) op.name = nextName
+  if (!prevName || prevName === nextName) return
+
+  let syncedCount = 0
+  for (let j = idx + 1; j < tweakItems.value.length; j += 1) {
+    const later = tweakItems.value[j]!.op
+    if (op.kind === 'create_assistant') {
+      if (later.kind === 'create_channel') {
+        if (later.memberNames?.some(n => n === prevName)) {
+          later.memberNames = later.memberNames.map(n => (n === prevName ? nextName : n))
+          syncedCount++
+        }
+        if (later.defaultAssistantName === prevName) {
+          later.defaultAssistantName = nextName
+          syncedCount++
+        }
+        if (later.memberDuties && prevName in later.memberDuties) {
+          later.memberDuties[nextName] = later.memberDuties[prevName]!
+          delete later.memberDuties[prevName]
+        }
+      } else if (later.kind === 'update_channel') {
+        if (later.addMemberNames?.some(n => n === prevName)) {
+          later.addMemberNames = later.addMemberNames.map(n => (n === prevName ? nextName : n))
+          syncedCount++
+        }
+        if (later.defaultAssistantName === prevName) {
+          later.defaultAssistantName = nextName
+          syncedCount++
+        }
+      }
+    } else if (op.kind === 'create_folder') {
+      if ('folderName' in later && later.folderName === prevName) {
+        later.folderName = nextName
+        syncedCount++
+      }
+    }
+  }
+  if (syncedCount > 0) {
+    tweakSyncNotice.value = `已自动同步更新同批次后序 ${syncedCount} 处对「${nextName}」的按名引用。`
+  }
+}
+
+async function recalculateTweakRisks() {
+  if (includedTweakOps.value.length === 0 || danglingRefs.value.size > 0) return
+  tweakDryRunBusy.value = true
+  tweakError.value = ''
+  try {
+    const res = await dryRunBotSetupProposal({
+      summary: props.proposal.summary,
+      operations: includedTweakOps.value,
+    })
+    tweakRiskWarnings.value = res.riskWarnings
+    tweakRequiresRiskAck.value = res.requiresRiskAck
+    if (!res.requiresRiskAck) tweakRiskAck.value = false
+  } catch (err) {
+    tweakError.value = errorMessage(err)
+  } finally {
+    tweakDryRunBusy.value = false
+  }
+}
+
+watch(includedTweakOps, () => {
+  if (tweakOpen.value) void recalculateTweakRisks()
+}, { deep: true })
+
+async function handleOneClickApply() {
+  if (!canOneClickApply.value || busy.value) return
+  busy.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const res = await applyBotSetupProposal(props.proposal.id, {
+      idempotencyKey: clientIdempotencyKey.value,
+      riskAcknowledged: riskAck.value,
+    })
+    notice.value = res.requireNewChatHint
+      ? '配置提案已原子落盘（未自动运行模型）。指令或技能已变化，建议新建单聊以干净生效。'
+      : '配置提案已原子落盘（未自动运行模型）。'
+    emit('changed')
+  } catch (err) {
+    error.value = errorMessage(err)
+    emit('changed')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function handleTweakSubmit() {
+  if (busy.value || includedTweakOps.value.length === 0 || danglingRefs.value.size > 0) return
+  if (tweakRequiresRiskAck.value && !tweakRiskAck.value) {
+    tweakError.value = '请先勾选「我已核对以上权限/范围变更风险」。'
+    return
+  }
+  busy.value = true
+  tweakError.value = ''
+  try {
+    const res = await applyBotSetupProposal(props.proposal.id, {
+      idempotencyKey: clientIdempotencyKey.value,
+      riskAcknowledged: tweakRiskAck.value,
+      operationsOverride: includedTweakOps.value,
+    })
+    tweakOpen.value = false
+    notice.value = res.requireNewChatHint
+      ? '微调后的配置已原子落盘（预设工程目录保持待核对关闭，未自动运行模型）。建议新建单聊干净生效。'
+      : '微调后的配置已原子落盘（未自动运行模型）。'
+    emit('changed')
+  } catch (err) {
+    tweakError.value = errorMessage(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function handleDismiss() {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await dismissBotSetupProposal(props.proposal.id, {
+      ...(dismissFeedback.value.trim() ? { feedback: dismissFeedback.value.trim() } : {}),
+    })
+    dismissOpen.value = false
+    notice.value = '已标记「暂不采用」并写入只读回执（绝不自动运行模型）。'
+    emit('changed')
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function handleRetryReceipt() {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await retryBotSetupReceipt(props.proposal.id)
+    notice.value = '已补写只读回执记录。'
+    emit('changed')
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <article class="my-2 rounded-lg border border-border bg-card p-3.5 text-xs shadow-xs" :aria-label="`配置提案：${proposal.summary}`">
+    <header class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        <Sparkles :size="15" class="text-primary" aria-hidden="true" />
+        <strong class="text-sm">配置变更提案</strong>
+        <span class="rounded px-1.5 py-0.5 font-medium" :class="statusBadge.cls">{{ statusBadge.label }}</span>
+      </div>
+      <span class="text-muted-foreground">{{ proposal.operations.length }} 项原子操作</span>
+    </header>
+
+    <p class="mt-2 text-sm font-medium">{{ proposal.summary }}</p>
+
+    <!-- Advisory notes (unready host / skill drift) -->
+    <div v-if="proposal.advisoryNotes.length" class="mt-2 rounded border border-border/70 bg-muted/40 p-2 text-muted-foreground">
+      <p v-for="(note, idx) in proposal.advisoryNotes" :key="idx">{{ note }}</p>
+    </div>
+
+    <!-- In-flight notice -->
+    <p v-if="proposal.inFlightNotice && proposal.status === 'pending'" class="mt-2 rounded bg-muted/60 px-2.5 py-1.5 text-muted-foreground">
+      提示：{{ proposal.inFlightNotice }}
+    </p>
+
+    <!-- Stale reasons -->
+    <div v-if="proposal.status === 'stale' && proposal.staleReasons.length" class="mt-2 rounded border border-amber-500/50 bg-amber-500/10 p-2 text-amber-800 dark:text-amber-200" role="alert">
+      <strong>配置基线已变化，需微调后重新应用：</strong>
+      <ul class="mt-1 list-disc pl-4">
+        <li v-for="(reason, idx) in proposal.staleReasons" :key="idx">{{ reason }}</li>
+      </ul>
+      <p v-if="proposal.staleUnrecoverable" class="mt-1 font-medium">唯一目标已被归档或删除，无法修复应用，请点击「暂不采用」关闭卡片。</p>
+    </div>
+
+    <!-- Automatic Risk Warning Banner (FR-03.2) -->
+    <div
+      v-if="proposal.requiresRiskAck && (proposal.status === 'pending' || proposal.status === 'stale')"
+      class="mt-2 rounded border border-amber-500/60 bg-amber-500/10 p-2.5 text-amber-900 dark:text-amber-200"
+      role="region"
+      aria-label="权限与范围变更风险警示"
+    >
+      <div class="flex items-center gap-1.5 font-semibold">
+        <AlertTriangle :size="14" aria-hidden="true" />
+        <span>高风险权限 / 范围变更警示</span>
+      </div>
+      <ul class="mt-1 list-disc space-y-0.5 pl-4">
+        <li v-for="(warn, idx) in proposal.riskWarnings" :key="idx">{{ warn }}</li>
+      </ul>
+      <div v-if="!readOnly" class="mt-2 flex items-center gap-2">
+        <Checkbox
+          :id="`prop-risk-${proposal.id}`"
+          :model-value="riskAck"
+          @update:model-value="riskAck = $event === true"
+        />
+        <Label :for="`prop-risk-${proposal.id}`" class="cursor-pointer text-xs font-medium">
+          我已核对以上权限/范围变更风险
+        </Label>
+      </div>
+    </div>
+
+    <!-- Operations list summary -->
+    <ul class="mt-2.5 space-y-1.5">
+      <li v-for="(op, idx) in proposal.operations" :key="idx" class="rounded border border-border/70 bg-background/60 p-2">
+        <div class="flex items-center gap-2">
+          <BotAvatar v-if="op.kind === 'create_assistant' && op.avatar" :avatar="op.avatar" :size="24" />
+          <div class="min-w-0 flex-1">
+            <div class="font-medium">{{ idx + 1 }}. {{ opTitle(op) }}</div>
+            <div class="text-muted-foreground">{{ opSubtitle(op) }}</div>
+          </div>
+        </div>
+        <div v-if="expanded" class="mt-2 space-y-1 border-t border-border/50 pt-1.5 text-muted-foreground">
+          <p v-if="'instruction' in op && op.instruction" class="whitespace-pre-wrap"><strong>指令：</strong>{{ op.instruction }}</p>
+          <p v-if="op.kind === 'create_assistant' && op.skills?.length"><strong>推荐技能：</strong>{{ op.skills.join('、') }}</p>
+          <p v-if="op.kind === 'create_assistant' && op.suggestedPrompts?.length"><strong>首条任务建议：</strong>{{ op.suggestedPrompts.join(' / ') }}</p>
+          <p v-if="op.kind === 'create_channel' && op.purpose"><strong>频道用途：</strong>{{ op.purpose }}</p>
+        </div>
+      </li>
+    </ul>
+
+    <Button type="button" size="sm" variant="ghost" class="mt-1.5 h-7 px-2 text-xs text-muted-foreground" @click="expanded = !expanded">
+      <component :is="expanded ? ChevronDown : ChevronRight" :size="13" aria-hidden="true" />
+      <span>{{ expanded ? '收起完整指令与技能明细' : '展开完整指令与技能明细' }}</span>
+    </Button>
+
+    <!-- Pending / Stale actions (hidden in DSH read-only) -->
+    <div v-if="canAct" class="mt-2.5 flex flex-wrap items-center gap-2 border-t border-border/60 pt-2.5">
+      <Button
+        v-if="proposal.status === 'pending'"
+        type="button"
+        size="sm"
+        :disabled="busy || !canOneClickApply"
+        @click="handleOneClickApply"
+      >
+        <CheckCircle2 :size="14" aria-hidden="true" />
+        <span>确认应用</span>
+      </Button>
+      <Button
+        v-if="!proposal.staleUnrecoverable"
+        type="button"
+        size="sm"
+        variant="outline"
+        :disabled="busy"
+        @click="openTweakDrawer"
+      >
+        <Pencil :size="13" aria-hidden="true" />
+        <span>微调后应用</span>
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        :disabled="busy"
+        @click="dismissOpen = !dismissOpen"
+      >
+        <XCircle :size="13" aria-hidden="true" />
+        <span>暂不采用</span>
+      </Button>
+    </div>
+
+    <!-- Dismiss feedback box -->
+    <div v-if="dismissOpen && canAct" class="mt-2 space-y-2 rounded border border-border bg-muted/30 p-2.5">
+      <Label :for="`prop-dismiss-${proposal.id}`" class="text-xs">可选修改意见（仅写只读系统回执，绝不自动运行模型）</Label>
+      <Input :id="`prop-dismiss-${proposal.id}`" v-model="dismissFeedback" maxlength="1000" placeholder="例如：名字太长，换成精简版" />
+      <div class="flex justify-end gap-2">
+        <Button type="button" size="sm" variant="ghost" @click="dismissOpen = false">取消</Button>
+        <Button type="button" size="sm" variant="secondary" :disabled="busy" @click="handleDismiss">确认暂不采用</Button>
+      </div>
+    </div>
+
+    <!-- Applied entities direct links (FR-03.3) -->
+    <div v-if="proposal.status === 'applied' && proposal.appliedEntities.length" class="mt-2.5 space-y-1.5 border-t border-border/60 pt-2.5">
+      <div class="font-medium text-emerald-700 dark:text-emerald-300">已落盘对象（零自动模型调用）</div>
+      <div class="flex flex-wrap gap-1.5">
+        <template v-for="ent in proposal.appliedEntities" :key="`${ent.kind}-${ent.id}`">
+          <Button
+            v-if="(ent.kind === 'assistant' || ent.kind === 'channel') && ent.lifecycleState !== 'deleted'"
+            type="button"
+            size="sm"
+            variant="outline"
+            :disabled="!ent.conversationId"
+            @click="emit('openEntity', ent)"
+          >
+            <ExternalLink :size="12" aria-hidden="true" />
+            <span>{{ ent.kind === 'assistant' ? '打开助手' : '打开频道' }}：{{ ent.name }}</span>
+            <span v-if="ent.lifecycleState === 'archived'" class="ml-1 text-muted-foreground">（已归档）</span>
+          </Button>
+          <span v-else-if="ent.lifecycleState === 'deleted'" class="rounded bg-muted px-2 py-1 text-muted-foreground">
+            {{ ent.name }}（已删除）
+          </span>
+          <span v-else class="rounded bg-muted px-2 py-1 text-muted-foreground">
+            文件夹：{{ ent.name }}
+          </span>
+        </template>
+      </div>
+      <p v-if="proposal.requireNewChatHint" class="text-muted-foreground">提示：已修改指令或技能，建议在对应助手新建单聊以干净生效。</p>
+    </div>
+
+    <!-- Dismissed state quick fill & retry receipt (FR-03.4) -->
+    <div v-if="proposal.status === 'dismissed'" class="mt-2 space-y-1.5 border-t border-border/60 pt-2 text-muted-foreground">
+      <p v-if="proposal.dismissFeedback">修改意见：{{ proposal.dismissFeedback }}</p>
+      <div v-if="!readOnly" class="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          @click="emit('fillDraft', proposal.dismissFeedback ? `关于刚才的提案「${proposal.summary}」，请按以下意见调整：${proposal.dismissFeedback}` : `请重新调整提案「${proposal.summary}」：`)"
+        >
+          将修改意见填入输入框
+        </Button>
+        <Button
+          v-if="proposal.receiptSyncState === 'failed'"
+          type="button"
+          size="sm"
+          variant="ghost"
+          :disabled="busy"
+          @click="handleRetryReceipt"
+        >
+          <RotateCcw :size="12" aria-hidden="true" />
+          <span>重试同步回执</span>
+        </Button>
+      </div>
+    </div>
+
+    <p v-if="error" role="alert" class="mt-2 text-destructive">{{ error }}</p>
+    <p v-if="notice" role="status" class="mt-2 text-muted-foreground">{{ notice }}</p>
+
+    <!-- Path B: Tweak & Apply Sheet (preserves readOnly default, syncs renames, catches dangling refs & 0-op block) -->
+    <Sheet v-model:open="tweakOpen">
+      <SheetContent class="w-full overflow-y-auto sm:max-w-xl">
+        <SheetHeader>
+          <SheetTitle>微调后应用配置提案</SheetTitle>
+          <SheetDescription>
+            共享同一提案标识防重复创建；新增/放宽的预设工程目录将统一落盘为「待核对关闭」，落盘后绝不自动运行模型。
+          </SheetDescription>
+        </SheetHeader>
+
+        <div class="mt-4 space-y-3 text-xs">
+          <p v-if="tweakSyncNotice" class="rounded bg-muted px-2.5 py-1.5 text-foreground" role="status">{{ tweakSyncNotice }}</p>
+          <p v-if="includedTweakOps.length === 0" class="rounded bg-amber-500/15 px-2.5 py-1.5 text-amber-800 dark:text-amber-200" role="alert">
+            已取消全部子操作，请至少保留 1 项子操作，或关闭抽屉改用「暂不采用」。
+          </p>
+
+          <div
+            v-if="tweakRequiresRiskAck && includedTweakOps.length > 0"
+            class="rounded border border-amber-500/60 bg-amber-500/10 p-2.5 text-amber-900 dark:text-amber-200"
+          >
+            <strong>动态风险重算警示</strong>
+            <ul class="mt-1 list-disc pl-4">
+              <li v-for="(w, i) in tweakRiskWarnings" :key="i">{{ w }}</li>
+            </ul>
+            <div class="mt-2 flex items-center gap-2">
+              <Checkbox :id="`tweak-risk-${proposal.id}`" :model-value="tweakRiskAck" @update:model-value="tweakRiskAck = $event === true" />
+              <Label :for="`tweak-risk-${proposal.id}`" class="cursor-pointer text-xs font-medium">我已核对以上权限/范围变更风险</Label>
+            </div>
+          </div>
+
+          <div
+            v-for="(item, idx) in tweakItems"
+            :key="idx"
+            class="rounded-md border p-3 space-y-2"
+            :class="danglingRefs.has(idx) ? 'border-destructive bg-destructive/5' : 'border-border'"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <label class="inline-flex items-center gap-2 font-medium cursor-pointer">
+                <Checkbox :model-value="item.included" @update:model-value="item.included = $event === true" />
+                <span>#{{ idx + 1 }} {{ opTitle(item.op) }}</span>
+              </label>
+              <span class="text-muted-foreground">{{ item.op.kind }}</span>
+            </div>
+
+            <div v-if="danglingRefs.has(idx)" class="rounded bg-destructive/10 px-2 py-1 text-destructive" role="alert">
+              <p v-for="(msg, mIdx) in danglingRefs.get(idx)" :key="mIdx">引用悬空：{{ msg }}</p>
+            </div>
+
+            <template v-if="item.included">
+              <div v-if="'name' in item.op" class="grid gap-1">
+                <Label>名称</Label>
+                <Input :model-value="item.op.name ?? ''" @update:model-value="handleRenameOp(idx, String($event))" />
+              </div>
+              <div v-if="item.op.kind === 'create_assistant' || item.op.kind === 'update_assistant'" class="space-y-2">
+                <div class="grid gap-2 sm:grid-cols-2">
+                  <div>
+                    <Label>称号</Label>
+                    <Input v-model="item.op.title" placeholder="例如：规格架构师" />
+                  </div>
+                  <div>
+                    <Label>Profile</Label>
+                    <select v-model="item.op.profile" class="h-9 w-full rounded-md border border-input bg-background px-2 text-xs">
+                      <option v-for="(meta, key) in botProfiles" :key="key" :value="key">{{ meta.label }}</option>
+                    </select>
+                  </div>
+                </div>
+                <div v-if="item.op.kind === 'create_assistant' && item.op.avatar">
+                  <Label>头像（手选允许重复）</Label>
+                  <BotAvatarPicker :model-value="item.op.avatar" :occupied="[]" @update:model-value="item.op.avatar = $event" />
+                </div>
+                <div>
+                  <Label>工程权限上限（默认保持只读）</Label>
+                  <select
+                    :value="item.op.permission ?? (item.op.kind === 'create_assistant' ? 'readOnly' : '')"
+                    class="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                    @change="item.op.permission = (($event.target as HTMLSelectElement).value || undefined) as 'readOnly' | 'requestEdit' | undefined"
+                  >
+                    <option v-if="item.op.kind === 'update_assistant'" value="">保持不变</option>
+                    <option value="readOnly">仅只读（readOnly）</option>
+                    <option value="requestEdit">可申请本轮编辑（requestEdit）</option>
+                  </select>
+                </div>
+                <div>
+                  <Label>角色指令</Label>
+                  <Textarea v-model="item.op.instruction" rows="3" maxlength="32000" />
+                </div>
+              </div>
+              <div v-if="item.op.kind === 'create_channel' || item.op.kind === 'update_channel'" class="space-y-2">
+                <div>
+                  <Label>频道用途</Label>
+                  <Input v-model="item.op.purpose" />
+                </div>
+                <div>
+                  <Label>频道指令</Label>
+                  <Textarea v-model="item.op.instruction" rows="3" maxlength="32000" />
+                </div>
+              </div>
+            </template>
+          </div>
+
+          <p v-if="tweakError" role="alert" class="text-destructive">{{ tweakError }}</p>
+
+          <div class="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" size="sm" @click="tweakOpen = false">取消</Button>
+            <Button
+              type="button"
+              size="sm"
+              :disabled="busy || tweakDryRunBusy || includedTweakOps.length === 0 || danglingRefs.size > 0 || (tweakRequiresRiskAck && !tweakRiskAck)"
+              @click="handleTweakSubmit"
+            >
+              提交并原子应用（{{ includedTweakOps.length }} 项）
+            </Button>
+          </div>
+        </div>
+      </SheetContent>
+    </Sheet>
+  </article>
+</template>

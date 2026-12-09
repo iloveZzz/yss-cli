@@ -57,15 +57,24 @@ const labels = { added: '新增', removed: '删除', modified: '修改' }
 const recordOptions = computed(() =>
   records.value.map((record) => ({
     value: record.id,
-    label: `${dateLabel(record.createdAt)} · ${record.artifactDigest.slice(0, 12)}${record.baselineAvailable === false ? ' · 无历史基线' : ''}`
+    label: `${dateLabel(record.createdAt)} · ${record.artifactDigest.slice(0, 12)}${
+      record.baselineAvailable === false
+        ? (record.verifiedByLedger ? ' · 账本摘要已核验（无本地快照）' : ' · 无历史基线')
+        : ''
+    }`
   }))
 )
+const hasLocalSnapshot = computed(() => !!artifacts.value?.snapshot)
 const files = computed(
   () =>
-    sorted(artifacts.value?.snapshot?.files ?? [], (left, right) => left.path.localeCompare(right.path))
+    sorted(
+      artifacts.value?.snapshot?.files ?? artifacts.value?.ledgerManifest ?? diff.value?.manifest ?? [],
+      (left, right) => left.path.localeCompare(right.path)
+    )
 )
+const hasPrototypeManifest = computed(() => files.value.some((file) => file.kind === 'prototype'))
 const htmlEntries = computed(() =>
-  files.value.filter((file) => file.kind === 'prototype' && file.mime === 'text/html')
+  hasLocalSnapshot.value ? files.value.filter((file) => file.kind === 'prototype' && file.mime === 'text/html') : []
 )
 const downloads = new Set<string>()
 let downloadController: AbortController | undefined
@@ -251,7 +260,13 @@ onBeforeUnmount(() => {
       <LoadingIndicator v-else :active="loading" :label="loadingText" />
       <p v-if="!records.length && !loading && !error" class="muted">尚无可比较的确认版本</p>
       <p v-if="diff?.message" class="notice">{{ diff.message }}</p>
-      <div v-if="diff?.baselineAvailable === false" class="snapshot-backfill">
+      <p
+        v-if="!hasLocalSnapshot && (artifacts?.verifiedByLedger || diff?.verifiedByLedger) && hasPrototypeManifest"
+        class="notice"
+      >
+        已确认版本摘要已核验，历史构建包留存于原确认主机。
+      </p>
+      <div v-if="diff?.baselineAvailable === false && diff?.currentMatchesConfirmed !== false" class="snapshot-backfill">
         <p class="muted">当前全部产物与原确认摘要一致时，可补存用于后续比较的快照。</p>
         <Button
           type="button"
@@ -263,6 +278,9 @@ onBeforeUnmount(() => {
           {{ capturing ? '正在核对并补存…' : '从当前内容补存快照' }}
         </Button>
       </div>
+      <p v-else-if="diff?.baselineAvailable === false && diff?.currentMatchesConfirmed === false" class="muted snapshot-captured">
+        当前工作区内容已与原确认摘要不同，无法从当前内容补存历史快照；下方可按清单摘要或 Git 历史核对差异。
+      </p>
       <p v-if="artifacts?.snapshot" class="muted snapshot-captured">
         快照保存于 {{ dateLabel(artifacts.snapshot.capturedAt) }}
       </p>
@@ -314,7 +332,7 @@ onBeforeUnmount(() => {
               <Search :size="16" aria-hidden="true" />
             </Button>
             <Button
-              v-if="selectedFile.before"
+              v-if="selectedFile.before && hasLocalSnapshot"
               type="button"
               variant="outline"
               :disabled="downloading || loading"
@@ -354,6 +372,13 @@ onBeforeUnmount(() => {
           data-reader-find-content
         ><span v-for="(line, index) in selectedFile.lines" :key="index" :data-kind="line.kind" data-reader-find-row><span data-reader-find-ignore>{{ line.kind === 'add' ? '+ ' : line.kind === 'remove' ? '- ' : '  ' }}</span>{{ line.text }}
 </span></pre>
+        <div v-else-if="selectedFile.degradedMessage" class="degraded-diff">
+          <p class="notice">{{ selectedFile.degradedMessage }}</p>
+          <p class="path-text">
+            {{ selectedFile.before?.sha256 ?? '不存在' }} →
+            {{ selectedFile.after?.sha256 ?? '不存在' }}
+          </p>
+        </div>
         <div v-else class="three-way">
           <section>
             <h4>确认版本</h4>
@@ -365,16 +390,21 @@ onBeforeUnmount(() => {
           </section>
         </div>
       </section>
-      <p v-if="diff?.baselineAvailable && !diff.files.length" class="muted">
+      <p v-if="(diff?.baselineAvailable || diff?.verifiedByLedger) && !diff.files.length" class="muted">
         当前版本与所选确认版本一致
       </p>
       <Collapsible v-if="files.length" class="historical-files">
-        <CollapsibleTrigger>下载确认版本的文件（{{ files.length }}）</CollapsibleTrigger>
+        <CollapsibleTrigger>
+          {{ hasLocalSnapshot ? `下载确认版本的文件（${files.length}）` : `确认版本清单（${files.length}，仅摘要）` }}
+        </CollapsibleTrigger>
         <CollapsibleContent>
           <ul class="changed-file-list">
             <li v-for="file in files" :key="file.path">
-              <span class="path-text">{{ file.path }} · {{ file.size }} 字节</span>
+              <span class="path-text">
+                {{ file.path }} · {{ file.size }} 字节 · {{ file.sha256.slice(0, 12) }}
+              </span>
               <Button
+                v-if="hasLocalSnapshot"
                 type="button"
                 variant="ghost"
                 :disabled="downloading || loading"

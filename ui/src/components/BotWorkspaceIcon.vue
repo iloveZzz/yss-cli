@@ -24,7 +24,15 @@ defineProps<{ compact?: boolean }>()
   pointer-events: none;
 }
 
-.bot-workspace-icon.is-compact { font-size: 20px; }
+.bot-workspace-icon.is-compact {
+  --bot-icon-antenna: #eadbff;
+  --bot-icon-face-light: #fcf5ff;
+  --bot-icon-face-dark: #d6b9ff;
+  --bot-icon-eyes: #35216b;
+  font-size: var(--workbench-rail-icon-size, 20px);
+  background: transparent;
+  box-shadow: none;
+}
 
 .bot-workspace-icon::before,
 .bot-workspace-icon::after {
@@ -60,7 +68,8 @@ defineProps<{ compact?: boolean }>()
 }
 
 @media (forced-colors: active) {
-  .bot-workspace-icon {
+  .bot-workspace-icon,
+  .bot-workspace-icon.is-compact {
     --bot-icon-antenna: CanvasText;
     --bot-icon-face-light: CanvasText;
     --bot-icon-face-dark: CanvasText;
@@ -70,6 +79,10 @@ defineProps<{ compact?: boolean }>()
     forced-color-adjust: none;
   }
 
+  .bot-workspace-icon.is-compact {
+    background: transparent;
+    box-shadow: none;
+  }
   .bot-workspace-icon::after { box-shadow: none; }
 }
 </style>

@@ -11,8 +11,8 @@ import {
   type DeliveryTeamBinding,
   type StoredDeliveryTask,
   type StoredFrozenSnapshot,
-} from './bot-delivery-types.js'
-import { readEvidenceBasisText } from './bot-delivery-evidence.js'
+} from './contexts/delivery-autonomy/index.js'
+import { readEvidenceBasisText } from './contexts/delivery-autonomy/index.js'
 import {
   applyLosslessPatchToCandidate,
   inspectCandidateAudit,
@@ -21,12 +21,12 @@ import {
   removeCandidateWorktree,
   verifyCommitExists,
   type DeliveryCandidate,
-} from './bot-delivery-worktree.js'
+} from './contexts/execution-sandbox/index.js'
 import type { BotDeliveryService } from './bot-delivery.js'
-import { asMandate, BOT_MANDATE_KIND } from './bot-mandate-types.js'
-import { command } from './forge.js'
+import { asMandate, BOT_MANDATE_KIND } from './contexts/delivery-autonomy/index.js'
+import { command } from './contexts/team-forge/index.js'
 import { identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
-import { teamRepositoryIdentity } from './repository-sources.js'
+import { teamRepositoryIdentity } from './contexts/team-forge/index.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 import { TeamDevice, type Pending, type StagedArtifactInput } from './team/device.js'
 import {
@@ -43,7 +43,7 @@ import {
   scanManagedContent,
   type SecretFinding,
 } from './team/sanitize.js'
-import { getRoot, type Workbench } from './workbench.js'
+import { getRoot, type Workbench } from './contexts/spec-governance/index.js'
 
 interface TeamRoundGoalItem {
   id: string

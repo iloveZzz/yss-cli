@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
-import { Bot, ChevronDown, Folder, FolderPlus, Hash, LayoutGrid, ListTodo, MoreHorizontal, Plus, Search } from '@lucide/vue'
+import { Bot, ChevronDown, Folder, FolderPlus, Hash, LayoutGrid, ListTodo, MoreHorizontal, Plus, Search, Sparkles } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import type { Assistant, BotCatalog, BotFolder, Channel } from '@/services/workbench-bots'
+import type { Assistant, BotCatalog, BotFolder, Channel, ConversationSummary } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
 import BotChannelAvatar from './BotChannelAvatar.vue'
+import BotSessionRow from './BotSessionRow.vue'
 
 const props = defineProps<{
   source: BotCatalog
@@ -14,19 +15,26 @@ const props = defineProps<{
   conversation?: string
   lastSeen: Record<string, string>
   pending: boolean
+  sessionBlocked: (id: string) => boolean
   overviewActive?: boolean
   overviewTotal?: number | null
+  readOnly?: boolean
 }>()
 const emit = defineEmits<{
   openOverview: []
+  openSetupGuide: []
   pick: [id: string]; create: [kind: 'assistant' | 'channel' | 'folder']; move: [id: string, name: string, folderId: string | null]
   fold: [folder: BotFolder]; rename: [folder: BotFolder]; remove: [folder: BotFolder]; session: [ownerId: string]
   copy: [assistant: Assistant]; archive: [id: string, name: string, archived: boolean]
+  renameSession: [item: ConversationSummary, trigger: HTMLElement | undefined]; archiveSession: [item: ConversationSummary]
+  deleteSession: [item: ConversationSummary, trigger: HTMLElement | undefined]
   deleteAssistant: [assistant: Assistant, trigger: EventTarget | null]
+  deleteChannel: [channel: Channel, trigger: EventTarget | null]
 }>()
 type Entry = { kind: 'assistant'; value: Assistant } | { kind: 'channel'; value: Channel }
 const query = shallowRef('')
-const showArchive = shallowRef(false)
+const archiveOwner = shallowRef<string>()
+const showArchive = computed(() => !!props.owner && archiveOwner.value === props.owner)
 const showObjectsArchive = shallowRef(false)
 const entries = computed<Entry[]>(() => [
   ...props.source.catalog.assistants.map(value => ({ kind: 'assistant' as const, value })),
@@ -59,9 +67,10 @@ function entryCaption(entry: Entry) {
 <template>
   <nav class="bot-navigation" aria-label="助手与频道导航">
     <div class="bot-nav-head"><h2>助手与频道</h2>
-      <DropdownMenu>
+      <DropdownMenu v-if="!readOnly">
         <DropdownMenuTrigger as-child><Button size="icon" aria-label="新建"><Plus :size="16" /></Button></DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          <DropdownMenuItem @select="emit('openSetupGuide')"><Sparkles />用对话搭建</DropdownMenuItem>
           <DropdownMenuItem @select="emit('create', 'assistant')"><Bot />新建助手</DropdownMenuItem>
           <DropdownMenuItem @select="emit('create', 'channel')"><Hash />新建频道</DropdownMenuItem>
           <DropdownMenuItem @select="emit('create', 'folder')"><FolderPlus />新建文件夹</DropdownMenuItem>
@@ -106,14 +115,14 @@ function entryCaption(entry: Entry) {
         <div v-if="!folder.collapsed || query.trim()">
           <div v-for="entry in matching(folder.id)" :key="entry.value.id">
             <div class="bot-entry" :data-active="entry.value.id === owner">
-              <Button variant="ghost" class="bot-entry-main" :aria-current="entry.value.id === owner ? 'location' : undefined" @click="launch(entry)">
-                <BotAvatar v-if="entry.kind === 'assistant'" :profile="entry.value.settings.profile" :size="31" />
+              <Button type="button" variant="ghost" class="bot-entry-main" :aria-current="entry.value.id === owner ? 'location' : undefined" @click="launch(entry)">
+                <BotAvatar v-if="entry.kind === 'assistant'" :avatar="entry.value.settings.avatar" :identity="entry.value.id" :size="31" />
                 <BotChannelAvatar v-else :members="source.catalog.assistants.filter(item => entry.value.settings.memberIds.includes(item.id))" :size="31" />
                 <span class="min-w-0 text-left"><strong class="block truncate">{{ entry.value.settings.name }}</strong>
                   <small v-if="entryCaption(entry)" class="muted block truncate">{{ entryCaption(entry) }}</small></span>
               </Button>
               <DropdownMenu>
-                <DropdownMenuTrigger as-child><Button type="button" variant="ghost" size="icon-sm" :aria-label="entry.value.settings.name + ' 操作'"><MoreHorizontal /></Button></DropdownMenuTrigger>
+                <DropdownMenuTrigger as-child><Button type="button" variant="ghost" size="icon-sm" class="bot-entry-action" :aria-label="entry.value.settings.name + ' 操作'"><MoreHorizontal /></Button></DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem v-if="entry.kind === 'assistant'" @select="emit('session', entry.value.id)">新建会话</DropdownMenuItem>
                   <DropdownMenuItem v-if="entry.kind === 'assistant'" @select="emit('copy', entry.value)">复用配置新建</DropdownMenuItem>
@@ -123,12 +132,12 @@ function entryCaption(entry: Entry) {
               </DropdownMenu>
             </div>
             <div v-if="entry.kind === 'assistant' && entry.value.id === owner" class="bot-session-list">
-              <Button v-for="item in conversations(entry.value.id)" :key="item.id" variant="ghost" size="sm"
-                class="bot-session" :aria-current="item.id === conversation ? 'page' : undefined" @click="emit('pick', item.id)">
-                <span class="truncate">{{ item.title }}</span><small v-if="item.archived" class="muted">已归档</small>
-              </Button>
+              <BotSessionRow v-for="item in conversations(entry.value.id)" :key="item.id" :session="item"
+                :current="item.id === conversation" :pending="pending || sessionBlocked(item.id)"
+                @pick="emit('pick', $event)" @rename="(session, trigger) => emit('renameSession', session, trigger)" @archive="emit('archiveSession', $event)"
+                @remove="(session, trigger) => emit('deleteSession', session, trigger)" />
               <Button v-if="source.conversations.some(item => item.ownerId === entry.value.id && item.archived)"
-                variant="ghost" size="sm" :aria-expanded="showArchive" @click="showArchive = !showArchive">{{ showArchive ? '隐藏归档' : '显示归档' }}</Button>
+                variant="ghost" size="sm" :aria-expanded="showArchive" @click="archiveOwner = showArchive ? undefined : entry.value.id">{{ showArchive ? '隐藏归档' : '显示归档' }}</Button>
             </div>
           </div>
         </div>
@@ -148,10 +157,18 @@ function entryCaption(entry: Entry) {
               <Button v-if="entry.kind === 'assistant'" type="button" variant="ghost" size="sm" :disabled="pending"
                 class="text-destructive hover:text-destructive" :aria-label="'删除助手 ' + entry.value.settings.name"
                 @click="emit('deleteAssistant', entry.value, $event.currentTarget)">删除</Button>
+              <Button v-else-if="source.capabilities?.deleteArchivedChannel" type="button" variant="ghost" size="sm" :disabled="pending"
+                class="text-destructive hover:text-destructive" :aria-label="'删除频道 ' + entry.value.settings.name"
+                @click="emit('deleteChannel', entry.value, $event.currentTarget)">删除</Button>
             </div>
             <div v-if="entry.value.id === owner" class="bot-session-list">
-              <Button v-for="row in source.conversations.filter(item => item.ownerId === entry.value.id)" :key="row.id"
-                type="button" variant="ghost" size="sm" class="bot-session" @click="emit('pick', row.id)">{{ row.title }}</Button>
+              <template v-for="row in source.conversations.filter(item => item.ownerId === entry.value.id)" :key="row.id">
+                <BotSessionRow v-if="entry.kind === 'assistant' && row.archived" :session="row" owner-archived
+                  :current="row.id === conversation" :pending="pending"
+                  @pick="emit('pick', $event)" @remove="(session, trigger) => emit('deleteSession', session, trigger)" />
+                <Button v-else type="button" variant="ghost" size="sm" class="bot-session"
+                  :aria-current="row.id === conversation ? 'page' : undefined" @click="emit('pick', row.id)">{{ row.title }}</Button>
+              </template>
             </div>
           </div>
         </div>

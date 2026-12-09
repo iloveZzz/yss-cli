@@ -6,12 +6,13 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { acquireDirectoryLock, dataDirectory, inside, missing, publishPrivateFile, readLocal, syncDirectory } from './paths.js'
+import { acquireDirectoryLock, dataDirectory, inside, missing, publishPrivateFile, readLocal, syncDirectory } from './kernel/app-paths.js'
 import { digest, maxStateBytes, opaqueId, sha256, WorkbenchError } from './protocol.js'
 
 const applicationId = 0x59535357
 const dataVersion = 3
 const walDataVersion = 4
+const v5DataVersion = 5
 const databaseName = 'workbench.sqlite3'
 const markerName = 'state.json'
 const migrationName = 'workbench-migration.json'
@@ -61,6 +62,16 @@ CREATE TABLE job_events (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT N
 `
 const eventIndex = 'CREATE INDEX job_events_job_id_id ON job_events(job_id,id)'
 const receiptsTable = 'CREATE TABLE node_receipts (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL)'
+const outboxTable = 'CREATE TABLE domain_event_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE, event_type TEXT NOT NULL, aggregate_id TEXT NOT NULL, project_id TEXT, revision INTEGER NOT NULL, occurred_at TEXT NOT NULL, payload TEXT NOT NULL, dispatched_at TEXT, dispatch_error TEXT)'
+const v5Indexes = [
+  "CREATE INDEX idx_workbench_records_spec_id ON workbench_records(kind, json_extract(payload, '$.specId'))",
+  "CREATE INDEX idx_workbench_records_project_id ON workbench_records(kind, json_extract(payload, '$.projectId'))",
+  "CREATE INDEX idx_workbench_records_status ON workbench_records(kind, json_extract(payload, '$.status'))",
+  "CREATE INDEX idx_workbench_records_conv_id ON workbench_records(kind, json_extract(payload, '$.bot.conversationId'))",
+  "CREATE INDEX idx_workbench_records_request_id ON workbench_records(kind, json_extract(payload, '$.requestId'))",
+  "CREATE INDEX idx_workbench_records_delivery_id ON workbench_records(kind, json_extract(payload, '$.deliveryId'))",
+  'CREATE INDEX idx_domain_event_outbox_pending ON domain_event_outbox(dispatched_at, seq)',
+] as const
 
 export function newId(): string {
   return randomBytes(16).toString('hex')
@@ -108,18 +119,30 @@ function expectedSchemaObjects(version: number, includeReceipts: boolean): strin
   }
   if (version >= 3) expected.push(eventIndex)
   if (includeReceipts) expected.push(receiptsTable)
+  if (version >= v5DataVersion) {
+    expected.push(outboxTable, ...v5Indexes)
+  }
   return expected
+}
+
+function applyV5SchemaMigration(db: DatabaseSync): void {
+  db.exec(receiptsTable.replace('CREATE TABLE', 'CREATE TABLE IF NOT EXISTS'))
+  db.exec(outboxTable.replace('CREATE TABLE', 'CREATE TABLE IF NOT EXISTS'))
+  for (const idx of v5Indexes) {
+    db.exec(idx.replace('CREATE INDEX', 'CREATE INDEX IF NOT EXISTS'))
+  }
+  db.exec(`PRAGMA user_version=${v5DataVersion}`)
 }
 
 function verifyDatabase(db: DatabaseSync, id: string, legacy = false, allowSplit = false) {
   const app = rowValue(db.prepare('PRAGMA application_id').get(), 'application_id')
   const version = integer(rowValue(db.prepare('PRAGMA user_version').get(), 'user_version'))
-  const maxVersion = legacy ? dataVersion : walDataVersion
+  const maxVersion = legacy ? dataVersion : v5DataVersion
   if (app !== applicationId || version < (legacy ? 1 : dataVersion) || version > maxVersion) {
     throw new WorkbenchError('UNSUPPORTED_FORMAT', '该工作台数据库版本尚不支持，请保留原数据。')
   }
-  const observed = db.prepare('SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL LIMIT 64').all().map(row => row.sql)
-  const expected = expectedSchemaObjects(version, !legacy && observed.includes(receiptsTable))
+  const observed = db.prepare('SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL LIMIT 128').all().map(row => row.sql)
+  const expected = expectedSchemaObjects(version, !legacy && (version >= v5DataVersion || observed.includes(receiptsTable)))
   const journalMode = String(db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase()
   if (JSON.stringify(observed.sort()) !== JSON.stringify(expected.sort()) ||
       db.prepare('SELECT COUNT(*) AS total FROM workbench_meta').get()?.total !== 1) {
@@ -130,7 +153,11 @@ function verifyDatabase(db: DatabaseSync, id: string, legacy = false, allowSplit
     if (isSplit && !allowSplit) {
       throw new WorkbenchError('RECOVERY_REQUIRED', '工作台数据库处于日志模式升级/降级中断分裂态，请先执行对应续跑命令。', 409)
     }
-    const validMode = (version === dataVersion && journalMode === 'delete') || (version === walDataVersion && journalMode === 'wal') || (allowSplit && isSplit)
+    const validMode =
+      (version === dataVersion && journalMode === 'delete') ||
+      (version === walDataVersion && journalMode === 'wal') ||
+      (version === v5DataVersion && (journalMode === 'delete' || journalMode === 'wal')) ||
+      (allowSplit && isSplit)
     if (!validMode) {
       throw new WorkbenchError('UNSUPPORTED_FORMAT', '无法核对工作台数据库结构或日志模式，原数据已保留。')
     }
@@ -151,6 +178,16 @@ function verifyDatabase(db: DatabaseSync, id: string, legacy = false, allowSplit
 export type ModelRow = Record<string, unknown>
 type MutationReceipt = { requestDigest: string, result: ModelRow, legacy: boolean }
 
+export interface WalCloseCheckpointStatus {
+  journalMode: string
+  checked: boolean
+  ok: boolean
+  busy: number | null
+  log: number | null
+  checkpointed: number | null
+  error: string | null
+}
+
 function object(text: unknown): ModelRow {
   if (typeof text !== 'string') throw new WorkbenchError('UNSUPPORTED_FORMAT', '数据库中的记录格式无效。')
   const data = parseJson(text)
@@ -169,9 +206,29 @@ type Table = 'projects' | 'specs' | 'tasks' | 'stage_records' | 'saved_views' | 
 type AppTable = 'projects' | 'specs' | 'confirmations'
 type HeldLock = ReturnType<typeof acquireDirectoryLock>
 
+import type { DomainEventEnvelope } from './runtime/event-bus.js'
+
+export interface CommittedMutation {
+  readonly kind: string
+  readonly id: string
+  readonly op: 'write' | 'delete' | 'event'
+}
+
+export interface PostCommitBatch {
+  readonly revision: number
+  readonly mutations: readonly CommittedMutation[]
+  readonly stagedEvents: readonly DomainEventEnvelope[]
+}
+
+export type PostCommitListener = (batch: PostCommitBatch) => void
+
 export class WorkbenchStore {
   readonly databaseId: string
   private readonly identity: { dev: number, ino: number }
+  private readonly postCommitListeners = new Set<PostCommitListener>()
+  private txMutations: CommittedMutation[] | null = null
+  private txStagedEvents: DomainEventEnvelope[] | null = null
+  lastCloseCheckpoint: WalCloseCheckpointStatus | null = null
 
   private constructor(readonly directory: string, id: string, private readonly db: DatabaseSync, private readonly lock: HeldLock) {
     this.databaseId = id
@@ -228,13 +285,26 @@ export class WorkbenchStore {
         try {
           db.exec(modelSchema + extensionSchema + eventIndex)
           db.prepare('INSERT INTO workbench_meta VALUES (1,?,NULL,0,?,0)').run(state.databaseId, dataVersion)
-          db.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=${dataVersion}; COMMIT`)
+          db.exec(`PRAGMA application_id=${applicationId}`)
+          applyV5SchemaMigration(db)
+          db.exec('COMMIT')
         } catch (error) {
           if (db.isTransaction) db.exec('ROLLBACK')
           throw error
         }
       }
-      verifyDatabase(db, state.databaseId)
+      const verified = verifyDatabase(db, state.databaseId)
+      if (verified.version < v5DataVersion) {
+        db.exec('BEGIN IMMEDIATE')
+        try {
+          applyV5SchemaMigration(db)
+          db.exec('COMMIT')
+        } catch (error) {
+          if (db.isTransaction) db.exec('ROLLBACK')
+          throw error
+        }
+        verifyDatabase(db, state.databaseId)
+      }
       db.exec(receiptsTable.replace('CREATE TABLE', 'CREATE TABLE IF NOT EXISTS'))
       if (state.phase === 'preparing') {
         lock.assertHeld()
@@ -247,15 +317,71 @@ export class WorkbenchStore {
     }
   }
 
-  close(): void {
+  close(
+    onDiagnostic?: (event: {
+      level: 'warn'
+      event: 'wal_checkpoint_blocked'
+      directory: string
+      databaseId: string
+      busy: number | null
+      log: number | null
+      checkpointed: number | null
+      error: string | null
+      message: string
+      timestamp: string
+    }) => void,
+  ): WalCloseCheckpointStatus {
+    let status: WalCloseCheckpointStatus = {
+      journalMode: 'unknown',
+      checked: false,
+      ok: true,
+      busy: null,
+      log: null,
+      checkpointed: null,
+      error: null,
+    }
     try {
       try {
-        if (String(this.db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase() === 'wal') {
-          this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+        const mode = String(this.db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase()
+        status.journalMode = mode || 'unknown'
+        if (mode === 'wal') {
+          status.checked = true
+          const ckpt = this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as Record<string, unknown> | undefined
+          const busy = Number(ckpt?.busy ?? 1)
+          const log = Number(ckpt?.log ?? -1)
+          const checkpointed = Number(ckpt?.checkpointed ?? -2)
+          status.busy = busy
+          status.log = log
+          status.checkpointed = checkpointed
+          status.ok = busy === 0 && log === checkpointed
         }
-      } catch { /* Best-effort checkpoint on shutdown; close must still release lock. */ }
+      } catch (cause) {
+        status.checked = true
+        status.ok = false
+        status.error = cause instanceof Error ? cause.message : String(cause)
+      }
+      this.lastCloseCheckpoint = status
+      if (status.checked && !status.ok) {
+        const diagnostic = {
+          level: 'warn' as const,
+          event: 'wal_checkpoint_blocked' as const,
+          directory: this.directory,
+          databaseId: this.databaseId,
+          busy: status.busy,
+          log: status.log,
+          checkpointed: status.checkpointed,
+          error: status.error,
+          message: 'WAL 停服检查点截断受阻，可能存在外部只读连接占用；已继续关闭数据库并释放目录锁。',
+          timestamp: new Date().toISOString(),
+        }
+        onDiagnostic?.(diagnostic)
+        process.stderr.write(JSON.stringify(diagnostic) + '\n')
+      }
       this.db.close()
-    } finally { this.lock.close() }
+    } finally {
+      this.lock.close()
+    }
+    return status
   }
 
   schemaVersion(): number {
@@ -313,33 +439,43 @@ export class WorkbenchStore {
   }
 
   saveProject(record: ModelRow & { id: string }): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare(`INSERT INTO projects (id,position,payload)
       VALUES (?,COALESCE((SELECT MAX(position)+1 FROM projects),0),?)
       ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`).run(record.id, JSON.stringify(record))
+    this.recordMutation('project', record.id, 'write')
   }
 
   saveSpec(record: ModelRow & { id: string, projectId: string }): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare(`INSERT INTO specs (id,position,payload,project_id)
       VALUES (?,COALESCE((SELECT MAX(position)+1 FROM specs),0),?,?)
       ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`).run(record.id, JSON.stringify(record), record.projectId)
+    this.recordMutation('spec', record.id, 'write')
   }
 
   saveStageRecord(record: ModelRow & { specId: string, stage: string }): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare(`INSERT INTO stage_records (spec_id,stage,position,payload)
       VALUES (?,?,COALESCE((SELECT MAX(position)+1 FROM stage_records),0),?)
       ON CONFLICT(spec_id,stage) DO UPDATE SET payload=excluded.payload`).run(record.specId, record.stage, JSON.stringify(record))
+    this.recordMutation('stageRecord', record.specId, 'write')
   }
 
   saveQuestionResponse(record: ModelRow & { id: string, specId: string }): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare(`INSERT INTO question_responses (id,spec_id,position,payload)
       VALUES (?,?,COALESCE((SELECT MAX(position)+1 FROM question_responses),0),?)`)
       .run(record.id, record.specId, JSON.stringify(record))
+    this.recordMutation('questionResponse', record.specId, 'write')
   }
 
   saveConfirmation(record: ModelRow & { id: string, specId: string }): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare(`INSERT INTO confirmations (id,spec_id,position,payload)
       VALUES (?,?,COALESCE((SELECT MAX(position)+1 FROM confirmations),0),?)`)
       .run(record.id, record.specId, JSON.stringify(record))
+    this.recordMutation('confirmation', record.specId, 'write')
   }
 
   storeArtifactBlob(hash: string, bytes: Uint8Array): void {
@@ -357,6 +493,7 @@ export class WorkbenchStore {
   }
 
   appendHistory(payload: ModelRow): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare('INSERT INTO history (position,payload) SELECT COALESCE(MAX(position)+1,0),? FROM history').run(JSON.stringify(payload))
   }
 
@@ -365,10 +502,23 @@ export class WorkbenchStore {
     property?: '$.goal.specId' | '$.specId' | '$.basis.specId' | '$.requestId' | '$.bot.conversationId' | '$.agentSelection.deliveryId' | '$.deliveryId',
     value?: string,
   ): ModelRow[] {
-    const statement = property
-      ? this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload,?)=? ORDER BY id')
-      : this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? ORDER BY id')
-    return (property ? statement.all(kind, property, value ?? '') : statement.all(kind)).map(row => object(row.payload))
+    if (!property) {
+      return this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? ORDER BY id').all(kind).map(row => object(row.payload))
+    }
+    // Use literal JSON path expressions for indexed properties so SQLite query planner utilizes Schema v5 expression indexes.
+    const indexedSql: Partial<Record<typeof property, string>> = {
+      '$.specId': "SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.specId')=? ORDER BY id",
+      '$.requestId': "SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.requestId')=? ORDER BY id",
+      '$.bot.conversationId': "SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.bot.conversationId')=? ORDER BY id",
+      '$.deliveryId': "SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.deliveryId')=? ORDER BY id",
+    }
+    const sql = indexedSql[property]
+    if (sql) {
+      return this.db.prepare(sql).all(kind, value ?? '').map(row => object(row.payload))
+    }
+    return this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload,?)=? ORDER BY id')
+      .all(kind, property, value ?? '')
+      .map(row => object(row.payload))
   }
 
   extensionById(kind: string, id: string): ModelRow | null {
@@ -392,12 +542,14 @@ export class WorkbenchStore {
     if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare(`INSERT INTO workbench_records (kind,id,payload) VALUES (?,?,?)
       ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload`).run(kind, id, JSON.stringify(payload))
+    this.recordMutation(kind, id, 'write')
   }
 
   appendJobEvent(id: string, kind: string, payload: ModelRow, at: string): void {
     if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.db.prepare('INSERT INTO job_events (job_id,kind,payload,created_at) VALUES (?,?,?,?)')
       .run(id, kind, JSON.stringify(payload), at)
+    this.recordMutation('jobEvent', id, 'event')
   }
 
   deleteExtension(kind: string, id: string): boolean {
@@ -410,11 +562,174 @@ export class WorkbenchStore {
   deleteExtensionInTx(kind: string, id: string): boolean {
     if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     const result = this.db.prepare('DELETE FROM workbench_records WHERE kind=? AND id=?').run(kind, id)
-    return Number(result.changes) > 0
+    const deleted = Number(result.changes) > 0
+    if (deleted) this.recordMutation(kind, id, 'delete')
+    return deleted
+  }
+
+  onPostCommit(listener: PostCommitListener): () => void {
+    this.postCommitListeners.add(listener)
+    return () => { this.postCommitListeners.delete(listener) }
+  }
+
+  stageDomainEvent(event: DomainEventEnvelope): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
+    if (!this.txStagedEvents) this.txStagedEvents = []
+    this.txStagedEvents.push(event)
+  }
+
+  private recordMutation(kind: string, id: string, op: 'write' | 'delete' | 'event'): void {
+    if (!this.txMutations) this.txMutations = []
+    this.txMutations.push({ kind, id, op })
+  }
+
+  private beginTxBuffers(): void {
+    this.txMutations = []
+    this.txStagedEvents = []
+  }
+
+  private clearTxBuffers(): void {
+    this.txMutations = null
+    this.txStagedEvents = null
+  }
+
+  private persistStagedOutboxInTx(revision: number): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
+    const staged = this.txStagedEvents
+    if (!staged || staged.length === 0) return
+    const stmt = this.db.prepare(
+      'INSERT OR IGNORE INTO domain_event_outbox (event_id, event_type, aggregate_id, project_id, revision, occurred_at, payload, dispatched_at, dispatch_error) VALUES (?,?,?,?,?,?,?,NULL,NULL)',
+    )
+    for (const ev of staged) {
+      stmt.run(
+        ev.eventId,
+        ev.type,
+        ev.aggregateId,
+        ev.projectId ?? null,
+        revision,
+        ev.occurredAt,
+        JSON.stringify(ev.payload ?? null),
+      )
+    }
+  }
+
+  listPendingOutboxEvents(limit = 200): DomainEventEnvelope[] {
+    this.assertCurrent()
+    const rows = this.db.prepare(
+      'SELECT event_id, event_type, aggregate_id, project_id, revision, occurred_at, payload FROM domain_event_outbox WHERE dispatched_at IS NULL ORDER BY seq ASC LIMIT ?',
+    ).all(limit) as Array<Record<string, unknown>>
+    return rows.map(row => ({
+      eventId: String(row.event_id),
+      type: String(row.event_type),
+      aggregateId: String(row.aggregate_id),
+      ...(typeof row.project_id === 'string' && row.project_id ? { projectId: row.project_id } : {}),
+      revision: Number(row.revision ?? 0),
+      occurredAt: String(row.occurred_at),
+      payload: parseJson(String(row.payload ?? 'null')),
+    }))
+  }
+
+  markOutboxDispatched(eventIds: readonly string[]): void {
+    if (eventIds.length === 0) return
+    this.assertCurrent()
+    const now = new Date().toISOString()
+    const stmt = this.db.prepare('UPDATE domain_event_outbox SET dispatched_at=?, dispatch_error=NULL WHERE event_id=? AND dispatched_at IS NULL')
+    for (const id of eventIds) {
+      stmt.run(now, id)
+    }
+  }
+
+  markOutboxError(eventId: string, errorMessage: string): void {
+    this.assertCurrent()
+    this.db.prepare('UPDATE domain_event_outbox SET dispatch_error=? WHERE event_id=?').run(errorMessage.slice(0, 1000), eventId)
+  }
+
+  pruneDispatchedOutbox(retainCount = 2000): number {
+    this.assertCurrent()
+    const res = this.db.prepare(
+      'DELETE FROM domain_event_outbox WHERE dispatched_at IS NOT NULL AND seq NOT IN (SELECT seq FROM domain_event_outbox WHERE dispatched_at IS NOT NULL ORDER BY seq DESC LIMIT ?)',
+    ).run(retainCount)
+    return Number(res.changes ?? 0)
+  }
+
+  private flushPostCommit(revision: number): void {
+    const mutations = this.txMutations ?? []
+    const stagedEvents = this.txStagedEvents ?? []
+    this.clearTxBuffers()
+    if (mutations.length === 0 && stagedEvents.length === 0) return
+    for (const listener of [...this.postCommitListeners]) {
+      listener({ revision, mutations, stagedEvents })
+    }
+  }
+
+  commitEffectsInTx(effects: {
+    records?: Array<{ kind: string, id: string, payload: ModelRow | null }>
+    deleteJobEvents?: string[]
+    blobs?: Array<{ sha256: string, bytes: Uint8Array }>
+    events?: Array<{ jobId: string, kind: string, payload: ModelRow, createdAt: string }>
+    guards?: Array<{
+      kind: string
+      id: string
+      expectedVersion?: number
+      forbiddenStatuses?: readonly string[]
+      mustNotExist?: boolean
+    }>
+  }): boolean {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
+    for (const guard of effects.guards ?? []) {
+      const live = this.extensionById(guard.kind, guard.id)
+      if (guard.mustNotExist && live) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '记录已存在，并发状态已变化，请刷新后重试。', 409)
+      }
+      if (guard.expectedVersion !== undefined) {
+        const liveVersion = typeof live?.version === 'number' ? live.version : null
+        if (!live || liveVersion !== guard.expectedVersion) {
+          throw new WorkbenchError('CONCURRENT_CHANGE', '状态已被另一操作更新，请刷新查看最新权威状态。', 409)
+        }
+      }
+      if (guard.forbiddenStatuses && guard.forbiddenStatuses.length > 0 && live) {
+        const liveStatus = typeof live.status === 'string' ? live.status : ''
+        if (guard.forbiddenStatuses.includes(liveStatus)) {
+          throw new WorkbenchError('CONFLICT', `当前持久化状态（${liveStatus}）禁止覆盖写入。`, 409)
+        }
+      }
+    }
+    let changed = false
+    const insertBlob = this.db.prepare('INSERT OR IGNORE INTO artifact_blobs (sha256, bytes) VALUES (?, ?)')
+    for (const blob of effects.blobs ?? []) {
+      const expected = digest.parse(blob.sha256)
+      if (sha256(blob.bytes) !== expected) {
+        throw new WorkbenchError('UNSUPPORTED_FORMAT', '制品内容摘要与校验值不一致。')
+      }
+      const inserted = insertBlob.run(expected, blob.bytes)
+      if (Number(inserted.changes) > 0) changed = true
+    }
+    for (const rec of effects.records ?? []) {
+      if (rec.payload === null) {
+        if (this.deleteExtensionInTx(rec.kind, rec.id)) changed = true
+      } else {
+        this.writeExtension(rec.kind, rec.id, rec.payload)
+        changed = true
+      }
+    }
+    if (effects.deleteJobEvents?.length) {
+      const deleteEvents = this.db.prepare('DELETE FROM job_events WHERE job_id=?')
+      for (const id of effects.deleteJobEvents) {
+        if (Number(deleteEvents.run(id).changes) > 0) {
+          this.recordMutation('job', id, 'delete')
+          changed = true
+        }
+      }
+    }
+    for (const evt of effects.events ?? []) {
+      this.appendJobEvent(evt.jobId, evt.kind, evt.payload, evt.createdAt)
+    }
+    return changed
   }
 
   commitEffects(effects: {
     records?: Array<{ kind: string, id: string, payload: ModelRow | null }>
+    deleteJobEvents?: string[]
     blobs?: Array<{ sha256: string, bytes: Uint8Array }>
     events?: Array<{ jobId: string, kind: string, payload: ModelRow, createdAt: string }>
     guards?: Array<{
@@ -426,45 +741,7 @@ export class WorkbenchStore {
     }>
   }): void {
     this.changeExtension(() => {
-      for (const guard of effects.guards ?? []) {
-        const live = this.extensionById(guard.kind, guard.id)
-        if (guard.mustNotExist && live) {
-          throw new WorkbenchError('CONCURRENT_CHANGE', '记录已存在，并发状态已变化，请刷新后重试。', 409)
-        }
-        if (guard.expectedVersion !== undefined) {
-          const liveVersion = typeof live?.version === 'number' ? live.version : null
-          if (!live || liveVersion !== guard.expectedVersion) {
-            throw new WorkbenchError('CONCURRENT_CHANGE', '状态已被另一操作更新，请刷新查看最新权威状态。', 409)
-          }
-        }
-        if (guard.forbiddenStatuses && guard.forbiddenStatuses.length > 0 && live) {
-          const liveStatus = typeof live.status === 'string' ? live.status : ''
-          if (guard.forbiddenStatuses.includes(liveStatus)) {
-            throw new WorkbenchError('CONFLICT', `当前持久化状态（${liveStatus}）禁止覆盖写入。`, 409)
-          }
-        }
-      }
-      let changed = false
-      const insertBlob = this.db.prepare('INSERT OR IGNORE INTO artifact_blobs (sha256, bytes) VALUES (?, ?)')
-      for (const blob of effects.blobs ?? []) {
-        const expected = digest.parse(blob.sha256)
-        if (sha256(blob.bytes) !== expected) {
-          throw new WorkbenchError('UNSUPPORTED_FORMAT', '制品内容摘要与校验值不一致。')
-        }
-        const inserted = insertBlob.run(expected, blob.bytes)
-        if (Number(inserted.changes) > 0) changed = true
-      }
-      for (const rec of effects.records ?? []) {
-        if (rec.payload === null) {
-          if (this.deleteExtensionInTx(rec.kind, rec.id)) changed = true
-        } else {
-          this.writeExtension(rec.kind, rec.id, rec.payload)
-          changed = true
-        }
-      }
-      for (const evt of effects.events ?? []) {
-        this.appendJobEvent(evt.jobId, evt.kind, evt.payload, evt.createdAt)
-      }
+      const changed = this.commitEffectsInTx(effects)
       return { record: undefined, changed }
     })
   }
@@ -515,13 +792,17 @@ export class WorkbenchStore {
   private changeExtension<T>(apply: () => { record: T, changed: boolean }): T {
     this.assertCurrent()
     this.db.exec('BEGIN IMMEDIATE')
+    this.beginTxBuffers()
     try {
       const { record, changed } = apply()
-      if (changed) this.db.prepare('UPDATE workbench_meta SET revision=? WHERE id=1').run(integer(this.revision() + 1))
+      const nextRev = changed ? integer(this.revision() + 1) : this.revision()
+      if (changed) this.db.prepare('UPDATE workbench_meta SET revision=? WHERE id=1').run(nextRev)
       this.assertCurrent()
       this.db.exec('COMMIT')
+      this.flushPostCommit(nextRev)
       return record
     } catch (error) {
+      this.clearTxBuffers()
       if (this.db.isTransaction) this.db.exec('ROLLBACK')
       throw error
     }
@@ -750,6 +1031,7 @@ export class WorkbenchStore {
   }
 
   acknowledgeRequest(id: string) {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.assertCurrent()
     this.db.prepare("INSERT OR IGNORE INTO workbench_records (kind,id,payload) VALUES ('requestAck',?,?)")
       .run(id, JSON.stringify(new Date().toISOString()))
@@ -789,6 +1071,7 @@ export class WorkbenchStore {
   }
 
   saveReceipt(id: string, fingerprint: string, result: ModelRow): void {
+    if (!this.db.isTransaction) throw new Error('Missing workbench transaction')
     this.assertCurrent()
     this.db.prepare('INSERT OR REPLACE INTO node_receipts VALUES(?,?,?)').run(id, fingerprint, JSON.stringify(result))
   }
@@ -796,16 +1079,21 @@ export class WorkbenchStore {
   mutateExtension<T extends ModelRow>(run: () => { changed: boolean, result: T }): T {
     this.assertCurrent()
     this.db.exec('BEGIN IMMEDIATE')
+    this.beginTxBuffers()
     try {
       const before = this.revision()
       const change = run()
+      const nextRev = change.changed ? integer(before + 1) : before
       if (change.changed) {
-        this.db.prepare('UPDATE workbench_meta SET revision=? WHERE id=1').run(integer(before + 1))
+        this.db.prepare('UPDATE workbench_meta SET revision=? WHERE id=1').run(nextRev)
       }
+      this.persistStagedOutboxInTx(nextRev)
       this.assertCurrent()
       this.db.exec('COMMIT')
+      this.flushPostCommit(nextRev)
       return change.result
     } catch (error) {
+      this.clearTxBuffers()
       if (this.db.isTransaction) this.db.exec('ROLLBACK')
       throw error
     }
@@ -814,10 +1102,12 @@ export class WorkbenchStore {
   mutate(id: string, fingerprint: string, expected: number | undefined, run: () => { changed: boolean, result: ModelRow }): ModelRow {
     this.assertCurrent()
     this.db.exec('BEGIN IMMEDIATE')
+    this.beginTxBuffers()
     try {
       const stored = this.db.prepare('SELECT fingerprint,result FROM node_receipts WHERE id=?').get(id)
       if (stored) {
         if (stored.fingerprint !== fingerprint) throw new WorkbenchError('CONFLICT', '请求标识已用于不同操作。', 409)
+        this.clearTxBuffers()
         this.db.exec('COMMIT')
         return object(stored.result)
       }
@@ -835,10 +1125,13 @@ export class WorkbenchStore {
       if (change.changed) this.db.prepare('UPDATE workbench_meta SET revision=? WHERE id=1').run(revision)
       const result = { ...change.result, revision }
       this.db.prepare('INSERT INTO node_receipts VALUES(?,?,?)').run(id, fingerprint, JSON.stringify(result))
+      this.persistStagedOutboxInTx(revision)
       this.assertCurrent()
       this.db.exec('COMMIT')
+      this.flushPostCommit(revision)
       return result
     } catch (error) {
+      this.clearTxBuffers()
       if (this.db.isTransaction) this.db.exec('ROLLBACK')
       throw error
     }
@@ -1230,9 +1523,9 @@ export async function upgradeToWal(raw: string, coldBackupPath: string): Promise
     db.exec('PRAGMA busy_timeout=1500; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;')
     const info = verifyDatabase(db, databaseId, false, true)
     verifyIntegrity(db)
-    if (info.version === walDataVersion && info.journalMode === 'wal') {
+    if ((info.version === walDataVersion || info.version === v5DataVersion) && info.journalMode === 'wal') {
       return {
-        dataDir: directory, databaseId, schemaVersion: walDataVersion, journalMode: 'wal',
+        dataDir: directory, databaseId, schemaVersion: info.version, journalMode: 'wal',
         coldBackupPath: null, coldBackupSha256: null, resumedSplitState: false,
       }
     }
@@ -1248,7 +1541,8 @@ export async function upgradeToWal(raw: string, coldBackupPath: string): Promise
         coldBackupPath: null, coldBackupSha256: null, resumedSplitState: true,
       }
     }
-    // Normal (v3, delete) -> mandatory standalone delete cold backup -> WAL -> v4
+    // Normal (v3 or v5, delete) -> mandatory standalone delete cold backup -> WAL -> v5 (or v4)
+    const targetVersion = info.version >= v5DataVersion ? v5DataVersion : walDataVersion
     const projectRoots = db.prepare('SELECT payload FROM projects').all()
       .map(r => String(object(r.payload).rootPath ?? '')).filter(Boolean)
     const targetCold = assertSafeColdBackupPath(directory, coldBackupPath, projectRoots)
@@ -1258,7 +1552,7 @@ export async function upgradeToWal(raw: string, coldBackupPath: string): Promise
     verifySnap.exec('PRAGMA trusted_schema=OFF')
     verifyIntegrity(verifySnap)
     const snapInfo = verifyDatabase(verifySnap, databaseId, false, false)
-    if (snapInfo.version !== dataVersion || snapInfo.journalMode !== 'delete' || snapInfo.revision !== info.revision) {
+    if (snapInfo.version !== info.version || snapInfo.journalMode !== 'delete' || snapInfo.revision !== info.revision) {
       throw new WorkbenchError('RECOVERY_REQUIRED', 'WAL 升级前冷备校验失败，已中止升级且原库未改。', 409)
     }
     const coldHash = createHash('sha256')
@@ -1273,10 +1567,12 @@ export async function upgradeToWal(raw: string, coldBackupPath: string): Promise
     if (modeAfter !== 'wal') {
       throw new WorkbenchError('RECOVERY_REQUIRED', '切换 SQLite WAL 日志模式失败。', 409)
     }
-    db.exec(`PRAGMA user_version=${walDataVersion}`)
+    if (targetVersion !== info.version) {
+      db.exec(`PRAGMA user_version=${targetVersion}`)
+    }
     verifyDatabase(db, databaseId, false, false)
     return {
-      dataDir: directory, databaseId, schemaVersion: walDataVersion, journalMode: 'wal',
+      dataDir: directory, databaseId, schemaVersion: targetVersion, journalMode: 'wal',
       coldBackupPath: targetCold, coldBackupSha256, resumedSplitState: false,
     }
   } finally {
@@ -1302,12 +1598,15 @@ export async function downgradeToDelete(raw: string): Promise<{
     assertDatabaseFiles(directory)
     db = new DatabaseSync(join(directory, databaseName), { enableForeignKeyConstraints: true })
     db.exec('PRAGMA busy_timeout=1500; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;')
-    // Schema whitelist check BEFORE verifyDatabase so unknown schema objects fail with explicit downgrade message
-    assertV3DowngradeSchemaCompatible(db)
+    const currentVer = integer(rowValue(db.prepare('PRAGMA user_version').get(), 'user_version'))
+    if (currentVer < v5DataVersion) {
+      // Schema whitelist check BEFORE verifyDatabase so unknown schema objects fail with explicit downgrade message
+      assertV3DowngradeSchemaCompatible(db)
+    }
     const info = verifyDatabase(db, databaseId, false, true)
     verifyIntegrity(db)
-    if (info.version === dataVersion && info.journalMode === 'delete') {
-      return { dataDir: directory, databaseId, schemaVersion: dataVersion, journalMode: 'delete', resumedSplitState: false }
+    if ((info.version === dataVersion || info.version === v5DataVersion) && info.journalMode === 'delete') {
+      return { dataDir: directory, databaseId, schemaVersion: info.version, journalMode: 'delete', resumedSplitState: false }
     }
     if (info.version === dataVersion && info.journalMode === 'wal') {
       throw new WorkbenchError('RECOVERY_REQUIRED', '数据库处于升级中断分裂态（v3 wal），请先完成 WAL 升级再降级。', 409)
@@ -1337,10 +1636,13 @@ export async function downgradeToDelete(raw: string): Promise<{
         if (!missing(cause)) throw cause
       }
     }
-    db.exec(`PRAGMA user_version=${dataVersion}`)
+    const targetVersion = info.version >= v5DataVersion ? v5DataVersion : dataVersion
+    if (targetVersion !== info.version) {
+      db.exec(`PRAGMA user_version=${targetVersion}`)
+    }
     verifyIntegrity(db)
     verifyDatabase(db, databaseId, false, false)
-    return { dataDir: directory, databaseId, schemaVersion: dataVersion, journalMode: 'delete', resumedSplitState }
+    return { dataDir: directory, databaseId, schemaVersion: targetVersion, journalMode: 'delete', resumedSplitState }
   } finally {
     try { db?.close() } finally { lock.close() }
   }

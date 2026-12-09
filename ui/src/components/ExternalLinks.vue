@@ -6,7 +6,7 @@ import { Alert } from '@/components/ui/alert'
 import { Input } from '@/components/ui/input'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '@/components/ui/table'
 import { computed, reactive, shallowRef, watch, onBeforeUnmount, useId } from 'vue'
-import { useIntervalFn } from '@vueuse/core'
+import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { useExternalRemotes } from '@/hooks/useExternalRemotes'
 import { Badge } from '@/components/ui/badge'
@@ -253,28 +253,39 @@ async function update(id: string) {
     action.value = undefined
   }
 }
-useIntervalFn(async () => {
-  if (!props.active || polling || !Object.keys(pendingJobs.value).length) return
-  polling = true
-  let changed = false
-  try {
-    for (const [id, job] of Object.entries(pendingJobs.value)) {
-      const result = await getJob(job)
-      if (!mounted || !props.active) break
-      if (terminalJob(result.status)) {
-        const next = { ...pendingJobs.value }
-        delete next[id]
-        pendingJobs.value = next
-        changed = true
-      }
+useRealtimeTopic(
+  () => {
+    if (!props.active) return null
+    const topics: string[] = []
+    if (sourceProjectId.value) topics.push(`project:${sourceProjectId.value}`)
+    for (const job of Object.values(pendingJobs.value)) {
+      if (/^[0-9a-f]{32}$/.test(job)) topics.push(`job:${job}`)
     }
-    if (changed) await refresh()
-  } catch (cause) {
-    if (mounted && props.active) readError.value = errorMessage(cause)
-  } finally {
-    polling = false
-  }
-}, 2500)
+    return topics.length ? topics : 'directory'
+  },
+  async () => {
+    if (!props.active || polling || !Object.keys(pendingJobs.value).length) return
+    polling = true
+    let changed = false
+    try {
+      for (const [id, job] of Object.entries(pendingJobs.value)) {
+        const result = await getJob(job)
+        if (!mounted || !props.active) break
+        if (terminalJob(result.status)) {
+          const next = { ...pendingJobs.value }
+          delete next[id]
+          pendingJobs.value = next
+          changed = true
+        }
+      }
+      if (changed) await refresh()
+    } catch (cause) {
+      if (mounted && props.active) readError.value = errorMessage(cause)
+    } finally {
+      polling = false
+    }
+  },
+)
 </script>
 <template>
   <Card class="block gap-0 py-0 shadow-none platform-section external-links">

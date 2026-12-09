@@ -25,6 +25,7 @@ const ids = useId()
 const main = ref<HTMLElement>()
 const questionField = ref<HTMLTextAreaElement>()
 const notice = shallowRef('')
+const crashedResultId = shallowRef('')
 const verifyingLink = shallowRef(false)
 const external = shallowRef('')
 const {
@@ -40,7 +41,8 @@ const roundStatus = computed(() => teamStatus[activeBasis.value?.status ?? ''] ?
 const currentPlan = computed(() => current.value?.basisKey === facts.value?.basisKey && current.value?.mode === mode.value
   ? current.value?.plan : undefined)
 const establishedOpenUi = computed(() =>
-  current.value?.mode === 'openui' && current.value.basisKey === facts.value?.basisKey && !!current.value.plan?.openui
+  current.value?.mode === 'openui' && current.value.basisKey === facts.value?.basisKey &&
+  !!current.value.plan?.openui && current.value.id !== crashedResultId.value
     ? current.value : undefined,
 )
 const navSections = computed<PilotSection[]>(() => {
@@ -112,6 +114,7 @@ watch([activeHistory, () => facts.value?.basisKey, historyLoading], async ([id, 
 
 function rendererFailure() {
   if (mode.value === 'vue') return
+  if (current.value?.id) crashedResultId.value = current.value.id
   mode.value = 'vue'
   notice.value = '生成视图渲染异常，已返回本轮固定视图。可以继续查看依据或重试。'
 }
@@ -226,7 +229,8 @@ function resetAllFacts() {
   selectMode('vue')
 }
 
-watch(() => facts.value?.basisKey, () => {
+watch(() => facts.value?.basisKey, (next, prev) => {
+  if (prev && next && next !== prev) notice.value = ''
   external.value = ''
   if (!facts.value?.projects.some(item => item.id === project.value)) project.value = ''
   const compareLen = facts.value?.comparisons.length ?? 0

@@ -16,7 +16,7 @@ import {
   submitOverviewReviewFact,
   submitOverviewReviewMemory,
   submitOverviewSignL1Draft,
-  type BotOverviewItem, type BotOverviewKind, type BotOverviewSection, type BotOverviewSnapshot, type BotOverviewTarget, type BotOverviewTriageOnlyItem, type BotProfile,
+  type BotOverviewItem, type BotOverviewKind, type BotOverviewSection, type BotOverviewSnapshot, type BotOverviewTarget, type BotOverviewTriageOnlyItem, type BotSearchHit, type Assistant,
 } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
 import BotIterationWorkspace from './BotIterationWorkspace.vue'
@@ -31,13 +31,16 @@ const props = defineProps<{
   pendingProposals?: BotOverviewSnapshot['pendingProposals']
   readOnly?: boolean
   totalAttention: number | null
-  bots: Array<{ id: string; name: string; title: string; profile: string }>
+  assistants: ReadonlyMap<string, Assistant>
+  bots: BotOverviewSnapshot['bots']
   projects: Array<{ id: string; name: string }>
   loading: boolean
   error: string
   stale: boolean
   lastReadAt: string
 }>()
+
+const overviewAvatars = computed(() => new Map(props.bots.map(bot => [bot.id, bot.avatar])))
 
 const filters = defineModel<OverviewFilters>('filters', { required: true })
 const triageOpen = defineModel<boolean>('triageOpen', { required: true })
@@ -93,6 +96,32 @@ const visibleTriageOnly = computed(() =>
 
 const firstLoadFailed = computed(() => Boolean(props.error) && !props.stale && props.totalAttention === null)
 
+function handleSearchHitNavigate(hit: BotSearchHit) {
+  if (hit.conversationId) {
+    emit('open', {
+      kind: 'conversation',
+      conversationId: hit.conversationId,
+      roundId: hit.roundId,
+      jobId: hit.roundId,
+      requestId: null,
+      state: 'completed',
+    }, 'bot-search-hit-' + hit.id, 'recent')
+    return
+  }
+  if (hit.deliveryId && hit.specId) {
+    emit('open', {
+      kind: 'engineering',
+      deliveryId: hit.deliveryId,
+      specId: hit.specId,
+      frozenId: null,
+      mandateId: null,
+      queueItemId: null,
+      requestId: null,
+      view: 'task',
+    }, 'bot-search-hit-' + hit.id, 'recent')
+  }
+}
+
 const proposalBusy = ref(false)
 const proposalNotice = ref('')
 const proposalError = ref('')
@@ -101,6 +130,7 @@ const inlineAnswerText = ref('')
 const inlineDraftGoal = ref('')
 const inlineDraftPaths = ref('')
 const inlineDraftRounds = ref(3)
+const inlineDraftVerifiers = ref<string[]>([])
 const restartBannerOpen = ref(false)
 const proposalsGroupOpen = ref(false)
 
@@ -118,8 +148,17 @@ function toggleInlineProposal(row: BotOverviewItem) {
   openProposalRowId.value = row.id
   inlineAnswerText.value = ''
   inlineDraftGoal.value = row.description || ''
-  inlineDraftPaths.value = ''
-  inlineDraftRounds.value = 3
+  inlineDraftPaths.value = row.inlineProposal?.suggestedAllowedPaths?.join(', ') ?? ''
+  inlineDraftRounds.value = row.inlineProposal?.recommendedBudget?.maxRounds ?? 3
+  inlineDraftVerifiers.value = (row.inlineProposal?.availableVerifiers ?? []).slice(0, 1).map(v => v.id)
+}
+
+function toggleInlineVerifier(verifierId: string) {
+  if (inlineDraftVerifiers.value.includes(verifierId)) {
+    inlineDraftVerifiers.value = inlineDraftVerifiers.value.filter(id => id !== verifierId)
+  } else {
+    inlineDraftVerifiers.value = [...inlineDraftVerifiers.value, verifierId]
+  }
 }
 
 async function submitInlineAnswer(row: BotOverviewItem) {
@@ -145,20 +184,41 @@ async function submitInlineAnswer(row: BotOverviewItem) {
 
 async function submitInlineDraftSign(row: BotOverviewItem) {
   if (!row.inlineProposal || row.inlineProposal.kind !== 'l1_draft') return
+  const availableVerifiers = row.inlineProposal.availableVerifiers ?? []
+  if (availableVerifiers.length === 0) {
+    proposalError.value = '该工程尚未配置受控验证项，禁止签发 Mandate；请先前往工程任务页配置验证器。'
+    return
+  }
+  if (inlineDraftVerifiers.value.length === 0) {
+    proposalError.value = '请至少勾选 1 项必跑受控验证项后再签发 Mandate。'
+    return
+  }
   proposalBusy.value = true
   proposalError.value = ''
   try {
     const paths = inlineDraftPaths.value.split(',').map(s => s.trim()).filter(Boolean)
+    const effectivePaths = paths.length ? paths : (row.inlineProposal.suggestedAllowedPaths ?? [])
     await submitOverviewSignL1Draft({
       draftId: row.inlineProposal.targetId,
       expectedRevision: row.inlineProposal.revision,
       ...(inlineDraftGoal.value.trim() ? { goalSummary: inlineDraftGoal.value.trim() } : {}),
-      ...(paths.length ? { suggestedAllowedPaths: paths } : {}),
-      recommendedBudget: { maxRounds: inlineDraftRounds.value, maxActiveDurationMinutes: 20 },
-      requireRealMandate: false,
+      ...(effectivePaths.length ? { suggestedAllowedPaths: effectivePaths } : {}),
+      recommendedBudget: {
+        maxRounds: inlineDraftRounds.value,
+        maxActiveDurationMinutes: row.inlineProposal.recommendedBudget?.maxActiveDurationMinutes ?? 20,
+      },
+      mandateIssue: {
+        ...(row.inlineProposal.deliveryId ? { deliveryId: row.inlineProposal.deliveryId } : {}),
+        writePaths: effectivePaths,
+        requiredVerifierIds: inlineDraftVerifiers.value,
+        budget: {
+          maxRounds: inlineDraftRounds.value,
+          maxActiveDurationMs: (row.inlineProposal.recommendedBudget?.maxActiveDurationMinutes ?? 20) * 60 * 1000,
+        },
+      },
     })
     openProposalRowId.value = null
-    proposalNotice.value = '已原地微调并签发该草稿。'
+    proposalNotice.value = '已通过必跑受控验证与门禁核验，原地签发不可变 Mandate。'
     emit('refresh')
   } catch (err) {
     proposalError.value = errorMessage(err)
@@ -230,11 +290,6 @@ function setFilter(key: keyof OverviewFilters, value: unknown) {
   }
 }
 
-function asProfile(value: string | null): BotProfile | undefined {
-  if (value === 'custom' || value === 'spec' || value === 'frontend' || value === 'backend') return value
-  return undefined
-}
-
 function formatTime(iso: string) {
   if (!iso) return ''
   return dateLabel(iso)
@@ -253,6 +308,7 @@ function focusPosition(section?: BotOverviewSection, trigger?: string, position?
   const row = !section || heading?.parentElement?.contains(original) ? original : null
   const target = row || (trigger?.startsWith('bot-overview-triage-') && document.getElementById('bot-overview-triage-toggle'))
     || heading || document.getElementById('bot-overview-title')
+  if (row?.id === 'bot-overview-restart-watchers') restartBannerOpen.value = true
   target?.scrollIntoView({ block: 'nearest' })
   target?.focus({ preventScroll: true })
 }
@@ -357,7 +413,7 @@ defineExpose({ readScroll, focusPosition })
         <!-- FR-02.4 & FR-07.1: Unified cold-restart paused watchers summary banner (counts as 1 in attentionCount) -->
         <Collapsible v-if="restartPausedWatchers && restartPausedWatchers.count > 0" v-model:open="restartBannerOpen" class="bot-overview-triage-shelf">
           <CollapsibleTrigger as-child>
-            <Button type="button" variant="ghost" class="bot-overview-triage-toggle">
+            <Button id="bot-overview-restart-watchers" type="button" variant="ghost" class="bot-overview-triage-toggle">
               <Clock3 aria-hidden="true" />
               <span>重启待恢复盯盘</span>
               <span class="muted text-xs">{{ restartPausedWatchers.count }} 项待确认</span>
@@ -462,7 +518,7 @@ defineExpose({ readScroll, focusPosition })
                   :aria-label="row.actionLabel + ' · ' + row.title" class="bot-overview-row-content"
                   @click.exact.prevent="emit('open', row.target, 'bot-overview-row-' + row.id, section.id)">
                   <header class="bot-overview-card-header">
-                    <BotAvatar :profile="asProfile(row.botProfile)" :size="28" />
+                    <BotAvatar :avatar="row.botId ? assistants.get(row.botId)?.settings.avatar ?? overviewAvatars.get(row.botId) : undefined" :identity="row.botId ?? undefined" :size="28" />
                     <div class="min-w-0">
                       <strong>{{ row.botName }}</strong>
                       <span class="muted">{{ kindLabels[row.kind] }}</span>
@@ -495,12 +551,47 @@ defineExpose({ readScroll, focusPosition })
                     <Input v-model="inlineAnswerText" class="flex-1" placeholder="输入答复内容（仅普通单聊只读轮支持原地答复）" />
                     <Button type="button" size="sm" :disabled="proposalBusy || !inlineAnswerText.trim()" @click="submitInlineAnswer(row)">原地提交答复</Button>
                   </div>
-                  <div v-else-if="openProposalRowId === row.id && row.inlineProposal.kind === 'l1_draft'" class="mt-2 space-y-2">
+                  <div v-else-if="openProposalRowId === row.id && row.inlineProposal.kind === 'l1_draft'" class="mt-2 space-y-2.5">
+                    <div class="grid gap-2 sm:grid-cols-2">
+                      <div class="rounded border border-border/60 bg-muted/40 p-2">
+                        <div class="font-medium">已采用 Spec 条款</div>
+                        <p class="mt-1 whitespace-pre-wrap text-muted-foreground">{{ row.inlineProposal.adoptedSpecClauses?.join('\n') || '（沿用当前 Spec 权威条款）' }}</p>
+                      </div>
+                      <div class="rounded border border-border/60 bg-muted/40 p-2">
+                        <div class="font-medium">不可信外部摘录（仅作信息）</div>
+                        <p class="mt-1 whitespace-pre-wrap text-muted-foreground">{{ row.inlineProposal.untrustedExternalExcerpts?.join('\n') || '（无外部摘录）' }}</p>
+                      </div>
+                    </div>
+                    <div v-if="row.inlineProposal.teamContext" class="rounded border border-border/60 bg-muted/30 px-2.5 py-1.5">
+                      <span class="font-medium">Wave 2 团队绑定状态：</span>
+                      <span v-if="row.inlineProposal.teamContext.online">在线已绑定（binding: {{ row.inlineProposal.teamContext.bindingId }}）</span>
+                      <span v-else class="text-amber-700 dark:text-amber-300">未持有在线 bindingId，请返回原工程任务核对团队绑定</span>
+                    </div>
                     <Input v-model="inlineDraftGoal" placeholder="微调目标摘要" />
                     <div class="flex flex-wrap gap-2">
-                      <Input v-model="inlineDraftPaths" class="flex-1" placeholder="写入白名单路径（逗号分隔，留空沿用建议）" />
+                      <Input v-model="inlineDraftPaths" class="flex-1" placeholder="写入白名单路径（逗号分隔，必填非空）" />
                       <Input v-model.number="inlineDraftRounds" type="number" min="1" max="24" class="w-24" aria-label="最大轮次" />
-                      <Button type="button" size="sm" :disabled="proposalBusy" @click="submitInlineDraftSign(row)">显式签发 Mandate</Button>
+                    </div>
+                    <div class="rounded border border-border/60 p-2">
+                      <div class="font-medium">必跑受控验证项（须显式勾选至少 1 项）</div>
+                      <template v-if="(row.inlineProposal.availableVerifiers ?? []).length > 0">
+                        <div class="mt-1.5 flex flex-wrap gap-3">
+                          <label v-for="v in row.inlineProposal.availableVerifiers" :key="v.id" class="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input type="checkbox" :checked="inlineDraftVerifiers.includes(v.id)" @change="toggleInlineVerifier(v.id)" />
+                            <span>{{ v.name }}</span>
+                            <span class="muted">({{ v.id }})</span>
+                          </label>
+                        </div>
+                      </template>
+                      <div v-else class="mt-1 flex flex-wrap items-center justify-between gap-2 text-amber-700 dark:text-amber-300">
+                        <span>该工程尚未配置可用受控验证项，已禁止原地签发。</span>
+                        <Button type="button" size="sm" variant="outline" @click="emit('open', row.target, 'bot-overview-verifier-guide-' + row.id, section.id)">前往配置验证器</Button>
+                      </div>
+                    </div>
+                    <div class="flex flex-wrap justify-end gap-2">
+                      <Button type="button" size="sm" :disabled="proposalBusy || (row.inlineProposal.availableVerifiers ?? []).length === 0 || inlineDraftVerifiers.length === 0" @click="submitInlineDraftSign(row)">
+                        显式签发 Mandate
+                      </Button>
                     </div>
                   </div>
                 </div>
@@ -521,7 +612,7 @@ defineExpose({ readScroll, focusPosition })
           </section>
         </div>
 
-        <BotIterationWorkspace :projects="projects" :read-only="Boolean(readOnly)" @refresh-overview="emit('refresh')" />
+        <BotIterationWorkspace :projects="projects" :bots="bots" :read-only="Boolean(readOnly)" @refresh-overview="emit('refresh')" @navigate-search-hit="handleSearchHitNavigate" />
 
         <p v-if="!items.length && !triageOnly.length" class="bot-overview-footnote muted">
           <ListTodo :size="14" aria-hidden="true" />

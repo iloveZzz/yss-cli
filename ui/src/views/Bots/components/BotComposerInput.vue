@@ -1,0 +1,223 @@
+<script setup lang="ts">
+import { computed, nextTick, shallowRef, useId, watch } from 'vue'
+import { Bot, Puzzle, X } from '@lucide/vue'
+import { InputGroupTextarea } from '@/components/ui/input-group'
+import { assistantLabel, type Assistant, type BotComposerReference, type BotSkill } from '@/services/workbench-bots'
+import BotAvatar from './BotAvatar.vue'
+
+const props = defineProps<{
+  text: string
+  references: BotComposerReference[]
+  assistants: Assistant[]
+  skills: BotSkill[]
+  channel: boolean
+  disabled: boolean
+  skillsLoading: boolean
+  skillsError: string
+  placeholder: string
+}>()
+const emit = defineEmits<{
+  text: [string]
+  references: [text: string, references: BotComposerReference[]]
+  recipient: [text: string, id: string]
+  skillsOpen: []
+  send: []
+}>()
+
+type Trigger = { character: '@' | '$'; start: number; end: number; query: string }
+type Candidate = {
+  reference: BotComposerReference
+  description: string
+  source: string
+  assistant?: Assistant
+  displayName?: string
+}
+
+const popupId = useId()
+const trigger = shallowRef<Trigger | null>(null)
+const index = shallowRef(0)
+const textarea = shallowRef<HTMLTextAreaElement>()
+const limit = 20
+const label = computed(() => trigger.value?.character === '$' ? '技能' : '助手')
+const candidates = computed<Candidate[]>(() => {
+  if (!trigger.value || props.disabled) return []
+  const selected = new Set(props.references.map(item => item.kind + ':' + item.id))
+  const query = trigger.value.query.trim().toLocaleLowerCase()
+  const rows: Candidate[] = trigger.value.character === '$'
+    ? props.skills.map(skill => ({
+        reference: { kind: 'skill', id: skill.id, name: skill.name.slice(0, 240), fingerprint: skill.fingerprint },
+        description: skill.description,
+        source: (skill.source === 'user' ? '全局' : skill.source) + (skill.manualOnly ? ' · 手动调用' : ''),
+      }))
+    : props.assistants.map(assistant => ({
+        reference: { kind: 'assistant', id: assistant.id, name: assistant.settings.name },
+        assistant,
+        displayName: assistantLabel(assistant, props.assistants),
+        description: (assistant.settings.instruction || assistant.settings.title).slice(0, 240),
+        source: props.channel ? '频道成员' : '助手',
+      }))
+  return rows.filter(({ reference, displayName, description, source }) => (
+    !selected.has(reference.kind + ':' + reference.id) &&
+    [displayName ?? reference.name, description, source].some(text => text.toLocaleLowerCase().includes(query))
+  ))
+})
+const optionId = (i: number) => `${popupId}-${i}`
+const status = computed(() => {
+  if (props.references.length >= limit && !(props.channel && trigger.value?.character === '@')) return '本轮最多可添加 20 个引用。'
+  if (trigger.value?.character === '$') {
+    if (props.skillsLoading) return '正在核对本轮可用技能…'
+    if (props.skillsError) return '技能列表读取失败。'
+  }
+  return candidates.value.length ? '' : `没有匹配的${label.value}`
+})
+
+watch(candidates, rows => { if (index.value >= rows.length) index.value = 0 })
+watch(() => props.disabled, disabled => { if (disabled) trigger.value = null })
+
+function updateTrigger(event: Event) {
+  const field = event.target
+  if (!(field instanceof HTMLTextAreaElement) || (event as InputEvent).isComposing) return
+  textarea.value = field
+  const end = field.selectionStart
+  if (end !== field.selectionEnd) {
+    trigger.value = null
+    return
+  }
+  const match = /(?:^|[\s\p{Script=Han}，。！？；：、（【])([@$])([^@$\r\n]{0,64})$/u.exec(field.value.slice(0, end))
+  const character = match?.[1]
+  const query = match?.[2] ?? ''
+  const next: Trigger | null = character === '@' || (character === '$' && !/^\d/u.test(query))
+    ? { character, start: end - query.length - 1, end, query }
+    : null
+  if (next?.character === '$' && (trigger.value?.character !== '$' || trigger.value.start !== next.start)) emit('skillsOpen')
+  trigger.value = next
+  index.value = 0
+}
+
+function pick(candidate: Candidate) {
+  const field = textarea.value
+  const context = trigger.value
+  if (!field || !context || status.value) return
+  const text = field.value.slice(0, context.start) + field.value.slice(context.end)
+  const ref = candidate.reference
+  if (props.channel && ref.kind === 'assistant') emit('recipient', text, ref.id)
+  else emit('references', text, [...props.references, ref])
+  trigger.value = null
+  void nextTick(() => {
+    field.focus()
+    field.setSelectionRange(context.start, context.start)
+  })
+}
+
+function keydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (trigger.value && event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    trigger.value = null
+    return
+  }
+  if (trigger.value?.character === '$' && props.skillsLoading && event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault()
+    return
+  }
+  if (trigger.value && !status.value) {
+    const count = candidates.value.length
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      index.value = (index.value + (event.key === 'ArrowDown' ? 1 : count - 1)) % count
+      void nextTick(() => document.getElementById(optionId(index.value))?.scrollIntoView({ block: 'nearest' }))
+      return
+    }
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      const candidate = candidates.value[index.value]
+      if (candidate) pick(candidate)
+      return
+    }
+  }
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault()
+    trigger.value = null
+    emit('send')
+  }
+}
+
+function keyup(event: KeyboardEvent) {
+  if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) updateTrigger(event)
+}
+</script>
+
+<template>
+  <div class="bot-composer-input">
+    <div v-if="trigger && !disabled" class="bot-picker">
+      <header class="bot-picker-header">
+        <span>{{ label }}</span>
+        <span v-if="!status">{{ candidates.length }}</span>
+      </header>
+      <p v-if="status" class="bot-picker-status" role="status">{{ status }}</p>
+      <ul v-else :id="popupId" role="listbox" :aria-label="'选择' + label" class="bot-picker-list">
+        <li v-for="(candidate, i) in candidates" :id="optionId(i)" :key="candidate.reference.id" role="option"
+          :aria-selected="i === index" class="bot-picker-option" @mousedown.prevent @click="pick(candidate)">
+          <BotAvatar v-if="candidate.assistant" :avatar="candidate.assistant.settings.avatar" :identity="candidate.reference.id" :size="20" />
+          <Puzzle v-else :size="17" aria-hidden="true" />
+          <span class="bot-picker-details">
+            <strong>{{ candidate.displayName ?? candidate.reference.name }}</strong>
+            <span v-if="candidate.description" class="bot-picker-description">{{ candidate.description }}</span>
+          </span>
+          <span class="bot-picker-source">{{ candidate.source }}</span>
+        </li>
+      </ul>
+    </div>
+    <div v-if="references.length" class="bot-composer-chips" aria-label="本轮引用">
+      <span v-for="reference in references" :key="reference.kind + ':' + reference.id" class="bot-composer-chip">
+        <component :is="reference.kind === 'skill' ? Puzzle : Bot" :size="14" aria-hidden="true" />
+        <span>{{ reference.kind === 'skill' ? '$' : '@' }}{{ reference.name }}</span>
+        <button type="button" :disabled="disabled" :aria-label="'移除 ' + reference.name"
+          @click="emit('references', text, references.filter(item => item !== reference)); textarea?.focus()">
+          <X :size="14" aria-hidden="true" />
+        </button>
+      </span>
+    </div>
+    <InputGroupTextarea id="bot-draft" :model-value="text" aria-label="本轮任务" rows="2" maxlength="32000"
+      :disabled="disabled" :placeholder="placeholder" aria-autocomplete="list"
+      :aria-controls="trigger && !status ? popupId : undefined"
+      :aria-activedescendant="trigger && !status ? optionId(index) : undefined"
+      @update:model-value="emit('text', String($event))" @input="updateTrigger" @compositionend="updateTrigger"
+      @click="updateTrigger" @blur="trigger = null" @keydown="keydown" @keyup="keyup" />
+  </div>
+</template>
+
+<style scoped>
+.bot-composer-input { position: relative; min-width: 0; width: 100%; }
+.bot-picker {
+  position: absolute;
+  z-index: 10;
+  inset-inline: 0;
+  bottom: calc(100% + 6px);
+  border: 1px solid var(--pi-panel-edge);
+  border-radius: 12px;
+  background: var(--pi-panel);
+  box-shadow: var(--pi-panel-shadow);
+}
+.bot-picker-header { display: flex; justify-content: space-between; padding: 8px 12px 4px; font-size: 12px; color: var(--muted-foreground); }
+.bot-picker-status { margin: 0; padding: 7px 12px 11px; color: var(--muted-foreground); font-size: 13px; }
+.bot-picker-list { margin: 0; padding: 4px; max-height: min(15rem, 38vh); overflow: auto; list-style: none; }
+.bot-picker-option { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 7px; cursor: pointer; }
+.bot-picker-option[aria-selected="true"], .bot-picker-option:hover { background: var(--accent); color: var(--accent-foreground); }
+.bot-picker-option > svg { flex: none; color: var(--muted-foreground); }
+.bot-picker-details { display: flex; align-items: baseline; gap: 8px; flex: 1; min-width: 0; font-size: 13px; }
+.bot-picker-details strong, .bot-picker-description, .bot-picker-source {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-picker-details strong { flex: 0 0 auto; max-width: 100%; }
+.bot-picker-description, .bot-picker-source { color: var(--muted-foreground); font-size: 12px; }
+.bot-picker-source { max-width: 25%; }
+.bot-composer-chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 7px 12px 0; }
+.bot-composer-chip { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; padding: 3px 5px 3px 7px; border-radius: 6px; background: var(--muted); font-size: 12px; }
+.bot-composer-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-composer-chip button { padding: 2px; border-radius: 4px; color: var(--muted-foreground); }
+.bot-composer-chip button:hover { background: var(--accent); color: var(--accent-foreground); }
+</style>

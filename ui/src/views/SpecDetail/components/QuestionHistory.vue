@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { QuestionHistoryEntry } from '@/services/workbench'
+import { dateLabel, type QuestionHistoryEntry } from '@/services/workbench'
 import { responseText } from '@/services/workbench-content'
 
 withDefaults(defineProps<{ entries: QuestionHistoryEntry[]; title?: string; showQuestionId?: boolean }>(), {
@@ -13,7 +13,10 @@ withDefaults(defineProps<{ entries: QuestionHistoryEntry[]; title?: string; show
       <p class="history-meta">
         <template v-if="showQuestionId">{{ entry.response.questionId || '问题 ID 未知' }} · </template>
         {{ entry.response.kind === 'defer' ? '延期记录' : '答复记录' }} ·
-        {{ entry.response.id || 'ID 未知' }} · {{ entry.reason }}
+        {{ entry.response.id || 'ID 未知' }}
+        <template v-if="entry.response.actor"> · {{ entry.response.actor }}</template>
+        <template v-if="entry.response.createdAt"> · {{ dateLabel(entry.response.createdAt) }}</template>
+        · {{ entry.reason }}
       </p>
       <p class="history-meta">原问题摘要 · {{ entry.response.questionDigest || '未知' }}</p>
       <p class="preserve-lines">{{ responseText(entry.response) }}</p>

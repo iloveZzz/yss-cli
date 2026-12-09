@@ -1,0 +1,224 @@
+<script setup lang="ts">
+import { computed, nextTick, shallowRef, useTemplateRef } from 'vue'
+import { ArrowUpRight, Bell, BellOff, Building2, CircleAlert, MessageSquare, Radio, RotateCcw } from '@lucide/vue'
+import type { RouteLocationRaw } from 'vue-router'
+import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
+import { Button } from '@/components/ui/button'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { dateLabel, errorMessage } from '@/services/workbench'
+import { markBotWatcherRead, type BotOverviewItem } from '@/services/workbench-bots'
+import { overviewDestination } from '../overview-navigation'
+
+const { items, total, loading, error, stale, readOnly, navigate, refresh, refreshAfterChange } = defineProps<{
+  items: readonly BotOverviewItem[]
+  total: number | null
+  loading: boolean
+  error: string
+  stale: boolean
+  readOnly: boolean
+  navigate: (to: RouteLocationRaw) => Promise<boolean>
+  refresh: () => Promise<void>
+  refreshAfterChange: () => Promise<void>
+}>()
+
+const open = shallowRef(false)
+const markingId = shallowRef('')
+const navigatingId = shallowRef('')
+const actionError = shallowRef('')
+const trigger = useTemplateRef<InstanceType<typeof Button>>('trigger')
+const heading = useTemplateRef<HTMLSpanElement>('heading')
+const list = useTemplateRef<HTMLDivElement>('list')
+const filter = shallowRef('all')
+let restoreTrigger = true
+
+function watcherId(row: BotOverviewItem) {
+  return row.stateCode === 'watcher_alerted' && row.id.startsWith('watcher:') ? row.id.slice('watcher:'.length) : ''
+}
+
+const groups = computed(() => {
+  const conversation: BotOverviewItem[] = []
+  const engineering: BotOverviewItem[] = []
+  const subscription: BotOverviewItem[] = []
+  for (const item of items) {
+    if (item.stateCode === 'watcher_alerted' || item.stateCode === 'watchers_restart_paused') subscription.push(item)
+    else if (item.kind === 'engineering') engineering.push(item)
+    else conversation.push(item)
+  }
+  return [
+    { id: 'conversation', label: '会话', title: '会话与频道', icon: MessageSquare, rows: conversation },
+    { id: 'engineering', label: '工程', title: '工程事项', icon: Building2, rows: engineering },
+    { id: 'subscription', label: '订阅', title: '盯盘与会话跟进', icon: Radio, rows: subscription },
+  ]
+})
+const visibleGroups = computed(() => groups.value.filter(group => group.rows.length && (filter.value === 'all' || group.id === filter.value)))
+const visibleRows = computed(() => visibleGroups.value.flatMap(group => group.rows))
+
+function selectFilter(value: unknown) {
+  if (value !== 'all' && !groups.value.some(group => group.id === value)) return
+  filter.value = String(value)
+  if (list.value) list.value.scrollTop = 0
+}
+
+function changeOpen(value: boolean) {
+  open.value = value
+  if (value) {
+    restoreTrigger = true
+    filter.value = 'all'
+    actionError.value = ''
+    void refresh()
+  }
+}
+
+function focusHeading(event: Event) {
+  event.preventDefault()
+  heading.value?.focus()
+}
+
+function focusTrigger(event: Event) {
+  event.preventDefault()
+  if (restoreTrigger && !navigatingId.value) {
+    void nextTick(() => trigger.value?.$el?.focus({ preventScroll: true }))
+  }
+}
+
+function destination(row: BotOverviewItem): RouteLocationRaw {
+  if (row.stateCode === 'watchers_restart_paused') {
+    return { name: 'workbench-bots', query: { section: 'restart-watchers' } }
+  }
+  const id = watcherId(row)
+  if (id && row.target.kind === 'engineering' && (!row.target.deliveryId || row.target.deliveryId === id)) {
+    return { name: 'workbench-bots', query: { watcher: id } }
+  }
+  return overviewDestination(row.target)
+}
+
+function sourceLabel(row: BotOverviewItem) {
+  if (row.stateCode === 'watchers_restart_paused') return '查看待恢复项'
+  if (watcherId(row)) return row.target.kind === 'conversation' ? '查看原会话' : '查看盯盘来源'
+  return row.actionLabel
+}
+
+async function openSource(row: BotOverviewItem) {
+  if (navigatingId.value || markingId.value) return
+  navigatingId.value = row.id
+  actionError.value = ''
+  try {
+    if (await navigate(destination(row))) {
+      restoreTrigger = false
+      open.value = false
+    } else actionError.value = '暂时无法打开来源，请先核对当前会话的草稿。'
+  } catch (cause) {
+    actionError.value = errorMessage(cause)
+  } finally {
+    navigatingId.value = ''
+  }
+}
+
+async function markRead(id: string) {
+  if (!id || readOnly || markingId.value || navigatingId.value) return
+  const previousFocus = document.activeElement
+  const index = visibleRows.value.findIndex(row => watcherId(row) === id)
+  markingId.value = id
+  actionError.value = ''
+  try {
+    await markBotWatcherRead(id)
+  } catch (cause) {
+    actionError.value = errorMessage(cause)
+  } finally {
+    await refreshAfterChange()
+    markingId.value = ''
+  }
+  await nextTick()
+  if (!open.value || !(previousFocus instanceof HTMLButtonElement) || previousFocus.dataset.reminderRead !== id) return
+  if (document.activeElement !== previousFocus && document.activeElement !== document.body) return
+  if (visibleRows.value.some(row => watcherId(row) === id)) {
+    previousFocus.focus()
+    return
+  }
+  const nextRow = visibleRows.value[Math.min(index, visibleRows.value.length - 1)]
+  const nextButton = nextRow && document.getElementById('bot-reminder-source-' + nextRow.id)
+  const activeFilter = document.getElementById('bot-reminder-filter-' + filter.value)
+  const focusTarget = nextButton || activeFilter || heading.value
+  focusTarget?.focus()
+}
+</script>
+
+<template>
+  <Sheet :open="open" @update:open="changeOpen">
+    <SheetTrigger as-child>
+      <Button ref="trigger" type="button" size="icon" variant="ghost" class="bot-reminder-trigger"
+        :aria-label="total === null ? '系统提醒，数量待核对' : `系统提醒，${total} 项`" title="系统提醒">
+        <Bell :size="17" aria-hidden="true" />
+        <small v-if="total !== 0" class="bot-reminder-count" :data-unknown="total === null" aria-hidden="true">{{ total === null ? '?' : total > 99 ? '99+' : total }}</small>
+      </Button>
+    </SheetTrigger>
+    <SheetContent class="bot-reminders-sheet" @open-auto-focus="focusHeading" @close-auto-focus="focusTrigger">
+      <SheetHeader class="bot-reminders-heading">
+        <span class="bot-reminders-heading-icon"><Bell :size="20" aria-hidden="true" /></span>
+        <div>
+          <SheetTitle><span ref="heading" tabindex="-1">系统提醒</span></SheetTitle>
+          <SheetDescription aria-live="polite">
+            {{ total === null ? '提醒数量待核对' : `当前 ${total} 项` }}<template v-if="stale"> · 待更新</template>
+          </SheetDescription>
+        </div>
+      </SheetHeader>
+      <ToggleGroup v-if="items.length" type="single" :model-value="filter" aria-label="按提醒类别筛选"
+        class="bot-reminders-filters" size="sm" @update:model-value="selectFilter">
+        <ToggleGroupItem id="bot-reminder-filter-all" value="all">
+          全部<span aria-hidden="true">{{ items.length }}</span>
+        </ToggleGroupItem>
+        <ToggleGroupItem v-for="group in groups" :id="'bot-reminder-filter-' + group.id" :key="group.id" :value="group.id">
+          {{ group.label }}<span aria-hidden="true">{{ group.rows.length }}</span>
+        </ToggleGroupItem>
+      </ToggleGroup>
+
+      <div ref="list" class="bot-reminders-scroll" role="region" aria-label="当前提醒" :aria-busy="loading">
+        <LoadingSkeleton v-if="loading && total === null && !error" variant="text" :rows="3" label="正在读取系统提醒" />
+        <div v-if="error" class="bot-reminders-feedback" role="status">
+          <CircleAlert :size="15" aria-hidden="true" />
+          <p>{{ error }}</p>
+          <Button type="button" variant="outline" size="sm" :disabled="loading" @click="refresh()">
+            <RotateCcw aria-hidden="true" />重新读取
+          </Button>
+        </div>
+        <div v-if="actionError" class="bot-reminders-feedback text-destructive" role="alert">
+          <CircleAlert :size="15" aria-hidden="true" /><p>{{ actionError }}</p>
+        </div>
+        <div v-if="total === 0 || (filter !== 'all' && !visibleGroups.length)" class="bot-reminders-empty" role="status">
+          <span><BellOff :size="19" aria-hidden="true" /></span>
+          <p>{{ total === 0 ? '当前没有提醒' : '该分类暂无提醒' }}</p>
+        </div>
+
+        <section v-for="group in visibleGroups" :key="group.id" class="bot-reminders-section" :aria-label="group.title">
+          <h3>
+            <component :is="group.icon" :size="15" aria-hidden="true" />{{ group.title }}
+          </h3>
+          <TransitionGroup name="bot-reminder-row" tag="ul" class="bot-reminders-list" role="list">
+            <li v-for="row in group.rows" :key="row.id" class="bot-reminders-row">
+              <div class="bot-reminders-row-heading">
+                <h4>{{ row.title }}</h4>
+                <span class="bot-overview-status" :data-tone="row.tone">{{ row.stateLabel }}</span>
+              </div>
+              <p v-if="row.description" class="bot-reminders-row-description">{{ row.description }}</p>
+              <div class="bot-reminders-row-meta">
+                <span>{{ row.ownerName || row.botName }}</span><span v-if="row.projectName">{{ row.projectName }}</span>
+                <time v-if="row.updatedAt" :datetime="row.updatedAt">{{ dateLabel(row.updatedAt) }}</time>
+              </div>
+              <div class="bot-reminders-row-actions">
+                <Button :id="'bot-reminder-source-' + row.id" type="button" size="sm" variant="ghost"
+                  class="bot-reminders-source" :disabled="Boolean(navigatingId || markingId)" @click="openSource(row)">
+                  {{ navigatingId === row.id ? '正在打开…' : sourceLabel(row) }}<ArrowUpRight :size="14" aria-hidden="true" />
+                </Button>
+                <Button v-if="watcherId(row) && !readOnly" type="button" size="sm" variant="ghost"
+                  :data-reminder-read="watcherId(row)" :disabled="Boolean(navigatingId || markingId)" @click="markRead(watcherId(row))">
+                  {{ markingId === watcherId(row) ? '正在标记…' : '标记已阅' }}
+                </Button>
+              </div>
+            </li>
+          </TransitionGroup>
+        </section>
+      </div>
+    </SheetContent>
+  </Sheet>
+</template>

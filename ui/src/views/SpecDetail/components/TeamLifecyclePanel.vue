@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { ApiError, dateLabel, dshWorkbenchView, errorMessage } from '@/services/workbench'
@@ -48,7 +49,6 @@ const expandedArtifacts = ref<Record<string, { loading: boolean; text?: string; 
 const lastRequest = new Map<string, string>()
 let checkedGoalBasis: ReturnType<typeof basis> | undefined
 let lookup: AbortController | undefined
-let timer: number | undefined
 let focusedItem = ''
 
 const round = computed(() => detail.value?.round)
@@ -217,9 +217,17 @@ async function refresh(interactive = false) {
 
 onMounted(() => {
   void refresh()
-  timer = window.setInterval(() => { if (configured.value && !document.hidden) void refresh() }, 5000)
 })
-onUnmounted(() => { lookup?.abort(); window.clearInterval(timer) })
+useRealtimeTopic(
+  () => {
+    if (!configured.value) return null
+    const topics = ['team']
+    if (props.localId) topics.push(`spec:${props.localId}`)
+    return topics
+  },
+  () => { if (!document.hidden) void refresh() },
+)
+onUnmounted(() => { lookup?.abort() })
 watch(requestedRound, value => {
   if (historical.value === value) return
   historical.value = value

@@ -5,15 +5,17 @@ import { ApiError, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { cancelJob, getJob, terminalJob } from '@/services/workbench-platform'
 import {
   botCatalogCommand, botConversationCommand, checkBotReceipt, getBotCatalog, getBotConversation, sendBotTurn,
-  type BotCatalog, type BotConversationView, type BotDraft, type BotOverviewSnapshot, type BotReference, type BotRound
+  type BotAvatarChoice, type BotCatalog, type BotComposerReference, type BotConversationView, type BotDraft, type BotOverviewSnapshot,
+  type BotReference, type BotRound
 } from '@/services/workbench-bots'
+import { useBotDraftStore } from '@/stores/bot-draft'
 
-interface Editor extends Pick<BotDraft, 'reference' | 'expectedDelivery'> {
+interface Editor extends Pick<BotDraft, 'reference' | 'expectedDelivery' | 'composerReferences'> {
   version: number; text: string; assistantId: string | null; needsRecipient: boolean; selectRecipient: boolean
   reviewDraft: boolean
   changes: number; saved: number; saving?: Promise<boolean>
 }
-type CachedDraft = Pick<Editor, 'version' | 'text' | 'assistantId' | 'reference' | 'expectedDelivery'>
+type CachedDraft = Pick<Editor, 'version' | 'text' | 'assistantId' | 'reference' | 'expectedDelivery' | 'composerReferences'>
   & { selectRecipient?: boolean; reviewDraft?: boolean }
 interface Receipt {
   requestId: string; grantId?: string | null; assistantId?: string
@@ -45,11 +47,13 @@ function definitiveRejection(error: unknown) {
 export function useBots() {
   const route = useRoute()
   const router = useRouter()
+  const draftStore = useBotDraftStore()
   const catalog = shallowRef<BotCatalog>()
   const selected = computed(() => typeof route.query.conversation === 'string' ? route.query.conversation : '')
   const view = shallowRef<BotConversationView>()
   const errors = reactive<Record<string, string>>({})
   const catalogError = shallowRef('')
+  const avatarError = shallowRef('')
   const editors = reactive<Record<string, Editor>>({})
   const lastSeen = reactive(readLocal<Record<string, string>>('yss.bot.lastSeen') ?? {})
   const receiptPrefix = dshWorkbenchView.value ? 'yss.bot.dsh.receipt.' : 'yss.bot.receipt.'
@@ -60,6 +64,7 @@ export function useBots() {
   const profileOwner = computed(() => catalog.value?.catalog.assistants.find(item => item.id === view.value?.conversation.ownerId))
   const channelOwner = computed(() => catalog.value?.catalog.channels.find(item => item.id === view.value?.conversation.ownerId))
   const editor = computed(() => editors[selected.value])
+  const hasTask = computed(() => !!editor.value?.text.trim() || !!editor.value?.composerReferences?.some(ref => ref.kind === 'skill'))
   const active = computed(() => view.value?.rounds.find(job => !terminalJob(job.status)))
   const recipient = computed(() => {
     if (!channelOwner.value) return profileOwner.value?.archived ? undefined : profileOwner.value
@@ -74,6 +79,7 @@ export function useBots() {
   const runtime = computed(() => view.value?.conversation.runtime ?? recipient.value?.settings.runtime)
   const operation = shallowRef(false)
   let catalogRequest = 0
+  let conversationRead = 0
 
   const localDraftKey = (id: string) => 'yss.bot.draft.' + id
   const receiptKey = (id: string) => receiptPrefix + id
@@ -88,6 +94,7 @@ export function useBots() {
     writeLocal(localDraftKey(id), {
       version: draft.version, text: draft.text, assistantId: draft.assistantId,
       reference: draft.reference, expectedDelivery: draft.expectedDelivery,
+      composerReferences: draft.composerReferences,
       selectRecipient: draft.selectRecipient, reviewDraft: draft.reviewDraft,
     } satisfies CachedDraft)
   }
@@ -107,9 +114,10 @@ export function useBots() {
     const call = ++catalogRequest
     try {
       const data = await getBotCatalog()
-      if (call !== catalogRequest) return
+      if (call !== catalogRequest || data.catalog.version < (catalog.value?.catalog.version ?? 0)) return
       catalog.value = data
       catalogError.value = ''
+      return data
     } catch (cause) {
       if (call === catalogRequest) catalogError.value = errorMessage(cause)
     }
@@ -134,28 +142,43 @@ export function useBots() {
     if (!record) {
       const restore = cached && (cached.text !== draft.text || cached.assistantId !== draft.assistantId || cached.selectRecipient
         || JSON.stringify(cached.reference ?? null) !== JSON.stringify(draft.reference ?? null)
-        || JSON.stringify(cached.expectedDelivery ?? []) !== JSON.stringify(draft.expectedDelivery ?? [])) ? cached : undefined
+        || JSON.stringify(cached.expectedDelivery ?? []) !== JSON.stringify(draft.expectedDelivery ?? [])
+        || JSON.stringify(cached.composerReferences ?? []) !== JSON.stringify(draft.composerReferences ?? [])) ? cached : undefined
       const reviewDraft = !!restore && (restore.reviewDraft === true || restore.version !== draft.version)
       editors[id] = { version: draft.version, text: restore?.text ?? draft.text,
         assistantId: restore ? restore.assistantId : draft.assistantId, needsRecipient: draft.needsRecipient,
         reference: restore ? restore.reference ?? null : draft.reference, expectedDelivery: restore ? restore.expectedDelivery ?? [] : draft.expectedDelivery,
+        composerReferences: (restore ?? draft).composerReferences ?? [],
         selectRecipient: !!restore?.selectRecipient, reviewDraft, changes: restore ? 1 : 0, saved: 0 }
       if (!restore && cached) writeLocal(localDraftKey(id), undefined)
+      if (restore) {
+        const entry = draftStore.updateLocal(id, restore.text, draft.version)
+        if (reviewDraft) {
+          entry.conflict = { serverVersion: draft.version, serverText: draft.text, detectedAt: new Date().toISOString() }
+        }
+      } else {
+        draftStore.hydrateFromServerIfClean(id, draft.text, draft.version)
+      }
     } else if (!record.saving && record.changes === record.saved) {
-      Object.assign(record, draft)
+      Object.assign(record, draft, { composerReferences: draft.composerReferences ?? [] })
+      draftStore.hydrateFromServerIfClean(id, draft.text, draft.version)
     } else if (draft.needsRecipient && !record.selectRecipient) {
       record.needsRecipient = true
     }
   }
 
   async function open(id: string, signal?: AbortSignal) {
+    if (id !== selected.value || signal?.aborted) return
+    const request = ++conversationRead
+    if (!view.value) errors[id] = ''
+    const stillCurrent = () => request === conversationRead && !signal?.aborted && selected.value === id
     try {
       const data = await getBotConversation(id, signal)
-      if (signal?.aborted || selected.value !== id) return
+      if (!stillCurrent()) return
       applyView(id, data)
       errors[id] = ''
     } catch (cause) {
-      if (!signal?.aborted && selected.value === id) errors[id] = errorMessage(cause)
+      if (stillCurrent()) errors[id] = errorMessage(cause)
     }
   }
 
@@ -188,14 +211,17 @@ export function useBots() {
       view.value = { ...current, conversation: { ...current.conversation, grant: null } }
     }
     cacheDraft(id, record)
+    draftStore.updateLocal(id, text, record.version)
     void debounceDraft(id)
   }
 
-  function changeTaskDetails(details: { reference?: BotReference | null; expectedDelivery?: string[]; text?: string }) {
+  function changeTaskDetails(details: { reference?: BotReference | null; expectedDelivery?: string[]; text?: string
+    composerReferences?: BotComposerReference[] }) {
     const record = editor.value
     if (!record || view.value?.conversation.archived) return
     if ('reference' in details) record.reference = details.reference
     if (details.expectedDelivery) record.expectedDelivery = details.expectedDelivery
+    if (details.composerReferences) record.composerReferences = details.composerReferences
     changeDraft(details.text ?? record.text)
   }
 
@@ -214,10 +240,11 @@ export function useBots() {
     const selectRecipient = record.selectRecipient
     const reference = record.reference ?? null
     const expectedDelivery = record.expectedDelivery ?? []
+    const composerReferences = record.composerReferences ?? []
     const save = async () => {
       try {
         const data = await botConversationCommand({ action: 'saveDraft', id, version, text, assistantId, selectRecipient,
-          reference, expectedDelivery })
+          reference, expectedDelivery, composerReferences })
         record.version = data.conversation.draft.version
         record.saved = changes
         if (selected.value === id && view.value) {
@@ -231,14 +258,33 @@ export function useBots() {
           record.reviewDraft = false
           record.needsRecipient = data.conversation.draft.needsRecipient
           writeLocal(localDraftKey(id), undefined)
+          const entry = draftStore.getOrCreate(id, record.text, record.version)
+          entry.text = record.text
+          entry.baseVersion = record.version
+          entry.dirty = false
+          entry.stalled = false
+          entry.conflict = null
+          entry.errorMessage = null
+          entry.lastSavedAt = new Date().toISOString()
         } else cacheDraft(id, record)
         return true
       } catch (cause) {
         errors[id] = '草稿待保存。' + errorMessage(cause)
+        const entry = draftStore.getOrCreate(id, record.text, record.version)
+        entry.dirty = true
+        entry.errorMessage = errors[id]
+        if (cause instanceof ApiError && cause.status === 503) {
+          entry.stalled = true
+        }
         if (cause instanceof ApiError && cause.status === 409) {
           const latest = await getBotConversation(id).catch(() => undefined)
           if (latest) {
             record.reviewDraft = true
+            entry.conflict = {
+              serverVersion: latest.conversation.draft.version,
+              serverText: latest.conversation.draft.text,
+              detectedAt: new Date().toISOString(),
+            }
             applyView(id, latest)
             // Keep the original revision in storage so a reload still offers the unsaved draft for review.
             cacheDraft(id, record)
@@ -301,6 +347,7 @@ export function useBots() {
       record.needsRecipient = false
       record.reference = null
       record.expectedDelivery = []
+      record.composerReferences = []
     }
     const current = view.value
     if (job.bot.grantId && current?.conversation.id === id && current.conversation.grant?.id === job.bot.grantId) {
@@ -364,7 +411,7 @@ export function useBots() {
 
   async function send() {
     const id = selected.value
-    if (!editor.value?.text.trim() || !recipient.value || active.value || hasReceipt.value || inFlight.has(id)) return
+    if (!hasTask.value || !recipient.value || active.value || hasReceipt.value || inFlight.has(id)) return
     inFlight.add(id)
     let pending: Receipt | undefined
     try {
@@ -374,13 +421,14 @@ export function useBots() {
       const bot = recipient.value
       if (!record || !conv || !bot || conv.id !== id || conv.archived || record.changes !== record.saved) return
       pending = {
-        requestId: crypto.randomUUID(), grantId: conv.grant?.id ?? null, assistantId: bot.id,
+        requestId: crypto.randomUUID(), grantId: null, assistantId: bot.id,
         createdAt: new Date().toISOString(), projectId: conv.checkout?.projectId,
       }
       rememberReceipt(id, pending)
       const job = await sendBotTurn(id, {
         requestId: pending.requestId, prompt: record.text, assistantId: bot.id, version: conv.version, draftVersion: record.version,
-        grantId: conv.grant?.id ?? null
+        grantId: null,
+        ...(record.composerReferences?.length ? { composerReferences: record.composerReferences } : {}),
       })
       await accept(id, job)
     } catch (cause) {
@@ -431,7 +479,7 @@ export function useBots() {
     finally { inFlight.delete(id) }
   }
 
-  async function removeDeletedConversations(owner: string, ids: string[]) {
+  async function removeDeletedConversations(ids: string[], deletedOwner?: string) {
     for (const id of ids) {
       delete editors[id]
       delete receipts[id]
@@ -440,7 +488,9 @@ export function useBots() {
       writeLocal(localDraftKey(id), undefined)
       writeLocal(receiptKey(id), undefined)
     }
-    delete lastSeen[owner]
+    for (const [owner, id] of Object.entries(lastSeen)) {
+      if (owner === deletedOwner || ids.includes(id)) delete lastSeen[owner]
+    }
     writeLocal('yss.bot.lastSeen', lastSeen)
     writeLocal(stopKey, stopRequests)
     if (ids.includes(readLocal<string>('yss.bot.lastConversation') ?? '')) {
@@ -450,55 +500,145 @@ export function useBots() {
     if (current) {
       catalog.value = {
         ...current,
-        catalog: { ...current.catalog, assistants: current.catalog.assistants.filter(bot => bot.id !== owner) },
-        conversations: current.conversations.filter(row => row.ownerId !== owner),
+        catalog: {
+          ...current.catalog,
+          assistants: current.catalog.assistants.filter(bot => bot.id !== deletedOwner),
+          channels: current.catalog.channels.filter(channel => channel.id !== deletedOwner),
+        },
+        conversations: current.conversations.filter(row => row.ownerId !== deletedOwner && !ids.includes(row.id)),
       }
     }
-    if (ids.includes(selected.value)) await choose('')
+    if (ids.includes(selected.value)) {
+      const owner = current?.conversations.find(row => row.id === selected.value)?.ownerId
+      const next = catalog.value?.conversations.find(row => row.ownerId === owner && !row.archived)
+      await choose(next?.id ?? '')
+    }
   }
 
-  async function changeCatalog(command: { action: string } & Record<string, unknown>) {
+  async function changeCatalog(command: { action: string } & Record<string, unknown>, onError?: (cause: unknown) => void) {
     if (!catalog.value || operation.value) return false
     operation.value = true
     try {
-      const result = await botCatalogCommand({ ...command, version: catalog.value.catalog.version })
-      if (command.action === 'deleteArchivedAssistant' && typeof command.id === 'string' && result.deletedConversationIds) {
-        await removeDeletedConversations(command.id, result.deletedConversationIds)
+      const result = await botCatalogCommand({ version: catalog.value.catalog.version, ...command })
+      if (result.deletedConversationIds) {
+        const deletesOwner = command.action === 'deleteArchivedAssistant' || command.action === 'deleteArchivedChannel'
+        const deletedOwner = deletesOwner && typeof command.id === 'string' ? command.id : undefined
+        await removeDeletedConversations(result.deletedConversationIds, deletedOwner)
       }
       await refreshCatalog()
       if (result.selectedId) choose(result.selectedId)
       else if (selected.value && ['saveChannel', 'saveAssistant', 'saveAssistantInstruction', 'setObjectArchived', 'deleteArchivedAssistant'].includes(command.action)) await open(selected.value)
       return true
     } catch (cause) {
-      catalogError.value = errorMessage(cause)
-      if (cause instanceof ApiError && cause.status === 409) {
-        const message = catalogError.value
-        await refreshCatalog()
-        catalogError.value = message
-      }
+      if (cause instanceof ApiError && cause.status === 409) await refreshCatalog()
+      if (onError) onError(cause)
+      else catalogError.value = errorMessage(cause)
       return false
     } finally { operation.value = false }
   }
 
-  async function changeConversation(command: object) {
-    const conv = view.value?.conversation
-    if (!conv || operation.value) return false
+  async function saveAssistantAvatar(id: string, avatar: BotAvatarChoice) {
+    const snapshot = catalog.value
+    if (!snapshot || operation.value) return false
+    const matches = (data: BotCatalog | undefined) => {
+      const current = data?.catalog.assistants.find(bot => bot.id === id)
+      return current?.settings.avatar?.shape === avatar.shape && current.settings.avatar.color === avatar.color
+    }
     operation.value = true
+    avatarError.value = ''
     try {
-      if (!conv.archived && !await saveDraft(conv.id)) return false
-      const data = await botConversationCommand({ ...command, id: conv.id, version: conv.version })
-      applyView(conv.id, data)
+      const { avatarChange } = await botCatalogCommand({ action: 'setAssistantAvatar', id, avatar, version: snapshot.catalog.version })
+      const current = catalog.value
+      if (avatarChange?.id === id && current) {
+        if (current.catalog.version === avatarChange.catalogVersion - 1) {
+          catalog.value = {
+            ...current,
+            catalog: {
+              ...current.catalog,
+              version: avatarChange.catalogVersion,
+              assistants: current.catalog.assistants.map(bot => bot.id === id
+                ? { ...bot, settings: { ...bot.settings, avatar: avatarChange.avatar } }
+                : bot),
+            },
+          }
+          return true
+        }
+        if (current.catalog.version >= avatarChange.catalogVersion && matches(current)) return true
+      }
+      if (matches(await refreshCatalog())) return true
+      avatarError.value = '头像已提交，当前显示尚未核对。请重新加载后查看。'
+      return false
+    } catch (cause) {
+      const uncertain = !definitiveRejection(cause)
+      if (uncertain || (cause instanceof ApiError && cause.status === 409)) {
+        const latest = await refreshCatalog()
+        if (uncertain && matches(latest)) return true
+        if (uncertain && !latest) {
+          avatarError.value = '暂时无法核对头像是否已保存。连接恢复后请重试。'
+          return false
+        }
+      }
+      avatarError.value = errorMessage(cause)
+      return false
+    } finally { operation.value = false }
+  }
+
+  function sessionBlocked(id: string) {
+    return inFlight.has(id) || !!receipts[id] || (selected.value === id && !!active.value)
+  }
+
+  async function changeConversation(command: { action: string; title?: string } & Record<string, unknown>, id = selected.value) {
+    const sessionAction = command.action === 'saveConversation'
+    if (!id || operation.value || (!sessionAction && view.value?.conversation.id !== id)) return false
+    operation.value = true
+    errors[id] = ''
+    try {
+      if (sessionAction && sessionBlocked(id)) throw new Error('当前会话还有待确认的任务，处理后可重试。')
+      const current = view.value?.conversation.id === id ? view.value.conversation : undefined
+      const target = current ?? (await getBotConversation(id)).conversation
+      if (!target.archived && editors[id] && !await saveDraft(id)) return false
+      const data = await botConversationCommand({ id, version: target.version, ...command,
+        ...(sessionAction ? { title: command.title ?? target.title } : {}) })
+      if (selected.value === id) conversationRead++
+      applyView(id, data)
+      if (sessionAction && catalog.value) {
+        const { title, archived, version } = data.conversation
+        catalog.value = { ...catalog.value, conversations: catalog.value.conversations.map(row =>
+          row.id === id ? { ...row, title, archived, version } : row) }
+      }
       void refreshCatalog()
       return true
     } catch (cause) {
-      errors[conv.id] = errorMessage(cause)
+      if (command.action === 'setRunSettings' && !definitiveRejection(cause)) {
+        try {
+          const result = await getBotConversation(id)
+          applyView(id, result)
+          const actual = result.conversation
+          if ((actual.checkout?.projectId ?? null) === command.projectId &&
+              (actual.checkout?.identity ?? null) === command.checkout &&
+              (actual.permission ?? null) === command.permission &&
+              (!command.runtime || JSON.stringify(actual.runtime) === JSON.stringify(command.runtime)) &&
+              !actual.unavailableProject) {
+            return true
+          }
+        } catch {
+          errors[id] = '采用结果待核对。请重新读取运行设置。'
+          return false
+        }
+      }
+      errors[id] = errorMessage(cause)
       return false
     } finally { operation.value = false }
   }
 
+  function saveConversation(id: string, archived: boolean, title?: string) {
+    const command = { action: 'saveConversation', title, archived }
+    return changeConversation(command, id)
+  }
+
   void refreshCatalog()
-  return { catalog, selected, view, editor, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,
+  return { catalog, selected, view, editor, hasTask, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,
     profileOwner, channelOwner, choose, openOverview, refreshCatalog, open, changeCatalog, changeConversation, changeDraft, saveDraft,
     send, stop, verifyStop, stopRequests, verifyReceipt, updateRound, pendingReceipts, pendingRequestId, reconcileOverviewReceipts,
-    rememberReceipt, changeTaskDetails }
+    rememberReceipt, changeTaskDetails, sessionBlocked, saveConversation, saveAssistantAvatar, avatarError }
 }

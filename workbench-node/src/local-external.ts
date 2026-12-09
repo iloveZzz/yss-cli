@@ -1,11 +1,11 @@
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { connectForge, ForgeReadError, nextPage, origin, record, records, type Forge } from './forge.js'
-import { verifyRepository } from './forge-reads.js'
+import { connectForge, ForgeReadError, nextPage, origin, record, records, type Forge } from './contexts/team-forge/index.js'
+import { verifyRepository } from './contexts/team-forge/index.js'
 import { identifier, sha256, WorkbenchError } from './protocol.js'
-import { mergeRequestSources, repoFrom } from './repository-sources.js'
+import { mergeRequestSources, repoFrom } from './contexts/team-forge/index.js'
 import { newId, type ModelRow } from './store.js'
-import type { Workbench } from './workbench.js'
+import type { Workbench } from './contexts/spec-governance/index.js'
 
 const target = z.object({
   provider: z.enum(['github', 'gitlab']), host: z.string().min(1).max(2048), project: z.string().min(1).max(512),

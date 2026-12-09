@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { sha256, WorkbenchError } from '../protocol.js'
-import { lifecycleStages } from '../spec-reads.js'
+import { lifecycleStages } from '../protocol.js'
 
 export const id = z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/)
 const note = z.string().trim().min(1).max(4000)

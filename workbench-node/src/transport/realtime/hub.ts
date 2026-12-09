@@ -3,10 +3,15 @@ import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import type { Express, Response } from 'express'
 import { WebSocketServer, type WebSocket } from 'ws'
-import { z } from 'zod'
-import { terminalJobStatus } from '../../history.js'
-import { jobCursor, readJob } from '../../local-activities.js'
+import { terminalJobStatus } from '../../kernel/storage/history.js'
+import { jobCursor } from '../../kernel/storage/local-activities.js'
 import { opaqueId, WorkbenchError } from '../../protocol.js'
+import {
+  parseRealtimeTopic,
+  wsTopicCommandSchema,
+  type ParsedRealtimeTopic,
+} from '../../protocol/realtime.js'
+import type { DomainEvent } from '../../runtime/event-bus.js'
 import type { ServerContext, SessionView } from '../http/context.js'
 
 export interface RealtimeHubOptions {
@@ -17,6 +22,8 @@ export interface RealtimeHubOptions {
   readonly maxGlobalTopics?: number
   readonly wsHighWaterBytes?: number
   readonly httpDrainTimeoutMs?: number
+  /** Short coalescing window (50-100ms) for `/api/changes` and WS state-revision updates (FR-08). */
+  readonly coalesceWindowMs?: number
 }
 
 const DEFAULT_MAX_CHANGES_STREAMS = 32
@@ -26,41 +33,14 @@ const DEFAULT_MAX_TOPICS_PER_SOCKET = 32
 const DEFAULT_MAX_GLOBAL_TOPICS = 512
 const DEFAULT_WS_HIGH_WATER_BYTES = 64 * 1024
 const DEFAULT_HTTP_DRAIN_TIMEOUT_MS = 1_500
-
-const wsTopicCommand = z.discriminatedUnion('op', [
-  z.object({
-    op: z.literal('subscribe'),
-    topic: z.string().min(1).max(128),
-    after: z.int().nonnegative().optional(),
-  }),
-  z.object({
-    op: z.literal('unsubscribe'),
-    topic: z.string().min(1).max(128),
-  }),
-])
-
-type ParsedTopic =
-  | { kind: 'directory' }
-  | { kind: 'queue' }
-  | { kind: 'delivery', deliveryId: string }
-  | { kind: 'job', jobId: string }
-
-function parseTopic(raw: string): ParsedTopic | null {
-  if (raw === 'directory') return { kind: 'directory' }
-  if (raw === 'queue') return { kind: 'queue' }
-  const jobMatch = /^job:([0-9a-f]{32})$/.exec(raw)
-  if (jobMatch) return { kind: 'job', jobId: jobMatch[1] }
-  const deliveryMatch = /^delivery:([0-9a-f]{32})$/.exec(raw)
-  if (deliveryMatch) return { kind: 'delivery', deliveryId: deliveryMatch[1] }
-  return null
-}
+const DEFAULT_COALESCE_WINDOW_MS = 60
 
 /**
- * Dual-track realtime push hub (FR-05, FR-06):
- * - Preserves `/api/changes`, `/api/changes/ws`, and `/api/jobs/:id/events` wire compatibility.
- * - Eliminates the 400ms polling fallback in `/api/jobs/:id/events` via topic-scoped wakeups.
+ * Dual-track realtime push hub (`realtime-topics-v1` & `realtime-topics-v2`, FR-08):
+ * - Preserves `/api/changes`, `/api/changes/ws` (raw token first-frame auth), and `/api/jobs/:id/events`.
+ * - Adds 50-100ms coalescing to `/api/changes` and state-revision WS topics to fold burst writes.
+ * - Supports all 9 explicit WS topics with strict 4-tier per-topic authorization and zero path leakage.
  * - Enforces per-connection high-water backpressure across both WebSocket and HTTP streams.
- * - Supports capability-gated `realtime-topics-v1` explicit subscriptions with per-topic auth.
  */
 export class RealtimeHub {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 4096 })
@@ -74,6 +54,7 @@ export class RealtimeHub {
   private readonly maxGlobalTopics: number
   private readonly wsHighWaterBytes: number
   private readonly httpDrainTimeoutMs: number
+  private readonly coalesceWindowMs: number
   private totalTopicSubscriptions = 0
 
   constructor(private readonly ctx: ServerContext, options: RealtimeHubOptions = {}) {
@@ -84,6 +65,7 @@ export class RealtimeHub {
     this.maxGlobalTopics = options.maxGlobalTopics ?? DEFAULT_MAX_GLOBAL_TOPICS
     this.wsHighWaterBytes = options.wsHighWaterBytes ?? DEFAULT_WS_HIGH_WATER_BYTES
     this.httpDrainTimeoutMs = options.httpDrainTimeoutMs ?? DEFAULT_HTTP_DRAIN_TIMEOUT_MS
+    this.coalesceWindowMs = Math.max(0, options.coalesceWindowMs ?? DEFAULT_COALESCE_WINDOW_MS)
   }
 
   mountHttpRoutes(app: Express): void {
@@ -92,7 +74,7 @@ export class RealtimeHub {
         throw new WorkbenchError('UNAVAILABLE', '工作台任务订阅已满，请稍后重试。', 503)
       }
       const id = opaqueId.parse(request.params.id)
-      readJob(this.ctx.store, id, true)
+      this.ctx.jobLedger.readJob(id, true)
       const { after = 0 } = jobCursor.parse(request.query)
       const cancel = new AbortController()
       this.jobStreams.add(response)
@@ -107,7 +89,7 @@ export class RealtimeHub {
         let cursor = after
         try {
           while (!cancel.signal.aborted && !this.ctx.isClosing() && this.ctx.activeStream(request.get('authorization'), true)) {
-            const page = this.ctx.store.jobEvents(id, cursor)
+            const page = this.ctx.jobLedger.jobEvents(id, cursor)
             for (const event of page.items) {
               const ok = await this.writeHttpChunk(response, JSON.stringify(event) + '\n', cancel.signal)
               if (!ok) {
@@ -117,7 +99,7 @@ export class RealtimeHub {
             }
             cursor = page.nextAfter
             if (page.hasMore) continue
-            const current = readJob(this.ctx.store, id, true)
+            const current = this.ctx.jobLedger.readJob(id, true)
             if (terminalJobStatus(String(current.status ?? ''))) break
             await this.waitForJobWakeup(id, cancel.signal)
           }
@@ -137,25 +119,43 @@ export class RealtimeHub {
       }
       response.type('application/x-ndjson')
       this.changeStreams.add(response)
+      let coalesceTimer: NodeJS.Timeout | null = null
       const verify = () => {
         const valid = this.ctx.activeStream(request.get('authorization'))
         if (!valid) response.end()
         return valid
       }
-      const write = () => {
+      const writeNow = () => {
+        if (response.writableEnded || response.destroyed) return
         if (!verify()) return
         if (!response.write(JSON.stringify(this.ctx.sourceState()) + '\n')) {
           response.destroy()
         }
       }
-      const offChange = this.ctx.bus.onAny(() => write())
+      const scheduleWrite = () => {
+        if (this.coalesceWindowMs <= 0) {
+          writeNow()
+          return
+        }
+        if (coalesceTimer) return
+        coalesceTimer = setTimeout(() => {
+          coalesceTimer = null
+          writeNow()
+        }, this.coalesceWindowMs)
+        coalesceTimer.unref()
+      }
+      const offChange = this.ctx.bus.onAny(() => scheduleWrite())
       const offVerify = this.ctx.bus.onVerify(() => { verify() })
       response.once('close', () => {
+        if (coalesceTimer) {
+          clearTimeout(coalesceTimer)
+          coalesceTimer = null
+        }
         offChange()
         offVerify()
         this.changeStreams.delete(response)
       })
-      write()
+      writeNow()
     })
   }
 
@@ -194,7 +194,6 @@ export class RealtimeHub {
   private async writeHttpChunk(response: Response, payload: string, signal: AbortSignal): Promise<boolean> {
     if (signal.aborted || response.writableEnded || response.destroyed) return false
     if (response.write(payload)) return true
-    // Bounded drain window: slow consumers are disconnected rather than holding stream slots indefinitely (FR-06).
     const drainTimeout = AbortSignal.timeout(this.httpDrainTimeoutMs)
     const combined = AbortSignal.any([signal, drainTimeout])
     try {
@@ -217,6 +216,89 @@ export class RealtimeHub {
       const offVerify = this.ctx.bus.onVerify(done)
       signal.addEventListener('abort', done, { once: true })
     })
+  }
+
+  private authorizeTopic(
+    parsed: ParsedRealtimeTopic,
+    currentView: SessionView,
+  ): { ok: true } | { ok: false, code: string, message: string } {
+    if (currentView.kind === 'dsh' && currentView.readOnly) {
+      if (parsed.kind === 'directory') return { ok: true }
+      if (parsed.kind === 'spec') {
+        if (!currentView.specId || currentView.specId === parsed.specId) return { ok: true }
+        return { ok: false, code: 'FORBIDDEN', message: '该只读 DSH 会话无权订阅白名单之外的 Spec 主题。' }
+      }
+      if (parsed.kind === 'project') {
+        if (!currentView.specId) return { ok: true }
+        try {
+          const spec = this.ctx.workbench.spec(currentView.specId)
+          if (String(spec.projectId) === parsed.projectId) return { ok: true }
+        } catch {
+          // Whitelisted spec missing -> deny
+        }
+        return { ok: false, code: 'FORBIDDEN', message: '该只读 DSH 会话无权订阅非关联工程主题。' }
+      }
+      return { ok: false, code: 'FORBIDDEN', message: '这个 DSH 候选会话仅供查阅，无权订阅该主题。' }
+    }
+    if (parsed.kind === 'job') {
+      try {
+        const job = this.ctx.jobLedger.readJob(parsed.jobId, true)
+        this.ctx.delivery.checkJobVisibility(job)
+        return { ok: true }
+      } catch (cause) {
+        const message = cause instanceof WorkbenchError ? cause.message : '无法订阅该作业主题。'
+        const code = cause instanceof WorkbenchError ? cause.code : 'FORBIDDEN'
+        return { ok: false, code, message }
+      }
+    }
+    return { ok: true }
+  }
+
+  private matchesTopicEvent(parsed: ParsedRealtimeTopic, event: DomainEvent): boolean {
+    switch (parsed.kind) {
+      case 'directory':
+        return event.kind === 'directory' || event.kind === 'preference'
+      case 'queue':
+        return event.kind === 'queue'
+      case 'delivery':
+        return (
+          (event.kind === 'delivery' || event.kind === 'mandate' || event.kind === 'triage') &&
+          (!event.deliveryId || event.deliveryId === parsed.deliveryId)
+        )
+      case 'spec':
+        return (
+          event.specId === parsed.specId ||
+          event.aggregateId === parsed.specId ||
+          (event.kind === 'directory' && event.aggregateId === 'projection')
+        )
+      case 'project':
+        return (
+          event.projectId === parsed.projectId ||
+          event.aggregateId === parsed.projectId ||
+          (event.kind === 'directory' && event.aggregateId === 'projection')
+        )
+      case 'bots:overview':
+        return (
+          event.kind === 'delivery' ||
+          event.kind === 'mandate' ||
+          event.kind === 'queue' ||
+          event.kind === 'triage' ||
+          event.kind === 'directory'
+        )
+      case 'bots:setup':
+        return (
+          event.kind === 'directory' &&
+          (Boolean(event.setupId) || event.aggregateId === 'main' || event.aggregateId === 'projection')
+        )
+      case 'team':
+        return (
+          event.kind === 'triage' ||
+          event.kind === 'delivery' ||
+          (event.kind === 'directory' && (Boolean(event.specId) || event.aggregateId === 'projection'))
+        )
+      default:
+        return false
+    }
   }
 
   private handleSocket(ws: WebSocket): void {
@@ -260,33 +342,14 @@ export class RealtimeHub {
       cleanupTopics()
     })
 
-    const authorizeTopic = (parsed: ParsedTopic, currentView: SessionView): { ok: true } | { ok: false, code: string, message: string } => {
-      if (currentView.kind === 'dsh' && currentView.readOnly) {
-        if (parsed.kind === 'directory') return { ok: true }
-        return { ok: false, code: 'FORBIDDEN', message: '这个 DSH 候选会话仅供查阅，无权订阅该主题。' }
-      }
-      if (parsed.kind === 'job') {
-        try {
-          const job = readJob(this.ctx.store, parsed.jobId, true)
-          this.ctx.delivery.checkJobVisibility(job)
-          return { ok: true }
-        } catch (cause) {
-          const message = cause instanceof WorkbenchError ? cause.message : '无法订阅该作业主题。'
-          const code = cause instanceof WorkbenchError ? cause.code : 'FORBIDDEN'
-          return { ok: false, code, message }
-        }
-      }
-      return { ok: true }
-    }
-
     const subscribeTopic = (rawTopic: string, after?: number) => {
       if (!view) return
-      const parsed = parseTopic(rawTopic)
+      const parsed = parseRealtimeTopic(rawTopic)
       if (!parsed) {
         sendSafe({ type: 'error', topic: rawTopic, code: 'INVALID_INPUT', message: '不支持的实时主题格式。' })
         return
       }
-      const auth = authorizeTopic(parsed, view)
+      const auth = this.authorizeTopic(parsed, view)
       if (!auth.ok) {
         sendSafe({ type: 'error', topic: rawTopic, code: auth.code, message: auth.message })
         return
@@ -301,9 +364,7 @@ export class RealtimeHub {
         return
       }
 
-      let dispose: () => void
       if (parsed.kind === 'job') {
-        // Persistent event stream topic: catch up from cursor losslessly, then stream new events.
         let cursor = after ?? 0
         const flushJob = () => {
           if (!this.ctx.activeStream(credential)) {
@@ -312,7 +373,7 @@ export class RealtimeHub {
           }
           let hasMore = true
           while (hasMore) {
-            const page = this.ctx.store.jobEvents(parsed.jobId, cursor)
+            const page = this.ctx.jobLedger.jobEvents(parsed.jobId, cursor)
             for (const event of page.items) {
               if (!sendSafe({ type: 'event', topic: rawTopic, event })) return
             }
@@ -320,7 +381,7 @@ export class RealtimeHub {
             hasMore = page.hasMore
           }
         }
-        dispose = this.ctx.bus.onJob(parsed.jobId, flushJob)
+        const dispose = this.ctx.bus.onJob(parsed.jobId, flushJob)
         topicDisposers.set(rawTopic, dispose)
         this.totalTopicSubscriptions += 1
         sendSafe({ type: 'subscribed', topic: rawTopic, mode: 'event-log' })
@@ -328,34 +389,62 @@ export class RealtimeHub {
         return
       }
 
-      // State-revision notification topics (directory / queue / delivery): folded revision updates + resync signal.
-      const sendUpdate = () => {
+      // State-revision notification topics (v1 + v2): folded via coalescing window, zero sensitive path leakage.
+      let coalesceTimer: NodeJS.Timeout | null = null
+      let lastAggregateId: string | undefined
+      const flushUpdate = () => {
+        coalesceTimer = null
         if (!this.ctx.activeStream(credential)) {
           ws.close(1008, 'Invalid session')
           return
         }
+        const safeAggregateId =
+          parsed.kind === 'spec' ? parsed.specId
+            : parsed.kind === 'project' ? parsed.projectId
+              : parsed.kind === 'delivery' ? parsed.deliveryId
+                : lastAggregateId
+        const isDshReadOnly = view?.kind === 'dsh' && view.readOnly
         sendSafe({
           type: 'update',
           topic: rawTopic,
-          revision: this.ctx.store.revision(),
+          revision: this.ctx.jobLedger.revision(),
           sequence: this.ctx.bus.sequence,
-          runtimeHealth: this.ctx.health.snapshot(),
+          ...(safeAggregateId ? { aggregateId: safeAggregateId } : {}),
+          ...(!isDshReadOnly ? { runtimeHealth: this.ctx.health.snapshot() } : {}),
         })
+        lastAggregateId = undefined
       }
-      if (parsed.kind === 'directory') {
-        dispose = this.ctx.bus.onKind('directory', sendUpdate)
-      } else if (parsed.kind === 'queue') {
-        dispose = this.ctx.bus.onKind('queue', sendUpdate)
-      } else {
-        dispose = this.ctx.bus.onDelivery(parsed.deliveryId, sendUpdate)
+      const scheduleUpdate = (event: DomainEvent) => {
+        if (!this.matchesTopicEvent(parsed, event)) return
+        if (event.aggregateId) lastAggregateId = event.aggregateId
+        if (this.coalesceWindowMs <= 0) {
+          flushUpdate()
+          return
+        }
+        if (coalesceTimer) return
+        coalesceTimer = setTimeout(flushUpdate, this.coalesceWindowMs)
+        coalesceTimer.unref()
       }
+
+      const offBus = parsed.kind === 'delivery'
+        ? this.ctx.bus.onDelivery(parsed.deliveryId, scheduleUpdate)
+        : this.ctx.bus.onAny(scheduleUpdate)
+
+      const dispose = () => {
+        if (coalesceTimer) {
+          clearTimeout(coalesceTimer)
+          coalesceTimer = null
+        }
+        offBus()
+      }
+
       topicDisposers.set(rawTopic, dispose)
       this.totalTopicSubscriptions += 1
       sendSafe({
         type: 'resync',
         topic: rawTopic,
         mode: 'state-revision',
-        revision: this.ctx.store.revision(),
+        revision: this.ctx.jobLedger.revision(),
         sequence: this.ctx.bus.sequence,
       })
     }
@@ -387,8 +476,6 @@ export class RealtimeHub {
         }
         const pushLegacy = () => {
           if (!check()) return
-          // Legacy `/api/changes/ws` stream stays active until explicit topic subscriptions take over,
-          // and still emits initial snapshot on connect for backwards compatibility.
           if (topicDisposers.size > 0) return
           sendSafe(this.ctx.sourceState())
         }
@@ -398,7 +485,6 @@ export class RealtimeHub {
         return
       }
 
-      // Post-auth frames: capability-gated explicit topic subscribe/unsubscribe commands.
       let parsedJson: unknown
       try {
         parsedJson = JSON.parse(text)
@@ -406,7 +492,7 @@ export class RealtimeHub {
         sendSafe({ type: 'error', code: 'INVALID_INPUT', message: '实时订阅消息必须是有效的 JSON。' })
         return
       }
-      const command = wsTopicCommand.safeParse(parsedJson)
+      const command = wsTopicCommandSchema.safeParse(parsedJson)
       if (!command.success) {
         sendSafe({ type: 'error', code: 'INVALID_INPUT', message: '不支持的实时订阅指令。' })
         return

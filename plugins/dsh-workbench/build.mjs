@@ -4,7 +4,7 @@ import { constants } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 const manifest = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'))
-const workbenchIcon = new URL('../../desktop/icons/64x64.png', import.meta.url)
+const workbenchIcon = new URL('../../workbench-node/src/entrypoints/desktop/assets/64x64.png', import.meta.url)
 
 async function buildPlugin(directory, name, forInstallation = false) {
   await Promise.all([

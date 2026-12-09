@@ -1,0 +1,89 @@
+<script setup lang="ts">
+import { computed, shallowRef } from 'vue'
+import { ChevronDown, Gauge, GitBranch } from '@lucide/vue'
+import { Button } from '@/components/ui/button'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import type { BotConversationView } from '@/services/workbench-bots'
+
+const { view, readOnly, hasActiveRound, handoffBusy } = defineProps<{
+  view: BotConversationView
+  readOnly: boolean
+  hasActiveRound: boolean
+  handoffBusy: boolean
+}>()
+
+const emit = defineEmits<{
+  chooseConversation: [id: string]
+  generateHandoff: []
+}>()
+
+const open = shallowRef(false)
+const usage = computed(() => view.contextSession?.contextUsage)
+const source = computed(() => view.conversation.handoffSource)
+const canHandoff = computed(() => !readOnly && view.rounds.length > 0 && !view.contextSession?.invalidatedNeedsFresh)
+const drafting = computed(() => handoffBusy || view.handoffDraft?.status === 'handoffDrafting')
+const occupancy = computed(() => {
+  const current = usage.value
+  if (!current || current.warningLevel === 'unknown' || current.ratio === null || current.used === null || current.size === null) return null
+  return {
+    percent: Math.round(current.ratio * 100),
+    tokens: `${current.used.toLocaleString('zh-CN')} / ${current.size.toLocaleString('zh-CN')} tokens`,
+  }
+})
+const warning = computed(() => {
+  if (usage.value?.warningLevel === 'warn90') return '接近上下文上限，建议生成交接摘要并开启新会话。'
+  if (usage.value?.warningLevel === 'warn75') return '上下文较长，可按需整理交接。'
+  return ''
+})
+const tone = computed(() => usage.value?.warningLevel === 'warn90' ? 'danger' : usage.value?.warningLevel === 'warn75' ? 'warn' : 'brand')
+const label = computed(() => occupancy.value ? `上下文 ${occupancy.value.percent}%` : '上下文未知')
+</script>
+
+<template>
+  <Popover v-if="!view.conversation.archived && (usage || source || canHandoff)" v-model:open="open">
+    <PopoverTrigger as-child>
+      <Button type="button" variant="ghost" size="sm" class="bot-context-trigger"
+        :data-tone="tone" :aria-label="warning ? `${label}。${warning}` : label">
+        <Gauge :size="15" aria-hidden="true" />
+        <span class="bot-context-trigger-label">上下文</span>
+        <strong class="bot-context-trigger-value">{{ occupancy ? `${occupancy.percent}%` : '未知' }}</strong>
+        <ChevronDown :size="12" class="bot-context-chevron" aria-hidden="true" />
+      </Button>
+    </PopoverTrigger>
+    <PopoverContent align="end" :side-offset="10" aria-label="上下文与交接" class="bot-context-popover" :data-tone="tone">
+      <section class="bot-context-metric" aria-label="上下文占用">
+        <div class="bot-context-metric-heading">
+          <span class="bot-context-metric-icon"><Gauge :size="17" aria-hidden="true" /></span>
+          <div>
+            <h2>上下文占用</h2>
+            <p v-if="occupancy">{{ occupancy.tokens }}</p>
+            <p v-else>最近一次模型调用的窗口占用未知</p>
+          </div>
+          <strong v-if="occupancy" class="bot-context-metric-value">{{ occupancy.percent }}<span>%</span></strong>
+        </div>
+        <template v-if="occupancy">
+          <div class="bot-ui-meter" role="progressbar" aria-label="最近一次模型调用的上下文占用"
+            :aria-valuenow="Math.min(100, Math.max(0, occupancy.percent))" :aria-valuetext="`${occupancy.percent}%`">
+            <div class="bot-context-meter-fill" :style="{ '--bot-context-fill': Math.min(1, Math.max(0, occupancy.percent / 100)) }" />
+          </div>
+        </template>
+        <p v-if="warning" class="bot-context-warning">{{ warning }}</p>
+      </section>
+      <div v-if="source || canHandoff" class="bot-context-handoff">
+        <div v-if="source" class="bot-context-source">
+          <span>交接来源</span>
+          <p v-if="source.sourceDeleted">{{ source.tombstoneLabel || '原交接会话已删除' }}</p>
+          <Button v-else type="button" variant="link" size="sm" class="h-auto max-w-full px-0"
+            @click="open = false; emit('chooseConversation', source.conversationId)">
+            <span class="truncate" :title="source.title">{{ source.title }}</span>
+          </Button>
+        </div>
+        <Button v-if="canHandoff" type="button" size="sm" :variant="tone === 'danger' ? 'default' : 'outline'"
+          class="w-full" :disabled="drafting || hasActiveRound" @click="open = false; emit('generateHandoff')">
+          <GitBranch :size="14" aria-hidden="true" />{{ drafting ? '正在提取交接摘要…' : '生成交接摘要' }}
+        </Button>
+        <p v-if="canHandoff && hasActiveRound && !drafting" class="text-xs text-muted-foreground">本轮结束后可生成交接摘要。</p>
+      </div>
+    </PopoverContent>
+  </Popover>
+</template>

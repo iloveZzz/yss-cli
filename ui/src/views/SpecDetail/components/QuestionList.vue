@@ -5,8 +5,8 @@ import { computed, nextTick, shallowRef, useId, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { currentQuestionResponse, questionHistory, questionState, questionStateLabel, responseUse, reviewDateLabel } from '@/services/workbench-content'
-import type { QuestionView } from '@/services/workbench'
+import { dateLabel, type QuestionView } from '@/services/workbench'
+import { currentQuestionResponse, questionHistory, questionState, questionStateLabel, responseText, responseUse, reviewDateLabel } from '@/services/workbench-content'
 import QuestionHistory from './QuestionHistory.vue'
 const { reveal } = useWorkbenchFeedback()
 const props = defineProps<{
@@ -63,20 +63,28 @@ const rows = computed(() => props.items.map((item) => {
   const response = currentQuestionResponse(item)
   const history = questionHistory(item)
   const state = questionState(item)
-  const summary = response
-    ? (response.kind === 'answer' ? response.answer : response.reason)
-    : history.length
-      ? (state === 'overdue' ? '原延期已到期，需重新处理。' : '原答复仅供复查。')
-      : item.question.resolution || item.question.recommendation || '尚未答复'
-  const actionLabel = response
-    ? '修改答复 / 延期'
-    : state === 'responseUnverified'
-      ? '重新作答'
-      : history.length
-      ? '复查'
-      : item.question.kind === 'research'
-        ? '补充 / 延期'
-        : '答复 / 延期'
+  const summary = item.tampered
+    ? '账本存在同 ID 篡改冲突事件，已隔离待人工核查。'
+    : item.conflict
+      ? `多主机离线并发冲突（${item.conflictEntries?.length ?? 2} 条并行决定），待人工裁决。`
+      : response
+        ? `${response.kind === 'answer' ? response.answer : response.reason}${item.pendingLedgerFlush ? '（尚未落盘到仓库账本）' : ''}`
+        : history.length
+          ? (state === 'overdue' ? '原延期已到期，需重新处理。' : '原答复仅供复查。')
+          : item.question.resolution || item.question.recommendation || '尚未答复'
+  const actionLabel = item.tampered
+    ? '需先清理篡改账本'
+    : item.conflict
+      ? '裁决冲突'
+      : response
+        ? '修改答复 / 延期'
+        : state === 'responseUnverified'
+          ? '重新作答'
+          : history.length
+          ? '复查'
+          : item.question.kind === 'research'
+            ? '补充 / 延期'
+            : '答复 / 延期'
   return { item, state, response, history, summary, actionLabel }
 }))
 </script>
@@ -140,7 +148,8 @@ const rows = computed(() => props.items.map((item) => {
                 v-if="state !== 'resolved' || response"
                 type="button"
                 :variant="state === 'responseUnverified' ? 'ghost' : 'outline'"
-                :disabled="saving"
+                :disabled="saving || !!item.tampered"
+                :title="item.tampered ? '请先核查并清理 .yss/spec-ledger/ 中的异常篡改文件后再操作' : undefined"
                 :aria-label="`${actionLabel}：${item.question.title}`"
                 @click="emit('answer', item, $event.currentTarget as HTMLButtonElement)"
               >
@@ -187,7 +196,12 @@ const rows = computed(() => props.items.map((item) => {
                   <h3>
                     {{ responseUse(item, response) }}
                   </h3>
-                  <p class="path-text">答复 ID · {{ response.id }}</p>
+                  <p class="path-text">
+                    答复 ID · {{ response.id }}
+                    <template v-if="response.actor"> · {{ response.actor }}</template>
+                    <template v-if="response.createdAt"> · {{ dateLabel(response.createdAt) }}</template>
+                    <template v-if="response._source"> · {{ response._source === 'local' ? '仅本机留存' : '已落盘账本' }}</template>
+                  </p>
                   <p class="preserve-lines">
                     {{ response.kind === 'answer' ? response.answer : response.reason }}
                   </p>
@@ -211,6 +225,19 @@ const rows = computed(() => props.items.map((item) => {
                   </dl>
                 </section>
               </div>
+              <section v-if="item.conflict && item.conflictEntries?.length" class="conflict-entries">
+                <h3>并发冲突候选决定（{{ item.conflictEntries.length }}）</h3>
+                <ul>
+                  <li v-for="entry in item.conflictEntries" :key="entry.id">
+                    <p class="path-text">
+                      {{ entry.kind === 'defer' ? '延期' : '答复' }} · {{ entry.id }}
+                      <template v-if="entry.actor"> · {{ entry.actor }}</template>
+                      <template v-if="entry.createdAt"> · {{ dateLabel(entry.createdAt) }}</template>
+                    </p>
+                    <p class="preserve-lines">{{ responseText(entry) }}</p>
+                  </li>
+                </ul>
+              </section>
               <QuestionHistory :entries="history" />
               <p v-if="state === 'needsReview'" class="warning-text">
                 问题内容或延期安排需重新核对，原答复不会作为当前回复复制。

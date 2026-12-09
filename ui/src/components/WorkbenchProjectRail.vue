@@ -114,6 +114,7 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
               :data-inactive="!project.active"
             >
               <img :src="avatar" alt="" width="40" height="40" class="project-avatar" draggable="false" />
+              <span class="project-shortcut-name" aria-hidden="true">{{ project.name }}</span>
             </RouterLink>
           </TooltipTrigger>
           <TooltipContent :side="tooltipSide" class="max-w-64 wrap-anywhere">
@@ -151,7 +152,7 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
   overscroll-behavior: contain;
   scrollbar-width: thin;
   border-inline-end: 1px solid var(--workbench-glass-edge);
-  background: var(--workbench-glass-chrome);
+  background: var(--workbench-sidebar-wash) var(--workbench-sidebar-surface);
   -webkit-backdrop-filter: var(--workbench-glass-blur);
   backdrop-filter: var(--workbench-glass-blur);
 }
@@ -219,6 +220,26 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
   border-radius: 12px;
   color: var(--brand-color-text-secondary);
 }
+.project-shortcuts .project-shortcut {
+  inline-size: 52px;
+  block-size: auto;
+  min-block-size: 60px;
+  align-content: start;
+  row-gap: 2px;
+  padding: 2px 2px 4px;
+}
+.project-shortcut-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  max-inline-size: 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-align: center;
+  font-size: .75rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
 .project-avatar {
   inline-size: 40px;
   block-size: 40px;
@@ -274,7 +295,7 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
 .project-rail[data-compact='true'] .project-shortcuts { flex-direction: row; }
 .project-rail[data-compact='true'] .project-shortcut::before {
   inset-block: auto -4px;
-  inset-inline-start: 13px;
+  inset-inline-start: calc(50% - 9px);
   inline-size: 18px;
   block-size: 3px;
 }

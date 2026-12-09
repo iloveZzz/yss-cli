@@ -1,38 +1,59 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { pinProjectCheckout } from './bot-delivery-worktree.js'
-import type { BotMemoryFactsService } from './bot-memory-facts.js'
-import type { BotQueuedNotesService } from './bot-queued-notes.js'
 import {
-  dshSessionAvailable,
-  probeDsh,
-  runDshAcpPrompt,
+  buildCategoryADeltaBlock,
+  computeContextUsageSnapshot,
+  computeStaticBaselineDigest,
+  type BotContextSyncService,
+  type SeenBaselineItem,
+  type SeenSkillItem,
+  type StoredConversationSession,
+} from './bot-context-sync.js'
+import type { BotConversationalSetupService } from './contexts/bot-cognition/index.js'
+import type { BotEpisodicLogService } from './contexts/bot-cognition/index.js'
+import { formatConfirmedHandoffForPrompt, type BotHandoffService } from './bot-handoff.js'
+import type { BotMemoryFactsService } from './contexts/bot-cognition/index.js'
+import { matchTopicRecall } from './contexts/bot-cognition/index.js'
+import type { BotQueuedNotesService } from './contexts/bot-cognition/index.js'
+import { createScopedReadOnlyTools, fenceReferenceBlock } from './contexts/bot-cognition/index.js'
+import { formatRepoFactsForPrompt, loadRepoProjectFacts, type RepoFactsBundle } from './contexts/bot-cognition/index.js'
+import type { BotSearchService } from './bot-search.js'
+import type { BotStructuredInputService } from './contexts/bot-cognition/index.js'
+import type { StoredBotWatcher } from './contexts/bot-cognition/index.js'
+import {
+  getDefaultAgentRuntimeRegistry,
+  normalizeActiveAgentHost,
   startEditServer,
+  type AgentHostKind,
   type DshFileWriteEvent,
   type EditServerHandle,
-} from './dsh-acp.js'
-import { encodeDshRecord, recordedJob, terminalJobStatus } from './history.js'
-import { readJob } from './local-activities.js'
+} from './contexts/agent-runtime/index.js'
+import { encodeDshRecord, recordedJob, terminalJobStatus } from './kernel/storage/history.js'
+import { readJob } from './kernel/storage/local-activities.js'
 import type { LocalBots } from './local-bots.js'
 import {
   computeBotFolderScope,
   discoverAssistantSkillsWithContent,
+  MAX_SKILL_FILE_BYTES,
   parseBotAssistantOptions,
   proposeMemoryCandidate,
   type BotFolderScope,
+  type DiscoveredBotSkill,
   type LocalBotsAdmin,
-} from './local-bots-admin.js'
-import { findLatestPiSessionFile, probePi, runPiRpcPrompt } from './pi-runtime.js'
+} from './contexts/bot-cognition/index.js'
 import { identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
+import { composerReferences } from './protocol/contracts/bot-composer.js'
+import { limitBotPermission, type BotPermission } from './protocol/contracts/bot-access.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
-import { getRoot, type Workbench } from './workbench.js'
+import { getRoot, type Workbench } from './contexts/spec-governance/index.js'
 
 const BOT_CATALOG_KIND = 'botCatalog'
 const BOT_CONVERSATION_KIND = 'botConversation'
 const BOT_OPTIONS_KIND = 'botAssistantOptions'
 const BOT_EVIDENCE_KIND = 'botEvidence'
 const BOT_SESSION_KIND = 'botConversationSession'
+const BOT_FIRST_RUN_SHAPING_KIND = 'botFirstRunShaping'
 import {
   asArray,
   asObject,
@@ -43,8 +64,23 @@ import {
   PROFILE_INSTRUCTIONS,
   sendSchema,
   type FileDiffRecord,
-} from './local-bot-prompt.js'
-import { buildBotRoundTrace } from './local-bot-trace.js'
+} from './contexts/bot-cognition/index.js'
+import { buildBotRoundTrace } from './contexts/bot-cognition/index.js'
+
+function selectionKey(items: readonly ModelRow[]): string {
+  return JSON.stringify(items.map(item => [item.kind, item.id, item.kind === 'skill' ? item.fingerprint : null]))
+}
+
+function resolveSelectedSkill(
+  reference: { id: string, name: string, fingerprint: string },
+  skills: readonly DiscoveredBotSkill[],
+): DiscoveredBotSkill {
+  const skill = skills.find(row => row.id === reference.id && row.fingerprint === reference.fingerprint && row.selectable)
+  if (!skill) {
+    throw new WorkbenchError('CONFLICT', `技能「${reference.name}」的版本或可用范围已变化，请从草稿移除并重新选择。`, 409)
+  }
+  return skill
+}
 
 interface ActiveRun {
   jobId: string
@@ -61,6 +97,12 @@ export class BotRoundsService {
   private closing = false
   private memoryFacts?: BotMemoryFactsService
   private queuedNotes?: BotQueuedNotesService
+  private conversationalSetup?: BotConversationalSetupService
+  private structuredInputs?: BotStructuredInputService
+  private contextSync?: BotContextSyncService
+  private episodicLog?: BotEpisodicLogService
+  private handoff?: BotHandoffService
+  private botSearch?: BotSearchService
   private projectWriteClaimAcquirer?: (
     rootPath: string,
     title: string,
@@ -82,8 +124,95 @@ export class BotRoundsService {
     this.queuedNotes = service
   }
 
-  /** FR-02.3: True whenever conversation has an active, pending-accept, waiting-input, or unverified round. */
+  setConversationalSetup(service: BotConversationalSetupService): void {
+    this.conversationalSetup = service
+  }
+
+  setStructuredInputs(service: BotStructuredInputService): void {
+    this.structuredInputs = service
+  }
+
+  setContextSync(service: BotContextSyncService): void {
+    this.contextSync = service
+  }
+
+  setEpisodicLog(service: BotEpisodicLogService): void {
+    this.episodicLog = service
+  }
+
+  setHandoff(service: BotHandoffService): void {
+    this.handoff = service
+  }
+
+  setBotSearch(service: BotSearchService): void {
+    this.botSearch = service
+  }
+
+  /** FR-04.2: Compute explicit first-run shaping state for an assistant's solo chats (`eligible` | `shaping` | `completed`). */
+  getFirstRunShapingState(assistantId: string): 'eligible' | 'shaping' | 'completed' {
+    const stored = this.store.extensionById(BOT_FIRST_RUN_SHAPING_KIND, assistantId)
+    if (stored?.state === 'completed') return 'completed'
+    const catalogRaw = this.store.extensionById(BOT_CATALOG_KIND, 'main')
+    const assistant = asArray(catalogRaw?.assistants).find(a => String(a.id) === assistantId)
+    if (!assistant) return 'completed'
+    const instruction = String(asObject(assistant.settings).instruction ?? '').trim()
+    if (instruction.length > 0) return 'completed'
+    if (stored?.state === 'shaping') return 'shaping'
+    // Check if assistant already has any completed solo chat round
+    const soloConvIds = new Set(
+      this.store.extensionRows(BOT_CONVERSATION_KIND)
+        .filter(c => String(c.ownerId) === assistantId)
+        .map(c => String(c.id)),
+    )
+    for (const row of this.store.extensionRows('job')) {
+      const rec = recordedJob(row)
+      if (rec.kind !== 'botRound') continue
+      const bot = asObject(rec.bot)
+      if (bot.delivery || typeof bot.conversationId !== 'string') continue
+      if (soloConvIds.has(bot.conversationId) && rec.status === 'completed') return 'completed'
+    }
+    return 'eligible'
+  }
+
+  /** FR-03.3 / FR-06.1: True if assistant has ANY non-terminal in-flight round across solo chats, channels, or engineering deliveries/Mandates. */
+  hasAssistantInFlight(assistantId: string): boolean {
+    for (const [, convId] of this.pendingAccepts) {
+      const conv = this.store.extensionById(BOT_CONVERSATION_KIND, convId)
+      if (conv && (String(conv.ownerId) === assistantId || String(asObject(conv.draft).assistantId ?? '') === assistantId)) {
+        return true
+      }
+    }
+    for (const run of this.activeJobs.values()) {
+      const jobRow = this.store.extensionById('job', run.jobId)
+      if (jobRow && String(asObject(recordedJob(jobRow).bot).assistantId ?? '') === assistantId) return true
+    }
+    for (const row of this.store.extensionRows('job')) {
+      const rec = recordedJob(row)
+      if (terminalJobStatus(String(rec.status ?? ''))) continue
+      const bot = asObject(rec.bot)
+      if (String(bot.assistantId ?? '') === assistantId) return true
+      // Also check delivery/mandate rounds referencing this assistant
+      if (bot.delivery && String(asObject(bot.delivery).assistantId ?? '') === assistantId) return true
+    }
+    return false
+  }
+
+  /** FR-03.3 / FR-06.1: True ONLY if this channel's own conversations have a non-terminal in-flight round. */
+  hasChannelInFlight(channelId: string): boolean {
+    const channelConvIds = new Set(
+      this.store.extensionRows(BOT_CONVERSATION_KIND)
+        .filter(c => String(c.ownerId) === channelId)
+        .map(c => String(c.id)),
+    )
+    for (const cid of channelConvIds) {
+      if (this.isConversationBusy(cid)) return true
+    }
+    return false
+  }
+
+  /** FR-02.3 / FR-03.2: True whenever conversation has an active, pending-accept, waiting-input, or handoff-drafting round. */
   isConversationBusy(conversationId: string): boolean {
+    if (this.handoff?.isDraftingForConversation(conversationId)) return true
     for (const cid of this.pendingAccepts.values()) {
       if (cid === conversationId) return true
     }
@@ -125,8 +254,12 @@ export class BotRoundsService {
       if (bot.delivery) continue
       if (terminalJobStatus(String(rec.status ?? ''))) continue
       const jobId = String(rec.id)
+      this.structuredInputs?.expireForJob(jobId, 'service_cold_restart')
+      const approval = asObject(bot.writeApproval)
+      const pendingApproval = approval.status === 'pending' || approval.status === 'checking'
       const nextJob: ModelRow = {
         ...rec,
+        ...(pendingApproval ? { bot: { ...bot, writeApproval: { ...approval, status: 'invalidated', message: '工作台已重启，原写入请求失效。' } } } : {}),
         status: 'interrupted',
         updatedAt: now,
         error: { code: 'INTERRUPTED', message: '工作台重启，本轮执行已中断。' },
@@ -177,21 +310,30 @@ export class BotRoundsService {
   private readLatestAgentText(jobId: string): string {
     let cursor = 0
     let latest = ''
+    let streamingId: unknown
+    let streaming = ''
     for (;;) {
       const page = this.store.jobEvents(jobId, cursor)
       for (const evt of page.items) {
-        if (evt.kind === 'item/completed') {
+        if (evt.kind === 'item/agentMessage/delta') {
+          const payload = asObject(evt.payload)
+          if (typeof payload.delta !== 'string') continue
+          if (streamingId !== payload.itemId) streaming = ''
+          streamingId = payload.itemId
+          streaming = (streaming + payload.delta).slice(0, 4000)
+        } else if (evt.kind === 'item/completed') {
           const payload = asObject(evt.payload)
           const item = asObject(payload.item)
           if (item.type === 'agentMessage' && typeof item.text === 'string' && item.text.trim()) {
-            latest = item.text.trim()
+            latest = item.text.trim().slice(0, 4000)
+            streaming = ''
           }
         }
       }
       if (!page.hasMore || page.items.length === 0) break
       cursor = page.nextAfter
     }
-    return latest
+    return streaming.trim() || latest
   }
 
   private resolveReferenceExcerpt(conversationId: string, draft: ModelRow): string | null {
@@ -203,7 +345,25 @@ export class BotRoundsService {
     const targetRound = rounds.find(r => r.id === ref.roundId)
     if (!targetRound) return null
     const lastAgentText = this.readLatestAgentText(String(targetRound.id))
-    return lastAgentText ? lastAgentText.slice(0, 4000) : null
+    if (ref.kind !== 'conclusion') return lastAgentText || null
+
+    const bot = asObject(targetRound.bot)
+    const evidence = this.store.extensionById(BOT_EVIDENCE_KIND, String(targetRound.id))
+    const changeCount = evidence?.changeCount
+    const writes = bot.edit === false
+      ? '原轮为只读。'
+      : evidence?.captured === true && typeof changeCount === 'number'
+        ? `记录到 ${changeCount} 项受控文件变更。核对当前检出后再决定后续动作。`
+        : '原轮写入证据不完整，需在现有权限内核对。'
+    const status = String(targetRound.status ?? '')
+    const errorCode = asObject(targetRound.error).code
+    const reason = typeof errorCode === 'string' && /^[A-Z_]{1,48}$/.test(errorCode) ? ` · 原因 ${errorCode}` : ''
+    return [
+      `原轮 ${ref.roundId} · 状态 ${status}${reason}`,
+      `文件依据：${writes}`,
+      `原任务：${String(bot.prompt ?? '').slice(0, 1800)}`,
+      lastAgentText ? `已保留的回复（节选）：\n${lastAgentText.slice(0, 2200)}` : '原轮没有已保存的助手回复。',
+    ].join('\n')
   }
 
   private resolvePriorTurns(conversationId: string): Array<{ assistantName: string, prompt: string, reply: string }> {
@@ -219,20 +379,21 @@ export class BotRoundsService {
   }
 
   /** Accept and dispatch a normal Bot conversation turn (`POST /api/bots/:id/rounds`). */
-  async start(conversationId: string, body: unknown): Promise<ModelRow> {
+  async start(conversationId: string, body: unknown, internal?: { fromQueuedNote?: boolean }): Promise<ModelRow> {
     if (this.closing) {
       throw new WorkbenchError('CONFLICT', '工作台正在关闭，暂不受理新任务。', 409)
     }
     const convId = opaqueId.parse(conversationId)
     const parsed = sendSchema.parse(body)
-    const trimmedPrompt = parsed.prompt.trim()
-    if (!trimmedPrompt) {
-      throw new WorkbenchError('INVALID_INPUT', '请输入任务描述。')
+    const fromQueuedNote = internal?.fromQueuedNote === true
+    if (fromQueuedNote && parsed.grantId !== null) {
+      throw new WorkbenchError('FORBIDDEN', '队列补充轮次必须严格只读，严禁继承或携带编辑授权。', 403)
     }
-
-    const existing = this.store.jobByRequest(parsed.requestId)
-    if (existing) {
-      const rec = recordedJob(existing)
+    const trimmedPrompt = parsed.prompt.trim()
+    const requestedReferences = parsed.composerReferences ?? []
+    const requestedSelection = selectionKey(requestedReferences)
+    const replay = (stored: ModelRow) => {
+      const rec = recordedJob(stored)
       const bot = asObject(rec.bot)
       if (
         rec.kind === 'botRound'
@@ -240,18 +401,29 @@ export class BotRoundsService {
         && bot.assistantId === parsed.assistantId
         && bot.prompt === trimmedPrompt
         && (bot.grantId ?? null) === parsed.grantId
+        && selectionKey(asArray(bot.composerReferences)) === requestedSelection
+        && (!requestedReferences.length || bot.draftVersion === parsed.draftVersion)
       ) {
         return rec
       }
       throw new WorkbenchError('CONFLICT', '请求标识已用于不同的 Bot 任务。', 409)
     }
+    const existing = this.store.jobByRequest(parsed.requestId)
+    if (existing) return replay(existing)
+    const pendingConversation = this.pendingAccepts.get(parsed.requestId)
+    if (pendingConversation === convId) {
+      throw new WorkbenchError('CONFLICT', '原请求仍在核对受理结果。', 409, { botRequestPending: 'true' })
+    }
+    if (pendingConversation) {
+      throw new WorkbenchError('CONFLICT', '请求标识已用于其他 Bot 会话。', 409)
+    }
 
     this.pendingAccepts.set(parsed.requestId, convId)
     try {
-      return await this.admin.runWithConversationLock(convId, async () => {
+      return await this.admin.runWithConversationLock(convId, parsed.assistantId, async () => {
         const raced = this.store.jobByRequest(parsed.requestId)
         if (raced) {
-          return recordedJob(raced)
+          return replay(raced)
         }
 
         const conv = this.store.extensionById(BOT_CONVERSATION_KIND, convId)
@@ -266,6 +438,12 @@ export class BotRoundsService {
         if (conv.archived === true) {
           throw new WorkbenchError('CONFLICT', '历史对话只读。', 409)
         }
+        if (this.contextSync?.isConversationInvalidated(convId)) {
+          throw new WorkbenchError('FORBIDDEN', '原会话因安全撤回或敏感配置变更已失效，请新建干净会话继续。', 403)
+        }
+        if (this.handoff?.isDraftingForConversation(convId)) {
+          throw new WorkbenchError('CONFLICT', '当前正在生成结构化交接摘要，请等待完成或停止后再继续。', 409)
+        }
 
         const convVersion = typeof conv.version === 'number' ? conv.version : 0
         if (convVersion !== parsed.version) {
@@ -279,17 +457,32 @@ export class BotRoundsService {
         }
 
         const rawDraft = asObject(conv.draft)
-        if (Number(rawDraft.version ?? 0) !== parsed.draftVersion) {
-          throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿已变化，请重新保存草稿。', 409)
+        const pickedReferences = fromQueuedNote ? [] : composerReferences.parse(rawDraft.composerReferences ?? [])
+        if (!trimmedPrompt && !pickedReferences.some(item => item.kind === 'skill')) {
+          throw new WorkbenchError('INVALID_INPUT', '请输入任务描述或选择本轮技能。')
         }
-        if (String(rawDraft.text ?? '').trim() !== trimmedPrompt) {
-          throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿已变化，请重新保存草稿。', 409)
-        }
-        if (rawDraft.needsRecipient === true) {
-          throw new WorkbenchError('CONFLICT', '点名助手已移出过，请重新选择接手助手。', 409)
+        if (!fromQueuedNote) {
+          if (Number(rawDraft.version ?? 0) !== parsed.draftVersion) {
+            throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿已变化，请重新保存草稿。', 409)
+          }
+          if (rounds.some(round => asObject(round.bot).draftVersion === parsed.draftVersion)) {
+            throw new WorkbenchError('CONFLICT', '这份草稿已发送，请查看原轮或保存新草稿。', 409)
+          }
+          if (String(rawDraft.text ?? '').trim() !== trimmedPrompt) {
+            throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿已变化，请重新保存草稿。', 409)
+          }
+          if (selectionKey(pickedReferences) !== requestedSelection) {
+            throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿中的技能或助手引用已变化，请重新核对后发送。', 409)
+          }
+          if (rawDraft.needsRecipient === true) {
+            throw new WorkbenchError('CONFLICT', '点名助手已移出过，请重新选择接手助手。', 409)
+          }
         }
 
         const channel = channels.find(c => c.id === conv.ownerId)
+        if (channel && pickedReferences.some(item => item.kind === 'assistant')) {
+          throw new WorkbenchError('CONFLICT', '频道请通过成员选择器指定接手助手。', 409)
+        }
         let assistant: ModelRow | undefined
         if (channel) {
           const chSettings = asObject(channel.settings)
@@ -310,7 +503,7 @@ export class BotRoundsService {
 
         const assistantSettings = asObject(assistant.settings)
         const runtime = asObject(conv.runtime ?? assistantSettings.runtime)
-        const host = runtime.host === 'dsh' || runtime.host === 'pi' ? runtime.host : null
+        const host = normalizeActiveAgentHost(runtime.host)
         if (!host) {
           throw new WorkbenchError('NOT_IMPLEMENTED', `暂不支持宿主：${String(runtime.host ?? 'unknown')}`, 501)
         }
@@ -324,100 +517,45 @@ export class BotRoundsService {
 
         const options = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, parsed.assistantId))
 
-        let edit = false
-        let grantObj: ModelRow | null = null
-        let checkoutSnapshot: ModelRow | null = null
-        let checkoutRoot: string | null = null
-        let folderScope: BotFolderScope | null = null
-
-        const storedCheckout = conv.checkout && typeof conv.checkout === 'object' && !Array.isArray(conv.checkout)
-          ? (conv.checkout as ModelRow)
-          : null
-        if (storedCheckout && typeof storedCheckout.projectId === 'string') {
-          const project = this.workbench.project(storedCheckout.projectId)
-          if (project.active !== true) {
-            throw new WorkbenchError('CONFLICT', '所关联工程已停用，请重新核对工程。', 409)
-          }
-          checkoutRoot = getRoot(project)
-          const pinned = await pinProjectCheckout(storedCheckout.projectId, checkoutRoot)
-          checkoutSnapshot = {
-            projectId: pinned.projectId,
-            name: String(project.name ?? pinned.projectId),
-            path: pinned.rootPath,
-            branch: pinned.expectedBranch,
-            head: pinned.expectedHead,
-            digest: pinned.gitBaseline.indexDigest,
-          }
-          folderScope = computeBotFolderScope(options, pinned.projectId, pinned.rootPath)
-        }
-
         if (parsed.grantId) {
-          const activeGrant = asObject((view.conversation as ModelRow).grant)
-          if (
-            !activeGrant.id
-            || activeGrant.id !== parsed.grantId
-            || activeGrant.assistantId !== parsed.assistantId
-            || rounds.some(r => asObject(r.bot).grantId === parsed.grantId)
-          ) {
-            throw new WorkbenchError('CONFLICT', '本轮编辑授权已失效，请重新授权或撤回后发送。', 409)
-          }
-          if (!checkoutSnapshot || !folderScope) {
-            throw new WorkbenchError('CONFLICT', '关联工程已移除，请重新核对授权。', 409)
-          }
-          if (activeGrant.checkout !== checkoutSnapshot.digest) {
-            throw new WorkbenchError('CONFLICT', '工程检出已变化，本轮编辑授权已失效。', 409)
-          }
-          const grantScope = asObject(activeGrant.folderScope)
-          const grantDirs = Object.keys(asObject(grantScope.directories)).sort()
-          const currentDirs = Object.keys(folderScope.directories).sort()
-          if (
-            grantScope.mode !== folderScope.mode
-            || grantDirs.length !== currentDirs.length
-            || grantDirs.some((d, idx) => d !== currentDirs[idx])
-          ) {
-            throw new WorkbenchError('CONFLICT', '助手目录范围已变化，请重新授权编辑。', 409)
-          }
-          if (options.permission === 'readOnly' || folderScope.reason) {
-            throw new WorkbenchError('CONFLICT', folderScope.reason ?? '助手工程权限上限为仅只读。', 409)
-          }
-          edit = true
-          grantObj = activeGrant
+          throw new WorkbenchError('CONFLICT', '旧编辑授权已失效。请重新核对运行设置后发送。', 409)
+        }
+        if (conv.unavailableProject) {
+          throw new WorkbenchError('CONFLICT', '默认绑定项目已失效，请在运行设置中重新选择项目。', 409)
         }
 
-        let probeIdentity: string | null = null
-        let actualModel: { provider: string, id: string } | null = null
-        if (host === 'dsh') {
-          const probe = await probeDsh(this.store.directory, { selectedModel: requestedModel })
-          if (!probe.status.available) {
-            throw new WorkbenchError('NOT_READY', probe.status.message || 'DSH 宿主当前不可用。', 503)
-          }
-          probeIdentity = probe.runtimeIdentity
-          actualModel = probe.status.model
-        } else {
-          const probe = await probePi(this.store.directory, { selectedModel: requestedModel })
-          if (!probe.status.available) {
-            throw new WorkbenchError('NOT_READY', probe.status.message || 'Pi 宿主当前不可用。', 503)
-          }
-          probeIdentity = probe.runtimeIdentity
-          actualModel = probe.status.model
+        let checkoutSnapshot: Awaited<ReturnType<LocalBotsAdmin['checkout']>> | null = null
+        let folderScope: BotFolderScope | null = null
+        const storedCheckout = asObject(conv.checkout)
+        if (typeof storedCheckout.projectId === 'string') {
+          checkoutSnapshot = await this.admin.checkout(storedCheckout.projectId)
+          folderScope = computeBotFolderScope(options, checkoutSnapshot.projectId, checkoutSnapshot.path)
         }
 
-        if (edit && grantObj) {
-          if (typeof grantObj.runtimeIdentity === 'string' && grantObj.runtimeIdentity !== probeIdentity) {
-            throw new WorkbenchError('CONFLICT', '宿主状态已变化，请重新授权编辑。', 409)
-          }
-          const expectedGrantModel = grantObj.expectedModel && typeof grantObj.expectedModel === 'object'
-            ? (grantObj.expectedModel as { provider?: unknown, id?: unknown })
-            : null
-          if (
-            expectedGrantModel
-            && typeof expectedGrantModel.provider === 'string'
-            && typeof expectedGrantModel.id === 'string'
-            && (expectedGrantModel.provider !== actualModel?.provider || expectedGrantModel.id !== actualModel?.id)
-          ) {
-            throw new WorkbenchError('CONFLICT', '实际模型已变化，请重新授权编辑。', 409)
-          }
+        const accessMode = fromQueuedNote || !checkoutSnapshot || folderScope?.reason
+          ? 'readOnly' : limitBotPermission(conv.permission, options.permission)
+        const edit = accessMode === 'fullAccess'
+        const checkoutRoot = checkoutSnapshot?.path ?? null
+        if (accessMode !== 'readOnly' && checkoutSnapshot && !(
+          storedCheckout.identity
+            ? storedCheckout.identity === checkoutSnapshot.identity
+            : storedCheckout.path === checkoutSnapshot.path && storedCheckout.branch === checkoutSnapshot.branch &&
+              storedCheckout.head === checkoutSnapshot.head && storedCheckout.digest === checkoutSnapshot.digest
+        )) {
+          throw new WorkbenchError('CONFLICT', '项目检出已变化，请在运行设置中核对并采用当前检出。', 409)
         }
+
+        const registry = getDefaultAgentRuntimeRegistry()
+        const probe = await registry.probe(host, {
+          dataDir: this.store.directory,
+          selectedModel: requestedModel,
+        })
+        if (!probe.status.available) {
+          throw new WorkbenchError('NOT_READY', probe.status.message || `${registry.displayName(host)} 宿主当前不可用。`, 503)
+        }
+        const actualModel = probe.status.model
+
+
 
         const profile = typeof assistantSettings.profile === 'string' ? assistantSettings.profile : 'custom'
         const profileInstruction = PROFILE_INSTRUCTIONS[profile] ?? ''
@@ -428,46 +566,121 @@ export class BotRoundsService {
         const memberDuties = channelSettings ? asObject(channelSettings.memberDuties) : {}
         const memberDuty = channelSettings ? String(memberDuties[parsed.assistantId] ?? '') : undefined
 
-        // FR-19 & FR-06.1: assistant private memories are strictly isolated to solo chats (never injected into channels),
-        // excluding archived entries and recalling topic-tagged entries on demand.
-        const savedMemories = !channel && options.memoryEnabled
-          ? options.memories
-              .filter(m => m.state === 'saved' && m.archived !== true && typeof m.text === 'string')
-              .filter(m => {
-                if (m.pinned !== false) return true
-                const topic = typeof m.topic === 'string' ? m.topic.toLowerCase() : ''
-                return Boolean(topic && trimmedPrompt.toLowerCase().includes(topic))
-              })
-              .map(m => String(m.text))
-          : []
-        // FR-06.2: Project Shared Facts strictly isolated by bound projectId (injected into both solo & channel chats bound to this project).
+        // FR-19 & GAP-05: assistant private memories are strictly isolated to solo chats (never injected into channels),
+        // excluding archived entries and recalling topic-tagged entries with exact token/alias/pathPrefix matching.
         const boundProjectId = checkoutSnapshot?.projectId ? String(checkoutSnapshot.projectId) : null
+        const topicHitReasons: string[] = []
+        const activeSavedMemoryRows = !channel && options.memoryEnabled
+          ? options.memories.filter(m => m.state === 'saved' && m.archived !== true && typeof m.text === 'string')
+          : []
+        const residentMemories: string[] = []
+        const dynamicMemories: Array<{ topic: string, text: string }> = []
+        const currentSeenMemories: SeenBaselineItem[] = []
+        for (const m of activeSavedMemoryRows) {
+          const text = String(m.text)
+          const topic = typeof m.topic === 'string' && m.topic.trim() ? m.topic.trim() : '默认'
+          const pinned = m.pinned !== false
+          currentSeenMemories.push({ id: String(m.id ?? sha256(text).slice(0, 12)), topic, text, pinned })
+          if (pinned) {
+            residentMemories.push(text)
+          } else {
+            const aliases = Array.isArray(m.aliases) ? m.aliases.filter((a): a is string => typeof a === 'string') : []
+            const pathPrefixes = Array.isArray(m.pathPrefixes) ? m.pathPrefixes.filter((p): p is string => typeof p === 'string') : []
+            const matches = matchTopicRecall(
+              [{ id: String(m.id ?? ''), topic, aliases, pathPrefixes, text, pinned: false }],
+              trimmedPrompt,
+              1,
+            )
+            if (matches.length > 0) {
+              dynamicMemories.push({ topic, text })
+              if (matches[0]?.hitReason) topicHitReasons.push(`个人记忆[${topic}]: ${matches[0].hitReason}`)
+            }
+          }
+        }
+
+        // FR-06.2 & GAP-05: Project Shared Facts strictly isolated by bound projectId.
         const projectFactBundle = boundProjectId && this.memoryFacts
           ? this.memoryFacts.getInjectableFactsForProject(boundProjectId, trimmedPrompt)
-          : { resident: [], topicRecalled: [] }
-        const projectFacts = [...projectFactBundle.resident, ...projectFactBundle.topicRecalled]
-          .map(f => ({ topic: f.topic, text: f.text }))
-        const discoveredSkills = discoverAssistantSkillsWithContent(
+          : { resident: [], topicRecalled: [], topicHitReasons: [] }
+        for (const reason of projectFactBundle.topicHitReasons) {
+          topicHitReasons.push(`项目事实[${reason.topic}]: ${reason.hitReason}`)
+        }
+        const residentProjectFacts = projectFactBundle.resident.map(f => ({ topic: f.topic, text: f.text }))
+        const dynamicProjectFacts = projectFactBundle.topicRecalled.map(f => ({ topic: f.topic, text: f.text }))
+        const currentSeenProjectFacts: SeenBaselineItem[] = boundProjectId && this.memoryFacts
+          ? this.memoryFacts.getProjectFacts(boundProjectId).doc.facts
+              .filter(f => f.state === 'saved' && !f.archived)
+              .map(f => ({ id: f.id, topic: f.topic, text: f.text, pinned: f.pinned }))
+          : []
+
+        // FR-08: Load dual-source Git repo project facts (`CONTEXT.md` + `docs/project-facts.md`, read-only).
+        const repoFactsBundle: RepoFactsBundle | null =
+          boundProjectId && checkoutRoot && folderScope?.mode !== 'blocked'
+            ? loadRepoProjectFacts(checkoutRoot)
+            : null
+        const allowReadRepoOriginal = (relPath: string): boolean => {
+          if (!folderScope || folderScope.mode === 'default') return true
+          if (folderScope.mode === 'blocked') return false
+          const dirs = Object.keys(folderScope.directories)
+          return dirs.some(dir => relPath === dir || relPath.startsWith(`${dir}/`))
+        }
+        const repoFactsBlock = formatRepoFactsForPrompt(repoFactsBundle, allowReadRepoOriginal)
+
+        const skillReferences = pickedReferences.filter(item => item.kind === 'skill')
+        const loadRoundSkills = () => discoverAssistantSkillsWithContent(
           this.workbench,
           options,
-          checkoutSnapshot?.projectId ? String(checkoutSnapshot.projectId) : null,
+          boundProjectId,
           folderScope?.mode === 'blocked' ? null : checkoutRoot,
           profile,
           folderScope,
+          skillReferences.length > 0,
         )
+        const discoveredSkills = loadRoundSkills()
         const enabledSkills = discoveredSkills.filter(skill => skill.available && skill.enabled)
-        const settingsDigest = sha256(JSON.stringify({
-          assistantInstruction,
-          channelInstruction,
-          savedMemories,
-          skills: enabledSkills.map(s => [s.id, s.fingerprint]),
-          folderScope: folderScope ? { mode: folderScope.mode, dirs: Object.keys(folderScope.directories).sort() } : null,
+        const selectedSkills = skillReferences.map(ref => resolveSelectedSkill(ref, discoveredSkills))
+        const recordedSkills = new Map(selectedSkills.map(skill => [skill.id, skill]))
+        if (selectedSkills.reduce((bytes, skill) => bytes + Buffer.byteLength(skill.content, 'utf8'), 0) > MAX_SKILL_FILE_BYTES) {
+          throw new WorkbenchError('INVALID_INPUT', '本轮所选技能正文合计超过 64 KiB，请减少选择后重试。')
+        }
+        const usedManualSkill = selectedSkills.some(skill => skill.manualOnly)
+        const currentSeenSkills: SeenSkillItem[] = enabledSkills.map(s => ({
+          id: s.id,
+          name: s.name,
+          description: s.description,
+          fingerprint: s.fingerprint,
         }))
 
-        const expectedDelivery = Array.isArray(rawDraft.expectedDelivery)
+        // FR-02.1: Static/resident baseline digest EXCLUDES dynamic topic-recalled items & visual metadata (avatar).
+        const staticBaselineDigest = computeStaticBaselineDigest({
+          profileInstruction,
+          assistantInstruction,
+          channelInstruction,
+          channelPurpose,
+          memberDuty,
+          folderScope,
+          boundProjectId,
+        })
+
+        // FR-02.3: If repo facts transitioned from clean -> blocked_or_removed since last turn, trigger Category B!
+        const priorSession = this.contextSync?.getSession(convId) ?? (this.store.extensionById(BOT_SESSION_KIND, convId) as unknown as StoredConversationSession | null)
+        if (
+          priorSession
+          && priorSession.seenRepoFactsSecurityState === 'clean'
+          && repoFactsBundle
+          && repoFactsBundle.securityState === 'blocked_or_removed'
+        ) {
+          this.contextSync?.invalidateConversation(
+            convId,
+            '随仓工程事实触发密钥拒载或安全拦截，原会话上下文已失效，请新建干净会话继续。',
+          )
+          throw new WorkbenchError('FORBIDDEN', '随仓工程事实触发密钥拒载或安全拦截，原会话已失效，请新建干净会话继续。', 403)
+        }
+
+        const expectedDelivery = !fromQueuedNote && Array.isArray(rawDraft.expectedDelivery)
           ? rawDraft.expectedDelivery.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
           : []
-        const referenceObj = rawDraft.reference && typeof rawDraft.reference === 'object' && !Array.isArray(rawDraft.reference)
+        const referenceObj = !fromQueuedNote && rawDraft.reference && typeof rawDraft.reference === 'object' && !Array.isArray(rawDraft.reference)
           ? (rawDraft.reference as ModelRow)
           : null
 
@@ -478,8 +691,10 @@ export class BotRoundsService {
           profileInstruction,
           assistantInstruction,
           channelInstruction,
-          memoryCount: savedMemories.length,
-          skills: enabledSkills.map(s => s.name),
+          memoryCount: residentMemories.length + dynamicMemories.length,
+          projectFactCount: residentProjectFacts.length + dynamicProjectFacts.length,
+          repoFactFiles: repoFactsBundle?.files.filter(f => f.status === 'loaded' || f.status === 'truncated_budget').map(f => f.path) ?? [],
+          skills: [...new Set([...enabledSkills, ...selectedSkills].map(s => s.name))],
           ...(folderScope ? { scope: folderScope } : {}),
           ...(channelPurpose ? { channelPurpose } : {}),
           ...(memberDuty ? { memberDuty } : {}),
@@ -502,8 +717,11 @@ export class BotRoundsService {
             assistantName,
             assistantProfile: profile,
             prompt: trimmedPrompt,
-            draftVersion: parsed.draftVersion,
-            grantId: edit ? parsed.grantId : null,
+            // GAP-01: Queued note continuations must NEVER mark the user's unsent draft as consumed.
+            draftVersion: fromQueuedNote ? -1 : parsed.draftVersion,
+            fromQueuedNote,
+            grantId: null,
+            accessMode,
             runtime: {
               host,
               model: actualModel,
@@ -518,6 +736,9 @@ export class BotRoundsService {
           error: null,
         }
 
+        if (edit && !this.projectWriteClaimAcquirer) {
+          throw new WorkbenchError('NOT_READY', '工程写入占用服务不可用。', 503)
+        }
         const writeClaim =
           edit && checkoutRoot && this.projectWriteClaimAcquirer
             ? await this.projectWriteClaimAcquirer(checkoutRoot, `Bot 对话授权编辑 · ${assistantName}`)
@@ -528,11 +749,39 @@ export class BotRoundsService {
           if (!latestConv || Number(latestConv.version ?? 0) !== convVersion) {
             throw new WorkbenchError('CONCURRENT_CHANGE', '会话已变化，请刷新后重试。', 409)
           }
+          if (pickedReferences.length && this.contextSync?.isConversationInvalidated(convId)) {
+            throw new WorkbenchError('FORBIDDEN', '原会话因范围或敏感配置变更已失效，请新建干净会话继续。', 403)
+          }
+          if (selectedSkills.length || accessMode !== 'readOnly') {
+            const latestOptions = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, parsed.assistantId))
+            if (latestOptions.revision !== options.revision) {
+              throw new WorkbenchError('CONCURRENT_CHANGE', '助手设置已变化，请重新核对权限和技能后发送。', 409)
+            }
+            if (writeClaim) {
+              const liveSkills = loadRoundSkills()
+              for (const ref of skillReferences) resolveSelectedSkill(ref, liveSkills)
+            }
+          }
+          const liveAssistants = pickedReferences.some(ref => ref.kind === 'assistant')
+            ? asArray(this.store.extensionById(BOT_CATALOG_KIND, 'main')?.assistants)
+            : []
+          const recordedReferences = pickedReferences.map(ref => {
+            if (ref.kind === 'skill') {
+              const skill = recordedSkills.get(ref.id)!
+              return { ...ref, name: skill.name, source: skill.source, manualOnly: skill.manualOnly }
+            }
+            const linked = liveAssistants.find(row => row.id === ref.id && row.archived !== true)
+            if (!linked) {
+              throw new WorkbenchError('CONFLICT', `关联助手「${ref.name}」已失效，请从草稿移除后重试。`, 409)
+            }
+            return { ...ref, name: String(asObject(linked.settings).name ?? ref.name) }
+          })
+          if (recordedReferences.length) asObject(jobRecord.bot).composerReferences = recordedReferences
 
           const recordsToSave: Array<{ kind: string, id: string, payload: ModelRow }> = [
             { kind: 'job', id: jobId, payload: encodeDshRecord('job', jobRecord) },
           ]
-          if (edit && parsed.grantId) {
+          if (latestConv.grant) {
             recordsToSave.push({
               kind: BOT_CONVERSATION_KIND,
               id: convId,
@@ -550,51 +799,212 @@ export class BotRoundsService {
           })
           this.onChanged?.()
 
-          const sessionRec = this.store.extensionById(BOT_SESSION_KIND, convId)
+          const sessionRec = priorSession
           const dshSessionsDir = join(this.store.directory, 'bot-dsh-sessions', convId)
           const piSessionsDir = join(this.store.directory, 'bot-pi-sessions', convId)
           mkdirSync(dshSessionsDir, { recursive: true })
           mkdirSync(piSessionsDir, { recursive: true })
 
+          const wasHostCompacted = sessionRec?.hostCompacted === true
           const canResumeConsecutiveTurn = Boolean(
             sessionRec
+            && sessionRec.invalidatedNeedsFresh !== true
+            && !wasHostCompacted
+            && sessionRec.usedManualSkill !== true
             && sessionRec.host === host
             && sessionRec.assistantId === parsed.assistantId
             && Number(sessionRec.roundCount ?? -1) === rounds.length
-            && (sessionRec.settingsDigest === undefined || sessionRec.settingsDigest === settingsDigest),
+            && sessionRec.staticBaselineDigest === staticBaselineDigest,
           )
-          let priorDshSessionId: string | null = null
-          let priorPiSessionFile: string | null = null
-          if (canResumeConsecutiveTurn && host === 'dsh' && typeof sessionRec?.dshSessionId === 'string') {
-            if (dshSessionAvailable(dshSessionsDir, sessionRec.dshSessionId)) {
-              priorDshSessionId = sessionRec.dshSessionId
-            }
-          }
-          if (canResumeConsecutiveTurn && host === 'pi' && typeof sessionRec?.piSessionFile === 'string') {
-            if (existsSync(sessionRec.piSessionFile)) {
-              priorPiSessionFile = sessionRec.piSessionFile
+          const preparedPrior = canResumeConsecutiveTurn
+            ? registry.prepareSession(host, {
+                sessionsDir: join(this.store.directory, `bot-${host}-sessions`, convId),
+                sessionId: typeof sessionRec?.dshSessionId === 'string' ? sessionRec.dshSessionId : null,
+                sessionFile: typeof sessionRec?.piSessionFile === 'string' ? sessionRec.piSessionFile : null,
+              })
+            : null
+          const priorDshSessionId = preparedPrior?.sessionId ?? null
+          const priorPiSessionFile = preparedPrior?.sessionFile ?? null
+
+          const sessionResumed = Boolean(preparedPrior?.available)
+          const coldRebuildReason = sessionResumed
+            ? null
+            : sessionRec?.usedManualSkill === true
+              ? '上轮使用了仅本轮生效的手动技能，已重新加载正常会话上下文'
+              : wasHostCompacted
+                ? '宿主发生压缩·已冷重建重注基线'
+                : sessionRec && rounds.length > 0
+                  ? '静态基线变化或原宿主会话不可续接·已冷重建'
+                  : null
+
+          // FR-02.3: Category A minimal Delta hot-sync on native resumed turns.
+          const deltaResult = sessionResumed && sessionRec
+            ? buildCategoryADeltaBlock({
+                prevMemories: Array.isArray(sessionRec.seenMemories) ? sessionRec.seenMemories : [],
+                nextMemories: currentSeenMemories,
+                prevProjectFacts: Array.isArray(sessionRec.seenProjectFacts) ? sessionRec.seenProjectFacts : [],
+                nextProjectFacts: currentSeenProjectFacts,
+                prevSkills: Array.isArray(sessionRec.seenSkills) ? sessionRec.seenSkills : [],
+                nextSkills: currentSeenSkills,
+                prevRepoFactsDigest: typeof sessionRec.seenRepoFactsDigest === 'string' ? sessionRec.seenRepoFactsDigest : null,
+                nextRepoFactsDigest: repoFactsBundle?.digest ?? null,
+                nextRepoFactsFormatted: repoFactsBlock,
+              })
+            : { text: null, summary: [] as string[] }
+
+          // FR-05.2: 48h Recent Work Brief on cold start ONLY (strict 3-layer isolation, excludes handoff source S1).
+          const handoffSourceObj = conv.handoffSource && typeof conv.handoffSource === 'object' && !Array.isArray(conv.handoffSource)
+            ? (conv.handoffSource as ModelRow)
+            : null
+          const excludeSourceConvIds = typeof handoffSourceObj?.conversationId === 'string' ? [handoffSourceObj.conversationId] : []
+          const recentWorkEnabled = channel
+            ? channelSettings?.recentWorkEnabled !== false
+            : options.recentWorkEnabled !== false
+          const recentWorkResult = !sessionResumed && this.episodicLog
+            ? this.episodicLog.buildRecentWorkBrief({
+                layer: channel ? 'channel' : 'solo',
+                assistantId: parsed.assistantId,
+                channelId: channel ? String(channel.id) : null,
+                currentConversationId: convId,
+                excludeConversationIds: excludeSourceConvIds,
+                projectId: boundProjectId,
+                enabled: recentWorkEnabled,
+              })
+            : { text: null, count: 0, ids: [] }
+
+          // FR-03.2/3.3: Confirmed handoff summary on clean child session S2 OR non-Category-B cold recovery.
+          let handoffSummaryBlock: string | null = null
+          if (!sessionResumed) {
+            if (typeof conv.handoffSummary === 'string' && conv.handoffSummary.trim()) {
+              handoffSummaryBlock = formatConfirmedHandoffForPrompt(
+                conv.handoffSummary,
+                String(handoffSourceObj?.title ?? '原会话'),
+              )
+            } else if (rounds.length > 0 && this.handoff) {
+              const latestConfirmed = this.handoff.getLatestConfirmedForConversation(convId)
+              if (latestConfirmed?.renderedMarkdown) {
+                handoffSummaryBlock = formatConfirmedHandoffForPrompt(
+                  latestConfirmed.renderedMarkdown,
+                  latestConfirmed.sourceTitle,
+                )
+              }
             }
           }
 
-          const sessionResumed = Boolean(priorDshSessionId || priorPiSessionFile)
-          const fullPrompt = composeBotPrompt({
-            prompt: trimmedPrompt,
+          // Emit Trace context injection event for full transparency (FR-01.4, FR-02.1, FR-02.3, FR-05.2).
+          this.store.commitEffects({
+            events: [
+              {
+                jobId,
+                kind: 'botContextInjection',
+                payload: {
+                  sessionResumed,
+                  coldRebuildReason,
+                  deltaSummary: deltaResult.summary,
+                  residentMemoryCount: sessionResumed ? 0 : residentMemories.length,
+                  dynamicMemoryCount: dynamicMemories.length,
+                  residentFactCount: sessionResumed ? 0 : residentProjectFacts.length,
+                  dynamicFactCount: dynamicProjectFacts.length,
+                  repoFactCount: sessionResumed
+                    ? 0
+                    : (repoFactsBundle?.files.filter(f => f.status === 'loaded' || f.status === 'truncated_budget').length ?? 0),
+                  recentWorkCount: recentWorkResult.count,
+                  skillIndexCount: sessionResumed ? 0 : enabledSkills.length,
+                  topicHitReasons,
+                  hasHandoffSummary: Boolean(handoffSummaryBlock),
+                },
+                createdAt: now,
+              },
+            ],
+          })
+
+          // FR-04.2: Explicit first-run shaping ONLY in personal solo chat, when instruction is empty,
+          // NOT from queued note, and NOT manually edit-granted (edit grant respects user choice & exits eligible -> completed).
+          let isFirstRunShaping = false
+          if (!channel && !fromQueuedNote) {
+            const shapingState = this.getFirstRunShapingState(parsed.assistantId)
+            if (shapingState === 'eligible') {
+              if (accessMode !== 'readOnly') {
+                this.store.saveExtension(BOT_FIRST_RUN_SHAPING_KIND, parsed.assistantId, {
+                  state: 'completed',
+                  reason: 'explicit_edit_grant_first_round',
+                  updatedAt: now,
+                })
+              } else {
+                isFirstRunShaping = true
+                this.store.saveExtension(BOT_FIRST_RUN_SHAPING_KIND, parsed.assistantId, {
+                  state: 'shaping',
+                  jobId,
+                  updatedAt: now,
+                })
+              }
+            }
+          }
+
+          const dismissReceipts = this.conversationalSetup
+            ? this.conversationalSetup.listReceiptsForConversation(convId).slice(-5)
+            : []
+          const shapingGuidance = isFirstRunShaping
+            ? [
+                '# 一次性首轮任务塑形指导（仅本轮生效）',
+                '当前助手尚无角色指令，这是用户在个人单聊显式发送的第 1 条只读真实任务：',
+                '1. 若缺少最关键的背景，可先发起至多 1 张紧凑的结构化收集卡（ask_structured_input）补齐；',
+                '2. 请优先以严格只读模式完成一小块真实可核查的工作并交付可见结果；',
+                `3. 交付结果后，顺带调用 propose_bot_setup 提交 1 张固化提案卡：严格限定为 1 项针对当前助手自身（assistantId: "${parsed.assistantId}"）的 update_assistant 操作，且仅允许填写角色指令（instruction）、称号（title）与推荐已发现技能（enableSkills），严禁放宽权限上限或预设工程目录。`,
+              ].join('\n')
+            : ''
+
+          // On cold rebuild with existing turns, prefer confirmed handoff summary if present; else fall back to 6 prior turns.
+          const priorTurns = sessionResumed
+            ? []
+            : (handoffSummaryBlock && rounds.length === 0)
+              ? []
+              : (handoffSummaryBlock ? [] : this.resolvePriorTurns(convId))
+
+          const composedBase = composeBotPrompt({
+            prompt: trimmedPrompt || '请使用本轮选中的技能处理当前会话中的任务。',
             assistantName,
             profileInstruction,
             assistantInstruction,
             channelInstruction,
             channelPurpose,
             memberDuty,
-            memories: savedMemories,
-            projectFacts,
-            skills: enabledSkills.map(s => ({ name: s.name, content: s.content })),
+            memories: residentMemories,
+            dynamicMemories,
+            projectFacts: residentProjectFacts,
+            dynamicProjectFacts,
+            repoFactsBlock,
+            recentWorkBrief: recentWorkResult.text,
+            handoffSummaryBlock,
+            deltaBlock: deltaResult.text,
+            skillIndex: enabledSkills.map(s => ({
+              id: s.id,
+              name: s.name,
+              description: s.description,
+              source: s.source,
+            })),
+            resumedTurn: sessionResumed,
             checkout: checkoutSnapshot,
             edit,
+            accessMode,
             folderScope,
-            referenceText: this.resolveReferenceExcerpt(convId, rawDraft),
+            referenceText: fromQueuedNote ? null : this.resolveReferenceExcerpt(convId, rawDraft),
             expectedDelivery,
-            priorTurns: sessionResumed ? [] : this.resolvePriorTurns(convId),
+            priorTurns,
           })
+          const receiptSection = dismissReceipts.length
+            ? `# 配置提案历史只读回执\n${dismissReceipts.map(r => `- ${r.text}`).join('\n')}`
+            : ''
+          const assistantReferences = recordedReferences.filter(ref => ref.kind === 'assistant')
+          const referenceSection = assistantReferences.length
+            ? fenceReferenceBlock('BOT_ASSISTANT_REFERENCES',
+                '用户关联了以下助手作为本轮任务的引用对象。由当前助手处理并回复，关联本身不派发任务，也不授权读取对方的会话或记忆。',
+                assistantReferences.map(ref => `- ${ref.name}（${ref.id}）`).join('\n'))
+            : ''
+          const skillSections = selectedSkills.map(skill => fenceReferenceBlock('BOT_SELECTED_SKILL',
+            `用户明确选用了技能「${skill.name}」（${skill.source}）。请在本轮按任务和已有权限使用以下正文。`, skill.content))
+          const fullPrompt = [shapingGuidance, receiptSection, composedBase, referenceSection, ...skillSections]
+            .filter(Boolean).join('\n\n')
 
           const controller = new AbortController()
           const diffs = new Map<string, FileDiffRecord>()
@@ -604,16 +1014,31 @@ export class BotRoundsService {
             jobId,
             convId,
             assistantId: parsed.assistantId,
+            channelId: channel ? String(channel.id) : null,
+            convTitle: String(conv.title ?? assistantName),
+            boundProjectId,
             isChannel: Boolean(channel),
+            isFirstRunShaping,
             rawPrompt: trimmedPrompt,
-            settingsDigest,
+            staticBaselineDigest,
+            seenMemories: currentSeenMemories,
+            seenProjectFacts: currentSeenProjectFacts,
+            seenSkills: currentSeenSkills,
+            seenRepoFactsDigest: repoFactsBundle?.digest ?? null,
+            seenRepoFactsSecurityState: repoFactsBundle?.securityState ?? 'clean',
+            priorReadSkillIds: sessionResumed && Array.isArray(sessionRec?.readSkillIds)
+              ? sessionRec.readSkillIds.filter((s): s is string => typeof s === 'string')
+              : [],
+            enabledSkills,
+            selectedSkills,
+            usedManualSkill,
             nextRoundCount,
             host,
             prompt: fullPrompt,
             checkoutSnapshot,
             checkoutRoot,
             folderScope,
-            edit,
+            accessMode,
             model: actualModel,
             thinkingLevel,
             dshSessionsDir,
@@ -651,16 +1076,29 @@ export class BotRoundsService {
     jobId: string
     convId: string
     assistantId: string
+    channelId: string | null
+    convTitle: string
+    boundProjectId: string | null
     isChannel: boolean
+    isFirstRunShaping?: boolean
     rawPrompt: string
-    settingsDigest: string
+    staticBaselineDigest: string
+    seenMemories: SeenBaselineItem[]
+    seenProjectFacts: SeenBaselineItem[]
+    seenSkills: SeenSkillItem[]
+    seenRepoFactsDigest: string | null
+    seenRepoFactsSecurityState: 'clean' | 'blocked_or_removed'
+    priorReadSkillIds: string[]
+    enabledSkills: DiscoveredBotSkill[]
+    selectedSkills: DiscoveredBotSkill[]
+    usedManualSkill: boolean
     nextRoundCount: number
     host: 'dsh' | 'pi'
     prompt: string
     checkoutSnapshot: ModelRow | null
     checkoutRoot: string | null
     folderScope: BotFolderScope | null
-    edit: boolean
+    accessMode: BotPermission
     model: { provider: string, id: string } | null
     thinkingLevel: string | null
     dshSessionsDir: string
@@ -678,6 +1116,124 @@ export class BotRoundsService {
     let finalStatus: string = 'completed'
     let finalError: { code: string, message: string } | null = null
     let resultPayload: ModelRow | null = null
+    let questionDisconnected = false
+    let writeApproval: Promise<void> | undefined
+    let approvalClaim: { release: () => void } | undefined
+
+    const verifyWriteScope = async () => {
+      const checkout = params.checkoutSnapshot
+      if (!checkout || typeof checkout.projectId !== 'string' || controller.signal.aborted || this.closing) {
+        throw new WorkbenchError('CANCELED', '本轮写入已失效。', 409)
+      }
+      const current = await this.admin.checkout(checkout.projectId)
+      const catalog = this.store.extensionById(BOT_CATALOG_KIND, 'main')
+      const assistant = asArray(catalog?.assistants).find(bot => bot.id === assistantId && bot.archived !== true)
+      const channel = asArray(catalog?.channels).find(row => row.id === params.channelId && row.archived !== true)
+      const memberIds = asObject(channel?.settings).memberIds
+      const conversation = this.store.extensionById(BOT_CONVERSATION_KIND, convId)
+      const options = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, assistantId))
+      const scope = computeBotFolderScope(options, current.projectId, current.path)
+      if (!assistant || !conversation || conversation.archived === true ||
+          (params.channelId && (!channel || !Array.isArray(memberIds) || !memberIds.includes(assistantId))) ||
+          current.identity !== checkout.identity || asObject(conversation.checkout).projectId !== current.projectId ||
+          limitBotPermission(conversation.permission, options.permission) !== params.accessMode || scope.reason ||
+          scope.mode !== params.folderScope?.mode ||
+          JSON.stringify(Object.keys(scope.directories).sort()) !== JSON.stringify(Object.keys(params.folderScope.directories).sort()) ||
+          this.contextSync?.isConversationInvalidated(convId)) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '检出、权限或目录范围已变化，本轮写入已失效。', 409)
+      }
+      if (controller.signal.aborted || this.closing) {
+        throw new WorkbenchError('CANCELED', '本轮写入已失效。', 409)
+      }
+    }
+
+    const requestWriteApproval = async (target: { path: string; action: 'write' | 'edit' }, signal: AbortSignal) => {
+      await verifyWriteScope()
+      signal.throwIfAborted()
+      const checkout = params.checkoutSnapshot!
+      const scope = params.folderScope!
+      const requestId = newId()
+      const approval = {
+        id: requestId,
+        assistantId,
+        project: checkout.name,
+        branch: checkout.branch,
+        head: checkout.head,
+        checkoutPath: checkout.path,
+        path: target.path,
+        action: target.action,
+        directories: scope.mode === 'selected' ? Object.keys(scope.directories) : ['.'],
+      }
+      const record = (status: string, message?: string) => {
+        const row = readJob(this.store, jobId, true)
+        const now = new Date().toISOString()
+        this.store.commitEffects({
+          records: [{ kind: 'job', id: jobId, payload: encodeDshRecord('job', {
+            ...row,
+            ...(status === 'pending' ? { status: 'waitingInput' } : {}),
+            updatedAt: now,
+            bot: { ...asObject(row.bot), ...(status === 'approved' ? { edit: true } : {}), writeApproval: {
+              ...asObject(asObject(row.bot).writeApproval), ...approval, status, ...(message ? { message } : {}),
+            } },
+          }) }],
+          events: [{ jobId, kind: status === 'pending' ? 'inputRequested' : 'botWriteApproval', createdAt: now,
+            payload: status === 'pending'
+              ? { requestId, request: { protocolMethod: 'bot/requestWrite', params: approval } }
+              : { requestId, status, message },
+          }],
+        })
+        this.onChanged?.()
+      }
+      try {
+        const answer = await new Promise<unknown>((resolve, reject) => {
+          const cleanup = () => {
+            controller.signal.removeEventListener('abort', abort)
+            signal.removeEventListener('abort', disconnect)
+            waiters.delete(requestId)
+          }
+          const abort = () => {
+            cleanup()
+            reject(new WorkbenchError('CANCELED', '写入确认已取消。', 409))
+          }
+          const disconnect = () => {
+            questionDisconnected = true
+            controller.abort()
+          }
+          waiters.set(requestId, {
+            resolve: value => { cleanup(); resolve(value) },
+            reject: cause => { cleanup(); reject(cause) },
+          })
+          controller.signal.addEventListener('abort', abort, { once: true })
+          signal.addEventListener('abort', disconnect, { once: true })
+          try { record('pending') } catch (cause) { cleanup(); reject(cause) }
+        })
+        if (answer !== 'allow') {
+          record('denied')
+          throw new WorkbenchError('FORBIDDEN', '用户选择继续只读。', 403)
+        }
+        await verifyWriteScope()
+        if (!this.projectWriteClaimAcquirer) throw new WorkbenchError('NOT_READY', '工程写入占用服务不可用。', 503)
+        approvalClaim = await this.projectWriteClaimAcquirer(String(checkout.path), 'Bot · 本轮写入')
+        await verifyWriteScope()
+        signal.throwIfAborted()
+        record('approved')
+      } catch (cause) {
+        if (asObject(asObject(readJob(this.store, jobId, true).bot).writeApproval).status !== 'denied') {
+          approvalClaim?.release()
+          approvalClaim = undefined
+          record('invalidated', cause instanceof Error ? cause.message : '写入确认已失效。')
+        }
+        throw cause
+      }
+    }
+    let observedHostCompacted = false
+    const readSkillsInTurn = new Set([
+      ...params.priorReadSkillIds,
+      ...params.selectedSkills.filter(skill => !skill.manualOnly).map(skill => skill.id),
+    ])
+    for (const skill of params.selectedSkills) {
+      if (!skill.manualOnly) this.contextSync?.recordSkillRead(convId, skill.id)
+    }
 
     try {
       rmSync(privateCwd, { recursive: true, force: true })
@@ -687,15 +1243,64 @@ export class BotRoundsService {
       const projectId = String(params.checkoutSnapshot?.projectId ?? '')
       const allowedDirs = params.folderScope?.mode === 'selected' ? Object.keys(params.folderScope.directories) : []
       const scopeBlocked = params.folderScope?.mode === 'blocked'
+      const scopedReadOnlyTools = this.botSearch
+        ? createScopedReadOnlyTools({
+            sessionKey: `${convId}:${jobId}`,
+            workbench: this.workbench,
+            store: this.store,
+            searchService: this.botSearch,
+            scope: params.isChannel && params.channelId
+              ? { kind: 'channel', channelId: params.channelId, projectId: params.boundProjectId }
+              : { kind: 'solo', assistantId, projectId: params.boundProjectId },
+            folderScope: params.folderScope,
+            enabledSkills: params.enabledSkills,
+            onSkillRead: (skillId) => {
+              readSkillsInTurn.add(skillId)
+              this.contextSync?.recordSkillRead(convId, skillId)
+            },
+            onTrace: (evt) => {
+              this.store.commitEffects({
+                events: [
+                  {
+                    jobId,
+                    kind: 'botReadOnlyToolCall',
+                    payload: evt as unknown as ModelRow,
+                    createdAt: new Date().toISOString(),
+                  },
+                ],
+              })
+              this.onChanged?.()
+            },
+          })
+        : null
       editServer = await startEditServer({
         root: params.checkoutRoot ?? privateCwd,
         allowFileTools: hasCheckout,
-        readOnly: !params.edit,
+        readOnly: params.accessMode === 'readOnly',
+        ...(params.accessMode !== 'readOnly' ? {
+          beforeWrite: async (target, signal) => {
+            if (params.accessMode === 'requestEdit') {
+              writeApproval ??= requestWriteApproval(target, signal)
+              await writeApproval
+            }
+            signal.throwIfAborted()
+            await verifyWriteScope()
+          },
+        } : {}),
+        // FR-08.2 / CM-Q10: Regular solo/channel chats NEVER write CONTEXT.md or docs/project-facts.md directly.
+        allowRepoFactWrite: () => false,
         allowedPath: (relPath) => {
           if (scopeBlocked) return false
           if (!allowedDirs.length) return true
           return allowedDirs.some(dir => relPath === dir || relPath.startsWith(`${dir}/`))
         },
+        ...(scopedReadOnlyTools
+          ? {
+              onSearchMemoryAndHistory: scopedReadOnlyTools.onSearchMemoryAndHistory,
+              onReadProjectWiki: scopedReadOnlyTools.onReadProjectWiki,
+              onReadSkill: scopedReadOnlyTools.onReadSkill,
+            }
+          : {}),
         onFileRead: (evt) => {
           if (!hasCheckout) return
           this.store.commitEffects({
@@ -770,21 +1375,11 @@ export class BotRoundsService {
           })
           this.onChanged?.()
         },
-        onAskQuestion: async ({ prompt, reason, options }) => {
-          if (controller.signal.aborted || this.closing) {
+        onAskQuestion: async ({ prompt, reason, options }, questionSignal) => {
+          if (controller.signal.aborted || this.closing || questionSignal.aborted) {
             throw new WorkbenchError('CANCELED', '本轮已停止。', 409)
           }
-          const memoryCandidate =
-      !params.isChannel && finalStatus === 'completed'
-        ? proposeMemoryCandidate(this.store, assistantId, convId, jobId, params.rawPrompt)
-        : false
-    if (resultPayload) {
-      resultPayload = { ...resultPayload, memoryCandidate }
-    } else if (memoryCandidate) {
-      resultPayload = { memoryCandidate }
-    }
-
-    const latestRow = this.store.extensionById('job', jobId)
+          const latestRow = this.store.extensionById('job', jobId)
           if (!latestRow) {
             throw new WorkbenchError('NOT_FOUND', '任务记录不存在。', 404)
           }
@@ -796,23 +1391,19 @@ export class BotRoundsService {
           const answer = await new Promise<unknown>((resolveWait, rejectWait) => {
             const cleanup = () => {
               controller.signal.removeEventListener('abort', onAbort)
+              questionSignal.removeEventListener('abort', onDisconnect)
               waiters.delete(requestId)
             }
             const onAbort = () => {
               cleanup()
               rejectWait(new WorkbenchError('CANCELED', '本轮已被取消。', 409))
             }
-            waiters.set(requestId, {
-              resolve: (val) => {
-                cleanup()
-                resolveWait(val)
-              },
-              reject: (err) => {
-                cleanup()
-                rejectWait(err)
-              },
-            })
-            controller.signal.addEventListener('abort', onAbort, { once: true })
+            const onDisconnect = () => {
+              if (controller.signal.aborted) return
+              questionDisconnected = true
+              editServer?.disarm()
+              controller.abort()
+            }
 
             const askAt = new Date().toISOString()
             const waitingJob: ModelRow = { ...current, status: 'waitingInput', updatedAt: askAt }
@@ -841,10 +1432,142 @@ export class BotRoundsService {
                 },
               ],
             })
+            waiters.set(requestId, {
+              resolve: (val) => {
+                cleanup()
+                resolveWait(val)
+              },
+              reject: (err) => {
+                cleanup()
+                rejectWait(err)
+              },
+            })
+            controller.signal.addEventListener('abort', onAbort, { once: true })
+            questionSignal.addEventListener('abort', onDisconnect, { once: true })
             this.onChanged?.()
           })
           return typeof answer === 'string' ? answer : JSON.stringify(answer ?? '')
         },
+        onAskStructuredInput: this.structuredInputs
+          ? async (req, questionSignal) => {
+              if (controller.signal.aborted || this.closing || questionSignal.aborted) {
+                throw new WorkbenchError('CANCELED', '本轮已停止。', 409)
+              }
+              const latestRow = this.store.extensionById('job', jobId)
+              if (!latestRow) throw new WorkbenchError('NOT_FOUND', '任务记录不存在。', 404)
+              const current = recordedJob(latestRow)
+              if (terminalJobStatus(String(current.status ?? ''))) {
+                throw new WorkbenchError('CONFLICT', '当前任务已结束。', 409)
+              }
+              const mergedCtrl = new AbortController()
+              const onAbort = () => mergedCtrl.abort()
+              const onDisconnect = () => {
+                if (controller.signal.aborted) return
+                questionDisconnected = true
+                editServer?.disarm()
+                controller.abort()
+                mergedCtrl.abort()
+              }
+              controller.signal.addEventListener('abort', onAbort, { once: true })
+              questionSignal.addEventListener('abort', onDisconnect, { once: true })
+              try {
+                const { wireText } = await this.structuredInputs!.createAndWait(
+                  {
+                    jobId,
+                    conversationId: convId,
+                    sessionKind: 'conversation',
+                    isChannel: params.isChannel,
+                    isEditRound: params.accessMode !== 'readOnly',
+                    request: req,
+                  },
+                  mergedCtrl.signal,
+                  (card) => {
+                    const askAt = new Date().toISOString()
+                    const waitingJob: ModelRow = { ...current, status: 'waitingInput', updatedAt: askAt }
+                    this.store.commitEffects({
+                      records: [{ kind: 'job', id: jobId, payload: encodeDshRecord('job', waitingJob) }],
+                      events: [
+                        {
+                          jobId,
+                          kind: 'inputRequested',
+                          payload: {
+                            requestId: card.id,
+                            structuredCardId: card.id,
+                            structuredCardType: card.cardType,
+                            request: {
+                              protocolMethod: 'bot/askStructuredInput',
+                              params: {
+                                cardType: card.cardType,
+                                reason: card.reason,
+                                questions: [{ question: card.title, options: card.options.map(o => ({ label: o.label })) }],
+                              },
+                            },
+                          },
+                          createdAt: askAt,
+                        },
+                      ],
+                    })
+                    this.onChanged?.()
+                  },
+                )
+                const afterRow = this.store.extensionById('job', jobId)
+                if (afterRow) {
+                  const after = recordedJob(afterRow)
+                  if (!terminalJobStatus(String(after.status ?? ''))) {
+                    const resumedAt = new Date().toISOString()
+                    this.store.commitEffects({
+                      records: [{ kind: 'job', id: jobId, payload: encodeDshRecord('job', { ...after, status: 'running', updatedAt: resumedAt }) }],
+                      events: [{ jobId, kind: 'inputResolved', payload: { structured: true }, createdAt: resumedAt }],
+                    })
+                    this.onChanged?.()
+                  }
+                }
+                return wireText
+              } finally {
+                controller.signal.removeEventListener('abort', onAbort)
+                questionSignal.removeEventListener('abort', onDisconnect)
+              }
+            }
+          : undefined,
+        onInspectBotSetup: this.conversationalSetup
+          ? async (input) => {
+              try {
+                const res = await this.conversationalSetup!.inspectBotSetup(input)
+                return { text: JSON.stringify(res, null, 2) }
+              } catch (e) {
+                return { text: e instanceof Error ? e.message : String(e), isError: true }
+              }
+            }
+          : undefined,
+        onProposeBotSetup: this.conversationalSetup
+          ? async (args) => {
+              try {
+                const proposal = await this.conversationalSetup!.createProposal({
+                  conversationId: convId,
+                  jobId,
+                  sessionKind: 'conversation',
+                  rawInput: args,
+                  shapingOnlyAssistantId: params.isFirstRunShaping ? assistantId : null,
+                })
+                return {
+                  text: JSON.stringify({
+                    ok: true,
+                    proposalId: proposal.id,
+                    status: proposal.status,
+                    summary: proposal.summary,
+                    operationsCount: proposal.operations.length,
+                    requiresRiskAck: proposal.requiresRiskAck,
+                    riskWarnings: proposal.riskWarnings,
+                    advisoryNotes: proposal.advisoryNotes,
+                    inFlightNotice: proposal.inFlightNotice,
+                    note: '配置提案卡已生成并呈现给用户，未确认前不会落盘。',
+                  }, null, 2),
+                }
+              } catch (e) {
+                return { text: e instanceof Error ? e.message : String(e), isError: true }
+              }
+            }
+          : undefined,
       })
 
       const startAt = new Date().toISOString()
@@ -863,118 +1586,112 @@ export class BotRoundsService {
         })
       }
 
-      if (host === 'dsh') {
-        const res = await runDshAcpPrompt({
-          dataDir: this.store.directory,
-          runId: jobId,
-          privateCwd,
-          sessionsDir: params.dshSessionsDir,
-          prompt: params.prompt,
-          sessionId: params.priorDshSessionId,
-          model: params.model,
-          thinkingLevel: params.thinkingLevel,
-          readOnly: !params.edit,
-          editServer,
-          signal: controller.signal,
-          onConfiguration: (cfg) => {
-            this.store.commitEffects({
-              events: [
-                {
-                  jobId,
-                  kind: 'acpConfiguration',
-                  payload: {
-                    host: cfg.host,
-                    provider: cfg.provider,
-                    model: cfg.model,
-                    version: cfg.version,
-                    thinkingLevel: cfg.thinkingLevel,
-                    readOnly: cfg.readOnly,
-                  },
-                  createdAt: new Date().toISOString(),
+      const registry = getDefaultAgentRuntimeRegistry()
+      const sessionsDir = join(this.store.directory, `bot-${host}-sessions`, convId)
+      const res = await registry.runTurn(host, {
+        dataDir: this.store.directory,
+        runId: jobId,
+        privateCwd,
+        sessionsDir,
+        sessionId: params.priorDshSessionId,
+        sessionFile: params.priorPiSessionFile,
+        prompt: params.prompt,
+        model: params.model,
+        thinkingLevel: params.thinkingLevel,
+        readOnly: params.accessMode === 'readOnly',
+        editServer,
+        signal: controller.signal,
+        onConfiguration: (cfg) => {
+          this.store.commitEffects({
+            events: [
+              {
+                jobId,
+                kind: 'acpConfiguration',
+                payload: {
+                  host: cfg.host,
+                  provider: cfg.provider,
+                  model: cfg.model,
+                  version: cfg.version,
+                  thinkingLevel: cfg.thinkingLevel,
+                  readOnly: cfg.readOnly,
                 },
-              ],
-            })
-            this.onChanged?.()
-          },
-          onEvent: (kind, payload) => {
-            this.store.commitEffects({
-              events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }],
-            })
-            this.onChanged?.()
-          },
-        })
-        this.store.saveExtension(BOT_SESSION_KIND, convId, {
-          host: 'dsh',
-          assistantId,
-          roundCount: nextRoundCount,
-          settingsDigest: params.settingsDigest,
-          dshSessionId: res.sessionId,
-          updatedAt: new Date().toISOString(),
-        })
-        resultPayload = {
-          sessionId: res.sessionId,
-          stopReason: res.stopReason,
-          model: res.model,
-        }
-      } else {
-        const res = await runPiRpcPrompt({
-          dataDir: this.store.directory,
-          runId: jobId,
-          privateCwd,
-          sessionsDir: params.piSessionsDir,
-          sessionFile: params.priorPiSessionFile,
-          prompt: params.prompt,
-          model: params.model,
-          thinkingLevel: params.thinkingLevel,
-          readOnly: !params.edit,
-          editServer,
-          signal: controller.signal,
-          onConfiguration: (cfg) => {
-            this.store.commitEffects({
-              events: [
-                {
-                  jobId,
-                  kind: 'acpConfiguration',
-                  payload: {
-                    host: cfg.host,
-                    provider: cfg.provider,
-                    model: cfg.model,
-                    version: cfg.version,
-                    thinkingLevel: cfg.thinkingLevel,
-                    readOnly: cfg.readOnly,
-                  },
-                  createdAt: new Date().toISOString(),
-                },
-              ],
-            })
-            this.onChanged?.()
-          },
-          onEvent: (kind, payload) => {
-            this.store.commitEffects({
-              events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }],
-            })
-            this.onChanged?.()
-          },
-        })
-        const nextSessionFile = res.sessionFile ?? findLatestPiSessionFile(params.piSessionsDir)
-        if (nextSessionFile) {
-          this.store.saveExtension(BOT_SESSION_KIND, convId, {
-            host: 'pi',
-            assistantId,
-            roundCount: nextRoundCount,
-            settingsDigest: params.settingsDigest,
-            piSessionFile: nextSessionFile,
-            updatedAt: new Date().toISOString(),
+                createdAt: new Date().toISOString(),
+              },
+            ],
           })
-        }
-        resultPayload = {
-          sessionId: res.sessionId,
-          ...(nextSessionFile ? { sessionFile: nextSessionFile } : {}),
-          stopReason: res.stopReason,
-          model: res.model,
-        }
+          this.onChanged?.()
+        },
+        onEvent: (kind, payload) => {
+          if (kind === 'hostCompacted' || kind === 'botHostCompacted') {
+            observedHostCompacted = true
+          }
+          this.store.commitEffects({
+            events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }],
+          })
+          this.onChanged?.()
+        },
+      })
+      const nextSessionFile = res.sessionFile ?? registry.prepareSession(host, { sessionsDir }).sessionFile
+      const liveSession = this.contextSync?.getSession(convId)
+      const usageSnapshot = computeContextUsageSnapshot({
+        used: res.latestContextUsed,
+        size: res.latestContextSize,
+        model: res.model ?? params.model,
+      })
+      const turnCompacted = observedHostCompacted || Boolean(res.hostCompacted)
+      if (turnCompacted && !observedHostCompacted) {
+        this.store.commitEffects({
+          events: [
+            {
+              jobId,
+              kind: 'hostCompacted',
+              payload: { host, notice: '检测到宿主发生压缩，下轮将自动冷重建并重注静态基线。' },
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        })
+      }
+      const nextSession: StoredConversationSession = {
+        host,
+        assistantId,
+        roundCount: nextRoundCount,
+        staticBaselineDigest: params.staticBaselineDigest,
+        ...(res.sessionId ? { dshSessionId: res.sessionId } : {}),
+        ...(nextSessionFile ? { piSessionFile: nextSessionFile } : {}),
+        seenMemories: params.seenMemories,
+        seenProjectFacts: params.seenProjectFacts,
+        seenSkills: params.seenSkills,
+        seenRepoFactsDigest: params.seenRepoFactsDigest,
+        seenRepoFactsSecurityState: params.seenRepoFactsSecurityState,
+        readSkillIds: [...readSkillsInTurn],
+        hostCompacted: turnCompacted,
+        ...(params.usedManualSkill ? { usedManualSkill: true } : {}),
+        invalidatedNeedsFresh: liveSession?.invalidatedNeedsFresh === true,
+        invalidatedReason: liveSession?.invalidatedReason ?? null,
+        invalidatedAt: liveSession?.invalidatedAt ?? null,
+        contextUsage: usageSnapshot,
+        updatedAt: new Date().toISOString(),
+      }
+      this.store.saveExtension(BOT_SESSION_KIND, convId, nextSession as unknown as ModelRow)
+      resultPayload = {
+        sessionId: res.sessionId,
+        ...(nextSessionFile ? { sessionFile: nextSessionFile } : {}),
+        stopReason: res.stopReason,
+        model: res.model,
+        contextUsage: usageSnapshot,
+        ...(turnCompacted ? { hostCompacted: true } : {}),
       }
     } catch (error) {
+      if (observedHostCompacted) {
+        const prevSess = this.store.extensionById(BOT_SESSION_KIND, convId)
+        this.store.saveExtension(BOT_SESSION_KIND, convId, {
+          ...(prevSess ?? {}),
+          host,
+          assistantId,
+          hostCompacted: true,
+          updatedAt: new Date().toISOString(),
+        } as ModelRow)
+      }
       const msg = error instanceof Error ? error.message : String(error)
       const isCancel = controller.signal.aborted || (error instanceof WorkbenchError && error.code === 'CANCELED')
       finalStatus = isCancel ? 'canceled' : 'failed'
@@ -985,13 +1702,34 @@ export class BotRoundsService {
             message: msg,
           }
     } finally {
+      if (questionDisconnected || (waiters.size > 0 && !controller.signal.aborted)) {
+        finalStatus = 'interrupted'
+        finalError = { code: 'INTERRUPTED', message: '等待答复时宿主连接中断。原问题可用于准备续办。' }
+        editServer?.disarm()
+        controller.abort()
+      }
+      this.structuredInputs?.expireForJob(jobId, finalStatus)
       await editServer?.close()
       rmSync(privateCwd, { recursive: true, force: true })
+      approvalClaim?.release()
       params.writeClaim?.release()
     }
 
     if (this.closing) {
       this.activeJobs.delete(jobId)
+    // FR-04.2: Converge first-run shaping state (completed on success/explicit stop/output/manual instruction; eligible only on clean failure with zero output and empty instruction)
+    if (params.isFirstRunShaping) {
+      const catRaw = this.store.extensionById(BOT_CATALOG_KIND, 'main')
+      const curBot = asArray(catRaw?.assistants).find(a => String(a.id) === assistantId)
+      const curInstruction = String(asObject(curBot?.settings).instruction ?? '').trim()
+      const producedOutput = this.readLatestAgentText(jobId).trim().length > 0
+      const shouldComplete = finalStatus === 'completed' || finalStatus === 'canceled' || producedOutput || curInstruction.length > 0
+      this.store.saveExtension(BOT_FIRST_RUN_SHAPING_KIND, assistantId, {
+        state: shouldComplete ? 'completed' : 'eligible',
+        reason: shouldComplete ? finalStatus : 'transient_failure_no_output',
+        updatedAt: new Date().toISOString(),
+      })
+    }
       return
     }
 
@@ -1012,7 +1750,7 @@ export class BotRoundsService {
 
     const memoryCandidate =
       !params.isChannel && finalStatus === 'completed'
-        ? proposeMemoryCandidate(this.store, assistantId, convId, jobId, params.rawPrompt)
+        ? proposeMemoryCandidate(this.store, assistantId, convId, jobId, params.rawPrompt, this.memoryFacts)
         : false
     if (resultPayload) {
       resultPayload = { ...resultPayload, memoryCandidate }
@@ -1020,6 +1758,7 @@ export class BotRoundsService {
       resultPayload = { memoryCandidate }
     }
 
+    const finalReplyText = this.readLatestAgentText(jobId)
     const latestRow = this.store.extensionById('job', jobId)
     if (latestRow) {
       const latest = recordedJob(latestRow)
@@ -1027,6 +1766,8 @@ export class BotRoundsService {
         ...latest,
         status: finalStatus,
         updatedAt: endAt,
+        // GAP-08: Persist reply excerpt on settled job for fast FTS5 full-text search.
+        replyExcerpt: finalReplyText.slice(0, 4000),
         result: resultPayload,
         error: finalError,
       }
@@ -1049,7 +1790,40 @@ export class BotRoundsService {
       })
     }
 
+    // FR-05.1: Deterministic zero-LLM episodic work log write (Fail-Closed secret scan inside service).
+    this.episodicLog?.record({
+      scopeKind: params.isChannel ? 'channel' : 'solo',
+      assistantId,
+      channelId: params.channelId,
+      conversationId: convId,
+      projectId: params.boundProjectId,
+      roundId: jobId,
+      title: params.convTitle || params.rawPrompt.slice(0, 60),
+      summary: finalStatus === 'completed'
+        ? (finalReplyText || params.rawPrompt).slice(0, 240)
+        : '',
+      filesChangedCount: files.length,
+      outcome: (finalStatus === 'completed' || finalStatus === 'canceled' || finalStatus === 'interrupted')
+        ? finalStatus
+        : 'failed',
+    })
+    // FR-03.2: Mark any active handoffReady draft for this conversation as regular stale (`handoffStaleRegular`).
+    this.handoff?.onConversationRoundAdded(convId)
+
     this.activeJobs.delete(jobId)
+    // FR-04.2: Converge first-run shaping state (completed on success/explicit stop/output/manual instruction; eligible only on clean failure with zero output and empty instruction)
+    if (params.isFirstRunShaping) {
+      const catRaw = this.store.extensionById(BOT_CATALOG_KIND, 'main')
+      const curBot = asArray(catRaw?.assistants).find(a => String(a.id) === assistantId)
+      const curInstruction = String(asObject(curBot?.settings).instruction ?? '').trim()
+      const producedOutput = this.readLatestAgentText(jobId).trim().length > 0
+      const shouldComplete = finalStatus === 'completed' || finalStatus === 'canceled' || producedOutput || curInstruction.length > 0
+      this.store.saveExtension(BOT_FIRST_RUN_SHAPING_KIND, assistantId, {
+        state: shouldComplete ? 'completed' : 'eligible',
+        reason: shouldComplete ? finalStatus : 'transient_failure_no_output',
+        updatedAt: new Date().toISOString(),
+      })
+    }
     // FR-04.2: Settle queued notes for solo conversations (readyToSend by default, at most 1 strictly read-only auto-continue,
     // or retain as unconsumed_retained on failure/stop/cancel).
     if (!params.isChannel && this.queuedNotes) {
@@ -1060,20 +1834,122 @@ export class BotRoundsService {
       })
       if (settled.action === 'auto_continue_readonly' && settled.combinedPrompt) {
         const liveConv = this.store.extensionById(BOT_CONVERSATION_KIND, convId)
-        if (liveConv && liveConv.archived !== true) {
+        if (liveConv && liveConv.archived !== true && !this.contextSync?.isConversationInvalidated(convId)) {
           const liveDraft = asObject(liveConv.draft)
-          void this.start(convId, {
-            requestId: `qauto_${newId().slice(0, 16)}`,
-            prompt: settled.combinedPrompt,
-            assistantId,
-            version: Number(liveConv.version ?? 0),
-            draftVersion: Number(liveDraft.version ?? 0),
-            grantId: null, // Strictly read-only: NEVER inherits edit authorization!
-          }).catch(() => {})
+          void this.start(
+            convId,
+            {
+              requestId: `qauto_${newId().slice(0, 16)}`,
+              prompt: settled.combinedPrompt,
+              assistantId,
+              version: Number(liveConv.version ?? 0),
+              draftVersion: Number(liveDraft.version ?? 0),
+              grantId: null, // Strictly read-only: NEVER inherits edit authorization!
+            },
+            { fromQueuedNote: true },
+          ).catch((err) => {
+            const msg = err instanceof Error ? err.message : String(err)
+            this.queuedNotes?.revertConsumedToRetained(settled.notes.map(n => n.id), `自动只读续跑未能启动：${msg}`)
+          })
+        } else {
+          this.queuedNotes.revertConsumedToRetained(settled.notes.map(n => n.id), '原会话已归档或已失效，已保留未消费条目。')
         }
       }
     }
     this.onChanged?.()
+  }
+
+  /**
+   * FR-01.2 / Wave 3.5 FR-02.3: Execute one strictly read-only Heartbeat follow-up using the
+   * real assistant & solo-chat context (zero file writes, zero edit grant, zero draft mutation,
+   * zero setup/question tools).
+   */
+  async runReadOnlyHeartbeat(watcher: StoredBotWatcher): Promise<string> {
+    const convId = watcher.conversationId
+    if (!convId) {
+      throw new WorkbenchError('INVALID_INPUT', 'Heartbeat 缺少目标单聊会话 ID。')
+    }
+    if (this.contextSync?.isConversationInvalidated(convId)) {
+      throw new WorkbenchError('CONFLICT', '原会话上下文已失效，请新建干净会话后按需重设。', 409)
+    }
+    if (this.isConversationBusy(convId)) {
+      throw new WorkbenchError('CONFLICT', '单聊会话当前忙碌，禁止抢占。', 409)
+    }
+    const conv = this.store.extensionById(BOT_CONVERSATION_KIND, convId)
+    if (!conv || conv.archived === true) {
+      throw new WorkbenchError('CONFLICT', '目标单聊会话不存在或已归档。', 409)
+    }
+    const catalogRaw = this.store.extensionById(BOT_CATALOG_KIND, 'main')
+    const assistants = asArray(catalogRaw?.assistants)
+    const assistant = assistants.find(a => a.id === conv.ownerId && a.archived !== true)
+    if (!assistant) {
+      throw new WorkbenchError('CONFLICT', '所属助手不存在或已归档。', 409)
+    }
+    const assistantId = String(assistant.id)
+    const assistantSettings = asObject(assistant.settings)
+    const assistantName = String(assistantSettings.name ?? assistantId)
+    const profile = typeof assistantSettings.profile === 'string' ? assistantSettings.profile : 'custom'
+    const profileInstruction = PROFILE_INSTRUCTIONS[profile] ?? ''
+    const assistantInstruction = String(assistantSettings.instruction ?? '')
+    const options = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, assistantId))
+    const savedMemories = options.memoryEnabled
+      ? options.memories
+          .filter(m => m.state === 'saved' && m.archived !== true && m.pinned !== false && typeof m.text === 'string')
+          .map(m => String(m.text))
+      : []
+    const priorTurns = this.resolvePriorTurns(convId).slice(-4)
+    const runtime = asObject(conv.runtime ?? assistantSettings.runtime)
+    const registry = getDefaultAgentRuntimeRegistry()
+    const preferredHost = registry.resolveDefaultHost(runtime.host)
+    const rawModel = runtime.model && typeof runtime.model === 'object' && !Array.isArray(runtime.model)
+      ? (runtime.model as { provider?: unknown, id?: unknown })
+      : null
+    const requestedModel = rawModel && typeof rawModel.provider === 'string' && typeof rawModel.id === 'string'
+      ? { provider: rawModel.provider, id: rawModel.id }
+      : null
+
+    const resolved = await registry.resolveAvailableHost(this.store.directory, {
+      preferredHost,
+      selectedModel: requestedModel,
+      requireIsolated: false,
+    })
+    const host: AgentHostKind | null = resolved?.host ?? null
+    const actualModel = resolved?.model ?? null
+
+    const heartbeatPrompt = [
+      `你是 YSS 工作台助手「${assistantName}」，正在执行一次严格只读的定时单聊跟进（Heartbeat）。`,
+      '绝对禁令：不得修改任何文件、不得申请编辑授权、不得发起工具调用或配置提案，仅输出一段简明扼要的中文跟进观察摘要（不超过 300 字）。',
+      profileInstruction ? `# Profile 默认规则\n${profileInstruction}` : '',
+      assistantInstruction.trim() ? `# 角色指令\n${assistantInstruction.trim()}` : '',
+      savedMemories.length ? `# 已保存长期偏好\n${savedMemories.map((m, i) => `${i + 1}. ${m}`).join('\n')}` : '',
+      priorTurns.length
+        ? `# 最近单聊上下文\n${priorTurns.map((t, i) => `第 ${i + 1} 轮 用户：${t.prompt.slice(0, 400)}\n助手：${t.reply.slice(0, 600)}`).join('\n\n')}`
+        : '# 最近单聊上下文\n（尚无历史对话）',
+      `# 本次跟进检查目标\n${watcher.prompt || watcher.title}`,
+    ].filter(Boolean).join('\n\n')
+
+    if (!host) {
+      // Host temporarily unavailable: surface as transient_error in BotWatcherService so checksUsed is NOT decremented.
+      throw new WorkbenchError('NOT_READY', '本机 Pi/DSH 宿主当前未就绪，本次 Heartbeat 记为临时异常（不扣减检查次数）。', 503)
+    }
+
+    const runId = newId()
+    const privateCwd = join(this.store.directory, 'tmp', 'bot-heartbeat-cwd', runId)
+    mkdirSync(privateCwd, { recursive: true })
+    try {
+      const res = await registry.runTurn(host, {
+        dataDir: this.store.directory,
+        runId,
+        privateCwd,
+        prompt: heartbeatPrompt,
+        model: actualModel,
+        readOnly: true,
+      })
+      const text = (res.text || '').trim().slice(0, 1200)
+      return text || `只读跟进完成（${assistantName}）：当前会话暂无新增待办变化。`
+    } finally {
+      try { rmSync(privateCwd, { recursive: true, force: true }) } catch {}
+    }
   }
 
   /** Cancel an active job (`POST /api/jobs/:id/cancel`). */
@@ -1094,6 +1970,7 @@ export class BotRoundsService {
         waiter.reject(new WorkbenchError('CANCELED', '本轮已被取消。', 409))
       }
       active.waiters.clear()
+      this.structuredInputs?.expireForJob(id, 'stopped_by_user')
       active.controller.abort()
       this.onChanged?.()
       return nextJob
@@ -1111,6 +1988,16 @@ export class BotRoundsService {
     const id = opaqueId.parse(jobId)
     const parsed = inputSchema.parse(body)
     const job = readJob(this.store, id, true)
+    const bot = asObject(job.bot)
+    const approval = asObject(bot.writeApproval)
+    const isWriteApproval = approval.id === parsed.requestId
+    if (isWriteApproval && approval.answer != null) {
+      if (approval.answer === parsed.value) return job
+      throw new WorkbenchError('CONFLICT', '已记录此写入确认的答复。', 409)
+    }
+    if (isWriteApproval && parsed.value !== 'allow' && parsed.value !== 'deny') {
+      throw new WorkbenchError('INVALID_INPUT', '请选择允许本轮写入或继续只读。')
+    }
     if (terminalJobStatus(String(job.status ?? ''))) {
       throw new WorkbenchError('CONFLICT', '当前任务已结束。', 409)
     }
@@ -1119,15 +2006,21 @@ export class BotRoundsService {
     if (!active || !waiter) {
       throw new WorkbenchError('NOT_FOUND', '没有等待答复的请求。', 404)
     }
-    active.waiters.delete(parsed.requestId)
+    const convSession = this.contextSync?.getSession(active.conversationId)
+    if (convSession?.invalidatedNeedsFresh || convSession?.waitingRoundInvalidated) {
+      throw new WorkbenchError('CONFLICT', '原会话已因敏感撤回或配置变更失效，不可继续作答，请新建干净会话。', 409)
+    }
     const now = new Date().toISOString()
-    const nextJob: ModelRow = { ...job, status: 'running', updatedAt: now }
+    const nextJob: ModelRow = {
+      ...job, status: active.waiters.size > 1 ? 'waitingInput' : 'running', updatedAt: now,
+      ...(isWriteApproval ? { bot: { ...bot, writeApproval: { ...approval, status: 'checking', answer: parsed.value } } } : {}),
+    }
     const answerText = typeof parsed.value === 'string' ? parsed.value : JSON.stringify(parsed.value ?? null)
     this.store.commitEffects({
       records: [{ kind: 'job', id, payload: encodeDshRecord('job', nextJob) }],
       events: [
         { jobId: id, kind: 'inputResolved', payload: { requestId: parsed.requestId, value: parsed.value }, createdAt: now },
-        { jobId: id, kind: 'botQuestionResult', payload: { requestId: parsed.requestId, answer: answerText }, createdAt: now },
+        ...(isWriteApproval ? [] : [{ jobId: id, kind: 'botQuestionResult', payload: { requestId: parsed.requestId, answer: answerText }, createdAt: now }]),
       ],
     })
     waiter.resolve(parsed.value)
@@ -1146,7 +2039,7 @@ export class BotRoundsService {
     const id = opaqueId.parse(jobId)
     const job = readJob(this.store, id, true)
     const bot = asObject(job.bot)
-    if (job.kind !== 'botRound' || bot.conversationId !== convId) {
+    if ((job.kind !== 'botRound' && job.kind !== 'bot') || bot.conversationId !== convId) {
       throw new WorkbenchError('NOT_FOUND', '该执行记录不属于当前 Bot 会话。', 404)
     }
 

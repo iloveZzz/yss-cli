@@ -1,6 +1,6 @@
 import type { z } from 'zod'
 import type { WorkbenchStore } from '../../store.js'
-import { wikiReaderLayout } from '../../wiki.js'
+import { wikiReaderLayout } from '../../contexts/spec-governance/index.js'
 
 export type WikiReaderLayout = z.infer<typeof wikiReaderLayout>
 

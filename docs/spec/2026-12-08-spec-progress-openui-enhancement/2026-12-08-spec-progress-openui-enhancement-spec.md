@@ -96,7 +96,7 @@
 }
 -->
 
-2026-12-08 · 业务规格与验收稿（优化迭代，关联并冻结首版试点基线）。
+2026-12-08 · 已确认并落地实施（基线 `ef1d07f`），完成端到端实测与双组对照回写（关联并冻结首版试点基线）。
 
 ## 背景与原主规格的业务关系
 
@@ -306,4 +306,45 @@ flowchart TD
 | OQ-5 | 结构或引用校验失败时后端静默自纠错最多 1 次；仍失败时保留当前可读视图并提示未完成（附一键切固定 Vue），首次无视图或渲染异常自动安全回退固定 Vue。 | FR-E03、FR-E04、AC-E07、AC-E08、AC-E09 |
 | OQ-6 | 本次暂不纳入主工单（`issue`）来源，聚焦本机与团队生命周期来源。 | FR-E06、AC-E12、非目标 |
 
-本迭代同时继承首版试点[已澄清决定 Q1～Q6](../2026-12-07-spec-progress-analysis-pilot/2026-12-07-spec-progress-analysis-pilot-spec.md#已澄清决定与来源)。以上 OQ-1～OQ-6 来自 2026-12-08 当前会话用户的实时答复；当前规格已完成独立只读上下文正文审查并完成修订，尚未执行工作台登记与用户整稿内容确认（`appliedDecisionId: null`），待用户正式确认后再进入研发设计与实现。
+本迭代同时继承首版试点[已澄清决定 Q1～Q6](../2026-12-07-spec-progress-analysis-pilot/2026-12-07-spec-progress-analysis-pilot-spec.md#已澄清决定与来源)。以上 OQ-1～OQ-6 已于 2026-12-08 经用户确认，对应方案已在工作台代码中落地并完成真实 Electron + `workbench-node` + `pi` 端到端实测与闭环回写（本地日常工作台数据库未登记本规格独立 `spec_decisions` 记录，故元数据中 `appliedDecisionId` 保持为 `null`，不伪造 ID）。
+
+## 2026-12-08 确认、落地与实测结果回写
+
+### 1. 落地基线与验证期间修复
+- **已落地实现提交**：`ef1d07f`（`feat(workbench): 深化 Spec 进度研判 OpenUI`）；本次闭环修复与实测回写基于 `dsh` `b49159b` 提交。
+- **验证期间发现并同步修复的 3 处实现缺陷**：
+  1. [progress-pilot-model.ts](file:///Users/zhudaoming/Projects/yss-cli/workbench-node/src/entrypoints/progress-pilot/progress-pilot-model.ts)：放宽 `vuePlanSchema` 对 `project: null` 与 `boundary: false | null` 的兼容归一化，并在模型输出 JSON/Zod 解析失败时捕获抛出 `invalid(buildMetrics(true))` 以完整保留累计指标，同时补充 `EngineeringHandoff` 的引导提示。
+  2. [ProgressPilotPanel.vue](file:///Users/zhudaoming/Projects/yss-cli/ui/src/views/SpecDetail/progress-pilot/ProgressPilotPanel.vue)：记录触发渲染器异常的结果 ID（`crashedResultId`），防止回退 `vue` 后用户切回 `openui` 再次重复崩溃；在 `basisKey` 实质变更时清理旧轮次 `notice`。
+  3. [useProgressPilot.ts](file:///Users/zhudaoming/Projects/yss-cli/ui/src/views/SpecDetail/progress-pilot/useProgressPilot.ts)：新版本摘要触发实质变化且存在既有事实时清空上一轮 `runError`，避免失败提示遮挡“依据已更新”。
+- **静态检查与构建结果**（最终代码修改后实测通过）：
+  - `workbench-node`：`tsc --noEmit` 通过；`check:arch`（`177 files verified, 0 violations`）通过；`pnpm build`（`node-gyp rebuild && tsc`）通过。
+  - `ui`：`vue-tsc --noEmit` 通过；`eslint`（`src/views/SpecDetail/progress-pilot`、`src/services/workbench-progress-pilot.ts`，0 errors / 0 warnings）通过；`vite build`（5453 modules）通过。
+
+### 2. 固定 Vue vs 深化 OpenUI Vue 双组同题对照结果（`FR-E05` / `AC-E11`）
+- **实测环境**：Electron `44.12.1` + CDP 控制真实编译产物 `workbench-node` 与 `ui/dist`，使用本机实测可用的 `pi`（`1.8.0`）替代只读模型 `deepseek/deepseek-flash` 交替执行 `N = 3` 轮。
+
+| 评测任务（输入问题） | 模式 | 结论准确度 | 中位总耗时 | 中位模型耗时 | 中位首个可读时点 | 中位交互步数 | 中位输出 Token | 自纠错 / 回退 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 缺证阻塞定位（为什么 AC-08 还不能验收？） | 固定 Vue | `3/3` | `3384 ms` | `2654 ms` | `2654 ms` | `3` 步 | `15` | `0 / 0` |
+| 缺证阻塞定位（为什么 AC-08 还不能验收？） | 深化 OpenUI Vue | `3/3` | `2744 ms` | `2353 ms` | `2012 ms` | `1` 步 | `48` | `0 / 0` |
+| 轮次与候选差异核对（和上一候选有什么变化？） | 固定 Vue | `3/3` | `3451 ms` | `2767 ms` | `2767 ms` | `2` 步 | `14` | `0 / 0` |
+| 轮次与候选差异核对（和上一候选有什么变化？） | 深化 OpenUI Vue | `3/3` | `2752 ms` | `2469 ms` | `2469 ms` | `1` 步 | `37` | `0 / 0` |
+| 单工程缺口与 Bot 接续定位（只看前端，谁可以继续？） | 固定 Vue | `3/3` | `3393 ms` | `2736 ms` | `2736 ms` | `2` 步 | `15` | `0 / 0` |
+| 单工程缺口与 Bot 接续定位（只看前端，谁可以继续？） | 深化 OpenUI Vue | `3/3` | `2765 ms` | `2257 ms` | `2257 ms` | `1` 步 | `42` | `0 / 0` |
+
+- **默认模式评估结论（`FR-E05.4`）**：在 `pi / deepseek-flash` 样本下，深化 OpenUI Vue 在三类核心任务上均达到 `3/3` 准确度，用户操作从 `2～3` 步降至 `1` 步直达，中位首个可读时点与中位总耗时均低于固定 Vue 且全程 `0` 自纠错、`0` 回退；考虑到本机未签名 DSH 桌面端尚无法跑通 DSH 原生只读模型链路，当前仍维持固定 `vue` 为保守默认入口、保留面板内随时切换 `openui` 的双模式能力，待已签名 DSH 环境补测原生模型链路后再评估将默认入口切换为 `openui`。
+
+### 3. `AC-E01`～`AC-E13` 与首版继承回归实测汇总
+- **逐项端到端验证通过**（最终代码修改后于临时隔离环境一次性跑通全部断言，`ALL VERIFICATION CHECKS PASSED!`）：
+  - `AC-E01`：默认折叠（仅保留“查看全部本轮事实”与筛选入口）、全通过直出状态摘要、非实质刷新保留人工勾选状态。
+  - `AC-E02` / `AC-E03`：跨候选无差异提示、有差异逐条对比、`EngineeringHandoff` 三态分流（单一最新任务直达、仅旧候选任务不可直达提示、多任务清单+原交付跳转，且校验真实 `PinnedCheckout` 结构）。
+  - `AC-E04` / `AC-E05` / `AC-E06`：原语直出与参数白名单/原因码零自由文案渲染、未知原语局部回退、追问建议点击仅填入输入框不自动发送。
+  - `AC-E07` / `AC-E08`：后端结构或引用校验失败自动静默自纠错至多 1 次（累计 2 次调用并统计 Token/耗时）；重试仍失败且无既有视图时自动安全回退固定 Vue；已有可读视图时保留并提示未完成且提供一键切固定 Vue；前端渲染异常安全回退且切回 `openui` 不重复崩溃。
+  - `AC-E09` / `AC-E10`：流式首个可读时点提前呈现；新失败加标保留旧可读视图；新事实版本/撤销下清理旧错误并展示“依据已更新”；指标卡准确呈现模型、累计耗时、首个可读时点、Token 与自纠错/回退状态。
+  - `AC-E12` / `AC-E13`：真实 `TeamServer` 团队生命周期 + `deepseek/deepseek-flash` 端到端实测通过（`3278 ms`、首个可读 `2882 ms`、`61 Token`、`1` 次调用无回退）；`issue` 承接记录只读提示并隐藏表单；功能开关关闭禁用且 API 不可用；未授权/非活跃返回 `404`；键盘 `Enter` 焦点跳转闭环与 `390x844` 窄视口横向滚动可用。
+  - **继承首版回归**：`AC-10`（跨轮次切换不串数据）、`AC-11`（DSH 只读会话不可提交，显示“当前 DSH 会话无法读取本机原生命周期。”）、`AC-13`/`AC-26`（100 条本机修订 `1960 ms` 内全部可见）。
+
+### 4. 未覆盖边界说明
+- 本机 `/Applications/DeepSeek Harness.app`（`0.2.3-alpha.4`）存在签名问题（`issue: "signature"`），DSH 原生只读模型通道及正式签名 DSH 桌面端内嵌窗格未实测。
+- `magpie / codex/gpt-6.1-terra`（503）与 `magpie/gemini/gemini-2.5-flash`（502）当前上游不可达，本轮真实模型实测统一采用 `pi`（`1.8.0`）`deepseek/deepseek-flash` 执行。
+- 本次闭环仅完成本地仓库 `git commit`（未包含插件重新打包，也未执行 `git push`）；临时端到端验证脚本已清理，日常工作台数据库未受污染。

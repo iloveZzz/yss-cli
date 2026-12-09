@@ -4,6 +4,8 @@ import { z } from 'zod'
 export const protocolVersion = 2
 export const sessionFile = 'workbench-node.session.json'
 export const maxStateBytes = 16 * 1024 * 1024
+export const lifecycleStages = ['research', 'analysis', 'spec', 'prototype', 'handoff', 'implementation', 'verification', 'delivery'] as const
+export const workStatuses = ['unmarked', 'todo', 'doing', 'blocked', 'done', 'canceled'] as const
 export const identifier = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/)
 export const digest = z.string().regex(/^[0-9a-f]{64}$/)
 export const opaqueId = z.string().regex(/^[0-9a-f]{32}$/)

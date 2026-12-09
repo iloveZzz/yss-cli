@@ -39,7 +39,9 @@ watch([table, () => props.focusedPath], ([region, path], _previous, onCleanup) =
           :data-resource-path="resource.record.target" :tabindex="resource.record.target === focusedPath ? -1 : undefined">
           <TableHead scope="row">
             <strong>{{ resource.record.label }}</strong>
-            <span class="row-sub">{{ kinds[resource.record.kind] }}</span>
+            <span class="row-sub">
+              {{ kinds[resource.record.kind] }}{{ resource.record.usage === 'reference' ? ' · 参考资料' : '' }}
+            </span>
           </TableHead>
           <TableCell class="resource-path">
             <code>{{ resource.record.target }}</code>

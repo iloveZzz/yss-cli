@@ -11,10 +11,10 @@ import {
   readEvidenceBasisText,
   type DeliveryAcceptanceItem,
   type FrozenBasisRef,
-} from './bot-delivery-evidence.js'
-import { verifyGitHubCiRun } from './bot-delivery-github-ci.js'
-import { verifyGitLabCiJob } from './bot-delivery-gitlab-ci.js'
-import { mergeRequestSources } from './repository-sources.js'
+} from './contexts/delivery-autonomy/index.js'
+import { verifyGitHubCiRun } from './contexts/team-forge/index.js'
+import { verifyGitLabCiJob } from './contexts/team-forge/index.js'
+import { mergeRequestSources } from './contexts/team-forge/index.js'
 import {
   candidateProjectDirectory,
   captureLosslessFrozenArtifacts,
@@ -28,24 +28,34 @@ import {
   WORKTREES_DIR,
   type DeliveryCandidate,
   type PinnedCheckout,
-} from './bot-delivery-worktree.js'
+} from './contexts/execution-sandbox/index.js'
+import { assertDeliveryTransition } from './contexts/delivery-autonomy/index.js'
 import {
-  dshSessionAvailable,
-  normalizeRelativePath,
-  probeDsh,
-  runDshAcpPrompt,
+  getDefaultAgentRuntimeRegistry,
+  isActiveAgentHost,
   startEditServer,
+  type AgentHostKind,
   type EditServerHandle,
-} from './dsh-acp.js'
-import { findLatestPiSessionFile, probePi, runPiRpcPrompt } from './pi-runtime.js'
-import { encodeDshRecord, recordedJob, terminalJobStatus } from './history.js'
-import { assertProjectNotLockedByRecovery } from './local-recovery-disposal.js'
-import { recordedDeliveryLifecycle } from './local-records.js'
+} from './contexts/agent-runtime/index.js'
+import { normalizeRelativePath } from './kernel/paths.js'
+import type { BotEpisodicLogService } from './contexts/bot-cognition/index.js'
+import type { BotMemoryFactsService } from './contexts/bot-cognition/index.js'
+import { createScopedReadOnlyTools } from './contexts/bot-cognition/index.js'
+import {
+  formatRepoFactsForPrompt,
+  isRepoFactExplicitlyAuthorized,
+  loadRepoProjectFacts,
+} from './contexts/bot-cognition/index.js'
+import type { BotSearchService } from './bot-search.js'
+import { discoverAssistantSkillsWithContent, parseBotAssistantOptions } from './contexts/bot-cognition/index.js'
+import { encodeDshRecord, recordedJob, terminalJobStatus } from './kernel/storage/history.js'
+import { assertProjectNotLockedByRecovery } from './kernel/storage/local-recovery-disposal.js'
+import { recordedDeliveryLifecycle } from './kernel/storage/local-records.js'
 import { digest as digestSchema, identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
-import { getRoot, Workbench } from './workbench.js'
+import { getRoot, Workbench } from './contexts/spec-governance/index.js'
 
-import { buildRoundPrompt } from './bot-delivery-prompt.js'
+import { buildRoundPrompt } from './contexts/delivery-autonomy/index.js'
 import {
   ACCEPTANCE_REQUEST_KIND,
   acceptanceFields,
@@ -88,7 +98,7 @@ import {
   type StoredFrozenSnapshot,
   type StoredReceipt,
   type StoredReview,
-} from './bot-delivery-types.js'
+} from './contexts/delivery-autonomy/index.js'
 export {
   asDeliveryTask,
   DELIVERY_CANDIDATE_KIND,
@@ -104,7 +114,7 @@ export {
   type StoredFrozenChange,
   type StoredFrozenRef,
   type StoredFrozenSnapshot,
-} from './bot-delivery-types.js'
+} from './contexts/delivery-autonomy/index.js'
 
 export class BotDeliveryService {
   private readonly activeRuns = new Map<string, InFlightRun>()
@@ -114,6 +124,9 @@ export class BotDeliveryService {
   private readonly preparingWorkspaces = new Set<string>()
   private closing = false
   private mandateOccupancyChecker?: (deliveryId: string) => boolean
+  private memoryFacts?: BotMemoryFactsService
+  private episodicLog?: BotEpisodicLogService
+  private botSearch?: BotSearchService
   private teamBridge?: {
     resolveTeamBindingForCreate: (params: {
       deliveryId: string
@@ -148,6 +161,47 @@ export class BotDeliveryService {
 
   setMandateOccupancyChecker(checker: (deliveryId: string) => boolean): void {
     this.mandateOccupancyChecker = checker
+  }
+
+  setMemoryFacts(service: BotMemoryFactsService): void {
+    this.memoryFacts = service
+  }
+
+  setEpisodicLog(service: BotEpisodicLogService): void {
+    this.episodicLog = service
+  }
+
+  setBotSearch(service: BotSearchService): void {
+    this.botSearch = service
+  }
+
+  /** FR-02.3: Category B on project shared facts invalidates all un-sent prepared delivery attempts for that project (send -> 409). */
+  invalidatePreparedAttemptsForProject(projectId: string, reason: string): number {
+    let invalidated = 0
+    const now = new Date().toISOString()
+    for (const row of this.store.extensionRows(DELIVERY_TASK_KIND)) {
+      const task = asDeliveryTask(row)
+      if (!task) continue
+      const scope = currentScope(task)
+      const bindsProject = scope.implement.projectId === projectId || scope.review?.projectId === projectId
+      if (!bindsProject) continue
+      let touched = false
+      for (const attempt of task.attempts) {
+        if (!attempt.jobId && !attempt.withdrawn && !attempt.projectFactsInvalidated) {
+          attempt.projectFactsInvalidated = true
+          attempt.projectFactsInvalidatedReason = reason
+          touched = true
+          invalidated += 1
+        }
+      }
+      if (touched) {
+        task.version += 1
+        task.updatedAt = now
+        this.store.saveExtension(DELIVERY_TASK_KIND, task.id, task as ModelRow)
+      }
+    }
+    if (invalidated > 0) this.onChanged?.()
+    return invalidated
   }
 
   setTeamBridge(bridge: NonNullable<BotDeliveryService['teamBridge']>): void {
@@ -651,10 +705,22 @@ export class BotDeliveryService {
       operator: currentOperator(),
       createdAt: new Date().toISOString(),
     })
-    task.status = cmd.passed ? 'passed' : 'returned'
+    const nextStatus = cmd.passed ? 'passed' : 'returned'
+    assertDeliveryTransition(task.status, nextStatus)
+    task.status = nextStatus
     task.version += 1
     task.updatedAt = new Date().toISOString()
     this.store.saveExtension(DELIVERY_TASK_KIND, task.id, task as ModelRow)
+    this.episodicLog?.record({
+      scopeKind: 'delivery',
+      projectId: scope.implement.projectId,
+      deliveryId: task.id,
+      specId: task.source.specId,
+      title: `Spec 验收${cmd.passed ? '通过' : '退回'} · ${task.source.title}`,
+      summary: cmd.reason.trim().slice(0, 240),
+      filesChangedCount: 0,
+      outcome: cmd.passed ? 'accepted' : 'rejected',
+    })
     return this.buildView(task)
   }
 
@@ -747,10 +813,10 @@ export class BotDeliveryService {
     }
     const settings = (assistant.settings ?? {}) as Record<string, unknown>
     const runtime = (settings.runtime ?? {}) as Record<string, unknown>
-    if (runtime.host !== 'dsh' && runtime.host !== 'pi') {
+    if (!isActiveAgentHost(runtime.host)) {
       throw new WorkbenchError('INVALID_INPUT', `Bot 交付当前要求助手 ${String(settings.name ?? assistantId)} 使用 DeepSeek Harness 或受隔离的 Pi 运行时。`)
     }
-    const runtimeHost: 'dsh' | 'pi' = runtime.host
+    const runtimeHost: AgentHostKind = runtime.host
     const rawOpts = this.store.extensionById('botAssistantOptions', assistantId)
     const permissionLimit: 'readOnly' | 'requestEdit' =
       rawOpts?.permission === 'readOnly' ? 'readOnly' : 'requestEdit'
@@ -905,10 +971,15 @@ export class BotDeliveryService {
           DELIVERY_SESSION_KIND,
           sessionKey(task.id, a.revision, a.input.role),
         )
+        const sessionHost: AgentHostKind = isActiveAgentHost(sess?.host) ? sess.host : (a.runtimeHost ?? 'dsh')
         const sessionId = typeof sess?.sessionId === 'string' ? sess.sessionId : null
         const sessionAvailable =
           sessionId !== null &&
-          dshSessionAvailable(sessionsDirForRound(this.store.directory, task.id, a.revision, a.input.role), sessionId)
+          getDefaultAgentRuntimeRegistry().prepareSession(sessionHost, {
+            sessionsDir: sessionsDirForRound(this.store.directory, task.id, a.revision, a.input.role),
+            sessionId,
+            sessionFile: typeof sess?.piSessionFile === 'string' ? sess.piSessionFile : null,
+          }).available
         const jobError =
           job?.error && typeof job.error === 'object'
             ? { message: String((job.error as Record<string, unknown>).message ?? '执行失败') }
@@ -1209,10 +1280,15 @@ export class BotDeliveryService {
       DELIVERY_SESSION_KIND,
       sessionKey(task.id, attempt.revision, attempt.input.role),
     )
+    const sessionHost: AgentHostKind = isActiveAgentHost(sess?.host) ? sess.host : (attempt.runtimeHost ?? 'dsh')
     const sessionId = typeof sess?.sessionId === 'string' ? sess.sessionId : null
     const sessionAvailable =
       sessionId !== null &&
-      dshSessionAvailable(sessionsDirForRound(this.store.directory, task.id, attempt.revision, attempt.input.role), sessionId)
+      getDefaultAgentRuntimeRegistry().prepareSession(sessionHost, {
+        sessionsDir: sessionsDirForRound(this.store.directory, task.id, attempt.revision, attempt.input.role),
+        sessionId,
+        sessionFile: typeof sess?.piSessionFile === 'string' ? sess.piSessionFile : null,
+      }).available
     const jobError =
       job.error && typeof job.error === 'object'
         ? { message: String((job.error as Record<string, unknown>).message ?? '执行失败') }
@@ -1534,14 +1610,16 @@ export class BotDeliveryService {
           frozenSnapshot = this.store.extensionById(DELIVERY_FROZEN_KIND, latest.id) as StoredFrozenSnapshot | null
         }
 
-        const host: 'dsh' | 'pi' = target.runtimeHost ?? 'dsh'
-        const probe = host === 'pi'
-          ? await probePi(this.store.directory, { selectedModel: target.model })
-          : await probeDsh(this.store.directory, { selectedModel: target.model })
+        const registry = getDefaultAgentRuntimeRegistry()
+        const host: AgentHostKind = target.runtimeHost ?? 'dsh'
+        const probe = await registry.probe(host, {
+          dataDir: this.store.directory,
+          selectedModel: target.model,
+        })
         if (!probe.status.available || !probe.runtimeIdentity) {
           throw new WorkbenchError(
             'NOT_READY',
-            probe.status.message || (host === 'pi' ? 'Pi 隔离运行时不可用。' : 'DeepSeek Harness 隔离运行时不可用。'),
+            probe.status.message || registry.unavailableMessage(host),
             503,
           )
         }
@@ -1552,6 +1630,40 @@ export class BotDeliveryService {
           specMarkdown = typeof src.text === 'string' ? src.text : ''
         }
 
+        // GAP-03 & FR-08: Inject local project shared facts + Git repo project facts (strictly from isolated candidate worktree for implement edit, or checkout for read-only/review).
+        const recallInput = `${scope.draft.goal}\n${scope.draft.deliverable}\n${cmd.input.note}\n${scope.items.map(i => i.text).join('\n')}`
+        const projectFactBundle = this.memoryFacts
+          ? this.memoryFacts.getInjectableFactsForProject(target.projectId, recallInput)
+          : { resident: [], topicRecalled: [], topicHitReasons: [] }
+        const projectFacts = [...projectFactBundle.resident, ...projectFactBundle.topicRecalled]
+          .map(f => ({ topic: f.topic, text: f.text }))
+
+        const repoFactsRoot =
+          cmd.input.role === 'implement' && cmd.input.edit && candidate && existsSync(candidate.worktree)
+            ? candidateProjectDirectory(candidate)
+            : target.checkout.rootPath
+        const repoFactsBundle = loadRepoProjectFacts(repoFactsRoot)
+        const repoFactsBlock = formatRepoFactsForPrompt(repoFactsBundle, (relPath) => {
+          if (!target.paths.length) return true
+          return target.paths.some(p => relPath === p || relPath.startsWith(`${p}/`))
+        })
+
+        // FR-05.2: 48h project-layer Recent Work brief (zero solo/channel leakage).
+        const recentBriefObj = this.episodicLog?.buildRecentWorkBrief({
+          layer: 'project',
+          projectId: target.projectId,
+        }) ?? null
+        const recentWorkBrief = recentBriefObj?.text ?? null
+
+        // FR-02.2: Enabled skills lightweight pointer index scoped to target.projectId.
+        const rawTargetOpts = parseBotAssistantOptions(this.store.extensionById('botAssistantOptions', target.assistantId))
+        const targetSkills = discoverAssistantSkillsWithContent(
+          this.workbench,
+          rawTargetOpts,
+          target.projectId,
+          repoFactsRoot,
+        ).filter(s => s.available && s.enabled)
+
         const prompt = buildRoundPrompt({
           task,
           scope,
@@ -1560,6 +1672,10 @@ export class BotDeliveryService {
           specMarkdown,
           frozenId,
           frozenSnapshot,
+          projectFacts,
+          repoFactsBlock,
+          recentWorkBrief,
+          skillIndex: targetSkills.map(s => ({ id: s.id, name: s.name, description: s.description, source: s.source })),
         })
         const previewDigest = sha256(
           JSON.stringify([
@@ -1591,6 +1707,21 @@ export class BotDeliveryService {
           stopRequested: false,
           settledLocallyAt: null,
           jobId: null,
+          repoFactsSecurityState: repoFactsBundle.securityState,
+          contextInjection: {
+            sessionResumed: false,
+            coldRebuildReason: null,
+            deltaSummary: [],
+            residentMemoryCount: 0,
+            dynamicMemoryCount: 0,
+            residentFactCount: projectFactBundle.resident.length,
+            dynamicFactCount: projectFactBundle.topicRecalled.length,
+            repoFactCount: repoFactsBundle.files.filter(f => f.status === 'loaded' || f.status === 'truncated_budget').length,
+            recentWorkCount: recentBriefObj?.count ?? 0,
+            skillIndexCount: targetSkills.length,
+            topicHitReasons: projectFactBundle.topicHitReasons.map(r => `项目事实[${r.topic}]: ${r.hitReason}`),
+            hasHandoffSummary: false,
+          },
           createdAt: new Date().toISOString(),
         }
         this.assertTaskVersion(task)
@@ -1737,6 +1868,16 @@ export class BotDeliveryService {
             { kind: DELIVERY_TASK_KIND, id: task.id, payload: task as ModelRow },
           ],
           blobs: lossless.blobs,
+        })
+        this.episodicLog?.record({
+          scopeKind: 'delivery',
+          projectId: scope.implement.projectId,
+          deliveryId: task.id,
+          specId: task.source.specId,
+          title: `冻结候选版本 · ${task.source.title}`,
+          summary: `冻结 ${changes.length} 项文件改动（${changes.slice(0, 5).map(c => c.path).join(', ')}）`,
+          filesChangedCount: changes.length,
+          outcome: 'frozen',
         })
         return this.buildView(task)
       }
@@ -2032,6 +2173,7 @@ export class BotDeliveryService {
     this.canceling.add(task.id)
     try {
       if (task.status !== 'canceling') {
+        assertDeliveryTransition(task.status, 'canceling')
         task.status = 'canceling'
         task.version += 1
         task.updatedAt = new Date().toISOString()
@@ -2114,6 +2256,13 @@ export class BotDeliveryService {
       throw new WorkbenchError('NOT_FOUND', '找不到或已撤回指定的发轮请求。', 404)
     }
     if (attempt.jobId) return { jobId: attempt.jobId }
+    if (attempt.projectFactsInvalidated) {
+      throw new WorkbenchError(
+        'CONCURRENT_CHANGE',
+        attempt.projectFactsInvalidatedReason || '绑定工程项目共享事实发生敏感撤回或随仓拒载，请重新预览确认。',
+        409,
+      )
+    }
     if (sendCheck?.previewDigest && sendCheck.previewDigest !== attempt.previewDigest) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '发轮预览摘要已过期，请重新预览后发送。', 409)
     }
@@ -2161,14 +2310,16 @@ export class BotDeliveryService {
       this.verifyTargetStillValid(target, attempt.input.edit)
       await verifyPinnedCheckout(target.checkout)
 
-      const host: 'dsh' | 'pi' = attempt.runtimeHost ?? target.runtimeHost ?? 'dsh'
-      const probe = host === 'pi'
-        ? await probePi(this.store.directory, { selectedModel: attempt.model })
-        : await probeDsh(this.store.directory, { selectedModel: attempt.model })
+      const registry = getDefaultAgentRuntimeRegistry()
+      const host: AgentHostKind = attempt.runtimeHost ?? target.runtimeHost ?? 'dsh'
+      const probe = await registry.probe(host, {
+        dataDir: this.store.directory,
+        selectedModel: attempt.model,
+      })
       if (!probe.status.available || probe.runtimeIdentity !== attempt.runtimeIdentity) {
         throw new WorkbenchError(
           'CONCURRENT_CHANGE',
-          `${host === 'pi' ? 'Pi' : 'DSH'} 运行时配置已变化，请重新预览本轮请求。`,
+          registry.configChangedMessage(host),
           409,
         )
       }
@@ -2176,6 +2327,19 @@ export class BotDeliveryService {
       const candidate = this.store.extensionById(DELIVERY_CANDIDATE_KIND, scope.candidateKey) as DeliveryCandidate | null
       if (attempt.input.role === 'implement' && attempt.input.edit && (!candidate || !existsSync(candidate.worktree))) {
         throw new WorkbenchError('CONFLICT', '隔离工作树不存在，请先创建候选工作区。', 409)
+      }
+      // FR-02.3: Check live Git repo facts security transition (clean -> blocked_or_removed) before dispatch!
+      const liveRepoRoot =
+        attempt.input.role === 'implement' && attempt.input.edit && candidate && existsSync(candidate.worktree)
+          ? candidateProjectDirectory(candidate)
+          : target.checkout.rootPath
+      const liveRepoBundle = loadRepoProjectFacts(liveRepoRoot)
+      if (attempt.repoFactsSecurityState === 'clean' && liveRepoBundle.securityState === 'blocked_or_removed') {
+        throw new WorkbenchError(
+          'CONCURRENT_CHANGE',
+          '随仓工程事实发生密钥拒载或安全拦截，请重新预览确认。',
+          409,
+        )
       }
       if (this.loadTask(task.id).version !== admissionVersion) {
         throw new WorkbenchError('CONCURRENT_CHANGE', '派发核对期间原任务已更新，请重新读取。', 409)
@@ -2190,8 +2354,8 @@ export class BotDeliveryService {
         agentSelection: {
           deliveryId: task.id,
           deliveryRoundId: attempt.id,
-          provider: attempt.model?.provider ?? (host === 'pi' ? 'openai' : 'deepseek-official'),
-          model: attempt.model?.id ?? (host === 'pi' ? 'default' : 'deepseek-v4-flash'),
+          provider: attempt.model?.provider ?? registry.resolveDefaultModel(host, 'delivery')?.provider ?? 'deepseek-official',
+          model: attempt.model?.id ?? registry.resolveDefaultModel(host, 'delivery')?.id ?? 'deepseek-v4-flash',
           ...(attempt.thinkingLevel ? { thinkingLevel: attempt.thinkingLevel } : {}),
           runtimeIdentity: attempt.runtimeIdentity,
         },
@@ -2327,6 +2491,9 @@ export class BotDeliveryService {
     let finalStatus = 'completed'
     let finalError: { code: string, message: string } | null = null
     let resultPayload: Record<string, unknown> | null = null
+    const sessKey = sessionKey(deliveryId, attempt.revision, attempt.input.role)
+    const existingSession = this.store.extensionById(DELIVERY_SESSION_KIND, sessKey)
+    let observedHostCompacted = false
 
     try {
       const editRoot =
@@ -2337,18 +2504,54 @@ export class BotDeliveryService {
             : target.checkout.rootPath
       const sessionsDir = sessionsDirForRound(this.store.directory, deliveryId, attempt.revision, attempt.input.role)
       mkdirSync(sessionsDir, { recursive: true, mode: 0o700 })
-      const sessKey = sessionKey(deliveryId, attempt.revision, attempt.input.role)
-      const existingSession = this.store.extensionById(DELIVERY_SESSION_KIND, sessKey)
       const priorSessionId = typeof existingSession?.sessionId === 'string' ? existingSession.sessionId : null
 
       const allowedPaths = target.paths
+      const rawTargetOpts = parseBotAssistantOptions(this.store.extensionById('botAssistantOptions', target.assistantId))
+      const enabledSkills = discoverAssistantSkillsWithContent(
+        this.workbench,
+        rawTargetOpts,
+        target.projectId,
+        editRoot,
+      ).filter(s => s.available && s.enabled)
+      const scopedReadOnlyTools = this.botSearch
+        ? createScopedReadOnlyTools({
+            sessionKey: `delivery:${deliveryId}:${jobId}`,
+            workbench: this.workbench,
+            store: this.store,
+            searchService: this.botSearch,
+            scope: { kind: 'delivery', projectId: target.projectId },
+            enabledSkills,
+            onTrace: (evt) => {
+              this.store.commitEffects({
+                events: [
+                  {
+                    jobId,
+                    kind: 'botReadOnlyToolCall',
+                    payload: evt as unknown as ModelRow,
+                    createdAt: new Date().toISOString(),
+                  },
+                ],
+              })
+            },
+          })
+        : null
       editServer = await startEditServer({
         root: editRoot,
         readOnly: !attempt.input.edit,
+        // FR-08.2 / CM-Q10: CONTEXT.md & docs/project-facts.md writable ONLY when explicitly listed in allowedPaths inside isolated candidate worktree.
+        allowRepoFactWrite: relPath => attempt.input.edit && isRepoFactExplicitlyAuthorized(relPath, allowedPaths),
         allowedPath: (relPath) => {
           if (!allowedPaths.length) return true
           return allowedPaths.some(p => relPath === p || relPath.startsWith(`${p}/`))
         },
+        ...(scopedReadOnlyTools
+          ? {
+              onSearchMemoryAndHistory: scopedReadOnlyTools.onSearchMemoryAndHistory,
+              onReadProjectWiki: scopedReadOnlyTools.onReadProjectWiki,
+              onReadSkill: scopedReadOnlyTools.onReadSkill,
+            }
+          : {}),
         onFileRead: (evt) => {
           this.store.commitEffects({
             events: [
@@ -2438,76 +2641,97 @@ export class BotDeliveryService {
         this.onChanged?.()
       }
       const onEvent = (kind: string, payload: Record<string, unknown>) => {
+        if (kind === 'hostCompacted' || kind === 'botHostCompacted') {
+          observedHostCompacted = true
+        }
         this.store.commitEffects({
           events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }],
         })
       }
 
-      if (host === 'pi') {
-        const priorSessionFile =
-          typeof existingSession?.piSessionFile === 'string' && existsSync(existingSession.piSessionFile)
-            ? existingSession.piSessionFile
-            : (priorSessionId ? findLatestPiSessionFile(sessionsDir) : null)
-        const res = await runPiRpcPrompt({
-          dataDir: this.store.directory,
-          runId: jobId,
-          privateCwd,
-          sessionsDir,
-          sessionFile: priorSessionFile,
-          prompt: attempt.prompt,
-          model: attempt.model,
-          thinkingLevel: attempt.thinkingLevel,
-          readOnly: !attempt.input.edit,
-          editServer,
-          signal,
-          onConfiguration,
-          onEvent,
+      const registry = getDefaultAgentRuntimeRegistry()
+      const wasHostCompacted = existingSession?.hostCompacted === true
+      const preparedSession = !wasHostCompacted
+        ? registry.prepareSession(host, {
+            sessionsDir,
+            sessionId: priorSessionId,
+            sessionFile: typeof existingSession?.piSessionFile === 'string' ? existingSession.piSessionFile : null,
+          })
+        : null
+      if (attempt.contextInjection) {
+        this.store.commitEffects({
+          events: [
+            {
+              jobId,
+              kind: 'botContextInjection',
+              payload: {
+                ...attempt.contextInjection,
+                sessionResumed: Boolean(preparedSession),
+                coldRebuildReason: wasHostCompacted ? '检测到上次宿主发生压缩，已强制冷重建并重注静态基线。' : attempt.contextInjection.coldRebuildReason,
+              },
+              createdAt: new Date().toISOString(),
+            },
+          ],
         })
-        const nextSessionFile = res.sessionFile ?? findLatestPiSessionFile(sessionsDir)
-        this.store.saveExtension(DELIVERY_SESSION_KIND, sessKey, {
-          host: 'pi',
-          sessionId: res.sessionId,
-          ...(nextSessionFile ? { piSessionFile: nextSessionFile } : {}),
-          runtimeIdentity: attempt.runtimeIdentity,
-          updatedAt: new Date().toISOString(),
+      }
+      const res = await registry.runTurn(host, {
+        dataDir: this.store.directory,
+        runId: jobId,
+        privateCwd,
+        sessionsDir,
+        sessionId: preparedSession?.sessionId ?? null,
+        sessionFile: preparedSession?.sessionFile ?? null,
+        sessionRef: preparedSession?.sessionRef ?? null,
+        prompt: attempt.prompt,
+        model: attempt.model,
+        thinkingLevel: attempt.thinkingLevel,
+        readOnly: !attempt.input.edit,
+        delivery: true,
+        editServer,
+        signal,
+        onConfiguration,
+        onEvent,
+      })
+      const turnCompacted = observedHostCompacted || Boolean(res.hostCompacted)
+      if (turnCompacted && !observedHostCompacted) {
+        this.store.commitEffects({
+          events: [
+            {
+              jobId,
+              kind: 'hostCompacted',
+              payload: { host, notice: '检测到宿主发生压缩，下轮将自动冷重建并重注静态基线。' },
+              createdAt: new Date().toISOString(),
+            },
+          ],
         })
-        resultPayload = {
-          sessionId: res.sessionId,
-          ...(nextSessionFile ? { sessionFile: nextSessionFile } : {}),
-          stopReason: res.stopReason,
-          model: res.model,
-          ...(res.tokensUsed !== null ? { tokensUsed: res.tokensUsed } : {}),
-        }
-      } else {
-        const res = await runDshAcpPrompt({
-          dataDir: this.store.directory,
-          runId: jobId,
-          privateCwd,
-          sessionsDir,
-          prompt: attempt.prompt,
-          sessionId: priorSessionId,
-          model: attempt.model,
-          thinkingLevel: attempt.thinkingLevel,
-          readOnly: !attempt.input.edit,
-          delivery: true,
-          editServer,
-          signal,
-          onConfiguration,
-          onEvent,
-        })
-        this.store.saveExtension(DELIVERY_SESSION_KIND, sessKey, {
-          host: 'dsh',
-          sessionId: res.sessionId,
-          runtimeIdentity: attempt.runtimeIdentity,
-          updatedAt: new Date().toISOString(),
-        })
-        resultPayload = {
-          sessionId: res.sessionId,
-          stopReason: res.stopReason,
-          model: res.model,
-        }
+      }
+      const nextSessionFile = res.sessionFile ?? registry.prepareSession(host, { sessionsDir }).sessionFile
+      this.store.saveExtension(DELIVERY_SESSION_KIND, sessKey, {
+        host,
+        sessionId: res.sessionId,
+        ...(nextSessionFile ? { piSessionFile: nextSessionFile } : {}),
+        hostCompacted: turnCompacted,
+        runtimeIdentity: attempt.runtimeIdentity,
+        updatedAt: new Date().toISOString(),
+      })
+      resultPayload = {
+        sessionId: res.sessionId,
+        ...(nextSessionFile ? { sessionFile: nextSessionFile } : {}),
+        stopReason: res.stopReason,
+        model: res.model,
+        ...(res.tokensUsed !== null ? { tokensUsed: res.tokensUsed } : {}),
+        ...(turnCompacted ? { hostCompacted: true } : {}),
       }
     } catch (error) {
+      if (observedHostCompacted) {
+        this.store.saveExtension(DELIVERY_SESSION_KIND, sessKey, {
+          ...(existingSession ?? {}),
+          host: attempt.runtimeHost ?? target.runtimeHost ?? 'dsh',
+          hostCompacted: true,
+          runtimeIdentity: attempt.runtimeIdentity,
+          updatedAt: new Date().toISOString(),
+        })
+      }
       const msg = error instanceof Error ? error.message : String(error)
       const isCancel =
         signal.aborted || (error instanceof WorkbenchError && error.code === 'CANCELED')
