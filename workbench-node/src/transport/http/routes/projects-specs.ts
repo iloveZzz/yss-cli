@@ -5,7 +5,7 @@ import {
   currentArtifactFile,
   type CapturedFile,
 } from '../../../contexts/spec-governance/index.js'
-import { localAdoptedSource, localIssueRound } from '../../../contexts/spec-governance/index.js'
+import { localAdoptedSource, localIssueRound, readLocalLifecycleSync } from '../../../contexts/spec-governance/index.js'
 import { localLifecycle } from '../../../kernel/storage/local-records.js'
 import { discoverProjectSpecs, readProjectSummary } from '../../../contexts/spec-governance/index.js'
 import { identifier, opaqueId } from '../../../protocol.js'
@@ -155,6 +155,10 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
 
   app.get('/api/specs/:id/lifecycle-issue', (request, response) => {
     response.json(localIssueRound(ctx.workbench, identifier.parse(request.params.id), request.query))
+  })
+
+  app.get('/api/specs/:id/lifecycle-sync', (request, response) => {
+    response.json(readLocalLifecycleSync(ctx.workbench, identifier.parse(request.params.id), request.query))
   })
 
   app.get('/api/specs/:id/lifecycle-adopted', (request, response) => {

@@ -40,7 +40,7 @@ interface SyncMapping {
   repository: string
   subpath: string
 }
-export type SyncStatus = {
+export type SyncStatus = { readOnly?: true } & ({
   configured: false
   path: string
   project: string
@@ -68,7 +68,7 @@ export type SyncStatus = {
   goalDiverged: boolean
   localGoal: string | null
   sharedGoal: string | null
-}
+})
 export interface SyncPreview {
   token: string
   head: string | null
@@ -91,7 +91,7 @@ type Change = { kind: 'configure'; remote: string; branch: string }
 
 const route = (id: string) => `/api/specs/${encodeURIComponent(id)}/lifecycle-sync`
 export const readLifecycleSync = (id: string, signal?: AbortSignal, round?: string) =>
-  apiRequest<SyncStatus>(`${route(id)}${round ? `?round=${encodeURIComponent(round)}` : ''}`, { signal })
+  apiRequest<SyncStatus>(round ? `${route(id)}?${new URLSearchParams({ round })}` : route(id), { signal })
 export const previewLifecycleSync = (id: string, signal?: AbortSignal) =>
   apiRequest<SyncPreview>(route(id), { body: { kind: 'preview' }, signal })
 export const changeLifecycleSync = (id: string, body: Change) =>

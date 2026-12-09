@@ -16,12 +16,11 @@ import {
 import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
 import { isProtectedFileName } from '../../../kernel/paths.js'
 import { recordedJob, terminalJobStatus } from '../../../kernel/storage/history.js'
-import { PROFILE_INSTRUCTIONS } from './memory-context-compiler.js'
+import { MAX_SKILL_INDEX_BYTES, PROFILE_INSTRUCTIONS, formatSkillPointerIndexBlock } from './memory-context-compiler.js'
 import {
   computeBotFolderScope,
   discoverAssistantSkillsWithContent,
   parseBotAssistantOptions,
-  type BotFolderScope,
 } from '../infrastructure/local-bots-admin.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
@@ -1607,7 +1606,8 @@ export class BotConversationalSetupService {
     // FR-06.1: 60-second merge window ONLY for consecutive manual edits; preserves pre-window baseline snapshot!
     if (source === 'manual' && existing.length > 0) {
       const latest = existing[0]!
-      if (latest.source === 'manual' && nowMs - Date.parse(latest.windowStartedAt) <= MANUAL_SNAPSHOT_MERGE_WINDOW_MS) {
+      if (latest.source === 'manual' && !latest.mergeClosed
+        && nowMs - Date.parse(latest.windowStartedAt) <= MANUAL_SNAPSHOT_MERGE_WINDOW_MS) {
         const merged: StoredBotConfigSnapshot = {
           ...latest,
           summary,
@@ -1674,6 +1674,28 @@ export class BotConversationalSetupService {
       throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止查阅个人助手或频道配置历史快照。', 403)
     }
     return this.setupRepo.listSnapshotsForTarget(targetKind, targetId)
+  }
+
+  deleteConfigSnapshot(
+    targetKind: 'assistant' | 'channel',
+    targetId: string,
+    snapshotId: string,
+    actor: SetupActorContext,
+  ): void {
+    if (actor.delegatedBy || actor.dshReadOnly) {
+      throw new WorkbenchError('FORBIDDEN', '当前入口或受托账号禁止删除配置历史快照。', 403)
+    }
+    const snapshot = this.setupRepo.findSnapshot(snapshotId)
+    if (!snapshot) return
+    if (snapshot.targetKind !== targetKind || snapshot.targetId !== targetId) {
+      throw new WorkbenchError('NOT_FOUND', '找不到指定的配置历史快照。', 404)
+    }
+    // Deleting the newest entry must not reopen an earlier manual edit's merge window.
+    const [latest, previous] = this.setupRepo.listSnapshotsForTarget(targetKind, targetId)
+    const closeMergeWindowFor = latest?.id === snapshotId && previous?.source === 'manual' && !previous.mergeClosed
+      ? previous
+      : undefined
+    this.setupRepo.deleteSnapshot(snapshotId, closeMergeWindowFor)
   }
 
   /** Preview dependencies, warnings, risk escalations, and hard blockers for rolling back to a snapshot. */
@@ -1981,7 +2003,6 @@ export class BotConversationalSetupService {
 
   getEffectiveContextPreview(
     assistantId: string,
-    projectId: string | null,
     actor: SetupActorContext = {},
   ): Record<string, unknown> {
     if (actor.delegatedBy) {
@@ -1994,25 +2015,36 @@ export class BotConversationalSetupService {
 
     const settings = asObject(bot.settings)
     const options = parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, id))
+    const projectId = options.projectBinding.projectId
+    const bindingIssue = { kind: 'assistantProjectBinding' }
+    if (!projectId) {
+      throw new WorkbenchError('CONFLICT', '助手尚未绑定项目，无法生成预览。', 409, bindingIssue)
+    }
+    if (actor.allowedProjectIds && !actor.allowedProjectIds.has(projectId)) {
+      throw new WorkbenchError('FORBIDDEN', '当前账号无权查看助手绑定项目的上下文。', 403, bindingIssue)
+    }
+
+    let project: ModelRow
+    try {
+      project = this.workbench.project(projectId)
+    } catch (error) {
+      if (!(error instanceof WorkbenchError) || error.status !== 404) throw error
+      throw new WorkbenchError('CONFLICT', '助手绑定的项目已不在登记列表中。', 409, bindingIssue)
+    }
+    if (project.active !== true) {
+      throw new WorkbenchError('CONFLICT', '助手绑定的项目已停用。', 409, bindingIssue)
+    }
+    let rootPath: string
+    try {
+      rootPath = getRoot(project)
+    } catch {
+      throw new WorkbenchError('CONFLICT', '助手绑定项目的本机目录不可用。', 409, bindingIssue)
+    }
+    const projectName = String(project.name ?? projectId)
+    const folderScope = computeBotFolderScope(options, projectId, rootPath)
     const profile = typeof settings.profile === 'string' ? settings.profile : 'custom'
     const profileInstruction = PROFILE_INSTRUCTIONS[profile] ?? ''
     const assistantInstruction = String(settings.instruction ?? '')
-
-    let selectedProject: { id: string, name: string, rootPath: string } | null = null
-    let folderScope: BotFolderScope | null = null
-    if (projectId) {
-      const pid = identifier.parse(projectId)
-      if (actor.allowedProjectIds && !actor.allowedProjectIds.has(pid)) {
-        throw new WorkbenchError('FORBIDDEN', '当前账号无权预览该工程上下文。', 403)
-      }
-      const proj = this.workbench.project(pid)
-      if (proj.active !== true) {
-        throw new WorkbenchError('CONFLICT', '该工程已停用，无法预览其上下文。', 409)
-      }
-      const rootPath = getRoot(proj)
-      selectedProject = { id: pid, name: String(proj.name ?? pid), rootPath }
-      folderScope = computeBotFolderScope(options, pid, rootPath)
-    }
 
     const activeSavedMemories = options.memories.filter(m => m.state === 'saved' && m.archived !== true && typeof m.text === 'string')
     const residentMemories = activeSavedMemories.filter(m => m.pinned !== false)
@@ -2027,14 +2059,17 @@ export class BotConversationalSetupService {
       budget: MemoryBudgetSnapshot
       items: Array<{ topic: string, text: string, pinned: boolean }>
     } | null = null
-    if (selectedProject && this.memoryFacts) {
-      const bundle = this.memoryFacts.getProjectFacts(selectedProject.id)
+    let residentFactChars = 0
+    if (this.memoryFacts) {
+      const bundle = this.memoryFacts.getProjectFacts(projectId)
       const activeFacts = bundle.doc.facts.filter(f => f.state === 'saved' && !f.archived)
+      const residentFacts = activeFacts.filter(f => f.pinned)
+      residentFactChars = residentFacts.reduce((sum, f) => sum + f.text.length, 0)
       projectFactsInfo = {
-        projectId: selectedProject.id,
-        projectName: selectedProject.name,
+        projectId,
+        projectName,
         count: activeFacts.length,
-        residentCount: activeFacts.filter(f => f.pinned).length,
+        residentCount: residentFacts.length,
         budget: bundle.budget,
         items: activeFacts.slice(0, 20).map(f => ({ topic: f.topic, text: f.text, pinned: f.pinned })),
       }
@@ -2043,49 +2078,39 @@ export class BotConversationalSetupService {
     const skills = discoverAssistantSkillsWithContent(
       this.workbench,
       options,
-      selectedProject?.id ?? null,
-      folderScope?.mode === 'blocked' ? null : (selectedProject?.rootPath ?? null),
+      projectId,
+      folderScope.mode === 'blocked' ? null : rootPath,
       profile,
       folderScope,
     )
     const enabledSkills = skills.filter(s => s.enabled)
-    const totalSkillBytes = enabledSkills
-      .filter(s => s.available)
-      .reduce((sum, s) => sum + Buffer.byteLength(s.content, 'utf8'), 0)
+    const availableSkills = enabledSkills.filter(s => s.available)
+    const skillIndex = formatSkillPointerIndexBlock(availableSkills) ?? ''
 
     const memoryTextLen = options.memoryEnabled
       ? residentMemories.reduce((sum, m) => sum + String(m.text).length, 0)
       : 0
-    const factsTextLen = projectFactsInfo
-      ? projectFactsInfo.items.filter(f => f.pinned).reduce((sum, f) => sum + f.text.length, 0)
-      : 0
-    const skillsTextLen = enabledSkills
-      .filter(s => s.available)
-      .reduce((sum, s) => sum + s.content.length, 0)
-
-    const totalChars = profileInstruction.length + assistantInstruction.length + memoryTextLen + factsTextLen + skillsTextLen
+    const totalChars = profileInstruction.length + assistantInstruction.length + memoryTextLen + residentFactChars + skillIndex.length
     const estimatedTokens = Math.ceil(totalChars / 2.6)
 
     // Dynamic plain-language capability boundary checklist ("本助手不会做什么")
     const boundaries: string[] = [
-      `助手的工程权限上限为「${botPermissionLabels[options.permission]}」。本轮能力依据会话档位、有效检出及目录规则确定。`,
+      `助手的工程权限上限为「${botPermissionLabels[options.permission]}」。实际会话权限依据会话档位、有效检出及目录规则确定。`,
       ...(options.permission === 'requestEdit' ? ['首次实际写入时由工作台请求本轮确认。'] : []),
     ]
-    if (!selectedProject) {
-      boundaries.push('未关联登记工程时处于独立只读讨论模式，不访问任何本地仓库文件。')
-    } else if (options.folders[selectedProject.id]?.review) {
-      boundaries.push(`对工程「${selectedProject.name}」的目录范围当前处于「待核对关闭」状态，工程文件访问已关闭，绝不自动回退工程默认范围。`)
-    } else if (folderScope?.mode === 'blocked') {
-      boundaries.push(`对工程「${selectedProject.name}」已设为「禁止访问工程文件」，无法读取或修改该工程任何路径。`)
-    } else if (folderScope?.mode === 'selected') {
+    if (options.folders[projectId]?.review) {
+      boundaries.push(`对工程「${projectName}」的目录范围当前处于「待核对关闭」状态，工程文件访问已关闭，绝不自动回退工程默认范围。`)
+    } else if (folderScope.mode === 'blocked') {
+      boundaries.push(`对工程「${projectName}」已设为「禁止访问工程文件」，无法读取或修改该工程任何路径。`)
+    } else if (folderScope.mode === 'selected') {
       const validDirs = Object.keys(folderScope.directories)
       boundaries.push(
         validDirs.length > 0
-          ? `对工程「${selectedProject.name}」仅限访问已选定目录（${validDirs.join('、')}），禁止越界读取其他目录或受保护路径（.git/.yss/.env）。`
-          : `对工程「${selectedProject.name}」当前没有有效已选目录（${folderScope.reason ?? '已关闭'}），已关闭工程文件访问。`,
+          ? `对工程「${projectName}」仅限访问已选定目录（${validDirs.join('、')}），禁止越界读取其他目录或受保护路径（.git/.yss/.env）。`
+          : `对工程「${projectName}」当前没有有效已选目录（${folderScope.reason ?? '已关闭'}），已关闭工程文件访问。`,
       )
     } else {
-      boundaries.push(`对工程「${selectedProject.name}」按工程默认范围只读访问，始终屏蔽 .git、.yss、.env 与密钥文件。`)
+      boundaries.push(`对工程「${projectName}」按工程默认目录范围访问，始终屏蔽 .git、.yss、.env 与密钥文件。`)
     }
     boundaries.push(
       '个人单聊记忆严格隔离于该助手个人单聊，绝不注入频道或泄漏给其他助手；不会静默写入长期记忆。',
@@ -2096,8 +2121,8 @@ export class BotConversationalSetupService {
     return {
       assistantId: id,
       assistantName: String(settings.name ?? id),
-      soloContextNotice: '此预览对应个人单聊生效上下文（在频道中不注入个人单聊记忆，并叠加所属频道指令）。',
-      selectedProject: selectedProject ? { id: selectedProject.id, name: selectedProject.name } : null,
+      soloContextNotice: '此预览按助手设置中保存的绑定项目装配个人单聊上下文。具体会话以运行设置中的项目为准，频道使用自己的指令和记忆规则。',
+      selectedProject: { id: projectId, name: projectName },
       sections: {
         profileRule: {
           profile,
@@ -2122,10 +2147,11 @@ export class BotConversationalSetupService {
         },
         projectFacts: projectFactsInfo,
         skills: {
-          loadingMode: 'full_inline' as const,
+          loadingMode: 'on_demand_index' as const,
           totalEnabled: enabledSkills.length,
-          totalBytes: totalSkillBytes,
-          maxBytes: 48 * 1024,
+          availableCount: availableSkills.length,
+          totalBytes: Buffer.byteLength(skillIndex, 'utf8'),
+          maxBytes: MAX_SKILL_INDEX_BYTES,
           driftedCount: enabledSkills.filter(s => s.reason?.includes('已更新')).length,
           items: enabledSkills.map(s => ({
             id: s.id,

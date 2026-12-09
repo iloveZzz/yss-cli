@@ -76,6 +76,21 @@ export class BotSetupRepository {
     return asSnapshot(this.store.extensionById(BOT_CONFIG_SNAPSHOT_KIND, snapshotId))
   }
 
+  deleteSnapshot(snapshotId: string, closeMergeWindowFor?: StoredBotConfigSnapshot): void {
+    assertRecordKindOwner(BOT_CONFIG_SNAPSHOT_KIND, 'bot-cognition')
+    const records: Array<{ kind: string, id: string, payload: ModelRow | null }> = [
+      { kind: BOT_CONFIG_SNAPSHOT_KIND, id: snapshotId, payload: null },
+    ]
+    if (closeMergeWindowFor) {
+      records.push({
+        kind: BOT_CONFIG_SNAPSHOT_KIND,
+        id: closeMergeWindowFor.id,
+        payload: { ...closeMergeWindowFor, mergeClosed: true },
+      })
+    }
+    this.store.commitEffects({ records })
+  }
+
   listSnapshotsForTarget(targetKind: 'assistant' | 'channel', targetId: string): StoredBotConfigSnapshot[] {
     return this.store.extensionRows(BOT_CONFIG_SNAPSHOT_KIND)
       .map(asSnapshot)

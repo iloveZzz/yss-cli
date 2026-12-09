@@ -527,6 +527,11 @@ export class BotRoundsService {
         let checkoutSnapshot: Awaited<ReturnType<LocalBotsAdmin['checkout']>> | null = null
         let folderScope: BotFolderScope | null = null
         const storedCheckout = asObject(conv.checkout)
+        if (channel && typeof storedCheckout.projectId !== 'string') {
+          throw new WorkbenchError('CONFLICT', rounds.length
+            ? '本会话没有绑定项目。请新建会话并绑定项目后发送，原历史和草稿已保留。'
+            : '请在运行设置绑定项目后发送，原草稿已保留。', 409)
+        }
         if (typeof storedCheckout.projectId === 'string') {
           checkoutSnapshot = await this.admin.checkout(storedCheckout.projectId)
           folderScope = computeBotFolderScope(options, checkoutSnapshot.projectId, checkoutSnapshot.path)
@@ -748,6 +753,12 @@ export class BotRoundsService {
           const latestConv = this.store.extensionById(BOT_CONVERSATION_KIND, convId)
           if (!latestConv || Number(latestConv.version ?? 0) !== convVersion) {
             throw new WorkbenchError('CONCURRENT_CHANGE', '会话已变化，请刷新后重试。', 409)
+          }
+          if (checkoutSnapshot) {
+            const project = this.workbench.project(checkoutSnapshot.projectId)
+            if (project.active !== true || getRoot(project) !== checkoutSnapshot.path) {
+              throw new WorkbenchError('CONCURRENT_CHANGE', '所绑定项目已停用或目录已变化，请重新核对后发送。', 409)
+            }
           }
           if (pickedReferences.length && this.contextSync?.isConversationInvalidated(convId)) {
             throw new WorkbenchError('FORBIDDEN', '原会话因范围或敏感配置变更已失效，请新建干净会话继续。', 403)

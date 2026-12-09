@@ -420,6 +420,7 @@ export function useBots() {
       const conv = view.value?.conversation
       const bot = recipient.value
       if (!record || !conv || !bot || conv.id !== id || conv.archived || record.changes !== record.saved) return
+      if (conv.unavailableProject || (channelOwner.value && !conv.checkout)) return
       pending = {
         requestId: crypto.randomUUID(), grantId: null, assistantId: bot.id,
         createdAt: new Date().toISOString(), projectId: conv.checkout?.projectId,
@@ -612,6 +613,7 @@ export function useBots() {
       if (command.action === 'setRunSettings' && !definitiveRejection(cause)) {
         try {
           const result = await getBotConversation(id)
+          if (selected.value === id) conversationRead++
           applyView(id, result)
           const actual = result.conversation
           if ((actual.checkout?.projectId ?? null) === command.projectId &&

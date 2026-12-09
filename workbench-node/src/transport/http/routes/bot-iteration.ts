@@ -134,10 +134,14 @@ export function registerBotIterationRoutes(app: Express, ctx: ServerContext): vo
     if (actor.delegatedBy) {
       throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止发送个人单聊队列条目。', 403)
     }
+    const view = ctx.bots.conversation(convId)
+    const conv = view.conversation as Record<string, unknown>
+    const projectId = (conv.checkout as { projectId?: unknown } | null)?.projectId
+    if (conv.unavailableProject || (typeof projectId === 'string' && ctx.workbench.project(projectId).active !== true)) {
+      throw new WorkbenchError('CONFLICT', '原会话的绑定项目不可用，队列补充已保留。', 409)
+    }
     const { notes, combinedPrompt } = ctx.queuedNotes.consumeReadyToSend(convId)
     try {
-      const view = ctx.bots.conversation(convId)
-      const conv = view.conversation as Record<string, unknown>
       const draft = (conv.draft && typeof conv.draft === 'object' ? conv.draft : {}) as Record<string, unknown>
       const assistantId = typeof conv.ownerId === 'string' ? conv.ownerId : ''
       const job = await ctx.botRounds.start(

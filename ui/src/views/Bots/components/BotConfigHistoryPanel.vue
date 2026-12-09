@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { botPermissionLabels } from '@/services/workbench-bots'
-import { ref, watch } from 'vue'
+import { onMounted, ref } from 'vue'
 import { AlertTriangle, History, RotateCcw } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
-import { dateLabel, errorMessage } from '@/services/workbench'
+import { ApiError, dateLabel, errorMessage } from '@/services/workbench'
 import {
+  deleteBotConfigSnapshot,
   executeBotConfigRollback,
   listBotConfigHistory,
   previewBotConfigRollback,
@@ -36,6 +37,12 @@ const confirmWarnings = ref(false)
 const riskAck = ref(false)
 const rollbackError = ref('')
 
+const historyHeading = ref<HTMLElement | null>(null)
+const deleteTarget = ref<BotConfigSnapshot | null>(null)
+const deleteDialogOpen = ref(false)
+const deleteError = ref('')
+let historyActionTrigger: HTMLElement | null = null
+
 const sourceLabel: Record<BotConfigSnapshot['source'], string> = {
   proposal: '对话提案',
   manual: '手工编辑',
@@ -43,7 +50,7 @@ const sourceLabel: Record<BotConfigSnapshot['source'], string> = {
 }
 
 async function load() {
-  if (!props.targetId) return
+  if (!props.targetId || loading.value) return
   loading.value = true
   error.value = ''
   try {
@@ -56,13 +63,65 @@ async function load() {
   }
 }
 
-watch([() => props.targetKind, () => props.targetId], () => {
-  void load()
-}, { immediate: true })
+onMounted(load)
 
-async function openRollback(snap: BotConfigSnapshot) {
-  if (props.readOnly || busy.value) return
+function removeSnapshot(snapshotId: string) {
+  snapshots.value = snapshots.value.filter(item => item.id !== snapshotId)
+  if (expandedId.value === snapshotId) expandedId.value = null
+}
+
+function dismissMissingSnapshot(err: unknown, snapshotId: string) {
+  if (!(err instanceof ApiError) || err.status !== 404) return false
+  removeSnapshot(snapshotId)
+  notice.value = ''
+  error.value = '这条配置快照已不存在，列表已更新。'
+  return true
+}
+
+function openDelete(snapshot: BotConfigSnapshot, event: MouseEvent) {
+  if (props.readOnly || loading.value || busy.value) return
+  deleteTarget.value = snapshot
+  historyActionTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  deleteError.value = ''
+  deleteDialogOpen.value = true
+}
+
+function closeDelete() {
+  if (!busy.value) deleteDialogOpen.value = false
+}
+
+function restoreHistoryFocus(event: Event) {
+  event.preventDefault()
+  if (deleteDialogOpen.value || rollbackDialogOpen.value) return
+  if (historyActionTrigger?.isConnected && !historyActionTrigger.matches(':disabled')) historyActionTrigger.focus()
+  else historyHeading.value?.focus()
+  historyActionTrigger = null
+  deleteTarget.value = null
+}
+
+async function confirmDelete() {
+  const snapshot = deleteTarget.value
+  if (!snapshot || props.readOnly || busy.value) return
   busy.value = true
+  deleteError.value = ''
+  try {
+    await deleteBotConfigSnapshot(props.targetKind, props.targetId, snapshot.id)
+    removeSnapshot(snapshot.id)
+    error.value = ''
+    notice.value = `已删除修订 ${snapshot.revision} 的配置快照。`
+    deleteDialogOpen.value = false
+  } catch (err) {
+    deleteError.value = errorMessage(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function openRollback(snap: BotConfigSnapshot, event: MouseEvent) {
+  if (props.readOnly || loading.value || busy.value) return
+  historyActionTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  busy.value = true
+  error.value = ''
   rollbackError.value = ''
   confirmWarnings.value = false
   riskAck.value = false
@@ -70,30 +129,34 @@ async function openRollback(snap: BotConfigSnapshot) {
     rollbackPreview.value = await previewBotConfigRollback(props.targetKind, props.targetId, snap.id)
     rollbackDialogOpen.value = true
   } catch (err) {
-    error.value = errorMessage(err)
+    historyActionTrigger = null
+    if (dismissMissingSnapshot(err, snap.id)) historyHeading.value?.focus()
+    else error.value = errorMessage(err)
   } finally {
     busy.value = false
   }
 }
 
 async function confirmRollback() {
-  if (!rollbackPreview.value || busy.value || rollbackPreview.value.blockedReason) return
+  const preview = rollbackPreview.value
+  if (!preview || props.readOnly || busy.value || preview.blockedReason) return
   busy.value = true
   rollbackError.value = ''
   try {
-    const res = await executeBotConfigRollback(props.targetKind, props.targetId, rollbackPreview.value.snapshot.id, {
-      expectedVersion: rollbackPreview.value.currentVersion,
+    const res = await executeBotConfigRollback(props.targetKind, props.targetId, preview.snapshot.id, {
+      expectedVersion: preview.currentVersion,
       confirmWarnings: confirmWarnings.value,
       riskAcknowledged: riskAck.value,
     })
     rollbackDialogOpen.value = false
     notice.value = res.requireNewChatHint
-      ? `已恢复至修订 ${rollbackPreview.value.snapshot.revision}（当前独立头像未覆盖，待发送编辑授权已作废；指令或技能已变化，建议新建单聊干净生效）。`
-      : `已恢复至修订 ${rollbackPreview.value.snapshot.revision}（当前独立头像未覆盖，待发送编辑授权已作废）。`
+      ? `已恢复至修订 ${preview.snapshot.revision}（当前独立头像未覆盖，待发送编辑授权已作废；指令或技能已变化，建议新建单聊干净生效）。`
+      : `已恢复至修订 ${preview.snapshot.revision}（当前独立头像未覆盖，待发送编辑授权已作废）。`
     await load()
     emit('restored')
   } catch (err) {
-    rollbackError.value = errorMessage(err)
+    if (dismissMissingSnapshot(err, preview.snapshot.id)) rollbackDialogOpen.value = false
+    else rollbackError.value = errorMessage(err)
   } finally {
     busy.value = false
   }
@@ -105,9 +168,9 @@ async function confirmRollback() {
     <div class="flex items-center justify-between gap-2">
       <div class="flex items-center gap-1.5 font-medium">
         <History :size="14" aria-hidden="true" />
-        <span>配置历史快照（最近 {{ snapshots.length }}/20 条）</span>
+        <span ref="historyHeading" tabindex="-1">配置历史快照（最近 {{ snapshots.length }}/20 条）</span>
       </div>
-      <Button type="button" size="sm" variant="ghost" :disabled="loading" @click="load">刷新</Button>
+      <Button type="button" size="sm" variant="ghost" :disabled="loading || busy" @click="load">刷新</Button>
     </div>
     <p class="text-muted-foreground">
       每次非纯头像配置修改前自动留存快照；纯更换头像不入历史，回滚时绝不覆盖当前独立头像，并立即作废待发送编辑授权。
@@ -125,12 +188,16 @@ async function confirmRollback() {
             <strong>修订 {{ snap.revision }}</strong>
             <span class="text-muted-foreground">{{ dateLabel(snap.createdAt) }}</span>
           </div>
-          <div class="flex gap-1.5">
+          <div class="flex flex-wrap gap-1.5">
             <Button type="button" size="sm" variant="ghost" @click="expandedId = expandedId === snap.id ? null : snap.id">
               {{ expandedId === snap.id ? '收起详情' : '查看快照' }}
             </Button>
-            <Button v-if="!readOnly" type="button" size="sm" variant="outline" :disabled="busy" @click="openRollback(snap)">
+            <Button v-if="!readOnly" type="button" size="sm" variant="outline" :disabled="loading || busy" @click="openRollback(snap, $event)">
               <RotateCcw :size="12" aria-hidden="true" /><span>恢复到此版本</span>
+            </Button>
+            <Button v-if="!readOnly" type="button" size="sm" variant="ghost" class="text-destructive hover:text-destructive"
+              :disabled="loading || busy" @click="openDelete(snap, $event)">
+              删除
             </Button>
           </div>
         </div>
@@ -148,8 +215,26 @@ async function confirmRollback() {
       </li>
     </ul>
 
+    <Dialog :open="deleteDialogOpen" @update:open="!$event && closeDelete()">
+      <DialogContent :show-close-button="false" @interact-outside.prevent @close-auto-focus="restoreHistoryFocus">
+        <DialogHeader>
+          <DialogTitle>删除配置快照？</DialogTitle>
+          <DialogDescription v-if="deleteTarget">
+            修订 {{ deleteTarget.revision }}（{{ dateLabel(deleteTarget.createdAt) }}）的快照将永久删除，当前生效配置保持原样。
+          </DialogDescription>
+        </DialogHeader>
+        <p v-if="deleteError" role="alert" class="text-xs text-destructive">{{ deleteError }}</p>
+        <DialogFooter>
+          <Button type="button" size="sm" variant="outline" autofocus :disabled="busy" @click="closeDelete">取消</Button>
+          <Button type="button" size="sm" variant="destructive" :disabled="busy || readOnly" @click="confirmDelete">
+            {{ busy ? '正在删除…' : '确认删除' }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
     <Dialog v-model:open="rollbackDialogOpen">
-      <DialogContent class="sm:max-w-lg">
+      <DialogContent class="sm:max-w-lg" @close-auto-focus="restoreHistoryFocus">
         <DialogHeader>
           <DialogTitle>核对配置历史回滚</DialogTitle>
           <DialogDescription>
@@ -195,7 +280,7 @@ async function confirmRollback() {
             type="button"
             size="sm"
             :disabled="
-              busy
+              busy || readOnly
               || !rollbackPreview
               || Boolean(rollbackPreview.blockedReason)
               || (rollbackPreview.requiresConfirm && !confirmWarnings)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowRight, CircleCheck } from '@lucide/vue'
+import { ArrowRight, CircleCheck, ListTodo } from '@lucide/vue'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '@/components/ui/table'
 import { computed, shallowRef, useId, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -91,15 +91,18 @@ function location(item: ReminderItem, questionId?: string) {
       </RouterLink>
     </div>
   </section>
-  <section v-else class="work-section content-attention" :aria-labelledby="id">
-    <div class="section-heading">
-      <h2 :id="id">需要你处理</h2>
+  <section v-else class="panel home-primary-panel content-attention" :aria-labelledby="id" data-glass-surface>
+    <div class="home-panel-heading">
+      <div class="home-panel-title">
+        <span class="home-panel-icon"><ListTodo :size="17" aria-hidden="true" /></span>
+        <h2 :id="id">需要你处理</h2>
+      </div>
       <RouterLink :to="{ path: '/specs', query: { reminder: selected, progressBasis: 'effective', showClosed: 'true', project: projectId } }"
-        :aria-label="`查看筛选列表 · ${selectedLabel}`">
-        查看筛选列表 <span aria-hidden="true">→</span>
+        class="home-panel-link" :aria-label="`查看筛选列表 · ${selectedLabel}`">
+        查看筛选列表 <ArrowRight :size="14" aria-hidden="true" />
       </RouterLink>
     </div>
-    <Tabs class="panel home-tab-panel" :model-value="selected" activation-mode="manual" @update:model-value="select">
+    <Tabs class="home-tab-panel" :model-value="selected" activation-mode="manual" @update:model-value="select">
       <TabsList class="attention-filters home-tabs" aria-label="内容提醒类别">
         <TabsTrigger v-for="group in counts" :key="group.id" :value="group.id">
           {{ group.label }}
@@ -111,81 +114,84 @@ function location(item: ReminderItem, questionId?: string) {
         <div v-if="items.length" class="scroll-frame">
           <div
             v-scroll-edges.frame
-            class="table-scroll attention-table"
+            class="table-scroll table-scroll-capped attention-table"
             tabindex="0"
             role="region"
             :aria-label="selectedLabel + '事项'"
           >
-          <Table class="spec-table">
-            <TableCaption class="sr-only">{{ selectedLabel }}事项</TableCaption>
-            <TableHeader>
-              <TableRow>
-                <TableHead scope="col">Spec / 工程</TableHead>
-                <TableHead scope="col">待处理事项</TableHead>
-                <TableHead scope="col">操作</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              <TableRow v-for="item in items" :key="item.specId">
-                <TableHead scope="row">
-                  <RouterLink :to="location(item)" :title="item.sourcePath">
-                    {{ item.title }}
-                  </RouterLink>
-                  <span class="row-sub">{{ item.projectName }}</span>
-                </TableHead>
-                <TableCell>
-                  <ul v-if="item.questions.length" class="attention-questions">
-                    <li v-for="question in item.questions" :key="question.id">
-                      <RouterLink :to="location(item, question.id)">
-                        {{ question.title }}
-                      </RouterLink>
-                      <Badge v-if="question.blocking" variant="outline" class="blocking-label">阻塞</Badge>
-                    </li>
-                  </ul>
-                  <div v-else-if="item.needsReconfirmation">
-                    <strong>新版待确认</strong>
-                    <p class="muted">
-                      {{ item.materialChange?.reason || '确认范围或采用材料已变化' }}
-                    </p>
-                    <p v-if="item.materialChange" class="row-sub break-all">{{ item.materialChange.target }}</p>
-                  </div>
-                  <p v-else class="muted">主规格已具备确认条件</p>
-                  <RouterLink
-                    v-if="item.count > item.questions.length && item.questions.length"
-                    :to="location(item)"
-                    class="more-questions"
-                  >
-                    查看其余 {{ item.count - item.questions.length }} 项
-                  </RouterLink>
-                </TableCell>
-                <TableCell class="attention-action">
-                  <RouterLink :to="location(item)">
-                    {{
-                      selected === 'ready'
-                        ? (item.needsReconfirmation ? '核对新版' : '检查并确认')
-                        : selected === 'writeback'
-                          ? '核对回写'
-                          : '处理事项'
-                    }}
-                    <span>{{ selected === 'ready' ? '→' : item.count + ' →' }}</span>
-                  </RouterLink>
-                </TableCell>
-              </TableRow>
-            </TableBody>
-          </Table>
+            <Table class="spec-table">
+              <TableCaption class="sr-only">{{ selectedLabel }}事项</TableCaption>
+              <TableHeader>
+                <TableRow>
+                  <TableHead scope="col">Spec / 工程</TableHead>
+                  <TableHead scope="col">待处理事项</TableHead>
+                  <TableHead scope="col">操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                <TableRow v-for="item in items" :key="item.specId">
+                  <TableHead scope="row">
+                    <RouterLink :to="location(item)" :title="item.sourcePath">
+                      {{ item.title }}
+                    </RouterLink>
+                    <span class="row-sub">{{ item.projectName }}</span>
+                  </TableHead>
+                  <TableCell>
+                    <ul v-if="item.questions.length" class="attention-questions">
+                      <li v-for="question in item.questions" :key="question.id">
+                        <RouterLink :to="location(item, question.id)">
+                          {{ question.title }}
+                        </RouterLink>
+                        <Badge v-if="question.blocking" variant="outline" class="blocking-label">阻塞</Badge>
+                      </li>
+                    </ul>
+                    <div v-else-if="item.needsReconfirmation">
+                      <strong>新版待确认</strong>
+                      <p class="muted">
+                        {{ item.materialChange?.reason || '确认范围或采用材料已变化' }}
+                      </p>
+                      <p v-if="item.materialChange" class="row-sub break-all">{{ item.materialChange.target }}</p>
+                    </div>
+                    <p v-else class="muted">主规格已具备确认条件</p>
+                    <RouterLink
+                      v-if="item.count > item.questions.length && item.questions.length"
+                      :to="location(item)"
+                      class="more-questions"
+                    >
+                      查看其余 {{ item.count - item.questions.length }} 项
+                    </RouterLink>
+                  </TableCell>
+                  <TableCell class="attention-action">
+                    <RouterLink :to="location(item)" class="attention-row-link">
+                      {{
+                        selected === 'ready'
+                          ? (item.needsReconfirmation ? '核对新版' : '检查并确认')
+                          : selected === 'writeback'
+                            ? '核对回写'
+                            : '处理事项'
+                      }}
+                      <span v-if="selected !== 'ready'">{{ item.count }}</span>
+                      <ArrowRight :size="13" aria-hidden="true" />
+                    </RouterLink>
+                  </TableCell>
+                </TableRow>
+              </TableBody>
+            </Table>
           </div>
         </div>
-        <p v-if="!refreshing && preview && items.length < preview.specTotal" class="muted px-4 py-2">
-          已显示 {{ items.length }} / {{ preview.specTotal }} 个 Spec
-        </p>
         <Empty v-if="!refreshing && !items.length" class="attention-empty">
           <EmptyDescription>当前没有{{ selectedLabel }}事项</EmptyDescription>
         </Empty>
       </TabsContent>
     </Tabs>
     <Collapsible class="reminder-help">
-      <CollapsibleTrigger>提醒规则</CollapsibleTrigger>
-      <CollapsibleContent>
+      <div class="attention-footer">
+        <CollapsibleTrigger>提醒规则</CollapsibleTrigger>
+        <p v-if="!refreshing && preview && items.length < preview.specTotal" class="attention-preview-count">
+          已显示 {{ items.length }} / {{ preview.specTotal }} 个 Spec
+        </p>
+      </div>
+      <CollapsibleContent class="workbench-scroll reminder-help-copy" tabindex="0" role="region" aria-label="提醒规则">
         <p>
           答复保存后进入待回写。到期或设有复查条件的延期列入需要复查，条件是否满足由你核对。提醒随工作台读取更新，不发送后台通知。
         </p>
@@ -194,36 +200,29 @@ function location(item: ReminderItem, questionId?: string) {
   </section>
 </template>
 <style scoped>
-.attention-empty {
-  color: var(--brand-color-text-secondary);
-  font-size: 12px;
+.content-attention { container: attention-panel / inline-size; }
+.attention-table {
+  flex: 1;
+  min-block-size: 0;
+  max-block-size: none;
+  scroll-padding-block-start: var(--home-table-header-size);
 }
-.attention-table :deep(table.spec-table) {
-  min-width: 0;
+.attention-table :deep(.spec-table) {
+  min-inline-size: 400px;
   table-layout: fixed;
-  border-collapse: separate;
-  border-spacing: 0;
 }
-.attention-table :deep(thead th:first-child) { width: 27%; }
-.attention-table :deep(thead th:last-child) { width: 112px; }
+.attention-table :deep(thead th:first-child) { inline-size: 40%; }
+.attention-table :deep(thead th:last-child) { inline-size: 130px; }
 .attention-table :deep(:is(th, td)) { white-space: normal; overflow-wrap: anywhere; }
-.attention-table :deep(tbody th) {
-  position: sticky;
-  inset-inline-start: 0;
-  z-index: 1;
-  background: #fff;
-  text-align: left;
-  font-weight: 400;
-  vertical-align: top;
-}
 .attention-table :deep(tbody th > a) {
   display: block;
   font-size: 12px;
-  font-weight: 550;
-  overflow-wrap: anywhere;
+  font-weight: 600;
 }
-.attention-table :deep(td) {
-  vertical-align: top;
+.attention-table :deep(td) { vertical-align: middle; }
+@container attention-panel (inline-size < 400px) {
+  .attention-table :deep(thead th:first-child) { inline-size: 132px; }
+  .attention-table :deep(thead th:last-child) { inline-size: 114px; }
 }
 .attention-questions {
   list-style: none;
@@ -239,7 +238,7 @@ function location(item: ReminderItem, questionId?: string) {
   gap: 2px 8px;
 }
 .attention-questions a {
-  color: #315dcf;
+  color: var(--yss-color-primary-control-active);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -256,37 +255,50 @@ function location(item: ReminderItem, questionId?: string) {
 }
 .attention-action {
   font-size: 12px;
-  color: #315dcf;
+  color: var(--yss-color-primary-control-active);
 }
-.attention-action span {
-  display: inline-block;
-  font-size: 11px;
-  white-space: nowrap;
+.attention-row-link {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 5px;
+  min-block-size: 28px;
 }
+.attention-row-link svg { flex: none; }
+.attention-action span { font-variant-numeric: tabular-nums; }
 .attention-empty {
+  flex: 1;
+  min-block-size: 0;
+  overflow: auto;
   border: 0;
-  padding: 14px 10px;
+  padding: 20px 12px;
+  color: var(--brand-color-text-secondary);
+  font-size: 12px;
 }
 .reminder-help {
-  margin-top: 2px;
+  flex: none;
+  border-block-start: 1px solid var(--yss-colors-border);
+  padding-inline: var(--home-gutter);
   color: var(--brand-color-text-secondary);
   font-size: 11px;
 }
-.reminder-help :deep([data-slot='collapsible-trigger']) { min-height: 28px; }
-.reminder-help p {
-  max-width: 760px;
-  margin-top: 8px;
-  line-height: 1.8;
+.reminder-help :deep([data-slot='collapsible-trigger']) { min-block-size: 32px; }
+.attention-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 12px;
 }
-@media (width<720px) {
-  .attention-table :deep(thead th:first-child) {
-    width: 30%;
-  }
-  .attention-table :deep(thead th:last-child) {
-    width: 25%;
-  }
-  .attention-zero a {
-    margin-left: 0;
-  }
+.attention-preview-count { font-variant-numeric: tabular-nums; }
+.reminder-help-copy {
+  max-block-size: 4rem;
+  overflow-y: auto;
+}
+.reminder-help-copy:focus-visible { outline-offset: -2px; }
+.reminder-help-copy p {
+  max-inline-size: 68ch;
+  padding-block: 2px 10px;
+  line-height: 1.7;
 }
 </style>

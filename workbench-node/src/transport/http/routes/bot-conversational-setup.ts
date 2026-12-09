@@ -139,6 +139,15 @@ export function registerBotConversationalSetupRoutes(app: Express, ctx: ServerCo
     response.json({ items: ctx.conversationalSetup.listConfigSnapshots(targetKind, targetId, actor) })
   })
 
+  app.delete('/api/bots/:targetKind(assistants|channels)/:id/history/:snapshotId', (request, response) => {
+    const actor = extractSetupActor(request, ctx)
+    const targetKind = request.params.targetKind === 'channels' ? 'channel' : 'assistant'
+    const targetId = identifier.parse(request.params.id)
+    const snapshotId = opaqueId.parse(request.params.snapshotId)
+    ctx.conversationalSetup.deleteConfigSnapshot(targetKind, targetId, snapshotId, actor)
+    response.status(204).end()
+  })
+
   app.get('/api/bots/:targetKind(assistants|channels)/:id/history/:snapshotId/preview', (request, response) => {
     const actor = extractSetupActor(request, ctx)
     const targetKind = request.params.targetKind === 'channels' ? 'channel' : 'assistant'
@@ -160,9 +169,6 @@ export function registerBotConversationalSetupRoutes(app: Express, ctx: ServerCo
   app.get('/api/bots/assistants/:id/effective-context', (request, response) => {
     const actor = extractSetupActor(request, ctx)
     const assistantId = identifier.parse(request.params.id)
-    const projectId = typeof request.query.projectId === 'string' && request.query.projectId.trim()
-      ? request.query.projectId.trim()
-      : null
-    response.json(ctx.conversationalSetup.getEffectiveContextPreview(assistantId, projectId, actor))
+    response.json(ctx.conversationalSetup.getEffectiveContextPreview(assistantId, actor))
   })
 }

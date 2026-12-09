@@ -140,9 +140,12 @@ const scopeProject = shallowRef('')
 const scopeRuntime = shallowRef<BotRuntime>()
 const scopePermission = shallowRef<BotPermission | null>(null)
 const scopeConfiguration = shallowRef<BotConfiguration>()
+const scopeConfigBusy = shallowRef(false)
+const scopeAssistantRefreshing = shallowRef(false)
 const scopeConfigError = shallowRef('')
 const scopeVersion = shallowRef<number>()
 let scopeTrigger: HTMLElement | undefined
+let scopeConversationId: string | undefined
 const scopeRefresh = shallowRef(0)
 const assistantDrafts = reactive<Record<string, AssistantSettings>>({})
 const instructionDrafts = reactive<Record<string, { baseline: string; text: string }>>({})
@@ -175,9 +178,17 @@ const preferenceDrafts = reactive<Record<string, PreferenceDraft>>({})
 const effectiveConfiguration = shallowRef<BotConfiguration>()
 const configurationError = shallowRef('')
 const configurationRevision = shallowRef(0)
+const needsProject = computed(() => {
+  const conversation = conv.value
+  if (conversation?.unavailableProject) return true
+  const checkout = conversation?.checkout
+  return checkout ? !catalog.value?.projects.some(project => project.id === checkout.projectId)
+    : Boolean(channelOwner.value)
+})
 const accessSummary = computed(() => {
   if (conv.value?.unavailableProject) return conv.value.unavailableProject.name + ' · 项目不可用'
-  if (!conv.value?.checkout) return '独立范围'
+  if (!conv.value?.checkout) return channelOwner.value ? '待绑定项目' : '独立只读讨论'
+  if (needsProject.value) return conv.value.checkout.name + ' · 项目不可用'
   const label = effectiveConfiguration.value?.scope.reason ? '访问关闭' : effectiveConfiguration.value
     ? botPermissionLabels[limitBotPermission(conv.value.permission, effectiveConfiguration.value.options.permission)]
     : '权限待核对'
@@ -656,6 +667,26 @@ async function refreshConfiguration() {
   configurationRevision.value++
   if (selected.value) await state.open(selected.value)
 }
+async function refreshScopeAssistantSetting(section: 'projectBinding' | 'permission') {
+  const previous = conv.value
+  if (section !== 'permission' || !previous?.grant || previous.version !== scopeVersion.value) {
+    await refreshConfiguration()
+    return
+  }
+  scopeAssistantRefreshing.value = true
+  try {
+    await refreshConfiguration()
+    const latest = conv.value
+    // A permissions update can revoke an old one-time grant and bump the conversation revision.
+    if (scopeOpen.value && latest?.id === previous.id && !errors[previous.id] &&
+      scopeVersion.value === previous.version && latest.version === previous.version + 1 && !latest.grant &&
+      JSON.stringify({ ...latest, version: previous.version, grant: previous.grant, draft: previous.draft }) === JSON.stringify(previous)) {
+      scopeVersion.value = latest.version
+    }
+  } finally {
+    scopeAssistantRefreshing.value = false
+  }
+}
 async function openSource(conversation: string, round?: string | null) {
   settingsOpen.value = false
   await state.choose(conversation)
@@ -755,6 +786,7 @@ function showScope(event: MouseEvent) {
   const current = conv.value
   if (!current) return
   scopeTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
+  scopeConversationId = current.id
   scopeProject.value = current.checkout?.projectId ?? current.unavailableProject?.id ?? ''
   stagedScope.value = current.checkout ?? undefined
   scopeRuntime.value = current.runtime ? { ...current.runtime } : undefined
@@ -765,9 +797,11 @@ function showScope(event: MouseEvent) {
   scopeOpen.value = true
 }
 function closeScopeFocus(event: Event) {
-  if (!scopeTrigger?.isConnected) return
+  if (scopeConversationId !== selected.value) return
+  const target = scopeTrigger?.isConnected ? scopeTrigger : document.getElementById('bot-run-settings-trigger')
+  if (!target) return
   event.preventDefault()
-  scopeTrigger.focus()
+  target.focus()
 }
 watch(selected, () => { scopeOpen.value = false })
 watch([scopeProject, scopeOpen, scopeRefresh], ([id, open], _, cleanup) => {
@@ -787,15 +821,17 @@ watch([scopeProject, scopeOpen, scopeRefresh], ([id, open], _, cleanup) => {
 })
 watch([scopeProject, scopeOpen, recipient, configurationRevision, scopeRefresh], ([id, open, bot], _, cleanup) => {
   if (!open) return
-  const currentProject = conv.value?.checkout?.projectId ?? ''
-  scopeConfiguration.value = id === currentProject ? effectiveConfiguration.value : undefined
+  scopeConfiguration.value = undefined
   scopeConfigError.value = ''
+  scopeConfigBusy.value = false
   if (!bot) return
   const controller = new AbortController()
   cleanup(() => controller.abort())
+  scopeConfigBusy.value = true
   void getBotConfiguration(bot.id, id || undefined, undefined, controller.signal, !!channelOwner.value)
     .then(data => { if (!controller.signal.aborted) scopeConfiguration.value = data })
     .catch(cause => { if (!controller.signal.aborted) scopeConfigError.value = errorMessage(cause) })
+    .finally(() => { if (!controller.signal.aborted) scopeConfigBusy.value = false })
 })
 async function recheckScope() {
   const id = selected.value
@@ -805,16 +841,21 @@ async function recheckScope() {
   scopeRefresh.value++
 }
 async function saveScope() {
-  if (!conv.value || !canChange.value || checkBusy.value || (scopeProject.value && !stagedScope.value)) return
+  const projectId = scopeProject.value || null
+  const checkoutIdentity = projectId && stagedScope.value?.projectId === projectId ? stagedScope.value.identity : null
+  if (!conv.value || !canChange.value) return
+  if (projectId) {
+    if (!checkoutIdentity || checkBusy.value || scopeConfigBusy.value || scopeAssistantRefreshing.value ||
+      (recipient.value && (!scopeConfiguration.value || scopeConfigError.value))) return
+  } else if (channelOwner.value) return
   const original = conv.value
   const draftRuntime = scopeRuntime.value
-  const ceiling = scopeConfiguration.value?.options.permission
   const saved = await state.changeConversation({
     action: 'setRunSettings',
     version: scopeVersion.value,
-    projectId: scopeProject.value || null,
-    checkout: stagedScope.value?.identity ?? null,
-    permission: scopePermission.value && ceiling ? limitBotPermission(scopePermission.value, ceiling) : scopePermission.value,
+    projectId,
+    checkout: checkoutIdentity,
+    permission: projectId ? scopePermission.value : null,
     ...(draftRuntime && !view.value?.rounds.length && JSON.stringify(original.runtime) !== JSON.stringify(draftRuntime)
       ? { runtime: draftRuntime } : {}),
   })
@@ -883,6 +924,7 @@ async function openFreshConversationForOwner() {
     showForm('new-dialogue')
     return
   }
+  if (conv.value && needsProject.value && !isInvalidatedSession.value && !await state.saveDraft(conv.value.id)) return
   await state.changeCatalog({ action: 'newConversation', ownerId: owner.id })
 }
 
@@ -898,7 +940,7 @@ function send() {
     void handleLearnDistill()
     return
   }
-  if (!availability.value?.available || !canChange.value || isInvalidatedSession.value) return
+  if (!availability.value?.available || !canChange.value || isInvalidatedSession.value || needsProject.value) return
   void state.send()
 }
 function readConversation(id: string) {
@@ -1173,6 +1215,16 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <Button size="sm" variant="ghost" @click="refreshRuntime++">重新检测</Button>
           </p>
           <p v-if="channelOwner && !recipient" class="bot-notice" role="status">请重新选择点名助手。原草稿已保留。</p>
+          <div v-if="needsProject && !isInvalidatedSession && !dshReadOnlyView" class="bot-notice" role="status">
+            <span v-if="view.rounds.length">当前会话没有可用项目。请新建会话并绑定项目后发送。原历史和草稿已保留。</span>
+            <span v-else-if="!catalog?.projects.length">请先在项目页面登记项目，再绑定并发送任务。</span>
+            <span v-else>发送前请绑定项目。</span>
+            <Button v-if="view.rounds.length" type="button" size="sm" variant="ghost" :disabled="!canChange || !!active"
+              @click="openFreshConversationForOwner">新建会话</Button>
+            <Button v-else-if="!catalog?.projects.length" type="button" size="sm" variant="ghost"
+              @click="openReminderSource('/projects')">前往项目</Button>
+            <Button v-else type="button" size="sm" variant="ghost" aria-haspopup="dialog" @click="showScope">绑定项目</Button>
+          </div>
           <div v-if="editor?.reference" class="bot-reference">
             <Button variant="link" size="sm" type="button" @click="openReference(editor.reference)">引用 · {{ referenceTitle }}</Button>
             <Button variant="ghost" size="sm" type="button" @click="state.changeTaskDetails({ reference: null })">移除引用</Button>
@@ -1188,6 +1240,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :target-id="conv.id"
             :active="Boolean(active)"
             :read-only="dshReadOnlyView"
+            :project-unavailable="needsProject"
             @changed="state.open(conv.id)"
           />
           <InputGroup class="bot-input">
@@ -1200,7 +1253,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               @recipient="(text, id) => selectAssistant(id, text)" @skills-open="configurationRevision++" @send="send" />
             <InputGroupAddon align="block-end" class="bot-composer-tools">
               <div class="bot-composer-options">
-                <Button size="sm" type="button" variant="ghost" aria-label="运行设置" aria-haspopup="dialog" title="运行设置" @click="showScope"><Settings2 /></Button>
+                <Button id="bot-run-settings-trigger" size="sm" type="button" variant="ghost" aria-label="运行设置" aria-haspopup="dialog" title="运行设置" @click="showScope"><Settings2 /></Button>
                 <Button size="sm" type="button" variant="ghost" :aria-expanded="deliveryOpen" @click="deliveryOpen = !deliveryOpen">交付要求</Button>
                 <Button v-if="channelOwner?.settings.expectedDelivery" size="sm" type="button" variant="ghost" @click="bringDelivery">带入交付要求</Button>
                 <Button
@@ -1231,7 +1284,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <Button v-if="active" size="icon" type="button" variant="outline" aria-label="停止运行"
                   :disabled="active.status === 'stopping' || inFlight.has(selected)" @click="state.stop()"><Square /></Button>
                 <Button v-else size="icon" type="button" aria-label="发送任务"
-                  :disabled="isInvalidatedSession || !hasTask || editor?.reviewDraft || !recipient || !availability?.available || !canChange" @click="send"><ArrowUp /></Button>
+                  :disabled="isInvalidatedSession || needsProject || !hasTask || editor?.reviewDraft || !recipient || !availability?.available || !canChange" @click="send"><ArrowUp /></Button>
               </div>
             </InputGroupAddon>
           </InputGroup>
@@ -1276,7 +1329,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <Button v-for="item in histories" :key="item.id" variant="ghost" class="justify-start" @click="readConversation(item.id)">{{ item.title }}</Button>
           </div>
           <div class="border-t border-border pt-3">
-            <BotConfigHistoryPanel target-kind="channels" :target-id="channelOwner.id" :read-only="dshReadOnlyView"
+            <BotConfigHistoryPanel :key="channelOwner.id" target-kind="channels" :target-id="channelOwner.id" :read-only="dshReadOnlyView"
               @restored="state.refreshCatalog()" />
           </div>
         </div>
@@ -1383,7 +1436,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <FieldLabel for="bot-session-title">会话标题</FieldLabel>
           <Input id="bot-session-title" v-model="sessionTitle" maxlength="120" placeholder="输入新的会话标题" required />
         </Field>
-        <p v-else-if="form === 'new-dialogue'" class="text-sm text-muted-foreground leading-relaxed">当前消息、追踪和草稿会移入只读历史。新对话从独立范围开始。</p>
+        <p v-else-if="form === 'new-dialogue'" class="text-sm text-muted-foreground leading-relaxed">当前消息、追踪和草稿会移入只读历史。新对话需绑定项目后才能发送。</p>
         <p v-if="formError || ((form === 'assistant' || form === 'channel') && creationError)" class="bot-notice" role="alert">{{ formError || creationError }}</p>
         </div>
         <DialogFooter class="bot-dialog-footer">
@@ -1423,9 +1476,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
     :recipient="recipient"
     :channel-owner="channelOwner"
     :effective-configuration="scopeConfiguration"
+    :configuration-busy="scopeConfigBusy || scopeAssistantRefreshing"
     :configuration-error="scopeConfigError"
     :runtime-reason="availability?.available === false ? (availability.message ?? '宿主暂不可用。') : ''"
     @save-scope="saveScope"
+    @assistant-setting-changed="refreshScopeAssistantSetting"
     @recheck="recheckScope"
     @return-focus="closeScopeFocus"
   />

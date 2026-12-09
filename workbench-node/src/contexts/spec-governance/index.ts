@@ -106,6 +106,7 @@ export {
   localIssueMatch,
   localIssueRound,
 } from './infrastructure/local-issue-lifecycle.js'
+export { readLocalLifecycleSync } from './infrastructure/local-lifecycle-sync.js'
 export {
   archiveProjectVisible,
   archiveReportProjects,

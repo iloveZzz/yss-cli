@@ -33,12 +33,16 @@ function matchesRound(store: WorkbenchStore, specId: string, bindings: ModelRow[
   return bindings.find(entry => known.has(entry.localRound))
 }
 
+export function findLocalIssueRound(store: WorkbenchStore, specId: string, round?: string) {
+  const entries = store.extensionRows(recordKind, '$.specId', specId)
+  const selected = entries.length ? matchesRound(store, specId, entries, round) : undefined
+  return { entries, selected }
+}
+
 export function localIssueRound(workbench: Workbench, specId: string, input: unknown) {
   workbench.spec(specId)
   const { round } = queryRound.parse(input)
-  const { store } = workbench
-  const entries = store.extensionRows(recordKind, '$.specId', specId)
-  const selected = matchesRound(store, specId, entries, round)
+  const { entries, selected } = findLocalIssueRound(workbench.store, specId, round)
   const summary = selected ? { ...object(selected.summary), pending: true } : null
   return {
     bound: selected?.head != null,
@@ -85,8 +89,7 @@ export function localAdoptedSource(workbench: Workbench, specId: string, input: 
   const spec = workbench.spec(specId)
   const { store } = workbench
   if (round) {
-    const entries = store.extensionRows(recordKind, '$.specId', specId)
-    const selected = matchesRound(store, specId, entries, round)
+    const { selected } = findLocalIssueRound(store, specId, round)
     if (!selected || object(selected.scope).adopted !== adopted)
       throw new WorkbenchError('CONCURRENT_CHANGE', '请求的正文版本与原轮次不一致。', 409)
   }

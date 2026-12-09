@@ -803,6 +803,17 @@ export class LocalBotsAdmin {
     return rounds
   }
 
+  private assertCheckoutChange(conv: ModelRow, catalog: StoredCatalog, id: string, projectId: string | null) {
+    const rounds = this.assertEditableConversation(conv, catalog, id)
+    if (projectId === null && catalog.channels.some(channel => channel.id === conv.ownerId)) {
+      throw new WorkbenchError('CONFLICT', '请选择要绑定的登记项目。', 409)
+    }
+    if (rounds.length && projectId !== ((conv.checkout as ModelRow | null)?.projectId ?? null)) {
+      throw new WorkbenchError('CONFLICT', '本段已经受理任务，换项目请开始新会话。', 409)
+    }
+    return rounds
+  }
+
   private resolveRecipient(catalog: StoredCatalog, conv: ModelRow, namedAssistantId?: string | null): ModelRow {
     const channel = catalog.channels.find(item => item.id === conv.ownerId)
     if (channel) {
@@ -1356,24 +1367,21 @@ export class LocalBotsAdmin {
         if (typeof body.version === 'number' && body.version !== currentVersion) {
           throw new WorkbenchError('CONCURRENT_CHANGE', '对话已变更，请刷新后重试。', 409)
         }
-        const rounds = this.assertEditableConversation(conv, catalog, id)
-        const existingProjectId = conv.checkout && typeof conv.checkout === 'object' && !Array.isArray(conv.checkout)
-          ? (typeof (conv.checkout as ModelRow).projectId === 'string' ? String((conv.checkout as ModelRow).projectId) : null)
-          : null
         const requestedProjectId = typeof body.projectId === 'string' && body.projectId.trim() ? body.projectId.trim() : null
-        if (rounds.length > 0 && requestedProjectId !== existingProjectId) {
-          throw new WorkbenchError('CONFLICT', '本段已经受理任务，换工程请开始新对话。', 409)
+        this.assertCheckoutChange(conv, catalog, id, requestedProjectId)
+        const checkout = requestedProjectId ? await this.checkout(requestedProjectId) : null
+        if (checkout && typeof body.checkout === 'string' && checkout.digest !== body.checkout) {
+          throw new WorkbenchError('CONFLICT', '工程检出已变化，请重新核对。', 409)
         }
-        let checkout: Record<string, unknown> | null = null
-        if (requestedProjectId) {
-          checkout = await this.checkout(requestedProjectId)
-          if (typeof body.checkout === 'string' && checkout.digest !== body.checkout) {
-            throw new WorkbenchError('CONFLICT', '工程检出已变化，请重新核对。', 409)
-          }
+        const latest = this.store.extensionById(BOT_CONVERSATION_KIND, id)
+        if (!latest || Number(latest.version ?? 0) !== currentVersion) {
+          throw new WorkbenchError('CONCURRENT_CHANGE', '对话已变更，请刷新后重试。', 409)
         }
+        this.assertCheckoutChange(latest, this.loadCatalog(), id, requestedProjectId)
         this.store.saveExtension(BOT_CONVERSATION_KIND, id, {
-          ...conv,
+          ...latest,
           checkout,
+          unavailableProject: null,
           grant: null,
           version: currentVersion + 1,
         })
@@ -1399,22 +1407,21 @@ export class LocalBotsAdmin {
           return current
         }
         const conv = readCurrent()
-        const currentProject = (conv.checkout as ModelRow | null)?.projectId ?? null
-        const rounds = this.assertEditableConversation(conv, catalog, change.id)
-        if (rounds.length && change.projectId !== currentProject) {
-          throw new WorkbenchError('CONFLICT', '本段已经受理任务，换项目请开始新会话。', 409)
-        }
+        const rounds = this.assertCheckoutChange(conv, catalog, change.id, change.projectId)
         if (change.runtime && (rounds.length || conv.runtime == null)) {
           throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
         }
         const checkout = change.projectId ? await this.checkout(change.projectId) : null
-        if (checkout && checkout.identity !== change.checkout) {
+        if ((checkout?.identity ?? null) !== change.checkout) {
           throw new WorkbenchError('CONFLICT', '项目检出已变化，请重新核对。', 409)
         }
         const latest = readCurrent()
         const latestCatalog = this.loadCatalog()
-        this.assertEditableConversation(latest, latestCatalog, change.id)
-        if (change.permission) {
+        const latestRounds = this.assertCheckoutChange(latest, latestCatalog, change.id, change.projectId)
+        if (change.runtime && latestRounds.length) {
+          throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
+        }
+        if (change.permission && change.permission !== latest.permission) {
           const draft = (this.bots.conversation(change.id).conversation.draft ?? {}) as ModelRow
           const recipient = this.resolveRecipient(latestCatalog, latest, typeof draft.assistantId === 'string' ? draft.assistantId : null)
           const ceiling = parseOptions(this.store.extensionById(BOT_OPTIONS_KIND, String(recipient.id))).permission
@@ -1595,9 +1602,16 @@ export class LocalBotsAdmin {
   /** Resolve a pinned `BotCheckout` summary for a registered project. */
   async checkout(projectId: string) {
     const pid = identifier.parse(projectId)
-    const project = this.workbench.project(pid)
-    if (project.active !== true) throw new WorkbenchError('CONFLICT', '所关联项目已停用，请重新选择。', 409)
-    const pinned = await pinProjectCheckout(pid, getRoot(project))
+    const availableProject = () => {
+      const project = this.workbench.project(pid)
+      if (project.active !== true) throw new WorkbenchError('CONFLICT', '所关联项目已停用，请重新选择。', 409)
+      return project
+    }
+    const pinned = await pinProjectCheckout(pid, getRoot(availableProject()))
+    const project = availableProject()
+    if (getRoot(project) !== pinned.rootPath) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '所关联项目的目录已变化，请重新核对。', 409)
+    }
     return {
       projectId: pinned.projectId,
       name: String(project.name ?? pid),
