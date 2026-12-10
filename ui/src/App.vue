@@ -7,6 +7,7 @@ import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingRegion from '@/components/LoadingRegion.vue'
 import ReaderFind from '@/components/ReaderFind.vue'
 import ScrollToTopButton from '@/components/ScrollToTopButton.vue'
+import UnifiedImageLightbox from '@/components/UnifiedImageLightbox.vue'
 import WorkbenchRail from '@/components/WorkbenchRail.vue'
 import WorkbenchProjectRail from '@/components/WorkbenchProjectRail.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -371,6 +372,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
       </main>
     </div>
     <ReaderFind />
+    <UnifiedImageLightbox />
     <ScrollToTopButton v-if="!conversationWorkspace && !wikiWorkspace && !terminalMaximized" :target="loadingRegion?.content" />
   </TooltipProvider>
 </template>

@@ -8,6 +8,7 @@ import {
   BotDirectoryRepository,
   BotMemoryRepository,
   BotOverviewReadModel,
+  ChatMediaStore,
   createWatcherTargetCallbacks,
 } from '../contexts/bot-cognition/index.js'
 import {
@@ -401,7 +402,9 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
   )
 
   let botRoundsRef: BotRoundsService | null = null
+  const chatMedia = new ChatMediaStore(store.directory)
   const bots = new LocalBots(workbench, (convId, reqId) => botRoundsRef?.isPendingRequest(convId, reqId) ?? false)
+  bots.setChatMedia(chatMedia)
   const botsAdmin = new LocalBotsAdmin(workbench, bots)
   const botRounds = new BotRoundsService(
     workbench,
@@ -410,6 +413,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     undefined,
     jobId => delivery.cancelJob(jobId),
   )
+  botRounds.setChatMedia(chatMedia)
   botRoundsRef = botRounds
 
   const memoryFacts = new BotMemoryFactsService(store)
@@ -587,6 +591,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
           handoff.deleteByOwner(evt.id)
           memoryEvolution.cleanupByTarget({ assistantId: evt.id })
           guiControl.cleanupAssistantResources(evt.id)
+          chatMedia.deleteByOwner({ assistantId: evt.id })
         }
       } else if (evt.kind === 'channel_archived' || evt.kind === 'channel_deleted') {
         if (evt.kind === 'channel_deleted') {
@@ -596,6 +601,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
             memoryEvolution.cleanupByTarget({ conversationIds: evt.conversationIds })
           }
           guiControl.mediaStore.deleteByOwner({ channelId: evt.id })
+          chatMedia.deleteByOwner({ channelId: evt.id })
         }
       } else {
         watchers.closeByTarget({ conversationId: evt.id, reason: evt.kind })
@@ -604,6 +610,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
           handoff.deleteByConversation(evt.id)
           memoryEvolution.cleanupByTarget({ conversationIds: [evt.id] })
           guiControl.mediaStore.deleteByOwner({ conversationId: evt.id })
+          chatMedia.deleteByOwner({ conversationId: evt.id })
         }
       }
     },
@@ -732,6 +739,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     agentRuntimes,
     piManager,
     guiControl,
+    chatMedia,
     health,
     bots,
     botsAdmin,

@@ -34,6 +34,7 @@ import { registerAutonomyPhase2Routes } from '../transport/http/routes/autonomy-
 import { registerBotConversationalSetupRoutes } from '../transport/http/routes/bot-conversational-setup.js'
 import { registerBotIterationRoutes } from '../transport/http/routes/bot-iteration.js'
 import { registerBotAndDeliveryRoutes } from '../transport/http/routes/bots-deliveries.js'
+import { registerBotMediaRoutes } from '../transport/http/routes/bot-media.js'
 import { registerMandateAndQueueRoutes } from '../transport/http/routes/mandates-queue.js'
 import { registerGuiControlRoutes } from '../transport/http/routes/gui-control.js'
 import { registerPiRuntimeRoutes } from '../transport/http/routes/pi-runtime.js'
@@ -228,6 +229,7 @@ export async function startServer(
   registerTeamRoutes(app, ctx)
   registerWikiAndForgeRoutes(app, ctx)
   registerBotAndDeliveryRoutes(app, ctx)
+  registerBotMediaRoutes(app, ctx)
   registerMandateAndQueueRoutes(app, ctx)
   registerAutonomyPhase2Routes(app, ctx)
   registerBotIterationRoutes(app, ctx)

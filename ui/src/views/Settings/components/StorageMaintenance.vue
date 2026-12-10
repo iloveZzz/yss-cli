@@ -14,6 +14,12 @@ import {
 } from '@/services/workbench'
 import { getGuiMediaStats, purgeGuiMedia, type GuiMediaStats } from '@/services/workbench-cua'
 import {
+  getChatMediaStats,
+  purgeChatMedia,
+  type ChatMediaPurgeMode,
+  type ChatMediaStats,
+} from '@/services/workbench-media'
+import {
   getJob, getReceipt, jobStatusLabels, maintainStorage, previewStorage, requestId, storageMaintenancePath,
   terminalJob, type JobRecord, type StorageMaintenanceRequest, type StoragePreview, type StoragePreviewRequest
 } from '@/services/workbench-platform'
@@ -24,6 +30,49 @@ const guiMediaStats = shallowRef<GuiMediaStats | null>(null)
 const guiMediaBusy = shallowRef(false)
 const guiMediaNotice = shallowRef('')
 const guiMediaError = shallowRef('')
+
+const chatMediaStats = shallowRef<ChatMediaStats | null>(null)
+const chatMediaBusy = shallowRef(false)
+const chatMediaNotice = shallowRef('')
+const chatMediaError = shallowRef('')
+const chatPurgeModalOpen = shallowRef(false)
+const chatPurgeScope = shallowRef<'archived_history' | 'all_history'>('archived_history')
+const chatMediaUsageRatio = computed(() => {
+  const stats = chatMediaStats.value
+  if (!stats || stats.quotaBytes <= 0) return 0
+  return Math.min(1, stats.totalBytes / stats.quotaBytes)
+})
+
+async function loadChatMediaStats() {
+  try {
+    chatMediaStats.value = await getChatMediaStats()
+  } catch {
+    // non-fatal
+  }
+}
+
+async function handlePurgeChatMedia(mode: ChatMediaPurgeMode) {
+  if (chatMediaBusy.value || dshWorkbenchView.value) return
+  chatMediaBusy.value = true
+  chatMediaError.value = ''
+  chatMediaNotice.value = ''
+  chatPurgeModalOpen.value = false
+  try {
+    const res = await purgeChatMedia(mode)
+    const label = mode === 'orphans'
+      ? '孤立草稿图片'
+      : mode === 'archived_history'
+        ? '已归档历史聊天上传图片原图'
+        : '全部历史聊天上传图片原图'
+    chatMediaNotice.value = `已清理 ${res.removedFiles} 份${label}，释放 ${byteLabel(res.freedBytes)}。`
+    await loadChatMediaStats()
+  } catch (cause) {
+    chatMediaError.value = errorMessage(cause)
+  } finally {
+    chatMediaBusy.value = false
+  }
+}
+
 async function loadGuiMediaStats() {
   try {
     guiMediaStats.value = await getGuiMediaStats()
@@ -47,7 +96,10 @@ async function handlePurgeGuiMedia() {
   }
 }
 watch(() => active, (isActive) => {
-  if (isActive) void loadGuiMediaStats()
+  if (isActive) {
+    void loadGuiMediaStats()
+    void loadChatMediaStats()
+  }
 }, { immediate: true })
 const action = shallowRef<StoragePreviewRequest['action']>('reclaim')
 const before = shallowRef('')
@@ -372,6 +424,96 @@ onScopeDispose(() => {
       <Alert v-if="guiMediaError" variant="destructive" class="notice error" role="alert">{{ guiMediaError }}</Alert>
       <Alert v-else-if="guiMediaNotice" class="notice" role="status">{{ guiMediaNotice }}</Alert>
     </div>
+
+    <div class="mt-6 border-t border-border pt-4 space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 class="font-semibold text-sm m-0">对话上传图片媒体</h3>
+          <p class="muted text-xs m-0">
+            独立落盘于工作台私有 <code>chat-media</code> 目录，不写入核心 SQLite 数据库亦不包含在核心备份内；永久删除归档会话/频道/助手时自动同步清理。
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            :disabled="chatMediaBusy || dshWorkbenchView || !chatMediaStats || chatMediaStats.locked || chatMediaStats.orphanCount === 0"
+            @click="handlePurgeChatMedia('orphans')"
+          >
+            {{ chatMediaBusy ? '清理中…' : '清理孤立草稿图片' }}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            :disabled="chatMediaBusy || dshWorkbenchView || !chatMediaStats || chatMediaStats.locked || chatMediaStats.historyCount === 0"
+            @click="chatPurgeModalOpen = true"
+          >
+            清理历史原图…
+          </Button>
+        </div>
+      </div>
+      <template v-if="chatMediaStats">
+        <div class="h-1.5 w-full overflow-hidden rounded-full bg-muted" role="progressbar"
+          :aria-valuenow="Math.round(chatMediaUsageRatio * 100)" aria-valuemin="0" aria-valuemax="100" aria-label="对话上传图片配额占用">
+          <div
+            class="h-full transition-all"
+            :class="chatMediaUsageRatio >= 0.85 ? 'bg-destructive' : 'bg-primary'"
+            :style="{ width: `${Math.min(100, Math.round(chatMediaUsageRatio * 100))}%` }"
+          />
+        </div>
+        <dl class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-3 text-sm">
+          <div><dt class="muted">总占用 / 配额</dt><dd>{{ byteLabel(chatMediaStats.totalBytes) }} / {{ byteLabel(chatMediaStats.quotaBytes) }}</dd></div>
+          <div><dt class="muted">活跃草稿</dt><dd>{{ chatMediaStats.draftCount }} 份 · {{ byteLabel(chatMediaStats.draftBytes) }}</dd></div>
+          <div><dt class="muted">孤立图片</dt><dd>{{ chatMediaStats.orphanCount }} 份 · {{ byteLabel(chatMediaStats.orphanBytes) }}</dd></div>
+          <div><dt class="muted">历史轮次原图</dt><dd>{{ chatMediaStats.historyCount }} 份 · {{ byteLabel(chatMediaStats.historyBytes) }}</dd></div>
+          <div><dt class="muted">其中已归档</dt><dd>{{ chatMediaStats.archivedHistoryCount }} 份 · {{ byteLabel(chatMediaStats.archivedHistoryBytes) }}</dd></div>
+        </dl>
+        <p v-if="chatMediaStats.locked" class="muted text-xs m-0" role="status">
+          {{ chatMediaStats.lockReason || '存在进行中的 Bot 轮次或正在上传的图片，清理入口已临时锁定。' }}
+        </p>
+      </template>
+      <Alert v-if="chatMediaError" variant="destructive" class="notice error" role="alert">{{ chatMediaError }}</Alert>
+      <Alert v-else-if="chatMediaNotice" class="notice" role="status">{{ chatMediaNotice }}</Alert>
+    </div>
+
+    <ModalDialog v-model="chatPurgeModalOpen" title="确认清理历史聊天上传图片原图？" :focus-fallback="() => heading">
+      <div class="grid gap-3 text-sm">
+        <p class="m-0 text-muted-foreground">
+          清理后聊天文字与时间线完整保留，但被清理的图片原图在气泡与分支承接历史中将显示为「原图已清理」占位卡片，且不可恢复。
+        </p>
+        <RadioGroup
+          :model-value="chatPurgeScope"
+          aria-label="选择清理范围"
+          @update:model-value="chatPurgeScope = $event === 'all_history' ? 'all_history' : 'archived_history'"
+        >
+          <div class="flex items-center gap-2">
+            <RadioGroupItem id="chat-purge-archived" value="archived_history" />
+            <FieldLabel for="chat-purge-archived" class="check-label">
+              仅清理已归档话题原图（{{ chatMediaStats?.archivedHistoryCount ?? 0 }} 份 · {{ byteLabel(chatMediaStats?.archivedHistoryBytes ?? 0) }}）
+            </FieldLabel>
+          </div>
+          <div class="flex items-center gap-2">
+            <RadioGroupItem id="chat-purge-all" value="all_history" />
+            <FieldLabel for="chat-purge-all" class="check-label">
+              清理全部历史话题原图（{{ chatMediaStats?.historyCount ?? 0 }} 份 · {{ byteLabel(chatMediaStats?.historyBytes ?? 0) }}，含活跃会话与分支承接引用）
+            </FieldLabel>
+          </div>
+        </RadioGroup>
+        <div class="form-actions flex-wrap">
+          <Button type="button" variant="outline" autofocus @click="chatPurgeModalOpen = false">取消</Button>
+          <Button
+            type="button"
+            variant="destructive"
+            :disabled="chatMediaBusy || (chatPurgeScope === 'archived_history' ? (chatMediaStats?.archivedHistoryCount ?? 0) === 0 : (chatMediaStats?.historyCount ?? 0) === 0)"
+            @click="handlePurgeChatMedia(chatPurgeScope)"
+          >
+            确认清理原图
+          </Button>
+        </div>
+      </div>
+    </ModalDialog>
 
     <ModalDialog v-model="confirmationOpen" :title="`确认${operationLabel}？`" :focus-fallback="() => heading">
       <div v-if="preview" class="grid gap-3">

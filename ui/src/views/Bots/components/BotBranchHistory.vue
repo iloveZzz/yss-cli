@@ -2,12 +2,36 @@
 import { computed, shallowRef } from 'vue'
 import { ArrowUpRight, ChevronDown, ChevronUp, GitBranch } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import AuthenticatedMediaImage from '@/components/AuthenticatedMediaImage.vue'
+import { dshReadOnlyView } from '@/services/workbench'
+import { userMediaAssetUrl, type LightboxImageItem } from '@/services/workbench-media'
 import type { BotBranchSource, BotBranchTurn } from '@/services/workbench-bots'
 
 const props = defineProps<{
+  conversationId?: string
   source: BotBranchSource
   turns: BotBranchTurn[]
 }>()
+
+function turnLightboxItems(turn: BotBranchTurn): LightboxImageItem[] {
+  if (!props.conversationId || dshReadOnlyView.value || !turn.images?.length) return []
+  return turn.images
+    .filter(img => !img.purged && !img.sourceDeleted)
+    .map((img) => {
+      const url = userMediaAssetUrl(props.conversationId!, img.mediaId)
+      return {
+        id: `branch:${turn.roundId}:${img.mediaId}`,
+        url,
+        downloadUrl: url,
+        sourceKind: 'user_upload',
+        name: img.name,
+        mimeType: img.mimeType,
+        width: img.width,
+        height: img.height,
+        bytes: img.bytes,
+      }
+    })
+}
 
 const emit = defineEmits<{
   openSource: [conversationId: string, roundId: string]
@@ -59,9 +83,27 @@ const firstVisibleIndex = computed(() =>
 
     <div class="bot-branch-turns">
       <article v-for="(turn, idx) in visibleTurns" :key="turn.roundId + '-' + idx" class="bot-branch-turn">
-        <div v-if="turn.prompt" class="bot-branch-user-row">
+        <div v-if="turn.prompt || turn.images?.length || turn.imageCount" class="bot-branch-user-row">
           <span class="bot-branch-turn-tag">承接 #{{ firstVisibleIndex + idx }}</span>
-          <div class="bot-branch-user-bubble">{{ turn.prompt }}</div>
+          <div class="bot-branch-user-bubble">
+            <div v-if="turn.images?.length" class="bot-user-images" :data-count="Math.min(6, turn.images.length)">
+              <AuthenticatedMediaImage
+                v-for="(img, imgIdx) in turn.images"
+                :key="img.mediaId"
+                :url="conversationId && !dshReadOnlyView ? userMediaAssetUrl(conversationId, img.mediaId) : ''"
+                :alt="img.name"
+                :download-name="img.name"
+                :purged="img.purged"
+                :source-deleted="img.sourceDeleted || props.source.sourceDeleted"
+                :redacted-for-readonly="dshReadOnlyView"
+                :lightbox-sequence="turnLightboxItems(turn)"
+                :lightbox-index="imgIdx"
+                compact
+              />
+            </div>
+            <p v-else-if="turn.imageCount" class="muted text-xs">[原轮附带 {{ turn.imageCount }} 张图片]</p>
+            <div v-if="turn.prompt">{{ turn.prompt }}</div>
+          </div>
         </div>
         <div v-if="turn.reply" class="bot-branch-reply">
           <div class="bot-branch-reply-head">

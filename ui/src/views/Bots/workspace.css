@@ -5353,3 +5353,82 @@
     background: #eff6ff;
   }
 }
+
+/* --- Bot Multimodal Image Input & Bubble Grid --- */
+.bot-input {
+  position: relative;
+}
+.bot-input[data-dragging-files] {
+  border-color: var(--brand-color-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-color-primary) 18%, transparent);
+}
+.bot-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  border-radius: inherit;
+  border: 2px dashed var(--brand-color-primary);
+  background: color-mix(in srgb, var(--brand-color-bg-elevated) 90%, transparent);
+  color: var(--brand-color-primary);
+  font-size: 13px;
+  font-weight: 500;
+  pointer-events: none;
+  text-align: center;
+}
+.bot-image-add-btn {
+  padding-inline: 7px !important;
+}
+.bot-vision-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bot-vision-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  margin-left: 2px;
+}
+.bot-vision-pill[data-tone="supported"] {
+  background: color-mix(in srgb, var(--brand-color-success) 14%, transparent);
+  color: var(--brand-color-success);
+}
+.bot-vision-pill[data-tone="text_only"] {
+  background: color-mix(in srgb, var(--brand-color-warning) 16%, transparent);
+  color: var(--brand-color-warning);
+}
+.bot-vision-pill[data-tone="unknown"] {
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.bot-user-images {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.bot-user-images[data-count="1"] {
+  grid-template-columns: minmax(0, 260px);
+}
+.bot-user-images[data-count="2"],
+.bot-user-images[data-count="4"] {
+  grid-template-columns: repeat(2, minmax(0, 148px));
+}
+.bot-user-images[data-count="3"],
+.bot-user-images[data-count="5"],
+.bot-user-images[data-count="6"] {
+  grid-template-columns: repeat(3, minmax(0, 118px));
+}
+.bot-user-images-optimistic {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px 0;
+}

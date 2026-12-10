@@ -5,13 +5,13 @@ import type { ServerContext } from './context.js'
 
 const SECURITY_CSP = [
   "default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
-  "font-src 'self' data:", "img-src 'self' data: blob:", "connect-src 'self'",
+  "font-src 'self' data:", "img-src 'self' data: blob:", "media-src 'self' blob:", "connect-src 'self'",
   "worker-src 'self' blob:", "frame-src 'self' http://127.0.0.1:*", "frame-ancestors 'none'",
   "object-src 'none'", "base-uri 'none'", "form-action 'self'",
 ].join('; ')
 
 const OWNER_ONLY_PATH = /^\/(dsh-view\/(grant|take|close|notices|draft-links)|local-view\/(grant|take)|spec-review|dsh-proposal)$/
-const LOCAL_ADMIN_PATH = /^\/(backups|restore-preview|restore|storage\/(maintain|gui-media\/purge)|jobs\/recovery-required|jobs\/[A-Za-z0-9_.:-]+\/resolve-recovery|runtime\/cua\/(mode|restart|profiles\/[^/]+\/clear)|runtime\/pi\/(check-updates|install|update|rollback|source|network|wizard|jobs\/[0-9a-f]{32}\/cancel|extensions\/(preset|install|uninstall|update|builtin|resolve-mcp-conflict|workbench-skip|web-access(?:\/safe-defaults)?)))$/
+const LOCAL_ADMIN_PATH = /^\/(backups|restore-preview|restore|storage\/(maintain|gui-media\/purge|chat-media\/purge)|jobs\/recovery-required|jobs\/[A-Za-z0-9_.:-]+\/resolve-recovery|runtime\/cua\/(mode|restart|profiles\/[^/]+\/clear)|runtime\/pi\/(check-updates|install|update|rollback|source|network|wizard|jobs\/[0-9a-f]{32}\/cancel|extensions\/(preset|install|uninstall|update|builtin|resolve-mcp-conflict|workbench-skip|web-access(?:\/safe-defaults)?)))$/
 
 const DSH_READONLY_EXACT_PATHS = new Set([
   '/snapshot',
@@ -48,6 +48,7 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/runtime/pi/jobs',
   '/runtime/cua',
   '/storage/gui-media/stats',
+  '/storage/chat-media/stats',
 ])
 
 const DSH_READONLY_PATTERNS = [

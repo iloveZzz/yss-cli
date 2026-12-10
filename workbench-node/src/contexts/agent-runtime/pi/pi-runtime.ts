@@ -163,6 +163,7 @@ function summarizePiToolCall(op: string, rawArgs: unknown): { displayPath?: stri
       cua_list_apps: '枚举运行应用',
       cua_list_windows: '枚举可见窗口',
       cua_get_window_state: '观测原生窗口',
+      cua_capture_screenshot: '轻量截屏',
       cua_verify_state: '断言原生控件',
       cua_launch_app: '启动白名单应用',
       cua_click: '点击原生控件',
@@ -347,6 +348,20 @@ export interface PiModelSpec {
   id: string
   displayName?: string
   reasoning?: boolean
+  input?: Array<'text' | 'image'>
+  vision?: 'supported' | 'text_only' | 'unknown'
+  contextWindow?: number
+  inputLimits?: {
+    maxRequestBytes?: number
+    images?: {
+      maxPerMessage?: number
+      maxPerRequest?: number
+      resize?: {
+        maxDimension?: number
+        maxBytes?: number
+      }
+    }
+  }
 }
 
 export interface RuntimeCapability {
@@ -380,6 +395,7 @@ export interface PiRuntimeStatus {
   thinkingLevel: string | null
   contextWindow: number | null
   credentialsReady: boolean | null
+  imagesBlocked?: boolean
   issue: string | null
   message: string | null
 }
@@ -402,6 +418,7 @@ export interface PiPromptOptions {
   sessionsDir?: string
   sessionFile?: string | null
   prompt: string
+  images?: ReadonlyArray<{ readonly type: 'image', readonly data: string, readonly mimeType: string }>
   model?: { provider: string, id: string } | null
   thinkingLevel?: string | null
   readOnly?: boolean
@@ -448,6 +465,7 @@ export interface PiPromptResult {
 function readSettingsDefaultModel(configDir: string): {
   model: { provider: string, id: string } | null
   thinkingLevel: string | null
+  imagesBlocked: boolean
 } {
   try {
     const raw = readLocal(join(configDir, 'settings.json'), PI_SETTINGS_LIMIT).toString('utf8')
@@ -456,12 +474,16 @@ function readSettingsDefaultModel(configDir: string): {
     const id = typeof parsed.defaultModel === 'string' ? parsed.defaultModel.trim() : ''
     const thinkingLevel =
       typeof parsed.defaultThinkingLevel === 'string' ? parsed.defaultThinkingLevel.trim() : null
+    const imagesBlocked = Boolean(
+      parsed.images && typeof parsed.images === 'object' && (parsed.images as Record<string, unknown>).blockImages === true,
+    )
     return {
       model: provider && id ? { provider, id } : null,
       thinkingLevel,
+      imagesBlocked,
     }
   } catch {
-    return { model: null, thinkingLevel: null }
+    return { model: null, thinkingLevel: null, imagesBlocked: false }
   }
 }
 
@@ -695,12 +717,64 @@ async function runFreshPiProbe(dataDir: string, launch: PiLaunch | null, discove
       if (!m || typeof m !== 'object') continue
       const row = m as Record<string, unknown>
       if (typeof row.provider === 'string' && typeof row.id === 'string') {
+        const rawInput = Array.isArray(row.input)
+          ? row.input.filter((item): item is 'text' | 'image' => item === 'text' || item === 'image')
+          : null
+        const vision: 'supported' | 'text_only' | 'unknown' = rawInput && rawInput.length > 0
+          ? (rawInput.includes('image') ? 'supported' : 'text_only')
+          : 'unknown'
+        const rawLimits = row.inputLimits && typeof row.inputLimits === 'object'
+          ? (row.inputLimits as Record<string, unknown>)
+          : null
+        const rawImgLimits = rawLimits?.images && typeof rawLimits.images === 'object'
+          ? (rawLimits.images as Record<string, unknown>)
+          : null
+        const rawResize = rawImgLimits?.resize && typeof rawImgLimits.resize === 'object'
+          ? (rawImgLimits.resize as Record<string, unknown>)
+          : null
+        const inputLimits = rawLimits
+          ? {
+              ...(typeof rawLimits.maxRequestBytes === 'number' && Number.isFinite(rawLimits.maxRequestBytes)
+                ? { maxRequestBytes: rawLimits.maxRequestBytes }
+                : {}),
+              ...(rawImgLimits
+                ? {
+                    images: {
+                      ...(typeof rawImgLimits.maxPerMessage === 'number' && Number.isFinite(rawImgLimits.maxPerMessage)
+                        ? { maxPerMessage: rawImgLimits.maxPerMessage }
+                        : {}),
+                      ...(typeof rawImgLimits.maxPerRequest === 'number' && Number.isFinite(rawImgLimits.maxPerRequest)
+                        ? { maxPerRequest: rawImgLimits.maxPerRequest }
+                        : {}),
+                      ...(rawResize
+                        ? {
+                            resize: {
+                              ...(typeof rawResize.maxDimension === 'number' && Number.isFinite(rawResize.maxDimension)
+                                ? { maxDimension: rawResize.maxDimension }
+                                : {}),
+                              ...(typeof rawResize.maxBytes === 'number' && Number.isFinite(rawResize.maxBytes)
+                                ? { maxBytes: rawResize.maxBytes }
+                                : {}),
+                            },
+                          }
+                        : {}),
+                    },
+                  }
+                : {}),
+            }
+          : undefined
         models.push({
           provider: row.provider,
           id: row.id,
           loopbackOrigin: piLoopbackOrigin(row.baseUrl),
           ...(typeof row.name === 'string' ? { displayName: row.name } : {}),
           ...(typeof row.reasoning === 'boolean' ? { reasoning: row.reasoning } : {}),
+          ...(rawInput && rawInput.length > 0 ? { input: rawInput } : {}),
+          vision,
+          ...(typeof row.contextWindow === 'number' && Number.isFinite(row.contextWindow) && row.contextWindow > 0
+            ? { contextWindow: Math.round(row.contextWindow) }
+            : {}),
+          ...(inputLimits ? { inputLimits } : {}),
         })
       }
     }
@@ -768,6 +842,7 @@ async function runFreshPiProbe(dataDir: string, launch: PiLaunch | null, discove
         thinkingLevel,
         contextWindow: typeof stateModel?.contextWindow === 'number' ? stateModel.contextWindow : null,
         credentialsReady: credCheck.ready,
+        imagesBlocked: settingsDefault.imagesBlocked,
         issue: credCheck.issue,
         message: credCheck.message,
       },
@@ -973,10 +1048,10 @@ const headers = {
   "Authorization": ${JSON.stringify(`Bearer ${token}`)}
 };
 
-function requestQuestion(body, signal) {
+function requestQuestion(body, signal, extraHeaders = {}) {
   // A human answer can take longer than fetch's response headers timeout.
   return new Promise((resolve, reject) => {
-    const req = request(endpoint, { method: "POST", headers, signal, agent: false }, res => {
+    const req = request(endpoint, { method: "POST", headers: { ...headers, ...extraHeaders }, signal, agent: false }, res => {
       let reply = "";
       res.setEncoding("utf8");
       res.on("data", chunk => { reply += chunk; });
@@ -992,21 +1067,22 @@ function toolError(text, code) {
   return { content: [{ type: "text", text }], isError: true, details: { yssErrorCode: code } };
 }
 
-async function callMcp(name, args, signal, longRunning = false) {
+async function callMcp(name, args, signal, longRunning = false, toolCallId = undefined) {
   const body = JSON.stringify({
     jsonrpc: "2.0",
     id: Date.now(),
     method: "tools/call",
     params: { name, arguments: args }
   });
+  const callHeaders = typeof toolCallId === "string" && toolCallId ? { "X-Yss-Tool-Call-Id": toolCallId } : {};
   try {
     let response;
     if (longRunning || name === "ask_bot_question" || name === "ask_structured_input" || name === "edit" || name === "write") {
-      const { status, reply } = await requestQuestion(body, signal);
+      const { status, reply } = await requestQuestion(body, signal, callHeaders);
       if (status !== 200) return toolError("MCP HTTP " + status, "tool_unavailable");
       response = JSON.parse(reply);
     } else {
-      const res = await fetch(endpoint, { method: "POST", headers, body, signal });
+      const res = await fetch(endpoint, { method: "POST", headers: { ...headers, ...callHeaders }, body, signal });
       if (!res.ok) return toolError("MCP HTTP " + res.status, "tool_unavailable");
       response = await res.json();
     }
@@ -1065,7 +1141,7 @@ export default function yssEditBridge(pi) {
   pi.registerTool({
     name: "update_plan",
     label: "更新计划",
-    description: "仅在复杂多步骤任务中汇报本轮实际步骤；简单单步任务无需调用；若调用失败请勿反复重试，直接继续主任务。每次提交完整字符串数组，每项可用 [进行中]/[已完成]/[待办] 前缀标明状态（如 [\"[进行中] 读取目标页\", \"[待办] 验证删除功能\"]）。",
+    description: ${JSON.stringify('仅在复杂多步骤任务中汇报本轮实际步骤；简单单步任务无需调用；若调用失败请勿反复重试，直接继续主任务。每次提交完整字符串数组，每项可用 [进行中]/[已完成]/[待办] 前缀标明状态（如 ["[进行中] 读取目标页", "[待办] 验证删除功能"]）。')},
     parameters: Type.Object({
       steps: Type.Array(
         Type.String({ minLength: 1, maxLength: 512, description: "单步标题，支持 [进行中]/[已完成]/[待办] 或 [inProgress]/[completed]/[pending] 前缀，默认 pending" }),
@@ -1208,12 +1284,12 @@ export default function yssEditBridge(pi) {
   pi.registerTool({
     name: "write_word_document",
     label: "生成 Word 文档",
-    description: "基于 .docx 模板（保留原样式/页眉页脚/表格，按段落替换 {{占位符}} 或追加 Markdown 内容）或从零生成标准 Word (.docx) 文档。支持写入工作区（output_target:\"workspace\"）或本轮隔离暂存目录（output_target:\"staging\"，可直接传给 cua_browser_set_input_files 上传且轮次结束自动清理）。",
+    description: ${JSON.stringify('基于 .docx 模板（保留原样式/页眉页脚/表格，按段落替换 {{占位符}} 或追加 Markdown 内容）或从零生成标准 Word (.docx) 文档。支持写入工作区（output_target:"workspace"）或本轮隔离暂存目录（output_target:"staging"，可直接传给 cua_browser_set_input_files 上传且轮次结束自动清理）。')},
     parameters: Type.Object({
       output_path: Type.String({ description: "输出文件名（staging 如 report.docx）或工作区相对路径（workspace 如 docs/report.docx）" }),
       output_target: Type.Optional(Type.Union([Type.Literal("staging"), Type.Literal("workspace")])),
       template_path: Type.Optional(Type.String({ description: "可选源 .docx 模板路径（来自工作区或本轮下载目录）" })),
-      replacements_json: Type.Optional(Type.String({ description: "可选占位符替换映射 JSON 字符串，如 {\"{{客户名称}}\":\"测试医院\"}" })),
+      replacements_json: Type.Optional(Type.String({ description: ${JSON.stringify('可选占位符替换映射 JSON 字符串，如 {"{{客户名称}}":"测试医院"}')} })),
       content_markdown: Type.Optional(Type.String({ description: "从零生成时的 Markdown 正文（支持 # 标题、列表与 | 表格 |）" })),
       append_markdown: Type.Optional(Type.String({ description: "基于模板时在文末追加的 Markdown 内容" })),
       title: Type.Optional(Type.String({ description: "从零生成时的文档标题元数据" })),
@@ -1230,7 +1306,7 @@ export default function yssEditBridge(pi) {
         ? tool.inputSchema
         : { type: 'object', properties: {}, additionalProperties: true },
     )},
-    async execute(_id, args, signal) { return callMcp(${JSON.stringify(tool.name)}, args ?? {}, signal, true); }
+    async execute(toolCallId, args, signal) { return callMcp(${JSON.stringify(tool.name)}, args ?? {}, signal, true, toolCallId); }
   });`).join('\n') : ''}
 }
 `
@@ -1640,7 +1716,15 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
             // FR-02.1: Also disable auto-compaction via RPC command if supported by this Pi version.
             child.stdin?.write(JSON.stringify({ id: 'c0', type: 'set_auto_compaction', enabled: false }) + '\n')
             options.editServer?.arm()
-            child.stdin?.write(JSON.stringify({ id: promptId, type: 'prompt', message: options.prompt }) + '\n')
+            const promptPayload: Record<string, unknown> = { id: promptId, type: 'prompt', message: options.prompt }
+            if (options.images && options.images.length > 0) {
+              promptPayload.images = options.images.map(img => ({
+                type: 'image',
+                data: img.data,
+                mimeType: img.mimeType,
+              }))
+            }
+            child.stdin?.write(JSON.stringify(promptPayload) + '\n')
             continue
           }
 

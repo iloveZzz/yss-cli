@@ -7,6 +7,7 @@ import {
 import type { BotFolderScope } from '../infrastructure/local-bots-admin.js'
 import { identifier } from '../../../protocol.js'
 import { composerReferences } from '../../../protocol/contracts/bot-composer.js'
+import { userImageAttachmentsSchema } from '../../../protocol/contracts/bot-media.js'
 import type { ModelRow } from '../../../store.js'
 
 export type { BotFolderScope }
@@ -25,6 +26,7 @@ export const sendSchema = z.object({
   draftVersion: z.int().nonnegative(),
   grantId: identifier.nullable(),
   composerReferences: composerReferences.optional(),
+  images: userImageAttachmentsSchema.optional(),
   homeId: identifier.optional(),
 }).strict()
 
@@ -59,6 +61,7 @@ export interface TraceStep {
   questionId: string | null
   source?: 'workbench' | 'builtin' | 'extension' | null
   operation?: string | null
+  toolCallId?: string | null
   target?: string | null
   detail?: string | null
   waitType?: 'question' | 'structuredInput' | 'writeApproval' | 'guiForeground' | 'guiUpload' | null
@@ -185,6 +188,8 @@ export function toolTitle(operation: unknown): string {
       return '枚举可见窗口'
     case 'cua_get_window_state':
       return '观测原生窗口'
+    case 'cua_capture_screenshot':
+      return '轻量截屏'
     case 'cua_verify_state':
       return '断言原生控件'
     case 'cua_launch_app':

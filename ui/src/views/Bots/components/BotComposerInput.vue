@@ -21,6 +21,7 @@ const emit = defineEmits<{
   references: [text: string, references: BotComposerReference[]]
   recipient: [text: string, id: string]
   skillsOpen: []
+  pasteFiles: [File[]]
   send: []
 }>()
 
@@ -146,6 +147,28 @@ function keydown(event: KeyboardEvent) {
 function keyup(event: KeyboardEvent) {
   if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) updateTrigger(event)
 }
+
+function handlePaste(event: ClipboardEvent) {
+  if (props.disabled) return
+  const data = event.clipboardData
+  if (!data) return
+  const files: File[] = []
+  for (const item of Array.from(data.items ?? [])) {
+    if (item.kind === 'file') {
+      const file = item.getAsFile()
+      if (file) files.push(file)
+    }
+  }
+  if (!files.length && data.files?.length) {
+    files.push(...Array.from(data.files))
+  }
+  if (!files.length) return
+  const hasPlainText = Boolean(data.getData('text/plain'))
+  if (!hasPlainText) {
+    event.preventDefault()
+  }
+  emit('pasteFiles', files)
+}
 </script>
 
 <template>
@@ -184,7 +207,7 @@ function keyup(event: KeyboardEvent) {
       :aria-controls="trigger && !status ? popupId : undefined"
       :aria-activedescendant="trigger && !status ? optionId(index) : undefined"
       @update:model-value="emit('text', String($event))" @input="updateTrigger" @compositionend="updateTrigger"
-      @click="updateTrigger" @blur="trigger = null" @keydown="keydown" @keyup="keyup" />
+      @click="updateTrigger" @blur="trigger = null" @keydown="keydown" @keyup="keyup" @paste="handlePaste" />
   </div>
 </template>
 

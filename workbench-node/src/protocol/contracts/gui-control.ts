@@ -45,6 +45,8 @@ export const conversationGuiControlConfigSchema = wireObject({
   allowProjectPrototypePreview: z.boolean().default(false),
   allowedNativeApps: z.array(guiNativeAppAllowEntrySchema).max(64).default([]),
   visionMode: guiVisionModeSchema.default('on_demand'),
+  /** Pure session-level key-node local screenshot echo switch (default true, never enters staticBaselineDigest). */
+  autoEchoScreenshots: z.boolean().default(true),
   recordTrace: z.boolean().default(false),
   recordVideo: z.boolean().default(false),
   browserProfileMode: guiBrowserProfileModeSchema.optional(),
@@ -114,6 +116,7 @@ export interface EffectiveGuiControlPolicy {
   visionMode: GuiVisionMode
   effectiveVisionMode: GuiVisionMode
   visionDowngradeReason?: 'user_disabled' | 'text_only_model'
+  autoEchoScreenshots: boolean
   recordTrace: boolean
   recordVideo: boolean
   browserProfileMode: GuiBrowserProfileMode
@@ -204,10 +207,20 @@ export interface GuiRunningAppDto {
   windowCount?: number
 }
 
+export interface GuiEvidenceMediaRefDto {
+  mediaId: string
+  file: string
+  kind: 'before' | 'after' | 'click' | 'capture' | 'download'
+  capturedAt: string
+  mimeType: string
+  visionSent: boolean
+}
+
 export interface GuiEvidenceItemDto {
   id: string
   jobId: string
   stepId?: string
+  toolCallId?: string
   toolName: string
   actionSummary: string
   outcome: 'confirmed' | 'partial' | 'unverifiable' | 'suspected_noop' | 'refused'
@@ -219,10 +232,13 @@ export interface GuiEvidenceItemDto {
   afterImageFile?: string
   clickImageFile?: string
   videoFile?: string
+  capturedAt?: string
+  mediaRefs?: GuiEvidenceMediaRefDto[]
   downloads?: Array<{
     fileName: string
     bytes: number
     origin?: string
+    mediaId?: string
   }>
   recordedPartial?: boolean
   videoInactiveReason?: string
@@ -266,6 +282,7 @@ export function defaultConversationGuiControlConfig(): ConversationGuiControlCon
     allowProjectPrototypePreview: false,
     allowedNativeApps: [],
     visionMode: 'on_demand',
+    autoEchoScreenshots: true,
     recordTrace: false,
     recordVideo: false,
   }

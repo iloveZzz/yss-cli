@@ -254,7 +254,16 @@ const readOnlyCallsAtCursor = computed(() => {
 const guiEvidenceAtCursor = computed(() => {
   const items = props.trace?.guiEvidence ?? []
   if (isFullView.value) return items
-  return items.filter(item => typeof item.at !== 'number' || item.at <= at.value)
+  const limit = at.value
+  return items
+    .filter(item => typeof item.at !== 'number' || item.at <= limit)
+    .map((item) => {
+      if (!item.mediaRefs?.length) return item
+      const filteredRefs = item.mediaRefs.filter(
+        ref => typeof ref.at !== 'number' || ref.at <= limit,
+      )
+      return filteredRefs.length === item.mediaRefs.length ? item : { ...item, mediaRefs: filteredRefs }
+    })
 })
 
 // Host capabilities & KPI metrics (FR-02 / Q6)
@@ -1329,12 +1338,14 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
               :repeated-anomalies="repeatedAnomalies"
               :read-only-calls-at-cursor="readOnlyCallsAtCursor"
               :gui-evidence-at-cursor="guiEvidenceAtCursor"
+              :is-full-view="isFullView"
               :is-drawer="isNarrow"
               @update:active-tab="inspectorTab = $event"
               @select-step="selectStep($event, { manual: true, pulse: true, ensureVisible: true })"
               @jump-timestamp="jumpToTimestamp"
               @jump-question="emit('question', $event)"
               @jump-anomaly="jumpToAnomaly(1, $event)"
+              @jump-full-view="pausePlayback(); cursor = undefined"
               @close-drawer="drawerOpen = false"
             />
           </div>

@@ -8,10 +8,11 @@ import { assistantMarkdownScope, citationNumber, type AssistantFenceNode } from 
 import AssistantCodeBlock from './AssistantCodeBlock.vue'
 import AssistantChart from './AssistantChart.vue'
 import AssistantCanvasCard from './AssistantCanvasCard.vue'
+import AssistantControlledImage from './AssistantControlledImage.vue'
 import AssistantMath from './AssistantMath.vue'
 import AssistantMarkdownTable from './AssistantMarkdownTable.vue'
 import { assistantUiUnavailable } from '../schemas/assistant-ui-markdown'
-import { assistantCanvasContextKey } from '../schemas/assistant-visual-host'
+import { assistantCanvasContextKey, assistantMediaContextKey } from '../schemas/assistant-visual-host'
 import type { BotCanvasSnapshot } from '@/services/workbench-bots'
 
 export { createAssistantMarkdown } from '../schemas/assistant-markdown'
@@ -26,7 +27,7 @@ const AssistantLink: FunctionalComponent<{ node: LinkNode }> = ({ node }) => {
   return h(attrs ? 'a' : 'span', attrs, [children])
 }
 const AssistantImage: FunctionalComponent<{ node: ImageNode }> = ({ node }) =>
-  h('span', { class: 'muted' }, `[图片：${node.alt}，未加载]`)
+  h(AssistantControlledImage, { node })
 const AssistantCitation: FunctionalComponent<{ node: { type: string; meta?: unknown } }> = ({ node }) => {
   const number = citationNumber(node)
   if (number === undefined) return null
@@ -88,6 +89,8 @@ const props = defineProps<{
   assistantUiOwner?: string
   appendAssistantUi?: (text: string) => Promise<boolean>
   allowCanvas?: boolean
+  conversationId?: string
+  readOnlyDsh?: boolean
   roundId?: string
   assistantName?: string
   roundCanvases?: readonly BotCanvasSnapshot[]
@@ -132,6 +135,11 @@ provide(assistantCanvasContextKey, {
   get assistantName() { return props.assistantName },
   get roundCanvases() { return props.roundCanvases ?? [] },
   get latestVersionByLogical() { return props.latestVersionByLogical ?? {} },
+})
+provide(assistantMediaContextKey, {
+  get conversationId() { return props.conversationId },
+  get roundId() { return props.roundId },
+  get readOnlyDsh() { return props.readOnlyDsh === true },
 })
 </script>
 

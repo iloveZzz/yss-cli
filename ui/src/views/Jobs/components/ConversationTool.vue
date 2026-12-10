@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
 import { Badge } from '@/components/ui/badge'
+import AuthenticatedMediaImage from '@/components/AuthenticatedMediaImage.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import {
   Trace,
@@ -11,12 +12,53 @@ import {
   TraceLine,
   TraceTitle
 } from '@/components/ui/trace'
+import type { LightboxImageItem } from '@/services/workbench-media'
 import { piCommandExecutionLabels, type JobActivity } from '@/services/workbench-platform'
 import { activityFailed, activityRunning, commandFailureResult, toolOperationLabel } from '../schemas/job'
 import ActivityDetail from './ActivityDetail.vue'
 
-const props = defineProps<{ jobId: string; row: JobActivity; terminal: boolean }>()
+export interface ToolScreenshotItem {
+  id: string
+  url: string
+  downloadUrl?: string
+  fileName: string
+  alt: string
+  badge: string
+  badgeTone: 'info' | 'muted' | 'svg'
+  lightboxItem: LightboxImageItem
+}
+
+const props = defineProps<{
+  jobId: string
+  row: JobActivity
+  terminal: boolean
+  screenshots?: readonly ToolScreenshotItem[]
+  allRoundScreenshots?: readonly LightboxImageItem[]
+  screenshotsCollapsedByDefault?: boolean
+  screenshotsHiddenForReadonly?: boolean
+}>()
 const expanded = shallowRef(false)
+const stripExpanded = shallowRef(false)
+
+const visibleScreenshots = computed(() => {
+  const list = props.screenshots ?? []
+  if (!list.length) return []
+  if (props.screenshotsCollapsedByDefault && !stripExpanded.value) return []
+  if (!stripExpanded.value && list.length > 3) return list.slice(0, 3)
+  return list
+})
+const hiddenScreenshotCount = computed(() => {
+  const total = props.screenshots?.length ?? 0
+  return Math.max(0, total - visibleScreenshots.value.length)
+})
+const lightboxSequence = computed<LightboxImageItem[]>(() => {
+  if (props.allRoundScreenshots?.length) return [...props.allRoundScreenshots]
+  return (props.screenshots ?? []).map(item => item.lightboxItem)
+})
+function lightboxIndexFor(item: ToolScreenshotItem): number {
+  const idx = lightboxSequence.value.findIndex(entry => entry.id === item.lightboxItem.id)
+  return idx >= 0 ? idx : 0
+}
 const command = computed(() => props.row.kind === 'command')
 const running = computed(() => activityRunning(props.row))
 const state = computed(() => {
@@ -89,6 +131,43 @@ const detail = computed(() => {
         <p v-if="row.error" class="tool-error">{{ row.error }}</p>
         <p v-if="row.hint && row.hint !== row.error">{{ row.hint }}</p>
       </div>
+      <div v-if="screenshotsHiddenForReadonly" class="tool-screenshots-readonly" role="note">
+        只读模式已隐藏桌面与浏览器截图
+      </div>
+      <div v-else-if="screenshots?.length" class="tool-screenshots-wrap">
+        <div v-if="visibleScreenshots.length" class="tool-screenshots-strip">
+          <AuthenticatedMediaImage
+            v-for="shot in visibleScreenshots"
+            :key="shot.id"
+            :url="shot.url"
+            :download-url="shot.downloadUrl"
+            :alt="shot.alt"
+            :download-name="shot.fileName"
+            :badge="shot.badge"
+            :badge-tone="shot.badgeTone"
+            :lightbox-item="shot.lightboxItem"
+            :lightbox-sequence="lightboxSequence"
+            :lightbox-index="lightboxIndexFor(shot)"
+            compact
+          />
+        </div>
+        <button
+          v-if="hiddenScreenshotCount > 0"
+          type="button"
+          class="tool-screenshots-toggle"
+          @click="stripExpanded = true"
+        >
+          {{ visibleScreenshots.length ? `展开其余 ${hiddenScreenshotCount} 帧` : `查看截图（${screenshots.length} 帧）` }}
+        </button>
+        <button
+          v-else-if="stripExpanded && (screenshotsCollapsedByDefault || screenshots.length > 3)"
+          type="button"
+          class="tool-screenshots-toggle"
+          @click="stripExpanded = false"
+        >
+          收起截图
+        </button>
+      </div>
     </div>
   </Trace>
 </template>
@@ -154,6 +233,38 @@ const detail = computed(() => {
 }
 .tool-output {
   max-width: 760px;
+}
+.tool-screenshots-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 4px 20px;
+}
+.tool-screenshots-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.tool-screenshots-toggle {
+  appearance: none;
+  border: 1px solid var(--brand-color-border-secondary);
+  background: var(--brand-color-bg-container);
+  color: var(--brand-color-text-secondary);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.tool-screenshots-toggle:hover {
+  border-color: var(--brand-color-primary);
+  color: var(--brand-color-text);
+}
+.tool-screenshots-readonly {
+  padding: 3px 0 3px 20px;
+  font-size: 11px;
+  color: var(--brand-color-text-tertiary);
 }
 @media (pointer: coarse) {
   .conversation-tool-trigger {

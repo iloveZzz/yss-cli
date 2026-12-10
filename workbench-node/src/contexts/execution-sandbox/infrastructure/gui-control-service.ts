@@ -3,10 +3,12 @@ import { existsSync, lstatSync, readFileSync, realpathSync, rmSync } from 'node:
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import { WorkbenchError } from '../../../protocol.js'
+import { inspectBitmapBuffer, mimeToImageExt, prepareModelImagePayload } from '../../../kernel/image-processor.js'
 import type {
   EffectiveGuiControlPolicy,
   GuiApprovalKind,
   GuiEvidenceItemDto,
+  GuiEvidenceMediaRefDto,
   GuiHostingMode,
   GuiLeaseHolderSummary,
   GuiMediaStatsDto,
@@ -137,7 +139,7 @@ export interface GuiRoundBroker {
   readonly downloadsDir: string
   readonly stagingDir: string
   registerStagedFile(filePath: string): void
-  invokeTool(toolName: string, args: Record<string, unknown>): Promise<CuaToolCallResult>
+  invokeTool(toolName: string, args: Record<string, unknown>, toolCallId?: string): Promise<CuaToolCallResult>
   cleanup(opts?: { crashed?: boolean }): Promise<void>
 }
 
@@ -405,6 +407,22 @@ function buildGuiToolDefinitions(
         type: 'object',
         properties: {
           topic: { type: 'string', description: '专题名：overview / browser / native / vision' },
+        },
+      },
+    },
+    {
+      name: 'cua_capture_screenshot',
+      description: '轻量只读截屏：不拉取全量语义树，仅截取当前受控浏览器白名单标签页视口（或白名单原生窗口后台画面）并归档返回 yss-media://<mediaId>，便于核验画面效果或在最终回复中引用展示。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          target: { type: 'string', enum: ['browser', 'window'], description: '截屏目标类型（G2/G3 浏览器默认 browser，G1 原生窗口默认 window）' },
+          target_id: { type: 'string', description: '可选：浏览器 target_id（默认沿用本轮已绑定）' },
+          tab_id: { type: 'string', description: '可选：浏览器 tab_id（默认沿用当前白名单活跃标签）' },
+          window_id: { type: 'string', description: '可选：白名单原生窗口 ID' },
+          app_id: { type: 'string', description: '可选：白名单原生应用标识' },
+          attach_to_model: { type: 'boolean', description: '是否同时将压缩后的截图发给模型（默认 true；禁传图或纯文本模型下自动仅本机回显）' },
+          reason: { type: 'string', description: '可选：截屏核验目的简述' },
         },
       },
     },
@@ -1441,6 +1459,7 @@ export class GuiControlService {
     }
 
     const knownWindows = new Map<string, AppIdentityInput & { isIsolatedBrowser?: boolean }>()
+    const knownAppsByPid = new Map<number, { appId: string; name: string }>()
     const backgroundUnavailableWindows = new Set<string>()
     let browserOpened = false
     let attachedExistingChrome = false
@@ -1649,16 +1668,60 @@ export class GuiControlService {
           // ignore on crash/shutdown
         }
         this.mediaStore.redactRecordingMetadataInDir(roundDirs.roundDir)
-        if (cleanupOpts?.crashed) {
-          this.mediaStore.appendEvidenceItem(params.jobId, {
+        const scanned = this.mediaStore.scanRecordingArtifacts(params.jobId)
+        if (scanned.afterFrames.length > 0 || scanned.clickFrames.length > 0 || scanned.videoFile || cleanupOpts?.crashed) {
+          const mediaRefs: GuiEvidenceMediaRefDto[] = []
+          for (let i = 0; i < scanned.afterFrames.length; i += 1) {
+            const f = scanned.afterFrames[i]!
+            mediaRefs.push({
+              mediaId: `cua_rec_after_${i + 1}`,
+              file: f.file,
+              kind: 'after',
+              capturedAt: f.capturedAt,
+              mimeType: f.file.toLowerCase().endsWith('.jpg') || f.file.toLowerCase().endsWith('.jpeg')
+                ? 'image/jpeg'
+                : f.file.toLowerCase().endsWith('.webp')
+                  ? 'image/webp'
+                  : 'image/png',
+              visionSent: false,
+            })
+          }
+          for (let i = 0; i < scanned.clickFrames.length; i += 1) {
+            const f = scanned.clickFrames[i]!
+            mediaRefs.push({
+              mediaId: `cua_rec_click_${i + 1}`,
+              file: f.file,
+              kind: 'click',
+              capturedAt: f.capturedAt,
+              mimeType: f.file.toLowerCase().endsWith('.jpg') || f.file.toLowerCase().endsWith('.jpeg')
+                ? 'image/jpeg'
+                : f.file.toLowerCase().endsWith('.webp')
+                  ? 'image/webp'
+                  : 'image/png',
+              visionSent: false,
+            })
+          }
+          const recEvidence: GuiEvidenceItemDto = {
             id: randomUUID(),
             jobId: params.jobId,
             toolName: 'cua_recording',
-            actionSummary: '守护进程异常中断，已保存部分轨迹',
-            outcome: 'partial',
-            recordedPartial: true,
+            actionSummary: cleanupOpts?.crashed
+              ? '守护进程异常中断，已保存部分轨迹'
+              : `轨迹录制已归档（${scanned.afterFrames.length} 帧后置图 / ${scanned.clickFrames.length} 帧落点图${scanned.videoFile ? ' / 含轨迹视频' : ''}）`,
+            outcome: cleanupOpts?.crashed ? 'partial' : 'confirmed',
+            visionSent: false,
+            visionReason: 'recording_archive',
+            ...(scanned.afterFrames.length > 0 ? { afterImageFile: scanned.afterFrames[scanned.afterFrames.length - 1]!.file } : {}),
+            ...(scanned.clickFrames.length > 0 ? { clickImageFile: scanned.clickFrames[scanned.clickFrames.length - 1]!.file } : {}),
+            ...(scanned.videoFile ? { videoFile: scanned.videoFile } : {}),
+            ...(mediaRefs.length > 0 ? { mediaRefs } : {}),
+            recordedPartial: Boolean(cleanupOpts?.crashed),
+            videoInactiveReason: scanned.videoFile ? undefined : videoInactiveReason,
+            capturedAt: new Date().toISOString(),
             createdAt: new Date().toISOString(),
-          })
+          }
+          this.mediaStore.appendEvidenceItem(params.jobId, recEvidence)
+          params.traceHooks?.onEvidence?.(recEvidence)
         }
       }
 
@@ -1828,26 +1891,56 @@ export class GuiControlService {
       visionReason?: string
       savedFrame?: string
       clickFrame?: string
+      capturedAt?: string
+      mediaRefs: GuiEvidenceMediaRefDto[]
     } => {
       stepCounter += 1
       let savedFrame: string | undefined
       let clickFrame: string | undefined
-      const imageBlocks: CuaToolCallContentItem[] = []
+      let firstCapturedAt: string | undefined
+      const archivedFrames: Array<{
+        mediaId: string
+        file: string
+        kind: 'before' | 'click' | 'capture'
+        capturedAt: string
+        mimeType: string
+        buffer: Buffer
+      }> = []
+      const imageBlocks: Array<{ block: CuaToolCallContentItem, buffer: Buffer }> = []
       const textBlocks: CuaToolCallContentItem[] = []
 
       for (let i = 0; i < driverResult.content.length; i += 1) {
         const block = driverResult.content[i]!
         if (block.type === 'image' && block.data) {
+          const buf = Buffer.from(block.data, 'base64')
+          let ext: 'png' | 'jpg' | 'webp' | 'gif' = mimeToImageExt(block.mimeType ?? 'image/png')
+          let realMime = block.mimeType ?? 'image/png'
           try {
-            const buf = Buffer.from(block.data, 'base64')
-            const fileName = `step-${String(stepCounter).padStart(3, '0')}-${i}.png`
+            const info = inspectBitmapBuffer(buf)
+            ext = info.ext
+            realMime = info.mimeType
+          } catch {
+            // Fall back to declared mimeType
+          }
+          const capturedAt = new Date().toISOString()
+          if (!firstCapturedAt) firstCapturedAt = capturedAt
+          try {
+            const fileName = `step-${String(stepCounter).padStart(3, '0')}-${i}.${ext}`
             const saved = this.mediaStore.saveFrameBuffer(params.jobId, fileName, buf)
+            const mediaId = `cua_f_${String(stepCounter).padStart(3, '0')}_${i}`
+            const kind: 'before' | 'click' | 'capture' =
+              toolName === 'cua_capture_screenshot'
+                ? 'capture'
+                : !savedFrame
+                  ? 'before'
+                  : 'click'
             if (!savedFrame) savedFrame = saved
             else if (!clickFrame) clickFrame = saved
+            archivedFrames.push({ mediaId, file: saved, kind, capturedAt, mimeType: realMime, buffer: buf })
           } catch {
             // quota cap hit; preserve existing frames
           }
-          imageBlocks.push(block)
+          imageBlocks.push({ block: { ...block, mimeType: realMime }, buffer: buf })
         } else {
           textBlocks.push({
             type: 'text',
@@ -1856,10 +1949,6 @@ export class GuiControlService {
         }
       }
 
-      // Forward redacted MCP `structuredContent` to the LLM cleanly:
-      // - For `cua_get_browser_state` (semantic_v2 / bind), default to high-density compact text (10x-15x smaller!)
-      //   unless caller explicitly passed `include_raw_json: true`.
-      // - For all other tools, use compact single-line JSON (no 2-space indent bloat!).
       if (driverResult.structured && Object.keys(driverResult.structured).length > 0) {
         const redactedStruct = redactGuiUnknown(driverResult.structured) as Record<string, unknown>
         const useRawJson = Boolean(args.include_raw_json)
@@ -1896,15 +1985,35 @@ export class GuiControlService {
         }
       }
 
+      if (archivedFrames.length > 0) {
+        const refsList = archivedFrames.map(f => `yss-media://${f.mediaId}`).join('、')
+        textBlocks.push({
+          type: 'text',
+          text: `【本轮截图已归档】可使用 Markdown 图片语法 ![截图说明](yss-media://${archivedFrames[0]!.mediaId}) 在回复中直接向用户展示本帧效果（全部逻辑标识：${refsList}）。`,
+        })
+      }
+
       const degraded = Boolean(driverResult.structured?.degraded)
       const suspectedNoop = Boolean(driverResult.structured?.suspected_noop)
-      const explicitlyRequested = Boolean(args.attach_screenshot)
+      const explicitlyRequested =
+        Boolean(args.attach_screenshot)
+        || (toolName === 'cua_capture_screenshot' && args.attach_to_model !== false)
+
+      const buildMediaRefs = (sent: boolean): GuiEvidenceMediaRefDto[] =>
+        archivedFrames.map((f, idx) => ({
+          mediaId: f.mediaId,
+          file: f.file,
+          kind: f.kind,
+          capturedAt: f.capturedAt,
+          mimeType: f.mimeType,
+          visionSent: sent && idx === 0,
+        }))
 
       if (effectivePolicy.effectiveVisionMode === 'disabled') {
         const notice =
           effectivePolicy.visionDowngradeReason === 'text_only_model'
-            ? '【纯语义降级】当前模型不支持视觉输入，已自动剥离窗口截图；遇 degraded: true 禁止盲猜像素坐标，请诚实报告能力受限。'
-            : '【纯语义脱敏模式】当前会话已开启「禁止传图给模型」，已剥离窗口截图（本机私有媒体目录仍按规则留证）；遇 degraded: true 禁止盲猜像素坐标。'
+            ? '【纯语义降级】当前模型不支持视觉输入，已自动剥离窗口截图（本机仍保留截图回显）；遇 degraded: true 禁止盲猜像素坐标，请诚实报告能力受限。'
+            : '【纯语义脱敏模式】当前会话已开启「禁止传图给模型」，已剥离窗口截图（本机仍保留截图回显供人类核对）；遇 degraded: true 禁止盲猜像素坐标。'
         if (imageBlocks.length > 0 || degraded || suspectedNoop || explicitlyRequested) {
           textBlocks.push({ type: 'text', text: notice })
         }
@@ -1914,6 +2023,8 @@ export class GuiControlService {
           visionReason: effectivePolicy.visionDowngradeReason ?? 'disabled',
           savedFrame,
           clickFrame,
+          capturedAt: firstCapturedAt,
+          mediaRefs: buildMediaRefs(false),
         }
       }
 
@@ -1925,23 +2036,39 @@ export class GuiControlService {
           visionReason: 'semantic_only_step',
           savedFrame,
           clickFrame,
+          capturedAt: firstCapturedAt,
+          mediaRefs: buildMediaRefs(false),
         }
       }
 
-      // Attach only the latest single checkpoint frame to keep context compact (FR-05.2)
-      const checkpointImage = imageBlocks[0]!
+      const firstImage = imageBlocks[0]!
+      let checkpointBlock: CuaToolCallContentItem = firstImage.block
+      try {
+        const prepared = prepareModelImagePayload(firstImage.buffer)
+        checkpointBlock = {
+          type: 'image',
+          data: prepared.data,
+          mimeType: prepared.mimeType,
+        }
+      } catch {
+        // Keep original block if compression fails
+      }
+
       return {
-        content: [...textBlocks, checkpointImage],
+        content: [...textBlocks, checkpointBlock],
         visionSent: true,
         visionReason: degraded ? 'degraded_fallback' : suspectedNoop ? 'suspected_noop' : 'explicit_checkpoint',
         savedFrame,
         clickFrame,
+        capturedAt: firstCapturedAt,
+        mediaRefs: buildMediaRefs(true),
       }
     }
 
     const invokeTool = async (
       toolName: string,
       rawArgs: Record<string, unknown>,
+      toolCallId?: string,
     ): Promise<CuaToolCallResult> => {
       if (revoked) {
         return {
@@ -2367,7 +2494,11 @@ export class GuiControlService {
       }
 
       // Resolve target app metadata from args or known windows cache
-      const windowId = typeof args.window_id === 'string' ? args.window_id : undefined
+      const windowId = typeof args.window_id === 'string'
+        ? args.window_id
+        : typeof args.window_id === 'number' && Number.isFinite(args.window_id)
+          ? String(args.window_id)
+          : undefined
       const knownWin = windowId ? knownWindows.get(windowId) : undefined
       const targetApp: AppIdentityInput | undefined = knownWin
         ? knownWin
@@ -2677,7 +2808,15 @@ export class GuiControlService {
       }
 
       // Map YSS governed tool name -> cua-driver MCP tool name + sanitized args (aligned with cua-driver 0.73.7 strict schemas)
-      const driverToolName = toolName.replace(/^cua_/, '')
+      const rawDriverName = toolName.replace(/^cua_/, '')
+      const isLightweightCapture = rawDriverName === 'capture_screenshot'
+      const captureTarget: 'browser' | 'window' =
+        args.target === 'window' || (args.target !== 'browser' && effectivePolicy.level === 'G1')
+          ? 'window'
+          : 'browser'
+      const driverToolName = isLightweightCapture
+        ? (captureTarget === 'window' ? 'get_window_state' : 'get_browser_state')
+        : rawDriverName
       const observeAfterRequested =
         Boolean(args.observe_after) &&
         (driverToolName === 'browser_navigate' ||
@@ -2689,6 +2828,13 @@ export class GuiControlService {
       }
       delete driverArgs.observe_after
       delete driverArgs.include_raw_json
+      if (isLightweightCapture) {
+        delete driverArgs.target
+        delete driverArgs.attach_to_model
+        delete driverArgs.reason
+        driverArgs.include_screenshot = true
+        driverArgs.include_accessibility_tree = false
+      }
       if (driverToolName === 'list_windows') {
         if (typeof driverArgs.app_id === 'string' && !driverArgs.app) {
           driverArgs.app = driverArgs.app_id
@@ -2876,6 +3022,11 @@ export class GuiControlService {
           })),
           this.getSelfIdentityContext(),
         )
+        for (const a of filtered) {
+          if (typeof a.pid === 'number' && a.appId) {
+            knownAppsByPid.set(a.pid, { appId: a.appId, name: a.name })
+          }
+        }
         const payload = { apps: filtered }
         const text = JSON.stringify(payload, null, 2)
         return { ok: true, content: [{ type: 'text', text }], structured: payload, rawText: text }
@@ -2883,14 +3034,43 @@ export class GuiControlService {
 
       if (driverToolName === 'list_windows' && driverRes.ok && Array.isArray(driverRes.structured?.windows)) {
         const rawWins = driverRes.structured.windows as Array<Record<string, unknown>>
+        const needsPidLookup = rawWins.some(
+          w => !w.bundle_id && !w.app_id && !w.appId && typeof w.pid === 'number' && !knownAppsByPid.has(w.pid),
+        )
+        if (needsPidLookup) {
+          try {
+            const appList = await this.client.callTool(
+              activeMode,
+              'list_apps',
+              {},
+              { expectedGeneration: boundGeneration, timeoutMs: 6000 },
+            )
+            if (appList.ok && Array.isArray(appList.structured?.apps)) {
+              for (const rawApp of appList.structured.apps as Array<Record<string, unknown>>) {
+                const pid = typeof rawApp.pid === 'number' ? rawApp.pid : undefined
+                const appId = String(rawApp.bundle_id ?? rawApp.app_id ?? rawApp.appId ?? '')
+                const name = String(rawApp.name ?? '')
+                if (pid !== undefined && appId) {
+                  knownAppsByPid.set(pid, { appId, name })
+                }
+              }
+            }
+          } catch {
+            // Fall back to raw window fields if app lookup fails
+          }
+        }
         const filtered = filterEnumeratedRecords(
-          rawWins.map(w => ({
-            ...w,
-            appId: String(w.bundle_id ?? w.app_id ?? w.appId ?? ''),
-            name: String(w.app_name ?? w.name ?? ''),
-            title: String(w.title ?? ''),
-            pid: typeof w.pid === 'number' ? w.pid : undefined,
-          })),
+          rawWins.map(w => {
+            const pid = typeof w.pid === 'number' ? w.pid : undefined
+            const byPid = pid !== undefined ? knownAppsByPid.get(pid) : undefined
+            return {
+              ...w,
+              appId: String(w.bundle_id ?? w.app_id ?? w.appId ?? byPid?.appId ?? ''),
+              name: String(w.app_name ?? w.name ?? byPid?.name ?? ''),
+              title: String(w.title ?? ''),
+              pid,
+            }
+          }),
           this.getSelfIdentityContext(),
         )
         for (const w of filtered) {
@@ -2999,11 +3179,22 @@ export class GuiControlService {
               errorCode: 'DOWNLOAD_QUOTA_EXCEEDED',
             }
           }
+          let dlMediaId: string | undefined
+          let dlMimeType: string | undefined
+          try {
+            const dlBuf = readFileSync(downloadedPath)
+            const dlImg = inspectBitmapBuffer(dlBuf)
+            dlMediaId = `cua_dl_${String(stepCounter + 1).padStart(3, '0')}`
+            dlMimeType = dlImg.mimeType
+          } catch {
+            // Non-bitmap download
+          }
           downloadSummary = [
             {
               fileName: basename(downloadedPath),
               bytes: st.size,
               origin: currentBrowserUrl,
+              ...(dlMediaId ? { mediaId: dlMediaId } : {}),
             },
           ]
           const detectedFormat = detectSpreadsheetFormat(downloadedPath)
@@ -3011,6 +3202,8 @@ export class GuiControlService {
             downloadedGuidanceText = `【表格下载就绪（${detectedFormat}）】文件路径：${downloadedPath}\n可直接调用 cua_spreadsheet_inspect({ path: ${JSON.stringify(downloadedPath)} }) 读取表头，再调用 cua_spreadsheet_write({ output_name: "test.${detectedFormat}", template_path: ${JSON.stringify(downloadedPath)}, rows_csv: "..." }) 填入测试行并上传。`
           } else if (detectWordFormat(downloadedPath)) {
             downloadedGuidanceText = `【Word 文档下载就绪（docx）】文件路径：${downloadedPath}\n可直接调用 read_word_document({ path: ${JSON.stringify(downloadedPath)} }) 分析内容与占位符，或调用 write_word_document({ output_path: "result.docx", template_path: ${JSON.stringify(downloadedPath)}, replacements_json: "...", output_target: "staging" }) 生成填充后的 .docx 并通过 cua_browser_set_input_files 上传。`
+          } else if (dlMediaId && dlMimeType) {
+            downloadedGuidanceText = `【图片下载已落盘】${basename(downloadedPath)}（${st.size} bytes）；可在回复中使用 ![下载图片](yss-media://${dlMediaId}) 直接内联展示。`
           } else {
             downloadedGuidanceText = `【下载已落盘】文件路径：${downloadedPath}（${st.size} bytes）`
           }
@@ -3045,6 +3238,7 @@ export class GuiControlService {
         filtered.content.push({ type: 'text', text: downloadedGuidanceText })
       }
 
+      let observeAfterOriginBlocked = false
       // Optional single-turn `observe_after: true` on navigate / click / select:
       // fetches compact semantic_v2 snapshot immediately in the same tool call to cut LLM round-trips in half!
       if (observeAfterRequested && driverRes.ok && activeBrowserTargetId && activeBrowserTabId) {
@@ -3075,6 +3269,7 @@ export class GuiControlService {
             })
             if (check.decision !== 'allow') {
               obsAllowed = false
+              observeAfterOriginBlocked = true
               emitPolicyDenied(
                 toolName,
                 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED',
@@ -3101,6 +3296,128 @@ export class GuiControlService {
                 text: `【动作后页面状态】\n${compactAfter}`,
               })
             }
+          }
+        }
+      }
+
+      // FR-04.2: Key-node automatic local screenshot echo (ONLY after final Origin & observe_after pass;
+      // NEVER sent to model; silently skipped on quota full or unavailable background capture)
+      if (
+        effectivePolicy.autoEchoScreenshots &&
+        driverRes.ok &&
+        !observeAfterOriginBlocked &&
+        !filtered.savedFrame &&
+        !this.mediaStore.isOverQuota(0)
+      ) {
+        const isBrowserKeyNode =
+          (toolName === 'cua_browser_navigate' || toolName === 'cua_get_browser_state') &&
+          Boolean(activeBrowserTargetId && activeBrowserTabId)
+        const isNativeKeyNode = toolName === 'cua_get_window_state' && Boolean(args.window_id || args.app_id)
+        if (isBrowserKeyNode) {
+          try {
+            const echoRes = await this.client.callTool(
+              activeMode,
+              'get_browser_state',
+              {
+                target_id: activeBrowserTargetId,
+                tab_id: activeBrowserTabId,
+                include_screenshot: true,
+                include_accessibility_tree: false,
+                session: sessionTag,
+              },
+              { expectedGeneration: boundGeneration, timeoutMs: 8_000 },
+            )
+            const echoUrl =
+              typeof echoRes.structured?.url === 'string'
+                ? echoRes.structured.url
+                : typeof (echoRes.structured?.page as Record<string, unknown> | undefined)?.url === 'string'
+                  ? String((echoRes.structured!.page as Record<string, unknown>).url)
+                  : currentBrowserUrl
+            const echoOriginOk = !echoUrl || checkUrlAgainstOriginPolicy(echoUrl, effectivePolicy.allowedOrigins, {
+              selfWorkbenchPort: this.selfWorkbenchPort,
+              ephemeralPreviewOrigin: effectivePolicy.ephemeralPreviewOrigin,
+            }).decision === 'allow'
+            if (echoRes.ok && echoOriginOk) {
+              const imgBlock = echoRes.content.find(c => c.type === 'image' && c.data)
+              if (imgBlock?.data) {
+                const buf = Buffer.from(imgBlock.data, 'base64')
+                let ext: 'png' | 'jpg' | 'webp' | 'gif' = mimeToImageExt(imgBlock.mimeType ?? 'image/png')
+                let realMime = imgBlock.mimeType ?? 'image/png'
+                try {
+                  const info = inspectBitmapBuffer(buf)
+                  ext = info.ext
+                  realMime = info.mimeType
+                } catch {
+                  // fallback
+                }
+                const echoCapturedAt = new Date().toISOString()
+                const fileName = `step-${String(stepCounter).padStart(3, '0')}-echo.${ext}`
+                const saved = this.mediaStore.saveFrameBuffer(params.jobId, fileName, buf)
+                const mediaId = `cua_echo_${String(stepCounter).padStart(3, '0')}`
+                filtered.savedFrame = saved
+                filtered.capturedAt = echoCapturedAt
+                filtered.visionSent = false
+                filtered.visionReason = 'local_echo_only'
+                filtered.mediaRefs.push({
+                  mediaId,
+                  file: saved,
+                  kind: 'capture',
+                  capturedAt: echoCapturedAt,
+                  mimeType: realMime,
+                  visionSent: false,
+                })
+              }
+            }
+          } catch {
+            // Silent skip on background capture failure or quota cap
+          }
+        } else if (isNativeKeyNode) {
+          try {
+            const echoRes = await this.client.callTool(
+              activeMode,
+              'get_window_state',
+              {
+                ...(args.window_id !== undefined ? { window_id: args.window_id } : {}),
+                ...(args.app_id !== undefined ? { app_id: args.app_id } : {}),
+                include_screenshot: true,
+                include_accessibility_tree: false,
+                session: sessionTag,
+              },
+              { expectedGeneration: boundGeneration, timeoutMs: 8_000 },
+            )
+            if (echoRes.ok) {
+              const imgBlock = echoRes.content.find(c => c.type === 'image' && c.data)
+              if (imgBlock?.data) {
+                const buf = Buffer.from(imgBlock.data, 'base64')
+                let ext: 'png' | 'jpg' | 'webp' | 'gif' = mimeToImageExt(imgBlock.mimeType ?? 'image/png')
+                let realMime = imgBlock.mimeType ?? 'image/png'
+                try {
+                  const info = inspectBitmapBuffer(buf)
+                  ext = info.ext
+                  realMime = info.mimeType
+                } catch {
+                  // fallback
+                }
+                const echoCapturedAt = new Date().toISOString()
+                const fileName = `step-${String(stepCounter).padStart(3, '0')}-echo.${ext}`
+                const saved = this.mediaStore.saveFrameBuffer(params.jobId, fileName, buf)
+                const mediaId = `cua_echo_${String(stepCounter).padStart(3, '0')}`
+                filtered.savedFrame = saved
+                filtered.capturedAt = echoCapturedAt
+                filtered.visionSent = false
+                filtered.visionReason = 'local_echo_only'
+                filtered.mediaRefs.push({
+                  mediaId,
+                  file: saved,
+                  kind: 'capture',
+                  capturedAt: echoCapturedAt,
+                  mimeType: realMime,
+                  visionSent: false,
+                })
+              }
+            }
+          } catch {
+            // Silent skip — NEVER request foreground for auto-echo!
           }
         }
       }
@@ -3134,6 +3451,7 @@ export class GuiControlService {
       const evidence: GuiEvidenceItemDto = {
         id: randomUUID(),
         jobId: params.jobId,
+        ...(toolCallId ? { toolCallId } : {}),
         toolName,
         actionSummary: redactGuiSecretString(`${toolName}${currentBrowserUrl ? ` · ${currentBrowserUrl}` : targetApp?.name ? ` · ${targetApp.name}` : ''}`),
         outcome,
@@ -3142,6 +3460,8 @@ export class GuiControlService {
         visionReason: filtered.visionReason,
         beforeImageFile: filtered.savedFrame,
         clickImageFile: filtered.clickFrame,
+        ...(filtered.capturedAt ? { capturedAt: filtered.capturedAt } : {}),
+        ...(filtered.mediaRefs.length > 0 ? { mediaRefs: filtered.mediaRefs } : {}),
         downloads: downloadSummary,
         videoInactiveReason,
         createdAt: new Date().toISOString(),

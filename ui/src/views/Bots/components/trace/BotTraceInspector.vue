@@ -9,6 +9,7 @@ import {
   Clock,
   Copy,
   Cpu,
+  Download,
   ExternalLink,
   Layers,
   ShieldAlert,
@@ -17,8 +18,16 @@ import {
   X,
 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import AuthenticatedMediaImage from '@/components/AuthenticatedMediaImage.vue'
+import AuthenticatedMediaVideo from '@/components/AuthenticatedMediaVideo.vue'
+import { byteLabel } from '@/lib/file-size'
 import type { BotTrace, BotTraceReadOnlyToolCall, GuiEvidenceItem } from '@/services/workbench-bots'
 import { guiMediaAssetUrl } from '@/services/workbench-cua'
+import {
+  downloadBlobSafely,
+  fetchAuthenticatedMediaBlob,
+  type LightboxImageItem,
+} from '@/services/workbench-media'
 import {
   cleanCommandLog,
   formatCount,
@@ -46,6 +55,7 @@ const props = defineProps<{
   repeatedAnomalies: readonly RepeatedAnomalyGroup[]
   readOnlyCallsAtCursor: readonly BotTraceReadOnlyToolCall[]
   guiEvidenceAtCursor?: readonly GuiEvidenceItem[]
+  isFullView?: boolean
   isDrawer: boolean
 }>()
 
@@ -55,6 +65,7 @@ const emit = defineEmits<{
   jumpTimestamp: [ms: number]
   jumpQuestion: [requestId: string]
   jumpAnomaly: [kind: 'failed' | 'denied']
+  jumpFullView: []
   closeDrawer: []
 }>()
 
@@ -143,6 +154,150 @@ function toggleCommand(id: string) {
   expandedCommands.value = {
     ...expandedCommands.value,
     [id]: !expandedCommands.value[id],
+  }
+}
+
+interface TraceGuiFrame {
+  id: string
+  role: string
+  label: string
+  fileName: string
+  alt: string
+  url: string
+  badge: string
+  badgeTone: 'info' | 'muted'
+  lightboxItem: LightboxImageItem
+}
+
+function evidenceFrames(ev: GuiEvidenceItem): TraceGuiFrame[] {
+  if (props.trace.viewerAccess?.restricted || ev.mediaHiddenForReadonly) return []
+  const convId = props.trace.job.bot.conversationId
+  const jobId = props.trace.job.id
+  const out: TraceGuiFrame[] = []
+  if (ev.mediaRefs?.length) {
+    for (const ref of ev.mediaRefs) {
+      if (!ref.file) continue
+      if (ref.kind === 'download' && !ref.mimeType.startsWith('image/')) continue
+      const url = guiMediaAssetUrl(convId, jobId, ref.file)
+      const sent = ref.visionSent === true
+      const label = ref.kind === 'before' ? '操作前'
+        : ref.kind === 'after' ? '操作后'
+        : ref.kind === 'click' ? '点击落点'
+        : ref.kind === 'download' ? '下载图片'
+        : (sent ? '视觉截屏' : '本机回显')
+      const baseName = ref.file.split('/').at(-1) || ref.file
+      const stepTitle = `${ev.actionSummary || ev.toolName} · ${label}`
+      const lightboxItem: LightboxImageItem = {
+        id: `trace:${ev.id}:${ref.mediaId}`,
+        url,
+        downloadUrl: url,
+        sourceKind: ref.kind === 'download' ? 'isolated_download' : 'cua_screenshot',
+        name: baseName,
+        mimeType: ref.mimeType,
+        stepTitle,
+        visionSent: sent,
+      }
+      out.push({
+        id: lightboxItem.id,
+        role: ref.kind,
+        label,
+        fileName: baseName,
+        alt: stepTitle,
+        url,
+        badge: sent ? '已发模型' : '仅本机回显',
+        badgeTone: sent ? 'info' : 'muted',
+        lightboxItem,
+      })
+    }
+    return out
+  }
+  const legacy: Array<{ role: string; label: string; file?: string }> = [
+    { role: 'before', label: '操作前', file: ev.beforeImageFile },
+    { role: 'click', label: '点击落点', file: ev.clickImageFile },
+    { role: 'after', label: '操作后', file: ev.afterImageFile },
+  ]
+  for (const item of legacy) {
+    if (!item.file) continue
+    const url = guiMediaAssetUrl(convId, jobId, item.file)
+    const sent = ev.visionSent === true
+    const stepTitle = `${ev.actionSummary || ev.toolName} · ${item.label}`
+    const lightboxItem: LightboxImageItem = {
+      id: `trace:${ev.id}:${item.file}`,
+      url,
+      downloadUrl: url,
+      sourceKind: 'cua_screenshot',
+      name: item.file,
+      stepTitle,
+      visionSent: sent,
+    }
+    out.push({
+      id: lightboxItem.id,
+      role: item.role,
+      label: item.label,
+      fileName: item.file,
+      alt: stepTitle,
+      url,
+      badge: sent ? '已发模型' : '仅本机回显',
+      badgeTone: sent ? 'info' : 'muted',
+      lightboxItem,
+    })
+  }
+  return out
+}
+
+const cursorLightboxSequence = computed<LightboxImageItem[]>(() => {
+  const list = props.guiEvidenceAtCursor ?? []
+  const items: LightboxImageItem[] = []
+  for (const ev of list) {
+    for (const frame of evidenceFrames(ev)) items.push(frame.lightboxItem)
+  }
+  return items
+})
+
+function cursorLightboxIndex(frameId: string): number {
+  const idx = cursorLightboxSequence.value.findIndex(item => item.id === frameId)
+  return idx >= 0 ? idx : 0
+}
+
+const selectedStepGuiEvidence = computed<GuiEvidenceItem[]>(() => {
+  const step = props.selectedRow?.step
+  if (!step || step.kind !== 'tool') return []
+  const list = props.guiEvidenceAtCursor ?? []
+  return list.filter((ev) => {
+    if (step.toolCallId && ev.toolCallId && ev.toolCallId === step.toolCallId) return true
+    if (ev.stepId && ev.stepId === step.id) return true
+    return false
+  })
+})
+
+const selectedStepBeforeAfter = computed(() => {
+  for (const ev of selectedStepGuiEvidence.value) {
+    const frames = evidenceFrames(ev)
+    const before = frames.find(f => f.role === 'before')
+    const after = frames.find(f => f.role === 'after')
+    if (before && after) return { before, after }
+  }
+  return null
+})
+
+const isSelectedStepCua = computed(() => {
+  const op = props.selectedRow?.step.operation ?? ''
+  return op.startsWith('cua_')
+})
+
+const hasOverviewUnattributedMedia = computed(() =>
+  (props.guiEvidenceAtCursor ?? []).some(ev => !ev.toolCallId && (evidenceFrames(ev).length > 0 || Boolean(ev.videoFile))),
+)
+
+const canShowFullRoundVideo = computed(() => props.isFullView !== false)
+
+async function downloadGuiFile(fileName: string) {
+  try {
+    const url = guiMediaAssetUrl(props.trace.job.bot.conversationId, props.trace.job.id, fileName)
+    const { blob } = await fetchAuthenticatedMediaBlob(url)
+    downloadBlobSafely(blob, fileName)
+  } catch {
+    // Silent failure avoided by keeping download button responsive on retry.
   }
 }
 </script>
@@ -375,6 +530,67 @@ function toggleCommand(id: string) {
           </dl>
         </section>
 
+        <!-- STEP-LEVEL CUA MEDIA EVIDENCE -->
+        <section v-if="selectedRow.step.kind === 'tool' && (selectedStepGuiEvidence.length || (isSelectedStepCua && hasOverviewUnattributedMedia))" class="bt-card">
+          <h4 class="bt-card-title">本步视觉与操作截图</h4>
+          <p v-if="trace.viewerAccess?.restricted" class="bt-muted-note">
+            当前为 DSH 只读会话，已隐藏桌面与浏览器截图。
+          </p>
+          <template v-else-if="selectedStepGuiEvidence.length">
+            <div v-if="selectedStepBeforeAfter" class="grid grid-cols-2 gap-2 mb-2">
+              <div class="space-y-1">
+                <span class="text-[11px] text-muted-foreground">操作前</span>
+                <AuthenticatedMediaImage
+                  :url="selectedStepBeforeAfter.before.url"
+                  :alt="selectedStepBeforeAfter.before.alt"
+                  :download-name="selectedStepBeforeAfter.before.fileName"
+                  :badge="selectedStepBeforeAfter.before.badge"
+                  :badge-tone="selectedStepBeforeAfter.before.badgeTone"
+                  :lightbox-sequence="cursorLightboxSequence"
+                  :lightbox-index="cursorLightboxIndex(selectedStepBeforeAfter.before.id)"
+                  compact
+                />
+              </div>
+              <div class="space-y-1">
+                <span class="text-[11px] text-muted-foreground">操作后</span>
+                <AuthenticatedMediaImage
+                  :url="selectedStepBeforeAfter.after.url"
+                  :alt="selectedStepBeforeAfter.after.alt"
+                  :download-name="selectedStepBeforeAfter.after.fileName"
+                  :badge="selectedStepBeforeAfter.after.badge"
+                  :badge-tone="selectedStepBeforeAfter.after.badgeTone"
+                  :lightbox-sequence="cursorLightboxSequence"
+                  :lightbox-index="cursorLightboxIndex(selectedStepBeforeAfter.after.id)"
+                  compact
+                />
+              </div>
+            </div>
+            <div v-for="ev in selectedStepGuiEvidence" :key="ev.id" class="space-y-1.5">
+              <div class="flex flex-wrap gap-2">
+                <AuthenticatedMediaImage
+                  v-for="frame in evidenceFrames(ev)"
+                  :key="frame.id"
+                  :url="frame.url"
+                  :alt="frame.alt"
+                  :download-name="frame.fileName"
+                  :badge="frame.badge"
+                  :badge-tone="frame.badgeTone"
+                  :lightbox-sequence="cursorLightboxSequence"
+                  :lightbox-index="cursorLightboxIndex(frame.id)"
+                  compact
+                />
+              </div>
+              <p v-if="!evidenceFrames(ev).length" class="bt-muted-note">
+                本步未产生可展示的截图（{{ ev.visionReason || ev.outcome }}）。
+              </p>
+            </div>
+          </template>
+          <div v-else class="space-y-1.5">
+            <p class="bt-muted-note">本步暂无单步归属截图；可前往总览查看本轮录制归档的截图与轨迹视频。</p>
+            <button type="button" class="bt-inline-link" @click="emit('update:activeTab', 'overview')">前往本轮总览查看</button>
+          </div>
+        </section>
+
         <!-- WAIT STEP DETAILS -->
         <section v-if="selectedRow.step.kind === 'wait'" class="bt-card">
           <h4 class="bt-card-title">人工等待详情</h4>
@@ -419,46 +635,44 @@ function toggleCommand(id: string) {
                 </span>
               </div>
               <p v-if="ev.videoInactiveReason" class="text-muted-foreground m-0">视频录制未激活：{{ ev.videoInactiveReason }}</p>
-              <div v-if="ev.downloads?.length" class="text-muted-foreground">
-                隔离下载：{{ ev.downloads.map(d => `${d.fileName} (${d.bytes} B)`).join('、') }}
+              <div v-if="ev.downloads?.length" class="flex flex-wrap items-center gap-2 text-muted-foreground">
+                <span>隔离下载：</span>
+                <button
+                  v-for="d in ev.downloads"
+                  :key="d.fileName"
+                  type="button"
+                  class="bt-inline-link inline-flex items-center gap-1"
+                  :disabled="Boolean(trace.viewerAccess?.restricted || ev.mediaHiddenForReadonly)"
+                  @click="downloadGuiFile(d.fileName)"
+                >
+                  <Download :size="11" aria-hidden="true" />
+                  <span>{{ d.fileName }} ({{ byteLabel(d.bytes) }})</span>
+                </button>
               </div>
-              <div v-if="!trace.viewerAccess?.restricted && !ev.mediaHiddenForReadonly && (ev.beforeImageFile || ev.afterImageFile || ev.clickImageFile || ev.videoFile)" class="flex flex-wrap gap-2 pt-1">
-                <a
-                  v-if="ev.beforeImageFile"
-                  :href="guiMediaAssetUrl(trace.job.bot.conversationId, trace.job.id, ev.beforeImageFile)"
-                  target="_blank"
-                  rel="noreferrer"
-                  class="bt-inline-link"
-                >
-                  查看截屏
-                </a>
-                <a
-                  v-if="ev.afterImageFile"
-                  :href="guiMediaAssetUrl(trace.job.bot.conversationId, trace.job.id, ev.afterImageFile)"
-                  target="_blank"
-                  rel="noreferrer"
-                  class="bt-inline-link"
-                >
-                  查看后置截图
-                </a>
-                <a
-                  v-if="ev.clickImageFile"
-                  :href="guiMediaAssetUrl(trace.job.bot.conversationId, trace.job.id, ev.clickImageFile)"
-                  target="_blank"
-                  rel="noreferrer"
-                  class="bt-inline-link"
-                >
-                  查看落点图 (click.png)
-                </a>
-                <a
-                  v-if="ev.videoFile"
-                  :href="guiMediaAssetUrl(trace.job.bot.conversationId, trace.job.id, ev.videoFile)"
-                  target="_blank"
-                  rel="noreferrer"
-                  class="bt-inline-link"
-                >
-                  查看轨迹视频
-                </a>
+              <div v-if="!trace.viewerAccess?.restricted && !ev.mediaHiddenForReadonly && evidenceFrames(ev).length" class="flex flex-wrap gap-2 pt-1">
+                <AuthenticatedMediaImage
+                  v-for="frame in evidenceFrames(ev)"
+                  :key="frame.id"
+                  :url="frame.url"
+                  :alt="frame.alt"
+                  :download-name="frame.fileName"
+                  :badge="frame.badge"
+                  :badge-tone="frame.badgeTone"
+                  :lightbox-sequence="cursorLightboxSequence"
+                  :lightbox-index="cursorLightboxIndex(frame.id)"
+                  compact
+                />
+              </div>
+              <div v-if="!trace.viewerAccess?.restricted && !ev.mediaHiddenForReadonly && ev.videoFile" class="pt-1.5">
+                <AuthenticatedMediaVideo
+                  v-if="canShowFullRoundVideo"
+                  :url="guiMediaAssetUrl(trace.job.bot.conversationId, trace.job.id, ev.videoFile)"
+                  label="本轮操作轨迹视频"
+                />
+                <div v-else class="rounded border border-dashed border-border px-2.5 py-2 text-muted-foreground space-y-1">
+                  <p class="m-0">当前处于时间轴中间时刻回放，为避免剧透已隐藏整轮轨迹视频。</p>
+                  <button type="button" class="bt-inline-link" @click="emit('jumpFullView')">切回完整视图播放轨迹视频</button>
+                </div>
               </div>
             </li>
           </ul>

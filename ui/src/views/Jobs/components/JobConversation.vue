@@ -16,6 +16,7 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport
 } from '@/components/ui/message-scroller'
+import { dshReadOnlyView } from '@/services/workbench'
 import type { ConversationPage, JobActivity } from '@/services/workbench-platform'
 import { getJobCanvases, type BotCanvasSnapshot } from '@/services/workbench-bots'
 import { assistantVisualHostKey, type CanvasOpenRequest, type DiagramInspectTarget } from '../schemas/assistant-visual-host'
@@ -30,6 +31,7 @@ const BotDiagramViewerPane = defineAsyncComponent(() => import('@/views/Bots/com
 
 const props = defineProps<{
   jobId: string
+  conversationId?: string
   page?: ConversationPage
   items: JobActivity[]
   terminal: boolean
@@ -205,6 +207,8 @@ defineExpose({ focusQuestion })
                   v-if="row.kind === 'message' || row.kind === 'user'"
                   :row="row"
                   :job-id="jobId"
+                  :conversation-id="conversationId"
+                  :read-only-dsh="dshReadOnlyView"
                   :assistant-label="assistantLabel"
                   assistant-ui
                   allow-canvas

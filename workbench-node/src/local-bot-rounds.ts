@@ -37,8 +37,14 @@ import { readJob } from './kernel/storage/local-activities.js'
 import {
   BOT_HOME_SELECTION_KIND,
   BotCanvasSnapshotRepository,
+  ChatMediaStore,
+  prepareModelImagePayload,
   type BotHomeService,
 } from './contexts/bot-cognition/index.js'
+import {
+  userImageAttachmentsSchema,
+  type UserImageAttachmentDto,
+} from './protocol/contracts/bot-media.js'
 import type { LocalBots } from './local-bots.js'
 import {
   computeBotFolderScope,
@@ -156,6 +162,7 @@ export class BotRoundsService {
   private botSearch?: BotSearchService
   private home?: BotHomeService
   private guiControl?: GuiControlService
+  private chatMedia?: ChatMediaStore
   private readonly autoTitle: BotAutoTitleService
 
   setHomeWorkspace(service: BotHomeService): void {
@@ -164,6 +171,33 @@ export class BotRoundsService {
 
   setGuiControl(service: GuiControlService): void {
     this.guiControl = service
+  }
+
+  setChatMedia(service: ChatMediaStore): void {
+    this.chatMedia = service
+  }
+
+  /** Full concurrency lock check across all running/waiting/pending/queued Bot rounds (FR-06.2). */
+  hasAnyInFlightBotActivity(): { busy: boolean, reason?: string } {
+    if (this.pendingAccepts.size > 0) {
+      return { busy: true, reason: '存在受理核对中的 Bot 任务请求，请稍后再清理。' }
+    }
+    if (this.activeJobs.size > 0) {
+      return { busy: true, reason: '存在正在运行的 Bot 对话轮次，请待结束后再清理。' }
+    }
+    if (this.chatMedia && this.chatMedia.activeUploadCount > 0) {
+      return { busy: true, reason: '存在正在上传的对话图片，请待上传完成后再清理。' }
+    }
+    const jobs = this.store.extensionRows('job')
+    for (const row of jobs) {
+      const rec = recordedJob(row)
+      if (rec.kind !== 'botRound') continue
+      const st = String(rec.status ?? '')
+      if (!terminalJobStatus(st)) {
+        return { busy: true, reason: `存在未结束的 Bot 轮次（状态：${st}），请待结束后再清理。` }
+      }
+    }
+    return { busy: false }
   }
 
   async homeWorkspace(conversationId: string, preferredHome?: string) {
@@ -176,6 +210,55 @@ export class BotRoundsService {
     if (!host || !getDefaultAgentRuntimeRegistry().get(host)?.supportsHomeWorkspace) return null
     const maps = await this.home.discover(conv, preferredHome)
     return maps.length ? this.home.preview(conv, maps) : null
+  }
+
+  /** Resolves deterministic Home root & mounted member worktrees for controlled workspace image reading (FR-03.1.1). */
+  async homeWorkspaceImageRoots(conversationId: string): Promise<{
+    root: string | null
+    members: Array<{ key: string, path: string | null, allowedDirs: string[], status: 'available' | 'readonly' | 'blocked' | 'ambiguous' }>
+  } | null> {
+    const id = identifier.parse(conversationId)
+    const conv = this.store.extensionById(BOT_CONVERSATION_KIND, id)
+    const catalog = this.store.extensionById(BOT_CATALOG_KIND, 'main')
+    if (!conv || !this.home || !asArray(catalog?.assistants).some(a => a.id === conv.ownerId && !a.archived)) return null
+    const assistant = asArray(catalog?.assistants).find(a => a.id === conv.ownerId)
+    const host = normalizeActiveAgentHost(asObject(conv.runtime ?? asObject(assistant?.settings).runtime).host)
+    if (!host || !getDefaultAgentRuntimeRegistry().get(host)?.supportsHomeWorkspace) return null
+    const maps = await this.home.discover(conv)
+    if (!maps.length) return null
+    const map = maps[0]!
+    const options = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, String(conv.ownerId)))
+    const snapshot = asObject(this.store.extensionById(BOT_HOME_SELECTION_KIND, id))
+    const selectedWorktrees = asObject(snapshot.worktrees)
+    const members = map.members.map(member => {
+      if (member.reason) {
+        return { key: member.key, path: null, allowedDirs: [], status: 'blocked' as const }
+      }
+      const selectedRoot = typeof selectedWorktrees[member.key] === 'string' ? String(selectedWorktrees[member.key]) : null
+      const chosen = selectedRoot
+        ? member.choices.find(c => c.root === selectedRoot)
+        : member.choices.length === 1
+          ? member.choices[0]
+          : undefined
+      if (!chosen) {
+        return { key: member.key, path: null, allowedDirs: [], status: member.choices.length > 1 ? 'ambiguous' as const : 'blocked' as const }
+      }
+      if (chosen.active === false) {
+        return { key: member.key, path: null, allowedDirs: [], status: 'blocked' as const }
+      }
+      const folder = computeBotFolderScope(options, chosen.projectId ?? '', chosen.root)
+      if (folder.mode === 'blocked' || folder.reason) {
+        return { key: member.key, path: null, allowedDirs: [], status: 'blocked' as const }
+      }
+      const allowedDirs = folder.mode === 'selected' ? Object.keys(folder.directories) : []
+      return {
+        key: member.key,
+        path: chosen.root,
+        allowedDirs,
+        status: member.readOnly ? 'readonly' as const : 'available' as const,
+      }
+    })
+    return { root: map.root, members }
   }
   private projectWriteClaimAcquirer?: (
     rootPath: string,
@@ -507,10 +590,15 @@ export class BotRoundsService {
     const status = String(targetRound.status ?? '')
     const errorCode = asObject(targetRound.error).code
     const reason = typeof errorCode === 'string' && /^[A-Z_]{1,48}$/.test(errorCode) ? ` · 原因 ${errorCode}` : ''
+    const botImages = Array.isArray(bot.images) ? bot.images : []
+    const origPromptText = String(bot.prompt ?? '').trim()
+    const promptSummary = origPromptText
+      ? (botImages.length > 0 ? `${origPromptText.slice(0, 1750)}\n[原轮附带 ${botImages.length} 张图片]` : origPromptText.slice(0, 1800))
+      : (botImages.length > 0 ? `[原轮附带 ${botImages.length} 张图片]` : '')
     return [
       `原轮 ${ref.roundId} · 状态 ${status}${reason}`,
       `文件依据：${writes}`,
-      `原任务：${String(bot.prompt ?? '').slice(0, 1800)}`,
+      `原任务：${promptSummary}`,
       lastAgentText ? `已保留的回复（节选）：\n${lastAgentText.slice(0, 2200)}` : '原轮没有已保存的助手回复。',
     ].join('\n')
   }
@@ -519,9 +607,14 @@ export class BotRoundsService {
     const { rounds } = this.bots.conversation(conversationId)
     return rounds.slice(-6).map((round) => {
       const bot = asObject(round.bot)
+      const rawPrompt = String(bot.prompt ?? '').trim()
+      const imgCount = Array.isArray(bot.images) ? bot.images.length : 0
+      const promptWithMediaNote = imgCount > 0
+        ? (rawPrompt ? `${rawPrompt}\n[用户在该轮附带 ${imgCount} 张图片]` : `[用户在该轮附带 ${imgCount} 张图片]`)
+        : rawPrompt
       return {
         assistantName: String(bot.assistantName ?? bot.assistantId ?? '助手'),
-        prompt: String(bot.prompt ?? ''),
+        prompt: promptWithMediaNote,
         reply: this.readLatestAgentText(String(round.id)).slice(0, 2000),
       }
     })
@@ -546,19 +639,25 @@ export class BotRoundsService {
     const trimmedPrompt = parsed.prompt.trim()
     const requestedReferences = parsed.composerReferences ?? []
     const requestedSelection = selectionKey(requestedReferences)
+    const requestedImages = usesDesktopDraft ? (parsed.images ?? []) : []
+    const requestedImageKey = requestedImages.map(i => i.mediaId).join(',')
     const replay = (stored: ModelRow) => {
       const rec = recordedJob(stored)
       const bot = asObject(rec.bot)
+      const storedImgKey = Array.isArray(bot.images)
+        ? bot.images.map(i => (i && typeof i === 'object' ? String((i as Record<string, unknown>).mediaId ?? '') : '')).filter(Boolean).join(',')
+        : ''
       if (
         rec.kind === 'botRound'
         && (bot.submissionSource === 'cli') === externalRequest
         && bot.conversationId === convId
         && bot.assistantId === parsed.assistantId
         && bot.prompt === trimmedPrompt
+        && storedImgKey === requestedImageKey
         && (bot.grantId ?? null) === parsed.grantId
         && bot.preferredHomeId === parsed.homeId
         && selectionKey(asArray(bot.composerReferences)) === requestedSelection
-        && (!requestedReferences.length || bot.draftVersion === parsed.draftVersion)
+        && ((!requestedReferences.length && !requestedImages.length) || bot.draftVersion === parsed.draftVersion)
       ) {
         return rec
       }
@@ -614,8 +713,12 @@ export class BotRoundsService {
 
         const rawDraft = usesDesktopDraft ? asObject(conv.draft) : {}
         const pickedReferences = fromQueuedNote ? [] : composerReferences.parse(rawDraft.composerReferences ?? [])
-        if (!trimmedPrompt && !pickedReferences.some(item => item.kind === 'skill')) {
-          throw new WorkbenchError('INVALID_INPUT', '请输入任务描述或选择本轮技能。')
+        const draftImagesParsed = usesDesktopDraft
+          ? userImageAttachmentsSchema.safeParse(rawDraft.images ?? [])
+          : { success: true as const, data: [] as UserImageAttachmentDto[] }
+        const pickedImages: UserImageAttachmentDto[] = draftImagesParsed.success ? draftImagesParsed.data : []
+        if (!trimmedPrompt && !pickedReferences.some(item => item.kind === 'skill') && pickedImages.length === 0) {
+          throw new WorkbenchError('INVALID_INPUT', '请输入任务描述、附带图片或选择本轮技能。')
         }
         if (usesDesktopDraft) {
           if (Number(rawDraft.version ?? 0) !== parsed.draftVersion) {
@@ -629,6 +732,9 @@ export class BotRoundsService {
           }
           if (selectionKey(pickedReferences) !== requestedSelection) {
             throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿中的技能或助手引用已变化，请重新核对后发送。', 409)
+          }
+          if (pickedImages.map(i => i.mediaId).join(',') !== requestedImageKey) {
+            throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿中的图片附件已变化，请重新核对后发送。', 409)
           }
           if (rawDraft.needsRecipient === true) {
             throw new WorkbenchError('CONFLICT', '点名助手已移出过，请重新选择接手助手。', 409)
@@ -792,6 +898,50 @@ export class BotRoundsService {
           )
         }
         const actualModel = probe.status.model
+        const matchedModelSpec = actualModel
+          ? probe.models.find(m => m.provider === actualModel.provider && m.id === actualModel.id) ?? null
+          : null
+        const resolvedModelVision: 'supported' | 'text_only' | 'unknown' =
+          matchedModelSpec?.vision
+          ?? (actualModel && !inferModelSupportsVision(actualModel) ? 'text_only' : 'unknown')
+
+        // FR-01.2: Pre-dispatch hard block when user actively attaches images on unsupported host or non-vision model (preserves draft & images!).
+        if (pickedImages.length > 0) {
+          const hostAdapter = registry.get(host)
+          if (!hostAdapter?.supportsUserImages || probe.status.supportsUserImages === false) {
+            const hostLabel = hostAdapter?.displayName ?? host
+            throw new WorkbenchError(
+              'MULTIMODAL_HOST_UNSUPPORTED',
+              probe.status.userImagesBlockedReason
+                || `当前运行宿主（${hostLabel}）暂不支持用户图片输入，已保留草稿与图片。请切换至支持视觉的 Pi 助手或移除图片后发送。`,
+              400,
+            )
+          }
+          if (resolvedModelVision !== 'supported') {
+            const modelLabel = matchedModelSpec?.displayName || (actualModel ? `${actualModel.provider}/${actualModel.id}` : '当前模型')
+            const guidance = channel
+              ? '请改 @ 具备视觉能力的频道成员、核对成员模型配置或移除全部图片后重发。'
+              : rounds.length > 0
+                ? '本单聊首轮后已锁定模型，请移除全部图片继续本会话，或新建/交接至视觉模型会话。'
+                : '请先切换至支持视觉输入的模型，或移除全部图片后重发。'
+            throw new WorkbenchError(
+              'MULTIMODAL_MODEL_UNSUPPORTED',
+              `当前模型（${modelLabel}）不支持图片输入，已保留草稿与图片。${guidance}`,
+              400,
+            )
+          }
+          const modelMaxImages = matchedModelSpec?.inputLimits?.images?.maxPerMessage
+          if (typeof modelMaxImages === 'number' && modelMaxImages > 0 && pickedImages.length > modelMaxImages) {
+            throw new WorkbenchError(
+              'INVALID_INPUT',
+              `当前模型单条消息最多支持 ${modelMaxImages} 张图片，请移除多余图片后再发送。`,
+              400,
+            )
+          }
+          if (this.chatMedia) {
+            this.chatMedia.validateDraftAttachments(convId, pickedImages.map(i => i.mediaId))
+          }
+        }
 
 
 
@@ -896,7 +1046,9 @@ export class BotRoundsService {
           : channel
             ? undefined
             : deriveDefaultConversationGuiControlConfig(options.guiControl)
-        const modelSupportsVision = inferModelSupportsVision(actualModel)
+        const modelSupportsVision =
+          resolvedModelVision === 'supported'
+          || (resolvedModelVision === 'unknown' && inferModelSupportsVision(actualModel))
         const resolvedGui = resolveEffectiveGuiControlPolicy({
           assistantConfig: options.guiControl,
           conversationConfig: convGuiConfig,
@@ -1081,11 +1233,28 @@ export class BotRoundsService {
             })
           }
 
+          const boundImages: UserImageAttachmentDto[] = pickedImages.length > 0 && this.chatMedia
+            ? this.chatMedia.bindDraftImagesToRound(convId, jobId, pickedImages.map(i => i.mediaId))
+            : pickedImages
+          if (boundImages.length > 0) {
+            asObject(jobRecord.bot).images = boundImages
+          }
+          const promptReadableSummary = trimmedPrompt
+            || (boundImages.length === 1 ? '[图片]' : boundImages.length > 1 ? `[${boundImages.length} 张图片]` : '')
+
           this.store.commitEffects({
             records: recordsToSave,
             events: [
-              { jobId, kind: 'run', payload: { prompt: trimmedPrompt }, createdAt: now },
-              { jobId, kind: 'userMessage', payload: { text: trimmedPrompt }, createdAt: now },
+              { jobId, kind: 'run', payload: { prompt: promptReadableSummary }, createdAt: now },
+              {
+                jobId,
+                kind: 'userMessage',
+                payload: {
+                  text: trimmedPrompt,
+                  ...(boundImages.length > 0 ? { images: boundImages } : {}),
+                },
+                createdAt: now,
+              },
               { jobId, kind: 'agentDispatching', payload: { host }, createdAt: now },
             ],
           })
@@ -1095,7 +1264,7 @@ export class BotRoundsService {
               conversationId: convId,
               host,
               model: actualModel,
-              prompt: trimmedPrompt,
+              prompt: promptReadableSummary,
               selectedSkillNames: selectedSkills.map(skill => skill.name),
               isChannel: Boolean(channel),
             })
@@ -1196,7 +1365,15 @@ export class BotRoundsService {
               for (let i = rawTurns.length - 1; i >= 0; i--) {
                 const t = rawTurns[i]!
                 const turnNo = i + 1
-                const userText = String(t.prompt ?? '').trim()
+                const rawUserText = String(t.prompt ?? '').trim()
+                const turnImgCount = typeof t.imageCount === 'number'
+                  ? t.imageCount
+                  : Array.isArray(t.images)
+                    ? t.images.length
+                    : 0
+                const userText = turnImgCount > 0
+                  ? (rawUserText ? `${rawUserText}\n[用户在该轮附带 ${turnImgCount} 张图片]` : `[用户在该轮附带 ${turnImgCount} 张图片]`)
+                  : rawUserText
                 const replyText = String(t.reply ?? '').trim()
                 const block = [
                   `[承接轮次 ${turnNo}]`,
@@ -1382,7 +1559,9 @@ export class BotRoundsService {
             usedManualSkill,
             nextRoundCount,
             host,
-            prompt: fullPrompt,
+            prompt: fullPrompt || (boundImages.length > 0 ? '请结合附带的图片回答。' : ''),
+            userImages: boundImages,
+            modelImageResize: matchedModelSpec?.inputLimits?.images?.resize,
             checkoutSnapshot,
             checkoutRoot,
             ...(useHome ? { home: { conversation: conv, maps: homeMaps } } : {}),
@@ -1452,6 +1631,8 @@ export class BotRoundsService {
     nextRoundCount: number
     host: 'dsh' | 'pi'
     prompt: string
+    userImages?: UserImageAttachmentDto[]
+    modelImageResize?: { readonly maxDimension?: number, readonly maxBytes?: number }
     checkoutSnapshot: ModelRow | null
     checkoutRoot: string | null
     home?: { conversation: ModelRow, maps: BotHomeMap[] }
@@ -2127,8 +2308,8 @@ export class BotRoundsService {
           ? {
               cuaTools: {
                 definitions: guiBroker.toolDefinitions,
-                invoke: async (name, args) => {
-                  const res = await guiBroker!.invokeTool(name, args)
+                invoke: async (name, args, _signal, toolCallId) => {
+                  const res = await guiBroker!.invokeTool(name, args, toolCallId)
                   return {
                     content: res.content,
                     isError: res.isError,
@@ -2382,6 +2563,26 @@ export class BotRoundsService {
         })
       }
 
+      // Prepare EXIF-stripped, auto-oriented, model-budget-adapted image blocks for multimodal prompt
+      const preparedModelImages: Array<{ type: 'image', data: string, mimeType: string }> = []
+      if (params.userImages && params.userImages.length > 0 && this.chatMedia) {
+        for (const att of params.userImages) {
+          const loaded = this.chatMedia.readImage(att.mediaId, { conversationId: convId, roundId: jobId })
+          if (!loaded.ok) {
+            throw new WorkbenchError('NOT_FOUND', `本轮附带的图片「${att.name}」不可读取（${loaded.reason}）。`, 404)
+          }
+          const prepped = prepareModelImagePayload(loaded.buffer, {
+            maxEdge: params.modelImageResize?.maxDimension,
+            maxBytes: params.modelImageResize?.maxBytes,
+          })
+          preparedModelImages.push({
+            type: 'image',
+            data: prepped.data,
+            mimeType: prepped.mimeType,
+          })
+        }
+      }
+
       const registry = getDefaultAgentRuntimeRegistry()
       const sessionsDir = join(this.store.directory, `bot-${host}-sessions`, convId)
       const res = await registry.runTurn(host, {
@@ -2393,6 +2594,7 @@ export class BotRoundsService {
         sessionId: params.priorDshSessionId,
         sessionFile: params.priorPiSessionFile,
         prompt: params.prompt,
+        ...(preparedModelImages.length > 0 ? { images: preparedModelImages } : {}),
         model: params.model,
         thinkingLevel: params.thinkingLevel,
         readOnly: params.accessMode === 'readOnly',

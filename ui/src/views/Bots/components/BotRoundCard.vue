@@ -8,10 +8,13 @@ import { useWorkbenchFeedback, useWorkbenchMotion, type WorkbenchFeedbackReceipt
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import ConversationMessage from '@/views/Jobs/components/ConversationMessage.vue'
 import ConversationReasoning from '@/views/Jobs/components/ConversationReasoning.vue'
-import ConversationTool from '@/views/Jobs/components/ConversationTool.vue'
+import ConversationTool, { type ToolScreenshotItem } from '@/views/Jobs/components/ConversationTool.vue'
 import GrokProgress from '@/views/Jobs/components/GrokProgress.vue'
 import PiPlan from '@/views/PiWorkspace/components/PiPlan.vue'
+import AuthenticatedMediaImage from '@/components/AuthenticatedMediaImage.vue'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
+import { guiMediaAssetUrl } from '@/services/workbench-cua'
+import { userMediaAssetUrl, type LightboxImageItem } from '@/services/workbench-media'
 import { answerJob, jobStatusLabels, objectValue, streamJob, terminalJob, type JobActivity } from '@/services/workbench-platform'
 import { agentHostLabels } from '@/services/workbench-platform'
 import { botPermissionLabels, getBotEvidence, getBotMessages, getBotTrace, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound, type BotTrace } from '@/services/workbench-bots'
@@ -462,6 +465,127 @@ watch(() => props.sourceMessage, async (want, _, cleanup) => {
   target?.focus({ preventScroll: true })
 }, { flush: 'post' })
 
+const userImages = computed(() => props.job.bot.images ?? [])
+const userImageLightboxItems = computed<LightboxImageItem[]>(() => {
+  if (dshReadOnlyView.value) return []
+  return userImages.value
+    .filter(img => !img.purged && !img.sourceDeleted)
+    .map((img) => {
+      const url = userMediaAssetUrl(props.job.bot.conversationId, img.mediaId)
+      return {
+        id: `user:${props.job.id}:${img.mediaId}`,
+        url,
+        downloadUrl: url,
+        sourceKind: 'user_upload',
+        name: img.name,
+        mimeType: img.mimeType,
+        width: img.width,
+        height: img.height,
+        bytes: img.bytes,
+      }
+    })
+})
+function userLightboxIndex(mediaId: string): number {
+  const idx = userImageLightboxItems.value.findIndex(item => item.id === `user:${props.job.id}:${mediaId}`)
+  return idx >= 0 ? idx : 0
+}
+
+const cuaEvidenceScreenshots = computed(() => {
+  const byToolCallId = new Map<string, ToolScreenshotItem[]>()
+  const readonlyHiddenToolIds = new Set<string>()
+  const all: LightboxImageItem[] = []
+  const list = trace.value?.guiEvidence ?? []
+
+  for (const ev of list) {
+    const key = ev.toolCallId?.trim() || ''
+    if (dshReadOnlyView.value || ev.mediaHiddenForReadonly) {
+      if (key) readonlyHiddenToolIds.add(key)
+      continue
+    }
+    const items: ToolScreenshotItem[] = []
+    if (ev.mediaRefs?.length) {
+      for (const ref of ev.mediaRefs) {
+        if (!ref.file) continue
+        if (ref.kind === 'download' && !ref.mimeType.startsWith('image/')) continue
+        const url = guiMediaAssetUrl(props.job.bot.conversationId, props.job.id, ref.file)
+        const sent = ref.visionSent === true
+        const roleLabel = ref.kind === 'before' ? '操作前' : ref.kind === 'after' ? '操作后' : ref.kind === 'click' ? '点击落点' : ref.kind === 'download' ? '下载图片' : (sent ? '视觉截屏' : '本机回显')
+        const lightboxItem: LightboxImageItem = {
+          id: `cua:${ev.id}:${ref.mediaId}`,
+          url,
+          downloadUrl: url,
+          sourceKind: ref.kind === 'download' ? 'isolated_download' : 'cua_screenshot',
+          name: ref.file.split('/').at(-1) || ref.file,
+          mimeType: ref.mimeType,
+          stepTitle: `${ev.actionSummary || ev.toolName} · ${roleLabel}`,
+          visionSent: sent,
+        }
+        all.push(lightboxItem)
+        items.push({
+          id: lightboxItem.id,
+          url,
+          downloadUrl: url,
+          fileName: lightboxItem.name,
+          alt: `${ev.actionSummary || ev.toolName} · ${roleLabel}`,
+          badge: sent ? '已发模型' : '仅本机回显',
+          badgeTone: sent ? 'info' : 'muted',
+          lightboxItem,
+        })
+      }
+    } else {
+      const legacyFiles: Array<{ file?: string; label: string }> = [
+        { file: ev.beforeImageFile, label: '操作前' },
+        { file: ev.clickImageFile, label: '点击落点' },
+        { file: ev.afterImageFile, label: '操作后' },
+      ]
+      for (const entry of legacyFiles) {
+        if (!entry.file) continue
+        const url = guiMediaAssetUrl(props.job.bot.conversationId, props.job.id, entry.file)
+        const sent = ev.visionSent === true
+        const lightboxItem: LightboxImageItem = {
+          id: `cua:${ev.id}:${entry.file}`,
+          url,
+          downloadUrl: url,
+          sourceKind: 'cua_screenshot',
+          name: entry.file,
+          stepTitle: `${ev.actionSummary || ev.toolName} · ${entry.label}`,
+          visionSent: sent,
+        }
+        all.push(lightboxItem)
+        items.push({
+          id: lightboxItem.id,
+          url,
+          downloadUrl: url,
+          fileName: entry.file,
+          alt: `${ev.actionSummary || ev.toolName} · ${entry.label}`,
+          badge: sent ? '已发模型' : '仅本机回显',
+          badgeTone: sent ? 'info' : 'muted',
+          lightboxItem,
+        })
+      }
+    }
+    if (key && items.length) {
+      const existing = byToolCallId.get(key)
+      if (existing) existing.push(...items)
+      else byToolCallId.set(key, items)
+    }
+  }
+
+  return { byToolCallId, readonlyHiddenToolIds, all }
+})
+
+const collapseToolScreenshotsByDefault = computed(() => cuaEvidenceScreenshots.value.all.length > 12)
+
+function screenshotsForRow(row: JobActivity): ToolScreenshotItem[] | undefined {
+  if (!row.itemId) return undefined
+  return cuaEvidenceScreenshots.value.byToolCallId.get(row.itemId)
+}
+
+function isRowScreenshotsReadonly(row: JobActivity): boolean {
+  if (!row.itemId) return false
+  return cuaEvidenceScreenshots.value.readonlyHiddenToolIds.has(row.itemId)
+}
+
 function showTrace() { traceRequested.value = true; traceOpen.value = true }
 function openTrace() { if (invalidSurface.value || !surface.value) showTrace(); else void surface.value.openTrace() }
 function jump(id: string) { jumpTarget = id; traceOpen.value = false }
@@ -482,6 +606,25 @@ function restore(event: Event) {
   <article :id="'bot-round-' + job.id" ref="card" class="bot-round" :aria-label="'任务 ' + job.id.slice(0, 8)" tabindex="-1">
     <div class="bot-user">
       <div class="min-w-0">
+        <div
+          v-if="userImages.length"
+          class="bot-user-images"
+          :data-count="Math.min(6, userImages.length)"
+          aria-label="附带图片"
+        >
+          <AuthenticatedMediaImage
+            v-for="img in userImages"
+            :key="img.mediaId"
+            :url="dshReadOnlyView ? '' : userMediaAssetUrl(job.bot.conversationId, img.mediaId)"
+            :alt="img.name"
+            :download-name="img.name"
+            :purged="img.purged"
+            :source-deleted="img.sourceDeleted"
+            :redacted-for-readonly="dshReadOnlyView"
+            :lightbox-sequence="userImageLightboxItems"
+            :lightbox-index="userLightboxIndex(img.mediaId)"
+          />
+        </div>
         <p v-if="job.bot.prompt">{{ job.bot.prompt }}</p>
         <div v-if="job.bot.composerReferences?.length" class="flex flex-wrap gap-1.5 px-3 py-1 text-xs" aria-label="本轮引用">
           <span v-for="reference in job.bot.composerReferences" :key="reference.kind + ':' + reference.id"
@@ -536,7 +679,14 @@ function restore(event: Event) {
       </div>
       <div v-if="sourcePreview || sourceError" :id="'bot-source-' + job.id" tabindex="-1" class="bot-preference-card">
         <strong>引用来源</strong>
-        <ConversationMessage v-if="sourcePreview" :row="humanMessage(sourcePreview)" :assistant-label="job.bot.assistantName" />
+        <ConversationMessage
+          v-if="sourcePreview"
+          :row="humanMessage(sourcePreview)"
+          :job-id="job.id"
+          :conversation-id="job.bot.conversationId"
+          :read-only-dsh="dshReadOnlyView"
+          :assistant-label="job.bot.assistantName"
+        />
         <p v-else role="status">{{ sourceError }}</p>
       </div>
       <div v-if="display.plan.length || display.running" class="bot-round-plan">
@@ -627,13 +777,21 @@ function restore(event: Event) {
           :data-streaming="(item.row.kind === 'message' && !terminal && !item.row.status) || undefined">
           <ConversationReasoning v-if="item.row.kind === 'reasoning'" :row="item.row" :terminal="terminal" />
           <ConversationTool v-else-if="item.row.kind === 'tool' || item.row.kind === 'command' || item.row.kind === 'files'"
-            :job-id="job.id" :row="item.row" :terminal="terminal" />
+            :job-id="job.id"
+            :row="item.row"
+            :terminal="terminal"
+            :screenshots="screenshotsForRow(item.row)"
+            :all-round-screenshots="cuaEvidenceScreenshots.all"
+            :screenshots-collapsed-by-default="collapseToolScreenshotsByDefault"
+            :screenshots-hidden-for-readonly="isRowScreenshotsReadonly(item.row)" />
           <GrokProgress v-else-if="item.row.kind === 'progress'" :row="item.row" :terminal="terminal" />
           <p v-else-if="item.row.kind === 'error'" class="bot-notice" role="status">{{ item.row.text }}</p>
           <template v-else>
             <ConversationMessage
               :row="humanMessage(item.row)"
               :job-id="job.id"
+              :conversation-id="job.bot.conversationId"
+              :read-only-dsh="dshReadOnlyView"
               :assistant-label="job.bot.assistantName"
               :streaming="!terminal && !item.row.status"
               :assistant-ui="true"

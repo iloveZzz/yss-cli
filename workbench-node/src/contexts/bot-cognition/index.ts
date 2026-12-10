@@ -211,3 +211,17 @@ export {
   BotCanvasSnapshotRepository,
   type RecordRoundCanvasesInput,
 } from './infrastructure/canvas-snapshot-repository.js'
+export {
+  ChatMediaStore,
+  type ChatMediaIndexEntry,
+  type ChatMediaReadResult,
+} from './infrastructure/chat-media-store.js'
+export {
+  inspectBitmapBuffer,
+  mimeToImageExt,
+  prepareModelImagePayload,
+  sanitizeImageFilename,
+  validateWorkspaceSvgBuffer,
+  type InspectedBitmapImage,
+  type PreparedModelImage,
+} from '../../kernel/image-processor.js'

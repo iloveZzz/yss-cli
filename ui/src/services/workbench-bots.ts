@@ -5,6 +5,8 @@ export { botAvatarColors, botAvatarShapes, chooseBotAvatar, isBotAvatar, type Bo
 import { apiRequest } from './workbench'
 import { getDshRuntime, getPiModels, getPiRuntime } from './workbench-agent'
 import { executableAgentHosts, type AgentHost, type ExecutableAgentHost, type ConversationPage, type JobRecord, type PiModel } from './workbench-platform'
+import type { UserImageAttachment } from './workbench-media'
+export type { UserImageAttachment }
 
 import type { BotProfile, RoleSkillStatus } from '../../../workbench-node/src/protocol/contracts/bot-profiles'
 export { botProfiles, type BotProfile } from '../../../workbench-node/src/protocol/contracts/bot-profiles'
@@ -20,6 +22,8 @@ export interface BotRuntimeStatus {
   version?: string | null
   versionCompatible?: boolean
   credentialsReady?: boolean | null
+  supportsUserImages?: boolean
+  userImagesBlockedReason?: string | null
   sandboxReady?: boolean
   sandboxMessage?: string | null
 }
@@ -70,6 +74,7 @@ export interface BotDraft {
   version: number; text: string; assistantId: string | null; needsRecipient: boolean
   reference?: BotReference | null; expectedDelivery?: string[]
   composerReferences?: BotComposerReference[]
+  images?: UserImageAttachment[]
 }
 export interface BotDeliveryItem { label: string; state: 'delivered' | 'partial' | 'incomplete' | 'notRun' | 'unverified'; detail: string }
 export interface ConversationSummary {
@@ -109,6 +114,9 @@ export interface BotBranchTurn {
   prompt: string
   reply: string
   status?: string
+  images?: UserImageAttachment[]
+  imageCount?: number
+  sourceConversationId?: string
 }
 export interface BotContextUsageSnapshot {
   used: number | null
@@ -278,7 +286,8 @@ export interface BotRound extends JobRecord {
     prompt: string; draftVersion: number; grantId: string | null; runtime: BotRuntime; checkout: BotCheckout | null; edit: boolean; homeWorkspace?: boolean
     accessMode?: BotPermission; writeApproval?: BotWriteApproval; guiApproval?: BotGuiApproval
     effectiveSettings?: BotEffectiveSettings; reference?: BotReference; expectedDelivery?: string[]
-    composerReferences?: (BotComposerReference & { source?: string })[] }
+    composerReferences?: (BotComposerReference & { source?: string })[]
+    images?: UserImageAttachment[] }
 }
 export interface BotCatalog {
   capabilities?: { deleteArchivedConversation?: boolean; deleteArchivedChannel?: boolean }
@@ -359,6 +368,7 @@ export interface BotTraceStep {
   operation?: string | null
   target?: string | null
   detail?: string | null
+  toolCallId?: string | null
   waitType?: 'question' | 'structuredInput' | 'writeApproval' | 'guiForeground' | 'guiUpload' | null
   waitResolution?: 'pending' | 'answered' | 'approved' | 'denied' | 'invalidated' | 'stopped' | 'closed' | null
   charCount?: number | null
@@ -476,6 +486,7 @@ export interface BotHomeWorkspace {
 export interface BotSend {
   requestId: string; prompt: string; assistantId: string; version: number; draftVersion: number; grantId: string | null
   composerReferences?: BotComposerReference[]
+  images?: UserImageAttachment[]
   homeId?: string
 }
 type BotReceipt = { state: 'accepted'; job: BotRound } | { state: 'pending' | 'notAccepted' }

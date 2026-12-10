@@ -30,6 +30,7 @@ export interface ConversationGuiControlConfig {
   allowProjectPrototypePreview: boolean
   allowedNativeApps: GuiNativeAppAllowEntry[]
   visionMode: GuiVisionMode
+  autoEchoScreenshots?: boolean
   recordTrace: boolean
   recordVideo: boolean
   browserProfileMode?: GuiBrowserProfileMode
@@ -127,11 +128,23 @@ export interface GuiRunningApp {
   windowCount?: number
 }
 
+export interface GuiEvidenceMediaRef {
+  mediaId: string
+  file: string
+  kind: 'before' | 'after' | 'click' | 'capture' | 'download'
+  mimeType: string
+  visionSent: boolean
+  capturedAt?: string
+  at?: number
+}
+
 export interface GuiEvidenceItem {
   at?: number
+  capturedAt?: string
   id: string
   jobId: string
   stepId?: string
+  toolCallId?: string
   toolName: string
   actionSummary: string
   outcome: 'confirmed' | 'partial' | 'unverifiable' | 'suspected_noop' | 'refused'
@@ -143,7 +156,8 @@ export interface GuiEvidenceItem {
   afterImageFile?: string
   clickImageFile?: string
   videoFile?: string
-  downloads?: Array<{ fileName: string; bytes: number; origin?: string }>
+  mediaRefs?: GuiEvidenceMediaRef[]
+  downloads?: Array<{ fileName: string; bytes: number; origin?: string; mediaId?: string }>
   recordedPartial?: boolean
   videoInactiveReason?: string
   mediaHiddenForReadonly?: boolean
@@ -192,6 +206,7 @@ export function defaultConversationGuiControl(): ConversationGuiControlConfig {
     allowProjectPrototypePreview: false,
     allowedNativeApps: [],
     visionMode: 'on_demand',
+    autoEchoScreenshots: true,
     recordTrace: false,
     recordVideo: false,
   }

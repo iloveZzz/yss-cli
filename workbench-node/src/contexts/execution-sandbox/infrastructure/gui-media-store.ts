@@ -328,9 +328,94 @@ export class GuiMediaStore {
     if (lower.endsWith('.png')) contentType = 'image/png'
     else if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) contentType = 'image/jpeg'
     else if (lower.endsWith('.webp')) contentType = 'image/webp'
+    else if (lower.endsWith('.gif')) contentType = 'image/gif'
     else if (lower.endsWith('.mp4')) contentType = 'video/mp4'
     else if (lower.endsWith('.json')) contentType = 'application/json; charset=utf-8'
     return { buffer: readFileSync(target), contentType }
+  }
+
+  /**
+   * Resolves a per-round logical media reference (`yss-media://<mediaId>`) strictly within `jobId`.
+   * Returns relative path and source kind ('frame' | 'download') or null if not registered in this round.
+   */
+  resolveLogicalMedia(
+    jobId: string,
+    mediaId: string,
+  ): { relativeFile: string, kind: 'frame' | 'download', fileName: string } | null {
+    const cleanId = mediaId.trim()
+    if (!/^[a-zA-Z0-9_-]{4,96}$/.test(cleanId)) return null
+    const items = this.listEvidenceItems(jobId)
+    for (const item of items) {
+      if (Array.isArray(item.mediaRefs)) {
+        for (const ref of item.mediaRefs) {
+          if (ref.mediaId === cleanId && typeof ref.file === 'string' && ref.file) {
+            return {
+              relativeFile: ref.file,
+              kind: ref.kind === 'download' ? 'download' : 'frame',
+              fileName: ref.file.split('/').pop() || `${cleanId}.png`,
+            }
+          }
+        }
+      }
+      if (Array.isArray(item.downloads)) {
+        for (const dl of item.downloads) {
+          if (dl.mediaId === cleanId && typeof dl.fileName === 'string' && dl.fileName) {
+            return {
+              relativeFile: `downloads/${dl.fileName}`,
+              kind: 'download',
+              fileName: dl.fileName,
+            }
+          }
+        }
+      }
+    }
+    return null
+  }
+
+  /**
+   * Scans `<roundDir>` after `stop_recording` or crash cleanup to backfill `afterImageFile`,
+   * `clickImageFile`, `videoFile`, and independent frame timestamps into evidence-index.
+   */
+  scanRecordingArtifacts(jobId: string): {
+    afterFrames: Array<{ file: string, capturedAt: string }>
+    clickFrames: Array<{ file: string, capturedAt: string }>
+    videoFile?: string
+  } {
+    const roundDir = resolve(this.roundDirPath(jobId))
+    if (!existsSync(roundDir)) return { afterFrames: [], clickFrames: [] }
+    const afterFrames: Array<{ file: string, capturedAt: string }> = []
+    const clickFrames: Array<{ file: string, capturedAt: string }> = []
+    let videoFile: string | undefined
+    const walk = (cur: string) => {
+      try {
+        for (const entry of readdirSync(cur).sort()) {
+          const full = join(cur, entry)
+          const st = lstatSync(full)
+          if (st.isSymbolicLink()) continue
+          if (st.isDirectory()) {
+            if (entry === 'downloads' || entry === 'meta') continue
+            walk(full)
+          } else if (st.isFile()) {
+            const rel = relative(roundDir, full).replace(/\\/g, '/')
+            const lower = entry.toLowerCase()
+            const capturedAt = st.mtime.toISOString()
+            if (lower.endsWith('.mp4') && !videoFile) {
+              videoFile = rel
+            } else if (/\.(png|jpg|jpeg|webp)$/.test(lower)) {
+              if (lower.includes('click')) {
+                clickFrames.push({ file: rel, capturedAt })
+              } else if (lower.includes('after')) {
+                afterFrames.push({ file: rel, capturedAt })
+              }
+            }
+          }
+        }
+      } catch {
+        // ignore unreadable entries
+      }
+    }
+    walk(roundDir)
+    return { afterFrames, clickFrames, ...(videoFile ? { videoFile } : {}) }
   }
 
   deleteRound(jobId: string): boolean {

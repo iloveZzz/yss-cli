@@ -125,6 +125,17 @@ export interface PageResult<T> {
 export interface PiModel {
   provider: string
   id: string
+  input?: Array<'text' | 'image'>
+  vision?: 'supported' | 'text_only' | 'unknown'
+  contextWindow?: number | null
+  inputLimits?: {
+    maxRequestBytes?: number
+    images?: {
+      maxPerMessage?: number
+      maxBytesPerImage?: number
+      maxPixels?: number
+    }
+  }
 }
 export type PiThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export const piThinkingLabels: Record<PiThinkingLevel, string> = {
@@ -160,6 +171,8 @@ export interface PiRuntimeStatus {
   thinkingLevel?: PiThinkingLevel | null
   contextWindow?: number | null
   credentialsReady: boolean | null
+  supportsUserImages?: boolean
+  userImagesBlockedReason?: string | null
   issue: string | null
   message: string | null
 }
@@ -172,6 +185,7 @@ export interface DshRuntimeStatus {
   thinkingLevel?: PiThinkingLevel | null
   thinkingLevels?: PiThinkingLevel[] | null
   issue?: string | null
+  supportsUserImages?: boolean
   message?: string | null
   executable?: string | null
   version?: string | null

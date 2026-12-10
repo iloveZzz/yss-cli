@@ -1516,13 +1516,16 @@ export class LocalBotsAdmin {
           const bot = (row.bot && typeof row.bot === 'object' && !Array.isArray(row.bot) ? row.bot : {}) as Record<string, unknown>
           const rawPrompt = String(bot.prompt ?? '').trim().slice(0, 4000)
           const rawReply = this.extractRoundReplyText(String(row.id))
+          const rawImages = Array.isArray(bot.images) ? bot.images : []
           return {
             roundId: String(row.id),
+            sourceConversationId: id,
             createdAt: String(row.createdAt ?? new Date().toISOString()),
             assistantName: String(bot.assistantName ?? fallbackAssistantName),
             prompt: rawPrompt,
             reply: rawReply,
             status: String(row.status ?? 'completed'),
+            ...(rawImages.length > 0 ? { images: rawImages, imageCount: rawImages.length } : {}),
           }
         })
         const allInherited = [...priorBranchHistory, ...extractedTurns]

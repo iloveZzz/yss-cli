@@ -47,6 +47,7 @@ const DSH_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
 
 export class DshExecutionAdapter implements AgentExecutionPort {
   readonly hostId = 'dsh' as const
+  readonly supportsUserImages = false
   readonly displayName = 'DSH'
   readonly unavailableMessage = 'DeepSeek Harness 隔离运行时不可用。'
   readonly configChangedMessage = 'DSH 运行时配置已变化，请重新预览本轮请求。'
@@ -87,6 +88,7 @@ export class DshExecutionAdapter implements AgentExecutionPort {
       status: {
         ...probed.status,
         host: this.hostId,
+        supportsUserImages: false,
         lifecycleState: available ? 'idle' : 'error',
         errorCategory: classified?.category ?? null,
         legacyReadOnly: false,
@@ -159,6 +161,9 @@ export class DshExecutionAdapter implements AgentExecutionPort {
   }
 
   async runTurn(request: AgentTurnRequest): Promise<AgentTurnResult> {
+    if (request.images && request.images.length > 0) {
+      throw new Error('当前 DSH 运行宿主暂不支持用户图片输入，请切换至支持视觉的 Pi 助手或移除图片后发送。')
+    }
     const result = await this.runPromptFn({
       dataDir: request.dataDir,
       runId: request.runId,

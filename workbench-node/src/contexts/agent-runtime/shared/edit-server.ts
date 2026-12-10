@@ -132,6 +132,7 @@ export interface EditServerOptions {
       name: string,
       args: Record<string, unknown>,
       signal?: AbortSignal,
+      toolCallId?: string,
     ) => Promise<{
       content: Array<{ type: 'text' | 'image'; text?: string; data?: string; mimeType?: string }>
       isError?: boolean
@@ -356,7 +357,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     return results
   }
 
-  const handleToolCall = async (name: string, args: Record<string, unknown>, questionSignal?: AbortSignal) => {
+  const handleToolCall = async (name: string, args: Record<string, unknown>, questionSignal?: AbortSignal, toolCallId?: string) => {
     if (!armed || closed || questionSignal?.aborted) return mcpToolResult('工具通道当前未启用或已撤回。', true, 'tool_unavailable')
 
     if (name === 'ask_bot_question') {
@@ -641,7 +642,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       if (!options.cuaTools) {
         return mcpToolResult('当前会话未启用桌面与浏览器控制工具（档位为 G0 或链路已锁定关闭）。', true, 'gui_disabled')
       }
-      const res = await options.cuaTools.invoke(name, args, questionSignal)
+      const res = await options.cuaTools.invoke(name, args, questionSignal, toolCallId)
       return mcpMultimodalToolResult(res.content, res.isError === true, res.errorCode)
     }
 
@@ -836,14 +837,17 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     name: string,
     args: Record<string, unknown>,
     questionSignal?: AbortSignal,
+    toolCallId?: string,
   ) {
-    const result = await handleToolCall(name, args, questionSignal)
+    const result = await handleToolCall(name, args, questionSignal, toolCallId)
     toolInvocationSeq += 1
 
     const content = Array.isArray(result.content) ? result.content : []
     for (const block of content) {
       if (block && block.type === 'text' && typeof block.text === 'string') {
         cumulativeToolChars += block.text.length
+      } else if (block && block.type === 'image' && typeof block.data === 'string') {
+        cumulativeToolChars += Math.max(2_400, Math.min(12_000, Math.round(block.data.length / 40)))
       }
     }
 
@@ -1242,7 +1246,9 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
           params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
             ? (params.arguments as Record<string, unknown>)
             : {}
-        const result = await handleToolCallWithWatermark(toolName, toolArgs, questionConnection?.signal)
+        const rawToolCallId = req.headers['x-yss-tool-call-id']
+        const toolCallId = typeof rawToolCallId === 'string' && rawToolCallId.trim() ? rawToolCallId.trim().slice(0, 128) : undefined
+        const result = await handleToolCallWithWatermark(toolName, toolArgs, questionConnection?.signal, toolCallId)
         if (!res.destroyed) respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result })
       } catch (error) {
         if (!res.destroyed) {

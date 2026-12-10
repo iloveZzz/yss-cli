@@ -182,6 +182,7 @@ export function buildBotRoundTrace(
       questionId: string | null
       source?: TraceStep['source']
       operation?: string | null
+      toolCallId?: string | null
       target?: string | null
       detail?: string | null
       masked?: boolean
@@ -261,6 +262,7 @@ export function buildBotRoundTrace(
         questionId: activity.questionId,
         source: activity.source ?? null,
         operation: activity.operation ?? null,
+        toolCallId: activity.toolCallId ?? null,
         target: activity.target ?? null,
         detail: activity.detail ?? null,
         waitType: activity.waitType ?? null,
@@ -439,6 +441,7 @@ export function buildBotRoundTrace(
               questionId: null,
               source: normalizeToolSource(p.source),
               operation,
+              toolCallId: String(p.id),
               target: cleanTarget?.text ?? null,
               masked: cleanTarget?.masked,
               truncated: cleanTarget?.truncated,
@@ -711,10 +714,24 @@ export function buildBotRoundTrace(
         }
         case 'botGuiEvidence': {
           const rawAction = typeof p.actionSummary === 'string' ? redactTraceText(p.actionSummary, 240).text : ''
+          const capturedAtMs = typeof p.capturedAt === 'string' ? epochMs(p.capturedAt) : null
+          const evAt = capturedAtMs !== null ? Math.max(0, capturedAtMs - origin) : at
+          const normalizedMediaRefs = Array.isArray(p.mediaRefs)
+            ? p.mediaRefs.map((raw) => {
+                const item = asObject(raw)
+                const refMs = typeof item.capturedAt === 'string' ? epochMs(item.capturedAt) : null
+                return {
+                  ...item,
+                  at: refMs !== null ? Math.max(0, refMs - origin) : evAt,
+                }
+              })
+            : undefined
           guiEvidence.push({
-            at,
+            at: evAt,
             id: typeof p.id === 'string' ? p.id : `ev-${evt.id}`,
             jobId: id,
+            ...(typeof p.toolCallId === 'string' && p.toolCallId ? { toolCallId: p.toolCallId } : {}),
+            ...(typeof p.capturedAt === 'string' && p.capturedAt ? { capturedAt: p.capturedAt } : {}),
             toolName: typeof p.toolName === 'string' ? p.toolName : '',
             actionSummary: rawAction,
             outcome: typeof p.outcome === 'string' ? p.outcome : 'confirmed',
@@ -731,6 +748,7 @@ export function buildBotRoundTrace(
                   afterImageFile: typeof p.afterImageFile === 'string' ? p.afterImageFile : undefined,
                   clickImageFile: typeof p.clickImageFile === 'string' ? p.clickImageFile : undefined,
                   videoFile: typeof p.videoFile === 'string' ? p.videoFile : undefined,
+                  mediaRefs: normalizedMediaRefs,
                   downloads: Array.isArray(p.downloads) ? p.downloads : undefined,
                 }
               : { mediaHiddenForReadonly: true }),

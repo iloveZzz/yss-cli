@@ -3,7 +3,7 @@ import { vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
-import { computed, defineAsyncComponent, nextTick, provide, reactive, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, provide, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { createReusableTemplate, useMediaQuery, useResizeObserver } from '@vueuse/core'
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui'
@@ -63,6 +63,16 @@ import BotChannelAvatar from './components/BotChannelAvatar.vue'
 import BotWorkspaceIcon from '@/components/BotWorkspaceIcon.vue'
 import BotRoundCard from './components/BotRoundCard.vue'
 import BotBranchHistory from './components/BotBranchHistory.vue'
+import {
+  BOT_MAX_USER_IMAGES_PER_TURN,
+  BOT_MAX_USER_IMAGE_BYTES,
+  deleteBotDraftImage,
+  uploadBotDraftImage,
+  userMediaAssetUrl,
+  type UserImageAttachment,
+} from '@/services/workbench-media'
+import AuthenticatedMediaImage from '@/components/AuthenticatedMediaImage.vue'
+import BotComposerImageTray, { type ComposerPendingImage } from './components/BotComposerImageTray.vue'
 import BotComposerInput from './components/BotComposerInput.vue'
 import BotQueuedNotesBar from './components/BotQueuedNotesBar.vue'
 import PiInstallWizardDialog from '@/views/Settings/components/PiInstallWizardDialog.vue'
@@ -667,6 +677,271 @@ const runtimeModelLabel = computed(() => {
   if (runtimeHost.value === 'pi') return effectiveModel.value?.id ?? '未选择模型'
   return effectiveModel.value?.id ?? availability.value?.model?.id ?? '默认模型'
 })
+
+// --- Multimodal Draft Images (Paste / Drag / Picker 3-in-1 + Pre-Dispatch Vision Guard) ---
+const imageFileInput = useTemplateRef<HTMLInputElement>('imageFileInput')
+const pendingImagesByConv = reactive<Record<string, ComposerPendingImage[]>>({})
+const localPreviewUrls = reactive<Record<string, string>>({})
+const imageUploadNotice = shallowRef('')
+const dragDepth = shallowRef(0)
+const isDraggingImages = computed(() => dragDepth.value > 0)
+
+const ALLOWED_UPLOAD_MIME_SET = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif'])
+const ALLOWED_UPLOAD_EXT_RE = /\.(?:png|jpe?g|webp|gif)$/i
+
+const currentReadyImages = computed<UserImageAttachment[]>(() => editor.value?.images ?? [])
+const currentPendingImages = computed<ComposerPendingImage[]>(() =>
+  selected.value ? (pendingImagesByConv[selected.value] ?? []) : [],
+)
+const hasPendingUploads = computed(() =>
+  currentPendingImages.value.some(item => item.status === 'uploading'),
+)
+const hasFailedUploads = computed(() =>
+  currentPendingImages.value.some(item => item.status === 'error'),
+)
+const totalDraftImageCount = computed(() =>
+  currentReadyImages.value.length + currentPendingImages.value.length,
+)
+
+const effectiveModelVision = computed<'supported' | 'text_only' | 'unknown'>(() => {
+  const model = availability.value?.model ?? effectiveModel.value
+  if (!model) return 'unknown'
+  if (model.vision === 'supported' || model.vision === 'text_only' || model.vision === 'unknown') {
+    return model.vision
+  }
+  if (Array.isArray(model.input)) {
+    return model.input.includes('image') ? 'supported' : 'text_only'
+  }
+  return 'unknown'
+})
+
+const hostSupportsUserImages = computed(() => {
+  if (runtimeHost.value === 'dsh' || runtimeHost.value === 'grok') return false
+  if (availability.value?.supportsUserImages === false) return false
+  return true
+})
+
+const imageDispatchBlock = computed<null | {
+  kind: 'host_unsupported' | 'model_text_only'
+  message: string
+}>(() => {
+  if (totalDraftImageCount.value === 0) return null
+  if (!hostSupportsUserImages.value) {
+    return {
+      kind: 'host_unsupported',
+      message: availability.value?.userImagesBlockedReason
+        || `当前宿主（${runtimeLabel.value}）暂不支持用户图片输入，已保留草稿与图片。`,
+    }
+  }
+  if (availability.value?.available && !needsPiModel.value && effectiveModelVision.value === 'text_only') {
+    return {
+      kind: 'model_text_only',
+      message: `当前模型（${runtimeModelLabel.value}）不支持图片输入，已保留草稿与图片。`,
+    }
+  }
+  return null
+})
+
+const visionCapabilityBadge = computed<{ label: string; tone: 'supported' | 'text_only' | 'unknown' } | null>(() => {
+  if (!availability.value?.available || needsPiModel.value || !hostSupportsUserImages.value) return null
+  if (effectiveModelVision.value === 'supported') return { label: '支持视觉', tone: 'supported' }
+  if (effectiveModelVision.value === 'text_only') return { label: '仅文本', tone: 'text_only' }
+  return { label: '视觉未标注', tone: 'unknown' }
+})
+
+const canSwitchVisionModelInCurrentConv = computed(() =>
+  !channelOwner.value && (!view.value?.rounds.length || (conv.value?.runtime?.host === 'pi' && !conv.value.runtime.model)),
+)
+
+function ensurePendingList(convId: string): ComposerPendingImage[] {
+  if (!pendingImagesByConv[convId]) pendingImagesByConv[convId] = []
+  return pendingImagesByConv[convId]!
+}
+
+function revokePreviewUrl(url?: string) {
+  if (url && url.startsWith('blob:')) {
+    try { URL.revokeObjectURL(url) } catch { /* ignore */ }
+  }
+}
+
+function triggerImagePicker() {
+  if (!canChange.value || dshReadOnlyView.value || isInvalidatedSession.value || Boolean(optimisticRound.value)) return
+  imageFileInput.value?.click()
+}
+
+function onImageFilePicked(event: Event) {
+  const input = event.target as HTMLInputElement | null
+  const files = input?.files ? Array.from(input.files) : []
+  if (input) input.value = ''
+  if (files.length) void handleAddImageFiles(files)
+}
+
+function isSupportedImageFile(file: File): boolean {
+  const mime = (file.type || '').toLowerCase()
+  if (mime === 'image/svg+xml' || /\.svg$/i.test(file.name)) return false
+  if (ALLOWED_UPLOAD_MIME_SET.has(mime)) return true
+  return !mime && ALLOWED_UPLOAD_EXT_RE.test(file.name)
+}
+
+async function uploadPendingEntry(convId: string, entry: ComposerPendingImage) {
+  entry.status = 'uploading'
+  entry.error = undefined
+  try {
+    const attachment = await uploadBotDraftImage(convId, entry.file)
+    const list = pendingImagesByConv[convId]
+    if (list) {
+      const idx = list.findIndex(item => item.localId === entry.localId)
+      if (idx === -1) {
+        // User already removed while uploading; delete orphan immediately.
+        void deleteBotDraftImage(convId, attachment.mediaId).catch(() => {})
+        revokePreviewUrl(entry.previewUrl)
+        return
+      }
+      list.splice(idx, 1)
+    }
+    localPreviewUrls[attachment.mediaId] = entry.previewUrl
+    state.appendDraftImage(convId, attachment, BOT_MAX_USER_IMAGES_PER_TURN)
+  } catch (cause) {
+    entry.status = 'error'
+    entry.error = errorMessage(cause)
+  }
+}
+
+async function handleAddImageFiles(files: File[]) {
+  const convId = selected.value
+  if (!convId || !conv.value || conv.value.archived || dshReadOnlyView.value || isInvalidatedSession.value || !canChange.value) {
+    return
+  }
+  imageUploadNotice.value = ''
+  const pendingList = ensurePendingList(convId)
+  const existingCount = (editor.value?.images?.length ?? 0) + pendingList.length
+  let remainingSlots = BOT_MAX_USER_IMAGES_PER_TURN - existingCount
+  const rejectedMessages: string[] = []
+
+  for (const file of files) {
+    if (!isSupportedImageFile(file)) {
+      const isSvg = file.type === 'image/svg+xml' || /\.svg$/i.test(file.name)
+      rejectedMessages.push(
+        isSvg
+          ? `已忽略 ${file.name}：不支持上传 SVG，可放入工作区后通过相对路径引用。`
+          : `已忽略 ${file.name || '不支持的文件'}：仅支持 PNG、JPEG、WebP、GIF 图片。`,
+      )
+      continue
+    }
+    if (file.size <= 0) {
+      rejectedMessages.push(`已忽略 ${file.name || '空图片'}：文件内容为空。`)
+      continue
+    }
+    if (file.size > BOT_MAX_USER_IMAGE_BYTES) {
+      rejectedMessages.push(`已忽略 ${file.name}：单张图片超过 10 MiB 上限。`)
+      continue
+    }
+    if (remainingSlots <= 0) {
+      rejectedMessages.push(`单轮最多附带 ${BOT_MAX_USER_IMAGES_PER_TURN} 张图片，超出部分已忽略。`)
+      break
+    }
+    remainingSlots -= 1
+    const localId = crypto.randomUUID()
+    const previewUrl = URL.createObjectURL(file)
+    const entry: ComposerPendingImage = reactive({
+      localId,
+      file,
+      fileName: file.name || `image-${Date.now()}.png`,
+      mime: file.type || 'image/png',
+      bytes: file.size,
+      previewUrl,
+      status: 'uploading',
+    })
+    pendingList.push(entry)
+    void uploadPendingEntry(convId, entry)
+  }
+
+  if (rejectedMessages.length) {
+    imageUploadNotice.value = rejectedMessages[0]!
+  }
+}
+
+function handleRemoveReadyImage(mediaId: string) {
+  const convId = selected.value
+  if (!convId || !editor.value) return
+  const next = (editor.value.images ?? []).filter(item => item.mediaId !== mediaId)
+  state.changeTaskDetails({ images: next })
+  revokePreviewUrl(localPreviewUrls[mediaId])
+  delete localPreviewUrls[mediaId]
+  void deleteBotDraftImage(convId, mediaId).catch(() => {})
+}
+
+function handleRemovePendingImage(localId: string) {
+  const convId = selected.value
+  if (!convId) return
+  const list = pendingImagesByConv[convId]
+  if (!list) return
+  const idx = list.findIndex(item => item.localId === localId)
+  if (idx >= 0) {
+    const [removed] = list.splice(idx, 1)
+    if (removed) revokePreviewUrl(removed.previewUrl)
+  }
+}
+
+function handleRetryPendingImage(localId: string) {
+  const convId = selected.value
+  if (!convId) return
+  const entry = pendingImagesByConv[convId]?.find(item => item.localId === localId)
+  if (entry && entry.status === 'error') {
+    void uploadPendingEntry(convId, entry)
+  }
+}
+
+function clearAllDraftImages() {
+  const convId = selected.value
+  if (!convId) return
+  const ready = [...(editor.value?.images ?? [])]
+  const pending = [...(pendingImagesByConv[convId] ?? [])]
+  if (pendingImagesByConv[convId]) pendingImagesByConv[convId] = []
+  for (const item of pending) revokePreviewUrl(item.previewUrl)
+  for (const img of ready) {
+    revokePreviewUrl(localPreviewUrls[img.mediaId])
+    delete localPreviewUrls[img.mediaId]
+    void deleteBotDraftImage(convId, img.mediaId).catch(() => {})
+  }
+  if (editor.value && ready.length) {
+    state.changeTaskDetails({ images: [] })
+  }
+  imageUploadNotice.value = ''
+}
+
+function onComposerDragEnter(event: DragEvent) {
+  if (!event.dataTransfer?.types?.includes('Files')) return
+  if (!canChange.value || dshReadOnlyView.value || isInvalidatedSession.value) return
+  event.preventDefault()
+  dragDepth.value += 1
+}
+
+function onComposerDragOver(event: DragEvent) {
+  if (!event.dataTransfer?.types?.includes('Files')) return
+  if (!canChange.value || dshReadOnlyView.value || isInvalidatedSession.value) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+}
+
+function onComposerDragLeave(event: DragEvent) {
+  if (!event.dataTransfer?.types?.includes('Files')) return
+  dragDepth.value = Math.max(0, dragDepth.value - 1)
+}
+
+function onComposerDrop(event: DragEvent) {
+  dragDepth.value = 0
+  if (!event.dataTransfer?.files?.length) return
+  event.preventDefault()
+  void handleAddImageFiles(Array.from(event.dataTransfer.files))
+}
+
+onBeforeUnmount(() => {
+  for (const url of Object.values(localPreviewUrls)) revokePreviewUrl(url)
+  for (const list of Object.values(pendingImagesByConv)) {
+    for (const item of list) revokePreviewUrl(item.previewUrl)
+  }
+})
 const settingsOwner = computed(() => {
   const owner = selectedOwner.value.channel ?? selectedOwner.value.assistant
   return owner && !owner.archived ? owner : undefined
@@ -1160,7 +1435,10 @@ const referenceDetails = computed(() => {
   const sourceLabel = reference.kind === 'user' ? '你的消息'
     : old.bot.assistantName + (reference.kind === 'message' ? ' 的消息' : ' 的原轮记录')
   const rawPreview = (old.bot.prompt || '').replace(/\s+/g, ' ').trim()
-  const preview = rawPreview.length > 96 ? rawPreview.slice(0, 96) + '…' : rawPreview
+  const imgCount = old.bot.images?.length ?? 0
+  const preview = rawPreview
+    ? (rawPreview.length > 96 ? rawPreview.slice(0, 96) + '…' : rawPreview)
+    : (imgCount > 0 ? `[原轮附带 ${imgCount} 张图片]` : '')
   return {
     kindLabel,
     sourceLabel,
@@ -1224,8 +1502,10 @@ async function prepareContinuationDraft(job: BotRound, prompt: string, expectedD
 }
 async function prepareFollowup(job: BotRound, remaining: string[], retry: boolean) {
   const mode = activeContinuationPermission()
+  const promptText = job.bot.prompt?.trim()
+    || (job.bot.images?.length ? `[原轮附带 ${job.bot.images.length} 张图片]` : '')
   const next = retry
-    ? (mode === 'readOnly' ? '再次核对原任务：' : '重新继续处理原任务：') + job.bot.prompt
+    ? (mode === 'readOnly' ? '再次核对原任务：' : '重新继续处理原任务：') + promptText
     : (mode === 'readOnly' ? '继续核对原轮的未完成事项。' : '继续完成原轮的未完成事项。')
       + (remaining.length ? '\n' + remaining.map(value => '- ' + value).join('\n') : '')
   await prepareContinuationDraft(job, next, remaining)
@@ -1410,9 +1690,20 @@ function send() {
   const raw = editor.value?.text.trim() ?? ''
   // FR-06.1: Intercept `/learn` explicitly WITHOUT mutating draft, WITHOUT consuming edit grant, WITHOUT sending chat round!
   if (raw === '/learn' && !editor.value?.composerReferences?.length && conv.value && !conv.value.archived && !dshReadOnlyView.value) {
+    if (totalDraftImageCount.value > 0) {
+      imageUploadNotice.value = '/learn 仅用于只读经验蒸馏，不支持附带图片；请先移除图片后再执行，或直接发送图文任务。'
+      return
+    }
     void handleLearnDistill()
     return
   }
+  if (hasPendingUploads.value || hasFailedUploads.value) {
+    imageUploadNotice.value = hasPendingUploads.value
+      ? '图片仍在上传中，请等待上传完成后再发送。'
+      : '存在上传失败的图片，请重试或移除后再发送。'
+    return
+  }
+  if (imageDispatchBlock.value) return
   if (!availability.value?.available || !canChange.value || isInvalidatedSession.value || needsProject.value || needsPiModel.value) return
   void state.send(Boolean(homeWorkspace.value?.homeCount))
   followLatest = true
@@ -1699,6 +1990,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <div v-else :key="conv.id" ref="messageList" class="bot-messages">
               <BotBranchHistory
                 v-if="conv.branchSource && conv.branchHistory?.length"
+                :conversation-id="conv.id"
                 :source="conv.branchSource"
                 :turns="conv.branchHistory"
                 @open-source="(conversationId, roundId) => openSource(conversationId, roundId)"
@@ -1764,6 +2056,16 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <article v-if="optimisticRound" class="bot-round bot-round-optimistic" aria-live="polite">
                 <div class="bot-user">
                   <div class="min-w-0">
+                    <div v-if="optimisticRound.images?.length" class="bot-user-images bot-user-images-optimistic" aria-label="已附带图片">
+                      <AuthenticatedMediaImage
+                        v-for="img in optimisticRound.images"
+                        :key="img.mediaId"
+                        :url="userMediaAssetUrl(conv.id, img.mediaId)"
+                        :alt="img.name"
+                        :download-name="img.name"
+                        compact
+                      />
+                    </div>
                     <p v-if="optimisticRound.prompt">{{ optimisticRound.prompt }}</p>
                     <div v-if="optimisticRound.references.length" class="flex flex-wrap gap-1.5 px-3 py-1 text-xs" aria-label="本轮引用">
                       <span v-for="ref in optimisticRound.references" :key="ref.kind + ':' + ref.id"
@@ -1887,7 +2189,49 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :project-unavailable="needsProject"
             @changed="state.open(conv.id)"
           />
-          <InputGroup class="bot-input" :data-has-reference="Boolean(editor?.reference && !optimisticRound) || undefined" :data-pulse="composerPulse || undefined">
+          <div v-if="imageUploadNotice" class="bot-notice" role="status">
+            <span>{{ imageUploadNotice }}</span>
+            <Button size="sm" variant="ghost" type="button" @click="imageUploadNotice = ''">忽略</Button>
+          </div>
+          <div v-if="imageDispatchBlock && !isInvalidatedSession && !dshReadOnlyView" class="bot-notice bot-vision-block" role="alert">
+            <span>{{ imageDispatchBlock.message }}</span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Button
+                v-if="canSwitchVisionModelInCurrentConv"
+                size="sm"
+                variant="outline"
+                type="button"
+                @click="showScope($event, true)"
+              >
+                {{ imageDispatchBlock.kind === 'host_unsupported' ? '切换运行设置' : '切换视觉模型' }}
+              </Button>
+              <template v-else-if="channelOwner">
+                <Button size="sm" variant="outline" type="button" @click="mentionOpen = true">改 @ 视觉成员</Button>
+                <Button size="sm" variant="ghost" type="button" @click="toggleSettingsPane(true)">查看成员配置</Button>
+              </template>
+              <template v-else>
+                <Button size="sm" variant="outline" type="button" :disabled="operation || Boolean(active)" @click="openFreshConversationForOwner">新建视觉话题</Button>
+                <Button v-if="view.rounds.length > 0" size="sm" variant="ghost" type="button" :disabled="handoffBusy || Boolean(active)" @click="handleGenerateHandoff">生成交接摘要</Button>
+              </template>
+              <Button size="sm" variant="ghost" type="button" @click="clearAllDraftImages">移除全部图片</Button>
+            </div>
+          </div>
+          <p v-else-if="totalDraftImageCount > 0 && availability?.available && !needsPiModel && hostSupportsUserImages && effectiveModelVision === 'unknown'" class="muted mb-1 text-xs" role="status">
+            当前模型未标注视觉能力；发送后若底层模型拒收图片，将自动保留文本与图片草稿。
+          </p>
+          <InputGroup
+            class="bot-input"
+            :data-has-reference="Boolean(editor?.reference && !optimisticRound) || undefined"
+            :data-dragging-files="isDraggingImages || undefined"
+            :data-pulse="composerPulse || undefined"
+            @dragenter="onComposerDragEnter"
+            @dragover="onComposerDragOver"
+            @dragleave="onComposerDragLeave"
+            @drop="onComposerDrop"
+          >
+            <div v-if="isDraggingImages" class="bot-drop-overlay" aria-hidden="true">
+              <span>松开鼠标添加图片（最多 {{ BOT_MAX_USER_IMAGES_PER_TURN }} 张，支持 PNG / JPEG / WebP / GIF）</span>
+            </div>
             <Transition name="bot-ref-slide">
               <div v-if="editor?.reference && referenceDetails && !optimisticRound" class="bot-reference" role="region" aria-label="当前引用">
                 <button type="button" class="bot-reference-main" title="点击定位到引用的原轮记录" @click="openReference(editor.reference)">
@@ -1920,15 +2264,48 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 </button>
               </div>
             </Transition>
+            <BotComposerImageTray
+              v-if="!optimisticRound && (currentReadyImages.length || currentPendingImages.length)"
+              :conversation-id="conv.id"
+              :ready-images="currentReadyImages"
+              :pending-images="currentPendingImages"
+              :local-previews="localPreviewUrls"
+              :disabled="isInvalidatedSession || !canChange || dshReadOnlyView"
+              @remove-ready="handleRemoveReadyImage"
+              @remove-pending="handleRemovePendingImage"
+              @retry-pending="handleRetryPendingImage"
+            />
             <BotComposerInput :key="conv.id" :text="optimisticRound ? '' : (editor?.text ?? '')" :references="optimisticRound ? [] : (editor?.composerReferences ?? [])"
               :assistants="composerAssistants" :skills="effectiveConfiguration?.composerSkills ?? []" :channel="!!channelOwner"
               :skills-loading="!!recipient && !effectiveConfiguration && !configurationError" :skills-error="configurationError"
               :disabled="isInvalidatedSession || Boolean(optimisticRound)"
-              :placeholder="isInvalidatedSession ? '当前话题已触发类别 B 封闭，请点击上方「新建干净话题」继续…' : (optimisticRound ? '正在发送，请稍候…' : '向助手发送任务…')"
+              :placeholder="isInvalidatedSession ? '当前话题已触发类别 B 封闭，请点击上方「新建干净话题」继续…' : (optimisticRound ? '正在发送，请稍候…' : '向助手发送任务，可粘贴或拖入图片…')"
               @text="state.changeDraft($event)" @references="(text, composerReferences) => state.changeTaskDetails({ text, composerReferences })"
-              @recipient="(text, id) => selectAssistant(id, text)" @skills-open="configurationRevision++" @send="send" />
+              @recipient="(text, id) => selectAssistant(id, text)" @skills-open="configurationRevision++"
+              @paste-files="handleAddImageFiles" @send="send" />
+            <input
+              ref="imageFileInput"
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              multiple
+              hidden
+              @change="onImageFilePicked"
+            />
             <InputGroupAddon align="block-end" class="bot-composer-tools">
               <div class="bot-composer-options">
+                <Button
+                  v-if="!dshReadOnlyView"
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                  class="bot-tool-btn bot-image-add-btn"
+                  aria-label="添加图片"
+                  :title="`添加图片（最多 ${BOT_MAX_USER_IMAGES_PER_TURN} 张，支持粘贴与拖拽）`"
+                  :disabled="isInvalidatedSession || !canChange || Boolean(optimisticRound) || totalDraftImageCount >= BOT_MAX_USER_IMAGES_PER_TURN"
+                  @click="triggerImagePicker"
+                >
+                  <Plus :size="15" aria-hidden="true" />
+                </Button>
                 <Button id="bot-run-settings-trigger" size="sm" type="button" variant="ghost" class="bot-tool-btn" aria-label="运行设置" aria-haspopup="dialog" title="运行设置" @click="showScope">
                   <Settings2 :size="14" aria-hidden="true" />
                 </Button>
@@ -1971,9 +2348,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <Button v-else-if="optimisticRound" size="icon" type="button" class="bot-send-btn" aria-label="正在发送" disabled>
                   <Loader2 :size="15" class="animate-spin" aria-hidden="true" />
                 </Button>
-                <Button v-else size="icon" type="button" class="bot-send-btn" :aria-label="needsPiModel ? '请先选择 Pi 模型' : '发送任务'"
-                  :title="needsPiModel ? 'Pi 不默认选择模型，请点击下方选择模型后再发送' : '发送任务'"
-                  :disabled="isInvalidatedSession || needsProject || needsPiModel || !hasTask || editor?.reviewDraft || !recipient || !availability?.available || !canChange" @click="send"><ArrowUp :size="16" /></Button>
+                <Button v-else size="icon" type="button" class="bot-send-btn" :aria-label="needsPiModel ? '请先选择 Pi 模型' : (imageDispatchBlock ? '当前不可发送图片' : '发送任务')"
+                  :title="needsPiModel ? 'Pi 不默认选择模型，请点击下方选择模型后再发送' : (imageDispatchBlock?.message || '发送任务')"
+                  :disabled="isInvalidatedSession || needsProject || needsPiModel || hasPendingUploads || hasFailedUploads || Boolean(imageDispatchBlock) || !hasTask || editor?.reviewDraft || !recipient || !availability?.available || !canChange" @click="send"><ArrowUp :size="16" /></Button>
               </div>
             </InputGroupAddon>
           </InputGroup>
@@ -1997,6 +2374,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 >
                   {{ needsPiModel ? '未选择模型 · 点击选择' : runtimeModelLabel }}
                 </button>
+                <span v-if="visionCapabilityBadge" class="bot-vision-pill" :data-tone="visionCapabilityBadge.tone">
+                  {{ visionCapabilityBadge.label }}
+                </span>
                 <template v-if="conv.guiControl && conv.guiControl.level !== 'G0'">
                   <span class="bot-runtime-sep" aria-hidden="true">·</span>
                   <span>{{ guiControlLevelShortLabels[conv.guiControl.level] }}</span>

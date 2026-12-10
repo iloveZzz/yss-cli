@@ -44,6 +44,8 @@ const props = defineProps<{
   row?: Readonly<JobActivity>
   streaming?: boolean
   jobId?: string
+  conversationId?: string
+  readOnlyDsh?: boolean
   projectNames?: Record<string, string>
   citationStreaming?: boolean
   assistantLabel?: string
@@ -244,6 +246,8 @@ function onSourceEscape(event: KeyboardEvent) {
               :assistant-ui="allowAssistantUi" :append-assistant-ui="appendAssistantUi"
               :assistant-ui-owner="jobId && rowId !== undefined ? jobId + ':' + rowId : undefined"
               :allow-canvas="allowCanvas"
+              :conversation-id="conversationId"
+              :read-only-dsh="readOnlyDsh"
               :round-id="jobId"
               :assistant-name="assistantLabel"
               :round-canvases="roundCanvases"

@@ -47,6 +47,7 @@ const PI_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
 export class PiExecutionAdapter implements AgentExecutionPort {
   readonly hostId = 'pi' as const
   readonly supportsHomeWorkspace = true
+  readonly supportsUserImages = true
   readonly requiresExplicitModel = true
   readonly displayName = 'Pi'
   readonly unavailableMessage = 'Pi 运行时不可用。'
@@ -81,10 +82,32 @@ export class PiExecutionAdapter implements AgentExecutionPort {
           message: probed.status.message,
           credentialsReady: probed.status.credentialsReady,
         })
+    const matchedModel = probed.status.model
+      ? probed.models.find(
+          (m) => m.provider === probed.status.model?.provider && m.id === probed.status.model?.id,
+        )
+      : undefined
+    const imagesBlocked = probed.status.imagesBlocked === true
     return {
       status: {
         ...probed.status,
+        model: probed.status.model
+          ? {
+              ...probed.status.model,
+              ...(matchedModel?.input ? { input: matchedModel.input } : {}),
+              ...(matchedModel?.vision ? { vision: matchedModel.vision } : {}),
+              ...(matchedModel?.contextWindow !== undefined ? { contextWindow: matchedModel.contextWindow } : {}),
+              ...(matchedModel?.inputLimits ? { inputLimits: matchedModel.inputLimits } : {}),
+            }
+          : probed.status.model,
         host: this.hostId,
+        supportsUserImages: !imagesBlocked,
+        ...(imagesBlocked
+          ? {
+              userImagesBlockedReason:
+                '本机 Pi 配置（settings.json）已启用 images.blockImages: true，禁止向模型发送图片；请先关闭该选项后再发图。',
+            }
+          : {}),
         lifecycleState: available ? 'idle' : 'error',
         errorCategory: classified?.category ?? null,
         legacyReadOnly: false,
@@ -168,6 +191,7 @@ export class PiExecutionAdapter implements AgentExecutionPort {
       sessionsDir: request.sessionsDir,
       sessionFile: request.sessionFile ?? request.sessionRef ?? null,
       prompt: request.prompt,
+      images: request.images,
       model: request.model ? { provider: request.model.provider, id: request.model.id } : request.model,
       thinkingLevel: request.thinkingLevel,
       readOnly: request.readOnly,

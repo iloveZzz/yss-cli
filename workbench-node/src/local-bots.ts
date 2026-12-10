@@ -1,13 +1,24 @@
 import { z } from 'zod'
 const BOT_SETUP_PROPOSAL_KIND = 'botSetupProposal'
 const BOT_SETUP_RECEIPT_KIND = 'botSetupReceipt'
-import { BOT_STRUCTURED_INPUT_KIND, BotCanvasSnapshotRepository } from './contexts/bot-cognition/index.js'
+import {
+  BOT_STRUCTURED_INPUT_KIND,
+  BotCanvasSnapshotRepository,
+  ChatMediaStore,
+  computeBotFolderScope,
+  parseBotAssistantOptions,
+  type BotFolderScope,
+} from './contexts/bot-cognition/index.js'
 import { BOT_SESSION_KIND, type StoredConversationSession } from './bot-context-sync.js'
 import { BOT_HANDOFF_DRAFT_KIND, type StoredHandoffDraft } from './bot-handoff.js'
 import { historicalJob, recordedJob } from './kernel/storage/history.js'
 import { localActivities, readJob } from './kernel/storage/local-activities.js'
 import { identifier, opaqueId, WorkbenchError } from './protocol.js'
 import { composerReferences } from './protocol/contracts/bot-composer.js'
+import {
+  userImageAttachmentsSchema,
+  type UserImageAttachmentDto,
+} from './protocol/contracts/bot-media.js'
 import type { ModelRow, WorkbenchStore } from './store.js'
 import type { Workbench } from './contexts/spec-governance/index.js'
 
@@ -24,16 +35,33 @@ const draft = z.object({
   action: z.literal('saveDraft'), id: opaqueId, version: z.int().nonnegative(), text: z.string().max(32_768),
   assistantId: identifier.nullish(), selectRecipient: z.boolean().optional(), reference: reference.nullish(),
   composerReferences: composerReferences.optional(),
+  images: userImageAttachmentsSchema.optional(),
   expectedDelivery: z.array(z.string().trim().min(1).max(200)).max(30).default([]),
 }).strict()
+
+function imageIdsFingerprint(raw: unknown): string {
+  if (!Array.isArray(raw) || raw.length === 0) return ''
+  return raw
+    .map(item => (item && typeof item === 'object' && typeof (item as Record<string, unknown>).mediaId === 'string'
+      ? String((item as Record<string, unknown>).mediaId)
+      : ''))
+    .filter(Boolean)
+    .join(',')
+}
 
 const versionConflict = () => new WorkbenchError('CONCURRENT_CHANGE', 'Bot 记录已变化，请重新读取。', 409)
 
 export class LocalBots {
+  private chatMedia?: ChatMediaStore
+
   constructor(
     private readonly workbench: Workbench,
     private readonly isPendingRequest?: (conversationId: string, requestId: string) => boolean,
   ) {}
+
+  setChatMedia(store: ChatMediaStore): void {
+    this.chatMedia = store
+  }
 
   private get store(): WorkbenchStore { return this.workbench.store }
 
@@ -86,12 +114,34 @@ export class LocalBots {
       .map(recordedJob).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) ||
         String(a.id).localeCompare(String(b.id)))
     const original = object(saved.draft)
+    const originalImageSig = imageIdsFingerprint(original.images)
     const consumed = rounds.some(row => {
       const bot = object(row.bot)
-      return bot.submissionSource !== 'cli' && bot.draftVersion === original.version && bot.prompt === String(original.text ?? '').trim()
+      return bot.submissionSource !== 'cli'
+        && bot.draftVersion === original.version
+        && bot.prompt === String(original.text ?? '').trim()
+        && imageIdsFingerprint(bot.images) === originalImageSig
     })
-    const draft = consumed ? { ...original, text: '', assistantId: null, needsRecipient: false,
-      reference: null, expectedDelivery: [], composerReferences: [] } : original
+    const rawDraftObj = consumed ? { ...original, text: '', assistantId: null, needsRecipient: false,
+      reference: null, expectedDelivery: [], composerReferences: [], images: [] } : original
+    const existingConvIds = new Set(
+      this.store.extensionRows('botConversation').map(c => String(c.id)),
+    )
+    const annotateImgs = (raw: unknown): UserImageAttachmentDto[] => {
+      const parsed = userImageAttachmentsSchema.safeParse(raw)
+      if (!parsed.success || parsed.data.length === 0) return []
+      return this.chatMedia ? this.chatMedia.annotateAttachments(parsed.data, existingConvIds) : parsed.data
+    }
+    const draft: ModelRow = {
+      ...rawDraftObj,
+      images: annotateImgs(rawDraftObj.images),
+    }
+    for (const round of rounds) {
+      const bot = object(round.bot)
+      if (Array.isArray(bot.images) && bot.images.length > 0) {
+        bot.images = annotateImgs(bot.images)
+      }
+    }
     const rawGrant = saved.grant && typeof saved.grant === 'object' && !Array.isArray(saved.grant)
       ? (saved.grant as ModelRow)
       : null
@@ -180,7 +230,14 @@ export class LocalBots {
         branchSource = { ...branchSource, sourceDeleted: false }
       }
     }
-    const branchHistory = Array.isArray(saved.branchHistory) ? saved.branchHistory : []
+    const rawBranchHistory = Array.isArray(saved.branchHistory) ? saved.branchHistory : []
+    const branchHistory = rawBranchHistory.map(item => {
+      const turn = object(item)
+      if (Array.isArray(turn.images) && turn.images.length > 0) {
+        return { ...turn, images: annotateImgs(turn.images) }
+      }
+      return turn
+    })
 
     const isArchived = saved.archived === true || owner?.archived === true
     const isPinned = !isArchived && saved.pinned === true
@@ -298,14 +355,153 @@ export class LocalBots {
     }
     const version = z.int().min(0).max(Number.MAX_SAFE_INTEGER - 1).parse(current.version)
     if (version !== fields.version) throw versionConflict()
+    const nextImages = fields.images !== undefined
+      ? (this.chatMedia
+          ? this.chatMedia.validateDraftAttachments(fields.id, fields.images.map(i => i.mediaId))
+          : fields.images)
+      : (Array.isArray(current.images) ? current.images : [])
     const nextDraft = { version: version + 1, text: fields.text, assistantId: fields.assistantId ?? null,
       needsRecipient: current.needsRecipient === true && !selected, reference: fields.reference ?? null,
       expectedDelivery: [...new Set(fields.expectedDelivery)],
-      composerReferences: fields.composerReferences ?? current.composerReferences ?? [] }
+      composerReferences: fields.composerReferences ?? current.composerReferences ?? [],
+      images: nextImages }
     const source = this.store.extensionById('botConversation', fields.id)!
     this.store.saveExtension('botConversation', fields.id, { ...source, draft: nextDraft,
       ...(selected ? { grant: null } : {}) })
     return this.conversation(fields.id)
+  }
+
+  /** Collects all mediaIds actively attached to non-archived, non-invalidated conversation drafts. */
+  activeDraftMediaIds(): Set<string> {
+    const active = new Set<string>()
+    const catalog = this.records()
+    const archivedOwners = new Set(
+      [...catalog.assistants, ...catalog.channels].filter(o => o.archived === true).map(o => String(o.id)),
+    )
+    for (const conv of this.store.extensionRows('botConversation')) {
+      const convId = String(conv.id)
+      if (conv.archived === true || archivedOwners.has(String(conv.ownerId))) continue
+      const sess = this.store.extensionById(BOT_SESSION_KIND, convId) as StoredConversationSession | null
+      if (sess?.invalidatedNeedsFresh === true) continue
+      const d = object(conv.draft)
+      if (Array.isArray(d.images)) {
+        for (const item of d.images) {
+          const mid = item && typeof item === 'object' ? (item as Record<string, unknown>).mediaId : null
+          if (typeof mid === 'string' && mid) active.add(mid)
+        }
+      }
+    }
+    return active
+  }
+
+  archivedConversationIds(): Set<string> {
+    const archived = new Set<string>()
+    const catalog = this.records()
+    const archivedOwners = new Set(
+      [...catalog.assistants, ...catalog.channels].filter(o => o.archived === true).map(o => String(o.id)),
+    )
+    for (const conv of this.store.extensionRows('botConversation')) {
+      if (conv.archived === true || archivedOwners.has(String(conv.ownerId))) {
+        archived.add(String(conv.id))
+      }
+    }
+    return archived
+  }
+
+  /** Returns allowed branch lineage source conversation IDs that still exist (for read-only media access). */
+  branchLineageSourceIds(conversationId: string): string[] {
+    const saved = this.store.extensionById('botConversation', opaqueId.parse(conversationId))
+    if (!saved) return []
+    const ids = new Set<string>()
+    const branchSource = saved.branchSource && typeof saved.branchSource === 'object' && !Array.isArray(saved.branchSource)
+      ? (saved.branchSource as ModelRow)
+      : null
+    if (typeof branchSource?.conversationId === 'string' && this.store.hasExtension('botConversation', branchSource.conversationId)) {
+      ids.add(branchSource.conversationId)
+    }
+    if (Array.isArray(saved.branchHistory)) {
+      for (const item of saved.branchHistory) {
+        const src = item && typeof item === 'object' ? (item as Record<string, unknown>).sourceConversationId : null
+        if (typeof src === 'string' && this.store.hasExtension('botConversation', src)) {
+          ids.add(src)
+        }
+      }
+    }
+    return [...ids]
+  }
+
+  /** Resolves upload ownership metadata & verifies the conversation can accept draft image uploads. */
+  assertDraftUploadEligible(conversationId: string): {
+    conversationId: string
+    ownerId: string
+    channelId?: string
+    assistantId?: string
+  } {
+    const id = opaqueId.parse(conversationId)
+    const saved = this.store.extensionById('botConversation', id)
+    if (!saved) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
+    const catalog = this.records()
+    const channel = catalog.channels.find(c => c.id === saved.ownerId)
+    const assistant = catalog.assistants.find(a => a.id === saved.ownerId)
+    const owner = channel ?? assistant
+    if (saved.archived === true || owner?.archived === true) {
+      throw new WorkbenchError('CONFLICT', '归档会话仅供查看，禁止上传图片。', 409)
+    }
+    const sess = this.store.extensionById(BOT_SESSION_KIND, id) as StoredConversationSession | null
+    if (sess?.invalidatedNeedsFresh === true) {
+      throw new WorkbenchError('FORBIDDEN', '当前会话已触发敏感失效，请新建干净会话后再上传图片。', 403)
+    }
+    return {
+      conversationId: id,
+      ownerId: String(saved.ownerId),
+      ...(channel ? { channelId: String(channel.id) } : {}),
+      ...(assistant ? { assistantId: String(assistant.id) } : {}),
+    }
+  }
+
+  /** Resolves bound project checkout root & effective folderScope for controlled workspace image reading. */
+  workspaceImageScope(conversationId: string): {
+    projectId: string | null
+    projectRoot: string | null
+    folderScope: BotFolderScope | null
+    forbiddenByPermission: boolean
+    isChannel: boolean
+    conversation: ModelRow
+  } {
+    const id = opaqueId.parse(conversationId)
+    const saved = this.store.extensionById('botConversation', id)
+    if (!saved) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
+    const catalog = this.records()
+    const channel = catalog.channels.find(c => c.id === saved.ownerId)
+    const assistantId = channel
+      ? String(object(saved.draft).assistantId ?? object(channel.settings).defaultAssistantId ?? '')
+      : String(saved.ownerId)
+    const opts = assistantId
+      ? parseBotAssistantOptions(this.store.extensionById('botAssistantOptions', assistantId))
+      : null
+    const forbiddenByPermission = saved.forbidProjectFiles === true || saved.permission === 'noAccess'
+    const storedCheckout = object(saved.checkout)
+    const projectId = typeof storedCheckout.projectId === 'string' && storedCheckout.projectId ? storedCheckout.projectId : null
+    if (!projectId) {
+      return { projectId: null, projectRoot: null, folderScope: null, forbiddenByPermission, isChannel: Boolean(channel), conversation: saved }
+    }
+    try {
+      const project = this.workbench.project(projectId)
+      if (!project || project.active !== true) {
+        return { projectId, projectRoot: null, folderScope: null, forbiddenByPermission, isChannel: Boolean(channel), conversation: saved }
+      }
+      const root = typeof project.rootPath === 'string'
+        ? project.rootPath
+        : typeof project.root === 'string'
+          ? project.root
+          : typeof project.path === 'string'
+            ? project.path
+            : null
+      const folderScope = root && opts ? computeBotFolderScope(opts, projectId, root) : null
+      return { projectId, projectRoot: root, folderScope, forbiddenByPermission, isChannel: Boolean(channel), conversation: saved }
+    } catch {
+      return { projectId, projectRoot: null, folderScope: null, forbiddenByPermission, isChannel: Boolean(channel), conversation: saved }
+    }
   }
 
   attention() {

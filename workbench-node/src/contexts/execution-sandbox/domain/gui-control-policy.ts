@@ -445,6 +445,7 @@ export function deriveDefaultConversationGuiControlConfig(
     allowProjectPrototypePreview: assistantConfig.allowProjectPrototypePreview,
     allowedNativeApps: assistantConfig.allowedNativeApps.map(entry => ({ ...entry })),
     visionMode: 'on_demand',
+    autoEchoScreenshots: true,
     recordTrace: false,
     recordVideo: false,
     browserProfileMode: assistantConfig.browserProfileMode,
@@ -540,6 +541,7 @@ export function sanitizeConversationGuiControlConfig(
   }
 
   const visionMode: GuiVisionMode = input?.visionMode === 'disabled' ? 'disabled' : 'on_demand'
+  const autoEchoScreenshots = input?.autoEchoScreenshots === false ? false : true
   const recordTrace = level === 'G0' ? false : Boolean(input?.recordTrace)
   const recordVideo = recordTrace ? Boolean(input?.recordVideo) : false
   const browserProfileMode = input?.browserProfileMode ?? ceiling.browserProfileMode
@@ -556,6 +558,7 @@ export function sanitizeConversationGuiControlConfig(
       allowProjectPrototypePreview,
       allowedNativeApps,
       visionMode,
+      autoEchoScreenshots,
       recordTrace,
       recordVideo,
       browserProfileMode,
@@ -629,6 +632,7 @@ export function resolveEffectiveGuiControlPolicy(params: {
         visionMode: 'disabled',
         effectiveVisionMode,
         visionDowngradeReason: 'user_disabled',
+        autoEchoScreenshots: false,
         recordTrace: false,
         recordVideo: false,
         browserProfileMode: 'isolated_new',
@@ -666,6 +670,7 @@ export function resolveEffectiveGuiControlPolicy(params: {
             : !params.modelSupportsVision
               ? 'text_only_model'
               : undefined,
+        autoEchoScreenshots: false,
         recordTrace: false,
         recordVideo: false,
         browserProfileMode: 'isolated_new',
@@ -768,6 +773,7 @@ export function resolveEffectiveGuiControlPolicy(params: {
       visionMode,
       effectiveVisionMode,
       visionDowngradeReason,
+      autoEchoScreenshots: conversation.autoEchoScreenshots !== false,
       recordTrace,
       recordVideo,
       browserProfileMode,
@@ -801,6 +807,7 @@ export function computeBranchGuiControlConfig(
       .filter(a => assistantAppSet.has(normalizeAppId(a.appId)))
       .map(a => ({ ...a })),
     visionMode: source.visionMode === 'disabled' ? 'disabled' : 'on_demand',
+    autoEchoScreenshots: source.autoEchoScreenshots !== false,
     recordTrace: false,
     recordVideo: false,
     browserProfileMode: source.browserProfileMode ?? ceiling.browserProfileMode,
@@ -859,6 +866,7 @@ const G1_READONLY_TOOLS = new Set([
   'cua_get_window_state',
   'cua_verify_state',
   'cua_get_guide',
+  'cua_capture_screenshot',
 ])
 
 const G2_BROWSER_TOOLS = new Set([
@@ -1031,6 +1039,60 @@ export function evaluateGuiToolPolicy(
       redlineCode: 'G2_NATIVE_CHROME_OR_UNSUPPORTED_TOOL',
       reason: `硬红线拦截：G2 档位禁止调用原生交互/批处理/脚本工具 ${toolName}（隔离浏览器须仅使用类型化 browser_* 工具）。`,
     }
+  }
+
+  // Lightweight screenshot capture (G1 native allowlist, G2/G3 isolated browser or native allowlist)
+  if (toolName === 'cua_capture_screenshot') {
+    const requestedTarget = typeof rawArgs.target === 'string' ? rawArgs.target.trim().toLowerCase() : ''
+    const wantsNative = requestedTarget === 'window' || requestedTarget === 'native'
+      || Boolean(rawArgs.window_id || rawArgs.app || ctx.targetApp)
+    const wantsBrowser = requestedTarget === 'browser'
+      || ctx.targetIsIsolatedBrowser === true
+      || (!wantsNative && guiControlLevelRank(policy.level) >= guiControlLevelRank('G2'))
+    if (wantsBrowser) {
+      if (guiControlLevelRank(policy.level) < guiControlLevelRank('G2')) {
+        return {
+          decision: 'hard_deny',
+          redlineCode: 'LEVEL_INSUFFICIENT',
+          reason: `当前档位 ${policy.level} 不支持隔离浏览器截屏（需要 G2 及以上）。`,
+        }
+      }
+      const candidateUrl =
+        typeof rawArgs.url === 'string'
+          ? rawArgs.url
+          : typeof ctx.targetUrl === 'string'
+            ? ctx.targetUrl
+            : undefined
+      if (candidateUrl) {
+        const originCheck = checkUrlAgainstOriginPolicy(candidateUrl, policy.allowedOrigins, {
+          selfWorkbenchPort: ctx.selfWorkbenchPort,
+          ephemeralPreviewOrigin: policy.ephemeralPreviewOrigin,
+        })
+        if (originCheck.decision !== 'allow') return originCheck
+      }
+      return { decision: 'allow' }
+    }
+    if (ctx.targetApp) {
+      const appRedline = checkAppRedline(ctx.targetApp, ctx)
+      if (appRedline) return appRedline
+      if (!isNativeAppAllowlisted(ctx.targetApp, policy)) {
+        return {
+          decision: 'hard_deny',
+          redlineCode: 'OUT_OF_WHITELIST_APP',
+          reason:
+            policy.allowedNativeApps.length === 0
+              ? '硬红线拦截：当前会话原生应用白名单为空（零桌面窗口暴露），禁止截取原生窗口。'
+              : `硬红线拦截：目标原生应用（${ctx.targetApp.appId || ctx.targetApp.name || '未知'}）不在生效白名单内。`,
+        }
+      }
+    } else if (policy.allowedNativeApps.length === 0) {
+      return {
+        decision: 'hard_deny',
+        redlineCode: 'OUT_OF_WHITELIST_APP',
+        reason: '硬红线拦截：当前会话原生应用白名单为空（零桌面窗口暴露），禁止截取原生窗口。',
+      }
+    }
+    return { decision: 'allow' }
   }
 
   // Read-only native window inspection (G1/G2/G3)

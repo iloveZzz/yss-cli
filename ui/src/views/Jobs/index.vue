@@ -562,6 +562,7 @@ const pageActionsInToolbar = useDshPageActions(() => [
           ref="conversationPanel"
           :key="jobId"
           :job-id="jobId"
+          :conversation-id="(job as { bot?: { conversationId?: string } } | undefined)?.bot?.conversationId"
           :page="conversation.page.value"
           :items="conversation.items.value"
           :terminal="finished"

@@ -4,7 +4,7 @@ import {
   citationToken, installAssistantCitationRules, needsAssistantCitationRules,
   type AssistantCitationRenderState,
 } from '../../SpecDetail/schemas/assistant-citation-markdown'
-import { isWebLink } from '../../SpecDetail/schemas/markdown'
+import { isRelativeLink, isWebLink } from '../../SpecDetail/schemas/markdown'
 import { renderAssistantMarkdownFallback } from './assistant-markdown-fallback'
 import { parseCanvasFenceInfo, withoutAssistantUi, withoutCanvasBlocks, type CanvasFenceInfo } from './assistant-ui-markdown'
 
@@ -61,6 +61,13 @@ function hasClosedFence(node: CodeBlockNode, lines: string[], streaming: boolean
   return !!opening && !!closing && opening[0] === closing[0] && closing.length >= opening.length
 }
 
+function isControlledAssistantImageUrl(url: string): boolean {
+  const trimmed = url.trim()
+  if (!trimmed) return false
+  if (trimmed.startsWith('yss-media://') || trimmed.startsWith('home-member://')) return true
+  return isRelativeLink(trimmed)
+}
+
 export function createAssistantMarkdown(id: string) {
   const parserOptions = {
     markdownItOptions: { html: false, linkify: false, typographer: false },
@@ -105,7 +112,7 @@ export function createAssistantMarkdown(id: string) {
       const parsed = parseMarkdownToStructure(text, md, {
         final: !streaming, streamParse: useCitationRules ? false : 'auto',
         includeSourceMap, reuseStableTopLevelNodes: streaming && !useCitationRules && !includeSourceMap,
-        validateLink: isWebLink,
+        validateLink: (url: string) => isWebLink(url) || isControlledAssistantImageUrl(url),
       })
       const visible = candidates.length ? shownCitations(parsed) : undefined
       if (visible) {

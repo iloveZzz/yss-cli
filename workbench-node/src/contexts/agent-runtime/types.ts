@@ -26,12 +26,28 @@ export interface NormalizedAgentError {
   readonly message: string
 }
 
+export interface AgentModelImageLimits {
+  readonly maxPerMessage?: number
+  readonly maxPerRequest?: number
+  readonly resize?: {
+    readonly maxDimension?: number
+    readonly maxBytes?: number
+  }
+}
+
 export interface AgentModelSpec {
   readonly provider: string
   readonly id: string
   readonly displayName?: string
   readonly reasoning?: boolean
   readonly custom?: boolean
+  readonly input?: readonly ('text' | 'image')[]
+  readonly vision?: 'supported' | 'text_only' | 'unknown'
+  readonly contextWindow?: number
+  readonly inputLimits?: {
+    readonly maxRequestBytes?: number
+    readonly images?: AgentModelImageLimits
+  }
 }
 
 export interface AgentCapabilityBadge {
@@ -44,6 +60,8 @@ export interface AgentCapabilityBadge {
 export interface AgentRuntimeStatus {
   readonly host: string
   readonly available: boolean
+  readonly supportsUserImages?: boolean
+  readonly userImagesBlockedReason?: string | null
   readonly lifecycleState: AgentLifecycleState
   readonly errorCategory: AgentErrorCategory | null
   readonly legacyReadOnly: boolean
@@ -179,6 +197,7 @@ export interface AgentTurnRequest {
   readonly sessionFile?: string | null
   readonly sessionRef?: string | null
   readonly prompt: string
+  readonly images?: ReadonlyArray<{ readonly type: 'image', readonly data: string, readonly mimeType: string }>
   readonly model?: { readonly provider: string, readonly id: string } | null
   readonly thinkingLevel?: string | null
   readonly readOnly?: boolean
@@ -217,6 +236,8 @@ export interface AgentTurnResult {
 export interface AgentExecutionPort {
   readonly hostId: AgentHostKind
   readonly supportsHomeWorkspace?: boolean
+  readonly supportsUserImages?: boolean
+  readonly userImagesBlockedReason?: string | null
   readonly requiresExplicitModel?: boolean
   readonly displayName: string
   readonly unavailableMessage: string

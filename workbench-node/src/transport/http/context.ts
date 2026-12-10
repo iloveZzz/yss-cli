@@ -8,6 +8,7 @@ import type { BotContextSyncService } from '../../bot-context-sync.js'
 import type {
   BotConversationalSetupService,
   BotOverviewReadModel,
+  ChatMediaStore,
 } from '../../contexts/bot-cognition/index.js'
 import type { DeliveryRepository } from '../../contexts/delivery-autonomy/index.js'
 import type { GuiControlService, OrphanGcService } from '../../contexts/execution-sandbox/index.js'
@@ -86,6 +87,7 @@ export interface ServerContext {
   readonly agentRuntimes: AgentRuntimeRegistry
   readonly piManager: PiRuntimeManager
   readonly guiControl: GuiControlService
+  readonly chatMedia: ChatMediaStore
   readonly workbench: Workbench
   readonly specReads: SpecReadModel
   readonly specClauses: SpecClausesService

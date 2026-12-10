@@ -613,6 +613,17 @@ function handleEscape(event: Event) {
                 </div>
                 <div class="flex items-start gap-2">
                   <Checkbox
+                    :id="fieldId + '-gui-auto-echo'"
+                    :model-value="guiControl.autoEchoScreenshots !== false"
+                    :disabled="guiLocked"
+                    @update:model-value="guiControl = { ...guiControl, autoEchoScreenshots: $event === true }"
+                  />
+                  <Label :for="fieldId + '-gui-auto-echo'" class="font-normal cursor-pointer leading-snug">
+                    关键节点自动截屏回显（导航、点击、提交与验收等节点自动在本机工具条展示缩略图；仅本机回显，不自动发送给模型）
+                  </Label>
+                </div>
+                <div class="flex items-start gap-2">
+                  <Checkbox
                     :id="fieldId + '-gui-record'"
                     :model-value="guiControl.recordTrace"
                     :disabled="guiLocked"
