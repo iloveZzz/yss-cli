@@ -81,6 +81,25 @@ const POLICY_DENIAL_CODES = new Set([
   'unsafe_path',
   'read_only',
   'project_read_only',
+  'gui_disabled',
+  'out_of_whitelist_app',
+  'out_of_whitelist_origin',
+  'non_http_or_file_url',
+  'redirect_or_cross_origin_blocked',
+  'sensitive_denylist',
+  'personal_browser_blocked',
+  'self_automation_blocked',
+  'secure_text_field_blocked',
+  'desktop_or_unrestricted_blocked',
+  'clipboard_blocked',
+  'quit_or_kill_blocked',
+  'g2_native_chrome_or_unsupported_tool',
+  'run_steps_foreground_blocked',
+  'run_script_fail_closed',
+  'launch_app_args_or_url_blocked',
+  'upload_protected_or_invalid_file',
+  'mid_turn_widening_blocked',
+  'level_insufficient',
 ])
 
 function resolveHostProfile(rawHost: unknown): { host: string | null, profile: HostCapabilityProfile } {
@@ -141,6 +160,7 @@ export function buildBotRoundTrace(
   let contextInjection: ModelRow | null = null
   let hostCompacted = false
   const readOnlyToolCalls: ModelRow[] = []
+  const guiEvidence: ModelRow[] = []
   let model: { provider: string, id: string } | null = null
   let runtimeHostRaw: string | null = typeof bot.host === 'string' && bot.host.trim() ? bot.host.trim() : null
   let runtimeVersion: string | null = null
@@ -172,13 +192,14 @@ export function buildBotRoundTrace(
       forceDenied?: boolean
     },
   ) => {
+    const normalizedCode = typeof activity.code === 'string' ? activity.code.trim().toLowerCase() : ''
     const isPolicyDenial = activity.forceDenied === true || (
       activity.eventStatus === 'failed'
       && activity.kind === 'tool'
       && typeof activity.operation === 'string'
-      && SCOPED_READONLY_TOOLS.has(activity.operation)
-      && typeof activity.code === 'string'
-      && POLICY_DENIAL_CODES.has(activity.code)
+      && (SCOPED_READONLY_TOOLS.has(activity.operation) || activity.operation.startsWith('cua_'))
+      && Boolean(normalizedCode)
+      && POLICY_DENIAL_CODES.has(normalizedCode)
     )
     const finished: TraceStep['outcome'] =
       isPolicyDenial
@@ -636,6 +657,86 @@ export function buildBotRoundTrace(
           }
           break
         }
+        case 'botGuiPolicyDenied': {
+          const toolName = typeof p.toolName === 'string' ? p.toolName : 'cua_tool'
+          const redlineCode = typeof p.redlineCode === 'string' ? p.redlineCode : 'policy_denied'
+          const reason = typeof p.reason === 'string' ? redactTraceText(p.reason, 240).text : '命中受控桌面控制安全红线，已被工作台硬拒绝。'
+          const stepId = typeof p.stepId === 'string' && p.stepId ? p.stepId : `gui-denied-${evt.id}`
+          updateStep(at, {
+            id: stepId,
+            kind: 'tool',
+            title: `${toolTitle(toolName)}（策略拒访）`,
+            eventStatus: 'failed',
+            code: redlineCode,
+            errorMessage: reason,
+            errorDetail: typeof p.argsSummary === 'string' ? `拦截红线：${redlineCode}\n参数摘要：${p.argsSummary}\n原因：${reason}` : `拦截红线：${redlineCode}\n原因：${reason}`,
+            questionId: null,
+            source: 'workbench',
+            operation: toolName,
+            forceDenied: true,
+          })
+          break
+        }
+        case 'botGuiApproval': {
+          const requestId = typeof p.requestId === 'string' && p.requestId ? p.requestId : `gui-wait-${evt.id}`
+          const kind = p.kind === 'cross_boundary_upload' ? 'guiUpload' : 'guiForeground'
+          const status = typeof p.status === 'string' ? p.status : 'waiting'
+          const title = typeof p.title === 'string' && p.title.trim()
+            ? p.title.trim()
+            : kind === 'guiUpload' ? '等待确认跨边界文件上传' : '等待单次切前台审批'
+          const detailRaw = typeof p.detail === 'string' && p.detail.trim() ? p.detail.trim() : null
+          const cleanDetail = detailRaw ? redactTraceText(detailRaw, TRACE_DETAIL_MAX_CHARS) : null
+          const eventStatus = status === 'waiting' ? 'running' : status === 'invalidated' ? 'stopped' : 'completed'
+          const waitResolution: TraceStep['waitResolution'] =
+            status === 'approved'
+              ? 'approved'
+              : status === 'denied'
+                ? 'denied'
+                : status === 'invalidated'
+                  ? 'invalidated'
+                  : 'pending'
+          updateStep(at, {
+            id: `wait-${requestId}`,
+            kind: 'wait',
+            title,
+            eventStatus,
+            questionId: requestId,
+            detail: restricted ? '[DSH 只读已脱敏收起本机绝对路径]' : (cleanDetail?.text ?? null),
+            masked: Boolean(cleanDetail?.masked || restricted),
+            truncated: cleanDetail?.truncated,
+            waitType: kind,
+            waitResolution,
+          })
+          break
+        }
+        case 'botGuiEvidence': {
+          const rawAction = typeof p.actionSummary === 'string' ? redactTraceText(p.actionSummary, 240).text : ''
+          guiEvidence.push({
+            at,
+            id: typeof p.id === 'string' ? p.id : `ev-${evt.id}`,
+            jobId: id,
+            toolName: typeof p.toolName === 'string' ? p.toolName : '',
+            actionSummary: rawAction,
+            outcome: typeof p.outcome === 'string' ? p.outcome : 'confirmed',
+            route: typeof p.route === 'string' ? p.route : undefined,
+            visionSent: typeof p.visionSent === 'boolean' ? p.visionSent : undefined,
+            visionReason: typeof p.visionReason === 'string' ? p.visionReason : undefined,
+            redlineCode: typeof p.redlineCode === 'string' ? p.redlineCode : undefined,
+            recordedPartial: p.recordedPartial === true,
+            videoInactiveReason: typeof p.videoInactiveReason === 'string' ? p.videoInactiveReason : undefined,
+            // FR-06.2 / RQ4: DSH readonly hides raw screenshots/click images/video links!
+            ...(!restricted
+              ? {
+                  beforeImageFile: typeof p.beforeImageFile === 'string' ? p.beforeImageFile : undefined,
+                  afterImageFile: typeof p.afterImageFile === 'string' ? p.afterImageFile : undefined,
+                  clickImageFile: typeof p.clickImageFile === 'string' ? p.clickImageFile : undefined,
+                  videoFile: typeof p.videoFile === 'string' ? p.videoFile : undefined,
+                  downloads: Array.isArray(p.downloads) ? p.downloads : undefined,
+                }
+              : { mediaHiddenForReadonly: true }),
+          })
+          break
+        }
         case 'acpContextUsage': {
           const used = asFiniteNumber(p.used) ?? null
           const rawSize = asFiniteNumber(p.size)
@@ -845,6 +946,7 @@ export function buildBotRoundTrace(
     contextInjection,
     hostCompacted,
     readOnlyToolCalls,
+    guiEvidence,
     homeCommands: [...homeCommands.values()].slice(-20).map(command => (
       terminal && command.status === 'running' && command.background !== true
         ? { ...command, status: 'unknown' }

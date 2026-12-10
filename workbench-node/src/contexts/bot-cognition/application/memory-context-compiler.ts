@@ -58,6 +58,8 @@ export interface MemoryContextCompileInput {
   readonly referenceText: string | null
   readonly expectedDelivery: readonly string[]
   readonly priorTurns: ReadonlyArray<{ readonly assistantName: string, readonly prompt: string, readonly reply: string }>
+  /** FR-02.3: Built-in governed GUI operation discipline injected ONLY for G1-G3 (empty/null for G0). */
+  readonly guiGuidance?: string | null
   readonly budget?: MemoryContextBudgetConfig
 }
 
@@ -177,6 +179,9 @@ export function compileMemoryContext(input: MemoryContextCompileInput): Compiled
           )
         : null
     if (indexBlock) coreSections.push(indexBlock)
+    if (input.guiGuidance?.trim()) {
+      coreSections.push(input.guiGuidance.trim())
+    }
   } else {
     if (input.checkout || input.homeWorkspace) {
       const toolHint = input.homeWorkspace

@@ -61,7 +61,7 @@ export interface TraceStep {
   operation?: string | null
   target?: string | null
   detail?: string | null
-  waitType?: 'question' | 'structuredInput' | 'writeApproval' | null
+  waitType?: 'question' | 'structuredInput' | 'writeApproval' | 'guiForeground' | 'guiUpload' | null
   waitResolution?: 'pending' | 'answered' | 'approved' | 'denied' | 'invalidated' | 'stopped' | 'closed' | null
   charCount?: number | null
 }
@@ -179,6 +179,58 @@ export function toolTitle(operation: unknown): string {
       return '语言服务查询'
     case 'mcp':
       return '调用 MCP 工具'
+    case 'cua_list_apps':
+      return '枚举运行应用'
+    case 'cua_list_windows':
+      return '枚举可见窗口'
+    case 'cua_get_window_state':
+      return '观测原生窗口'
+    case 'cua_verify_state':
+      return '断言原生控件'
+    case 'cua_launch_app':
+      return '启动白名单应用'
+    case 'cua_click':
+      return '点击原生控件'
+    case 'cua_type_text':
+      return '输入文本'
+    case 'cua_set_value':
+      return '语义设值'
+    case 'cua_press_key':
+      return '发送按键'
+    case 'cua_hotkey':
+      return '发送快捷键'
+    case 'cua_scroll':
+      return '滚动窗口'
+    case 'cua_drag':
+      return '拖拽元素'
+    case 'cua_invoke_menu':
+      return '调用应用菜单'
+    case 'cua_set_window_frame':
+      return '调整窗口区域'
+    case 'cua_run_steps':
+      return '原生批量操作'
+    case 'cua_run_script':
+      return '执行原生脚本'
+    case 'cua_browser_prepare':
+      return '准备隔离浏览器'
+    case 'cua_get_browser_state':
+      return '观测隔离页面'
+    case 'cua_browser_navigate':
+      return '隔离浏览器导航'
+    case 'cua_browser_click':
+      return '页面类型化点击'
+    case 'cua_browser_type':
+      return '页面类型化输入'
+    case 'cua_browser_pointer':
+      return '页面指针交互'
+    case 'cua_browser_dialog':
+      return '处理页面弹窗'
+    case 'cua_browser_set_input_files':
+      return '上传本地文件'
+    case 'cua_browser_download':
+      return '受控隔离下载'
+    case 'cua_get_guide':
+      return '查阅受控 GUI 指引'
     default:
       return op || '工具调用'
   }
@@ -232,6 +284,7 @@ export function composeBotPrompt(params: {
   referenceText: string | null
   expectedDelivery: string[]
   priorTurns: Array<{ assistantName: string, prompt: string, reply: string }>
+  guiGuidance?: string | null
 }): string {
   const mode = params.accessMode === 'requestEdit'
     ? '本轮访问权限为「先询问」。通过受控工具读取允许的文件，首个合法 write 或 edit 调用由工作台暂停并请求操作人确认。'

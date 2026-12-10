@@ -24,7 +24,7 @@ import { inside, isProtectedFileName, isRelativeWithinRoot, isRepoFactFile, miss
 import { sameSecret, sha256, WorkbenchError } from '../../../protocol.js'
 
 const MAX_EDIT_FILE_BYTES = 512 * 1024
-const MAX_MCP_BODY_BYTES = 4 * 1024 * 1024
+const MAX_MCP_BODY_BYTES = 16 * 1024 * 1024
 
 function realpathChecked(path: string): string {
   try {
@@ -100,6 +100,23 @@ export interface EditServerOptions {
   onReadSkill?: (input: { skillId: string, reference?: 'references/example.md' }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
   /** FR-08.2 / CM-Q10: Explicit authorization predicate for CONTEXT.md / docs/project-facts.md writes (default false). */
   allowRepoFactWrite?: (relPath: string) => boolean
+  /** Governed Cua GUI control tool proxy (FR-02.1): unified across Pi (including sandboxed) and DSH. */
+  cuaTools?: {
+    definitions: ReadonlyArray<{
+      name: string
+      description: string
+      inputSchema: Record<string, unknown>
+    }>
+    invoke: (
+      name: string,
+      args: Record<string, unknown>,
+      signal?: AbortSignal,
+    ) => Promise<{
+      content: Array<{ type: 'text' | 'image'; text?: string; data?: string; mimeType?: string }>
+      isError?: boolean
+      errorCode?: string
+    }>
+  }
 }
 
 export interface EditServerHandle {
@@ -111,6 +128,11 @@ export interface EditServerHandle {
   setupTools: boolean
   verifierTools: boolean
   homeWorkspaceTools?: boolean
+  cuaTools?: ReadonlyArray<{
+    name: string
+    description: string
+    inputSchema: Record<string, unknown>
+  }>
   invoke?: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<ReturnType<typeof mcpToolResult>>
   readonlyRetrievalTools: boolean
   descriptor: () => Record<string, unknown>
@@ -207,9 +229,25 @@ function readJsonBody(req: IncomingMessage, limitBytes: number): Promise<unknown
   })
 }
 
-function mcpToolResult(text: string, isError = false, errorCode?: string) {
+function mcpToolResult(text: string, isError = false, errorCode?: string): {
+  content: Array<{ type: 'text' | 'image'; text?: string; data?: string; mimeType?: string }>
+  isError?: boolean
+  structuredContent?: { errorCode: string }
+} {
   return {
     content: [{ type: 'text', text }],
+    ...(isError ? { isError: true } : {}),
+    ...(errorCode ? { structuredContent: { errorCode } } : {}),
+  }
+}
+
+function mcpMultimodalToolResult(
+  content: Array<{ type: 'text' | 'image'; text?: string; data?: string; mimeType?: string }>,
+  isError = false,
+  errorCode?: string,
+) {
+  return {
+    content: content.length > 0 ? content : [{ type: 'text' as const, text: '' }],
     ...(isError ? { isError: true } : {}),
     ...(errorCode ? { structuredContent: { errorCode } } : {}),
   }
@@ -499,6 +537,14 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       }
       const res = await options.onReadSkill(parsed.data)
       return mcpToolResult(res.text, res.isError === true, res.errorCode)
+    }
+
+    if (name.startsWith('cua_')) {
+      if (!options.cuaTools) {
+        return mcpToolResult('当前会话未启用桌面与浏览器控制工具（档位为 G0 或链路已锁定关闭）。', true, 'gui_disabled')
+      }
+      const res = await options.cuaTools.invoke(name, args, questionSignal)
+      return mcpMultimodalToolResult(res.content, res.isError === true, res.errorCode)
     }
 
     if (!allowFileTools) {
@@ -969,6 +1015,15 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
           },
         })
       }
+      if (options.cuaTools?.definitions.length) {
+        for (const def of options.cuaTools.definitions) {
+          tools.push({
+            name: def.name,
+            description: def.description,
+            inputSchema: def.inputSchema,
+          })
+        }
+      }
       respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result: { tools } })
       return
     }
@@ -976,6 +1031,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     if (rpc.method === 'tools/call') {
       const toolName = typeof params.name === 'string' ? params.name : ''
       const observeDisconnect = toolName === 'home_workspace' || toolName === 'ask_bot_question' || toolName === 'ask_structured_input'
+        || toolName.startsWith('cua_')
         || (options.beforeWrite && (toolName === 'edit' || toolName === 'write'))
       const questionConnection = observeDisconnect ? new AbortController() : undefined
       function disconnectQuestion() {
@@ -1029,6 +1085,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     setupTools: Boolean(options.onInspectBotSetup || options.onProposeBotSetup),
     verifierTools: Boolean(options.onRunVerifier),
     homeWorkspaceTools: Boolean(options.onHomeWorkspace),
+    cuaTools: options.cuaTools?.definitions,
     invoke: handleToolCall,
     readonlyRetrievalTools: Boolean(options.onSearchMemoryAndHistory || options.onReadProjectWiki || options.onReadSkill),
     descriptor: () => ({

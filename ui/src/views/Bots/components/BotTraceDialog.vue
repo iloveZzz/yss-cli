@@ -251,6 +251,11 @@ const readOnlyCallsAtCursor = computed(() => {
   if (isFullView.value) return calls
   return calls.filter(call => typeof call.at !== 'number' || call.at <= at.value)
 })
+const guiEvidenceAtCursor = computed(() => {
+  const items = props.trace?.guiEvidence ?? []
+  if (isFullView.value) return items
+  return items.filter(item => typeof item.at !== 'number' || item.at <= at.value)
+})
 
 // Host capabilities & KPI metrics (FR-02 / Q6)
 const hostLabel = computed(() => props.trace?.runtime?.hostLabel ?? '历史/未知宿主')
@@ -1323,6 +1328,7 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
               :token-breakdown="tokenBreakdown"
               :repeated-anomalies="repeatedAnomalies"
               :read-only-calls-at-cursor="readOnlyCallsAtCursor"
+              :gui-evidence-at-cursor="guiEvidenceAtCursor"
               :is-drawer="isNarrow"
               @update:active-tab="inspectorTab = $event"
               @select-step="selectStep($event, { manual: true, pulse: true, ensureVisible: true })"

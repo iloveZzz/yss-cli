@@ -10,7 +10,7 @@ import type {
   BotOverviewReadModel,
 } from '../../contexts/bot-cognition/index.js'
 import type { DeliveryRepository } from '../../contexts/delivery-autonomy/index.js'
-import type { OrphanGcService } from '../../contexts/execution-sandbox/index.js'
+import type { GuiControlService, OrphanGcService } from '../../contexts/execution-sandbox/index.js'
 import type { SpecGovernanceRepository } from '../../contexts/spec-governance/index.js'
 import type { TeamForgeRepository } from '../../contexts/team-forge/index.js'
 import type { JobLedgerPort } from '../../kernel/storage/job-ledger-repository.js'
@@ -85,6 +85,7 @@ export interface ServerContext {
   readonly repositories: WorkbenchRepositories
   readonly agentRuntimes: AgentRuntimeRegistry
   readonly piManager: PiRuntimeManager
+  readonly guiControl: GuiControlService
   readonly workbench: Workbench
   readonly specReads: SpecReadModel
   readonly specClauses: SpecClausesService

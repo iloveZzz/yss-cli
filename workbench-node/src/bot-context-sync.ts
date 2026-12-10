@@ -105,6 +105,8 @@ export function computeStaticBaselineDigest(params: {
   boundProjectId: string | null
   accessMode?: string
   homeWorkspace?: boolean
+  /** FR-02.3 / AC-15: Static GUI discipline digest (level, allowlist, effectiveVisionMode; excludes recording toggle). */
+  guiControlDigest?: string | null
 }): string {
   return sha256(JSON.stringify({
     profileInstruction: params.profileInstruction,
@@ -115,6 +117,7 @@ export function computeStaticBaselineDigest(params: {
     boundProjectId: params.boundProjectId,
     accessMode: params.accessMode ?? 'readOnly',
     homeWorkspace: Boolean(params.homeWorkspace),
+    guiControlDigest: params.guiControlDigest ?? 'G0',
     folderScope: params.folderScope
       ? { mode: params.folderScope.mode, dirs: Object.keys(params.folderScope.directories).sort() }
       : null,

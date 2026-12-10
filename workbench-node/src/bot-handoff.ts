@@ -10,6 +10,13 @@ import {
 } from './contexts/agent-runtime/index.js'
 import { historicalJob, recordedJob, terminalJobStatus } from './kernel/storage/history.js'
 import { opaqueId, WorkbenchError } from './protocol.js'
+import {
+  computeHandoffGuiControlConfig,
+} from './contexts/execution-sandbox/index.js'
+import {
+  conversationGuiControlConfigSchema,
+} from './protocol/contracts/gui-control.js'
+import { parseBotAssistantOptions } from './contexts/bot-cognition/index.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 
 export const BOT_HANDOFF_DRAFT_KIND = 'botHandoffDraft'
@@ -731,6 +738,12 @@ export class BotHandoffService {
     const now = new Date().toISOString()
     const newConvId = newId()
     const newTitle = body.title?.trim() || `${String(sourceConv.title ?? '会话')}（交接续办）`
+    const sourceGuiParsed = conversationGuiControlConfigSchema.safeParse(sourceConv.guiControl)
+    const targetOwnerOpts = parseBotAssistantOptions(this.store.extensionById('botAssistantOptions', String(sourceConv.ownerId)))
+    const inheritedGuiControl = computeHandoffGuiControlConfig(
+      sourceGuiParsed.success ? sourceGuiParsed.data : undefined,
+      targetOwnerOpts.guiControl,
+    )
     const newConv: ModelRow = {
       id: newConvId,
       ownerId: sourceConv.ownerId,
@@ -740,6 +753,7 @@ export class BotHandoffService {
       version: 0,
       runtime: sourceConv.runtime ?? null,
       checkout: sourceConv.checkout ?? null,
+      guiControl: inheritedGuiControl,
       draft: {
         version: 0,
         text: '',

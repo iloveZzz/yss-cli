@@ -11,7 +11,7 @@ const SECURITY_CSP = [
 ].join('; ')
 
 const OWNER_ONLY_PATH = /^\/(dsh-view\/(grant|take|close|notices|draft-links)|local-view\/(grant|take)|spec-review|dsh-proposal)$/
-const LOCAL_ADMIN_PATH = /^\/(backups|restore-preview|restore|storage\/maintain|jobs\/recovery-required|jobs\/[A-Za-z0-9_.:-]+\/resolve-recovery|runtime\/pi\/(check-updates|install|update|rollback|source|network|wizard|jobs\/[0-9a-f]{32}\/cancel|extensions\/(preset|install|uninstall|update|builtin|resolve-mcp-conflict|workbench-skip|web-access(?:\/safe-defaults)?)))$/
+const LOCAL_ADMIN_PATH = /^\/(backups|restore-preview|restore|storage\/(maintain|gui-media\/purge)|jobs\/recovery-required|jobs\/[A-Za-z0-9_.:-]+\/resolve-recovery|runtime\/cua\/(mode|restart|profiles\/[^/]+\/clear)|runtime\/pi\/(check-updates|install|update|rollback|source|network|wizard|jobs\/[0-9a-f]{32}\/cancel|extensions\/(preset|install|uninstall|update|builtin|resolve-mcp-conflict|workbench-skip|web-access(?:\/safe-defaults)?)))$/
 
 const DSH_READONLY_EXACT_PATHS = new Set([
   '/snapshot',
@@ -46,6 +46,8 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/runtime/pi/extensions/catalog',
   '/runtime/pi/extensions/preview-turn',
   '/runtime/pi/jobs',
+  '/runtime/cua',
+  '/storage/gui-media/stats',
 ])
 
 const DSH_READONLY_PATTERNS = [
@@ -59,6 +61,7 @@ const DSH_READONLY_PATTERNS = [
   /^\/bots\/cognitive-reviews\/[0-9a-f]{32}$/,
   /^\/bots\/[0-9a-f]{32}$/,
   /^\/bots\/[0-9a-f]{32}\/canvases$/,
+  /^\/bots\/[0-9a-f]{32}\/rounds\/[0-9a-f]{32}\/trace$/,
   /^\/bots\/setup\/proposals\/[0-9a-f]{32}$/,
   /^\/bots\/structured-inputs\/[0-9a-f]{32}$/,
   /^\/bots\/(assistants|channels)\/[A-Za-z0-9_.:-]+\/history(?:\/[0-9a-f]{32}\/preview)?$/,

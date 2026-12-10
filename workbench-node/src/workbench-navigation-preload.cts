@@ -27,4 +27,32 @@ contextBridge.exposeInMainWorld('yssDesktopNavigation', {
       listener(route)
     }
   },
+  requestMacPermission: (permission: 'accessibility' | 'screen_recording') =>
+    ipcRenderer.invoke('yss:desktop-request-mac-permission', permission) as Promise<{
+      ok: boolean
+      systemSettingsUrl?: string
+      accessibilityTrusted?: boolean
+      error?: string
+    }>,
+  controlEmbeddedCua: (action: 'ensure_started' | 'restart' | 'stop') =>
+    ipcRenderer.invoke('yss:desktop-cua-embedded-control', action) as Promise<{
+      ok: boolean
+      error?: string
+      state?: {
+        available: boolean
+        running: boolean
+        generation: number
+        socketPath?: string
+      }
+    }>,
+  openCuaPermissionGuide: (permission: 'accessibility' | 'screen_recording') =>
+    ipcRenderer.invoke('yss:desktop-open-cua-permission-guide', permission) as Promise<{
+      ok: boolean
+      error?: string
+    }>,
+  onCuaStatusChanged: (listener: () => void) => {
+    const handler = () => listener()
+    ipcRenderer.on('yss:desktop-cua-status-changed', handler)
+    return () => ipcRenderer.removeListener('yss:desktop-cua-status-changed', handler)
+  },
 })

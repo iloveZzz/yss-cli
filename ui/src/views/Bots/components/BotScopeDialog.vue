@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
-import { ChevronDown, FileText, FolderOpen, GitBranch, Info, Layers, Settings2, ShieldCheck, Terminal } from '@lucide/vue'
+import { ChevronDown, FileText, FolderOpen, GitBranch, Info, Layers, Monitor, Settings2, ShieldCheck, Terminal } from '@lucide/vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -16,6 +16,18 @@ import {
   type BotPermission, type BotRuntime, type BotHomeWorkspace, type Channel,
 } from '@/services/workbench-bots'
 import { agentHostLabels } from '@/services/workbench-platform'
+import {
+  defaultAssistantGuiControl,
+  defaultConversationGuiControl,
+  guiControlLevelDescriptions,
+  guiControlLevelLabels,
+  guiControlLevelRank,
+  guiControlLevels,
+  guiControlLevelShortLabels,
+  type BotGuiControlLevel,
+  type ConversationGuiControlConfig,
+} from '@/services/workbench-cua'
+import { dshWorkbenchView } from '@/services/workbench'
 import {
   previewPiTurnExtensions,
   type PiExtensionPolicy,
@@ -55,6 +67,7 @@ const scopeProject = defineModel<string>('scopeProject', { required: true })
 const scopeRuntime = defineModel<BotRuntime | undefined>('scopeRuntime', { required: true })
 const permission = defineModel<BotPermission | null>('permission', { required: true })
 const sandboxMode = defineModel<PiSandboxMode>('sandboxMode', { default: 'off' })
+const guiControl = defineModel<ConversationGuiControlConfig>('guiControl', { default: () => defaultConversationGuiControl() })
 type AssistantSetting = 'projectBinding' | 'permission'
 const emit = defineEmits<{ saveScope: []; recheck: []; returnFocus: [event: Event]; assistantSettingChanged: [section: AssistantSetting] }>()
 const fieldId = useId()
@@ -99,6 +112,58 @@ const sandboxTriggeredByAssistant = computed(() =>
 const sandboxUnavailableBlock = computed(() =>
   isPiHost.value && effectiveSandboxMode.value === 'required' && props.sandboxReady === false
 )
+const assistantGuiCeiling = computed(() => props.effectiveConfiguration?.options.guiControl ?? defaultAssistantGuiControl())
+const guiLocked = computed(() => locked.value || Boolean(props.sandboxLocked) || dshWorkbenchView.value)
+const guiExceedsCeiling = (lvl: BotGuiControlLevel) =>
+  !props.channelOwner && guiControlLevelRank(lvl) > guiControlLevelRank(assistantGuiCeiling.value.maxLevel)
+const guiEmptyIntersectionWarning = computed(() => {
+  const cur = guiControl.value
+  if (cur.level === 'G0') return ''
+  const ceiling = assistantGuiCeiling.value
+  const effLevel = guiControlLevelRank(cur.level) <= guiControlLevelRank(ceiling.maxLevel) ? cur.level : ceiling.maxLevel
+  if (effLevel === 'G0') return '接手助手当前 GUI 上限为 G0（关闭），派发时将以 G0 执行。'
+  const originInter = cur.allowedOrigins.filter(o => ceiling.allowedOrigins.includes(o))
+  const previewOk = !standalone.value && cur.allowProjectPrototypePreview && ceiling.allowProjectPrototypePreview
+  const appIds = new Set(ceiling.allowedNativeApps.map(a => a.appId.toLowerCase()))
+  const appInter = cur.allowedNativeApps.filter(a => appIds.has(a.appId.toLowerCase()))
+  if ((effLevel === 'G1' || effLevel === 'G3') && appInter.length === 0) {
+    return `${effLevel} 档位与接手助手的原生应用白名单交集为空，派发前将被阻断；请勾选白名单应用或降档为 G0。`
+  }
+  if (effLevel === 'G2' && originInter.length === 0 && !previewOk) {
+    return standalone.value
+      ? '独立单聊未绑定项目，启用 G2 须勾选至少 1 项显式 http:// 或 https:// Origin 白名单。'
+      : 'G2 档位与接手助手的 Origin 白名单交集为空且未启用静态原型预览，派发前将被阻断。'
+  }
+  return ''
+})
+
+function updateGuiLevel(next: BotGuiControlLevel) {
+  if (guiLocked.value || guiExceedsCeiling(next)) return
+  const cur = guiControl.value
+  guiControl.value = {
+    ...cur,
+    level: next,
+    recordTrace: next === 'G0' ? false : cur.recordTrace,
+    recordVideo: next === 'G0' ? false : cur.recordVideo,
+  }
+}
+
+function toggleGuiOrigin(origin: string, checked: boolean) {
+  const cur = guiControl.value
+  const next = checked
+    ? [...new Set([...cur.allowedOrigins, origin])]
+    : cur.allowedOrigins.filter(o => o !== origin)
+  guiControl.value = { ...cur, allowedOrigins: next }
+}
+
+function toggleGuiApp(app: { appId: string; label?: string }, checked: boolean) {
+  const cur = guiControl.value
+  const next = checked
+    ? [...cur.allowedNativeApps.filter(a => a.appId !== app.appId), { ...app }]
+    : cur.allowedNativeApps.filter(a => a.appId !== app.appId)
+  guiControl.value = { ...cur, allowedNativeApps: next }
+}
+
 const canAdoptScope = computed(() => !sandboxUnavailableBlock.value && (standalone.value || (
   checkoutReady.value && !stagedPermissionUnavailable.value && (!props.recipient || configurationReady.value))))
 
@@ -421,6 +486,144 @@ function handleEscape(event: Event) {
             <p v-if="limitNotice" class="bot-run-limit" role="status">
               <Info :size="14" class="mt-px shrink-0" aria-hidden="true" />{{ limitNotice }}
             </p>
+          </section>
+
+          <section class="bot-run-access" :aria-labelledby="fieldId + '-gui'">
+            <div class="bot-run-access-heading">
+              <h3 :id="fieldId + '-gui'" class="bot-run-section-label"><Monitor :size="16" />桌面与浏览器控制</h3>
+              <Badge variant="outline" class="h-5 px-2 text-[11px] font-normal text-muted-foreground">
+                {{ guiControlLevelShortLabels[guiControl.level] }} · 助手上限 {{ guiControlLevelShortLabels[assistantGuiCeiling.maxLevel] }}
+              </Badge>
+            </div>
+            <p class="text-xs text-muted-foreground">
+              与工程文件权限完全正交；会话仅可保持或收窄助手白名单，无法超越助手上限。
+            </p>
+            <p v-if="dshWorkbenchView" class="text-xs text-muted-foreground" role="status">
+              DSH 入口不可修改会话 GUI 档位、白名单、传图或录制开关，请回到本机桌面或本机浏览器调整。
+            </p>
+            <RadioGroup
+              :model-value="guiControl.level"
+              :disabled="guiLocked"
+              orientation="vertical"
+              class="bot-run-permissions"
+              :aria-labelledby="fieldId + '-gui'"
+              @update:model-value="updateGuiLevel($event as BotGuiControlLevel)"
+            >
+              <Label
+                v-for="lvl in guiControlLevels"
+                :key="lvl"
+                :for="fieldId + '-gui-' + lvl"
+                class="bot-run-permission"
+                :data-selected="guiControl.level === lvl"
+                :data-locked="guiLocked || guiExceedsCeiling(lvl)"
+                :data-exceeds="guiExceedsCeiling(lvl) || undefined"
+              >
+                <RadioGroupItem
+                  :id="fieldId + '-gui-' + lvl"
+                  :value="lvl"
+                  :disabled="guiExceedsCeiling(lvl)"
+                  class="mt-0.5"
+                />
+                <span class="grid min-w-0 gap-1">
+                  <span class="flex items-center justify-between gap-2">
+                    <span class="bot-run-permission-title">{{ guiControlLevelLabels[lvl] }}</span>
+                    <span v-if="guiControl.level === lvl" class="bot-run-permission-active">当前</span>
+                    <span v-else-if="guiExceedsCeiling(lvl)" class="text-[11px] font-normal text-muted-foreground">超出助手上限</span>
+                  </span>
+                  <span class="text-xs font-normal leading-relaxed text-muted-foreground">
+                    {{ guiControlLevelDescriptions[lvl] }}
+                  </span>
+                </span>
+              </Label>
+            </RadioGroup>
+
+            <div v-if="guiControl.level !== 'G0'" class="rounded-md border border-border p-3 space-y-2.5 text-xs">
+              <div v-if="(guiControl.level === 'G2' || guiControl.level === 'G3') && assistantGuiCeiling.allowedOrigins.length" class="space-y-1.5">
+                <div class="font-medium text-foreground">Origin 白名单（取消勾选可进一步收窄）</div>
+                <div class="flex flex-wrap gap-2">
+                  <Label
+                    v-for="origin in assistantGuiCeiling.allowedOrigins"
+                    :key="origin"
+                    class="inline-flex items-center gap-1.5 font-normal cursor-pointer"
+                  >
+                    <Checkbox
+                      :model-value="guiControl.allowedOrigins.includes(origin)"
+                      :disabled="guiLocked"
+                      @update:model-value="toggleGuiOrigin(origin, $event === true)"
+                    />
+                    <code>{{ origin }}</code>
+                  </Label>
+                </div>
+              </div>
+              <div v-if="(guiControl.level === 'G2' || guiControl.level === 'G3') && assistantGuiCeiling.allowProjectPrototypePreview" class="flex items-start gap-2">
+                <Checkbox
+                  :id="fieldId + '-gui-preview'"
+                  :model-value="!standalone && guiControl.allowProjectPrototypePreview"
+                  :disabled="guiLocked || standalone"
+                  @update:model-value="guiControl = { ...guiControl, allowProjectPrototypePreview: $event === true }"
+                />
+                <Label :for="fieldId + '-gui-preview'" class="font-normal cursor-pointer leading-snug">
+                  允许绑定工程受控本机回环 HTTP 静态原型预览{{ standalone ? '（未绑定项目不可用）' : '' }}
+                </Label>
+              </div>
+              <div v-if="assistantGuiCeiling.allowedNativeApps.length" class="space-y-1.5">
+                <div class="font-medium text-foreground">原生应用白名单（取消勾选可进一步收窄）</div>
+                <div class="flex flex-wrap gap-2">
+                  <Label
+                    v-for="app in assistantGuiCeiling.allowedNativeApps"
+                    :key="app.appId"
+                    class="inline-flex items-center gap-1.5 font-normal cursor-pointer"
+                  >
+                    <Checkbox
+                      :model-value="guiControl.allowedNativeApps.some(a => a.appId === app.appId)"
+                      :disabled="guiLocked"
+                      @update:model-value="toggleGuiApp(app, $event === true)"
+                    />
+                    <span>{{ app.label || app.appId }}</span>
+                  </Label>
+                </div>
+              </div>
+              <div class="border-t border-border pt-2 space-y-2">
+                <div class="flex items-start gap-2">
+                  <Checkbox
+                    :id="fieldId + '-gui-vision'"
+                    :model-value="guiControl.visionMode !== 'disabled'"
+                    :disabled="guiLocked"
+                    @update:model-value="guiControl = { ...guiControl, visionMode: $event === true ? 'on_demand' : 'disabled' }"
+                  />
+                  <Label :for="fieldId + '-gui-vision'" class="font-normal cursor-pointer leading-snug">
+                    允许按需向模型发送窗口截图（关闭则切换为「禁止传图给模型」纯语义脱敏模式，本机仍留证）
+                  </Label>
+                </div>
+                <div class="flex items-start gap-2">
+                  <Checkbox
+                    :id="fieldId + '-gui-record'"
+                    :model-value="guiControl.recordTrace"
+                    :disabled="guiLocked"
+                    @update:model-value="guiControl = { ...guiControl, recordTrace: $event === true, recordVideo: $event === true ? guiControl.recordVideo : false }"
+                  />
+                  <Label :for="fieldId + '-gui-record'" class="font-normal cursor-pointer leading-snug">
+                    本轮录制验收轨迹（记录脱敏前后截图与点击落点至本轮私有媒体目录）
+                    <span v-if="recipient?.settings.profile === 'test'" class="text-primary"> · Test 角色推荐</span>
+                  </Label>
+                </div>
+                <div v-if="guiControl.recordTrace" class="flex items-start gap-2 ps-5">
+                  <Checkbox
+                    :id="fieldId + '-gui-video'"
+                    :model-value="guiControl.recordVideo"
+                    :disabled="guiLocked"
+                    @update:model-value="guiControl = { ...guiControl, recordVideo: $event === true }"
+                  />
+                  <Label :for="fieldId + '-gui-video'" class="font-normal cursor-pointer leading-snug">
+                    附带屏幕视频（需系统支持；开启期间互斥其他轮次 G3 原生控制）
+                  </Label>
+                </div>
+              </div>
+            </div>
+
+            <Alert v-if="guiEmptyIntersectionWarning" variant="destructive" class="text-xs" role="status">
+              {{ guiEmptyIntersectionWarning }}
+            </Alert>
           </section>
 
           <div v-if="scopeError || conversationError || configurationError" class="bot-notice bot-run-error">

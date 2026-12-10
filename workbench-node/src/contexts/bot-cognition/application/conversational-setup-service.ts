@@ -50,6 +50,14 @@ import {
   type StoredBotSetupReceipt,
   type StoredCatalog,
 } from '../domain/setup-schema.js'
+import {
+  defaultAssistantGuiControlConfig,
+  type AssistantGuiControlConfig,
+} from '../../../protocol/contracts/gui-control.js'
+import {
+  isSuppressedExternalCuaSkill,
+  sanitizeAssistantGuiControlConfig,
+} from '../../execution-sandbox/index.js'
 import { BotDirectoryRepository } from '../infrastructure/bot-cognition-repositories.js'
 import { asProposal, asReceipt, asSnapshot, BotSetupRepository } from '../infrastructure/setup-repository.js'
 
@@ -455,6 +463,30 @@ export class BotConversationalSetupService {
               `子操作 #${i + 1} 请求了禁止操作「${kind}」：对话配置提案严禁归档、永久删除、清空记忆、安装外部技能、签发 Mandate 或授予本轮编辑权。`,
               403,
             )
+          }
+          if (op && typeof op === 'object') {
+            const rec = op as Record<string, unknown>
+            if (
+              'guiControl' in rec ||
+              'gui_control' in rec ||
+              'guiLevel' in rec ||
+              'allowedOrigins' in rec ||
+              'allowedNativeApps' in rec
+            ) {
+              throw new WorkbenchError(
+                'FORBIDDEN',
+                `子操作 #${i + 1} 试图通过对话式配置提案设置或放宽 GUI 桌面与浏览器控制权限。按安全红线，所有对话新建助手默认 G0，修改提案严禁设置、开启或放宽 GUI 权限与白名单，请在本机工作台助手设置中手工配置。`,
+                403,
+              )
+            }
+            const enableSkills = Array.isArray(rec.enableSkills) ? rec.enableSkills : []
+            if (enableSkills.some(s => typeof s === 'string' && isSuppressedExternalCuaSkill(s.split('/').pop() ?? s))) {
+              throw new WorkbenchError(
+                'FORBIDDEN',
+                `子操作 #${i + 1} 试图启用原版 cua-driver 外部技能：该技能已由工作台内置受控桌面控制纪律接管，禁止通过提案启用。`,
+                403,
+              )
+            }
           }
         }
       }
@@ -1649,6 +1681,7 @@ export class BotConversationalSetupService {
                 includeGlobalSkills: beforeOptions.includeGlobalSkills,
                 skills: structuredClone(beforeOptions.skills),
                 folders: structuredClone(beforeOptions.folders),
+                guiControl: structuredClone(beforeOptions.guiControl),
               },
             }
           : {}),
@@ -1957,13 +1990,33 @@ export class BotConversationalSetupService {
 
       if (preview.snapshot.snapshot.options) {
         const snapOpts = preview.snapshot.snapshot.options
+        const snapGui = snapOpts.guiControl ?? defaultAssistantGuiControlConfig()
+        const curGui = curOpts.guiControl ?? defaultAssistantGuiControlConfig()
+        const guiChanged = JSON.stringify(snapGui) !== JSON.stringify(curGui)
+        if (guiChanged) {
+          if (actor.viewKind === 'dsh') {
+            throw new WorkbenchError(
+              'FORBIDDEN',
+              '涉及 GUI 桌面与浏览器控制权限或白名单变化的配置历史回滚仅限本机桌面（owner）或本机浏览器（local）执行，DSH 可办理禁止借历史回滚修改 GUI 权限。',
+              403,
+            )
+          }
+          const validatedGui = sanitizeAssistantGuiControlConfig(snapGui as Partial<AssistantGuiControlConfig>)
+          if (!validatedGui.ok) {
+            throw new WorkbenchError(
+              'FORBIDDEN',
+              `历史快照中的 GUI 控制配置未通过当前安全黑名单或白名单校验，已拒绝回滚：${validatedGui.error}`,
+              403,
+            )
+          }
+        }
         const visibleProjectIds = new Set(this.listVisibleProjects(actor.allowedProjectIds).map(p => String(p.id)))
         const nextFolders: typeof curOpts.folders = {}
         for (const [pid, rule] of Object.entries(snapOpts.folders)) {
           if (!visibleProjectIds.has(pid)) continue // Never restore revoked/unregistered project!
           nextFolders[pid] = structuredClone(rule)
         }
-        if (JSON.stringify(snapOpts.skills) !== JSON.stringify(curOpts.skills)) {
+        if (JSON.stringify(snapOpts.skills) !== JSON.stringify(curOpts.skills) || guiChanged) {
           requireNewChatHint = true
         }
         records.push({
@@ -1978,6 +2031,7 @@ export class BotConversationalSetupService {
             includeGlobalSkills: snapOpts.includeGlobalSkills,
             skills: structuredClone(snapOpts.skills),
             folders: nextFolders,
+            guiControl: structuredClone(snapGui),
           },
         })
       }

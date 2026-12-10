@@ -16,6 +16,7 @@ export const BASE_CAPABILITIES = [
   'async-io-health-v1',
   'realtime-topics-v1',
   'realtime-topics-v2',
+  'gui-control-v1',
 ] as const
 
 export const DELIVERY_PLATFORM_CAPABILITIES = [

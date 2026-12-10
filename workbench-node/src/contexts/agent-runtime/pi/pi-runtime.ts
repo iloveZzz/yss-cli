@@ -156,6 +156,42 @@ function summarizePiToolCall(op: string, rawArgs: unknown): { displayPath?: stri
     return parts.length ? { message: truncateInline(parts.join(' · '), 140) } : {}
   }
 
+  if (op.startsWith('cua_')) {
+    const labelMap: Record<string, string> = {
+      cua_list_apps: '枚举运行应用',
+      cua_list_windows: '枚举可见窗口',
+      cua_get_window_state: '观测原生窗口',
+      cua_verify_state: '断言原生控件',
+      cua_launch_app: '启动白名单应用',
+      cua_click: '点击原生控件',
+      cua_type_text: '输入文本',
+      cua_set_value: '语义设值',
+      cua_press_key: '发送按键',
+      cua_hotkey: '发送快捷键',
+      cua_scroll: '滚动窗口',
+      cua_drag: '拖拽元素',
+      cua_invoke_menu: '调用应用菜单',
+      cua_set_window_frame: '调整窗口区域',
+      cua_run_steps: '批量操作',
+      cua_run_script: '执行原生脚本',
+      cua_browser_prepare: '准备隔离浏览器',
+      cua_get_browser_state: '观测隔离页面',
+      cua_browser_navigate: '隔离浏览器导航',
+      cua_browser_click: '页面类型化点击',
+      cua_browser_type: '页面类型化输入',
+      cua_browser_pointer: '页面指针交互',
+      cua_browser_dialog: '处理页面弹窗',
+      cua_browser_set_input_files: '上传本地文件',
+      cua_browser_download: '受控隔离下载',
+      cua_get_guide: '查阅受控 GUI 指引',
+    }
+    const baseLabel = labelMap[op] ?? op
+    const target = str('url') || str('app_name') || str('app_id') || str('bundle_id') || str('window_id') || str('topic')
+    const stepsCount = op === 'cua_run_steps' && Array.isArray(args.steps) ? `${args.steps.length} 步` : ''
+    const parts = [baseLabel, stepsCount, target].filter(Boolean)
+    return { message: truncateInline(parts.join(' · '), 160) }
+  }
+
   if (op === 'propose_bot_setup') {
     const summary = str('summary')
     return summary ? { message: truncateInline(summary, 140) } : {}
@@ -921,6 +957,7 @@ function buildPiEditExtensionSource(
     verifierTools: boolean
     homeWorkspaceTools?: boolean
     readonlyRetrievalTools?: boolean
+    cuaTools?: ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }>
   },
 ): string {
   return `import { Type } from "typebox";
@@ -1151,6 +1188,14 @@ export default function yssEditBridge(pi) {
     }),
     async execute(_id, args, signal) { return callMcp("read_skill", args, signal); }
   });` : ''}
+  ${options.cuaTools?.length ? options.cuaTools.map(tool => `
+  pi.registerTool({
+    name: ${JSON.stringify(tool.name)},
+    label: ${JSON.stringify(`桌面控制 · ${tool.name}`)},
+    description: ${JSON.stringify(tool.description)},
+    parameters: Type.Object({}, { additionalProperties: true }),
+    async execute(_id, args, signal) { return callMcp(${JSON.stringify(tool.name)}, args ?? {}, signal, true); }
+  });`).join('\n') : ''}
 }
 `
 }
@@ -1283,6 +1328,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
         verifierTools: options.editServer.verifierTools,
         homeWorkspaceTools: options.editServer.homeWorkspaceTools,
         readonlyRetrievalTools: options.editServer.readonlyRetrievalTools,
+        cuaTools: options.editServer.cuaTools,
       }),
       { mode: 0o600 },
     )
@@ -1731,7 +1777,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
             closeMessage()
             const callId = typeof evt.toolCallId === 'string' && evt.toolCallId ? evt.toolCallId : `tool-${Date.now()}-${++itemSeq}`
             const op = typeof evt.toolName === 'string' ? evt.toolName : 'tool'
-            const source = classifyPiToolSource(op, WORKBENCH_BRIDGE_TOOLS)
+            const source = op.startsWith('cua_') ? 'workbench' : classifyPiToolSource(op, WORKBENCH_BRIDGE_TOOLS)
             const summary = summarizePiToolCall(op, evt.args)
             toolCallMeta.set(callId, { ...summary, startedAt: Date.now() })
             queueEvent('piTool', {
@@ -1750,11 +1796,11 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
           if (evt.type === 'tool_execution_end') {
             const callId = typeof evt.toolCallId === 'string' ? evt.toolCallId : ''
             const op = typeof evt.toolName === 'string' ? evt.toolName : 'tool'
-            const source = classifyPiToolSource(op, WORKBENCH_BRIDGE_TOOLS)
+            const source = op.startsWith('cua_') ? 'workbench' : classifyPiToolSource(op, WORKBENCH_BRIDGE_TOOLS)
             const isError = evt.isError === true
             const result = evt.result as { details?: { yssErrorCode?: unknown } } | undefined
             const code = result?.details?.yssErrorCode
-            const errorCode = isError && typeof code === 'string' && /^[a-z_]{1,48}$/.test(code) ? code : undefined
+            const errorCode = isError && typeof code === 'string' && /^[a-zA-Z0-9_]{1,64}$/.test(code) ? code : undefined
             const prev = callId ? toolCallMeta.get(callId) : undefined
             if (callId) toolCallMeta.delete(callId)
             const durationMs = prev ? Math.max(0, Date.now() - prev.startedAt) : undefined

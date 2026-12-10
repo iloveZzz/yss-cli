@@ -35,6 +35,7 @@ import { registerBotConversationalSetupRoutes } from '../transport/http/routes/b
 import { registerBotIterationRoutes } from '../transport/http/routes/bot-iteration.js'
 import { registerBotAndDeliveryRoutes } from '../transport/http/routes/bots-deliveries.js'
 import { registerMandateAndQueueRoutes } from '../transport/http/routes/mandates-queue.js'
+import { registerGuiControlRoutes } from '../transport/http/routes/gui-control.js'
 import { registerPiRuntimeRoutes } from '../transport/http/routes/pi-runtime.js'
 import { registerProjectAndSpecRoutes } from '../transport/http/routes/projects-specs.js'
 import { registerProgressPilotRoutes } from '../transport/http/routes/progress-pilot.js'
@@ -214,6 +215,7 @@ export async function startServer(
     options.progressPilot?.generator,
   )
   lifetime.add('prototype-previews', () => previews.close())
+  lifetime.add('gui-control', () => services.guiControl.shutdownAllActiveRounds())
 
   app.use(securityAndOriginMiddleware(ctx))
   registerPublicChallengeRoute(app, ctx)
@@ -230,6 +232,7 @@ export async function startServer(
   registerAutonomyPhase2Routes(app, ctx)
   registerBotIterationRoutes(app, ctx)
   registerBotConversationalSetupRoutes(app, ctx)
+  registerGuiControlRoutes(app, ctx)
   registerPiRuntimeRoutes(app, ctx)
   registerSystemAndJobRoutes(app, ctx, engineering)
   realtime.mountHttpRoutes(app)
@@ -284,6 +287,7 @@ export async function startServer(
     })
 
     const boundPort = (server.address() as AddressInfo).port
+    services.guiControl.setSelfWorkbenchPort(boundPort)
     const activeSession: SessionInfo = {
       protocolVersion,
       runtime: 'node',

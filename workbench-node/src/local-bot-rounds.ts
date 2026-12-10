@@ -52,6 +52,20 @@ import {
 import { identifier, opaqueId, sha256, WorkbenchError } from './protocol.js'
 import { composerReferences } from './protocol/contracts/bot-composer.js'
 import { limitBotPermission, type BotPermission } from './protocol/contracts/bot-access.js'
+import {
+  conversationGuiControlConfigSchema,
+  type EffectiveGuiControlPolicy,
+} from './protocol/contracts/gui-control.js'
+import {
+  buildBuiltinGuiGuidance,
+  deriveDefaultConversationGuiControlConfig,
+  isSuppressedExternalCuaSkill,
+  resolveEffectiveGuiControlPolicy,
+  type GuiApprovalDecision,
+  type GuiApprovalRequestPayload,
+  type GuiControlService,
+  type GuiRoundBroker,
+} from './contexts/execution-sandbox/index.js'
 import { newId, type ModelRow, type WorkbenchStore } from './store.js'
 import { getRoot, type BotHomeMap, type Workbench } from './contexts/spec-governance/index.js'
 
@@ -83,11 +97,35 @@ function resolveSelectedSkill(
   reference: { id: string, name: string, fingerprint: string },
   skills: readonly DiscoveredBotSkill[],
 ): DiscoveredBotSkill {
+  if (isSuppressedExternalCuaSkill(reference.name) || isSuppressedExternalCuaSkill(reference.id.split('/').pop() ?? reference.id)) {
+    throw new WorkbenchError(
+      'CONFLICT',
+      `外部技能「${reference.name}」已由工作台内置受控桌面控制纪律接管，请从草稿移除该技能引用后再发送。`,
+      409,
+    )
+  }
   const skill = skills.find(row => row.id === reference.id && row.fingerprint === reference.fingerprint && row.selectable)
   if (!skill) {
     throw new WorkbenchError('CONFLICT', `技能「${reference.name}」的版本或可用范围已变化，请从草稿移除并重新选择。`, 409)
   }
   return skill
+}
+
+function inferModelSupportsVision(model: { provider: string, id: string } | null): boolean {
+  if (!model) return true
+  const id = model.id.toLowerCase()
+  // Known text-only reasoning/chat models
+  if (
+    id.includes('deepseek-reasoner') ||
+    id.includes('deepseek-chat') ||
+    id.includes('deepseek-r1') ||
+    id === 'o1-mini' ||
+    id === 'o3-mini' ||
+    id.includes('text-only')
+  ) {
+    return false
+  }
+  return true
 }
 
 interface ActiveRun {
@@ -112,10 +150,15 @@ export class BotRoundsService {
   private handoff?: BotHandoffService
   private botSearch?: BotSearchService
   private home?: BotHomeService
+  private guiControl?: GuiControlService
   private readonly autoTitle: BotAutoTitleService
 
   setHomeWorkspace(service: BotHomeService): void {
     this.home = service
+  }
+
+  setGuiControl(service: GuiControlService): void {
+    this.guiControl = service
   }
 
   async homeWorkspace(conversationId: string, preferredHome?: string) {
@@ -836,7 +879,39 @@ export class BotRoundsService {
           fingerprint: s.fingerprint,
         }))
 
-        // FR-02.1: Static/resident baseline digest EXCLUDES dynamic topic-recalled items & visual metadata (avatar).
+        // FR-03 & FR-02.3: Dynamic GUI control policy resolution & pre-dispatch empty-intersection / readiness check (preserves draft on block!).
+        const convGuiParsed = conversationGuiControlConfigSchema.safeParse(conv.guiControl)
+        const convGuiConfig = convGuiParsed.success
+          ? convGuiParsed.data
+          : channel
+            ? undefined
+            : deriveDefaultConversationGuiControlConfig(options.guiControl)
+        const modelSupportsVision = inferModelSupportsVision(actualModel)
+        const resolvedGui = resolveEffectiveGuiControlPolicy({
+          assistantConfig: options.guiControl,
+          conversationConfig: convGuiConfig,
+          hasBoundValidProject: Boolean(checkoutSnapshot && folderScope?.mode !== 'blocked'),
+          modelSupportsVision,
+          forceG0: fromQueuedNote,
+        })
+        if (!resolvedGui.ok) {
+          throw new WorkbenchError(resolvedGui.code, resolvedGui.message, 409)
+        }
+        const effectiveGuiPolicy = resolvedGui.policy
+        if (effectiveGuiPolicy.level !== 'G0' && this.guiControl) {
+          const cuaStatus = await this.guiControl.getStatus({ refresh: true })
+          if (!cuaStatus.ready) {
+            const firstIssue = cuaStatus.issues.find(i => i.severity === 'error')?.message ?? 'cua-driver 尚未就绪'
+            throw new WorkbenchError(
+              'GUI_RUNTIME_NOT_READY',
+              `当前会话生效 GUI 档位为 ${effectiveGuiPolicy.level}，但桌面控制尚未就绪：${firstIssue}（可暂降为 G0 继续纯文本/代码对话，或在「设置 → 桌面控制」完成修复后重发）。`,
+              409,
+            )
+          }
+        }
+        const builtinGuiGuidance = buildBuiltinGuiGuidance(effectiveGuiPolicy)
+
+        // FR-02.1 & FR-02.3: Static/resident baseline digest EXCLUDES dynamic topic-recalled items, visual metadata (avatar), and GUI recording toggles.
         const staticBaselineDigest = computeStaticBaselineDigest({
           profileInstruction,
           assistantInstruction,
@@ -847,6 +922,7 @@ export class BotRoundsService {
           boundProjectId,
           accessMode,
           homeWorkspace: useHome,
+          guiControlDigest: effectiveGuiPolicy.allowlistDigest,
         })
 
         // FR-02.3: If repo facts transitioned from clean -> blocked_or_removed since last turn, trigger Category B!
@@ -882,6 +958,12 @@ export class BotRoundsService {
           projectFactCount: residentProjectFacts.length + dynamicProjectFacts.length,
           repoFactFiles: repoFactsBundle?.files.filter(f => f.status === 'loaded' || f.status === 'truncated_budget').map(f => f.path) ?? [],
           skills: [...new Set([...enabledSkills, ...selectedSkills].map(s => s.name))],
+          guiControl: {
+            level: effectiveGuiPolicy.level,
+            effectiveVisionMode: effectiveGuiPolicy.effectiveVisionMode,
+            recordTrace: effectiveGuiPolicy.recordTrace,
+            recordVideo: effectiveGuiPolicy.recordVideo,
+          },
           ...(folderScope ? { scope: folderScope } : {}),
           ...(channelPurpose ? { channelPurpose } : {}),
           ...(memberDuty ? { memberDuty } : {}),
@@ -1237,6 +1319,7 @@ export class BotRoundsService {
             referenceText: fromQueuedNote ? null : this.resolveReferenceExcerpt(convId, rawDraft),
             expectedDelivery,
             priorTurns,
+            guiGuidance: builtinGuiGuidance || null,
           })
           const receiptSection = dismissReceipts.length
             ? `# 配置提案历史只读回执\n${dismissReceipts.map(r => `- ${r.text}`).join('\n')}`
@@ -1311,6 +1394,8 @@ export class BotRoundsService {
             diffs,
             waiters,
             writeClaim,
+            guiPolicy: effectiveGuiPolicy,
+            assistantName,
           }).catch(() => {
             // executeRound handles error settlement internally; defensive catch prevents unhandled rejection.
           })
@@ -1378,10 +1463,13 @@ export class BotRoundsService {
     diffs: Map<string, FileDiffRecord>
     waiters: Map<string, { resolve: (value: unknown) => void, reject: (error: Error) => void }>
     writeClaim?: { release: () => void } | null
+    guiPolicy?: EffectiveGuiControlPolicy
+    assistantName?: string
   }): Promise<void> {
     const { jobId, convId, assistantId, nextRoundCount, host, controller, diffs, waiters } = params
     const privateCwd = join(this.store.directory, 'tmp', 'bot-cwd', convId)
     let editServer: EditServerHandle | undefined
+    let guiBroker: GuiRoundBroker | undefined
     let finalStatus: string = 'completed'
     let finalError: { code: string, message: string } | null = null
     let resultPayload: ModelRow | null = null
@@ -1620,9 +1708,251 @@ export class BotRoundsService {
         this.store.commitEffects({ events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }] })
         this.onChanged?.()
       }
+
+      if (params.guiPolicy && params.guiPolicy.level !== 'G0' && this.guiControl) {
+        const effectiveWorkspaceRoots: string[] = []
+        if (params.checkoutRoot && params.folderScope?.mode !== 'blocked') {
+          if (params.folderScope?.mode === 'selected') {
+            for (const dir of Object.keys(params.folderScope.directories)) {
+              effectiveWorkspaceRoots.push(join(params.checkoutRoot, dir))
+            }
+          } else {
+            effectiveWorkspaceRoots.push(params.checkoutRoot)
+          }
+        }
+        if (params.home?.maps?.length) {
+          for (const map of params.home.maps) {
+            for (const member of map.members) {
+              if (member.reason) continue
+              for (const choice of member.choices) {
+                if (
+                  choice.active === true &&
+                  choice.disposition !== 'archived' &&
+                  choice.disposition !== 'excluded' &&
+                  choice.root &&
+                  existsSync(choice.root)
+                ) {
+                  effectiveWorkspaceRoots.push(choice.root)
+                }
+              }
+            }
+          }
+        }
+
+        const requestGuiApproval = async (req: GuiApprovalRequestPayload): Promise<GuiApprovalDecision> => {
+          if (controller.signal.aborted || this.closing) {
+            return { decision: 'invalidated', reason: '轮次已停止或服务正在退出。' }
+          }
+          const requestId = newId()
+          const now = new Date().toISOString()
+          const approvalRecord = {
+            id: requestId,
+            kind: req.kind,
+            toolName: req.toolName,
+            reason: req.reason,
+            summary: req.summary,
+            assistantId,
+            assistantName: req.assistantName ?? params.assistantName,
+            targetAppName: req.targetAppName,
+            targetAppId: req.targetAppId,
+            targetWindowTitle: req.targetWindowTitle,
+            targetWindowId: req.targetWindowId,
+            targetUrl: req.targetUrl,
+            files: req.files,
+            status: 'pending',
+          }
+          const row = readJob(this.store, jobId, true)
+          this.store.commitEffects({
+            records: [
+              {
+                kind: 'job',
+                id: jobId,
+                payload: encodeDshRecord('job', {
+                  ...row,
+                  status: 'waitingInput',
+                  updatedAt: now,
+                  bot: { ...asObject(row.bot), guiApproval: approvalRecord },
+                }),
+              },
+            ],
+            events: [
+              {
+                jobId,
+                kind: 'inputRequested',
+                createdAt: now,
+                payload: {
+                  requestId,
+                  request: { protocolMethod: 'bot/requestGuiApproval', params: approvalRecord },
+                },
+              },
+              {
+                jobId,
+                kind: 'botGuiApproval',
+                createdAt: now,
+                payload: {
+                  requestId,
+                  kind: req.kind,
+                  status: 'waiting',
+                  title: req.kind === 'cross_boundary_upload' ? '等待确认跨边界文件上传' : '等待单次切前台审批',
+                  detail: req.summary,
+                },
+              },
+            ],
+          })
+          this.onChanged?.()
+
+          try {
+            const answer = await new Promise<unknown>((resolveWait, rejectWait) => {
+              const cleanupWait = () => {
+                controller.signal.removeEventListener('abort', onAbort)
+                waiters.delete(requestId)
+              }
+              const onAbort = () => {
+                cleanupWait()
+                rejectWait(new WorkbenchError('CANCELED', '审批等待已取消。', 409))
+              }
+              waiters.set(requestId, {
+                resolve: val => { cleanupWait(); resolveWait(val) },
+                reject: err => { cleanupWait(); rejectWait(err) },
+              })
+              controller.signal.addEventListener('abort', onAbort, { once: true })
+            })
+            const approved = answer === 'allow'
+            const settledNow = new Date().toISOString()
+            const curRow = readJob(this.store, jobId, true)
+            this.store.commitEffects({
+              records: [
+                {
+                  kind: 'job',
+                  id: jobId,
+                  payload: encodeDshRecord('job', {
+                    ...curRow,
+                    updatedAt: settledNow,
+                    bot: {
+                      ...asObject(curRow.bot),
+                      guiApproval: {
+                        ...approvalRecord,
+                        status: approved ? 'approved' : 'denied',
+                        answer,
+                      },
+                    },
+                  }),
+                },
+              ],
+              events: [
+                {
+                  jobId,
+                  kind: 'botGuiApproval',
+                  createdAt: settledNow,
+                  payload: {
+                    requestId,
+                    kind: req.kind,
+                    status: approved ? 'approved' : 'denied',
+                    title: req.kind === 'cross_boundary_upload' ? '等待确认跨边界文件上传' : '等待单次切前台审批',
+                    detail: approved ? '已批准单次执行' : req.kind === 'cross_boundary_upload' ? '已拒绝上传' : '已拒绝（保持后台）',
+                  },
+                },
+              ],
+            })
+            this.onChanged?.()
+            return approved
+              ? { decision: 'approved' }
+              : { decision: 'denied', reason: req.kind === 'cross_boundary_upload' ? '已拒绝上传' : '已拒绝（保持后台）' }
+          } catch {
+            return { decision: 'invalidated', reason: '轮次已停止、断开或服务退出，原审批已失效。' }
+          }
+        }
+
+        guiBroker = await this.guiControl.createRoundBroker({
+          jobId,
+          conversationId: convId,
+          conversationTitle: params.convTitle,
+          channelId: params.channelId ?? undefined,
+          assistantId,
+          assistantName: params.assistantName,
+          scopeId: params.boundProjectId ?? 'solo',
+          policy: params.guiPolicy,
+          hasBoundValidProject: Boolean(params.hasValidCheckout),
+          effectiveWorkspaceRoots,
+          isWorkspaceStillValid: () => {
+            if (controller.signal.aborted || this.closing) return false
+            if (this.contextSync?.isConversationInvalidated(convId)) return false
+            const liveConv = this.store.extensionById(BOT_CONVERSATION_KIND, convId)
+            if (!liveConv || liveConv.archived === true) return false
+            return true
+          },
+          reverifyBeforeExecute: () => {
+            if (controller.signal.aborted || this.closing) {
+              return { ok: false, reason: '轮次已停止或工作台服务正在退出。' }
+            }
+            if (this.contextSync?.isConversationInvalidated(convId)) {
+              return { ok: false, reason: '原会话已触发 Category B 敏感撤回失效。' }
+            }
+            const catalogLive = this.store.extensionById(BOT_CATALOG_KIND, 'main')
+            const botLive = asArray(catalogLive?.assistants).find(a => a.id === assistantId && a.archived !== true)
+            const convLive = this.store.extensionById(BOT_CONVERSATION_KIND, convId)
+            if (!botLive || !convLive || convLive.archived === true) {
+              return { ok: false, reason: '助手或会话已归档或不存在。' }
+            }
+            if (params.channelId) {
+              const chLive = asArray(catalogLive?.channels).find(c => c.id === params.channelId && c.archived !== true)
+              const members = asObject(chLive?.settings).memberIds
+              if (!chLive || !Array.isArray(members) || !members.includes(assistantId)) {
+                return { ok: false, reason: '频道已归档或助手已移出频道成员。' }
+              }
+            }
+            return { ok: true }
+          },
+          requestApproval: requestGuiApproval,
+          traceHooks: {
+            onPolicyDenied: (ev) => {
+              this.store.commitEffects({
+                events: [
+                  {
+                    jobId,
+                    kind: 'botGuiPolicyDenied',
+                    payload: ev,
+                    createdAt: new Date().toISOString(),
+                  },
+                ],
+              })
+              this.onChanged?.()
+            },
+            onEvidence: (item) => {
+              this.store.commitEffects({
+                events: [
+                  {
+                    jobId,
+                    kind: 'botGuiEvidence',
+                    payload: item as unknown as ModelRow,
+                    createdAt: item.createdAt,
+                  },
+                ],
+              })
+              this.onChanged?.()
+            },
+          },
+        })
+      }
+
       editServer = await startEditServer({
         root: params.checkoutRoot ?? privateCwd,
         allowFileTools: hasCheckout && !params.home,
+        ...(guiBroker
+          ? {
+              cuaTools: {
+                definitions: guiBroker.toolDefinitions,
+                invoke: async (name, args) => {
+                  const res = await guiBroker!.invokeTool(name, args)
+                  return {
+                    content: res.content,
+                    isError: res.isError,
+                    errorCode: res.errorCode,
+                  }
+                },
+              },
+            }
+          : {}),
         ...(params.home && this.home ? {
           onHomeWorkspace: this.home.round({
             ...params.home, assistantId, sandboxMode: params.sandboxMode, ask: askQuestion, claim: this.projectWriteClaimAcquirer,
@@ -1999,6 +2329,7 @@ export class BotRoundsService {
       }
       this.structuredInputs?.expireForJob(jobId, finalStatus)
       await editServer?.close()
+      await guiBroker?.cleanup({ crashed: finalStatus === 'failed' || finalStatus === 'interrupted' })
       rmSync(privateCwd, { recursive: true, force: true })
       approvalClaim?.release()
       params.writeClaim?.release()
@@ -2031,10 +2362,14 @@ export class BotRoundsService {
       afterDigest: diff.afterDigest,
       truncated: diff.beforeTruncated || diff.afterTruncated,
     }))
+    const guiEvidenceIndex = guiBroker && this.guiControl
+      ? this.guiControl.mediaStore.listEvidenceItems(jobId)
+      : []
     const capturedEvidence: ModelRow = {
       captured: true,
       changeCount: files.length,
       files,
+      ...(guiEvidenceIndex.length > 0 ? { guiEvidence: guiEvidenceIndex } : {}),
     }
 
     const memoryCandidate =
@@ -2287,7 +2622,7 @@ export class BotRoundsService {
   }
 
   /** Submit an answer for a waiting question input (`POST /api/jobs/:id/input`). */
-  answerInput(jobId: string, body: unknown, homeOwner = false): ModelRow {
+  answerInput(jobId: string, body: unknown, homeOwner = false, canApproveGui = homeOwner): ModelRow {
     const id = opaqueId.parse(jobId)
     const parsed = inputSchema.parse(body)
     const job = readJob(this.store, id, true)
@@ -2297,6 +2632,22 @@ export class BotRoundsService {
     }
     const approval = asObject(bot.writeApproval)
     const isWriteApproval = approval.id === parsed.requestId
+    const guiApproval = asObject(bot.guiApproval)
+    const isGuiApproval = guiApproval.id === parsed.requestId
+    if (isGuiApproval && !canApproveGui) {
+      throw new WorkbenchError(
+        'FORBIDDEN',
+        '桌面与浏览器控制单次审批（切前台或跨边界文件上传）仅允许本机桌面（owner）或本机浏览器（local）答复，DSH 入口不可代批。',
+        403,
+      )
+    }
+    if (isGuiApproval && guiApproval.answer != null) {
+      if (guiApproval.answer === parsed.value) return job
+      throw new WorkbenchError('CONFLICT', '已记录此桌面控制审批的答复。', 409)
+    }
+    if (isGuiApproval && parsed.value !== 'allow' && parsed.value !== 'deny') {
+      throw new WorkbenchError('INVALID_INPUT', '请选择批准单次执行或拒绝。')
+    }
     if (isWriteApproval && approval.answer != null) {
       if (approval.answer === parsed.value) return job
       throw new WorkbenchError('CONFLICT', '已记录此写入确认的答复。', 409)
@@ -2320,13 +2671,14 @@ export class BotRoundsService {
     const nextJob: ModelRow = {
       ...job, status: active.waiters.size > 1 ? 'waitingInput' : 'running', updatedAt: now,
       ...(isWriteApproval ? { bot: { ...bot, writeApproval: { ...approval, status: 'checking', answer: parsed.value } } } : {}),
+      ...(isGuiApproval ? { bot: { ...bot, guiApproval: { ...guiApproval, status: 'checking', answer: parsed.value } } } : {}),
     }
     const answerText = typeof parsed.value === 'string' ? parsed.value : JSON.stringify(parsed.value ?? null)
     this.store.commitEffects({
       records: [{ kind: 'job', id, payload: encodeDshRecord('job', nextJob) }],
       events: [
         { jobId: id, kind: 'inputResolved', payload: { requestId: parsed.requestId, value: parsed.value }, createdAt: now },
-        ...(isWriteApproval ? [] : [{ jobId: id, kind: 'botQuestionResult', payload: { requestId: parsed.requestId, answer: answerText }, createdAt: now }]),
+        ...(isWriteApproval || isGuiApproval ? [] : [{ jobId: id, kind: 'botQuestionResult', payload: { requestId: parsed.requestId, answer: answerText }, createdAt: now }]),
       ],
     })
     waiter.resolve(parsed.value)

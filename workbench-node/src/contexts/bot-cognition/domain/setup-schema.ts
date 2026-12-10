@@ -1,4 +1,5 @@
 import type { BotPermission } from '../../../protocol/contracts/bot-access.js'
+import type { AssistantGuiControlConfig } from '../../../protocol/contracts/gui-control.js'
 import { z } from 'zod'
 import { botProfileIds } from '../../../protocol/contracts/bot-profiles.js'
 import { botAvatarColors, botAvatarShapes } from '../../../protocol/bot-avatar.js'
@@ -196,6 +197,7 @@ export interface StoredBotConfigSnapshot {
       includeGlobalSkills: boolean
       skills: Record<string, { fingerprint: string, enabled: boolean }>
       folders: Record<string, { mode: 'default' | 'selected' | 'blocked', directories: Record<string, unknown>, review: boolean }>
+      guiControl?: AssistantGuiControlConfig
     }
   }
 }

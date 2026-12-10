@@ -121,8 +121,13 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
     response.json(result)
   })
   app.post('/api/jobs/:id/input', (request, response) => {
-    const result = ctx.botRounds.answerInput(request.params.id, request.body,
-      ctx.sessionView(request.get('authorization'))?.kind === 'owner')
+    const view = ctx.sessionView(request.get('authorization'))
+    const result = ctx.botRounds.answerInput(
+      request.params.id,
+      request.body,
+      view?.kind === 'owner',
+      view?.kind === 'owner' || view?.kind === 'local',
+    )
     response.json(result)
   })
   app.get('/api/jobs/:id/event-page', (request, response) => {

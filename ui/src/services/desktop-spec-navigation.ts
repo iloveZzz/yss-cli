@@ -35,6 +35,8 @@ export function specRoute(value: unknown): string | undefined {
       (tab === 'content' && count === 2 && query.get('category') === 'ready') ||
       (tab === 'lifecycle' && (count === 1 || (count === 2 && stage !== null && stages.has(stage))))
     )) return
+  } else if (path === '/settings' && query.get('section') === 'cua' && Array.from(query).length === 1) {
+    // Allowed desktop relaunch return route for Computer Use permission verification.
   } else {
     return
   }

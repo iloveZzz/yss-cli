@@ -139,10 +139,19 @@ export interface BotHandoffDraft {
   createdAt: string
   updatedAt: string
 }
+import type {
+  AssistantGuiControlConfig,
+  ConversationGuiControlConfig,
+  GuiApprovalKind,
+  GuiEvidenceItem,
+} from './workbench-cua'
+export type { AssistantGuiControlConfig, ConversationGuiControlConfig, GuiApprovalKind, GuiEvidenceItem }
+
 export interface BotConversation extends ConversationSummary {
   draft: BotDraft; runtime: BotRuntime | null; checkout: BotCheckout | null
   permission?: BotPermission | null
   sandboxMode?: 'off' | 'required'
+  guiControl?: ConversationGuiControlConfig
   unavailableProject?: { id: string; name: string; reason: string } | null
   grant: { id: string; assistantId: string } | null
   handoffSource?: BotHandoffSource | null
@@ -175,10 +184,12 @@ export interface BotSkill extends BotSkillChoice {
   id: string; name: string; description: string; source: string; available: boolean; reason: string | null
   projectId?: string | null
   manualOnly?: boolean
+  suppressedByWorkbench?: boolean
 }
 export interface BotOptions {
   revision: number; memoryEnabled: boolean; recentWorkEnabled?: boolean; memories: BotMemory[]; permission: BotPermission; defaultSandbox?: boolean; includeGlobalSkills?: boolean
   projectBinding?: BotProjectBinding
+  guiControl?: AssistantGuiControlConfig
   skills: Record<string, BotSkillChoice>
   folders: Record<string, { mode: BotFolderMode; directories: Record<string, unknown>; review: boolean }>
 }
@@ -221,6 +232,24 @@ export type BotOptionsChange =
   | { action: 'folders'; projectId: string; mode: BotFolderMode; directories: string[] }
   | { action: 'skills'; choices: Record<string, BotSkillChoice> }
   | { action: 'includeGlobalSkills'; enabled: boolean }
+  | { action: 'guiControl'; guiControl: AssistantGuiControlConfig }
+export interface BotGuiApproval {
+  id: string
+  kind: GuiApprovalKind
+  toolName: string
+  reason: string
+  summary: string
+  assistantId?: string
+  assistantName?: string
+  targetAppName?: string
+  targetAppId?: string
+  targetWindowTitle?: string
+  targetWindowId?: string
+  targetUrl?: string
+  files?: Array<{ path: string; fileName: string; bytes: number }>
+  status: 'pending' | 'checking' | 'approved' | 'denied' | 'invalidated'
+  message?: string
+}
 export interface BotWriteApproval {
   id: string; project: string; checkoutPath: string; branch: string | null; head: string
   path: string; action: 'write' | 'edit'; directories: string[]
@@ -230,7 +259,7 @@ export interface BotWriteApproval {
 export interface BotRound extends JobRecord {
   bot: { conversationId: string; assistantId: string; assistantName: string; assistantProfile: BotProfile
     prompt: string; draftVersion: number; grantId: string | null; runtime: BotRuntime; checkout: BotCheckout | null; edit: boolean; homeWorkspace?: boolean
-    accessMode?: BotPermission; writeApproval?: BotWriteApproval
+    accessMode?: BotPermission; writeApproval?: BotWriteApproval; guiApproval?: BotGuiApproval
     effectiveSettings?: BotEffectiveSettings; reference?: BotReference; expectedDelivery?: string[]
     composerReferences?: (BotComposerReference & { source?: string })[] }
 }
@@ -313,7 +342,7 @@ export interface BotTraceStep {
   operation?: string | null
   target?: string | null
   detail?: string | null
-  waitType?: 'question' | 'structuredInput' | 'writeApproval' | null
+  waitType?: 'question' | 'structuredInput' | 'writeApproval' | 'guiForeground' | 'guiUpload' | null
   waitResolution?: 'pending' | 'answered' | 'approved' | 'denied' | 'invalidated' | 'stopped' | 'closed' | null
   charCount?: number | null
 }
@@ -408,6 +437,7 @@ export interface BotTrace {
   hostCompacted?: boolean
   homeCommands?: BotTraceHomeCommand[]
   readOnlyToolCalls?: BotTraceReadOnlyToolCall[]
+  guiEvidence?: GuiEvidenceItem[]
 }
 export interface BotEvidence {
   captured: boolean; changeCount?: number; reads: string[]; writes: string[]; writeFailures: { reason: string }[]

@@ -16,14 +16,24 @@ extraResources:
   - from: runtime
     to: node-runtime
     filter: [node, node.exe, LICENSE]
+  - from: runtime
+    to: cua-driver
+    filter: [cua-driver, cua-driver.exe, CUA-LICENSE]
   - from: src/entrypoints/desktop/assets/32x32.png
     to: workbench-icon.png
   - from: src/entrypoints/desktop/assets
     to: workbench-menu-bar
     filter: [menu-bar.html, menu-bar.css, menu-bar.js, menuBarTemplate*.png]
+  - from: src/entrypoints/desktop/assets
+    to: workbench-cua-guide
+    filter: [cua-permission-guide.html, cua-permission-guide.css, cua-permission-guide.js, 64x64.png]
 mac:
   icon: icons/app-icon.icns
   minimumSystemVersion: '13.5'
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: icons/entitlements.mac.plist
+  entitlementsInherit: icons/entitlements.mac.inherit.plist
   target:
     - target: dmg
       arch: arm64

@@ -1,0 +1,272 @@
+import { z } from 'zod'
+import { wireObject } from '../wire.js'
+
+export const guiControlLevels = ['G0', 'G1', 'G2', 'G3'] as const
+export type BotGuiControlLevel = (typeof guiControlLevels)[number]
+export const guiControlLevelSchema = z.enum(guiControlLevels)
+
+export const guiHostingModes = ['standalone', 'embedded'] as const
+export type GuiHostingMode = (typeof guiHostingModes)[number]
+export const guiHostingModeSchema = z.enum(guiHostingModes)
+
+export const guiVisionModes = ['on_demand', 'disabled'] as const
+export type GuiVisionMode = (typeof guiVisionModes)[number]
+export const guiVisionModeSchema = z.enum(guiVisionModes)
+
+export const guiBrowserProfileModes = ['isolated_new', 'isolated_named'] as const
+export type GuiBrowserProfileMode = (typeof guiBrowserProfileModes)[number]
+export const guiBrowserProfileModeSchema = z.enum(guiBrowserProfileModes)
+
+export const guiApprovalKinds = ['single_foreground', 'cross_boundary_upload'] as const
+export type GuiApprovalKind = (typeof guiApprovalKinds)[number]
+export const guiApprovalKindSchema = z.enum(guiApprovalKinds)
+
+export const guiNativeAppAllowEntrySchema = wireObject({
+  appId: z.string().trim().min(1).max(240),
+  label: z.string().trim().max(160).optional(),
+  platform: z.enum(['darwin', 'win32', 'linux', 'any']).optional(),
+})
+export type GuiNativeAppAllowEntry = z.infer<typeof guiNativeAppAllowEntrySchema>
+
+export const assistantGuiControlConfigSchema = wireObject({
+  maxLevel: guiControlLevelSchema.default('G0'),
+  defaultLevel: guiControlLevelSchema.default('G0'),
+  allowedOrigins: z.array(z.string().trim().min(1).max(320)).max(64).default([]),
+  allowProjectPrototypePreview: z.boolean().default(false),
+  allowedNativeApps: z.array(guiNativeAppAllowEntrySchema).max(64).default([]),
+  browserProfileMode: guiBrowserProfileModeSchema.optional(),
+  browserProfileName: z.string().trim().max(80).optional(),
+})
+export type AssistantGuiControlConfig = z.infer<typeof assistantGuiControlConfigSchema>
+
+export const conversationGuiControlConfigSchema = wireObject({
+  level: guiControlLevelSchema.default('G0'),
+  allowedOrigins: z.array(z.string().trim().min(1).max(320)).max(64).default([]),
+  allowProjectPrototypePreview: z.boolean().default(false),
+  allowedNativeApps: z.array(guiNativeAppAllowEntrySchema).max(64).default([]),
+  visionMode: guiVisionModeSchema.default('on_demand'),
+  recordTrace: z.boolean().default(false),
+  recordVideo: z.boolean().default(false),
+  browserProfileMode: guiBrowserProfileModeSchema.optional(),
+  browserProfileName: z.string().trim().max(80).optional(),
+})
+export type ConversationGuiControlConfig = z.infer<typeof conversationGuiControlConfigSchema>
+
+export const guiHostingModePatchSchema = wireObject({
+  preferredMode: guiHostingModeSchema,
+})
+export type GuiHostingModePatch = z.infer<typeof guiHostingModePatchSchema>
+
+export const guiPermissionKinds = ['accessibility', 'screen_recording'] as const
+export type GuiPermissionKind = (typeof guiPermissionKinds)[number]
+export const guiPermissionKindSchema = z.enum(guiPermissionKinds)
+
+export const guiPermissionGrantRequestSchema = wireObject({
+  permission: guiPermissionKindSchema,
+  launchGuide: z.boolean().optional(),
+})
+export type GuiPermissionGrantRequest = z.infer<typeof guiPermissionGrantRequestSchema>
+
+export interface GuiPermissionGrantResultDto {
+  ok: boolean
+  permission: GuiPermissionKind
+  platform: string
+  activeMode: GuiHostingMode | 'unavailable'
+  permissionOwnerLabel: string
+  actionTaken: 'opened_system_settings' | 'launched_driver_guide' | 'already_granted' | 'unsupported_platform'
+  systemSettingsUrl?: string
+  guideRunning?: boolean
+  message: string
+  status: GuiRuntimeStatusDto
+}
+
+export const guiPermissionResetTargets = ['accessibility', 'screen_recording', 'all'] as const
+export type GuiPermissionResetTarget = (typeof guiPermissionResetTargets)[number]
+
+export const guiPermissionResetRequestSchema = wireObject({
+  permission: z.enum(guiPermissionResetTargets),
+  confirm: z.literal(true),
+})
+export type GuiPermissionResetRequest = z.infer<typeof guiPermissionResetRequestSchema>
+
+export interface GuiPermissionRevealResultDto {
+  ok: boolean
+  appPath?: string
+  permissionOwnerLabel: string
+  message: string
+}
+
+export interface GuiPermissionResetResultDto {
+  ok: boolean
+  permission: GuiPermissionResetTarget
+  bundleId: string
+  permissionOwnerLabel: string
+  resetServices: string[]
+  message: string
+  status: GuiRuntimeStatusDto
+}
+
+export interface EffectiveGuiControlPolicy {
+  level: BotGuiControlLevel
+  allowedOrigins: string[]
+  allowProjectPrototypePreview: boolean
+  allowedNativeApps: GuiNativeAppAllowEntry[]
+  visionMode: GuiVisionMode
+  effectiveVisionMode: GuiVisionMode
+  visionDowngradeReason?: 'user_disabled' | 'text_only_model'
+  recordTrace: boolean
+  recordVideo: boolean
+  browserProfileMode: GuiBrowserProfileMode
+  browserProfileName?: string
+  allowlistDigest: string
+  /** Optional ephemeral loopback preview origin bound to the current round only. */
+  ephemeralPreviewOrigin?: string
+}
+
+export interface GuiControlPermissionStatus {
+  accessibility: 'granted' | 'denied' | 'unknown'
+  screenRecording: 'granted' | 'denied' | 'unknown'
+  automation?: 'granted' | 'denied' | 'unknown'
+}
+
+export interface GuiLeaseHolderSummary {
+  leaseKind: 'native_desktop' | 'recorder' | 'isolated_named'
+  holderType: 'workbench_round' | 'external_client'
+  jobId?: string
+  conversationId?: string
+  conversationTitle?: string
+  assistantId?: string
+  assistantName?: string
+  waitingApproval?: boolean
+  profileKey?: string
+  recordVideo?: boolean
+  acquiredAt: string
+}
+
+export interface GuiIsolatedProfileSummary {
+  profileKey: string
+  assistantId: string
+  scopeId: string
+  profileName: string
+  lastUsedAt?: string
+  bytes?: number
+}
+
+export interface GuiRuntimeStatusDto {
+  capability: 'gui-control-v1'
+  platform: string
+  isDesktopHost: boolean
+  embeddedAvailable: boolean
+  preferredMode: GuiHostingMode
+  activeMode: GuiHostingMode | 'unavailable'
+  installed: boolean
+  version?: string
+  minRequiredVersion: string
+  versionCompatible: boolean
+  daemonRunning: boolean
+  daemonGeneration: number
+  attribution: 'host' | 'standalone' | 'mismatch' | 'unknown'
+  permissionOwnerLabel: string
+  permissionOwnerBundleId?: string
+  permissionOwnerAppPath?: string
+  isAdhocSigned: boolean
+  adhocSignatureWarning?: string
+  permissions: GuiControlPermissionStatus
+  ready: boolean
+  issues: Array<{
+    code: string
+    severity: 'error' | 'warning'
+    message: string
+    remediation?: string
+  }>
+  canSwitchMode: boolean
+  modeLockReason?: string
+  activeLeases: GuiLeaseHolderSummary[]
+  isolatedProfiles: GuiIsolatedProfileSummary[]
+  checkedAt: string
+  /** Redacted when viewed by DSH readonly. */
+  binaryPath?: string
+  socketPath?: string
+}
+
+export interface GuiMediaStatsDto {
+  totalBytes: number
+  roundCount: number
+  downloadBytes: number
+  quotaBytes: number
+  usageRatio: number
+}
+
+export interface GuiRunningAppDto {
+  appId: string
+  name: string
+  pid?: number
+  windowCount?: number
+}
+
+export interface GuiEvidenceItemDto {
+  id: string
+  jobId: string
+  stepId?: string
+  toolName: string
+  actionSummary: string
+  outcome: 'confirmed' | 'partial' | 'unverifiable' | 'suspected_noop' | 'refused'
+  route?: 'semantic' | 'pixel' | 'browser_dom' | 'single_foreground' | 'policy_denied'
+  visionSent?: boolean
+  visionReason?: string
+  redlineCode?: string
+  beforeImageFile?: string
+  afterImageFile?: string
+  clickImageFile?: string
+  videoFile?: string
+  downloads?: Array<{
+    fileName: string
+    bytes: number
+    origin?: string
+  }>
+  recordedPartial?: boolean
+  videoInactiveReason?: string
+  createdAt: string
+}
+
+export function guiControlLevelRank(level: BotGuiControlLevel): number {
+  switch (level) {
+    case 'G0':
+      return 0
+    case 'G1':
+      return 1
+    case 'G2':
+      return 2
+    case 'G3':
+      return 3
+  }
+}
+
+export function limitGuiControlLevel(
+  requested: BotGuiControlLevel,
+  ceiling: BotGuiControlLevel,
+): BotGuiControlLevel {
+  return guiControlLevelRank(requested) <= guiControlLevelRank(ceiling) ? requested : ceiling
+}
+
+export function defaultAssistantGuiControlConfig(): AssistantGuiControlConfig {
+  return {
+    maxLevel: 'G0',
+    defaultLevel: 'G0',
+    allowedOrigins: [],
+    allowProjectPrototypePreview: false,
+    allowedNativeApps: [],
+  }
+}
+
+export function defaultConversationGuiControlConfig(): ConversationGuiControlConfig {
+  return {
+    level: 'G0',
+    allowedOrigins: [],
+    allowProjectPrototypePreview: false,
+    allowedNativeApps: [],
+    visionMode: 'on_demand',
+    recordTrace: false,
+    recordVideo: false,
+  }
+}

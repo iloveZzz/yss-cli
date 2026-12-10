@@ -17,11 +17,14 @@ import {
   X,
 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
-import type { BotTrace, BotTraceReadOnlyToolCall } from '@/services/workbench-bots'
+import type { BotTrace, BotTraceReadOnlyToolCall, GuiEvidenceItem } from '@/services/workbench-bots'
+import { guiMediaAssetUrl } from '@/services/workbench-cua'
 import {
   cleanCommandLog,
   formatCount,
+  formatToolSourceLabel,
   formatTraceTime,
+  formatWaitResolutionLabel,
   STEP_KIND_LABELS,
   TOOL_SOURCE_LABELS,
   WAIT_RESOLUTION_LABELS,
@@ -43,6 +46,7 @@ const props = defineProps<{
   tokenBreakdown: NormalizedTokenBreakdown | null
   repeatedAnomalies: readonly RepeatedAnomalyGroup[]
   readOnlyCallsAtCursor: readonly BotTraceReadOnlyToolCall[]
+  guiEvidenceAtCursor?: readonly GuiEvidenceItem[]
   isDrawer: boolean
 }>()
 
@@ -335,7 +339,7 @@ function toggleCommand(id: string) {
             </div>
             <div>
               <dt>来源</dt>
-              <dd>{{ selectedRow.step.source ? (TOOL_SOURCE_LABELS[selectedRow.step.source] ?? selectedRow.step.source) : '未标注' }}</dd>
+              <dd>{{ formatToolSourceLabel(selectedRow.step) }}</dd>
             </div>
             <div v-if="selectedRow.step.target">
               <dt>参数 / 目标路径</dt>
@@ -354,7 +358,7 @@ function toggleCommand(id: string) {
             </div>
             <div>
               <dt>终态结果</dt>
-              <dd>{{ selectedRow.step.waitResolution ? (WAIT_RESOLUTION_LABELS[selectedRow.step.waitResolution] ?? selectedRow.state) : selectedRow.state }}</dd>
+              <dd>{{ selectedRow.step.waitResolution ? formatWaitResolutionLabel(selectedRow.step.waitType, selectedRow.step.waitResolution) : selectedRow.state }}</dd>
             </div>
             <div v-if="selectedRow.step.detail">
               <dt>摘要</dt>
@@ -372,6 +376,66 @@ function toggleCommand(id: string) {
 
       <!-- OVERVIEW & CONTEXT VIEW -->
       <template v-else>
+        <!-- GUI Evidence Summary (spoiler-free up to replay cursor `t`, media hidden for DSH readonly) -->
+        <section v-if="guiEvidenceAtCursor?.length" class="bt-card">
+          <h4 class="bt-card-title">桌面控制取证（{{ guiEvidenceAtCursor.length }} 条）</h4>
+          <p v-if="trace.viewerAccess?.restricted" class="bt-muted-note">
+            当前为 DSH 只读会话，已隐藏原始截图、点击落点与轨迹视频，仅展示脱敏文本摘要。
+          </p>
+          <ul class="space-y-2 text-xs">
+            <li v-for="ev in guiEvidenceAtCursor" :key="ev.id" class="rounded border border-border p-2 space-y-1">
+              <div class="flex flex-wrap items-center justify-between gap-1">
+                <strong>{{ ev.actionSummary || ev.toolName }}</strong>
+                <span class="text-muted-foreground">
+                  {{ ev.outcome }}<template v-if="ev.route"> · {{ ev.route }}</template>
+                  <template v-if="ev.recordedPartial"> · 部分轨迹</template>
+                </span>
+              </div>
+              <p v-if="ev.videoInactiveReason" class="text-muted-foreground m-0">视频录制未激活：{{ ev.videoInactiveReason }}</p>
+              <div v-if="ev.downloads?.length" class="text-muted-foreground">
+                隔离下载：{{ ev.downloads.map(d => `${d.fileName} (${d.bytes} B)`).join('、') }}
+              </div>
+              <div v-if="!trace.viewerAccess?.restricted && !ev.mediaHiddenForReadonly && (ev.beforeImageFile || ev.afterImageFile || ev.clickImageFile || ev.videoFile)" class="flex flex-wrap gap-2 pt-1">
+                <a
+                  v-if="ev.beforeImageFile"
+                  :href="guiMediaAssetUrl(trace.job.bot.conversationId, trace.job.id, ev.beforeImageFile)"
+                  target="_blank"
+                  rel="noreferrer"
+                  class="bt-inline-link"
+                >
+                  查看截屏
+                </a>
+                <a
+                  v-if="ev.afterImageFile"
+                  :href="guiMediaAssetUrl(trace.job.bot.conversationId, trace.job.id, ev.afterImageFile)"
+                  target="_blank"
+                  rel="noreferrer"
+                  class="bt-inline-link"
+                >
+                  查看后置截图
+                </a>
+                <a
+                  v-if="ev.clickImageFile"
+                  :href="guiMediaAssetUrl(trace.job.bot.conversationId, trace.job.id, ev.clickImageFile)"
+                  target="_blank"
+                  rel="noreferrer"
+                  class="bt-inline-link"
+                >
+                  查看落点图 (click.png)
+                </a>
+                <a
+                  v-if="ev.videoFile"
+                  :href="guiMediaAssetUrl(trace.job.bot.conversationId, trace.job.id, ev.videoFile)"
+                  target="_blank"
+                  rel="noreferrer"
+                  class="bt-inline-link"
+                >
+                  查看轨迹视频
+                </a>
+              </div>
+            </li>
+          </ul>
+        </section>
         <!-- Wall-clock breakdown -->
         <section class="bt-card">
           <h4 class="bt-card-title"><Layers :size="14" aria-hidden="true" />本轮去重墙钟耗时构成</h4>

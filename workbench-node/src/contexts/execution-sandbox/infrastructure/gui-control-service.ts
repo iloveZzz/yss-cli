@@ -1,0 +1,2224 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, resolve, sep } from 'node:path'
+import { WorkbenchError } from '../../../protocol.js'
+import type {
+  EffectiveGuiControlPolicy,
+  GuiApprovalKind,
+  GuiEvidenceItemDto,
+  GuiHostingMode,
+  GuiLeaseHolderSummary,
+  GuiMediaStatsDto,
+  GuiPermissionGrantRequest,
+  GuiPermissionGrantResultDto,
+  GuiPermissionResetRequest,
+  GuiPermissionResetResultDto,
+  GuiPermissionRevealResultDto,
+  GuiRunningAppDto,
+  GuiRuntimeStatusDto,
+} from '../../../protocol/contracts/gui-control.js'
+import {
+  checkAppRedline,
+  checkUrlAgainstOriginPolicy,
+  evaluateGuiToolPolicy,
+  evaluateUploadBatchPolicy,
+  filterEnumeratedRecords,
+  getGovernedGuiGuide,
+  isPathInsideSensitiveHomeDir,
+  type AppIdentityInput,
+  type GuiRedlineCode,
+  type SelfIdentityContext,
+  type UploadCandidateMetadata,
+} from '../domain/gui-control-policy.js'
+import {
+  CuaDriverClient,
+  detectStandaloneAppBundle,
+  findEnclosingAppBundlePath,
+  MIN_CUA_DRIVER_VERSION,
+  type CuaToolCallContentItem,
+  type CuaToolCallResult,
+} from './cua-client.js'
+import {
+  buildIsolatedProfileKey,
+  clearIsolatedProfile,
+  clearIsolatedProfilesForAssistant,
+  listIsolatedProfiles,
+  readCuaWorkbenchConfig,
+  readDefaultGuiHostingMode,
+  readEmbeddedHostRuntimeDescriptor,
+  registerIsolatedProfileUsage,
+  writeCuaWorkbenchConfig,
+  type EmbeddedCuaHostDescriptor,
+} from './cua-config.js'
+import {
+  GuiMediaStore,
+  MAX_SINGLE_DOWNLOAD_BYTES,
+  redactGuiSecretString,
+  redactGuiUnknown,
+} from './gui-media-store.js'
+import {
+  startEphemeralPrototypePreviewServer,
+  type EphemeralPrototypePreviewServer,
+} from './gui-prototype-preview.js'
+
+export interface GuiToolDefinition {
+  name: string
+  description: string
+  inputSchema: Record<string, unknown>
+}
+
+export interface GuiApprovalRequestPayload {
+  kind: GuiApprovalKind
+  toolName: string
+  reason: string
+  summary: string
+  assistantName?: string
+  targetAppName?: string
+  targetAppId?: string
+  targetWindowTitle?: string
+  targetWindowId?: string
+  targetUrl?: string
+  files?: Array<{ path: string; fileName: string; bytes: number }>
+}
+
+export interface GuiApprovalDecision {
+  decision: 'approved' | 'denied' | 'invalidated'
+  reason?: string
+}
+
+export interface GuiRoundTraceHooks {
+  onPolicyDenied?: (event: {
+    toolName: string
+    redlineCode: GuiRedlineCode
+    reason: string
+    argsSummary: string
+  }) => void
+  onEvidence?: (item: GuiEvidenceItemDto) => void
+  onApprovalState?: (event: {
+    kind: GuiApprovalKind
+    state: 'waiting' | 'approved' | 'denied' | 'invalidated'
+    label: string
+    detail: string
+  }) => void
+}
+
+export interface GuiRoundBrokerParams {
+  jobId: string
+  conversationId?: string
+  conversationTitle?: string
+  channelId?: string
+  assistantId: string
+  assistantName?: string
+  scopeId: string
+  policy: EffectiveGuiControlPolicy
+  hasBoundValidProject: boolean
+  effectiveWorkspaceRoots: readonly string[]
+  isWorkspaceStillValid: () => boolean
+  reverifyBeforeExecute: () => { ok: true } | { ok: false; reason: string }
+  requestApproval: (req: GuiApprovalRequestPayload) => Promise<GuiApprovalDecision>
+  traceHooks?: GuiRoundTraceHooks
+}
+
+export interface GuiRoundBroker {
+  readonly jobId: string
+  readonly sessionTag: string
+  readonly policy: EffectiveGuiControlPolicy
+  readonly toolDefinitions: readonly GuiToolDefinition[]
+  readonly ephemeralPreviewOrigin?: string
+  readonly recordingActive: boolean
+  readonly videoInactiveReason?: string
+  invokeTool(toolName: string, args: Record<string, unknown>): Promise<CuaToolCallResult>
+  cleanup(opts?: { crashed?: boolean }): Promise<void>
+}
+
+interface ActiveGuiRoundRecord {
+  jobId: string
+  conversationId?: string
+  conversationTitle?: string
+  assistantId: string
+  assistantName?: string
+  level: EffectiveGuiControlPolicy['level']
+  waitingApproval: boolean
+  startedAt: string
+  cleanup: (opts?: { crashed?: boolean }) => Promise<void>
+}
+
+interface FileToctouSnapshot {
+  requestedPath: string
+  resolvedPath: string
+  dev: number
+  ino: number
+  size: number
+  mtimeMs: number
+  sha256: string
+}
+
+function sha256File(path: string): string {
+  const hash = createHash('sha256')
+  hash.update(readFileSync(path))
+  return hash.digest('hex')
+}
+
+function captureToctouSnapshot(requestedPath: string, resolvedPath: string): FileToctouSnapshot | null {
+  try {
+    const lst = lstatSync(requestedPath)
+    if (lst.isSymbolicLink() || !lst.isFile()) return null
+    const rst = lstatSync(resolvedPath)
+    if (rst.isSymbolicLink() || !rst.isFile()) return null
+    return {
+      requestedPath,
+      resolvedPath,
+      dev: rst.dev,
+      ino: rst.ino,
+      size: rst.size,
+      mtimeMs: rst.mtimeMs,
+      sha256: sha256File(resolvedPath),
+    }
+  } catch {
+    return null
+  }
+}
+
+function verifyToctouSnapshot(snap: FileToctouSnapshot): { ok: true } | { ok: false; reason: string } {
+  try {
+    const lst = lstatSync(snap.requestedPath)
+    if (lst.isSymbolicLink() || !lst.isFile()) {
+      return { ok: false, reason: `文件 ${basename(snap.requestedPath)} 已被替换为符号链接或非常规文件（TOCTOU 拦截）。` }
+    }
+    const real = realpathSync(snap.requestedPath)
+    if (real !== snap.resolvedPath) {
+      return { ok: false, reason: `文件 ${basename(snap.requestedPath)} 真实路径已发生变化（TOCTOU 拦截）。` }
+    }
+    const rst = lstatSync(real)
+    if (
+      rst.isSymbolicLink() ||
+      !rst.isFile() ||
+      rst.dev !== snap.dev ||
+      rst.ino !== snap.ino ||
+      rst.size !== snap.size ||
+      rst.mtimeMs !== snap.mtimeMs
+    ) {
+      return { ok: false, reason: `文件 ${basename(snap.requestedPath)} 元数据在审批等待期间已变化（TOCTOU 拦截）。` }
+    }
+    const currentHash = sha256File(real)
+    if (currentHash !== snap.sha256) {
+      return { ok: false, reason: `文件 ${basename(snap.requestedPath)} 内容摘要在审批等待期间已变化（TOCTOU 拦截）。` }
+    }
+    return { ok: true }
+  } catch {
+    return { ok: false, reason: `文件 ${basename(snap.requestedPath)} 已不存在或不可读（TOCTOU 拦截）。` }
+  }
+}
+
+function isPathInsideDir(targetPath: string, rootDir: string): boolean {
+  const normTarget = resolve(targetPath)
+  const normRoot = resolve(rootDir)
+  return normTarget === normRoot || normTarget.startsWith(`${normRoot}${sep}`)
+}
+
+function buildGuiToolDefinitions(
+  policy: EffectiveGuiControlPolicy,
+  opts: { driverKernelEnforcesManifest?: boolean } = {},
+): GuiToolDefinition[] {
+  if (policy.level === 'G0') return []
+
+  const defs: GuiToolDefinition[] = [
+    {
+      name: 'cua_list_apps',
+      description: '枚举当前运行中的非黑名单应用（敏感应用、个人浏览器与当前工作台宿主已静默剔除）。',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'cua_list_windows',
+      description: '枚举当前可见非黑名单窗口（敏感应用、个人浏览器与当前工作台宿主已静默剔除）。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          app_id: { type: 'string', description: '可选应用标识过滤' },
+        },
+      },
+    },
+    {
+      name: 'cua_get_guide',
+      description: '获取与当前 YSS 生效档位和十条红线严格对齐的受控 GUI 专题操作指引。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          topic: { type: 'string', description: '专题名：overview / browser / native / vision' },
+        },
+      },
+    },
+  ]
+
+  const allowNativeRead = policy.allowedNativeApps.length > 0
+  if (allowNativeRead) {
+    defs.push(
+      {
+        name: 'cua_get_window_state',
+        description: '只读观测白名单内原生应用窗口的紧凑 AX 语义树，优先传 query 与 since:"latest"。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            window_id: { type: 'string' },
+            app_id: { type: 'string' },
+            query: { type: 'string' },
+            since: { type: 'string' },
+            attach_screenshot: { type: 'boolean', description: '仅在显式视觉核查时传 true' },
+          },
+        },
+      },
+      {
+        name: 'cua_verify_state',
+        description: '对白名单原生窗口控件执行只读状态断言（不可用于网页内容）。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            window_id: { type: 'string' },
+            app_id: { type: 'string' },
+            query: { type: 'string' },
+            expected: { type: 'string' },
+          },
+          required: ['query'],
+        },
+      },
+    )
+  }
+
+  if (policy.level === 'G2' || policy.level === 'G3') {
+    defs.push(
+      {
+        name: 'cua_browser_prepare',
+        description: '准备本轮受控隔离浏览器会话（不触碰用户个人浏览器），如有绑定工程静态原型则返回受控预览地址。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prototype_file: { type: 'string', description: '可选：绑定工程有效工作区内的静态原型绝对路径' },
+          },
+        },
+      },
+      {
+        name: 'cua_get_browser_state',
+        description: '读取隔离浏览器当前白名单页面的 semantic_v2 语义树（网页后置核验标准方式）。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            snapshot_format: { type: 'string', enum: ['semantic_v2'] },
+            query: { type: 'string' },
+            since: { type: 'string' },
+            attach_screenshot: { type: 'boolean' },
+          },
+        },
+      },
+      {
+        name: 'cua_browser_navigate',
+        description: '在隔离浏览器中导航至白名单 Origin 或工作台受控预览 URL（禁原生 file:// 与白名单外域）。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            url: { type: 'string' },
+          },
+          required: ['url'],
+        },
+      },
+      {
+        name: 'cua_browser_click',
+        description: '在隔离浏览器当前白名单页面点击语义元素。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            ref: { type: 'string' },
+            selector: { type: 'string' },
+          },
+        },
+      },
+      {
+        name: 'cua_browser_type',
+        description: '在隔离浏览器当前白名单页面向非密码输入框输入文本。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            ref: { type: 'string' },
+            selector: { type: 'string' },
+            text: { type: 'string' },
+            clear: { type: 'boolean' },
+          },
+          required: ['text'],
+        },
+      },
+      {
+        name: 'cua_browser_pointer',
+        description: '在隔离浏览器中执行受控指针悬停、滚动或拖放。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            action: { type: 'string' },
+            ref: { type: 'string' },
+            x: { type: 'number' },
+            y: { type: 'number' },
+          },
+          required: ['action'],
+        },
+      },
+      {
+        name: 'cua_browser_dialog',
+        description: '处理隔离浏览器 alert/confirm/prompt 对话框。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['accept', 'dismiss'] },
+            prompt_text: { type: 'string' },
+            delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
+          },
+          required: ['action'],
+        },
+      },
+      {
+        name: 'cua_browser_set_input_files',
+        description: '向隔离浏览器文件上传控件提供 1–32 个本地常规文件（禁符号链接/目录/敏感凭据；跨工作区或非回环站点触发原轮审批卡）。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            ref: { type: 'string' },
+            selector: { type: 'string' },
+            files: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['files'],
+        },
+      },
+      {
+        name: 'cua_browser_download',
+        description: '触发隔离浏览器受控下载，落盘强制锁定本轮私有媒体下载目录并受体积限额保护。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            ref: { type: 'string' },
+            selector: { type: 'string' },
+            url: { type: 'string' },
+          },
+        },
+      },
+    )
+  }
+
+  if (policy.level === 'G3') {
+    defs.push(
+      {
+        name: 'cua_launch_app',
+        description: '启动白名单原生应用（禁传 additional_arguments，urls 须通过白名单校验）。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            bundle_id: { type: 'string' },
+            app_name: { type: 'string' },
+            urls: { type: 'array', items: { type: 'string' } },
+          },
+        },
+      },
+      {
+        name: 'cua_click',
+        description: '后台点击白名单原生应用窗口内元素（默认 delivery_mode:"background"；仅在返回 background_unavailable 后可针对精确窗口单步申请 foreground）。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            window_id: { type: 'string' },
+            app_id: { type: 'string' },
+            ref: { type: 'string' },
+            x: { type: 'number' },
+            y: { type: 'number' },
+            delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
+          },
+        },
+      },
+      {
+        name: 'cua_type_text',
+        description: '后台向白名单原生窗口非密码控件输入文本。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            window_id: { type: 'string' },
+            app_id: { type: 'string' },
+            ref: { type: 'string' },
+            text: { type: 'string' },
+            delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
+          },
+          required: ['text'],
+        },
+      },
+      {
+        name: 'cua_set_value',
+        description: '通过后台语义接口直接设置白名单原生窗口非密码控件值。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            window_id: { type: 'string' },
+            app_id: { type: 'string' },
+            ref: { type: 'string' },
+            value: { type: 'string' },
+          },
+          required: ['ref', 'value'],
+        },
+      },
+      {
+        name: 'cua_press_key',
+        description: '向白名单原生窗口发送单个按键（禁止退出与剪贴板组合键）。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            window_id: { type: 'string' },
+            app_id: { type: 'string' },
+            key: { type: 'string' },
+            modifiers: { type: 'array', items: { type: 'string' } },
+            delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
+          },
+          required: ['key'],
+        },
+      },
+      {
+        name: 'cua_hotkey',
+        description: '向白名单原生窗口发送安全快捷键（严禁 cmd/ctrl+c/v/x 与 cmd+q）。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            window_id: { type: 'string' },
+            app_id: { type: 'string' },
+            keys: { type: 'array', items: { type: 'string' } },
+            delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
+          },
+          required: ['keys'],
+        },
+      },
+      {
+        name: 'cua_scroll',
+        description: '后台滚动白名单原生窗口。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            window_id: { type: 'string' },
+            app_id: { type: 'string' },
+            dx: { type: 'number' },
+            dy: { type: 'number' },
+          },
+        },
+      },
+      {
+        name: 'cua_drag',
+        description: '在白名单原生窗口内执行受控拖拽。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            window_id: { type: 'string' },
+            app_id: { type: 'string' },
+            from_ref: { type: 'string' },
+            to_ref: { type: 'string' },
+            delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
+          },
+        },
+      },
+      {
+        name: 'cua_invoke_menu',
+        description: '调用白名单原生应用安全菜单项（禁 Copy/Cut/Paste/Quit；若返回 automation_consent_required 请提示授予系统自动化权限）。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            window_id: { type: 'string' },
+            app_id: { type: 'string' },
+            menu_path: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['menu_path'],
+        },
+      },
+      {
+        name: 'cua_set_window_frame',
+        description: '调整白名单原生窗口大小与位置。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            window_id: { type: 'string' },
+            app_id: { type: 'string' },
+            x: { type: 'number' },
+            y: { type: 'number' },
+            width: { type: 'number' },
+            height: { type: 'number' },
+          },
+        },
+      },
+      {
+        name: 'cua_run_steps',
+        description: '对白名单原生窗口执行后台批处理（单批上限 64 步，遇错即停，严禁任何前台参数）。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            window_id: { type: 'string' },
+            app_id: { type: 'string' },
+            steps: { type: 'array', items: { type: 'object' } },
+          },
+          required: ['steps'],
+        },
+      },
+    )
+
+    if (opts.driverKernelEnforcesManifest) {
+      defs.push({
+        name: 'cua_run_script',
+        description: '在驱动内核级强制施加匹配白名单/黑名单边界时执行原生脚本。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            app_id: { type: 'string' },
+            script: { type: 'string' },
+          },
+          required: ['script'],
+        },
+      })
+    }
+  }
+
+  return defs
+}
+
+export class GuiControlService {
+  readonly dataDir: string
+  readonly mediaStore: GuiMediaStore
+  private readonly client: CuaDriverClient
+  private readonly platform: NodeJS.Platform
+  private readonly env: NodeJS.ProcessEnv
+  private readonly hasCustomEmbeddedDescriptor: boolean
+  private selfWorkbenchPort: number | null
+  private readonly onRequestEmbeddedRestart?: () => Promise<Partial<EmbeddedCuaHostDescriptor>>
+
+  private nativeDesktopLease: GuiLeaseHolderSummary | null = null
+  private recorderLease: GuiLeaseHolderSummary | null = null
+  private readonly isolatedNamedLeases = new Map<string, GuiLeaseHolderSummary>()
+  private readonly activeRounds = new Map<string, ActiveGuiRoundRecord>()
+  private lastProbeStatus: GuiRuntimeStatusDto | null = null
+  private lastDriverKernelEnforcesManifest = false
+
+  constructor(opts: {
+    dataDir: string
+    selfWorkbenchPort?: number | null
+    embeddedDescriptor?: EmbeddedCuaHostDescriptor
+    platform?: NodeJS.Platform
+    env?: NodeJS.ProcessEnv
+    onRequestEmbeddedRestart?: () => Promise<Partial<EmbeddedCuaHostDescriptor>>
+  }) {
+    this.dataDir = opts.dataDir
+    this.selfWorkbenchPort = opts.selfWorkbenchPort ?? null
+    this.platform = opts.platform ?? process.platform
+    this.env = opts.env ?? process.env
+    this.hasCustomEmbeddedDescriptor = Boolean(opts.embeddedDescriptor)
+    this.onRequestEmbeddedRestart = opts.onRequestEmbeddedRestart
+    this.mediaStore = new GuiMediaStore(opts.dataDir)
+    this.client = new CuaDriverClient({
+      embeddedDescriptor: opts.embeddedDescriptor ?? readEmbeddedHostRuntimeDescriptor(opts.dataDir, this.env),
+      env: this.env,
+      platform: this.platform,
+    })
+  }
+
+  private syncEmbeddedDescriptorFromHost(): void {
+    if (this.hasCustomEmbeddedDescriptor) return
+    const latest = readEmbeddedHostRuntimeDescriptor(this.dataDir, this.env)
+    this.client.updateEmbeddedDescriptor(latest)
+  }
+
+  setSelfWorkbenchPort(port: number | null): void {
+    this.selfWorkbenchPort = port
+  }
+
+  updateEmbeddedDescriptor(next: Partial<EmbeddedCuaHostDescriptor>): void {
+    this.client.updateEmbeddedDescriptor(next)
+  }
+
+  getSelfIdentityContext(): SelfIdentityContext {
+    const pids = [process.pid]
+    const hostPid = this.client.getEmbeddedDescriptor().hostPid
+    if (hostPid && !pids.includes(hostPid)) pids.push(hostPid)
+    return {
+      selfPids: pids,
+      selfWorkbenchPort: this.selfWorkbenchPort,
+    }
+  }
+
+  getActiveGuiRoundCount(): number {
+    return this.activeRounds.size
+  }
+
+  getActiveLeases(): GuiLeaseHolderSummary[] {
+    const out: GuiLeaseHolderSummary[] = []
+    if (this.nativeDesktopLease) out.push({ ...this.nativeDesktopLease })
+    if (this.recorderLease) out.push({ ...this.recorderLease })
+    for (const lease of this.isolatedNamedLeases.values()) {
+      out.push({ ...lease })
+    }
+    return out
+  }
+
+  private buildStatusDto(
+    probe: Awaited<ReturnType<CuaDriverClient['probe']>>,
+    preferredMode: GuiHostingMode,
+    opts: { redactPaths?: boolean } = {},
+  ): GuiRuntimeStatusDto {
+    const embedded = this.client.getEmbeddedDescriptor()
+    const isEmbeddedActive = probe.activeMode === 'embedded'
+    const ownerAppPath = isEmbeddedActive
+      ? findEnclosingAppBundlePath(embedded.binaryPath)
+      : detectStandaloneAppBundle(this.env)
+    const ownerBundleId = isEmbeddedActive
+      ? (embedded.expectedBundleId || 'com.ysstech.yss-workbench.electron-candidate')
+      : 'com.trycua.driver'
+    const canSwitchMode = this.activeRounds.size === 0
+    const modeLockReason = canSwitchMode
+      ? undefined
+      : `当前有 ${this.activeRounds.size} 个在途或待审批的 G1–G3 轮次，已锁定承载模式切换与嵌入式热重启。`
+    const dto: GuiRuntimeStatusDto = {
+      capability: 'gui-control-v1',
+      platform: this.platform,
+      isDesktopHost: embedded.isDesktopHost,
+      embeddedAvailable: embedded.available,
+      preferredMode,
+      activeMode: probe.activeMode,
+      installed: probe.installed,
+      version: probe.version,
+      minRequiredVersion: MIN_CUA_DRIVER_VERSION,
+      versionCompatible: probe.versionCompatible,
+      daemonRunning: probe.daemonRunning,
+      daemonGeneration: probe.daemonGeneration,
+      attribution: probe.attribution,
+      permissionOwnerLabel: probe.permissionOwnerLabel,
+      permissionOwnerBundleId: ownerBundleId,
+      permissionOwnerAppPath: opts.redactPaths ? undefined : ownerAppPath,
+      isAdhocSigned: probe.isAdhocSigned,
+      adhocSignatureWarning: probe.adhocSignatureWarning,
+      permissions: probe.permissions,
+      ready: probe.ready,
+      issues: probe.issues,
+      canSwitchMode,
+      modeLockReason,
+      activeLeases: this.getActiveLeases(),
+      isolatedProfiles: listIsolatedProfiles(this.dataDir),
+      checkedAt: new Date().toISOString(),
+      binaryPath: opts.redactPaths ? undefined : probe.binaryPath,
+      socketPath: opts.redactPaths ? undefined : probe.socketPath,
+    }
+    return dto
+  }
+
+  async getStatus(opts: { refresh?: boolean; redactPaths?: boolean } = {}): Promise<GuiRuntimeStatusDto> {
+    this.syncEmbeddedDescriptorFromHost()
+    const defaultMode = readDefaultGuiHostingMode(this.env)
+    const config = readCuaWorkbenchConfig(this.dataDir, defaultMode)
+    if (!opts.refresh && this.lastProbeStatus) {
+      const cached: GuiRuntimeStatusDto = {
+        ...this.lastProbeStatus,
+        preferredMode: config.preferredMode,
+        canSwitchMode: this.activeRounds.size === 0,
+        modeLockReason:
+          this.activeRounds.size > 0
+            ? `当前有 ${this.activeRounds.size} 个在途或待审批的 G1–G3 轮次，已锁定承载模式切换与嵌入式热重启。`
+            : undefined,
+        activeLeases: this.getActiveLeases(),
+        isolatedProfiles: listIsolatedProfiles(this.dataDir),
+        permissionOwnerAppPath: opts.redactPaths ? undefined : this.lastProbeStatus.permissionOwnerAppPath,
+        binaryPath: opts.redactPaths ? undefined : this.lastProbeStatus.binaryPath,
+        socketPath: opts.redactPaths ? undefined : this.lastProbeStatus.socketPath,
+      }
+      return cached
+    }
+    const probe = await this.client.probe(config.preferredMode)
+    this.lastDriverKernelEnforcesManifest = probe.driverKernelEnforcesManifest
+    const full = this.buildStatusDto(probe, config.preferredMode, { redactPaths: false })
+    this.lastProbeStatus = full
+    if (opts.redactPaths) {
+      return { ...full, permissionOwnerAppPath: undefined, binaryPath: undefined, socketPath: undefined }
+    }
+    return full
+  }
+
+  async setPreferredMode(preferredMode: GuiHostingMode): Promise<GuiRuntimeStatusDto> {
+    if (this.activeRounds.size > 0) {
+      throw new WorkbenchError(
+        'GUI_MODE_LOCKED',
+        `当前有 ${this.activeRounds.size} 个在途或待审批的 G1–G3 轮次，已锁定承载模式切换，请待轮次结束或停止后再切换。`,
+        409,
+      )
+    }
+    this.syncEmbeddedDescriptorFromHost()
+    const embedded = this.client.getEmbeddedDescriptor()
+    if (preferredMode === 'embedded' && !embedded.isDesktopHost) {
+      throw new WorkbenchError(
+        'EMBEDDED_DESKTOP_ONLY',
+        '桌面嵌入模式仅在 Electron 桌面端可用；纯浏览器模式请使用本机独立模式。',
+        400,
+      )
+    }
+    const defaultMode = readDefaultGuiHostingMode(this.env)
+    const current = readCuaWorkbenchConfig(this.dataDir, defaultMode)
+    writeCuaWorkbenchConfig(this.dataDir, { ...current, preferredMode })
+    return await this.getStatus({ refresh: true })
+  }
+
+  async restartEmbeddedDaemon(): Promise<GuiRuntimeStatusDto> {
+    if (this.activeRounds.size > 0) {
+      throw new WorkbenchError(
+        'GUI_RESTART_LOCKED',
+        `当前有 ${this.activeRounds.size} 个在途或待审批的 G1–G3 轮次，禁止在途热重启嵌入式守护进程。`,
+        409,
+      )
+    }
+    this.syncEmbeddedDescriptorFromHost()
+    const embedded = this.client.getEmbeddedDescriptor()
+    if (!embedded.isDesktopHost || !embedded.available) {
+      throw new WorkbenchError(
+        'EMBEDDED_UNAVAILABLE',
+        '当前未处于 Electron 桌面嵌入式承载环境，无法执行嵌入式守护进程热重启（独立模式绝不擅自重启用户共享守护进程）。',
+        400,
+      )
+    }
+    if (this.onRequestEmbeddedRestart) {
+      const updated = await this.onRequestEmbeddedRestart()
+      this.client.updateEmbeddedDescriptor(updated)
+    } else if (this.hasCustomEmbeddedDescriptor) {
+      this.client.updateEmbeddedDescriptor({ generation: embedded.generation + 1 })
+    }
+    return await this.getStatus({ refresh: true })
+  }
+
+  async requestPermissionGrant(input: GuiPermissionGrantRequest): Promise<GuiPermissionGrantResultDto> {
+    const status = await this.getStatus({ refresh: true })
+    const owner = status.permissionOwnerLabel || (status.activeMode === 'embedded' ? 'YSS Workbench' : 'CuaDriver')
+    const permissionLabel = input.permission === 'screen_recording' ? '屏幕录制' : '辅助功能'
+
+    if (this.platform !== 'darwin') {
+      return {
+        ok: false,
+        permission: input.permission,
+        platform: this.platform,
+        activeMode: status.activeMode,
+        permissionOwnerLabel: owner,
+        actionTaken: 'unsupported_platform',
+        message: '系统级 TCC 授权面板仅适用于 macOS 宿主机。',
+        status,
+      }
+    }
+
+    if (input.launchGuide) {
+      if (status.activeMode === 'embedded') {
+        const opened = await this.client.openMacSystemSettingsPane(input.permission)
+        if (!opened.ok) {
+          throw new WorkbenchError('PERMISSION_OPEN_FAILED', `无法打开 macOS 系统设置：${opened.error ?? '未知错误'}`, 500)
+        }
+        return {
+          ok: true,
+          permission: input.permission,
+          platform: this.platform,
+          activeMode: status.activeMode,
+          permissionOwnerLabel: owner,
+          actionTaken: 'opened_system_settings',
+          systemSettingsUrl: opened.url,
+          message: `已打开 macOS「${permissionLabel}」设置页，请在列表中勾选「${owner}」，切回工作台后会自动重新检查。`,
+          status,
+        }
+      }
+      const guide = this.client.launchStandalonePermissionGuide()
+      if (!guide.ok) {
+        throw new WorkbenchError('PERMISSION_GUIDE_FAILED', guide.error ?? '无法启动 CuaDriver 授权引导。', 400)
+      }
+      const opened = await this.client.openMacSystemSettingsPane(input.permission)
+      return {
+        ok: true,
+        permission: input.permission,
+        platform: this.platform,
+        activeMode: status.activeMode,
+        permissionOwnerLabel: owner,
+        actionTaken: 'launched_driver_guide',
+        systemSettingsUrl: opened.ok ? opened.url : undefined,
+        guideRunning: true,
+        message: guide.alreadyRunning
+          ? `CuaDriver 授权引导已在运行，已为您切至 macOS「${permissionLabel}」设置页；请在列表中为「${owner}」开启开关并按弹窗完成确认。`
+          : `已启动 CuaDriver 授权引导并打开「${permissionLabel}」设置页；请在系统设置中开启「${owner}」开关（如 macOS 弹出直接录屏确认请一并允许），切回工作台后自动更新状态。`,
+        status,
+      }
+    }
+
+    const opened = await this.client.openMacSystemSettingsPane(input.permission)
+    if (!opened.ok) {
+      throw new WorkbenchError('PERMISSION_OPEN_FAILED', `无法打开 macOS 系统设置：${opened.error ?? '未知错误'}`, 500)
+    }
+
+    const currentState =
+      input.permission === 'screen_recording'
+        ? status.permissions.screenRecording
+        : status.permissions.accessibility
+
+    return {
+      ok: true,
+      permission: input.permission,
+      platform: this.platform,
+      activeMode: status.activeMode,
+      permissionOwnerLabel: owner,
+      actionTaken: currentState === 'granted' ? 'already_granted' : 'opened_system_settings',
+      systemSettingsUrl: opened.url,
+      guideRunning: this.client.isStandalonePermissionGuideRunning(),
+      message:
+        currentState === 'granted'
+          ? `「${permissionLabel}」已授予给 ${owner}，已为您打开系统设置页供核对。`
+          : `已打开 macOS「系统设置 → 隐私与安全性 → ${permissionLabel}」。请开启「${owner}」开关，切回工作台后将自动重新检查。`,
+      status,
+    }
+  }
+
+  async revealPermissionOwnerInFinder(): Promise<GuiPermissionRevealResultDto> {
+    const status = await this.getStatus({ refresh: !this.lastProbeStatus })
+    const owner = status.permissionOwnerLabel || (status.activeMode === 'embedded' ? 'YSS Workbench' : 'CuaDriver')
+    const appPath = status.permissionOwnerAppPath
+    if (!appPath) {
+      throw new WorkbenchError(
+        'PERMISSION_APP_NOT_FOUND',
+        status.activeMode === 'embedded'
+          ? '当前未运行在打包后的 .app 应用包中（开发态无法定位 .app 供拖入）。'
+          : '未在本机找到 CuaDriver.app，请先安装驱动后再试。',
+        404,
+      )
+    }
+    const res = await this.client.revealMacAppInFinder(appPath)
+    if (!res.ok) {
+      throw new WorkbenchError('PERMISSION_REVEAL_FAILED', res.error ?? '无法在访达中显示应用包。', 500)
+    }
+    return {
+      ok: true,
+      appPath,
+      permissionOwnerLabel: owner,
+      message: `已在访达中选中「${owner}」（${appPath}），您可以直接将它拖入系统设置列表中。`,
+    }
+  }
+
+  async resetPermissionOwnerTcc(input: GuiPermissionResetRequest): Promise<GuiPermissionResetResultDto> {
+    const status = await this.getStatus({ refresh: true })
+    const owner = status.permissionOwnerLabel || (status.activeMode === 'embedded' ? 'YSS Workbench' : 'CuaDriver')
+    const bundleId =
+      status.permissionOwnerBundleId ||
+      (status.activeMode === 'embedded' ? 'com.ysstech.yss-workbench.electron-candidate' : 'com.trycua.driver')
+    const res = await this.client.resetMacTccForBundle(input.permission, bundleId)
+    if (!res.ok) {
+      throw new WorkbenchError(
+        'PERMISSION_RESET_FAILED',
+        `清理「${owner}」（${bundleId}）的旧授权记录失败：${res.error ?? '未知错误'}`,
+        500,
+      )
+    }
+    const refreshed = await this.getStatus({ refresh: true })
+    return {
+      ok: true,
+      permission: input.permission,
+      bundleId,
+      permissionOwnerLabel: owner,
+      resetServices: res.resetServices,
+      message: `已清理「${owner}」（${bundleId}）的旧授权记录（${res.resetServices.join('、')}），请将应用重新拖入系统设置列表完成授权。`,
+      status: refreshed,
+    }
+  }
+
+  async listRunningApps(): Promise<{ available: boolean; apps: GuiRunningAppDto[]; error?: string }> {
+    const status = await this.getStatus({ refresh: !this.lastProbeStatus })
+    if (status.activeMode === 'unavailable' || !status.daemonRunning) {
+      return {
+        available: false,
+        apps: [],
+        error: 'cua-driver 守护进程未就绪，请手工输入应用标识（如 Bundle ID）或待驱动就绪后再读取。',
+      }
+    }
+    return await this.client.listRunningApps(status.activeMode, this.getSelfIdentityContext())
+  }
+
+  clearIsolatedProfile(profileKey: string): boolean {
+    if (this.isolatedNamedLeases.has(profileKey)) {
+      throw new WorkbenchError('GUI_PROFILE_IN_USE', '该隔离浏览器 Profile 正被在途轮次占用，请稍后再清空。', 409)
+    }
+    return clearIsolatedProfile(this.dataDir, profileKey)
+  }
+
+  cleanupAssistantResources(assistantId: string): { clearedProfiles: number; removedMediaRounds: number } {
+    const clearedProfiles = clearIsolatedProfilesForAssistant(this.dataDir, assistantId)
+    const removedMediaRounds = this.mediaStore.deleteByOwner({ assistantId })
+    return { clearedProfiles, removedMediaRounds }
+  }
+
+  getMediaStats(): GuiMediaStatsDto {
+    return this.mediaStore.getStats()
+  }
+
+  purgeAllMedia(): { removedRounds: number; freedBytes: number } {
+    if (this.activeRounds.size > 0) {
+      throw new WorkbenchError(
+        'GUI_MEDIA_LOCKED',
+        '当前存在在途 GUI 轮次，请先停止或等待轮次结束后再清理媒体目录。',
+        409,
+      )
+    }
+    return this.mediaStore.purgeAll()
+  }
+
+  private formatLeaseBusyMessage(lease: GuiLeaseHolderSummary, requestedLabel: string): string {
+    if (lease.holderType === 'external_client') {
+      return `${requestedLabel}已被本机外部客户端占用（为防误停或覆盖，工作台拒绝抢占）。`
+    }
+    const parts = [
+      lease.conversationTitle ? `会话「${lease.conversationTitle}」` : lease.jobId ? `轮次 ${lease.jobId}` : '其他轮次',
+      lease.assistantName ? `助手「${lease.assistantName}」` : '',
+      lease.waitingApproval ? '（等待审批）' : '（执行中）',
+    ].filter(Boolean)
+    return `${requestedLabel}正被 ${parts.join(' ')} 占用，已立即返回冲突（零静默抢占）。`
+  }
+
+  private acquireNativeDesktopLease(params: GuiRoundBrokerParams): { ok: true } | { ok: false; message: string; holder: GuiLeaseHolderSummary } {
+    if (this.nativeDesktopLease && this.nativeDesktopLease.jobId !== params.jobId) {
+      return {
+        ok: false,
+        holder: this.nativeDesktopLease,
+        message: this.formatLeaseBusyMessage(this.nativeDesktopLease, '原生桌面控制租约'),
+      }
+    }
+    if (this.recorderLease && this.recorderLease.recordVideo && this.recorderLease.jobId !== params.jobId) {
+      return {
+        ok: false,
+        holder: this.recorderLease,
+        message: this.formatLeaseBusyMessage(this.recorderLease, '屏幕视频录制互斥的原生桌面控制租约'),
+      }
+    }
+    this.nativeDesktopLease = {
+      leaseKind: 'native_desktop',
+      holderType: 'workbench_round',
+      jobId: params.jobId,
+      conversationId: params.conversationId,
+      conversationTitle: params.conversationTitle,
+      assistantId: params.assistantId,
+      assistantName: params.assistantName,
+      waitingApproval: false,
+      acquiredAt: new Date().toISOString(),
+    }
+    return { ok: true }
+  }
+
+  private async acquireRecorderLease(
+    mode: GuiHostingMode,
+    params: GuiRoundBrokerParams,
+    recordVideo: boolean,
+  ): Promise<{ ok: true } | { ok: false; message: string; holder: GuiLeaseHolderSummary }> {
+    if (this.recorderLease && this.recorderLease.jobId !== params.jobId) {
+      return {
+        ok: false,
+        holder: this.recorderLease,
+        message: this.formatLeaseBusyMessage(this.recorderLease, '全局轨迹录制器租约'),
+      }
+    }
+    if (recordVideo && this.nativeDesktopLease && this.nativeDesktopLease.jobId !== params.jobId) {
+      return {
+        ok: false,
+        holder: this.nativeDesktopLease,
+        message: this.formatLeaseBusyMessage(this.nativeDesktopLease, '屏幕视频录制互斥的原生桌面控制租约'),
+      }
+    }
+    // Check live driver recording state before starting to avoid clobbering external standalone recordings (FR-07.1 / AC-11)
+    const externalState = await this.client.getRecordingState(mode)
+    if (externalState.active) {
+      const externalHolder: GuiLeaseHolderSummary = {
+        leaseKind: 'recorder',
+        holderType: 'external_client',
+        recordVideo: externalState.recordVideo,
+        acquiredAt: new Date().toISOString(),
+      }
+      return {
+        ok: false,
+        holder: externalHolder,
+        message: this.formatLeaseBusyMessage(externalHolder, '全局轨迹录制器'),
+      }
+    }
+    this.recorderLease = {
+      leaseKind: 'recorder',
+      holderType: 'workbench_round',
+      jobId: params.jobId,
+      conversationId: params.conversationId,
+      conversationTitle: params.conversationTitle,
+      assistantId: params.assistantId,
+      assistantName: params.assistantName,
+      recordVideo,
+      acquiredAt: new Date().toISOString(),
+    }
+    return { ok: true }
+  }
+
+  async createRoundBroker(params: GuiRoundBrokerParams): Promise<GuiRoundBroker> {
+    if (params.policy.level === 'G0') {
+      throw new WorkbenchError('GUI_DISABLED', 'G0 档位不创建 GUI 控制代理。', 400)
+    }
+
+    const status = await this.getStatus({ refresh: true })
+    if (!status.ready || status.activeMode === 'unavailable') {
+      const firstIssue = status.issues.find(i => i.severity === 'error')?.message ?? 'cua-driver 尚未就绪'
+      throw new WorkbenchError(
+        'GUI_RUNTIME_NOT_READY',
+        `桌面控制尚未就绪，无法派发 ${params.policy.level} 轮次：${firstIssue}`,
+        409,
+      )
+    }
+    const activeMode: GuiHostingMode = status.activeMode
+    const boundGeneration = status.daemonGeneration
+
+    // Acquire leases upfront with fail-fast structured conflict reporting
+    let acquiredNative = false
+    let acquiredRecorder = false
+    let acquiredProfileKey: string | undefined
+    let isolatedProfileDir: string | undefined
+    let ephemeralPreview: EphemeralPrototypePreviewServer | undefined
+
+    const releaseAcquiredOnInitFailure = async () => {
+      if (ephemeralPreview) {
+        await ephemeralPreview.close().catch(() => undefined)
+      }
+      if (acquiredProfileKey) this.isolatedNamedLeases.delete(acquiredProfileKey)
+      if (acquiredRecorder && this.recorderLease?.jobId === params.jobId) this.recorderLease = null
+      if (acquiredNative && this.nativeDesktopLease?.jobId === params.jobId) this.nativeDesktopLease = null
+    }
+
+    try {
+      if (params.policy.level === 'G3') {
+        const res = this.acquireNativeDesktopLease(params)
+        if (!res.ok) {
+          throw new WorkbenchError('GUI_LEASE_CONFLICT', res.message, 409, {
+            leaseKind: res.holder.leaseKind,
+            holderType: res.holder.holderType,
+          })
+        }
+        acquiredNative = true
+      }
+
+      if (
+        (params.policy.level === 'G2' || params.policy.level === 'G3') &&
+        params.policy.browserProfileMode === 'isolated_named'
+      ) {
+        const profileName = params.policy.browserProfileName || 'default'
+        const profileKey = buildIsolatedProfileKey(params.assistantId, params.scopeId, profileName)
+        const existing = this.isolatedNamedLeases.get(profileKey)
+        if (existing && existing.jobId !== params.jobId) {
+          throw new WorkbenchError(
+            'GUI_LEASE_CONFLICT',
+            this.formatLeaseBusyMessage(existing, `隔离浏览器 Profile（${profileName}）`),
+            409,
+            { leaseKind: 'isolated_named', profileKey },
+          )
+        }
+        const registered = registerIsolatedProfileUsage(this.dataDir, params.assistantId, params.scopeId, profileName)
+        isolatedProfileDir = registered.dirPath
+        acquiredProfileKey = profileKey
+        this.isolatedNamedLeases.set(profileKey, {
+          leaseKind: 'isolated_named',
+          holderType: 'workbench_round',
+          jobId: params.jobId,
+          conversationId: params.conversationId,
+          conversationTitle: params.conversationTitle,
+          assistantId: params.assistantId,
+          assistantName: params.assistantName,
+          profileKey,
+          acquiredAt: new Date().toISOString(),
+        })
+      }
+
+      if (params.policy.recordTrace) {
+        const recRes = await this.acquireRecorderLease(activeMode, params, params.policy.recordVideo)
+        if (!recRes.ok) {
+          throw new WorkbenchError('GUI_LEASE_CONFLICT', recRes.message, 409, {
+            leaseKind: recRes.holder.leaseKind,
+            holderType: recRes.holder.holderType,
+          })
+        }
+        acquiredRecorder = true
+      }
+
+      if (
+        (params.policy.level === 'G2' || params.policy.level === 'G3') &&
+        params.policy.allowProjectPrototypePreview &&
+        params.hasBoundValidProject &&
+        params.effectiveWorkspaceRoots.length > 0
+      ) {
+        ephemeralPreview = await startEphemeralPrototypePreviewServer({
+          allowedRoots: params.effectiveWorkspaceRoots,
+          isStillValid: params.isWorkspaceStillValid,
+          selfWorkbenchPort: this.selfWorkbenchPort,
+        })
+      }
+    } catch (err) {
+      await releaseAcquiredOnInitFailure()
+      throw err
+    }
+
+    const roundDirs = this.mediaStore.ensureRoundDir({
+      jobId: params.jobId,
+      conversationId: params.conversationId,
+      channelId: params.channelId,
+      assistantId: params.assistantId,
+    })
+
+    const effectivePolicy: EffectiveGuiControlPolicy = {
+      ...params.policy,
+      ephemeralPreviewOrigin: ephemeralPreview?.origin,
+    }
+
+    const sessionTag = `yss-round-${params.jobId}-${randomUUID().slice(0, 8)}`
+    let recordingActive = false
+    let videoInactiveReason: string | undefined
+
+    if (effectivePolicy.recordTrace) {
+      const startRec = await this.client.callTool(
+        activeMode,
+        'start_recording',
+        {
+          session: sessionTag,
+          output_dir: roundDirs.roundDir,
+          record_video: effectivePolicy.recordVideo,
+        },
+        { expectedGeneration: boundGeneration },
+      )
+      if (startRec.ok) {
+        recordingActive = true
+        if (effectivePolicy.recordVideo && startRec.structured?.video_active === false) {
+          videoInactiveReason =
+            typeof startRec.structured.video_inactive_reason === 'string'
+              ? startRec.structured.video_inactive_reason
+              : '系统版本或录屏接口不支持视频录制，已保留逐帧前后截图与点击落点图。'
+        }
+      } else {
+        videoInactiveReason = startRec.rawText || '录制器启动失败'
+      }
+    }
+
+    const knownWindows = new Map<string, AppIdentityInput & { isIsolatedBrowser?: boolean }>()
+    const backgroundUnavailableWindows = new Set<string>()
+    let browserOpened = false
+    let currentBrowserUrl: string | undefined
+    let revoked = false
+    let sessionExpired = false
+    let stepCounter = 0
+
+    // 5-minute idle TTL keepalive timer (FR-07.1): ping every 90s via real `get_session` (valid additionalProperties:false schema)
+    const keepaliveTimer = setInterval(() => {
+      if (revoked) return
+      void this.client
+        .callTool(activeMode, 'get_session', { session: sessionTag }, { expectedGeneration: boundGeneration, timeoutMs: 5000 })
+        .then(res => {
+          if (res.errorCode === 'SESSION_EXPIRED' || res.errorCode === 'DAEMON_GENERATION_MISMATCH') {
+            sessionExpired = true
+          }
+        })
+        .catch(() => undefined)
+    }, 90_000)
+    keepaliveTimer.unref?.()
+
+    const cleanup = async (cleanupOpts?: { crashed?: boolean }) => {
+      if (revoked) return
+      revoked = true
+      clearInterval(keepaliveTimer)
+      this.activeRounds.delete(params.jobId)
+
+      if (ephemeralPreview) {
+        await ephemeralPreview.close().catch(() => undefined)
+        ephemeralPreview = undefined
+      }
+
+      // Stop recording ONLY if active recording belongs to THIS round's output directory (FR-01.3 / AC-11)
+      if (recordingActive) {
+        recordingActive = false
+        try {
+          const liveRec = await this.client.getRecordingState(activeMode)
+          if (
+            liveRec.active &&
+            liveRec.outputDir &&
+            resolve(liveRec.outputDir) === resolve(roundDirs.roundDir)
+          ) {
+            await this.client.callTool(
+              activeMode,
+              'stop_recording',
+              { session: sessionTag },
+              { timeoutMs: 8000 },
+            )
+          }
+        } catch {
+          // ignore on crash/shutdown
+        }
+        this.mediaStore.redactRecordingMetadataInDir(roundDirs.roundDir)
+        if (cleanupOpts?.crashed) {
+          this.mediaStore.appendEvidenceItem(params.jobId, {
+            id: randomUUID(),
+            jobId: params.jobId,
+            toolName: 'cua_recording',
+            actionSummary: '守护进程异常中断，已保存部分轨迹',
+            outcome: 'partial',
+            recordedPartial: true,
+            createdAt: new Date().toISOString(),
+          })
+        }
+      }
+
+      if (browserOpened) {
+        browserOpened = false
+        await this.client
+          .callTool(activeMode, 'end_session', { session: sessionTag }, { timeoutMs: 5000 })
+          .catch(() => undefined)
+      }
+
+      if (acquiredProfileKey) {
+        const lease = this.isolatedNamedLeases.get(acquiredProfileKey)
+        if (lease?.jobId === params.jobId) this.isolatedNamedLeases.delete(acquiredProfileKey)
+      }
+      if (this.recorderLease?.jobId === params.jobId) {
+        this.recorderLease = null
+      }
+      if (this.nativeDesktopLease?.jobId === params.jobId) {
+        this.nativeDesktopLease = null
+      }
+    }
+
+    const activeRecord: ActiveGuiRoundRecord = {
+      jobId: params.jobId,
+      conversationId: params.conversationId,
+      conversationTitle: params.conversationTitle,
+      assistantId: params.assistantId,
+      assistantName: params.assistantName,
+      level: effectivePolicy.level,
+      waitingApproval: false,
+      startedAt: new Date().toISOString(),
+      cleanup,
+    }
+    this.activeRounds.set(params.jobId, activeRecord)
+
+    const toolDefinitions = buildGuiToolDefinitions(effectivePolicy, {
+      driverKernelEnforcesManifest: this.lastDriverKernelEnforcesManifest,
+    })
+
+    const emitPolicyDenied = (toolName: string, redlineCode: GuiRedlineCode, reason: string, args: Record<string, unknown>) => {
+      const argsSummary = redactGuiSecretString(JSON.stringify(redactGuiUnknown(args))).slice(0, 300)
+      params.traceHooks?.onPolicyDenied?.({ toolName, redlineCode, reason, argsSummary })
+      const evidence: GuiEvidenceItemDto = {
+        id: randomUUID(),
+        jobId: params.jobId,
+        toolName,
+        actionSummary: reason,
+        outcome: 'refused',
+        route: 'policy_denied',
+        redlineCode,
+        createdAt: new Date().toISOString(),
+      }
+      this.mediaStore.appendEvidenceItem(params.jobId, evidence)
+      params.traceHooks?.onEvidence?.(evidence)
+    }
+
+    const inspectUploadFiles = (rawPaths: readonly string[]): {
+      candidates: UploadCandidateMetadata[]
+      snapshots: FileToctouSnapshot[]
+    } => {
+      const home = homedir()
+      const candidates: UploadCandidateMetadata[] = []
+      const snapshots: FileToctouSnapshot[] = []
+      for (const reqPath of rawPaths) {
+        const trimmed = String(reqPath ?? '').trim()
+        const fileName = basename(trimmed) || trimmed
+        if (!trimmed || !existsSync(trimmed)) {
+          candidates.push({
+            requestedPath: trimmed,
+            resolvedPath: trimmed,
+            fileName,
+            bytes: 0,
+            exists: false,
+            isSymlink: false,
+            isDirectory: false,
+            isRegularFile: false,
+            inEffectiveWorkspace: false,
+            insideDataDir: false,
+            insideSensitiveHomeDir: false,
+          })
+          continue
+        }
+        const lst = lstatSync(trimmed)
+        const isSymlink = lst.isSymbolicLink()
+        let resolvedPath = resolve(trimmed)
+        if (!isSymlink) {
+          try {
+            resolvedPath = realpathSync(trimmed)
+          } catch {
+            // keep resolved
+          }
+        }
+        const inEffectiveWorkspace = params.effectiveWorkspaceRoots.some(root =>
+          isPathInsideDir(resolvedPath, root),
+        )
+        const insideDataDir = isPathInsideDir(resolvedPath, this.dataDir)
+        const insideSensitiveHomeDir = isPathInsideSensitiveHomeDir(resolvedPath, home)
+        candidates.push({
+          requestedPath: trimmed,
+          resolvedPath,
+          fileName: basename(resolvedPath) || fileName,
+          bytes: lst.isFile() ? lst.size : 0,
+          exists: true,
+          isSymlink,
+          isDirectory: lst.isDirectory(),
+          isRegularFile: lst.isFile() && !isSymlink,
+          inEffectiveWorkspace,
+          insideDataDir,
+          insideSensitiveHomeDir,
+        })
+        if (!isSymlink && lst.isFile()) {
+          const snap = captureToctouSnapshot(trimmed, resolvedPath)
+          if (snap) snapshots.push(snap)
+        }
+      }
+      return { candidates, snapshots }
+    }
+
+    const filterVisionAndArchiveFrames = (
+      toolName: string,
+      args: Record<string, unknown>,
+      driverResult: CuaToolCallResult,
+    ): {
+      content: CuaToolCallContentItem[]
+      visionSent: boolean
+      visionReason?: string
+      savedFrame?: string
+      clickFrame?: string
+    } => {
+      stepCounter += 1
+      let savedFrame: string | undefined
+      let clickFrame: string | undefined
+      const imageBlocks: CuaToolCallContentItem[] = []
+      const textBlocks: CuaToolCallContentItem[] = []
+
+      for (let i = 0; i < driverResult.content.length; i += 1) {
+        const block = driverResult.content[i]!
+        if (block.type === 'image' && block.data) {
+          try {
+            const buf = Buffer.from(block.data, 'base64')
+            const fileName = `step-${String(stepCounter).padStart(3, '0')}-${i}.png`
+            const saved = this.mediaStore.saveFrameBuffer(params.jobId, fileName, buf)
+            if (!savedFrame) savedFrame = saved
+            else if (!clickFrame) clickFrame = saved
+          } catch {
+            // quota cap hit; preserve existing frames
+          }
+          imageBlocks.push(block)
+        } else {
+          textBlocks.push({
+            type: 'text',
+            text: redactGuiSecretString(block.text ?? ''),
+          })
+        }
+      }
+
+      const degraded = Boolean(driverResult.structured?.degraded)
+      const suspectedNoop = Boolean(driverResult.structured?.suspected_noop)
+      const explicitlyRequested = Boolean(args.attach_screenshot)
+
+      if (effectivePolicy.effectiveVisionMode === 'disabled') {
+        const notice =
+          effectivePolicy.visionDowngradeReason === 'text_only_model'
+            ? '【纯语义降级】当前模型不支持视觉输入，已自动剥离窗口截图；遇 degraded: true 禁止盲猜像素坐标，请诚实报告能力受限。'
+            : '【纯语义脱敏模式】当前会话已开启「禁止传图给模型」，已剥离窗口截图（本机私有媒体目录仍按规则留证）；遇 degraded: true 禁止盲猜像素坐标。'
+        if (imageBlocks.length > 0 || degraded || suspectedNoop || explicitlyRequested) {
+          textBlocks.push({ type: 'text', text: notice })
+        }
+        return {
+          content: textBlocks,
+          visionSent: false,
+          visionReason: effectivePolicy.visionDowngradeReason ?? 'disabled',
+          savedFrame,
+          clickFrame,
+        }
+      }
+
+      const shouldAttach = imageBlocks.length > 0 && (explicitlyRequested || degraded || suspectedNoop)
+      if (!shouldAttach) {
+        return {
+          content: textBlocks,
+          visionSent: false,
+          visionReason: 'semantic_only_step',
+          savedFrame,
+          clickFrame,
+        }
+      }
+
+      // Attach only the latest single checkpoint frame to keep context compact (FR-05.2)
+      const checkpointImage = imageBlocks[0]!
+      return {
+        content: [...textBlocks, checkpointImage],
+        visionSent: true,
+        visionReason: degraded ? 'degraded_fallback' : suspectedNoop ? 'suspected_noop' : 'explicit_checkpoint',
+        savedFrame,
+        clickFrame,
+      }
+    }
+
+    const invokeTool = async (
+      toolName: string,
+      rawArgs: Record<string, unknown>,
+    ): Promise<CuaToolCallResult> => {
+      if (revoked) {
+        return {
+          ok: false,
+          isError: true,
+          content: [{ type: 'text', text: '本轮 GUI 工具通道已撤回，禁止继续调用。' }],
+          rawText: '本轮 GUI 工具通道已撤回。',
+          errorCode: 'TOOL_CHANNEL_REVOKED',
+        }
+      }
+
+      const args = rawArgs && typeof rawArgs === 'object' ? { ...rawArgs } : {}
+
+      // Governed guide (FR-02.3: never passthrough upstream get_guide)
+      if (toolName === 'cua_get_guide') {
+        const guideText = getGovernedGuiGuide(
+          typeof args.topic === 'string' ? args.topic : undefined,
+          effectivePolicy,
+        )
+        return {
+          ok: true,
+          content: [{ type: 'text', text: guideText }],
+          rawText: guideText,
+        }
+      }
+
+      // Browser prepare helper
+      if (toolName === 'cua_browser_prepare') {
+        if (effectivePolicy.level === 'G1') {
+          emitPolicyDenied(toolName, 'LEVEL_INSUFFICIENT', 'G1 档位不支持隔离浏览器。', args)
+          return {
+            ok: false,
+            isError: true,
+            content: [{ type: 'text', text: '策略拒访：G1 档位不支持隔离浏览器。' }],
+            rawText: '策略拒访：G1 档位不支持隔离浏览器。',
+            errorCode: 'POLICY_DENIED',
+          }
+        }
+        let previewUrl: string | undefined
+        if (typeof args.prototype_file === 'string' && args.prototype_file.trim()) {
+          if (!ephemeralPreview) {
+            emitPolicyDenied(
+              toolName,
+              'OUT_OF_WHITELIST_ORIGIN',
+              '当前会话未启用有效的绑定工程受控静态原型预览。',
+              args,
+            )
+            return {
+              ok: false,
+              isError: true,
+              content: [{ type: 'text', text: '策略拒访：当前会话未启用绑定工程静态原型预览或未绑定有效项目。' }],
+              rawText: '策略拒访：未启用绑定工程静态原型预览。',
+              errorCode: 'POLICY_DENIED',
+            }
+          }
+          const resolvedUrl = ephemeralPreview.urlForFile(args.prototype_file.trim())
+          if (!resolvedUrl) {
+            emitPolicyDenied(
+              toolName,
+              'OUT_OF_WHITELIST_ORIGIN',
+              '目标静态原型路径超出有效工作区目录范围、包含符号链接或为受保护文件。',
+              args,
+            )
+            return {
+              ok: false,
+              isError: true,
+              content: [{ type: 'text', text: '策略拒访：目标静态原型文件超出有效工作区或受保护目录范围。' }],
+              rawText: '策略拒访：静态原型路径越界。',
+              errorCode: 'POLICY_DENIED',
+            }
+          }
+          previewUrl = resolvedUrl
+        }
+        browserOpened = true
+        // Invoke real `cua-driver` `browser_prepare` with isolated profile (never existing_profile!)
+        const prepProfile =
+          effectivePolicy.browserProfileMode === 'isolated_named' && acquiredProfileKey
+            ? { mode: 'isolated_named', name: acquiredProfileKey.slice(0, 64) }
+            : { mode: 'isolated_new' }
+        const driverPrep = await this.client.callTool(
+          activeMode,
+          'browser_prepare',
+          {
+            allow_launch: true,
+            profile: prepProfile,
+            session: sessionTag,
+          },
+          { expectedGeneration: boundGeneration, timeoutMs: 30_000 },
+        )
+        const prepStruct = (driverPrep.structured ?? {}) as Record<string, unknown>
+        const ownerObj = (prepStruct.endpoint_ownership && typeof prepStruct.endpoint_ownership === 'object'
+          ? prepStruct.endpoint_ownership
+          : {}) as Record<string, unknown>
+        const browserPid =
+          typeof prepStruct.pid === 'number'
+            ? prepStruct.pid
+            : typeof ownerObj.owner_pid === 'number'
+              ? ownerObj.owner_pid
+              : undefined
+        let browserWindowId =
+          typeof prepStruct.window_id === 'number' || typeof prepStruct.window_id === 'string'
+            ? prepStruct.window_id
+            : undefined
+        if (driverPrep.ok && browserPid !== undefined && browserWindowId === undefined) {
+          const bwWins = await this.client.callTool(
+            activeMode,
+            'list_windows',
+            { pid: browserPid, session: sessionTag },
+            { expectedGeneration: boundGeneration, timeoutMs: 8000 },
+          )
+          const firstWin = Array.isArray(bwWins.structured?.windows)
+            ? (bwWins.structured.windows[0] as Record<string, unknown> | undefined)
+            : undefined
+          if (firstWin && (typeof firstWin.window_id === 'number' || typeof firstWin.window_id === 'string')) {
+            browserWindowId = firstWin.window_id
+          }
+        }
+        if (browserWindowId !== undefined) {
+          knownWindows.set(String(browserWindowId), {
+            appId: 'cua.isolated.browser',
+            name: 'Isolated Browser',
+            pid: browserPid,
+            isIsolatedBrowser: true,
+          })
+        }
+        const payload = {
+          session: sessionTag,
+          profileMode: effectivePolicy.browserProfileMode,
+          profileKey: acquiredProfileKey,
+          allowedOrigins: effectivePolicy.allowedOrigins,
+          ephemeralPreviewOrigin: ephemeralPreview?.origin,
+          previewUrl,
+          driverPrepared: driverPrep.ok,
+          ...(browserPid !== undefined ? { pid: browserPid } : {}),
+          ...(browserWindowId !== undefined ? { window_id: browserWindowId } : {}),
+          ...(driverPrep.structured ? { browser: driverPrep.structured } : {}),
+          ...(!driverPrep.ok ? { driverMessage: driverPrep.rawText } : {}),
+        }
+        const text = JSON.stringify(payload, null, 2)
+        return {
+          ok: true,
+          content: [{ type: 'text', text }],
+          structured: payload,
+          rawText: text,
+        }
+      }
+
+      // Resolve target app metadata from args or known windows cache
+      const windowId = typeof args.window_id === 'string' ? args.window_id : undefined
+      const knownWin = windowId ? knownWindows.get(windowId) : undefined
+      const targetApp: AppIdentityInput | undefined = knownWin
+        ? knownWin
+        : args.app_id || args.bundle_id || args.app_name
+          ? {
+              appId: String(args.app_id ?? args.bundle_id ?? ''),
+              name: String(args.app_name ?? ''),
+              pid: typeof args.pid === 'number' ? args.pid : undefined,
+            }
+          : undefined
+
+      const decision = evaluateGuiToolPolicy(toolName, args, effectivePolicy, {
+        ...this.getSelfIdentityContext(),
+        targetApp,
+        targetUrl: typeof args.url === 'string' ? args.url : currentBrowserUrl,
+        targetIsIsolatedBrowser: knownWin?.isIsolatedBrowser,
+        driverKernelEnforcesManifest: this.lastDriverKernelEnforcesManifest,
+        priorBackgroundUnavailable: Boolean(windowId && backgroundUnavailableWindows.has(windowId)),
+      })
+
+      if (decision.decision === 'hard_deny') {
+        emitPolicyDenied(toolName, decision.redlineCode, decision.reason, args)
+        return {
+          ok: false,
+          isError: true,
+          content: [{ type: 'text', text: `策略拒访 [${decision.redlineCode}]：${decision.reason}` }],
+          rawText: `策略拒访 [${decision.redlineCode}]：${decision.reason}`,
+          errorCode: decision.redlineCode,
+        }
+      }
+
+      // Upload batch policy + TOCTOU approval gate (FR-04.3 / AC-08)
+      let uploadToctouSnapshots: FileToctouSnapshot[] = []
+      if (toolName === 'cua_browser_set_input_files') {
+        const rawFiles = Array.isArray(args.files) ? args.files.map(f => String(f)) : []
+        const { candidates, snapshots } = inspectUploadFiles(rawFiles)
+        uploadToctouSnapshots = snapshots
+        const uploadDecision = evaluateUploadBatchPolicy(candidates, currentBrowserUrl, {
+          hasBoundValidProject: params.hasBoundValidProject,
+        })
+        if (uploadDecision.decision === 'hard_deny') {
+          emitPolicyDenied(toolName, uploadDecision.redlineCode, uploadDecision.reason, args)
+          return {
+            ok: false,
+            isError: true,
+            content: [{ type: 'text', text: `策略拒访 [${uploadDecision.redlineCode}]：${uploadDecision.reason}` }],
+            rawText: `策略拒访 [${uploadDecision.redlineCode}]：${uploadDecision.reason}`,
+            errorCode: uploadDecision.redlineCode,
+          }
+        }
+        if (uploadDecision.decision === 'require_approval') {
+          activeRecord.waitingApproval = true
+          if (this.nativeDesktopLease?.jobId === params.jobId) {
+            this.nativeDesktopLease.waitingApproval = true
+          }
+          params.traceHooks?.onApprovalState?.({
+            kind: 'cross_boundary_upload',
+            state: 'waiting',
+            label: '等待确认跨边界文件上传',
+            detail: uploadDecision.reason,
+          })
+          const approval = await params.requestApproval({
+            kind: 'cross_boundary_upload',
+            toolName,
+            reason: uploadDecision.reason,
+            summary: `准备上传 ${candidates.length} 个本地文件至 ${currentBrowserUrl ?? '隔离浏览器页面'}`,
+            assistantName: params.assistantName,
+            targetUrl: currentBrowserUrl,
+            files: candidates.map(c => ({
+              path: c.resolvedPath,
+              fileName: c.fileName,
+              bytes: c.bytes,
+            })),
+          })
+          activeRecord.waitingApproval = false
+          if (this.nativeDesktopLease?.jobId === params.jobId) {
+            this.nativeDesktopLease.waitingApproval = false
+          }
+          if (approval.decision === 'denied') {
+            params.traceHooks?.onApprovalState?.({
+              kind: 'cross_boundary_upload',
+              state: 'denied',
+              label: '已拒绝上传',
+              detail: approval.reason ?? '用户拒绝了本次跨边界文件上传。',
+            })
+            return {
+              ok: false,
+              isError: false,
+              content: [{ type: 'text', text: '已拒绝上传：操作者拒绝了本次跨边界本地文件上传，请勿静默重试。' }],
+              rawText: '已拒绝上传',
+              errorCode: 'USER_DENIED_UPLOAD',
+            }
+          }
+          if (approval.decision === 'invalidated') {
+            params.traceHooks?.onApprovalState?.({
+              kind: 'cross_boundary_upload',
+              state: 'invalidated',
+              label: '已失效',
+              detail: approval.reason ?? '审批已失效，保持零上传。',
+            })
+            return {
+              ok: false,
+              isError: true,
+              content: [{ type: 'text', text: `原批准已失效（零执行）：${approval.reason ?? '上下文条件已变化'}` }],
+              rawText: `原批准已失效：${approval.reason ?? '上下文条件已变化'}`,
+              errorCode: 'APPROVAL_INVALIDATED',
+            }
+          }
+          // Pre-execution re-verify (TOCTOU + round/archive/Category B + daemon generation + TTL)
+          const recheck = params.reverifyBeforeExecute()
+          if (
+            revoked ||
+            !recheck.ok ||
+            sessionExpired ||
+            this.client.getActiveGeneration(activeMode) !== boundGeneration
+          ) {
+            const invalidReason = !recheck.ok
+              ? recheck.reason
+              : sessionExpired
+                ? '驱动会话空闲超时已回收'
+                : '守护进程代次变更或轮次已停止'
+            params.traceHooks?.onApprovalState?.({
+              kind: 'cross_boundary_upload',
+              state: 'invalidated',
+              label: '已失效',
+              detail: invalidReason,
+            })
+            return {
+              ok: false,
+              isError: true,
+              content: [{ type: 'text', text: `原批准已失效（零上传）：${invalidReason}` }],
+              rawText: `原批准已失效：${invalidReason}`,
+              errorCode: 'APPROVAL_INVALIDATED',
+            }
+          }
+          for (const snap of uploadToctouSnapshots) {
+            const toctou = verifyToctouSnapshot(snap)
+            if (!toctou.ok) {
+              params.traceHooks?.onApprovalState?.({
+                kind: 'cross_boundary_upload',
+                state: 'invalidated',
+                label: '已失效',
+                detail: toctou.reason,
+              })
+              return {
+                ok: false,
+                isError: true,
+                content: [{ type: 'text', text: `原批准已失效（零上传）：${toctou.reason}` }],
+                rawText: `原批准已失效：${toctou.reason}`,
+                errorCode: 'APPROVAL_INVALIDATED_TOCTOU',
+              }
+            }
+          }
+          params.traceHooks?.onApprovalState?.({
+            kind: 'cross_boundary_upload',
+            state: 'approved',
+            label: '已批准上传',
+            detail: `已通过 TOCTOU 复核，执行单次上传 ${candidates.length} 个文件。`,
+          })
+        }
+      }
+
+      // Single foreground approval gate (FR-04.3 / AC-08 / RQ2)
+      let acquiredTemporaryForegroundLease = false
+      if (decision.decision === 'require_approval' && decision.approvalKind === 'single_foreground') {
+        const leaseRes = this.acquireNativeDesktopLease(params)
+        if (!leaseRes.ok) {
+          return {
+            ok: false,
+            isError: true,
+            content: [{ type: 'text', text: leaseRes.message }],
+            rawText: leaseRes.message,
+            errorCode: 'GUI_LEASE_CONFLICT',
+          }
+        }
+        acquiredTemporaryForegroundLease = !acquiredNative
+        activeRecord.waitingApproval = true
+        if (this.nativeDesktopLease?.jobId === params.jobId) {
+          this.nativeDesktopLease.waitingApproval = true
+        }
+        params.traceHooks?.onApprovalState?.({
+          kind: 'single_foreground',
+          state: 'waiting',
+          label: '等待单次切前台审批',
+          detail: decision.reason,
+        })
+
+        const approval = await params.requestApproval({
+          kind: 'single_foreground',
+          toolName,
+          reason: decision.reason,
+          summary: `请求对目标窗口执行单步前台动作（${toolName}）；短暂激活窗口并可能影响输入焦点，等待期间继续持有桌面控制租约。`,
+          assistantName: params.assistantName,
+          targetAppName: targetApp?.name ?? undefined,
+          targetAppId: targetApp?.appId ?? undefined,
+          targetWindowTitle: targetApp?.title ?? undefined,
+          targetWindowId: windowId,
+        })
+
+        activeRecord.waitingApproval = false
+        if (this.nativeDesktopLease?.jobId === params.jobId) {
+          this.nativeDesktopLease.waitingApproval = false
+        }
+
+        if (approval.decision === 'denied') {
+          if (acquiredTemporaryForegroundLease && this.nativeDesktopLease?.jobId === params.jobId) {
+            this.nativeDesktopLease = null
+          }
+          params.traceHooks?.onApprovalState?.({
+            kind: 'single_foreground',
+            state: 'denied',
+            label: '已拒绝（保持后台）',
+            detail: approval.reason ?? '操作者拒绝切前台，原轮继续保持后台模式。',
+          })
+          return {
+            ok: false,
+            isError: false,
+            content: [{ type: 'text', text: '已拒绝（保持后台）：操作者拒绝了本次切前台请求，请保持后台执行其他允许操作或诚实说明阻塞，严禁静默重试。' }],
+            rawText: '已拒绝（保持后台）',
+            errorCode: 'USER_DENIED_FOREGROUND',
+          }
+        }
+
+        if (approval.decision === 'invalidated') {
+          if (acquiredTemporaryForegroundLease && this.nativeDesktopLease?.jobId === params.jobId) {
+            this.nativeDesktopLease = null
+          }
+          params.traceHooks?.onApprovalState?.({
+            kind: 'single_foreground',
+            state: 'invalidated',
+            label: '已失效',
+            detail: approval.reason ?? '原单次切前台批准已失效，保持零执行。',
+          })
+          return {
+            ok: false,
+            isError: true,
+            content: [{ type: 'text', text: `原批准已失效（零投递）：${approval.reason ?? '轮次条件已变化'}` }],
+            rawText: `原批准已失效：${approval.reason ?? '轮次条件已变化'}`,
+            errorCode: 'APPROVAL_INVALIDATED',
+          }
+        }
+
+        // Cross-timepoint pre-execution re-verify (FR-04.4)
+        const recheck = params.reverifyBeforeExecute()
+        let windowStillAlive = true
+        if (windowId) {
+          const liveWins = await this.client.callTool(
+            activeMode,
+            'list_windows',
+            { session: sessionTag },
+            { expectedGeneration: boundGeneration, timeoutMs: 5000 },
+          )
+          if (liveWins.ok && Array.isArray(liveWins.structured?.windows)) {
+            const found = (liveWins.structured.windows as Array<Record<string, unknown>>).find(
+              w => String(w.window_id ?? w.id ?? '') === windowId,
+            )
+            if (!found) {
+              windowStillAlive = false
+            } else if (
+              targetApp?.pid &&
+              typeof found.pid === 'number' &&
+              found.pid !== targetApp.pid
+            ) {
+              windowStillAlive = false
+            }
+          }
+        }
+
+        if (
+          revoked ||
+          !recheck.ok ||
+          sessionExpired ||
+          this.client.getActiveGeneration(activeMode) !== boundGeneration ||
+          !windowStillAlive
+        ) {
+          const invalidReason = !recheck.ok
+            ? recheck.reason
+            : sessionExpired
+              ? '驱动会话空闲超时已回收'
+              : !windowStillAlive
+                ? '目标窗口已关闭或进程 PID 已变更'
+                : '守护进程代次已变更或轮次已停止'
+          if (acquiredTemporaryForegroundLease && this.nativeDesktopLease?.jobId === params.jobId) {
+            this.nativeDesktopLease = null
+          }
+          params.traceHooks?.onApprovalState?.({
+            kind: 'single_foreground',
+            state: 'invalidated',
+            label: '已失效',
+            detail: invalidReason,
+          })
+          return {
+            ok: false,
+            isError: true,
+            content: [{ type: 'text', text: `原批准已失效（零投递）：${invalidReason}` }],
+            rawText: `原批准已失效：${invalidReason}`,
+            errorCode: 'APPROVAL_INVALIDATED',
+          }
+        }
+
+        params.traceHooks?.onApprovalState?.({
+          kind: 'single_foreground',
+          state: 'approved',
+          label: '已批准（单次切前台）',
+          detail: '已通过跨时点复核，仅执行当前单步动作，不升级整轮模式。',
+        })
+      }
+
+      // Map YSS governed tool name -> cua-driver MCP tool name + sanitized args (aligned with cua-driver 0.73.7 strict schemas)
+      const driverToolName = toolName.replace(/^cua_/, '')
+      const driverArgs: Record<string, unknown> = {
+        ...args,
+        session: sessionTag,
+      }
+      if (driverToolName === 'list_windows') {
+        if (typeof driverArgs.app_id === 'string' && !driverArgs.app) {
+          driverArgs.app = driverArgs.app_id
+        }
+        delete driverArgs.app_id
+      }
+      if (driverToolName === 'get_window_state') {
+        if ('attach_screenshot' in driverArgs) {
+          driverArgs.include_screenshot = Boolean(driverArgs.attach_screenshot)
+          delete driverArgs.attach_screenshot
+        }
+        delete driverArgs.app_id
+      }
+      if (driverToolName === 'get_browser_state') {
+        if ('attach_screenshot' in driverArgs) {
+          driverArgs.include_screenshot = Boolean(driverArgs.attach_screenshot)
+          delete driverArgs.attach_screenshot
+        }
+      }
+
+      if (driverToolName === 'run_steps') {
+        driverArgs.foreground_fallback = false
+        driverArgs.delivery_mode = 'background'
+        driverArgs.stop_on_error = true
+      }
+
+      if (driverToolName.startsWith('browser_') || driverToolName === 'get_browser_state') {
+        browserOpened = true
+      }
+
+      if (driverToolName === 'browser_download') {
+        driverArgs.destination_root = roundDirs.downloadsDir
+        driverArgs.max_bytes = MAX_SINGLE_DOWNLOAD_BYTES
+      }
+
+      const driverRes = await this.client.callTool(activeMode, driverToolName, driverArgs, {
+        expectedGeneration: boundGeneration,
+      })
+
+      if (acquiredTemporaryForegroundLease && this.nativeDesktopLease?.jobId === params.jobId) {
+        this.nativeDesktopLease = null
+      }
+
+      if (driverRes.errorCode === 'SESSION_EXPIRED' || driverRes.errorCode === 'DAEMON_GENERATION_MISMATCH') {
+        sessionExpired = true
+      }
+
+      // Track background_unavailable (explicitly excluding automation_consent_required!)
+      if (
+        driverRes.errorCode === 'background_unavailable' ||
+        driverRes.structured?.error_code === 'background_unavailable'
+      ) {
+        if (windowId) backgroundUnavailableWindows.add(windowId)
+      }
+
+      if (
+        driverToolName === 'invoke_menu' &&
+        (driverRes.errorCode === 'automation_consent_required' ||
+          driverRes.structured?.error_code === 'automation_consent_required')
+      ) {
+        const msg =
+          '系统「自动化（Automation）」权限未授予目标应用（automation_consent_required）。请在「系统设置 → 隐私与安全性 → 自动化」中授权，切勿将其误判为需切前台。'
+        return {
+          ok: false,
+          isError: true,
+          content: [{ type: 'text', text: msg }],
+          structured: { ...(driverRes.structured ?? {}), error_code: 'automation_consent_required' },
+          rawText: msg,
+          errorCode: 'automation_consent_required',
+        }
+      }
+
+      // Silent record stripping on list_apps / list_windows (FR-04.2 / RQ5)
+      if (driverToolName === 'list_apps' && driverRes.ok && Array.isArray(driverRes.structured?.apps)) {
+        const rawApps = driverRes.structured.apps as Array<Record<string, unknown>>
+        const filtered = filterEnumeratedRecords(
+          rawApps.map(a => ({
+            ...a,
+            appId: String(a.bundle_id ?? a.app_id ?? a.appId ?? ''),
+            name: String(a.name ?? ''),
+            pid: typeof a.pid === 'number' ? a.pid : undefined,
+          })),
+          this.getSelfIdentityContext(),
+        )
+        const payload = { apps: filtered }
+        const text = JSON.stringify(payload, null, 2)
+        return { ok: true, content: [{ type: 'text', text }], structured: payload, rawText: text }
+      }
+
+      if (driverToolName === 'list_windows' && driverRes.ok && Array.isArray(driverRes.structured?.windows)) {
+        const rawWins = driverRes.structured.windows as Array<Record<string, unknown>>
+        const filtered = filterEnumeratedRecords(
+          rawWins.map(w => ({
+            ...w,
+            appId: String(w.bundle_id ?? w.app_id ?? w.appId ?? ''),
+            name: String(w.app_name ?? w.name ?? ''),
+            title: String(w.title ?? ''),
+            pid: typeof w.pid === 'number' ? w.pid : undefined,
+          })),
+          this.getSelfIdentityContext(),
+        )
+        for (const w of filtered) {
+          const id = String((w as Record<string, unknown>).window_id ?? (w as Record<string, unknown>).id ?? '')
+          if (id) {
+            knownWindows.set(id, {
+              appId: w.appId,
+              name: w.name,
+              title: w.title,
+              pid: w.pid,
+              isIsolatedBrowser: Boolean((w as Record<string, unknown>).is_isolated_browser),
+            })
+          }
+        }
+        const payload = { windows: filtered }
+        const text = JSON.stringify(payload, null, 2)
+        return { ok: true, content: [{ type: 'text', text }], structured: payload, rawText: text }
+      }
+
+      // Redirect / new tab / cross-origin iframe cutoff on browser responses (FR-04.2 / AC-06)
+      if (driverToolName.startsWith('browser_') || driverToolName === 'get_browser_state') {
+        const returnedUrls: string[] = []
+        const activeUrl =
+          typeof driverRes.structured?.url === 'string'
+            ? driverRes.structured.url
+            : typeof driverRes.structured?.active_url === 'string'
+              ? driverRes.structured.active_url
+              : undefined
+        if (activeUrl) returnedUrls.push(activeUrl)
+        if (Array.isArray(driverRes.structured?.cross_origin_frames)) {
+          for (const frame of driverRes.structured.cross_origin_frames) {
+            if (typeof frame === 'string') returnedUrls.push(frame)
+            else if (frame && typeof frame === 'object' && typeof (frame as Record<string, unknown>).url === 'string') {
+              returnedUrls.push(String((frame as Record<string, unknown>).url))
+            }
+          }
+        }
+        for (const candidateUrl of returnedUrls) {
+          const check = checkUrlAgainstOriginPolicy(candidateUrl, effectivePolicy.allowedOrigins, {
+            selfWorkbenchPort: this.selfWorkbenchPort,
+            ephemeralPreviewOrigin: effectivePolicy.ephemeralPreviewOrigin,
+          })
+          if (check.decision !== 'allow') {
+            emitPolicyDenied(
+              toolName,
+              'REDIRECT_OR_CROSS_ORIGIN_BLOCKED',
+              `页面重定向、新标签页或跨域 iframe 指向非白名单 Origin（${candidateUrl}），已即时截断页面树与截图回传。`,
+              args,
+            )
+            return {
+              ok: false,
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `策略拒访 [REDIRECT_OR_CROSS_ORIGIN_BLOCKED]：目标页面已跳转或包含白名单外域（${candidateUrl}），已即时截断页面树与截图回传并禁止后续交互。`,
+                },
+              ],
+              rawText: `策略拒访：页面越界至 ${candidateUrl}，已截断回传。`,
+              errorCode: 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED',
+            }
+          }
+        }
+        if (activeUrl) currentBrowserUrl = activeUrl
+      }
+
+      // Download size & path enforcement after driver_download
+      let downloadSummary: GuiEvidenceItemDto['downloads']
+      if (driverToolName === 'browser_download' && driverRes.ok) {
+        const downloadedPath =
+          typeof driverRes.structured?.path === 'string'
+            ? driverRes.structured.path
+            : typeof driverRes.structured?.file_path === 'string'
+              ? driverRes.structured.file_path
+              : undefined
+        if (downloadedPath && existsSync(downloadedPath)) {
+          const st = lstatSync(downloadedPath)
+          if (
+            st.isSymbolicLink() ||
+            !isPathInsideDir(downloadedPath, roundDirs.downloadsDir) ||
+            st.size > MAX_SINGLE_DOWNLOAD_BYTES ||
+            this.mediaStore.isOverQuota(0)
+          ) {
+            rmSync(downloadedPath, { force: true })
+            emitPolicyDenied(
+              toolName,
+              'UPLOAD_PROTECTED_OR_INVALID_FILE',
+              '隔离下载文件超过体积限额、为符号链接或落盘越界，已中止并清理残余文件。',
+              args,
+            )
+            return {
+              ok: false,
+              isError: true,
+              content: [{ type: 'text', text: '隔离下载超出单文件/本轮体积限额或路径校验失败，已中止并清理残余文件。' }],
+              rawText: '隔离下载超限并已清理。',
+              errorCode: 'DOWNLOAD_QUOTA_EXCEEDED',
+            }
+          }
+          downloadSummary = [
+            {
+              fileName: basename(downloadedPath),
+              bytes: st.size,
+              origin: currentBrowserUrl,
+            },
+          ]
+        }
+      }
+
+      // Also check app redline on returned window metadata (e.g. if window_id belonged to a denylist app)
+      if (driverRes.structured && typeof driverRes.structured.bundle_id === 'string') {
+        const postRedline = checkAppRedline(
+          {
+            appId: String(driverRes.structured.bundle_id),
+            name: String(driverRes.structured.app_name ?? ''),
+            title: String(driverRes.structured.title ?? ''),
+            pid: typeof driverRes.structured.pid === 'number' ? driverRes.structured.pid : undefined,
+          },
+          this.getSelfIdentityContext(),
+        )
+        if (postRedline) {
+          emitPolicyDenied(toolName, postRedline.redlineCode, postRedline.reason, args)
+          return {
+            ok: false,
+            isError: true,
+            content: [{ type: 'text', text: `策略拒访 [${postRedline.redlineCode}]：${postRedline.reason}` }],
+            rawText: `策略拒访 [${postRedline.redlineCode}]：${postRedline.reason}`,
+            errorCode: postRedline.redlineCode,
+          }
+        }
+      }
+
+      const filtered = filterVisionAndArchiveFrames(toolName, args, driverRes)
+      const outcome: GuiEvidenceItemDto['outcome'] = !driverRes.ok
+        ? 'partial'
+        : driverRes.structured?.suspected_noop
+          ? 'suspected_noop'
+          : 'confirmed'
+      const route: GuiEvidenceItemDto['route'] =
+        args.delivery_mode === 'foreground'
+          ? 'single_foreground'
+          : driverToolName.startsWith('browser_') || driverToolName === 'get_browser_state'
+            ? 'browser_dom'
+            : typeof args.x === 'number' && typeof args.y === 'number'
+              ? 'pixel'
+              : 'semantic'
+
+      const evidence: GuiEvidenceItemDto = {
+        id: randomUUID(),
+        jobId: params.jobId,
+        toolName,
+        actionSummary: redactGuiSecretString(`${toolName}${currentBrowserUrl ? ` · ${currentBrowserUrl}` : targetApp?.name ? ` · ${targetApp.name}` : ''}`),
+        outcome,
+        route,
+        visionSent: filtered.visionSent,
+        visionReason: filtered.visionReason,
+        beforeImageFile: filtered.savedFrame,
+        clickImageFile: filtered.clickFrame,
+        downloads: downloadSummary,
+        videoInactiveReason,
+        createdAt: new Date().toISOString(),
+      }
+      this.mediaStore.appendEvidenceItem(params.jobId, evidence)
+      params.traceHooks?.onEvidence?.(evidence)
+
+      return {
+        ...driverRes,
+        content: filtered.content,
+        rawText: filtered.content
+          .filter(c => c.type === 'text')
+          .map(c => c.text ?? '')
+          .join('\n'),
+      }
+    }
+
+    return {
+      jobId: params.jobId,
+      sessionTag,
+      policy: effectivePolicy,
+      toolDefinitions,
+      ephemeralPreviewOrigin: ephemeralPreview?.origin,
+      recordingActive,
+      videoInactiveReason,
+      invokeTool,
+      cleanup,
+    }
+  }
+
+  /**
+   * Orderly shutdown cleanup (FR-01.3 / FR-07.3):
+   * Cleans up all active workbench GUI rounds, ephemeral preview servers, workbench-owned recordings,
+   * isolated browser sessions, and leases. NEVER stops external standalone `cua-driver` daemon or external recordings.
+   */
+  async shutdownAllActiveRounds(opts?: { crashed?: boolean }): Promise<void> {
+    const cleanups = [...this.activeRounds.values()].map(r => r.cleanup(opts))
+    await Promise.allSettled(cleanups)
+    this.activeRounds.clear()
+    this.nativeDesktopLease = null
+    this.recorderLease = null
+    this.isolatedNamedLeases.clear()
+    this.client.closeProxies()
+  }
+}

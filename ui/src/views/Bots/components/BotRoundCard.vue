@@ -11,7 +11,7 @@ import ConversationReasoning from '@/views/Jobs/components/ConversationReasoning
 import ConversationTool from '@/views/Jobs/components/ConversationTool.vue'
 import GrokProgress from '@/views/Jobs/components/GrokProgress.vue'
 import PiPlan from '@/views/PiWorkspace/components/PiPlan.vue'
-import { dshReadOnlyView, errorMessage } from '@/services/workbench'
+import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { answerJob, jobStatusLabels, objectValue, streamJob, terminalJob, type JobActivity } from '@/services/workbench-platform'
 import { agentHostLabels } from '@/services/workbench-platform'
 import { botPermissionLabels, getBotEvidence, getBotMessages, getBotTrace, type BotAvatarChoice, type BotCanvasSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound, type BotTrace } from '@/services/workbench-bots'
@@ -120,8 +120,37 @@ const current = computed(() => {
 })
 const terminal = computed(() => terminalJob(current.value.status))
 const approval = computed(() => current.value.bot.writeApproval)
+const guiApproval = computed(() => current.value.bot.guiApproval)
 const approvalBusy = shallowRef(false)
 const approvalError = shallowRef('')
+const guiApprovalBusy = shallowRef(false)
+const guiApprovalError = shallowRef('')
+const guiApprovalLabel = computed(() => {
+  const g = guiApproval.value
+  if (!g) return ''
+  switch (g.status) {
+    case 'pending': return terminal.value ? '审批已失效' : '等待本机确认'
+    case 'checking': return terminal.value ? '审批已失效' : '正在复核执行条件'
+    case 'approved': return g.kind === 'cross_boundary_upload' ? '已批准单次上传' : '已批准（单次切前台）'
+    case 'denied': return g.kind === 'cross_boundary_upload' ? '已拒绝上传' : '已拒绝（保持后台）'
+    case 'invalidated': return '已失效（零执行）'
+    default: return ''
+  }
+})
+async function decideGuiApproval(choice: 'allow' | 'deny') {
+  const pending = guiApproval.value
+  if (dshWorkbenchView.value || props.archived || terminal.value || pending?.status !== 'pending' || guiApprovalBusy.value) return
+  guiApprovalBusy.value = true
+  guiApprovalError.value = ''
+  try {
+    await answerJob(props.job.id, pending.id, choice)
+  } catch (cause) {
+    guiApprovalError.value = errorMessage(cause)
+  } finally {
+    guiApprovalBusy.value = false
+    retry.value++
+  }
+}
 const approvalLabel = computed(() => {
   switch (approval.value?.status) {
     case 'pending': return terminal.value ? '写入确认已失效' : '等待确认'
@@ -167,7 +196,10 @@ const published = computed(() => [
 const unanswered = computed(() => trace.value?.questions.some(question => question.state === 'closed') ?? false)
 const interrupted = computed(() => current.value.status === 'interrupted' || current.value.status === 'recoveryRequired')
 const status = computed(() => {
-  if (current.value.status === 'waitingInput') return approval.value?.status === 'pending' ? '待你答复 · 写入确认' : '待你答复'
+  if (current.value.status === 'waitingInput') {
+    if (guiApproval.value?.status === 'pending') return '待你答复 · 桌面控制确认'
+    return approval.value?.status === 'pending' ? '待你答复 · 写入确认' : '待你答复'
+  }
   if (current.value.status === 'completed' && unanswered.value) return '本轮已结束 · 有问题待补充'
   return jobStatusLabels[current.value.status] ?? current.value.status
 })
@@ -484,6 +516,51 @@ function restore(event: Event) {
         <div v-if="approval.status === 'pending' && !terminal && !archived && !dshReadOnlyView" class="flex flex-wrap justify-end gap-2">
           <Button type="button" size="sm" variant="outline" :disabled="approvalBusy || stopPending" @click="decideWrite('deny')">继续只读</Button>
           <Button type="button" size="sm" :disabled="approvalBusy || stopPending" @click="decideWrite('allow')">允许本轮写入</Button>
+        </div>
+      </section>
+      <section v-if="guiApproval" class="bot-preference-card space-y-2" aria-label="桌面控制单次审批" :data-bot-question="guiApproval.id" tabindex="-1">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h4 class="text-sm font-semibold">
+            {{ guiApproval.kind === 'cross_boundary_upload' ? '跨边界本地文件上传确认' : '单次切前台执行审批' }}
+          </h4>
+          <span class="text-xs text-muted-foreground" role="status">{{ guiApprovalLabel }}</span>
+        </div>
+        <p class="text-sm">{{ guiApproval.summary }}</p>
+        <dl class="bot-scope-facts text-xs">
+          <dt>接手助手</dt><dd>{{ guiApproval.assistantName || current.bot.assistantName }}</dd>
+          <template v-if="guiApproval.kind === 'single_foreground'">
+            <dt>目标应用</dt><dd>{{ guiApproval.targetAppName || guiApproval.targetAppId || '白名单原生应用' }}</dd>
+            <dt v-if="guiApproval.targetWindowTitle || guiApproval.targetWindowId">精确窗口</dt>
+            <dd v-if="guiApproval.targetWindowTitle || guiApproval.targetWindowId">{{ guiApproval.targetWindowTitle || guiApproval.targetWindowId }}</dd>
+            <dt>单步动作</dt><dd><code>{{ guiApproval.toolName }}</code></dd>
+          </template>
+          <template v-else>
+            <dt v-if="guiApproval.targetUrl">目标站点</dt>
+            <dd v-if="guiApproval.targetUrl"><code>{{ guiApproval.targetUrl }}</code></dd>
+            <dt>待上传文件</dt>
+            <dd>
+              <ul v-if="guiApproval.files?.length" class="list-disc ps-4 space-y-0.5">
+                <li v-for="file in guiApproval.files" :key="file.path">
+                  <code>{{ file.fileName }}</code>（{{ file.bytes }} B）
+                </li>
+              </ul>
+            </dd>
+          </template>
+        </dl>
+        <p v-if="guiApproval.kind === 'single_foreground'" class="text-xs text-muted-foreground">
+          提示：批准后仅短暂激活该窗口执行此单步动作（绝不升级整轮）；等待期间本轮继续持有桌面控制租约。
+        </p>
+        <p v-if="guiApproval.message || guiApprovalError" class="bot-notice" role="status">{{ guiApproval.message || guiApprovalError }}</p>
+        <p v-if="guiApproval.status === 'pending' && dshWorkbenchView" class="text-xs text-muted-foreground" role="status">
+          此单次审批仅支持本机桌面（owner）或本机浏览器（local）答复，DSH 入口不可代批。
+        </p>
+        <div v-else-if="guiApproval.status === 'pending' && !terminal && !archived" class="flex flex-wrap justify-end gap-2">
+          <Button type="button" size="sm" variant="outline" :disabled="guiApprovalBusy || stopPending" @click="decideGuiApproval('deny')">
+            {{ guiApproval.kind === 'cross_boundary_upload' ? '拒绝上传' : '拒绝（保持后台）' }}
+          </Button>
+          <Button type="button" size="sm" :disabled="guiApprovalBusy || stopPending" @click="decideGuiApproval('allow')">
+            {{ guiApproval.kind === 'cross_boundary_upload' ? '批准单次上传' : '批准单次切前台' }}
+          </Button>
         </div>
       </section>
       <LoadingSkeleton v-if="!page && !error && terminal" variant="text" :rows="2" label="正在读取本轮话题" />

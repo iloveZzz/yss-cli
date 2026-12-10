@@ -606,10 +606,13 @@ async function saveSkills() {
         </div>
         <div v-for="skill in data.skills" :key="skill.id" class="bot-preference-card">
           <Label class="bot-inline-choice">
-            <Checkbox :model-value="draft.skills?.[skill.id]?.enabled ?? skill.enabled"
-              :disabled="busy || loading || (!skill.available && !skill.reason?.startsWith('技能内容已更新'))"
+            <Checkbox :model-value="skill.suppressedByWorkbench ? false : (draft.skills?.[skill.id]?.enabled ?? skill.enabled)"
+              :disabled="busy || loading || skill.suppressedByWorkbench === true || (!skill.available && !skill.reason?.startsWith('技能内容已更新'))"
               @update:model-value="changeSkill(skill, $event === true)" />
             <span>{{ skill.name }}</span>
+            <span v-if="skill.suppressedByWorkbench" class="ms-2 rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground">
+              已由工作台内置纪律接管
+            </span>
           </Label>
           <p class="muted">{{ skill.description }}</p>
           <small class="muted">{{ skill.source === 'user' ? '全局' : skill.source }} · {{ skill.fingerprint.slice(0, 8) }}{{ skill.reason ? ' · ' + skill.reason : '' }}</small>

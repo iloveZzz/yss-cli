@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, useId, useTemplateRef } from 'vue'
-import { ArrowLeft, BookMarked, ChevronRight, Eye, FileText, Folder, History, Puzzle, Shield, SlidersHorizontal } from '@lucide/vue'
+import { ArrowLeft, BookMarked, ChevronRight, Eye, FileText, Folder, History, Monitor, Puzzle, Shield, SlidersHorizontal } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { botPermissionLabels, botProfiles, botRoleSkillText, type Assistant, type BotConfiguration, type BotProject } from '@/services/workbench-bots'
+import { guiControlLevelShortLabels } from '@/services/workbench-cua'
 import { agentHostLabels } from '@/services/workbench-platform'
+import AssistantGuiControlPanel from './AssistantGuiControlPanel.vue'
 import AssistantPreferences, { type PreferenceDraft, type PreferenceSection } from './AssistantPreferences.vue'
 import BotConfigHistoryPanel from './BotConfigHistoryPanel.vue'
 import BotEffectiveContextPanel from './BotEffectiveContextPanel.vue'
 
-export type AssistantSettingSection = '' | 'basic' | 'instruction' | 'history' | 'effectiveContext' | PreferenceSection
+export type AssistantSettingSection = '' | 'basic' | 'instruction' | 'guiControl' | 'history' | 'effectiveContext' | PreferenceSection
 
 const props = defineProps<{ bot: Assistant; busy: boolean; notice: string; configuration?: BotConfiguration;
   configurationError: string; projects: BotProject[]; currentProject?: string; readOnly?: boolean }>()
@@ -39,6 +41,7 @@ const titles: Record<Exclude<AssistantSettingSection, ''>, string> = {
   permission: '访问权限',
   projectBinding: '绑定项目',
   folders: '文件夹',
+  guiControl: '桌面与浏览器控制',
   history: '配置历史',
   effectiveContext: '生效上下文与边界',
 }
@@ -70,7 +73,16 @@ const groups = computed(() => {
           (options.projectBinding.enabled ? '' : ' · 已关闭继承')
         : '未设置默认项目') : unknown },
       { key: 'permission', icon: Shield, summary: options ? (botPermissionLabels[options.permission] + (options.defaultSandbox ? ' · 默认安全沙箱' : '')) : unknown },
-      { key: 'folders', icon: Folder, summary: options ? (Object.keys(options.folders).length ? '已设置目录范围' : '工程默认范围') : unknown }
+      { key: 'folders', icon: Folder, summary: options ? (Object.keys(options.folders).length ? '已设置目录范围' : '工程默认范围') : unknown },
+      {
+        key: 'guiControl',
+        icon: Monitor,
+        summary: options
+          ? (options.guiControl && options.guiControl.maxLevel !== 'G0'
+              ? `上限 ${guiControlLevelShortLabels[options.guiControl.maxLevel]}`
+              : (['test', 'frontend', 'spec'].includes(props.bot.settings.profile.toLowerCase()) ? 'G0 关闭 · 推荐开启 G2' : 'G0 关闭'))
+          : unknown,
+      },
     ] },
     { title: '透明与历史', rows: [
       { key: 'effectiveContext', icon: Eye, summary: '提示词预算与边界清单' },
@@ -137,6 +149,8 @@ function save() {
       @restored="emit('changed')" />
     <BotEffectiveContextPanel v-else-if="section === 'effectiveContext'" :assistant-id="bot.id"
       @open-project-binding="open('projectBinding')" />
+    <AssistantGuiControlPanel v-else-if="section === 'guiControl'" :bot="bot" :configuration="configuration" :read-only="readOnly"
+      @changed="emit('changed')" />
     <AssistantPreferences v-else :assistant-id="bot.id" :section="section" :projects="projects"
       :current-project="currentProject" :settings-project="settingsProject" :read-only="readOnly"
       v-model:draft="preferences" @changed="emit('changed')"

@@ -19,6 +19,7 @@ import ExternalLinks from '@/components/ExternalLinks.vue'
 import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
 import BackupForms from './components/BackupForms.vue'
+import CuaSettingsPanel from './components/CuaSettingsPanel.vue'
 import PiSettingsPanel from './components/PiSettingsPanel.vue'
 import StorageMaintenance from './components/StorageMaintenance.vue'
 import { dshReadOnlyView, dshWorkbenchView } from '@/services/workbench'
@@ -39,6 +40,7 @@ const canManagePi = computed(() => {
 const groups = [
   { value: 'general', label: '本机与诊断' },
   { value: 'pi', label: 'Pi 与扩展' },
+  { value: 'cua', label: '桌面控制' },
   { value: 'backup', label: '备份与恢复' },
   { value: 'storage', label: '存储维护' },
   { value: 'engineering', label: '工程维护' },
@@ -119,6 +121,15 @@ async function copyDataDirFlag() {
   } catch {
     dataDirCopied.value = false
   }
+}
+function openCuaManagement() {
+  void router.push({
+    query: {
+      ...route.query,
+      section: 'cua',
+      action: undefined,
+    }
+  })
 }
 function openPiManagement(install = false) {
   void router.push({
@@ -275,6 +286,18 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
                   </Button>
                 </TableCell>
               </TableRow>
+              <TableRow>
+                <TableHead scope="row">桌面控制（Cua Driver）</TableHead>
+                <TableCell>
+                  <Badge variant="outline">按需启用</Badge>
+                </TableCell>
+                <TableCell>管理独立/嵌入承载模式、macOS 双授权自检、租约占用与隔离浏览器 Profile。</TableCell>
+                <TableCell>
+                  <Button variant="outline" size="sm" @click="openCuaManagement">
+                    {{ canManagePi ? '诊断与配置' : '查看状态' }}
+                  </Button>
+                </TableCell>
+              </TableRow>
               <TableRow v-for="tool in info.tools" :key="tool.name">
                 <TableHead scope="row">{{ tool.name }}</TableHead>
                 <TableCell>
@@ -338,6 +361,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
       />
     </TabsContent>
     <TabsContent value="pi" class="min-w-0"><PiSettingsPanel :active="group === 'pi'" /></TabsContent>
+    <TabsContent value="cua" class="min-w-0"><CuaSettingsPanel :active="group === 'cua'" /></TabsContent>
     <TabsContent value="backup" class="min-w-0"><BackupForms /></TabsContent>
     <TabsContent value="storage" class="min-w-0"><StorageMaintenance :active="group === 'storage'" /></TabsContent>
     <TabsContent value="engineering" class="min-w-0"><EngineeringPanel :root-path="typeof route.query.root === 'string' ? route.query.root : undefined" /></TabsContent>

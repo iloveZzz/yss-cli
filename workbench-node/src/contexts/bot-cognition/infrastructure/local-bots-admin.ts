@@ -9,7 +9,21 @@ import { BotCanvasSnapshotRepository } from './canvas-snapshot-repository.js'
 import { MAX_SKILL_FILE_BYTES, readSkillVersion } from './bot-skill-source.js'
 import { BOT_QUEUED_NOTE_KIND } from './bot-queued-notes.js'
 import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
-import { pinProjectCheckout } from '../../execution-sandbox/index.js'
+import {
+  computeBranchGuiControlConfig,
+  deriveDefaultConversationGuiControlConfig,
+  isSuppressedExternalCuaSkill,
+  pinProjectCheckout,
+  sanitizeAssistantGuiControlConfig,
+  sanitizeConversationGuiControlConfig,
+} from '../../execution-sandbox/index.js'
+import {
+  assistantGuiControlConfigSchema,
+  conversationGuiControlConfigSchema,
+  defaultAssistantGuiControlConfig,
+  type AssistantGuiControlConfig,
+  type ConversationGuiControlConfig,
+} from '../../../protocol/contracts/gui-control.js'
 import {
   assertNoMemorySecrets,
   BOT_MEMORY_JOURNAL_KIND,
@@ -163,6 +177,11 @@ const optionsChangeSchema = z.discriminatedUnion('action', [
     revision: z.int().nonnegative(),
     enabled: z.boolean(),
   }).strict(),
+  z.object({
+    action: z.literal('guiControl'),
+    revision: z.int().nonnegative(),
+    guiControl: assistantGuiControlConfigSchema,
+  }).strict(),
 ])
 
 interface StoredCatalog {
@@ -185,6 +204,7 @@ export interface StoredOptions {
   includeGlobalSkills: boolean
   skills: Record<string, z.infer<typeof skillChoiceSchema>>
   folders: Record<string, { mode: 'default' | 'selected' | 'blocked', directories: Record<string, unknown>, review: boolean }>
+  guiControl: AssistantGuiControlConfig
 }
 
 function asArray(value: unknown): ModelRow[] {
@@ -215,8 +235,11 @@ function freshConversation(ownerId: string, title: string, runtime: unknown): Mo
 
 export function freshAssistantConversation(assistant: ModelRow, options: StoredOptions): ModelRow {
   const settings = (assistant.settings ?? {}) as ModelRow
-  return { ...freshConversation(String(assistant.id), '新话题', settings.runtime),
-    sandboxMode: options.defaultSandbox ? 'required' : 'off' }
+  return {
+    ...freshConversation(String(assistant.id), '新话题', settings.runtime),
+    sandboxMode: options.defaultSandbox ? 'required' : 'off',
+    guiControl: deriveDefaultConversationGuiControlConfig(options.guiControl),
+  }
 }
 
 function defaultOptions(): StoredOptions {
@@ -231,12 +254,20 @@ function defaultOptions(): StoredOptions {
     includeGlobalSkills: false,
     skills: {},
     folders: {},
+    guiControl: defaultAssistantGuiControlConfig(),
   }
 }
 
 function parseOptions(raw: ModelRow | null): StoredOptions {
   if (!raw) return defaultOptions()
   const binding = z.object({ enabled: z.boolean(), projectId: identifier.nullable() }).safeParse(raw.projectBinding)
+  const parsedGui = assistantGuiControlConfigSchema.safeParse(raw.guiControl)
+  const guiControl = parsedGui.success
+    ? (() => {
+        const sanitized = sanitizeAssistantGuiControlConfig(parsedGui.data)
+        return sanitized.ok ? sanitized.value : defaultAssistantGuiControlConfig()
+      })()
+    : defaultAssistantGuiControlConfig()
   return {
     revision: typeof raw.revision === 'number' ? raw.revision : 0,
     memoryEnabled: raw.memoryEnabled !== false,
@@ -254,6 +285,7 @@ function parseOptions(raw: ModelRow | null): StoredOptions {
       raw.folders && typeof raw.folders === 'object' && !Array.isArray(raw.folders)
         ? (raw.folders as StoredOptions['folders'])
         : {},
+    guiControl,
   }
 }
 
@@ -354,6 +386,7 @@ export interface DiscoveredBotSkill {
   enabled: boolean
   manualOnly?: boolean
   selectable?: boolean
+  suppressedByWorkbench?: boolean
   content: string
 }
 
@@ -529,6 +562,25 @@ export function discoverAssistantSkillsWithContent(
     : undefined
 
   const result: DiscoveredBotSkill[] = collected.map((skill) => {
+    // FR-02.3 / AC-15: Non-destructively suppress canonical external `cua-driver` skill
+    if (isSuppressedExternalCuaSkill(skill.name) || isSuppressedExternalCuaSkill(skill.rawDirName)) {
+      return {
+        id: skill.id,
+        name: skill.name,
+        description: skill.description,
+        source: skill.source,
+        projectId: skill.projectId,
+        relPath: skill.relPath,
+        absPath: skill.absPath,
+        fingerprint: skill.fingerprint,
+        enabled: false,
+        ...(includeManual ? { manualOnly: false, selectable: false } : {}),
+        available: false,
+        suppressedByWorkbench: true,
+        reason: '已由工作台内置受控桌面控制纪律接管，无需手动启用',
+        content: '',
+      }
+    }
     const legacyChoice = options.skills[skill.rawDirName]
     // A legacy name-only opt-in cannot identify which delivery method the user selected.
     const chosen = options.skills[skill.id] ?? (skill.name === requiredSkill && legacyChoice?.enabled ? undefined : legacyChoice)
@@ -570,6 +622,7 @@ export function discoverAssistantSkillsWithContent(
     const segments = id.split('/')
     const derivedName = segments.length >= 2 ? (segments[segments.length - 1] || id) : id
     const derivedSource = segments.length >= 2 ? segments[0] : '原来源'
+    const suppressed = isSuppressedExternalCuaSkill(choice.name ?? derivedName)
     result.push({
       id,
       name: choice.name ?? derivedName,
@@ -578,9 +631,11 @@ export function discoverAssistantSkillsWithContent(
       projectId: id.startsWith('project:') ? (id.slice('project:'.length).split('/')[0] ?? null) : null,
       relPath: '',
       fingerprint: choice.fingerprint,
-      enabled: choice.enabled,
+      enabled: suppressed ? false : choice.enabled,
+      ...(includeManual ? { selectable: false } : {}),
       available: false,
-      reason: '原来源当前未发现或未关联该工程',
+      ...(suppressed ? { suppressedByWorkbench: true } : {}),
+      reason: suppressed ? '已由工作台内置受控桌面控制纪律接管，无需手动启用' : '原来源当前未发现或未关联该工程',
       content: '',
     })
   }
@@ -1482,6 +1537,12 @@ export class LocalBotsAdmin {
         if (conv.sandboxMode === 'off' || conv.sandboxMode === 'required') {
           nextConv.sandboxMode = conv.sandboxMode
         }
+        const assistantOpts = parseOptions(this.store.extensionById(BOT_OPTIONS_KIND, String(assistant.id)))
+        const sourceGuiParsed = conversationGuiControlConfigSchema.safeParse(conv.guiControl)
+        nextConv.guiControl = computeBranchGuiControlConfig(
+          sourceGuiParsed.success ? sourceGuiParsed.data : undefined,
+          assistantOpts.guiControl,
+        )
         if (conv.unavailableProject && typeof conv.unavailableProject === 'object') {
           nextConv.unavailableProject = structuredClone(conv.unavailableProject)
         }
@@ -1569,6 +1630,7 @@ export class LocalBotsAdmin {
           permission: z.enum(botPermissions).nullable(),
           sandboxMode: z.enum(['off', 'required']).optional(),
           runtime: botRuntimeSchema.optional(),
+          guiControl: conversationGuiControlConfigSchema.optional(),
         }).strict().parse(body)
         const readCurrent = () => {
           const current = this.store.extensionById(BOT_CONVERSATION_KIND, change.id)
@@ -1625,10 +1687,32 @@ export class LocalBotsAdmin {
             throw new WorkbenchError('FORBIDDEN', '所选权限超过接手助手的权限上限。', 403)
           }
         }
+        let nextGuiControl = latest.guiControl
+        if (change.guiControl !== undefined) {
+          const hasQueuedOrPaused = this.store.extensionRows(BOT_QUEUED_NOTE_KIND).some(
+            note => note.conversationId === change.id && (note.status === 'queued' || note.status === 'paused'),
+          )
+          if (hasQueuedOrPaused) {
+            throw new WorkbenchError('CONFLICT', '存在排队中或暂停待核对的队列项，已锁定会话 GUI 控制设置禁止修改。', 409)
+          }
+          const draft = (this.bots.conversation(change.id).conversation.draft ?? {}) as ModelRow
+          const recipient = this.resolveRecipient(latestCatalog, latest, typeof draft.assistantId === 'string' ? draft.assistantId : null)
+          const ceilingGui = parseOptions(this.store.extensionById(BOT_OPTIONS_KIND, String(recipient.id))).guiControl
+          const validatedGui = sanitizeConversationGuiControlConfig(change.guiControl as Partial<ConversationGuiControlConfig>, ceilingGui, {
+            hasBoundValidProject: Boolean(checkout),
+            enforceCeiling: !latestCatalog.channels.some(c => c.id === latest.ownerId),
+          })
+          if (!validatedGui.ok) {
+            throw new WorkbenchError('INVALID_INPUT', validatedGui.error, 400)
+          }
+          nextGuiControl = validatedGui.value
+        }
         this.store.saveExtension(BOT_CONVERSATION_KIND, change.id, {
           ...latest, checkout, unavailableProject: null, permission: change.permission,
           sandboxMode: change.sandboxMode ?? (latest.sandboxMode === 'required' ? 'required' : 'off'),
-          runtime: change.runtime ?? latest.runtime, grant: null, version: change.version + 1,
+          runtime: change.runtime ?? latest.runtime,
+          ...(nextGuiControl !== undefined ? { guiControl: nextGuiControl } : {}),
+          grant: null, version: change.version + 1,
         })
         return this.bots.conversation(change.id)
       }
@@ -2267,6 +2351,14 @@ export class LocalBotsAdmin {
         const addedSkillIds: string[] = []
         const changedSkillIds: string[] = []
         for (const [skillId, nextChoice] of Object.entries(change.choices)) {
+          const derived = nextChoice.name ?? skillId.split('/').pop() ?? skillId
+          if (nextChoice.enabled && isSuppressedExternalCuaSkill(derived)) {
+            throw new WorkbenchError(
+              'FORBIDDEN',
+              '原版 cua-driver 外部技能已由工作台内置受控桌面控制纪律接管，无需且不允许手动启用。',
+              403,
+            )
+          }
           const prevChoice = prevSkills[skillId]
           if (nextChoice.enabled === false && (!prevChoice || prevChoice.enabled !== false)) {
             disabledSkillIds.push(skillId)
@@ -2285,6 +2377,27 @@ export class LocalBotsAdmin {
       case 'includeGlobalSkills':
         options.includeGlobalSkills = change.enabled
         break
+      case 'guiControl': {
+        const hasActiveAssistantRound = listJobRows(this.store).some(row => {
+          if (terminalJobStatus(String(row.status ?? ''))) return false
+          const botMeta = (row.bot && typeof row.bot === 'object' ? row.bot : {}) as ModelRow
+          return String(botMeta.assistantId ?? '') === id
+        })
+        if (hasActiveAssistantRound) {
+          throw new WorkbenchError('CONFLICT', '该助手当前存在未终态在途或待答复轮次，已锁定 GUI 权限与白名单修改。', 409)
+        }
+        const validated = sanitizeAssistantGuiControlConfig(change.guiControl)
+        if (!validated.ok) {
+          throw new WorkbenchError('INVALID_INPUT', validated.error, 400)
+        }
+        if (JSON.stringify(options.guiControl) !== JSON.stringify(validated.value)) {
+          if (this.onManualConfigSnapshot) {
+            extraRecords.push(...this.onManualConfigSnapshot('assistant', id, bot, structuredClone(options), '手工修改桌面与浏览器控制权限与白名单'))
+          }
+          options.guiControl = validated.value
+        }
+        break
+      }
     }
 
     options.revision += 1

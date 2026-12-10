@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:;"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>系统权限授权引导</title>
+    <link rel="stylesheet" href="./cua-permission-guide.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="titlebar">
+        <div class="titlebar-left">
+          <span id="step-pill" class="pill">第 1/2 步</span>
+          <span id="mode-pill" class="pill pill-muted">加载中…</span>
+        </div>
+        <button id="close-btn" class="icon-btn" type="button" title="关闭引导" aria-label="关闭引导">✕</button>
+      </header>
+
+      <main class="content">
+        <div class="stepper" role="tablist" aria-label="授权步骤">
+          <button id="tab-screen" class="step-tab" type="button">
+            <span class="step-dot" id="dot-screen">1</span>
+            <span>屏幕录制</span>
+          </button>
+          <span class="step-arrow">→</span>
+          <button id="tab-ax" class="step-tab" type="button">
+            <span class="step-dot" id="dot-ax">2</span>
+            <span>辅助功能</span>
+          </button>
+        </div>
+
+        <section id="guide-active" class="card-block">
+          <h1 id="step-heading" class="heading">拖入应用以授予权限</h1>
+          <p id="step-subtitle" class="subtitle">
+            已为您打开 macOS 系统设置。请按住下方应用卡片，直接拖进系统设置列表并打开开关。
+          </p>
+
+          <div
+            id="drag-card"
+            class="drag-card"
+            draggable="true"
+            role="button"
+            tabindex="0"
+            aria-label="按住此应用卡片拖入 macOS 系统设置列表"
+          >
+            <div class="drag-card-main">
+              <img class="app-icon" src="./64x64.png" alt="App Icon" draggable="false" />
+              <div class="app-meta">
+                <div id="app-name" class="app-name">YSS Workbench</div>
+                <div id="app-filename" class="app-filename">yss-workbench.app</div>
+              </div>
+              <div class="drag-badge">
+                <span class="drag-grip">⋮⋮</span>
+                <span>按住拖入</span>
+              </div>
+            </div>
+            <div class="drag-hint-bar">
+              <span class="drag-hint-text" id="drag-hint-text">← 拖到「系统设置 → 屏幕录制」列表中松手</span>
+            </div>
+          </div>
+
+          <div id="drag-unavailable" class="alert alert-warn hidden"></div>
+
+          <div class="live-bar">
+            <span id="live-dot" class="live-dot"></span>
+            <span id="live-text" class="live-text">正在静默检测授权状态…</span>
+            <button id="refresh-btn" class="link-btn" type="button">立即检查</button>
+          </div>
+
+          <div id="notice-box" class="alert alert-info hidden"></div>
+          <div id="error-box" class="alert alert-error hidden"></div>
+
+          <div id="relaunch-box" class="relaunch-box hidden">
+            <p class="relaunch-hint">
+              macOS 首次开启「屏幕录制」通常需要重启应用才能生效。如已拖入并开启开关，点击下方重启（重开后自动回到本页核验）：
+            </p>
+            <button id="relaunch-btn" class="btn btn-primary full-width" type="button">
+              已开启，立即重启工作台生效
+            </button>
+          </div>
+
+          <div class="action-row">
+            <button id="open-settings-btn" class="btn btn-secondary" type="button">再次打开系统设置</button>
+            <button id="reveal-finder-btn" class="btn btn-ghost" type="button">在访达中显示</button>
+          </div>
+
+          <details id="troubleshoot" class="troubleshoot">
+            <summary>拖入后仍显示未授权？排查与清理旧记录</summary>
+            <div class="troubleshoot-body">
+              <p>
+                若此前安装过旧版开发候选，macOS 可能缓存了旧签名哈希。可先清理本应用的旧授权记录（仅影响
+                <code id="bundle-id-code">com.ysstech.yss-workbench.electron-candidate</code>），再重新拖入：
+              </p>
+              <div id="reset-step-1">
+                <button id="reset-arm-btn" class="btn btn-danger-outline full-width" type="button">
+                  清理本应用旧授权记录
+                </button>
+              </div>
+              <div id="reset-step-2" class="reset-confirm hidden">
+                <p class="reset-confirm-text">确认仅重置本应用的辅助功能与屏幕录制 TCC 记录？</p>
+                <div class="action-row">
+                  <button id="reset-confirm-btn" class="btn btn-danger" type="button">确认清理并重开设置</button>
+                  <button id="reset-cancel-btn" class="btn btn-ghost" type="button">取消</button>
+                </div>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <section id="guide-done" class="done-block hidden">
+          <div class="done-icon">✓</div>
+          <h2 class="done-title">系统权限已全部就绪</h2>
+          <p id="done-desc" class="done-desc">屏幕录制与辅助功能均已授予，马上即可正常使用 Computer Use。</p>
+          <button id="done-close-btn" class="btn btn-primary full-width" type="button">完成</button>
+        </section>
+      </main>
+    </div>
+    <script src="./cua-permission-guide.js"></script>
+  </body>
+</html>

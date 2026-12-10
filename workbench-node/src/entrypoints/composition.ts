@@ -18,7 +18,7 @@ import {
   MandateRepository,
   QueueRepository,
 } from '../contexts/delivery-autonomy/index.js'
-import { OrphanGcService, SandboxLeaseRepository } from '../contexts/execution-sandbox/index.js'
+import { GuiControlService, OrphanGcService, SandboxLeaseRepository } from '../contexts/execution-sandbox/index.js'
 import { SpecGovernanceRepository } from '../contexts/spec-governance/index.js'
 import { command, TeamForgeRepository, teamRepositoryIdentity } from '../contexts/team-forge/index.js'
 import { JobLedgerRepository } from '../kernel/storage/job-ledger-repository.js'
@@ -123,6 +123,9 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
   // Core services (zero manual bus.emit callbacks needed for DB writes — UnitOfWork emits post-commit!)
   const delivery = new BotDeliveryService(workbench)
   const verifiers = new ScopedVerifierService(workbench)
+  const guiControl = new GuiControlService({
+    dataDir: store.directory,
+  })
   const queue = new UnifiedQueueService(
     store,
     undefined,
@@ -496,6 +499,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
   botRounds.setHandoff(handoff)
   botRounds.setBotSearch(botSearch)
   botRounds.setHomeWorkspace(new BotHomeService(workbench, specReads))
+  botRounds.setGuiControl(guiControl)
   botRounds.setQueuedNotes(queuedNotes)
   botRounds.setConversationalSetup(conversationalSetup)
   botRounds.setStructuredInputs(structuredInputs)
@@ -582,6 +586,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
           episodicLog.deleteByFilter({ assistantId: evt.id })
           handoff.deleteByOwner(evt.id)
           memoryEvolution.cleanupByTarget({ assistantId: evt.id })
+          guiControl.cleanupAssistantResources(evt.id)
         }
       } else if (evt.kind === 'channel_archived' || evt.kind === 'channel_deleted') {
         if (evt.kind === 'channel_deleted') {
@@ -590,6 +595,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
           if (evt.conversationIds?.length) {
             memoryEvolution.cleanupByTarget({ conversationIds: evt.conversationIds })
           }
+          guiControl.mediaStore.deleteByOwner({ channelId: evt.id })
         }
       } else {
         watchers.closeByTarget({ conversationId: evt.id, reason: evt.kind })
@@ -597,6 +603,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
           episodicLog.deleteByFilter({ conversationIds: [evt.id] })
           handoff.deleteByConversation(evt.id)
           memoryEvolution.cleanupByTarget({ conversationIds: [evt.id] })
+          guiControl.mediaStore.deleteByOwner({ conversationId: evt.id })
         }
       }
     },
@@ -724,6 +731,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     repositories,
     agentRuntimes,
     piManager,
+    guiControl,
     health,
     bots,
     botsAdmin,

@@ -12,6 +12,8 @@ function extractSetupActor(request: Request, ctx: ServerContext) {
     ? new Set(allowedHeader.split(',').map(s => s.trim()).filter(Boolean))
     : null
   return {
+    viewKind: view?.kind,
+    readOnly: Boolean(view?.readOnly),
     delegatedBy,
     allowedProjectIds,
     dshReadOnly: Boolean(view?.kind === 'dsh' && view.readOnly),

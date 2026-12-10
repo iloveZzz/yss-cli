@@ -52,6 +52,11 @@ import BotConfigHistoryPanel from './components/BotConfigHistoryPanel.vue'
 import BotContextBanners from './components/BotContextBanners.vue'
 import BotContextStatus from './components/BotContextStatus.vue'
 import BotScopeDialog from './components/BotScopeDialog.vue'
+import {
+  defaultConversationGuiControl,
+  guiControlLevelShortLabels,
+  type ConversationGuiControlConfig,
+} from '@/services/workbench-cua'
 import BotDeleteDialog, { type BotDeleteTarget } from './components/BotDeleteDialog.vue'
 import BotAvatar from './components/BotAvatar.vue'
 import BotChannelAvatar from './components/BotChannelAvatar.vue'
@@ -453,6 +458,7 @@ const scopeProject = shallowRef('')
 const scopeRuntime = shallowRef<BotRuntime>()
 const scopePermission = shallowRef<BotPermission | null>(null)
 const scopeSandboxMode = shallowRef<PiSandboxMode>('off')
+const scopeGuiControl = shallowRef<ConversationGuiControlConfig>(defaultConversationGuiControl())
 const piWizardOpen = shallowRef(false)
 const { sourceState } = useWorkbench()
 const isStalled = computed(() =>
@@ -1221,6 +1227,13 @@ function showScope(event: MouseEvent) {
   scopeRuntime.value = current.runtime ? { ...current.runtime } : undefined
   scopePermission.value = current.permission ?? null
   scopeSandboxMode.value = current.sandboxMode === 'required' ? 'required' : 'off'
+  scopeGuiControl.value = current.guiControl
+    ? {
+        ...current.guiControl,
+        allowedOrigins: [...current.guiControl.allowedOrigins],
+        allowedNativeApps: current.guiControl.allowedNativeApps.map(a => ({ ...a })),
+      }
+    : defaultConversationGuiControl()
   scopeVersion.value = current.version
   scopeError.value = ''
   errors[current.id] = ''
@@ -1287,6 +1300,9 @@ async function saveScope() {
     checkout: checkoutIdentity,
     permission: projectId ? scopePermission.value : null,
     sandboxMode: scopeSandboxMode.value,
+    ...(JSON.stringify(original.guiControl ?? defaultConversationGuiControl()) !== JSON.stringify(scopeGuiControl.value)
+      ? { guiControl: scopeGuiControl.value }
+      : {}),
     ...(draftRuntime && !view.value?.rounds.length && JSON.stringify(original.runtime) !== JSON.stringify(draftRuntime)
       ? { runtime: draftRuntime } : {}),
   })
@@ -1936,7 +1952,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <span class="bot-runtime-label">
                 {{
                   availability
-                    ? runtimeLabel + ' · ' + (runtimeHost === 'dsh' ? 'ACP' : (conv.sandboxMode === 'required' ? '安全沙箱' : '直跑')) + ' · ' + runtimeModelLabel
+                    ? runtimeLabel + ' · ' + (runtimeHost === 'dsh' ? 'ACP' : (conv.sandboxMode === 'required' ? '安全沙箱' : '直跑')) + ' · ' + runtimeModelLabel + (conv.guiControl && conv.guiControl.level !== 'G0' ? ' · ' + guiControlLevelShortLabels[conv.guiControl.level] : '')
                     : '正在核对 ' + runtimeLabel
                 }}
               </span>
@@ -2183,6 +2199,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     v-model:scope-runtime="scopeRuntime"
     v-model:permission="scopePermission"
     v-model:sandbox-mode="scopeSandboxMode"
+    v-model:gui-control="scopeGuiControl"
     :conv="conv"
     :has-rounds="Boolean(view?.rounds.length)"
     :projects="catalog?.projects ?? []"

@@ -107,6 +107,8 @@ export const WAIT_TYPE_LABELS: Record<string, string> = {
   question: '用户提问',
   structuredInput: '结构化输入',
   writeApproval: '写入确认',
+  guiForeground: '单次切前台审批',
+  guiUpload: '跨边界文件上传',
 }
 
 export const WAIT_RESOLUTION_LABELS: Record<string, string> = {
@@ -117,6 +119,24 @@ export const WAIT_RESOLUTION_LABELS: Record<string, string> = {
   invalidated: '已失效',
   stopped: '已停止',
   closed: '已结束',
+}
+
+export function formatWaitResolutionLabel(waitType: BotTraceStep['waitType'], resolution: BotTraceStep['waitResolution']): string {
+  if (!resolution) return '等待中'
+  if (waitType === 'guiForeground') {
+    if (resolution === 'approved') return '已批准（单次切前台）'
+    if (resolution === 'denied') return '已拒绝（保持后台）'
+  }
+  if (waitType === 'guiUpload') {
+    if (resolution === 'approved') return '已批准上传'
+    if (resolution === 'denied') return '已拒绝上传'
+  }
+  return WAIT_RESOLUTION_LABELS[resolution] ?? resolution
+}
+
+export function formatToolSourceLabel(step: BotTraceStep): string {
+  if (step.operation?.startsWith('cua_')) return '工作台 · 桌面控制'
+  return step.source ? (TOOL_SOURCE_LABELS[step.source] ?? step.source) : '未标注'
 }
 
 export const ACCESS_MODE_LABELS: Record<string, string> = {
@@ -144,8 +164,8 @@ export function formatSandboxModeLabel(mode: string | null | undefined): string 
 }
 
 export function formatStepState(step: BotTraceStep, outcome: BotTraceStep['outcome']): string {
-  if (step.kind === 'wait' && outcome !== null && step.waitResolution && WAIT_RESOLUTION_LABELS[step.waitResolution]) {
-    return WAIT_RESOLUTION_LABELS[step.waitResolution]
+  if (step.kind === 'wait' && outcome !== null && step.waitResolution) {
+    return formatWaitResolutionLabel(step.waitType, step.waitResolution)
   }
   switch (outcome) {
     case 'completed': return '已完成'

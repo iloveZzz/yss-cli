@@ -22,6 +22,24 @@ CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --dir workbench-node run package --mac --
 
 产物在 `workbench-node/release/`。在从原目录迁移前，先结束旧服务并处理未完作业。使用实际旧数据的隔离副本和独立的备份位置演练。
 
+### 可选内置桌面控制驱动（`cua-driver`）
+
+`workbench-node/electron-builder.yml` 已配置 `extraResources` 自动可选打入 `workbench-node/runtime/cua-driver`（以及可选许可证 `CUA-LICENSE`）到应用资源 `Contents/Resources/cua-driver/`，并已配置 macOS Hardened Runtime entitlements（`workbench-node/icons/entitlements.mac*.plist`）：
+
+- **精简构建（默认）**：`workbench-node/runtime/` 下不放 `cua-driver` 时正常打包，产物不增加体积，运行时使用本机独立 `CuaDriver.app`（`standalone`）。
+- **随包内置构建（Apple Silicon ARM64）**：可从官方已校验发行包抽取单架构二进制放入 `workbench-node/runtime/cua-driver` 后执行同样的打包命令：
+
+```bash
+lipo -thin arm64 /Applications/CuaDriver.app/Contents/MacOS/cua-driver -output workbench-node/runtime/cua-driver
+codesign --force --sign - workbench-node/runtime/cua-driver
+```
+
+- **签名与默认模式策略**：
+  - 本地无 Developer ID 证书且需要测试嵌入式 TCC 权限时，**不要跳过 codesign**（跳过会残留 Electron 默认的 `Identifier=Electron` + `Info.plist=not bound`，导致 macOS TCC 无法匹配已勾选的授权）。应显式执行绑定 Bundle ID 的 ad-hoc 签名（打包时传 `--config.mac.identity=-`，或对 `.app` 执行 `codesign --force --deep --sign -`）。
+  - 未正式签名（`adhoc`）的本地开发候选即使内置驱动也默认保持 `standalone`，避免每次重打包后 CDHash 变化导致 macOS TCC 权限失效；可在设置页显式切换测试 `embedded`。
+  - 使用正式 Developer ID 签名并通过 Apple 公证的桌面发行包（移除 `CSC_IDENTITY_AUTO_DISCOVERY=false` 并提供签名凭据），`desktop.ts` 会自动识别正式签名并在首次无配置时默认启用 `embedded` 模式，权限主体直接归属应用本身。
+  - 下方的「离线 CLI 候选」仅装配 `node-runtime/` 与 `workbench-ui/`，不包含 `cua-driver`。
+
 ```text
 workbench-node/runtime/node workbench-node/dist/cli.js adopt --data-dir /absolute/legacy-copy --backup-dir /absolute/rollback-copy
 workbench-node/runtime/node workbench-node/dist/cli.js serve --data-dir /absolute/legacy-copy --assets /absolute/yss-cli/ui/dist

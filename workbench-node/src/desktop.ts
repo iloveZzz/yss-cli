@@ -2,10 +2,12 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { app, BrowserWindow, dialog, Menu, nativeImage, screen, shell, Tray, type MenuItemConstructorOptions } from 'electron'
+import { app, BrowserWindow, desktopCapturer, dialog, Menu, nativeImage, screen, shell, systemPreferences, Tray, type MenuItemConstructorOptions } from 'electron'
 import { z } from 'zod'
 import { browserLink, call, connect } from './client.js'
 import { localPath, rememberedSelection, type Selection } from './entrypoints/desktop/desktop-selection.js'
+import { CuaEmbeddedHost, inspectMacDesktopSigning, readSavedCuaPreferredMode } from './entrypoints/desktop/cua-embedded-host.js'
+import { createCuaPermissionGuide, type GuideCuaStatusSnapshot, type GuidePermissionStep } from './entrypoints/desktop/cua-permission-guide.js'
 import { createMenuBarPanel, type MenuBarAction } from './entrypoints/desktop/menu-bar.js'
 import { missing, publishPrivateFile, readLocal } from './kernel/app-paths.js'
 import { type SessionInfo, WorkbenchError } from './protocol.js'
@@ -33,6 +35,7 @@ function resources() {
       runtime: join(process.resourcesPath, 'node-runtime', node),
       icon: join(process.resourcesPath, 'workbench-icon.png'),
       menuBar: join(process.resourcesPath, 'workbench-menu-bar'),
+      cuaGuide: join(process.resourcesPath, 'workbench-cua-guide'),
     }
   }
   const desktopAssets = join(application, 'src', 'entrypoints', 'desktop', 'assets')
@@ -41,10 +44,20 @@ function resources() {
     runtime: localPath(process.env.YSS_ELECTRON_NODE ?? process.env.npm_node_execpath ?? ''),
     icon: join(desktopAssets, '32x32.png'),
     menuBar: desktopAssets,
+    cuaGuide: desktopAssets,
   }
 }
 
 type Connection = { session: SessionInfo, child?: ChildProcess }
+let embeddedCuaHost: CuaEmbeddedHost | null = null
+
+function resolveBundledCuaBinary(): string | undefined {
+  const binName = process.platform === 'win32' ? 'cua-driver.exe' : 'cua-driver'
+  if (app.isPackaged) {
+    return join(process.resourcesPath, 'cua-driver', binName)
+  }
+  return process.env.YSS_CUA_EMBEDDED_BINARY?.trim() || undefined
+}
 
 async function launch({ directory, initialize, databaseId }: Selection): Promise<Connection> {
   if (!initialize) {
@@ -65,7 +78,24 @@ async function launch({ directory, initialize, databaseId }: Selection): Promise
   const current = await connect(dataDir)
   if (current) return { session: check(current) }
   const { runtime, assets } = resources()
-  const environment = { ...process.env }
+  if (!embeddedCuaHost) {
+    const signing = inspectMacDesktopSigning(process.execPath, app.isPackaged, process.env)
+    embeddedCuaHost = new CuaEmbeddedHost({
+      binaryPath: resolveBundledCuaBinary(),
+      expectedBundleId: signing.bundleId,
+      isAdhocSigned: signing.isAdhocSigned,
+    })
+  }
+  if (embeddedCuaHost.available) {
+    const effectiveMode = readSavedCuaPreferredMode(dataDir) ?? embeddedCuaHost.defaultMode
+    if (effectiveMode === 'embedded') {
+      embeddedCuaHost.ensureStarted(dataDir)
+    }
+  }
+  const environment = {
+    ...process.env,
+    ...embeddedCuaHost.buildWorkbenchEnv(),
+  }
   delete environment.NODE_OPTIONS
   delete environment.NODE_PATH
   delete environment.ELECTRON_RUN_AS_NODE
@@ -183,6 +213,8 @@ let current: Connection | undefined
 let window: BrowserWindow | undefined
 let tray: Tray | undefined
 let menuBar: ReturnType<typeof createMenuBarPanel> | undefined
+let cuaGuide: ReturnType<typeof createCuaPermissionGuide> | undefined
+let pendingRelaunchRoute: string | undefined = argument('--open-route') === '/settings?section=cua' ? '/settings?section=cua' : undefined
 let connecting = false
 let quitting = false
 let quitPrompt = false
@@ -256,6 +288,71 @@ async function showWindow(session: SessionInfo, route?: string) {
       dialog.showErrorBox('无法打开外部浏览器', '请核对系统默认浏览器设置后重试。')
     })
   })
+  created.webContents.ipc.handle('yss:desktop-request-mac-permission', async (event, permission: unknown) => {
+    const frame = event.senderFrame
+    if (!frame || frame !== created.webContents.mainFrame || URL.parse(frame.url)?.origin !== ownOrigin()) {
+      return { ok: false, error: '非法来源请求。' }
+    }
+    if (process.platform !== 'darwin') {
+      return { ok: false, error: '仅 macOS 支持系统权限引导。' }
+    }
+    if (permission !== 'accessibility' && permission !== 'screen_recording') {
+      return { ok: false, error: '无效的权限项。' }
+    }
+    const systemSettingsUrl =
+      permission === 'accessibility'
+        ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+        : 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
+    try {
+      let accessibilityTrusted: boolean | undefined
+      if (permission === 'accessibility') {
+        accessibilityTrusted = systemPreferences.isTrustedAccessibilityClient(true)
+      } else {
+        // Trigger a lightweight screen capture probe so macOS registers this Electron app in Screen Recording TCC list.
+        await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } }).catch(() => {})
+      }
+      await shell.openExternal(systemSettingsUrl)
+      return { ok: true, systemSettingsUrl, accessibilityTrusted }
+    } catch (err) {
+      return { ok: false, systemSettingsUrl, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+  created.webContents.ipc.handle('yss:desktop-cua-embedded-control', async (event, action: unknown) => {
+    const frame = event.senderFrame
+    if (!frame || frame !== created.webContents.mainFrame || URL.parse(frame.url)?.origin !== ownOrigin()) {
+      return { ok: false, error: '非法来源请求。' }
+    }
+    const activeDataDir = current?.session.dataDir
+    if (!embeddedCuaHost || !embeddedCuaHost.available || !activeDataDir) {
+      return { ok: false, error: '当前桌面端未包含随包嵌入式 cua-driver。' }
+    }
+    if (action === 'ensure_started') {
+      return { ok: true, state: embeddedCuaHost.ensureStarted(activeDataDir) }
+    }
+    if (action === 'restart') {
+      return { ok: true, state: embeddedCuaHost.restart(activeDataDir) }
+    }
+    if (action === 'stop') {
+      embeddedCuaHost.stop()
+      return { ok: true, state: embeddedCuaHost.getState() }
+    }
+    return { ok: false, error: '未知的嵌入式驱动控制动作。' }
+  })
+  created.webContents.ipc.handle('yss:desktop-open-cua-permission-guide', async (event, permission: unknown) => {
+    const frame = event.senderFrame
+    if (!frame || frame !== created.webContents.mainFrame || URL.parse(frame.url)?.origin !== ownOrigin()) {
+      return { ok: false, error: '非法来源请求。' }
+    }
+    if (process.platform !== 'darwin') {
+      return { ok: false, error: '拖拽授权引导仅适用于 macOS。' }
+    }
+    const step: GuidePermissionStep = permission === 'accessibility' ? 'accessibility' : 'screen_recording'
+    if (!cuaGuide) {
+      return { ok: false, error: '权限引导窗口尚未就绪。' }
+    }
+    await cuaGuide.open(step)
+    return { ok: true }
+  })
   created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   created.webContents.on('will-navigate', (event, target) => {
     if (new URL(target).origin !== ownOrigin()) event.preventDefault()
@@ -275,6 +372,11 @@ async function showWindow(session: SessionInfo, route?: string) {
   })
   created.on('closed', () => { if (window === created) window = undefined })
   await created.loadURL(link)
+  if (pendingRelaunchRoute) {
+    const targetRoute = pendingRelaunchRoute
+    pendingRelaunchRoute = undefined
+    created.webContents.send('yss:desktop-spec-navigation', targetRoute)
+  }
   if (maximized) created.maximize()
   created.show()
 }
@@ -454,8 +556,60 @@ async function menuBarAction(input: MenuBarAction) {
 }
 
 function nativeControls() {
-  const { menuBar: panelAssets, icon: appIcon } = resources()
+  const { menuBar: panelAssets, cuaGuide: cuaGuideAssets, icon: appIcon } = resources()
   menuBar = createMenuBarPanel(panelAssets, join(app.getAppPath(), 'dist', 'menu-bar-preload.cjs'), menuBarSnapshot, menuBarAction)
+  cuaGuide = createCuaPermissionGuide({
+    assets: cuaGuideAssets,
+    preload: join(app.getAppPath(), 'dist', 'entrypoints', 'desktop', 'cua-permission-guide-preload.cjs'),
+    iconPath: appIcon,
+    isPackaged: app.isPackaged,
+    fetchStatus: async () => {
+      const selected = current
+      if (!selected) throw new Error('工作台服务未连接。')
+      return (await call(selected.session, '/api/runtime/cua?refresh=1', undefined, 8000)) as GuideCuaStatusSnapshot
+    },
+    onEmbeddedHotRestart: async () => {
+      const activeDataDir = current?.session.dataDir
+      if (!activeDataDir || !embeddedCuaHost?.available) return
+      embeddedCuaHost.restart(activeDataDir)
+      if (current) {
+        await call(current.session, '/api/runtime/cua/restart', {}, 8000).catch(() => {})
+      }
+    },
+    onRevealApp: async () => {
+      const selected = current
+      if (!selected) return { ok: false, message: '工作台服务未连接。' }
+      try {
+        return (await call(selected.session, '/api/runtime/cua/permissions/reveal-app', {}, 6000)) as { ok: boolean; message?: string }
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : String(err) }
+      }
+    },
+    onResetTcc: async permission => {
+      const selected = current
+      if (!selected) return { ok: false, message: '工作台服务未连接。' }
+      try {
+        return (await call(selected.session, '/api/runtime/cua/permissions/reset', { permission, confirm: true }, 10_000)) as { ok: boolean; message?: string }
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : String(err) }
+      }
+    },
+    onRelaunch: () => {
+      const nextArgs = process.argv.slice(1).filter((arg, idx, list) => arg !== '--open-route' && list[idx - 1] !== '--open-route')
+      nextArgs.push('--open-route', '/settings?section=cua')
+      quitting = true
+      cuaGuide?.destroy()
+      current?.child?.stdin?.end()
+      embeddedCuaHost?.stop()
+      app.relaunch({ args: nextArgs })
+      app.exit(0)
+    },
+    onStatusChanged: () => {
+      if (window && !window.isDestroyed()) {
+        window.webContents.send('yss:desktop-cua-status-changed')
+      }
+    },
+  })
   const show: MenuItemConstructorOptions = { label: '打开工作台', click: openCurrent }
   const pick: MenuItemConstructorOptions = { label: '选择数据目录…', click: () => { void choose() } }
   const info: MenuItemConstructorOptions = { label: '连接信息…', click: () => { void diagnose() } }
@@ -512,7 +666,9 @@ if (!app.requestSingleInstanceLock()) {
   app.on('activate', () => { if (current && !connecting && !quitPrompt && !menuBar?.isOpen()) openCurrent() })
   app.on('before-quit', () => {
     quitting = true
+    cuaGuide?.destroy()
     current?.child?.stdin?.end()
+    embeddedCuaHost?.stop()
   })
   void app.whenReady().then(async () => {
     platformCheck()

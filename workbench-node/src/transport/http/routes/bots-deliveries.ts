@@ -128,6 +128,15 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
     response.json(ctx.botsAdmin.configuration(request.params.id, request.query))
   })
   app.post('/api/bots/assistants/:id/configuration', (request, response) => {
+    const view = ctx.sessionView(request.get('authorization'))
+    const bodyObj = request.body && typeof request.body === 'object' ? (request.body as Record<string, unknown>) : {}
+    if (bodyObj.action === 'guiControl' && view?.kind !== 'owner' && view?.kind !== 'local') {
+      throw new WorkbenchError(
+        'FORBIDDEN',
+        '修改助手的 GUI 桌面与浏览器控制权限及白名单仅限本机桌面（owner）或本机浏览器（local），DSH 入口不可修改。',
+        403,
+      )
+    }
     const result = ctx.botsAdmin.changeConfiguration(request.params.id, request.body)
     response.json(result)
   })
@@ -227,7 +236,18 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
     response.json({ items: ctx.bots.canvasesForConversation(request.params.id) })
   })
   app.post('/api/bots', ctx.localRead(async (request) => {
-    const isDraft = Boolean(request.body && typeof request.body === 'object' && (request.body as Record<string, unknown>).action === 'saveDraft')
+    const bodyObj = request.body && typeof request.body === 'object' ? (request.body as Record<string, unknown>) : {}
+    const isDraft = bodyObj.action === 'saveDraft'
+    if (bodyObj.action === 'setRunSettings' && bodyObj.guiControl !== undefined) {
+      const view = ctx.sessionView(request.get('authorization'))
+      if (view?.kind !== 'owner' && view?.kind !== 'local') {
+        throw new WorkbenchError(
+          'FORBIDDEN',
+          '修改会话的 GUI 档位、白名单、传图或录制开关仅限本机桌面（owner）或本机浏览器（local），DSH 入口不可修改。',
+          403,
+        )
+      }
+    }
     const result = isDraft ? ctx.bots.save(request.body) : await ctx.botsAdmin.command(request.body)
     return result
   }))
@@ -242,11 +262,14 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
     return job
   }))
   app.get('/api/bots/:id/rounds/:job/trace', (request, response) => {
-    const owner = localOwner(request)
+    const view = ctx.sessionView(request.get('authorization'))
+    const isDshReadonly = Boolean(view?.kind === 'dsh' && view.readOnly)
     response.json(ctx.botRounds.trace(
       request.params.id,
       request.params.job,
-      owner ? undefined : { restricted: true, reason: '当前处于只读受限查阅会话，已收起受限工程命令输出与目标路径细节。' },
+      isDshReadonly
+        ? { restricted: true, reason: '当前处于 DSH 只读会话，已隐藏原始截图、点击落点、轨迹视频与本机绝对路径。' }
+        : undefined,
     ))
   })
   app.get('/api/bots/:id/rounds/:job/evidence', (request, response) => {

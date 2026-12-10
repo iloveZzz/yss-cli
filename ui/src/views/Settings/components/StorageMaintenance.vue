@@ -10,8 +10,9 @@ import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import {
-  acknowledgeRequest, ApiError, errorMessage, pendingRequestBody, pendingRequests, resolvePendingRequest
+  acknowledgeRequest, ApiError, dshWorkbenchView, errorMessage, pendingRequestBody, pendingRequests, resolvePendingRequest
 } from '@/services/workbench'
+import { getGuiMediaStats, purgeGuiMedia, type GuiMediaStats } from '@/services/workbench-cua'
 import {
   getJob, getReceipt, jobStatusLabels, maintainStorage, previewStorage, requestId, storageMaintenancePath,
   terminalJob, type JobRecord, type StorageMaintenanceRequest, type StoragePreview, type StoragePreviewRequest
@@ -19,6 +20,35 @@ import {
 import { byteLabel } from '../schemas/system'
 
 const { active } = defineProps<{ active: boolean }>()
+const guiMediaStats = shallowRef<GuiMediaStats | null>(null)
+const guiMediaBusy = shallowRef(false)
+const guiMediaNotice = shallowRef('')
+const guiMediaError = shallowRef('')
+async function loadGuiMediaStats() {
+  try {
+    guiMediaStats.value = await getGuiMediaStats()
+  } catch {
+    // non-fatal
+  }
+}
+async function handlePurgeGuiMedia() {
+  if (guiMediaBusy.value || dshWorkbenchView.value) return
+  guiMediaBusy.value = true
+  guiMediaError.value = ''
+  guiMediaNotice.value = ''
+  try {
+    const res = await purgeGuiMedia()
+    guiMediaNotice.value = `已清理 ${res.removedRounds} 个轮次的桌面控制媒体与隔离下载，释放 ${byteLabel(res.freedBytes)}。`
+    await loadGuiMediaStats()
+  } catch (cause) {
+    guiMediaError.value = errorMessage(cause)
+  } finally {
+    guiMediaBusy.value = false
+  }
+}
+watch(() => active, (isActive) => {
+  if (isActive) void loadGuiMediaStats()
+}, { immediate: true })
 const action = shallowRef<StoragePreviewRequest['action']>('reclaim')
 const before = shallowRef('')
 const archivePath = shallowRef('')
@@ -315,6 +345,33 @@ onScopeDispose(() => {
         <Button type="button" variant="outline" @click="jobReadVersion++">重新读取状态</Button>
       </div>
     </Alert>
+
+    <div class="mt-6 border-t border-border pt-4 space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 class="font-semibold text-sm m-0">桌面控制媒体与隔离下载</h3>
+          <p class="muted text-xs m-0">
+            独立落盘于工作台私有媒体目录，不写入核心 SQLite 数据库亦不包含在核心备份内；永久删除归档会话/频道/助手时自动同步清理。
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          :disabled="guiMediaBusy || dshWorkbenchView || !guiMediaStats || guiMediaStats.totalBytes === 0"
+          @click="handlePurgeGuiMedia"
+        >
+          {{ guiMediaBusy ? '清理中…' : '清理媒体与隔离下载' }}
+        </Button>
+      </div>
+      <dl v-if="guiMediaStats" class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-3 text-sm">
+        <div><dt class="muted">总占用</dt><dd>{{ byteLabel(guiMediaStats.totalBytes) }} / {{ byteLabel(guiMediaStats.quotaBytes) }}</dd></div>
+        <div><dt class="muted">含媒体轮次</dt><dd>{{ guiMediaStats.roundCount }} 个</dd></div>
+        <div><dt class="muted">隔离下载占用</dt><dd>{{ byteLabel(guiMediaStats.downloadBytes) }}</dd></div>
+      </dl>
+      <Alert v-if="guiMediaError" variant="destructive" class="notice error" role="alert">{{ guiMediaError }}</Alert>
+      <Alert v-else-if="guiMediaNotice" class="notice" role="status">{{ guiMediaNotice }}</Alert>
+    </div>
 
     <ModalDialog v-model="confirmationOpen" :title="`确认${operationLabel}？`" :focus-fallback="() => heading">
       <div v-if="preview" class="grid gap-3">

@@ -1,0 +1,276 @@
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { z } from 'zod'
+import { publishPrivateFile, readLocal } from '../../../kernel/app-paths.js'
+import type {
+  GuiHostingMode,
+  GuiIsolatedProfileSummary,
+} from '../../../protocol/contracts/gui-control.js'
+
+const MAX_CONFIG_BYTES = 128 * 1024
+
+export interface CuaIsolatedProfileRecord {
+  profileKey: string
+  assistantId: string
+  scopeId: string
+  profileName: string
+  lastUsedAt?: string
+}
+
+export interface CuaWorkbenchConfig {
+  preferredMode: GuiHostingMode
+  isolatedProfiles: CuaIsolatedProfileRecord[]
+}
+
+export interface EmbeddedCuaHostDescriptor {
+  available: boolean
+  isDesktopHost: boolean
+  socketPath?: string
+  binaryPath?: string
+  generation: number
+  expectedBundleId?: string
+  isAdhocSigned: boolean
+  hostPid?: number
+}
+
+const profileRecordSchema = z.object({
+  profileKey: z.string().min(1).max(240),
+  assistantId: z.string().min(1).max(120),
+  scopeId: z.string().min(1).max(120),
+  profileName: z.string().min(1).max(80),
+  lastUsedAt: z.string().max(64).optional(),
+})
+
+const cuaConfigSchema = z.object({
+  preferredMode: z.enum(['standalone', 'embedded']).default('standalone'),
+  isolatedProfiles: z.array(profileRecordSchema).max(200).default([]),
+})
+
+export function cuaConfigPath(dataDir: string): string {
+  return join(dataDir, 'tools', 'cua-workbench-config.json')
+}
+
+export function guiProfilesRootDir(dataDir: string): string {
+  return join(dataDir, 'gui-profiles')
+}
+
+function sanitizeSegment(raw: string): string {
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9._-]/g, '_')
+  return cleaned || 'default'
+}
+
+export function buildIsolatedProfileKey(assistantId: string, scopeId: string, profileName: string): string {
+  return `${sanitizeSegment(assistantId)}__${sanitizeSegment(scopeId)}__${sanitizeSegment(profileName)}`
+}
+
+export function isolatedProfileDirPath(
+  dataDir: string,
+  assistantId: string,
+  scopeId: string,
+  profileName: string,
+): string {
+  return join(
+    guiProfilesRootDir(dataDir),
+    sanitizeSegment(assistantId),
+    sanitizeSegment(scopeId),
+    sanitizeSegment(profileName),
+  )
+}
+
+export function readDefaultGuiHostingMode(env: NodeJS.ProcessEnv = process.env): GuiHostingMode {
+  return env.YSS_CUA_DEFAULT_MODE === 'embedded' ? 'embedded' : 'standalone'
+}
+
+export function readCuaWorkbenchConfig(
+  dataDir: string,
+  defaultMode: GuiHostingMode = 'standalone',
+): CuaWorkbenchConfig {
+  const path = cuaConfigPath(dataDir)
+  try {
+    const raw = readLocal(path, MAX_CONFIG_BYTES, { privateFile: true }).toString('utf8')
+    const parsed = cuaConfigSchema.safeParse(JSON.parse(raw))
+    if (!parsed.success) {
+      return { preferredMode: defaultMode, isolatedProfiles: [] }
+    }
+    return {
+      preferredMode: parsed.data.preferredMode,
+      isolatedProfiles: parsed.data.isolatedProfiles,
+    }
+  } catch {
+    return { preferredMode: defaultMode, isolatedProfiles: [] }
+  }
+}
+
+export function writeCuaWorkbenchConfig(dataDir: string, config: CuaWorkbenchConfig): CuaWorkbenchConfig {
+  const dir = join(dataDir, 'tools')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const normalized: CuaWorkbenchConfig = {
+    preferredMode: config.preferredMode === 'embedded' ? 'embedded' : 'standalone',
+    isolatedProfiles: config.isolatedProfiles.slice(0, 200),
+  }
+  publishPrivateFile(cuaConfigPath(dataDir), `${JSON.stringify(normalized, null, 2)}\n`)
+  return normalized
+}
+
+export function registerIsolatedProfileUsage(
+  dataDir: string,
+  assistantId: string,
+  scopeId: string,
+  profileName: string,
+): { profileKey: string; dirPath: string } {
+  const profileKey = buildIsolatedProfileKey(assistantId, scopeId, profileName)
+  const dirPath = isolatedProfileDirPath(dataDir, assistantId, scopeId, profileName)
+  mkdirSync(dirPath, { recursive: true, mode: 0o700 })
+
+  const current = readCuaWorkbenchConfig(dataDir)
+  const now = new Date().toISOString()
+  const nextProfiles = current.isolatedProfiles.filter(item => item.profileKey !== profileKey)
+  nextProfiles.unshift({
+    profileKey,
+    assistantId,
+    scopeId,
+    profileName: sanitizeSegment(profileName),
+    lastUsedAt: now,
+  })
+  writeCuaWorkbenchConfig(dataDir, { ...current, isolatedProfiles: nextProfiles })
+  return { profileKey, dirPath }
+}
+
+function measureDirBytes(dir: string): number {
+  if (!existsSync(dir)) return 0
+  let total = 0
+  try {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry)
+      const st = statSync(full)
+      if (st.isDirectory()) total += measureDirBytes(full)
+      else if (st.isFile()) total += st.size
+    }
+  } catch {
+    // ignore inaccessible entries
+  }
+  return total
+}
+
+export function listIsolatedProfiles(dataDir: string): GuiIsolatedProfileSummary[] {
+  const config = readCuaWorkbenchConfig(dataDir)
+  return config.isolatedProfiles.map(item => {
+    const dir = isolatedProfileDirPath(dataDir, item.assistantId, item.scopeId, item.profileName)
+    return {
+      profileKey: item.profileKey,
+      assistantId: item.assistantId,
+      scopeId: item.scopeId,
+      profileName: item.profileName,
+      lastUsedAt: item.lastUsedAt,
+      bytes: measureDirBytes(dir),
+    }
+  })
+}
+
+export function clearIsolatedProfile(dataDir: string, profileKey: string): boolean {
+  const current = readCuaWorkbenchConfig(dataDir)
+  const target = current.isolatedProfiles.find(item => item.profileKey === profileKey)
+  if (!target) return false
+  const dir = isolatedProfileDirPath(dataDir, target.assistantId, target.scopeId, target.profileName)
+  const root = resolve(guiProfilesRootDir(dataDir))
+  const resolved = resolve(dir)
+  if (resolved.startsWith(`${root}/`) && existsSync(resolved)) {
+    rmSync(resolved, { recursive: true, force: true })
+  }
+  writeCuaWorkbenchConfig(dataDir, {
+    ...current,
+    isolatedProfiles: current.isolatedProfiles.filter(item => item.profileKey !== profileKey),
+  })
+  return true
+}
+
+export function clearIsolatedProfilesForAssistant(dataDir: string, assistantId: string): number {
+  const current = readCuaWorkbenchConfig(dataDir)
+  const matching = current.isolatedProfiles.filter(item => item.assistantId === assistantId)
+  const assistantDir = resolve(join(guiProfilesRootDir(dataDir), sanitizeSegment(assistantId)))
+  const root = resolve(guiProfilesRootDir(dataDir))
+  if (assistantDir.startsWith(`${root}/`) && existsSync(assistantDir)) {
+    rmSync(assistantDir, { recursive: true, force: true })
+  }
+  if (matching.length > 0) {
+    writeCuaWorkbenchConfig(dataDir, {
+      ...current,
+      isolatedProfiles: current.isolatedProfiles.filter(item => item.assistantId !== assistantId),
+    })
+  }
+  return matching.length
+}
+
+export function readEmbeddedHostDescriptorFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): EmbeddedCuaHostDescriptor {
+  const isDesktopHost =
+    env.YSS_WORKBENCH_DESKTOP === '1' ||
+    env.YSS_DESKTOP_HOST === '1' ||
+    Boolean(env.YSS_CUA_EMBEDDED_SOCKET) ||
+    Boolean(env.YSS_CUA_EMBEDDED_AVAILABLE === '1')
+  const socketPath = env.YSS_CUA_EMBEDDED_SOCKET?.trim() || undefined
+  const binaryPath = env.YSS_CUA_EMBEDDED_BINARY?.trim() || undefined
+  const generationRaw = Number(env.YSS_CUA_EMBEDDED_GENERATION ?? '0')
+  const generation = Number.isFinite(generationRaw) && generationRaw > 0 ? Math.floor(generationRaw) : 0
+  const hostPidRaw = Number(env.YSS_CUA_EMBEDDED_HOST_PID ?? env.YSS_DESKTOP_PID ?? '')
+  const hostPid = Number.isFinite(hostPidRaw) && hostPidRaw > 0 ? Math.floor(hostPidRaw) : undefined
+  const expectedBundleId = env.YSS_CUA_EMBEDDED_APP_BUNDLE_ID?.trim() || undefined
+  const isAdhocSigned = env.YSS_CUA_EMBEDDED_SIGNED !== 'developer_id'
+  const available = Boolean(isDesktopHost && (socketPath || binaryPath || env.YSS_CUA_EMBEDDED_AVAILABLE === '1'))
+  return {
+    available,
+    isDesktopHost,
+    socketPath,
+    binaryPath,
+    generation,
+    expectedBundleId,
+    isAdhocSigned,
+    hostPid,
+  }
+}
+
+const embeddedRuntimeDescriptorSchema = z.object({
+  available: z.boolean().optional(),
+  running: z.boolean().optional(),
+  binaryPath: z.string().min(1).optional(),
+  socketPath: z.string().min(1).optional(),
+  generation: z.number().int().min(0).optional(),
+  expectedBundleId: z.string().min(1).optional(),
+  isAdhocSigned: z.boolean().optional(),
+  hostPid: z.number().int().positive().optional(),
+})
+
+/**
+ * Merges the live Electron main-process descriptor (`dataDir/tmp/cua-embedded-host.json`)
+ * over static startup env variables so live mode switches and embedded daemon hot restarts
+ * immediately propagate the new socket path and generation to `workbench-node`.
+ */
+export function readEmbeddedHostRuntimeDescriptor(
+  dataDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): EmbeddedCuaHostDescriptor {
+  const base = readEmbeddedHostDescriptorFromEnv(env)
+  if (!base.isDesktopHost) return base
+  const descPath = join(dataDir, 'tmp', 'cua-embedded-host.json')
+  if (!existsSync(descPath)) return base
+  try {
+    const raw = readLocal(descPath, 16 * 1024, { privateFile: true }).toString('utf8')
+    const parsed = embeddedRuntimeDescriptorSchema.safeParse(JSON.parse(raw))
+    if (!parsed.success) return base
+    const d = parsed.data
+    if (base.hostPid && d.hostPid && d.hostPid !== base.hostPid) return base
+    return {
+      ...base,
+      available: d.available ?? base.available,
+      binaryPath: d.binaryPath ?? base.binaryPath,
+      socketPath: d.socketPath ?? base.socketPath,
+      generation: typeof d.generation === 'number' && d.generation > 0 ? d.generation : base.generation,
+      expectedBundleId: d.expectedBundleId ?? base.expectedBundleId,
+      isAdhocSigned: d.isAdhocSigned ?? base.isAdhocSigned,
+      hostPid: d.hostPid ?? base.hostPid,
+    }
+  } catch {
+    return base
+  }
+}

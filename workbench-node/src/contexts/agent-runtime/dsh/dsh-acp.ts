@@ -1345,6 +1345,7 @@ function toolOperationFromTitle(title: string): string {
     || clean === 'search_memory_and_history'
     || clean === 'read_project_wiki'
     || clean === 'read_skill'
+    || clean.startsWith('cua_')
   ) {
     return clean
   }

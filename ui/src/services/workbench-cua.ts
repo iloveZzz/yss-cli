@@ -1,0 +1,325 @@
+import { apiRequest } from './workbench'
+
+export const guiControlLevels = ['G0', 'G1', 'G2', 'G3'] as const
+export type BotGuiControlLevel = (typeof guiControlLevels)[number]
+export type GuiHostingMode = 'standalone' | 'embedded'
+export type GuiPermissionKind = 'accessibility' | 'screen_recording'
+export type GuiVisionMode = 'on_demand' | 'disabled'
+export type GuiBrowserProfileMode = 'isolated_new' | 'isolated_named'
+export type GuiApprovalKind = 'single_foreground' | 'cross_boundary_upload'
+
+export interface GuiNativeAppAllowEntry {
+  appId: string
+  label?: string
+  platform?: 'darwin' | 'win32' | 'linux' | 'any'
+}
+
+export interface AssistantGuiControlConfig {
+  maxLevel: BotGuiControlLevel
+  defaultLevel: BotGuiControlLevel
+  allowedOrigins: string[]
+  allowProjectPrototypePreview: boolean
+  allowedNativeApps: GuiNativeAppAllowEntry[]
+  browserProfileMode?: GuiBrowserProfileMode
+  browserProfileName?: string
+}
+
+export interface ConversationGuiControlConfig {
+  level: BotGuiControlLevel
+  allowedOrigins: string[]
+  allowProjectPrototypePreview: boolean
+  allowedNativeApps: GuiNativeAppAllowEntry[]
+  visionMode: GuiVisionMode
+  recordTrace: boolean
+  recordVideo: boolean
+  browserProfileMode?: GuiBrowserProfileMode
+  browserProfileName?: string
+}
+
+export interface GuiLeaseHolderSummary {
+  leaseKind: 'native_desktop' | 'recorder' | 'isolated_named'
+  holderType: 'workbench_round' | 'external_client'
+  jobId?: string
+  conversationId?: string
+  conversationTitle?: string
+  assistantId?: string
+  assistantName?: string
+  waitingApproval?: boolean
+  profileKey?: string
+  recordVideo?: boolean
+  acquiredAt: string
+}
+
+export interface GuiIsolatedProfileSummary {
+  profileKey: string
+  assistantId: string
+  scopeId: string
+  profileName: string
+  lastUsedAt?: string
+  bytes?: number
+}
+
+export interface GuiRuntimeStatus {
+  capability: 'gui-control-v1'
+  platform: string
+  isDesktopHost: boolean
+  embeddedAvailable: boolean
+  preferredMode: GuiHostingMode
+  activeMode: GuiHostingMode | 'unavailable'
+  installed: boolean
+  version?: string
+  minRequiredVersion: string
+  versionCompatible: boolean
+  daemonRunning: boolean
+  daemonGeneration: number
+  attribution: 'host' | 'standalone' | 'mismatch' | 'unknown'
+  permissionOwnerLabel: string
+  permissionOwnerBundleId?: string
+  permissionOwnerAppPath?: string
+  isAdhocSigned: boolean
+  adhocSignatureWarning?: string
+  permissions: {
+    accessibility: 'granted' | 'denied' | 'unknown'
+    screenRecording: 'granted' | 'denied' | 'unknown'
+    automation?: 'granted' | 'denied' | 'unknown'
+  }
+  ready: boolean
+  issues: Array<{
+    code: string
+    severity: 'error' | 'warning'
+    message: string
+    remediation?: string
+  }>
+  canSwitchMode: boolean
+  modeLockReason?: string
+  activeLeases: GuiLeaseHolderSummary[]
+  isolatedProfiles: GuiIsolatedProfileSummary[]
+  checkedAt: string
+  binaryPath?: string
+  socketPath?: string
+}
+
+export interface GuiPermissionGrantResult {
+  ok: boolean
+  permission: GuiPermissionKind
+  platform: string
+  activeMode: GuiHostingMode | 'unavailable'
+  permissionOwnerLabel: string
+  actionTaken: 'opened_system_settings' | 'launched_driver_guide' | 'already_granted' | 'unsupported_platform'
+  systemSettingsUrl?: string
+  guideRunning?: boolean
+  message: string
+  status: GuiRuntimeStatus
+}
+
+export interface GuiMediaStats {
+  totalBytes: number
+  roundCount: number
+  downloadBytes: number
+  quotaBytes: number
+  usageRatio: number
+}
+
+export interface GuiRunningApp {
+  appId: string
+  name: string
+  pid?: number
+  windowCount?: number
+}
+
+export interface GuiEvidenceItem {
+  at?: number
+  id: string
+  jobId: string
+  stepId?: string
+  toolName: string
+  actionSummary: string
+  outcome: 'confirmed' | 'partial' | 'unverifiable' | 'suspected_noop' | 'refused'
+  route?: 'semantic' | 'pixel' | 'browser_dom' | 'single_foreground' | 'policy_denied'
+  visionSent?: boolean
+  visionReason?: string
+  redlineCode?: string
+  beforeImageFile?: string
+  afterImageFile?: string
+  clickImageFile?: string
+  videoFile?: string
+  downloads?: Array<{ fileName: string; bytes: number; origin?: string }>
+  recordedPartial?: boolean
+  videoInactiveReason?: string
+  mediaHiddenForReadonly?: boolean
+  createdAt?: string
+}
+
+export const guiControlLevelLabels: Record<BotGuiControlLevel, string> = {
+  G0: 'G0 · 关闭',
+  G1: 'G1 · 白名单原生应用只读观测',
+  G2: 'G2 · 隔离浏览器受控操作',
+  G3: 'G3 · 白名单原生应用后台控制',
+}
+
+export const guiControlLevelShortLabels: Record<BotGuiControlLevel, string> = {
+  G0: 'G0 关闭',
+  G1: 'G1 只读观测',
+  G2: 'G2 隔离浏览器',
+  G3: 'G3 原生后台控制',
+}
+
+export const guiControlLevelDescriptions: Record<BotGuiControlLevel, string> = {
+  G0: '关闭桌面与浏览器控制，不暴露任何 GUI 工具，不占用桌面租约。',
+  G1: '须登记至少 1 项原生应用白名单；仅允许只读观测白名单应用窗口，禁止任何点击、输入或浏览器操作。',
+  G2: '托管隔离浏览器仅通过类型化工具在 Origin 白名单或绑定工程独立静态预览中交互；原生应用白名单默认留空（零桌面窗口暴露）。',
+  G3: '在 G2 基础上将白名单原生应用升级为后台无感操控（默认不抢焦点），单次切前台与跨边界上传须经本机原轮审批。',
+}
+
+export function guiControlLevelRank(level: BotGuiControlLevel): number {
+  return guiControlLevels.indexOf(level)
+}
+
+export function defaultAssistantGuiControl(): AssistantGuiControlConfig {
+  return {
+    maxLevel: 'G0',
+    defaultLevel: 'G0',
+    allowedOrigins: [],
+    allowProjectPrototypePreview: false,
+    allowedNativeApps: [],
+  }
+}
+
+export function defaultConversationGuiControl(): ConversationGuiControlConfig {
+  return {
+    level: 'G0',
+    allowedOrigins: [],
+    allowProjectPrototypePreview: false,
+    allowedNativeApps: [],
+    visionMode: 'on_demand',
+    recordTrace: false,
+    recordVideo: false,
+  }
+}
+
+export const getCuaRuntimeStatus = (refresh = false, signal?: AbortSignal) =>
+  apiRequest<GuiRuntimeStatus>(`/api/runtime/cua${refresh ? '?refresh=1' : ''}`, { signal })
+
+export const setCuaHostingMode = (preferredMode: GuiHostingMode) =>
+  apiRequest<GuiRuntimeStatus>('/api/runtime/cua/mode', { body: { preferredMode } })
+
+export const restartEmbeddedCuaDaemon = () =>
+  apiRequest<GuiRuntimeStatus>('/api/runtime/cua/restart', { body: {} })
+
+export type GuiPermissionResetTarget = 'accessibility' | 'screen_recording' | 'all'
+
+export interface GuiPermissionRevealResult {
+  ok: boolean
+  appPath?: string
+  permissionOwnerLabel: string
+  message: string
+}
+
+export interface GuiPermissionResetResult {
+  ok: boolean
+  permission: GuiPermissionResetTarget
+  bundleId: string
+  permissionOwnerLabel: string
+  resetServices: string[]
+  message: string
+  status: GuiRuntimeStatus
+}
+
+export const requestCuaPermissionGrant = (permission: GuiPermissionKind, launchGuide = false) =>
+  apiRequest<GuiPermissionGrantResult>('/api/runtime/cua/permissions/grant', {
+    body: launchGuide ? { permission, launchGuide: true } : { permission },
+  })
+
+export const revealCuaOwnerInFinder = () =>
+  apiRequest<GuiPermissionRevealResult>('/api/runtime/cua/permissions/reveal-app', { body: {} })
+
+export const resetCuaOwnerTcc = (permission: GuiPermissionResetTarget) =>
+  apiRequest<GuiPermissionResetResult>('/api/runtime/cua/permissions/reset', {
+    body: { permission, confirm: true },
+  })
+
+export async function requestDesktopEmbeddedMacPermission(
+  permission: GuiPermissionKind,
+): Promise<{ ok: boolean; systemSettingsUrl?: string; accessibilityTrusted?: boolean; error?: string } | null> {
+  const bridge = (
+    window as Window & {
+      yssDesktopNavigation?: {
+        requestMacPermission?: (
+          perm: GuiPermissionKind,
+        ) => Promise<{ ok: boolean; systemSettingsUrl?: string; accessibilityTrusted?: boolean; error?: string }>
+      }
+    }
+  ).yssDesktopNavigation
+  if (!bridge?.requestMacPermission) return null
+  return await bridge.requestMacPermission(permission)
+}
+
+export async function controlDesktopEmbeddedCua(
+  action: 'ensure_started' | 'restart' | 'stop',
+): Promise<{ ok: boolean; error?: string } | null> {
+  const bridge = (
+    window as Window & {
+      yssDesktopNavigation?: {
+        controlEmbeddedCua?: (action: 'ensure_started' | 'restart' | 'stop') => Promise<{ ok: boolean; error?: string }>
+      }
+    }
+  ).yssDesktopNavigation
+  if (!bridge?.controlEmbeddedCua) return null
+  return await bridge.controlEmbeddedCua(action)
+}
+
+export function hasDesktopCuaPermissionGuide(): boolean {
+  const bridge = (
+    window as Window & {
+      yssDesktopNavigation?: {
+        openCuaPermissionGuide?: (permission: GuiPermissionKind) => Promise<{ ok: boolean; error?: string }>
+      }
+    }
+  ).yssDesktopNavigation
+  return Boolean(bridge?.openCuaPermissionGuide)
+}
+
+export async function openDesktopCuaPermissionGuide(
+  permission: GuiPermissionKind,
+): Promise<{ ok: boolean; error?: string } | null> {
+  const bridge = (
+    window as Window & {
+      yssDesktopNavigation?: {
+        openCuaPermissionGuide?: (permission: GuiPermissionKind) => Promise<{ ok: boolean; error?: string }>
+      }
+    }
+  ).yssDesktopNavigation
+  if (!bridge?.openCuaPermissionGuide) return null
+  return await bridge.openCuaPermissionGuide(permission)
+}
+
+export function onDesktopCuaStatusChanged(listener: () => void): () => void {
+  const bridge = (
+    window as Window & {
+      yssDesktopNavigation?: {
+        onCuaStatusChanged?: (cb: () => void) => () => void
+      }
+    }
+  ).yssDesktopNavigation
+  if (!bridge?.onCuaStatusChanged) return () => {}
+  return bridge.onCuaStatusChanged(listener)
+}
+
+export const clearCuaIsolatedProfile = (profileKey: string) =>
+  apiRequest<{ ok: boolean; cleared: boolean; profileKey: string }>(
+    `/api/runtime/cua/profiles/${encodeURIComponent(profileKey)}/clear`,
+    { body: {} },
+  )
+
+export const listCuaRunningApps = (signal?: AbortSignal) =>
+  apiRequest<{ available: boolean; apps: GuiRunningApp[]; error?: string }>('/api/runtime/cua/running-apps', { signal })
+
+export const getGuiMediaStats = (signal?: AbortSignal) =>
+  apiRequest<GuiMediaStats>('/api/storage/gui-media/stats', { signal })
+
+export const purgeGuiMedia = () =>
+  apiRequest<{ removedRounds: number; freedBytes: number }>('/api/storage/gui-media/purge', { body: {} })
+
+export function guiMediaAssetUrl(conversationId: string, jobId: string, file: string): string {
+  return `/api/bots/${encodeURIComponent(conversationId)}/rounds/${encodeURIComponent(jobId)}/gui-media?file=${encodeURIComponent(file)}`
+}
