@@ -118,6 +118,7 @@ export interface BotOverviewItem {
   inlineProposal?: BotOverviewInlineProposal | null
   unconsumedQueuedCount?: number
   disagreementBadge?: string | null
+  archivedAt?: string
 }
 
 export interface BotOverviewSnapshot {
@@ -125,6 +126,7 @@ export interface BotOverviewSnapshot {
   revision: number
   attentionCount: number
   items: BotOverviewItem[]
+  archivedRecent: BotOverviewItem[]
   triageOnly: BotOverviewTriageOnlyItem[]
   restartPausedWatchers: {
     count: number
@@ -162,8 +164,10 @@ export interface BotOverviewSnapshot {
 }
 
 const ATTENTION_REVIEWED_KIND = 'botAttentionReviewed'
+const OVERVIEW_DISPOSITION_KIND = 'botOverviewDisposition'
 const MAX_RECENT_PER_CONVERSATION = 3
 const MAX_TOTAL_RECENT = 40
+const MAX_ARCHIVED_RECENT = 80
 
 function asObject(value: unknown): ModelRow {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as ModelRow : {}
@@ -754,15 +758,7 @@ export class BotOverviewService {
 
     const attention = items.filter(row => row.section === 'attention').sort((a, b) => a.sortTime.localeCompare(b.sortTime))
     const running = items.filter(row => row.section === 'running').sort((a, b) => b.sortTime.localeCompare(a.sortTime))
-    const recentByConversation = new Map<string, number>()
-    const recent = items.filter(row => row.section === 'recent').sort((a, b) => b.sortTime.localeCompare(a.sortTime))
-      .filter(row => {
-        if (row.target.kind !== 'conversation') return true
-        const id = row.target.conversationId
-        const seen = recentByConversation.get(id) ?? 0
-        recentByConversation.set(id, seen + 1)
-        return seen < MAX_RECENT_PER_CONVERSATION
-      }).slice(0, MAX_TOTAL_RECENT)
+    const recentPool: BotOverviewItem[] = items.filter(row => row.section === 'recent')
 
     // Track projects/deliveries covered by attention Coordinator Mandates so child Watchers/L1-Drafts dedupe into the parent (FR-07.1).
     const attentionCoordinatorProjects = new Set<string>()
@@ -1059,14 +1055,51 @@ export class BotOverviewService {
           disagreementBadge: rev.status === 'splitVerdict' ? '存在未收敛分歧待裁决' : null,
         }
         if (isRunning) running.push(row)
-        else recent.push(row)
+        else recentPool.push(row)
       }
     }
+
+    const archivedMap = new Map<string, string>()
+    const dismissedSet = new Set<string>()
+    for (const disp of this.store.extensionRows(OVERVIEW_DISPOSITION_KIND)) {
+      const dispId = asString(disp.id)
+      const dispState = asString(disp.state)
+      if (!dispId) continue
+      if (dispState === 'dismissed') dismissedSet.add(dispId)
+      else if (dispState === 'archived') archivedMap.set(dispId, asString(disp.updatedAt) || generatedAt)
+    }
+
+    const sortedRecentPool = recentPool
+      .filter(row => !dismissedSet.has(row.id))
+      .sort((a, b) => b.sortTime.localeCompare(a.sortTime))
+
+    const recentByConversation = new Map<string, number>()
+    const recent: BotOverviewItem[] = []
+    const archivedRecent: BotOverviewItem[] = []
+    for (const row of sortedRecentPool) {
+      const archivedAt = archivedMap.get(row.id)
+      if (archivedAt) {
+        archivedRecent.push({ ...row, archivedAt })
+        continue
+      }
+      if (row.target.kind === 'conversation') {
+        const id = row.target.conversationId
+        const seen = recentByConversation.get(id) ?? 0
+        if (seen >= MAX_RECENT_PER_CONVERSATION) continue
+        recentByConversation.set(id, seen + 1)
+      }
+      if (recent.length < MAX_TOTAL_RECENT) recent.push(row)
+    }
+    archivedRecent.sort((a, b) =>
+      (b.archivedAt ?? b.sortTime).localeCompare(a.archivedAt ?? a.sortTime)
+      || b.sortTime.localeCompare(a.sortTime),
+    )
+    const boundedArchivedRecent = archivedRecent.slice(0, MAX_ARCHIVED_RECENT)
 
     // Iteration FR-04.3 & FR-07.1: Attach unconsumed_retained badge onto matching cards without adding to attentionCount
     if (this.queuedNotes) {
       const retainedCounts = this.queuedNotes.countRetainedByTarget()
-      for (const row of [...attention, ...running, ...recent]) {
+      for (const row of [...attention, ...running, ...recent, ...boundedArchivedRecent]) {
         const key = row.target.kind === 'conversation'
           ? `conversation:${row.target.conversationId}`
           : (row.target.mandateId ? `mandate:${row.target.mandateId}` : '')
@@ -1118,6 +1151,7 @@ export class BotOverviewService {
       revision,
       attentionCount: attention.length,
       items: [...attention, ...running, ...recent],
+      archivedRecent: boundedArchivedRecent,
       triageOnly,
       restartPausedWatchers: {
         count: restartPausedList.length,

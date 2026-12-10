@@ -19,8 +19,9 @@ const request = shallowRef<AbortController>()
 const suggestion = shallowRef<AssistantDraftSuggestion>()
 const status = ref('')
 const failed = ref(false)
+const needsPiModel = computed(() => props.fields.runtime.host === 'pi' && !props.fields.runtime.model)
 const canGenerate = computed(() => !props.disabled && !dshReadOnlyView.value &&
-  isExecutableAgentHost(props.fields.runtime.host) && Boolean(description.value.trim()))
+  isExecutableAgentHost(props.fields.runtime.host) && !needsPiModel.value && Boolean(description.value.trim()))
 
 function clearResult() {
   request.value?.abort()
@@ -74,7 +75,9 @@ function apply() {
       <Label :for="id + '-description'">助手职责描述</Label>
       <Textarea :id="id + '-description'" v-model="description" :rows="3" maxlength="2000"
         :aria-describedby="id + '-hint'" placeholder="例如，整理访谈和需求，先给结论，再列出待确认事项" />
-      <p :id="id + '-hint'" class="muted">使用下方选择的 Agent 和模型生成建议。</p>
+      <p :id="id + '-hint'" class="muted">
+        {{ needsPiModel ? '请先在下方为 Pi 手动选择一个模型后再生成建议。' : '使用下方选择的 Agent 和模型生成建议。' }}
+      </p>
       <div class="flex flex-wrap items-center gap-2">
         <Button type="button" size="sm" :disabled="!canGenerate" @click="request ? clearResult() : generate()">
           <Spinner v-if="request" aria-hidden="true" />{{ request ? '停止生成' : '生成建议' }}

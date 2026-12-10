@@ -43,6 +43,14 @@ export async function previewBotAssistant(
 ) {
   const input = requestSchema.parse(body)
   const { host, model } = input.runtime
+  if (runtimes.requiresExplicitModel(host) && !model) {
+    const label = runtimes.get(host)?.displayName ?? host
+    throw new WorkbenchError(
+      'INVALID_INPUT',
+      input.action === 'test' ? `请先选择要测试的 ${label} 模型。` : `请先为 ${label} 手动选择一个模型后再生成建议。`,
+      400,
+    )
+  }
   const deadline = AbortSignal.timeout(90_000)
   const runSignal = AbortSignal.any([signal, deadline])
   const { status } = await runtimes.probe(host, {

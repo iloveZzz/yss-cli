@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef } from 'vue'
+import { computed, ref, shallowRef, useTemplateRef } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArrowUpRight, CircleAlert, CircleCheck, Clock3, GitMerge, Inbox, ListTodo, RotateCcw, SlidersHorizontal } from '@lucide/vue'
+import { Archive, ArchiveRestore, ArrowUpRight, CircleAlert, CircleCheck, Clock3, GitMerge, Inbox, ListTodo, RotateCcw, SlidersHorizontal, Trash2 } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
@@ -17,6 +18,7 @@ import {
   submitOverviewReviewFact,
   submitOverviewReviewMemory,
   submitOverviewSignL1Draft,
+  updateOverviewCardState,
   type BotOverviewItem, type BotOverviewKind, type BotOverviewSection, type BotOverviewSnapshot, type BotOverviewTarget, type BotOverviewTriageOnlyItem, type BotSearchHit, type Assistant,
 } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
@@ -27,6 +29,7 @@ const router = useRouter()
 
 const props = defineProps<{
   items: BotOverviewItem[]
+  archivedRecent?: BotOverviewItem[]
   triageOnly: BotOverviewTriageOnlyItem[]
   restartPausedWatchers?: BotOverviewSnapshot['restartPausedWatchers']
   pendingProposals?: BotOverviewSnapshot['pendingProposals']
@@ -86,11 +89,63 @@ function matchesItem(item: { botId: string | null; projectId: string | null; kin
 }
 
 const matched = computed(() => props.items.filter(matchesItem))
+const matchedArchivedRecent = computed(() => (props.archivedRecent ?? []).filter(matchesItem))
+const recentTab = shallowRef<'active' | 'archived'>('active')
+const cardBusyId = shallowRef<string | null>(null)
+const cardFeedback = shallowRef<{ text: string; undoId?: string; isError?: boolean } | null>(null)
+const dismissTarget = shallowRef<BotOverviewItem | null>(null)
+
+const recentActiveCount = computed(() => matched.value.filter(row => row.section === 'recent').length)
+const recentArchivedCount = computed(() => matchedArchivedRecent.value.length)
 
 const sections = computed(() => sectionDefs.map(section => ({
   ...section,
-  rows: matched.value.filter(row => row.section === section.id),
+  rows: section.id === 'recent' && recentTab.value === 'archived'
+    ? matchedArchivedRecent.value
+    : matched.value.filter(row => row.section === section.id),
 })))
+
+async function handleCardAction(row: BotOverviewItem, action: 'archive' | 'restore' | 'dismiss') {
+  if (props.readOnly || cardBusyId.value) return
+  cardBusyId.value = row.id
+  cardFeedback.value = null
+  try {
+    await updateOverviewCardState(row.id, action)
+    if (action === 'archive') {
+      cardFeedback.value = { text: '已归档到「近期结果 · 已归档」，原话题记录不受影响。', undoId: row.id }
+    } else if (action === 'restore') {
+      cardFeedback.value = { text: '已恢复到「近期结果」。' }
+    } else {
+      cardFeedback.value = { text: '已从总览视图移除该卡片，原话题与审计记录均已保留。' }
+    }
+    emit('refresh')
+  } catch (err) {
+    cardFeedback.value = { text: errorMessage(err), isError: true }
+  } finally {
+    cardBusyId.value = null
+  }
+}
+
+async function undoArchiveCard(itemId: string) {
+  if (props.readOnly || cardBusyId.value) return
+  cardBusyId.value = itemId
+  try {
+    await updateOverviewCardState(itemId, 'restore')
+    cardFeedback.value = { text: '已撤销归档并恢复到「近期结果」。' }
+    emit('refresh')
+  } catch (err) {
+    cardFeedback.value = { text: errorMessage(err), isError: true }
+  } finally {
+    cardBusyId.value = null
+  }
+}
+
+async function confirmDismissCard() {
+  const target = dismissTarget.value
+  if (!target) return
+  dismissTarget.value = null
+  await handleCardAction(target, 'dismiss')
+}
 
 const visibleTriageOnly = computed(() =>
   props.triageOnly.filter(item => matchesItem({ botId: item.botId, projectId: item.projectId, kind: 'engineering' })),
@@ -412,6 +467,37 @@ defineExpose({ readScroll, focusPosition })
           <AlertDescription>{{ proposalError }}</AlertDescription>
         </Alert>
         <p v-if="proposalNotice" class="rounded bg-muted/70 px-3 py-1.5 text-xs text-foreground" role="status">{{ proposalNotice }}</p>
+        <div
+          v-if="cardFeedback"
+          class="bot-overview-feedback"
+          :data-error="cardFeedback.isError || undefined"
+          :role="cardFeedback.isError ? 'alert' : 'status'"
+        >
+          <span>{{ cardFeedback.text }}</span>
+          <div class="bot-overview-feedback-actions">
+            <Button
+              v-if="cardFeedback.undoId"
+              type="button"
+              size="sm"
+              variant="ghost"
+              class="h-6 px-2 text-xs"
+              :disabled="Boolean(cardBusyId)"
+              @click="undoArchiveCard(cardFeedback.undoId)"
+            >
+              撤销归档
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              class="h-6 px-1.5 text-xs"
+              aria-label="关闭提示"
+              @click="cardFeedback = null"
+            >
+              ×
+            </Button>
+          </div>
+        </div>
 
         <!-- FR-02.4 & FR-07.1: Unified cold-restart paused watchers summary banner (counts as 1 in attentionCount) -->
         <Collapsible v-if="restartPausedWatchers && restartPausedWatchers.count > 0" v-model:open="restartBannerOpen" class="bot-overview-triage-shelf">
@@ -508,15 +594,43 @@ defineExpose({ readScroll, focusPosition })
                 <component :is="sectionIcons[section.id]" :size="14" aria-hidden="true" />
               </span>
               <span>{{ section.label }}</span>
-              <span class="bot-overview-section-count tabular-nums">{{ section.rows.length }}</span>
+              <div v-if="section.id === 'recent'" class="bot-overview-recent-tabs" role="tablist" aria-label="近期结果视图切换">
+                <button
+                  type="button"
+                  role="tab"
+                  :aria-selected="recentTab === 'active'"
+                  class="bot-overview-recent-tab"
+                  :data-active="recentTab === 'active' || undefined"
+                  @click="recentTab = 'active'"
+                >
+                  <span>近期</span>
+                  <span class="tabular-nums">{{ recentActiveCount }}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  :aria-selected="recentTab === 'archived'"
+                  class="bot-overview-recent-tab"
+                  :data-active="recentTab === 'archived' || undefined"
+                  @click="recentTab = 'archived'"
+                >
+                  <span>已归档</span>
+                  <span class="tabular-nums">{{ recentArchivedCount }}</span>
+                </button>
+              </div>
+              <span v-else class="bot-overview-section-count tabular-nums">{{ section.rows.length }}</span>
             </h3>
 
             <p v-if="!section.rows.length" class="bot-overview-empty">
-              {{ isFiltered ? '没有符合筛选条件的记录' : section.empty }}
+              {{
+                section.id === 'recent' && recentTab === 'archived'
+                  ? (isFiltered ? '没有符合筛选条件的已归档记录' : '当前没有已归档的近期结果')
+                  : (isFiltered ? '没有符合筛选条件的记录' : section.empty)
+              }}
             </p>
 
             <ul v-else class="bot-overview-list" role="list">
-              <li v-for="row in section.rows" :key="row.id" class="bot-overview-row" :data-tone="row.tone">
+              <li v-for="row in section.rows" :key="row.id" class="bot-overview-row" :data-tone="row.tone" :data-archived="section.id === 'recent' && recentTab === 'archived' || undefined">
                 <a :id="'bot-overview-row-' + row.id" :href="href(row.target)"
                   :aria-label="row.actionLabel + ' · ' + row.title" class="bot-overview-row-content"
                   @click.exact.prevent="emit('open', row.target, 'bot-overview-row-' + row.id, section.id)">
@@ -543,8 +657,51 @@ defineExpose({ readScroll, focusPosition })
                     <span>{{ row.host }}</span>
                     <time v-if="row.updatedAt" :datetime="row.updatedAt">{{ formatTime(row.updatedAt) }}</time>
                   </div>
-                  <span class="bot-overview-row-action">{{ row.actionLabel }}<ArrowUpRight :size="14" aria-hidden="true" /></span>
                 </a>
+                <div class="bot-overview-card-footer">
+                  <a
+                    :href="href(row.target)"
+                    class="bot-overview-row-action"
+                    @click.exact.prevent="emit('open', row.target, 'bot-overview-row-' + row.id, section.id)"
+                  >
+                    {{ row.actionLabel }}<ArrowUpRight :size="14" aria-hidden="true" />
+                  </a>
+                  <div v-if="section.id === 'recent' && !readOnly" class="bot-overview-card-actions">
+                    <button
+                      v-if="recentTab === 'active'"
+                      type="button"
+                      class="bot-overview-card-icon-btn"
+                      title="归档卡片（可随时恢复）"
+                      aria-label="归档卡片"
+                      :disabled="cardBusyId === row.id"
+                      @click="handleCardAction(row, 'archive')"
+                    >
+                      <Archive :size="14" aria-hidden="true" />
+                    </button>
+                    <button
+                      v-else
+                      type="button"
+                      class="bot-overview-card-icon-btn"
+                      title="恢复到近期结果"
+                      aria-label="恢复到近期结果"
+                      :disabled="cardBusyId === row.id"
+                      @click="handleCardAction(row, 'restore')"
+                    >
+                      <ArchiveRestore :size="14" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      class="bot-overview-card-icon-btn"
+                      data-danger="true"
+                      title="从总览删除（不影响原话题）"
+                      aria-label="从总览删除"
+                      :disabled="cardBusyId === row.id"
+                      @click="dismissTarget = row"
+                    >
+                      <Trash2 :size="14" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
                 <!-- FR-03: Inline editable proposal card strictly limited to solo read-only question & L1-Draft -->
                 <div v-if="!readOnly && row.inlineProposal" class="border-t border-border/60 px-3 py-2 text-xs">
                   <Button type="button" size="sm" variant="outline" @click="toggleInlineProposal(row)">
@@ -621,6 +778,24 @@ defineExpose({ readScroll, focusPosition })
         </p>
       </template>
     </div>
+
+    <Dialog :open="Boolean(dismissTarget)" @update:open="!$event && (dismissTarget = null)">
+      <DialogContent class="sm:max-w-[420px]">
+        <DialogHeader>
+          <DialogTitle>从总览删除这条记录？</DialogTitle>
+          <DialogDescription>
+            此操作仅从总览视图永久隐藏该卡片，原话题聊天记录、执行追踪与工程审计数据都会完整保留。
+          </DialogDescription>
+        </DialogHeader>
+        <p v-if="dismissTarget" class="rounded-md border border-border/70 bg-muted/40 px-3 py-2 text-xs text-foreground break-words">
+          {{ dismissTarget.title }}
+        </p>
+        <DialogFooter>
+          <Button type="button" variant="outline" size="sm" @click="dismissTarget = null">取消</Button>
+          <Button type="button" variant="destructive" size="sm" @click="confirmDismissCard">确认删除</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
 
     <Sheet v-model:open="iterationDrawerOpen">
       <SheetContent side="right" class="flex w-full flex-col gap-0 p-0 sm:max-w-[780px]">

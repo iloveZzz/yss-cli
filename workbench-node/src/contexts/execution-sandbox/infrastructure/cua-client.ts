@@ -988,13 +988,57 @@ export class CuaDriverClient {
       .map(item => ({
         appId: String(item.bundle_id ?? item.app_id ?? item.appId ?? item.name ?? '').trim(),
         name: String(item.name ?? item.title ?? item.bundle_id ?? '').trim(),
-        pid: typeof item.pid === 'number' ? item.pid : undefined,
+        pid: typeof item.pid === 'number' && item.pid > 0 ? item.pid : undefined,
         windowCount: typeof item.window_count === 'number' ? item.window_count : undefined,
       }))
       .filter(item => Boolean(item.appId))
 
     const filtered = filterEnumeratedRecords(mapped, selfCtx)
-    return { available: true, apps: filtered }
+    const deduped = new Map<string, GuiRunningAppDto>()
+    for (const item of filtered) {
+      const key = item.appId.toLowerCase()
+      const existing = deduped.get(key)
+      if (!existing) {
+        deduped.set(key, item)
+        continue
+      }
+      const existingWindows = existing.windowCount ?? 0
+      const itemWindows = item.windowCount ?? 0
+      const existingRunning = (existing.pid ?? 0) > 0
+      const itemRunning = (item.pid ?? 0) > 0
+      const betterName =
+        existing.name && existing.name.toLowerCase() !== key
+          ? existing.name
+          : (item.name || existing.name)
+      deduped.set(key, {
+        appId: existing.appId,
+        name: betterName,
+        pid:
+          itemWindows > existingWindows || (itemRunning && !existingRunning)
+            ? (item.pid ?? existing.pid)
+            : (existing.pid ?? item.pid),
+        windowCount:
+          existing.windowCount === undefined && item.windowCount === undefined
+            ? undefined
+            : Math.max(existingWindows, itemWindows),
+      })
+    }
+
+    const sorted = Array.from(deduped.values()).sort((a, b) => {
+      const aWindowed = (a.windowCount ?? 0) > 0 ? 1 : 0
+      const bWindowed = (b.windowCount ?? 0) > 0 ? 1 : 0
+      if (aWindowed !== bWindowed) return bWindowed - aWindowed
+      const aRunning = (a.pid ?? 0) > 0 ? 1 : 0
+      const bRunning = (b.pid ?? 0) > 0 ? 1 : 0
+      if (aRunning !== bRunning) return bRunning - aRunning
+      const nameCmp = (a.name || a.appId).localeCompare(b.name || b.appId, 'zh-CN', {
+        numeric: true,
+        sensitivity: 'base',
+      })
+      return nameCmp !== 0 ? nameCmp : a.appId.localeCompare(b.appId)
+    })
+
+    return { available: true, apps: sorted }
   }
 
   isStandalonePermissionGuideRunning(): boolean {

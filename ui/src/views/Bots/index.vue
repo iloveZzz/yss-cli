@@ -459,6 +459,7 @@ const scopeRuntime = shallowRef<BotRuntime>()
 const scopePermission = shallowRef<BotPermission | null>(null)
 const scopeSandboxMode = shallowRef<PiSandboxMode>('off')
 const scopeGuiControl = shallowRef<ConversationGuiControlConfig>(defaultConversationGuiControl())
+const scopeFocusModel = shallowRef(false)
 const piWizardOpen = shallowRef(false)
 const { sourceState } = useWorkbench()
 const isStalled = computed(() =>
@@ -649,7 +650,11 @@ const histories = computed(() => catalog.value?.conversations.filter(item => ite
 const runtimeHost = computed(() => runtime.value?.host ?? defaultBotHost)
 const runtimeLabel = computed(() => agentHostLabels[runtimeHost.value])
 const effectiveModel = computed(() => runtime.value?.model)
-const runtimeModelLabel = computed(() => effectiveModel.value?.id ?? availability.value?.model?.id ?? '默认模型')
+const needsPiModel = computed(() => runtimeHost.value === 'pi' && !effectiveModel.value)
+const runtimeModelLabel = computed(() => {
+  if (runtimeHost.value === 'pi') return effectiveModel.value?.id ?? '未选择模型'
+  return effectiveModel.value?.id ?? availability.value?.model?.id ?? '默认模型'
+})
 const settingsOwner = computed(() => {
   const owner = selectedOwner.value.channel ?? selectedOwner.value.assistant
   return owner && !owner.archived ? owner : undefined
@@ -987,6 +992,11 @@ async function toggleSessionArchive(item: ConversationSummary) {
     sessionActionError.value = '「' + item.title + '」' + (errors[item.id] || '暂时无法更新，请重试。')
   }
 }
+function assistantValidation(settings: AssistantSettings) {
+  if (!settings.name.trim()) return '请输入助手名称。'
+  if (settings.runtime.host === 'pi' && !settings.runtime.model) return '请为 Pi 助手手动选择一个模型。'
+  return ''
+}
 function channelValidation(settings: ChannelSettings) {
   if (!settings.name.trim()) return '请输入频道名称。'
   if (!settings.memberIds.length) return '请至少选择一位助手。'
@@ -1005,7 +1015,7 @@ async function commitForm() {
     case 'assistant':
     case 'channel':
       if (catalog.value) {
-        formError.value = choice === 'channel' ? channelValidation(channelForm.value) : ''
+        formError.value = choice === 'channel' ? channelValidation(channelForm.value) : assistantValidation(assistantForm.value)
         if (formError.value) return
         const result = await creation.save(catalog.value.catalog.version, copyPreview.value?.options.revision)
         if (!result && !creationReceipt.value && creationSource.value) copyRefresh.value++
@@ -1043,7 +1053,8 @@ async function saveSettings() {
   const bot = profileOwner.value
   const channel = channelOwner.value
   const channelDraft = channel && channelDrafts[channel.id]
-  settingsNotice.value = channelDraft ? channelValidation(channelDraft) : ''
+  const assistantDraft = bot && assistantDrafts[bot.id]
+  settingsNotice.value = channelDraft ? channelValidation(channelDraft) : (assistantDraft ? assistantValidation(assistantDraft) : '')
   if (settingsNotice.value) return
   const result = channel && channelDraft ? await state.changeCatalog({ action: 'saveChannel', id: channel.id, settings: channelDraft })
     : bot && assistantDrafts[bot.id] ? await state.changeCatalog({ action: 'saveAssistant', id: bot.id,
@@ -1217,11 +1228,12 @@ function bringDelivery() {
   deliveryOpen.value = true
   void nextTick(() => document.getElementById('bot-expected-delivery')?.focus())
 }
-function showScope(event: MouseEvent) {
+function showScope(event: MouseEvent, focusModel = false) {
   const current = conv.value
   if (!current) return
   scopeTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
   scopeConversationId = current.id
+  scopeFocusModel.value = focusModel
   scopeProject.value = current.checkout?.projectId ?? current.unavailableProject?.id ?? ''
   stagedScope.value = current.checkout ?? undefined
   scopeRuntime.value = current.runtime ? { ...current.runtime } : undefined
@@ -1293,6 +1305,8 @@ async function saveScope() {
   } else if (channelOwner.value) return
   const original = conv.value
   const draftRuntime = scopeRuntime.value
+  const canUpdateRuntime = Boolean(draftRuntime && (!view.value?.rounds.length || (original.runtime?.host === 'pi' && !original.runtime.model)))
+  if (canUpdateRuntime && draftRuntime?.host === 'pi' && !draftRuntime.model) return
   const saved = await state.changeConversation({
     action: 'setRunSettings',
     version: scopeVersion.value,
@@ -1303,7 +1317,7 @@ async function saveScope() {
     ...(JSON.stringify(original.guiControl ?? defaultConversationGuiControl()) !== JSON.stringify(scopeGuiControl.value)
       ? { guiControl: scopeGuiControl.value }
       : {}),
-    ...(draftRuntime && !view.value?.rounds.length && JSON.stringify(original.runtime) !== JSON.stringify(draftRuntime)
+    ...(canUpdateRuntime && draftRuntime && JSON.stringify(original.runtime) !== JSON.stringify(draftRuntime)
       ? { runtime: draftRuntime } : {}),
   })
   if (saved && original.id === selected.value) scopeOpen.value = false
@@ -1387,7 +1401,7 @@ function send() {
     void handleLearnDistill()
     return
   }
-  if (!availability.value?.available || !canChange.value || isInvalidatedSession.value || needsProject.value) return
+  if (!availability.value?.available || !canChange.value || isInvalidatedSession.value || needsProject.value || needsPiModel.value) return
   void state.send(Boolean(homeWorkspace.value?.homeCount))
   followLatest = true
   void nextTick(() => scrollToLatest())
@@ -1616,6 +1630,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         v-model:filters="overviewFilters" v-model:triage-open="triageOpen"
         v-model:iteration-drawer-open="overviewWorkspaceOpen"
         :items="overviewItems"
+        :archived-recent="overviewSnapshot?.archivedRecent ?? []"
         :triage-only="overviewSnapshot?.triageOnly ?? []"
         :restart-paused-watchers="overviewSnapshot?.restartPausedWatchers"
         :pending-proposals="overviewSnapshot?.pendingProposals"
@@ -1937,8 +1952,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <Button v-else-if="optimisticRound" size="icon" type="button" class="bot-send-btn" aria-label="正在发送" disabled>
                   <Loader2 :size="15" class="animate-spin" aria-hidden="true" />
                 </Button>
-                <Button v-else size="icon" type="button" class="bot-send-btn" aria-label="发送任务"
-                  :disabled="isInvalidatedSession || needsProject || !hasTask || editor?.reviewDraft || !recipient || !availability?.available || !canChange" @click="send"><ArrowUp :size="16" /></Button>
+                <Button v-else size="icon" type="button" class="bot-send-btn" :aria-label="needsPiModel ? '请先选择 Pi 模型' : '发送任务'"
+                  :title="needsPiModel ? 'Pi 不默认选择模型，请点击下方选择模型后再发送' : '发送任务'"
+                  :disabled="isInvalidatedSession || needsProject || needsPiModel || !hasTask || editor?.reviewDraft || !recipient || !availability?.available || !canChange" @click="send"><ArrowUp :size="16" /></Button>
               </div>
             </InputGroupAddon>
           </InputGroup>
@@ -1946,16 +1962,28 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <span class="bot-runtime-status">
               <span
                 class="bot-runtime-dot"
-                :data-state="!availability ? 'checking' : availability.available ? 'ready' : 'error'"
+                :data-state="!availability ? 'checking' : !availability.available ? 'error' : needsPiModel ? 'warning' : 'ready'"
                 aria-hidden="true"
               />
-              <span class="bot-runtime-label">
-                {{
-                  availability
-                    ? runtimeLabel + ' · ' + (runtimeHost === 'dsh' ? 'ACP' : (conv.sandboxMode === 'required' ? '安全沙箱' : '直跑')) + ' · ' + runtimeModelLabel + (conv.guiControl && conv.guiControl.level !== 'G0' ? ' · ' + guiControlLevelShortLabels[conv.guiControl.level] : '')
-                    : '正在核对 ' + runtimeLabel
-                }}
+              <span v-if="availability" class="bot-runtime-label">
+                <span>{{ runtimeLabel }} · {{ runtimeHost === 'dsh' ? 'ACP' : (conv.sandboxMode === 'required' ? '安全沙箱' : '直跑') }}</span>
+                <span class="bot-runtime-sep" aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  class="bot-runtime-model-btn"
+                  :data-unset="needsPiModel || undefined"
+                  :disabled="!canChange || dshReadOnlyView"
+                  :title="needsPiModel ? 'Pi 不默认选择模型，点击选择模型' : '点击查看或切换模型'"
+                  @click="showScope($event, true)"
+                >
+                  {{ needsPiModel ? '未选择模型 · 点击选择' : runtimeModelLabel }}
+                </button>
+                <template v-if="conv.guiControl && conv.guiControl.level !== 'G0'">
+                  <span class="bot-runtime-sep" aria-hidden="true">·</span>
+                  <span>{{ guiControlLevelShortLabels[conv.guiControl.level] }}</span>
+                </template>
               </span>
+              <span v-else class="bot-runtime-label">正在核对 {{ runtimeLabel }}</span>
             </span>
             <span class="bot-runtime-shortcuts" aria-hidden="true">Enter 发送 · Shift+Enter 换行 · @ 助手 · $ 技能</span>
           </div>
@@ -2221,6 +2249,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     :sandbox-locked="Boolean(active || hasReceipt || (conv && state.stopRequests[conv.id]))"
     :sandbox-ready="availability?.sandboxReady ?? true"
     :sandbox-message="availability?.sandboxMessage ?? null"
+    :initial-details-open="scopeFocusModel"
     :runtime-reason="availability?.available === false ? (availability.message ?? '宿主暂不可用。') : ''"
     @save-scope="saveScope"
     @assistant-setting-changed="refreshScopeAssistantSetting"

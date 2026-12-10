@@ -664,6 +664,11 @@ export class BotRoundsService {
         const requestedModel = rawModel && typeof rawModel.provider === 'string' && typeof rawModel.id === 'string'
           ? { provider: rawModel.provider, id: rawModel.id }
           : null
+        const runtimeRegistry = getDefaultAgentRuntimeRegistry()
+        if (runtimeRegistry.requiresExplicitModel(host) && !requestedModel) {
+          const hostName = runtimeRegistry.get(host)?.displayName ?? host
+          throw new WorkbenchError('INVALID_INPUT', `请先为 ${hostName} 助手手动选择模型后再发送。`, 400)
+        }
         const thinkingLevel = typeof runtime.thinkingLevel === 'string' ? runtime.thinkingLevel : null
 
         const options = parseBotAssistantOptions(this.store.extensionById(BOT_OPTIONS_KIND, parsed.assistantId))
@@ -2545,6 +2550,10 @@ export class BotRoundsService {
     const requestedModel = rawModel && typeof rawModel.provider === 'string' && typeof rawModel.id === 'string'
       ? { provider: rawModel.provider, id: rawModel.id }
       : null
+    if (registry.requiresExplicitModel(preferredHost) && !requestedModel) {
+      const hostName = registry.get(preferredHost)?.displayName ?? preferredHost
+      throw new WorkbenchError('INVALID_INPUT', `该 ${hostName} 助手尚未选择模型，无法执行自动跟进。`, 400)
+    }
 
     const resolved = await registry.resolveAvailableHost(this.store.directory, {
       preferredHost,

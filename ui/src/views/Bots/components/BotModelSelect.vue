@@ -28,12 +28,15 @@ const uid = useId()
 const listboxId = `${uid}-listbox`
 const open = shallowRef(false)
 const query = shallowRef('')
-const activeKey = shallowRef('default')
+const activeKey = shallowRef('')
 const searchInput = useTemplateRef<HTMLInputElement>('searchInput')
 const listRef = useTemplateRef<HTMLElement>('listRef')
 
+const allowDefault = computed(() => props.host !== 'pi')
 const modelKey = (value: PiModel) => JSON.stringify([value.provider, value.id])
-const defaultLabel = computed(() => `${agentHostLabels[props.host]} 当前默认模型`)
+const defaultLabel = computed(() =>
+  allowDefault.value ? `${agentHostLabels[props.host]} 当前默认模型` : '请选择模型',
+)
 
 const choices = computed<AgentModelOption[]>(() =>
   model.value && !props.models.some(item => modelKey(item) === modelKey(model.value!))
@@ -42,7 +45,7 @@ const choices = computed<AgentModelOption[]>(() =>
 )
 
 const searchable = computed(() => choices.value.length >= 6)
-const selectedKey = computed(() => (model.value ? modelKey(model.value) : 'default'))
+const selectedKey = computed(() => (model.value ? modelKey(model.value) : (allowDefault.value ? 'default' : '')))
 
 function splitModelId(id: string) {
   const slash = id.indexOf('/')
@@ -61,7 +64,7 @@ function matchesQuery(text: string) {
 }
 
 const showDefault = computed(() =>
-  matchesQuery(`${defaultLabel.value} 默认 default ${props.host}`),
+  allowDefault.value && matchesQuery(`${defaultLabel.value} 默认 default ${props.host}`),
 )
 
 const groupedModels = computed(() => {
@@ -258,6 +261,7 @@ function onListKeydown(event: KeyboardEvent) {
         data-slot="select-trigger"
         data-size="default"
         :data-state="open ? 'open' : 'closed'"
+        :data-unset="!model && !allowDefault ? 'true' : undefined"
         role="combobox"
         aria-haspopup="listbox"
         :aria-expanded="open"
@@ -274,7 +278,7 @@ function onListKeydown(event: KeyboardEvent) {
             <span class="bot-model-trigger-id">{{ model.id }}</span>
           </template>
           <template v-else>
-            <span class="bot-model-trigger-default">{{ defaultLabel }}</span>
+            <span :class="allowDefault ? 'bot-model-trigger-default' : 'bot-model-trigger-placeholder'">{{ defaultLabel }}</span>
           </template>
         </span>
         <ChevronDown
@@ -398,8 +402,11 @@ function onListKeydown(event: KeyboardEvent) {
         </div>
 
         <div v-if="!flatItems.length" class="bot-model-empty">
-          <span>没有匹配「{{ query.trim() }}」的模型</span>
-          <button type="button" class="bot-model-empty-reset" @click="clearQuery">清除搜索</button>
+          <template v-if="query.trim()">
+            <span>没有匹配「{{ query.trim() }}」的模型</span>
+            <button type="button" class="bot-model-empty-reset" @click="clearQuery">清除搜索</button>
+          </template>
+          <span v-else>暂无可选模型，请先核对提供方登录状态</span>
         </div>
       </div>
     </PopoverContent>
@@ -428,11 +435,20 @@ function onListKeydown(event: KeyboardEvent) {
 }
 
 .bot-model-trigger-id,
-.bot-model-trigger-default {
+.bot-model-trigger-default,
+.bot-model-trigger-placeholder {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.bot-model-trigger-placeholder {
+  color: color-mix(in srgb, var(--brand-color-text-secondary) 85%, transparent);
+}
+
+.bot-model-trigger[data-unset='true'] {
+  border-color: color-mix(in srgb, #d97706 42%, var(--color-input));
 }
 
 :global(.bot-model-popover[data-slot='popover-content']) {

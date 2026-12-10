@@ -629,6 +629,7 @@ export interface BotOverviewItem {
   inlineProposal?: BotOverviewInlineProposal | null
   unconsumedQueuedCount?: number
   disagreementBadge?: string | null
+  archivedAt?: string
 }
 
 export interface BotOverviewSnapshot {
@@ -636,6 +637,7 @@ export interface BotOverviewSnapshot {
   revision: number
   attentionCount: number
   items: BotOverviewItem[]
+  archivedRecent?: BotOverviewItem[]
   triageOnly: BotOverviewTriageOnlyItem[]
   restartPausedWatchers?: {
     count: number
@@ -673,6 +675,11 @@ export interface BotOverviewSnapshot {
 }
 
 export const getBotOverview = (signal?: AbortSignal) => apiRequest<BotOverviewSnapshot>('/api/bots/overview', { signal })
+
+export const updateOverviewCardState = (itemId: string, action: 'archive' | 'restore' | 'dismiss') =>
+  apiRequest<{ itemId: string; state: 'active' | 'archived' | 'dismissed' }>('/api/bots/overview/cards', {
+    body: { itemId, action },
+  })
 
 // === Wave 3 Closure & Iteration Enhancements (FR-01 ~ FR-07) ===
 

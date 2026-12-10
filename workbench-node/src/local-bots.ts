@@ -14,6 +14,7 @@ import type { Workbench } from './contexts/spec-governance/index.js'
 const object = (value: unknown): ModelRow => value && typeof value === 'object' && !Array.isArray(value) ? value as ModelRow : {}
 const rows = (value: unknown) => Array.isArray(value) ? value.map(object) : []
 const attentionKind = 'botAttentionReviewed'
+const overviewDispositionKind = 'botOverviewDisposition'
 const reference = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('user'), roundId: opaqueId }).strict(),
   z.object({ kind: z.literal('conclusion'), roundId: opaqueId }).strict(),
@@ -333,6 +334,21 @@ export class LocalBots {
     if (!this.store.hasExtension(attentionKind, id))
       this.store.saveExtension(attentionKind, id, { reviewed: true })
     return { reviewed: true }
+  }
+
+  setOverviewCardState(itemId: string, action: 'archive' | 'restore' | 'dismiss') {
+    const id = z.string().trim().min(1).max(320).parse(itemId)
+    if (action === 'restore') {
+      this.store.deleteExtension(overviewDispositionKind, id)
+      return { itemId: id, state: 'active' as const }
+    }
+    const state = action === 'archive' ? 'archived' as const : 'dismissed' as const
+    this.store.saveExtension(overviewDispositionKind, id, {
+      id,
+      state,
+      updatedAt: new Date().toISOString(),
+    })
+    return { itemId: id, state }
   }
 
   receipt(conversation: string, requestId: string) {

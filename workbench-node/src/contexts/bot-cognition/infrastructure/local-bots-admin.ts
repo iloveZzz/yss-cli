@@ -1025,6 +1025,11 @@ export class LocalBotsAdmin {
       case 'saveAssistant': {
         checkCatalogVersion()
         const settings = assistantSettingsSchema.parse(body.settings)
+        const runtimeRegistry = getDefaultAgentRuntimeRegistry()
+        if (runtimeRegistry.requiresExplicitModel(settings.runtime.host) && !settings.runtime.model) {
+          const hostName = runtimeRegistry.get(settings.runtime.host)?.displayName ?? settings.runtime.host
+          throw new WorkbenchError('INVALID_INPUT', `请为 ${hostName} 助手手动选择一个模型。`, 400)
+        }
         const existingId = typeof body.id === 'string' ? identifier.parse(body.id) : null
         if (existingId) {
           const idx = catalog.assistants.findIndex(a => a.id === existingId)
@@ -1578,10 +1583,19 @@ export class LocalBotsAdmin {
           throw new WorkbenchError('CONCURRENT_CHANGE', '对话已变更，请刷新后重试。', 409)
         }
         const rounds = this.assertEditableConversation(conv, catalog, id)
-        if (rounds.length > 0 || conv.runtime == null) {
+        const runtime = botRuntimeSchema.parse(body.runtime)
+        const runtimeRegistry = getDefaultAgentRuntimeRegistry()
+        if (runtimeRegistry.requiresExplicitModel(runtime.host) && !runtime.model) {
+          const hostName = runtimeRegistry.get(runtime.host)?.displayName ?? runtime.host
+          throw new WorkbenchError('INVALID_INPUT', `请为 ${hostName} 会话手动选择一个模型。`, 400)
+        }
+        const currentRuntime = (conv.runtime && typeof conv.runtime === 'object' ? conv.runtime : null) as { host?: unknown; model?: unknown } | null
+        const repairingUnsetModel = runtimeRegistry.requiresExplicitModel(currentRuntime?.host)
+          && !currentRuntime?.model
+          && currentRuntime?.host === runtime.host
+        if ((rounds.length > 0 && !repairingUnsetModel) || conv.runtime == null) {
           throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
         }
-        const runtime = botRuntimeSchema.parse(body.runtime)
         this.store.saveExtension(BOT_CONVERSATION_KIND, id, {
           ...conv,
           runtime,
@@ -1642,8 +1656,19 @@ export class LocalBotsAdmin {
         }
         const conv = readCurrent()
         const rounds = this.assertCheckoutChange(conv, catalog, change.id, change.projectId)
-        if (change.runtime && (rounds.length || conv.runtime == null)) {
-          throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
+        const runtimeRegistry = getDefaultAgentRuntimeRegistry()
+        if (change.runtime) {
+          if (runtimeRegistry.requiresExplicitModel(change.runtime.host) && !change.runtime.model) {
+            const hostName = runtimeRegistry.get(change.runtime.host)?.displayName ?? change.runtime.host
+            throw new WorkbenchError('INVALID_INPUT', `请为 ${hostName} 会话手动选择一个模型。`, 400)
+          }
+          const currentRuntime = (conv.runtime && typeof conv.runtime === 'object' ? conv.runtime : null) as { host?: unknown; model?: unknown } | null
+          const repairingUnsetModel = runtimeRegistry.requiresExplicitModel(currentRuntime?.host)
+            && !currentRuntime?.model
+            && currentRuntime?.host === change.runtime.host
+          if ((rounds.length && !repairingUnsetModel) || conv.runtime == null) {
+            throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
+          }
         }
         const currentSandboxMode = conv.sandboxMode === 'required' ? 'required' : 'off'
         const sandboxChanged = change.sandboxMode !== undefined && change.sandboxMode !== currentSandboxMode
@@ -1676,8 +1701,14 @@ export class LocalBotsAdmin {
         const latest = readCurrent()
         const latestCatalog = this.loadCatalog()
         const latestRounds = this.assertCheckoutChange(latest, latestCatalog, change.id, change.projectId)
-        if (change.runtime && latestRounds.length) {
-          throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
+        if (change.runtime) {
+          const latestRuntime = (latest.runtime && typeof latest.runtime === 'object' ? latest.runtime : null) as { host?: unknown; model?: unknown } | null
+          const repairingLatestModel = runtimeRegistry.requiresExplicitModel(latestRuntime?.host)
+            && !latestRuntime?.model
+            && latestRuntime?.host === change.runtime.host
+          if (latestRounds.length && !repairingLatestModel) {
+            throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
+          }
         }
         if (change.permission && change.permission !== latest.permission) {
           const draft = (this.bots.conversation(change.id).conversation.draft ?? {}) as ModelRow

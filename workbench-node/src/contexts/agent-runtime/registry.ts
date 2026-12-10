@@ -59,6 +59,11 @@ export class AgentRuntimeRegistry {
     return typeof host === 'string' && this.get(host) !== undefined
   }
 
+  requiresExplicitModel(host: unknown): boolean {
+    if (typeof host !== 'string') return false
+    return this.get(host)?.requiresExplicitModel === true
+  }
+
   resolveDefaultHost(preferred?: unknown): AgentHostKind {
     if (this.isSupportedHost(preferred)) return preferred
     return this.ports.has('pi') ? 'pi' : (this.listSupportedHosts()[0] ?? 'pi')

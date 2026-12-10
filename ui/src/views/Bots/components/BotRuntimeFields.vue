@@ -14,7 +14,7 @@ import PiInstallWizardDialog from '@/views/Settings/components/PiInstallWizardDi
 import BotAgentSelect from './BotAgentSelect.vue'
 import BotModelSelect from './BotModelSelect.vue'
 
-const props = defineProps<{ hostLabel: string; modelLabel: string; disabled?: boolean; allowTest?: boolean }>()
+const props = defineProps<{ hostLabel: string; modelLabel: string; disabled?: boolean; lockHost?: boolean; allowTest?: boolean }>()
 const runtime = defineModel<BotRuntime>({ required: true })
 const id = useId()
 const models = shallowRef<AgentModelOption[]>([])
@@ -29,7 +29,11 @@ const canManagePi = computed(() => !dshWorkbenchView.value && !isStalled.value)
 const canRefresh = computed(() => !dshReadOnlyView.value && !isStalled.value)
 const testRequest = shallowRef<AbortController>()
 const testResult = shallowRef<{ ok: boolean; message: string }>()
-const canTest = computed(() => props.allowTest && !props.disabled && canRefresh.value && isExecutableAgentHost(runtime.value.host))
+const needsExplicitModel = computed(() => runtime.value.host === 'pi' && !runtime.value.model)
+const canTest = computed(() =>
+  props.allowTest && !props.disabled && canRefresh.value
+  && isExecutableAgentHost(runtime.value.host) && !needsExplicitModel.value,
+)
 const failureKind = computed(() =>
   runtime.value.host === 'pi' && failure.value
     ? classifyPiNotReady({ available: false, message: failure.value })
@@ -93,11 +97,14 @@ async function testConnection() {
     <div class="grid gap-1">
       <Label :for="id + '-host'">{{ hostLabel }}</Label>
       <BotAgentSelect :id="id + '-host'" :label="hostLabel" :model-value="runtime.host"
-        :disabled="disabled" @update:model-value="selectHost" />
+        :disabled="disabled || lockHost" @update:model-value="selectHost" />
     </div>
     <div class="grid gap-1">
       <Label :for="id + '-model'">{{ modelLabel }}</Label>
       <BotModelSelect :id="id + '-model'" v-model="runtime.model" :host="runtime.host" :models="models" :label="modelLabel" :disabled="disabled" />
+      <p v-if="needsExplicitModel && !failure" class="text-xs text-amber-700 dark:text-amber-300" role="status">
+        请为 Pi 手动选择一个模型（Pi 不默认选用模型）。
+      </p>
       <div v-if="failure" class="muted space-y-1 text-xs" role="status">
         <p>{{ failure }}</p>
         <p v-if="failureKind === 'missing_or_incompatible' && !canManagePi">

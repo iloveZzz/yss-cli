@@ -60,6 +60,7 @@ const props = defineProps<{
   sandboxLocked?: boolean
   sandboxReady?: boolean
   sandboxMessage?: string | null
+  initialDetailsOpen?: boolean
 }>()
 
 const open = defineModel<boolean>('open', { required: true })
@@ -164,7 +165,12 @@ function toggleGuiApp(app: { appId: string; label?: string }, checked: boolean) 
   guiControl.value = { ...cur, allowedNativeApps: next }
 }
 
-const canAdoptScope = computed(() => !sandboxUnavailableBlock.value && (standalone.value || (
+const needsPiModelRepair = computed(() => Boolean(props.conv?.runtime && props.conv.runtime.host === 'pi' && !props.conv.runtime.model))
+const canEditRuntime = computed(() => Boolean(scopeRuntime.value && (!props.hasRounds || needsPiModelRepair.value)))
+const missingPiModelBlock = computed(() => Boolean(
+  scopeRuntime.value && canEditRuntime.value && scopeRuntime.value.host === 'pi' && !scopeRuntime.value.model,
+))
+const canAdoptScope = computed(() => !sandboxUnavailableBlock.value && !missingPiModelBlock.value && (standalone.value || (
   checkoutReady.value && !stagedPermissionUnavailable.value && (!props.recipient || configurationReady.value))))
 
 const previewPlan = shallowRef<TurnExtensionPlanPreview | null>(null)
@@ -197,11 +203,11 @@ const assistantDraft = ref<PreferenceDraft>({})
 const savingAssistant = shallowRef(false)
 const savedAssistantSetting = shallowRef<AssistantSetting>()
 const busy = computed(() => props.operation || savingAssistant.value)
-const stagedRuntimeChanged = computed(() => Boolean(scopeRuntime.value && !props.hasRounds &&
+const stagedRuntimeChanged = computed(() => Boolean(scopeRuntime.value && canEditRuntime.value &&
   JSON.stringify(scopeRuntime.value) !== JSON.stringify(props.conv?.runtime)))
 const runtimeSummary = computed(() => {
   if (stagedRuntimeChanged.value && scopeRuntime.value) {
-    return agentHostLabels[scopeRuntime.value.host] + ' · ' + (scopeRuntime.value.model?.id ?? '默认模型')
+    return agentHostLabels[scopeRuntime.value.host] + ' · ' + (scopeRuntime.value.model?.id ?? (scopeRuntime.value.host === 'pi' ? '未选择模型' : '默认模型'))
   }
   return props.runtimeLabel + ' · ' + props.runtimeModelLabel
 })
@@ -214,13 +220,23 @@ const title = useTemplateRef<InstanceType<typeof DialogTitle>>('title')
 const scrollHeight = shallowRef<number>()
 watch(open, shown => {
   if (shown) {
-    detailsOpen.value = false
+    const shouldOpenDetails = Boolean(props.initialDetailsOpen || missingPiModelBlock.value)
+    detailsOpen.value = shouldOpenDetails
     openHomeIds.value = {}
     scrollHeight.value = undefined
     assistantSetting.value = undefined
     savedAssistantSetting.value = undefined
     previewPlan.value = null
     previewError.value = ''
+    if (shouldOpenDetails) {
+      void nextTick(() => {
+        const area = scrollArea.value
+        const details = area?.querySelector<HTMLElement>('.bot-run-details')
+        if (!area || !details) return
+        const top = area.scrollTop + details.getBoundingClientRect().top - area.getBoundingClientRect().top - 8
+        area.scrollTo({ top, behavior: 'instant' })
+      })
+    }
   }
 })
 
@@ -640,9 +656,12 @@ function handleEscape(event: Event) {
             </CollapsibleTrigger>
             <CollapsibleContent class="bot-run-details-content">
               <div class="bot-run-details-inner">
-                <BotRuntimeFields v-if="scopeRuntime && !hasRounds" :model-value="scopeRuntime"
-                  host-label="本会话宿主" model-label="本会话模型" :disabled="locked"
+                <BotRuntimeFields v-if="scopeRuntime && canEditRuntime" :model-value="scopeRuntime"
+                  host-label="本会话宿主" model-label="本会话模型" :disabled="locked" :lock-host="hasRounds && needsPiModelRepair"
                   @update:model-value="scopeRuntime = $event" />
+                <Alert v-if="missingPiModelBlock" variant="destructive" class="text-xs" role="status">
+                  Pi 宿主不默认选择模型，请先在上方手动选择一个模型后再采用设置。
+                </Alert>
                 <div v-if="isPiHost" class="rounded-md border border-border p-3 space-y-2.5 text-xs">
                   <div class="flex items-center justify-between gap-2 flex-wrap">
                     <span class="font-medium text-foreground">运行模式与安全沙箱</span>

@@ -47,6 +47,7 @@ const PI_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
 export class PiExecutionAdapter implements AgentExecutionPort {
   readonly hostId = 'pi' as const
   readonly supportsHomeWorkspace = true
+  readonly requiresExplicitModel = true
   readonly displayName = 'Pi'
   readonly unavailableMessage = 'Pi 运行时不可用。'
   readonly configChangedMessage = 'Pi 运行时配置已变化，请重新预览本轮请求。'

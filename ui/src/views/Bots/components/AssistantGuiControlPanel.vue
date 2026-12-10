@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
+import { Check, Search, X } from '@lucide/vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -47,7 +48,120 @@ const newAppLabel = shallowRef('')
 const runningApps = shallowRef<GuiRunningApp[]>([])
 const loadingApps = shallowRef(false)
 const appsHint = shallowRef('')
+const appSearch = shallowRef('')
+const showHelperApps = shallowRef(false)
 const busy = shallowRef(false)
+
+const HELPER_APP_RE = /(?:^|[.\-_/\s])(?:ipchelper|helper|xpcservice|xpc|daemon|agent|updater|installer|launcher|uninstaller|crashpad|loginitem|quicklook)(?:$|[.\-_/\s])/i
+const TEAM_PREFIX_RE = /^[A-Z0-9]{10}\./
+
+function isHelperApp(app: GuiRunningApp): boolean {
+  return TEAM_PREFIX_RE.test(app.appId)
+    || HELPER_APP_RE.test(app.appId)
+    || HELPER_APP_RE.test(app.name)
+}
+
+const normalizedRunningApps = computed<GuiRunningApp[]>(() => {
+  const deduped = new Map<string, GuiRunningApp>()
+  for (const item of runningApps.value) {
+    const key = item.appId.trim().toLowerCase()
+    if (!key) continue
+    const existing = deduped.get(key)
+    if (!existing) {
+      deduped.set(key, item)
+      continue
+    }
+    const existingWindows = existing.windowCount ?? 0
+    const itemWindows = item.windowCount ?? 0
+    const existingRunning = (existing.pid ?? 0) > 0
+    const itemRunning = (item.pid ?? 0) > 0
+    deduped.set(key, {
+      appId: existing.appId,
+      name: existing.name && existing.name.toLowerCase() !== key ? existing.name : (item.name || existing.name),
+      pid:
+        itemWindows > existingWindows || (itemRunning && !existingRunning)
+          ? (item.pid && item.pid > 0 ? item.pid : existing.pid)
+          : (existing.pid && existing.pid > 0 ? existing.pid : item.pid),
+      windowCount:
+        existing.windowCount === undefined && item.windowCount === undefined
+          ? undefined
+          : Math.max(existingWindows, itemWindows),
+    })
+  }
+  return Array.from(deduped.values()).sort((a, b) => {
+    const aWindowed = (a.windowCount ?? 0) > 0 ? 1 : 0
+    const bWindowed = (b.windowCount ?? 0) > 0 ? 1 : 0
+    if (aWindowed !== bWindowed) return bWindowed - aWindowed
+    const aRunning = (a.pid ?? 0) > 0 ? 1 : 0
+    const bRunning = (b.pid ?? 0) > 0 ? 1 : 0
+    if (aRunning !== bRunning) return bRunning - aRunning
+    const nameCmp = (a.name || a.appId).localeCompare(b.name || b.appId, 'zh-CN', {
+      numeric: true,
+      sensitivity: 'base',
+    })
+    return nameCmp !== 0 ? nameCmp : a.appId.localeCompare(b.appId)
+  })
+})
+
+const helperAppCount = computed(() =>
+  normalizedRunningApps.value.filter(isHelperApp).length,
+)
+
+const appSearchTokens = computed(() =>
+  appSearch.value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean),
+)
+
+const visibleRunningApps = computed(() => {
+  const tokens = appSearchTokens.value
+  if (tokens.length) {
+    return normalizedRunningApps.value.filter(app => {
+      const haystack = `${app.name} ${app.appId}`.toLocaleLowerCase()
+      return tokens.every(token => haystack.includes(token))
+    })
+  }
+  return showHelperApps.value
+    ? normalizedRunningApps.value
+    : normalizedRunningApps.value.filter(app => !isHelperApp(app))
+})
+
+const duplicateVisibleNames = computed(() => {
+  const counts = new Map<string, number>()
+  for (const app of visibleRunningApps.value) {
+    const label = (app.name || app.appId).trim().toLocaleLowerCase()
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  const dupes = new Set<string>()
+  for (const [label, count] of counts) {
+    if (count > 1) dupes.add(label)
+  }
+  return dupes
+})
+
+const addedNativeAppIds = computed(() =>
+  new Set(draft.value.allowedNativeApps.map(item => item.appId.toLowerCase())),
+)
+
+function isNativeAppAdded(appId: string): boolean {
+  return addedNativeAppIds.value.has(appId.toLowerCase())
+}
+
+function toggleNativeApp(app: GuiRunningApp) {
+  if (isNativeAppAdded(app.appId)) {
+    const lower = app.appId.toLowerCase()
+    draft.value.allowedNativeApps = draft.value.allowedNativeApps.filter(a => a.appId.toLowerCase() !== lower)
+    error.value = ''
+    return
+  }
+  addNativeApp({ appId: app.appId, label: app.name })
+}
+
+function runningAppTooltip(app: GuiRunningApp): string {
+  const parts = [app.name || app.appId]
+  if (app.appId && app.appId !== app.name) parts.push(`Bundle ID: ${app.appId}`)
+  if ((app.windowCount ?? 0) > 0) parts.push(`运行中 · ${app.windowCount} 个窗口`)
+  else if ((app.pid ?? 0) > 0) parts.push('运行中')
+  return parts.join(' | ')
+}
 const error = shallowRef('')
 const notice = shallowRef('')
 
@@ -313,18 +427,87 @@ async function save() {
         </Button>
       </div>
       <p v-if="appsHint" class="muted text-xs m-0">{{ appsHint }}</p>
-      <div v-if="runningApps.length && !effectiveReadOnly" class="flex flex-wrap gap-1.5">
-        <Button
-          v-for="app in runningApps"
-          :key="app.appId"
-          type="button"
-          size="sm"
-          variant="secondary"
-          class="h-7 text-xs"
-          @click="addNativeApp({ appId: app.appId, label: app.name })"
-        >
-          + {{ app.name || app.appId }}
-        </Button>
+      <div v-if="normalizedRunningApps.length && !effectiveReadOnly" class="space-y-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="relative min-w-[180px] flex-1">
+            <Search
+              :size="13"
+              class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              v-model="appSearch"
+              type="text"
+              role="searchbox"
+              aria-label="搜索运行中应用"
+              placeholder="搜索应用名称或 Bundle ID…"
+              class="h-8 pl-8 pr-7 text-xs"
+              spellcheck="false"
+            />
+            <button
+              v-if="appSearch"
+              type="button"
+              class="absolute top-1/2 right-2 -translate-y-1/2 rounded-full p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              aria-label="清除搜索"
+              @click="appSearch = ''"
+            >
+              <X :size="12" aria-hidden="true" />
+            </button>
+          </div>
+          <div class="flex items-center gap-2 text-[11px] text-muted-foreground">
+            <span>{{ visibleRunningApps.length }} / {{ normalizedRunningApps.length }}</span>
+            <button
+              v-if="helperAppCount > 0 && !appSearch.trim()"
+              type="button"
+              class="cursor-pointer underline underline-offset-2 hover:text-foreground"
+              @click="showHelperApps = !showHelperApps"
+            >
+              {{ showHelperApps ? '隐藏辅助进程' : `显示辅助进程 (${helperAppCount})` }}
+            </button>
+          </div>
+        </div>
+        <div class="max-h-56 overflow-y-auto rounded-md border border-border/70 bg-muted/20 p-2">
+          <div v-if="visibleRunningApps.length" class="flex flex-wrap gap-1.5">
+            <button
+              v-for="app in visibleRunningApps"
+              :key="app.appId"
+              type="button"
+              :title="runningAppTooltip(app)"
+              :aria-pressed="isNativeAppAdded(app.appId)"
+              class="inline-flex h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs transition-colors"
+              :class="isNativeAppAdded(app.appId)
+                ? 'border-primary/45 bg-primary/10 text-primary hover:bg-primary/15'
+                : 'border-border/80 bg-background text-foreground hover:border-foreground/25 hover:bg-accent'"
+              @click="toggleNativeApp(app)"
+            >
+              <Check v-if="isNativeAppAdded(app.appId)" :size="12" class="shrink-0" aria-hidden="true" />
+              <span v-else class="shrink-0 text-muted-foreground" aria-hidden="true">+</span>
+              <span
+                v-if="(app.windowCount ?? 0) > 0 || (app.pid ?? 0) > 0"
+                class="size-1.5 shrink-0 rounded-full bg-emerald-500"
+                aria-hidden="true"
+              />
+              <span class="truncate">{{ app.name || app.appId }}</span>
+              <span
+                v-if="duplicateVisibleNames.has((app.name || app.appId).trim().toLocaleLowerCase()) && app.appId !== app.name"
+                class="max-w-[160px] truncate text-[10px] text-muted-foreground"
+              >
+                ({{ app.appId }})
+              </span>
+            </button>
+          </div>
+          <div v-else class="flex items-center justify-between gap-2 px-1 py-2 text-xs text-muted-foreground">
+            <span>{{ appSearch.trim() ? `没有匹配「${appSearch.trim()}」的应用` : '当前仅检测到辅助进程，可点击上方显示辅助进程' }}</span>
+            <button
+              v-if="appSearch.trim()"
+              type="button"
+              class="shrink-0 cursor-pointer underline underline-offset-2 hover:text-foreground"
+              @click="appSearch = ''"
+            >
+              清除搜索
+            </button>
+          </div>
+        </div>
       </div>
       <div class="flex flex-wrap gap-1.5">
         <Badge v-for="app in draft.allowedNativeApps" :key="app.appId" variant="outline" class="gap-1.5">

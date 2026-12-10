@@ -108,6 +108,31 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
     const teamContext = await ctx.teamBridge.overviewContext()
     return ctx.overview.snapshot(entry(request), teamContext)
   }))
+  app.post('/api/bots/overview/cards', (request, response) => {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (view?.kind === 'dsh' && view.readOnly) {
+      throw new WorkbenchError('FORBIDDEN', '只读入口禁止归档或移除总览卡片。', 403)
+    }
+    const body = request.body && typeof request.body === 'object' ? (request.body as Record<string, unknown>) : {}
+    const itemId = typeof body.itemId === 'string' ? body.itemId.trim() : ''
+    const action = body.action === 'archive' || body.action === 'restore' || body.action === 'dismiss' ? body.action : null
+    if (!itemId || itemId.length > 320 || !action) {
+      throw new WorkbenchError('INVALID_INPUT', '请提供有效的总览卡片标识与操作类型（archive / restore / dismiss）。', 400)
+    }
+    const snap = ctx.overview.snapshot(entry(request))
+    const inNonRecent = snap.items.some(row => row.id === itemId && row.section !== 'recent')
+    if (inNonRecent) {
+      throw new WorkbenchError('CONFLICT', '仅「近期结果」列已结束卡片支持归档或从总览移除。', 409)
+    }
+    const knownRecent = snap.items.some(row => row.id === itemId && row.section === 'recent')
+      || snap.archivedRecent.some(row => row.id === itemId)
+    if (!knownRecent && action !== 'restore') {
+      throw new WorkbenchError('NOT_FOUND', '未在总览近期结果中找到该卡片，请刷新后重试。', 404)
+    }
+    const result = ctx.bots.setOverviewCardState(itemId, action)
+    ctx.overview.invalidate()
+    response.json(result)
+  })
   app.get('/api/bots/attention', (_request, response) => response.json(ctx.bots.attention()))
   app.post('/api/bots/attention/:id', (request, response) => {
     const result = ctx.bots.review(request.params.id)
