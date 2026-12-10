@@ -100,6 +100,13 @@ export interface EditServerOptions {
   onReadSkill?: (input: { skillId: string, reference?: 'references/example.md' }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
   /** FR-08.2 / CM-Q10: Explicit authorization predicate for CONTEXT.md / docs/project-facts.md writes (default false). */
   allowRepoFactWrite?: (relPath: string) => boolean
+  /** Live context watermark provider for mid-turn context explosion alerts. */
+  getContextWatermark?: () => {
+    used: number | null
+    size: number | null
+    ratio: number | null
+    warningLevel: 'none' | 'normal' | 'warn75' | 'warn90' | 'unknown'
+  } | null
   /** Governed Cua GUI control tool proxy (FR-02.1): unified across Pi (including sandboxed) and DSH. */
   cuaTools?: {
     definitions: ReadonlyArray<{
@@ -728,6 +735,71 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     return mcpToolResult(`已${name === 'edit' ? '编辑' : '写入'} ${relPath}（${nextBytes.length} bytes）`)
   }
 
+  let cumulativeToolChars = 0
+  let toolInvocationSeq = 0
+  let lastWarn75AtSeq = -100
+  let lastWarn90AtSeq = -100
+  let bloatWarnStage = 0
+
+  async function handleToolCallWithWatermark(
+    name: string,
+    args: Record<string, unknown>,
+    questionSignal?: AbortSignal,
+  ) {
+    const result = await handleToolCall(name, args, questionSignal)
+    toolInvocationSeq += 1
+
+    const content = Array.isArray(result.content) ? result.content : []
+    for (const block of content) {
+      if (block && block.type === 'text' && typeof block.text === 'string') {
+        cumulativeToolChars += block.text.length
+      }
+    }
+
+    const alerts: string[] = []
+    const wm = options.getContextWatermark?.()
+    if (wm && wm.ratio !== null) {
+      const pct = Math.round(wm.ratio * 100)
+      const tokenStr =
+        wm.used !== null && wm.size !== null
+          ? `（${wm.used.toLocaleString('en-US')} / ${wm.size.toLocaleString('en-US')} tokens）`
+          : ''
+      if ((wm.warningLevel === 'warn90' || wm.ratio >= 0.9) && toolInvocationSeq - lastWarn90AtSeq >= 4) {
+        lastWarn90AtSeq = toolInvocationSeq
+        alerts.push(
+          `【高危上下文水位提醒 ${pct}%${tokenStr}】上下文即将触顶！若已挂载 billion-context 请立即调用 compress 压缩早期冗余内容，停止扩展新步骤，尽快输出完整结论并在回复末尾提醒用户「生成交接摘要」或「新开干净会话」。`,
+        )
+      } else if ((wm.warningLevel === 'warn75' || wm.ratio >= 0.75) && toolInvocationSeq - lastWarn75AtSeq >= 6) {
+        lastWarn75AtSeq = toolInvocationSeq
+        alerts.push(
+          `【上下文水位提醒 ${pct}%${tokenStr}】当前上下文占用已偏高；若已挂载 billion-context 建议调用 compress 压缩早期工具噪声，收敛后续步骤并在回复末尾向用户汇报当前水位与交接建议。`,
+        )
+      }
+    }
+    if (alerts.length === 0) {
+      if (cumulativeToolChars >= 120_000 && bloatWarnStage < 2) {
+        bloatWarnStage = 2
+        alerts.push(
+          `【单轮工具输出高膨胀提醒】本轮累计工具回传已达 ${Math.round(cumulativeToolChars / 1000)}K 字符，极易引发上下文爆炸或长思考！请立即调用 compress 压缩早期输出并收敛总结交付。`,
+        )
+      } else if (cumulativeToolChars >= 65_000 && bloatWarnStage < 1) {
+        bloatWarnStage = 1
+        alerts.push(
+          `【单轮工具输出膨胀提醒】本轮累计工具回传已超 ${Math.round(cumulativeToolChars / 1000)}K 字符，建议优先调用 compress 压缩早期结果并控制后续步骤。`,
+        )
+      }
+    }
+
+    if (alerts.length === 0) return result
+    return {
+      ...result,
+      content: [
+        ...content,
+        { type: 'text' as const, text: alerts.join('\n') },
+      ],
+    }
+  }
+
   const server = createServer(async (req, res) => {
     if (req.headers.origin !== undefined || !sameSecret(req.headers.authorization, expectedAuth)) {
       res.writeHead(403).end()
@@ -1047,7 +1119,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
           params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
             ? (params.arguments as Record<string, unknown>)
             : {}
-        const result = await handleToolCall(toolName, toolArgs, questionConnection?.signal)
+        const result = await handleToolCallWithWatermark(toolName, toolArgs, questionConnection?.signal)
         if (!res.destroyed) respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result })
       } catch (error) {
         if (!res.destroyed) {
@@ -1086,7 +1158,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     verifierTools: Boolean(options.onRunVerifier),
     homeWorkspaceTools: Boolean(options.onHomeWorkspace),
     cuaTools: options.cuaTools?.definitions,
-    invoke: handleToolCall,
+    invoke: handleToolCallWithWatermark,
     readonlyRetrievalTools: Boolean(options.onSearchMemoryAndHistory || options.onReadProjectWiki || options.onReadSkill),
     descriptor: () => ({
       name: 'yss',

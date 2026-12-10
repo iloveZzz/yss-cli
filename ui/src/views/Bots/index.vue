@@ -27,7 +27,7 @@ import {
   generateConversationHandoff, getBotArchiveImpact, getBotCheckout, getBotConfiguration, getBotConversation, getBotHomeWorkspace,
   getBotRuntime, runMemoryDistill, stopMemoryDistill,
   type AppliedSetupEntity, type Assistant, type AssistantSettings, type BotArchiveImpact, type BotAvatarChoice, type BotCanvasSnapshot,
-  type BotCheckout, type BotConfiguration, type BotHomeWorkspace, type BotPermission, type BotDistillRunItem, type BotFolder,
+  type BotCheckout, type BotConfiguration, type BotContextUsageSnapshot, type BotHomeWorkspace, type BotPermission, type BotDistillRunItem, type BotFolder,
   type ConversationSummary,
   type BotQuestion, type BotReference, type BotRound, type BotRuntime, type BotRuntimeStatus, type Channel, type ChannelSettings
 } from '@/services/workbench-bots'
@@ -79,6 +79,18 @@ const { selectedHomeId } = useWorkbenchHomes()
 const { catalog, selected, view, editor, hasTask, active, profileOwner, channelOwner, recipient, runtime, hasReceipt, pendingRequestId,
   inFlight, operation, errors, catalogError, lastSeen, optimisticRounds, avatarError } = state
 const optimisticRound = computed(() => (selected.value ? optimisticRounds[selected.value] : undefined))
+const liveContextUsageEntry = shallowRef<{ conversationId: string; usage: BotContextUsageSnapshot } | null>(null)
+const effectiveLiveContextUsage = computed<BotContextUsageSnapshot | null>(() => {
+  const convId = view.value?.conversation.id
+  const persisted = view.value?.contextSession?.contextUsage ?? null
+  const live = convId && liveContextUsageEntry.value?.conversationId === convId ? liveContextUsageEntry.value.usage : null
+  if (!live) return persisted
+  if (!persisted) return live
+  return live.reportedAt >= persisted.reportedAt ? live : persisted
+})
+function handleRoundContextUsage(conversationId: string, usage: BotContextUsageSnapshot) {
+  liveContextUsageEntry.value = { conversationId, usage }
+}
 const composerPulse = shallowRef(false)
 let composerPulseTimer: ReturnType<typeof setTimeout> | undefined
 function pulseComposer() {
@@ -1547,6 +1559,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <div v-if="catalog || creationReceipt" class="bot-top-status" aria-label="状态与提醒" role="group">
             <BotContextStatus v-if="view && !isOverview" :key="view.conversation.id" :view="view"
               :read-only="dshReadOnlyView" :has-active-round="Boolean(active)" :handoff-busy="handoffBusy"
+              :live-context-usage="effectiveLiveContextUsage"
               @choose-conversation="readConversation" @generate-handoff="handleGenerateHandoff" />
             <BotReminders v-if="catalog" :items="attentionItems" :total="overviewTotalAttention"
               :loading="overviewLoading" :error="overviewError" :stale="overviewStale" :read-only="dshReadOnlyView"
@@ -1663,7 +1676,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
           :distill-busy="distillBusy"
           :distill-error="distillError"
           :distill-notice="distillNotice"
+          :has-active-round="Boolean(active)"
+          :handoff-busy="handoffBusy"
+          :live-context-usage="effectiveLiveContextUsage"
           @open-fresh-conversation="openFreshConversationForOwner"
+          @generate-handoff="handleGenerateHandoff"
           @handoff-updated="state.open(conv.id)"
           @handoff-opened="handleHandoffOpened"
           @retry-distill="handleLearnDistill"
@@ -1698,6 +1715,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   :can-branch="!channelOwner && !dshReadOnlyView && !isInvalidatedSession"
                   :branch-busy="branchBusy || operation"
                   :is-latest-round="view.rounds[view.rounds.length - 1]?.id === job.id"
+                  :context-usage="effectiveLiveContextUsage"
                   :can-fill-assistant-ui="canFillVisualDraft"
                   :append-assistant-ui="text => appendAssistantUiToDraft(job.id, text)"
                   :round-canvases="conversationCanvases.filter(c => c.roundId === job.id && !c.inheritedFromBranch)"
@@ -1705,6 +1723,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   :prepare-question-continuation="isInvalidatedSession ? undefined : prepareQuestionContinuation"
                   @review-memory="reviewMemory" @quote="addReference" @source="openReference" @continue="prepareFollowup"
                   @branch="handleBranchTopic"
+                  @context-usage="usage => conv && handleRoundContextUsage(conv.id, usage)"
                   @updated="state.updateRound" />
                 <BotStructuredInputCard
                   v-for="card in (view.structuredInputs ?? []).filter(c => c.jobId === job.id)"

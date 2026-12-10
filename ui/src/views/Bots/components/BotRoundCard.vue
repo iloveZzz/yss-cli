@@ -14,7 +14,7 @@ import PiPlan from '@/views/PiWorkspace/components/PiPlan.vue'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { answerJob, jobStatusLabels, objectValue, streamJob, terminalJob, type JobActivity } from '@/services/workbench-platform'
 import { agentHostLabels } from '@/services/workbench-platform'
-import { botPermissionLabels, getBotEvidence, getBotMessages, getBotTrace, type BotAvatarChoice, type BotCanvasSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound, type BotTrace } from '@/services/workbench-bots'
+import { botPermissionLabels, getBotEvidence, getBotMessages, getBotTrace, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound, type BotTrace } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
 import BotQuestionCard from './BotQuestionCard.vue'
 import { roundSurface, type RoundContent } from '../schemas/bot-round'
@@ -25,6 +25,7 @@ const props = defineProps<{ job: BotRound; archived: boolean; avatar?: BotAvatar
   sourceMessage?: { roundId: string; messageId: number }; focusQuestion?: string; needsReview?: boolean;
   canBranch?: boolean; branchBusy?: boolean;
   isLatestRound?: boolean;
+  contextUsage?: BotContextUsageSnapshot | null;
   canFillAssistantUi?: boolean;
   appendAssistantUi?: (text: string) => Promise<boolean>;
   roundCanvases?: readonly BotCanvasSnapshot[];
@@ -32,7 +33,25 @@ const props = defineProps<{ job: BotRound; archived: boolean; avatar?: BotAvatar
   prepareQuestionContinuation?: (job: BotRound, question: BotQuestion, answer: string) => Promise<boolean> }>()
 const emit = defineEmits<{ updated: [job: BotRound]; reviewMemory: []; quote: [reference: BotReference];
   source: [reference: BotReference]; continue: [job: BotRound, remaining: string[], retry: boolean]; reviewed: [];
-  branch: [roundId: string] }>()
+  branch: [roundId: string]; contextUsage: [usage: BotContextUsageSnapshot] }>()
+const liveContextUsage = shallowRef<BotContextUsageSnapshot | null>(null)
+const effectiveRoundUsage = computed(() => liveContextUsage.value ?? props.contextUsage ?? null)
+const activeWatermarkPill = computed(() => {
+  if (terminal.value || !props.isLatestRound) return null
+  const usage = effectiveRoundUsage.value
+  if (!usage || (usage.warningLevel !== 'warn75' && usage.warningLevel !== 'warn90')) return null
+  const percent = usage.ratio !== null ? Math.round(usage.ratio * 100) : null
+  const tokens = usage.used !== null && usage.size !== null
+    ? `${usage.used.toLocaleString('zh-CN')} / ${usage.size.toLocaleString('zh-CN')} tokens`
+    : ''
+  return {
+    tone: usage.warningLevel === 'warn90' ? 'danger' : 'warn',
+    label: usage.warningLevel === 'warn90'
+      ? `上下文 ${percent !== null ? `${percent}%` : '高危'} · 接近上限`
+      : `上下文 ${percent !== null ? `${percent}%` : '偏高'} · 偏高`,
+    title: tokens ? `当前轮次上下文实时占用：${tokens}` : '当前轮次上下文水位偏高',
+  }
+})
 const page = shallowRef<Awaited<ReturnType<typeof getBotMessages>>>()
 const rows = shallowRef<JobActivity[]>([])
 const olderAvailable = shallowRef<boolean>()
@@ -366,6 +385,23 @@ watch([() => props.job.id, retry], ([jobId], _, cleanup) => {
         } else if (event.kind === 'inputRequested' && objectValue(payload.request).protocolMethod === 'bot/askQuestion') {
           const receipt = feedback.capture()
           if (receipt) questions.set(event.id, receipt)
+        } else if (event.kind === 'acpContextUsage') {
+          const used = typeof payload.used === 'number' && Number.isFinite(payload.used) ? Math.max(0, Math.round(payload.used)) : null
+          const size = typeof payload.size === 'number' && Number.isFinite(payload.size) && payload.size > 0 ? Math.round(payload.size) : null
+          if (used !== null && size !== null) {
+            const ratio = Math.min(1, Math.max(0, used / size))
+            const warningLevel: BotContextUsageSnapshot['warningLevel'] = ratio >= 0.9 ? 'warn90' : ratio >= 0.75 ? 'warn75' : 'none'
+            const snapshot: BotContextUsageSnapshot = {
+              used,
+              size,
+              ratio: Math.round(ratio * 10000) / 10000,
+              warningLevel,
+              model: props.contextUsage?.model ?? null,
+              reportedAt: new Date().toISOString(),
+            }
+            liveContextUsage.value = snapshot
+            emit('contextUsage', snapshot)
+          }
         } else if (event.kind === 'finished') {
           checkingResult.value = true
           result = feedback.capture()
@@ -481,6 +517,16 @@ function restore(event: Event) {
             <template v-if="checkingConnection && !terminal">实时连接待核对 · 最近已知：</template>
             {{ status }}<template v-if="runningStep"> · {{ runningStep.title }}</template>
           </template>
+        </span>
+        <span
+          v-if="activeWatermarkPill"
+          class="bot-ui-pill tabular-nums"
+          :data-tone="activeWatermarkPill.tone"
+          :title="activeWatermarkPill.title"
+          role="status"
+        >
+          <span class="bot-ui-dot" aria-hidden="true" />
+          {{ activeWatermarkPill.label }}
         </span>
       </header>
       <div v-if="error" class="bot-notice bot-round-read-error"

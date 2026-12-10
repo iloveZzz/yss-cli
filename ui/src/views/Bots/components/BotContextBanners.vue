@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { MessageSquarePlus, ShieldAlert } from '@lucide/vue'
+import { computed, shallowRef } from 'vue'
+import { AlertTriangle, GitBranch, MessageSquarePlus, ShieldAlert } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
-import type { BotConversationView } from '@/services/workbench-bots'
+import type { BotContextUsageSnapshot, BotConversationView } from '@/services/workbench-bots'
 import BotHandoffPanel from './BotHandoffPanel.vue'
 
 const props = defineProps<{
@@ -12,10 +12,14 @@ const props = defineProps<{
   distillBusy: boolean
   distillError: string
   distillNotice: string
+  hasActiveRound?: boolean
+  handoffBusy?: boolean
+  liveContextUsage?: BotContextUsageSnapshot | null
 }>()
 
 const emit = defineEmits<{
   openFreshConversation: []
+  generateHandoff: []
   handoffUpdated: []
   handoffOpened: [newConvId: string]
   retryDistill: []
@@ -25,6 +29,33 @@ const emit = defineEmits<{
 const conv = computed(() => props.view.conversation)
 const contextSession = computed(() => props.view.contextSession ?? null)
 const isInvalidatedSession = computed(() => contextSession.value?.invalidatedNeedsFresh === true)
+const effectiveUsage = computed(() => props.liveContextUsage ?? contextSession.value?.contextUsage ?? null)
+const dismissedWarn75Key = shallowRef('')
+const watermarkBanner = computed(() => {
+  if (conv.value.archived || isInvalidatedSession.value) return null
+  const usage = effectiveUsage.value
+  if (!usage || (usage.warningLevel !== 'warn75' && usage.warningLevel !== 'warn90')) return null
+  const level = usage.warningLevel
+  if (level === 'warn75' && dismissedWarn75Key.value === `${conv.value.id}:warn75`) return null
+  const percent = usage.ratio !== null ? Math.round(usage.ratio * 100) : null
+  const tokens = usage.used !== null && usage.size !== null
+    ? `${usage.used.toLocaleString('zh-CN')} / ${usage.size.toLocaleString('zh-CN')} tokens`
+    : ''
+  return {
+    level,
+    tone: level === 'warn90' ? 'danger' : 'warn',
+    percent,
+    tokens,
+    title: level === 'warn90'
+      ? `上下文水位已达 ${percent !== null ? `${percent}%` : '高危区间'}（接近上限）`
+      : `上下文水位偏高（${percent !== null ? `${percent}%` : '≥ 75%'}）`,
+    description: level === 'warn90'
+      ? '继续在当前话题执行容易导致超长思考、遗忘早期约束或执行中断。建议立即生成交接摘要并新开干净会话。'
+      : '长上下文会显著拖慢思考与工具调用；建议先收敛当前子任务，或按需生成交接摘要切换到新话题。',
+  }
+})
+const canHandoff = computed(() => !props.readOnly && props.view.rounds.length > 0 && !isInvalidatedSession.value)
+const draftingHandoff = computed(() => Boolean(props.handoffBusy) || props.view.handoffDraft?.status === 'handoffDrafting')
 </script>
 
 <template>
@@ -65,6 +96,75 @@ const isInvalidatedSession = computed(() => contextSession.value?.invalidatedNee
         <MessageSquarePlus :size="13" aria-hidden="true" />
         <span>新建干净会话</span>
       </Button>
+    </div>
+  </Transition>
+
+  <!-- FR-03.1 Proactive Context Watermark Banner (75% warn / 90% danger) -->
+  <Transition name="bot-panel-reveal" appear>
+    <div
+      v-if="watermarkBanner"
+      class="bot-ui-surface mx-4 mt-2.5 flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+      :data-tone="watermarkBanner.tone"
+      data-glass-surface
+      data-a2ui-surface="context-watermark-banner"
+      :role="watermarkBanner.level === 'warn90' ? 'alert' : 'status'"
+    >
+      <div class="flex items-start gap-2.5 min-w-0 flex-1">
+        <span class="bot-ui-icon-badge mt-0.5" :data-tone="watermarkBanner.tone">
+          <AlertTriangle :size="14" aria-hidden="true" />
+        </span>
+        <div class="min-w-0 space-y-0.5">
+          <div class="flex flex-wrap items-center gap-2">
+            <strong
+              class="text-[12.5px] font-semibold"
+              :class="watermarkBanner.level === 'warn90' ? 'text-[#a12229]' : 'text-[#8a5200]'"
+            >{{ watermarkBanner.title }}</strong>
+            <span v-if="watermarkBanner.tokens" class="bot-ui-pill tabular-nums" :data-tone="watermarkBanner.tone">
+              <span class="bot-ui-dot" aria-hidden="true" />
+              {{ watermarkBanner.tokens }}
+            </span>
+          </div>
+          <p
+            class="leading-relaxed"
+            :class="watermarkBanner.level === 'warn90' ? 'text-[#7f2d32]' : 'text-[#6e4b16]'"
+          >
+            {{ watermarkBanner.description }}
+          </p>
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+        <Button
+          v-if="canHandoff"
+          type="button"
+          size="sm"
+          :variant="watermarkBanner.level === 'warn90' ? 'default' : 'outline'"
+          :disabled="draftingHandoff || Boolean(hasActiveRound)"
+          :title="hasActiveRound ? '本轮结束后可生成交接摘要' : undefined"
+          @click="emit('generateHandoff')"
+        >
+          <GitBranch :size="13" aria-hidden="true" />
+          <span>{{ draftingHandoff ? '正在提取交接摘要…' : '生成交接摘要' }}</span>
+        </Button>
+        <Button
+          v-if="watermarkBanner.level === 'warn90' && !readOnly"
+          type="button"
+          size="sm"
+          variant="outline"
+          @click="emit('openFreshConversation')"
+        >
+          <MessageSquarePlus :size="13" aria-hidden="true" />
+          <span>新开干净会话</span>
+        </Button>
+        <Button
+          v-if="watermarkBanner.level === 'warn75'"
+          type="button"
+          size="sm"
+          variant="ghost"
+          @click="dismissedWarn75Key = `${conv.id}:warn75`"
+        >
+          暂不提醒
+        </Button>
+      </div>
     </div>
   </Transition>
 

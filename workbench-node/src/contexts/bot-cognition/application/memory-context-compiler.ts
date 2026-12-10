@@ -182,6 +182,13 @@ export function compileMemoryContext(input: MemoryContextCompileInput): Compiled
     if (input.guiGuidance?.trim()) {
       coreSections.push(input.guiGuidance.trim())
     }
+    coreSections.push(
+      [
+        '# 上下文水位与防膨胀纪律',
+        '- 收到工作台注入的【上下文水位提醒】（≥75% / ≥90%）或【单轮工具输出膨胀提醒】时：若当前环境已挂载 `billion-context`（提供 `compress` 工具），请优先调用 `compress` 压缩早期冗余的工具输出，并立即收敛当前步骤，尽快产出阶段性完整结论，严禁无限扩展探索。',
+        '- 当会话上下文处于高水位（≥75% 偏高 / ≥90% 高危）时，必须在最终回复末尾用 1–2 句话显式提醒用户当前上下文水位偏高，并建议用户按需点击「生成交接摘要」或「新开干净会话」继续后续任务。',
+      ].join('\n'),
+    )
   } else {
     if (input.checkout || input.homeWorkspace) {
       const toolHint = input.homeWorkspace

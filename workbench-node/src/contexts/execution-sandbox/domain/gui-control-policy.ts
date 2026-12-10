@@ -1483,11 +1483,12 @@ export function buildBuiltinGuiGuidance(policy: EffectiveGuiControlPolicy): stri
   lines.push('- 操作规范：')
   lines.push('  1. 观测原生窗口优先使用定向 `query`、紧凑语义树与 `since: "latest"` 增量读取，复用新鲜元素令牌。')
   if (policy.level === 'G2' || policy.level === 'G3') {
-    lines.push('  2. 本轮由受控 `cua_browser_*` 独占浏览器通道（已自动屏蔽 betterwright）；先调用 `cua_browser_prepare`（优先附着本机运行中的 Chrome 并在无白名单/空白标签时新开标签页，失败自动回退隔离浏览器），再直接调用 `cua_browser_navigate` / `cua_get_browser_state` / `cua_browser_click` / `cua_browser_type` / `cua_browser_select` / `cua_browser_dialog` 操作并核验。')
-    lines.push('  3. 隔离下载统一经 `cua_browser_download` 落盘至本轮私有目录；上传跨工作区/非回环文件会触发原轮确认卡。')
+    lines.push('  2. 本轮由受控 `cua_browser_*` 独占浏览器通道（已自动屏蔽 betterwright）；先调用 `cua_browser_prepare`（优先附着当前桌面 Space 运行中的 Chrome 并在无白名单/空白标签时新开标签页，失败自动回退隔离浏览器），再直接调用 `cua_browser_navigate` / `cua_get_browser_state` / `cua_browser_click` / `cua_browser_type` / `cua_browser_select` / `cua_browser_dialog` 操作并核验。')
+    lines.push('  3. 【最小闭环冒烟与精简往返纪律】面对「测试一下 XX 功能」等简短请求，默认仅执行核心主路径最小闭环（控制在 6–12 步内快速给出结论），切勿擅自造多批复杂数据或扩展成 30+ 步全量回归；其余扩展场景列在结论末尾供用户追问。执行 `cua_browser_navigate` / `click` / `select` 时优先传 `observe_after: true` 合并观测，单次查局部内容优先传 `query` / `scope_ref`。')
+    lines.push('  4. 隔离下载统一经 `cua_browser_download` 落盘至本轮私有目录；上传跨工作区/非回环文件会触发原轮确认卡。')
   }
   if (policy.level === 'G3') {
-    lines.push('  4. 原生应用操作坚持后台无感优先（`delivery_mode: "background"`），多步确定性序列优先用 `cua_run_steps`；若单步明确返回 `background_unavailable`（非 `automation_consent_required`），先排查语义替代路由，确无后台路径时再针对该精确窗口单独发起单步前台请求等待原轮审批。')
+    lines.push('  5. 原生应用操作坚持后台无感优先（`delivery_mode: "background"`），多步确定性序列优先用 `cua_run_steps`；若单步明确返回 `background_unavailable`（非 `automation_consent_required`），先排查语义替代路由，确无后台路径时再针对该精确窗口单独发起单步前台请求等待原轮审批。')
   }
   lines.push(
     '- 硬红线（一律拒绝且不可申请审批）：严禁访问白名单外应用或 Origin（含外域重定向/跨域 iframe）、敏感黑名单与个人浏览器、当前工作台宿主自身进程/主端口、密码框（AXSecureTextField）、剪贴板读写与快捷键/菜单、应用退出指令、向 `launch_app` 传附加启动参数，以及上传符号链接/目录/受保护凭据文件。',
@@ -1508,11 +1509,12 @@ export function getGovernedGuiGuide(
       return '当前档位为 G1，仅支持白名单原生应用只读观测，未开启隔离浏览器操作。'
     }
     return [
-      '【YSS 受控浏览器专题（Chrome 优先 + 隔离回退）】',
-      '1. 先调用 cua_browser_prepare（可选传 url 以便在运行中的 Chrome 无白名单/空白标签时直接新开该白名单标签页）。工作台会自动优先附着本机运行中的 Google Chrome 并绑定白名单标签；若 Chrome 未运行或附着受限，自动平滑回退隔离 Chromium，并返回并缓存 target_id 与 tab_id。',
-      '2. 直接调用 cua_browser_navigate({ url }) 打开白名单 Origin 或受控预览 URL，调用 cua_get_browser_state({ query? }) 读取 semantic_v2 语义树（自动注入 target_id/tab_id 并回传完整 refs 与 content_refs）。',
-      '3. 全部页面交互通过 cua_browser_click / cua_browser_type / cua_browser_select / cua_browser_pointer / cua_browser_dialog 完成；原生 alert/confirm/prompt 弹窗先调用 cua_browser_dialog({ action: "inspect" }) 获取 dialog_id 与正文，再执行 accept 或 dismiss。',
-      '4. 严守 Origin 白名单（白名单外标签页与跨域 iframe 不可读取），禁止导航原生 file://；文件下载使用 cua_browser_download，本地文件上传使用 cua_browser_set_input_files。',
+      '【YSS 受控浏览器专题（Chrome 优先 + 紧凑语义快照 + 最小冒烟纪律）】',
+      '1. 先调用 cua_browser_prepare({ url? })：工作台自动优先附着当前桌面 Space 运行中的 Google Chrome 并绑定白名单标签（无白名单/空白标签时自动新开标签，绝不覆盖用户原标签；失败自动回退隔离 Chromium），并返回且缓存 target_id 与 tab_id。',
+      '2. 【减少往返】调用 cua_browser_navigate / cua_browser_click / cua_browser_select 时可传 observe_after: true，动作完成后直接顺带返回紧凑语义快照，省去单独调用 cua_get_browser_state 的一轮往返。',
+      '3. 【紧凑观测】cua_get_browser_state 默认返回高密度紧凑语义文本（保留全部 ref/角色/名称/值/状态/弹窗正文，Token 压缩 10–15 倍）；查局部内容可传 query 或 scope_ref，仅在确需原始结构时传 include_raw_json: true。',
+      '4. 【最小闭环冒烟】面对简短测试指令，优先在 6–12 步内跑通核心主路径并交付清晰结论，不要擅自扩成 30+ 步复杂回归；扩展验证项列在结论末尾供用户决定是否继续。',
+      '5. 原生 alert/confirm/prompt 弹窗先调用 cua_browser_dialog({ action: "inspect" }) 获取 dialog_id 与正文，再执行 accept 或 dismiss；严守 Origin 白名单与下载/上传红线。',
     ].join('\n')
   }
   if (normalized.includes('batch') || normalized.includes('steps') || normalized.includes('native')) {

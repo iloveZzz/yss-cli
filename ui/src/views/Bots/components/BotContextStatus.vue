@@ -3,13 +3,14 @@ import { computed, shallowRef } from 'vue'
 import { ChevronDown, Gauge, GitBranch } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import type { BotConversationView } from '@/services/workbench-bots'
+import type { BotContextUsageSnapshot, BotConversationView } from '@/services/workbench-bots'
 
-const { view, readOnly, hasActiveRound, handoffBusy } = defineProps<{
+const props = defineProps<{
   view: BotConversationView
   readOnly: boolean
   hasActiveRound: boolean
   handoffBusy: boolean
+  liveContextUsage?: BotContextUsageSnapshot | null
 }>()
 
 const emit = defineEmits<{
@@ -18,10 +19,10 @@ const emit = defineEmits<{
 }>()
 
 const open = shallowRef(false)
-const usage = computed(() => view.contextSession?.contextUsage)
-const source = computed(() => view.conversation.handoffSource)
-const canHandoff = computed(() => !readOnly && view.rounds.length > 0 && !view.contextSession?.invalidatedNeedsFresh)
-const drafting = computed(() => handoffBusy || view.handoffDraft?.status === 'handoffDrafting')
+const usage = computed(() => props.liveContextUsage ?? props.view.contextSession?.contextUsage)
+const source = computed(() => props.view.conversation.handoffSource)
+const canHandoff = computed(() => !props.readOnly && props.view.rounds.length > 0 && !props.view.contextSession?.invalidatedNeedsFresh)
+const drafting = computed(() => props.handoffBusy || props.view.handoffDraft?.status === 'handoffDrafting')
 const occupancy = computed(() => {
   const current = usage.value
   if (!current || current.warningLevel === 'unknown' || current.ratio === null || current.used === null || current.size === null) return null

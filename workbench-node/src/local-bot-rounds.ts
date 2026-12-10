@@ -1940,9 +1940,14 @@ export class BotRoundsService {
         })
       }
 
+      let liveContextUsage = this.contextSync?.getSession(convId)?.contextUsage ?? null
+      let lastPersistedUsageRatio: number | null = liveContextUsage?.ratio ?? null
+      let lastPersistedWarningLevel = liveContextUsage?.warningLevel ?? 'unknown'
+
       editServer = await startEditServer({
         root: params.checkoutRoot ?? privateCwd,
         allowFileTools: hasCheckout && !params.home,
+        getContextWatermark: () => liveContextUsage,
         ...(guiBroker
           ? {
               cuaTools: {
@@ -2248,6 +2253,38 @@ export class BotRoundsService {
         onEvent: (kind, payload) => {
           if (kind === 'hostCompacted' || kind === 'botHostCompacted') {
             observedHostCompacted = true
+          }
+          if (kind === 'acpContextUsage' && payload && typeof payload === 'object') {
+            const p = payload as { used?: unknown; size?: unknown }
+            const usedVal = typeof p.used === 'number' && Number.isFinite(p.used) ? p.used : null
+            const sizeVal = typeof p.size === 'number' && Number.isFinite(p.size) ? p.size : null
+            if (usedVal !== null) {
+              const nextUsage = computeContextUsageSnapshot({
+                used: usedVal,
+                size: sizeVal ?? liveContextUsage?.size ?? null,
+                model: params.model,
+              })
+              liveContextUsage = nextUsage
+              const levelChanged = nextUsage.warningLevel !== lastPersistedWarningLevel
+              const ratioDelta =
+                nextUsage.ratio !== null && lastPersistedUsageRatio !== null
+                  ? Math.abs(nextUsage.ratio - lastPersistedUsageRatio)
+                  : nextUsage.ratio !== null
+                    ? 1
+                    : 0
+              if (levelChanged || ratioDelta >= 0.02) {
+                lastPersistedUsageRatio = nextUsage.ratio
+                lastPersistedWarningLevel = nextUsage.warningLevel
+                const existingSess = this.store.extensionById(BOT_SESSION_KIND, convId)
+                if (existingSess) {
+                  this.store.saveExtension(BOT_SESSION_KIND, convId, {
+                    ...existingSess,
+                    contextUsage: nextUsage,
+                    updatedAt: new Date().toISOString(),
+                  } as ModelRow)
+                }
+              }
+            }
           }
           this.store.commitEffects({
             events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }],

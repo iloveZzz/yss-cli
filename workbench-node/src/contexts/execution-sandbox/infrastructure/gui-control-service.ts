@@ -217,6 +217,146 @@ function isPathInsideDir(targetPath: string, rootDir: string): boolean {
   return normTarget === normRoot || normTarget.startsWith(`${normRoot}${sep}`)
 }
 
+const INTERESTING_STATES = new Set([
+  'disabled',
+  'checked',
+  'selected',
+  'expanded',
+  'invalid',
+  'required',
+  'focused',
+  'readonly',
+  'pressed',
+  'busy',
+])
+
+function formatCompactStateFlags(raw: unknown): string {
+  if (!raw || typeof raw !== 'object') return ''
+  const flags: string[] = []
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (v === true && INTERESTING_STATES.has(k)) flags.push(k)
+  }
+  return flags.length ? ` [${flags.join(',')}]` : ''
+}
+
+function cleanInlineText(raw: unknown, maxLen = 140): string {
+  if (typeof raw !== 'string') return ''
+  const collapsed = raw.replace(/\s+/g, ' ').trim()
+  if (!collapsed) return ''
+  return collapsed.length > maxLen ? `${collapsed.slice(0, maxLen)}…` : collapsed
+}
+
+/**
+ * Formats a `cua-driver` `semantic_v2` (or bind-mode) `structuredContent` into a high-density,
+ * 10x-15x smaller text representation while preserving every actionable `ref`, role, name, value,
+ * state flag, dialog prompt, and key visible text.
+ */
+export function formatCompactBrowserState(structured: Record<string, unknown>, maxChars = 8_000): string {
+  const lines: string[] = []
+  const page = (structured.page && typeof structured.page === 'object'
+    ? structured.page
+    : {}) as Record<string, unknown>
+  const pageTitle = cleanInlineText(page.title ?? structured.title, 100)
+  const pageUrl = cleanInlineText(page.url ?? structured.url ?? structured.active_url, 200)
+  const snapshotId = typeof structured.snapshot === 'string' ? structured.snapshot : ''
+  const targetId = typeof structured.target_id === 'string' ? structured.target_id : ''
+  const tabId = typeof structured.tab_id === 'string' ? structured.tab_id : ''
+
+  const headerParts: string[] = []
+  if (pageTitle || pageUrl) headerParts.push(`Page: ${pageTitle || '(untitled)'}${pageUrl ? ` (${pageUrl})` : ''}`)
+  if (snapshotId) headerParts.push(`snapshot=${snapshotId}`)
+  if (targetId) headerParts.push(`target=${targetId}`)
+  if (tabId) headerParts.push(`tab=${tabId}`)
+  if (headerParts.length) lines.push(headerParts.join(' | '))
+
+  if (Array.isArray(structured.tabs) && structured.tabs.length > 0) {
+    lines.push(`Tabs (${structured.tabs.length}):`)
+    for (const rawTab of structured.tabs.slice(0, 12)) {
+      if (!rawTab || typeof rawTab !== 'object') continue
+      const t = rawTab as Record<string, unknown>
+      const tid = String(t.tab_id ?? t.id ?? '')
+      const tTitle = cleanInlineText(t.title, 70)
+      const tUrl = cleanInlineText(t.url, 120)
+      const mark = t.active ? '*' : ' '
+      lines.push(` ${mark}[${tid}] ${tTitle || '(untitled)'}${tUrl ? ` (${tUrl})` : ''}`)
+    }
+  }
+
+  if (structured.dialog && typeof structured.dialog === 'object') {
+    const d = structured.dialog as Record<string, unknown>
+    lines.push(
+      `Dialog: type=${String(d.type ?? 'unknown')} id=${String(d.dialog_id ?? '')} msg=${JSON.stringify(cleanInlineText(d.message, 240))}`,
+    )
+  }
+
+  const rawActionRefs = Array.isArray(structured.refs)
+    ? structured.refs
+    : Array.isArray(structured.action_refs)
+      ? structured.action_refs
+      : Array.isArray(structured.actions)
+        ? structured.actions
+        : []
+  const seenActionNames = new Set<string>()
+  if (rawActionRefs.length > 0) {
+    lines.push(`Actions (${rawActionRefs.length}):`)
+    for (const rawItem of rawActionRefs) {
+      if (!rawItem || typeof rawItem !== 'object') continue
+      const item = rawItem as Record<string, unknown>
+      const ref = typeof item.ref === 'string' ? item.ref : ''
+      const role = cleanInlineText(item.role, 32) || 'el'
+      const name = cleanInlineText(item.name ?? item.label ?? item.text, 90)
+      const val = cleanInlineText(item.value, 60)
+      const flags = formatCompactStateFlags(item.states)
+      if (name) seenActionNames.add(name)
+      const parts = [ref ? `[${ref}]` : '-', role]
+      if (name) parts.push(`"${name}"`)
+      if (val && val !== name) parts.push(`val="${val}"`)
+      lines.push(`  ${parts.join(' ')}${flags}`)
+    }
+  }
+
+  const rawContentRefs = Array.isArray(structured.content_refs) ? structured.content_refs : []
+  if (rawContentRefs.length > 0) {
+    const contentLines: string[] = []
+    const seenText = new Set<string>()
+    for (const rawItem of rawContentRefs) {
+      if (!rawItem || typeof rawItem !== 'object') continue
+      const item = rawItem as Record<string, unknown>
+      const role = cleanInlineText(item.role, 28)
+      if (role === 'rootwebarea' || role === 'generic' || role === 'form' || role === 'group') {
+        const textOnly = cleanInlineText(item.name ?? item.value, 140)
+        if (!textOnly) continue
+      }
+      const name = cleanInlineText(item.name ?? item.text, 140)
+      const val = cleanInlineText(item.value, 100)
+      const text = name || val
+      if (!text) continue
+      if (seenActionNames.has(text) && role !== 'heading' && role !== 'dialog' && role !== 'alert') continue
+      const dedupeKey = `${role}:${text}`
+      if (seenText.has(dedupeKey)) continue
+      seenText.add(dedupeKey)
+      const ref = typeof item.ref === 'string' ? `[${item.ref}] ` : ''
+      const rolePrefix = role && role !== 'statictext' && role !== 'labeltext' ? `${role}: ` : ''
+      contentLines.push(`  ${ref}${rolePrefix}${text}`)
+    }
+    if (contentLines.length > 0) {
+      lines.push(`Content (${contentLines.length}):`)
+      lines.push(...contentLines)
+    }
+  }
+
+  if (typeof structured.continuation === 'string' && structured.continuation) {
+    lines.push(`continuation=${structured.continuation} (可传 query 或 scope_ref 缩小范围)`)
+  }
+  if (structured.degraded === true) {
+    lines.push('degraded=true')
+  }
+
+  const joined = lines.join('\n').trim()
+  if (joined.length <= maxChars) return joined
+  return `${joined.slice(0, maxChars)}\n... (compact browser state truncated at ${maxChars} chars; pass query or scope_ref to narrow)`
+}
+
 function buildGuiToolDefinitions(
   policy: EffectiveGuiControlPolicy,
   opts: { driverKernelEnforcesManifest?: boolean } = {},
@@ -300,7 +440,7 @@ function buildGuiToolDefinitions(
       },
       {
         name: 'cua_get_browser_state',
-        description: '读取隔离浏览器当前白名单页面的 semantic_v2 语义树（含 action_refs 与 content_refs）；默认自动使用本轮已绑定的 target_id 与 tab_id，也支持显式传 target_id/tab_id 切标签或传 pid+window_id 重新绑定。',
+        description: '读取受控浏览器当前白名单页面的紧凑 semantic_v2 语义树（默认高密度文本格式以节省上下文，保留全部 ref、名称、值、状态与弹窗正文；传 include_raw_json:true 可取原始 JSON）。默认自动使用本轮已绑定的 target_id 与 tab_id。',
         inputSchema: {
           type: 'object',
           properties: {
@@ -312,17 +452,19 @@ function buildGuiToolDefinitions(
             query: { type: 'string', description: '可选：按角色/可访问名称/可见文本定向筛选语义节点' },
             scope_ref: { type: 'string', description: '可选：限定读取指定语义节点子树' },
             continuation: { type: 'string', description: '可选：翻页续读令牌' },
+            include_raw_json: { type: 'boolean', description: '可选：仅在需要原始完整 JSON 结构时设为 true' },
             attach_screenshot: { type: 'boolean' },
           },
         },
       },
       {
         name: 'cua_browser_navigate',
-        description: '在隔离浏览器中导航至白名单 Origin 或工作台受控预览 URL（默认自动注入当前已绑定的 target_id 与 tab_id；禁原生 file:// 与白名单外域）。',
+        description: '在受控浏览器中导航至白名单 Origin 或工作台受控预览 URL（默认自动注入当前已绑定的 target_id 与 tab_id；可传 observe_after:true 导航后顺带返回紧凑语义快照；禁原生 file:// 与白名单外域）。',
         inputSchema: {
           type: 'object',
           properties: {
             url: { type: 'string' },
+            observe_after: { type: 'boolean', description: '设为 true 时导航后自动顺带返回紧凑 semantic_v2 快照，省去额外一轮 cua_get_browser_state' },
             target_id: { type: 'string', description: '可选：默认自动沿用本轮已绑定的 target_id' },
             tab_id: { type: 'string', description: '可选：默认自动沿用当前活跃 tab_id' },
           },
@@ -331,13 +473,14 @@ function buildGuiToolDefinitions(
       },
       {
         name: 'cua_browser_click',
-        description: '在隔离浏览器当前白名单页面点击语义元素 ref（或视口坐标 x/y）；默认自动注入当前 target_id 与 tab_id。',
+        description: '在受控浏览器当前白名单页面点击语义元素 ref（或视口坐标 x/y）；默认自动注入当前 target_id 与 tab_id；可传 observe_after:true 点击后直接顺带返回紧凑语义快照。',
         inputSchema: {
           type: 'object',
           properties: {
             ref: { type: 'string', description: '来自 cua_get_browser_state 的页面元素 ref（如 p2:1）' },
             x: { type: 'number', description: '可选：视口 CSS 像素 X 坐标（ref 的替代项）' },
             y: { type: 'number', description: '可选：视口 CSS 像素 Y 坐标（ref 的替代项）' },
+            observe_after: { type: 'boolean', description: '设为 true 时点击后自动等待并顺带返回紧凑 semantic_v2 快照' },
             target_id: { type: 'string' },
             tab_id: { type: 'string' },
           },
@@ -362,13 +505,14 @@ function buildGuiToolDefinitions(
       },
       {
         name: 'cua_browser_select',
-        description: '在受控浏览器当前白名单页面无弹窗选择原生 HTML <select> 下拉框选项（按 value 或可见 label）；默认自动注入当前 target_id 与 tab_id。',
+        description: '在受控浏览器当前白名单页面无弹窗选择原生 HTML <select> 下拉框选项（按 value 或可见 label）；默认自动注入当前 target_id 与 tab_id；可传 observe_after:true 选完直接返回紧凑语义快照。',
         inputSchema: {
           type: 'object',
           properties: {
             ref: { type: 'string', description: '来自 cua_get_browser_state 的 <select> 元素 ref' },
             value: { type: 'string', description: '精确匹配选项的 value 属性' },
             label: { type: 'string', description: '精确匹配选项的可见文本 label' },
+            observe_after: { type: 'boolean', description: '设为 true 时选择后自动顺带返回紧凑 semantic_v2 快照' },
             target_id: { type: 'string' },
             tab_id: { type: 'string' },
           },
@@ -1260,6 +1404,7 @@ export class GuiControlService {
     let revoked = false
     let sessionExpired = false
     let stepCounter = 0
+    let guiCallCount = 0
 
     const isSafeTabUrlForPolicy = (rawUrl: unknown): boolean => {
       if (typeof rawUrl !== 'string') return false
@@ -1614,28 +1759,41 @@ export class GuiControlService {
         }
       }
 
-      // Forward redacted MCP `structuredContent` to the LLM so it receives full structured payloads
-      // (tabs[].tab_id, target_id, semantic_v2 action_refs / content_refs, dialog_id, etc.) instead of
-      // only the 1-line human summary in `content[0].text`.
+      // Forward redacted MCP `structuredContent` to the LLM cleanly:
+      // - For `cua_get_browser_state` (semantic_v2 / bind), default to high-density compact text (10x-15x smaller!)
+      //   unless caller explicitly passed `include_raw_json: true`.
+      // - For all other tools, use compact single-line JSON (no 2-space indent bloat!).
       if (driverResult.structured && Object.keys(driverResult.structured).length > 0) {
-        const redactedStruct = redactGuiUnknown(driverResult.structured)
+        const redactedStruct = redactGuiUnknown(driverResult.structured) as Record<string, unknown>
+        const useRawJson = Boolean(args.include_raw_json)
+        const isBrowserStateStructured =
+          toolName === 'cua_get_browser_state' &&
+          !useRawJson &&
+          (Array.isArray(redactedStruct.refs) ||
+            Array.isArray(redactedStruct.action_refs) ||
+            Array.isArray(redactedStruct.content_refs) ||
+            Array.isArray(redactedStruct.tabs))
+
         let serialized = ''
-        try {
-          serialized = JSON.stringify(redactedStruct, null, 2)
-        } catch {
-          serialized = ''
+        if (isBrowserStateStructured) {
+          serialized = formatCompactBrowserState(redactedStruct, 8_000)
+        } else {
+          try {
+            serialized = JSON.stringify(redactedStruct)
+          } catch {
+            serialized = ''
+          }
+          const maxChars = useRawJson ? 48_000 : 12_000
+          if (serialized.length > maxChars) {
+            serialized = `${serialized.slice(0, maxChars)}\n... (structured payload truncated at ${maxChars} chars; use query/scope_ref to narrow)`
+          }
         }
         if (serialized) {
-          const MAX_STRUCT_CHARS = 48_000
-          const bounded =
-            serialized.length > MAX_STRUCT_CHARS
-              ? `${serialized.slice(0, MAX_STRUCT_CHARS)}\n... (structured payload truncated at ${MAX_STRUCT_CHARS} chars; use query/scope_ref to narrow)`
-              : serialized
           const existingText = textBlocks.map(b => b.text ?? '').join('\n')
-          if (!existingText.includes(serialized.slice(0, Math.min(120, serialized.length)))) {
+          if (!existingText.includes(serialized.slice(0, Math.min(100, serialized.length)))) {
             textBlocks.push({
               type: 'text',
-              text: bounded,
+              text: serialized,
             })
           }
         }
@@ -1803,9 +1961,31 @@ export class GuiControlService {
         const chromeWindows = Array.isArray(chromeWinSearch.structured?.windows)
           ? (chromeWinSearch.structured.windows as Array<Record<string, unknown>>)
           : []
-        const runningChromeWin = chromeWindows.find(
+        const validChromeWindows = chromeWindows.filter(
           w => typeof w.pid === 'number' && (typeof w.window_id === 'number' || typeof w.window_id === 'string'),
         )
+        // Rank Chrome windows so we prefer the current macOS Space (`on_current_space: true`) and titled windows
+        // over background Space / untitled windows.
+        validChromeWindows.sort((a, b) => {
+          const score = (w: Record<string, unknown>): number => {
+            let s = 0
+            if (w.on_current_space === true) s += 100
+            if (w.is_on_screen === true) s += 20
+            const title = typeof w.title === 'string' ? w.title.trim() : ''
+            if (title && !/^无标题|untitled/i.test(title)) s += 30
+            if (requestedUrl && title) {
+              try {
+                const host = new URL(requestedUrl).hostname
+                if (host && title.toLowerCase().includes(host.toLowerCase())) s += 25
+              } catch {
+                // ignore
+              }
+            }
+            return s
+          }
+          return score(b) - score(a)
+        })
+        const runningChromeWin = validChromeWindows[0]
 
         if (runningChromeWin) {
           const chromePid = Number(runningChromeWin.pid)
@@ -2273,10 +2453,17 @@ export class GuiControlService {
 
       // Map YSS governed tool name -> cua-driver MCP tool name + sanitized args (aligned with cua-driver 0.73.7 strict schemas)
       const driverToolName = toolName.replace(/^cua_/, '')
+      const observeAfterRequested =
+        Boolean(args.observe_after) &&
+        (driverToolName === 'browser_navigate' ||
+          driverToolName === 'browser_click' ||
+          driverToolName === 'browser_select')
       const driverArgs: Record<string, unknown> = {
         ...args,
         session: sessionTag,
       }
+      delete driverArgs.observe_after
+      delete driverArgs.include_raw_json
       if (driverToolName === 'list_windows') {
         if (typeof driverArgs.app_id === 'string' && !driverArgs.app) {
           driverArgs.app = driverArgs.app_id
@@ -2417,6 +2604,7 @@ export class GuiControlService {
       const driverRes = await this.client.callTool(activeMode, driverToolName, driverArgs, {
         expectedGeneration: boundGeneration,
       })
+      guiCallCount += 1
 
       if (acquiredTemporaryForegroundLease && this.nativeDesktopLease?.jobId === params.jobId) {
         this.nativeDesktopLease = null
@@ -2613,6 +2801,79 @@ export class GuiControlService {
       }
 
       const filtered = filterVisionAndArchiveFrames(toolName, args, driverRes)
+
+      // Optional single-turn `observe_after: true` on navigate / click / select:
+      // fetches compact semantic_v2 snapshot immediately in the same tool call to cut LLM round-trips in half!
+      if (observeAfterRequested && driverRes.ok && activeBrowserTargetId && activeBrowserTabId) {
+        await new Promise(resolve => setTimeout(resolve, 150))
+        const obsRes = await this.client.callTool(
+          activeMode,
+          'get_browser_state',
+          {
+            target_id: activeBrowserTargetId,
+            tab_id: activeBrowserTabId,
+            snapshot_format: 'semantic_v2',
+            session: sessionTag,
+          },
+          { expectedGeneration: boundGeneration, timeoutMs: 10_000 },
+        )
+        if (obsRes.ok && obsRes.structured) {
+          const obsUrl =
+            typeof obsRes.structured.url === 'string'
+              ? obsRes.structured.url
+              : typeof (obsRes.structured.page as Record<string, unknown> | undefined)?.url === 'string'
+                ? String((obsRes.structured.page as Record<string, unknown>).url)
+                : undefined
+          let obsAllowed = true
+          if (obsUrl) {
+            const check = checkUrlAgainstOriginPolicy(obsUrl, effectivePolicy.allowedOrigins, {
+              selfWorkbenchPort: this.selfWorkbenchPort,
+              ephemeralPreviewOrigin: effectivePolicy.ephemeralPreviewOrigin,
+            })
+            if (check.decision !== 'allow') {
+              obsAllowed = false
+              emitPolicyDenied(
+                toolName,
+                'REDIRECT_OR_CROSS_ORIGIN_BLOCKED',
+                `动作后页面跳转至非白名单 Origin（${obsUrl}），已截断观测回传。`,
+                args,
+              )
+              filtered.content.push({
+                type: 'text',
+                text: `策略拒访 [REDIRECT_OR_CROSS_ORIGIN_BLOCKED]：动作后页面跳转至非白名单 Origin（${obsUrl}），已截断页面快照。`,
+              })
+            } else {
+              currentBrowserUrl = obsUrl
+            }
+          }
+          if (obsAllowed) {
+            updateBrowserHandlesFromStructured(obsRes.structured)
+            const compactAfter = formatCompactBrowserState(
+              redactGuiUnknown(obsRes.structured) as Record<string, unknown>,
+              8_000,
+            )
+            if (compactAfter) {
+              filtered.content.push({
+                type: 'text',
+                text: `【动作后页面状态】\n${compactAfter}`,
+              })
+            }
+          }
+        }
+      }
+
+      // Soft step-budget convergence reminder (never hard-kills, gently prevents 45-step spirals)
+      if (guiCallCount === 15) {
+        filtered.content.push({
+          type: 'text',
+          text: '【步骤收敛提醒】本轮已执行 15 次 GUI 操作；若核心主路径已验证完毕，请优先汇总当前结论并结束本轮，扩展场景可列在结论末尾供用户追问。',
+        })
+      } else if (guiCallCount === 25 || (guiCallCount > 25 && guiCallCount % 10 === 0)) {
+        filtered.content.push({
+          type: 'text',
+          text: `【强烈收敛提醒】本轮已执行 ${guiCallCount} 次 GUI 操作，耗时与上下文开销偏高！请立即停止扩展额外测试场景，优先汇总已核实结果并输出完整结论交付给用户。`,
+        })
+      }
       const outcome: GuiEvidenceItemDto['outcome'] = !driverRes.ok
         ? 'partial'
         : driverRes.structured?.suspected_noop
