@@ -58,6 +58,7 @@ export {
   BotMemoryRepository,
 } from './infrastructure/bot-cognition-repositories.js'
 export { BotSetupRepository } from './infrastructure/setup-repository.js'
+export { previewBotAssistant } from './infrastructure/assistant-draft-preview.js'
 
 // Auto-consolidated bounded-context facade exports
 export {

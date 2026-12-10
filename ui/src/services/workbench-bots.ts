@@ -36,6 +36,23 @@ export function getBotRuntime(runtime: BotRuntime, signal?: AbortSignal, refresh
 export const getBotModels = (host: ExecutableAgentHost, signal?: AbortSignal, refresh = false) =>
   getPiModels(signal, host, refresh)
 export interface AssistantSettings { name: string; title: string; profile: BotProfile; instruction: string; runtime: BotRuntime; avatar?: BotAvatarChoice }
+export type AssistantDraftSuggestion = Pick<AssistantSettings, 'title' | 'instruction'>
+
+export function testAssistantDraftRuntime(runtime: BotRuntime, signal: AbortSignal) {
+  return apiRequest<{ model: PiModel }>('/api/bots/assistant-draft/preview', {
+    body: { action: 'test', runtime }, signal,
+  })
+}
+
+export function suggestAssistantDraft(
+  input: Pick<AssistantSettings, 'name' | 'profile' | 'runtime'> & { description: string },
+  signal: AbortSignal,
+) {
+  return apiRequest<AssistantDraftSuggestion>('/api/bots/assistant-draft/preview', {
+    body: { action: 'suggest', ...input }, signal,
+  })
+}
+
 export interface ChannelSettings { name: string; title: string; instruction: string; memberIds: string[]; defaultAssistantId: string
   purpose: string; expectedDelivery: string; memberDuties: Record<string, string>; recentWorkEnabled?: boolean }
 export interface Assistant { id: string; version: number; folderId: string | null; settings: AssistantSettings; archived: boolean }

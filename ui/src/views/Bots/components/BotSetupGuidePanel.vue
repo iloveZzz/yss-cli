@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef } from 'vue'
+import { computed, onMounted, ref, shallowRef, useId, useTemplateRef } from 'vue'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { useWorkbench } from '@/hooks/useWorkbench'
-import { ArrowLeft, ArrowUp, PlusCircle, RotateCcw, Sparkles, Square, Trash2 } from '@lucide/vue'
+import { ArrowLeft, ArrowUp, Check, ChevronRight, PlusCircle, RotateCcw, Sparkles, Square, Trash2 } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import WorkbenchRailIcon from '@/components/WorkbenchRailIcon.vue'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { classifyPiNotReady } from '@/services/workbench-pi'
+import type { ExecutableAgentHost } from '@/services/workbench-platform'
 import PiInstallWizardDialog from '@/views/Settings/components/PiInstallWizardDialog.vue'
 import {
   getSetupGuide,
@@ -19,6 +21,7 @@ import {
   type AppliedSetupEntity,
   type BotSetupGuideView,
 } from '@/services/workbench-bots'
+import BotAgentSelect from './BotAgentSelect.vue'
 import BotSetupProposalCard from './BotSetupProposalCard.vue'
 import BotStructuredInputCard from './BotStructuredInputCard.vue'
 
@@ -34,11 +37,47 @@ const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
+const composer = useTemplateRef('composer')
+const templatesId = useId()
+
+const setupTemplates = [
+  {
+    label: 'Spec 审查助手',
+    description: '核对业务规则、待确认事项和验收条款',
+    icon: 'specs',
+    tint: '#b5c9f1',
+    prompt: '帮我搭建一个 Spec 审查助手。它负责核对业务规则、待确认事项和验收条款。反馈先列阻塞问题，再给出依据和修改建议。',
+  },
+  {
+    label: '前端开发助手',
+    description: '按设计实现页面，复用现有组件',
+    icon: 'terminal',
+    tint: '#b8bbea',
+    prompt: '帮我搭建一个前端开发助手。它负责按已确认的设计实现页面与交互，优先复用现有组件，并核对响应式布局、键盘操作和关键流程。',
+  },
+  {
+    label: '测试验收助手',
+    description: '按验收条款编排用例，记录实测结果',
+    icon: 'issues',
+    tint: '#ffb7bc',
+    prompt: '帮我搭建一个测试验收助手。它负责把验收条款整理成可复跑用例，记录测试环境、实际结果和失败步骤，并标明未覆盖的范围。',
+  },
+  {
+    label: '研发协作频道',
+    description: '组合规格、开发和验收角色，明确分工',
+    icon: 'projects',
+    tint: '#86dfcf',
+    prompt: '帮我搭建一个「研发协作」频道，并归入同名文件夹。先盘点可复用的规格、前端、后端和测试助手，只为缺失的角色提议新建。明确规则澄清、实现和验收的交接，并建议一个默认协调助手。',
+  },
+] as const
 
 const isRunning = computed(() =>
   view.value?.session.status === 'running' || view.value?.session.status === 'waitingInput',
 )
 const anyHostReady = computed(() => Boolean(view.value?.anyHostReady))
+const hasCustomDraft = computed(() =>
+  Boolean(draft.value.trim()) && !setupTemplates.some(template => template.prompt === draft.value),
+)
 const { sourceState } = useWorkbench()
 const isStalled = computed(() =>
   (sourceState.value as { runtimeHealth?: { status?: string } } | undefined)?.runtimeHealth?.status === 'stalled'
@@ -83,8 +122,9 @@ async function handleDraftBlur() {
   }
 }
 
-async function handleHostChange(host: 'pi' | 'dsh') {
-  if (!view.value || isRunning.value) return
+async function handleHostChange(host: ExecutableAgentHost) {
+  if (!view.value || busy.value || isRunning.value ||
+      host === view.value.session.runtime.host) return
   busy.value = true
   error.value = ''
   try {
@@ -156,6 +196,12 @@ function handleFillDraft(text: string) {
   draft.value = text
   void handleDraftBlur()
 }
+
+function chooseTemplate(prompt: string) {
+  if (busy.value || isRunning.value || hasCustomDraft.value) return
+  handleFillDraft(prompt)
+  composer.value?.focus()
+}
 </script>
 
 <template>
@@ -173,17 +219,11 @@ function handleFillDraft(text: string) {
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
-        <select
-          v-if="view"
-          :value="view.session.runtime.host"
-          :disabled="isRunning || busy"
-          class="h-8 rounded-md border border-input bg-background px-2 text-xs"
-          aria-label="搭建引导宿主"
-          @change="handleHostChange(($event.target as HTMLSelectElement).value as 'pi' | 'dsh')"
-        >
-          <option value="pi">Pi{{ view.hostAvailability.pi.available ? '' : '（未就绪）' }}</option>
-          <option value="dsh">DeepSeek Harness{{ view.hostAvailability.dsh.available ? '' : '（未就绪）' }}</option>
-        </select>
+        <div v-if="view" class="w-72 min-w-0 max-w-full">
+          <BotAgentSelect label="搭建引导宿主" :model-value="view.session.runtime.host"
+            :availability="view.hostAvailability" :disabled="isRunning || busy"
+            @update:model-value="handleHostChange" />
+        </div>
         <Button type="button" size="sm" variant="outline" :disabled="isRunning || busy" @click="handleReset('new')">
           <PlusCircle :size="13" aria-hidden="true" /><span>开启新搭建</span>
         </Button>
@@ -238,11 +278,38 @@ function handleFillDraft(text: string) {
         </Alert>
         <PiInstallWizardDialog v-model:open="wizardOpen" @completed="load(false)" />
 
-        <div v-if="view && !view.rounds.length && !view.proposals.length" class="rounded-lg border border-dashed border-border p-5 text-center text-xs text-muted-foreground">
-          <p class="text-sm font-medium text-foreground">用自然语言描述你想搭建的助手、协作频道或分组</p>
-          <p class="mt-1">例如：「帮我建一个 Spec 规格审查助手、一个前端实现助手，再建一个前端研发协作频道把他们放进“前端研发”文件夹」</p>
-          <p class="mt-1">系统会先只读盘点当前目录，生成带干跑校验与风险提示的提案卡，经你确认后才落盘且绝不自动偷跑模型。</p>
-        </div>
+        <section v-if="view && !view.rounds.length && !view.proposals.length"
+          :aria-labelledby="`${templatesId}-title`" class="setup-template-section">
+          <div class="setup-template-heading">
+            <h3 :id="`${templatesId}-title`">从对话模板开始</h3>
+            <p>
+              {{ hasCustomDraft ? '当前已有草稿，清空输入框后可选用模板。' : '选用模板后可以修改草稿，再发送生成提案。' }}
+            </p>
+          </div>
+          <div class="setup-template-grid">
+            <Button
+              v-for="template in setupTemplates"
+              :key="template.icon"
+              type="button"
+              variant="ghost"
+              class="setup-template-card"
+              :style="{ '--template-tint': template.tint }"
+              :disabled="busy || isRunning || hasCustomDraft"
+              :aria-labelledby="`${templatesId}-${template.icon}-label`"
+              :aria-describedby="`${templatesId}-${template.icon}-description`"
+              :aria-pressed="draft === template.prompt"
+              @click="chooseTemplate(template.prompt)"
+            >
+              <WorkbenchRailIcon :name="template.icon" class="setup-template-icon" />
+              <span class="setup-template-copy">
+                <span :id="`${templatesId}-${template.icon}-label`" class="setup-template-name">{{ template.label }}</span>
+                <span :id="`${templatesId}-${template.icon}-description`" class="setup-template-description">{{ template.description }}</span>
+              </span>
+              <Check v-if="draft === template.prompt" class="setup-template-marker" aria-hidden="true" />
+              <ChevronRight v-else class="setup-template-marker" aria-hidden="true" />
+            </Button>
+          </div>
+        </section>
 
         <template v-if="view">
           <article v-for="round in view.rounds" :key="round.id" class="space-y-2 rounded-lg border border-border/70 bg-background/70 p-3 text-xs">
@@ -299,11 +366,13 @@ function handleFillDraft(text: string) {
     <footer class="border-t border-border p-3">
       <div class="mx-auto flex max-w-3xl items-end gap-2">
         <Textarea
+          ref="composer"
           v-model="draft"
           rows="2"
           maxlength="16000"
           class="flex-1"
-          :disabled="isRunning || !anyHostReady"
+          :disabled="!view || isRunning || busy"
+          aria-label="搭建需求"
           placeholder="描述你想搭建或调整的助手、频道、分工与文件夹…"
           @blur="handleDraftBlur"
           @keydown.meta.enter.prevent="handleSend"
@@ -319,3 +388,144 @@ function handleFillDraft(text: string) {
     </footer>
   </section>
 </template>
+
+<style scoped>
+.setup-template-section {
+  container-type: inline-size;
+  padding-block: 8px;
+}
+.setup-template-heading {
+  display: grid;
+  gap: 3px;
+  margin-block-end: 12px;
+}
+.setup-template-heading h3 {
+  margin: 0;
+  color: var(--brand-color-text-heading);
+  font-size: 14px;
+  font-weight: 650;
+}
+.setup-template-heading p {
+  margin: 0;
+  color: var(--brand-color-text-secondary);
+  font-size: 12px;
+}
+.setup-template-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.setup-template-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  justify-content: stretch;
+  align-items: center;
+  gap: 10px;
+  inline-size: 100%;
+  block-size: auto;
+  min-block-size: 76px;
+  padding: 10px 12px;
+  border: 1px solid var(--workbench-glass-edge);
+  border-radius: 12px;
+  background-color: var(--workbench-glass-card);
+  background-image:
+    radial-gradient(ellipse at 0% 16%, color-mix(in srgb, var(--template-tint) 26%, transparent), transparent 68%),
+    var(--workbench-glass-wash);
+  -webkit-backdrop-filter: var(--workbench-glass-blur);
+  backdrop-filter: var(--workbench-glass-blur);
+  box-shadow: var(--workbench-glass-panel-shadow);
+  color: var(--brand-color-text);
+  text-align: start;
+  white-space: normal;
+}
+.setup-template-icon {
+  --workbench-rail-icon-size: 44px;
+  --workbench-rail-glyph-size: .94em;
+}
+.setup-template-copy {
+  display: grid;
+  gap: 3px;
+  min-inline-size: 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.setup-template-name {
+  color: var(--brand-color-text-heading);
+  font-size: 14px;
+  font-weight: 600;
+}
+.setup-template-description {
+  color: var(--brand-color-text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+}
+.setup-template-marker {
+  color: var(--brand-color-text-secondary);
+}
+.setup-template-card:enabled:hover {
+  border-color: color-mix(in srgb, var(--template-tint) 66%, var(--workbench-glass-edge));
+  box-shadow: var(--workbench-glass-card-raised);
+}
+.setup-template-card:enabled:active {
+  box-shadow: var(--workbench-glass-rim);
+}
+.setup-template-card:focus-visible {
+  outline: 2px solid var(--yss-color-primary-control);
+  outline-offset: 2px;
+}
+.setup-template-card[aria-pressed='true'] {
+  border-color: var(--yss-color-primary-control);
+  background-color: var(--yss-colors-primary-bg);
+}
+.setup-template-card[aria-pressed='true'] .setup-template-marker {
+  color: var(--yss-color-primary-control);
+}
+.setup-template-card:disabled {
+  opacity: .68;
+}
+@container (max-width: 34rem) {
+  .setup-template-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .setup-template-card {
+    min-block-size: 64px;
+  }
+  .setup-template-icon {
+    --workbench-rail-icon-size: 38px;
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .setup-template-card,
+  .setup-template-marker {
+    transition-duration: var(--workbench-motion-fast);
+    transition-timing-function: var(--workbench-motion-ease);
+  }
+  .setup-template-card {
+    transition-property: background-color, border-color, box-shadow;
+  }
+  .setup-template-marker {
+    transition-property: translate;
+  }
+  .setup-template-card[aria-pressed='false']:enabled:hover .setup-template-marker {
+    translate: 2px 0;
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .setup-template-card {
+    background-image: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+@media (forced-colors: active) {
+  .setup-template-card {
+    border-color: ButtonText;
+    background-color: ButtonFace;
+  }
+  .setup-template-card[aria-pressed='true'],
+  .setup-template-card:focus-visible {
+    border-color: Highlight;
+    outline-color: Highlight;
+  }
+}
+</style>

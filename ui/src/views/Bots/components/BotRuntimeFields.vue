@@ -1,18 +1,20 @@
 <script setup lang="ts">
-import { computed, shallowRef, useId, watch } from 'vue'
+import { computed, onScopeDispose, shallowRef, useId, watch } from 'vue'
+import { CircleCheck } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Spinner } from '@/components/ui/spinner'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import type { AgentModelOption } from '@/services/workbench-agent'
-import { botHosts, getBotModels, type BotRuntime } from '@/services/workbench-bots'
+import { getBotModels, testAssistantDraftRuntime, type BotRuntime } from '@/services/workbench-bots'
 import { classifyPiNotReady } from '@/services/workbench-pi'
-import { agentHostLabels, isExecutableAgentHost } from '@/services/workbench-platform'
+import { agentHostLabels, isExecutableAgentHost, type ExecutableAgentHost } from '@/services/workbench-platform'
 import PiInstallWizardDialog from '@/views/Settings/components/PiInstallWizardDialog.vue'
+import BotAgentSelect from './BotAgentSelect.vue'
 import BotModelSelect from './BotModelSelect.vue'
 
-defineProps<{ hostLabel: string; modelLabel: string; disabled?: boolean }>()
+const props = defineProps<{ hostLabel: string; modelLabel: string; disabled?: boolean; allowTest?: boolean }>()
 const runtime = defineModel<BotRuntime>({ required: true })
 const id = useId()
 const models = shallowRef<AgentModelOption[]>([])
@@ -25,6 +27,9 @@ const isStalled = computed(() =>
 )
 const canManagePi = computed(() => !dshWorkbenchView.value && !isStalled.value)
 const canRefresh = computed(() => !dshReadOnlyView.value && !isStalled.value)
+const testRequest = shallowRef<AbortController>()
+const testResult = shallowRef<{ ok: boolean; message: string }>()
+const canTest = computed(() => props.allowTest && !props.disabled && canRefresh.value && isExecutableAgentHost(runtime.value.host))
 const failureKind = computed(() =>
   runtime.value.host === 'pi' && failure.value
     ? classifyPiNotReady({ available: false, message: failure.value })
@@ -49,9 +54,36 @@ watch([() => runtime.value.host, retry], ([host, attempt], _, cleanup) => {
   })
 }, { immediate: true })
 
-function selectHost(host: unknown) {
-  if (isExecutableAgentHost(host) && host !== runtime.value.host) {
-    runtime.value = { host, model: null }
+function selectHost(host: ExecutableAgentHost) {
+  runtime.value = { host, model: null }
+}
+
+function clearTest() {
+  testRequest.value?.abort()
+  testRequest.value = undefined
+  testResult.value = undefined
+}
+
+watch([
+  canTest, () => runtime.value.host, () => runtime.value.model?.provider, () => runtime.value.model?.id,
+], clearTest, { flush: 'sync' })
+onScopeDispose(clearTest)
+
+async function testConnection() {
+  if (!canTest.value || testRequest.value) return
+  clearTest()
+  const controller = new AbortController()
+  const selected = runtime.value
+  testRequest.value = controller
+  try {
+    const { model } = await testAssistantDraftRuntime(selected, controller.signal)
+    if (!controller.signal.aborted) {
+      testResult.value = { ok: true, message: `连接成功 · ${agentHostLabels[selected.host]} · ${model.provider}/${model.id}` }
+    }
+  } catch (cause) {
+    if (!controller.signal.aborted) testResult.value = { ok: false, message: errorMessage(cause) }
+  } finally {
+    if (testRequest.value === controller) testRequest.value = undefined
   }
 }
 </script>
@@ -60,12 +92,8 @@ function selectHost(host: unknown) {
   <div class="grid gap-3">
     <div class="grid gap-1">
       <Label :for="id + '-host'">{{ hostLabel }}</Label>
-      <Select :model-value="runtime.host" :disabled="disabled" @update:model-value="selectHost">
-        <SelectTrigger :id="id + '-host'" :aria-label="hostLabel" class="w-full"><SelectValue placeholder="选择 CLI" /></SelectTrigger>
-        <SelectContent class="w-(--reka-select-trigger-width)">
-          <SelectItem v-for="host in botHosts" :key="host" :value="host">{{ agentHostLabels[host] }}</SelectItem>
-        </SelectContent>
-      </Select>
+      <BotAgentSelect :id="id + '-host'" :label="hostLabel" :model-value="runtime.host"
+        :disabled="disabled" @update:model-value="selectHost" />
     </div>
     <div class="grid gap-1">
       <Label :for="id + '-model'">{{ modelLabel }}</Label>
@@ -99,6 +127,19 @@ function selectHost(host: unknown) {
           </Button>
         </div>
       </div>
+    </div>
+    <div v-if="allowTest && !dshReadOnlyView" class="grid min-w-0 gap-1">
+      <div class="flex flex-wrap items-center gap-2">
+        <Button type="button" variant="outline" size="sm" :disabled="!canTest" @click="testRequest ? clearTest() : testConnection()">
+          <Spinner v-if="testRequest" aria-hidden="true" />{{ testRequest ? '停止测试' : '测试连接' }}
+        </Button>
+        <p v-if="testRequest" class="muted">正在测试所选模型…</p>
+      </div>
+      <p role="status" class="flex items-start gap-1.5 empty:sr-only"
+        :class="testResult?.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-destructive'">
+        <CircleCheck v-if="testResult?.ok" :size="14" class="mt-0.5 shrink-0" aria-hidden="true" />
+        <span v-if="testResult" class="min-w-0 wrap-anywhere">{{ testResult.message }}</span>
+      </p>
     </div>
     <PiInstallWizardDialog v-model:open="wizardOpen" @completed="retry++" />
   </div>

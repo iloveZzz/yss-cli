@@ -1,4 +1,5 @@
 import type { Express, Request } from 'express'
+import { previewBotAssistant } from '../../../contexts/bot-cognition/index.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 import type { ServerContext } from '../context.js'
 
@@ -21,6 +22,14 @@ function extractSetupActor(request: Request, ctx: ServerContext) {
 }
 
 export function registerBotConversationalSetupRoutes(app: Express, ctx: ServerContext): void {
+  app.post('/api/bots/assistant-draft/preview', ctx.localRead(async (request, signal) => {
+    const actor = extractSetupActor(request, ctx)
+    if (actor.delegatedBy || actor.dshReadOnly) {
+      throw new WorkbenchError('FORBIDDEN', '此会话无法调用助手草稿的模型。', 403)
+    }
+    return previewBotAssistant(ctx.agentRuntimes, ctx.dataDir, request.body, signal)
+  }))
+
   // === FR-04.1: System-level "用对话搭建" Setup Guide Session (403 for DSH read-only & delegatedBy) ===
   app.get('/api/bots/setup-guide', ctx.localRead(async (request) => {
     const actor = extractSetupActor(request, ctx)

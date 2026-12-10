@@ -2132,7 +2132,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               </p>
             </template>
           </div>
-          <AssistantFields v-model="assistantForm" :occupied="occupiedAvatars"
+          <AssistantFields v-model="assistantForm" draft-tools :occupied="occupiedAvatars"
             :pending="creationBusy || !!creationReceipt" />
         </template>
         <ChannelFields v-else-if="form === 'channel'" v-model="channelForm" :assistants="catalog?.catalog.assistants ?? []" :loading="!catalog" creating

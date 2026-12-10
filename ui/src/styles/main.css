@@ -905,6 +905,14 @@ html { scroll-padding-block-start: 16px; }
   scrollbar-gutter: stable;
 }
 
+/* Show the themed scrollbar despite Reka's default scrollbar reset. */
+[data-slot='select-viewport'][data-reka-select-viewport] {
+  scrollbar-width: thin;
+}
+[data-slot='select-viewport'][data-reka-select-viewport]::-webkit-scrollbar {
+  display: initial;
+}
+
 /* Mask-based edge fade for borderless scroll containers (tabs, outlines, popovers, rails). */
 .scroll-fade-x {
   --_fade-l: 0px;

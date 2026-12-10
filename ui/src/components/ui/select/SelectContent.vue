@@ -9,7 +9,6 @@ import {
   useForwardPropsEmits,
 } from "reka-ui"
 import { cn } from "@/lib/utils"
-import { SelectScrollDownButton, SelectScrollUpButton } from "."
 
 defineOptions({
   inheritAttrs: false,
@@ -44,7 +43,6 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
       "
     >
       <slot name="header" />
-      <SelectScrollUpButton />
       <SelectViewport
         v-scroll-edges
         data-slot="select-viewport"
@@ -52,7 +50,6 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
       >
         <slot />
       </SelectViewport>
-      <SelectScrollDownButton />
       <slot name="footer" />
     </SelectContent>
   </SelectPortal>
