@@ -383,6 +383,7 @@ export function resolveTurnExtensionPlan(input: {
   readonly extensionPolicy: AgentExtensionPolicy
   readonly extensionSkipReason?: string | null
   readonly hasProjectCheckout?: boolean
+  readonly cuaBrowserActive?: boolean
 }): TurnExtensionPlan {
   const inspection = inspectSharedPiExtensions(input.configDir, input.dataDir)
   const all: DiscoveredSharedExtension[] = [
@@ -452,6 +453,21 @@ export function resolveTurnExtensionPlan(input: {
         compatibility: item.compatibility,
         reasonCode: 'mcp_conflict',
         reason: '与已启用的 pi-mcp-adapter 冲突，本次跳过内置 MCP',
+      })
+      continue
+    }
+
+    // When G2/G3 governed Cua browser tools are active for this turn, suppress `betterwright`
+    // so the model sees a single authoritative browser channel without cross-tool fallback loops.
+    if (input.cuaBrowserActive && item.id === 'betterwright') {
+      skipped.push({
+        id: item.id,
+        label: item.label,
+        kind: item.kind,
+        safetyClass: item.safetyClass,
+        compatibility: item.compatibility,
+        reasonCode: 'cua_browser_active',
+        reason: '本轮已由受控 Cua 浏览器（cua_browser_*）接管，自动屏蔽 betterwright 避免多浏览器通道冲突',
       })
       continue
     }

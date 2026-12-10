@@ -263,7 +263,15 @@ export class CuaEmbeddedHost {
       CUA_DRIVER_EMBEDDED: '1',
       CUA_DRIVER_SOCKET: sockPath,
     }
-    const args = ['serve', '--embedded', '--socket', sockPath, '--no-automation-prompts']
+    const args = [
+      'serve',
+      '--embedded',
+      '--socket',
+      sockPath,
+      '--no-automation-prompts',
+      '--grant',
+      'existing-profile',
+    ]
     if (this.expectedBundleId) {
       args.push('--host-bundle-id', this.expectedBundleId)
     }

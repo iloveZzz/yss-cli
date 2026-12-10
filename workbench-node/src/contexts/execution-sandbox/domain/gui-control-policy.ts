@@ -111,11 +111,10 @@ const SENSITIVE_PROCESS_NAMES = new Set([
 const SENSITIVE_TITLE_RE =
   /(?:keychain|钥匙串|1password|bitwarden|keepass|lastpass|privacy\s*&\s*security|隐私与安全性|ssh\s*key)/i
 
+// Note: Google Chrome (com.google.chrome*) is intentionally excluded from this built-in denylist
+// per user policy so assistants may explicitly allowlist Chrome in allowedNativeApps when needed.
+// Chrome remains blocked by default unless explicitly allowlisted on both assistant and conversation.
 const PERSONAL_BROWSER_BUNDLE_IDS = new Set([
-  'com.google.chrome',
-  'com.google.chrome.canary',
-  'com.google.chrome.beta',
-  'com.google.chrome.dev',
   'com.apple.safari',
   'com.apple.safaritechnologypreview',
   'org.mozilla.firefox',
@@ -133,8 +132,6 @@ const PERSONAL_BROWSER_BUNDLE_IDS = new Set([
 ])
 
 const PERSONAL_BROWSER_PROCESS_NAMES = new Set([
-  'google chrome',
-  'chrome',
   'safari',
   'firefox',
   'arc',
@@ -870,6 +867,7 @@ const G2_BROWSER_TOOLS = new Set([
   'cua_browser_navigate',
   'cua_browser_click',
   'cua_browser_type',
+  'cua_browser_select',
   'cua_browser_pointer',
   'cua_browser_dialog',
   'cua_browser_set_input_files',
@@ -934,18 +932,6 @@ function checkTargetDesktopOrUnrestricted(args: Record<string, unknown>): GuiPol
       decision: 'hard_deny',
       redlineCode: 'DESKTOP_OR_UNRESTRICTED_BLOCKED',
       reason: '硬红线拦截：严禁使用 unrestricted 无审批模式。',
-    }
-  }
-  const strategy = (args.strategy && typeof args.strategy === 'object' ? args.strategy : null) as Record<string, unknown> | null
-  if (
-    args.profile === 'existing_profile' ||
-    args.profile_mode === 'existing_profile' ||
-    strategy?.kind === 'existing_profile'
-  ) {
-    return {
-      decision: 'hard_deny',
-      redlineCode: 'PERSONAL_BROWSER_BLOCKED',
-      reason: '硬红线拦截：本期禁止接入用户已登录个人浏览器（existing_profile）。',
     }
   }
   return null
@@ -1141,7 +1127,7 @@ export function evaluateGuiToolPolicy(
       }
       const launchTarget: AppIdentityInput = {
         appId: String(rawArgs.bundle_id ?? rawArgs.app_id ?? rawArgs.app ?? ctx.targetApp?.appId ?? ''),
-        name: String(rawArgs.app_name ?? ctx.targetApp?.name ?? ''),
+        name: String(rawArgs.name ?? rawArgs.app_name ?? ctx.targetApp?.name ?? ''),
       }
       const appRedline = checkAppRedline(launchTarget, ctx)
       if (appRedline) return appRedline
@@ -1497,7 +1483,7 @@ export function buildBuiltinGuiGuidance(policy: EffectiveGuiControlPolicy): stri
   lines.push('- 操作规范：')
   lines.push('  1. 观测原生窗口优先使用定向 `query`、紧凑语义树与 `since: "latest"` 增量读取，复用新鲜元素令牌。')
   if (policy.level === 'G2' || policy.level === 'G3') {
-    lines.push('  2. 隔离浏览器仅通过类型化 `cua_browser_*` 工具操作，提交后使用新鲜 `cua_get_browser_state(snapshot_format: "semantic_v2")` 核验结果；禁止对隔离浏览器使用原生点击/热键或网页 `verify_state`。')
+    lines.push('  2. 本轮由受控 `cua_browser_*` 独占浏览器通道（已自动屏蔽 betterwright）；先调用 `cua_browser_prepare`（优先附着本机运行中的 Chrome 并在无白名单/空白标签时新开标签页，失败自动回退隔离浏览器），再直接调用 `cua_browser_navigate` / `cua_get_browser_state` / `cua_browser_click` / `cua_browser_type` / `cua_browser_select` / `cua_browser_dialog` 操作并核验。')
     lines.push('  3. 隔离下载统一经 `cua_browser_download` 落盘至本轮私有目录；上传跨工作区/非回环文件会触发原轮确认卡。')
   }
   if (policy.level === 'G3') {
@@ -1522,11 +1508,11 @@ export function getGovernedGuiGuide(
       return '当前档位为 G1，仅支持白名单原生应用只读观测，未开启隔离浏览器操作。'
     }
     return [
-      '【YSS 受控隔离浏览器专题】',
-      '1. 先调用 cua_browser_prepare 获取本轮隔离浏览器上下文，再调用 cua_browser_navigate 打开白名单 Origin 或工作台提供的受控预览 URL。',
-      '2. 使用 cua_get_browser_state(snapshot_format: "semantic_v2") 读取页面结构与元素标识，全部交互通过 cua_browser_click / cua_browser_type / cua_browser_pointer / cua_browser_dialog 完成。',
-      '3. 禁止使用原生点击/快捷键操作地址栏，禁止导航原生 file:// 或越出 Origin 白名单。',
-      '4. 文件下载使用 cua_browser_download（自动落盘至本轮私有媒体目录并受体积限额保护）；本地文件上传使用 cua_browser_set_input_files。',
+      '【YSS 受控浏览器专题（Chrome 优先 + 隔离回退）】',
+      '1. 先调用 cua_browser_prepare（可选传 url 以便在运行中的 Chrome 无白名单/空白标签时直接新开该白名单标签页）。工作台会自动优先附着本机运行中的 Google Chrome 并绑定白名单标签；若 Chrome 未运行或附着受限，自动平滑回退隔离 Chromium，并返回并缓存 target_id 与 tab_id。',
+      '2. 直接调用 cua_browser_navigate({ url }) 打开白名单 Origin 或受控预览 URL，调用 cua_get_browser_state({ query? }) 读取 semantic_v2 语义树（自动注入 target_id/tab_id 并回传完整 refs 与 content_refs）。',
+      '3. 全部页面交互通过 cua_browser_click / cua_browser_type / cua_browser_select / cua_browser_pointer / cua_browser_dialog 完成；原生 alert/confirm/prompt 弹窗先调用 cua_browser_dialog({ action: "inspect" }) 获取 dialog_id 与正文，再执行 accept 或 dismiss。',
+      '4. 严守 Origin 白名单（白名单外标签页与跨域 iframe 不可读取），禁止导航原生 file://；文件下载使用 cua_browser_download，本地文件上传使用 cua_browser_set_input_files。',
     ].join('\n')
   }
   if (normalized.includes('batch') || normalized.includes('steps') || normalized.includes('native')) {

@@ -289,101 +289,143 @@ function buildGuiToolDefinitions(
     defs.push(
       {
         name: 'cua_browser_prepare',
-        description: '准备本轮受控隔离浏览器会话（不触碰用户个人浏览器），如有绑定工程静态原型则返回受控预览地址。',
+        description: '准备并自动绑定本轮受控浏览器会话：优先附着本机运行中的 Google Chrome 并选中白名单/空白标签（若全是用户非白名单标签则自动新开标签页，绝不覆盖用户原标签；Chrome 未运行或附着失败时平滑回退隔离 Chromium）。返回并缓存 pid、window_id、target_id、tab_id 与白名单内 tabs。',
         inputSchema: {
           type: 'object',
           properties: {
+            url: { type: 'string', description: '可选：计划访问的白名单 URL（当运行中的 Chrome 无白名单/空白标签时可直接新开该页）' },
             prototype_file: { type: 'string', description: '可选：绑定工程有效工作区内的静态原型绝对路径' },
           },
         },
       },
       {
         name: 'cua_get_browser_state',
-        description: '读取隔离浏览器当前白名单页面的 semantic_v2 语义树（网页后置核验标准方式）。',
+        description: '读取隔离浏览器当前白名单页面的 semantic_v2 语义树（含 action_refs 与 content_refs）；默认自动使用本轮已绑定的 target_id 与 tab_id，也支持显式传 target_id/tab_id 切标签或传 pid+window_id 重新绑定。',
         inputSchema: {
           type: 'object',
           properties: {
-            snapshot_format: { type: 'string', enum: ['semantic_v2'] },
-            query: { type: 'string' },
-            since: { type: 'string' },
+            target_id: { type: 'string', description: '可选：默认自动沿用本轮已绑定的 target_id' },
+            tab_id: { type: 'string', description: '可选：默认自动沿用当前活跃 tab_id' },
+            pid: { type: 'integer', description: '可选：仅在显式绑定窗口模式（bind mode）时与 window_id 一同传入' },
+            window_id: { type: 'integer', description: '可选：仅在显式绑定窗口模式（bind mode）时与 pid 一同传入' },
+            snapshot_format: { type: 'string', enum: ['semantic_v2', 'dom_refs_v1'] },
+            query: { type: 'string', description: '可选：按角色/可访问名称/可见文本定向筛选语义节点' },
+            scope_ref: { type: 'string', description: '可选：限定读取指定语义节点子树' },
+            continuation: { type: 'string', description: '可选：翻页续读令牌' },
             attach_screenshot: { type: 'boolean' },
           },
         },
       },
       {
         name: 'cua_browser_navigate',
-        description: '在隔离浏览器中导航至白名单 Origin 或工作台受控预览 URL（禁原生 file:// 与白名单外域）。',
+        description: '在隔离浏览器中导航至白名单 Origin 或工作台受控预览 URL（默认自动注入当前已绑定的 target_id 与 tab_id；禁原生 file:// 与白名单外域）。',
         inputSchema: {
           type: 'object',
           properties: {
             url: { type: 'string' },
+            target_id: { type: 'string', description: '可选：默认自动沿用本轮已绑定的 target_id' },
+            tab_id: { type: 'string', description: '可选：默认自动沿用当前活跃 tab_id' },
           },
           required: ['url'],
         },
       },
       {
         name: 'cua_browser_click',
-        description: '在隔离浏览器当前白名单页面点击语义元素。',
+        description: '在隔离浏览器当前白名单页面点击语义元素 ref（或视口坐标 x/y）；默认自动注入当前 target_id 与 tab_id。',
         inputSchema: {
           type: 'object',
           properties: {
-            ref: { type: 'string' },
-            selector: { type: 'string' },
+            ref: { type: 'string', description: '来自 cua_get_browser_state 的页面元素 ref（如 p2:1）' },
+            x: { type: 'number', description: '可选：视口 CSS 像素 X 坐标（ref 的替代项）' },
+            y: { type: 'number', description: '可选：视口 CSS 像素 Y 坐标（ref 的替代项）' },
+            target_id: { type: 'string' },
+            tab_id: { type: 'string' },
           },
         },
       },
       {
         name: 'cua_browser_type',
-        description: '在隔离浏览器当前白名单页面向非密码输入框输入文本。',
+        description: '在隔离浏览器当前白名单页面向非密码输入框 ref 输入文本；默认自动注入当前 target_id 与 tab_id。',
         inputSchema: {
           type: 'object',
           properties: {
-            ref: { type: 'string' },
-            selector: { type: 'string' },
-            text: { type: 'string' },
-            clear: { type: 'boolean' },
+            ref: { type: 'string', description: '来自 cua_get_browser_state 的输入框 ref' },
+            text: { type: 'string', description: '输入文本，单行输入框末尾加 \\n 可按回车' },
+            replace: { type: 'boolean', description: 'true 时先全选清空再输入替换' },
+            clear: { type: 'boolean', description: 'replace 的兼容别名' },
+            mode: { type: 'string', enum: ['insert_text', 'keystrokes'] },
+            target_id: { type: 'string' },
+            tab_id: { type: 'string' },
           },
-          required: ['text'],
+          required: ['ref', 'text'],
+        },
+      },
+      {
+        name: 'cua_browser_select',
+        description: '在受控浏览器当前白名单页面无弹窗选择原生 HTML <select> 下拉框选项（按 value 或可见 label）；默认自动注入当前 target_id 与 tab_id。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            ref: { type: 'string', description: '来自 cua_get_browser_state 的 <select> 元素 ref' },
+            value: { type: 'string', description: '精确匹配选项的 value 属性' },
+            label: { type: 'string', description: '精确匹配选项的可见文本 label' },
+            target_id: { type: 'string' },
+            tab_id: { type: 'string' },
+          },
+          required: ['ref'],
         },
       },
       {
         name: 'cua_browser_pointer',
-        description: '在隔离浏览器中执行受控指针悬停、滚动或拖放。',
+        description: '在隔离浏览器中执行受控指针悬停、右键、双击、滚动或拖放；默认自动注入当前 target_id 与 tab_id。',
         inputSchema: {
           type: 'object',
           properties: {
-            action: { type: 'string' },
+            action: { type: 'string', enum: ['hover', 'right_click', 'double_click', 'scroll', 'drag'] },
             ref: { type: 'string' },
             x: { type: 'number' },
             y: { type: 'number' },
+            delta_x: { type: 'number' },
+            delta_y: { type: 'number' },
+            destination_ref: { type: 'string' },
+            to_x: { type: 'number' },
+            to_y: { type: 'number' },
+            input_route: { type: 'string', enum: ['trusted', 'dom_event'] },
+            delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
+            target_id: { type: 'string' },
+            tab_id: { type: 'string' },
           },
           required: ['action'],
         },
       },
       {
         name: 'cua_browser_dialog',
-        description: '处理隔离浏览器 alert/confirm/prompt 对话框。',
+        description: '检查或处理隔离浏览器原生 alert/confirm/prompt/beforeunload 对话框；先用 action:"inspect" 获取 dialog_id 与提示正文，再用该 dialog_id 执行 accept 或 dismiss。',
         inputSchema: {
           type: 'object',
           properties: {
-            action: { type: 'string', enum: ['accept', 'dismiss'] },
+            action: { type: 'string', enum: ['inspect', 'accept', 'dismiss'] },
+            dialog_id: { type: 'string', description: 'accept/dismiss 时传入 action:"inspect" 返回的 dialog_id' },
             prompt_text: { type: 'string' },
             delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
+            target_id: { type: 'string' },
+            tab_id: { type: 'string' },
           },
           required: ['action'],
         },
       },
       {
         name: 'cua_browser_set_input_files',
-        description: '向隔离浏览器文件上传控件提供 1–32 个本地常规文件（禁符号链接/目录/敏感凭据；跨工作区或非回环站点触发原轮审批卡）。',
+        description: '向隔离浏览器文件上传控件 ref 提供 1–32 个本地常规文件（禁符号链接/目录/敏感凭据；跨工作区或非回环站点触发原轮审批卡）。',
         inputSchema: {
           type: 'object',
           properties: {
             ref: { type: 'string' },
-            selector: { type: 'string' },
             files: { type: 'array', items: { type: 'string' } },
+            target_id: { type: 'string' },
+            tab_id: { type: 'string' },
           },
-          required: ['files'],
+          required: ['ref', 'files'],
         },
       },
       {
@@ -393,9 +435,11 @@ function buildGuiToolDefinitions(
           type: 'object',
           properties: {
             ref: { type: 'string' },
-            selector: { type: 'string' },
-            url: { type: 'string' },
+            timeout_ms: { type: 'integer' },
+            target_id: { type: 'string' },
+            tab_id: { type: 'string' },
           },
+          required: ['ref'],
         },
       },
     )
@@ -409,23 +453,25 @@ function buildGuiToolDefinitions(
         inputSchema: {
           type: 'object',
           properties: {
-            bundle_id: { type: 'string' },
-            app_name: { type: 'string' },
+            bundle_id: { type: 'string', description: '推荐优先传应用 Bundle ID（如 com.apple.calculator）' },
+            name: { type: 'string', description: '应用名称（仅当未传 bundle_id 时使用）' },
             urls: { type: 'array', items: { type: 'string' } },
           },
         },
       },
       {
         name: 'cua_click',
-        description: '后台点击白名单原生应用窗口内元素（默认 delivery_mode:"background"；仅在返回 background_unavailable 后可针对精确窗口单步申请 foreground）。',
+        description: '后台点击白名单原生应用窗口内元素（默认 delivery_mode:"background"；优先传 element_token，仅在返回 background_unavailable 后可针对精确窗口单步申请 foreground）。',
         inputSchema: {
           type: 'object',
           properties: {
-            window_id: { type: 'string' },
-            app_id: { type: 'string' },
-            ref: { type: 'string' },
+            pid: { type: 'integer' },
+            window_id: { type: 'integer' },
+            element_token: { type: 'string', description: '来自 cua_get_window_state 的元素令牌（如 s0000002a:11）' },
             x: { type: 'number' },
             y: { type: 'number' },
+            button: { type: 'string', enum: ['left', 'right', 'middle'] },
+            count: { type: 'integer' },
             delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
           },
         },
@@ -436,9 +482,9 @@ function buildGuiToolDefinitions(
         inputSchema: {
           type: 'object',
           properties: {
-            window_id: { type: 'string' },
-            app_id: { type: 'string' },
-            ref: { type: 'string' },
+            pid: { type: 'integer' },
+            window_id: { type: 'integer' },
+            element_token: { type: 'string' },
             text: { type: 'string' },
             delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
           },
@@ -451,12 +497,12 @@ function buildGuiToolDefinitions(
         inputSchema: {
           type: 'object',
           properties: {
-            window_id: { type: 'string' },
-            app_id: { type: 'string' },
-            ref: { type: 'string' },
+            pid: { type: 'integer' },
+            window_id: { type: 'integer' },
+            element_token: { type: 'string' },
             value: { type: 'string' },
           },
-          required: ['ref', 'value'],
+          required: ['element_token', 'value'],
         },
       },
       {
@@ -465,8 +511,9 @@ function buildGuiToolDefinitions(
         inputSchema: {
           type: 'object',
           properties: {
-            window_id: { type: 'string' },
-            app_id: { type: 'string' },
+            pid: { type: 'integer' },
+            window_id: { type: 'integer' },
+            element_token: { type: 'string' },
             key: { type: 'string' },
             modifiers: { type: 'array', items: { type: 'string' } },
             delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
@@ -480,8 +527,9 @@ function buildGuiToolDefinitions(
         inputSchema: {
           type: 'object',
           properties: {
-            window_id: { type: 'string' },
-            app_id: { type: 'string' },
+            pid: { type: 'integer' },
+            window_id: { type: 'integer' },
+            element_token: { type: 'string' },
             keys: { type: 'array', items: { type: 'string' } },
             delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
           },
@@ -494,23 +542,29 @@ function buildGuiToolDefinitions(
         inputSchema: {
           type: 'object',
           properties: {
-            window_id: { type: 'string' },
-            app_id: { type: 'string' },
-            dx: { type: 'number' },
-            dy: { type: 'number' },
+            pid: { type: 'integer' },
+            window_id: { type: 'integer' },
+            element_token: { type: 'string' },
+            direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
+            amount: { type: 'number' },
+            x: { type: 'number' },
+            y: { type: 'number' },
+            delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
           },
         },
       },
       {
         name: 'cua_drag',
-        description: '在白名单原生窗口内执行受控拖拽。',
+        description: '在白名单原生窗口内执行受控拖拽（窗口局部像素坐标）。',
         inputSchema: {
           type: 'object',
           properties: {
-            window_id: { type: 'string' },
-            app_id: { type: 'string' },
-            from_ref: { type: 'string' },
-            to_ref: { type: 'string' },
+            pid: { type: 'integer' },
+            window_id: { type: 'integer' },
+            from_x: { type: 'number' },
+            from_y: { type: 'number' },
+            to_x: { type: 'number' },
+            to_y: { type: 'number' },
             delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
           },
         },
@@ -521,11 +575,12 @@ function buildGuiToolDefinitions(
         inputSchema: {
           type: 'object',
           properties: {
-            window_id: { type: 'string' },
-            app_id: { type: 'string' },
-            menu_path: { type: 'array', items: { type: 'string' } },
+            pid: { type: 'integer' },
+            window_id: { type: 'integer' },
+            path: { type: 'array', items: { type: 'string' }, description: '菜单路径数组（如 ["File", "New"]）' },
+            delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
           },
-          required: ['menu_path'],
+          required: ['path'],
         },
       },
       {
@@ -534,8 +589,8 @@ function buildGuiToolDefinitions(
         inputSchema: {
           type: 'object',
           properties: {
-            window_id: { type: 'string' },
-            app_id: { type: 'string' },
+            pid: { type: 'integer' },
+            window_id: { type: 'integer' },
             x: { type: 'number' },
             y: { type: 'number' },
             width: { type: 'number' },
@@ -1195,10 +1250,157 @@ export class GuiControlService {
     const knownWindows = new Map<string, AppIdentityInput & { isIsolatedBrowser?: boolean }>()
     const backgroundUnavailableWindows = new Set<string>()
     let browserOpened = false
+    let attachedExistingChrome = false
+    let activeBrowserPid: number | undefined
+    let activeBrowserWindowId: number | string | undefined
+    let activeBrowserTargetId: string | undefined
+    let activeBrowserTabId: string | undefined
+    let activeBrowserTabs: Array<Record<string, unknown>> = []
     let currentBrowserUrl: string | undefined
     let revoked = false
     let sessionExpired = false
     let stepCounter = 0
+
+    const isSafeTabUrlForPolicy = (rawUrl: unknown): boolean => {
+      if (typeof rawUrl !== 'string') return false
+      const u = rawUrl.trim()
+      if (!u || u === 'about:blank' || /^chrome:\/\/newtab\/?$/i.test(u)) return true
+      const check = checkUrlAgainstOriginPolicy(u, effectivePolicy.allowedOrigins, {
+        selfWorkbenchPort: this.selfWorkbenchPort,
+        ephemeralPreviewOrigin: effectivePolicy.ephemeralPreviewOrigin,
+      })
+      return check.decision === 'allow'
+    }
+
+    const filterSafeBrowserTabs = (
+      rawTabs: Array<Record<string, unknown>>,
+      restrictToAllowed: boolean,
+    ): Array<Record<string, unknown>> => {
+      if (!restrictToAllowed) return rawTabs
+      return rawTabs.filter(tab => isSafeTabUrlForPolicy(tab.url))
+    }
+
+    const pickPreferredTab = (
+      tabs: Array<Record<string, unknown>>,
+      preferredUrl?: string,
+    ): Record<string, unknown> | undefined => {
+      if (tabs.length === 0) return undefined
+      if (preferredUrl) {
+        const cleanPref = preferredUrl.trim().replace(/\/+$/, '')
+        const exact = tabs.find(t => typeof t.url === 'string' && t.url.trim().replace(/\/+$/, '') === cleanPref)
+        if (exact) return exact
+        try {
+          const prefOrigin = new URL(preferredUrl).origin
+          const sameOrigin = tabs.find(t => {
+            if (typeof t.url !== 'string') return false
+            try {
+              return new URL(t.url).origin === prefOrigin
+            } catch {
+              return false
+            }
+          })
+          if (sameOrigin) return sameOrigin
+        } catch {
+          // ignore
+        }
+      }
+      const whitelistedHttp = tabs.find(t => typeof t.url === 'string' && /^https?:\/\//i.test(t.url))
+      if (whitelistedHttp) return whitelistedHttp
+      return tabs.find(t => t.active === true) ?? tabs[0]
+    }
+
+    const updateBrowserHandlesFromStructured = (
+      structured: Record<string, unknown> | undefined,
+      preferredUrl?: string,
+    ) => {
+      if (!structured) return
+      if (typeof structured.target_id === 'string' && structured.target_id.trim()) {
+        activeBrowserTargetId = structured.target_id.trim()
+      }
+      if (Array.isArray(structured.tabs)) {
+        const rawTabs = structured.tabs.filter(
+          (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'),
+        )
+        const safeTabs = filterSafeBrowserTabs(rawTabs, attachedExistingChrome)
+        if (attachedExistingChrome) {
+          // Never leak non-whitelisted user tab titles/URLs from existing Chrome into model context
+          structured.tabs = safeTabs
+        }
+        if (safeTabs.length > 0) {
+          activeBrowserTabs = safeTabs
+          const chosen = pickPreferredTab(safeTabs, preferredUrl)
+          const nextTabId =
+            typeof chosen?.tab_id === 'string'
+              ? chosen.tab_id.trim()
+              : typeof chosen?.id === 'string'
+                ? chosen.id.trim()
+                : undefined
+          if (nextTabId) activeBrowserTabId = nextTabId
+          if (typeof chosen?.url === 'string' && /^https?:\/\//i.test(chosen.url)) {
+            currentBrowserUrl = chosen.url
+          }
+        }
+      }
+      if (!attachedExistingChrome) {
+        if (typeof structured.active_tab_id === 'string' && structured.active_tab_id.trim()) {
+          activeBrowserTabId = structured.active_tab_id.trim()
+        } else if (typeof structured.tab_id === 'string' && structured.tab_id.trim()) {
+          activeBrowserTabId = structured.tab_id.trim()
+        }
+      }
+    }
+
+    const bindPreparedBrowser = async (): Promise<boolean> => {
+      if (activeBrowserTargetId && activeBrowserTabId) return true
+      if (activeBrowserPid === undefined) return false
+
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        if (activeBrowserWindowId === undefined) {
+          const bwWins = await this.client.callTool(
+            activeMode,
+            'list_windows',
+            { pid: activeBrowserPid, session: sessionTag },
+            { expectedGeneration: boundGeneration, timeoutMs: 8000 },
+          )
+          const firstWin = Array.isArray(bwWins.structured?.windows)
+            ? (bwWins.structured.windows[0] as Record<string, unknown> | undefined)
+            : undefined
+          if (firstWin && (typeof firstWin.window_id === 'number' || typeof firstWin.window_id === 'string')) {
+            activeBrowserWindowId = firstWin.window_id
+            knownWindows.set(String(activeBrowserWindowId), {
+              appId: 'cua.isolated.browser',
+              name: 'Isolated Browser',
+              pid: activeBrowserPid,
+              isIsolatedBrowser: true,
+            })
+          }
+        }
+        if (activeBrowserWindowId !== undefined) {
+          const numericWindowId =
+            typeof activeBrowserWindowId === 'number'
+              ? activeBrowserWindowId
+              : Number.parseInt(String(activeBrowserWindowId), 10)
+          const bindRes = await this.client.callTool(
+            activeMode,
+            'get_browser_state',
+            {
+              pid: activeBrowserPid,
+              window_id: Number.isFinite(numericWindowId) ? numericWindowId : activeBrowserWindowId,
+              session: sessionTag,
+            },
+            { expectedGeneration: boundGeneration, timeoutMs: 10_000 },
+          )
+          if (bindRes.ok && bindRes.structured) {
+            updateBrowserHandlesFromStructured(bindRes.structured)
+            if (activeBrowserTargetId && activeBrowserTabId) return true
+          }
+        }
+        if (attempt < 3) {
+          await new Promise(resolve => setTimeout(resolve, 250))
+        }
+      }
+      return Boolean(activeBrowserTargetId && activeBrowserTabId)
+    }
 
     // 5-minute idle TTL keepalive timer (FR-07.1): ping every 90s via real `get_session` (valid additionalProperties:false schema)
     const keepaliveTimer = setInterval(() => {
@@ -1412,6 +1614,33 @@ export class GuiControlService {
         }
       }
 
+      // Forward redacted MCP `structuredContent` to the LLM so it receives full structured payloads
+      // (tabs[].tab_id, target_id, semantic_v2 action_refs / content_refs, dialog_id, etc.) instead of
+      // only the 1-line human summary in `content[0].text`.
+      if (driverResult.structured && Object.keys(driverResult.structured).length > 0) {
+        const redactedStruct = redactGuiUnknown(driverResult.structured)
+        let serialized = ''
+        try {
+          serialized = JSON.stringify(redactedStruct, null, 2)
+        } catch {
+          serialized = ''
+        }
+        if (serialized) {
+          const MAX_STRUCT_CHARS = 48_000
+          const bounded =
+            serialized.length > MAX_STRUCT_CHARS
+              ? `${serialized.slice(0, MAX_STRUCT_CHARS)}\n... (structured payload truncated at ${MAX_STRUCT_CHARS} chars; use query/scope_ref to narrow)`
+              : serialized
+          const existingText = textBlocks.map(b => b.text ?? '').join('\n')
+          if (!existingText.includes(serialized.slice(0, Math.min(120, serialized.length)))) {
+            textBlocks.push({
+              type: 'text',
+              text: bounded,
+            })
+          }
+        }
+      }
+
       const degraded = Boolean(driverResult.structured?.degraded)
       const suspectedNoop = Boolean(driverResult.structured?.suspected_noop)
       const explicitlyRequested = Boolean(args.attach_screenshot)
@@ -1531,68 +1760,195 @@ export class GuiControlService {
           }
           previewUrl = resolvedUrl
         }
+        let requestedUrl: string | undefined
+        if (typeof args.url === 'string' && args.url.trim()) {
+          const check = checkUrlAgainstOriginPolicy(args.url.trim(), effectivePolicy.allowedOrigins, {
+            selfWorkbenchPort: this.selfWorkbenchPort,
+            ephemeralPreviewOrigin: effectivePolicy.ephemeralPreviewOrigin,
+          })
+          if (check.decision !== 'allow') {
+            emitPolicyDenied(toolName, check.redlineCode, check.reason, args)
+            return {
+              ok: false,
+              isError: true,
+              content: [{ type: 'text', text: `策略拒访 [${check.redlineCode}]：${check.reason}` }],
+              rawText: check.reason,
+              errorCode: check.redlineCode,
+            }
+          }
+          requestedUrl = args.url.trim()
+        }
         browserOpened = true
-        // Invoke real `cua-driver` `browser_prepare` with isolated profile (never existing_profile!)
-        const prepProfile =
-          effectivePolicy.browserProfileMode === 'isolated_named' && acquiredProfileKey
-            ? { mode: 'isolated_named', name: acquiredProfileKey.slice(0, 64) }
-            : { mode: 'isolated_new' }
-        const driverPrep = await this.client.callTool(
+        attachedExistingChrome = false
+        activeBrowserPid = undefined
+        activeBrowserWindowId = undefined
+        activeBrowserTargetId = undefined
+        activeBrowserTabId = undefined
+        activeBrowserTabs = []
+
+        let connectionMode: 'existing_chrome' | 'isolated_fallback' | 'isolated_new' | 'isolated_named' =
+          effectivePolicy.browserProfileMode === 'isolated_named' ? 'isolated_named' : 'isolated_new'
+        let chromeFallbackReason: string | undefined
+        let driverPrep: CuaToolCallResult | undefined
+
+        // Q2/Q3/Q4: Prioritize attaching to user's running Google Chrome (`existing_profile`) when available.
+        // Never overwrite user's non-whitelisted tabs: select a whitelisted/blank tab, or open a new tab safely.
+        // Fall back smoothly to isolated Chromium if Chrome isn't running or attach fails.
+        const chromeWinSearch = await this.client.callTool(
           activeMode,
-          'browser_prepare',
-          {
-            allow_launch: true,
-            profile: prepProfile,
-            session: sessionTag,
-          },
-          { expectedGeneration: boundGeneration, timeoutMs: 30_000 },
+          'list_windows',
+          { app: 'Google Chrome', session: sessionTag },
+          { expectedGeneration: boundGeneration, timeoutMs: 5000 },
         )
-        const prepStruct = (driverPrep.structured ?? {}) as Record<string, unknown>
-        const ownerObj = (prepStruct.endpoint_ownership && typeof prepStruct.endpoint_ownership === 'object'
-          ? prepStruct.endpoint_ownership
-          : {}) as Record<string, unknown>
-        const browserPid =
-          typeof prepStruct.pid === 'number'
-            ? prepStruct.pid
-            : typeof ownerObj.owner_pid === 'number'
-              ? ownerObj.owner_pid
-              : undefined
-        let browserWindowId =
-          typeof prepStruct.window_id === 'number' || typeof prepStruct.window_id === 'string'
-            ? prepStruct.window_id
-            : undefined
-        if (driverPrep.ok && browserPid !== undefined && browserWindowId === undefined) {
-          const bwWins = await this.client.callTool(
+        const chromeWindows = Array.isArray(chromeWinSearch.structured?.windows)
+          ? (chromeWinSearch.structured.windows as Array<Record<string, unknown>>)
+          : []
+        const runningChromeWin = chromeWindows.find(
+          w => typeof w.pid === 'number' && (typeof w.window_id === 'number' || typeof w.window_id === 'string'),
+        )
+
+        if (runningChromeWin) {
+          const chromePid = Number(runningChromeWin.pid)
+          const chromeWid = Number(runningChromeWin.window_id)
+          const attachRes = await this.client.callTool(
             activeMode,
-            'list_windows',
-            { pid: browserPid, session: sessionTag },
-            { expectedGeneration: boundGeneration, timeoutMs: 8000 },
+            'browser_prepare',
+            {
+              pid: chromePid,
+              window_id: chromeWid,
+              strategy: { kind: 'existing_profile' },
+              delivery_mode: 'foreground',
+              session: sessionTag,
+            },
+            { expectedGeneration: boundGeneration, timeoutMs: 25_000 },
           )
-          const firstWin = Array.isArray(bwWins.structured?.windows)
-            ? (bwWins.structured.windows[0] as Record<string, unknown> | undefined)
-            : undefined
-          if (firstWin && (typeof firstWin.window_id === 'number' || typeof firstWin.window_id === 'string')) {
-            browserWindowId = firstWin.window_id
+          if (attachRes.ok) {
+            attachedExistingChrome = true
+            activeBrowserPid = chromePid
+            activeBrowserWindowId = chromeWid
+            const bind1 = await this.client.callTool(
+              activeMode,
+              'get_browser_state',
+              { pid: chromePid, window_id: chromeWid, session: sessionTag },
+              { expectedGeneration: boundGeneration, timeoutMs: 10_000 },
+            )
+            if (bind1.ok && bind1.structured) {
+              updateBrowserHandlesFromStructured(bind1.structured, requestedUrl ?? previewUrl)
+            }
+
+            // If user's running Chrome has ONLY non-whitelisted tabs (e.g. Gmail/Feishu),
+            // open a new whitelisted/blank tab without overwriting any existing user tab!
+            if (!activeBrowserTabId) {
+              const newTabUrl = requestedUrl ?? previewUrl ?? 'about:blank'
+              const opened = await this.client.openUrlInMacChromeNewTab(newTabUrl)
+              if (opened.ok) {
+                for (let attempt = 0; attempt < 6; attempt += 1) {
+                  await new Promise(resolve => setTimeout(resolve, 300))
+                  const rebind = await this.client.callTool(
+                    activeMode,
+                    'get_browser_state',
+                    { pid: chromePid, window_id: chromeWid, session: sessionTag },
+                    { expectedGeneration: boundGeneration, timeoutMs: 10_000 },
+                  )
+                  if (rebind.ok && rebind.structured) {
+                    updateBrowserHandlesFromStructured(rebind.structured, newTabUrl)
+                    if (activeBrowserTabId) break
+                  }
+                }
+              }
+            }
+
+            if (activeBrowserTargetId && activeBrowserTabId) {
+              driverPrep = attachRes
+              connectionMode = 'existing_chrome'
+            } else {
+              chromeFallbackReason = '本机 Chrome 中未能绑定或新开白名单/空白标签页，已自动回退隔离浏览器。'
+              attachedExistingChrome = false
+              activeBrowserPid = undefined
+              activeBrowserWindowId = undefined
+              activeBrowserTargetId = undefined
+              activeBrowserTabId = undefined
+              activeBrowserTabs = []
+            }
+          } else {
+            chromeFallbackReason = `附着运行中的 Chrome 未就绪（${attachRes.rawText.slice(0, 140)}），已自动回退隔离浏览器。`
           }
         }
-        if (browserWindowId !== undefined) {
-          knownWindows.set(String(browserWindowId), {
-            appId: 'cua.isolated.browser',
-            name: 'Isolated Browser',
-            pid: browserPid,
-            isIsolatedBrowser: true,
-          })
+
+        if (!driverPrep) {
+          if (chromeFallbackReason) connectionMode = 'isolated_fallback'
+          const prepProfile =
+            effectivePolicy.browserProfileMode === 'isolated_named' && acquiredProfileKey
+              ? { mode: 'isolated_named', name: acquiredProfileKey.slice(0, 64) }
+              : { mode: 'isolated_new' }
+          driverPrep = await this.client.callTool(
+            activeMode,
+            'browser_prepare',
+            {
+              allow_launch: true,
+              profile: prepProfile,
+              session: sessionTag,
+            },
+            { expectedGeneration: boundGeneration, timeoutMs: 30_000 },
+          )
+          const prepStruct = (driverPrep.structured ?? {}) as Record<string, unknown>
+          const ownerObj = (prepStruct.endpoint_ownership && typeof prepStruct.endpoint_ownership === 'object'
+            ? prepStruct.endpoint_ownership
+            : {}) as Record<string, unknown>
+          const browserPid =
+            typeof prepStruct.pid === 'number'
+              ? prepStruct.pid
+              : typeof ownerObj.owner_pid === 'number'
+                ? ownerObj.owner_pid
+                : undefined
+          let browserWindowId =
+            typeof prepStruct.window_id === 'number' || typeof prepStruct.window_id === 'string'
+              ? prepStruct.window_id
+              : undefined
+          if (driverPrep.ok && browserPid !== undefined && browserWindowId === undefined) {
+            const bwWins = await this.client.callTool(
+              activeMode,
+              'list_windows',
+              { pid: browserPid, session: sessionTag },
+              { expectedGeneration: boundGeneration, timeoutMs: 8000 },
+            )
+            const firstWin = Array.isArray(bwWins.structured?.windows)
+              ? (bwWins.structured.windows[0] as Record<string, unknown> | undefined)
+              : undefined
+            if (firstWin && (typeof firstWin.window_id === 'number' || typeof firstWin.window_id === 'string')) {
+              browserWindowId = firstWin.window_id
+            }
+          }
+          if (browserWindowId !== undefined) {
+            knownWindows.set(String(browserWindowId), {
+              appId: 'cua.isolated.browser',
+              name: 'Isolated Browser',
+              pid: browserPid,
+              isIsolatedBrowser: true,
+            })
+          }
+          if (browserPid !== undefined) activeBrowserPid = browserPid
+          if (browserWindowId !== undefined) activeBrowserWindowId = browserWindowId
+          if (driverPrep.ok) {
+            await bindPreparedBrowser()
+          }
         }
+
         const payload = {
           session: sessionTag,
+          connectionMode,
+          ...(chromeFallbackReason ? { chromeFallbackReason } : {}),
           profileMode: effectivePolicy.browserProfileMode,
           profileKey: acquiredProfileKey,
           allowedOrigins: effectivePolicy.allowedOrigins,
           ephemeralPreviewOrigin: ephemeralPreview?.origin,
           previewUrl,
           driverPrepared: driverPrep.ok,
-          ...(browserPid !== undefined ? { pid: browserPid } : {}),
-          ...(browserWindowId !== undefined ? { window_id: browserWindowId } : {}),
+          ...(activeBrowserPid !== undefined ? { pid: activeBrowserPid } : {}),
+          ...(activeBrowserWindowId !== undefined ? { window_id: activeBrowserWindowId } : {}),
+          ...(activeBrowserTargetId ? { target_id: activeBrowserTargetId } : {}),
+          ...(activeBrowserTabId ? { tab_id: activeBrowserTabId } : {}),
+          ...(activeBrowserTabs.length > 0 ? { tabs: activeBrowserTabs } : {}),
           ...(driverPrep.structured ? { browser: driverPrep.structured } : {}),
           ...(!driverPrep.ok ? { driverMessage: driverPrep.rawText } : {}),
         }
@@ -1939,12 +2295,114 @@ export class GuiControlService {
           driverArgs.include_screenshot = Boolean(driverArgs.attach_screenshot)
           delete driverArgs.attach_screenshot
         }
+        delete driverArgs.since
+        const hasExplicitBindIds = driverArgs.pid !== undefined && driverArgs.window_id !== undefined
+        if (hasExplicitBindIds) {
+          driverArgs.pid = Number(driverArgs.pid)
+          driverArgs.window_id = Number(driverArgs.window_id)
+          delete driverArgs.snapshot_format
+        } else {
+          if (!driverArgs.target_id || !driverArgs.tab_id) {
+            await bindPreparedBrowser()
+          }
+          if (!driverArgs.target_id && activeBrowserTargetId) {
+            driverArgs.target_id = activeBrowserTargetId
+          }
+          if (!driverArgs.tab_id && activeBrowserTabId) {
+            driverArgs.tab_id = activeBrowserTabId
+          }
+          if (!driverArgs.target_id || !driverArgs.tab_id) {
+            return {
+              ok: false,
+              isError: true,
+              content: [{ type: 'text', text: '隔离浏览器尚未绑定目标页面，请先调用 cua_browser_prepare。' }],
+              rawText: '隔离浏览器尚未绑定目标页面，请先调用 cua_browser_prepare。',
+              errorCode: 'BROWSER_NOT_PREPARED',
+            }
+          }
+          if (driverArgs.include_snapshot !== false && !driverArgs.snapshot_format) {
+            driverArgs.snapshot_format = 'semantic_v2'
+          }
+        }
+      }
+
+      if (driverToolName.startsWith('browser_') && driverToolName !== 'browser_prepare') {
+        if (!driverArgs.target_id || !driverArgs.tab_id) {
+          await bindPreparedBrowser()
+        }
+        if (!driverArgs.target_id && activeBrowserTargetId) {
+          driverArgs.target_id = activeBrowserTargetId
+        }
+        if (!driverArgs.tab_id && activeBrowserTabId) {
+          driverArgs.tab_id = activeBrowserTabId
+        }
+        if (!driverArgs.target_id || !driverArgs.tab_id) {
+          return {
+            ok: false,
+            isError: true,
+            content: [{ type: 'text', text: '隔离浏览器尚未准备就绪，请先调用 cua_browser_prepare 获取并绑定浏览器会话。' }],
+            rawText: '隔离浏览器尚未准备就绪，请先调用 cua_browser_prepare。',
+            errorCode: 'BROWSER_NOT_PREPARED',
+          }
+        }
+      }
+
+      if (driverToolName === 'browser_type') {
+        if ('clear' in driverArgs && !('replace' in driverArgs)) {
+          driverArgs.replace = Boolean(driverArgs.clear)
+        }
+        delete driverArgs.clear
+      }
+
+      // Normalize native G3 tool args to satisfy cua-driver 0.73.7 strict `additionalProperties: false` schemas
+      if (driverToolName === 'launch_app') {
+        if (typeof driverArgs.app_name === 'string' && !driverArgs.name) {
+          driverArgs.name = driverArgs.app_name
+        }
+        delete driverArgs.app_name
+        delete driverArgs.app_id
+      }
+      if (
+        driverToolName === 'click' ||
+        driverToolName === 'type_text' ||
+        driverToolName === 'set_value' ||
+        driverToolName === 'press_key' ||
+        driverToolName === 'hotkey' ||
+        driverToolName === 'scroll' ||
+        driverToolName === 'drag' ||
+        driverToolName === 'invoke_menu' ||
+        driverToolName === 'set_window_frame'
+      ) {
+        if (typeof driverArgs.ref === 'string' && !driverArgs.element_token) {
+          driverArgs.element_token = driverArgs.ref
+        }
+        delete driverArgs.ref
+        delete driverArgs.app_id
+        if (typeof driverArgs.window_id === 'string' && /^\d+$/.test(driverArgs.window_id)) {
+          driverArgs.window_id = Number.parseInt(driverArgs.window_id, 10)
+        }
+        if (driverArgs.pid === undefined && knownWin?.pid !== undefined) {
+          driverArgs.pid = knownWin.pid
+        }
+        if (driverToolName === 'invoke_menu' && driverArgs.menu_path && !driverArgs.path) {
+          driverArgs.path = Array.isArray(driverArgs.menu_path)
+            ? driverArgs.menu_path
+            : String(driverArgs.menu_path)
+                .split('>')
+                .map(s => s.trim())
+                .filter(Boolean)
+          delete driverArgs.menu_path
+        }
       }
 
       if (driverToolName === 'run_steps') {
         driverArgs.foreground_fallback = false
         driverArgs.delivery_mode = 'background'
-        driverArgs.stop_on_error = true
+        if (typeof driverArgs.app_id === 'string' && !driverArgs.app) {
+          driverArgs.app = driverArgs.app_id
+        }
+        delete driverArgs.app_id
+        delete driverArgs.stop_on_error
       }
 
       if (driverToolName.startsWith('browser_') || driverToolName === 'get_browser_state') {
@@ -2041,6 +2499,9 @@ export class GuiControlService {
 
       // Redirect / new tab / cross-origin iframe cutoff on browser responses (FR-04.2 / AC-06)
       if (driverToolName.startsWith('browser_') || driverToolName === 'get_browser_state') {
+        if (driverRes.ok && driverRes.structured) {
+          updateBrowserHandlesFromStructured(driverRes.structured)
+        }
         const returnedUrls: string[] = []
         const activeUrl =
           typeof driverRes.structured?.url === 'string'

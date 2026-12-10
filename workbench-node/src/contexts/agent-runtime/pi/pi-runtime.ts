@@ -179,6 +179,7 @@ function summarizePiToolCall(op: string, rawArgs: unknown): { displayPath?: stri
       cua_browser_navigate: '隔离浏览器导航',
       cua_browser_click: '页面类型化点击',
       cua_browser_type: '页面类型化输入',
+      cua_browser_select: '页面下拉选择',
       cua_browser_pointer: '页面指针交互',
       cua_browser_dialog: '处理页面弹窗',
       cua_browser_set_input_files: '上传本地文件',
@@ -1297,6 +1298,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     extensionPolicy,
     extensionSkipReason: options.extensionSkipReason,
     hasProjectCheckout: options.hasProjectCheckout,
+    cuaBrowserActive: Boolean(options.editServer?.cuaTools?.some(t => t.name === 'cua_browser_prepare')),
   })
 
   const runReal = realpathChecked(mkdtempSync(join(tmpdir(), 'yss-pi-run-')))
