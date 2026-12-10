@@ -27,7 +27,6 @@ import {
   formatWaitResolutionLabel,
   STEP_KIND_LABELS,
   TOOL_SOURCE_LABELS,
-  WAIT_RESOLUTION_LABELS,
   WAIT_TYPE_LABELS,
   type NormalizedTokenBreakdown,
   type RepeatedAnomalyGroup,
