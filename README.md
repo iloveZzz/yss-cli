@@ -2,7 +2,7 @@
 
 YSS 使用 Rust 安装项目模板、按需补装 Skills、生成 Java / Vue 空骨架和更新自身。CLI 命令与工作台界面由单个 `yss`（Windows 为 `yss.exe`）提供，无需 Go、Bun、Node 或 Python；当前源码的 Pi Agent 作业另需本机 Pi 及其运行环境，由工作台探测实际可用性。处理 Git 工作树时需要 Git；生成 Java 工程不执行 Maven，实际构建需要对应 JDK。
 
-当前源码版本为 Rust `3.26.0`。内嵌 Bundle 支持 `spec`、`backend`、`frontend`、`test`、`deploy`、`maintain` 六种 Profile，均可选择 `project` 或 `skills` 安装范围。发行目标为 macOS ARM64 与 Windows x86_64，已安装程序支持的类型可查 `yss init --help`，发行产物以 GitHub Release 为准。旧 Go 安装请使用新目录安装 Rust 版本。
+当前源码版本为 Rust `3.26.1`。内嵌 Bundle 支持 `spec`、`backend`、`frontend`、`test`、`deploy`、`maintain` 六种 Profile，均可选择 `project` 或 `skills` 安装范围。发行目标为 macOS ARM64 与 Windows x86_64，已安装程序支持的类型可查 `yss init --help`，发行产物以 GitHub Release 为准。旧 Go 安装请使用新目录安装 Rust 版本。
 
 独立 Electron 桌面应用位于 `workbench-node/`，与 CLI 分别安装，并通过随包的 Node.js 启动工作台服务。候选的签名、公证及平台验证以实际产物为准。[桌面应用构建与发行](docs/desktop-build.md)
 
@@ -45,9 +45,9 @@ Rust 工具链锁定在 `rust-toolchain.toml`。Bundle 来自实际模板内容�
 
 ## 最近两个版本
 
-`3.26.0` 内嵌 Template `5.26.0`。支持六类工程安装和同步，工作台新增普通 Bot 从 CLI 交办、按请求标识恢复结果、按助手角色和工程检出执行专项任务，并补全漏读的 Spec 验收条款。
+`3.26.1` 内嵌 Template `5.26.1`。工作台集成 Bot 受控桌面与浏览器控制（Cua Driver）及可视化拖入授权，支持助手草稿模型连通测试与智能建议生成，并优化工作台主页布局与 Spec 条款筛选、预览滚动交互。
 
-`3.25.3` 内嵌 Template `5.25.3`。新增工作台运行中实例自动发现与防串库路由（`instances`、`AMBIGUOUS_WORKBENCH`）、全量单 Spec 命令 `--source`/`--root` 自然路径寻址、全链路 `dataDir` 透传，以及 `yss-spec-progress` 与多宿主非阻断钩子。
+`3.26.0` 内嵌 Template `5.26.0`。支持六类工程安装和同步，工作台新增普通 Bot 从 CLI 交办、按请求标识恢复结果、按助手角色和工程检出执行专项任务，并补全漏读的 Spec 验收条款。
 
 [发布说明与安装包](docs/releases/README.md)
 
