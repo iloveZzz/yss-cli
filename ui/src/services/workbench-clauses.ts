@@ -108,6 +108,7 @@ export interface ProjectedAcClause {
   exclusionReason?: string
   exclusionSource?: string
   driftState: ClauseDriftState
+  adoptedSummary?: string
   historicalPassedNote?: string
   evidenceSummary?: string
   evidenceCount: number
@@ -161,6 +162,8 @@ export interface SpecClausesResponse {
   hasStandardIds: boolean
   hasDrift: boolean
   driftMode: 'none' | 'perClause' | 'wholeSpecConservative'
+  materialOnlyDrift?: boolean
+  driftReason?: string
   originRestricted: boolean
   summary: {
     frTotal: number
@@ -171,6 +174,7 @@ export interface SpecClausesResponse {
     adoptedOnlyRemovedCount: number
     adoptedScopeAcTotal: number
     adoptedBucketCounts: BucketCounts
+    degradedPassedCount?: number
     warningCount: number
     unmappedPendingOqCount: number
   }
@@ -257,6 +261,7 @@ export interface GlobalAcRow {
   required: boolean
   excluded: boolean
   driftState: ClauseDriftState
+  adoptedSummary?: string
   historicalPassedNote?: string
   evidenceSummary?: string
   evidenceCount: number

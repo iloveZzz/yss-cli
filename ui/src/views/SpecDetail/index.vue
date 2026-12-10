@@ -181,6 +181,15 @@ function locateClauseInSource(clauseId: string, sectionHeading: string) {
     locateSection: sectionHeading || undefined,
   })
 }
+function openClauseTarget(target: 'lifecycle' | 'delivery' | 'content' | 'overview') {
+  if (target === 'overview') {
+    pushQuery({ tab: undefined })
+  } else if (target === 'content') {
+    pushQuery({ tab: 'content', focus: 'materials' })
+  } else {
+    pushQuery({ tab: target })
+  }
+}
 function openClauseEvidence(link: ClauseTargetLink) {
   if (link.kind === 'team') {
     pushQuery({
@@ -614,6 +623,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             @open-question="setQuery({ tab: 'content', questionId: $event })"
             @open-evidence="openClauseEvidence"
             @open-raw-source="setQuery({ tab: undefined })"
+            @open-target="openClauseTarget"
             @loaded="clausesData = $event"
           />
         </TabsContent>

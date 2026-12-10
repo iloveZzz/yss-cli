@@ -75,6 +75,7 @@ export interface AuthorityAcRecord {
   exclusionSource?: string
   ruleText?: string
   normalizedFingerprint?: string
+  archiveFingerprint?: string
   evidenceSummary?: string
   evidenceCount: number
   decisionSummary?: string
@@ -109,6 +110,7 @@ export interface ProjectedAcClause {
   exclusionReason?: string
   exclusionSource?: string
   driftState: ClauseDriftState
+  adoptedSummary?: string
   historicalPassedNote?: string
   evidenceSummary?: string
   evidenceCount: number
@@ -295,6 +297,14 @@ export interface ProjectClausesInput {
   specDigestDrifted: boolean
   /** Map of AC id -> normalized fingerprint from restorable adopted source (if available). */
   adoptedFingerprints: Map<string, string> | null
+  /** Map of AC id -> clause summary from restorable adopted source (for side-by-side comparison). */
+  adoptedSummaries?: Map<string, string> | null
+  /** Map of AC id -> same-caliber archiveAcceptanceRules fingerprint computed on current disk text. */
+  currentArchiveFingerprints?: Map<string, string> | null
+  /** True when main Spec Markdown is unchanged / clauses identical, only associated controlled materials changed. */
+  materialOnlyDrifted?: boolean
+  /** Diagnostic explanation when conservative whole-spec drift degradation is triggered. */
+  driftReason?: string
   questions: ProjectedQuestionInput[]
 }
 
@@ -308,6 +318,9 @@ export interface ProjectClausesOutput {
   adoptedBucketCounts: BucketCounts
   hasDrift: boolean
   driftMode: 'none' | 'perClause' | 'wholeSpecConservative'
+  degradedPassedCount: number
+  materialOnlyDrift: boolean
+  driftReason?: string
 }
 
 export function projectSpecClauses(input: ProjectClausesInput): ProjectClausesOutput {
@@ -318,15 +331,14 @@ export function projectSpecClauses(input: ProjectClausesInput): ProjectClausesOu
     authorityAcs,
     specDigestDrifted,
     adoptedFingerprints,
+    adoptedSummaries,
+    currentArchiveFingerprints,
+    materialOnlyDrifted,
+    driftReason: inputDriftReason,
     questions,
   } = input
 
   const hasAuthorityRecord = authoritySource !== 'none' && authoritySource !== 'teamOfflineUnverified'
-  const canComparePerClause = Boolean(
-    adoptedFingerprints !== null ||
-    [...authorityAcs.values()].some(item => Boolean(item.normalizedFingerprint)),
-  )
-  const conservativeWholeDrift = hasAuthorityRecord && specDigestDrifted && !canComparePerClause
 
   const frOrder = parsedFrs.map(f => f.id)
   const acOrder = parsedAcs.map(a => a.id)
@@ -336,6 +348,8 @@ export function projectSpecClauses(input: ProjectClausesInput): ProjectClausesOu
   const diskAcIds = new Set(acOrder)
   const bucketCounts = emptyBucketCounts()
   let hasDrift = false
+  let hasConservativeClause = false
+  let degradedPassedCount = 0
 
   const projectedDiskAcs: ProjectedAcClause[] = parsedAcs.map(ac => {
     const auth = authorityAcs.get(ac.id)
@@ -344,6 +358,7 @@ export function projectSpecClauses(input: ProjectClausesInput): ProjectClausesOu
     let required = true
     let excluded = false
     let driftState: ClauseDriftState = 'none'
+    let adoptedSummary: string | undefined
     let historicalPassedNote: string | undefined
 
     if (authoritySource === 'teamOfflineUnverified') {
@@ -364,22 +379,51 @@ export function projectSpecClauses(input: ProjectClausesInput): ProjectClausesOu
       bucket = auth.excluded ? 'excluded' : auth.bucket
 
       if (specDigestDrifted) {
-        if (conservativeWholeDrift) {
-          driftState = 'wholeSpecDrifted'
-          hasDrift = true
-          if (bucket === 'passed') {
-            historicalPassedNote = '旧采用版曾通过；正文已偏离采用版且无法还原旧版原文逐条比对，降级待复核。'
-            bucket = 'awaitingOrReview'
-          }
-        } else {
-          const adoptedFp = adoptedFingerprints?.get(ac.id) ?? auth.normalizedFingerprint
-          if (adoptedFp && adoptedFp !== ac.normalizedFingerprint) {
+        const restoredFp = adoptedFingerprints?.get(ac.id) ?? auth.normalizedFingerprint
+        const currentArchiveFp = currentArchiveFingerprints?.get(ac.id)
+        const archiveFp = auth.archiveFingerprint
+
+        if (restoredFp) {
+          if (restoredFp !== ac.normalizedFingerprint) {
             driftState = 'textChanged'
             hasDrift = true
+            adoptedSummary = adoptedSummaries?.get(ac.id) ?? auth.ruleText
             if (bucket === 'passed') {
               historicalPassedNote = '旧采用版曾通过；当前条文已变更，旧版证据待复核。'
               bucket = 'awaitingOrReview'
+              degradedPassedCount++
             }
+          }
+        } else if (archiveFp && currentArchiveFp) {
+          if (archiveFp !== currentArchiveFp) {
+            driftState = 'textChanged'
+            hasDrift = true
+            adoptedSummary = auth.ruleText
+            if (bucket === 'passed') {
+              historicalPassedNote = '旧采用版曾通过；当前条文已变更，旧版证据待复核。'
+              bucket = 'awaitingOrReview'
+              degradedPassedCount++
+            }
+          }
+        } else if (adoptedFingerprints !== null) {
+          // Adopted Markdown text was restored, yet this AC id was not parsed in the restored text
+          driftState = 'textChanged'
+          hasDrift = true
+          adoptedSummary = auth.ruleText
+          if (bucket === 'passed') {
+            historicalPassedNote = '旧采用版曾通过；当前条文与旧版结构不一致，旧版证据待复核。'
+            bucket = 'awaitingOrReview'
+            degradedPassedCount++
+          }
+        } else {
+          driftState = 'wholeSpecDrifted'
+          hasDrift = true
+          hasConservativeClause = true
+          adoptedSummary = auth.ruleText
+          if (bucket === 'passed') {
+            historicalPassedNote = '旧采用版曾通过；正文已偏离采用版且无法还原旧版原文逐条比对，降级待复核。'
+            bucket = 'awaitingOrReview'
+            degradedPassedCount++
           }
         }
       }
@@ -406,6 +450,7 @@ export function projectSpecClauses(input: ProjectClausesInput): ProjectClausesOu
       exclusionReason: auth?.exclusionReason,
       exclusionSource: auth?.exclusionSource,
       driftState,
+      ...(adoptedSummary ? { adoptedSummary } : {}),
       historicalPassedNote,
       evidenceSummary: auth?.evidenceSummary,
       evidenceCount: auth?.evidenceCount ?? 0,
@@ -557,9 +602,11 @@ export function projectSpecClauses(input: ProjectClausesInput): ProjectClausesOu
 
   const driftMode: ProjectClausesOutput['driftMode'] = !hasDrift
     ? 'none'
-    : conservativeWholeDrift
+    : hasConservativeClause
       ? 'wholeSpecConservative'
       : 'perClause'
+  const materialOnlyDrift = Boolean(!hasDrift && hasAuthorityRecord && materialOnlyDrifted)
+  const driftReason = driftMode === 'wholeSpecConservative' ? inputDriftReason : undefined
 
   return {
     frs: projectedFrs,
@@ -571,5 +618,8 @@ export function projectSpecClauses(input: ProjectClausesInput): ProjectClausesOu
     adoptedBucketCounts,
     hasDrift,
     driftMode,
+    degradedPassedCount,
+    materialOnlyDrift,
+    ...(driftReason ? { driftReason } : {}),
   }
 }

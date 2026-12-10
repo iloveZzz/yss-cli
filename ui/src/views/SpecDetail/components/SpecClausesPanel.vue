@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingRegion from '@/components/LoadingRegion.vue'
-import { ChevronRight, ExternalLink, Funnel, LocateFixed, RefreshCw, Search, ShieldAlert, X } from '@lucide/vue'
+import { ChevronRight, ExternalLink, Funnel, Info, LocateFixed, RefreshCw, Search, ShieldAlert, X } from '@lucide/vue'
 import { dateLabel, dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import {
   AC_BUCKET_META,
@@ -44,6 +44,7 @@ const emit = defineEmits<{
   openQuestion: [questionId: string]
   openEvidence: [link: ClauseTargetLink, ac: ProjectedAcClause]
   openRawSource: []
+  openTarget: [target: 'lifecycle' | 'delivery' | 'content' | 'overview']
   loaded: [data: SpecClausesResponse]
 }>()
 
@@ -120,6 +121,47 @@ const focusedClauseIds = computed(() => focusedClauseQuery.value.split(',').map(
 const activeScope = computed<'disk' | 'adopted'>(() => {
   if (!data.value) return scopeMode.value
   return data.value.pureTeamNoDisk || data.value.scopeMode === 'adopted' ? 'adopted' : scopeMode.value
+})
+
+const driftSummary = computed(() => {
+  const current = data.value
+  if (!current || !current.hasDrift) return null
+  const changedCount = current.acs.filter(ac => ac.driftState === 'textChanged').length
+  const addedCount = current.acs.filter(ac => ac.driftState === 'unadoptedAdded').length
+  const removedCount = current.summary.adoptedOnlyRemovedCount
+  const degradedPassed = current.summary.degradedPassedCount ?? 0
+  const isArchive = current.authoritySource === 'localArchive'
+
+  const headline = isArchive
+    ? '当前磁盘正文与只读历史归档存在差异'
+    : '当前磁盘正文与本轮采用版本存在差异'
+
+  let detail = ''
+  if (current.driftMode === 'wholeSpecConservative') {
+    const reason = current.driftReason || '无法还原旧版原文逐条定位变更'
+    if (degradedPassed > 0) {
+      detail = `${reason}；${degradedPassed} 条旧版已通过项已保守降级为待复核，展开单条仍可对照旧版证据。`
+    } else if (isArchive) {
+      detail = `历史归档为只读旧版记录；${reason}，当前无受影响的旧版已通过项。`
+    } else {
+      detail = `${reason}；当前无受影响的旧版已通过项。`
+    }
+  } else {
+    const parts: string[] = []
+    if (changedCount > 0) parts.push(`条文变更 ${changedCount} 条`)
+    if (addedCount > 0) parts.push(`正文新增 ${addedCount} 条`)
+    if (removedCount > 0) parts.push(`仅采用版存在 ${removedCount} 条`)
+    const summaryText = parts.length > 0 ? `已精确逐条比对（${parts.join('、')}）` : '已按条文指纹完成比对'
+    detail = degradedPassed > 0
+      ? `${summaryText}；${degradedPassed} 条旧版已通过项已降级为待复核，展开单条可对照旧文与证据。`
+      : `${summaryText}；当前无受影响的旧版已通过项。`
+  }
+
+  const tone = isArchive && degradedPassed === 0 && current.driftMode === 'wholeSpecConservative'
+    ? 'tone-info'
+    : 'tone-warning'
+
+  return { headline, detail, tone, degradedPassed, removedCount }
 })
 
 const activeAcs = computed<ProjectedAcClause[]>(() => {
@@ -428,21 +470,69 @@ defineExpose({ refresh, data })
             </template>
           </Alert>
 
+          <!-- 仅关联受控材料变化提示（主条款正文未变） -->
+          <Alert
+            v-if="data.materialOnlyDrift && !data.hasDrift && !data.pureTeamNoDisk"
+            role="status"
+            class="!flex flex-wrap items-center justify-between gap-2 text-left clauses-banner tone-info"
+          >
+            <div class="clauses-banner-body">
+              <Info :size="15" class="clauses-banner-icon" aria-hidden="true" />
+              <span>
+                <strong>主规格条款正文未变</strong>，关联受控材料较采用版有更新（旧版条款状态维持有效）。
+              </span>
+            </div>
+            <div class="clauses-banner-actions">
+              <Button v-if="!dshReadOnlyView" type="button" variant="outline" size="sm" @click="emit('openTarget', 'content')">
+                核对材料与确认
+              </Button>
+              <Button type="button" variant="ghost" size="sm" @click="emit('openTarget', 'lifecycle')">
+                查看生命周期
+              </Button>
+            </div>
+          </Alert>
+
           <!-- 版本差异提示 -->
-          <Alert v-if="data.hasDrift" role="status" class="!flex flex-wrap items-center justify-between gap-2 text-left clauses-banner tone-warning">
-            <ShieldAlert :size="15" aria-hidden="true" />
-            <span>
-              <strong>当前磁盘正文与本轮采用版本存在差异</strong>
-              <template v-if="data.driftMode === 'wholeSpecConservative'">
-                （无法还原旧版原文逐条定位变更，旧版已通过项已保守降级为待复核；展开单条仍可对照旧版证据）
+          <Alert
+            v-if="data.hasDrift && driftSummary"
+            role="status"
+            class="!flex flex-wrap items-center justify-between gap-2 text-left clauses-banner"
+            :class="driftSummary.tone"
+          >
+            <div class="clauses-banner-body">
+              <Info v-if="driftSummary.tone === 'tone-info'" :size="15" class="clauses-banner-icon" aria-hidden="true" />
+              <ShieldAlert v-else :size="15" class="clauses-banner-icon" aria-hidden="true" />
+              <span>
+                <strong>{{ driftSummary.headline }}</strong>
+                <span>：{{ driftSummary.detail }}</span>
+                <template v-if="driftSummary.removedCount > 0 && activeScope === 'disk' && data.driftMode === 'wholeSpecConservative'">
+                  另含 <strong>{{ driftSummary.removedCount }}</strong> 条仅采用版存在差异行（未计入正文 AC 总数）。
+                </template>
+              </span>
+            </div>
+            <div v-if="!data.pureTeamNoDisk" class="clauses-banner-actions">
+              <template v-if="data.authoritySource === 'localArchive'">
+                <Button type="button" variant="outline" size="sm" @click="emit('openTarget', 'lifecycle')">
+                  前往生命周期开轮
+                </Button>
+                <Button v-if="!dshReadOnlyView" type="button" variant="ghost" size="sm" @click="emit('openTarget', 'delivery')">
+                  发起 Bot 实测
+                </Button>
               </template>
-              <template v-else>
-                （按条文指纹精确标出新增、变更待复核与仅采用版存在项）
+              <template v-else-if="data.authoritySource === 'team' || data.authoritySource === 'teamCancelled'">
+                <Button type="button" variant="outline" size="sm" @click="emit('openTarget', 'lifecycle')">
+                  前往生命周期采用新版
+                </Button>
+                <Button v-if="!dshReadOnlyView" type="button" variant="ghost" size="sm" @click="emit('openTarget', 'content')">
+                  核对规格确认
+                </Button>
               </template>
-              <template v-if="data.summary.adoptedOnlyRemovedCount > 0 && activeScope === 'disk'">
-                · 另含 <strong>{{ data.summary.adoptedOnlyRemovedCount }}</strong> 条仅采用版存在差异行（未计入正文 AC 总数）
+              <template v-else-if="data.authoritySource === 'botLocal' && !dshReadOnlyView">
+                <Button type="button" variant="outline" size="sm" @click="emit('openTarget', 'delivery')">
+                  前往 Bot 工程任务
+                </Button>
               </template>
-            </span>
+            </div>
           </Alert>
 
           <!-- 未映射编号的待处理 OQ 提醒 -->
@@ -910,7 +1000,20 @@ defineExpose({ refresh, data })
                             <template v-if="ac.line"> · 第 {{ ac.line }} 行（{{ ac.sectionHeading || '验收' }}）</template>
                             <template v-if="ac.sourceKind === 'heading' || ac.sourceKind === 'list'"> · 非表格兼容定义</template>
                           </div>
-                          <p class="detail-text">{{ ac.summary }}</p>
+                          <div
+                            v-if="ac.adoptedSummary && (ac.driftState === 'textChanged' || ac.driftState === 'wholeSpecDrifted')"
+                            class="clause-diff-compare"
+                          >
+                            <div class="clause-diff-block clause-diff-current">
+                              <div class="clause-diff-tag">当前磁盘正文</div>
+                              <p class="detail-text">{{ ac.summary }}</p>
+                            </div>
+                            <div class="clause-diff-block clause-diff-adopted">
+                              <div class="clause-diff-tag">采用版旧文</div>
+                              <p class="detail-text muted">{{ ac.adoptedSummary }}</p>
+                            </div>
+                          </div>
+                          <p v-else class="detail-text">{{ ac.summary }}</p>
                           <p v-if="ac.historicalPassedNote" class="warning-inline">{{ ac.historicalPassedNote }}</p>
                           <div v-if="!data.pureTeamNoDisk && ac.frRefs.length > 1" class="detail-linked-fr">
                             <div class="detail-label">关联 FR（{{ ac.frRefs.length }} 条）</div>
@@ -1059,9 +1162,30 @@ defineExpose({ refresh, data })
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 8px 12px;
   padding: 9px 12px;
   font-size: 13px;
+  text-align: left;
+}
+.clauses-banner-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1 1 24rem;
+  min-inline-size: 0;
+  line-height: 1.5;
+}
+.clauses-banner-icon {
+  flex: none;
+  margin-block-start: 2px;
+}
+.clauses-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: none;
 }
 .clauses-unmapped-oq {
   display: flex;
@@ -1497,6 +1621,35 @@ defineExpose({ refresh, data })
 .warning-inline {
   color: #8f5600;
   font-size: 12px;
+}
+.clause-diff-compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-block: 4px 8px;
+}
+.clause-diff-block {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--yss-colors-border);
+  background: var(--brand-color-bg-container);
+}
+.clause-diff-current {
+  border-color: color-mix(in srgb, #c27803 40%, var(--yss-colors-border));
+}
+.clause-diff-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--brand-color-text-secondary);
+  margin-block-end: 3px;
+}
+.clause-diff-block .detail-text {
+  margin-block-end: 0;
+}
+@media (max-width: 780px) {
+  .clause-diff-compare {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .removed-diff-card {
   padding: 12px 14px;

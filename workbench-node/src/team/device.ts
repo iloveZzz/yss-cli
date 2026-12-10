@@ -16,7 +16,7 @@ const limit = 16 * 1024 * 1024
 type Connection = { origin: string, token: string, directory: string }
 type Cache<T> = { value: T, readAt: string, sourceDigest?: string }
 type ProjectList = { accountId: string, delegatedBy?: string, items: { id: string, title: string, repositories: string[], permissions: Role[] }[] }
-export type TeamTarget = { spec: { id: string, projectId: string, title: string, source: Locator['source'] }, permissions: Role[],
+export type TeamTarget = { spec: { id: string, projectId: string, title: string, source: Locator['source'], sourceDigest?: string }, permissions: Role[],
   round: ReturnType<typeof roundView> | null,
   history: { id: string, active: boolean, revision: number, goal: string, openedAt: string }[] }
 type Target = TeamTarget

@@ -1,8 +1,9 @@
 import { z } from 'zod'
-import { identifier, WorkbenchError } from '../../../protocol.js'
+import { identifier, sha256, WorkbenchError } from '../../../protocol.js'
 import { wireObject } from '../../../protocol/wire.js'
 import type { ModelRow } from '../../../store.js'
 import type { TeamDevice, TeamTarget } from '../../../team/device.js'
+import { archiveAcceptanceRules } from '../domain/progress-acceptance-rules.js'
 import {
   AC_STATUS_BUCKETS,
   addBucketCounts,
@@ -27,9 +28,14 @@ import {
   type ParsedSpecClauses,
   type ParseWarning,
 } from '../domain/spec-clauses-parser.js'
-import { historicalArtifactFile } from '../infrastructure/local-artifacts.js'
+import { normalizeUtf8Bytes } from '../domain/spec-ledger-types.js'
+import { historicalArtifactFile, materialDigest } from '../infrastructure/local-artifacts.js'
 import { readLocalArchive } from '../infrastructure/progress-archive.js'
-import { resolveGitHistoricalText, type RepoLedgerSnapshot } from '../infrastructure/spec-ledger.js'
+import {
+  resolveGitHistoricalText,
+  resolveGitTextAtCommit,
+  type RepoLedgerSnapshot,
+} from '../infrastructure/spec-ledger.js'
 import { getRoot, type Workbench } from '../infrastructure/workbench.js'
 import type { SpecReadModel } from './spec-reads.js'
 
@@ -57,6 +63,8 @@ export interface SpecClausesResponse {
   hasStandardIds: boolean
   hasDrift: boolean
   driftMode: 'none' | 'perClause' | 'wholeSpecConservative'
+  materialOnlyDrift?: boolean
+  driftReason?: string
   originRestricted: boolean
   summary: {
     frTotal: number
@@ -67,6 +75,7 @@ export interface SpecClausesResponse {
     adoptedOnlyRemovedCount: number
     adoptedScopeAcTotal: number
     adoptedBucketCounts: BucketCounts
+    degradedPassedCount: number
     warningCount: number
     unmappedPendingOqCount: number
   }
@@ -412,6 +421,9 @@ export class SpecClausesService {
     authoritySource: AuthoritySourceKind
     authorityAcs: Map<string, AuthorityAcRecord>
     adoptedSpecDigest: string | null
+    adoptedPrimarySha256: string | null
+    adoptedCandidateCommit: string | null
+    adoptedScope: string | null
     roundId: string | null
     roundStatus: string | null
   } {
@@ -421,6 +433,9 @@ export class SpecClausesService {
         authoritySource: 'none',
         authorityAcs: new Map(),
         adoptedSpecDigest: null,
+        adoptedPrimarySha256: null,
+        adoptedCandidateCommit: null,
+        adoptedScope: null,
         roundId: null,
         roundStatus: null,
       }
@@ -431,6 +446,9 @@ export class SpecClausesService {
     const authoritySource: AuthoritySourceKind = isCancelled ? 'teamCancelled' : 'team'
     const goal = round.goal?.value
     const adoptedSpecDigest = goal?.specDigest ?? null
+    const adoptedPrimarySha256 = detail.spec.sourceDigest ?? null
+    const adoptedCandidateCommit = goal?.candidate ?? null
+    const adoptedScope = goal?.scope ?? null
     const map = new Map<string, AuthorityAcRecord>()
 
     for (const row of round.progress?.items ?? []) {
@@ -491,6 +509,9 @@ export class SpecClausesService {
       authoritySource,
       authorityAcs: map,
       adoptedSpecDigest,
+      adoptedPrimarySha256,
+      adoptedCandidateCommit,
+      adoptedScope,
       roundId: round.id,
       roundStatus,
     }
@@ -502,11 +523,21 @@ export class SpecClausesService {
   ): Promise<{
     authorityAcs: Map<string, AuthorityAcRecord>
     adoptedSpecDigest: string | null
+    adoptedScope: string | null
+    hasArchiveFingerprints: boolean
   } | null> {
     try {
       const archive = await readLocalArchive(this.workbench, specId, signal)
       const progress = archive?.progress
       if (!progress?.goal) return null
+      const adoptedAcceptance = progress.goal.adoptedAcceptance ?? null
+      const archiveFpOf = (refId: string): string | undefined => {
+        const entry = adoptedAcceptance?.[refId]
+        return entry && typeof entry.fingerprint === 'string' && entry.fingerprint.length > 0
+          ? entry.fingerprint
+          : undefined
+      }
+      let hasArchiveFingerprints = false
       const map = new Map<string, AuthorityAcRecord>()
       const items = (progress.acceptance?.items ?? []) as Array<{
         reference?: string
@@ -523,12 +554,15 @@ export class SpecClausesService {
         const decisionSummary = item.decision
           ? `${item.decision.decision === 'confirm' ? '已确认' : '已退回'}${item.decision.reason ? `：${item.decision.reason}` : ''}`
           : undefined
+        const archiveFingerprint = archiveFpOf(refId)
+        if (archiveFingerprint) hasArchiveFingerprints = true
         map.set(refId, {
           id: refId,
           rawState,
           bucket: mapArchiveItemStateToBucket(rawState),
           required: true,
           excluded: false,
+          ...(archiveFingerprint ? { archiveFingerprint } : {}),
           evidenceCount: Array.isArray(item.evidence) ? item.evidence.length : 0,
           decisionSummary,
           targetLink: { kind: 'archive', stage: 'verification', itemId: refId },
@@ -536,6 +570,8 @@ export class SpecClausesService {
       }
       for (const ex of progress.goal.acceptanceExclusions ?? []) {
         if (map.has(ex.reference)) continue
+        const archiveFingerprint = archiveFpOf(ex.reference)
+        if (archiveFingerprint) hasArchiveFingerprints = true
         map.set(ex.reference, {
           id: ex.reference,
           rawState: 'excluded',
@@ -544,6 +580,7 @@ export class SpecClausesService {
           excluded: true,
           exclusionReason: ex.reason,
           exclusionSource: ex.source,
+          ...(archiveFingerprint ? { archiveFingerprint } : {}),
           evidenceCount: 0,
           targetLink: { kind: 'archive', stage: 'verification', itemId: ex.reference },
         })
@@ -551,12 +588,15 @@ export class SpecClausesService {
       // Fallback: if goal has acceptanceRefs that weren't materialized in items
       for (const refId of progress.goal.acceptanceRefs ?? []) {
         if (map.has(refId)) continue
+        const archiveFingerprint = archiveFpOf(refId)
+        if (archiveFingerprint) hasArchiveFingerprints = true
         map.set(refId, {
           id: refId,
           rawState: 'missing',
           bucket: 'missingEvidence',
           required: true,
           excluded: false,
+          ...(archiveFingerprint ? { archiveFingerprint } : {}),
           evidenceCount: 0,
           targetLink: { kind: 'archive', stage: 'verification', itemId: refId },
         })
@@ -565,6 +605,8 @@ export class SpecClausesService {
       return {
         authorityAcs: map,
         adoptedSpecDigest: progress.goal.specDigest ?? null,
+        adoptedScope: progress.goal.scope ?? null,
+        hasArchiveFingerprints,
       }
     } catch {
       return null
@@ -582,6 +624,8 @@ export class SpecClausesService {
     specId: string,
     currentSpecDigest: string | null,
     currentConfirmedDigest: string | null,
+    currentNormalizedDigest: string | null,
+    diskNormalizedDigest: string | null,
   ): {
     authorityAcs: Map<string, AuthorityAcRecord>
     adoptedSpecDigest: string | null
@@ -595,7 +639,9 @@ export class SpecClausesService {
       const ver = task.sourceVersion
       if (!ver) return false
       if (currentSpecDigest && (ver === currentSpecDigest || ver.includes(currentSpecDigest))) return true
+      if (diskNormalizedDigest && (ver === diskNormalizedDigest || ver.includes(diskNormalizedDigest))) return true
       if (currentConfirmedDigest && (ver === currentConfirmedDigest || ver.includes(currentConfirmedDigest))) return true
+      if (currentNormalizedDigest && (ver === currentNormalizedDigest || ver.includes(currentNormalizedDigest))) return true
       return false
     }
 
@@ -639,12 +685,12 @@ export class SpecClausesService {
           bucket = 'awaitingOrReview'
           rawState = 'unverified'
         } else if (lastEv.outcome === 'passed') {
-          if (receiptCovers && latestReceipt?.passed === true && !drifted) {
+          if (receiptCovers && latestReceipt?.passed === true) {
             bucket = 'passed'
-            rawState = 'passed'
+            rawState = drifted ? 'passedOldVersion' : 'passed'
           } else {
             bucket = 'awaitingOrReview'
-            rawState = drifted ? 'passedOldVersion' : 'passedPendingReceipt'
+            rawState = 'passedPendingReceipt'
           }
         } else {
           bucket = 'missingEvidence'
@@ -692,49 +738,200 @@ export class SpecClausesService {
 
   /**
    * Attempt to restore historical Spec Markdown text matching `adoptedSpecDigest`
-   * (first via local confirmation snapshots, then via Git object history) for exact per-clause fingerprint comparison.
+   * across all read-only local/Git sources:
+   * 1. `issueLifecycleAdopted` blob capture;
+   * 2. Local confirmation snapshot (`confirmationSnapshot` via `historicalArtifactFile`);
+   * 3. Primary file hash check (snapshot / ledger confirmation `ledgerFiles` / team `sourceDigest`) -> detect unchanged main `.md`;
+   * 4. Git history (`git log --follow -n 50`) matched by primary `.md` SHA-256 / normalized SHA-256;
+   * 5. Team Round `candidate` commit verified against `sourceDigest` or single-file `materialDigest`.
    */
-  private restoreAdoptedFingerprints(
-    specRow: ModelRow,
-    rootPath: string,
-    adoptedSpecDigest: string | null,
-    confirmations: ModelRow[],
-  ): Map<string, string> | null {
-    if (!adoptedSpecDigest) return null
+  private restoreAdoptedClauses(input: {
+    specRow: ModelRow
+    rootPath: string
+    adoptedSpecDigest: string | null
+    confirmations: ModelRow[]
+    diskDigest: string | null
+    diskNormalizedDigest: string | null
+    hints: {
+      primarySha256?: string | null
+      candidateCommit?: string | null
+      adoptedScope?: string | null
+    }
+  }): {
+    fingerprints: Map<string, string> | null
+    summaries: Map<string, string> | null
+    mainSpecUnchanged: boolean
+  } {
+    const { specRow, rootPath, adoptedSpecDigest, confirmations, diskDigest, diskNormalizedDigest, hints } = input
+    if (!adoptedSpecDigest) {
+      return { fingerprints: null, summaries: null, mainSpecUnchanged: false }
+    }
     const specId = String(specRow.id)
     const sourcePath = String(specRow.sourcePath)
-    const matching = confirmations.find(c =>
-      String(c.artifactDigest) === adoptedSpecDigest || String(c.normalizedDigest ?? '') === adoptedSpecDigest)
-    if (matching) {
-      try {
-        const file = historicalArtifactFile(this.workbench.store, specId, {
-          confirmationId: String(matching.id),
-          path: sourcePath,
-        })
-        const text = Buffer.from(file.bytes).toString('utf8')
-        const parsed = parseCached(`adopted:${adoptedSpecDigest}`, text)
-        if (parsed.acs.length > 0) {
-          return new Map(parsed.acs.map(ac => [ac.id, ac.normalizedFingerprint]))
-        }
-      } catch {
-        // Fallback to git object lookup below
-      }
-    }
+    const candidatePaths = new Set<string>([sourcePath])
 
-    // Try Git historical text if adoptedSpecDigest matches a blob or commit file SHA-256
+    let primarySha256: string | null = hints.primarySha256 ?? null
+    let primaryNormalizedSha256: string | null = null
+    let restoredBytes: Buffer | null = null
+    let restoredCacheKey: string | null = null
+
+    const matchesDiskBytes = (rawSha?: string | null, normSha?: string | null): boolean => Boolean(
+      (rawSha && diskDigest && rawSha === diskDigest) ||
+      (normSha && diskNormalizedDigest && normSha === diskNormalizedDigest),
+    )
+
+    // 1. Local issue lifecycle adopted capture blob (if saved)
     try {
-      const gitText = resolveGitHistoricalText(rootPath, sourcePath, adoptedSpecDigest)
-      if (gitText) {
-        const parsed = parseCached(`adopted-git:${adoptedSpecDigest}`, gitText.toString('utf8'))
-        if (parsed.acs.length > 0) {
-          return new Map(parsed.acs.map(ac => [ac.id, ac.normalizedFingerprint]))
-        }
+      const captureKey = sha256(JSON.stringify([specId, adoptedSpecDigest]))
+      const capture = this.workbench.store.extensionById('issueLifecycleAdopted', captureKey)
+      if (capture && typeof capture.digest === 'string' && typeof capture.path === 'string') {
+        candidatePaths.add(capture.path)
+        if (!primarySha256) primarySha256 = capture.digest
+        const blob = Buffer.from(this.workbench.store.readArtifactBlob(capture.digest))
+        restoredBytes = blob
+        restoredCacheKey = `adopted-capture:${capture.digest}`
       }
     } catch {
-      // Unable to restore historical text -> triggers conservative whole-spec drift degradation
+      // Fall through to confirmation snapshots / Git
     }
 
-    return null
+    // 2. Local confirmation snapshot & ledger confirmation file manifest
+    const matchingConfirmations = confirmations.filter(c =>
+      String(c.artifactDigest ?? '') === adoptedSpecDigest ||
+      String(c.normalizedDigest ?? '') === adoptedSpecDigest)
+
+    for (const matching of matchingConfirmations) {
+      const ledgerSpecPath = typeof matching._ledgerSpecPath === 'string' ? matching._ledgerSpecPath : null
+      if (ledgerSpecPath) candidatePaths.add(ledgerSpecPath)
+
+      // Extract primary file SHA-256 / normalizedSha256 from ledger manifest (cross-machine portable)
+      if (Array.isArray(matching.ledgerFiles)) {
+        const ledgerFiles = matching.ledgerFiles as Array<{
+          path?: string, sha256?: string, normalizedSha256?: string, kind?: string
+        }>
+        const specEntry = ledgerFiles.find(f => f.path === sourcePath)
+          ?? (ledgerSpecPath ? ledgerFiles.find(f => f.path === ledgerSpecPath) : undefined)
+          ?? ledgerFiles.find(f => f.kind === 'spec')
+        if (specEntry) {
+          if (specEntry.path) candidatePaths.add(specEntry.path)
+          if (!primarySha256 && typeof specEntry.sha256 === 'string') primarySha256 = specEntry.sha256
+          if (!primaryNormalizedSha256 && typeof specEntry.normalizedSha256 === 'string') {
+            primaryNormalizedSha256 = specEntry.normalizedSha256
+          }
+        }
+      }
+
+      // Read local confirmation snapshot blob (note: 2nd arg is confirmationId, query is strict { path })
+      if (!restoredBytes && matching._source !== 'ledger' && matching.id) {
+        try {
+          const snapRaw = this.workbench.store.extensionById('confirmationSnapshot', String(matching.id))
+          const snapFiles = Array.isArray(snapRaw?.files)
+            ? snapRaw.files as Array<{ path?: string, sha256?: string, kind?: string }>
+            : []
+          const snapSpec = snapFiles.find(f => f.path === sourcePath) ?? snapFiles.find(f => f.kind === 'spec')
+          const snapPath = snapSpec?.path ?? sourcePath
+          candidatePaths.add(snapPath)
+          if (!primarySha256 && typeof snapSpec?.sha256 === 'string') primarySha256 = snapSpec.sha256
+          const file = historicalArtifactFile(this.workbench.store, String(matching.id), { path: snapPath })
+          restoredBytes = Buffer.from(file.bytes)
+          restoredCacheKey = `adopted-snap:${file.sha256}`
+          if (!primarySha256) primarySha256 = file.sha256
+          if (!primaryNormalizedSha256 && file.normalizedSha256) primaryNormalizedSha256 = file.normalizedSha256
+        } catch {
+          // Snapshot absent or unreadable on this machine; fall through to Git lookup
+        }
+      }
+    }
+
+    // Fast path: if we already know the adopted primary .md matches current disk bytes/normalized bytes,
+    // main Markdown clauses are guaranteed unchanged (any remaining drift is associated materials only).
+    if (restoredBytes) {
+      const restoredSha = sha256(restoredBytes)
+      const restoredNorm = normalizeUtf8Bytes(restoredBytes).normalizedSha256 ?? null
+      if (matchesDiskBytes(restoredSha, restoredNorm)) {
+        return { fingerprints: null, summaries: null, mainSpecUnchanged: true }
+      }
+    } else if (matchesDiskBytes(primarySha256, primaryNormalizedSha256)) {
+      return { fingerprints: null, summaries: null, mainSpecUnchanged: true }
+    }
+
+    // 3. Git historical text lookup using primary .md file hash (with --follow rename support)
+    if (!restoredBytes && (primarySha256 || primaryNormalizedSha256)) {
+      for (const pathCandidate of candidatePaths) {
+        try {
+          const gitText = resolveGitHistoricalText(
+            rootPath,
+            pathCandidate,
+            primarySha256 ?? '',
+            primaryNormalizedSha256 ?? undefined,
+          )
+          if (gitText) {
+            restoredBytes = gitText
+            restoredCacheKey = `adopted-git:${sha256(gitText)}`
+            break
+          }
+        } catch { /* Try next path candidate */ }
+      }
+    }
+
+    // 4. Team Round candidate commit direct lookup (only accepted when cryptographically verified)
+    if (!restoredBytes && hints.candidateCommit) {
+      for (const pathCandidate of candidatePaths) {
+        try {
+          const candidateBytes = resolveGitTextAtCommit(rootPath, pathCandidate, hints.candidateCommit)
+          if (!candidateBytes) continue
+          const candSha = sha256(candidateBytes)
+          const candNorm = normalizeUtf8Bytes(candidateBytes).normalizedSha256 ?? null
+          const verifiedByPrimary = Boolean(
+            (primarySha256 && candSha === primarySha256) ||
+            (primaryNormalizedSha256 && candNorm === primaryNormalizedSha256),
+          )
+          const verifiedBySingleFileMaterial = Boolean(
+            !primarySha256 && hints.adoptedScope && (
+              materialDigest(hints.adoptedScope, [{ path: pathCandidate, sha256: candSha }]) === adoptedSpecDigest ||
+              (candNorm && materialDigest(hints.adoptedScope, [{ path: pathCandidate, sha256: candNorm }]) === adoptedSpecDigest)
+            ),
+          )
+          if (verifiedByPrimary || verifiedBySingleFileMaterial) {
+            if (matchesDiskBytes(candSha, candNorm)) {
+              return { fingerprints: null, summaries: null, mainSpecUnchanged: true }
+            }
+            restoredBytes = candidateBytes
+            restoredCacheKey = `adopted-commit:${hints.candidateCommit}:${candSha}`
+            break
+          }
+        } catch { /* Candidate commit unavailable or unverified */ }
+      }
+    }
+
+    // 5. Fallback for raw-file-digest adopted version (e.g., local Bot delivery storing raw .md SHA-256)
+    if (!restoredBytes && !primarySha256 && /^[a-f0-9]{64}$/.test(adoptedSpecDigest)) {
+      if (matchesDiskBytes(adoptedSpecDigest, adoptedSpecDigest)) {
+        return { fingerprints: null, summaries: null, mainSpecUnchanged: true }
+      }
+      try {
+        const gitText = resolveGitHistoricalText(rootPath, sourcePath, adoptedSpecDigest, adoptedSpecDigest)
+        if (gitText) {
+          restoredBytes = gitText
+          restoredCacheKey = `adopted-git-raw:${adoptedSpecDigest}`
+        }
+      } catch { /* Unable to restore */ }
+    }
+
+    if (restoredBytes && restoredCacheKey) {
+      try {
+        const parsed = parseCached(restoredCacheKey, restoredBytes.toString('utf8'))
+        if (parsed.acs.length > 0) {
+          return {
+            fingerprints: new Map(parsed.acs.map(ac => [ac.id, ac.normalizedFingerprint])),
+            summaries: new Map(parsed.acs.map(ac => [ac.id, ac.summary])),
+            mainSpecUnchanged: false,
+          }
+        }
+      } catch { /* Fall back to archive fingerprint or conservative drift */ }
+    }
+
+    return { fingerprints: null, summaries: null, mainSpecUnchanged: false }
   }
 
   async readSpecClauses(
@@ -767,6 +964,7 @@ export class SpecClausesService {
     // Read current disk markdown safely
     let diskText: string | null = null
     let diskDigest: string | null = null
+    let diskNormalizedDigest: string | null = null
     let sourceHealth: SpecClausesResponse['sourceHealth'] = 'available'
     let sourceMessage: string | undefined
 
@@ -778,6 +976,7 @@ export class SpecClausesService {
         const src = this.workbench.source(specId)
         diskText = src.text
         diskDigest = src.digest
+        diskNormalizedDigest = normalizeUtf8Bytes(Buffer.from(src.text, 'utf8')).normalizedSha256 ?? null
       } catch (error) {
         sourceHealth = 'unreadable'
         sourceMessage = error instanceof Error ? error.message : '读取规格正文失败。'
@@ -792,7 +991,12 @@ export class SpecClausesService {
     let authoritySource: AuthoritySourceKind = 'none'
     let authorityAcs = new Map<string, AuthorityAcRecord>()
     let adoptedSpecDigest: string | null = null
+    let adoptedPrimarySha256: string | null = null
+    let adoptedCandidateCommit: string | null = null
+    let adoptedScope: string | null = null
+    let hasArchiveFingerprints = false
     let specDigestDrifted = false
+    let materialDigestChanged = false
     let teamSpecId: string | null = null
     let teamFreshness: SpecClausesResponse['teamFreshness']
     let teamReadAt: string | undefined
@@ -800,6 +1004,10 @@ export class SpecClausesService {
     let teamRoundStatus: string | null = null
     let offlineListSummary: SpecClausesResponse['offlineListSummary']
     let originRestricted = false
+
+    const currentMaterialDigests = new Set<string>()
+    if (view.content.artifactDigest) currentMaterialDigests.add(view.content.artifactDigest)
+    if (view.content.normalizedArtifactDigest) currentMaterialDigests.add(view.content.normalizedArtifactDigest)
 
     const repoIdentity = teamCtx.configured ? await this.resolveRepoIdentity(rootPath, signal) : null
     const fullRepoPath = repoIdentity
@@ -832,13 +1040,18 @@ export class SpecClausesService {
             authoritySource = extracted.authoritySource
             authorityAcs = extracted.authorityAcs
             adoptedSpecDigest = extracted.adoptedSpecDigest
+            adoptedPrimarySha256 = extracted.adoptedPrimarySha256
+            adoptedCandidateCommit = extracted.adoptedCandidateCommit
+            adoptedScope = extracted.adoptedScope
             teamRoundId = extracted.roundId
             teamRoundStatus = extracted.roundStatus
-            const currentCapturedDigest = view.content.artifactDigest ?? diskDigest
-            specDigestDrifted = Boolean(
-              adoptedSpecDigest && currentCapturedDigest && adoptedSpecDigest !== currentCapturedDigest &&
-              (!diskDigest || adoptedSpecDigest !== diskDigest),
+            const matchesCurrentMaterial = Boolean(adoptedSpecDigest && currentMaterialDigests.has(adoptedSpecDigest))
+            const matchesDiskRaw = Boolean(
+              (adoptedSpecDigest && ((diskDigest && adoptedSpecDigest === diskDigest) || (diskNormalizedDigest && adoptedSpecDigest === diskNormalizedDigest))) ||
+              (adoptedPrimarySha256 && ((diskDigest && adoptedPrimarySha256 === diskDigest) || (diskNormalizedDigest && adoptedPrimarySha256 === diskNormalizedDigest))),
             )
+            materialDigestChanged = Boolean(adoptedSpecDigest && currentMaterialDigests.size > 0 && !matchesCurrentMaterial)
+            specDigestDrifted = Boolean(adoptedSpecDigest && !matchesCurrentMaterial && !matchesDiskRaw)
           } catch {
             // Offline without per-AC detail cache -> LOCK to teamOfflineUnverified, NEVER downgrade!
             authoritySource = 'teamOfflineUnverified'
@@ -868,30 +1081,105 @@ export class SpecClausesService {
         authoritySource = 'localArchive'
         authorityAcs = archive.authorityAcs
         adoptedSpecDigest = archive.adoptedSpecDigest
-        const currentCapturedDigest = view.content.artifactDigest ?? diskDigest
-        specDigestDrifted = Boolean(
-          adoptedSpecDigest && currentCapturedDigest && adoptedSpecDigest !== currentCapturedDigest &&
-          (!diskDigest || adoptedSpecDigest !== diskDigest),
+        adoptedScope = archive.adoptedScope
+        hasArchiveFingerprints = archive.hasArchiveFingerprints
+        // Include archived frozen material observation digests (same basis as readLocalArchive)
+        try {
+          const archivedObs = this.workbench.observeArchivedVersion(specRow, rootPath)
+          if (archivedObs?.digest) currentMaterialDigests.add(archivedObs.digest)
+          if (archivedObs?.normalizedDigest) currentMaterialDigests.add(archivedObs.normalizedDigest)
+        } catch { /* Spec may be draft / uncapturable; fall through to clause-level comparison */ }
+        const matchesCurrentMaterial = Boolean(adoptedSpecDigest && currentMaterialDigests.has(adoptedSpecDigest))
+        const matchesDiskRaw = Boolean(
+          adoptedSpecDigest && (
+            (diskDigest && adoptedSpecDigest === diskDigest) ||
+            (diskNormalizedDigest && adoptedSpecDigest === diskNormalizedDigest)
+          ),
         )
+        materialDigestChanged = Boolean(adoptedSpecDigest && currentMaterialDigests.size > 0 && !matchesCurrentMaterial)
+        specDigestDrifted = Boolean(adoptedSpecDigest && !matchesCurrentMaterial && !matchesDiskRaw)
       } else {
         const bot = this.extractBotLocalAuthorityRecords(
           specId,
           diskDigest,
           view.content.artifactDigest ?? null,
+          view.content.normalizedArtifactDigest ?? null,
+          diskNormalizedDigest,
         )
         if (bot) {
           authoritySource = 'botLocal'
           authorityAcs = bot.authorityAcs
           adoptedSpecDigest = bot.adoptedSpecDigest
+          materialDigestChanged = Boolean(
+            bot.adoptedSpecDigest && currentMaterialDigests.size > 0 && !currentMaterialDigests.has(bot.adoptedSpecDigest),
+          )
           specDigestDrifted = bot.specDigestDrifted
         }
       }
     }
 
-    // Attempt historical adopted text restoration for exact per-clause fingerprint comparison
-    const adoptedFingerprints = specDigestDrifted
-      ? this.restoreAdoptedFingerprints(specRow, rootPath, adoptedSpecDigest, prior)
-      : null
+    // Combine merged view confirmations (local + .yss/spec-ledger/) with raw SQLite confirmations
+    const mergedConfirmations: ModelRow[] = [
+      ...view.content.confirmations,
+      ...prior.filter(row => !view.content.confirmations.some(c => String(c.id) === String(row.id))),
+    ]
+
+    // Attempt historical adopted text restoration & primary-file equivalence check
+    let adoptedFingerprints: Map<string, string> | null = null
+    let adoptedSummaries: Map<string, string> | null = null
+    let effectiveSpecDigestDrifted = specDigestDrifted
+    let materialOnlyDrifted = Boolean(!specDigestDrifted && materialDigestChanged)
+
+    if (specDigestDrifted) {
+      const restored = this.restoreAdoptedClauses({
+        specRow,
+        rootPath,
+        adoptedSpecDigest,
+        confirmations: mergedConfirmations,
+        diskDigest,
+        diskNormalizedDigest,
+        hints: {
+          primarySha256: adoptedPrimarySha256,
+          candidateCommit: adoptedCandidateCommit,
+          adoptedScope,
+        },
+      })
+      if (restored.mainSpecUnchanged) {
+        effectiveSpecDigestDrifted = false
+        materialOnlyDrifted = materialDigestChanged
+      } else {
+        adoptedFingerprints = restored.fingerprints
+        adoptedSummaries = restored.summaries
+      }
+    }
+
+    // Compute same-caliber archiveAcceptanceRules fingerprints on current disk text when needed
+    let currentArchiveFingerprints: Map<string, string> | null = null
+    if (effectiveSpecDigestDrifted && !adoptedFingerprints && hasArchiveFingerprints && diskText !== null) {
+      const currentRules = archiveAcceptanceRules(diskText)
+      if (currentRules.size > 0) {
+        currentArchiveFingerprints = new Map([...currentRules.entries()].map(([id, rule]) => [id, rule.fingerprint]))
+      }
+    }
+
+    // Diagnostic reason if conservative whole-spec drift is triggered
+    const diagnosticDriftReason = (() => {
+      if (!effectiveSpecDigestDrifted || adoptedFingerprints) return undefined
+      if (authoritySource === 'localArchive') {
+        return hasArchiveFingerprints
+          ? '历史归档缺少部分条款的同口径指纹，且本机确认快照与 Git 历史均未命中旧版正文'
+          : '历史归档未留存逐条指纹，且本机确认快照与 Git 历史均未找到该采用版正文'
+      }
+      if (authoritySource === 'team' || authoritySource === 'teamCancelled') {
+        return adoptedCandidateCommit
+          ? '本机未保存该采用版确认快照，且团队记录的提交与 Git 历史均未命中对应旧版正文（可能为未提交工作区开轮或尚未拉取提交）'
+          : '本机未保存该采用版确认快照，且 Git 历史未找到对应旧版正文'
+      }
+      if (authoritySource === 'botLocal') {
+        return '本机未保存该 Bot 交付对应版本的确认快照，且 Git 历史未找到对应旧版正文'
+      }
+      return '无法还原旧版原文逐条定位变更'
+    })()
 
     const questions = view.content.questions.map(q => ({
       id: q.question.id,
@@ -908,8 +1196,12 @@ export class SpecClausesService {
       parsedAcs: parsed.acs,
       authoritySource,
       authorityAcs,
-      specDigestDrifted,
+      specDigestDrifted: effectiveSpecDigestDrifted,
       adoptedFingerprints,
+      adoptedSummaries,
+      currentArchiveFingerprints,
+      materialOnlyDrifted,
+      driftReason: diagnosticDriftReason,
       questions,
     })
 
@@ -947,6 +1239,8 @@ export class SpecClausesService {
       hasStandardIds: parsed.hasStandardIds,
       hasDrift: projected.hasDrift,
       driftMode: projected.driftMode,
+      ...(projected.materialOnlyDrift ? { materialOnlyDrift: true } : {}),
+      ...(projected.driftReason ? { driftReason: projected.driftReason } : {}),
       originRestricted,
       summary: {
         frTotal: projected.frs.length,
@@ -957,6 +1251,7 @@ export class SpecClausesService {
         adoptedOnlyRemovedCount: projected.adoptedOnlyRemovedAcs.length,
         adoptedScopeAcTotal: projected.adoptedScopeAcs.length,
         adoptedBucketCounts: projected.adoptedBucketCounts,
+        degradedPassedCount: projected.degradedPassedCount,
         warningCount: parsed.warnings.length,
         unmappedPendingOqCount: projected.unmappedPendingQuestions.length,
       },
@@ -1051,6 +1346,7 @@ export class SpecClausesService {
         adoptedOnlyRemovedCount: 0,
         adoptedScopeAcTotal: acs.length,
         adoptedBucketCounts: bucketCounts,
+        degradedPassedCount: 0,
         warningCount: 0,
         unmappedPendingOqCount: 0,
       },

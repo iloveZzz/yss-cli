@@ -432,16 +432,33 @@ export function resolveGitHistoricalText(
   try {
     const realRoot = realpathSync(root)
     if (!inside(realRoot, resolve(realRoot, filePath))) return null
-    const commitsRaw = execFileSync('git', ['-C', realRoot, 'log', '-n', '20', '--format=%H', '--', filePath], {
-      encoding: 'utf8',
-      timeout: 2500,
-      env: GIT_READ_ENV,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim()
-    if (!commitsRaw) return null
-    for (const commit of commitsRaw.split('\n').map(line => line.trim()).filter(Boolean)) {
+    const logRaw = execFileSync(
+      'git',
+      ['-C', realRoot, 'log', '--follow', '-n', '50', '--name-only', '--format=__COMMIT__%H', '--', filePath],
+      {
+        encoding: 'utf8',
+        timeout: 2500,
+        env: GIT_READ_ENV,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
+    ).trim()
+    if (!logRaw) return null
+    const entries: Array<{ commit: string, path: string }> = []
+    let currentCommit: string | null = null
+    for (const rawLine of logRaw.split('\n')) {
+      const line = rawLine.trim()
+      if (!line) continue
+      if (line.startsWith('__COMMIT__')) {
+        currentCommit = line.slice('__COMMIT__'.length).trim()
+      } else if (currentCommit) {
+        entries.push({ commit: currentCommit, path: line })
+        currentCommit = null
+      }
+    }
+    for (const entry of entries) {
+      if (!isSafeLedgerRelativePath(entry.path)) continue
       try {
-        const bytes = execFileSync('git', ['-C', realRoot, 'show', `${commit}:${filePath}`], {
+        const bytes = execFileSync('git', ['-C', realRoot, 'show', `${entry.commit}:${entry.path}`], {
           timeout: 2500,
           maxBuffer: 4 * 1024 * 1024,
           env: GIT_READ_ENV,
@@ -456,4 +473,25 @@ export function resolveGitHistoricalText(
     }
   } catch { /* Not a git repo or git unavailable */ }
   return null
+}
+
+export function resolveGitTextAtCommit(
+  root: string,
+  filePath: string,
+  commit: string,
+): Buffer | null {
+  if (!isSafeLedgerRelativePath(filePath)) return null
+  if (!/^[a-f0-9]{40,64}$/i.test(commit)) return null
+  try {
+    const realRoot = realpathSync(root)
+    if (!inside(realRoot, resolve(realRoot, filePath))) return null
+    return execFileSync('git', ['-C', realRoot, 'show', `${commit}:./${filePath}`], {
+      timeout: 2500,
+      maxBuffer: 4 * 1024 * 1024,
+      env: GIT_READ_ENV,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+  } catch {
+    return null
+  }
 }
