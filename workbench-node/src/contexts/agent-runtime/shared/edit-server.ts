@@ -98,6 +98,20 @@ export interface EditServerOptions {
   onSearchMemoryAndHistory?: (input: { query: string, scope?: string, since?: string, cursor?: string }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
   onReadProjectWiki?: (input: { action: 'list' | 'search' | 'read', target?: 'project' | 'home', path?: string, query?: string }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
   onReadSkill?: (input: { skillId: string, reference?: 'references/example.md' }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
+  /** Governed Word (.docx) document analysis & template/generation tools available across all Bot sessions. */
+  onReadWordDocument?: (input: { path: string, maxChars?: number, includeHeadersFooters?: boolean, includeComments?: boolean }) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
+  onWriteWordDocument?: (
+    input: {
+      outputPath: string
+      outputTarget?: 'staging' | 'workspace'
+      templatePath?: string
+      replacementsJson?: string
+      contentMarkdown?: string
+      appendMarkdown?: string
+      title?: string
+    },
+    signal?: AbortSignal,
+  ) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
   /** FR-08.2 / CM-Q10: Explicit authorization predicate for CONTEXT.md / docs/project-facts.md writes (default false). */
   allowRepoFactWrite?: (relPath: string) => boolean
   /** Live context watermark provider for mid-turn context explosion alerts. */
@@ -135,6 +149,7 @@ export interface EditServerHandle {
   setupTools: boolean
   verifierTools: boolean
   homeWorkspaceTools?: boolean
+  wordDocumentTools?: boolean
   cuaTools?: ReadonlyArray<{
     name: string
     description: string
@@ -569,6 +584,56 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         return mcpToolResult(parsed.error.issues[0]?.message ?? 'read_skill 参数无效。', true, 'invalid_input')
       }
       const res = await options.onReadSkill(parsed.data)
+      return mcpToolResult(res.text, res.isError === true, res.errorCode)
+    }
+
+    if (name === 'read_word_document') {
+      if (!options.onReadWordDocument) {
+        return mcpToolResult('当前会话未启用 Word 文档读取工具。', true, 'tool_unavailable')
+      }
+      const parsed = z.object({
+        path: z.string().trim().min(1, 'path 不能为空').max(1024),
+        max_chars: z.number().int().min(1000).max(60000).optional(),
+        include_headers_footers: z.boolean().optional(),
+        include_comments: z.boolean().optional(),
+      }).safeParse(args)
+      if (!parsed.success) {
+        return mcpToolResult(parsed.error.issues[0]?.message ?? 'read_word_document 参数无效。', true, 'invalid_input')
+      }
+      const res = await options.onReadWordDocument({
+        path: parsed.data.path,
+        maxChars: parsed.data.max_chars,
+        includeHeadersFooters: parsed.data.include_headers_footers,
+        includeComments: parsed.data.include_comments,
+      })
+      return mcpToolResult(res.text, res.isError === true, res.errorCode)
+    }
+
+    if (name === 'write_word_document') {
+      if (!options.onWriteWordDocument) {
+        return mcpToolResult('当前会话未启用 Word 文档生成工具。', true, 'tool_unavailable')
+      }
+      const parsed = z.object({
+        output_path: z.string().trim().min(1, 'output_path 不能为空').max(512),
+        output_target: z.enum(['staging', 'workspace']).optional(),
+        template_path: z.string().trim().max(1024).optional(),
+        replacements_json: z.string().max(100000).optional(),
+        content_markdown: z.string().max(250000).optional(),
+        append_markdown: z.string().max(250000).optional(),
+        title: z.string().trim().max(256).optional(),
+      }).safeParse(args)
+      if (!parsed.success) {
+        return mcpToolResult(parsed.error.issues[0]?.message ?? 'write_word_document 参数无效。', true, 'invalid_input')
+      }
+      const res = await options.onWriteWordDocument({
+        outputPath: parsed.data.output_path,
+        outputTarget: parsed.data.output_target,
+        templatePath: parsed.data.template_path || undefined,
+        replacementsJson: parsed.data.replacements_json || undefined,
+        contentMarkdown: parsed.data.content_markdown || undefined,
+        appendMarkdown: parsed.data.append_markdown || undefined,
+        title: parsed.data.title || undefined,
+      }, questionSignal)
       return mcpToolResult(res.text, res.isError === true, res.errorCode)
     }
 
@@ -1110,6 +1175,41 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
           },
         })
       }
+      if (options.onReadWordDocument) {
+        tools.push({
+          name: 'read_word_document',
+          description: '受控只读解析工作区、本轮下载目录或本轮暂存目录内的 Word (.docx) 文档，将标题、段落、表格、页眉页脚、批注与 {{占位符}} 提取为结构化 Markdown 供分析。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', description: '工程工作区相对路径，或本轮下载/暂存目录内的 .docx 绝对路径' },
+              max_chars: { type: 'integer', description: '可选最大返回字符数（1000–60000，默认 16000）' },
+              include_headers_footers: { type: 'boolean', description: '是否包含页眉页脚（默认 true）' },
+              include_comments: { type: 'boolean', description: '是否包含文档批注（默认 true）' },
+            },
+            required: ['path'],
+          },
+        })
+      }
+      if (options.onWriteWordDocument) {
+        tools.push({
+          name: 'write_word_document',
+          description: '基于 .docx 模板（保留原样式/页眉页脚/表格，按段落替换 {{占位符}} 或追加 Markdown 内容）或从零生成标准 Word (.docx) 文档。支持写入有效工程工作区（output_target:"workspace"）或本轮隔离暂存目录（output_target:"staging"，可直接传给 cua_browser_set_input_files 上传且轮次结束自动清理）。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              output_path: { type: 'string', description: '输出文件名（staging 模式如 report.docx）或工作区相对路径（workspace 模式如 docs/report.docx）' },
+              output_target: { type: 'string', enum: ['staging', 'workspace'], description: '落盘目标：staging（隔离暂存，默认适合上传测试/无绑定项目）或 workspace（写入有效工程工作区）' },
+              template_path: { type: 'string', description: '可选源 .docx 模板路径（来自工作区或本轮下载目录）' },
+              replacements_json: { type: 'string', description: '可选占位符替换映射的 JSON 字符串，如 {"{{客户名称}}":"测试医院","{{日期}}":"2026-12-10"}' },
+              content_markdown: { type: 'string', description: '从零生成时的 Markdown 正文（支持 # 标题、列表与 | 表格 |）' },
+              append_markdown: { type: 'string', description: '基于模板时在文末追加的 Markdown 内容' },
+              title: { type: 'string', description: '从零生成时的文档标题元数据' },
+            },
+            required: ['output_path'],
+          },
+        })
+      }
       if (options.cuaTools?.definitions.length) {
         for (const def of options.cuaTools.definitions) {
           tools.push({
@@ -1127,7 +1227,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       const toolName = typeof params.name === 'string' ? params.name : ''
       const observeDisconnect = toolName === 'home_workspace' || toolName === 'ask_bot_question' || toolName === 'ask_structured_input'
         || toolName.startsWith('cua_')
-        || (options.beforeWrite && (toolName === 'edit' || toolName === 'write'))
+        || (options.beforeWrite && (toolName === 'edit' || toolName === 'write' || toolName === 'write_word_document'))
       const questionConnection = observeDisconnect ? new AbortController() : undefined
       function disconnectQuestion() {
         if (!res.writableFinished) questionConnection?.abort()
@@ -1180,6 +1280,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     setupTools: Boolean(options.onInspectBotSetup || options.onProposeBotSetup),
     verifierTools: Boolean(options.onRunVerifier),
     homeWorkspaceTools: Boolean(options.onHomeWorkspace),
+    wordDocumentTools: Boolean(options.onReadWordDocument || options.onWriteWordDocument),
     cuaTools: options.cuaTools?.definitions,
     invoke: handleToolCallWithWatermark,
     readonlyRetrievalTools: Boolean(options.onSearchMemoryAndHistory || options.onReadProjectWiki || options.onReadSkill),

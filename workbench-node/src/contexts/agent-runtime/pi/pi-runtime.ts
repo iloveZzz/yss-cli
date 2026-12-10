@@ -61,6 +61,8 @@ const WORKBENCH_BRIDGE_TOOLS: ReadonlySet<string> = new Set([
   'search_memory_and_history',
   'read_project_wiki',
   'read_skill',
+  'read_word_document',
+  'write_word_document',
 ])
 const FIRE_AND_FORGET_UI_METHODS: ReadonlySet<string> = new Set([
   'notify',
@@ -958,6 +960,7 @@ function buildPiEditExtensionSource(
     verifierTools: boolean
     homeWorkspaceTools?: boolean
     readonlyRetrievalTools?: boolean
+    wordDocumentTools?: boolean
     cuaTools?: ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }>
   },
 ): string {
@@ -1189,6 +1192,34 @@ export default function yssEditBridge(pi) {
     }),
     async execute(_id, args, signal) { return callMcp("read_skill", args, signal); }
   });` : ''}
+  ${options.wordDocumentTools ? `
+  pi.registerTool({
+    name: "read_word_document",
+    label: "读取 Word 文档",
+    description: "受控只读解析工作区、本轮下载目录或本轮暂存目录内的 Word (.docx) 文档，将标题、段落、表格、页眉页脚、批注与 {{占位符}} 提取为结构化 Markdown 供分析。",
+    parameters: Type.Object({
+      path: Type.String({ description: "工程工作区相对路径，或本轮下载/暂存目录内的 .docx 绝对路径" }),
+      max_chars: Type.Optional(Type.Integer({ minimum: 1000, maximum: 60000, description: "可选最大返回字符数（默认 16000）" })),
+      include_headers_footers: Type.Optional(Type.Boolean({ description: "是否包含页眉页脚（默认 true）" })),
+      include_comments: Type.Optional(Type.Boolean({ description: "是否包含文档批注（默认 true）" })),
+    }),
+    async execute(_id, args, signal) { return callMcp("read_word_document", args, signal); }
+  });
+  pi.registerTool({
+    name: "write_word_document",
+    label: "生成 Word 文档",
+    description: "基于 .docx 模板（保留原样式/页眉页脚/表格，按段落替换 {{占位符}} 或追加 Markdown 内容）或从零生成标准 Word (.docx) 文档。支持写入工作区（output_target:\"workspace\"）或本轮隔离暂存目录（output_target:\"staging\"，可直接传给 cua_browser_set_input_files 上传且轮次结束自动清理）。",
+    parameters: Type.Object({
+      output_path: Type.String({ description: "输出文件名（staging 如 report.docx）或工作区相对路径（workspace 如 docs/report.docx）" }),
+      output_target: Type.Optional(Type.Union([Type.Literal("staging"), Type.Literal("workspace")])),
+      template_path: Type.Optional(Type.String({ description: "可选源 .docx 模板路径（来自工作区或本轮下载目录）" })),
+      replacements_json: Type.Optional(Type.String({ description: "可选占位符替换映射 JSON 字符串，如 {\"{{客户名称}}\":\"测试医院\"}" })),
+      content_markdown: Type.Optional(Type.String({ description: "从零生成时的 Markdown 正文（支持 # 标题、列表与 | 表格 |）" })),
+      append_markdown: Type.Optional(Type.String({ description: "基于模板时在文末追加的 Markdown 内容" })),
+      title: Type.Optional(Type.String({ description: "从零生成时的文档标题元数据" })),
+    }),
+    async execute(_id, args, signal) { return callMcp("write_word_document", args, signal, true); }
+  });` : ''}
   ${options.cuaTools?.length ? options.cuaTools.map(tool => `
   pi.registerTool({
     name: ${JSON.stringify(tool.name)},
@@ -1334,6 +1365,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
         verifierTools: options.editServer.verifierTools,
         homeWorkspaceTools: options.editServer.homeWorkspaceTools,
         readonlyRetrievalTools: options.editServer.readonlyRetrievalTools,
+        wordDocumentTools: options.editServer.wordDocumentTools,
         cuaTools: options.editServer.cuaTools,
       }),
       { mode: 0o600 },

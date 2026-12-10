@@ -66,6 +66,7 @@ import {
   inspectSpreadsheetFile,
   writeSpreadsheetFixture,
 } from './spreadsheet-fixture.js'
+import { detectWordFormat } from './word-document.js'
 
 export interface GuiToolDefinition {
   name: string
@@ -133,6 +134,9 @@ export interface GuiRoundBroker {
   readonly ephemeralPreviewOrigin?: string
   readonly recordingActive: boolean
   readonly videoInactiveReason?: string
+  readonly downloadsDir: string
+  readonly stagingDir: string
+  registerStagedFile(filePath: string): void
   invokeTool(toolName: string, args: Record<string, unknown>): Promise<CuaToolCallResult>
   cleanup(opts?: { crashed?: boolean }): Promise<void>
 }
@@ -3005,6 +3009,8 @@ export class GuiControlService {
           const detectedFormat = detectSpreadsheetFormat(downloadedPath)
           if (detectedFormat) {
             downloadedGuidanceText = `【表格下载就绪（${detectedFormat}）】文件路径：${downloadedPath}\n可直接调用 cua_spreadsheet_inspect({ path: ${JSON.stringify(downloadedPath)} }) 读取表头，再调用 cua_spreadsheet_write({ output_name: "test.${detectedFormat}", template_path: ${JSON.stringify(downloadedPath)}, rows_csv: "..." }) 填入测试行并上传。`
+          } else if (detectWordFormat(downloadedPath)) {
+            downloadedGuidanceText = `【Word 文档下载就绪（docx）】文件路径：${downloadedPath}\n可直接调用 read_word_document({ path: ${JSON.stringify(downloadedPath)} }) 分析内容与占位符，或调用 write_word_document({ output_path: "result.docx", template_path: ${JSON.stringify(downloadedPath)}, replacements_json: "...", output_target: "staging" }) 生成填充后的 .docx 并通过 cua_browser_set_input_files 上传。`
           } else {
             downloadedGuidanceText = `【下载已落盘】文件路径：${downloadedPath}（${st.size} bytes）`
           }
@@ -3161,6 +3167,14 @@ export class GuiControlService {
       ephemeralPreviewOrigin: ephemeralPreview?.origin,
       recordingActive,
       videoInactiveReason,
+      downloadsDir: roundDirs.downloadsDir,
+      stagingDir: roundStagingDir,
+      registerStagedFile: (filePath: string) => {
+        const real = realpathOrResolve(filePath)
+        if (isPathInsideDir(real, roundStagingDir)) {
+          roundStagingFiles.add(real)
+        }
+      },
       invokeTool,
       cleanup,
     }

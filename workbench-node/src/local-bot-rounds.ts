@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import {
   buildCategoryADeltaBlock,
@@ -59,8 +60,12 @@ import {
 import {
   buildBuiltinGuiGuidance,
   deriveDefaultConversationGuiControlConfig,
+  inspectWordDocument,
+  isPathInsideSensitiveHomeDir,
   isSuppressedExternalCuaSkill,
   resolveEffectiveGuiControlPolicy,
+  sanitizeWordOutputName,
+  writeWordDocument,
   type GuiApprovalDecision,
   type GuiApprovalRequestPayload,
   type GuiControlService,
@@ -1944,10 +1949,180 @@ export class BotRoundsService {
       let lastPersistedUsageRatio: number | null = liveContextUsage?.ratio ?? null
       let lastPersistedWarningLevel = liveContextUsage?.warningLevel ?? 'unknown'
 
+      const wordStagingDir = guiBroker?.stagingDir ?? join(privateCwd, 'word-staging')
+      const wordStagedFiles = new Set<string>()
+      const realOrResolve = (p: string): string => {
+        const abs = resolve(p)
+        try {
+          if (existsSync(abs)) return realpathSync(abs)
+        } catch {
+          // fallback to lexical resolve
+        }
+        return abs
+      }
+      const isInsideDir = (targetPath: string, dirPath: string): boolean => {
+        const normTarget = realOrResolve(targetPath)
+        const normDir = realOrResolve(dirPath)
+        return normTarget === normDir || normTarget.startsWith(`${normDir}${sep}`)
+      }
+      const wordWorkspaceRoots = hasCheckout && params.checkoutRoot && !scopeBlocked
+        ? (allowedDirs.length > 0
+            ? allowedDirs.map(dir => resolve(params.checkoutRoot!, dir))
+            : [resolve(params.checkoutRoot)])
+        : []
+      const resolveSafeWordReadPath = (rawPath: string): { ok: true; resolvedPath: string } | { ok: false; reason: string } => {
+        const trimmed = String(rawPath ?? '').trim()
+        if (!trimmed) return { ok: false, reason: 'Word 文档路径不能为空。' }
+        const candidatePath = isAbsolute(trimmed)
+          ? trimmed
+          : params.checkoutRoot && hasCheckout
+            ? resolve(params.checkoutRoot, trimmed)
+            : resolve(wordStagingDir, trimmed)
+        if (!existsSync(candidatePath)) {
+          return { ok: false, reason: `Word 文件不存在：${trimmed}` }
+        }
+        const lst = lstatSync(candidatePath)
+        if (lst.isSymbolicLink() || !lst.isFile()) {
+          return { ok: false, reason: `禁止读取符号链接或非常规文件：${basename(candidatePath)}` }
+        }
+        const real = realOrResolve(candidatePath)
+        if (isPathInsideSensitiveHomeDir(real, homedir())) {
+          return { ok: false, reason: `禁止读取宿主机敏感目录下的文件：${basename(real)}` }
+        }
+        const inDownloads = Boolean(guiBroker && isInsideDir(real, guiBroker.downloadsDir))
+        const inStaging = wordStagedFiles.has(real) && isInsideDir(real, wordStagingDir)
+        const inWorkspace = wordWorkspaceRoots.some(root => isInsideDir(real, root))
+        if (!inDownloads && !inStaging && !inWorkspace) {
+          return {
+            ok: false,
+            reason: `仅允许读取有效工作区、本轮下载目录或本轮暂存目录内的 Word 文档，已拒绝越界路径：${basename(real)}`,
+          }
+        }
+        return { ok: true, resolvedPath: real }
+      }
+
       editServer = await startEditServer({
         root: params.checkoutRoot ?? privateCwd,
         allowFileTools: hasCheckout && !params.home,
         getContextWatermark: () => liveContextUsage,
+        onReadWordDocument: async (input) => {
+          const safe = resolveSafeWordReadPath(input.path)
+          if (!safe.ok) return { text: safe.reason, isError: true, errorCode: 'unsafe_path' }
+          try {
+            const inspected = inspectWordDocument(safe.resolvedPath, {
+              maxChars: input.maxChars,
+              includeHeadersFooters: input.includeHeadersFooters,
+              includeComments: input.includeComments,
+            })
+            return { text: inspected.summaryText }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            return { text: `读取 Word 文档失败：${msg}`, isError: true, errorCode: 'word_read_failed' }
+          }
+        },
+        onWriteWordDocument: async (input, signal) => {
+          let resolvedTemplatePath: string | undefined
+          if (input.templatePath) {
+            const safeTpl = resolveSafeWordReadPath(input.templatePath)
+            if (!safeTpl.ok) return { text: safeTpl.reason, isError: true, errorCode: 'unsafe_path' }
+            resolvedTemplatePath = safeTpl.resolvedPath
+          }
+          let replacements: Record<string, string> | undefined
+          if (input.replacementsJson) {
+            try {
+              const parsed = JSON.parse(input.replacementsJson)
+              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                return { text: 'replacements_json 必须是 JSON 对象（键值对字符串映射）。', isError: true, errorCode: 'invalid_input' }
+              }
+              replacements = {}
+              for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+                if (k.length > 0) replacements[k] = String(v ?? '')
+              }
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err)
+              return { text: `replacements_json 不是合法 JSON：${msg}`, isError: true, errorCode: 'invalid_input' }
+            }
+          }
+
+          const targetMode: 'staging' | 'workspace' =
+            input.outputTarget ?? (hasCheckout && params.accessMode !== 'readOnly' && !guiBroker ? 'workspace' : 'staging')
+
+          if (targetMode === 'workspace') {
+            if (!hasCheckout || !params.checkoutRoot || scopeBlocked) {
+              return { text: '当前会话未绑定有效工程工作区，无法写入工作区；请改用 output_target: "staging" 写入本轮暂存目录。', isError: true, errorCode: 'no_checkout' }
+            }
+            if (params.accessMode === 'readOnly') {
+              return { text: '当前会话处于只读权限，禁止向工程工作区写入 Word 文档；若仅用于浏览器上传测试，请使用 output_target: "staging"。', isError: true, errorCode: 'read_only' }
+            }
+            const rawRel = input.outputPath.replace(/\\/g, '/').replace(/^\/+/, '').trim()
+            const normalizedRel = rawRel.toLowerCase().endsWith('.docx') ? rawRel : `${rawRel}.docx`
+            if (!normalizedRel || normalizedRel.includes('..') || normalizedRel.startsWith('.git/') || normalizedRel === '.git') {
+              return { text: `工作区输出路径不安全：${input.outputPath}`, isError: true, errorCode: 'unsafe_path' }
+            }
+            if (allowedDirs.length > 0 && !allowedDirs.some(dir => normalizedRel === dir || normalizedRel.startsWith(`${dir}/`))) {
+              return { text: `输出路径不在本轮允许写入的目录范围内：${normalizedRel}`, isError: true, errorCode: 'unsafe_path' }
+            }
+            const absOut = resolve(params.checkoutRoot, normalizedRel)
+            const relCheck = relative(resolve(params.checkoutRoot), absOut)
+            if (relCheck.startsWith('..') || isAbsolute(relCheck)) {
+              return { text: `输出路径越界工作区：${input.outputPath}`, isError: true, errorCode: 'unsafe_path' }
+            }
+            if (existsSync(absOut) && lstatSync(absOut).isSymbolicLink()) {
+              return { text: `禁止覆盖符号链接目标：${normalizedRel}`, isError: true, errorCode: 'unsafe_path' }
+            }
+            if (params.accessMode === 'requestEdit') {
+              const effSignal = signal ?? controller.signal
+              writeApproval ??= requestWriteApproval({ path: normalizedRel, action: 'write' }, effSignal)
+              await writeApproval
+              effSignal.throwIfAborted()
+            }
+            await verifyWriteScope()
+            try {
+              const result = writeWordDocument({
+                outputPath: absOut,
+                templatePath: resolvedTemplatePath,
+                replacements,
+                contentMarkdown: input.contentMarkdown,
+                appendMarkdown: input.appendMarkdown,
+                title: input.title,
+              })
+              return {
+                text: `已写入工作区 Word 文档：${normalizedRel}（${result.bytes} bytes，占位符替换 ${result.replacedCount} 处，新增 ${result.appendedParagraphs} 段 / ${result.appendedTables} 表）。`,
+              }
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err)
+              return { text: `生成 Word 文档失败：${msg}`, isError: true, errorCode: 'word_write_failed' }
+            }
+          }
+
+          // Staging output: isolated temporary directory, auto-cleaned on round exit, zero git pollution
+          const safeFileName = sanitizeWordOutputName(input.outputPath)
+          const stagedOut = join(wordStagingDir, safeFileName)
+          try {
+            const result = writeWordDocument({
+              outputPath: stagedOut,
+              templatePath: resolvedTemplatePath,
+              replacements,
+              contentMarkdown: input.contentMarkdown,
+              appendMarkdown: input.appendMarkdown,
+              title: input.title,
+            })
+            const realOut = realOrResolve(result.outputPath)
+            wordStagedFiles.add(realOut)
+            guiBroker?.registerStagedFile(realOut)
+            const lines = [
+              `已生成本轮受控暂存 Word 文档（docx，${result.bytes} bytes，占位符替换 ${result.replacedCount} 处，新增 ${result.appendedParagraphs} 段 / ${result.appendedTables} 表）。`,
+              `文件路径：${realOut}`,
+              guiBroker
+                ? `下一步可直接调用 cua_browser_set_input_files({ ref: "<file-input-ref>", files: [${JSON.stringify(realOut)}] }) 执行上传（轮次结束后暂存文件自动清理，不污染工程工作区）。`
+                : '该文件位于本轮隔离暂存目录，轮次结束后自动清理；如需保存到工程目录，请指定 output_target: "workspace" 与相对路径。',
+            ]
+            return { text: lines.join('\n') }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            return { text: `生成 Word 文档失败：${msg}`, isError: true, errorCode: 'word_write_failed' }
+          }
+        },
         ...(guiBroker
           ? {
               cuaTools: {
