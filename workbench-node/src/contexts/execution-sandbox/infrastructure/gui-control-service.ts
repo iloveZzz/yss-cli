@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, realpathSync, rmSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { basename, resolve, sep } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { basename, join, resolve, sep } from 'node:path'
 import { WorkbenchError } from '../../../protocol.js'
 import type {
   EffectiveGuiControlPolicy,
@@ -61,6 +61,11 @@ import {
   startEphemeralPrototypePreviewServer,
   type EphemeralPrototypePreviewServer,
 } from './gui-prototype-preview.js'
+import {
+  detectSpreadsheetFormat,
+  inspectSpreadsheetFile,
+  writeSpreadsheetFixture,
+} from './spreadsheet-fixture.js'
 
 export interface GuiToolDefinition {
   name: string
@@ -211,9 +216,19 @@ function verifyToctouSnapshot(snap: FileToctouSnapshot): { ok: true } | { ok: fa
   }
 }
 
+function realpathOrResolve(p: string): string {
+  const abs = resolve(p)
+  try {
+    if (existsSync(abs)) return realpathSync(abs)
+  } catch {
+    // fallback to lexical resolve
+  }
+  return abs
+}
+
 function isPathInsideDir(targetPath: string, rootDir: string): boolean {
-  const normTarget = resolve(targetPath)
-  const normRoot = resolve(rootDir)
+  const normTarget = realpathOrResolve(targetPath)
+  const normRoot = realpathOrResolve(rootDir)
   return normTarget === normRoot || normTarget.startsWith(`${normRoot}${sep}`)
 }
 
@@ -584,6 +599,36 @@ function buildGuiToolDefinitions(
             tab_id: { type: 'string' },
           },
           required: ['ref'],
+        },
+      },
+      {
+        name: 'cua_spreadsheet_inspect',
+        description: '受控只读读取本轮下载目录、本轮暂存目录或有效工作区内的 .xlsx/.csv 文件，返回工作表列表、行号、表头与示例行预览。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: '待读取的 .xlsx 或 .csv 文件路径（来自 cua_browser_download 返回路径、本轮暂存路径或有效工作区路径）' },
+            sheet_name: { type: 'string', description: '可选工作表名称，默认读取首个工作表' },
+            max_rows: { type: 'integer', description: '最多返回的行数（1–100，默认 20）' },
+          },
+          required: ['path'],
+        },
+      },
+      {
+        name: 'cua_spreadsheet_write',
+        description: '基于已下载模板（保留样式、列宽、数据验证与其他工作表）或从零生成 .xlsx/.csv 测试文件至本轮隔离暂存目录（不污染工程工作区，轮次结束后自动清理），返回可直接传给 cua_browser_set_input_files 的路径。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            output_name: { type: 'string', description: '输出文件名（如 contacts-smoke.xlsx 或 test.csv）' },
+            template_path: { type: 'string', description: '可选源模板文件路径（来自 cua_browser_download 或有效工作区）；提供时原样保留模板结构并写入新行' },
+            sheet_name: { type: 'string', description: '可选目标工作表名称，默认首个工作表或 Sheet1' },
+            headers: { type: 'array', items: { type: 'string' }, description: '从零创建时的表头列名数组（与 template_path 互斥）' },
+            rows_csv: { type: 'string', description: '待写入的数据行（标准 CSV 多行文本，每行一条记录，列之间用英文逗号分隔，含逗号的字段用双引号包裹）' },
+            start_row: { type: 'integer', description: '可选起始写入行号（1 基，基于模板时默认紧接现有末行追加）' },
+            mode: { type: 'string', enum: ['append', 'replace_rows'], description: '基于模板时的写入模式：append（默认，追加到末行后）或 replace_rows（从 start_row 起替换数据行）' },
+          },
+          required: ['output_name'],
         },
       },
     )
@@ -1547,6 +1592,13 @@ export class GuiControlService {
       return Boolean(activeBrowserTargetId && activeBrowserTabId)
     }
 
+    const roundStagingDir = join(
+      tmpdir(),
+      'yss-cua-staging',
+      params.jobId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || randomUUID(),
+    )
+    const roundStagingFiles = new Set<string>()
+
     // 5-minute idle TTL keepalive timer (FR-07.1): ping every 90s via real `get_session` (valid additionalProperties:false schema)
     const keepaliveTimer = setInterval(() => {
       if (revoked) return
@@ -1623,6 +1675,13 @@ export class GuiControlService {
       if (this.nativeDesktopLease?.jobId === params.jobId) {
         this.nativeDesktopLease = null
       }
+      try {
+        if (existsSync(roundStagingDir)) {
+          rmSync(roundStagingDir, { recursive: true, force: true })
+        }
+      } catch {
+        // Best-effort staging cleanup on round exit.
+      }
     }
 
     const activeRecord: ActiveGuiRoundRecord = {
@@ -1659,6 +1718,36 @@ export class GuiControlService {
       params.traceHooks?.onEvidence?.(evidence)
     }
 
+    const resolveSafeSpreadsheetReadPath = (rawPath: string): { ok: true; resolvedPath: string } | { ok: false; reason: string } => {
+      const trimmed = String(rawPath ?? '').trim()
+      if (!trimmed || !existsSync(trimmed)) {
+        return { ok: false, reason: `表格文件不存在：${trimmed || '(空路径)'}` }
+      }
+      const lst = lstatSync(trimmed)
+      if (lst.isSymbolicLink() || !lst.isFile()) {
+        return { ok: false, reason: `禁止读取符号链接或非常规文件：${basename(trimmed)}` }
+      }
+      let resolvedPath = resolve(trimmed)
+      try {
+        resolvedPath = realpathSync(trimmed)
+      } catch {
+        // keep resolved
+      }
+      if (isPathInsideSensitiveHomeDir(resolvedPath, homedir())) {
+        return { ok: false, reason: `禁止读取宿主机敏感目录下的文件：${basename(resolvedPath)}` }
+      }
+      const inDownloads = isPathInsideDir(resolvedPath, roundDirs.downloadsDir)
+      const inStaging = roundStagingFiles.has(resolvedPath) && isPathInsideDir(resolvedPath, roundStagingDir)
+      const inWorkspace = params.effectiveWorkspaceRoots.some(root => isPathInsideDir(resolvedPath, root))
+      if (!inDownloads && !inStaging && !inWorkspace) {
+        return {
+          ok: false,
+          reason: `仅允许读取本轮下载目录、本轮暂存目录或有效工作区内的表格文件，已拒绝越界路径：${basename(resolvedPath)}`,
+        }
+      }
+      return { ok: true, resolvedPath }
+    }
+
     const inspectUploadFiles = (rawPaths: readonly string[]): {
       candidates: UploadCandidateMetadata[]
       snapshots: FileToctouSnapshot[]
@@ -1680,6 +1769,7 @@ export class GuiControlService {
             isDirectory: false,
             isRegularFile: false,
             inEffectiveWorkspace: false,
+            inRoundStagingDir: false,
             insideDataDir: false,
             insideSensitiveHomeDir: false,
           })
@@ -1698,6 +1788,8 @@ export class GuiControlService {
         const inEffectiveWorkspace = params.effectiveWorkspaceRoots.some(root =>
           isPathInsideDir(resolvedPath, root),
         )
+        const inRoundStagingDir =
+          !isSymlink && roundStagingFiles.has(resolvedPath) && isPathInsideDir(resolvedPath, roundStagingDir)
         const insideDataDir = isPathInsideDir(resolvedPath, this.dataDir)
         const insideSensitiveHomeDir = isPathInsideSensitiveHomeDir(resolvedPath, home)
         candidates.push({
@@ -1710,6 +1802,7 @@ export class GuiControlService {
           isDirectory: lst.isDirectory(),
           isRegularFile: lst.isFile() && !isSymlink,
           inEffectiveWorkspace,
+          inRoundStagingDir,
           insideDataDir,
           insideSensitiveHomeDir,
         })
@@ -1868,6 +1961,134 @@ export class GuiControlService {
           ok: true,
           content: [{ type: 'text', text: guideText }],
           rawText: guideText,
+        }
+      }
+
+      // Governed spreadsheet inspect/write helpers (zero shell; bridges downloaded templates -> staged fixtures -> browser upload)
+      if (toolName === 'cua_spreadsheet_inspect') {
+        if (effectivePolicy.level === 'G1') {
+          emitPolicyDenied(toolName, 'LEVEL_INSUFFICIENT', 'G1 档位未开启受控表格工具。', args)
+          return {
+            ok: false,
+            isError: true,
+            content: [{ type: 'text', text: '策略拒访：G1 档位未开启受控表格工具。' }],
+            rawText: '策略拒访：G1 档位未开启受控表格工具。',
+            errorCode: 'LEVEL_INSUFFICIENT',
+          }
+        }
+        const rawPath = typeof args.path === 'string' ? args.path : ''
+        const safe = resolveSafeSpreadsheetReadPath(rawPath)
+        if (!safe.ok) {
+          emitPolicyDenied(toolName, 'UPLOAD_PROTECTED_OR_INVALID_FILE', safe.reason, args)
+          return {
+            ok: false,
+            isError: true,
+            content: [{ type: 'text', text: `策略拒访：${safe.reason}` }],
+            rawText: safe.reason,
+            errorCode: 'UPLOAD_PROTECTED_OR_INVALID_FILE',
+          }
+        }
+        try {
+          const inspected = inspectSpreadsheetFile(safe.resolvedPath, {
+            sheetName: typeof args.sheet_name === 'string' && args.sheet_name.trim() ? args.sheet_name.trim() : undefined,
+            maxRows: typeof args.max_rows === 'number' && Number.isFinite(args.max_rows) ? args.max_rows : undefined,
+          })
+          return {
+            ok: true,
+            content: [{ type: 'text', text: inspected.summaryText }],
+            rawText: inspected.summaryText,
+            structured: {
+              filePath: inspected.filePath,
+              format: inspected.format,
+              sheets: inspected.sheets,
+              activeSheet: inspected.activeSheet,
+              totalNonEmptyRows: inspected.totalNonEmptyRows,
+            },
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          return {
+            ok: false,
+            isError: true,
+            content: [{ type: 'text', text: `读取表格失败：${msg}` }],
+            rawText: msg,
+            errorCode: 'SPREADSHEET_READ_FAILED',
+          }
+        }
+      }
+
+      if (toolName === 'cua_spreadsheet_write') {
+        if (effectivePolicy.level === 'G1') {
+          emitPolicyDenied(toolName, 'LEVEL_INSUFFICIENT', 'G1 档位未开启受控表格写入工具。', args)
+          return {
+            ok: false,
+            isError: true,
+            content: [{ type: 'text', text: '策略拒访：G1 档位未开启受控表格写入工具。' }],
+            rawText: '策略拒访：G1 档位未开启受控表格写入工具。',
+            errorCode: 'LEVEL_INSUFFICIENT',
+          }
+        }
+        let resolvedTemplatePath: string | undefined
+        if (typeof args.template_path === 'string' && args.template_path.trim()) {
+          const safe = resolveSafeSpreadsheetReadPath(args.template_path)
+          if (!safe.ok) {
+            emitPolicyDenied(toolName, 'UPLOAD_PROTECTED_OR_INVALID_FILE', safe.reason, args)
+            return {
+              ok: false,
+              isError: true,
+              content: [{ type: 'text', text: `策略拒访：${safe.reason}` }],
+              rawText: safe.reason,
+              errorCode: 'UPLOAD_PROTECTED_OR_INVALID_FILE',
+            }
+          }
+          resolvedTemplatePath = safe.resolvedPath
+        }
+        try {
+          const result = writeSpreadsheetFixture({
+            outputDir: roundStagingDir,
+            outputName: typeof args.output_name === 'string' ? args.output_name : 'fixture.xlsx',
+            templatePath: resolvedTemplatePath,
+            sheetName: typeof args.sheet_name === 'string' && args.sheet_name.trim() ? args.sheet_name.trim() : undefined,
+            headers: Array.isArray(args.headers) ? args.headers.map(h => String(h ?? '')) : undefined,
+            rowsCsv: typeof args.rows_csv === 'string' ? args.rows_csv : undefined,
+            startRow: typeof args.start_row === 'number' && Number.isFinite(args.start_row) ? Math.round(args.start_row) : undefined,
+            mode: args.mode === 'replace_rows' ? 'replace_rows' : 'append',
+          })
+          let realOut = resolve(result.outputPath)
+          try {
+            realOut = realpathSync(result.outputPath)
+          } catch {
+            // keep resolved
+          }
+          roundStagingFiles.add(realOut)
+          const text = [
+            `已生成受控暂存表格（${result.format}，${result.bytes} bytes，工作表 "${result.activeSheet}"，写入 ${result.writtenRows} 行：Row ${result.firstWrittenRow}–${result.lastWrittenRow}）。`,
+            `文件路径：${realOut}`,
+            `下一步可直接调用 cua_browser_set_input_files({ ref: "<file-input-ref>", files: [${JSON.stringify(realOut)}] }) 执行上传（轮次结束后暂存文件自动清理，不污染工程工作区）。`,
+          ].join('\n')
+          return {
+            ok: true,
+            content: [{ type: 'text', text }],
+            rawText: text,
+            structured: {
+              outputPath: realOut,
+              format: result.format,
+              activeSheet: result.activeSheet,
+              writtenRows: result.writtenRows,
+              firstWrittenRow: result.firstWrittenRow,
+              lastWrittenRow: result.lastWrittenRow,
+              bytes: result.bytes,
+            },
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          return {
+            ok: false,
+            isError: true,
+            content: [{ type: 'text', text: `生成表格失败：${msg}` }],
+            rawText: msg,
+            errorCode: 'SPREADSHEET_WRITE_FAILED',
+          }
         }
       }
 
@@ -2737,13 +2958,20 @@ export class GuiControlService {
 
       // Download size & path enforcement after driver_download
       let downloadSummary: GuiEvidenceItemDto['downloads']
+      let downloadedGuidanceText: string | undefined
       if (driverToolName === 'browser_download' && driverRes.ok) {
+        const downloadId =
+          typeof driverRes.structured?.download_id === 'string' && driverRes.structured.download_id.trim()
+            ? basename(driverRes.structured.download_id.trim())
+            : undefined
         const downloadedPath =
           typeof driverRes.structured?.path === 'string'
             ? driverRes.structured.path
             : typeof driverRes.structured?.file_path === 'string'
               ? driverRes.structured.file_path
-              : undefined
+              : downloadId
+                ? join(roundDirs.downloadsDir, downloadId)
+                : undefined
         if (downloadedPath && existsSync(downloadedPath)) {
           const st = lstatSync(downloadedPath)
           if (
@@ -2774,6 +3002,12 @@ export class GuiControlService {
               origin: currentBrowserUrl,
             },
           ]
+          const detectedFormat = detectSpreadsheetFormat(downloadedPath)
+          if (detectedFormat) {
+            downloadedGuidanceText = `【表格下载就绪（${detectedFormat}）】文件路径：${downloadedPath}\n可直接调用 cua_spreadsheet_inspect({ path: ${JSON.stringify(downloadedPath)} }) 读取表头，再调用 cua_spreadsheet_write({ output_name: "test.${detectedFormat}", template_path: ${JSON.stringify(downloadedPath)}, rows_csv: "..." }) 填入测试行并上传。`
+          } else {
+            downloadedGuidanceText = `【下载已落盘】文件路径：${downloadedPath}（${st.size} bytes）`
+          }
         }
       }
 
@@ -2801,6 +3035,9 @@ export class GuiControlService {
       }
 
       const filtered = filterVisionAndArchiveFrames(toolName, args, driverRes)
+      if (downloadedGuidanceText) {
+        filtered.content.push({ type: 'text', text: downloadedGuidanceText })
+      }
 
       // Optional single-turn `observe_after: true` on navigate / click / select:
       // fetches compact semantic_v2 snapshot immediately in the same tool call to cut LLM round-trips in half!

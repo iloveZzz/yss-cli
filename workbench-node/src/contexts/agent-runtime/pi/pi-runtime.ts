@@ -1062,12 +1062,12 @@ export default function yssEditBridge(pi) {
   pi.registerTool({
     name: "update_plan",
     label: "更新计划",
-    description: "在复杂任务中报告本轮实际步骤。每次提交完整列表，随执行更新状态。",
+    description: "仅在复杂多步骤任务中汇报本轮实际步骤；简单单步任务无需调用；若调用失败请勿反复重试，直接继续主任务。每次提交完整字符串数组，每项可用 [进行中]/[已完成]/[待办] 前缀标明状态（如 [\"[进行中] 读取目标页\", \"[待办] 验证删除功能\"]）。",
     parameters: Type.Object({
-      steps: Type.Array(Type.Object({
-        title: Type.String({ minLength: 1, maxLength: 512 }),
-        status: Type.Union([Type.Literal("pending"), Type.Literal("inProgress"), Type.Literal("completed")]),
-      }), { minItems: 1, maxItems: 20 }),
+      steps: Type.Array(
+        Type.String({ minLength: 1, maxLength: 512, description: "单步标题，支持 [进行中]/[已完成]/[待办] 或 [inProgress]/[completed]/[pending] 前缀，默认 pending" }),
+        { minItems: 1, maxItems: 20 },
+      ),
     }),
     async execute(_id, args, signal) { return callMcp("update_plan", args, signal); }
   });` : ''}
@@ -1194,7 +1194,11 @@ export default function yssEditBridge(pi) {
     name: ${JSON.stringify(tool.name)},
     label: ${JSON.stringify(`桌面控制 · ${tool.name}`)},
     description: ${JSON.stringify(tool.description)},
-    parameters: Type.Object({}, { additionalProperties: true }),
+    parameters: ${JSON.stringify(
+      tool.inputSchema && typeof tool.inputSchema === 'object'
+        ? tool.inputSchema
+        : { type: 'object', properties: {}, additionalProperties: true },
+    )},
     async execute(_id, args, signal) { return callMcp(${JSON.stringify(tool.name)}, args ?? {}, signal, true); }
   });`).join('\n') : ''}
 }

@@ -462,16 +462,42 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       if (!options.onUpdatePlan) {
         return mcpToolResult('当前会话未启用计划工具。', true)
       }
-      const parsed = z.object({
-        steps: z.array(z.object({
-          title: z.string().trim().min(1).max(512),
-          status: z.enum(['pending', 'inProgress', 'completed']),
-        })).min(1).max(20),
-      }).safeParse(args)
-      if (!parsed.success) {
-        return mcpToolResult('update_plan 参数无效：steps 须包含 1 到 20 条有效步骤。', true)
+      const normalizeStepItem = (item: unknown): { title: string; status: 'pending' | 'inProgress' | 'completed' } | null => {
+        if (typeof item === 'string') {
+          const trimmed = item.trim()
+          if (!trimmed) return null
+          const prefixMatch = /^[\[【]\s*([^\]】]+?)\s*[\]】]\s*(.+)$/.exec(trimmed)
+          if (prefixMatch) {
+            const rawTag = prefixMatch[1]!.trim().toLowerCase()
+            const title = prefixMatch[2]!.trim().slice(0, 512)
+            if (!title) return null
+            if (rawTag === '进行中' || rawTag === 'inprogress' || rawTag === 'in_progress' || rawTag === 'doing' || rawTag === 'active') {
+              return { title, status: 'inProgress' }
+            }
+            if (rawTag === '已完成' || rawTag === '完成' || rawTag === 'completed' || rawTag === 'done') {
+              return { title, status: 'completed' }
+            }
+            return { title, status: 'pending' }
+          }
+          return { title: trimmed.slice(0, 512), status: 'pending' }
+        }
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          const rec = item as Record<string, unknown>
+          const title = typeof rec.title === 'string' ? rec.title.trim().slice(0, 512) : ''
+          const status = rec.status === 'pending' || rec.status === 'inProgress' || rec.status === 'completed' ? rec.status : 'pending'
+          if (!title) return null
+          return { title, status }
+        }
+        return null
       }
-      await options.onUpdatePlan(parsed.data.steps)
+      const rawSteps = Array.isArray(args.steps) ? args.steps : []
+      const normalizedSteps = rawSteps
+        .map(normalizeStepItem)
+        .filter((s): s is { title: string; status: 'pending' | 'inProgress' | 'completed' } => s !== null)
+      if (normalizedSteps.length < 1 || normalizedSteps.length > 20 || normalizedSteps.length !== rawSteps.length) {
+        return mcpToolResult('update_plan 参数无效：steps 须包含 1 到 20 条有效步骤（字符串数组如 ["[进行中] 步骤一"] 或对象数组）。请勿反复重试，直接继续主任务。', true)
+      }
+      await options.onUpdatePlan(normalizedSteps)
       return mcpToolResult('已更新本轮执行计划。')
     }
 
@@ -928,7 +954,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       if (options.onUpdatePlan) {
         tools.push({
           name: 'update_plan',
-          description: '在复杂任务中报告本轮实际步骤。每次提交完整列表，随执行更新状态。',
+          description: '仅在复杂多步骤任务中汇报本轮实际步骤；简单单步任务无需调用；若调用失败请勿反复重试，直接继续主任务。支持字符串数组（如 ["[进行中] 步骤一", "[待办] 步骤二"]）或对象数组。',
           inputSchema: {
             type: 'object',
             properties: {
@@ -937,12 +963,9 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
                 minItems: 1,
                 maxItems: 20,
                 items: {
-                  type: 'object',
-                  properties: {
-                    title: { type: 'string', minLength: 1, maxLength: 512 },
-                    status: { type: 'string', enum: ['pending', 'inProgress', 'completed'] },
-                  },
-                  required: ['title', 'status'],
+                  type: 'string',
+                  minLength: 1,
+                  maxLength: 512,
                 },
               },
             },

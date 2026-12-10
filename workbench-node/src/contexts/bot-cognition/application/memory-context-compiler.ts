@@ -250,7 +250,7 @@ export function compileMemoryContext(input: MemoryContextCompileInput): Compiled
       recallSections.push(`# 结构化交接摘要背景\n${input.handoffSummaryBlock}`)
     }
     recallSections.push(
-      '# 可用交互与受控只读检索工具\n当任务必须由用户做出关键决策、确认取舍或从多个可选方案中选择时，可调用 `ask_bot_question` 或结构化收集卡 `ask_structured_input`（支持 choice/form/draft/confirm，严禁索取密码/密钥）向用户询问并等待答复；当用户希望新建或调整助手、频道或文件夹时，先调用 `inspect_bot_setup` 只读盘点当前目录（获取稳定 ID），再调用 `propose_bot_setup` 提交声明式批量提案卡供用户人工确认（严禁提案归档或删除）；复杂多步骤任务可调用 `update_plan` 汇报并更新执行步骤。需要查阅历史讨论/记忆/项目事实时可调用 `search_memory_and_history`，查阅当前工程或唯一产品 Home 的 `wiki/` 文档时可调用 `read_project_wiki`，按需读取启用技能正文时可调用 `read_skill`（均为严格受控只读工具）。',
+      '# 可用交互与受控只读检索工具\n当任务必须由用户做出关键决策、确认取舍或从多个可选方案中选择时，可调用 `ask_bot_question` 或结构化收集卡 `ask_structured_input`（支持 choice/form/draft/confirm，严禁索取密码/密钥）向用户询问并等待答复；当用户希望新建或调整助手、频道或文件夹时，先调用 `inspect_bot_setup` 只读盘点当前目录（获取稳定 ID），再调用 `propose_bot_setup` 提交声明式批量提案卡供用户人工确认（严禁提案归档或删除）；复杂多步骤任务可调用 `update_plan` 汇报并更新执行步骤（请直接传带状态前缀的字符串数组，如 `["[进行中] ...", "[待办] ..."]`；简单单步/几步可完成的任务无需调用；若该工具调用失败请勿反复重试，直接继续主任务）。需要查阅历史讨论/记忆/项目事实时可调用 `search_memory_and_history`，查阅当前工程或唯一产品 Home 的 `wiki/` 文档时可调用 `read_project_wiki`，按需读取启用技能正文时可调用 `read_skill`（均为严格受控只读工具）。',
     )
     recallSections.push(BOT_VISUALIZATION_GUIDANCE)
   }

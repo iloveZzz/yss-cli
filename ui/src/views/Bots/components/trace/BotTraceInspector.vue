@@ -82,6 +82,25 @@ const stepSharePct = computed(() => {
 const failedCount = computed(() => props.allRows.filter(row => row.outcome === 'failed').length)
 const deniedCount = computed(() => props.allRows.filter(row => row.outcome === 'denied').length)
 
+const malformedToolArgsHint = computed<{ title: string; detail: string } | null>(() => {
+  const row = props.selectedRow
+  if (!row || row.outcome !== 'failed') return null
+  const combined = `${row.error ?? ''}\n${row.errorDetail ?? ''}`
+  if (!/Invalid arguments for tool\b/i.test(combined) || !/not valid JSON|Unexpected token|JSON/i.test(combined)) {
+    return null
+  }
+  const hasArrayBraceDrop = /\[[a-zA-Z_][a-zA-Z0-9_]*"\s*:/.test(combined)
+  const providerHint = props.trace.model ? `${props.trace.model.provider} / ${props.trace.model.id}` : '当前上游模型或代理网关'
+  return {
+    title: hasArrayBraceDrop
+      ? '归因提示：上游模型或代理网关返回的参数 JSON 在数组开头丢失了 `{"`'
+      : '归因提示：上游模型或代理网关返回的工具调用参数 JSON 破损',
+    detail: hasArrayBraceDrop
+      ? `该参数在进入工作台工具执行前即被 Pi 校验拦截（0ms），特征为数组对象开头缺失 \`{"\`（如 \`[key":...\`）。这通常来自 ${providerHint} 的流式 tool_calls 转换缺陷，而非工作台或页面故障；请核查中转代理/模型配置，非关键进度工具失败不会阻断主任务。`
+      : `该参数在进入工作台工具执行前即被 Pi 校验拦截（0ms），通常源于 ${providerHint} 输出了截断或非法 JSON。可核查代理网关日志或切换模型后重试。`,
+  }
+})
+
 const injectionItems = computed(() => {
   const inj = props.trace.contextInjection
   if (!inj) return []
@@ -237,6 +256,15 @@ function toggleCommand(id: string) {
             </div>
           </div>
           <p class="bt-diag-summary">{{ selectedRow.error || '宿主未返回详细错误正文。' }}</p>
+
+          <div
+            v-if="malformedToolArgsHint"
+            class="mt-2 space-y-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-xs leading-relaxed text-foreground"
+            role="note"
+          >
+            <strong class="block font-semibold">{{ malformedToolArgsHint.title }}</strong>
+            <p class="text-muted-foreground">{{ malformedToolArgsHint.detail }}</p>
+          </div>
 
           <div v-if="selectedRow.errorDetail" class="bt-code-section">
             <div class="bt-code-toolbar">

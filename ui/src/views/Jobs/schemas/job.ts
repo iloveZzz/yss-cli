@@ -87,6 +87,8 @@ const toolOperations: Readonly<Record<string, string>> = {
   ask_bot_question: '询问用户',
   ask_structured_input: '结构化收集卡',
   update_plan: '更新计划',
+  cua_spreadsheet_inspect: '读取受控表格',
+  cua_spreadsheet_write: '生成受控表格',
   run_verifier: '受控验证',
   web_search: '联网搜索',
   fetch_content: '抓取网页',
