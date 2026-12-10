@@ -1,11 +1,11 @@
 import type { Express } from 'express'
 import { opaqueId } from '../../../protocol.js'
-import type { ServerContext } from '../context.js'
+import type { SpecRoutesContext } from '../context.js'
 
 /**
  * Phase 3a HTTP & NDJSON streaming routes for Cross-Spec Situational Q&A (`/api/specs/portfolio-analysis`).
  */
-export function registerSpecPortfolioAnalysisRoutes(app: Express, ctx: ServerContext) {
+export function registerSpecPortfolioAnalysisRoutes(app: Express, ctx: SpecRoutesContext) {
   const base = '/api/specs/portfolio-analysis'
 
   app.get(base, ctx.localRead((request, signal) => ctx.portfolioAnalysis.facts({

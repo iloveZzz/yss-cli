@@ -1,0 +1,605 @@
+import {
+  startEditServer,
+  type DshFileWriteEvent,
+  type EditServerHandle,
+} from '../../../agent-runtime/index.js'
+import type { GuiRoundBroker } from '../../../execution-sandbox/index.js'
+import { encodeDshRecord, recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
+import { readJob } from '../../../../kernel/storage/local-activities.js'
+import { WorkbenchError } from '../../../../protocol.js'
+import { limitBotPermission } from '../../../../protocol/contracts/bot-access.js'
+import { newId, type ModelRow } from '../../../../store.js'
+import {
+  computeBotFolderScope,
+  parseBotAssistantOptions,
+} from '../admin/local-bots-admin.js'
+import type { ContextUsageSnapshot } from '../bot-context-sync.js'
+import { createScopedReadOnlyTools } from '../bot-readonly-tools.js'
+import { asArray, asObject, decodePreview } from '../local-bot-prompt.js'
+import { createWordDocumentBridge } from './round-gui-word-bridge.js'
+import {
+  BOT_CATALOG_KIND,
+  BOT_CONVERSATION_KIND,
+  BOT_OPTIONS_KIND,
+  type ExecuteRoundParams,
+  type RoundRuntimeContext,
+} from './round-types.js'
+
+export interface RoundToolBridgeState {
+  editServer: EditServerHandle
+  wasQuestionDisconnected: () => boolean
+  releaseApprovalClaim: () => void
+}
+
+export async function startRoundEditServer(input: {
+  ctx: RoundRuntimeContext
+  params: ExecuteRoundParams
+  privateCwd: string
+  readSkillsInTurn: Set<string>
+  guiBroker?: GuiRoundBroker
+  getContextWatermark: () => ContextUsageSnapshot | null
+}): Promise<RoundToolBridgeState> {
+  const { ctx, params, privateCwd, readSkillsInTurn, guiBroker, getContextWatermark } = input
+  const { jobId, convId, assistantId, controller, diffs, waiters } = params
+
+  let editServer: EditServerHandle | undefined
+  let questionDisconnected = false
+  let writeApproval: Promise<void> | undefined
+  let approvalClaim: { release: () => void } | undefined
+
+  const verifyWriteScope = async () => {
+    const checkout = params.checkoutSnapshot
+    if (!checkout || typeof checkout.projectId !== 'string' || controller.signal.aborted || ctx.isClosing()) {
+      throw new WorkbenchError('CANCELED', '本轮写入已失效。', 409)
+    }
+    const current = await ctx.admin.checkout(checkout.projectId)
+    const catalog = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
+    const assistant = asArray(catalog?.assistants).find(bot => bot.id === assistantId && bot.archived !== true)
+    const channel = asArray(catalog?.channels).find(row => row.id === params.channelId && row.archived !== true)
+    const memberIds = asObject(channel?.settings).memberIds
+    const conversation = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
+    const options = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, assistantId))
+    const scope = computeBotFolderScope(options, current.projectId, current.path)
+    if (
+      !assistant || !conversation || conversation.archived === true ||
+      (params.channelId && (!channel || !Array.isArray(memberIds) || !memberIds.includes(assistantId))) ||
+      current.identity !== checkout.identity || asObject(conversation.checkout).projectId !== current.projectId ||
+      limitBotPermission(conversation.permission, options.permission) !== params.accessMode || scope.reason ||
+      scope.mode !== params.folderScope?.mode ||
+      JSON.stringify(Object.keys(scope.directories).sort()) !== JSON.stringify(Object.keys(params.folderScope.directories).sort()) ||
+      ctx.contextSync?.isConversationInvalidated(convId)
+    ) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '检出、权限或目录范围已变化，本轮写入已失效。', 409)
+    }
+    if (controller.signal.aborted || ctx.isClosing()) {
+      throw new WorkbenchError('CANCELED', '本轮写入已失效。', 409)
+    }
+  }
+
+  const requestWriteApproval = async (target: { path: string; action: 'write' | 'edit' }, signal: AbortSignal) => {
+    await verifyWriteScope()
+    signal.throwIfAborted()
+    const checkout = params.checkoutSnapshot!
+    const scope = params.folderScope!
+    const requestId = newId()
+    const approval = {
+      id: requestId,
+      assistantId,
+      project: checkout.name,
+      branch: checkout.branch,
+      head: checkout.head,
+      checkoutPath: checkout.path,
+      path: target.path,
+      action: target.action,
+      directories: scope.mode === 'selected' ? Object.keys(scope.directories) : ['.'],
+    }
+    const record = (status: string, message?: string) => {
+      const row = readJob(ctx.store, jobId, true)
+      const now = new Date().toISOString()
+      ctx.store.commitEffects({
+        records: [{
+          kind: 'job',
+          id: jobId,
+          payload: encodeDshRecord('job', {
+            ...row,
+            ...(status === 'pending' ? { status: 'waitingInput' } : {}),
+            updatedAt: now,
+            bot: {
+              ...asObject(row.bot),
+              ...(status === 'approved' ? { edit: true } : {}),
+              writeApproval: {
+                ...asObject(asObject(row.bot).writeApproval),
+                ...approval,
+                status,
+                ...(message ? { message } : {}),
+              },
+            },
+          }),
+        }],
+        events: [{
+          jobId,
+          kind: status === 'pending' ? 'inputRequested' : 'botWriteApproval',
+          createdAt: now,
+          payload: status === 'pending'
+            ? { requestId, request: { protocolMethod: 'bot/requestWrite', params: approval } }
+            : { requestId, status, message },
+        }],
+      })
+      if (status === 'pending' && params.delegation?.delegationId) {
+        ctx.getDelegation()?.onChildRoundWaitingInput(
+          params.delegation.delegationId,
+          'writeApproval',
+          `等待确认写入文件：${target.path}`,
+        )
+      }
+      ctx.onChanged?.()
+    }
+    try {
+      const answer = await new Promise<unknown>((resolve, reject) => {
+        const cleanup = () => {
+          controller.signal.removeEventListener('abort', abort)
+          signal.removeEventListener('abort', disconnect)
+          waiters.delete(requestId)
+        }
+        const abort = () => {
+          cleanup()
+          reject(new WorkbenchError('CANCELED', '写入确认已取消。', 409))
+        }
+        const disconnect = () => {
+          questionDisconnected = true
+          controller.abort()
+        }
+        waiters.set(requestId, {
+          resolve: value => { cleanup(); resolve(value) },
+          reject: cause => { cleanup(); reject(cause) },
+        })
+        controller.signal.addEventListener('abort', abort, { once: true })
+        signal.addEventListener('abort', disconnect, { once: true })
+        try { record('pending') } catch (cause) { cleanup(); reject(cause) }
+      })
+      if (answer !== 'allow') {
+        record('denied')
+        throw new WorkbenchError('FORBIDDEN', '用户选择继续只读。', 403)
+      }
+      await verifyWriteScope()
+      if (!params.delegation?.holdsProjectWriteLock) {
+        if (!ctx.projectWriteClaimAcquirer) throw new WorkbenchError('NOT_READY', '工程写入占用服务不可用。', 503)
+        approvalClaim = await ctx.projectWriteClaimAcquirer(String(checkout.path), 'Bot · 本轮写入')
+      }
+      await verifyWriteScope()
+      signal.throwIfAborted()
+      record('approved')
+    } catch (cause) {
+      if (asObject(asObject(readJob(ctx.store, jobId, true).bot).writeApproval).status !== 'denied') {
+        approvalClaim?.release()
+        approvalClaim = undefined
+        record('invalidated', cause instanceof Error ? cause.message : '写入确认已失效。')
+      }
+      throw cause
+    }
+  }
+
+  const ensureWriteApproval = async (target: { path: string; action: 'write' | 'edit' }, signal: AbortSignal) => {
+    writeApproval ??= requestWriteApproval(target, signal)
+    await writeApproval
+  }
+
+  const hasCheckout = Boolean(params.checkoutRoot && params.checkoutSnapshot)
+  const projectId = String(params.checkoutSnapshot?.projectId ?? '')
+  const allowedDirs = params.folderScope?.mode === 'selected' ? Object.keys(params.folderScope.directories) : []
+  const scopeBlocked = params.folderScope?.mode === 'blocked'
+
+  const scopedReadOnlyTools = ctx.botSearch
+    ? createScopedReadOnlyTools({
+        sessionKey: `${convId}:${jobId}`,
+        workbench: ctx.workbench,
+        specGovernance: ctx.specGovernance,
+        store: ctx.store,
+        searchService: ctx.botSearch,
+        scope: params.isChannel && params.channelId
+          ? { kind: 'channel', channelId: params.channelId, projectId: params.boundProjectId }
+          : { kind: 'solo', assistantId, projectId: params.boundProjectId },
+        folderScope: params.folderScope,
+        enabledSkills: params.enabledSkills,
+        onSkillRead: (skillId) => {
+          readSkillsInTurn.add(skillId)
+          ctx.contextSync?.recordSkillRead(convId, skillId)
+        },
+        onTrace: (evt) => {
+          ctx.store.commitEffects({
+            events: [
+              {
+                jobId,
+                kind: 'botReadOnlyToolCall',
+                payload: evt as unknown as ModelRow,
+                createdAt: new Date().toISOString(),
+              },
+            ],
+          })
+          ctx.onChanged?.()
+        },
+      })
+    : null
+
+  const askQuestion = async (
+    { prompt, reason, options }: { prompt: string, reason: string, options: string[] },
+    questionSignal: AbortSignal,
+  ) => {
+    if (controller.signal.aborted || ctx.isClosing() || questionSignal.aborted) {
+      throw new WorkbenchError('CANCELED', '本轮已停止。', 409)
+    }
+    const latestRow = ctx.jobLedger.findJob(jobId)
+    if (!latestRow) {
+      throw new WorkbenchError('NOT_FOUND', '任务记录不存在。', 404)
+    }
+    const current = recordedJob(latestRow)
+    if (terminalJobStatus(String(current.status ?? ''))) {
+      throw new WorkbenchError('CONFLICT', '当前任务已结束。', 409)
+    }
+    const requestId = newId()
+    const answer = await new Promise<unknown>((resolveWait, rejectWait) => {
+      const cleanup = () => {
+        controller.signal.removeEventListener('abort', onAbort)
+        questionSignal.removeEventListener('abort', onDisconnect)
+        waiters.delete(requestId)
+      }
+      const onAbort = () => {
+        cleanup()
+        rejectWait(new WorkbenchError('CANCELED', '本轮已被取消。', 409))
+      }
+      const onDisconnect = () => {
+        if (controller.signal.aborted) return
+        questionDisconnected = true
+        editServer?.disarm()
+        controller.abort()
+      }
+
+      const askAt = new Date().toISOString()
+      const waitingJob: ModelRow = { ...current, status: 'waitingInput', updatedAt: askAt }
+      ctx.store.commitEffects({
+        records: [{ kind: 'job', id: jobId, payload: encodeDshRecord('job', waitingJob) }],
+        events: [
+          {
+            jobId,
+            kind: 'inputRequested',
+            payload: {
+              requestId,
+              request: {
+                protocolMethod: 'bot/askQuestion',
+                params: {
+                  reason,
+                  questions: [
+                    {
+                      question: prompt,
+                      options: options.map(label => ({ label })),
+                    },
+                  ],
+                },
+              },
+            },
+            createdAt: askAt,
+          },
+        ],
+      })
+      waiters.set(requestId, {
+        resolve: (val) => {
+          cleanup()
+          resolveWait(val)
+        },
+        reject: (err) => {
+          cleanup()
+          rejectWait(err)
+        },
+      })
+      controller.signal.addEventListener('abort', onAbort, { once: true })
+      questionSignal.addEventListener('abort', onDisconnect, { once: true })
+      ctx.onChanged?.()
+    })
+    return typeof answer === 'string' ? answer : JSON.stringify(answer ?? '')
+  }
+
+  const emitHomeEvent = (kind: string, payload: ModelRow) => {
+    ctx.store.commitEffects({ events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }] })
+    ctx.onChanged?.()
+  }
+
+  const wordTools = createWordDocumentBridge({
+    params,
+    privateCwd,
+    hasCheckout,
+    allowedDirs,
+    scopeBlocked,
+    guiBroker,
+    ensureWriteApproval,
+    verifyWriteScope,
+  })
+
+  const delegation = ctx.getDelegation()
+  const delegationTools = delegation && !params.fromQueuedNote && !params.fromExternalRequest
+    ? delegation.createToolBridge({
+        conversationId: convId,
+        jobId,
+        assistantId,
+        assistantName: params.assistantName ?? assistantId,
+        projectId: params.boundProjectId,
+        channelId: params.channelId,
+        rootConversationId: params.delegation?.rootConversationId ?? convId,
+        rootConversationTitle: params.delegation?.rootConversationTitle ?? params.convTitle,
+        rootJobId: params.delegation?.rootJobId ?? jobId,
+        traceId: params.delegation?.traceId ?? newId(),
+        parentDelegationId: params.delegation?.delegationId ?? null,
+        hopDepth: params.delegation?.hopDepth ?? 0,
+        ancestorAssistantIds: params.delegation?.ancestorAssistantIds ?? [assistantId],
+        parentDeadlineMs: params.delegation?.deadlineMs ?? null,
+        holdsProjectWriteLock: params.writeClaim
+          ? params.boundProjectId
+          : (params.delegation?.holdsProjectWriteLock ?? null),
+      })
+    : undefined
+
+  editServer = await startEditServer({
+    root: params.checkoutRoot ?? privateCwd,
+    allowFileTools: hasCheckout && !params.home,
+    getContextWatermark,
+    ...wordTools,
+    ...(delegationTools ? { delegationTools } : {}),
+    ...(guiBroker
+      ? {
+          cuaTools: {
+            definitions: guiBroker.toolDefinitions,
+            invoke: async (name, args, _signal, toolCallId) => {
+              const res = await guiBroker.invokeTool(name, args, toolCallId)
+              return {
+                content: res.content,
+                isError: res.isError,
+                errorCode: res.errorCode,
+              }
+            },
+          },
+        }
+      : {}),
+    ...(params.home && ctx.home
+      ? {
+          onHomeWorkspace: ctx.home.round({
+            ...params.home,
+            assistantId,
+            sandboxMode: params.sandboxMode,
+            ask: askQuestion,
+            claim: ctx.projectWriteClaimAcquirer,
+            signal: controller.signal,
+            emit: emitHomeEvent,
+          }),
+        }
+      : {}),
+    readOnly: params.accessMode === 'readOnly',
+    ...(params.accessMode !== 'readOnly'
+      ? {
+          beforeWrite: async (target, signal) => {
+            if (params.accessMode === 'requestEdit') {
+              await ensureWriteApproval(target, signal)
+            }
+            signal.throwIfAborted()
+            await verifyWriteScope()
+          },
+        }
+      : {}),
+    // FR-08.2 / CM-Q10: Regular solo/channel chats NEVER write CONTEXT.md or docs/project-facts.md directly.
+    allowRepoFactWrite: () => false,
+    allowedPath: (relPath) => {
+      if (scopeBlocked) return false
+      if (!allowedDirs.length) return true
+      return allowedDirs.some(dir => relPath === dir || relPath.startsWith(`${dir}/`))
+    },
+    ...(scopedReadOnlyTools
+      ? {
+          onSearchMemoryAndHistory: scopedReadOnlyTools.onSearchMemoryAndHistory,
+          onReadProjectWiki: scopedReadOnlyTools.onReadProjectWiki,
+          onReadSkill: scopedReadOnlyTools.onReadSkill,
+        }
+      : {}),
+    onFileRead: (evt) => {
+      if (!hasCheckout) return
+      ctx.store.commitEffects({
+        events: [
+          {
+            jobId,
+            kind: 'agentFileRead',
+            payload: { projectId, path: evt.path, digest: evt.digest, bytes: evt.bytes },
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      })
+      ctx.onChanged?.()
+    },
+    onFileWritten: (evt: DshFileWriteEvent) => {
+      if (!hasCheckout) return
+      // Persist first; EditServer catches synchronous/rejected errors and atomically rolls back workspace.
+      ctx.store.commitEffects({
+        events: [
+          {
+            jobId,
+            kind: 'agentFileWritten',
+            payload: {
+              projectId,
+              path: evt.path,
+              beforeDigest: evt.beforeDigest,
+              afterDigest: evt.afterDigest,
+              bytesWritten: evt.bytesWritten,
+              mode: evt.mode,
+            },
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      })
+      ctx.onChanged?.()
+      const prev = diffs.get(evt.path)
+      const afterDec = decodePreview(evt.afterBytes)
+      if (!prev) {
+        const beforeDec = decodePreview(evt.beforeBytes)
+        diffs.set(evt.path, {
+          path: evt.path,
+          before: beforeDec.text,
+          beforeDigest: evt.beforeDigest,
+          beforeTruncated: beforeDec.truncated,
+          after: afterDec.text,
+          afterDigest: evt.afterDigest,
+          afterTruncated: afterDec.truncated,
+        })
+      } else {
+        prev.after = afterDec.text
+        prev.afterDigest = evt.afterDigest
+        prev.afterTruncated = afterDec.truncated
+      }
+    },
+    onFileWriteFailed: (evt) => {
+      if (!hasCheckout) return
+      ctx.store.commitEffects({
+        events: [
+          {
+            jobId,
+            kind: 'agentFileWriteFailed',
+            payload: { projectId, path: evt.path, reason: evt.reason },
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      })
+      ctx.onChanged?.()
+    },
+    onUpdatePlan: (steps) => {
+      ctx.store.commitEffects({
+        events: [{ jobId, kind: 'piPlan', payload: { steps }, createdAt: new Date().toISOString() }],
+      })
+      ctx.onChanged?.()
+    },
+    onAskQuestion: params.delegation ? undefined : askQuestion,
+    onAskStructuredInput: !params.delegation && ctx.structuredInputs
+      ? async (req, questionSignal) => {
+          if (controller.signal.aborted || ctx.isClosing() || questionSignal.aborted) {
+            throw new WorkbenchError('CANCELED', '本轮已停止。', 409)
+          }
+          const latestRow = ctx.jobLedger.findJob(jobId)
+          if (!latestRow) throw new WorkbenchError('NOT_FOUND', '任务记录不存在。', 404)
+          const current = recordedJob(latestRow)
+          if (terminalJobStatus(String(current.status ?? ''))) {
+            throw new WorkbenchError('CONFLICT', '当前任务已结束。', 409)
+          }
+          const mergedCtrl = new AbortController()
+          const onAbort = () => mergedCtrl.abort()
+          const onDisconnect = () => {
+            if (controller.signal.aborted) return
+            questionDisconnected = true
+            editServer?.disarm()
+            controller.abort()
+            mergedCtrl.abort()
+          }
+          controller.signal.addEventListener('abort', onAbort, { once: true })
+          questionSignal.addEventListener('abort', onDisconnect, { once: true })
+          try {
+            const { wireText } = await ctx.structuredInputs!.createAndWait(
+              {
+                jobId,
+                conversationId: convId,
+                sessionKind: 'conversation',
+                isChannel: params.isChannel,
+                isEditRound: params.accessMode !== 'readOnly',
+                request: req,
+              },
+              mergedCtrl.signal,
+              (card) => {
+                const askAt = new Date().toISOString()
+                const waitingJob: ModelRow = { ...current, status: 'waitingInput', updatedAt: askAt }
+                ctx.store.commitEffects({
+                  records: [{ kind: 'job', id: jobId, payload: encodeDshRecord('job', waitingJob) }],
+                  events: [
+                    {
+                      jobId,
+                      kind: 'inputRequested',
+                      payload: {
+                        requestId: card.id,
+                        structuredCardId: card.id,
+                        structuredCardType: card.cardType,
+                        request: {
+                          protocolMethod: 'bot/askStructuredInput',
+                          params: {
+                            cardType: card.cardType,
+                            reason: card.reason,
+                            questions: [{ question: card.title, options: card.options.map(o => ({ label: o.label })) }],
+                          },
+                        },
+                      },
+                      createdAt: askAt,
+                    },
+                  ],
+                })
+                ctx.onChanged?.()
+              },
+            )
+            const afterRow = ctx.jobLedger.findJob(jobId)
+            if (afterRow) {
+              const after = recordedJob(afterRow)
+              if (!terminalJobStatus(String(after.status ?? ''))) {
+                const resumedAt = new Date().toISOString()
+                ctx.store.commitEffects({
+                  records: [{ kind: 'job', id: jobId, payload: encodeDshRecord('job', { ...after, status: 'running', updatedAt: resumedAt }) }],
+                  events: [{ jobId, kind: 'inputResolved', payload: { structured: true }, createdAt: resumedAt }],
+                })
+                ctx.onChanged?.()
+              }
+            }
+            return wireText
+          } finally {
+            controller.signal.removeEventListener('abort', onAbort)
+            questionSignal.removeEventListener('abort', onDisconnect)
+          }
+        }
+      : undefined,
+    onInspectBotSetup: ctx.conversationalSetup
+      ? async (setupInput) => {
+          try {
+            const res = await ctx.conversationalSetup!.inspectBotSetup(setupInput)
+            return { text: JSON.stringify(res, null, 2) }
+          } catch (e) {
+            return { text: e instanceof Error ? e.message : String(e), isError: true }
+          }
+        }
+      : undefined,
+    onProposeBotSetup: ctx.conversationalSetup
+      ? async (args) => {
+          try {
+            const proposal = await ctx.conversationalSetup!.createProposal({
+              conversationId: convId,
+              jobId,
+              sessionKind: 'conversation',
+              rawInput: args,
+              shapingOnlyAssistantId: params.isFirstRunShaping ? assistantId : null,
+            })
+            return {
+              text: JSON.stringify({
+                ok: true,
+                proposalId: proposal.id,
+                status: proposal.status,
+                summary: proposal.summary,
+                operationsCount: proposal.operations.length,
+                requiresRiskAck: proposal.requiresRiskAck,
+                riskWarnings: proposal.riskWarnings,
+                advisoryNotes: proposal.advisoryNotes,
+                inFlightNotice: proposal.inFlightNotice,
+                note: '配置提案卡已生成并呈现给用户，未确认前不会落盘。',
+              }, null, 2),
+            }
+          } catch (e) {
+            return { text: e instanceof Error ? e.message : String(e), isError: true }
+          }
+        }
+      : undefined,
+  })
+
+  return {
+    editServer,
+    wasQuestionDisconnected: () => questionDisconnected,
+    releaseApprovalClaim: () => {
+      approvalClaim?.release()
+      approvalClaim = undefined
+    },
+  }
+}

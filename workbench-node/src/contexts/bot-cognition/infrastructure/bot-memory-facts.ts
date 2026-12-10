@@ -6,7 +6,10 @@ import {
   scanStructuredSecrets,
 } from '../domain/bot-memory-security.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
+import { DOMAIN_EVENT_TYPES } from '../../../kernel/ports/cross-context-ports.js'
+import type { UnitOfWork } from '../../../kernel/storage/unit-of-work.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
+import { BotMemoryRepository } from './bot-cognition-repositories.js'
 
 export const BOT_MEMORY_JOURNAL_KIND = 'botMemoryJournal'
 export const BOT_PROJECT_FACT_KIND = 'botProjectFact'
@@ -189,15 +192,22 @@ function asSuppression(row: ModelRow | null): StoredSuppressionFingerprint | nul
  *   Markdown PR fragment export, and `delegatedBy`/view-only write denial.
  */
 export class BotMemoryFactsService {
-  private onProjectFactChange?: (event: ProjectFactChangeEvent) => void
+  private readonly memoryRepo: BotMemoryRepository
 
-  constructor(
-    private readonly store: WorkbenchStore,
-    private readonly onChanged?: () => void,
-  ) {}
+  constructor(private readonly store: WorkbenchStore, private readonly unitOfWork?: UnitOfWork, private readonly onChanged?: () => void, memoryRepo?: BotMemoryRepository) {
+    this.memoryRepo = memoryRepo ?? new BotMemoryRepository(store)
+  }
 
-  setOnProjectFactChange(cb: (event: ProjectFactChangeEvent) => void): void {
-    this.onProjectFactChange = cb
+  private saveProjectFactDocWithEvent(pid: string, nextDoc: StoredProjectFactDoc, event?: ProjectFactChangeEvent): void {
+    if (this.unitOfWork && event) {
+      this.unitOfWork.run((tx) => {
+        tx.store.writeExtension(BOT_PROJECT_FACT_KIND, pid, nextDoc as unknown as ModelRow)
+        tx.emit({ type: DOMAIN_EVENT_TYPES.BOT_PROJECT_FACT_CHANGED, aggregateId: event.projectId, projectId: event.projectId, payload: event })
+        return { changed: true, result: { ok: true } }
+      })
+      return
+    }
+    this.memoryRepo.save(BOT_PROJECT_FACT_KIND, pid, nextDoc as unknown as ModelRow)
   }
 
   // --- Suppression Fingerprints (FR-07.4: 30-day irreversible normalized SHA-256, zero raw text) ---
@@ -530,11 +540,18 @@ export class BotMemoryFactsService {
       facts: nextFacts,
       updatedAt: now,
     }
-    this.store.saveExtension(BOT_PROJECT_FACT_KIND, pid, nextDoc as unknown as ModelRow)
+    const summary = `${action === 'confirm' ? '确认入库' : action === 'edit' ? '编辑' : '新增'}项目事实（${savedFact.topic}）`
+    // FR-02.3 / CM-Q11: explicit sensitiveRetraction checkbox triggers Category B; regular create/edit/toggle uses Category A.
+    const syncCategory: 'A' | 'B' = action === 'edit' && input.sensitiveRetraction === true ? 'B' : 'A'
+    this.saveProjectFactDocWithEvent(pid, nextDoc, {
+      projectId: pid,
+      category: syncCategory,
+      reason: syncCategory === 'B' ? 'project_fact_sensitive_retraction' : `project_fact_${action}`,
+      summary,
+    })
     if (savedFact.state === 'saved') {
       this.liftSuppressionForText('project_fact', pid, savedFact.text)
     }
-    const summary = `${action === 'confirm' ? '确认入库' : action === 'edit' ? '编辑' : '新增'}项目事实（${savedFact.topic}）`
     this.recordJournal({
       scope: 'project_fact',
       ownerId: pid,
@@ -543,15 +560,6 @@ export class BotMemoryFactsService {
       summary,
       beforeSnapshot: beforeFacts,
       afterSnapshot: nextFacts,
-    })
-
-    // FR-02.3 / CM-Q11: explicit sensitiveRetraction checkbox triggers Category B; regular create/edit/toggle uses Category A.
-    const syncCategory: 'A' | 'B' = action === 'edit' && input.sensitiveRetraction === true ? 'B' : 'A'
-    this.onProjectFactChange?.({
-      projectId: pid,
-      category: syncCategory,
-      reason: syncCategory === 'B' ? 'project_fact_sensitive_retraction' : `project_fact_${action}`,
-      summary,
     })
     this.onChanged?.()
     return { doc: nextDoc, fact: savedFact, budget, syncCategory }
@@ -589,8 +597,8 @@ export class BotMemoryFactsService {
       facts: nextFacts,
       updatedAt: now,
     }
-    this.store.saveExtension(BOT_PROJECT_FACT_KIND, pid, nextDoc as unknown as ModelRow)
     const summary = locked ? `锁定强约束项目事实（${updatedFact.topic}）` : `解除项目事实锁定（${updatedFact.topic}）`
+    this.saveProjectFactDocWithEvent(pid, nextDoc, { projectId: pid, category: 'A', reason: 'project_fact_lock_toggle', summary })
     this.recordJournal({
       scope: 'project_fact',
       ownerId: pid,
@@ -600,7 +608,6 @@ export class BotMemoryFactsService {
       beforeSnapshot: beforeFacts,
       afterSnapshot: nextFacts,
     })
-    this.onProjectFactChange?.({ projectId: pid, category: 'A', reason: 'project_fact_lock_toggle', summary })
     this.onChanged?.()
     const budget = computeMemoryBudget(nextFacts.filter(f => f.state === 'saved' && f.pinned && !f.archived).map(f => f.text))
     return { doc: nextDoc, fact: updatedFact, budget }
@@ -641,8 +648,11 @@ export class BotMemoryFactsService {
       facts: nextFacts,
       updatedAt: now,
     }
-    this.store.saveExtension(BOT_PROJECT_FACT_KIND, pid, nextDoc as unknown as ModelRow)
     const summary = mode === 'delete' ? '删除项目共享事实' : mode === 'reject' ? '拒绝候选项目事实' : '归档项目共享事实'
+    const factEvent = wasActiveSaved && (mode === 'archive' || mode === 'delete')
+      ? { projectId: pid, category: 'B' as const, reason: `project_fact_${mode}`, summary }
+      : undefined
+    this.saveProjectFactDocWithEvent(pid, nextDoc, factEvent)
     const journal = this.recordJournal({
       scope: 'project_fact',
       ownerId: pid,
@@ -652,21 +662,10 @@ export class BotMemoryFactsService {
       beforeSnapshot: beforeFacts,
       afterSnapshot: nextFacts,
     })
-    // FR-07.4: Record 30-day normalized exact suppression fingerprint on reject/archive/delete.
     const suppressionIds = this.recordSuppressionFingerprints('project_fact', pid, [targetFact.text], journal.id)
     if (suppressionIds.length) {
       journal.suppressionIds = suppressionIds
       this.store.saveExtension(BOT_PROJECT_FACT_JOURNAL_KIND, journal.id, journal as unknown as ModelRow)
-    }
-
-    // FR-02.3: Archiving/deleting an active saved fact triggers Category B invalidation!
-    if (wasActiveSaved && (mode === 'archive' || mode === 'delete')) {
-      this.onProjectFactChange?.({
-        projectId: pid,
-        category: 'B',
-        reason: `project_fact_${mode}`,
-        summary,
-      })
     }
     this.onChanged?.()
     const budget = computeMemoryBudget(nextFacts.filter(f => f.state === 'saved' && f.pinned && !f.archived).map(f => f.text))
@@ -707,7 +706,12 @@ export class BotMemoryFactsService {
       facts: nextFacts,
       updatedAt: now,
     }
-    this.store.saveExtension(BOT_PROJECT_FACT_KIND, pid, nextDoc as unknown as ModelRow)
+    this.saveProjectFactDocWithEvent(pid, nextDoc, {
+      projectId: pid,
+      category: hasRemovalOrMergeArchive ? 'B' : 'A',
+      reason: hasRemovalOrMergeArchive ? 'project_fact_tidy_retire' : 'project_fact_tidy_demote',
+      summary,
+    })
     const journal = this.recordJournal({
       scope: 'project_fact',
       ownerId: pid,
@@ -722,12 +726,6 @@ export class BotMemoryFactsService {
       journal.suppressionIds = suppressionIds
       this.store.saveExtension(BOT_PROJECT_FACT_JOURNAL_KIND, journal.id, journal as unknown as ModelRow)
     }
-    this.onProjectFactChange?.({
-      projectId: pid,
-      category: hasRemovalOrMergeArchive ? 'B' : 'A',
-      reason: hasRemovalOrMergeArchive ? 'project_fact_tidy_retire' : 'project_fact_tidy_demote',
-      summary,
-    })
     this.onChanged?.()
     return { doc: nextDoc, budget, journalId: journal.id }
   }
@@ -766,9 +764,14 @@ export class BotMemoryFactsService {
       facts: restored,
       updatedAt: now,
     }
-    this.store.saveExtension(BOT_PROJECT_FACT_KIND, pid, nextDoc as unknown as ModelRow)
-    const revokedSuppressions = this.removeSuppressionsByIds(latestJournal.suppressionIds, latestJournal.id)
     const summary = `LIFO 回滚至修订 ${latestJournal.revision} 之前快照${downgraded ? '（超预算条目已降级为专题按需召回）' : ''}`
+    this.saveProjectFactDocWithEvent(pid, nextDoc, {
+      projectId: pid,
+      category: 'B',
+      reason: 'project_fact_undo',
+      summary,
+    })
+    const revokedSuppressions = this.removeSuppressionsByIds(latestJournal.suppressionIds, latestJournal.id)
     this.recordJournal({
       scope: 'project_fact',
       ownerId: pid,
@@ -778,12 +781,6 @@ export class BotMemoryFactsService {
       undoneEntryId: latestJournal.id,
       beforeSnapshot: beforeFacts,
       afterSnapshot: restored,
-    })
-    this.onProjectFactChange?.({
-      projectId: pid,
-      category: 'B',
-      reason: 'project_fact_undo',
-      summary,
     })
     this.onChanged?.()
     return { doc: nextDoc, budget, downgradedToTopicRecall: downgraded, revokedSuppressions }

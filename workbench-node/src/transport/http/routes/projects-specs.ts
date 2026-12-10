@@ -1,24 +1,19 @@
 import type { Express, Request, Response } from 'express'
 import { z } from 'zod'
-import { bindHome } from '../../../contexts/spec-governance/index.js'
 import {
   currentArtifactFile,
-  recommendSpecStatus,
-  type CapturedFile,
-} from '../../../contexts/spec-governance/index.js'
-import { localAdoptedSource, localIssueRound, readLocalLifecycleSync } from '../../../contexts/spec-governance/index.js'
-import { localLifecycle } from '../../../kernel/storage/local-records.js'
-import {
   discoverProjectSpecs,
+  getRoot,
   readProjectSummary,
+  recommendSpecStatus,
   syncAllActiveProjectSpecs,
   syncConventionalProjectSpecs,
+  type CapturedFile,
 } from '../../../contexts/spec-governance/index.js'
+import { localLifecycle } from '../../../kernel/storage/local-records.js'
 import { identifier, opaqueId } from '../../../protocol.js'
 import { wireObject } from '../../../protocol/wire.js'
-import { dshProposal, specCheckout, specEdit, specReview } from '../../../contexts/spec-governance/index.js'
-import { getRoot } from '../../../contexts/spec-governance/index.js'
-import type { ServerContext } from '../context.js'
+import type { SpecRoutesContext } from '../context.js'
 import type { PrototypePreview } from '../prototype-preview.js'
 
 const nodeSpecsQuerySchema = wireObject({
@@ -58,7 +53,7 @@ function sendArtifact(response: Response, file: CapturedFile): void {
   response.set('Content-Disposition', 'attachment').type(file.mime).send(file.bytes)
 }
 
-export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, previews: PrototypePreview): void {
+export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContext, previews: PrototypePreview): void {
   app.post('/api/register', (request, response) => {
     const result = ctx.workbench.register(request.body)
     response.json(result)
@@ -163,7 +158,7 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   }))
 
   app.post('/api/home/bind', ctx.localRead(async (request, signal) => {
-    const value = await bindHome(ctx.workbench, request.body)
+    const value = await ctx.specGovernance.bindHome(request.body)
     if (ctx.health.snapshot().status !== 'stalled') {
       await syncAllActiveProjectSpecs(ctx.workbench, signal, { force: true })
     }
@@ -333,19 +328,13 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   app.get('/api/specs/:id/lifecycle', ctx.localRead(async (request, signal) => {
     await ctx.specReads.syncTeam(false, signal)
     const specId = identifier.parse(request.params.id)
-    const base = localLifecycle(ctx.workbench, specId)
+    const base = localLifecycle(ctx.workbench, ctx.specGovernance, specId)
     const spec = ctx.workbench.spec(specId)
     const row = ctx.specReads.specRow(specId)
     const stageRecords = ctx.specGovernance.listStageRecords(specId)
     const effectiveProgress = row?.progress
     const goalState = row?.item.goalState ?? 'missing'
-    const archiveModulePath = '../../../contexts/spec-governance/index.js'
-    const archiveMod = await (import(archiveModulePath) as Promise<{
-      readLocalArchive?: (wb: typeof ctx.workbench, id: string, sig: AbortSignal) => Promise<{ progress?: unknown } | undefined>
-    }>).catch(() => null)
-    const archived = archiveMod?.readLocalArchive
-      ? await archiveMod.readLocalArchive(ctx.workbench, specId, signal).catch(() => undefined)
-      : undefined
+    const archived = await ctx.specGovernance.readLocalArchive(specId, signal).catch(() => undefined)
     return {
       ...base,
       revision: ctx.specGovernance.revision(),
@@ -382,15 +371,15 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   })
 
   app.get('/api/specs/:id/lifecycle-issue', (request, response) => {
-    response.json(localIssueRound(ctx.workbench, identifier.parse(request.params.id), request.query))
+    response.json(ctx.specGovernance.localIssueRound(identifier.parse(request.params.id), request.query))
   })
 
   app.get('/api/specs/:id/lifecycle-sync', (request, response) => {
-    response.json(readLocalLifecycleSync(ctx.workbench, identifier.parse(request.params.id), request.query))
+    response.json(ctx.specGovernance.readLocalLifecycleSync(identifier.parse(request.params.id), request.query))
   })
 
   app.get('/api/specs/:id/lifecycle-adopted', (request, response) => {
-    response.json(localAdoptedSource(ctx.workbench, identifier.parse(request.params.id), request.query))
+    response.json(ctx.specGovernance.localAdoptedSource(identifier.parse(request.params.id), request.query))
   })
 
   app.get('/api/specs/:id/content', (request, response) => {
@@ -432,7 +421,7 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
   }))
 
   app.get('/api/specs/:id/checkout', (request, response) => {
-    response.json(specCheckout(ctx.workbench, opaqueId.parse(request.params.id)))
+    response.json(ctx.specGovernance.specCheckout(opaqueId.parse(request.params.id)))
   })
 
   app.post('/api/spec-edit', ctx.localRead(async (request) => {
@@ -445,7 +434,7 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
           )
         : null
     try {
-      return specEdit(ctx.workbench, request.body)
+      return ctx.specGovernance.specEdit(request.body)
     } finally {
       writeClaim?.release()
     }
@@ -453,7 +442,7 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
 
   app.post('/api/spec-review', (request, response) => {
     try {
-      response.json(specReview(ctx.workbench, request.body))
+      response.json(ctx.specGovernance.specReview(request.body))
     } finally {
     }
   })
@@ -468,7 +457,7 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: ServerContext, p
           )
         : null
     try {
-      return dshProposal(ctx.workbench, request.body)
+      return ctx.specGovernance.dshProposal(request.body)
     } finally {
       writeClaim?.release()
     }

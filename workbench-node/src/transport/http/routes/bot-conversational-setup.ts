@@ -1,9 +1,9 @@
 import type { Express, Request } from 'express'
 import { previewBotAssistant } from '../../../contexts/bot-cognition/index.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
-import type { ServerContext } from '../context.js'
+import type { BotsRoutesContext } from '../context.js'
 
-function extractSetupActor(request: Request, ctx: ServerContext) {
+function extractSetupActor(request: Request, ctx: BotsRoutesContext) {
   const view = ctx.sessionView(request.get('authorization'))
   const delegatedBy = typeof request.get('x-yss-delegated-by') === 'string' && request.get('x-yss-delegated-by')!.trim()
     ? request.get('x-yss-delegated-by')!.trim()
@@ -21,7 +21,7 @@ function extractSetupActor(request: Request, ctx: ServerContext) {
   }
 }
 
-export function registerBotConversationalSetupRoutes(app: Express, ctx: ServerContext): void {
+export function registerBotConversationalSetupRoutes(app: Express, ctx: BotsRoutesContext): void {
   app.post('/api/bots/assistant-draft/preview', ctx.localRead(async (request, signal) => {
     const actor = extractSetupActor(request, ctx)
     if (actor.delegatedBy || actor.dshReadOnly) {

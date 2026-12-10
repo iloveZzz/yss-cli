@@ -2,10 +2,18 @@ import type { Express } from 'express'
 import { z } from 'zod'
 import { opaqueId, WorkbenchError } from '../../../protocol.js'
 import { wireObject } from '../../../protocol/wire.js'
-import { localIdentity } from '../../../team/local-source.js'
-import { pendingQuery, saveReportQuery, submitQuery } from '../../../team/device.js'
-import { digest as digestSchema, id, locator, parseAction, type OldRound } from '../../../team/protocol.js'
-import type { ServerContext } from '../context.js'
+import {
+  digest as digestSchema,
+  id,
+  localIdentity,
+  locator,
+  parseAction,
+  pendingQuery,
+  saveReportQuery,
+  submitQuery,
+  type OldRound,
+} from '../../../contexts/team-forge/index.js'
+import type { TeamRoutesContext } from '../context.js'
 
 const localQuery = wireObject({ project: id.optional() })
 const listQuery = wireObject({ q: z.string().max(300).default(''), project: id.optional() })
@@ -15,9 +23,9 @@ const draftPreviewBody = wireObject({
   includePatch: z.boolean().optional(),
   excludedLogIds: z.array(z.string().min(1).max(128)).max(64).optional(),
 })
-export function registerTeamRoutes(app: Express, ctx: ServerContext) {
+export function registerTeamRoutes(app: Express, ctx: TeamRoutesContext) {
   const team = ctx.teamBridge.team
-  const read: ServerContext['localRead'] = handler => ctx.localRead(async (request, signal) => {
+  const read: TeamRoutesContext['localRead'] = handler => ctx.localRead(async (request, signal) => {
     try {
       return await handler(request, signal)
     } catch (cause) {
@@ -47,7 +55,10 @@ export function registerTeamRoutes(app: Express, ctx: ServerContext) {
   app.get('/api/team/local/:id', read(async (req, signal) => {
     if (!team.configured()) return { configured: false }
     const { project } = localQuery.parse(req.query)
-    const local = await localIdentity(ctx.workbench, id.parse(req.params.id), signal)
+    const local = await localIdentity(ctx.workbench, id.parse(req.params.id), signal, {
+      specGovernance: ctx.specGovernance,
+      listActiveDeliveries: sid => ctx.teamBridge.listActiveDeliveryCandidatesForSpec(sid),
+    })
     const access = await team.projects()
     const projects = access.value.items.filter(item => item.repositories.includes(local.source.repository))
     const selected = projects.find(item => item.id === project) ?? (!project && projects.length === 1 ? projects[0] : undefined)
@@ -59,7 +70,10 @@ export function registerTeamRoutes(app: Express, ctx: ServerContext) {
   }))
   app.post('/api/team/local/:id/open', read(async (req, signal) => {
     workbenchOnly(req.get('authorization'))
-    const local = await localIdentity(ctx.workbench, id.parse(req.params.id), signal)
+    const local = await localIdentity(ctx.workbench, id.parse(req.params.id), signal, {
+      specGovernance: ctx.specGovernance,
+      listActiveDeliveries: sid => ctx.teamBridge.listActiveDeliveryCandidatesForSpec(sid),
+    })
     const input = parseAction(req.body)
     if (input.kind !== 'open' || !local.active || !local.specDigest || local.specDigest !== input.goal.specDigest ||
       JSON.stringify(input.source) !== JSON.stringify(local.source)) {

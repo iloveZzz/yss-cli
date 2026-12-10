@@ -1,0 +1,244 @@
+import type {
+  AgentExtensionPolicy,
+  AgentHostKind,
+  AgentSandboxMode,
+} from '../../../agent-runtime/index.js'
+import type { ChatMediaStore } from '../../../capability-tools/index.js'
+import type { GuiControlService } from '../../../execution-sandbox/index.js'
+import { isSuppressedExternalCuaSkill } from '../../../execution-sandbox/index.js'
+import type { BotHomeMap, SpecGovernanceRepository, Workbench } from '../../../spec-governance/index.js'
+import type { JobLedgerPort } from '../../../../kernel/storage/job-ledger-repository.js'
+import { WorkbenchError } from '../../../../protocol.js'
+import type { BotPermission } from '../../../../protocol/contracts/bot-access.js'
+import type { UserImageAttachmentDto } from '../../../../protocol/contracts/bot-media.js'
+import type { EffectiveGuiControlPolicy } from '../../../../protocol/contracts/gui-control.js'
+import type { ModelRow, WorkbenchStore } from '../../../../store.js'
+import type { BotDirectoryRepository, BotMemoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
+import type { BotDelegationService } from '../delegation/bot-delegation-service.js'
+import type { BotEpisodicLogService } from '../../infrastructure/bot-episodic-log.js'
+import type { BotMemoryFactsService } from '../../infrastructure/bot-memory-facts.js'
+import type { BotQueuedNotesService } from '../../infrastructure/bot-queued-notes.js'
+import type { BotStructuredInputService } from '../../infrastructure/bot-structured-input.js'
+import type {
+  BotFolderScope,
+  DiscoveredBotSkill,
+  LocalBotsAdmin,
+} from '../admin/local-bots-admin.js'
+import type { BotAutoTitleService } from '../bot-auto-title.js'
+import type {
+  BotContextSyncService,
+  SeenBaselineItem,
+  SeenSkillItem,
+} from '../bot-context-sync.js'
+import type { BotSearchService } from '../bot-search.js'
+import type { BotConversationalSetupService } from '../conversational-setup-service.js'
+import type { BotHandoffService } from '../handoff/bot-handoff-service.js'
+import type { BotHomeService } from '../home-workspace.js'
+import type { FileDiffRecord } from '../local-bot-prompt.js'
+import type { LocalBots } from '../local-bots.js'
+
+export const BOT_CATALOG_KIND = 'botCatalog'
+export const BOT_CONVERSATION_KIND = 'botConversation'
+export const BOT_OPTIONS_KIND = 'botAssistantOptions'
+export const BOT_EVIDENCE_KIND = 'botEvidence'
+export const BOT_SESSION_KIND = 'botConversationSession'
+export const BOT_FIRST_RUN_SHAPING_KIND = 'botFirstRunShaping'
+
+export type ProjectWriteClaimAcquirer = (
+  rootPath: string,
+  title: string,
+) => Promise<{ release: () => void }> | { release: () => void }
+
+export type RoundJobLedger = Pick<JobLedgerPort, 'findJob' | 'listJobs' | 'listJobsByConversationId'>
+
+export interface BotRoundsDeps {
+  readonly pendingAccepts?: Map<string, string>
+  readonly chatMedia?: ChatMediaStore
+  readonly homeWorkspace?: BotHomeService
+  readonly guiControl?: GuiControlService
+  readonly memoryFacts?: BotMemoryFactsService
+  readonly queuedNotes?: BotQueuedNotesService
+  readonly conversationalSetup?: BotConversationalSetupService
+  readonly structuredInputs?: BotStructuredInputService
+  readonly contextSync?: BotContextSyncService
+  readonly episodicLog?: BotEpisodicLogService
+  readonly handoff?: BotHandoffService
+  readonly botSearch?: BotSearchService
+  readonly delegation?: () => BotDelegationService | undefined
+  readonly acquireProjectWriteClaim?: ProjectWriteClaimAcquirer
+  readonly directoryRepo?: BotDirectoryRepository
+  readonly memoryRepo?: BotMemoryRepository
+  readonly jobLedger?: RoundJobLedger
+  readonly specGovernance?: Pick<SpecGovernanceRepository, 'recordedHomes' | 'listHomes'>
+}
+
+export interface RoundDelegationContext {
+  delegationId: string
+  traceId: string
+  rootConversationId: string
+  rootConversationTitle: string
+  rootJobId: string
+  hopDepth: number
+  ancestorAssistantIds: string[]
+  deadlineMs: number
+  effectivePermission: BotPermission
+  holdsProjectWriteLock: string | null
+}
+
+export interface RoundInternalOptions {
+  fromQueuedNote?: boolean
+  homeOwner?: boolean
+  externalRequest?: boolean
+  delegation?: RoundDelegationContext
+  delegationWakeup?: {
+    batchId: string
+    summaryLabel: string
+  }
+}
+
+export interface RoundWaiter {
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+}
+
+export interface ActiveRun {
+  jobId: string
+  conversationId: string
+  controller: AbortController
+  promise: Promise<void>
+  diffs: Map<string, FileDiffRecord>
+  waiters: Map<string, RoundWaiter>
+}
+
+export interface ExecuteRoundParams {
+  jobId: string
+  convId: string
+  assistantId: string
+  channelId: string | null
+  convTitle: string
+  boundProjectId: string | null
+  isChannel: boolean
+  isFirstRunShaping?: boolean
+  rawPrompt: string
+  staticBaselineDigest: string
+  seenMemories: SeenBaselineItem[]
+  seenProjectFacts: SeenBaselineItem[]
+  seenSkills: SeenSkillItem[]
+  seenRepoFactsDigest: string | null
+  seenRepoFactsSecurityState: 'clean' | 'blocked_or_removed'
+  priorReadSkillIds: string[]
+  enabledSkills: DiscoveredBotSkill[]
+  selectedSkills: DiscoveredBotSkill[]
+  usedManualSkill: boolean
+  nextRoundCount: number
+  host: AgentHostKind
+  prompt: string
+  userImages?: UserImageAttachmentDto[]
+  modelImageResize?: { readonly maxDimension?: number, readonly maxBytes?: number }
+  checkoutSnapshot: ModelRow | null
+  checkoutRoot: string | null
+  home?: { conversation: ModelRow, maps: BotHomeMap[] }
+  folderScope: BotFolderScope | null
+  accessMode: BotPermission
+  sandboxMode: AgentSandboxMode
+  sandboxTriggerSource: 'none' | 'session' | 'channel' | 'assistant'
+  extensionPolicy: AgentExtensionPolicy
+  extensionSkipReason: string | null
+  workingDir: string | null
+  hasValidCheckout: boolean
+  model: { provider: string, id: string } | null
+  thinkingLevel: string | null
+  dshSessionsDir: string
+  piSessionsDir: string
+  priorDshSessionId: string | null
+  priorPiSessionFile: string | null
+  controller: AbortController
+  diffs: Map<string, FileDiffRecord>
+  waiters: Map<string, RoundWaiter>
+  writeClaim?: { release: () => void } | null
+  guiPolicy?: EffectiveGuiControlPolicy
+  assistantName?: string
+  fromQueuedNote?: boolean
+  fromExternalRequest?: boolean
+  delegation?: RoundDelegationContext
+}
+
+export interface RoundRuntimeContext {
+  readonly workbench: Workbench
+  readonly store: WorkbenchStore
+  readonly bots: LocalBots
+  readonly admin: LocalBotsAdmin
+  readonly directoryRepo: BotDirectoryRepository
+  readonly memoryRepo: BotMemoryRepository
+  readonly jobLedger: RoundJobLedger
+  readonly specGovernance?: Pick<SpecGovernanceRepository, 'recordedHomes' | 'listHomes'>
+  readonly pendingAccepts: Map<string, string>
+  readonly activeJobs: Map<string, ActiveRun>
+  readonly autoTitle: BotAutoTitleService
+  readonly onChanged?: () => void
+  readonly onCancelDelivery?: (jobId: string) => ModelRow | null
+  readonly chatMedia?: ChatMediaStore
+  readonly home?: BotHomeService
+  readonly guiControl?: GuiControlService
+  readonly memoryFacts?: BotMemoryFactsService
+  readonly queuedNotes?: BotQueuedNotesService
+  readonly conversationalSetup?: BotConversationalSetupService
+  readonly structuredInputs?: BotStructuredInputService
+  readonly contextSync?: BotContextSyncService
+  readonly episodicLog?: BotEpisodicLogService
+  readonly handoff?: BotHandoffService
+  readonly botSearch?: BotSearchService
+  readonly projectWriteClaimAcquirer?: ProjectWriteClaimAcquirer
+  readonly getDelegation: () => BotDelegationService | undefined
+  readonly isClosing: () => boolean
+  readonly setClosing: (value: boolean) => void
+  readonly startRound: (
+    conversationId: string,
+    body: unknown,
+    internal?: RoundInternalOptions,
+  ) => Promise<ModelRow>
+}
+
+export function selectionKey(items: readonly ModelRow[]): string {
+  return JSON.stringify(items.map(item => [item.kind, item.id, item.kind === 'skill' ? item.fingerprint : null]))
+}
+
+export function resolveSelectedSkill(
+  reference: { id: string, name: string, fingerprint: string },
+  skills: readonly DiscoveredBotSkill[],
+): DiscoveredBotSkill {
+  if (
+    isSuppressedExternalCuaSkill(reference.name)
+    || isSuppressedExternalCuaSkill(reference.id.split('/').pop() ?? reference.id)
+  ) {
+    throw new WorkbenchError(
+      'CONFLICT',
+      `外部技能「${reference.name}」已由工作台内置受控桌面控制纪律接管，请从草稿移除该技能引用后再发送。`,
+      409,
+    )
+  }
+  const skill = skills.find(
+    row => row.id === reference.id && row.fingerprint === reference.fingerprint && row.selectable,
+  )
+  if (!skill) {
+    throw new WorkbenchError('CONFLICT', `技能「${reference.name}」的版本或可用范围已变化，请从草稿移除并重新选择。`, 409)
+  }
+  return skill
+}
+
+export function inferModelSupportsVision(model: { provider: string, id: string } | null): boolean {
+  if (!model) return true
+  const id = model.id.toLowerCase()
+  // Known text-only reasoning/chat models
+  if (
+    id.includes('deepseek-reasoner') ||
+    id.includes('deepseek-chat') ||
+    id.includes('deepseek-r1') ||
+    id === 'o1-mini' ||
+    id === 'o3-mini' ||
+    id.includes('text-only')
+  ) {
+    return false
+  }
+  return true
+}

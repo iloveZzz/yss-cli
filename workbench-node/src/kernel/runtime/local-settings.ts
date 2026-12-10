@@ -1,4 +1,4 @@
-import { command, toolPath } from '../../contexts/team-forge/index.js'
+import { command, toolPath } from './process-exec.js'
 import { getDefaultAgentRuntimeRegistry } from '../../contexts/agent-runtime/index.js'
 import type { WorkbenchStore } from '../../store.js'
 

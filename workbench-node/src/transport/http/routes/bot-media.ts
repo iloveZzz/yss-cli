@@ -12,7 +12,7 @@ import {
   chatMediaPurgeRequestSchema,
   userImageMediaIdSchema,
 } from '../../../protocol/contracts/bot-media.js'
-import type { ServerContext } from '../context.js'
+import type { BotsRoutesContext } from '../context.js'
 
 const PROTECTED_SEGMENTS_LOWER = new Set([
   '.git',
@@ -37,17 +37,17 @@ const PROTECTED_EXTENSIONS_LOWER = new Set([
   '.kdbx',
 ])
 
-function isDshReadOnly(request: Request, ctx: ServerContext): boolean {
+function isDshReadOnly(request: Request, ctx: BotsRoutesContext): boolean {
   const view = ctx.sessionView(request.get('authorization'))
   return Boolean(view?.kind === 'dsh' && view.readOnly)
 }
 
-function isLocalOrOwner(request: Request, ctx: ServerContext): boolean {
+function isLocalOrOwner(request: Request, ctx: BotsRoutesContext): boolean {
   const view = ctx.sessionView(request.get('authorization'))
   return view?.kind === 'owner' || view?.kind === 'local'
 }
 
-function isOwner(request: Request, ctx: ServerContext): boolean {
+function isOwner(request: Request, ctx: BotsRoutesContext): boolean {
   return ctx.sessionView(request.get('authorization'))?.kind === 'owner'
 }
 
@@ -149,7 +149,7 @@ const rawImageUploadMiddleware = express.raw({
   limit: '11mb',
 })
 
-export function registerBotMediaRoutes(app: Express, ctx: ServerContext): void {
+export function registerBotMediaRoutes(app: Express, ctx: BotsRoutesContext): void {
   // 1. Binary draft image upload (FR-02.1 / FR-02.2)
   app.post('/api/bots/:id([0-9a-f]{32})/media/upload', rawImageUploadMiddleware, (request, response, next) => {
     if (isDshReadOnly(request, ctx) || hasDelegatedActorHeader(request)) {

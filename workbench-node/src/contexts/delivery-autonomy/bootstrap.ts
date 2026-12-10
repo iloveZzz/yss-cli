@@ -1,0 +1,225 @@
+import type { ModelRow, WorkbenchStore } from '../../store.js'
+import type { UnitOfWork } from '../../kernel/storage/unit-of-work.js'
+import { JobLedgerRepository } from '../../kernel/storage/job-ledger-repository.js'
+import { assertProjectNotLockedByRecovery } from '../../kernel/storage/local-recovery-disposal.js'
+import type { DomainEventBus } from '../../runtime/event-bus.js'
+import { DOMAIN_EVENT_TYPES } from '../../kernel/ports/cross-context-ports.js'
+import { WorkbenchError } from '../../protocol.js'
+import {
+  createScopedReadOnlyTools,
+  discoverDeliverySkills,
+  formatRepoFactsForPrompt,
+  isRepoFactExplicitlyAuthorized,
+  loadRepoProjectFacts,
+  parseBotAssistantOptions,
+  type BotEpisodicLogService,
+  type BotMemoryFactsService,
+  type BotQueuedNotesService,
+  type BotSearchService,
+} from '../bot-cognition/index.js'
+import type { SandboxLeaseRepository, ScopedVerifierService } from '../execution-sandbox/index.js'
+import type { SpecGovernanceRepository, Workbench } from '../spec-governance/index.js'
+import type {
+  BotTeamBridgeService,
+  MrTriageService,
+} from '../team-forge/index.js'
+import { BotDeliveryService } from './application/delivery/bot-delivery-service.js'
+import { BotMandateService } from './application/mandate/bot-mandate-service.js'
+import { BotBaselineMetricsService } from './infrastructure/bot-baseline-metrics.js'
+import { BotCoordinatorMandateService } from './infrastructure/bot-coordinator-mandate.js'
+import { BotL1DraftService } from './infrastructure/bot-l1-draft.js'
+import { DeliveryRepository, MandateRepository, QueueRepository } from './infrastructure/delivery-autonomy-repositories.js'
+import { UnifiedQueueService, type StoredQueueItem } from './infrastructure/unified-queue.js'
+
+export interface DeliveryAutonomyContextDeps {
+  readonly store: WorkbenchStore
+  readonly workbench: Workbench
+  readonly specGovernance: SpecGovernanceRepository
+  readonly bus: DomainEventBus
+  readonly unitOfWork: UnitOfWork
+  readonly verifiers: ScopedVerifierService
+  readonly sandboxLeaseRepo: SandboxLeaseRepository
+  readonly markTeamPendingReportsReviewInTx: (deliveryId: string, reason: string) => number
+  readonly listCognitiveReviews: () => readonly Record<string, unknown>[]
+  readonly findJob?: (jobId: string) => ModelRow | null
+  readonly findBotCatalog: () => ModelRow | null
+  readonly findAssistantOptions: (assistantId: string) => ModelRow | null
+  readonly findTriageItem: (itemId: string) => ModelRow | null
+  readonly ciVerifier: {
+    mergeRequestSources(store: WorkbenchStore, signal: AbortSignal): Promise<unknown>
+    verifyGitHubCiRun(params: unknown): Promise<unknown>
+    verifyGitLabCiJob(params: unknown): Promise<unknown>
+  }
+  readonly memoryFacts: () => BotMemoryFactsService
+  readonly episodicLog: () => BotEpisodicLogService
+  readonly botSearch: () => BotSearchService
+  readonly queuedNotes: () => BotQueuedNotesService
+  readonly teamBridge: () => BotTeamBridgeService
+  readonly triage: () => MrTriageService
+}
+
+export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps) {
+  const deliveryRepo = new DeliveryRepository(deps.store)
+  const mandateRepo = new MandateRepository(deps.store)
+  const queueRepo = new QueueRepository(deps.store)
+  const fallbackJobLedger = deps.findJob ? null : new JobLedgerRepository(deps.store)
+  const findJob = deps.findJob ?? (jobId => fallbackJobLedger!.findJob(jobId))
+  const findBotCatalog = deps.findBotCatalog
+  const findAssistantOptions = deps.findAssistantOptions
+  const findTriageItem = deps.findTriageItem
+
+  const cognitionPorts = {
+    loadRepoProjectFacts,
+    formatRepoFactsForPrompt: (bundle: unknown, allowReadOriginal?: (relPath: string) => boolean) =>
+      formatRepoFactsForPrompt(bundle as Parameters<typeof formatRepoFactsForPrompt>[0], allowReadOriginal),
+    isRepoFactExplicitlyAuthorized,
+    parseBotAssistantOptions,
+    discoverDeliverySkills: (
+      workbench: Workbench,
+      assistantId: string,
+      projectId: string,
+      root: string,
+      options: unknown,
+      projectPathAllowed?: (relPath: string) => boolean,
+    ) => discoverDeliverySkills(
+      workbench,
+      assistantId,
+      projectId,
+      root,
+      options as Parameters<typeof discoverDeliverySkills>[4],
+      projectPathAllowed,
+    ),
+    createScopedReadOnlyTools: (config: unknown) =>
+      createScopedReadOnlyTools({
+        ...(config as Parameters<typeof createScopedReadOnlyTools>[0]),
+        specGovernance: deps.specGovernance,
+      }),
+  }
+
+  let mandatesInstance: BotMandateService | null = null
+  const queue = new UnifiedQueueService(
+    deps.store,
+    undefined,
+    deps.unitOfWork,
+    deps.sandboxLeaseRepo,
+    (item, resumeOpts) => {
+      if (!mandatesInstance) throw new WorkbenchError('CONFLICT', 'Mandate 服务尚未就绪。', 409)
+      return mandatesInstance.verifyBeforeQueueResume(item, resumeOpts)
+    },
+    queueRepo,
+  )
+
+  const delivery = new BotDeliveryService(deps.workbench, undefined, {
+    deliveryRepo,
+    findJob,
+    findBotCatalog,
+    findAssistantOptions,
+    assertProjectNotLockedByRecovery,
+    ciVerifier: deps.ciVerifier as any,
+    cognition: cognitionPorts,
+    get teamBridge() { return deps.teamBridge() },
+    acquireProjectWriteClaim: (rootPath, title) => queue.acquireImmediateWrite(rootPath, title),
+    get memoryFacts() { return deps.memoryFacts() },
+    get episodicLog() { return deps.episodicLog() },
+    get botSearch() { return deps.botSearch() },
+  })
+
+  const mandates = new BotMandateService(deps.workbench, delivery, deps.verifiers, queue, undefined, {
+    unitOfWork: deps.unitOfWork,
+    mandateRepo,
+    deliveryRepo,
+    findAssistantOptions,
+    findTriageItem,
+    cognition: cognitionPorts,
+    get teamBridge() { return deps.teamBridge() },
+    triageFreshnessChecker: (deliveryId, source, specDigest) =>
+      deps.triage().verifyTriageSourceFresh(deliveryId, source, specDigest),
+    get memoryFacts() { return deps.memoryFacts() },
+    get episodicLog() { return deps.episodicLog() },
+    get botSearch() { return deps.botSearch() },
+    get queuedNotes() { return deps.queuedNotes() },
+  })
+  mandatesInstance = mandates
+
+  const l1Drafts = new BotL1DraftService(deps.store, undefined, async (params) => {
+    const out = await mandates.issue(params.deliveryId, {
+      requestId: params.requestId,
+      readPaths: params.readPaths,
+      forbiddenDirs: params.forbiddenDirs,
+      writePaths: params.writePaths,
+      requiredVerifierIds: params.requiredVerifierIds,
+      optionalVerifierIds: params.optionalVerifierIds,
+      budget: params.budget,
+      acknowledgeExistingChanges: params.acknowledgeExistingChanges,
+      autoReview: params.autoReview,
+      triageSource: params.triageSource,
+    })
+    return { mandateId: out.mandate.id }
+  })
+
+  const coordinatorMandates = new BotCoordinatorMandateService(
+    deps.store,
+    deps.workbench,
+    deps.markTeamPendingReportsReviewInTx,
+    {
+      queue,
+      verifiers: deps.verifiers,
+      childDispatcher: async ({ coordinator, child, upstreamFreezeSummaries }) => {
+        if (!child.deliveryId) {
+          throw new WorkbenchError('CONFLICT', `子仓 ${child.projectId} 尚未绑定交付任务。`, 409)
+        }
+        const out = await mandates.issue(child.deliveryId, {
+          requestId: `coord_${coordinator.id.slice(0, 12)}_${child.projectId.slice(0, 12)}_r${child.usedRounds}`,
+          readPaths: child.allowedPaths,
+          forbiddenDirs: [],
+          writePaths: child.allowedPaths,
+          requiredVerifierIds: child.requiredVerifiers,
+          optionalVerifierIds: [],
+          budget: {
+            maxRounds: child.budget.maxRounds,
+            verifierTimeoutMs: 10 * 60 * 1000,
+            maxActiveDurationMs: child.budget.maxActiveDurationMs,
+            sameErrorThreshold: 3,
+          },
+          acknowledgeExistingChanges: false,
+          autoReview: { enabled: false },
+          triageSource: null,
+          upstreamFreezeSummaries,
+        })
+        return { mandateId: out.mandate.id }
+      },
+    },
+  )
+
+  const baselineMetrics = new BotBaselineMetricsService(deps.store, deps.listCognitiveReviews)
+
+  deps.bus.subscribeDomainEvent<{ item: StoredQueueItem }>(
+    DOMAIN_EVENT_TYPES.QUEUE_ITEM_TRANSITIONED,
+    (env) => { mandates.syncFromQueueItem(env.payload.item) },
+    { allowReplay: false },
+  )
+  deps.bus.subscribeDomainEvent<{
+    mandate: Parameters<typeof coordinatorMandates.syncFromChildMandate>[0]
+    cycle: Parameters<typeof coordinatorMandates.syncFromChildMandate>[1]
+    frozenOid: string | null
+  }>(
+    DOMAIN_EVENT_TYPES.MANDATE_SETTLED,
+    async (env) => {
+      await coordinatorMandates.syncFromChildMandate(env.payload.mandate, env.payload.cycle, env.payload.frozenOid, { dispatchDownstream: true })
+    },
+    {
+      replayHandler: async (env) => {
+        await coordinatorMandates.syncFromChildMandate(env.payload.mandate, env.payload.cycle, env.payload.frozenOid, { dispatchDownstream: false })
+      },
+    },
+  )
+  deps.bus.subscribeDomainEvent<{ projectId: string, reason: string }>(
+    DOMAIN_EVENT_TYPES.BOT_PROJECT_INVALIDATED,
+    (env) => {
+      delivery.invalidatePreparedAttemptsForProject(env.payload.projectId, env.payload.reason)
+      mandates.suspendRunningForProjectCategoryB(env.payload.projectId, env.payload.reason)
+    },
+  )
+
+  return { deliveryRepo, mandateRepo, queueRepo, queue, delivery, mandates, l1Drafts, coordinatorMandates, baselineMetrics }
+}

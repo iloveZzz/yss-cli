@@ -1,5 +1,5 @@
 import { sha256, WorkbenchError } from '../../protocol.js'
-import { scanManagedContent, type SecretScanResult } from '../../team/sanitize.js'
+import { scanManagedContent, type SecretScanResult } from '../security/sanitize.js'
 
 export const MAX_TOPIC_RECALL_PER_TURN = 8
 

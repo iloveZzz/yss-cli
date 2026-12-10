@@ -8,12 +8,13 @@ import {
   TERMINAL_QUEUE_STATUSES,
   type QueueState,
 } from '../domain/queue-state-machine.js'
-import { SandboxLeaseRepository } from '../../execution-sandbox/index.js'
-import { probeGitBaseline } from '../../execution-sandbox/index.js'
+import { probeGitBaseline, type SandboxLeaseRepository } from '../../execution-sandbox/index.js'
 import { identifier, opaqueId, sha256, WorkbenchError } from '../../../protocol.js'
 import { assertMandatorySecurityConstraints, parseSecurityConstraintObject } from '../../../protocol/wire.js'
-import { ACTIVE_PROCESS_LEASE_KIND } from '../../execution-sandbox/index.js'
+import { DOMAIN_EVENT_TYPES } from '../../../kernel/ports/cross-context-ports.js'
+import type { UnitOfWork } from '../../../kernel/storage/unit-of-work.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
+import { QueueRepository } from './delivery-autonomy-repositories.js'
 
 export const UNIFIED_QUEUE_KIND = 'unifiedQueueItem'
 export const UNIFIED_QUEUE_META_KIND = 'unifiedQueueMeta'
@@ -211,14 +212,26 @@ export class UnifiedQueueService {
   private closed = false
 
   private readonly sandboxLeases: SandboxLeaseRepository
+  private readonly queueRepo: QueueRepository
 
   constructor(
     private readonly store: WorkbenchStore,
     private readonly onChanged?: () => void,
-    private readonly onStatusSynced?: (item: StoredQueueItem) => void,
+    private readonly unitOfWork?: UnitOfWork,
     sandboxLeases?: SandboxLeaseRepository,
+    beforeResumeHook?: (item: StoredQueueItem, options: { acknowledgeExternalModification: boolean }) => Promise<void>,
+    queueRepo?: QueueRepository,
   ) {
-    this.sandboxLeases = sandboxLeases ?? new SandboxLeaseRepository(store)
+    if (!sandboxLeases) throw new Error('SandboxLeaseRepository must be injected into UnifiedQueueService')
+    this.sandboxLeases = sandboxLeases
+    this.queueRepo = queueRepo ?? new QueueRepository(store)
+    this.beforeResumeHook = beforeResumeHook
+  }
+
+  private commitQueueEffects(effects: Parameters<WorkbenchStore['commitEffects']>[0], items: readonly StoredQueueItem[]): void {
+    const events = items.map(item => ({ type: DOMAIN_EVENT_TYPES.QUEUE_ITEM_TRANSITIONED, aggregateId: item.id, projectId: item.projectId ?? undefined, payload: { item } }))
+    if (this.unitOfWork) this.unitOfWork.commitEffects(effects, events)
+    else this.store.commitEffects(effects)
   }
 
   registerHandler(kind: QueueItemKind, handler: QueueDispatchHandler): void {
@@ -226,16 +239,9 @@ export class UnifiedQueueService {
   }
 
   private loadMeta(): StoredQueueMeta {
-    const raw = this.store.extensionById(UNIFIED_QUEUE_META_KIND, 'main')
-    if (raw && typeof raw.nextSeq === 'number' && typeof raw.maxConcurrentProjects === 'number') {
-      return raw as StoredQueueMeta
-    }
-    return {
-      version: 0,
-      nextSeq: 1,
-      maxConcurrentProjects: DEFAULT_MAX_CONCURRENT_PROJECTS,
-      updatedAt: '',
-    }
+    const raw = this.queueRepo.find(UNIFIED_QUEUE_META_KIND, 'main')
+    if (raw && typeof raw.nextSeq === 'number' && typeof raw.maxConcurrentProjects === 'number') return raw as StoredQueueMeta
+    return { version: 0, nextSeq: 1, maxConcurrentProjects: DEFAULT_MAX_CONCURRENT_PROJECTS, updatedAt: '' }
   }
 
   /** Read queue settings (such as max cross-project concurrency). */
@@ -272,7 +278,7 @@ export class UnifiedQueueService {
       maxConcurrentProjects: input.maxConcurrentProjects,
       updatedAt: new Date().toISOString(),
     }
-    this.store.saveExtension(UNIFIED_QUEUE_META_KIND, 'main', next)
+    this.queueRepo.save(UNIFIED_QUEUE_META_KIND, 'main', next)
     this.onChanged?.()
     void this.pump()
     return {
@@ -292,8 +298,8 @@ export class UnifiedQueueService {
       return true
     })
     const meta = this.loadMeta()
-    const legacyPiQueues = this.store
-      .extensionRows('agentQueue')
+    const legacyPiQueues = this.queueRepo
+      .list('agentQueue')
       .filter(q => Array.isArray(q.items) && q.items.length > 0)
       .map(q => ({
         runId: String(q.runId ?? ''),
@@ -313,23 +319,23 @@ export class UnifiedQueueService {
   }
 
   allItems(): StoredQueueItem[] {
-    return this.store
-      .extensionRows(UNIFIED_QUEUE_KIND)
+    return this.queueRepo
+      .list(UNIFIED_QUEUE_KIND)
       .map(asQueueItem)
       .filter((x): x is StoredQueueItem => x !== null)
       .sort((a, b) => a.seq - b.seq)
   }
 
   getItem(id: string): StoredQueueItem {
-    const item = asQueueItem(this.store.extensionById(UNIFIED_QUEUE_KIND, opaqueId.parse(id)))
+    const item = asQueueItem(this.queueRepo.find(UNIFIED_QUEUE_KIND, opaqueId.parse(id)))
     if (!item) throw new WorkbenchError('NOT_FOUND', '找不到指定的队列项。', 404)
     return item
   }
 
   findByRequestId(requestId: string): StoredQueueItem | null {
-    const rec = this.store.extensionById(UNIFIED_QUEUE_REQUEST_KIND, identifier.parse(requestId))
+    const rec = this.queueRepo.find(UNIFIED_QUEUE_REQUEST_KIND, identifier.parse(requestId))
     if (!rec || typeof rec.queueItemId !== 'string') return null
-    return asQueueItem(this.store.extensionById(UNIFIED_QUEUE_KIND, rec.queueItemId))
+    return asQueueItem(this.queueRepo.find(UNIFIED_QUEUE_KIND, rec.queueItemId))
   }
 
   findByMandateId(mandateId: string): StoredQueueItem | null {
@@ -375,14 +381,14 @@ export class UnifiedQueueService {
 
     const projectCanonicalKey = await resolveCanonicalProjectKey(input.projectRootPath)
 
-    const existingReq = this.store.extensionById(UNIFIED_QUEUE_REQUEST_KIND, rid)
+    const existingReq = this.queueRepo.find(UNIFIED_QUEUE_REQUEST_KIND, rid)
     if (existingReq) {
       if (existingReq.requestDigest !== requestDigest) {
         throw new WorkbenchError('CONFLICT', '队列请求标识已用于不同内容，拒绝受理。', 409)
       }
       const existingItem =
         typeof existingReq.queueItemId === 'string'
-          ? asQueueItem(this.store.extensionById(UNIFIED_QUEUE_KIND, existingReq.queueItemId))
+          ? asQueueItem(this.queueRepo.find(UNIFIED_QUEUE_KIND, existingReq.queueItemId))
           : null
       if (!existingItem) {
         throw new WorkbenchError('RECOVERY_REQUIRED', '原队列请求记录存在但队列项缺失，请先核对。', 409)
@@ -536,28 +542,22 @@ export class UnifiedQueueService {
 
   /** Persist a live child process group lease for crash-safe restart closure verification. */
   recordProcessLease(lease: Omit<StoredProcessLeaseBase, 'closedAt'>): void {
-    this.sandboxLeases.save(ACTIVE_PROCESS_LEASE_KIND, lease.id, {
-      ...lease,
-      closedAt: null,
-    })
+    this.sandboxLeases.saveActiveLease(lease.id, { ...lease, closedAt: null })
   }
 
   /** Remove a process lease once the child process group is confirmed dead. */
   clearProcessLease(leaseId: string): void {
-    this.sandboxLeases.delete(ACTIVE_PROCESS_LEASE_KIND, leaseId)
+    this.sandboxLeases.deleteActiveLease(leaseId)
   }
 
   leasesForItem(item: StoredQueueItem): StoredProcessLease[] {
-    return this.sandboxLeases
-      .list(ACTIVE_PROCESS_LEASE_KIND)
-      .map(asLease)
-      .filter((lease): lease is StoredProcessLease => {
-        if (!lease || lease.closedAt !== null) return false
-        if (lease.queueItemId && lease.queueItemId === item.id) return true
-        if (item.ref.mandateId && lease.mandateId === item.ref.mandateId) return true
-        if (item.ref.deliveryId && lease.deliveryId === item.ref.deliveryId) return true
-        return false
-      })
+    return this.sandboxLeases.listActiveLeases().map(asLease).filter((lease): lease is StoredProcessLease => {
+      if (!lease || lease.closedAt !== null) return false
+      if (lease.queueItemId && lease.queueItemId === item.id) return true
+      if (item.ref.mandateId && lease.mandateId === item.ref.mandateId) return true
+      if (item.ref.deliveryId && lease.deliveryId === item.ref.deliveryId) return true
+      return false
+    })
   }
 
   /**
@@ -587,11 +587,10 @@ export class UnifiedQueueService {
       ref: details.refPatch ? { ...item.ref, ...details.refPatch } : item.ref,
       updatedAt: now,
     }
-    this.store.commitEffects({
+    this.commitQueueEffects({
       records: [{ kind: UNIFIED_QUEUE_KIND, id: updated.id, payload: updated }],
       guards: [{ kind: UNIFIED_QUEUE_KIND, id: updated.id, expectedVersion: item.version }],
-    })
-    this.onStatusSynced?.(updated)
+    }, [updated])
     this.onChanged?.()
     if (isTerminalQueueStatus(nextStatus) || nextStatus === 'queued' || nextStatus === 'suspended') {
       void this.pump()
@@ -690,8 +689,7 @@ export class UnifiedQueueService {
     }
 
     if (records.length > 0) {
-      this.store.commitEffects({ records })
-      for (const updated of changedItems) this.onStatusSynced?.(updated)
+      this.commitQueueEffects({ records }, changedItems)
     }
     return { pausedIds, revokingPausedIds, readOnlyReconcileIds }
   }
@@ -764,7 +762,7 @@ export class UnifiedQueueService {
 
     const now = new Date().toISOString()
     const records: Array<{ kind: string, id: string, payload: ModelRow | null }> = leases.map(l => ({
-      kind: ACTIVE_PROCESS_LEASE_KIND,
+      kind: 'activeProcessLease',
       id: l.id,
       payload: null,
     }))
@@ -781,11 +779,10 @@ export class UnifiedQueueService {
       updatedAt: now,
     }
     records.push({ kind: UNIFIED_QUEUE_KIND, id: updated.id, payload: updated })
-    this.store.commitEffects({
+    this.commitQueueEffects({
       records,
       guards: [{ kind: UNIFIED_QUEUE_KIND, id: updated.id, expectedVersion: latest.version }],
-    })
-    this.onStatusSynced?.(updated)
+    }, [updated])
     this.onChanged?.()
     return updated
   }

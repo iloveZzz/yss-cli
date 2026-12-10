@@ -34,5 +34,50 @@ export const DOMAIN_EVENT_TYPES = {
   BOT_PROJECT_FACT_CHANGED: 'bot.project_fact.changed',
   BOT_CONTEXT_MUTATED: 'bot.context.mutated',
   BOT_ENTITY_LIFECYCLE: 'bot.entity.lifecycle',
-  BOT_CONFIG_MANUAL_SNAPSHOT: 'bot.config.manual_snapshot',
 } as const
+
+export interface TeamTargetSnapshot {
+  readonly spec: {
+    readonly id: string
+    readonly projectId: string
+    readonly title: string
+    readonly source: { readonly kind: 'file', readonly repository: string, readonly path: string } | { readonly kind: 'issue', readonly repository: string, readonly number: number }
+    readonly sourceDigest?: string
+  }
+  readonly permissions: string[]
+  readonly round: {
+    readonly id: string
+    readonly active: boolean
+    readonly revision: number
+    readonly goal?: {
+      readonly value?: {
+        readonly specDigest?: string
+        readonly candidate?: string
+        readonly scope?: string
+        readonly exclusions?: readonly { readonly id: string, readonly reason?: string, readonly source?: string }[]
+      }
+    }
+    readonly outcomes?: readonly { readonly kind: string }[]
+    readonly progress?: {
+      readonly status?: string
+      readonly items?: readonly {
+        readonly id: string
+        readonly state: string
+        readonly required?: boolean
+        readonly rule?: string
+        readonly decision?: { readonly actor: string, readonly input: { readonly decision: string, readonly reason?: string } } | null
+        readonly evidence?: readonly { readonly result: string, readonly check: string, readonly observation?: string }[]
+      }[]
+    }
+  } | null
+  readonly history: readonly { readonly id: string, readonly active: boolean, readonly revision: number, readonly goal: string, readonly openedAt: string }[]
+}
+
+export type TeamReadFreshness = 'online' | 'cached' | 'offlineUnverified'
+
+export interface TeamProgressClientPort {
+  configured(): boolean
+  projects(): Promise<{ freshness: TeamReadFreshness, readAt?: string, value: { items: { id: string, title: string, repositories: string[], permissions: string[] }[] } }>
+  list(q?: string, project?: string): Promise<{ freshness: TeamReadFreshness, readAt?: string, value: unknown }>
+  detail(id: string, round?: string): Promise<{ freshness: TeamReadFreshness, readAt?: string, value: TeamTargetSnapshot }>
+}

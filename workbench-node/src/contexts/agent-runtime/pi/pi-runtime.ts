@@ -1037,6 +1037,7 @@ function buildPiEditExtensionSource(
     readonlyRetrievalTools?: boolean
     wordDocumentTools?: boolean
     cuaTools?: ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }>
+    delegationTools?: ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }>
   },
 ): string {
   return `import { Type } from "typebox";
@@ -1308,6 +1309,18 @@ export default function yssEditBridge(pi) {
     )},
     async execute(toolCallId, args, signal) { return callMcp(${JSON.stringify(tool.name)}, args ?? {}, signal, true, toolCallId); }
   });`).join('\n') : ''}
+  ${options.delegationTools?.length ? options.delegationTools.map(tool => `
+  pi.registerTool({
+    name: ${JSON.stringify(tool.name)},
+    label: ${JSON.stringify(`跨 Bot 委派 · ${tool.name}`)},
+    description: ${JSON.stringify(tool.description)},
+    parameters: ${JSON.stringify(
+      tool.inputSchema && typeof tool.inputSchema === 'object'
+        ? tool.inputSchema
+        : { type: 'object', properties: {}, additionalProperties: true },
+    )},
+    async execute(toolCallId, args, signal) { return callMcp(${JSON.stringify(tool.name)}, args ?? {}, signal, true, toolCallId); }
+  });`).join('\n') : ''}
 }
 `
 }
@@ -1443,6 +1456,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
         readonlyRetrievalTools: options.editServer.readonlyRetrievalTools,
         wordDocumentTools: options.editServer.wordDocumentTools,
         cuaTools: options.editServer.cuaTools,
+        delegationTools: options.editServer.delegationTools,
       }),
       { mode: 0o600 },
     )

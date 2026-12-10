@@ -1,6 +1,5 @@
 import type { Express, Request } from 'express'
-import type { ServerContext } from '../context.js'
-import { BotExternalRequests } from '../../../contexts/bot-cognition/index.js'
+import type { BotsRoutesContext } from '../context.js'
 import { WorkbenchError } from '../../../protocol.js'
 
 const CANVAS_SANDBOX_CSP = [
@@ -51,8 +50,8 @@ const CANVAS_SANDBOX_BOOTSTRAP_HTML = `<!DOCTYPE html>
 </body>
 </html>`
 
-export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): void {
-  const external = new BotExternalRequests(ctx.workbench, ctx.botsAdmin, ctx.botRounds, id => ctx.delivery.receiptsForJob(id))
+export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContext): void {
+  const external = ctx.botExternalRequests
   app.use('/api/bot-cli', (request, _response, next) => {
     if (ctx.sessionView(request.get('authorization'))?.kind === 'owner') return next()
     next(new WorkbenchError('FORBIDDEN', 'CLI 交办需要已核验的本机工作台连接。', 403))
@@ -159,6 +158,13 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
       throw new WorkbenchError(
         'FORBIDDEN',
         '修改助手的 GUI 桌面与浏览器控制权限及白名单仅限本机桌面（owner）或本机浏览器（local），DSH 入口不可修改。',
+        403,
+      )
+    }
+    if (bodyObj.action === 'delegation' && view?.kind !== 'owner' && view?.kind !== 'local') {
+      throw new WorkbenchError(
+        'FORBIDDEN',
+        '修改助手的跨 Bot 委派协作权限与白名单仅限本机桌面（owner）或本机浏览器（local），DSH 入口不可修改。',
         403,
       )
     }
@@ -293,6 +299,16 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: ServerContext): 
         throw new WorkbenchError(
           'FORBIDDEN',
           '修改会话的 GUI 档位、白名单、传图或录制开关仅限本机桌面（owner）或本机浏览器（local），DSH 入口不可修改。',
+          403,
+        )
+      }
+    }
+    if (bodyObj.action === 'deleteArchivedConversation' && bodyObj.cleanupDelegations === true) {
+      const view = ctx.sessionView(request.get('authorization'))
+      if (view?.kind !== 'owner' && view?.kind !== 'local') {
+        throw new WorkbenchError(
+          'FORBIDDEN',
+          '永久清理关联委派调用树与隔离会话仅限本机桌面（owner）或本机浏览器（local），DSH 入口不可执行。',
           403,
         )
       }

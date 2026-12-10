@@ -139,6 +139,19 @@ export interface EditServerOptions {
       errorCode?: string
     }>
   }
+  /** Multi-Bot delegation tools (Stage 1 Spec FR-01–FR-08): unified across Pi and DSH. */
+  delegationTools?: {
+    definitions: ReadonlyArray<{
+      name: string
+      description: string
+      inputSchema: Record<string, unknown>
+    }>
+    invoke: (
+      name: string,
+      args: Record<string, unknown>,
+      signal?: AbortSignal,
+    ) => Promise<{ text: string; isError?: boolean; errorCode?: string }>
+  }
 }
 
 export interface EditServerHandle {
@@ -152,6 +165,11 @@ export interface EditServerHandle {
   homeWorkspaceTools?: boolean
   wordDocumentTools?: boolean
   cuaTools?: ReadonlyArray<{
+    name: string
+    description: string
+    inputSchema: Record<string, unknown>
+  }>
+  delegationTools?: ReadonlyArray<{
     name: string
     description: string
     inputSchema: Record<string, unknown>
@@ -644,6 +662,20 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       }
       const res = await options.cuaTools.invoke(name, args, questionSignal, toolCallId)
       return mcpMultimodalToolResult(res.content, res.isError === true, res.errorCode)
+    }
+
+    if (
+      name === 'list_delegate_bots'
+      || name === 'delegate_to_bot'
+      || name === 'follow_up_delegation'
+      || name === 'read_delegation_result'
+      || name === 'cancel_delegation'
+    ) {
+      if (!options.delegationTools) {
+        return mcpToolResult('当前轮次未启用跨 Bot 委派工具。', true, 'delegation_disabled')
+      }
+      const res = await options.delegationTools.invoke(name, args, questionSignal)
+      return mcpToolResult(res.text, res.isError === true, res.errorCode)
     }
 
     if (!allowFileTools) {
@@ -1223,6 +1255,15 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
           })
         }
       }
+      if (options.delegationTools?.definitions.length) {
+        for (const def of options.delegationTools.definitions) {
+          tools.push({
+            name: def.name,
+            description: def.description,
+            inputSchema: def.inputSchema,
+          })
+        }
+      }
       respondJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result: { tools } })
       return
     }
@@ -1231,6 +1272,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       const toolName = typeof params.name === 'string' ? params.name : ''
       const observeDisconnect = toolName === 'home_workspace' || toolName === 'ask_bot_question' || toolName === 'ask_structured_input'
         || toolName.startsWith('cua_')
+        || toolName === 'delegate_to_bot' || toolName === 'follow_up_delegation'
         || (options.beforeWrite && (toolName === 'edit' || toolName === 'write' || toolName === 'write_word_document'))
       const questionConnection = observeDisconnect ? new AbortController() : undefined
       function disconnectQuestion() {
@@ -1288,6 +1330,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     homeWorkspaceTools: Boolean(options.onHomeWorkspace),
     wordDocumentTools: Boolean(options.onReadWordDocument || options.onWriteWordDocument),
     cuaTools: options.cuaTools?.definitions,
+    delegationTools: options.delegationTools?.definitions,
     invoke: handleToolCallWithWatermark,
     readonlyRetrievalTools: Boolean(options.onSearchMemoryAndHistory || options.onReadProjectWiki || options.onReadSkill),
     descriptor: () => ({

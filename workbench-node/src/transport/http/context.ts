@@ -1,55 +1,59 @@
 import type { Request, RequestHandler } from 'express'
-import type { AgentRuntimeRegistry } from '../../adapters/agent-runtime/index.js'
-import type { PiRuntimeManager } from '../../contexts/agent-runtime/index.js'
+import type { AgentRuntimeRegistry, PiRuntimeManager } from '../../contexts/agent-runtime/index.js'
 import type { AsyncIoHealthProbe, RuntimeHealthSnapshot } from '../../adapters/health/async-io-probe.js'
 import type { BotBaselineMetricsService } from '../../contexts/delivery-autonomy/index.js'
 import type { BotCognitiveReviewService } from '../../contexts/bot-cognition/index.js'
-import type { BotContextSyncService } from '../../bot-context-sync.js'
 import type {
+  BotContextSyncService,
   BotConversationalSetupService,
+  BotDelegationService,
+  BotExternalRequests,
+  BotHandoffService,
+  BotMemoryEvolutionService,
   BotOverviewReadModel,
+  BotOverviewSnapshot,
+  BotRoundsService,
+  BotSearchService,
+  BotSetupGuideService,
   BotTraceDiagnosisService,
-  ChatMediaStore,
+  LocalBots,
 } from '../../contexts/bot-cognition/index.js'
-import type { DeliveryRepository } from '../../contexts/delivery-autonomy/index.js'
+import type { ChatMediaStore } from '../../contexts/capability-tools/index.js'
+import type {
+  BotCoordinatorMandateService,
+  BotDeliveryService,
+  BotL1DraftService,
+  BotMandateService,
+  DeliveryRepository,
+  QueueRepository,
+} from '../../contexts/delivery-autonomy/index.js'
 import type { GuiControlService, OrphanGcService } from '../../contexts/execution-sandbox/index.js'
-import type { SpecGovernanceRepository } from '../../contexts/spec-governance/index.js'
-import type { TeamForgeRepository } from '../../contexts/team-forge/index.js'
+import type { LocalExternal, SpecGovernanceRepository } from '../../contexts/spec-governance/index.js'
+import type {
+  BotTeamBridgeService,
+  MrTriageService,
+  TeamForgeRepository,
+  TeamOverviewContext,
+} from '../../contexts/team-forge/index.js'
 import type { JobLedgerPort } from '../../kernel/storage/job-ledger-repository.js'
 import type { OpenUiSettingsRepository } from '../../kernel/storage/openui-settings-repository.js'
 import type { OpenUiModelPortAdapter } from '../../entrypoints/openui-model-adapter.js'
-import type { BotCoordinatorMandateService } from '../../contexts/delivery-autonomy/index.js'
-import type { BotDeliveryService } from '../../bot-delivery.js'
 import type { BotEpisodicLogService } from '../../contexts/bot-cognition/index.js'
-import type { BotHandoffService } from '../../bot-handoff.js'
-import type { BotL1DraftService } from '../../contexts/delivery-autonomy/index.js'
-import type { BotMandateService } from '../../bot-mandate.js'
-import type { BotMemoryEvolutionService } from '../../bot-memory-evolution.js'
 import type { BotMemoryFactsService } from '../../contexts/bot-cognition/index.js'
-import type { BotOverviewSnapshot } from '../../bot-overview.js'
-import type { TeamOverviewContext } from '../../bot-team-bridge.js'
 import type { BotQueuedNotesService } from '../../contexts/bot-cognition/index.js'
-import type { BotSearchService } from '../../bot-search.js'
-import type { BotSetupGuideService } from '../../bot-setup-guide.js'
 import type { BotStructuredInputService } from '../../contexts/bot-cognition/index.js'
-import type { BotTeamBridgeService } from '../../bot-team-bridge.js'
 import type { BotWatcherService } from '../../contexts/bot-cognition/index.js'
 import type { WorkbenchViews } from '../../contexts/spec-governance/index.js'
 import type { ForgeReads } from '../../contexts/team-forge/index.js'
 import type { loadJobPreview } from '../../kernel/storage/job-preview.js'
-import type { BotRoundsService } from '../../local-bot-rounds.js'
 import type { LocalBotsAdmin } from '../../contexts/bot-cognition/index.js'
-import type { LocalBots } from '../../local-bots.js'
 import type { LocalDrafts } from '../../contexts/spec-governance/index.js'
-import type { LocalExternal } from '../../local-external.js'
 import type { LocalRunActivities } from '../../kernel/storage/local-run-activities.js'
-import type { MrTriageService } from '../../mr-triage.js'
 import type { SessionInfo } from '../../protocol.js'
 import type { CapabilityPolicy } from '../../runtime/capability-policy.js'
 import type { DomainEventBus } from '../../runtime/event-bus.js'
 import type { ScopedVerifierService } from '../../contexts/execution-sandbox/index.js'
 import type { SpecClausesService, SpecPortfolioAnalysisService, SpecReadModel } from '../../contexts/spec-governance/index.js'
-import type { WorkbenchRepositories } from '../../storage/repositories/index.js'
 import type { UnifiedQueueService } from '../../contexts/delivery-autonomy/index.js'
 import type { WorkbenchWiki } from '../../contexts/spec-governance/index.js'
 import type { Workbench } from '../../contexts/spec-governance/index.js'
@@ -77,48 +81,53 @@ export interface SourceStatePayload {
   runtimeHealth: RuntimeHealthSnapshot
 }
 
-export interface ServerContext {
-  readonly buildVersion: string
+/** Shared HTTP transport primitives required across route domains. */
+export interface SharedHttpContext {
   readonly dataDir: string
-  readonly databaseId: string
-  readonly jobLedger: JobLedgerPort
-  readonly specGovernance: SpecGovernanceRepository
-  readonly deliveryRepo: DeliveryRepository
-  readonly teamForgeRepo: TeamForgeRepository
-  readonly orphanGc: OrphanGcService
-  readonly repositories: WorkbenchRepositories
-  readonly agentRuntimes: AgentRuntimeRegistry
-  readonly openUiSettingsRepo: OpenUiSettingsRepository
-  readonly openUiModelPort: OpenUiModelPortAdapter
-  readonly piManager: PiRuntimeManager
-  readonly guiControl: GuiControlService
-  readonly chatMedia: ChatMediaStore
+  readonly health: AsyncIoHealthProbe
+  getSession(): SessionInfo | undefined
+  isClosing(): boolean
+  sessionView(authorization: string | undefined): SessionView | undefined
+  assertActive(): void
+  activeStream(authorization: string | undefined, localOnly?: boolean): boolean
+  localRead(read: (request: Request, signal: AbortSignal) => Promise<unknown>): RequestHandler
+}
+
+/** Scoped route context for `spec-governance` routes (projects-specs, spec-portfolio-analysis, progress-pilot). */
+export interface SpecRoutesContext extends SharedHttpContext {
   readonly workbench: Workbench
   readonly specReads: SpecReadModel
   readonly specClauses: SpecClausesService
+  readonly specGovernance: SpecGovernanceRepository
   readonly portfolioAnalysis: SpecPortfolioAnalysisService
-  readonly wiki: WorkbenchWiki
-  readonly forgeReads: ForgeReads
   readonly drafts: LocalDrafts
-  readonly external: LocalExternal
+  readonly jobLedger: JobLedgerPort
+  readonly runActivity: LocalRunActivities
+  readonly delivery: BotDeliveryService
+  readonly queue: UnifiedQueueService
+}
+
+/** Scoped route context for `bot-cognition` routes (setup, delegation, iteration, media, trace, bots-deliveries). */
+export interface BotsRoutesContext extends SharedHttpContext {
+  readonly workbench: Workbench
+  readonly agentRuntimes: AgentRuntimeRegistry
+  readonly chatMedia: ChatMediaStore
+  readonly guiControl: GuiControlService
   readonly bots: LocalBots
   readonly botsAdmin: LocalBotsAdmin
+  readonly botExternalRequests: BotExternalRequests
   readonly botRounds: BotRoundsService
+  readonly botDelegation: BotDelegationService
   readonly traceDiagnosis: BotTraceDiagnosisService
   readonly delivery: BotDeliveryService
-  readonly verifiers: ScopedVerifierService
-  readonly queue: UnifiedQueueService
   readonly mandates: BotMandateService
-  readonly triage: MrTriageService
   readonly l1Drafts: BotL1DraftService
-  readonly coordinatorMandates: BotCoordinatorMandateService
   readonly baselineMetrics: BotBaselineMetricsService
   readonly watchers: BotWatcherService
   readonly queuedNotes: BotQueuedNotesService
   readonly cognitiveReviews: BotCognitiveReviewService
   readonly memoryFacts: BotMemoryFactsService
   readonly episodicLog: BotEpisodicLogService
-  readonly contextSync: BotContextSyncService
   readonly handoff: BotHandoffService
   readonly memoryEvolution: BotMemoryEvolutionService
   readonly botSearch: BotSearchService
@@ -127,21 +136,69 @@ export interface ServerContext {
   readonly setupGuide: BotSetupGuideService
   readonly overview: BotOverviewReadModel<BotOverviewSnapshot, TeamOverviewContext>
   readonly teamBridge: BotTeamBridgeService
-  readonly runActivity: LocalRunActivities
-  readonly views: WorkbenchViews
-  readonly bus: DomainEventBus
+  readonly triage: MrTriageService
+}
+
+/** Scoped route context for `delivery-autonomy` routes (autonomy-phase2, mandates-queue). */
+export interface DeliveryRoutesContext extends SharedHttpContext {
+  readonly mandates: BotMandateService
+  readonly queue: UnifiedQueueService
+  readonly verifiers: ScopedVerifierService
+  readonly l1Drafts: BotL1DraftService
+  readonly coordinatorMandates: BotCoordinatorMandateService
+}
+
+/** Scoped route context for `team-forge` & wiki routes (team, wiki-forge). */
+export interface TeamRoutesContext extends SharedHttpContext {
+  readonly workbench: Workbench
+  readonly teamBridge: BotTeamBridgeService
+  readonly teamForgeRepo: TeamForgeRepository
+  readonly forgeReads: ForgeReads
+  readonly external: LocalExternal
+  readonly wiki: WorkbenchWiki
+  readonly specGovernance: SpecGovernanceRepository
+}
+
+/** Scoped route context for `execution-sandbox` / `agent-runtime` capability routes (gui-control, pi-runtime, openui-settings). */
+export interface GuiRoutesContext extends SharedHttpContext {
+  readonly guiControl: GuiControlService
+  readonly botRounds: BotRoundsService
+  readonly piManager: PiRuntimeManager
+  readonly openUiSettingsRepo: OpenUiSettingsRepository
+  readonly openUiModelPort: OpenUiModelPortAdapter
+}
+
+/** Scoped route context for system, jobs, and view-grant routes (system-jobs, views). */
+export interface SystemRoutesContext extends SharedHttpContext {
+  readonly buildVersion: string
   readonly capabilities: CapabilityPolicy
-  readonly health: AsyncIoHealthProbe
+  readonly jobLedger: JobLedgerPort
+  readonly queueRepo: QueueRepository
+  readonly workbench: Workbench
+  readonly specGovernance: SpecGovernanceRepository
+  readonly specReads: SpecReadModel
+  readonly views: WorkbenchViews
+  readonly bots: LocalBots
+  readonly botRounds: BotRoundsService
+  readonly delivery: BotDeliveryService
   readonly dshNotificationId: string
   readonly desktopFlushes: Map<string, { editorId: string, ok: boolean, at: number }>
-
-  getSession(): SessionInfo | undefined
-  isClosing(): boolean
-  sessionView(authorization: string | undefined): SessionView | undefined
-  assertActive(): void
-  activeStream(authorization: string | undefined, localOnly?: boolean): boolean
   sourceState(): SourceStatePayload
   allPendingJobs(): ReturnType<typeof loadJobPreview>
   refreshProjection(): number
-  localRead(read: (request: Request, signal: AbortSignal) => Promise<unknown>): RequestHandler
+}
+
+/** Full composite server context owned exclusively by `entrypoints/server.ts` and `RealtimeHub`. */
+export interface ServerContext
+  extends SpecRoutesContext,
+    BotsRoutesContext,
+    DeliveryRoutesContext,
+    TeamRoutesContext,
+    GuiRoutesContext,
+    SystemRoutesContext {
+  readonly databaseId: string
+  readonly deliveryRepo: DeliveryRepository
+  readonly orphanGc: OrphanGcService
+  readonly contextSync: BotContextSyncService
+  readonly bus: DomainEventBus
 }

@@ -6,19 +6,19 @@ import {
   guiPermissionGrantRequestSchema,
   guiPermissionResetRequestSchema,
 } from '../../../protocol/contracts/gui-control.js'
-import type { ServerContext } from '../context.js'
+import type { GuiRoutesContext } from '../context.js'
 
-function isDshReadOnly(request: Request, ctx: ServerContext): boolean {
+function isDshReadOnly(request: Request, ctx: GuiRoutesContext): boolean {
   const view = ctx.sessionView(request.get('authorization'))
   return Boolean(view?.kind === 'dsh' && view.readOnly)
 }
 
-function isLocalOrOwner(request: Request, ctx: ServerContext): boolean {
+function isLocalOrOwner(request: Request, ctx: GuiRoutesContext): boolean {
   const view = ctx.sessionView(request.get('authorization'))
   return view?.kind === 'owner' || view?.kind === 'local'
 }
 
-export function registerGuiControlRoutes(app: Express, ctx: ServerContext): void {
+export function registerGuiControlRoutes(app: Express, ctx: GuiRoutesContext): void {
   app.get('/api/runtime/cua', ctx.localRead(async (request) => {
     const refresh = request.query.refresh === '1'
     const readonly = isDshReadOnly(request, ctx)

@@ -1,7 +1,7 @@
 import type { Express } from 'express'
-import type { ServerContext } from '../context.js'
+import type { DeliveryRoutesContext } from '../context.js'
 
-export function registerMandateAndQueueRoutes(app: Express, ctx: ServerContext): void {
+export function registerMandateAndQueueRoutes(app: Express, ctx: DeliveryRoutesContext): void {
   app.get('/api/verifier/capability', ctx.localRead((request) =>
     ctx.verifiers.capability(request.query.refresh === '1')))
   app.get('/api/projects/:id/verifiers', (request, response) => {

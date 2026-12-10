@@ -1,0 +1,196 @@
+import type { Workbench } from '../../../spec-governance/index.js'
+import { JobLedgerRepository } from '../../../../kernel/storage/job-ledger-repository.js'
+import type { ModelRow, WorkbenchStore } from '../../../../store.js'
+import { BotDirectoryRepository, BotMemoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
+import type { StoredBotWatcher } from '../../infrastructure/bot-watchers.js'
+import type { LocalBotsAdmin } from '../admin/local-bots-admin.js'
+import { BotAutoTitleService } from '../bot-auto-title.js'
+import { buildBotRoundTrace } from '../local-bot-trace.js'
+import type { LocalBots } from '../local-bots.js'
+import {
+  answerRoundInput,
+  buildRoundEvidence,
+  cancelRoundJob,
+  closeRounds,
+  getFirstRunShapingState,
+  hasAnyInFlightBotActivity,
+  hasAssistantInFlight,
+  hasChannelInFlight,
+  isConversationBusy,
+  startupReconcileRounds,
+} from './round-job-coordinator.js'
+import { runReadOnlyHeartbeat } from './round-runner.js'
+import { startRound } from './round-start-dispatcher.js'
+import type {
+  ActiveRun,
+  BotRoundsDeps,
+  RoundInternalOptions,
+  RoundRuntimeContext,
+} from './round-types.js'
+import { getHomeWorkspace, getHomeWorkspaceImageRoots } from './turn-context-assembler.js'
+
+export type { BotRoundsDeps, ProjectWriteClaimAcquirer, RoundInternalOptions } from './round-types.js'
+
+export class BotRoundsService {
+  private readonly pendingAccepts: Map<string, string>
+  private readonly activeJobs = new Map<string, ActiveRun>()
+  private closing = false
+  private readonly autoTitle: BotAutoTitleService
+  private readonly ctx: RoundRuntimeContext
+
+  constructor(
+    private readonly workbench: Workbench,
+    private readonly bots: LocalBots,
+    private readonly admin: LocalBotsAdmin,
+    private readonly onChanged?: () => void,
+    private readonly onCancelDelivery?: (jobId: string) => ModelRow | null,
+    deps?: BotRoundsDeps,
+  ) {
+    const store = this.workbench.store
+    this.pendingAccepts = deps?.pendingAccepts ?? new Map<string, string>()
+    this.autoTitle = new BotAutoTitleService(store, this.onChanged)
+    const directoryRepo = deps?.directoryRepo ?? new BotDirectoryRepository(store)
+    const memoryRepo = deps?.memoryRepo ?? new BotMemoryRepository(store)
+    const jobLedger = deps?.jobLedger ?? new JobLedgerRepository(store)
+
+    this.ctx = {
+      workbench: this.workbench,
+      store,
+      bots: this.bots,
+      admin: this.admin,
+      directoryRepo,
+      memoryRepo,
+      jobLedger,
+      specGovernance: deps?.specGovernance,
+      pendingAccepts: this.pendingAccepts,
+      activeJobs: this.activeJobs,
+      autoTitle: this.autoTitle,
+      onChanged: this.onChanged,
+      onCancelDelivery: this.onCancelDelivery,
+      chatMedia: deps?.chatMedia,
+      home: deps?.homeWorkspace,
+      guiControl: deps?.guiControl,
+      memoryFacts: deps?.memoryFacts,
+      queuedNotes: deps?.queuedNotes,
+      conversationalSetup: deps?.conversationalSetup,
+      structuredInputs: deps?.structuredInputs,
+      contextSync: deps?.contextSync,
+      episodicLog: deps?.episodicLog,
+      handoff: deps?.handoff,
+      botSearch: deps?.botSearch,
+      projectWriteClaimAcquirer: deps?.acquireProjectWriteClaim,
+      getDelegation: () => deps?.delegation?.(),
+      isClosing: () => this.closing,
+      setClosing: (value: boolean) => {
+        this.closing = value
+      },
+      startRound: (conversationId, body, internal) => this.start(conversationId, body, internal),
+    }
+  }
+
+  private get store(): WorkbenchStore {
+    return this.workbench.store
+  }
+
+  /** Full concurrency lock check across all running/waiting/pending/queued Bot rounds (FR-06.2). */
+  hasAnyInFlightBotActivity(): { busy: boolean, reason?: string } {
+    return hasAnyInFlightBotActivity(this.ctx)
+  }
+
+  async homeWorkspace(conversationId: string, preferredHome?: string) {
+    return getHomeWorkspace(this.ctx, conversationId, preferredHome)
+  }
+
+  /** Resolves deterministic Home root & mounted member worktrees for controlled workspace image reading (FR-03.1.1). */
+  async homeWorkspaceImageRoots(conversationId: string): Promise<{
+    root: string | null
+    members: Array<{ key: string, path: string | null, allowedDirs: string[], status: 'available' | 'readonly' | 'blocked' | 'ambiguous' }>
+  } | null> {
+    return getHomeWorkspaceImageRoots(this.ctx, conversationId)
+  }
+
+  isJobActive(jobId: string): boolean {
+    return this.activeJobs.has(jobId)
+  }
+
+  /** FR-04.2: Compute explicit first-run shaping state for an assistant's solo chats (`eligible` | `shaping` | `completed`). */
+  getFirstRunShapingState(assistantId: string): 'eligible' | 'shaping' | 'completed' {
+    return getFirstRunShapingState(this.ctx, assistantId)
+  }
+
+  /** FR-03.3 / FR-06.1: True if assistant has ANY non-terminal in-flight round across solo chats, channels, delegations, or engineering deliveries/Mandates. */
+  hasAssistantInFlight(assistantId: string): boolean {
+    return hasAssistantInFlight(this.ctx, assistantId)
+  }
+
+  /** FR-03.3 / FR-06.1: True ONLY if this channel's own conversations have a non-terminal in-flight round. */
+  hasChannelInFlight(channelId: string): boolean {
+    return hasChannelInFlight(this.ctx, channelId)
+  }
+
+  /** FR-02.3 / FR-03.2: True whenever conversation has an active, pending-accept, waiting-input, or handoff-drafting round. */
+  isConversationBusy(conversationId: string): boolean {
+    return isConversationBusy(this.ctx, conversationId)
+  }
+
+  /** Whether a round submission for `conversationId` + `requestId` is currently accepting before persistence. */
+  isPendingRequest(conversationId: string, requestId: string): boolean {
+    return this.pendingAccepts.get(requestId) === conversationId
+  }
+
+  isAcceptingRequest(requestId: string): boolean {
+    return this.pendingAccepts.has(requestId)
+  }
+
+  pendingInputIds(jobId: string): string[] {
+    return [...(this.activeJobs.get(jobId)?.waiters.keys() ?? [])]
+  }
+
+  /** Reconcile stale running normal Bot rounds after process restart and clear leftover temp CWDs. */
+  startupReconcile(): void {
+    startupReconcileRounds(this.ctx)
+  }
+
+  /** Abort active Bot rounds and wait briefly for temp workspaces and edit servers to close cleanly. */
+  async close(): Promise<void> {
+    await closeRounds(this.ctx)
+  }
+
+  /** Accept and dispatch a normal Bot conversation turn (`POST /api/bots/:id/rounds`). */
+  async start(
+    conversationId: string,
+    body: unknown,
+    internal?: RoundInternalOptions,
+  ): Promise<ModelRow> {
+    return startRound(this.ctx, conversationId, body, internal)
+  }
+
+  /**
+   * FR-01.2 / Wave 3.5 FR-02.3: Execute one strictly read-only Heartbeat follow-up using the
+   * real assistant & solo-chat context (zero file writes, zero edit grant, zero draft mutation,
+   * zero setup/question tools).
+   */
+  async runReadOnlyHeartbeat(watcher: StoredBotWatcher): Promise<string> {
+    return runReadOnlyHeartbeat(this.ctx, watcher)
+  }
+
+  /** Cancel an active job (`POST /api/jobs/:id/cancel`). */
+  cancelJob(jobId: string): ModelRow {
+    return cancelRoundJob(this.ctx, jobId)
+  }
+
+  /** Submit an answer for a waiting question input (`POST /api/jobs/:id/input`). */
+  answerInput(jobId: string, body: unknown, homeOwner = false, canApproveGui = homeOwner): ModelRow {
+    return answerRoundInput(this.ctx, jobId, body, homeOwner, canApproveGui)
+  }
+
+  /** Build step/timeline trace for a normal Bot round (`GET /api/bots/:id/rounds/:job/trace`). */
+  trace(conversationId: string, jobId: string, viewer?: { restricted?: boolean, reason?: string | null }): ModelRow {
+    return buildBotRoundTrace(this.store, conversationId, jobId, viewer)
+  }
+
+  /** Build workspace read/write/failure/delivery evidence for a Bot round (`GET /api/bots/:id/rounds/:job/evidence`). */
+  evidence(conversationId: string, jobId: string): ModelRow {
+    return buildRoundEvidence(this.ctx, conversationId, jobId)
+  }
+}

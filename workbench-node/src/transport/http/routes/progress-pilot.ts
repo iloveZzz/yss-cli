@@ -1,9 +1,9 @@
 import type { Express, Request } from 'express'
 import { opaqueId, WorkbenchError } from '../../../protocol.js'
 import type { ProgressPilot } from '../../../entrypoints/progress-pilot/progress-pilot.js'
-import type { ServerContext } from '../context.js'
+import type { SpecRoutesContext } from '../context.js'
 
-export function registerProgressPilotRoutes(app: Express, ctx: ServerContext, pilot: ProgressPilot) {
+export function registerProgressPilotRoutes(app: Express, ctx: SpecRoutesContext, pilot: ProgressPilot) {
   const view = (request: Request) => {
     const access = ctx.sessionView(request.get('authorization'))
     if (!access) throw new WorkbenchError('SESSION_EXPIRED', '工作台会话已过期。', 401)

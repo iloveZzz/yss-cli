@@ -1,5 +1,19 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
+interface DesktopWindowState {
+  platform: string
+  focused: boolean
+  fullScreen: boolean
+  maximized: boolean
+  alwaysOnTop: boolean
+}
+
+interface DesktopOpenApp {
+  id: string
+  label: string
+  kind: 'file-manager' | 'editor' | 'terminal'
+}
+
 function openExternalLink(event: MouseEvent) {
   if (!event.isTrusted || event.defaultPrevented || event.button !== (event.type === 'auxclick' ? 1 : 0)) return
   const link = event.composedPath().find(node => node instanceof HTMLAnchorElement)
@@ -19,6 +33,7 @@ ipcRenderer.on('yss:desktop-spec-navigation', (_event, route: string) => {
   else pending = route
 })
 contextBridge.exposeInMainWorld('yssDesktopNavigation', {
+  platform: process.platform,
   onSpecNavigation: (listener: (route: string) => void) => {
     receive = listener
     if (pending !== undefined) {
@@ -27,6 +42,24 @@ contextBridge.exposeInMainWorld('yssDesktopNavigation', {
       listener(route)
     }
   },
+  getWindowState: () =>
+    ipcRenderer.invoke('yss:desktop-window-get-state') as Promise<DesktopWindowState | null>,
+  onWindowStateChanged: (listener: (state: DesktopWindowState) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: DesktopWindowState) => listener(state)
+    ipcRenderer.on('yss:desktop-window-state', handler)
+    return () => ipcRenderer.removeListener('yss:desktop-window-state', handler)
+  },
+  setAlwaysOnTop: (value: boolean) =>
+    ipcRenderer.invoke('yss:desktop-window-set-always-on-top', value) as Promise<DesktopWindowState | null>,
+  titleBarDoubleClick: () =>
+    ipcRenderer.invoke('yss:desktop-window-titlebar-dblclick') as Promise<{ ok: boolean }>,
+  listProjectOpenApps: () =>
+    ipcRenderer.invoke('yss:desktop-project-apps') as Promise<DesktopOpenApp[]>,
+  openProjectDirectory: (appId: string, directory: string) =>
+    ipcRenderer.invoke('yss:desktop-open-project-directory', { appId, directory }) as Promise<{
+      ok: boolean
+      error?: string
+    }>,
   requestMacPermission: (permission: 'accessibility' | 'screen_recording') =>
     ipcRenderer.invoke('yss:desktop-request-mac-permission', permission) as Promise<{
       ok: boolean

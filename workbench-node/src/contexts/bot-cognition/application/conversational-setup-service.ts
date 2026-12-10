@@ -22,7 +22,7 @@ import {
   computeBotFolderScope,
   discoverAssistantSkillsWithContent,
   parseBotAssistantOptions,
-} from '../infrastructure/local-bots-admin.js'
+} from './admin/local-bots-admin.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
 import { getRoot, type Workbench } from '../../spec-governance/index.js'

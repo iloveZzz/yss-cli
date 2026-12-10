@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { command, configuredTokenOrigin, gitlabInstance, origin, type Platform, publicOrigin, type Repository, setting, toolPath } from './forge.js'
-import { listHomes, SpecGovernanceRepository, Workbench } from '../../spec-governance/index.js'
+import type { SpecGovernanceRepository } from '../../spec-governance/index.js'
 import { readLocal } from '../../../kernel/app-paths.js'
 import { digest, identifier, sha256, WorkbenchError } from '../../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
@@ -254,7 +254,8 @@ class Instances {
   }
 }
 
-type Homes = Awaited<ReturnType<typeof listHomes>>['homes']
+type Homes = Awaited<ReturnType<SpecGovernanceRepository['listHomes']>>['homes']
+export type RepoSourcesSpecPort = Pick<SpecGovernanceRepository, 'listOwnedRecords' | 'listHomes'>
 function homeSources(homes: Homes, project: Project, root: string) {
   return homes.flatMap(home => home.bindings.flatMap(binding => {
     if (binding.projectId && binding.projectId !== project.id) return []
@@ -267,11 +268,18 @@ function homeSources(homes: Homes, project: Project, root: string) {
   }))
 }
 
-async function localSources(store: WorkbenchStore, signal: AbortSignal, issuesOnly: boolean) {
+async function localSources(
+  store: WorkbenchStore,
+  signal: AbortSignal,
+  issuesOnly: boolean,
+  specGovernance?: RepoSourcesSpecPort,
+) {
   const projects = store.rows('projects').filter(project => project.active === true).map(root => ({
     id: identifier.parse(root.id), name: z.string().parse(root.name), root,
   }))
-  const homes = new SpecGovernanceRepository(store, new Workbench(store)).listOwnedRecords('homeBinding').length ? (await listHomes(store)).homes : []
+  const homes = specGovernance && specGovernance.listOwnedRecords('homeBinding').length
+    ? (await specGovernance.listHomes()).homes
+    : []
   const locals: LocalSource[] = []
   const instances = new Instances()
   const external = z.object({ provider: z.enum(['github', 'gitlab']), host: z.string() })
@@ -280,7 +288,7 @@ async function localSources(store: WorkbenchStore, signal: AbortSignal, issuesOn
     const configured = configuredTokenOrigin(platform)
     if (configured) instances.add(configured, platform)
   }
-  for (const row of new SpecGovernanceRepository(store, new Workbench(store)).listOwnedRecords('externalLink')) {
+  for (const row of specGovernance?.listOwnedRecords('externalLink') ?? []) {
     const link = external.safeParse(row)
     if (!link.success) continue
     const address = origin(link.data.host)
@@ -313,8 +321,8 @@ async function localSources(store: WorkbenchStore, signal: AbortSignal, issuesOn
   return { locals, instances }
 }
 
-export async function issueSources(store: WorkbenchStore, signal: AbortSignal) {
-  const { locals, instances } = await localSources(store, signal, true)
+export async function issueSources(store: WorkbenchStore, signal: AbortSignal, specGovernance?: RepoSourcesSpecPort) {
+  const { locals, instances } = await localSources(store, signal, true, specGovernance)
   const sources: IssueSource[] = []
   const warnings = []
   for (const data of locals) {
@@ -400,17 +408,17 @@ function savedPreferences(store: WorkbenchStore) {
   return data ? preferences.parse(data) : { generation: 0, selected: [] }
 }
 
-export async function mergeRequestSources(store: WorkbenchStore, signal: AbortSignal) {
-  const { locals, instances } = await localSources(store, signal, false)
+export async function mergeRequestSources(store: WorkbenchStore, signal: AbortSignal, specGovernance?: RepoSourcesSpecPort) {
+  const { locals, instances } = await localSources(store, signal, false, specGovernance)
   const repositories = new Map<string, Repository>()
   const projects = locals.map(data => describe(data, instances, repositories))
   return applyPreferences(projects, [...repositories.values()], savedPreferences(store))
 }
 
-export async function saveMergeRequestSources(store: WorkbenchStore, input: unknown, signal: AbortSignal) {
+export async function saveMergeRequestSources(store: WorkbenchStore, input: unknown, signal: AbortSignal, specGovernance?: RepoSourcesSpecPort) {
   const request = saveInput.parse(input)
   const initial = store.revision()
-  const current = await mergeRequestSources(store, signal)
+  const current = await mergeRequestSources(store, signal, specGovernance)
   if (request.revision !== current.revision || initial !== store.revision())
     throw new WorkbenchError('CONCURRENT_CHANGE', '仓库来源已变化，请重新读取后保存。', 409)
   const previous = savedPreferences(store)

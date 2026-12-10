@@ -93,7 +93,7 @@ async function run(command: string, args: string[]) {
     }
     const port = Number(values.port ?? '0')
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new WorkbenchError('INVALID_INPUT', '端口必须为 0 到 65535。')
-    const { startTeamServer } = await import('./team/server.js')
+    const { startTeamServer } = await import('./entrypoints/team-server.js')
     const service = await startTeamServer(requestedDirectory, values['team-config'], port)
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, service.close)
     process.stdout.write(format('workbench.team-serve', 'ok', { origin: service.origin }, null) + '\n')

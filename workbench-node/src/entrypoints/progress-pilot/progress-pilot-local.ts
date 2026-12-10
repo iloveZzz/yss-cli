@@ -1,10 +1,7 @@
-import { localIssueRound } from '../../contexts/spec-governance/index.js'
-import { readLocalArchive } from '../../contexts/spec-governance/index.js'
-import { archiveProjectVisible, archiveReportProjects } from '../../contexts/spec-governance/index.js'
+import { archiveReportProjects, type SpecGovernanceRepository, type Workbench } from '../../contexts/spec-governance/index.js'
 import { sha256, WorkbenchError } from '../../protocol.js'
 import type { PilotBasis, PilotCompare, PilotEvidence, PilotFacts, PilotItem, PilotProject, PilotStage } from '../../protocol/progress-pilot.js'
 import type { ModelRow } from '../../store.js'
-import type { SpecGovernanceRepository, Workbench } from '../../contexts/spec-governance/index.js'
 
 export const fingerprint = (value: unknown) => sha256(JSON.stringify(value))
 export const row = (value: unknown): ModelRow => value && typeof value === 'object' && !Array.isArray(value)
@@ -23,13 +20,17 @@ export function allowedSpec(workbench: Workbench, id: string) {
   return spec
 }
 
-export const readLocalPilot = readLocalArchive
+export function readLocalPilot(specGovernance: SpecGovernanceRepository, id: string, signal: AbortSignal) {
+  return specGovernance.readLocalArchive(id, signal)
+}
 type Lifecycle = Awaited<ReturnType<typeof readLocalPilot>>
 
-export const localProjectVisible = archiveProjectVisible
+export function localProjectVisible(specGovernance: SpecGovernanceRepository, project: string) {
+  return specGovernance.archiveProjectVisible(project)
+}
 
-function projects(workbench: Workbench, goal: ModelRow, owner: string): PilotProject[] {
-  const participants = rows(goal.participants).filter(item => localProjectVisible(workbench, str(item.projectId)))
+function projects(workbench: Workbench, specGovernance: SpecGovernanceRepository, goal: ModelRow, owner: string): PilotProject[] {
+  const participants = rows(goal.participants).filter(item => localProjectVisible(specGovernance, str(item.projectId)))
     .map(item => ({ id: str(item.projectId), label: str(item.label) || str(workbench.project(str(item.projectId)).name), role: str(item.role) }))
   return participants.length ? participants : [{ id: owner, label: str(workbench.project(owner).name) }]
 }
@@ -66,13 +67,13 @@ export function localFacts(workbench: Workbench, specGovernance: SpecGovernanceR
   const evidence = new Map<string, PilotEvidence>()
   const base: LocalPilot = { facts: {}, links, evidence, canContinue: false }
   const owner = str(spec.projectId)
-  if (!read || read.spec.sourceHealth !== 'available' && (!selected || !localProjectVisible(workbench, owner))) {
+  if (!read || read.spec.sourceHealth !== 'available' && (!selected || !localProjectVisible(specGovernance, owner))) {
     return { ...base, facts: { state: 'unknown', problem: 'Spec 来源或原生命周期暂时无法核对。' } }
   }
 
   const progress = row(read.progress)
   const history = read.progressHistory
-  const issue = localIssueRound(workbench, id, {})
+  const issue = specGovernance.localIssueRound(id, {})
   const selectedIssue = row(issue.summary)
   const remote = row(progress.remoteIssue)
   const issueRound = progress.issueConflict === true ? '' : str(selectedIssue.round || remote.round)
@@ -90,7 +91,7 @@ export function localFacts(workbench: Workbench, specGovernance: SpecGovernanceR
 
   if (selected && (!goal.goalVersion || (selected.source === 'local' && str(roundIds[selected.target] || goal.goalVersion) !== selected.round &&
     !(selected.target === current.goalVersion && currentRound === selected.round))
-    || (selected.source === 'issue' && !localIssueRound(workbench, id, { round: selected.round }).summary))) return base
+    || (selected.source === 'issue' && !specGovernance.localIssueRound(id, { round: selected.round }).summary))) return base
 
   if (!selected && currentBasis) {
     const link = { id: 'origin', label: '打开原工单入口' }
@@ -113,7 +114,7 @@ export function localFacts(workbench: Workbench, specGovernance: SpecGovernanceR
     const versions = (requested ? records : records.slice(0, 1)).filter(decision => decision.decision === 'confirm').flatMap(decision => {
       const snapshot = row(specGovernance.readOwnedRecord('lifecycleAcceptedCandidate', str(decision.id)))
       if (snapshot.decisionId !== decision.id) return []
-      return rows(snapshot.versions).filter(item => localProjectVisible(workbench, str(item.projectId)))
+      return rows(snapshot.versions).filter(item => localProjectVisible(specGovernance, str(item.projectId)))
         .map(item => str(item.commit || item.workingTreeDigest)).filter(value => value && (!requested || requested.includes(value)))
     })
     return [...new Set(versions)]
@@ -124,7 +125,7 @@ export function localFacts(workbench: Workbench, specGovernance: SpecGovernanceR
   const reports = rows(history.reports).filter(report => report.specDigest === adopted)
   const visibility = new Map<string, boolean>()
   const isVisible = (project: string) => {
-    if (!visibility.has(project)) visibility.set(project, localProjectVisible(workbench, project))
+    if (!visibility.has(project)) visibility.set(project, localProjectVisible(specGovernance, project))
     return visibility.get(project) === true
   }
   const acceptedTargets = new Set([target])
@@ -135,7 +136,7 @@ export function localFacts(workbench: Workbench, specGovernance: SpecGovernanceR
   const basis: PilotBasis = { source: selected?.source ?? 'local', original: id, round: roundId, target, adopted,
     endpoint: str(row(goal.target).label || row(goal.target).kind), candidate, status: currentGoal ? str(progress.status) : 'historical',
     revision: currentGoal ? str(progress.evidenceDigest) || String(read.revision) : target, readAt: new Date().toISOString() }
-  const projectList = projects(workbench, goal, owner)
+  const projectList = projects(workbench, specGovernance, goal, owner)
   const reportById = new Map(reports.map(report => [str(report.id), report]))
   const citations = (report: ModelRow, ac: string) => localCitation(isVisible,
     { specId: id, projectId: owner, adopted, acceptedTargets }, report, ac, links)

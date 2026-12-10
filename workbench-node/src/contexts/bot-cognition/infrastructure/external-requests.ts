@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { asArray, asObject } from '../application/local-bot-prompt.js'
-import { freshAssistantConversation, parseBotAssistantOptions, type LocalBotsAdmin } from './local-bots-admin.js'
+import { freshAssistantConversation, parseBotAssistantOptions, type LocalBotsAdmin } from '../application/admin/local-bots-admin.js'
 import { getRoot, type Workbench } from '../../spec-governance/index.js'
 import { publicJobReply } from '../../../kernel/storage/local-activities.js'
 import { recordedJob, terminalJobStatus } from '../../../kernel/storage/history.js'

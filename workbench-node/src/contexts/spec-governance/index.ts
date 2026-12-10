@@ -1,21 +1,21 @@
-export * from './infrastructure/workbench.js'
+export { getRoot } from '../../kernel/app-paths.js'
+export type { Workbench } from './infrastructure/workbench.js'
 export {
   SpecReadModel,
   type ProjectedProgressSummary,
   type TeamProgressResolution,
   type TeamProgressResolver,
 } from './application/spec-reads.js'
-export {
-  projectLocalArchiveSummary,
-  type LocalArchiveProjectionResult,
-} from './infrastructure/archive-progress-projection.js'
-export { SpecGovernanceRepository } from './infrastructure/spec-governance-repository.js'
+export type { LocalArchiveProjectionResult } from './infrastructure/archive-progress-projection.js'
+export type { SpecGovernanceRepository } from './infrastructure/spec-governance-repository.js'
 export { SpecPortfolioAnalysisService } from './application/spec-portfolio-analysis.js'
-
-// Auto-consolidated bounded-context facade exports
-export {
-  WorkbenchViews,
-} from './application/dsh-views.js'
+export interface LocalExternal {
+  list(): import('../../store.js').ModelRow[]
+  remotes(projectId: string, signal: AbortSignal): Promise<unknown>
+  add(input: unknown): import('../../store.js').ModelRow
+  refresh(input: unknown, signal: AbortSignal): Promise<unknown>
+}
+export { WorkbenchViews } from './application/dsh-views.js'
 export {
   activeQuestionLeafIds,
   checkQuestionResponse,
@@ -27,7 +27,6 @@ export {
 } from './application/local-questions.js'
 export {
   SPEC_LEDGER_DIR,
-  SPEC_LEDGER_PENDING_KIND,
   deterministicLedgerConfirmId,
   isSafeLedgerRelativePath,
   ledgerEventFilename,
@@ -42,14 +41,7 @@ export {
   type LedgerRenameEvent,
   type RenameChainResolution,
 } from './domain/spec-ledger-types.js'
-export {
-  listPendingLedgerEvents,
-  readRepoLedger,
-  resolveGitHistoricalText,
-  writeLedgerEvent,
-  type PendingLedgerRecord,
-  type RepoLedgerSnapshot,
-} from './infrastructure/spec-ledger.js'
+export type { PendingLedgerRecord, RepoLedgerSnapshot } from './infrastructure/spec-ledger.js'
 export {
   discoverProjectSpecs,
   readProjectSummary,
@@ -74,65 +66,22 @@ export {
   openWikiFiles,
   wikiPathKey,
 } from './application/wiki-files.js'
-export {
-  WorkbenchWiki,
-  wikiReaderLayout,
-} from './application/wiki.js'
-export {
-  assertHomeWriteAllowed,
-  bindHome,
-  discoverBotHomeMaps,
-  verifyBotHomeMember,
-  type BotHomeMap,
-  type BotHomeMember,
-  homeIdForProject,
-  importHome,
-  listHomes,
-  recordedHomes,
-  rowRemote,
-} from './infrastructure/home-maps.js'
-export {
-  artifactFile,
-  confirmationDiff,
-  currentArtifactFile,
-  findConfirmation,
-  historicalArtifactFile,
-  historicalPrototype,
-  manifest,
-  materialDigest,
-  observedWithArchivedMaterials,
-  saveSnapshot,
-  type CapturedFile,
-} from './infrastructure/local-artifacts.js'
-export {
-  LocalDrafts,
-  draftId,
-} from './infrastructure/local-drafts.js'
-export {
-  localAdoptedSource,
-  localIssueMatch,
-  localIssueRound,
-} from './infrastructure/local-issue-lifecycle.js'
-export { readLocalLifecycleSync } from './infrastructure/local-lifecycle-sync.js'
-export {
-  archiveProjectVisible,
-  archiveReportProjects,
-  compareArchiveRecords,
-  readArchiveRecords,
-  type ArchiveDecision,
-  type ArchiveGoal,
-  type ArchiveOverride,
-  type ArchiveProgress,
-  type ArchiveProof,
-  type ArchiveRecords,
-  type ArchiveReport,
-  type ArchiveRule,
-  type ArchiveStage,
-  type ArchiveValidity,
+export { WorkbenchWiki, wikiReaderLayout } from './application/wiki.js'
+export type { BotHomeMap, BotHomeMember } from './infrastructure/home-maps.js'
+export type { CapturedFile } from './infrastructure/local-artifacts.js'
+export type { LocalDrafts } from './infrastructure/local-drafts.js'
+export type {
+  ArchiveDecision,
+  ArchiveGoal,
+  ArchiveOverride,
+  ArchiveProgress,
+  ArchiveProof,
+  ArchiveRecords,
+  ArchiveReport,
+  ArchiveRule,
+  ArchiveStage,
+  ArchiveValidity,
 } from './infrastructure/progress-archive-records.js'
-export {
-  readLocalArchive,
-} from './infrastructure/progress-archive.js'
 export {
   recommendSpecStatus,
   type RecommendationItem,
@@ -140,13 +89,11 @@ export {
   type SpecRecommendationResult,
 } from './domain/spec-recommendation.js'
 export {
-  dshDraftLinks,
-  dshProposal,
-  specCheckout,
-  specEdit,
-  specReview,
+  archiveReportProjects,
+  currentArtifactFile,
+  materialDigest,
   validDshSessionId,
-} from './infrastructure/spec-edit.js'
+} from './domain/spec-governance-helpers.js'
 export {
   clauseFingerprint,
   expandClauseReferences,

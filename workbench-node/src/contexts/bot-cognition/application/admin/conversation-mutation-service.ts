@@ -1,0 +1,441 @@
+import { z } from 'zod'
+import { BotHomeWorkspaceRepository } from '../../infrastructure/home-workspace-repository.js'
+import { BotCanvasSnapshotRepository } from '../../infrastructure/canvas-snapshot-repository.js'
+import { BOT_QUEUED_NOTE_KIND } from '../../infrastructure/bot-queued-notes.js'
+import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
+import {
+  computeBranchGuiControlConfig,
+  sanitizeConversationGuiControlConfig,
+} from '../../../execution-sandbox/index.js'
+import {
+  conversationGuiControlConfigSchema,
+  type ConversationGuiControlConfig,
+} from '../../../../protocol/contracts/gui-control.js'
+import { limitBotPermission } from '../../../../protocol/contracts/bot-access.js'
+import { terminalJobStatus } from '../../../../kernel/storage/history.js'
+import { opaqueId, WorkbenchError } from '../../../../protocol.js'
+import type { ModelRow } from '../../../../store.js'
+import {
+  BOT_CONVERSATION_KIND,
+  BOT_OPTIONS_KIND,
+  botRuntimeSchema,
+  extractRoundReplyText,
+  freshConversation,
+  loadBotCatalog,
+  parseOptions,
+  runSettingsChangeSchema,
+  toLifecycleEvent,
+  type LocalBotsAdminContext,
+  type StoredCatalog,
+} from './admin-types-and-options.js'
+import type { AssistantConfigService } from './assistant-config-service.js'
+
+/**
+ * Handles conversation-level mutations (`saveConversation`, `branchConversation`, `setRuntime`,
+ * `setCheckout`, `setRunSettings`, `grantEdit`, `revokeEdit`) and conversation editability guards.
+ */
+export class ConversationMutationService {
+  constructor(
+    private readonly ctx: LocalBotsAdminContext,
+    private readonly config: AssistantConfigService,
+  ) {}
+
+  assertEditableConversation(conv: ModelRow, catalog: StoredCatalog, id: string, allowUnarchive = false) {
+    if (this.ctx.busyConversations.has(id)) {
+      throw new WorkbenchError('CONFLICT', '原请求仍在核对受理结果。', 409)
+    }
+    const owner = [...catalog.assistants, ...catalog.channels].find(item => item.id === conv.ownerId)
+    if (owner?.archived === true) {
+      throw new WorkbenchError('CONFLICT', '对象已归档，只能回看历史。', 409)
+    }
+    if (conv.archived === true && !allowUnarchive) {
+      throw new WorkbenchError('CONFLICT', '历史对话只读。', 409)
+    }
+    const { rounds } = this.ctx.bots.conversation(id)
+    if (rounds.some(round => !terminalJobStatus(String(round.status ?? '')))) {
+      throw new WorkbenchError('CONFLICT', '当前任务结果尚未明确。', 409)
+    }
+    return rounds
+  }
+
+  assertCheckoutChange(conv: ModelRow, catalog: StoredCatalog, id: string, projectId: string | null) {
+    const rounds = this.assertEditableConversation(conv, catalog, id)
+    if (projectId === null && catalog.channels.some(channel => channel.id === conv.ownerId)) {
+      throw new WorkbenchError('CONFLICT', '请选择要绑定的登记项目。', 409)
+    }
+    if (rounds.length && projectId !== ((conv.checkout as ModelRow | null)?.projectId ?? null)) {
+      throw new WorkbenchError('CONFLICT', '本段已经受理任务，换项目请开始新会话。', 409)
+    }
+    return rounds
+  }
+
+  resolveRecipient(catalog: StoredCatalog, conv: ModelRow, namedAssistantId?: string | null): ModelRow {
+    const channel = catalog.channels.find(item => item.id === conv.ownerId)
+    if (channel) {
+      if (channel.archived === true) throw new WorkbenchError('CONFLICT', '频道已归档。', 409)
+      const chSettings = (channel.settings ?? {}) as ModelRow
+      const memberIds = Array.isArray(chSettings.memberIds) ? chSettings.memberIds.map(String) : []
+      const targetId = namedAssistantId || (typeof chSettings.defaultAssistantId === 'string' ? chSettings.defaultAssistantId : '')
+      if (!targetId || !memberIds.includes(targetId)) {
+        throw new WorkbenchError('CONFLICT', '接手助手不在当前频道成员中。', 409)
+      }
+      const bot = catalog.assistants.find(item => item.id === targetId && item.archived !== true)
+      if (!bot) throw new WorkbenchError('CONFLICT', '接手助手不存在或已归档。', 409)
+      return bot
+    }
+    const bot = catalog.assistants.find(item => item.id === conv.ownerId && item.archived !== true)
+    if (!bot) throw new WorkbenchError('CONFLICT', '所属助手不存在或已归档。', 409)
+    return bot
+  }
+
+  /**
+   * Handle conversation-scoped actions on `POST /api/bots`.
+   * Returns the updated conversation view if handled, or `null` if `action` belongs to catalog lifecycle.
+   */
+  async handleCommand(
+    action: string,
+    body: Record<string, unknown>,
+    catalog: StoredCatalog,
+  ): Promise<Record<string, unknown> | null> {
+    switch (action) {
+      case 'saveConversation':
+        return this.saveConversation(body, catalog)
+      case 'branchConversation':
+        return this.branchConversation(body, catalog)
+      case 'setRuntime':
+        return this.setRuntime(body, catalog)
+      case 'setCheckout':
+        return this.setCheckout(body, catalog)
+      case 'setRunSettings':
+        return this.setRunSettings(body, catalog)
+      case 'grantEdit':
+        throw new WorkbenchError('CONFLICT', '请在运行设置选择权限。「先询问」会在首次写入前请求确认。', 409)
+      case 'revokeEdit':
+        return this.revokeEdit(body, catalog)
+      default:
+        return null
+    }
+  }
+
+  private saveConversation(body: Record<string, unknown>, catalog: StoredCatalog): Record<string, unknown> {
+    const id = opaqueId.parse(body.id)
+    const conv = this.ctx.directoryRepo.find(BOT_CONVERSATION_KIND, id)
+    if (!conv) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
+    const currentVersion = typeof conv.version === 'number' ? conv.version : 0
+    if (typeof body.version === 'number' && body.version !== currentVersion) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '对话已变更，请刷新后重试。', 409)
+    }
+    if (catalog.channels.some(c => c.id === conv.ownerId)) {
+      throw new WorkbenchError('INVALID_INPUT', '请从频道设置开始新对话。')
+    }
+    const title = z.string().trim().min(1).max(256).parse(body.title)
+    const archived = typeof body.archived === 'boolean' ? body.archived : conv.archived === true
+    const hasPinned = typeof body.pinned === 'boolean'
+    const pinned = archived ? false : (hasPinned ? Boolean(body.pinned) : conv.pinned === true)
+    const pinnedAt = pinned
+      ? (conv.pinned === true && typeof conv.pinnedAt === 'string' ? conv.pinnedAt : new Date().toISOString())
+      : null
+    const isManualRename = title !== conv.title || (!hasPinned && archived === (conv.archived === true))
+    this.assertEditableConversation(conv, catalog, id, archived === false)
+    if (archived && this.ctx.delegationGuard?.hasBlockingForConversation(id)) {
+      throw new WorkbenchError('CONFLICT', '该会话关联的委派调用树仍存在在途或未核销任务，请先等待完成、中止或核销后再归档。', 409)
+    }
+    const updatedConv: ModelRow = {
+      ...conv,
+      title,
+      ...(isManualRename ? { titleSource: 'manual' } : {}),
+      archived,
+      pinned,
+      pinnedAt,
+      ...(archived ? { grant: null } : {}),
+      version: currentVersion + 1,
+    }
+    const convEvents = archived && conv.archived !== true ? [toLifecycleEvent({ kind: 'conversation_archived', id })] : []
+    if (this.ctx.unitOfWork && convEvents.length > 0) {
+      this.ctx.unitOfWork.commitEffects({ records: [{ kind: BOT_CONVERSATION_KIND, id, payload: updatedConv }] }, convEvents)
+    } else {
+      this.ctx.directoryRepo.save(BOT_CONVERSATION_KIND, id, updatedConv)
+    }
+    return this.ctx.bots.conversation(id)
+  }
+
+  private branchConversation(body: Record<string, unknown>, catalog: StoredCatalog): Record<string, unknown> {
+    const id = opaqueId.parse(body.id)
+    const roundId = opaqueId.parse(body.roundId)
+    const conv = this.ctx.directoryRepo.find(BOT_CONVERSATION_KIND, id)
+    if (!conv) throw new WorkbenchError('NOT_FOUND', '原话题不存在。', 404)
+    const assistant = catalog.assistants.find(a => a.id === conv.ownerId)
+    if (!assistant) {
+      throw new WorkbenchError('INVALID_INPUT', '仅支持从助手独立话题分支到新话题。')
+    }
+    if (assistant.archived === true) {
+      throw new WorkbenchError('CONFLICT', '请先恢复已归档助手后再分支话题。', 409)
+    }
+    const sourceSession = this.ctx.directoryRepo.find('botConversationSession', id)
+    if (sourceSession?.invalidatedNeedsFresh === true) {
+      throw new WorkbenchError('FORBIDDEN', '当前话题上下文已失效，无法从中分支，请新建干净话题继续。', 403)
+    }
+    const rounds = this.ctx.bots.conversation(id).rounds
+      .filter(row => {
+        const status = String(row.status ?? '')
+        return status !== 'queued' && status !== 'draft'
+      })
+    const targetIndex = rounds.findIndex(row => String(row.id) === roundId)
+    if (targetIndex < 0) {
+      throw new WorkbenchError('NOT_FOUND', '指定的分支轮次不存在于当前话题中。', 404)
+    }
+    const priorBranchHistory = Array.isArray(conv.branchHistory)
+      ? (conv.branchHistory as ModelRow[]).filter(item => item && typeof item === 'object')
+      : []
+    const assistantSettings = (assistant.settings ?? {}) as Record<string, unknown>
+    const fallbackAssistantName = String(assistantSettings.name ?? '助手')
+    const extractedTurns: ModelRow[] = rounds.slice(0, targetIndex + 1).map(row => {
+      const bot = (row.bot && typeof row.bot === 'object' && !Array.isArray(row.bot) ? row.bot : {}) as Record<string, unknown>
+      const rawPrompt = String(bot.prompt ?? '').trim().slice(0, 4000)
+      const rawReply = extractRoundReplyText(this.ctx.store, String(row.id))
+      const rawImages = Array.isArray(bot.images) ? bot.images : []
+      return {
+        roundId: String(row.id),
+        sourceConversationId: id,
+        createdAt: String(row.createdAt ?? new Date().toISOString()),
+        assistantName: String(bot.assistantName ?? fallbackAssistantName),
+        prompt: rawPrompt,
+        reply: rawReply,
+        status: String(row.status ?? 'completed'),
+        ...(rawImages.length > 0 ? { images: rawImages, imageCount: rawImages.length } : {}),
+      }
+    })
+    const allInherited = [...priorBranchHistory, ...extractedTurns]
+    const MAX_BRANCH_TURNS = 40
+    const truncatedCount = Math.max(0, allInherited.length - MAX_BRANCH_TURNS)
+    const branchHistory = truncatedCount > 0 ? allInherited.slice(-MAX_BRANCH_TURNS) : allInherited
+    const rawSourceTitle = String(conv.title ?? '新话题').trim() || '新话题'
+    const cleanBaseTitle = rawSourceTitle.replace(/（分支）$/u, '').trim() || '新话题'
+    const branchTitle = `${cleanBaseTitle.slice(0, 240)}（分支）`
+    const nextConv = freshConversation(String(conv.ownerId), branchTitle, conv.runtime ?? assistantSettings.runtime ?? null)
+    if (conv.checkout && typeof conv.checkout === 'object') {
+      nextConv.checkout = structuredClone(conv.checkout)
+    }
+    if (typeof conv.permission === 'string') {
+      nextConv.permission = conv.permission
+    }
+    if (conv.sandboxMode === 'off' || conv.sandboxMode === 'required') {
+      nextConv.sandboxMode = conv.sandboxMode
+    }
+    const assistantOpts = parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, String(assistant.id)))
+    const sourceGuiParsed = conversationGuiControlConfigSchema.safeParse(conv.guiControl)
+    nextConv.guiControl = computeBranchGuiControlConfig(
+      sourceGuiParsed.success ? sourceGuiParsed.data : undefined,
+      assistantOpts.guiControl,
+    )
+    if (conv.unavailableProject && typeof conv.unavailableProject === 'object') {
+      nextConv.unavailableProject = structuredClone(conv.unavailableProject)
+    }
+    nextConv.titleSource = 'branch'
+    nextConv.branchSource = {
+      conversationId: id,
+      title: rawSourceTitle,
+      roundId,
+      roundIndex: targetIndex + 1,
+      totalInherited: branchHistory.length,
+      truncatedCount,
+      branchedAt: new Date().toISOString(),
+    }
+    nextConv.branchHistory = branchHistory
+    const newIdStr = String(nextConv.id)
+    this.ctx.directoryRepo.save(BOT_CONVERSATION_KIND, newIdStr, nextConv)
+    const homeRepo = new BotHomeWorkspaceRepository(this.ctx.store)
+    const sourceHomeSelection = homeRepo.selection(id)
+    if (sourceHomeSelection) {
+      homeRepo.saveSelection(newIdStr, structuredClone(sourceHomeSelection))
+    }
+    const includedRoundIds = new Set(rounds.slice(0, targetIndex + 1).map(row => String(row.id)))
+    new BotCanvasSnapshotRepository(this.ctx.store).cloneForBranch(id, newIdStr, includedRoundIds)
+    return this.ctx.bots.conversation(newIdStr)
+  }
+
+  private setRuntime(body: Record<string, unknown>, catalog: StoredCatalog): Record<string, unknown> {
+    const id = opaqueId.parse(body.id)
+    const conv = this.ctx.directoryRepo.find(BOT_CONVERSATION_KIND, id)
+    if (!conv) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
+    const currentVersion = typeof conv.version === 'number' ? conv.version : 0
+    if (typeof body.version === 'number' && body.version !== currentVersion) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '对话已变更，请刷新后重试。', 409)
+    }
+    const rounds = this.assertEditableConversation(conv, catalog, id)
+    const runtime = botRuntimeSchema.parse(body.runtime)
+    const runtimeRegistry = getDefaultAgentRuntimeRegistry()
+    if (runtimeRegistry.requiresExplicitModel(runtime.host) && !runtime.model) {
+      const hostName = runtimeRegistry.get(runtime.host)?.displayName ?? runtime.host
+      throw new WorkbenchError('INVALID_INPUT', `请为 ${hostName} 会话手动选择一个模型。`, 400)
+    }
+    const currentRuntime = (conv.runtime && typeof conv.runtime === 'object' ? conv.runtime : null) as { host?: unknown; model?: unknown } | null
+    const repairingUnsetModel = runtimeRegistry.requiresExplicitModel(currentRuntime?.host)
+      && !currentRuntime?.model
+      && currentRuntime?.host === runtime.host
+    if ((rounds.length > 0 && !repairingUnsetModel) || conv.runtime == null) {
+      throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
+    }
+    this.ctx.directoryRepo.save(BOT_CONVERSATION_KIND, id, {
+      ...conv,
+      runtime,
+      grant: null,
+      version: currentVersion + 1,
+    })
+    return this.ctx.bots.conversation(id)
+  }
+
+  private async setCheckout(body: Record<string, unknown>, catalog: StoredCatalog): Promise<Record<string, unknown>> {
+    const id = opaqueId.parse(body.id)
+    const conv = this.ctx.directoryRepo.find(BOT_CONVERSATION_KIND, id)
+    if (!conv) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
+    const currentVersion = typeof conv.version === 'number' ? conv.version : 0
+    if (typeof body.version === 'number' && body.version !== currentVersion) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '对话已变更，请刷新后重试。', 409)
+    }
+    const requestedProjectId = typeof body.projectId === 'string' && body.projectId.trim() ? body.projectId.trim() : null
+    this.assertCheckoutChange(conv, catalog, id, requestedProjectId)
+    const checkout = requestedProjectId ? await this.config.checkout(requestedProjectId) : null
+    if (checkout && typeof body.checkout === 'string' && checkout.digest !== body.checkout) {
+      throw new WorkbenchError('CONFLICT', '工程检出已变化，请重新核对。', 409)
+    }
+    const latest = this.ctx.directoryRepo.findForWrite(BOT_CONVERSATION_KIND, id)
+    if (!latest || Number(latest.version ?? 0) !== currentVersion) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '对话已变更，请刷新后重试。', 409)
+    }
+    this.assertCheckoutChange(latest, loadBotCatalog(this.ctx.directoryRepo), id, requestedProjectId)
+    this.ctx.directoryRepo.save(BOT_CONVERSATION_KIND, id, {
+      ...latest,
+      checkout,
+      unavailableProject: null,
+      grant: null,
+      version: currentVersion + 1,
+    })
+    return this.ctx.bots.conversation(id)
+  }
+
+  private async setRunSettings(body: Record<string, unknown>, catalog: StoredCatalog): Promise<Record<string, unknown>> {
+    const change = runSettingsChangeSchema.parse(body)
+    const readCurrent = () => {
+      const current = this.ctx.directoryRepo.findForWrite(BOT_CONVERSATION_KIND, change.id)
+      if (!current) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
+      if (Number(current.version ?? 0) !== change.version) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '会话设置已变化，请刷新并核对后重试。', 409)
+      }
+      return current
+    }
+    const conv = readCurrent()
+    const rounds = this.assertCheckoutChange(conv, catalog, change.id, change.projectId)
+    const runtimeRegistry = getDefaultAgentRuntimeRegistry()
+    if (change.runtime) {
+      if (runtimeRegistry.requiresExplicitModel(change.runtime.host) && !change.runtime.model) {
+        const hostName = runtimeRegistry.get(change.runtime.host)?.displayName ?? change.runtime.host
+        throw new WorkbenchError('INVALID_INPUT', `请为 ${hostName} 会话手动选择一个模型。`, 400)
+      }
+      const currentRuntime = (conv.runtime && typeof conv.runtime === 'object' ? conv.runtime : null) as { host?: unknown; model?: unknown } | null
+      const repairingUnsetModel = runtimeRegistry.requiresExplicitModel(currentRuntime?.host)
+        && !currentRuntime?.model
+        && currentRuntime?.host === change.runtime.host
+      if ((rounds.length && !repairingUnsetModel) || conv.runtime == null) {
+        throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
+      }
+    }
+    const currentSandboxMode = conv.sandboxMode === 'required' ? 'required' : 'off'
+    const sandboxChanged = change.sandboxMode !== undefined && change.sandboxMode !== currentSandboxMode
+    if (sandboxChanged) {
+      const hasQueuedOrPaused = this.ctx.directoryRepo.list(BOT_QUEUED_NOTE_KIND).some(
+        note => note.targetKind === 'conversation'
+          && note.targetId === change.id
+          && (note.status === 'queued' || note.status === 'readyToSend' || note.status === 'unconsumed_retained'),
+      )
+      if (hasQueuedOrPaused) {
+        throw new WorkbenchError('CONFLICT', '存在排队中或暂停待核对的队列项，暂不能修改安全沙箱设置。', 409)
+      }
+      if (change.sandboxMode === 'required') {
+        const targetRuntime = (change.runtime ?? conv.runtime ?? {}) as ModelRow
+        const targetHost = typeof targetRuntime.host === 'string' && targetRuntime.host.trim()
+          ? targetRuntime.host.trim()
+          : getDefaultAgentRuntimeRegistry().resolveDefaultHost()
+        const probed = await getDefaultAgentRuntimeRegistry().probe(targetHost, { dataDir: this.ctx.store.directory })
+        if (!probed.status.sandboxReady) {
+          throw new WorkbenchError(
+            'NOT_READY',
+            probed.status.sandboxMessage || '当前宿主平台不支持特别指定的 OS 安全沙箱隔离。',
+            503,
+          )
+        }
+      }
+    }
+    const checkout = change.projectId ? await this.config.checkout(change.projectId) : null
+    if ((checkout?.identity ?? null) !== change.checkout) {
+      throw new WorkbenchError('CONFLICT', '项目检出已变化，请重新核对。', 409)
+    }
+    const latest = readCurrent()
+    const latestCatalog = loadBotCatalog(this.ctx.directoryRepo)
+    const latestRounds = this.assertCheckoutChange(latest, latestCatalog, change.id, change.projectId)
+    if (change.runtime) {
+      const latestRuntime = (latest.runtime && typeof latest.runtime === 'object' ? latest.runtime : null) as { host?: unknown; model?: unknown } | null
+      const repairingLatestModel = runtimeRegistry.requiresExplicitModel(latestRuntime?.host)
+        && !latestRuntime?.model
+        && latestRuntime?.host === change.runtime.host
+      if (latestRounds.length && !repairingLatestModel) {
+        throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
+      }
+    }
+    if (change.permission && change.permission !== latest.permission) {
+      const draft = (this.ctx.bots.conversation(change.id).conversation.draft ?? {}) as ModelRow
+      const recipient = this.resolveRecipient(latestCatalog, latest, typeof draft.assistantId === 'string' ? draft.assistantId : null)
+      const ceiling = parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, String(recipient.id))).permission
+      if (limitBotPermission(change.permission, ceiling) !== change.permission) {
+        throw new WorkbenchError('FORBIDDEN', '所选权限超过接手助手的权限上限。', 403)
+      }
+    }
+    let nextGuiControl = latest.guiControl
+    if (change.guiControl !== undefined) {
+      const hasQueuedOrPaused = this.ctx.directoryRepo.list(BOT_QUEUED_NOTE_KIND).some(
+        note => note.targetKind === 'conversation'
+          && note.targetId === change.id
+          && (note.status === 'queued' || note.status === 'readyToSend' || note.status === 'unconsumed_retained'),
+      )
+      if (hasQueuedOrPaused) {
+        throw new WorkbenchError('CONFLICT', '存在排队中或暂停待核对的队列项，已锁定会话 GUI 控制设置禁止修改。', 409)
+      }
+      const draft = (this.ctx.bots.conversation(change.id).conversation.draft ?? {}) as ModelRow
+      const recipient = this.resolveRecipient(latestCatalog, latest, typeof draft.assistantId === 'string' ? draft.assistantId : null)
+      const ceilingGui = parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, String(recipient.id))).guiControl
+      const validatedGui = sanitizeConversationGuiControlConfig(change.guiControl as Partial<ConversationGuiControlConfig>, ceilingGui, {
+        hasBoundValidProject: Boolean(checkout),
+        enforceCeiling: !latestCatalog.channels.some(c => c.id === latest.ownerId),
+      })
+      if (!validatedGui.ok) {
+        throw new WorkbenchError('INVALID_INPUT', validatedGui.error, 400)
+      }
+      nextGuiControl = validatedGui.value
+    }
+    this.ctx.directoryRepo.save(BOT_CONVERSATION_KIND, change.id, {
+      ...latest, checkout, unavailableProject: null, permission: change.permission,
+      sandboxMode: change.sandboxMode ?? (latest.sandboxMode === 'required' ? 'required' : 'off'),
+      runtime: change.runtime ?? latest.runtime,
+      ...(nextGuiControl !== undefined ? { guiControl: nextGuiControl } : {}),
+      grant: null, version: change.version + 1,
+    })
+    return this.ctx.bots.conversation(change.id)
+  }
+
+  private revokeEdit(body: Record<string, unknown>, catalog: StoredCatalog): Record<string, unknown> {
+    const id = opaqueId.parse(body.id)
+    const conv = this.ctx.directoryRepo.find(BOT_CONVERSATION_KIND, id)
+    if (!conv) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
+    const currentVersion = typeof conv.version === 'number' ? conv.version : 0
+    if (typeof body.version === 'number' && body.version !== currentVersion) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '对话已变更，请刷新后重试。', 409)
+    }
+    this.assertEditableConversation(conv, catalog, id)
+    this.ctx.directoryRepo.save(BOT_CONVERSATION_KIND, id, {
+      ...conv,
+      grant: null,
+      version: currentVersion + 1,
+    })
+    return this.ctx.bots.conversation(id)
+  }
+}

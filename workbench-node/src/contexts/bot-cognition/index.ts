@@ -16,10 +16,33 @@ export {
   BotConversationalSetupService,
 } from './application/conversational-setup-service.js'
 export {
-  BOT_CONFIG_SNAPSHOT_KIND,
-  BOT_SETUP_GUIDE_KIND,
-  BOT_SETUP_PROPOSAL_KIND,
-  BOT_SETUP_RECEIPT_KIND,
+  BotContextSyncService,
+  buildCategoryADeltaBlock,
+  computeContextUsageSnapshot,
+  computeStaticBaselineDigest,
+  type ContextUsageSnapshot,
+  type SeenBaselineItem,
+  type SeenSkillItem,
+  type StoredConversationSession,
+} from './application/bot-context-sync.js'
+export { BotSearchService } from './application/bot-search.js'
+export { LocalBots } from './application/local-bots.js'
+export { BotSetupGuideService, type StoredSetupGuideSession } from './application/bot-setup-guide.js'
+export { BotOverviewQuery } from './queries/bot-overview-query.js'
+export {
+  shouldInvalidateBotOverview,
+  type BotOverviewInlineProposal,
+  type BotOverviewItem,
+  type BotOverviewSnapshot,
+  type BotOverviewTarget,
+  type BotOverviewTriageOnlyItem,
+  type BotOverviewTriageSummary,
+  type OverviewKind,
+  type OverviewQuarantineWarning,
+  type OverviewSection,
+  type OverviewTone,
+} from './queries/bot-overview-types.js'
+export {
   proposeBotSetupInputSchema,
   setupOperationSchema,
   type AppliedSetupEntity,
@@ -50,17 +73,51 @@ export {
   type CognitiveReviewStatus,
 } from './domain/cognitive-review-state-machine.js'
 export {
+  assertDelegationTransition,
+  assertValidDelegationGuardrails,
+  canTransitionDelegation,
+  computeDelegationFilterBucket,
+  DELEGATION_FOLLOWUP_ALLOWED_STATUSES,
+  DELEGATION_NON_TERMINAL_STATUSES,
+  DELEGATION_RETRYABLE_STATUSES,
+  DELEGATION_TERMINAL_STATUSES,
+  DELEGATION_TRANSITIONS,
+  detectDelegationCycle,
+  isDelegationBlockingLifecycle,
+  isDelegationFollowUpAllowed,
+  isDelegationNonTerminal,
+  isDelegationRetryable,
+  isDelegationTerminal,
+  resolveDelegationPermission,
+  resolveDelegationTimeoutSec,
+} from './domain/delegation-state-machine.js'
+export {
+  delegationFilterBucketSchema,
+} from '../../protocol/contracts/bot-delegation.js'
+export {
+  BotDelegationService,
+  type DelegationCallerContext,
+  type DelegationRuntimePorts,
+  type DelegationToolBridge,
+  type DelegationToolDefinition,
+  type DelegationViewAccess,
+} from './application/delegation/bot-delegation-service.js'
+export {
+  BotRoundsService,
+  type BotRoundsDeps,
+  type ProjectWriteClaimAcquirer,
+  type RoundInternalOptions,
+} from './application/rounds/bot-rounds-service.js'
+export {
   BotOverviewReadModel,
   type BotOverviewReadPort,
 } from './application/bot-overview-read-model.js'
-export {
+export type {
   BotDirectoryRepository,
   BotMemoryRepository,
 } from './infrastructure/bot-cognition-repositories.js'
-export { BotSetupRepository } from './infrastructure/setup-repository.js'
-export { previewBotAssistant } from './infrastructure/assistant-draft-preview.js'
-
-// Auto-consolidated bounded-context facade exports
+export type { BotSetupRepository } from './infrastructure/setup-repository.js'
+export { previewBotAssistant } from './application/assistant-draft-preview.js'
 export {
   createScopedReadOnlyTools,
   type ReadOnlyToolTraceEvent,
@@ -97,87 +154,80 @@ export {
   type TopicRecallCandidate,
   type TopicRecallMatch,
 } from './domain/bot-memory-security.js'
-export {
+export type {
   BotCognitiveReviewService,
-  DEFAULT_COMMITTEE_MAX_DEBATE_ROUNDS,
-  DEFAULT_REVIEW_MEMBER_TIMEOUT_MS,
-  type CognitiveReviewCallbacks,
-  type CognitiveReviewMode,
-  type CognitiveReviewTargetKind,
-  type ReviewFinding,
-  type ReviewMemberOutput,
-  type ReviewModelCandidate,
-  type ReviewModelRunner,
-  type ReviewRoundRecord,
-  type StoredCognitiveReview,
+  CognitiveReviewCallbacks,
+  CognitiveReviewMode,
+  CognitiveReviewTargetKind,
+  ReviewFinding,
+  ReviewMemberOutput,
+  ReviewModelCandidate,
+  ReviewModelRunner,
+  ReviewRoundRecord,
+  StoredCognitiveReview,
 } from './infrastructure/bot-cognitive-review.js'
-export {
-  BOT_EPISODIC_LOG_KIND,
+export type {
   BotEpisodicLogService,
-  MAX_EPISODIC_SUMMARY_CHARS,
-  MAX_EPISODIC_TITLE_CHARS,
-  MAX_RECENT_WORK_CHARS,
-  MAX_RECENT_WORK_ITEMS,
-  RECENT_WORK_WINDOW_MS,
-  type EpisodicScopeKind,
-  type StoredEpisodicLog,
+  EpisodicScopeKind,
+  StoredEpisodicLog,
 } from './infrastructure/bot-episodic-log.js'
-export {
-  BOT_MEMORY_JOURNAL_KIND,
-  BOT_MEMORY_SUPPRESSION_KIND,
-  BOT_PROJECT_FACT_JOURNAL_KIND,
-  BOT_PROJECT_FACT_KIND,
-  BUDGET_WARNING_RATIO,
+export type {
   BotMemoryFactsService,
-  MAX_RESIDENT_MEMORY_BYTES,
-  MAX_RESIDENT_MEMORY_LINES,
-  SUPPRESSION_TTL_DAYS,
-  assertNoMemorySecrets,
-  computeMemoryBudget,
-  type MemoryBudgetSnapshot,
-  type MemoryJournalEntry,
-  type ProjectFactChangeEvent,
-  type StoredProjectFact,
-  type StoredProjectFactDoc,
-  type StoredSuppressionFingerprint,
+  MemoryBudgetSnapshot,
+  MemoryJournalEntry,
+  ProjectFactChangeEvent,
+  StoredProjectFact,
+  StoredProjectFactDoc,
+  StoredSuppressionFingerprint,
 } from './infrastructure/bot-memory-facts.js'
-export {
-  BOT_QUEUED_NOTE_KIND,
+export type {
   BotQueuedNotesService,
-  MAX_QUEUED_NOTE_CHARS,
-  MAX_UNCONSUMED_QUEUED_NOTES,
-  type QueuedNoteStatus,
-  type QueuedNoteTargetKind,
-  type StoredQueuedNote,
+  QueuedNoteStatus,
+  QueuedNoteTargetKind,
+  StoredQueuedNote,
 } from './infrastructure/bot-queued-notes.js'
-export {
-  BOT_STRUCTURED_INPUT_KIND,
+export type {
   BotStructuredInputService,
-  type StoredStructuredInputCard,
-  type StructuredInputStatus,
+  StoredStructuredInputCard,
+  StructuredInputStatus,
 } from './infrastructure/bot-structured-input.js'
-export {
-  BOT_WATCHER_KIND,
+export type {
   BotWatcherService,
-  MAX_ACTIVE_HEARTBEATS_PER_ASSISTANT,
-  MAX_ACTIVE_WATCHERS_PER_PROJECT,
-  MAX_EXTERNAL_WATCHER_CHECKS,
-  MAX_EXTERNAL_WATCHER_HOURS,
-  MAX_HEARTBEAT_CHECKS,
-  MAX_HEARTBEAT_HOURS,
-  MIN_WATCHER_INTERVAL_MINUTES,
-  type StoredBotWatcher,
-  type WatcherCheckLogEntry,
-  type WatcherCheckOutcome,
-  type WatcherHostCallbacks,
-  type WatcherKind,
+  StoredBotWatcher,
+  WatcherCheckLogEntry,
+  WatcherCheckOutcome,
+  WatcherHostCallbacks,
+  WatcherKind,
 } from './infrastructure/bot-watchers.js'
-export { BotExternalRequests } from './infrastructure/external-requests.js'
-export * from './infrastructure/local-bots-admin.js'
-export { asArray, asObject, composeBotPrompt, decodePreview, epochMs, failureLabel, formatSkillPointerIndex, inputSchema, PREVIEW_BYTES, PROFILE_INSTRUCTIONS, sendSchema, toolTitle, type FileDiffRecord, type TraceStep } from './application/local-bot-prompt.js'
-
+export type { BotExternalRequests } from './infrastructure/external-requests.js'
+export {
+  LocalBotsAdmin,
+  MAX_SKILL_FILE_BYTES,
+  computeBotFolderScope,
+  discoverAssistantSkillsWithContent,
+  discoverDeliverySkills,
+  parseBotAssistantOptions,
+  proposeMemoryCandidate,
+  validateBotMemoryText,
+  type StoredOptions,
+} from './application/admin/local-bots-admin.js'
+export {
+  PREVIEW_BYTES,
+  PROFILE_INSTRUCTIONS,
+  asArray,
+  asObject,
+  composeBotPrompt,
+  decodePreview,
+  epochMs,
+  failureLabel,
+  formatSkillPointerIndex,
+  inputSchema,
+  sendSchema,
+  toolTitle,
+  type FileDiffRecord,
+  type TraceStep,
+} from './application/local-bot-prompt.js'
 export { BotHomeService } from './application/home-workspace.js'
-export { BOT_HOME_SELECTION_KIND } from './infrastructure/home-workspace-repository.js'
 export {
   BotAutoTitleService,
   DEFAULT_SOLO_CONVERSATION_TITLE,
@@ -187,14 +237,13 @@ export {
   type AutoTitleScheduleInput,
 } from './application/bot-auto-title.js'
 export {
-  BOT_CANVAS_SNAPSHOT_KIND,
   BOT_VISUALIZATION_GUIDANCE,
+  MAX_CANVASES_PER_ROUND,
   MAX_CANVAS_HTML_BYTES,
   MAX_CANVAS_LOGICAL_ID_CHARS,
   MAX_CANVAS_PREVIEW_SNIPPET_CHARS,
   MAX_CANVAS_SUMMARY_CHARS,
   MAX_CANVAS_TITLE_CHARS,
-  MAX_CANVASES_PER_ROUND,
   explicitlyRequestsCanvas,
   extractCanvasBlocks,
   matchCanvasFenceOpening,
@@ -209,15 +258,10 @@ export {
   type StoredCanvasSnapshot,
   type ValidatedCanvasBlock,
 } from './domain/canvas-snapshots.js'
-export {
+export type {
   BotCanvasSnapshotRepository,
-  type RecordRoundCanvasesInput,
+  RecordRoundCanvasesInput,
 } from './infrastructure/canvas-snapshot-repository.js'
-export {
-  ChatMediaStore,
-  type ChatMediaIndexEntry,
-  type ChatMediaReadResult,
-} from './infrastructure/chat-media-store.js'
 export {
   inspectBitmapBuffer,
   mimeToImageExt,
@@ -227,3 +271,43 @@ export {
   type InspectedBitmapImage,
   type PreparedModelImage,
 } from '../../kernel/image-processor.js'
+export {
+  DEFAULT_HANDOFF_TIMEOUT_MS,
+  MAX_HANDOFF_SUMMARY_CHARS,
+  formatConfirmedHandoffForPrompt,
+  handoffSectionsSchema,
+  renderHandoffMarkdown,
+  resolvePreferredZeroToolRuntime,
+  runIsolatedZeroToolPrompt,
+  type HandoffDraftStatus,
+  type HandoffModelRunner,
+  type HandoffServiceCallbacks,
+  type HandoffSixSections,
+  type PreferredZeroToolRuntime,
+  type StoredHandoffDraft,
+  type ZeroToolRuntimeLookup,
+} from './application/handoff/handoff-runtime.js'
+export {
+  BotHandoffService,
+  type BotHandoffServiceDeps,
+} from './application/handoff/bot-handoff-service.js'
+export {
+  DEFAULT_EVOLUTION_TIMEOUT_MS,
+  MAX_DISTILL_CANDIDATES,
+  type BotMemoryEvolutionDeps,
+  type DistillModelRunner,
+  type DistillRawCandidate,
+  type DistillStatus,
+  type DistillTargetKind,
+  type MemoryEvolutionActor,
+  type MemoryEvolutionCallbacks,
+  type StoredDistillRun,
+  type StoredTidyPlan,
+  type TidyModelRunner,
+  type TidyOperation,
+  type TidyPlanStatus,
+  type TidyScope,
+} from './application/memory-evolution/types.js'
+export {
+  BotMemoryEvolutionService,
+} from './application/memory-evolution/bot-memory-evolution-service.js'

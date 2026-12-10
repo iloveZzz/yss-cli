@@ -2,7 +2,7 @@ import type { Express, Request } from 'express'
 import { z } from 'zod'
 import { opaqueId, WorkbenchError } from '../../../protocol.js'
 import { wireObject } from '../../../protocol/wire.js'
-import type { ServerContext } from '../context.js'
+import type { GuiRoutesContext } from '../context.js'
 
 const presetIdSchema = z.enum(['standard', 'code-engineering', 'frontend-e2e', 'minimal'])
 
@@ -85,12 +85,12 @@ const previewTurnQuerySchema = wireObject({
   hasProjectCheckout: z.enum(['0', '1', 'true', 'false']).optional(),
 })
 
-function isDshReadOnly(ctx: ServerContext, request: Request): boolean {
+function isDshReadOnly(ctx: GuiRoutesContext, request: Request): boolean {
   const view = ctx.sessionView(request.get('authorization'))
   return view?.kind === 'dsh' && view.readOnly
 }
 
-export function registerPiRuntimeRoutes(app: Express, ctx: ServerContext): void {
+export function registerPiRuntimeRoutes(app: Express, ctx: GuiRoutesContext): void {
   app.get('/api/runtime/pi', ctx.localRead(async (request) => {
     const redactPaths = isDshReadOnly(ctx, request)
     const allowRefresh = !redactPaths && ctx.health.snapshot().status !== 'stalled'

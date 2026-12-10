@@ -1,7 +1,7 @@
 import { WorkbenchError } from '../../protocol.js'
 import { fingerprint, pilotPath } from './progress-pilot-local.js'
 import type { PilotBasis, PilotCompare, PilotEvidence, PilotFacts, PilotItem, PilotLink, PilotRoute } from '../../protocol/progress-pilot.js'
-import type { TeamDevice, TeamTarget } from '../../team/device.js'
+import type { TeamDevice, TeamTarget } from '../../contexts/team-forge/index.js'
 
 type SharedRound = NonNullable<TeamTarget['round']>
 type ReportEvidence = SharedRound['progress']['items'][number]['evidence'][number]

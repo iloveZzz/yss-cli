@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { identifier, lifecycleStages, sha256, WorkbenchError, workStatuses } from '../../../protocol.js'
 import { menuBarOverviewResponse, menuBarScope, type MenuBarScope } from '../../../protocol/menu-bar.js'
 import { wireObject } from '../../../protocol/wire.js'
-import { ExternalAndLifecycleRepository } from '../../../storage/repositories/external-repository.js'
+import { SpecGovernanceRepository } from '../infrastructure/spec-governance-repository.js'
 import type { ModelRow } from '../../../store.js'
 import {
   projectLocalArchiveSummary,
@@ -198,7 +198,7 @@ function specRows(
   })
 }
 
-function linkedReviews(externalRepo: ExternalAndLifecycleRepository) {
+function linkedReviews(externalRepo: SpecGovernanceRepository) {
   const github = new Set<string>()
   const gitlab = new Set<string>()
   for (const link of externalRepo.listExternalLinks()) {
@@ -217,11 +217,11 @@ function linkedReviews(externalRepo: ExternalAndLifecycleRepository) {
 
 export class SpecReadModel {
   private cached?: { revision: number, readAt: string, expiresAt: number, version: string, rows: ReturnType<typeof specRows> }
-  private readonly externalRepo: ExternalAndLifecycleRepository
+  private readonly externalRepo: SpecGovernanceRepository
   private teamResolver?: TeamProgressResolver
 
   constructor(private readonly workbench: Workbench, teamResolver?: TeamProgressResolver) {
-    this.externalRepo = new ExternalAndLifecycleRepository(workbench.store)
+    this.externalRepo = new SpecGovernanceRepository(workbench.store, workbench)
     this.teamResolver = teamResolver
   }
 

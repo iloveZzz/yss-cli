@@ -1,27 +1,34 @@
-import { assertRecordKindOwner } from '../../../kernel/storage/record-ownership.js'
+import { z } from 'zod'
+import { createTypedCollection, type TypedCollection } from '../../../kernel/storage/typed-collection.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
 
-/** Single-writer repository for `execution-sandbox` (`activeProcessLease`, `projectVerifiers`, `verifierCredential`). */
+const leaseSchema = z.object({}).passthrough() as z.ZodType<ModelRow>
+
+/**
+ * Single-writer strongly-typed repository for active process leases (`execution-sandbox`, Fail-Closed).
+ */
 export class SandboxLeaseRepository {
-  constructor(private readonly store: WorkbenchStore) {}
+  private readonly leases: TypedCollection<ModelRow>
 
-  find(kind: string, id: string): ModelRow | null {
-    assertRecordKindOwner(kind, 'execution-sandbox')
-    return this.store.extensionById(kind, id)
+  constructor(store: WorkbenchStore) {
+    this.leases = createTypedCollection(store, {
+      owner: 'execution-sandbox',
+      kind: 'activeProcessLease',
+      writeSchema: leaseSchema,
+      readSchema: leaseSchema,
+      readFailurePolicy: 'fail-closed',
+    })
   }
 
-  list(kind: string): ModelRow[] {
-    assertRecordKindOwner(kind, 'execution-sandbox')
-    return this.store.extensionRows(kind)
+  listActiveLeases(): ModelRow[] {
+    return this.leases.listAll()
   }
 
-  save(kind: string, id: string, payload: ModelRow): ModelRow {
-    assertRecordKindOwner(kind, 'execution-sandbox')
-    return this.store.saveExtension(kind, id, payload)
+  saveActiveLease(id: string, payload: ModelRow): ModelRow {
+    return this.leases.save(id, payload)
   }
 
-  delete(kind: string, id: string): boolean {
-    assertRecordKindOwner(kind, 'execution-sandbox')
-    return this.store.deleteExtension(kind, id)
+  deleteActiveLease(id: string): boolean {
+    return this.leases.delete(id)
   }
 }

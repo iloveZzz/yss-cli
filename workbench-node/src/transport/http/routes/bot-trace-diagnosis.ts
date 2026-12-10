@@ -1,12 +1,12 @@
 import type { Express, Request } from 'express'
 import { opaqueId } from '../../../protocol.js'
 import type { TraceViewerAccess } from '../../../contexts/bot-cognition/index.js'
-import type { ServerContext } from '../context.js'
+import type { BotsRoutesContext } from '../context.js'
 
 /**
  * Phase 3b HTTP & NDJSON streaming routes for BotTraceDialog smart diagnosis.
  */
-export function registerBotTraceDiagnosisRoutes(app: Express, ctx: ServerContext) {
+export function registerBotTraceDiagnosisRoutes(app: Express, ctx: BotsRoutesContext) {
   const base = '/api/bots/:id/rounds/:job/trace/diagnosis'
 
   const resolveViewer = (request: Request): { readOnlySession: boolean; viewer?: TraceViewerAccess } => {

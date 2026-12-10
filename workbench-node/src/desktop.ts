@@ -9,6 +9,7 @@ import { localPath, rememberedSelection, type Selection } from './entrypoints/de
 import { CuaEmbeddedHost, inspectMacDesktopSigning, readSavedCuaPreferredMode } from './entrypoints/desktop/cua-embedded-host.js'
 import { createCuaPermissionGuide, type GuideCuaStatusSnapshot, type GuidePermissionStep } from './entrypoints/desktop/cua-permission-guide.js'
 import { createMenuBarPanel, type MenuBarAction } from './entrypoints/desktop/menu-bar.js'
+import { detectInstalledProjectApps, openDirectoryInApp } from './entrypoints/desktop/project-open.js'
 import { missing, publishPrivateFile, readLocal } from './kernel/app-paths.js'
 import { type SessionInfo, WorkbenchError } from './protocol.js'
 import { menuBarOverviewResponse, type MenuBarScope } from './protocol/menu-bar.js'
@@ -266,11 +267,25 @@ async function showWindow(session: SessionInfo, route?: string) {
     return
   }
   const { maximized, ...bounds } = rememberedBounds()
+  const isMac = process.platform === 'darwin'
+  const isWin = process.platform === 'win32'
   const created = new BrowserWindow({
     ...bounds,
     minWidth: 600,
     minHeight: 400,
     show: false,
+    backgroundColor: '#f5f5f6',
+    ...(isMac ? {
+      titleBarStyle: 'hiddenInset' as const,
+      trafficLightPosition: { x: 14, y: 13 },
+    } : isWin ? {
+      titleBarStyle: 'hidden' as const,
+      titleBarOverlay: {
+        color: '#eef0f4',
+        symbolColor: '#25272b',
+        height: 40,
+      },
+    } : {}),
     webPreferences: {
       sandbox: true, contextIsolation: true, nodeIntegration: false,
       preload: join(app.getAppPath(), 'dist', 'workbench-navigation-preload.cjs'),
@@ -278,6 +293,63 @@ async function showWindow(session: SessionInfo, route?: string) {
   })
   window = created
   const ownOrigin = () => current?.session.origin ?? session.origin
+  const readWindowState = () => ({
+    platform: process.platform,
+    focused: created.isFocused(),
+    fullScreen: created.isFullScreen(),
+    maximized: created.isMaximized(),
+    alwaysOnTop: created.isAlwaysOnTop(),
+  })
+  const emitWindowState = () => {
+    if (created.isDestroyed()) return
+    created.webContents.send('yss:desktop-window-state', readWindowState())
+  }
+  created.on('focus', emitWindowState)
+  created.on('blur', emitWindowState)
+  created.on('enter-full-screen', emitWindowState)
+  created.on('leave-full-screen', emitWindowState)
+  created.on('maximize', emitWindowState)
+  created.on('unmaximize', emitWindowState)
+  created.on('always-on-top-changed', emitWindowState)
+  const isAuthorizedFrame = (frame: Electron.WebFrameMain | null) =>
+    Boolean(frame && frame === created.webContents.mainFrame && URL.parse(frame.url)?.origin === ownOrigin())
+  created.webContents.ipc.handle('yss:desktop-window-get-state', (event) => {
+    if (!isAuthorizedFrame(event.senderFrame)) return null
+    return readWindowState()
+  })
+  created.webContents.ipc.handle('yss:desktop-window-set-always-on-top', (event, value: unknown) => {
+    if (!isAuthorizedFrame(event.senderFrame)) return null
+    const next = Boolean(value)
+    created.setAlwaysOnTop(next, isMac ? 'floating' : 'normal')
+    const state = readWindowState()
+    emitWindowState()
+    return state
+  })
+  created.webContents.ipc.handle('yss:desktop-window-titlebar-dblclick', (event) => {
+    if (!isAuthorizedFrame(event.senderFrame)) return { ok: false }
+    if (isMac) {
+      const action = systemPreferences.getUserDefault('AppleActionOnDoubleClick', 'string')
+      if (action === 'Minimize') {
+        created.minimize()
+        return { ok: true }
+      }
+      if (action === 'None') return { ok: true }
+    }
+    if (created.isMaximized()) created.unmaximize()
+    else created.maximize()
+    return { ok: true }
+  })
+  created.webContents.ipc.handle('yss:desktop-project-apps', (event) => {
+    if (!isAuthorizedFrame(event.senderFrame)) return []
+    return detectInstalledProjectApps()
+  })
+  created.webContents.ipc.handle('yss:desktop-open-project-directory', async (event, payload: unknown) => {
+    if (!isAuthorizedFrame(event.senderFrame)) {
+      return { ok: false, error: '非法来源请求。' }
+    }
+    const input = payload && typeof payload === 'object' ? payload as { appId?: unknown; directory?: unknown } : {}
+    return openDirectoryInApp(input.appId, input.directory)
+  })
   created.webContents.ipc.on('yss:desktop-open-external-link', (event, target: unknown) => {
     const frame = event.senderFrame
     if (!frame || frame !== created.webContents.mainFrame || URL.parse(frame.url)?.origin !== ownOrigin()) return

@@ -2,9 +2,9 @@ import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { startEditServer } from '../../agent-runtime/index.js'
-import { computeBotFolderScope, parseBotAssistantOptions } from '../infrastructure/local-bots-admin.js'
+import { computeBotFolderScope, parseBotAssistantOptions } from './admin/local-bots-admin.js'
 import { homeCommandAvailable, pinProjectCheckout, runHomeCommand } from '../../execution-sandbox/index.js'
-import { discoverBotHomeMaps, recordedHomes, syncConventionalProjectSpecs, verifyBotHomeMember, type BotHomeMap, type BotHomeMember, type SpecReadModel, type Workbench } from '../../spec-governance/index.js'
+import { syncConventionalProjectSpecs, type BotHomeMap, type BotHomeMember, type SpecGovernanceRepository, type SpecReadModel, type Workbench } from '../../spec-governance/index.js'
 import { limitBotPermission } from '../../../protocol/contracts/bot-access.js'
 import { identifier, sha256, WorkbenchError } from '../../../protocol.js'
 import { newId, type ModelRow } from '../../../store.js'
@@ -49,7 +49,11 @@ export class BotHomeService {
     await Promise.allSettled(services.map(service => service.done))
   }
 
-  constructor(private readonly workbench: Workbench, private readonly specReads: SpecReadModel) {
+  constructor(
+    private readonly workbench: Workbench,
+    private readonly specReads: SpecReadModel,
+    private readonly specGovernance: Pick<SpecGovernanceRepository, 'recordedHomes' | 'discoverBotHomeMaps' | 'verifyBotHomeMember'>,
+  ) {
     this.repository = new BotHomeWorkspaceRepository(workbench.store)
   }
 
@@ -59,7 +63,7 @@ export class BotHomeService {
     const checkout = conversation.checkout as { path?: string } | null
     if (conversation.archived || conversation.handoffSource || conversation.handoffSummary) return []
     const pinned = this.repository.selection(String(conversation.id))
-    const imported = preferredHome ? recordedHomes(this.store).find(home => home.id === preferredHome) : undefined
+    const imported = preferredHome ? this.specGovernance.recordedHomes().find(home => home.id === preferredHome) : undefined
     const unavailable = conversation.unavailableProject as { id?: string } | null
     const priorProject = unavailable?.id ? this.store.find('projects', unavailable.id) : null
     const priorRoot = typeof priorProject?.rootPath === 'string' ? priorProject.rootPath : undefined
@@ -67,7 +71,7 @@ export class BotHomeService {
     if (!anchor) return []
     const preferred = imported && sha256(JSON.stringify([imported.root, imported.sourcePath])).slice(0, 32)
     const retained = typeof pinned?.homeId === 'string' ? pinned.homeId : undefined
-    const maps = await discoverBotHomeMaps(this.store, anchor, retained, retained ? checkout?.path ?? priorRoot : undefined).catch(() => [])
+    const maps = await this.specGovernance.discoverBotHomeMaps(anchor, retained, retained ? checkout?.path ?? priorRoot : undefined).catch(() => [])
     if (retained && !maps.length) {
       throw new WorkbenchError('CONFLICT', '当前会话的 Home 检出不可用，请核对地图或工程。', 409)
     }
@@ -149,7 +153,7 @@ export class BotHomeService {
       const verified = await Promise.all(map.members.flatMap(member => member.choices.map(async choice => {
         if (!choice.projectId) return null
         try {
-          await verifyBotHomeMember(this.store, map, member, choice.root)
+          await this.specGovernance.verifyBotHomeMember(map, member, choice.root)
           return choice
         } catch { return null }
       })))
@@ -264,7 +268,7 @@ export class BotHomeService {
 
       const authorize = async () => {
         signal.throwIfAborted()
-        await verifyBotHomeMember(this.store, map, member, target.root)
+        await this.specGovernance.verifyBotHomeMember(map, member, target.root)
         const state = scope()
         if (state.live?.disposition === 'removed' && !this.restored(map, member, target)) {
           throw new WorkbenchError('FORBIDDEN', '已移除的工程须在此 Home 恢复。', 403)
@@ -280,7 +284,7 @@ export class BotHomeService {
           declinedMembers.add(member.key)
           throw new WorkbenchError('CANCELED', '未恢复该工程，原任务可继续处理其他成员。', 409)
         }
-        await verifyBotHomeMember(this.store, map, member, target.root)
+        await this.specGovernance.verifyBotHomeMember(map, member, target.root)
         scope()
         signal.throwIfAborted()
         this.repository.restore(this.restoreId(map, member, target), {

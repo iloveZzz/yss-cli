@@ -10,9 +10,12 @@ export type DomainEventKind =
   | 'preference'
   | 'health'
 
+export type DomainEventDeliveryMode = 'live' | 'replay'
+
 export interface DomainEvent {
   readonly kind: DomainEventKind
   readonly sequence: number
+  readonly recordKind?: string
   readonly aggregateId?: string
   readonly jobId?: string
   readonly deliveryId?: string
@@ -39,22 +42,48 @@ export interface DomainEventErrorDiagnostic {
   readonly eventType: string
   readonly eventId: string
   readonly aggregateId: string
+  readonly deliveryMode: DomainEventDeliveryMode
   readonly message: string
   readonly timestamp: string
 }
 
 export type DomainEventHandler<TPayload = unknown> = (
   envelope: DomainEventEnvelope<string, TPayload>,
+  context: { readonly deliveryMode: DomainEventDeliveryMode },
 ) => void | Promise<void>
 
+export interface DomainEventSubscriptionOptions<TPayload = unknown> {
+  /**
+   * Whether this subscriber participates in `replayPendingOutbox()` on startup.
+   * Defaults to true ONLY when the handler is safe/idempotent under crash-pause invariants;
+   * set `allowReplay: false` or supply a dedicated read-only `replayHandler` if live mode dispatches writes.
+   */
+  readonly allowReplay?: boolean
+  readonly replayHandler?: DomainEventHandler<TPayload>
+}
+
+export interface DomainEventDispatchResult {
+  readonly ok: boolean
+  readonly syncErrors: readonly Error[]
+  readonly hasAsync: boolean
+  readonly pendingAsync: Promise<readonly Error[]>
+}
+
+interface RegisteredDomainSubscriber {
+  readonly handler: DomainEventHandler
+  readonly allowReplay: boolean
+  readonly replayHandler?: DomainEventHandler
+}
+
 /**
- * Topic-aware in-process domain event bus supporting both:
- * 1) Precise RealtimeHub invalidation topics (`job`, `delivery`, `mandate`, `queue`, `triage`, `directory`, `preference`, `health`)
- * 2) Strongly-typed cross-context `DomainEventEnvelope` pub/sub with per-subscriber error isolation (FR-03 / AC-03).
+ * Topic-aware in-process domain event bus supporting:
+ * 1) Precise RealtimeHub invalidation topics carrying `recordKind` & aggregate IDs
+ * 2) Strongly-typed cross-context `DomainEventEnvelope` pub/sub with `live` / `replay` delivery modes
+ *    and explicit sync + async error reporting for UnitOfWork outbox settlement (FR-03 / AC-03).
  */
 export class DomainEventBus {
   private readonly emitter = new EventEmitter().setMaxListeners(0)
-  private readonly domainSubscribers = new Map<string, Set<DomainEventHandler>>()
+  private readonly domainSubscribers = new Map<string, Set<RegisteredDomainSubscriber>>()
   private readonly errorDiagnostics: DomainEventErrorDiagnostic[] = []
   private readonly onError?: (diag: DomainEventErrorDiagnostic) => void
   private seq = 0
@@ -88,42 +117,82 @@ export class DomainEventBus {
   subscribeDomainEvent<TPayload = unknown>(
     type: string,
     handler: DomainEventHandler<TPayload>,
+    options: DomainEventSubscriptionOptions<TPayload> = {},
   ): () => void {
     let set = this.domainSubscribers.get(type)
     if (!set) {
       set = new Set()
       this.domainSubscribers.set(type, set)
     }
-    const wrapped = handler as DomainEventHandler
-    set.add(wrapped)
+    const entry: RegisteredDomainSubscriber = {
+      handler: handler as DomainEventHandler,
+      allowReplay: options.allowReplay ?? true,
+      replayHandler: options.replayHandler as DomainEventHandler | undefined,
+    }
+    set.add(entry)
     return () => {
-      set?.delete(wrapped)
+      set?.delete(entry)
       if (set && set.size === 0) this.domainSubscribers.delete(type)
     }
   }
 
-  publishDomainEvent<TPayload = unknown>(envelope: DomainEventEnvelope<string, TPayload>): void {
+  publishDomainEvent<TPayload = unknown>(
+    envelope: DomainEventEnvelope<string, TPayload>,
+    deliveryMode: DomainEventDeliveryMode = 'live',
+  ): DomainEventDispatchResult {
     if (!envelope.aggregateId || !envelope.aggregateId.trim()) {
       throw new Error(`DomainEvent "${envelope.type}" must carry a non-empty aggregateId.`)
     }
     const handlers = this.domainSubscribers.get(envelope.type)
-    if (!handlers || handlers.size === 0) return
-    for (const handler of [...handlers]) {
+    if (!handlers || handlers.size === 0) {
+      return { ok: true, syncErrors: [], hasAsync: false, pendingAsync: Promise.resolve([]) }
+    }
+    const syncErrors: Error[] = []
+    const asyncTasks: Array<Promise<Error | null>> = []
+
+    for (const entry of [...handlers]) {
+      const fn = deliveryMode === 'replay'
+        ? (entry.replayHandler ?? (entry.allowReplay ? entry.handler : null))
+        : entry.handler
+      if (!fn) continue
       try {
-        const res = handler(envelope)
-        if (res && typeof (res as Promise<void>).catch === 'function') {
-          void (res as Promise<void>).catch((err) => this.recordSubscriberError(envelope, err))
+        const res = fn(envelope, { deliveryMode })
+        if (res && typeof (res as Promise<void>).then === 'function') {
+          asyncTasks.push(
+            (res as Promise<void>)
+              .then(() => null)
+              .catch((err) => {
+                const normalized = err instanceof Error ? err : new Error(String(err))
+                this.recordSubscriberError(envelope, deliveryMode, normalized)
+                return normalized
+              }),
+          )
         }
       } catch (err) {
-        this.recordSubscriberError(envelope, err)
+        const normalized = err instanceof Error ? err : new Error(String(err))
+        syncErrors.push(normalized)
+        this.recordSubscriberError(envelope, deliveryMode, normalized)
       }
+    }
+
+    const hasAsync = asyncTasks.length > 0
+    const pendingAsync = hasAsync
+      ? Promise.all(asyncTasks).then(list => list.filter((e): e is Error => e !== null))
+      : Promise.resolve([] as readonly Error[])
+
+    return {
+      ok: syncErrors.length === 0,
+      syncErrors,
+      hasAsync,
+      pendingAsync,
     }
   }
 
-  publishDomainEvents(envelopes: readonly DomainEventEnvelope[]): void {
-    for (const envelope of envelopes) {
-      this.publishDomainEvent(envelope)
-    }
+  publishDomainEvents(
+    envelopes: readonly DomainEventEnvelope[],
+    deliveryMode: DomainEventDeliveryMode = 'live',
+  ): DomainEventDispatchResult[] {
+    return envelopes.map(envelope => this.publishDomainEvent(envelope, deliveryMode))
   }
 
   emitVerify(): void {
@@ -181,14 +250,19 @@ export class DomainEventBus {
     this.domainSubscribers.clear()
   }
 
-  private recordSubscriberError(envelope: DomainEventEnvelope, err: unknown): void {
+  private recordSubscriberError(
+    envelope: DomainEventEnvelope,
+    deliveryMode: DomainEventDeliveryMode,
+    err: Error,
+  ): void {
     const diag: DomainEventErrorDiagnostic = {
       level: 'error',
       event: 'domain_event_subscriber_failed',
       eventType: envelope.type,
       eventId: envelope.eventId,
       aggregateId: envelope.aggregateId,
-      message: err instanceof Error ? err.message : String(err),
+      deliveryMode,
+      message: err.message,
       timestamp: new Date().toISOString(),
     }
     this.errorDiagnostics.push(diag)

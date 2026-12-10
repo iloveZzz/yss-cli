@@ -1,0 +1,147 @@
+import { JobLedgerRepository } from '../../../../kernel/storage/job-ledger-repository.js'
+import type { UnitOfWork } from '../../../../kernel/storage/unit-of-work.js'
+import { WorkbenchError } from '../../../../protocol.js'
+import type { Workbench } from '../../../spec-governance/index.js'
+import { BotDirectoryRepository, BotMemoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
+import type { MemoryBudgetSnapshot } from '../../infrastructure/bot-memory-facts.js'
+import {
+  type LocalBotsAdminContext,
+  type LocalBotsAdminDeps,
+  type LocalBotsConversationViewPort,
+  type StoredOptions,
+} from './admin-types-and-options.js'
+import { AssistantConfigService } from './assistant-config-service.js'
+import { CatalogLifecycleService } from './catalog-lifecycle-service.js'
+import { ConversationMutationService } from './conversation-mutation-service.js'
+
+export {
+  computeBotFolderScope,
+  countActiveSavedMemories,
+  extractRoundReplyText,
+  freshAssistantConversation,
+  MAX_MEMORY_ENTRIES,
+  parseBotAssistantOptions,
+  proposeMemoryCandidate,
+  validateBotMemoryText,
+  type BotContextMutationEvent,
+  type BotFolderScope,
+  type BotLifecycleEvent,
+  type LocalBotsAdminDelegationGuard,
+  type LocalBotsAdminDeps,
+  type LocalBotsAdminJobLedger,
+  type LocalBotsConversationViewPort,
+  type ManualConfigSnapshotRecorder,
+  type StoredCatalog,
+  type StoredOptions,
+} from './admin-types-and-options.js'
+
+export {
+  discoverAssistantSkills,
+  discoverAssistantSkillsWithContent,
+  discoverBotSkills,
+  discoverDeliverySkills,
+  MAX_SKILL_FILE_BYTES,
+  type DiscoveredBotSkill,
+} from './skill-discovery-service.js'
+
+/**
+ * Provides Bot catalog mutations, idempotent creations, assistant configuration, checkout pinning, and archive impact.
+ */
+export class LocalBotsAdmin {
+  private readonly busyConversations = new Map<string, string>()
+  private readonly config: AssistantConfigService
+  private readonly catalogLifecycle: CatalogLifecycleService
+
+  constructor(
+    workbench: Workbench,
+    bots: LocalBotsConversationViewPort,
+    unitOfWork?: UnitOfWork,
+    deps?: LocalBotsAdminDeps,
+  ) {
+    const store = workbench.store
+    const ctx: LocalBotsAdminContext = {
+      workbench,
+      store,
+      bots,
+      unitOfWork,
+      directoryRepo: deps?.directoryRepo ?? new BotDirectoryRepository(store),
+      memoryRepo: deps?.memoryRepo ?? new BotMemoryRepository(store),
+      jobLedger: deps?.jobLedger ?? new JobLedgerRepository(store),
+      busyConversations: this.busyConversations,
+      memoryFacts: deps?.memoryFacts,
+      delegationGuard: deps?.delegationGuard,
+      onManualConfigSnapshot: deps?.onManualConfigSnapshot,
+    }
+    this.config = new AssistantConfigService(ctx)
+    const conversations = new ConversationMutationService(ctx, this.config)
+    this.catalogLifecycle = new CatalogLifecycleService(ctx, this.config, conversations)
+  }
+
+  runWithConversationLock<T>(conversationId: string, assistantId: string, fn: () => Promise<T>): Promise<T> {
+    if (this.busyConversations.has(conversationId)) {
+      throw new WorkbenchError('CONFLICT', '原请求仍在核对受理结果。', 409)
+    }
+    this.busyConversations.set(conversationId, assistantId)
+    return fn().finally(() => {
+      this.busyConversations.delete(conversationId)
+    })
+  }
+
+  initializeAvatars(): void {
+    this.catalogLifecycle.initializeAvatars()
+  }
+
+  /** Execute Bot catalog or non-draft conversation commands on `POST /api/bots`. */
+  async command(input: unknown, creation?: { requestId: string; fingerprint: string }): Promise<Record<string, unknown>> {
+    return this.catalogLifecycle.command(input, creation)
+  }
+
+  /** Handle idempotent Bot creation (`POST /api/bots/creations/:id`). */
+  async create(requestId: string, body: unknown): Promise<{ selectedId: string }> {
+    return this.catalogLifecycle.create(requestId, body)
+  }
+
+  /** Check creation receipt status (`POST /api/bots/creations/:id/receipt`). */
+  creationReceipt(requestId: string) {
+    return this.catalogLifecycle.creationReceipt(requestId)
+  }
+
+  /** Summarize channels and conversations affected by archiving an assistant/channel. */
+  archiveImpact(id: string) {
+    return this.catalogLifecycle.archiveImpact(id)
+  }
+
+  /** Resolve a pinned `BotCheckout` summary for a registered project. */
+  async checkout(projectId: string) {
+    return this.config.checkout(projectId)
+  }
+
+  /** Load assistant preferences, directory scope, and discovered skills. */
+  configuration(assistantId: string, query: { projectId?: unknown, path?: unknown, channel?: unknown, composer?: unknown }) {
+    return this.config.configuration(assistantId, query)
+  }
+
+  /** Mutate assistant preferences (`POST /api/bots/assistants/:id/configuration`). */
+  changeConfiguration(assistantId: string, body: unknown): StoredOptions {
+    return this.config.changeConfiguration(assistantId, body)
+  }
+
+  /** FR-07.3: Atomic tidy-up application for personal memories with composite LIFO Undo & Category B cascade. */
+  applyTidyMemories(
+    assistantId: string,
+    expectedRevision: number,
+    nextMemories: Array<Record<string, unknown>>,
+    retiredTexts: readonly string[],
+    summary: string,
+    hasRemovalOrMergeArchive: boolean,
+  ): { options: StoredOptions, budget: MemoryBudgetSnapshot, journalId: string } {
+    return this.config.applyTidyMemories(
+      assistantId,
+      expectedRevision,
+      nextMemories,
+      retiredTexts,
+      summary,
+      hasRemovalOrMergeArchive,
+    )
+  }
+}

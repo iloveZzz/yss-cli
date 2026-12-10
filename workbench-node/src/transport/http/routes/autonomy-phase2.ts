@@ -1,8 +1,8 @@
 import type { Express, Request } from 'express'
 import { identifier, opaqueId } from '../../../protocol.js'
-import type { ServerContext } from '../context.js'
+import type { DeliveryRoutesContext } from '../context.js'
 
-export function registerAutonomyPhase2Routes(app: Express, ctx: ServerContext): void {
+export function registerAutonomyPhase2Routes(app: Express, ctx: DeliveryRoutesContext): void {
   // === Wave 3 FR-01 & FR-02: L1-Draft ===
   app.get('/api/l1-drafts', (request, response) => {
     const projectId = typeof request.query.projectId === 'string' && request.query.projectId

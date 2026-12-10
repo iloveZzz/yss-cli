@@ -1,5 +1,20 @@
+import type { z } from 'zod'
 import { receiptHistory } from '../../../kernel/storage/history.js'
-import { listHomes, importHome } from './home-maps.js'
+import {
+  bindHome,
+  discoverBotHomeMaps,
+  importHome,
+  listHomes,
+  recordedHomes,
+  verifyBotHomeMember,
+  type BotHomeMap,
+  type BotHomeMember,
+} from './home-maps.js'
+import { localAdoptedSource, localIssueMatch, localIssueRound } from './local-issue-lifecycle.js'
+import { readLocalLifecycleSync } from './local-lifecycle-sync.js'
+import { archiveProjectVisible, readArchiveRecords } from './progress-archive-records.js'
+import { readLocalArchive } from './progress-archive.js'
+import { dshDraftLinks, dshProposal, specCheckout, specEdit, specReview } from './spec-edit.js'
 import {
   confirmationDiff,
   findConfirmation,
@@ -9,14 +24,19 @@ import {
   saveSnapshot,
 } from './local-artifacts.js'
 import { assertRecordKindOwner } from '../../../kernel/storage/record-ownership.js'
-import { digest } from '../../../protocol.js'
+import { digest, identifier } from '../../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
+import { wikiReaderLayout } from '../application/wiki.js'
 import { readRepoLedger, type RepoLedgerSnapshot } from './spec-ledger.js'
 import { getRoot, type Workbench } from './workbench.js'
 
+export type WikiReaderLayout = z.infer<typeof wikiReaderLayout>
+const UI_PREFERENCE_KIND = 'uiPreference'
+const WIKI_READER_LAYOUT_ID = 'wikiReaderLayout'
+
 /**
  * Single-writer repository & application facade for `spec-governance`
- * (8 business core tables + 26 extension record kinds).
+ * (8 business core tables + 27 extension record kinds).
  */
 export class SpecGovernanceRepository {
   constructor(
@@ -46,8 +66,77 @@ export class SpecGovernanceRepository {
     return this.workbench.stageRecords(specId)
   }
 
-  listHomes() {
-    return listHomes(this.store)
+  listHomes(homeId?: string) {
+    return listHomes(this.store, homeId)
+  }
+
+  recordedHomes() {
+    return recordedHomes(this.store)
+  }
+
+  bindHome(body: unknown) {
+    return bindHome(this.workbench, body)
+  }
+
+  discoverBotHomeMaps(anchor: string, retained: string | undefined, priorRoot?: string) {
+    return discoverBotHomeMaps(this.store, anchor, retained, priorRoot)
+  }
+
+  verifyBotHomeMember(map: BotHomeMap, member: BotHomeMember, root: string) {
+    return verifyBotHomeMember(this.store, map, member, root)
+  }
+
+  localIssueRound(specId: string, query: unknown) {
+    return localIssueRound(this.workbench, specId, query)
+  }
+
+  localAdoptedSource(specId: string, query: unknown) {
+    return localAdoptedSource(this.workbench, specId, query)
+  }
+
+  readLocalLifecycleSync(specId: string, query: unknown) {
+    return readLocalLifecycleSync(this.workbench, specId, query)
+  }
+
+  localIssueMatch(
+    forgeReads: Parameters<typeof localIssueMatch>[1],
+    body: unknown,
+    signal: AbortSignal,
+    sources: Parameters<typeof localIssueMatch>[4],
+  ) {
+    return localIssueMatch(this.store, forgeReads, body, signal, sources)
+  }
+
+  archiveProjectVisible(project: string) {
+    return archiveProjectVisible(this.workbench, project)
+  }
+
+  readArchiveRecords(specId: string) {
+    return readArchiveRecords(this.store, specId)
+  }
+
+  readLocalArchive(specId: string, signal: AbortSignal) {
+    return readLocalArchive(this.workbench, specId, signal)
+  }
+
+  dshDraftLinks(body: unknown) {
+    return dshDraftLinks(this.workbench, body)
+  }
+
+  dshProposal(body: unknown) {
+    return dshProposal(this.workbench, body)
+  }
+
+  specCheckout(specId: string) {
+    return specCheckout(this.workbench, specId)
+  }
+
+  specEdit(body: unknown) {
+    return specEdit(this.workbench, body)
+  }
+
+  specReview(body: unknown) {
+    return specReview(this.workbench, body)
   }
 
   importHome(body: unknown) {
@@ -179,8 +268,100 @@ export class SpecGovernanceRepository {
     return this.store.extensionRows(kind)
   }
 
+  listActiveProjectRoots(): string[] {
+    return this.store.rows('projects')
+      .filter(project => project.active === true && typeof project.rootPath === 'string')
+      .map(project => String(project.rootPath))
+  }
+
   listOwnedRecordsBySpecId(kind: string, specId: string): ModelRow[] {
     assertRecordKindOwner(kind, 'spec-governance')
     return this.store.extensionRows(kind, '$.specId', specId)
+  }
+
+  listExternalLinks(): ModelRow[] {
+    return this.store.extensionRows('externalLink')
+  }
+
+  findExternalLink(linkId: string): ModelRow | null {
+    return this.store.extensionById('externalLink', linkId)
+  }
+
+  saveExternalLink(linkId: string, payload: ModelRow): ModelRow {
+    return this.store.saveExtension('externalLink', linkId, payload)
+  }
+
+  writeExternalLinkInTx(linkId: string, payload: ModelRow): void {
+    this.store.writeExtension('externalLink', linkId, payload)
+  }
+
+  deleteExternalLink(linkId: string): boolean {
+    return this.store.deleteExtension('externalLink', identifier.parse(linkId))
+  }
+
+  resolveGoalContext(specId: string): { goal: ModelRow | null, activeGoalVersion: string | null } {
+    const current = this.store.extensionById('currentLifecycleGoal', specId)
+    const goals = this.store.extensionRows('lifecycleGoal').filter(row => (row.goal as ModelRow)?.specId === specId)
+    const sorted = [...goals].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    const goal = current
+      ? (goals.find(row => row.goalVersion === current.goalVersion) ?? null)
+      : (sorted[0] ?? null)
+    if (!goal || typeof goal.goalVersion !== 'string') return { goal, activeGoalVersion: null }
+    const cancelled = this.store.extensionRows('lifecycleGoalCancellation', '$.specId', specId)
+      .some(row => row.goalVersion === goal.goalVersion)
+    return { goal, activeGoalVersion: cancelled ? null : goal.goalVersion }
+  }
+
+  readLegacyLifecycleSnapshot(specId: string): {
+    goalVersion: unknown
+    syncBinding: ModelRow | null
+    localRoundId: unknown
+    cancelled: boolean
+  } {
+    const current = this.store.extensionById('currentLifecycleGoal', specId)
+    const unsorted = this.store.extensionRows('lifecycleGoal', '$.goal.specId', specId)
+    const goalVersion = current?.goalVersion ?? unsorted.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0]?.goalVersion
+    const syncBinding = this.store.extensionById('lifecycleSyncBinding', specId) ??
+      this.store.extensionRows('lifecycleSyncBinding', '$.specId', specId)[0] ?? null
+    const cancelled = goalVersion
+      ? this.store.extensionRows('lifecycleGoalCancellation', '$.specId', specId).some(row => row.goalVersion === goalVersion)
+      : false
+    const round = goalVersion
+      ? this.store.extensionRows('lifecycleGoalRound', '$.specId', specId).find(row => row.goalVersion === goalVersion)
+      : undefined
+    return {
+      goalVersion,
+      syncBinding,
+      localRoundId: round?.roundId ?? goalVersion,
+      cancelled,
+    }
+  }
+
+  listLifecycleGoalSpecIds(): Set<unknown> {
+    return new Set(
+      this.store.extensionRows('lifecycleGoal')
+        .map(record => (record.goal as ModelRow | undefined)?.specId),
+    )
+  }
+
+  hasSpecMaterialReview(specId: string): boolean {
+    return this.store.extensionById('specMaterialReview', specId) !== null
+  }
+
+  getWikiReaderLayout(): WikiReaderLayout | null {
+    const saved = wikiReaderLayout.safeParse(
+      this.store.extensionById(UI_PREFERENCE_KIND, WIKI_READER_LAYOUT_ID),
+    )
+    return saved.success ? saved.data : null
+  }
+
+  saveWikiReaderLayout(input: unknown): { layout: WikiReaderLayout, changed: boolean } {
+    const layout = wikiReaderLayout.parse(input)
+    const saved = this.store.extensionById(UI_PREFERENCE_KIND, WIKI_READER_LAYOUT_ID)
+    if (saved?.directory === layout.directory && saved?.references === layout.references) {
+      return { layout, changed: false }
+    }
+    this.store.saveExtension(UI_PREFERENCE_KIND, WIKI_READER_LAYOUT_ID, layout)
+    return { layout, changed: true }
   }
 }

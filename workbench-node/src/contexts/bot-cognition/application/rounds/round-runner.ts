@@ -1,0 +1,386 @@
+import { mkdirSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  getDefaultAgentRuntimeRegistry,
+  type AgentHostKind,
+} from '../../../agent-runtime/index.js'
+import type { GuiRoundBroker } from '../../../execution-sandbox/index.js'
+import { prepareModelImagePayload } from '../../../../kernel/image-processor.js'
+import { encodeDshRecord, recordedJob } from '../../../../kernel/storage/history.js'
+import { WorkbenchError } from '../../../../protocol.js'
+import { newId, type ModelRow } from '../../../../store.js'
+import type { StoredBotWatcher } from '../../infrastructure/bot-watchers.js'
+import { parseBotAssistantOptions } from '../admin/local-bots-admin.js'
+import {
+  computeContextUsageSnapshot,
+  type StoredConversationSession,
+} from '../bot-context-sync.js'
+import { asArray, asObject, PROFILE_INSTRUCTIONS } from '../local-bot-prompt.js'
+import { createRoundGuiBroker } from './round-gui-word-bridge.js'
+import { finalizeRound, isConversationBusy } from './round-job-coordinator.js'
+import { startRoundEditServer, type RoundToolBridgeState } from './round-tool-bridge.js'
+import {
+  BOT_CATALOG_KIND,
+  BOT_CONVERSATION_KIND,
+  BOT_OPTIONS_KIND,
+  BOT_SESSION_KIND,
+  type ExecuteRoundParams,
+  type RoundRuntimeContext,
+} from './round-types.js'
+import { resolvePriorTurns } from './turn-context-assembler.js'
+
+export async function executeRound(
+  ctx: RoundRuntimeContext,
+  params: ExecuteRoundParams,
+): Promise<void> {
+  const { jobId, convId, assistantId, nextRoundCount, host, controller, waiters } = params
+  const privateCwd = join(ctx.store.directory, 'tmp', 'bot-cwd', convId)
+  let toolBridge: RoundToolBridgeState | undefined
+  let guiBroker: GuiRoundBroker | undefined
+  let finalStatus: string = 'completed'
+  let finalError: { code: string, message: string } | null = null
+  let resultPayload: ModelRow | null = null
+  let observedHostCompacted = false
+
+  const readSkillsInTurn = new Set([
+    ...params.priorReadSkillIds,
+    ...params.selectedSkills.filter(skill => !skill.manualOnly).map(skill => skill.id),
+  ])
+  for (const skill of params.selectedSkills) {
+    if (!skill.manualOnly) ctx.contextSync?.recordSkillRead(convId, skill.id)
+  }
+
+  try {
+    rmSync(privateCwd, { recursive: true, force: true })
+    mkdirSync(privateCwd, { recursive: true })
+
+    guiBroker = await createRoundGuiBroker(ctx, params)
+
+    let liveContextUsage = ctx.contextSync?.getSession(convId)?.contextUsage ?? null
+    let lastPersistedUsageRatio: number | null = liveContextUsage?.ratio ?? null
+    let lastPersistedWarningLevel = liveContextUsage?.warningLevel ?? 'unknown'
+
+    toolBridge = await startRoundEditServer({
+      ctx,
+      params,
+      privateCwd,
+      readSkillsInTurn,
+      guiBroker,
+      getContextWatermark: () => liveContextUsage,
+    })
+
+    const startAt = new Date().toISOString()
+    const currentRow = ctx.jobLedger.findJob(jobId)
+    if (currentRow) {
+      const current = recordedJob(currentRow)
+      ctx.store.commitEffects({
+        records: [
+          {
+            kind: 'job',
+            id: jobId,
+            payload: encodeDshRecord('job', { ...current, agentStartedAt: startAt, updatedAt: startAt }),
+          },
+        ],
+        events: [{ jobId, kind: 'agentDispatched', payload: { startedAt: startAt }, createdAt: startAt }],
+      })
+    }
+
+    // Prepare EXIF-stripped, auto-oriented, model-budget-adapted image blocks for multimodal prompt
+    const preparedModelImages: Array<{ type: 'image', data: string, mimeType: string }> = []
+    if (params.userImages && params.userImages.length > 0 && ctx.chatMedia) {
+      for (const att of params.userImages) {
+        const loaded = ctx.chatMedia.readImage(att.mediaId, { conversationId: convId, roundId: jobId })
+        if (!loaded.ok) {
+          throw new WorkbenchError('NOT_FOUND', `本轮附带的图片「${att.name}」不可读取（${loaded.reason}）。`, 404)
+        }
+        const prepped = prepareModelImagePayload(loaded.buffer, {
+          maxEdge: params.modelImageResize?.maxDimension,
+          maxBytes: params.modelImageResize?.maxBytes,
+        })
+        preparedModelImages.push({
+          type: 'image',
+          data: prepped.data,
+          mimeType: prepped.mimeType,
+        })
+      }
+    }
+
+    const registry = getDefaultAgentRuntimeRegistry()
+    const sessionsDir = join(ctx.store.directory, `bot-${host}-sessions`, convId)
+    const res = await registry.runTurn(host, {
+      dataDir: ctx.store.directory,
+      runId: jobId,
+      privateCwd,
+      workingDir: params.workingDir,
+      sessionsDir,
+      sessionId: params.priorDshSessionId,
+      sessionFile: params.priorPiSessionFile,
+      prompt: params.prompt,
+      ...(preparedModelImages.length > 0 ? { images: preparedModelImages } : {}),
+      model: params.model,
+      thinkingLevel: params.thinkingLevel,
+      readOnly: params.accessMode === 'readOnly',
+      sandboxMode: params.sandboxMode,
+      extensionPolicy: params.extensionPolicy,
+      extensionSkipReason: params.extensionSkipReason,
+      hasProjectCheckout: params.hasValidCheckout,
+      editServer: toolBridge.editServer,
+      signal: controller.signal,
+      onConfiguration: (cfg) => {
+        ctx.store.commitEffects({
+          events: [
+            {
+              jobId,
+              kind: 'acpConfiguration',
+              payload: {
+                host: cfg.host,
+                provider: cfg.provider,
+                model: cfg.model,
+                version: cfg.version,
+                thinkingLevel: cfg.thinkingLevel,
+                readOnly: cfg.readOnly,
+                sandboxMode: params.sandboxMode,
+                sandboxTriggerSource: params.sandboxTriggerSource,
+                extensionPolicy: params.extensionPolicy,
+              },
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        })
+        ctx.onChanged?.()
+      },
+      onEvent: (kind, payload) => {
+        if (kind === 'hostCompacted' || kind === 'botHostCompacted') {
+          observedHostCompacted = true
+        }
+        if (kind === 'acpContextUsage' && payload && typeof payload === 'object') {
+          const p = payload as { used?: unknown; size?: unknown }
+          const usedVal = typeof p.used === 'number' && Number.isFinite(p.used) ? p.used : null
+          const sizeVal = typeof p.size === 'number' && Number.isFinite(p.size) ? p.size : null
+          if (usedVal !== null) {
+            const nextUsage = computeContextUsageSnapshot({
+              used: usedVal,
+              size: sizeVal ?? liveContextUsage?.size ?? null,
+              model: params.model,
+            })
+            liveContextUsage = nextUsage
+            const levelChanged = nextUsage.warningLevel !== lastPersistedWarningLevel
+            const ratioDelta =
+              nextUsage.ratio !== null && lastPersistedUsageRatio !== null
+                ? Math.abs(nextUsage.ratio - lastPersistedUsageRatio)
+                : nextUsage.ratio !== null
+                  ? 1
+                  : 0
+            if (levelChanged || ratioDelta >= 0.02) {
+              lastPersistedUsageRatio = nextUsage.ratio
+              lastPersistedWarningLevel = nextUsage.warningLevel
+              const existingSess = ctx.directoryRepo.find(BOT_SESSION_KIND, convId)
+              if (existingSess) {
+                ctx.directoryRepo.save(BOT_SESSION_KIND, convId, {
+                  ...existingSess,
+                  contextUsage: nextUsage,
+                  updatedAt: new Date().toISOString(),
+                } as ModelRow)
+              }
+            }
+          }
+        }
+        ctx.store.commitEffects({
+          events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }],
+        })
+        ctx.onChanged?.()
+      },
+    })
+    const nextSessionFile = res.sessionFile ?? registry.prepareSession(host, { sessionsDir }).sessionFile
+    const liveSession = ctx.contextSync?.getSession(convId)
+    const usageSnapshot = computeContextUsageSnapshot({
+      used: res.latestContextUsed,
+      size: res.latestContextSize,
+      model: res.model ?? params.model,
+    })
+    const turnCompacted = observedHostCompacted || Boolean(res.hostCompacted)
+    if (turnCompacted && !observedHostCompacted) {
+      ctx.store.commitEffects({
+        events: [
+          {
+            jobId,
+            kind: 'hostCompacted',
+            payload: { host, notice: '检测到宿主发生压缩，下轮将自动冷重建并重注静态基线。' },
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      })
+    }
+    const nextSession: StoredConversationSession = {
+      host,
+      assistantId,
+      roundCount: nextRoundCount,
+      staticBaselineDigest: params.staticBaselineDigest,
+      ...(res.sessionId ? { dshSessionId: res.sessionId } : {}),
+      ...(nextSessionFile ? { piSessionFile: nextSessionFile } : {}),
+      seenMemories: params.seenMemories,
+      seenProjectFacts: params.seenProjectFacts,
+      seenSkills: params.seenSkills,
+      seenRepoFactsDigest: params.seenRepoFactsDigest,
+      seenRepoFactsSecurityState: params.seenRepoFactsSecurityState,
+      readSkillIds: [...readSkillsInTurn],
+      hostCompacted: turnCompacted,
+      ...(params.usedManualSkill ? { usedManualSkill: true } : {}),
+      invalidatedNeedsFresh: liveSession?.invalidatedNeedsFresh === true,
+      invalidatedReason: liveSession?.invalidatedReason ?? null,
+      invalidatedAt: liveSession?.invalidatedAt ?? null,
+      contextUsage: usageSnapshot,
+      updatedAt: new Date().toISOString(),
+    }
+    ctx.directoryRepo.save(BOT_SESSION_KIND, convId, nextSession as unknown as ModelRow)
+    resultPayload = {
+      sessionId: res.sessionId,
+      ...(nextSessionFile ? { sessionFile: nextSessionFile } : {}),
+      stopReason: res.stopReason,
+      model: res.model,
+      contextUsage: usageSnapshot,
+      ...(turnCompacted ? { hostCompacted: true } : {}),
+    }
+  } catch (error) {
+    if (observedHostCompacted) {
+      const prevSess = ctx.directoryRepo.find(BOT_SESSION_KIND, convId)
+      ctx.directoryRepo.save(BOT_SESSION_KIND, convId, {
+        ...(prevSess ?? {}),
+        host,
+        assistantId,
+        hostCompacted: true,
+        updatedAt: new Date().toISOString(),
+      } as ModelRow)
+    }
+    const msg = error instanceof Error ? error.message : String(error)
+    const isCancel = controller.signal.aborted || (error instanceof WorkbenchError && error.code === 'CANCELED')
+    finalStatus = isCancel ? 'canceled' : 'failed'
+    finalError = isCancel
+      ? null
+      : {
+          code: error instanceof WorkbenchError ? error.code : 'IO',
+          message: msg,
+        }
+  } finally {
+    if ((toolBridge?.wasQuestionDisconnected() ?? false) || (waiters.size > 0 && !controller.signal.aborted)) {
+      finalStatus = 'interrupted'
+      finalError = { code: 'INTERRUPTED', message: '等待答复时宿主连接中断。原问题可用于准备续办。' }
+      toolBridge?.editServer.disarm()
+      controller.abort()
+    }
+    ctx.structuredInputs?.expireForJob(jobId, finalStatus)
+    await toolBridge?.editServer.close()
+    await guiBroker?.cleanup({ crashed: finalStatus === 'failed' || finalStatus === 'interrupted' })
+    rmSync(privateCwd, { recursive: true, force: true })
+    toolBridge?.releaseApprovalClaim()
+    params.writeClaim?.release()
+  }
+
+  finalizeRound(ctx, {
+    params,
+    finalStatus,
+    finalError,
+    resultPayload,
+    guiBroker,
+  })
+}
+
+/**
+ * FR-01.2 / Wave 3.5 FR-02.3: Execute one strictly read-only Heartbeat follow-up using the
+ * real assistant & solo-chat context (zero file writes, zero edit grant, zero draft mutation,
+ * zero setup/question tools).
+ */
+export async function runReadOnlyHeartbeat(
+  ctx: RoundRuntimeContext,
+  watcher: StoredBotWatcher,
+): Promise<string> {
+  const convId = watcher.conversationId
+  if (!convId) {
+    throw new WorkbenchError('INVALID_INPUT', 'Heartbeat 缺少目标单聊会话 ID。')
+  }
+  if (ctx.contextSync?.isConversationInvalidated(convId)) {
+    throw new WorkbenchError('CONFLICT', '原会话上下文已失效，请新建干净会话后按需重设。', 409)
+  }
+  if (isConversationBusy(ctx, convId)) {
+    throw new WorkbenchError('CONFLICT', '单聊会话当前忙碌，禁止抢占。', 409)
+  }
+  const conv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
+  if (!conv || conv.archived === true) {
+    throw new WorkbenchError('CONFLICT', '目标单聊会话不存在或已归档。', 409)
+  }
+  const catalogRaw = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
+  const assistants = asArray(catalogRaw?.assistants)
+  const assistant = assistants.find(a => a.id === conv.ownerId && a.archived !== true)
+  if (!assistant) {
+    throw new WorkbenchError('CONFLICT', '所属助手不存在或已归档。', 409)
+  }
+  const assistantId = String(assistant.id)
+  const assistantSettings = asObject(assistant.settings)
+  const assistantName = String(assistantSettings.name ?? assistantId)
+  const profile = typeof assistantSettings.profile === 'string' ? assistantSettings.profile : 'custom'
+  const profileInstruction = PROFILE_INSTRUCTIONS[profile] ?? ''
+  const assistantInstruction = String(assistantSettings.instruction ?? '')
+  const options = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, assistantId))
+  const savedMemories = options.memoryEnabled
+    ? options.memories
+        .filter(m => m.state === 'saved' && m.archived !== true && m.pinned !== false && typeof m.text === 'string')
+        .map(m => String(m.text))
+    : []
+  const priorTurns = resolvePriorTurns(ctx, convId).slice(-4)
+  const runtime = asObject(conv.runtime ?? assistantSettings.runtime)
+  const registry = getDefaultAgentRuntimeRegistry()
+  const preferredHost = registry.resolveDefaultHost(runtime.host)
+  const rawModel = runtime.model && typeof runtime.model === 'object' && !Array.isArray(runtime.model)
+    ? (runtime.model as { provider?: unknown, id?: unknown })
+    : null
+  const requestedModel = rawModel && typeof rawModel.provider === 'string' && typeof rawModel.id === 'string'
+    ? { provider: rawModel.provider, id: rawModel.id }
+    : null
+  if (registry.requiresExplicitModel(preferredHost) && !requestedModel) {
+    const hostName = registry.get(preferredHost)?.displayName ?? preferredHost
+    throw new WorkbenchError('INVALID_INPUT', `该 ${hostName} 助手尚未选择模型，无法执行自动跟进。`, 400)
+  }
+
+  const resolved = await registry.resolveAvailableHost(ctx.store.directory, {
+    preferredHost,
+    selectedModel: requestedModel,
+    requireIsolated: false,
+  })
+  const host: AgentHostKind | null = resolved?.host ?? null
+  const actualModel = resolved?.model ?? null
+
+  const heartbeatPrompt = [
+    `你是 YSS 工作台助手「${assistantName}」，正在执行一次严格只读的定时单聊跟进（Heartbeat）。`,
+    '绝对禁令：不得修改任何文件、不得申请编辑授权、不得发起工具调用或配置提案，仅输出一段简明扼要的中文跟进观察摘要（不超过 300 字）。',
+    profileInstruction ? `# Profile 默认规则\n${profileInstruction}` : '',
+    assistantInstruction.trim() ? `# 角色指令\n${assistantInstruction.trim()}` : '',
+    savedMemories.length ? `# 已保存长期偏好\n${savedMemories.map((m, i) => `${i + 1}. ${m}`).join('\n')}` : '',
+    priorTurns.length
+      ? `# 最近单聊上下文\n${priorTurns.map((t, i) => `第 ${i + 1} 轮 用户：${t.prompt.slice(0, 400)}\n助手：${t.reply.slice(0, 600)}`).join('\n\n')}`
+      : '# 最近单聊上下文\n（尚无历史对话）',
+    `# 本次跟进检查目标\n${watcher.prompt || watcher.title}`,
+  ].filter(Boolean).join('\n\n')
+
+  if (!host) {
+    // Host temporarily unavailable: surface as transient_error in BotWatcherService so checksUsed is NOT decremented.
+    throw new WorkbenchError('NOT_READY', '本机 Pi/DSH 宿主当前未就绪，本次 Heartbeat 记为临时异常（不扣减检查次数）。', 503)
+  }
+
+  const runId = newId()
+  const privateCwd = join(ctx.store.directory, 'tmp', 'bot-heartbeat-cwd', runId)
+  mkdirSync(privateCwd, { recursive: true })
+  try {
+    const res = await registry.runTurn(host, {
+      dataDir: ctx.store.directory,
+      runId,
+      privateCwd,
+      prompt: heartbeatPrompt,
+      model: actualModel,
+      readOnly: true,
+    })
+    const text = (res.text || '').trim().slice(0, 1200)
+    return text || `只读跟进完成（${assistantName}）：当前会话暂无新增待办变化。`
+  } finally {
+    try { rmSync(privateCwd, { recursive: true, force: true }) } catch {}
+  }
+}

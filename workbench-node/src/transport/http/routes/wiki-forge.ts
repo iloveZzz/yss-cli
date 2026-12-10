@@ -1,14 +1,14 @@
 import type { Express, Request } from 'express'
 import { z } from 'zod'
 import { identifier } from '../../../protocol.js'
-import type { ServerContext } from '../context.js'
+import type { TeamRoutesContext } from '../context.js'
 
 const wikiScope = (request: Request) => ({
   kind: z.enum(['projects', 'homes']).parse(request.params.scope) === 'projects' ? 'project' as const : 'home' as const,
   id: identifier.parse(request.params.id),
 })
 
-export function registerWikiAndForgeRoutes(app: Express, ctx: ServerContext): void {
+export function registerWikiAndForgeRoutes(app: Express, ctx: TeamRoutesContext): void {
   app.get('/api/merge-requests/sources', ctx.localRead((_request, signal) => ctx.teamForgeRepo.mergeRequestSources(signal)))
   app.put('/api/merge-requests/sources', ctx.localRead(async (request, signal) => {
     const sources = await ctx.teamForgeRepo.saveMergeRequestSources(request.body, signal)
@@ -35,16 +35,16 @@ export function registerWikiAndForgeRoutes(app: Express, ctx: ServerContext): vo
     return job
   }))
   app.delete('/api/external/:id', (request, response) => {
-    ctx.repositories.external.deleteExternalLink(request.params.id)
+    ctx.specGovernance.deleteExternalLink(request.params.id)
     response.json({ deleted: true })
   })
 
   app.get('/api/wiki/libraries', ctx.localRead((_request, signal) => ctx.wiki.libraries(signal)))
   app.get('/api/wiki/reader-layout', (_request, response) => {
-    response.json(ctx.repositories.preferences.getWikiReaderLayout())
+    response.json(ctx.specGovernance.getWikiReaderLayout())
   })
   app.put('/api/wiki/reader-layout', (request, response) => {
-    const { layout } = ctx.repositories.preferences.saveWikiReaderLayout(request.body)
+    const { layout } = ctx.specGovernance.saveWikiReaderLayout(request.body)
     response.json(layout)
   })
 

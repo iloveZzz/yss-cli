@@ -3,8 +3,6 @@ import { L1_DRAFT_KIND, type L1DraftRecord } from './bot-l1-draft.js'
 import { BOT_MANDATE_CYCLE_KIND, BOT_MANDATE_KIND, type StoredMandate, type StoredMandateCycle } from '../application/bot-mandate-types.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
 
-export const COGNITIVE_REVIEW_KIND = 'botCognitiveReview'
-
 export interface BaselineMetricsQuery {
   windowDays?: number | null
   projectId?: string
@@ -94,7 +92,10 @@ function withinWindow(iso: unknown, cutoffMs: number | null): boolean {
  * Zero external telemetry; strictly filters by caller's project view permissions.
  */
 export class BotBaselineMetricsService {
-  constructor(private readonly store: WorkbenchStore) {}
+  constructor(
+    private readonly store: WorkbenchStore,
+    private readonly listCognitiveReviews: () => readonly ModelRow[] = () => [],
+  ) {}
 
   snapshot(query: BaselineMetricsQuery = {}): BaselineMetricsSnapshot {
     const generatedAt = new Date().toISOString()
@@ -186,7 +187,7 @@ export class BotBaselineMetricsService {
       .filter(c => c.children.some(ch => projectAllowed(ch.projectId)))
       .filter(c => withinWindow(c.createdAt, cutoffMs))
 
-    const reviews = this.store.extensionRows(COGNITIVE_REVIEW_KIND)
+    const reviews = this.listCognitiveReviews()
       .filter(r => r && typeof r.id === 'string' && r.accessHidden !== true)
       .filter(r => projectAllowed(typeof r.projectId === 'string' ? r.projectId : null))
       .filter(r => withinWindow(r.createdAt, cutoffMs))

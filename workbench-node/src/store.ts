@@ -497,28 +497,55 @@ export class WorkbenchStore {
     this.db.prepare('INSERT INTO history (position,payload) SELECT COALESCE(MAX(position)+1,0),? FROM history').run(JSON.stringify(payload))
   }
 
+  private static readonly INDEXED_EXT_SQL: Record<'$.specId' | '$.projectId' | '$.status' | '$.requestId' | '$.bot.conversationId' | '$.deliveryId', string> = {
+    '$.specId': "SELECT id, payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.specId')=? ORDER BY id",
+    '$.projectId': "SELECT id, payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.projectId')=? ORDER BY id",
+    '$.status': "SELECT id, payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.status')=? ORDER BY id",
+    '$.requestId': "SELECT id, payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.requestId')=? ORDER BY id",
+    '$.bot.conversationId': "SELECT id, payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.bot.conversationId')=? ORDER BY id",
+    '$.deliveryId': "SELECT id, payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.deliveryId')=? ORDER BY id",
+  }
+
   extensionRows(
     kind: string,
-    property?: '$.goal.specId' | '$.specId' | '$.basis.specId' | '$.requestId' | '$.bot.conversationId' | '$.agentSelection.deliveryId' | '$.deliveryId',
+    property?: '$.goal.specId' | '$.specId' | '$.projectId' | '$.status' | '$.basis.specId' | '$.requestId' | '$.bot.conversationId' | '$.agentSelection.deliveryId' | '$.deliveryId',
     value?: string,
   ): ModelRow[] {
     if (!property) {
       return this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? ORDER BY id').all(kind).map(row => object(row.payload))
     }
-    // Use literal JSON path expressions for indexed properties so SQLite query planner utilizes Schema v5 expression indexes.
-    const indexedSql: Partial<Record<typeof property, string>> = {
-      '$.specId': "SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.specId')=? ORDER BY id",
-      '$.requestId': "SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.requestId')=? ORDER BY id",
-      '$.bot.conversationId': "SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.bot.conversationId')=? ORDER BY id",
-      '$.deliveryId': "SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.deliveryId')=? ORDER BY id",
-    }
-    const sql = indexedSql[property]
+    const sql = (WorkbenchStore.INDEXED_EXT_SQL as Record<string, string | undefined>)[property]
     if (sql) {
       return this.db.prepare(sql).all(kind, value ?? '').map(row => object(row.payload))
     }
     return this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload,?)=? ORDER BY id')
       .all(kind, property, value ?? '')
       .map(row => object(row.payload))
+  }
+
+  extensionRowsRaw(
+    kind: string,
+    property?: '$.specId' | '$.projectId' | '$.status' | '$.requestId' | '$.bot.conversationId' | '$.deliveryId',
+    value?: string,
+  ): Array<{ readonly id: string, readonly rawPayload: string }> {
+    if (!property) {
+      return (this.db.prepare('SELECT id, payload FROM workbench_records WHERE kind=? ORDER BY id').all(kind) as Array<Record<string, unknown>>)
+        .map(r => ({ id: String(r.id), rawPayload: String(r.payload ?? '') }))
+    }
+    const sql = WorkbenchStore.INDEXED_EXT_SQL[property]
+    try {
+      return (this.db.prepare(sql).all(kind, value ?? '') as Array<Record<string, unknown>>)
+        .map(r => ({ id: String(r.id), rawPayload: String(r.payload ?? '') }))
+    } catch {
+      const safeSql = sql.replace('WHERE kind=? AND ', 'WHERE kind=? AND (NOT json_valid(payload) OR (').replace(' ORDER BY id', ')) ORDER BY id')
+      return (this.db.prepare(safeSql).all(kind, value ?? '') as Array<Record<string, unknown>>)
+        .map(r => ({ id: String(r.id), rawPayload: String(r.payload ?? '') }))
+    }
+  }
+
+  extensionByIdRaw(kind: string, id: string): string | null {
+    const row = this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? AND id=?').get(kind, id) as Record<string, unknown> | undefined
+    return row ? String(row.payload ?? '') : null
   }
 
   extensionById(kind: string, id: string): ModelRow | null {
@@ -797,6 +824,7 @@ export class WorkbenchStore {
       const { record, changed } = apply()
       const nextRev = changed ? integer(this.revision() + 1) : this.revision()
       if (changed) this.db.prepare('UPDATE workbench_meta SET revision=? WHERE id=1').run(nextRev)
+      this.persistStagedOutboxInTx(nextRev)
       this.assertCurrent()
       this.db.exec('COMMIT')
       this.flushPostCommit(nextRev)

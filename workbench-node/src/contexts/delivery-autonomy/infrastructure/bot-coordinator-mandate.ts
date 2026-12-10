@@ -617,29 +617,23 @@ export class BotCoordinatorMandateService {
     return { mandate: this.get(parentId), dispatched, skipped }
   }
 
-  /** FR-01.2: Synchronize child Mandate freeze/failure back into Coordinator DAG and unlock/dispatch downstream stages. */
-  async syncFromChildMandate(mandate: StoredMandate, cycle: StoredMandateCycle | null, frozenOid?: string | null): Promise<void> {
+  async syncFromChildMandate(
+    mandate: StoredMandate,
+    cycle: StoredMandateCycle | null,
+    frozenOid?: string | null,
+    options?: { readonly dispatchDownstream?: boolean },
+  ): Promise<void> {
+    const dispatchDownstream = options?.dispatchDownstream ?? true
     for (const rec of this.list({ includeSuperseded: false })) {
       if (rec.status === 'completed' || rec.status === 'revoked') continue
-      const child = rec.children.find(c =>
-        c.activeMandateId === mandate.id || (c.deliveryId && c.deliveryId === mandate.deliveryId))
+      const child = rec.children.find(c => c.activeMandateId === mandate.id || (c.deliveryId && c.deliveryId === mandate.deliveryId))
       if (!child) continue
       const elapsed = cycle?.activeElapsedMs ?? 0
       if ((mandate.status === 'frozen' || mandate.status === 'ready_accept') && mandate.frozenId && frozenOid) {
-        this.recordChildFrozen(rec.id, {
-          projectId: child.projectId,
-          losslessTreeOid: frozenOid,
-          frozenVersionId: mandate.frozenId,
-          deliveryId: mandate.deliveryId,
-          activeDurationMs: elapsed,
-        })
-        await this.dispatchReadyChildren(rec.id).catch(() => {})
+        this.recordChildFrozen(rec.id, { projectId: child.projectId, losslessTreeOid: frozenOid, frozenVersionId: mandate.frozenId, deliveryId: mandate.deliveryId, activeDurationMs: elapsed })
+        if (dispatchDownstream) await this.dispatchReadyChildren(rec.id).catch(() => {})
       } else if (mandate.status === 'suspended' || mandate.status === 'manual_handoff' || mandate.status === 'terminated') {
-        this.recordChildFailed(rec.id, {
-          projectId: child.projectId,
-          reason: cycle?.suspendedMessage || mandate.terminatedReason || `子 Mandate 状态：${mandate.status}`,
-          activeDurationMs: elapsed,
-        })
+        this.recordChildFailed(rec.id, { projectId: child.projectId, reason: cycle?.suspendedMessage || mandate.terminatedReason || `子 Mandate 状态：${mandate.status}`, activeDurationMs: elapsed })
       }
     }
   }

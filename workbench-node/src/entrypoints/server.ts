@@ -32,6 +32,7 @@ import type { ServerContext } from '../transport/http/context.js'
 import { PrototypePreview } from '../transport/http/prototype-preview.js'
 import { registerAutonomyPhase2Routes } from '../transport/http/routes/autonomy-phase2.js'
 import { registerBotConversationalSetupRoutes } from '../transport/http/routes/bot-conversational-setup.js'
+import { registerBotDelegationRoutes } from '../transport/http/routes/bot-delegation.js'
 import { registerBotIterationRoutes } from '../transport/http/routes/bot-iteration.js'
 import { registerBotAndDeliveryRoutes } from '../transport/http/routes/bots-deliveries.js'
 import { registerBotMediaRoutes } from '../transport/http/routes/bot-media.js'
@@ -82,7 +83,7 @@ export async function startServer(
   })
   const {
     bus, unitOfWork, capabilities, health, specReads, external, runActivity, views,
-    botsAdmin, engineering, botRounds, delivery, queue, mandates, triage, watchers,
+    botsAdmin, engineering, botRounds, botDelegation, delivery, queue, mandates, triage, watchers,
     cognitiveReviews, handoff, memoryEvolution, structuredInputs, setupGuide, coordinatorMandates,
     piManager,
   } = services
@@ -235,6 +236,7 @@ export async function startServer(
   registerTeamRoutes(app, ctx)
   registerWikiAndForgeRoutes(app, ctx)
   registerBotAndDeliveryRoutes(app, ctx)
+  registerBotDelegationRoutes(app, ctx)
   registerBotMediaRoutes(app, ctx)
   registerMandateAndQueueRoutes(app, ctx)
   registerAutonomyPhase2Routes(app, ctx)
@@ -270,6 +272,7 @@ export async function startServer(
     botsAdmin.initializeAvatars()
     engineering.startupReconcile()
     botRounds.startupReconcile()
+    botDelegation.startupReconcile()
     await delivery.startupReconcile()
     queue.startupReconcile()
     mandates.startupReconcile()
@@ -281,7 +284,7 @@ export async function startServer(
     structuredInputs.startupReconcile()
     setupGuide.startupReconcile()
     piManager.startupReconcile()
-    unitOfWork.replayPendingOutbox()
+    await unitOfWork.replayPendingOutbox()
 
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject)
@@ -337,6 +340,15 @@ export async function startServer(
       }
     })
 
+    // Register realtime/bus teardown BEFORE writers/queue so LIFO shutdown drains writers & async outbox
+    // while domain subscribers are still active, then tears down bus listeners before store.close().
+    lifetime.add('realtime', async () => {
+      await unitOfWork.drainPendingSettlements()
+      realtime.close()
+      bus.removeAllListeners()
+      unitOfWork.close()
+    })
+
     const accountUnclosedWriters = () => {
       queue.startupReconcile()
       mandates.startupReconcile()
@@ -345,6 +357,7 @@ export async function startServer(
       await Promise.all([delivery.close(), botRounds.close(), mandates.close(), engineering.close(), setupGuide.close()])
     }, { onTimeout: accountUnclosedWriters })
     lifetime.add('queue', () => { queue.close() })
+    lifetime.add('bot-delegation', () => { botDelegation.close() })
     lifetime.add('triage', () => { triage.close() })
     lifetime.add('watchers', () => { watchers.close() })
     lifetime.add('cognitive-reviews', () => { cognitiveReviews.close() })
@@ -355,10 +368,6 @@ export async function startServer(
     lifetime.add('portfolio-analysis', () => ctx.portfolioAnalysis.close())
     lifetime.add('trace-diagnosis', () => ctx.traceDiagnosis.close())
     lifetime.add('pi-manager', () => { piManager.close() })
-    lifetime.add('realtime', () => {
-      realtime.close()
-      bus.removeAllListeners()
-    })
 
     triage.startPolling(true)
     health.start()

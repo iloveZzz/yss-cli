@@ -1,0 +1,674 @@
+import {
+  getDefaultAgentRuntimeRegistry,
+  normalizeActiveAgentHost,
+  type AgentExtensionPolicy,
+  type AgentSandboxMode,
+} from '../../../agent-runtime/index.js'
+import { getRoot } from '../../../spec-governance/index.js'
+import { encodeDshRecord, recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
+import { opaqueId, WorkbenchError } from '../../../../protocol.js'
+import { limitBotPermission } from '../../../../protocol/contracts/bot-access.js'
+import { composerReferences } from '../../../../protocol/contracts/bot-composer.js'
+import {
+  userImageAttachmentsSchema,
+  type UserImageAttachmentDto,
+} from '../../../../protocol/contracts/bot-media.js'
+import { newId, type ModelRow } from '../../../../store.js'
+import { BOT_HOME_SELECTION_KIND } from '../../infrastructure/home-workspace-repository.js'
+import {
+  computeBotFolderScope,
+  parseBotAssistantOptions,
+  type BotFolderScope,
+  type LocalBotsAdmin,
+} from '../admin/local-bots-admin.js'
+import {
+  asArray,
+  asObject,
+  sendSchema,
+  type FileDiffRecord,
+} from '../local-bot-prompt.js'
+import { getFirstRunShapingState } from './round-job-coordinator.js'
+import { executeRound } from './round-runner.js'
+import {
+  BOT_CATALOG_KIND,
+  BOT_CONVERSATION_KIND,
+  BOT_OPTIONS_KIND,
+  inferModelSupportsVision,
+  resolveSelectedSkill,
+  selectionKey,
+  type RoundInternalOptions,
+  type RoundRuntimeContext,
+  type RoundWaiter,
+} from './round-types.js'
+import { resolveTurnContext } from './turn-context-assembler.js'
+import { assembleTurnPromptAndSession } from './turn-prompt-builder.js'
+
+/** Accept and dispatch a normal Bot conversation turn (`POST /api/bots/:id/rounds`). */
+export async function startRound(
+  ctx: RoundRuntimeContext,
+  conversationId: string,
+  body: unknown,
+  internal?: RoundInternalOptions,
+): Promise<ModelRow> {
+  if (ctx.isClosing()) {
+    throw new WorkbenchError('CONFLICT', '工作台正在关闭，暂不受理新任务。', 409)
+  }
+  const convId = opaqueId.parse(conversationId)
+  const parsed = sendSchema.parse(body)
+  const fromQueuedNote = internal?.fromQueuedNote === true
+  const externalRequest = internal?.externalRequest === true
+  const isDelegationRun = Boolean(internal?.delegation)
+  const isDelegationWakeup = Boolean(internal?.delegationWakeup)
+  const usesDesktopDraft = !externalRequest && !fromQueuedNote && !isDelegationRun && !isDelegationWakeup
+  if (!externalRequest && ctx.directoryRepo.has('botExternalRequest', parsed.requestId)) {
+    throw new WorkbenchError('CONFLICT', '请求标识已用于外部 Bot 交办。', 409, { reason: 'requestMismatch' })
+  }
+  if (fromQueuedNote && parsed.grantId !== null) {
+    throw new WorkbenchError('FORBIDDEN', '队列补充轮次必须严格只读，严禁继承或携带编辑授权。', 403)
+  }
+  const trimmedPrompt = parsed.prompt.trim()
+  const requestedReferences = parsed.composerReferences ?? []
+  const requestedSelection = selectionKey(requestedReferences)
+  const requestedImages = usesDesktopDraft ? (parsed.images ?? []) : []
+  const requestedImageKey = requestedImages.map(i => i.mediaId).join(',')
+  const replay = (stored: ModelRow) => {
+    const rec = recordedJob(stored)
+    const bot = asObject(rec.bot)
+    const storedImgKey = Array.isArray(bot.images)
+      ? bot.images.map(i => (i && typeof i === 'object' ? String((i as Record<string, unknown>).mediaId ?? '') : '')).filter(Boolean).join(',')
+      : ''
+    if (
+      rec.kind === 'botRound'
+      && (bot.submissionSource === 'cli') === externalRequest
+      && bot.conversationId === convId
+      && bot.assistantId === parsed.assistantId
+      && bot.prompt === trimmedPrompt
+      && storedImgKey === requestedImageKey
+      && (bot.grantId ?? null) === parsed.grantId
+      && bot.preferredHomeId === parsed.homeId
+      && selectionKey(asArray(bot.composerReferences)) === requestedSelection
+      && ((!requestedReferences.length && !requestedImages.length) || bot.draftVersion === parsed.draftVersion)
+    ) {
+      return rec
+    }
+    throw new WorkbenchError('CONFLICT', '请求标识已用于不同的 Bot 任务。', 409)
+  }
+  const existing = ctx.store.jobByRequest(parsed.requestId)
+  if (existing) return replay(existing)
+  const pendingConversation = ctx.pendingAccepts.get(parsed.requestId)
+  if (pendingConversation === convId) {
+    throw new WorkbenchError('CONFLICT', '原请求仍在核对受理结果。', 409, { botRequestPending: 'true' })
+  }
+  if (pendingConversation) {
+    throw new WorkbenchError('CONFLICT', '请求标识已用于其他 Bot 会话。', 409)
+  }
+
+  ctx.pendingAccepts.set(parsed.requestId, convId)
+  try {
+    return await ctx.admin.runWithConversationLock(convId, parsed.assistantId, async () => {
+      const raced = ctx.store.jobByRequest(parsed.requestId)
+      if (raced) {
+        return replay(raced)
+      }
+
+      const conv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
+      if (!conv) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
+      const catalogRaw = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
+      const assistants = asArray(catalogRaw?.assistants)
+      const channels = asArray(catalogRaw?.channels)
+      const owner = [...assistants, ...channels].find(row => row.id === conv.ownerId)
+      if (owner?.archived === true) {
+        throw new WorkbenchError('CONFLICT', '对象已归档，只能回看历史。', 409)
+      }
+      if (conv.archived === true) {
+        throw new WorkbenchError('CONFLICT', '历史对话只读。', 409)
+      }
+      if (ctx.contextSync?.isConversationInvalidated(convId)) {
+        throw new WorkbenchError('FORBIDDEN', '原会话因安全撤回或敏感配置变更已失效，请新建干净会话继续。', 403)
+      }
+      if (ctx.handoff?.isDraftingForConversation(convId)) {
+        throw new WorkbenchError('CONFLICT', '当前正在生成结构化交接摘要，请等待完成或停止后再继续。', 409)
+      }
+
+      const convVersion = typeof conv.version === 'number' ? conv.version : 0
+      if (convVersion !== parsed.version) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '会话已变化，请刷新后重试。', 409)
+      }
+
+      const view = ctx.bots.conversation(convId)
+      const rounds = view.rounds
+      if (rounds.some(r => !terminalJobStatus(String(r.status ?? '')))) {
+        throw new WorkbenchError('CONFLICT', '当前仍有未结束的执行轮次。', 409, { reason: 'conversationBusy' })
+      }
+
+      const rawDraft = usesDesktopDraft ? asObject(conv.draft) : {}
+      const pickedReferences = fromQueuedNote ? [] : composerReferences.parse(rawDraft.composerReferences ?? [])
+      const draftImagesParsed = usesDesktopDraft
+        ? userImageAttachmentsSchema.safeParse(rawDraft.images ?? [])
+        : { success: true as const, data: [] as UserImageAttachmentDto[] }
+      const pickedImages: UserImageAttachmentDto[] = draftImagesParsed.success ? draftImagesParsed.data : []
+      if (!trimmedPrompt && !pickedReferences.some(item => item.kind === 'skill') && pickedImages.length === 0) {
+        throw new WorkbenchError('INVALID_INPUT', '请输入任务描述、附带图片或选择本轮技能。')
+      }
+      if (usesDesktopDraft) {
+        if (Number(rawDraft.version ?? 0) !== parsed.draftVersion) {
+          throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿已变化，请重新保存草稿。', 409)
+        }
+        if (rounds.some(round => asObject(round.bot).draftVersion === parsed.draftVersion)) {
+          throw new WorkbenchError('CONFLICT', '这份草稿已发送，请查看原轮或保存新草稿。', 409)
+        }
+        if (String(rawDraft.text ?? '').trim() !== trimmedPrompt) {
+          throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿已变化，请重新保存草稿。', 409)
+        }
+        if (selectionKey(pickedReferences) !== requestedSelection) {
+          throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿中的技能或助手引用已变化，请重新核对后发送。', 409)
+        }
+        if (pickedImages.map(i => i.mediaId).join(',') !== requestedImageKey) {
+          throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿中的图片附件已变化，请重新核对后发送。', 409)
+        }
+        if (rawDraft.needsRecipient === true) {
+          throw new WorkbenchError('CONFLICT', '点名助手已移出过，请重新选择接手助手。', 409)
+        }
+      }
+
+      const channel = channels.find(c => c.id === conv.ownerId)
+      if (channel && pickedReferences.some(item => item.kind === 'assistant')) {
+        throw new WorkbenchError('CONFLICT', '频道请通过成员选择器指定接手助手。', 409)
+      }
+      let assistant: ModelRow | undefined
+      if (channel) {
+        const chSettings = asObject(channel.settings)
+        const members = Array.isArray(chSettings.memberIds) ? chSettings.memberIds.map(String) : []
+        if (!members.includes(parsed.assistantId)) {
+          throw new WorkbenchError('CONFLICT', '所选助手不在当前频道成员中。', 409)
+        }
+        assistant = assistants.find(a => a.id === parsed.assistantId && a.archived !== true)
+      } else {
+        if (parsed.assistantId !== conv.ownerId) {
+          throw new WorkbenchError('INVALID_INPUT', '助手与当前会话所属对象不一致。')
+        }
+        assistant = assistants.find(a => a.id === conv.ownerId && a.archived !== true)
+      }
+      if (!assistant) {
+        throw new WorkbenchError('CONFLICT', '接手助手不存在或已归档。', 409)
+      }
+
+      const assistantSettings = asObject(assistant.settings)
+      const runtime = asObject(conv.runtime ?? assistantSettings.runtime)
+      const host = normalizeActiveAgentHost(runtime.host)
+      if (!host) {
+        throw new WorkbenchError('NOT_IMPLEMENTED', `暂不支持宿主：${String(runtime.host ?? 'unknown')}`, 501)
+      }
+      const rawModel = runtime.model && typeof runtime.model === 'object' && !Array.isArray(runtime.model)
+        ? (runtime.model as { provider?: unknown, id?: unknown })
+        : null
+      const requestedModel = rawModel && typeof rawModel.provider === 'string' && typeof rawModel.id === 'string'
+        ? { provider: rawModel.provider, id: rawModel.id }
+        : null
+      const runtimeRegistry = getDefaultAgentRuntimeRegistry()
+      if (runtimeRegistry.requiresExplicitModel(host) && !requestedModel) {
+        const hostName = runtimeRegistry.get(host)?.displayName ?? host
+        throw new WorkbenchError('INVALID_INPUT', `请先为 ${hostName} 助手手动选择模型后再发送。`, 400)
+      }
+      const thinkingLevel = typeof runtime.thinkingLevel === 'string' ? runtime.thinkingLevel : null
+
+      const options = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, parsed.assistantId))
+
+      if (parsed.grantId) {
+        throw new WorkbenchError('CONFLICT', '旧编辑授权已失效。请重新核对运行设置后发送。', 409)
+      }
+      let checkoutSnapshot: Awaited<ReturnType<LocalBotsAdmin['checkout']>> | null = null
+      let folderScope: BotFolderScope | null = null
+      const storedCheckout = asObject(conv.checkout)
+      const homeMaps = !channel && !fromQueuedNote && runtimeRegistry.get(host)?.supportsHomeWorkspace && internal?.homeOwner && ctx.home
+        ? await ctx.home.discover(conv, parsed.homeId) : []
+      const useHome = homeMaps.length > 0
+      if (conv.unavailableProject && !useHome) {
+        throw new WorkbenchError('CONFLICT', '默认绑定项目已失效，请在运行设置中重新选择项目。', 409)
+      }
+
+      if (channel && typeof storedCheckout.projectId !== 'string') {
+        throw new WorkbenchError(
+          'CONFLICT',
+          rounds.length
+            ? '本会话没有绑定项目。请新建会话并绑定项目后发送，原历史和草稿已保留。'
+            : '请在运行设置绑定项目后发送，原草稿已保留。',
+          409,
+        )
+      }
+      if (typeof storedCheckout.projectId === 'string') {
+        try {
+          checkoutSnapshot = await ctx.admin.checkout(storedCheckout.projectId)
+          folderScope = computeBotFolderScope(options, checkoutSnapshot.projectId, checkoutSnapshot.path)
+        } catch (error) {
+          if (!useHome) throw error
+        }
+      }
+
+      const accessMode = useHome || (!fromQueuedNote && checkoutSnapshot && !folderScope?.reason)
+        ? limitBotPermission(conv.permission, options.permission) : 'readOnly'
+      const edit = accessMode === 'fullAccess'
+      const needsUpfrontWriteClaim = !useHome && edit && !isDelegationRun
+      const checkoutRoot = checkoutSnapshot?.path ?? null
+      if (!useHome && accessMode !== 'readOnly' && checkoutSnapshot && !(
+        storedCheckout.identity
+          ? storedCheckout.identity === checkoutSnapshot.identity
+          : storedCheckout.path === checkoutSnapshot.path && storedCheckout.branch === checkoutSnapshot.branch &&
+            storedCheckout.head === checkoutSnapshot.head && storedCheckout.digest === checkoutSnapshot.digest
+      )) {
+        throw new WorkbenchError('CONFLICT', '项目检出已变化，请在运行设置中核对并采用当前检出。', 409)
+      }
+
+      // FR-01.2 & Q10: Solo inherits conversation sandboxMode; Channel takes stricter of channel vs taking-over assistant.
+      // Never force OS sandbox unless explicitly designated by user/assistant (including Home workspaces).
+      const convSandboxMode: AgentSandboxMode = conv.sandboxMode === 'required' ? 'required' : 'off'
+      const sandboxMode: AgentSandboxMode = convSandboxMode === 'required' || (channel && options.defaultSandbox)
+        ? 'required' : 'off'
+      const sandboxTriggerSource: 'none' | 'session' | 'channel' | 'assistant' = sandboxMode === 'off'
+        ? 'none'
+        : channel
+          ? (convSandboxMode === 'required' ? 'channel' : 'assistant')
+          : 'session'
+
+      // FR-01.3, FR-02, Q6 & Q9: Compute extension policy & workingDir from final dynamically resolved effective permission.
+      const homeRoot = useHome ? (homeMaps[0]?.root ?? null) : null
+      const effectiveRoot = checkoutRoot ?? homeRoot
+      const hasValidCheckout = Boolean((checkoutSnapshot && checkoutRoot && !folderScope?.reason && folderScope?.mode !== 'blocked') || homeRoot)
+      let extensionPolicy: AgentExtensionPolicy = 'readonly_only'
+      let extensionSkipReason: string | null = null
+      let workingDir: string | null = null
+      if (sandboxMode === 'required') {
+        extensionPolicy = 'none'
+        extensionSkipReason = 'sandbox_mode'
+        workingDir = null
+      } else if (!checkoutSnapshot && !useHome) {
+        extensionPolicy = 'readonly_only'
+        extensionSkipReason = 'standalone'
+        workingDir = null
+      } else if (!useHome && (folderScope?.mode === 'blocked' || folderScope?.reason)) {
+        extensionPolicy = 'readonly_only'
+        extensionSkipReason = 'folder_blocked'
+        workingDir = null
+      } else if (fromQueuedNote) {
+        extensionPolicy = 'readonly_only'
+        extensionSkipReason = 'queued_note_readonly'
+        workingDir = effectiveRoot
+      } else if (accessMode === 'readOnly') {
+        extensionPolicy = 'readonly_only'
+        extensionSkipReason = conv.permission === 'fullAccess' && options.permission !== 'fullAccess'
+          ? 'assistant_ceiling'
+          : 'read_only'
+        workingDir = effectiveRoot
+      } else if (accessMode === 'requestEdit') {
+        extensionPolicy = 'readonly_only'
+        extensionSkipReason = conv.permission === 'fullAccess' && options.permission !== 'fullAccess'
+          ? 'assistant_ceiling'
+          : 'request_edit'
+        workingDir = effectiveRoot
+      } else if (folderScope?.mode === 'selected') {
+        // Q9: Explicit restricted directory rules skip potential write extensions even under fullAccess.
+        extensionPolicy = 'readonly_only'
+        extensionSkipReason = 'restricted_directory'
+        workingDir = effectiveRoot
+      } else {
+        extensionPolicy = 'full'
+        extensionSkipReason = null
+        workingDir = effectiveRoot
+      }
+
+      const probe = await runtimeRegistry.probe(host, {
+        dataDir: ctx.store.directory,
+        selectedModel: requestedModel,
+      })
+      if (!probe.status.available) {
+        throw new WorkbenchError('NOT_READY', probe.status.message || `${runtimeRegistry.displayName(host)} 宿主当前不可用。`, 503)
+      }
+      if (sandboxMode === 'required' && !runtimeRegistry.isIsolatedReady(host, probe, { sandboxMode: 'required' })) {
+        throw new WorkbenchError(
+          'NOT_READY',
+          probe.status.sandboxMessage || '当前宿主平台不支持特别指定的 OS 安全沙箱隔离。',
+          503,
+        )
+      }
+      const actualModel = probe.status.model
+      const matchedModelSpec = actualModel
+        ? probe.models.find(m => m.provider === actualModel.provider && m.id === actualModel.id) ?? null
+        : null
+      const resolvedModelVision: 'supported' | 'text_only' | 'unknown' =
+        matchedModelSpec?.vision
+        ?? (actualModel && !inferModelSupportsVision(actualModel) ? 'text_only' : 'unknown')
+
+      // FR-01.2: Pre-dispatch hard block when user actively attaches images on unsupported host or non-vision model (preserves draft & images!).
+      if (pickedImages.length > 0) {
+        const hostAdapter = runtimeRegistry.get(host)
+        if (!hostAdapter?.supportsUserImages || probe.status.supportsUserImages === false) {
+          const hostLabel = hostAdapter?.displayName ?? host
+          throw new WorkbenchError(
+            'MULTIMODAL_HOST_UNSUPPORTED',
+            probe.status.userImagesBlockedReason
+              || `当前运行宿主（${hostLabel}）暂不支持用户图片输入，已保留草稿与图片。请切换至支持视觉的 Pi 助手或移除图片后发送。`,
+            400,
+          )
+        }
+        if (resolvedModelVision !== 'supported') {
+          const modelLabel = matchedModelSpec?.displayName || (actualModel ? `${actualModel.provider}/${actualModel.id}` : '当前模型')
+          const guidance = channel
+            ? '请改 @ 具备视觉能力的频道成员、核对成员模型配置或移除全部图片后重发。'
+            : rounds.length > 0
+              ? '本单聊首轮后已锁定模型，请移除全部图片继续本会话，或新建/交接至视觉模型会话。'
+              : '请先切换至支持视觉输入的模型，或移除全部图片后重发。'
+          throw new WorkbenchError(
+            'MULTIMODAL_MODEL_UNSUPPORTED',
+            `当前模型（${modelLabel}）不支持图片输入，已保留草稿与图片。${guidance}`,
+            400,
+          )
+        }
+        const modelMaxImages = matchedModelSpec?.inputLimits?.images?.maxPerMessage
+        if (typeof modelMaxImages === 'number' && modelMaxImages > 0 && pickedImages.length > modelMaxImages) {
+          throw new WorkbenchError(
+            'INVALID_INPUT',
+            `当前模型单条消息最多支持 ${modelMaxImages} 张图片，请移除多余图片后再发送。`,
+            400,
+          )
+        }
+        if (ctx.chatMedia) {
+          ctx.chatMedia.validateDraftAttachments(convId, pickedImages.map(i => i.mediaId))
+        }
+      }
+
+      const turnContext = await resolveTurnContext(ctx, {
+        convId,
+        conv,
+        channel,
+        assistantId: parsed.assistantId,
+        assistantSettings,
+        options,
+        trimmedPrompt,
+        pickedReferences,
+        checkoutSnapshot,
+        checkoutRoot,
+        folderScope,
+        accessMode,
+        useHome,
+        fromQueuedNote,
+        resolvedModelVision,
+        actualModel,
+      })
+
+      const expectedDelivery = !fromQueuedNote && Array.isArray(rawDraft.expectedDelivery)
+        ? rawDraft.expectedDelivery.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+        : []
+      const referenceObj = !fromQueuedNote && rawDraft.reference && typeof rawDraft.reference === 'object' && !Array.isArray(rawDraft.reference)
+        ? (rawDraft.reference as ModelRow)
+        : null
+
+      const now = new Date().toISOString()
+      const jobId = newId()
+      const assistantName = String(assistantSettings.name ?? parsed.assistantId)
+      const effectiveSettings: ModelRow = {
+        profileInstruction: turnContext.profileInstruction,
+        assistantInstruction: turnContext.assistantInstruction,
+        channelInstruction: turnContext.channelInstruction,
+        memoryCount: turnContext.residentMemories.length + turnContext.dynamicMemories.length,
+        projectFactCount: turnContext.residentProjectFacts.length + turnContext.dynamicProjectFacts.length,
+        repoFactFiles: turnContext.repoFactsBundle?.files.filter(f => f.status === 'loaded' || f.status === 'truncated_budget').map(f => f.path) ?? [],
+        skills: [...new Set([...turnContext.enabledSkills, ...turnContext.selectedSkills].map(s => s.name))],
+        guiControl: {
+          level: turnContext.effectiveGuiPolicy.level,
+          effectiveVisionMode: turnContext.effectiveGuiPolicy.effectiveVisionMode,
+          recordTrace: turnContext.effectiveGuiPolicy.recordTrace,
+          recordVideo: turnContext.effectiveGuiPolicy.recordVideo,
+        },
+        ...(folderScope ? { scope: folderScope } : {}),
+        ...(turnContext.channelPurpose ? { channelPurpose: turnContext.channelPurpose } : {}),
+        ...(turnContext.memberDuty ? { memberDuty: turnContext.memberDuty } : {}),
+      }
+
+      const jobRecord: ModelRow = {
+        id: jobId,
+        kind: 'botRound',
+        title: `Bot · ${assistantName}`,
+        status: 'running',
+        roots: checkoutSnapshot && folderScope?.mode !== 'blocked' ? [String(checkoutSnapshot.path)] : [],
+        createdAt: now,
+        updatedAt: now,
+        requestId: parsed.requestId,
+        agentHost: host,
+        projectId: checkoutSnapshot?.projectId ?? null,
+        bot: {
+          conversationId: convId,
+          assistantId: parsed.assistantId,
+          assistantName,
+          assistantProfile: turnContext.profile,
+          prompt: trimmedPrompt,
+          // Only a desktop submission consumes its matching draft revision.
+          draftVersion: usesDesktopDraft ? parsed.draftVersion : -1,
+          ...(externalRequest ? { submissionSource: 'cli' } : {}),
+          fromQueuedNote,
+          grantId: null,
+          accessMode,
+          runtime: {
+            host,
+            model: actualModel,
+            ...(thinkingLevel ? { thinkingLevel } : {}),
+          },
+          checkout: checkoutSnapshot,
+          ...(useHome ? { homeWorkspace: true } : {}),
+          ...(parsed.homeId ? { preferredHomeId: parsed.homeId } : {}),
+          edit,
+          effectiveSettings,
+          ...(referenceObj ? { reference: referenceObj } : {}),
+          ...(expectedDelivery.length ? { expectedDelivery } : {}),
+          ...(internal?.delegation ? { delegation: internal.delegation } : {}),
+          ...(internal?.delegationWakeup ? { delegationWakeup: internal.delegationWakeup } : {}),
+        },
+        error: null,
+      }
+
+      if (needsUpfrontWriteClaim && !ctx.projectWriteClaimAcquirer) {
+        throw new WorkbenchError('NOT_READY', '工程写入占用服务不可用。', 503)
+      }
+      const writeClaim =
+        needsUpfrontWriteClaim && checkoutRoot && ctx.projectWriteClaimAcquirer
+          ? await ctx.projectWriteClaimAcquirer(checkoutRoot, `Bot 对话授权编辑 · ${assistantName}`)
+          : null
+
+      try {
+        const latestConv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
+        if (!latestConv || Number(latestConv.version ?? 0) !== convVersion) {
+          throw new WorkbenchError('CONCURRENT_CHANGE', '会话已变化，请刷新后重试。', 409)
+        }
+        if (checkoutSnapshot && !useHome) {
+          const project = ctx.workbench.project(checkoutSnapshot.projectId)
+          if (project.active !== true || getRoot(project) !== checkoutSnapshot.path) {
+            throw new WorkbenchError('CONCURRENT_CHANGE', '所绑定项目已停用或目录已变化，请重新核对后发送。', 409)
+          }
+        }
+        if (pickedReferences.length && ctx.contextSync?.isConversationInvalidated(convId)) {
+          throw new WorkbenchError('FORBIDDEN', '原会话因范围或敏感配置变更已失效，请新建干净会话继续。', 403)
+        }
+        if (turnContext.selectedSkills.length || accessMode !== 'readOnly') {
+          const latestOptions = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, parsed.assistantId))
+          if (latestOptions.revision !== options.revision) {
+            throw new WorkbenchError('CONCURRENT_CHANGE', '助手设置已变化，请重新核对权限和技能后发送。', 409)
+          }
+          if (writeClaim) {
+            const liveSkills = turnContext.loadRoundSkills()
+            for (const ref of turnContext.skillReferences) resolveSelectedSkill(ref, liveSkills)
+          }
+        }
+        const liveAssistants = pickedReferences.some(ref => ref.kind === 'assistant')
+          ? asArray(ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')?.assistants)
+          : []
+        const recordedReferences = pickedReferences.map(ref => {
+          if (ref.kind === 'skill') {
+            const skill = turnContext.recordedSkills.get(ref.id)!
+            return { ...ref, name: skill.name, source: skill.source, manualOnly: skill.manualOnly }
+          }
+          const linked = liveAssistants.find(row => row.id === ref.id && row.archived !== true)
+          if (!linked) {
+            throw new WorkbenchError('CONFLICT', `关联助手「${ref.name}」已失效，请从草稿移除后重试。`, 409)
+          }
+          return { ...ref, name: String(asObject(linked.settings).name ?? ref.name) }
+        })
+        if (recordedReferences.length) asObject(jobRecord.bot).composerReferences = recordedReferences
+
+        const recordsToSave: Array<{ kind: string, id: string, payload: ModelRow }> = [
+          { kind: 'job', id: jobId, payload: encodeDshRecord('job', jobRecord) },
+        ]
+        if (homeMaps.length === 1 && !ctx.directoryRepo.has(BOT_HOME_SELECTION_KIND, convId)) {
+          const map = homeMaps[0]!
+          recordsToSave.push({ kind: BOT_HOME_SELECTION_KIND, id: convId, payload: { homeId: map.id, root: map.root } })
+        }
+        if (latestConv.grant && !externalRequest) {
+          recordsToSave.push({
+            kind: BOT_CONVERSATION_KIND,
+            id: convId,
+            payload: { ...latestConv, grant: null, version: convVersion + 1 },
+          })
+        }
+
+        const boundImages: UserImageAttachmentDto[] = pickedImages.length > 0 && ctx.chatMedia
+          ? ctx.chatMedia.bindDraftImagesToRound(convId, jobId, pickedImages.map(i => i.mediaId))
+          : pickedImages
+        if (boundImages.length > 0) {
+          asObject(jobRecord.bot).images = boundImages
+        }
+        const promptReadableSummary = trimmedPrompt
+          || (boundImages.length === 1 ? '[图片]' : boundImages.length > 1 ? `[${boundImages.length} 张图片]` : '')
+
+        ctx.store.commitEffects({
+          records: recordsToSave,
+          events: [
+            { jobId, kind: 'run', payload: { prompt: promptReadableSummary }, createdAt: now },
+            {
+              jobId,
+              kind: 'userMessage',
+              payload: {
+                text: trimmedPrompt,
+                ...(boundImages.length > 0 ? { images: boundImages } : {}),
+              },
+              createdAt: now,
+            },
+            { jobId, kind: 'agentDispatching', payload: { host }, createdAt: now },
+          ],
+        })
+        ctx.onChanged?.()
+        if (!fromQueuedNote && !isDelegationRun && !isDelegationWakeup) {
+          ctx.autoTitle.schedule({
+            conversationId: convId,
+            host,
+            model: actualModel,
+            prompt: promptReadableSummary,
+            selectedSkillNames: turnContext.selectedSkills.map(skill => skill.name),
+            isChannel: Boolean(channel),
+          })
+        }
+
+        const assembled = assembleTurnPromptAndSession(ctx, {
+          convId,
+          conv,
+          channel,
+          assistantId: parsed.assistantId,
+          assistantName,
+          jobId,
+          now,
+          host,
+          roundsCount: rounds.length,
+          trimmedPrompt,
+          rawDraft,
+          recordedReferences,
+          expectedDelivery,
+          checkoutSnapshot,
+          folderScope,
+          accessMode,
+          edit,
+          useHome,
+          homeMaps,
+          options,
+          fromQueuedNote,
+          isDelegationRun,
+          isDelegationWakeup,
+          turnContext,
+          getFirstRunShapingState: id => getFirstRunShapingState(ctx, id),
+        })
+
+        const controller = new AbortController()
+        const diffs = new Map<string, FileDiffRecord>()
+        const waiters = new Map<string, RoundWaiter>()
+        const nextRoundCount = rounds.length + 1
+        const runPromise = executeRound(ctx, {
+          jobId,
+          convId,
+          assistantId: parsed.assistantId,
+          channelId: channel ? String(channel.id) : null,
+          convTitle: String(conv.title ?? assistantName),
+          boundProjectId: turnContext.boundProjectId,
+          isChannel: Boolean(channel),
+          isFirstRunShaping: assembled.isFirstRunShaping,
+          rawPrompt: trimmedPrompt,
+          staticBaselineDigest: turnContext.staticBaselineDigest,
+          seenMemories: turnContext.currentSeenMemories,
+          seenProjectFacts: turnContext.currentSeenProjectFacts,
+          seenSkills: turnContext.currentSeenSkills,
+          seenRepoFactsDigest: turnContext.repoFactsBundle?.digest ?? null,
+          seenRepoFactsSecurityState: turnContext.repoFactsBundle?.securityState ?? 'clean',
+          priorReadSkillIds: assembled.sessionResumed && Array.isArray(assembled.sessionRec?.readSkillIds)
+            ? assembled.sessionRec.readSkillIds.filter((s): s is string => typeof s === 'string')
+            : [],
+          enabledSkills: turnContext.enabledSkills,
+          selectedSkills: turnContext.selectedSkills,
+          usedManualSkill: turnContext.usedManualSkill,
+          nextRoundCount,
+          host,
+          prompt: assembled.fullPrompt || (boundImages.length > 0 ? '请结合附带的图片回答。' : ''),
+          userImages: boundImages,
+          modelImageResize: matchedModelSpec?.inputLimits?.images?.resize,
+          checkoutSnapshot,
+          checkoutRoot,
+          ...(useHome ? { home: { conversation: conv, maps: homeMaps } } : {}),
+          folderScope,
+          accessMode,
+          sandboxMode,
+          sandboxTriggerSource,
+          extensionPolicy,
+          extensionSkipReason,
+          workingDir,
+          hasValidCheckout,
+          model: actualModel,
+          thinkingLevel,
+          dshSessionsDir: assembled.dshSessionsDir,
+          piSessionsDir: assembled.piSessionsDir,
+          priorDshSessionId: assembled.priorDshSessionId,
+          priorPiSessionFile: assembled.priorPiSessionFile,
+          controller,
+          diffs,
+          waiters,
+          writeClaim,
+          guiPolicy: turnContext.effectiveGuiPolicy,
+          assistantName,
+          fromQueuedNote,
+          fromExternalRequest: externalRequest,
+          delegation: internal?.delegation,
+        }).catch(() => {
+          // executeRound handles error settlement internally; defensive catch prevents unhandled rejection.
+        })
+        ctx.activeJobs.set(jobId, {
+          jobId,
+          conversationId: convId,
+          controller,
+          promise: runPromise,
+          diffs,
+          waiters,
+        })
+
+        return recordedJob(jobRecord)
+      } catch (error) {
+        writeClaim?.release()
+        throw error
+      }
+    })
+  } finally {
+    ctx.pendingAccepts.delete(parsed.requestId)
+  }
+}

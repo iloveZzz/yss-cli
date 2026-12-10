@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { COGNITIVE_REVIEW_KIND } from '../../delivery-autonomy/index.js'
+const COGNITIVE_REVIEW_KIND = 'botCognitiveReview'
 import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
 import { assertCognitiveReviewTransition } from '../domain/cognitive-review-state-machine.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'

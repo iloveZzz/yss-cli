@@ -2,7 +2,7 @@ import type { Express, Request } from 'express'
 import { loadRepoProjectFacts } from '../../../contexts/bot-cognition/index.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 import { getRoot } from '../../../contexts/spec-governance/index.js'
-import type { ServerContext } from '../context.js'
+import type { BotsRoutesContext } from '../context.js'
 
 function extractActor(request: Request) {
   const delegatedBy = typeof request.get('x-yss-delegated-by') === 'string' && request.get('x-yss-delegated-by')!.trim()
@@ -20,7 +20,7 @@ function extractActor(request: Request) {
   }
 }
 
-export function registerBotIterationRoutes(app: Express, ctx: ServerContext): void {
+export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext): void {
   // === FR-01.5: Local Baseline Metrics (Zero Telemetry) ===
   app.get('/api/bots/baseline-metrics', (request, response) => {
     const actor = extractActor(request)

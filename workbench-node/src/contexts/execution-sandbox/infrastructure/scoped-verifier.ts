@@ -1299,9 +1299,9 @@ export class ScopedVerifierService {
   }
 
   /** Probe current host Scoped Verifier isolation capability (Fail-Closed). */
-  capability(force = false): Promise<VerifierCapabilityResult> {
-    return probeScopedVerifierCapability({ force })
-  }
+  capability(force = false): Promise<VerifierCapabilityResult> { return probeScopedVerifierCapability({ force }) }
+  runVerifier(options: RunVerifierOptions): Promise<StoredVerifierCredential> { return runScopedVerifier(options) }
+  validateFilterTarget(v: StoredVerifierSpec, dir: string, target?: string | null): string[] { return validateVerifierFilterTarget(v, dir, target) }
 
   /** List pre-registered verifiers for a registered project. */
   listProjectVerifiers(projectId: string): StoredProjectVerifiers {

@@ -1,9 +1,8 @@
 import { z } from 'zod'
-import { archiveProjectVisible, archiveReportProjects, readArchiveRecords } from '../../contexts/spec-governance/index.js'
+import { archiveReportProjects, type SpecGovernanceRepository, type Workbench } from '../../contexts/spec-governance/index.js'
 import { identifier } from '../../protocol.js'
 import { lifecycleStages, workStatuses } from '../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../store.js'
-import type { Workbench } from '../../contexts/spec-governance/index.js'
 
 const limit = z.string().regex(/^\d{1,9}$/).transform(Number)
 const historyRequest = z.object({
@@ -30,14 +29,14 @@ export function recordedDeliveryLifecycle(store: WorkbenchStore, specId: string,
   return { source: 'local', specId, goalVersion: target, ...(typeof round?.roundId === 'string' && { roundId: round.roundId }) }
 }
 
-export function localLifecycle(workbench: Workbench, specId: string) {
+export function localLifecycle(workbench: Workbench, specGovernance: SpecGovernanceRepository, specId: string) {
   const snapshot = workbench.snapshot(specId)
   const spec = snapshot.specs[0]
-  const { history } = readArchiveRecords(workbench.store, specId)
+  const { history } = specGovernance.readArchiveRecords(specId)
   const owner = String(spec?.record.projectId ?? '')
   const visibility = new Map<string, boolean>()
   const visible = (project: string) => {
-    if (!visibility.has(project)) visibility.set(project, archiveProjectVisible(workbench, project))
+    if (!visibility.has(project)) visibility.set(project, specGovernance.archiveProjectVisible(project))
     return visibility.get(project) === true
   }
   const reports = history.reports.filter(report => archiveReportProjects(report, owner).every(visible))

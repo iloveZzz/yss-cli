@@ -1,35 +1,18 @@
 export {
-  assertDeliveryTransition,
-  canTransitionDeliveryStatus,
-  DELIVERY_STATUSES,
-  DELIVERY_TRANSITIONS,
-  isTerminalDeliveryStatus,
-  TERMINAL_DELIVERY_STATUSES,
-  type DeliveryStatus,
-} from './domain/delivery-state-machine.js'
-export {
-  assertL1DraftTransition,
-  canTransitionL1DraftStatus,
-  isTerminalL1DraftStatus,
-  L1_DRAFT_STATUSES,
-  L1_DRAFT_TRANSITIONS,
-  TERMINAL_L1_DRAFT_STATUSES,
-  type L1DraftStatus,
-} from './domain/l1-draft-state-machine.js'
-export {
-  ACTIVE_MANDATE_STATUSES,
   assertMandateTransition,
   canTransitionMandate,
   evaluateMandateBudget,
-  isTerminalMandateState,
   MANDATE_STATUSES,
   MANDATE_TRANSITIONS,
-  TERMINAL_MANDATE_STATUSES,
-  type BudgetEvaluation,
-  type MandateBudgetLimits,
-  type MandateBudgetUsage,
   type MandateState,
 } from './domain/mandate-state-machine.js'
+export {
+  assertL1DraftTransition,
+  canTransitionL1DraftStatus,
+  L1_DRAFT_STATUSES,
+  L1_DRAFT_TRANSITIONS,
+  type L1DraftStatus,
+} from './domain/l1-draft-state-machine.js'
 export {
   assertQueueTransition,
   canTransitionQueueState,
@@ -42,7 +25,6 @@ export {
   type QueueState,
 } from './domain/queue-state-machine.js'
 export {
-  applyCrashRecoveryToNodes,
   assertCoordinatorChildTransition,
   assertCoordinatorParentTransition,
   canTransitionCoordinatorChild,
@@ -59,24 +41,14 @@ export {
   type CoordinatorDagNode,
   type CoordinatorParentStatus,
 } from './domain/coordinator-state-machine.js'
-export {
+export type {
   DeliveryRepository,
   MandateRepository,
   QueueRepository,
 } from './infrastructure/delivery-autonomy-repositories.js'
-
-// Auto-consolidated bounded-context facade exports
+export { buildRoundPrompt } from './application/bot-delivery-prompt.js'
 export {
-  buildRoundPrompt,
-} from './application/bot-delivery-prompt.js'
-export {
-  ACCEPTANCE_REQUEST_KIND,
-  DELIVERY_CANDIDATE_KIND,
-  DELIVERY_FROZEN_KIND,
   DELIVERY_MAX_ROUNDS,
-  DELIVERY_REQUEST_KIND,
-  DELIVERY_SESSION_KIND,
-  DELIVERY_TASK_KIND,
   acceptanceFields,
   asDeliveryTask,
   assertPlatformSupported,
@@ -115,9 +87,6 @@ export {
   type StoredReview,
 } from './application/bot-delivery-types.js'
 export {
-  BOT_MANDATE_CYCLE_KIND,
-  BOT_MANDATE_KIND,
-  BOT_MANDATE_RECEIPT_KIND,
   OCCUPYING_MANDATE_STATUSES,
   WORKBENCH_BUDGET_CEILINGS,
   asCycle,
@@ -151,73 +120,59 @@ export {
   type SubTurnExecutionContext,
   type SubTurnExecutionResult,
 } from './application/bot-mandate-types.js'
-export {
+export type {
+  BaselineMetricsQuery,
+  BaselineMetricsSnapshot,
   BotBaselineMetricsService,
-  COGNITIVE_REVIEW_KIND,
-  type BaselineMetricsQuery,
-  type BaselineMetricsSnapshot,
 } from './infrastructure/bot-baseline-metrics.js'
-export {
+export type {
   BotCoordinatorMandateService,
-  COORDINATOR_MANDATE_KIND,
-  type CoordinatorChildMandateDispatcher,
-  type CoordinatorChildRecord,
-  type CoordinatorMandateRecord,
+  CoordinatorChildMandateDispatcher,
+  CoordinatorChildRecord,
+  CoordinatorMandateRecord,
 } from './infrastructure/bot-coordinator-mandate.js'
-export {
-  EVIDENCE_BASIS_KIND,
-  MAX_ACCEPTANCE_ITEMS,
-  MAX_ACCEPTANCE_TEXT_BYTES,
-  MAX_BASIS_BYTES,
-  basisInputSchema,
-  basisKindSchema,
-  basisToRecord,
-  buildEvidenceBasis,
-  isEvidenceBasisAvailable,
-  parseSpecAcceptanceItems,
-  readEvidenceBasisText,
-  type BasisInput,
-  type BasisKind,
-  type DeliveryAcceptanceItem,
-  type FrozenBasisRef,
-  type StoredBasis,
+export type {
+  BasisInput,
+  BasisKind,
+  DeliveryAcceptanceItem,
+  FrozenBasisRef,
+  StoredBasis,
 } from './infrastructure/bot-delivery-evidence.js'
-export {
+export type {
   BotL1DraftService,
-  L1_DRAFT_KIND,
-  createIsolatedReadOnlyL1PreAnalyzer,
-  type L1DraftAction,
-  type L1DraftRecord,
-  type L1DraftSourceKind,
-  type PreAnalysisResult,
-  type PreAnalysisRunner,
-  type RealMandateIssuer,
+  L1DraftAction,
+  L1DraftRecord,
+  L1DraftSourceKind,
+  PreAnalysisResult,
+  PreAnalysisRunner,
+  RealMandateIssuer,
 } from './infrastructure/bot-l1-draft.js'
-export {
-  DEFAULT_MAX_CONCURRENT_PROJECTS,
-  MAX_ALLOWED_CONCURRENT_PROJECTS,
-  UNIFIED_QUEUE_KIND,
-  UNIFIED_QUEUE_META_KIND,
-  UNIFIED_QUEUE_REQUEST_KIND,
+export type {
+  EnqueueInput,
+  ImmediateWriteClaim,
+  PreparedEnqueue,
+  QueueClosureEvidence,
+  QueueDispatchHandler,
+  QueueItemKind,
+  QueueItemRef,
+  QueueItemStatus,
+  QueuePauseCategory,
+  StoredProcessLease,
+  StoredQueueItem,
+  StoredQueueMeta,
   UnifiedQueueService,
-  isProcessGroupAlive,
-  isTerminalQueueStatus,
-  resolveCanonicalProjectKey,
-  terminateProcessGroup,
-  type EnqueueInput,
-  type ImmediateWriteClaim,
-  type PreparedEnqueue,
-  type QueueClosureEvidence,
-  type QueueDispatchHandler,
-  type QueueItemKind,
-  type QueueItemRef,
-  type QueueItemStatus,
-  type QueuePauseCategory,
-  type StoredProcessLease,
-  type StoredQueueItem,
-  type StoredQueueMeta,
 } from './infrastructure/unified-queue.js'
 export {
   executeDefaultMandateAutoReview,
   executeDefaultMandateSubTurn,
 } from './application/bot-mandate-executors.js'
+export {
+  BotDeliveryService,
+  type BotDeliveryServiceDeps,
+  type DeliveryCognitionPorts,
+} from './application/delivery/bot-delivery-service.js'
+export {
+  BotMandateService,
+  type BotMandateServiceDeps,
+  type MandateCognitionPorts,
+} from './application/mandate/bot-mandate-service.js'

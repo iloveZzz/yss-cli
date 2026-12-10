@@ -11,7 +11,7 @@ const SECURITY_CSP = [
 ].join('; ')
 
 const OWNER_ONLY_PATH = /^\/(dsh-view\/(grant|take|close|notices|draft-links)|local-view\/(grant|take)|spec-review|dsh-proposal)$/
-const LOCAL_ADMIN_PATH = /^\/(backups|restore-preview|restore|storage\/(maintain|gui-media\/purge|chat-media\/purge)|jobs\/recovery-required|jobs\/[A-Za-z0-9_.:-]+\/resolve-recovery|runtime\/cua\/(mode|restart|profiles\/[^/]+\/clear)|runtime\/pi\/(check-updates|install|update|rollback|source|network|wizard|jobs\/[0-9a-f]{32}\/cancel|extensions\/(preset|install|uninstall|update|builtin|resolve-mcp-conflict|workbench-skip|web-access(?:\/safe-defaults)?)))$/
+const LOCAL_ADMIN_PATH = /^\/(backups|restore-preview|restore|bots\/delegations\/[0-9a-f]{32}\/reconcile-unverifiable|storage\/(maintain|gui-media\/purge|chat-media\/purge)|jobs\/recovery-required|jobs\/[A-Za-z0-9_.:-]+\/resolve-recovery|runtime\/cua\/(mode|restart|profiles\/[^/]+\/clear)|runtime\/pi\/(check-updates|install|update|rollback|source|network|wizard|jobs\/[0-9a-f]{32}\/cancel|extensions\/(preset|install|uninstall|update|builtin|resolve-mcp-conflict|workbench-skip|web-access(?:\/safe-defaults)?)))$/
 
 const DSH_READONLY_EXACT_PATHS = new Set([
   '/snapshot',
@@ -31,9 +31,11 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/team/pending',
   '/progress-pilot',
   '/settings/openui-model',
+  '/settings/delegation-guardrails',
   '/specs/portfolio-analysis',
   '/specs/portfolio-analysis/history',
   '/bots/overview',
+  '/bots/delegations',
   '/bots/baseline-metrics',
   '/bots/watchers',
   '/bots/queued-notes',
@@ -72,6 +74,7 @@ const DSH_READONLY_PATTERNS = [
   /^\/bots\/(assistants|channels)\/[A-Za-z0-9_.:-]+\/history(?:\/[0-9a-f]{32}\/preview)?$/,
   /^\/bots\/assistants\/[A-Za-z0-9_.:-]+\/(memory-journal|effective-context|configuration)$/,
   /^\/bots\/conversations\/[0-9a-f]{32}\/handoff$/,
+  /^\/bots\/delegations\/conversations\/[0-9a-f]{32}$/,
   /^\/projects\/[A-Za-z0-9_.:-]+\/facts(?:\/export)?$/,
   /^\/verifiers\/credentials\/[0-9a-f]{32}$/,
   /^\/bots\/deliveries\/[0-9a-f]{32}\/(mandates|triage)$/,
@@ -114,6 +117,8 @@ function isStalledEmergencyStop(method: string, path: string, body: unknown): bo
   if (/^\/bots\/tidy-plans\/[0-9a-f]{32}\/stop$/.test(path)) return true
   if (/^\/bots\/setup-guide\/stop$/.test(path)) return true
   if (/^\/bots\/deliveries\/[0-9a-f]{32}\/requests\/[0-9a-f]{32}\/stop$/.test(path)) return true
+  if (/^\/bots\/delegations\/[0-9a-f]{32}\/cancel$/.test(path)) return true
+  if (/^\/bots\/delegations\/conversations\/[0-9a-f]{32}\/cancel-all$/.test(path)) return true
   if (/^\/queue\/[0-9a-f]{32}\/command$/.test(path)) {
     const action = body && typeof body === 'object' ? (body as Record<string, unknown>).action : undefined
     return isStalledAllowedQueueAction(action)

@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { DELIVERY_REQUEST_KIND, DELIVERY_TASK_KIND } from '../../contexts/delivery-autonomy/index.js'
+const DELIVERY_REQUEST_KIND = 'deliveryRequest'
+const DELIVERY_TASK_KIND = 'botDelivery'
 import { sha256, WorkbenchError } from '../../protocol.js'
 import { assertMandatorySecurityConstraints, parseSecurityConstraintObject } from '../../protocol/wire.js'
 import type { ModelRow, WorkbenchStore } from '../../store.js'

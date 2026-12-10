@@ -1,0 +1,190 @@
+import { relative, sep } from 'node:path'
+import { sha256 } from '../../../protocol.js'
+import type { ProjectedProgressSummary, TeamProgressResolution, TeamProgressResolver } from '../../spec-governance/index.js'
+import { command } from '../infrastructure/forge.js'
+import { teamRepositoryIdentity } from '../infrastructure/repository-sources.js'
+
+export interface TeamProgressSourcePort {
+  configured(): boolean
+  projects(): Promise<{ value: { items: Array<{ repositories: string[] }> } }>
+  list(query: string): Promise<unknown>
+}
+
+export interface ActiveProjectRootPort {
+  listActiveProjectRoots(): string[]
+}
+
+export async function resolveGitRepoIdentity(
+  root: string,
+  signal?: AbortSignal,
+): Promise<{ repo: string, prefix: string } | null> {
+  const activeSignal = signal ?? new AbortController().signal
+  try {
+    const [topOut, remoteOut] = await Promise.all([
+      command('git', ['-C', root, 'rev-parse', '--show-toplevel'], activeSignal),
+      command('git', ['-C', root, 'remote', 'get-url', '--all', 'origin'], activeSignal),
+    ])
+    const repositories = remoteOut.code === 0
+      ? [...new Set(remoteOut.stdout.trim().split('\n').map(teamRepositoryIdentity).filter((v): v is string => !!v))]
+      : []
+    if (repositories.length === 1 && topOut.code === 0) {
+      const prefix = relative(topOut.stdout.trim(), root).split(sep).filter(Boolean).join('/')
+      return { repo: repositories[0]!, prefix }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Team progress projection resolver (migrated out of entrypoints/composition.ts, FR-04.1).
+ */
+export function createTeamProgressResolver(
+  team: TeamProgressSourcePort,
+  projects: ActiveProjectRootPort,
+): TeamProgressResolver {
+  let lastLoadedAt = 0
+  let lastDigest = ''
+  let failedReason: string | null = null
+  let projectsAvailable = false
+  let knownTeamRepos = new Set<string>()
+  let itemsByRepoPath = new Map<string, ProjectedProgressSummary>()
+  const repoIdentityCache = new Map<string, { repo: string, prefix: string } | null>()
+
+  const mapStatus = (raw: unknown): ProjectedProgressSummary['status'] => {
+    if (raw === 'done' || raw === 'closed') return 'done'
+    if (raw === 'canceled' || raw === 'cancelled') return 'canceled'
+    if (raw === 'blocked') return 'blocked'
+    if (raw === 'doing' || raw === 'inProgress' || raw === 'active') return 'doing'
+    return 'todo'
+  }
+
+  const computeDigest = () => sha256(JSON.stringify({
+    failedReason,
+    projectsAvailable,
+    knownTeamRepos: [...knownTeamRepos].sort(),
+    items: [...itemsByRepoPath.entries()].sort((a, b) => a[0].localeCompare(b[0])),
+  }))
+
+  return {
+    async refresh(fresh = false, signal?: AbortSignal) {
+      if (!team.configured()) {
+        failedReason = null
+        projectsAvailable = false
+        knownTeamRepos = new Set()
+        itemsByRepoPath = new Map()
+        const nextDigest = computeDigest()
+        const changed = nextDigest !== lastDigest
+        lastDigest = nextDigest
+        return changed
+      }
+      if (!fresh && lastLoadedAt && performance.now() - lastLoadedAt < 2500) return false
+      const activeSignal = signal ?? new AbortController().signal
+      for (const root of projects.listActiveProjectRoots()) {
+        if (!fresh && repoIdentityCache.has(root)) continue
+        repoIdentityCache.set(root, await resolveGitRepoIdentity(root, activeSignal))
+      }
+      try {
+        const projectList = await team.projects()
+        const nextKnown = new Set<string>()
+        for (const item of projectList.value.items) {
+          for (const repo of item.repositories) nextKnown.add(repo)
+        }
+        knownTeamRepos = nextKnown
+        projectsAvailable = true
+      } catch {
+        if (knownTeamRepos.size === 0) projectsAvailable = false
+      }
+      try {
+        const result = await team.list('') as {
+          freshness: 'online' | 'cached'
+          readAt: string
+          value: {
+            items?: Array<{
+              source?: { kind?: string, repository?: string, path?: string }
+              round?: {
+                id: string
+                revision: number
+                goalVersion: string
+                status: string
+                acceptance?: { passed: number, total: number }
+                stages?: Array<{ stage: string, completed: number, total: number }>
+                blockers?: string[]
+              } | null
+            }>
+          }
+        }
+        const next = new Map<string, ProjectedProgressSummary>()
+        for (const item of result.value.items ?? []) {
+          if (item.source?.repository) knownTeamRepos.add(item.source.repository)
+          if (!item.round || item.source?.kind !== 'file' || !item.source.repository || !item.source.path) continue
+          const status = mapStatus(item.round.status)
+          const stages = (item.round.stages ?? [])
+            .filter((s): s is { stage: ProjectedProgressSummary['stages'][number]['stage'], completed: number, total: number } =>
+              ['research', 'analysis', 'spec', 'prototype', 'handoff', 'implementation', 'verification', 'delivery'].includes(s.stage))
+            .map(s => ({
+              stage: s.stage,
+              progress: (s.total === 0 ? 'skipped' : s.completed >= s.total ? 'done' : s.completed > 0 ? 'doing' : 'todo') as ProjectedProgressSummary['stages'][number]['progress'],
+            }))
+          const primaryStage = status === 'done' || status === 'canceled'
+            ? 'delivery'
+            : (stages.find(s => s.progress !== 'done' && s.progress !== 'skipped')?.stage ?? 'implementation')
+          const blocker = item.round.blockers?.[0] ?? ''
+          const summaryCore = {
+            sourceKind: 'team' as const,
+            goalVersion: item.round.goalVersion,
+            primaryStage,
+            status,
+            validity: (result.freshness === 'online' ? 'current' : 'unverified') as ProjectedProgressSummary['validity'],
+            attention: result.freshness === 'online' ? [] : ['unverified'],
+            summary: result.freshness === 'online' ? '团队轮次' : '团队轮次（离线缓存）',
+            blocker,
+            nextAction: blocker || '',
+            lastVerifiedAt: result.readAt,
+            hasOverride: false,
+            materialReview: false,
+            activeStages: [primaryStage],
+            stages,
+            acceptance: item.round.acceptance
+              ? { passed: item.round.acceptance.passed, total: item.round.acceptance.total, items: [] }
+              : undefined,
+            teamFreshness: result.freshness,
+            teamReadAt: result.readAt,
+          }
+          next.set(`${item.source.repository}::${item.source.path}`, {
+            ...summaryCore,
+            evidenceDigest: sha256(JSON.stringify(summaryCore)),
+          })
+        }
+        itemsByRepoPath = next
+        failedReason = null
+        lastLoadedAt = performance.now()
+      } catch (cause) {
+        failedReason = cause instanceof Error ? cause.message : '团队服务查询失败且无有效缓存。'
+        itemsByRepoPath = new Map()
+        lastLoadedAt = performance.now()
+      }
+      const nextDigest = computeDigest()
+      const changed = nextDigest !== lastDigest
+      lastDigest = nextDigest
+      return changed
+    },
+    resolve(projectRoot: string, sourcePath: string): TeamProgressResolution {
+      if (!team.configured()) return { kind: 'none' }
+      const info = repoIdentityCache.get(projectRoot)
+      if (!info) return { kind: 'none' }
+      if (failedReason) {
+        if (projectsAvailable) {
+          return knownTeamRepos.has(info.repo)
+            ? { kind: 'unavailable', reason: failedReason }
+            : { kind: 'none' }
+        }
+        return { kind: 'unavailable', reason: failedReason, unconfirmedMembership: true }
+      }
+      const fullPath = info.prefix ? `${info.prefix}/${sourcePath}` : sourcePath
+      const match = itemsByRepoPath.get(`${info.repo}::${fullPath}`)
+      return match ? { kind: 'projected', progress: match } : { kind: 'none' }
+    },
+  }
+}

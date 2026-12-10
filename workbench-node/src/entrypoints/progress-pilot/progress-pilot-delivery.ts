@@ -1,4 +1,5 @@
-import { asDeliveryTask, DELIVERY_TASK_KIND, type DeliveryScope, type StoredDeliveryTask, type StoredFrozenRef } from '../../contexts/delivery-autonomy/index.js'
+import { asDeliveryTask, type DeliveryScope, type StoredDeliveryTask, type StoredFrozenRef } from '../../contexts/delivery-autonomy/index.js'
+const DELIVERY_TASK_KIND = 'botDelivery'
 import { allowedSpec, fingerprint, localProjectVisible, pilotPath, row, str } from './progress-pilot-local.js'
 import type { SharedPilot } from './progress-pilot-team.js'
 import type { PilotBasis, PilotDeliveryAction, PilotEvidence, PilotFacts, PilotLink, PilotRoute } from '../../protocol/progress-pilot.js'
@@ -90,8 +91,8 @@ export function pilotDelivery(ctx: PilotServerContext, view: PilotSessionView, l
   if (!selected && !canContinue) return facts.state === 'conflict'
     ? fallbackState('任务归属或候选待核对') : { facts, ...access }
 
-  const projectsVisible = (scope: DeliveryScope) => localProjectVisible(ctx.workbench, scope.implement.projectId) &&
-    (!scope.review || localProjectVisible(ctx.workbench, scope.review.projectId))
+  const projectsVisible = (scope: DeliveryScope) => localProjectVisible(ctx.specGovernance, scope.implement.projectId) &&
+    (!scope.review || localProjectVisible(ctx.specGovernance, scope.review.projectId))
   const taskKey = ({ task, project, scope }: DeliverySelection) => fingerprint([
     task.id, project, scope.implement.projectId, scope.review?.projectId,
   ])

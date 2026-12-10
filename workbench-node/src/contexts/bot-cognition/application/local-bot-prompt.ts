@@ -4,7 +4,7 @@ import {
   compileMemoryContext,
   formatSkillPointerIndexBlock,
 } from './memory-context-compiler.js'
-import type { BotFolderScope } from '../infrastructure/local-bots-admin.js'
+import type { BotFolderScope } from './admin/local-bots-admin.js'
 import { identifier } from '../../../protocol.js'
 import { composerReferences } from '../../../protocol/contracts/bot-composer.js'
 import { userImageAttachmentsSchema } from '../../../protocol/contracts/bot-media.js'
@@ -236,6 +236,16 @@ export function toolTitle(operation: unknown): string {
       return '受控隔离下载'
     case 'cua_get_guide':
       return '查阅受控 GUI 指引'
+    case 'list_delegate_bots':
+      return '发现可委派 Bot'
+    case 'delegate_to_bot':
+      return '委派任务给其他 Bot'
+    case 'follow_up_delegation':
+      return '向委派子任务续轮追问'
+    case 'read_delegation_result':
+      return '读取子任务完整结果'
+    case 'cancel_delegation':
+      return '中止跨 Bot 委派子任务'
     default:
       return op || '工具调用'
   }

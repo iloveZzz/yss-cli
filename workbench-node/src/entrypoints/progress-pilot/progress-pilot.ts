@@ -28,9 +28,7 @@ import {
   type PilotViewBlock,
 } from '../../protocol/progress-pilot.js'
 import type { ModelRow } from '../../store.js'
-import { TeamDevice } from '../../team/device.js'
-import { localIdentity } from '../../team/local-source.js'
-import { id as sharedId } from '../../team/protocol.js'
+import { TeamDevice, id as sharedId, localIdentity } from '../../contexts/team-forge/index.js'
 
 export const pilotSource = z.enum(['local', 'team'])
 export const pilotSubmit = pilotSubmitRequestSchema
@@ -347,7 +345,7 @@ export class ProgressPilot {
     if (!fresh && cached && cached.revision === revision && performance.now() - cached.readAt < 750) return cached.value
     let shared = this.reading.get(id)
     if (!shared || revision !== shared.revision) {
-      const value = readLocalPilot(this.ctx.workbench, id, this.controller.signal).catch(() => undefined)
+      const value = readLocalPilot(this.ctx.specGovernance, id, this.controller.signal).catch(() => undefined)
       shared = { revision, value }
       this.reading.set(id, shared)
       const own = shared

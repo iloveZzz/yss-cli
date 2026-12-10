@@ -1,11 +1,11 @@
 import type { Express } from 'express'
 import { z } from 'zod'
 import { syncAllActiveProjectSpecs } from '../../../contexts/spec-governance/index.js'
-import type { EngineeringService } from '../../../engineering.js'
+import type { EngineeringService } from '../../../kernel/storage/engineering-worker.js'
 import { jobCursor } from '../../../kernel/storage/local-activities.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 import { wireObject } from '../../../protocol/wire.js'
-import type { ServerContext } from '../context.js'
+import type { SystemRoutesContext } from '../context.js'
 
 const storagePreviewSchema = z.discriminatedUnion('action', [
   wireObject({ action: z.literal('reclaim') }),
@@ -14,7 +14,7 @@ const storagePreviewSchema = z.discriminatedUnion('action', [
 
 const engineeringInspection = wireObject({ root: z.string().min(1).max(4096) })
 
-export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, engineering: EngineeringService): void {
+export function registerSystemAndJobRoutes(app: Express, ctx: SystemRoutesContext, engineering: EngineeringService): void {
   app.get('/api/snapshot', ctx.localRead(async (request, signal) => {
     const view = ctx.sessionView(request.get('authorization'))
     if (!(view?.kind === 'dsh' && view.readOnly) && ctx.health.snapshot().status !== 'stalled') {
@@ -85,7 +85,7 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
   })
 
   app.get('/api/jobs', (_request, response) => {
-    const visible = ctx.repositories.jobs.listVisible(ctx.capabilities.canDeliver(), (job) => {
+    const visible = ctx.jobLedger.listVisibleJobs(ctx.capabilities.canDeliver(), (job) => {
       try {
         ctx.delivery.checkJobVisibility(job)
         return true
@@ -107,12 +107,12 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
   })
 
   app.use('/api/jobs/:id', (request, _response, next) => {
-    ctx.delivery.checkJobVisibility(ctx.repositories.jobs.getRequired(request.params.id, true))
+    ctx.delivery.checkJobVisibility(ctx.jobLedger.readJob(request.params.id, true))
     next()
   })
 
   app.get('/api/jobs/:id', (request, response) => {
-    response.json(ctx.repositories.jobs.getRequired(request.params.id, true))
+    response.json(ctx.jobLedger.readJob(request.params.id, true))
   })
   app.post('/api/jobs/:id/cancel', (request, response) => {
     const maintenance = engineering.cancel(request.params.id)
@@ -132,9 +132,9 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
   })
   app.get('/api/jobs/:id/event-page', (request, response) => {
     const id = opaqueId.parse(request.params.id)
-    ctx.repositories.jobs.getRequired(id, true)
+    ctx.jobLedger.readJob(id, true)
     const { after = 0 } = jobCursor.parse(request.query)
-    response.json(ctx.repositories.jobs.events(id, after))
+    response.json(ctx.jobLedger.jobEvents(id, after))
   })
   app.get('/api/jobs/:id/activities', ctx.localRead((request, signal) =>
     ctx.jobLedger.activities(request.params.id, request.query, signal)))
@@ -145,7 +145,7 @@ export function registerSystemAndJobRoutes(app: Express, ctx: ServerContext, eng
   })
 
   app.get('/api/agent/:run/queue', (request, response) => {
-    response.json(ctx.repositories.jobs.getAgentQueue(request.params.run))
+    response.json(ctx.queueRepo.getAgentQueue(request.params.run))
   })
 
   // W2-DEF-01 FR-03: retired legacy agent & local lifecycle write endpoints return explicit 410 Gone

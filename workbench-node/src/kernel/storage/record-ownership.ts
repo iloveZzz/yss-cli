@@ -1,6 +1,6 @@
 /**
- * Authoritative Single-Writer Record Ownership Registry (FR-04 / AC-04, SQLite Schema v3/v4 zero DDL change).
- * Registers all 8 business core tables, 4 system tables, 83 active `workbench_records.kind` entries,
+ * Authoritative Single-Writer Record Ownership Registry (FR-01 / FR-02 / AC-01, SQLite Schema v5).
+ * Registers all 8 business core tables, 4 system tables, 93 active `workbench_records.kind` entries,
  * and 3 adopt-only legacy lease kinds. Consumed by `check-arch.mjs` rule R7 (`SINGLE_WRITER_STORE`).
  */
 
@@ -64,7 +64,7 @@ export const SPEC_GOVERNANCE_RECORD_KINDS = [
   'lifecycleReportDetails',
   'lifecycleSyncBinding',
   'lifecycleSyncProjection',
-] as const // 26
+] as const // 27
 
 export const DELIVERY_AUTONOMY_RECORD_KINDS = [
   'botDelivery',
@@ -98,6 +98,9 @@ export const BOT_COGNITION_RECORD_KINDS = [
   'botHomeRestore',
   'botConversationSession',
   'botCreation',
+  'botDelegationBatch',
+  'botDelegationGuardrails',
+  'botDelegationTask',
   'botExternalRequest',
   'botDistillRun',
   'botEpisodicLog',
@@ -115,7 +118,7 @@ export const BOT_COGNITION_RECORD_KINDS = [
   'botSetupReceipt',
   'botStructuredInput',
   'botWatcher',
-] as const // 24
+] as const // 32
 
 export const TEAM_FORGE_RECORD_KINDS = [
   'mergeRequestSources',
@@ -163,9 +166,17 @@ for (const [context, kinds] of Object.entries(RECORD_OWNERSHIP_BY_CONTEXT) as Ar
   }
 }
 
+export type RegisteredRecordKind =
+  | (typeof SPEC_GOVERNANCE_RECORD_KINDS)[number]
+  | (typeof DELIVERY_AUTONOMY_RECORD_KINDS)[number]
+  | (typeof BOT_COGNITION_RECORD_KINDS)[number]
+  | (typeof TEAM_FORGE_RECORD_KINDS)[number]
+  | (typeof EXECUTION_SANDBOX_RECORD_KINDS)[number]
+  | (typeof KERNEL_RECORD_KINDS)[number]
+
 export const OWNER_OF_RECORD_KIND: ReadonlyMap<string, BoundedContextOwner> = ownerMap
 
-export const ACTIVE_RECORD_KIND_COUNT = ownerMap.size // 25 + 16 + 24 + 5 + 3 + 9 = 82
+export const ACTIVE_RECORD_KIND_COUNT = ownerMap.size // 27 + 16 + 32 + 5 + 3 + 10 = 93
 
 export function ownerOfRecordKind(kind: string): BoundedContextOwner | null {
   return OWNER_OF_RECORD_KIND.get(kind) ?? null

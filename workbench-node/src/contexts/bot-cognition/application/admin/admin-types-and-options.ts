@@ -1,0 +1,592 @@
+import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { z } from 'zod'
+import { botProfileIds } from '../../../../protocol/contracts/bot-profiles.js'
+import { botAvatarColors, botAvatarShapes, isBotAvatar, type BotAvatarChoice } from '../../../../protocol/bot-avatar.js'
+import {
+  deriveDefaultConversationGuiControlConfig,
+  sanitizeAssistantGuiControlConfig,
+} from '../../../execution-sandbox/index.js'
+import {
+  assistantGuiControlConfigSchema,
+  conversationGuiControlConfigSchema,
+  defaultAssistantGuiControlConfig,
+  type AssistantGuiControlConfig,
+} from '../../../../protocol/contracts/gui-control.js'
+import {
+  assertNoMemorySecrets,
+  type BotMemoryFactsService,
+} from '../../infrastructure/bot-memory-facts.js'
+import {
+  assistantDelegationPolicySchema,
+  defaultAssistantDelegationPolicy,
+  parseAssistantDelegationPolicy,
+  type AssistantDelegationPolicy,
+} from '../../../../protocol/contracts/bot-delegation.js'
+import { botPermissions, type BotPermission } from '../../../../protocol/contracts/bot-access.js'
+import { inside, isProtectedFileName, missing } from '../../../../kernel/paths.js'
+import { identifier, opaqueId, WorkbenchError } from '../../../../protocol.js'
+import { DOMAIN_EVENT_TYPES } from '../../../../kernel/ports/cross-context-ports.js'
+import type { JobLedgerPort } from '../../../../kernel/storage/job-ledger-repository.js'
+import type { StagedDomainEventInput, UnitOfWork } from '../../../../kernel/storage/unit-of-work.js'
+import { newId, type ModelRow, type WorkbenchStore } from '../../../../store.js'
+import type { Workbench } from '../../../spec-governance/index.js'
+import { BotDirectoryRepository, type BotMemoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
+
+export const BOT_CATALOG_KIND = 'botCatalog'
+export const BOT_CONVERSATION_KIND = 'botConversation'
+export const BOT_OPTIONS_KIND = 'botAssistantOptions'
+export const BOT_CREATION_KIND = 'botCreation'
+
+export const MAX_MEMORY_ENTRIES = 64
+const MAX_MEMORY_TEXT_CHARS = 500
+const MAX_MEMORY_CANDIDATE_BYTES = 240
+
+const MEMORY_FORBIDDEN_SUBSTRINGS = [
+  'http://',
+  'https://',
+  '.git/',
+  '日志原文',
+]
+
+export interface BotFolderScope {
+  mode: 'default' | 'selected' | 'blocked'
+  directories: Record<string, unknown>
+  unavailable: string[]
+  reason: string | null
+}
+
+export interface LocalBotsConversationViewPort {
+  conversation(id: string): { conversation: ModelRow; rounds: ModelRow[]; [key: string]: unknown }
+}
+
+export type BotLifecycleEvent =
+  | { kind: 'assistant_archived' | 'assistant_deleted', id: string, conversationIds?: string[] }
+  | { kind: 'channel_archived' | 'channel_deleted', id: string, conversationIds?: string[] }
+  | { kind: 'conversation_archived' | 'conversation_deleted', id: string, cleanupDelegations?: boolean }
+
+export type BotContextMutationEvent =
+  | { scope: 'personal', assistantId: string, category: 'A' | 'B', reason: string, summary: string }
+  | { scope: 'channel', channelId: string, category: 'A' | 'B', reason: string, summary: string }
+  | { scope: 'skill', assistantId: string, disabledSkillIds: string[], addedSkillIds: string[], changedSkillIds: string[] }
+
+export type LocalBotsAdminJobLedger = Pick<JobLedgerPort, 'findJob' | 'listJobs' | 'listJobsByConversationId'>
+
+export interface LocalBotsAdminDelegationGuard {
+  hasBlockingForAssistant(assistantId: string): boolean
+  hasBlockingForConversation(conversationId: string): boolean
+}
+
+export type ManualConfigSnapshotRecorder = (
+  targetKind: 'assistant' | 'channel',
+  targetId: string,
+  beforeObject: ModelRow,
+  beforeOptions: StoredOptions | undefined,
+  summary: string,
+) => Array<{ kind: string, id: string, payload: ModelRow | null }>
+
+export interface LocalBotsAdminDeps {
+  readonly memoryFacts?: BotMemoryFactsService
+  readonly delegationGuard?: LocalBotsAdminDelegationGuard
+  readonly onManualConfigSnapshot?: ManualConfigSnapshotRecorder
+  readonly directoryRepo?: BotDirectoryRepository
+  readonly memoryRepo?: BotMemoryRepository
+  readonly jobLedger?: LocalBotsAdminJobLedger
+}
+
+export interface LocalBotsAdminContext {
+  readonly workbench: Workbench
+  readonly store: WorkbenchStore
+  readonly bots: LocalBotsConversationViewPort
+  readonly unitOfWork?: UnitOfWork
+  readonly directoryRepo: BotDirectoryRepository
+  readonly memoryRepo: BotMemoryRepository
+  readonly jobLedger: LocalBotsAdminJobLedger
+  readonly busyConversations: Map<string, string>
+  readonly memoryFacts?: BotMemoryFactsService
+  readonly delegationGuard?: LocalBotsAdminDelegationGuard
+  readonly onManualConfigSnapshot?: ManualConfigSnapshotRecorder
+}
+
+export const botProfileSchema = z.enum(botProfileIds)
+
+export const piModelSchema = z.object({
+  provider: z.string().min(1).max(64),
+  id: z.string().min(1).max(128),
+}).strict()
+
+export const botRuntimeSchema = z.object({
+  host: z.enum(['pi', 'dsh', 'grok']),
+  model: piModelSchema.nullable().default(null),
+  thinkingLevel: z.string().max(32).optional(),
+})
+
+export const avatarSchema = z.object({ shape: z.enum(botAvatarShapes), color: z.enum(botAvatarColors) }).strict()
+
+export const assistantSettingsSchema = z.object({
+  name: z.string().trim().min(1).max(128),
+  title: z.string().max(256).default(''),
+  profile: botProfileSchema.default('custom'),
+  avatar: avatarSchema.optional(),
+  instruction: z.string().max(32 * 1024).default(''),
+  runtime: botRuntimeSchema,
+})
+
+export const channelSettingsSchema = z.object({
+  name: z.string().trim().min(1).max(128),
+  title: z.string().max(256).default(''),
+  instruction: z.string().max(32 * 1024).default(''),
+  memberIds: z.array(identifier).min(1).max(100),
+  defaultAssistantId: identifier,
+  purpose: z.string().max(32 * 1024).default(''),
+  expectedDelivery: z.string().max(32 * 1024).default(''),
+  memberDuties: z.record(z.string(), z.string().max(2048)).default({}),
+  recentWorkEnabled: z.boolean().optional().default(true),
+})
+
+export const creationBodySchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('saveAssistant'),
+    version: z.int().nonnegative(),
+    settings: assistantSettingsSchema,
+    sourceId: identifier.optional(),
+    sourceRevision: z.int().nonnegative().optional(),
+  }).strict(),
+  z.object({
+    action: z.literal('saveChannel'),
+    version: z.int().nonnegative(),
+    settings: channelSettingsSchema,
+  }).strict(),
+])
+
+export const skillChoiceSchema = z.object({
+  name: z.string().min(1).max(512).optional(),
+  fingerprint: z.string().min(1).max(128),
+  enabled: z.boolean(),
+}).strict()
+
+export const optionsChangeSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('memoryEnabled'), revision: z.int().nonnegative(), enabled: z.boolean() }).strict(),
+  z.object({ action: z.literal('recentWorkEnabled'), revision: z.int().nonnegative(), enabled: z.boolean() }).strict(),
+  z.object({
+    action: z.enum(['saveMemory', 'confirmMemory']),
+    revision: z.int().nonnegative(),
+    id: z.string().min(1).max(128),
+    text: z.string().min(1).max(600),
+    topic: z.string().trim().min(1).max(64).optional(),
+    aliases: z.array(z.string().trim().min(1).max(64)).max(16).optional(),
+    pathPrefixes: z.array(z.string().trim().min(1).max(200)).max(16).optional(),
+    pinned: z.boolean().optional(),
+    locked: z.boolean().optional(),
+    sensitiveRetraction: z.boolean().optional(),
+  }).strict(),
+  z.object({
+    action: z.literal('lockMemory'),
+    revision: z.int().nonnegative(),
+    id: z.string().min(1).max(128),
+    locked: z.boolean(),
+  }).strict(),
+  z.object({ action: z.literal('archiveMemory'), revision: z.int().nonnegative(), id: z.string().min(1).max(128) }).strict(),
+  z.object({ action: z.literal('undoMemory'), revision: z.int().nonnegative() }).strict(),
+  z.object({ action: z.literal('forgetMemory'), revision: z.int().nonnegative(), id: z.string().min(1).max(128) }).strict(),
+  z.object({ action: z.literal('clearMemorySuppressions'), revision: z.int().nonnegative() }).strict(),
+  z.object({
+    action: z.literal('permission'),
+    revision: z.int().nonnegative(),
+    permission: z.enum(botPermissions),
+  }).strict(),
+  z.object({
+    action: z.literal('projectBinding'),
+    revision: z.int().nonnegative(),
+    enabled: z.boolean(),
+    projectId: identifier.nullable(),
+  }).strict(),
+  z.object({
+    action: z.literal('sandbox'),
+    revision: z.int().nonnegative(),
+    enabled: z.boolean(),
+  }).strict(),
+  z.object({
+    action: z.literal('folders'),
+    revision: z.int().nonnegative(),
+    projectId: identifier,
+    mode: z.enum(['default', 'selected', 'blocked']),
+    directories: z.array(z.string().max(512)).max(200),
+  }).strict(),
+  z.object({
+    action: z.literal('skills'),
+    revision: z.int().nonnegative(),
+    choices: z.record(z.string(), skillChoiceSchema),
+  }).strict(),
+  z.object({
+    action: z.literal('includeGlobalSkills'),
+    revision: z.int().nonnegative(),
+    enabled: z.boolean(),
+  }).strict(),
+  z.object({
+    action: z.literal('guiControl'),
+    revision: z.int().nonnegative(),
+    guiControl: assistantGuiControlConfigSchema,
+  }).strict(),
+  z.object({
+    action: z.literal('delegation'),
+    revision: z.int().nonnegative(),
+    delegation: assistantDelegationPolicySchema,
+  }).strict(),
+])
+
+export const runSettingsChangeSchema = z.object({
+  action: z.literal('setRunSettings'),
+  id: opaqueId,
+  version: z.int().nonnegative(),
+  projectId: identifier.nullable(),
+  checkout: z.string().nullable(),
+  permission: z.enum(botPermissions).nullable(),
+  sandboxMode: z.enum(['off', 'required']).optional(),
+  runtime: botRuntimeSchema.optional(),
+  guiControl: conversationGuiControlConfigSchema.optional(),
+}).strict()
+
+export interface StoredCatalog {
+  [key: string]: unknown
+  version: number
+  assistants: ModelRow[]
+  channels: ModelRow[]
+  folders: ModelRow[]
+}
+
+export interface StoredOptions {
+  [key: string]: unknown
+  revision: number
+  memoryEnabled: boolean
+  recentWorkEnabled: boolean
+  memories: Array<Record<string, unknown>>
+  permission: BotPermission
+  projectBinding: { enabled: boolean; projectId: string | null }
+  defaultSandbox: boolean
+  includeGlobalSkills: boolean
+  skills: Record<string, z.infer<typeof skillChoiceSchema>>
+  folders: Record<string, { mode: 'default' | 'selected' | 'blocked', directories: Record<string, unknown>, review: boolean }>
+  guiControl: AssistantGuiControlConfig
+  delegation: AssistantDelegationPolicy
+}
+
+export function asArray(value: unknown): ModelRow[] {
+  return Array.isArray(value) ? value.filter((x): x is ModelRow => Boolean(x && typeof x === 'object' && !Array.isArray(x))) : []
+}
+
+export function loadBotCatalog(directoryRepo: BotDirectoryRepository, forWrite = false): StoredCatalog {
+  const raw = forWrite
+    ? directoryRepo.findForWrite(BOT_CATALOG_KIND, 'main')
+    : directoryRepo.find(BOT_CATALOG_KIND, 'main')
+  return {
+    version: typeof raw?.version === 'number' ? raw.version : 0,
+    assistants: asArray(raw?.assistants),
+    channels: asArray(raw?.channels),
+    folders: asArray(raw?.folders),
+  }
+}
+
+export function occupiedBotAvatars(catalog: StoredCatalog): BotAvatarChoice[] {
+  return catalog.assistants.flatMap(assistant => {
+    const avatar = (assistant.settings as ModelRow | undefined)?.avatar
+    return assistant.archived !== true && isBotAvatar(avatar) ? [avatar] : []
+  })
+}
+
+export function freshConversation(ownerId: string, title: string, runtime: unknown): ModelRow {
+  return {
+    id: newId(),
+    ownerId,
+    title,
+    archived: false,
+    createdAt: new Date().toISOString(),
+    version: 0,
+    runtime: runtime ?? null,
+    checkout: null,
+    draft: {
+      version: 0,
+      text: '',
+      assistantId: null,
+      needsRecipient: false,
+      reference: null,
+      expectedDelivery: [],
+    },
+    grant: null,
+  }
+}
+
+export function freshAssistantConversation(assistant: ModelRow, options: StoredOptions): ModelRow {
+  const settings = (assistant.settings ?? {}) as ModelRow
+  return {
+    ...freshConversation(String(assistant.id), '新话题', settings.runtime),
+    sandboxMode: options.defaultSandbox ? 'required' : 'off',
+    guiControl: deriveDefaultConversationGuiControlConfig(options.guiControl),
+  }
+}
+
+export function defaultOptions(): StoredOptions {
+  return {
+    revision: 0,
+    memoryEnabled: true,
+    recentWorkEnabled: true,
+    memories: [],
+    permission: 'requestEdit',
+    projectBinding: { enabled: true, projectId: null },
+    defaultSandbox: false,
+    includeGlobalSkills: false,
+    skills: {},
+    folders: {},
+    guiControl: defaultAssistantGuiControlConfig(),
+    delegation: defaultAssistantDelegationPolicy(),
+  }
+}
+
+export function parseOptions(raw: ModelRow | null): StoredOptions {
+  if (!raw) return defaultOptions()
+  const binding = z.object({ enabled: z.boolean(), projectId: identifier.nullable() }).safeParse(raw.projectBinding)
+  const parsedGui = assistantGuiControlConfigSchema.safeParse(raw.guiControl)
+  const guiControl = parsedGui.success
+    ? (() => {
+        const sanitized = sanitizeAssistantGuiControlConfig(parsedGui.data)
+        return sanitized.ok ? sanitized.value : defaultAssistantGuiControlConfig()
+      })()
+    : defaultAssistantGuiControlConfig()
+  return {
+    revision: typeof raw.revision === 'number' ? raw.revision : 0,
+    memoryEnabled: raw.memoryEnabled !== false,
+    recentWorkEnabled: raw.recentWorkEnabled !== false,
+    memories: Array.isArray(raw.memories) ? (raw.memories as Array<Record<string, unknown>>) : [],
+    permission: z.enum(botPermissions).safeParse(raw.permission).data ?? 'requestEdit',
+    projectBinding: binding.data ?? defaultOptions().projectBinding,
+    defaultSandbox: raw.defaultSandbox === true,
+    includeGlobalSkills: raw.includeGlobalSkills === true,
+    skills:
+      raw.skills && typeof raw.skills === 'object' && !Array.isArray(raw.skills)
+        ? (raw.skills as StoredOptions['skills'])
+        : {},
+    folders:
+      raw.folders && typeof raw.folders === 'object' && !Array.isArray(raw.folders)
+        ? (raw.folders as StoredOptions['folders'])
+        : {},
+    guiControl,
+    delegation: parseAssistantDelegationPolicy(raw.delegation),
+  }
+}
+
+export function parseBotAssistantOptions(raw: ModelRow | null): StoredOptions {
+  return parseOptions(raw)
+}
+
+export function computeBotFolderScope(options: StoredOptions, projectId: string, rootPath: string): BotFolderScope {
+  const folderCfg = options.folders[projectId]
+  if (!folderCfg) {
+    return { mode: 'default', directories: {}, unavailable: [], reason: null }
+  }
+  if (folderCfg.review) {
+    return { mode: 'blocked', directories: {}, unavailable: [], reason: '复制的目录范围需重新核对' }
+  }
+  if (folderCfg.mode === 'blocked') {
+    return { mode: 'blocked', directories: {}, unavailable: [], reason: '助手禁止访问该工程的文件' }
+  }
+  if (folderCfg.mode !== 'selected') {
+    return { mode: 'default', directories: {}, unavailable: [], reason: null }
+  }
+  const directories: Record<string, unknown> = {}
+  const unavailable: string[] = []
+  for (const [dir, value] of Object.entries(folderCfg.directories ?? {})) {
+    const clean = dir.trim()
+    const segments = clean.split('/')
+    const unsafe = !clean || segments.some(seg => !seg || seg === '.' || seg === '..' || isProtectedFileName(seg))
+    if (!unsafe) {
+      const abs = join(rootPath, clean)
+      try {
+        if (existsSync(abs) && lstatSync(abs).isDirectory()) {
+          directories[clean] = value
+          continue
+        }
+      } catch {
+        // Invalid or unreadable directory is treated as unavailable.
+      }
+    }
+    unavailable.push(dir)
+  }
+  return {
+    mode: 'selected',
+    directories,
+    unavailable,
+    reason: Object.keys(directories).length === 0 ? '当前没有已核对且有效的允许目录' : null,
+  }
+}
+
+export function countActiveSavedMemories(memories: readonly Record<string, unknown>[]): number {
+  return memories.filter(m => m.state === 'saved' && m.archived !== true).length
+}
+
+export function validateBotMemoryText(raw: string): string {
+  const text = raw.trim()
+  if (!text || [...text].length > MAX_MEMORY_TEXT_CHARS) {
+    throw new WorkbenchError('INVALID_INPUT', '记忆内容不能为空且不超过 500 字。')
+  }
+  assertNoMemorySecrets('personal-memory', text)
+  const lower = text.toLowerCase()
+  if (
+    text.split(/\r?\n/).length > 4
+    || MEMORY_FORBIDDEN_SUBSTRINGS.some(part => lower.includes(part))
+  ) {
+    throw new WorkbenchError('INVALID_INPUT', '记忆只接受通用偏好和工作约定，请移除凭据、链接和原始日志。')
+  }
+  return text
+}
+
+export function proposeMemoryCandidate(
+  store: WorkbenchStore,
+  assistantId: string,
+  conversationId: string,
+  roundId: string,
+  prompt: string,
+  memoryFacts?: BotMemoryFactsService,
+  directoryRepo?: BotDirectoryRepository,
+): boolean {
+  const firstSentence = prompt
+    .trim()
+    .split(/[\n。！？]/)[0]
+    ?.trim() ?? ''
+  if (
+    !firstSentence
+    || Buffer.byteLength(firstSentence, 'utf8') > MAX_MEMORY_CANDIDATE_BYTES
+    || !['以后', '今后', '往后', '从现在起', '请记住'].some(prefix => firstSentence.startsWith(prefix))
+    || !['结论', '清单', '语言', '格式', '简要', '详细', '依据', '步骤'].some(keyword => firstSentence.includes(keyword))
+  ) {
+    return false
+  }
+  let text: string
+  try {
+    text = validateBotMemoryText(firstSentence)
+  } catch {
+    return false
+  }
+  if (memoryFacts?.isSuppressed('personal', assistantId, text)) {
+    return false
+  }
+  const repo = directoryRepo ?? new BotDirectoryRepository(store)
+  const options = parseOptions(repo.find(BOT_OPTIONS_KIND, assistantId))
+  const activeSavedCount = countActiveSavedMemories(options.memories)
+  if (
+    activeSavedCount >= MAX_MEMORY_ENTRIES
+    || options.memories.some(row => row.id === roundId || (row.archived !== true && row.state !== 'ignored' && row.text === text))
+  ) {
+    return false
+  }
+  options.memories.push({
+    id: roundId,
+    text,
+    topic: '默认',
+    pinned: true,
+    locked: false,
+    archived: false,
+    state: 'candidate',
+    conversationId,
+    roundId,
+    updatedAt: new Date().toISOString(),
+  })
+  options.revision += 1
+  repo.save(BOT_OPTIONS_KIND, assistantId, options)
+  return true
+}
+
+export function toContextEvent(evt: BotContextMutationEvent): StagedDomainEventInput {
+  const aggregateId = evt.scope === 'channel' ? evt.channelId : evt.assistantId
+  return { type: DOMAIN_EVENT_TYPES.BOT_CONTEXT_MUTATED, aggregateId: aggregateId || 'global', payload: evt }
+}
+
+export function toLifecycleEvent(evt: BotLifecycleEvent): StagedDomainEventInput {
+  return { type: DOMAIN_EVENT_TYPES.BOT_ENTITY_LIFECYCLE, aggregateId: evt.id, payload: evt }
+}
+
+export function listTopDirectories(rootPath: string, relativeSubDir?: string): string[] {
+  const dirs: string[] = []
+  let targetDir = rootPath
+  let prefix = ''
+  if (relativeSubDir && relativeSubDir.trim()) {
+    const clean = relativeSubDir.trim().replace(/^\/+|\/+$/g, '')
+    if (clean.includes('\\') || clean.includes('\0')) {
+      throw new WorkbenchError('UNSAFE_PATH', '无效的子目录路径。')
+    }
+    const segments = clean.split('/').filter(Boolean)
+    for (const seg of segments) {
+      if (seg === '.' || seg === '..' || isProtectedFileName(seg)) {
+        throw new WorkbenchError('UNSAFE_PATH', `禁止浏览受保护或越界目录：${seg}`)
+      }
+    }
+    const realRoot = realpathSync(rootPath)
+    const candidate = resolve(realRoot, segments.join('/'))
+    if (!inside(realRoot, candidate)) {
+      throw new WorkbenchError('UNSAFE_PATH', '目标目录越出工程根目录边界。')
+    }
+    try {
+      const st = lstatSync(candidate)
+      if (st.isSymbolicLink() || !st.isDirectory()) return []
+      const realCandidate = realpathSync(candidate)
+      if (!inside(realRoot, realCandidate)) {
+        throw new WorkbenchError('UNSAFE_PATH', '符号链接越出工程根目录边界。')
+      }
+      targetDir = realCandidate
+      prefix = segments.join('/')
+    } catch (error) {
+      if (missing(error)) return []
+      throw error
+    }
+  }
+  try {
+    for (const entry of readdirSync(targetDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || isProtectedFileName(entry.name) || entry.name === 'node_modules') continue
+      try {
+        if (!lstatSync(join(targetDir, entry.name)).isSymbolicLink()) {
+          dirs.push(prefix ? `${prefix}/${entry.name}` : entry.name)
+        }
+      } catch {
+        // Skip unreadable subdirectory.
+      }
+    }
+  } catch (error) {
+    if (!missing(error)) throw error
+  }
+  return dirs.sort()
+}
+
+export function extractRoundReplyText(store: WorkbenchStore, jobId: string): string {
+  let cursor = 0
+  let latest = ''
+  let streamingId: unknown
+  let streaming = ''
+  for (;;) {
+    const page = store.jobEvents(jobId, cursor)
+    for (const evt of page.items) {
+      if (evt.kind === 'item/agentMessage/delta') {
+        const payload = evt.payload && typeof evt.payload === 'object' && !Array.isArray(evt.payload)
+          ? (evt.payload as Record<string, unknown>)
+          : null
+        if (!payload || typeof payload.delta !== 'string') continue
+        if (streamingId !== payload.itemId) streaming = ''
+        streamingId = payload.itemId
+        streaming = (streaming + payload.delta).slice(0, 4000)
+      } else if (evt.kind === 'item/completed') {
+        const payload = evt.payload && typeof evt.payload === 'object' && !Array.isArray(evt.payload)
+          ? (evt.payload as Record<string, unknown>)
+          : null
+        const item = payload?.item && typeof payload.item === 'object' && !Array.isArray(payload.item)
+          ? (payload.item as Record<string, unknown>)
+          : null
+        if (item?.type === 'agentMessage' && typeof item.text === 'string' && item.text.trim()) {
+          latest = item.text.trim().slice(0, 4000)
+          streaming = ''
+        }
+      }
+    }
+    if (!page.hasMore || page.items.length === 0) break
+    cursor = page.nextAfter
+  }
+  const raw = (streaming.trim() || latest).trim()
+  return (raw.split('\n```bot-delivery')[0] ?? raw).trim().slice(0, 4000)
+}

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { identifier, sha256, WorkbenchError } from '../../../protocol.js'
 import { wireObject } from '../../../protocol/wire.js'
 import type { ModelRow } from '../../../store.js'
-import type { TeamDevice, TeamTarget } from '../../../team/device.js'
+import type { TeamProgressClientPort, TeamTargetSnapshot } from '../../../kernel/ports/cross-context-ports.js'
 import { archiveAcceptanceRules } from '../domain/progress-acceptance-rules.js'
 import {
   AC_STATUS_BUCKETS,
@@ -309,7 +309,7 @@ export class SpecClausesService {
   constructor(
     private readonly workbench: Workbench,
     private readonly specReads: SpecReadModel,
-    private readonly team?: TeamDevice,
+    private readonly team?: TeamProgressClientPort,
     private readonly ports: SpecClausesPorts = {},
   ) {
     this.repo = new SpecGovernanceRepository(workbench.store, workbench)
@@ -420,7 +420,7 @@ export class SpecClausesService {
   }
 
   private extractTeamAuthorityRecords(
-    detail: TeamTarget,
+    detail: TeamTargetSnapshot,
     originRestricted: boolean,
   ): {
     authoritySource: AuthoritySourceKind

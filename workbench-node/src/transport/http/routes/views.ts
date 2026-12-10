@@ -3,8 +3,8 @@ import { z } from 'zod'
 import { digest, opaqueId, proveSession, WorkbenchError } from '../../../protocol.js'
 import { isDefaultWorkbenchDataDir } from '../../../kernel/instance-registry.js'
 import { wireObject } from '../../../protocol/wire.js'
-import { dshDraftLinks, validDshSessionId } from '../../../contexts/spec-governance/index.js'
-import type { ServerContext } from '../context.js'
+import { validDshSessionId } from '../../../contexts/spec-governance/index.js'
+import type { SystemRoutesContext } from '../context.js'
 
 const dshGrantSchema = wireObject({
   specId: opaqueId.optional(),
@@ -32,7 +32,7 @@ const desktopFlushSchema = wireObject({
   ok: z.boolean(),
 })
 
-export function registerPublicChallengeRoute(app: Express, ctx: ServerContext): void {
+export function registerPublicChallengeRoute(app: Express, ctx: SystemRoutesContext): void {
   app.get('/api/desktop-challenge', (request, response) => {
     const challenge = digest.parse(request.query.challenge)
     ctx.assertActive()
@@ -41,7 +41,7 @@ export function registerPublicChallengeRoute(app: Express, ctx: ServerContext): 
   })
 }
 
-export function registerViewRoutes(app: Express, ctx: ServerContext): void {
+export function registerViewRoutes(app: Express, ctx: SystemRoutesContext): void {
 
   app.post('/api/dsh-view/grant', (request, response) => {
     const body = dshGrantSchema.parse(request.body)
@@ -49,7 +49,7 @@ export function registerViewRoutes(app: Express, ctx: ServerContext): void {
       if (body.specId !== undefined || body.notificationId !== ctx.dshNotificationId) {
         throw new WorkbenchError('INVALID_INPUT', '此作业通知已失效，请从工作台核对原作业。')
       }
-      if (!ctx.repositories.jobs.exists(body.jobId)) {
+      if (!ctx.jobLedger.jobExists(body.jobId)) {
         throw new WorkbenchError('INVALID_INPUT', '找不到此通知对应的作业。')
       }
     }
@@ -61,7 +61,7 @@ export function registerViewRoutes(app: Express, ctx: ServerContext): void {
 
   app.post('/api/dsh-view/draft-links', (request, response) => {
     try {
-      response.json(dshDraftLinks(ctx.workbench, request.body))
+      response.json(ctx.specGovernance.dshDraftLinks(request.body))
     } finally {
     }
   })

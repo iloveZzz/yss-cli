@@ -47,12 +47,12 @@ export interface BotSearchServicePort {
     }>
   }
 }
-import { listHomes, recordedHomes } from '../../spec-governance/index.js'
+import type { SpecGovernanceRepository } from '../../spec-governance/index.js'
 import {
   MAX_SKILL_FILE_BYTES,
   type BotFolderScope,
   type DiscoveredBotSkill,
-} from '../infrastructure/local-bots-admin.js'
+} from './admin/local-bots-admin.js'
 import { inside, missing } from '../../../kernel/app-paths.js'
 import { readSkillVersion, SKILL_EXAMPLE } from '../infrastructure/bot-skill-source.js'
 import { sha256 } from '../../../protocol.js'
@@ -98,6 +98,7 @@ export interface ReadOnlyToolTraceEvent {
 export interface ScopedReadOnlyToolsConfig {
   sessionKey: string
   workbench: Workbench
+  specGovernance?: Pick<SpecGovernanceRepository, 'recordedHomes' | 'listHomes'>
   store: WorkbenchStore
   searchService: BotSearchServicePort
   /** Server-locked caller identity scope. */
@@ -441,10 +442,10 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
     if (input.target === 'home') {
       // FR-04.2.2: Unique active product Home OWN `wiki/` ONLY (NEVER traverse sibling repos!)
       const projRootKey = wikiPathKey(targetRoot)
-      const allRecorded = recordedHomes(config.store)
+      const allRecorded = config.specGovernance?.recordedHomes() ?? []
       const matchingHomes: Array<{ id: string, root: string }> = []
       for (const h of allRecorded) {
-        const listed = (await listHomes(config.store, h.id)).homes[0]
+        const listed = (await config.specGovernance!.listHomes(h.id)).homes[0]
         if (!listed || listed.stale) continue
         const matchesProject = listed.projectIds.includes(projectId) || wikiPathKey(listed.root) === projRootKey
         if (matchesProject) matchingHomes.push({ id: listed.id, root: listed.root })
