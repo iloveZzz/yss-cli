@@ -2,9 +2,9 @@
 
 YSS 使用 Rust 安装项目模板、按需补装 Skills、生成 Java / Vue 空骨架和更新自身。CLI 命令与工作台界面由单个 `yss`（Windows 为 `yss.exe`）提供，无需 Go、Bun、Node 或 Python；当前源码的 Pi Agent 作业另需本机 Pi 及其运行环境，由工作台探测实际可用性。处理 Git 工作树时需要 Git；生成 Java 工程不执行 Maven，实际构建需要对应 JDK。
 
-当前源码版本为 Rust `3.25.3`。本地源码配套新版 Bundle 支持 `spec`、`backend`、`frontend`、`test`、`deploy`、`maintain` 六种 Profile，均可选择 `project` 或 `skills` 安装范围。发行目标为 macOS ARM64 与 Windows x86_64，已安装程序支持的类型可查 `yss init --help`，发行产物以 GitHub Release 为准。旧 Go 安装请使用新目录安装 Rust 版本。
+当前源码版本为 Rust `3.26.0`。内嵌 Bundle 支持 `spec`、`backend`、`frontend`、`test`、`deploy`、`maintain` 六种 Profile，均可选择 `project` 或 `skills` 安装范围。发行目标为 macOS ARM64 与 Windows x86_64，已安装程序支持的类型可查 `yss init --help`，发行产物以 GitHub Release 为准。旧 Go 安装请使用新目录安装 Rust 版本。
 
-独立桌面应用位于 `desktop/`，与 CLI 分别安装，并使用随包的 `yss` 提供工作台服务。当前桌面构建仅提供未签名候选；签名、公证及平台验证的范围以实际产物为准。构建方式见[桌面应用构建与发行](docs/desktop-build.md)。
+独立 Electron 桌面应用位于 `workbench-node/`，与 CLI 分别安装，并通过随包的 Node.js 启动工作台服务。候选的签名、公证及平台验证以实际产物为准。[桌面应用构建与发行](docs/desktop-build.md)
 
 ## 快速开始
 
@@ -23,6 +23,7 @@ yss sync --root ./my-project --dry-run
 初始化、已有项目接入、技能、脚手架、升级及参数示例见[命令与输出](docs/cli-help.md)。写命令直接执行；`--dry-run` 只预览，不创建根目录、锁、缓存或保存计划。未知文件不接管，即使内容相同；受管文件本地修改与来源修改冲突时整次拒绝。事务中断后先 `recover`，已提交事务只重试安全清理。
 
 ```text
+pnpm --dir workbench-node install --frozen-lockfile --ignore-scripts
 pnpm --dir ui install --frozen-lockfile
 pnpm --dir ui typecheck
 pnpm --dir ui lint
@@ -44,10 +45,9 @@ Rust 工具链锁定在 `rust-toolchain.toml`。Bundle 来自实际模板内容�
 
 ## 最近两个版本
 
+`3.26.0` 内嵌 Template `5.26.0`。支持六类工程安装和同步，工作台新增普通 Bot 从 CLI 交办、按请求标识恢复结果、按助手角色和工程检出执行专项任务，并补全漏读的 Spec 验收条款。
+
 `3.25.3` 内嵌 Template `5.25.3`。新增工作台运行中实例自动发现与防串库路由（`instances`、`AMBIGUOUS_WORKBENCH`）、全量单 Spec 命令 `--source`/`--root` 自然路径寻址、全链路 `dataDir` 透传，以及 `yss-spec-progress` 与多宿主非阻断钩子。
-
-`3.25.2` 内嵌 Template `5.25.2`。本机工作台使用随包 Node.js，支持团队 Spec 与 Bot 协作、OpenUI 进度研判、备份及显式 SQLite WAL 升降级。Apple 芯片上的新版工作台需要 macOS 13.5 或以上。
-
 
 [发布说明与安装包](docs/releases/README.md)
 
