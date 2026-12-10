@@ -82,7 +82,9 @@ export {
 } from './application/bot-repo-facts.js'
 export {
   buildBotRoundTrace,
+  type TraceViewerAccess,
 } from './application/local-bot-trace.js'
+export { BotTraceDiagnosisService } from './application/bot-trace-diagnosis.js'
 export {
   MAX_TOPIC_RECALL_PER_TURN,
   assertNoStructuredSecrets,

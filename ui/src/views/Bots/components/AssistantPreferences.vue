@@ -264,7 +264,7 @@ async function saveSkills() {
     </p>
     <template v-if="data">
       <template v-if="section === 'memory'">
-        <div class="bot-ui-surface p-3 space-y-2.5" data-glass-surface data-openui-surface="memory-switches">
+        <div class="bot-ui-surface p-3 space-y-2.5" data-glass-surface>
           <div class="bot-inline-choice">
             <Checkbox :id="uid + '-enabled'" :model-value="data.options.memoryEnabled" :disabled="busy || loading"
               @update:model-value="save({ action: 'memoryEnabled', enabled: $event === true })" />
@@ -283,7 +283,6 @@ async function saveSkills() {
           class="bot-ui-surface p-3.5 space-y-2.5"
           :data-tone="memoryBudget.exceeded ? 'danger' : memoryBudget.warning ? 'warn' : 'brand'"
           data-glass-surface
-          data-openui-surface="memory-budget"
           aria-label="个人记忆常驻预算"
         >
           <div class="flex flex-wrap items-center justify-between gap-2 text-xs">

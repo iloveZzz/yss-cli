@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Textarea } from '@/components/ui/textarea'
+import SingleSelect, { type SingleSelectOption } from '@/components/SingleSelect.vue'
 import { errorMessage } from '@/services/workbench'
 import {
   applyBotSetupProposal,
@@ -33,6 +34,18 @@ const emit = defineEmits<{
 }>()
 
 const expanded = ref(false)
+const profileSelectOptions: SingleSelectOption[] = Object.entries(botProfiles).map(([key, meta]) => ({
+  value: key,
+  label: meta.label,
+}))
+const createPermissionOptions: SingleSelectOption[] = [
+  { value: 'readOnly', label: '仅只读（readOnly）' },
+  { value: 'requestEdit', label: '可申请本轮编辑（requestEdit）' },
+]
+const updatePermissionOptions: SingleSelectOption[] = [
+  { value: '', label: '保持不变' },
+  ...createPermissionOptions,
+]
 const riskAck = ref(false)
 const dismissOpen = ref(false)
 const dismissFeedback = ref('')
@@ -572,9 +585,14 @@ async function handleRetryReceipt() {
                   </div>
                   <div>
                     <Label>Profile</Label>
-                    <select v-model="item.op.profile" class="h-9 w-full rounded-md border border-input bg-background px-2 text-xs">
-                      <option v-for="(meta, key) in botProfiles" :key="key" :value="key">{{ meta.label }}</option>
-                    </select>
+                    <SingleSelect
+                      :model-value="item.op.profile ?? ''"
+                      :options="profileSelectOptions"
+                      size="sm"
+                      aria-label="Profile"
+                      class="w-full"
+                      @update:model-value="value => { if (item.op.kind === 'create_assistant' || item.op.kind === 'update_assistant') item.op.profile = value as typeof item.op.profile }"
+                    />
                   </div>
                 </div>
                 <div v-if="item.op.kind === 'create_assistant' && item.op.avatar">
@@ -583,15 +601,14 @@ async function handleRetryReceipt() {
                 </div>
                 <div>
                   <Label>工程权限上限（默认保持只读）</Label>
-                  <select
-                    :value="item.op.permission ?? (item.op.kind === 'create_assistant' ? 'readOnly' : '')"
-                    class="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
-                    @change="item.op.permission = (($event.target as HTMLSelectElement).value || undefined) as 'readOnly' | 'requestEdit' | undefined"
-                  >
-                    <option v-if="item.op.kind === 'update_assistant'" value="">保持不变</option>
-                    <option value="readOnly">仅只读（readOnly）</option>
-                    <option value="requestEdit">可申请本轮编辑（requestEdit）</option>
-                  </select>
+                  <SingleSelect
+                    :model-value="item.op.permission ?? (item.op.kind === 'create_assistant' ? 'readOnly' : '')"
+                    :options="item.op.kind === 'update_assistant' ? updatePermissionOptions : createPermissionOptions"
+                    size="sm"
+                    aria-label="工程权限上限"
+                    class="w-full"
+                    @update:model-value="value => { if (item.op.kind === 'create_assistant' || item.op.kind === 'update_assistant') item.op.permission = (value || undefined) as 'readOnly' | 'requestEdit' | undefined }"
+                  />
                 </div>
                 <div>
                   <Label>角色指令</Label>

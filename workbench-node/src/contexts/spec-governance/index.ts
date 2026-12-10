@@ -10,6 +10,7 @@ export {
   type LocalArchiveProjectionResult,
 } from './infrastructure/archive-progress-projection.js'
 export { SpecGovernanceRepository } from './infrastructure/spec-governance-repository.js'
+export { SpecPortfolioAnalysisService } from './application/spec-portfolio-analysis.js'
 
 // Auto-consolidated bounded-context facade exports
 export {

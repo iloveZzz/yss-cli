@@ -13,6 +13,7 @@ import {
   ExternalLink,
   Layers,
   ShieldAlert,
+  Sparkles,
   Terminal,
   Wrench,
   X,
@@ -47,7 +48,8 @@ const props = defineProps<{
   trace: BotTrace
   selectedRow: TraceRenderRow | null
   selectedHiddenByFilter: boolean
-  activeTab: 'step' | 'overview'
+  activeTab: 'step' | 'overview' | 'diagnosis'
+  showDiagnosisTab?: boolean
   allRows: readonly TraceRenderRow[]
   totalDuration: number
   wallClockSegments: readonly WallClockSegment[]
@@ -60,7 +62,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  'update:activeTab': [tab: 'step' | 'overview']
+  'update:activeTab': [tab: 'step' | 'overview' | 'diagnosis']
   selectStep: [stepId: string]
   jumpTimestamp: [ms: number]
   jumpQuestion: [requestId: string]
@@ -324,7 +326,19 @@ async function downloadGuiFile(fileName: string) {
         :data-active="activeTab === 'overview' || undefined"
         @click="emit('update:activeTab', 'overview')"
       >
-        本轮总览与上下文
+        总览与上下文
+      </button>
+      <button
+        v-if="showDiagnosisTab"
+        type="button"
+        role="tab"
+        class="bt-inspector-tab inline-flex items-center gap-1"
+        :aria-selected="activeTab === 'diagnosis'"
+        :data-active="activeTab === 'diagnosis' || undefined"
+        @click="emit('update:activeTab', 'diagnosis')"
+      >
+        <Sparkles :size="12" aria-hidden="true" />
+        <span>智能诊断</span>
       </button>
       <Button
         v-if="isDrawer"
@@ -350,6 +364,10 @@ async function downloadGuiFile(fileName: string) {
     </div>
 
     <div class="bt-inspector-body">
+      <div v-if="showDiagnosisTab" v-show="activeTab === 'diagnosis'" class="bt-diagnosis-slot">
+        <slot name="diagnosis" />
+      </div>
+
       <!-- STEP DETAIL VIEW -->
       <template v-if="activeTab === 'step' && selectedRow">
         <header class="bt-step-header">
@@ -618,7 +636,7 @@ async function downloadGuiFile(fileName: string) {
       </template>
 
       <!-- OVERVIEW & CONTEXT VIEW -->
-      <template v-else>
+      <template v-else-if="activeTab === 'overview'">
         <!-- GUI Evidence Summary (spoiler-free up to replay cursor `t`, media hidden for DSH readonly) -->
         <section v-if="guiEvidenceAtCursor?.length" class="bt-card">
           <h4 class="bt-card-title">桌面控制取证（{{ guiEvidenceAtCursor.length }} 条）</h4>

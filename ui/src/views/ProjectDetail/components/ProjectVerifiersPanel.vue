@@ -3,6 +3,7 @@ import { onUnmounted, ref, shallowRef, watch } from 'vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import SingleSelect, { type SingleSelectOption } from '@/components/SingleSelect.vue'
 import { errorMessage } from '@/services/workbench'
 import {
   getProjectVerifiers,
@@ -17,6 +18,16 @@ const props = defineProps<{
   projectId: string
   active: boolean
 }>()
+
+const filterModeOptions: SingleSelectOption[] = [
+  { value: 'none', label: 'none（禁止按参数过滤，仅运行全量）' },
+  { value: 'file', label: 'file（白名单测试文件列表）' },
+  { value: 'pattern', label: 'pattern（受限名称模式 flag）' },
+]
+const filterSeparatorOptions: SingleSelectOption[] = [
+  { value: 'none', label: 'none' },
+  { value: '--', label: '--' },
+]
 
 interface EditableVerifier {
   id: string
@@ -270,27 +281,34 @@ onUnmounted(() => abortCtrl?.abort())
         </div>
         <div class="grid gap-3 md:grid-cols-2">
           <div class="space-y-2 rounded border p-2.5 text-sm">
-            <label class="grid gap-1">
+            <div class="grid gap-1">
               <span>结构化目标筛选策略（Filter）</span>
-              <select v-model="row.filterMode" class="rounded border bg-background px-2.5 py-1.5 text-sm">
-                <option value="none">none（禁止按参数过滤，仅运行全量）</option>
-                <option value="file">file（白名单测试文件列表）</option>
-                <option value="pattern">pattern（受限名称模式 flag）</option>
-              </select>
-            </label>
+              <SingleSelect
+                :model-value="row.filterMode"
+                :options="filterModeOptions"
+                size="sm"
+                aria-label="结构化目标筛选策略"
+                class="w-full"
+                @update:model-value="value => { row.filterMode = (value === 'file' || value === 'pattern' ? value : 'none') }"
+              />
+            </div>
             <template v-if="row.filterMode === 'file'">
               <div class="grid gap-2 sm:grid-cols-2">
                 <label class="grid gap-1 text-xs">
                   <span>前缀参数（每行一个，如 --testNamePattern 前导参数）</span>
                   <textarea v-model="row.filterPrefixArgsText" rows="2" class="rounded border bg-background px-2 py-1 font-mono" />
                 </label>
-                <label class="grid gap-1 text-xs">
+                <div class="grid gap-1 text-xs">
                   <span>参数分隔符</span>
-                  <select v-model="row.filterSeparator" class="rounded border bg-background px-2 py-1">
-                    <option value="none">none</option>
-                    <option value="--">--</option>
-                  </select>
-                </label>
+                  <SingleSelect
+                    :model-value="row.filterSeparator"
+                    :options="filterSeparatorOptions"
+                    size="sm"
+                    aria-label="参数分隔符"
+                    class="w-full"
+                    @update:model-value="value => { row.filterSeparator = value === '--' ? '--' : 'none' }"
+                  />
+                </div>
                 <label class="grid gap-1 text-xs">
                   <span>允许目录前缀（每行一个相对路径）</span>
                   <textarea v-model="row.filterAllowedDirsText" rows="2" placeholder="test/" class="rounded border bg-background px-2 py-1 font-mono" />

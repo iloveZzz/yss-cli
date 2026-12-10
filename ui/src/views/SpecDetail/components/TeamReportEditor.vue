@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, useId } from 'vue'
 import { Button } from '@/components/ui/button'
+import SingleSelect, { type SingleSelectOption } from '@/components/SingleSelect.vue'
 import { teamId, type Evidence, type Report, type TeamRound } from '@/services/workbench-team'
 
 const props = defineProps<{ round: TeamRound; projectId: string; account?: string; busy: boolean; online: boolean; draft?: Report }>()
@@ -23,6 +24,38 @@ const form = reactive({
   endpointObservation: '', endpointOriginal: '', endpointOrigin: '', bindingId: '', observationOnly: false, failureIds: '',
 })
 const selected = computed(() => items.find(item => item.id === form.item))
+const stepSelectOptions: SingleSelectOption[] = steps.map(step => ({ value: step.id, label: `${step.id} ${step.title}`.trim() }))
+const stepStateOptions: SingleSelectOption[] = [
+  { value: 'doing', label: '进行中' },
+  { value: 'done', label: '已完成' },
+  { value: 'blocked', label: '阻塞' },
+]
+const itemSelectOptions = computed<SingleSelectOption[]>(() => [
+  { value: '', label: '一般阶段进展' },
+  ...items
+    .filter(item => item.step === form.step && item.state !== 'ownershipPending')
+    .map(item => ({ value: item.id, label: item.id })),
+])
+const evidenceKindOptions: SingleSelectOption[] = [
+  { value: 'actual', label: '实际验证' },
+  { value: 'integration', label: '组合联调' },
+  { value: 'environment', label: '指定环境' },
+  { value: 'simulation', label: '模拟' },
+  { value: 'ci', label: 'CI 结果' },
+]
+const resultOptions: SingleSelectOption[] = [
+  { value: 'pass', label: '通过' },
+  { value: 'fail', label: '失败' },
+]
+function onSelectStep(value: string) {
+  form.step = value
+  form.item = ''
+}
+function onSelectItem(value: string) {
+  form.item = value
+  const matched = items.find(item => item.id === value)
+  form.kind = matched?.evidenceKind ?? 'actual'
+}
 function save(event: SubmitEvent) {
   const action: Report = {
     kind: 'report', operationId: '', projectId: props.projectId, ...basis, step: form.step,
@@ -50,14 +83,29 @@ function save(event: SubmitEvent) {
   <form class="grid gap-3 rounded-md border p-4 md:grid-cols-2" @submit.prevent="save">
     <p class="text-sm text-muted-foreground md:col-span-2">报告采用 {{ basis.goalVersion }} · 候选 {{ basis.candidate }}</p>
     <p v-if="draft" class="text-sm text-muted-foreground md:col-span-2">已带入原报告内容。请为此版本重新核对检查与凭证。</p>
-    <label class="grid gap-1">实际步骤（必填）
-      <select v-model="form.step" required class="team-control" @change="form.item = ''">
-        <option v-for="step in steps" :key="step.id" :value="step.id">{{ step.id }} {{ step.title }}</option>
-      </select>
-    </label>
-    <label class="grid gap-1">步骤状态 <select v-model="form.state" class="team-control">
-      <option value="doing">进行中</option><option value="done">已完成</option><option value="blocked">阻塞</option>
-    </select></label>
+    <div class="grid gap-1">
+      <span class="text-xs text-muted-foreground">实际步骤（必填）</span>
+      <SingleSelect
+        :model-value="form.step"
+        :options="stepSelectOptions"
+        size="sm"
+        aria-label="实际步骤"
+        required
+        class="w-full"
+        @update:model-value="onSelectStep"
+      />
+    </div>
+    <div class="grid gap-1">
+      <span class="text-xs text-muted-foreground">步骤状态</span>
+      <SingleSelect
+        :model-value="form.state"
+        :options="stepStateOptions"
+        size="sm"
+        aria-label="步骤状态"
+        class="w-full"
+        @update:model-value="value => { form.state = value as Report['state'] }"
+      />
+    </div>
     <label class="grid gap-1 md:col-span-2">实际结果或阻塞（必填）
       <textarea v-model="form.summary" required maxlength="4000" class="team-control" />
     </label>
@@ -66,21 +114,41 @@ function save(event: SubmitEvent) {
     <label v-if="!round.active" class="flex items-center gap-2 md:col-span-2">
       <input v-model="form.observationOnly" type="checkbox" />归属暂缺，作为原轮待核对观察
     </label>
-    <label class="grid gap-1 md:col-span-2">对应条款
-      <select v-model="form.item" class="team-control" @change="form.kind = selected?.evidenceKind ?? 'actual'">
-        <option value="">一般阶段进展</option>
-        <option v-for="item in items.filter(item => item.step === form.step && item.state !== 'ownershipPending')" :key="item.id">{{ item.id }}</option>
-      </select>
-    </label>
+    <div class="grid gap-1 md:col-span-2">
+      <span class="text-xs text-muted-foreground">对应条款</span>
+      <SingleSelect
+        :model-value="form.item"
+        :options="itemSelectOptions"
+        size="sm"
+        aria-label="对应条款"
+        class="w-full"
+        @update:model-value="onSelectItem"
+      />
+    </div>
     <template v-if="form.item">
       <p class="text-sm text-muted-foreground md:col-span-2">{{ selected?.rule }}</p>
-      <label class="grid gap-1">凭证类型 <select v-model="form.kind" class="team-control">
-        <option value="actual">实际验证</option><option value="integration">组合联调</option>
-        <option value="environment">指定环境</option><option value="simulation">模拟</option><option value="ci">CI 结果</option>
-      </select></label>
-      <label class="grid gap-1">观察结果 <select v-model="form.result" class="team-control">
-        <option value="pass">通过</option><option value="fail">失败</option>
-      </select></label>
+      <div class="grid gap-1">
+        <span class="text-xs text-muted-foreground">凭证类型</span>
+        <SingleSelect
+          :model-value="form.kind"
+          :options="evidenceKindOptions"
+          size="sm"
+          aria-label="凭证类型"
+          class="w-full"
+          @update:model-value="value => { form.kind = value as Evidence['kind'] }"
+        />
+      </div>
+      <div class="grid gap-1">
+        <span class="text-xs text-muted-foreground">观察结果</span>
+        <SingleSelect
+          :model-value="form.result"
+          :options="resultOptions"
+          size="sm"
+          aria-label="观察结果"
+          class="w-full"
+          @update:model-value="value => { form.result = (value === 'fail' ? 'fail' : 'pass') }"
+        />
+      </div>
       <label class="grid gap-1">实际检查（必填） <textarea v-model="form.check" required class="team-control" /></label>
       <label class="grid gap-1">观察细节（必填） <textarea v-model="form.observation" required class="team-control" /></label>
       <label class="grid gap-1">可核对的凭证出处（必填） <input v-model="form.reference" required class="team-control" /></label>

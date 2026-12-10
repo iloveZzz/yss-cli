@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import SingleSelect, { type SingleSelectOption } from '@/components/SingleSelect.vue'
 import { ApiError, dateLabel, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import {
   localTeam, saveTeamReport, submitTeamReport, teamAbandonPending, teamAction, teamArtifactText, teamConvertHistorical,
@@ -20,6 +21,27 @@ const route = useRoute()
 const local = ref<LocalTeam>()
 const detail = ref<TeamDetail>()
 const projects = ref<TeamProject[]>([])
+const projectSelectOptions = computed<SingleSelectOption[]>(() => [
+  { value: '', label: '请选择已获授权的项目' },
+  ...projects.value.map(entry => ({ value: entry.id, label: entry.title })),
+])
+const oldKindSelectOptions = computed<SingleSelectOption[]>(() =>
+  Object.entries(oldLabel).map(([key, label]) => ({ value: key, label })),
+)
+const oldStateSelectOptions: SingleSelectOption[] = [
+  { value: 'active', label: '在办' },
+  { value: 'ended', label: '已结束' },
+  { value: 'unknown', label: '待核对' },
+]
+const oldCoverageSelectOptions: SingleSelectOption[] = [
+  { value: 'selected', label: '指定条款或步骤' },
+  { value: 'all', label: '整个范围' },
+  { value: 'unknown', label: '待核对' },
+]
+const ownershipOutcomeOptions: SingleSelectOption[] = [
+  { value: 'resume', label: '无重叠，恢复团队办理' },
+  { value: 'redirect', label: '仍由旧轮继续办理' },
+]
 const account = ref<string>()
 const project = ref('')
 const requestedRound = () => props.sharedId && typeof route.query.round === 'string' ? route.query.round : ''
@@ -453,12 +475,17 @@ function switchRound(id: string) {
     <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
     <p v-if="notice" role="status" class="text-sm">{{ notice }}</p>
     <p v-if="readAt && !online" class="text-sm text-muted-foreground">共享结果尚未刷新。需要在线办理的决定暂不可用。</p>
-    <label v-if="projects.length > 1 && localId" class="grid max-w-sm gap-1">当前团队项目
-      <select v-model="project" class="team-control" @change="reselect">
-        <option value="">请选择已获授权的项目</option>
-        <option v-for="entry in projects" :key="entry.id" :value="entry.id">{{ entry.title }}</option>
-      </select>
-    </label>
+    <div v-if="projects.length > 1 && localId" class="grid max-w-sm gap-1">
+      <span class="text-xs text-muted-foreground">当前团队项目</span>
+      <SingleSelect
+        :model-value="project"
+        :options="projectSelectOptions"
+        size="sm"
+        aria-label="当前团队项目"
+        class="w-full"
+        @update:model-value="value => { project = value; reselect() }"
+      />
+    </div>
     <p v-if="local?.projects?.length === 0" class="text-sm text-muted-foreground">该来源尚未匹配当前账号可见的团队项目。</p>
     <p v-if="localNeedsReview"
       class="text-sm text-muted-foreground">本机材料或检出待核对。团队进度仍以本轮采用的候选为准。</p>
@@ -713,26 +740,58 @@ function switchRound(id: string) {
     </form>
     <form v-if="ownership" class="grid gap-3 rounded border p-3 md:grid-cols-2" @submit.prevent="saveOwnership">
       <h4 class="font-medium md:col-span-2">{{ ownership.mode === 'resolve' ? '处理归属' : '保存旧轮核对' }}</h4>
-      <label class="grid gap-1">原入口 <select v-model="ownership.old.kind" class="team-control">
-        <option v-for="(label, key) in oldLabel" :key="key" :value="key">{{ label }}</option>
-      </select></label>
+      <div class="grid gap-1">
+        <span class="text-xs text-muted-foreground">原入口</span>
+        <SingleSelect
+          :model-value="ownership.old.kind"
+          :options="oldKindSelectOptions"
+          size="sm"
+          aria-label="原入口"
+          class="w-full"
+          @update:model-value="value => { if (ownership) ownership.old.kind = value as typeof ownership.old.kind }"
+        />
+      </div>
       <label class="grid gap-1">原轮标识 <input v-model="ownership.old.id" required class="team-control" /></label>
       <label class="grid gap-1">原采用版本 <input v-model="ownership.old.targetVersion" required class="team-control" /></label>
-      <label class="grid gap-1">实际旧轮状态 <select v-model="ownership.old.state" class="team-control">
-        <option value="active">在办</option><option value="ended">已结束</option><option value="unknown">待核对</option>
-      </select></label>
-      <label class="grid gap-1">实际覆盖 <select v-model="ownership.old.coverage" class="team-control">
-        <option value="selected">指定条款或步骤</option><option value="all">整个范围</option><option value="unknown">待核对</option>
-      </select></label>
+      <div class="grid gap-1">
+        <span class="text-xs text-muted-foreground">实际旧轮状态</span>
+        <SingleSelect
+          :model-value="ownership.old.state"
+          :options="oldStateSelectOptions"
+          size="sm"
+          aria-label="实际旧轮状态"
+          class="w-full"
+          @update:model-value="value => { if (ownership) ownership.old.state = value as typeof ownership.old.state }"
+        />
+      </div>
+      <div class="grid gap-1">
+        <span class="text-xs text-muted-foreground">实际覆盖</span>
+        <SingleSelect
+          :model-value="ownership.old.coverage"
+          :options="oldCoverageSelectOptions"
+          size="sm"
+          aria-label="实际覆盖"
+          class="w-full"
+          @update:model-value="value => { if (ownership) ownership.old.coverage = value as typeof ownership.old.coverage }"
+        />
+      </div>
       <label class="grid gap-1">覆盖条款编号 <input v-model="ownership.itemText" placeholder="用空格分隔" class="team-control" /></label>
       <label class="grid gap-1">覆盖步骤编号 <input v-model="ownership.stepText" placeholder="用空格分隔" class="team-control" /></label>
       <label class="grid gap-1">旧轮核对依据 <input v-model="ownership.old.reference" required class="team-control" /></label>
       <label class="grid gap-1">原件链接 <input v-model="ownership.old.url" type="url" class="team-control" /></label>
       <label class="grid gap-1">原件所属项目 <input v-model="ownership.old.originProjectId" class="team-control" /></label>
       <template v-if="ownership.mode === 'resolve'">
-        <label class="grid gap-1">处置 <select v-model="ownership.outcome" class="team-control">
-          <option value="resume">无重叠，恢复团队办理</option><option value="redirect">仍由旧轮继续办理</option>
-        </select></label>
+        <div class="grid gap-1">
+          <span class="text-xs text-muted-foreground">处置</span>
+          <SingleSelect
+            :model-value="ownership.outcome"
+            :options="ownershipOutcomeOptions"
+            size="sm"
+            aria-label="处置"
+            class="w-full"
+            @update:model-value="value => { if (ownership) ownership.outcome = (value === 'redirect' ? 'redirect' : 'resume') }"
+          />
+        </div>
         <label class="grid gap-1">决定原因 <input v-model="ownership.reason" required class="team-control" /></label>
         <label class="grid gap-1">决定出处 <input v-model="ownership.source" required class="team-control" /></label>
       </template>

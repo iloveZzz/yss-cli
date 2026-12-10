@@ -4,7 +4,7 @@ import { archiveProjectVisible, archiveReportProjects } from '../../contexts/spe
 import { sha256, WorkbenchError } from '../../protocol.js'
 import type { PilotBasis, PilotCompare, PilotEvidence, PilotFacts, PilotItem, PilotProject, PilotStage } from '../../protocol/progress-pilot.js'
 import type { ModelRow } from '../../store.js'
-import type { Workbench } from '../../contexts/spec-governance/index.js'
+import type { SpecGovernanceRepository, Workbench } from '../../contexts/spec-governance/index.js'
 
 export const fingerprint = (value: unknown) => sha256(JSON.stringify(value))
 export const row = (value: unknown): ModelRow => value && typeof value === 'object' && !Array.isArray(value)
@@ -60,7 +60,7 @@ export type LocalPilot = {
   evidence: Map<string, PilotEvidence>; canContinue: boolean;
 }
 
-export function localFacts(workbench: Workbench, id: string, spec: ModelRow, read: Lifecycle,
+export function localFacts(workbench: Workbench, specGovernance: SpecGovernanceRepository, id: string, spec: ModelRow, read: Lifecycle,
   selected?: PilotBasis): LocalPilot {
   const links: LocalPilot['links'] = new Map()
   const evidence = new Map<string, PilotEvidence>()
@@ -111,7 +111,7 @@ export function localFacts(workbench: Workbench, id: string, spec: ModelRow, rea
     const matching = decisions.filter(record => record.goalVersion === version && record.scope === goal.scope)
     const records = latest.goalVersion === version ? [latest, ...matching.filter(record => record.id !== latest.id)] : matching
     const versions = (requested ? records : records.slice(0, 1)).filter(decision => decision.decision === 'confirm').flatMap(decision => {
-      const snapshot = row(workbench.store.extensionById('lifecycleAcceptedCandidate', str(decision.id)))
+      const snapshot = row(specGovernance.readOwnedRecord('lifecycleAcceptedCandidate', str(decision.id)))
       if (snapshot.decisionId !== decision.id) return []
       return rows(snapshot.versions).filter(item => localProjectVisible(workbench, str(item.projectId)))
         .map(item => str(item.commit || item.workingTreeDigest)).filter(value => value && (!requested || requested.includes(value)))

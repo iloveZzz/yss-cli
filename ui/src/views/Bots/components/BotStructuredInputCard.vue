@@ -6,6 +6,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import SingleSelect from '@/components/SingleSelect.vue'
 import { errorMessage } from '@/services/workbench'
 import {
   cancelStructuredInput,
@@ -180,16 +181,16 @@ async function copyText(text: string) {
             :disabled="!canAct || busy"
             rows="3"
           />
-          <select
+          <SingleSelect
             v-else-if="field.type === 'select'"
             :id="`si-${card.id}-${field.id}`"
             v-model="formValues[field.id]"
+            :options="[{ value: '', label: '请选择…' }, ...(field.options ?? []).map(opt => ({ value: opt, label: opt }))]"
+            size="sm"
             :disabled="!canAct || busy"
-            class="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
-          >
-            <option value="">请选择…</option>
-            <option v-for="opt in field.options ?? []" :key="opt" :value="opt">{{ opt }}</option>
-          </select>
+            :aria-label="field.label"
+            class="w-full"
+          />
           <Input
             v-else
             :id="`si-${card.id}-${field.id}`"

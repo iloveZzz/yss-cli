@@ -31,6 +31,7 @@ const props = defineProps<{ job: BotRound; archived: boolean; avatar?: BotAvatar
   contextUsage?: BotContextUsageSnapshot | null;
   canFillAssistantUi?: boolean;
   appendAssistantUi?: (text: string) => Promise<boolean>;
+  sendTraceFixTurn?: (text: string) => Promise<boolean>;
   roundCanvases?: readonly BotCanvasSnapshot[];
   latestVersionByLogical?: Readonly<Record<string, number>>;
   prepareQuestionContinuation?: (job: BotRound, question: BotQuestion, answer: string) => Promise<boolean> }>()
@@ -935,6 +936,11 @@ function restore(event: Event) {
       </div>
     </section>
     <BotTraceDialog v-if="traceRequested" v-model="traceOpen" :trace="trace" :assistant="job.bot.assistantName"
-      :conversation-id="job.bot.conversationId" :job-id="job.id" :error="error" @question="jump" @retry="retry++" @closed="restore" />
+      :conversation-id="job.bot.conversationId" :job-id="job.id" :error="error"
+      :can-fill-draft="Boolean(canFillAssistantUi && appendAssistantUi)"
+      :can-send-fix-turn="Boolean(canFillAssistantUi && sendTraceFixTurn)"
+      @fill-draft="text => { void appendAssistantUi?.(text) }"
+      @send-fix-turn="text => { void sendTraceFixTurn?.(text) }"
+      @question="jump" @retry="retry++" @closed="restore" />
   </article>
 </template>

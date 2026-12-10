@@ -1,10 +1,10 @@
 import { asDeliveryTask, DELIVERY_TASK_KIND, type DeliveryScope, type StoredDeliveryTask, type StoredFrozenRef } from '../../contexts/delivery-autonomy/index.js'
 import { allowedSpec, fingerprint, localProjectVisible, pilotPath, row, str } from './progress-pilot-local.js'
 import type { SharedPilot } from './progress-pilot-team.js'
-import type { PilotBasis, PilotEvidence, PilotFacts, PilotLink, PilotRoute } from '../../protocol/progress-pilot.js'
+import type { PilotBasis, PilotDeliveryAction, PilotEvidence, PilotFacts, PilotLink, PilotRoute } from '../../protocol/progress-pilot.js'
 import type { ModelRow } from '../../store.js'
-import type { Workbench } from '../../contexts/spec-governance/index.js'
-import type { SpecGovernanceRepository } from '../../contexts/spec-governance/index.js'
+import type { SpecClausesService, SpecGovernanceRepository, Workbench } from '../../contexts/spec-governance/index.js'
+import type { OpenUiModelExecutionPort } from '../../kernel/ports/openui-ports.js'
 
 export interface PilotSessionView {
   readonly kind: string
@@ -19,6 +19,8 @@ export interface PilotServerContext {
   readonly databaseId: string
   readonly workbench: Workbench
   readonly specGovernance: SpecGovernanceRepository
+  readonly specClauses: SpecClausesService
+  readonly openUiModelPort: OpenUiModelExecutionPort
   readonly deliveryRepo: { list(kind: string): ModelRow[] }
   readonly delivery: {
     list(specId?: string): Array<{ id: string }>
@@ -40,21 +42,35 @@ export interface PilotServerContext {
   readonly queue: {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     list(): { items: any[] }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    command(id: string, body: unknown): Promise<any>
   }
   assertActive(): void
+}
+
+export type PilotLocalActionTarget = {
+  readonly linkId: string
+  readonly actionType: 'resume_delivery' | 'open_delivery'
+  readonly queueItemId?: string
+  readonly queueVersion?: number
+  readonly route: PilotRoute
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type DeliveryView = any
 type DeliverySelection = { task: DeliveryView; project: string; scope: DeliveryScope; specId: string; dispatchRequestId?: string }
-export type PilotDeliveryAccess = { observations: Map<string, string>; readableTasks: Set<string> }
+export type PilotDeliveryAccess = {
+  observations: Map<string, string>
+  readableTasks: Set<string>
+  localActions: Map<string, PilotLocalActionTarget>
+}
 const acceptedStatus = new Set(['queued', 'running', 'paused', 'suspended', 'revoking', 'revoking_paused'])
 const liveJob = new Set(['preparing', 'queued', 'starting', 'running', 'stopping', 'cancelling', 'canceling', 'dispatching', 'awaitingInput', 'waitingForInput'])
 
 export function pilotDelivery(ctx: PilotServerContext, view: PilotSessionView, localId: string | undefined,
   basis: PilotBasis, facts: Partial<PilotFacts>, canContinue: boolean, evidence: Map<string, PilotEvidence>,
   links: Map<string, PilotRoute>, selected?: PilotBasis, team?: SharedPilot['team']) {
-  const access: PilotDeliveryAccess = { observations: new Map(), readableTasks: new Set() }
+  const access: PilotDeliveryAccess = { observations: new Map(), readableTasks: new Set(), localActions: new Map() }
   if (view.readOnly || basis.source === 'issue' || (!localId && !team)) return { facts, ...access }
   const items = facts.items ?? []
   const state = facts.delivery ?? []
@@ -196,10 +212,19 @@ export function pilotDelivery(ctx: PilotServerContext, view: PilotSessionView, l
   const receipt = task.receipts.findLast((receipt: { frozen: { id: string } }) => receipt.frozen.id === latest?.id)
   const receiptText = receipt ? (receipt.passed ? '原验收回执已通过' : '原验收回执已退回') + ' · ' + receipt.createdAt : undefined
   const add = (label: string, status: string, identity: unknown, path: string,
-    query: Record<string, string>, handler = assignee, detail = receiptText) => {
+    query: Record<string, string>, handler = assignee, detail = receiptText, localAction?: PilotDeliveryAction, actionMeta?: { queueItemId?: string; queueVersion?: number }) => {
     const link = action(label, identity, path, query)
     access.observations.set(link.id, taskKey(selection))
-    state.push({ project, label, state: status, assignee: handler, receipt: detail, link })
+    if (localAction && !view.readOnly) {
+      access.localActions.set(link.id, {
+        linkId: link.id,
+        actionType: localAction.type,
+        queueItemId: actionMeta?.queueItemId,
+        queueVersion: actionMeta?.queueVersion,
+        route: { path, query },
+      })
+    }
+    state.push({ project, label, state: status, assignee: handler, receipt: detail, link, ...(localAction ? { localAction } : {}) })
   }
   const mandates = ctx.mandates.listForDelivery(task.id).filter(value => !value.supersededById &&
     value.specId === specId && value.specVersion === basis.adopted && value.implement.projectId === scope.implement.projectId)
@@ -224,8 +249,19 @@ export function pilotDelivery(ctx: PilotServerContext, view: PilotSessionView, l
     add('查看原交付任务', '多个队列记录待核对', [task.id, 'queue'], destination, original)
   } else if (queue[0]) {
     const queued = queue[0]
-    add('打开原队列项', queued.status === 'queued' ? '排队中' : '已受理', [queued.id, queued.status], '/jobs',
-      { queue: queued.id }, mandates.find(value => value.id === queued.ref.mandateId)?.implement.assistantName)
+    const resumable = !team && !view.readOnly && queued.status === 'paused' && typeof queued.version === 'number'
+    const localAction: PilotDeliveryAction | undefined = resumable
+      ? {
+          type: 'resume_delivery',
+          label: '一键恢复本机任务',
+          deliveryId: task.id,
+          requiresConfirm: true,
+          confirmSummary: `将恢复当前暂停的本机交付队列任务（${task.id}）并继续执行。`,
+        }
+      : undefined
+    add('打开原队列项', queued.status === 'queued' ? '排队中' : queued.status === 'paused' ? '已暂停' : '已受理', [queued.id, queued.status], '/jobs',
+      { queue: queued.id }, mandates.find(value => value.id === queued.ref.mandateId)?.implement.assistantName,
+      receiptText, localAction, resumable ? { queueItemId: queued.id, queueVersion: queued.version } : undefined)
   } else {
     const request = task.acceptanceRequests?.find((value: { frozenId: string; revision: number; specVersion: string; state: string }) => value.frozenId === latest?.id && value.revision === scope.revision &&
       value.specVersion === basis.adopted && value.state !== 'failed')

@@ -724,7 +724,13 @@ const pageActionsInToolbar = useDshPageActions(() => {
           </Collapsible>
         </TabsContent>
         <TabsContent v-if="progressPilot && tab === 'analysis'" value="analysis" as="section">
-          <ProgressPilotPanel :key="spec.record.id" source="local" :spec-id="spec.record.id" />
+          <ProgressPilotPanel
+            :key="spec.record.id"
+            source="local"
+            :spec-id="spec.record.id"
+            @locate-source="locateClauseInSource"
+            @open-question="setQuery({ tab: 'content', questionId: $event })"
+          />
         </TabsContent>
         <TabsContent value="resources" as="section">
           <div class="platform-section">

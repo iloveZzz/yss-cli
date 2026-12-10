@@ -5,6 +5,7 @@ import { Activity, ArrowUpRight, BookOpen, Copy, Database, Download, Eye, FileCo
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import SingleSelect, { type SingleSelectOption } from '@/components/SingleSelect.vue'
 import { dateLabel, errorMessage } from '@/services/workbench'
 import {
   archiveProjectFact,
@@ -80,6 +81,58 @@ const coordinators = ref<CoordinatorMandateItem[]>([])
 const metricsWindow = ref<number | 'all'>(30)
 const baseline = ref<BaselineMetricsSnapshot | null>(null)
 const coordFormOpen = ref(false)
+const projectSelectOptions = computed<SingleSelectOption[]>(() => [
+  { value: '', label: '选择工程' },
+  ...props.projects.map(p => ({ value: p.id, label: p.name })),
+])
+const allProjectFilterOptions = computed<SingleSelectOption[]>(() => [
+  { value: '', label: '全部工程' },
+  ...props.projects.map(p => ({ value: p.id, label: p.name })),
+])
+const optionalProjectOptions = computed<SingleSelectOption[]>(() => [
+  { value: '', label: '未指定工程' },
+  ...props.projects.map(p => ({ value: p.id, label: p.name })),
+])
+const factProjectOptions = computed<SingleSelectOption[]>(() =>
+  props.projects.map(p => ({ value: p.id, label: p.name })),
+)
+const soloConversationOptions = computed<SingleSelectOption[]>(() => [
+  { value: '', label: '选择存量普通单聊' },
+  ...soloConversations.value.map(c => ({ value: c.id, label: `${c.title} (${c.id.slice(0, 8)})` })),
+])
+const noteConversationOptions = computed<SingleSelectOption[]>(() =>
+  soloConversations.value.map(c => ({ value: c.id, label: `${c.title} (${c.id.slice(0, 8)})` })),
+)
+const assistantFilterOptions = computed<SingleSelectOption[]>(() => [
+  { value: '', label: '全部助手' },
+  ...(props.bots ?? []).map(b => ({ value: b.id, label: b.name })),
+])
+const watcherKindOptions: SingleSelectOption[] = [
+  { value: 'mr_watcher', label: 'MR 外部盯盘（Watcher）' },
+  { value: 'team_watcher', label: '团队步骤盯盘（Watcher）' },
+  { value: 'conversation_heartbeat', label: '单聊会话跟进（Heartbeat）' },
+]
+const noteTargetKindOptions: SingleSelectOption[] = [
+  { value: 'conversation', label: '普通单聊会话' },
+  { value: 'mandate', label: '运行/排队中 Mandate' },
+]
+const reviewModeOptions: SingleSelectOption[] = [
+  { value: 'advisor', label: 'Advisor 独立二审' },
+  { value: 'committee', label: 'Committee 双模型辩论' },
+]
+const reviewTargetKindOptions: SingleSelectOption[] = [
+  { value: 'spec', label: 'Spec 规格' },
+  { value: 'l1_draft', label: '待审 L1-Draft' },
+  { value: 'frozen_candidate', label: '已冻结候选' },
+]
+const searchTypeOptions: SingleSelectOption[] = [
+  { value: 'all', label: '全部类型' },
+  { value: 'conversation_round', label: '普通问答' },
+  { value: 'episodic_log', label: '情景工作日志' },
+  { value: 'delivery_summary', label: '交付摘要' },
+  { value: 'personal_memory', label: '个人记忆' },
+  { value: 'project_fact', label: '项目事实' },
+]
 const coordSpecId = ref('')
 const coordChildren = ref<Array<{ projectId: string; deliveryId: string; dependsOn: string; allowedPaths: string; requiredVerifiers: string; maxRounds: number }>>([
   { projectId: '', deliveryId: '', dependsOn: '', allowedPaths: 'src/', requiredVerifiers: '', maxRounds: 4 },
@@ -547,7 +600,7 @@ onMounted(() => { void loadTabData(activeTab.value) })
 </script>
 
 <template>
-  <section class="bot-ui-surface mt-6 p-4 sm:p-5" data-glass-surface data-openui-surface="iteration-workspace" aria-label="Bot 优化迭代工作台">
+  <section class="bot-ui-surface mt-6 p-4 sm:p-5" data-glass-surface aria-label="Bot 优化迭代工作台">
     <div class="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-border/70">
       <div class="bot-ui-tabs" role="tablist" aria-label="迭代能力分区">
         <button type="button" role="tab" class="bot-ui-tab" :aria-selected="activeTab === 'wave3'" @click="activeTab = 'wave3'">
@@ -658,10 +711,7 @@ onMounted(() => { void loadTabData(activeTab.value) })
         <div v-if="coordFormOpen && !readOnly" class="mt-2 space-y-2 rounded-md border border-border p-3 text-xs">
           <Input v-model="coordSpecId" placeholder="目标 Spec ID（例如 2026-12-08-xxx）" />
           <div v-for="(child, idx) in coordChildren" :key="idx" class="grid gap-2 rounded border border-border/60 p-2 sm:grid-cols-3">
-            <select v-model="child.projectId" class="rounded border border-border bg-background px-2 py-1 text-xs" aria-label="子仓工程">
-              <option value="">选择工程</option>
-              <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option>
-            </select>
+            <SingleSelect v-model="child.projectId" :options="projectSelectOptions" size="sm" aria-label="子仓工程" class="w-full" />
             <Input v-model="child.deliveryId" placeholder="绑定交付任务 ID（可选）" />
             <Input v-model="child.dependsOn" placeholder="依赖工程 ID（逗号分隔）" />
             <Input v-model="child.allowedPaths" placeholder="写路径白名单（逗号分隔）" />
@@ -717,19 +767,30 @@ onMounted(() => { void loadTabData(activeTab.value) })
       </div>
       <div v-if="watcherFormOpen && !readOnly" class="space-y-2 rounded-md border border-border p-3 text-xs">
         <div class="grid gap-2 sm:grid-cols-3">
-          <select v-model="newWatcherKind" class="rounded border border-border bg-background px-2 py-1 text-xs" aria-label="盯盘类型">
-            <option value="mr_watcher">MR 外部盯盘（Watcher）</option>
-            <option value="team_watcher">团队步骤盯盘（Watcher）</option>
-            <option value="conversation_heartbeat">单聊会话跟进（Heartbeat）</option>
-          </select>
-          <select v-if="newWatcherKind !== 'conversation_heartbeat'" v-model="newWatcherProjectId" class="rounded border border-border bg-background px-2 py-1 text-xs" aria-label="所属工程">
-            <option value="">选择工程</option>
-            <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option>
-          </select>
-          <select v-else v-model="newWatcherConversationId" class="rounded border border-border bg-background px-2 py-1 text-xs" aria-label="绑定单聊会话">
-            <option value="">选择存量普通单聊</option>
-            <option v-for="c in soloConversations" :key="c.id" :value="c.id">{{ c.title }} ({{ c.id.slice(0, 8) }})</option>
-          </select>
+          <SingleSelect
+            :model-value="newWatcherKind"
+            :options="watcherKindOptions"
+            size="sm"
+            aria-label="盯盘类型"
+            class="w-full"
+            @update:model-value="value => { newWatcherKind = value as typeof newWatcherKind }"
+          />
+          <SingleSelect
+            v-if="newWatcherKind !== 'conversation_heartbeat'"
+            v-model="newWatcherProjectId"
+            :options="projectSelectOptions"
+            size="sm"
+            aria-label="所属工程"
+            class="w-full"
+          />
+          <SingleSelect
+            v-else
+            v-model="newWatcherConversationId"
+            :options="soloConversationOptions"
+            size="sm"
+            aria-label="绑定单聊会话"
+            class="w-full"
+          />
           <Input v-if="newWatcherKind === 'mr_watcher'" v-model="newWatcherDeliveryId" placeholder="已绑定 MR 的交付任务 ID" />
           <Input v-else v-model="newWatcherTargetRef" placeholder="目标引用标识（如步骤 ID / 跟进主题）" />
         </div>
@@ -773,13 +834,22 @@ onMounted(() => { void loadTabData(activeTab.value) })
         <h4 class="text-sm font-medium">持久化下轮生效队列（{{ queuedNotes.length }}）</h4>
         <div v-if="!readOnly" class="mt-2 space-y-2 rounded-md border border-border p-3 text-xs">
           <div class="grid gap-2 sm:grid-cols-3">
-            <select v-model="newNoteTargetKind" class="rounded border border-border bg-background px-2 py-1 text-xs" aria-label="目标类型">
-              <option value="conversation">普通单聊会话</option>
-              <option value="mandate">运行/排队中 Mandate</option>
-            </select>
-            <select v-if="newNoteTargetKind === 'conversation' && soloConversations.length" v-model="newNoteTargetId" class="rounded border border-border bg-background px-2 py-1 text-xs" aria-label="目标单聊">
-              <option v-for="c in soloConversations" :key="c.id" :value="c.id">{{ c.title }} ({{ c.id.slice(0, 8) }})</option>
-            </select>
+            <SingleSelect
+              :model-value="newNoteTargetKind"
+              :options="noteTargetKindOptions"
+              size="sm"
+              aria-label="目标类型"
+              class="w-full"
+              @update:model-value="value => { newNoteTargetKind = value === 'mandate' ? 'mandate' : 'conversation' }"
+            />
+            <SingleSelect
+              v-if="newNoteTargetKind === 'conversation' && soloConversations.length"
+              v-model="newNoteTargetId"
+              :options="noteConversationOptions"
+              size="sm"
+              aria-label="目标单聊"
+              class="w-full"
+            />
             <Input v-else v-model="newNoteTargetId" placeholder="目标 Mandate / 会话 ID" />
             <label v-if="newNoteTargetKind === 'conversation'" class="inline-flex items-center gap-1.5">
               <input v-model="newNoteAutoContinue" type="checkbox" />
@@ -825,19 +895,29 @@ onMounted(() => { void loadTabData(activeTab.value) })
         </div>
         <div v-if="reviewFormOpen && !readOnly" class="mt-2 space-y-2 rounded-md border border-border p-3 text-xs">
           <div class="grid gap-2 sm:grid-cols-4">
-            <select v-model="newReviewMode" class="rounded border border-border bg-background px-2 py-1 text-xs" aria-label="复核模式">
-              <option value="advisor">Advisor 独立二审</option>
-              <option value="committee">Committee 双模型辩论</option>
-            </select>
-            <select v-model="newReviewTargetKind" class="rounded border border-border bg-background px-2 py-1 text-xs" aria-label="目标类型">
-              <option value="spec">Spec 规格</option>
-              <option value="l1_draft">待审 L1-Draft</option>
-              <option value="frozen_candidate">已冻结候选</option>
-            </select>
-            <select v-model="newReviewProjectId" class="rounded border border-border bg-background px-2 py-1 text-xs" aria-label="关联工程">
-              <option value="">未指定工程</option>
-              <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option>
-            </select>
+            <SingleSelect
+              :model-value="newReviewMode"
+              :options="reviewModeOptions"
+              size="sm"
+              aria-label="复核模式"
+              class="w-full"
+              @update:model-value="value => { newReviewMode = value === 'committee' ? 'committee' : 'advisor' }"
+            />
+            <SingleSelect
+              :model-value="newReviewTargetKind"
+              :options="reviewTargetKindOptions"
+              size="sm"
+              aria-label="目标类型"
+              class="w-full"
+              @update:model-value="value => { newReviewTargetKind = value as typeof newReviewTargetKind }"
+            />
+            <SingleSelect
+              v-model="newReviewProjectId"
+              :options="optionalProjectOptions"
+              size="sm"
+              aria-label="关联工程"
+              class="w-full"
+            />
             <Input v-model="newReviewTargetId" placeholder="目标 Spec / Draft / 冻结 ID" />
           </div>
           <Input v-model="newReviewPrompt" placeholder="可选复核关注点（零写盘隔离只读分析）" />
@@ -901,14 +981,18 @@ onMounted(() => { void loadTabData(activeTab.value) })
               <p class="text-[11.5px] font-normal text-muted-foreground">双源分层 · 按工程严格隔离</p>
             </div>
           </div>
-          <select v-model="selectedFactProject" class="bot-ui-select min-w-[148px]" aria-label="选择工程查看共享事实">
-            <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option>
-          </select>
+          <SingleSelect
+            v-model="selectedFactProject"
+            :options="factProjectOptions"
+            size="sm"
+            aria-label="选择工程查看共享事实"
+            class="min-w-[148px]"
+          />
         </header>
 
         <div v-if="factsBundle" class="space-y-4">
           <!-- Source 1: Local Persisted Facts -->
-          <section class="bot-ui-surface p-4 space-y-3" data-glass-surface data-openui-surface="local-project-facts">
+          <section class="bot-ui-surface p-4 space-y-3" data-glass-surface>
             <div class="space-y-2">
               <div class="bot-ui-surface-header">
                 <div class="bot-ui-surface-title">
@@ -1081,7 +1165,7 @@ onMounted(() => { void loadTabData(activeTab.value) })
           </section>
 
           <!-- Source 2: Git-Tracked Repo Facts (Strictly Read-Only) -->
-          <section class="bot-ui-surface p-4 space-y-3" data-glass-surface data-openui-surface="repo-project-facts" aria-label="随仓 Git 共享项目事实（只读）">
+          <section class="bot-ui-surface p-4 space-y-3" data-glass-surface aria-label="随仓 Git 共享项目事实（只读）">
             <div class="space-y-2">
               <div class="bot-ui-surface-header">
                 <div class="bot-ui-surface-title">
@@ -1155,7 +1239,7 @@ onMounted(() => { void loadTabData(activeTab.value) })
       </div>
 
       <!-- 4D Local Cross-Session Full-Text Search -->
-      <section class="bot-ui-surface p-4 text-xs space-y-3" data-glass-surface data-openui-surface="fts5-search">
+      <section class="bot-ui-surface p-4 text-xs space-y-3" data-glass-surface>
         <header class="bot-ui-surface-header">
           <div class="bot-ui-surface-title">
             <span class="bot-ui-icon-badge" data-tone="brand">
@@ -1173,22 +1257,16 @@ onMounted(() => { void loadTabData(activeTab.value) })
 
         <div class="grid gap-2 sm:grid-cols-5">
           <Input v-model="searchQuery" class="sm:col-span-2 bg-white" placeholder="输入中文/多词关键词搜索问答、日志、交付摘要、记忆与事实" @keyup.enter="handleSearch" />
-          <select v-model="searchProjectId" class="bot-ui-select" aria-label="按工程筛选">
-            <option value="">全部工程</option>
-            <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option>
-          </select>
-          <select v-model="searchAssistantId" class="bot-ui-select" aria-label="按助手筛选">
-            <option value="">全部助手</option>
-            <option v-for="b in (bots ?? [])" :key="b.id" :value="b.id">{{ b.name }}</option>
-          </select>
-          <select v-model="searchType" class="bot-ui-select" aria-label="按检索记录类型筛选">
-            <option value="all">全部类型</option>
-            <option value="conversation_round">普通问答</option>
-            <option value="episodic_log">情景工作日志</option>
-            <option value="delivery_summary">交付摘要</option>
-            <option value="personal_memory">个人记忆</option>
-            <option value="project_fact">项目事实</option>
-          </select>
+          <SingleSelect v-model="searchProjectId" :options="allProjectFilterOptions" size="sm" aria-label="按工程筛选" class="w-full" />
+          <SingleSelect v-model="searchAssistantId" :options="assistantFilterOptions" size="sm" aria-label="按助手筛选" class="w-full" />
+          <SingleSelect
+            :model-value="searchType"
+            :options="searchTypeOptions"
+            size="sm"
+            aria-label="按检索记录类型筛选"
+            class="w-full"
+            @update:model-value="value => { searchType = value as typeof searchType }"
+          />
         </div>
 
         <div class="flex flex-wrap items-center gap-2.5">

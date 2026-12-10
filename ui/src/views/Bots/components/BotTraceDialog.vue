@@ -21,6 +21,7 @@ import {
   ShieldAlert,
   SkipBack,
   SkipForward,
+  Sparkles,
   Wrench,
   X,
 } from '@lucide/vue'
@@ -32,6 +33,7 @@ import type { BotTrace, BotTraceStep } from '@/services/workbench-bots'
 import { jobStatusLabels } from '@/services/workbench-platform'
 import BotTraceInspector from './trace/BotTraceInspector.vue'
 import BotTraceMinimap from './trace/BotTraceMinimap.vue'
+import BotTraceDiagnosisPane from './trace/diagnosis/BotTraceDiagnosisPane.vue'
 import {
   ACCESS_MODE_LABELS,
   aggregateRepeatedAnomalies,
@@ -59,10 +61,19 @@ const props = defineProps<{
   conversationId: string
   jobId: string
   error: string
+  canFillDraft?: boolean
+  canSendFixTurn?: boolean
+  sendingFix?: boolean
 }>()
 
 const open = defineModel<boolean>({ required: true })
-const emit = defineEmits<{ question: [id: string]; retry: []; closed: [event: Event] }>()
+const emit = defineEmits<{
+  question: [id: string]
+  retry: []
+  closed: [event: Event]
+  fillDraft: [text: string]
+  sendFixTurn: [text: string]
+}>()
 
 const id = useId()
 const headingRef = useTemplateRef<HTMLElement>('headingRef')
@@ -89,7 +100,7 @@ const repeatedExpanded = shallowRef(false)
 
 // Selection & inspector state
 const selectedStepId = shallowRef<string>('')
-const inspectorTab = shallowRef<'step' | 'overview'>('overview')
+const inspectorTab = shallowRef<'step' | 'overview' | 'diagnosis'>('overview')
 const pulseStepId = shallowRef('')
 const transientMarkerAt = shallowRef<number | null>(null)
 let pulseTimer: number | undefined
@@ -497,10 +508,21 @@ function panMinimapForCursor(targetMs: number) {
   zoomEnd.value = nextStart + span
 }
 
-function selectStep(stepId: string, opts?: { manual?: boolean; pulse?: boolean; ensureVisible?: boolean }) {
-  selectedStepId.value = stepId
-  inspectorTab.value = 'step'
+function toggleDiagnosisTab() {
+  if (inspectorTab.value === 'diagnosis') {
+    inspectorTab.value = selectedStepId.value ? 'step' : 'overview'
+    return
+  }
+  inspectorTab.value = 'diagnosis'
   if (isNarrow.value) drawerOpen.value = true
+}
+
+function selectStep(stepId: string, opts?: { manual?: boolean; pulse?: boolean; ensureVisible?: boolean; preserveTab?: boolean }) {
+  selectedStepId.value = stepId
+  if (!opts?.preserveTab) {
+    inspectorTab.value = 'step'
+  }
+  if (isNarrow.value && !opts?.preserveTab) drawerOpen.value = true
   if (opts?.manual && cursor.value !== undefined) {
     syncInspectorOnReplay.value = false
   }
@@ -826,6 +848,18 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
         </div>
 
         <div class="bt-head-actions">
+          <Button
+            v-if="trace"
+            type="button"
+            size="sm"
+            :variant="inspectorTab === 'diagnosis' ? 'secondary' : 'outline'"
+            :aria-pressed="inspectorTab === 'diagnosis'"
+            title="在右侧检查器打开智能诊断"
+            @click="toggleDiagnosisTab"
+          >
+            <Sparkles :size="14" aria-hidden="true" />
+            <span>智能诊断</span>
+          </Button>
           <Button
             type="button"
             size="sm"
@@ -1331,6 +1365,7 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
               :selected-row="selectedRow"
               :selected-hidden-by-filter="selectedHiddenByFilter"
               :active-tab="inspectorTab"
+              :show-diagnosis-tab="true"
               :all-rows="rowsAtCursor"
               :total-duration="at"
               :wall-clock-segments="wallClockPreview"
@@ -1347,7 +1382,24 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
               @jump-anomaly="jumpToAnomaly(1, $event)"
               @jump-full-view="pausePlayback(); cursor = undefined"
               @close-drawer="drawerOpen = false"
-            />
+            >
+              <template #diagnosis>
+                <BotTraceDiagnosisPane
+                  :open="inspectorTab === 'diagnosis'"
+                  :conversation-id="conversationId"
+                  :job-id="jobId"
+                  :live-step-count="trace.steps.length"
+                  :focused-step-title="selectedRow?.step.title ?? ''"
+                  :can-fill-draft="Boolean(canFillDraft)"
+                  :can-send-fix-turn="Boolean(canSendFixTurn)"
+                  :sending-fix="Boolean(sendingFix)"
+                  @locate-step="stepId => selectStep(stepId, { manual: true, pulse: true, ensureVisible: true, preserveTab: true })"
+                  @inspect-step="inspectorTab = 'step'"
+                  @fill-draft="text => emit('fillDraft', text)"
+                  @send-fix-turn="text => emit('sendFixTurn', text)"
+                />
+              </template>
+            </BotTraceInspector>
           </div>
         </div>
 

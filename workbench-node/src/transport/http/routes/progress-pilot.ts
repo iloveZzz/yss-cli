@@ -11,13 +11,33 @@ export function registerProgressPilotRoutes(app: Express, ctx: ServerContext, pi
   }
   const scope = (request: Request) => pilot.scope(request.params.source, request.params.id)
   const base = '/api/progress-pilot/:source/:id'
-  app.get('/api/progress-pilot', (_request, response) => response.json({ enabled: pilot.enabled }))
+
+  app.get('/api/progress-pilot', ctx.localRead((request, signal) => pilot.capability(view(request), signal)))
   app.get(base, ctx.localRead((request, signal) => pilot.facts(scope(request), view(request), signal)))
   app.get(base + '/history', ctx.localRead((request, signal) => pilot.history(scope(request), view(request), signal)))
   app.get(base + '/requests/:requestId', ctx.localRead((request, signal) =>
     pilot.run(scope(request), view(request), opaqueId.parse(request.params.requestId), signal)))
+  app.get(base + '/requests/:requestId/stream', (request, response, next) => {
+    const cancel = new AbortController()
+    response.once('close', () => cancel.abort())
+    const auth = request.get('authorization')
+    const session = view(request)
+    const requestId = opaqueId.parse(request.params.requestId)
+    void pilot.attachStream(
+      scope(request),
+      session,
+      requestId,
+      response,
+      () => !cancel.signal.aborted && !ctx.isClosing() && ctx.activeStream(auth, false),
+      cancel.signal,
+    ).catch(cause => {
+      if (!cancel.signal.aborted && !response.headersSent) next(cause)
+    })
+  })
   app.post(base + '/requests', ctx.localRead((request, signal) =>
     pilot.submit(scope(request), view(request), request.body, signal)))
+  app.post(base + '/actions', ctx.localRead((request, signal) =>
+    pilot.executeLocalAction(scope(request), view(request), request.body, signal)))
   app.get(base + '/open', ctx.localRead((request, signal) =>
     pilot.open(scope(request), view(request), request.query, signal)))
 }

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import SingleSelect, { type SingleSelectOption } from '@/components/SingleSelect.vue'
 import { dateLabel, errorMessage } from '@/services/workbench'
 import { teamConfig, teamList, teamProjects, teamStageName, teamStatus, type RoundSummary, type TeamProject, type TeamSpec } from '@/services/workbench-team'
 
@@ -13,6 +14,10 @@ const q = ref('')
 const project = ref('')
 const filters = ref({ q: '', project: '' })
 const projects = ref<TeamProject[]>([])
+const projectOptions = computed<SingleSelectOption[]>(() => [
+  { value: '', label: '全部获准项目' },
+  ...projects.value.map(entry => ({ value: entry.id, label: entry.title })),
+])
 const items = ref<(TeamSpec & { round: RoundSummary | null })[]>([])
 const count = ref(0)
 const readAt = ref('')
@@ -79,10 +84,16 @@ onUnmounted(() => { controller?.abort() })
     <Button size="sm" variant="outline" :aria-expanded="expanded" @click="toggle">团队规格 {{ expanded ? '收起' : '查看' }}</Button>
     <template v-if="expanded">
       <form class="flex flex-wrap items-end gap-2" @submit.prevent="search">
-        <label class="grid gap-1">团队项目 <select v-model="project" class="team-control">
-          <option value="">全部获准项目</option>
-          <option v-for="entry in projects" :key="entry.id" :value="entry.id">{{ entry.title }}</option>
-        </select></label>
+        <div class="grid gap-1">
+          <span class="text-xs text-muted-foreground">团队项目</span>
+          <SingleSelect
+            v-model="project"
+            :options="projectOptions"
+            size="sm"
+            aria-label="团队项目"
+            class="min-w-[160px]"
+          />
+        </div>
         <label class="grid gap-1">搜索团队规格 <input v-model="q" type="search" maxlength="300" class="team-control" /></label>
         <Button type="submit" size="sm">搜索</Button>
       </form>

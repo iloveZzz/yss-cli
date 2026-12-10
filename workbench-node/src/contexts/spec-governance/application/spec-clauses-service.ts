@@ -36,6 +36,7 @@ import {
   resolveGitTextAtCommit,
   type RepoLedgerSnapshot,
 } from '../infrastructure/spec-ledger.js'
+import { SpecGovernanceRepository } from '../infrastructure/spec-governance-repository.js'
 import { getRoot, type Workbench } from '../infrastructure/workbench.js'
 import type { SpecReadModel } from './spec-reads.js'
 
@@ -303,12 +304,16 @@ export interface SpecClausesPorts {
 export class SpecClausesService {
   private readonly repoIdentityCache = new Map<string, { value: RepoIdentity | null, checkedAt: number }>()
 
+  private readonly repo: SpecGovernanceRepository
+
   constructor(
     private readonly workbench: Workbench,
     private readonly specReads: SpecReadModel,
     private readonly team?: TeamDevice,
     private readonly ports: SpecClausesPorts = {},
-  ) {}
+  ) {
+    this.repo = new SpecGovernanceRepository(workbench.store, workbench)
+  }
 
   private async resolveRepoIdentity(root: string, signal?: AbortSignal): Promise<RepoIdentity | null> {
     if (!this.ports.resolveRepoIdentity) return null
@@ -783,7 +788,7 @@ export class SpecClausesService {
     // 1. Local issue lifecycle adopted capture blob (if saved)
     try {
       const captureKey = sha256(JSON.stringify([specId, adoptedSpecDigest]))
-      const capture = this.workbench.store.extensionById('issueLifecycleAdopted', captureKey)
+      const capture = this.repo.readOwnedRecord('issueLifecycleAdopted', captureKey)
       if (capture && typeof capture.digest === 'string' && typeof capture.path === 'string') {
         candidatePaths.add(capture.path)
         if (!primarySha256) primarySha256 = capture.digest
@@ -824,7 +829,7 @@ export class SpecClausesService {
       // Read local confirmation snapshot blob (note: 2nd arg is confirmationId, query is strict { path })
       if (!restoredBytes && matching._source !== 'ledger' && matching.id) {
         try {
-          const snapRaw = this.workbench.store.extensionById('confirmationSnapshot', String(matching.id))
+          const snapRaw = this.repo.readOwnedRecord('confirmationSnapshot', String(matching.id))
           const snapFiles = Array.isArray(snapRaw?.files)
             ? snapRaw.files as Array<{ path?: string, sha256?: string, kind?: string }>
             : []

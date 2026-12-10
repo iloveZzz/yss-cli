@@ -40,6 +40,9 @@ import { registerGuiControlRoutes } from '../transport/http/routes/gui-control.j
 import { registerPiRuntimeRoutes } from '../transport/http/routes/pi-runtime.js'
 import { registerProjectAndSpecRoutes } from '../transport/http/routes/projects-specs.js'
 import { registerProgressPilotRoutes } from '../transport/http/routes/progress-pilot.js'
+import { registerOpenUiSettingsRoutes } from '../transport/http/routes/openui-settings.js'
+import { registerSpecPortfolioAnalysisRoutes } from '../transport/http/routes/spec-portfolio-analysis.js'
+import { registerBotTraceDiagnosisRoutes } from '../transport/http/routes/bot-trace-diagnosis.js'
 import { registerSystemAndJobRoutes } from '../transport/http/routes/system-jobs.js'
 import { registerTeamRoutes } from '../transport/http/routes/team.js'
 import { registerPublicChallengeRoute, registerViewRoutes } from '../transport/http/routes/views.js'
@@ -212,7 +215,7 @@ export async function startServer(
   const previews = new PrototypePreview()
   const progressPilot = new ProgressPilot(
     ctx,
-    options.progressPilot?.enabled ?? process.env.YSS_WORKBENCH_PROGRESS_PILOT === '1',
+    options.progressPilot?.enabled ?? process.env.YSS_WORKBENCH_PROGRESS_PILOT !== '0',
     options.progressPilot?.generator,
   )
   lifetime.add('prototype-previews', () => previews.close())
@@ -226,6 +229,9 @@ export async function startServer(
   registerViewRoutes(app, ctx)
   registerProjectAndSpecRoutes(app, ctx, previews)
   registerProgressPilotRoutes(app, ctx, progressPilot)
+  registerOpenUiSettingsRoutes(app, ctx)
+  registerSpecPortfolioAnalysisRoutes(app, ctx)
+  registerBotTraceDiagnosisRoutes(app, ctx)
   registerTeamRoutes(app, ctx)
   registerWikiAndForgeRoutes(app, ctx)
   registerBotAndDeliveryRoutes(app, ctx)
@@ -346,6 +352,8 @@ export async function startServer(
     lifetime.add('memory-evolution', () => { memoryEvolution.close() })
     lifetime.add('coordinator-mandates', () => { coordinatorMandates.close() })
     lifetime.add('progress-pilot', () => progressPilot.close())
+    lifetime.add('portfolio-analysis', () => ctx.portfolioAnalysis.close())
+    lifetime.add('trace-diagnosis', () => ctx.traceDiagnosis.close())
     lifetime.add('pi-manager', () => { piManager.close() })
     lifetime.add('realtime', () => {
       realtime.close()

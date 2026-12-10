@@ -8,6 +8,7 @@ import {
   BotDirectoryRepository,
   BotMemoryRepository,
   BotOverviewReadModel,
+  BotTraceDiagnosisService,
   ChatMediaStore,
   createWatcherTargetCallbacks,
 } from '../contexts/bot-cognition/index.js'
@@ -23,6 +24,8 @@ import { GuiControlService, OrphanGcService, SandboxLeaseRepository } from '../c
 import { SpecGovernanceRepository } from '../contexts/spec-governance/index.js'
 import { command, TeamForgeRepository, teamRepositoryIdentity } from '../contexts/team-forge/index.js'
 import { JobLedgerRepository } from '../kernel/storage/job-ledger-repository.js'
+import { OpenUiSettingsRepository } from '../kernel/storage/openui-settings-repository.js'
+import { createOpenUiModelPort } from './openui-model-adapter.js'
 import { BotCoordinatorMandateService } from '../contexts/delivery-autonomy/index.js'
 import { BotDeliveryService } from '../bot-delivery.js'
 import { BotEpisodicLogService } from '../contexts/bot-cognition/index.js'
@@ -67,6 +70,7 @@ import { CapabilityPolicy, type PlatformIdentity } from '../runtime/capability-p
 import { ScopedVerifierService } from '../contexts/execution-sandbox/index.js'
 import {
   SpecClausesService,
+  SpecPortfolioAnalysisService,
   SpecReadModel,
   type ProjectedProgressSummary,
   type TeamProgressResolution,
@@ -112,6 +116,8 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
   const sandboxLeaseRepo = new SandboxLeaseRepository(store)
   const agentRuntimes = new AgentRuntimeRegistry(capabilities, options.agentRuntimes)
   setDefaultAgentRuntimeRegistry(agentRuntimes)
+  const openUiSettingsRepo = new OpenUiSettingsRepository(store)
+  const openUiModelPort = createOpenUiModelPort(store.directory, agentRuntimes, openUiSettingsRepo)
 
   const health = new AsyncIoHealthProbe({
     ...options.healthProbe,
@@ -728,6 +734,13 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     workbench,
     specReads,
     specClauses,
+    portfolioAnalysis: new SpecPortfolioAnalysisService(
+      store.directory,
+      store.databaseId,
+      specClauses,
+      specGovernance,
+      openUiModelPort,
+    ),
     wiki,
     forgeReads,
     drafts,
@@ -737,6 +750,8 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     capabilities,
     repositories,
     agentRuntimes,
+    openUiSettingsRepo,
+    openUiModelPort,
     piManager,
     guiControl,
     chatMedia,
@@ -744,6 +759,19 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     bots,
     botsAdmin,
     botRounds,
+    traceDiagnosis: new BotTraceDiagnosisService(
+      store.directory,
+      (conversationId, jobId, viewer) => botRounds.trace(conversationId, jobId, viewer),
+      (conversationId) => {
+        try {
+          const conv = botDirectoryRepo.find('botConversation', conversationId)
+          return Boolean(conv && !conv.archivedAt && !conv.invalidatedAt && !conv.invalidReason)
+        } catch {
+          return false
+        }
+      },
+      openUiModelPort,
+    ),
     delivery,
     verifiers,
     queue,

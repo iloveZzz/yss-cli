@@ -1709,6 +1709,21 @@ function send() {
   followLatest = true
   void nextTick(() => scrollToLatest())
 }
+async function sendTraceFixTurn(text: string): Promise<boolean> {
+  const convId = selected.value
+  const currentEditor = editor.value
+  if (!convId || !currentEditor || !canFillVisualDraft.value) {
+    showVisualDraftNotice(visualReadOnlyReason.value || '当前会话状态不可发起修复轮次。')
+    return false
+  }
+  const clean = text.trim()
+  if (!clean) return false
+  state.changeDraft(clean, currentEditor.assistantId, false)
+  void state.send(Boolean(homeWorkspace.value?.homeCount))
+  followLatest = true
+  void nextTick(() => scrollToLatest())
+  return true
+}
 function readConversation(id: string) {
   state.choose(id)
   if (!wideSettings.value) settingsOpen.value = false
@@ -2010,6 +2025,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   :context-usage="effectiveLiveContextUsage"
                   :can-fill-assistant-ui="canFillVisualDraft"
                   :append-assistant-ui="text => appendAssistantUiToDraft(job.id, text)"
+                  :send-trace-fix-turn="sendTraceFixTurn"
                   :round-canvases="conversationCanvases.filter(c => c.roundId === job.id && !c.inheritedFromBranch)"
                   :latest-version-by-logical="latestVersionByLogical"
                   :prepare-question-continuation="isInvalidatedSession ? undefined : prepareQuestionContinuation"

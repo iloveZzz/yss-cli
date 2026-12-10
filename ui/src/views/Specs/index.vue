@@ -32,6 +32,7 @@ import { useSpecWorkItems } from './hooks/useSpecWorkItems'
 import SavedViews from './components/SavedViews.vue'
 import WorkFilters from './components/WorkFilters.vue'
 import GlobalClausesView from './components/GlobalClausesView.vue'
+import SpecPortfolioAnalysisView from './portfolio-analysis/SpecPortfolioAnalysisView.vue'
 const { catalog, catalogError, refreshCatalog } = useWorkbenchCatalog()
 const { selectedHomeId, activeHome, homeLabel, homeProjectIds, homeIssue, loading: homeLoading, refreshHomes, selectHome } = useWorkbenchHomes()
 const route = useRoute()
@@ -171,10 +172,11 @@ const missingScope = computed(
 const coverage = computed(() => resultsCurrent.value ? result.value?.coverage : undefined)
 const router = useRouter()
 const globalClausesRef = useTemplateRef<InstanceType<typeof GlobalClausesView>>('global-clauses-view')
-const specsViewMode = computed<'specs' | 'clauses'>({
-  get: () => (route.query.view === 'clauses' ? 'clauses' : 'specs'),
+const portfolioViewRef = useTemplateRef<InstanceType<typeof SpecPortfolioAnalysisView>>('portfolio-analysis-view')
+const specsViewMode = computed<'specs' | 'clauses' | 'portfolio'>({
+  get: () => (route.query.view === 'clauses' ? 'clauses' : route.query.view === 'portfolio' ? 'portfolio' : 'specs'),
   set: (v) => {
-    void router.replace({ query: { ...route.query, view: v === 'clauses' ? 'clauses' : undefined } })
+    void router.replace({ query: { ...route.query, view: v === 'specs' ? undefined : v } })
   }
 })
 const refreshLabel = computed(() => loading.value && !loadingMore.value && result.value ? '刷新中…' : '刷新结果')
@@ -182,6 +184,12 @@ const pageActionsInToolbar = useDshPageActions(() => {
   if (specsViewMode.value === 'clauses') {
     return [
       { id: 'refresh-clauses', label: '刷新条款统计', run: () => { void globalClausesRef.value?.refresh() } },
+      { id: 'associate-spec', label: '关联更多 Spec', run: () => router.push('/projects') }
+    ]
+  }
+  if (specsViewMode.value === 'portfolio') {
+    return [
+      { id: 'refresh-portfolio', label: '刷新态势', run: () => { void portfolioViewRef.value?.refresh() } },
       { id: 'associate-spec', label: '关联更多 Spec', run: () => router.push('/projects') }
     ]
   }
@@ -217,6 +225,15 @@ function all() {
         >
           FR / AC 索引与统计
         </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          :aria-pressed="specsViewMode === 'portfolio'"
+          @click="specsViewMode = 'portfolio'"
+        >
+          态势问答
+        </Button>
       </div>
       <RouterLink v-if="!pageActionsInToolbar" to="/projects" class="text-link">关联更多 Spec ↗</RouterLink>
     </div>
@@ -227,6 +244,13 @@ function all() {
     :projects="projects"
     :home-project-ids="scopedHome ? homeProjectIds : undefined"
     :hide-refresh-button="pageActionsInToolbar"
+  />
+  <SpecPortfolioAnalysisView
+    v-else-if="specsViewMode === 'portfolio'"
+    ref="portfolio-analysis-view"
+    :projects="projects"
+    :initial-question="typeof route.query.q === 'string' ? route.query.q : undefined"
+    @switch-to-clauses="specsViewMode = 'clauses'"
   />
   <template v-else>
   <TeamSpecList />

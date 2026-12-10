@@ -44,6 +44,7 @@ export const SPEC_GOVERNANCE_RECORD_KINDS = [
   'homeBinding',
   'homeImport',
   'nodeSpecEdit',
+  'personalSpecPortfolioAnalysis',
   'personalSpecProgressAnalysis',
   'specDshProposal',
   'specFileEdit',
@@ -140,7 +141,8 @@ export const KERNEL_RECORD_KINDS = [
   'jobRequest',
   'mutationReceipt',
   'requestAck',
-] as const // 9
+  'workbenchOpenUiSettings',
+] as const // 10
 
 export const RECORD_OWNERSHIP_BY_CONTEXT: Readonly<Record<BoundedContextOwner, readonly string[]>> = {
   'spec-governance': SPEC_GOVERNANCE_RECORD_KINDS,

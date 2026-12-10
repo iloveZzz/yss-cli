@@ -8,6 +8,7 @@ import type { BotContextSyncService } from '../../bot-context-sync.js'
 import type {
   BotConversationalSetupService,
   BotOverviewReadModel,
+  BotTraceDiagnosisService,
   ChatMediaStore,
 } from '../../contexts/bot-cognition/index.js'
 import type { DeliveryRepository } from '../../contexts/delivery-autonomy/index.js'
@@ -15,6 +16,8 @@ import type { GuiControlService, OrphanGcService } from '../../contexts/executio
 import type { SpecGovernanceRepository } from '../../contexts/spec-governance/index.js'
 import type { TeamForgeRepository } from '../../contexts/team-forge/index.js'
 import type { JobLedgerPort } from '../../kernel/storage/job-ledger-repository.js'
+import type { OpenUiSettingsRepository } from '../../kernel/storage/openui-settings-repository.js'
+import type { OpenUiModelPortAdapter } from '../../entrypoints/openui-model-adapter.js'
 import type { BotCoordinatorMandateService } from '../../contexts/delivery-autonomy/index.js'
 import type { BotDeliveryService } from '../../bot-delivery.js'
 import type { BotEpisodicLogService } from '../../contexts/bot-cognition/index.js'
@@ -45,7 +48,7 @@ import type { SessionInfo } from '../../protocol.js'
 import type { CapabilityPolicy } from '../../runtime/capability-policy.js'
 import type { DomainEventBus } from '../../runtime/event-bus.js'
 import type { ScopedVerifierService } from '../../contexts/execution-sandbox/index.js'
-import type { SpecClausesService, SpecReadModel } from '../../contexts/spec-governance/index.js'
+import type { SpecClausesService, SpecPortfolioAnalysisService, SpecReadModel } from '../../contexts/spec-governance/index.js'
 import type { WorkbenchRepositories } from '../../storage/repositories/index.js'
 import type { UnifiedQueueService } from '../../contexts/delivery-autonomy/index.js'
 import type { WorkbenchWiki } from '../../contexts/spec-governance/index.js'
@@ -85,12 +88,15 @@ export interface ServerContext {
   readonly orphanGc: OrphanGcService
   readonly repositories: WorkbenchRepositories
   readonly agentRuntimes: AgentRuntimeRegistry
+  readonly openUiSettingsRepo: OpenUiSettingsRepository
+  readonly openUiModelPort: OpenUiModelPortAdapter
   readonly piManager: PiRuntimeManager
   readonly guiControl: GuiControlService
   readonly chatMedia: ChatMediaStore
   readonly workbench: Workbench
   readonly specReads: SpecReadModel
   readonly specClauses: SpecClausesService
+  readonly portfolioAnalysis: SpecPortfolioAnalysisService
   readonly wiki: WorkbenchWiki
   readonly forgeReads: ForgeReads
   readonly drafts: LocalDrafts
@@ -98,6 +104,7 @@ export interface ServerContext {
   readonly bots: LocalBots
   readonly botsAdmin: LocalBotsAdmin
   readonly botRounds: BotRoundsService
+  readonly traceDiagnosis: BotTraceDiagnosisService
   readonly delivery: BotDeliveryService
   readonly verifiers: ScopedVerifierService
   readonly queue: UnifiedQueueService

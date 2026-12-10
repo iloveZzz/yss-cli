@@ -542,6 +542,12 @@ html { scroll-padding-block-start: 16px; }
   vertical-align: middle;
   box-shadow: none;
 }
+.single-select-trigger[data-size='sm'] {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 8px;
+  font-size: 12px;
+}
 .single-select-trigger:hover:not(:disabled) { border-color: #a8b4cb; }
 .single-select-trigger:is(:focus, [data-state='open']) {
   border-color: var(--yss-color-primary-control);

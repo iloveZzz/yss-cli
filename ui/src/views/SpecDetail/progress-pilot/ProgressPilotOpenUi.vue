@@ -3,35 +3,26 @@ import {
   createLibrary,
   defineAction,
   defineComponent as defineOpenUiComponent,
-  mergeStatements,
-  Renderer,
   useTriggerAction,
 } from '@openuidev/vue-lang'
 import { computed, defineComponent, h, inject, type PropType } from 'vue'
-import { z } from 'zod/v4'
 import { Button } from '@/components/ui/button'
+import OpenUiSceneHost from '@/components/openui/OpenUiSceneHost.vue'
 import {
   PILOT_OPENUI_ACTION,
-  PILOT_REASON_CODES,
   PILOT_REASON_LABELS,
+  pilotOpenUiActionSchema,
+  pilotOpenUiComponentSchemas,
   type PilotReasonCode,
   type PilotSection,
 } from '@/services/workbench-progress-pilot'
 import ProgressPilotBlock from './ProgressPilotBlock.vue'
-import { pilotView, type PilotViewAction } from './progress-pilot-view'
-
-const reasonSchema = z.enum(PILOT_REASON_CODES)
+import { pilotView, type PilotSectionPreset, type PilotViewAction } from './progress-pilot-view'
 
 const hostAction = defineAction({
   name: PILOT_OPENUI_ACTION,
   description: 'Present a verified workbench action to the host.',
-  params: z.object({
-    kind: z.enum(['open', 'project', 'evidence', 'focus_ac', 'compare', 'toggle_diff', 'suggestion']),
-    id: z.string().max(128).optional(),
-    index: z.number().int().optional(),
-    value: z.boolean().optional(),
-    text: z.string().max(80).optional(),
-  }),
+  params: pilotOpenUiActionSchema as unknown as Parameters<typeof defineAction>[0]['params'],
 })
 
 function useHostDispatch() {
@@ -44,10 +35,13 @@ function useHostDispatch() {
 }
 
 const SectionBlock = defineComponent({
-  props: { section: { type: String as PropType<PilotSection>, required: true } },
+  props: {
+    section: { type: String as PropType<PilotSection>, required: true },
+    preset: { type: Object as PropType<PilotSectionPreset>, default: undefined },
+  },
   setup(props) {
     const dispatch = useHostDispatch()
-    return () => h(ProgressPilotBlock, { section: props.section, dispatch })
+    return () => h(ProgressPilotBlock, { section: props.section, preset: props.preset, dispatch })
   },
 })
 
@@ -57,6 +51,7 @@ const SummaryBlock = defineComponent({
     project: { type: String as PropType<string | null | undefined>, default: undefined },
     acIds: { type: Array as PropType<string[] | null | undefined>, default: undefined },
     compareIndex: { type: Number as PropType<number | null | undefined>, default: undefined },
+    frIds: { type: Array as PropType<string[] | null | undefined>, default: undefined },
   },
   setup(props) {
     const context = inject(pilotView)!
@@ -69,6 +64,11 @@ const SummaryBlock = defineComponent({
         context.facts.value?.items.filter(item => item.state !== 'restricted').map(item => item.id) ?? [],
       )
       return (props.acIds ?? []).filter(id => visible.has(id))
+    })
+    const validFrIds = computed(() => {
+      const frs = context.facts.value?.clauses?.hasSourceDocument ? context.facts.value.clauses.frs : []
+      const byId = new Map(frs.map(item => [item.id, item]))
+      return (props.frIds ?? []).map(id => byId.get(id)).filter((item): item is NonNullable<typeof item> => !!item)
     })
     const compareLabel = computed(() => {
       if (props.compareIndex === undefined || props.compareIndex === null) return undefined
@@ -91,16 +91,29 @@ const SummaryBlock = defineComponent({
           h('p', { class: 'pilot-summary-text' }, summaryText),
         ]),
         metaParts.length ? h('p', { class: 'muted' }, metaParts.join(' · ')) : null,
-        validAcIds.value.length
-          ? h('div', { class: 'pilot-actions', role: 'group', 'aria-label': '重点验收项快捷定位' }, validAcIds.value.map(id =>
-              h(Button, {
-                key: id,
-                size: 'sm',
-                variant: 'outline',
-                type: 'button',
-                onClick: () => dispatch({ kind: 'focus_ac', id }),
-              }, () => '定位 ' + id),
-            ))
+        validAcIds.value.length || validFrIds.value.length
+          ? h('div', { class: 'pilot-actions', role: 'group', 'aria-label': '重点条款快捷定位' }, [
+              ...validFrIds.value.map(fr =>
+                h(Button, {
+                  key: 'fr:' + fr.id,
+                  size: 'sm',
+                  variant: 'outline',
+                  type: 'button',
+                  class: 'h-6 px-2 text-[11px]',
+                  onClick: () => dispatch({ kind: 'locate_clause', id: fr.id, sectionHeading: fr.sectionHeading }),
+                }, () => '定位 ' + fr.id),
+              ),
+              ...validAcIds.value.map(id =>
+                h(Button, {
+                  key: 'ac:' + id,
+                  size: 'sm',
+                  variant: 'outline',
+                  type: 'button',
+                  class: 'h-6 px-2 text-[11px]',
+                  onClick: () => dispatch({ kind: 'focus_ac', id }),
+                }, () => '定位 ' + id),
+              ),
+            ])
           : null,
       ])
     }
@@ -116,18 +129,18 @@ const SuggestionsBlock = defineComponent({
     const dispatch = useHostDispatch()
     return () => {
       if (!context.allowSuggestions.value || !props.items.length) return null
-      return h('section', { class: 'pilot-block pilot-suggestions', 'data-pilot-primitive': 'FollowUpSuggestions', 'aria-label': '下一步追问建议' }, [
-        h('h3', { tabindex: -1 }, '下一步追问建议'),
-        h('p', { class: 'muted' }, '点击建议仅填入问题输入框，由你核对后手动提交。'),
-        h('div', { class: 'pilot-actions' }, props.items.slice(0, 3).map((text, index) =>
+      return h('section', { class: 'pilot-block pilot-suggestions flex flex-wrap items-center gap-1.5 text-xs', 'data-pilot-primitive': 'FollowUpSuggestions', 'aria-label': '下一步追问建议' }, [
+        h('span', { class: 'text-[11px] text-muted-foreground' }, '追问建议：'),
+        ...props.items.slice(0, 3).map((text, index) =>
           h(Button, {
             key: index + ':' + text,
             size: 'sm',
             variant: 'outline',
             type: 'button',
+            class: 'h-6 px-2 text-[11px]',
             onClick: () => dispatch({ kind: 'suggestion', text }),
           }, () => text),
-        )),
+        ),
       ])
     }
   },
@@ -140,8 +153,8 @@ const library = createLibrary({
     defineOpenUiComponent({
       name: 'Board',
       description: 'Ordered progress analysis primitives',
-      props: z.object({ children: z.array(z.unknown()) }),
-      component: props => h('div', { class: 'pilot-blocks' }, props.props.children.map((child, index) => {
+      props: pilotOpenUiComponentSchemas.Board as unknown as Parameters<typeof defineOpenUiComponent>[0]['props'],
+      component: props => h('div', { class: 'pilot-blocks' }, (props.props as { children: unknown[] }).children.map((child, index) => {
         const node = child && typeof child === 'object' ? child as { statementId?: string; typeName?: string } : undefined
         const key = node?.statementId ?? node?.typeName ?? String(index)
         return h('div', { key, class: 'pilot-block-slot' }, [props.renderNode(child)])
@@ -150,103 +163,113 @@ const library = createLibrary({
     defineOpenUiComponent({
       name: 'SummaryCallout',
       description: 'Deterministic top summary',
-      props: z.object({
-        reason: reasonSchema,
-        project: z.string().nullable().optional(),
-        acIds: z.array(z.string()).nullable().optional(),
-        compareIndex: z.number().int().nullable().optional(),
-      }),
-      component: props => h(SummaryBlock, {
-        reason: props.props.reason,
-        project: props.props.project,
-        acIds: props.props.acIds,
-        compareIndex: props.props.compareIndex,
-      }),
+      props: pilotOpenUiComponentSchemas.SummaryCallout as unknown as Parameters<typeof defineOpenUiComponent>[0]['props'],
+      component: props => {
+        const p = props.props as { reason: PilotReasonCode; project?: string | null; acIds?: string[] | null; compareIndex?: number | null; frIds?: string[] | null }
+        return h(SummaryBlock, {
+          reason: p.reason,
+          project: p.project,
+          acIds: p.acIds,
+          compareIndex: p.compareIndex,
+          frIds: p.frIds,
+        })
+      },
+    }),
+    defineOpenUiComponent({
+      name: 'ClauseCoveragePanel',
+      description: 'FR coverage, pending OQ impact, and clause drift panel',
+      props: pilotOpenUiComponentSchemas.ClauseCoveragePanel as unknown as Parameters<typeof defineOpenUiComponent>[0]['props'],
+      component: props => {
+        const p = props.props as { frIds?: string[] | null; onlyUncovered?: boolean | null; onlyDrifted?: boolean | null; onlyOqBlocked?: boolean | null }
+        return h(SectionBlock, {
+          section: 'clauses',
+          preset: {
+            frIds: p.frIds ?? undefined,
+            onlyUncovered: p.onlyUncovered ?? undefined,
+            onlyDrifted: p.onlyDrifted ?? undefined,
+            onlyOqBlocked: p.onlyOqBlocked ?? undefined,
+          },
+        })
+      },
     }),
     defineOpenUiComponent({
       name: 'AcEvidenceMatrix',
       description: 'Parameterized AC evidence matrix',
-      props: z.object({
-        project: z.string().nullable().optional(),
-        onlyBlocked: z.boolean().nullable().optional(),
-        highlightAcIds: z.array(z.string()).nullable().optional(),
-        expandAcIds: z.array(z.string()).nullable().optional(),
-      }),
-      component: () => h(SectionBlock, { section: 'matrix' }),
+      props: pilotOpenUiComponentSchemas.AcEvidenceMatrix as unknown as Parameters<typeof defineOpenUiComponent>[0]['props'],
+      component: props => {
+        const p = props.props as { project?: string | null; onlyBlocked?: boolean | null; highlightAcIds?: string[] | null; expandAcIds?: string[] | null; frId?: string | null }
+        return h(SectionBlock, {
+          section: 'matrix',
+          preset: {
+            project: p.project ?? undefined,
+            onlyBlocked: p.onlyBlocked ?? undefined,
+            highlightAcIds: p.highlightAcIds ?? undefined,
+            expandAcIds: p.expandAcIds ?? undefined,
+            frId: p.frId ?? undefined,
+          },
+        })
+      },
     }),
     defineOpenUiComponent({
       name: 'RoundDiffPanel',
       description: 'Focused round and candidate comparison',
-      props: z.object({
-        compareIndex: z.number().int().nullable().optional(),
-        onlyDiff: z.boolean().nullable().optional(),
-      }),
-      component: () => h(SectionBlock, { section: 'comparison' }),
+      props: pilotOpenUiComponentSchemas.RoundDiffPanel as unknown as Parameters<typeof defineOpenUiComponent>[0]['props'],
+      component: props => {
+        const p = props.props as { compareIndex?: number | null; onlyDiff?: boolean | null }
+        return h(SectionBlock, {
+          section: 'comparison',
+          preset: {
+            compareIndex: p.compareIndex ?? undefined,
+            onlyDiff: p.onlyDiff ?? undefined,
+          },
+        })
+      },
     }),
     defineOpenUiComponent({
       name: 'EngineeringHandoff',
       description: 'Engineering gap and Bot handoff entries',
-      props: z.object({
-        project: z.string().nullable().optional(),
-        projects: z.array(z.string()).nullable().optional(),
-        focusLinkId: z.string().nullable().optional(),
-      }),
-      component: () => h(SectionBlock, { section: 'engineering' }),
+      props: pilotOpenUiComponentSchemas.EngineeringHandoff as unknown as Parameters<typeof defineOpenUiComponent>[0]['props'],
+      component: props => {
+        const p = props.props as { project?: string | null; projects?: string[] | null; focusLinkId?: string | null }
+        return h(SectionBlock, {
+          section: 'engineering',
+          preset: {
+            project: p.project ?? undefined,
+            projects: p.projects ?? undefined,
+            focusLinkId: p.focusLinkId ?? undefined,
+          },
+        })
+      },
     }),
     defineOpenUiComponent({
       name: 'FollowUpSuggestions',
       description: 'Short follow-up suggestions',
-      props: z.object({ items: z.array(z.string()) }),
-      component: props => h(SuggestionsBlock, { items: props.props.items }),
+      props: pilotOpenUiComponentSchemas.FollowUpSuggestions as unknown as Parameters<typeof defineOpenUiComponent>[0]['props'],
+      component: props => h(SuggestionsBlock, { items: (props.props as { items: string[] }).items }),
     }),
   ],
 })
 </script>
 
 <script setup lang="ts">
-import { shallowRef, watch } from 'vue'
-
-const props = defineProps<{
+/**
+ * Renders canonical server-merged OpenUI Lang directly (no duplicate client-side mergeStatements).
+ * Business primitives receive parsed OpenUI props directly so streaming previews honor presets immediately.
+ */
+defineProps<{
   program: string
   streaming: boolean
-  basisKey: string
-  canMerge?: boolean
 }>()
 const emit = defineEmits<{ failure: []; action: [value: PilotViewAction] }>()
-const activeProgram = shallowRef('')
-let previousBasis = ''
-let accepted = ''
-
-watch(() => [props.program, props.streaming, props.basisKey, props.canMerge] as const, ([nextProgram, streaming, basisKey, canMerge]) => {
-  if (basisKey !== previousBasis) accepted = ''
-  previousBasis = basisKey
-  if (!nextProgram.trim()) {
-    activeProgram.value = ''
-    return
-  }
-  try {
-    if (streaming) {
-      activeProgram.value = nextProgram
-    } else {
-      accepted = canMerge && accepted ? mergeStatements(accepted, nextProgram) : nextProgram
-      activeProgram.value = accepted
-    }
-  } catch {
-    emit('failure')
-  }
-}, { immediate: true })
-
-function handleAction(event: { type: string; params: Record<string, unknown> }) {
-  if (event.type === hostAction.name) emit('action', event.params as PilotViewAction)
-}
 </script>
 
 <template>
-  <Renderer
+  <OpenUiSceneHost
     :library="library"
-    :response="activeProgram"
-    :is-streaming="streaming"
-    @error="errors => { if (errors.some(error => error.severity !== 'warning')) emit('failure') }"
-    @action="handleAction"
+    :program="program"
+    :streaming="streaming"
+    :action-name="PILOT_OPENUI_ACTION"
+    @failure="emit('failure')"
+    @action="params => emit('action', params as unknown as PilotViewAction)"
   />
 </template>

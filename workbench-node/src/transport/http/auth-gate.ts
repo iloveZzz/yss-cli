@@ -30,6 +30,9 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/team/specs',
   '/team/pending',
   '/progress-pilot',
+  '/settings/openui-model',
+  '/specs/portfolio-analysis',
+  '/specs/portfolio-analysis/history',
   '/bots/overview',
   '/bots/baseline-metrics',
   '/bots/watchers',
@@ -63,6 +66,7 @@ const DSH_READONLY_PATTERNS = [
   /^\/bots\/[0-9a-f]{32}$/,
   /^\/bots\/[0-9a-f]{32}\/canvases$/,
   /^\/bots\/[0-9a-f]{32}\/rounds\/[0-9a-f]{32}\/trace$/,
+  /^\/bots\/[0-9a-f]{32}\/rounds\/[0-9a-f]{32}\/trace\/diagnosis(?:\/requests\/[0-9a-f]{32}(?:\/stream)?)?$/,
   /^\/bots\/setup\/proposals\/[0-9a-f]{32}$/,
   /^\/bots\/structured-inputs\/[0-9a-f]{32}$/,
   /^\/bots\/(assistants|channels)\/[A-Za-z0-9_.:-]+\/history(?:\/[0-9a-f]{32}\/preview)?$/,
@@ -72,7 +76,8 @@ const DSH_READONLY_PATTERNS = [
   /^\/verifiers\/credentials\/[0-9a-f]{32}$/,
   /^\/bots\/deliveries\/[0-9a-f]{32}\/(mandates|triage)$/,
   /^\/bots\/deliveries\/[0-9a-f]{32}\/frozen\/[0-9a-f]{32}$/,
-  /^\/progress-pilot\/(local|team)\/[A-Za-z0-9_.:-]+(?:\/(?:history|open|requests\/[0-9a-f]{32}))?$/,
+  /^\/progress-pilot\/(local|team)\/[A-Za-z0-9_.:-]+(?:\/(?:history|open|requests\/[0-9a-f]{32}(?:\/stream)?))?$/,
+  /^\/specs\/portfolio-analysis\/requests\/[0-9a-f]{32}(?:\/stream)?$/,
   /^\/runtime\/pi\/jobs\/[0-9a-f]{32}$/,
 ]
 
@@ -178,8 +183,10 @@ export function apiAuthGateMiddleware(ctx: ServerContext): RequestHandler {
     }
     if (readOnly && isDshReadOnlyAllowed(request.path)) return next()
     if (request.method === 'POST' && request.path === '/clauses/query') return next()
-    // A pilot submission stores a personal analysis. It confers no business write or dispatch permission.
+    // A pilot or OpenUI analysis submission stores only a personal analysis; write actions remain 403 in DSH readOnly.
     if (request.method === 'POST' && /^\/progress-pilot\/(local|team)\/[A-Za-z0-9_.:-]+\/requests$/.test(request.path)) return next()
+    if (request.method === 'POST' && request.path === '/specs/portfolio-analysis/requests') return next()
+    if (request.method === 'POST' && /^\/bots\/[0-9a-f]{32}\/rounds\/[0-9a-f]{32}\/trace\/diagnosis\/requests$/.test(request.path)) return next()
     return next(new WorkbenchError('FORBIDDEN', '这个 DSH 候选会话仅供查阅。', 403))
   }
 }

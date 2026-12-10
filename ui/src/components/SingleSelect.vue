@@ -24,7 +24,8 @@ const props = withDefaults(defineProps<{
   required?: boolean
   searchable?: boolean
   searchPlaceholder?: string
-}>(), { modelValue: '', placeholder: '请选择', searchable: undefined, searchPlaceholder: '筛选选项…' })
+  size?: 'sm' | 'default'
+}>(), { modelValue: '', placeholder: '请选择', searchable: undefined, searchPlaceholder: '筛选选项…', size: 'default' })
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 // Reka 的空值通过 null 表示，确保隐藏表单控件仍提交空字符串并执行 required 校验。
 const internalValue = computed(() => props.modelValue === '' ? null : props.modelValue)
@@ -101,7 +102,7 @@ function clearSearch() {
     @update:model-value="updateValue"
     @update:open="onOpenChange"
   >
-    <SelectTrigger ref="trigger" v-bind="$attrs" class="single-select-trigger">
+    <SelectTrigger ref="trigger" :size="size" v-bind="$attrs" class="single-select-trigger">
       <SelectValue class="single-select-value" :placeholder="emptyLabel">
         {{ selectedOption?.label ?? emptyLabel }}
       </SelectValue>
