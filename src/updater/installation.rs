@@ -57,7 +57,12 @@ fn detect(root: &Root) -> Result<(Option<ToolReceipt>, FileSnapshot)> {
             .at(marker));
         }
     }
-    for marker in [".yss/project.json", ".yss/scaffold.json"] {
+    for marker in [
+        ".yss/project.json",
+        ".yss/scaffold.json",
+        ".yss/spec-ledger",
+        ".yss/home-local.json",
+    ] {
         if root.inspect(&RelPath::new(marker)?)? != FileSnapshot::Missing {
             return Err(conflict("工具目录不能兼作项目目录"));
         }

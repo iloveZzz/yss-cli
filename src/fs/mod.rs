@@ -1257,6 +1257,24 @@ pub fn validate_control(root: &Root) -> Result<()> {
                 }
             }
             "transactions" => {}
+            "spec-ledger" => {
+                if !matches!(
+                    root.inspect(&RelPath::new(".yss/spec-ledger")?)?,
+                    FileSnapshot::Directory { .. }
+                ) {
+                    return Err(unsafe_path("Spec 账本目录不安全"));
+                }
+            }
+            "home-local.json" => {
+                let bytes = root
+                    .read_checked(
+                        &RelPath::new(".yss/home-local.json")?,
+                        crate::model::MAX_MANIFEST,
+                    )?
+                    .bytes;
+                let _: serde_json::Value =
+                    crate::codec::decode_json(&bytes, crate::codec::Limits::manifest())?;
+            }
             "project.json" | "tool.json" | "scaffold.json" => {
                 let bytes = root
                     .read_checked(
