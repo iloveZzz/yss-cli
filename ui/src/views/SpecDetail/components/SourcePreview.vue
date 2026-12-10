@@ -85,8 +85,13 @@ let displayedVersion: string | undefined
 const currentHeading = shallowRef('')
 const headings = shallowRef<{ id: string; title: string; level: number; element: HTMLElement }[]>([])
 const activeOutlineHeading = computed(() => currentHeading.value || headings.value[0]?.id || '')
-const scrollport = computed(() => props.scrollContainer ??
-  (props.embedded ? article.value?.closest<HTMLElement>('.resource-body') : null))
+const scrollport = computed(() =>
+  props.scrollContainer ??
+  article.value?.closest<HTMLElement>(
+    props.embedded ? '.resource-body, .loading-region-scroll' : '.loading-region-scroll'
+  ) ??
+  null
+)
 const scrollTarget = computed(() => scrollport.value ?? window)
 const preferredMotion = usePreferredReducedMotion()
 const tables = shallowRef<HTMLElement[]>([])

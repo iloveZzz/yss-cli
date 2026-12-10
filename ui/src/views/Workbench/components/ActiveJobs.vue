@@ -149,7 +149,8 @@ function action(job: WorkbenchJob) {
 }
 </script>
 <template>
-  <section ref="region" :class="idle ? 'home-status' : 'panel active-jobs-panel'" :aria-labelledby="id" data-glass-surface>
+  <section ref="region" :class="idle ? 'home-status' : ['panel active-jobs-panel', { 'home-primary-panel': jobs.length }]"
+    :aria-labelledby="id" data-glass-surface>
     <div :class="idle ? 'home-status-row' : 'home-panel-heading'">
       <div :class="idle ? 'contents' : 'home-panel-title'">
         <CircleCheck v-if="idle" class="home-status-icon" aria-hidden="true" />
@@ -288,7 +289,9 @@ function action(job: WorkbenchJob) {
 .active-jobs-panel :deep(.notice) { margin: 4px var(--home-gutter) 8px; }
 .active-jobs-panel > .scroll-frame { border-block-start: 1px solid var(--yss-colors-border); }
 .active-jobs {
-  max-block-size: var(--home-jobs-limit);
+  flex: 1;
+  min-block-size: 0;
+  max-block-size: none;
   scroll-padding-block-start: var(--home-table-header-size);
 }
 .active-jobs :deep(.spec-table) { min-inline-size: 560px; }

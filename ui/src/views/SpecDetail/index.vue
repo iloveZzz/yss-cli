@@ -207,6 +207,8 @@ function locateClauseFromQuestion(clauseIds: string[]) {
   pushQuery({
     tab: 'clauses',
     cView: isAc ? 'ac' : undefined,
+    cScope: undefined,
+    cQ: undefined,
     cBucket: undefined,
     cFilter: undefined,
     locate: undefined,
