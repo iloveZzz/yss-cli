@@ -390,6 +390,7 @@ export async function apiRequest<T>(
           response.status,
           {
             ...(value?.error?.context ?? {}),
+            ...(value?.error?.code ? { code: value.error.code } : {}),
             ...(recovery ? { uncertain: true } : {}),
             ...(intent ? { requestId: intent.requestId, uncertain: !definitive } : {})
           }

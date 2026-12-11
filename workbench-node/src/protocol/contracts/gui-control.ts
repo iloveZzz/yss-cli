@@ -13,13 +13,35 @@ export const guiVisionModes = ['on_demand', 'disabled'] as const
 export type GuiVisionMode = (typeof guiVisionModes)[number]
 export const guiVisionModeSchema = z.enum(guiVisionModes)
 
-export const guiBrowserProfileModes = ['isolated_new', 'isolated_named'] as const
+export const guiBrowserProfileModes = ['isolated_new', 'isolated_named', 'attach_chrome'] as const
 export type GuiBrowserProfileMode = (typeof guiBrowserProfileModes)[number]
 export const guiBrowserProfileModeSchema = z.enum(guiBrowserProfileModes)
 
-export const guiApprovalKinds = ['single_foreground', 'cross_boundary_upload'] as const
+export const guiApprovalKinds = [
+  'single_foreground',
+  'cross_boundary_upload',
+  'human_browser_handoff',
+] as const
 export type GuiApprovalKind = (typeof guiApprovalKinds)[number]
 export const guiApprovalKindSchema = z.enum(guiApprovalKinds)
+
+export const guiHandoffCategories = [
+  'login',
+  'sso_redirect',
+  'captcha_or_mfa',
+  'password_field',
+] as const
+export type GuiHandoffCategory = (typeof guiHandoffCategories)[number]
+export const guiHandoffCategorySchema = z.enum(guiHandoffCategories)
+
+export const GUI_HANDOFF_TIMEOUT_MIN_MINUTES = 3
+export const GUI_HANDOFF_TIMEOUT_MAX_MINUTES = 30
+export const GUI_HANDOFF_TIMEOUT_DEFAULT_MINUTES = 10
+
+export const guiHandoffTimeoutPatchSchema = wireObject({
+  timeoutMinutes: z.number().int().min(GUI_HANDOFF_TIMEOUT_MIN_MINUTES).max(GUI_HANDOFF_TIMEOUT_MAX_MINUTES),
+})
+export type GuiHandoffTimeoutPatch = z.infer<typeof guiHandoffTimeoutPatchSchema>
 
 export const guiNativeAppAllowEntrySchema = wireObject({
   appId: z.string().trim().min(1).max(240),
@@ -34,6 +56,7 @@ export const assistantGuiControlConfigSchema = wireObject({
   allowedOrigins: z.array(z.string().trim().min(1).max(320)).max(64).default([]),
   allowProjectPrototypePreview: z.boolean().default(false),
   allowedNativeApps: z.array(guiNativeAppAllowEntrySchema).max(64).default([]),
+  allowAttachChrome: z.boolean().optional(),
   browserProfileMode: guiBrowserProfileModeSchema.optional(),
   browserProfileName: z.string().trim().max(80).optional(),
 })
@@ -119,6 +142,7 @@ export interface EffectiveGuiControlPolicy {
   autoEchoScreenshots: boolean
   recordTrace: boolean
   recordVideo: boolean
+  allowAttachChrome?: boolean
   browserProfileMode: GuiBrowserProfileMode
   browserProfileName?: string
   allowlistDigest: string
@@ -133,7 +157,7 @@ export interface GuiControlPermissionStatus {
 }
 
 export interface GuiLeaseHolderSummary {
-  leaseKind: 'native_desktop' | 'recorder' | 'isolated_named'
+  leaseKind: 'native_desktop' | 'recorder' | 'isolated_named' | 'attach_chrome'
   holderType: 'workbench_round' | 'external_client'
   jobId?: string
   conversationId?: string
@@ -141,6 +165,8 @@ export interface GuiLeaseHolderSummary {
   assistantId?: string
   assistantName?: string
   waitingApproval?: boolean
+  waitingReason?: 'approval' | 'handoff'
+  handoffExpiresAt?: string
   profileKey?: string
   recordVideo?: boolean
   acquiredAt: string
@@ -186,6 +212,7 @@ export interface GuiRuntimeStatusDto {
   modeLockReason?: string
   activeLeases: GuiLeaseHolderSummary[]
   isolatedProfiles: GuiIsolatedProfileSummary[]
+  handoffTimeoutMinutes: number
   checkedAt: string
   /** Redacted when viewed by DSH readonly. */
   binaryPath?: string

@@ -10,8 +10,8 @@ const SECURITY_CSP = [
   "object-src 'none'", "base-uri 'none'", "form-action 'self'",
 ].join('; ')
 
-const OWNER_ONLY_PATH = /^\/(dsh-view\/(grant|take|close|notices|draft-links)|local-view\/(grant|take)|spec-review|dsh-proposal)$/
-const LOCAL_ADMIN_PATH = /^\/(backups|restore-preview|restore|bots\/delegations\/[0-9a-f]{32}\/reconcile-unverifiable|storage\/(maintain|gui-media\/purge|chat-media\/purge)|jobs\/recovery-required|jobs\/[A-Za-z0-9_.:-]+\/resolve-recovery|runtime\/cua\/(mode|restart|profiles\/[^/]+\/clear)|runtime\/pi\/(check-updates|install|update|rollback|source|network|wizard|jobs\/[0-9a-f]{32}\/cancel|extensions\/(preset|install|uninstall|update|builtin|resolve-mcp-conflict|workbench-skip|web-access(?:\/safe-defaults)?)))$/
+const OWNER_ONLY_PATH = /^\/(dsh-view\/(grant|take|close|notices|draft-links)|local-view\/(grant|take)|spec-review|dsh-proposal|runtime\/cua\/restart)$/
+const LOCAL_ADMIN_PATH = /^\/(backups|restore-preview|restore|bots\/delegations\/[0-9a-f]{32}\/reconcile-unverifiable|bots\/[0-9a-f]{32}\/rounds\/[0-9a-f]{32}\/(gui-focus|gui-origin-allow)|storage\/(maintain|gui-media\/purge|chat-media\/purge)|jobs\/recovery-required|jobs\/[A-Za-z0-9_.:-]+\/resolve-recovery|runtime\/cua\/(mode|handoff-timeout|permissions\/(grant|reveal-app|reset)|profiles\/[^/]+\/clear)|runtime\/pi\/(check-updates|install|update|rollback|source|network|wizard|jobs\/[0-9a-f]{32}\/cancel|extensions\/(preset|install|uninstall|update|builtin|resolve-mcp-conflict|workbench-skip|web-access(?:\/safe-defaults)?)))$/
 
 const DSH_READONLY_EXACT_PATHS = new Set([
   '/snapshot',

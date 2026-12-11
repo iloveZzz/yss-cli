@@ -11,6 +11,7 @@ import {
   isPathInsideSensitiveHomeDir,
   type GuiApprovalDecision,
   type GuiApprovalRequestPayload,
+  type GuiHandoffWaitHandle,
   type GuiRoundBroker,
 } from '../../../execution-sandbox/index.js'
 import { encodeDshRecord } from '../../../../kernel/storage/history.js'
@@ -194,6 +195,219 @@ export async function createRoundGuiBroker(
     }
   }
 
+  const beginHandoffWait = (
+    req: GuiApprovalRequestPayload,
+    timeoutMs: number,
+  ): GuiHandoffWaitHandle => {
+    const requestId = newId()
+    const createdAt = new Date().toISOString()
+    let currentRecord: ModelRow = {
+      id: requestId,
+      kind: req.kind,
+      toolName: req.toolName,
+      reason: req.reason,
+      summary: req.summary,
+      assistantId,
+      assistantName: req.assistantName ?? params.assistantName,
+      targetUrl: req.targetUrl,
+      handoffCategory: req.handoffCategory,
+      browserMode: req.browserMode,
+      profileName: req.profileName,
+      persistenceLabel: req.persistenceLabel,
+      sanitizedUrl: req.sanitizedUrl,
+      userActionHint: req.userActionHint,
+      thumbnailMediaFile: req.thumbnailMediaFile,
+      expiresAt: req.expiresAt,
+      recordingSealedNote: req.recordingSealedNote,
+      status: 'pending',
+    }
+    const deadlineMs = Date.now() + Math.max(1000, timeoutMs)
+
+    const writeState = (
+      jobStatus: 'waitingInput' | 'running',
+      record: ModelRow,
+      events: Array<{ jobId: string; kind: string; createdAt: string; payload: ModelRow }>,
+    ) => {
+      const now = new Date().toISOString()
+      const row = readJob(ctx.store, jobId, true)
+      ctx.store.commitEffects({
+        records: [
+          {
+            kind: 'job',
+            id: jobId,
+            payload: encodeDshRecord('job', {
+              ...row,
+              status: jobStatus,
+              updatedAt: now,
+              bot: { ...asObject(row.bot), guiApproval: record },
+            }),
+          },
+        ],
+        events,
+      })
+      ctx.onChanged?.()
+    }
+
+    writeState('waitingInput', currentRecord, [
+      {
+        jobId,
+        kind: 'inputRequested',
+        createdAt,
+        payload: {
+          requestId,
+          request: { protocolMethod: 'bot/requestGuiApproval', params: currentRecord },
+        },
+      },
+      {
+        jobId,
+        kind: 'botGuiApproval',
+        createdAt,
+        payload: {
+          requestId,
+          kind: req.kind,
+          status: 'waiting',
+          title: '人工浏览器接管 · 登录/认证',
+          detail: [
+            req.persistenceLabel,
+            req.sanitizedUrl ? `触发前页面：${req.sanitizedUrl}` : '',
+            req.recordingSealedNote,
+          ].filter(Boolean).join('；') || req.summary,
+        },
+      },
+    ])
+
+    if (params.delegation?.delegationId) {
+      ctx.getDelegation()?.onChildRoundWaitingInput(
+        params.delegation.delegationId,
+        'guiHandoff',
+        req.summary || '等待本机工作台人工完成浏览器登录接管',
+      )
+    }
+
+    const waitForAnswer = (): Promise<GuiApprovalDecision> => {
+      if (controller.signal.aborted || ctx.isClosing()) {
+        return Promise.resolve({ decision: 'invalidated', reason: '轮次已停止或服务正在退出。' })
+      }
+      const remainingMs = deadlineMs - Date.now()
+      if (remainingMs <= 0) {
+        return Promise.resolve({ decision: 'timed_out', reason: '人工浏览器接管等待超时。' })
+      }
+      return new Promise<GuiApprovalDecision>((resolveDecision) => {
+        let settled = false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const cleanup = () => {
+          if (timer) clearTimeout(timer)
+          controller.signal.removeEventListener('abort', onAbort)
+          waiters.delete(requestId)
+        }
+        const finish = (dec: GuiApprovalDecision) => {
+          if (settled) return
+          settled = true
+          cleanup()
+          resolveDecision(dec)
+        }
+        const onAbort = () => finish({ decision: 'invalidated', reason: '轮次已停止、断开或服务退出，原接管等待已失效。' })
+        timer = setTimeout(() => finish({ decision: 'timed_out', reason: '人工浏览器接管等待超时。' }), remainingMs)
+        timer.unref?.()
+        waiters.set(requestId, {
+          resolve: (val) => {
+            if (val === 'allow') finish({ decision: 'approved' })
+            else finish({ decision: 'denied', reason: '已放弃接管（转替代方案）' })
+          },
+          reject: () => finish({ decision: 'invalidated', reason: '接管等待已取消或失效。' }),
+        })
+        controller.signal.addEventListener('abort', onAbort, { once: true })
+      })
+    }
+
+    const reopenPending = (notice: string, noticeRedacted: string) => {
+      const reopenedNow = new Date().toISOString()
+      currentRecord = {
+        ...currentRecord,
+        status: 'pending',
+        answer: undefined,
+        recheckNotice: notice,
+        recheckNoticeRedacted: noticeRedacted,
+      }
+      // Emit botGuiApproval event so NDJSON realtime hub immediately pushes updated state to all clients (FE P0-2)!
+      writeState('waitingInput', currentRecord, [
+        {
+          jobId,
+          kind: 'botGuiApproval',
+          createdAt: reopenedNow,
+          payload: {
+            requestId,
+            kind: req.kind,
+            status: 'waiting',
+            title: '人工浏览器接管 · 登录/认证',
+            detail: noticeRedacted,
+          },
+        },
+      ])
+      if (params.delegation?.delegationId) {
+        ctx.getDelegation()?.onChildRoundWaitingInput(
+          params.delegation.delegationId,
+          'guiHandoff',
+          noticeRedacted,
+        )
+      }
+    }
+
+    const settleFinal = (
+      status: 'approved' | 'denied' | 'invalidated' | 'timed_out',
+      detail: string,
+      recordingNote?: string,
+    ) => {
+      const settledNow = new Date().toISOString()
+      const finalAnswer = status === 'approved' ? 'allow' : status === 'denied' ? 'deny' : undefined
+      currentRecord = {
+        ...currentRecord,
+        status,
+        ...(finalAnswer !== undefined ? { answer: finalAnswer } : {}),
+        message: detail,
+        recheckNotice: undefined,
+        recheckNoticeRedacted: undefined,
+        ...(recordingNote ? { recordingSealedNote: recordingNote } : {}),
+      }
+      const curRow = readJob(ctx.store, jobId, true)
+      const nextJobStatus = curRow.status === 'waitingInput' ? 'running' : String(curRow.status ?? 'running')
+      ctx.store.commitEffects({
+        records: [
+          {
+            kind: 'job',
+            id: jobId,
+            payload: encodeDshRecord('job', {
+              ...curRow,
+              status: nextJobStatus,
+              updatedAt: settledNow,
+              bot: { ...asObject(curRow.bot), guiApproval: currentRecord },
+            }),
+          },
+        ],
+        events: [
+          {
+            jobId,
+            kind: 'botGuiApproval',
+            createdAt: settledNow,
+            payload: {
+              requestId,
+              kind: req.kind,
+              status,
+              title: '人工浏览器接管 · 登录/认证',
+              detail,
+            },
+          },
+        ],
+      })
+      if (params.delegation?.delegationId) {
+        ctx.getDelegation()?.onChildRoundInputResolved(params.delegation.delegationId)
+      }
+      ctx.onChanged?.()
+    }
+
+    return { requestId, waitForAnswer, reopenPending, settleFinal }
+  }
+
   return ctx.guiControl.createRoundBroker({
     jobId,
     conversationId: convId,
@@ -235,15 +449,40 @@ export async function createRoundGuiBroker(
       return { ok: true }
     },
     requestApproval: requestGuiApproval,
+    beginHandoffWait,
     traceHooks: {
       onPolicyDenied: (ev) => {
+        const now = new Date().toISOString()
+        const records: Array<{ kind: string; id: string; payload: ModelRow }> = []
+        if (ev.blockedOrigin) {
+          const curRow = readJob(ctx.store, jobId, true)
+          const curBot = asObject(curRow.bot)
+          const existing = Array.isArray(curBot.guiBlockedOrigins)
+            ? curBot.guiBlockedOrigins.filter((item): item is string => typeof item === 'string')
+            : []
+          if (!existing.includes(ev.blockedOrigin)) {
+            records.push({
+              kind: 'job',
+              id: jobId,
+              payload: encodeDshRecord('job', {
+                ...curRow,
+                updatedAt: now,
+                bot: {
+                  ...curBot,
+                  guiBlockedOrigins: [...existing, ev.blockedOrigin].slice(0, 12),
+                },
+              }),
+            })
+          }
+        }
         ctx.store.commitEffects({
+          records,
           events: [
             {
               jobId,
               kind: 'botGuiPolicyDenied',
               payload: ev,
-              createdAt: new Date().toISOString(),
+              createdAt: now,
             },
           ],
         })
@@ -257,6 +496,41 @@ export async function createRoundGuiBroker(
               kind: 'botGuiEvidence',
               payload: item as unknown as ModelRow,
               createdAt: item.createdAt,
+            },
+          ],
+        })
+        ctx.onChanged?.()
+      },
+      onRuntimePermissionLost: (ev) => {
+        const now = new Date().toISOString()
+        const curRow = readJob(ctx.store, jobId, true)
+        const curBot = asObject(curRow.bot)
+        ctx.store.commitEffects({
+          records: [
+            {
+              kind: 'job',
+              id: jobId,
+              payload: encodeDshRecord('job', {
+                ...curRow,
+                updatedAt: now,
+                bot: {
+                  ...curBot,
+                  guiRuntimePermissionLost: {
+                    toolName: ev.toolName,
+                    reason: ev.reason,
+                    activeMode: ev.activeMode,
+                    detectedAt: now,
+                  },
+                },
+              }),
+            },
+          ],
+          events: [
+            {
+              jobId,
+              kind: 'botGuiRuntimePermissionLost',
+              payload: ev as unknown as ModelRow,
+              createdAt: now,
             },
           ],
         })

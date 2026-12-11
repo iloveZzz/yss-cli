@@ -229,13 +229,31 @@ export function buildGuiToolDefinitions(
     defs.push(
       {
         name: 'cua_browser_prepare',
-        description: '准备并自动绑定本轮受控浏览器会话：优先附着本机运行中的 Google Chrome 并选中白名单/空白标签（若全是用户非白名单标签则自动新开标签页，绝不覆盖用户原标签；Chrome 未运行或附着失败时平滑回退隔离 Chromium）。返回并缓存 pid、window_id、target_id、tab_id 与白名单内 tabs。',
+        description: '按本轮显式配置的连接模式（isolated_named 隔离持久化档案 / isolated_new 每次全新隔离 / 显式允许的 attach_chrome 本机 Chrome）准备并绑定受控浏览器会话，返回持久化标识、pid、window_id、target_id、tab_id 与白名单内 tabs；attach_chrome 失败绝不静默回退无状态浏览器。',
         inputSchema: {
           type: 'object',
           properties: {
-            url: { type: 'string', description: '可选：计划访问的白名单 URL（当运行中的 Chrome 无白名单/空白标签时可直接新开该页）' },
+            url: { type: 'string', description: '可选：计划访问的白名单 URL（当 attach_chrome 无白名单/空白标签时可直接新开该页）' },
             prototype_file: { type: 'string', description: '可选：绑定工程有效工作区内的静态原型绝对路径' },
           },
+        },
+      },
+      {
+        name: 'cua_request_human_handoff',
+        description: '当受控浏览器页面停留在可由本机操作者现场完成的登录页、二维码扫码、SSO 跨域跳转、MFA、图形验证码或密码框限制时，调用本工具原地挂起本轮并弹出工作台原生人工接管卡（挂起前自动封口活跃录屏，挂起期间保持浏览器存活且 Agent 完全盲态，待操作者完成登录后复检白名单 Origin 原地续跑；单轮最多 3 次）。严禁通过本工具请求扩充白名单或切模式。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            category: {
+              type: 'string',
+              enum: ['login', 'sso_redirect', 'captcha_or_mfa', 'password_field'],
+              description: '准入阻塞类别：login / sso_redirect / captcha_or_mfa / password_field',
+            },
+            reason: { type: 'string', description: '面向操作者的简短中文阻塞说明（纯文本，不含链接）' },
+            expected_url_hint: { type: 'string', description: '可选：期望登录完成后回到的业务页面提示' },
+            user_action_hint: { type: 'string', description: '可选：给本机操作者的简短动作提示' },
+          },
+          required: ['category', 'reason'],
         },
       },
       {

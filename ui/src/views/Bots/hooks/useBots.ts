@@ -703,6 +703,8 @@ export function useBots() {
           if ((actual.checkout?.projectId ?? null) === command.projectId &&
               (actual.checkout?.identity ?? null) === command.checkout &&
               (actual.permission ?? null) === command.permission &&
+              (!command.sandboxMode || (actual.sandboxMode ?? 'off') === command.sandboxMode) &&
+              (!command.guiControl || JSON.stringify(actual.guiControl) === JSON.stringify(command.guiControl)) &&
               (!command.runtime || JSON.stringify(actual.runtime) === JSON.stringify(command.runtime)) &&
               !actual.unavailableProject) {
             return true

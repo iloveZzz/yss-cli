@@ -18,6 +18,8 @@ import {
   buildIsolatedProfileKey,
   clearIsolatedProfile,
   clearIsolatedProfilesForAssistant,
+  readCuaWorkbenchConfig,
+  readDefaultGuiHostingMode,
   readEmbeddedHostRuntimeDescriptor,
   registerIsolatedProfileUsage,
   type EmbeddedCuaHostDescriptor,
@@ -43,6 +45,7 @@ export class GuiControlService {
   private selfWorkbenchPort: number | null
 
   private nativeDesktopLease: GuiLeaseHolderSummary | null = null
+  private attachChromeLease: GuiLeaseHolderSummary | null = null
   private recorderLease: GuiLeaseHolderSummary | null = null
   private readonly isolatedNamedLeases = new Map<string, GuiLeaseHolderSummary>()
   private readonly activeRounds = new Map<string, ActiveGuiRoundRecord>()
@@ -105,11 +108,28 @@ export class GuiControlService {
   getActiveLeases(): GuiLeaseHolderSummary[] {
     const out: GuiLeaseHolderSummary[] = []
     if (this.nativeDesktopLease) out.push({ ...this.nativeDesktopLease })
+    if (this.attachChromeLease) out.push({ ...this.attachChromeLease })
     if (this.recorderLease) out.push({ ...this.recorderLease })
     for (const lease of this.isolatedNamedLeases.values()) {
       out.push({ ...lease })
     }
     return out
+  }
+
+  getHandoffTimeoutMinutes(): number {
+    return readCuaWorkbenchConfig(this.dataDir, readDefaultGuiHostingMode()).handoffTimeoutMinutes
+  }
+
+  async setHandoffTimeoutMinutes(timeoutMinutes: number): Promise<GuiRuntimeStatusDto> {
+    return await this.permissions.setHandoffTimeoutMinutes(timeoutMinutes)
+  }
+
+  async focusActiveRoundBrowser(jobId: string): Promise<{ ok: boolean; message: string }> {
+    const round = this.activeRounds.get(jobId)
+    if (!round || !round.focusBrowser) {
+      return { ok: false, message: '当前轮次没有活跃的受控浏览器窗口可供聚焦。' }
+    }
+    return await round.focusBrowser()
   }
 
   async getStatus(opts: { refresh?: boolean; redactPaths?: boolean } = {}): Promise<GuiRuntimeStatusDto> {
@@ -141,8 +161,13 @@ export class GuiControlService {
   }
 
   clearIsolatedProfile(profileKey: string): boolean {
-    if (this.isolatedNamedLeases.has(profileKey)) {
-      throw new WorkbenchError('GUI_PROFILE_IN_USE', '该隔离浏览器 Profile 正被在途轮次占用，请稍后再清空。', 409)
+    const activeLease = this.isolatedNamedLeases.get(profileKey)
+    if (activeLease) {
+      throw new WorkbenchError(
+        'GUI_PROFILE_IN_USE',
+        this.formatLeaseBusyMessage(activeLease, `隔离浏览器 Profile（${profileKey}）`),
+        409,
+      )
     }
     return clearIsolatedProfile(this.dataDir, profileKey)
   }
@@ -175,7 +200,9 @@ export class GuiControlService {
     const parts = [
       lease.conversationTitle ? `会话「${lease.conversationTitle}」` : lease.jobId ? `轮次 ${lease.jobId}` : '其他轮次',
       lease.assistantName ? `助手「${lease.assistantName}」` : '',
-      lease.waitingApproval ? '（等待审批）' : '（执行中）',
+      lease.waitingApproval
+        ? (lease.waitingReason === 'handoff' ? '（等待人工接管）' : '（等待审批）')
+        : '（执行中）',
     ].filter(Boolean)
     return `${requestedLabel}正被 ${parts.join(' ')} 占用，已立即返回冲突（零静默抢占）。`
   }
@@ -278,8 +305,10 @@ export class GuiControlService {
 
     // Acquire leases upfront with fail-fast structured conflict reporting
     let acquiredNative = false
+    let acquiredAttachChrome = false
     let acquiredRecorder = false
     let acquiredProfileKey: string | undefined
+    let acquiredDriverProfileName: string | undefined
     let ephemeralPreview: EphemeralPrototypePreviewServer | undefined
 
     const releaseAcquiredOnInitFailure = async () => {
@@ -287,6 +316,7 @@ export class GuiControlService {
         await ephemeralPreview.close().catch(() => undefined)
       }
       if (acquiredProfileKey) this.isolatedNamedLeases.delete(acquiredProfileKey)
+      if (acquiredAttachChrome && this.attachChromeLease?.jobId === params.jobId) this.attachChromeLease = null
       if (acquiredRecorder && this.recorderLease?.jobId === params.jobId) this.recorderLease = null
       if (acquiredNative && this.nativeDesktopLease?.jobId === params.jobId) this.nativeDesktopLease = null
     }
@@ -305,6 +335,32 @@ export class GuiControlService {
 
       if (
         (params.policy.level === 'G2' || params.policy.level === 'G3') &&
+        params.policy.browserProfileMode === 'attach_chrome'
+      ) {
+        if (this.attachChromeLease && this.attachChromeLease.jobId !== params.jobId) {
+          throw new WorkbenchError(
+            'GUI_LEASE_CONFLICT',
+            this.formatLeaseBusyMessage(this.attachChromeLease, '本机 Chrome 附着独占租约'),
+            409,
+            { leaseKind: 'attach_chrome', holderType: this.attachChromeLease.holderType },
+          )
+        }
+        this.attachChromeLease = {
+          leaseKind: 'attach_chrome',
+          holderType: 'workbench_round',
+          jobId: params.jobId,
+          conversationId: params.conversationId,
+          conversationTitle: params.conversationTitle,
+          assistantId: params.assistantId,
+          assistantName: params.assistantName,
+          waitingApproval: false,
+          acquiredAt: new Date().toISOString(),
+        }
+        acquiredAttachChrome = true
+      }
+
+      if (
+        (params.policy.level === 'G2' || params.policy.level === 'G3') &&
         params.policy.browserProfileMode === 'isolated_named'
       ) {
         const profileName = params.policy.browserProfileName || 'default'
@@ -318,8 +374,9 @@ export class GuiControlService {
             { leaseKind: 'isolated_named', profileKey },
           )
         }
-        registerIsolatedProfileUsage(this.dataDir, params.assistantId, params.scopeId, profileName)
-        acquiredProfileKey = profileKey
+        const registered = registerIsolatedProfileUsage(this.dataDir, params.assistantId, params.scopeId, profileName)
+        acquiredProfileKey = registered.profileKey
+        acquiredDriverProfileName = registered.driverProfileName
         this.isolatedNamedLeases.set(profileKey, {
           leaseKind: 'isolated_named',
           holderType: 'workbench_round',
@@ -381,6 +438,7 @@ export class GuiControlService {
         downloadsDir: roundDirs.downloadsDir,
         acquiredNative,
         acquiredProfileKey,
+        acquiredDriverProfileName,
         ephemeralPreview,
         getSelfWorkbenchPort: () => this.selfWorkbenchPort,
         getSelfIdentityContext: () => this.getSelfIdentityContext(),
@@ -390,17 +448,43 @@ export class GuiControlService {
           setNativeLeaseWaitingApproval: (jobId, waiting) => {
             if (this.nativeDesktopLease?.jobId === jobId) {
               this.nativeDesktopLease.waitingApproval = waiting
+              this.nativeDesktopLease.waitingReason = waiting ? 'approval' : undefined
+              if (!waiting) this.nativeDesktopLease.handoffExpiresAt = undefined
             }
+          },
+          setRoundLeaseWaitingState: (jobId, waiting, reason, expiresAt) => {
+            const apply = (lease: GuiLeaseHolderSummary | null | undefined) => {
+              if (!lease || lease.jobId !== jobId) return
+              lease.waitingApproval = waiting
+              lease.waitingReason = waiting ? reason : undefined
+              lease.handoffExpiresAt = waiting ? expiresAt : undefined
+            }
+            apply(this.nativeDesktopLease)
+            apply(this.attachChromeLease)
+            for (const lease of this.isolatedNamedLeases.values()) apply(lease)
           },
           releaseNativeLeaseIfOwned: jobId => {
             if (this.nativeDesktopLease?.jobId === jobId) {
               this.nativeDesktopLease = null
             }
           },
+          releaseRecorderLeaseIfOwned: jobId => {
+            if (this.recorderLease?.jobId === jobId) {
+              this.recorderLease = null
+            }
+          },
+          tryReacquireRecorderLease: async (mode, p, recordVideo) => {
+            const r = await this.acquireRecorderLease(mode, p, recordVideo)
+            return r.ok ? { ok: true } : { ok: false, message: r.message }
+          },
+          getHandoffTimeoutMinutes: () => this.getHandoffTimeoutMinutes(),
           releaseRoundLeases: (jobId, profileKey) => {
             if (profileKey) {
               const lease = this.isolatedNamedLeases.get(profileKey)
               if (lease?.jobId === jobId) this.isolatedNamedLeases.delete(profileKey)
+            }
+            if (this.attachChromeLease?.jobId === jobId) {
+              this.attachChromeLease = null
             }
             if (this.recorderLease?.jobId === jobId) {
               this.recorderLease = null
@@ -433,6 +517,7 @@ export class GuiControlService {
     await Promise.allSettled(cleanups)
     this.activeRounds.clear()
     this.nativeDesktopLease = null
+    this.attachChromeLease = null
     this.recorderLease = null
     this.isolatedNamedLeases.clear()
     this.client.closeProxies()

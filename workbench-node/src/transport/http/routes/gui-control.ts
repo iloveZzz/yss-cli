@@ -2,6 +2,7 @@ import type { Express, Request } from 'express'
 import { z } from 'zod'
 import { opaqueId, WorkbenchError } from '../../../protocol.js'
 import {
+  guiHandoffTimeoutPatchSchema,
   guiHostingModePatchSchema,
   guiPermissionGrantRequestSchema,
   guiPermissionResetRequestSchema,
@@ -43,8 +44,12 @@ export function registerGuiControlRoutes(app: Express, ctx: GuiRoutesContext): v
   }))
 
   app.post('/api/runtime/cua/restart', ctx.localRead(async (request) => {
-    if (!isLocalOrOwner(request, ctx)) {
-      throw new WorkbenchError('FORBIDDEN', '热重启嵌入式 cua-driver 仅限本机桌面端操作。', 403)
+    const view = ctx.sessionView(request.get('authorization'))
+    if (view?.kind !== 'owner') {
+      throw new WorkbenchError('FORBIDDEN', '热重启嵌入式 cua-driver 仅限本机桌面端（owner）操作。', 403)
+    }
+    if (ctx.health.snapshot().status === 'stalled') {
+      throw new WorkbenchError('CONFLICT', '工作台处于停滞态（stalled），禁止热重启嵌入式服务。', 409)
     }
     return await ctx.guiControl.restartEmbeddedDaemon()
   }))
@@ -87,9 +92,51 @@ export function registerGuiControlRoutes(app: Express, ctx: GuiRoutesContext): v
     return await ctx.guiControl.resetPermissionOwnerTcc(parsed.data)
   }))
 
+  app.post('/api/runtime/cua/handoff-timeout', ctx.localRead(async (request) => {
+    if (!isLocalOrOwner(request, ctx)) {
+      throw new WorkbenchError('FORBIDDEN', '修改默认人工接管等待上限仅限本机桌面（owner）或本机浏览器（local）。', 403)
+    }
+    if (ctx.health.snapshot().status === 'stalled') {
+      throw new WorkbenchError('CONFLICT', '工作台处于停滞态（stalled），禁止修改桌面控制配置。', 409)
+    }
+    const parsed = guiHandoffTimeoutPatchSchema.safeParse(request.body)
+    if (!parsed.success) {
+      throw new WorkbenchError('INVALID_INPUT', '接管等待上限必须为 3–30 分钟之间的整数。', 400)
+    }
+    return await ctx.guiControl.setHandoffTimeoutMinutes(parsed.data.timeoutMinutes)
+  }))
+
+  app.post('/api/bots/:id/rounds/:job/gui-focus', ctx.localRead(async (request) => {
+    if (!isLocalOrOwner(request, ctx)) {
+      throw new WorkbenchError('FORBIDDEN', '聚焦本机受控浏览器窗口仅限本机桌面（owner）或本机浏览器（local）。', 403)
+    }
+    if (ctx.health.snapshot().status === 'stalled') {
+      throw new WorkbenchError('CONFLICT', '工作台处于停滞态（stalled），禁止聚焦受控浏览器。', 409)
+    }
+    const convId = opaqueId.parse(request.params.id)
+    const jobId = opaqueId.parse(request.params.job)
+    ctx.botRounds.evidence(convId, jobId)
+    return await ctx.guiControl.focusActiveRoundBrowser(jobId)
+  }))
+
+  app.post('/api/bots/:id/rounds/:job/gui-origin-allow', ctx.localRead(async (request) => {
+    if (!isLocalOrOwner(request, ctx)) {
+      throw new WorkbenchError('FORBIDDEN', '快捷写入 Origin 白名单仅限本机桌面（owner）或本机浏览器（local）。', 403)
+    }
+    if (ctx.health.snapshot().status === 'stalled') {
+      throw new WorkbenchError('CONFLICT', '工作台处于停滞态（stalled），禁止修改白名单配置。', 409)
+    }
+    const convId = opaqueId.parse(request.params.id)
+    const jobId = opaqueId.parse(request.params.job)
+    return await ctx.botRounds.allowBlockedOrigin(convId, jobId, request.body)
+  }))
+
   app.post('/api/runtime/cua/profiles/:profileKey/clear', (request, response) => {
     if (!isLocalOrOwner(request, ctx)) {
       throw new WorkbenchError('FORBIDDEN', '清空隔离浏览器 Profile 仅限本机桌面或本机浏览器。', 403)
+    }
+    if (ctx.health.snapshot().status === 'stalled') {
+      throw new WorkbenchError('CONFLICT', '工作台处于停滞态（stalled），禁止清空隔离浏览器 Profile。', 409)
     }
     const profileKey = z.string().trim().min(1).max(240).parse(request.params.profileKey)
     const cleared = ctx.guiControl.clearIsolatedProfile(profileKey)

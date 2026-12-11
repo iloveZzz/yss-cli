@@ -83,10 +83,24 @@ export {
   type SelfIdentityContext,
   type UploadCandidateMetadata,
 } from './domain/gui-control-policy.js'
+export {
+  buildHandoffDisciplineLines,
+  extractExactHttpOrigin,
+  formatBrowserPersistenceInfo,
+  isOriginCoveredByCeiling,
+  isRuntimeTccPermissionError,
+  narrowBrowserModeForTarget,
+  normalizeAssistantBrowserMode,
+  resolveConversationBrowserMode,
+  sanitizeHandoffCategory,
+  sanitizeHandoffModelText,
+  sanitizeUrlForDisplay,
+} from './domain/gui-handoff-policy.js'
 export { GuiControlService } from './application/gui-control/gui-control-service.js'
 export type {
   GuiApprovalDecision,
   GuiApprovalRequestPayload,
+  GuiHandoffWaitHandle,
   GuiRoundBroker,
   GuiRoundBrokerParams,
   GuiRoundTraceHooks,

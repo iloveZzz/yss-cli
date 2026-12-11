@@ -109,6 +109,7 @@ export const WAIT_TYPE_LABELS: Record<string, string> = {
   writeApproval: '写入确认',
   guiForeground: '单次切前台审批',
   guiUpload: '跨边界文件上传',
+  guiHandoff: '人工浏览器接管 · 登录/认证',
 }
 
 export const WAIT_RESOLUTION_LABELS: Record<string, string> = {
@@ -117,6 +118,7 @@ export const WAIT_RESOLUTION_LABELS: Record<string, string> = {
   approved: '已批准写入',
   denied: '已拒绝（继续只读）',
   invalidated: '已失效',
+  timedOut: '接管超时（已释放）',
   stopped: '已停止',
   closed: '已结束',
 }
@@ -130,6 +132,11 @@ export function formatWaitResolutionLabel(waitType: BotTraceStep['waitType'], re
   if (waitType === 'guiUpload') {
     if (resolution === 'approved') return '已批准上传'
     if (resolution === 'denied') return '已拒绝上传'
+  }
+  if (waitType === 'guiHandoff') {
+    if (resolution === 'approved') return '已接管完成（继续执行）'
+    if (resolution === 'denied') return '已放弃接管（转替代方案）'
+    if (resolution === 'timedOut') return '接管超时（已释放）'
   }
   return WAIT_RESOLUTION_LABELS[resolution] ?? resolution
 }

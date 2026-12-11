@@ -98,6 +98,7 @@ export class GuiPermissionManager {
       modeLockReason,
       activeLeases: this.deps.getActiveLeases(),
       isolatedProfiles: listIsolatedProfiles(this.deps.dataDir),
+      handoffTimeoutMinutes: readCuaWorkbenchConfig(this.deps.dataDir, preferredMode).handoffTimeoutMinutes,
       checkedAt: new Date().toISOString(),
       binaryPath: opts.redactPaths ? undefined : probe.binaryPath,
       socketPath: opts.redactPaths ? undefined : probe.socketPath,
@@ -121,6 +122,7 @@ export class GuiPermissionManager {
             : undefined,
         activeLeases: this.deps.getActiveLeases(),
         isolatedProfiles: listIsolatedProfiles(this.deps.dataDir),
+        handoffTimeoutMinutes: config.handoffTimeoutMinutes,
         permissionOwnerAppPath: opts.redactPaths ? undefined : this.lastProbeStatus.permissionOwnerAppPath,
         binaryPath: opts.redactPaths ? undefined : this.lastProbeStatus.binaryPath,
         socketPath: opts.redactPaths ? undefined : this.lastProbeStatus.socketPath,
@@ -159,6 +161,13 @@ export class GuiPermissionManager {
     const current = readCuaWorkbenchConfig(this.deps.dataDir, defaultMode)
     writeCuaWorkbenchConfig(this.deps.dataDir, { ...current, preferredMode })
     return await this.getStatus({ refresh: true })
+  }
+
+  async setHandoffTimeoutMinutes(timeoutMinutes: number): Promise<GuiRuntimeStatusDto> {
+    const defaultMode = readDefaultGuiHostingMode(this.deps.env)
+    const current = readCuaWorkbenchConfig(this.deps.dataDir, defaultMode)
+    writeCuaWorkbenchConfig(this.deps.dataDir, { ...current, handoffTimeoutMinutes: timeoutMinutes })
+    return await this.getStatus({ refresh: false })
   }
 
   async restartEmbeddedDaemon(): Promise<GuiRuntimeStatusDto> {

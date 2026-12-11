@@ -9,6 +9,7 @@ import {
   checkUrlAgainstOriginPolicy,
   type AppIdentityInput,
 } from '../../domain/gui-control-policy.js'
+import { sanitizeUrlForDisplay } from '../../domain/gui-handoff-policy.js'
 import type {
   CuaToolCallContentItem,
   CuaToolCallResult,
@@ -33,12 +34,14 @@ export async function finalizeRecordingArtifacts(
 ): Promise<void> {
   if (!ctx.recordingActive) return
   ctx.recordingActive = false
+  const segIndex = ctx.recordingSegmentIndex || 1
+  const segDir = ctx.activeRecordingDir || ctx.roundDir
   try {
     const liveRec = await ctx.client.getRecordingState(ctx.activeMode)
     if (
       liveRec.active &&
       liveRec.outputDir &&
-      resolve(liveRec.outputDir) === resolve(ctx.roundDir)
+      (resolve(liveRec.outputDir) === resolve(segDir) || resolve(liveRec.outputDir) === resolve(ctx.roundDir))
     ) {
       await ctx.client.callTool(
         ctx.activeMode,
@@ -50,14 +53,14 @@ export async function finalizeRecordingArtifacts(
   } catch {
     // ignore on crash/shutdown
   }
-  ctx.mediaStore.redactRecordingMetadataInDir(ctx.roundDir)
-  const scanned = ctx.mediaStore.scanRecordingArtifacts(ctx.params.jobId)
+  ctx.mediaStore.redactRecordingMetadataInDir(segDir)
+  const scanned = ctx.mediaStore.scanRecordingArtifacts(ctx.params.jobId, segDir)
   if (scanned.afterFrames.length > 0 || scanned.clickFrames.length > 0 || scanned.videoFile || cleanupOpts?.crashed) {
     const mediaRefs: GuiEvidenceMediaRefDto[] = []
     for (let i = 0; i < scanned.afterFrames.length; i += 1) {
       const f = scanned.afterFrames[i]!
       mediaRefs.push({
-        mediaId: `cua_rec_after_${i + 1}`,
+        mediaId: `cua_rec_s${segIndex}_after_${i + 1}`,
         file: f.file,
         kind: 'after',
         capturedAt: f.capturedAt,
@@ -68,7 +71,7 @@ export async function finalizeRecordingArtifacts(
     for (let i = 0; i < scanned.clickFrames.length; i += 1) {
       const f = scanned.clickFrames[i]!
       mediaRefs.push({
-        mediaId: `cua_rec_click_${i + 1}`,
+        mediaId: `cua_rec_s${segIndex}_click_${i + 1}`,
         file: f.file,
         kind: 'click',
         capturedAt: f.capturedAt,
@@ -76,13 +79,14 @@ export async function finalizeRecordingArtifacts(
         visionSent: false,
       })
     }
+    const segLabel = segIndex > 1 ? `（第 ${segIndex} 段）` : ''
     const recEvidence: GuiEvidenceItemDto = {
       id: randomUUID(),
       jobId: ctx.params.jobId,
       toolName: 'cua_recording',
       actionSummary: cleanupOpts?.crashed
-        ? '守护进程异常中断，已保存部分轨迹'
-        : `轨迹录制已归档（${scanned.afterFrames.length} 帧后置图 / ${scanned.clickFrames.length} 帧落点图${scanned.videoFile ? ' / 含轨迹视频' : ''}）`,
+        ? `守护进程异常中断，已保存部分轨迹${segLabel}`
+        : `轨迹录制已归档${segLabel}（${scanned.afterFrames.length} 帧后置图 / ${scanned.clickFrames.length} 帧落点图${scanned.videoFile ? ' / 含轨迹视频' : ''}）`,
       outcome: cleanupOpts?.crashed ? 'partial' : 'confirmed',
       visionSent: false,
       visionReason: 'recording_archive',
@@ -441,7 +445,7 @@ export function recordGuiToolEvidence(
     ...(toolCallId ? { toolCallId } : {}),
     toolName,
     actionSummary: redactGuiSecretString(
-      `${toolName}${ctx.currentBrowserUrl ? ` · ${ctx.currentBrowserUrl}` : targetApp?.name ? ` · ${targetApp.name}` : ''}`,
+      `${toolName}${ctx.currentBrowserUrl ? ` · ${sanitizeUrlForDisplay(ctx.currentBrowserUrl)}` : targetApp?.name ? ` · ${targetApp.name}` : ''}`,
     ),
     outcome,
     route,

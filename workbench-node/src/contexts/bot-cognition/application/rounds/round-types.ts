@@ -87,6 +87,7 @@ export interface RoundDelegationContext {
 
 export interface RoundInternalOptions {
   fromQueuedNote?: boolean
+  fromOriginAllowRetry?: boolean
   homeOwner?: boolean
   externalRequest?: boolean
   delegation?: RoundDelegationContext

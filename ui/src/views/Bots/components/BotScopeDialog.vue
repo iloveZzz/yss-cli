@@ -27,6 +27,7 @@ import {
   type BotGuiControlLevel,
   type ConversationGuiControlConfig,
 } from '@/services/workbench-cua'
+import { useWorkbench } from '@/hooks/useWorkbench'
 import { dshWorkbenchView } from '@/services/workbench'
 import {
   previewPiTurnExtensions,
@@ -113,8 +114,12 @@ const sandboxTriggeredByAssistant = computed(() =>
 const sandboxUnavailableBlock = computed(() =>
   isPiHost.value && effectiveSandboxMode.value === 'required' && props.sandboxReady === false
 )
+const { sourceState } = useWorkbench()
+const isStalled = computed(() =>
+  (sourceState.value as { runtimeHealth?: { status?: string } } | undefined)?.runtimeHealth?.status === 'stalled',
+)
 const assistantGuiCeiling = computed(() => props.effectiveConfiguration?.options.guiControl ?? defaultAssistantGuiControl())
-const guiLocked = computed(() => locked.value || Boolean(props.sandboxLocked) || dshWorkbenchView.value)
+const guiLocked = computed(() => locked.value || Boolean(props.sandboxLocked) || dshWorkbenchView.value || isStalled.value)
 const guiExceedsCeiling = (lvl: BotGuiControlLevel) =>
   !props.channelOwner && guiControlLevelRank(lvl) > guiControlLevelRank(assistantGuiCeiling.value.maxLevel)
 const guiEmptyIntersectionWarning = computed(() => {
@@ -134,6 +139,11 @@ const guiEmptyIntersectionWarning = computed(() => {
     return standalone.value
       ? '独立单聊未绑定项目，启用 G2 须勾选至少 1 项显式 http:// 或 https:// Origin 白名单。'
       : 'G2 档位与接手助手的 Origin 白名单交集为空且未启用静态原型预览，派发前将被阻断。'
+  }
+  const effectiveBrowserMode = cur.browserProfileMode ?? ceiling.browserProfileMode ?? 'isolated_new'
+  const ceilingAllowsChrome = Boolean(ceiling.allowAttachChrome || ceiling.browserProfileMode === 'attach_chrome')
+  if ((effLevel === 'G2' || effLevel === 'G3') && effectiveBrowserMode === 'attach_chrome' && !ceilingAllowsChrome) {
+    return '当前会话选择了「附着本机运行中的 Chrome」，但接手助手未显式允许该模式，派发前将被阻断（零静默降级）。请改选隔离浏览器模式或更换助手。'
   }
   return ''
 })
@@ -582,6 +592,36 @@ function handleEscape(event: Event) {
                 <Label :for="fieldId + '-gui-preview'" class="font-normal cursor-pointer leading-snug">
                   允许绑定工程受控本机回环 HTTP 静态原型预览{{ standalone ? '（未绑定项目不可用）' : '' }}
                 </Label>
+              </div>
+              <div v-if="guiControl.level === 'G2' || guiControl.level === 'G3'" class="space-y-1.5 border-t border-border pt-2">
+                <div class="font-medium text-foreground">浏览器连接模式（不静默回退）</div>
+                <RadioGroup
+                  :model-value="guiControl.browserProfileMode ?? assistantGuiCeiling.browserProfileMode ?? 'isolated_new'"
+                  :disabled="guiLocked"
+                  class="space-y-1"
+                  @update:model-value="val => { const mode = val as 'isolated_named' | 'isolated_new' | 'attach_chrome'; guiControl = { ...guiControl, browserProfileMode: mode, browserProfileName: mode === 'isolated_named' ? (guiControl.browserProfileName || assistantGuiCeiling.browserProfileName || 'default') : undefined } }"
+                >
+                  <Label :for="fieldId + '-gui-mode-named'" class="flex items-center gap-2 font-normal cursor-pointer">
+                    <RadioGroupItem :id="fieldId + '-gui-mode-named'" value="isolated_named" />
+                    <span>隔离持久化档案（推荐 · 槽位 <code>{{ guiControl.browserProfileName || assistantGuiCeiling.browserProfileName || 'default' }}</code> · 跨轮保留登录态，按助手与项目隔离）</span>
+                  </Label>
+                  <Label :for="fieldId + '-gui-mode-new'" class="flex items-center gap-2 font-normal cursor-pointer">
+                    <RadioGroupItem :id="fieldId + '-gui-mode-new'" value="isolated_new" />
+                    <span>每次全新隔离（轮末清除登录态）</span>
+                  </Label>
+                  <Label
+                    :for="fieldId + '-gui-mode-chrome'"
+                    class="flex items-center gap-2 font-normal"
+                    :class="(assistantGuiCeiling.allowAttachChrome || assistantGuiCeiling.browserProfileMode === 'attach_chrome') ? 'cursor-pointer' : 'opacity-55 cursor-not-allowed'"
+                  >
+                    <RadioGroupItem
+                      :id="fieldId + '-gui-mode-chrome'"
+                      value="attach_chrome"
+                      :disabled="!(assistantGuiCeiling.allowAttachChrome || assistantGuiCeiling.browserProfileMode === 'attach_chrome')"
+                    />
+                    <span>附着本机运行中的 Chrome（{{ (assistantGuiCeiling.allowAttachChrome || assistantGuiCeiling.browserProfileMode === 'attach_chrome') ? '仅白名单标签，绝不关闭个人 Chrome' : '须先在助手设置开启允许' }}）</span>
+                  </Label>
+                </RadioGroup>
               </div>
               <div v-if="assistantGuiCeiling.allowedNativeApps.length" class="space-y-1.5">
                 <div class="font-medium text-foreground">原生应用白名单（取消勾选可进一步收窄）</div>

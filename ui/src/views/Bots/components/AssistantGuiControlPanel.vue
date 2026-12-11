@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { useWorkbench } from '@/hooks/useWorkbench'
 import { dshWorkbenchView, errorMessage } from '@/services/workbench'
 import {
   updateBotOptions,
@@ -16,7 +17,10 @@ import {
   type BotConfiguration,
 } from '@/services/workbench-bots'
 import {
+  clearCuaIsolatedProfile,
   defaultAssistantGuiControl,
+  getCuaRuntimeStatus,
+  guiBrowserProfileModeLabels,
   guiControlLevelDescriptions,
   guiControlLevelLabels,
   guiControlLevelRank,
@@ -24,6 +28,9 @@ import {
   listCuaRunningApps,
   type AssistantGuiControlConfig,
   type BotGuiControlLevel,
+  type GuiBrowserProfileMode,
+  type GuiIsolatedProfileSummary,
+  type GuiLeaseHolderSummary,
   type GuiNativeAppAllowEntry,
   type GuiRunningApp,
 } from '@/services/workbench-cua'
@@ -35,7 +42,51 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ changed: [] }>()
 
-const effectiveReadOnly = computed(() => Boolean(props.readOnly || dshWorkbenchView.value))
+const { sourceState } = useWorkbench()
+const isStalled = computed(() =>
+  (sourceState.value as { runtimeHealth?: { status?: string } } | undefined)?.runtimeHealth?.status === 'stalled',
+)
+const effectiveReadOnly = computed(() => Boolean(props.readOnly || dshWorkbenchView.value || isStalled.value))
+const readOnlyBannerText = computed(() =>
+  isStalled.value
+    ? '工作台处于停滞态（stalled），禁止修改助手的 GUI 控制档位、白名单或清理档案。'
+    : 'DSH 入口不可修改助手的 GUI 控制档位与白名单，请回到本机桌面或本机浏览器调整。',
+)
+const assistantProfiles = shallowRef<GuiIsolatedProfileSummary[]>([])
+const activeProfileLeaseMap = shallowRef<Map<string, GuiLeaseHolderSummary>>(new Map())
+const clearingProfileKey = shallowRef<string | null>(null)
+
+async function loadAssistantProfiles() {
+  try {
+    const st = await getCuaRuntimeStatus(false)
+    assistantProfiles.value = st.isolatedProfiles.filter(p => p.assistantId === props.bot.id)
+    const map = new Map<string, GuiLeaseHolderSummary>()
+    for (const lease of st.activeLeases) {
+      if (lease.leaseKind === 'isolated_named' && lease.profileKey) {
+        map.set(lease.profileKey, lease)
+      }
+    }
+    activeProfileLeaseMap.value = map
+  } catch {
+    assistantProfiles.value = []
+  }
+}
+
+async function handleClearAssistantProfile(profileKey: string) {
+  if (effectiveReadOnly.value || clearingProfileKey.value) return
+  clearingProfileKey.value = profileKey
+  error.value = ''
+  notice.value = ''
+  try {
+    const res = await clearCuaIsolatedProfile(profileKey)
+    await loadAssistantProfiles()
+    notice.value = res.cleared ? '已清理该隔离档案登录态，下次访问将恢复未登录态。' : '未找到可清理的档案记录。'
+  } catch (cause) {
+    error.value = errorMessage(cause)
+  } finally {
+    clearingProfileKey.value = null
+  }
+}
 const isRecommendedRole = computed(() => {
   const role = props.bot.settings.profile.toLowerCase()
   return role === 'test' || role === 'frontend' || role === 'spec'
@@ -165,7 +216,7 @@ function runningAppTooltip(app: GuiRunningApp): string {
 const error = shallowRef('')
 const notice = shallowRef('')
 
-function syncFromConfig() {
+function syncFromConfig(clearMessages = false) {
   const src = props.configuration?.options.guiControl ?? defaultAssistantGuiControl()
   draft.value = {
     maxLevel: src.maxLevel,
@@ -173,12 +224,27 @@ function syncFromConfig() {
     allowedOrigins: [...src.allowedOrigins],
     allowProjectPrototypePreview: Boolean(src.allowProjectPrototypePreview),
     allowedNativeApps: src.allowedNativeApps.map(a => ({ ...a })),
+    allowAttachChrome: Boolean(src.allowAttachChrome || src.browserProfileMode === 'attach_chrome'),
     browserProfileMode: src.browserProfileMode ?? 'isolated_new',
-    browserProfileName: src.browserProfileName ?? '',
+    browserProfileName: src.browserProfileName ?? 'default',
+  }
+  if (clearMessages) {
+    error.value = ''
+    notice.value = ''
+    newOrigin.value = ''
+    newAppId.value = ''
+    newAppLabel.value = ''
   }
 }
 
-watch(() => props.configuration?.options.revision, syncFromConfig, { immediate: true })
+watch(
+  [() => props.bot.id, () => props.configuration?.options.revision],
+  ([botId], [prevBotId]) => {
+    syncFromConfig(botId !== prevBotId)
+    void loadAssistantProfiles()
+  },
+  { immediate: true },
+)
 
 const dirty = computed(() => {
   const saved = props.configuration?.options.guiControl ?? defaultAssistantGuiControl()
@@ -188,16 +254,18 @@ const dirty = computed(() => {
     allowedOrigins: draft.value.allowedOrigins,
     allowProjectPrototypePreview: draft.value.allowProjectPrototypePreview,
     allowedNativeApps: draft.value.allowedNativeApps,
+    allowAttachChrome: Boolean(draft.value.allowAttachChrome || draft.value.browserProfileMode === 'attach_chrome'),
     browserProfileMode: draft.value.browserProfileMode ?? 'isolated_new',
-    browserProfileName: draft.value.browserProfileMode === 'isolated_named' ? (draft.value.browserProfileName || 'default') : undefined,
+    browserProfileName: draft.value.browserProfileMode === 'isolated_named' ? (draft.value.browserProfileName?.trim() || 'default') : undefined,
   }) !== JSON.stringify({
     maxLevel: saved.maxLevel,
     defaultLevel: saved.defaultLevel,
     allowedOrigins: saved.allowedOrigins,
     allowProjectPrototypePreview: saved.allowProjectPrototypePreview,
     allowedNativeApps: saved.allowedNativeApps,
+    allowAttachChrome: Boolean(saved.allowAttachChrome || saved.browserProfileMode === 'attach_chrome'),
     browserProfileMode: saved.browserProfileMode ?? 'isolated_new',
-    browserProfileName: saved.browserProfileMode === 'isolated_named' ? (saved.browserProfileName || 'default') : undefined,
+    browserProfileName: saved.browserProfileMode === 'isolated_named' ? (saved.browserProfileName?.trim() || 'default') : undefined,
   })
 })
 
@@ -213,11 +281,31 @@ function applyRecommendedG2Draft() {
     allowedOrigins: ['http://localhost:*', 'http://127.0.0.1:*'],
     allowProjectPrototypePreview: true,
     allowedNativeApps: [],
-    browserProfileMode: 'isolated_new',
-    browserProfileName: '',
+    allowAttachChrome: false,
+    browserProfileMode: 'isolated_named',
+    browserProfileName: 'default',
   }
   error.value = ''
-  notice.value = '已填入 G2 隔离浏览器验收推荐草稿（原生应用白名单默认留空，实现零桌面窗口暴露），核对后请点击「保存」。'
+  notice.value = '已填入 G2 隔离持久化浏览器推荐草稿（默认 isolated_named 跨轮保留登录态，原生应用白名单留空），核对后请点击「保存」。'
+}
+
+function updateBrowserProfileMode(next: GuiBrowserProfileMode) {
+  draft.value.browserProfileMode = next
+  if (next === 'attach_chrome') {
+    draft.value.allowAttachChrome = true
+  } else if (next === 'isolated_named' && !draft.value.browserProfileName?.trim()) {
+    draft.value.browserProfileName = 'default'
+  }
+  error.value = ''
+}
+
+function updateAllowAttachChrome(allowed: boolean) {
+  draft.value.allowAttachChrome = allowed
+  if (!allowed && draft.value.browserProfileMode === 'attach_chrome') {
+    draft.value.browserProfileMode = 'isolated_named'
+    draft.value.browserProfileName = draft.value.browserProfileName?.trim() || 'default'
+  }
+  error.value = ''
 }
 
 function updateMaxLevel(next: BotGuiControlLevel) {
@@ -292,6 +380,7 @@ async function save() {
         allowedOrigins: draft.value.allowedOrigins,
         allowProjectPrototypePreview: draft.value.allowProjectPrototypePreview,
         allowedNativeApps: draft.value.allowedNativeApps,
+        allowAttachChrome: Boolean(draft.value.allowAttachChrome || draft.value.browserProfileMode === 'attach_chrome'),
         browserProfileMode: draft.value.browserProfileMode,
         ...(draft.value.browserProfileMode === 'isolated_named'
           ? { browserProfileName: draft.value.browserProfileName?.trim() || 'default' }
@@ -315,7 +404,7 @@ async function save() {
     </p>
 
     <Alert v-if="effectiveReadOnly" role="status" class="text-xs">
-      DSH 入口不可修改助手的 GUI 控制档位与白名单，请回到本机桌面或本机浏览器调整。
+      {{ readOnlyBannerText }}
     </Alert>
 
     <div v-if="showRecommendation && !effectiveReadOnly" class="rounded-md border border-border p-3 space-y-2 bg-muted/30">
@@ -324,7 +413,7 @@ async function save() {
         <Button type="button" size="sm" variant="outline" @click="applyRecommendedG2Draft">一键填入推荐草稿</Button>
       </div>
       <p class="muted text-xs m-0">
-        预填 G2 隔离浏览器、<code>http://localhost:*</code>、<code>http://127.0.0.1:*</code> 及绑定工程静态原型预览，原生应用白名单保持为空（零桌面窗口暴露）。
+        预填 G2 隔离持久化浏览器（<code>isolated_named</code> 跨轮保留登录态）、<code>http://localhost:*</code>、<code>http://127.0.0.1:*</code> 及绑定工程静态原型预览，原生应用白名单保持为空（零桌面窗口暴露）。
       </p>
     </div>
 
@@ -407,6 +496,93 @@ async function save() {
         <Label for="bot-gui-proto-preview" class="text-xs font-normal leading-snug cursor-pointer">
           允许经工作台受控本机回环 HTTP 静态预览访问当前绑定工程有效工作区内的本地原型（使用独立临时端口，禁止原生 file://）
         </Label>
+      </div>
+      <div class="border-t border-border pt-2.5 space-y-2">
+        <div class="font-medium text-xs">浏览器连接模式与登录态复用（消除静默回退）</div>
+        <div class="flex items-start gap-2">
+          <Checkbox
+            id="bot-gui-allow-chrome"
+            :model-value="Boolean(draft.allowAttachChrome)"
+            :disabled="effectiveReadOnly || busy"
+            @update:model-value="updateAllowAttachChrome($event === true)"
+          />
+          <Label for="bot-gui-allow-chrome" class="text-xs font-normal leading-snug cursor-pointer">
+            允许会话显式选用「附着本机运行中的 Chrome」（仅访问白名单/空白新标签；结束或急停仅断附着，绝不关闭个人 Chrome；全工作台独占）
+          </Label>
+        </div>
+        <RadioGroup
+          :model-value="draft.browserProfileMode ?? 'isolated_new'"
+          :disabled="effectiveReadOnly || busy"
+          class="space-y-1.5"
+          @update:model-value="updateBrowserProfileMode($event as GuiBrowserProfileMode)"
+        >
+          <Label for="bot-gui-profile-named" class="flex items-start gap-2 rounded-md border border-border p-2 cursor-pointer">
+            <RadioGroupItem id="bot-gui-profile-named" value="isolated_named" class="mt-0.5" />
+            <span class="space-y-0.5">
+              <span class="block text-xs font-medium">{{ guiBrowserProfileModeLabels.isolated_named }}</span>
+              <span class="block text-[11px] text-muted-foreground">按「助手 + 绑定项目/独立作用域」动态隔离命名，跨轮保留登录态且互不串流，不触碰个人浏览器。</span>
+            </span>
+          </Label>
+          <Label for="bot-gui-profile-new" class="flex items-start gap-2 rounded-md border border-border p-2 cursor-pointer">
+            <RadioGroupItem id="bot-gui-profile-new" value="isolated_new" class="mt-0.5" />
+            <span class="space-y-0.5">
+              <span class="block text-xs font-medium">{{ guiBrowserProfileModeLabels.isolated_new }}</span>
+              <span class="block text-[11px] text-muted-foreground">每轮启动空白隔离浏览器，轮末即清理，适合首登与清缓存验证。</span>
+            </span>
+          </Label>
+          <Label
+            for="bot-gui-profile-chrome"
+            class="flex items-start gap-2 rounded-md border border-border p-2"
+            :class="draft.allowAttachChrome ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'"
+          >
+            <RadioGroupItem
+              id="bot-gui-profile-chrome"
+              value="attach_chrome"
+              :disabled="!draft.allowAttachChrome"
+              class="mt-0.5"
+            />
+            <span class="space-y-0.5">
+              <span class="block text-xs font-medium">{{ guiBrowserProfileModeLabels.attach_chrome }}</span>
+              <span class="block text-[11px] text-muted-foreground">复用本机已登录标签态；Chrome 未运行或附着失败时明确报错，绝不静默回退无状态浏览器。</span>
+            </span>
+          </Label>
+        </RadioGroup>
+        <div v-if="draft.browserProfileMode === 'isolated_named'" class="flex items-center gap-2">
+          <Label for="bot-gui-profile-slot" class="text-xs shrink-0">逻辑档案槽位</Label>
+          <Input
+            id="bot-gui-profile-slot"
+            v-model="draft.browserProfileName"
+            placeholder="default"
+            :disabled="effectiveReadOnly || busy"
+            spellcheck="false"
+            class="h-8 text-xs max-w-[200px]"
+          />
+        </div>
+        <div v-if="assistantProfiles.length" class="space-y-1.5 pt-1 border-t border-border/60">
+          <div class="text-[11px] font-medium text-muted-foreground">本助手已创建的持久化隔离档案</div>
+          <div
+            v-for="prof in assistantProfiles"
+            :key="prof.profileKey"
+            class="flex flex-wrap items-center justify-between gap-2 rounded border border-border/70 px-2 py-1 text-xs"
+          >
+            <span class="min-w-0 truncate">
+              <code>{{ prof.profileName }}</code>
+              <span class="text-muted-foreground"> · 作用域 {{ prof.scopeId }}</span>
+              <span v-if="activeProfileLeaseMap.has(prof.profileKey)" class="text-amber-700 dark:text-amber-300">
+                · 占用中（{{ activeProfileLeaseMap.get(prof.profileKey)?.conversationTitle || '在途轮次' }}）
+              </span>
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              :disabled="effectiveReadOnly || busy || clearingProfileKey === prof.profileKey || activeProfileLeaseMap.has(prof.profileKey)"
+              @click="handleClearAssistantProfile(prof.profileKey)"
+            >
+              {{ clearingProfileKey === prof.profileKey ? '清理中…' : activeProfileLeaseMap.has(prof.profileKey) ? '占用中' : '清理该档案登录态' }}
+            </Button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -535,7 +711,7 @@ async function save() {
     <Alert v-else-if="notice" class="text-xs" role="status">{{ notice }}</Alert>
 
     <div v-if="!effectiveReadOnly" class="flex justify-end gap-2">
-      <Button type="button" variant="outline" size="sm" :disabled="!dirty || busy" @click="syncFromConfig">重置</Button>
+      <Button type="button" variant="outline" size="sm" :disabled="!dirty || busy" @click="syncFromConfig(true)">重置</Button>
       <Button type="button" size="sm" :disabled="!dirty || busy" @click="save">
         {{ busy ? '保存中…' : '保存桌面控制设置' }}
       </Button>

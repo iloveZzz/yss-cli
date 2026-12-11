@@ -1,10 +1,15 @@
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { publishPrivateFile, readLocal } from '../../../kernel/app-paths.js'
-import type {
-  GuiHostingMode,
-  GuiIsolatedProfileSummary,
+import {
+  GUI_HANDOFF_TIMEOUT_DEFAULT_MINUTES,
+  GUI_HANDOFF_TIMEOUT_MAX_MINUTES,
+  GUI_HANDOFF_TIMEOUT_MIN_MINUTES,
+  type GuiHostingMode,
+  type GuiIsolatedProfileSummary,
 } from '../../../protocol/contracts/gui-control.js'
 
 const MAX_CONFIG_BYTES = 128 * 1024
@@ -14,12 +19,16 @@ export interface CuaIsolatedProfileRecord {
   assistantId: string
   scopeId: string
   profileName: string
+  driverProfileName?: string
+  generation?: number
   lastUsedAt?: string
 }
 
 export interface CuaWorkbenchConfig {
   preferredMode: GuiHostingMode
   isolatedProfiles: CuaIsolatedProfileRecord[]
+  profileGenerations?: Record<string, number>
+  handoffTimeoutMinutes: number
 }
 
 export interface EmbeddedCuaHostDescriptor {
@@ -38,13 +47,27 @@ const profileRecordSchema = z.object({
   assistantId: z.string().min(1).max(120),
   scopeId: z.string().min(1).max(120),
   profileName: z.string().min(1).max(80),
+  driverProfileName: z.string().min(1).max(64).optional(),
+  generation: z.number().int().min(1).optional(),
   lastUsedAt: z.string().max(64).optional(),
 })
 
 const cuaConfigSchema = z.object({
   preferredMode: z.enum(['standalone', 'embedded']).default('standalone'),
   isolatedProfiles: z.array(profileRecordSchema).max(200).default([]),
+  profileGenerations: z.record(z.string(), z.number().int().min(1)).optional(),
+  handoffTimeoutMinutes: z
+    .number()
+    .int()
+    .min(GUI_HANDOFF_TIMEOUT_MIN_MINUTES)
+    .max(GUI_HANDOFF_TIMEOUT_MAX_MINUTES)
+    .default(GUI_HANDOFF_TIMEOUT_DEFAULT_MINUTES),
 })
+
+export function buildDriverProfileName(profileKey: string, generation: number): string {
+  const digest = createHash('sha256').update(`${profileKey}:${generation}`).digest('hex').slice(0, 24)
+  return `yss-${digest}`
+}
 
 export function cuaConfigPath(dataDir: string): string {
   return join(dataDir, 'tools', 'cua-workbench-config.json')
@@ -90,23 +113,41 @@ export function readCuaWorkbenchConfig(
     const raw = readLocal(path, MAX_CONFIG_BYTES, { privateFile: true }).toString('utf8')
     const parsed = cuaConfigSchema.safeParse(JSON.parse(raw))
     if (!parsed.success) {
-      return { preferredMode: defaultMode, isolatedProfiles: [] }
+      return {
+        preferredMode: defaultMode,
+        isolatedProfiles: [],
+        handoffTimeoutMinutes: GUI_HANDOFF_TIMEOUT_DEFAULT_MINUTES,
+      }
     }
     return {
       preferredMode: parsed.data.preferredMode,
       isolatedProfiles: parsed.data.isolatedProfiles,
+      profileGenerations: parsed.data.profileGenerations,
+      handoffTimeoutMinutes: parsed.data.handoffTimeoutMinutes,
     }
   } catch {
-    return { preferredMode: defaultMode, isolatedProfiles: [] }
+    return {
+      preferredMode: defaultMode,
+      isolatedProfiles: [],
+      handoffTimeoutMinutes: GUI_HANDOFF_TIMEOUT_DEFAULT_MINUTES,
+    }
   }
 }
 
 export function writeCuaWorkbenchConfig(dataDir: string, config: CuaWorkbenchConfig): CuaWorkbenchConfig {
   const dir = join(dataDir, 'tools')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const timeoutMinutes = Number.isInteger(config.handoffTimeoutMinutes)
+    ? Math.min(
+        GUI_HANDOFF_TIMEOUT_MAX_MINUTES,
+        Math.max(GUI_HANDOFF_TIMEOUT_MIN_MINUTES, config.handoffTimeoutMinutes),
+      )
+    : GUI_HANDOFF_TIMEOUT_DEFAULT_MINUTES
   const normalized: CuaWorkbenchConfig = {
     preferredMode: config.preferredMode === 'embedded' ? 'embedded' : 'standalone',
     isolatedProfiles: config.isolatedProfiles.slice(0, 200),
+    ...(config.profileGenerations ? { profileGenerations: config.profileGenerations } : {}),
+    handoffTimeoutMinutes: timeoutMinutes,
   }
   publishPrivateFile(cuaConfigPath(dataDir), `${JSON.stringify(normalized, null, 2)}\n`)
   return normalized
@@ -117,12 +158,15 @@ export function registerIsolatedProfileUsage(
   assistantId: string,
   scopeId: string,
   profileName: string,
-): { profileKey: string; dirPath: string } {
+): { profileKey: string; driverProfileName: string; dirPath: string } {
   const profileKey = buildIsolatedProfileKey(assistantId, scopeId, profileName)
   const dirPath = isolatedProfileDirPath(dataDir, assistantId, scopeId, profileName)
   mkdirSync(dirPath, { recursive: true, mode: 0o700 })
 
   const current = readCuaWorkbenchConfig(dataDir)
+  const existing = current.isolatedProfiles.find(item => item.profileKey === profileKey)
+  const generation = existing?.generation ?? current.profileGenerations?.[profileKey] ?? 1
+  const driverProfileName = existing?.driverProfileName ?? buildDriverProfileName(profileKey, generation)
   const now = new Date().toISOString()
   const nextProfiles = current.isolatedProfiles.filter(item => item.profileKey !== profileKey)
   nextProfiles.unshift({
@@ -130,10 +174,16 @@ export function registerIsolatedProfileUsage(
     assistantId,
     scopeId,
     profileName: sanitizeSegment(profileName),
+    driverProfileName,
+    generation,
     lastUsedAt: now,
   })
-  writeCuaWorkbenchConfig(dataDir, { ...current, isolatedProfiles: nextProfiles })
-  return { profileKey, dirPath }
+  writeCuaWorkbenchConfig(dataDir, {
+    ...current,
+    isolatedProfiles: nextProfiles,
+    profileGenerations: { ...(current.profileGenerations ?? {}), [profileKey]: generation },
+  })
+  return { profileKey, driverProfileName, dirPath }
 }
 
 function measureDirBytes(dir: string): number {
@@ -167,6 +217,21 @@ export function listIsolatedProfiles(dataDir: string): GuiIsolatedProfileSummary
   })
 }
 
+const DRIVER_OWNED_PROFILE_NAME_RE = /^yss-[a-f0-9]{24}$/
+
+function cleanupDriverOwnedProfileDir(driverProfileName: string | undefined): void {
+  if (!driverProfileName || !DRIVER_OWNED_PROFILE_NAME_RE.test(driverProfileName)) return
+  if (process.platform !== 'darwin') return
+  const baseDir = resolve(join(homedir(), 'Library', 'Application Support', 'CuaDriver', 'BrowserProfiles'))
+  const candidate = resolve(join(baseDir, driverProfileName))
+  if (!candidate.startsWith(`${baseDir}/`) || !existsSync(candidate)) return
+  try {
+    rmSync(candidate, { recursive: true, force: true })
+  } catch {
+    // Best-effort cleanup; generation bump guarantees logical isolation regardless.
+  }
+}
+
 export function clearIsolatedProfile(dataDir: string, profileKey: string): boolean {
   const current = readCuaWorkbenchConfig(dataDir)
   const target = current.isolatedProfiles.find(item => item.profileKey === profileKey)
@@ -177,9 +242,13 @@ export function clearIsolatedProfile(dataDir: string, profileKey: string): boole
   if (resolved.startsWith(`${root}/`) && existsSync(resolved)) {
     rmSync(resolved, { recursive: true, force: true })
   }
+  cleanupDriverOwnedProfileDir(target.driverProfileName)
+  // Increment generation so subsequent launch gets a guaranteed-clean driver Chromium profile (B-06 / AC-07)
+  const nextGen = (target.generation ?? current.profileGenerations?.[profileKey] ?? 1) + 1
   writeCuaWorkbenchConfig(dataDir, {
     ...current,
     isolatedProfiles: current.isolatedProfiles.filter(item => item.profileKey !== profileKey),
+    profileGenerations: { ...(current.profileGenerations ?? {}), [profileKey]: nextGen },
   })
   return true
 }
@@ -192,10 +261,18 @@ export function clearIsolatedProfilesForAssistant(dataDir: string, assistantId: 
   if (assistantDir.startsWith(`${root}/`) && existsSync(assistantDir)) {
     rmSync(assistantDir, { recursive: true, force: true })
   }
+  for (const item of matching) {
+    cleanupDriverOwnedProfileDir(item.driverProfileName)
+  }
   if (matching.length > 0) {
+    const nextGens = { ...(current.profileGenerations ?? {}) }
+    for (const item of matching) {
+      nextGens[item.profileKey] = (item.generation ?? nextGens[item.profileKey] ?? 1) + 1
+    }
     writeCuaWorkbenchConfig(dataDir, {
       ...current,
       isolatedProfiles: current.isolatedProfiles.filter(item => item.assistantId !== assistantId),
+      profileGenerations: nextGens,
     })
   }
   return matching.length

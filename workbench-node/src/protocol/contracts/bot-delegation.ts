@@ -193,7 +193,7 @@ export interface DelegationTaskRecord {
   attemptCount: number
   queuedReason: string | null
   waitingReason: string | null
-  waitingType: 'writeApproval' | 'guiForeground' | 'guiUpload' | 'question' | 'structuredInput' | null
+  waitingType: 'writeApproval' | 'guiForeground' | 'guiUpload' | 'guiHandoff' | 'question' | 'structuredInput' | null
   failureCode: string | null
   failureDetail: string | null
   resultSummary: string | null

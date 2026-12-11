@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type {
@@ -14,10 +14,16 @@ import {
   type GuiRedlineCode,
   type SelfIdentityContext,
 } from '../../domain/gui-control-policy.js'
+import {
+  extractExactHttpOrigin,
+  isRuntimeTccPermissionError,
+  sanitizePolicyArgsForTrace,
+} from '../../domain/gui-handoff-policy.js'
 import type {
   CuaDriverClient,
   CuaToolCallResult,
 } from '../../infrastructure/cua-client.js'
+import { focusMacBrowserWindow } from '../../infrastructure/cua-mac-helpers.js'
 import type { EphemeralPrototypePreviewServer } from '../../infrastructure/gui-prototype-preview.js'
 import {
   redactGuiSecretString,
@@ -43,6 +49,7 @@ import {
   realpathOrResolve,
   runUploadApprovalGate,
 } from './gui-broker-files.js'
+import { runHumanBrowserHandoffGate } from './gui-broker-handoff.js'
 import {
   appendStepBudgetReminder,
   filterVisionAndArchiveFrames,
@@ -71,6 +78,7 @@ export interface CreateGuiRoundBrokerInit {
   readonly downloadsDir: string
   readonly acquiredNative: boolean
   readonly acquiredProfileKey?: string
+  readonly acquiredDriverProfileName?: string
   readonly ephemeralPreview?: EphemeralPrototypePreviewServer
   readonly leases: GuiRoundLeaseHooks
   readonly getSelfWorkbenchPort: () => number | null
@@ -91,6 +99,7 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
     downloadsDir,
     acquiredNative,
     acquiredProfileKey,
+    acquiredDriverProfileName,
     leases,
     getSelfWorkbenchPort,
     getSelfIdentityContext,
@@ -99,15 +108,18 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
 
   const sessionTag = `yss-round-${params.jobId}-${randomUUID().slice(0, 8)}`
   let recordingActive = false
+  let recordingSegmentIndex = 1
+  const initialRecordingDir = join(roundDir, 'segments', 'seg-01')
   let videoInactiveReason: string | undefined
 
   if (effectivePolicy.recordTrace) {
+    mkdirSync(initialRecordingDir, { recursive: true, mode: 0o700 })
     const startRec = await client.callTool(
       activeMode,
       'start_recording',
       {
         session: sessionTag,
-        output_dir: roundDir,
+        output_dir: initialRecordingDir,
         record_video: effectivePolicy.recordVideo,
       },
       { expectedGeneration: boundGeneration },
@@ -138,8 +150,13 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
     reason: string,
     args: Record<string, unknown>,
   ) => {
-    const argsSummary = redactGuiSecretString(JSON.stringify(redactGuiUnknown(args))).slice(0, 300)
-    params.traceHooks?.onPolicyDenied?.({ toolName, redlineCode, reason, argsSummary })
+    const safeArgs = sanitizePolicyArgsForTrace(args, redlineCode === 'SECURE_TEXT_FIELD_BLOCKED')
+    const argsSummary = redactGuiSecretString(JSON.stringify(redactGuiUnknown(safeArgs))).slice(0, 300)
+    const blockedOrigin =
+      redlineCode === 'OUT_OF_WHITELIST_ORIGIN' && typeof args.url === 'string'
+        ? (extractExactHttpOrigin(args.url, getSelfWorkbenchPort()) ?? undefined)
+        : undefined
+    params.traceHooks?.onPolicyDenied?.({ toolName, redlineCode, reason, argsSummary, blockedOrigin })
     const evidence: GuiEvidenceItemDto = {
       id: randomUUID(),
       jobId: params.jobId,
@@ -155,6 +172,10 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
   }
 
   let cleanupImpl: (cleanupOpts?: { crashed?: boolean }) => Promise<void> = async () => undefined
+  let focusBrowserImpl: () => Promise<{ ok: boolean; message: string }> = async () => ({
+    ok: false,
+    message: '尚未绑定受控浏览器窗口。',
+  })
 
   const activeRecord: ActiveGuiRoundRecord = {
     jobId: params.jobId,
@@ -165,6 +186,7 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
     level: effectivePolicy.level,
     waitingApproval: false,
     startedAt: new Date().toISOString(),
+    focusBrowser: () => focusBrowserImpl(),
     cleanup: opts => cleanupImpl(opts),
   }
 
@@ -183,6 +205,7 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
     roundStagingFiles,
     acquiredNative,
     acquiredProfileKey,
+    acquiredDriverProfileName,
     activeRecord,
     leases,
     getSelfWorkbenchPort,
@@ -191,6 +214,8 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
     emitPolicyDenied,
     ephemeralPreview: init.ephemeralPreview,
     recordingActive,
+    recordingSegmentIndex,
+    activeRecordingDir: initialRecordingDir,
     videoInactiveReason,
     knownWindows: new Map<string, AppIdentityInput & { isIsolatedBrowser?: boolean }>(),
     knownAppsByPid: new Map<number, { appId: string; name: string }>(),
@@ -198,11 +223,74 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
     browserOpened: false,
     attachedExistingChrome: false,
     activeBrowserTabs: [],
+    observedBrowserRefs: new Map(),
+    handoffCount: 0,
     revoked: false,
     sessionExpired: false,
     stepCounter: 0,
     guiCallCount: 0,
+    releaseBrowserAndLeases: async () => undefined,
   }
+
+  focusBrowserImpl = async () => {
+    if (!ctx.browserOpened) {
+      return { ok: false, message: '当前轮次尚未打开受控浏览器窗口。' }
+    }
+    return await focusMacBrowserWindow({
+      pid: ctx.activeBrowserPid,
+      isChrome: ctx.attachedExistingChrome,
+    })
+  }
+
+  const releaseBrowserAndLeases = async (cleanupOpts?: { crashed?: boolean }) => {
+    if (ctx.ephemeralPreview) {
+      await ctx.ephemeralPreview.close().catch(() => undefined)
+      ctx.ephemeralPreview = undefined
+    }
+
+    // Stop recording ONLY if active recording belongs to THIS round's output directory (FR-01.3 / AC-11)
+    await finalizeRecordingArtifacts(ctx, cleanupOpts)
+
+    if (ctx.browserOpened) {
+      const wasAttachedChrome = ctx.attachedExistingChrome
+      const isolatedNamedPid =
+        !wasAttachedChrome &&
+        ctx.effectivePolicy.browserProfileMode === 'isolated_named' &&
+        typeof ctx.activeBrowserPid === 'number' &&
+        ctx.activeBrowserPid > 1
+          ? ctx.activeBrowserPid
+          : undefined
+      ctx.browserOpened = false
+      ctx.attachedExistingChrome = false
+      // Safe detach-only contract (FR-05.2 / B-01): NEVER close or terminate user's personal Google Chrome!
+      if (!wasAttachedChrome) {
+        // For driver-owned isolated_named Chromium, send graceful SIGTERM before end_session so Chrome flushes
+        // SQLite Cookies and LevelDB localStorage cleanly to its persistent profile directory (instead of SIGKILL data loss).
+        if (isolatedNamedPid !== undefined) {
+          try {
+            process.kill(isolatedNamedPid, 'SIGTERM')
+            const deadline = Date.now() + 1800
+            while (Date.now() < deadline) {
+              await new Promise(resolveWait => setTimeout(resolveWait, 100))
+              try {
+                process.kill(isolatedNamedPid, 0)
+              } catch {
+                break
+              }
+            }
+          } catch {
+            // Process already exited or unavailable; proceed to end_session
+          }
+        }
+        await client
+          .callTool(activeMode, 'end_session', { session: sessionTag }, { timeoutMs: 5000 })
+          .catch(() => undefined)
+      }
+    }
+
+    leases.releaseRoundLeases(params.jobId, acquiredProfileKey)
+  }
+  ctx.releaseBrowserAndLeases = () => releaseBrowserAndLeases()
 
   // 5-minute idle TTL keepalive timer (FR-07.1): ping every 90s via real `get_session` (valid additionalProperties:false schema)
   const keepaliveTimer = setInterval(() => {
@@ -218,29 +306,7 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
   }, 90_000)
   keepaliveTimer.unref?.()
 
-  const cleanup = async (cleanupOpts?: { crashed?: boolean }) => {
-    if (ctx.revoked) return
-    ctx.revoked = true
-    clearInterval(keepaliveTimer)
-    leases.deleteActiveRound(params.jobId)
-
-    if (ctx.ephemeralPreview) {
-      await ctx.ephemeralPreview.close().catch(() => undefined)
-      ctx.ephemeralPreview = undefined
-    }
-
-    // Stop recording ONLY if active recording belongs to THIS round's output directory (FR-01.3 / AC-11)
-    await finalizeRecordingArtifacts(ctx, cleanupOpts)
-
-    if (ctx.browserOpened) {
-      ctx.browserOpened = false
-      await client
-        .callTool(activeMode, 'end_session', { session: sessionTag }, { timeoutMs: 5000 })
-        .catch(() => undefined)
-    }
-
-    leases.releaseRoundLeases(params.jobId, acquiredProfileKey)
-
+  const cleanupStagingDir = () => {
     try {
       if (existsSync(roundStagingDir)) {
         rmSync(roundStagingDir, { recursive: true, force: true })
@@ -248,6 +314,14 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
     } catch {
       // Best-effort staging cleanup on round exit.
     }
+  }
+
+  const cleanup = async (cleanupOpts?: { crashed?: boolean }) => {
+    ctx.revoked = true
+    clearInterval(keepaliveTimer)
+    leases.deleteActiveRound(params.jobId)
+    await releaseBrowserAndLeases(cleanupOpts)
+    cleanupStagingDir()
   }
   cleanupImpl = cleanup
 
@@ -298,6 +372,11 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
     // Browser prepare helper
     if (toolName === 'cua_browser_prepare') {
       return await handleBrowserPrepare(ctx, toolName, args)
+    }
+
+    // Governed human browser handoff gate (FR-02)
+    if (toolName === 'cua_request_human_handoff') {
+      return await runHumanBrowserHandoffGate(ctx, args)
     }
 
     // Resolve target app metadata from args or known windows cache
@@ -402,6 +481,25 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
       ctx.sessionExpired = true
     }
 
+    // FR-03.1 (secondary path): Clean-close & release all leases on runtime macOS TCC permission revocation (zero deadlock!)
+    if (!driverRes.ok && isRuntimeTccPermissionError(driverRes.errorCode, driverRes.rawText)) {
+      const reason = `运行期检测到 macOS 系统权限（辅助功能/屏幕录制）缺失或被撤销：${driverRes.rawText.slice(0, 200)}。已安全收尾当前轮次并释放全部租约与受控浏览器，请在空闲态完成系统授权（嵌入式模式同步热重启换代）后开启新轮次。`
+      ctx.revoked = true
+      await releaseBrowserAndLeases()
+      params.traceHooks?.onRuntimePermissionLost?.({
+        toolName,
+        reason,
+        activeMode,
+      })
+      return {
+        ok: false,
+        isError: true,
+        content: [{ type: 'text', text: reason }],
+        rawText: reason,
+        errorCode: 'RUNTIME_TCC_PERMISSION_LOST',
+      }
+    }
+
     const desktopEarly = await handleDesktopPostResponse(ctx, driverToolName, driverRes, windowId)
     if (desktopEarly) return desktopEarly
 
@@ -422,6 +520,15 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
     }
 
     await maybeEchoKeyNodeScreenshot(ctx, toolName, args, driverRes.ok, observeAfterOriginBlocked, filtered)
+
+    if (
+      driverRes.ok &&
+      !observeAfterOriginBlocked &&
+      (driverToolName.startsWith('browser_') || driverToolName === 'get_browser_state') &&
+      filtered.savedFrame
+    ) {
+      ctx.lastSafeBusinessThumbnail = filtered.savedFrame
+    }
 
     appendStepBudgetReminder(ctx.guiCallCount, filtered.content)
 

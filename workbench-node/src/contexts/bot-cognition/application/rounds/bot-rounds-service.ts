@@ -19,6 +19,7 @@ import {
   isConversationBusy,
   startupReconcileRounds,
 } from './round-job-coordinator.js'
+import { allowBlockedOriginAndRetryRound, type AllowBlockedOriginResult } from './round-gui-origin-allow.js'
 import { runReadOnlyHeartbeat } from './round-runner.js'
 import { startRound } from './round-start-dispatcher.js'
 import type {
@@ -192,5 +193,10 @@ export class BotRoundsService {
   /** Build workspace read/write/failure/delivery evidence for a Bot round (`GET /api/bots/:id/rounds/:job/evidence`). */
   evidence(conversationId: string, jobId: string): ModelRow {
     return buildRoundEvidence(this.ctx, conversationId, jobId)
+  }
+
+  /** FR-03.2: Post-round explicit Origin whitelist addition & new-round retry (`POST /api/bots/:id/rounds/:job/gui-origin-allow`). */
+  async allowBlockedOrigin(conversationId: string, jobId: string, body: unknown): Promise<AllowBlockedOriginResult> {
+    return await allowBlockedOriginAndRetryRound(this.ctx, conversationId, jobId, body)
   }
 }

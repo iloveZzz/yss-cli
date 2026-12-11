@@ -13,12 +13,14 @@ import { GrokProgress } from '@/features/assistant-conversation'
 import { PiPlan } from '@/features/pi-runtime'
 import AuthenticatedMediaImage from '@/components/AuthenticatedMediaImage.vue'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
-import { guiMediaAssetUrl } from '@/services/workbench-cua'
+import { guiMediaAssetUrl, type AllowRoundBlockedOriginResult } from '@/services/workbench-cua'
 import { userMediaAssetUrl, type LightboxImageItem } from '@/services/workbench-media'
 import { answerJob, jobStatusLabels, objectValue, streamJob, terminalJob, type JobActivity } from '@/services/workbench-platform'
 import { agentHostLabels } from '@/services/workbench-platform'
 import { botPermissionLabels, getBotEvidence, getBotMessages, getBotTrace, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound, type BotTrace } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
+import BotGuiHandoffCard from './BotGuiHandoffCard.vue'
+import BotGuiOriginAllowBar from './BotGuiOriginAllowBar.vue'
 import BotQuestionCard from './BotQuestionCard.vue'
 import { roundSurface, type RoundContent } from '../schemas/bot-round'
 import { cleanCommandLog } from './trace/trace-model'
@@ -28,6 +30,11 @@ const props = defineProps<{ job: BotRound; archived: boolean; avatar?: BotAvatar
   sourceMessage?: { roundId: string; messageId: number }; focusQuestion?: string; needsReview?: boolean;
   canBranch?: boolean; branchBusy?: boolean;
   isLatestRound?: boolean;
+  stalled?: boolean;
+  sessionLocked?: boolean;
+  sessionOrigins?: readonly string[];
+  assistantCeilingOrigins?: readonly string[];
+  originAllowDisabledReason?: string;
   contextUsage?: BotContextUsageSnapshot | null;
   canFillAssistantUi?: boolean;
   appendAssistantUi?: (text: string) => Promise<boolean>;
@@ -37,7 +44,8 @@ const props = defineProps<{ job: BotRound; archived: boolean; avatar?: BotAvatar
   prepareQuestionContinuation?: (job: BotRound, question: BotQuestion, answer: string) => Promise<boolean> }>()
 const emit = defineEmits<{ updated: [job: BotRound]; reviewMemory: []; quote: [reference: BotReference];
   source: [reference: BotReference]; continue: [job: BotRound, remaining: string[], retry: boolean]; reviewed: [];
-  branch: [roundId: string]; contextUsage: [usage: BotContextUsageSnapshot] }>()
+  branch: [roundId: string]; contextUsage: [usage: BotContextUsageSnapshot];
+  originAllowed: [result: AllowRoundBlockedOriginResult] }>()
 const liveContextUsage = shallowRef<BotContextUsageSnapshot | null>(null)
 const effectiveRoundUsage = computed(() => liveContextUsage.value ?? props.contextUsage ?? null)
 const activeWatermarkPill = computed(() => {
@@ -152,28 +160,66 @@ const guiApprovalLabel = computed(() => {
   const g = guiApproval.value
   if (!g) return ''
   switch (g.status) {
-    case 'pending': return terminal.value ? '审批已失效' : '等待本机确认'
-    case 'checking': return terminal.value ? '审批已失效' : '正在复核执行条件'
-    case 'approved': return g.kind === 'cross_boundary_upload' ? '已批准单次上传' : '已批准（单次切前台）'
-    case 'denied': return g.kind === 'cross_boundary_upload' ? '已拒绝上传' : '已拒绝（保持后台）'
+    case 'pending': return terminal.value ? '已失效' : (g.kind === 'human_browser_handoff' ? '等待人工接管' : '等待本机确认')
+    case 'checking': return terminal.value ? '已失效' : (g.kind === 'human_browser_handoff' ? '复检中' : '正在复核执行条件')
+    case 'approved': return g.kind === 'human_browser_handoff' ? '已接管完成（继续执行）' : g.kind === 'cross_boundary_upload' ? '已批准单次上传' : '已批准（单次切前台）'
+    case 'denied': return g.kind === 'human_browser_handoff' ? '已放弃接管（转替代方案）' : g.kind === 'cross_boundary_upload' ? '已拒绝上传' : '已拒绝（保持后台）'
+    case 'timed_out': return '接管超时（已释放）'
     case 'invalidated': return '已失效（零执行）'
     default: return ''
   }
 })
+const blockedOrigins = computed(() => current.value.bot.guiBlockedOrigins ?? [])
+const showOriginQuickAllow = computed(() =>
+  Boolean(
+    props.isLatestRound &&
+    terminal.value &&
+    current.value.status !== 'recoveryRequired' &&
+    !dshWorkbenchView.value &&
+    !props.stalled &&
+    !props.sessionLocked &&
+    !props.archived &&
+    blockedOrigins.value.length > 0,
+  ),
+)
+let refreshLiveRound: (() => void) | undefined
 async function decideGuiApproval(choice: 'allow' | 'deny') {
   const pending = guiApproval.value
-  if (dshWorkbenchView.value || props.archived || terminal.value || pending?.status !== 'pending' || guiApprovalBusy.value) return
+  if (dshWorkbenchView.value || props.stalled || props.archived || terminal.value || pending?.status !== 'pending' || guiApprovalBusy.value) return
   guiApprovalBusy.value = true
   guiApprovalError.value = ''
   try {
-    await answerJob(props.job.id, pending.id, choice)
+    const updatedJob = await answerJob(props.job.id, pending.id, choice)
+    if (updatedJob && typeof updatedJob === 'object') {
+      emit('updated', updatedJob as unknown as BotRound)
+    }
+    refreshLiveRound?.()
   } catch (cause) {
     guiApprovalError.value = errorMessage(cause)
   } finally {
     guiApprovalBusy.value = false
-    retry.value++
   }
 }
+let checkingPollTimer: ReturnType<typeof setInterval> | undefined
+function stopCheckingPoll() {
+  if (checkingPollTimer) {
+    clearInterval(checkingPollTimer)
+    checkingPollTimer = undefined
+  }
+}
+watch(
+  () => guiApproval.value?.status === 'checking' && !terminal.value,
+  (isChecking) => {
+    stopCheckingPoll()
+    if (isChecking) {
+      checkingPollTimer = setInterval(() => {
+        refreshLiveRound?.()
+      }, 600)
+    }
+  },
+  { immediate: true },
+)
+onScopeDispose(stopCheckingPoll)
 const approvalLabel = computed(() => {
   switch (approval.value?.status) {
     case 'pending': return terminal.value ? '写入确认已失效' : '等待确认'
@@ -220,7 +266,11 @@ const unanswered = computed(() => trace.value?.questions.some(question => questi
 const interrupted = computed(() => current.value.status === 'interrupted' || current.value.status === 'recoveryRequired')
 const status = computed(() => {
   if (current.value.status === 'waitingInput') {
-    if (guiApproval.value?.status === 'pending') return '待你答复 · 桌面控制确认'
+    if (guiApproval.value?.status === 'pending' || guiApproval.value?.status === 'checking') {
+      return guiApproval.value.kind === 'human_browser_handoff'
+        ? (guiApproval.value.status === 'checking' ? '复检中 · 人工浏览器接管' : '待你答复 · 人工浏览器接管')
+        : '待你答复 · 桌面控制确认'
+    }
     return approval.value?.status === 'pending' ? '待你答复 · 写入确认' : '待你答复'
   }
   if (current.value.status === 'completed' && unanswered.value) return '本轮已结束 · 有问题待补充'
@@ -261,7 +311,7 @@ const invalidSurface = shallowRef(false)
 const display = computed(() => !invalidSurface.value && surface.value ? surface.value.content : raw.value)
 let jumpTarget = ''
 let focusedQuestion: string | undefined
-watch([() => props.focusQuestion, display, card, approval], ([id]) => {
+watch([() => props.focusQuestion, display, card, approval, guiApproval], ([id]) => {
   if (!id) { focusedQuestion = undefined; return }
   if (focusedQuestion === id) return
   const target = card.value?.querySelector<HTMLElement>(`[data-bot-question="${CSS.escape(id)}"]`)
@@ -328,7 +378,7 @@ watch([() => props.job.id, retry], ([jobId], _, cleanup) => {
   connected.value = false
   checkingConnection.value = !!trace.value
   liveUpdate.value = undefined
-  cleanup(() => { controller.abort(); clearTimeout(timer) })
+  cleanup(() => { controller.abort(); clearTimeout(timer); refreshLiveRound = undefined })
   function refresh() {
     request ??= (async () => {
       const results = await Promise.allSettled([getBotMessages(owner, jobId, undefined, signal), getBotTrace(owner, jobId, signal)])
@@ -356,6 +406,7 @@ watch([() => props.job.id, retry], ([jobId], _, cleanup) => {
     })().finally(() => { request = undefined })
     return request
   }
+  refreshLiveRound = () => { void refresh() }
   function schedule() {
     if (timer || signal.aborted) return
     timer = setTimeout(() => {
@@ -745,7 +796,20 @@ const wakeupPromptOpen = shallowRef(false)
           <Button type="button" size="sm" :disabled="approvalBusy || stopPending" @click="decideWrite('allow')">允许本轮写入</Button>
         </div>
       </section>
-      <section v-if="guiApproval" class="bot-preference-card space-y-2" aria-label="桌面控制单次审批" :data-bot-question="guiApproval.id" tabindex="-1">
+      <BotGuiHandoffCard
+        v-if="guiApproval && guiApproval.kind === 'human_browser_handoff'"
+        :conversation-id="job.bot.conversationId"
+        :job-id="job.id"
+        :approval="guiApproval"
+        :terminal="terminal"
+        :archived="archived"
+        :stalled="stalled"
+        :busy="guiApprovalBusy"
+        :stop-pending="stopPending"
+        :error-text="guiApprovalError"
+        @decide="decideGuiApproval"
+      />
+      <section v-else-if="guiApproval" class="bot-preference-card space-y-2" aria-label="桌面控制单次审批" :data-bot-question="guiApproval.id" tabindex="-1">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h4 class="text-sm font-semibold">
             {{ guiApproval.kind === 'cross_boundary_upload' ? '跨边界本地文件上传确认' : '单次切前台执行审批' }}
@@ -863,6 +927,18 @@ const wakeupPromptOpen = shallowRef(false)
           <p>待确认的记忆 · {{ memoryCandidate }}</p>
           <Button size="sm" variant="outline" type="button" @click="emit('reviewMemory')">审核记忆</Button>
         </div>
+        <BotGuiOriginAllowBar
+          v-if="showOriginQuickAllow"
+          :conversation-id="job.bot.conversationId"
+          :job-id="job.id"
+          :assistant-name="current.bot.assistantName"
+          :blocked-origins="blockedOrigins"
+          :assistant-ceiling-origins="assistantCeilingOrigins"
+          :session-origins="sessionOrigins"
+          :disabled-reason="originAllowDisabledReason"
+          :applied-map="current.bot.guiAllowedOriginApplied"
+          @updated="res => { retry++; emit('originAllowed', res) }"
+        />
         <div class="bot-round-actions">
           <Button v-if="needsReview" type="button" size="sm" variant="outline" class="bot-round-action-btn" @click="emit('reviewed')">
             <Check :size="13" aria-hidden="true" /><span>标记已核对</span>

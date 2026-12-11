@@ -467,11 +467,7 @@ export class BotConversationalSetupService {
           if (op && typeof op === 'object') {
             const rec = op as Record<string, unknown>
             if (
-              'guiControl' in rec ||
-              'gui_control' in rec ||
-              'guiLevel' in rec ||
-              'allowedOrigins' in rec ||
-              'allowedNativeApps' in rec
+              ['guiControl', 'gui_control', 'guiLevel', 'allowedOrigins', 'allowedNativeApps', 'allowAttachChrome', 'allow_attach_chrome', 'browserProfileMode', 'browser_profile_mode', 'browserProfileName', 'browser_profile_name'].some(k => k in rec)
             ) {
               throw new WorkbenchError(
                 'FORBIDDEN',

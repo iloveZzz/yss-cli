@@ -129,7 +129,7 @@ export class BotDelegationService {
 
   onChildRoundWaitingInput(
     delegationId: string,
-    waitType: 'writeApproval' | 'guiForeground' | 'guiUpload' | 'question' | 'structuredInput',
+    waitType: 'writeApproval' | 'guiForeground' | 'guiUpload' | 'guiHandoff' | 'question' | 'structuredInput',
     waitingReason: string,
   ): void {
     this.executor.onChildRoundWaitingInput(delegationId, waitType, waitingReason)

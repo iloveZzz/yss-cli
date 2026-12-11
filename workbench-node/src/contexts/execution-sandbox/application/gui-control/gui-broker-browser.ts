@@ -3,6 +3,7 @@ import { basename, join } from 'node:path'
 import { inspectBitmapBuffer } from '../../../../kernel/image-processor.js'
 import type { GuiEvidenceItemDto } from '../../../../protocol/contracts/gui-control.js'
 import { checkUrlAgainstOriginPolicy } from '../../domain/gui-control-policy.js'
+import { formatBrowserPersistenceInfo, isSensitiveBrowserRefMeta, sanitizeUrlForDisplay } from '../../domain/gui-handoff-policy.js'
 import type { CuaToolCallResult } from '../../infrastructure/cua-client.js'
 import {
   detectSpreadsheetFormat,
@@ -101,6 +102,22 @@ export function updateBrowserHandlesFromStructured(
       ctx.activeBrowserTabId = structured.active_tab_id.trim()
     } else if (typeof structured.tab_id === 'string' && structured.tab_id.trim()) {
       ctx.activeBrowserTabId = structured.tab_id.trim()
+    }
+  }
+  const rawRefs = Array.isArray(structured.refs) ? structured.refs : Array.isArray(structured.elements) ? structured.elements : null
+  if (rawRefs) {
+    ctx.observedBrowserRefs.clear()
+    for (const item of rawRefs) {
+      if (!item || typeof item !== 'object') continue
+      const rec = item as Record<string, unknown>
+      const refId = typeof rec.ref === 'string' ? rec.ref.trim() : ''
+      if (!refId) continue
+      const states = rec.states && typeof rec.states === 'object' ? (rec.states as Record<string, unknown>) : undefined
+      ctx.observedBrowserRefs.set(refId, {
+        role: typeof rec.role === 'string' ? rec.role : undefined,
+        name: typeof rec.name === 'string' ? rec.name : undefined,
+        secure: rec.secure === true || rec.is_secure === true || states?.password === true || states?.protected === true,
+      })
     }
   }
 }
@@ -233,50 +250,58 @@ export async function handleBrowserPrepare(
   ctx.activeBrowserTabId = undefined
   ctx.activeBrowserTabs = []
 
-  let connectionMode: 'existing_chrome' | 'isolated_fallback' | 'isolated_new' | 'isolated_named' =
-    ctx.effectivePolicy.browserProfileMode === 'isolated_named' ? 'isolated_named' : 'isolated_new'
-  let chromeFallbackReason: string | undefined
+  const configuredMode = ctx.effectivePolicy.browserProfileMode
+  const persistence = formatBrowserPersistenceInfo(configuredMode, ctx.effectivePolicy.browserProfileName)
+  let connectionMode: 'attach_chrome' | 'isolated_new' | 'isolated_named' = configuredMode
   let driverPrep: CuaToolCallResult | undefined
 
-  // Q2/Q3/Q4: Prioritize attaching to user's running Google Chrome (`existing_profile`) when available.
-  // Never overwrite user's non-whitelisted tabs: select a whitelisted/blank tab, or open a new tab safely.
-  // Fall back smoothly to isolated Chromium if Chrome isn't running or attach fails.
-  const chromeWinSearch = await ctx.client.callTool(
-    ctx.activeMode,
-    'list_windows',
-    { app: 'Google Chrome', session: ctx.sessionTag },
-    { expectedGeneration: ctx.boundGeneration, timeoutMs: 5000 },
-  )
-  const chromeWindows = Array.isArray(chromeWinSearch.structured?.windows)
-    ? (chromeWinSearch.structured.windows as Array<Record<string, unknown>>)
-    : []
-  const validChromeWindows = chromeWindows.filter(
-    w => typeof w.pid === 'number' && (typeof w.window_id === 'number' || typeof w.window_id === 'string'),
-  )
-  // Rank Chrome windows so we prefer the current macOS Space (`on_current_space: true`) and titled windows
-  // over background Space / untitled windows.
-  validChromeWindows.sort((a, b) => {
-    const score = (w: Record<string, unknown>): number => {
-      let s = 0
-      if (w.on_current_space === true) s += 100
-      if (w.is_on_screen === true) s += 20
-      const title = typeof w.title === 'string' ? w.title.trim() : ''
-      if (title && !/^无标题|untitled/i.test(title)) s += 30
-      if (requestedUrl && title) {
-        try {
-          const host = new URL(requestedUrl).hostname
-          if (host && title.toLowerCase().includes(host.toLowerCase())) s += 25
-        } catch {
-          // ignore
+  if (configuredMode === 'attach_chrome') {
+    // Explicit opt-in Google Chrome attach mode (FR-05.2): NEVER silently fall back to stateless isolated Chromium!
+    const chromeWinSearch = await ctx.client.callTool(
+      ctx.activeMode,
+      'list_windows',
+      { app: 'Google Chrome', session: ctx.sessionTag },
+      { expectedGeneration: ctx.boundGeneration, timeoutMs: 5000 },
+    )
+    const chromeWindows = Array.isArray(chromeWinSearch.structured?.windows)
+      ? (chromeWinSearch.structured.windows as Array<Record<string, unknown>>)
+      : []
+    const validChromeWindows = chromeWindows.filter(
+      w => typeof w.pid === 'number' && (typeof w.window_id === 'number' || typeof w.window_id === 'string'),
+    )
+    validChromeWindows.sort((a, b) => {
+      const score = (w: Record<string, unknown>): number => {
+        let s = 0
+        if (w.on_current_space === true) s += 100
+        if (w.is_on_screen === true) s += 20
+        const title = typeof w.title === 'string' ? w.title.trim() : ''
+        if (title && !/^无标题|untitled/i.test(title)) s += 30
+        if (requestedUrl && title) {
+          try {
+            const host = new URL(requestedUrl).hostname
+            if (host && title.toLowerCase().includes(host.toLowerCase())) s += 25
+          } catch {
+            // ignore
+          }
         }
+        return s
       }
-      return s
+      return score(b) - score(a)
+    })
+    const runningChromeWin = validChromeWindows[0]
+    if (!runningChromeWin) {
+      ctx.browserOpened = false
+      const msg =
+        '当前会话显式选择了「附着本机运行中的 Chrome（attach_chrome）」，但本机未检测到正在运行的 Google Chrome 窗口（绝不静默回退至无状态临时浏览器）。请先启动本机 Chrome 后重试，或在运行设置中显式切换为「隔离持久化档案（isolated_named）」。'
+      return {
+        ok: false,
+        isError: true,
+        content: [{ type: 'text', text: msg }],
+        rawText: msg,
+        errorCode: 'CHROME_ATTACH_UNAVAILABLE',
+      }
     }
-    return score(b) - score(a)
-  })
-  const runningChromeWin = validChromeWindows[0]
 
-  if (runningChromeWin) {
     const chromePid = Number(runningChromeWin.pid)
     const chromeWid = Number(runningChromeWin.window_id)
     const attachRes = await ctx.client.callTool(
@@ -291,64 +316,87 @@ export async function handleBrowserPrepare(
       },
       { expectedGeneration: ctx.boundGeneration, timeoutMs: 25_000 },
     )
-    if (attachRes.ok) {
-      ctx.attachedExistingChrome = true
-      ctx.activeBrowserPid = chromePid
-      ctx.activeBrowserWindowId = chromeWid
-      const bind1 = await ctx.client.callTool(
-        ctx.activeMode,
-        'get_browser_state',
-        { pid: chromePid, window_id: chromeWid, session: ctx.sessionTag },
-        { expectedGeneration: ctx.boundGeneration, timeoutMs: 10_000 },
-      )
-      if (bind1.ok && bind1.structured) {
-        updateBrowserHandlesFromStructured(ctx, bind1.structured, requestedUrl ?? previewUrl)
+    if (!attachRes.ok) {
+      ctx.browserOpened = false
+      const msg = `附着本机运行中的 Google Chrome 失败（${attachRes.rawText.slice(0, 160)}）；按零静默回退规则未切换为临时浏览器。请核对 Chrome 运行状态后重试，或在运行设置中显式切换为「隔离持久化档案（isolated_named）」。`
+      return {
+        ok: false,
+        isError: true,
+        content: [{ type: 'text', text: msg }],
+        rawText: msg,
+        errorCode: 'CHROME_ATTACH_UNAVAILABLE',
       }
+    }
 
-      // If user's running Chrome has ONLY non-whitelisted tabs (e.g. Gmail/Feishu),
-      // open a new whitelisted/blank tab without overwriting any existing user tab!
-      if (!ctx.activeBrowserTabId) {
-        const newTabUrl = requestedUrl ?? previewUrl ?? 'about:blank'
-        const opened = await ctx.client.openUrlInMacChromeNewTab(newTabUrl)
-        if (opened.ok) {
-          for (let attempt = 0; attempt < 6; attempt += 1) {
-            await new Promise(resolve => setTimeout(resolve, 300))
-            const rebind = await ctx.client.callTool(
-              ctx.activeMode,
-              'get_browser_state',
-              { pid: chromePid, window_id: chromeWid, session: ctx.sessionTag },
-              { expectedGeneration: ctx.boundGeneration, timeoutMs: 10_000 },
-            )
-            if (rebind.ok && rebind.structured) {
-              updateBrowserHandlesFromStructured(ctx, rebind.structured, newTabUrl)
-              if (ctx.activeBrowserTabId) break
-            }
+    ctx.attachedExistingChrome = true
+    ctx.activeBrowserPid = chromePid
+    ctx.activeBrowserWindowId = chromeWid
+    const bind1 = await ctx.client.callTool(
+      ctx.activeMode,
+      'get_browser_state',
+      {
+        pid: chromePid,
+        window_id: chromeWid,
+        include_snapshot: false,
+        include_screenshot: false,
+        session: ctx.sessionTag,
+      },
+      { expectedGeneration: ctx.boundGeneration, timeoutMs: 10_000 },
+    )
+    if (bind1.ok && bind1.structured) {
+      updateBrowserHandlesFromStructured(ctx, bind1.structured, requestedUrl ?? previewUrl)
+    }
+
+    if (!ctx.activeBrowserTabId) {
+      const newTabUrl = requestedUrl ?? previewUrl ?? 'about:blank'
+      const opened = await ctx.client.openUrlInMacChromeNewTab(newTabUrl)
+      if (opened.ok) {
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+          await new Promise(resolve => setTimeout(resolve, 300))
+          const rebind = await ctx.client.callTool(
+            ctx.activeMode,
+            'get_browser_state',
+            {
+              pid: chromePid,
+              window_id: chromeWid,
+              include_snapshot: false,
+              include_screenshot: false,
+              session: ctx.sessionTag,
+            },
+            { expectedGeneration: ctx.boundGeneration, timeoutMs: 10_000 },
+          )
+          if (rebind.ok && rebind.structured) {
+            updateBrowserHandlesFromStructured(ctx, rebind.structured, newTabUrl)
+            if (ctx.activeBrowserTabId) break
           }
         }
       }
-
-      if (ctx.activeBrowserTargetId && ctx.activeBrowserTabId) {
-        driverPrep = attachRes
-        connectionMode = 'existing_chrome'
-      } else {
-        chromeFallbackReason = '本机 Chrome 中未能绑定或新开白名单/空白标签页，已自动回退隔离浏览器。'
-        ctx.attachedExistingChrome = false
-        ctx.activeBrowserPid = undefined
-        ctx.activeBrowserWindowId = undefined
-        ctx.activeBrowserTargetId = undefined
-        ctx.activeBrowserTabId = undefined
-        ctx.activeBrowserTabs = []
-      }
-    } else {
-      chromeFallbackReason = `附着运行中的 Chrome 未就绪（${attachRes.rawText.slice(0, 140)}），已自动回退隔离浏览器。`
     }
-  }
 
-  if (!driverPrep) {
-    if (chromeFallbackReason) connectionMode = 'isolated_fallback'
+    if (!ctx.activeBrowserTargetId || !ctx.activeBrowserTabId) {
+      ctx.browserOpened = false
+      ctx.attachedExistingChrome = false
+      ctx.activeBrowserPid = undefined
+      ctx.activeBrowserWindowId = undefined
+      ctx.activeBrowserTargetId = undefined
+      ctx.activeBrowserTabId = undefined
+      ctx.activeBrowserTabs = []
+      const msg =
+        '已检测到本机 Google Chrome，但未能绑定白名单或新开空白标签页（绝不覆盖用户无关标签，亦不静默回退至无状态临时浏览器）。请在 Chrome 中打开白名单页后重试，或切换为「隔离持久化档案（isolated_named）」。'
+      return {
+        ok: false,
+        isError: true,
+        content: [{ type: 'text', text: msg }],
+        rawText: msg,
+        errorCode: 'CHROME_ATTACH_UNAVAILABLE',
+      }
+    }
+    driverPrep = attachRes
+    connectionMode = 'attach_chrome'
+  } else {
     const prepProfile =
-      ctx.effectivePolicy.browserProfileMode === 'isolated_named' && ctx.acquiredProfileKey
-        ? { mode: 'isolated_named', name: ctx.acquiredProfileKey.slice(0, 64) }
+      configuredMode === 'isolated_named' && ctx.acquiredDriverProfileName
+        ? { mode: 'isolated_named', name: ctx.acquiredDriverProfileName }
         : { mode: 'isolated_new' }
     driverPrep = await ctx.client.callTool(
       ctx.activeMode,
@@ -406,8 +454,11 @@ export async function handleBrowserPrepare(
   const payload = {
     session: ctx.sessionTag,
     connectionMode,
-    ...(chromeFallbackReason ? { chromeFallbackReason } : {}),
+    modeLabel: persistence.modeLabel,
+    persistenceMode: persistence.persistenceMode,
+    persistenceLabel: persistence.persistenceLabel,
     profileMode: ctx.effectivePolicy.browserProfileMode,
+    profileName: ctx.effectivePolicy.browserProfileName,
     profileKey: ctx.acquiredProfileKey,
     allowedOrigins: ctx.effectivePolicy.allowedOrigins,
     ephemeralPreviewOrigin: ctx.ephemeralPreview?.origin,
@@ -493,6 +544,19 @@ export async function prepareBrowserDriverArgs(
   }
 
   if (driverToolName === 'browser_type') {
+    const targetRef = typeof driverArgs.ref === 'string' ? driverArgs.ref.trim() : ''
+    const refMeta = targetRef ? ctx.observedBrowserRefs.get(targetRef) : undefined
+    if (isSensitiveBrowserRefMeta(refMeta)) {
+      const reason = '硬红线拦截：目标输入框属于密码或敏感凭据字段，严禁自动填入凭据；请调用 cua_request_human_handoff({ category: "password_field", reason: "..." }) 交由本机操作者亲自输入。'
+      ctx.emitPolicyDenied('cua_browser_type', 'SECURE_TEXT_FIELD_BLOCKED', reason, driverArgs)
+      return {
+        ok: false,
+        isError: true,
+        content: [{ type: 'text', text: `策略拒访 [SECURE_TEXT_FIELD_BLOCKED]：${reason}` }],
+        rawText: reason,
+        errorCode: 'SECURE_TEXT_FIELD_BLOCKED',
+      }
+    }
     if ('clear' in driverArgs && !('replace' in driverArgs)) {
       driverArgs.replace = Boolean(driverArgs.clear)
     }
@@ -551,10 +615,11 @@ export function handleBrowserPostResponse(
         ephemeralPreviewOrigin: ctx.effectivePolicy.ephemeralPreviewOrigin,
       })
       if (check.decision !== 'allow') {
+        const safeUrl = sanitizeUrlForDisplay(candidateUrl)
         ctx.emitPolicyDenied(
           toolName,
           'REDIRECT_OR_CROSS_ORIGIN_BLOCKED',
-          `页面重定向、新标签页或跨域 iframe 指向非白名单 Origin（${candidateUrl}），已即时截断页面树与截图回传。`,
+          `页面重定向、新标签页或跨域 iframe 指向非白名单 Origin（${safeUrl}），已即时截断页面树与截图回传。`,
           args,
         )
         return {
@@ -564,16 +629,19 @@ export function handleBrowserPostResponse(
             content: [
               {
                 type: 'text',
-                text: `策略拒访 [REDIRECT_OR_CROSS_ORIGIN_BLOCKED]：目标页面已跳转或包含白名单外域（${candidateUrl}），已即时截断页面树与截图回传并禁止后续交互。`,
+                text: `策略拒访 [REDIRECT_OR_CROSS_ORIGIN_BLOCKED]：目标页面已跳转或包含白名单外域（${safeUrl}），已即时截断页面树与截图回传并禁止后续交互。若此次跳转属于需要本机操作者人工完成的外部 SSO / 登录认证，可调用 cua_request_human_handoff({ category: "sso_redirect", reason: "..." }) 挂起本轮并等待用户完成登录回到业务页。`,
               },
             ],
-            rawText: `策略拒访：页面越界至 ${candidateUrl}，已截断回传。`,
+            rawText: `策略拒访：页面越界至 ${safeUrl}，已截断回传。`,
             errorCode: 'REDIRECT_OR_CROSS_ORIGIN_BLOCKED',
           },
         }
       }
     }
-    if (activeUrl) ctx.currentBrowserUrl = activeUrl
+    if (activeUrl) {
+      ctx.currentBrowserUrl = activeUrl
+      ctx.lastSafeBusinessUrl = activeUrl
+    }
   }
 
   // Download size & path enforcement after driver_download
@@ -688,20 +756,22 @@ export async function handleBrowserObserveAfter(
         ephemeralPreviewOrigin: ctx.effectivePolicy.ephemeralPreviewOrigin,
       })
       if (check.decision !== 'allow') {
+        const safeObsUrl = sanitizeUrlForDisplay(obsUrl)
         obsAllowed = false
         observeAfterOriginBlocked = true
         ctx.emitPolicyDenied(
           toolName,
           'REDIRECT_OR_CROSS_ORIGIN_BLOCKED',
-          `动作后页面跳转至非白名单 Origin（${obsUrl}），已截断观测回传。`,
+          `动作后页面跳转至非白名单 Origin（${safeObsUrl}），已截断观测回传。`,
           args,
         )
         filtered.content.push({
           type: 'text',
-          text: `策略拒访 [REDIRECT_OR_CROSS_ORIGIN_BLOCKED]：动作后页面跳转至非白名单 Origin（${obsUrl}），已截断页面快照。`,
+          text: `策略拒访 [REDIRECT_OR_CROSS_ORIGIN_BLOCKED]：动作后页面跳转至非白名单 Origin（${safeObsUrl}），已截断页面快照。若此次跳转属于外部 SSO / 登录认证，可调用 cua_request_human_handoff 交由本机操作者完成登录。`,
         })
       } else {
         ctx.currentBrowserUrl = obsUrl
+        ctx.lastSafeBusinessUrl = obsUrl
       }
     }
     if (obsAllowed) {

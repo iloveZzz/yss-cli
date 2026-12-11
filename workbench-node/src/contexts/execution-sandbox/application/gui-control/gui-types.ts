@@ -1,8 +1,10 @@
 import type {
   EffectiveGuiControlPolicy,
   GuiApprovalKind,
+  GuiBrowserProfileMode,
   GuiEvidenceItemDto,
   GuiEvidenceMediaRefDto,
+  GuiHandoffCategory,
   GuiHostingMode,
   GuiLeaseHolderSummary,
 } from '../../../../protocol/contracts/gui-control.js'
@@ -37,11 +39,33 @@ export interface GuiApprovalRequestPayload {
   targetWindowId?: string
   targetUrl?: string
   files?: Array<{ path: string; fileName: string; bytes: number }>
+  handoffCategory?: GuiHandoffCategory
+  browserMode?: GuiBrowserProfileMode
+  profileName?: string
+  persistenceLabel?: string
+  sanitizedUrl?: string
+  userActionHint?: string
+  thumbnailMediaFile?: string
+  expiresAt?: string
+  recheckNotice?: string
+  recheckNoticeRedacted?: string
+  recordingSealedNote?: string
 }
 
 export interface GuiApprovalDecision {
-  decision: 'approved' | 'denied' | 'invalidated'
+  decision: 'approved' | 'denied' | 'invalidated' | 'timed_out'
   reason?: string
+}
+
+export interface GuiHandoffWaitHandle {
+  requestId: string
+  waitForAnswer: () => Promise<GuiApprovalDecision>
+  reopenPending: (notice: string, noticeRedacted: string) => void
+  settleFinal: (
+    status: 'approved' | 'denied' | 'invalidated' | 'timed_out',
+    detail: string,
+    recordingNote?: string,
+  ) => void
 }
 
 export interface GuiRoundTraceHooks {
@@ -50,13 +74,20 @@ export interface GuiRoundTraceHooks {
     redlineCode: GuiRedlineCode
     reason: string
     argsSummary: string
+    blockedOrigin?: string
   }) => void
   onEvidence?: (item: GuiEvidenceItemDto) => void
   onApprovalState?: (event: {
     kind: GuiApprovalKind
-    state: 'waiting' | 'approved' | 'denied' | 'invalidated'
+    state: 'waiting' | 'approved' | 'denied' | 'invalidated' | 'timed_out'
     label: string
     detail: string
+  }) => void
+  onRuntimePermissionLost?: (event: {
+    toolName: string
+    reason: string
+    activeMode: GuiHostingMode
+    permissionOwnerLabel?: string
   }) => void
 }
 
@@ -74,6 +105,7 @@ export interface GuiRoundBrokerParams {
   isWorkspaceStillValid: () => boolean
   reverifyBeforeExecute: () => { ok: true } | { ok: false; reason: string }
   requestApproval: (req: GuiApprovalRequestPayload) => Promise<GuiApprovalDecision>
+  beginHandoffWait?: (req: GuiApprovalRequestPayload, timeoutMs: number) => GuiHandoffWaitHandle
   traceHooks?: GuiRoundTraceHooks
 }
 
@@ -101,6 +133,7 @@ export interface ActiveGuiRoundRecord {
   level: EffectiveGuiControlPolicy['level']
   waitingApproval: boolean
   startedAt: string
+  focusBrowser?: () => Promise<{ ok: boolean; message: string }>
   cleanup: (opts?: { crashed?: boolean }) => Promise<void>
 }
 
@@ -129,7 +162,20 @@ export interface GuiRoundLeaseHooks {
     params: GuiRoundBrokerParams,
   ) => { ok: true } | { ok: false; message: string; holder: GuiLeaseHolderSummary }
   setNativeLeaseWaitingApproval: (jobId: string, waiting: boolean) => void
+  setRoundLeaseWaitingState: (
+    jobId: string,
+    waiting: boolean,
+    reason?: 'approval' | 'handoff',
+    expiresAt?: string,
+  ) => void
   releaseNativeLeaseIfOwned: (jobId: string) => void
+  releaseRecorderLeaseIfOwned: (jobId: string) => void
+  tryReacquireRecorderLease: (
+    mode: GuiHostingMode,
+    params: GuiRoundBrokerParams,
+    recordVideo: boolean,
+  ) => Promise<{ ok: true } | { ok: false; message: string }>
+  getHandoffTimeoutMinutes: () => number
   releaseRoundLeases: (jobId: string, acquiredProfileKey?: string) => void
   registerActiveRound: (record: ActiveGuiRoundRecord) => void
   deleteActiveRound: (jobId: string) => void
@@ -150,6 +196,7 @@ export interface GuiRoundContext {
   readonly roundStagingFiles: Set<string>
   readonly acquiredNative: boolean
   readonly acquiredProfileKey?: string
+  readonly acquiredDriverProfileName?: string
   readonly activeRecord: ActiveGuiRoundRecord
   readonly leases: GuiRoundLeaseHooks
   readonly getSelfWorkbenchPort: () => number | null
@@ -165,6 +212,8 @@ export interface GuiRoundContext {
   // Mutable per-round runtime state
   ephemeralPreview?: EphemeralPrototypePreviewServer
   recordingActive: boolean
+  recordingSegmentIndex: number
+  activeRecordingDir: string
   videoInactiveReason?: string
   readonly knownWindows: Map<string, AppIdentityInput & { isIsolatedBrowser?: boolean }>
   readonly knownAppsByPid: Map<number, { appId: string; name: string }>
@@ -176,9 +225,14 @@ export interface GuiRoundContext {
   activeBrowserTargetId?: string
   activeBrowserTabId?: string
   activeBrowserTabs: Array<Record<string, unknown>>
+  readonly observedBrowserRefs: Map<string, { role?: string; name?: string; secure?: boolean }>
   currentBrowserUrl?: string
+  lastSafeBusinessUrl?: string
+  lastSafeBusinessThumbnail?: string
+  handoffCount: number
   revoked: boolean
   sessionExpired: boolean
   stepCounter: number
   guiCallCount: number
+  releaseBrowserAndLeases: () => Promise<void>
 }

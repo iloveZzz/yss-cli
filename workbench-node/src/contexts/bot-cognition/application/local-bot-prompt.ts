@@ -64,8 +64,8 @@ export interface TraceStep {
   toolCallId?: string | null
   target?: string | null
   detail?: string | null
-  waitType?: 'question' | 'structuredInput' | 'writeApproval' | 'guiForeground' | 'guiUpload' | null
-  waitResolution?: 'pending' | 'answered' | 'approved' | 'denied' | 'invalidated' | 'stopped' | 'closed' | null
+  waitType?: 'question' | 'structuredInput' | 'writeApproval' | 'guiForeground' | 'guiUpload' | 'guiHandoff' | null
+  waitResolution?: 'pending' | 'answered' | 'approved' | 'denied' | 'invalidated' | 'stopped' | 'closed' | 'timedOut' | null
   charCount?: number | null
 }
 
@@ -217,7 +217,9 @@ export function toolTitle(operation: unknown): string {
     case 'cua_run_script':
       return '执行原生脚本'
     case 'cua_browser_prepare':
-      return '准备隔离浏览器'
+      return '准备受控浏览器'
+    case 'cua_request_human_handoff':
+      return '申请人工浏览器接管'
     case 'cua_get_browser_state':
       return '观测隔离页面'
     case 'cua_browser_navigate':

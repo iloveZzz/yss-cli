@@ -62,10 +62,11 @@ export async function startRound(
   const convId = opaqueId.parse(conversationId)
   const parsed = sendSchema.parse(body)
   const fromQueuedNote = internal?.fromQueuedNote === true
+  const fromOriginAllowRetry = internal?.fromOriginAllowRetry === true
   const externalRequest = internal?.externalRequest === true
   const isDelegationRun = Boolean(internal?.delegation)
   const isDelegationWakeup = Boolean(internal?.delegationWakeup)
-  const usesDesktopDraft = !externalRequest && !fromQueuedNote && !isDelegationRun && !isDelegationWakeup
+  const usesDesktopDraft = !externalRequest && !fromQueuedNote && !fromOriginAllowRetry && !isDelegationRun && !isDelegationWakeup
   if (!externalRequest && ctx.directoryRepo.has('botExternalRequest', parsed.requestId)) {
     throw new WorkbenchError('CONFLICT', '请求标识已用于外部 Bot 交办。', 409, { reason: 'requestMismatch' })
   }

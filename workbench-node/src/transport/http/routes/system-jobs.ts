@@ -112,7 +112,29 @@ export function registerSystemAndJobRoutes(app: Express, ctx: SystemRoutesContex
   })
 
   app.get('/api/jobs/:id', (request, response) => {
-    response.json(ctx.jobLedger.readJob(request.params.id, true))
+    const job = ctx.jobLedger.readJob(request.params.id, true)
+    const session = ctx.sessionView(request.get('authorization'))
+    if (session?.kind !== 'dsh') {
+      response.json(job)
+      return
+    }
+    const bot = job.bot && typeof job.bot === 'object' ? (job.bot as Record<string, unknown>) : null
+    if (!bot?.guiApproval || typeof bot.guiApproval !== 'object') {
+      response.json(job)
+      return
+    }
+    const g = { ...(bot.guiApproval as Record<string, unknown>) }
+    if (typeof g.recheckNotice === 'string' || typeof g.recheckNoticeRedacted === 'string') {
+      const safe = typeof g.recheckNoticeRedacted === 'string' && g.recheckNoticeRedacted.trim()
+        ? g.recheckNoticeRedacted
+        : '当前页面仍停留在非白名单外部页面，等待本机操作者完成跳转回到授权业务页后继续。'
+      g.recheckNotice = safe
+      g.recheckNoticeRedacted = safe
+    }
+    if (session.readOnly && 'thumbnailMediaFile' in g) {
+      delete g.thumbnailMediaFile
+    }
+    response.json({ ...job, bot: { ...bot, guiApproval: g } })
   })
   app.post('/api/jobs/:id/cancel', (request, response) => {
     const maintenance = engineering.cancel(request.params.id)

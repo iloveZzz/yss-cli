@@ -25,6 +25,8 @@ interface Receipt {
   jobStatus: string | null
   terminal: boolean
   pendingInputIds: string[]
+  waitingKind?: string
+  waitingHint?: string
 }
 
 interface ExternalRoundPort {
@@ -82,9 +84,25 @@ export class BotExternalRequests {
     if (job) receiptState = 'accepted'
     else if (this.accepting.has(id)) receiptState = 'pending'
     else if (binding) receiptState = binding.rejected ? 'notAccepted' : 'prepared'
+    const guiApproval = job ? asObject(asObject(job.bot).guiApproval) : {}
+    let waitingKind: string | undefined
+    let waitingHint: string | undefined
+    if (jobStatus === 'waitingInput') {
+      if (guiApproval.kind === 'human_browser_handoff' && guiApproval.status === 'pending') {
+        waitingKind = 'human_browser_handoff'
+        waitingHint = '等待本机工作台人工完成浏览器登录接管'
+      } else if (guiApproval.kind === 'cross_boundary_upload' && guiApproval.status === 'pending') {
+        waitingKind = 'cross_boundary_upload'
+        waitingHint = '等待本机工作台确认跨边界本地文件上传'
+      } else if (guiApproval.kind === 'single_foreground' && guiApproval.status === 'pending') {
+        waitingKind = 'single_foreground'
+        waitingHint = '等待本机工作台确认单次切前台操作'
+      }
+    }
     return { requestId: id, receiptState, conversationId: binding?.conversationId ?? null, jobId: job ? String(job.id) : null,
       jobStatus, terminal: jobStatus !== null && terminalJobStatus(jobStatus),
-      pendingInputIds: jobStatus === 'waitingInput' ? this.rounds.pendingInputIds(String(job!.id)) : [] }
+      pendingInputIds: jobStatus === 'waitingInput' ? this.rounds.pendingInputIds(String(job!.id)) : [],
+      ...(waitingKind ? { waitingKind, waitingHint } : {}) }
   }
 
   async run(raw: unknown): Promise<Receipt> {

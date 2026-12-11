@@ -619,7 +619,7 @@ async function downloadGuiFile(fileName: string) {
             </div>
             <div>
               <dt>终态结果</dt>
-              <dd>{{ selectedRow.step.waitResolution ? formatWaitResolutionLabel(selectedRow.step.waitType, selectedRow.step.waitResolution) : selectedRow.state }}</dd>
+              <dd>{{ selectedRow.outcome !== null && selectedRow.step.waitResolution ? formatWaitResolutionLabel(selectedRow.step.waitType, selectedRow.step.waitResolution) : selectedRow.state }}</dd>
             </div>
             <div v-if="selectedRow.step.detail">
               <dt>摘要</dt>

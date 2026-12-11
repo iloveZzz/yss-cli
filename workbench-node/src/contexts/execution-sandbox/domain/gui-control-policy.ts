@@ -8,9 +8,17 @@ import {
   type ConversationGuiControlConfig,
   type EffectiveGuiControlPolicy,
   type GuiApprovalKind,
+  type GuiBrowserProfileMode,
   type GuiNativeAppAllowEntry,
   type GuiVisionMode,
 } from '../../../protocol/contracts/gui-control.js'
+import {
+  buildHandoffDisciplineLines,
+  isOriginCoveredByCeiling,
+  narrowBrowserModeForTarget,
+  normalizeAssistantBrowserMode,
+  resolveConversationBrowserMode,
+} from './gui-handoff-policy.js'
 
 export type GuiRedlineCode =
   | 'GUI_DISABLED'
@@ -413,12 +421,7 @@ export function sanitizeAssistantGuiControlConfig(
     }
   }
 
-  const browserProfileMode = input?.browserProfileMode
-  const browserProfileName =
-    browserProfileMode === 'isolated_named'
-      ? (input?.browserProfileName?.trim().replace(/[^a-zA-Z0-9._-]/g, '_') || 'default')
-      : undefined
-
+  const browserMode = normalizeAssistantBrowserMode(input)
   return {
     ok: true,
     value: {
@@ -427,8 +430,9 @@ export function sanitizeAssistantGuiControlConfig(
       allowedOrigins,
       allowProjectPrototypePreview,
       allowedNativeApps,
-      browserProfileMode,
-      browserProfileName,
+      allowAttachChrome: browserMode.allowAttachChrome,
+      browserProfileMode: browserMode.browserProfileMode,
+      browserProfileName: browserMode.browserProfileName,
     },
   }
 }
@@ -468,17 +472,13 @@ export function sanitizeConversationGuiControlConfig(
     }
   }
 
-  const ceilingOrigins = new Set(ceiling.allowedOrigins.map(o => o.toLowerCase()))
   const allowedOrigins: string[] = []
   const seenOrigins = new Set<string>()
   for (const raw of input?.allowedOrigins ?? []) {
     const norm = normalizeOriginPattern(raw)
     if (!norm.ok) return norm
-    if (opts.enforceCeiling !== false && ceilingOrigins.size > 0 && !ceilingOrigins.has(norm.value)) {
+    if (opts.enforceCeiling !== false && !isOriginCoveredByCeiling(norm.value, ceiling.allowedOrigins)) {
       return { ok: false, error: `会话 Origin ${norm.value} 超出助手白名单上限。` }
-    }
-    if (opts.enforceCeiling !== false && ceilingOrigins.size === 0) {
-      return { ok: false, error: `会话 Origin ${norm.value} 超出助手白名单上限（助手未配置 Origin 白名单）。` }
     }
     if (!seenOrigins.has(norm.value)) {
       seenOrigins.add(norm.value)
@@ -544,11 +544,9 @@ export function sanitizeConversationGuiControlConfig(
   const autoEchoScreenshots = input?.autoEchoScreenshots === false ? false : true
   const recordTrace = level === 'G0' ? false : Boolean(input?.recordTrace)
   const recordVideo = recordTrace ? Boolean(input?.recordVideo) : false
-  const browserProfileMode = input?.browserProfileMode ?? ceiling.browserProfileMode
-  const browserProfileName =
-    browserProfileMode === 'isolated_named'
-      ? (input?.browserProfileName?.trim().replace(/[^a-zA-Z0-9._-]/g, '_') || ceiling.browserProfileName || 'default')
-      : undefined
+  const modeRes = resolveConversationBrowserMode(input, ceiling, { enforceCeiling: opts.enforceCeiling })
+  if (!modeRes.ok) return { ok: false, error: modeRes.message }
+  const { browserProfileMode, browserProfileName } = modeRes
 
   return {
     ok: true,
@@ -579,6 +577,7 @@ export function computeGuiAllowlistDigest(input: {
   allowProjectPrototypePreview: boolean
   allowedNativeApps: readonly GuiNativeAppAllowEntry[]
   effectiveVisionMode: GuiVisionMode
+  browserProfileMode?: GuiBrowserProfileMode
 }): string {
   const canonical = JSON.stringify({
     level: input.level,
@@ -586,6 +585,7 @@ export function computeGuiAllowlistDigest(input: {
     preview: Boolean(input.allowProjectPrototypePreview),
     apps: [...input.allowedNativeApps].map(a => normalizeAppId(a.appId)).sort(),
     vision: input.effectiveVisionMode,
+    browserMode: input.browserProfileMode ?? 'isolated_new',
   })
   let h1 = 0x811c9dc5n
   const prime = 0x01000193n
@@ -605,7 +605,7 @@ export type ResolveEffectiveGuiPolicyResult =
   | { ok: true; policy: EffectiveGuiControlPolicy }
   | {
       ok: false
-      code: 'GUI_WHITELIST_INTERSECTION_EMPTY' | 'GUI_SOLO_PROTOTYPE_UNAVAILABLE'
+      code: 'GUI_WHITELIST_INTERSECTION_EMPTY' | 'GUI_SOLO_PROTOTYPE_UNAVAILABLE' | 'GUI_BROWSER_MODE_NOT_ALLOWED'
       message: string
       effectiveLevel: BotGuiControlLevel
     }
@@ -685,8 +685,7 @@ export function resolveEffectiveGuiControlPolicy(params: {
     }
   }
 
-  const assistantOriginSet = new Set(assistant.allowedOrigins.map(o => o.toLowerCase()))
-  const allowedOrigins = conversation.allowedOrigins.filter(o => assistantOriginSet.has(o.toLowerCase()))
+  const allowedOrigins = conversation.allowedOrigins.filter(o => isOriginCoveredByCeiling(o, assistant.allowedOrigins))
   const allowProjectPrototypePreview =
     params.hasBoundValidProject &&
     Boolean(conversation.allowProjectPrototypePreview) &&
@@ -757,11 +756,9 @@ export function resolveEffectiveGuiControlPolicy(params: {
 
   const recordTrace = Boolean(conversation.recordTrace)
   const recordVideo = recordTrace ? Boolean(conversation.recordVideo) : false
-  const browserProfileMode = conversation.browserProfileMode ?? assistant.browserProfileMode ?? 'isolated_new'
-  const browserProfileName =
-    browserProfileMode === 'isolated_named'
-      ? (conversation.browserProfileName || assistant.browserProfileName || 'default')
-      : undefined
+  const modeRes = resolveConversationBrowserMode(conversation, assistant, { enforceCeiling: true })
+  if (!modeRes.ok) return { ok: false, code: modeRes.code, effectiveLevel: level, message: modeRes.message }
+  const { browserProfileMode, browserProfileName, allowAttachChrome } = modeRes
 
   return {
     ok: true,
@@ -776,6 +773,7 @@ export function resolveEffectiveGuiControlPolicy(params: {
       autoEchoScreenshots: conversation.autoEchoScreenshots !== false,
       recordTrace,
       recordVideo,
+      allowAttachChrome,
       browserProfileMode,
       browserProfileName,
       allowlistDigest: computeGuiAllowlistDigest({
@@ -784,6 +782,7 @@ export function resolveEffectiveGuiControlPolicy(params: {
         allowProjectPrototypePreview,
         allowedNativeApps,
         effectiveVisionMode,
+        browserProfileMode,
       }),
     },
   }
@@ -799,6 +798,7 @@ export function computeBranchGuiControlConfig(
   }
   const assistantOriginSet = new Set(ceiling.allowedOrigins.map(o => o.toLowerCase()))
   const assistantAppSet = new Set(ceiling.allowedNativeApps.map(a => normalizeAppId(a.appId)))
+  const narrowed = narrowBrowserModeForTarget(source.browserProfileMode, ceiling)
   return {
     level: limitGuiControlLevel(source.level, ceiling.maxLevel),
     allowedOrigins: source.allowedOrigins.filter(o => assistantOriginSet.has(o.toLowerCase())),
@@ -810,8 +810,8 @@ export function computeBranchGuiControlConfig(
     autoEchoScreenshots: source.autoEchoScreenshots !== false,
     recordTrace: false,
     recordVideo: false,
-    browserProfileMode: source.browserProfileMode ?? ceiling.browserProfileMode,
-    browserProfileName: source.browserProfileName ?? ceiling.browserProfileName,
+    browserProfileMode: narrowed.browserProfileMode,
+    browserProfileName: narrowed.browserProfileName,
   }
 }
 
@@ -870,18 +870,11 @@ const G1_READONLY_TOOLS = new Set([
 ])
 
 const G2_BROWSER_TOOLS = new Set([
-  'cua_browser_prepare',
-  'cua_get_browser_state',
-  'cua_browser_navigate',
-  'cua_browser_click',
-  'cua_browser_type',
-  'cua_browser_select',
-  'cua_browser_pointer',
-  'cua_browser_dialog',
-  'cua_browser_set_input_files',
-  'cua_browser_download',
-  'cua_spreadsheet_inspect',
-  'cua_spreadsheet_write',
+  'cua_browser_prepare', 'cua_get_browser_state', 'cua_browser_navigate',
+  'cua_browser_click', 'cua_browser_type', 'cua_browser_select',
+  'cua_browser_pointer', 'cua_browser_dialog', 'cua_browser_set_input_files',
+  'cua_browser_download', 'cua_spreadsheet_inspect', 'cua_spreadsheet_write',
+  'cua_request_human_handoff',
 ])
 
 const G3_NATIVE_MUTATION_TOOLS = new Set([
@@ -922,7 +915,7 @@ function checkSecureFieldArg(args: Record<string, unknown>, ctx: GuiToolEvaluati
     return {
       decision: 'hard_deny',
       redlineCode: 'SECURE_TEXT_FIELD_BLOCKED',
-      reason: '硬红线拦截：禁止读取、回显或自动填充密码框（AXSecureTextField / password）内容。',
+      reason: '硬红线拦截：禁止读取、回显或自动填充密码框（AXSecureTextField / password）内容；如需人工登录，请调用 cua_request_human_handoff 交由本机操作者处理。',
     }
   }
   return null
@@ -1549,7 +1542,8 @@ export function buildBuiltinGuiGuidance(policy: EffectiveGuiControlPolicy): stri
   lines.push('- 操作规范：')
   lines.push('  1. 观测原生窗口优先使用定向 `query`、紧凑语义树与 `since: "latest"` 增量读取，复用新鲜元素令牌。')
   if (policy.level === 'G2' || policy.level === 'G3') {
-    lines.push('  2. 本轮由受控 `cua_browser_*` 独占浏览器通道（已自动屏蔽 betterwright）；先调用 `cua_browser_prepare`（优先附着当前桌面 Space 运行中的 Chrome 并在无白名单/空白标签时新开标签页，失败自动回退隔离浏览器），再直接调用 `cua_browser_navigate` / `cua_get_browser_state` / `cua_browser_click` / `cua_browser_type` / `cua_browser_select` / `cua_browser_dialog` 操作并核验。')
+    lines.push('  2. 本轮由受控 `cua_browser_*` 独占浏览器通道（已自动屏蔽 betterwright）；先调用 `cua_browser_prepare`（按已配置连接模式准备受控浏览器，不静默回退），再直接调用 `cua_browser_navigate` / `cua_get_browser_state` / `cua_browser_click` / `cua_browser_type` / `cua_browser_select` / `cua_browser_dialog` 操作并核验。')
+    lines.push(...buildHandoffDisciplineLines(policy))
     lines.push('  3. 【最小闭环冒烟与精简往返纪律】面对「测试一下 XX 功能」等简短请求，默认仅执行核心主路径最小闭环（控制在 6–12 步内快速给出结论），切勿擅自造多批复杂数据或扩展成 30+ 步全量回归；其余扩展场景列在结论末尾供用户追问。执行 `cua_browser_navigate` / `click` / `select` 时优先传 `observe_after: true` 合并观测，单次查局部内容优先传 `query` / `scope_ref`。')
     lines.push('  4. 【导入导出表格闭环】下载模板统一经 `cua_browser_download` 落盘；如需查看表头并填充测试数据后上传，依次调用 `cua_spreadsheet_inspect`（读取下载模板/工作区 `.xlsx`/`.csv`）→ `cua_spreadsheet_write`（基于模板填行或新建并输出至本轮隔离暂存目录，不污染工程工作区）→ `cua_browser_set_input_files`（直接定位 `<input type="file">` 的 `ref` 并传 `files: [outputPath]`，切勿去点击被遮挡的文件选择控件）。本轮暂存表格上传至白名单回环站点自动放行，上传至外部站点或跨工作区文件仍触发原轮确认卡。')
   }
@@ -1575,8 +1569,9 @@ export function getGovernedGuiGuide(
       return '当前档位为 G1，仅支持白名单原生应用只读观测，未开启隔离浏览器操作。'
     }
     return [
-      '【YSS 受控浏览器专题（Chrome 优先 + 紧凑语义快照 + 最小冒烟纪律）】',
-      '1. 先调用 cua_browser_prepare({ url? })：工作台自动优先附着当前桌面 Space 运行中的 Google Chrome 并绑定白名单标签（无白名单/空白标签时自动新开标签，绝不覆盖用户原标签；失败自动回退隔离 Chromium），并返回且缓存 target_id 与 tab_id。',
+      '【YSS 受控浏览器专题（显式连接模式 + 准入接管 + 紧凑语义快照）】',
+      '1. 先调用 cua_browser_prepare({ url? })：按本轮配置连接模式（isolated_named / isolated_new / 显式可选 attach_chrome）准备受控浏览器并返回持久化标识、target_id 与 tab_id，绝不静默回退无状态浏览器。',
+      ...buildHandoffDisciplineLines(policy),
       '2. 【减少往返】调用 cua_browser_navigate / cua_browser_click / cua_browser_select 时可传 observe_after: true，动作完成后直接顺带返回紧凑语义快照，省去单独调用 cua_get_browser_state 的一轮往返。',
       '3. 【紧凑观测】cua_get_browser_state 默认返回高密度紧凑语义文本（保留全部 ref/角色/名称/值/状态/弹窗正文，Token 压缩 10–15 倍）；查局部内容可传 query 或 scope_ref，仅在确需原始结构时传 include_raw_json: true。',
       '4. 【最小闭环冒烟】面对简短测试指令，优先在 6–12 步内跑通核心主路径并交付清晰结论，不要擅自扩成 30+ 步复杂回归；扩展验证项列在结论末尾供用户决定是否继续。',
@@ -1615,10 +1610,8 @@ export function isRecommendedGuiAssistantRole(role: string | undefined): boolean
 
 export function buildRecommendedG2Draft(): AssistantGuiControlConfig {
   return {
-    maxLevel: 'G2',
-    defaultLevel: 'G2',
-    allowedOrigins: ['http://localhost:*', 'http://127.0.0.1:*'],
-    allowProjectPrototypePreview: true,
-    allowedNativeApps: [],
+    maxLevel: 'G2', defaultLevel: 'G2', allowedOrigins: ['http://localhost:*', 'http://127.0.0.1:*'],
+    allowProjectPrototypePreview: true, allowedNativeApps: [], allowAttachChrome: false,
+    browserProfileMode: 'isolated_named', browserProfileName: 'default',
   }
 }

@@ -265,21 +265,48 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   app.get('/api/bots/:id([0-9a-f]{32})', (request, response) => {
     const view = ctx.bots.conversation(request.params.id)
     const session = ctx.sessionView(request.get('authorization'))
-    const isReadOnlyDsh = Boolean(session?.kind === 'dsh' && session.readOnly)
-    if (!isReadOnlyDsh) {
+    const isDsh = session?.kind === 'dsh'
+    const isReadOnlyDsh = Boolean(isDsh && session?.readOnly)
+    if (!isDsh) {
       response.json(view)
       return
     }
-    // FR-06.3 / AC-12: Redact raw user image metadata for DSH readonly sessions while keeping count for placeholder display
+    const redactGuiApprovalForDsh = (raw: unknown): unknown => {
+      if (!raw || typeof raw !== 'object') return raw
+      const g = { ...(raw as Record<string, unknown>) }
+      if (typeof g.recheckNotice === 'string' || typeof g.recheckNoticeRedacted === 'string') {
+        const safe = typeof g.recheckNoticeRedacted === 'string' && g.recheckNoticeRedacted.trim()
+          ? g.recheckNoticeRedacted
+          : '当前页面仍停留在非白名单外部页面，等待本机操作者完成跳转回到授权业务页后继续。'
+        g.recheckNotice = safe
+        g.recheckNoticeRedacted = safe
+      }
+      if (isReadOnlyDsh && 'thumbnailMediaFile' in g) {
+        delete g.thumbnailMediaFile
+      }
+      return g
+    }
     const redactImages = (arr: unknown) => (Array.isArray(arr) && arr.length > 0
       ? arr.map((_, idx) => ({ mediaId: `redacted_${idx}`, name: '已脱敏图片', mimeType: 'image/png', bytes: 0, width: 1, height: 1, sha256: '0'.repeat(64), createdAt: '', redactedForReadonly: true }))
       : [])
     const conv = view.conversation as Record<string, unknown>
-    const draftObj = conv.draft && typeof conv.draft === 'object' ? { ...(conv.draft as Record<string, unknown>), images: redactImages((conv.draft as Record<string, unknown>).images) } : conv.draft
+    const draftObj = isReadOnlyDsh && conv.draft && typeof conv.draft === 'object'
+      ? { ...(conv.draft as Record<string, unknown>), images: redactImages((conv.draft as Record<string, unknown>).images) }
+      : conv.draft
     const roundsRedacted = view.rounds.map(r => {
       const bot = r.bot && typeof r.bot === 'object' ? (r.bot as Record<string, unknown>) : null
-      if (!bot || !Array.isArray(bot.images) || bot.images.length === 0) return r
-      return { ...r, bot: { ...bot, images: redactImages(bot.images) } }
+      if (!bot) return r
+      const nextBot: Record<string, unknown> = { ...bot }
+      let changed = false
+      if (nextBot.guiApproval && typeof nextBot.guiApproval === 'object') {
+        nextBot.guiApproval = redactGuiApprovalForDsh(nextBot.guiApproval)
+        changed = true
+      }
+      if (isReadOnlyDsh && Array.isArray(nextBot.images) && nextBot.images.length > 0) {
+        nextBot.images = redactImages(nextBot.images)
+        changed = true
+      }
+      return changed ? { ...r, bot: nextBot } : r
     })
     response.json({
       ...view,

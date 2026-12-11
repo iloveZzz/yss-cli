@@ -499,6 +499,12 @@ export class BotHandoffService {
       sourceGuiParsed.success ? sourceGuiParsed.data : undefined,
       targetOwnerOpts.guiControl,
     )
+    const narrowedChromeNotice =
+      sourceGuiParsed.success &&
+      sourceGuiParsed.data.browserProfileMode === 'attach_chrome' &&
+      inheritedGuiControl.browserProfileMode !== 'attach_chrome'
+        ? `（交接提示：因目标助手未允许附着本机 Chrome，新会话浏览器连接模式已自动收窄为 ${inheritedGuiControl.browserProfileMode ?? 'isolated_named'}）`
+        : ''
     const newConv: ModelRow = {
       id: newConvId,
       ownerId: sourceConv.ownerId,
@@ -511,7 +517,7 @@ export class BotHandoffService {
       guiControl: inheritedGuiControl,
       draft: {
         version: 0,
-        text: '',
+        text: narrowedChromeNotice,
         assistantId: null,
         needsRecipient: false,
         reference: null,

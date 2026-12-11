@@ -168,7 +168,9 @@ import type {
   AssistantGuiControlConfig,
   ConversationGuiControlConfig,
   GuiApprovalKind,
+  GuiBrowserProfileMode,
   GuiEvidenceItem,
+  GuiHandoffCategory,
 } from './workbench-cua'
 import type { AssistantDelegationPolicy } from '../../../workbench-node/src/protocol/contracts/bot-delegation'
 export type { AssistantGuiControlConfig, ConversationGuiControlConfig, GuiApprovalKind, GuiEvidenceItem, AssistantDelegationPolicy }
@@ -277,7 +279,18 @@ export interface BotGuiApproval {
   targetWindowId?: string
   targetUrl?: string
   files?: Array<{ path: string; fileName: string; bytes: number }>
-  status: 'pending' | 'checking' | 'approved' | 'denied' | 'invalidated'
+  handoffCategory?: GuiHandoffCategory
+  browserMode?: GuiBrowserProfileMode
+  profileName?: string
+  persistenceLabel?: string
+  sanitizedUrl?: string
+  userActionHint?: string
+  thumbnailMediaFile?: string
+  expiresAt?: string
+  recheckNotice?: string
+  recheckNoticeRedacted?: string
+  recordingSealedNote?: string
+  status: 'pending' | 'checking' | 'approved' | 'denied' | 'invalidated' | 'timed_out'
   message?: string
 }
 export interface BotWriteApproval {
@@ -290,6 +303,15 @@ export interface BotRound extends JobRecord {
   bot: { conversationId: string; assistantId: string; assistantName: string; assistantProfile: BotProfile
     prompt: string; draftVersion: number; grantId: string | null; runtime: BotRuntime; checkout: BotCheckout | null; edit: boolean; homeWorkspace?: boolean
     accessMode?: BotPermission; writeApproval?: BotWriteApproval; guiApproval?: BotGuiApproval
+    guiBlockedOrigins?: string[]
+    guiAllowedOriginApplied?: Record<string, {
+      scope: string
+      assistantId: string
+      assistantName: string
+      appliedAt: string
+      nextJobId?: string
+      dispatchError?: string
+    }>
     effectiveSettings?: BotEffectiveSettings; reference?: BotReference; expectedDelivery?: string[]
     composerReferences?: (BotComposerReference & { source?: string })[]
     images?: UserImageAttachment[]
@@ -376,8 +398,8 @@ export interface BotTraceStep {
   target?: string | null
   detail?: string | null
   toolCallId?: string | null
-  waitType?: 'question' | 'structuredInput' | 'writeApproval' | 'guiForeground' | 'guiUpload' | null
-  waitResolution?: 'pending' | 'answered' | 'approved' | 'denied' | 'invalidated' | 'stopped' | 'closed' | null
+  waitType?: 'question' | 'structuredInput' | 'writeApproval' | 'guiForeground' | 'guiUpload' | 'guiHandoff' | null
+  waitResolution?: 'pending' | 'answered' | 'approved' | 'denied' | 'invalidated' | 'stopped' | 'closed' | 'timedOut' | null
   charCount?: number | null
 }
 export interface BotTraceUsageSnapshot {

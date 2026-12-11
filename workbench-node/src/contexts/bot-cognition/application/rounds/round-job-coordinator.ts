@@ -453,16 +453,20 @@ export function answerRoundInput(
   if (isGuiApproval && !canApproveGui) {
     throw new WorkbenchError(
       'FORBIDDEN',
-      '桌面与浏览器控制单次审批（切前台或跨边界文件上传）仅允许本机桌面（owner）或本机浏览器（local）答复，DSH 入口不可代批。',
+      '桌面与浏览器控制单次审批或人工浏览器接管仅允许本机桌面（owner）或本机浏览器（local）操作，DSH 入口不可代办。',
       403,
     )
   }
-  if (isGuiApproval && guiApproval.answer != null) {
-    if (guiApproval.answer === parsed.value) return job
-    throw new WorkbenchError('CONFLICT', '已记录此桌面控制审批的答复。', 409)
+  if (isGuiApproval && guiApproval.status !== 'pending') {
+    const settledMatch =
+      guiApproval.answer === parsed.value ||
+      (guiApproval.status === 'approved' && parsed.value === 'allow') ||
+      (guiApproval.status === 'denied' && parsed.value === 'deny')
+    if (settledMatch) return job
+    throw new WorkbenchError('CONFLICT', '已记录此桌面控制请求的答复。', 409)
   }
   if (isGuiApproval && parsed.value !== 'allow' && parsed.value !== 'deny') {
-    throw new WorkbenchError('INVALID_INPUT', '请选择批准单次执行或拒绝。')
+    throw new WorkbenchError('INVALID_INPUT', '请选择继续/批准或放弃/拒绝。')
   }
   if (isWriteApproval && approval.answer != null) {
     if (approval.answer === parsed.value) return job
@@ -489,7 +493,20 @@ export function answerRoundInput(
     status: active.waiters.size > 1 ? 'waitingInput' : 'running',
     updatedAt: now,
     ...(isWriteApproval ? { bot: { ...bot, writeApproval: { ...approval, status: 'checking', answer: parsed.value } } } : {}),
-    ...(isGuiApproval ? { bot: { ...bot, guiApproval: { ...guiApproval, status: 'checking', answer: parsed.value } } } : {}),
+    ...(isGuiApproval
+      ? {
+          bot: {
+            ...bot,
+            guiApproval: {
+              ...guiApproval,
+              status: 'checking',
+              answer: parsed.value,
+              recheckNotice: undefined,
+              recheckNoticeRedacted: undefined,
+            },
+          },
+        }
+      : {}),
   }
   const answerText = typeof parsed.value === 'string' ? parsed.value : JSON.stringify(parsed.value ?? null)
   ctx.store.commitEffects({

@@ -682,34 +682,32 @@ export function buildBotRoundTrace(
         }
         case 'botGuiApproval': {
           const requestId = typeof p.requestId === 'string' && p.requestId ? p.requestId : `gui-wait-${evt.id}`
-          const kind = p.kind === 'cross_boundary_upload' ? 'guiUpload' : 'guiForeground'
+          const kind = p.kind === 'human_browser_handoff' ? 'guiHandoff' : p.kind === 'cross_boundary_upload' ? 'guiUpload' : 'guiForeground'
           const status = typeof p.status === 'string' ? p.status : 'waiting'
-          const title = typeof p.title === 'string' && p.title.trim()
-            ? p.title.trim()
-            : kind === 'guiUpload' ? '等待确认跨边界文件上传' : '等待单次切前台审批'
+          const title = typeof p.title === 'string' && p.title.trim() ? p.title.trim()
+            : kind === 'guiHandoff' ? '人工浏览器接管 · 登录/认证' : kind === 'guiUpload' ? '等待确认跨边界文件上传' : '等待单次切前台审批'
           const detailRaw = typeof p.detail === 'string' && p.detail.trim() ? p.detail.trim() : null
           const cleanDetail = detailRaw ? redactTraceText(detailRaw, TRACE_DETAIL_MAX_CHARS) : null
-          const eventStatus = status === 'waiting' ? 'running' : status === 'invalidated' ? 'stopped' : 'completed'
+          const eventStatus = status === 'waiting' ? 'running' : (status === 'invalidated' || status === 'timed_out') ? 'stopped' : 'completed'
           const waitResolution: TraceStep['waitResolution'] =
-            status === 'approved'
-              ? 'approved'
-              : status === 'denied'
-                ? 'denied'
-                : status === 'invalidated'
-                  ? 'invalidated'
-                  : 'pending'
+            status === 'approved' ? 'approved' : status === 'denied' ? 'denied' : status === 'timed_out' ? 'timedOut' : status === 'invalidated' ? 'invalidated' : 'pending'
           updateStep(at, {
             id: `wait-${requestId}`,
             kind: 'wait',
             title,
             eventStatus,
             questionId: requestId,
-            detail: restricted ? '[DSH 只读已脱敏收起本机绝对路径]' : (cleanDetail?.text ?? null),
+            detail: restricted && cleanDetail?.text ? cleanDetail.text.replace(/\/(?:Users|home|private|var|tmp)\/[^\s，。；]+/g, '[已脱敏路径]') : (cleanDetail?.text ?? null),
             masked: Boolean(cleanDetail?.masked || restricted),
             truncated: cleanDetail?.truncated,
             waitType: kind,
             waitResolution,
           })
+          break
+        }
+        case 'botGuiRuntimePermissionLost': {
+          const reason = typeof p.reason === 'string' && p.reason.trim() ? p.reason.trim() : '运行期缺失 macOS 系统权限，已安全中止并释放租约。'
+          updateStep(at, { id: `gui-tcc-lost-${evt.id}`, kind: 'tool', title: '运行期缺失系统权限已中止', eventStatus: 'stopped', code: 'RUNTIME_TCC_PERMISSION_LOST', errorMessage: reason, questionId: null, source: 'workbench', operation: typeof p.toolName === 'string' ? p.toolName : 'cua_permissions' })
           break
         }
         case 'botGuiEvidence': {
@@ -804,6 +802,7 @@ export function buildBotRoundTrace(
         case 'piUsage': {
           const turn = asObject(p.turn)
           if (Object.keys(turn).length > 0) {
+            const rawCost = asFiniteNumber(turn.cost)
             const snapshot: ModelRow = {
               reportedAt: at,
               ...(asFiniteNumber(turn.input) !== undefined ? { input: asFiniteNumber(turn.input) } : {}),
@@ -811,7 +810,7 @@ export function buildBotRoundTrace(
               ...(asFiniteNumber(turn.cacheRead) !== undefined ? { cacheRead: asFiniteNumber(turn.cacheRead) } : {}),
               ...(asFiniteNumber(turn.cacheWrite) !== undefined ? { cacheWrite: asFiniteNumber(turn.cacheWrite) } : {}),
               ...(asFiniteNumber(turn.total) !== undefined ? { tokens: asFiniteNumber(turn.total) } : {}),
-              ...(asFiniteNumber(turn.cost) !== undefined ? { costUsd: asFiniteNumber(turn.cost) } : {}),
+              ...(rawCost !== undefined && (rawCost > 0 || (rawCost === 0 && turn.costFromProvider === true)) ? { costUsd: rawCost } : {}),
             }
             usage = snapshot
             usageTimeline.push(snapshot)

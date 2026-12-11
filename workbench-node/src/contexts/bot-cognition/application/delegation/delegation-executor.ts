@@ -374,7 +374,7 @@ export class DelegationExecutor {
 
   onChildRoundWaitingInput(
     delegationId: string,
-    waitType: 'writeApproval' | 'guiForeground' | 'guiUpload' | 'question' | 'structuredInput',
+    waitType: 'writeApproval' | 'guiForeground' | 'guiUpload' | 'guiHandoff' | 'question' | 'structuredInput',
     waitingReason: string,
   ): void {
     const task = this.ledger.getTask(delegationId)

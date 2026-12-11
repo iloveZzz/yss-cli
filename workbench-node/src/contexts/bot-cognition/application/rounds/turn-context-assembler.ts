@@ -428,10 +428,21 @@ export async function resolveTurnContext(
     const cuaStatus = await ctx.guiControl.getStatus({ refresh: true })
     if (!cuaStatus.ready) {
       const firstIssue = cuaStatus.issues.find(i => i.severity === 'error')?.message ?? 'cua-driver 尚未就绪'
+      const missingPerms: string[] = []
+      if (cuaStatus.platform === 'darwin') {
+        if (cuaStatus.permissions.screenRecording !== 'granted') missingPerms.push('screen_recording')
+        if (cuaStatus.permissions.accessibility !== 'granted') missingPerms.push('accessibility')
+      }
       throw new WorkbenchError(
         'GUI_RUNTIME_NOT_READY',
         `当前会话生效 GUI 档位为 ${effectiveGuiPolicy.level}，但桌面控制尚未就绪：${firstIssue}（可暂降为 G0 继续纯文本/代码对话，或在「设置 → 桌面控制」完成修复后重发）。`,
         409,
+        {
+          tccMissing: missingPerms.length > 0 ? 'true' : 'false',
+          missingPermissions: missingPerms.join(','),
+          activeMode: cuaStatus.activeMode,
+          permissionOwnerLabel: cuaStatus.permissionOwnerLabel,
+        },
       )
     }
   }

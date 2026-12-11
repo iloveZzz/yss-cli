@@ -57,12 +57,15 @@ import BotScopeDialog from './components/BotScopeDialog.vue'
 import {
   defaultConversationGuiControl,
   guiControlLevelShortLabels,
+  type AllowRoundBlockedOriginResult,
+  type BotGuiControlLevel,
   type ConversationGuiControlConfig,
 } from '@/services/workbench-cua'
 import BotDeleteDialog, { type BotDeleteTarget } from './components/BotDeleteDialog.vue'
 import BotAvatar from './components/BotAvatar.vue'
 import BotChannelAvatar from './components/BotChannelAvatar.vue'
 import BotWorkspaceIcon from '@/components/BotWorkspaceIcon.vue'
+import BotGuiPermissionGuideCard from './components/BotGuiPermissionGuideCard.vue'
 import BotRoundCard from './components/BotRoundCard.vue'
 import BotBranchHistory from './components/BotBranchHistory.vue'
 import {
@@ -1224,14 +1227,32 @@ function requestDeleteChannel(channel: Channel, trigger: EventTarget | null) {
   navOpen.value = false
   deleteTarget.value = { kind: 'channel', channel, name: channel.settings.name, version: catalog.value.catalog.version }
 }
-function requestDeleteSession(session: ConversationSummary, trigger?: HTMLElement) {
+async function requestDeleteSession(session: ConversationSummary) {
   if (!session.archived || operation.value) return
-  deleteTrigger = trigger ?? document.getElementById('bot-open-navigation') ?? undefined
-  deleteError.value = ''
+  sessionActionError.value = ''
   deleteNotice.value = ''
-  deleteCleanupDelegations.value = false
-  navOpen.value = false
-  deleteTarget.value = { kind: 'session', session, name: session.title }
+  if (catalog.value?.capabilities?.deleteArchivedConversation !== true) {
+    sessionActionError.value = deleteReconnectMessage
+    return
+  }
+  if (state.sessionBlocked(session.id)) {
+    sessionActionError.value = '该话题仍有待处理任务，请处理后再删除。'
+    return
+  }
+  await state.changeCatalog(
+    {
+      action: 'deleteArchivedConversation',
+      id: session.id,
+      conversationVersion: session.version,
+    },
+    cause => {
+      if (cause instanceof ApiError && cause.status === 501) {
+        sessionActionError.value = deleteReconnectMessage
+      } else {
+        sessionActionError.value = errorMessage(cause)
+      }
+    },
+  )
 }
 function closeDeleteDialog() {
   if (!operation.value) deleteTarget.value = undefined
@@ -1683,6 +1704,53 @@ async function saveScope() {
   })
   if (saved && original.id === selected.value) scopeOpen.value = false
 }
+const guiPermissionRefreshSignal = shallowRef(0)
+const effectiveConvGuiLevel = computed<BotGuiControlLevel>(() =>
+  conv.value?.guiControl?.level ??
+  effectiveConfiguration.value?.options.guiControl?.defaultLevel ??
+  'G0',
+)
+watch(
+  () => (selected.value ? errors[selected.value] : ''),
+  (msg) => {
+    if (msg && /(?:桌面控制|系统权限|辅助功能|屏幕录制|cua-driver|GUI_RUNTIME_NOT_READY)/i.test(msg)) {
+      guiPermissionRefreshSignal.value += 1
+    }
+  },
+)
+
+async function handleOriginAllowed(res: AllowRoundBlockedOriginResult) {
+  const current = conv.value
+  if (!current) return
+  if (res.nextJob && typeof res.nextJob === 'object') {
+    state.updateRound(res.nextJob as unknown as BotRound)
+  }
+  await state.open(current.id)
+  if (res.scope === 'assistant_and_session') {
+    await state.refreshCatalog()
+  }
+}
+
+async function downgradeConversationGuiToG0() {
+  const current = conv.value
+  if (!current || dshWorkbenchView.value || active.value) return
+  const nextGui = {
+    ...(current.guiControl ?? defaultConversationGuiControl()),
+    level: 'G0' as const,
+    recordTrace: false,
+    recordVideo: false,
+  }
+  await state.changeConversation({
+    action: 'setRunSettings',
+    version: current.version,
+    projectId: current.checkout?.projectId ?? null,
+    checkout: current.checkout?.identity ?? null,
+    permission: current.checkout?.projectId ? (current.permission ?? 'readOnly') : null,
+    sandboxMode: current.sandboxMode ?? 'off',
+    guiControl: nextGui,
+  })
+}
+
 function selectAssistant(id: string | null, text = editor.value?.text ?? '') {
   state.changeDraft(text, id, true)
   mentionOpen.value = false
@@ -2380,6 +2448,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   :can-branch="!channelOwner && !dshReadOnlyView && !isInvalidatedSession"
                   :branch-busy="branchBusy || operation"
                   :is-latest-round="view.rounds[view.rounds.length - 1]?.id === job.id"
+                  :stalled="isStalled"
+                  :session-locked="Boolean(active || operation)"
+                  :session-origins="conv.guiControl?.allowedOrigins"
+                  :assistant-ceiling-origins="effectiveConfiguration?.options.guiControl?.allowedOrigins"
                   :context-usage="effectiveLiveContextUsage"
                   :can-fill-assistant-ui="canFillVisualDraft"
                   :append-assistant-ui="text => appendAssistantUiToDraft(job.id, text)"
@@ -2390,6 +2462,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   @review-memory="reviewMemory" @quote="addReference" @source="openReference" @continue="prepareFollowup"
                   @branch="handleBranchTopic"
                   @context-usage="usage => conv && handleRoundContextUsage(conv.id, usage)"
+                  @origin-allowed="handleOriginAllowed"
                   @updated="state.updateRound" />
                 <BotStructuredInputCard
                   v-for="card in (view.structuredInputs ?? []).filter(c => c.jobId === job.id)"
@@ -2545,6 +2618,18 @@ const pageActionsInToolbar = useDshPageActions(() => {
               </Button>
             </div>
           </div>
+          <BotGuiPermissionGuideCard
+            v-if="effectiveConvGuiLevel !== 'G0' && !isInvalidatedSession"
+            :key="conv.id"
+            :gui-level="effectiveConvGuiLevel"
+            :has-active-round="Boolean(active)"
+            :has-draft-text="Boolean(editor?.text?.trim())"
+            :operation-busy="operation"
+            :stalled="isStalled"
+            :refresh-trigger="guiPermissionRefreshSignal"
+            @downgrade-g0="downgradeConversationGuiToG0"
+            @retry-send="send"
+          />
           <p v-if="channelOwner && !recipient" class="bot-notice" role="status">请重新选择点名助手。原草稿已保留。</p>
           <div v-if="needsProject && !isInvalidatedSession && !dshReadOnlyView" class="bot-notice" role="status">
             <span v-if="view.rounds.length">当前话题没有可用项目。请新建话题并绑定项目后发送。原历史和草稿已保留。</span>

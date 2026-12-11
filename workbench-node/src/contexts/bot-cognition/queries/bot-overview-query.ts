@@ -197,25 +197,28 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
         const request = asObject(waiting?.payload.request)
         const writeApproval = request.protocolMethod === 'bot/requestWrite'
         const guiApproval = request.protocolMethod === 'bot/requestGuiApproval'
+        const guiHandoff = guiApproval && asObject(request.params).kind === 'human_browser_handoff'
         const questions = asObject(request.params).questions
         const prompt = Array.isArray(questions) ? asString(asObject(questions[0]).question) : ''
         const structuredInlineAllowed = !structuredCardType || structuredCardType === 'choice' || structuredCardType === 'confirm'
         const canInlineAnswer = !writeApproval && !guiApproval && !channel && bot.edit !== true && bot.homeWorkspace !== true && Boolean(questionId) && structuredInlineAllowed
-        const waitDesc = guiApproval
-          ? '本轮触发受控桌面/浏览器单次审批（切前台或跨边界上传），请返回原会话在本机核对后答复。'
-          : writeApproval
-            ? '请返回原会话核对并答复写入范围。'
-            : bot.edit === true
-              ? '本轮已授权编辑，请返回原会话核对范围后答复。'
-              : !structuredInlineAllowed
-                ? '本轮包含多字段表单或可编辑草稿收集卡，请前往原会话填写。'
-                : '原轮次正在等待你的答复。'
+        const waitDesc = guiHandoff
+          ? '本轮正在等待本机操作者在受控浏览器中完成登录/认证接管，请返回原会话操作。'
+          : guiApproval
+            ? '本轮触发受控桌面/浏览器单次审批（切前台或跨边界上传），请返回原会话在本机核对后答复。'
+            : writeApproval
+              ? '请返回原会话核对并答复写入范围。'
+              : bot.edit === true
+                ? '本轮已授权编辑，请返回原会话核对范围后答复。'
+                : !structuredInlineAllowed
+                  ? '本轮包含多字段表单或可编辑草稿收集卡，请前往原会话填写。'
+                  : '原轮次正在等待你的答复。'
         items.push({
           ...common, title: prompt.slice(0, 160) || title,
           section: 'attention', stateCode: 'answer',
-          stateLabel: guiApproval ? '待你答复 · 桌面控制确认' : writeApproval ? '待你答复 · 写入确认' : '待你答复',
+          stateLabel: guiHandoff ? '待你答复 · 人工浏览器接管' : guiApproval ? '待你答复 · 桌面控制确认' : writeApproval ? '待你答复 · 写入确认' : '待你答复',
           tone: 'attention', description: waitDesc, sortTime: waiting?.createdAt ?? updatedAt,
-          actionLabel: guiApproval ? '前往原会话审批' : writeApproval ? '查看写入确认' : canInlineAnswer && entry !== 'dsh' ? '原地答复 / 查看原问题' : (structuredInlineAllowed ? '查看原问题' : '前往原会话填写'),
+          actionLabel: guiHandoff ? '前往原会话接管' : guiApproval ? '前往原会话审批' : writeApproval ? '查看写入确认' : canInlineAnswer && entry !== 'dsh' ? '原地答复 / 查看原问题' : (structuredInlineAllowed ? '查看原问题' : '前往原会话填写'),
           target: { ...target, state: 'answer', ...(questionId ? { questionId } : {}) },
           inlineProposal: canInlineAnswer
             ? {

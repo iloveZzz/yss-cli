@@ -376,13 +376,14 @@ export class GuiMediaStore {
    * Scans `<roundDir>` after `stop_recording` or crash cleanup to backfill `afterImageFile`,
    * `clickImageFile`, `videoFile`, and independent frame timestamps into evidence-index.
    */
-  scanRecordingArtifacts(jobId: string): {
+  scanRecordingArtifacts(jobId: string, subDir?: string): {
     afterFrames: Array<{ file: string, capturedAt: string }>
     clickFrames: Array<{ file: string, capturedAt: string }>
     videoFile?: string
   } {
     const roundDir = resolve(this.roundDirPath(jobId))
-    if (!existsSync(roundDir)) return { afterFrames: [], clickFrames: [] }
+    const scanRoot = subDir ? resolve(subDir) : roundDir
+    if (!existsSync(scanRoot)) return { afterFrames: [], clickFrames: [] }
     const afterFrames: Array<{ file: string, capturedAt: string }> = []
     const clickFrames: Array<{ file: string, capturedAt: string }> = []
     let videoFile: string | undefined
@@ -414,7 +415,7 @@ export class GuiMediaStore {
         // ignore unreadable entries
       }
     }
-    walk(roundDir)
+    walk(scanRoot)
     return { afterFrames, clickFrames, ...(videoFile ? { videoFile } : {}) }
   }
 

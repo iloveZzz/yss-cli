@@ -20,8 +20,10 @@ import {
   openDesktopCuaPermissionGuide,
   requestCuaPermissionGrant,
   restartEmbeddedCuaDaemon,
+  setCuaHandoffTimeout,
   setCuaHostingMode,
   type GuiHostingMode,
+  type GuiLeaseHolderSummary,
   type GuiPermissionKind,
   type GuiRuntimeStatus,
 } from '@/services/workbench-cua'
@@ -43,6 +45,62 @@ const browserGuideOpen = shallowRef(false)
 const browserGuideStep = shallowRef<GuiPermissionKind>('screen_recording')
 const error = shallowRef('')
 const notice = shallowRef('')
+const handoffTimeoutDraft = shallowRef<number | string>(10)
+const lastLoadedHandoffTimeout = shallowRef<number | null>(null)
+const nowMs = shallowRef(Date.now())
+const handoffTimeoutError = shallowRef('')
+const handoffTimeoutNotice = shallowRef('')
+let handoffCountdownTimer: ReturnType<typeof setInterval> | undefined
+
+const activeProfileLeaseMap = computed(() => {
+  const map = new Map<string, GuiLeaseHolderSummary>()
+  for (const lease of status.value?.activeLeases ?? []) {
+    if (lease.leaseKind === 'isolated_named' && lease.profileKey) {
+      map.set(lease.profileKey, lease)
+    }
+  }
+  return map
+})
+
+const hasActiveHandoffLease = computed(() =>
+  Boolean(
+    props.active &&
+    (status.value?.activeLeases ?? []).some(l => l.waitingApproval && l.waitingReason === 'handoff' && l.handoffExpiresAt),
+  ),
+)
+
+function stopHandoffTimer() {
+  if (handoffCountdownTimer) {
+    clearInterval(handoffCountdownTimer)
+    handoffCountdownTimer = undefined
+  }
+}
+
+watch(hasActiveHandoffLease, (running) => {
+  stopHandoffTimer()
+  if (running) {
+    nowMs.value = Date.now()
+    handoffCountdownTimer = setInterval(() => {
+      nowMs.value = Date.now()
+    }, 1000)
+  }
+}, { immediate: true })
+
+function formatLeaseStatusBadge(lease: GuiLeaseHolderSummary): string {
+  if (!lease.waitingApproval) return '执行中'
+  if (lease.waitingReason !== 'handoff') return '等待审批（持续持锁）'
+  if (lease.handoffExpiresAt) {
+    const end = Date.parse(lease.handoffExpiresAt)
+    if (Number.isFinite(end)) {
+      const remainSec = Math.ceil((end - nowMs.value) / 1000)
+      if (remainSec <= 0) return '等待人工接管 · 即将超时释放…'
+      const mm = String(Math.floor(remainSec / 60)).padStart(2, '0')
+      const ss = String(remainSec % 60).padStart(2, '0')
+      return `等待人工接管 · 剩余 ${mm}:${ss}`
+    }
+  }
+  return '等待人工接管（持续持锁）'
+}
 let abortCtrl: AbortController | undefined
 let unsubscribeDesktopStatus: (() => void) | undefined
 let lastAutoCheckAt = 0
@@ -80,6 +138,11 @@ async function load(refresh = false, opts: { silentNoticeOnReady?: boolean } = {
   try {
     const next = await getCuaRuntimeStatus(refresh, abortCtrl.signal)
     status.value = next
+    const serverTimeout = next.handoffTimeoutMinutes ?? 10
+    if (lastLoadedHandoffTimeout.value === null || String(handoffTimeoutDraft.value).trim() === String(lastLoadedHandoffTimeout.value)) {
+      handoffTimeoutDraft.value = serverTimeout
+    }
+    lastLoadedHandoffTimeout.value = serverTimeout
     if (
       awaitingRecheck.value &&
       next.permissions.accessibility === 'granted' &&
@@ -122,6 +185,7 @@ watch(() => props.active, (active) => {
 }, { immediate: true })
 
 onBeforeUnmount(() => {
+  stopHandoffTimer()
   abortCtrl?.abort()
   unsubscribeDesktopStatus?.()
   window.removeEventListener('focus', handleWindowReturn)
@@ -174,6 +238,33 @@ async function launchStandaloneGuide() {
   await grantPermission(target, true)
 }
 
+async function saveHandoffTimeout() {
+  if (!canManage.value || busy.value) return
+  handoffTimeoutError.value = ''
+  handoffTimeoutNotice.value = ''
+  const raw = String(handoffTimeoutDraft.value ?? '').trim()
+  const minutes = Number(raw)
+  if (!raw || !Number.isInteger(minutes) || minutes < 3 || minutes > 30) {
+    handoffTimeoutError.value = '接管等待上限必须为 3–30 分钟之间的整数。'
+    return
+  }
+  busy.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const next = await setCuaHandoffTimeout(minutes)
+    status.value = next
+    const saved = next.handoffTimeoutMinutes ?? minutes
+    handoffTimeoutDraft.value = saved
+    lastLoadedHandoffTimeout.value = saved
+    handoffTimeoutNotice.value = `已更新默认人工接管等待上限为 ${saved} 分钟（仅作用于后续新触发的接管等待）。`
+  } catch (cause) {
+    handoffTimeoutError.value = errorMessage(cause)
+  } finally {
+    busy.value = false
+  }
+}
+
 async function changeMode(next: GuiHostingMode) {
   if (!canManage.value || busy.value || !status.value || !status.value.canSwitchMode) return
   if (next === status.value.preferredMode) return
@@ -215,9 +306,11 @@ async function clearProfile(profileKey: string) {
   error.value = ''
   notice.value = ''
   try {
-    await clearCuaIsolatedProfile(profileKey)
+    const res = await clearCuaIsolatedProfile(profileKey)
     status.value = await getCuaRuntimeStatus(false)
-    notice.value = `已清空隔离浏览器 Profile：${profileKey}`
+    notice.value = res.cleared
+      ? `已清空隔离浏览器 Profile：${profileKey}（下次启动将恢复未登录态）。`
+      : `未找到对应的隔离浏览器 Profile 记录：${profileKey}。`
   } catch (cause) {
     error.value = errorMessage(cause)
   } finally {
@@ -471,8 +564,44 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
         </div>
 
         <div class="space-y-2 my-4">
+          <h3 class="text-sm font-semibold m-0">人工浏览器接管默认等待上限</h3>
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <label for="cua-handoff-timeout" class="text-muted-foreground">超时自动释放（3–30 分钟，仅作用于后续新触发的接管等待）：</label>
+            <input
+              id="cua-handoff-timeout"
+              v-model="handoffTimeoutDraft"
+              type="number"
+              min="3"
+              max="30"
+              step="1"
+              :disabled="!canManage || busy"
+              style="width: 5.5rem;"
+              class="h-8 shrink-0 rounded-md border border-input bg-background px-2 text-xs tabular-nums"
+              @input="handoffTimeoutError = ''; handoffTimeoutNotice = ''"
+              @keydown.enter.prevent="saveHandoffTimeout"
+            >
+            <span class="text-muted-foreground shrink-0">分钟</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              :disabled="!canManage || busy || String(handoffTimeoutDraft).trim() === String(status.handoffTimeoutMinutes ?? 10)"
+              @click="saveHandoffTimeout"
+            >
+              保存上限
+            </Button>
+          </div>
+          <p v-if="handoffTimeoutError" role="alert" class="text-xs text-destructive m-0">
+            {{ handoffTimeoutError }}
+          </p>
+          <p v-else-if="handoffTimeoutNotice" role="status" class="text-xs text-muted-foreground m-0">
+            {{ handoffTimeoutNotice }}
+          </p>
+        </div>
+
+        <div class="space-y-2 my-4">
           <h3 class="text-sm font-semibold m-0">当前桌面租约占用</h3>
-          <p v-if="!status.activeLeases.length" class="muted text-xs">当前空闲，无活跃的原生桌面控制、全局录制或持久化浏览器 Profile 占用。</p>
+          <p v-if="!status.activeLeases.length" class="muted text-xs">当前空闲，无活跃的原生桌面控制、Chrome 附着、全局录制或持久化浏览器 Profile 占用。</p>
           <Table v-else>
             <TableHeader>
               <TableRow>
@@ -484,14 +613,22 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
             <TableBody>
               <TableRow v-for="lease in status.activeLeases" :key="`${lease.leaseKind}-${lease.jobId ?? lease.profileKey ?? lease.acquiredAt}`">
                 <TableCell>
-                  {{ lease.leaseKind === 'native_desktop' ? '原生桌面控制（G3/切前台）' : lease.leaseKind === 'recorder' ? (lease.recordVideo ? '全局录制器（含视频）' : '全局录制器') : `隔离 Profile (${lease.profileKey})` }}
+                  {{
+                    lease.leaseKind === 'native_desktop'
+                      ? '原生桌面控制（G3/切前台）'
+                      : lease.leaseKind === 'attach_chrome'
+                        ? '本机 Chrome 附着（独占）'
+                        : lease.leaseKind === 'recorder'
+                          ? (lease.recordVideo ? '全局录制器（含视频）' : '全局录制器')
+                          : `隔离 Profile (${lease.profileKey})`
+                  }}
                 </TableCell>
                 <TableCell>
                   {{ lease.holderType === 'external_client' ? '本机外部客户端' : `${lease.conversationTitle ?? lease.jobId ?? '会话'}${lease.assistantName ? ` · ${lease.assistantName}` : ''}` }}
                 </TableCell>
                 <TableCell>
-                  <Badge variant="outline">
-                    {{ lease.waitingApproval ? '等待审批（持续持锁）' : '执行中' }}
+                  <Badge variant="outline" class="tabular-nums">
+                    {{ formatLeaseStatusBadge(lease) }}
                   </Badge>
                 </TableCell>
               </TableRow>
@@ -501,7 +638,7 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
 
         <div class="space-y-2 my-4">
           <h3 class="text-sm font-semibold m-0">作用域隔离浏览器 Profile（isolated_named）</h3>
-          <p v-if="!status.isolatedProfiles.length" class="muted text-xs">尚无已创建的持久化隔离浏览器 Profile（默认使用无状态 isolated_new）。</p>
+          <p v-if="!status.isolatedProfiles.length" class="muted text-xs">尚无已创建的持久化隔离浏览器 Profile（测试/前端/规格助手推荐默认使用 isolated_named）。</p>
           <Table v-else>
             <TableHeader>
               <TableRow>
@@ -517,14 +654,19 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
                 <TableCell class="text-xs text-muted-foreground">{{ prof.assistantId }} / {{ prof.scopeId }}</TableCell>
                 <TableCell>{{ byteLabel(prof.bytes ?? 0) }}</TableCell>
                 <TableCell>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    :disabled="!canManage || busy"
-                    @click="clearProfile(prof.profileKey)"
-                  >
-                    清空重置
-                  </Button>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      :disabled="!canManage || busy || activeProfileLeaseMap.has(prof.profileKey)"
+                      @click="clearProfile(prof.profileKey)"
+                    >
+                      {{ activeProfileLeaseMap.has(prof.profileKey) ? '占用中' : '清空重置' }}
+                    </Button>
+                    <span v-if="activeProfileLeaseMap.has(prof.profileKey)" class="text-xs text-muted-foreground">
+                      占用方：{{ activeProfileLeaseMap.get(prof.profileKey)?.conversationTitle || activeProfileLeaseMap.get(prof.profileKey)?.jobId || '在途轮次' }}
+                    </span>
+                  </div>
                 </TableCell>
               </TableRow>
             </TableBody>
