@@ -8,6 +8,26 @@ import { readEvidenceBasisText, type FrozenBasisRef } from './bot-delivery-evide
 
 const looseObjectSchema = z.object({}).passthrough() as z.ZodType<ModelRow>
 const coreExecutionSchema = z.object({ id: z.string().min(1), status: z.string().min(1) }).passthrough() as z.ZodType<ModelRow>
+/**
+ * Legacy Rust-workbench `botDelivery` records (migrated via `workbench adopt`) store `revisions[]`
+ * without a top-level `status` field and are safely skipped by `asDeliveryTask()`.
+ * Write paths remain strictly validated by `coreExecutionSchema`; truly corrupt rows still fail closed.
+ */
+const botDeliveryReadSchema = z.object({
+  id: z.string().min(1),
+  status: z.string().min(1).optional(),
+  revisions: z.array(z.unknown()).optional(),
+}).passthrough().superRefine((val, ctx) => {
+  const hasStatus = typeof val.status === 'string' && val.status.length > 0
+  const isLegacyRustDelivery = Array.isArray(val.revisions)
+  if (!hasStatus && !isLegacyRustDelivery) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['status'],
+      message: 'missing required status (and not a legacy Rust botDelivery record with revisions[])',
+    })
+  }
+}) as z.ZodType<ModelRow>
 
 type DeliveryKind =
   | 'botDelivery'
@@ -51,7 +71,9 @@ export class DeliveryRepository {
         owner: 'delivery-autonomy',
         kind: cfg.kind as RegisteredRecordKind,
         writeSchema: cfg.failClosed ? coreExecutionSchema : looseObjectSchema,
-        readSchema: cfg.failClosed ? coreExecutionSchema : looseObjectSchema,
+        readSchema: cfg.kind === 'botDelivery'
+          ? botDeliveryReadSchema
+          : (cfg.failClosed ? coreExecutionSchema : looseObjectSchema),
         readFailurePolicy: cfg.failClosed ? 'fail-closed' : 'quarantine-and-warn',
         indexedPaths: cfg.indexes,
       }))

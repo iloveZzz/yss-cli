@@ -87,7 +87,9 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
         const idOk = typeof data.id === 'string' && data.id.length > 0
         const statusOk = kind === 'activeProcessLease'
           ? (typeof data.pid === 'number' || typeof data.kind === 'string')
-          : (typeof data.status === 'string' && data.status.length > 0)
+          : kind === 'botDelivery'
+            ? ((typeof data.status === 'string' && data.status.length > 0) || Array.isArray(data.revisions))
+            : (typeof data.status === 'string' && data.status.length > 0)
         if (!idOk || !statusOk) {
           throw new WorkbenchError('RECOVERY_REQUIRED', `核心台账 ${kind}/${row.id} 缺少必需字段，禁止静默跳过。`, 409)
         }
