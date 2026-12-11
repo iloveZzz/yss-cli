@@ -181,6 +181,7 @@ export function sanitizePolicyArgsForTrace(
 export function formatBrowserPersistenceInfo(
   mode: GuiBrowserProfileMode,
   profileName?: string,
+  opts: { isEmbedded?: boolean } = {},
 ): {
   persistenceMode: 'persistent_isolated' | 'ephemeral_isolated' | 'attached_chrome'
   persistenceLabel: string
@@ -195,10 +196,24 @@ export function formatBrowserPersistenceInfo(
   }
   if (mode === 'isolated_named') {
     const labelName = profileName?.trim() || 'default'
+    if (opts.isEmbedded) {
+      return {
+        persistenceMode: 'persistent_isolated',
+        modeLabel: `内置浏览器 · 持久化档案（${labelName}）`,
+        persistenceLabel: `内置浏览器 · 持久化档案（${labelName}）· 登录后跨轮与重启保留，轮末页面保活`,
+      }
+    }
     return {
       persistenceMode: 'persistent_isolated',
       modeLabel: `隔离持久化档案（${labelName}）`,
       persistenceLabel: `隔离持久化档案（${labelName}）· 登录后跨轮保留`,
+    }
+  }
+  if (opts.isEmbedded) {
+    return {
+      persistenceMode: 'ephemeral_isolated',
+      modeLabel: '内置浏览器 · 无痕内存',
+      persistenceLabel: '内置浏览器 · 每次全新无痕（仅本轮有效，下轮隔离重置，轮末页面保活供复查）',
     }
   }
   return {
@@ -206,6 +221,30 @@ export function formatBrowserPersistenceInfo(
     modeLabel: '每次全新隔离',
     persistenceLabel: '每次全新隔离 · 仅本轮有效，轮末清除',
   }
+}
+
+export function canUseEmbeddedBrowserWithoutCuaDriver(
+  policy: EffectiveGuiControlPolicy,
+  embeddedBrowserAvailable: boolean,
+): boolean {
+  return (
+    embeddedBrowserAvailable &&
+    policy.level === 'G2' &&
+    policy.allowedNativeApps.length === 0 &&
+    (policy.browserProfileMode === 'isolated_named' || policy.browserProfileMode === 'isolated_new') &&
+    !policy.recordVideo
+  )
+}
+
+export function shouldRouteBrowserToEmbedded(
+  policy: EffectiveGuiControlPolicy,
+  embeddedBrowserAvailable: boolean,
+): boolean {
+  return (
+    embeddedBrowserAvailable &&
+    (policy.level === 'G2' || policy.level === 'G3') &&
+    (policy.browserProfileMode === 'isolated_named' || policy.browserProfileMode === 'isolated_new')
+  )
 }
 
 export function normalizeAssistantBrowserMode(
@@ -236,7 +275,8 @@ export function resolveConversationBrowserMode(
   | { ok: true; browserProfileMode: GuiBrowserProfileMode; browserProfileName?: string; allowAttachChrome: boolean }
   | { ok: false; code: 'GUI_BROWSER_MODE_NOT_ALLOWED'; message: string } {
   const allowAttachChrome = Boolean(assistant.allowAttachChrome) || assistant.browserProfileMode === 'attach_chrome'
-  const requested = conversation?.browserProfileMode ?? assistant.browserProfileMode ?? 'isolated_new'
+  // HR-D4: Unconfigured legacy assistants/sessions default to isolated_named (desktop & Web unified)
+  const requested = conversation?.browserProfileMode ?? assistant.browserProfileMode ?? 'isolated_named'
   if (opts.enforceCeiling !== false && requested === 'attach_chrome' && !allowAttachChrome) {
     return {
       ok: false,

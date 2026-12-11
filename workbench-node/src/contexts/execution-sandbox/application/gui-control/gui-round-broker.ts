@@ -49,6 +49,12 @@ import {
   realpathOrResolve,
   runUploadApprovalGate,
 } from './gui-broker-files.js'
+import {
+  handleEmbeddedBrowserPrepare,
+  handleEmbeddedBrowserTool,
+  runEmbeddedHumanHandoffGate,
+} from './gui-broker-embedded.js'
+import type { EmbeddedBrowserBridge } from '../../infrastructure/embedded-browser-bridge.js'
 import { runHumanBrowserHandoffGate } from './gui-broker-handoff.js'
 import {
   appendStepBudgetReminder,
@@ -70,6 +76,9 @@ export interface CreateGuiRoundBrokerInit {
   readonly dataDir: string
   readonly mediaStore: GuiMediaStore
   readonly client: CuaDriverClient
+  readonly embeddedBridge?: EmbeddedBrowserBridge
+  readonly useEmbeddedBrowser: boolean
+  readonly skipCuaDriver: boolean
   readonly params: GuiRoundBrokerParams
   readonly activeMode: GuiHostingMode
   readonly boundGeneration: number
@@ -91,6 +100,9 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
     dataDir,
     mediaStore,
     client,
+    embeddedBridge,
+    useEmbeddedBrowser,
+    skipCuaDriver,
     params,
     activeMode,
     boundGeneration,
@@ -112,7 +124,7 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
   const initialRecordingDir = join(roundDir, 'segments', 'seg-01')
   let videoInactiveReason: string | undefined
 
-  if (effectivePolicy.recordTrace) {
+  if (effectivePolicy.recordTrace && !skipCuaDriver) {
     mkdirSync(initialRecordingDir, { recursive: true, mode: 0o700 })
     const startRec = await client.callTool(
       activeMode,
@@ -176,8 +188,15 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
     ok: false,
     message: '尚未绑定受控浏览器窗口。',
   })
+  let pauseHandoffImpl: (
+    action?: 'pause' | 'cancel',
+  ) => Promise<{ ok: boolean; message: string; state: 'paused_immediately' | 'pause_pending_atomic_step' | 'resumed' }> = async () => ({
+    ok: false,
+    message: '当前轮次不支持主动暂停接管。',
+    state: 'paused_immediately',
+  })
 
-  const activeRecord: ActiveGuiRoundRecord = {
+  const activeRecord: ActiveGuiRoundRecord & { waitingApproval: boolean } = {
     jobId: params.jobId,
     conversationId: params.conversationId,
     conversationTitle: params.conversationTitle,
@@ -187,6 +206,7 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
     waitingApproval: false,
     startedAt: new Date().toISOString(),
     focusBrowser: () => focusBrowserImpl(),
+    requestUserPauseHandoff: action => pauseHandoffImpl(action),
     cleanup: opts => cleanupImpl(opts),
   }
 
@@ -194,6 +214,9 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
     dataDir,
     mediaStore,
     client,
+    embeddedBridge,
+    useEmbeddedBrowser,
+    skipCuaDriver,
     params,
     activeMode,
     boundGeneration,
@@ -236,55 +259,108 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
     if (!ctx.browserOpened) {
       return { ok: false, message: '当前轮次尚未打开受控浏览器窗口。' }
     }
+    if (ctx.useEmbeddedBrowser && ctx.embeddedBridge) {
+      const rpc = await ctx.embeddedBridge.callRpc('focus_tab', {
+        conversationId: params.conversationId ?? params.jobId,
+        tabId: ctx.activeBrowserTabId,
+      })
+      return { ok: rpc.ok, message: typeof rpc.result?.message === 'string' ? rpc.result.message : (rpc.error ?? '已聚焦内置浏览器。') }
+    }
     return await focusMacBrowserWindow({
       pid: ctx.activeBrowserPid,
       isChrome: ctx.attachedExistingChrome,
     })
   }
 
+  pauseHandoffImpl = async (action = 'pause') => {
+    if (!ctx.useEmbeddedBrowser || !ctx.embeddedBridge || !ctx.browserOpened) {
+      return { ok: false, message: '当前轮次未使用内置浏览器或尚未打开页面。', state: 'paused_immediately' }
+    }
+    if (action === 'cancel') {
+      if (ctx.activeRecord.waitingApproval) {
+        return { ok: false, message: '当前轮次已进入正式人工接管挂起，请点击「我已完成，继续执行」或「放弃接管」。', state: 'paused_immediately' }
+      }
+      ctx.userPauseRequested = false
+      await ctx.embeddedBridge.callRpc('set_control_state', {
+        conversationId: params.conversationId ?? params.jobId,
+        jobId: params.jobId,
+        tabId: ctx.activeBrowserTabId,
+        state: 'bot_driving',
+        actionSummary: '操作者已取消暂停，恢复执行',
+      })
+      return { ok: true, message: '已取消暂停并交回 Bot 控制权。', state: 'resumed' }
+    }
+    if (ctx.activeRecord.waitingApproval) {
+      return { ok: true, message: '当前轮次已处于人工接管挂起态，请直接操作内置浏览器后点击继续。', state: 'paused_immediately' }
+    }
+    ctx.userPauseRequested = true
+    if (ctx.inFlightEmbeddedTool) {
+      return { ok: true, message: '已收到暂停请求，当前原子动作落定后将立即切入人工接管态。', state: 'pause_pending_atomic_step' }
+    }
+    await ctx.embeddedBridge.callRpc('set_control_state', {
+      conversationId: params.conversationId ?? params.jobId,
+      jobId: params.jobId,
+      tabId: ctx.activeBrowserTabId,
+      state: 'human_handoff',
+      handoffReason: '操作者已主动暂停并接管内置浏览器（思考间隙闸门已就位）。',
+      triggerSource: 'user_pause',
+    })
+    return { ok: true, message: '已立即解锁内置浏览器供你接管；后续模型动作将被安全拦截等待你确认继续。', state: 'paused_immediately' }
+  }
+
   const releaseBrowserAndLeases = async (cleanupOpts?: { crashed?: boolean }) => {
+    const closedPreviewOrigin = ctx.ephemeralPreview?.origin
     if (ctx.ephemeralPreview) {
       await ctx.ephemeralPreview.close().catch(() => undefined)
       ctx.ephemeralPreview = undefined
     }
 
-    // Stop recording ONLY if active recording belongs to THIS round's output directory (FR-01.3 / AC-11)
-    await finalizeRecordingArtifacts(ctx, cleanupOpts)
+    if (!skipCuaDriver) {
+      await finalizeRecordingArtifacts(ctx, cleanupOpts)
+    }
 
     if (ctx.browserOpened) {
-      const wasAttachedChrome = ctx.attachedExistingChrome
-      const isolatedNamedPid =
-        !wasAttachedChrome &&
-        ctx.effectivePolicy.browserProfileMode === 'isolated_named' &&
-        typeof ctx.activeBrowserPid === 'number' &&
-        ctx.activeBrowserPid > 1
-          ? ctx.activeBrowserPid
-          : undefined
-      ctx.browserOpened = false
-      ctx.attachedExistingChrome = false
-      // Safe detach-only contract (FR-05.2 / B-01): NEVER close or terminate user's personal Google Chrome!
-      if (!wasAttachedChrome) {
-        // For driver-owned isolated_named Chromium, send graceful SIGTERM before end_session so Chrome flushes
-        // SQLite Cookies and LevelDB localStorage cleanly to its persistent profile directory (instead of SIGKILL data loss).
-        if (isolatedNamedPid !== undefined) {
-          try {
-            process.kill(isolatedNamedPid, 'SIGTERM')
-            const deadline = Date.now() + 1800
-            while (Date.now() < deadline) {
-              await new Promise(resolveWait => setTimeout(resolveWait, 100))
-              try {
-                process.kill(isolatedNamedPid, 0)
-              } catch {
-                break
-              }
-            }
-          } catch {
-            // Process already exited or unavailable; proceed to end_session
-          }
-        }
-        await client
-          .callTool(activeMode, 'end_session', { session: sessionTag }, { timeoutMs: 5000 })
+      if (ctx.useEmbeddedBrowser) {
+        ctx.browserOpened = false
+        await ctx.embeddedBridge
+          ?.callRpc('release_round', {
+            conversationId: params.conversationId ?? params.jobId,
+            jobId: params.jobId,
+            closedPreviewOrigin,
+          })
           .catch(() => undefined)
+      } else {
+        const wasAttachedChrome = ctx.attachedExistingChrome
+        const isolatedNamedPid =
+          !wasAttachedChrome &&
+          ctx.effectivePolicy.browserProfileMode === 'isolated_named' &&
+          typeof ctx.activeBrowserPid === 'number' &&
+          ctx.activeBrowserPid > 1
+            ? ctx.activeBrowserPid
+            : undefined
+        ctx.browserOpened = false
+        ctx.attachedExistingChrome = false
+        if (!wasAttachedChrome) {
+          if (isolatedNamedPid !== undefined) {
+            try {
+              process.kill(isolatedNamedPid, 'SIGTERM')
+              const deadline = Date.now() + 1800
+              while (Date.now() < deadline) {
+                await new Promise(resolveWait => setTimeout(resolveWait, 100))
+                try {
+                  process.kill(isolatedNamedPid, 0)
+                } catch {
+                  break
+                }
+              }
+            } catch {
+              // ignore
+            }
+          }
+          await client
+            .callTool(activeMode, 'end_session', { session: sessionTag }, { timeoutMs: 5000 })
+            .catch(() => undefined)
+        }
       }
     }
 
@@ -292,19 +368,30 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
   }
   ctx.releaseBrowserAndLeases = () => releaseBrowserAndLeases()
 
-  // 5-minute idle TTL keepalive timer (FR-07.1): ping every 90s via real `get_session` (valid additionalProperties:false schema)
-  const keepaliveTimer = setInterval(() => {
-    if (ctx.revoked) return
-    void client
-      .callTool(activeMode, 'get_session', { session: sessionTag }, { expectedGeneration: boundGeneration, timeoutMs: 5000 })
-      .then(res => {
-        if (res.errorCode === 'SESSION_EXPIRED' || res.errorCode === 'DAEMON_GENERATION_MISMATCH') {
-          ctx.sessionExpired = true
-        }
+  const unsubEmbeddedDisconnect = useEmbeddedBrowser && embeddedBridge
+    ? embeddedBridge.onDisconnected((reason) => {
+        if (ctx.revoked) return
+        ctx.revoked = true
+        leases.deleteActiveRound(params.jobId)
+        params.onFatalHostDisconnect?.(reason)
+        void releaseBrowserAndLeases({ crashed: true })
       })
-      .catch(() => undefined)
-  }, 90_000)
-  keepaliveTimer.unref?.()
+    : null
+
+  const keepaliveTimer = !skipCuaDriver
+    ? setInterval(() => {
+        if (ctx.revoked) return
+        void client
+          .callTool(activeMode, 'get_session', { session: sessionTag }, { expectedGeneration: boundGeneration, timeoutMs: 5000 })
+          .then(res => {
+            if (res.errorCode === 'SESSION_EXPIRED' || res.errorCode === 'DAEMON_GENERATION_MISMATCH') {
+              ctx.sessionExpired = true
+            }
+          })
+          .catch(() => undefined)
+      }, 90_000)
+    : null
+  keepaliveTimer?.unref?.()
 
   const cleanupStagingDir = () => {
     try {
@@ -318,7 +405,8 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
 
   const cleanup = async (cleanupOpts?: { crashed?: boolean }) => {
     ctx.revoked = true
-    clearInterval(keepaliveTimer)
+    unsubEmbeddedDisconnect?.()
+    if (keepaliveTimer) clearInterval(keepaliveTimer)
     leases.deleteActiveRound(params.jobId)
     await releaseBrowserAndLeases(cleanupOpts)
     cleanupStagingDir()
@@ -329,6 +417,7 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
 
   const toolDefinitions = buildGuiToolDefinitions(effectivePolicy, {
     driverKernelEnforcesManifest: getDriverKernelEnforcesManifest(),
+    omitNativeDiscoveryTools: skipCuaDriver,
   })
 
   const invokeTool = async (
@@ -371,11 +460,17 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
 
     // Browser prepare helper
     if (toolName === 'cua_browser_prepare') {
-      return await handleBrowserPrepare(ctx, toolName, args)
+      if (ctx.useEmbeddedBrowser) {
+        return await handleEmbeddedBrowserPrepare(ctx, toolName, args, toolCallId)
+      }
+      return await handleBrowserPrepare(ctx, toolName, args, toolCallId)
     }
 
     // Governed human browser handoff gate (FR-02)
     if (toolName === 'cua_request_human_handoff') {
+      if (ctx.useEmbeddedBrowser) {
+        return await runEmbeddedHumanHandoffGate(ctx, args)
+      }
       return await runHumanBrowserHandoffGate(ctx, args)
     }
 
@@ -403,6 +498,7 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
       targetIsIsolatedBrowser: knownWin?.isIsolatedBrowser,
       driverKernelEnforcesManifest: getDriverKernelEnforcesManifest(),
       priorBackgroundUnavailable: Boolean(windowId && ctx.backgroundUnavailableWindows.has(windowId)),
+      isEmbeddedBrowser: ctx.useEmbeddedBrowser,
     })
 
     if (decision.decision === 'hard_deny') {
@@ -450,6 +546,26 @@ export async function createGuiRoundBroker(init: CreateGuiRoundBrokerInit): Prom
       (driverToolName === 'browser_navigate' ||
         driverToolName === 'browser_click' ||
         driverToolName === 'browser_select')
+
+    if (
+      ctx.useEmbeddedBrowser &&
+      (driverToolName.startsWith('browser_') ||
+        driverToolName === 'get_browser_state' ||
+        (isLightweightCapture && captureTarget === 'browser'))
+    ) {
+      return await handleEmbeddedBrowserTool(ctx, toolName, driverToolName, args, observeAfterRequested, toolCallId)
+    }
+    if (ctx.skipCuaDriver) {
+      const reason = `当前轮次为纯 G2 桌面内置浏览器直通模式（未启动 cua-driver），不允许调用非内置浏览器工具 ${toolName}。`
+      ctx.emitPolicyDenied(toolName, 'LEVEL_INSUFFICIENT', reason, args)
+      return {
+        ok: false,
+        isError: true,
+        content: [{ type: 'text', text: `策略拒访 [LEVEL_INSUFFICIENT]：${reason}` }],
+        rawText: reason,
+        errorCode: 'LEVEL_INSUFFICIENT',
+      }
+    }
     const driverArgs: Record<string, unknown> = {
       ...args,
       session: sessionTag,

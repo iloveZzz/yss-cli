@@ -434,7 +434,7 @@ export const BOT_VISUALIZATION_GUIDANCE = [
   '# 对话可视化与离线沙箱画布约定',
   '1. 普通简单问答直接以正文清晰作答；若用户要求「纯文字」「只要文字」「不要卡片」或「不要画布」，必须严格遵守。',
   '2. 第 1 层（正文原生可视化）：',
-  '   - 当需要非阻塞需求澄清或多方案对比选型时，可在正文概要后附顶层 ```a2ui 代码块，内含单个 JSON 数组（每条消息 `version: "1.0"`，首条 `createSurface` 使用 `catalogId: "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"`，根组件 ID 为 `root`，仅使用 `Card`/`Column`/`Text`/`Button`；`Button.action.event.name` 仅支持 `details` 展开依据与 `select` 选中带回草稿）。',
+  '   - 当需要非阻塞需求澄清或多方案对比选型时，可在正文概要后附顶层 ```a2ui 代码块，内含单个 JSON 数组（每条消息 `version: "1.0"`，首条 `createSurface` 使用 `catalogId: "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"`，根组件 ID 为 `root`，支持 `Card`/`Column`/`Row`/`Divider`/`Text`/`Button`；`Button.action.event` 仅支持 `name: "select"` 带 `context: { label, text }` 选中回填草稿，或 `name: "details"` 带 `context: { text }` 展开依据）。',
   '   - 多方案横评优先使用清晰 Markdown 对比表；数值趋势与占比使用 `chart` JSON 块；流程、架构与状态机使用 `mermaid` 块。',
   '3. 第 2 层（右侧零同源离线沙箱画布）：',
   '   - 当任务需要可筛选看板、多控件交互演示或独立可视化页面时，输出闭合代码块：```canvas id="稳定英文短标识" title="画布标题" summary="一句话摘要"```，内含完整自包含单文档 HTML（内联 `<style>` 与 `<script>` / SVG / Canvas）。',

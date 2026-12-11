@@ -20,6 +20,11 @@ import {
   startupReconcileRounds,
 } from './round-job-coordinator.js'
 import { allowBlockedOriginAndRetryRound, type AllowBlockedOriginResult } from './round-gui-origin-allow.js'
+import {
+  allowIdleEmbeddedOrigin,
+  getEmbeddedBrowserProjection,
+  type EmbeddedBrowserProjectionWithPartition,
+} from './round-embedded-browser.js'
 import { runReadOnlyHeartbeat } from './round-runner.js'
 import { startRound } from './round-start-dispatcher.js'
 import type {
@@ -198,5 +203,18 @@ export class BotRoundsService {
   /** FR-03.2: Post-round explicit Origin whitelist addition & new-round retry (`POST /api/bots/:id/rounds/:job/gui-origin-allow`). */
   async allowBlockedOrigin(conversationId: string, jobId: string, body: unknown): Promise<AllowBlockedOriginResult> {
     return await allowBlockedOriginAndRetryRound(this.ctx, conversationId, jobId, body)
+  }
+
+  /** FR-03.3: Idle embedded browser toolbar Origin whitelist addition (config-only, no new round). */
+  allowIdleEmbeddedOrigin(conversationId: string, body: unknown) {
+    return allowIdleEmbeddedOrigin(this.ctx, conversationId, body)
+  }
+
+  /** FR-01.3 / 2.2: Read-only degraded checkpoint projection + desktop owner partition binding. */
+  embeddedBrowserProjection(
+    conversationId: string,
+    viewKind: 'owner' | 'local' | 'dsh_writable' | 'dsh_readonly',
+  ): EmbeddedBrowserProjectionWithPartition {
+    return getEmbeddedBrowserProjection(this.ctx, conversationId, viewKind)
   }
 }

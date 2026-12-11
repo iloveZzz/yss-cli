@@ -37,6 +37,7 @@ import {
   withoutCanvasBlocks,
 } from '../model/assistant-ui-markdown'
 import { assistantCitations } from '../model/conversation'
+import { usePacedText } from '../model/usePacedText'
 
 const props = defineProps<{
   text?: string
@@ -78,6 +79,21 @@ const currentEvidence = shallowRef<CitationCurrentVersion | { status: 'loading' 
 const scroller = useOptionalMessageScrollerContext()
 let citationTrigger: HTMLButtonElement | null = null
 
+const paced = usePacedText(
+  text,
+  () => !user.value && props.streaming === true,
+  {
+    container: assistantContent,
+    enabled: () => !user.value,
+  },
+)
+const effectiveText = computed(() => (user.value ? text.value : paced.text.value))
+const effectiveStreaming = computed(() => !user.value && (props.streaming === true || paced.revealing.value))
+const fadeTailLength = computed(() => {
+  if (!effectiveStreaming.value || paced.selectionHeld.value) return 0
+  return Math.max(0, effectiveText.value.length - paced.fadeFrom.value)
+})
+
 const markdownId = `pi-message-${useId()}`
 const markdown = shallowRef(loadedMarkdown)
 const pendingMarkdown = shallowRef<MarkdownModule>()
@@ -113,13 +129,13 @@ watch(() => !user.value && !!text.value, (enabled, _, onCleanup) => {
 }, { immediate: true })
 
 const formatted = computed<AssistantMarkdownResult>(() => {
-  if (user.value || !text.value) return { nodes: [], sources: [] }
-  const pending = props.citationStreaming ?? props.streaming ?? false
+  if (user.value || !effectiveText.value) return { nodes: [], sources: [] }
+  const streaming = effectiveStreaming.value
+  const pending = (props.citationStreaming ?? props.streaming ?? false) || paced.revealing.value
   const candidates = pending ? [] : assistantCitations(props.row?.citations)
-  const streaming = props.streaming ?? false
   const stripA2ui = props.assistantUi && (!allowAssistantUi.value || !markdown.value)
   const stripCanvas = props.allowCanvas && (!allowCanvas.value || !markdown.value)
-  let source = text.value
+  let source = effectiveText.value
   if (stripA2ui) source = withoutAssistantUi(source, streaming)
   if (stripCanvas) source = withoutCanvasBlocks(source, streaming)
   if (!markdown.value) return renderAssistantMarkdownFallback(markdownId, source, pending, candidates)
@@ -228,7 +244,7 @@ function onSourceEscape(event: KeyboardEvent) {
 </script>
 
 <template>
-  <Message as="article" :align="user ? 'end' : 'start'" :aria-busy="streaming || undefined">
+  <Message as="article" :align="user ? 'end' : 'start'" :aria-busy="effectiveStreaming || undefined">
     <div class="conversation-message" :class="{ 'conversation-user': user }">
       <MessageHeader class="conversation-message-label">
         <strong>{{ user ? '你' : assistantLabel ?? 'Pi' }}</strong>
@@ -242,7 +258,8 @@ function onSourceEscape(event: KeyboardEvent) {
           <div class="source-markdown typeset" :class="{ 'assistant-markdown-fallback': formatted.html !== undefined }">
             <AssistantA2uiText v-if="plainCard !== undefined" :content="plainCard" text-only />
             <div v-else-if="formatted.html !== undefined" ref="fallbackContent" v-html="formatted.html" />
-            <component v-else-if="markdown" :is="markdown.default" :nodes="formatted.nodes" :streaming="streaming"
+            <component v-else-if="markdown" :is="markdown.default" :nodes="formatted.nodes" :streaming="effectiveStreaming"
+              :fade-tail-length="fadeTailLength"
               :assistant-ui="allowAssistantUi" :append-assistant-ui="appendAssistantUi"
               :assistant-ui-owner="jobId && rowId !== undefined ? jobId + ':' + rowId : undefined"
               :allow-canvas="allowCanvas"
@@ -298,8 +315,8 @@ function onSourceEscape(event: KeyboardEvent) {
             </li>
           </ol>
         </details>
-        <span v-if="streaming" class="muted conversation-streaming">
-          <LoadingIndicator :active="streaming" />
+        <span v-if="effectiveStreaming && !effectiveText.trim()" class="muted conversation-streaming">
+          <LoadingIndicator :active="effectiveStreaming" />
           正在生成…
         </span>
       </MessageContent>
@@ -326,12 +343,12 @@ function onSourceEscape(event: KeyboardEvent) {
   justify-content: flex-end;
 }
 .conversation-message-body {
-  padding: 10px 14px;
+  padding: 12px 16px;
   border-radius: 12px;
   border: 1px solid var(--yss-colors-border);
   background: var(--brand-color-bg-container);
-  font-size: 13px;
-  line-height: 1.7;
+  font-size: 13.75px;
+  line-height: 1.74;
   overflow-wrap: anywhere;
 }
 .conversation-user .conversation-message-body {

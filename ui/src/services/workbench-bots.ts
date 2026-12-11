@@ -290,6 +290,8 @@ export interface BotGuiApproval {
   recheckNotice?: string
   recheckNoticeRedacted?: string
   recordingSealedNote?: string
+  executionCarrier?: 'embedded_persistent' | 'embedded_ephemeral' | 'external_isolated' | 'attached_chrome'
+  triggerSource?: 'model_request' | 'user_pause'
   status: 'pending' | 'checking' | 'approved' | 'denied' | 'invalidated' | 'timed_out'
   message?: string
 }

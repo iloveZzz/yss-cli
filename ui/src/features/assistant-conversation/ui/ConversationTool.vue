@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
+import { ChevronDown, ChevronRight } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import AuthenticatedMediaImage from '@/components/AuthenticatedMediaImage.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
@@ -37,7 +38,10 @@ const props = defineProps<{
   screenshotsCollapsedByDefault?: boolean
   screenshotsHiddenForReadonly?: boolean
 }>()
+const emit = defineEmits<{ manualToggle: [open: boolean] }>()
+
 const expanded = shallowRef(false)
+const diagnosticExpanded = shallowRef(false)
 const stripExpanded = shallowRef(false)
 
 const visibleScreenshots = computed(() => {
@@ -94,13 +98,38 @@ const detail = computed(() => {
     ?? (props.row.text && props.row.text !== props.row.error ? props.row.text : '')
   return candidate === 'piTool' ? '' : candidate
 })
+const diagnosticSummary = computed(() => {
+  const primary = (props.row.error || props.row.hint || '').trim()
+  if (!primary) return ''
+  const firstLine = primary.split(/\r?\n/, 1)[0] ?? primary
+  return firstLine.trim()
+})
+const hasExpandableDiagnostic = computed(() => {
+  const err = (props.row.error || '').trim()
+  const hint = (props.row.hint || '').trim()
+  return err.length > 84 || err.includes('\n') || (Boolean(hint) && hint !== err)
+})
+
+function toggleCommand(next: boolean) {
+  expanded.value = next
+  emit('manualToggle', next)
+}
+
+function toggleDiagnostic() {
+  diagnosticExpanded.value = !diagnosticExpanded.value
+  emit('manualToggle', diagnosticExpanded.value)
+}
 </script>
 
 <template>
-  <Trace class="conversation-tool" :data-failed="state === '失败' || undefined">
-    <TraceCollapsible v-if="command" v-model:open="expanded">
+  <Trace
+    class="conversation-tool"
+    :data-failed="state === '失败' || undefined"
+    :data-running="(running && !terminal) || undefined"
+  >
+    <TraceCollapsible v-if="command" :open="expanded" @update:open="toggleCommand">
       <TraceCollapsibleTrigger class="conversation-tool-trigger">
-        <TraceLine class="tool-line">
+        <TraceLine :status="running && !terminal ? 'running' : undefined" class="tool-line">
           <TraceIcon><span class="tool-mark" aria-hidden="true" /></TraceIcon>
           <TraceTitle>{{ label }}</TraceTitle>
           <Badge variant="secondary" class="tool-state"><LoadingIndicator :active="running && !terminal" />{{ state }}</Badge>
@@ -116,7 +145,7 @@ const detail = computed(() => {
       </TraceCollapsibleContent>
     </TraceCollapsible>
     <div v-else class="tool-item">
-      <TraceLine class="tool-line">
+      <TraceLine :status="running && !terminal ? 'running' : undefined" class="tool-line">
         <TraceIcon><span class="tool-mark" aria-hidden="true" /></TraceIcon>
         <TraceTitle>{{ label }}</TraceTitle>
         <Badge v-if="sourceLabel" variant="outline" class="tool-source">{{ sourceLabel }}</Badge>
@@ -124,12 +153,27 @@ const detail = computed(() => {
           <LoadingIndicator :active="running && !terminal" />
           {{ state }}
         </Badge>
-        <span v-if="durationLabel" class="tool-duration">{{ durationLabel }}</span>
+        <span v-if="durationLabel" class="tool-duration tabular-nums">{{ durationLabel }}</span>
         <code v-if="detail" class="tool-detail">{{ detail }}</code>
       </TraceLine>
-      <div v-if="row.error || row.hint" class="tool-diagnostic" :data-error-code="row.errorCode">
-        <p v-if="row.error" class="tool-error">{{ row.error }}</p>
-        <p v-if="row.hint && row.hint !== row.error">{{ row.hint }}</p>
+      <div v-if="row.error || row.hint" class="tool-diagnostic-compact" :data-error-code="row.errorCode">
+        <button
+          v-if="hasExpandableDiagnostic"
+          type="button"
+          class="tool-diagnostic-toggle"
+          :aria-expanded="diagnosticExpanded"
+          @click="toggleDiagnostic"
+        >
+          <ChevronDown v-if="diagnosticExpanded" class="size-3 shrink-0" aria-hidden="true" />
+          <ChevronRight v-else class="size-3 shrink-0" aria-hidden="true" />
+          <span v-if="diagnosticExpanded" class="tool-diagnostic-label">收起错误详情</span>
+          <span v-else class="tool-error tool-error-clamped">{{ diagnosticSummary }}</span>
+        </button>
+        <p v-else class="tool-error tool-diagnostic-inline">{{ diagnosticSummary }}</p>
+        <div v-if="diagnosticExpanded && hasExpandableDiagnostic" class="tool-diagnostic-expanded">
+          <p v-if="row.error" class="tool-error">{{ row.error }}</p>
+          <p v-if="row.hint && row.hint !== row.error" class="tool-hint">{{ row.hint }}</p>
+        </div>
       </div>
       <div v-if="screenshotsHiddenForReadonly" class="tool-screenshots-readonly" role="note">
         只读模式已隐藏桌面与浏览器截图
@@ -192,6 +236,11 @@ const detail = computed(() => {
   margin-top: 2px;
   border-radius: 50%;
   background: currentColor;
+  transition: transform 180ms ease, background-color 180ms ease, opacity 180ms ease;
+}
+.conversation-tool[data-running="true"] .tool-mark {
+  background: var(--primary);
+  animation: tool-dot-pulse 1.2s ease-in-out infinite;
 }
 .tool-detail {
   white-space: pre-wrap;
@@ -204,6 +253,7 @@ const detail = computed(() => {
   padding-inline: 6px;
   border-radius: 5px;
   background: var(--brand-color-bg-layout);
+  transition: color 180ms ease, background-color 180ms ease;
 }
 .tool-source {
   font-size: 10px;
@@ -226,6 +276,64 @@ const detail = computed(() => {
 .tool-diagnostic {
   padding: 2px 0 2px 24px;
   overflow-wrap: anywhere;
+}
+.tool-diagnostic-compact {
+  margin-left: 14px;
+  margin-block: 1px 2px;
+  padding-left: 8px;
+  border-left: 2px solid color-mix(in srgb, var(--brand-color-error-active) 35%, transparent);
+  min-width: 0;
+}
+.tool-diagnostic-toggle {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 1px 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  cursor: pointer;
+  color: var(--brand-color-error-active);
+  font-size: 11.5px;
+  line-height: 1.45;
+  opacity: 0.9;
+  transition: opacity 160ms ease;
+}
+.tool-diagnostic-toggle:hover {
+  opacity: 1;
+}
+.tool-diagnostic-label {
+  font-weight: 500;
+}
+.tool-error-clamped {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-diagnostic-inline {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.tool-diagnostic-expanded {
+  margin-top: 3px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--brand-color-error-active) 5%, var(--brand-color-bg-layout));
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.tool-hint {
+  margin-top: 3px;
+  color: var(--muted-foreground);
 }
 .command-diagnostics {
   list-style-type: disc;
@@ -265,6 +373,24 @@ const detail = computed(() => {
   padding: 3px 0 3px 20px;
   font-size: 11px;
   color: var(--brand-color-text-tertiary);
+}
+@keyframes tool-dot-pulse {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.25);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tool-mark,
+  .tool-state,
+  .tool-diagnostic-toggle {
+    transition: none;
+    animation: none;
+  }
 }
 @media (pointer: coarse) {
   .conversation-tool-trigger {

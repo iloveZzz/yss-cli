@@ -213,22 +213,22 @@ const ActionSuggestionsView = defineComponent({
         h('ul', { class: 'space-y-1.5' }, props.items.slice(0, 2).map((text, idx) =>
           h('li', { key: idx, class: 'rounded border border-border/70 bg-muted/20 px-2 py-1.5 space-y-1.5' }, [
             h('p', { class: 'text-foreground leading-snug' }, text),
-            h('div', { class: 'flex flex-wrap items-center gap-1' }, [
+            h('div', { class: 'flex flex-wrap items-center gap-1.5' }, [
               ctx.canFillDraft.value
                 ? h(Button, {
-                    size: 'sm',
+                    size: 'xs',
                     variant: 'outline',
                     type: 'button',
-                    class: 'h-6 px-2 text-[11px]',
+                    class: 'font-normal',
                     onClick: () => dispatch({ kind: 'fill_draft', text }),
                   }, () => '填入草稿')
                 : null,
               ctx.canSendFixTurn.value
                 ? h(Button, {
-                    size: 'sm',
-                    variant: confirmingIndex.value === idx ? 'destructive' : 'ghost',
+                    size: 'xs',
+                    variant: confirmingIndex.value === idx ? 'destructive' : 'secondary',
                     type: 'button',
-                    class: 'h-6 px-2 text-[11px]',
+                    class: 'font-normal',
                     disabled: ctx.sendingFix.value,
                     onClick: () => {
                       if (confirmingIndex.value !== idx) {
@@ -238,22 +238,21 @@ const ActionSuggestionsView = defineComponent({
                       confirmingIndex.value = null
                       dispatch({ kind: 'send_fix_turn', text })
                     },
-                  }, () => confirmingIndex.value === idx ? '确认立即发送' : '发起修复')
+                  }, () => confirmingIndex.value === idx ? '确认发送' : '发起修复')
                 : null,
               confirmingIndex.value === idx
                 ? h(Button, {
-                    size: 'sm',
+                    size: 'xs',
                     variant: 'ghost',
                     type: 'button',
-                    class: 'h-6 px-1.5 text-[11px]',
                     onClick: () => { confirmingIndex.value = null },
                   }, () => '取消')
                 : null,
               h(Button, {
-                size: 'icon-sm',
+                size: 'icon-xs',
                 variant: 'ghost',
                 type: 'button',
-                class: 'h-6 w-6 ml-auto',
+                class: 'ml-auto text-muted-foreground hover:text-foreground',
                 title: '复制建议',
                 'aria-label': '复制建议',
                 onClick: () => dispatch({ kind: 'copy_summary', text }),

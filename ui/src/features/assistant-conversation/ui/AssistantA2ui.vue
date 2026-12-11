@@ -140,7 +140,7 @@ async function appendSelection() {
           v-if="interactive"
           type="button"
           class="a2ui-continue"
-          size="sm"
+          size="xs"
           :disabled="!selection"
           :aria-disabled="appending || undefined"
           :aria-busy="appending || undefined"
@@ -212,11 +212,13 @@ async function appendSelection() {
 .a2ui-selection[data-feedback='failed'] { color: var(--destructive, var(--yss-colors-error-text)); }
 .a2ui-continue {
   flex: none;
-  min-height: 34px;
-  border-radius: var(--brand-border-radius);
+  height: 26px;
+  min-height: 26px;
+  padding-inline: 10px;
+  border-radius: 7px;
   background: var(--a2ui-focus);
   color: var(--primary-foreground, var(--yss-color-on-primary));
-  font-size: 13px;
+  font-size: 12px;
 }
 .a2ui-continue:hover:not(:disabled, [aria-disabled='true']) { background: #503a82; }
 .a2ui-continue[aria-busy='true'] { opacity: .78; cursor: progress; }

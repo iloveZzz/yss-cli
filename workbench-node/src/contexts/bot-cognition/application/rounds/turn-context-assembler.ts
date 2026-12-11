@@ -424,7 +424,11 @@ export async function resolveTurnContext(
     throw new WorkbenchError(resolvedGui.code, resolvedGui.message, 409)
   }
   const effectiveGuiPolicy = resolvedGui.policy
-  if (effectiveGuiPolicy.level !== 'G0' && ctx.guiControl) {
+  if (
+    effectiveGuiPolicy.level !== 'G0' &&
+    ctx.guiControl &&
+    !ctx.guiControl.canBypassCuaDriverForPolicy(effectiveGuiPolicy)
+  ) {
     const cuaStatus = await ctx.guiControl.getStatus({ refresh: true })
     if (!cuaStatus.ready) {
       const firstIssue = cuaStatus.issues.find(i => i.severity === 'error')?.message ?? 'cua-driver 尚未就绪'

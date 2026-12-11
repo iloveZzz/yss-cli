@@ -10,6 +10,7 @@ import { CuaEmbeddedHost, inspectMacDesktopSigning, readSavedCuaPreferredMode } 
 import { createCuaPermissionGuide, type GuideCuaStatusSnapshot, type GuidePermissionStep } from './entrypoints/desktop/cua-permission-guide.js'
 import { createMenuBarPanel, type MenuBarAction } from './entrypoints/desktop/menu-bar.js'
 import { detectInstalledProjectApps, openDirectoryInApp } from './entrypoints/desktop/project-open.js'
+import { createDesktopEmbeddedBrowserHost, parseSessionPort, registerEmbeddedBrowserWindowIpc } from './entrypoints/desktop/embedded-browser/desktop-ipc.js'
 import { missing, publishPrivateFile, readLocal } from './kernel/app-paths.js'
 import { type SessionInfo, WorkbenchError } from './protocol.js'
 import { menuBarOverviewResponse, type MenuBarScope } from './protocol/menu-bar.js'
@@ -51,6 +52,7 @@ function resources() {
 
 type Connection = { session: SessionInfo, child?: ChildProcess }
 let embeddedCuaHost: CuaEmbeddedHost | null = null
+const embeddedBrowserHost = createDesktopEmbeddedBrowserHost(() => window)
 
 function resolveBundledCuaBinary(): string | undefined {
   const binName = process.platform === 'win32' ? 'cua-driver.exe' : 'cua-driver'
@@ -425,6 +427,9 @@ async function showWindow(session: SessionInfo, route?: string) {
     await cuaGuide.open(step)
     return { ok: true }
   })
+  registerEmbeddedBrowserWindowIpc(created, embeddedBrowserHost.manager, isAuthorizedFrame)
+  embeddedBrowserHost.manager.attachHostWindow(created, parseSessionPort(session))
+  void embeddedBrowserHost.rpc.bindSession(session)
   created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   created.webContents.on('will-navigate', (event, target) => {
     if (new URL(target).origin !== ownOrigin()) event.preventDefault()
@@ -434,7 +439,11 @@ async function showWindow(session: SessionInfo, route?: string) {
   })
   created.webContents.session.setPermissionRequestHandler((_contents, _permission, respond) => respond(false))
   created.webContents.session.setPermissionCheckHandler(() => false)
-  created.on('close', () => {
+  created.on('close', (event) => {
+    if (!quitting && !embeddedBrowserHost.confirmCloseIfActive(created, current?.session)) {
+      event.preventDefault()
+      return
+    }
     try {
       const geometry = { ...created.getNormalBounds(), maximized: created.isMaximized() }
       publishPrivateFile(windowFile(), JSON.stringify(geometry))
@@ -442,7 +451,13 @@ async function showWindow(session: SessionInfo, route?: string) {
       // Window geometry is optional and must not prevent the window from closing.
     }
   })
-  created.on('closed', () => { if (window === created) window = undefined })
+  created.on('closed', () => {
+    if (window === created) {
+      window = undefined
+      embeddedBrowserHost.manager.attachHostWindow(null, parseSessionPort(current?.session))
+      void embeddedBrowserHost.rpc.unbindCurrentSession()
+    }
+  })
   await created.loadURL(link)
   if (pendingRelaunchRoute) {
     const targetRoute = pendingRelaunchRoute
@@ -465,7 +480,12 @@ async function switchDirectory(selection: Selection) {
       return
     }
     if (before?.session.instanceId === next.session.instanceId && before.child) next.child = before.child
+    if (before && before.session.instanceId !== next.session.instanceId) {
+      await embeddedBrowserHost.rpc.unbindCurrentSession()
+      embeddedBrowserHost.manager.resetForInstanceSwitch(parseSessionPort(next.session))
+    }
     current = next
+    void embeddedBrowserHost.rpc.bindSession(next.session)
     if (!hiddenAtLogin) {
       if (before?.session.instanceId === next.session.instanceId && window && !window.isDestroyed()) {
         window.show()
@@ -479,8 +499,10 @@ async function switchDirectory(selection: Selection) {
   } catch (error) {
     if (next?.session.instanceId !== before?.session.instanceId) next?.child?.stdin?.end()
     current = before
-    if (before && window && !window.isDestroyed()) {
-      await showWindow(before.session).catch(() => {})
+    if (before) {
+      embeddedBrowserHost.manager.attachHostWindow(window && !window.isDestroyed() ? window : null, parseSessionPort(before.session))
+      void embeddedBrowserHost.rpc.bindSession(before.session)
+      if (window && !window.isDestroyed()) await showWindow(before.session).catch(() => {})
     }
     dialog.showErrorBox('无法打开 YSS 工作台', error instanceof Error ? error.message : '请核对安装和数据目录。')
   } finally {
@@ -542,10 +564,13 @@ async function requestQuit() {
   quitPrompt = true
   const selected = current
   try {
+    const activeEmbedded = embeddedBrowserHost.manager.hasActiveControlledRounds()
+    const baseDetail = selected?.child ? '由桌面启动的本机服务也会停止。' : '其他入口启动的工作台服务继续运行。'
     const result = await dialog.showMessageBox({
-      type: 'question', title: '退出 YSS 工作台', message: '确认退出 YSS 工作台？',
-      detail: selected?.child ? '由桌面启动的本机服务也会停止。' : '其他入口启动的工作台服务继续运行。',
-      buttons: ['取消', '退出'], defaultId: 0, cancelId: 0,
+      type: activeEmbedded ? 'warning' : 'question', title: '退出 YSS 工作台',
+      message: activeEmbedded ? '当前仍有 Bot 正在操控内置浏览器或等待人工接管，确认退出？' : '确认退出 YSS 工作台？',
+      detail: activeEmbedded ? `退出将立即中止在途内置浏览器轮次并释放锁。${baseDetail}` : baseDetail,
+      buttons: ['取消', activeEmbedded ? '中止并退出' : '退出'], defaultId: 0, cancelId: 0,
     })
     if (result.response === 1) {
       if (current !== selected || connecting) {
@@ -736,11 +761,21 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', openCurrent)
   app.on('window-all-closed', () => {})
   app.on('activate', () => { if (current && !connecting && !quitPrompt && !menuBar?.isOpen()) openCurrent() })
-  app.on('before-quit', () => {
+  let cleanupDone = false
+  app.on('before-quit', (event) => {
     quitting = true
-    cuaGuide?.destroy()
-    current?.child?.stdin?.end()
-    embeddedCuaHost?.stop()
+    if (!cleanupDone) {
+      event.preventDefault()
+      cleanupDone = true
+      const finish = () => {
+        embeddedBrowserHost.manager.dispose()
+        cuaGuide?.destroy()
+        current?.child?.stdin?.end()
+        embeddedCuaHost?.stop()
+        app.exit(0)
+      }
+      void Promise.race([embeddedBrowserHost.rpc.stop().catch(() => undefined), wait(2000)]).finally(finish)
+    }
   })
   void app.whenReady().then(async () => {
     platformCheck()

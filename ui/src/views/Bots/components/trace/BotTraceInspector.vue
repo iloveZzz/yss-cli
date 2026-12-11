@@ -652,6 +652,9 @@ async function downloadGuiFile(fileName: string) {
                   <template v-if="ev.recordedPartial"> · 部分轨迹</template>
                 </span>
               </div>
+              <p v-if="ev.executionCarrierLabel" class="text-muted-foreground m-0">
+                执行载体：{{ ev.executionCarrierLabel }}
+              </p>
               <p v-if="ev.videoInactiveReason" class="text-muted-foreground m-0">视频录制未激活：{{ ev.videoInactiveReason }}</p>
               <div v-if="ev.downloads?.length" class="flex flex-wrap items-center gap-2 text-muted-foreground">
                 <span>隔离下载：</span>

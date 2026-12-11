@@ -22,6 +22,16 @@ export const guiBrowserProfileModeLabels: Record<GuiBrowserProfileMode, string> 
   attach_chrome: '附着本机运行中的 Chrome',
 }
 
+export const guiDesktopBrowserProfileModeLabels: Record<GuiBrowserProfileMode, string> = {
+  isolated_named: '内置浏览器 · 持久化档案（推荐）',
+  isolated_new: '内置浏览器 · 每次全新无痕',
+  attach_chrome: '附着本机运行中的 Chrome',
+}
+
+export function getGuiBrowserProfileModeLabels(isDesktopEmbedded: boolean): Record<GuiBrowserProfileMode, string> {
+  return isDesktopEmbedded ? guiDesktopBrowserProfileModeLabels : guiBrowserProfileModeLabels
+}
+
 export interface GuiNativeAppAllowEntry {
   appId: string
   label?: string
@@ -82,6 +92,7 @@ export interface GuiRuntimeStatus {
   platform: string
   isDesktopHost: boolean
   embeddedAvailable: boolean
+  embeddedBrowserAvailable?: boolean
   preferredMode: GuiHostingMode
   activeMode: GuiHostingMode | 'unavailable'
   installed: boolean
@@ -179,6 +190,8 @@ export interface GuiEvidenceItem {
   recordedPartial?: boolean
   videoInactiveReason?: string
   mediaHiddenForReadonly?: boolean
+  executionCarrier?: 'embedded_persistent' | 'embedded_ephemeral' | 'external_isolated' | 'attached_chrome'
+  executionCarrierLabel?: string
   createdAt?: string
 }
 

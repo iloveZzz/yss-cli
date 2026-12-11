@@ -13,19 +13,20 @@ const maxJsonDepth = 16
 const maxJsonEntries = 256
 const maxText = 4_000
 const maxLabel = 160
-const identifier = /^[_a-zA-Z][_a-zA-Z0-9]{0,63}$/
+const identifier = /^[_a-zA-Z0-9][-_a-zA-Z0-9.:]{0,63}$/
 const reservedKeys = new Set(['__proto__', 'prototype', 'constructor'])
 
 type RecordValue = Record<string, unknown>
 type DynamicText = string | string[]
-type TextVariant = 'body' | 'caption'
+type TextVariant = 'heading' | 'body' | 'caption'
 type ButtonVariant = 'default' | 'primary' | 'borderless'
 type Action =
-  | { kind: 'select'; label: DynamicText; text: DynamicText }
-  | { kind: 'details'; text: DynamicText }
+  | { kind: 'select'; label?: DynamicText; text?: DynamicText }
+  | { kind: 'details'; text?: DynamicText }
 
 type Definition =
-  | { kind: 'Card' | 'Column'; children: string[] }
+  | { kind: 'Card' | 'Column' | 'Row'; children: string[] }
+  | { kind: 'Divider' }
   | { kind: 'Text'; text: DynamicText; variant: TextVariant }
   | { kind: 'Button'; child: string; action: Action; variant: ButtonVariant }
 
@@ -39,8 +40,9 @@ export type AssistantA2uiSelection = {
 }
 
 export type AssistantA2uiNode =
-  | { id: string; kind: 'Card' | 'Column'; children: AssistantA2uiNode[] }
-  | { id: string; kind: 'Text'; text: string; caption: boolean }
+  | { id: string; kind: 'Card' | 'Column' | 'Row'; children: AssistantA2uiNode[] }
+  | { id: string; kind: 'Divider' }
+  | { id: string; kind: 'Text'; text: string; caption: boolean; heading?: boolean }
   | { id: string; kind: 'details'; buttonLabel: string; text: string }
   | AssistantA2uiSelection
 
@@ -90,7 +92,7 @@ function validateJson(value: unknown, depth = 0) {
 }
 
 function readId(value: unknown): string {
-  requireValid(typeof value === 'string' && identifier.test(value))
+  requireValid(typeof value === 'string' && identifier.test(value) && !reservedKeys.has(value))
   return value
 }
 
@@ -112,46 +114,112 @@ function readText(value: unknown): DynamicText {
     requireValid(value.length <= maxText)
     return value
   }
-  requireValid(isRecord(value) && hasOnlyKeys(value, ['@path']))
-  return readPointer(value['@path'])
+  if (isRecord(value)) {
+    if (hasOnlyKeys(value, ['@path'])) return readPointer(value['@path'])
+    if (hasOnlyKeys(value, ['path']) && typeof value.path === 'string') return readPointer(value.path)
+    if (hasOnlyKeys(value, ['literalString']) && typeof value.literalString === 'string') {
+      requireValid(value.literalString.length <= maxText)
+      return value.literalString
+    }
+  }
+  throw new Error('Invalid A2UI text value')
+}
+
+function tryReadOptionalText(record: RecordValue, keys: readonly string[]): DynamicText | undefined {
+  for (const key of keys) {
+    if (!Object.hasOwn(record, key)) continue
+    const raw = record[key]
+    if (raw === undefined || raw === null) continue
+    if (typeof raw === 'number' && Number.isFinite(raw)) return String(raw)
+    if (typeof raw === 'boolean') return String(raw)
+    return readText(raw)
+  }
+  return undefined
+}
+
+function normalizeTextVariant(node: RecordValue): TextVariant {
+  const raw = typeof node.variant === 'string'
+    ? node.variant
+    : typeof node.usageHint === 'string'
+      ? node.usageHint
+      : 'body'
+  const lower = raw.trim().toLowerCase()
+  if (lower === 'caption' || lower === 'subtitle' || lower === 'muted' || lower === 'helper') {
+    return 'caption'
+  }
+  if (/^h[1-6]$/.test(lower) || lower === 'title' || lower === 'heading') {
+    return 'heading'
+  }
+  return 'body'
+}
+
+function normalizeButtonVariant(node: RecordValue): ButtonVariant {
+  const raw = typeof node.variant === 'string' ? node.variant.trim().toLowerCase() : ''
+  if (raw === 'primary' || node.primary === true) return 'primary'
+  if (raw === 'borderless' || raw === 'ghost' || raw === 'link' || raw === 'text') return 'borderless'
+  return 'default'
 }
 
 function readAction(action: unknown): Action {
-  requireValid(isRecord(action) && hasOnlyKeys(action, ['event']))
-  const event = action.event
-  requireValid(isRecord(event) && hasOnlyKeys(event, ['name', 'context']) && isRecord(event.context))
-  const { name, context } = event
-  if (name === 'select') {
-    requireValid(hasOnlyKeys(context, ['label', 'text']))
-    return { kind: name, label: readText(context.label), text: readText(context.text) }
+  if (action === undefined || action === null) {
+    return { kind: 'select' }
   }
-  requireValid(name === 'details' && hasOnlyKeys(context, ['text']))
-  return { kind: name, text: readText(context.text) }
+  requireValid(isRecord(action))
+  const event = isRecord(action.event) ? action.event : action
+  requireValid(isRecord(event))
+  const nameRaw = typeof event.name === 'string' ? event.name.trim().toLowerCase() : 'select'
+  const context: RecordValue = isRecord(event.context) ? event.context : {}
+
+  if (nameRaw === 'details' || nameRaw === 'detail' || nameRaw === 'expand' || nameRaw === 'info') {
+    const text = tryReadOptionalText(context, ['text', 'detail', 'details', 'content', 'message', 'description', 'body'])
+    return { kind: 'details', text }
+  }
+
+  // Only allow safe local draft selection or detail disclosure; reject unknown external/network action intents.
+  requireValid(nameRaw === 'select' || nameRaw === 'choose' || nameRaw === 'pick' || nameRaw === 'option' || nameRaw === 'submit')
+  const label = tryReadOptionalText(context, ['label', 'title', 'option', 'optionLabel', 'name'])
+  const text = tryReadOptionalText(context, ['text', 'value', 'prompt', 'message', 'draft', 'content'])
+  return { kind: 'select', label, text }
+}
+
+function readChildrenList(node: RecordValue): string[] {
+  if (Array.isArray(node.children)) {
+    requireValid(node.children.length > 0 && node.children.length <= maxComponents)
+    return node.children.map(readId)
+  }
+  if (isRecord(node.children) && Array.isArray(node.children.explicitList)) {
+    const list = node.children.explicitList
+    requireValid(list.length > 0 && list.length <= maxComponents)
+    return list.map(readId)
+  }
+  if (typeof node.child === 'string') {
+    return [readId(node.child)]
+  }
+  throw new Error('Invalid A2UI container children')
 }
 
 function readDefinition(node: RecordValue): Definition {
-  const fields = ['id', 'component']
+  requireValid(typeof node.component === 'string')
   switch (node.component) {
     case 'Card':
-      requireValid(hasOnlyKeys(node, [...fields, 'child']))
-      return { kind: node.component, children: [readId(node.child)] }
+      return { kind: 'Card', children: readChildrenList(node) }
     case 'Column':
-      requireValid(hasOnlyKeys(node, [...fields, 'children']) && Array.isArray(node.children) &&
-        node.children.length > 0 && node.children.length <= maxComponents)
-      return { kind: node.component, children: node.children.map(readId) }
-    case 'Text': {
-      const variant = node.variant === undefined ? 'body' : node.variant
-      requireValid(hasOnlyKeys(node, [...fields, 'text', 'variant']) &&
-        (variant === 'body' || variant === 'caption'))
-      return { kind: node.component, text: readText(node.text), variant }
-    }
-    case 'Button': {
-      const variant = node.variant === undefined ? 'default' : node.variant
-      requireValid(hasOnlyKeys(node, [...fields, 'child', 'action', 'variant']) &&
-        (variant === 'default' || variant === 'primary' || variant === 'borderless'))
-      return { kind: node.component, child: readId(node.child), action: readAction(node.action), variant }
-    }
-    default: throw new Error('Unsupported A2UI component')
+      return { kind: 'Column', children: readChildrenList(node) }
+    case 'Row':
+      return { kind: 'Row', children: readChildrenList(node) }
+    case 'Divider':
+      return { kind: 'Divider' }
+    case 'Text':
+      return { kind: 'Text', text: readText(node.text), variant: normalizeTextVariant(node) }
+    case 'Button':
+      return {
+        kind: 'Button',
+        child: readId(node.child),
+        action: readAction(node.action),
+        variant: normalizeButtonVariant(node),
+      }
+    default:
+      throw new Error('Unsupported A2UI component')
   }
 }
 
@@ -202,10 +270,23 @@ function updateValue(old: unknown, tokens: string[], value: unknown): unknown {
 function applyMessage(previous: SurfaceData | null, message: unknown): SurfaceData {
   validateJson(message)
   requireValid(isRecord(message))
-  if (Object.hasOwn(message, 'createSurface')) {
+  const normalizedMessage: RecordValue = Object.hasOwn(message, 'version')
+    ? message
+    : { version: '1.0', ...message }
+
+  if (Object.hasOwn(normalizedMessage, 'createSurface')) {
     requireValid(!previous)
-    const { createSurface: packet } = CreateSurfaceMessageSchema.parse(message)
-    requireValid(packet.catalogId === catalogId && packet.sendDataModel !== true && packet.metadata === undefined)
+    const rawCreate = normalizedMessage.createSurface
+    requireValid(isRecord(rawCreate))
+    const createPacket: RecordValue = {
+      ...rawCreate,
+      catalogId: typeof rawCreate.catalogId === 'string' ? rawCreate.catalogId : catalogId,
+    }
+    const { createSurface: packet } = CreateSurfaceMessageSchema.parse({
+      ...normalizedMessage,
+      createSurface: createPacket,
+    })
+    requireValid(packet.catalogId === catalogId && packet.sendDataModel !== true)
     return {
       id: readId(packet.surfaceId),
       model: packet.dataModel ?? {},
@@ -213,12 +294,12 @@ function applyMessage(previous: SurfaceData | null, message: unknown): SurfaceDa
     }
   }
   requireValid(previous)
-  if (Object.hasOwn(message, 'updateComponents')) {
-    const { updateComponents: packet } = UpdateComponentsMessageSchema.parse(message)
+  if (Object.hasOwn(normalizedMessage, 'updateComponents')) {
+    const { updateComponents: packet } = UpdateComponentsMessageSchema.parse(normalizedMessage)
     requireValid(packet.surfaceId === previous.id)
     return { ...previous, components: updateComponents(previous.components, packet.components) }
   }
-  const { updateDataModel: packet } = UpdateDataModelMessageSchema.parse(message)
+  const { updateDataModel: packet } = UpdateDataModelMessageSchema.parse(normalizedMessage)
   requireValid(packet.surfaceId === previous.id && Object.hasOwn(packet, 'value'))
   const tokens = readPointer(packet.path ?? '/')
   const model = updateValue(previous.model, tokens, packet.value)
@@ -238,7 +319,7 @@ function validateComponentGraph(components: Map<string, Definition>) {
     requireValid(!visiting.has(id) && visiting.size < maxComponentDepth)
     visiting.add(id)
     let result = 1
-    if (definition.kind === 'Card' || definition.kind === 'Column') {
+    if (definition.kind === 'Card' || definition.kind === 'Column' || definition.kind === 'Row') {
       for (const child of definition.children) result = Math.max(result, height(child) + 1)
     } else if (definition.kind === 'Button') {
       const child = components.get(definition.child)
@@ -251,6 +332,24 @@ function validateComponentGraph(components: Map<string, Definition>) {
     return result
   }
   for (const id of components.keys()) height(id)
+}
+
+function findRootComponentId(components: Map<string, Definition>): string {
+  if (components.has('root')) return 'root'
+  const referenced = new Set<string>()
+  for (const def of components.values()) {
+    if (def.kind === 'Card' || def.kind === 'Column' || def.kind === 'Row') {
+      for (const child of def.children) referenced.add(child)
+    } else if (def.kind === 'Button') {
+      referenced.add(def.child)
+    }
+  }
+  for (const [id, def] of components.entries()) {
+    if (!referenced.has(id) && (def.kind === 'Card' || def.kind === 'Column' || def.kind === 'Row')) {
+      return id
+    }
+  }
+  return 'root'
 }
 
 function projectSurface(data: SurfaceData): AssistantA2uiSurface {
@@ -281,20 +380,35 @@ function projectSurface(data: SurfaceData): AssistantA2uiSurface {
     switch (definition.kind) {
       case 'Card':
       case 'Column':
+      case 'Row':
         return { id, kind: definition.kind, children: definition.children.map(child => project(child)) }
+      case 'Divider':
+        return { id, kind: 'Divider' }
       case 'Text':
         return {
-          id, kind: definition.kind, text: resolve(definition.text, textLimit, textLimit === maxText),
+          id,
+          kind: definition.kind,
+          text: resolve(definition.text, textLimit, textLimit === maxText),
           caption: definition.variant === 'caption',
+          heading: definition.variant === 'heading' || undefined,
         }
       case 'Button': {
         const child = project(definition.child, maxLabel)
         requireValid(child.kind === 'Text')
         const { action, variant } = definition
-        const text = resolve(action.text, maxText)
-        if (action.kind === 'details') return { id, kind: action.kind, buttonLabel: child.text, text }
-        const selection = {
-          id, kind: action.kind, buttonLabel: child.text, optionLabel: resolve(action.label, maxLabel), text, variant,
+        if (action.kind === 'details') {
+          const detailText = action.text !== undefined ? resolve(action.text, maxText) : child.text
+          return { id, kind: action.kind, buttonLabel: child.text, text: detailText }
+        }
+        const optionLabel = action.label !== undefined ? resolve(action.label, maxLabel) : child.text
+        const selectionText = action.text !== undefined ? resolve(action.text, maxText) : optionLabel
+        const selection: AssistantA2uiSelection = {
+          id,
+          kind: action.kind,
+          buttonLabel: child.text,
+          optionLabel,
+          text: selectionText,
+          variant,
         }
         options.set(id, selection)
         return selection
@@ -302,23 +416,49 @@ function projectSurface(data: SurfaceData): AssistantA2uiSurface {
     }
   }
 
-  const root = project('root')
-  requireValid(root.kind === 'Card' || root.kind === 'Column')
+  const rootId = findRootComponentId(data.components)
+  const root = project(rootId)
+  requireValid(root.kind === 'Card' || root.kind === 'Column' || root.kind === 'Row')
   if (!readable) throw new IncompleteSurface()
   return { id: data.id, root, options }
+}
+
+/**
+ * Parse A2UI fence content supporting both canonical JSON arrays (`[...]`)
+ * and newline-delimited JSONL message streams (`{...}\n{...}`).
+ */
+function parseA2uiMessages(content: string): unknown[] | null {
+  const trimmed = content.trim()
+  if (!trimmed) return null
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (Array.isArray(parsed)) return parsed
+    if (isRecord(parsed)) return [parsed]
+    return null
+  } catch {
+    // Fall back to NDJSON / JSONL (one JSON message object per non-empty line).
+  }
+  const lines = trimmed.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  if (!lines.length || lines.length > maxMessages) return null
+  const messages: unknown[] = []
+  for (const line of lines) {
+    try {
+      const parsed: unknown = JSON.parse(line)
+      if (!isRecord(parsed)) return null
+      messages.push(parsed)
+    } catch {
+      return null
+    }
+  }
+  return messages
 }
 
 export function parseAssistantA2ui(content: string): ParseResult {
   if (content.length > maxFenceBytes || new TextEncoder().encode(content).length > maxFenceBytes) {
     return { surface: null, invalidUpdate: true }
   }
-  let raw: unknown
-  try {
-    raw = JSON.parse(content)
-  } catch {
-    return { surface: null, invalidUpdate: true }
-  }
-  if (!Array.isArray(raw) || !raw.length || raw.length > maxMessages || !isRecord(raw[0]) ||
+  const raw = parseA2uiMessages(content)
+  if (!raw || !raw.length || raw.length > maxMessages || !isRecord(raw[0]) ||
     !Object.hasOwn(raw[0], 'createSurface')) return { surface: null, invalidUpdate: true }
 
   let data: SurfaceData | null = null
@@ -352,7 +492,10 @@ export function assistantA2uiText(content: string): string {
     switch (node.kind) {
       case 'Card':
       case 'Column':
+      case 'Row':
         node.children.forEach(collect)
+        break
+      case 'Divider':
         break
       case 'Text':
       case 'details':

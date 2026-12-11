@@ -585,7 +585,7 @@ export function computeGuiAllowlistDigest(input: {
     preview: Boolean(input.allowProjectPrototypePreview),
     apps: [...input.allowedNativeApps].map(a => normalizeAppId(a.appId)).sort(),
     vision: input.effectiveVisionMode,
-    browserMode: input.browserProfileMode ?? 'isolated_new',
+    browserMode: input.browserProfileMode ?? 'isolated_named',
   })
   let h1 = 0x811c9dc5n
   const prime = 0x01000193n
@@ -635,7 +635,7 @@ export function resolveEffectiveGuiControlPolicy(params: {
         autoEchoScreenshots: false,
         recordTrace: false,
         recordVideo: false,
-        browserProfileMode: 'isolated_new',
+        browserProfileMode: 'isolated_named',
         allowlistDigest: computeGuiAllowlistDigest({
           level: 'G0',
           allowedOrigins: [],
@@ -673,7 +673,7 @@ export function resolveEffectiveGuiControlPolicy(params: {
         autoEchoScreenshots: false,
         recordTrace: false,
         recordVideo: false,
-        browserProfileMode: 'isolated_new',
+        browserProfileMode: 'isolated_named',
         allowlistDigest: computeGuiAllowlistDigest({
           level: 'G0',
           allowedOrigins: [],
@@ -858,6 +858,7 @@ export interface GuiToolEvaluationContext extends SelfIdentityContext {
   targetRole?: string | null
   driverKernelEnforcesManifest?: boolean
   priorBackgroundUnavailable?: boolean
+  isEmbeddedBrowser?: boolean
 }
 
 const G1_READONLY_TOOLS = new Set([
@@ -1142,7 +1143,7 @@ export function evaluateGuiToolPolicy(
       })
       if (originCheck.decision !== 'allow') return originCheck
     }
-    if (toolName === 'cua_browser_dialog' && rawArgs.delivery_mode === 'foreground') {
+    if (toolName === 'cua_browser_dialog' && rawArgs.delivery_mode === 'foreground' && !ctx.isEmbeddedBrowser) {
       return {
         decision: 'require_approval',
         approvalKind: 'single_foreground',

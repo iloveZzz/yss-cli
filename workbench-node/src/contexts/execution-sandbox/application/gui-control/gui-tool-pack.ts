@@ -143,26 +143,31 @@ export function formatCompactBrowserState(structured: Record<string, unknown>, m
 
 export function buildGuiToolDefinitions(
   policy: EffectiveGuiControlPolicy,
-  opts: { driverKernelEnforcesManifest?: boolean } = {},
+  opts: { driverKernelEnforcesManifest?: boolean; omitNativeDiscoveryTools?: boolean } = {},
 ): GuiToolDefinition[] {
   if (policy.level === 'G0') return []
 
-  const defs: GuiToolDefinition[] = [
-    {
-      name: 'cua_list_apps',
-      description: '枚举当前运行中的非黑名单应用（敏感应用、个人浏览器与当前工作台宿主已静默剔除）。',
-      inputSchema: { type: 'object', properties: {} },
-    },
-    {
-      name: 'cua_list_windows',
-      description: '枚举当前可见非黑名单窗口（敏感应用、个人浏览器与当前工作台宿主已静默剔除）。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          app_id: { type: 'string', description: '可选应用标识过滤' },
+  const defs: GuiToolDefinition[] = []
+  if (!opts.omitNativeDiscoveryTools) {
+    defs.push(
+      {
+        name: 'cua_list_apps',
+        description: '枚举当前运行中的非黑名单应用（敏感应用、个人浏览器与当前工作台宿主已静默剔除）。',
+        inputSchema: { type: 'object', properties: {} },
+      },
+      {
+        name: 'cua_list_windows',
+        description: '枚举当前可见非黑名单窗口（敏感应用、个人浏览器与当前工作台宿主已静默剔除）。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            app_id: { type: 'string', description: '可选应用标识过滤' },
+          },
         },
       },
-    },
+    )
+  }
+  defs.push(
     {
       name: 'cua_get_guide',
       description: '获取与当前 YSS 生效档位和十条红线严格对齐的受控 GUI 专题操作指引。',
@@ -189,7 +194,7 @@ export function buildGuiToolDefinitions(
         },
       },
     },
-  ]
+  )
 
   const allowNativeRead = policy.allowedNativeApps.length > 0
   if (allowNativeRead) {

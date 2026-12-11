@@ -22,11 +22,13 @@ import { getJobCanvases, type BotCanvasSnapshot } from '@/services/workbench-bot
 import {
   assistantVisualHostKey,
   ConversationMessage,
+  ConversationProcessGroup,
   ConversationReasoning,
   ConversationTool,
   GrokProgress,
   loadBotCanvasPane,
   loadBotDiagramViewerPane,
+  partitionConversationEntries,
   type CanvasOpenRequest,
   type DiagramInspectTarget,
 } from '@/features/assistant-conversation'
@@ -56,6 +58,13 @@ const emit = defineEmits<{ retry: []; older: [] }>()
 const router = useRouter()
 const section = useTemplateRef<HTMLElement>('section')
 const grokMessage = computed(() => props.page?.host === 'grok' ? props.items.findLast(row => row.kind === 'message')?.id : undefined)
+const partitionedItems = computed(() =>
+  partitionConversationEntries(props.items, row => ({
+    key: String(row.id),
+    processRow: row.question ? undefined : row,
+    settlesProcess: row.kind === 'message',
+  })),
+)
 
 const roundCanvases = shallowRef<BotCanvasSnapshot[]>([])
 const sourceConversationId = shallowRef<string | null>(null)
@@ -208,10 +217,17 @@ defineExpose({ focusQuestion })
               <MessageScrollerItem v-if="page.prompt && !hasOlder" key="prompt" message-id="prompt" class="conversation-entry">
                 <ConversationMessage :text="page.prompt" user />
               </MessageScrollerItem>
-              <MessageScrollerItem v-for="row in items" :key="row.id" :message-id="String(row.id)" class="conversation-entry">
+              <MessageScrollerItem v-for="part in partitionedItems" :key="part.key" :message-id="part.key" class="conversation-entry">
+                <ConversationProcessGroup
+                  v-if="part.kind === 'process-group'"
+                  :job-id="jobId"
+                  :rows="part.rows"
+                  :terminal="terminal"
+                  :settled-by-following-content="part.settledByFollowingContent"
+                />
                 <ConversationMessage
-                  v-if="row.kind === 'message' || row.kind === 'user'"
-                  :row="row"
+                  v-else-if="part.entry.kind === 'message' || part.entry.kind === 'user'"
+                  :row="part.entry"
                   :job-id="jobId"
                   :conversation-id="conversationId"
                   :read-only-dsh="dshReadOnlyView"
@@ -221,32 +237,32 @@ defineExpose({ focusQuestion })
                   :round-canvases="mergedRoundCanvases"
                   :latest-version-by-logical="latestVersionByLogical"
                   :round-prompt="page.prompt"
-                  :citation-streaming="row.kind === 'message' && !row.status"
-                  :streaming="row.kind === 'message' && !row.status && !terminal && (page.host !== 'grok' || row.id === grokMessage)"
+                  :citation-streaming="part.entry.kind === 'message' && !part.entry.status"
+                  :streaming="part.entry.kind === 'message' && !part.entry.status && !terminal && (page.host !== 'grok' || part.entry.id === grokMessage)"
                 />
                 <ConversationQuestion
-                  v-else-if="row.question"
-                  :row="row"
-                  :question="row.question"
+                  v-else-if="part.entry.question"
+                  :row="part.entry"
+                  :question="part.entry.question"
                   :terminal="terminal || !!readOnly"
                   :busy="busy"
-                  :submitting="answeringRequest === row.question.requestId"
+                  :submitting="answeringRequest === part.entry.question.requestId"
                   :submit="submit"
                 />
                 <ConversationReasoning
-                  v-else-if="row.kind === 'reasoning'"
-                  :row="row"
+                  v-else-if="part.entry.kind === 'reasoning'"
+                  :row="part.entry"
                   :terminal="terminal"
                 />
                 <ConversationTool
-                  v-else-if="row.kind === 'tool' || row.kind === 'command' || row.kind === 'files'"
+                  v-else-if="part.entry.kind === 'tool' || part.entry.kind === 'command' || part.entry.kind === 'files'"
                   :job-id="jobId"
-                  :row="row"
+                  :row="part.entry"
                   :terminal="terminal"
                 />
-                <GrokProgress v-else-if="row.kind === 'progress'" :row="row" :terminal="terminal" />
-                <Alert v-else-if="row.kind === 'error'" variant="destructive" role="note" class="notice error preserve-lines">
-                  <AlertDescription class="text-current">{{ row.text }}</AlertDescription>
+                <GrokProgress v-else-if="part.entry.kind === 'progress'" :row="part.entry" :terminal="terminal" />
+                <Alert v-else-if="part.entry.kind === 'error'" variant="destructive" role="note" class="notice error preserve-lines">
+                  <AlertDescription class="text-current">{{ part.entry.text }}</AlertDescription>
                 </Alert>
               </MessageScrollerItem>
               <Empty v-if="!items.length" class="p-3">

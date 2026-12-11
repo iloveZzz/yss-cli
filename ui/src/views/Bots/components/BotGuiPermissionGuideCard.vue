@@ -22,6 +22,7 @@ const props = defineProps<{
   operationBusy?: boolean
   stalled?: boolean
   refreshTrigger?: number
+  embeddedBrowserBypass?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -130,6 +131,7 @@ const missingPermissions = computed<Array<{ key: GuiPermissionKind; label: strin
 
 const showCard = computed(() => {
   if (!enabled.value || !status.value) return false
+  if (props.embeddedBrowserBypass && status.value.embeddedBrowserAvailable) return false
   if (!status.value.ready) return true
   return wasNotReady.value && status.value.ready
 })

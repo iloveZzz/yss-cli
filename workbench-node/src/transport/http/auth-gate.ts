@@ -10,7 +10,7 @@ const SECURITY_CSP = [
   "object-src 'none'", "base-uri 'none'", "form-action 'self'",
 ].join('; ')
 
-const OWNER_ONLY_PATH = /^\/(dsh-view\/(grant|take|close|notices|draft-links)|local-view\/(grant|take)|spec-review|dsh-proposal|runtime\/cua\/restart)$/
+const OWNER_ONLY_PATH = /^\/(dsh-view\/(grant|take|close|notices|draft-links)|local-view\/(grant|take)|spec-review|dsh-proposal|runtime\/cua\/restart|desktop\/embedded-browser\/(register|unregister)|bots\/[0-9a-f]{32}\/rounds\/[0-9a-f]{32}\/gui-pause-handoff|bots\/[0-9a-f]{32}\/embedded-browser\/origin-allow)$/
 const LOCAL_ADMIN_PATH = /^\/(backups|restore-preview|restore|bots\/delegations\/[0-9a-f]{32}\/reconcile-unverifiable|bots\/[0-9a-f]{32}\/rounds\/[0-9a-f]{32}\/(gui-focus|gui-origin-allow)|storage\/(maintain|gui-media\/purge|chat-media\/purge)|jobs\/recovery-required|jobs\/[A-Za-z0-9_.:-]+\/resolve-recovery|runtime\/cua\/(mode|handoff-timeout|permissions\/(grant|reveal-app|reset)|profiles\/[^/]+\/clear)|runtime\/pi\/(check-updates|install|update|rollback|source|network|wizard|jobs\/[0-9a-f]{32}\/cancel|extensions\/(preset|install|uninstall|update|builtin|resolve-mcp-conflict|workbench-skip|web-access(?:\/safe-defaults)?)))$/
 
 const DSH_READONLY_EXACT_PATHS = new Set([
@@ -68,6 +68,7 @@ const DSH_READONLY_PATTERNS = [
   /^\/bots\/cognitive-reviews\/[0-9a-f]{32}$/,
   /^\/bots\/[0-9a-f]{32}$/,
   /^\/bots\/[0-9a-f]{32}\/canvases$/,
+  /^\/bots\/[0-9a-f]{32}\/embedded-browser\/projection$/,
   /^\/bots\/[0-9a-f]{32}\/rounds\/[0-9a-f]{32}\/trace$/,
   /^\/bots\/[0-9a-f]{32}\/rounds\/[0-9a-f]{32}\/trace\/diagnosis(?:\/requests\/[0-9a-f]{32}(?:\/stream)?)?$/,
   /^\/bots\/setup\/proposals\/[0-9a-f]{32}$/,
@@ -98,6 +99,8 @@ const STALLED_ALLOWED_CONTROL_PATHS = new Set([
   '/dsh-view/close',
   '/dsh-view/notices',
   '/dsh-view/handoff',
+  '/desktop/embedded-browser/register',
+  '/desktop/embedded-browser/unregister',
 ])
 
 /**

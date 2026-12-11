@@ -350,6 +350,12 @@ export async function runUploadApprovalGate(
 
   ctx.activeRecord.waitingApproval = true
   ctx.leases.setNativeLeaseWaitingApproval(ctx.params.jobId, true)
+  const embeddedConvId = ctx.params.conversationId ?? ctx.params.jobId
+  if (ctx.useEmbeddedBrowser && ctx.embeddedBridge?.isAvailable()) {
+    await ctx.embeddedBridge
+      .callRpc('set_control_state', { conversationId: embeddedConvId, jobId: ctx.params.jobId, tabId: ctx.activeBrowserTabId, state: 'bot_driving', waitingInput: true })
+      .catch(() => undefined)
+  }
   ctx.params.traceHooks?.onApprovalState?.({
     kind: 'cross_boundary_upload',
     state: 'waiting',
@@ -371,6 +377,11 @@ export async function runUploadApprovalGate(
   })
   ctx.activeRecord.waitingApproval = false
   ctx.leases.setNativeLeaseWaitingApproval(ctx.params.jobId, false)
+  if (ctx.useEmbeddedBrowser && ctx.embeddedBridge?.isAvailable()) {
+    await ctx.embeddedBridge
+      .callRpc('set_control_state', { conversationId: embeddedConvId, jobId: ctx.params.jobId, tabId: ctx.activeBrowserTabId, state: 'bot_driving', waitingInput: false })
+      .catch(() => undefined)
+  }
 
   if (approval.decision === 'denied') {
     ctx.params.traceHooks?.onApprovalState?.({
@@ -409,7 +420,7 @@ export async function runUploadApprovalGate(
     ctx.revoked ||
     !recheck.ok ||
     ctx.sessionExpired ||
-    ctx.client.getActiveGeneration(ctx.activeMode) !== ctx.boundGeneration
+    (!ctx.skipCuaDriver && ctx.client.getActiveGeneration(ctx.activeMode) !== ctx.boundGeneration)
   ) {
     const invalidReason = !recheck.ok
       ? recheck.reason

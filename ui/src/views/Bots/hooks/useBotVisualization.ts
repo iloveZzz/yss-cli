@@ -3,7 +3,7 @@ import type { BotCanvasSnapshot, BotConversationView } from '@/services/workbenc
 import { explicitlyRequestsCanvas } from '@/features/assistant-conversation'
 import type { AssistantVisualHost, CanvasOpenRequest, DiagramInspectTarget } from '@/features/assistant-conversation'
 
-export type RightPaneMode = 'closed' | 'settings' | 'canvas' | 'diagram'
+export type RightPaneMode = 'closed' | 'settings' | 'canvas' | 'diagram' | 'browser'
 
 interface PerConversationCanvasState {
   activeLogicalId: string
@@ -11,6 +11,8 @@ interface PerConversationCanvasState {
   manuallyClosed: boolean
   unreadLogicalIds: Set<string>
   lastCanvasOpen: boolean
+  lastBrowserOpen: boolean
+  browserManuallyClosed: boolean
 }
 
 export interface CanvasPaneHandle {
@@ -43,7 +45,7 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
   )
   const visualFullscreen = shallowRef(false)
   const diagramTarget = shallowRef<DiagramInspectTarget | null>(null)
-  const modeBeforeDiagram = shallowRef<'closed' | 'settings' | 'canvas'>('closed')
+  const modeBeforeDiagram = shallowRef<'closed' | 'settings' | 'canvas' | 'browser'>('closed')
   const newVersionToast = shallowRef<{ logicalId: string; title: string; version: number } | null>(null)
   const liveCanvasesByConv = reactive<Record<string, BotCanvasSnapshot[]>>({})
   const convStates = reactive<Record<string, PerConversationCanvasState>>({})
@@ -61,6 +63,8 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
         manuallyClosed: false,
         unreadLogicalIds: new Set<string>(),
         lastCanvasOpen: false,
+        lastBrowserOpen: false,
+        browserManuallyClosed: false,
       }
     }
     return convStates[convId]
@@ -134,7 +138,8 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
     Boolean(
       options.wideSettings.value
       && ((rightPaneMode.value === 'canvas' && validLogicalCanvasCount.value > 0)
-        || (rightPaneMode.value === 'diagram' && diagramTarget.value)),
+        || (rightPaneMode.value === 'diagram' && diagramTarget.value)
+        || (rightPaneMode.value === 'browser' && Boolean(currentConvId.value))),
     ),
   )
 
@@ -142,7 +147,8 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
     Boolean(
       !options.wideSettings.value
       && ((rightPaneMode.value === 'canvas' && validLogicalCanvasCount.value > 0)
-        || (rightPaneMode.value === 'diagram' && diagramTarget.value)),
+        || (rightPaneMode.value === 'diagram' && diagramTarget.value)
+        || (rightPaneMode.value === 'browser' && Boolean(currentConvId.value))),
     ),
   )
 
@@ -247,13 +253,47 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
     })
   }
 
+  function openBrowserPane(autoTriggered = false) {
+    const convId = currentConvId.value
+    if (!convId) return
+    const state = ensureConvState(convId)
+    if (autoTriggered && (state.browserManuallyClosed || rightPaneMode.value !== 'closed')) return
+    if (!autoTriggered) state.browserManuallyClosed = false
+    state.lastBrowserOpen = true
+    rightPaneMode.value = 'browser'
+  }
+
+  function closeBrowserPane(userInitiated = true) {
+    const convId = currentConvId.value
+    if (convId) {
+      const state = ensureConvState(convId)
+      state.lastBrowserOpen = false
+      if (userInitiated) state.browserManuallyClosed = true
+    }
+    visualFullscreen.value = false
+    if (rightPaneMode.value === 'browser') rightPaneMode.value = 'closed'
+  }
+
+  function toggleBrowserPane() {
+    if (rightPaneMode.value === 'browser') closeBrowserPane(true)
+    else openBrowserPane(false)
+  }
+
+  function resetBrowserManualSuppression(convId?: string) {
+    const id = convId ?? currentConvId.value
+    if (!id) return
+    ensureConvState(id).browserManuallyClosed = false
+  }
+
   function closeDiagram() {
     const trigger = diagramTarget.value?.triggerEl
     visualFullscreen.value = false
-    // Closing diagram restores previous canvas cleanly and NEVER sets canvas close suppression (RQ-VIZ-02).
+    // Closing diagram restores previous canvas/browser cleanly and NEVER sets close suppression (RQ-VIZ-02).
     const restore = modeBeforeDiagram.value
     diagramTarget.value = null
-    if (restore === 'canvas' && validLogicalCanvasCount.value > 0) {
+    if (restore === 'browser' && currentConvId.value) {
+      rightPaneMode.value = 'browser'
+    } else if (restore === 'canvas' && validLogicalCanvasCount.value > 0) {
       rightPaneMode.value = 'canvas'
     } else if (restore === 'settings' && options.wideSettings.value && options.hasSettingsOwner.value) {
       rightPaneMode.value = 'settings'
@@ -266,7 +306,7 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
   }
 
   function toggleFullscreen() {
-    if (rightPaneMode.value !== 'canvas' && rightPaneMode.value !== 'diagram') return
+    if (rightPaneMode.value !== 'canvas' && rightPaneMode.value !== 'diagram' && rightPaneMode.value !== 'browser') return
     visualFullscreen.value = !visualFullscreen.value
   }
 
@@ -281,18 +321,27 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
     }
     if (prevId && convStates[prevId]) {
       convStates[prevId].lastCanvasOpen = rightPaneMode.value === 'canvas'
+      convStates[prevId].lastBrowserOpen = rightPaneMode.value === 'browser'
     }
     if (!nextId) {
-      if (rightPaneMode.value === 'canvas') rightPaneMode.value = 'closed'
+      if (rightPaneMode.value === 'canvas' || rightPaneMode.value === 'browser') rightPaneMode.value = 'closed'
       return
     }
     const nextState = ensureConvState(nextId)
     if (rightPaneMode.value === 'canvas') {
       if (!nextState.lastCanvasOpen || !options.wideSettings.value) {
-        rightPaneMode.value = 'closed'
+        rightPaneMode.value = nextState.lastBrowserOpen && options.wideSettings.value ? 'browser' : 'closed'
       }
-    } else if (options.wideSettings.value && nextState.lastCanvasOpen && validLogicalCanvasCount.value > 0 && rightPaneMode.value === 'closed') {
-      rightPaneMode.value = 'canvas'
+    } else if (rightPaneMode.value === 'browser') {
+      if (!nextState.lastBrowserOpen || !options.wideSettings.value) {
+        rightPaneMode.value = nextState.lastCanvasOpen && validLogicalCanvasCount.value > 0 && options.wideSettings.value ? 'canvas' : 'closed'
+      }
+    } else if (options.wideSettings.value && rightPaneMode.value === 'closed') {
+      if (nextState.lastBrowserOpen) {
+        rightPaneMode.value = 'browser'
+      } else if (nextState.lastCanvasOpen && validLogicalCanvasCount.value > 0) {
+        rightPaneMode.value = 'canvas'
+      }
     }
   })
 
@@ -300,14 +349,16 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
   watch(options.wideSettings, (wide) => {
     visualFullscreen.value = false
     if (!wide) {
-      // Never leave desktop settings/canvas auto-expanded when dropping below 1280px.
-      if (rightPaneMode.value === 'settings' || rightPaneMode.value === 'canvas') {
+      // Never leave desktop settings/canvas/browser auto-expanded when dropping below 1280px.
+      if (rightPaneMode.value === 'settings' || rightPaneMode.value === 'canvas' || rightPaneMode.value === 'browser') {
         rightPaneMode.value = 'closed'
       }
     } else if (rightPaneMode.value === 'closed') {
       const convId = currentConvId.value
       const state = convId ? convStates[convId] : undefined
-      if (state?.lastCanvasOpen && validLogicalCanvasCount.value > 0) {
+      if (state?.lastBrowserOpen) {
+        rightPaneMode.value = 'browser'
+      } else if (state?.lastCanvasOpen && validLogicalCanvasCount.value > 0) {
         rightPaneMode.value = 'canvas'
       } else if (!options.getLayoutSettingsCollapsed() && options.hasSettingsOwner.value) {
         rightPaneMode.value = 'settings'
@@ -436,6 +487,16 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
   // 4. Close canvas drawer (< 1280px) or collapse desktop canvas if focus is inside visual pane
   function onWindowKeydown(event: KeyboardEvent) {
     if (event.key !== 'Escape') return
+    if (rightPaneMode.value === 'browser') {
+      if (!visualFullscreen.value) return
+      const activeEl = document.activeElement
+      const inInput = activeEl instanceof HTMLElement && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable)
+      if (inInput) return
+      event.preventDefault()
+      event.stopPropagation()
+      visualFullscreen.value = false
+      return
+    }
     if (rightPaneMode.value !== 'canvas' && rightPaneMode.value !== 'diagram') return
 
     if (rightPaneMode.value === 'canvas' && options.getCanvasPane()?.closeOpenMenu()) {
@@ -506,6 +567,10 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
     closeCanvas,
     openDiagram,
     closeDiagram,
+    openBrowserPane,
+    closeBrowserPane,
+    toggleBrowserPane,
+    resetBrowserManualSuppression,
     toggleFullscreen,
     dismissToast,
   }

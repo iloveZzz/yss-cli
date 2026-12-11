@@ -5,6 +5,7 @@ import AuthenticatedMediaImage from '@/components/AuthenticatedMediaImage.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
+import { isDesktopEmbeddedBrowserAvailable, isEmbeddedBrowserCarrier } from '@/services/desktop-browser'
 import type { BotGuiApproval } from '@/services/workbench-bots'
 import {
   focusRoundGuiBrowser,
@@ -26,6 +27,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   decide: [choice: 'allow' | 'deny']
+  openEmbeddedBrowser: []
 }>()
 
 const nowMs = shallowRef(Date.now())
@@ -113,8 +115,16 @@ const actionsDisabled = computed(() =>
   Boolean(props.stalled),
 )
 
+const isEmbeddedDesktopHandoff = computed(() =>
+  isDesktopEmbeddedBrowserAvailable() && isEmbeddedBrowserCarrier(props.approval.executionCarrier),
+)
+
 async function handleFocusBrowser() {
   if (dshWorkbenchView.value || props.stalled || props.archived || props.terminal || focusBusy.value) return
+  if (isEmbeddedDesktopHandoff.value) {
+    emit('openEmbeddedBrowser')
+    return
+  }
   focusBusy.value = true
   focusNotice.value = ''
   try {
@@ -209,7 +219,7 @@ async function handleFocusBrowser() {
         @click="handleFocusBrowser"
       >
         <ExternalLink :size="13" aria-hidden="true" />
-        <span>{{ focusBusy ? '正在置顶…' : '前往浏览器完成登录' }}</span>
+        <span>{{ focusBusy ? '正在置顶…' : (isEmbeddedDesktopHandoff ? '在内置浏览器完成登录' : '前往浏览器完成登录') }}</span>
       </Button>
       <Button
         type="button"

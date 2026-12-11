@@ -89,3 +89,60 @@ contextBridge.exposeInMainWorld('yssDesktopNavigation', {
     return () => ipcRenderer.removeListener('yss:desktop-cua-status-changed', handler)
   },
 })
+
+contextBridge.exposeInMainWorld('yssDesktopBrowser', {
+  available: true,
+  getState: (conversationId: string) =>
+    ipcRenderer.invoke('yss:embedded-browser-get-state', conversationId),
+  setViewport: (payload: {
+    conversationId: string | null
+    visible: boolean
+    fullscreen?: boolean
+    bounds?: { x: number; y: number; width: number; height: number }
+  }) => ipcRenderer.invoke('yss:embedded-browser-set-viewport', payload),
+  setOcclusion: (payload: { occluded: boolean; conversationId: string | null }) =>
+    ipcRenderer.invoke('yss:embedded-browser-set-occlusion', payload) as Promise<{
+      snapshotDataUrl: string | null
+      masked: boolean
+    }>,
+  openTab: (payload: {
+    conversationId: string
+    partitionKey: string
+    persistenceKind: 'persistent' | 'ephemeral'
+    assistantId?: string
+    assistantName?: string
+    url?: string
+    activate?: boolean
+  }) => ipcRenderer.invoke('yss:embedded-browser-open-tab', payload),
+  activateTab: (conversationId: string, tabId: string) =>
+    ipcRenderer.invoke('yss:embedded-browser-activate-tab', { conversationId, tabId }),
+  closeTab: (conversationId: string, tabId: string) =>
+    ipcRenderer.invoke('yss:embedded-browser-close-tab', { conversationId, tabId }),
+  navigate: (conversationId: string, tabId: string, url: string) =>
+    ipcRenderer.invoke('yss:embedded-browser-navigate', { conversationId, tabId, url }),
+  navCommand: (conversationId: string, tabId: string, command: 'back' | 'forward' | 'reload' | 'stop' | 'toggle_devtools') =>
+    ipcRenderer.invoke('yss:embedded-browser-nav-command', { conversationId, tabId, command }),
+  openExternalUrl: (url: string) => {
+    ipcRenderer.send('yss:desktop-open-external-link', url)
+  },
+  onStateChanged: (listener: (payload: { conversationId: string; state: unknown }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: { conversationId: string; state: unknown }) => listener(payload)
+    ipcRenderer.on('yss:embedded-browser-state', handler)
+    return () => ipcRenderer.removeListener('yss:embedded-browser-state', handler)
+  },
+  onAutoOpenRequested: (listener: (payload: { conversationId: string; reason: 'prepare' | 'handoff' | 'focus'; tabId?: string }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: { conversationId: string; reason: 'prepare' | 'handoff' | 'focus'; tabId?: string }) => listener(payload)
+    ipcRenderer.on('yss:embedded-browser-auto-open', handler)
+    return () => ipcRenderer.removeListener('yss:embedded-browser-auto-open', handler)
+  },
+  onEscapePressed: (listener: () => void) => {
+    const handler = () => listener()
+    ipcRenderer.on('yss:embedded-browser-escape', handler)
+    return () => ipcRenderer.removeListener('yss:embedded-browser-escape', handler)
+  },
+  onManualInputBlocked: (listener: (payload: { conversationId: string; message: string }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: { conversationId: string; message: string }) => listener(payload)
+    ipcRenderer.on('yss:embedded-browser-input-blocked', handler)
+    return () => ipcRenderer.removeListener('yss:embedded-browser-input-blocked', handler)
+  },
+})

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { EMBEDDED_BROWSER_CARRIER_LABELS, type EmbeddedBrowserExecutionCarrier } from '../../../../protocol/contracts/embedded-browser.js'
 import { resolve } from 'node:path'
 import { inspectBitmapBuffer, mimeToImageExt, prepareModelImagePayload } from '../../../../kernel/image-processor.js'
 import type {
@@ -394,6 +395,29 @@ export async function maybeEchoKeyNodeScreenshot(
       // Silent skip — NEVER request foreground for auto-echo!
     }
   }
+}
+
+export function recordPrepareEvidence(
+  ctx: GuiRoundContext,
+  carrier: EmbeddedBrowserExecutionCarrier,
+  summary: string,
+  toolCallId?: string,
+  outcome: 'confirmed' | 'partial' = 'confirmed',
+): void {
+  const evidence: GuiEvidenceItemDto = {
+    id: randomUUID(),
+    jobId: ctx.params.jobId,
+    toolCallId,
+    toolName: 'cua_browser_prepare',
+    actionSummary: summary,
+    outcome,
+    route: 'browser_dom',
+    executionCarrier: carrier,
+    executionCarrierLabel: EMBEDDED_BROWSER_CARRIER_LABELS[carrier],
+    createdAt: new Date().toISOString(),
+  }
+  ctx.mediaStore.appendEvidenceItem(ctx.params.jobId, evidence)
+  ctx.params.traceHooks?.onEvidence?.(evidence)
 }
 
 export function appendStepBudgetReminder(guiCallCount: number, content: CuaToolCallContentItem[]): void {

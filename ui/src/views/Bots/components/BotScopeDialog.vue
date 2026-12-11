@@ -19,6 +19,7 @@ import { agentHostLabels } from '@/services/workbench-platform'
 import {
   defaultAssistantGuiControl,
   defaultConversationGuiControl,
+  getGuiBrowserProfileModeLabels,
   guiControlLevelDescriptions,
   guiControlLevelLabels,
   guiControlLevelRank,
@@ -27,6 +28,7 @@ import {
   type BotGuiControlLevel,
   type ConversationGuiControlConfig,
 } from '@/services/workbench-cua'
+import { isDesktopEmbeddedBrowserAvailable } from '@/services/desktop-browser'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { dshWorkbenchView } from '@/services/workbench'
 import {
@@ -119,6 +121,8 @@ const { sourceState } = useWorkbench()
 const isStalled = computed(() =>
   (sourceState.value as { runtimeHealth?: { status?: string } } | undefined)?.runtimeHealth?.status === 'stalled',
 )
+const isDesktopEmbedded = isDesktopEmbeddedBrowserAvailable()
+const browserProfileModeLabels = getGuiBrowserProfileModeLabels(isDesktopEmbedded)
 const assistantGuiCeiling = computed(() => props.effectiveConfiguration?.options.guiControl ?? defaultAssistantGuiControl())
 const guiLocked = computed(() => locked.value || Boolean(props.sandboxLocked) || dshWorkbenchView.value || isStalled.value)
 const guiExceedsCeiling = (lvl: BotGuiControlLevel) =>
@@ -141,7 +145,7 @@ const guiEmptyIntersectionWarning = computed(() => {
       ? '独立单聊未绑定项目，启用 G2 须勾选至少 1 项显式 http:// 或 https:// Origin 白名单。'
       : 'G2 档位与接手助手的 Origin 白名单交集为空且未启用静态原型预览，派发前将被阻断。'
   }
-  const effectiveBrowserMode = cur.browserProfileMode ?? ceiling.browserProfileMode ?? 'isolated_new'
+  const effectiveBrowserMode = cur.browserProfileMode ?? ceiling.browserProfileMode ?? 'isolated_named'
   const ceilingAllowsChrome = Boolean(ceiling.allowAttachChrome || ceiling.browserProfileMode === 'attach_chrome')
   if ((effLevel === 'G2' || effLevel === 'G3') && effectiveBrowserMode === 'attach_chrome' && !ceilingAllowsChrome) {
     return '当前会话选择了「附着本机运行中的 Chrome」，但接手助手未显式允许该模式，派发前将被阻断（零静默降级）。请改选隔离浏览器模式或更换助手。'
@@ -618,7 +622,7 @@ function handleEscape(event: Event) {
                   <HelpTip text="按所选模式连接受控浏览器；目标模式不可用时明确报错，绝不静默回退。" label="查看浏览器连接模式说明" />
                 </div>
                 <RadioGroup
-                  :model-value="guiControl.browserProfileMode ?? assistantGuiCeiling.browserProfileMode ?? 'isolated_new'"
+                  :model-value="guiControl.browserProfileMode ?? assistantGuiCeiling.browserProfileMode ?? 'isolated_named'"
                   :disabled="guiLocked"
                   class="space-y-1"
                   @update:model-value="val => { const mode = val as 'isolated_named' | 'isolated_new' | 'attach_chrome'; guiControl = { ...guiControl, browserProfileMode: mode, browserProfileName: mode === 'isolated_named' ? (guiControl.browserProfileName || assistantGuiCeiling.browserProfileName || 'default') : undefined } }"
@@ -627,8 +631,8 @@ function handleEscape(event: Event) {
                     <span class="flex min-w-0 items-center gap-2">
                       <RadioGroupItem :id="fieldId + '-gui-mode-named'" value="isolated_named" class="shrink-0" />
                       <span class="truncate">
-                        隔离持久化档案
-                        <span class="text-muted-foreground">（推荐 · <code>{{ guiControl.browserProfileName || assistantGuiCeiling.browserProfileName || 'default' }}</code>）</span>
+                        {{ browserProfileModeLabels.isolated_named }}
+                        <span class="text-muted-foreground">（<code>{{ guiControl.browserProfileName || assistantGuiCeiling.browserProfileName || 'default' }}</code>）</span>
                       </span>
                     </span>
                     <HelpTip text="跨轮保留登录态，按助手与项目隔离，不触碰个人浏览器。" label="查看隔离持久化档案说明" />
@@ -636,9 +640,9 @@ function handleEscape(event: Event) {
                   <Label :for="fieldId + '-gui-mode-new'" class="flex items-center justify-between gap-2 font-normal cursor-pointer py-0.5">
                     <span class="flex min-w-0 items-center gap-2">
                       <RadioGroupItem :id="fieldId + '-gui-mode-new'" value="isolated_new" class="shrink-0" />
-                      <span class="truncate">每次全新隔离</span>
+                      <span class="truncate">{{ browserProfileModeLabels.isolated_new }}</span>
                     </span>
-                    <HelpTip text="每轮启动空白隔离浏览器，轮末清除登录态。" label="查看每次全新隔离说明" />
+                    <HelpTip text="每轮启动空白临时无痕分区，轮末清除登录态；若需跨轮保留登录态请切回持久化档案。" label="查看每次全新隔离说明" />
                   </Label>
                   <Label
                     :for="fieldId + '-gui-mode-chrome'"
@@ -653,7 +657,7 @@ function handleEscape(event: Event) {
                         class="shrink-0"
                       />
                       <span class="truncate">
-                        附着本机运行中的 Chrome
+                        {{ browserProfileModeLabels.attach_chrome }}
                         <span v-if="!(assistantGuiCeiling.allowAttachChrome || assistantGuiCeiling.browserProfileMode === 'attach_chrome')" class="text-muted-foreground">（未开启）</span>
                       </span>
                     </span>

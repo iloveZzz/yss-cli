@@ -213,6 +213,8 @@ export async function runHumanBrowserHandoffGate(
     thumbnailMediaFile,
     expiresAt,
     recordingSealedNote,
+    executionCarrier: ctx.executionCarrier ?? (ctx.attachedExistingChrome ? 'attached_chrome' : 'external_isolated'),
+    triggerSource: 'model_request' as const,
   }
 
   const waitHandle = ctx.params.beginHandoffWait?.(payload, timeoutMs)

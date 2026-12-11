@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { wireObject } from '../wire.js'
+import type { EmbeddedBrowserExecutionCarrier } from './embedded-browser.js'
 
 export const guiControlLevels = ['G0', 'G1', 'G2', 'G3'] as const
 export type BotGuiControlLevel = (typeof guiControlLevels)[number]
@@ -186,6 +187,8 @@ export interface GuiRuntimeStatusDto {
   platform: string
   isDesktopHost: boolean
   embeddedAvailable: boolean
+  /** True when an Electron desktop embedded browser host is dynamically registered and alive. */
+  embeddedBrowserAvailable?: boolean
   preferredMode: GuiHostingMode
   activeMode: GuiHostingMode | 'unavailable'
   installed: boolean
@@ -255,6 +258,8 @@ export interface GuiEvidenceItemDto {
   visionSent?: boolean
   visionReason?: string
   redlineCode?: string
+  executionCarrier?: EmbeddedBrowserExecutionCarrier
+  executionCarrierLabel?: string
   beforeImageFile?: string
   afterImageFile?: string
   clickImageFile?: string

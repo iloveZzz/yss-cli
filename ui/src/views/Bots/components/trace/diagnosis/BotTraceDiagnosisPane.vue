@@ -1,3 +1,19 @@
+<script lang="ts">
+import type { TraceDiagnosisResult } from '@/services/workbench-trace-diagnosis'
+
+const MAX_CACHED_DIAGNOSES = 16
+const diagnosisResultCache = new Map<string, TraceDiagnosisResult>()
+
+function rememberDiagnosis(key: string, value: TraceDiagnosisResult) {
+  diagnosisResultCache.delete(key)
+  diagnosisResultCache.set(key, value)
+  if (diagnosisResultCache.size > MAX_CACHED_DIAGNOSES) {
+    const oldest = diagnosisResultCache.keys().next().value
+    if (oldest !== undefined) diagnosisResultCache.delete(oldest)
+  }
+}
+</script>
+
 <script setup lang="ts">
 import { computed, onScopeDispose, provide, shallowRef, watch } from 'vue'
 import { ArrowRight, RotateCw } from '@lucide/vue'
@@ -9,7 +25,6 @@ import {
   traceDiagnosisRequestId,
   type TraceDiagnosisFacts,
   type TraceDiagnosisPlan,
-  type TraceDiagnosisResult,
 } from '@/services/workbench-trace-diagnosis'
 import BotTraceDiagnosisOpenUi, {
   traceDiagnosisHostKey,
@@ -25,6 +40,8 @@ const props = defineProps<{
   canFillDraft: boolean
   canSendFixTurn: boolean
   sendingFix: boolean
+  fillDraftAction?: (text: string) => Promise<boolean> | boolean
+  sendFixTurnAction?: (text: string) => Promise<boolean> | boolean
 }>()
 
 const emit = defineEmits<{
@@ -35,9 +52,10 @@ const emit = defineEmits<{
 }>()
 
 const owner = new AbortController()
+const cacheKey = computed(() => `${props.conversationId}:${props.jobId}`)
 const api = computed(() => traceDiagnosisApi(props.conversationId, props.jobId))
 const facts = shallowRef<TraceDiagnosisFacts>()
-const current = shallowRef<TraceDiagnosisResult>()
+const current = shallowRef<TraceDiagnosisResult | undefined>(diagnosisResultCache.get(cacheKey.value))
 const preview = shallowRef<TraceDiagnosisPlan>()
 const question = shallowRef('定位本轮失败、拦截或耗时异常的根因步骤')
 const loading = shallowRef(false)
@@ -132,6 +150,7 @@ async function runDiagnosis() {
     }
     if (terminalResult) {
       current.value = terminalResult
+      rememberDiagnosis(cacheKey.value, terminalResult)
     } else if (terminalMessage) {
       error.value = terminalMessage
       notice.value = established.value
@@ -159,11 +178,21 @@ async function handleAction(action: TraceDiagnosisAction) {
     locatedInDiagnosis.value = true
     emit('locateStep', action.stepId)
   } else if (action.kind === 'fill_draft') {
-    emit('fillDraft', action.text)
-    notice.value = '已填入会话草稿，核对后手动发送。'
+    if (props.fillDraftAction) {
+      const ok = await props.fillDraftAction(action.text)
+      notice.value = ok ? '已填入会话草稿，核对后手动发送。' : '当前轮次不可写入草稿，请复制建议后手动使用。'
+    } else {
+      emit('fillDraft', action.text)
+      notice.value = '已填入会话草稿，核对后手动发送。'
+    }
   } else if (action.kind === 'send_fix_turn') {
-    emit('sendFixTurn', action.text)
-    notice.value = '已发起排障修复轮次。'
+    if (props.sendFixTurnAction) {
+      const ok = await props.sendFixTurnAction(action.text)
+      notice.value = ok ? '已发起排障修复轮次。' : '当前状态暂不可直接发起修复轮次。'
+    } else {
+      emit('sendFixTurn', action.text)
+      notice.value = '已发起排障修复轮次。'
+    }
   } else if (action.kind === 'copy_summary') {
     try {
       await navigator.clipboard.writeText(action.text)
@@ -175,10 +204,11 @@ async function handleAction(action: TraceDiagnosisAction) {
 }
 
 watch(() => [props.conversationId, props.jobId], () => {
-  current.value = undefined
+  current.value = diagnosisResultCache.get(cacheKey.value)
   preview.value = undefined
   facts.value = undefined
   locatedInDiagnosis.value = false
+  notice.value = ''
   if (props.open) void refreshFacts()
 })
 watch(() => props.open, (isOpen) => {
@@ -201,14 +231,14 @@ onScopeDispose(() => {
         class="h-7 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         placeholder="输入排障问题，如：为什么工具报错或上下文被压缩？"
       />
-      <Button type="submit" size="sm" class="h-7 px-2.5 text-xs shrink-0" :disabled="busy || !question.trim()">
+      <Button type="submit" size="xs" class="h-7 min-h-7 px-2.5 text-xs shrink-0" :disabled="busy || !question.trim()">
         {{ busy ? (correcting ? '自纠错…' : '诊断中…') : traceUpdated ? '重诊' : established ? '追问' : '诊断' }}
       </Button>
       <Button
         type="button"
-        size="icon-sm"
+        size="icon-xs"
         variant="ghost"
-        class="h-7 w-7 shrink-0"
+        class="h-7 w-7 min-h-7 shrink-0"
         :disabled="loading"
         title="刷新追踪快照"
         aria-label="刷新追踪快照"
@@ -246,6 +276,28 @@ onScopeDispose(() => {
       <BotTraceDiagnosisOpenUi :program="preview.openui" :streaming="true" @failure="() => {}" @action="handleAction" />
     </div>
 
+    <div v-else-if="busy" class="space-y-2" aria-live="polite">
+      <div class="rounded-lg border border-border/75 bg-muted/25 px-3 py-2.5 space-y-2">
+        <div class="flex items-center gap-2 text-[11px] text-muted-foreground">
+          <span class="size-1.5 rounded-full bg-primary animate-pulse" aria-hidden="true" />
+          <span>{{ correcting ? '正在自纠错并校验步骤锚点…' : '正在流式分析追踪链路与根因步骤…' }}</span>
+        </div>
+        <div class="space-y-1.5 animate-pulse">
+          <div class="h-2.5 w-3/4 rounded bg-muted" />
+          <div class="h-2.5 w-5/6 rounded bg-muted/80" />
+          <div class="h-2.5 w-1/2 rounded bg-muted/70" />
+        </div>
+      </div>
+      <div v-if="established" class="opacity-55 pointer-events-none transition-opacity">
+        <BotTraceDiagnosisOpenUi
+          :program="established.plan.openui"
+          :streaming="false"
+          @failure="handleRenderFailure"
+          @action="handleAction"
+        />
+      </div>
+    </div>
+
     <BotTraceDiagnosisOpenUi
       v-else-if="established"
       :program="established.plan.openui"
@@ -253,6 +305,11 @@ onScopeDispose(() => {
       @failure="handleRenderFailure"
       @action="handleAction"
     />
+
+    <div v-else-if="loading && !facts" class="rounded-lg border border-border/60 bg-muted/20 px-3 py-2.5 space-y-1.5 animate-pulse" aria-live="polite">
+      <div class="h-2.5 w-2/3 rounded bg-muted" />
+      <div class="h-2.5 w-1/2 rounded bg-muted/80" />
+    </div>
 
     <div v-else-if="facts && !busy" class="rounded border border-dashed border-border/80 px-2.5 py-2 text-[11px] text-muted-foreground space-y-1">
       <p class="tabular-nums">

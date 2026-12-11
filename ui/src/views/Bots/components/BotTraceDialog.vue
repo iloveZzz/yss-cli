@@ -64,6 +64,8 @@ const props = defineProps<{
   canFillDraft?: boolean
   canSendFixTurn?: boolean
   sendingFix?: boolean
+  fillDraftAction?: (text: string) => Promise<boolean> | boolean
+  sendFixTurnAction?: (text: string) => Promise<boolean> | boolean
 }>()
 
 const open = defineModel<boolean>({ required: true })
@@ -1393,6 +1395,8 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
                   :can-fill-draft="Boolean(canFillDraft)"
                   :can-send-fix-turn="Boolean(canSendFixTurn)"
                   :sending-fix="Boolean(sendingFix)"
+                  :fill-draft-action="fillDraftAction"
+                  :send-fix-turn-action="sendFixTurnAction"
                   @locate-step="stepId => selectStep(stepId, { manual: true, pulse: true, ensureVisible: true, preserveTab: true })"
                   @inspect-step="inspectorTab = 'step'"
                   @fill-draft="text => emit('fillDraft', text)"

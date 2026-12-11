@@ -85,6 +85,7 @@ export {
 } from './domain/gui-control-policy.js'
 export {
   buildHandoffDisciplineLines,
+  canUseEmbeddedBrowserWithoutCuaDriver,
   extractExactHttpOrigin,
   formatBrowserPersistenceInfo,
   isOriginCoveredByCeiling,
@@ -95,6 +96,7 @@ export {
   sanitizeHandoffCategory,
   sanitizeHandoffModelText,
   sanitizeUrlForDisplay,
+  shouldRouteBrowserToEmbedded,
 } from './domain/gui-handoff-policy.js'
 export { GuiControlService } from './application/gui-control/gui-control-service.js'
 export type {

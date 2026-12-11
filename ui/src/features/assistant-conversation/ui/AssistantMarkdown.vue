@@ -81,10 +81,13 @@ setCustomComponents(assistantMarkdownScope, {
 <script setup lang="ts">
 import { computed, provide, shallowRef, watch } from 'vue'
 import type { TextNode } from 'stream-markdown-parser'
+import { splitFadeTailTokens } from '../model/paced-text'
 
 const props = defineProps<{
   nodes: ParsedNode[]
   streaming?: boolean
+  /** Length of the freshly revealed tail slice eligible for gentle CSS fade-in. */
+  fadeTailLength?: number
   assistantUi?: boolean
   assistantUiOwner?: string
   appendAssistantUi?: (text: string) => Promise<boolean>
@@ -107,8 +110,7 @@ const blocks = computed(() => {
     if (node.type === 'code_block' || node.type === 'mermaid' || node.type === 'chart') {
       return { fence: node as AssistantFenceNode }
     }
-    // Plain paragraphs update directly with Vue. Other blocks retain the Markdown
-    // renderer and its citation, math, code and A2UI components.
+    // Plain paragraphs update directly with Vue and receive gentle tail fade + inline caret.
     if (node.type === 'paragraph' && !('maybeCheckbox' in node && node.maybeCheckbox) && Array.isArray(node.children) &&
         node.children.every(child => child.type === 'text' && !child.center && typeof child.content === 'string')) {
       return { text: (node.children as TextNode[]).map(child => child.content).join('') }
@@ -121,6 +123,11 @@ const blocks = computed(() => {
     return { nodes }
   })
 })
+
+function tailTokens(text: string) {
+  if (!props.streaming) return { stable: text, tokens: [] }
+  return splitFadeTailTokens(text, props.fadeTailLength ?? 0)
+}
 
 provide(assistantUiKey, {
   get enabled() { return props.assistantUi === true },
@@ -144,15 +151,113 @@ provide(assistantMediaContextKey, {
 </script>
 
 <template>
-  <div :class="liveBlocks ? 'markstream-vue' : undefined">
+  <div :class="[liveBlocks ? 'markstream-vue' : undefined, streaming ? 'assistant-markdown-streaming' : undefined]">
     <template v-for="(block, index) in blocks" :key="index">
-      <p v-if="block.text !== undefined" class="paragraph-node">{{ block.text }}</p>
+      <p v-if="block.text !== undefined" class="paragraph-node">
+        <template v-if="streaming && index === blocks.length - 1">
+          <template v-if="tailTokens(block.text).tokens.length">
+            {{ tailTokens(block.text).stable }}<span
+              v-for="token in tailTokens(block.text).tokens"
+              :key="token.key"
+              class="assistant-fade-word"
+            >{{ token.text }}</span>
+          </template>
+          <template v-else>{{ block.text }}</template>
+          <span class="assistant-stream-caret" aria-hidden="true" />
+        </template>
+        <template v-else>{{ block.text }}</template>
+      </p>
       <AssistantFence v-else-if="block.fence" :node="block.fence" />
-      <MarkdownRender v-else :nodes="block.nodes" :custom-id="assistantMarkdownScope" :final="!streaming"
-        mode="chat" dom-mode="minimal" html-policy="escape" :typewriter="false" :smooth-streaming="false"
-        :render-as-fragment="liveBlocks" :index-key="liveBlocks ? `${assistantUiOwner ?? 'reply'}:${index}` : undefined"
-        :batch-rendering="false" :defer-nodes-until-visible="false" :node-virtual="false" :max-live-nodes="0" :fade="false"
-        :show-tooltips="false" />
+      <div
+        v-else
+        class="assistant-markdown-block"
+        :class="streaming && index === blocks.length - 1 ? 'assistant-markdown-tail-block' : undefined"
+      >
+        <MarkdownRender
+          :nodes="block.nodes"
+          :custom-id="assistantMarkdownScope"
+          :final="!streaming"
+          mode="chat"
+          dom-mode="minimal"
+          html-policy="escape"
+          :typewriter="false"
+          :smooth-streaming="false"
+          :render-as-fragment="liveBlocks"
+          :index-key="liveBlocks ? `${assistantUiOwner ?? 'reply'}:${index}` : undefined"
+          :batch-rendering="false"
+          :defer-nodes-until-visible="false"
+          :node-virtual="false"
+          :max-live-nodes="0"
+          :fade="false"
+          :show-tooltips="false"
+        />
+      </div>
     </template>
   </div>
 </template>
+
+<style scoped>
+.assistant-markdown-block {
+  min-width: 0;
+}
+
+.assistant-fade-word {
+  display: inline;
+  animation: assistant-word-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.assistant-stream-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-inline-start: 2px;
+  vertical-align: -0.14em;
+  border-radius: 1px;
+  background: var(--primary);
+  opacity: 0.9;
+  animation: assistant-caret-pulse 1s ease-in-out infinite;
+}
+
+.assistant-markdown-tail-block :deep(p:last-of-type::after),
+.assistant-markdown-tail-block :deep(li:last-of-type::after) {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-inline-start: 3px;
+  vertical-align: -0.14em;
+  border-radius: 1px;
+  background: var(--primary);
+  animation: assistant-caret-pulse 1s ease-in-out infinite;
+}
+
+@keyframes assistant-word-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes assistant-caret-pulse {
+  0%, 42% {
+    opacity: 0.92;
+  }
+  58%, 100% {
+    opacity: 0.16;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .assistant-fade-word {
+    animation: none;
+  }
+  .assistant-stream-caret,
+  .assistant-markdown-tail-block :deep(p:last-of-type::after),
+  .assistant-markdown-tail-block :deep(li:last-of-type::after) {
+    animation: none;
+    opacity: 0.5;
+  }
+}
+</style>

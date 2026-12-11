@@ -7,6 +7,10 @@ import {
   guiPermissionGrantRequestSchema,
   guiPermissionResetRequestSchema,
 } from '../../../protocol/contracts/gui-control.js'
+import {
+  embeddedBrowserHostRegistrationSchema,
+  embeddedBrowserHostUnregisterSchema,
+} from '../../../protocol/contracts/embedded-browser.js'
 import type { GuiRoutesContext } from '../context.js'
 
 function isDshReadOnly(request: Request, ctx: GuiRoutesContext): boolean {
@@ -131,16 +135,86 @@ export function registerGuiControlRoutes(app: Express, ctx: GuiRoutesContext): v
     return await ctx.botRounds.allowBlockedOrigin(convId, jobId, request.body)
   }))
 
-  app.post('/api/runtime/cua/profiles/:profileKey/clear', (request, response) => {
-    if (!isLocalOrOwner(request, ctx)) {
-      throw new WorkbenchError('FORBIDDEN', '清空隔离浏览器 Profile 仅限本机桌面或本机浏览器。', 403)
+  app.post('/api/desktop/embedded-browser/register', (request, response) => {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (view?.kind !== 'owner') {
+      throw new WorkbenchError('FORBIDDEN', '内置浏览器宿主注册仅限本机桌面端（owner）。', 403)
+    }
+    const parsed = embeddedBrowserHostRegistrationSchema.safeParse(request.body)
+    if (!parsed.success) {
+      throw new WorkbenchError('INVALID_INPUT', '内置浏览器宿主注册参数无效。', 400)
+    }
+    response.json(ctx.guiControl.registerEmbeddedBrowserHost(parsed.data))
+  })
+
+  app.post('/api/desktop/embedded-browser/unregister', (request, response) => {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (view?.kind !== 'owner') {
+      throw new WorkbenchError('FORBIDDEN', '内置浏览器宿主注销仅限本机桌面端（owner）。', 403)
+    }
+    const parsed = embeddedBrowserHostUnregisterSchema.safeParse(request.body)
+    if (!parsed.success) {
+      throw new WorkbenchError('INVALID_INPUT', '内置浏览器宿主注销参数无效。', 400)
+    }
+    response.json(ctx.guiControl.unregisterEmbeddedBrowserHost(parsed.data))
+  })
+
+  app.post('/api/bots/:id/rounds/:job/gui-pause-handoff', ctx.localRead(async (request) => {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (view?.kind !== 'owner') {
+      throw new WorkbenchError('FORBIDDEN', '主动暂停并接管内置浏览器仅限本机桌面端（owner）。', 403)
     }
     if (ctx.health.snapshot().status === 'stalled') {
-      throw new WorkbenchError('CONFLICT', '工作台处于停滞态（stalled），禁止清空隔离浏览器 Profile。', 409)
+      throw new WorkbenchError('CONFLICT', '工作台处于停滞态（stalled），禁止发起人工接管。', 409)
     }
-    const profileKey = z.string().trim().min(1).max(240).parse(request.params.profileKey)
-    const cleared = ctx.guiControl.clearIsolatedProfile(profileKey)
-    response.json({ ok: true, cleared, profileKey })
+    const convId = opaqueId.parse(request.params.id)
+    const jobId = opaqueId.parse(request.params.job)
+    const body = request.body && typeof request.body === 'object' ? (request.body as Record<string, unknown>) : {}
+    const action = body.action === 'cancel' ? 'cancel' : 'pause'
+    ctx.botRounds.evidence(convId, jobId)
+    return await ctx.guiControl.requestUserPauseHandoff(jobId, action)
+  }))
+
+  app.post('/api/bots/:id/embedded-browser/origin-allow', (request, response) => {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (view?.kind !== 'owner') {
+      throw new WorkbenchError('FORBIDDEN', '内置浏览器工具栏添加 Origin 白名单仅限本机桌面端（owner）。', 403)
+    }
+    if (ctx.health.snapshot().status === 'stalled') {
+      throw new WorkbenchError('CONFLICT', '工作台处于停滞态（stalled），禁止修改白名单配置。', 409)
+    }
+    const convId = opaqueId.parse(request.params.id)
+    response.json(ctx.botRounds.allowIdleEmbeddedOrigin(convId, request.body))
+  })
+
+  app.get('/api/bots/:id/embedded-browser/projection', (request, response) => {
+    const view = ctx.sessionView(request.get('authorization'))
+    const viewKind: 'owner' | 'local' | 'dsh_writable' | 'dsh_readonly' =
+      view?.kind === 'owner'
+        ? 'owner'
+        : view?.kind === 'local'
+          ? 'local'
+          : view?.kind === 'dsh' && view.readOnly
+            ? 'dsh_readonly'
+            : 'dsh_writable'
+    const convId = opaqueId.parse(request.params.id)
+    response.json(ctx.botRounds.embeddedBrowserProjection(convId, viewKind))
+  })
+
+  app.post('/api/runtime/cua/profiles/:profileKey/clear', async (request, response, next) => {
+    try {
+      if (!isLocalOrOwner(request, ctx)) {
+        throw new WorkbenchError('FORBIDDEN', '清空隔离浏览器 Profile 仅限本机桌面或本机浏览器。', 403)
+      }
+      if (ctx.health.snapshot().status === 'stalled') {
+        throw new WorkbenchError('CONFLICT', '工作台处于停滞态（stalled），禁止清空隔离浏览器 Profile。', 409)
+      }
+      const profileKey = z.string().trim().min(1).max(240).parse(request.params.profileKey)
+      const cleared = await ctx.guiControl.clearIsolatedProfile(profileKey)
+      response.json({ ok: true, cleared, profileKey })
+    } catch (error) {
+      next(error)
+    }
   })
 
   app.get('/api/runtime/cua/running-apps', ctx.localRead(async (request) => {

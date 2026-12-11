@@ -232,25 +232,63 @@ function cleanupDriverOwnedProfileDir(driverProfileName: string | undefined): vo
   }
 }
 
-export function clearIsolatedProfile(dataDir: string, profileKey: string): boolean {
+export function resolveIsolatedProfilePartition(
+  dataDir: string,
+  assistantId: string,
+  scopeId: string,
+  profileName: string,
+): { profileKey: string; driverProfileName: string; generation: number } {
+  const profileKey = buildIsolatedProfileKey(assistantId, scopeId, profileName)
+  const current = readCuaWorkbenchConfig(dataDir)
+  const existing = current.isolatedProfiles.find(item => item.profileKey === profileKey)
+  const generation = existing?.generation ?? current.profileGenerations?.[profileKey] ?? 1
+  const driverProfileName = existing?.driverProfileName ?? buildDriverProfileName(profileKey, generation)
+  return { profileKey, driverProfileName, generation }
+}
+
+export function clearIsolatedProfileWithInfo(
+  dataDir: string,
+  profileKey: string,
+): { cleared: boolean; previousDriverProfileName?: string; nextDriverProfileName: string; nextGeneration: number } {
   const current = readCuaWorkbenchConfig(dataDir)
   const target = current.isolatedProfiles.find(item => item.profileKey === profileKey)
-  if (!target) return false
-  const dir = isolatedProfileDirPath(dataDir, target.assistantId, target.scopeId, target.profileName)
-  const root = resolve(guiProfilesRootDir(dataDir))
-  const resolved = resolve(dir)
-  if (resolved.startsWith(`${root}/`) && existsSync(resolved)) {
-    rmSync(resolved, { recursive: true, force: true })
+  const prevGen = target?.generation ?? current.profileGenerations?.[profileKey] ?? 1
+  const previousDriverProfileName = target?.driverProfileName ?? buildDriverProfileName(profileKey, prevGen)
+  if (target) {
+    const dir = isolatedProfileDirPath(dataDir, target.assistantId, target.scopeId, target.profileName)
+    const root = resolve(guiProfilesRootDir(dataDir))
+    const resolved = resolve(dir)
+    if (resolved.startsWith(`${root}/`) && existsSync(resolved)) {
+      rmSync(resolved, { recursive: true, force: true })
+    }
+    cleanupDriverOwnedProfileDir(target.driverProfileName)
   }
-  cleanupDriverOwnedProfileDir(target.driverProfileName)
-  // Increment generation so subsequent launch gets a guaranteed-clean driver Chromium profile (B-06 / AC-07)
-  const nextGen = (target.generation ?? current.profileGenerations?.[profileKey] ?? 1) + 1
+  // Always bump generation even if never ran a Bot round yet (supports G0/G1 pre-login & offline Web clear, FR-03.3 / AC-10)
+  const nextGeneration = prevGen + 1
+  const nextDriverProfileName = buildDriverProfileName(profileKey, nextGeneration)
   writeCuaWorkbenchConfig(dataDir, {
     ...current,
     isolatedProfiles: current.isolatedProfiles.filter(item => item.profileKey !== profileKey),
-    profileGenerations: { ...(current.profileGenerations ?? {}), [profileKey]: nextGen },
+    profileGenerations: { ...(current.profileGenerations ?? {}), [profileKey]: nextGeneration },
   })
-  return true
+  return { cleared: true, previousDriverProfileName, nextDriverProfileName, nextGeneration }
+}
+
+export function clearIsolatedProfile(dataDir: string, profileKey: string): boolean {
+  return clearIsolatedProfileWithInfo(dataDir, profileKey).cleared
+}
+
+export function listAssistantDriverProfileNames(dataDir: string, assistantId: string): string[] {
+  const current = readCuaWorkbenchConfig(dataDir)
+  const out = new Set<string>()
+  for (const item of current.isolatedProfiles) {
+    if (item.assistantId === assistantId && item.driverProfileName) out.add(item.driverProfileName)
+  }
+  const prefix = `${sanitizeSegment(assistantId)}__`
+  for (const [pk, gen] of Object.entries(current.profileGenerations ?? {})) {
+    if (pk.startsWith(prefix)) out.add(buildDriverProfileName(pk, gen))
+  }
+  return [...out]
 }
 
 export function clearIsolatedProfilesForAssistant(dataDir: string, assistantId: string): number {

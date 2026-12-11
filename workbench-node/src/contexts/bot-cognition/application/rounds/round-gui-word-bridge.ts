@@ -219,6 +219,8 @@ export async function createRoundGuiBroker(
       thumbnailMediaFile: req.thumbnailMediaFile,
       expiresAt: req.expiresAt,
       recordingSealedNote: req.recordingSealedNote,
+      executionCarrier: req.executionCarrier,
+      triggerSource: req.triggerSource,
       status: 'pending',
     }
     const deadlineMs = Date.now() + Math.max(1000, timeoutMs)
@@ -450,6 +452,11 @@ export async function createRoundGuiBroker(
     },
     requestApproval: requestGuiApproval,
     beginHandoffWait,
+    onFatalHostDisconnect: (reason) => {
+      if (!controller.signal.aborted) {
+        controller.abort(new Error(reason))
+      }
+    },
     traceHooks: {
       onPolicyDenied: (ev) => {
         const now = new Date().toISOString()

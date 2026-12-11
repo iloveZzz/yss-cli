@@ -6,13 +6,29 @@ import type { BotPlanStep, BotQuestion } from '@/services/workbench-bots'
 import type { JobActivity } from '@/services/workbench-platform'
 
 type Component = Extract<AgentToRendererMessage, { updateComponents: unknown }>['updateComponents']['components'][number]
-type Published = { kind: 'message'; row: JobActivity } | { kind: 'question'; question: BotQuestion }
+export type Published = { kind: 'message'; row: JobActivity } | { kind: 'question'; question: BotQuestion }
+
+export interface RoundSurfaceResult {
+  label: string
+  final?: JobActivity
+  fallback: string
+  incomplete: string[]
+}
+
+export interface RoundSurfaceInput {
+  running: boolean
+  plan: BotPlanStep[]
+  questions: BotQuestion[]
+  result?: RoundSurfaceResult
+}
+
 export interface RoundContent {
   running: boolean
   plan: BotPlanStep[]
   published: Published[]
-  result?: { label: string; final?: JobActivity; fallback: string; incomplete: string[] }
+  result?: RoundSurfaceResult
 }
+
 interface QuestionControl { label: string; activate: NodeAction }
 export interface QuestionControls {
   choices: QuestionControl[]
@@ -20,9 +36,13 @@ export interface QuestionControls {
   write: (value: string) => void
   listen: (onAction: (event: ActionPayload) => void) => () => void
 }
-interface RoundSurface {
-  content: RoundContent
+
+export interface RoundSurface {
+  running: boolean
+  plan: BotPlanStep[]
+  resolvedQuestions: Map<string, BotQuestion>
   questions: Map<string, QuestionControls>
+  result?: RoundSurfaceResult
   openTrace: NodeAction
   dispose: () => void
 }
@@ -30,7 +50,30 @@ interface RoundSurface {
 const catalogId = 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json'
 const field = (id: string) => ({ '@path': '/' + id })
 export const questionNodeId = (question: BotQuestion) => 'question_' + question.eventId
-const publishedId = (item: Published) => item.kind === 'message' ? 'message_' + item.row.id : questionNodeId(item.question)
+
+/**
+ * Stable structural fingerprint for A2UI surface construction.
+ * Intentionally excludes streaming message/reasoning text so token deltas
+ * never rebuild or dispose the A2UI MessageProcessor or active question drafts.
+ */
+export function roundSurfaceStructureKey(source: RoundSurfaceInput): string {
+  return JSON.stringify({
+    running: source.running,
+    plan: source.plan.map(step => [step.title, step.status]),
+    questions: source.questions.map(q => [
+      q.id,
+      q.eventId,
+      q.state,
+      q.prompt,
+      q.reason,
+      q.answer ?? '',
+      q.options.map(o => o.label),
+    ]),
+    result: source.result
+      ? [source.result.label, source.result.fallback, source.result.incomplete]
+      : null,
+  })
+}
 
 function propsOf(node: unknown, type?: string) {
   if (!isComponentNode(node) || node.state !== 'resolved' || type && node.type !== type) throw new Error('本轮组件无法解析')
@@ -55,7 +98,7 @@ function buttonControl(node: unknown): QuestionControl {
   return { label: resolvedText(button.child), activate: button.action as NodeAction }
 }
 
-export function roundSurface(conversation: string, round: string, source: RoundContent, openTrace: () => void): RoundSurface {
+export function roundSurface(conversation: string, round: string, source: RoundSurfaceInput, openTrace: () => void): RoundSurface {
   const surfaceId = 'bot_' + round
   const listeners = new Map<string, (event: ActionPayload) => void>()
   const processor = new MessageProcessor([basicCatalog], action => {
@@ -89,10 +132,8 @@ export function roundSurface(conversation: string, round: string, source: RoundC
   if (source.plan.length || source.running) {
     card('plan', [...source.plan.map((step, index) => text('step_' + index, step.title)), ...(source.running ? [trace] : [])])
   }
-  for (const item of source.published) {
-    const id = publishedId(item)
-    if (item.kind === 'message') { sections.push(text(id, item.row.text)); continue }
-    const question = item.question
+  for (const question of source.questions) {
+    const id = questionNodeId(question)
     const children = [text(id + '_title', question.prompt), text(id + '_reason', question.reason)]
     if (question.state === 'open' && source.running) {
       const draft = id + '_draft'
@@ -109,6 +150,9 @@ export function roundSurface(conversation: string, round: string, source: RoundC
   if (source.result) {
     card('result', [text('result_title', source.result.label), text('result_body', source.result.final?.text ?? source.result.fallback),
       ...source.result.incomplete.map((step, index) => text('remaining_' + index, step)), trace])
+  }
+  if (!sections.length) {
+    sections.push(trace)
   }
   components.push({ id: 'root', component: 'Column', children: sections })
 
@@ -128,11 +172,11 @@ export function roundSurface(conversation: string, round: string, source: RoundC
     const parts = (id: string) => childrenOf(propsOf(propsOf(root.get(id), 'Card').child, 'Column'))
     const plan = source.plan.length ? parts('plan') : undefined
     const questions = new Map<string, QuestionControls>()
-    const published = source.published.map((item): Published => {
-      const id = publishedId(item)
-      if (item.kind === 'message') return { kind: 'message', row: { ...item.row, text: resolvedText(root.get(id)) } }
+    const resolvedQuestions = new Map<string, BotQuestion>()
+    for (const item of source.questions) {
+      const id = questionNodeId(item)
       const values = parts(id)
-      const question = { ...item.question, prompt: resolvedText(values.get(id + '_title')), reason: resolvedText(values.get(id + '_reason')) }
+      const question = { ...item, prompt: resolvedText(values.get(id + '_title')), reason: resolvedText(values.get(id + '_reason')) }
       if (question.state === 'open' && source.running) {
         const answer = propsOf(values.get(id + '_reply'), 'TextField').value
         if (!(answer instanceof WritableBinding) || answer.path !== '/' + id + '_draft') throw new Error('答复绑定无效')
@@ -143,28 +187,27 @@ export function roundSurface(conversation: string, round: string, source: RoundC
           listen(listener) { listeners.set(question.id, listener); return () => { listeners.delete(question.id) } }
         })
       } else if (question.state === 'answered') question.answer = resolvedText(values.get(id + '_receipt'))
-      return { kind: 'question', question }
-    })
+      resolvedQuestions.set(question.id, question)
+    }
     const result = source.result && parts('result')
     const resultText = result ? resolvedText(result.get('result_body')) : undefined
+    const openTraceNode = result ? result.get('open_trace') : plan ? plan.get('open_trace') : root.get('open_trace')
     return {
-      content: {
-        running: source.running,
-        plan: plan ? source.plan.map((step, index) => ({ ...step, title: resolvedText(plan.get('step_' + index)) })) : [],
-        published,
-        result: result && source.result && resultText !== undefined ? {
-          label: resolvedText(result.get('result_title')),
-          final: source.result.final && { ...source.result.final, text: resultText },
-          fallback: source.result.final ? '' : resultText,
-          incomplete: source.result.incomplete.map((_, index) => resolvedText(result.get('remaining_' + index)))
-        } : undefined,
-      },
+      running: source.running,
+      plan: plan ? source.plan.map((step, index) => ({ ...step, title: resolvedText(plan.get('step_' + index)) })) : [],
+      resolvedQuestions,
       questions,
-      openTrace: buttonControl((result ?? plan ?? parts('plan')).get(trace)).activate,
+      result: result && source.result && resultText !== undefined ? {
+        label: resolvedText(result.get('result_title')),
+        final: source.result.final && { ...source.result.final, text: resultText },
+        fallback: source.result.final ? '' : resultText,
+        incomplete: source.result.incomplete.map((_, index) => resolvedText(result.get('remaining_' + index)))
+      } : undefined,
+      openTrace: openTraceNode ? buttonControl(openTraceNode).activate : () => Promise.resolve(openTrace()),
       dispose
     }
-  } catch (error) {
+  } catch (cause) {
     dispose()
-    throw error
+    throw cause
   }
 }

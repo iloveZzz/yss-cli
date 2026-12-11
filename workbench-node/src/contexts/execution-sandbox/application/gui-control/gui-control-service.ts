@@ -12,16 +12,27 @@ import type {
   GuiRunningAppDto,
   GuiRuntimeStatusDto,
 } from '../../../../protocol/contracts/gui-control.js'
+import type {
+  EmbeddedBrowserHostRegistration,
+  EmbeddedBrowserHostUnregister,
+} from '../../../../protocol/contracts/embedded-browser.js'
 import type { SelfIdentityContext } from '../../domain/gui-control-policy.js'
+import {
+  canUseEmbeddedBrowserWithoutCuaDriver,
+  shouldRouteBrowserToEmbedded,
+} from '../../domain/gui-handoff-policy.js'
 import { CuaDriverClient } from '../../infrastructure/cua-client.js'
+import { EmbeddedBrowserBridge } from '../../infrastructure/embedded-browser-bridge.js'
 import {
   buildIsolatedProfileKey,
-  clearIsolatedProfile,
+  clearIsolatedProfileWithInfo,
   clearIsolatedProfilesForAssistant,
+  listAssistantDriverProfileNames,
   readCuaWorkbenchConfig,
   readDefaultGuiHostingMode,
   readEmbeddedHostRuntimeDescriptor,
   registerIsolatedProfileUsage,
+  resolveIsolatedProfilePartition,
   type EmbeddedCuaHostDescriptor,
 } from '../../infrastructure/cua-config.js'
 import {
@@ -41,6 +52,7 @@ export class GuiControlService {
   readonly dataDir: string
   readonly mediaStore: GuiMediaStore
   private readonly client: CuaDriverClient
+  private readonly embeddedBridge: EmbeddedBrowserBridge
   private readonly permissions: GuiPermissionManager
   private selfWorkbenchPort: number | null
 
@@ -65,6 +77,7 @@ export class GuiControlService {
     const env = opts.env ?? process.env
     const hasCustomEmbeddedDescriptor = Boolean(opts.embeddedDescriptor)
     this.mediaStore = opts.mediaStore ?? new GuiMediaStore(opts.dataDir)
+    this.embeddedBridge = new EmbeddedBrowserBridge(opts.dataDir)
     this.client = new CuaDriverClient({
       embeddedDescriptor: opts.embeddedDescriptor ?? readEmbeddedHostRuntimeDescriptor(opts.dataDir, env),
       env,
@@ -95,10 +108,47 @@ export class GuiControlService {
     const pids = [process.pid]
     const hostPid = this.client.getEmbeddedDescriptor().hostPid
     if (hostPid && !pids.includes(hostPid)) pids.push(hostPid)
+    const ebPid = this.embeddedBridge.getDesktopPid()
+    if (ebPid && !pids.includes(ebPid)) pids.push(ebPid)
     return {
       selfPids: pids,
       selfWorkbenchPort: this.selfWorkbenchPort,
     }
+  }
+
+  registerEmbeddedBrowserHost(input: EmbeddedBrowserHostRegistration): { ok: true; active: boolean } {
+    return this.embeddedBridge.register(input)
+  }
+
+  unregisterEmbeddedBrowserHost(input: EmbeddedBrowserHostUnregister): { ok: true; removed: boolean } {
+    return this.embeddedBridge.unregister(input)
+  }
+
+  isEmbeddedBrowserAvailable(): boolean {
+    return this.embeddedBridge.isAvailable()
+  }
+
+  canBypassCuaDriverForPolicy(policy: EffectiveGuiControlPolicy): boolean {
+    return canUseEmbeddedBrowserWithoutCuaDriver(policy, this.embeddedBridge.isAvailable())
+  }
+
+  resolveEmbeddedPartition(assistantId: string, scopeId: string, profileName = 'default'): {
+    profileKey: string
+    driverProfileName: string
+    generation: number
+  } {
+    return resolveIsolatedProfilePartition(this.dataDir, assistantId, scopeId, profileName)
+  }
+
+  async requestUserPauseHandoff(
+    jobId: string,
+    action: 'pause' | 'cancel' = 'pause',
+  ): Promise<{ ok: boolean; message: string; state: 'paused_immediately' | 'pause_pending_atomic_step' | 'resumed' }> {
+    const round = this.activeRounds.get(jobId)
+    if (!round?.requestUserPauseHandoff) {
+      return { ok: false, message: '当前轮次没有支持主动接管的内置浏览器会话。', state: 'paused_immediately' }
+    }
+    return await round.requestUserPauseHandoff(action)
   }
 
   getActiveGuiRoundCount(): number {
@@ -133,7 +183,11 @@ export class GuiControlService {
   }
 
   async getStatus(opts: { refresh?: boolean; redactPaths?: boolean } = {}): Promise<GuiRuntimeStatusDto> {
-    return await this.permissions.getStatus(opts)
+    const st = await this.permissions.getStatus(opts)
+    return {
+      ...st,
+      embeddedBrowserAvailable: this.embeddedBridge.isAvailable(),
+    }
   }
 
   async setPreferredMode(preferredMode: GuiHostingMode): Promise<GuiRuntimeStatusDto> {
@@ -160,7 +214,7 @@ export class GuiControlService {
     return await this.permissions.listRunningApps()
   }
 
-  clearIsolatedProfile(profileKey: string): boolean {
+  async clearIsolatedProfile(profileKey: string): Promise<boolean> {
     const activeLease = this.isolatedNamedLeases.get(profileKey)
     if (activeLease) {
       throw new WorkbenchError(
@@ -169,12 +223,29 @@ export class GuiControlService {
         409,
       )
     }
-    return clearIsolatedProfile(this.dataDir, profileKey)
+    const res = clearIsolatedProfileWithInfo(this.dataDir, profileKey)
+    if (res.previousDriverProfileName && this.embeddedBridge.isAvailable()) {
+      await this.embeddedBridge
+        .callRpc(
+          'clear_partition',
+          {
+            partitionKey: res.previousDriverProfileName,
+            nextPartitionKey: res.nextDriverProfileName,
+          },
+          { timeoutMs: 4_000 },
+        )
+        .catch(() => undefined)
+    }
+    return res.cleared
   }
 
   cleanupAssistantResources(assistantId: string): { clearedProfiles: number; removedMediaRounds: number } {
+    const partitionKeys = listAssistantDriverProfileNames(this.dataDir, assistantId)
     const clearedProfiles = clearIsolatedProfilesForAssistant(this.dataDir, assistantId)
     const removedMediaRounds = this.mediaStore.deleteByOwner({ assistantId })
+    if (this.embeddedBridge.isAvailable()) {
+      void this.embeddedBridge.callRpc('cleanup_assistant', { assistantId, partitionKeys }).catch(() => undefined)
+    }
     return { clearedProfiles, removedMediaRounds }
   }
 
@@ -291,17 +362,25 @@ export class GuiControlService {
       throw new WorkbenchError('GUI_DISABLED', 'G0 档位不创建 GUI 控制代理。', 400)
     }
 
-    const status = await this.getStatus({ refresh: true })
-    if (!status.ready || status.activeMode === 'unavailable') {
-      const firstIssue = status.issues.find(i => i.severity === 'error')?.message ?? 'cua-driver 尚未就绪'
-      throw new WorkbenchError(
-        'GUI_RUNTIME_NOT_READY',
-        `桌面控制尚未就绪，无法派发 ${params.policy.level} 轮次：${firstIssue}`,
-        409,
-      )
+    const embeddedAvailable = this.embeddedBridge.isAvailable()
+    const useEmbeddedBrowser = shouldRouteBrowserToEmbedded(params.policy, embeddedAvailable)
+    const skipCuaDriver = canUseEmbeddedBrowserWithoutCuaDriver(params.policy, embeddedAvailable)
+
+    let activeMode: GuiHostingMode = 'standalone'
+    let boundGeneration = 0
+    if (!skipCuaDriver) {
+      const status = await this.getStatus({ refresh: true })
+      if (!status.ready || status.activeMode === 'unavailable') {
+        const firstIssue = status.issues.find(i => i.severity === 'error')?.message ?? 'cua-driver 尚未就绪'
+        throw new WorkbenchError(
+          'GUI_RUNTIME_NOT_READY',
+          `桌面控制尚未就绪，无法派发 ${params.policy.level} 轮次：${firstIssue}`,
+          409,
+        )
+      }
+      activeMode = status.activeMode
+      boundGeneration = status.daemonGeneration
     }
-    const activeMode: GuiHostingMode = status.activeMode
-    const boundGeneration = status.daemonGeneration
 
     // Acquire leases upfront with fail-fast structured conflict reporting
     let acquiredNative = false
@@ -390,7 +469,7 @@ export class GuiControlService {
         })
       }
 
-      if (params.policy.recordTrace) {
+      if (params.policy.recordTrace && !skipCuaDriver) {
         const recRes = await this.acquireRecorderLease(activeMode, params, params.policy.recordVideo)
         if (!recRes.ok) {
           throw new WorkbenchError('GUI_LEASE_CONFLICT', recRes.message, 409, {
@@ -430,6 +509,9 @@ export class GuiControlService {
         dataDir: this.dataDir,
         mediaStore: this.mediaStore,
         client: this.client,
+        embeddedBridge: this.embeddedBridge,
+        useEmbeddedBrowser,
+        skipCuaDriver,
         params,
         activeMode,
         boundGeneration,

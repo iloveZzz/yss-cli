@@ -8,6 +8,8 @@ import type {
   GuiHostingMode,
   GuiLeaseHolderSummary,
 } from '../../../../protocol/contracts/gui-control.js'
+import type { EmbeddedBrowserExecutionCarrier } from '../../../../protocol/contracts/embedded-browser.js'
+import type { EmbeddedBrowserBridge } from '../../infrastructure/embedded-browser-bridge.js'
 import type {
   AppIdentityInput,
   GuiRedlineCode,
@@ -50,6 +52,8 @@ export interface GuiApprovalRequestPayload {
   recheckNotice?: string
   recheckNoticeRedacted?: string
   recordingSealedNote?: string
+  executionCarrier?: EmbeddedBrowserExecutionCarrier
+  triggerSource?: 'model_request' | 'user_pause'
 }
 
 export interface GuiApprovalDecision {
@@ -106,6 +110,7 @@ export interface GuiRoundBrokerParams {
   reverifyBeforeExecute: () => { ok: true } | { ok: false; reason: string }
   requestApproval: (req: GuiApprovalRequestPayload) => Promise<GuiApprovalDecision>
   beginHandoffWait?: (req: GuiApprovalRequestPayload, timeoutMs: number) => GuiHandoffWaitHandle
+  onFatalHostDisconnect?: (reason: string) => void
   traceHooks?: GuiRoundTraceHooks
 }
 
@@ -131,9 +136,13 @@ export interface ActiveGuiRoundRecord {
   assistantId: string
   assistantName?: string
   level: EffectiveGuiControlPolicy['level']
-  waitingApproval: boolean
-  startedAt: string
+  readonly waitingApproval: boolean
+  readonly executionCarrier?: EmbeddedBrowserExecutionCarrier
+  readonly startedAt: string
   focusBrowser?: () => Promise<{ ok: boolean; message: string }>
+  requestUserPauseHandoff?: (
+    action?: 'pause' | 'cancel',
+  ) => Promise<{ ok: boolean; message: string; state: 'paused_immediately' | 'pause_pending_atomic_step' | 'resumed' }>
   cleanup: (opts?: { crashed?: boolean }) => Promise<void>
 }
 
@@ -185,6 +194,9 @@ export interface GuiRoundContext {
   readonly dataDir: string
   readonly mediaStore: GuiMediaStore
   readonly client: CuaDriverClient
+  readonly embeddedBridge?: EmbeddedBrowserBridge
+  readonly useEmbeddedBrowser: boolean
+  readonly skipCuaDriver: boolean
   readonly params: GuiRoundBrokerParams
   readonly activeMode: GuiHostingMode
   readonly boundGeneration: number
@@ -197,7 +209,7 @@ export interface GuiRoundContext {
   readonly acquiredNative: boolean
   readonly acquiredProfileKey?: string
   readonly acquiredDriverProfileName?: string
-  readonly activeRecord: ActiveGuiRoundRecord
+  readonly activeRecord: ActiveGuiRoundRecord & { waitingApproval: boolean; executionCarrier?: EmbeddedBrowserExecutionCarrier }
   readonly leases: GuiRoundLeaseHooks
   readonly getSelfWorkbenchPort: () => number | null
   readonly getSelfIdentityContext: () => SelfIdentityContext
@@ -224,6 +236,10 @@ export interface GuiRoundContext {
   activeBrowserWindowId?: number | string
   activeBrowserTargetId?: string
   activeBrowserTabId?: string
+  activeBrowserPartitionKey?: string
+  executionCarrier?: EmbeddedBrowserExecutionCarrier
+  userPauseRequested?: boolean
+  inFlightEmbeddedTool?: boolean
   activeBrowserTabs: Array<Record<string, unknown>>
   readonly observedBrowserRefs: Map<string, { role?: string; name?: string; secure?: boolean }>
   currentBrowserUrl?: string

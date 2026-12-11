@@ -21,7 +21,7 @@ import {
   clearCuaIsolatedProfile,
   defaultAssistantGuiControl,
   getCuaRuntimeStatus,
-  guiBrowserProfileModeLabels,
+  getGuiBrowserProfileModeLabels,
   guiControlLevelDescriptions,
   guiControlLevelLabels,
   guiControlLevelRank,
@@ -36,6 +36,7 @@ import {
   type GuiNativeAppAllowEntry,
   type GuiRunningApp,
 } from '@/services/workbench-cua'
+import { isDesktopEmbeddedBrowserAvailable } from '@/services/desktop-browser'
 
 const props = defineProps<{
   bot: Assistant
@@ -43,12 +44,13 @@ const props = defineProps<{
   readOnly?: boolean
 }>()
 const emit = defineEmits<{ changed: [] }>()
+const isDesktopEmbedded = isDesktopEmbeddedBrowserAvailable()
 const guiMeta = computed(() => ({
   levels: guiControlLevels,
   shortLabels: guiControlLevelShortLabels,
   labels: guiControlLevelLabels,
   descriptions: guiControlLevelDescriptions,
-  profileModeLabels: guiBrowserProfileModeLabels,
+  profileModeLabels: getGuiBrowserProfileModeLabels(isDesktopEmbedded),
 }))
 
 const { sourceState } = useWorkbench()
@@ -234,7 +236,7 @@ function syncFromConfig(clearMessages = false) {
     allowProjectPrototypePreview: Boolean(src.allowProjectPrototypePreview),
     allowedNativeApps: src.allowedNativeApps.map(a => ({ ...a })),
     allowAttachChrome: Boolean(src.allowAttachChrome || src.browserProfileMode === 'attach_chrome'),
-    browserProfileMode: src.browserProfileMode ?? 'isolated_new',
+    browserProfileMode: src.browserProfileMode ?? 'isolated_named',
     browserProfileName: src.browserProfileName ?? 'default',
   }
   if (clearMessages) {
@@ -264,8 +266,8 @@ const dirty = computed(() => {
     allowProjectPrototypePreview: draft.value.allowProjectPrototypePreview,
     allowedNativeApps: draft.value.allowedNativeApps,
     allowAttachChrome: Boolean(draft.value.allowAttachChrome || draft.value.browserProfileMode === 'attach_chrome'),
-    browserProfileMode: draft.value.browserProfileMode ?? 'isolated_new',
-    browserProfileName: draft.value.browserProfileMode === 'isolated_named' ? (draft.value.browserProfileName?.trim() || 'default') : undefined,
+    browserProfileMode: draft.value.browserProfileMode ?? 'isolated_named',
+    browserProfileName: (draft.value.browserProfileMode ?? 'isolated_named') === 'isolated_named' ? (draft.value.browserProfileName?.trim() || 'default') : undefined,
   }) !== JSON.stringify({
     maxLevel: saved.maxLevel,
     defaultLevel: saved.defaultLevel,
@@ -273,8 +275,8 @@ const dirty = computed(() => {
     allowProjectPrototypePreview: saved.allowProjectPrototypePreview,
     allowedNativeApps: saved.allowedNativeApps,
     allowAttachChrome: Boolean(saved.allowAttachChrome || saved.browserProfileMode === 'attach_chrome'),
-    browserProfileMode: saved.browserProfileMode ?? 'isolated_new',
-    browserProfileName: saved.browserProfileMode === 'isolated_named' ? (saved.browserProfileName?.trim() || 'default') : undefined,
+    browserProfileMode: saved.browserProfileMode ?? 'isolated_named',
+    browserProfileName: (saved.browserProfileMode ?? 'isolated_named') === 'isolated_named' ? (saved.browserProfileName?.trim() || 'default') : undefined,
   })
 })
 
@@ -560,7 +562,7 @@ async function save() {
           />
         </div>
         <RadioGroup
-          :model-value="draft.browserProfileMode ?? 'isolated_new'"
+          :model-value="draft.browserProfileMode ?? 'isolated_named'"
           :disabled="effectiveReadOnly || busy"
           class="space-y-1.5"
           @update:model-value="updateBrowserProfileMode($event as GuiBrowserProfileMode)"
@@ -568,7 +570,7 @@ async function save() {
           <Label
             for="bot-gui-profile-named"
             class="flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 cursor-pointer transition-colors"
-            :class="(draft.browserProfileMode ?? 'isolated_new') === 'isolated_named' ? 'border-primary/60 bg-primary/5' : 'border-border hover:bg-accent/50'"
+            :class="(draft.browserProfileMode ?? 'isolated_named') === 'isolated_named' ? 'border-primary/60 bg-primary/5' : 'border-border hover:bg-accent/50'"
           >
             <span class="flex min-w-0 items-center gap-2">
               <RadioGroupItem id="bot-gui-profile-named" value="isolated_named" class="shrink-0" />
@@ -582,14 +584,14 @@ async function save() {
           <Label
             for="bot-gui-profile-new"
             class="flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 cursor-pointer transition-colors"
-            :class="(draft.browserProfileMode ?? 'isolated_new') === 'isolated_new' ? 'border-primary/60 bg-primary/5' : 'border-border hover:bg-accent/50'"
+            :class="(draft.browserProfileMode ?? 'isolated_named') === 'isolated_new' ? 'border-primary/60 bg-primary/5' : 'border-border hover:bg-accent/50'"
           >
             <span class="flex min-w-0 items-center gap-2">
               <RadioGroupItem id="bot-gui-profile-new" value="isolated_new" class="shrink-0" />
               <span class="truncate text-xs font-medium">{{ guiMeta.profileModeLabels.isolated_new }}</span>
             </span>
             <HelpTip
-              text="每轮启动空白隔离浏览器，轮末即清理，适合首登与清缓存验证。"
+              text="每轮启动空白临时无痕分区，轮末自动释放登录态，适合首登与清缓存验证；若需跨轮保持登录态请切回持久化档案。"
               label="查看每次全新隔离说明"
             />
           </Label>

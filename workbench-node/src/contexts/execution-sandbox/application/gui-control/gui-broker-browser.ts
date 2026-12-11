@@ -2,6 +2,8 @@ import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { inspectBitmapBuffer } from '../../../../kernel/image-processor.js'
 import type { GuiEvidenceItemDto } from '../../../../protocol/contracts/gui-control.js'
+import { EMBEDDED_BROWSER_CARRIER_LABELS } from '../../../../protocol/contracts/embedded-browser.js'
+import { recordPrepareEvidence } from './gui-broker-media.js'
 import { checkUrlAgainstOriginPolicy } from '../../domain/gui-control-policy.js'
 import { formatBrowserPersistenceInfo, isSensitiveBrowserRefMeta, sanitizeUrlForDisplay } from '../../domain/gui-handoff-policy.js'
 import type { CuaToolCallResult } from '../../infrastructure/cua-client.js'
@@ -77,9 +79,10 @@ export function updateBrowserHandlesFromStructured(
     const rawTabs = structured.tabs.filter(
       (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'),
     )
-    const safeTabs = filterSafeBrowserTabs(ctx, rawTabs, ctx.attachedExistingChrome)
-    if (ctx.attachedExistingChrome) {
-      // Never leak non-whitelisted user tab titles/URLs from existing Chrome into model context
+    const enforceSafeTabFilter = ctx.attachedExistingChrome || ctx.useEmbeddedBrowser
+    const safeTabs = filterSafeBrowserTabs(ctx, rawTabs, enforceSafeTabFilter)
+    if (enforceSafeTabFilter) {
+      // Never leak non-whitelisted user tab titles/URLs into model context
       structured.tabs = safeTabs
     }
     if (safeTabs.length > 0) {
@@ -178,6 +181,7 @@ export async function handleBrowserPrepare(
   ctx: GuiRoundContext,
   toolName: string,
   args: Record<string, unknown>,
+  toolCallId?: string,
 ): Promise<CuaToolCallResult> {
   if (ctx.effectivePolicy.level === 'G1') {
     ctx.emitPolicyDenied(toolName, 'LEVEL_INSUFFICIENT', 'G1 档位不支持隔离浏览器。', args)
@@ -451,27 +455,11 @@ export async function handleBrowserPrepare(
     }
   }
 
-  const payload = {
-    session: ctx.sessionTag,
-    connectionMode,
-    modeLabel: persistence.modeLabel,
-    persistenceMode: persistence.persistenceMode,
-    persistenceLabel: persistence.persistenceLabel,
-    profileMode: ctx.effectivePolicy.browserProfileMode,
-    profileName: ctx.effectivePolicy.browserProfileName,
-    profileKey: ctx.acquiredProfileKey,
-    allowedOrigins: ctx.effectivePolicy.allowedOrigins,
-    ephemeralPreviewOrigin: ctx.ephemeralPreview?.origin,
-    previewUrl,
-    driverPrepared: driverPrep.ok,
-    ...(ctx.activeBrowserPid !== undefined ? { pid: ctx.activeBrowserPid } : {}),
-    ...(ctx.activeBrowserWindowId !== undefined ? { window_id: ctx.activeBrowserWindowId } : {}),
-    ...(ctx.activeBrowserTargetId ? { target_id: ctx.activeBrowserTargetId } : {}),
-    ...(ctx.activeBrowserTabId ? { tab_id: ctx.activeBrowserTabId } : {}),
-    ...(ctx.activeBrowserTabs.length > 0 ? { tabs: ctx.activeBrowserTabs } : {}),
-    ...(driverPrep.structured ? { browser: driverPrep.structured } : {}),
-    ...(!driverPrep.ok ? { driverMessage: driverPrep.rawText } : {}),
-  }
+  const carrier = connectionMode === 'attach_chrome' ? 'attached_chrome' : 'external_isolated'
+  ctx.executionCarrier = carrier
+  ctx.activeRecord.executionCarrier = carrier
+  recordPrepareEvidence(ctx, carrier, `准备${EMBEDDED_BROWSER_CARRIER_LABELS[carrier]}${requestedUrl ? ` · ${sanitizeUrlForDisplay(requestedUrl)}` : ''}`, toolCallId, driverPrep.ok ? 'confirmed' : 'partial')
+  const payload = { session: ctx.sessionTag, connectionMode, executionCarrier: carrier, executionCarrierLabel: EMBEDDED_BROWSER_CARRIER_LABELS[carrier], modeLabel: persistence.modeLabel, persistenceMode: persistence.persistenceMode, persistenceLabel: persistence.persistenceLabel, profileMode: ctx.effectivePolicy.browserProfileMode, profileName: ctx.effectivePolicy.browserProfileName, profileKey: ctx.acquiredProfileKey, allowedOrigins: ctx.effectivePolicy.allowedOrigins, ephemeralPreviewOrigin: ctx.ephemeralPreview?.origin, previewUrl, driverPrepared: driverPrep.ok, ...(ctx.activeBrowserPid !== undefined ? { pid: ctx.activeBrowserPid } : {}), ...(ctx.activeBrowserWindowId !== undefined ? { window_id: ctx.activeBrowserWindowId } : {}), ...(ctx.activeBrowserTargetId ? { target_id: ctx.activeBrowserTargetId } : {}), ...(ctx.activeBrowserTabId ? { tab_id: ctx.activeBrowserTabId } : {}), ...(ctx.activeBrowserTabs.length > 0 ? { tabs: ctx.activeBrowserTabs } : {}), ...(driverPrep.structured ? { browser: driverPrep.structured } : {}), ...(!driverPrep.ok ? { driverMessage: driverPrep.rawText } : {}) }
   const text = JSON.stringify(payload, null, 2)
   return {
     ok: true,

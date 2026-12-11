@@ -23,7 +23,7 @@ const props = defineProps<{
 const emit = defineEmits<{ select: [option: AssistantA2uiSelection] }>()
 
 function isContainer(node: AssistantA2uiNode): node is Container {
-  return node.kind === 'Card' || node.kind === 'Column'
+  return node.kind === 'Card' || node.kind === 'Column' || node.kind === 'Row'
 }
 
 function content(node: Container): AssistantA2uiNode[] {
@@ -73,6 +73,7 @@ function childHeading(child: AssistantA2uiNode) {
     :is="node.kind === 'Card' && !outer && !optionLayout ? Card : 'div'"
     v-if="container"
     class="a2ui-group"
+    :class="{ 'a2ui-row': node.kind === 'Row' }"
     :data-option-layout="optionLayout"
     :data-group-layout="optionGroups"
     :data-selected="option && selected ? true : undefined"
@@ -91,17 +92,18 @@ function childHeading(child: AssistantA2uiNode) {
       @select="emit('select', $event)"
     />
   </component>
+  <hr v-else-if="node.kind === 'Divider'" class="a2ui-divider" />
   <component
-    :is="heading || 'p'"
+    :is="heading || (node.heading ? 'h4' : 'p')"
     v-else-if="node.kind === 'Text' && node.text.trim()"
     class="a2ui-text"
-    :class="{ 'a2ui-caption': node.caption, 'a2ui-heading': heading }"
+    :class="{ 'a2ui-caption': node.caption, 'a2ui-heading': heading || node.heading }"
     dir="auto"
   >{{ node.text }}</component>
   <Collapsible v-else-if="node.kind === 'details'" as-child>
     <div class="a2ui-evidence">
       <CollapsibleTrigger as-child>
-        <Button type="button" variant="ghost" size="sm" class="a2ui-action a2ui-evidence-toggle">
+        <Button type="button" variant="ghost" size="xs" class="a2ui-action a2ui-evidence-toggle">
           <span dir="auto">{{ node.buttonLabel }}</span>
           <ChevronDown aria-hidden="true" />
         </Button>
@@ -116,7 +118,7 @@ function childHeading(child: AssistantA2uiNode) {
       v-if="interactive"
       type="button"
       :variant="node.variant === 'borderless' ? 'ghost' : 'outline'"
-      size="sm"
+      size="xs"
       class="a2ui-action a2ui-choice"
       :aria-label="node.buttonLabel.includes(node.optionLabel) ? undefined : `${node.buttonLabel} · ${node.optionLabel}`"
       :aria-pressed="selected"
@@ -136,6 +138,17 @@ function childHeading(child: AssistantA2uiNode) {
   min-width: 0;
   align-content: start;
   gap: 10px;
+}
+.a2ui-group.a2ui-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.a2ui-divider {
+  border: 0;
+  border-block-start: 1px solid color-mix(in srgb, var(--a2ui-border) 75%, transparent);
+  margin: 2px 0;
 }
 .a2ui-group[data-slot='card'] {
   gap: 8px;
@@ -184,13 +197,13 @@ h4.a2ui-text.a2ui-heading {
 .a2ui-action {
   justify-self: start;
   max-width: 100%;
-  min-width: 34px;
-  min-height: 34px;
+  min-width: 28px;
+  min-height: 28px;
   height: auto;
-  padding-block: 6px;
+  padding: 4px 10px;
   border-radius: var(--brand-border-radius);
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 12px;
+  line-height: 1.4;
   text-align: start;
   white-space: normal;
   overflow-wrap: anywhere;

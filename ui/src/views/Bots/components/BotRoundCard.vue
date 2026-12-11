@@ -1,30 +1,36 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { Check, ChevronDown, ChevronUp, Copy, CornerDownRight, CornerUpLeft, GitBranchPlus, Link2, Quote, RotateCcw, Workflow } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
-import { useWorkbenchFeedback, useWorkbenchMotion, type WorkbenchFeedbackReceipt } from '@/hooks/useWorkbenchMotion'
+import { useWorkbenchFeedback, useWorkbenchMotion } from '@/hooks/useWorkbenchMotion'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
-import { ConversationMessage } from '@/features/assistant-conversation'
-import { ConversationReasoning } from '@/features/assistant-conversation'
-import { ConversationTool, type ToolScreenshotItem } from '@/features/assistant-conversation'
-import { GrokProgress } from '@/features/assistant-conversation'
+import {
+  ConversationMessage,
+  ConversationProcessGroup,
+  ConversationReasoning,
+  ConversationTool,
+  GrokProgress,
+  partitionConversationEntries,
+  type ToolScreenshotItem,
+} from '@/features/assistant-conversation'
 import { PiPlan } from '@/features/pi-runtime'
 import AuthenticatedMediaImage from '@/components/AuthenticatedMediaImage.vue'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { guiMediaAssetUrl, type AllowRoundBlockedOriginResult } from '@/services/workbench-cua'
 import { userMediaAssetUrl, type LightboxImageItem } from '@/services/workbench-media'
-import { answerJob, jobStatusLabels, objectValue, streamJob, terminalJob, type JobActivity } from '@/services/workbench-platform'
+import { answerJob, jobStatusLabels, objectValue, terminalJob, type JobActivity } from '@/services/workbench-platform'
 import { agentHostLabels } from '@/services/workbench-platform'
-import { botPermissionLabels, getBotEvidence, getBotMessages, getBotTrace, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound, type BotTrace } from '@/services/workbench-bots'
+import { botPermissionLabels, getBotEvidence, getBotMessages, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
 import BotGuiHandoffCard from './BotGuiHandoffCard.vue'
 import BotGuiOriginAllowBar from './BotGuiOriginAllowBar.vue'
 import BotQuestionCard from './BotQuestionCard.vue'
-import { roundSurface, type RoundContent } from '../schemas/bot-round'
+import { roundSurface, roundSurfaceStructureKey, type Published, type RoundSurfaceInput } from '../schemas/bot-round'
+import { useBotRoundLiveStream } from '../hooks/useBotRoundLiveStream'
 import { cleanCommandLog } from './trace/trace-model'
-const BotTraceDialog = defineAsyncComponent(() => import('./BotTraceDialog.vue'))
+import BotTraceDialog from './BotTraceDialog.vue'
 
 const props = defineProps<{ job: BotRound; archived: boolean; avatar?: BotAvatarChoice; stopPending?: boolean; memoryCandidate?: string;
   sourceMessage?: { roundId: string; messageId: number }; focusQuestion?: string; needsReview?: boolean;
@@ -45,7 +51,8 @@ const props = defineProps<{ job: BotRound; archived: boolean; avatar?: BotAvatar
 const emit = defineEmits<{ updated: [job: BotRound]; reviewMemory: []; quote: [reference: BotReference];
   source: [reference: BotReference]; continue: [job: BotRound, remaining: string[], retry: boolean]; reviewed: [];
   branch: [roundId: string]; contextUsage: [usage: BotContextUsageSnapshot];
-  originAllowed: [result: AllowRoundBlockedOriginResult] }>()
+  originAllowed: [result: AllowRoundBlockedOriginResult];
+  openEmbeddedBrowser: [] }>()
 const liveContextUsage = shallowRef<BotContextUsageSnapshot | null>(null)
 const effectiveRoundUsage = computed(() => liveContextUsage.value ?? props.contextUsage ?? null)
 const activeWatermarkPill = computed(() => {
@@ -64,16 +71,12 @@ const activeWatermarkPill = computed(() => {
     title: tokens ? `当前轮次上下文实时占用：${tokens}` : '当前轮次上下文水位偏高',
   }
 })
-const page = shallowRef<Awaited<ReturnType<typeof getBotMessages>>>()
-const rows = shallowRef<JobActivity[]>([])
 const olderAvailable = shallowRef<boolean>()
 const loadingOlder = shallowRef(false)
 const olderError = shallowRef('')
 const historyRequest = new AbortController()
-const trace = shallowRef<BotTrace>()
 const traceOpen = shallowRef(false)
 const traceRequested = shallowRef(false)
-const error = shallowRef('')
 const retry = shallowRef(0)
 const evidenceVisible = shallowRef(false)
 const evidence = shallowRef<BotEvidence>()
@@ -83,6 +86,27 @@ const copiedPrompt = shallowRef(false)
 const copiedCommandId = shallowRef('')
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 let copyCmdTimer: ReturnType<typeof setTimeout> | undefined
+const card = useTemplateRef<HTMLElement>('card')
+const statusTarget = useTemplateRef<HTMLElement>('round-status')
+const sourcePreview = shallowRef<JobActivity>()
+const sourceError = shallowRef('')
+const feedback = useWorkbenchFeedback()
+const motion = useWorkbenchMotion(() => statusTarget.value)
+const playing = motion.playing
+
+const liveStream = useBotRoundLiveStream({
+  conversationId: () => props.job.bot.conversationId,
+  jobId: () => props.job.id,
+  isTerminal: () => terminal.value,
+  currentContextModel: () => props.contextUsage?.model ?? null,
+  captureFeedback: () => feedback.capture(),
+  onTraceJobUpdated: job => emit('updated', job),
+  onContextUsage: (snapshot) => {
+    liveContextUsage.value = snapshot
+    emit('contextUsage', snapshot)
+  },
+})
+const { page, rows, trace, error, connected, checkingConnection, checkingResult, liveUpdate } = liveStream
 const copyablePrompt = computed(() => {
   const prompt = props.job.bot.prompt?.trim() ?? ''
   if (prompt) return props.job.bot.prompt
@@ -128,21 +152,7 @@ async function copyCommandOutput(commandId: string, output: string) {
     if (copiedCommandId.value === commandId) copiedCommandId.value = ''
   }, 1800)
 }
-const card = useTemplateRef<HTMLElement>('card')
-const statusTarget = useTemplateRef<HTMLElement>('round-status')
-const sourcePreview = shallowRef<JobActivity>()
-const sourceError = shallowRef('')
-const feedback = useWorkbenchFeedback()
-const motion = useWorkbenchMotion(() => statusTarget.value)
-const playing = motion.playing
-const connected = shallowRef(false)
-const checkingConnection = shallowRef(false)
-const checkingResult = shallowRef(false)
-const liveUpdate = shallowRef<{
-  plan?: WorkbenchFeedbackReceipt
-  questions: ReadonlyMap<number, WorkbenchFeedbackReceipt>
-  result?: WorkbenchFeedbackReceipt
-}>()
+const refreshLiveRound = () => { void liveStream.refreshNow() }
 const current = computed(() => {
   const snapshot = trace.value?.job
   if (!snapshot || terminalJob(props.job.status) && !terminalJob(snapshot.status)) return props.job
@@ -182,7 +192,6 @@ const showOriginQuickAllow = computed(() =>
     blockedOrigins.value.length > 0,
   ),
 )
-let refreshLiveRound: (() => void) | undefined
 async function decideGuiApproval(choice: 'allow' | 'deny') {
   const pending = guiApproval.value
   if (dshWorkbenchView.value || props.stalled || props.archived || terminal.value || pending?.status !== 'pending' || guiApprovalBusy.value) return
@@ -299,16 +308,47 @@ watch([trace, liveUpdate], ([next, update], [previous]) => {
   }
 }, { flush: 'post' })
 const incomplete = computed(() => trace.value?.plan.filter(step => step.status !== 'completed').map(step => step.title) ?? [])
-const raw = computed<RoundContent>(() => ({
+const surfaceInput = computed<RoundSurfaceInput>(() => ({
   running: !terminal.value,
   plan: trace.value?.plan ?? [],
-  published: published.value,
-  result: terminal.value ? { label: status.value, final: undefined,
-    fallback: !final.value && (page.value?.terminal || error.value) ? '本轮没有留下完整结论。' : '', incomplete: incomplete.value } : undefined,
+  questions: trace.value?.questions ?? [],
+  result: terminal.value ? {
+    label: status.value,
+    final: undefined,
+    fallback: !final.value && (page.value?.terminal || error.value) ? '本轮没有留下完整结论。' : '',
+    incomplete: incomplete.value,
+  } : undefined,
 }))
+const surfaceKey = computed(() => roundSurfaceStructureKey(surfaceInput.value))
 const surface = shallowRef<ReturnType<typeof roundSurface>>()
 const invalidSurface = shallowRef(false)
-const display = computed(() => !invalidSurface.value && surface.value ? surface.value.content : raw.value)
+const display = computed(() => {
+  const activeSurface = !invalidSurface.value ? surface.value : undefined
+  const resolvedPublished: Published[] = activeSurface && activeSurface.resolvedQuestions.size > 0
+    ? published.value.map(item =>
+      item.kind === 'question'
+        ? { kind: 'question', question: activeSurface.resolvedQuestions.get(item.question.id) ?? item.question }
+        : item)
+    : published.value
+  return {
+    running: activeSurface ? activeSurface.running : surfaceInput.value.running,
+    plan: activeSurface ? activeSurface.plan : surfaceInput.value.plan,
+    published: resolvedPublished,
+    result: activeSurface ? activeSurface.result : surfaceInput.value.result,
+  }
+})
+const partitionedEntries = computed(() =>
+  partitionConversationEntries(display.value.published, (item) => {
+    if (item.kind === 'question') {
+      return { key: `q:${item.question.id}` }
+    }
+    return {
+      key: `m:${item.row.id}`,
+      processRow: item.row,
+      settlesProcess: item.row.kind === 'message',
+    }
+  }),
+)
 let jumpTarget = ''
 let focusedQuestion: string | undefined
 watch([() => props.focusQuestion, display, card, approval, guiApproval], ([id]) => {
@@ -323,29 +363,14 @@ watch([() => props.focusQuestion, display, card, approval, guiApproval], ([id]) 
 
 function updateSurface() {
   try {
-    const next = roundSurface(props.job.bot.conversationId, props.job.id, raw.value, showTrace)
+    const next = roundSurface(props.job.bot.conversationId, props.job.id, surfaceInput.value, showTrace)
     surface.value?.dispose()
     surface.value = next
     invalidSurface.value = false
   } catch { invalidSurface.value = true }
 }
-watch(raw, updateSurface, { immediate: true })
+watch(surfaceKey, updateSurface, { immediate: true })
 onScopeDispose(() => { surface.value?.dispose(); historyRequest.abort(); clearTimeout(copyTimer); clearTimeout(copyCmdTimer) })
-
-function mergeMessages(incoming: JobActivity[]) {
-  const updates = new Map(rows.value.map(row => [row.id, row] as const))
-  for (const row of incoming) {
-    if (row.updatedEventId >= (updates.get(row.id)?.updatedEventId ?? 0)) updates.set(row.id, row)
-  }
-  rows.value = [...updates.values()].sort((a, b) => a.id - b.id)
-}
-
-function planKey(steps: unknown[]) {
-  return JSON.stringify(steps.map(step => {
-    const { title, status } = objectValue(step)
-    return [title, status]
-  }))
-}
 
 async function readOlder() {
   const before = rows.value[0]?.id
@@ -356,7 +381,7 @@ async function readOlder() {
   try {
     const history = await getBotMessages(props.job.bot.conversationId, props.job.id, before, signal)
     if (signal.aborted) return
-    mergeMessages(history.items)
+    liveStream.mergeSnapshot(history.items)
     olderAvailable.value = history.hasOlder
   } catch (cause) {
     if (!signal.aborted) olderError.value = errorMessage(cause)
@@ -365,116 +390,13 @@ async function readOlder() {
   }
 }
 
-watch([() => props.job.id, retry], ([jobId], _, cleanup) => {
-  const owner = props.job.bot.conversationId
+watch([() => props.job.id, retry], ([jobId], previous, cleanup) => {
+  if (previous && previous[0] !== jobId) {
+    liveStream.reset()
+  }
   const controller = new AbortController()
-  const { signal } = controller
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let request: Promise<void> | undefined
-  let newest = 0
-  const questions = new Map<number, WorkbenchFeedbackReceipt>()
-  let plan: { key: string; receipt: WorkbenchFeedbackReceipt } | undefined
-  let result: WorkbenchFeedbackReceipt | undefined
-  connected.value = false
-  checkingConnection.value = !!trace.value
-  liveUpdate.value = undefined
-  cleanup(() => { controller.abort(); clearTimeout(timer); refreshLiveRound = undefined })
-  function refresh() {
-    request ??= (async () => {
-      const results = await Promise.allSettled([getBotMessages(owner, jobId, undefined, signal), getBotTrace(owner, jobId, signal)])
-      if (signal.aborted) return
-      if (results[0].status === 'fulfilled' && results[0].value.cursor >= (page.value?.cursor ?? 0)) {
-        page.value = results[0].value
-        mergeMessages(page.value.items)
-      }
-      if (results[1].status === 'fulfilled') {
-        const next = results[1].value
-        const received = new Map<number, WorkbenchFeedbackReceipt>()
-        for (const question of next.questions) {
-          const receipt = questions.get(question.eventId)
-          if (receipt) received.set(question.eventId, receipt)
-          questions.delete(question.eventId)
-        }
-        const planReceipt = plan && plan.key === planKey(next.plan) ? plan.receipt : undefined
-        if (planReceipt) plan = undefined
-        liveUpdate.value = trace.value?.job.id === jobId ? { plan: planReceipt, questions: received, result } : undefined
-        trace.value = next
-        emit('updated', next.job)
-      }
-      const rejected = results.find(result => result.status === 'rejected')
-      error.value = rejected?.status === 'rejected' ? errorMessage(rejected.reason) : ''
-    })().finally(() => { request = undefined })
-    return request
-  }
-  refreshLiveRound = () => { void refresh() }
-  function schedule() {
-    if (timer || signal.aborted) return
-    timer = setTimeout(() => {
-      timer = undefined
-      const expected = newest
-      void refresh().then(() => { if (expected < newest) schedule() })
-    }, 320)
-  }
-  function disconnect() {
-    connected.value = false
-    checkingConnection.value = !checkingResult.value
-    if (checkingConnection.value) {
-      plan = undefined
-      questions.clear()
-    }
-  }
-  void (async () => {
-    await refresh()
-    if (signal.aborted || terminal.value) return
-    try {
-      newest = page.value?.cursor ?? 0
-      connected.value = true
-      checkingConnection.value = false
-      await streamJob(jobId, newest, signal, event => {
-        if (event.id <= newest) return
-        newest = event.id
-        const payload = objectValue(event.payload)
-        if (event.kind === 'piPlan' && Array.isArray(payload.steps)) {
-          const receipt = feedback.capture()
-          plan = receipt ? { key: planKey(payload.steps), receipt } : undefined
-        } else if (event.kind === 'inputRequested' && objectValue(payload.request).protocolMethod === 'bot/askQuestion') {
-          const receipt = feedback.capture()
-          if (receipt) questions.set(event.id, receipt)
-        } else if (event.kind === 'acpContextUsage') {
-          const used = typeof payload.used === 'number' && Number.isFinite(payload.used) ? Math.max(0, Math.round(payload.used)) : null
-          const size = typeof payload.size === 'number' && Number.isFinite(payload.size) && payload.size > 0 ? Math.round(payload.size) : null
-          if (used !== null && size !== null) {
-            const ratio = Math.min(1, Math.max(0, used / size))
-            const warningLevel: BotContextUsageSnapshot['warningLevel'] = ratio >= 0.9 ? 'warn90' : ratio >= 0.75 ? 'warn75' : 'none'
-            const snapshot: BotContextUsageSnapshot = {
-              used,
-              size,
-              ratio: Math.round(ratio * 10000) / 10000,
-              warningLevel,
-              model: props.contextUsage?.model ?? null,
-              reportedAt: new Date().toISOString(),
-            }
-            liveContextUsage.value = snapshot
-            emit('contextUsage', snapshot)
-          }
-        } else if (event.kind === 'finished') {
-          checkingResult.value = true
-          result = feedback.capture()
-        }
-        schedule()
-      })
-      if (!signal.aborted) {
-        disconnect()
-        await refresh()
-        if (!terminal.value) error.value = '实时更新已中断。可以补读原轮。'
-      }
-    } catch (cause) {
-      if (!signal.aborted) {
-        disconnect()
-        error.value = errorMessage(cause)
-      }
-    }
-  })()
+  cleanup(() => controller.abort())
+  liveStream.attach(jobId, controller.signal)
 }, { immediate: true })
 
 watch([evidenceVisible, terminal, evidenceRetry], ([visible, finished], _, cleanup) => {
@@ -490,8 +412,13 @@ watch([evidenceVisible, terminal, evidenceRetry], ([visible, finished], _, clean
 const deliveryLabels = { delivered: '已交付', partial: '部分完成', incomplete: '未完成', notRun: '尚未执行', unverified: '待核对' }
 const remaining = computed(() => evidence.value?.delivery?.filter(row => row.state !== 'delivered').map(row => row.label)
   ?? props.job.bot.expectedDelivery ?? [])
+function makeQuestionContinuation(question: BotQuestion) {
+  return (answer: string) => props.prepareQuestionContinuation!(current.value, question, answer)
+}
 function humanMessage(row: JobActivity) {
-  return { ...row, text: row.text.split('\n```bot-delivery')[0] ?? row.text }
+  const cut = row.text.indexOf('\n```bot-delivery')
+  if (cut < 0) return row
+  return { ...row, text: row.text.slice(0, cut) }
 }
 watch(() => props.sourceMessage, async (want, _, cleanup) => {
   sourcePreview.value = undefined
@@ -638,8 +565,25 @@ function isRowScreenshotsReadonly(row: JobActivity): boolean {
   return cuaEvidenceScreenshots.value.readonlyHiddenToolIds.has(row.itemId)
 }
 
-function showTrace() { traceRequested.value = true; traceOpen.value = true }
-function openTrace() { if (invalidSurface.value || !surface.value) showTrace(); else void surface.value.openTrace() }
+let traceActionTriggered = false
+function showTrace() {
+  traceActionTriggered = true
+  traceRequested.value = true
+  traceOpen.value = true
+}
+async function openTrace() {
+  if (invalidSurface.value || !surface.value) {
+    showTrace()
+    return
+  }
+  traceActionTriggered = false
+  try {
+    await surface.value.openTrace()
+  } catch {
+    // Fall back to opening the trace dialog directly if A2UI action dispatch fails.
+  }
+  if (!traceActionTriggered) showTrace()
+}
 function jump(id: string) { jumpTarget = id; traceOpen.value = false }
 function restore(event: Event) {
   event.preventDefault()
@@ -808,6 +752,7 @@ const wakeupPromptOpen = shallowRef(false)
         :stop-pending="stopPending"
         :error-text="guiApprovalError"
         @decide="decideGuiApproval"
+        @open-embedded-browser="emit('openEmbeddedBrowser')"
       />
       <section v-else-if="guiApproval" class="bot-preference-card space-y-2" aria-label="桌面控制单次审批" :data-bot-question="guiApproval.id" tabindex="-1">
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -866,29 +811,41 @@ const wakeupPromptOpen = shallowRef(false)
         </Button>
         <span v-if="olderError" class="muted text-xs" role="status">{{ olderError }}</span>
       </div>
-      <template v-for="item in display.published" :key="item.kind === 'message' ? item.row.id : item.question.id">
-        <div v-if="item.kind === 'message'" :id="'bot-message-' + item.row.id" tabindex="-1"
-          :class="item.row.kind === 'message' ? 'bot-stream-message' : 'bot-stream-step'"
-          :data-streaming="(item.row.kind === 'message' && !terminal && !item.row.status) || undefined">
-          <ConversationReasoning v-if="item.row.kind === 'reasoning'" :row="item.row" :terminal="terminal" />
-          <ConversationTool v-else-if="item.row.kind === 'tool' || item.row.kind === 'command' || item.row.kind === 'files'"
+      <template v-for="part in partitionedEntries" :key="part.key">
+        <div v-if="part.kind === 'process-group'" class="bot-stream-step">
+          <ConversationProcessGroup
             :job-id="job.id"
-            :row="item.row"
+            :rows="part.rows"
             :terminal="terminal"
-            :screenshots="screenshotsForRow(item.row)"
+            :settled-by-following-content="part.settledByFollowingContent"
+            :screenshots-for-row="screenshotsForRow"
             :all-round-screenshots="cuaEvidenceScreenshots.all"
             :screenshots-collapsed-by-default="collapseToolScreenshotsByDefault"
-            :screenshots-hidden-for-readonly="isRowScreenshotsReadonly(item.row)" />
-          <GrokProgress v-else-if="item.row.kind === 'progress'" :row="item.row" :terminal="terminal" />
-          <p v-else-if="item.row.kind === 'error'" class="bot-notice" role="status">{{ item.row.text }}</p>
+            :is-row-screenshots-readonly="isRowScreenshotsReadonly"
+          />
+        </div>
+        <div v-else-if="part.entry.kind === 'message'" :id="'bot-message-' + part.entry.row.id" tabindex="-1"
+          :class="part.entry.row.kind === 'message' ? 'bot-stream-message' : 'bot-stream-step'"
+          :data-streaming="(part.entry.row.kind === 'message' && !terminal && !part.entry.row.status) || undefined">
+          <ConversationReasoning v-if="part.entry.row.kind === 'reasoning'" :row="part.entry.row" :terminal="terminal" />
+          <ConversationTool v-else-if="part.entry.row.kind === 'tool' || part.entry.row.kind === 'command' || part.entry.row.kind === 'files'"
+            :job-id="job.id"
+            :row="part.entry.row"
+            :terminal="terminal"
+            :screenshots="screenshotsForRow(part.entry.row)"
+            :all-round-screenshots="cuaEvidenceScreenshots.all"
+            :screenshots-collapsed-by-default="collapseToolScreenshotsByDefault"
+            :screenshots-hidden-for-readonly="isRowScreenshotsReadonly(part.entry.row)" />
+          <GrokProgress v-else-if="part.entry.row.kind === 'progress'" :row="part.entry.row" :terminal="terminal" />
+          <p v-else-if="part.entry.row.kind === 'error'" class="bot-notice" role="status">{{ part.entry.row.text }}</p>
           <template v-else>
             <ConversationMessage
-              :row="humanMessage(item.row)"
+              :row="humanMessage(part.entry.row)"
               :job-id="job.id"
               :conversation-id="job.bot.conversationId"
               :read-only-dsh="dshReadOnlyView"
               :assistant-label="job.bot.assistantName"
-              :streaming="!terminal && !item.row.status"
+              :streaming="!terminal && !part.entry.row.status"
               :assistant-ui="true"
               :append-assistant-ui="isLatestRound && canFillAssistantUi ? appendAssistantUi : undefined"
               :round-prompt="job.bot.prompt"
@@ -896,17 +853,17 @@ const wakeupPromptOpen = shallowRef(false)
               :round-canvases="roundCanvases"
               :latest-version-by-logical="latestVersionByLogical"
             />
-            <div v-if="!archived && (terminal || item.row.status) && item.row.id !== final?.id" class="mt-1">
+            <div v-if="!archived && (terminal || part.entry.row.status) && part.entry.row.id !== final?.id" class="mt-1">
               <Button type="button" variant="ghost" size="sm"
-                @click="emit('quote', { kind: 'message', roundId: job.id, messageId: item.row.id })">引用消息</Button>
+                @click="emit('quote', { kind: 'message', roundId: job.id, messageId: part.entry.row.id })">引用消息</Button>
             </div>
           </template>
         </div>
-        <BotQuestionCard v-else :conversation-id="job.bot.conversationId" :job-id="job.id" :question="item.question"
-          :controls="invalidSurface || item.question.state !== 'open' ? undefined : surface?.questions.get(item.question.id)"
-          :disabled="archived || stopPending || current.status === 'stopping' || (terminal && (!interrupted || item.question.state !== 'closed'))"
-          :prepare-continuation="!archived && interrupted && item.question.state === 'closed' && prepareQuestionContinuation
-            ? answer => prepareQuestionContinuation!(current, item.question, answer) : undefined"
+        <BotQuestionCard v-else-if="part.entry.kind === 'question'" :conversation-id="job.bot.conversationId" :job-id="job.id" :question="part.entry.question"
+          :controls="invalidSurface || part.entry.question.state !== 'open' ? undefined : surface?.questions.get(part.entry.question.id)"
+          :disabled="archived || stopPending || current.status === 'stopping' || (terminal && (!interrupted || part.entry.question.state !== 'closed'))"
+          :prepare-continuation="!archived && interrupted && part.entry.question.state === 'closed' && prepareQuestionContinuation
+            ? makeQuestionContinuation(part.entry.question) : undefined"
           @accepted="retry++" />
       </template>
       <div v-if="display.result" :id="'bot-conclusion-' + job.id" tabindex="-1" class="bot-round-footer">
@@ -1043,8 +1000,10 @@ const wakeupPromptOpen = shallowRef(false)
     </section>
     <BotTraceDialog v-if="traceRequested" v-model="traceOpen" :trace="trace" :assistant="job.bot.assistantName"
       :conversation-id="job.bot.conversationId" :job-id="job.id" :error="error"
-      :can-fill-draft="Boolean(canFillAssistantUi && appendAssistantUi)"
+      :can-fill-draft="Boolean(isLatestRound && canFillAssistantUi && appendAssistantUi)"
       :can-send-fix-turn="Boolean(canFillAssistantUi && sendTraceFixTurn)"
+      :fill-draft-action="isLatestRound && appendAssistantUi ? appendAssistantUi : undefined"
+      :send-fix-turn-action="sendTraceFixTurn"
       @fill-draft="text => { void appendAssistantUi?.(text) }"
       @send-fix-turn="text => { void sendTraceFixTurn?.(text) }"
       @question="jump" @retry="retry++" @closed="restore" />

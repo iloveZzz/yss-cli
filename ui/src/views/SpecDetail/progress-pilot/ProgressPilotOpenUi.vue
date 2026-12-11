@@ -96,20 +96,20 @@ const SummaryBlock = defineComponent({
               ...validFrIds.value.map(fr =>
                 h(Button, {
                   key: 'fr:' + fr.id,
-                  size: 'sm',
+                  size: 'xs',
                   variant: 'outline',
                   type: 'button',
-                  class: 'h-6 px-2 text-[11px]',
+                  class: 'font-normal',
                   onClick: () => dispatch({ kind: 'locate_clause', id: fr.id, sectionHeading: fr.sectionHeading }),
                 }, () => '定位 ' + fr.id),
               ),
               ...validAcIds.value.map(id =>
                 h(Button, {
                   key: 'ac:' + id,
-                  size: 'sm',
+                  size: 'xs',
                   variant: 'outline',
                   type: 'button',
-                  class: 'h-6 px-2 text-[11px]',
+                  class: 'font-normal',
                   onClick: () => dispatch({ kind: 'focus_ac', id }),
                 }, () => '定位 ' + id),
               ),
@@ -134,10 +134,10 @@ const SuggestionsBlock = defineComponent({
         ...props.items.slice(0, 3).map((text, index) =>
           h(Button, {
             key: index + ':' + text,
-            size: 'sm',
+            size: 'xs',
             variant: 'outline',
             type: 'button',
-            class: 'h-6 px-2 text-[11px]',
+            class: 'font-normal',
             onClick: () => dispatch({ kind: 'suggestion', text }),
           }, () => text),
         ),

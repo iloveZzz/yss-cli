@@ -80,10 +80,10 @@ const SummaryView = defineComponent({
           ? h('div', { class: 'flex flex-wrap items-center gap-1' }, focusedProjects.map(p =>
               h(Button, {
                 key: p.id,
-                size: 'sm',
+                size: 'xs',
                 variant: 'outline',
                 type: 'button',
-                class: 'h-6 px-2 text-[11px]',
+                class: 'font-normal',
                 onClick: () => dispatch({ kind: 'filter_project', projectId: p.id }),
               }, () => `${p.name}（阻塞 ${p.blockedSpecCount}/${p.specCount}）`),
             ))
@@ -153,17 +153,17 @@ const SpecRiskTableView = defineComponent({
                     h('td', { class: 'py-1.5 pr-3 tabular-nums' }, `孤立 ${spec.uncoveredFrCount} · OQ ${spec.oqOpenCount} · 漂移 ${spec.driftedCount}`),
                     h('td', { class: 'py-1.5 text-right whitespace-nowrap space-x-1' }, [
                       h(Button, {
-                        size: 'sm',
+                        size: 'xs',
                         variant: 'outline',
                         type: 'button',
-                        class: 'h-6 px-2 text-[11px]',
+                        class: 'font-normal',
                         onClick: () => dispatch({ kind: 'open_spec_analysis', specId: spec.id, source: spec.source }),
                       }, () => '研判'),
                       h(Button, {
-                        size: 'sm',
+                        size: 'xs',
                         variant: 'ghost',
                         type: 'button',
-                        class: 'h-6 px-2 text-[11px]',
+                        class: 'font-normal',
                         onClick: () => dispatch({ kind: 'open_spec_clauses', specId: spec.id, source: spec.source }),
                       }, () => '条款'),
                     ]),
@@ -214,10 +214,10 @@ const GlobalFrGapView = defineComponent({
                 h('span', { class: 'text-[11px] text-muted-foreground truncate' }, `· ${item.specTitle}`),
               ]),
               h(Button, {
-                size: 'sm',
+                size: 'xs',
                 variant: 'ghost',
                 type: 'button',
-                class: 'h-6 px-2 text-[11px] shrink-0',
+                class: 'font-normal shrink-0',
                 onClick: () => dispatch({ kind: 'open_spec_clauses', specId: item.specId, source: item.source, clauseId: item.frId }),
               }, () => '定位'),
             ]),
@@ -246,10 +246,10 @@ const ProjectBottlenecksView = defineComponent({
           h('div', { class: 'flex items-center justify-between gap-2' }, [
             h('strong', { class: 'truncate font-medium' }, p.name),
             h(Button, {
-              size: 'sm',
+              size: 'xs',
               variant: 'ghost',
               type: 'button',
-              class: 'h-5 px-1.5 text-[11px]',
+              class: 'font-normal',
               onClick: () => dispatch({ kind: 'filter_project', projectId: p.id }),
             }, () => '聚焦'),
           ]),
@@ -274,10 +274,10 @@ const FollowUpView = defineComponent({
         ...props.items.slice(0, 3).map((text, idx) =>
           h(Button, {
             key: idx + ':' + text,
-            size: 'sm',
+            size: 'xs',
             variant: 'outline',
             type: 'button',
-            class: 'h-6 px-2 text-[11px]',
+            class: 'font-normal',
             onClick: () => dispatch({ kind: 'suggestion', text }),
           }, () => text),
         ),

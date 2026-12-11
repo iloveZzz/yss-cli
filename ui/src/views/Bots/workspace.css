@@ -425,7 +425,7 @@
   color: var(--muted-foreground);
   transition: opacity 120ms ease;
 }
-.bot-topic-popover-row:is(:hover, :focus-within) .bot-topic-popover-time {
+.bot-topic-popover-row:has(.bot-topic-popover-actions):is(:hover, :focus-within) .bot-topic-popover-time {
   opacity: 0;
   width: 0;
   overflow: hidden;
@@ -445,8 +445,15 @@
 .bot-topic-popover-row:is(:hover, :focus-within) .bot-topic-mini-btn,
 .bot-topic-popover-row .bot-topic-mini-btn[data-pinned="true"] {
   width: 24px;
-  opacity: 1;
   pointer-events: auto;
+}
+.bot-topic-popover-row:is(:hover, :focus-within) .bot-topic-mini-btn:not(:disabled),
+.bot-topic-popover-row .bot-topic-mini-btn[data-pinned="true"]:not(:disabled) {
+  opacity: 1;
+}
+.bot-topic-popover-row:is(:hover, :focus-within) .bot-topic-mini-btn:disabled,
+.bot-topic-popover-row .bot-topic-mini-btn[data-pinned="true"]:disabled {
+  opacity: 0.38;
 }
 .bot-topic-popover-row[data-pinned="true"]:not(:hover):not(:focus-within) .bot-topic-mini-btn[data-pinned="true"] {
   color: color-mix(in srgb, var(--primary) 72%, var(--muted-foreground));
@@ -1084,16 +1091,14 @@
   inset-inline-start: 50%;
   transform: translateX(-50%);
   z-index: 6;
-  height: 30px;
-  min-height: 30px;
-  padding-inline: 12px;
+  height: 26px;
+  min-height: 26px;
+  padding-inline: 10px;
+  font-size: 11.5px;
   border-radius: 999px;
-  border-color: var(--workbench-glass-edge);
-  background-color: var(--workbench-glass-popup);
-  background-image: var(--workbench-glass-wash);
-  -webkit-backdrop-filter: var(--workbench-glass-blur);
-  backdrop-filter: var(--workbench-glass-blur);
-  box-shadow: var(--workbench-glass-popup-shadow);
+  border-color: color-mix(in srgb, var(--border) 90%, transparent);
+  background: var(--card);
+  box-shadow: 0 4px 14px -4px color-mix(in srgb, var(--foreground) 16%, transparent);
   font-size: 12px;
 }
 .bot-start { display: grid; justify-items: center; gap: 10px; max-width: 480px; margin: clamp(28px, 13vh, 110px) auto 0; padding: 0 14px; text-align: center; }
@@ -1271,7 +1276,7 @@
   grid-template-columns: minmax(0, 1fr);
 }
 .bot-round {
-  --bot-message-font-size: 12px;
+  --bot-message-font-size: 13.75px;
   --bot-message-padding-inline: clamp(12px, 1.5vw, 16px);
   gap: 6px;
 }
@@ -1345,17 +1350,7 @@
   color: transparent;
   animation: bot-text-shimmer 2.1s linear infinite;
 }
-.bot-stream-message[data-streaming="true"] .source-markdown.typeset > :last-child::after {
-  content: '';
-  display: inline-block;
-  width: 2px;
-  height: 1em;
-  margin-inline-start: 3px;
-  vertical-align: -0.15em;
-  border-radius: 1px;
-  background: var(--primary);
-  animation: bot-caret-blink 0.9s ease-in-out infinite;
-}
+/* Inline streaming caret is now rendered precisely at the active tail inside AssistantMarkdown.vue */
 @keyframes bot-round-in {
   from {
     opacity: 0;
@@ -1411,8 +1406,7 @@
   .bot-input[data-pulse="true"],
   .bot-avatar-live[data-active="true"]::after,
   .bot-typing-dots i,
-  .bot-shimmer-text,
-  .bot-stream-message[data-streaming="true"] .source-markdown.typeset > :last-child::after {
+  .bot-shimmer-text {
     animation: none;
   }
   .bot-shimmer-text {
@@ -1463,38 +1457,42 @@
 .bot-round-assistant [data-slot="message-header"] { display: none; }
 .bot-round .bot-round-assistant .conversation-message { width: 100%; }
 .bot-round-assistant .conversation-message-body[data-slot="message-content"] {
-  padding: 4px 0;
+  padding: 6px 0 4px;
   border: 0;
   background: transparent;
   font-size: var(--bot-message-font-size);
-  line-height: 1.6;
+  line-height: 1.74;
 }
-.bot-round-assistant .assistant-a2ui .a2ui-surface,
+.bot-round-assistant .assistant-a2ui .a2ui-surface {
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--muted) 28%, var(--card));
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 4%, transparent);
+}
 .bot-round-assistant .assistant-a2ui .a2ui-surface .a2ui-group:is([data-slot="card"], [data-option-layout]) {
   background: transparent;
   box-shadow: none;
 }
-.bot-round-assistant .assistant-a2ui .a2ui-surface {
-  padding: 4px 0;
-  border: 0;
-}
 .bot-round-assistant .source-markdown.typeset {
-  --typeset-flow: 0.55em;
-  --typeset-leading: 1.6;
+  --typeset-flow: 0.84em;
+  --typeset-leading: 1.74;
+  --typeset-heading-gap: 1.42em;
+  --typeset-block-gap: 1em;
 }
-.bot-round-assistant .source-markdown.typeset strong { font-weight: 600; }
+.bot-round-assistant .source-markdown.typeset strong { font-weight: 620; }
 .bot-round-assistant .source-markdown.typeset :not(pre) > code {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 0.92em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.875em;
 }
-.bot-round-assistant .source-markdown.typeset li + li { margin-block-start: 0.15em; }
-.bot-round-assistant .typeset .assistant-table-scroll > table :is(th, td) { padding: 0.4em 0.65em; }
-.bot-round-assistant .source-markdown.typeset .assistant-table-scroll > table th { font-weight: 600; }
+.bot-round-assistant .source-markdown.typeset li + li { margin-block-start: 0.4em; }
+.bot-round-assistant .typeset .assistant-table-scroll > table :is(th, td) { padding: 0.52em 0.82em; }
+.bot-round-assistant .source-markdown.typeset .assistant-table-scroll > table th { font-weight: 620; }
 .bot-round-assistant .source-markdown.typeset .assistant-code-block,
 .bot-round-assistant .source-markdown.typeset .assistant-table-scroll,
 .bot-round-assistant .source-markdown.typeset pre:not(.code-viewport) {
-  background: #ffffff;
-  border: 1px solid var(--border);
+  background: var(--card);
+  border: 1px solid color-mix(in srgb, var(--border) 84%, transparent);
   border-radius: 10px;
 }
 .bot-round-plan, .bot-result { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; background: var(--card); }
@@ -1513,17 +1511,26 @@
 }
 .bot-question button { max-width: 100%; height: auto; min-height: 30px; white-space: normal; text-align: start; }
 .bot-round-assistant :is(.a2ui-choice, .bot-question button[aria-pressed]) {
-  background: transparent;
+  background: var(--card);
+  border: 1px solid color-mix(in srgb, var(--border) 86%, transparent);
+  border-radius: 8px;
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 12px;
   box-shadow: none;
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
 }
 .bot-round-assistant :is(.a2ui-choice, .bot-question button[aria-pressed]):is(:hover:not(:disabled), [aria-pressed="true"]) {
-  background: transparent;
-  border-color: var(--pi-ink);
-  color: var(--pi-ink);
+  background: color-mix(in srgb, var(--primary) 8%, var(--card));
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+  color: var(--foreground);
 }
 .bot-round-assistant :is(.a2ui-choice, .bot-question button[aria-pressed])[aria-pressed="true"] {
-  text-decoration: underline;
-  text-underline-offset: 0.18em;
+  background: color-mix(in srgb, var(--primary) 12%, var(--card));
+  border-color: var(--primary);
+  color: var(--primary);
+  font-weight: 550;
+  text-decoration: none;
 }
 .bot-round-assistant :is(.a2ui-choice, .bot-question button[aria-pressed]):focus-visible {
   outline: 2px solid var(--pi-ink);

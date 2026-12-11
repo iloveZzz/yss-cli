@@ -5,9 +5,9 @@ import { useWorkbench } from '@/hooks/useWorkbench'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
-import { createReusableTemplate, useMediaQuery, useResizeObserver } from '@vueuse/core'
+import { createReusableTemplate, useMediaQuery } from '@vueuse/core'
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui'
-import { ArrowUp, ArrowUpRight, AtSign, ClipboardCheck, CornerDownRight, ExternalLink, Folder, FolderInput, GitBranch, LayoutPanelTop, ListChecks, Loader2, MessageSquarePlus, PanelLeft, PanelLeftClose, PanelRight, PencilLine, Plus, RotateCcw, Settings2, ShieldCheck, Sparkles, Square, Trash2, X } from '@lucide/vue'
+import { ArrowUp, ArrowUpRight, AtSign, ClipboardCheck, CornerDownRight, ExternalLink, Folder, FolderInput, GitBranch, Globe, LayoutPanelTop, ListChecks, Loader2, MessageSquarePlus, PanelLeft, PanelLeftClose, PanelRight, PencilLine, Plus, RotateCcw, Settings2, ShieldCheck, Sparkles, Square, Trash2, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldLabel } from '@/components/ui/field'
@@ -22,7 +22,8 @@ import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import ProjectOpenMenu from '@/components/ProjectOpenMenu.vue'
 import { ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage, expired } from '@/services/workbench'
 import { classifyPiNotReady, type PiSandboxMode } from '@/services/workbench-pi'
-import { agentHostLabels, type PiModel } from '@/services/workbench-platform'
+import { agentHostLabels, answerJob, type PiModel } from '@/services/workbench-platform'
+import { getDesktopBrowserBridge } from '@/services/desktop-browser'
 import {
   assistantLabel, botPermissionLabels, limitBotPermission, chooseBotAvatar, isBotAvatar, defaultBotHost,
   generateConversationHandoff, getBotArchiveImpact, getBotCheckout, getBotConfiguration, getBotConversation, getBotHomeWorkspace,
@@ -35,7 +36,7 @@ import {
 import { useBots } from './hooks/useBots'
 import { useBotLayout, botPaneLimits } from './hooks/useBotLayout'
 import { useBotVisualization, type CanvasPaneHandle, type DiagramPaneHandle } from './hooks/useBotVisualization'
-import { assistantVisualHostKey, loadBotCanvasPane, loadBotDiagramViewerPane } from '@/features/assistant-conversation'
+import { assistantVisualHostKey, loadBotCanvasPane, loadBotDiagramViewerPane, useSmoothAutoScroll } from '@/features/assistant-conversation'
 import { useBotCreation } from './hooks/useBotCreation'
 import { useBotOverviewState } from './hooks/useBotOverviewState'
 import AssistantFields from './components/AssistantFields.vue'
@@ -95,6 +96,7 @@ import './workspace.css'
 
 const BotCanvasPane = defineAsyncComponent(loadBotCanvasPane)
 const BotDiagramViewerPane = defineAsyncComponent(loadBotDiagramViewerPane)
+const BotEmbeddedBrowserPane = defineAsyncComponent(() => import('./components/BotEmbeddedBrowserPane.vue'))
 
 const route = useRoute()
 const router = useRouter()
@@ -253,6 +255,10 @@ const {
   selectCanvas,
   closeCanvas,
   closeDiagram,
+  openBrowserPane,
+  closeBrowserPane,
+  toggleBrowserPane,
+  resetBrowserManualSuppression,
   toggleFullscreen: toggleVisualFullscreen,
   dismissToast: dismissCanvasToast,
 } = visualization
@@ -475,11 +481,22 @@ const scopeOpen = shallowRef(false)
 const mentionOpen = shallowRef(false)
 const editorPanel = useTemplateRef<HTMLElement>('messageArea')
 const messageList = useTemplateRef<HTMLElement>('messageList')
-let followLatest = true
-const scrolledAway = shallowRef(false)
-const unseenUpdates = shallowRef(0)
 const roundLimit = shallowRef(16)
 const conversationPositions = new Map<string, { scroll: number; limit: number }>()
+const autoScroll = useSmoothAutoScroll(editorPanel, messageList, {
+  rearmThresholdPx: 8,
+  jumpPillThresholdPx: 96,
+  showJumpDebounceMs: 150,
+  hasLiveUpdates: () => Boolean(active.value),
+  onScrollSettled: ({ atBottom, scrollTop }) => {
+    if (selected.value && selected.value === conv.value?.id) {
+      if (atBottom) conversationPositions.delete(selected.value)
+      else conversationPositions.set(selected.value, { scroll: scrollTop, limit: roundLimit.value })
+    }
+  },
+})
+const scrolledAway = autoScroll.showJumpToLatest
+const unseenUpdates = autoScroll.unseenUpdates
 const routeReceipt = computed(() => typeof route.query.receipt === 'string' ? route.query.receipt : '')
 const routeRound = computed(() => route.query.round || (routeReceipt.value
   ? view.value?.rounds.find(row => row.requestId === routeReceipt.value)?.id : undefined))
@@ -1065,39 +1082,14 @@ watch([runtimeHost, () => effectiveModel.value?.provider, () => effectiveModel.v
     if (!controller.signal.aborted) readinessError.value = errorMessage(cause)
   })
 }, { immediate: true })
-function scrollToLatest() {
-  if (editorPanel.value) editorPanel.value.scrollTop = editorPanel.value.scrollHeight
-  followLatest = true
-  scrolledAway.value = false
-  unseenUpdates.value = 0
-}
-function rememberScroll() {
-  const panel = editorPanel.value
-  if (!panel) return
-  const atBottom = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 100
-  if (selected.value && selected.value === conv.value?.id) {
-    if (atBottom) conversationPositions.delete(selected.value)
-    else conversationPositions.set(selected.value, { scroll: panel.scrollTop, limit: roundLimit.value })
-  }
-  followLatest = atBottom
-  scrolledAway.value = !atBottom && panel.scrollHeight > panel.clientHeight + 40
-  if (atBottom) unseenUpdates.value = 0
+function scrollToLatest(instant = false) {
+  autoScroll.scrollToLatest({ instant })
 }
 async function loadEarlier() {
-  const panel = editorPanel.value
-  if (!panel) return
-  followLatest = false
-  scrolledAway.value = true
-  const previousHeight = panel.scrollHeight
-  const previousTop = panel.scrollTop
-  roundLimit.value += 16
-  await nextTick()
-  panel.scrollTop = previousTop + panel.scrollHeight - previousHeight
+  await autoScroll.preservePrependScroll(() => {
+    roundLimit.value += 16
+  })
 }
-useResizeObserver(messageList, () => {
-  if (followLatest) scrollToLatest()
-  else if (scrolledAway.value) unseenUpdates.value++
-})
 watch([() => conv.value?.id, routeRound, routeReceipt], async ([id, round, receipt]) => {
   if (!id) return
   if (typeof round === 'string') {
@@ -1106,8 +1098,8 @@ watch([() => conv.value?.id, routeRound, routeReceipt], async ([id, round, recei
     if (index >= 0) roundLimit.value = Math.max(roundLimit.value, rounds.length - index)
   }
   const saved = conversationPositions.get(id)
-  followLatest = !round && !receipt && !saved
-  unseenUpdates.value = 0
+  autoScroll.setFollowing(!round && !receipt && !saved)
+  autoScroll.resetUnseen()
   await nextTick()
   if (id !== conv.value?.id) return
   if (typeof round === 'string') {
@@ -1122,10 +1114,9 @@ watch([() => conv.value?.id, routeRound, routeReceipt], async ([id, round, recei
     }
   } else if (receipt) {
     document.getElementById('bot-origin-receipt')?.focus()
-  } else if (saved && editorPanel.value) {
-    editorPanel.value.scrollTop = saved.scroll
-    scrolledAway.value = true
-  } else scrollToLatest()
+  } else if (saved) {
+    autoScroll.detachToPosition(saved.scroll)
+  } else scrollToLatest(true)
 })
 
 function showForm(kind: FormKind) {
@@ -1710,6 +1701,79 @@ const effectiveConvGuiLevel = computed<BotGuiControlLevel>(() =>
   effectiveConfiguration.value?.options.guiControl?.defaultLevel ??
   'G0',
 )
+const effectiveConvBrowserMode = computed(() =>
+  conv.value?.guiControl?.browserProfileMode ??
+  effectiveConfiguration.value?.options.guiControl?.browserProfileMode ??
+  'isolated_named',
+)
+const canBypassCuaDriverForConv = computed(() => {
+  if (effectiveConvGuiLevel.value !== 'G2') return false
+  const mode = effectiveConvBrowserMode.value
+  if (mode !== 'isolated_named' && mode !== 'isolated_new') return false
+  if (conv.value?.guiControl?.recordVideo) return false
+  const nativeApps = conv.value?.guiControl?.allowedNativeApps ?? effectiveConfiguration.value?.options.guiControl?.allowedNativeApps ?? []
+  return nativeApps.length === 0
+})
+const effectiveConvAllowedOrigins = computed<readonly string[]>(() =>
+  conv.value?.guiControl?.allowedOrigins ??
+  effectiveConfiguration.value?.options.guiControl?.allowedOrigins ??
+  [],
+)
+const channelMemberOptions = computed(() =>
+  members.value.map(item => ({ id: item.id, name: item.settings.name })),
+)
+const activeHandoffRound = computed(() => {
+  const rounds = view.value?.rounds ?? []
+  for (let i = rounds.length - 1; i >= 0; i--) {
+    const r = rounds[i]
+    if (r.status === 'waitingInput' && r.bot.guiApproval?.kind === 'human_browser_handoff') {
+      const st = r.bot.guiApproval.status
+      if (st === 'pending' || st === 'checking') return r
+    }
+  }
+  return null
+})
+const embeddedHandoffBusy = shallowRef(false)
+async function decideEmbeddedHandoff(choice: 'allow' | 'deny') {
+  const round = activeHandoffRound.value
+  const pending = round?.bot.guiApproval
+  if (!round || !pending || pending.status !== 'pending' || embeddedHandoffBusy.value || dshWorkbenchView.value || isStalled.value) return
+  embeddedHandoffBusy.value = true
+  try {
+    const updatedJob = await answerJob(round.id, pending.id, choice)
+    if (updatedJob && typeof updatedJob === 'object') {
+      state.updateRound(updatedJob as unknown as BotRound)
+    }
+    if (conv.value) void state.open(conv.value.id)
+  } finally {
+    embeddedHandoffBusy.value = false
+  }
+}
+async function handleEmbeddedWhitelistUpdated() {
+  if (!conv.value) return
+  await state.open(conv.value.id)
+  await state.refreshCatalog()
+}
+let embeddedBridgeUnsubs: Array<() => void> = []
+onMounted(() => {
+  const bridge = getDesktopBrowserBridge()
+  if (!bridge) return
+  embeddedBridgeUnsubs = [
+    bridge.onAutoOpenRequested(({ conversationId, reason }) => {
+      if (conversationId !== selected.value) return
+      openBrowserPane(reason === 'prepare' || reason === 'handoff')
+    }),
+    bridge.onEscapePressed(() => {
+      if (rightPaneMode.value === 'browser' && visualFullscreen.value) {
+        toggleVisualFullscreen()
+      }
+    }),
+  ]
+})
+onBeforeUnmount(() => {
+  for (const off of embeddedBridgeUnsubs) off()
+  embeddedBridgeUnsubs = []
+})
 watch(
   () => (selected.value ? errors[selected.value] : ''),
   (msg) => {
@@ -1842,9 +1906,10 @@ function send() {
   }
   if (imageDispatchBlock.value) return
   if (!availability.value?.available || !canChange.value || isInvalidatedSession.value || needsProject.value || needsPiModel.value) return
+  if (selected.value) resetBrowserManualSuppression(selected.value)
   void state.send(Boolean(homeWorkspace.value?.homeCount))
-  followLatest = true
-  void nextTick(() => scrollToLatest())
+  autoScroll.setFollowing(true)
+  void nextTick(() => scrollToLatest(false))
 }
 async function sendTraceFixTurn(text: string): Promise<boolean> {
   const convId = selected.value
@@ -1857,8 +1922,8 @@ async function sendTraceFixTurn(text: string): Promise<boolean> {
   if (!clean) return false
   state.changeDraft(clean, currentEditor.assistantId, false)
   void state.send(Boolean(homeWorkspace.value?.homeCount))
-  followLatest = true
-  void nextTick(() => scrollToLatest())
+  autoScroll.setFollowing(true)
+  void nextTick(() => scrollToLatest(false))
   return true
 }
 
@@ -2158,6 +2223,25 @@ const pageActionsInToolbar = useDshPageActions(() => {
       >
         <ClipboardCheck :size="13" aria-hidden="true" /><span>核对结果</span>
       </Button>
+      <Button
+        v-if="view && !isOverview"
+        type="button"
+        size="sm"
+        :variant="rightPaneMode === 'browser' ? 'secondary' : 'ghost'"
+        class="bot-topbar-action-pill topbar-no-drag"
+        :data-active="rightPaneMode === 'browser' || undefined"
+        :aria-pressed="rightPaneMode === 'browser'"
+        title="打开或收起内置受控浏览器"
+        @click="toggleBrowserPane()"
+      >
+        <Globe :size="13" aria-hidden="true" />
+        <span>浏览器</span>
+        <span
+          v-if="activeHandoffRound && rightPaneMode !== 'browser'"
+          class="bot-top-canvas-dot"
+          aria-label="等待人工接管"
+        />
+      </Button>
       <div
         v-if="view && !isOverview && validLogicalCanvasCount > 0 && settingsOwner"
         class="bot-topbar-pane-segment topbar-no-drag"
@@ -2419,7 +2503,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           @clear-distill-banner="distillError = ''; distillNotice = ''"
         />
         <div class="bot-conversation-shell">
-          <div ref="messageArea" v-scroll-edges class="bot-conversation scroll-fade-y" :aria-label="channelOwner ? '频道消息' : '助手消息'" @scroll.passive="rememberScroll">
+          <div ref="messageArea" v-scroll-edges class="bot-conversation scroll-fade-y" :aria-label="channelOwner ? '频道消息' : '助手消息'">
             <div v-if="!view.rounds.length && !(view.setupProposals?.length) && !(conv.branchHistory?.length) && !optimisticRound" class="bot-start">
               <BotChannelAvatar v-if="channelOwner" :members="members" :size="65" />
               <BotAvatar v-else :avatar="profileOwner?.settings.avatar" :identity="profileOwner?.id" :size="65" />
@@ -2463,6 +2547,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   @branch="handleBranchTopic"
                   @context-usage="usage => conv && handleRoundContextUsage(conv.id, usage)"
                   @origin-allowed="handleOriginAllowed"
+                  @open-embedded-browser="openBrowserPane(false)"
                   @updated="state.updateRound" />
                 <BotStructuredInputCard
                   v-for="card in (view.structuredInputs ?? []).filter(c => c.jobId === job.id)"
@@ -2556,7 +2641,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             </div>
           </div>
           <Transition name="workbench-feedback">
-            <Button v-if="scrolledAway && view.rounds.length" type="button" size="sm" variant="outline" class="bot-latest-pill" @click="scrollToLatest">
+            <Button v-if="scrolledAway && view.rounds.length" type="button" size="sm" variant="outline" class="bot-latest-pill" @click="scrollToLatest(false)">
               {{ unseenUpdates > 0 ? '有新动态 · 回到最新 ↓' : '回到最新 ↓' }}
             </Button>
           </Transition>
@@ -2622,6 +2707,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             v-if="effectiveConvGuiLevel !== 'G0' && !isInvalidatedSession"
             :key="conv.id"
             :gui-level="effectiveConvGuiLevel"
+            :embedded-browser-bypass="canBypassCuaDriverForConv"
             :has-active-round="Boolean(active)"
             :has-draft-text="Boolean(editor?.text?.trim())"
             :operation-busy="operation"
@@ -2930,9 +3016,28 @@ const pageActionsInToolbar = useDshPageActions(() => {
               ref="diagramPaneRef"
               :target="diagramTarget"
               :fullscreen="visualFullscreen"
-              :return-label="modeBeforeDiagram === 'canvas' ? '返回画布' : '关闭'"
+              :return-label="modeBeforeDiagram === 'canvas' ? '返回画布' : (modeBeforeDiagram === 'browser' ? '返回浏览器' : '关闭')"
               @toggle-fullscreen="toggleVisualFullscreen"
               @close="closeDiagram"
+            />
+            <BotEmbeddedBrowserPane
+              v-else-if="rightPaneMode === 'browser' && conv"
+              :conversation-id="conv.id"
+              :fullscreen="visualFullscreen"
+              :splitter-dragging="splitterDragging"
+              :gui-level="effectiveConvGuiLevel"
+              :browser-mode="effectiveConvBrowserMode"
+              :allowed-origins="effectiveConvAllowedOrigins"
+              :is-channel="Boolean(channelOwner)"
+              :channel-members="channelMemberOptions"
+              :active-handoff-approval="activeHandoffRound?.bot.guiApproval ?? null"
+              :active-round-job-id="active?.id ?? null"
+              :busy="embeddedHandoffBusy"
+              :stalled="isStalled"
+              @toggle-fullscreen="toggleVisualFullscreen"
+              @close="closeBrowserPane(true)"
+              @handoff-decide="decideEmbeddedHandoff"
+              @whitelist-updated="handleEmbeddedWhitelistUpdated"
             />
           </div>
         </SplitterPanel>
@@ -2940,14 +3045,14 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </SplitterGroup>
   </div>
 
-  <!-- Non-wide (< 1280px) fullscreen drawer for Canvas & Diagram Viewer (FR-05.3 / AC-08) -->
+  <!-- Non-wide (< 1280px) fullscreen drawer for Canvas, Diagram Viewer & Embedded Browser (FR-05.3 / AC-08) -->
   <div
     v-if="showMobileVisualDrawer"
     ref="visualPaneShellRef"
     class="bot-visual-mobile-drawer"
     role="dialog"
     aria-modal="true"
-    :aria-label="rightPaneMode === 'canvas' ? '离线沙箱预览画布' : '图表与图解大图检视'"
+    :aria-label="rightPaneMode === 'canvas' ? '离线沙箱预览画布' : (rightPaneMode === 'browser' ? '工作台内置受控浏览器' : '图表与图解大图检视')"
   >
     <BotCanvasPane
       v-if="rightPaneMode === 'canvas' && conv"
@@ -2973,8 +3078,27 @@ const pageActionsInToolbar = useDshPageActions(() => {
       :target="diagramTarget"
       :fullscreen="false"
       drawer-mode
-      :return-label="modeBeforeDiagram === 'canvas' ? '返回画布' : '返回对话'"
+      :return-label="modeBeforeDiagram === 'canvas' ? '返回画布' : (modeBeforeDiagram === 'browser' ? '返回浏览器' : '返回对话')"
       @close="closeDiagram"
+    />
+    <BotEmbeddedBrowserPane
+      v-else-if="rightPaneMode === 'browser' && conv"
+      :conversation-id="conv.id"
+      :fullscreen="false"
+      drawer-mode
+      :splitter-dragging="splitterDragging"
+      :gui-level="effectiveConvGuiLevel"
+      :browser-mode="effectiveConvBrowserMode"
+      :allowed-origins="effectiveConvAllowedOrigins"
+      :is-channel="Boolean(channelOwner)"
+      :channel-members="channelMemberOptions"
+      :active-handoff-approval="activeHandoffRound?.bot.guiApproval ?? null"
+      :active-round-job-id="active?.id ?? null"
+      :busy="embeddedHandoffBusy"
+      :stalled="isStalled"
+      @close="closeBrowserPane(true)"
+      @handoff-decide="decideEmbeddedHandoff"
+      @whitelist-updated="handleEmbeddedWhitelistUpdated"
     />
   </div>
 
