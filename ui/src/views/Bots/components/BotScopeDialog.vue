@@ -341,7 +341,8 @@ function handleEscape(event: Event) {
       <div v-if="conv" ref="scrollArea" class="bot-run-scroll"
         :style="scrollHeight && !assistantSetting ? { '--bot-run-scroll-height': scrollHeight + 'px' } : undefined">
         <AssistantPreferences v-if="assistantSetting" :section="assistantSetting.section"
-          :assistant-id="assistantSetting.assistant.id" :projects="projects" :read-only="!canChange"
+          :assistant-id="assistantSetting.assistant.id" :profile="assistantSetting.assistant.settings.profile"
+          :projects="projects" :read-only="!canChange"
           :current-project="conv.checkout?.projectId"
           v-model:draft="assistantDraft" v-model:saving="savingAssistant"
           @changed="assistantSettingChanged" />

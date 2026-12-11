@@ -28,7 +28,7 @@ import {
 } from '../../domain/triage-guardrails.js'
 import type { Repository } from '../../infrastructure/forge.js'
 import { TeamForgeRepository } from '../../infrastructure/team-forge-repository.js'
-import { fetchBoundMrSnapshot } from '../../infrastructure/triage-forge-fetcher.js'
+import { fetchBoundMrSnapshot, postBoundMrReviewComment } from '../../infrastructure/triage-forge-fetcher.js'
 import { currentSpecAdoptedInfo, refreshBoundMr, type TriageRefreshResult } from './triage-refresh.js'
 
 /**
@@ -259,6 +259,8 @@ export class MrTriageService {
         newItemIds: [],
         supersededItemIds: [],
         staledItemIds: [],
+        headSha: current.binding!.lastHeadSha,
+        headChanged: false,
         error: null,
       }
     }
@@ -520,6 +522,16 @@ export class MrTriageService {
       .list(MR_TRIAGE_ITEM_KIND)
       .map(asItem)
       .filter((i): i is StoredTriageItem => i !== null && i.deliveryId === deliveryId)
+  }
+
+  /** Post a human-approved review comment to the explicitly bound MR (FR-16 / AC-20). */
+  async postApprovedReviewComment(deliveryId: string, commentBody: string, signal?: AbortSignal): Promise<{ noteRef: string }> {
+    const did = opaqueId.parse(deliveryId)
+    const binding = asBinding(this.repo.find(MR_TRIAGE_BINDING_KIND, did))
+    if (!binding || binding.status !== 'active') {
+      throw new WorkbenchError('FORBIDDEN', '目标交付任务 MR 绑定已失效，禁止外发。', 403)
+    }
+    return await postBoundMrReviewComment(binding, commentBody, signal ?? new AbortController().signal)
   }
 
   /** Stop all active polling timers on server shutdown (FR-06.2). */

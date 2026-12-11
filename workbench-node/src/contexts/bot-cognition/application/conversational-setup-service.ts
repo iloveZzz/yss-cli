@@ -126,7 +126,7 @@ const FORBIDDEN_OP_KINDS = new Set([
 ])
 
 const PROFILE_METADATA = [
-  ...(['test', 'deploy'] as const).map(id => ({ id, ...botProfiles[id], defaultRule: PROFILE_INSTRUCTIONS[id] })),
+  ...(['test', 'deploy', 'review'] as const).map(id => ({ id, ...botProfiles[id], defaultRule: PROFILE_INSTRUCTIONS[id] })),
   { id: 'spec', label: 'Spec', description: '负责梳理业务规格、待决定的问题和可验证的验收条件', defaultRule: PROFILE_INSTRUCTIONS.spec },
   { id: 'frontend', label: 'Frontend', description: '负责页面、组件、交互、可访问性与前端工程证据', defaultRule: PROFILE_INSTRUCTIONS.frontend },
   { id: 'backend', label: 'Backend', description: '负责领域行为、应用服务、接口与数据边界', defaultRule: PROFILE_INSTRUCTIONS.backend },
@@ -721,6 +721,7 @@ export class BotConversationalSetupService {
         }
         if (op.profile !== undefined && op.profile !== String(existingSettings.profile ?? 'custom')) {
           riskWarnings.push(`将切换已有助手「${existingName}」的 Profile（${String(existingSettings.profile ?? 'custom')} → ${op.profile}）。`)
+          if (op.profile === 'review' && (existingOpts.permission !== 'readOnly' || op.permission === 'requestEdit')) advisoryNotes.push(`助手「${existingName}」切换为代码审查（review）角色后，权限将自动收紧为只读（readOnly）。`)
         }
         if (resolvedEnableSkills && resolvedEnableSkills.some(sid => !existingOpts.skills[sid]?.enabled)) {
           riskWarnings.push(`将为已有助手「${existingName}」新启用技能：${resolvedEnableSkills.join('、')}。`)
@@ -1236,10 +1237,9 @@ export class BotConversationalSetupService {
 
         let optsChanged = false
         const nextOpts = structuredClone(existingOpts)
-        if (op.permission !== undefined && op.permission !== nextOpts.permission) {
-          nextOpts.permission = op.permission
-          optsChanged = true
-        }
+        const switchingToReview = op.profile === 'review' && String(existingSettings.profile ?? 'custom') !== 'review'
+        const targetPerm = switchingToReview ? 'readOnly' : (op.permission ?? (op.profile === 'review' ? 'readOnly' : undefined))
+        if (targetPerm !== undefined && targetPerm !== nextOpts.permission) { nextOpts.permission = targetPerm; optsChanged = true }
         if (op.enableSkills?.length) {
           for (const sid of op.enableSkills) {
             const meta = discoveredSkills.get(sid)

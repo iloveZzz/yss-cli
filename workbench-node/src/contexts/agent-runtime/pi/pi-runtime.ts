@@ -61,8 +61,7 @@ const WORKBENCH_BRIDGE_TOOLS: ReadonlySet<string> = new Set([
   'search_memory_and_history',
   'read_project_wiki',
   'read_skill',
-  'read_word_document',
-  'write_word_document',
+  'read_word_document', 'write_word_document', 'ocr_health', 'ocr_delegate_preview', 'ocr_delegate_rule', 'ocr_git_diff', 'ocr_review',
 ])
 const FIRE_AND_FORGET_UI_METHODS: ReadonlySet<string> = new Set([
   'notify',
@@ -1038,6 +1037,7 @@ function buildPiEditExtensionSource(
     wordDocumentTools?: boolean
     cuaTools?: ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }>
     delegationTools?: ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }>
+    ocrTools?: ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }>
   },
 ): string {
   return `import { Type } from "typebox";
@@ -1309,18 +1309,12 @@ export default function yssEditBridge(pi) {
     )},
     async execute(toolCallId, args, signal) { return callMcp(${JSON.stringify(tool.name)}, args ?? {}, signal, true, toolCallId); }
   });`).join('\n') : ''}
-  ${options.delegationTools?.length ? options.delegationTools.map(tool => `
+  ${[...(options.delegationTools ?? []).map(t => ({ t, label: `跨 Bot 委派 · ${t.name}`, lr: true })), ...(options.ocrTools ?? []).map(t => ({ t, label: `只读代码审查 · ${t.name}`, lr: t.name === 'ocr_review' }))].map(({ t, label, lr }) => `
   pi.registerTool({
-    name: ${JSON.stringify(tool.name)},
-    label: ${JSON.stringify(`跨 Bot 委派 · ${tool.name}`)},
-    description: ${JSON.stringify(tool.description)},
-    parameters: ${JSON.stringify(
-      tool.inputSchema && typeof tool.inputSchema === 'object'
-        ? tool.inputSchema
-        : { type: 'object', properties: {}, additionalProperties: true },
-    )},
-    async execute(toolCallId, args, signal) { return callMcp(${JSON.stringify(tool.name)}, args ?? {}, signal, true, toolCallId); }
-  });`).join('\n') : ''}
+    name: ${JSON.stringify(t.name)}, label: ${JSON.stringify(label)}, description: ${JSON.stringify(t.description)},
+    parameters: ${JSON.stringify(t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {}, additionalProperties: true })},
+    async execute(toolCallId, args, signal) { return callMcp(${JSON.stringify(t.name)}, args ?? {}, signal, ${lr}, toolCallId); }
+  });`).join('\n')}
 }
 `
 }
@@ -1457,6 +1451,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
         wordDocumentTools: options.editServer.wordDocumentTools,
         cuaTools: options.editServer.cuaTools,
         delegationTools: options.editServer.delegationTools,
+        ocrTools: options.editServer.ocrTools,
       }),
       { mode: 0o600 },
     )

@@ -1,6 +1,7 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { getDefaultAgentRuntimeRegistry, startEditServer } from '../../agent-runtime/index.js'
+import { createReadOnlyOcrTools } from '../../capability-tools/index.js'
 import { candidateProjectDirectory } from '../../execution-sandbox/index.js'
 import { WorkbenchError } from '../../../protocol.js'
 import { newId } from '../../../store.js'
@@ -69,6 +70,11 @@ import {
       readOnly: true,
       allowRepoFactWrite: () => false,
       canReadPath: rel => pathCoveredBy(rel, cfg.paths ?? []),
+      ocrTools: createReadOnlyOcrTools({
+        repoRoot: ctx.reviewRoot,
+        hasScopeRestriction: Boolean(cfg.paths && cfg.paths.length > 0),
+        allowedPath: rel => pathCoveredBy(rel, cfg.paths ?? []),
+      }),
       onFileWritten: () => {
         throw new WorkbenchError('FORBIDDEN', '只读核对模式禁止写入文件。', 403)
       },

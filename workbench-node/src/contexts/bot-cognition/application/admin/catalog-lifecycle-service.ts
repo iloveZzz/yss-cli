@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../../protocol/bot-avatar.js'
 import { BotCanvasSnapshotRepository } from '../../infrastructure/canvas-snapshot-repository.js'
 import { BOT_QUEUED_NOTE_KIND } from '../../infrastructure/bot-queued-notes.js'
@@ -106,11 +107,27 @@ export class CatalogLifecycleService {
             body.preserveInstruction === true
               ? { ...settings, instruction: String(priorSettings.instruction ?? '') }
               : settings
+          const priorProfile = String(priorSettings.profile ?? 'custom')
+          const nextProfile = String(mergedSettings.profile ?? 'custom')
           const instructionChanged = String(priorSettings.instruction ?? '') !== String(mergedSettings.instruction ?? '')
-            || String(priorSettings.profile ?? 'custom') !== String(mergedSettings.profile ?? 'custom')
+            || priorProfile !== nextProfile
+          const curOpts = parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, existingId))
           if (this.ctx.onManualConfigSnapshot) {
-            const curOpts = parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, existingId))
             records.push(...this.ctx.onManualConfigSnapshot('assistant', existingId, prior, curOpts, '手工编辑助手基础与模型设置'))
+          }
+          if (isReviewBotProfile(nextProfile) && (priorProfile !== 'review' || curOpts.permission === 'fullAccess')) {
+            if (curOpts.permission !== 'readOnly') {
+              records.push(...this.config.collectScopeRevocations(existingId, null))
+              records.push({
+                kind: BOT_OPTIONS_KIND,
+                id: existingId,
+                payload: {
+                  ...curOpts,
+                  permission: 'readOnly',
+                  revision: curOpts.revision + 1,
+                },
+              })
+            }
           }
           catalog.assistants[idx] = {
             ...prior,
@@ -129,7 +146,10 @@ export class CatalogLifecycleService {
         } else {
           const id = newId()
           let sourceAvatar: BotAvatarChoice | undefined
-          let newOptions: StoredOptions = { ...defaultOptions(), permission: 'fullAccess' }
+          let newOptions: StoredOptions = {
+            ...defaultOptions(),
+            permission: isReviewBotProfile(settings.profile) ? 'readOnly' : 'fullAccess',
+          }
           if (typeof body.sourceId === 'string') {
             const sourceId = identifier.parse(body.sourceId)
             const source = catalog.assistants.find(assistant => assistant.id === sourceId)
@@ -144,7 +164,14 @@ export class CatalogLifecycleService {
               copiedFolders[pid] = { ...cfg, review: true }
             }
             // Private memories and workspace association do not follow a copied assistant.
-            newOptions = { ...sourceOpts, revision: 0, memories: [], folders: copiedFolders, projectBinding: defaultOptions().projectBinding }
+            newOptions = {
+              ...sourceOpts,
+              permission: isReviewBotProfile(settings.profile) ? 'readOnly' : sourceOpts.permission,
+              revision: 0,
+              memories: [],
+              folders: copiedFolders,
+              projectBinding: defaultOptions().projectBinding,
+            }
           }
           records.push({ kind: BOT_OPTIONS_KIND, id, payload: newOptions })
           const conv = freshConversation(id, '新话题', settings.runtime)

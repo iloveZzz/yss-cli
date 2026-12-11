@@ -192,6 +192,14 @@ export type {
   StructuredInputStatus,
 } from './infrastructure/bot-structured-input.js'
 export type {
+  ApprovePostActor,
+  BotMrReviewDraftService,
+  CreateMrReviewDraftInput,
+  MrReviewDraftStatus,
+  MrReviewRemoteState,
+  StoredMrReviewDraft,
+} from './infrastructure/bot-mr-review-drafts.js'
+export type {
   BotWatcherService,
   StoredBotWatcher,
   WatcherCheckLogEntry,

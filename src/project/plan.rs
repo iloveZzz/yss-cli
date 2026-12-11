@@ -252,6 +252,8 @@ pub fn plan(bundle: &Bundle, request: &ProjectRequest) -> Result<ProjectPlan> {
         transaction: None,
         next_steps: if new && !dry_run {
             crate::guidance::project_next_steps(profile, installation)
+        } else if !dry_run && let Some(requested) = ensure {
+            crate::guidance::ensure_next_steps(requested)
         } else {
             Vec::new()
         },

@@ -6,6 +6,7 @@ import {
   type DelegationTaskRecord,
   type WorkbenchDelegationGuardrails,
 } from '../../../../protocol/contracts/bot-delegation.js'
+import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow } from '../../../../store.js'
 import { getDefaultAgentRuntimeRegistry, normalizeActiveAgentHost } from '../../../agent-runtime/index.js'
@@ -110,6 +111,7 @@ export class DelegationDispatcher {
     inputTextForSecretScan: string,
     options: { isFollowUp: boolean },
   ): {
+    callerProfile: string
     targetBot: ModelRow
     targetOptions: ReturnType<typeof parseBotAssistantOptions>
     guardrails: WorkbenchDelegationGuardrails
@@ -191,6 +193,10 @@ export class DelegationDispatcher {
     }
 
     const catalog = this.state.directoryRepo.find(BOT_CATALOG_KIND, 'main')
+    const callerBot = asArr(catalog?.assistants).find(a => String(a.id) === caller.assistantId)
+    const callerProfile = typeof asObj(callerBot?.settings).profile === 'string'
+      ? String(asObj(callerBot?.settings).profile)
+      : 'custom'
     const targetBot = asArr(catalog?.assistants).find(a => String(a.id) === targetAssistantId)
     if (!targetBot || targetBot.archived === true) {
       throw new WorkbenchError('CONFLICT', `目标助手 ${targetAssistantId} 不存在或已归档，无法委派。`, 409, {
@@ -217,7 +223,7 @@ export class DelegationDispatcher {
       throw new WorkbenchError('CONFLICT', `目标助手「${String(asObj(targetBot.settings).name ?? targetAssistantId)}」尚未显式选择模型，无法执行委派。`, 409)
     }
 
-    return { targetBot, targetOptions, guardrails }
+    return { callerProfile, targetBot, targetOptions, guardrails }
   }
 
   async delegateFromTool(
@@ -247,7 +253,7 @@ export class DelegationDispatcher {
     }
 
     const scanText = `${input.title}\n${input.taskBrief}\n${input.expectedOutputHint ?? ''}`
-    const { targetBot, targetOptions, guardrails } = this.assertCanDispatch(
+    const { callerProfile, targetBot, targetOptions, guardrails } = this.assertCanDispatch(
       caller,
       input.targetAssistantId,
       scanText,
@@ -255,9 +261,23 @@ export class DelegationDispatcher {
     )
     const targetSettings = asObj(targetBot.settings)
     const targetName = String(targetSettings.name ?? input.targetAssistantId)
+    const targetProfile = typeof targetSettings.profile === 'string' ? targetSettings.profile : 'custom'
+
+    // FR-13: Review bots NEVER bypass readOnly via outbound writable delegation.
+    if (isReviewBotProfile(callerProfile) && input.permissionCap && input.permissionCap !== 'readOnly') {
+      throw new WorkbenchError(
+        'FORBIDDEN',
+        '代码审查助手（Review）禁止借出站跨 Bot 委派触发源码修改，出站委派仅限只读查证。',
+        403,
+        { reason: 'REVIEW_OUTBOUND_WRITE_FORBIDDEN' },
+      )
+    }
 
     const resolvedProject = this.resolveTargetProject(caller, targetOptions, input.projectTarget)
-    const effectivePermission = resolveDelegationPermission(targetOptions.permission, input.permissionCap)
+    // FR-13 / FR-15: Any delegation TO or FROM a review bot is runtime-capped to readOnly.
+    const effectivePermission = isReviewBotProfile(targetProfile) || isReviewBotProfile(callerProfile)
+      ? 'readOnly'
+      : resolveDelegationPermission(targetOptions.permission, input.permissionCap)
     const needsWriteLock = Boolean(resolvedProject.projectId && effectivePermission !== 'readOnly')
 
     // Anti-deadlock check (FR-03.2 / AC-04): sync_wait writable child on same project already locked by caller
@@ -465,12 +485,28 @@ export class DelegationDispatcher {
       throw new WorkbenchError('FORBIDDEN', '原隔离委派会话已触发敏感失效，禁止续轮，请发起新委派。', 403)
     }
 
-    const { guardrails } = this.assertCanDispatch(
+    const { callerProfile, targetBot, guardrails } = this.assertCanDispatch(
       caller,
       task.calleeAssistantId,
       input.prompt,
       { isFollowUp: true },
     )
+    const targetProfile = typeof asObj(targetBot.settings).profile === 'string'
+      ? String(asObj(targetBot.settings).profile)
+      : 'custom'
+    if (isReviewBotProfile(callerProfile) || isReviewBotProfile(targetProfile)) {
+      if (task.effectivePermission !== 'readOnly') {
+        task.effectivePermission = 'readOnly'
+      }
+      const existingCalleeConv = this.state.directoryRepo.find(BOT_CONVERSATION_KIND, task.calleeConversationId)
+      if (existingCalleeConv && existingCalleeConv.permission !== 'readOnly') {
+        this.state.directoryRepo.save(BOT_CONVERSATION_KIND, task.calleeConversationId, {
+          ...existingCalleeConv,
+          permission: 'readOnly',
+          updatedAt: new Date().toISOString(),
+        })
+      }
+    }
 
     const needsWriteLock = Boolean(task.targetProjectId && task.effectivePermission !== 'readOnly')
     if (

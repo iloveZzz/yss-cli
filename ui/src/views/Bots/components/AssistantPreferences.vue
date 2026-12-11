@@ -36,7 +36,7 @@ export interface PreferenceDraft {
 }
 
 const props = defineProps<{
-  assistantId: string; section: PreferenceSection; projects: BotProject[]; currentProject?: string; settingsProject?: string; readOnly?: boolean
+  assistantId: string; profile?: string; section: PreferenceSection; projects: BotProject[]; currentProject?: string; settingsProject?: string; readOnly?: boolean
 }>()
 const emit = defineEmits<{ changed: []; openFolders: []; source: [conversation: string, round?: string] }>()
 const draft = defineModel<PreferenceDraft>('draft', { required: true })
@@ -520,9 +520,10 @@ async function saveSkills() {
       <template v-else-if="section === 'permission'">
         <RadioGroup :model-value="permission" aria-label="助手访问权限" orientation="vertical" :disabled="readOnly || busy || loading"
           @update:model-value="draft.permission = $event as BotPermission">
-          <Label v-for="mode in botPermissions" :key="mode" class="bot-inline-choice items-start">
-            <RadioGroupItem :value="mode" />
-            <span>{{ botPermissionLabels[mode] }}<span class="muted block text-xs">{{ botPermissionDescriptions[mode] }}</span></span>
+          <Label v-for="mode in botPermissions" :key="mode" class="bot-inline-choice items-start"
+            :class="{ 'opacity-50': props.profile === 'review' && mode === 'fullAccess' }">
+            <RadioGroupItem :value="mode" :disabled="props.profile === 'review' && mode === 'fullAccess'" />
+            <span>{{ botPermissionLabels[mode] }}<span class="muted block text-xs">{{ botPermissionDescriptions[mode] }}<template v-if="props.profile === 'review' && mode === 'fullAccess'">（代码审查助手权限上限为按次审批修改，禁止设为完全访问）</template></span></span>
           </Label>
         </RadioGroup>
         <p class="muted">新会话默认采用此档，可在运行设置降低权限。</p>

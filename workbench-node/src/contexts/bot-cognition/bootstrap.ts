@@ -30,6 +30,7 @@ import { BotMemoryFactsService } from './infrastructure/bot-memory-facts.js'
 import { BotQueuedNotesService } from './infrastructure/bot-queued-notes.js'
 import { BotStructuredInputService } from './infrastructure/bot-structured-input.js'
 import { BotWatcherService } from './infrastructure/bot-watchers.js'
+import { BotMrReviewDraftService } from './infrastructure/bot-mr-review-drafts.js'
 import { BotExternalRequests } from './infrastructure/external-requests.js'
 import type { ArtifactStore } from '../capability-tools/index.js'
 import { LocalBotsAdmin } from './application/admin/local-bots-admin.js'
@@ -192,6 +193,8 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     },
   })
 
+  const mrReviewDrafts = new BotMrReviewDraftService(deps.store)
+
   const createWatchersAndOverview = () => {
     const watchers = new BotWatcherService(
       deps.store,
@@ -205,6 +208,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
         delivery: deps.delivery(),
         l1Drafts: deps.l1Drafts(),
         teamBridge: deps.teamBridge(),
+        mrReviewDrafts,
       }),
       deps.l1Drafts(),
     )
@@ -309,6 +313,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     botDirectoryRepo, botMemoryRepo, chatMedia, bots, botsAdmin, botRounds, botDelegation,
     botExternalRequests, traceDiagnosis, memoryFacts, episodicLog, contextSync, handoff, memoryEvolution,
     botSearch, queuedNotes, cognitiveReviews, conversationalSetup, structuredInputs, setupGuide,
+    mrReviewDrafts,
     createWatchersAndOverview,
   }
 }

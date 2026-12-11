@@ -243,6 +243,7 @@ const labels: Record<string, string> = {
   test: '测试与联调（Test）',
   deploy: '应用部署（Deploy）',
   maintain: '运行维护（Maintain）',
+  review: '代码审查（Review）',
   installedScope: '沿用已安装范围',
   project: '项目资料与技能',
   skills: '技能与必要资源'

@@ -17,6 +17,7 @@ import type { ContextUsageSnapshot } from '../bot-context-sync.js'
 import { createScopedReadOnlyTools } from '../bot-readonly-tools.js'
 import { asArray, asObject, decodePreview } from '../local-bot-prompt.js'
 import { createWordDocumentBridge } from './round-gui-word-bridge.js'
+import { createReadOnlyOcrTools } from '../../../capability-tools/index.js'
 import {
   BOT_CATALOG_KIND,
   BOT_CONVERSATION_KIND,
@@ -337,11 +338,33 @@ export async function startRoundEditServer(input: {
       })
     : undefined
 
+  const assistantOptions = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, assistantId))
+  const delegateSkillEntries = Object.entries(assistantOptions.skills)
+    .filter(([id, choice]) =>
+      choice.name === 'open-code-review-delegate'
+      || id === 'open-code-review-delegate'
+      || id.endsWith('/open-code-review-delegate'))
+  const allowDelegateTools = !(delegateSkillEntries.length > 0 && delegateSkillEntries.every(([, c]) => c.enabled === false))
+
+  const ocrTools = hasCheckout && params.checkoutRoot && !scopeBlocked
+    ? createReadOnlyOcrTools({
+        repoRoot: params.checkoutRoot,
+        hasScopeRestriction: allowedDirs.length > 0,
+        allowDelegateTools,
+        allowedPath: (relPath) => {
+          if (scopeBlocked) return false
+          if (!allowedDirs.length) return true
+          return allowedDirs.some(dir => relPath === dir || relPath.startsWith(`${dir}/`))
+        },
+      })
+    : undefined
+
   editServer = await startEditServer({
     root: params.checkoutRoot ?? privateCwd,
     allowFileTools: hasCheckout && !params.home,
     getContextWatermark,
     ...wordTools,
+    ...(ocrTools ? { ocrTools } : {}),
     ...(delegationTools ? { delegationTools } : {}),
     ...(guiBroker
       ? {

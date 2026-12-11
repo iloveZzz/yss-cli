@@ -339,3 +339,37 @@ export async function fetchBoundMrSnapshot(binding: StoredTriageBinding, signal:
   }
   return { identity: identityAfter, ...fetched }
 }
+
+/**
+ * Post a human-approved review comment to an explicitly bound MR/PR (FR-16 / AC-20).
+ * Callers MUST re-verify MR open status and headSha match immediately before invoking this function.
+ */
+export async function postBoundMrReviewComment(
+  binding: StoredTriageBinding,
+  commentBody: string,
+  signal: AbortSignal,
+): Promise<{ noteRef: string }> {
+  const slug = binding.platform === 'github' ? binding.slug.toLowerCase() : binding.slug
+  const repo: Repository = {
+    id: binding.repositoryId,
+    platform: binding.platform,
+    origin: binding.origin,
+    slug,
+    url: `${binding.origin}/${slug}`,
+  }
+  const client = await connectForge(repo, signal)
+  const identityNow = await client.identity()
+  if (binding.lastIdentity && identityNow !== binding.lastIdentity) {
+    throw new ForgeReadError({ code: 'identityChanged', message: '外发前核对发现平台登录账号已切换，已中止发布。' })
+  }
+  const base = repoApiBase(repo)
+  const endpoint = repo.platform === 'github'
+    ? `${base}/issues/${binding.mrNumber}/comments`
+    : `${base}/merge_requests/${binding.mrNumber}/notes`
+  const posted = await client.post(endpoint, { body: commentBody })
+  const data = posted.data && typeof posted.data === 'object' && !Array.isArray(posted.data)
+    ? record(posted.data)
+    : {}
+  const noteRef = text(data.html_url) ?? (data.id !== undefined ? `${binding.mrUrl}#note_${String(data.id)}` : binding.mrUrl)
+  return { noteRef }
+}

@@ -45,10 +45,10 @@ impl Bundle {
             self.manifest.format_version,
             "yss.bundle",
         )?;
-        let expected = if self.manifest.profiles.len() == Profile::ORIGINAL.len() {
-            &Profile::ORIGINAL[..]
-        } else {
-            &Profile::ALL[..]
+        let expected = match self.manifest.profiles.len() {
+            n if n == Profile::ORIGINAL.len() => &Profile::ORIGINAL[..],
+            n if n == Profile::V326.len() => &Profile::V326[..],
+            _ => &Profile::ALL[..],
         };
         if self.manifest.profiles.len() != expected.len()
             || !matches!(

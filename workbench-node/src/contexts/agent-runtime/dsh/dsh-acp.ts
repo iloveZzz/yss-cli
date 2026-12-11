@@ -1348,6 +1348,7 @@ function toolOperationFromTitle(title: string): string {
     || clean === 'read_word_document'
     || clean === 'write_word_document'
     || clean.startsWith('cua_')
+    || clean.startsWith('ocr_')
   ) {
     return clean
   }

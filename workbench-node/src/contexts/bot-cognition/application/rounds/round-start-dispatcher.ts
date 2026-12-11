@@ -8,6 +8,7 @@ import { getRoot } from '../../../spec-governance/index.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
 import { limitBotPermission } from '../../../../protocol/contracts/bot-access.js'
+import { isReviewBotProfile, maxPermissionForBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { composerReferences } from '../../../../protocol/contracts/bot-composer.js'
 import {
   userImageAttachmentsSchema,
@@ -42,6 +43,11 @@ import {
 } from './round-types.js'
 import { resolveTurnContext } from './turn-context-assembler.js'
 import { assembleTurnPromptAndSession } from './turn-prompt-builder.js'
+
+const REVIEW_EXPLICIT_FIX_INTENT_RE =
+  /(?:审查并修|帮我修|顺手修|直接修|应用修复|修复(?:这|上述|问题|缺陷|漏洞|bug)|修改代码|改动代码|打补丁|review\s+and\s+fix|apply\s+(?:the\s+)?fix(?:es)?|fix\s+(?:this|the|these|all)?\s*(?:bug|issue|defect|finding|problem|code))/i
+const REVIEW_READONLY_OVERRIDE_RE =
+  /(?:只读|只审查|不要修|别修|勿改|不要改|不修改|read[- ]?only|do\s+not\s+(?:edit|modify|fix|change))/i
 
 /** Accept and dispatch a normal Bot conversation turn (`POST /api/bots/:id/rounds`). */
 export async function startRound(
@@ -245,8 +251,20 @@ export async function startRound(
         }
       }
 
-      const accessMode = useHome || (!fromQueuedNote && checkoutSnapshot && !folderScope?.reason)
+      const assistantProfile = typeof assistantSettings.profile === 'string' ? assistantSettings.profile : 'custom'
+      const rawAccessMode = useHome || (!fromQueuedNote && checkoutSnapshot && !folderScope?.reason)
         ? limitBotPermission(conv.permission, options.permission) : 'readOnly'
+      let accessMode = limitBotPermission(rawAccessMode, maxPermissionForBotProfile(assistantProfile))
+      if (isReviewBotProfile(assistantProfile)) {
+        // FR-12 / AC-16: Review Bot is hard-capped to readOnly in channels, delegations, queued/external runs,
+        // and any solo turn without explicit fix intent; manual requestEdit only opens per-file approval for that turn.
+        const soloExplicitFix = !channel && !isDelegationRun && !fromQueuedNote && !externalRequest
+          && REVIEW_EXPLICIT_FIX_INTENT_RE.test(trimmedPrompt)
+          && !REVIEW_READONLY_OVERRIDE_RE.test(trimmedPrompt)
+        if (!soloExplicitFix) {
+          accessMode = 'readOnly'
+        }
+      }
       const edit = accessMode === 'fullAccess'
       const needsUpfrontWriteClaim = !useHome && edit && !isDelegationRun
       const checkoutRoot = checkoutSnapshot?.path ?? null

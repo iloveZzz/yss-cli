@@ -167,6 +167,23 @@ export async function connectForge(repo: Repository, signal: AbortSignal) {
     }
   }
 
+  async function post(path: string, fields: Record<string, string>) {
+    const fieldArgs: string[] = []
+    for (const [key, value] of Object.entries(fields)) {
+      fieldArgs.push('-f', `${key}=${value}`)
+    }
+    const result = await command(binary, ['api', '--hostname=' + hostname, '--method', 'POST', '--include',
+      api + '/' + path, ...fieldArgs], signal, { env, timeout: 15000 })
+    const { status, headers, body } = httpParts(result.stdout)
+    if (result.code !== 0 || (status !== undefined && (status < 200 || status >= 300))) {
+      const reported = /(?:HTTP[ /]|status(?: code)?[: ]+)([45]\d\d)\b/i.exec(result.stderr)
+      throw requestError(status ?? (reported ? Number(reported[1]) : undefined), headers, result.stderr + '\n' + body)
+    }
+    try {
+      return { headers, data: status === 204 ? null : JSON.parse(body) as unknown }
+    } catch { throw malformed() }
+  }
+
   async function identity() {
     const account = record((await get('user')).data)
     if (!Number.isSafeInteger(account.id) || Number(account.id) <= 0)
@@ -174,7 +191,7 @@ export async function connectForge(repo: Repository, signal: AbortSignal) {
     return sha256([platform, repo.origin, account.id, api].join('\0'))
   }
 
-  return { get, getText, identity }
+  return { get, getText, post, identity }
 }
 
 export type Forge = Awaited<ReturnType<typeof connectForge>>

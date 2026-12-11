@@ -11,6 +11,7 @@ import {
   type MemoryBudgetSnapshot,
   type MemoryJournalEntry,
 } from '../../infrastructure/bot-memory-facts.js'
+import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
 import { parseAssistantDelegationPolicy } from '../../../../protocol/contracts/bot-delegation.js'
 import { recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { isProtectedFileName } from '../../../../kernel/paths.js'
@@ -458,7 +459,17 @@ export class AssistantConfigService {
         }
         break
       }
-      case 'permission':
+      case 'permission': {
+        const botProfile = typeof (bot.settings as ModelRow | undefined)?.profile === 'string'
+          ? String((bot.settings as ModelRow).profile)
+          : 'custom'
+        if (isReviewBotProfile(botProfile) && change.permission === 'fullAccess') {
+          throw new WorkbenchError(
+            'FORBIDDEN',
+            '代码审查助手（Review）权限上限为「按次审批修改（requestEdit）」，禁止设为「完全访问（fullAccess）」。',
+            403,
+          )
+        }
         if (options.permission !== change.permission) {
           if (this.ctx.onManualConfigSnapshot) {
             extraRecords.push(...this.ctx.onManualConfigSnapshot('assistant', id, bot, structuredClone(options), '手工修改工程权限上限'))
@@ -467,6 +478,7 @@ export class AssistantConfigService {
           options.permission = change.permission
         }
         break
+      }
       case 'folders': {
         const project = this.ctx.workbench.project(change.projectId)
         const projectRoot = getRoot(project)

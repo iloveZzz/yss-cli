@@ -38,6 +38,7 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/bots/delegations',
   '/bots/baseline-metrics',
   '/bots/watchers',
+  '/bots/mr-review-drafts',
   '/bots/queued-notes',
   '/bots/cognitive-reviews',
   '/bots/search',

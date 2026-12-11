@@ -16,10 +16,31 @@ pub struct CommandHint {
     pub args: Vec<String>,
 }
 
+pub(crate) fn ocr_cli_next_step() -> NextStep {
+    NextStep {
+        id: "verify-ocr-cli",
+        message: "代码审查工程及 Open Code Review 技能支持委托模式（零额外 API Key）与原生二审：请核对本机 git >= 2.41 与 ocr >= 1.9.0（可运行 `ocr version`；未安装时可运行 `npm install -g @alibaba-group/open-code-review` 或下载静态二进制）。未安装 ocr 不阻断接入、补装或常规审查，将自动降级回纯 YSS code-review 并披露缺口。",
+        command: None,
+    }
+}
+
+pub(crate) fn ensure_next_steps(skills: &std::collections::BTreeSet<String>) -> Vec<NextStep> {
+    if skills.contains("open-code-review-delegate") || skills.contains("open-code-review") {
+        vec![ocr_cli_next_step()]
+    } else {
+        Vec::new()
+    }
+}
+
 pub(crate) fn project_next_steps(
     profile: Profile,
     installation: InstallationKind,
 ) -> Vec<NextStep> {
+    let mut steps = project_onboarding_steps();
+    if profile == Profile::Review {
+        steps.push(ocr_cli_next_step());
+        return steps;
+    }
     let (id, message) = match (profile, installation) {
         (Profile::Spec, InstallationKind::Project) => (
             "configure-home",
@@ -34,7 +55,6 @@ pub(crate) fn project_next_steps(
             "若本工程有上游 Home 或规格，复用已有入口记录其位置及本仓技能入口；没有上游时无需补造关系。Git 接入与技能共享另见 setup-yss-harness 的 references/project-portability.md。",
         ),
     };
-    let mut steps = project_onboarding_steps();
     steps.push(NextStep {
         id,
         message,
@@ -68,7 +88,9 @@ pub(crate) fn scaffold_next_steps(profile: Profile, root: &Path) -> Vec<NextStep
             "frontend",
             "源码已生成；如需项目技能，使用本次已核验的 CLI 接入 Frontend skills，再按 setup-yss-harness 的工程接入参考继续已授权工作。",
         ),
-        Profile::Spec | Profile::Test | Profile::Deploy | Profile::Maintain => return Vec::new(),
+        Profile::Spec | Profile::Test | Profile::Deploy | Profile::Maintain | Profile::Review => {
+            return Vec::new();
+        }
     };
     let mut steps = vec![NextStep {
         id: "attach-skills",

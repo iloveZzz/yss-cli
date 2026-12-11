@@ -42,7 +42,7 @@ import type { BotEpisodicLogService } from '../../contexts/bot-cognition/index.j
 import type { BotMemoryFactsService } from '../../contexts/bot-cognition/index.js'
 import type { BotQueuedNotesService } from '../../contexts/bot-cognition/index.js'
 import type { BotStructuredInputService } from '../../contexts/bot-cognition/index.js'
-import type { BotWatcherService } from '../../contexts/bot-cognition/index.js'
+import type { BotMrReviewDraftService, BotWatcherService } from '../../contexts/bot-cognition/index.js'
 import type { WorkbenchViews } from '../../contexts/spec-governance/index.js'
 import type { ForgeReads } from '../../contexts/team-forge/index.js'
 import type { loadJobPreview } from '../../kernel/storage/job-preview.js'
@@ -124,6 +124,7 @@ export interface BotsRoutesContext extends SharedHttpContext {
   readonly l1Drafts: BotL1DraftService
   readonly baselineMetrics: BotBaselineMetricsService
   readonly watchers: BotWatcherService
+  readonly mrReviewDrafts: BotMrReviewDraftService
   readonly queuedNotes: BotQueuedNotesService
   readonly cognitiveReviews: BotCognitiveReviewService
   readonly memoryFacts: BotMemoryFactsService

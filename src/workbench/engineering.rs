@@ -595,6 +595,8 @@ fn run_preview(
                     plan.report.profile,
                     plan.report.installation,
                 );
+            } else if matches!(request.operation, EngineeringOperation::SkillsEnsure) {
+                plan.report.next_steps = crate::guidance::ensure_next_steps(&request.skills);
             }
             encode(&project::execute(plan, cancel)?)?
         }

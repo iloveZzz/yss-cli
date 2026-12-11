@@ -28,6 +28,11 @@ export {
   type GuiMediaOwnerMeta,
 } from './application/artifact-store.js'
 export {
+  createReadOnlyOcrTools,
+  type OcrToolBridge,
+  type OcrToolDefinition,
+} from './application/ocr-tools.js'
+export {
   detectSpreadsheetFormat,
   detectWordFormat,
   inspectSpreadsheetFile,

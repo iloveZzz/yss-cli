@@ -1472,7 +1472,7 @@ pub struct InstallArgs {
     #[arg(
         long,
         value_enum,
-        help = "工程类型：spec 业务规格与产品 Home、backend 后端研发、frontend 前端研发、test 测试与联调、deploy 应用部署、maintain 运行维护"
+        help = "工程类型：spec 业务规格与产品 Home、backend 后端研发、frontend 前端研发、test 测试与联调、deploy 应用部署、maintain 运行维护、review 代码审查"
     )]
     pub profile: Profile,
     #[arg(

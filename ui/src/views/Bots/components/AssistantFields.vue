@@ -59,6 +59,9 @@ function applySuggestion(suggestion: AssistantDraftSuggestion) {
         </SelectContent>
       </Select>
       <p class="muted">{{ botProfiles[fields.profile].description }}。工程技能按当前关联工程及允许的目录发现，用户级技能可在助手设置中启用。</p>
+      <p v-if="fields.profile === 'review'" class="mt-1 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
+        代码审查助手默认以只读（readOnly）运行，权限上限为按次审批修改（不支持完全放开），对外跨助手委派亦锁定只读；将既有可写助手切换为此角色时，权限会自动收紧为只读。
+      </p>
     </div>
     <div v-if="!basicsOnly"><Label :for="id + '-instruction'">角色指令（选填）</Label>
       <Textarea :id="id + '-instruction'" v-model="fields.instruction" :rows="4" maxlength="16000" placeholder="例如，先给结论，再列依据和待确认事项" />

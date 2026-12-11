@@ -33,6 +33,8 @@ export interface TriageRefreshResult {
   newItemIds: string[]
   supersededItemIds: string[]
   staledItemIds: string[]
+  headSha: string | null
+  headChanged: boolean
   error: { code: string, message: string } | null
 }
 
@@ -107,6 +109,8 @@ export async function refreshBoundMr(
         newItemIds: [],
         supersededItemIds: [],
         staledItemIds: [],
+        headSha: revoked.lastHeadSha,
+        headChanged: false,
         error: { code, message },
       }
     }
@@ -127,6 +131,8 @@ export async function refreshBoundMr(
       newItemIds: [],
       supersededItemIds: [],
       staledItemIds: [],
+      headSha: updated.lastHeadSha,
+      headChanged: false,
       error: { code, message },
     }
   }
@@ -157,6 +163,8 @@ export async function refreshBoundMr(
       newItemIds: [],
       supersededItemIds: [],
       staledItemIds: [],
+      headSha: revoked.lastHeadSha,
+      headChanged: false,
       error: { code: 'identityChanged', message: revoked.lastPollError!.message },
     }
   }
@@ -368,6 +376,8 @@ export async function refreshBoundMr(
     newItemIds,
     supersededItemIds,
     staledItemIds,
+    headSha,
+    headChanged,
     error: null,
   }
 }

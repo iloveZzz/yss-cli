@@ -22,6 +22,7 @@ const PROFILE_DEFAULT_SKILLS: Record<string, readonly string[]> = {
   custom: [],
   test: [deliveryRoleSkills.test],
   deploy: [deliveryRoleSkills.deploy],
+  review: ['code-review', 'open-code-review-delegate', 'yss-home-repo'],
   spec: [
     'yss-build-spec',
     'yss-design-ui',
@@ -269,14 +270,31 @@ export function discoverAssistantSkillsWithContent(
   }
 
   // Keep a persisted source choice even when that source disappears or its content changes.
+  const hasExplicitChoiceForName = (skillName: string): boolean =>
+    Object.entries(options.skills).some(([id, choice]) =>
+      choice.name === skillName || id === skillName || id.endsWith('/' + skillName))
+    || collected.some(skill => skill.name === skillName && Boolean(options.skills[skill.id]))
+
   const requiredSkill = deliveryRoleSkill(profile)
-  const hasSourceChoice = requiredSkill && (Object.entries(options.skills).some(([id, choice]) =>
-    choice.name === requiredSkill || id === requiredSkill || id.endsWith('/' + requiredSkill)) ||
-    collected.some(skill => skill.name === requiredSkill && options.skills[skill.id]))
+  const hasSourceChoice = requiredSkill ? hasExplicitChoiceForName(requiredSkill) : false
   const defaultSource = requiredSkill && !hasSourceChoice
     ? collected.find(skill => skill.name === requiredSkill && skill.rawDirName === requiredSkill
       && skill.available && !skill.manualOnly)?.id
     : undefined
+
+  // For multi-skill role profiles (e.g. `review`), resolve a single default source per default skill name
+  // while respecting explicit user overrides and avoiding duplicate/untrusted auto-enabling.
+  const defaultRoleSkillSources = new Map<string, string>()
+  if (requiredSkill && profile && profile !== 'custom') {
+    for (const skill of collected) {
+      if (skill.name === requiredSkill) continue
+      if (!isProfileDefaultSkill(profile, skill.name)) continue
+      if (defaultRoleSkillSources.has(skill.name) || hasExplicitChoiceForName(skill.name)) continue
+      if (skill.rawDirName === skill.name && skill.available && !skill.manualOnly) {
+        defaultRoleSkillSources.set(skill.name, skill.id)
+      }
+    }
+  }
 
   const result: DiscoveredBotSkill[] = collected.map((skill) => {
     // FR-02.3 / AC-15: Non-destructively suppress canonical external `cua-driver` skill
@@ -304,7 +322,9 @@ export function discoverAssistantSkillsWithContent(
     const drifted = chosen?.enabled && !skill.manualOnly && !fingerprintMatches(chosen.fingerprint, skill.fingerprint)
     const reason = skill.reason ?? (drifted ? '技能内容已更新，请重新核对这一版本' : null)
     const defaultEnabled = requiredSkill
-      ? skill.id === defaultSource
+      ? (skill.name === requiredSkill
+        ? skill.id === defaultSource
+        : defaultRoleSkillSources.get(skill.name) === skill.id)
       : (skill.source !== 'user' && (!profile || profile === 'custom')) || isProfileDefaultSkill(profile, skill.name)
     const enabled = !skill.manualOnly && (chosen ? chosen.enabled : defaultEnabled)
     return {

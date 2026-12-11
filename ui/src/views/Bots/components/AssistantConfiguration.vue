@@ -169,7 +169,7 @@ function save() {
       @changed="emit('changed')" />
     <AssistantDelegationPanel v-else-if="section === 'delegation'" :bot="bot" :assistants="assistants ?? []" :configuration="configuration" :read-only="readOnly"
       @changed="emit('changed')" />
-    <AssistantPreferences v-else :assistant-id="bot.id" :section="section" :projects="projects"
+    <AssistantPreferences v-else :assistant-id="bot.id" :profile="bot.settings.profile" :section="section" :projects="projects"
       :current-project="currentProject" :settings-project="settingsProject" :read-only="readOnly"
       v-model:draft="preferences" @changed="emit('changed')"
       @open-folders="open('folders')"

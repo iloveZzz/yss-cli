@@ -1,6 +1,7 @@
 import { sha256 } from '../../../protocol.js'
 import type { ModelRow } from '../../../store.js'
 import type { BotDirectoryRepository } from '../infrastructure/bot-cognition-repositories.js'
+import type { BotMrReviewDraftService } from '../infrastructure/bot-mr-review-drafts.js'
 
 export interface WatcherTargetSnapshot {
   readonly id: string
@@ -41,7 +42,18 @@ export interface WatcherMrTriagePort {
     binding: { status: string, mrKey: string } | null
   }
   refresh(deliveryId: string, signal?: AbortSignal, options?: { useLlm?: boolean }): Promise<{
-    binding: { status: string, lastMrState?: string, slug: string, mrNumber: number }
+    binding: {
+      status: string
+      lastMrStatus?: string
+      lastMrState?: string
+      lastHeadSha?: string | null
+      mrKey?: string
+      mrUrl?: string
+      slug: string
+      mrNumber: number
+    }
+    headSha?: string | null
+    headChanged?: boolean
     error?: { message?: string } | null
     newItemIds: readonly string[]
     supersededItemIds: readonly string[]
@@ -108,6 +120,19 @@ export interface WatcherTargetAdapterDeps {
   readonly delivery: WatcherDeliveryLookupPort
   readonly l1Drafts: WatcherL1DraftLookupPort
   readonly teamBridge: WatcherTeamBridgePort
+  readonly mrReviewDrafts?: Pick<
+    BotMrReviewDraftService,
+    'hasReviewedHeadSha' | 'markSupersededDraftsStale' | 'markMrClosedStale' | 'createPendingDraft'
+  >
+  readonly generateMrReviewDraft?: (input: {
+    watcher: WatcherTargetSnapshot
+    mrKey: string
+    mrSlug: string
+    mrNumber: number
+    mrUrl: string
+    headSha: string
+    assistantId: string | null
+  }) => Promise<string>
 }
 
 /**
@@ -116,7 +141,10 @@ export interface WatcherTargetAdapterDeps {
  * cleanly inside `contexts/bot-cognition`.
  */
 export function createWatcherTargetCallbacks(deps: WatcherTargetAdapterDeps): WatcherTargetCallbacks {
-  const { botDirectory, bots, botRounds, contextSync, queuedNotes, triage, delivery, l1Drafts, teamBridge } = deps
+  const {
+    botDirectory, bots, botRounds, contextSync, queuedNotes,
+    triage, delivery, l1Drafts, teamBridge, mrReviewDrafts, generateMrReviewDraft,
+  } = deps
   return {
     isConversationBusy: convId => botRounds.isConversationBusy(convId),
     isConversationInvalidated: convId => contextSync.isConversationInvalidated(convId),
@@ -169,20 +197,74 @@ export function createWatcherTargetCallbacks(deps: WatcherTargetAdapterDeps): Wa
           if (refreshed.binding.status === 'unbound') {
             return { kind: 'no_change', summary: '目标交付任务已解绑 MR，盯盘已关闭。', targetTerminated: true }
           }
-          if (refreshed.binding.lastMrState === 'merged' || refreshed.binding.lastMrState === 'closed') {
-            return { kind: 'no_change', summary: `目标 MR 已${refreshed.binding.lastMrState === 'merged' ? '合并' : '关闭'}，盯盘自动结束。`, mrClosedOrMerged: true }
+          const mrStatus = refreshed.binding.lastMrStatus ?? refreshed.binding.lastMrState
+          const mrKey = refreshed.binding.mrKey ?? `${refreshed.binding.slug}#${refreshed.binding.mrNumber}`
+          if (mrStatus === 'merged' || mrStatus === 'closed') {
+            mrReviewDrafts?.markMrClosedStale(mrKey, mrStatus)
+            return { kind: 'no_change', summary: `目标 MR 已${mrStatus === 'merged' ? '合并' : '关闭'}，盯盘自动结束。`, mrClosedOrMerged: true }
           }
           if (refreshed.error) {
             return { kind: 'transient_error', summary: refreshed.error.message || '拉取远端 MR 状态遇到临时网络异常。' }
+          }
+          // FR-16 / AC-20: Deduplicate pending MR review draft by `(mrKey, headSha)` — never auto-post!
+          const headSha = refreshed.headSha ?? refreshed.binding.lastHeadSha ?? null
+          let createdReviewDraftId: string | null = null
+          if (mrReviewDrafts && headSha && headSha !== 'unknown' && !mrReviewDrafts.hasReviewedHeadSha(mrKey, headSha)) {
+            mrReviewDrafts.markSupersededDraftsStale(mrKey, headSha)
+            const reviewBot = bots.catalog().catalog.assistants.find(a =>
+              a.archived !== true && a.settings && typeof a.settings === 'object'
+              && (a.settings as Record<string, unknown>).profile === 'review')
+            const reviewAssistantId = reviewBot && typeof reviewBot.id === 'string' ? reviewBot.id : null
+            const mrUrl = refreshed.binding.mrUrl ?? ''
+            const reportMarkdown = generateMrReviewDraft
+              ? await generateMrReviewDraft({
+                  watcher,
+                  mrKey,
+                  mrSlug: refreshed.binding.slug,
+                  mrNumber: refreshed.binding.mrNumber,
+                  mrUrl,
+                  headSha,
+                  assistantId: reviewAssistantId,
+                })
+              : [
+                  `# 待审批 MR 代码审查草稿（${refreshed.binding.slug} #${refreshed.binding.mrNumber}）`,
+                  '',
+                  `- 目标头提交（headSha）：\`${headSha}\``,
+                  `- 审查角色：${reviewAssistantId ? `review 助手（${reviewAssistantId}，强制只读）` : '工作台只读审查模板'}`,
+                  '- 状态：**待人工审批（pending_approval）**，绝不自动外发至远端 MR；外发前将再次核对 MR 仍处于 open 且 headSha 一致。',
+                  '',
+                  '## 1. 需求与验收（Spec）',
+                  '- 待结合已确认 Spec 与当前提交差异复核 FR/AC 覆盖情况。',
+                  '',
+                  '## 2. 工程规范与坏味道（Standards）',
+                  '- 待在只读模式下执行 `ocr_delegate_preview` / `ocr_delegate_rule` / `ocr_git_diff` 补全代码级发现。',
+                ].join('\n')
+            const created = mrReviewDrafts.createPendingDraft({
+              watcherId: watcher.id,
+              deliveryId: watcher.deliveryId,
+              projectId: watcher.projectId,
+              specId: watcher.specId,
+              mrKey,
+              mrSlug: refreshed.binding.slug,
+              mrNumber: refreshed.binding.mrNumber,
+              mrUrl,
+              headSha,
+              assistantId: reviewAssistantId,
+              reportMarkdown,
+            })
+            if (!created.deduplicated) {
+              createdReviewDraftId = created.draft.id
+            }
           }
           const changedCount = refreshed.newItemIds.length + refreshed.supersededItemIds.length + refreshed.staledItemIds.length
           const activeItems = refreshed.items.filter(it => it.lifecycle === 'active')
           const linkedDraft = l1Drafts.list({ includeStale: false }).find(
             d => d.deliveryId === watcher.deliveryId && d.status === 'pendingReview',
           )
-          if (changedCount > 0 || (linkedDraft && linkedDraft.id !== watcher.linkedL1DraftId)) {
+          if (createdReviewDraftId || changedCount > 0 || (linkedDraft && linkedDraft.id !== watcher.linkedL1DraftId)) {
             const summaryParts = [
               `MR ${refreshed.binding.slug} #${refreshed.binding.mrNumber} 检测到更新`,
+              createdReviewDraftId ? `已生成待审批审查草稿（headSha=${headSha?.slice(0, 10) ?? 'unknown'}，未自动外发）` : '',
               refreshed.newItemIds.length ? `新增 ${refreshed.newItemIds.length} 条分诊项` : '',
               refreshed.supersededItemIds.length ? `更新 ${refreshed.supersededItemIds.length} 条线程` : '',
               activeItems.length ? `当前活跃 ${activeItems.length} 项` : '',

@@ -20,10 +20,11 @@ pub enum Profile {
     Test,
     Deploy,
     Maintain,
+    Review,
 }
 impl Profile {
     pub const ORIGINAL: [Self; 3] = [Self::Spec, Self::Backend, Self::Frontend];
-    pub const ALL: [Self; 6] = [
+    pub const V326: [Self; 6] = [
         Self::Spec,
         Self::Backend,
         Self::Frontend,
@@ -31,8 +32,20 @@ impl Profile {
         Self::Deploy,
         Self::Maintain,
     ];
+    pub const ALL: [Self; 7] = [
+        Self::Spec,
+        Self::Backend,
+        Self::Frontend,
+        Self::Test,
+        Self::Deploy,
+        Self::Maintain,
+        Self::Review,
+    ];
     pub const fn is_delivery(self) -> bool {
-        matches!(self, Self::Test | Self::Deploy | Self::Maintain)
+        matches!(
+            self,
+            Self::Test | Self::Deploy | Self::Maintain | Self::Review
+        )
     }
 }
 #[derive(

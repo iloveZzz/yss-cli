@@ -93,6 +93,86 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
     response.json(out)
   })
 
+  // === FR-16 / AC-20: MR Review Drafts (pending_approval -> explicit human approve-post, zero blind post) ===
+  app.get('/api/bots/mr-review-drafts', (request, response) => {
+    const actor = extractActor(request)
+    const deliveryId = typeof request.query.deliveryId === 'string' && request.query.deliveryId
+      ? opaqueId.parse(request.query.deliveryId) : undefined
+    const projectId = typeof request.query.projectId === 'string' && request.query.projectId
+      ? identifier.parse(request.query.projectId) : undefined
+    const mrKey = typeof request.query.mrKey === 'string' && request.query.mrKey.trim()
+      ? request.query.mrKey.trim() : undefined
+    const includeStale = request.query.includeStale === '1'
+    const includeTerminal = request.query.includeTerminal === '1'
+    response.json({
+      items: ctx.mrReviewDrafts.list({
+        deliveryId,
+        projectId,
+        mrKey,
+        includeStale,
+        includeTerminal,
+        allowedProjectIds: actor.allowedProjectIds,
+      }),
+    })
+  })
+
+  app.post('/api/bots/mr-review-drafts/:id/approve-post', async (request, response, next) => {
+    try {
+      const actor = extractActor(request)
+      const bodyObj = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
+      const editedMarkdown = typeof bodyObj.reportMarkdown === 'string' ? bodyObj.reportMarkdown : undefined
+      const updated = await ctx.mrReviewDrafts.approveAndPost(opaqueId.parse(request.params.id), {
+        editedMarkdown,
+        actor: { delegatedBy: actor.delegatedBy, readOnly: !actor.hasProjectReportPermission },
+        verifyRemoteState: async (draft) => {
+          const refreshed = await ctx.triage.refresh(draft.deliveryId, undefined, { useLlm: false })
+          if (refreshed.binding.status === 'auth_revoked' || refreshed.binding.status === 'unbound') {
+            return {
+              mrStatus: 'open',
+              headSha: refreshed.headSha ?? refreshed.binding.lastHeadSha ?? null,
+              authValid: false,
+              authError: refreshed.error?.message || '远端 MR 绑定或登录凭证已失效，已中止外发。',
+            }
+          }
+          if (refreshed.error) {
+            return {
+              mrStatus: 'open',
+              headSha: refreshed.headSha ?? refreshed.binding.lastHeadSha ?? null,
+              authValid: false,
+              authError: refreshed.error.message,
+            }
+          }
+          const mrStatus = (refreshed.binding.lastMrStatus === 'merged' || refreshed.binding.lastMrStatus === 'closed')
+            ? refreshed.binding.lastMrStatus
+            : 'open'
+          return {
+            mrStatus,
+            headSha: refreshed.headSha ?? refreshed.binding.lastHeadSha ?? null,
+            authValid: true,
+          }
+        },
+        postComment: async (draft, commentBody) => {
+          return await ctx.triage.postApprovedReviewComment(draft.deliveryId, commentBody)
+        },
+      })
+      response.json(updated)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  app.post('/api/bots/mr-review-drafts/:id/discard', (request, response) => {
+    const actor = extractActor(request)
+    const bodyObj = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
+    const reason = typeof bodyObj.reason === 'string' ? bodyObj.reason : undefined
+    const updated = ctx.mrReviewDrafts.discard(
+      opaqueId.parse(request.params.id),
+      { delegatedBy: actor.delegatedBy, readOnly: !actor.hasProjectReportPermission },
+      reason,
+    )
+    response.json(updated)
+  })
+
   // === FR-04: Persistent Next-Turn Queue (`queue`) — NO volatile steer ===
   app.get('/api/bots/queued-notes', (request, response) => {
     const targetKind = request.query.targetKind === 'mandate' || request.query.targetKind === 'conversation'

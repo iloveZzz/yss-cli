@@ -35,6 +35,8 @@
 | `--profile` | `spec` | 业务规格、产品设计与产品 Home 工程会话入口 |
 | `--profile` | `backend` | Java 后端研发 |
 | `--profile` | `frontend` | Vue 3 前端研发 |
+| `--profile` | `test` / `deploy` / `maintain` | 跨仓测试验收、指定环境发布、服务运行维护 |
+| `--profile` | `review` | 代码审查专项工程（集成 `code-review` 与 `open-code-review*`，`project` 模式生成 `user-owned` `.opencodereview/rule.json`） |
 | `--installation` | `project` | 技能与必要项目资料；新安装默认值 |
 | `--installation` | `skills` | 技能、宿主入口及必要引用资源；仍属于项目内安装，不是全局安装 |
 
@@ -71,7 +73,7 @@ Issue tracker 位于消费工程 `.template-spec/agents/issue-tracker.md`，与 
 | 参数 | 说明 |
 | --- | --- |
 | `--root <目录>` | `init`、`attach` 必填；`sync`、`skills` 和 `doctor` 默认当前目录 `.`。`recover` 也默认 `.` |
-| `--profile` | 本地候选支持 `spec`、`backend`、`frontend`、`test`、`deploy`、`maintain`。`init`、`attach` 须选择类型。对已安装工程指定此参数时须与收据一致。 |
+| `--profile` | 本地候选支持 `spec`、`backend`、`frontend`、`test`、`deploy`、`maintain`、`review`。`init`、`attach` 须选择类型。对已安装工程指定此参数时须与收据一致。 |
 | `--installation project\|skills` | `init`、`attach` 新安装默认 `project`；`sync` 默认沿用原范围，显式指定时切换范围 |
 | `--project-name <名称>` | `init`、`attach`、`sync` 的模板变量；新安装默认使用目标目录名 |
 | `--business-domain <领域>` | 同上，模板中的业务领域；新安装默认 `待补充` |
@@ -184,7 +186,7 @@ init/attach 的成功提示指向 `setup-yss-harness` 的 `references/project-on
 
 scaffold 仅生成源码，需要技能时建议显式 `attach --profile backend|frontend --installation skills`，随后按同一工程接入参考继续已授权工作。原 `attach-skills` ID 与可解析命令保留，并附加上述两条接入文字指引。返回的 `command` 包含 `program` 和独立字符串数组 `args`，不应拼接为 shell 字符串；program 是调用名，Agent 应沿用本次已核验的二进制绝对路径执行 args。非 UTF-8 路径省略 command，保留文字指引。生成成功后 attach 失败时保留源码与原入口，按实际冲突处理。
 
-dry-run、sync、skills ensure 的 `nextSteps` 为 `[]`；错误或取消仍返回原错误，无成功指引。普通报告与 JSON 的 result 含相同字段，外层 `yss.output` 仍为版本 1。新安装仍默认 project，范围切换需显式指定；skills 也会安装宿主入口，可能与已有规则冲突。
+dry-run 与 sync 的 `nextSteps` 为 `[]`；`skills ensure` 在常规补装时返回 `[]`，当补装 `open-code-review` 或 `open-code-review-delegate` 时返回 `verify-ocr-cli` 核验指引（`review` Profile 的 `init`/`attach` 亦附带该指引）。错误或取消仍返回原错误，无成功指引。普通报告与 JSON 的 result 含相同字段，外层 `yss.output` 仍为版本 1。新安装仍默认 project，范围切换需显式指定；skills 也会安装宿主入口，可能与已有规则冲突。
 
 ## 通用选项与输出
 

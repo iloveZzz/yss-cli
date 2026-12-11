@@ -51,6 +51,7 @@ fn prefix(profile: Profile) -> &'static str {
         Profile::Test => "profiles/test/",
         Profile::Deploy => "profiles/deploy/",
         Profile::Maintain => "profiles/maintain/",
+        Profile::Review => "profiles/review/",
     }
 }
 fn kernel(path: &str) -> bool {
@@ -390,12 +391,18 @@ pub fn build(source_root: &Path, out: &Path) -> Result<BundleBuildReport> {
                 objects
                     .entry(file.descriptor.sha256.clone())
                     .or_insert_with(|| file.bytes.clone());
+                let policy_ownership = policy.manifest.ownership(target.as_str());
+                let (ownership, render) = match policy_ownership {
+                    Ownership::Managed => (Ownership::ManagedCustomizable, true),
+                    Ownership::UserOwned => (Ownership::UserOwned, false),
+                    other => (other, other.is_managed()),
+                };
                 base.insert(
                     target.clone(),
                     BundleFile {
                         descriptor: file.descriptor.clone(),
-                        ownership: Ownership::ManagedCustomizable,
-                        render: true,
+                        ownership,
+                        render,
                     },
                 );
             }
