@@ -129,14 +129,14 @@ function save() {
 <template>
   <div v-if="!section" ref="overview" class="bot-assistant-options">
     <Button type="button" variant="outline" class="bot-setting-entry" data-setting="basic" @click="open('basic')">
-      <SlidersHorizontal />基础与模型<span class="muted ms-auto">{{ basicSummary }}</span><ChevronRight />
+      <SlidersHorizontal />基础与模型<span class="muted ms-auto" :title="basicSummary">{{ basicSummary }}</span><ChevronRight />
     </Button>
     <template v-for="group in groups" :key="group.title">
       <h3>{{ group.title }}</h3>
       <div class="bot-setting-group">
         <Button v-for="item in group.rows" :key="item.key" type="button" variant="ghost" class="bot-setting-entry"
           :data-setting="item.key" @click="open(item.key)">
-          <component :is="item.icon" />{{ titles[item.key] }}<span class="muted ms-auto">{{ item.summary }}</span><ChevronRight />
+          <component :is="item.icon" />{{ titles[item.key] }}<span class="muted ms-auto" :title="item.summary">{{ item.summary }}</span><ChevronRight />
         </Button>
       </div>
     </template>

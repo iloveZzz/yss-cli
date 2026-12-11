@@ -402,8 +402,8 @@ function pickFromManager(id: string) {
                       <RotateCcw :size="12" aria-hidden="true" />
                     </button>
                     <button type="button" class="bot-topic-mini-btn bot-topic-mini-danger"
-                      :disabled="pending" title="永久删除话题"
-                      @click.stop="managerOpen = false; emit('remove', item, undefined)">
+                      :disabled="pending || sessionBlocked(item.id)" title="永久删除话题"
+                      @click.stop="emit('remove', item, undefined)">
                       <Trash2 :size="12" aria-hidden="true" />
                     </button>
                   </div>

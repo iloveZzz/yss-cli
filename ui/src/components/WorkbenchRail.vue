@@ -292,22 +292,6 @@ function restoreMenuFocus(event: Event) {
   background: var(--yss-colors-primary-bg);
   font-weight: 650;
 }
-.workbench-rail .rail-link::before {
-  content: '';
-  position: absolute;
-  inset-block: 13px;
-  inset-inline-start: 0;
-  inline-size: 3px;
-  border-radius: 2px;
-  background: currentColor;
-  opacity: 0;
-  scale: .65;
-  pointer-events: none;
-}
-.workbench-rail .rail-link[aria-current]::before { opacity: 1; scale: 1; }
-@media (prefers-reduced-motion: no-preference) {
-  .workbench-rail .rail-link::before { transition: opacity var(--workbench-motion-fast), scale var(--workbench-motion-panel) var(--workbench-motion-ease); }
-}
 .rail-actions {
   margin-block-start: auto;
   padding-block-start: 16px;

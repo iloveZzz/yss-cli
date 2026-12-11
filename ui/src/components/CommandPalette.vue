@@ -293,7 +293,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent :show-close-button="false" class="command-palette-dialog p-0 gap-0">
+    <DialogContent :show-close-button="false" class="command-palette-dialog p-0 gap-0 translate-y-0">
       <DialogTitle class="sr-only">全局快捷搜索与命令面板</DialogTitle>
       <DialogDescription class="sr-only">搜索并快速跳转到工程、规格、Bot 助手与工作台页面</DialogDescription>
 
@@ -324,7 +324,7 @@ onBeforeUnmount(() => {
         <kbd class="palette-kbd">Esc</kbd>
       </div>
 
-      <div ref="listRef" v-scroll-edges class="palette-results scroll-fade-y" role="listbox" aria-label="快捷搜索结果">
+      <div ref="listRef" v-scroll-edges class="palette-results workbench-scroll scroll-fade-y" role="listbox" aria-label="快捷搜索结果">
         <template v-if="groupedItems.length">
           <div v-for="section in groupedItems" :key="section.group" class="palette-group" role="group" :aria-label="section.group">
             <div class="palette-group-title">{{ section.group }}</div>
@@ -377,21 +377,31 @@ onBeforeUnmount(() => {
 
 <style scoped>
 :global(.command-palette-dialog[data-slot='dialog-content']) {
-  top: min(18vh, 148px);
-  transform: translate(-50%, 0);
+  --palette-top: clamp(calc(var(--workbench-topbar-height, 40px) + 16px), 14vh, 132px);
+  top: var(--palette-top);
+  left: 50%;
+  translate: -50% 0;
+  transform-origin: 50% 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
   width: min(560px, calc(100vw - 24px));
   max-width: 560px;
+  max-height: calc(100dvh - var(--palette-top) - 24px);
+  padding: 0;
   overflow: hidden;
   border-radius: 14px;
   border: 1px solid var(--workbench-glass-edge);
-  background: var(--workbench-glass-popup);
+  background-color: var(--workbench-glass-popup);
   -webkit-backdrop-filter: var(--workbench-glass-blur);
   backdrop-filter: var(--workbench-glass-blur);
 }
 .palette-search-row {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   padding: 11px 14px;
   border-bottom: 1px solid var(--yss-colors-border);
 }
@@ -402,12 +412,14 @@ onBeforeUnmount(() => {
 .palette-search-input {
   flex: 1 1 auto;
   min-width: 0;
-  height: 26px;
-  min-height: 26px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--yss-colors-text-title);
   font-size: 14px;
+  line-height: 1.4;
   outline: none;
 }
 .palette-search-input::placeholder {
@@ -416,6 +428,7 @@ onBeforeUnmount(() => {
 }
 .palette-clear-btn {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   width: 22px;
@@ -443,10 +456,18 @@ onBeforeUnmount(() => {
   line-height: 1.45;
 }
 .palette-results {
-  max-height: min(54vh, 400px);
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  max-height: min(56dvh, 420px);
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 6px;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.palette-group {
+  min-width: 0;
 }
 .palette-group + .palette-group {
   margin-top: 6px;
@@ -464,6 +485,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   width: 100%;
+  min-width: 0;
   min-height: 36px;
   padding: 6px 10px;
   border: 0;
@@ -472,6 +494,10 @@ onBeforeUnmount(() => {
   color: var(--brand-color-text);
   text-align: left;
   transition: background-color 110ms ease, color 110ms ease;
+}
+.palette-item:focus-visible {
+  outline: 2px solid var(--yss-color-primary-control);
+  outline-offset: -2px;
 }
 .palette-item[data-active='true'] {
   background: var(--yss-colors-primary-bg);
@@ -524,22 +550,40 @@ onBeforeUnmount(() => {
 }
 .palette-footer {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 12px;
-  padding: 7px 14px;
+  min-width: 0;
+  padding: 8px 14px;
   border-top: 1px solid var(--yss-colors-border);
   background: rgb(245 246 249 / 68%);
   font-size: 11px;
   color: var(--brand-color-text-secondary);
 }
+.palette-footer > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
 .palette-footer kbd {
-  display: inline-block;
-  margin-inline: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
   padding: 0 4px;
   border: 1px solid var(--yss-colors-border);
   border-radius: 4px;
   background: #fff;
   font-family: inherit;
   font-size: 10.5px;
+  line-height: 1;
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :global(.command-palette-dialog[data-slot='dialog-content']) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 </style>

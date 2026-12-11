@@ -1603,6 +1603,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     let turnCostUsd = 0
     let hasReportedUsage = false
     let hasReportedCost = false
+    let hasProviderReportedCost = false
     let outputTokens = 0
     let latestContextUsed: number | null = null
     let latestContextSize: number | null = typeof probe.status.contextWindow === 'number' && probe.status.contextWindow > 0
@@ -1821,15 +1822,17 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
                 if (Number.isFinite(cacheRead) && cacheRead >= 0) turnCacheReadTokens += Math.round(cacheRead)
                 if (Number.isFinite(cacheWrite) && cacheWrite >= 0) turnCacheWriteTokens += Math.round(cacheWrite)
 
-                const costField = usage.cost
-                const rawCost = typeof costField === 'number'
-                  ? costField
-                  : (costField && typeof costField === 'object' && typeof (costField as { total?: unknown }).total === 'number'
-                      ? (costField as { total: number }).total
-                      : null)
-                if (rawCost !== null && Number.isFinite(rawCost) && rawCost >= 0) {
+                const costObj = usage.cost && typeof usage.cost === 'object' && !Array.isArray(usage.cost)
+                  ? (usage.cost as { total?: unknown, totalFromProvider?: unknown })
+                  : null
+                const rawCost = typeof usage.cost === 'number'
+                  ? usage.cost
+                  : (typeof costObj?.total === 'number' ? costObj.total : null)
+                const isProviderCost = costObj?.totalFromProvider === true
+                if (rawCost !== null && Number.isFinite(rawCost) && (rawCost > 0 || (rawCost === 0 && isProviderCost))) {
                   turnCostUsd += rawCost
                   hasReportedCost = true
+                  if (isProviderCost) hasProviderReportedCost = true
                 }
 
                 const total = typeof usage.totalTokens === 'number' && Number.isFinite(usage.totalTokens)
@@ -1846,6 +1849,8 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
                   }
                 }
                 if (hasReportedUsage) {
+                  const roundedCost = hasReportedCost ? Number(turnCostUsd.toFixed(6)) : null
+                  const emitCost = roundedCost !== null && (roundedCost > 0 || (roundedCost === 0 && hasProviderReportedCost))
                   queueEvent('piUsage', {
                     turn: {
                       input: turnInputTokens,
@@ -1853,7 +1858,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
                       cacheRead: turnCacheReadTokens,
                       cacheWrite: turnCacheWriteTokens,
                       total: totalTokensUsed,
-                      ...(hasReportedCost ? { cost: Number(turnCostUsd.toFixed(6)) } : {}),
+                      ...(emitCost ? { cost: roundedCost, ...(hasProviderReportedCost ? { costFromProvider: true } : {}) } : {}),
                     },
                   })
                 }
