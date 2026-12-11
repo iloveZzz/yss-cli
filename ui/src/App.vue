@@ -24,7 +24,7 @@ import { provideWorkbenchMotion, useWorkbenchWaitMotion } from '@/hooks/useWorkb
 import { provideWorkbenchRefreshAction, provideWorkbenchRouteReads, useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { useQuestionReviewDeadline } from '@/hooks/useQuestionReviewDeadline'
-import { failedRoute, pendingRoute, retryFailedRoute } from '@/router'
+import { dismissFailedRoute, failedRoute, pendingRoute, retryFailedRoute } from '@/router'
 import { projectDestination, projectSection, singleProject } from '@/router/project-navigation'
 import { dateLabel, dshReadOnlyView, dshWorkbenchPanel } from '@/services/workbench'
 import { requestWorkbenchReadRefresh } from '@/services/workbench-read'
@@ -547,23 +547,29 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
         <Alert v-else-if="error && !conversationWorkspace && !lightweight" variant="destructive" class="notice error">
           <AlertTitle>{{ error }}</AlertTitle>
           <AlertDescription v-if="snapshot">显示上次快照 {{ dateLabel(snapshot.readAt) }}</AlertDescription>
-          <Button
-            class="justify-self-start"
-            variant="outline"
-            :disabled="refreshDisabled"
-            @click="refreshFrom('retry', $event)"
-          >
-            <LoadingIndicator :active="refreshAction?.type === 'retry'" />
-            {{ refreshAction?.type === 'retry' ? '重试中…' : '重试读取' }}
-          </Button>
+          <div class="notice-actions">
+            <Button
+              variant="outline"
+              :disabled="refreshDisabled"
+              @click="refreshFrom('retry', $event)"
+            >
+              <LoadingIndicator :active="refreshAction?.type === 'retry'" />
+              {{ refreshAction?.type === 'retry' ? '重试中…' : '重试读取' }}
+            </Button>
+          </div>
         </Alert>
         <Alert v-if="!expired && changesError && !conversationWorkspace" class="notice warning" role="status">
           {{ changesError }}
         </Alert>
         <Alert v-if="!expired && failedRoute" variant="destructive" class="notice error">
           <AlertTitle>页面加载失败</AlertTitle>
-          <AlertDescription>可重新加载目标页面。</AlertDescription>
-          <Button class="justify-self-start" variant="outline" @click="retryFailedRoute">重试打开页面</Button>
+          <AlertDescription>
+            无法打开目标页面（{{ failedRoute.fullPath }}），请重试打开{{ availableRoute ? '，或留在此页继续查看当前内容' : '' }}。
+          </AlertDescription>
+          <div class="notice-actions">
+            <Button variant="outline" @click="retryFailedRoute">重试打开页面</Button>
+            <Button v-if="availableRoute" type="button" variant="ghost" size="sm" @click="dismissFailedRoute">留在此页</Button>
+          </div>
         </Alert>
         <div v-if="showPageRefresh" class="page-refresh-feedback" role="status">
           <LoadingIndicator :active="true" :delay="0" />

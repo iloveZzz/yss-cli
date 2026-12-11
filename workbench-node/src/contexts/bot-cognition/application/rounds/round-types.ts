@@ -10,6 +10,7 @@ import type { BotHomeMap, SpecGovernanceRepository, Workbench } from '../../../s
 import type { JobLedgerPort } from '../../../../kernel/storage/job-ledger-repository.js'
 import { WorkbenchError } from '../../../../protocol.js'
 import type { BotPermission } from '../../../../protocol/contracts/bot-access.js'
+import type { CliBundleProfilePort } from '../../domain/bundle-profiles-port.js'
 import type { UserImageAttachmentDto } from '../../../../protocol/contracts/bot-media.js'
 import type { EffectiveGuiControlPolicy } from '../../../../protocol/contracts/gui-control.js'
 import type { ModelRow, WorkbenchStore } from '../../../../store.js'
@@ -70,6 +71,7 @@ export interface BotRoundsDeps {
   readonly memoryRepo?: BotMemoryRepository
   readonly jobLedger?: RoundJobLedger
   readonly specGovernance?: Pick<SpecGovernanceRepository, 'recordedHomes' | 'listHomes'>
+  readonly bundleProfiles?: CliBundleProfilePort
 }
 
 export interface RoundDelegationContext {
@@ -189,6 +191,7 @@ export interface RoundRuntimeContext {
   readonly episodicLog?: BotEpisodicLogService
   readonly handoff?: BotHandoffService
   readonly botSearch?: BotSearchService
+  readonly bundleProfiles?: CliBundleProfilePort
   readonly projectWriteClaimAcquirer?: ProjectWriteClaimAcquirer
   readonly getDelegation: () => BotDelegationService | undefined
   readonly isClosing: () => boolean

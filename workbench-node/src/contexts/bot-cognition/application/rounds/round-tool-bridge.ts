@@ -202,6 +202,9 @@ export async function startRoundEditServer(input: {
           : { kind: 'solo', assistantId, projectId: params.boundProjectId },
         folderScope: params.folderScope,
         enabledSkills: params.enabledSkills,
+        readBundleSkill: ctx.bundleProfiles
+          ? (profile, skill, reference) => ctx.bundleProfiles!.readBundleSkill(profile, skill, reference)
+          : undefined,
         onSkillRead: (skillId) => {
           readSkillsInTurn.add(skillId)
           ctx.contextSync?.recordSkillRead(convId, skillId)

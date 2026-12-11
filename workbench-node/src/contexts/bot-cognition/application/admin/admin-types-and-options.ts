@@ -24,8 +24,10 @@ import {
   type AssistantDelegationPolicy,
 } from '../../../../protocol/contracts/bot-delegation.js'
 import { botPermissions, type BotPermission } from '../../../../protocol/contracts/bot-access.js'
-import { inside, isProtectedFileName, missing } from '../../../../kernel/paths.js'
+import type { CliBundleProfilePort } from '../../domain/bundle-profiles-port.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../../protocol.js'
+import { missing, inside } from '../../../../kernel/app-paths.js'
+import { isProtectedFileName } from '../../../../kernel/paths.js'
 import { DOMAIN_EVENT_TYPES } from '../../../../kernel/ports/cross-context-ports.js'
 import type { JobLedgerPort } from '../../../../kernel/storage/job-ledger-repository.js'
 import type { StagedDomainEventInput, UnitOfWork } from '../../../../kernel/storage/unit-of-work.js'
@@ -92,6 +94,7 @@ export interface LocalBotsAdminDeps {
   readonly directoryRepo?: BotDirectoryRepository
   readonly memoryRepo?: BotMemoryRepository
   readonly jobLedger?: LocalBotsAdminJobLedger
+  readonly bundleProfiles?: CliBundleProfilePort
 }
 
 export interface LocalBotsAdminContext {
@@ -106,6 +109,7 @@ export interface LocalBotsAdminContext {
   readonly memoryFacts?: BotMemoryFactsService
   readonly delegationGuard?: LocalBotsAdminDelegationGuard
   readonly onManualConfigSnapshot?: ManualConfigSnapshotRecorder
+  readonly bundleProfiles?: CliBundleProfilePort
 }
 
 export const botProfileSchema = z.enum(botProfileIds)
@@ -224,6 +228,11 @@ export const optionsChangeSchema = z.discriminatedUnion('action', [
     enabled: z.boolean(),
   }).strict(),
   z.object({
+    action: z.literal('includeBundleSkills'),
+    revision: z.int().nonnegative(),
+    enabled: z.boolean(),
+  }).strict(),
+  z.object({
     action: z.literal('guiControl'),
     revision: z.int().nonnegative(),
     guiControl: assistantGuiControlConfigSchema,
@@ -265,6 +274,7 @@ export interface StoredOptions {
   projectBinding: { enabled: boolean; projectId: string | null }
   defaultSandbox: boolean
   includeGlobalSkills: boolean
+  includeBundleSkills: boolean
   skills: Record<string, z.infer<typeof skillChoiceSchema>>
   folders: Record<string, { mode: 'default' | 'selected' | 'blocked', directories: Record<string, unknown>, review: boolean }>
   guiControl: AssistantGuiControlConfig
@@ -335,6 +345,7 @@ export function defaultOptions(): StoredOptions {
     projectBinding: { enabled: true, projectId: null },
     defaultSandbox: false,
     includeGlobalSkills: false,
+    includeBundleSkills: false,
     skills: {},
     folders: {},
     guiControl: defaultAssistantGuiControlConfig(),
@@ -361,6 +372,7 @@ export function parseOptions(raw: ModelRow | null): StoredOptions {
     projectBinding: binding.data ?? defaultOptions().projectBinding,
     defaultSandbox: raw.defaultSandbox === true,
     includeGlobalSkills: raw.includeGlobalSkills === true,
+    includeBundleSkills: raw.includeBundleSkills === true,
     skills:
       raw.skills && typeof raw.skills === 'object' && !Array.isArray(raw.skills)
         ? (raw.skills as StoredOptions['skills'])

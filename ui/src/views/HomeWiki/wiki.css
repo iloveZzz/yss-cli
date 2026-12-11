@@ -246,7 +246,8 @@
 .wiki-trail span { display: inline-flex; align-items: center; gap: 5px; overflow-wrap: anywhere; }
 .wiki-trail svg { flex: none; }
 .wiki-trail a { color: var(--yss-color-primary-control); }
-.wiki-trail .wiki-trail-link { min-block-size: 26px; block-size: auto; padding: 2px; white-space: normal; line-height: 1.4; text-align: start; }
+.wiki-trail .wiki-trail-link,
+.wiki-trail [data-slot="button"].wiki-trail-link:not([data-size="__none__"]) { min-height: 26px; min-block-size: 26px; height: auto; block-size: auto; padding: 2px; white-space: normal; line-height: 1.4; text-align: start; }
 .wiki-source-path { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; color: var(--brand-color-text-secondary); }
 .wiki-source-path svg { flex: none; }
 .wiki-back { flex: none; color: var(--yss-color-primary-control-active); }
@@ -297,10 +298,12 @@
 .wiki-topic .wiki-topic-header h2 { margin: 0; padding: 0; border: 0; font-size: .96rem; }
 .wiki-topic small { color: var(--brand-color-text-secondary); }
 .wiki-topic ul { margin: 0; padding: 0; list-style: none; }
-.wiki-topic li [data-slot="button"] {
+.wiki-topic li [data-slot="button"]:not([data-size="__none__"]) {
   justify-content: space-between;
   inline-size: 100%;
+  height: auto;
   block-size: auto;
+  min-height: 31px;
   min-block-size: 31px;
   padding: 2px 4px;
   color: var(--yss-color-primary-control-active);
@@ -311,10 +314,13 @@
 .wiki-references h2 { display: flex; align-items: center; gap: 7px; margin: 0 0 9px; font-size: .98rem; font-weight: 650; }
 .wiki-references [data-slot="tabs-list"] { inline-size: 100%; block-size: auto; }
 .wiki-references [data-slot="tabs-trigger"] { flex: 1; min-inline-size: 0; padding-inline: 4px; min-block-size: 30px; gap: 3px; font-size: .78rem; }
-.wiki-outline-link {
+.wiki-outline-link,
+[data-slot="button"].wiki-outline-link:not([data-size="__none__"]) {
   justify-content: flex-start;
   inline-size: 100%;
+  min-height: 32px;
   min-block-size: 32px;
+  height: auto;
   block-size: auto;
   text-align: start;
   white-space: normal;

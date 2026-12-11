@@ -11,6 +11,8 @@ import { BotOverviewQuery } from './queries/bot-overview-query.js'
 import { shouldInvalidateBotOverview, type BotOverviewSnapshot } from './queries/bot-overview-types.js'
 import { BotSearchService } from './application/bot-search.js'
 import { BotSetupGuideService } from './application/bot-setup-guide.js'
+import { SetupScenarioService } from './application/setup-scenario-service.js'
+import type { CliBundleProfilePort } from './domain/bundle-profiles-port.js'
 import { BotRoundsService } from './application/rounds/bot-rounds-service.js'
 import { LocalBots } from './application/local-bots.js'
 import type { BotCoordinatorMandateService, BotDeliveryService, BotL1DraftService, BotMandateService, UnifiedQueueService } from '../delivery-autonomy/index.js'
@@ -59,6 +61,7 @@ export interface BotCognitionContextDeps {
   readonly coordinatorMandates: () => BotCoordinatorMandateService
   readonly triage: () => MrTriageService
   readonly teamBridge: () => BotTeamBridgeService
+  readonly bundleProfiles?: CliBundleProfilePort
 }
 
 export function createBotCognitionContext(deps: BotCognitionContextDeps) {
@@ -90,6 +93,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     memoryRepo: botMemoryRepo,
     jobLedger: deps.jobLedger,
     memoryFacts,
+    bundleProfiles: deps.bundleProfiles,
     delegationGuard: {
       hasBlockingForAssistant: id => delegationRef?.hasBlockingForAssistant(id) ?? false,
       hasBlockingForConversation: id => delegationRef?.hasBlockingForConversation(id) ?? false,
@@ -130,6 +134,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
   })
   const conversationalSetup = new BotConversationalSetupService(deps.workbench, {
     memoryFacts,
+    bundleProfiles: deps.bundleProfiles,
     inFlightChecker: {
       hasAssistantInFlight: id => botRoundsInstance?.hasAssistantInFlight(id) ?? false,
       hasChannelInFlight: id => botRoundsInstance?.hasChannelInFlight(id) ?? false,
@@ -137,6 +142,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
   })
   conversationalSetupRef = conversationalSetup
   const setupGuide = new BotSetupGuideService(deps.store, botDirectoryRepo, deps.jobLedger, conversationalSetup, structuredInputs)
+  const setupScenarios = new SetupScenarioService(deps.workbench, conversationalSetup, setupGuide, deps.bundleProfiles)
 
   const botRounds = new BotRoundsService(
     deps.workbench,
@@ -157,6 +163,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
       queuedNotes,
       conversationalSetup,
       structuredInputs,
+      bundleProfiles: deps.bundleProfiles,
       contextSync,
       episodicLog,
       handoff,
@@ -312,7 +319,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
   return {
     botDirectoryRepo, botMemoryRepo, chatMedia, bots, botsAdmin, botRounds, botDelegation,
     botExternalRequests, traceDiagnosis, memoryFacts, episodicLog, contextSync, handoff, memoryEvolution,
-    botSearch, queuedNotes, cognitiveReviews, conversationalSetup, structuredInputs, setupGuide,
+    botSearch, queuedNotes, cognitiveReviews, conversationalSetup, structuredInputs, setupGuide, setupScenarios,
     mrReviewDrafts,
     createWatchersAndOverview,
   }

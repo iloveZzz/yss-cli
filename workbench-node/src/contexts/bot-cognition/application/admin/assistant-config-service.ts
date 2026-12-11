@@ -100,7 +100,16 @@ export class AssistantConfigService {
     }
 
     const composer = query.composer === '1'
-    const enrichedSkills = discoverAssistantSkills(this.ctx.workbench, options, projectId, undefined, profile, scope, composer)
+    const enrichedSkills = discoverAssistantSkills(
+      this.ctx.workbench,
+      options,
+      projectId,
+      undefined,
+      profile,
+      scope,
+      composer,
+      this.ctx.bundleProfiles?.cachedCatalogSync(),
+    )
     const residentTexts = options.memories
       .filter(m => m.state === 'saved' && m.pinned !== false && m.archived !== true && typeof m.text === 'string')
       .map(m => String(m.text))
@@ -549,6 +558,9 @@ export class AssistantConfigService {
       }
       case 'includeGlobalSkills':
         options.includeGlobalSkills = change.enabled
+        break
+      case 'includeBundleSkills':
+        options.includeBundleSkills = change.enabled
         break
       case 'guiControl': {
         const hasActiveAssistantRound = this.ctx.jobLedger.listJobs().some(row => {

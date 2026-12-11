@@ -1,7 +1,8 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, relative, sep } from 'node:path'
-import { deliveryRoleSkill, deliveryRoleSkills, type RoleSkillStatus } from '../../../../protocol/contracts/bot-profiles.js'
+import { botProfileIds, deliveryRoleSkill, deliveryRoleSkills, type RoleSkillStatus } from '../../../../protocol/contracts/bot-profiles.js'
+import type { CliBundleCatalogSnapshot } from '../../domain/bundle-profiles-port.js'
 import { MAX_SKILL_FILE_BYTES, readSkillVersion } from '../../infrastructure/bot-skill-source.js'
 import { isSuppressedExternalCuaSkill } from '../../../execution-sandbox/index.js'
 import { inside, missing } from '../../../../kernel/paths.js'
@@ -22,7 +23,8 @@ const PROFILE_DEFAULT_SKILLS: Record<string, readonly string[]> = {
   custom: [],
   test: [deliveryRoleSkills.test],
   deploy: [deliveryRoleSkills.deploy],
-  review: ['code-review', 'open-code-review-delegate', 'yss-home-repo'],
+  maintain: [deliveryRoleSkills.maintain],
+  review: ['code-review', 'open-code-review-delegate', 'open-code-review', 'yss-home-repo', 'yss-research'],
   spec: [
     'yss-build-spec',
     'yss-design-ui',
@@ -32,16 +34,30 @@ const PROFILE_DEFAULT_SKILLS: Record<string, readonly string[]> = {
     'yss-prototype-logic',
     'prototype-review',
     'yss-a2ui-prototype',
-    'yss-technical-design',
-    'yss-openapi-governance',
+    'to-spec',
     'yss-spec-progress',
     'yss-spec-autopilot',
     'yss-home-repo',
     'domain-modeling',
     'yss-write-docs',
   ],
-  frontend: ['yss-frontend-application', 'vue-best-practices', 'shadcn-vue'],
-  backend: ['yss-domain', 'yss-application', 'yss-repository', 'yss-web-controller'],
+  frontend: [
+    'implement',
+    'yss-frontend-application',
+    'yss-frontend-loading',
+    'shadcn-vue',
+    'vue-best-practices',
+    'formkit',
+  ],
+  backend: [
+    'implement',
+    'yss-technical-design',
+    'yss-domain',
+    'yss-application',
+    'yss-repository',
+    'yss-web-controller',
+    'yss-backend-testing',
+  ],
 }
 
 export interface DiscoveredBotSkill {
@@ -213,6 +229,7 @@ export function discoverAssistantSkillsWithContent(
   folderScope?: BotFolderScope | null,
   includeManual = false,
   projectPathAllowed?: (relPath: string) => boolean,
+  bundleCatalog?: CliBundleCatalogSnapshot | null,
 ): DiscoveredBotSkill[] {
   const seenIds = new Set<string>()
   const collected: Array<ReturnType<typeof discoverSkillFiles>[number]> = []
@@ -266,6 +283,50 @@ export function discoverAssistantSkillsWithContent(
       if (seenIds.has(skill.id)) continue
       seenIds.add(skill.id)
       collected.push(skill)
+    }
+  }
+
+  const hasExplicitBundleChoice = Object.keys(options.skills).some(id => id.startsWith('bundle:'))
+  if ((options.includeBundleSkills || hasExplicitBundleChoice) && bundleCatalog) {
+    const projectSkillNames = new Set(
+      collected.filter(skill => skill.projectId !== null || skill.source === 'project').map(skill => skill.name),
+    )
+    const targetProfiles: string[] = profile && profile !== 'custom' && bundleCatalog.profileCatalog[profile]
+      ? [profile]
+      : botProfileIds.filter(id => id !== 'custom' && Boolean(bundleCatalog.profileCatalog[id]))
+    const seenBundleNamesForCustom = new Set<string>()
+    for (const pKey of targetProfiles) {
+      const entry = bundleCatalog.profileCatalog[pKey]
+      if (!entry) continue
+      for (const [dirName, fingerprint] of Object.entries(entry.skills)) {
+        const meta = bundleCatalog.skillCatalog[fingerprint]
+        if (!meta) continue
+        if (meta.manualOnly && !includeManual) continue
+        const skillId = `bundle:${pKey}/${dirName}`
+        if (seenIds.has(skillId)) continue
+        const explicitlyConfigured = Boolean(options.skills[skillId])
+        if (!options.includeBundleSkills && !explicitlyConfigured) continue
+        // Project local skills take precedence over unchosen bundle fallbacks.
+        if (projectSkillNames.has(meta.name) && !explicitlyConfigured) continue
+        if (profile === 'custom' && seenBundleNamesForCustom.has(meta.name) && !explicitlyConfigured) continue
+        seenBundleNamesForCustom.add(meta.name)
+        seenIds.add(skillId)
+        collected.push({
+          id: skillId,
+          rawDirName: dirName,
+          name: meta.name,
+          description: meta.description,
+          source: `CLI Bundle (${pKey})`,
+          projectId: null,
+          relPath: '',
+          absPath: '',
+          available: true,
+          reason: null,
+          fingerprint,
+          content: '',
+          ...(meta.manualOnly ? { manualOnly: true } : {}),
+        })
+      }
     }
   }
 
@@ -385,6 +446,7 @@ export function discoverDeliverySkills(
   workbench: Workbench, assistantId: string, projectId: string, root: string,
   options: StoredOptions, projectPathAllowed?: (relPath: string) => boolean,
   directoryRepo?: BotDirectoryRepository,
+  bundleCatalog?: CliBundleCatalogSnapshot | null,
 ) {
   const repo = directoryRepo ?? new BotDirectoryRepository(workbench.store)
   const catalog = repo.find(BOT_CATALOG_KIND, 'main')
@@ -393,7 +455,7 @@ export function discoverDeliverySkills(
   const profile = (assistant.settings as ModelRow | undefined)?.profile
   const scope = computeBotFolderScope(options, projectId, root)
   return discoverAssistantSkillsWithContent(workbench, options, projectId, root,
-    typeof profile === 'string' ? profile : 'custom', scope, false, projectPathAllowed,
+    typeof profile === 'string' ? profile : 'custom', scope, false, projectPathAllowed, bundleCatalog,
   ).filter(skill => skill.available && skill.enabled)
 }
 
@@ -421,6 +483,7 @@ export function discoverAssistantSkills(
   profile?: string,
   folderScope?: BotFolderScope | null,
   includeManual = false,
+  bundleCatalog?: CliBundleCatalogSnapshot | null,
 ) {
   return discoverAssistantSkillsWithContent(
     workbench,
@@ -430,5 +493,7 @@ export function discoverAssistantSkills(
     profile,
     folderScope,
     includeManual,
+    undefined,
+    bundleCatalog,
   ).map(({ content: _content, absPath: _abs, ...rest }) => rest)
 }

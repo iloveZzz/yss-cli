@@ -15,6 +15,7 @@ import {
 } from '../../../../protocol/contracts/gui-control.js'
 import type { ModelRow, WorkbenchStore } from '../../../../store.js'
 import { matchTopicRecall } from '../../domain/bot-memory-security.js'
+import { parseBundleSkillId } from '../../domain/bundle-profiles-port.js'
 import { BOT_HOME_SELECTION_KIND } from '../../infrastructure/home-workspace-repository.js'
 import {
   computeBotFolderScope,
@@ -379,6 +380,10 @@ export async function resolveTurnContext(
   const skillReferences = pickedReferences.filter(
     (item): item is { kind: 'skill', id: string, name: string, fingerprint: string } => item.kind === 'skill',
   )
+  if ((options.includeBundleSkills || Object.keys(options.skills).some(id => id.startsWith('bundle:'))) && ctx.bundleProfiles) {
+    await ctx.bundleProfiles.ensureCatalog().catch(() => null)
+  }
+  const bundleCatalog = ctx.bundleProfiles?.cachedCatalogSync() ?? null
   const loadRoundSkills = () => discoverAssistantSkillsWithContent(
     ctx.workbench,
     options,
@@ -387,10 +392,25 @@ export async function resolveTurnContext(
     profile,
     folderScope,
     skillReferences.length > 0,
+    undefined,
+    bundleCatalog,
   )
   const discoveredSkills = loadRoundSkills()
   const enabledSkills = discoveredSkills.filter(skill => skill.available && skill.enabled)
   const selectedSkills = skillReferences.map(ref => resolveSelectedSkill(ref, discoveredSkills))
+  if (ctx.bundleProfiles) {
+    for (const skill of selectedSkills) {
+      if (!skill.content && skill.id.startsWith('bundle:')) {
+        const parsed = parseBundleSkillId(skill.id)
+        if (!parsed) continue
+        const payload = await ctx.bundleProfiles.readBundleSkill(parsed.profile, parsed.skill).catch(() => null)
+        if (!payload || payload.fingerprint !== skill.fingerprint) {
+          throw new WorkbenchError('CONFLICT', `CLI 随包技能「${skill.name}」摘要已变化或不可用，请重新核对后发送。`, 409)
+        }
+        skill.content = payload.content
+      }
+    }
+  }
   const recordedSkills = new Map(selectedSkills.map(skill => [skill.id, skill]))
   if (selectedSkills.reduce((bytes, skill) => bytes + Buffer.byteLength(skill.content, 'utf8'), 0) > MAX_SKILL_FILE_BYTES) {
     throw new WorkbenchError('INVALID_INPUT', '本轮所选技能正文合计超过 64 KiB，请减少选择后重试。')

@@ -90,28 +90,7 @@
   to { transform: translateX(350%); }
 }
 
-:is(.outline-link, .wiki-outline-link) { position: relative; }
-:is(.outline-link, .wiki-outline-link)::before {
-  content: '';
-  position: absolute;
-  inset-block: 24%;
-  inset-inline-start: 3px;
-  inline-size: 2px;
-  border-radius: 1px;
-  background: currentColor;
-  opacity: 0;
-  scale: 1 .5;
-  pointer-events: none;
-}
-:is(.outline-link, .wiki-outline-link)[aria-current='location']::before {
-  opacity: 1;
-  scale: 1;
-}
-
 @media (prefers-reduced-motion: no-preference) {
-  :is(.outline-link, .wiki-outline-link)::before {
-    transition: opacity var(--workbench-motion-fast), scale var(--workbench-motion-fast) var(--workbench-motion-ease);
-  }
   :is([data-slot='button'], [data-slot='toggle-group-item'], [data-slot='tabs-trigger'],
       .pi-session-title, .pi-session-attention, .pi-review-file-toggle, .pi-file-tree-folder, .phase-node) {
     transition: background-color var(--workbench-motion-fast), color var(--workbench-motion-fast),

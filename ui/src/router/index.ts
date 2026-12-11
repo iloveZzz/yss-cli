@@ -23,10 +23,55 @@ export const failedRoute = shallowReadonly(failure)
 export const lastWorkbenchRoute = shallowReadonly(lastWorkbench)
 
 const retrySearchKey = 'reload-workbench-view'
+const preloadReloadStorageKey = 'workbench.route-reload'
+const preloadCooldownMs = 10_000
 const startUrl = new URL(window.location.href)
 if (startUrl.searchParams.has(retrySearchKey)) {
   startUrl.searchParams.delete(retrySearchKey)
   window.history.replaceState(window.history.state, '', startUrl)
+}
+
+function isChunkLoadError(cause: unknown) {
+  if (!cause || typeof cause !== 'object') return false
+  const record = cause as { name?: unknown; message?: unknown }
+  const name = typeof record.name === 'string' ? record.name : ''
+  const message = typeof record.message === 'string' ? record.message : ''
+  return (
+    name === 'ChunkLoadError' ||
+    /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Unable to preload CSS/i.test(
+      message
+    )
+  )
+}
+
+function reloadRoute(targetFullPath: string) {
+  const destination = new URL(router.resolve(targetFullPath).href, window.location.href)
+  if (destination.href === window.location.href) {
+    window.location.reload()
+    return
+  }
+  // A failed dynamic import can stay cached for the lifetime of the current document.
+  destination.searchParams.set(retrySearchKey, '1')
+  window.location.assign(destination)
+}
+
+function tryAutoReload(targetFullPath: string) {
+  try {
+    const resolved = new URL(router.resolve(targetFullPath).href, window.location.href).href
+    const now = Date.now()
+    const raw = sessionStorage.getItem(preloadReloadStorageKey)
+    if (raw) {
+      const previous = JSON.parse(raw) as { href?: unknown; at?: unknown }
+      if (previous.href === resolved && typeof previous.at === 'number' && now - previous.at < preloadCooldownMs) {
+        return false
+      }
+    }
+    sessionStorage.setItem(preloadReloadStorageKey, JSON.stringify({ href: resolved, at: now }))
+  } catch {
+    return false
+  }
+  reloadRoute(targetFullPath)
+  return true
 }
 
 const positions = new Map<string, number>()
@@ -102,20 +147,32 @@ router.afterEach((to, _from, error) => {
   if (!error && to.path === '/workbench') lastWorkbench.value = to.fullPath
 })
 
-router.onError((_cause, to) => {
+router.onError((cause, to) => {
   if (pending.value !== to) return
   pending.value = undefined
+  if (isChunkLoadError(cause) && tryAutoReload(to.fullPath)) return
   failure.value = to
 })
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    if (pending.value) return
+    if (tryAutoReload(router.currentRoute.value.fullPath)) {
+      event.preventDefault()
+    }
+  })
+}
+
+export function dismissFailedRoute() {
+  failure.value = undefined
+}
+
 export function retryFailedRoute() {
   if (!failure.value) return
-  const destination = new URL(router.resolve(failure.value.fullPath).href, window.location.href)
-  if (destination.href === window.location.href) {
-    window.location.reload()
-    return
+  try {
+    sessionStorage.removeItem(preloadReloadStorageKey)
+  } catch {
+    // ignore storage failures
   }
-  // A failed dynamic import can stay cached for the lifetime of the current document.
-  destination.searchParams.set(retrySearchKey, '1')
-  window.location.assign(destination)
+  reloadRoute(failure.value.fullPath)
 }

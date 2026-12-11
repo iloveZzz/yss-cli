@@ -637,7 +637,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :fragment="sourceSection"
             :clause="sourceClause"
             :fallback-section="sourceClauseSection"
-            :active="tab === 'overview'"
+            :active="tab === 'overview' && !resourceTarget"
             @navigate="openResource"
             @position="setQuery({ section: $event })"
             @clear-clause="setQuery({ locate: undefined, locateSection: undefined })"

@@ -104,6 +104,84 @@ fn checked_root(path: &str, data_dir: &Path) -> Result<PathBuf> {
 fn field(name: &str, label: &str, kind: &str, required: bool, options: Value) -> Value {
     json!({"name":name,"label":label,"type":kind,"required":required,"options":options})
 }
+const MAX_BUNDLE_SKILL_BYTES: usize = 64 * 1024;
+const SKILL_EXAMPLE_REF: &str = "references/example.md";
+
+fn profile_key(profile: Profile) -> String {
+    format!("{profile:?}").to_ascii_lowercase()
+}
+
+fn parse_skill_frontmatter(text: &str) -> (Option<String>, String, bool) {
+    let normalized = text.replace("\r\n", "\n");
+    let normalized = normalized.strip_prefix('\u{feff}').unwrap_or(&normalized);
+    let mut name = None;
+    let mut description = String::new();
+    let mut manual_only = false;
+    if let Some(rest) = normalized.strip_prefix("---\n")
+        && let Some((header, _)) = rest.split_once("\n---")
+    {
+        for line in header.lines() {
+            if let Some(val) = line.strip_prefix("name:") {
+                let clean = val.trim().trim_matches(['\'', '"']).trim();
+                if !clean.is_empty() {
+                    name = Some(clean.to_owned());
+                }
+            } else if let Some(val) = line.strip_prefix("description:") {
+                let clean = val.trim().trim_matches(['\'', '"']).trim();
+                description = clean.chars().take(240).collect();
+            } else if let Some(val) = line.strip_prefix("disable-model-invocation:")
+                && val.trim() == "true"
+            {
+                manual_only = true;
+            }
+        }
+        return (name, description, manual_only);
+    }
+    for line in normalized.lines() {
+        if let Some(val) = line.strip_prefix("description:") {
+            let clean = val.trim().trim_matches(['\'', '"']).trim();
+            description = clean.chars().take(240).collect();
+            break;
+        }
+    }
+    (name, description, manual_only)
+}
+
+fn is_role_example_skill(name: &str) -> bool {
+    matches!(
+        name,
+        "yss-integration-testing"
+            | "yss-application-deploy"
+            | "yss-service-maintenance"
+            | "code-review"
+    )
+}
+
+fn compute_skill_version(
+    bundle: &Bundle,
+    profile: Profile,
+    dir_name: &str,
+    skill_name: &str,
+    content: &str,
+) -> (String, bool) {
+    let manifest_hash = Sha256::of(content.as_bytes()).to_string();
+    let example_path = format!(".agents/skills/{dir_name}/{SKILL_EXAMPLE_REF}");
+    let has_example_file = RelPath::new(&example_path)
+        .ok()
+        .and_then(|rel| bundle.profile(profile).ok()?.files.get(&rel))
+        .is_some();
+    if is_role_example_skill(skill_name)
+        && content.contains(&format!("]({SKILL_EXAMPLE_REF})"))
+        && let Ok(example_bytes) = bundle.read(profile, &example_path)
+        && example_bytes.len() <= MAX_BUNDLE_SKILL_BYTES
+    {
+        let example_hash = Sha256::of(example_bytes).to_string();
+        let composite = format!("{manifest_hash}\0{SKILL_EXAMPLE_REF}\0{example_hash}");
+        return (Sha256::of(composite.as_bytes()).to_string(), true);
+    }
+    (manifest_hash, has_example_file)
+}
+
 pub fn catalog(bundle_bytes: &[u8]) -> Result<Value> {
     let bundle = bundle::load(bundle_bytes)?;
     let root = field("root", "工程绝对路径", "path", true, json!([]));
@@ -216,16 +294,121 @@ pub fn catalog(bundle_bytes: &[u8]) -> Result<Value> {
         operations.push(json!({"id":id,"label":label,"mutating":mutating,"fields":fields}));
     }
     let mut profiles = BTreeMap::new();
+    let mut profile_catalog = BTreeMap::new();
+    let mut skill_catalog = BTreeMap::new();
     for &profile in bundle.manifest.profiles.keys() {
-        profiles.insert(
-            format!("{profile:?}").to_ascii_lowercase(),
-            bundle.profile(profile)?.skills(),
+        let pb = bundle.profile(profile)?;
+        let available = pb.skills();
+        let defaults = pb
+            .installations
+            .get(&InstallationKind::Project)
+            .map(|inst| inst.defaults.clone())
+            .unwrap_or_default();
+        let optional: BTreeSet<String> = available.difference(&defaults).cloned().collect();
+        let mut skill_refs = BTreeMap::new();
+        for dir_name in &available {
+            let rel = format!(".agents/skills/{dir_name}/SKILL.md");
+            if let Ok(bytes) = bundle.read(profile, &rel)
+                && bytes.len() <= MAX_BUNDLE_SKILL_BYTES
+                && let Ok(text) = std::str::from_utf8(bytes)
+            {
+                let (parsed_name, description, manual_only) = parse_skill_frontmatter(text);
+                let skill_name = parsed_name.unwrap_or_else(|| dir_name.clone());
+                let (fingerprint, has_example) =
+                    compute_skill_version(&bundle, profile, dir_name, &skill_name, text);
+                skill_refs.insert(dir_name.clone(), fingerprint.clone());
+                skill_catalog.entry(fingerprint).or_insert_with(|| {
+                    json!({
+                        "name": skill_name,
+                        "description": description,
+                        "manualOnly": manual_only,
+                        "hasExample": has_example,
+                    })
+                });
+            }
+        }
+        let key = profile_key(profile);
+        profiles.insert(key.clone(), available);
+        profile_catalog.insert(
+            key.clone(),
+            json!({
+                "id": key,
+                "defaultSkills": defaults,
+                "optionalSkills": optional,
+                "retiredSkills": pb.retired_skills,
+                "skills": skill_refs,
+            }),
         );
     }
-    Ok(
-        json!({"operations":operations,"scaffold":scaffold::catalog(&bundle)?,"skills":profiles,
-        "bundleDigest":bundle.digest,"processVersion":BuildInfo::current().version}),
-    )
+    Ok(json!({
+        "operations": operations,
+        "scaffold": scaffold::catalog(&bundle)?,
+        "skills": profiles,
+        "profileCatalog": profile_catalog,
+        "skillCatalog": skill_catalog,
+        "bundleDigest": bundle.digest,
+        "processVersion": BuildInfo::current().version,
+    }))
+}
+
+fn read_bundle_skill(
+    bundle_bytes: &[u8],
+    profile: Profile,
+    skill: &str,
+    reference: Option<&str>,
+) -> Result<Value> {
+    if skill.is_empty()
+        || skill.contains('/')
+        || skill.contains('\\')
+        || skill == "."
+        || skill == ".."
+    {
+        return Err(invalid("技能名称不合法"));
+    }
+    if let Some(ref_path) = reference
+        && ref_path != SKILL_EXAMPLE_REF
+    {
+        return Err(invalid("不支持的技能参考文件"));
+    }
+    let bundle = bundle::load(bundle_bytes)?;
+    let skill_rel = format!(".agents/skills/{skill}/SKILL.md");
+    let skill_bytes = bundle.read(profile, &skill_rel)?;
+    if skill_bytes.len() > MAX_BUNDLE_SKILL_BYTES {
+        return Err(invalid("技能文件超出 64 KiB 上限"));
+    }
+    let skill_text =
+        std::str::from_utf8(skill_bytes).map_err(|_| invalid("技能文件不是有效 UTF-8"))?;
+    let (parsed_name, description, manual_only) = parse_skill_frontmatter(skill_text);
+    let skill_name = parsed_name.unwrap_or_else(|| skill.to_owned());
+    let (fingerprint, has_example) =
+        compute_skill_version(&bundle, profile, skill, &skill_name, skill_text);
+
+    let (body, content_digest) = if let Some(ref_path) = reference {
+        let ref_rel = format!(".agents/skills/{skill}/{ref_path}");
+        let ref_bytes = bundle.read(profile, &ref_rel)?;
+        if ref_bytes.len() > MAX_BUNDLE_SKILL_BYTES {
+            return Err(invalid("技能示例文件超出 64 KiB 上限"));
+        }
+        let ref_text =
+            std::str::from_utf8(ref_bytes).map_err(|_| invalid("技能示例文件不是有效 UTF-8"))?;
+        (ref_text.to_owned(), Sha256::of(ref_bytes).to_string())
+    } else {
+        (skill_text.to_owned(), Sha256::of(skill_bytes).to_string())
+    };
+    let key = profile_key(profile);
+    Ok(json!({
+        "id": format!("bundle:{key}/{skill}"),
+        "profile": key,
+        "skill": skill,
+        "name": skill_name,
+        "description": description,
+        "manualOnly": manual_only,
+        "hasExample": has_example,
+        "fingerprint": fingerprint,
+        "contentDigest": content_digest,
+        "content": body,
+        "bundleDigest": bundle.digest,
+    }))
 }
 pub fn inspect(bundle_bytes: &[u8], root: &str) -> Result<Value> {
     let path = Path::new(root);
@@ -679,6 +862,11 @@ enum WorkerRequest {
     Inspect {
         root: String,
     },
+    ReadBundleSkill {
+        profile: Profile,
+        skill: String,
+        reference: Option<String>,
+    },
     Preview {
         data_dir: PathBuf,
         request: Box<EngineeringRequest>,
@@ -696,6 +884,11 @@ pub fn worker(bundle_bytes: &[u8], bytes: &[u8], cancel: &Cancellation) -> Resul
     match input {
         WorkerRequest::Catalog => catalog(bundle_bytes),
         WorkerRequest::Inspect { root } => inspect(bundle_bytes, &root),
+        WorkerRequest::ReadBundleSkill {
+            profile,
+            skill,
+            reference,
+        } => read_bundle_skill(bundle_bytes, profile, &skill, reference.as_deref()),
         WorkerRequest::Preview { data_dir, request } => encode(&build_preview(
             &fs::absolute(&data_dir)?,
             bundle_bytes,

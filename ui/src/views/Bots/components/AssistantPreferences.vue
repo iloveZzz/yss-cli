@@ -584,7 +584,7 @@ async function saveSkills() {
           <Label :for="uid + '-binding'">默认项目</Label>
           <Select :model-value="projectBinding.projectId ?? 'standalone'" :disabled="readOnly || busy || loading"
             @update:model-value="draft.projectBinding = { ...projectBinding, projectId: $event === 'standalone' ? null : String($event) }">
-            <SelectTrigger :id="uid + '-binding'" class="w-full"><SelectValue /></SelectTrigger>
+            <SelectTrigger :id="uid + '-binding'" size="mini" class="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="standalone">未设置默认项目</SelectItem>
               <SelectItem v-if="boundProjectMissing && projectBinding.projectId" :value="projectBinding.projectId" disabled>
@@ -706,6 +706,16 @@ async function saveSkills() {
               <Label :for="uid + '-global-skills'" class="text-xs font-normal cursor-pointer">全局技能</Label>
               <HelpTip text="开启后可选用 ~/.agents/skills 中的全局技能。" label="查看全局技能说明" />
             </div>
+            <div class="flex items-center gap-1.5">
+              <Checkbox
+                :id="uid + '-bundle-skills'"
+                :model-value="Boolean(data.options.includeBundleSkills)"
+                :disabled="busy || loading"
+                @update:model-value="save({ action: 'includeBundleSkills', enabled: $event === true })"
+              />
+              <Label :for="uid + '-bundle-skills'" class="text-xs font-normal cursor-pointer">CLI 内置技能</Label>
+              <HelpTip text="开启后可从 yss-cli 随包内置的 7 类 Profile 目录只读选用技能；绑定工程存在同名本地技能时自动优先采用工程版本。" label="查看 CLI 内置技能说明" />
+            </div>
           </div>
 
           <div v-if="folderProject && data.scope.reason" class="bot-notice">
@@ -715,28 +725,28 @@ async function saveSkills() {
 
           <div v-if="(data.skills.length > 8)" class="relative">
             <Search
-              :size="13"
-              class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
+              :size="12"
+              class="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
               aria-hidden="true"
             />
             <Input
               v-model="skillSearch"
+              size="mini"
               type="text"
               role="searchbox"
               aria-label="搜索技能"
               placeholder="搜索技能名称或简介…"
-              style="padding-left: 2rem; padding-right: 1.75rem;"
-              class="h-8 text-xs"
+              style="padding-left: 1.75rem; padding-right: 1.5rem;"
               spellcheck="false"
             />
             <button
               v-if="skillSearch"
               type="button"
-              class="absolute top-1/2 right-2 -translate-y-1/2 rounded-full p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              class="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-full p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
               aria-label="清除搜索"
               @click="skillSearch = ''"
             >
-              <X :size="12" aria-hidden="true" />
+              <X :size="11" aria-hidden="true" />
             </button>
           </div>
 
@@ -795,6 +805,9 @@ async function saveSkills() {
                     </Badge>
                     <Badge v-if="skill.source === 'user'" variant="outline" class="h-4 px-1.5 text-[10px] font-normal text-muted-foreground">
                       全局
+                    </Badge>
+                    <Badge v-else-if="skill.source.startsWith('CLI Bundle')" variant="outline" class="h-4 px-1.5 text-[10px] font-normal text-primary border-primary/40">
+                      CLI Bundle
                     </Badge>
                     <Badge v-if="skill.suppressedByWorkbench" variant="outline" class="h-4 px-1.5 text-[10px] font-normal text-muted-foreground">
                       内置接管

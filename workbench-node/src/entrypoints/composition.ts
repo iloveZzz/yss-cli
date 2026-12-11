@@ -127,6 +127,8 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
 
   const { specClauses, portfolioAnalysis } = specCtx.createClausesAndPortfolio()
 
+  const engineering = new EngineeringService(store, deliveryCtx.queue, () => {})
+
   const botCtx = createBotCognitionContext({
     store,
     jobLedger,
@@ -151,11 +153,16 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     coordinatorMandates: () => deliveryCtx.coordinatorMandates,
     triage: () => teamBridgeAndTriage.triage,
     teamBridge: () => teamBridgeAndTriage.teamBridge,
+    bundleProfiles: {
+      cachedCatalogSync: () => engineering.cachedCatalogSync(),
+      ensureCatalog: signal => engineering.ensureBundleCatalog(signal),
+      readBundleSkill: (profile, skill, reference, signal) =>
+        engineering.readBundleSkill({ profile, skill, reference }, signal),
+    },
   })
   botCtxRef = botCtx
   const { watchers, overview } = botCtx.createWatchersAndOverview()
 
-  const engineering = new EngineeringService(store, deliveryCtx.queue, () => {})
   const runActivity = new LocalRunActivities(specCtx.workbench)
 
   return {

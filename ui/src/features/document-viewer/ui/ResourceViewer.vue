@@ -2,7 +2,7 @@
 import { Alert } from '@/components/ui/alert'
 import { computed, shallowRef, watch } from 'vue'
 import { Button } from '@/components/ui/button'
-import ModalDialog from '@/components/ModalDialog.vue'
+import DockedModalDialog from '@/components/DockedModalDialog.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import SourcePreview from './SourcePreview.vue'
 import { prepareAgentPreview } from '@/services/workbench-agent'
@@ -24,11 +24,6 @@ const open = computed({
 })
 const markdown = computed(() => /\.(md|markdown)$/i.test(target.value?.path ?? ''))
 const title = computed(() => props.label || target.value?.path.split('/').at(-1) || '关联内容')
-const maximized = shallowRef(true)
-const windowAction = computed(() => (maximized.value ? '还原窗口' : '最大化窗口'))
-watch(open, (value) => {
-  if (value) maximized.value = true
-})
 const url = shallowRef('')
 const error = shallowRef('')
 const loading = shallowRef(false)
@@ -78,32 +73,7 @@ function frameLoaded(event: Event) {
 }
 </script>
 <template>
-  <ModalDialog v-model="open" :title="title" class="resource-dialog" :class="{ maximized }">
-    <template #actions>
-      <Button
-        type="button"
-        variant="ghost"
-        :aria-label="windowAction"
-        :title="windowAction"
-        @click="maximized = !maximized"
-      >
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          aria-hidden="true"
-        >
-          <template v-if="maximized">
-            <path d="M8 8V4h12v12h-4" />
-            <rect x="4" y="8" width="12" height="12" rx="1" />
-          </template>
-          <rect v-else x="4" y="4" width="16" height="16" rx="1" />
-        </svg>
-      </Button>
-    </template>
+  <DockedModalDialog v-model="open" :title="title">
     <div v-if="target" class="resource-body" :class="{ 'prototype-body': !markdown && !!url }">
       <SourcePreview
         v-if="markdown"
@@ -145,44 +115,9 @@ function frameLoaded(event: Event) {
         />
       </template>
     </div>
-  </ModalDialog>
+  </DockedModalDialog>
 </template>
 <style scoped>
-:global(.workbench-dialog.resource-dialog) {
-  width: min(1280px, calc(100vw - 64px));
-  height: min(860px, calc(100dvh - 64px));
-  max-width: none;
-  max-height: none;
-  padding: 0;
-  gap: 0;
-  overflow: hidden;
-  scrollbar-gutter: auto;
-}
-:global(.workbench-dialog.resource-dialog[data-state="open"]) {
-  display: flex;
-  flex-direction: column;
-}
-:global(.workbench-dialog.resource-dialog.maximized) {
-  width: 100vw;
-  height: 100dvh;
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-}
-:global(.workbench-dialog.resource-dialog .dialog-header) {
-  flex-shrink: 0;
-  gap: 12px;
-  margin: 0;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--yss-colors-border);
-}
-:global(.workbench-dialog.resource-dialog .dialog-header h2) {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 15px;
-}
 .resource-body {
   flex: 1;
   min-height: 0;
@@ -206,12 +141,6 @@ function frameLoaded(event: Event) {
   min-height: 0;
   border: 0;
   background: white;
-}
-@media (width < 720px) {
-  :global(.workbench-dialog.resource-dialog:not(.maximized)) {
-    width: calc(100vw - 24px);
-    height: calc(100dvh - 32px);
-  }
 }
 .frame-loading {
   position: absolute;

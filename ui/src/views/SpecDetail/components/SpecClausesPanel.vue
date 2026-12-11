@@ -1275,15 +1275,6 @@ defineExpose({ refresh, data })
   border-color: color-mix(in srgb, var(--yss-color-primary-control) 55%, var(--yss-colors-border));
   box-shadow: 0 1px 4px rgb(23 33 54 / 0.06);
 }
-.clause-list-item.is-selected::before {
-  content: '';
-  position: absolute;
-  inset-block: 10px;
-  inset-inline-start: 0;
-  inline-size: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--yss-color-primary-control);
-}
 .item-line-1 {
   display: flex;
   align-items: baseline;
@@ -1453,6 +1444,9 @@ defineExpose({ refresh, data })
     border-radius: 9px;
     background: var(--brand-color-bg-container);
     overflow: hidden;
+  }
+  .clause-list-entry:has(> .clause-list-item.is-selected) {
+    border-color: color-mix(in srgb, var(--yss-color-primary-control) 55%, var(--yss-colors-border));
   }
   .clause-list-item {
     border: 0;

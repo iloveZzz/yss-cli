@@ -148,9 +148,10 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   app.get('/api/bots/objects/:id/archive', (request, response) => {
     response.json(ctx.botsAdmin.archiveImpact(request.params.id))
   })
-  app.get('/api/bots/assistants/:id/configuration', (request, response) => {
-    response.json(ctx.botsAdmin.configuration(request.params.id, request.query))
-  })
+  app.get('/api/bots/assistants/:id/configuration', ctx.localRead(async (request, signal) => {
+    await ctx.setupScenarios.warmBundleCatalog(signal)
+    return ctx.botsAdmin.configuration(request.params.id, request.query)
+  }))
   app.post('/api/bots/assistants/:id/configuration', (request, response) => {
     const view = ctx.sessionView(request.get('authorization'))
     const bodyObj = request.body && typeof request.body === 'object' ? (request.body as Record<string, unknown>) : {}

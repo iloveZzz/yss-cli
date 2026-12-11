@@ -411,8 +411,10 @@ async function handleRetryReceipt() {
         <div v-if="expanded" class="mt-2 space-y-1 border-t border-border/50 pt-1.5 text-muted-foreground">
           <p v-if="'instruction' in op && op.instruction" class="whitespace-pre-wrap"><strong>指令：</strong>{{ op.instruction }}</p>
           <p v-if="op.kind === 'create_assistant' && op.skills?.length"><strong>推荐技能：</strong>{{ op.skills.join('、') }}</p>
+          <p v-if="op.kind === 'create_assistant' && op.includeBundleSkills"><strong>随包内置技能：</strong>已启用 CLI Bundle 只读回退</p>
           <p v-if="op.kind === 'create_assistant' && op.suggestedPrompts?.length"><strong>首条任务建议：</strong>{{ op.suggestedPrompts.join(' / ') }}</p>
           <p v-if="op.kind === 'create_channel' && op.purpose"><strong>频道用途：</strong>{{ op.purpose }}</p>
+          <p v-if="op.kind === 'create_channel' && op.suggestedPrompts?.length"><strong>频道示例任务：</strong>{{ op.suggestedPrompts.join(' / ') }}</p>
         </div>
       </li>
     </ul>
@@ -575,20 +577,20 @@ async function handleRetryReceipt() {
             <template v-if="item.included">
               <div v-if="'name' in item.op" class="grid gap-1">
                 <Label>名称</Label>
-                <Input :model-value="item.op.name ?? ''" @update:model-value="handleRenameOp(idx, String($event))" />
+                <Input size="mini" :model-value="item.op.name ?? ''" @update:model-value="handleRenameOp(idx, String($event))" />
               </div>
               <div v-if="item.op.kind === 'create_assistant' || item.op.kind === 'update_assistant'" class="space-y-2">
                 <div class="grid gap-2 sm:grid-cols-2">
                   <div>
                     <Label>称号</Label>
-                    <Input v-model="item.op.title" placeholder="例如：规格架构师" />
+                    <Input v-model="item.op.title" size="mini" placeholder="例如：规格架构师" />
                   </div>
                   <div>
                     <Label>Profile</Label>
                     <SingleSelect
                       :model-value="item.op.profile ?? ''"
                       :options="profileSelectOptions"
-                      size="sm"
+                      size="mini"
                       aria-label="Profile"
                       class="w-full"
                       @update:model-value="value => { if (item.op.kind === 'create_assistant' || item.op.kind === 'update_assistant') item.op.profile = value as typeof item.op.profile }"
@@ -604,7 +606,7 @@ async function handleRetryReceipt() {
                   <SingleSelect
                     :model-value="item.op.permission ?? (item.op.kind === 'create_assistant' ? 'readOnly' : '')"
                     :options="item.op.kind === 'update_assistant' ? updatePermissionOptions : createPermissionOptions"
-                    size="sm"
+                    size="mini"
                     aria-label="工程权限上限"
                     class="w-full"
                     @update:model-value="value => { if (item.op.kind === 'create_assistant' || item.op.kind === 'update_assistant') item.op.permission = (value || undefined) as 'readOnly' | 'requestEdit' | undefined }"
@@ -618,7 +620,7 @@ async function handleRetryReceipt() {
               <div v-if="item.op.kind === 'create_channel' || item.op.kind === 'update_channel'" class="space-y-2">
                 <div>
                   <Label>频道用途</Label>
-                  <Input v-model="item.op.purpose" />
+                  <Input v-model="item.op.purpose" size="mini" />
                 </div>
                 <div>
                   <Label>频道指令</Label>
@@ -631,10 +633,10 @@ async function handleRetryReceipt() {
           <p v-if="tweakError" role="alert" class="text-destructive">{{ tweakError }}</p>
 
           <div class="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" size="sm" @click="tweakOpen = false">取消</Button>
+            <Button type="button" variant="outline" size="xs" @click="tweakOpen = false">取消</Button>
             <Button
               type="button"
-              size="sm"
+              size="xs"
               :disabled="busy || tweakDryRunBusy || includedTweakOps.length === 0 || danglingRefs.size > 0 || (tweakRequiresRiskAck && !tweakRiskAck)"
               @click="handleTweakSubmit"
             >

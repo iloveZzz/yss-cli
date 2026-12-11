@@ -1,4 +1,6 @@
-import { botProfiles } from '../../../protocol/contracts/bot-profiles.js'
+import { botProfileMetadataList } from '../../../protocol/contracts/bot-profiles.js'
+import { assembleEffectiveContextPreview, buildCliProfileInspectList } from './effective-context-preview.js'
+import type { CliBundleProfilePort } from '../domain/bundle-profiles-port.js'
 import { botPermissionLabels, botPermissions } from '../../../protocol/contracts/bot-access.js'
 import { existsSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
@@ -10,9 +12,7 @@ import {
 } from '../../../protocol/bot-avatar.js'
 import {
   assertNoMemorySecrets,
-  computeMemoryBudget,
   type BotMemoryFactsService,
-  type MemoryBudgetSnapshot,
 } from '../infrastructure/bot-memory-facts.js'
 import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
 import { isProtectedFileName } from '../../../kernel/paths.js'
@@ -125,23 +125,9 @@ const FORBIDDEN_OP_KINDS = new Set([
   'grant_edit',
 ])
 
-const PROFILE_METADATA = [
-  ...(['test', 'deploy', 'review'] as const).map(id => ({ id, ...botProfiles[id], defaultRule: PROFILE_INSTRUCTIONS[id] })),
-  { id: 'spec', label: 'Spec', description: '负责梳理业务规格、待决定的问题和可验证的验收条件', defaultRule: PROFILE_INSTRUCTIONS.spec },
-  { id: 'frontend', label: 'Frontend', description: '负责页面、组件、交互、可访问性与前端工程证据', defaultRule: PROFILE_INSTRUCTIONS.frontend },
-  { id: 'backend', label: 'Backend', description: '负责领域行为、应用服务、接口与数据边界', defaultRule: PROFILE_INSTRUCTIONS.backend },
-  { id: 'custom', label: '自定义', description: '使用助手的角色指令', defaultRule: '' },
-]
-
-
-/**
- * Unified service for FR-02 (inspect & dry-run batch setup proposals),
- * FR-03 (dual-path apply with TOCTOU, 5-state in-flight check, idempotency, dismiss read-only receipt),
- * and FR-06 (config history snapshots with 60s manual merge & dependency-verified rollback,
- * plus read-only effective context & capability boundary preview).
- */
 export class BotConversationalSetupService {
   private memoryFacts?: BotMemoryFactsService
+  private bundleProfiles?: CliBundleProfilePort
   private inFlightChecker?: SetupInFlightChecker
   private onChanged?: () => void
 
@@ -149,21 +135,25 @@ export class BotConversationalSetupService {
     private readonly workbench: Workbench,
     callbacks?: {
       memoryFacts?: BotMemoryFactsService
+      bundleProfiles?: CliBundleProfilePort
       inFlightChecker?: SetupInFlightChecker
       onChanged?: () => void
     },
   ) {
     this.memoryFacts = callbacks?.memoryFacts
+    this.bundleProfiles = callbacks?.bundleProfiles
     this.inFlightChecker = callbacks?.inFlightChecker
     this.onChanged = callbacks?.onChanged
   }
 
   setCallbacks(callbacks: {
     memoryFacts?: BotMemoryFactsService
+    bundleProfiles?: CliBundleProfilePort
     inFlightChecker?: SetupInFlightChecker
     onChanged?: () => void
   }): void {
     if (callbacks.memoryFacts) this.memoryFacts = callbacks.memoryFacts
+    if (callbacks.bundleProfiles) this.bundleProfiles = callbacks.bundleProfiles
     if (callbacks.inFlightChecker) this.inFlightChecker = callbacks.inFlightChecker
     if (callbacks.onChanged) this.onChanged = callbacks.onChanged
   }
@@ -231,6 +221,17 @@ export class BotConversationalSetupService {
         map.set(s.id, { id: s.id, name: s.name, source: s.source, fingerprint: s.fingerprint, projectId: null })
       }
     }
+    const bundleCatalog = this.bundleProfiles?.cachedCatalogSync()
+    if (bundleCatalog) {
+      for (const [profileId, entry] of Object.entries(bundleCatalog.profileCatalog)) {
+        for (const [dirName, fingerprint] of Object.entries(entry.skills)) {
+          const skillName = bundleCatalog.skillCatalog[fingerprint]?.name || dirName
+          if (isSuppressedExternalCuaSkill(skillName) || isSuppressedExternalCuaSkill(dirName)) continue
+          const id = `bundle:${profileId}/${dirName}`
+          if (!map.has(id)) map.set(id, { id, name: skillName, source: 'CLI Bundle', fingerprint, projectId: null })
+        }
+      }
+    }
     return map
   }
 
@@ -287,6 +288,7 @@ export class BotConversationalSetupService {
     const activeAssistants = catalog.assistants.filter(a => a.archived !== true)
     const activeChannels = catalog.channels.filter(c => c.archived !== true)
     const visibleProjects = this.listVisibleProjects(actor.allowedProjectIds)
+    await this.bundleProfiles?.ensureCatalog().catch(() => null)
     const runtimes = await this.probeAvailableRuntimes()
 
     const serializeAssistant = (a: ModelRow) => {
@@ -390,7 +392,8 @@ export class BotConversationalSetupService {
 
     return {
       scope: 'overview',
-      profiles: PROFILE_METADATA,
+      profiles: botProfileMetadataList,
+      cliProfiles: buildCliProfileInspectList(this.bundleProfiles?.cachedCatalogSync()),
       runtimes: runtimes.hosts,
       defaultRuntime: runtimes.defaultRuntime,
       assistants: activeAssistants.map(serializeAssistant),
@@ -405,11 +408,16 @@ export class BotConversationalSetupService {
     const fields: Array<[string, string | undefined]> = []
     if (op.kind === 'create_assistant' || op.kind === 'update_assistant') {
       fields.push(['name', op.name], ['title', op.title], ['instruction', op.instruction])
-      if (op.kind === 'create_assistant' && op.suggestedPrompts) {
-        op.suggestedPrompts.forEach((p, i) => fields.push([`suggestedPrompts[${i}]`, p]))
+      if (op.kind === 'create_assistant') {
+        op.suggestedPrompts?.forEach((p, i) => fields.push([`suggestedPrompts[${i}]`, p]))
+        op.suggestedCases?.forEach((c, i) => fields.push([`suggestedCases[${i}].title`, c.title], [`suggestedCases[${i}].prompt`, c.prompt], [`suggestedCases[${i}].expectedOutcome`, c.expectedOutcome]))
       }
     } else if (op.kind === 'create_channel' || op.kind === 'update_channel') {
       fields.push(['name', op.name], ['title', op.title], ['purpose', op.purpose], ['expectedDelivery', op.expectedDelivery], ['instruction', op.instruction])
+      if (op.kind === 'create_channel') {
+        op.suggestedPrompts?.forEach((p, i) => fields.push([`suggestedPrompts[${i}]`, p]))
+        op.suggestedCases?.forEach((c, i) => fields.push([`suggestedCases[${i}].title`, c.title], [`suggestedCases[${i}].prompt`, c.prompt], [`suggestedCases[${i}].expectedOutcome`, c.expectedOutcome]))
+      }
       if (op.memberDuties) {
         for (const [k, v] of Object.entries(op.memberDuties)) fields.push([`memberDuties.${k}`, v])
       }
@@ -518,6 +526,7 @@ export class BotConversationalSetupService {
 
     const catalog = this.loadCatalog()
     const visibleProjects = new Map(this.listVisibleProjects(options.actor?.allowedProjectIds).map(p => [String(p.id), p]))
+    await this.bundleProfiles?.ensureCatalog().catch(() => null)
     const discoveredSkills = this.discoverVisibleSkillsMap(options.actor?.allowedProjectIds)
     const runtimes = await this.probeAvailableRuntimes()
     const runtimeByHost = new Map(runtimes.hosts.map(h => [h.host, h]))
@@ -569,23 +578,41 @@ export class BotConversationalSetupService {
       return effective
     }
 
-    const validateSkills = (skillRefs: readonly string[], idx: number): string[] => {
+    const validateSkills = (skillRefs: readonly string[], idx: number, profileHint?: string): string[] => {
       const resolved: string[] = []
       for (const ref of skillRefs) {
         const byId = discoveredSkills.get(ref)
-        const matches = byId ? [byId] : [...discoveredSkills.values()].filter(s => s.name === ref)
-        if (matches.length > 1) {
-          throw new WorkbenchError('CONFLICT', `技能「${ref}」有多个来源，请选择具体的技能 ID：${matches.map(s => s.id).join('、')}。`, 409)
+        if (byId) {
+          resolved.push(byId.id)
+          continue
         }
-        if (!matches.length) {
-          const sample = [...discoveredSkills.values()].slice(0, 8).map(s => s.id).join('、')
-          throw new WorkbenchError(
-            'INVALID_INPUT',
-            `子操作 #${idx + 1}：未发现技能「${ref}」（严禁引用未发现或外部技能）。当前已发现候选：${sample || '暂无'}。`,
-            400,
-          )
+        const nonBundle = [...discoveredSkills.values()].filter(s => s.name === ref && s.source !== 'CLI Bundle')
+        if (nonBundle.length > 1) {
+          throw new WorkbenchError('CONFLICT', `技能「${ref}」有多个来源，请选择具体的技能 ID：${nonBundle.map(s => s.id).join('、')}。`, 409)
         }
-        resolved.push(matches[0].id)
+        if (nonBundle.length === 1) {
+          resolved.push(nonBundle[0]!.id)
+          continue
+        }
+        const preferredBundle = profileHint ? discoveredSkills.get(`bundle:${profileHint}/${ref}`) : undefined
+        if (preferredBundle) {
+          resolved.push(preferredBundle.id)
+          continue
+        }
+        const bundleMatches = [...discoveredSkills.values()].filter(s => s.name === ref && s.source === 'CLI Bundle')
+        if (bundleMatches.length === 1) {
+          resolved.push(bundleMatches[0]!.id)
+          continue
+        }
+        if (bundleMatches.length > 1) {
+          throw new WorkbenchError('CONFLICT', `技能「${ref}」存在于多个 CLI Profile 中，请选择具体的技能 ID：${bundleMatches.map(s => s.id).join('、')}。`, 409)
+        }
+        const sample = [...discoveredSkills.values()].slice(0, 8).map(s => s.id).join('、')
+        throw new WorkbenchError(
+          'INVALID_INPUT',
+          `子操作 #${idx + 1}：未发现技能「${ref}」（严禁引用未发现或外部技能）。当前已发现候选：${sample || '暂无'}。`,
+          400,
+        )
       }
       return [...new Set(resolved)]
     }
@@ -646,7 +673,10 @@ export class BotConversationalSetupService {
           throw new WorkbenchError('CONFLICT', `子操作 #${i + 1}：助手名称「${op.name}」与在用助手或同批次新建助手重名，请使用唯一名称。`, 409)
         }
         const effectiveRuntime = validateRuntime(op.runtime, i)
-        const resolvedSkills = validateSkills(op.skills, i)
+        const resolvedSkills = validateSkills(op.skills, i, op.profile)
+        if (op.projectBindingId && !visibleProjects.has(op.projectBindingId)) {
+          throw new WorkbenchError('FORBIDDEN', `子操作 #${i + 1}：工程「${op.projectBindingId}」不存在、已停用或当前账号无 view 权。`, 403)
+        }
         validateProjectFolders(op.projectFolders, i)
         validateFolderRef(op.folderId, op.folderName, i)
 
@@ -689,10 +719,11 @@ export class BotConversationalSetupService {
             throw new WorkbenchError('CONFLICT', `子操作 #${i + 1}：改名目标「${op.name}」与其他在用助手重名。`, 409)
           }
         }
+        const targetProfile = op.profile ?? String(existingSettings.profile ?? 'custom')
         const effectiveRuntime = op.runtime ? validateRuntime(op.runtime, i) : undefined
-        const resolvedEnableSkills = op.enableSkills ? validateSkills(op.enableSkills, i) : undefined
+        const resolvedEnableSkills = op.enableSkills ? validateSkills(op.enableSkills, i, targetProfile) : undefined
         const resolvedDisableSkills = op.disableSkills?.map(ref =>
-          Object.hasOwn(existingOpts.skills, ref) ? ref : validateSkills([ref], i)[0])
+          Object.hasOwn(existingOpts.skills, ref) ? ref : validateSkills([ref], i, targetProfile)[0])
         if (op.projectFolders) validateProjectFolders(op.projectFolders, i)
         validateFolderRef(op.folderId, op.folderName, i)
 
@@ -1134,15 +1165,20 @@ export class BotConversationalSetupService {
         if (op.suggestedPrompts && op.suggestedPrompts.length > 0) {
           conv.suggestedPrompts = op.suggestedPrompts
         }
+        if (op.suggestedCases && op.suggestedCases.length > 0) {
+          conv.suggestedCases = op.suggestedCases
+        }
         records.push({ kind: BOT_CONVERSATION_KIND, id: convId, payload: conv })
 
         const skillsRecord: Record<string, { name: string, fingerprint: string, enabled: boolean }> = {}
         let needsGlobalSkills = false
+        let needsBundleSkills = Boolean(op.includeBundleSkills)
         for (const sid of op.skills ?? []) {
           const meta = discoveredSkills.get(sid)
           if (meta) {
             skillsRecord[meta.id] = { name: meta.name, fingerprint: meta.fingerprint, enabled: true }
             if (meta.source === 'user') needsGlobalSkills = true
+            if (meta.source === 'CLI Bundle') needsBundleSkills = true
           }
         }
         // FR-03.2 / FR-25 Guardrail: ALL project folders preset via conversational proposal MUST land as review=true (待核对关闭)!
@@ -1166,7 +1202,9 @@ export class BotConversationalSetupService {
             memoryEnabled: true,
             memories: [],
             permission: op.permission ?? 'readOnly',
+            ...(op.projectBindingId ? { projectBinding: { enabled: true, projectId: op.projectBindingId } } : {}),
             includeGlobalSkills: needsGlobalSkills,
+            includeBundleSkills: needsBundleSkills,
             skills: skillsRecord,
             folders: foldersRecord,
           },
@@ -1185,6 +1223,7 @@ export class BotConversationalSetupService {
           },
           archived: false,
           ...(op.suggestedPrompts?.length ? { suggestedPrompts: op.suggestedPrompts } : {}),
+          ...(op.suggestedCases?.length ? { suggestedCases: op.suggestedCases } : {}),
         })
         createdAssistantIdsByName.set(op.name.toLowerCase(), aid)
         appliedEntities.push({ opIndex: i, kind: 'assistant', action: 'created', id: aid, name: op.name, conversationId: convId })
@@ -1312,6 +1351,12 @@ export class BotConversationalSetupService {
         }
         const conv = freshConversation(cid, '话题 1', null)
         const convId = String(conv.id)
+        if (op.suggestedPrompts && op.suggestedPrompts.length > 0) {
+          conv.suggestedPrompts = op.suggestedPrompts
+        }
+        if (op.suggestedCases && op.suggestedCases.length > 0) {
+          conv.suggestedCases = op.suggestedCases
+        }
         records.push({ kind: BOT_CONVERSATION_KIND, id: convId, payload: conv })
         catalog.channels.push({
           id: cid,
@@ -1329,6 +1374,8 @@ export class BotConversationalSetupService {
             memberDuties,
           },
           archived: false,
+          ...(op.suggestedPrompts?.length ? { suggestedPrompts: op.suggestedPrompts } : {}),
+          ...(op.suggestedCases?.length ? { suggestedCases: op.suggestedCases } : {}),
         })
         appliedEntities.push({ opIndex: i, kind: 'channel', action: 'created', id: cid, name: op.name, conversationId: convId })
         continue
@@ -1675,6 +1722,7 @@ export class BotConversationalSetupService {
                 permission: beforeOptions.permission,
                 projectBinding: { ...beforeOptions.projectBinding },
                 includeGlobalSkills: beforeOptions.includeGlobalSkills,
+                includeBundleSkills: beforeOptions.includeBundleSkills,
                 skills: structuredClone(beforeOptions.skills),
                 folders: structuredClone(beforeOptions.folders),
                 guiControl: structuredClone(beforeOptions.guiControl),
@@ -2025,6 +2073,7 @@ export class BotConversationalSetupService {
             ...(snapOpts.projectBinding && (!snapOpts.projectBinding.projectId ||
               visibleProjectIds.has(snapOpts.projectBinding.projectId)) ? { projectBinding: snapOpts.projectBinding } : {}),
             includeGlobalSkills: snapOpts.includeGlobalSkills,
+            ...(snapOpts.includeBundleSkills !== undefined ? { includeBundleSkills: snapOpts.includeBundleSkills } : {}),
             skills: structuredClone(snapOpts.skills),
             folders: nextFolders,
             guiControl: structuredClone(snapGui),
@@ -2060,10 +2109,10 @@ export class BotConversationalSetupService {
 
   // ==================== FR-06.2: Effective Context & Capability Boundaries Preview ====================
 
-  getEffectiveContextPreview(
+  async getEffectiveContextPreview(
     assistantId: string,
     actor: SetupActorContext = {},
-  ): Record<string, unknown> {
+  ): Promise<Record<string, unknown>> {
     if (actor.delegatedBy) {
       throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）禁止查看个人助手生效提示词与能力边界面板。', 403)
     }
@@ -2071,161 +2120,17 @@ export class BotConversationalSetupService {
     const catalog = this.loadCatalog()
     const bot = catalog.assistants.find(a => String(a.id) === id)
     if (!bot) throw new WorkbenchError('NOT_FOUND', `找不到助手：${id}`, 404)
-
-    const settings = asObject(bot.settings)
-    const options = parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, id))
-    const projectId = options.projectBinding.projectId
-    const bindingIssue = { kind: 'assistantProjectBinding' }
-    if (!projectId) {
-      throw new WorkbenchError('CONFLICT', '助手尚未绑定项目，无法生成预览。', 409, bindingIssue)
-    }
-    if (actor.allowedProjectIds && !actor.allowedProjectIds.has(projectId)) {
-      throw new WorkbenchError('FORBIDDEN', '当前账号无权查看助手绑定项目的上下文。', 403, bindingIssue)
-    }
-
-    let project: ModelRow
-    try {
-      project = this.workbench.project(projectId)
-    } catch (error) {
-      if (!(error instanceof WorkbenchError) || error.status !== 404) throw error
-      throw new WorkbenchError('CONFLICT', '助手绑定的项目已不在登记列表中。', 409, bindingIssue)
-    }
-    if (project.active !== true) {
-      throw new WorkbenchError('CONFLICT', '助手绑定的项目已停用。', 409, bindingIssue)
-    }
-    let rootPath: string
-    try {
-      rootPath = getRoot(project)
-    } catch {
-      throw new WorkbenchError('CONFLICT', '助手绑定项目的本机目录不可用。', 409, bindingIssue)
-    }
-    const projectName = String(project.name ?? projectId)
-    const folderScope = computeBotFolderScope(options, projectId, rootPath)
-    const profile = typeof settings.profile === 'string' ? settings.profile : 'custom'
-    const profileInstruction = PROFILE_INSTRUCTIONS[profile] ?? ''
-    const assistantInstruction = String(settings.instruction ?? '')
-
-    const activeSavedMemories = options.memories.filter(m => m.state === 'saved' && m.archived !== true && typeof m.text === 'string')
-    const residentMemories = activeSavedMemories.filter(m => m.pinned !== false)
-    const topicMemories = activeSavedMemories.filter(m => m.pinned === false)
-    const memoryBudget: MemoryBudgetSnapshot = computeMemoryBudget(residentMemories.map(m => String(m.text)))
-
-    let projectFactsInfo: {
-      projectId: string
-      projectName: string
-      count: number
-      residentCount: number
-      budget: MemoryBudgetSnapshot
-      items: Array<{ topic: string, text: string, pinned: boolean }>
-    } | null = null
-    let residentFactChars = 0
-    if (this.memoryFacts) {
-      const bundle = this.memoryFacts.getProjectFacts(projectId)
-      const activeFacts = bundle.doc.facts.filter(f => f.state === 'saved' && !f.archived)
-      const residentFacts = activeFacts.filter(f => f.pinned)
-      residentFactChars = residentFacts.reduce((sum, f) => sum + f.text.length, 0)
-      projectFactsInfo = {
-        projectId,
-        projectName,
-        count: activeFacts.length,
-        residentCount: residentFacts.length,
-        budget: bundle.budget,
-        items: activeFacts.slice(0, 20).map(f => ({ topic: f.topic, text: f.text, pinned: f.pinned })),
-      }
-    }
-
-    const skills = discoverAssistantSkillsWithContent(
-      this.workbench,
-      options,
-      projectId,
-      folderScope.mode === 'blocked' ? null : rootPath,
-      profile,
-      folderScope,
-    )
-    const enabledSkills = skills.filter(s => s.enabled)
-    const availableSkills = enabledSkills.filter(s => s.available)
-    const skillIndex = formatSkillPointerIndexBlock(availableSkills) ?? ''
-
-    const memoryTextLen = options.memoryEnabled
-      ? residentMemories.reduce((sum, m) => sum + String(m.text).length, 0)
-      : 0
-    const totalChars = profileInstruction.length + assistantInstruction.length + memoryTextLen + residentFactChars + skillIndex.length
-    const estimatedTokens = Math.ceil(totalChars / 2.6)
-
-    // Dynamic plain-language capability boundary checklist ("本助手不会做什么")
-    const boundaries: string[] = [
-      `助手的工程权限上限为「${botPermissionLabels[options.permission]}」。实际会话权限依据会话档位、有效检出及目录规则确定。`,
-      ...(options.permission === 'requestEdit' ? ['首次实际写入时由工作台请求本轮确认。'] : []),
-    ]
-    if (options.folders[projectId]?.review) {
-      boundaries.push(`对工程「${projectName}」的目录范围当前处于「待核对关闭」状态，工程文件访问已关闭，绝不自动回退工程默认范围。`)
-    } else if (folderScope.mode === 'blocked') {
-      boundaries.push(`对工程「${projectName}」已设为「禁止访问工程文件」，无法读取或修改该工程任何路径。`)
-    } else if (folderScope.mode === 'selected') {
-      const validDirs = Object.keys(folderScope.directories)
-      boundaries.push(
-        validDirs.length > 0
-          ? `对工程「${projectName}」仅限访问已选定目录（${validDirs.join('、')}），禁止越界读取其他目录或受保护路径（.git/.yss/.env）。`
-          : `对工程「${projectName}」当前没有有效已选目录（${folderScope.reason ?? '已关闭'}），已关闭工程文件访问。`,
-      )
-    } else {
-      boundaries.push(`对工程「${projectName}」按工程默认目录范围访问，始终屏蔽 .git、.yss、.env 与密钥文件。`)
-    }
-    boundaries.push(
-      '个人单聊记忆严格隔离于该助手个人单聊，绝不注入频道或泄漏给其他助手；不会静默写入长期记忆。',
-      '对话中提交的配置提案未经你显式点击「确认应用」或「微调后应用」绝不落盘，且禁止通过对话提案归档或删除任何助手、频道或文件夹。',
-      '不会自动签发 Mandate、不会自动推送代码/合入 PR、不会在保存配置或点击「暂不采用」后偷跑模型。',
-    )
-
-    return {
+    const bundleCatalog = await this.bundleProfiles?.ensureCatalog().catch(() => null)
+      ?? this.bundleProfiles?.cachedCatalogSync()
+      ?? null
+    return assembleEffectiveContextPreview({
+      workbench: this.workbench,
+      memoryFacts: this.memoryFacts,
+      bundleCatalog,
       assistantId: id,
-      assistantName: String(settings.name ?? id),
-      soloContextNotice: '此预览按助手设置中保存的绑定项目装配个人单聊上下文。具体会话以运行设置中的项目为准，频道使用自己的指令和记忆规则。',
-      selectedProject: { id: projectId, name: projectName },
-      sections: {
-        profileRule: {
-          profile,
-          text: profileInstruction,
-          chars: profileInstruction.length,
-          estimatedTokens: Math.ceil(profileInstruction.length / 2.6),
-        },
-        assistantInstruction: {
-          text: assistantInstruction,
-          chars: assistantInstruction.length,
-          estimatedTokens: Math.ceil(assistantInstruction.length / 2.6),
-        },
-        personalMemory: {
-          enabled: options.memoryEnabled,
-          pausedNotice: options.memoryEnabled ? null : '个人记忆已暂停，当前不注入',
-          residentCount: residentMemories.length,
-          topicRecallCount: topicMemories.length,
-          budget: memoryBudget,
-          previewItems: options.memoryEnabled
-            ? residentMemories.slice(0, 12).map(m => ({ topic: String(m.topic || '默认'), text: String(m.text) }))
-            : [],
-        },
-        projectFacts: projectFactsInfo,
-        skills: {
-          loadingMode: 'on_demand_index' as const,
-          totalEnabled: enabledSkills.length,
-          availableCount: availableSkills.length,
-          totalBytes: Buffer.byteLength(skillIndex, 'utf8'),
-          maxBytes: MAX_SKILL_INDEX_BYTES,
-          driftedCount: enabledSkills.filter(s => s.reason?.includes('已更新')).length,
-          items: enabledSkills.map(s => ({
-            id: s.id,
-            name: s.name,
-            source: s.source,
-            bytes: Buffer.byteLength(s.content, 'utf8'),
-            available: s.available,
-            drifted: Boolean(s.reason?.includes('已更新')),
-            reason: s.reason,
-          })),
-        },
-      },
-      totalChars,
-      estimatedTokens,
-      boundaries,
-    }
+      settings: asObject(bot.settings),
+      options: parseBotAssistantOptions(this.directoryRepo.find(BOT_OPTIONS_KIND, id)),
+      allowedProjectIds: actor.allowedProjectIds,
+    })
   }
 }

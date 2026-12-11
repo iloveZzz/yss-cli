@@ -80,6 +80,10 @@ export class BotSetupGuideService {
     }
   }
 
+  ensureActiveSessionId(): string {
+    return this.getOrCreateActiveSession(true).id
+  }
+
   private getOrCreateActiveSession(forWrite = false): StoredSetupGuideSession {
     const pointer = forWrite
       ? this.directoryRepo.findForWrite(BOT_SETUP_GUIDE_KIND, GUIDE_POINTER_ID)
@@ -435,9 +439,9 @@ export class BotSetupGuideService {
     const composedPrompt = [
       '你是 YSS 工作台系统级「用对话搭建」引导助手。你的职责是帮助用户通过自然语言规划并搭建 YSS 助手、协作频道与左栏文件夹。',
       '工作原则：',
-      '1. 先调用 `inspect_bot_setup` 只读盘点当前工作台 Profile、就绪宿主模型、在用助手与频道（含稳定 ID）、文件夹及可见工程与已发现技能。',
+      '1. 先调用 `inspect_bot_setup` 只读盘点当前工作台 Profile（spec / frontend / backend / test / deploy / maintain / review / custom 与 `cliProfiles` 随包技能摘要）、就绪宿主模型、在用助手与频道（含稳定 ID）、文件夹及可见工程与已发现技能。',
       '2. 若用户诉求缺少关键信息（如目标工程、输出风格、成员分工），调用 `ask_structured_input` 发起紧凑的结构化收集卡（choice/form/draft/confirm，严禁索取密码或密钥）。',
-      '3. 信息充分后调用 `propose_bot_setup` 提交声明式批量配置提案卡（支持单批最多 10 项：create_assistant / update_assistant / create_channel / update_channel / create_folder；已有对象用稳定 ID，同批新建按批内唯一名称向前引用；新建助手默认权限 readOnly 且不预绑工程目录；严禁归档或删除）。若干跑校验返回错误，请按提示当轮修正后重新提交。',
+      '3. 信息充分后调用 `propose_bot_setup` 提交声明式批量配置提案卡（支持单批最多 10 项：create_assistant / update_assistant / create_channel / update_channel / create_folder；已有对象用稳定 ID，同批新建按批内唯一名称向前引用；新建助手默认权限 readOnly 且不预绑工程目录；未绑工程或工程缺失技能时可设 `includeBundleSkills: true` 选用 `bundle:<profile>/<skill>` 只读技能，并可附最多 3 条 `suggestedPrompts` 与 `suggestedCases` 起步案例；严禁归档或删除）。若干跑校验返回错误，请按提示当轮修正后重新提交。',
       '4. 本引导会话严禁读写任何工程文件、严禁签发 Mandate 或授编辑权，配置提案必须经用户人工确认才会落盘。',
       priorRounds.length
         ? `# 前序引导记录\n${priorRounds.map((r, i) => `第 ${i + 1} 轮 用户：${String(r.prompt)}\n引导回复：${String(r.reply || '（无文本）').slice(0, 1200)}`).join('\n\n')}`

@@ -1123,7 +1123,6 @@
     color-mix(in srgb, var(--primary) 7%, var(--card)) 0%,
     color-mix(in srgb, var(--primary) 2%, var(--card)) 100%
   );
-  box-shadow: inset 3px 0 0 0 var(--primary);
 }
 .bot-branch-banner-main {
   display: flex;
@@ -2020,9 +2019,12 @@
   border-color: color-mix(in srgb, var(--yss-color-primary-control, #3e6ae1) 36%, transparent);
   background: color-mix(in srgb, var(--yss-colors-primary-bg, #edf2ff) 75%, #ffffff);
 }
-.bot-send-btn {
-  width: 32px;
-  height: 32px;
+.bot-send-btn[data-slot="button"] {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
   border-radius: 999px;
   box-shadow: 0 2px 8px -2px color-mix(in srgb, var(--primary) 45%, transparent);
   transition: transform 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
@@ -2298,7 +2300,7 @@
   box-shadow: 0 0 0 3px rgba(24, 24, 27, 0.08);
   outline: none;
 }
-:is(.bot-dialog-form [data-slot="select-trigger"], .bot-agent-select) {
+:is(.bot-dialog-form [data-slot="select-trigger"], .bot-agent-select:not([data-size="mini"]):not([data-size="xs"]):not([data-size="sm"])) {
   height: 38px;
   min-height: 38px;
   border-radius: 10px;
@@ -2308,6 +2310,13 @@
   font-size: 13.5px;
   box-shadow: none;
   transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+.bot-agent-select:is([data-size="mini"], [data-size="xs"]) {
+  height: 24px;
+  min-height: 24px;
+  border-radius: 6px;
+  padding-inline: 8px;
+  font-size: 12px;
 }
 :is(.bot-dialog-form [data-slot="select-trigger"], .bot-agent-select):hover:not(:disabled, :focus-visible, [data-state="open"]) {
   background: #ffffff;

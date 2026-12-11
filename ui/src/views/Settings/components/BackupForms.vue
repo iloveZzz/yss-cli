@@ -36,7 +36,7 @@ async function backup() {
   <Card class="platform-section block gap-0 py-0 shadow-none">
     <h2>备份与恢复</h2>
     <Tabs :model-value="task" :unmount-on-hide="false" activation-mode="manual" @update:model-value="selectTask">
-      <TabsList class="backup-actions" aria-label="备份操作" moving-indicator>
+      <TabsList class="backup-actions" aria-label="备份操作">
         <TabsTrigger value="backup" :disabled="busy">创建备份</TabsTrigger>
         <TabsTrigger value="restore" :disabled="busy">从归档恢复</TabsTrigger>
       </TabsList>

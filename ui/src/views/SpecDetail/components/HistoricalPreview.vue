@@ -2,7 +2,7 @@
 import { Alert } from '@/components/ui/alert'
 import { computed, shallowRef, watch } from 'vue'
 import { Button } from '@/components/ui/button'
-import ModalDialog from '@/components/ModalDialog.vue'
+import DockedModalDialog from '@/components/DockedModalDialog.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { errorMessage } from '@/services/workbench'
 import { prepareHistoricalPreview } from '@/services/workbench-platform'
@@ -19,7 +19,6 @@ const error = shallowRef('')
 const loading = shallowRef(false)
 const frameLoading = shallowRef(false)
 const previewLoading = computed(() => loading.value || frameLoading.value)
-const maximized = shallowRef(true)
 const retry = shallowRef(0)
 watch(
   () => [props.confirmationId, target.value, retry.value],
@@ -65,17 +64,7 @@ function frameLoaded(event: Event) {
 }
 </script>
 <template>
-  <ModalDialog
-    v-model="open"
-    :title="`历史原型 · ${target ?? ''}`"
-    class="historical-dialog"
-    :class="{ maximized }"
-  >
-    <template #actions>
-      <Button type="button" variant="ghost" @click="maximized = !maximized">
-        {{ maximized ? '还原窗口' : '最大化窗口' }}
-      </Button>
-    </template>
+  <DockedModalDialog v-model="open" :title="`历史原型 · ${target ?? ''}`">
     <div class="historical-body">
       <LoadingSkeleton v-if="previewLoading" variant="detail" :rows="4" label="正在读取确认版本的静态原型…" class="preview-message" />
       <div v-if="error" class="preview-message">
@@ -95,44 +84,9 @@ function frameLoaded(event: Event) {
         referrerpolicy="no-referrer"
       />
     </div>
-  </ModalDialog>
+  </DockedModalDialog>
 </template>
 <style scoped>
-:global(.workbench-dialog.historical-dialog) {
-  width: min(1280px, calc(100vw - 48px));
-  height: min(860px, calc(100dvh - 48px));
-  max-width: none;
-  max-height: none;
-  padding: 0;
-  gap: 0;
-  overflow: hidden;
-  scrollbar-gutter: auto;
-}
-:global(.workbench-dialog.historical-dialog[data-state="open"]) {
-  display: flex;
-  flex-direction: column;
-}
-:global(.workbench-dialog.historical-dialog.maximized) {
-  width: 100vw;
-  height: 100dvh;
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-}
-:global(.workbench-dialog.historical-dialog .dialog-header) {
-  flex-shrink: 0;
-  gap: 12px;
-  margin: 0;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--yss-colors-border);
-}
-:global(.workbench-dialog.historical-dialog .dialog-header h2) {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 15px;
-}
 .historical-body {
   display: flex;
   flex-direction: column;

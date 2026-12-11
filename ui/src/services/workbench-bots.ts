@@ -10,6 +10,12 @@ export type { UserImageAttachment }
 
 import type { BotProfile, RoleSkillStatus } from '../../../workbench-node/src/protocol/contracts/bot-profiles'
 export { botProfiles, type BotProfile } from '../../../workbench-node/src/protocol/contracts/bot-profiles'
+import type {
+  SetupScenarioCategory,
+  SetupScenarioExample,
+  SetupScenarioIcon,
+} from '../../../workbench-node/src/protocol/contracts/bot-setup-scenarios'
+export type { SetupScenarioCategory, SetupScenarioExample, SetupScenarioIcon }
 export interface BotRuntime { host: AgentHost; model: PiModel | null }
 export const botHosts = executableAgentHosts
 export const defaultBotHost: AgentHost = 'pi'
@@ -188,6 +194,8 @@ export interface BotConversation extends ConversationSummary {
   handoffSummary?: string | null
   branchSource?: BotBranchSource | null
   branchHistory?: BotBranchTurn[]
+  suggestedPrompts?: string[]
+  suggestedCases?: SetupScenarioExample[]
 }
 export interface BotEffectiveSettings {
   profileInstruction: string; assistantInstruction: string; channelInstruction: string | null
@@ -217,7 +225,7 @@ export interface BotSkill extends BotSkillChoice {
   suppressedByWorkbench?: boolean
 }
 export interface BotOptions {
-  revision: number; memoryEnabled: boolean; recentWorkEnabled?: boolean; memories: BotMemory[]; permission: BotPermission; defaultSandbox?: boolean; includeGlobalSkills?: boolean
+  revision: number; memoryEnabled: boolean; recentWorkEnabled?: boolean; memories: BotMemory[]; permission: BotPermission; defaultSandbox?: boolean; includeGlobalSkills?: boolean; includeBundleSkills?: boolean
   projectBinding?: BotProjectBinding
   guiControl?: AssistantGuiControlConfig
   delegation?: AssistantDelegationPolicy
@@ -263,6 +271,7 @@ export type BotOptionsChange =
   | { action: 'folders'; projectId: string; mode: BotFolderMode; directories: string[] }
   | { action: 'skills'; choices: Record<string, BotSkillChoice> }
   | { action: 'includeGlobalSkills'; enabled: boolean }
+  | { action: 'includeBundleSkills'; enabled: boolean }
   | { action: 'guiControl'; guiControl: AssistantGuiControlConfig }
   | { action: 'delegation'; delegation: AssistantDelegationPolicy }
 export interface BotGuiApproval {
@@ -1114,9 +1123,12 @@ export type SetupOperation =
       skills?: string[]
       permission?: BotPermission
       projectFolders?: Array<{ projectId: string; mode: BotFolderMode; directories: string[] }>
+      includeBundleSkills?: boolean
+      projectBindingId?: string | null
       folderId?: string | null
       folderName?: string
       suggestedPrompts?: string[]
+      suggestedCases?: SetupScenarioExample[]
     }
   | {
       kind: 'update_assistant'
@@ -1133,6 +1145,8 @@ export type SetupOperation =
       projectFolders?: Array<{ projectId: string; mode: BotFolderMode; directories: string[] }>
       folderId?: string | null
       folderName?: string
+      suggestedPrompts?: string[]
+      suggestedCases?: SetupScenarioExample[]
     }
   | {
       kind: 'create_channel'
@@ -1148,6 +1162,8 @@ export type SetupOperation =
       defaultAssistantName?: string
       folderId?: string | null
       folderName?: string
+      suggestedPrompts?: string[]
+      suggestedCases?: SetupScenarioExample[]
     }
   | {
       kind: 'update_channel'
@@ -1165,6 +1181,8 @@ export type SetupOperation =
       defaultAssistantName?: string
       folderId?: string | null
       folderName?: string
+      suggestedPrompts?: string[]
+      suggestedCases?: SetupScenarioExample[]
     }
   | {
       kind: 'create_folder'
@@ -1305,6 +1323,7 @@ export interface BotConfigSnapshot {
     options?: {
       permission: BotPermission
       includeGlobalSkills: boolean
+      includeBundleSkills?: boolean
       skills: Record<string, BotSkillChoice>
       folders: Record<string, { mode: BotFolderMode; directories: Record<string, unknown>; review: boolean }>
     }
@@ -1325,7 +1344,7 @@ export interface BotEffectiveContextPreview {
   assistantId: string
   assistantName: string
   soloContextNotice: string
-  selectedProject: { id: string; name: string }
+  selectedProject: { id: string; name: string } | null
   sections: {
     profileRule: { profile: string; text: string; chars: number; estimatedTokens: number }
     assistantInstruction: { text: string; chars: number; estimatedTokens: number }
@@ -1427,6 +1446,120 @@ export const executeBotConfigRollback = (
 
 export const getBotEffectiveContext = (assistantId: string, signal?: AbortSignal) =>
   apiRequest<BotEffectiveContextPreview>(`/api/bots/assistants/${encodeURIComponent(assistantId)}/effective-context`, { signal })
+
+export interface CliProfileCatalogSummary {
+  id: BotProfile
+  label: string
+  description: string
+  bundleAvailable: boolean
+  defaultSkillsCount: number
+  optionalSkillsCount: number
+  retiredCount: number
+  totalSkills: number
+  defaultSkills: string[]
+  optionalSkills: string[]
+}
+
+export interface SetupScenarioResolvedSkill {
+  name: string
+  resolvedId: string | null
+  source: string | null
+  available: boolean
+  description: string
+  manualOnly: boolean
+  hasExample: boolean
+}
+
+export interface PlannedChannelMemberReuse {
+  roleScenarioId: string
+  roleName: string
+  cliProfile: BotProfile
+  duty: string
+  status: 'reuse_unique' | 'reuse_ambiguous' | 'create_new'
+  matchedAssistants: Array<{ id: string; name: string; title: string; profile: BotProfile }>
+  selectedAssistantId: string | null
+  selectedAssistantName: string
+  createName: string | null
+  defaultMember: boolean
+}
+
+export interface SetupScenarioChannelReusePlan {
+  folderAction: 'reuse_existing' | 'create_new' | 'none'
+  folderId: string | null
+  folderName: string | null
+  members: PlannedChannelMemberReuse[]
+  reuseCount: number
+  ambiguousCount: number
+  createCount: number
+}
+
+export interface SetupScenarioCatalogItem {
+  id: string
+  kind: 'assistant' | 'channel'
+  category: SetupScenarioCategory
+  name: string
+  suggestedName: string
+  nameConflict: boolean
+  title: string
+  icon: SetupScenarioIcon
+  tint: string
+  cliProfile: BotProfile
+  cliProfiles?: BotProfile[]
+  description: string
+  instruction: string
+  recommendedSkills: string[]
+  skills: SetupScenarioResolvedSkill[]
+  profileTotalSkills: number
+  defaultPermission: 'readOnly'
+  promptTemplate: string
+  examples: SetupScenarioExample[]
+  folderName?: string
+  purpose?: string
+  expectedDelivery?: string
+  reusePlan: SetupScenarioChannelReusePlan | null
+}
+
+export interface SetupScenarioCatalogView {
+  cliBundleReady: boolean
+  bundleDigest: string | null
+  categoryLabels: Record<SetupScenarioCategory | 'all', string>
+  selectedProject: { id: string; name: string } | null
+  cliProfiles: CliProfileCatalogSummary[]
+  projects: Array<{ id: string; name: string }>
+  activeAssistants: Array<{ id: string; name: string; title: string; profile: BotProfile }>
+  scenarios: SetupScenarioCatalogItem[]
+}
+
+export interface InstantiateSetupScenarioResult {
+  mode: 'apply_now' | 'create_proposal'
+  proposal: BotSetupProposal
+  appliedEntities: AppliedSetupEntity[]
+  primaryEntity: AppliedSetupEntity | null
+  reusePlan: SetupScenarioChannelReusePlan | null
+  idempotentReplay: boolean
+}
+
+export const getSetupScenarios = (projectId?: string | null, signal?: AbortSignal) => {
+  const query = projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''
+  return apiRequest<SetupScenarioCatalogView>(`/api/bots/setup/scenarios${query}`, { signal })
+}
+
+export const instantiateSetupScenario = (
+  scenarioId: string,
+  body: {
+    mode?: 'apply_now' | 'create_proposal'
+    customName?: string
+    projectId?: string | null
+    runtime?: { host: 'pi' | 'dsh'; model: PiModel | null }
+    reuseExistingMembers?: boolean
+    memberOverrides?: Record<string, string>
+    idempotencyKey?: string
+  },
+) =>
+  apiRequest<InstantiateSetupScenarioResult>(
+    `/api/bots/setup/scenarios/${encodeURIComponent(scenarioId)}/instantiate`,
+    { body },
+  )
 
 export const getBotCanvases = (conversationId: string, signal?: AbortSignal) =>
   apiRequest<{ items: BotCanvasSnapshot[] }>(`/api/bots/${encodeURIComponent(conversationId)}/canvases`, { signal })

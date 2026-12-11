@@ -473,17 +473,17 @@ function followLink(event: MouseEvent) {
           {{ documentPath ? '关联文档' : '主规格' }}
         </h2>
         <div class="reader-tools">
-          <Button v-if="source && active" type="button" variant="ghost" size="icon-sm" aria-label="在正文中查找"
+          <Button v-if="source && active" type="button" variant="ghost" size="icon-xs" aria-label="在正文中查找"
             title="在正文中查找（Ctrl+F / ⌘F）" aria-keyshortcuts="Control+F Meta+F" :data-reader-find-trigger="findId">
-            <Search :size="16" aria-hidden="true" />
+            <Search :size="13" aria-hidden="true" />
           </Button>
           <div class="segmented" role="group" aria-label="正文显示方式">
-            <Button type="button" variant="ghost" :aria-pressed="mode === 'preview'" @click="mode = 'preview'">
-              <BookOpen :size="14" aria-hidden="true" />
+            <Button type="button" variant="ghost" size="xs" :aria-pressed="mode === 'preview'" @click="mode = 'preview'">
+              <BookOpen :size="12" aria-hidden="true" />
               预览
             </Button>
-            <Button type="button" variant="ghost" :aria-pressed="mode === 'source'" @click="mode = 'source'">
-              <CodeXml :size="14" aria-hidden="true" />
+            <Button type="button" variant="ghost" size="xs" :aria-pressed="mode === 'source'" @click="mode = 'source'">
+              <CodeXml :size="12" aria-hidden="true" />
               Markdown 原文
             </Button>
           </div>

@@ -84,6 +84,7 @@ export class BotRoundsService {
       episodicLog: deps?.episodicLog,
       handoff: deps?.handoff,
       botSearch: deps?.botSearch,
+      bundleProfiles: deps?.bundleProfiles,
       projectWriteClaimAcquirer: deps?.acquireProjectWriteClaim,
       getDelegation: () => deps?.delegation?.(),
       isClosing: () => this.closing,

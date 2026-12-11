@@ -179,8 +179,8 @@ function entryCaption(entry: Entry) {
         <span class="min-w-0 flex-1 text-left">工程任务</span>
       </Button>
     </div>
-    <div class="bot-nav-search relative"><Search class="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2" aria-hidden="true" />
-      <Input v-model="query" type="search" aria-label="搜索助手与频道" placeholder="搜索助手与频道" class="pl-8" /></div>
+    <div class="bot-nav-search relative"><Search :size="13" class="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+      <Input v-model="query" size="mini" type="search" aria-label="搜索助手与频道" placeholder="搜索助手与频道" style="padding-left: 1.75rem;" /></div>
     <div v-scroll-edges class="bot-entries scroll-fade-y">
       <section
         v-for="folder in groups"

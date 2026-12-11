@@ -58,7 +58,12 @@ watch([() => props.assistantId, refresh], async ([assistantId], _, onCleanup) =>
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div v-if="preview" class="flex min-w-0 items-center gap-1.5 text-muted-foreground">
         <span class="truncate">
-          项目 <strong class="text-foreground">{{ preview.selectedProject.name }}</strong>
+          <template v-if="preview.selectedProject">
+            项目 <strong class="text-foreground">{{ preview.selectedProject.name }}</strong>
+          </template>
+          <template v-else>
+            未绑定工程 · <strong class="text-foreground">CLI Bundle 随包技能</strong>
+          </template>
         </span>
         <HelpTip :text="preview.soloContextNotice" label="查看预览范围说明" />
       </div>

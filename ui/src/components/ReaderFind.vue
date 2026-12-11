@@ -8,7 +8,7 @@ import { readerHits, readerText, revealReaderHit, visibleHitRects } from '@/lib/
 const scopeSelector = '[data-reader-find]'
 const contentSelector = '[data-reader-find-content]'
 const triggerSelector = '[data-reader-find-trigger]'
-const dialogSelector = '[role="dialog"][data-state="open"],[aria-modal="true"]'
+const dialogSelector = '[role="dialog"][data-state="open"],[aria-modal="true"],[data-reader-find-layer]'
 const popupSelector = '[role="listbox"],[role="menu"],[data-slot="popover-content"]'
 const hiddenSelector = '[aria-hidden="true"],[hidden],[inert]'
 const matchHighlight = 'yss-reader-find-match'
@@ -200,7 +200,7 @@ onBeforeUnmount(() => close(false))
       role="search"
       :aria-label="scope.dataset.readerFindType === 'diff' ? '查找当前差分' : '查找当前文档'"
       class="reader-find"
-      :class="{ 'in-dialog': layer.matches('[role=dialog]') }"
+      :class="{ 'in-dialog': layer.matches(dialogSelector) }"
       @submit.prevent
       @keydown.enter="onEnter"
     >
@@ -218,16 +218,16 @@ onBeforeUnmount(() => close(false))
       </label>
       <output class="reader-find-status" aria-live="polite" aria-atomic="true">{{ status }}</output>
       <div class="reader-find-actions">
-        <Button type="button" variant="ghost" size="icon-sm" aria-label="上一处" title="上一处（Shift+Enter）"
+        <Button type="button" variant="ghost" size="icon-xs" aria-label="上一处" title="上一处（Shift+Enter）"
           :disabled="!hits.length" @click="step(-1)">
-          <ChevronUp :size="16" aria-hidden="true" />
+          <ChevronUp :size="14" aria-hidden="true" />
         </Button>
-        <Button type="button" variant="ghost" size="icon-sm" aria-label="下一处" title="下一处（Enter）"
+        <Button type="button" variant="ghost" size="icon-xs" aria-label="下一处" title="下一处（Enter）"
           :disabled="!hits.length" @click="step(1)">
-          <ChevronDown :size="16" aria-hidden="true" />
+          <ChevronDown :size="14" aria-hidden="true" />
         </Button>
-        <Button type="button" variant="ghost" size="icon-sm" aria-label="关闭查找" :title="`关闭查找（Esc） · ${shortcut}`" @click="close()">
-          <X :size="16" aria-hidden="true" />
+        <Button type="button" variant="ghost" size="icon-xs" aria-label="关闭查找" :title="`关闭查找（Esc） · ${shortcut}`" @click="close()">
+          <X :size="14" aria-hidden="true" />
         </Button>
       </div>
     </form>
@@ -282,7 +282,7 @@ onBeforeUnmount(() => close(false))
 }
 .reader-find.in-dialog {
   position: absolute;
-  inset-block-start: 52px;
+  inset-block-start: 62px;
   inset-inline-end: 12px;
 }
 .reader-find-field {

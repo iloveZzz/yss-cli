@@ -18,6 +18,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import HelpTip from '@/components/HelpTip.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import ProjectOpenMenu from '@/components/ProjectOpenMenu.vue'
 import { ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage, expired } from '@/services/workbench'
@@ -126,6 +127,23 @@ function pulseComposer() {
     composerPulse.value = true
     composerPulseTimer = setTimeout(() => { composerPulse.value = false }, 680)
   })
+}
+const starterCases = computed<Array<{ title: string; prompt: string; expectedOutcome?: string }>>(() => {
+  const c = conv.value
+  if (!c) return []
+  if (c.suggestedCases?.length) return c.suggestedCases
+  if (c.suggestedPrompts?.length) {
+    return c.suggestedPrompts.map((prompt, index) => ({
+      title: `推荐案例 ${index + 1}`,
+      prompt,
+    }))
+  }
+  return []
+})
+function applyStarterCase(prompt: string) {
+  if (!conv.value || conv.value.archived || dshReadOnlyView.value) return
+  state.changeDraft(prompt)
+  pulseComposer()
 }
 const assistantsById = computed(() => new Map(catalog.value?.catalog.assistants.map(bot => [bot.id, bot])))
 const occupiedAvatars = computed(() => catalog.value?.catalog.assistants.flatMap(bot =>
@@ -2504,13 +2522,43 @@ const pageActionsInToolbar = useDshPageActions(() => {
         />
         <div class="bot-conversation-shell">
           <div ref="messageArea" v-scroll-edges class="bot-conversation scroll-fade-y" :aria-label="channelOwner ? '频道消息' : '助手消息'">
-            <div v-if="!view.rounds.length && !(view.setupProposals?.length) && !(conv.branchHistory?.length) && !optimisticRound" class="bot-start">
-              <BotChannelAvatar v-if="channelOwner" :members="members" :size="65" />
-              <BotAvatar v-else :avatar="profileOwner?.settings.avatar" :identity="profileOwner?.id" :size="65" />
-              <h2>{{ channelOwner ? '开始频道话题' : '与 ' + (profileOwner?.settings.name ?? '助手') + ' 开启新话题' }}</h2>
-              <p class="muted">{{ channelOwner?.settings.title || profileOwner?.settings.title || '独立对话上下文，与当前助手共享记忆、技能与工作区文件。' }}</p>
-              <Button v-if="profileOwner && !conv.archived && !editor?.text" type="button" variant="outline" size="sm"
-                @click="state.changeDraft('目标：梳理待处理事项\n预期交付：列出结论、依据和待确认问题')">采用首条任务示例</Button>
+            <div v-if="!view.rounds.length && !(view.setupProposals?.length) && !(conv.branchHistory?.length) && !optimisticRound" class="bot-start" :style="starterCases.length ? 'max-width: 620px' : undefined">
+              <BotChannelAvatar v-if="channelOwner" :members="members" :size="60" />
+              <BotAvatar v-else :avatar="profileOwner?.settings.avatar" :identity="profileOwner?.id" :size="60" />
+              <h2>{{ channelOwner ? (channelOwner.settings.name || '开始频道话题') : '与 ' + (profileOwner?.settings.name ?? '助手') + ' 开启新话题' }}</h2>
+              <p class="muted text-xs">{{ channelOwner?.settings.title || profileOwner?.settings.title || '独立对话上下文，共享记忆、技能与工作区' }}</p>
+              <div v-if="starterCases.length && !conv.archived && !dshReadOnlyView" class="mt-2 w-full space-y-2 text-left">
+                <div class="flex items-center justify-center gap-1 text-[11px] text-muted-foreground">
+                  <span>典型起步案例</span>
+                  <HelpTip text="点击「填入」带入底部输入框，可按当前工程或任务补充细节后发送；悬停「?」查看完整提示词与预期产出。" label="查看案例说明" />
+                </div>
+                <div class="grid gap-2 sm:grid-cols-2">
+                  <div
+                    v-for="(item, idx) in starterCases"
+                    :key="idx"
+                    class="flex flex-col justify-between gap-1.5 rounded-lg border border-border/80 bg-card/85 px-3 py-2 transition-colors hover:border-primary/40"
+                  >
+                    <div class="flex items-center justify-between gap-1.5">
+                      <div class="flex min-w-0 items-center gap-1">
+                        <span class="truncate text-xs font-semibold text-foreground">{{ item.title }}</span>
+                        <HelpTip
+                          mode="popover"
+                          :title="item.title"
+                          :text="item.prompt"
+                          :meta="item.expectedOutcome ? `预期产出：${item.expectedOutcome}` : undefined"
+                          :label="`查看案例 ${item.title} 详情`"
+                        />
+                      </div>
+                      <Button type="button" variant="outline" size="xs" class="shrink-0" @click="applyStarterCase(item.prompt)">
+                        填入
+                      </Button>
+                    </div>
+                    <p class="m-0 line-clamp-1 text-[11px] text-muted-foreground">{{ item.prompt }}</p>
+                  </div>
+                </div>
+              </div>
+              <Button v-else-if="profileOwner && !conv.archived && !editor?.text" type="button" variant="outline" size="xs"
+                @click="applyStarterCase('目标：梳理待处理事项\n预期交付：列出结论、依据和待确认问题')">采用首条任务示例</Button>
             </div>
             <div v-else :key="conv.id" ref="messageList" class="bot-messages">
               <BotBranchHistory

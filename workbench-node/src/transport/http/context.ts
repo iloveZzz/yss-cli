@@ -17,6 +17,7 @@ import type {
   BotSetupGuideService,
   BotTraceDiagnosisService,
   LocalBots,
+  SetupScenarioService,
 } from '../../contexts/bot-cognition/index.js'
 import type { ChatMediaStore } from '../../contexts/capability-tools/index.js'
 import type {
@@ -135,6 +136,7 @@ export interface BotsRoutesContext extends SharedHttpContext {
   readonly conversationalSetup: BotConversationalSetupService
   readonly structuredInputs: BotStructuredInputService
   readonly setupGuide: BotSetupGuideService
+  readonly setupScenarios: SetupScenarioService
   readonly overview: BotOverviewReadModel<BotOverviewSnapshot, TeamOverviewContext>
   readonly teamBridge: BotTeamBridgeService
   readonly triage: MrTriageService

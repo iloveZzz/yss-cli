@@ -95,13 +95,19 @@ function select(id: string) {
   margin: 0;
   padding: 5px;
 }
-.outline-link {
+.outline-list > li {
+  min-inline-size: 0;
+}
+.outline-list .outline-link[data-slot='button'] {
   justify-content: flex-start;
   inline-size: 100%;
+  height: auto;
   block-size: auto;
+  min-height: var(--yss-control-min-height);
   min-block-size: var(--yss-control-min-height);
-  padding: 5px 9px;
+  padding: 6px 9px;
   color: var(--brand-color-text-secondary);
+  line-height: 1.45;
   white-space: normal;
   overflow-wrap: anywhere;
   text-align: start;
@@ -147,6 +153,11 @@ function select(id: string) {
   .outline-toggle { display: none; }
   .outline-navigation { display: block; }
   .outline-list { max-block-size: min(33rem, 71dvh); }
-  .outline-link { min-block-size: 28px; font-size: 12px; }
+  .outline-list .outline-link[data-slot='button'] {
+    min-height: 28px;
+    min-block-size: 28px;
+    padding: 5px 9px;
+    font-size: 12px;
+  }
 }
 </style>

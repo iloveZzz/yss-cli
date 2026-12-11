@@ -271,6 +271,7 @@ export async function startServer(
   try {
     botsAdmin.initializeAvatars()
     engineering.startupReconcile()
+    void engineering.ensureBundleCatalog().catch(() => {})
     botRounds.startupReconcile()
     botDelegation.startupReconcile()
     await delivery.startupReconcile()

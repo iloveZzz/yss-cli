@@ -3,13 +3,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { botHosts } from '@/services/workbench-bots'
 import { agentHostLabels, isExecutableAgentHost, type AgentHost, type ExecutableAgentHost } from '@/services/workbench-platform'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   modelValue: AgentHost
   label: string
   id?: string
   disabled?: boolean
+  size?: 'mini' | 'xs' | 'sm' | 'default'
   availability?: Record<ExecutableAgentHost, { available: boolean }>
-}>()
+}>(), {
+  size: 'default',
+})
 const emit = defineEmits<{ 'update:modelValue': [value: ExecutableAgentHost] }>()
 
 function select(host: unknown) {
@@ -19,7 +22,7 @@ function select(host: unknown) {
 
 <template>
   <Select :model-value="modelValue" :disabled="disabled" @update:model-value="select">
-    <SelectTrigger :id="id" :aria-label="label" class="bot-agent-select w-full min-w-0">
+    <SelectTrigger :id="id" :size="size" :aria-label="label" class="bot-agent-select w-full min-w-0">
       <SelectValue placeholder="选择 CLI" />
     </SelectTrigger>
     <SelectContent align="start" class="w-(--reka-select-trigger-width)">

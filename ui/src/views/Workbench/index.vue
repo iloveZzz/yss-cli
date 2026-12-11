@@ -14,7 +14,6 @@ import WorkItemRows from '@/components/WorkItemRows.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import WorkbenchRailIcon from '@/components/WorkbenchRailIcon.vue'
 import ContentAttention from './components/ContentAttention.vue'
-import ActiveJobs from './components/ActiveJobs.vue'
 import { registerWorkbenchRouteReads, useWorkbenchCatalog, useWorkbenchRefreshAction } from '@/hooks/useWorkbenchReads'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { useWorkbench } from '@/hooks/useWorkbench'
@@ -146,10 +145,9 @@ function selectFocus(value: string | number) {
       </EmptyContent>
     </Empty>
     <div class="home-datasets">
-      <div class="home-inbox">
-        <ContentAttention v-if="ready" :reminders="reminders" :ready-refreshing="confirmationUpdating"
+      <div v-if="ready" class="home-inbox">
+        <ContentAttention :reminders="reminders" :ready-refreshing="confirmationUpdating"
           :ready-refresh-failed="!!error || verification === 'failed'" :project-id="projectId" />
-        <ActiveJobs :key="projectId ?? 'all'" :project-id="projectId" />
       </div>
       <LoadingRegion v-if="showPlaceholder || ready" class="home-overview" :loading="showPlaceholder" variant="cards" :rows="3" label="正在读取工作台概览…">
         <div class="home-layout">
@@ -706,15 +704,6 @@ function selectFocus(value: string | number) {
   }
   .home-layout:has(> .recent-panel) {
     grid-template-columns: minmax(0, 1fr) clamp(252px, 26%, 384px);
-  }
-}
-@container workbench-home (inline-size >= 1420px) {
-  .home-datasets:has(> .home-inbox > .content-attention + .active-jobs-panel.home-primary-panel) {
-    --home-inbox-span: 1;
-    --home-inbox-rows: var(--home-card-row);
-  }
-  .home-inbox:has(> .content-attention + .active-jobs-panel.home-primary-panel) {
-    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
   }
 }
 @container home-progress (inline-size < 660px) {

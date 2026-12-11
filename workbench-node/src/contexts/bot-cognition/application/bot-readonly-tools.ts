@@ -2,6 +2,7 @@ import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { fenceReferenceBlock, scanStructuredSecrets } from '../domain/bot-memory-security.js'
+import { parseBundleSkillId, type CliBundleProfilePort } from '../domain/bundle-profiles-port.js'
 export type BotSearchRecordType =
   | 'conversation_round'
   | 'episodic_log'
@@ -121,6 +122,8 @@ export interface ScopedReadOnlyToolsConfig {
   allowedProjectIds?: ReadonlySet<string> | null
   /** Enabled & available skills for this session (or Mandate locked skill snapshot!). */
   enabledSkills: readonly DiscoveredBotSkill[]
+  /** Optional read-only loader for CLI Bundle fallback skills (`bundle:<profile>/<skill>`). */
+  readBundleSkill?: CliBundleProfilePort['readBundleSkill']
   /** Called whenever a skill body is successfully read (tracks `readSkillIds` for FR-02.2 Category B). */
   onSkillRead?: (skillId: string) => void
   /** Called on every tool invocation for Trace observability (FR-04.2). */
@@ -629,8 +632,30 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
     let body = matched.content
     let contentDigest = matched.fingerprint
     const reference = input.reference
-    if (reference && (!matched.absPath || reference !== SKILL_EXAMPLE)) {
+    if (reference && matched.absPath && reference !== SKILL_EXAMPLE) {
       return deny('该技能没有可从此入口读取的专项场景示例。', 'invalid_input')
+    }
+    if (!matched.absPath && matched.id.startsWith('bundle:')) {
+      if (reference && reference !== SKILL_EXAMPLE) {
+        return deny('该技能没有可从此入口读取的专项场景示例。', 'invalid_input')
+      }
+      const parsed = parseBundleSkillId(matched.id)
+      if (!parsed || !config.readBundleSkill) {
+        return deny(`CLI 随包技能「${matched.id}」当前不可用，请核对 YSS CLI 安装。`, 'not_found')
+      }
+      try {
+        const bundleSkill = await config.readBundleSkill(parsed.profile, parsed.skill, reference)
+        if (!bundleSkill) {
+          return deny(`CLI 随包技能「${matched.id}」的 ${reference ?? 'SKILL.md'} 不存在。`, 'not_found')
+        }
+        if (bundleSkill.fingerprint !== matched.fingerprint) {
+          return deny(`CLI 随包技能「${matched.id}」摘要已变化（需重新核对），按 FR-20 红线拒绝读取（403）。`)
+        }
+        body = bundleSkill.content
+        contentDigest = bundleSkill.contentDigest
+      } catch {
+        return deny(`CLI 随包技能「${matched.id}」读取失败。`, 'not_found')
+      }
     }
     if (matched.absPath) {
       try {

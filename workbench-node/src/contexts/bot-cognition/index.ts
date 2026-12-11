@@ -28,6 +28,8 @@ export {
 export { BotSearchService } from './application/bot-search.js'
 export { LocalBots } from './application/local-bots.js'
 export { BotSetupGuideService, type StoredSetupGuideSession } from './application/bot-setup-guide.js'
+export { SetupScenarioService, type InstantiateScenarioResult } from './application/setup-scenario-service.js'
+export type { CliBundleCatalogSnapshot, CliBundleProfilePort } from './domain/bundle-profiles-port.js'
 export { BotOverviewQuery } from './queries/bot-overview-query.js'
 export {
   shouldInvalidateBotOverview,

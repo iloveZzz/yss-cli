@@ -1176,13 +1176,12 @@ function handleEscape(event: Event) {
 .bot-run-permission[data-selected="true"],
 .bot-run-permission[data-selected="true"]:hover {
   background: color-mix(in srgb, var(--color-primary) 7%, var(--color-background));
-  box-shadow: inset 3px 0 0 var(--color-primary);
 }
 .bot-run-permission[data-selected="true"] .bot-run-permission-title { color: var(--color-primary); }
 .bot-run-permission[data-selected="true"] [data-slot="radio-group-item"] { border-color: var(--color-primary); }
 .bot-run-permission [data-slot="radio-group-indicator"] { animation: none; }
 .bot-run-permission:focus-within { box-shadow: inset 0 0 0 1px var(--color-ring); }
-.bot-run-permission[data-selected="true"]:focus-within { box-shadow: inset 3px 0 0 var(--color-primary), inset 0 0 0 1px var(--color-ring); }
+.bot-run-permission[data-selected="true"]:focus-within { box-shadow: inset 0 0 0 1px var(--color-ring); }
 .bot-run-limit { display: flex; gap: 7px; align-items: start; color: var(--color-muted-foreground); font-size: 12px; line-height: 1.5; }
 
 .bot-run-details { border-block-start: 1px solid var(--color-border); }

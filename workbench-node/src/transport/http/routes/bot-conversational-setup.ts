@@ -64,7 +64,21 @@ export function registerBotConversationalSetupRoutes(app: Express, ctx: BotsRout
     response.json(ctx.setupGuide.clearOrReset(mode, actor))
   })
 
-  // === FR-02 & FR-03: Controlled Setup Inspect & Declarative Batch Setup Proposals ===
+  // === FR-02 & FR-03: Controlled Setup Inspect, Scenario Catalog & Declarative Batch Setup Proposals ===
+  app.get('/api/bots/setup/scenarios', ctx.localRead(async (request) => {
+    const actor = extractSetupActor(request, ctx)
+    const projectId = typeof request.query.projectId === 'string' && request.query.projectId.trim()
+      ? request.query.projectId.trim()
+      : null
+    return ctx.setupScenarios.getCatalog({ projectId }, actor)
+  }))
+
+  app.post('/api/bots/setup/scenarios/:id/instantiate', ctx.localRead(async (request) => {
+    const actor = extractSetupActor(request, ctx)
+    const stalled = ctx.health.snapshot().status === 'stalled'
+    return ctx.setupScenarios.instantiate(request.params.id, request.body, actor, { stalled })
+  }))
+
   app.get('/api/bots/setup/inspect', ctx.localRead(async (request) => {
     const actor = extractSetupActor(request, ctx)
     const scope = request.query.scope === 'assistant' || request.query.scope === 'channel' ? request.query.scope : 'overview'
@@ -177,9 +191,9 @@ export function registerBotConversationalSetupRoutes(app: Express, ctx: BotsRout
   })
 
   // === FR-06.2: Effective Context & Capability Boundaries Transparent Panel ===
-  app.get('/api/bots/assistants/:id/effective-context', (request, response) => {
+  app.get('/api/bots/assistants/:id/effective-context', ctx.localRead(async (request) => {
     const actor = extractSetupActor(request, ctx)
     const assistantId = identifier.parse(request.params.id)
-    response.json(ctx.conversationalSetup.getEffectiveContextPreview(assistantId, actor))
-  })
+    return ctx.conversationalSetup.getEffectiveContextPreview(assistantId, actor)
+  }))
 }

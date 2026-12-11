@@ -110,8 +110,8 @@ async function restoreFocus(event: Event) {
         <DialogTitle as="h2">{{ title }}</DialogTitle>
         <div class="dialog-actions">
           <slot name="actions" />
-          <Button type="button" variant="ghost" :disabled="busy || checking" aria-label="关闭对话框" @click="close">
-            <X :size="16" aria-hidden="true" />
+          <Button type="button" variant="ghost" size="icon-xs" :disabled="busy || checking" aria-label="关闭对话框" @click="close">
+            <X :size="14" aria-hidden="true" />
           </Button>
         </div>
       </DialogHeader>

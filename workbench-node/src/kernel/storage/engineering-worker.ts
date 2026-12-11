@@ -108,9 +108,48 @@ function existingLockRoot(root: string) {
   }
 }
 
+export interface CliBundleSkillSummary {
+  readonly name: string
+  readonly description: string
+  readonly manualOnly: boolean
+  readonly hasExample: boolean
+}
+
+export interface CliBundleProfileEntry {
+  readonly id: string
+  readonly defaultSkills: readonly string[]
+  readonly optionalSkills: readonly string[]
+  readonly retiredSkills: Readonly<Record<string, { readonly replacements: readonly string[]; readonly reason: string }>>
+  readonly skills: Readonly<Record<string, string>>
+}
+
+export interface CliBundleCatalogSnapshot {
+  readonly bundleDigest: string
+  readonly processVersion: string
+  readonly profileCatalog: Readonly<Record<string, CliBundleProfileEntry>>
+  readonly skillCatalog: Readonly<Record<string, CliBundleSkillSummary>>
+}
+
+export interface CliBundleSkillPayload {
+  readonly id: string
+  readonly profile: string
+  readonly skill: string
+  readonly name: string
+  readonly description: string
+  readonly manualOnly: boolean
+  readonly hasExample: boolean
+  readonly fingerprint: string
+  readonly contentDigest: string
+  readonly content: string
+  readonly bundleDigest: string
+}
+
 export class EngineeringService {
   private readonly running = new Map<string, { controller: AbortController, done: Promise<void> }>()
   private readonly accepting = new Map<string, { previewId: string, result: Promise<ModelRow> }>()
+  private readonly bundleSkillCache = new Map<string, CliBundleSkillPayload>()
+  private cachedBundleCatalog: CliBundleCatalogSnapshot | null = null
+  private inflightCatalogWarm: Promise<CliBundleCatalogSnapshot | null> | null = null
   private closing = false
 
   constructor(
@@ -119,8 +158,71 @@ export class EngineeringService {
     private readonly onJobChanged: (jobId: string) => void,
   ) {}
 
-  catalog(signal: AbortSignal) {
-    return this.read({ action: 'catalog' }, signal)
+  async catalog(signal: AbortSignal) {
+    const res = await this.read({ action: 'catalog' }, signal)
+    const snap = this.extractBundleCatalogSnapshot(res)
+    if (snap) this.cachedBundleCatalog = snap
+    return res
+  }
+
+  cachedCatalogSync(): CliBundleCatalogSnapshot | null {
+    return this.cachedBundleCatalog
+  }
+
+  async ensureBundleCatalog(signal?: AbortSignal): Promise<CliBundleCatalogSnapshot | null> {
+    if (this.cachedBundleCatalog) return this.cachedBundleCatalog
+    if (this.inflightCatalogWarm) return this.inflightCatalogWarm
+    this.inflightCatalogWarm = this.catalog(signal ?? AbortSignal.timeout(15_000))
+      .then(() => this.cachedBundleCatalog)
+      .catch(() => this.cachedBundleCatalog)
+      .finally(() => {
+        this.inflightCatalogWarm = null
+      })
+    return this.inflightCatalogWarm
+  }
+
+  async readBundleSkill(
+    input: { profile: string; skill: string; reference?: string },
+    signal?: AbortSignal,
+  ): Promise<CliBundleSkillPayload | null> {
+    const cleanProfile = input.profile.trim().toLowerCase()
+    const cleanSkill = input.skill.trim()
+    if (!cleanProfile || !cleanSkill) return null
+    const digestKey = this.cachedBundleCatalog?.bundleDigest ?? 'unknown'
+    const cacheKey = `${digestKey}:${cleanProfile}:${cleanSkill}:${input.reference ?? ''}`
+    const cached = this.bundleSkillCache.get(cacheKey)
+    if (cached) return cached
+    const payload = await this.read(
+      {
+        action: 'readBundleSkill',
+        profile: cleanProfile,
+        skill: cleanSkill,
+        ...(input.reference ? { reference: input.reference } : {}),
+      },
+      signal ?? AbortSignal.timeout(15_000),
+    ) as unknown as CliBundleSkillPayload
+    if (payload && typeof payload.content === 'string' && typeof payload.fingerprint === 'string') {
+      const boundDigestKey = `${payload.bundleDigest || digestKey}:${cleanProfile}:${cleanSkill}:${input.reference ?? ''}`
+      this.bundleSkillCache.set(boundDigestKey, payload)
+      this.bundleSkillCache.set(cacheKey, payload)
+      return payload
+    }
+    return null
+  }
+
+  private extractBundleCatalogSnapshot(res: ModelRow): CliBundleCatalogSnapshot | null {
+    const profileCatalog = res.profileCatalog
+    const skillCatalog = res.skillCatalog
+    const bundleDigest = typeof res.bundleDigest === 'string' ? res.bundleDigest : ''
+    const processVersion = typeof res.processVersion === 'string' ? res.processVersion : ''
+    if (!profileCatalog || typeof profileCatalog !== 'object' || Array.isArray(profileCatalog)) return null
+    if (!skillCatalog || typeof skillCatalog !== 'object' || Array.isArray(skillCatalog)) return null
+    return {
+      bundleDigest,
+      processVersion,
+      profileCatalog: profileCatalog as CliBundleCatalogSnapshot['profileCatalog'],
+      skillCatalog: skillCatalog as CliBundleCatalogSnapshot['skillCatalog'],
+    }
   }
 
   inspect(root: string, signal: AbortSignal) {

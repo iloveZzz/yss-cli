@@ -71,6 +71,7 @@ export class LocalBotsAdmin {
       memoryFacts: deps?.memoryFacts,
       delegationGuard: deps?.delegationGuard,
       onManualConfigSnapshot: deps?.onManualConfigSnapshot,
+      bundleProfiles: deps?.bundleProfiles,
     }
     this.config = new AssistantConfigService(ctx)
     const conversations = new ConversationMutationService(ctx, this.config)

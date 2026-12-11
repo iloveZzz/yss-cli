@@ -39,6 +39,12 @@ const projectFolderRuleInputSchema = z.object({
   directories: z.array(z.string().trim().min(1).max(512)).max(64).optional().default([]),
 })
 
+const suggestedCaseSchema = z.object({
+  title: z.string().trim().min(1).max(128),
+  prompt: z.string().trim().min(1).max(800),
+  expectedOutcome: z.string().trim().min(1).max(400),
+})
+
 const createAssistantOpSchema = z.object({
   kind: z.literal('create_assistant'),
   name: z.string().trim().min(1, '助手名称不能为空').max(128, '助手名称过长'),
@@ -49,10 +55,13 @@ const createAssistantOpSchema = z.object({
   runtime: runtimeInputSchema.optional(),
   skills: z.array(z.string().trim().min(1).max(128)).max(32).optional().default([]),
   permission: z.enum(['readOnly', 'requestEdit']).optional().default('readOnly'),
+  includeBundleSkills: z.boolean().optional(),
+  projectBindingId: identifier.nullable().optional(),
   projectFolders: z.array(projectFolderRuleInputSchema).max(16).optional().default([]),
   folderId: identifier.nullable().optional(),
   folderName: z.string().trim().min(1).max(64).optional(),
-  suggestedPrompts: z.array(z.string().trim().min(1).max(500)).max(2).optional().default([]),
+  suggestedPrompts: z.array(z.string().trim().min(1).max(800)).max(3).optional().default([]),
+  suggestedCases: z.array(suggestedCaseSchema).max(3).optional().default([]),
 })
 
 const updateAssistantOpSchema = z.object({
@@ -86,6 +95,8 @@ const createChannelOpSchema = z.object({
   defaultAssistantName: z.string().trim().min(1).max(128).optional(),
   folderId: identifier.nullable().optional(),
   folderName: z.string().trim().min(1).max(64).optional(),
+  suggestedPrompts: z.array(z.string().trim().min(1).max(800)).max(3).optional().default([]),
+  suggestedCases: z.array(suggestedCaseSchema).max(3).optional().default([]),
 })
 
 const updateChannelOpSchema = z.object({
@@ -195,6 +206,7 @@ export interface StoredBotConfigSnapshot {
       permission: BotPermission
       projectBinding?: { enabled: boolean; projectId: string | null }
       includeGlobalSkills: boolean
+      includeBundleSkills?: boolean
       skills: Record<string, { fingerprint: string, enabled: boolean }>
       folders: Record<string, { mode: 'default' | 'selected' | 'blocked', directories: Record<string, unknown>, review: boolean }>
       guiControl?: AssistantGuiControlConfig
