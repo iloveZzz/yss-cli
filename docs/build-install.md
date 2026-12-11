@@ -1,6 +1,6 @@
 # 构建、发行包与安装
 
-当前源码为 Rust CLI `3.26.1`，发行构建固定 Template `v5.26.1` 的完整提交。新建 Backend 默认采用 YSS `4.0.0-SNAPSHOT`、Boot `4.1.2` 和 Java `17`，支持显式版本选择。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。发行版的 yss 二进制包含 CLI、模板资源和完整的 Node.js 工作台组件。Apple 芯片上的新版工作台需要 macOS 13.5 或以上。macOS ARM64 和 Windows x64 的 Agent 作业使用本机 Pi 及其运行依赖，实际可用性由工作台探测。
+当前源码为 Rust CLI `3.26.2`，发行构建固定 Template `v5.26.2` 的完整提交。新建 Backend 默认采用 YSS `4.0.0-SNAPSHOT`、Boot `4.1.2` 和 Java `17`，支持显式版本选择。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。发行版的 yss 二进制包含 CLI、模板资源和完整的 Node.js 工作台组件。Apple 芯片上的新版工作台需要 macOS 13.5 或以上。macOS ARM64 和 Windows x64 的 Agent 作业使用本机 Pi 及其运行依赖，实际可用性由工作台探测。
 
 新版工作台使用随包 Node.js 提供的 SQLite；CLI 的 Rust SQLite 代码使用 `rusqlite` 的 `bundled` 功能，在构建时编译并链接 SQLite C 源码。构建机需要对应目标平台的 C 编译/链接工具；用户运行时不需安装 SQLite 服务、命令行程序或动态库。依赖版本随 `Cargo.lock` 固定，不使用用户机器上的任意 SQLite 版本。
 
@@ -26,8 +26,8 @@ YSS_WORKBENCH_NODE_ARCHIVE=/absolute/workbench-runtime.tar.gz cargo build --lock
 ## 打包
 
 ```text
-cargo run --locked --bin yss-bundle -- package --binary target/aarch64-apple-darwin/release/yss --version 3.26.1 --target aarch64-apple-darwin --out /absolute/dist/yss_3.26.1_aarch64-apple-darwin.tar.gz
-shasum -a 256 /absolute/dist/yss_3.26.1_aarch64-apple-darwin.tar.gz
+cargo run --locked --bin yss-bundle -- package --binary target/aarch64-apple-darwin/release/yss --version 3.26.2 --target aarch64-apple-darwin --out /absolute/dist/yss_3.26.2_aarch64-apple-darwin.tar.gz
+shasum -a 256 /absolute/dist/yss_3.26.2_aarch64-apple-darwin.tar.gz
 ```
 
 输出父目录应存在，已有归档不会被覆盖。内部工具读取实际 ELF/Mach-O/PE 程序的专用构建记录，核对目标架构、版本、Bundle 和源码来源，不能通过参数伪造来源或执行外平台程序。压缩包只包含程序与 `release-manifest.json`；Windows 使用 ZIP。以真实归档生成统一 SHA256SUMS，完整归档和逐条载荷均校验 SHA-256、长度、路径与模式。
@@ -74,7 +74,7 @@ Windows 使用日志登记的候选、旧程序保留路径和发布步骤；当
 
 CI 镜像锁定 `rust:1.99.1-trixie@sha256:09027f873d45b8ecd1dc86f1fa13b7a62b875c961f017a0e331267b350430137`，摘要已从 registry 核验。保留固定 GitLab CA、`/api/v4/job` Job Token 身份核验；模板从 GitHub 固定公开仓库按完整提交读取；不向 CI 注入 PAT。
 
-GitHub 构建使用 Template 正式版本 `v5.26.1` 的提交 `87e81fd2ca707c76b7d22b88a8a6836acd7cc550`。`docs/template-release.json` 记录对应标签。GitLab 默认使用同一提交，也可通过 `YSS_TEMPLATE_COMMIT` 覆盖。两者均核对实际检出提交，构建产物记录实际模板来源。
+GitHub 构建使用 Template 正式版本 `v5.26.2` 的提交 `f3c1f7a68c5b3ee41f1cbbfc15baa90198883fe2`。`docs/template-release.json` 记录对应标签。GitLab 默认使用同一提交，也可通过 `YSS_TEMPLATE_COMMIT` 覆盖。两者均核对实际检出提交，构建产物记录实际模板来源。
 
 CLI 的发行目标为 `aarch64-apple-darwin` 和 `x86_64-pc-windows-msvc`。GitHub Actions 的 Windows 工作流固定 Rust 1.99.1，从触发提交和固定模板提交构建，在原生 runner 验证随包 Node.js 工作台启动，再由内部打包器核对来源、架构和摘要。Windows 发行构建为指定 `--target` 的 Cargo build 设置 `RUSTFLAGS=-C target-feature=+crt-static`，静态链接 C 运行库。正式发行使用最终主分支提交的产物，统一提供两个归档的 SHA256SUMS。
 
