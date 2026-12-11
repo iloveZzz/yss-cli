@@ -37,6 +37,7 @@ import {
 } from '@/services/workbench-pi'
 import AssistantPreferences, { type PreferenceDraft } from './AssistantPreferences.vue'
 import BotRuntimeFields from './BotRuntimeFields.vue'
+import HelpTip from '@/components/HelpTip.vue'
 
 const props = defineProps<{
   conv?: BotConversation
@@ -491,23 +492,26 @@ function handleEscape(event: Event) {
               助手权限已保存。请选择本会话的档位并采用设置。
             </p>
             <RadioGroup v-if="!standalone" :model-value="permissionMode" :disabled="locked || !checkoutReady || !configurationReady"
-              orientation="vertical" class="bot-run-permissions"
+              orientation="horizontal" class="grid grid-cols-1 gap-2 sm:grid-cols-3"
               :aria-labelledby="fieldId + '-permission'" @update:model-value="permission = $event as BotPermission">
-              <Label v-for="mode in botPermissions" :key="mode" :for="fieldId + '-' + mode" class="bot-run-permission"
+              <Label v-for="mode in botPermissions" :key="mode" :for="fieldId + '-' + mode"
+                class="flex items-center justify-between gap-1.5 rounded-md border px-2.5 py-2 cursor-pointer transition-colors"
+                :class="[
+                  permissionMode === mode ? 'border-primary/60 bg-primary/5' : 'border-border hover:bg-accent/50',
+                  exceedsCeiling(mode) ? 'opacity-55 cursor-not-allowed' : '',
+                ]"
                 :data-selected="permissionMode === mode" :data-locked="locked || !checkoutReady || !configurationReady || exceedsCeiling(mode)"
                 :data-exceeds="exceedsCeiling(mode) || undefined">
-                <RadioGroupItem :id="fieldId + '-' + mode" :value="mode" :disabled="exceedsCeiling(mode)" class="mt-0.5"
-                  :aria-labelledby="fieldId + '-' + mode + '-name'" :aria-describedby="fieldId + '-' + mode + '-desc'" />
-                <span class="grid min-w-0 gap-1">
-                  <span class="flex items-center justify-between gap-2">
-                    <span :id="fieldId + '-' + mode + '-name'" class="bot-run-permission-title">{{ botPermissionLabels[mode] }}</span>
-                    <span v-if="permissionMode === mode" class="bot-run-permission-active">当前</span>
-                    <span v-else-if="exceedsCeiling(mode)" class="text-[11px] font-normal text-muted-foreground">超出助手上限</span>
-                  </span>
-                  <span :id="fieldId + '-' + mode + '-desc'" class="text-xs font-normal leading-relaxed text-muted-foreground">
-                    {{ botPermissionDescriptions[mode] }}
-                  </span>
+                <span class="flex min-w-0 items-center gap-2">
+                  <RadioGroupItem :id="fieldId + '-' + mode" :value="mode" :disabled="exceedsCeiling(mode)" class="shrink-0"
+                    :aria-labelledby="fieldId + '-' + mode + '-name'" />
+                  <span :id="fieldId + '-' + mode + '-name'" class="truncate text-xs font-medium">{{ botPermissionLabels[mode] }}</span>
                 </span>
+                <HelpTip
+                  :title="botPermissionLabels[mode]"
+                  :text="exceedsCeiling(mode) ? `${botPermissionDescriptions[mode]}（超出助手上限）` : botPermissionDescriptions[mode]"
+                  :label="`查看 ${botPermissionLabels[mode]} 说明`"
+                />
               </Label>
             </RadioGroup>
             <p v-if="limitNotice" class="bot-run-limit" role="status">
@@ -517,22 +521,25 @@ function handleEscape(event: Event) {
 
           <section class="bot-run-access" :aria-labelledby="fieldId + '-gui'">
             <div class="bot-run-access-heading">
-              <h3 :id="fieldId + '-gui'" class="bot-run-section-label"><Monitor :size="16" />桌面与浏览器控制</h3>
+              <h3 :id="fieldId + '-gui'" class="bot-run-section-label">
+                <Monitor :size="16" />
+                <span>桌面与浏览器控制</span>
+                <HelpTip
+                  text="与工程文件权限完全正交；会话仅可保持或收窄助手白名单，无法超越助手上限。"
+                  label="查看桌面与浏览器控制说明"
+                />
+              </h3>
               <Badge variant="outline" class="h-5 px-2 text-[11px] font-normal text-muted-foreground">
-                {{ guiControlLevelShortLabels[guiControl.level] }} · 助手上限 {{ guiControlLevelShortLabels[assistantGuiCeiling.maxLevel] }}
+                {{ guiControlLevelShortLabels[guiControl.level] }} · 上限 {{ guiControlLevelShortLabels[assistantGuiCeiling.maxLevel] }}
               </Badge>
             </div>
-            <p class="text-xs text-muted-foreground">
-              与工程文件权限完全正交；会话仅可保持或收窄助手白名单，无法超越助手上限。
-            </p>
             <p v-if="dshWorkbenchView" class="text-xs text-muted-foreground" role="status">
               DSH 入口不可修改会话 GUI 档位、白名单、传图或录制开关，请回到本机桌面或本机浏览器调整。
             </p>
             <RadioGroup
               :model-value="guiControl.level"
               :disabled="guiLocked"
-              orientation="vertical"
-              class="bot-run-permissions"
+              class="grid grid-cols-1 gap-2 sm:grid-cols-2"
               :aria-labelledby="fieldId + '-gui'"
               @update:model-value="updateGuiLevel($event as BotGuiControlLevel)"
             >
@@ -540,34 +547,42 @@ function handleEscape(event: Event) {
                 v-for="lvl in guiControlLevels"
                 :key="lvl"
                 :for="fieldId + '-gui-' + lvl"
-                class="bot-run-permission"
+                class="flex items-center justify-between gap-1.5 rounded-md border px-2.5 py-2 transition-colors"
+                :class="[
+                  guiControl.level === lvl ? 'border-primary/60 bg-primary/5' : 'border-border',
+                  guiExceedsCeiling(lvl) ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer hover:bg-accent/50',
+                ]"
                 :data-selected="guiControl.level === lvl"
                 :data-locked="guiLocked || guiExceedsCeiling(lvl)"
                 :data-exceeds="guiExceedsCeiling(lvl) || undefined"
               >
-                <RadioGroupItem
-                  :id="fieldId + '-gui-' + lvl"
-                  :value="lvl"
-                  :disabled="guiExceedsCeiling(lvl)"
-                  class="mt-0.5"
-                />
-                <span class="grid min-w-0 gap-1">
-                  <span class="flex items-center justify-between gap-2">
-                    <span class="bot-run-permission-title">{{ guiControlLevelLabels[lvl] }}</span>
-                    <span v-if="guiControl.level === lvl" class="bot-run-permission-active">当前</span>
-                    <span v-else-if="guiExceedsCeiling(lvl)" class="text-[11px] font-normal text-muted-foreground">超出助手上限</span>
-                  </span>
-                  <span class="text-xs font-normal leading-relaxed text-muted-foreground">
-                    {{ guiControlLevelDescriptions[lvl] }}
-                  </span>
+                <span class="flex min-w-0 items-center gap-2">
+                  <RadioGroupItem
+                    :id="fieldId + '-gui-' + lvl"
+                    :value="lvl"
+                    :disabled="guiExceedsCeiling(lvl)"
+                    class="shrink-0"
+                  />
+                  <span class="truncate text-xs font-medium">{{ guiControlLevelShortLabels[lvl] }}</span>
+                </span>
+                <span class="flex shrink-0 items-center gap-1">
+                  <span v-if="guiExceedsCeiling(lvl)" class="text-[10px] text-muted-foreground">超上限</span>
+                  <HelpTip
+                    :title="guiControlLevelLabels[lvl]"
+                    :text="guiControlLevelDescriptions[lvl]"
+                    :label="`查看 ${lvl} 说明`"
+                  />
                 </span>
               </Label>
             </RadioGroup>
 
             <div v-if="guiControl.level !== 'G0'" class="rounded-md border border-border p-3 space-y-2.5 text-xs">
               <div v-if="(guiControl.level === 'G2' || guiControl.level === 'G3') && assistantGuiCeiling.allowedOrigins.length" class="space-y-1.5">
-                <div class="font-medium text-foreground">Origin 白名单（取消勾选可进一步收窄）</div>
-                <div class="flex flex-wrap gap-2">
+                <div class="flex items-center gap-1.5 font-medium text-foreground">
+                  <span>Origin 白名单</span>
+                  <HelpTip text="取消勾选可进一步收窄本会话允许访问的 Origin，无法超出助手上限。" label="查看 Origin 白名单说明" />
+                </div>
+                <div class="flex flex-wrap gap-x-3.5 gap-y-2">
                   <Label
                     v-for="origin in assistantGuiCeiling.allowedOrigins"
                     :key="origin"
@@ -582,50 +597,81 @@ function handleEscape(event: Event) {
                   </Label>
                 </div>
               </div>
-              <div v-if="(guiControl.level === 'G2' || guiControl.level === 'G3') && assistantGuiCeiling.allowProjectPrototypePreview" class="flex items-start gap-2">
+              <div v-if="(guiControl.level === 'G2' || guiControl.level === 'G3') && assistantGuiCeiling.allowProjectPrototypePreview" class="flex items-center gap-2">
                 <Checkbox
                   :id="fieldId + '-gui-preview'"
                   :model-value="!standalone && guiControl.allowProjectPrototypePreview"
                   :disabled="guiLocked || standalone"
                   @update:model-value="guiControl = { ...guiControl, allowProjectPrototypePreview: $event === true }"
                 />
-                <Label :for="fieldId + '-gui-preview'" class="font-normal cursor-pointer leading-snug">
-                  允许绑定工程受控本机回环 HTTP 静态原型预览{{ standalone ? '（未绑定项目不可用）' : '' }}
+                <Label :for="fieldId + '-gui-preview'" class="font-normal cursor-pointer">
+                  允许绑定工程本地原型预览
                 </Label>
+                <HelpTip
+                  :text="standalone ? '当前会话未绑定项目，无法启用本地静态原型预览。' : '经工作台受控本机回环 HTTP 独立临时端口预览绑定工程有效工作区内的本地原型。'"
+                  label="查看本地原型预览说明"
+                />
               </div>
               <div v-if="guiControl.level === 'G2' || guiControl.level === 'G3'" class="space-y-1.5 border-t border-border pt-2">
-                <div class="font-medium text-foreground">浏览器连接模式（不静默回退）</div>
+                <div class="flex items-center gap-1.5 font-medium text-foreground">
+                  <span>浏览器连接模式</span>
+                  <HelpTip text="按所选模式连接受控浏览器；目标模式不可用时明确报错，绝不静默回退。" label="查看浏览器连接模式说明" />
+                </div>
                 <RadioGroup
                   :model-value="guiControl.browserProfileMode ?? assistantGuiCeiling.browserProfileMode ?? 'isolated_new'"
                   :disabled="guiLocked"
                   class="space-y-1"
                   @update:model-value="val => { const mode = val as 'isolated_named' | 'isolated_new' | 'attach_chrome'; guiControl = { ...guiControl, browserProfileMode: mode, browserProfileName: mode === 'isolated_named' ? (guiControl.browserProfileName || assistantGuiCeiling.browserProfileName || 'default') : undefined } }"
                 >
-                  <Label :for="fieldId + '-gui-mode-named'" class="flex items-center gap-2 font-normal cursor-pointer">
-                    <RadioGroupItem :id="fieldId + '-gui-mode-named'" value="isolated_named" />
-                    <span>隔离持久化档案（推荐 · 槽位 <code>{{ guiControl.browserProfileName || assistantGuiCeiling.browserProfileName || 'default' }}</code> · 跨轮保留登录态，按助手与项目隔离）</span>
+                  <Label :for="fieldId + '-gui-mode-named'" class="flex items-center justify-between gap-2 font-normal cursor-pointer py-0.5">
+                    <span class="flex min-w-0 items-center gap-2">
+                      <RadioGroupItem :id="fieldId + '-gui-mode-named'" value="isolated_named" class="shrink-0" />
+                      <span class="truncate">
+                        隔离持久化档案
+                        <span class="text-muted-foreground">（推荐 · <code>{{ guiControl.browserProfileName || assistantGuiCeiling.browserProfileName || 'default' }}</code>）</span>
+                      </span>
+                    </span>
+                    <HelpTip text="跨轮保留登录态，按助手与项目隔离，不触碰个人浏览器。" label="查看隔离持久化档案说明" />
                   </Label>
-                  <Label :for="fieldId + '-gui-mode-new'" class="flex items-center gap-2 font-normal cursor-pointer">
-                    <RadioGroupItem :id="fieldId + '-gui-mode-new'" value="isolated_new" />
-                    <span>每次全新隔离（轮末清除登录态）</span>
+                  <Label :for="fieldId + '-gui-mode-new'" class="flex items-center justify-between gap-2 font-normal cursor-pointer py-0.5">
+                    <span class="flex min-w-0 items-center gap-2">
+                      <RadioGroupItem :id="fieldId + '-gui-mode-new'" value="isolated_new" class="shrink-0" />
+                      <span class="truncate">每次全新隔离</span>
+                    </span>
+                    <HelpTip text="每轮启动空白隔离浏览器，轮末清除登录态。" label="查看每次全新隔离说明" />
                   </Label>
                   <Label
                     :for="fieldId + '-gui-mode-chrome'"
-                    class="flex items-center gap-2 font-normal"
+                    class="flex items-center justify-between gap-2 font-normal py-0.5"
                     :class="(assistantGuiCeiling.allowAttachChrome || assistantGuiCeiling.browserProfileMode === 'attach_chrome') ? 'cursor-pointer' : 'opacity-55 cursor-not-allowed'"
                   >
-                    <RadioGroupItem
-                      :id="fieldId + '-gui-mode-chrome'"
-                      value="attach_chrome"
-                      :disabled="!(assistantGuiCeiling.allowAttachChrome || assistantGuiCeiling.browserProfileMode === 'attach_chrome')"
+                    <span class="flex min-w-0 items-center gap-2">
+                      <RadioGroupItem
+                        :id="fieldId + '-gui-mode-chrome'"
+                        value="attach_chrome"
+                        :disabled="!(assistantGuiCeiling.allowAttachChrome || assistantGuiCeiling.browserProfileMode === 'attach_chrome')"
+                        class="shrink-0"
+                      />
+                      <span class="truncate">
+                        附着本机运行中的 Chrome
+                        <span v-if="!(assistantGuiCeiling.allowAttachChrome || assistantGuiCeiling.browserProfileMode === 'attach_chrome')" class="text-muted-foreground">（未开启）</span>
+                      </span>
+                    </span>
+                    <HelpTip
+                      :text="(assistantGuiCeiling.allowAttachChrome || assistantGuiCeiling.browserProfileMode === 'attach_chrome')
+                        ? '仅访问白名单或空白新标签；结束或急停仅断开附着，绝不关闭个人 Chrome。'
+                        : '须先在助手设置中显式开启「允许附着本机 Chrome」。'"
+                      label="查看附着本机 Chrome 说明"
                     />
-                    <span>附着本机运行中的 Chrome（{{ (assistantGuiCeiling.allowAttachChrome || assistantGuiCeiling.browserProfileMode === 'attach_chrome') ? '仅白名单标签，绝不关闭个人 Chrome' : '须先在助手设置开启允许' }}）</span>
                   </Label>
                 </RadioGroup>
               </div>
-              <div v-if="assistantGuiCeiling.allowedNativeApps.length" class="space-y-1.5">
-                <div class="font-medium text-foreground">原生应用白名单（取消勾选可进一步收窄）</div>
-                <div class="flex flex-wrap gap-2">
+              <div v-if="assistantGuiCeiling.allowedNativeApps.length" class="space-y-1.5 border-t border-border pt-2">
+                <div class="flex items-center gap-1.5 font-medium text-foreground">
+                  <span>原生应用白名单</span>
+                  <HelpTip text="取消勾选可进一步收窄本会话允许操控的原生应用。" label="查看原生应用白名单说明" />
+                </div>
+                <div class="flex flex-wrap gap-x-3.5 gap-y-2">
                   <Label
                     v-for="app in assistantGuiCeiling.allowedNativeApps"
                     :key="app.appId"
@@ -640,51 +686,54 @@ function handleEscape(event: Event) {
                   </Label>
                 </div>
               </div>
-              <div class="border-t border-border pt-2 space-y-2">
-                <div class="flex items-start gap-2">
+              <div class="border-t border-border pt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                <div class="flex items-center gap-1.5">
                   <Checkbox
                     :id="fieldId + '-gui-vision'"
                     :model-value="guiControl.visionMode !== 'disabled'"
                     :disabled="guiLocked"
                     @update:model-value="guiControl = { ...guiControl, visionMode: $event === true ? 'on_demand' : 'disabled' }"
                   />
-                  <Label :for="fieldId + '-gui-vision'" class="font-normal cursor-pointer leading-snug">
-                    允许按需向模型发送窗口截图（关闭则切换为「禁止传图给模型」纯语义脱敏模式，本机仍留证）
+                  <Label :for="fieldId + '-gui-vision'" class="font-normal cursor-pointer">
+                    按需向模型传图
                   </Label>
+                  <HelpTip text="关闭则切换为「禁止传图给模型」纯语义脱敏模式，本机仍保留完整留证。" label="查看按需传图说明" />
                 </div>
-                <div class="flex items-start gap-2">
+                <div class="flex items-center gap-1.5">
                   <Checkbox
                     :id="fieldId + '-gui-auto-echo'"
                     :model-value="guiControl.autoEchoScreenshots !== false"
                     :disabled="guiLocked"
                     @update:model-value="guiControl = { ...guiControl, autoEchoScreenshots: $event === true }"
                   />
-                  <Label :for="fieldId + '-gui-auto-echo'" class="font-normal cursor-pointer leading-snug">
-                    关键节点自动截屏回显（导航、点击、提交与验收等节点自动在本机工具条展示缩略图；仅本机回显，不自动发送给模型）
+                  <Label :for="fieldId + '-gui-auto-echo'" class="font-normal cursor-pointer">
+                    关键节点本机回显
                   </Label>
+                  <HelpTip text="导航、点击、提交与验收等节点自动在本机工具条展示缩略图；仅本机回显，不自动发送给模型。" label="查看本机回显说明" />
                 </div>
-                <div class="flex items-start gap-2">
+                <div class="flex items-center gap-1.5">
                   <Checkbox
                     :id="fieldId + '-gui-record'"
                     :model-value="guiControl.recordTrace"
                     :disabled="guiLocked"
                     @update:model-value="guiControl = { ...guiControl, recordTrace: $event === true, recordVideo: $event === true ? guiControl.recordVideo : false }"
                   />
-                  <Label :for="fieldId + '-gui-record'" class="font-normal cursor-pointer leading-snug">
-                    本轮录制验收轨迹（记录脱敏前后截图与点击落点至本轮私有媒体目录）
-                    <span v-if="recipient?.settings.profile === 'test'" class="text-primary"> · Test 角色推荐</span>
+                  <Label :for="fieldId + '-gui-record'" class="font-normal cursor-pointer">
+                    录制验收轨迹<span v-if="recipient?.settings.profile === 'test'" class="text-primary"> · 推荐</span>
                   </Label>
+                  <HelpTip text="记录脱敏前后截图与点击落点至本轮私有媒体目录。" label="查看录制验收轨迹说明" />
                 </div>
-                <div v-if="guiControl.recordTrace" class="flex items-start gap-2 ps-5">
+                <div v-if="guiControl.recordTrace" class="flex items-center gap-1.5">
                   <Checkbox
                     :id="fieldId + '-gui-video'"
                     :model-value="guiControl.recordVideo"
                     :disabled="guiLocked"
                     @update:model-value="guiControl = { ...guiControl, recordVideo: $event === true }"
                   />
-                  <Label :for="fieldId + '-gui-video'" class="font-normal cursor-pointer leading-snug">
-                    附带屏幕视频（需系统支持；开启期间互斥其他轮次 G3 原生控制）
+                  <Label :for="fieldId + '-gui-video'" class="font-normal cursor-pointer">
+                    附带屏幕视频
                   </Label>
+                  <HelpTip text="需系统支持；开启期间互斥其他轮次 G3 原生控制。" label="查看附带屏幕视频说明" />
                 </div>
               </div>
             </div>
