@@ -13,8 +13,8 @@ import { Empty, EmptyDescription } from '@/components/ui/empty'
 import { FieldLabel } from '@/components/ui/field'
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
 import { defaultWorkQuery, type ProjectView } from '@/services/workbench'
-import { useSpecWorkItems } from '@/views/Specs/hooks/useSpecWorkItems'
-import { encodeWorkQuery } from '@/views/Specs/schemas/filter'
+import { useSpecWorkItems } from '@/domains/spec'
+import { encodeWorkQuery } from '@/domains/spec'
 import DiscoverSpecs from './DiscoverSpecs.vue'
 
 const props = defineProps<{

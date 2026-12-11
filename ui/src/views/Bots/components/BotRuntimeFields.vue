@@ -10,7 +10,7 @@ import type { AgentModelOption } from '@/services/workbench-agent'
 import { getBotModels, testAssistantDraftRuntime, type BotRuntime } from '@/services/workbench-bots'
 import { classifyPiNotReady } from '@/services/workbench-pi'
 import { agentHostLabels, isExecutableAgentHost, type ExecutableAgentHost } from '@/services/workbench-platform'
-import PiInstallWizardDialog from '@/views/Settings/components/PiInstallWizardDialog.vue'
+import { PiInstallWizardDialog } from '@/features/pi-runtime'
 import BotAgentSelect from './BotAgentSelect.vue'
 import BotModelSelect from './BotModelSelect.vue'
 

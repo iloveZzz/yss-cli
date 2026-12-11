@@ -9,6 +9,7 @@
  --yss-colors-primary-bg: #edf2ff; --yss-colors-border: #e4e6eb; --yss-colors-border-control: #cbd0da;
  --yss-colors-text-title: #171a20; --yss-colors-error-text: #bd3037;
  --workbench-rail-width: 168px;
+ --workbench-topbar-height: 40px;
  --workbench-nav-font-size: 12px;
  --workbench-motion-fast: 130ms;
  --workbench-motion-panel: 210ms;
@@ -33,6 +34,10 @@
 :root {
   --workbench-glass-canvas: #f5f5f6;
   --workbench-glass-chrome: #e8e8eb;
+  --workbench-topbar-surface: #eef0f4;
+  --workbench-topbar-wash: linear-gradient(90deg, rgb(219 234 243 / 46%), rgb(243 245 249 / 34%) 36%, rgb(255 255 255 / 44%));
+  --workbench-topbar-border: rgb(34 36 40 / 8%);
+  --workbench-topbar-rim: inset 0 1px 0 rgb(255 255 255 / 88%);
   --workbench-sidebar-surface: #edeff0;
   --workbench-sidebar-wash: linear-gradient(180deg, rgb(219 234 243 / 85%), rgb(221 232 239 / 40%) 96px, transparent 240px);
   --workbench-sidebar-divider: rgb(48 58 73 / 6%);
@@ -53,6 +58,7 @@
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   :root {
     --workbench-glass-chrome: rgb(230 230 234 / 88%);
+    --workbench-topbar-surface: rgb(239 242 246 / 84%);
     --workbench-sidebar-surface: rgb(233 236 238 / 90%);
     --workbench-glass-pane: rgb(255 255 255 / 58%);
     --workbench-glass-card: rgb(255 255 255 / 88%);
@@ -66,6 +72,10 @@
   :root {
     --workbench-glass-canvas: var(--brand-color-bg-layout);
     --workbench-glass-chrome: var(--brand-color-bg-container);
+    --workbench-topbar-surface: var(--brand-color-bg-container);
+    --workbench-topbar-wash: none;
+    --workbench-topbar-border: var(--yss-colors-border);
+    --workbench-topbar-rim: none;
     --workbench-sidebar-surface: var(--brand-color-bg-container);
     --workbench-sidebar-wash: none;
     --workbench-sidebar-divider: var(--yss-colors-border);

@@ -1,5 +1,5 @@
 import MarkdownIt from 'markdown-it'
-import { descriptionLink } from '@/views/MergeRequests/schemas/description-links'
+import { descriptionLink } from '@/domains/markdown'
 
 const markdown = new MarkdownIt({ html: false, breaks: true, linkify: false })
 

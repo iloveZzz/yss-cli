@@ -10,8 +10,8 @@ import {
   type JobActivity,
   type JobEvent
 } from '@/services/workbench-platform'
-import { activityKey, conversationEvent } from '../schemas/conversation'
-import { activityRunning } from '../schemas/job'
+import { activityKey, conversationEvent } from '@/features/assistant-conversation'
+import { activityRunning } from '@/features/assistant-conversation'
 
 type LiveStart = { eventId: number; receipt: WorkbenchFeedbackReceipt }
 type FirstText = { jobId: string; rowId: number; eventId: number; source: 'snapshot' | 'stream' }

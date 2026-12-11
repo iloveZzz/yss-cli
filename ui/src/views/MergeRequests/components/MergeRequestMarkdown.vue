@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { renderMarkdown } from '@/views/SpecDetail/schemas/markdown'
-import { descriptionLink } from '../schemas/description-links'
+import { renderMarkdown } from '@/domains/markdown'
+import { descriptionLink } from '@/domains/markdown'
 
 const props = defineProps<{ source: string }>()
 const html = computed(() => renderMarkdown(props.source, {

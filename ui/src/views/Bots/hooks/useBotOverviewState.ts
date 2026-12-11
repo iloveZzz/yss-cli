@@ -21,7 +21,7 @@ import {
   returnToBotOverview,
   type OverviewFilters,
   type OverviewPosition,
-} from '../overview-navigation'
+} from '@/domains/bot'
 import { useBotLifecycleActions } from './useBotLifecycleActions'
 
 export interface OverviewPanelHandle {

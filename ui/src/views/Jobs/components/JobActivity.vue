@@ -9,8 +9,8 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
 import { ApiError, dateLabel, errorMessage } from '@/services/workbench'
 import { getJobActivities, piCommandExecutionLabels, type ActivityPage, type JobActivity } from '@/services/workbench-platform'
-import { activityFailed, activityLabels, stepResult } from '../schemas/job'
-import ActivityDetail from './ActivityDetail.vue'
+import { activityFailed, activityLabels, stepResult } from '@/features/assistant-conversation'
+import { ActivityDetail } from '@/features/assistant-conversation'
 import RawJobEvents from './RawJobEvents.vue'
 
 const props = defineProps<{

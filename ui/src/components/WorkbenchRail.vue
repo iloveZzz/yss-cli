@@ -232,7 +232,7 @@ function restoreMenuFocus(event: Event) {
   --workbench-rail-icon-size: 26px;
   position: fixed;
   z-index: 20;
-  inset-block: 0;
+  inset-block: var(--workbench-topbar-height, 0px) 0;
   inset-inline-start: 0;
   inline-size: var(--workbench-rail-width);
   display: flex;

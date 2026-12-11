@@ -11,7 +11,7 @@ const SpecDetail = () => import('@/views/SpecDetail/index.vue')
 const MergeRequests = () => import('@/views/MergeRequests/index.vue')
 const Issues = () => import('@/views/Issues/index.vue')
 const BotWorkspace = () => import('@/views/Bots/index.vue')
-const BotDeliveries = () => import('@/views/Bots/components/DeliveryPanel.vue')
+const BotDeliveries = () => import('@/features/bot-delivery/ui/DeliveryPanel.vue')
 const Jobs = () => import('@/views/Jobs/index.vue')
 const Settings = () => import('@/views/Settings/index.vue')
 

@@ -1,20 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, useId, useTemplateRef } from 'vue'
-import { ArrowLeft, BookMarked, ChevronRight, Eye, FileText, Folder, History, Monitor, Puzzle, Shield, SlidersHorizontal } from '@lucide/vue'
+import { ArrowLeft, BookMarked, ChevronRight, Eye, FileText, Folder, GitBranch, History, Monitor, Puzzle, Shield, SlidersHorizontal } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { botPermissionLabels, botProfiles, botRoleSkillText, type Assistant, type BotConfiguration, type BotProject } from '@/services/workbench-bots'
 import { guiControlLevelShortLabels } from '@/services/workbench-cua'
 import { agentHostLabels } from '@/services/workbench-platform'
+import AssistantDelegationPanel from './AssistantDelegationPanel.vue'
 import AssistantGuiControlPanel from './AssistantGuiControlPanel.vue'
 import AssistantPreferences, { type PreferenceDraft, type PreferenceSection } from './AssistantPreferences.vue'
 import BotConfigHistoryPanel from './BotConfigHistoryPanel.vue'
 import BotEffectiveContextPanel from './BotEffectiveContextPanel.vue'
 
-export type AssistantSettingSection = '' | 'basic' | 'instruction' | 'guiControl' | 'history' | 'effectiveContext' | PreferenceSection
+export type AssistantSettingSection = '' | 'basic' | 'instruction' | 'guiControl' | 'delegation' | 'history' | 'effectiveContext' | PreferenceSection
 
-const props = defineProps<{ bot: Assistant; busy: boolean; notice: string; configuration?: BotConfiguration;
+const props = defineProps<{ bot: Assistant; assistants?: Assistant[]; busy: boolean; notice: string; configuration?: BotConfiguration;
   configurationError: string; projects: BotProject[]; currentProject?: string; readOnly?: boolean }>()
 const emit = defineEmits<{ saveInstruction: [expected: string, instruction: string]; changed: [];
   source: [conversation: string, round?: string] }>()
@@ -42,6 +43,7 @@ const titles: Record<Exclude<AssistantSettingSection, ''>, string> = {
   projectBinding: '绑定项目',
   folders: '文件夹',
   guiControl: '桌面与浏览器控制',
+  delegation: '委派协作',
   history: '配置历史',
   effectiveContext: '生效上下文与边界',
 }
@@ -81,6 +83,20 @@ const groups = computed(() => {
           ? (options.guiControl && options.guiControl.maxLevel !== 'G0'
               ? `上限 ${guiControlLevelShortLabels[options.guiControl.maxLevel]}`
               : (['test', 'frontend', 'spec'].includes(props.bot.settings.profile.toLowerCase()) ? 'G0 关闭 · 推荐开启 G2' : 'G0 关闭'))
+          : unknown,
+      },
+      {
+        key: 'delegation',
+        icon: GitBranch,
+        summary: options
+          ? (!options.delegation || (options.delegation.allowBeingDelegated && options.delegation.canDelegate && options.delegation.allowedTargetMode === 'all_active')
+              ? '默认完全开放'
+              : [
+                  options.delegation.allowBeingDelegated ? '可被委派' : '禁止被委派',
+                  options.delegation.canDelegate
+                    ? (options.delegation.allowedTargetMode === 'selected' ? `白名单 ${options.delegation.allowedTargetIds.length} 项` : '可委派全部')
+                    : '禁止主动委派',
+                ].join(' · '))
           : unknown,
       },
     ] },
@@ -150,6 +166,8 @@ function save() {
     <BotEffectiveContextPanel v-else-if="section === 'effectiveContext'" :assistant-id="bot.id"
       @open-project-binding="open('projectBinding')" />
     <AssistantGuiControlPanel v-else-if="section === 'guiControl'" :bot="bot" :configuration="configuration" :read-only="readOnly"
+      @changed="emit('changed')" />
+    <AssistantDelegationPanel v-else-if="section === 'delegation'" :bot="bot" :assistants="assistants ?? []" :configuration="configuration" :read-only="readOnly"
       @changed="emit('changed')" />
     <AssistantPreferences v-else :assistant-id="bot.id" :section="section" :projects="projects"
       :current-project="currentProject" :settings-project="settingsProject" :read-only="readOnly"

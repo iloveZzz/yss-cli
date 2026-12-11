@@ -11,7 +11,7 @@ import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import SingleSelect from '@/components/SingleSelect.vue'
 import { Input } from '@/components/ui/input'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { savedSpecQuery } from '../schemas/filter'
+import { savedSpecQuery } from '@/domains/spec'
 const props = defineProps<{ query: WorkQuery; viewId?: string }>()
 const emit = defineEmits<{ apply: [view: SavedView]; removed: [] }>()
 const { submit, saving } = useWorkbench()

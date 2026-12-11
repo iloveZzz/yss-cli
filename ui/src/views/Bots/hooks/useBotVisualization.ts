@@ -1,7 +1,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
 import type { BotCanvasSnapshot, BotConversationView } from '@/services/workbench-bots'
-import { explicitlyRequestsCanvas } from '@/views/Jobs/schemas/assistant-ui-markdown'
-import type { AssistantVisualHost, CanvasOpenRequest, DiagramInspectTarget } from '@/views/Jobs/schemas/assistant-visual-host'
+import { explicitlyRequestsCanvas } from '@/features/assistant-conversation'
+import type { AssistantVisualHost, CanvasOpenRequest, DiagramInspectTarget } from '@/features/assistant-conversation'
 
 export type RightPaneMode = 'closed' | 'settings' | 'canvas' | 'diagram'
 

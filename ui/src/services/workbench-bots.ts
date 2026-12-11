@@ -170,13 +170,16 @@ import type {
   GuiApprovalKind,
   GuiEvidenceItem,
 } from './workbench-cua'
-export type { AssistantGuiControlConfig, ConversationGuiControlConfig, GuiApprovalKind, GuiEvidenceItem }
+import type { AssistantDelegationPolicy } from '../../../workbench-node/src/protocol/contracts/bot-delegation'
+export type { AssistantGuiControlConfig, ConversationGuiControlConfig, GuiApprovalKind, GuiEvidenceItem, AssistantDelegationPolicy }
 
 export interface BotConversation extends ConversationSummary {
   draft: BotDraft; runtime: BotRuntime | null; checkout: BotCheckout | null
   permission?: BotPermission | null
   sandboxMode?: 'off' | 'required'
   guiControl?: ConversationGuiControlConfig
+  delegationIsolated?: boolean
+  delegationId?: string | null
   unavailableProject?: { id: string; name: string; reason: string } | null
   grant: { id: string; assistantId: string } | null
   handoffSource?: BotHandoffSource | null
@@ -215,6 +218,7 @@ export interface BotOptions {
   revision: number; memoryEnabled: boolean; recentWorkEnabled?: boolean; memories: BotMemory[]; permission: BotPermission; defaultSandbox?: boolean; includeGlobalSkills?: boolean
   projectBinding?: BotProjectBinding
   guiControl?: AssistantGuiControlConfig
+  delegation?: AssistantDelegationPolicy
   skills: Record<string, BotSkillChoice>
   folders: Record<string, { mode: BotFolderMode; directories: Record<string, unknown>; review: boolean }>
 }
@@ -258,6 +262,7 @@ export type BotOptionsChange =
   | { action: 'skills'; choices: Record<string, BotSkillChoice> }
   | { action: 'includeGlobalSkills'; enabled: boolean }
   | { action: 'guiControl'; guiControl: AssistantGuiControlConfig }
+  | { action: 'delegation'; delegation: AssistantDelegationPolicy }
 export interface BotGuiApproval {
   id: string
   kind: GuiApprovalKind
@@ -287,7 +292,9 @@ export interface BotRound extends JobRecord {
     accessMode?: BotPermission; writeApproval?: BotWriteApproval; guiApproval?: BotGuiApproval
     effectiveSettings?: BotEffectiveSettings; reference?: BotReference; expectedDelivery?: string[]
     composerReferences?: (BotComposerReference & { source?: string })[]
-    images?: UserImageAttachment[] }
+    images?: UserImageAttachment[]
+    delegation?: Record<string, unknown>
+    delegationWakeup?: { batchId: string; summaryLabel: string } }
 }
 export interface BotCatalog {
   capabilities?: { deleteArchivedConversation?: boolean; deleteArchivedChannel?: boolean }

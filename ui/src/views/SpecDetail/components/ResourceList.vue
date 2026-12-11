@@ -4,7 +4,7 @@ import { useId, useTemplateRef, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription } from '@/components/ui/empty'
 import { healthLabels, type SpecView } from '@/services/workbench'
-import { isWebLink } from '../schemas/markdown'
+import { isWebLink } from '@/domains/markdown'
 const props = defineProps<{ resources: SpecView['resources']; focusedPath?: string }>()
 const emit = defineEmits<{ open: [path: string]; copy: [path: string] }>()
 const id = useId()

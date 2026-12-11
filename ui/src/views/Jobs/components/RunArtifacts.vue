@@ -9,10 +9,10 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { getAgentSpecView } from '@/services/workbench-agent'
 import { errorMessage, contentStatuses, healthLabels, type SpecView } from '@/services/workbench'
-import SourcePreview from '@/views/SpecDetail/components/SourcePreview.vue'
-import ResourceViewer from '@/views/SpecDetail/components/ResourceViewer.vue'
+import { SourcePreview } from '@/features/document-viewer'
+import { ResourceViewer } from '@/features/document-viewer'
 import { currentQuestionResponse, questionHistory, questionStateLabel, responseText, responseUse } from '@/services/workbench-content'
-import QuestionHistory from '@/views/SpecDetail/components/QuestionHistory.vue'
+import { QuestionHistory } from '@/features/document-viewer'
 const props = defineProps<{ runId: string; specId: string; running: boolean; jobId?: string; direct?: boolean }>()
 const view = shallowRef<SpecView>()
 const error = shallowRef('')

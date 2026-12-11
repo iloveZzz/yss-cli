@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, useTemplateRef } from 'vue'
 import { useRouter } from 'vue-router'
-import { Archive, ArchiveRestore, ArrowUpRight, CircleAlert, CircleCheck, Clock3, GitMerge, Inbox, ListTodo, RotateCcw, SlidersHorizontal, Trash2 } from '@lucide/vue'
+import { Archive, ArchiveRestore, ArrowUpRight, CircleAlert, CircleCheck, Clock3, GitBranch, GitMerge, Inbox, ListTodo, RotateCcw, SlidersHorizontal, Trash2 } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -22,8 +22,9 @@ import {
   type BotOverviewItem, type BotOverviewKind, type BotOverviewSection, type BotOverviewSnapshot, type BotOverviewTarget, type BotOverviewTriageOnlyItem, type BotSearchHit, type Assistant,
 } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
+import BotDelegationOverviewPanel from './BotDelegationOverviewPanel.vue'
 import BotIterationWorkspace from './BotIterationWorkspace.vue'
-import { overviewDestination, type OverviewFilters } from '../overview-navigation'
+import { overviewDestination, type OverviewFilters } from '@/domains/bot'
 
 const router = useRouter()
 
@@ -52,9 +53,13 @@ const iterationDrawerOpen = defineModel<boolean>('iterationDrawerOpen', { defaul
 
 const emit = defineEmits<{
   open: [target: BotOverviewTarget, trigger: string, section?: BotOverviewSection]
+  openDelegationTrace: [traceId: string, focusDelegationId?: string]
+  openDelegationConversation: [conversationId: string]
   refresh: []
   resetFilters: []
 }>()
+
+const overviewViewTab = shallowRef<'todo' | 'delegations'>('todo')
 
 const region = useTemplateRef<HTMLElement>('overviewRegion')
 
@@ -393,12 +398,46 @@ defineExpose({ readScroll, focusPosition })
             <template v-else>全部待办 {{ totalAttention }} 项<template v-if="stale"> · 待更新</template></template>
           </p>
         </div>
-        <Button type="button" variant="outline" size="sm" :disabled="loading" @click="emit('refresh')">
-          <RotateCcw aria-hidden="true" /><span>刷新</span>
-        </Button>
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="bot-overview-recent-tabs" style="margin-inline-start: 0" role="tablist" aria-label="总览视图切换">
+            <button
+              type="button"
+              class="bot-overview-recent-tab"
+              role="tab"
+              :data-active="overviewViewTab === 'todo' || undefined"
+              :aria-selected="overviewViewTab === 'todo'"
+              @click="overviewViewTab = 'todo'"
+            >
+              总览待办
+            </button>
+            <button
+              type="button"
+              class="bot-overview-recent-tab"
+              role="tab"
+              :data-active="overviewViewTab === 'delegations' || undefined"
+              :aria-selected="overviewViewTab === 'delegations'"
+              @click="overviewViewTab = 'delegations'"
+            >
+              <GitBranch :size="12" aria-hidden="true" />
+              <span>跨 Bot 委派记录</span>
+            </button>
+          </div>
+          <Button v-if="overviewViewTab === 'todo'" type="button" variant="outline" size="sm" :disabled="loading" @click="emit('refresh')">
+            <RotateCcw aria-hidden="true" /><span>刷新</span>
+          </Button>
+        </div>
       </header>
 
-      <LoadingSkeleton v-if="loading && totalAttention === null && !error" variant="text" :rows="4" label="正在读取 Bot 总览" />
+      <BotDelegationOverviewPanel
+        v-if="overviewViewTab === 'delegations'"
+        :assistants="assistants"
+        :bots="bots"
+        :read-only="readOnly"
+        @open-trace="(traceId, focusId) => emit('openDelegationTrace', traceId, focusId)"
+        @open-conversation="cid => emit('openDelegationConversation', cid)"
+      />
+
+      <LoadingSkeleton v-else-if="loading && totalAttention === null && !error" variant="text" :rows="4" label="正在读取 Bot 总览" />
 
       <Alert v-else-if="firstLoadFailed" class="bot-overview-alert" role="alert">
         <CircleAlert aria-hidden="true" />

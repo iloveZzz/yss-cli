@@ -11,7 +11,7 @@ import { Empty, EmptyContent, EmptyTitle } from '@/components/ui/empty'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { provideProjectDetailWorkbench } from '@/hooks/useProjectDetailWorkbench'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
-import ProjectForm from '@/views/Projects/components/ProjectForm.vue'
+import { ProjectForm } from '@/features/project-management'
 import ProjectSpecs from './components/ProjectSpecs.vue'
 import ProjectVerifiersPanel from './components/ProjectVerifiersPanel.vue'
 

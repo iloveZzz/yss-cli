@@ -12,7 +12,7 @@ import { jobStatusLabels } from '@/services/workbench-platform'
 import { loadWorkbenchJobs, setWorkbenchJobDismissed, type WorkbenchJob, type WorkbenchJobs } from '@/services/workbench-read'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { useWorkbenchFeedback, type WorkbenchFeedbackReceipt } from '@/hooks/useWorkbenchMotion'
-import { jobNeedsAttention, readJobListChanges, useJobListMotion, type JobListChanges } from '@/views/Jobs/hooks/useJobListMotion'
+import { jobNeedsAttention, readJobListChanges, useJobListMotion, type JobListChanges } from '@/features/job-monitor'
 const props = defineProps<{ projectId?: string }>()
 const { sourceState, expired } = useWorkbench()
 const jobs = shallowRef<WorkbenchJob[]>([])

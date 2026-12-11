@@ -6,7 +6,7 @@ import {
   type WorkQuery,
   type SavedView
 } from '@/services/workbench'
-import { decodeWorkQuery, encodeWorkQuery, savedSpecQuery } from '../schemas/filter'
+import { decodeWorkQuery, encodeWorkQuery, savedSpecQuery } from '@/domains/spec'
 export function useSpecFilters() {
   const route = useRoute()
   const router = useRouter()

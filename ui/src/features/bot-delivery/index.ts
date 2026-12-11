@@ -1,0 +1,3 @@
+// Public API of bot-delivery feature (narrow interface; internal panels and hooks stay private)
+export { default as DeliveryPanel } from './ui/DeliveryPanel.vue'
+export { default as BotQueuedNotesBar } from './ui/BotQueuedNotesBar.vue'

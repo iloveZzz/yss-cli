@@ -140,7 +140,7 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
 .project-rail {
   position: fixed;
   z-index: 20;
-  inset-block: 0;
+  inset-block: var(--workbench-topbar-height, 0px) 0;
   inset-inline-start: var(--workbench-rail-width);
   inline-size: var(--workbench-project-rail-width);
   display: flex;

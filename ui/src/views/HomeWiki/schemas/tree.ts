@@ -1,5 +1,5 @@
 import type { WikiAddress, WikiCatalog, WikiPage } from '@/services/workbench-wiki'
-import { documentHeadings } from '@/views/SpecDetail/schemas/markdown'
+import { documentHeadings } from '@/domains/markdown'
 
 export type WikiBranch = {
   kind: 'folder' | 'topic'

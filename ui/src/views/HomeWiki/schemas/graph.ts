@@ -1,5 +1,5 @@
 import type { WikiCatalog, WikiLink, WikiPage } from '@/services/workbench-wiki'
-import { documentHeadings, isWebLink } from '@/views/SpecDetail/schemas/markdown'
+import { documentHeadings, isWebLink } from '@/domains/markdown'
 import { addressKey, type WikiBranch, type WikiTreeNode } from './tree'
 
 type PageNode = { id: string; title: string; kind: 'home' | 'page'; page: WikiPage }

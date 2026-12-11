@@ -1,0 +1,274 @@
+<script setup lang="ts">
+import { computed, shallowRef } from 'vue'
+import { Badge } from '@/components/ui/badge'
+import AuthenticatedMediaImage from '@/components/AuthenticatedMediaImage.vue'
+import LoadingIndicator from '@/components/LoadingIndicator.vue'
+import {
+  Trace,
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceIcon,
+  TraceLine,
+  TraceTitle
+} from '@/components/ui/trace'
+import type { LightboxImageItem } from '@/services/workbench-media'
+import { piCommandExecutionLabels, type JobActivity } from '@/services/workbench-platform'
+import { activityFailed, activityRunning, commandFailureResult, toolOperationLabel } from '../model/job'
+import ActivityDetail from './ActivityDetail.vue'
+
+export interface ToolScreenshotItem {
+  id: string
+  url: string
+  downloadUrl?: string
+  fileName: string
+  alt: string
+  badge: string
+  badgeTone: 'info' | 'muted' | 'svg'
+  lightboxItem: LightboxImageItem
+}
+
+const props = defineProps<{
+  jobId: string
+  row: JobActivity
+  terminal: boolean
+  screenshots?: readonly ToolScreenshotItem[]
+  allRoundScreenshots?: readonly LightboxImageItem[]
+  screenshotsCollapsedByDefault?: boolean
+  screenshotsHiddenForReadonly?: boolean
+}>()
+const expanded = shallowRef(false)
+const stripExpanded = shallowRef(false)
+
+const visibleScreenshots = computed(() => {
+  const list = props.screenshots ?? []
+  if (!list.length) return []
+  if (props.screenshotsCollapsedByDefault && !stripExpanded.value) return []
+  if (!stripExpanded.value && list.length > 3) return list.slice(0, 3)
+  return list
+})
+const hiddenScreenshotCount = computed(() => {
+  const total = props.screenshots?.length ?? 0
+  return Math.max(0, total - visibleScreenshots.value.length)
+})
+const lightboxSequence = computed<LightboxImageItem[]>(() => {
+  if (props.allRoundScreenshots?.length) return [...props.allRoundScreenshots]
+  return (props.screenshots ?? []).map(item => item.lightboxItem)
+})
+function lightboxIndexFor(item: ToolScreenshotItem): number {
+  const idx = lightboxSequence.value.findIndex(entry => entry.id === item.lightboxItem.id)
+  return idx >= 0 ? idx : 0
+}
+const command = computed(() => props.row.kind === 'command')
+const running = computed(() => activityRunning(props.row))
+const state = computed(() => {
+  if (running.value || props.row.status === 'pending')
+    return props.terminal ? '已中断' : running.value ? '执行中' : '等待执行'
+  if (props.row.status === 'canceled' || props.row.status === 'cancelled') return '已停止'
+  if (props.row.status === 'interrupted') return '已中断'
+  return props.row.error || activityFailed(props.row) ? '失败' : '已完成'
+})
+const failureResult = computed(() => state.value === '失败' ? commandFailureResult(props.row) : undefined)
+const label = computed(() =>
+  props.row.commandExecution ? piCommandExecutionLabels[props.row.commandExecution]
+    : command.value ? '执行命令' : toolOperationLabel(props.row) ?? (props.row.kind === 'tool' ? '工具操作' : '文件操作')
+)
+const toolSourceLabels: Readonly<Record<NonNullable<JobActivity['toolSource']>, string>> = {
+  workbench: '工作台',
+  builtin: '内置',
+  extension: '扩展'
+}
+const sourceLabel = computed(() =>
+  props.row.toolSource ? toolSourceLabels[props.row.toolSource] : undefined
+)
+const durationLabel = computed(() => {
+  if (running.value || typeof props.row.durationMs !== 'number' || !Number.isFinite(props.row.durationMs) || props.row.durationMs < 0)
+    return undefined
+  return props.row.durationMs < 1000
+    ? `${Math.round(props.row.durationMs)}ms`
+    : `${(props.row.durationMs / 1000).toFixed(1)}s`
+})
+const detail = computed(() => {
+  const candidate = props.row.displayPath
+    ?? props.row.path
+    ?? (props.row.text && props.row.text !== props.row.error ? props.row.text : '')
+  return candidate === 'piTool' ? '' : candidate
+})
+</script>
+
+<template>
+  <Trace class="conversation-tool" :data-failed="state === '失败' || undefined">
+    <TraceCollapsible v-if="command" v-model:open="expanded">
+      <TraceCollapsibleTrigger class="conversation-tool-trigger">
+        <TraceLine class="tool-line">
+          <TraceIcon><span class="tool-mark" aria-hidden="true" /></TraceIcon>
+          <TraceTitle>{{ label }}</TraceTitle>
+          <Badge variant="secondary" class="tool-state"><LoadingIndicator :active="running && !terminal" />{{ state }}</Badge>
+          <span v-if="failureResult" class="tool-error">{{ failureResult }}</span>
+          <code class="tool-detail">{{ detail }}</code>
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <ul v-if="!expanded && row.commandDiagnostics?.length" class="tool-diagnostic command-diagnostics">
+        <li v-for="diagnostic in row.commandDiagnostics" :key="diagnostic.code">{{ diagnostic.message }}</li>
+      </ul>
+      <TraceCollapsibleContent v-if="expanded" class="tool-output">
+        <ActivityDetail :job-id="jobId" :row="row" :terminal="terminal" command-output />
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+    <div v-else class="tool-item">
+      <TraceLine class="tool-line">
+        <TraceIcon><span class="tool-mark" aria-hidden="true" /></TraceIcon>
+        <TraceTitle>{{ label }}</TraceTitle>
+        <Badge v-if="sourceLabel" variant="outline" class="tool-source">{{ sourceLabel }}</Badge>
+        <Badge variant="secondary" class="tool-state">
+          <LoadingIndicator :active="running && !terminal" />
+          {{ state }}
+        </Badge>
+        <span v-if="durationLabel" class="tool-duration">{{ durationLabel }}</span>
+        <code v-if="detail" class="tool-detail">{{ detail }}</code>
+      </TraceLine>
+      <div v-if="row.error || row.hint" class="tool-diagnostic" :data-error-code="row.errorCode">
+        <p v-if="row.error" class="tool-error">{{ row.error }}</p>
+        <p v-if="row.hint && row.hint !== row.error">{{ row.hint }}</p>
+      </div>
+      <div v-if="screenshotsHiddenForReadonly" class="tool-screenshots-readonly" role="note">
+        只读模式已隐藏桌面与浏览器截图
+      </div>
+      <div v-else-if="screenshots?.length" class="tool-screenshots-wrap">
+        <div v-if="visibleScreenshots.length" class="tool-screenshots-strip">
+          <AuthenticatedMediaImage
+            v-for="shot in visibleScreenshots"
+            :key="shot.id"
+            :url="shot.url"
+            :download-url="shot.downloadUrl"
+            :alt="shot.alt"
+            :download-name="shot.fileName"
+            :badge="shot.badge"
+            :badge-tone="shot.badgeTone"
+            :lightbox-item="shot.lightboxItem"
+            :lightbox-sequence="lightboxSequence"
+            :lightbox-index="lightboxIndexFor(shot)"
+            compact
+          />
+        </div>
+        <button
+          v-if="hiddenScreenshotCount > 0"
+          type="button"
+          class="tool-screenshots-toggle"
+          @click="stripExpanded = true"
+        >
+          {{ visibleScreenshots.length ? `展开其余 ${hiddenScreenshotCount} 帧` : `查看截图（${screenshots.length} 帧）` }}
+        </button>
+        <button
+          v-else-if="stripExpanded && (screenshotsCollapsedByDefault || screenshots.length > 3)"
+          type="button"
+          class="tool-screenshots-toggle"
+          @click="stripExpanded = false"
+        >
+          收起截图
+        </button>
+      </div>
+    </div>
+  </Trace>
+</template>
+
+<style scoped>
+.conversation-tool {
+  color: var(--brand-color-text-secondary);
+  font-size: 12px;
+}
+.tool-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  align-items: baseline;
+  min-width: 0;
+  padding-block: 3px;
+}
+.tool-mark {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-top: 2px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.tool-detail {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.tool-state {
+  font-size: 11px;
+  padding-inline: 6px;
+  border-radius: 5px;
+  background: var(--brand-color-bg-layout);
+}
+.tool-source {
+  font-size: 10px;
+  padding-inline: 5px;
+  border-radius: 5px;
+  color: var(--brand-color-text-tertiary);
+}
+.tool-duration {
+  font-size: 11px;
+  color: var(--brand-color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.conversation-tool[data-failed] .tool-state, .tool-error {
+  color: var(--brand-color-error-active);
+}
+.conversation-tool > .tool-item {
+  display: grid;
+  width: 100%;
+}
+.tool-diagnostic {
+  padding: 2px 0 2px 24px;
+  overflow-wrap: anywhere;
+}
+.command-diagnostics {
+  list-style-type: disc;
+  padding-inline-start: 36px;
+}
+.tool-output {
+  max-width: 760px;
+}
+.tool-screenshots-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 4px 20px;
+}
+.tool-screenshots-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.tool-screenshots-toggle {
+  appearance: none;
+  border: 1px solid var(--brand-color-border-secondary);
+  background: var(--brand-color-bg-container);
+  color: var(--brand-color-text-secondary);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.tool-screenshots-toggle:hover {
+  border-color: var(--brand-color-primary);
+  color: var(--brand-color-text);
+}
+.tool-screenshots-readonly {
+  padding: 3px 0 3px 20px;
+  font-size: 11px;
+  color: var(--brand-color-text-tertiary);
+}
+@media (pointer: coarse) {
+  .conversation-tool-trigger {
+    min-height: 44px;
+  }
+}
+</style>

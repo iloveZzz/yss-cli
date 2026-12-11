@@ -42,8 +42,8 @@
   position: relative;
   display: grid;
   grid-template-columns: var(--visible-history-width, var(--history-width)) minmax(0, 1fr);
-  height: 100vh;
-  height: 100dvh;
+  height: 100%;
+  min-height: 0;
   overflow: hidden;
   background: radial-gradient(ellipse at 14% 0%, #e5e0f7 0%, transparent 57%),
     radial-gradient(ellipse at 93% 100%, #ede7df 0%, transparent 55%), #f5f4f8;

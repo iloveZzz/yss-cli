@@ -6,11 +6,11 @@ import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { useWorkbenchFeedback, useWorkbenchMotion, type WorkbenchFeedbackReceipt } from '@/hooks/useWorkbenchMotion'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
-import ConversationMessage from '@/views/Jobs/components/ConversationMessage.vue'
-import ConversationReasoning from '@/views/Jobs/components/ConversationReasoning.vue'
-import ConversationTool, { type ToolScreenshotItem } from '@/views/Jobs/components/ConversationTool.vue'
-import GrokProgress from '@/views/Jobs/components/GrokProgress.vue'
-import PiPlan from '@/views/PiWorkspace/components/PiPlan.vue'
+import { ConversationMessage } from '@/features/assistant-conversation'
+import { ConversationReasoning } from '@/features/assistant-conversation'
+import { ConversationTool, type ToolScreenshotItem } from '@/features/assistant-conversation'
+import { GrokProgress } from '@/features/assistant-conversation'
+import { PiPlan } from '@/features/pi-runtime'
 import AuthenticatedMediaImage from '@/components/AuthenticatedMediaImage.vue'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { guiMediaAssetUrl } from '@/services/workbench-cua'
@@ -601,11 +601,35 @@ function restore(event: Event) {
     ;(question ?? card.value?.querySelector<HTMLElement>('[data-bot-trace-open]'))?.focus({ preventScroll: !!question })
   })
 }
+const wakeupPromptOpen = shallowRef(false)
 </script>
 
 <template>
   <article :id="'bot-round-' + job.id" ref="card" class="bot-round" :aria-label="'任务 ' + job.id.slice(0, 8)" tabindex="-1">
-    <div class="bot-user">
+    <div v-if="current.bot.delegationWakeup" class="mb-1.5 rounded-[10px] border border-border/80 bg-muted/35 px-2.5 py-1.5 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="inline-flex items-center gap-1.5 text-muted-foreground">
+          <Workflow :size="12.5" class="text-[#3e6ae1] dark:text-primary shrink-0" aria-hidden="true" />
+          <span class="font-medium text-foreground/85">{{ current.bot.delegationWakeup.summaryLabel || '委派结果自动汇总' }}</span>
+          <span class="opacity-80">· 子任务收敛后自动触发</span>
+        </span>
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+          :aria-expanded="wakeupPromptOpen"
+          @click="wakeupPromptOpen = !wakeupPromptOpen"
+        >
+          <span>{{ wakeupPromptOpen ? '收起回执原文' : '查看回执原文' }}</span>
+          <ChevronUp v-if="wakeupPromptOpen" :size="11.5" aria-hidden="true" />
+          <ChevronDown v-else :size="11.5" aria-hidden="true" />
+        </button>
+      </div>
+      <pre
+        v-if="wakeupPromptOpen && job.bot.prompt"
+        class="mt-2 max-h-56 overflow-auto rounded-md border border-border/70 bg-background/80 p-2.5 text-[11.5px] leading-relaxed text-muted-foreground whitespace-pre-wrap break-words font-sans"
+      >{{ job.bot.prompt }}</pre>
+    </div>
+    <div v-else class="bot-user">
       <div class="min-w-0">
         <div
           v-if="userImages.length"
@@ -653,6 +677,12 @@ function restore(event: Event) {
           <BotAvatar :avatar="avatar" :identity="job.bot.assistantId" :size="24" />
         </span>
         <strong>{{ job.bot.assistantName }}</strong>
+        <span
+          v-if="current.bot.delegationWakeup"
+          class="inline-flex items-center rounded-full bg-[#edf2ff] px-2 py-0.5 text-[10.5px] font-medium text-[#2c51b5] dark:bg-primary/15 dark:text-primary"
+        >
+          {{ current.bot.delegationWakeup.summaryLabel || '委派结果自动汇总' }}
+        </span>
         <span class="muted">{{ hostLabel }}<template v-if="current.bot.accessMode"> · {{ botPermissionLabels[current.bot.accessMode] }}</template></span>
         <span ref="round-status" class="muted" role="status" tabindex="-1" data-bot-round-result>
           <span v-if="runningStep" class="workbench-run-dot text-emerald-700" :data-workbench-run-motion="playing || undefined" aria-hidden="true" />

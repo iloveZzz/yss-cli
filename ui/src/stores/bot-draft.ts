@@ -1,5 +1,11 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { readonly, ref } from 'vue'
+import {
+  canHydrateBotDraft,
+  deriveBotDraftPhase,
+  type BotDraftConflict,
+  type BotDraftPhase,
+} from '@/domains/bot'
 
 export interface BotDraftEntry {
   readonly key: string
@@ -8,11 +14,7 @@ export interface BotDraftEntry {
   dirty: boolean
   saving: boolean
   stalled: boolean
-  conflict: {
-    serverVersion: number
-    serverText: string
-    detectedAt: string
-  } | null
+  conflict: BotDraftConflict | null
   optimisticReceiptId: string | null
   lastSavedAt: string | null
   errorMessage: string | null
@@ -44,6 +46,11 @@ export const useBotDraftStore = defineStore('bot-draft', () => {
     return drafts.value[key]!
   }
 
+  function phaseOf(key: string): BotDraftPhase | null {
+    const entry = drafts.value[key]
+    return entry ? deriveBotDraftPhase(entry) : null
+  }
+
   function updateLocal(key: string, text: string, baseVersion?: number): BotDraftEntry {
     const entry = getOrCreate(key, text, baseVersion ?? 0)
     entry.text = text
@@ -57,7 +64,7 @@ export const useBotDraftStore = defineStore('bot-draft', () => {
 
   function hydrateFromServerIfClean(key: string, serverText: string, serverVersion: number): BotDraftEntry {
     const entry = getOrCreate(key, serverText, serverVersion)
-    if (!entry.dirty && !entry.saving) {
+    if (canHydrateBotDraft(entry)) {
       entry.text = serverText
       entry.baseVersion = serverVersion
       entry.conflict = null
@@ -70,11 +77,18 @@ export const useBotDraftStore = defineStore('bot-draft', () => {
     delete drafts.value[key]
   }
 
+  function clearAll(): void {
+    drafts.value = {}
+  }
+
   return {
     drafts,
+    readonlyDrafts: readonly(drafts),
     getOrCreate,
+    phaseOf,
     updateLocal,
     hydrateFromServerIfClean,
     clear,
+    clearAll,
   }
 })

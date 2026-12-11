@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onBeforeUnmount, shallowRef, useTemplate
 import { useEventListener, useMediaQuery, usePreferredReducedMotion } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
+import CommandPalette from '@/components/CommandPalette.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingRegion from '@/components/LoadingRegion.vue'
 import ReaderFind from '@/components/ReaderFind.vue'
@@ -10,6 +11,7 @@ import ScrollToTopButton from '@/components/ScrollToTopButton.vue'
 import UnifiedImageLightbox from '@/components/UnifiedImageLightbox.vue'
 import WorkbenchRail from '@/components/WorkbenchRail.vue'
 import WorkbenchProjectRail from '@/components/WorkbenchProjectRail.vue'
+import WorkbenchTopBar, { type TopBarCrumb } from '@/components/WorkbenchTopBar.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Progress } from '@/components/ui/progress'
@@ -24,9 +26,11 @@ import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { useQuestionReviewDeadline } from '@/hooks/useQuestionReviewDeadline'
 import { failedRoute, pendingRoute, retryFailedRoute } from '@/router'
 import { projectDestination, projectSection, singleProject } from '@/router/project-navigation'
-import { dateLabel, dshWorkbenchPanel } from '@/services/workbench'
+import { dateLabel, dshReadOnlyView, dshWorkbenchPanel } from '@/services/workbench'
 import { requestWorkbenchReadRefresh } from '@/services/workbench-read'
 import { desktopDraftError, flushDesktopDrafts } from '@/services/desktop-storage'
+import { useDesktopWindow } from '@/services/desktop-window'
+import { ensureNodeSession, nodeSession } from '@/services/workbench-session-info'
 import { initialTerminalLayout, reportTerminalRailWidth, terminalPanelOpenUrl, workbenchTerminalLayout } from '@/services/terminal-panel'
 import { projectAppearance } from '@/lib/project-icons'
 import { withTimeout } from '@/lib/abort'
@@ -62,6 +66,105 @@ const staticGlass = useMediaQuery('(prefers-reduced-transparency: reduce), (pref
 const { moveGlassHighlight, clearGlassHighlight } = useGlassHighlight(() => preferredMotion.value === 'no-preference' && !staticGlass.value)
 watch(staticGlass, clearGlassHighlight)
 const surface = useTemplateRef<HTMLElement>('surface')
+const skipLinkEl = useTemplateRef<HTMLAnchorElement>('skipLinkEl')
+const SKIP_LINK_POS_KEY = 'yss.workbench.skipLinkPos.v1'
+function loadSkipLinkPos(): { x: number; y: number } | null {
+  try {
+    const raw = window.localStorage.getItem(SKIP_LINK_POS_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { x?: unknown; y?: unknown }
+    if (typeof parsed?.x === 'number' && Number.isFinite(parsed.x) && typeof parsed?.y === 'number' && Number.isFinite(parsed.y)) {
+      return { x: parsed.x, y: parsed.y }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null
+}
+const skipLinkPos = shallowRef<{ x: number; y: number } | null>(loadSkipLinkPos())
+const skipLinkDragging = shallowRef(false)
+let skipLinkDragMoved = false
+let skipLinkDragState: { pointerId: number; startX: number; startY: number; originX: number; originY: number } | null = null
+
+function clampSkipLinkPos(x: number, y: number): { x: number; y: number } {
+  const rect = skipLinkEl.value?.getBoundingClientRect()
+  const width = rect?.width && rect.width > 0 ? rect.width : 92
+  const height = rect?.height && rect.height > 0 ? rect.height : 24
+  const minX = 8
+  const maxX = Math.max(minX, window.innerWidth - width - 8)
+  const minY = 46
+  const maxY = Math.max(minY, window.innerHeight - height - 8)
+  return {
+    x: Math.round(Math.min(maxX, Math.max(minX, x))),
+    y: Math.round(Math.min(maxY, Math.max(minY, y))),
+  }
+}
+
+const skipLinkStyle = computed(() => {
+  const pos = skipLinkPos.value
+  if (!pos) return undefined
+  return {
+    insetInlineStart: `${pos.x}px`,
+    insetBlockStart: `${pos.y}px`,
+  }
+})
+
+function onSkipLinkPointerDown(event: PointerEvent) {
+  if (event.button !== 0) return
+  const el = skipLinkEl.value
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  skipLinkDragMoved = false
+  skipLinkDragState = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    originX: skipLinkPos.value?.x ?? rect.left,
+    originY: skipLinkPos.value?.y ?? rect.top,
+  }
+  try { el.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+}
+
+function onSkipLinkPointerMove(event: PointerEvent) {
+  if (!skipLinkDragState || event.pointerId !== skipLinkDragState.pointerId) return
+  const dx = event.clientX - skipLinkDragState.startX
+  const dy = event.clientY - skipLinkDragState.startY
+  if (!skipLinkDragMoved && Math.hypot(dx, dy) < 4) return
+  skipLinkDragMoved = true
+  skipLinkDragging.value = true
+  skipLinkPos.value = clampSkipLinkPos(skipLinkDragState.originX + dx, skipLinkDragState.originY + dy)
+}
+
+function finishSkipLinkDrag(event: PointerEvent) {
+  if (!skipLinkDragState || event.pointerId !== skipLinkDragState.pointerId) return
+  const el = skipLinkEl.value
+  if (el) {
+    try {
+      if (el.hasPointerCapture(event.pointerId)) el.releasePointerCapture(event.pointerId)
+    } catch { /* ignore */ }
+  }
+  if (skipLinkDragMoved && skipLinkPos.value) {
+    try {
+      window.localStorage.setItem(SKIP_LINK_POS_KEY, JSON.stringify(skipLinkPos.value))
+    } catch { /* ignore */ }
+  }
+  skipLinkDragState = null
+  skipLinkDragging.value = false
+}
+
+function onSkipLinkClick() {
+  if (skipLinkDragMoved) {
+    skipLinkDragMoved = false
+    return
+  }
+  focusMain()
+}
+
+useEventListener(window, 'resize', () => {
+  if (skipLinkPos.value) {
+    skipLinkPos.value = clampSkipLinkPos(skipLinkPos.value.x, skipLinkPos.value.y)
+  }
+})
 const loadingRegion = useTemplateRef<InstanceType<typeof LoadingRegion>>('loadingRegion')
 let pageMotion: Animation | undefined
 let railObserver: ResizeObserver | undefined
@@ -97,6 +200,78 @@ const currentProjectId = computed(() => {
   return singleProject(route.query.project)
 })
 const currentProject = computed(() => projects.value.find((project) => project.id === currentProjectId.value))
+const commandPaletteOpen = shallowRef(false)
+const { isDesktopElectron, windowState, toggleAlwaysOnTop } = useDesktopWindow()
+const visibleDataDir = computed(() => (dshReadOnlyView.value ? undefined : nodeSession.value?.dataDir))
+const isCustomDataDir = computed(() => Boolean(visibleDataDir.value && nodeSession.value?.isDefaultDataDir === false))
+const allSpecs = computed(() => {
+  if (expired.value) return []
+  if (catalog.value?.specs) return catalog.value.specs
+  return snapshot.value?.specs.map(({ record }) => record) ?? []
+})
+const currentSpec = computed(() => {
+  if (!specDetail.value || typeof route.params.specId !== 'string') return undefined
+  return allSpecs.value.find(spec => spec.id === route.params.specId)
+})
+const topBarContext = computed<{ breadcrumbs: TopBarCrumb[]; title: string }>(() => {
+  const project = currentProject.value
+  const path = route.path
+  if (path === '/workbench') {
+    return project
+      ? { breadcrumbs: [{ label: '工作台', to: '/workbench' }], title: project.name }
+      : { breadcrumbs: [], title: '工作台' }
+  }
+  if (path === '/projects') {
+    return { breadcrumbs: [], title: '产品工程' }
+  }
+  if (route.meta.projectDetail === true) {
+    return { breadcrumbs: [{ label: '产品工程', to: '/projects' }], title: project?.name ?? '工程详情' }
+  }
+  if (route.name === 'home-wiki' || route.name === 'project-wiki') {
+    return {
+      breadcrumbs: [{ label: '知识库', to: '/wiki' }],
+      title: project?.name ?? (route.name === 'home-wiki' ? '产品知识库' : '工程知识库'),
+    }
+  }
+  if (path === '/wiki') {
+    return { breadcrumbs: [], title: '知识库' }
+  }
+  if (path === '/specs') {
+    return project
+      ? { breadcrumbs: [{ label: '规格管理', to: '/specs' }], title: project.name }
+      : { breadcrumbs: [], title: '规格管理' }
+  }
+  if (specDetail.value) {
+    const crumbs: TopBarCrumb[] = [{ label: '规格管理', to: '/specs' }]
+    if (project) crumbs.push({ label: project.name, to: `/specs?project=${encodeURIComponent(project.id)}` })
+    return { breadcrumbs: crumbs, title: currentSpec.value?.title ?? '规格详情' }
+  }
+  if (path.startsWith('/specs/team/')) {
+    return { breadcrumbs: [{ label: '规格管理', to: '/specs' }], title: '团队规格详情' }
+  }
+  if (path === '/merge-requests') {
+    return project
+      ? { breadcrumbs: [{ label: 'PR / MR', to: '/merge-requests' }], title: project.name }
+      : { breadcrumbs: [], title: 'PR / MR' }
+  }
+  if (path === '/issues') {
+    return project
+      ? { breadcrumbs: [{ label: 'Issues', to: '/issues' }], title: project.name }
+      : { breadcrumbs: [], title: 'Issues' }
+  }
+  if (path.startsWith('/jobs')) {
+    return route.params.jobId
+      ? { breadcrumbs: [{ label: '工作台', to: '/workbench' }, { label: '执行记录', to: '/jobs' }], title: '执行详情' }
+      : { breadcrumbs: [{ label: '工作台', to: '/workbench' }], title: '执行记录' }
+  }
+  if (path.startsWith('/bots/deliveries')) {
+    return { breadcrumbs: [{ label: 'Bot 工作区', to: '/bots' }], title: '工程任务' }
+  }
+  if (path === '/settings') {
+    return { breadcrumbs: [], title: '本机设置' }
+  }
+  return { breadcrumbs: [], title: 'YSS 工作台' }
+})
 const targetForProject = (id: string) => section.value ? projectDestination(section.value, id) : route.path
 const projectArt = computed(() => projectAppearance(projects.value))
 const recentProjects = computed(() => {
@@ -227,7 +402,10 @@ watch([() => route.path, section, routeProjectScope, surface, preferredMotion],
   }, { flush: 'post' }
 )
 onMounted(() => {
-  if (!expired.value) startChanges()
+  if (!expired.value) {
+    startChanges()
+    void ensureNodeSession()
+  }
   if (terminalOpen) {
     acceptTerminalLayout(initialTerminalLayout())
     railObserver = new ResizeObserver(reportRail)
@@ -283,7 +461,38 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
       @pointermove.passive="moveGlassHighlight"
       @pointerleave="clearGlassHighlight"
     >
-      <a v-show="!terminalMaximized" class="skip-link" href="#main" @click.prevent="focusMain">跳到主内容</a>
+      <a
+        v-show="!terminalMaximized"
+        ref="skipLinkEl"
+        class="skip-link"
+        href="#main"
+        title="点击跳到主内容，按住可拖动位置"
+        :style="skipLinkStyle"
+        :data-dragging="skipLinkDragging || undefined"
+        :data-custom-pos="Boolean(skipLinkPos) || undefined"
+        @pointerdown="onSkipLinkPointerDown"
+        @pointermove="onSkipLinkPointerMove"
+        @pointerup="finishSkipLinkDrag"
+        @pointercancel="finishSkipLinkDrag"
+        @click.prevent="onSkipLinkClick"
+      >跳到主内容</a>
+      <WorkbenchTopBar
+        :conversation-workspace="conversationWorkspace"
+        :rail-collapsed="railCollapsed"
+        :can-toggle-rail="canExpandRail"
+        :show-refresh="!conversationWorkspace"
+        :refresh-busy="manualRefreshBusy"
+        :refresh-disabled="refreshDisabled"
+        :breadcrumbs="topBarContext.breadcrumbs"
+        :current-title="topBarContext.title"
+        :current-project-name="currentProject?.name"
+        :current-project-path="currentProject?.rootPath"
+        :is-custom-data-dir="isCustomDataDir"
+        :data-dir="visibleDataDir"
+        @toggle-rail="railPreference = !railCollapsed"
+        @refresh="refreshCurrentPage"
+        @open-command-palette="commandPaletteOpen = true"
+      />
       <WorkbenchRail
         v-if="!conversationWorkspace"
         :collapsed="railCollapsed"
@@ -372,6 +581,16 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
       </main>
     </div>
     <ReaderFind />
+    <CommandPalette
+      v-model:open="commandPaletteOpen"
+      :projects="projects"
+      :specs="allSpecs"
+      :is-desktop="isDesktopElectron"
+      :always-on-top="windowState.alwaysOnTop"
+      :can-refresh="!conversationWorkspace && !refreshDisabled"
+      @toggle-always-on-top="toggleAlwaysOnTop"
+      @refresh="refreshCurrentPage"
+    />
     <UnifiedImageLightbox />
     <ScrollToTopButton v-if="!conversationWorkspace && !wikiWorkspace && !terminalMaximized" :target="loadingRegion?.content" />
   </TooltipProvider>
@@ -381,6 +600,11 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
 .app-shell {
   --workbench-project-rail-width: 64px;
   --workbench-content-start: calc(var(--workbench-rail-width) + var(--workbench-project-rail-width));
+  display: flex;
+  flex-direction: column;
+  block-size: 100dvh;
+  padding-block-start: var(--workbench-topbar-height);
+  overflow: hidden;
 }
 .app-shell[data-rail-collapsed='true'] { --workbench-rail-width: 62px; }
 .app-shell[data-project-rail-compact='true'],
@@ -402,13 +626,8 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
   min-block-size: 0;
   overflow: hidden;
 }
-.app-shell:not([data-conversation-workspace='true']) {
-  display: flex;
-  flex-direction: column;
-  block-size: 100dvh;
-  overflow: hidden;
-}
-.app-shell > .main {
+.app-shell > .main,
+.app-shell > .pi-main {
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -455,7 +674,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
 }
 .workbench-route-activity {
   position: fixed;
-  inset: 0 0 auto;
+  inset: var(--workbench-topbar-height, 0px) 0 auto;
   z-index: 45;
   pointer-events: none;
 }

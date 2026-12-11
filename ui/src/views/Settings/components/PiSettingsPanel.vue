@@ -58,7 +58,7 @@ import {
   type PiRuntimeOverview,
   type PiUpdatesCheckResult,
 } from '@/services/workbench-pi'
-import PiInstallWizardDialog from './PiInstallWizardDialog.vue'
+import { PiInstallWizardDialog } from '@/features/pi-runtime'
 
 const props = withDefaults(defineProps<{
   active?: boolean

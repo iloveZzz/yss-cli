@@ -14,7 +14,7 @@ import { useWorkbench } from '@/hooks/useWorkbench'
 import { dateLabel, type QuestionResponse, type QuestionView } from '@/services/workbench'
 import { currentQuestionResponse, questionHistory, responseText, reviewDateLabel } from '@/services/workbench-content'
 import { useQuestionResponseEditor } from '../hooks/useQuestionResponseEditor'
-import QuestionHistory from './QuestionHistory.vue'
+import { QuestionHistory } from '@/features/document-viewer'
 
 const props = defineProps<{
   specId: string

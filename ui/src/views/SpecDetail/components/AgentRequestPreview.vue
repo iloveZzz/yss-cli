@@ -13,7 +13,7 @@ import { useQuestionReviewDeadline } from '@/hooks/useQuestionReviewDeadline'
 import { dateLabel, errorMessage, type AgentQuestion, type AgentRequest } from '@/services/workbench'
 import { questionState, responseText } from '@/services/workbench-content'
 import { getAgentRequest } from '@/services/workbench-platform'
-import QuestionHistory from './QuestionHistory.vue'
+import { QuestionHistory } from '@/features/document-viewer'
 
 const props = defineProps<{ specId: string }>()
 const open = defineModel<boolean>({ required: true })

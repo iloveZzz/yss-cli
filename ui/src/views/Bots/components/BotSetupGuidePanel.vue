@@ -10,7 +10,7 @@ import WorkbenchRailIcon from '@/components/WorkbenchRailIcon.vue'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { classifyPiNotReady } from '@/services/workbench-pi'
 import type { ExecutableAgentHost } from '@/services/workbench-platform'
-import PiInstallWizardDialog from '@/views/Settings/components/PiInstallWizardDialog.vue'
+import { PiInstallWizardDialog } from '@/features/pi-runtime'
 import {
   getSetupGuide,
   resetSetupGuide,

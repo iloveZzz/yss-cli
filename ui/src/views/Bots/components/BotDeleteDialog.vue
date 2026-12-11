@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Trash2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import type { Assistant, Channel, ConversationSummary } from '@/services/workbench-bots'
 
@@ -16,7 +17,10 @@ defineProps<{
   deleteError: string
   needsReconnect: boolean
   reconnectMessage: string
+  canCleanupDelegations?: boolean
 }>()
+
+const cleanupDelegations = defineModel<boolean>('cleanupDelegations', { default: false })
 
 const emit = defineEmits<{
   close: []
@@ -41,7 +45,7 @@ const emit = defineEmits<{
           <div class="min-w-0 grid gap-0.5">
             <DialogTitle class="bot-dialog-title">删除{{ kindLabel }}？</DialogTitle>
             <DialogDescription class="bot-dialog-description break-words">
-              <template v-if="target.kind === 'session'">「{{ target.name }}」的消息、草稿和工作台执行记录将永久删除。</template>
+              <template v-if="target.kind === 'session'">「{{ target.name }}」的消息、草稿和工作台执行记录将永久删除。关联的跨 Bot 委派调用树记录默认保留（标示来源已删除）。</template>
               <template v-else-if="target.kind === 'channel'">「{{ target.name }}」及其全部话题、草稿和工作台执行记录将永久删除。成员助手及其独立话题保留。</template>
               <template v-else>「{{ target.name }}」的设置、记忆、话题、草稿和话题执行记录将从工作台删除，无法恢复。频道历史仍可回看。</template>
               工程文件和本机宿主上下文文件保留。
@@ -49,6 +53,18 @@ const emit = defineEmits<{
           </div>
         </div>
       </DialogHeader>
+      <div v-if="target.kind === 'session' && canCleanupDelegations" class="bot-dialog-body pb-0">
+        <label class="flex items-start gap-2 rounded-md border border-border/80 bg-muted/30 p-2.5 text-xs">
+          <Checkbox
+            :model-value="cleanupDelegations"
+            :disabled="operation"
+            @update:model-value="cleanupDelegations = Boolean($event)"
+          />
+          <span class="leading-relaxed">
+            同时永久清理该会话关联的整棵跨 Bot 委派记录及隔离会话（不可恢复）
+          </span>
+        </label>
+      </div>
       <div v-if="deleteError || needsReconnect" class="bot-dialog-body">
         <p class="bot-notice" role="alert">{{ deleteError || reconnectMessage }}</p>
       </div>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, shallowRef } from 'vue'
-import { ArrowLeft, Bot, ChevronDown, Folder, FolderOpen, FolderPlus, Hash, LayoutGrid, ListTodo, MoreHorizontal, Plus, Search, Sparkles } from '@lucide/vue'
+import { Bot, ChevronDown, Folder, FolderOpen, FolderPlus, Hash, LayoutGrid, ListTodo, MoreHorizontal, Plus, Search, Sparkles } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -151,9 +151,6 @@ function entryCaption(entry: Entry) {
   <nav class="bot-navigation" aria-label="助手与频道导航">
     <div class="bot-nav-head">
       <div class="bot-nav-head-title">
-        <Button variant="ghost" size="icon-sm" as-child class="bot-nav-back">
-          <RouterLink to="/workbench" aria-label="返回工作台" title="返回工作台"><ArrowLeft :size="16" aria-hidden="true" /></RouterLink>
-        </Button>
         <h2>助手与频道</h2>
       </div>
       <DropdownMenu v-if="!readOnly">

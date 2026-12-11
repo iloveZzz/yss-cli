@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/badge'
 import { dateLabel, type QuestionView } from '@/services/workbench'
 import { splitAffectedScopeSegments } from '@/services/workbench-clauses'
 import { currentQuestionResponse, questionHistory, questionState, questionStateLabel, responseText, responseUse, reviewDateLabel } from '@/services/workbench-content'
-import QuestionHistory from './QuestionHistory.vue'
+import { QuestionHistory } from '@/features/document-viewer'
 const { reveal } = useWorkbenchFeedback()
 const props = defineProps<{
   specId: string

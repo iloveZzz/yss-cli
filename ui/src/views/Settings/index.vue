@@ -20,6 +20,7 @@ import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
 import BackupForms from './components/BackupForms.vue'
 import CuaSettingsPanel from './components/CuaSettingsPanel.vue'
+import DelegationGuardrailsCard from './components/DelegationGuardrailsCard.vue'
 import OpenUiModelSettingsCard from './components/OpenUiModelSettingsCard.vue'
 import PiSettingsPanel from './components/PiSettingsPanel.vue'
 import StorageMaintenance from './components/StorageMaintenance.vue'
@@ -361,6 +362,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
         label="正在读取本机信息"
       />
       <OpenUiModelSettingsCard />
+      <DelegationGuardrailsCard />
     </TabsContent>
     <TabsContent value="pi" class="min-w-0"><PiSettingsPanel :active="group === 'pi'" /></TabsContent>
     <TabsContent value="cua" class="min-w-0"><CuaSettingsPanel :active="group === 'cua'" /></TabsContent>

@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import SingleSelect from '@/components/SingleSelect.vue'
 import type { WikiAddress } from '@/services/workbench-wiki'
-import { isWebLink } from '@/views/SpecDetail/schemas/markdown'
+import { isWebLink } from '@/domains/markdown'
 import { addressKey } from '../schemas/tree'
 import {
   layoutGraph, materialLabel, nodeKindLabel, otherNode, traceCitations, type GraphEdge, type GraphNode, type WikiGraph

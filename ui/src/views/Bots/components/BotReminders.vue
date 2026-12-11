@@ -8,7 +8,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTr
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { dateLabel, errorMessage } from '@/services/workbench'
 import { markBotWatcherRead, type BotOverviewItem } from '@/services/workbench-bots'
-import { overviewDestination } from '../overview-navigation'
+import { overviewDestination } from '@/domains/bot'
 
 const { items, total, loading, error, stale, readOnly, navigate, refresh, refreshAfterChange } = defineProps<{
   items: readonly BotOverviewItem[]

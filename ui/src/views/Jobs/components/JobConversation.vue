@@ -19,15 +19,21 @@ import {
 import { dshReadOnlyView } from '@/services/workbench'
 import type { ConversationPage, JobActivity } from '@/services/workbench-platform'
 import { getJobCanvases, type BotCanvasSnapshot } from '@/services/workbench-bots'
-import { assistantVisualHostKey, type CanvasOpenRequest, type DiagramInspectTarget } from '../schemas/assistant-visual-host'
-import ConversationMessage from './ConversationMessage.vue'
+import {
+  assistantVisualHostKey,
+  ConversationMessage,
+  ConversationReasoning,
+  ConversationTool,
+  GrokProgress,
+  loadBotCanvasPane,
+  loadBotDiagramViewerPane,
+  type CanvasOpenRequest,
+  type DiagramInspectTarget,
+} from '@/features/assistant-conversation'
 import ConversationQuestion from './ConversationQuestion.vue'
-import ConversationReasoning from './ConversationReasoning.vue'
-import ConversationTool from './ConversationTool.vue'
-import GrokProgress from './GrokProgress.vue'
 
-const BotCanvasPane = defineAsyncComponent(() => import('@/views/Bots/components/canvas/BotCanvasPane.vue'))
-const BotDiagramViewerPane = defineAsyncComponent(() => import('@/views/Bots/components/canvas/BotDiagramViewerPane.vue'))
+const BotCanvasPane = defineAsyncComponent(loadBotCanvasPane)
+const BotDiagramViewerPane = defineAsyncComponent(loadBotDiagramViewerPane)
 
 const props = defineProps<{
   jobId: string
