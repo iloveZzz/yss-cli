@@ -97,8 +97,9 @@ export function useQuestionResponseEditor(
   const error = shallowRef('')
   const notice = shallowRef('')
   const question = computed(() => review.value?.question ?? basis.value?.question ?? props.item)
-  const dirty = computed(() => !!basis.value && !contentEqual(form, basis.value.values))
+  const dirty = computed(() => !!props.item && !!basis.value && !contentEqual(form, basis.value.values))
   let generation = 0
+  let closeCleanupTimer: ReturnType<typeof setTimeout> | undefined
 
   function needsReview(target: QuestionTarget): boolean {
     return !!basis.value && (basis.value.question.digest !== target.question.digest ||
@@ -151,16 +152,29 @@ export function useQuestionResponseEditor(
     review.value = undefined
     error.value = ''
   }
-  async function initialize() {
-    const own = ++generation
-    const item = props.item
-    void drafts.flush()
+  function resetState() {
     basis.value = review.value = collision.value = undefined
     pending.value = undefined
     error.value = notice.value = ''
-    busy.value = !!item
+    busy.value = false
     Object.assign(form, fields())
-    if (!item) return
+  }
+  async function initialize() {
+    clearTimeout(closeCleanupTimer)
+    closeCleanupTimer = undefined
+    const own = ++generation
+    const item = props.item
+    void drafts.flush()
+    if (!item) {
+      busy.value = false
+      // Preserve form DOM during the dialog close fade-out so the modal height does not collapse mid-animation.
+      closeCleanupTimer = setTimeout(() => {
+        if (own === generation && !props.item) resetState()
+      }, 180)
+      return
+    }
+    resetState()
+    busy.value = true
     try {
       const target = await readTarget(props.specId, item)
       if (own !== generation) return
@@ -173,7 +187,10 @@ export function useQuestionResponseEditor(
     }
   }
   watch([() => props.specId, () => props.item], initialize, { immediate: true })
-  onBeforeUnmount(() => { generation++ })
+  onBeforeUnmount(() => {
+    clearTimeout(closeCleanupTimer)
+    generation++
+  })
 
   function compare(target: QuestionTarget): boolean {
     if (needsReview(target)) {

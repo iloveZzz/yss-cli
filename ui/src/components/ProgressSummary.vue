@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, shallowRef } from 'vue'
+import { ChevronDown } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import StatusBadge from './StatusBadge.vue'
@@ -18,10 +20,13 @@ import { platformNames, roundLabels, type RemoteRound, type RoundScope, type Rou
 const props = defineProps<{
   progress?: CompactProgress & Pick<ProgressSummary, 'completion'>
   compact?: boolean
+  strip?: boolean
+  verificationNote?: string
   shared?: { summary: RemoteRound; scope: RoundScope | null; outcome: RoundOutcome | null } | null
   target?: DeliveryTarget | null
   reviewTo?: { path: string; query: Record<string, string> }
 }>()
+const expanded = shallowRef(false)
 const completionTitle = '阶段进度'
 const remote = computed(() => props.shared?.summary ?? props.progress?.remoteIssue)
 const result = computed(() => props.shared?.outcome)
@@ -81,9 +86,163 @@ const reviewText = {
   regression: '本次回归待修复',
   unrelated: '与本轮无关',
 }
+const lastVerifiedText = computed(() => {
+  const ts = result.value?.verifiedAt || props.progress?.lastVerifiedAt
+  return ts ? dateLabel(ts) : '尚未核实'
+})
+const hasExpandableDetails = computed(() => Boolean(
+  hasGoal.value
+  || remote.value
+  || target.value
+  || acceptance.value
+  || reviews.value.length > 0
+  || props.progress?.blocker
+  || props.progress?.nextAction
+  || attention.value.length > 0
+))
+const distinctVerificationNote = computed(() => {
+  const note = props.verificationNote?.trim()
+  if (!note) return ''
+  if (note === '进度待核实。' && (!props.progress || title.value.includes('待核实'))) return ''
+  return note
+})
 </script>
 <template>
   <Card
+    v-if="strip"
+    class="progress-strip block gap-0 shadow-none"
+    :class="{ expanded: expanded && hasExpandableDetails }"
+    role="region"
+    aria-label="自动进展摘要"
+    data-glass-surface=""
+  >
+    <div class="strip-bar">
+      <div class="strip-summary">
+        <span v-if="hasGoal" class="summary-status">
+          <span class="sr-only">有效进度</span>
+          <Badge v-if="remote?.state" variant="outline">{{ roundLabels[remote.state] }}</Badge>
+          <StatusBadge v-else-if="progress" :status="progress.status" />
+        </span>
+        <span v-else class="strip-dot" aria-hidden="true" />
+        <strong v-if="title" class="strip-title">{{ title }}</strong>
+        <Badge v-if="progress?.hasOverride" variant="outline" class="summary-tag">人工更正</Badge>
+        <span v-if="remote" class="strip-meta">
+          {{ platformNames[remote.issue.platform] }} #{{ remote.issue.number }}
+        </span>
+        <span v-if="completion" class="strip-progress-inline">
+          <span class="strip-meta">阶段 {{ completionLabel }}</span>
+          <Progress
+            :key="`${progress?.goalVersion}:strip`"
+            :model-value="completionPercent"
+            :get-value-label="() => completionTitle"
+            :get-value-text="() => completionLabel"
+            class="strip-progress-track"
+          />
+        </span>
+        <span v-if="acceptance" class="strip-meta">必验 {{ acceptanceLabel }}</span>
+        <span v-if="progress?.blocker" class="strip-blocker" :title="progress.blocker">
+          阻塞：{{ progress.blocker }}
+        </span>
+        <span v-else-if="progress?.nextAction" class="strip-next" :title="progress.nextAction">
+          下一步：{{ progress.nextAction }}
+        </span>
+        <span v-if="attention.length" class="strip-attention">
+          <Badge variant="outline" class="summary-tag">
+            {{ attentionLabels[attention[0]!] ?? attention[0] }}<template v-if="attention.length > 1"> +{{ attention.length - 1 }}</template>
+          </Badge>
+        </span>
+        <span v-if="distinctVerificationNote" class="strip-meta" role="status">{{ distinctVerificationNote }}</span>
+        <span v-else class="strip-meta">最近核实 {{ lastVerifiedText }}</span>
+      </div>
+      <Button
+        v-if="hasExpandableDetails"
+        type="button"
+        variant="ghost"
+        size="xs"
+        class="strip-toggle"
+        :aria-expanded="expanded"
+        @click="expanded = !expanded"
+      >
+        {{ expanded ? '收起详情' : '展开详情' }}
+        <ChevronDown :size="13" class="strip-chevron" :class="{ open: expanded }" aria-hidden="true" />
+      </Button>
+    </div>
+
+    <div v-if="expanded && hasExpandableDetails" class="strip-details">
+      <p v-if="remote" class="summary-target">
+        远程工单 · {{ platformNames[remote.issue.platform] }} #{{ remote.issue.number }}
+        <template v-if="remote.pending"> · 待核对</template>
+      </p>
+      <p v-if="target" class="summary-target">{{ targetLabel(target) }}</p>
+      <p v-if="hasGoal && progress" class="muted strip-validity">{{ progress.remoteIssue ? '本机进展' : '进展' }} {{ validityLabels[progress.validity] }}</p>
+      <div v-if="attention.length" class="summary-attention">
+        <template v-for="item in attention" :key="item">
+          <RouterLink v-if="item === 'needsReview' && reviewTo" class="text-link summary-tag" :to="reviewTo">
+            {{ attentionLabels[item] }}
+          </RouterLink>
+          <Badge v-else variant="outline" class="summary-tag">{{ attentionLabels[item] ?? item }}</Badge>
+        </template>
+      </div>
+      <p v-if="pendingTarget" class="summary-target">
+        <template v-if="verifiedSteps !== undefined">已核实 {{ verifiedSteps }} 项计划步骤 · </template>总体进度待终点明确
+      </p>
+      <div v-else-if="hasGoal && remote?.state !== 'canceled' && progress?.status !== 'canceled'" class="summary-progress">
+        <div class="summary-progress-label">
+          <span>{{ completionTitle }}</span>
+          <span>{{ completionLabel }}</span>
+        </div>
+        <Progress
+          :key="`${progress?.goalVersion}:${completion !== undefined}`"
+          :model-value="completionPercent"
+          :get-value-label="() => completionTitle"
+          :get-value-text="() => completionLabel"
+          class="summary-progress-track"
+        />
+      </div>
+      <div v-if="acceptance" class="summary-acceptance">
+        <p><strong>必验项</strong> {{ acceptanceLabel }}</p>
+        <p v-if="acceptance.adoptedSourceCurrent === false">显示采用版本的原结果，当前材料待核对。</p>
+        <p v-if="acceptance.pendingAdoption?.length">待采用 {{ acceptance.pendingAdoption.join('、') }}</p>
+        <details v-if="acceptance.items?.length" :open="acceptanceIssues.length > 0 || undefined">
+          <summary>逐项验收</summary>
+          <ul>
+            <li v-for="item in acceptance.items ?? []" :key="item.reference">
+              <span>{{ item.reference }} · {{ resultText[item.status] }}</span>
+              <small v-if="item.reportId">报告 {{ item.reportId }}</small>
+              <small v-if="item.observedAt">{{ dateLabel(item.observedAt) }}</small>
+              <small v-if="item.signedBy">签收来源 {{ item.signedBy }}</small>
+              <small v-if="item.rejection">
+                退回 {{ item.rejection.source }} · {{ dateLabel(item.rejection.recordedAt) }}
+                <template v-if="item.rejection.reason"> · {{ item.rejection.reason }}</template>
+              </small>
+            </li>
+          </ul>
+        </details>
+      </div>
+      <ul v-if="reviews.length" class="summary-acceptance">
+        <li v-for="review in reviews" :key="review.id">
+          <strong>{{ reviewText[review.state] }}</strong> · {{ review.entries.join('、') }}
+          <small v-if="review.observation">{{ review.observation }}</small>
+        </li>
+      </ul>
+      <dl class="summary-facts">
+        <div v-if="progress?.blocker || hasGoal">
+          <dt>{{ progress?.remoteIssue ? '本机阻塞' : '阻塞' }}</dt>
+          <dd>{{ progress?.blocker || '尚无已核实阻塞' }}</dd>
+        </div>
+        <div v-if="progress?.nextAction">
+          <dt>{{ progress?.remoteIssue ? '本机下一步' : '下一步' }}</dt>
+          <dd>{{ progress.nextAction }}</dd>
+        </div>
+        <div>
+          <dt>最近核实</dt>
+          <dd>{{ lastVerifiedText }}</dd>
+        </div>
+      </dl>
+    </div>
+  </Card>
+  <Card
+    v-else
     class="progress-summary block gap-0 shadow-none"
     :class="{ compact }"
     :role="compact ? undefined : 'region'"
@@ -316,6 +475,98 @@ dd {
 .compact dd {
   display: inline;
 }
+.progress-strip {
+  min-width: 0;
+  padding: 6px 12px;
+  border: 1px solid var(--yss-colors-border);
+  border-radius: 8px;
+  background: var(--brand-color-bg-container);
+  margin-bottom: 10px;
+}
+.strip-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-height: 24px;
+}
+.strip-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.strip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid #a0a7b2;
+  flex: none;
+}
+.strip-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--brand-color-text-heading);
+}
+.strip-meta {
+  color: var(--brand-color-text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.strip-progress-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.strip-progress-track {
+  inline-size: 56px;
+  block-size: 5px;
+}
+.strip-blocker,
+.strip-next {
+  max-inline-size: 22rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.strip-blocker {
+  color: #9b5a0e;
+}
+.strip-next {
+  color: var(--brand-color-text-secondary);
+}
+.strip-attention {
+  display: inline-flex;
+  align-items: center;
+}
+.strip-toggle {
+  flex: none;
+  gap: 3px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  color: var(--brand-color-text-secondary);
+}
+.strip-chevron {
+  transition: transform var(--workbench-motion-fast) var(--workbench-motion-ease);
+}
+.strip-chevron.open {
+  transform: rotate(180deg);
+}
+.strip-details {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--yss-colors-border);
+}
+.strip-validity {
+  margin-top: 4px;
+  font-size: 12px;
+}
 @media (width < 720px) {
   .summary-facts {
     grid-template-columns: 1fr;
@@ -323,6 +574,16 @@ dd {
   }
   .progress-summary {
     padding: 14px;
+  }
+  .progress-strip {
+    padding: 8px 10px;
+  }
+  .strip-bar {
+    align-items: flex-start;
+  }
+  .strip-blocker,
+  .strip-next {
+    max-inline-size: 100%;
   }
   .compact {
     padding: 0;

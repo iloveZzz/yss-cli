@@ -24,6 +24,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; saved: [id?: string | null]; dirty: [value: boolean] }>()
 const { saving } = useWorkbench()
 const id = useId()
+const dialog = useTemplateRef<InstanceType<typeof ModalDialog>>('dialog')
 const answerField = useTemplateRef<InstanceType<typeof Textarea>>('answerField')
 const {
   form, basis, question, busy, dirty, error, notice, review, collision, pending, drafts,
@@ -45,8 +46,8 @@ async function canClose() {
   await drafts.flush()
   return props.confirmLeave(dirty.value)
 }
-async function cancel() {
-  if (await canClose()) emit('close')
+function cancel() {
+  void dialog.value?.close()
 }
 async function reuseAnswer() {
   const response = oldAnswer.value
@@ -80,7 +81,7 @@ async function submitForm() {
 }
 </script>
 <template>
-  <ModalDialog v-model="open" title="答复与延期" :busy="(busy && !reading) || saving" :before-close="canClose">
+  <ModalDialog ref="dialog" v-model="open" title="答复与延期" :busy="(busy && !reading) || saving" :before-close="canClose">
     <form v-if="question" class="form-stack" aria-label="答复与延期" novalidate @submit.prevent="submitForm">
       <header class="question-heading">
         <p class="muted">{{ question.question.id }} · 当前问题摘要 {{ question.digest || '未知' }}</p>

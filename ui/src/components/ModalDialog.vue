@@ -1,5 +1,9 @@
+<script lang="ts">
+let dialogStackOrder = 50
+let openDialogCount = 0
+</script>
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -13,16 +17,36 @@ const props = defineProps<{
 }>()
 const open = defineModel<boolean>({ required: true })
 const checking = ref(false)
+const layerZIndex = shallowRef(50)
+let countedOpen = false
 let invoker: HTMLElement | undefined
 let openVersion = 0
 
 watch(open, (value) => {
   openVersion++
   if (value) {
+    if (!countedOpen) {
+      countedOpen = true
+      openDialogCount++
+    }
+    dialogStackOrder += 2
+    layerZIndex.value = dialogStackOrder
     const active = document.activeElement
     invoker = active instanceof HTMLElement && active !== document.body ? active : undefined
+  } else if (countedOpen) {
+    countedOpen = false
+    openDialogCount = Math.max(0, openDialogCount - 1)
+    if (openDialogCount === 0) dialogStackOrder = 50
   }
-}, { flush: 'sync' })
+}, { flush: 'sync', immediate: true })
+
+onBeforeUnmount(() => {
+  if (countedOpen) {
+    countedOpen = false
+    openDialogCount = Math.max(0, openDialogCount - 1)
+    if (openDialogCount === 0) dialogStackOrder = 50
+  }
+})
 
 async function close() {
   if (!open.value || props.busy || checking.value) return
@@ -36,6 +60,8 @@ async function close() {
     checking.value = false
   }
 }
+
+defineExpose({ close })
 
 function updateOpen(value: boolean) {
   if (!value) void close()
@@ -72,6 +98,7 @@ async function restoreFocus(event: Event) {
     <DialogContent
       v-bind="$attrs"
       class="workbench-dialog"
+      :layer-z-index="layerZIndex"
       :show-close-button="false"
       :aria-describedby="undefined"
       @escape-key-down="handleEscape"

@@ -181,13 +181,16 @@
     animation: workbench-fade-in var(--workbench-motion-panel) var(--workbench-motion-ease);
   }
   :is([data-slot='dialog-overlay'], [data-slot='alert-dialog-overlay'], [data-slot='sheet-overlay'])[data-state='closed'] {
-    animation: workbench-fade-out var(--workbench-motion-fast) ease-in both;
+    animation: workbench-fade-out 110ms ease-out both;
+    pointer-events: none;
   }
   :is([data-slot='dialog-content'], [data-slot='alert-dialog-content'])[data-state='open'] {
-    animation: workbench-dialog-in 255ms var(--workbench-motion-ease);
+    animation: workbench-dialog-in 220ms var(--workbench-motion-ease);
   }
   :is([data-slot='dialog-content'], [data-slot='alert-dialog-content'])[data-state='closed'] {
-    animation: workbench-pop-out var(--workbench-motion-fast) ease-in both;
+    animation: workbench-fade-out 110ms ease-out both;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
   [data-slot='sheet-content'][data-side='right'] { --sheet-x: 100%; }
   [data-slot='sheet-content'][data-side='left'] { --sheet-x: -100%; }

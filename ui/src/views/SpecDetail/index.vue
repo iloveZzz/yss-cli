@@ -3,8 +3,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Alert } from '@/components/ui/alert'
 import { Checkbox } from '@/components/ui/checkbox'
 import { computed, defineAsyncComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
-const summaryCollapsed = shallowRef(false)
 import { useRoute, useRouter } from 'vue-router'
+import { Copy } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
@@ -292,6 +292,28 @@ watch(
   { flush: 'post' }
 )
 const reminders = computed(() => contentReminders(spec.value?.content))
+const activeReminders = computed(() => reminders.value.filter((item) => item.count > 0))
+const contentReminderTotal = computed(() =>
+  activeReminders.value.filter((item) => item.id !== 'ready').reduce((sum, item) => sum + item.count, 0)
+)
+const contentReminderReady = computed(() =>
+  activeReminders.value.find((item) => item.id === 'ready')
+)
+const contentReminderTitle = computed(() =>
+  activeReminders.value.map((item) => (item.id === 'ready' ? item.label : `${item.label} ${item.count}`)).join(' · ')
+)
+const showProgressStrip = computed(() =>
+  tab.value !== 'analysis'
+  && !teamSummary.value
+  && (tab.value !== 'lifecycle' || !waitingForSharedGoal.value || !!progress.value?.goalVersion)
+)
+const verificationNotice = computed(() => {
+  if (tab.value === 'analysis' || teamSummary.value) return ''
+  if (sourceState.value?.verification !== 'pending' && sourceState.value?.verification !== 'stale') return ''
+  return progress.value?.lastVerifiedAt
+    ? `正在核对，暂显示上次核实结果（${dateLabel(progress.value.lastVerifiedAt)}）。`
+    : '进度待核实。'
+})
 const project = computed(() =>
   snapshot.value?.projects.find((item) => item.record.id === spec.value?.record.projectId)
 )
@@ -446,42 +468,41 @@ const pageActionsInToolbar = useDshPageActions(() => {
   <LoadingRegion :loading="snapshotLoading && !spec" variant="spec-detail" :rows="5" label="正在读取 Spec 详情…">
     <template v-if="spec">
       <div class="page-heading spec-detail-heading">
-        <div>
-          <WorkbenchBreadcrumb ref="detail-heading" :title="spec.record.title" v-bind="breadcrumb" />
-          <div class="inline-meta">
-            <Badge variant="secondary">{{ spec.content.needsReconfirmation ? '新版待确认' : contentStatuses[spec.content.status] }}</Badge>
-            <Button v-if="specHome" type="button" variant="ghost" size="sm" @click="selectHome(specHome.id)">
-              {{ homeName(specHome) }}<span v-if="selectedHomeId !== specHome.id"> · 进入 Home</span>
-            </Button>
-            <span v-if="!spec.record.active">已停用</span>
-            <span v-if="dirty" class="warning-text">有未保存修改</span>
+        <div class="spec-heading-main">
+          <div class="spec-heading-top">
+            <WorkbenchBreadcrumb ref="detail-heading" :title="spec.record.title" v-bind="breadcrumb" />
+            <div class="inline-meta">
+              <Badge variant="secondary" class="spec-status-badge">
+                {{ spec.content.needsReconfirmation ? '新版待确认' : contentStatuses[spec.content.status] }}
+              </Badge>
+              <Button v-if="specHome" type="button" variant="ghost" size="xs" class="spec-home-btn" @click="selectHome(specHome.id)">
+                {{ homeName(specHome) }}<span v-if="selectedHomeId !== specHome.id"> · 进入 Home</span>
+              </Button>
+              <Badge v-if="!spec.record.active" variant="outline" class="spec-status-badge">已停用</Badge>
+              <span v-if="dirty" class="warning-text">有未保存修改</span>
+            </div>
           </div>
-          <p v-if="!summaryCollapsed" class="spec-origin">
+          <p class="spec-origin">
             <RouterLink :to="`/projects/${spec.record.projectId}`">
               {{ project?.record.name ?? '未知工程' }}
             </RouterLink>
+            <span class="spec-origin-sep" aria-hidden="true">·</span>
             <code>{{ spec.record.sourcePath }}</code>
             <Button
               type="button"
               variant="ghost"
+              size="xs"
+              class="spec-copy-btn"
               title="复制主规格完整路径"
               @click="copyPath(spec.record.sourcePath)"
             >
+              <Copy :size="12" aria-hidden="true" />
               复制路径
             </Button>
+            <span v-if="copyNotice" role="status" class="copy-path-notice">{{ copyNotice }}</span>
           </p>
         </div>
-        <div class="inline-actions">
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            class="query-collapse-toggle"
-            :aria-expanded="!summaryCollapsed"
-            @click="summaryCollapsed = !summaryCollapsed"
-          >
-            {{ summaryCollapsed ? '展开概览' : '收起概览' }}
-          </Button>
+        <div v-if="dshWorkbenchView || (!pageActionsInToolbar && draft && (dirty || showEditor))" class="inline-actions">
           <DshSpecActions v-if="dshWorkbenchView" ref="dsh-actions" :key="spec.record.id" :spec-id="spec.record.id"
             :can-continue="canRequestDsh" :actions-in-toolbar="pageActionsInToolbar" />
           <template v-if="!pageActionsInToolbar">
@@ -492,39 +513,50 @@ const pageActionsInToolbar = useDshPageActions(() => {
           </template>
         </div>
       </div>
-      <Button v-if="teamSummary && tab !== 'lifecycle'" size="sm" variant="outline" class="justify-self-start" @click="tab = 'lifecycle'">
+      <Button v-if="teamSummary && tab !== 'lifecycle'" size="sm" variant="outline" class="team-summary-pill justify-self-start" @click="tab = 'lifecycle'">
         团队轮次 · {{ teamSummary.label }} · 必验 {{ teamSummary.passed }}/{{ teamSummary.total }} · 修订 {{ teamSummary.revision }}
         {{ teamSummary.online ? '' : ' · 离线缓存' }}
       </Button>
-      <ProgressSummary v-if="tab !== 'analysis' && !summaryCollapsed && !teamSummary && (tab !== 'lifecycle' || !waitingForSharedGoal || progress?.goalVersion)" :progress="progress" :target="progress?.goal?.target" :shared="sharedRound" />
+      <ProgressSummary
+        v-if="showProgressStrip"
+        strip
+        :progress="progress"
+        :target="progress?.goal?.target"
+        :shared="sharedRound"
+        :verification-note="verificationNotice"
+      />
       <Alert v-if="snapshotError" role="alert" class="notice error">
         {{ snapshotError }}
         <span v-if="progress?.lastVerifiedAt">上次核实 {{ dateLabel(progress.lastVerifiedAt) }}。</span>
         <Button variant="outline" :disabled="snapshotLoading" @click="refresh()">重试</Button>
       </Alert>
-      <p v-else-if="tab !== 'analysis' && !teamSummary && (sourceState?.verification === 'pending' || sourceState?.verification === 'stale')" role="status" class="notice">
-        {{ progress?.lastVerifiedAt ? `正在核对，暂显示上次核实结果（${dateLabel(progress.lastVerifiedAt)}）。` : '进度待核实。' }}
+      <p v-else-if="!showProgressStrip && verificationNotice" role="status" class="notice compact-notice">
+        {{ verificationNotice }}
       </p>
       <Tabs :model-value="tab" :unmount-on-hide="false" @update:model-value="tab = String($event)">
-        <TabsList v-scroll-edges class="tabs scroll-fade-x" aria-label="Spec 内容" moving-indicator>
-          <TabsTrigger v-for="item in tabs" :key="item.id" :value="item.id">
+        <TabsList v-scroll-edges class="tabs spec-detail-tabs scroll-fade-x" aria-label="Spec 内容" moving-indicator>
+          <TabsTrigger
+            v-for="item in tabs"
+            :key="item.id"
+            :value="item.id"
+            :title="item.id === 'content' && contentReminderTitle ? contentReminderTitle : undefined"
+          >
             {{ item.label }}
+            <span
+              v-if="item.id === 'content' && contentReminderTotal > 0"
+              class="tab-badge tabular-nums"
+              :aria-label="contentReminderTitle"
+            >
+              {{ contentReminderTotal }}
+            </span>
+            <span
+              v-else-if="item.id === 'content' && contentReminderReady"
+              class="tab-badge tab-badge-ready"
+            >
+              {{ contentReminderReady.label }}
+            </span>
           </TabsTrigger>
         </TabsList>
-        <p v-if="copyNotice" role="status" class="copy-path-notice">{{ copyNotice }}</p>
-        <div
-          v-if="reminders.some((item) => item.count)"
-          class="content-reminder-links"
-        >
-          <Button
-            v-for="item in reminders.filter((item) => item.count)"
-            :key="item.id"
-            variant="ghost"
-            @click="setQuery({ tab: 'content', category: item.id, questionId: undefined })"
-          >
-            {{ item.label }}{{ item.id === 'ready' ? '' : ` ${item.count}` }}
-          </Button>
-        </div>
         <DraftNotice
           v-if="draft && !initializing && !savingSpec"
           :status="drafts.status.value"
@@ -858,41 +890,100 @@ const pageActionsInToolbar = useDshPageActions(() => {
 <style scoped>
 .spec-detail-heading {
   flex-wrap: wrap;
+  align-items: flex-start;
+  margin-bottom: 10px;
 }
-.spec-detail-heading > div:first-child {
+.spec-heading-main {
+  flex: 1 1 28rem;
   min-width: 0;
 }
-.spec-detail-heading .inline-meta {
+.spec-heading-top {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 6px 12px;
+  gap: 6px 10px;
+}
+.spec-detail-heading .inline-meta {
+  margin-top: 0;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.spec-status-badge {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 11px;
+  line-height: 1;
+}
+.spec-home-btn {
+  height: 22px;
+  min-height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
 }
 .spec-origin {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 10px;
-  margin-top: 10px;
+  gap: 4px 7px;
+  margin-top: 4px;
   color: var(--brand-color-text-secondary);
-  font-size: 11px;
+  font-size: 11.5px;
+  line-height: 1.4;
 }
 .spec-origin > a {
-  color: #62666c;
+  color: var(--brand-color-text-secondary);
+  font-weight: 500;
+}
+.spec-origin-sep {
+  opacity: 0.45;
 }
 .spec-origin code {
   min-width: 0;
   overflow-wrap: anywhere;
+  font-size: 11px;
 }
-.spec-origin > button {
-  height: 24px;
-  min-height: 24px;
+.spec-copy-btn {
+  gap: 4px;
+  height: 22px;
+  min-height: 22px;
   padding: 0 6px;
   font-size: 11px;
   color: var(--brand-color-text-secondary);
 }
 .copy-path-notice {
-  margin: 0 0 12px;
   color: #278064;
+  font-size: 11.5px;
+}
+.team-summary-pill {
+  margin-bottom: 10px;
+}
+.compact-notice {
+  padding: 8px 12px;
+  margin-bottom: 10px;
   font-size: 12px;
+}
+.spec-detail-tabs {
+  height: 36px;
+  margin-bottom: 12px;
+}
+.tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  margin-inline-start: 5px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #c27803 14%, transparent);
+  color: #8f5600;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+.tab-badge-ready {
+  background: var(--yss-colors-primary-bg);
+  color: var(--yss-color-primary-control);
 }
 .resource-edit-toggle {
   display: flex;
@@ -913,13 +1004,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
   margin-top: 8px;
   font-size: 12px;
 }
-.content-reminder-links {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  flex-wrap: wrap;
-  margin: -6px 0 16px;
-}
 .resource-shortcuts {
   display: flex;
   align-items: center;
@@ -934,8 +1018,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
   color: #315dcf;
 }
 @media (width < 720px) {
-  .spec-origin > button {
-    min-height: 44px;
+  .spec-copy-btn {
+    min-height: 36px;
   }
 }
 </style>
