@@ -2404,7 +2404,7 @@ dependencies = [
 
 [[package]]
 name = "yss-cli"
-version = "3.26.2"
+version = "3.26.3"
 dependencies = [
  "axum",
  "cap-fs-ext",
