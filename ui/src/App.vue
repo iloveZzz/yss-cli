@@ -613,6 +613,16 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
   padding-block-start: var(--workbench-topbar-height);
   overflow: hidden;
 }
+.app-shell:not([data-bot-workspace]) {
+  background:
+    radial-gradient(ellipse 55% 69% at 0% 0%, #ffe5be, #feeddd9e 38%, transparent 90%),
+    radial-gradient(ellipse 51% 70% at 94% 104%, #dfd6fd91, transparent 90%),
+    linear-gradient(180deg, #f5faff4d, #f4f6fb99 65%, #ebeffc55),
+    url('@/assets/bot/tide.svg') center / cover no-repeat, #e6eef8;
+}
+@media (forced-colors: active) {
+  .app-shell:not([data-bot-workspace]) { background: Canvas; }
+}
 .app-shell[data-rail-collapsed='true'] { --workbench-rail-width: 62px; }
 .app-shell[data-project-rail-compact='true'],
 .app-shell[data-project-rail-visible='false'] { --workbench-content-start: var(--workbench-rail-width); }

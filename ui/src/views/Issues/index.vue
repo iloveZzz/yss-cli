@@ -302,6 +302,7 @@ function changePage(direction: 'back' | 'forward') {
 .issue-results:focus { outline-offset: -3px; }
 .issues-empty { min-height: 230px; gap: 12px; padding: 24px 14px; border: 0; }
 .empty-actions { flex-flow: row wrap; justify-content: center; }
+.source-warnings, .results-notice { width: auto; min-width: 0; overflow-wrap: anywhere; }
 .source-warnings { margin: 0 20px 10px; }
 .results-notice { margin: 0 20px 13px; }
 .source-warnings li + li { margin-block-start: 3px; }

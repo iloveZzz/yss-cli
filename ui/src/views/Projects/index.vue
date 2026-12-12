@@ -370,7 +370,9 @@ const pageActionsInToolbar = useDshPageActions(() => [
   flex: 1 1 18rem;
 }
 .project-search [data-slot='input'] {
-  min-block-size: max(40px, var(--yss-control-min-height));
+  min-block-size: var(--workbench-field-height);
+  block-size: var(--workbench-field-height);
+  font-size: var(--workbench-field-font);
   padding-inline-start: 36px;
   background: var(--workbench-glass-card);
 }
@@ -381,6 +383,10 @@ const pageActionsInToolbar = useDshPageActions(() => [
   margin-block: auto;
   color: var(--brand-color-text-secondary);
   pointer-events: none;
+}
+@media (min-width: 720px) and (pointer: fine) {
+  .project-search [data-slot='input'] { padding-inline-start: 28px; }
+  .project-search-icon { inset-inline-start: 8px; width: 14px; height: 14px; }
 }
 .project-list-grid, .project-list-skeleton :deep(.skeleton-layout) {
   /* Keep a narrow minimum and reserve the empty columns when the list is filtered. */

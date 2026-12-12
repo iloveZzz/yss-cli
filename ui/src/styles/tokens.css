@@ -92,3 +92,58 @@
     --workbench-glass-popup-shadow: none;
   }
 }
+
+/* Dialogs and popovers are mounted under body. Follow the current shell there, too. */
+:root:has(.app-shell:not([data-bot-workspace])) {
+  --brand-color-text: #1c273c;
+  --brand-color-text-secondary: #556279;
+  --yss-colors-text-title: #19263e;
+  --yss-color-primary-control: #365fd5;
+  --yss-color-primary-control-hover: #2a50bd;
+  --yss-color-primary-control-active: #254fbc;
+  --yss-colors-primary-bg: #edf3ff;
+  --yss-colors-border: #dfe5ef;
+  --yss-colors-border-control: #ccd7e8;
+  --workbench-glass-card: #fff;
+  --workbench-glass-pane: #fff;
+  --workbench-glass-popup: #fff;
+  --workbench-glass-edge: #dce4ef;
+  --workbench-glass-panel-shadow: 0 2px 4px #18315306, 0 7px 20px -12px #18315319;
+  --workbench-topbar-border: #bdcce380;
+  --workbench-sidebar-divider: #bdcce372;
+  --workbench-topbar-surface: #f1f5fa;
+  --workbench-sidebar-surface: #eff4fc;
+  --workbench-topbar-wash: linear-gradient(102deg, #ffead2a8, #edf6faad 45%, #dfebffb8);
+  --workbench-sidebar-wash: linear-gradient(170deg, #ffffff29, #f2f6fbc7 43%, #f2f6fba8);
+  --workbench-nav-focus: #62666c;
+  --workbench-field-height: 24px;
+  --workbench-field-font: 12px;
+  --workbench-field-radius: 6px;
+  --workbench-form-gap: 10px;
+}
+@supports (backdrop-filter: blur(8px)) {
+  :root:has(.app-shell:not([data-bot-workspace])) {
+    --workbench-topbar-surface: #ffffff85;
+    --workbench-sidebar-surface: #ffffff2b;
+  }
+}
+@media (width < 720px), (pointer: coarse) {
+  :root:has(.app-shell:not([data-bot-workspace])) {
+    --workbench-form-gap: 16px;
+    --workbench-field-height: 44px;
+    --workbench-field-font: 16px;
+    --workbench-field-radius: 8px;
+    --yss-control-min-height: 44px;
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :root:has(.app-shell:not([data-bot-workspace])) {
+    --workbench-topbar-surface: #f4f7ff;
+    --workbench-sidebar-surface: #f4f7ff;
+    --workbench-topbar-wash: none;
+    --workbench-sidebar-wash: none;
+    --workbench-glass-blur: none;
+    --brand-color-text-secondary: #38445b;
+    --workbench-glass-edge: #8d9db5;
+  }
+}

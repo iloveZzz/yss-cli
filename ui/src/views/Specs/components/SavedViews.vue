@@ -156,7 +156,7 @@ async function runMenuAction() {
 <style scoped>
 .saved-views { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:0; min-width:0; }
 .view-label { color:var(--brand-color-text-secondary); font-size:12px; }
-.saved-views :deep(.view-select) { width:180px; max-width:100%; min-width:0; height:32px; color:#555d6a; }
+.saved-views :deep(.view-select) { width:180px; max-width:100%; min-width:0; height:var(--workbench-field-height); color:#555d6a; }
 .view-changed { color:#96601e; background:#fff5e5; border-radius:4px; padding:2px 5px; font-size:10px; }
 .save-button { gap:4px; color:#626d80; padding:0 7px; }
 .view-menu { width: 216px; max-width: var(--reka-dropdown-menu-content-available-width, calc(100vw - 24px)); }

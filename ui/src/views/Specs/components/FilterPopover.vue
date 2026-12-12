@@ -88,7 +88,7 @@ function clearSearch() {
 </template>
 
 <style scoped>
-.filter-trigger { gap:7px; max-width:100%; min-width:0; height:34px; padding:0 10px; border-color:var(--yss-colors-border-control); }
+.filter-trigger { font-size:12px; gap:7px; max-width:100%; min-width:0; height:var(--workbench-field-height); min-height:var(--workbench-field-height); border-radius:6px; padding:0 10px; border-color:var(--yss-colors-border-control); }
 .filter-trigger.selected { color:#315dcf; border-color:#cbd8fa; background:#f5f8ff; }
 .filter-summary { max-width:100px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--brand-color-text-secondary); font-weight:400; }
 .filter-count { display:grid; place-items:center; min-width:18px; height:18px; padding:0 4px; border-radius:5px; background:#e4ecff; color:#315dcf; font-size:11px; }

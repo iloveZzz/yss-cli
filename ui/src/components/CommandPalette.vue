@@ -248,6 +248,7 @@ function scrollActiveIntoView() {
 }
 
 function onInputKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
   const total = filteredItems.value.length
   if (event.key === 'ArrowDown') {
     event.preventDefault()
@@ -260,11 +261,9 @@ function onInputKeydown(event: KeyboardEvent) {
     activeIndex.value = (activeIndex.value - 1 + total) % total
     scrollActiveIntoView()
   } else if (event.key === 'Enter') {
-    const current = filteredItems.value[activeIndex.value]
-    if (current) {
-      event.preventDefault()
-      current.run()
-    }
+    event.preventDefault()
+    event.stopPropagation()
+    if (!event.repeat) filteredItems.value[activeIndex.value]?.run()
   } else if (event.key === 'Escape' && query.value) {
     event.preventDefault()
     event.stopPropagation()
@@ -273,6 +272,7 @@ function onInputKeydown(event: KeyboardEvent) {
 }
 
 function onGlobalKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || event.repeat) return
   const hotkey = isMacPlatform
     ? (event.metaKey && !event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'k')
     : (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'k')

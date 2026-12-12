@@ -284,7 +284,7 @@ function restoreMenuFocus(event: Event) {
   background: var(--brand-color-fill-secondary);
 }
 .workbench-rail .rail-link:focus-visible {
-  outline: 2px solid var(--yss-color-primary-control);
+  outline: 2px solid var(--workbench-nav-focus, var(--yss-color-primary-control));
   outline-offset: -2px;
 }
 .workbench-rail .rail-link[aria-current] {

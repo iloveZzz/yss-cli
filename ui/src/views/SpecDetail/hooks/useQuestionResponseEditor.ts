@@ -53,17 +53,20 @@ function action(specId: string, item: QuestionView, draft: QuestionDraft): Respo
     reviewUtcOffsetMinutes: defer ? dateOffset(draft.reviewAt, item) : 0
   }
 }
-function validationMessage(draft: QuestionDraft, item: QuestionView): string {
-  if (draft.responseKind === 'answer')
-    return draft.answer.trim() ? '' : '请填写本次答复或补充依据。'
-  if (!draft.reason.trim() || !draft.impact.trim() || !draft.excludedScope.trim() ||
-    (!draft.reviewAt && !draft.reviewWhen.trim()))
-    return '延期须填写原因、影响、排除范围，以及复查日期或触发条件。'
+function validationIssue(draft: QuestionDraft, item: QuestionView) {
+  if (draft.responseKind === 'answer') {
+    if (!draft.answer.trim()) return { field: 'answer', message: '请填写本次答复或补充依据。' }
+    return
+  }
+  if (!draft.reason.trim()) return { field: 'reason', message: '请填写延期原因。' }
+  if (!draft.impact.trim()) return { field: 'impact', message: '请填写延期的影响范围。' }
+  if (!draft.excludedScope.trim()) return { field: 'excluded', message: '请填写从本次确认中排除的范围。' }
+  if (!draft.reviewAt && !draft.reviewWhen.trim())
+    return { field: 'date', message: '请填写复查日期或复查触发条件。' }
   if (item.question.blocking && draft.excludedScope.trim() !== item.question.affectedScope.trim())
-    return '关键问题延期须完整排除当前问题的受影响范围。'
+    return { field: 'excluded', message: '关键问题延期须完整排除当前问题的受影响范围。' }
   if (draft.reviewAt && draft.reviewAt <= dateAtOffset(dateOffset(draft.reviewAt, item)))
-    return '复查日期须晚于今天。'
-  return ''
+    return { field: 'date', message: '复查日期须晚于今天。' }
 }
 async function readTarget(specId: string, item: QuestionView): Promise<QuestionTarget> {
   const target = await getTarget<QuestionDraft>(action(specId, item, fields(item)))
@@ -309,8 +312,11 @@ export function useQuestionResponseEditor(
       await drafts.flush()
       const current = await readTarget(target.specId, target.question)
       if (own !== generation || !compare(current)) return
-      error.value = validationMessage(submitted, current.question)
-      if (error.value) return
+      const issue = validationIssue(submitted, current.question)
+      if (issue) {
+        error.value = issue.message
+        return issue
+      }
       let result: MutationResult
       try {
         result = await submit(action(target.specId, current.question, submitted),

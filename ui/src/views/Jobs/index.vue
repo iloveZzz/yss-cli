@@ -613,6 +613,7 @@ const pageActionsInToolbar = useDshPageActions(() => [
             :key="job.id"
             :run-id="artifactRun.id"
             :job-id="job.id"
+            :job-title="jobTitle(job)"
             :direct="artifactRun.workspaceMode === 'direct'"
             :archived="artifactRun.jobId !== job.id"
             :running="!terminalJob(job.status)"

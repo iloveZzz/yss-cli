@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Alert } from '@/components/ui/alert'
 import { Textarea } from '@/components/ui/textarea'
-import { computed, nextTick, onBeforeUnmount, useId, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
@@ -74,10 +74,26 @@ async function adoptConflictEntry(entry: QuestionResponse) {
   await nextTick()
   if (entry.kind === 'answer') answerField.value?.focus()
 }
+const validation = shallowRef<Awaited<ReturnType<typeof save>>>()
+watch(form, () => {
+  if (validation.value?.message === error.value) error.value = ''
+  validation.value = undefined
+})
+function fieldState(field: string, hint?: string) {
+  const issue = validation.value
+  const invalid = issue?.field === field && issue.message === error.value
+  return {
+    'aria-invalid': invalid || undefined,
+    'aria-describedby': [hint, invalid && `${id}-error`].filter(Boolean).join(' ') || undefined
+  }
+}
 async function submitForm() {
-  await save()
-  if (error.value && form.responseKind === 'answer' && !form.answer.trim())
-    answerField.value?.focus()
+  validation.value = undefined
+  const issue = await save()
+  if (!issue || !open.value) return
+  validation.value = issue
+  await nextTick()
+  document.getElementById(`${id}-${issue.field}`)?.focus()
 }
 </script>
 <template>
@@ -151,8 +167,7 @@ async function submitForm() {
               <Button v-if="oldAnswer && !review" type="button" variant="outline" :title="`沿用 ${oldAnswer.id}`" @click="reuseAnswer">沿用原答复</Button>
             </div>
             <Textarea :id="`${id}-answer`" ref="answerField" v-model="form.answer" name="answer" rows="3"
-              placeholder="填写适用于当前问题的答复" required :aria-invalid="!!error && !form.answer.trim()"
-              :aria-describedby="`${id}-hint`" />
+              placeholder="填写适用于当前问题的答复" required v-bind="fieldState('answer', `${id}-hint`)" />
           </div>
           <Button v-if="question.question.recommendation" type="button" variant="outline" class="recommendation"
             @click="form.answer = question.question.recommendation">采用推荐答案</Button>
@@ -160,19 +175,19 @@ async function submitForm() {
         <template v-else>
           <label :for="`${id}-reason`">
             延期原因
-            <Textarea :id="`${id}-reason`" v-model="form.reason" name="reason" rows="2" required />
+            <Textarea :id="`${id}-reason`" v-model="form.reason" name="reason" rows="2" required v-bind="fieldState('reason')" />
           </label>
           <label :for="`${id}-impact`">
             影响范围
-            <Textarea :id="`${id}-impact`" v-model="form.impact" name="impact" rows="2" required />
+            <Textarea :id="`${id}-impact`" v-model="form.impact" name="impact" rows="2" required v-bind="fieldState('impact')" />
           </label>
           <label :for="`${id}-excluded`">
             从本次确认中排除的范围
-            <Textarea :id="`${id}-excluded`" v-model="form.excludedScope" name="excludedScope" rows="2" required />
+            <Textarea :id="`${id}-excluded`" v-model="form.excludedScope" name="excludedScope" rows="2" required v-bind="fieldState('excluded')" />
           </label>
           <div class="form-grid">
             <label :for="`${id}-date`">复查日期
-              <Input :id="`${id}-date`" v-model="form.reviewAt" name="reviewAt" type="date" :aria-describedby="`${id}-review-hint`" />
+              <Input :id="`${id}-date`" v-model="form.reviewAt" name="reviewAt" type="date" v-bind="fieldState('date', `${id}-review-hint`)" />
             </label>
             <label :for="`${id}-condition`">或复查触发条件
               <Input :id="`${id}-condition`" v-model="form.reviewWhen" name="reviewWhen" :aria-describedby="`${id}-review-hint`" />
@@ -185,7 +200,7 @@ async function submitForm() {
         </template>
         <p :id="`${id}-hint`" class="muted">保存后进入待回写，落实到相关规格与产物后更新结果。</p>
       </template>
-      <Alert v-if="error" role="alert" class="notice error">{{ error }}</Alert>
+      <Alert v-if="error" :id="`${id}-error`" role="alert" class="notice error">{{ error }}</Alert>
       <p v-if="notice" role="status">{{ notice }}</p>
       <div v-if="review">
         <Button type="button" variant="outline" :disabled="busy" @click="acceptReview">
@@ -239,6 +254,7 @@ async function submitForm() {
 }
 .conflict-candidate-head .muted { font-size: 12px; }
 .answer-field { display: grid; gap: 6px; }
+.answer-field textarea { min-height: 76px; }
 .answer-label { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .answer-label label { font-weight: 550; }
 .recommendation { align-self: flex-start; }

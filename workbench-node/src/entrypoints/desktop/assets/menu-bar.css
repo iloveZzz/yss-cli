@@ -4,20 +4,20 @@
   color: var(--text);
   background: transparent;
   /* The desktop WebView bundles separately from ui/src/styles/tokens.css. */
-  --title: #171a20;
-  --text: #25272b;
-  --muted: #5a606b;
-  --line: #e0e4ef;
-  --outline: #cbd2e1;
-  --primary: #3e6ae1;
-  --accent: #345cc9;
+  --title: #19263e;
+  --text: #1c273c;
+  --muted: #556279;
+  --line: #dfe5ef;
+  --outline: #ccd7e8;
+  --primary: #365fd5;
+  --accent: #2a50bd;
   --attention: #96501e;
   --connected: #278164;
   --status-dot: #738095;
   --error: #bd3037;
   --hover: #e6ecfb;
   --pressed: #dce5fa;
-  --panel-bg: #f0f2fa;
+  --panel-bg: linear-gradient(145deg, #ffebd4, #edf5fc 40%, #e8edfe 84%, #e8e2fc);
   --card-bg: #fff;
 }
 
@@ -262,6 +262,9 @@ h2 { color: var(--title); font-size: .875rem; font-weight: 680; }
   :is(.icon-button, .exit-button):active:not([aria-disabled='true']) { transform: translateY(1px) scale(.94); }
   #refresh[aria-disabled='true'] svg { animation: refresh 780ms 160ms linear 3; }
   @keyframes refresh { to { transform: rotate(360deg); } }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root { --panel-bg: #f4f7ff; }
 }
 @media (prefers-contrast: more) {
   :root {

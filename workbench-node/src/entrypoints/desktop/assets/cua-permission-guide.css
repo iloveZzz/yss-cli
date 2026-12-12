@@ -1,13 +1,13 @@
 :root {
   color-scheme: light dark;
-  --bg: rgba(255, 255, 255, 0.94);
-  --surface: #f7f8fa;
+  --bg: linear-gradient(150deg, #fff0de, #f4f8ff 40%, #edeafd);
+  --surface: #fff;
   --surface-hover: #eef2ff;
   --border: rgba(15, 23, 42, 0.12);
-  --text: #0f172a;
-  --muted: #64748b;
-  --primary: #2563eb;
-  --primary-hover: #1d4ed8;
+  --text: #1c273c;
+  --muted: #556279;
+  --primary: #365fd5;
+  --primary-hover: #2a50bd;
   --success: #059669;
   --success-bg: rgba(16, 185, 129, 0.12);
   --warn-bg: rgba(245, 158, 11, 0.12);
@@ -383,10 +383,11 @@ body {
 }
 
 .btn {
-  border-radius: 8px;
+  min-height: 24px;
+  border-radius: 6px;
   font-size: 12px;
   font-weight: 600;
-  padding: 7px 11px;
+  padding: 3px 9px;
   cursor: pointer;
   border: 1px solid transparent;
   flex: 1;
@@ -523,4 +524,14 @@ body {
 
 .hidden {
   display: none !important;
+}
+
+@media (pointer: coarse) {
+  .btn { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn { transition: none; }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :root { --bg: Canvas; --text: CanvasText; --border: CanvasText; }
 }

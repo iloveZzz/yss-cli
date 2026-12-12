@@ -266,22 +266,8 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
   background: var(--yss-colors-primary-bg);
   color: var(--yss-color-primary-control-active);
 }
-.project-shortcut::before {
-  content: '';
-  position: absolute;
-  inset-block-start: 13px;
-  inset-inline-start: -5px;
-  inline-size: 3px;
-  block-size: 18px;
-  border-radius: 2px;
-  background: currentColor;
-  opacity: 0;
-  scale: .65;
-  pointer-events: none;
-}
-.project-shortcut[aria-current="page"]::before { opacity: 1; scale: 1; }
 .project-shortcut:focus-visible {
-  outline: 2px solid var(--yss-color-primary-control);
+  outline: 2px solid var(--workbench-nav-focus, var(--yss-color-primary-control));
   outline-offset: -2px;
 }
 .project-retry {
@@ -321,17 +307,10 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
   border-block-end: 1px solid var(--workbench-glass-edge);
 }
 .project-rail[data-compact='true'] .project-shortcuts { flex-direction: row; }
-.project-rail[data-compact='true'] .project-shortcut::before {
-  inset-block: auto -4px;
-  inset-inline-start: calc(50% - 9px);
-  inline-size: 18px;
-  block-size: 3px;
-}
 
 @media (prefers-reduced-motion: no-preference) {
   .project-rail { transition: inset-inline-start var(--workbench-motion-panel) var(--workbench-motion-ease); }
   .project-shortcut { transition: background-color var(--workbench-motion-fast), box-shadow var(--workbench-motion-fast); }
-  .project-shortcut::before { transition: opacity var(--workbench-motion-fast), scale var(--workbench-motion-panel) var(--workbench-motion-ease); }
   .project-avatar { transition: transform var(--workbench-motion-fast) var(--workbench-motion-ease); }
   .project-shortcut:active .project-avatar { transform: translateY(1px) scale(.93); }
 }
@@ -341,6 +320,5 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
 @media (forced-colors: active) {
   .project-rail { border-color: CanvasText; }
   .project-shortcut[aria-current="page"], .project-shortcut:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
-  .project-shortcut[aria-current="page"]::before { background: Highlight; }
 }
 </style>

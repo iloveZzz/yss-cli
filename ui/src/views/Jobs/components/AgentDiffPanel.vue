@@ -27,10 +27,13 @@ import {
 import { ApiError, errorMessage } from '@/services/workbench'
 import { readableValue, requestId } from '@/services/workbench-platform'
 import { useWorkbench } from '@/hooks/useWorkbench'
+import { computeLineDiff } from '@/features/assistant-conversation'
+import JobReviewSurface from './JobReviewSurface.vue'
 import AgentRebindPanel from './AgentRebindPanel.vue'
 const props = defineProps<{
   runId: string
   jobId: string
+  jobTitle: string
   direct: boolean
   archived: boolean
   running: boolean
@@ -39,6 +42,7 @@ const props = defineProps<{
 const emit = defineEmits<{ accepted: [] }>()
 const { snapshot } = useWorkbench()
 const comparisonId = useId()
+const fullReview = shallowRef(false)
 const diff = shallowRef<AgentDiffSummary>()
 const fileDetail = shallowRef<AgentDiffFile>()
 const fileError = shallowRef('')
@@ -129,10 +133,43 @@ watch([expanded, diff, () => props.visible], ([id, preview, visible], _, onClean
     if (!request.signal.aborted) fileReading.value = false
   })
 })
+// Compare against the write target when available. Never display a truncated diff as a complete file.
+const reviewLines = computed(() => {
+  const detail = fileDetail.value
+  if (!fullReview.value || !detail || detail.binary) return
+  const before = canReceive.value ? detail.currentText : detail.initialText
+  const after = detail.resultText
+  if (before == null || after == null || before === after) return
+  const diff = computeLineDiff(before, after)
+  if (diff.truncated) return
+  return {
+    before: diff.lines.filter(line => line.oldLine !== null),
+    after: diff.lines.filter(line => line.newLine !== null)
+  }
+})
 function fileText(descriptor: AgentFileSummary['result'], content: string | null | undefined, missing: string) {
   if (!descriptor) return missing
   if (fileDetail.value?.binary) return descriptor.sha256
   return content ?? `正文超出预览范围 · SHA-256 ${descriptor.sha256}`
+}
+function fileVersions(file: AgentFileSummary, detail: AgentDiffFile) {
+  const lines = reviewLines.value
+  const versions = [{
+    label: '运行起点',
+    content: fileText(file.initial, detail.initialText, '文件不存在'),
+    lines: canReceive.value ? undefined : lines?.before
+  }]
+  if (canReceive.value) versions.push({
+    label: '原工程当前内容',
+    content: fileText(file.current, detail.currentText, '文件不存在'),
+    lines: lines?.before
+  })
+  versions.push({
+    label: direct.value ? '本轮结束' : '运行结果',
+    content: fileText(file.result, detail.resultText, '文件已删除'),
+    lines: lines?.after
+  })
+  return versions
 }
 let generation = 0
 let acceptGeneration = 0
@@ -154,11 +191,22 @@ function readReceipt(own: number) {
     if (own === generation) receiptError.value = errorMessage(cause)
   })
 }
-function clearReview() {
-  diff.value = undefined
+function resetChoice() {
   selected.value = []
   acknowledged.value = []
   expanded.value = ''
+}
+watch([accepting, verifying], ([writing, checking]) => {
+  if (!fullReview.value || writing || checking) return
+  const target = error.value ? 'error' : receiptError.value ? 'receipt-error' : 'receipt'
+  document.getElementById(`${comparisonId}-${target}`)?.focus()
+}, { flush: 'post' })
+watch(fullReview, (open) => {
+  if (!open) resetChoice()
+})
+function clearReview() {
+  diff.value = undefined
+  resetChoice()
   readFailed.value = false
 }
 async function refresh(resetSelection = false) {
@@ -191,6 +239,7 @@ watch(
   () => [props.runId, props.jobId, props.archived, props.running],
   () => {
     // A running view and a finished snapshot use different review baselines.
+    fullReview.value = false
     generation++
     acceptGeneration++
     clearReview()
@@ -207,7 +256,10 @@ watch(
 watch(
   () => props.visible,
   (visible) => {
-    if (visible && !diff.value && !reading.value) void refresh()
+    if (!visible) {
+      fullReview.value = false
+      resetChoice()
+    } else if (!busy.value) void refresh(true)
   }
 )
 onBeforeUnmount(() => {
@@ -277,16 +329,24 @@ async function verify() {
 }
 </script>
 <template>
-  <section class="platform-section">
-    <div class="section-heading">
-      <div>
-        <h2>{{ direct ? '运行期间的文件变化' : '变更文件' }}</h2>
-      </div>
+  <JobReviewSurface
+    v-model="fullReview"
+    :title="direct ? '运行期间的文件变化' : '变更文件'"
+    :job-title="jobTitle"
+    :locked="accepting || verifying || bindingBusy"
+    :available="!!diff && visible"
+  >
+    <template v-if="targets.length" #context>
+      <span v-for="[root, baseline] in targets" :key="root" class="review-target">
+        {{ root }} · {{ baseline.branch?.replace(/^refs\/heads\//, '') || '分离 HEAD' }} · HEAD {{ baseline.head.slice(0, 12) }}
+      </span>
+    </template>
+    <template #refresh>
       <Button type="button" variant="outline" :aria-disabled="busy || (direct && running)" @click="!busy && refresh()">
         重新读取差异
       </Button>
-    </div>
-    <Alert v-if="error" variant="destructive" class="notice error">
+    </template>
+    <Alert v-if="error" :id="`${comparisonId}-error`" tabindex="-1" variant="destructive" class="notice error">
       <AlertDescription class="text-current">
         <p>{{ error }}</p>
         <p v-if="readFailed && diff">{{ direct ? '当前显示上次读取的差异。' : '当前显示上次读取的差异，请重新读取后再接收文件。' }}</p>
@@ -304,7 +364,11 @@ async function verify() {
     <Alert v-if="running" role="status" class="notice">
       <AlertDescription class="text-current">{{ direct ? '运行结束后可查看运行期间的文件变化。' : '正在展示隔离工作区的变更。运行结束后可接收文件。' }}</AlertDescription>
     </Alert>
-    <Card v-if="targets.length" class="accept-targets gap-2 py-4 shadow-none">
+    <JobDisclosure v-if="fullReview && targets.length">
+      <template #label>完整 Git 基线</template>
+      <pre v-for="[root, baseline] in targets" :key="root">{{ root }} · {{ readableValue(baseline) }}</pre>
+    </JobDisclosure>
+    <Card v-else-if="targets.length" class="accept-targets gap-2 py-4 shadow-none">
       <CardHeader class="px-4"><CardTitle>{{ direct ? '运行基线' : '接收目标' }}</CardTitle></CardHeader>
       <CardContent class="px-4">
         <dl>
@@ -341,7 +405,7 @@ async function verify() {
         >
       </div>
     </div>
-    <div v-if="diff" class="diff-results">
+    <div v-if="diff" class="diff-results" :class="{ 'full-review': fullReview }">
       <div
         v-if="files.length"
         class="file-scroll"
@@ -410,17 +474,14 @@ async function verify() {
                     <p v-if="fileError" class="warning-text" role="alert">{{ fileError }}</p>
                     <p v-if="fileDetail?.binary" class="muted">二进制文件 · SHA-256</p>
                     <div v-if="fileDetail" class="three-way">
-                      <section>
-                        <h3>运行起点</h3>
-                        <pre>{{ fileText(file.initial, fileDetail.initialText, '文件不存在') }}</pre>
-                      </section>
-                      <section v-if="canReceive">
-                        <h3>原工程当前内容</h3>
-                        <pre>{{ fileText(file.current, fileDetail.currentText, '文件不存在') }}</pre>
-                      </section>
-                      <section>
-                        <h3>{{ direct ? '本轮结束' : '运行结果' }}</h3>
-                        <pre>{{ fileText(file.result, fileDetail.resultText, '文件已删除') }}</pre>
+                      <section v-for="version in fileVersions(file, fileDetail)" :key="version.label">
+                        <h3>{{ version.label }}</h3>
+                        <pre v-if="version.lines" tabindex="0" role="region" :aria-label="version.label" class="changes"><span
+                          v-for="(line, n) in version.lines"
+                          :key="n"
+                          :data-kind="line.kind"
+                        >{{ line.text }}</span></pre>
+                        <pre v-else tabindex="0" role="region" :aria-label="version.label">{{ version.content }}</pre>
                       </section>
                     </div>
                     <Field v-if="canReceive && file.conflict" orientation="horizontal" class="conflict-check">
@@ -446,22 +507,24 @@ async function verify() {
       </Empty>
       <LoadingIndicator :active="reading && !accepting" placement="overlay" label="正在重新读取差异" />
     </div>
-    <div v-if="canReceive" class="form-actions">
-      <Button
-        type="button"
-        :disabled="busy || !canReview || !chosen.length"
-        @click="accept"
-      >
-        <LoadingIndicator :active="accepting" />
-        {{ accepting ? '正在接收…' : `接收选中文件（${chosen.length}）` }}
-      </Button>
-      <Button v-if="canVerify" type="button" variant="outline" :disabled="busy" @click="verify">
-        <LoadingIndicator :active="verifying" />
-        核实接收结果
-      </Button>
-    </div>
-    <p v-if="receiptError" class="warning-text" role="alert">{{ receiptError }}</p>
-    <section v-if="canReceive && result" class="acceptance-result" aria-label="最近接收结果">
+    <template #actions>
+      <div v-if="canReceive" class="form-actions">
+        <Button
+          type="button"
+          :disabled="busy || !canReview || !chosen.length"
+          @click="accept"
+        >
+          <LoadingIndicator :active="accepting" />
+          {{ accepting ? '正在接收…' : `接收选中文件（${chosen.length}）` }}
+        </Button>
+        <Button v-if="canVerify" type="button" variant="outline" :disabled="busy" @click="verify">
+          <LoadingIndicator :active="verifying" />
+          核实接收结果
+        </Button>
+      </div>
+    </template>
+    <p v-if="receiptError" :id="`${comparisonId}-receipt-error`" tabindex="-1" class="warning-text" role="alert">{{ receiptError }}</p>
+    <section v-if="canReceive && result" :id="`${comparisonId}-receipt`" tabindex="-1" class="acceptance-result" aria-label="最近接收结果">
       <h3>最近接收结果</h3>
       <p
         v-for="project in result.projects"
@@ -482,9 +545,64 @@ async function verify() {
         <pre>{{ readableValue(result) }}</pre>
       </JobDisclosure>
     </section>
-  </section>
+  </JobReviewSurface>
 </template>
 <style scoped>
+@container (width >= 780px) {
+  .comparison-content .three-way:has(> section:nth-child(3)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (width < 780px) {
+  .comparison-content .three-way { grid-template-columns: minmax(0, 1fr); }
+}
+.three-way pre {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.full-review .file-scroll {
+  max-height: none;
+  overscroll-behavior-y: auto;
+}
+.full-review .files-table .comparison {
+  background: var(--workbench-glass-pane);
+  padding-inline: 0;
+}
+.full-review .comparison-content {
+  inset-inline-start: 0;
+  max-inline-size: min(100%, 100cqi);
+}
+.full-review .three-way > section {
+  padding: 0;
+  margin-top: 10px;
+  border: 1px solid var(--yss-colors-border);
+  border-radius: 10px;
+  overflow: clip;
+}
+.full-review .three-way h3 {
+  padding: 10px 12px;
+  color: var(--yss-colors-text-title);
+  background: #f1f5fb;
+}
+.full-review .three-way pre {
+  padding: 8px 12px;
+  margin: 0;
+  max-height: 45vh;
+  overflow: auto;
+  line-height: 1.75;
+  font-size: 12px;
+}
+.full-review .three-way pre:focus-visible { outline-offset: -3px; }
+.changes span {
+  display: block;
+  min-height: 1lh;
+  margin-inline: -12px;
+  padding-inline: 12px;
+}
+.changes [data-kind='added'] { color: #156443; background: #e2f7ea; }
+.changes [data-kind='removed'] { color: #9e3036; background: #ffebed; }
+.changes [data-kind='added']::before { content: '+ '; }
+.changes [data-kind='removed']::before { content: '− '; }
+.review-target { display: block; }
+.review-target + .review-target { margin-top: 3px; }
 .section-heading button[aria-disabled='true'] {
   opacity: 0.65;
 }

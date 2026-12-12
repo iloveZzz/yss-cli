@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>YSS · 现有桌面页面样式对照</title>
+  <style>
+    * {box-sizing:border-box}
+    body {margin:0;background:#eff3f9;color:#1c273c;font:13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+    header,nav,.versions,footer {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+    header {gap:10px 22px;padding:10px 18px;background:white;border-bottom:1px solid #dce4ef}
+    h1 {font-size:14px;margin:0}
+    .versions {margin-left:auto}
+    button,a {color:inherit;font:inherit}
+    button {border:0;cursor:pointer;padding:4px 12px;border-radius:6px;background:transparent}
+    button:hover {background:#eef1f7}
+    button[aria-pressed=true] {background:#eaf0ff;color:#244aac;font-weight:600}
+    .versions button[aria-pressed=true] {background:#365fd5;color:white}
+    button:focus-visible,a:focus-visible {outline:2px solid #62666c;outline-offset:2px}
+    main {max-width:1412px;margin:0 auto;padding:14px 18px}
+    img {display:block;width:100%;height:auto;border-radius:10px;box-shadow:0 3px 18px #19294014}
+    main.compact {max-width:756px}
+    footer {justify-content:space-between;gap:8px;margin-top:11px;color:#47556d}
+    p {margin:0}
+    a {color:#254fbc}
+    @media(max-width:700px){header, main{padding:10px}.versions {margin:0}}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>桌面样式对照</h1>
+    <nav aria-label="选择页面">
+      <button data-page="app" aria-pressed="true">工作台</button>
+      <button data-page="form" aria-pressed="false">工程登记</button>
+      <button data-page="specs" aria-pressed="false">规格管理</button>
+      <button data-page="short" aria-pressed="false">短窗规格</button>
+      <button data-page="narrow" aria-pressed="false">窄窗登记</button>
+    </nav>
+    <div role="group" aria-label="选择版本" class="versions">
+      <button data-version="baseline" aria-pressed="false">现有界面</button>
+      <button data-version="preview" aria-pressed="true">样式预览</button>
+    </div>
+  </header>
+  <main>
+    <img id="screen" src="visuals/app-preview.png" width="1376" height="840" alt="工作台 · 样式预览">
+    <footer><p id="summary" aria-live="polite"></p><a href="dist/index.html">打开离线交互原型</a></footer>
+  </main>
+  <script>
+    const pages = {
+      app:'保留原有栏目与工程栏，选中项仅用浅底和轻阴影。',
+      form:'保留上方标签、说明和底部操作，输入框由 34 px 调至 24 px。',
+      specs:'保留筛选条件、视图、排序和表格列，搜索框与筛选按钮统一为 24 px。',
+      short:'展开筛选时仍能读到首行，可在表内滚动到最后一项。',
+      narrow:'工程名称和路径输入框由 34 px 调至 44 px，字号由 13 px 调至 16 px。'
+    }
+    const screenImage = document.getElementById('screen')
+    const summary = document.getElementById('summary')
+    let selected = Object.hasOwn(pages,location.hash.slice(1)) ? location.hash.slice(1) : 'app'
+    let version = 'preview'
+    function show() {
+      const page = document.querySelector('[data-page="'+selected+'"]')
+      const item = document.querySelector('[data-version="'+version+'"]')
+      for (const button of document.querySelectorAll('button')) button.setAttribute('aria-pressed',String(button===page || button===item))
+      screenImage.alt = page.textContent + ' · ' + item.textContent
+      screenImage.src = 'visuals/'+selected+'-'+version+'.png'
+      const compact = selected === 'short' || selected === 'narrow'
+      screenImage.parentElement.classList.toggle('compact', compact)
+      screenImage.width = compact ? (selected === 'short' ? 720 : 719) : 1376
+      screenImage.height = compact ? 540 : 840
+      summary.textContent = '正式页面截图 · '+screenImage.getAttribute('width')+' × '+screenImage.getAttribute('height')+'　'+pages[selected]
+    }
+    for (const button of document.querySelectorAll('button')) button.addEventListener('click',()=>{
+      if(button.dataset.page) {selected=button.dataset.page; history.replaceState(null,'','#'+selected)}
+      else version=button.dataset.version
+      show()
+    })
+    show()
+  </script>
+</body>
+</html>

@@ -1,0 +1,208 @@
+/* A visual layer over the existing UI. Keep native geometry and all page layouts. */
+:root:has(.app-shell:not([data-bot-workspace])) {
+  --brand-color-text: #1c273c;
+  --brand-color-text-secondary: #556279;
+  --yss-colors-text-title: #19263e;
+  --yss-color-primary-control: #365fd5;
+  --yss-color-primary-control-hover: #2a50bd;
+  --yss-color-primary-control-active: #254fbc;
+  --yss-colors-primary-bg: #edf3ff;
+  --yss-colors-border: #dfe5ef;
+  --yss-colors-border-control: #ccd7e8;
+  --workbench-glass-card: #fff;
+  --workbench-glass-pane: #fff;
+  --workbench-glass-popup: #fff;
+  --workbench-glass-edge: #dce4ef;
+  --workbench-topbar-border: #bdcce380;
+  --workbench-sidebar-divider: #bdcce372;
+  --workbench-topbar-surface: #f1f5fa;
+  --workbench-sidebar-surface: #eff4fc;
+  --workbench-topbar-wash: linear-gradient(102deg, #ffead2a8, #edf6faad 45%, #dfebffb8);
+  --workbench-sidebar-wash: linear-gradient(170deg, #ffffff29, #f2f6fbc7 43%, #f2f6fba8);
+  --workbench-glass-panel-shadow: 0 2px 4px #18315306, 0 7px 20px -12px #18315319;
+}
+@supports (backdrop-filter: blur(8px)) {
+  :root:has(.app-shell:not([data-bot-workspace])) {
+    --workbench-topbar-surface: #ffffff85;
+    --workbench-sidebar-surface: #ffffff2b;
+  }
+}
+.app-shell:not([data-bot-workspace]) {
+  background:
+    radial-gradient(ellipse 55% 69% at 0% 0%, #ffe5be, #feeddd9e 38%, transparent 90%),
+    radial-gradient(ellipse 51% 70% at 94% 104%, #dfd6fd91, transparent 90%),
+    linear-gradient(180deg, #f5faff4d, #f4f6fb99 65%, #ebeffc55),
+    url('@/assets/bot/tide.svg') center/cover no-repeat,
+    #e6eef8;
+}
+.app-shell:not([data-bot-workspace]) :is(.rail-link, .project-shortcut)[aria-current] {
+  background: linear-gradient(145deg, #fffffffa, #f6f7f9da);
+  box-shadow:
+    inset 0 1px 1px white,
+    0 1px 4px #19294815;
+}
+.app-shell:not([data-bot-workspace]) :is(.rail-link, .project-shortcut)[aria-current]::before {
+  content: none;
+}
+.app-shell:not([data-bot-workspace])
+  :is(.workbench-rail .rail-link, .project-rail .project-shortcut):focus-visible {
+  outline: 2px solid #62666c;
+  outline-offset: -2px;
+}
+
+/* Keep a usable table viewport when the open filters consume the first screen.
+   The existing outer scroll region can then reveal the table and its footer. */
+.app-shell:not([data-bot-workspace]) .specs-results-region:has(.result-list) {
+  min-block-size: 182px; /* 180px table and two borders */
+}
+.app-shell:not([data-bot-workspace]) .specs-results-region:has(.result-list .load-more) {
+  min-block-size: 258px; /* table, action and footer padding */
+}
+
+/* Fit the existing controls together where possible. Extra conditions still wrap. */
+@media (max-height: 680px), (width < 820px) {
+  .app-shell:not([data-bot-workspace]) .spec-query {
+    margin-bottom: 6px;
+    .query-toolbar,
+    .work-filter-panel.embedded {
+      padding: 6px 10px;
+    }
+    .query-toolbar,
+    .query-toolbar-right,
+    .filter-main,
+    .filter-selects {
+      gap: 6px;
+    }
+    .sort-select {
+      width: 112px;
+    }
+    .query-toolbar .saved-views {
+      flex-basis: auto;
+    }
+    .saved-views .view-select {
+      width: 136px;
+      flex: 0 1 136px;
+    }
+    .search-field {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-basis: 280px;
+    }
+    .search-label {
+      margin: 0;
+    }
+    .search-control {
+      flex: 1;
+      min-width: 0;
+    }
+    .filter-hint {
+      margin-top: 4px;
+    }
+    .filter-picker:has(.filter-options-toggle[aria-expanded='false']) {
+      flex-basis: auto;
+    }
+  }
+}
+
+/* Alerts have a full-width utility and horizontal margins inside a clipped panel. */
+.app-shell:not([data-bot-workspace]) .issues-panel :is(.source-warnings, .results-notice) {
+  width: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The existing defaults are already compact. Only normalize form overrides on desktop. */
+@media (min-width: 720px) and (pointer: fine) {
+  :root:has(.app-shell:not([data-bot-workspace])) {
+    :is(.form-stack, .inline-form) {
+      gap: 10px;
+    }
+    :is(.form-stack, .inline-form)
+      :is([data-slot='input'], select, [data-slot='select-trigger']):is(
+        :not([data-size]),
+        [data-size='default'],
+        [data-size='mini'],
+        [data-size='xs']
+      ),
+    .inline-form > [data-slot='button']:is([data-size='xs'], [data-size='default'], [data-size='mini']) {
+      height: 24px;
+      min-height: 24px;
+      padding-inline: 8px;
+      border-radius: 6px;
+      font-size: 12px;
+    }
+    .form-stack [data-slot='field'] {
+      gap: 4px;
+    }
+    .spec-query .query-collapse-toggle,
+    .spec-query .sort-control,
+    .platform-section #cua-handoff-timeout,
+    .platform-section [data-slot='button'][data-size='sm'],
+    .platform-section [data-slot='select-trigger'][data-size='sm'],
+    .platform-section [data-slot='input'][data-size='mini'],
+    .home-preview [data-slot='input'][data-size='mini'],
+    .project-search [data-slot='input'],
+    .search-control .work-search,
+    .work-filter-panel .filter-trigger,
+    .saved-views .view-select {
+      min-block-size: 24px;
+      block-size: 24px;
+      padding-block: 0;
+      border-radius: 6px;
+      font-size: 12px;
+    }
+    .project-search [data-slot='input'],
+    .search-control .work-search {
+      padding-inline-start: 28px;
+    }
+    .project-search .project-search-icon,
+    .search-control > svg {
+      width: 14px;
+      height: 14px;
+      inset-inline-start: 8px;
+    }
+  }
+}
+/* Project dialogs are teleported outside .app-shell. */
+@media (width < 720px), (pointer: coarse) {
+  :root:has(.app-shell:not([data-bot-workspace])) {
+    :is(.form-stack, .inline-form, .platform-section)
+      :is([data-slot='input'], [data-slot='select-trigger'], select, #cua-handoff-timeout),
+    .project-search [data-slot='input'],
+    .search-control .work-search {
+      min-block-size: 44px;
+      font-size: 16px;
+    }
+    .workbench-dialog .form-actions [data-slot='button'],
+    .workbench-dialog .dialog-actions > [aria-label='关闭对话框'] {
+      min-inline-size: 44px;
+      min-block-size: 44px;
+    }
+    .spec-query :is(.query-toolbar button, .filter-trigger),
+    :is(.form-stack, .inline-form, .platform-section) [data-slot='button'] {
+      min-block-size: 44px;
+    }
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :root:has(.app-shell:not([data-bot-workspace])) {
+    --workbench-topbar-surface: #f4f7ff;
+    --workbench-sidebar-surface: #f4f7ff;
+    --workbench-topbar-wash: none;
+    --workbench-sidebar-wash: none;
+    --workbench-glass-blur: none;
+    --brand-color-text-secondary: #38445b;
+    --workbench-glass-edge: #8d9db5;
+  }
+}
+@media (forced-colors: active) {
+  .app-shell:not([data-bot-workspace]) {
+    background: Canvas;
+  }
+  .app-shell:not([data-bot-workspace]) :is(.rail-link, .project-shortcut)[aria-current],
+  .app-shell:not([data-bot-workspace])
+    :is(.workbench-rail .rail-link, .project-rail .project-shortcut):focus-visible {
+    outline: 2px solid Highlight;
+  }
+}

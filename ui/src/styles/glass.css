@@ -34,10 +34,11 @@
   background-image: var(--workbench-glass-wash);
 }
 
-.app-shell .project-shortcut[aria-current],
-.app-shell .rail-link[aria-current] {
-  background-image: var(--workbench-glass-wash);
-  box-shadow: var(--workbench-glass-rim);
+.app-shell:not([data-bot-workspace]) .project-shortcut[aria-current] {
+  background: linear-gradient(145deg, #fffffffa, #f6f7f9da);
+}
+.app-shell:not([data-bot-workspace]) :is(.rail-link, .project-shortcut)[aria-current] {
+  box-shadow: inset 0 1px 1px white, 0 1px 4px #19294815;
 }
 
 [data-slot='tabs-indicator'] {

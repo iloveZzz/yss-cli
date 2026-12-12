@@ -96,17 +96,23 @@ const activeFilterCount = computed(() => {
 function tableScrollEl() {
   return document.querySelector<HTMLElement>('#main .work-items-scroll')
 }
+function pageScrollEl() {
+  return document.querySelector<HTMLElement>('#main .loading-region-scroll:has(.spec-query)')
+}
 function rows() {
   return Array.from(document.querySelectorAll<HTMLElement>('#main [data-spec-id]'))
 }
 function rememberPosition(value: DisplayState = display.value) {
-  value.scrollTop = window.scrollY
+  const page = pageScrollEl()
+  value.scrollTop = page?.scrollTop ?? window.scrollY
   const tableEl = tableScrollEl()
   value.tableTop = tableEl?.scrollTop ?? 0
   value.tableLeft = tableEl?.scrollLeft ?? 0
+  const top = Math.max(page?.getBoundingClientRect().top ?? 0, tableEl?.querySelector('thead th')?.getBoundingClientRect().bottom ?? 0)
+  const bottom = Math.min(page?.getBoundingClientRect().bottom ?? window.innerHeight, tableEl?.getBoundingClientRect().bottom ?? window.innerHeight)
   const row = rows().find((element) => {
     const rect = element.getBoundingClientRect()
-    return rect.bottom > 0 && rect.right > 0 && rect.left < window.innerWidth
+    return rect.bottom > top && rect.top < bottom && rect.right > 0 && rect.left < window.innerWidth
   })
   value.anchor = row?.dataset.specId
     ? { id: row.dataset.specId, top: row.getBoundingClientRect().top }
@@ -144,8 +150,11 @@ watch(
       if (tableEl) tableEl.scrollTo({ top: saved.tableTop, left: saved.tableLeft, behavior: 'instant' })
       const anchor = saved.anchor
       const row = anchor && rows().find((element) => element.dataset.specId === anchor.id)
-      const top = anchor && row ? window.scrollY + row.getBoundingClientRect().top - anchor.top : saved.scrollTop
-      window.scrollTo({ top, behavior: 'instant' })
+      const page = pageScrollEl()
+      const offset = page?.scrollTop ?? window.scrollY
+      const top = anchor && row ? offset + row.getBoundingClientRect().top - anchor.top : saved.scrollTop
+      const viewport = page ?? window
+      viewport.scrollTo({ top, behavior: 'instant' })
       restorePosition.value = false
     }
   },
@@ -427,6 +436,11 @@ function all() {
   gap: 8px 12px;
   margin-left: auto;
 }
+.sort-control, .query-collapse-toggle, .query-toolbar :deep(button) {
+  min-block-size: var(--workbench-field-height);
+  block-size: var(--workbench-field-height);
+  border-radius: 6px;
+}
 .sort-control {
   color: var(--brand-color-text-secondary);
   font-size: 12px;
@@ -448,6 +462,9 @@ function all() {
   flex: 1;
   min-block-size: 0;
 }
+/* Preserve the existing table viewport and let the page scroll when filters wrap. */
+.specs-results-region:has(.result-list) { min-block-size: 182px; }
+.specs-results-region:has(.load-more) { min-block-size: 258px; }
 .result-count {
   color: var(--brand-color-text-secondary);
   font-size: 12px;
@@ -518,5 +535,13 @@ function all() {
   .sort-control :deep(.sort-select) {
     width: 126px;
   }
+}
+@media (max-height: 680px), (width < 820px) {
+  .spec-query { margin-bottom: 6px; }
+  .query-toolbar { padding: 6px 10px; }
+  .query-toolbar, .query-toolbar-right { gap: 6px; }
+  .sort-control :deep(.sort-select) { width: 112px; }
+  .query-toolbar :deep(.saved-views) { flex-basis: auto; }
+  .query-toolbar :deep(.saved-views .view-select) { width: 136px; flex: 0 1 136px; }
 }
 </style>
