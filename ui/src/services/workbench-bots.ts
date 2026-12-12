@@ -77,6 +77,13 @@ export type BotReference =
 export type BotComposerReference =
   | { kind: 'assistant'; id: string; name: string }
   | { kind: 'skill'; id: string; name: string; fingerprint: string }
+  | { kind: 'history'; id: string; name: string; fingerprint: string; query: string }
+  | { kind: 'ignore_memory'; id: string; name: string }
+export function composerReferenceLabel(ref: BotComposerReference) {
+  if (ref.kind === 'ignore_memory' && ref.name === '本轮忽略个人记忆') return ref.name + ' #' + ref.id.slice(0, 8)
+  const prefixes = { assistant: '@', skill: '$', history: '@历史 · ', ignore_memory: '本轮忽略 · ' }
+  return prefixes[ref.kind] + ref.name
+}
 export interface BotDraft {
   recipientIds?: string[]
   replyMatterId?: string
@@ -236,7 +243,26 @@ export type BotFolderMode = 'default' | 'selected' | 'blocked'
 export interface BotDirectoryScope {
   mode: BotFolderMode; directories: Record<string, unknown>; unavailable: string[]; reason: string | null
 }
+export type BotMemoryScope = 'assistant' | 'project'
+export type BotMemoryCategory = 'preference' | 'rule' | 'decision' | 'correction' | 'fact'
+export interface BotMemorySource {
+  kind: string; id: string; conversationId?: string; roundId?: string; excerpt?: string
+}
 export interface BotMemory {
+  validFrom?: string
+  validUntil?: string
+  lastVerifiedAt?: string
+  scope?: BotMemoryScope
+  projectId?: string | null
+  reviewStatus?: 'pending' | 'confirmed' | 'recheck'
+  lifecycleStatus?: 'active' | 'archived' | 'superseded' | 'forgotten'
+  category?: BotMemoryCategory
+  sourceRefs?: BotMemorySource[]
+  revision?: number
+  supersedes?: string
+  supersededBy?: string
+  intent?: 'replace' | 'forget'
+  legacy?: boolean
   id: string; text: string; topic?: string; pinned?: boolean; locked?: boolean; archived?: boolean
   aliases?: string[]; pathPrefixes?: string[]
   state: 'candidate' | 'saved' | 'ignored'; conversationId: string | null; roundId: string | null; updatedAt: string
@@ -283,9 +309,11 @@ export interface BotConfiguration {
 export type BotOptionsChange =
   | { action: 'memoryEnabled'; enabled: boolean }
   | { action: 'recentWorkEnabled'; enabled: boolean }
-  | { action: 'saveMemory' | 'confirmMemory'; id: string; text: string; topic?: string; pinned?: boolean; aliases?: string[]; pathPrefixes?: string[]; sensitiveRetraction?: boolean }
+  | { action: 'saveMemory' | 'confirmMemory'; scope: BotMemoryScope; projectId: string | null; category: BotMemoryCategory; supersedes?: string
+      id: string; text: string; topic?: string; pinned?: boolean; aliases?: string[]; pathPrefixes?: string[]; sensitiveRetraction?: boolean }
   | { action: 'lockMemory'; id: string; locked: boolean }
   | { action: 'clearMemorySuppressions' }
+  | { action: 'restoreMemory'; id: string }
   | { action: 'archiveMemory'; id: string }
   | { action: 'undoMemory' }
   | { action: 'forgetMemory'; id: string }
@@ -526,6 +554,12 @@ export interface BotTrace {
     deltaSummary: string[]
     residentMemoryCount: number
     dynamicMemoryCount: number
+    historyReferenceBytes?: number
+    historyReduced?: boolean
+    memoryUsage?: {
+      items: Array<{ id: string; revision: number; source: string; topic: string; reason: string; bytes: number }>
+      bytes: number; omitted: number; limitBytes: number; omittedReasons?: string[]
+    }
     residentFactCount: number
     dynamicFactCount: number
     repoFactCount: number
@@ -752,6 +786,14 @@ export interface BotOverviewSnapshot {
       assistantId: string
       assistantName: string
       memoryId: string
+      memoryRevision?: number
+      scope?: BotMemoryScope
+      projectId?: string | null
+      category?: BotMemoryCategory
+      intent?: BotMemory['intent']
+      reviewStatus?: BotMemory['reviewStatus']
+      legacy?: boolean
+      sourceRefs?: BotMemorySource[]
       text: string
       topic: string
       revision: number
@@ -905,6 +947,10 @@ export interface CognitiveReviewItem {
 }
 
 export interface ProjectFactItem {
+  revision?: number
+  sourceRefs?: BotMemorySource[]
+  category?: 'decision' | 'fact'
+  reviewStatus?: BotMemory['reviewStatus']
   id: string
   projectId: string
   topic: string
@@ -955,6 +1001,9 @@ export interface ProjectFactsResponse {
 }
 
 export interface BotSearchHit {
+  sourceVersion?: string
+  active?: boolean
+  referenceable?: boolean
   id: string
   type: 'conversation_round' | 'episodic_log' | 'delivery_summary' | 'personal_memory' | 'project_fact'
   title: string
@@ -969,9 +1018,14 @@ export interface BotSearchHit {
   updatedAt: string
 }
 
+export type BotHistoryKind = 'history' | 'decision' | 'project_fact' | 'delivery_summary'
+export type BotHistoryHit = BotSearchHit & { fingerprint: string }
 export interface BotDistillRunItem {
+  coverage?: { total: number; partial: number; omitted: number; requiresReview: boolean
+    sources: Array<{ number: number; id: string; kind: 'full' | 'excerpt' | 'omitted' }> }
+  invalidSourceCount?: number
   id: string
-  targetKind: 'conversation' | 'delivery' | 'cognitive_review'
+  targetKind: 'conversation' | 'delivery' | 'mandate' | 'cognitive_review'
   targetId: string
   assistantId: string | null
   projectId: string | null
@@ -989,6 +1043,7 @@ export interface BotDistillRunItem {
 }
 
 export interface BotTidyOperation {
+  projectId?: string | null
   opId: string
   kind: 'merge' | 'demote' | 'retire'
   sourceIds: string[]
@@ -1000,6 +1055,7 @@ export interface BotTidyOperation {
 }
 
 export interface BotTidyPlanItem {
+  scopeCount?: number; chunkCount?: number; blockedSecretCount?: number
   id: string
   scope: 'personal' | 'project_fact'
   ownerId: string
@@ -1100,6 +1156,12 @@ export const sendConversationQueuedNotes = (
   `/api/bots/conversations/${encodeURIComponent(conversationId)}/queued-notes/send`,
   { body: { ...recipient, expectedNotes }, retryUncertain: false },
 )
+export const batchReviewBotMemories = (assistantId: string, body: {
+  revision: number; ids: string[]; scope: BotMemoryScope | 'archive'; projectId?: string | null
+}) => apiRequest<unknown>(`/api/bots/assistants/${encodeURIComponent(assistantId)}/memories/batch-review`, { body })
+export const previewHistoryReferences = (conversationId: string, q: string, kind: BotHistoryKind, signal?: AbortSignal) =>
+  apiRequest<{ hits: BotHistoryHit[] }>(`/api/bots/conversations/${encodeURIComponent(conversationId)}/history-references/preview`,
+    { body: { q, kind }, signal, trackIntent: false })
 export const getBotMemoryJournal = (assistantId: string, signal?: AbortSignal) =>
   apiRequest<{ items: BotMemoryJournalItem[] }>(`/api/bots/assistants/${encodeURIComponent(assistantId)}/memory-journal`, { signal })
 
@@ -1145,8 +1207,10 @@ export const stopConversationHandoff = (handoffId: string) =>
 export const generateMandateHandoff = (mandateId: string, body?: { sections?: Partial<BotHandoffSections> }) =>
   apiRequest<{ draft: BotHandoffDraft }>(`/api/mandates/${encodeURIComponent(mandateId)}/handoff`, { body: body ?? {} })
 
-export const runMemoryDistill = (targetKind: 'conversation' | 'delivery' | 'mandate' | 'cognitive_review', targetId: string) =>
-  apiRequest<{ run: BotDistillRunItem }>('/api/bots/distill', { body: { targetKind, targetId } })
+export const runMemoryDistill = (targetKind: BotDistillRunItem['targetKind'], targetId: string) =>
+  apiRequest<{ run: BotDistillRunItem; runId: string }>('/api/bots/distill', { body: { targetKind, targetId, async: true }, retryUncertain: false })
+export const getMemoryDistill = (runId: string, signal?: AbortSignal) =>
+  apiRequest<{ run: BotDistillRunItem }>(`/api/bots/distill/${encodeURIComponent(runId)}`, { signal })
 export const stopMemoryDistill = (runId: string) =>
   apiRequest<{ run: BotDistillRunItem; stalledNotice: string | null }>(`/api/bots/distill/${encodeURIComponent(runId)}/stop`, { body: {} })
 
@@ -1163,7 +1227,7 @@ export const stopTidyPlan = (planId: string) =>
 
 export const searchBotRecords = (
   q: string,
-  options?: { projectId?: string; assistantId?: string; type?: string; since?: string; until?: string },
+  options?: { projectId?: string; assistantId?: string; type?: string; since?: string; until?: string; offset?: number; limit?: number },
   signal?: AbortSignal,
 ) => {
   const params = new URLSearchParams({ q })
@@ -1172,7 +1236,9 @@ export const searchBotRecords = (
   if (options?.type && options.type !== 'all') params.set('type', options.type)
   if (options?.since) params.set('since', options.since)
   if (options?.until) params.set('until', options.until)
-  return apiRequest<{ query: string; total: number; hits: BotSearchHit[] }>(`/api/bots/search?${params}`, { signal })
+  if (options?.offset) params.set('offset', String(options.offset))
+  if (options?.limit) params.set('limit', String(options.limit))
+  return apiRequest<{ query: string; total: number; hits: BotSearchHit[]; hasMore?: boolean }>(`/api/bots/search?${params}`, { signal })
 }
 
 export const submitOverviewAnswerProposal = (body: { jobId: string; requestId: string; value: unknown }) =>

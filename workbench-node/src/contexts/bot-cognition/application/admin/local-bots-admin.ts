@@ -68,6 +68,7 @@ export class LocalBotsAdmin {
       memoryRepo: deps?.memoryRepo ?? new BotMemoryRepository(store),
       jobLedger: deps?.jobLedger ?? new JobLedgerRepository(store),
       busyConversations: this.busyConversations,
+      protectPersonal: deps?.protectPersonal,
       memoryFacts: deps?.memoryFacts,
       delegationGuard: deps?.delegationGuard,
       onManualConfigSnapshot: deps?.onManualConfigSnapshot,

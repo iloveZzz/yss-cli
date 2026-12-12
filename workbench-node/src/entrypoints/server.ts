@@ -95,6 +95,13 @@ export async function startServer(
   mobileControl.setHostMode(options.hostMode ?? (options.sourceKind === 'desktop' ? 'desktop' : 'daemon'))
   lifetime.add('unit-of-work', () => { unitOfWork.close() })
 
+  try {
+    await services.migratePersonalMemory()
+  } catch (error) {
+    unitOfWork.close()
+    store.close()
+    throw error
+  }
   const sessionPath = join(store.directory, sessionFile)
   const dshNotificationId = newId()
   const app = express()

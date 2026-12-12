@@ -409,6 +409,7 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
       type,
       since,
       until,
+      offset: typeof request.query.offset === 'string' ? Number(request.query.offset) : undefined,
       limit,
       allowedProjectIds: actor.allowedProjectIds,
       dshReadOnly: Boolean(view?.kind === 'dsh' && view.readOnly),
@@ -462,9 +463,34 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
     return updated
   }))
 
-  app.post('/api/bots/overview/proposals/review-memory', (request, response) => {
+  app.post('/api/bots/assistants/:id/memories/batch-review', ctx.localRead(async request => {
     const actor = extractActor(request)
-    if (actor.delegatedBy) {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (actor.delegatedBy || !actor.hasProjectReportPermission || (view?.kind !== 'owner' && view?.kind !== 'local'))
+      throw new WorkbenchError('FORBIDDEN', '仅本人可在本机审核助手记忆。', 403)
+    const body = request.body
+    if (body?.scope === 'project') await checkProjectAccess(ctx, request, identifier.parse(body.projectId), 'write')
+    return ctx.botsAdmin.changeConfiguration(identifier.parse(request.params.id), { ...body, action: 'batchReviewMemory' })
+  }))
+  app.post('/api/bots/conversations/:id/history-references/preview', ctx.localRead(async request => {
+    const actor = extractActor(request)
+    const view = ctx.sessionView(request.get('authorization'))
+    if (actor.delegatedBy || (view?.kind !== 'owner' && view?.kind !== 'local'))
+      throw new WorkbenchError('FORBIDDEN', '请在本机普通单聊中选择历史资料。', 403)
+    const cid = opaqueId.parse(request.params.id)
+    const kind = request.body?.kind
+    const q = request.body?.q ?? ''
+    if (!['history', 'decision', 'project_fact', 'delivery_summary'].includes(kind) || typeof q !== 'string' || q.length > 256)
+      throw new WorkbenchError('INVALID_INPUT', '请核对引用类别和检索词。', 400)
+    const pid = (ctx.bots.conversation(cid).conversation.checkout as { projectId?: string } | null)?.projectId
+    if (pid) await checkProjectAccess(ctx, request, pid, 'read')
+    return ctx.botSearch.historyReferences(cid, q, kind, actor.allowedProjectIds)
+  }))
+
+  app.post('/api/bots/overview/proposals/review-memory', ctx.localRead(async (request) => {
+    const actor = extractActor(request)
+    const view = ctx.sessionView(request.get('authorization'))
+    if (actor.delegatedBy || !actor.hasProjectReportPermission || (view?.kind !== 'owner' && view?.kind !== 'local')) {
       throw new WorkbenchError('FORBIDDEN', '受托账号（delegatedBy）严禁在总览审核或修改个人记忆。', 403)
     }
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
@@ -478,18 +504,19 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
     if (!memoryId || !Number.isInteger(revision) || revision < 0) {
       throw new WorkbenchError('INVALID_INPUT', '缺少有效的候选记忆标识或修订号。', 400)
     }
+    if (body.scope === 'project') await checkProjectAccess(ctx, request, identifier.parse(body.projectId), 'write')
     const result = decision === 'reject'
       ? ctx.botsAdmin.changeConfiguration(assistantId, { action: 'forgetMemory', revision, id: memoryId })
       : ctx.botsAdmin.changeConfiguration(assistantId, {
-          action: 'confirmMemory',
+          action: 'confirmMemory', scope: body.scope, projectId: body.projectId, category: body.category, supersedes: body.supersedes,
           revision,
           id: memoryId,
           text: String(body.text ?? ''),
           ...(typeof body.topic === 'string' && body.topic.trim() ? { topic: body.topic.trim() } : {}),
           ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
         })
-    response.json(result)
-  })
+    return result
+  }))
 
   app.post('/api/bots/overview/proposals/review-fact', ctx.localRead(async (request) => {
     const actor = extractActor(request)
@@ -629,8 +656,26 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
   }))
 
   // === FR-06: Explicit /learn & Closure-Guided Smart Distillation ===
-  app.get('/api/bots/distill', (request, response) => {
-    const actor = extractActor(request)
+  function evolutionActor(request: import('express').Request) {
+    return {
+      ...extractActor(request),
+      checkProjectAccess: (id: string, mode: 'read' | 'report') => checkProjectAccess(ctx, request, id, mode),
+    }
+  }
+
+  function canReadProjects(request: import('express').Request) {
+    const seen = new Map<string, Promise<boolean>>()
+    return async (ids: string[]) => {
+      for (const id of ids) {
+        if (!seen.has(id)) seen.set(id, checkProjectAccess(ctx, request, id, 'read').then(() => true, () => false))
+        if (!(await seen.get(id))) return false
+      }
+      return true
+    }
+  }
+
+  app.get('/api/bots/distill', ctx.localRead(async (request) => {
+    const actor = evolutionActor(request)
     const targetKind = request.query.targetKind === 'conversation'
       || request.query.targetKind === 'delivery'
       || request.query.targetKind === 'mandate'
@@ -638,16 +683,23 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
       ? request.query.targetKind : undefined
     const targetId = typeof request.query.targetId === 'string' && request.query.targetId
       ? opaqueId.parse(request.query.targetId) : undefined
-    const items = ctx.memoryEvolution.listDistillRuns(targetKind, targetId).filter((r) => {
-      if (actor.delegatedBy && r.targetKind === 'conversation' && !r.projectId) return false
-      if (actor.allowedProjectIds && r.projectId && !actor.allowedProjectIds.has(r.projectId)) return false
-      return true
-    })
-    response.json({ items })
-  })
+    const canRead = canReadProjects(request)
+    const items = []
+    for (const run of ctx.memoryEvolution.listDistillRuns(targetKind, targetId, actor)) {
+      if (!run.projectId || await canRead([run.projectId])) items.push(run)
+    }
+    return { items }
+  }))
+
+  app.get('/api/bots/distill/:id', ctx.localRead(async (request) => {
+    const actor = evolutionActor(request)
+    const run = ctx.memoryEvolution.getDistillRun(opaqueId.parse(request.params.id), actor)
+    if (run.projectId) await actor.checkProjectAccess(run.projectId, 'read')
+    return { run: ctx.memoryEvolution.getDistillRun(run.id, actor) }
+  }))
 
   app.post('/api/bots/distill', ctx.localRead(async (request) => {
-    const actor = extractActor(request)
+    const actor = evolutionActor(request)
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
     const targetKind = body.targetKind === 'conversation'
       || body.targetKind === 'delivery'
@@ -658,35 +710,36 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
     if (!targetKind || !targetId) {
       throw new WorkbenchError('INVALID_INPUT', '请指定有效的蒸馏目标类型（targetKind）与标识（targetId）。', 400)
     }
-    const run = await ctx.memoryEvolution.runDistill(targetKind, targetId, actor)
-    return { run }
+    const detached = body.async === true
+    const run = await ctx.memoryEvolution.runDistill(targetKind, targetId, actor, detached)
+    return detached ? { runId: run.id, run } : { run }
   }))
 
   app.post('/api/bots/distill/:id/stop', (request, response) => {
     const runId = opaqueId.parse(request.params.id)
-    const actor = extractActor(request)
+    const actor = evolutionActor(request)
     const stalled = ctx.health.snapshot().status === 'stalled'
     const out = ctx.memoryEvolution.stopDistill(runId, stalled, actor)
     response.json(out)
   })
 
   // === FR-07: On-Demand Guided Memory Tidy-up ===
-  app.get('/api/bots/tidy-plans', (request, response) => {
-    const actor = extractActor(request)
+  app.get('/api/bots/tidy-plans', ctx.localRead(async (request) => {
+    const actor = evolutionActor(request)
     const scope = request.query.scope === 'personal' || request.query.scope === 'project_fact'
       ? request.query.scope : undefined
     const ownerId = typeof request.query.ownerId === 'string' && request.query.ownerId
       ? identifier.parse(request.query.ownerId) : undefined
-    const items = ctx.memoryEvolution.listTidyPlans(scope, ownerId).filter((p) => {
-      if (actor.delegatedBy && p.scope === 'personal') return false
-      if (actor.allowedProjectIds && p.scope === 'project_fact' && !actor.allowedProjectIds.has(p.ownerId)) return false
-      return true
-    })
-    response.json({ items })
-  })
+    const canRead = canReadProjects(request)
+    const items = []
+    for (const plan of ctx.memoryEvolution.listTidyPlans(scope, ownerId, actor)) {
+      if (await canRead(plan.projectIds ?? (plan.scope === 'project_fact' ? [plan.ownerId] : []))) items.push(plan)
+    }
+    return { items }
+  }))
 
   app.post('/api/bots/tidy-plans', ctx.localRead(async (request) => {
-    const actor = extractActor(request)
+    const actor = evolutionActor(request)
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
     const scope = body.scope === 'personal' || body.scope === 'project_fact' ? body.scope : null
     const ownerId = typeof body.ownerId === 'string' && body.ownerId.trim() ? identifier.parse(body.ownerId) : ''
@@ -699,28 +752,30 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
 
   app.post('/api/bots/tidy-plans/:id/apply', ctx.localRead(async (request) => {
     const planId = opaqueId.parse(request.params.id)
-    const actor = extractActor(request)
+    const actor = evolutionActor(request)
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
     const selectedOpIds = Array.isArray(body.selectedOpIds)
       ? body.selectedOpIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
       : []
-    const plan = ctx.memoryEvolution.listTidyPlans().find(item => item.id === planId)
-    if (!plan) throw new WorkbenchError('NOT_FOUND', '体检计划不存在。', 404)
-    if (plan.scope === 'project_fact') await checkProjectAccess(ctx, request, plan.ownerId, 'report')
+    const plan = ctx.memoryEvolution.getTidyPlan(planId)
+    if (plan.scope === 'project_fact') await actor.checkProjectAccess(plan.ownerId, 'report')
+    else for (const id of plan.projectIds ?? []) await actor.checkProjectAccess(id, 'read')
     const out = ctx.memoryEvolution.applyTidyPlan(planId, selectedOpIds, actor)
     return out
   }))
 
-  app.post('/api/bots/tidy-plans/:id/dismiss', (request, response) => {
+  app.post('/api/bots/tidy-plans/:id/dismiss', ctx.localRead(async (request) => {
     const planId = opaqueId.parse(request.params.id)
-    const actor = extractActor(request)
-    const plan = ctx.memoryEvolution.dismissTidyPlan(planId, actor)
-    response.json({ plan })
-  })
+    const actor = evolutionActor(request)
+    const plan = ctx.memoryEvolution.getTidyPlan(planId)
+    if (plan.scope === 'project_fact') await actor.checkProjectAccess(plan.ownerId, 'report')
+    else for (const id of plan.projectIds ?? []) await actor.checkProjectAccess(id, 'read')
+    return { plan: ctx.memoryEvolution.dismissTidyPlan(planId, actor) }
+  }))
 
   app.post('/api/bots/tidy-plans/:id/stop', (request, response) => {
     const planId = opaqueId.parse(request.params.id)
-    const actor = extractActor(request)
+    const actor = evolutionActor(request)
     const stalled = ctx.health.snapshot().status === 'stalled'
     const out = ctx.memoryEvolution.stopTidy(planId, stalled, actor)
     response.json(out)

@@ -28,6 +28,17 @@ export interface SeenBaselineItem {
   topic: string
   text: string
   pinned: boolean
+  revision?: number
+  digest?: string
+  recalled?: boolean
+}
+
+export function usedBaseline(current: SeenBaselineItem[], prior: SeenBaselineItem[] | undefined) {
+  const seen = new Map(prior?.map(m => [m.id, m]))
+  return current.filter(m => m.pinned || m.recalled || seen.has(m.id)).map(m => {
+    const { id, topic, revision, digest, pinned } = m.pinned || m.recalled ? m : seen.get(m.id)!
+    return { id, topic, revision, digest, pinned, text: '' }
+  })
 }
 
 export interface SeenSkillItem {
@@ -154,27 +165,22 @@ export function buildCategoryADeltaBlock(params: {
       const old = prevMap.get(id)
       if (!old) {
         if (item.pinned) lines.push(`+ [${label} · ${item.topic}] ${item.text}`)
+      } else if (item.recalled || (!item.pinned && !old.pinned && item.recalled === false)) {
+        // The complete latest text is already in this turn's topic section.
+        continue
       } else if (old.pinned !== item.pinned) {
         if (item.pinned) {
           lines.push(`+ [${label} · 升为常驻 · ${item.topic}] ${item.text}`)
         } else {
-          lines.push(`- [${label} · 降为按需 · ${item.topic}] ${item.text.slice(0, 120)}`)
+          lines.push(`- [${label} · 降为按需 · ${item.topic}] ${item.text}`)
         }
-      } else if (item.pinned && (old.text !== item.text || old.topic !== item.topic)) {
+      } else if (old.digest ? old.digest !== item.digest : old.text !== item.text || old.topic !== item.topic) {
         lines.push(`~ [${label} · 修订 · ${item.topic}] ${item.text}`)
       }
     }
     if (lines.length === 0) return
-    const fullResidentText = next.filter(i => i.pinned).map(i => `- [${i.topic}] ${i.text}`).join('\n')
-    const deltaBytes = Buffer.byteLength(lines.join('\n'), 'utf8')
-    const fullBytes = Math.max(1, Buffer.byteLength(fullResidentText, 'utf8'))
-    if (lines.length > MAX_DELTA_LINES_BEFORE_FULL_REFRESH || (fullResidentText && deltaBytes > fullBytes * DELTA_FULL_REFRESH_BYTE_RATIO)) {
-      diffLines.push(`## ${label}（整段常驻刷新）\n${fullResidentText || '（当前无常驻条目）'}`)
-      summary.push(`${label}整段刷新（${next.filter(i => i.pinned).length} 条）`)
-    } else {
-      diffLines.push(`## ${label}变更\n${lines.join('\n')}`)
-      summary.push(`${label}增量同步 ${lines.length} 项`)
-    }
+    diffLines.push(label + '变更\n' + lines.join('\n'))
+    summary.push(label + '增量同步 ' + lines.length + ' 项')
   }
 
   diffList('个人记忆', params.prevMemories, params.nextMemories)
@@ -313,6 +319,7 @@ export class BotContextSyncService {
           invalidatedReason: reason,
           invalidatedAt: now,
           waitingRoundInvalidated: true,
+          seenMemories: [], seenProjectFacts: [],
           dshSessionId: null,
           piSessionFile: null,
           updatedAt: now,
@@ -336,7 +343,9 @@ export class BotContextSyncService {
     const records: Array<{ kind: string, id: string, payload: ModelRow }> = [
       { kind: BOT_SESSION_KIND, id: conversationId, payload: nextSess as unknown as ModelRow },
     ]
-    if (rawDraft?.reference || conv.handoffSummary || conv.handoffSource || conv.branchSource) {
+    const references = Array.isArray(rawDraft?.composerReferences) ? rawDraft.composerReferences : []
+    const kept = references.filter(r => r.kind !== 'history' && r.kind !== 'ignore_memory')
+    if (rawDraft?.reference || kept.length !== references.length || conv.handoffSummary || conv.handoffSource || conv.branchSource) {
       records.push({
         kind: BOT_CONVERSATION_KIND,
         id: conversationId,
@@ -344,7 +353,7 @@ export class BotContextSyncService {
           ...conv,
           handoffSummary: null, handoffSource: null, handoffSections: null,
           branchSource: null,
-          draft: { ...rawDraft, reference: null, version: Number(rawDraft?.version ?? 0) + 1 },
+          draft: { ...rawDraft, composerReferences: kept, reference: null, version: Number(rawDraft?.version ?? 0) + 1 },
           version: Number(conv.version ?? 0) + 1,
         },
       })
@@ -365,7 +374,7 @@ export class BotContextSyncService {
    * FR-02.3: Category B for personal assistant changes — ONLY invalidates this assistant's SOLO chats!
    * Never kills channels or Delivery/Mandate!
    */
-  invalidatePersonalSoloChats(assistantId: string, reason: string): string[] {
+  invalidatePersonalSoloChats(assistantId: string, reason: string, inTx = false): string[] {
     const catalog = this.directoryRepo.find('botCatalog', 'main')
     const channelIds = new Set(
       Array.isArray(catalog?.channels)
@@ -375,13 +384,13 @@ export class BotContextSyncService {
     const affected: string[] = []
     for (const conv of this.directoryRepo.list(BOT_CONVERSATION_KIND)) {
       const cid = String(conv.id ?? '')
-      if (!cid || conv.archived === true) continue
+      if (!cid) continue
       const ownerId = String(conv.ownerId ?? '')
       if (ownerId !== assistantId || channelIds.has(ownerId)) continue
       // Only invalidate conversations that have an established native session or rounds
       const sess = this.getSession(cid)
-      if (!sess && this.jobLedger.listJobsByConversationId(cid).length === 0) continue
-      this.invalidateConversation(cid, reason)
+      if (!sess && !conv.handoffSummary && !conv.handoffSource && !conv.branchSource && this.jobLedger.listJobsByConversationId(cid).length === 0) continue
+      this.invalidateConversation(cid, reason, inTx)
       affected.push(cid)
     }
     return affected

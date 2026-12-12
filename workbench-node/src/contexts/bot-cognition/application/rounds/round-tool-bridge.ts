@@ -238,6 +238,7 @@ export async function startRoundEditServer(input: {
         specGovernance: ctx.specGovernance,
         store: ctx.store,
         searchService: ctx.botSearch,
+        conversationId: convId, assistantId, matterId: params.matterId, ignoredMemoryIds: params.ignoredMemoryIds,
         scope: params.isChannel && params.channelId
           ? { kind: 'channel', channelId: params.channelId, projectId: params.boundProjectId }
           : { kind: 'solo', assistantId, projectId: params.boundProjectId },

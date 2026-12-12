@@ -25,7 +25,7 @@ import BotDecisionReceipt from './BotDecisionReceipt.vue'
 import { useBotDecision } from '../hooks/useBotDecision'
 import { jobStatusLabels, objectValue, terminalJob, type JobActivity } from '@/services/workbench-platform'
 import { agentHostLabels } from '@/services/workbench-platform'
-import { botPermissionLabels, getBotConversation, getBotEvidence, getBotMessages, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound } from '@/services/workbench-bots'
+import { botPermissionLabels, composerReferenceLabel, getBotConversation, getBotEvidence, getBotMessages, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
 import BotGuiHandoffCard from './BotGuiHandoffCard.vue'
 import BotGuiOriginAllowBar from './BotGuiOriginAllowBar.vue'
@@ -35,7 +35,7 @@ import { useBotRoundLiveStream } from '../hooks/useBotRoundLiveStream'
 import { cleanCommandLog } from './trace/trace-model'
 import BotTraceDialog from './BotTraceDialog.vue'
 
-const props = defineProps<{ job: BotRound; archived: boolean; avatar?: BotAvatarChoice; stopPending?: boolean; memoryCandidate?: string;
+const props = defineProps<{ job: BotRound; archived: boolean; avatar?: BotAvatarChoice; stopPending?: boolean;
   sourceMessage?: { roundId: string; messageId: number }; focusQuestion?: string; needsReview?: boolean;
   canBranch?: boolean; branchBusy?: boolean;
   isLatestRound?: boolean; showNext?: boolean; nextTitle?: string;
@@ -51,7 +51,7 @@ const props = defineProps<{ job: BotRound; archived: boolean; avatar?: BotAvatar
   roundCanvases?: readonly BotCanvasSnapshot[];
   latestVersionByLogical?: Readonly<Record<string, number>>;
   prepareQuestionContinuation?: (job: BotRound, question: BotQuestion, answer: string) => Promise<boolean> }>()
-const emit = defineEmits<{ next: []; updated: [job: BotRound]; reviewMemory: []; quote: [reference: BotReference];
+const emit = defineEmits<{ next: []; updated: [job: BotRound]; quote: [reference: BotReference];
   source: [reference: BotReference]; continue: [job: BotRound, remaining: string[], retry: boolean]; reviewed: [];
   branch: [roundId: string]; contextUsage: [usage: BotContextUsageSnapshot];
   originAllowed: [result: AllowRoundBlockedOriginResult];
@@ -95,7 +95,7 @@ const copyablePrompt = computed(() => {
   const prompt = props.job.bot.prompt?.trim() ?? ''
   if (prompt) return props.job.bot.prompt
   const refs = props.job.bot.composerReferences ?? []
-  return refs.map(ref => `${ref.kind === 'skill' ? '$' : '@'}${ref.name}`).join(' ').trim()
+  return refs.map(composerReferenceLabel).join(' ').trim()
 })
 async function writeClipboard(text: string): Promise<boolean> {
   if (!text) return false
@@ -654,7 +654,7 @@ const wakeupPromptOpen = shallowRef(false)
         <div v-if="job.bot.composerReferences?.length" class="flex flex-wrap gap-1.5 px-3 py-1 text-xs" aria-label="本轮引用">
           <span v-for="reference in job.bot.composerReferences" :key="reference.kind + ':' + reference.id"
             class="max-w-full rounded-md border px-1.5 py-0.5 break-all" :title="reference.source">
-            {{ reference.kind === 'skill' ? '$' : '@' }}{{ reference.name }}
+            {{ composerReferenceLabel(reference) }}
           </span>
         </div>
       </div>
@@ -900,10 +900,7 @@ const wakeupPromptOpen = shallowRef(false)
             </li>
           </ul>
         </section>
-        <div v-if="memoryCandidate" class="bot-preference-card">
-          <p>待确认的记忆 · {{ memoryCandidate }}</p>
-          <Button size="sm" variant="outline" type="button" @click="emit('reviewMemory')">审核记忆</Button>
-        </div>
+
         <BotGuiOriginAllowBar
           v-if="showOriginQuickAllow"
           :conversation-id="job.bot.conversationId"

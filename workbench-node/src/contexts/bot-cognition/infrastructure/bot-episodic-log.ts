@@ -1,5 +1,12 @@
-import { fenceReferenceBlock, scanStructuredSecrets } from '../domain/bot-memory-security.js'
+import { assertNoMemorySecrets, fenceReferenceBlock } from '../domain/bot-memory-security.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
+
+function safeLogField(text: string) {
+  try {
+    assertNoMemorySecrets('episodic', text)
+    return true
+  } catch { return false }
+}
 
 export const BOT_EPISODIC_LOG_KIND = 'botEpisodicLog'
 export const RECENT_WORK_WINDOW_MS = 48 * 60 * 60 * 1000
@@ -86,7 +93,7 @@ export class BotEpisodicLogService {
     // High-precision structured secret scan Fail-Closed:
     // If summary hits a real secret pattern, discard summary body and keep ONLY safe metadata (FR-05.1).
     let safeTitle = truncateChars(input.title || '工作记录', MAX_EPISODIC_TITLE_CHARS)
-    if (!scanStructuredSecrets('episodic-title', safeTitle).clean) {
+    if (!safeLogField(input.title || '')) {
       safeTitle = input.scopeKind === 'delivery'
         ? 'Spec 交付记录'
         : input.scopeKind === 'mandate'
@@ -97,8 +104,7 @@ export class BotEpisodicLogService {
     let safeSummary = ''
     let secretDropped = false
     if (!failedOutcome && input.summary.trim()) {
-      const scan = scanStructuredSecrets('episodic-summary', input.summary)
-      if (!scan.clean) {
+      if (!safeLogField(input.summary)) {
         secretDropped = true
         safeSummary = ''
       } else {
@@ -216,10 +222,12 @@ export class BotEpisodicLogService {
     for (const log of this.allLogs()) {
       if (selected.length >= MAX_RECENT_WORK_ITEMS) break
       if (!log.eligibleForBrief || log.invalidatedByCategoryB) continue
+      // Pre-upgrade brief records may predate inline-credential detection.
+      if (!safeLogField(log.title) || !safeLogField(log.summary)) continue
       const ms = Date.parse(log.createdAt)
       if (!Number.isFinite(ms) || ms < cutoffMs) continue
       if (log.conversationId && excludedConvs.has(log.conversationId)) continue
-      if (log.projectId && !activeProjects.has(log.projectId)) continue
+      if ((log.projectId ?? null) !== (params.projectId ?? null) || (log.projectId && !projectAllowed)) continue
 
       // 3-layer strict isolation (FR-05.2):
       let inScope = false

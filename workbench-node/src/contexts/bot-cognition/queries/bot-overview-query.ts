@@ -1,3 +1,4 @@
+import { hasCurrentFactSource } from '../infrastructure/bot-memory-facts.js'
 import { isBotAvatar, type BotAvatarChoice } from '../../../protocol/bot-avatar.js'
 import { historicalJob, recordedJob, terminalJobStatus } from '../../../kernel/storage/history.js'
 import { WorkbenchError } from '../../../protocol.js'
@@ -601,7 +602,9 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
         pendingMemories.push({
           assistantId: aid, assistantName, memoryId: asString(mem.id),
           text: asString(mem.text), topic: asString(mem.topic) || '默认',
-          revision: rev, updatedAt: asString(mem.updatedAt) || generatedAt,
+          scope: mem.scope, projectId: mem.projectId, category: mem.category, reviewStatus: mem.reviewStatus,
+          intent: mem.intent, supersedes: mem.supersedes, legacy: mem.legacy, sourceRefs: mem.sourceRefs,
+          memoryRevision: Number(mem.revision ?? 1), revision: rev, updatedAt: asString(mem.updatedAt) || generatedAt,
         })
       }
     }
@@ -610,7 +613,8 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
       const doc = data as unknown as StoredProjectFactDoc
       if (!doc.projectId || !Array.isArray(doc.facts)) continue
       for (const fact of doc.facts) {
-        if (fact.state !== 'candidate' || fact.archived) continue
+        if (fact.state !== 'candidate' || fact.archived || !hasCurrentFactSource(this.store, fact,
+          (kind, id) => this.readRawOne(kind === 'delivery' ? 'botDelivery' : 'botDeliveryMandate', id))) continue
         pendingProjectFacts.push({
           projectId: doc.projectId, projectName: projectNames.get(doc.projectId) ?? doc.projectId,
           factId: fact.id, text: fact.text, topic: fact.topic,

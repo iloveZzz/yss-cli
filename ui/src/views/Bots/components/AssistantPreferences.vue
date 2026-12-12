@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, useId, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { Archive, Brain, ChevronDown, Clock4, History, Lock, Plus, RotateCcw, Search, Unlock, X } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -9,11 +9,14 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Textarea } from '@/components/ui/textarea'
+import SingleSelect from '@/components/SingleSelect.vue'
+import BotMemoryEditor from './BotMemoryEditor.vue'
+import BotMemoryDetails from './BotMemoryDetails.vue'
+import { activeMemory, scopeLabel, memoryDraft, resolveScope, scopeOptions, type MemoryChange, type MemoryDraft } from '../schemas/memory'
 import HelpTip from '@/components/HelpTip.vue'
 import { ApiError, errorMessage } from '@/services/workbench'
 import {
-  botPermissions, botPermissionLabels, botPermissionDescriptions, getBotConfiguration, updateBotOptions, type BotConfiguration, type BotFolderMode, type BotMemory, type BotOptionsChange,
+  botPermissions, botPermissionLabels, botPermissionDescriptions, batchReviewBotMemories, getBotConfiguration, updateBotOptions, type BotConfiguration, type BotFolderMode, type BotMemory, type BotOptionsChange,
   botRoleSkillText, type BotPermission, type BotProject, type BotProjectBinding, type BotSkill, type BotSkillChoice
 } from '@/services/workbench-bots'
 import BotMemoryTidyDrawer from './BotMemoryTidyDrawer.vue'
@@ -22,17 +25,7 @@ export type PreferenceSection = 'memory' | 'skills' | 'permission' | 'folders' |
 export interface PreferenceDraft {
   projectId?: string
   projectBinding?: BotProjectBinding
-  memory?: {
-    id: string
-    text: string
-    topic: string
-    aliases: string
-    pathPrefixes: string
-    pinned: boolean
-    candidate: boolean
-    isEdit: boolean
-    sensitiveRetraction: boolean
-  }
+  memory?: MemoryDraft
   permission?: BotPermission
   folders?: Record<string, { mode: BotFolderMode; directories: string[] }>
   skills?: Record<string, BotSkillChoice>
@@ -54,6 +47,7 @@ const affected = shallowRef<string[]>([])
 const loadError = shallowRef('')
 const reload = ref(0)
 const confirmDeleteMemoryId = shallowRef('')
+const batchSaved = shallowRef(false)
 const showArchivedMemories = shallowRef(false)
 const showMemoryJournal = shallowRef(false)
 const memoryContinuationHint = shallowRef('')
@@ -147,19 +141,46 @@ const visibleSkillChanges = computed(() => Object.fromEntries(
 ))
 const skillsChanged = computed(() => Object.keys(visibleSkillChanges.value).length > 0)
 const skillsChangedCount = computed(() => Object.keys(visibleSkillChanges.value).length)
-const memoryGroups = computed(() => [
-  { label: '待确认', entries: data.value?.options.memories.filter(row => row.state === 'candidate') ?? [] },
-  { label: '已保存', entries: data.value?.options.memories.filter(row => row.state === 'saved' && !row.archived) ?? [] },
-])
+const memorySearch = shallowRef('')
+const memoryFilter = shallowRef('all')
+const memoryFilters = [
+  { value: 'all', label: '全部记忆' },
+  { value: 'pending', label: '待确认' },
+  { value: 'assistant', label: '通用偏好' },
+  { value: 'project', label: '工程私用' },
+  { value: 'correction', label: '纠错经验' },
+  { value: 'conflict', label: '冲突与待核对' },
+  { value: 'archived', label: '已停用' },
+]
+const matchingMemories = computed(() => {
+  const q = memorySearch.value.trim().toLowerCase()
+  return (data.value?.options.memories ?? []).filter(row => !q || [
+    row.topic, row.text, ...row.aliases ?? [], ...row.pathPrefixes ?? [], scopeLabel(row, props.projects),
+  ].join(' ').toLowerCase().includes(q))
+})
+function groupFor(row: BotMemory) {
+  if (row.archived || row.state === 'ignored' || row.supersededBy) return 'archived'
+  if (row.reviewStatus === 'recheck' || row.intent || (row.state === 'candidate' && row.category === 'correction' && !row.lastVerifiedAt)) return 'conflict'
+  if (row.state === 'candidate') return 'pending'
+  return row.category === 'correction' ? 'correction' : row.scope
+}
+const memoryGroups = computed(() => memoryFilters.slice(1, -1)
+  .filter(group => memoryFilter.value === 'all' || memoryFilter.value === group.value)
+  .map(group => ({ label: group.label, entries: matchingMemories.value.filter(row => groupFor(row) === group.value) }))
+  .filter(group => group.entries.length))
 const archivedMemories = computed(() =>
-  data.value?.options.memories.filter(row => row.state === 'saved' && row.archived) ?? [],
+  ['all', 'archived'].includes(memoryFilter.value) ? matchingMemories.value.filter(row => groupFor(row) === 'archived') : [],
 )
+watch([memoryFilter, memorySearch], () => {
+  showArchivedMemories.value = memoryFilter.value === 'archived'
+  checked.value = []
+})
 const memoryBudget = computed(() => data.value?.memoryBudget ?? {
   residentLines: 0, residentBytes: 0, maxLines: 200, maxBytes: 24 * 1024, warning: false, exceeded: false,
 })
 const memoryJournal = computed(() => data.value?.memoryJournal ?? [])
 const activeMemoryCount = computed(() =>
-  data.value?.activeMemoryCount ?? (data.value?.options.memories.filter(r => r.state === 'saved' && !r.archived).length ?? 0),
+  data.value?.activeMemoryCount ?? (data.value?.options.memories.filter(activeMemory).length ?? 0),
 )
 const maxMemoryEntries = computed(() => data.value?.maxMemoryEntries ?? 64)
 const suppressionCount = computed(() => data.value?.suppressionCount ?? 0)
@@ -181,6 +202,11 @@ async function saveBinding() {
 watch([() => props.assistantId, projectId], () => {
   directory.value = ''
   skillSearch.value = ''
+  memoryContinuationHint.value = ''
+  confirmDeleteMemoryId.value = ''
+  batchSaved.value = false
+  memorySearch.value = ''
+  memoryFilter.value = 'all'
 })
 watch([() => props.assistantId, configurationProject, configurationDirectory, reload], ([id, project, path], previous, cleanup) => {
   const controller = new AbortController()
@@ -220,44 +246,57 @@ async function save(change: BotOptionsChange) {
     return false
   } finally { busy.value = false }
 }
-function editMemory(row?: BotMemory) {
-  draft.value.memory = {
-    id: row?.id ?? crypto.randomUUID(),
-    text: row?.text ?? '',
-    topic: row?.topic?.trim() || '默认',
-    aliases: Array.isArray(row?.aliases) ? row!.aliases.join(', ') : '',
-    pathPrefixes: Array.isArray(row?.pathPrefixes) ? row!.pathPrefixes.join(', ') : '',
-    pinned: row ? row.pinned !== false : !memoryBudget.value.exceeded,
-    candidate: row?.state === 'candidate',
-    isEdit: Boolean(row && row.state === 'saved'),
-    sensitiveRetraction: false,
+const editor = useTemplateRef<InstanceType<typeof BotMemoryEditor>>('editor')
+const legacy = computed(() => matchingMemories.value.filter(row => row.legacy && groupFor(row) === 'pending'
+  && ['all', 'pending'].includes(memoryFilter.value)))
+const checked = shallowRef<string[]>([])
+const batchChoice = shallowRef('')
+const batchOptions = computed(() => [...scopeOptions(props.projects), { value: 'archive', label: '归档 · 不用于单聊' }])
+watch([batchSaved, () => props.assistantId, () => data.value?.options.revision], () => {
+  checked.value = []
+  batchChoice.value = ''
+})
+
+async function batchReview() {
+  const options = data.value?.options
+  const scope = batchChoice.value === 'archive' ? { scope: 'archive' as const } : resolveScope(batchChoice.value, props.projects)
+  if (busy.value || loading.value || props.readOnly || !options || !scope || !checked.value.length) return
+  const assistantId = props.assistantId
+  const ids = checked.value
+  busy.value = true
+  notice.value = ''
+  memoryContinuationHint.value = ''
+  try {
+    await batchReviewBotMemories(assistantId, { revision: options.revision, ids, ...scope })
+    if (assistantId === props.assistantId) {
+      memoryContinuationHint.value = `已${scope.scope === 'archive' ? '归档' : '确认'} ${ids.length} 条记忆。`
+      checked.value = []
+      batchSaved.value = false
+    }
+    emit('changed')
+  } catch (err) {
+    if (assistantId === props.assistantId) notice.value = errorMessage(err)
+  } finally {
+    reload.value++
+    busy.value = false
   }
 }
-async function saveMemory() {
-  const memory = draft.value.memory
-  if (!memory) return
-  if (memory.pinned && memoryBudget.value.exceeded) {
-    notice.value = '常驻个人记忆已达体积上限，请先归档精简或取消勾选「常驻注入」改为按专题召回。'
-    return
-  }
-  const aliases = memory.aliases.split(/[,，]/).map(s => s.trim()).filter(Boolean)
-  const pathPrefixes = memory.pathPrefixes.split(/[,，]/).map(s => s.trim()).filter(Boolean)
-  const ok = await save({
-    action: memory.candidate ? 'confirmMemory' : 'saveMemory',
-    id: memory.id,
-    text: memory.text,
-    topic: memory.topic.trim() || '默认',
-    aliases,
-    pathPrefixes,
-    pinned: memory.pinned,
-    ...(memory.isEdit && memory.sensitiveRetraction ? { sensitiveRetraction: true } : {}),
-  })
-  if (ok) {
-    const retracted = memory.isEdit && memory.sensitiveRetraction
+
+function editMemory(row?: BotMemory) {
+  if (!data.value || props.readOnly || draft.value.memory) return
+  draft.value.memory = memoryDraft(data.value.options, row, props.currentProject, memoryBudget.value.exceeded)
+  void nextTick(() => editor.value?.$el.scrollIntoView({ block: 'nearest' }))
+}
+
+async function saveMemory(change: MemoryChange) {
+  if (draft.value.memory?.baseRevision !== data.value?.options.revision) return
+  const assistantId = props.assistantId
+  const forget = data.value?.options.memories.find(row => row.id === change.id)?.intent === 'forget'
+  if (await save(change) && assistantId === props.assistantId && draft.value.memory?.id === change.id) {
     delete draft.value.memory
-    memoryContinuationHint.value = retracted
-      ? '已按敏感撤回更新该记忆：所有活跃单聊上下文已标记失效，请新建干净单聊继续。'
-      : '个人记忆已更新。已有原生续接单聊下轮自动 Delta 同步生效。'
+    memoryContinuationHint.value = forget ? '已遗忘目标记忆。' : change.sensitiveRetraction
+      ? '已撤回敏感内容，请新建干净单聊继续。'
+      : '已更新个人记忆。后续单聊将按确认的范围和当前开关使用。'
   }
 }
 async function toggleLockMemory(row: BotMemory) {
@@ -275,6 +314,13 @@ async function handleClearSuppressions() {
 async function archiveMemoryItem(row: BotMemory) {
   if (await save({ action: 'archiveMemory', id: row.id })) {
     memoryContinuationHint.value = '已归档该条个人记忆。建议新建单聊使原生续接会话干净生效。'
+  }
+}
+async function restoreMemoryItem(row: BotMemory) {
+  if (await save({ action: 'restoreMemory', id: row.id })) {
+    memorySearch.value = ''
+    memoryFilter.value = row.category === 'correction' && !row.lastVerifiedAt ? 'conflict' : 'pending'
+    memoryContinuationHint.value = '已恢复到待审核列表。请核对内容和适用范围，确认后才会生效。'
   }
 }
 async function handleUndoMemory() {
@@ -314,7 +360,7 @@ async function forgetMemoryItem(row: BotMemory) {
   }
   confirmDeleteMemoryId.value = ''
   if (await save({ action: 'forgetMemory', id: row.id })) {
-    memoryContinuationHint.value = '已移除该条个人记忆。建议新建单聊使原生续接会话干净生效。'
+    memoryContinuationHint.value = '已移除该条个人记忆。'
   }
 }
 function cancelPermission() {
@@ -352,7 +398,7 @@ async function saveSkills() {
       <Button type="button" variant="ghost" size="sm" @click="reload++">重新读取</Button>
     </p>
     <template v-if="data">
-      <template v-if="section === 'memory'">
+      <fieldset v-if="section === 'memory'" class="bot-fields min-w-0" :disabled="readOnly">
         <div class="bot-ui-surface p-3 space-y-2.5" data-glass-surface>
           <div class="bot-inline-choice">
             <Checkbox :id="uid + '-enabled'" :model-value="data.options.memoryEnabled" :disabled="busy || loading"
@@ -360,6 +406,7 @@ async function saveSkills() {
             <Brain :size="14" class="shrink-0 text-[#3e6ae1]" aria-hidden="true" />
             <Label :for="uid + '-enabled'" class="cursor-pointer font-medium">在后续单聊使用记忆</Label>
           </div>
+          <p v-if="!data.options.memoryEnabled" class="text-xs text-muted-foreground">已暂停读取个人记忆和新增候选，仍可在此维护。历史引用和近况设置不受影响。</p>
           <div class="bot-inline-choice border-t border-border/50 pt-2">
             <Checkbox :id="uid + '-recent-work'" :model-value="data.options.recentWorkEnabled !== false" :disabled="busy || loading"
               @update:model-value="save({ action: 'recentWorkEnabled', enabled: $event === true })" />
@@ -390,15 +437,18 @@ async function saveSkills() {
             />
           </div>
           <p v-if="memoryBudget.exceeded" class="text-xs text-destructive" role="status">
-            常驻体积已超限：已阻断新增常驻条目，请先归档旧条目、运行「记忆体检」或改为「按专题召回」。
+            常驻体积已超限，请核对适用范围，归档旧条目或改为按专题召回。
           </p>
           <p v-else-if="memoryBudget.warning" class="text-xs text-amber-800" role="status">
             已达 80% 温和预警线，建议运行按需「记忆体检」或将低频条目降为按专题召回。
           </p>
           <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
-            <Button type="button" variant="outline" size="sm" @click="editMemory()">
+            <Button type="button" variant="outline" size="sm" :disabled="!!draft.memory || busy || loading" @click="editMemory()">
               <Plus :size="13" aria-hidden="true" />
               <span>新增记忆</span>
+            </Button>
+            <Button v-if="activeMemoryCount" type="button" variant="outline" size="sm" :disabled="!!draft.memory || busy || loading" @click="batchSaved = !batchSaved">
+              {{ batchSaved ? '退出批量管理' : '批量管理已保存记忆' }}
             </Button>
             <Button
               type="button"
@@ -432,7 +482,7 @@ async function saveSkills() {
             </Button>
           </div>
           <BotMemoryTidyDrawer
-            scope="personal"
+            scope="personal" :read-only="readOnly" :projects="projects" :key="assistantId"
             :owner-id="assistantId"
             :warning="memoryBudget.warning || memoryBudget.exceeded"
             @applied="msg => { memoryContinuationHint = msg; reload++; emit('changed') }"
@@ -455,52 +505,29 @@ async function saveSkills() {
           </div>
         </Transition>
 
-        <Transition name="bot-panel-reveal">
-          <form v-if="draft.memory" class="bot-ui-surface bot-fields p-3.5" data-tone="brand" @submit.prevent="saveMemory">
-            <div class="grid gap-2 sm:grid-cols-2">
-              <div>
-                <Label :for="uid + '-memory-topic'">专题标签</Label>
-                <Input :id="uid + '-memory-topic'" v-model="draft.memory.topic" maxlength="64" placeholder="例如：输出格式 / 代码规范 / 默认" />
-              </div>
-              <div>
-                <Label :for="uid + '-memory-aliases'">召回别名（逗号分隔，按需精确匹配）</Label>
-                <Input :id="uid + '-memory-aliases'" v-model="draft.memory.aliases" maxlength="200" placeholder="例如：sql, mybatis, 分页" />
-              </div>
-            </div>
-            <div>
-              <Label :for="uid + '-memory-paths'">路径前缀（逗号分隔，命中工作区文件前缀时按需召回）</Label>
-              <Input :id="uid + '-memory-paths'" v-model="draft.memory.pathPrefixes" maxlength="240" placeholder="例如：workbench-node/src/, ui/src/views/Bots/" />
-            </div>
-            <div class="flex flex-wrap items-center gap-4">
-              <div class="bot-inline-choice">
-                <Checkbox
-                  :id="uid + '-memory-pinned'"
-                  :model-value="draft.memory.pinned"
-                  :disabled="busy || loading || (memoryBudget.exceeded && !draft.memory.pinned)"
-                  @update:model-value="draft.memory && (draft.memory.pinned = $event === true)"
-                />
-                <Label :for="uid + '-memory-pinned'">常驻注入（取消则按专题精确召回）</Label>
-              </div>
-              <div v-if="draft.memory.isEdit" class="bot-inline-choice">
-                <Checkbox
-                  :id="uid + '-memory-retract'"
-                  :model-value="draft.memory.sensitiveRetraction"
-                  :disabled="busy || loading"
-                  @update:model-value="draft.memory && (draft.memory.sensitiveRetraction = $event === true)"
-                />
-                <Label :for="uid + '-memory-retract'">敏感撤回（立即失效旧单聊上下文）</Label>
-              </div>
-            </div>
-            <Label :for="uid + '-memory'">记忆内容</Label>
-            <Textarea :id="uid + '-memory'" v-model="draft.memory.text" maxlength="600" rows="3" />
-            <div class="flex flex-wrap justify-end gap-2">
-              <Button type="button" variant="outline" size="sm" @click="delete draft.memory">取消</Button>
-              <Button type="submit" size="sm" class="bg-[#3e6ae1] text-white hover:bg-[#345cc9]" :disabled="busy || loading || (draft.memory.pinned && memoryBudget.exceeded)">
-                {{ draft.memory.candidate ? '确认并保存' : '保存记忆' }}
-              </Button>
-            </div>
-          </form>
-        </Transition>
+        <div class="flex flex-wrap items-center gap-2">
+          <Input v-model="memorySearch" class="h-8 min-w-32 flex-1" type="search" placeholder="搜索记忆、专题、别名或工程" aria-label="搜索个人记忆" />
+          <SingleSelect v-model="memoryFilter" class="w-36" :options="memoryFilters" aria-label="按记忆分组筛选" />
+        </div>
+        <p v-if="!memoryGroups.length && !archivedMemories.length" class="text-xs text-muted-foreground">没有符合条件的记忆</p>
+        <BotMemoryEditor v-if="draft.memory && !readOnly" ref="editor" v-model="draft.memory"
+          :options="data.options" :projects="projects" :busy="busy || loading"
+          @cancel="delete draft.memory" @save="saveMemory" />
+        <div v-if="(batchSaved || legacy.length) && !readOnly" class="bot-ui-surface p-3 space-y-2 text-xs">
+          <p v-if="batchSaved">勾选已保存的记忆后统一调整范围或归档。更改范围可能使旧会话失效。</p>
+          <p v-else>旧记忆尚未生效。勾选后统一确认适用范围或归档。</p>
+          <div v-if="!batchSaved" class="bot-inline-choice">
+            <Checkbox :id="uid + '-legacy'" :model-value="checked.length === legacy.length" :disabled="busy || loading"
+              @update:model-value="checked = $event === true ? legacy.map(m => m.id) : []" />
+            <Label :for="uid + '-legacy'">全选旧记忆（{{ checked.length }}/{{ legacy.length }}）</Label>
+          </div>
+          <div class="flex items-center gap-2">
+            <SingleSelect v-model="batchChoice" class="min-w-0 flex-1" :options="batchOptions" placeholder="选择范围或归档" :aria-label="batchSaved ? '批量处理已保存记忆' : '批量处理旧记忆'" :disabled="busy || loading" />
+            <Button type="button" size="sm" :disabled="!batchChoice || !checked.length || !!draft.memory || busy || loading" @click="batchReview">
+              {{ batchChoice === 'archive' ? '确认归档' : '确认范围' }}{{ batchSaved ? ' (' + checked.length + ')' : '' }}
+            </Button>
+          </div>
+        </div>
 
         <section v-for="group in memoryGroups" :key="group.label" class="bot-preference-group space-y-2">
           <div class="flex items-center justify-between gap-2">
@@ -516,6 +543,10 @@ async function saveSkills() {
               :data-candidate="row.state === 'candidate' ? 'true' : undefined"
             >
               <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                <Checkbox v-if="!readOnly && (batchSaved ? activeMemory(row) : row.legacy && row.state === 'candidate')"
+                  :aria-label="'选择记忆 ' + row.text.slice(0, 32)"
+                  :model-value="checked.includes(row.id)" :disabled="busy || loading"
+                  @update:model-value="checked = $event === true ? [...checked, row.id] : checked.filter(id => id !== row.id)" />
                 <span class="bot-ui-pill" data-tone="neutral">{{ row.topic || '默认' }}</span>
                 <span class="bot-ui-pill" :data-tone="row.pinned === false ? 'warn' : 'brand'">
                   {{ row.pinned === false ? '按专题召回' : '常驻注入' }}
@@ -524,29 +555,30 @@ async function saveSkills() {
                   <Lock :size="10" aria-hidden="true" />已锁定
                 </span>
               </div>
+              <BotMemoryDetails :row="row" :projects="projects" link-sources @source="(id, round) => emit('source', id, round)" />
               <p class="text-[12.5px] leading-relaxed text-foreground break-words whitespace-pre-wrap">{{ row.text }}</p>
               <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                 <small class="text-[11px] tabular-nums text-muted-foreground">{{ new Date(row.updatedAt).toLocaleString('zh-CN') }}</small>
                 <div class="flex flex-wrap items-center gap-1">
-                  <Button v-if="row.conversationId && row.roundId" type="button" variant="link" size="sm" class="h-7 min-h-7 px-1.5 text-xs"
+                  <Button v-if="!row.sourceRefs?.length && row.conversationId && row.roundId" type="button" variant="link" size="sm" class="h-7 min-h-7 px-1.5 text-xs"
                     @click="emit('source', row.conversationId, row.roundId)">查看来源</Button>
                   <Button v-if="row.state === 'saved'" type="button" variant="ghost" size="sm" class="h-7 min-h-7 px-2 text-xs" :disabled="busy || loading"
                     @click="toggleLockMemory(row)">
                     <Unlock v-if="row.locked" :size="12" aria-hidden="true" /><Lock v-else :size="12" aria-hidden="true" />
                     {{ row.locked ? '解锁' : '锁定' }}
                   </Button>
-                  <Button type="button" variant="outline" size="sm" class="h-7 min-h-7 px-2.5 text-xs" @click="editMemory(row)">
+                  <Button type="button" variant="outline" size="sm" class="h-7 min-h-7 px-2.5 text-xs" :disabled="busy || loading || !!draft.memory" @click="editMemory(row)">
                     {{ row.state === 'candidate' ? '审核' : '编辑' }}
                   </Button>
                   <Button v-if="row.state === 'saved'" type="button" variant="ghost" size="sm" class="h-7 min-h-7 px-2 text-xs" :disabled="busy || loading"
                     @click="archiveMemoryItem(row)">归档</Button>
                   <template v-if="row.state === 'saved' && confirmDeleteMemoryId === row.id">
                     <Button type="button" variant="destructive" size="sm" class="h-7 min-h-7 px-2 text-xs" :disabled="busy || loading"
-                      @click="forgetMemoryItem(row)">确认删除</Button>
+                      @click="forgetMemoryItem(row)">确认遗忘</Button>
                     <Button type="button" variant="ghost" size="sm" class="h-7 min-h-7 px-2 text-xs" @click="confirmDeleteMemoryId = ''">取消</Button>
                   </template>
                   <Button v-else type="button" variant="ghost" size="sm" class="h-7 min-h-7 px-2 text-xs text-muted-foreground hover:text-destructive" :disabled="busy || loading"
-                    @click="forgetMemoryItem(row)">{{ row.state === 'candidate' ? '忽略' : '删除' }}</Button>
+                    @click="forgetMemoryItem(row)">{{ row.state === 'candidate' ? '忽略' : '遗忘' }}</Button>
                 </div>
               </div>
             </div>
@@ -557,7 +589,7 @@ async function saveSkills() {
           <Button type="button" variant="ghost" size="sm" class="w-full justify-between px-2 text-xs text-muted-foreground" @click="showArchivedMemories = !showArchivedMemories">
             <span class="inline-flex items-center gap-1.5">
               <Archive :size="13" aria-hidden="true" />
-              <span>{{ showArchivedMemories ? '收起已归档记忆' : `已归档记忆 · ${archivedMemories.length} 条` }}</span>
+              <span>{{ showArchivedMemories ? '收起已停用记忆' : `已停用记忆 · ${archivedMemories.length} 条` }}</span>
             </span>
             <ChevronDown
               :size="14"
@@ -571,14 +603,19 @@ async function saveSkills() {
               <div v-for="row in archivedMemories" :key="row.id" class="bot-ui-row p-2.5 opacity-80">
                 <div class="mb-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
                   <span class="bot-ui-pill" data-tone="neutral">{{ row.topic || '默认' }}</span>
-                  <span>已归档（不计入 64 条上限）</span>
+                  <span v-if="!row.lifecycleStatus || row.lifecycleStatus === 'archived'">已归档</span>
+                  <Button v-if="row.archived && !row.supersededBy && row.lifecycleStatus !== 'superseded'
+                    && (row.state !== 'ignored' || row.reviewStatus === 'confirmed' || row.reviewStatus === 'recheck')"
+                    type="button" size="sm" variant="outline" class="ml-auto" :disabled="busy || loading || readOnly"
+                    @click="restoreMemoryItem(row)">恢复到待审核</Button>
                 </div>
+                <BotMemoryDetails :row="row" :projects="projects" link-sources @source="(id, round) => emit('source', id, round)" />
                 <p class="text-xs break-words whitespace-pre-wrap text-foreground/80">{{ row.text }}</p>
               </div>
             </div>
           </Transition>
         </section>
-      </template>
+      </fieldset>
       <template v-else-if="section === 'projectBinding'">
         <div class="bot-preference-card space-y-3">
           <Label :for="uid + '-binding'">默认项目</Label>

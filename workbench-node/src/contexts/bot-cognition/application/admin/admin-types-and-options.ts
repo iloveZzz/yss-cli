@@ -1,3 +1,5 @@
+import { reviewLegacy, isActiveMemory, withPendingConflicts } from '../../domain/memory-policy.js'
+import { detectLiveWorkStatePollution } from '../../domain/bot-memory-security.js'
 import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
@@ -42,7 +44,7 @@ export const BOT_CREATION_KIND = 'botCreation'
 
 export const MAX_MEMORY_ENTRIES = 64
 const MAX_MEMORY_TEXT_CHARS = 500
-const MAX_MEMORY_CANDIDATE_BYTES = 240
+const MAX_MEMORY_CANDIDATE_BYTES = 2000
 
 const MEMORY_FORBIDDEN_SUBSTRINGS = [
   'http://',
@@ -90,6 +92,7 @@ export type ManualConfigSnapshotRecorder = (
 ) => Array<{ kind: string, id: string, payload: ModelRow | null }>
 
 export interface LocalBotsAdminDeps {
+  readonly protectPersonal?: (assistantId: string, reason: string) => void
   readonly memoryFacts?: BotMemoryFactsService
   readonly delegationGuard?: LocalBotsAdminDelegationGuard
   readonly onManualConfigSnapshot?: ManualConfigSnapshotRecorder
@@ -108,6 +111,7 @@ export interface LocalBotsAdminContext {
   readonly memoryRepo: BotMemoryRepository
   readonly jobLedger: LocalBotsAdminJobLedger
   readonly busyConversations: Map<string, string>
+  readonly protectPersonal?: (assistantId: string, reason: string) => void
   readonly memoryFacts?: BotMemoryFactsService
   readonly delegationGuard?: LocalBotsAdminDelegationGuard
   readonly onManualConfigSnapshot?: ManualConfigSnapshotRecorder
@@ -185,6 +189,15 @@ export const optionsChangeSchema = z.discriminatedUnion('action', [
     pinned: z.boolean().optional(),
     locked: z.boolean().optional(),
     sensitiveRetraction: z.boolean().optional(),
+    scope: z.enum(['assistant', 'project']).optional(),
+    projectId: identifier.nullable().optional(),
+    category: z.enum(['preference', 'rule', 'decision', 'correction', 'fact']).optional(),
+    supersedes: z.string().min(1).max(128).nullable().optional(),
+  }).strict(),
+  z.object({
+    action: z.literal('batchReviewMemory'), revision: z.int().nonnegative(),
+    ids: z.array(z.string().min(1).max(128)).min(1).max(256),
+    scope: z.enum(['assistant', 'project', 'archive']), projectId: identifier.nullable().optional(),
   }).strict(),
   z.object({
     action: z.literal('lockMemory'),
@@ -192,6 +205,7 @@ export const optionsChangeSchema = z.discriminatedUnion('action', [
     id: z.string().min(1).max(128),
     locked: z.boolean(),
   }).strict(),
+  z.object({ action: z.literal('restoreMemory'), revision: z.int().nonnegative(), id: z.string().min(1).max(128) }).strict(),
   z.object({ action: z.literal('archiveMemory'), revision: z.int().nonnegative(), id: z.string().min(1).max(128) }).strict(),
   z.object({ action: z.literal('undoMemory'), revision: z.int().nonnegative() }).strict(),
   z.object({ action: z.literal('forgetMemory'), revision: z.int().nonnegative(), id: z.string().min(1).max(128) }).strict(),
@@ -369,7 +383,7 @@ export function parseOptions(raw: ModelRow | null): StoredOptions {
     revision: typeof raw.revision === 'number' ? raw.revision : 0,
     memoryEnabled: raw.memoryEnabled !== false,
     recentWorkEnabled: raw.recentWorkEnabled !== false,
-    memories: Array.isArray(raw.memories) ? (raw.memories as Array<Record<string, unknown>>) : [],
+    memories: Array.isArray(raw.memories) ? withPendingConflicts(reviewLegacy(structuredClone(raw.memories as Array<Record<string, unknown>>))) : [],
     permission: z.enum(botPermissions).safeParse(raw.permission).data ?? 'requestEdit',
     projectBinding: binding.data ?? defaultOptions().projectBinding,
     defaultSandbox: raw.defaultSandbox === true,
@@ -461,49 +475,58 @@ export function proposeMemoryCandidate(
   prompt: string,
   memoryFacts?: BotMemoryFactsService,
   directoryRepo?: BotDirectoryRepository,
+  projectId: string | null = null,
 ): boolean {
-  const firstSentence = prompt
-    .trim()
-    .split(/[\n。！？]/)[0]
-    ?.trim() ?? ''
-  if (
-    !firstSentence
-    || Buffer.byteLength(firstSentence, 'utf8') > MAX_MEMORY_CANDIDATE_BYTES
-    || !['以后', '今后', '往后', '从现在起', '请记住'].some(prefix => firstSentence.startsWith(prefix))
-    || !['结论', '清单', '语言', '格式', '简要', '详细', '依据', '步骤'].some(keyword => firstSentence.includes(keyword))
-  ) {
-    return false
-  }
-  let text: string
-  try {
-    text = validateBotMemoryText(firstSentence)
-  } catch {
-    return false
-  }
-  if (memoryFacts?.isSuppressed('personal', assistantId, text)) {
-    return false
-  }
   const repo = directoryRepo ?? new BotDirectoryRepository(store)
   const options = parseOptions(repo.find(BOT_OPTIONS_KIND, assistantId))
-  const activeSavedCount = countActiveSavedMemories(options.memories)
-  if (
-    activeSavedCount >= MAX_MEMORY_ENTRIES
-    || options.memories.some(row => row.id === roundId || (row.archived !== true && row.state !== 'ignored' && row.text === text))
-  ) {
-    return false
+  if (!options.memoryEnabled || options.memories.some(m => m.id === roundId)) return false
+  const sentences = prompt.split(/[\n。！？]/u).map(v => v.trim()).reverse()
+  const sentence = sentences.find(v => /^(?:请|帮我|麻烦|只在|仅在|在|这个工程|当前项目|本项目|我)?(?:记住|记一下|记下|以后|今后|往后|从现在起|偏好|习惯|喜欢|纠正|更正|改为|取消|撤销|忘掉|忘记|遗忘|不要再|不再|默认|每次|(?:当前|本|这个)(?:项目|工程).*(?:记住|以后|默认|只用|使用))/.test(v))
+  if (!sentence || /本次|这次|本轮|临时|仅一次|例外|暂时|构建失败|不要记住|别记住/.test(sentence)
+    || detectLiveWorkStatePollution(sentence) || Buffer.byteLength(sentence) > MAX_MEMORY_CANDIDATE_BYTES) return false
+  if (!projectId && /(?:当前|本|这个)(?:项目|工程)/.test(sentence)) return false
+  let text: string
+  try {
+    assertNoMemorySecrets('candidate-source', prompt)
+    text = validateBotMemoryText(sentence)
+  } catch { return false }
+  if (memoryFacts?.isSuppressed('personal', assistantId, text)) return false
+  const forget = /^(?:请|帮我)?(?:取消|撤销|忘掉|忘记|遗忘)/.test(text)
+  const correction = !forget && /纠正|更正|改为|改成|不要再|不再|取代/.test(text)
+  const norm = (v: unknown) => String(v).toLowerCase().replace(/^(?:请|帮我)?(?:记住|记下|以后|今后|纠正|更正|取消|撤销|忘掉|忘记|遗忘)[:：，, ]*/, '').replace(/[\s，。！]/g, '')
+  const key = norm(text)
+  if (!key) return false
+  const rows = options.memories.filter(m => !m.archived && (m.projectId ?? null) === projectId && m.state !== 'ignored')
+  const replacement = correction && text.split(/改为|改成|换成/).at(-1)?.trim()
+  if (replacement && (memoryFacts?.isSuppressed('personal', assistantId, replacement) ||
+    rows.some(m => m.state === 'saved' && norm(m.text) === norm(replacement)))) return false
+  const duplicate = rows.find(m => (norm(m.text) === key || (m.state === 'candidate' && m.proposalKey === key)) && (m.intent === 'forget') === forget)
+  const ref = { kind: 'round', id: roundId, conversationId, roundId }
+  const now = new Date().toISOString()
+  if (duplicate) {
+    if (duplicate.state !== 'candidate' || duplicate.locked || duplicate.legacy) return false
+    const refs = Array.isArray(duplicate.sourceRefs) ? duplicate.sourceRefs : []
+    if (refs.some(r => r.id === roundId)) return false
+    Object.assign(duplicate, { sourceRefs: [...refs, { ...ref, excerpt: text }], updatedAt: now, revision: Number(duplicate.revision ?? 0) + 1 })
+  } else {
+    const oldKey = key.split(/改为|改成|换成/)[0]?.replace(/^把|^将|^不再|^不要再/, '') ?? ''
+    const matches = (correction || forget) && oldKey.length >= 2 ? rows.filter(m => isActiveMemory(m) &&
+      [m.text, m.topic, ...Array.isArray(m.aliases) ? m.aliases : []].some(value => {
+        const label = norm(value ?? '')
+        return label !== '默认' && label.length >= 2 && (oldKey.includes(label) || label.includes(oldKey))
+      })) : []
+    const target = matches.length === 1 && !matches[0]!.locked ? matches[0] : null
+    if (countActiveSavedMemories(options.memories) >= MAX_MEMORY_ENTRIES && !forget && !correction) return false
+    options.memories.push({
+      id: roundId, text: replacement || text, proposalKey: key, topic: target?.topic ?? '默认', pinned: target?.pinned ?? true, locked: false,
+      state: 'candidate', reviewStatus: 'pending', lifecycleStatus: 'active', archived: false,
+      scope: projectId ? 'project' : undefined, projectId, revision: 1,
+      category: correction || forget ? 'correction' : /决定|约定|规定/.test(text) ? 'decision' : 'preference',
+      ...((correction || forget) ? { intent: forget ? 'forget' : 'replace', supersedes: target?.id } : {}),
+      sourceRefs: [{ ...ref, excerpt: text }], conversationId, roundId, updatedAt: now,
+    })
   }
-  options.memories.push({
-    id: roundId,
-    text,
-    topic: '默认',
-    pinned: true,
-    locked: false,
-    archived: false,
-    state: 'candidate',
-    conversationId,
-    roundId,
-    updatedAt: new Date().toISOString(),
-  })
+  options.memories = withPendingConflicts(options.memories)
   options.revision += 1
   repo.save(BOT_OPTIONS_KIND, assistantId, options)
   return true

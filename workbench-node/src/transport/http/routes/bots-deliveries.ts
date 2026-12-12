@@ -1,3 +1,5 @@
+import { checkProjectAccess } from '../project-access.js'
+import { extractActor } from './bot-handoff.js'
 import { pendingPatch } from '../../../contexts/bot-cognition/index.js'
 import type { Express, Request } from 'express'
 import type { BotsRoutesContext } from '../context.js'
@@ -158,7 +160,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     await ctx.setupScenarios.warmBundleCatalog(signal)
     return ctx.botsAdmin.configuration(request.params.id, request.query)
   }))
-  app.post('/api/bots/assistants/:id/configuration', (request, response) => {
+  app.post('/api/bots/assistants/:id/configuration', ctx.localRead(async (request) => {
     const view = ctx.sessionView(request.get('authorization'))
     const bodyObj = request.body && typeof request.body === 'object' ? (request.body as Record<string, unknown>) : {}
     if (bodyObj.action === 'guiControl' && view?.kind !== 'owner' && view?.kind !== 'local') {
@@ -175,9 +177,14 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
         403,
       )
     }
-    const result = ctx.botsAdmin.changeConfiguration(request.params.id, request.body)
-    response.json(result)
-  })
+    if (/memory/i.test(String(bodyObj.action))) {
+      const actor = extractActor(request)
+      if ((view?.kind !== 'owner' && view?.kind !== 'local') || actor.delegatedBy || !actor.hasProjectReportPermission)
+        throw new WorkbenchError('FORBIDDEN', '仅本人可在本机维护个人记忆。', 403)
+      if (typeof bodyObj.projectId === 'string') await checkProjectAccess(ctx, request, bodyObj.projectId, 'write')
+    }
+    return ctx.botsAdmin.changeConfiguration(request.params.id, request.body)
+  }))
   app.get('/api/bots/checkout', ctx.localRead((request) =>
     ctx.botsAdmin.checkout(typeof request.query.projectId === 'string' ? request.query.projectId : '')))
 
@@ -426,6 +433,13 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     const view = ctx.sessionView(request.get('authorization'))
     const isMobile = view?.kind === 'mobile'
     requireBotDetail(request)
+    const refs = request.body?.composerReferences
+    if (Array.isArray(refs) && refs.some(r => r?.kind === 'history' || r?.kind === 'ignore_memory')) {
+      if (extractActor(request).delegatedBy || (view?.kind !== 'owner' && view?.kind !== 'local'))
+        throw new WorkbenchError('FORBIDDEN', '请在本机普通单聊中使用历史资料。', 403)
+      const pid = (ctx.bots.conversation(request.params.id).conversation.checkout as { projectId?: string } | null)?.projectId
+      if (pid) await checkProjectAccess(ctx, request, pid, 'read')
+    }
     const job = await ctx.botRounds.start(request.params.id, request.body, {
       restrictMatters: Boolean(view?.readOnly || view?.specId || view?.jobId),
       homeOwner: localOwner(request),

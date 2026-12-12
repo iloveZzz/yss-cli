@@ -39,6 +39,10 @@ export class BotMemoryEvolutionService {
     const directoryRepo = deps.directoryRepo ?? new BotDirectoryRepository(store)
     const memoryRepo = deps.memoryRepo ?? new BotMemoryRepository(store)
     const jobLedger = deps.jobLedger ?? new JobLedgerRepository(store)
+    if (deps.findDelivery || deps.findMandate) {
+      memoryFacts.setDocumentLookup((kind, id) =>
+        (kind === 'delivery' ? deps.findDelivery : deps.findMandate)?.(id) ?? null)
+    }
     const runtimeLookup: ZeroToolRuntimeLookup = {
       directoryRepo,
       findDelivery: deps.findDelivery,
@@ -105,22 +109,27 @@ export class BotMemoryEvolutionService {
 
   // ==================== FR-06: /learn Smart Distillation ====================
 
-  listDistillRuns(targetKind?: DistillTargetKind, targetId?: string): StoredDistillRun[] {
-    return this.distill.listDistillRuns(targetKind, targetId)
+  listDistillRuns(targetKind?: DistillTargetKind, targetId?: string, actor?: MemoryEvolutionActor): StoredDistillRun[] {
+    return this.distill.listDistillRuns(targetKind, targetId, actor)
+  }
+
+  getDistillRun(runId: string, actor?: MemoryEvolutionActor): StoredDistillRun {
+    return this.distill.getDistillRun(runId, actor)
   }
 
   async runDistill(
     targetKind: DistillTargetKind,
     targetId: string,
     actor?: MemoryEvolutionActor,
+    detached = false,
   ): Promise<StoredDistillRun> {
-    return this.distill.runDistill(targetKind, targetId, actor)
+    return this.distill.runDistill(targetKind, targetId, actor, detached)
   }
 
   stopDistill(
     runId: string,
     stalled = false,
-    actor?: { delegatedBy?: string | null },
+    actor?: MemoryEvolutionActor,
   ): { run: StoredDistillRun, stalledNotice: string | null } {
     return this.distill.stopDistill(runId, stalled, actor)
   }
@@ -133,8 +142,8 @@ export class BotMemoryEvolutionService {
 
   // ==================== FR-07: Guided Tidy-up ====================
 
-  listTidyPlans(scope?: TidyScope, ownerId?: string): StoredTidyPlan[] {
-    return this.tidy.listTidyPlans(scope, ownerId)
+  listTidyPlans(scope?: TidyScope, ownerId?: string, actor?: MemoryEvolutionActor): StoredTidyPlan[] {
+    return this.tidy.listTidyPlans(scope, ownerId, actor)
   }
 
   getTidyPlan(planId: string): StoredTidyPlan {
@@ -152,7 +161,7 @@ export class BotMemoryEvolutionService {
   stopTidy(
     planId: string,
     stalled = false,
-    actor?: { delegatedBy?: string | null },
+    actor?: MemoryEvolutionActor,
   ): { plan: StoredTidyPlan, stalledNotice: string | null } {
     return this.tidy.stopTidy(planId, stalled, actor)
   }

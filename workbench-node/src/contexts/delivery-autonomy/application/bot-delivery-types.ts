@@ -268,6 +268,7 @@ export interface StoredAttempt {
     repoFactCount: number
     recentWorkCount: number
     skillIndexCount: number
+    memoryUsage?: import('../../../kernel/runtime/memory-security.js').MemoryUsage
     topicHitReasons: string[]
     hasHandoffSummary: boolean
   }

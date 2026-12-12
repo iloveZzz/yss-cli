@@ -220,6 +220,7 @@ export interface StoredMandateCycle {
     filesWritten: string[]
     verifiersCalled: string[]
     queuedNotesConsumed?: Array<{ id: string, author: string, content: string, createdAt: string }>
+    memoryUsage?: import('../../../kernel/runtime/memory-security.js').MemoryUsage
     topicHitReasons?: string[]
     readOnlyToolCalls?: MandateReadOnlyToolTrace[]
   }>

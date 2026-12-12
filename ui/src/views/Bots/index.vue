@@ -28,13 +28,15 @@ import { getDesktopBrowserBridge } from '@/services/desktop-browser'
 import {
   botPermissionLabels, limitBotPermission, chooseBotAvatar, isBotAvatar, defaultBotHost,
   getBotArchiveImpact, getBotCheckout, getBotConfiguration, getBotConversation, getBotHomeWorkspace,
-  getBotRuntime, runMemoryDistill, stopMemoryDistill,
+  getBotRuntime, composerReferenceLabel,
   type AppliedSetupEntity, type Assistant, type AssistantSettings, type BotArchiveImpact, type BotAvatarChoice, type BotCanvasSnapshot,
-  type BotCheckout, type BotConfiguration, type BotContextUsageSnapshot, type BotHomeWorkspace, type BotPermission, type BotDistillRunItem, type BotFolder,
+  type BotCheckout, type BotConfiguration, type BotContextUsageSnapshot, type BotHomeWorkspace, type BotPermission, type BotFolder,
   type ConversationSummary,
   type BotQuestion, type BotReference, type BotRound, type BotRuntime, type BotRuntimeStatus, type Channel, type ChannelSettings
 } from '@/services/workbench-bots'
 import { useBots } from './hooks/useBots'
+import { activeMemory, memoryDraft } from './schemas/memory'
+import { ignoreReference, memoryActionsKey } from './hooks/memoryActions'
 import { matchesOverview } from './schemas/overview-filter'
 import { useBotLayout, botPaneLimits } from './hooks/useBotLayout'
 import { useBotVisualization, type CanvasPaneHandle, type DiagramPaneHandle } from './hooks/useBotVisualization'
@@ -43,6 +45,7 @@ import { useBotCreation } from './hooks/useBotCreation'
 import { useBotOverviewState } from './hooks/useBotOverviewState'
 import AssistantFields from './components/AssistantFields.vue'
 import AssistantConfiguration, { type AssistantSettingSection } from './components/AssistantConfiguration.vue'
+import { useMemoryDistill } from '@/hooks/useMemoryDistill'
 import type { PreferenceDraft } from './components/AssistantPreferences.vue'
 import ChannelFields from './components/ChannelFields.vue'
 import BotSidebar from './components/BotSidebar.vue'
@@ -1589,10 +1592,6 @@ async function openSource(conversation: string, round?: string | null) {
   target?.scrollIntoView({ block: 'center' })
   target?.focus({ preventScroll: true })
 }
-function reviewMemory() {
-  assistantSection.value = 'memory'
-  settingsOpen.value = true
-}
 const focusedRoundMissing = computed(() => !!routeRound.value && !!view.value
   && !view.value.rounds.some(row => row.id === routeRound.value))
 
@@ -1936,11 +1935,54 @@ function selectAssistant(id: string, text = editor.value?.text ?? '') {
 }
 const contextSession = computed(() => view.value?.contextSession ?? null)
 const isInvalidatedSession = computed(() => contextSession.value?.invalidatedNeedsFresh === true)
+const referenceConversationId = computed(() => {
+  const current = conv.value
+  if (!current || current.archived || current.delegationIsolated || channelOwner.value || dshWorkbenchView.value || dshReadOnlyView.value || isInvalidatedSession.value) return
+  return current.id
+})
+const usableMemories = computed(() => {
+  const options = effectiveConfiguration.value?.options
+  const project = conv.value?.checkout?.projectId
+  if (!referenceConversationId.value || !options?.memoryEnabled) return []
+  return options.memories.filter(row => activeMemory(row) && (row.scope === 'assistant'
+    ? !project || (row.category !== 'decision' && row.category !== 'fact')
+    : row.scope === 'project' && row.projectId === project))
+})
+function ignored(id: string) {
+  return !!editor.value?.composerReferences?.some(item => item.kind === 'ignore_memory' && item.id === id)
+}
+function canIgnore(conversationId: string, id: string) {
+  return referenceConversationId.value === conversationId && !hasReceipt.value && !optimisticRound.value
+    && !!editor.value && (editor.value.composerReferences?.length ?? 0) < 20
+    && usableMemories.value.some(item => item.id === id)
+}
+provide(memoryActionsKey, {
+  ignored, canIgnore,
+  current: (conversationId, id, revision) => referenceConversationId.value === conversationId
+    ? usableMemories.value.find(row => row.id === id && row.revision === revision) : undefined,
+  openSource: (cid, round) => { void openSource(cid, round) },
+  manage(id) {
+    const owner = profileOwner.value
+    const options = effectiveConfiguration.value?.options
+    const row = usableMemories.value.find(item => item.id === id)
+    if (!owner || !options || !row) return
+    const draft = preferenceDrafts[owner.id] ??= {}
+    draft.memory ??= memoryDraft(options, row)
+    assistantSection.value = 'memory'
+    if (rightPaneMode.value !== 'settings') toggleSettingsPane(true)
+  },
+  ignore(conversationId, id) {
+    const row = usableMemories.value.find(item => item.id === id)
+    if (!row || !canIgnore(conversationId, id) || ignored(id)) return
+    state.changeTaskDetails({ composerReferences: [...(editor.value?.composerReferences ?? []), ignoreReference(row)] })
+  },
+})
 const handoffBusy = shallowRef(false)
-const distillBusy = shallowRef(false)
-const distillRun = shallowRef<BotDistillRunItem | null>(null)
-const distillNotice = shallowRef('')
-const distillError = shallowRef('')
+const { distillBusy, distillRun, distillNotice, distillError, startDistill, stopDistill, clearDistill } =
+  useMemoryDistill('conversation', () => conv.value?.id, () => {
+    void refreshOverview()
+    void refreshConfiguration()
+  })
 
 const handoffOpen = shallowRef(false)
 watch(selected, () => { handoffOpen.value = false })
@@ -1955,31 +1997,7 @@ function handleGenerateHandoff() {
 
 async function handleLearnDistill() {
   if (!conv.value || distillBusy.value || active.value || isInvalidatedSession.value || dshReadOnlyView.value) return
-  distillBusy.value = true
-  distillError.value = ''
-  distillNotice.value = ''
-  try {
-    const res = await runMemoryDistill('conversation', conv.value.id)
-    distillRun.value = res.run
-    distillNotice.value = res.run.notice || `已完成经验蒸馏：生成 ${res.run.generatedCount} 条待确认候选（跳重 ${res.run.skippedDuplicateCount} / 过滤活体态 ${res.run.skippedLiveStateCount} / 拦截密钥 ${res.run.blockedSecretCount}）。`
-    void refreshOverview()
-    refreshConfiguration()
-  } catch (cause) {
-    distillError.value = errorMessage(cause)
-  } finally {
-    distillBusy.value = false
-  }
-}
-
-async function handleStopDistill() {
-  if (!distillRun.value || !distillBusy.value) return
-  try {
-    const res = await stopMemoryDistill(distillRun.value.id)
-    distillRun.value = res.run
-    distillNotice.value = res.stalledNotice || '已停止本次蒸馏任务。'
-  } catch (cause) {
-    distillError.value = errorMessage(cause)
-  }
+  await startDistill()
 }
 
 async function openFreshConversationForOwner() {
@@ -2041,6 +2059,7 @@ function send() {
   if (imageDispatchBlock.value) return
   if (!availability.value?.available || !canChange.value || isInvalidatedSession.value || needsProject.value || needsExplicitModel.value) return
   if (selected.value) resetBrowserManualSuppression(selected.value)
+  if (!distillBusy.value) clearDistill()
   void state.send(Boolean(homeWorkspace.value?.homeCount))
   autoScroll.setFollowing(true)
   void nextTick(() => scrollToLatest(false))
@@ -2841,7 +2860,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           @open-fresh-conversation="openFreshConversationForOwner"
           @generate-handoff="handleGenerateHandoff"
           @retry-distill="handleLearnDistill"
-          @clear-distill-banner="distillError = ''; distillNotice = ''"
+          @clear-distill-banner="clearDistill"
         />
         <BotHandoffPanel
           v-if="!dshReadOnlyView"
@@ -2920,7 +2939,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   :focus-question="routeRound === job.id ? routeQuestion : undefined"
                   :needs-review="interruptedAttention.has(job.id)" @reviewed="dismissAttention(job.id)"
                   :source-message="sourceMessage?.roundId === job.id ? sourceMessage : undefined"
-                  :memory-candidate="!channelOwner ? effectiveConfiguration?.options.memories.find(row => row.roundId === job.id && row.state === 'candidate')?.text : undefined"
                   :can-branch="!channelOwner && !dshReadOnlyView && !isInvalidatedSession"
                   :branch-busy="branchBusy || operation"
                   :is-latest-round="view.rounds[view.rounds.length - 1]?.id === job.id"
@@ -2935,7 +2953,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   :round-canvases="conversationCanvases.filter(c => c.roundId === job.id && !c.inheritedFromBranch)"
                   :latest-version-by-logical="latestVersionByLogical"
                   :prepare-question-continuation="isInvalidatedSession ? undefined : prepareQuestionContinuation"
-                  @review-memory="reviewMemory" @quote="addReference" @source="openReference" @continue="prepareFollowup"
+                  @quote="addReference" @source="openReference" @continue="prepareFollowup"
                   @branch="handleBranchTopic"
                   @context-usage="usage => liveContextUsageEntry = { jobId: job.id, usage }"
                   @origin-allowed="handleOriginAllowed"
@@ -3019,7 +3037,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                     <div v-if="optimisticRound.references.length" class="flex flex-wrap gap-1.5 px-3 py-1 text-xs" aria-label="本轮引用">
                       <span v-for="ref in optimisticRound.references" :key="ref.kind + ':' + ref.id"
                         class="max-w-full rounded-md border px-1.5 py-0.5 break-all">
-                        {{ ref.kind === 'skill' ? '$' : '@' }}{{ ref.name }}
+                        {{ composerReferenceLabel(ref) }}
                       </span>
                     </div>
                   </div>
@@ -3280,10 +3298,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
               @retry-pending="handleRetryPendingImage"
             />
             <BotComposerInput :key="draftKey" :next-round="!!active || inputPending" :text="optimisticRound ? '' : (editor?.text ?? '')" :references="optimisticRound ? [] : (editor?.composerReferences ?? [])"
+              :conversation-id="referenceConversationId" :project-id="conv.checkout?.projectId" :memories="usableMemories"
               :assistants="composerAssistants" :skills="effectiveConfiguration?.composerSkills ?? []" :channel="!!channelOwner"
               :skills-loading="!!recipient && !effectiveConfiguration && !configurationError" :skills-error="configurationError"
               :disabled="isInvalidatedSession || dshReadOnlyView || Boolean(optimisticRound) || (Boolean(channelOwner) && !!matters.currentId && !matters.current)"
-              :placeholder="isInvalidatedSession ? '当前话题已触发类别 B 封闭，请点击上方「新建干净话题」继续…' : (optimisticRound ? '正在发送，请稍候…' : active?.status === 'waitingInput' || inputPending ? '准备下一轮任务，当前答复请在上方提交…' : matters.current?.takenOver ? '输入要手动办理的一步，发送后保持接管…' : matters.current ? '跟进当前事项…' : '向助手发送任务，可粘贴或拖入图片…')"
+              :placeholder="isInvalidatedSession ? '当前话题已触发类别 B 封闭，请点击上方「新建干净话题」继续…' : (optimisticRound ? '正在发送，请稍候…' : active?.status === 'waitingInput' || inputPending ? '准备下一轮任务，当前答复请在上方提交…' : matters.current?.takenOver ? '输入要手动办理的一步，发送后保持接管…' : matters.current ? '跟进当前事项…' : referenceConversationId ? '发送任务，@ 引用历史或忽略记忆，$ 选择技能…' : '向助手发送任务，可粘贴或拖入图片…')"
               @text="state.changeDraft($event)" @references="(text, composerReferences) => state.changeTaskDetails({ text, composerReferences })"
               @recipient="(text, id) => selectAssistant(id, text)" @skills-open="configurationRevision++"
               @paste-files="handleAddImageFiles" @send="send" />
@@ -3331,7 +3350,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   <Sparkles :size="13" aria-hidden="true" />
                   <span>{{ distillBusy ? '正在提炼…' : '提炼记忆/事实' }}</span>
                 </Button>
-                <Button v-if="distillBusy && distillRun" size="sm" type="button" variant="destructive" @click="handleStopDistill">停止蒸馏</Button>
+                <Button v-if="distillBusy && distillRun" size="sm" type="button" variant="destructive" @click="stopDistill">停止蒸馏</Button>
                 <button type="button" class="bot-scope-pill" title="点击查看或调整运行范围与权限" @click="showScope">
                   <ShieldCheck :size="12" aria-hidden="true" />
                   <span class="truncate">{{ accessSummary }}</span>

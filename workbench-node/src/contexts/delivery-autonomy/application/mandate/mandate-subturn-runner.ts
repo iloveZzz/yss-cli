@@ -240,7 +240,8 @@ export async function runMandateSubTurn(
     : { consumed: [], promptSection: null }
   const mergedFeedback = [feedbackNote, queuedBatch.promptSection].filter(Boolean).join('\n\n') || null
   const topicHitReasons: string[] = []
-  const prompt = buildMandateSubTurnPrompt(ctx, mandate, cycle, roundNo, mergedFeedback, candidateDir, topicHitReasons)
+  const usage = {}
+  const prompt = buildMandateSubTurnPrompt(ctx, mandate, cycle, roundNo, mergedFeedback, candidateDir, topicHitReasons, usage)
 
   let lastSpawnedPgid: number | null = null
   let observedHostCompacted = false
@@ -335,6 +336,7 @@ export async function runMandateSubTurn(
     textExcerpt: subResult.text.slice(0, 2000),
     filesWritten: [...new Set(filesWritten)],
     verifiersCalled: [...verifiersCalled],
+    ...usage,
     ...(topicHitReasons.length > 0 ? { topicHitReasons } : {}),
     ...(readOnlyToolCalls.length > 0 ? { readOnlyToolCalls } : {}),
     ...(queuedBatch.consumed.length > 0

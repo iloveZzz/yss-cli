@@ -1,3 +1,6 @@
+import { reviewLegacy, safeFields, withPendingConflicts } from '../../domain/memory-policy.js'
+import { commitPersonal } from './personal-memory-transaction.js'
+import { largestResidentBudget, retire, reviewMemories } from './memory-lifecycle.js'
 import { existsSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -6,8 +9,6 @@ import {
   sanitizeAssistantGuiControlConfig,
 } from '../../../execution-sandbox/index.js'
 import {
-  BOT_MEMORY_JOURNAL_KIND,
-  computeMemoryBudget,
   type MemoryBudgetSnapshot,
   type MemoryJournalEntry,
 } from '../../infrastructure/bot-memory-facts.js'
@@ -30,7 +31,6 @@ import {
   optionsChangeSchema,
   parseOptions,
   toContextEvent,
-  validateBotMemoryText,
   type LocalBotsAdminContext,
   type StoredOptions,
 } from './admin-types-and-options.js'
@@ -112,10 +112,7 @@ export class AssistantConfigService {
       composer,
       this.ctx.bundleProfiles?.cachedCatalogSync(),
     )
-    const residentTexts = options.memories
-      .filter(m => m.state === 'saved' && m.pinned !== false && m.archived !== true && typeof m.text === 'string')
-      .map(m => String(m.text))
-    const memoryBudget = computeMemoryBudget(residentTexts)
+    const memoryBudget = largestResidentBudget(options.memories)
     const memoryJournal = channelView ? [] : (this.ctx.memoryFacts?.listJournal('personal', id) ?? [])
     const activeMemoryCount = countActiveSavedMemories(options.memories)
     const suppressionCount = channelView ? 0 : (this.ctx.memoryFacts?.listSuppressions('personal', id).length ?? 0)
@@ -204,7 +201,9 @@ export class AssistantConfigService {
     // Idempotent duplicate confirmation of an already-saved candidate memory (FR-19 / AC-30).
     if (
       change.action === 'confirmMemory'
-      && options.memories.some(m => m.id === change.id && m.state === 'saved' && m.text === change.text.trim())
+      && options.memories.some(m => m.id === change.id && m.state === 'saved' && !m.archived && !m.supersededBy &&
+        m.text === change.text.trim() && (!change.scope || change.scope === m.scope) &&
+        (!change.projectId || change.projectId === m.projectId) && (!change.supersedes || change.supersedes === m.supersedes))
     ) {
       return options
     }
@@ -224,7 +223,8 @@ export class AssistantConfigService {
     let personalSyncCategory: 'A' | 'B' | null = null
     let personalSyncReason = ''
     const suppressionTextsToRecord: string[] = []
-    let revokedSuppressions = 0
+    const lifted: string[] = []
+    let undo: MemoryJournalEntry | undefined
     let skillDelta: { disabledSkillIds: string[], addedSkillIds: string[], changedSkillIds: string[] } | null = null
 
     switch (change.action) {
@@ -247,126 +247,28 @@ export class AssistantConfigService {
       case 'recentWorkEnabled':
         options.recentWorkEnabled = change.enabled
         break
-      case 'saveMemory': {
-        const text = validateBotMemoryText(change.text)
-        const topic = change.topic?.trim() || '默认'
-        const pinned = change.pinned !== false
-        const now = new Date().toISOString()
-        const existingIdx = options.memories.findIndex(m => m.id === change.id && m.state === 'saved')
-        if (existingIdx >= 0) {
-          const prev = options.memories[existingIdx]!
-          options.memories[existingIdx] = {
-            ...prev,
-            text,
-            topic: change.topic?.trim() || (typeof prev.topic === 'string' ? prev.topic : '默认'),
-            ...(change.aliases !== undefined ? { aliases: change.aliases } : {}),
-            ...(change.pathPrefixes !== undefined ? { pathPrefixes: change.pathPrefixes } : {}),
-            pinned: change.pinned !== undefined ? change.pinned : (prev.pinned !== false),
-            locked: change.locked !== undefined ? change.locked : Boolean(prev.locked),
-            archived: false,
-            updatedAt: now,
-          }
-          memoryAction = 'edit'
-          memorySummary = `编辑个人记忆（${topic}）`
-          // CM-Q11 / FR-02.3: regular text edit uses Category A Delta; explicit sensitiveRetraction checkbox triggers Category B!
-          if (change.sensitiveRetraction === true) {
-            personalSyncCategory = 'B'
-            personalSyncReason = 'personal_memory_sensitive_retraction'
-            requireNewChatHint = true
-          } else {
-            personalSyncCategory = 'A'
-            personalSyncReason = 'personal_memory_edit'
-          }
-        } else {
-          const activeSavedCount = countActiveSavedMemories(options.memories)
-          if (
-            change.id.length > 64
-            || !/^[A-Za-z0-9-]+$/.test(change.id)
-            || activeSavedCount >= MAX_MEMORY_ENTRIES
-            || options.memories.some(m => m.id === change.id)
-          ) {
-            throw new WorkbenchError('INVALID_INPUT', '新增记忆标识无效，或已达到活跃记忆数量上限（64 条）。')
-          }
-          options.memories.push({
-            id: change.id,
-            text,
-            topic,
-            ...(change.aliases?.length ? { aliases: change.aliases } : {}),
-            ...(change.pathPrefixes?.length ? { pathPrefixes: change.pathPrefixes } : {}),
-            pinned,
-            locked: change.locked === true,
-            archived: false,
-            state: 'saved',
-            conversationId: null,
-            roundId: null,
-            updatedAt: now,
-          })
-          memoryAction = 'create'
-          memorySummary = `新增个人记忆（${topic}）`
-          personalSyncCategory = 'A'
-          personalSyncReason = 'personal_memory_create'
-        }
-        const residentTexts = options.memories
-          .filter(m => m.state === 'saved' && m.pinned !== false && m.archived !== true && typeof m.text === 'string')
-          .map(m => String(m.text))
-        const budget = computeMemoryBudget(residentTexts)
-        if (budget.exceeded && pinned) {
-          throw new WorkbenchError(
-            'CONFLICT',
-            `个人记忆常驻注入已超出体积上限（${budget.residentLines}/${budget.maxLines} 行，${budget.residentBytes}/${budget.maxBytes} 字节），请先归档精简或设为专题按需召回。`,
-            409,
-          )
-        }
-        this.ctx.memoryFacts?.liftSuppressionForText('personal', id, text)
-        memoryMutated = true
-        break
-      }
-      case 'confirmMemory': {
-        const text = validateBotMemoryText(change.text)
-        const topic = change.topic?.trim() || '默认'
-        const pinned = change.pinned !== false
-        const candidateIdx = options.memories.findIndex(m => m.id === change.id && m.state === 'candidate')
-        if (candidateIdx < 0) {
-          throw new WorkbenchError('CONFLICT', '该候选已处理，请重新核对。', 409)
-        }
-        const activeSavedCount = countActiveSavedMemories(options.memories)
-        if (activeSavedCount >= MAX_MEMORY_ENTRIES) {
-          throw new WorkbenchError('CONFLICT', '已达到活跃个人记忆上限（64 条），请先归档精简。', 409)
-        }
-        options.memories[candidateIdx] = {
-          ...options.memories[candidateIdx],
-          text,
-          topic,
-          ...(change.aliases !== undefined ? { aliases: change.aliases } : {}),
-          ...(change.pathPrefixes !== undefined ? { pathPrefixes: change.pathPrefixes } : {}),
-          pinned,
-          locked: change.locked === true,
-          archived: false,
-          state: 'saved',
-          updatedAt: new Date().toISOString(),
-        }
-        const residentTexts = options.memories
-          .filter(m => m.state === 'saved' && m.pinned !== false && m.archived !== true && typeof m.text === 'string')
-          .map(m => String(m.text))
-        const budget = computeMemoryBudget(residentTexts)
-        if (budget.exceeded && pinned) {
-          throw new WorkbenchError(
-            'CONFLICT',
-            `个人记忆常驻注入已超出体积上限（${budget.residentLines}/${budget.maxLines} 行，${budget.residentBytes}/${budget.maxBytes} 字节），请先归档精简或取消常驻。`,
-            409,
-          )
-        }
-        this.ctx.memoryFacts?.liftSuppressionForText('personal', id, text)
-        memoryAction = 'confirm'
-        memorySummary = `确认候选个人记忆（${topic}）`
-        personalSyncCategory = 'A'
-        personalSyncReason = 'personal_memory_confirm'
+      case 'saveMemory':
+      case 'confirmMemory':
+      case 'batchReviewMemory': {
+        const result = reviewMemories(options, change, pid => {
+          if (this.ctx.workbench.project(pid).active !== true)
+            throw new WorkbenchError('CONFLICT', '工程已停用，请重新选择。', 409)
+        })
+        lifted.push(...result.lifted)
+        suppressionTextsToRecord.push(...result.suppressed)
+        memoryAction = result.action
+        const verbs = { create: '新增', edit: '修订', confirm: '确认', archive: '归档', delete: '遗忘' }
+        memorySummary = verbs[result.action] + '个人记忆' + (change.action === 'batchReviewMemory' ? '（' + change.ids.length + ' 条）' : '')
+        personalSyncCategory = result.invalidate ? 'B' : 'A'
+        personalSyncReason = result.invalidate ? 'personal_memory_retracted' : 'personal_memory_' + result.action
+        requireNewChatHint = result.invalidate
         memoryMutated = true
         break
       }
       case 'lockMemory': {
         const target = options.memories.find(m => m.id === change.id && m.state === 'saved' && m.archived !== true)
         if (!target) throw new WorkbenchError('NOT_FOUND', '未找到可设置锁定的活跃个人记忆。', 404)
+        target.revision = Number(target.revision ?? 0) + 1
         target.locked = change.locked
         target.updatedAt = new Date().toISOString()
         memoryAction = 'lock'
@@ -376,11 +278,32 @@ export class AssistantConfigService {
         memoryMutated = true
         break
       }
+      case 'restoreMemory': {
+        const target = options.memories.find(m => m.id === change.id)
+        if (!target?.archived || target.supersededBy || target.lifecycleStatus === 'superseded' ||
+            (target.state === 'ignored' && target.reviewStatus !== 'confirmed' && !target.pendingReplacement))
+          throw new WorkbenchError('CONFLICT', '只能恢复已归档或曾确认后遗忘的记忆。', 409)
+        if (!safeFields(target)) throw new WorkbenchError('FORBIDDEN', '原条目含敏感信息，不能恢复。', 403)
+        // Recovery itself cannot grant access or carry an obsolete replacement to a new scope.
+        target.state = 'candidate'
+        target.archived = false
+        target.reviewStatus = 'pending'
+        target.lifecycleStatus = 'active'
+        target.updatedAt = new Date().toISOString()
+        target.revision = Number(target.revision ?? 0) + 1
+        target.legacy = !target.scope
+        delete target.validUntil
+        delete target.supersedes
+        delete target.pendingReplacement
+        memorySummary = '恢复个人记忆至待确认，尚未用于模型'
+        memoryMutated = true
+        break
+      }
       case 'archiveMemory': {
         const target = options.memories.find(m => m.id === change.id && m.state === 'saved' && m.archived !== true)
         if (!target) throw new WorkbenchError('NOT_FOUND', '未找到可归档的已确认记忆。', 404)
         if (typeof target.text === 'string' && target.text.trim()) suppressionTextsToRecord.push(target.text)
-        target.archived = true
+        retire(target, 'archived')
         target.pinned = false
         target.updatedAt = new Date().toISOString()
         memoryAction = 'archive'
@@ -399,18 +322,32 @@ export class AssistantConfigService {
         if (!latest || !Array.isArray(latest.beforeSnapshot)) {
           throw new WorkbenchError('CONFLICT', '当前助手没有可回滚的记忆变更流水。', 409)
         }
-        let restored = structuredClone(latest.beforeSnapshot) as Array<Record<string, unknown>>
-        const budget = computeMemoryBudget(
-          restored
-            .filter(m => m.state === 'saved' && m.pinned !== false && m.archived !== true && typeof m.text === 'string')
-            .map(m => String(m.text)),
-        )
+        let restored = reviewLegacy(structuredClone(latest.beforeSnapshot) as Array<Record<string, unknown>>)
+        // Undoing a replacement restores the old rule. Keep the proposal for review
+        // without immediately suspending the restored rule again.
+        const confirmedIds = new Set((Array.isArray(latest.afterSnapshot) ? latest.afterSnapshot : [])
+          .filter(m => m.state === 'saved' && m.supersedes).map(m => m.id))
+        for (const m of restored) {
+          if (m.state === 'candidate' && m.intent === 'replace' && confirmedIds.has(m.id)) delete m.supersedes
+          if (m.state !== 'saved' || m.archived) continue
+          if (!safeFields(m)) throw new WorkbenchError('FORBIDDEN', '旧版本含敏感内容，无法恢复。', 403)
+          if (m.scope === 'project' && (!m.projectId || this.ctx.workbench.project(String(m.projectId)).active !== true))
+            throw new WorkbenchError('CONFLICT', '原工程已失效，不能恢复此版本。', 409)
+          const current = options.memories.find(row => row.id === m.id)
+          if (JSON.stringify(current) !== JSON.stringify(m)) {
+            m.revision = Math.max(Number(current?.revision ?? 0), Number(m.revision ?? 0)) + 1
+            m.lastVerifiedAt = new Date().toISOString()
+          }
+        }
+        const snapshotIds = new Set((Array.isArray(latest.afterSnapshot) ? latest.afterSnapshot : []).map(m => m.id))
+        restored.push(...options.memories.filter(m => m.state === 'candidate' && !snapshotIds.has(m.id) && !restored.some(r => r.id === m.id)))
+        const budget = largestResidentBudget(restored)
         if (budget.exceeded) {
           downgradedToTopicRecall = true
           restored = restored.map(m => (m.state === 'saved' && m.archived !== true ? { ...m, pinned: false } : m))
         }
         options.memories = restored
-        revokedSuppressions = this.ctx.memoryFacts.removeSuppressionsByIds(latest.suppressionIds, latest.id)
+        undo = latest
         memoryAction = 'undo'
         memorySummary = `LIFO 回滚至修订 ${latest.revision} 之前快照${downgradedToTopicRecall ? '（超预算条目已降级为专题召回）' : ''}`
         memoryUndoneEntryId = latest.id
@@ -426,13 +363,10 @@ export class AssistantConfigService {
         if (target && typeof target.text === 'string' && target.text.trim()) {
           suppressionTextsToRecord.push(target.text)
         }
-        if (target && target.roundId) {
-          target.state = 'ignored'
-          target.text = ''
-          target.updatedAt = new Date().toISOString()
-        } else {
-          options.memories = options.memories.filter(m => m.id !== change.id)
-        }
+        if (!target || target.state === 'ignored' || target.lifecycleStatus === 'forgotten')
+          throw new WorkbenchError('CONFLICT', '该记忆已失效，请重新核对。', 409)
+        retire(target, 'forgotten')
+        target.state = 'ignored'
         memoryAction = 'delete'
         memorySummary = wasActiveSaved ? '遗忘/删除个人记忆' : '拒绝候选个人记忆'
         if (wasActiveSaved) {
@@ -597,6 +531,7 @@ export class AssistantConfigService {
       }
     }
 
+    options.memories = withPendingConflicts(options.memories)
     options.revision += 1
     const optEvents: StagedDomainEventInput[] = []
     if (personalSyncCategory) {
@@ -621,31 +556,12 @@ export class AssistantConfigService {
         { kind: BOT_OPTIONS_KIND, id, payload: options },
       ],
     }
-    if (this.ctx.unitOfWork) this.ctx.unitOfWork.commitEffects(optEffects, optEvents)
-    else this.ctx.store.commitEffects(optEffects)
-    if (memoryMutated && this.ctx.memoryFacts) {
-      const journal = this.ctx.memoryFacts.recordJournal({
-        scope: 'personal',
-        ownerId: id,
-        revision: options.revision,
-        action: memoryAction,
-        summary: memorySummary,
-        ...(memoryUndoneEntryId ? { undoneEntryId: memoryUndoneEntryId } : {}),
-        beforeSnapshot: beforeMemories,
-        afterSnapshot: structuredClone(options.memories),
-      })
-      if (suppressionTextsToRecord.length > 0) {
-        const suppressionIds = this.ctx.memoryFacts.recordSuppressionFingerprints('personal', id, suppressionTextsToRecord, journal.id)
-        if (suppressionIds.length) {
-          journal.suppressionIds = suppressionIds
-          this.ctx.memoryRepo.save(BOT_MEMORY_JOURNAL_KIND, journal.id, journal as unknown as ModelRow)
-        }
-      }
-    }
-    const residentTexts = options.memories
-      .filter(m => m.state === 'saved' && m.pinned !== false && m.archived !== true && typeof m.text === 'string')
-      .map(m => String(m.text))
-    const memoryBudget: MemoryBudgetSnapshot = computeMemoryBudget(residentTexts)
+    const { revoked: revokedSuppressions } = commitPersonal(this.ctx, id, optEffects, optEvents,
+      personalSyncCategory === 'B' ? personalSyncReason : null, memoryMutated ? {
+        revision: options.revision, action: memoryAction, summary: memorySummary, undoneEntryId: memoryUndoneEntryId,
+        beforeSnapshot: beforeMemories, afterSnapshot: options.memories,
+      } : undefined, suppressionTextsToRecord, lifted, undo)
+    const memoryBudget = largestResidentBudget(options.memories)
     return {
       ...options,
       memoryBudget,
@@ -681,10 +597,7 @@ export class AssistantConfigService {
     if (countActiveSavedMemories(nextMemories) > MAX_MEMORY_ENTRIES) {
       throw new WorkbenchError('CONFLICT', '体检应用后活跃记忆条数超过 64 条上限，已拒绝落账。', 409)
     }
-    const residentTexts = nextMemories
-      .filter(m => m.state === 'saved' && m.pinned !== false && m.archived !== true && typeof m.text === 'string')
-      .map(m => String(m.text))
-    const budget = computeMemoryBudget(residentTexts)
+    const budget = largestResidentBudget(nextMemories)
     if (budget.exceeded) {
       throw new WorkbenchError('CONFLICT', '体检应用后常驻个人记忆超出体积上限，已拒绝落账。', 409)
     }
@@ -695,32 +608,13 @@ export class AssistantConfigService {
       memories: nextMemories,
       revision: options.revision + 1,
     }
-    if (this.ctx.unitOfWork) {
-      this.ctx.unitOfWork.commitEffects({ records: [{ kind: BOT_OPTIONS_KIND, id, payload: nextOptions }] }, [toContextEvent({
-        scope: 'personal', assistantId: id, category: hasRemovalOrMergeArchive ? 'B' : 'A',
-        reason: hasRemovalOrMergeArchive ? 'personal_memory_tidy_retire' : 'personal_memory_tidy_demote', summary,
-      })])
-    } else {
-      this.ctx.directoryRepo.save(BOT_OPTIONS_KIND, id, nextOptions)
-    }
-    let journalId = ''
-    if (this.ctx.memoryFacts) {
-      const journal = this.ctx.memoryFacts.recordJournal({
-        scope: 'personal',
-        ownerId: id,
-        revision: nextOptions.revision,
-        action: 'tidy',
-        summary,
-        beforeSnapshot: beforeMemories,
-        afterSnapshot: structuredClone(nextMemories),
-      })
-      journalId = journal.id
-      const suppressionIds = this.ctx.memoryFacts.recordSuppressionFingerprints('personal', id, retiredTexts, journal.id)
-      if (suppressionIds.length) {
-        journal.suppressionIds = suppressionIds
-        this.ctx.memoryRepo.save(BOT_MEMORY_JOURNAL_KIND, journal.id, journal as unknown as ModelRow)
-      }
-    }
+    const reason = hasRemovalOrMergeArchive ? 'personal_memory_tidy_retire' : 'personal_memory_tidy_demote'
+    const { journalId } = commitPersonal(this.ctx, id,
+      { records: [{ kind: BOT_OPTIONS_KIND, id, payload: nextOptions }] }, [toContextEvent({
+        scope: 'personal', assistantId: id, category: hasRemovalOrMergeArchive ? 'B' : 'A', reason, summary,
+      })], hasRemovalOrMergeArchive ? reason : null, {
+        revision: nextOptions.revision, action: 'tidy', summary, beforeSnapshot: beforeMemories, afterSnapshot: nextMemories,
+      }, retiredTexts)
     return { options: nextOptions, budget, journalId }
   }
 }

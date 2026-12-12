@@ -14,7 +14,8 @@ import {
   type EffectiveGuiControlPolicy,
 } from '../../../../protocol/contracts/gui-control.js'
 import type { ModelRow, WorkbenchStore } from '../../../../store.js'
-import { matchTopicRecall } from '../../domain/bot-memory-security.js'
+import { personalForTurn } from '../../domain/memory-policy.js'
+import { recallTopics } from '../../domain/memory-recall.js'
 import { parseBundleSkillId } from '../../domain/bundle-profiles-port.js'
 import { BOT_HOME_SELECTION_KIND } from '../../infrastructure/home-workspace-repository.js'
 import {
@@ -48,7 +49,7 @@ import {
   type RoundRuntimeContext,
 } from './round-types.js'
 
-import { historicalTurns, matterOf, describeTurn, excerpt, roundAnswers, readLatestAgentText } from '../handoff/conversation-history.js'
+import { withinConversationScope, safeHistoryText, historicalTurns, matterOf, describeTurn, excerpt, roundAnswers, readLatestAgentText } from '../handoff/conversation-history.js'
 
 export { readLatestAgentText }
 
@@ -95,6 +96,11 @@ export function readFullRoundAgentText(store: WorkbenchStore, jobId: string): st
   return completedParts.join('\n\n')
 }
 
+function isSoloHistory(ctx: RoundRuntimeContext, conversation: ModelRow) {
+  const channels = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')?.channels
+  return !asArray(channels).some(c => c.id === conversation.ownerId)
+}
+
 export function resolveReferenceExcerpt(
   ctx: RoundRuntimeContext,
   conversationId: string,
@@ -104,10 +110,11 @@ export function resolveReferenceExcerpt(
     ? (draft.reference as ModelRow)
     : null
   if (!ref || typeof ref.roundId !== 'string') return null
-  const { rounds } = ctx.bots.conversation(conversationId)
-  const targetRound = rounds.find(r => r.id === ref.roundId)
+  const { rounds, conversation } = ctx.bots.conversation(conversationId)
+  const solo = isSoloHistory(ctx, conversation)
+  const targetRound = rounds.find(r => r.id === ref.roundId && withinConversationScope(conversation, r, solo))
   if (!targetRound) return null
-  const lastAgentText = readLatestAgentText(ctx.store, String(targetRound.id))
+  const lastAgentText = safeHistoryText(readLatestAgentText(ctx.store, String(targetRound.id)))
   if (ref.kind !== 'conclusion') return lastAgentText || null
 
   const bot = asObject(targetRound.bot)
@@ -122,7 +129,7 @@ export function resolveReferenceExcerpt(
   const errorCode = asObject(targetRound.error).code
   const reason = typeof errorCode === 'string' && /^[A-Z_]{1,48}$/.test(errorCode) ? ` · 原因 ${errorCode}` : ''
   const botImages = Array.isArray(bot.images) ? bot.images : []
-  const origPromptText = String(bot.prompt ?? '').trim()
+  const origPromptText = safeHistoryText(String(bot.prompt ?? '').trim())
   const promptSummary = origPromptText
     ? (botImages.length > 0 ? `${origPromptText.slice(0, 1750)}\n[原轮附带 ${botImages.length} 张图片]` : origPromptText.slice(0, 1800))
     : (botImages.length > 0 ? `[原轮附带 ${botImages.length} 张图片]` : '')
@@ -136,13 +143,15 @@ export function resolveReferenceExcerpt(
 
 /** Only the current topic has a local cutoff. A parent topic's count never indexes its child. */
 export function recoverHistory(ctx: RoundRuntimeContext, cid: string, jobId: string, matterId?: string, cutoff = 0, hasSummary = false) {
-  const all = historicalTurns(ctx.bots.conversation(cid).rounds, jobId)
+  const view = ctx.bots.conversation(cid)
+  const all = historicalTurns(view.rounds, jobId)
+  const solo = isSoloHistory(ctx, view.conversation)
   const eligible = all.map((r, i) => ({ r, number: i + 1 }))
-    .filter(({r,number}) => number > cutoff && matterOf(r) === (matterId ?? null))
+    .filter(({r,number}) => number > cutoff && withinConversationScope(view.conversation, r, solo) && matterOf(r) === (matterId ?? null))
   let remaining = 30_000
   let partial = false
   let unknownReceipt = false
-  const turns: Array<{assistantName:string, prompt:string, reply:string, number:number}> = []
+  const turns: Array<{assistantName:string, prompt:string, reply:string, number:number, evidence:string}> = []
   const earlier: string[] = []
   const recent = hasSummary ? eligible.length : 6
   let omitted = 0
@@ -159,7 +168,8 @@ export function recoverHistory(ctx: RoundRuntimeContext, cid: string, jobId: str
     const reply = [...answers.map(a=>'用户答复 · ' + a), item.reply, '原轮回执 · ' + item.receipt].filter(Boolean).join('\n')
     const chars = item.user.length + reply.length
     if (full && chars <= remaining) {
-      turns.unshift({number,assistantName:item.assistant,prompt:item.user,reply})
+      turns.unshift({ number, assistantName:item.assistant, prompt:item.user, reply, evidence:
+        [...answers.map(a => '用户答复 · ' + a), '原轮回执 · ' + item.receipt].join('\n') })
       remaining -= chars
       if (item.user.includes('〔') || reply.includes('〔')) {
         missing.unshift(number)
@@ -192,10 +202,11 @@ export function resolvePriorTurns(
   conversationId: string,
   matterId?: string,
 ): Array<{ assistantName: string, prompt: string, reply: string }> {
-  const { rounds } = ctx.bots.conversation(conversationId)
-  return rounds.filter(row => (asObject(row.bot).matterId ?? undefined) === matterId).slice(-6).map((round) => {
+  const { rounds, conversation } = ctx.bots.conversation(conversationId)
+  const solo = isSoloHistory(ctx, conversation)
+  return rounds.filter(row => withinConversationScope(conversation, row, solo) && (asObject(row.bot).matterId ?? undefined) === matterId).slice(-6).map((round) => {
     const bot = asObject(round.bot)
-    const rawPrompt = String(bot.prompt ?? '').trim()
+    const rawPrompt = safeHistoryText(String(bot.prompt ?? '').trim())
     const imgCount = Array.isArray(bot.images) ? bot.images.length : 0
     const promptWithMediaNote = imgCount > 0
       ? (rawPrompt ? `${rawPrompt}\n[用户在该轮附带 ${imgCount} 张图片]` : `[用户在该轮附带 ${imgCount} 张图片]`)
@@ -203,7 +214,7 @@ export function resolvePriorTurns(
     return {
       assistantName: String(bot.assistantName ?? bot.assistantId ?? '助手'),
       prompt: promptWithMediaNote,
-      reply: readLatestAgentText(ctx.store, String(round.id)).slice(0, 2000),
+      reply: safeHistoryText(readLatestAgentText(ctx.store, String(round.id))).slice(0, 2000),
     }
   })
 }
@@ -285,6 +296,9 @@ export interface ResolvedTurnContext {
   channelPurpose: string | undefined
   memberDuty: string | undefined
   boundProjectId: string | null
+  factRevision?: number
+  ignoredMemoryIds: string[]
+  memoryUsage: import('../../domain/bot-memory-security.js').MemoryUsage
   topicHitReasons: string[]
   residentMemories: string[]
   dynamicMemories: Array<{ topic: string, text: string }>
@@ -320,6 +334,7 @@ export async function resolveTurnContext(
     pickedReferences: Array<
       | { kind: 'skill', id: string, name: string, fingerprint: string }
       | { kind: 'assistant', id: string, name: string }
+      | { kind: 'history' | 'ignore_memory', id: string, name: string }
     >
     checkoutSnapshot: { projectId: string, path: string } | null
     checkoutRoot: string | null
@@ -328,6 +343,7 @@ export async function resolveTurnContext(
     useHome: boolean
     fromQueuedNote: boolean
     matterId?: string
+    delegation?: boolean
     controlledOnly?: boolean
     resolvedModelVision: 'supported' | 'text_only' | 'unknown'
     actualModel: { provider: string, id: string } | null
@@ -351,49 +367,52 @@ export async function resolveTurnContext(
   // FR-19 & GAP-05: assistant private memories are strictly isolated to solo chats (never injected into channels),
   // excluding archived entries and recalling topic-tagged entries with exact token/alias/pathPrefix matching.
   const boundProjectId = checkoutSnapshot?.projectId ? String(checkoutSnapshot.projectId) : null
-  const topicHitReasons: string[] = []
-  const activeSavedMemoryRows = !channel && !input.matterId && options.memoryEnabled
-    ? options.memories.filter(m => m.state === 'saved' && m.archived !== true && typeof m.text === 'string')
-    : []
-  const residentMemories: string[] = []
-  const dynamicMemories: Array<{ topic: string, text: string }> = []
-  const currentSeenMemories: SeenBaselineItem[] = []
-  for (const m of activeSavedMemoryRows) {
-    const text = String(m.text)
-    const topic = typeof m.topic === 'string' && m.topic.trim() ? m.topic.trim() : '默认'
-    const pinned = m.pinned !== false
-    currentSeenMemories.push({ id: String(m.id ?? sha256(text).slice(0, 12)), topic, text, pinned })
-    if (pinned) {
-      residentMemories.push(text)
-    } else {
-      const aliases = Array.isArray(m.aliases) ? m.aliases.filter((a): a is string => typeof a === 'string') : []
-      const pathPrefixes = Array.isArray(m.pathPrefixes) ? m.pathPrefixes.filter((p): p is string => typeof p === 'string') : []
-      const matches = matchTopicRecall(
-        [{ id: String(m.id ?? ''), topic, aliases, pathPrefixes, text, pinned: false }],
-        trimmedPrompt,
-        1,
-      )
-      if (matches.length > 0) {
-        dynamicMemories.push({ topic, text })
-        if (matches[0]?.hitReason) topicHitReasons.push(`个人记忆[${topic}]: ${matches[0].hitReason}`)
-      }
-    }
+  const ignoredMemoryIds = pickedReferences.filter(ref => ref.kind === 'ignore_memory').map(ref => ref.id)
+  const personal = personalForTurn(options, boundProjectId, !channel && !input.matterId && !input.delegation)
+  if (ignoredMemoryIds.some(id => !personal.some(m => m.id === id)))
+    throw new WorkbenchError('CONFLICT', '要忽略的记忆已变化，请重新选择。', 409)
+  const bundle = boundProjectId && ctx.memoryFacts
+    ? ctx.memoryFacts.getInjectableFactsForProject(boundProjectId) : null
+  const priorSession =
+    ctx.contextSync?.getSession(convId)
+    ?? (ctx.directoryRepo.find(BOT_SESSION_KIND, convId) as unknown as StoredConversationSession | null)
+  const previous = new Map<string, SeenBaselineItem>()
+  if (priorSession && !priorSession.invalidatedNeedsFresh && priorSession.assistantId === assistantId &&
+    (priorSession.matterId ?? null) === (input.matterId ?? null)) {
+    for (const m of priorSession.seenMemories ?? []) previous.set('personal:' + m.id, m)
+    for (const m of priorSession.seenProjectFacts ?? []) previous.set('project_fact:' + m.id, m)
   }
-
-  // FR-06.2 & GAP-05: Project Shared Facts strictly isolated by bound projectId.
-  const projectFactBundle = boundProjectId && ctx.memoryFacts
-    ? ctx.memoryFacts.getInjectableFactsForProject(boundProjectId, trimmedPrompt)
-    : { resident: [], topicRecalled: [], topicHitReasons: [] }
-  for (const reason of projectFactBundle.topicHitReasons) {
-    topicHitReasons.push(`项目事实[${reason.topic}]: ${reason.hitReason}`)
-  }
-  const residentProjectFacts = projectFactBundle.resident.map(f => ({ topic: f.topic, text: f.text }))
-  const dynamicProjectFacts = projectFactBundle.topicRecalled.map(f => ({ topic: f.topic, text: f.text }))
-  const currentSeenProjectFacts: SeenBaselineItem[] = boundProjectId && ctx.memoryFacts
-    ? ctx.memoryFacts.getProjectFacts(boundProjectId).doc.facts
-        .filter(f => f.state === 'saved' && !f.archived)
-        .map(f => ({ id: f.id, topic: f.topic, text: f.text, pinned: f.pinned }))
-    : []
+  const rows = [
+    ...personal.filter(m => !ignoredMemoryIds.includes(String(m.id))).map(m => ({ ...m, source: 'personal' })),
+    ...(bundle?.eligible ?? []).map(m => ({ ...m, source: 'project_fact' })),
+  ].map((m: ModelRow) => ({
+    source: String(m.source), id: String(m.id), text: String(m.text), topic: String(m.topic || '默认'),
+    pinned: m.pinned !== false, revision: Number(m.revision ?? 1), category: m.category,
+    updatedAt: m.updatedAt, lastVerifiedAt: m.lastVerifiedAt,
+    aliases: Array.isArray(m.aliases) ? m.aliases : [], pathPrefixes: Array.isArray(m.pathPrefixes) ? m.pathPrefixes : [],
+  }))
+  const dynamic = rows.filter(m => !m.pinned).map(m => {
+    const old = previous.get(m.source + ':' + m.id)
+    const refresh = !!old && (old.digest ? old.digest !== sha256(JSON.stringify([m.text, m.topic, m.revision]))
+      : old.text !== m.text || old.topic !== m.topic)
+    return Object.assign(m, { refresh })
+  })
+  const { selected, usage } = recallTopics(dynamic, trimmedPrompt)
+  const topicHitReasons = selected.map(({ item, hitReason }) =>
+    (item.source === 'personal' ? '个人记忆' : '项目事实') + '[' + item.topic + ']: ' + hitReason)
+  const memoryUsage = { ...usage, items: selected.map(({ item, hitReason, bytes }) => ({
+    source: item.source, id: item.id, revision: item.revision, topic: item.topic, reason: hitReason, bytes,
+  })) }
+  const tracked = (source: string): SeenBaselineItem[] => rows.filter(m => m.source === source).map(m => ({
+    id: m.id, topic: m.topic, text: m.text, pinned: m.pinned, revision: m.revision,
+    digest: sha256(JSON.stringify([m.text, m.topic, m.revision])), recalled: selected.some(hit => hit.item === m),
+  }))
+  const currentSeenMemories = tracked('personal')
+  const currentSeenProjectFacts = tracked('project_fact')
+  const residentMemories = currentSeenMemories.filter(m => m.pinned).map(m => m.text)
+  const dynamicMemories = selected.filter(hit => hit.item.source === 'personal').map(hit => hit.item)
+  const residentProjectFacts = currentSeenProjectFacts.filter(m => m.pinned)
+  const dynamicProjectFacts = selected.filter(hit => hit.item.source === 'project_fact').map(hit => hit.item)
 
   // FR-08: Load dual-source Git repo project facts (`CONTEXT.md` + `docs/project-facts.md`, read-only).
   const repoFactsBundle: RepoFactsBundle | null =
@@ -518,9 +537,6 @@ export async function resolveTurnContext(
   })
 
   // FR-02.3: If repo facts transitioned from clean -> blocked_or_removed since last turn, trigger Category B!
-  const priorSession =
-    ctx.contextSync?.getSession(convId)
-    ?? (ctx.directoryRepo.find(BOT_SESSION_KIND, convId) as unknown as StoredConversationSession | null)
   if (
     priorSession
     && priorSession.seenRepoFactsSecurityState === 'clean'
@@ -543,7 +559,7 @@ export async function resolveTurnContext(
     channelPurpose,
     memberDuty,
     boundProjectId,
-    topicHitReasons,
+    topicHitReasons, ignoredMemoryIds, memoryUsage, factRevision: bundle?.docRevision,
     residentMemories,
     dynamicMemories,
     currentSeenMemories,

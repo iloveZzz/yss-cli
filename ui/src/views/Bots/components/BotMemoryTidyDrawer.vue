@@ -17,6 +17,7 @@ import {
 const props = defineProps<{
   scope: 'personal' | 'project_fact'
   ownerId: string
+  projects?: Array<{ id: string; name: string }>
   warning?: boolean
   readOnly?: boolean
 }>()
@@ -40,10 +41,13 @@ const opMeta: Record<BotTidyOperation['kind'], { label: string; tone: 'brand' | 
 const isAnalyzing = computed(() => plan.value?.status === 'analyzing')
 const isPending = computed(() => plan.value?.status === 'planPending')
 
+let requestVersion = 0
 async function loadLatest() {
-  if (!props.ownerId) return
+  if (!props.ownerId || props.readOnly) return
   try {
+    const request = ++requestVersion
     const res = await listTidyPlans(props.scope, props.ownerId)
+    if (request !== requestVersion) return
     const latest = res.items.find(p => p.status === 'planPending' || p.status === 'analyzing' || p.status === 'staleConflict')
     plan.value = latest ?? null
     selectedOps.value = latest?.status === 'planPending' ? latest.operations.map(o => o.opId) : []
@@ -58,11 +62,15 @@ async function triggerTidy() {
   error.value = ''
   notice.value = ''
   try {
+    requestVersion++
     const res = await runTidyAnalysis(props.scope, props.ownerId)
     plan.value = res.plan
     if (res.plan.status === 'planPending') {
       selectedOps.value = res.plan.operations.map(o => o.opId)
       notice.value = `已生成 ${res.plan.operations.length} 项精简提案（已豁免锁定条目 ${res.plan.exemptLockedCount} 条），请逐项勾选后应用。`
+    } else if (res.plan.status === 'failed') {
+      selectedOps.value = []
+      error.value = res.plan.failureReason || '记忆体检失败。'
     } else if (res.plan.status === 'noOp') {
       selectedOps.value = []
       notice.value = res.plan.failureReason || '当前记忆条目状态良好，无需精简。'
@@ -192,6 +200,10 @@ watch(() => [props.scope, props.ownerId], () => {
           </div>
         </header>
 
+        <p v-if="plan.scopeCount !== undefined" class="text-muted-foreground">
+          {{ plan.scopeCount }} 个范围分别整理 · {{ plan.chunkCount ?? 0 }} 批
+          <span v-if="plan.blockedSecretCount"> · 已拦截 {{ plan.blockedSecretCount }} 条敏感内容</span>
+        </p>
         <p v-if="plan.highRatioNotice" class="rounded-lg border border-amber-500/30 bg-amber-50/90 px-3 py-2 text-amber-900">
           {{ plan.highRatioNotice }}
         </p>
@@ -216,6 +228,9 @@ watch(() => [props.scope, props.ownerId], () => {
                   <span class="bot-ui-pill" :data-tone="opMeta[op.kind]?.tone ?? 'brand'">
                     <component :is="opMeta[op.kind]?.icon ?? GitMerge" :size="11" aria-hidden="true" />
                     {{ opMeta[op.kind]?.label ?? op.kind }}
+                  </span>
+                  <span v-if="scope === 'personal' && op.projectId !== undefined" class="bot-ui-pill" data-tone="neutral">
+                    {{ op.projectId ? (projects?.find(project => project.id === op.projectId)?.name ?? op.projectId) + ' · 私用' : '本助手通用' }}
                   </span>
                   <span class="text-foreground/80 leading-relaxed">{{ op.reason }}</span>
                 </div>

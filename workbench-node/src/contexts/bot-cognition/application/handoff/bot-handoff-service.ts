@@ -4,8 +4,8 @@ import { JobLedgerRepository, type JobLedgerPort } from '../../../../kernel/stor
 import { opaqueId, sha256, WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../../store.js'
 import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
-import { readLatestAgentText, decisionsByJob, describeTurn, historicalTurns, historyDigest, matterOf, packHistory, prefillFacts, roundAnswers } from './conversation-history.js'
-import { assertNoStructuredSecrets } from '../../domain/bot-memory-security.js'
+import { readLatestAgentText, decisionsByJob, describeTurn, historicalTurns, historyDigest, matterOf, packHistory, prefillFacts, roundAnswers, withinConversationScope } from './conversation-history.js'
+import { assertNoMemorySecrets } from '../../domain/bot-memory-security.js'
 import { BotDirectoryRepository, BotMemoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
 import type { BotContextSyncService } from '../bot-context-sync.js'
 import {
@@ -239,15 +239,18 @@ export class BotHandoffService {
   private snapshot(conv: ModelRow, selection?: string | null) {
     const cid = String(conv.id)
     const rounds = this.turns(cid)
-    const scopes = new Set(rounds.map(matterOf))
+    const assistants = this.directoryRepo.find('botCatalog', 'main')?.assistants
+    const solo = Array.isArray(assistants) && assistants.some(a => a.id === conv.ownerId)
+    const allowed = rounds.filter(round => withinConversationScope(conv, round, solo))
+    const scopes = new Set(allowed.map(matterOf))
     if (scopes.size > 1 && selection === undefined)
       throw new WorkbenchError('CONFLICT', '该话题包含多个事项，请先选择本次交接的事项。', 409)
-    const matterId = selection === undefined ? matterOf(rounds.at(-1) ?? {}) : selection
+    const matterId = selection === undefined ? matterOf(allowed.at(-1) ?? {}) : selection
     if (rounds.length && !scopes.has(matterId)) throw new WorkbenchError('CONFLICT', '原事项已变化，请重新选择。', 409)
     const { decisions, changes, conflicts } = decisionsByJob(this.directoryRepo.list('botStructuredInput'), cid, matterId)
     const ranks = new Map(rounds.map((r,i) => [String(r.id), i + 1]))
     const items = rounds.flatMap((r, i) => {
-      if (matterOf(r) !== matterId) return []
+      if (matterOf(r) !== matterId || !withinConversationScope(conv, r, solo)) return []
       const id = String(r.id)
       const item = describeTurn(r, i + 1, this.directoryRepo.find('botEvidence', id),
         () => readLatestAgentText(this.store, id), [...roundAnswers(this.store,id), ...decisions.get(id) ?? []])
@@ -325,11 +328,11 @@ export class BotHandoffService {
     if (!items.length && !coverage.inherited) throw new WorkbenchError('CONFLICT', '当前范围没有可交接的已结束对话。', 409)
     const manual = input.manual === true || preferredRuntime.host === 'mcode'
     const title = String(conv.title ?? '未命名话题')
-    assertNoStructuredSecrets('handoff-title', title)
+    assertNoMemorySecrets('handoff-title', title)
     const ownerId = String(conv.ownerId)
     const projectId = (conv.checkout as ModelRow | null)?.projectId
     const sections = manual ? prefillFacts(items, coverage.inherited ? conv.handoffSections as HandoffSixSections : undefined) : emptyHandoffSections()
-    if (manual) assertNoStructuredSecrets('handoff-prefill', renderHandoffMarkdown(sections))
+    if (manual) assertNoMemorySecrets('handoff-prefill', renderHandoffMarkdown(sections))
     const now = new Date().toISOString()
     const draftId = newId()
     const draft: StoredHandoffDraft = {
@@ -394,7 +397,7 @@ export class BotHandoffService {
           old.suggestedRevision = change.current
       }
       const rendered = renderHandoffMarkdown(result.sections)
-      assertNoStructuredSecrets('handoff-result', rendered)
+      assertNoMemorySecrets('handoff-result', rendered)
       const finished: StoredHandoffDraft = {
         ...draft,
         revision: draft.revision + 1,
@@ -661,7 +664,7 @@ export class BotHandoffService {
       if ([...rendered].length > MAX_HANDOFF_SUMMARY_CHARS) {
         throw new WorkbenchError('INVALID_INPUT', `交接摘要超过 ${MAX_HANDOFF_SUMMARY_CHARS} 字上限。`, 400)
       }
-      assertNoStructuredSecrets(`mandate-handoff:${params.mandateId}`, rendered)
+      assertNoMemorySecrets(`mandate-handoff:${params.mandateId}`, rendered)
       const ready: StoredHandoffDraft = {
         id: draftId,
         revision: 1,
@@ -721,9 +724,11 @@ export class BotHandoffService {
         projectId: params.projectId,
       })
       const runner = this.runnerOverride ?? (p => runDefaultHandoffModel({ dataDir:this.store.directory, mandate:true, ...p }))
+      assertNoMemorySecrets('mandate-title', params.title)
+      assertNoMemorySecrets('mandate-transcript', params.safeContextText)
       const res = await runner({ sourceTitle: params.title, transcript: params.safeContextText, preferredRuntime, signal: controller.signal })
       const rendered = renderHandoffMarkdown(res.sections).slice(0, MAX_HANDOFF_SUMMARY_CHARS)
-      assertNoStructuredSecrets(`mandate-handoff:${params.mandateId}`, rendered)
+      assertNoMemorySecrets(`mandate-handoff:${params.mandateId}`, rendered)
       const finished: StoredHandoffDraft = {
         ...draft,
         revision: 2,

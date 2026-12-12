@@ -1384,6 +1384,7 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
               @jump-anomaly="jumpToAnomaly(1, $event)"
               @jump-full-view="pausePlayback(); cursor = undefined"
               @close-drawer="drawerOpen = false"
+              @leave-trace="open = false"
             >
               <template #diagnosis>
                 <BotTraceDiagnosisPane

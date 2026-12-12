@@ -25,6 +25,17 @@ export interface StoredSuppressionFingerprint {
 }
 
 export interface StoredProjectFact {
+  scope?: 'project_shared'
+  revision?: number
+  sourceRefs?: import('./memory-policy.js').MemorySource[]
+  reviewStatus?: 'pending' | 'confirmed' | 'recheck'
+  lifecycleStatus?: 'active' | 'archived' | 'superseded' | 'forgotten'
+  category?: 'decision' | 'fact'
+  validFrom?: string
+  validUntil?: string
+  lastVerifiedAt?: string
+  supersedes?: string
+  supersededBy?: string
   id: string
   projectId: string
   topic: string

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import {
   AlertTriangle,
   Brain,
@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/button'
 import AuthenticatedMediaImage from '@/components/AuthenticatedMediaImage.vue'
 import AuthenticatedMediaVideo from '@/components/AuthenticatedMediaVideo.vue'
 import { byteLabel } from '@/lib/file-size'
+import { memoryActionsKey } from '../../hooks/memoryActions'
 import type { BotTrace, BotTraceReadOnlyToolCall, GuiEvidenceItem } from '@/services/workbench-bots'
 import { guiMediaAssetUrl } from '@/services/workbench-cua'
 import {
@@ -69,6 +70,7 @@ const emit = defineEmits<{
   jumpAnomaly: [kind: 'failed' | 'denied']
   jumpFullView: []
   closeDrawer: []
+  leaveTrace: []
 }>()
 
 const copiedKey = ref('')
@@ -301,6 +303,23 @@ async function downloadGuiFile(fileName: string) {
   } catch {
     // Silent failure avoided by keeping download button responsive on retry.
   }
+}
+const memoryActions = inject(memoryActionsKey, null)
+function currentSource(id: string, revision: number) {
+  const row = memoryActions?.current?.(props.trace.job.bot.conversationId, id, revision)
+  return row?.sourceRefs?.find(ref => ref.conversationId)
+}
+function openMemory(id: string, revision: number, source: boolean) {
+  const ref = currentSource(id, revision)
+  emit('leaveTrace')
+  if (source && ref?.conversationId) memoryActions?.openSource?.(ref.conversationId, ref.roundId)
+  else memoryActions?.manage?.(id)
+}
+const usage = computed(() => props.trace.contextInjection?.memoryUsage)
+const historyRefs = computed(() => props.trace.job.bot.composerReferences?.filter(ref => ref.kind === 'history') ?? [])
+const omittedReasons = computed(() => [...new Set(usage.value?.omittedReasons ?? [])].join('、'))
+const memorySources: Record<string, string> = {
+  personal: '个人记忆', personal_memory: '个人记忆', project: '项目事实', project_fact: '项目事实', repo: '随仓事实',
 }
 const recovery = computed(() => props.trace.contextInjection?.recovery)
 const compactions: Record<string, string> = {
@@ -795,13 +814,43 @@ const compactions: Record<string, string> = {
               <span v-if="part.previousDigest"> · 旧版本 {{ part.previousDigest.slice(0,12) }} 无法续读</span>
               <span v-if="part.digest"> · 版本 {{ part.digest.slice(0,12) }}</span>
             </div>
+            <div v-if="trace.contextInjection.historyReferenceBytes || trace.contextInjection.historyReduced" class="bt-sub-block text-xs">
+              <template v-if="trace.contextInjection.historyReferenceBytes">
+                <strong>用户选定的历史背景 · {{ historyRefs.length }}/3 项 · {{ byteLabel(trace.contextInjection.historyReferenceBytes) }} / 12 KiB</strong>
+                <ul class="mt-1 space-y-1">
+                  <li v-for="ref in historyRefs" :key="ref.id" class="break-words">{{ ref.name }} · 版本 {{ ref.fingerprint.slice(0, 8) }}</li>
+                </ul>
+              </template>
+              <p v-if="trace.contextInjection.historyReduced">上下文预算不足，已精简历史内容。</p>
+            </div>
+            <div v-if="usage" class="bt-sub-block">
+              <strong>动态召回 · {{ usage.items.length }}/8 条 · {{ byteLabel(usage.bytes) }} / {{ byteLabel(usage.limitBytes) }}</strong>
+              <p v-if="usage.omitted" class="text-xs text-muted-foreground">已省略 {{ usage.omitted }} 条<span v-if="omittedReasons"> · {{ omittedReasons }}</span></p>
+              <ul class="mt-1 space-y-1.5 text-xs">
+                <li v-for="item in usage.items" :key="item.source + item.id" class="break-words">
+                  <span :title="item.id">{{ memorySources[item.source] ?? item.source }} · {{ item.topic }} · v{{ item.revision }} · {{ byteLabel(item.bytes) }}</span>
+                  <p>{{ item.reason }}</p>
+                  <template v-if="item.source === 'personal' && memoryActions?.current?.(trace.job.bot.conversationId, item.id, item.revision)">
+                    <Button v-if="currentSource(item.id, item.revision)" type="button" size="sm" variant="link" class="h-6 px-1 text-xs"
+                      @click="openMemory(item.id, item.revision, true)">查看原文</Button>
+                    <Button type="button" size="sm" variant="link" class="h-6 px-1 text-xs"
+                      @click="openMemory(item.id, item.revision, false)">纠正与管理</Button>
+                  </template>
+                  <Button v-if="item.source === 'personal' && memoryActions?.canIgnore(trace.job.bot.conversationId, item.id)" type="button" size="sm" variant="outline"
+                    class="mt-1 h-6 text-xs" :disabled="memoryActions.ignored(item.id)"
+                    @click="memoryActions.ignore(trace.job.bot.conversationId, item.id)">
+                    {{ memoryActions.ignored(item.id) ? '已加入草稿' : '下一轮忽略' }}
+                  </Button>
+                </li>
+              </ul>
+            </div>
             <div v-if="trace.contextInjection.deltaSummary?.length" class="bt-sub-block">
               <h5>围栏 Delta 增量热同步</h5>
               <ul class="bt-bullet-list">
                 <li v-for="(line, idx) in trace.contextInjection.deltaSummary" :key="idx">{{ line }}</li>
               </ul>
             </div>
-            <div v-if="trace.contextInjection.topicHitReasons?.length" class="bt-sub-block">
+            <div v-if="!usage && trace.contextInjection.topicHitReasons?.length" class="bt-sub-block">
               <h5>非常驻专题召回命中原因</h5>
               <ul class="bt-bullet-list">
                 <li v-for="(line, idx) in trace.contextInjection.topicHitReasons" :key="idx">{{ line }}</li>

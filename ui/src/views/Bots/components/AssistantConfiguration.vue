@@ -4,6 +4,8 @@ import { ArrowLeft, BookMarked, ChevronRight, Eye, FileText, Folder, GitBranch, 
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import { activeMemory } from '../schemas/memory'
+import { dshWorkbenchView } from '@/services/workbench'
 import { botPermissionLabels, botProfiles, botRoleSkillText, type Assistant, type BotConfiguration, type BotProject } from '@/services/workbench-bots'
 import { guiControlLevelShortLabels } from '@/services/workbench-cua'
 import { agentHostLabels } from '@/services/workbench-platform'
@@ -55,10 +57,10 @@ const basicSummary = computed(() => {
 const groups = computed(() => {
   const options = props.configuration?.options
   const unknown = props.configurationError ? '读取失败' : '核对中'
-  const savedMem = options ? options.memories.filter(row => row.state === 'saved').length : 0
-  const pendingMem = options ? options.memories.filter(row => row.state === 'candidate').length : 0
+  const savedMem = options ? options.memories.filter(activeMemory).length : 0
+  const pendingMem = options ? options.memories.filter(row => row.state === 'candidate' && !row.archived).length : 0
   const memorySummary = options
-    ? (`已保存 ${savedMem} 条` + (pendingMem ? ` · ${pendingMem} 条待确认` : ''))
+    ? ((options.memoryEnabled ? '' : '已暂停 · ') + `已保存 ${savedMem} 条` + (pendingMem ? ` · ${pendingMem} 条待确认` : ''))
     : unknown
   const skillSummary = props.configuration
     ? `已分配 ${props.configuration.skills.filter(row => row.enabled).length} 个`
@@ -170,7 +172,7 @@ function save() {
     <AssistantDelegationPanel v-else-if="section === 'delegation'" :bot="bot" :assistants="assistants ?? []" :configuration="configuration" :read-only="readOnly"
       @changed="emit('changed')" />
     <AssistantPreferences v-else :assistant-id="bot.id" :profile="bot.settings.profile" :section="section" :projects="projects"
-      :current-project="currentProject" :settings-project="settingsProject" :read-only="readOnly"
+      :current-project="currentProject" :settings-project="settingsProject" :read-only="readOnly || (dshWorkbenchView && section === 'memory')"
       v-model:draft="preferences" @changed="emit('changed')"
       @open-folders="open('folders')"
       @source="(conversation, round) => emit('source', conversation, round)" />

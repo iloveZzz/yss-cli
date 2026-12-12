@@ -1,13 +1,15 @@
+import { recallTopics } from '../domain/memory-recall.js'
+import { isActiveFact, type MemorySource } from '../domain/memory-policy.js'
 import { z } from 'zod'
 import {
   assertNoStructuredSecrets,
   computeSuppressionFingerprint,
-  matchTopicRecall,
   scanStructuredSecrets,
 } from '../domain/bot-memory-security.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 import { assertCurrentFacts, commitFactChange, factUndoState, restoreFacts } from './project-fact-transaction.js'
 import type { UnitOfWork } from '../../../kernel/storage/unit-of-work.js'
+import { JobLedgerRepository } from '../../../kernel/storage/job-ledger-repository.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
 import { BotMemoryRepository } from './bot-cognition-repositories.js'
 
@@ -111,7 +113,51 @@ export function computeMemoryBudget(texts: readonly string[]): MemoryBudgetSnaps
   }
 }
 
+type DocumentLookup = (kind: 'delivery' | 'mandate', id: string) => ModelRow | null
+
+// A deleted/invalid source must not be confirmable through an old overview card.
+// Keep the stored document intact for revision checks and append-only Undo history.
+export function hasCurrentFactSource(store: WorkbenchStore, fact: StoredProjectFact, resolveDocument?: DocumentLookup): boolean {
+  const current = (row: ModelRow | null): row is ModelRow => !!row && !row.archived && !row.deleted &&
+    !row.invalidated && !row.invalidatedNeedsFresh && !['revoked', 'archived', 'deleted', 'invalidated'].includes(String(row.status))
+  const pid = fact.projectId
+  if (!pid || store.find('projects', pid)?.active !== true) return false
+  if (fact.sourceConversationId) {
+    const id = fact.sourceConversationId
+    const conv = store.extensionById('botConversation', id)
+    const catalog = store.extensionById('botCatalog', 'main')
+    if (!current(conv) || (conv.checkout as ModelRow | null)?.projectId !== pid ||
+        store.extensionById('botConversationSession', id)?.invalidatedNeedsFresh === true) return false
+    const owners = [catalog?.assistants, catalog?.channels].flatMap(list => Array.isArray(list) ? list : [])
+    if (!owners.some(o => o?.id === conv.ownerId && !o.archived)) return false
+  }
+  if (fact.sourceReviewId) {
+    const review = store.extensionById('botCognitiveReview', fact.sourceReviewId)
+    if (!current(review) || review.projectId !== pid) return false
+  }
+  if (fact.sourceRefs != null && !Array.isArray(fact.sourceRefs)) return false
+  for (const ref of fact.sourceRefs ?? []) {
+    if (!ref || !ref.id || !ref.kind) return false
+    if (ref.kind === 'round' || ref.kind === 'conversation') {
+      if (!ref.conversationId || ref.conversationId !== fact.sourceConversationId || !ref.roundId) return false
+      const job = new JobLedgerRepository(store).findJob(ref.roundId)
+      const bot = job?.bot as ModelRow | undefined
+      if (!current(job) || !['completed', 'succeeded'].includes(String(job.status)) ||
+          bot?.conversationId !== ref.conversationId || (job.projectId ?? (bot.checkout as ModelRow)?.projectId) !== pid) return false
+    } else if (ref.kind === 'cognitive_review' && ref.id !== fact.sourceReviewId) return false
+    else if (ref.kind === 'delivery' || ref.kind === 'mandate') {
+      const doc = resolveDocument?.(ref.kind, ref.id) ?? null
+      if (!current(doc)) return false
+      const latest = ref.kind === 'delivery' ? (Array.isArray(doc.scopes) ? doc.scopes.at(-1) : null) : doc
+      if (latest?.implement?.projectId !== pid) return false
+    }
+  }
+  return true
+}
+
 function asProjectFactDoc(row: ModelRow | null, projectId: string): StoredProjectFactDoc {
+  if (row?.projectId != null && row.projectId !== projectId)
+    throw new WorkbenchError('CONFLICT', '项目事实的工程归属不一致，请先核对来源。', 409)
   if (!row) {
     return { projectId, revision: 0, facts: [], updatedAt: new Date(0).toISOString() }
   }
@@ -143,6 +189,11 @@ function asSuppression(row: ModelRow | null): StoredSuppressionFingerprint | nul
  */
 export class BotMemoryFactsService {
   private readonly memoryRepo: BotMemoryRepository
+  private resolveDocument?: DocumentLookup
+
+  setDocumentLookup(resolveDocument: DocumentLookup) {
+    this.resolveDocument = resolveDocument
+  }
 
   constructor(private readonly store: WorkbenchStore, _unitOfWork?: UnitOfWork, private readonly onChanged?: () => void, memoryRepo?: BotMemoryRepository,
     private readonly protect?: (projectId: string, reason: string) => void) {
@@ -305,7 +356,7 @@ export class BotMemoryFactsService {
     }
   }
 
-  getProjectFacts(projectId: string): {
+  getProjectFacts(projectId: string, includeUnavailableCandidates = false): {
     doc: StoredProjectFactDoc
     budget: MemoryBudgetSnapshot
     undoTargetId: string | null
@@ -317,8 +368,10 @@ export class BotMemoryFactsService {
     const doc = asProjectFactDoc(this.store.extensionById(BOT_PROJECT_FACT_KIND, pid), pid)
     const residentTexts = doc.facts.filter(f => f.state === 'saved' && f.pinned && !f.archived).map(f => f.text)
     const history = this.listJournal('project_fact', pid)
+    const facts = includeUnavailableCandidates ? doc.facts : doc.facts.filter(f =>
+      f.state !== 'candidate' || (f.projectId === pid && hasCurrentFactSource(this.store, f, this.resolveDocument)))
     return {
-      doc,
+      doc: { ...doc, facts },
       budget: computeMemoryBudget(residentTexts),
       ...factUndoState(doc, history),
       journal: history.slice(0, 30),
@@ -337,7 +390,7 @@ export class BotMemoryFactsService {
       if (!proj || proj.active !== true) continue
       const doc = asProjectFactDoc(row, pid)
       for (const fact of doc.facts) {
-        if (fact.state === 'candidate' && !fact.archived) out.push(fact)
+        if (fact.state === 'candidate' && !fact.archived && fact.projectId === pid && hasCurrentFactSource(this.store, fact, this.resolveDocument)) out.push(fact)
       }
     }
     return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
@@ -350,19 +403,25 @@ export class BotMemoryFactsService {
    */
   getInjectableFactsForProject(projectId: string, promptHint?: string): {
     resident: StoredProjectFact[]
+    memoryUsage?: import('../domain/bot-memory-security.js').MemoryUsage
+    eligible: StoredProjectFact[]
+    docRevision: number
     topicRecalled: StoredProjectFact[]
     topicHitReasons: Array<{ id: string, topic: string, hitReason: string }>
   } {
     const pid = identifier.parse(projectId)
     const proj = this.store.find('projects', pid)
-    if (!proj || proj.active !== true) return { resident: [], topicRecalled: [], topicHitReasons: [] }
+    if (!proj || proj.active !== true) return { resident: [], eligible: [], docRevision: -1, topicRecalled: [], topicHitReasons: [] }
     const doc = asProjectFactDoc(this.store.extensionById(BOT_PROJECT_FACT_KIND, pid), pid)
-    const saved = doc.facts.filter(f => f.state === 'saved' && !f.archived)
+    const saved = doc.facts.filter(f => f.projectId === pid && isActiveFact(f))
     const resident = saved.filter(f => f.pinned)
     const nonResident = saved.filter(f => !f.pinned)
-    const matches = promptHint ? matchTopicRecall(nonResident, promptHint, 8) : []
+    const { selected: matches, usage } = recallTopics(nonResident, promptHint ?? '')
     return {
-      resident,
+      resident, eligible: saved, docRevision: doc.revision,
+      memoryUsage: { ...usage, items: matches.map(({ item, hitReason, bytes }) => ({
+        id: item.id, topic: item.topic, revision: item.revision ?? 1, source: 'project_fact', reason: hitReason, bytes,
+      })) },
       topicRecalled: matches.map(m => m.item),
       topicHitReasons: matches.map(m => ({ id: m.item.id, topic: m.item.topic, hitReason: m.hitReason })),
     }
@@ -376,12 +435,16 @@ export class BotMemoryFactsService {
     pathPrefixes?: string[]
     sourceConversationId?: string | null
     sourceReviewId?: string | null
-  }): StoredProjectFact {
+    sourceRefs?: MemorySource[]
+  }, inTransaction = false): StoredProjectFact {
     const pid = identifier.parse(projectId)
-    assertNoMemorySecrets('project-fact-candidate', input.text)
+    for (const field of [input.text, input.topic, ...input.aliases ?? [], ...input.pathPrefixes ?? [], ...input.sourceRefs?.map(ref => ref.excerpt) ?? []])
+      if (field) assertNoMemorySecrets('project-fact-candidate', field)
     const doc = asProjectFactDoc(this.store.extensionById(BOT_PROJECT_FACT_KIND, pid), pid)
     const now = new Date().toISOString()
     const candidate: StoredProjectFact = {
+      scope: 'project_shared', category: 'fact', revision: 1, reviewStatus: 'pending', lifecycleStatus: 'active',
+      sourceRefs: input.sourceRefs ?? [{ kind: 'manual', id: input.sourceReviewId ?? input.sourceConversationId ?? now }],
       id: newId(),
       projectId: pid,
       topic: input.topic?.trim() || '默认',
@@ -403,13 +466,17 @@ export class BotMemoryFactsService {
       facts: [...doc.facts, candidate],
       updatedAt: now,
     }
-    this.store.mutateExtension(() => {
+    const write = () => {
       assertCurrentFacts(this.store, doc)
       if (this.isSuppressed('project_fact', pid, input.text)) throw new WorkbenchError('CONFLICT', '候选已抑重。', 409)
       this.store.writeExtension(BOT_PROJECT_FACT_KIND, pid, nextDoc as unknown as ModelRow)
       return { changed: true, result: {} }
-    })
-    this.onChanged?.()
+    }
+    if (inTransaction) write()
+    else {
+      this.store.mutateExtension(write)
+      this.onChanged?.()
+    }
     return candidate
   }
 
@@ -425,7 +492,8 @@ export class BotMemoryFactsService {
       throw new WorkbenchError('CONFLICT', '目标工程不存在或已归档，禁止维护项目共享事实。', 409)
     }
     const input = createOrUpdateFactSchema.parse(body)
-    assertNoMemorySecrets(`project-fact:${pid}`, input.text)
+    for (const field of [input.text, input.topic, ...input.aliases ?? [], ...input.pathPrefixes ?? []])
+      assertNoMemorySecrets('project-fact', field)
 
     const doc = asProjectFactDoc(this.store.extensionById(BOT_PROJECT_FACT_KIND, pid), pid)
     if (input.expectedRevision !== undefined && input.expectedRevision !== doc.revision) {
@@ -476,6 +544,16 @@ export class BotMemoryFactsService {
       nextFacts.push(savedFact)
     }
 
+    if ((action === 'confirm' || action === 'create' || savedFact.state === 'candidate') &&
+        (savedFact.projectId !== pid || !hasCurrentFactSource(this.store, savedFact, this.resolveDocument)))
+      throw new WorkbenchError('CONFLICT', '项目事实的原始来源已失效，请重新核对。', 409)
+    Object.assign(savedFact, {
+      scope: 'project_shared', category: savedFact.category ?? 'fact', revision: Number(savedFact.revision ?? 0) + 1,
+      reviewStatus: input.state === 'saved' ? 'confirmed' : 'pending',
+      lifecycleStatus: savedFact.archived ? 'archived' : 'active',
+      sourceRefs: [...savedFact.sourceRefs ?? [], { kind: 'manual', id: savedFact.id + '/' + (doc.revision + 1) }],
+      ...(input.state === 'saved' ? { lastVerifiedAt: now, validFrom: now } : {}),
+    })
     const residentTexts = nextFacts.filter(f => f.state === 'saved' && f.pinned && !f.archived).map(f => f.text)
     const budget = computeMemoryBudget(residentTexts)
     if (budget.exceeded && savedFact.state === 'saved' && savedFact.pinned && !savedFact.archived) {
@@ -531,7 +609,7 @@ export class BotMemoryFactsService {
 
     const now = new Date().toISOString()
     const nextFacts = [...doc.facts]
-    const updatedFact: StoredProjectFact = { ...nextFacts[idx]!, locked, updatedAt: now }
+    const updatedFact: StoredProjectFact = { ...nextFacts[idx]!, locked, revision: (nextFacts[idx]!.revision ?? 0) + 1, updatedAt: now }
     nextFacts[idx] = updatedFact
     const nextDoc: StoredProjectFactDoc = {
       ...doc,
@@ -574,9 +652,9 @@ export class BotMemoryFactsService {
     if (mode === 'delete') {
       nextFacts.splice(idx, 1)
     } else if (mode === 'reject') {
-      nextFacts[idx] = { ...targetFact, state: 'ignored', updatedAt: now }
+      nextFacts[idx] = { ...targetFact, state: 'ignored', revision: (targetFact.revision ?? 0) + 1, updatedAt: now }
     } else {
-      nextFacts[idx] = { ...targetFact, archived: true, pinned: false, updatedAt: now }
+      nextFacts[idx] = { ...targetFact, archived: true, pinned: false, lifecycleStatus: 'archived', validUntil: now, revision: (targetFact.revision ?? 0) + 1, updatedAt: now }
     }
 
     const nextDoc: StoredProjectFactDoc = {
@@ -719,6 +797,8 @@ export class BotMemoryFactsService {
     }
     const byTopic = new Map<string, StoredProjectFact[]>()
     for (const fact of selected) {
+      for (const value of [fact.text, fact.topic, ...fact.aliases ?? [], ...fact.pathPrefixes ?? []]) assertNoMemorySecrets('export-fact', value)
+      if (!isActiveFact(fact) || fact.projectId !== pid) throw new WorkbenchError('CONFLICT', '所选事实已失效，请重新选择。', 409)
       assertNoStructuredSecrets(`export-fact:${fact.id}`, fact.text, '所选项目共享事实命中高置信度敏感凭据，已按 Fail-Closed 红线阻断导出。')
       const list = byTopic.get(fact.topic) ?? []
       list.push(fact)

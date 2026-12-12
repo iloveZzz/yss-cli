@@ -1,3 +1,4 @@
+import { personalForTurn } from '../../domain/memory-policy.js'
 import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -248,7 +249,7 @@ export async function executeRound(
         seenRepoFactsSecurityState: params.seenRepoFactsSecurityState,
         readSkillIds: [...readSkillsInTurn],
         hostCompacted: turnCompacted,
-        rebuildRequired: !autoCompactionDisabled || compactionState === 'started' || compactionState === 'failed' || params.historyGap || turnCompacted,
+        rebuildRequired: !!params.transientContext || !autoCompactionDisabled || compactionState === 'started' || compactionState === 'failed' || params.historyGap || turnCompacted,
         compactionState: turnCompacted ? 'completed' : compactionState,
         autoCompactionDisabled,
         ...(params.usedManualSkill ? { usedManualSkill: true } : {}),
@@ -357,11 +358,12 @@ export async function runReadOnlyHeartbeat(
   const profileInstruction = PROFILE_INSTRUCTIONS[profile] ?? ''
   const assistantInstruction = String(assistantSettings.instruction ?? '')
   const options = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, assistantId))
-  const savedMemories = options.memoryEnabled
-    ? options.memories
-        .filter(m => m.state === 'saved' && m.archived !== true && m.pinned !== false && typeof m.text === 'string')
-        .map(m => String(m.text))
-    : []
+  const pid = String(asObject(conv.checkout).projectId ?? '') || null
+  if (conv.delegationIsolated || conv.unavailableProject || (watcher.projectId ?? null) !== pid ||
+    (pid && ctx.store.find('projects', pid)?.active !== true))
+    throw new WorkbenchError('CONFLICT', '跟进范围已变化，请重新核实。', 409)
+  const savedMemories = personalForTurn(options, pid, true)
+    .filter(m => m.pinned !== false).map(m => String(m.text))
   const priorTurns = resolvePriorTurns(ctx, convId).slice(-4)
   const runtime = asObject(conv.runtime ?? assistantSettings.runtime)
   const registry = getDefaultAgentRuntimeRegistry()
@@ -409,6 +411,9 @@ export async function runReadOnlyHeartbeat(
   try {
     if (ctx.contextSync?.isConversationInvalidated(convId))
       throw new WorkbenchError('CONFLICT', '原会话已失效，请新建干净会话。', 409)
+    if (parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, assistantId)).revision !== options.revision ||
+      (pid && ctx.store.find('projects', pid)?.active !== true))
+      throw new WorkbenchError('CONFLICT', '跟进前记忆或工程已变化。', 409)
     const res = await registry.runTurn(host, {
       dataDir: ctx.store.directory,
       runId,

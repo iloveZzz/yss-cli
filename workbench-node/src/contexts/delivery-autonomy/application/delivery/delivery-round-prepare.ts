@@ -303,6 +303,7 @@ export async function prepareDeliveryRound(
       repoFactCount: repoFactsBundle.files.filter(f => f.status === 'loaded' || f.status === 'truncated_budget').length,
       recentWorkCount: recentBriefObj?.count ?? 0,
       skillIndexCount: targetSkills.length,
+      memoryUsage: projectFactBundle.memoryUsage,
       topicHitReasons: projectFactBundle.topicHitReasons.map(r => `项目事实[${r.topic}]: ${r.hitReason}`),
       hasHandoffSummary: false,
     },

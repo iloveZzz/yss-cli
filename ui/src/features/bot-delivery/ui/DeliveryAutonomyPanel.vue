@@ -1,16 +1,14 @@
 <script setup lang="ts">
 import { RouterLink, useRoute } from 'vue-router'
 import { computed, nextTick, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
+import { useMemoryDistill } from '@/hooks/useMemoryDistill'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { Button } from '@/components/ui/button'
 import SingleSelect from '@/components/SingleSelect.vue'
 import { dshReadOnlyView, errorMessage } from '@/services/workbench'
 import {
   generateMandateHandoff,
-  runMemoryDistill,
   stopConversationHandoff,
-  stopMemoryDistill,
-  type BotDistillRunItem,
   type BotHandoffDraft,
   type BotHandoffSections,
 } from '@/services/workbench-bots'
@@ -74,8 +72,8 @@ const cleanHandoffSections = reactive<BotHandoffSections>({
   pendingConstraints: '',
   nextSteps: '',
 })
-const distillBusy = shallowRef(false)
-const distillRun = shallowRef<BotDistillRunItem | null>(null)
+const { distillBusy, distillRun, distillNotice, distillError, startDistill, stopDistill } =
+  useMemoryDistill('mandate', () => mandateDetail.value?.mandate.id, () => emit('changed'))
 
 const {
   statusLabels,
@@ -248,7 +246,6 @@ async function loadAll(quiet = false) {
 async function selectMandate(id: string) {
   selectedMandateId.value = id
   credentialDetail.value = undefined
-  distillRun.value = null
   clearCleanHandoff()
   try {
     mandateDetail.value = await getMandateDetail(id)
@@ -294,32 +291,7 @@ async function handleStopMandateHandoff() {
 async function handleDistillMandate() {
   const detail = mandateDetail.value
   if (!detail || distillBusy.value || dshReadOnlyView.value) return
-  distillBusy.value = true
-  error.value = ''
-  notice.value = ''
-  try {
-    const res = await runMemoryDistill('mandate', detail.mandate.id)
-    distillRun.value = res.run
-    notice.value = res.run.notice || `已完成 Mandate 项目事实蒸馏：生成 ${res.run.generatedCount} 条待确认候选（跳重 ${res.run.skippedDuplicateCount} / 过滤活体态 ${res.run.skippedLiveStateCount} / 拦截密钥 ${res.run.blockedSecretCount}）。`
-    emit('changed')
-  } catch (cause) {
-    error.value = errorMessage(cause)
-  } finally {
-    distillBusy.value = false
-  }
-}
-
-async function handleStopDistillMandate() {
-  if (!distillRun.value || !distillBusy.value) return
-  try {
-    const res = await stopMemoryDistill(distillRun.value.id)
-    distillRun.value = res.run
-    notice.value = res.stalledNotice || '已停止本次 Mandate 经验蒸馏任务。'
-  } catch (cause) {
-    error.value = errorMessage(cause)
-  } finally {
-    distillBusy.value = false
-  }
+  await startDistill()
 }
 
 async function inspectCredential(credentialId: string) {
@@ -607,6 +579,7 @@ onUnmounted(() => {
       <span>{{ capability.reason || capability.missingCapabilities.join(', ') }}</span>
     </div>
 
+    <p v-if="distillError || distillNotice" class="text-xs" :class="{ 'text-destructive': distillError }" role="status">{{ distillError || distillNotice }}</p>
     <MandateChainCard
       :mandates="mandates"
       :selected-mandate-id="selectedMandateId"
@@ -619,7 +592,7 @@ onUnmounted(() => {
       @select-mandate="selectMandate"
       @revoke-mandate="revokeCurrentMandate"
       @distill-mandate="handleDistillMandate"
-      @stop-distill-mandate="handleStopDistillMandate"
+      @stop-distill-mandate="stopDistill"
       @inspect-credential="inspectCredential"
       @changed="emit('changed')"
     >

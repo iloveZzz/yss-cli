@@ -44,6 +44,7 @@ export function buildMandateSubTurnPrompt(
   feedbackNote: string | null,
   candidateDir?: string,
   outTopicHitReasons?: string[],
+  usage?: { memoryUsage?: import('../../../../kernel/runtime/memory-security.js').MemoryUsage },
 ): string {
   const lines = [
     `# Mandate v${mandate.revisionNo} 有界自驱子轮（第 ${roundNo}/${mandate.budget.maxRounds} 轮）`,
@@ -87,6 +88,7 @@ export function buildMandateSubTurnPrompt(
   if (ctx.deps.memoryFacts) {
     const recallInput = `${scopeAcText}\n${feedbackNote ?? ''}\n${mandate.implement.writePaths.join(' ')}`
     const factBundle = ctx.deps.memoryFacts.getInjectableFactsForProject(mandate.implement.projectId, recallInput)
+    if (usage) usage.memoryUsage = factBundle.memoryUsage
     for (const reason of factBundle.topicHitReasons) {
       outTopicHitReasons?.push(`项目事实[${reason.topic}]: ${reason.hitReason}`)
     }

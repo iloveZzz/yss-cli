@@ -156,6 +156,8 @@ export interface ExecuteRoundParams {
   boundProjectId: string | null
   isChannel: boolean
   isFirstRunShaping?: boolean
+  ignoredMemoryIds?: string[]
+  transientContext?: boolean
   rawPrompt: string
   nativeResumed?: boolean
   historyGap?: boolean
@@ -244,7 +246,7 @@ export interface RoundRuntimeContext {
 }
 
 export function selectionKey(items: readonly ModelRow[]): string {
-  return JSON.stringify(items.map(item => [item.kind, item.id, item.kind === 'skill' ? item.fingerprint : null]))
+  return JSON.stringify(items.map(item => [item.kind, item.id, item.kind === 'skill' || item.kind === 'history' ? item.fingerprint : null, item.kind === 'history' ? item.query : null]))
 }
 
 export function resolveSelectedSkill(

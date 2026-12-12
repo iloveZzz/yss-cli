@@ -15,6 +15,7 @@ import type {
 import {
   buildCategoryADeltaBlock,
   type StoredConversationSession,
+  type SeenBaselineItem,
 } from '../bot-context-sync.js'
 import { formatConfirmedHandoffForPrompt } from '../handoff/handoff-runtime.js'
 import { composeBotPrompt } from '../local-bot-prompt.js'
@@ -43,6 +44,9 @@ export function assembleTurnPromptAndSession(
     trimmedPrompt: string
     rawDraft: ModelRow
     recordedReferences: ModelRow[]
+    historyBlock?: string
+    historyReferenceBytes?: number
+    reduceHistory?: boolean
     expectedDelivery: string[]
     checkoutSnapshot: ModelRow | null
     folderScope: BotFolderScope | null
@@ -88,10 +92,19 @@ export function assembleTurnPromptAndSession(
   mkdirSync(piSessionsDir, { recursive: true })
 
   const wasHostCompacted = sessionRec?.hostCompacted === true
+  const ignoring = !!turnContext.ignoredMemoryIds.length
+  // Never rely on a superseded native copy when its new version did not fit this turn.
+  const stale = (seen: SeenBaselineItem[] | undefined, current: SeenBaselineItem[]) => seen?.some(old => {
+    const next = current.find(item => item.id === old.id)
+    return !next || (!next.pinned && !next.recalled && (old.digest
+      ? next.digest !== old.digest : next.text !== old.text || next.topic !== old.topic))
+  })
+  const scopeLost = stale(sessionRec?.seenMemories, turnContext.currentSeenMemories)
+    || stale(sessionRec?.seenProjectFacts, turnContext.currentSeenProjectFacts)
   const canResumeConsecutiveTurn = Boolean(
     sessionRec
     && sessionRec.invalidatedNeedsFresh !== true
-    && !wasHostCompacted
+    && !wasHostCompacted && !ignoring && !scopeLost
     && host !== 'mcode'
     && sessionRec.autoCompactionDisabled === true
     && !sessionRec.rebuildRequired
@@ -163,7 +176,7 @@ export function assembleTurnPromptAndSession(
   const recentWorkEnabled = channel
     ? turnContext.channelSettings?.recentWorkEnabled !== false
     : options.recentWorkEnabled !== false
-  const recentWorkResult = !input.matterId && !input.expert && !isDelegationRun && !sessionResumed && ctx.episodicLog
+  const recentWorkResult = !input.reduceHistory && !ignoring && !scopeLost && !input.matterId && !input.expert && !isDelegationRun && !sessionResumed && ctx.episodicLog
     ? ctx.episodicLog.buildRecentWorkBrief({
         layer: channel ? 'channel' : 'solo',
         assistantId,
@@ -179,7 +192,7 @@ export function assembleTurnPromptAndSession(
   let handoffSummaryBlock: string | null = null
   let cutoff = 0
   let inherited = false
-  if (!isDelegationRun && !sessionResumed && !input.matterId && !input.expert) {
+  if (!ignoring && !scopeLost && !isDelegationRun && !sessionResumed && !input.matterId && !input.expert) {
     const own = ctx.handoff?.getLatestConfirmedForConversation(convId)
     if (own?.renderedMarkdown && !own.coverage?.matterId && own.sourceDigest) {
       cutoff = own.sourceRoundCount
@@ -229,11 +242,12 @@ export function assembleTurnPromptAndSession(
       }
     }
   }
-  const history = sessionResumed || input.expert || isDelegationRun ? null :
+  const history = ignoring || scopeLost || sessionResumed || input.expert || isDelegationRun ? null :
     recoverHistory(ctx, convId, jobId, input.matterId, cutoff, !!handoffSummaryBlock)
   const historyGap = !!(history?.partial || history?.unknownReceipt)
   const trace = {
-          sessionResumed,
+          sessionResumed, memoryUsage: turnContext.memoryUsage, historyReferenceBytes: input.historyReferenceBytes ?? 0,
+          historyReduced: !!input.reduceHistory,
           coldRebuildReason,
           recovery: {
             host, restricted: host === 'mcode',
@@ -294,12 +308,14 @@ export function assembleTurnPromptAndSession(
       ].join('\n')
     : ''
 
-  const priorTurns = history?.turns ?? []
+  const priorTurns = (history?.turns ?? []).map((turn, i, turns) => input.reduceHistory && i < turns.length - 1
+    ? { ...turn, reply: turn.evidence + '\n（已略去先前助手正文，保留用户决定和操作回执。）' } : turn)
   const earlier = history?.earlier.length || historyGap ? fenceReferenceBlock('EARLIER_CONSTRAINTS',
     '仅供核对范围和原动作结果。以下早期用户原话按时间排序，已省略助手回复。新决定只替换同一范围的旧决定。不得复用批准、重放操作或把证据缺失视为没有改动。',
     [...(history?.earlier ?? []), history?.gap].filter(Boolean).join('\n')) : ''
 
   const composedBase = composeBotPrompt({
+    onBudget: budget => Object.assign(trace, { budget }),
     prompt: trimmedPrompt || '请使用本轮选中的技能处理当前会话中的任务。',
     assistantName,
     profileInstruction: turnContext.profileInstruction,
@@ -327,7 +343,7 @@ export function assembleTurnPromptAndSession(
     homeWorkspace: useHome,
     accessMode,
     folderScope,
-    referenceText: fromQueuedNote ? null : resolveReferenceExcerpt(ctx, convId, rawDraft),
+    referenceText: fromQueuedNote || ignoring || scopeLost ? null : resolveReferenceExcerpt(ctx, convId, rawDraft),
     expectedDelivery,
     priorTurns,
     guiGuidance: turnContext.builtinGuiGuidance || null,
@@ -403,7 +419,11 @@ export function assembleTurnPromptAndSession(
   const verify = host === 'mcode' || historyGap || handoffSummaryBlock
     ? '续办前核对当前目标、版本、最新有效决定、原动作回执和本轮权限。历史可能不完整。关键条件缺失或冲突时，先通过 ask_bot_question 向用户补问，暂停受影响动作。补充条件不授权写入，不重复已完成操作。'
     : ''
-  const fullPrompt = [verify, earlier, toolLimits, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide]
+  const updated = turnContext.memoryUsage.items.filter(m => m.reason.startsWith('已使用条目'))
+  const revisionNotice = updated.length
+    ? '本轮按需召回中有新的已确认版本（' + updated.map(m => m.topic + ' v' + m.revision).join('、') +
+      '）。同一条目的旧答复、旧摘要与旧版本均已失效，以新版本为准。' : ''
+  const fullPrompt = [verify, input.historyBlock, earlier, toolLimits, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, revisionNotice]
     .filter(Boolean).join('\n\n')
 
   return {

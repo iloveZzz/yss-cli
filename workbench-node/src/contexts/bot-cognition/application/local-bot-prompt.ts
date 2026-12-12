@@ -296,6 +296,7 @@ export function composeBotPrompt(params: {
   channelPurpose?: string
   memberDuty?: string
   memories: string[]
+  onBudget?: (report: ReturnType<typeof compileMemoryContext>['budgetReport']) => void
   dynamicMemories?: Array<{ topic: string, text: string }>
   projectFacts?: Array<{ topic: string, text: string }>
   dynamicProjectFacts?: Array<{ topic: string, text: string }>
@@ -323,7 +324,8 @@ export function composeBotPrompt(params: {
           ? '本轮访问权限为「完全访问」，可直接通过 home_workspace（先 select 再 edit / write）在有效工作区范围内读写工程文件。'
           : '本轮访问权限为「完全访问」，在有效工作区范围内通过受控工具直接读写。')
       : params.accessMode === 'readOnly' ? '本轮为只读，只使用允许的读取工具。' : ''
-  const prompt = compileMemoryContext(params).prompt
+  const { prompt, budgetReport } = compileMemoryContext(params)
+  params.onBudget?.(budgetReport)
   return mode && params.resumedTurn ? mode + '\n\n' + prompt : prompt
 }
 

@@ -1,0 +1,35 @@
+import { matchTopicRecall, type TopicRecallCandidate } from './bot-memory-security.js'
+
+export const dynamicLimit = 12 * 1024
+type Ranked = TopicRecallCandidate & { category?: unknown, updatedAt?: unknown, lastVerifiedAt?: unknown, source?: string, refresh?: boolean }
+
+/** One stable selection across both layers. Account for the rendered numbered line including its newline. */
+export function recallTopics<T extends Ranked>(candidates: readonly T[], prompt: string) {
+  const matches = matchTopicRecall(candidates.filter(item => !item.refresh), prompt, candidates.length)
+  for (const item of candidates) {
+    if (item.refresh) matches.push({ item, hitReason: '已使用条目发生修订，以本版替代历史内容' })
+  }
+  const scored = matches.map(hit => ({
+    ...hit,
+    bytes: Buffer.byteLength('1. [' + hit.item.topic + '] ' + hit.item.text + '\n'),
+    score: (hit.item.refresh ? 20 : 0) + (hit.item.category === 'decision' ? 10 : 0) + (hit.hitReason.includes('关键词') ? 1 : 2),
+    verified: String(hit.item.lastVerifiedAt ?? hit.item.updatedAt ?? ''),
+  })).sort((a, b) => b.score - a.score || b.verified.localeCompare(a.verified) ||
+    String(a.item.id).localeCompare(String(b.item.id)) || String(a.item.source).localeCompare(String(b.item.source)))
+  const selected: typeof scored = []
+  const omittedReasons: string[] = []
+  const unique = new Set<string>()
+  let bytes = 0
+  for (const hit of scored) {
+    const key = hit.item.text.trim().normalize('NFKC').replace(/\s+/g, ' ')
+    if (unique.has(key)) omittedReasons.push('重复内容')
+    else if (selected.length >= 8) omittedReasons.push('达到 8 条上限')
+    else if (bytes + hit.bytes > dynamicLimit) omittedReasons.push('超出动态记忆字节预算')
+    else {
+      unique.add(key)
+      selected.push(hit)
+      bytes += hit.bytes
+    }
+  }
+  return { selected, usage: { bytes, omitted: omittedReasons.length, omittedReasons, limitBytes: dynamicLimit } }
+}

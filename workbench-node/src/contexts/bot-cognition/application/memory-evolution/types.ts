@@ -1,6 +1,11 @@
 import { z } from 'zod'
+import type { HandoffCoverage } from '../handoff/conversation-history.js'
 import type { JobLedgerPort } from '../../../../kernel/storage/job-ledger-repository.js'
-import type { ModelRow } from '../../../../store.js'
+import type { ModelRow, WorkbenchStore } from '../../../../store.js'
+import type { BotMemoryFactsService } from '../../infrastructure/bot-memory-facts.js'
+import type { LocalBotsAdmin } from '../admin/local-bots-admin.js'
+import type { BotContextSyncService } from '../bot-context-sync.js'
+import type { ZeroToolRuntimeLookup } from '../handoff/handoff-runtime.js'
 import type { BotDirectoryRepository, BotMemoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
 
 export const BOT_DISTILL_RUN_KIND = 'botDistillRun'
@@ -20,6 +25,8 @@ export interface DistillRawCandidate {
   text: string
   aliases?: string[]
   pathPrefixes?: string[]
+  sourceNumbers: number[]
+  category?: 'preference' | 'rule' | 'decision' | 'correction' | 'fact'
   sourceExcerpt?: string
 }
 
@@ -34,6 +41,8 @@ export interface StoredDistillRun {
   skippedDuplicateCount: number
   skippedLiveStateCount: number
   blockedSecretCount: number
+  invalidSourceCount?: number
+  coverage?: HandoffCoverage
   degradedPersonalOnly: boolean
   notice: string
   createdCandidateIds: string[]
@@ -49,6 +58,8 @@ export const distillModelOutputSchema = z.object({
     text: z.string().trim().min(1).max(2000),
     aliases: z.array(z.string().trim().min(1).max(64)).max(8).optional(),
     pathPrefixes: z.array(z.string().trim().min(1).max(200)).max(8).optional(),
+    sourceNumbers: z.array(z.number().int().positive()).min(1).max(8),
+    category: z.enum(['preference', 'rule', 'decision', 'correction', 'fact']).optional(),
     sourceExcerpt: z.string().trim().max(400).optional(),
   })).max(16).default([]),
 })
@@ -75,6 +86,7 @@ export interface TidyOperation {
   mergedPinned?: boolean
   reason: string
   beforeTexts: string[]
+  projectId?: string | null
 }
 
 export interface StoredTidyPlan {
@@ -82,6 +94,11 @@ export interface StoredTidyPlan {
   scope: TidyScope
   ownerId: string // assistantId or projectId
   baseRevision: number
+  snapshotDigest?: string
+  projectIds?: string[]
+  scopeCount?: number
+  chunkCount?: number
+  blockedSecretCount?: number
   status: TidyPlanStatus
   unlockedActiveCount: number
   exemptLockedCount: number
@@ -124,6 +141,7 @@ export interface MemoryEvolutionActor {
   delegatedBy?: string | null
   hasProjectReportPermission?: boolean
   allowedProjectIds?: ReadonlySet<string> | null
+  checkProjectAccess?: (projectId: string, mode: 'read' | 'report') => Promise<void>
 }
 
 export interface MemoryEvolutionCallbacks {
@@ -133,12 +151,33 @@ export interface MemoryEvolutionCallbacks {
 }
 
 export interface BotMemoryEvolutionDeps extends MemoryEvolutionCallbacks {
-  readonly directoryRepo?: Pick<BotDirectoryRepository, 'find' | 'list' | 'save'>
-  readonly memoryRepo?: Pick<BotMemoryRepository, 'find' | 'list' | 'save' | 'delete'>
+  readonly directoryRepo?: Pick<BotDirectoryRepository, 'find' | 'list' | 'save' | 'collection'>
+  readonly memoryRepo?: Pick<BotMemoryRepository, 'find' | 'list' | 'save' | 'delete' | 'collection'>
   readonly jobLedger?: Pick<JobLedgerPort, 'listJobsByConversationId'>
   readonly findDelivery?: (deliveryId: string) => ModelRow | null
   readonly findMandate?: (mandateId: string) => ModelRow | null
   readonly findDeliveryCycle?: (mandateId: string) => ModelRow | null
+}
+
+interface EvolutionServiceDeps {
+  readonly store: WorkbenchStore
+  readonly memoryFacts: BotMemoryFactsService
+  readonly directoryRepo: NonNullable<BotMemoryEvolutionDeps['directoryRepo']>
+  readonly memoryRepo: NonNullable<BotMemoryEvolutionDeps['memoryRepo']>
+  readonly runtimeLookup: ZeroToolRuntimeLookup
+  readonly getCallbacks: () => MemoryEvolutionCallbacks
+}
+
+export interface DistillServiceDeps extends EvolutionServiceDeps {
+  readonly contextSync: BotContextSyncService
+  readonly jobLedger: Pick<JobLedgerPort, 'listJobsByConversationId'>
+  readonly findDelivery?: (deliveryId: string) => ModelRow | null
+  readonly findMandate?: (mandateId: string) => ModelRow | null
+  readonly findDeliveryCycle?: (mandateId: string) => ModelRow | null
+}
+
+export interface TidyServiceDeps extends EvolutionServiceDeps {
+  readonly botsAdmin: LocalBotsAdmin
 }
 
 export function extractJsonObject(raw: string): unknown {

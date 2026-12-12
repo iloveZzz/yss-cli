@@ -277,8 +277,9 @@ export function finalizeRound(
   }
 
   const memoryCandidate =
-    !params.isChannel && !params.delegation && finalStatus === 'completed'
-      ? proposeMemoryCandidate(ctx.store, assistantId, convId, jobId, params.rawPrompt, ctx.memoryFacts)
+    !params.isChannel && !params.delegation && !params.receivingSummary && !params.matterId && finalStatus === 'completed' &&
+    !ctx.contextSync?.isConversationInvalidated(convId)
+      ? proposeMemoryCandidate(ctx.store, assistantId, convId, jobId, params.rawPrompt, ctx.memoryFacts, ctx.directoryRepo, params.boundProjectId)
       : false
   if (resultPayload) {
     resultPayload = { ...resultPayload, memoryCandidate }

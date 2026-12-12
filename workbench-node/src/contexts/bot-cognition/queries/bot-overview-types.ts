@@ -128,6 +128,15 @@ export interface BotOverviewSnapshot {
       assistantId: string
       assistantName: string
       memoryId: string
+      scope?: unknown
+      projectId?: unknown
+      category?: unknown
+      reviewStatus?: unknown
+      intent?: unknown
+      supersedes?: unknown
+      legacy?: unknown
+      sourceRefs?: unknown
+      memoryRevision?: number
       text: string
       topic: string
       revision: number

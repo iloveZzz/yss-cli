@@ -46,6 +46,14 @@ export function computeSuppressionFingerprint(text: string): string {
   return sha256(`yss-mem-suppress:v1:${normalizeForSuppression(text)}`)
 }
 
+export interface MemoryUsage {
+  bytes: number
+  omitted: number
+  limitBytes: number
+  omittedReasons: string[]
+  items: Array<{ id: string, revision: number, source: string, topic: string, reason: string, bytes: number }>
+}
+
 export interface TopicRecallCandidate {
   id: string
   topic?: string | null
@@ -117,7 +125,8 @@ export function matchTopicRecall<T extends TopicRecallCandidate>(
     let matchedPrefix: string | null = null
     for (const rawPrefix of prefixes) {
       const prefix = typeof rawPrefix === 'string' ? rawPrefix.trim().replace(/^\/+|\/+$/g, '') : ''
-      if (prefix.length >= 2 && normalizedPrompt.includes(prefix.toLowerCase())) {
+      if (prefix.length >= 2 && new RegExp('(?:^|[/\\s\\x60"\'‘“(（:：])' +
+        escapeRegExp(prefix.replace(/\\/g, '/')) + '(?=$|[/\\s\\x60"\'’”）)、，。,:：])', 'iu').test(normalizedPrompt.replace(/\\/g, '/'))) {
         matchedPrefix = prefix
         break
       }

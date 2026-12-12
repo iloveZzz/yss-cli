@@ -2,7 +2,7 @@ import { computeHandoffGuiControlConfig } from '../../../execution-sandbox/index
 import { WorkbenchError } from '../../../../protocol.js'
 import { conversationGuiControlConfigSchema } from '../../../../protocol/contracts/gui-control.js'
 import type { ModelRow } from '../../../../store.js'
-import { assertNoStructuredSecrets } from '../../domain/bot-memory-security.js'
+import { assertNoMemorySecrets, assertNoStructuredSecrets } from '../../domain/bot-memory-security.js'
 import { parseBotAssistantOptions } from '../admin/local-bots-admin.js'
 import { validateReview } from './conversation-history.js'
 import {
@@ -31,6 +31,7 @@ export function prepareChild(
     const value = merged[key as keyof HandoffSixSections]
     if (typeof value !== 'string' || [...value.trim()].length > 2500)
       throw new WorkbenchError('INVALID_INPUT', `请检查第 ${index + 1} 栏「${fields[index]}」，每栏最多 2500 字。`, 400)
+    assertNoMemorySecrets('handoff:' + key, value)
     assertNoStructuredSecrets(
       'handoff:' + key,
       value,
@@ -59,6 +60,7 @@ export function prepareChild(
 
   const newTitle =
     (typeof body.title === 'string' && body.title.trim()) || `${String(sourceConv.title ?? '会话')}（交接续办）`
+  assertNoMemorySecrets('handoff-title', newTitle)
   const sourceGuiParsed = conversationGuiControlConfigSchema.safeParse(sourceConv.guiControl)
   const targetOwnerOpts = parseBotAssistantOptions(ownerOptions)
   const inheritedGuiControl = computeHandoffGuiControlConfig(

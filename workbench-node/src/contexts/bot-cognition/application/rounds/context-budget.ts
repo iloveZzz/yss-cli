@@ -22,3 +22,19 @@ export function assertFitsTurn(input: {
   }
   return { estimatedInput: estimated, estimatedRoom: room }
 }
+
+export function fitTurn<T extends { fullPrompt: string, sessionResumed: boolean,
+  sessionRec: { contextUsage?: { used: number | null } | null } | null }>(
+  build: (reduceHistory: boolean) => T, limits: Omit<Parameters<typeof assertFitsTurn>[0], 'prompt' | 'used'>,
+) {
+  let assembled = build(false)
+  const check = () => assertFitsTurn({ ...limits, prompt: assembled.fullPrompt,
+    used: assembled.sessionResumed ? assembled.sessionRec?.contextUsage?.used : null })
+  try {
+    return { assembled, plan: check() }
+  } catch (error) {
+    if (!(error instanceof WorkbenchError) || assembled.sessionResumed) throw error
+    assembled = build(true)
+    return { assembled, plan: check() }
+  }
+}

@@ -30,7 +30,9 @@ import {
 } from '../local-bot-prompt.js'
 import { draftFor, matterRequest, planMatter } from '../matters/matter-routing.js'
 import { getFirstRunShapingState } from './round-job-coordinator.js'
-import { assertFitsTurn } from './context-budget.js'
+import { fitTurn } from './context-budget.js'
+import { prepareReferences } from './turn-references.js'
+import { usedBaseline } from '../bot-context-sync.js'
 import { executeRound } from './round-runner.js'
 import {
   BOT_CATALOG_KIND,
@@ -467,7 +469,7 @@ export async function startRound(
         assistantSettings,
         options,
         trimmedPrompt,
-        pickedReferences,
+        pickedReferences, delegation: isDelegationRun,
         checkoutSnapshot,
         checkoutRoot,
         folderScope,
@@ -577,7 +579,10 @@ export async function startRound(
         if (ctx.contextSync?.isConversationInvalidated(convId)) {
           throw new WorkbenchError('FORBIDDEN', '原会话因范围或敏感配置变更已失效，请新建干净会话继续。', 403)
         }
-        if (turnContext.selectedSkills.length || accessMode !== 'readOnly') {
+        {
+          if (turnContext.boundProjectId && ctx.memoryFacts && turnContext.factRevision !==
+            ctx.memoryFacts.getInjectableFactsForProject(turnContext.boundProjectId).docRevision)
+            throw new WorkbenchError('CONCURRENT_CHANGE', '工程事实已变更，请重新核对后发送。', 409)
           const latestOptions = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, parsed.assistantId))
           if (latestOptions.revision !== options.revision) {
             throw new WorkbenchError('CONCURRENT_CHANGE', '助手设置已变化，请重新核对权限和技能后发送。', 409)
@@ -587,20 +592,8 @@ export async function startRound(
             for (const ref of turnContext.skillReferences) resolveSelectedSkill(ref, liveSkills)
           }
         }
-        const liveAssistants = pickedReferences.some(ref => ref.kind === 'assistant')
-          ? asArray(ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')?.assistants)
-          : []
-        const recordedReferences = pickedReferences.map(ref => {
-          if (ref.kind === 'skill') {
-            const skill = turnContext.recordedSkills.get(ref.id)!
-            return { ...ref, name: skill.name, source: skill.source, manualOnly: skill.manualOnly }
-          }
-          const linked = liveAssistants.find(row => row.id === ref.id && row.archived !== true)
-          if (!linked) {
-            throw new WorkbenchError('CONFLICT', `关联助手「${ref.name}」已失效，请从草稿移除后重试。`, 409)
-          }
-          return { ...ref, name: String(asObject(linked.settings).name ?? ref.name) }
-        })
+        const { recordedReferences, historyBlock, bytes } = prepareReferences(ctx, convId, turnContext, pickedReferences,
+          usesDesktopDraft && !channel && !matter && !conv.delegationIsolated)
         if (recordedReferences.length) asObject(jobRecord.bot).composerReferences = recordedReferences
         if (isMobileClient && internal?.mobileDeviceId) {
           asObject(jobRecord.bot).submittedByDeviceId = internal.mobileDeviceId
@@ -608,7 +601,8 @@ export async function startRound(
           asObject(jobRecord.bot).submissionSource = 'mobile'
         }
 
-        const assembled = assembleTurnPromptAndSession(ctx, {
+        const { assembled, plan } = fitTurn(reduceHistory => assembleTurnPromptAndSession(ctx, {
+          historyBlock, historyReferenceBytes: bytes, reduceHistory,
           matterId: matter?.id, expert: matter?.expert,
           convId,
           conv,
@@ -636,10 +630,7 @@ export async function startRound(
           isDelegationWakeup,
           turnContext,
           getFirstRunShapingState: id => getFirstRunShapingState(ctx, id),
-        })
-        const plan = assertFitsTurn({
-          prompt: assembled.fullPrompt,
-          used: assembled.sessionResumed ? assembled.sessionRec?.contextUsage?.used : null,
+        }), {
           window: matchedModelSpec?.contextWindow ?? probe.status.contextWindow,
           byteLimit: matchedModelSpec?.inputLimits?.maxRequestBytes,
           images: pickedImages.length,
@@ -726,8 +717,9 @@ export async function startRound(
           historyGap: assembled.historyGap,
           unknownReceipt: assembled.unknownReceipt,
           staticBaselineDigest: turnContext.staticBaselineDigest,
-          seenMemories: turnContext.currentSeenMemories,
-          seenProjectFacts: turnContext.currentSeenProjectFacts,
+          transientContext: !!historyBlock || !!turnContext.ignoredMemoryIds.length, ignoredMemoryIds: turnContext.ignoredMemoryIds,
+          seenMemories: usedBaseline(turnContext.currentSeenMemories, assembled.sessionRec?.seenMemories),
+          seenProjectFacts: usedBaseline(turnContext.currentSeenProjectFacts, assembled.sessionRec?.seenProjectFacts),
           seenSkills: turnContext.currentSeenSkills,
           seenRepoFactsDigest: turnContext.repoFactsBundle?.digest ?? null,
           seenRepoFactsSecurityState: turnContext.repoFactsBundle?.securityState ?? 'clean',

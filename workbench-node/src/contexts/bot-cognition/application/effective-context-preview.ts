@@ -1,3 +1,4 @@
+import { personalForTurn, isActiveFact } from '../domain/memory-policy.js'
 import { botPermissionLabels } from '../../../protocol/contracts/bot-access.js'
 import { PROFILE_INSTRUCTIONS, MAX_SKILL_INDEX_BYTES, formatSkillPointerIndexBlock } from './memory-context-compiler.js'
 import {
@@ -75,7 +76,7 @@ export function assembleEffectiveContextPreview(input: {
   const profileInstruction = PROFILE_INSTRUCTIONS[profile] ?? ''
   const assistantInstruction = String(settings.instruction ?? '')
 
-  const activeSavedMemories = options.memories.filter(m => m.state === 'saved' && m.archived !== true && typeof m.text === 'string')
+  const activeSavedMemories = personalForTurn(options, projectId, true)
   const residentMemories = activeSavedMemories.filter(m => m.pinned !== false)
   const topicMemories = activeSavedMemories.filter(m => m.pinned === false)
   const memoryBudget: MemoryBudgetSnapshot = computeMemoryBudget(residentMemories.map(m => String(m.text)))
@@ -91,7 +92,7 @@ export function assembleEffectiveContextPreview(input: {
   let residentFactChars = 0
   if (projectId && projectName && memoryFacts) {
     const bundle = memoryFacts.getProjectFacts(projectId)
-    const activeFacts = bundle.doc.facts.filter(f => f.state === 'saved' && !f.archived)
+    const activeFacts = bundle.doc.facts.filter(isActiveFact)
     const residentFacts = activeFacts.filter(f => f.pinned)
     residentFactChars = residentFacts.reduce((sum, f) => sum + f.text.length, 0)
     projectFactsInfo = {

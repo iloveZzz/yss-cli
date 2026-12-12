@@ -77,24 +77,6 @@ export interface CompiledMemoryContext {
   readonly budgetReport: MemoryContextBudgetReport
 }
 
-function truncateUtf8(text: string, maxBytes: number): { text: string, truncated: boolean } {
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) {
-    return { text, truncated: false }
-  }
-  const suffix = '\n…（超出上下文层级预算，已按上限安全截断）'
-  const suffixBytes = Buffer.byteLength(suffix, 'utf8')
-  const limit = Math.max(0, maxBytes - suffixBytes)
-  let out = ''
-  let used = 0
-  for (const ch of text) {
-    const chBytes = Buffer.byteLength(ch, 'utf8')
-    if (used + chBytes > limit) break
-    out += ch
-    used += chBytes
-  }
-  return { text: out + suffix, truncated: true }
-}
-
 function fitTier(
   sections: string[],
   maxBytes?: number,
@@ -104,12 +86,16 @@ function fitTier(
   if (maxBytes === undefined) {
     return { joined, bytes: Buffer.byteLength(joined, 'utf8'), truncated: false }
   }
-  const fitted = truncateUtf8(joined, maxBytes)
-  return {
-    joined: fitted.text,
-    bytes: Buffer.byteLength(fitted.text, 'utf8'),
-    truncated: fitted.truncated,
+  // Never split a rule, a security boundary or a fenced reference in the middle.
+  const complete: string[] = []
+  let bytes = 0
+  for (const section of sections) {
+    const cost = Buffer.byteLength(section) + (complete.length ? 2 : 0)
+    if (bytes + cost > maxBytes) continue
+    complete.push(section)
+    bytes += cost
   }
+  return { joined: complete.join('\n\n'), bytes, truncated: complete.length !== sections.length }
 }
 
 export function formatSkillPointerIndexBlock(

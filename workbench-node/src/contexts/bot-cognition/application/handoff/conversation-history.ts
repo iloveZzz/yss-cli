@@ -1,7 +1,8 @@
 import { terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { WorkbenchError, sha256 } from '../../../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../../../store.js'
-import { scanStructuredSecrets } from '../../domain/bot-memory-security.js'
+import { sameProject } from '../../domain/memory-policy.js'
+import { assertNoMemorySecrets } from '../../domain/bot-memory-security.js'
 import type { HandoffSixSections } from './handoff-runtime.js'
 
 export interface HistorySource {
@@ -33,6 +34,14 @@ export interface HistoryItem extends HistorySource {
 
 function row(value: unknown): ModelRow {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as ModelRow) : {}
+}
+
+export function withinConversationScope(conversation: ModelRow, round: ModelRow, solo = false) {
+  const project = row(conversation.checkout).projectId ?? null
+  const bot = row(round.bot)
+  const checkout = row(bot.checkout).projectId
+  return (!solo || bot.assistantId == null || bot.assistantId === conversation.ownerId) &&
+    sameProject(project, checkout ?? round.projectId) && (round.projectId == null || sameProject(round.projectId, project))
 }
 
 export function historicalTurns(jobs: ModelRow[], currentId?: string) {
@@ -93,8 +102,11 @@ export function readLatestAgentText(store: WorkbenchStore, jobId: string): strin
   return streaming.trim() || latest
 }
 
-function safe(text: string) {
-  return scanStructuredSecrets('historical-message', text).clean ? text : '〔敏感材料已排除〕'
+export function safeHistoryText(text: string) {
+  try {
+    assertNoMemorySecrets('historical-message', text)
+    return text
+  } catch { return '〔敏感材料已排除〕' }
 }
 
 // Only complete user messages can be treated as decisions. A clipped span is never
@@ -115,7 +127,7 @@ export function describeTurn(
   const bot = row(job.bot)
   const count = Array.isArray(bot.images) ? bot.images.length : 0
   const text = String(bot.prompt ?? '').trim()
-  const user = safe(text) + (count ? `\n〔原轮有 ${count} 张图片，本轮未重读〕` : '')
+  const user = safeHistoryText(text) + (count ? `\n〔原轮有 ${count} 张图片，本轮未重读〕` : '')
   const missingReceipt = hasUnknownResult(job, evidence)
   const files = Array.isArray(evidence?.files)
     ? evidence.files
@@ -142,18 +154,18 @@ export function describeTurn(
       : bot.edit === false
         ? '只读轮次'
         : '未提供文件回执'
-  const reply = safe(read() || String(job.replyExcerpt ?? ''))
+  const reply = safeHistoryText(read() || String(job.replyExcerpt ?? ''))
   return {
     id: String(job.id),
     number,
     user,
     reply,
-    decisions: answers.map(safe),
+    decisions: answers.map(safeHistoryText),
     kind: 'full',
     assistant: String(bot.assistantName ?? '助手'),
     hasFiles: files.length > 0,
     missingReceipt,
-    receipt: safe(`${job.status} · ${receipt}`),
+    receipt: safeHistoryText(`${job.status} · ${receipt}`),
   }
 }
 
@@ -173,7 +185,7 @@ export function roundAnswers(store: WorkbenchStore, id: string) {
         if (Array.isArray(list)) questions.set(p.requestId, list.map((q) => row(q).question).join(' / '))
       }
       if (event.kind === 'botQuestionResult' && typeof p.answer === 'string' && questions.has(p.requestId))
-        answers.push(safe(questions.get(p.requestId) + ' · ' + p.answer))
+        answers.push(safeHistoryText(questions.get(p.requestId) + ' · ' + p.answer))
     }
     if (!page.hasMore || !page.items.length) return answers
     cursor = page.nextAfter
@@ -209,7 +221,7 @@ export function historyDigest(jobs: ModelRow[]) {
 }
 
 export function packHistory(items: HistoryItem[], inherited: string, matterId: string | null) {
-  const prefix = inherited ? '上次人工确认的背景（不代表当前授权）\n' + safe(inherited) + '\n\n' : ''
+  const prefix = inherited ? '上次人工确认的背景（不代表当前授权）\n' + safeHistoryText(inherited) + '\n\n' : ''
   let remaining = 36_000 - prefix.length
   const blocks = new Map<number, string>()
   const sources: HistorySource[] = items.map(({ id, number, hasFiles, missingReceipt, supersededBy, conflict }) => ({

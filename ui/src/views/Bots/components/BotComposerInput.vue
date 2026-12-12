@@ -1,12 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, shallowRef, useId, watch } from 'vue'
-import { Bot, Puzzle, X } from '@lucide/vue'
+import { Bot, EyeOff, History, Puzzle, X } from '@lucide/vue'
+import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { InputGroupTextarea } from '@/components/ui/input-group'
-import { assistantLabel, type Assistant, type BotComposerReference, type BotSkill } from '@/services/workbench-bots'
+import { assistantLabel, composerReferenceLabel, type Assistant, type BotComposerReference, type BotSkill, type BotMemory } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
+import { useHistoryReferences } from '../hooks/useHistoryReferences'
+import { ignoreReference } from '../hooks/memoryActions'
 
 const props = defineProps<{
   text: string
+  conversationId?: string
+  projectId?: string
+  memories?: BotMemory[]
   nextRound?: boolean
   references: BotComposerReference[]
   assistants: Assistant[]
@@ -40,11 +46,33 @@ const trigger = shallowRef<Trigger | null>(null)
 const index = shallowRef(0)
 const textarea = shallowRef<HTMLTextAreaElement>()
 const limit = 20
-const label = computed(() => trigger.value?.character === '$' ? '技能' : '助手')
+const isMention = computed(() => trigger.value?.character === '@' && !props.channel && !!props.conversationId)
+const { tabs, source, label: sourceLabel, term, history, selected: historyRefs, hits, loading, failure, remember, step } =
+  useHistoryReferences(props, () => isMention.value ? trigger.value?.query : undefined)
+const label = computed(() => trigger.value?.character === '$' ? '技能' : isMention.value ? sourceLabel.value : '助手')
+watch(source, () => { index.value = 0 })
+function icon(kind: BotComposerReference['kind']) {
+  return { assistant: Bot, skill: Puzzle, history: History, ignore_memory: EyeOff }[kind]
+}
 const candidates = computed<Candidate[]>(() => {
   if (!trigger.value || props.disabled) return []
   const selected = new Set(props.references.map(item => item.kind + ':' + item.id))
-  const query = trigger.value.query.trim().toLocaleLowerCase()
+  const query = (isMention.value ? term.value : trigger.value.query.trim()).toLocaleLowerCase()
+  if (isMention.value && history.value) {
+    return hits.value.filter(hit => !selected.has('history:' + hit.id)).map(hit => ({
+      reference: { kind: 'history', id: hit.id, name: hit.title.slice(0, 240) || sourceLabel.value || '历史', fingerprint: hit.fingerprint, query: term.value },
+      description: hit.snippet,
+      source: hit.updatedAt.slice(0, 10),
+    }))
+  }
+  if (isMention.value && source.value === 'ignore_memory') {
+    return (props.memories ?? []).filter(row => !selected.has('ignore_memory:' + row.id)
+      && [row.text, row.topic, ...(row.aliases ?? [])].some(text => text?.toLocaleLowerCase().includes(query)))
+      .map(row => ({
+        reference: ignoreReference(row), description: row.text,
+        source: row.scope === 'project' ? '工程私用' : '本助手通用',
+      }))
+  }
   const rows: Candidate[] = trigger.value.character === '$'
     ? props.skills.map(skill => ({
         reference: { kind: 'skill', id: skill.id, name: skill.name.slice(0, 240), fingerprint: skill.fingerprint },
@@ -69,6 +97,14 @@ const status = computed(() => {
   if (trigger.value?.character === '$') {
     if (props.skillsLoading) return '正在核对本轮可用技能…'
     if (props.skillsError) return '技能列表读取失败。'
+  } else if (isMention.value && history.value) {
+    if (historyRefs.value.length >= 3) return '已选择 3 项历史引用。请先移除一项再选择。'
+    if (loading.value) return '正在核对可引用的来源…'
+    if (failure.value) return failure.value
+  } else if (isMention.value && source.value === 'ignore_memory') {
+    if (!props.memories?.length) return '没有可在本轮忽略的个人记忆。'
+  } else if (!props.channel && !props.assistants.length) {
+    return '暂无其他可引用的助手。'
   }
   return candidates.value.length ? '' : `没有匹配的${label.value}`
 })
@@ -102,6 +138,7 @@ function pick(candidate: Candidate) {
   if (!field || !context || status.value) return
   const text = field.value.slice(0, context.start) + field.value.slice(context.end)
   const ref = candidate.reference
+  if (ref.kind === 'history' && !remember(ref)) return
   if (props.channel && ref.kind === 'assistant') emit('recipient', text, ref.id)
   else emit('references', text, [...props.references, ref])
   trigger.value = null
@@ -117,6 +154,15 @@ function keydown(event: KeyboardEvent) {
     event.preventDefault()
     event.stopPropagation()
     trigger.value = null
+    return
+  }
+  if (isMention.value && event.altKey && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+    event.preventDefault()
+    step(event.key === 'ArrowRight' ? 1 : -1)
+    return
+  }
+  if (isMention.value && source.value !== 'assistant' && status.value && event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault()
     return
   }
   if (trigger.value?.character === '$' && props.skillsLoading && event.key === 'Enter' && !event.shiftKey) {
@@ -173,52 +219,69 @@ function handlePaste(event: ClipboardEvent) {
 </script>
 
 <template>
-  <div class="bot-composer-input">
-    <div v-if="trigger && !disabled" class="bot-picker">
+  <Popover :open="!!trigger && !disabled">
+    <PopoverAnchor class="bot-composer-input">
+      <div v-if="references.length" class="bot-composer-chips" aria-label="本轮引用">
+        <span v-for="reference in references" :key="reference.kind + ':' + reference.id" class="bot-composer-chip">
+          <component :is="icon(reference.kind)" :size="14" aria-hidden="true" />
+          <span :title="composerReferenceLabel(reference)">{{ composerReferenceLabel(reference) }}</span>
+          <button type="button" :disabled="disabled" :aria-label="'移除 ' + reference.name"
+            @click="emit('references', text, references.filter(item => item !== reference)); textarea?.focus()">
+            <X :size="14" aria-hidden="true" />
+          </button>
+        </span>
+      </div>
+      <p v-if="historyRefs.length" class="bot-picker-hint">历史引用 {{ historyRefs.length }}/3 · 合计上限 12 KiB。发送时将复核来源和权限，仅作背景。</p>
+      <InputGroupTextarea id="bot-draft" :model-value="text" :aria-label="nextRound ? '下一轮草稿' : '本轮任务'" rows="2"
+        :disabled="disabled" :placeholder="placeholder" aria-autocomplete="list"
+        :aria-controls="trigger && !status ? popupId : undefined"
+        :aria-activedescendant="trigger && !status ? optionId(index) : undefined"
+        @update:model-value="emit('text', String($event))" @input="updateTrigger" @compositionend="updateTrigger"
+        @click="updateTrigger" @blur="trigger = null" @keydown="keydown" @keyup="keyup" @paste="handlePaste" />
+    </PopoverAnchor>
+    <PopoverContent v-if="trigger && !disabled" class="bot-picker p-0" side="top" align="start"
+      :side-offset="6" :collision-padding="8" hide-when-detached :aria-label="'选择' + label"
+      @open-auto-focus.prevent @close-auto-focus.prevent @mousedown.prevent>
+      <div v-if="isMention" class="bot-picker-tabs" role="group" aria-label="引用类型，按 Alt 加左右方向键切换">
+        <button v-for="tab in tabs" :key="tab.kind" type="button" :aria-pressed="source === tab.kind" @click="source = tab.kind">{{ tab.label }}</button>
+      </div>
       <header class="bot-picker-header">
-        <span>{{ label }}</span>
+        <span>{{ label }}<template v-if="isMention && history"> · 输入关键词筛选（{{ historyRefs.length }}/3 项，共 12 KiB）</template>
+          <template v-if="isMention && source === 'ignore_memory'"> · 仅对下一次发送生效，届时重建上下文</template></span>
         <span v-if="!status">{{ candidates.length }}</span>
       </header>
       <p v-if="status" class="bot-picker-status" role="status">{{ status }}</p>
       <ul v-else :id="popupId" role="listbox" :aria-label="'选择' + label" class="bot-picker-list">
-        <li v-for="(candidate, i) in candidates" :id="optionId(i)" :key="candidate.reference.id" role="option"
-          :aria-selected="i === index" class="bot-picker-option" @mousedown.prevent @click="pick(candidate)">
+        <li v-for="(candidate, i) in candidates" :id="optionId(i)" :key="candidate.reference.kind + candidate.reference.id" role="option"
+          :aria-selected="i === index" class="bot-picker-option" @click="pick(candidate)">
           <BotAvatar v-if="candidate.assistant" :avatar="candidate.assistant.settings.avatar" :identity="candidate.reference.id" :size="20" />
-          <Puzzle v-else :size="17" aria-hidden="true" />
-          <span class="bot-picker-details">
+          <component :is="icon(candidate.reference.kind)" v-else :size="17" aria-hidden="true" />
+          <span class="bot-picker-details" :class="{ 'bot-picker-preview': isMention && source !== 'assistant' }" :title="candidate.description">
             <strong>{{ candidate.displayName ?? candidate.reference.name }}</strong>
             <span v-if="candidate.description" class="bot-picker-description">{{ candidate.description }}</span>
           </span>
           <span class="bot-picker-source">{{ candidate.source }}</span>
         </li>
       </ul>
-    </div>
-    <div v-if="references.length" class="bot-composer-chips" aria-label="本轮引用">
-      <span v-for="reference in references" :key="reference.kind + ':' + reference.id" class="bot-composer-chip">
-        <component :is="reference.kind === 'skill' ? Puzzle : Bot" :size="14" aria-hidden="true" />
-        <span>{{ reference.kind === 'skill' ? '$' : '@' }}{{ reference.name }}</span>
-        <button type="button" :disabled="disabled" :aria-label="'移除 ' + reference.name"
-          @click="emit('references', text, references.filter(item => item !== reference)); textarea?.focus()">
-          <X :size="14" aria-hidden="true" />
-        </button>
-      </span>
-    </div>
-    <InputGroupTextarea id="bot-draft" :model-value="text" :aria-label="nextRound ? '下一轮草稿' : '本轮任务'" rows="2"
-      :disabled="disabled" :placeholder="placeholder" aria-autocomplete="list"
-      :aria-controls="trigger && !status ? popupId : undefined"
-      :aria-activedescendant="trigger && !status ? optionId(index) : undefined"
-      @update:model-value="emit('text', String($event))" @input="updateTrigger" @compositionend="updateTrigger"
-      @click="updateTrigger" @blur="trigger = null" @keydown="keydown" @keyup="keyup" @paste="handlePaste" />
-  </div>
+    </PopoverContent>
+  </Popover>
 </template>
 
 <style scoped>
+.bot-picker-tabs { display: flex; gap: 2px; flex-wrap: wrap; padding: 5px 6px 0; }
+.bot-picker-tabs button { border-radius: 6px; padding: 4px 7px; font-size: 12px; }
+.bot-picker-tabs button:hover, .bot-picker-tabs button[aria-pressed="true"] { background: var(--accent); color: var(--accent-foreground); }
+.bot-picker-hint { margin: 0; padding: 5px 12px 0; font-size: 11px; color: var(--muted-foreground); }
 .bot-composer-input { position: relative; min-width: 0; width: 100%; }
-.bot-picker {
-  position: absolute;
-  z-index: 10;
-  inset-inline: 0;
-  bottom: calc(100% + 6px);
+/* The popover is portalled outside the Bot pane and its scoped theme. */
+:global([data-slot="popover-content"].bot-picker) {
+  --muted-foreground: var(--desk-secondary, var(--brand-color-text-secondary));
+  --accent: var(--yss-colors-primary-bg);
+  --accent-foreground: var(--desk-action, var(--yss-color-primary-control));
+  display: flex;
+  flex-direction: column;
+  width: var(--reka-popover-trigger-width);
+  max-height: var(--reka-popover-content-available-height);
   overflow: clip;
   border: 1px solid var(--workbench-glass-edge);
   border-radius: 12px;
@@ -231,6 +294,7 @@ function handlePaste(event: ClipboardEvent) {
 .bot-picker-list {
   margin: 0;
   padding: 4px;
+  min-height: 0;
   max-height: min(15rem, 38vh);
   overflow-y: auto;
   overscroll-behavior-y: contain;
@@ -245,6 +309,8 @@ function handlePaste(event: ClipboardEvent) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.bot-picker-details.bot-picker-preview { display: grid; gap: 2px; }
+.bot-picker-preview .bot-picker-description { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 .bot-picker-details strong { flex: 0 0 auto; max-width: 100%; }
 .bot-picker-description, .bot-picker-source { color: var(--muted-foreground); font-size: 12px; }
 .bot-picker-source { max-width: 25%; }

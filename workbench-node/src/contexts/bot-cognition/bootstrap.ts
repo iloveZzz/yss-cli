@@ -1,3 +1,4 @@
+import { migratePersonalMemory } from './infrastructure/migrate-personal-memory.js'
 import { WorkbenchError } from '../../protocol.js'
 import { getRoot } from '../spec-governance/index.js'
 import type { WorkbenchStore } from '../../store.js'
@@ -115,6 +116,12 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     jobLedger: deps.jobLedger,
     memoryFacts,
     bundleProfiles: deps.bundleProfiles,
+    protectPersonal: (id, reason) => {
+      for (const cid of contextSync.invalidatePersonalSoloChats(id, reason, true)) {
+        queuedNotes.cancelForCategoryB(cid, reason, true)
+        heartbeatService?.closeHeartbeatsInTx(cid, reason)
+      }
+    },
     delegationGuard: {
       hasBlockingForAssistant: id => delegationRef?.hasBlockingForAssistant(id) ?? false,
       hasBlockingForConversation: id => delegationRef?.hasBlockingForConversation(id) ?? false,
@@ -164,6 +171,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     isConversationBusy: convId => botRoundsInstance?.isConversationBusy(convId) ?? false,
   })
   const memoryEvolution = new BotMemoryEvolutionService(deps.store, memoryFacts, botsAdmin, contextSync, {
+    onChanged: () => overviewRef?.invalidate(),
     directoryRepo: botDirectoryRepo,
     memoryRepo: botMemoryRepo,
     jobLedger: deps.jobLedger,
@@ -304,13 +312,13 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
       { subscriberId: 'project-context' },
     )
     deps.bus.subscribeDomainEvent<{
-      scope: string, category: string, assistantId?: string, channelId?: string,
+      protectionApplied?: boolean, scope: string, category: string, assistantId?: string, channelId?: string,
       summary?: string, reason: string, disabledSkillIds: string[], changedSkillIds: string[],
     }>(
       DOMAIN_EVENT_TYPES.BOT_CONTEXT_MUTATED,
       (env) => {
         const evt = env.payload
-        if (evt.scope === 'personal' && evt.category === 'B' && evt.assistantId) {
+        if (evt.scope === 'personal' && evt.category === 'B' && evt.assistantId && !evt.protectionApplied) {
           contextSync.invalidatePersonalSoloChats(evt.assistantId, evt.summary || evt.reason)
         } else if (evt.scope === 'channel' && evt.category === 'B' && evt.channelId) {
           contextSync.invalidateChannelConversations(evt.channelId, evt.summary || evt.reason)
@@ -383,6 +391,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     botExternalRequests, traceDiagnosis, memoryFacts, episodicLog, contextSync, handoff, memoryEvolution,
     botSearch, queuedNotes, cognitiveReviews, conversationalSetup, structuredInputs, setupGuide, setupScenarios,
     mrReviewDrafts,
+    migratePersonalMemory: () => migratePersonalMemory(deps.store, contextSync),
     createWatchersAndOverview,
   }
 }

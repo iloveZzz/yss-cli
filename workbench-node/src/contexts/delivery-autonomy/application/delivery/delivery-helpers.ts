@@ -73,6 +73,7 @@ export interface DeliveryMemoryFactsPort {
   ) => {
     resident: ReadonlyArray<{ topic: string, text: string }>
     topicRecalled: ReadonlyArray<{ topic: string, text: string }>
+    memoryUsage?: import('../../../../kernel/runtime/memory-security.js').MemoryUsage
     topicHitReasons: ReadonlyArray<{ topic: string, hitReason: string }>
   }
 }

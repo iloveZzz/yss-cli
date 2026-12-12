@@ -10,19 +10,21 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
-import { dateLabel, errorMessage } from '@/services/workbench'
+import { dateLabel, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import {
   resumeBotWatcher,
   stopBotWatcher,
   submitOverviewAnswerProposal,
   submitOverviewReviewFact,
-  submitOverviewReviewMemory,
+  submitOverviewReviewMemory, getBotConfiguration, updateBotOptions, type BotConfiguration,
   submitOverviewSignL1Draft,
   updateOverviewCardState,
   type BotOverviewItem, type BotOverviewKind, type BotOverviewSection, type BotOverviewSnapshot, type BotOverviewTarget, type BotOverviewTriageOnlyItem, type BotSearchHit, type Assistant,
 } from '@/services/workbench-bots'
 import { matchesOverview } from '../schemas/overview-filter'
 import BotAvatar from './BotAvatar.vue'
+import BotMemoryEditor from './BotMemoryEditor.vue'
+import { categories, memoryDraft, type MemoryChange, type MemoryDraft } from '../schemas/memory'
 import BotDelegationOverviewPanel from './BotDelegationOverviewPanel.vue'
 import BotIterationWorkspace from './BotIterationWorkspace.vue'
 import { overviewDestination, type OverviewFilters } from '@/domains/bot'
@@ -290,22 +292,57 @@ async function submitInlineDraftSign(row: BotOverviewItem) {
   }
 }
 
-async function handleProposalMemory(item: NonNullable<BotOverviewSnapshot['pendingProposals']>['memories'][number], decision: 'confirm' | 'reject') {
+type MemoryProposal = NonNullable<BotOverviewSnapshot['pendingProposals']>['memories'][number]
+const review = ref<{ proposal: MemoryProposal; config: BotConfiguration; draft: MemoryDraft }>()
+const reviewError = shallowRef('')
+
+function toggleMemoryReview(open: boolean) {
+  if (!open && !proposalBusy.value) review.value = undefined
+}
+
+async function handleProposalMemory(item: MemoryProposal, decision: 'confirm' | 'reject') {
+  if (proposalBusy.value || props.readOnly || dshWorkbenchView.value) return
   proposalBusy.value = true
   proposalError.value = ''
+  proposalNotice.value = ''
+  reviewError.value = ''
   try {
+    if (decision === 'confirm') {
+      const config = await getBotConfiguration(item.assistantId)
+      const row = config.options.memories.find(m => m.id === item.memoryId && m.state === 'candidate' && !m.archived)
+      if (!row || config.options.revision !== item.revision) {
+        emit('refresh')
+        proposalError.value = '记忆已变化，请核对更新后的提案。'
+        return
+      }
+      review.value = { proposal: item, config, draft: memoryDraft(config.options, row) }
+      return
+    }
     await submitOverviewReviewMemory({
-      assistantId: item.assistantId,
-      memoryId: item.memoryId,
-      revision: item.revision,
-      decision,
-      text: item.text,
-      topic: item.topic,
+      assistantId: item.assistantId, memoryId: item.memoryId, revision: item.revision, decision,
     })
-    proposalNotice.value = decision === 'confirm' ? '已原地确认入库个人记忆。' : '已拒绝该候选记忆。'
+    proposalNotice.value = '已拒绝该候选记忆。'
     emit('refresh')
   } catch (err) {
     proposalError.value = errorMessage(err)
+  } finally {
+    proposalBusy.value = false
+  }
+}
+
+async function confirmMemory(change: MemoryChange) {
+  const item = review.value?.proposal
+  if (!item || props.readOnly || dshWorkbenchView.value || proposalBusy.value || change.id !== item.memoryId) return
+  proposalBusy.value = true
+  reviewError.value = ''
+  try {
+    await updateBotOptions(item.assistantId, item.revision, change)
+    proposalNotice.value = item.intent === 'forget' ? '已遗忘目标记忆。' : '已确认个人记忆。'
+    review.value = undefined
+    emit('refresh')
+  } catch (err) {
+    reviewError.value = errorMessage(err)
+    emit('refresh')
   } finally {
     proposalBusy.value = false
   }
@@ -570,6 +607,17 @@ defineExpose({ readScroll, focusPosition })
           </CollapsibleContent>
         </Collapsible>
 
+        <Dialog :open="!!review && !readOnly && !dshWorkbenchView" @update:open="toggleMemoryReview">
+          <DialogContent v-if="review" class="max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>审核个人记忆 · {{ review.proposal.assistantName }}</DialogTitle>
+              <DialogDescription>请核对来源和适用范围。个人记忆仅供本助手单聊使用。</DialogDescription>
+            </DialogHeader>
+            <BotMemoryEditor v-model="review.draft" :options="review.config.options" :projects="projects" :busy="proposalBusy"
+              @cancel="review = undefined" @save="confirmMemory" />
+            <p v-if="reviewError" role="alert" class="text-xs text-destructive">{{ reviewError }}</p>
+          </DialogContent>
+        </Dialog>
         <!-- FR-03 & FR-07.1: Separate pending memory / project fact proposals group (NOT counted in attentionCount) -->
         <Collapsible v-if="pendingProposalCount > 0" v-model:open="proposalsGroupOpen" class="bot-overview-triage-shelf">
           <CollapsibleTrigger as-child>
@@ -584,10 +632,19 @@ defineExpose({ readScroll, focusPosition })
               <li v-for="m in pendingProposals?.memories ?? []" :key="`mem-${m.assistantId}-${m.memoryId}`">
                 <div class="min-w-0">
                   <strong>个人记忆 · {{ m.assistantName }}（{{ m.topic }}）</strong>
-                  <p class="muted text-xs">{{ m.text }}</p>
+                  <p class="muted text-xs">
+                    {{ m.scope === 'assistant' ? '本助手通用' : m.projectId ? (projects.find(p => p.id === m.projectId)?.name ?? '工程不可用') + ' · 私用' : '范围待确认' }}
+                    <span v-if="m.category"> · {{ categories[m.category] }}</span>
+                    <span v-if="m.memoryRevision"> · v{{ m.memoryRevision }}</span>
+                    <span v-if="m.legacy"> · 旧记忆</span>
+                    <span v-if="m.reviewStatus === 'recheck'"> · 冲突待核对</span>
+                    <span v-if="m.intent"> · {{ m.intent === 'forget' ? '建议遗忘' : '建议替代' }}</span>
+                    <span v-if="m.sourceRefs?.length"> · {{ m.sourceRefs.length }} 条来源</span>
+                  </p>
+                  <p class="break-words text-xs">{{ m.text }}</p>
                 </div>
-                <div v-if="!readOnly" class="flex gap-1.5">
-                  <Button type="button" size="sm" variant="outline" :disabled="proposalBusy" @click="handleProposalMemory(m, 'confirm')">确认入库</Button>
+                <div v-if="!readOnly && !dshWorkbenchView" class="flex gap-1.5">
+                  <Button type="button" size="sm" variant="outline" :disabled="proposalBusy" @click="handleProposalMemory(m, 'confirm')">审核</Button>
                   <Button type="button" size="sm" variant="ghost" :disabled="proposalBusy" @click="handleProposalMemory(m, 'reject')">拒绝</Button>
                 </div>
               </li>
