@@ -9,7 +9,7 @@ const props = withDefaults(defineProps<{
   id?: string
   disabled?: boolean
   size?: 'mini' | 'xs' | 'sm' | 'default'
-  availability?: Partial<Record<ExecutableAgentHost, { available: boolean }>>
+  availability?: Partial<Record<ExecutableAgentHost, { available: boolean | null }>>
 }>(), {
   size: 'default',
 })
@@ -22,12 +22,13 @@ function select(host: unknown) {
 
 <template>
   <Select :model-value="modelValue" :disabled="disabled" @update:model-value="select">
-    <SelectTrigger :id="id" :size="size" :aria-label="label" class="bot-agent-select w-full min-w-0">
-      <SelectValue placeholder="选择 CLI" />
+    <SelectTrigger :id="id" :size="size" :aria-label="label" :title="agentHostLabels[modelValue]" class="w-full min-w-0">
+      <SelectValue placeholder="选择宿主"><span class="min-w-0 truncate">{{ agentHostLabels[modelValue] }}</span></SelectValue>
     </SelectTrigger>
-    <SelectContent align="start" class="w-(--reka-select-trigger-width)">
+    <SelectContent align="start" class="w-max min-w-(--reka-select-trigger-width) max-w-(--reka-select-content-available-width)">
       <SelectItem v-for="host in botHosts.filter(item => !availability || item in availability)" :key="host" :value="host">
-        {{ agentHostLabels[host] }}{{ availability?.[host]?.available === false ? '（未就绪）' : '' }}
+        <span class="whitespace-nowrap">{{ agentHostLabels[host] }}</span>
+        <span v-if="availability?.[host]?.available === false" class="ms-1.5 whitespace-nowrap text-xs text-muted-foreground">未就绪</span>
       </SelectItem>
     </SelectContent>
   </Select>

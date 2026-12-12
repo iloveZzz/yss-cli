@@ -11,6 +11,7 @@ import type { BotDirectoryRepository } from '../infrastructure/bot-cognition-rep
 import {
   getDefaultAgentRuntimeRegistry,
   startEditServer,
+  type AgentHostKind,
   type EditServerHandle,
 } from '../../agent-runtime/index.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from '../../../kernel/storage/history.js'
@@ -24,7 +25,7 @@ export interface StoredSetupGuideSession {
   id: string
   status: SetupGuideStatus
   runtime: {
-    host: 'pi' | 'dsh'
+    host: AgentHostKind
     model: { provider: string, id: string } | null
     thinkingLevel?: string
   }
@@ -214,15 +215,29 @@ export class BotSetupGuideService {
     this.assertAllowed(actor)
     const session = this.getOrCreateActiveSession()
     const registry = getDefaultAgentRuntimeRegistry()
-    const [piProbe, dshProbe] = await Promise.all([
-      registry.probe('pi', { dataDir: this.store.directory }).catch(() => null),
-      registry.probe('dsh', { dataDir: this.store.directory }).catch(() => null),
+    const miniMaxModel = session.runtime.host === 'mcode' ? session.runtime.model : null
+    const [piProbe, dshProbe, miniMaxProbe] = await Promise.all([
+      registry.probe('pi', {
+        dataDir: this.store.directory, selectedModel: session.runtime.host === 'pi' ? session.runtime.model : null,
+      }).catch(() => null),
+      registry.probe('dsh', {
+        dataDir: this.store.directory, selectedModel: session.runtime.host === 'dsh' ? session.runtime.model : null,
+      }).catch(() => null),
+      miniMaxModel && session.status === 'idle'
+        ? registry.probe('mcode', { dataDir: this.store.directory, selectedModel: miniMaxModel }).catch(() => null)
+        : null,
     ])
     const hostAvailability = {
       pi: { available: Boolean(piProbe?.status.available), message: piProbe?.status.message ?? null, model: piProbe?.status.model ?? null },
       dsh: { available: Boolean(dshProbe?.status.available), message: dshProbe?.status.message ?? null, model: dshProbe?.status.model ?? null },
+      mcode: {
+        // The model catalog handles discovery. Only probe the explicitly selected model here.
+        available: miniMaxModel && session.status === 'idle' ? Boolean(miniMaxProbe?.status.available) : null,
+        message: miniMaxProbe?.status.message ?? null,
+        model: miniMaxProbe?.status.model ?? null,
+      },
     }
-    const anyHostReady = hostAvailability.pi.available || hostAvailability.dsh.available
+    const anyHostReady = hostAvailability.pi.available || hostAvailability.dsh.available || hostAvailability.mcode.available === true
 
     const rounds = session.roundIds
       .map(jid => this.readRoundSummary(jid))
@@ -260,7 +275,7 @@ export class BotSetupGuideService {
   setRuntime(body: unknown, actor: SetupActorContext = {}): StoredSetupGuideSession {
     this.assertAllowed(actor)
     const input = z.object({
-      host: z.enum(['pi', 'dsh']),
+      host: z.enum(['pi', 'dsh', 'mcode']),
       model: z.object({ provider: z.string().min(1).max(64), id: z.string().min(1).max(128) }).nullable().optional().default(null),
       thinkingLevel: z.string().max(32).optional(),
     }).parse(body ?? {})
@@ -378,16 +393,31 @@ export class BotSetupGuideService {
     }
 
     const registry = getDefaultAgentRuntimeRegistry()
-    const resolved = await registry.resolveAvailableHost(this.store.directory, {
-      preferredHost: session.runtime.host,
-      selectedModel: session.runtime.model,
-      requireIsolated: false,
-    })
-    if (!resolved || resolved.host === 'mcode') {
-      throw new WorkbenchError('NOT_READY', '本机暂未就绪任何可用宿主（Pi / DeepSeek Harness），请先完成登录配置后再发起搭建对话（已有待确认提案卡仍可离线微调与应用）。', 503)
+    const { host, model: selectedModel, thinkingLevel } = session.runtime
+    if (host === 'mcode' && !selectedModel) {
+      throw new WorkbenchError('NOT_READY', '请先选择 MiniMax Code 的服务商和模型。', 503)
     }
-    const actualHost = resolved.host
-    const actualModel = resolved.model
+    const probe = await registry.probe(host, { dataDir: this.store.directory, selectedModel })
+    // Previous Pi and DSH sessions without an explicit model keep discovery.
+    // Selecting a model pins this turn to that host and receiver.
+    const resolved = !selectedModel && !probe.status.available
+      ? await registry.resolveAvailableHost(this.store.directory, { preferredHost: host, requireIsolated: false })
+      : null
+    const actualHost = probe.status.available ? host : resolved?.host
+    const actualModel = probe.status.available ? probe.status.model : resolved?.model ?? null
+    if (!actualHost || (selectedModel &&
+      (actualModel?.provider !== selectedModel.provider || actualModel.id !== selectedModel.id))) {
+      throw new WorkbenchError('NOT_READY', probe.status.message || '搭建对话所选宿主或模型不可用，请重新选择后再发送。', 503)
+    }
+    if (host === 'mcode' && thinkingLevel && !probe.status.thinkingLevels.includes(thinkingLevel)) {
+      throw new WorkbenchError('NOT_READY', '所选 MiniMax Code 模型不支持当前推理档位。', 503)
+    }
+    const current = this.getOrCreateActiveSession(true)
+    if (this.closing || this.activeRun || current.id !== session.id || current.status !== 'idle' ||
+        current.runtime.host !== host || current.runtime.model?.provider !== selectedModel?.provider ||
+        current.runtime.model?.id !== selectedModel?.id || current.runtime.thinkingLevel !== thinkingLevel) {
+      throw new WorkbenchError('CONFLICT', '搭建会话或宿主配置已变化，请核对后再发送。', 409)
+    }
 
     const now = new Date().toISOString()
     const jobId = newId()
@@ -405,17 +435,17 @@ export class BotSetupGuideService {
         conversationId: session.id,
         sessionKind: 'setup_guide',
         prompt: input.prompt,
-        runtime: { host: actualHost, model: actualModel },
+        runtime: { host: actualHost, model: actualModel, ...(thinkingLevel ? { thinkingLevel } : {}) },
         edit: false,
       },
       error: null,
     }
     const nextSession: StoredSetupGuideSession = {
-      ...session,
+      ...current,
       status: 'running',
       draft: '',
       activeJobId: jobId,
-      roundIds: [...session.roundIds, jobId],
+      roundIds: [...current.roundIds, jobId],
       updatedAt: now,
     }
     this.store.commitEffects({
@@ -430,7 +460,7 @@ export class BotSetupGuideService {
     })
     this.onChanged?.()
 
-    const priorRounds = session.roundIds
+    const priorRounds = current.roundIds
       .slice(-6)
       .map(id => this.readRoundSummary(id))
       .filter((r): r is ModelRow => r !== null)
@@ -458,7 +488,7 @@ export class BotSetupGuideService {
       jobId,
       host: actualHost,
       model: actualModel,
-      thinkingLevel: session.runtime.thinkingLevel ?? null,
+      thinkingLevel: thinkingLevel ?? null,
       prompt: composedPrompt,
       actor,
       controller,
@@ -470,7 +500,7 @@ export class BotSetupGuideService {
   private async executeGuideRound(params: {
     sessionId: string
     jobId: string
-    host: 'pi' | 'dsh'
+    host: AgentHostKind
     model: { provider: string, id: string } | null
     thinkingLevel: string | null
     prompt: string
@@ -576,6 +606,7 @@ export class BotSetupGuideService {
       }
 
       await getDefaultAgentRuntimeRegistry().runTurn(params.host, {
+        purpose: 'bot-setup-guide',
         dataDir: this.store.directory,
         runId: jobId,
         privateCwd,

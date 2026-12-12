@@ -63,12 +63,21 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
 
   async runTurn(req: AgentTurnRequest): Promise<AgentTurnResult> {
     const { model, dataDir, signal, editServer } = req
-    if ((req.purpose !== 'bot-round' && req.purpose !== 'assistant-preview') ||
+    const setupGuide = req.purpose === 'bot-setup-guide'
+    if ((!setupGuide && req.purpose !== 'bot-round' && req.purpose !== 'assistant-preview') ||
         (req.purpose === 'assistant-preview' && (editServer || !req.readOnly || req.sessionId || req.sessionsDir)) ||
         process.platform !== 'darwin' || process.arch !== 'arm64' || req.delivery ||
         req.sandboxMode === 'required' || editServer?.delegationTools || editServer?.cuaTools ||
         editServer?.homeWorkspaceTools || editServer?.verifierTools) {
-      throw unavailable('本轮要求超出 MiniMax Code 的普通 Bot 能力。')
+      throw unavailable('本轮要求超出 MiniMax Code 支持的 Bot 能力。')
+    }
+    if (setupGuide && (
+      !req.readOnly || req.hasProjectCheckout || req.workingDir || req.images?.length ||
+      req.sessionId || req.sessionFile || req.sessionRef || req.sessionsDir ||
+      !editServer?.setupTools || editServer.allowFileTools || editServer.wordDocumentTools ||
+      editServer.interactiveTools || editServer.readonlyRetrievalTools || editServer.ocrTools
+    )) {
+      throw unavailable('搭建引导仅支持受控配置盘点、提案和结构化答复。')
     }
     if (!model) throw unavailable('请先选择 MiniMax Code 模型。')
     const source = validateTarget(dataDir, model)

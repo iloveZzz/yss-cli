@@ -45,7 +45,7 @@ import {
 } from '@yss/protocol/contracts/bot-setup-scenarios.js'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { classifyPiNotReady } from '@/services/workbench-pi'
-import type { ExecutableAgentHost } from '@/services/workbench-platform'
+import { agentHostLabels, isExecutableAgentHost, isWorkspaceAgent } from '@/services/workbench-platform'
 import { PiInstallWizardDialog } from '@/features/pi-runtime'
 import {
   getSetupGuide,
@@ -58,12 +58,13 @@ import {
   stopSetupGuide,
   type AppliedSetupEntity,
   type BotSetupGuideView,
+  type BotRuntime,
   type PlannedChannelMemberReuse,
   type SetupScenarioCatalogItem,
   type SetupScenarioCatalogView,
   type SetupScenarioCategory,
 } from '@/services/workbench-bots'
-import BotAgentSelect from './BotAgentSelect.vue'
+import BotRuntimeFields from './BotRuntimeFields.vue'
 import BotSetupProposalCard from './BotSetupProposalCard.vue'
 import BotStructuredInputCard from './BotStructuredInputCard.vue'
 
@@ -95,11 +96,28 @@ const selectedProjectId = ref<string>('')
 const customNameInput = ref('')
 const reuseExistingMembers = ref(true)
 const memberOverrides = ref<Record<string, string>>({})
+const templateRuntime = ref<BotRuntime>({ host: 'pi', model: null })
+const missingTemplateModel = computed(() => templateRuntime.value.host === 'mcode' && !templateRuntime.value.model)
 
 const isRunning = computed(() =>
   view.value?.session.status === 'running' || view.value?.session.status === 'waitingInput',
 )
-const anyHostReady = computed(() => Boolean(view.value?.anyHostReady))
+const guideRuntime = computed(() => view.value?.session.runtime)
+const guideStatus = computed(() => view.value && view.value.hostAvailability[view.value.session.runtime.host])
+const guideReady = computed(() => {
+  const runtime = guideRuntime.value
+  if (!runtime) return false
+  if (runtime.host === 'mcode') return !!runtime.model && guideStatus.value?.available === true
+  if (runtime.model) return guideStatus.value?.available === true
+  const availability = view.value?.hostAvailability
+  return availability?.pi.available === true || availability?.dsh.available === true
+})
+const guideUnavailableMessage = computed(() => {
+  const runtime = guideRuntime.value
+  if (!runtime) return ''
+  if (runtime.host === 'mcode' && !runtime.model) return '请选择 MiniMax Code 的服务商和模型。'
+  return guideStatus.value?.message || `${agentHostLabels[runtime.host]} 尚未就绪，请核对配置或选择其他宿主。`
+})
 const { sourceState } = useWorkbench()
 const isStalled = computed(() =>
   (sourceState.value as { runtimeHealth?: { status?: string } } | undefined)?.runtimeHealth?.status === 'stalled',
@@ -349,14 +367,13 @@ async function handleDraftBlur() {
   }
 }
 
-async function handleHostChange(host: ExecutableAgentHost) {
-  if (host === 'mcode') return
-  if (!view.value || busy.value || isRunning.value
-    || host === view.value.session.runtime.host) return
+async function handleGuideRuntimeChange(runtime: BotRuntime) {
+  const { host, model, thinkingLevel } = runtime
+  if (!isExecutableAgentHost(host) || !view.value || busy.value || isRunning.value || isStalled.value) return
   busy.value = true
   error.value = ''
   try {
-    await setSetupGuideRuntime({ host, model: null })
+    await setSetupGuideRuntime({ host, model, thinkingLevel })
     await load(false)
   } catch (err) {
     error.value = errorMessage(err)
@@ -366,7 +383,7 @@ async function handleHostChange(host: ExecutableAgentHost) {
 }
 
 async function handleSend() {
-  if (!draft.value.trim() || busy.value || isRunning.value || !anyHostReady.value) return
+  if (!draft.value.trim() || busy.value || isRunning.value || !guideReady.value) return
   busy.value = true
   error.value = ''
   notice.value = ''
@@ -454,15 +471,18 @@ async function handleInstantiate(scenario: SetupScenarioCatalogItem, mode: 'appl
     const cleanOverrides = scenario.kind === 'channel'
       ? Object.fromEntries(Object.entries(memberOverrides.value).filter(([, v]) => Boolean(v)))
       : undefined
+    const runtime = templateRuntime.value
+    if (!isExecutableAgentHost(runtime.host) || missingTemplateModel.value) {
+      error.value = '请选择模板新建助手的宿主与模型。'
+      return
+    }
     const res = await instantiateSetupScenario(scenario.id, {
       mode,
       ...(scenario.id === selectedScenario.value?.id && customNameInput.value.trim()
         ? { customName: customNameInput.value.trim() }
         : {}),
       ...(selectedProjectId.value ? { projectId: selectedProjectId.value } : {}),
-      ...(view.value?.session.runtime
-        ? { runtime: { host: view.value.session.runtime.host, model: view.value.session.runtime.model ?? null } }
-        : {}),
+      runtime: { ...runtime, host: runtime.host },
       reuseExistingMembers: scenario.kind === 'channel' ? reuseExistingMembers.value : true,
       ...(cleanOverrides && Object.keys(cleanOverrides).length ? { memberOverrides: cleanOverrides } : {}),
       idempotencyKey: `ui_${scenario.id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -525,16 +545,18 @@ function sourceLabel(source: string | null): string {
           <ChevronUp v-if="catalogExpanded" :size="12" aria-hidden="true" />
           <ChevronDown v-else :size="12" aria-hidden="true" />
         </Button>
-        <div v-if="view" class="w-40 min-w-0 max-w-full">
-          <BotAgentSelect
-            label="搭建引导宿主"
-            size="mini"
-            :model-value="view.session.runtime.host"
-            :availability="view.hostAvailability"
-            :disabled="isRunning || busy"
-            @update:model-value="handleHostChange"
-          />
-        </div>
+        <BotRuntimeFields
+          v-if="view"
+          class="w-[22rem] max-w-full"
+          inline
+          allow-pi-default
+          host-label="搭建对话宿主"
+          model-label="搭建对话模型"
+          :model-value="view.session.runtime"
+          :availability="view.hostAvailability"
+          :disabled="isRunning || busy || isStalled"
+          @update:model-value="handleGuideRuntimeChange"
+        />
         <Button type="button" size="xs" variant="outline" :disabled="isRunning || busy" @click="handleReset('new')">
           <PlusCircle :size="12" aria-hidden="true" /><span>开启新搭建</span>
         </Button>
@@ -571,23 +593,18 @@ function sourceLabel(source: string | null): string {
         </div>
 
         <div
-          v-if="view && !anyHostReady"
+          v-if="view && !isRunning && !guideReady"
           role="status"
           class="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border/80 bg-muted/35 px-3 py-1.5 text-xs"
         >
           <span class="inline-flex items-center gap-1.5 text-muted-foreground">
             <AlertCircle :size="13" class="shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-            <span>模型宿主未就绪，场景模板支持免模型一键创建</span>
-            <HelpTip
-              :text="piNotReadyKind === 'missing_or_incompatible'
-                ? `${view.hostAvailability.pi.message || '尚未安装兼容版本的 Pi（需 1.8.x）。'} 请安装 Pi 或登录 DeepSeek Harness 后启用对话定制；场景模板与已有提案卡可直接使用。`
-                : '请在终端运行 pi 并执行 /login，或配置 DeepSeek Harness 登录后启用自由对话定制；内置场景一键创建与已有提案卡无需模型。'"
-              label="查看模型宿主说明"
-            />
+            <span>{{ guideUnavailableMessage }}</span>
+            <HelpTip text="场景模板可直接创建，已有提案可继续微调和应用。" label="查看模型宿主说明" />
           </span>
           <div class="flex items-center gap-1.5">
             <Button
-              v-if="piNotReadyKind === 'missing_or_incompatible' && canManagePi"
+              v-if="guideRuntime?.host === 'pi' && piNotReadyKind === 'missing_or_incompatible' && canManagePi"
               type="button"
               size="xs"
               @click="wizardOpen = true"
@@ -822,7 +839,7 @@ function sourceLabel(source: string | null): string {
                       type="button"
                       size="xs"
                       :variant="selectedScenario?.id === item.id ? 'outline' : 'secondary'"
-                      :disabled="Boolean(instantiatingId) || isStalled || isFallbackCatalog"
+                      :disabled="Boolean(instantiatingId) || isStalled || isFallbackCatalog || missingTemplateModel"
                       :title="isFallbackCatalog ? '请先重启工作台服务以启用一键创建' : undefined"
                       @click.stop="selectedScenarioId = item.id; handleInstantiate(item, 'apply_now')"
                     >
@@ -978,6 +995,17 @@ function sourceLabel(source: string | null): string {
                     </ul>
                   </div>
 
+                  <div v-if="!isFallbackCatalog" class="setup-detail-section">
+                    <p v-if="selectedScenario.kind === 'channel'" class="text-xs text-muted-foreground">以下设置用于模板新建的助手。复用的成员沿用各自设置。</p>
+                    <BotRuntimeFields
+                      v-model="templateRuntime"
+                      allow-pi-default
+                      host-label="新助手默认宿主"
+                      model-label="新助手默认模型"
+                      :disabled="Boolean(instantiatingId) || isStalled"
+                    />
+                  </div>
+
                   <!-- Mini Inline Rename Input -->
                   <div class="setup-detail-section">
                     <div class="flex items-center gap-2">
@@ -1050,7 +1078,7 @@ function sourceLabel(source: string | null): string {
                   <Button
                     type="button"
                     size="xs"
-                    :disabled="Boolean(instantiatingId) || isStalled || isFallbackCatalog"
+                    :disabled="Boolean(instantiatingId) || isStalled || isFallbackCatalog || missingTemplateModel"
                     :title="isFallbackCatalog ? '请先重启工作台服务以启用一键创建' : undefined"
                     @click="handleInstantiate(selectedScenario, 'apply_now')"
                   >
@@ -1061,7 +1089,7 @@ function sourceLabel(source: string | null): string {
                     type="button"
                     size="xs"
                     variant="outline"
-                    :disabled="Boolean(instantiatingId) || isStalled || isFallbackCatalog"
+                    :disabled="Boolean(instantiatingId) || isStalled || isFallbackCatalog || missingTemplateModel"
                     :title="isFallbackCatalog ? '请先重启工作台服务以启用提案卡生成' : undefined"
                     @click="handleInstantiate(selectedScenario, 'create_proposal')"
                   >
@@ -1092,7 +1120,7 @@ function sourceLabel(source: string | null): string {
           <article v-for="round in view.rounds" :key="round.id" class="space-y-2 rounded-lg border border-border/70 bg-background/70 p-3 text-xs">
             <div class="rounded bg-muted/60 px-3 py-2 font-medium">{{ round.prompt }}</div>
             <div class="flex items-center justify-between text-muted-foreground">
-              <span>系统搭建引导 · {{ round.host }}</span>
+              <span>系统搭建引导 · {{ isWorkspaceAgent(round.host) ? agentHostLabels[round.host] : round.host }}</span>
               <span>{{ round.status }}</span>
             </div>
             <p v-if="round.reply" class="whitespace-pre-wrap leading-relaxed">{{ round.reply }}</p>
@@ -1177,7 +1205,7 @@ function sourceLabel(source: string | null): string {
                 size="icon-sm"
                 class="bot-send-btn"
                 aria-label="发送搭建需求"
-                :disabled="busy || !draft.trim() || !anyHostReady"
+                :disabled="busy || !draft.trim() || !guideReady"
                 @click="handleSend"
               >
                 <ArrowUp :size="15" aria-hidden="true" />

@@ -42,6 +42,7 @@ export interface AgentModelSpec {
   readonly id: string
   readonly displayName?: string
   readonly reasoning?: boolean
+  readonly levels?: readonly string[]
   readonly custom?: boolean
   readonly input?: readonly ('text' | 'image')[]
   readonly vision?: 'supported' | 'text_only' | 'unknown'
@@ -193,7 +194,7 @@ export interface AgentTurnConfiguration {
 
 export interface AgentTurnRequest {
   /** Explicit opt-in for runtimes restricted to user-directed Bot work. */
-  readonly purpose?: 'bot-round' | 'assistant-preview'
+  readonly purpose?: 'bot-round' | 'assistant-preview' | 'bot-setup-guide'
   readonly dataDir: string
   readonly runId: string
   readonly privateCwd: string

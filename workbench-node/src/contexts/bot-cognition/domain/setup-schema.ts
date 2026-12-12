@@ -25,7 +25,7 @@ const avatarSchema = z.object({
 })
 
 const runtimeInputSchema = z.object({
-  host: z.enum(['pi', 'dsh']),
+  host: z.enum(['pi', 'dsh', 'mcode']),
   model: z.object({
     provider: z.string().trim().min(1).max(64),
     id: z.string().trim().min(1).max(128),

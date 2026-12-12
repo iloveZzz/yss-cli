@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch, onScopeDispose } from 'vue'
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, ExternalLink, Pencil, RotateCcw, Sparkles, XCircle } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Textarea } from '@/components/ui/textarea'
 import SingleSelect, { type SingleSelectOption } from '@/components/SingleSelect.vue'
 import { errorMessage } from '@/services/workbench'
+import { agentHostLabels } from '@/services/workbench-platform'
 import {
   applyBotSetupProposal,
   botProfiles,
@@ -33,6 +34,7 @@ const emit = defineEmits<{
   fillDraft: [text: string]
 }>()
 
+const drawerId = useId()
 const expanded = ref(false)
 const profileSelectOptions: SingleSelectOption[] = Object.entries(botProfiles).map(([key, meta]) => ({
   value: key,
@@ -63,6 +65,8 @@ const tweakRiskAck = ref(false)
 const tweakSyncNotice = ref('')
 const tweakError = ref('')
 const tweakDryRunBusy = ref(false)
+let tweakCheck: AbortController | undefined
+onScopeDispose(() => tweakCheck?.abort())
 
 const statusBadge = computed(() => {
   switch (props.proposal.status) {
@@ -97,9 +101,10 @@ function opSubtitle(op: SetupOperation): string {
   if (op.kind === 'create_assistant') {
     const profileLabel = botProfiles[op.profile ?? 'custom']?.label ?? op.profile ?? '自定义'
     const perm = op.permission === 'requestEdit' ? '可申请本轮编辑' : '仅只读（默认）'
-    const host = op.runtime?.host ?? '默认宿主'
+    const host = op.runtime ? agentHostLabels[op.runtime.host] : '默认宿主'
+    const model = op.runtime?.model ? ` · ${op.runtime.model.provider} / ${op.runtime.model.id}` : ''
     const dirs = op.projectFolders?.length ? ` · 预设目录 ${op.projectFolders.length} 项（待核对关闭）` : ''
-    return `${op.title ? op.title + ' · ' : ''}${profileLabel} · ${host} · ${perm}${dirs}`
+    return `${op.title ? op.title + ' · ' : ''}${profileLabel} · ${host}${model} · ${perm}${dirs}`
   }
   if (op.kind === 'update_assistant') {
     const changes: string[] = []
@@ -236,27 +241,30 @@ function handleRenameOp(idx: number, nextName: string) {
 }
 
 async function recalculateTweakRisks() {
-  if (includedTweakOps.value.length === 0 || danglingRefs.value.size > 0) return
-  tweakDryRunBusy.value = true
+  tweakCheck?.abort()
+  tweakDryRunBusy.value = false
   tweakError.value = ''
+  if (!tweakOpen.value || includedTweakOps.value.length === 0 || danglingRefs.value.size > 0) return
+  const controller = new AbortController()
+  tweakCheck = controller
+  tweakDryRunBusy.value = true
   try {
     const res = await dryRunBotSetupProposal({
       summary: props.proposal.summary,
       operations: includedTweakOps.value,
-    })
+    }, props.proposal.id, controller.signal)
+    if (controller.signal.aborted) return
     tweakRiskWarnings.value = res.riskWarnings
     tweakRequiresRiskAck.value = res.requiresRiskAck
     if (!res.requiresRiskAck) tweakRiskAck.value = false
   } catch (err) {
-    tweakError.value = errorMessage(err)
+    if (!controller.signal.aborted) tweakError.value = errorMessage(err)
   } finally {
-    tweakDryRunBusy.value = false
+    if (!controller.signal.aborted) tweakDryRunBusy.value = false
   }
 }
 
-watch(includedTweakOps, () => {
-  if (tweakOpen.value) void recalculateTweakRisks()
-}, { deep: true })
+watch([includedTweakOps, tweakOpen], () => { void recalculateTweakRisks() }, { deep: true })
 
 async function handleOneClickApply() {
   if (!canOneClickApply.value || busy.value) return
@@ -528,15 +536,15 @@ async function handleRetryReceipt() {
 
     <!-- Path B: Tweak & Apply Sheet (preserves readOnly default, syncs renames, catches dangling refs & 0-op block) -->
     <Sheet v-model:open="tweakOpen">
-      <SheetContent class="w-full overflow-y-auto sm:max-w-xl">
-        <SheetHeader>
+      <SheetContent class="setup-tweak-sheet w-full gap-0 overflow-hidden sm:max-w-xl">
+        <SheetHeader class="shrink-0 border-b border-border px-4 pe-12 sm:px-6 sm:pe-12">
           <SheetTitle>微调后应用配置提案</SheetTitle>
           <SheetDescription>
-            共享同一提案标识防重复创建；新增/放宽的预设工程目录将统一落盘为「待核对关闭」，落盘后绝不自动运行模型。
+            勾选要应用的配置项。新增或放宽的工程目录保存为「待核对关闭」。应用提案只保存配置。
           </SheetDescription>
         </SheetHeader>
 
-        <div class="mt-4 space-y-3 text-xs">
+        <div class="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4 text-xs sm:px-6">
           <p v-if="tweakSyncNotice" class="rounded bg-muted px-2.5 py-1.5 text-foreground" role="status">{{ tweakSyncNotice }}</p>
           <p v-if="includedTweakOps.length === 0" class="rounded bg-amber-500/15 px-2.5 py-1.5 text-amber-800 dark:text-amber-200" role="alert">
             已取消全部子操作，请至少保留 1 项子操作，或关闭抽屉改用「暂不采用」。
@@ -559,51 +567,51 @@ async function handleRetryReceipt() {
           <div
             v-for="(item, idx) in tweakItems"
             :key="idx"
-            class="rounded-md border p-3 space-y-2"
+            class="@container min-w-0 rounded-lg border bg-card"
             :class="danglingRefs.has(idx) ? 'border-destructive bg-destructive/5' : 'border-border'"
           >
-            <div class="flex items-center justify-between gap-2">
-              <label class="inline-flex items-center gap-2 font-medium cursor-pointer">
-                <Checkbox :model-value="item.included" @update:model-value="item.included = $event === true" />
-                <span>#{{ idx + 1 }} {{ opTitle(item.op) }}</span>
-              </label>
-              <span class="text-muted-foreground">{{ item.op.kind }}</span>
+            <div class="flex items-start gap-2 px-3 py-2.5" :class="{ 'border-b border-border': item.included }">
+              <Checkbox :id="`${drawerId}-op-${idx}`" :model-value="item.included" @update:model-value="item.included = $event === true" />
+              <Label :for="`${drawerId}-op-${idx}`" class="min-w-0 cursor-pointer break-words leading-5">
+                {{ idx + 1 }}. {{ opTitle(item.op) }}
+              </Label>
             </div>
 
-            <div v-if="danglingRefs.has(idx)" class="rounded bg-destructive/10 px-2 py-1 text-destructive" role="alert">
+            <div v-if="danglingRefs.has(idx)" class="mx-3 mt-2 rounded bg-destructive/10 px-2 py-1 text-destructive" role="alert">
               <p v-for="(msg, mIdx) in danglingRefs.get(idx)" :key="mIdx">引用悬空：{{ msg }}</p>
             </div>
 
-            <template v-if="item.included">
+            <div v-if="item.included" class="grid gap-3 p-3 sm:p-4">
               <div v-if="'name' in item.op" class="grid gap-1">
-                <Label>名称</Label>
-                <Input size="mini" :model-value="item.op.name ?? ''" @update:model-value="handleRenameOp(idx, String($event))" />
+                <Label :for="`${drawerId}-name-${idx}`">名称</Label>
+                <Input :id="`${drawerId}-name-${idx}`" size="mini" :model-value="item.op.name ?? ''" @update:model-value="handleRenameOp(idx, String($event))" />
               </div>
-              <div v-if="item.op.kind === 'create_assistant' || item.op.kind === 'update_assistant'" class="space-y-2">
-                <div class="grid gap-2 sm:grid-cols-2">
-                  <div>
-                    <Label>称号</Label>
-                    <Input v-model="item.op.title" size="mini" placeholder="例如：规格架构师" />
+              <div v-if="item.op.kind === 'create_assistant' || item.op.kind === 'update_assistant'" class="grid min-w-0 gap-3">
+                <div class="grid gap-3 @min-[26rem]:grid-cols-2">
+                  <div class="grid min-w-0 gap-1">
+                    <Label :for="`${drawerId}-title-${idx}`">称号</Label>
+                    <Input :id="`${drawerId}-title-${idx}`" v-model="item.op.title" size="mini" placeholder="例如：规格架构师" />
                   </div>
-                  <div>
-                    <Label>Profile</Label>
+                  <div class="grid min-w-0 gap-1">
+                    <Label :for="`${drawerId}-profile-${idx}`">角色类型</Label>
                     <SingleSelect
+                      :id="`${drawerId}-profile-${idx}`"
                       :model-value="item.op.profile ?? ''"
                       :options="profileSelectOptions"
                       size="mini"
-                      aria-label="Profile"
-                      class="w-full"
+                      class="w-full min-w-0"
                       @update:model-value="value => { if (item.op.kind === 'create_assistant' || item.op.kind === 'update_assistant') item.op.profile = value as typeof item.op.profile }"
                     />
                   </div>
                 </div>
                 <div v-if="item.op.kind === 'create_assistant' && item.op.avatar">
-                  <Label>头像（手选允许重复）</Label>
+                  <span class="mb-1 block font-medium">头像</span>
                   <BotAvatarPicker :model-value="item.op.avatar" :occupied="[]" @update:model-value="item.op.avatar = $event" />
                 </div>
-                <div>
-                  <Label>工程权限上限（默认保持只读）</Label>
+                <div class="grid min-w-0 gap-1">
+                  <Label :for="`${drawerId}-permission-${idx}`">工程权限上限</Label>
                   <SingleSelect
+                    :id="`${drawerId}-permission-${idx}`"
                     :model-value="item.op.permission ?? (item.op.kind === 'create_assistant' ? 'readOnly' : '')"
                     :options="item.op.kind === 'update_assistant' ? updatePermissionOptions : createPermissionOptions"
                     size="mini"
@@ -612,27 +620,28 @@ async function handleRetryReceipt() {
                     @update:model-value="value => { if (item.op.kind === 'create_assistant' || item.op.kind === 'update_assistant') item.op.permission = (value || undefined) as 'readOnly' | 'requestEdit' | undefined }"
                   />
                 </div>
-                <div>
-                  <Label>角色指令</Label>
-                  <Textarea v-model="item.op.instruction" rows="3" maxlength="32000" />
+                <div class="grid min-w-0 gap-1">
+                  <Label :for="`${drawerId}-instruction-${idx}`">角色指令</Label>
+                  <Textarea :id="`${drawerId}-instruction-${idx}`" v-model="item.op.instruction" rows="3" maxlength="32000" />
                 </div>
               </div>
-              <div v-if="item.op.kind === 'create_channel' || item.op.kind === 'update_channel'" class="space-y-2">
-                <div>
-                  <Label>频道用途</Label>
-                  <Input v-model="item.op.purpose" size="mini" />
+              <div v-if="item.op.kind === 'create_channel' || item.op.kind === 'update_channel'" class="grid min-w-0 gap-3">
+                <div class="grid gap-1">
+                  <Label :for="`${drawerId}-purpose-${idx}`">频道用途</Label>
+                  <Input :id="`${drawerId}-purpose-${idx}`" v-model="item.op.purpose" size="mini" />
                 </div>
-                <div>
-                  <Label>频道指令</Label>
-                  <Textarea v-model="item.op.instruction" rows="3" maxlength="32000" />
+                <div class="grid gap-1">
+                  <Label :for="`${drawerId}-instruction-${idx}`">频道指令</Label>
+                  <Textarea :id="`${drawerId}-instruction-${idx}`" v-model="item.op.instruction" rows="3" maxlength="32000" />
                 </div>
               </div>
-            </template>
+            </div>
           </div>
+        </div>
 
-          <p v-if="tweakError" role="alert" class="text-destructive">{{ tweakError }}</p>
-
-          <div class="flex justify-end gap-2 pt-2">
+        <SheetFooter class="mt-0 shrink-0 border-t border-border px-4 py-3 sm:px-6">
+          <p v-if="tweakError" role="alert" class="max-h-24 overflow-auto text-xs break-words text-destructive">{{ tweakError }}</p>
+          <div class="flex flex-wrap justify-end gap-2">
             <Button type="button" variant="outline" size="xs" @click="tweakOpen = false">取消</Button>
             <Button
               type="button"
@@ -643,8 +652,15 @@ async function handleRetryReceipt() {
               提交并原子应用（{{ includedTweakOps.length }} 项）
             </Button>
           </div>
-        </div>
+        </SheetFooter>
       </SheetContent>
     </Sheet>
   </article>
 </template>
+
+<style scoped>
+:global(.setup-tweak-sheet[data-slot='sheet-content']) {
+  background-color: var(--brand-color-bg-container);
+  background-image: none;
+}
+</style>

@@ -23,6 +23,7 @@ const props = defineProps<{
   label: string
   disabled?: boolean
   id?: string
+  allowDefaultModel?: boolean
 }>()
 const model = defineModel<PiModel | null>({ required: true })
 
@@ -34,7 +35,7 @@ const activeKey = shallowRef('')
 const searchInput = useTemplateRef<HTMLInputElement>('searchInput')
 const listRef = useTemplateRef<HTMLElement>('listRef')
 
-const allowDefault = computed(() => props.host === 'dsh')
+const allowDefault = computed(() => props.host === 'dsh' || props.allowDefaultModel)
 const modelKey = (value: PiModel) => JSON.stringify([value.provider, value.id])
 const defaultLabel = computed(() =>
   allowDefault.value ? `${agentHostLabels[props.host]} 当前默认模型` : '请选择模型',
@@ -270,7 +271,7 @@ function onListKeydown(event: KeyboardEvent) {
         :aria-label="label"
         :title="triggerTitle"
         :disabled="disabled"
-        class="bot-model-trigger group border-input hover:border-foreground/25 hover:bg-background focus-visible:border-ring focus-visible:ring-ring/25 data-[state=open]:border-ring data-[state=open]:ring-ring/20 flex h-9 w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg border bg-background/95 px-3 py-2 text-left text-sm shadow-xs transition-[color,background-color,border-color,box-shadow] outline-none focus-visible:ring-3 data-[state=open]:ring-3 disabled:cursor-not-allowed disabled:opacity-50"
+        class="bot-model-trigger group border-input hover:border-foreground/25 hover:bg-background focus-visible:border-ring focus-visible:ring-ring/25 data-[state=open]:border-ring data-[state=open]:ring-ring/20 flex h-6 min-h-6 w-full min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-md border bg-background/95 px-2 py-0 text-left text-xs shadow-xs transition-[color,background-color,border-color,box-shadow] outline-none focus-visible:ring-3 data-[state=open]:ring-3 disabled:cursor-not-allowed disabled:opacity-50"
         @keydown="onTriggerKeydown"
       >
         <span class="bot-model-trigger-value">
@@ -284,7 +285,7 @@ function onListKeydown(event: KeyboardEvent) {
           </template>
         </span>
         <ChevronDown
-          class="size-4 shrink-0 text-muted-foreground opacity-55 transition-transform duration-200 ease-out group-hover:opacity-80 group-data-[state=open]:rotate-180 group-data-[state=open]:opacity-90"
+          class="size-3 shrink-0 text-muted-foreground opacity-55 transition-transform duration-200 ease-out group-hover:opacity-80 group-data-[state=open]:rotate-180 group-data-[state=open]:opacity-90"
           aria-hidden="true"
         />
       </button>

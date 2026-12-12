@@ -14,7 +14,16 @@ import { PiInstallWizardDialog } from '@/features/pi-runtime'
 import BotAgentSelect from './BotAgentSelect.vue'
 import BotModelSelect from './BotModelSelect.vue'
 
-const props = defineProps<{ hostLabel: string; modelLabel: string; disabled?: boolean; lockHost?: boolean; allowTest?: boolean }>()
+const props = defineProps<{
+  hostLabel: string
+  modelLabel: string
+  disabled?: boolean
+  lockHost?: boolean
+  allowTest?: boolean
+  allowPiDefault?: boolean
+  inline?: boolean
+  availability?: Partial<Record<ExecutableAgentHost, { available: boolean | null }>>
+}>()
 const runtime = defineModel<BotRuntime>({ required: true })
 const id = useId()
 const models = shallowRef<AgentModelOption[]>([])
@@ -36,7 +45,7 @@ const canManagePi = computed(() => !dshWorkbenchView.value && !isStalled.value)
 const canRefresh = computed(() => !dshReadOnlyView.value && !isStalled.value)
 const testRequest = shallowRef<AbortController>()
 const testResult = shallowRef<{ ok: boolean; message: string }>()
-const needsExplicitModel = computed(() => runtime.value.host !== 'dsh' && !runtime.value.model)
+const needsExplicitModel = computed(() => !runtime.value.model && (runtime.value.host === 'mcode' || (!props.allowPiDefault && runtime.value.host === 'pi')))
 const levels = computed(() => models.value.find(m =>
   m.provider === runtime.value.model?.provider && m.id === runtime.value.model?.id)?.levels ?? [])
 const canTest = computed(() =>
@@ -112,17 +121,18 @@ async function testConnection() {
 </script>
 
 <template>
-  <div class="grid gap-3">
+  <div class="grid min-w-0" :class="inline ? 'grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-1.5' : 'gap-3'">
     <div class="grid gap-1">
-      <Label :for="id + '-host'">{{ hostLabel }}</Label>
+      <Label :for="id + '-host'" :class="{ 'sr-only': inline }">{{ hostLabel }}</Label>
       <BotAgentSelect :id="id + '-host'" :label="hostLabel" :model-value="runtime.host"
-        :disabled="disabled || lockHost" @update:model-value="selectHost" />
+        :availability="availability" :disabled="disabled || lockHost" @update:model-value="selectHost" />
     </div>
     <div class="grid gap-1">
-      <Label :for="id + '-model'">{{ modelLabel }}</Label>
+      <Label :for="id + '-model'" :class="{ 'sr-only': inline }">{{ modelLabel }}</Label>
       <BotModelSelect :id="id + '-model'" :model-value="runtime.model" :host="runtime.host" :models="models"
+        :allow-default-model="allowPiDefault && runtime.host === 'pi'"
         :empty-message="loading ? '正在读取模型…' : failure" :label="modelLabel" :disabled="disabled" @update:model-value="selectModel" />
-      <div v-if="isMiniMax && levels.length && !loading" class="flex flex-wrap items-center gap-1">
+      <div v-if="!inline && isMiniMax && levels.length && !loading" class="flex flex-wrap items-center gap-1">
         <span class="mr-1 text-xs text-muted-foreground">推理档位</span>
         <Button v-for="level in levels" :key="level" type="button" size="xs"
           :variant="(runtime.thinkingLevel ?? 'default') === level ? 'secondary' : 'outline'"
@@ -131,7 +141,7 @@ async function testConnection() {
           {{ level === 'default' ? '默认' : level }}
         </Button>
       </div>
-      <div v-if="isMiniMax" class="grid gap-1 text-xs text-muted-foreground">
+      <div v-if="!inline && isMiniMax" class="grid gap-1 text-xs text-muted-foreground">
         <div class="flex flex-wrap items-center gap-2">
           <span v-if="loading" role="status">正在检测 MiniMax Code…</span>
           <span v-else-if="version">MiniMax Code {{ version }} · YSS 受控工具</span>
@@ -154,10 +164,10 @@ async function testConnection() {
         <p v-if="!loading && models.some(m => m.custom)">第三方模型可直接选择，无需登录 MiniMax 官方账号。</p>
         <p v-if="staleModel" class="text-destructive" role="status">原接收服务、账号或模型不可用，已保留原选择。请核对配置。</p>
       </div>
-      <p v-if="needsExplicitModel && !failure && !loading" class="text-xs text-amber-700 dark:text-amber-300" role="status">
+      <p v-if="!inline && needsExplicitModel && !failure && !loading" class="text-xs text-amber-700 dark:text-amber-300" role="status">
         请为 {{ agentHostLabels[runtime.host] }} 手动选择一个模型。
       </p>
-      <div v-if="failure" class="muted space-y-1 text-xs" role="status">
+      <div v-if="!inline && failure" class="muted space-y-1 text-xs" role="status">
         <p>{{ failure }}</p>
         <p v-if="failureKind === 'missing_or_incompatible' && !canManagePi">
           请在本机桌面或本机浏览器工作台安装 / 升级 Pi（或待服务恢复后操作）。

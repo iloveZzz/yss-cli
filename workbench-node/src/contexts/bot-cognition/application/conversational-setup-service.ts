@@ -14,7 +14,7 @@ import {
   assertNoMemorySecrets,
   type BotMemoryFactsService,
 } from '../infrastructure/bot-memory-facts.js'
-import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
+import { getDefaultAgentRuntimeRegistry, type NormalizedModelListResult } from '../../agent-runtime/index.js'
 import { isProtectedFileName } from '../../../kernel/paths.js'
 import { recordedJob, terminalJobStatus } from '../../../kernel/storage/history.js'
 import { MAX_SKILL_INDEX_BYTES, PROFILE_INSTRUCTIONS, formatSkillPointerIndexBlock } from './memory-context-compiler.js'
@@ -445,6 +445,7 @@ export class BotConversationalSetupService {
     options: {
       actor?: SetupActorContext
       shapingOnlyAssistantId?: string | null
+      fromScenario?: boolean
     } = {},
   ): Promise<{
     summary: string
@@ -554,8 +555,26 @@ export class BotConversationalSetupService {
     const inFlightTargets: string[] = []
     const targetRevisions: Record<string, number> = {}
 
-    const validateRuntime = (rt: { host: 'pi' | 'dsh', model: { provider: string, id: string } | null, thinkingLevel?: string } | undefined, idx: number) => {
+    type Runtime = NonNullable<Extract<SetupOperation, { kind: 'create_assistant' }>['runtime']>
+    let miniMaxModels: Promise<NormalizedModelListResult> | undefined
+    const validateRuntime = async (rt: Runtime | undefined, idx: number): Promise<Runtime> => {
       const effective = rt ?? runtimes.defaultRuntime
+      if (effective.host === 'mcode') {
+        if (!options.fromScenario) {
+          throw new WorkbenchError('INVALID_INPUT', 'MiniMax Code 仅可用于场景模板新建的普通助手。', 400)
+        }
+        const model = effective.model
+        if (!model) {
+          throw new WorkbenchError('INVALID_INPUT', '请先为 MiniMax Code 选择服务商和模型。', 400)
+        }
+        miniMaxModels ??= getDefaultAgentRuntimeRegistry().listModels('mcode', { dataDir: this.store.directory })
+        const { models, message } = await miniMaxModels
+        const choice = models.find(item => item.provider === model.provider && item.id === model.id)
+        if (!choice || (effective.thinkingLevel && !choice.levels?.includes(effective.thinkingLevel))) {
+          throw new WorkbenchError('INVALID_INPUT', message || 'MiniMax Code 的模型或推理档位不可用，请重新选择。', 400)
+        }
+        return effective
+      }
       const hostInfo = runtimeByHost.get(effective.host)
       if (!hostInfo) {
         throw new WorkbenchError('INVALID_INPUT', `子操作 #${idx + 1}：不支持的宿主「${effective.host}」，合法候选：pi、dsh。`, 400)
@@ -672,7 +691,7 @@ export class BotConversationalSetupService {
         if (activeAssistantNames.has(lower) || batchCreatedAssistants.has(lower)) {
           throw new WorkbenchError('CONFLICT', `子操作 #${i + 1}：助手名称「${op.name}」与在用助手或同批次新建助手重名，请使用唯一名称。`, 409)
         }
-        const effectiveRuntime = validateRuntime(op.runtime, i)
+        const effectiveRuntime = await validateRuntime(op.runtime, i)
         const resolvedSkills = validateSkills(op.skills, i, op.profile)
         if (op.projectBindingId && !visibleProjects.has(op.projectBindingId)) {
           throw new WorkbenchError('FORBIDDEN', `子操作 #${i + 1}：工程「${op.projectBindingId}」不存在、已停用或当前账号无 view 权。`, 403)
@@ -720,7 +739,10 @@ export class BotConversationalSetupService {
           }
         }
         const targetProfile = op.profile ?? String(existingSettings.profile ?? 'custom')
-        const effectiveRuntime = op.runtime ? validateRuntime(op.runtime, i) : undefined
+        if (op.runtime?.host === 'mcode') {
+          throw new WorkbenchError('INVALID_INPUT', '请在助手设置中将既有助手改为 MiniMax Code。', 400)
+        }
+        const effectiveRuntime = op.runtime ? await validateRuntime(op.runtime, i) : undefined
         const resolvedEnableSkills = op.enableSkills ? validateSkills(op.enableSkills, i, targetProfile) : undefined
         const resolvedDisableSkills = op.disableSkills?.map(ref =>
           Object.hasOwn(existingOpts.skills, ref) ? ref : validateSkills([ref], i, targetProfile)[0])
@@ -891,6 +913,7 @@ export class BotConversationalSetupService {
     const dryRun = await this.dryRunProposal(params.rawInput, {
       actor: params.actor,
       shapingOnlyAssistantId: params.shapingOnlyAssistantId,
+      fromScenario: params.sessionKind === 'setup_guide' && params.jobId.startsWith('scenario:'),
     })
     const now = new Date().toISOString()
     const proposal: StoredBotSetupProposal = {
@@ -1066,7 +1089,7 @@ export class BotConversationalSetupService {
     try {
       dryRun = await this.dryRunProposal(
         { summary: proposal.summary, operations: effectiveOperations },
-        { actor },
+        { actor, fromScenario: proposal.sessionKind === 'setup_guide' && proposal.jobId.startsWith('scenario:') },
       )
     } catch (err) {
       if (err instanceof WorkbenchError && (err.status === 409 || err.status === 404 || err.status === 403 || err.status === 400)) {

@@ -42,11 +42,12 @@ const instantiateScenarioBodySchema = z.object({
   customName: z.string().trim().max(128).optional(),
   projectId: identifier.nullable().optional(),
   runtime: z.object({
-    host: z.enum(['pi', 'dsh']),
+    host: z.enum(['pi', 'dsh', 'mcode']),
     model: z.object({
       provider: z.string().trim().min(1).max(128),
       id: z.string().trim().min(1).max(128),
     }).nullable().optional().default(null),
+    thinkingLevel: z.string().trim().max(32).optional(),
   }).optional(),
   reuseExistingMembers: z.boolean().optional().default(true),
   memberOverrides: z.record(z.string(), z.string().trim().min(1).max(128)).optional(),

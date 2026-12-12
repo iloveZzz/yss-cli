@@ -1144,7 +1144,7 @@ export type SetupOperation =
       avatar?: BotAvatarChoice
       profile?: BotProfile
       instruction?: string
-      runtime?: { host: 'pi' | 'dsh'; model: PiModel | null; thinkingLevel?: string }
+      runtime?: BotRuntime & { host: ExecutableAgentHost }
       skills?: string[]
       permission?: BotPermission
       projectFolders?: Array<{ projectId: string; mode: BotFolderMode; directories: string[] }>
@@ -1163,7 +1163,7 @@ export type SetupOperation =
       avatar?: BotAvatarChoice
       profile?: BotProfile
       instruction?: string
-      runtime?: { host: 'pi' | 'dsh'; model: PiModel | null; thinkingLevel?: string }
+      runtime?: BotRuntime & { host: ExecutableAgentHost }
       enableSkills?: string[]
       disableSkills?: string[]
       permission?: BotPermission
@@ -1303,7 +1303,7 @@ export interface BotSetupGuideView {
   session: {
     id: string
     status: 'idle' | 'running' | 'waitingInput' | 'cleared'
-    runtime: { host: 'pi' | 'dsh'; model: PiModel | null; thinkingLevel?: string }
+    runtime: { host: ExecutableAgentHost; model: PiModel | null; thinkingLevel?: string }
     draft: string
     activeJobId: string | null
     roundIds: string[]
@@ -1326,6 +1326,7 @@ export interface BotSetupGuideView {
   hostAvailability: {
     pi: { available: boolean; message: string | null; model: PiModel | null }
     dsh: { available: boolean; message: string | null; model: PiModel | null }
+    mcode?: { available: boolean | null; message: string | null; model: PiModel | null }
   }
   anyHostReady: boolean
 }
@@ -1408,7 +1409,7 @@ export const getSetupGuide = (signal?: AbortSignal) =>
   apiRequest<BotSetupGuideView>('/api/bots/setup-guide', { signal })
 export const saveSetupGuideDraft = (draft: string) =>
   apiRequest<BotSetupGuideView['session']>('/api/bots/setup-guide/draft', { body: { draft } })
-export const setSetupGuideRuntime = (runtime: { host: 'pi' | 'dsh'; model: PiModel | null; thinkingLevel?: string }) =>
+export const setSetupGuideRuntime = (runtime: BotSetupGuideView['session']['runtime']) =>
   apiRequest<BotSetupGuideView['session']>('/api/bots/setup-guide/runtime', { body: runtime })
 export const sendSetupGuideMessage = (prompt: string) =>
   apiRequest<{ session: BotSetupGuideView['session']; jobId: string }>('/api/bots/setup-guide/send', { body: { prompt } })
@@ -1417,7 +1418,11 @@ export const stopSetupGuide = () =>
 export const resetSetupGuide = (mode: 'clear' | 'new') =>
   apiRequest<{ previousSessionId: string; dismissedProposalCount: number; session: BotSetupGuideView['session'] }>('/api/bots/setup-guide/reset', { body: { mode } })
 
-export const dryRunBotSetupProposal = (body: { summary: string; operations: SetupOperation[] }) =>
+export const dryRunBotSetupProposal = (
+  body: { summary: string; operations: SetupOperation[] },
+  proposalId: string,
+  signal?: AbortSignal,
+) =>
   apiRequest<{
     summary: string
     operations: SetupOperation[]
@@ -1425,7 +1430,7 @@ export const dryRunBotSetupProposal = (body: { summary: string; operations: Setu
     requiresRiskAck: boolean
     advisoryNotes: string[]
     inFlightNotice: string | null
-  }>('/api/bots/setup/proposals/dry-run', { body })
+  }>('/api/bots/setup/proposals/dry-run?' + new URLSearchParams({ proposalId }), { body, signal, trackIntent: false })
 export const applyBotSetupProposal = (
   proposalId: string,
   body: { idempotencyKey: string; riskAcknowledged: boolean; operationsOverride?: SetupOperation[] },
@@ -1575,7 +1580,7 @@ export const instantiateSetupScenario = (
     mode?: 'apply_now' | 'create_proposal'
     customName?: string
     projectId?: string | null
-    runtime?: { host: 'pi' | 'dsh'; model: PiModel | null }
+    runtime?: BotRuntime & { host: ExecutableAgentHost }
     reuseExistingMembers?: boolean
     memberOverrides?: Record<string, string>
     idempotencyKey?: string

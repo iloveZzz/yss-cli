@@ -92,7 +92,13 @@ export function registerBotConversationalSetupRoutes(app: Express, ctx: BotsRout
     if (actor.dshReadOnly) {
       throw new WorkbenchError('FORBIDDEN', 'DSH 只读会话禁止校验或提交配置提案。', 403)
     }
-    return ctx.conversationalSetup.dryRunProposal(request.body, { actor })
+    const proposal = typeof request.query.proposalId === 'string'
+      ? ctx.conversationalSetup.getProposal(request.query.proposalId)
+      : undefined
+    return ctx.conversationalSetup.dryRunProposal(request.body, {
+      actor,
+      fromScenario: proposal?.sessionKind === 'setup_guide' && proposal.jobId.startsWith('scenario:'),
+    })
   }))
 
   app.get('/api/bots/setup/proposals/:id', (request, response) => {

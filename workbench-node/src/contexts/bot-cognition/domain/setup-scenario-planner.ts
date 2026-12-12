@@ -56,8 +56,9 @@ export interface ChannelReusePlan {
 }
 
 export interface ScenarioRuntimeSelection {
-  readonly host?: 'pi' | 'dsh'
+  readonly host?: 'pi' | 'dsh' | 'mcode'
   readonly model?: { readonly provider: string; readonly id: string } | null
+  readonly thinkingLevel?: string
 }
 
 export interface ScenarioPlanInput {
@@ -269,7 +270,7 @@ function serializeCases(examples: readonly SetupScenarioExample[]): {
 
 export function buildScenarioProposalPlan(input: ScenarioPlanInput): ScenarioProposalPlan {
   const { preset, customName, projectId, runtime, activeAssistants, activeChannels, folders, skillCandidates } = input
-  const cleanRuntime = runtime?.host ? { host: runtime.host, model: runtime.model ?? null } : undefined
+  const cleanRuntime = runtime?.host ? { host: runtime.host, model: runtime.model ?? null, thinkingLevel: runtime.thinkingLevel } : undefined
   const trimmedCustom = customName?.trim()
 
   if (preset.kind === 'assistant') {

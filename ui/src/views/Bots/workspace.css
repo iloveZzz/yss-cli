@@ -2300,7 +2300,7 @@
   box-shadow: 0 0 0 3px rgba(24, 24, 27, 0.08);
   outline: none;
 }
-:is(.bot-dialog-form [data-slot="select-trigger"], .bot-agent-select:not([data-size="mini"]):not([data-size="xs"]):not([data-size="sm"])) {
+.bot-dialog-form [data-slot="select-trigger"] {
   height: 38px;
   min-height: 38px;
   border-radius: 10px;
@@ -2311,25 +2311,15 @@
   box-shadow: none;
   transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
-.bot-agent-select:is([data-size="mini"], [data-size="xs"]) {
-  height: 24px;
-  min-height: 24px;
-  border-radius: 6px;
-  padding-inline: 8px;
-  font-size: 12px;
-}
-:is(.bot-dialog-form [data-slot="select-trigger"], .bot-agent-select):hover:not(:disabled, :focus-visible, [data-state="open"]) {
+.bot-dialog-form [data-slot="select-trigger"]:hover:not(:disabled, :focus-visible, [data-state="open"]) {
   background: #ffffff;
   border-color: rgba(15, 23, 42, 0.22);
 }
-:is(.bot-dialog-form [data-slot="select-trigger"], .bot-agent-select):is(:focus-visible, [data-state="open"]) {
+.bot-dialog-form [data-slot="select-trigger"]:is(:focus-visible, [data-state="open"]) {
   background: #ffffff;
   border-color: #18181b;
   box-shadow: 0 0 0 3px rgba(24, 24, 27, 0.08);
   outline: none;
-}
-@media (width < 640px) {
-  .bot-agent-select[data-slot="select-trigger"] { min-height: 44px; }
 }
 .bot-dialog-footer {
   gap: 8px;
