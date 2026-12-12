@@ -1,0 +1,86 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+:root {
+  --brand-font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --brand-color-bg-layout: #F5F5F6;
+  --brand-color-bg-container: #FFFFFF;
+  --brand-color-bg-elevated: rgba(255, 255, 255, 0.94);
+  --brand-color-fill-secondary: #EEF0F4;
+  --brand-color-primary-bg: rgba(62, 106, 225, 0.10);
+  --brand-color-text: #171A20;
+  --brand-color-text-body: #25272B;
+  --brand-color-text-secondary: #62666C;
+  --brand-color-border: #E4E6EB;
+  --brand-color-error-active: #DC2626;
+  --brand-color-warning-active: #D97706;
+  --brand-color-success-active: #16A34A;
+  --brand-border-radius-sm: 6px;
+  --brand-border-radius: 8px;
+  --brand-border-radius-lg: 12px;
+
+  --yss-color-primary-control: #3E6AE1;
+  --yss-color-on-primary: #FFFFFF;
+  --yss-colors-primary-bg: rgba(62, 106, 225, 0.10);
+  --yss-colors-border: #E4E6EB;
+  --yss-glass-bar: linear-gradient(180deg, rgba(240, 245, 255, 0.86) 0%, rgba(245, 245, 246, 0.92) 100%);
+  --yss-card-shadow: 0 1px 2px rgba(23, 26, 32, 0.04), 0 6px 20px rgba(23, 26, 32, 0.04);
+}
+
+@import "./theme.css";
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: #ECEEF2;
+  color: var(--brand-color-text-body);
+  font-family: var(--brand-font-family);
+  -webkit-font-smoothing: antialiased;
+}
+
+.yss-glass-header {
+  background: var(--yss-glass-bar);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.yss-glass-card {
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #E4E6EB;
+  box-shadow: var(--yss-card-shadow);
+  border-radius: 12px;
+}
+
+.yss-touch-target {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .yss-glass-header, .yss-glass-card {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: #FFFFFF !important;
+  }
+}
+
+/* Custom thin scrollbars inside the mobile frame */
+.mobile-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.mobile-scroll::-webkit-scrollbar-thumb {
+  background: rgba(98, 102, 108, 0.25);
+  border-radius: 999px;
+}
+.mobile-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
