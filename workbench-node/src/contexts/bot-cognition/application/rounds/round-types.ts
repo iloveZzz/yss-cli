@@ -72,6 +72,7 @@ export interface BotRoundsDeps {
   readonly jobLedger?: RoundJobLedger
   readonly specGovernance?: Pick<SpecGovernanceRepository, 'recordedHomes' | 'listHomes'>
   readonly bundleProfiles?: CliBundleProfilePort
+  readonly isStalled?: () => boolean
 }
 
 export interface RoundDelegationContext {
@@ -88,6 +89,7 @@ export interface RoundDelegationContext {
 }
 
 export interface RoundInternalOptions {
+  fromGuidance?: boolean
   fromQueuedNote?: boolean
   fromOriginAllowRetry?: boolean
   homeOwner?: boolean
@@ -105,8 +107,11 @@ export interface RoundWaiter {
 }
 
 export interface ActiveRun {
+  pendingSteerRequestId?: string
   jobId: string
   conversationId: string
+  host?: AgentHostKind
+  assistantId?: string
   controller: AbortController
   promise: Promise<void>
   diffs: Map<string, FileDiffRecord>
@@ -192,6 +197,7 @@ export interface RoundRuntimeContext {
   readonly handoff?: BotHandoffService
   readonly botSearch?: BotSearchService
   readonly bundleProfiles?: CliBundleProfilePort
+  readonly isStalled?: () => boolean
   readonly projectWriteClaimAcquirer?: ProjectWriteClaimAcquirer
   readonly getDelegation: () => BotDelegationService | undefined
   readonly isClosing: () => boolean

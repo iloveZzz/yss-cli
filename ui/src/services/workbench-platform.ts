@@ -16,10 +16,10 @@ import type { AgentContinuationSource, AgentProjectAccess, ReviewExcerpt } from 
 
 export type { AgentHost, ExecutableAgentHost }
 export const defaultAgentHost: ExecutableAgentHost = 'pi'
-export const executableAgentHosts: readonly ExecutableAgentHost[] = ['pi', 'dsh']
-export const isExecutableAgentHost = (host: unknown): host is ExecutableAgentHost => host === 'pi' || host === 'dsh'
+export const executableAgentHosts: readonly ExecutableAgentHost[] = ['pi', 'dsh', 'mcode']
+export const isExecutableAgentHost = (host: unknown): host is ExecutableAgentHost => host === 'pi' || host === 'dsh' || host === 'mcode'
 export const agentHostLabels: Record<AgentHost | 'codex', string> = {
-  pi: 'Pi', grok: 'Grok Build', dsh: 'DeepSeek Harness', codex: 'Codex'
+  pi: 'Pi', grok: 'Grok Build', dsh: 'DeepSeek Harness', mcode: 'MiniMax Code', codex: 'Codex'
 }
 export const isWorkspaceAgent = (host: unknown): host is AgentHost => host === 'grok' || isExecutableAgentHost(host)
 export function agentPhaseLabel(phase: PiPhase, host: AgentHost) {

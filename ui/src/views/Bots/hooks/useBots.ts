@@ -93,7 +93,7 @@ export function useBots() {
   })
   const pendingRequestId = computed(() => receipts[selected.value]?.requestId)
   const hasReceipt = computed(() => !!pendingRequestId.value)
-  const runtime = computed(() => view.value?.conversation.runtime ?? recipient.value?.settings.runtime)
+  const runtime = computed(() => channelOwner.value ? recipient.value?.settings.runtime : view.value?.conversation.runtime ?? recipient.value?.settings.runtime)
   const operation = shallowRef(false)
   let catalogRequest = 0
   let conversationRead = 0
@@ -461,6 +461,8 @@ export function useBots() {
     const initialRecord = editors[id]
     const initialConv = view.value?.conversation
     const initialBot = recipient.value
+    const expectedRuntime = runtime.value
+    const expectedDefaultId = channelOwner.value && !initialRecord?.assistantId ? channelOwner.value.settings.defaultAssistantId : undefined
     if (!initialRecord || !initialConv || !initialBot || initialConv.id !== id || initialConv.archived) return
     if ((initialConv.unavailableProject && !hasHomeWorkspace) || (channelOwner.value && !initialConv.checkout)) return
     inFlight.add(id)
@@ -483,15 +485,20 @@ export function useBots() {
       const bot = recipient.value
       if (!record || !conv || !bot || conv.id !== id || conv.archived || record.changes !== record.saved) return
       if ((conv.unavailableProject && !hasHomeWorkspace) || (channelOwner.value && !conv.checkout)) return
+      if (bot.id !== initialBot.id || conv.checkout?.projectId !== initialConv.checkout?.projectId) {
+        errors[id] = '接手助手或工程已变化，请核对后发送。'
+        return
+      }
       pending = {
         requestId: crypto.randomUUID(), grantId: null, assistantId: bot.id,
         createdAt: new Date().toISOString(), projectId: conv.checkout?.projectId,
       }
       rememberReceipt(id, pending)
       const job = await sendBotTurn(id, {
+        expectedRuntime, expectedDefaultId,
         requestId: pending.requestId, prompt: record.text, assistantId: bot.id, version: conv.version, draftVersion: record.version,
         grantId: null,
-        ...(selectedHomeId.value && !channelOwner.value ? { homeId: selectedHomeId.value } : {}),
+        ...(selectedHomeId.value && !channelOwner.value && expectedRuntime?.host !== 'mcode' ? { homeId: selectedHomeId.value } : {}),
         ...(record.composerReferences?.length ? { composerReferences: record.composerReferences } : {}),
         ...(record.images?.length ? { images: record.images } : {}),
       })

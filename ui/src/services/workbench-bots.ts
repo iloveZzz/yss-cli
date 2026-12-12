@@ -3,7 +3,7 @@ export { botPermissions, botPermissionLabels, limitBotPermission, type BotPermis
 import type { BotAvatarChoice } from '../../../workbench-node/src/protocol/bot-avatar'
 export { botAvatarColors, botAvatarShapes, chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../workbench-node/src/protocol/bot-avatar'
 import { apiRequest } from './workbench'
-import { getDshRuntime, getPiModels, getPiRuntime } from './workbench-agent'
+import { getDshRuntime, getMiniMaxCodeRuntime, getPiModels, getPiRuntime } from './workbench-agent'
 import { executableAgentHosts, type AgentHost, type ExecutableAgentHost, type ConversationPage, type JobRecord, type PiModel } from './workbench-platform'
 import type { UserImageAttachment } from './workbench-media'
 export type { UserImageAttachment }
@@ -16,7 +16,7 @@ import type {
   SetupScenarioIcon,
 } from '../../../workbench-node/src/protocol/contracts/bot-setup-scenarios'
 export type { SetupScenarioCategory, SetupScenarioExample, SetupScenarioIcon }
-export interface BotRuntime { host: AgentHost; model: PiModel | null }
+export interface BotRuntime { host: AgentHost; model: PiModel | null; thinkingLevel?: string }
 export const botHosts = executableAgentHosts
 export const defaultBotHost: AgentHost = 'pi'
 export interface BotRuntimeStatus {
@@ -38,6 +38,7 @@ export function getBotRuntime(runtime: BotRuntime, signal?: AbortSignal, refresh
   const target = { selectedModel: runtime.model ?? undefined }
   switch (runtime.host) {
     case 'grok': return Promise.resolve({ available: false, message: 'Grok Build 已下线，请为 Bot 选择 Pi 或 DeepSeek Harness。' })
+    case 'mcode': return getMiniMaxCodeRuntime(target, signal, refresh)
     case 'dsh': return getDshRuntime(target, signal, refresh)
     case 'pi': return getPiRuntime(target, signal, refresh)
   }
@@ -133,7 +134,7 @@ export interface BotContextUsageSnapshot {
   reportedAt: string
 }
 export interface BotContextSessionSummary {
-  host: 'dsh' | 'pi'
+  host: ExecutableAgentHost
   roundCount: number
   hostCompacted: boolean
   invalidatedNeedsFresh: boolean
@@ -524,6 +525,8 @@ export interface BotHomeWorkspace {
   }> }>
 }
 export interface BotSend {
+  expectedRuntime?: BotRuntime
+  expectedDefaultId?: string
   requestId: string; prompt: string; assistantId: string; version: number; draftVersion: number; grantId: string | null
   composerReferences?: BotComposerReference[]
   images?: UserImageAttachment[]
@@ -1028,8 +1031,30 @@ export const withdrawBotQueuedNote = (id: string) =>
   apiRequest<BotQueuedNoteItem>(`/api/bots/queued-notes/${encodeURIComponent(id)}/withdraw`, { body: {} })
 export const requeueBotQueuedNote = (id: string) =>
   apiRequest<BotQueuedNoteItem>(`/api/bots/queued-notes/${encodeURIComponent(id)}/requeue`, { body: {} })
-export const sendConversationQueuedNotes = (conversationId: string) =>
-  apiRequest<{ notes: BotQueuedNoteItem[]; job: BotRound }>(`/api/bots/conversations/${encodeURIComponent(conversationId)}/queued-notes/send`, { body: {} })
+export interface QueueRecipient {
+  assistantId: string
+  expectedDefaultId?: string
+  expectedRuntime: BotRuntime
+}
+export interface TurnGuide {
+  requestId: string
+  assistantId?: string
+  expectedAssistantVersion?: number
+  mode: 'steer' | 'interrupt'
+  text: string
+  confirmAbortWaiting?: boolean
+  withdrawQueuedNoteId?: string
+}
+export const guideBotTurn = (id: string, job: string, body: TurnGuide, lookup = false) =>
+  apiRequest<{ message: string; newJobId?: string; queuedNoteId?: string }>(round(id, job) + (lookup ? '/guide?receipt=1' : '/guide'), {
+    body, trackIntent: false, retryUncertain: false,
+  })
+export const sendConversationQueuedNotes = (
+  conversationId: string, recipient: QueueRecipient | undefined, expectedNotes: Pick<BotQueuedNoteItem, 'id' | 'revision'>[],
+) => apiRequest<{ notes: BotQueuedNoteItem[]; job: BotRound }>(
+  `/api/bots/conversations/${encodeURIComponent(conversationId)}/queued-notes/send`,
+  { body: { ...recipient, expectedNotes }, retryUncertain: false },
+)
 export const getBotMemoryJournal = (assistantId: string, signal?: AbortSignal) =>
   apiRequest<{ items: BotMemoryJournalItem[] }>(`/api/bots/assistants/${encodeURIComponent(assistantId)}/memory-journal`, { signal })
 

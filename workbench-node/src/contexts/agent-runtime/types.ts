@@ -5,7 +5,7 @@ import type { EditServerHandle } from './shared/edit-server.js'
  * Active agent runtime host identifiers. Protocol-agnostic port contract reserves
  * future extension points (e.g., standard Zed ACP / Claude Code / Codex in Phase 3).
  */
-export type AgentHostKind = 'pi' | 'dsh'
+export type AgentHostKind = 'pi' | 'dsh' | 'mcode'
 export type ActiveAgentHostId = AgentHostKind
 export type AgentSandboxMode = 'off' | 'required'
 export type AgentExtensionPolicy = 'none' | 'readonly_only' | 'full'
@@ -27,6 +27,8 @@ export interface NormalizedAgentError {
 }
 
 export interface AgentModelImageLimits {
+  readonly minEdge?: number
+  readonly maxAspectRatio?: number
   readonly maxPerMessage?: number
   readonly maxPerRequest?: number
   readonly resize?: {
@@ -161,6 +163,8 @@ export type AgentToolHintMode =
   | 'mandate_review'
 
 export interface SessionPrepareInput {
+  readonly dataDir?: string
+  readonly model?: { provider: string, id: string } | null
   readonly sessionsDir: string
   readonly sessionId?: string | null
   readonly sessionFile?: string | null
@@ -188,6 +192,8 @@ export interface AgentTurnConfiguration {
 }
 
 export interface AgentTurnRequest {
+  /** Explicit opt-in for runtimes restricted to user-directed Bot work. */
+  readonly purpose?: 'bot-round' | 'assistant-preview'
   readonly dataDir: string
   readonly runId: string
   readonly privateCwd: string
@@ -233,10 +239,36 @@ export interface AgentTurnResult {
   readonly hostCompacted?: boolean
 }
 
+export interface AgentSteerInput {
+  readonly steerId: string
+  readonly requestId: string
+  readonly deviceId: string
+  readonly text: string
+  readonly createdAt: string
+}
+
+export interface AgentSteerResult {
+  readonly accepted: boolean
+  readonly steerId: string
+  readonly disposition: string
+  readonly error?: string
+}
+
+export interface AgentTrackedSteer {
+  readonly steerId: string
+  readonly requestId: string
+  readonly deviceId: string
+  readonly text: string
+  readonly createdAt: string
+}
+
 export interface AgentExecutionPort {
   readonly hostId: AgentHostKind
+  readonly ordinaryOnly?: boolean
+  validateTarget?(dataDir: string, model: AgentTurnRequest['model']): void
   readonly supportsHomeWorkspace?: boolean
   readonly supportsUserImages?: boolean
+  readonly supportsMidTurnSteer?: boolean
   readonly userImagesBlockedReason?: string | null
   readonly requiresExplicitModel?: boolean
   readonly displayName: string
@@ -248,11 +280,13 @@ export interface AgentExecutionPort {
   resolveDefaultModel(role: AgentModelRole): { readonly provider: string, readonly id: string } | null
   resolveToolName(tool: AgentCanonicalTool): string
   formatToolHint(mode: AgentToolHintMode): string
+  steerActiveRun?(runId: string, input: AgentSteerInput): Promise<AgentSteerResult>
+  drainUnconsumedSteers?(runId: string): AgentTrackedSteer[]
   prepareSession(input: SessionPrepareInput): PreparedSessionHandle
   runTurn(request: AgentTurnRequest): Promise<AgentTurnResult>
 }
 
-const ACTIVE_HOSTS: ReadonlySet<string> = new Set<AgentHostKind>(['pi', 'dsh'])
+const ACTIVE_HOSTS: ReadonlySet<string> = new Set<AgentHostKind>(['pi', 'dsh', 'mcode'])
 const LEGACY_READONLY_HOSTS = new Set(['grok', 'grok-build', 'grok_build'])
 
 export function isActiveAgentHost(host: unknown): host is AgentHostKind {

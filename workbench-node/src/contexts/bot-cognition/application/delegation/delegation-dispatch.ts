@@ -212,6 +212,9 @@ export class DelegationDispatcher {
 
     const runtime = asObj(asObj(targetBot.settings).runtime)
     const host = normalizeActiveAgentHost(runtime.host)
+    if (host && getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly) {
+      throw new WorkbenchError('FORBIDDEN', '目标助手的运行宿主仅支持普通会话，不能跨 Bot 委派。', 403)
+    }
     if (!host) {
       throw new WorkbenchError('NOT_READY', '目标助手未配置受支持的运行宿主。', 503)
     }

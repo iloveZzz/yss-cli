@@ -85,6 +85,7 @@ export interface EditServerOptions {
   allowedPath?: (relPath: string) => boolean
   canReadPath?: (relPath: string) => boolean
   canWritePath?: (relPath: string) => boolean
+  verifyToolAccess?: (name: string) => Promise<void>
   beforeWrite?: (target: { path: string; action: 'edit' | 'write' }, signal: AbortSignal) => Promise<void>
   onFileRead?: (event: DshFileReadEvent) => Promise<void> | void
   onFileWritten: (event: DshFileWriteEvent) => Promise<void> | void
@@ -847,6 +848,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     questionSignal?: AbortSignal,
     toolCallId?: string,
   ) {
+    if (options.verifyToolAccess) await options.verifyToolAccess(name)
     const result = await handleToolCall(name, args, questionSignal, toolCallId)
     toolInvocationSeq += 1
 

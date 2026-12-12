@@ -8,7 +8,8 @@ import { botProfileIds, botProfiles } from '../../../protocol/contracts/bot-prof
 import { newId } from '../../../store.js'
 
 const runtimeSchema = z.object({
-  host: z.enum(['pi', 'dsh']),
+  host: z.enum(['pi', 'dsh', 'mcode']),
+  thinkingLevel: z.string().max(32).optional(),
   model: z.object({ provider: z.string().min(1).max(64), id: z.string().min(1).max(128) }).nullable(),
 })
 const requestSchema = z.discriminatedUnion('action', [
@@ -78,7 +79,8 @@ export async function previewBotAssistant(
   let result: AgentTurnResult
   try {
     result = await runtimes.runTurn(host, {
-      dataDir, runId: newId(), privateCwd, prompt, model: expectedModel,
+      purpose: 'assistant-preview', dataDir, runId: newId(), privateCwd, prompt, model: expectedModel,
+      thinkingLevel: input.runtime.thinkingLevel,
       readOnly: true, extensionPolicy: 'none', hasProjectCheckout: false, signal: runSignal,
     })
     runSignal.throwIfAborted()

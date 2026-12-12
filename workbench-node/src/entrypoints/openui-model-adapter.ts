@@ -64,7 +64,7 @@ export function createOpenUiModelPort(
       }
     }
 
-    const hosts = registry.listSupportedHosts()
+    const hosts = registry.listSupportedHosts().filter(host => !registry.get(host)?.ordinaryOnly)
     for (const host of hosts) {
       const listed = await registry.listModels(host, { dataDir, signal }).catch(() => null)
       if (!listed) continue
@@ -109,6 +109,7 @@ export function createOpenUiModelPort(
           : null
 
     if (candidate) {
+      if (candidate.model.host && registry.get(candidate.model.host)?.ordinaryOnly) return null
       const matched = await findHostSupportingModel(candidate.model, options?.signal)
       if (matched) {
         return {
@@ -168,6 +169,7 @@ export function createOpenUiModelPort(
   async function listConfigurableModels(options?: { readonly signal?: AbortSignal; readonly force?: boolean }) {
     const hosts: OpenUiHostModelsSnapshot[] = []
     for (const host of registry.listSupportedHosts()) {
+      if (registry.get(host)?.ordinaryOnly) continue
       const [probe, listed] = await Promise.all([
         registry.probe(host, { dataDir, force: options?.force, signal: options?.signal }).catch(() => null),
         registry.listModels(host, { dataDir, force: options?.force, signal: options?.signal }).catch(() => null),

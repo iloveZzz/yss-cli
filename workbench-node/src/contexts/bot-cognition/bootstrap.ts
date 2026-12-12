@@ -164,6 +164,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
       conversationalSetup,
       structuredInputs,
       bundleProfiles: deps.bundleProfiles,
+      isStalled: deps.isStalled,
       contextSync,
       episodicLog,
       handoff,

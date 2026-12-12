@@ -66,7 +66,7 @@ export async function startRound(
   const externalRequest = internal?.externalRequest === true
   const isDelegationRun = Boolean(internal?.delegation)
   const isDelegationWakeup = Boolean(internal?.delegationWakeup)
-  const usesDesktopDraft = !externalRequest && !fromQueuedNote && !fromOriginAllowRetry && !isDelegationRun && !isDelegationWakeup
+  const usesDesktopDraft = !internal?.fromGuidance && !externalRequest && !fromQueuedNote && !fromOriginAllowRetry && !isDelegationRun && !isDelegationWakeup
   if (!externalRequest && ctx.directoryRepo.has('botExternalRequest', parsed.requestId)) {
     throw new WorkbenchError('CONFLICT', '请求标识已用于外部 Bot 交办。', 409, { reason: 'requestMismatch' })
   }
@@ -81,6 +81,7 @@ export async function startRound(
   const replay = (stored: ModelRow) => {
     const rec = recordedJob(stored)
     const bot = asObject(rec.bot)
+    const requested = asObject(bot.requestedRuntime ?? bot.runtime)
     const storedImgKey = Array.isArray(bot.images)
       ? bot.images.map(i => (i && typeof i === 'object' ? String((i as Record<string, unknown>).mediaId ?? '') : '')).filter(Boolean).join(',')
       : ''
@@ -89,6 +90,10 @@ export async function startRound(
       && (bot.submissionSource === 'cli') === externalRequest
       && bot.conversationId === convId
       && bot.assistantId === parsed.assistantId
+      && (!parsed.expectedRuntime || (requested.host === parsed.expectedRuntime.host &&
+        (requested.thinkingLevel ?? null) === (parsed.expectedRuntime.thinkingLevel ?? null) &&
+        asObject(requested.model).provider === parsed.expectedRuntime.model?.provider &&
+        asObject(requested.model).id === parsed.expectedRuntime.model?.id))
       && bot.prompt === trimmedPrompt
       && storedImgKey === requestedImageKey
       && (bot.grantId ?? null) === parsed.grantId
@@ -201,7 +206,7 @@ export async function startRound(
       }
 
       const assistantSettings = asObject(assistant.settings)
-      const runtime = asObject(conv.runtime ?? assistantSettings.runtime)
+      const runtime = asObject(channel ? assistantSettings.runtime : conv.runtime ?? assistantSettings.runtime)
       const host = normalizeActiveAgentHost(runtime.host)
       if (!host) {
         throw new WorkbenchError('NOT_IMPLEMENTED', `暂不支持宿主：${String(runtime.host ?? 'unknown')}`, 501)
@@ -213,11 +218,33 @@ export async function startRound(
         ? { provider: rawModel.provider, id: rawModel.id }
         : null
       const runtimeRegistry = getDefaultAgentRuntimeRegistry()
+      const thinkingLevel = typeof runtime.thinkingLevel === 'string' ? runtime.thinkingLevel : null
+      const checkRecipient = () => {
+        const snapshot = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
+        const current = asArray(snapshot?.assistants).find(a => a.id === parsed.assistantId && a.archived !== true)
+        const currentChannel = channel && asArray(snapshot?.channels).find(c => c.id === channel.id && c.archived !== true)
+        const settings = asObject(currentChannel?.settings)
+        const live = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
+        const target = asObject((!channel && live?.runtime) || asObject(current?.settings).runtime)
+        const matches = (expected: typeof parsed.expectedRuntime) => !expected || (
+          target.host === expected.host && (target.thinkingLevel ?? null) === (expected.thinkingLevel ?? null) &&
+          asObject(target.model).id === expected.model?.id &&
+          asObject(target.model).provider === expected.model?.provider)
+        if (!current || !live || live.archived === true || !matches(parsed.expectedRuntime) ||
+            !matches({ host, model: requestedModel, thinkingLevel }) ||
+            (channel && (!Array.isArray(settings.memberIds) || !settings.memberIds.includes(parsed.assistantId) ||
+              (parsed.expectedDefaultId && (settings.defaultAssistantId !== parsed.expectedDefaultId || parsed.assistantId !== parsed.expectedDefaultId))))) {
+          throw new WorkbenchError('CONCURRENT_CHANGE', '接手助手或所选模型已变化，请重新核对后发送。', 409)
+        }
+      }
+      checkRecipient()
+      if (runtimeRegistry.get(host)?.ordinaryOnly && (internal?.delegation || internal?.delegationWakeup || parsed.homeId)) {
+        throw new WorkbenchError('FORBIDDEN', '所选宿主仅支持普通 Bot 会话，不能跨工程或跨 Bot 执行。', 403)
+      }
       if (runtimeRegistry.requiresExplicitModel(host) && !requestedModel) {
         const hostName = runtimeRegistry.get(host)?.displayName ?? host
         throw new WorkbenchError('INVALID_INPUT', `请先为 ${hostName} 助手手动选择模型后再发送。`, 400)
       }
-      const thinkingLevel = typeof runtime.thinkingLevel === 'string' ? runtime.thinkingLevel : null
 
       const options = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, parsed.assistantId))
 
@@ -296,7 +323,10 @@ export async function startRound(
       let extensionPolicy: AgentExtensionPolicy = 'readonly_only'
       let extensionSkipReason: string | null = null
       let workingDir: string | null = null
-      if (sandboxMode === 'required') {
+      if (runtimeRegistry.get(host)?.ordinaryOnly) {
+        extensionPolicy = 'none'
+        extensionSkipReason = 'controlled_tools_only'
+      } else if (sandboxMode === 'required') {
         extensionPolicy = 'none'
         extensionSkipReason = 'sandbox_mode'
         workingDir = null
@@ -349,10 +379,13 @@ export async function startRound(
           503,
         )
       }
-      const actualModel = probe.status.model
+      const actualModel = probe.status.model ? { provider: probe.status.model.provider, id: probe.status.model.id } : null
       const matchedModelSpec = actualModel
         ? probe.models.find(m => m.provider === actualModel.provider && m.id === actualModel.id) ?? null
         : null
+      if (thinkingLevel && runtimeRegistry.get(host)?.ordinaryOnly && !probe.status.thinkingLevels.includes(thinkingLevel)) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '当前模型不支持原推理档位，请重新核对。', 409)
+      }
       const resolvedModelVision: 'supported' | 'text_only' | 'unknown' =
         matchedModelSpec?.vision
         ?? (actualModel && !inferModelSupportsVision(actualModel) ? 'text_only' : 'unknown')
@@ -382,7 +415,15 @@ export async function startRound(
             400,
           )
         }
-        const modelMaxImages = matchedModelSpec?.inputLimits?.images?.maxPerMessage
+        const limits = matchedModelSpec?.inputLimits?.images
+        for (const image of pickedImages) {
+          const edge = Math.min(image.width, image.height)
+          if ((limits?.minEdge && edge < limits.minEdge) ||
+              (limits?.maxAspectRatio && Math.max(image.width, image.height) / edge > limits.maxAspectRatio)) {
+            throw new WorkbenchError('MULTIMODAL_MODEL_UNSUPPORTED', '图片短边过小或宽高比超出模型限制，请更换图片后重试。已保留草稿。', 400)
+          }
+        }
+        const modelMaxImages = limits?.maxPerMessage
         if (typeof modelMaxImages === 'number' && modelMaxImages > 0 && pickedImages.length > modelMaxImages) {
           throw new WorkbenchError(
             'INVALID_INPUT',
@@ -411,6 +452,7 @@ export async function startRound(
         useHome,
         fromQueuedNote,
         resolvedModelVision,
+        controlledOnly: runtimeRegistry.get(host)?.ordinaryOnly,
         actualModel,
       })
 
@@ -466,6 +508,9 @@ export async function startRound(
           fromQueuedNote,
           grantId: null,
           accessMode,
+          // A host default may resolve to a concrete model. Compare retries
+          // against the original selection and retain the resolved one for history.
+          requestedRuntime: { host, model: requestedModel, ...(thinkingLevel ? { thinkingLevel } : {}) },
           runtime: {
             host,
             model: actualModel,
@@ -547,6 +592,8 @@ export async function startRound(
           })
         }
 
+        checkRecipient()
+        runtimeRegistry.get(host)?.validateTarget?.(ctx.store.directory, requestedModel)
         const boundImages: UserImageAttachmentDto[] = pickedImages.length > 0 && ctx.chatMedia
           ? ctx.chatMedia.bindDraftImagesToRound(convId, jobId, pickedImages.map(i => i.mediaId))
           : pickedImages
@@ -593,6 +640,7 @@ export async function startRound(
           jobId,
           now,
           host,
+          model: actualModel,
           roundsCount: rounds.length,
           trimmedPrompt,
           rawDraft,
@@ -675,6 +723,8 @@ export async function startRound(
         ctx.activeJobs.set(jobId, {
           jobId,
           conversationId: convId,
+          host,
+          assistantId: parsed.assistantId,
           controller,
           promise: runPromise,
           diffs,

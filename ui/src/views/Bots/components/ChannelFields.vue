@@ -30,9 +30,9 @@ const matches = computed(() => candidates.value.filter(bot => [bot.settings.name
 const readiness = shallowRef<Record<string, string>>({})
 const runtimeKey = (bot: Assistant) => JSON.stringify(bot.settings.runtime)
 
-const piMembers = computed(() => eligible.value.filter(bot => bot.settings.runtime.host === 'pi'))
+const explicitMembers = computed(() => eligible.value.filter(bot => bot.settings.runtime.host === 'pi' || bot.settings.runtime.host === 'mcode'))
 
-watch(piMembers, (members, _, cleanup) => {
+watch(explicitMembers, (members, _, cleanup) => {
   const controller = new AbortController()
   cleanup(() => controller.abort())
   const runtimes = new Map(members.map(member => [runtimeKey(member), member.settings.runtime]))
@@ -101,7 +101,7 @@ function toggle(memberId: string, include: boolean) {
                 <strong :title="assistantLabel(bot, assistants)">{{ assistantLabel(bot, assistants) }}</strong>
                 <small class="muted" :title="bot.archived ? '已归档' : readiness[runtimeKey(bot)]">
                   {{ bot.archived ? '已归档' : agentHostLabels[bot.settings.runtime.host] }}
-                  <template v-if="selectedIds.has(bot.id) && !bot.archived"> · {{ bot.settings.runtime.host === 'pi' ? (readiness[runtimeKey(bot)] ?? '核对中') : '接手时核对' }}</template>
+                  <template v-if="selectedIds.has(bot.id) && !bot.archived"> · {{ bot.settings.runtime.host === 'pi' || bot.settings.runtime.host === 'mcode' ? (readiness[runtimeKey(bot)] ?? '核对中') : '接手时核对' }}</template>
                 </small>
               </span>
               <span v-if="bot.id === fields.defaultAssistantId" class="bot-member-default">默认接手</span>

@@ -157,7 +157,7 @@ export class BotAutoTitleService {
 
   schedule(input: AutoTitleScheduleInput): void {
     if (this.closing) return
-    if (this.inFlight.has(input.conversationId)) return
+    if (this.inFlight.has(input.conversationId) || getDefaultAgentRuntimeRegistry().get(input.host)?.ordinaryOnly) return
 
     const conv = this.directoryRepo.find(BOT_CONVERSATION_KIND, input.conversationId)
     if (!shouldAutoTitleConversation(conv, input.isChannel)) return

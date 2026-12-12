@@ -268,6 +268,14 @@ yss workbench bot stop --request-id export-case-02 --json
 
 `status` 分别返回受理状态和作业状态，等待到期见 `waitExpired`，待答复问题见 `pendingInputIds`。`result` 返回公开答复、文件证据及按作业关联的正式验收回执。答复不完整时，`replyIncompleteReason` 给出原因。已留存的单条活动超过长度上限时为 `activityTextTruncated`。文件证据未采集完整时，`evidence.changeCount` 为 `null`。查询成功的退出码表明查询操作成功，业务结果应读取答复及原验收回执。`stop` 后用 `status` 核对实际终态。
 
+#### 使用 MiniMax Code 助手
+
+在 Apple 芯片 Mac 的工作台中打开助手设置，选择 **MiniMax Code**。首版适配本机已安装的 `mcode 0.8.8`。使用 Magpie 等第三方服务无需登录 MiniMax 官方账号。在 Magpie 中为 MiniMax Code 启用模型后，点击「重新检测」，选择接收任务的服务与模型（例如 `Magpie` 下的 `group~yss`），确认后保存。
+
+YSS 可从工作台主机的 `~/.minimax/config.yaml` 识别使用标准本机配置的 Magpie，以及无需密钥的本机回环网关。同名服务优先采用 YSS 专用配置。其他需要密钥的服务和官方模型请按「查看安装和专用配置指引」单独配置。可用「测试连接」发送固定内容，可能消耗服务额度。请勿将密钥写进任务正文。
+
+使用上面的 `bot run` 命令指定该助手即可。单聊续办沿用原接收方。服务地址、账号或模型变化时，请核对专用配置，需要切换时另开会话。只使用 YSS 受控工具，完全访问也仅能修改授权范围内的文件。需要确认的文件修改回到工作台原问题卡处理。首版不提供终端、桌面和浏览器操控、Home 跨仓、跨 Bot 委派及自动交付。
+
 ### 推进单机个人进度与纯离线扫描
 
 单机模式（未绑定活跃团队共享轮次）使用 `spec-advance` 推进工作台中的个人阶段与客观状态；写入时校验 `requestId` 幂等（同 ID 同载荷返回原结果，同 ID 异载荷拒绝）与可选 `--expected-revision` 乐观锁，且项目存在活动/待恢复作业时返回 `LOCKED`、停用 Spec 拒绝更新：

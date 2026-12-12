@@ -26,6 +26,7 @@ import {
   type EmbeddedBrowserProjectionWithPartition,
 } from './round-embedded-browser.js'
 import { runReadOnlyHeartbeat } from './round-runner.js'
+import { guideActiveRound, type GuideActorContext, type GuideRoundResult } from './round-guidance.js'
 import { startRound } from './round-start-dispatcher.js'
 import type {
   ActiveRun,
@@ -85,6 +86,7 @@ export class BotRoundsService {
       handoff: deps?.handoff,
       botSearch: deps?.botSearch,
       bundleProfiles: deps?.bundleProfiles,
+      isStalled: deps?.isStalled,
       projectWriteClaimAcquirer: deps?.acquireProjectWriteClaim,
       getDelegation: () => deps?.delegation?.(),
       isClosing: () => this.closing,
@@ -184,6 +186,16 @@ export class BotRoundsService {
   /** Cancel an active job (`POST /api/jobs/:id/cancel`). */
   cancelJob(jobId: string): ModelRow {
     return cancelRoundJob(this.ctx, jobId)
+  }
+
+  /** FR-04.2 / MOB-06 / MOB-12: Unified 3-mode active-turn guidance (`steer` / `queue` / `interrupt`). */
+  async guide(
+    conversationId: string,
+    jobId: string,
+    body: unknown,
+    actor: GuideActorContext,
+  ): Promise<GuideRoundResult> {
+    return guideActiveRound(this.ctx, conversationId, jobId, body, actor)
   }
 
   /** Submit an answer for a waiting question input (`POST /api/jobs/:id/input`). */

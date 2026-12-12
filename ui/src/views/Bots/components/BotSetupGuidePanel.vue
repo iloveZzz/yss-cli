@@ -350,6 +350,7 @@ async function handleDraftBlur() {
 }
 
 async function handleHostChange(host: ExecutableAgentHost) {
+  if (host === 'mcode') return
   if (!view.value || busy.value || isRunning.value
     || host === view.value.session.runtime.host) return
   busy.value = true

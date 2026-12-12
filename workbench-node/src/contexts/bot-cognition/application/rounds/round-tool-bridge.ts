@@ -1,4 +1,5 @@
 import {
+  getDefaultAgentRuntimeRegistry,
   startEditServer,
   type DshFileWriteEvent,
   type EditServerHandle,
@@ -48,34 +49,44 @@ export async function startRoundEditServer(input: {
   let writeApproval: Promise<void> | undefined
   let approvalClaim: { release: () => void } | undefined
 
-  const verifyWriteScope = async () => {
+  const adapter = getDefaultAgentRuntimeRegistry().get(params.host)
+  const verifyScope = async (writing: boolean) => {
     const checkout = params.checkoutSnapshot
     if (!checkout || typeof checkout.projectId !== 'string' || controller.signal.aborted || ctx.isClosing()) {
       throw new WorkbenchError('CANCELED', '本轮写入已失效。', 409)
     }
     const current = await ctx.admin.checkout(checkout.projectId)
+    adapter?.validateTarget?.(ctx.store.directory, params.model)
     const catalog = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
     const assistant = asArray(catalog?.assistants).find(bot => bot.id === assistantId && bot.archived !== true)
     const channel = asArray(catalog?.channels).find(row => row.id === params.channelId && row.archived !== true)
     const memberIds = asObject(channel?.settings).memberIds
     const conversation = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
+    const runtime = asObject((!params.channelId && conversation?.runtime) || asObject(assistant?.settings).runtime)
+    if (adapter?.ordinaryOnly && (runtime.host !== params.host ||
+        asObject(runtime.model).provider !== params.model?.provider || asObject(runtime.model).id !== params.model?.id ||
+        (runtime.thinkingLevel ?? null) !== params.thinkingLevel)) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '本轮接手助手的模型已变化，请重新核对。', 409)
+    }
     const options = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, assistantId))
     const scope = computeBotFolderScope(options, current.projectId, current.path)
     if (
       !assistant || !conversation || conversation.archived === true ||
       (params.channelId && (!channel || !Array.isArray(memberIds) || !memberIds.includes(assistantId))) ||
       current.identity !== checkout.identity || asObject(conversation.checkout).projectId !== current.projectId ||
-      limitBotPermission(conversation.permission, options.permission) !== params.accessMode || scope.reason ||
+      (writing && limitBotPermission(conversation.permission, options.permission) !== params.accessMode) || scope.reason ||
       scope.mode !== params.folderScope?.mode ||
       JSON.stringify(Object.keys(scope.directories).sort()) !== JSON.stringify(Object.keys(params.folderScope.directories).sort()) ||
       ctx.contextSync?.isConversationInvalidated(convId)
     ) {
-      throw new WorkbenchError('CONCURRENT_CHANGE', '检出、权限或目录范围已变化，本轮写入已失效。', 409)
+      throw new WorkbenchError('CONCURRENT_CHANGE', '检出、权限或目录范围已变化，本轮文件访问已失效。', 409)
     }
     if (controller.signal.aborted || ctx.isClosing()) {
       throw new WorkbenchError('CANCELED', '本轮写入已失效。', 409)
     }
   }
+
+  const verifyWriteScope = () => verifyScope(true)
 
   const requestWriteApproval = async (target: { path: string; action: 'write' | 'edit' }, signal: AbortSignal) => {
     await verifyWriteScope()
@@ -319,7 +330,7 @@ export async function startRoundEditServer(input: {
   })
 
   const delegation = ctx.getDelegation()
-  const delegationTools = delegation && !params.fromQueuedNote && !params.fromExternalRequest
+  const delegationTools = !adapter?.ordinaryOnly && delegation && !params.fromQueuedNote && !params.fromExternalRequest
     ? delegation.createToolBridge({
         conversationId: convId,
         jobId,
@@ -349,7 +360,7 @@ export async function startRoundEditServer(input: {
       || id.endsWith('/open-code-review-delegate'))
   const allowDelegateTools = !(delegateSkillEntries.length > 0 && delegateSkillEntries.every(([, c]) => c.enabled === false))
 
-  const ocrTools = hasCheckout && params.checkoutRoot && !scopeBlocked
+  const ocrTools = !adapter?.ordinaryOnly && hasCheckout && params.checkoutRoot && !scopeBlocked
     ? createReadOnlyOcrTools({
         repoRoot: params.checkoutRoot,
         hasScopeRestriction: allowedDirs.length > 0,
@@ -365,6 +376,11 @@ export async function startRoundEditServer(input: {
   editServer = await startEditServer({
     root: params.checkoutRoot ?? privateCwd,
     allowFileTools: hasCheckout && !params.home,
+    verifyToolAccess: adapter?.ordinaryOnly ? async () => {
+      if (controller.signal.aborted || ctx.contextSync?.isConversationInvalidated(convId)) throw new WorkbenchError('CANCELED', '本轮已失效。', 409)
+      if (hasCheckout && !scopeBlocked) await verifyScope(false)
+      else adapter.validateTarget?.(ctx.store.directory, params.model)
+    } : undefined,
     getContextWatermark,
     ...wordTools,
     ...(ocrTools ? { ocrTools } : {}),

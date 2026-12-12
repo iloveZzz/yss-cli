@@ -144,7 +144,7 @@ export class DelegationToolPack {
       const settings = asObj(row.settings)
       const runtime = asObj(settings.runtime)
       const host = normalizeActiveAgentHost(runtime.host)
-      if (!host) continue
+      if (!host || runtimeRegistry.get(host)?.ordinaryOnly) continue
       const model = runtime.model && typeof runtime.model === 'object' && !Array.isArray(runtime.model)
         ? (runtime.model as { provider?: unknown; id?: unknown })
         : null

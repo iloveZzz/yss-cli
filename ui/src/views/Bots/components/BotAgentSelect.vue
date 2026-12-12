@@ -9,7 +9,7 @@ const props = withDefaults(defineProps<{
   id?: string
   disabled?: boolean
   size?: 'mini' | 'xs' | 'sm' | 'default'
-  availability?: Record<ExecutableAgentHost, { available: boolean }>
+  availability?: Partial<Record<ExecutableAgentHost, { available: boolean }>>
 }>(), {
   size: 'default',
 })
@@ -26,8 +26,8 @@ function select(host: unknown) {
       <SelectValue placeholder="选择 CLI" />
     </SelectTrigger>
     <SelectContent align="start" class="w-(--reka-select-trigger-width)">
-      <SelectItem v-for="host in botHosts" :key="host" :value="host">
-        {{ agentHostLabels[host] }}{{ availability?.[host].available === false ? '（未就绪）' : '' }}
+      <SelectItem v-for="host in botHosts.filter(item => !availability || item in availability)" :key="host" :value="host">
+        {{ agentHostLabels[host] }}{{ availability?.[host]?.available === false ? '（未就绪）' : '' }}
       </SelectItem>
     </SelectContent>
   </Select>

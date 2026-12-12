@@ -298,6 +298,7 @@ export async function resolveTurnContext(
     accessMode: BotPermission
     useHome: boolean
     fromQueuedNote: boolean
+    controlledOnly?: boolean
     resolvedModelVision: 'supported' | 'text_only' | 'unknown'
     actualModel: { provider: string, id: string } | null
   },
@@ -438,7 +439,7 @@ export async function resolveTurnContext(
     conversationConfig: convGuiConfig,
     hasBoundValidProject: Boolean(checkoutSnapshot && folderScope?.mode !== 'blocked'),
     modelSupportsVision,
-    forceG0: fromQueuedNote,
+    forceG0: fromQueuedNote || input.controlledOnly === true,
   })
   if (!resolvedGui.ok) {
     throw new WorkbenchError(resolvedGui.code, resolvedGui.message, 409)

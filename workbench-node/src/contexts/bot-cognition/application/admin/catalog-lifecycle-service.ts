@@ -92,7 +92,7 @@ export class CatalogLifecycleService {
         checkCatalogVersion()
         const settings = assistantSettingsSchema.parse(body.settings)
         const runtimeRegistry = getDefaultAgentRuntimeRegistry()
-        if (runtimeRegistry.requiresExplicitModel(settings.runtime.host) && !settings.runtime.model) {
+        if (runtimeRegistry.requiresExplicitModel(settings.runtime.host) && !runtimeRegistry.get(settings.runtime.host)?.ordinaryOnly && !settings.runtime.model) {
           const hostName = runtimeRegistry.get(settings.runtime.host)?.displayName ?? settings.runtime.host
           throw new WorkbenchError('INVALID_INPUT', `请为 ${hostName} 助手手动选择一个模型。`, 400)
         }

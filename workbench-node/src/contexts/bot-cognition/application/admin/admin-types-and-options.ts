@@ -120,7 +120,7 @@ export const piModelSchema = z.object({
 }).strict()
 
 export const botRuntimeSchema = z.object({
-  host: z.enum(['pi', 'dsh', 'grok']),
+  host: z.enum(['pi', 'dsh', 'mcode', 'grok']),
   model: piModelSchema.nullable().default(null),
   thinkingLevel: z.string().max(32).optional(),
 })

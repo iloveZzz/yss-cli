@@ -54,7 +54,7 @@ export async function executeRound(
     rmSync(privateCwd, { recursive: true, force: true })
     mkdirSync(privateCwd, { recursive: true })
 
-    guiBroker = await createRoundGuiBroker(ctx, params)
+    if (!getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly) guiBroker = await createRoundGuiBroker(ctx, params)
 
     let liveContextUsage = ctx.contextSync?.getSession(convId)?.contextUsage ?? null
     let lastPersistedUsageRatio: number | null = liveContextUsage?.ratio ?? null
@@ -108,6 +108,7 @@ export async function executeRound(
     const registry = getDefaultAgentRuntimeRegistry()
     const sessionsDir = join(ctx.store.directory, `bot-${host}-sessions`, convId)
     const res = await registry.runTurn(host, {
+      purpose: 'bot-round',
       dataDir: ctx.store.directory,
       runId: jobId,
       privateCwd,
@@ -336,6 +337,7 @@ export async function runReadOnlyHeartbeat(
   const requestedModel = rawModel && typeof rawModel.provider === 'string' && typeof rawModel.id === 'string'
     ? { provider: rawModel.provider, id: rawModel.id }
     : null
+  if (registry.get(preferredHost)?.ordinaryOnly) throw new WorkbenchError('NOT_READY', '当前助手的宿主不支持定时跟进。', 503)
   if (registry.requiresExplicitModel(preferredHost) && !requestedModel) {
     const hostName = registry.get(preferredHost)?.displayName ?? preferredHost
     throw new WorkbenchError('INVALID_INPUT', `该 ${hostName} 助手尚未选择模型，无法执行自动跟进。`, 400)

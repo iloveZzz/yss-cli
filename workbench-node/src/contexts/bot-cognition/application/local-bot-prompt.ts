@@ -22,6 +22,12 @@ export const sendSchema = z.object({
   requestId: identifier,
   prompt: z.string().max(32 * 1024),
   assistantId: identifier,
+  expectedRuntime: z.object({
+    thinkingLevel: z.string().max(64).nullable().optional(),
+    host: z.string().min(1).max(32),
+    model: z.object({ provider: z.string().max(64), id: z.string().max(128) }).nullable(),
+  }).optional(),
+  expectedDefaultId: identifier.optional(),
   version: z.int().nonnegative(),
   draftVersion: z.int().nonnegative(),
   grantId: identifier.nullable(),

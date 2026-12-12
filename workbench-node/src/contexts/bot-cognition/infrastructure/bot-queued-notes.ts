@@ -256,7 +256,7 @@ export class BotQueuedNotesService {
    */
   onConversationRoundFinished(
     conversationId: string,
-    outcome: { succeeded: boolean, isHeartbeatRound?: boolean, reason?: string },
+    outcome: { succeeded: boolean, isHeartbeatRound?: boolean, reason?: string, prohibitAutoContinue?: boolean },
   ): {
     action: 'none' | 'auto_continue_readonly' | 'ready_to_send' | 'retained'
     notes: StoredQueuedNote[]
@@ -272,7 +272,7 @@ export class BotQueuedNotesService {
       return { action: 'retained', notes: retained, combinedPrompt: null }
     }
 
-    const wantsAutoContinue = !outcome.isHeartbeatRound && pending.some(n => n.autoContinueReadOnly)
+    const wantsAutoContinue = !outcome.isHeartbeatRound && !outcome.prohibitAutoContinue && pending.every(n => n.autoContinueReadOnly)
     const now = new Date().toISOString()
 
     if (wantsAutoContinue) {
@@ -376,12 +376,20 @@ export class BotQueuedNotesService {
   }
 
   /** Manual one-click send of `readyToSend` notes for a single-chat conversation (strictly read-only). */
-  consumeReadyToSend(conversationId: string): { notes: StoredQueuedNote[], combinedPrompt: string } {
+  consumeReadyToSend(conversationId: string, expectedNotes?: unknown): { notes: StoredQueuedNote[], combinedPrompt: string } {
     const ready = this.allNotes().filter(
       n => n.targetKind === 'conversation' && n.targetId === conversationId && n.status === 'readyToSend',
     )
     if (ready.length === 0) {
       throw new WorkbenchError('CONFLICT', '当前会话没有待发送的队列补充条目。', 409)
+    }
+    if (expectedNotes !== undefined) {
+      const snapshot = z.array(z.object({ id: opaqueId, revision: z.int().positive() }))
+        .max(MAX_UNCONSUMED_QUEUED_NOTES).parse(expectedNotes)
+      if (snapshot.length !== ready.length || ready.some((n, index) =>
+        n.id !== snapshot[index].id || n.revision !== snapshot[index].revision)) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '待发送的队列已变化，请核对最新内容后再发送。', 409)
+      }
     }
     const now = new Date().toISOString()
     const consumed: StoredQueuedNote[] = []

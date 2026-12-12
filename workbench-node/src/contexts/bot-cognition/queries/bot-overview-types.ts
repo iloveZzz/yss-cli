@@ -171,6 +171,7 @@ export function hostLabel(raw: unknown): string {
   const value = asString(raw).trim().toLowerCase()
   if (value === 'pi') return 'Pi'
   if (value === 'dsh') return 'DeepSeek Harness'
+  if (value === 'mcode') return 'MiniMax Code'
   if (value === 'grok') return 'Grok Build'
   return value ? String(raw) : '宿主待核对'
 }

@@ -39,7 +39,7 @@ export interface SeenSkillItem {
 
 export interface StoredConversationSession {
   [key: string]: unknown
-  host: 'dsh' | 'pi'
+  host: 'dsh' | 'pi' | 'mcode'
   assistantId: string
   roundCount: number
   /** Static/resident baseline digest ONLY — excludes dynamic topic-recalled items & visual metadata like avatar. */

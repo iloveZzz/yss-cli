@@ -1,11 +1,17 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { guideRecipient } from '@yss/protocol/bot-guidance'
+import { agentHostLabels } from '@/services/workbench-platform'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { errorMessage } from '@/services/workbench'
+import { ApiError, errorMessage } from '@/services/workbench'
 import {
+  guideBotTurn,
+  type Assistant,
+  type QueueRecipient,
+  type TurnGuide,
   editBotQueuedNote,
   enqueueBotQueuedNote,
   listBotQueuedNotes,
@@ -21,6 +27,13 @@ const props = defineProps<{
   active: boolean
   readOnly?: boolean
   projectUnavailable?: boolean
+  guidanceJob?: string
+  activeAssistantId?: string
+  channelMembers?: Assistant[]
+  waiting?: boolean
+  channel?: boolean
+  recipient?: QueueRecipient
+  recipientLabel?: string
 }>()
 
 const emit = defineEmits<{ changed: [] }>()
@@ -33,6 +46,88 @@ const editDraft = ref('')
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
+
+type PendingGuide = { job: string; request: TurnGuide }
+const receiptKey = 'yss.bot.guide.' + props.targetId
+function readPending() {
+  if (props.targetKind !== 'conversation' || props.readOnly) return
+  try {
+    const value: PendingGuide = JSON.parse(sessionStorage.getItem(receiptKey) ?? 'null')
+    if (typeof value?.job === 'string' && typeof value.request?.requestId === 'string' &&
+        typeof value.request.text === 'string') return value
+  } catch { /* In-memory recovery still works if storage is unavailable. */ }
+}
+function rememberPending(item: PendingGuide, resolved = false) {
+  try {
+    if (!resolved) sessionStorage.setItem(receiptKey, JSON.stringify(item))
+    else if (readPending()?.request.requestId === item.request.requestId) sessionStorage.removeItem(receiptKey)
+  } catch { /* Keep the current view usable without session storage. */ }
+}
+const checking = ref<PendingGuide | undefined>(readPending())
+const redirect = ref<{ request: TurnGuide; label: string }>()
+watch(() => props.guidanceJob, () => { redirect.value = undefined })
+async function guide(mode: TurnGuide['mode'], note?: BotQueuedNoteItem, confirm = false) {
+  if (busy.value || props.readOnly) return
+  const job = checking.value?.job ?? props.guidanceJob
+  if (!job) return
+  const request: TurnGuide | undefined = checking.value?.request ?? (confirm ? redirect.value?.request : {
+    requestId: crypto.randomUUID(), mode, text: note?.content ?? draft.value.trim(),
+    ...(note ? { withdrawQueuedNoteId: note.id } : {}),
+    ...(props.waiting ? { confirmAbortWaiting: true } : {}),
+  })
+  if (!request?.text) return
+  if (!checking.value && mode === 'interrupt' && !confirm) {
+    let label = ''
+    if (props.channel) {
+      const members = props.channelMembers ?? []
+      const id = guideRecipient(request.text, members.map(a => ({ id: a.id, name: a.settings.name })), props.activeAssistantId ?? '')
+      const target = members.find(a => a.id === id)
+      if (!target) {
+        error.value = '接手成员不明确或已离开频道，请只 @ 一位当前成员，并在名字后留空格。'
+        return
+      }
+      request.assistantId = target.id
+      request.expectedAssistantVersion = target.version
+      const { name, runtime } = target.settings
+      const model = runtime.model ? runtime.model.provider + ' / ' + runtime.model.id : '当前默认模型'
+      if (!runtime.model && runtime.host !== 'dsh') {
+        error.value = '请先为接手助手选择模型。'
+        return
+      }
+      label = (id === props.activeAssistantId ? '继续交给' : '改交给') + name + ' · ' + agentHostLabels[runtime.host] + ' · ' + model
+    }
+    error.value = notice.value = ''
+    redirect.value = { request, label }
+    return
+  }
+  redirect.value = undefined
+  busy.value = true
+  const pending = { job, request }
+  rememberPending(pending)
+  notice.value = error.value = ''
+  try {
+    const result = await guideBotTurn(props.targetId, job, request, !!checking.value)
+    rememberPending(pending, true)
+    checking.value = undefined
+    notice.value = result.queuedNoteId ? '已转入下轮，可编辑或撤回。' : result.message
+    if (!request.withdrawQueuedNoteId && draft.value.trim() === request.text) draft.value = ''
+    await load()
+    emit('changed')
+  } catch (err) {
+    if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408 &&
+        String(err.context.uncertain) !== 'true') {
+      rememberPending(pending, true)
+      checking.value = undefined
+      error.value = errorMessage(err)
+      if (!draft.value) draft.value = request.text
+      else if (draft.value.trim() !== request.text) error.value += ' 未发送的指令为「' + request.text + '」。'
+      await load()
+    } else {
+      checking.value = { job, request }
+      notice.value = '送达结果待核对，暂不重发或排队。'
+    }
+  } finally { busy.value = false }
+}
 
 const visibleNotes = computed(() =>
   notes.value.filter(n => n.status !== 'withdrawn' && n.status !== 'consumed'),
@@ -67,9 +162,11 @@ async function submitNote() {
       content: draft.value.trim(),
       autoContinueReadOnly: props.targetKind === 'conversation' ? autoContinue.value : false,
     })
+    const continued = autoContinue.value
+    autoContinue.value = false
     draft.value = ''
     notice.value = props.targetKind === 'conversation'
-      ? (autoContinue.value ? '已加入下轮队列（本轮结束后将自动以只读继续 1 轮，绝不继承编辑授权）。' : '已加入下轮队列（本轮结束后可一键只读发送）。')
+      ? (continued ? '已加入下轮队列（本轮结束后将自动以只读继续 1 轮，绝不继承编辑授权）。' : '已加入下轮队列（本轮结束后可一键只读发送）。')
       : '已加入下轮补充队列，将在下一 Mandate 子轮边界生效。'
     await load()
     emit('changed')
@@ -132,18 +229,28 @@ async function handleRequeue(id: string) {
   }
 }
 
-async function handleSendReady() {
-  if (props.projectUnavailable) return
+const confirmingRecipient = ref(false)
+watch([() => props.active, () => JSON.stringify(props.recipient), () => props.recipientLabel,
+  () => visibleNotes.value.map(n => n.id + '/' + n.revision).join(',')], () => { confirmingRecipient.value = false })
+
+async function handleSendReady(confirmed = false) {
+  if (props.projectUnavailable || props.readOnly || props.active || busy.value || checking.value) return
+  if (props.channel && !confirmed) { confirmingRecipient.value = true; return }
+  if (props.channel && (!props.recipient || !confirmingRecipient.value)) return
+  confirmingRecipient.value = false
   busy.value = true
   error.value = ''
   notice.value = ''
   try {
-    await sendConversationQueuedNotes(props.targetId)
+    const expectedNotes = visibleNotes.value.filter(n => n.status === 'readyToSend').map(({ id, revision }) => ({ id, revision }))
+    await sendConversationQueuedNotes(props.targetId, props.recipient, expectedNotes)
     notice.value = '已以严格只读模式发送队列补充轮次（未改底部草稿与待发送编辑授权）。'
     await load()
     emit('changed')
   } catch (err) {
     error.value = errorMessage(err)
+    await load()
+    emit('changed')
   } finally {
     busy.value = false
   }
@@ -152,42 +259,60 @@ async function handleSendReady() {
 
 <template>
   <section
-    v-if="active || visibleNotes.length > 0"
+    v-if="active || visibleNotes.length > 0 || checking || error"
     class="mb-2 rounded-md border border-border/80 bg-muted/35 p-2.5 text-xs"
     aria-label="下轮补充队列"
   >
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <strong>下轮生效队列（Queued Note · {{ visibleNotes.length }} 条）</strong>
+      <strong>{{ guidanceJob ? '本轮引导与下轮队列' : '下轮补充队列' }} · {{ visibleNotes.length }} 条</strong>
+      <span v-if="channel && hasReadyToSend" class="break-all">下一轮交给 {{ recipientLabel || '待选成员' }}</span>
       <Button
-        v-if="!readOnly && hasReadyToSend && !active"
+        v-if="!readOnly && hasReadyToSend && !active && !confirmingRecipient"
         type="button"
         size="sm"
         variant="outline"
-        :disabled="busy || projectUnavailable"
-        @click="handleSendReady"
+        :disabled="busy || projectUnavailable || (channel && !recipient) || !!checking"
+        @click="handleSendReady()"
       >
-        一键以只读发送队列
+        {{ channel ? '确认接收方并只读发送' : '一键以只读发送队列' }}
       </Button>
+    </div>
+    <div v-if="confirmingRecipient && !readOnly && !active && hasReadyToSend" class="mt-2 flex flex-wrap items-center gap-2" role="alert">
+      <span class="break-all">确认将队列中的待发送文字交给 {{ recipientLabel }}？本次只读，输入框中的草稿和图片不变。</span>
+      <Button type="button" size="sm" variant="outline" @click="confirmingRecipient = false">取消</Button>
+      <Button type="button" size="sm" :disabled="busy || !recipient || projectUnavailable" @click="handleSendReady(true)">确认只读发送</Button>
     </div>
     <p v-if="!readOnly && hasReadyToSend && !active && projectUnavailable" class="mt-1.5 text-muted-foreground">
       当前会话的绑定项目不可用，待发送的队列补充已保留。
     </p>
 
-    <div v-if="!readOnly && active" class="mt-2 space-y-1.5">
-      <div class="flex flex-wrap gap-2">
+    <div v-if="checking" class="mt-2 flex flex-wrap items-center gap-2">
+      <span class="break-all">{{ checking.request.text }}</span>
+      <Button type="button" size="sm" variant="outline" :disabled="busy" @click="guide(checking.request.mode)">核对原请求</Button>
+    </div>
+    <div v-else-if="!readOnly && active" class="mt-2 space-y-1.5">
+      <div v-if="!redirect" class="flex flex-wrap gap-2">
         <Input
           v-model="draft"
           class="flex-1"
-          placeholder="当前轮运行中：输入下轮生效的补充指令（零运行时中断）"
+          :placeholder="guidanceJob ? '输入补充指令' : '输入下轮生效的补充指令'"
           maxlength="2000"
           :disabled="busy"
-          @keyup.enter="submitNote"
+          @keyup.enter="guidanceJob ? !waiting && guide('steer') : submitNote()"
         />
+        <Button v-if="guidanceJob" type="button" size="sm" :disabled="waiting || busy || !draft.trim()" @click="guide('steer')">追加到本轮</Button>
+        <Button v-if="guidanceJob" type="button" size="sm" variant="ghost" :disabled="busy || !draft.trim()" @click="guide('interrupt')">中止并改向</Button>
         <Button type="button" size="sm" variant="outline" :disabled="busy || !draft.trim()" @click="submitNote">
           加入下轮队列
         </Button>
       </div>
-      <div v-if="targetKind === 'conversation'" class="flex items-center gap-2">
+      <div v-if="redirect" class="flex flex-wrap items-center gap-2" role="alert">
+        <span class="break-all">确认中止当前轮次并发送「{{ redirect.request.text }}」？{{ waiting ? '中止后当前问题或写入申请将失效。' : '' }}</span>
+        <span v-if="redirect.label" class="basis-full break-all font-medium">{{ redirect.label }}</span>
+        <Button type="button" size="sm" variant="outline" @click="redirect = undefined">取消</Button>
+        <Button type="button" size="sm" variant="destructive" @click="guide('interrupt', undefined, true)">确认中止并改向</Button>
+      </div>
+      <div v-if="targetKind === 'conversation' && !channel" class="flex items-center gap-2">
         <Checkbox
           :id="`qnote-auto-${targetId}`"
           :model-value="autoContinue"
@@ -207,8 +332,9 @@ async function handleSendReady() {
             {{ item.status === 'queued' ? '待下轮生效' : item.status === 'readyToSend' ? '待一键只读发送' : '已保留未消费' }}
             <template v-if="item.autoContinueReadOnly"> · 自动只读继续 1 轮</template>
           </span>
-          <div v-if="!readOnly" class="flex flex-wrap gap-1">
-            <Button v-if="item.status === 'queued' && editingId !== item.id" type="button" size="sm" variant="ghost" :disabled="busy" @click="startEdit(item)">编辑</Button>
+          <div v-if="!readOnly && !checking && !redirect" class="flex flex-wrap gap-1">
+            <Button v-if="guidanceJob && item.status === 'queued'" type="button" size="sm" variant="ghost" :disabled="busy || !!checking" @click="guide('interrupt', item)">中止并改向</Button>
+            <Button v-if="item.status !== 'unconsumed_retained' && editingId !== item.id" type="button" size="sm" variant="ghost" :disabled="busy" @click="startEdit(item)">编辑</Button>
             <Button v-if="item.status === 'unconsumed_retained'" type="button" size="sm" variant="outline" :disabled="busy" @click="handleRequeue(item.id)">重新入队</Button>
             <Button type="button" size="sm" variant="ghost" :disabled="busy" @click="handleWithdraw(item.id)">撤回</Button>
           </div>
@@ -225,6 +351,7 @@ async function handleSendReady() {
       </li>
     </ul>
 
+    <p v-if="!active && draft && error" class="break-all select-all">未发送的指令 · {{ draft }}</p>
     <p v-if="error" role="alert" class="mt-1.5 text-destructive">{{ error }}</p>
     <p v-if="notice" role="status" class="mt-1.5 text-muted-foreground">{{ notice }}</p>
   </section>

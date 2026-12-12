@@ -1,5 +1,6 @@
 import { existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
 import type { GuiRoundBroker } from '../../../execution-sandbox/index.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { readJob } from '../../../../kernel/storage/local-activities.js'
@@ -284,6 +285,16 @@ export function finalizeRound(
     resultPayload = { memoryCandidate }
   }
 
+  const drainedSteers = getDefaultAgentRuntimeRegistry()
+    .drainUnconsumedSteers(params.host, jobId)
+    .map((s) => ({
+      ...s,
+      conversationId: convId,
+      jobId,
+    }))
+  const hasUnconsumedSteers = drainedSteers.length > 0
+  const steerUnconfirmed = Boolean(ctx.activeJobs.get(jobId)?.pendingSteerRequestId)
+
   const finalReplyText = readLatestAgentText(ctx.store, jobId)
   const fullRoundReplyText = readFullRoundAgentText(ctx.store, jobId)
   const latestRow = ctx.jobLedger.findJob(jobId)
@@ -311,6 +322,7 @@ export function finalizeRound(
           payload: {
             status: finalStatus,
             ...(finalError ? { error: finalError } : {}),
+            ...(hasUnconsumedSteers ? { unconsumedSteers: drainedSteers } : {}),
           },
           createdAt: endAt,
         },
@@ -356,11 +368,13 @@ export function finalizeRound(
   }
   // FR-04.2: Settle queued notes for solo conversations (readyToSend by default, at most 1 strictly read-only auto-continue,
   // or retain as unconsumed_retained on failure/stop/cancel).
-  if (!params.isChannel && !params.delegation && ctx.queuedNotes) {
+  if (!params.delegation && ctx.queuedNotes) {
     const settled = ctx.queuedNotes.onConversationRoundFinished(convId, {
-      succeeded: finalStatus === 'completed',
+      succeeded: finalStatus === 'completed' && !hasUnconsumedSteers && !steerUnconfirmed,
       isHeartbeatRound: false,
-      reason: finalStatus,
+      prohibitAutoContinue: params.isChannel || params.fromQueuedNote,
+      reason: steerUnconfirmed ? '轮中指令送达待核对，已暂停自动接续。'
+        : hasUnconsumedSteers ? 'unconsumed_steer_paused_auto_continue' : finalStatus,
     })
     if (settled.action === 'auto_continue_readonly' && settled.combinedPrompt) {
       const liveConv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
@@ -371,6 +385,7 @@ export function finalizeRound(
           {
             requestId: `qauto_${newId().slice(0, 16)}`,
             prompt: settled.combinedPrompt,
+            expectedRuntime: asObject(latestRow && recordedJob(latestRow).bot).requestedRuntime,
             assistantId,
             version: Number(liveConv.version ?? 0),
             draftVersion: Number(liveDraft.version ?? 0),

@@ -29,7 +29,7 @@ export type OverviewKindDto = z.infer<typeof overviewKindSchema>
 export const overviewToneSchema = z.enum(['attention', 'running', 'success', 'neutral'])
 export type OverviewToneDto = z.infer<typeof overviewToneSchema>
 
-export const executableAgentHostSchema = z.enum(['pi', 'dsh'])
+export const executableAgentHostSchema = z.enum(['pi', 'dsh', 'mcode'])
 export type ExecutableAgentHost = z.infer<typeof executableAgentHostSchema>
 export type AgentHost = ExecutableAgentHost | 'grok'
 

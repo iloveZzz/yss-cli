@@ -1,6 +1,7 @@
 import { WorkbenchError } from '../../protocol.js'
 import { CapabilityPolicy } from '../../runtime/capability-policy.js'
 import { DshExecutionAdapter, type DshAdapterDeps } from './dsh/dsh-adapter.js'
+import { MiniMaxCodeAdapter } from './mcode/adapter.js'
 import { PiExecutionAdapter, type PiAdapterDeps } from './pi/pi-adapter.js'
 import {
   isLegacyReadOnlyHost,
@@ -13,7 +14,10 @@ import {
   type AgentProbeInput,
   type AgentProbeResult,
   type AgentRuntimeStatus,
+  type AgentSteerInput,
+  type AgentSteerResult,
   type AgentToolHintMode,
+  type AgentTrackedSteer,
   type AgentTurnRequest,
   type AgentTurnResult,
   type NormalizedModelListResult,
@@ -27,7 +31,7 @@ export interface AgentRuntimeRegistryOptions {
 }
 
 /**
- * Anti-Corruption Layer registry for active agent runtime ports (`pi` and `dsh`),
+ * Anti-Corruption Layer registry for active agent runtime ports,
  * eliminating direct host imports and `pi`/`dsh` conditionals in business layers (FR-05 / AC-05).
  */
 export class AgentRuntimeRegistry {
@@ -36,6 +40,7 @@ export class AgentRuntimeRegistry {
   constructor(capabilities: CapabilityPolicy = new CapabilityPolicy(), options: AgentRuntimeRegistryOptions = {}) {
     this.register(new PiExecutionAdapter(options.pi))
     this.register(new DshExecutionAdapter(capabilities, options.dsh))
+    this.register(new MiniMaxCodeAdapter())
   }
 
   register(port: AgentExecutionPort): void {
@@ -94,7 +99,7 @@ export class AgentRuntimeRegistry {
     const out: Array<{ readonly host: AgentHostKind, readonly probe: AgentProbeResult, readonly modelLabel: string }> = []
     for (const host of order) {
       const port = this.get(host)
-      if (!port) continue
+      if (!port || port.ordinaryOnly) continue
       const probe = await port.probe({ dataDir, force: options?.force, signal: options?.signal }).catch(() => null)
       if (probe && port.isIsolatedReady(probe)) {
         out.push({ host, probe, modelLabel: probe.status.model?.id ?? `${host}-default` })
@@ -116,6 +121,7 @@ export class AgentRuntimeRegistry {
   ): Promise<{ readonly host: AgentHostKind, readonly probe: AgentProbeResult, readonly model: { readonly provider: string, readonly id: string } | null } | null> {
     const baseOrder = options?.preferredOrder?.length ? [...options.preferredOrder] : this.listSupportedHosts()
     const preferred = normalizeActiveAgentHost(options?.preferredHost)
+    if (preferred && this.get(preferred)?.ordinaryOnly) return null
     const order = preferred
       ? [preferred, ...baseOrder.filter(h => h !== preferred)]
       : baseOrder
@@ -123,7 +129,7 @@ export class AgentRuntimeRegistry {
     for (let i = 0; i < order.length; i += 1) {
       const host = order[i]
       const port = this.get(host)
-      if (!port) continue
+      if (!port || port.ordinaryOnly) continue
       const probe = await port.probe({
         dataDir,
         force: options?.force,
@@ -166,6 +172,22 @@ export class AgentRuntimeRegistry {
 
   runTurn(rawHost: string, request: AgentTurnRequest): Promise<AgentTurnResult> {
     return this.requirePort(rawHost).runTurn(request)
+  }
+
+  supportsMidTurnSteer(rawHost: string): boolean {
+    return this.get(rawHost)?.supportsMidTurnSteer === true
+  }
+
+  async steerActiveRun(rawHost: string, runId: string, input: AgentSteerInput): Promise<AgentSteerResult> {
+    const port = this.get(rawHost)
+    if (!port?.supportsMidTurnSteer || !port.steerActiveRun) {
+      return { accepted: false, steerId: input.steerId, disposition: 'unsupported_host' }
+    }
+    return port.steerActiveRun(runId, input)
+  }
+
+  drainUnconsumedSteers(rawHost: string, runId: string): AgentTrackedSteer[] {
+    return this.get(rawHost)?.drainUnconsumedSteers?.(runId) ?? []
   }
 
   resolveDefaultModel(rawHost: string, role: AgentModelRole): { readonly provider: string, readonly id: string } | null {

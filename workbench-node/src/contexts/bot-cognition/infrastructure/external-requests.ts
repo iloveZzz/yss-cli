@@ -168,7 +168,7 @@ export class BotExternalRequests {
       const projectId = asObject(conversation.checkout).projectId
       if (typeof projectId !== 'string') throw new WorkbenchError('CONFLICT', '普通 Bot CLI 交办需要在原会话绑定一个工程。', 409)
       const binding = { conversationId: String(conversation.id), assistantId: String(conversation.ownerId), projectId,
-        fingerprint, task: input.task, rejected: false }
+        runtime: conversation.runtime, fingerprint, task: input.task, rejected: false }
       records.push({ kind: requestKind, id: input.requestId, payload: binding })
       this.store.commitEffectsInTx({ records })
       return { changed: true, result: binding }
@@ -196,6 +196,7 @@ export class BotExternalRequests {
         throw new WorkbenchError('CONFLICT', '本会话已有未结束的轮次，本次指令尚未受理。', 409, { reason: 'conversationBusy' })
       }
       await this.rounds.start(binding.conversationId, { requestId: input.requestId, assistantId: binding.assistantId,
+        expectedRuntime: binding.runtime ?? undefined,
         version: conversation.version, draftVersion: 0, grantId: null, prompt: input.task }, { externalRequest: true, homeOwner: true })
       return this.status(input.requestId)
     } catch (error) {

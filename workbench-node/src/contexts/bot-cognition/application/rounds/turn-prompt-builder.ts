@@ -39,6 +39,7 @@ export function assembleTurnPromptAndSession(
     jobId: string
     now: string
     host: AgentHostKind
+    model: { provider: string, id: string } | null
     roundsCount: number
     trimmedPrompt: string
     rawDraft: ModelRow
@@ -94,6 +95,8 @@ export function assembleTurnPromptAndSession(
   )
   const preparedPrior = canResumeConsecutiveTurn
     ? registry.prepareSession(host, {
+        dataDir: ctx.store.directory,
+        model: input.model,
         sessionsDir: join(ctx.store.directory, `bot-${host}-sessions`, convId),
         sessionId: typeof sessionRec?.dshSessionId === 'string' ? sessionRec.dshSessionId : null,
         sessionFile: typeof sessionRec?.piSessionFile === 'string' ? sessionRec.piSessionFile : null,
@@ -341,7 +344,10 @@ export function assembleTurnPromptAndSession(
   const delegationSummarySection = !isDelegationRun
     ? (ctx.getDelegation()?.getActiveSummaryForPrompt(convId) ?? '')
     : ''
-  const fullPrompt = [shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections]
+  const toolLimits = registry.get(host)?.ordinaryOnly
+    ? '仅可使用当前轮列出的 mcp__yss__ 工具。禁止使用原生工具、通用搜索与转调、命令执行、设备操控及跨 Bot 委派。对用户要求但无法执行的测试、截图等明确说明未执行及原因。'
+    : ''
+  const fullPrompt = [toolLimits, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections]
     .filter(Boolean).join('\n\n')
 
   return {

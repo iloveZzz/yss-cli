@@ -6,6 +6,7 @@ import { errorMessage } from '@/services/workbench'
 import type { AgentModelOption } from '@/services/workbench-agent'
 import { getBotModels, type BotRuntime } from '@/services/workbench-bots'
 import { agentHostLabels, isExecutableAgentHost, type PiModel } from '@/services/workbench-platform'
+import { miniMaxModelLabel } from './minimax-model-label'
 
 const props = defineProps<{
   runtime: BotRuntime
@@ -30,14 +31,16 @@ let fetchController: AbortController | undefined
 let loadedHost: string | undefined
 
 const hostLabel = computed(() => agentHostLabels[props.runtime.host] ?? props.runtime.host)
-const allowDefault = computed(() => props.runtime.host !== 'pi')
+const allowDefault = computed(() => props.runtime.host === 'dsh')
 const modelKey = (value: PiModel) => `${value.provider}\u0000${value.id}`
 const selectedKey = computed(() => (props.runtime.model ? modelKey(props.runtime.model) : (allowDefault.value ? 'default' : '')))
 const canEdit = computed(() => !props.readOnly && !props.archived && isExecutableAgentHost(props.runtime.host))
 
 const compactLabel = computed(() => {
-  const id = props.runtime.model?.id
-  if (!id) return `${hostLabel.value} 默认`
+  const model = props.runtime.model
+  if (!model) return `${hostLabel.value} ${allowDefault.value ? '默认' : '未选择模型'}`
+  if (props.runtime.host === 'mcode') return miniMaxModelLabel(model).name
+  const { id } = model
   const slash = id.lastIndexOf('/')
   return slash >= 0 && slash < id.length - 1 ? id.slice(slash + 1) : id
 })
@@ -45,7 +48,7 @@ const compactLabel = computed(() => {
 const fullTitle = computed(() => {
   const current = props.runtime.model
     ? `${props.runtime.model.provider} / ${props.runtime.model.id}`
-    : `${hostLabel.value} 默认模型`
+    : `${hostLabel.value} ${allowDefault.value ? '默认模型' : '未选择模型'}`
   return `当前模型：${hostLabel.value} · ${current}`
 })
 
@@ -71,7 +74,13 @@ const groupedModels = computed(() => {
     if (list) list.push(option)
     else groups.set(option.provider, [option])
   }
-  return Array.from(groups.entries(), ([provider, items]) => ({ provider, items }))
+  return Array.from(groups, ([provider, items]) => {
+    const rows = items.map(item => {
+      const compact = props.runtime.host === 'mcode' ? miniMaxModelLabel(item) : undefined
+      return { item, compact }
+    })
+    return { provider, label: rows[0]?.compact?.source ?? provider, rows }
+  })
 })
 
 async function loadModels(forceRefresh = false) {
@@ -156,7 +165,7 @@ function goFullSettings() {
       </button>
     </PopoverTrigger>
 
-    <PopoverContent align="end" :side-offset="8" :collision-padding="10" class="bot-quick-model-popover p-0">
+    <PopoverContent align="end" :side-offset="8" :collision-padding="10" :data-host="runtime.host" class="bot-quick-model-popover p-0">
       <div class="bqm-head">
         <span class="bqm-host-badge">{{ hostLabel }}</span>
         <span class="bqm-head-title">快捷切换模型</span>
@@ -188,7 +197,7 @@ function goFullSettings() {
         </button>
       </div>
 
-      <div v-scroll-edges class="bqm-list scroll-fade-y" role="listbox" aria-label="可用模型列表">
+      <div v-scroll-edges class="bqm-list" :class="runtime.host === 'mcode' ? 'bqm-list-compact' : 'scroll-fade-y'" role="listbox" aria-label="可用模型列表">
         <p v-if="saveError" class="bqm-error" role="alert">{{ saveError }}</p>
         <p v-if="fetchError" class="bqm-note" role="status">{{ fetchError }}</p>
         <p v-if="loading && !mergedChoices.length" class="bqm-note">正在读取可用模型…</p>
@@ -207,19 +216,21 @@ function goFullSettings() {
         </button>
 
         <div v-for="group in groupedModels" :key="group.provider" class="bqm-group">
-          <div class="bqm-group-title">{{ group.provider }}</div>
+          <div class="bqm-group-title truncate" :title="group.label">{{ group.label }}</div>
           <button
-            v-for="item in group.items"
+            v-for="{ item, compact } in group.rows"
             :key="modelKey(item)"
             type="button"
             role="option"
             class="bqm-item"
             :data-active="selectedKey === modelKey(item) || undefined"
             :disabled="!canEdit || busy"
-            :title="`${item.provider} / ${item.id}`"
+            :title="compact?.title ?? `${item.provider} / ${item.id}`"
+            :aria-label="compact?.title"
             @click="choose({ provider: item.provider, id: item.id })"
           >
-            <span class="bqm-item-label truncate">{{ item.displayName || item.id }}</span>
+            <span class="bqm-item-label truncate">{{ compact?.name || item.displayName || item.id }}</span>
+            <span v-if="compact?.route" class="bqm-route truncate">{{ compact.route }}</span>
             <Check v-if="selectedKey === modelKey(item)" :size="13" class="bqm-check" aria-hidden="true" />
           </button>
         </div>
@@ -301,6 +312,9 @@ function goFullSettings() {
   border-radius: 12px;
   border: 1px solid var(--workbench-glass-edge);
   background: var(--workbench-glass-popup);
+}
+:global(.bot-quick-model-popover[data-host='mcode']) {
+  width: 320px;
 }
 .bqm-head {
   display: flex;
@@ -390,8 +404,19 @@ function goFullSettings() {
   padding: 2px 8px 3px;
   font-size: 10.5px;
   font-weight: 620;
-  text-transform: uppercase;
   color: var(--brand-color-text-secondary);
+}
+.bqm-list:not(.bqm-list-compact) .bqm-group-title {
+  text-transform: uppercase;
+}
+.bqm-list-compact {
+  scroll-padding-block-start: 24px;
+}
+.bqm-list-compact .bqm-group-title {
+  position: sticky;
+  top: -5px;
+  z-index: 1;
+  background: var(--brand-color-bg-elevated);
 }
 .bqm-item {
   display: flex;
@@ -420,6 +445,13 @@ function goFullSettings() {
 .bqm-item-label {
   min-width: 0;
   flex: 1 1 auto;
+}
+.bqm-route {
+  flex: none;
+  max-width: 46%;
+  color: var(--brand-color-text-secondary);
+  font-size: 11px;
+  font-weight: 400;
 }
 .bqm-check {
   flex: none;

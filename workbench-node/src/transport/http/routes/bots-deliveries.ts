@@ -354,6 +354,17 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     const job = await ctx.botRounds.start(request.params.id, request.body, { homeOwner: localOwner(request) })
     return job
   }))
+  app.post('/api/bots/:id/rounds/:job/guide', ctx.localRead(async (request) => {
+    const view = ctx.sessionView(request.get('authorization'))
+    if (view?.kind === 'dsh' && view.readOnly) throw new WorkbenchError('FORBIDDEN', '只读入口不能引导或中止任务。', 403)
+    const result = await ctx.botRounds.guide(request.params.id, request.params.job, request.body, {
+      lookupOnly: request.query.receipt === '1',
+      deviceId: 'desktop',
+      deviceName: '桌面端',
+      homeOwner: view?.kind === 'owner',
+    })
+    return result
+  }))
   app.get('/api/bots/:id/rounds/:job/trace', (request, response) => {
     const view = ctx.sessionView(request.get('authorization'))
     const isDshReadonly = Boolean(view?.kind === 'dsh' && view.readOnly)

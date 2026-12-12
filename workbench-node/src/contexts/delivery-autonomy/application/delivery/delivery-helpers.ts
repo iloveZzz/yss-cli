@@ -367,7 +367,7 @@ export function inspectAssistantScope(
   }
   const settings = (assistant.settings ?? {}) as Record<string, unknown>
   const runtime = (settings.runtime ?? {}) as Record<string, unknown>
-  if (!isActiveAgentHost(runtime.host)) {
+  if (!isActiveAgentHost(runtime.host) || runtime.host === 'mcode') {
     throw new WorkbenchError('INVALID_INPUT', `Bot 交付当前要求助手 ${String(settings.name ?? assistantId)} 使用 DeepSeek Harness 或受隔离的 Pi 运行时。`)
   }
   const runtimeHost: AgentHostKind = runtime.host

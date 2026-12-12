@@ -177,6 +177,7 @@ export interface AgentAcceptance {
   refreshError?: { message: string } | null
 }
 export interface AgentModelOption extends PiModel {
+  levels?: string[]
   displayName?: string
   custom?: boolean
 }
@@ -186,7 +187,7 @@ export const getPiModels = (signal?: AbortSignal, host: AgentHost = 'pi', refres
   if (host !== 'pi') query.set('host', host)
   if (refresh) query.set('refresh', '1')
   const suffix = query.toString()
-  return apiRequest<{ models: AgentModelOption[]; message?: string }>(`/api/agent/models${suffix ? `?${suffix}` : ''}`, { signal })
+  return apiRequest<{ models: AgentModelOption[]; message?: string; configDir?: string; version?: string }>(`/api/agent/models${suffix ? `?${suffix}` : ''}`, { signal })
 }
 
 type RuntimeModel = { selectedModel?: PiModel }
@@ -202,6 +203,9 @@ function runtimeQuery({ selectedModel }: RuntimeModel, host: AgentHost, refresh 
   const params = query.toString()
   return params ? '?' + params : ''
 }
+
+export const getMiniMaxCodeRuntime = (target: RuntimeModel, signal?: AbortSignal, refresh = false) =>
+  apiRequest<import('./workbench-bots').BotRuntimeStatus>('/api/agent/runtime' + runtimeQuery(target, 'mcode', refresh), { signal })
 
 export const getPiRuntime = (target: RuntimeModel, signal?: AbortSignal, refresh = false) =>
   apiRequest<PiRuntimeStatus>('/api/agent/runtime' + runtimeQuery(target, 'pi', refresh), { signal })

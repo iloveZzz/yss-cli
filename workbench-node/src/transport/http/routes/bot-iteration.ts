@@ -220,13 +220,18 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
     if (conv.unavailableProject || (typeof projectId === 'string' && ctx.workbench.project(projectId).active !== true)) {
       throw new WorkbenchError('CONFLICT', '原会话的绑定项目不可用，队列补充已保留。', 409)
     }
-    const { notes, combinedPrompt } = ctx.queuedNotes.consumeReadyToSend(convId)
+    const assistantId = typeof request.body?.assistantId === 'string' ? request.body.assistantId : conv.ownerId
+    if (conv.runtime == null && (assistantId === conv.ownerId || !request.body?.expectedRuntime || !Array.isArray(request.body?.expectedNotes))) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '请核对频道接手成员、模型和队列内容后发送。', 409)
+    }
+    const { notes, combinedPrompt } = ctx.queuedNotes.consumeReadyToSend(convId, request.body?.expectedNotes)
     try {
       const draft = (conv.draft && typeof conv.draft === 'object' ? conv.draft : {}) as Record<string, unknown>
-      const assistantId = typeof conv.ownerId === 'string' ? conv.ownerId : ''
       const job = await ctx.botRounds.start(
         convId,
         {
+          expectedRuntime: request.body?.expectedRuntime,
+          expectedDefaultId: request.body?.expectedDefaultId,
           requestId: `qsend_${notes[0]!.id.slice(0, 18)}`,
           prompt: combinedPrompt,
           assistantId,

@@ -722,8 +722,9 @@ const histories = computed(() => catalog.value?.conversations.filter(item => ite
 const runtimeHost = computed(() => runtime.value?.host ?? defaultBotHost)
 const runtimeLabel = computed(() => agentHostLabels[runtimeHost.value])
 const effectiveModel = computed(() => runtime.value?.model)
-const needsPiModel = computed(() => runtimeHost.value === 'pi' && !effectiveModel.value)
+const needsExplicitModel = computed(() => (runtimeHost.value === 'pi' || runtimeHost.value === 'mcode') && !effectiveModel.value)
 const runtimeModelLabel = computed(() => {
+  if (runtimeHost.value === 'mcode' && effectiveModel.value) return effectiveModel.value.provider + ' / ' + effectiveModel.value.id
   if (runtimeHost.value === 'pi') return effectiveModel.value?.id ?? '未选择模型'
   return effectiveModel.value?.id ?? availability.value?.model?.id ?? '默认模型'
 })
@@ -776,6 +777,10 @@ const imageDispatchBlock = computed<null | {
   message: string
 }>(() => {
   if (totalDraftImageCount.value === 0) return null
+  if (runtimeHost.value === 'mcode' && currentReadyImages.value.some(({ width, height }) =>
+    Math.min(width, height) < 8 || Math.max(width, height) > Math.min(width, height) * 200)) {
+    return { kind: 'model_text_only', message: 'MiniMax Code 要求图片短边至少 8 像素，长短边比例不超过 200 倍。请更换图片。' }
+  }
   if (!hostSupportsUserImages.value) {
     return {
       kind: 'host_unsupported',
@@ -783,7 +788,7 @@ const imageDispatchBlock = computed<null | {
         || `当前宿主（${runtimeLabel.value}）暂不支持用户图片输入，已保留草稿与图片。`,
     }
   }
-  if (availability.value?.available && !needsPiModel.value && effectiveModelVision.value === 'text_only') {
+  if (availability.value?.available && !needsExplicitModel.value && (effectiveModelVision.value === 'text_only' || (runtimeHost.value === 'mcode' && effectiveModelVision.value === 'unknown'))) {
     return {
       kind: 'model_text_only',
       message: `当前模型（${runtimeModelLabel.value}）不支持图片输入，已保留草稿与图片。`,
@@ -793,7 +798,7 @@ const imageDispatchBlock = computed<null | {
 })
 
 const visionCapabilityBadge = computed<{ label: string; tone: 'supported' | 'text_only' | 'unknown' } | null>(() => {
-  if (!availability.value?.available || needsPiModel.value || !hostSupportsUserImages.value) return null
+  if (!availability.value?.available || needsExplicitModel.value || !hostSupportsUserImages.value) return null
   if (effectiveModelVision.value === 'supported') return { label: '支持视觉', tone: 'supported' }
   if (effectiveModelVision.value === 'text_only') return { label: '仅文本', tone: 'text_only' }
   return { label: '视觉未标注', tone: 'unknown' }
@@ -859,7 +864,7 @@ async function uploadPendingEntry(convId: string, entry: ComposerPendingImage) {
 
 async function handleAddImageFiles(files: File[]) {
   const convId = selected.value
-  if (!convId || !conv.value || conv.value.archived || dshReadOnlyView.value || isInvalidatedSession.value || !canChange.value) {
+  if (!convId || !conv.value || conv.value.archived || hasReceipt.value || dshReadOnlyView.value || isInvalidatedSession.value || !canChange.value) {
     return
   }
   imageUploadNotice.value = ''
@@ -912,6 +917,7 @@ async function handleAddImageFiles(files: File[]) {
 }
 
 function handleRemoveReadyImage(mediaId: string) {
+  if (hasReceipt.value) return
   const convId = selected.value
   if (!convId || !editor.value) return
   const next = (editor.value.images ?? []).filter(item => item.mediaId !== mediaId)
@@ -1018,7 +1024,7 @@ async function handleQuickModelSelect(nextModel: PiModel | null) {
   try {
     const nextSettings: AssistantSettings = {
       ...bot.settings,
-      runtime: { ...bot.settings.runtime, model: nextModel },
+      runtime: { host: bot.settings.runtime.host, model: nextModel },
     }
     const ok = await state.changeCatalog({
       action: 'saveAssistant',
@@ -1030,7 +1036,7 @@ async function handleQuickModelSelect(nextModel: PiModel | null) {
       if (assistantDrafts[bot.id]) {
         assistantDrafts[bot.id] = {
           ...assistantDrafts[bot.id]!,
-          runtime: { ...assistantDrafts[bot.id]!.runtime, model: nextModel },
+          runtime: { host: assistantDrafts[bot.id]!.runtime.host, model: nextModel },
         }
       }
     } else {
@@ -1697,7 +1703,7 @@ async function saveScope() {
   const original = conv.value
   const draftRuntime = scopeRuntime.value
   const canUpdateRuntime = Boolean(draftRuntime && (!view.value?.rounds.length || (original.runtime?.host === 'pi' && !original.runtime.model)))
-  if (canUpdateRuntime && draftRuntime?.host === 'pi' && !draftRuntime.model) return
+  if (canUpdateRuntime && draftRuntime && draftRuntime.host !== 'dsh' && !draftRuntime.model) return
   const saved = await state.changeConversation({
     action: 'setRunSettings',
     version: scopeVersion.value,
@@ -1923,7 +1929,7 @@ function send() {
     return
   }
   if (imageDispatchBlock.value) return
-  if (!availability.value?.available || !canChange.value || isInvalidatedSession.value || needsProject.value || needsPiModel.value) return
+  if (!availability.value?.available || !canChange.value || isInvalidatedSession.value || needsProject.value || needsExplicitModel.value) return
   if (selected.value) resetBrowserManualSuppression(selected.value)
   void state.send(Boolean(homeWorkspace.value?.homeCount))
   autoScroll.setFollowing(true)
@@ -2792,11 +2798,18 @@ const pageActionsInToolbar = useDshPageActions(() => {
             </div>
           </Transition>
           <BotQueuedNotesBar
-            v-if="!channelOwner"
+            :key="conv.id"
+            :guidance-job="active?.bot.runtime.host === 'mcode' ? active.id : undefined"
+            :active-assistant-id="active?.bot.assistantId"
+            :channel-members="channelOwner ? composerAssistants : undefined"
+            :waiting="active?.status === 'waitingInput'"
+            :channel="Boolean(channelOwner)"
+            :recipient="recipient && runtime ? { assistantId: recipient.id, expectedRuntime: runtime, expectedDefaultId: channelOwner && !editor?.assistantId ? channelOwner.settings.defaultAssistantId : undefined } : undefined"
+            :recipient-label="recipient ? recipient.settings.name + ' · ' + runtimeLabel + ' · ' + runtimeModelLabel : undefined"
             target-kind="conversation"
             :target-id="conv.id"
             :active="Boolean(active)"
-            :read-only="dshReadOnlyView"
+            :read-only="dshReadOnlyView || isInvalidatedSession"
             :project-unavailable="needsProject"
             @changed="state.open(conv.id)"
           />
@@ -2838,7 +2851,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <Button size="sm" variant="ghost" type="button" @click="clearAllDraftImages">移除全部图片</Button>
             </div>
           </div>
-          <p v-else-if="totalDraftImageCount > 0 && availability?.available && !needsPiModel && hostSupportsUserImages && effectiveModelVision === 'unknown'" class="muted mb-1 text-xs" role="status">
+          <p v-else-if="totalDraftImageCount > 0 && availability?.available && !needsExplicitModel && hostSupportsUserImages && effectiveModelVision === 'unknown'" class="muted mb-1 text-xs" role="status">
             当前模型未标注视觉能力；发送后若底层模型拒收图片，将自动保留文本与图片草稿。
           </p>
           <InputGroup
@@ -2892,7 +2905,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               :ready-images="currentReadyImages"
               :pending-images="currentPendingImages"
               :local-previews="localPreviewUrls"
-              :disabled="isInvalidatedSession || !canChange || dshReadOnlyView"
+              :disabled="hasReceipt || isInvalidatedSession || !canChange || dshReadOnlyView"
               @remove-ready="handleRemoveReadyImage"
               @remove-pending="handleRemovePendingImage"
               @retry-pending="handleRetryPendingImage"
@@ -2923,7 +2936,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   class="bot-tool-btn bot-image-add-btn"
                   aria-label="添加图片"
                   :title="`添加图片（最多 ${BOT_MAX_USER_IMAGES_PER_TURN} 张，支持粘贴与拖拽）`"
-                  :disabled="isInvalidatedSession || !canChange || Boolean(optimisticRound) || totalDraftImageCount >= BOT_MAX_USER_IMAGES_PER_TURN"
+                  :disabled="hasReceipt || isInvalidatedSession || !canChange || Boolean(optimisticRound) || totalDraftImageCount >= BOT_MAX_USER_IMAGES_PER_TURN"
                   @click="triggerImagePicker"
                 >
                   <Plus :size="15" aria-hidden="true" />
@@ -2970,9 +2983,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <Button v-else-if="optimisticRound" size="icon" type="button" class="bot-send-btn" aria-label="正在发送" disabled>
                   <Loader2 :size="15" class="animate-spin" aria-hidden="true" />
                 </Button>
-                <Button v-else size="icon" type="button" class="bot-send-btn" :aria-label="needsPiModel ? '请先选择 Pi 模型' : (imageDispatchBlock ? '当前不可发送图片' : '发送任务')"
-                  :title="needsPiModel ? 'Pi 不默认选择模型，请点击下方选择模型后再发送' : (imageDispatchBlock?.message || '发送任务')"
-                  :disabled="isInvalidatedSession || needsProject || needsPiModel || hasPendingUploads || hasFailedUploads || Boolean(imageDispatchBlock) || !hasTask || editor?.reviewDraft || !recipient || !availability?.available || !canChange" @click="send"><ArrowUp :size="16" /></Button>
+                <Button v-else size="icon" type="button" class="bot-send-btn" :aria-label="needsExplicitModel ? '请先选择模型' : (imageDispatchBlock ? '当前不可发送图片' : '发送任务')"
+                  :title="needsExplicitModel ? '此宿主不默认选择模型，请点击下方选择模型后再发送' : (imageDispatchBlock?.message || '发送任务')"
+                  :disabled="hasReceipt || isInvalidatedSession || needsProject || needsExplicitModel || hasPendingUploads || hasFailedUploads || Boolean(imageDispatchBlock) || !hasTask || editor?.reviewDraft || !recipient || !availability?.available || !canChange" @click="send"><ArrowUp :size="16" /></Button>
               </div>
             </InputGroupAddon>
           </InputGroup>
@@ -2980,26 +2993,26 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <span class="bot-runtime-status">
               <span
                 class="bot-runtime-dot"
-                :data-state="!availability ? 'checking' : !availability.available ? 'error' : needsPiModel ? 'warning' : 'ready'"
+                :data-state="!availability ? 'checking' : !availability.available ? 'error' : needsExplicitModel ? 'warning' : 'ready'"
                 aria-hidden="true"
               />
               <span v-if="availability" class="bot-runtime-label">
-                <span>{{ runtimeLabel }} · {{ runtimeHost === 'dsh' ? 'ACP' : (conv.sandboxMode === 'required' ? '安全沙箱' : '直跑') }}</span>
+                <span>{{ runtimeLabel }} · {{ runtimeHost === 'dsh' || runtimeHost === 'mcode' ? 'ACP' : (conv.sandboxMode === 'required' ? '安全沙箱' : '直跑') }}</span>
                 <span class="bot-runtime-sep" aria-hidden="true">·</span>
                 <button
                   type="button"
                   class="bot-runtime-model-btn"
-                  :data-unset="needsPiModel || undefined"
+                  :data-unset="needsExplicitModel || undefined"
                   :disabled="!canChange || dshReadOnlyView"
-                  :title="needsPiModel ? 'Pi 不默认选择模型，点击选择模型' : '点击查看或切换模型'"
+                  :title="needsExplicitModel ? '此宿主不默认选择模型，点击选择模型' : '点击查看或切换模型'"
                   @click="showScope($event, true)"
                 >
-                  {{ needsPiModel ? '未选择模型 · 点击选择' : runtimeModelLabel }}
+                  {{ needsExplicitModel ? '未选择模型 · 点击选择' : runtimeModelLabel }}
                 </button>
                 <span v-if="visionCapabilityBadge" class="bot-vision-pill" :data-tone="visionCapabilityBadge.tone">
                   {{ visionCapabilityBadge.label }}
                 </span>
-                <template v-if="conv.guiControl && conv.guiControl.level !== 'G0'">
+                <template v-if="runtimeHost !== 'mcode' && conv.guiControl && conv.guiControl.level !== 'G0'">
                   <span class="bot-runtime-sep" aria-hidden="true">·</span>
                   <span>{{ guiControlLevelShortLabels[conv.guiControl.level] }}</span>
                 </template>

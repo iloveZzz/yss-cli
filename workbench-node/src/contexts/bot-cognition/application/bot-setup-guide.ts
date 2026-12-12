@@ -383,7 +383,7 @@ export class BotSetupGuideService {
       selectedModel: session.runtime.model,
       requireIsolated: false,
     })
-    if (!resolved) {
+    if (!resolved || resolved.host === 'mcode') {
       throw new WorkbenchError('NOT_READY', '本机暂未就绪任何可用宿主（Pi / DeepSeek Harness），请先完成登录配置后再发起搭建对话（已有待确认提案卡仍可离线微调与应用）。', 503)
     }
     const actualHost = resolved.host

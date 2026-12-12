@@ -4,19 +4,21 @@ import { Check, ChevronDown, Search, Sparkles, X } from '@lucide/vue'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { AgentModelOption } from '@/services/workbench-agent'
 import { agentHostLabels, type AgentHost, type PiModel } from '@/services/workbench-platform'
+import { miniMaxModelLabel } from './minimax-model-label'
 
 interface ModelChoiceItem {
   key: string
   option: AgentModelOption | null
-  provider: string
-  prefix: string
+  prefix?: string
   name: string
   displayName?: string
-  searchText: string
+  route?: string
+  title?: string
 }
 
 const props = defineProps<{
   models: AgentModelOption[]
+  emptyMessage?: string
   host: AgentHost
   label: string
   disabled?: boolean
@@ -32,7 +34,7 @@ const activeKey = shallowRef('')
 const searchInput = useTemplateRef<HTMLInputElement>('searchInput')
 const listRef = useTemplateRef<HTMLElement>('listRef')
 
-const allowDefault = computed(() => props.host !== 'pi')
+const allowDefault = computed(() => props.host === 'dsh')
 const modelKey = (value: PiModel) => JSON.stringify([value.provider, value.id])
 const defaultLabel = computed(() =>
   allowDefault.value ? `${agentHostLabels[props.host]} 当前默认模型` : '请选择模型',
@@ -46,6 +48,10 @@ const choices = computed<AgentModelOption[]>(() =>
 
 const searchable = computed(() => choices.value.length >= 6)
 const selectedKey = computed(() => (model.value ? modelKey(model.value) : (allowDefault.value ? 'default' : '')))
+const selectedLabel = computed(() => {
+  if (props.host !== 'mcode' || !model.value) return
+  return miniMaxModelLabel(choices.value.find(item => modelKey(item) === selectedKey.value) ?? model.value)
+})
 
 function splitModelId(id: string) {
   const slash = id.indexOf('/')
@@ -68,12 +74,12 @@ const showDefault = computed(() =>
 )
 
 const groupedModels = computed(() => {
-  const groups = new Map<string, ModelChoiceItem[]>()
+  const groups = new Map<string, { provider: string; label: string; items: ModelChoiceItem[] }>()
   for (const option of choices.value) {
     const searchText = `${option.provider} ${option.id} ${option.displayName ?? ''}`
     if (!matchesQuery(searchText)) continue
-    const { prefix, name } = splitModelId(option.id)
-    const displayName = option.displayName
+    const compact = props.host === 'mcode' ? miniMaxModelLabel(option) : undefined
+    const displayName = !compact && option.displayName
       && option.displayName !== option.id
       && option.displayName !== `${option.provider} / ${option.id}`
       ? option.displayName
@@ -81,17 +87,14 @@ const groupedModels = computed(() => {
     const item: ModelChoiceItem = {
       key: modelKey(option),
       option,
-      provider: option.provider,
-      prefix,
-      name,
+      ...(compact ?? splitModelId(option.id)),
       displayName,
-      searchText,
     }
-    const list = groups.get(option.provider)
-    if (list) list.push(item)
-    else groups.set(option.provider, [item])
+    const group = groups.get(option.provider)
+    if (group) group.items.push(item)
+    else groups.set(option.provider, { provider: option.provider, label: compact?.source ?? option.provider, items: [item] })
   }
-  return Array.from(groups.entries(), ([provider, items]) => ({ provider, items }))
+  return Array.from(groups.values())
 })
 
 const filteredModelCount = computed(() =>
@@ -104,10 +107,8 @@ const flatItems = computed<ModelChoiceItem[]>(() => {
     items.push({
       key: 'default',
       option: null,
-      provider: '',
       prefix: '',
       name: defaultLabel.value,
-      searchText: defaultLabel.value,
     })
   }
   for (const group of groupedModels.value) {
@@ -130,7 +131,7 @@ const optionIdMap = computed(() => {
 })
 
 const triggerTitle = computed(() =>
-  model.value ? `${model.value.provider} / ${model.value.id}` : defaultLabel.value,
+  selectedLabel.value?.title ?? (model.value ? `${model.value.provider} / ${model.value.id}` : defaultLabel.value),
 )
 
 watch(() => props.host, () => {
@@ -274,8 +275,9 @@ function onListKeydown(event: KeyboardEvent) {
       >
         <span class="bot-model-trigger-value">
           <template v-if="model">
-            <span class="bot-model-trigger-provider">{{ model.provider }}</span>
-            <span class="bot-model-trigger-id">{{ model.id }}</span>
+            <span class="bot-model-trigger-provider">{{ selectedLabel?.service ?? model.provider }}</span>
+            <span class="bot-model-trigger-id">{{ selectedLabel?.name ?? model.id }}</span>
+            <span v-if="selectedLabel?.route" class="bot-model-route">{{ selectedLabel.route }}</span>
           </template>
           <template v-else>
             <span :class="allowDefault ? 'bot-model-trigger-default' : 'bot-model-trigger-placeholder'">{{ defaultLabel }}</span>
@@ -292,6 +294,7 @@ function onListKeydown(event: KeyboardEvent) {
       align="start"
       :side-offset="6"
       :collision-padding="12"
+      :data-host="host"
       class="bot-model-popover p-0"
       @open-auto-focus="onOpenAutoFocus"
     >
@@ -332,7 +335,8 @@ function onListKeydown(event: KeyboardEvent) {
         :aria-label="label"
         :aria-activedescendant="activeOptionId"
         tabindex="-1"
-        class="bot-model-list workbench-scroll scroll-fade-y"
+        class="bot-model-list workbench-scroll"
+        :class="host === 'mcode' ? 'bot-model-list-compact' : 'scroll-fade-y'"
         @keydown="onListKeydown"
       >
         <div
@@ -363,18 +367,20 @@ function onListKeydown(event: KeyboardEvent) {
           v-for="group in groupedModels"
           :key="group.provider"
           role="group"
-          :aria-label="group.provider"
+          :aria-label="group.label"
           class="bot-model-group"
         >
           <div class="bot-model-group-header">
-            <span class="bot-model-group-title">{{ group.provider }}</span>
-            <span class="bot-model-group-count">{{ group.items.length }}</span>
+            <span class="bot-model-group-title" :title="group.label">{{ group.label }}</span>
+            <span v-if="host !== 'mcode' || groupedModels.length > 1" class="bot-model-group-count">{{ group.items.length }}</span>
           </div>
           <div
             v-for="item in group.items"
             :id="optionIdMap.get(item.key)"
             :key="item.key"
             role="option"
+            :title="item.title"
+            :aria-label="item.title"
             :aria-selected="selectedKey === item.key"
             :data-state="selectedKey === item.key ? 'checked' : 'unchecked'"
             :data-highlighted="activeKey === item.key || undefined"
@@ -395,6 +401,7 @@ function onListKeydown(event: KeyboardEvent) {
               </span>
               <span v-if="item.displayName" class="bot-model-item-sub">{{ item.option?.id }}</span>
             </span>
+            <span v-if="item.route" class="bot-model-route">{{ item.route }}</span>
             <span class="bot-model-check" aria-hidden="true">
               <Check v-if="selectedKey === item.key" :size="14" :stroke-width="2.25" />
             </span>
@@ -406,7 +413,7 @@ function onListKeydown(event: KeyboardEvent) {
             <span>没有匹配「{{ query.trim() }}」的模型</span>
             <button type="button" class="bot-model-empty-reset" @click="clearQuery">清除搜索</button>
           </template>
-          <span v-else>暂无可选模型，请先核对提供方登录状态</span>
+          <span v-else role="status">{{ emptyMessage || '暂无可选模型，请核对模型配置并重新检测。' }}</span>
         </div>
       </div>
     </PopoverContent>
@@ -425,6 +432,10 @@ function onListKeydown(event: KeyboardEvent) {
 
 .bot-model-trigger-provider {
   flex: none;
+  max-width: 35%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 1px 6px;
   border-radius: 5px;
   background: rgba(15, 23, 42, 0.06);
@@ -464,6 +475,10 @@ function onListKeydown(event: KeyboardEvent) {
   border: 1px solid rgba(15, 23, 42, 0.1);
   background-color: var(--workbench-glass-popup);
   box-shadow: 0 16px 38px -12px rgba(15, 23, 42, 0.2), 0 4px 12px -4px rgba(15, 23, 42, 0.08);
+}
+
+:global(.bot-model-popover[data-host='mcode']) {
+  max-height: min(282px, var(--reka-popover-content-available-height, 282px));
 }
 
 .bot-model-search {
@@ -573,11 +588,28 @@ function onListKeydown(event: KeyboardEvent) {
   padding: 3px 8px 4px;
 }
 
-.bot-model-group-title {
-  font-size: 11px;
-  font-weight: 620;
+.bot-model-list-compact {
+  scroll-padding-block-start: 26px;
+}
+
+.bot-model-list-compact .bot-model-group-header {
+  position: sticky;
+  top: -6px;
+  z-index: 1;
+  background: var(--brand-color-bg-elevated);
+}
+
+.bot-model-list:not(.bot-model-list-compact) .bot-model-group-title {
   letter-spacing: 0.03em;
   text-transform: uppercase;
+}
+
+.bot-model-group-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 620;
   color: var(--brand-color-text-secondary);
 }
 
@@ -658,6 +690,18 @@ function onListKeydown(event: KeyboardEvent) {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 480;
+}
+
+.bot-model-route {
+  flex: none;
+  max-width: 42%;
+  margin-inline-start: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--brand-color-text-secondary);
+  font-size: 11.5px;
+  font-weight: 400;
 }
 
 .bot-model-item[data-state='checked'] .bot-model-item-name {
