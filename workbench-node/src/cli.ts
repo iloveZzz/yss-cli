@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { parseArgs } from 'node:util'
 import { isAbsolute, resolve } from 'node:path'
@@ -10,6 +11,13 @@ const build = createRequire(import.meta.url)('../package.json') as { version: st
 const help = [
   'YSS Node.js 工作台候选',
   'serve [--data-dir <目录>] --assets <Vue 构建目录> [--port <端口>] [--initialize]',
+  'daemon [--data-dir <目录>] --assets <Vue 构建目录> [--port <端口>] [--initialize] [--foreground]',
+  'mobile-status [--data-dir <目录>]',
+  'mobile-pair [--data-dir <目录>] [--ttl <30-120>]',
+  'mobile-devices [--data-dir <目录>]',
+  'mobile-grant-l3 [--data-dir <目录>] --device-id <设备 ID> [--revoke]',
+  'mobile-revoke [--data-dir <目录>] --device-id <设备 ID> [--stop-in-flight] [--reason <原因>]',
+  'mobile-config [--data-dir <目录>] [--host-alias <别名>] [--relay-url <wss://...>] [--relay-token <口令>] [--direct-url <ws://...>] [--direct-listen] [--wecom-webhook <URL>] [--feishu-webhook <URL>]',
   'team-serve --data-dir <私有目录> --team-config <私有 JSON> [--port <端口>]',
   'inspect [--data-dir <目录>]',
   'queue [--data-dir <目录>] [--project <规范化键>] [--include-terminal]',
@@ -77,6 +85,20 @@ async function run(command: string, args: string[]) {
       round: { type: 'string' },
       digest: { type: 'string' },
       'operation-id': { type: 'string' },
+      foreground: { type: 'boolean' },
+      ttl: { type: 'string' },
+      'device-id': { type: 'string' },
+      revoke: { type: 'boolean' },
+      'stop-in-flight': { type: 'boolean' },
+      reason: { type: 'string' },
+      'host-alias': { type: 'string' },
+      'relay-url': { type: 'string' },
+      'relay-token': { type: 'string' },
+      'direct-url': { type: 'string' },
+      'direct-listen': { type: 'boolean' },
+      'direct-port': { type: 'string' },
+      'wecom-webhook': { type: 'string' },
+      'feishu-webhook': { type: 'string' },
     },
   })
   if (values.help || command === '--help' || command === 'help') return process.stdout.write(help + '\n')
@@ -98,6 +120,56 @@ async function run(command: string, args: string[]) {
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, service.close)
     process.stdout.write(format('workbench.team-serve', 'ok', { origin: service.origin }, null) + '\n')
     return
+  }
+  if (command === 'daemon') {
+    if (!values.assets) throw new WorkbenchError('INVALID_INPUT', '请提供已构建的 Vue 资源目录。')
+    const port = Number(values.port ?? '0')
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new WorkbenchError('INVALID_INPUT', '端口必须为 0 到 65535。')
+    if (values.foreground) {
+      const expected = opaqueId.optional().parse(values['expect-database'])
+      const { startServer } = await import('./entrypoints/server.js')
+      const server = await startServer(dataDir, resolve(values.assets), port, values.initialize ?? false, expected, {
+        sourceKind: 'cli',
+        hostMode: 'daemon',
+      })
+      const { token: _credential, ...status } = server.session
+      const stop = () => {
+        void server.close().catch(() => { process.exitCode = 1 })
+      }
+      process.once('SIGINT', stop)
+      process.once('SIGTERM', stop)
+      process.stdout.write(format('workbench.daemon', 'ok', { ...status, hostMode: 'daemon', foreground: true }, null) + '\n')
+      return
+    }
+    const existingSession = await connect(dataDir)
+    if (existingSession) {
+      const { token: _cred, ...status } = existingSession
+      process.stdout.write(format('workbench.daemon', 'ok', { ...status, hostMode: 'daemon', alreadyRunning: true }, null) + '\n')
+      return
+    }
+    const childArgs = [
+      process.argv[1]!,
+      'daemon',
+      '--foreground',
+      '--data-dir', dataDir,
+      '--assets', resolve(values.assets),
+      '--port', String(port),
+      ...(values.initialize ? ['--initialize'] : []),
+      ...(values['expect-database'] ? ['--expect-database', values['expect-database']] : []),
+    ]
+    const child = spawn(process.execPath, childArgs, { detached: true, stdio: ['ignore', 'ignore', 'ignore'] })
+    child.unref()
+    const deadline = Date.now() + 8000
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 150))
+      const live = await connect(dataDir)
+      if (live) {
+        const { token: _cred, ...status } = live
+        process.stdout.write(format('workbench.daemon', 'ok', { ...status, hostMode: 'daemon', detached: true }, null) + '\n')
+        return
+      }
+    }
+    throw new WorkbenchError('NOT_READY', '无头工作台常驻服务启动超时，请使用 --foreground 排查日志。', 503)
   }
   if (command === 'serve') {
     if (!values.assets) throw new WorkbenchError('INVALID_INPUT', '请提供已构建的 Vue 资源目录。')
@@ -364,6 +436,61 @@ async function run(command: string, args: string[]) {
         spec: values['spec-id'],
         operation: values['operation-id'],
       })
+      break
+    }
+    case 'mobile-status':
+      result = await call(session, '/api/mobile/admin/status')
+      break
+    case 'mobile-devices': {
+      const status = (await call(session, '/api/mobile/admin/status')) as Record<string, unknown>
+      result = {
+        hostId: status.hostId,
+        hostAlias: status.hostAlias,
+        activeDeviceCount: status.activeDeviceCount,
+        maxDevices: status.maxDevices,
+        devices: status.devices,
+      }
+      break
+    }
+    case 'mobile-pair': {
+      const ttl = values.ttl ? Number(values.ttl) : undefined
+      result = await call(session, '/api/mobile/admin/pairing-code', ttl !== undefined ? { ttlSeconds: ttl } : {})
+      break
+    }
+    case 'mobile-grant-l3': {
+      if (!values['device-id']) throw new WorkbenchError('INVALID_INPUT', '请提供 --device-id。')
+      result = await call(
+        session,
+        `/api/mobile/admin/devices/${encodeURIComponent(values['device-id'])}/grant`,
+        { highPrivilege: !values.revoke },
+      )
+      break
+    }
+    case 'mobile-revoke': {
+      if (!values['device-id']) throw new WorkbenchError('INVALID_INPUT', '请提供 --device-id。')
+      result = await call(
+        session,
+        `/api/mobile/admin/devices/${encodeURIComponent(values['device-id'])}/revoke`,
+        {
+          stopInFlightRounds: values['stop-in-flight'] === true,
+          ...(values.reason ? { reason: values.reason } : {}),
+        },
+      )
+      break
+    }
+    case 'mobile-config': {
+      const patch: Record<string, unknown> = {}
+      if (values['host-alias'] !== undefined) patch.hostAlias = values['host-alias']
+      if (values['relay-url'] !== undefined) patch.relayUrl = values['relay-url']
+      if (values['relay-token'] !== undefined) patch.relayToken = values['relay-token']
+      if (values['direct-url'] !== undefined) patch.directUrl = values['direct-url']
+      if (values['direct-listen'] !== undefined) patch.directListenEnabled = values['direct-listen']
+      if (values['direct-port'] !== undefined) patch.directPort = Number(values['direct-port'])
+      const pushBridge: Record<string, unknown> = {}
+      if (values['wecom-webhook'] !== undefined) pushBridge.wecomWebhookUrl = values['wecom-webhook']
+      if (values['feishu-webhook'] !== undefined) pushBridge.feishuWebhookUrl = values['feishu-webhook']
+      if (Object.keys(pushBridge).length > 0) patch.pushBridge = pushBridge
+      result = await call(session, '/api/mobile/admin/config', patch)
       break
     }
     default:

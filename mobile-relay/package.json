@@ -1,0 +1,25 @@
+{
+  "name": "yss-mobile-relay",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Self-hosted zero-knowledge E2EE blind-forwarding WebSocket relay for YSS Bot Mobile",
+  "type": "module",
+  "main": "./dist/relay-server.js",
+  "bin": {
+    "yss-relay": "./dist/cli.js"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@yss/mobile-e2ee": "file:../mobile-e2ee",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "@types/ws": "8.18.2",
+    "typescript": "5.9.3"
+  }
+}
