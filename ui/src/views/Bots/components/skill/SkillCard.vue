@@ -1,0 +1,328 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue'
+import { Check, PanelRight, Send, History } from '@lucide/vue'
+import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
+import { Dialog, DialogContent, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
+import { errorMessage } from '@/services/workbench'
+import {
+  cancelStructuredInput, getStructuredInput, retryStructuredInput, submitStructuredInput, reviseSkillAnswer,
+  type BotStructuredInputCard as Card,
+} from '@/services/workbench-bots'
+import {
+  applicable, recommendations, pruneAnswers, adoption, parseNumberedAnswer, skillAnswerSchema, skillSummary,
+  skillApplicationMessage, skillDestinations, skillTarget, type SkillScope,
+  type SkillAnswer, type SkillValues,
+} from '@yss/protocol/bot-skill-interaction'
+import SkillOptions from './SkillOptions.vue'
+
+const props = defineProps<{ card: Card; cards: Card[]; readOnly: boolean; canRevise: boolean; canWrite: boolean; project?: string; projectId?: string }>()
+const emit = defineEmits<{
+  changed: []
+  inspect: [id: string, values: SkillValues, mode?: 'impact' | 'trial' | 'history']
+  draft: [text: string]
+}>()
+const pack = computed(() => props.card.interaction!)
+const local = ref<Card>()
+const card = computed(() => local.value?.id === props.card.id && local.value.updatedAt > props.card.updatedAt ? local.value : props.card)
+const active = computed(() => card.value.status === 'pending')
+const busy = ref(false)
+const uncertain = ref(false)
+const revising = ref(false)
+const note = ref('')
+const text = ref('')
+const error = ref('')
+const competing = ref('')
+const defer = ref(false)
+const custom = ref<string[]>([])
+const values = ref<SkillValues>({})
+const dialog = ref<'fill' | 'send' | ''>('')
+const receipt = computed(() => skillAnswerSchema.safeParse(card.value.lockedPayload).data)
+const scope = computed(() => props.cards.filter(c => c.conversationId === card.value.conversationId && c.matterId === card.value.matterId))
+const replaced = computed(() => {
+  const index = scope.value.findIndex(c => c.id === card.value.id)
+  return index < 0 || scope.value.slice(index + 1).some(c => c.interaction && c.status === 'answered' &&
+    (pack.value.purpose !== 'clarify' || (c.interaction.key === pack.value.key && c.interaction.purpose === 'clarify')))
+})
+const many = computed(() => props.cards.some(c => c.id !== card.value.id && ['pending','deliveryFailed','submitting'].includes(c.status)))
+const review = computed(() => pack.value.purpose !== 'clarify')
+const ready = computed(() => !busy.value && !uncertain.value && !props.readOnly)
+const editable = computed(() => ready.value && (active.value || revising.value))
+const canCorrect = computed(() => ready.value && props.canRevise && !many.value && !replaced.value && card.value.status === 'answered')
+const rows = computed(() => applicable(pack.value, values.value))
+const missing = computed(() => rows.value.filter(q => !values.value[q.id]?.trim()))
+const defaults = computed(() => recommendations(pack.value))
+const filled = computed(() => {
+  const result: SkillValues = {}
+  for (const q of pack.value.questions ?? []) {
+    if (q.when && result[q.when.id] !== q.when.equals) continue
+    const value = q.recommend ?? values.value[q.id]
+    if (value) result[q.id] = value
+  }
+  return result
+})
+const changes = computed(() => rows.value.filter(q => values.value[q.id] && values.value[q.id] !== filled.value[q.id]))
+const application = ref(false)
+const target = ref('')
+const parts = ref<SkillScope>(pack.value.spec ? '规格与验收' : '原型与说明')
+function requestApplication() {
+  if (!canCorrect.value || !props.canWrite || !props.projectId || !skillTarget.test(target.value)) return
+  emit('draft', skillApplicationMessage(card.value.id, target.value, parts.value, props.projectId))
+  application.value = false
+}
+const address = (id: string) => 'skill-' + card.value.id + '-' + id
+const labels = { pending: '待你答复', submitting: '正在送达', deliveryFailed: '未送达', cancelled: '已跳过', answered: '已答复', expired: '已过期' }
+
+function reset() {
+  values.value = { ...receipt.value?.answers }
+  custom.value = rows.value.filter(q => values.value[q.id] && !q.choices.some(o => o.label === values.value[q.id])).map(q => q.id)
+  text.value = error.value = note.value = dialog.value = ''
+  defer.value = revising.value = uncertain.value = false
+}
+watch(() => [card.value.id,card.value.status].join('/'), reset, { immediate: true })
+watch(replaced, stale => { if (stale && revising.value) reset() })
+watch(values, value => emit('inspect', card.value.id, value), { deep: true })
+function inspect(mode: 'impact' | 'trial' | 'history') { emit('inspect', card.value.id, values.value, mode) }
+function pick(id: string, label: string, other = false) {
+  if (!editable.value) return
+  const before = rows.value.map(q => q.id)
+  const next = pruneAnswers(pack.value, { ...values.value, [id]: label })
+  if (other) next[id] = label
+  values.value = next
+  custom.value = custom.value.filter(k => k !== id && !!next[k])
+  if (other) custom.value.push(id)
+  const affected = [...new Set([...before, ...rows.value.map(q => q.id)])].filter(key =>
+    before.includes(key) !== rows.value.some(q => q.id === key))
+  error.value = ''
+  if (affected.length) note.value = '请复查关联项 ' + affected.join('、') + '，其余答案保留。'
+}
+
+async function reconcile() {
+  busy.value = true
+  try {
+    const current = await getStructuredInput(card.value.id)
+    local.value = current
+    uncertain.value = current.status === 'submitting'
+    error.value = current.status === 'pending' ? '尚未受理，已保留原答复。请核对后再提交。' : ''
+    emit('changed')
+  } catch { uncertain.value = true; error.value = '受理结果暂时无法核实。请先核对原题，不要重复提交。' }
+  finally { busy.value = false }
+}
+async function act(action: 'submit' | 'retry' | 'cancel' | 'revise', reply?: SkillAnswer) {
+  if (!ready.value || (action === 'revise' && !canCorrect.value)) return
+  busy.value = true
+  const id = card.value.id
+  error.value = ''
+  try {
+    const result = action === 'revise' ? await reviseSkillAnswer(id,reply!)
+      : action === 'cancel' ? await cancelStructuredInput(id)
+        : action === 'retry' ? await retryStructuredInput(id) : await submitStructuredInput(id,reply)
+    if (action === 'revise') { reset(); note.value = review.value ? '已补充同版确认。' : '已保存新版本。原答复只读，后续工作沿用修订结果。' }
+    else local.value = result
+    emit('changed')
+  } catch (cause) {
+    error.value = errorMessage(cause)
+    if (action === 'revise') { emit('changed'); return }
+    const message = error.value
+    await reconcile()
+    if (!uncertain.value && active.value) error.value = message
+    if (!uncertain.value && reply && card.value.status === 'answered') {
+      const attempted = skillSummary(pack.value, reply)
+      if (attempted !== card.value.readableSummary) competing.value = attempted
+    }
+  } finally { busy.value = false }
+}
+
+function send(source: SkillAnswer['source'], answers: SkillValues, raw?: string, confirmed?: SkillAnswer['confirmed']) {
+  const next = source === 'recommendation' ? adoption(raw ?? '') : undefined
+  void act(revising.value || !active.value ? 'revise' : 'submit', {
+    source, cardId: card.value.id, answers, text: raw || undefined, confirmed, next: next === 'all' ? undefined : next,
+  })
+}
+function fill(submit = false, replace = false) {
+  if (!editable.value) return
+  if (!replace && changes.value.length) { dialog.value = submit ? 'send' : 'fill'; return }
+  dialog.value = ''
+  const complete = applicable(pack.value,defaults.value).every(q => !!defaults.value[q.id])
+  if (submit && (many.value || !complete || pack.value.conflicts?.length)) {
+    error.value = many.value ? '有多个待答事项，请选定当前题组并逐题提交。'
+      : !complete ? '以下题目缺少推荐，请逐项补答 ' + applicable(pack.value, defaults.value).filter(q => !q.recommend).map(q => q.id).join('、')
+        : '存在未决分歧，请核对原题后逐项提交。'
+    return
+  }
+  values.value = submit ? { ...defaults.value } : { ...filled.value }
+  custom.value = custom.value.filter(id => !!values.value[id] && !defaults.value[id])
+  note.value = '推荐已填入，尚未提交。'
+  error.value = ''
+  if (submit) send('recommendation',values.value,text.value.trim())
+}
+function answerText() {
+  const raw = text.value.trim()
+  if (!raw || !editable.value) return
+  if (defer.value) { send('defer',{},raw); return }
+  if (review.value) { send('review',{},raw); return }
+  if (adoption(raw)) { fill(true); return }
+  const parsed = parseNumberedAnswer(pack.value,raw)
+  if (!parsed || Object.keys(values.value).some(k => values.value[k] && values.value[k] !== parsed[k])) {
+    error.value = '无法无歧义地对应原题。请按“题号 选项全名”逐行答复，或使用原题的自填入口。'; return
+  }
+  values.value = parsed
+  custom.value = rows.value.filter(q => parsed[q.id] && !q.choices.some(o => o.label === parsed[q.id])).map(q => q.id)
+  if (missing.value.length) {
+    if (!card.value.textOnly) text.value = ''
+    note.value = '已填入已识别的选择，请补答 ' + missing.value.map(q => q.id).join('、') + '。'
+    return
+  }
+  send('text',parsed,raw)
+}
+function confirm(part: 'spec' | 'prototype') {
+  if (pack.value.conflicts?.length || text.value.trim()) return
+  send('review',{},undefined,[part])
+}
+function follow(prompt: string) {
+  emit('draft', prompt + '\n请核对本话题「' + card.value.title + '」第 ' + card.value.revision + ' 版答复（' + card.value.id + '）。只沿用仍有效的决定。')
+}
+async function locate() {
+  await nextTick()
+  const id = missing.value[0]?.id
+  if (id) document.getElementById(address(id))?.focus()
+}
+</script>
+
+<template>
+  <section :id="'skill-' + card.id" tabindex="-1" :class="{ 'skill-card': !card.textOnly }" class="my-3 min-w-0 space-y-3 text-sm">
+    <header class="flex flex-wrap items-center justify-between gap-1">
+      <h3 class="font-semibold">{{ card.title }} · 第 {{ card.revision }} 版</h3>
+      <span class="text-xs text-muted-foreground" role="status">{{ busy ? '正在核对送达' : uncertain ? '结果待核实' : revising ? '修订中 · 原答复仍有效' : replaced ? '历史只读' : labels[card.status] }}</span>
+    </header>
+    <p v-if="card.reason" class="text-xs text-muted-foreground">{{ card.reason }}</p>
+    <div v-if="!card.textOnly" class="flex flex-wrap gap-1.5">
+      <Button size="sm" variant="outline" @click="inspect('impact')"><PanelRight />{{ review ? '查看草稿' : '分析' }}</Button>
+      <Button v-if="pack.prototypeHtml" size="sm" variant="outline" @click="inspect('trial')">试用原型</Button>
+      <Button size="sm" variant="ghost" @click="inspect('history')"><History />决定历史</Button>
+      <Button v-if="(active || revising) && !review && Object.keys(defaults).length" size="sm" variant="ghost"
+        class="text-primary" :disabled="!editable" @click="fill()">填入本轮推荐</Button>
+    </div>
+    <p v-if="card.prototypeIssue" class="rounded-md bg-amber-500/10 p-2">{{ card.prototypeIssue }} 规格草稿已保留，可单独评审。</p>
+    <p v-for="conflict in pack.conflicts" :key="conflict" class="rounded-md bg-amber-500/10 p-2">待复查 · {{ conflict }}</p>
+    <template v-if="active || revising">
+      <template v-if="!review">
+        <div v-if="card.textOnly" class="space-y-2">
+          <p v-for="q in pack.questions" :key="q.id">
+            {{ q.id }} {{ q.when ? '（仅当 ' + q.when.id + ' 选 ' + q.when.equals + '）' : '' }}{{ q.prompt }}
+            <span v-for="o in q.choices" :key="o.label" class="block">{{ o.label }}　{{ o.impact }}</span>
+            <span v-if="q.recommend">推荐 {{ q.recommend }}　{{ q.reason }}</span>
+          </p>
+        </div>
+        <SkillOptions v-else :card-id="card.id" :conversation="card.conversationId" :questions="rows" :values="values" :disabled="!editable" @pick="pick">
+          <template #default="{ question: q }">
+            <button v-if="q.choices.length && !custom.includes(q.id)" type="button" :disabled="!editable"
+              class="text-xs text-muted-foreground underline underline-offset-2" @click="pick(q.id,'',true)">都不适用，自己填写</button>
+            <Textarea v-else :aria-label="q.id + ' 自填'" :model-value="values[q.id] ?? ''" :maxlength="2000" :rows="2" placeholder="写下实际取舍"
+              :disabled="!editable" @update:model-value="v => pick(q.id, String(v),true)" />
+          </template>
+        </SkillOptions>
+        <p v-for="q in !card.textOnly ? pack.questions?.filter(q => q.when && q.recommend && !rows.includes(q)) : []"
+          :key="q.id" class="text-xs text-muted-foreground">{{ q.when?.id }} 选「{{ q.when?.equals }}」时，{{ q.id }} {{ q.prompt }} 推荐「{{ q.recommend }}」 · {{ q.reason }}</p>
+        <p v-if="!card.textOnly && text.trim() && !defer" class="text-xs text-muted-foreground">有未发送的文字。请发送文字答复，或清空文字后提交选项。</p>
+        <div v-if="!card.textOnly && !defer" class="flex flex-wrap items-center justify-end gap-2">
+          <button v-if="missing.length" type="button" class="text-xs text-muted-foreground" @click="locate">待答 {{ missing.map(q => q.id).join('、') }}</button>
+          <Button v-if="revising" size="sm" variant="outline" :disabled="busy" @click="reset">取消修订</Button>
+          <Button size="sm" :disabled="!editable || !!missing.length || !!text.trim()" @click="send('selection',pruneAnswers(pack,values))">{{ revising ? '保存修订' : '提交答复' }}<Send /></Button>
+        </div>
+      </template>
+      <div v-else>
+        <details v-if="pack.spec" :open="card.textOnly"><summary class="cursor-pointer font-medium">规格与验收预览</summary>
+          <div class="max-h-72 overflow-auto whitespace-pre-wrap py-2">{{ pack.spec }}</div>
+        </details>
+        <p v-if="pack.guide" class="text-muted-foreground">{{ pack.guide }}</p>
+        <small>仅话题材料，确认不写入工程。</small>
+      </div>
+      <div v-if="!revising && !readOnly" class="space-y-1.5 border-t pt-3">
+        <Textarea v-model="text" :maxlength="4000" :rows="2" :disabled="!editable" aria-label="本轮文字答复"
+          :placeholder="defer ? '请说明延期原因及复查条件' : review ? '填写复现步骤及修改意见' : '输入「全部采用推荐」，或按“题号 选项全名”逐行答复'" />
+        <div class="flex flex-wrap items-center gap-1">
+          <Button size="sm" variant="ghost" :disabled="!editable" @click="act('cancel')">跳过</Button>
+          <Button size="sm" variant="ghost" :disabled="!editable" @click="defer = !defer">{{ defer ? '取消延期' : '延期' }}</Button>
+          <Button size="sm" variant="outline" class="ml-auto" :disabled="!editable || !text.trim()" @click="answerText">{{ defer ? '记录延期' : review ? '提交修改意见' : '发送文字答复' }}</Button>
+        </div>
+      </div>
+    </template>
+    <template v-else>
+      <p v-if="competing" role="alert" class="whitespace-pre-wrap rounded-md bg-amber-500/10 p-2">原题已收到另一份答复。以下内容未覆盖已受理结果。{{ '\n' + competing }}</p>
+      <p v-if="card.readableSummary" class="whitespace-pre-wrap rounded-md bg-muted/50 p-2.5">{{ card.readableSummary }}</p>
+      <details v-if="card.textOnly && pack.spec"><summary>回看当时规格</summary><p class="whitespace-pre-wrap">{{ pack.spec }}</p></details>
+      <template v-if="card.status === 'expired'">
+        <p class="text-muted-foreground">原轮已中止或到期，未受理的内容仅供回看。</p>
+        <Button v-if="ready && !replaced && canRevise && !many" size="sm" variant="outline"
+          @click="follow('原轮已中断。请核实已有回执，仅重新提出未决定的问题或未完成的评审，不重复成稿或写入。')">准备续办原问题</Button>
+      </template>
+      <div v-if="card.status === 'deliveryFailed'" class="flex items-center gap-2">
+        <span>{{ card.deliveryError }}</span><Button v-if="!readOnly" size="sm" :disabled="!ready" @click="act('retry')">重试原答复</Button>
+      </div>
+      <div v-if="canCorrect && !card.textOnly" class="flex flex-wrap gap-1">
+        <template v-if="!review && receipt?.source !== 'defer'">
+          <Button size="sm" variant="outline" @click="revising = true">修订答复</Button>
+          <Button size="sm" variant="outline" @click="follow('仅起草规格与验收预览，不写入项目。')">起草规格</Button>
+          <Button size="sm" variant="outline" @click="follow('请按当前选择生成可操作规则试验及说明，不写入项目。')">试用规则</Button>
+          <Button size="sm" @click="follow('请生成规格与验收、可操作原型和交互说明，留在话题预览。')">生成规格与原型</Button>
+        </template>
+        <Button v-if="card.prototypeIssue" variant="outline" size="sm" @click="follow('仅补齐尚未完成的离线原型与说明，使用已保留的规格，不改写正文或工程。')">补齐原型与说明</Button>
+        <Button v-if="review && canWrite && !pack.conflicts?.length" size="sm" variant="outline"
+          @click="application = true">核对应用目标</Button>
+        <small v-if="review && !canWrite" class="text-muted-foreground">仅保留话题材料，应用需关联有写入权限的工程。</small>
+      </div>
+    </template>
+    <div v-if="review && !defer && (active || (canCorrect && (receipt?.confirmed || receipt?.source === 'draft')))" class="flex flex-wrap gap-2">
+      <Button v-if="active" size="sm" variant="ghost" :disabled="!ready || !!text.trim()" @click="send('draft',{})">保留草稿，暂不确认</Button>
+      <Button v-if="pack.spec" size="sm" variant="outline" :disabled="!ready || !!pack.conflicts?.length || !!text.trim() || receipt?.confirmed?.includes('spec')" @click="confirm('spec')">
+        <Check v-if="receipt?.confirmed?.includes('spec')" />确认规格与验收
+      </Button>
+      <Button v-if="pack.prototypeHtml" size="sm" variant="outline" :disabled="!ready || !!pack.conflicts?.length || !!text.trim() || receipt?.confirmed?.includes('prototype')" @click="confirm('prototype')">
+        <Check v-if="receipt?.confirmed?.includes('prototype')" />确认原型与说明
+      </Button>
+      <Button v-if="active && pack.spec && pack.prototypeHtml" size="sm" :disabled="!ready || !!pack.conflicts?.length || !!text.trim()" @click="send('review',{},undefined,['spec','prototype'])">确认本版两项</Button>
+    </div>
+    <p v-if="note" role="status" class="text-xs text-primary">{{ note }}</p>
+    <p v-if="error" role="alert" class="text-destructive">{{ error }}</p>
+    <Button v-if="uncertain || card.status === 'submitting'" size="sm" variant="outline" :disabled="busy" @click="reconcile">核对受理结果</Button>
+    <Dialog v-model:open="application">
+      <DialogContent>
+        <DialogTitle>核对应用目标 · 第 {{ card.revision }} 版</DialogTitle>
+        <DialogDescription>工程「{{ project }}」。发送后按文件核对差异。{{ parts === '原型与说明' ? '只更新已登记主规格的附件。' : '写入规格后登记或刷新同一主规格。' }}</DialogDescription>
+        <label class="space-y-1 text-sm">主规格目录名
+          <input v-model.trim="target" maxlength="96" placeholder="例如 2026-12-12-user-profile" class="block w-full rounded-md border bg-background px-3 py-2" />
+        </label>
+        <p v-if="target && !skillTarget.test(target)" class="text-xs text-destructive">仅支持字母、数字、下划线和短横线，以字母或数字开头。</p>
+        <select v-model="parts" class="rounded-md border bg-background p-2 text-sm" aria-label="应用范围">
+          <option v-if="pack.spec">规格与验收</option>
+          <option v-if="pack.prototypeHtml">原型与说明</option>
+          <option v-if="pack.prototypeHtml && pack.spec">两项</option>
+        </select>
+        <ul v-if="skillTarget.test(target)" class="space-y-2 break-all text-xs text-muted-foreground">
+          <li v-for="file in skillDestinations(target, parts)" :key="file.path">{{ file.path }}</li>
+        </ul>
+        <DialogFooter>
+          <Button variant="outline" @click="application = false">取消</Button>
+          <Button :disabled="!canCorrect || !canWrite || !skillTarget.test(target)" @click="requestApplication">放入输入框</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+    <Dialog :open="!!dialog" @update:open="v => { if (!v) dialog = '' }">
+      <DialogContent>
+        <DialogTitle>你的选择与推荐不同</DialogTitle>
+        <DialogDescription>替换会重算受影响的分支，其他决定不会改变。</DialogDescription>
+        <p v-for="q in changes" :key="q.id">{{ q.id }}　{{ values[q.id] }} → {{ filled[q.id] || '不再适用' }}</p>
+        <DialogFooter>
+          <Button variant="outline" @click="() => { if (dialog === 'send') text = ''; dialog = '' }">保留我的选择</Button>
+          <Button :disabled="!editable" @click="fill(dialog === 'send',true)">{{ dialog === 'send' ? '采用推荐并提交' : '替换为推荐，暂不提交' }}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </section>
+</template>
+
+<style scoped>
+.skill-card { border: 1px solid var(--border); padding: 1rem; background: var(--card); border-radius: var(--radius-xl, 14px); overflow-wrap: anywhere; }
+.skill-card:focus-visible { outline: 2px solid var(--ring); }
+</style>

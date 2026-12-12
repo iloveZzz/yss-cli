@@ -316,6 +316,8 @@ export interface BotGuiApproval extends BotDecision {
   message?: string
 }
 export interface BotWriteApproval extends BotDecision {
+  skillRevision?: number
+  diff?: string
   id: string; project: string; checkoutPath: string; branch: string | null; head: string
   path: string; action: 'write' | 'edit'; directories: string[]
   status: 'pending' | 'checking' | 'approved' | 'denied' | 'invalidated'
@@ -1292,6 +1294,12 @@ export interface BotStructuredInputField {
 }
 
 export interface BotStructuredInputCard {
+  revises?: string
+  interaction?: import('@yss/protocol/bot-skill-interaction').SkillInteraction
+  prototypeIssue?: string
+  matterId?: string
+  textOnly?: boolean
+  revision?: number
   id: string
   jobId: string
   conversationId: string
@@ -1468,6 +1476,12 @@ export const retryBotSetupReceipt = (proposalId: string) =>
     `/api/bots/setup/proposals/${encodeURIComponent(proposalId)}/retry-receipt`,
     { body: {} },
   )
+
+export const reviseSkillAnswer = (cardId: string, value: import('@yss/protocol/bot-skill-interaction').SkillAnswer) =>
+  apiRequest<BotStructuredInputCard>(`/api/bots/structured-inputs/${encodeURIComponent(cardId)}/revise`, { body: value })
+
+export const getStructuredInput = (cardId: string) =>
+  apiRequest<BotStructuredInputCard>(`/api/bots/structured-inputs/${encodeURIComponent(cardId)}`)
 
 export const submitStructuredInput = (cardId: string, value: unknown) =>
   apiRequest<BotStructuredInputCard>(`/api/bots/structured-inputs/${encodeURIComponent(cardId)}/submit`, { body: { value } })

@@ -3,7 +3,7 @@ import type { BotCanvasSnapshot, BotConversationView } from '@/services/workbenc
 import { explicitlyRequestsCanvas } from '@/features/assistant-conversation'
 import type { AssistantVisualHost, CanvasOpenRequest, DiagramInspectTarget } from '@/features/assistant-conversation'
 
-export type RightPaneMode = 'closed' | 'settings' | 'canvas' | 'diagram' | 'browser'
+export type RightPaneMode = 'closed' | 'settings' | 'canvas' | 'diagram' | 'browser' | 'skill'
 
 interface PerConversationCanvasState {
   activeLogicalId: string
@@ -45,7 +45,7 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
   )
   const visualFullscreen = shallowRef(false)
   const diagramTarget = shallowRef<DiagramInspectTarget | null>(null)
-  const modeBeforeDiagram = shallowRef<'closed' | 'settings' | 'canvas' | 'browser'>('closed')
+  const modeBeforeDiagram = shallowRef<'closed' | 'settings' | 'canvas' | 'browser' | 'skill'>('closed')
   const newVersionToast = shallowRef<{ logicalId: string; title: string; version: number } | null>(null)
   const liveCanvasesByConv = reactive<Record<string, BotCanvasSnapshot[]>>({})
   const convStates = reactive<Record<string, PerConversationCanvasState>>({})
@@ -139,7 +139,7 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
       options.wideSettings.value
       && ((rightPaneMode.value === 'canvas' && validLogicalCanvasCount.value > 0)
         || (rightPaneMode.value === 'diagram' && diagramTarget.value)
-        || (rightPaneMode.value === 'browser' && Boolean(currentConvId.value))),
+        || ((rightPaneMode.value === 'browser' || rightPaneMode.value === 'skill') && Boolean(currentConvId.value))),
     ),
   )
 
@@ -148,7 +148,7 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
       !options.wideSettings.value
       && ((rightPaneMode.value === 'canvas' && validLogicalCanvasCount.value > 0)
         || (rightPaneMode.value === 'diagram' && diagramTarget.value)
-        || (rightPaneMode.value === 'browser' && Boolean(currentConvId.value))),
+        || ((rightPaneMode.value === 'browser' || rightPaneMode.value === 'skill') && Boolean(currentConvId.value))),
     ),
   )
 
@@ -306,7 +306,7 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
   }
 
   function toggleFullscreen() {
-    if (rightPaneMode.value !== 'canvas' && rightPaneMode.value !== 'diagram' && rightPaneMode.value !== 'browser') return
+    if (rightPaneMode.value !== 'canvas' && rightPaneMode.value !== 'diagram' && rightPaneMode.value !== 'browser' && rightPaneMode.value !== 'skill') return
     visualFullscreen.value = !visualFullscreen.value
   }
 
@@ -487,7 +487,7 @@ export function useBotVisualization(options: UseBotVisualizationOptions) {
   // 4. Close canvas drawer (< 1280px) or collapse desktop canvas if focus is inside visual pane
   function onWindowKeydown(event: KeyboardEvent) {
     if (event.key !== 'Escape') return
-    if (rightPaneMode.value === 'browser') {
+    if (rightPaneMode.value === 'browser' || rightPaneMode.value === 'skill') {
       if (!visualFullscreen.value) return
       const activeEl = document.activeElement
       const inInput = activeEl instanceof HTMLElement && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable)

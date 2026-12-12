@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { validateCanvasBlock } from '../domain/canvas-snapshots.js'
+import { skillAnswerSchema, skillSummary, validateSkillAnswer, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
 import { assertNoMemorySecrets } from './bot-memory-facts.js'
 import type { StructuredInputField, StructuredInputRequest } from '../../agent-runtime/index.js'
 import { opaqueId, WorkbenchError } from '../../../protocol.js'
@@ -9,6 +11,12 @@ export const BOT_STRUCTURED_INPUT_KIND = 'botStructuredInput'
 export type StructuredInputStatus = 'pending' | 'submitting' | 'answered' | 'cancelled' | 'deliveryFailed' | 'expired'
 
 export interface StoredStructuredInputCard {
+  interaction?: SkillInteraction
+  prototypeIssue?: string
+  matterId?: string
+  revision?: number
+  revises?: string
+  textOnly?: boolean
   id: string
   jobId: string
   conversationId: string
@@ -56,6 +64,7 @@ function isValidIsoDate(val: string): boolean {
  */
 export class BotStructuredInputService {
   private readonly waiters = new Map<string, {
+    canAnswer?: () => boolean
     resolve: (wireText: string) => void
     reject: (err: Error) => void
   }>()
@@ -104,12 +113,44 @@ export class BotStructuredInputService {
       isChannel: boolean
       isEditRound: boolean
       request: StructuredInputRequest
+      matterId?: string
+      textOnly?: boolean
+      canAnswer?: () => boolean
     },
     signal: AbortSignal,
     onPersisted?: (card: StoredStructuredInputCard) => void,
   ): Promise<{ card: StoredStructuredInputCard, wireText: string }> {
     const now = new Date().toISOString()
+    let interaction = params.request.interaction
+    let prototypeIssue: string | undefined
+    if (interaction?.purpose === 'review' && !!interaction.prototypeHtml !== !!interaction.guide) {
+      prototypeIssue = '原型或交互说明未生成完整。'
+    } else if (interaction?.prototypeHtml) {
+      const check = validateCanvasBlock({
+        indexInRound: 0, fenceLang: 'canvas', title: params.request.title, summary: params.request.reason,
+        rawHtml: interaction.prototypeHtml, explicitLogicalId: null, closed: true,
+      }, { roundId: params.jobId })
+      if (check.status !== 'ready' || check.blockedExternalCount) {
+        prototypeIssue = '原型未通过离线预览检查，请提供完整、无外部依赖的版本。'
+      }
+    }
+    if (prototypeIssue) {
+      if (interaction?.purpose !== 'review' || !interaction.spec) throw new WorkbenchError('INVALID_INPUT', prototypeIssue, 400)
+      // Never store an unsafe or incomplete preview in history or a future write.
+      interaction = { ...interaction, prototypeHtml: undefined, guide: undefined }
+    }
+    const scope = interaction ? this.listForConversation(params.conversationId)
+      .filter(c => c.matterId === params.matterId && c.interaction) : []
+    if (interaction && (params.sessionKind !== 'conversation' ||
+      scope.some(c => ['pending','submitting','deliveryFailed'].includes(c.status)))) {
+      throw new WorkbenchError('CONFLICT', '此事项已有待答题组，等待原题回执后再继续。', 409)
+    }
+    const previousVersion = scope.filter(c => c.interaction?.key === interaction?.key &&
+      c.interaction?.purpose === interaction?.purpose).at(-1)
+    const revision = (previousVersion?.revision ?? 0) + 1
     const card: StoredStructuredInputCard = {
+      ...(params.matterId ? { matterId: params.matterId } : {}),
+      ...(interaction ? { interaction, revision, textOnly: !!params.textOnly, prototypeIssue } : {}),
       id: newId(),
       jobId: params.jobId,
       conversationId: params.conversationId,
@@ -150,6 +191,7 @@ export class BotStructuredInputService {
         rejectWait(new WorkbenchError('CANCELED', '所属轮次已中止或连接断开，收集卡已过期。', 409))
       }
       this.waiters.set(card.id, {
+        canAnswer: params.canAnswer,
         resolve: (wireText) => {
           cleanup()
           resolveWait({ card: this.get(card.id), wireText })
@@ -167,6 +209,50 @@ export class BotStructuredInputService {
     })
   }
 
+  // A later correction gets a fresh receipt; it never resolves a finished host waiter again.
+  revise(cardId: string, body: unknown): StoredStructuredInputCard {
+    const card = this.get(cardId)
+    const pack = card.interaction
+    if (!pack || card.status !== 'answered' || card.sessionKind !== 'conversation') {
+      throw new WorkbenchError('CONFLICT', '只有已受理的技能答复可修订。', 409)
+    }
+    const scope = this.listForConversation(card.conversationId).filter(c => c.matterId === card.matterId)
+    const index = scope.findIndex(c => c.id === card.id)
+    if (index < 0 || scope.slice(index + 1).some(c => c.interaction && c.status === 'answered' &&
+      (pack.purpose !== 'clarify' || (c.interaction.purpose === 'clarify' && c.interaction.key === pack.key)))
+      || scope.some(c => ['pending','submitting','deliveryFailed'].includes(c.status))) {
+      throw new WorkbenchError('CONFLICT', '已有新版或其他问题待处理，请返回当前题组。', 409)
+    }
+    const value = skillAnswerSchema.parse(body)
+    if (value.source !== 'selection' && !(value.source === 'review' && value.confirmed)) {
+      throw new WorkbenchError('INVALID_INPUT', '修订只接受逐题选择或同版分项确认。', 400)
+    }
+    const previous = skillAnswerSchema.parse(card.lockedPayload)
+    if (value.confirmed) {
+      if (previous.source !== 'draft' && (!previous.confirmed || value.confirmed.every(part => previous.confirmed!.includes(part)))) {
+        throw new WorkbenchError('CONFLICT', '本版未进入分项确认或所选内容已确认。', 409)
+      }
+      value.confirmed = [...new Set([...(previous.confirmed ?? []), ...value.confirmed])]
+    }
+    const { normalizedPayload, readableSummary } = this.validateAndFormatAnswer(card, value)
+    const now = new Date().toISOString()
+    const next = {
+      ...card, id: newId(), revises: card.id, revision: pack.purpose === 'clarify' ? (card.revision ?? 1) + 1 : card.revision,
+      lockedPayload: normalizedPayload, readableSummary, createdAt: now, updatedAt: now,
+    }
+    this.store.saveExtension(BOT_STRUCTURED_INPUT_KIND, next.id, next as unknown as ModelRow)
+    this.onChanged?.()
+    return next
+  }
+
+  private checkSkillScope(card: StoredStructuredInputCard) {
+    if (!card.interaction) return
+    const waiter = this.waiters.get(card.id)
+    if (!waiter || waiter.canAnswer?.() === false) {
+      throw new WorkbenchError('CONFLICT', '原话题已失效或权限已变化，请刷新查看最新状态。', 409)
+    }
+  }
+
   /** FR-05.2: Validate & lock user answer payload, format readable summary, then attempt to wake round. */
   submit(
     cardId: string,
@@ -177,6 +263,7 @@ export class BotStructuredInputService {
       throw new WorkbenchError('FORBIDDEN', '当前入口或受托账号禁止提交结构化收集卡。', 403)
     }
     const card = this.get(cardId)
+    this.checkSkillScope(card)
     if (actor.fromOverviewInline && !this.canAnswerInlineInOverview(card)) {
       throw new WorkbenchError(
         'CONFLICT',
@@ -221,6 +308,7 @@ export class BotStructuredInputService {
       throw new WorkbenchError('FORBIDDEN', '当前入口或受托账号禁止取消收集卡。', 403)
     }
     const card = this.get(cardId)
+    this.checkSkillScope(card)
     if (card.status !== 'pending') {
       throw new WorkbenchError('CONFLICT', `收集卡当前处于 ${card.status} 状态，无法取消。`, 409)
     }
@@ -264,6 +352,7 @@ export class BotStructuredInputService {
       throw new WorkbenchError('FORBIDDEN', '当前入口或受托账号禁止重试送达收集卡。', 403)
     }
     const card = this.get(cardId)
+    this.checkSkillScope(card)
     if (card.status !== 'deliveryFailed') {
       throw new WorkbenchError('CONFLICT', `仅送达失败（deliveryFailed）状态的收集卡允许重试送达，当前状态为 ${card.status}。`, 409)
     }
@@ -372,6 +461,21 @@ export class BotStructuredInputService {
       }
     }
 
+    if (card.interaction) {
+      const reply = skillAnswerSchema.parse(rawValue)
+      if (reply.cardId !== card.id) throw new WorkbenchError('CONFLICT', '题目版本不一致，请刷新后核对。', 409)
+      if (reply.source === 'recommendation' && this.listForConversation(card.conversationId)
+        .some(c => c.id !== card.id && ['pending', 'submitting', 'deliveryFailed'].includes(c.status))) {
+        throw new WorkbenchError('CONFLICT', '有多个待答事项，请单独核对当前题组并手动提交。', 409)
+      }
+      const issue = validateSkillAnswer(card.interaction, reply)
+      if (issue) throw new WorkbenchError('INVALID_INPUT', issue, 400)
+      for (const value of Object.values(reply.answers)) scanText('skill-answer', value)
+      if (reply.text) scanText('skill-message', reply.text)
+      const readableSummary = skillSummary(card.interaction, reply)
+      return { normalizedPayload: reply, readableSummary, wireText: this.formatWireText(card, reply, readableSummary) }
+    }
+
     if (card.cardType === 'choice') {
       const selected = Array.isArray(rawValue)
         ? rawValue.map(v => String(v ?? '').trim()).filter(Boolean)
@@ -443,6 +547,7 @@ export class BotStructuredInputService {
   }
 
   private formatWireText(card: StoredStructuredInputCard, payload: unknown, summary: string): string {
-    return `${summary}\n\n[structured_input_json]\n${JSON.stringify({ cardId: card.id, cardType: card.cardType, action: 'answered', payload })}`
+    return `${summary}\n\n[structured_input_json]\n${JSON.stringify({ cardId: card.id, cardType: card.cardType, action: 'answered', payload,
+      key: card.interaction?.key, purpose: card.interaction?.purpose, revision: card.revision, prototypeIssue: card.prototypeIssue })}`
   }
 }

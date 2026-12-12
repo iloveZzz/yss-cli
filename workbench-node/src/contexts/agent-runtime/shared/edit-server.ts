@@ -1,3 +1,4 @@
+import { skillInteractionSchema, skillInteractionToolSchema, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
 import { pendingEdit } from './pending-edit.js'
 import { randomBytes } from 'node:crypto'
 import {
@@ -62,6 +63,7 @@ export interface StructuredInputField {
 }
 
 export interface StructuredInputRequest {
+  interaction?: SkillInteraction
   cardType: 'choice' | 'form' | 'draft' | 'confirm'
   title: string
   reason: string
@@ -87,6 +89,7 @@ export interface EditServerOptions {
   canReadPath?: (relPath: string) => boolean
   canWritePath?: (relPath: string) => boolean
   verifyToolAccess?: (name: string) => Promise<void>
+  skipUnchangedWrites?: boolean
   beforeWrite?: (target: { path: string; action: 'edit' | 'write'; preview?: () => string | undefined }, signal: AbortSignal) => Promise<void>
   onFileRead?: (event: DshFileReadEvent) => Promise<void> | void
   onFileWritten: (event: DshFileWriteEvent) => Promise<void> | void
@@ -381,6 +384,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       }
       const forbiddenSecretKeyRe = /(password|passwd|pwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|bearer|credential|auth[_-]?code|密码|私钥|密钥|凭据|口令|令牌)/i
       const parsed = z.object({
+        interaction: skillInteractionSchema.optional(),
         cardType: z.enum(['choice', 'form', 'draft', 'confirm']),
         title: z.string().trim().min(1, '标题不能为空').max(400),
         reason: z.string().trim().max(1000).optional().default(''),
@@ -414,7 +418,21 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       if (data.cardType === 'choice' && (!data.options || data.options.length === 0)) {
         return mcpToolResult('choice 收集卡须至少提供 1 个选项。', true, 'invalid_input')
       }
-      if (data.cardType === 'form') {
+      if (data.interaction) {
+        if (data.cardType !== 'form' || data.fields?.length || data.options?.length || data.draftContent || data.confirmPreview) {
+          return mcpToolResult('技能交互只使用 form + interaction，不可混合普通字段。', true, 'invalid_input')
+        }
+        for (const q of data.interaction.questions ?? []) {
+          if (forbiddenSecretKeyRe.test(q.id) || forbiddenSecretKeyRe.test(q.prompt)) {
+            return mcpToolResult('不得索取敏感凭据。', true, 'forbidden')
+          }
+        }
+        try {
+          assertNoMemorySecrets('skill-interaction', JSON.stringify(data.interaction))
+        } catch {
+          return mcpToolResult('交互材料疑似包含敏感凭据。', true, 'forbidden')
+        }
+      } else if (data.cardType === 'form') {
         if (!data.fields || data.fields.length === 0) {
           return mcpToolResult('form 收集卡须至少提供 1 个字段（最多 6 个）。', true, 'invalid_input')
         }
@@ -798,6 +816,9 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
         return mcpToolResult('目标文件内容已变化，请重新读取。', true, 'concurrent_change')
       }
     }
+    if (options.skipUnchangedWrites && prevBytes?.equals(nextBytes)) {
+      return mcpToolResult('内容一致，未重复写入 ' + relPath)
+    }
     mkdirSync(dirname(absPath), { recursive: true })
     writeAtomicRegularFile(absPath, nextBytes, prevMode)
 
@@ -1062,6 +1083,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
             properties: {
               cardType: { type: 'string', enum: ['choice', 'form', 'draft', 'confirm'] },
               title: { type: 'string', description: '收集卡标题或核心问题' },
+              interaction: skillInteractionToolSchema(),
               reason: { type: 'string', description: '收集这些信息的用途说明' },
               multiSelect: { type: 'boolean', description: 'choice 卡片是否允许多选' },
               options: {

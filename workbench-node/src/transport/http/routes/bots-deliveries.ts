@@ -280,7 +280,18 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     }
     if (session?.kind === 'mobile') {
       response.set('Cache-Control', 'no-store')
-      response.json({ ...view, conversation: { ...view.conversation, mobilePermissions: ctx.bots.mobilePermissions(view.conversation), matterDrafts: undefined }, rounds: view.rounds.map((row: Record<string, unknown>) => {
+      const summaries = new Map<string, { title: string; state: string; summary: string }>()
+      for (const c of view.structuredInputs) {
+        if (!c.interaction) continue
+        summaries.set(String(c.jobId), {
+          title: String(c.title), state: String(c.status),
+          summary: String(c.readableSummary ?? c.reason ?? '').slice(0, 800),
+        })
+      }
+      response.json({ ...view, structuredInputs: view.structuredInputs.filter(c => !c.interaction),
+        conversation: { ...view.conversation, mobilePermissions: ctx.bots.mobilePermissions(view.conversation), matterDrafts: undefined }, rounds: view.rounds.map((row: Record<string, unknown>) => {
+        const skill = summaries.get(String(row.id))
+        if (skill) row = { ...row, skillSummary: skill }
         const bot = row.bot as Record<string, unknown> | undefined
         const decision = bot?.writeApproval as Record<string, unknown> | undefined
         if (decision?.status !== 'pending') {
@@ -293,6 +304,14 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       return
     }
     if (!isDsh) {
+      for (const row of view.rounds) {
+        const bot = row.bot as Record<string, unknown> | undefined
+        const approval = bot?.writeApproval as Record<string, unknown> | undefined
+        if (approval?.skillRevision && approval.status === 'pending') {
+          response.set('Cache-Control', 'no-store')
+          row.bot = { ...bot, writeApproval: { ...approval, diff: pendingPatch(String(row.id), String(approval.id)) } }
+        }
+      }
       response.json(view)
       return
     }
@@ -343,6 +362,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     response.json(redactPaths({
       ...view,
       conversation: { ...conv, draft: draftObj, ...(isReadOnlyDsh ? { matterDrafts: undefined } : {}) },
+      structuredInputs: view.structuredInputs.filter(c => !privateRounds.has(String(c.jobId)) && !(isReadOnlyDsh && c.interaction)),
       canvases: view.canvases.filter(c => !privateRounds.has(c.roundId)),
       rounds: roundsRedacted,
     }))

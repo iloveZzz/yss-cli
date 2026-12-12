@@ -58,6 +58,10 @@ import BotReminders from './components/BotReminders.vue'
 import BotSetupGuidePanel from './components/BotSetupGuidePanel.vue'
 import BotSetupProposalCard from './components/BotSetupProposalCard.vue'
 import BotStructuredInputCard from './components/BotStructuredInputCard.vue'
+import type { BotStructuredInputCard as InputCard } from '@/services/workbench-bots'
+import type { SkillValues } from '@yss/protocol/bot-skill-interaction'
+import SkillCard from './components/skill/SkillCard.vue'
+const SkillPane = defineAsyncComponent(() => import('./components/skill/SkillPane.vue'))
 import BotConfigHistoryPanel from './components/BotConfigHistoryPanel.vue'
 import BotContextBanners from './components/BotContextBanners.vue'
 import BotContextStatus from './components/BotContextStatus.vue'
@@ -2213,6 +2217,69 @@ const matterDialog = shallowRef<MatterDialog>()
 const matterDrawer = shallowRef(false)
 const hideMatterPane = shallowRef(false)
 const wideMatter = useMediaQuery('(min-width: 1121px)')
+const skillCards = computed(() => view.value?.structuredInputs ?? [])
+const skillId = shallowRef('')
+const skillTab = shallowRef<'impact' | 'history' | 'trial'>('impact')
+const skillValues = shallowRef<SkillValues>({})
+const skillCard = computed(() => skillCards.value.find(c => c.id === skillId.value && c.conversationId === selected.value))
+const skillJob = computed(() => view.value?.rounds.find(r => r.id === skillCard.value?.jobId))
+function inspectSkill(id: string, values: SkillValues, tab?: typeof skillTab.value) {
+  if (!tab && skillId.value !== id) return
+  if (!skillCards.value.some(c => c.id === id && c.conversationId === selected.value && c.interaction && !c.textOnly)) return
+  if (tab && settingsHasUnsavedChanges.value && settingsOpen.value) {
+    showVisualDraftNotice('请先保存或取消当前设置。')
+    return
+  }
+  skillValues.value = { ...values }
+  if (!tab) return
+  skillId.value = id
+  skillTab.value = tab
+  rightPaneMode.value = 'skill'
+  visualFullscreen.value = false
+  if (!wideSettings.value) void nextTick(() => visualPaneShellRef.value?.querySelector('button')?.focus())
+}
+function leaveSkillPane(question?: string) {
+  const id = skillId.value
+  if (!wideSettings.value || !question) rightPaneMode.value = 'closed'
+  visualFullscreen.value = false
+  void nextTick(() => {
+    const target = document.getElementById('skill-' + id + (question ? '-' + question : '')) ?? document.getElementById('skill-' + id)
+    target?.focus({ preventScroll: true })
+    target?.scrollIntoView({ block: 'nearest' })
+  })
+}
+function fillSkillDraft(card: InputCard, text: string) {
+  if (selected.value !== card.conversationId || !editor.value || !canFillVisualDraft.value ||
+    (card.matterId ?? '') !== (matters.currentId ?? '')) {
+    showVisualDraftNotice('请先回到对应事项，保留原草稿。')
+    return
+  }
+  if (text.startsWith('申请应用话题草稿（') && editor.value.text.trim() && editor.value.text.trim() !== text) {
+    showVisualDraftNotice('应用申请需单独发送，原输入已保留。请先保存或处理输入框中的内容。')
+    return
+  }
+  const next = appendDeduplicatedDraftSegment(editor.value.text, text)
+  if (new TextEncoder().encode(next.next).byteLength > MAX_DRAFT_BYTES) {
+    showVisualDraftNotice('合并后超过草稿上限，已保留原草稿。')
+    return
+  }
+  if (!next.duplicate) state.changeDraft(next.next, editor.value.assistantId, false)
+  if (rightPaneMode.value === 'skill' && !wideSettings.value) leaveSkillPane()
+  showVisualDraftNotice('已加入草稿，请核对后发送。')
+  pulseComposer()
+}
+watch([selected, () => matters.currentId], () => {
+  if (rightPaneMode.value === 'skill') rightPaneMode.value = 'closed'
+  skillId.value = ''
+  skillValues.value = {}
+})
+watch(skillCard, current => {
+  if (rightPaneMode.value === 'skill' && !current) rightPaneMode.value = 'closed'
+})
+useEventListener('keydown', event => {
+  if (event.key === 'Escape' && !event.defaultPrevented && !visualFullscreen.value && rightPaneMode.value === 'skill' &&
+    !document.querySelector('[role="alertdialog"],[role="dialog"]:not(.bot-visual-mobile-drawer)')) leaveSkillPane()
+})
 const desktopMatter = computed(() => !!matters.current && !hideMatterPane.value && wideMatter.value && !showDesktopVisualPane.value && !setupGuideOpen.value)
 const matterNodes = computed(() => convDelegations.value?.conversationId === selected.value ? convDelegations.value.items : [])
 const transfer = shallowRef<{ text: string; recipientIds: string[]; target: string }>()
@@ -2866,8 +2933,12 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   @origin-allowed="handleOriginAllowed"
                   @open-embedded-browser="openBrowserPane(false)"
                   @updated="state.updateRound" />
+                <SkillCard v-for="card in skillCards.filter(c => c.jobId === job.id && c.interaction)" :key="card.id"
+                  :card="card" :cards="skillCards" :read-only="!canWriteVisualSession"
+                  :project-id="conv.checkout?.projectId" :project="conv.checkout?.name" :can-revise="!active && !isStalled" :can-write="!!conv.checkout && activeContinuationPermission() !== 'readOnly'"
+                  @inspect="inspectSkill" @changed="handleConversationCardChanged" @draft="text => fillSkillDraft(card,text)" />
                 <BotStructuredInputCard
-                  v-for="card in (view.structuredInputs ?? []).filter(c => c.jobId === job.id)"
+                  v-for="card in skillCards.filter(c => c.jobId === job.id && !c.interaction)"
                   :key="card.id"
                   :card="card"
                   :read-only="dshReadOnlyView || conv.archived"
@@ -2902,7 +2973,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 @changed="refreshConversationDelegations(conv.id)"
               />
               <BotStructuredInputCard
-                v-for="card in (view.structuredInputs ?? []).filter(c => !view!.rounds.some(r => r.id === c.jobId))"
+                v-for="card in (view.structuredInputs ?? []).filter(c => !c.interaction && !view!.rounds.some(r => r.id === c.jobId))"
                 :key="card.id"
                 :card="card"
                 :read-only="dshReadOnlyView || conv.archived"
@@ -3350,8 +3421,12 @@ const pageActionsInToolbar = useDshPageActions(() => {
           :default-size="layout.canvasWidth" :min-size="botPaneLimits.canvas.min" :max-size="botPaneLimits.canvas.max"
           @resize="recordCanvasWidth">
           <div ref="visualPaneShellRef" class="bot-visual-pane-shell">
+            <SkillPane v-if="rightPaneMode === 'skill' && skillCard && skillJob" :key="skillCard.id"
+              :cards="skillCards" :card="skillCard" :values="skillValues" :tab="skillTab"
+              :assistant="skillJob.bot.assistantName" :assistant-id="skillJob.bot.assistantId"
+              :fullscreen="visualFullscreen" @expand="toggleVisualFullscreen" :allow-feedback="canFillVisualDraft" @draft="text => skillCard && fillSkillDraft(skillCard,text)" @back="leaveSkillPane" />
             <BotCanvasPane
-              v-if="rightPaneMode === 'canvas' && conv"
+              v-else-if="rightPaneMode === 'canvas' && conv"
               ref="canvasPaneRef"
               :conversation-id="conv.id"
               :snapshots="conversationCanvases"
@@ -3409,10 +3484,14 @@ const pageActionsInToolbar = useDshPageActions(() => {
     class="bot-visual-mobile-drawer"
     role="dialog"
     aria-modal="true"
-    :aria-label="rightPaneMode === 'canvas' ? '离线沙箱预览画布' : (rightPaneMode === 'browser' ? '工作台内置受控浏览器' : '图表与图解大图检视')"
+    :aria-label="rightPaneMode === 'skill' ? '技能分析' : rightPaneMode === 'canvas' ? '离线沙箱预览画布' : (rightPaneMode === 'browser' ? '工作台内置受控浏览器' : '图表与图解大图检视')"
   >
+    <SkillPane v-if="rightPaneMode === 'skill' && skillCard && skillJob" :key="skillCard.id"
+      :cards="skillCards" :card="skillCard" :values="skillValues" :tab="skillTab"
+      :assistant="skillJob.bot.assistantName" :assistant-id="skillJob.bot.assistantId"
+      :fullscreen="visualFullscreen" @expand="toggleVisualFullscreen" :allow-feedback="canFillVisualDraft" @draft="text => skillCard && fillSkillDraft(skillCard,text)" @back="leaveSkillPane" />
     <BotCanvasPane
-      v-if="rightPaneMode === 'canvas' && conv"
+      v-else-if="rightPaneMode === 'canvas' && conv"
       ref="canvasPaneRef"
       :conversation-id="conv.id"
       :snapshots="conversationCanvases"

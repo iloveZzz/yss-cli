@@ -38,6 +38,16 @@ const available = computed(() => hub.available(id))
 const draft = computed({ get: () => hub.getDraft(id, conv), set: (t) => hub.setDraft(id, conv, t) })
 const intent = computed(() => hub.outbox.records[key])
 const target = computed(() => hub.targetRound)
+const copiedTopic = ref('')
+async function copyTopic() {
+  const path = '/bots?conversation=' + encodeURIComponent(conv)
+  try {
+    await navigator.clipboard.writeText(path)
+    copiedTopic.value = '已复制原话题路径'
+  } catch {
+    copiedTopic.value = path
+  }
+}
 const decision = computed(() => hub.decision)
 const a = computed(() => decision.value.a)
 const current = computed(() => !!target.value && target.value.id === c.activeJobId)
@@ -313,6 +323,13 @@ onBeforeUnmount(() => handle?.cancel())
             answer(r) || (r.id === c.activeJobId ? stream : '') || stateText(r.status)
           }}</span>
         </div>
+        <section v-if="r.skillSummary" class="box stack">
+          <strong>{{ row(r.skillSummary).title }}</strong>
+          <p>{{ row(r.skillSummary).summary }}</p>
+          <p v-if="r.status === 'waitingInput'">联动问题请在桌面原话题处理。</p>
+          <Control variant="outline" @click="copyTopic">复制桌面话题路径</Control>
+          <small v-if="copiedTopic">{{ copiedTopic }}</small>
+        </section>
         <article
           v-if="r === target"
           :ref="(el) => attach(el, r)"

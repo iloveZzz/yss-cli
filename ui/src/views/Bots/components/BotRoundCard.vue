@@ -25,7 +25,7 @@ import BotDecisionReceipt from './BotDecisionReceipt.vue'
 import { useBotDecision } from '../hooks/useBotDecision'
 import { jobStatusLabels, objectValue, terminalJob, type JobActivity } from '@/services/workbench-platform'
 import { agentHostLabels } from '@/services/workbench-platform'
-import { botPermissionLabels, getBotEvidence, getBotMessages, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound } from '@/services/workbench-bots'
+import { botPermissionLabels, getBotConversation, getBotEvidence, getBotMessages, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
 import BotGuiHandoffCard from './BotGuiHandoffCard.vue'
 import BotGuiOriginAllowBar from './BotGuiOriginAllowBar.vue'
@@ -164,6 +164,26 @@ const current = computed(() => {
 })
 const terminal = computed(() => terminalJob(current.value.status))
 const approval = computed(() => current.value.bot.writeApproval)
+// A pending patch is intentionally absent from durable events, including trace snapshots.
+const patch = shallowRef<{ id: string; text?: string }>()
+const patchKey = computed(() => {
+  const pending = approval.value
+  return pending?.skillRevision && pending.status === 'pending' && !terminal.value && !dshWorkbenchView.value ? pending.id : ''
+})
+const reloadPatch = shallowRef(0)
+watch([patchKey, reloadPatch], async ([id], _, cleanup) => {
+  patch.value = undefined
+  if (!id) return
+  const abort = new AbortController()
+  cleanup(() => abort.abort())
+  try {
+    const view = await getBotConversation(props.job.bot.conversationId, abort.signal)
+    const fresh = view.rounds.find(job => job.id === props.job.id)?.bot.writeApproval
+    if (!abort.signal.aborted && fresh?.id === id) patch.value = { id, text: fresh.diff }
+  } catch {
+    if (!abort.signal.aborted) patch.value = { id }
+  }
+}, { immediate: true })
 const guiApproval = computed(() => current.value.bot.guiApproval)
 const online = useOnline()
 const blocked = () => Boolean(!online.value || props.archived || props.stopPending || terminal.value || current.value.status === 'stopping')
@@ -747,12 +767,17 @@ const wakeupPromptOpen = shallowRef(false)
             <span v-if="copyStatus" role="status">{{ copyStatus }}</span>
           </dd>
         </dl>
+        <details v-if="approval.skillRevision && approval.status === 'pending'" open class="min-w-0 text-xs">
+          <summary>第 {{ approval.skillRevision }} 版 · 仅本文件，其他文件保持不变</summary>
+          <pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-2">{{ dshWorkbenchView ? '请在桌面或 Web 原话题核对。' : patch ? patch.text || '未读到当前差异。' : '正在核对变更，请稍候' }}</pre>
+          <Button v-if="patch && !patch.text" size="sm" variant="outline" @click="reloadPatch++">重新核对</Button>
+        </details>
         <BotDecisionReceipt :approval="approval" :decision="writeDecision" :terminal="terminal" :label="approvalLabel" />
         <p v-if="approval.status === 'pending' && !terminal && dshReadOnlyView" class="muted" role="status">当前为只读视图，无法批准写入。</p>
         <div v-if="approval.status === 'pending' && !terminal && !archived && !dshReadOnlyView && !approvalBusy" class="decision-row">
-          <span class="decision-hint">拒绝后继续只读分析。批准仅对本轮目录生效。</span>
+          <span class="decision-hint">{{ approval.skillRevision ? '拒绝后停止应用，已写入的文件保留。' : '拒绝后继续只读分析。批准仅对本轮目录生效。' }}</span>
           <Button type="button" size="sm" variant="outline" :disabled="blocked()" @click="decideWrite('deny')">拒绝写入</Button>
-          <Button type="button" size="sm" :disabled="blocked()" @click="decideWrite('allow')">允许本轮写入</Button>
+          <Button type="button" size="sm" :disabled="blocked() || (!!approval.skillRevision && (patch?.id !== approval.id || !patch?.text))" @click="decideWrite('allow')">{{ approval.skillRevision ? '确认写入此文件' : '允许本轮写入' }}</Button>
         </div>
       </section>
       <BotGuiHandoffCard

@@ -1,3 +1,5 @@
+import { parseSkillApplication } from '../../../../protocol/bot-skill-interaction.js'
+import { currentSkillDraft, resolveSkillTarget } from './apply-skill-draft.js'
 import { retainPatch } from './write-preview.js'
 import {
   getDefaultAgentRuntimeRegistry,
@@ -17,6 +19,7 @@ import {
 } from '../admin/local-bots-admin.js'
 import type { ContextUsageSnapshot } from '../bot-context-sync.js'
 import { createScopedReadOnlyTools } from '../bot-readonly-tools.js'
+import { wantsPlainTextOnly, wantsNoCanvas } from '../../domain/canvas-snapshots.js'
 import { asArray, asObject, decodePreview } from '../local-bot-prompt.js'
 import { matterTools, prepareMatterPrompt } from '../matters/matter-tools.js'
 import { createWordDocumentBridge } from './round-gui-word-bridge.js'
@@ -47,6 +50,8 @@ export async function startRoundEditServer(input: {
   const { ctx, params, privateCwd, readSkillsInTurn, guiBroker, getContextWatermark } = input
   const { jobId, convId, assistantId, controller, diffs, waiters } = params
 
+  const applying = parseSkillApplication(params.rawPrompt)
+  let previewOnly = /(?:仅起草规格与验收预览|留在话题预览|不写入项目|只做预览|不要写入)/u.test(params.rawPrompt)
   let editServer: EditServerHandle | undefined
   let questionDisconnected = false
   let writeApproval: Promise<void> | undefined
@@ -109,7 +114,9 @@ export async function startRoundEditServer(input: {
     const checkout = params.checkoutSnapshot!
     const scope = params.folderScope!
     const requestId = newId()
-    const releasePreview = retainPatch(jobId, requestId, target.preview?.())
+    const patch = target.preview?.()
+    if (applying && !patch) throw new WorkbenchError('CONFLICT', '差异过大或内容不可读，未写入。请拆分材料后重新核对。', 409)
+    const releasePreview = retainPatch(jobId, requestId, patch)
     const approval = {
       id: requestId,
       assistantId,
@@ -119,6 +126,7 @@ export async function startRoundEditServer(input: {
       checkoutPath: params.delegation?.treeRoot ?? checkout.path,
       path: target.path,
       action: target.action,
+      ...(applying ? { skillRevision: currentSkillDraft(ctx, params, applying).version } : {}),
       directories: scope.mode === 'selected' ? Object.keys(scope.directories) : ['.'],
     }
     const record = (status: string, message?: string) => {
@@ -402,6 +410,7 @@ export async function startRoundEditServer(input: {
 
   editServer = await startEditServer({
     root: params.checkoutRoot ?? privateCwd,
+    skipUnchangedWrites: !!applying,
     allowFileTools: hasCheckout && !params.home,
     verifyToolAccess: params.matterId ? async () => {
       if (controller.signal.aborted || ctx.isClosing() || ctx.contextSync?.isConversationInvalidated(convId)) {
@@ -451,7 +460,15 @@ export async function startRoundEditServer(input: {
       ? {
           beforeWrite: async (target, signal) => {
             if (params.matterId) await verifyWriteScope(target.path)
-            if (params.accessMode === 'requestEdit') {
+            if (previewOnly) throw new WorkbenchError('FORBIDDEN', '当前话题预览和内容答复不授权工程写入。', 403)
+            if (applying) {
+              const destination = resolveSkillTarget(ctx, params, applying)
+              if (target.preview?.() !== '内容未改变' || (!destination.found && target.path === destination.sourcePath)) {
+                await requestWriteApproval(target, signal)
+              }
+              currentSkillDraft(ctx, params, applying)
+              resolveSkillTarget(ctx, params, applying)
+            } else if (params.accessMode === 'requestEdit') {
               await ensureWriteApproval(target, signal)
             }
             signal.throwIfAborted()
@@ -575,7 +592,14 @@ export async function startRoundEditServer(input: {
           controller.signal.addEventListener('abort', onAbort, { once: true })
           questionSignal.addEventListener('abort', onDisconnect, { once: true })
           try {
-            const { wireText } = await ctx.structuredInputs!.createAndWait(
+            if (req.interaction?.prototypeHtml && wantsNoCanvas(params.rawPrompt)) {
+              throw new WorkbenchError('CONFLICT', '用户已要求不展示画布，请改用文字说明。', 409)
+            }
+            if (req.interaction && params.matterExpert) {
+              throw new WorkbenchError('CONFLICT', '请将需要决定的取舍交给事项主持合并提问。', 409)
+            }
+            if (req.interaction) previewOnly = true
+            const { wireText, card: accepted } = await ctx.structuredInputs!.createAndWait(
               {
                 jobId,
                 conversationId: convId,
@@ -583,6 +607,23 @@ export async function startRoundEditServer(input: {
                 isChannel: params.isChannel,
                 isEditRound: params.accessMode !== 'readOnly',
                 request: req,
+                matterId: params.matterId,
+                textOnly: wantsPlainTextOnly(params.rawPrompt) || /不要卡片|不用卡片/.test(params.rawPrompt),
+                canAnswer: () => {
+                  if (params.matterId) {
+                    ctx.matters!.assertAccess(params.matterId, assistantId, params.boundProjectId, !!params.matterExpert, params.delegation?.matterInvitationId)
+                  }
+                  const latest = ctx.jobLedger.findJob(jobId)
+                  const conversation = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
+                  const catalog = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
+                  const assistant = asArray(catalog?.assistants).find(a => a.id === assistantId && !a.archived)
+                  const channel = asArray(catalog?.channels).find(c => c.id === params.channelId && !c.archived)
+                  const members = asObject(channel?.settings).memberIds
+                  return !!latest && !terminalJobStatus(String(recordedJob(latest).status)) && !!conversation &&
+                    !conversation.archived && !!assistant && !ctx.contextSync?.isConversationInvalidated(convId) &&
+                    (!params.channelId || (Array.isArray(members) && members.includes(assistantId))) &&
+                    !mergedCtrl.signal.aborted && !ctx.isClosing()
+                },
               },
               mergedCtrl.signal,
               (card) => {
@@ -622,7 +663,7 @@ export async function startRoundEditServer(input: {
                 const resumedAt = new Date().toISOString()
                 ctx.store.commitEffects({
                   records: [{ kind: 'job', id: jobId, payload: encodeDshRecord('job', { ...after, status: 'running', updatedAt: resumedAt }) }],
-                  events: [{ jobId, kind: 'inputResolved', payload: { structured: true }, createdAt: resumedAt }],
+                  events: [{ jobId, kind: 'inputResolved', payload: { structured: true, requestId: accepted.id }, createdAt: resumedAt }],
                 })
                 if (params.matterId) ctx.matters?.service.updateRound(params.matterId, jobId, { status: 'running' })
                 ctx.onChanged?.()

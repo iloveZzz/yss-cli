@@ -1,4 +1,5 @@
 import type { Express, Request } from 'express'
+import { requireBotDetail } from './bot-projection.js'
 import { previewBotAssistant } from '../../../contexts/bot-cognition/index.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 import type { BotsRoutesContext } from '../context.js'
@@ -131,6 +132,16 @@ export function registerBotConversationalSetupRoutes(app: Express, ctx: BotsRout
     response.json(out)
   })
 
+  // Skill materials must never leak through the per-card endpoint to a restricted client.
+  app.use('/api/bots/structured-inputs/:id', (request, _response, next) => {
+    requireBotDetail(request)
+    const session = ctx.sessionView(request.get('authorization'))
+    const card = ctx.structuredInputs.get(opaqueId.parse(request.params.id))
+    if (card.interaction && (session?.kind === 'mobile' || (session?.kind === 'dsh' && (session.readOnly || card.matterId)))) {
+      throw new WorkbenchError('FORBIDDEN', '请回到有权的桌面原话题办理技能答复。', 403)
+    }
+    next()
+  })
   // === FR-05: Structured Interactive Input Cards ===
   app.get('/api/bots/structured-inputs/:id', (request, response) => {
     const actor = extractSetupActor(request, ctx)
@@ -154,6 +165,22 @@ export function registerBotConversationalSetupRoutes(app: Express, ctx: BotsRout
     const actor = extractSetupActor(request, ctx)
     const card = ctx.structuredInputs.cancel(opaqueId.parse(request.params.id), request.body, actor)
     response.json(card)
+  })
+
+  app.post('/api/bots/structured-inputs/:id/revise', (request, response) => {
+    const actor = extractSetupActor(request, ctx)
+    const session = ctx.sessionView(request.get('authorization'))
+    if (actor.delegatedBy || actor.readOnly || !session || session.kind === 'mobile' || session.kind === 'dsh') {
+      throw new WorkbenchError('FORBIDDEN', '请在有权的桌面或 Web 原话题修订。', 403)
+    }
+    const card = ctx.structuredInputs.get(opaqueId.parse(request.params.id))
+    const view = ctx.bots.conversation(card.conversationId)
+    if (view.conversation.archived || view.contextSession.invalidatedNeedsFresh ||
+      !view.rounds.some(r => r.id === card.jobId) ||
+      view.rounds.some(r => ['queued','running','waitingInput','stopping'].includes(String(r.status)))) {
+      throw new WorkbenchError('CONFLICT', '话题已变更或仍有执行中的任务，请刷新后再修订。', 409)
+    }
+    response.json(ctx.structuredInputs.revise(card.id, request.body))
   })
 
   app.post('/api/bots/structured-inputs/:id/retry', (request, response) => {

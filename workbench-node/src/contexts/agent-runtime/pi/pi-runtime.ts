@@ -1,3 +1,4 @@
+import { skillInteractionToolSchema } from '../../../protocol/bot-skill-interaction.js'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -1150,6 +1151,7 @@ export default function yssEditBridge(pi) {
       cardType: Type.Union([Type.Literal("choice"), Type.Literal("form"), Type.Literal("draft"), Type.Literal("confirm")]),
       title: Type.String(),
       reason: Type.Optional(Type.String()),
+      interaction: Type.Optional(${JSON.stringify(skillInteractionToolSchema())}),
       multiSelect: Type.Optional(Type.Boolean()),
       options: Type.Optional(Type.Array(Type.Object({ label: Type.String(), description: Type.Optional(Type.String()) }))),
       fields: Type.Optional(Type.Array(Type.Object({

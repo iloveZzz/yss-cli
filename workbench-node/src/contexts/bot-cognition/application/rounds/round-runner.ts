@@ -17,6 +17,8 @@ import {
 } from '../bot-context-sync.js'
 import { asArray, asObject, PROFILE_INSTRUCTIONS } from '../local-bot-prompt.js'
 import { createRoundGuiBroker } from './round-gui-word-bridge.js'
+import { parseSkillApplication } from '../../../../protocol/bot-skill-interaction.js'
+import { applySkillDraft } from './apply-skill-draft.js'
 import { finalizeRound, isConversationBusy } from './round-job-coordinator.js'
 import { startRoundEditServer, type RoundToolBridgeState } from './round-tool-bridge.js'
 import {
@@ -69,181 +71,188 @@ export async function executeRound(
       getContextWatermark: () => liveContextUsage,
     })
 
-    const startAt = new Date().toISOString()
-    const currentRow = ctx.jobLedger.findJob(jobId)
-    if (currentRow) {
-      const current = recordedJob(currentRow)
-      ctx.store.commitEffects({
-        records: [
-          {
-            kind: 'job',
-            id: jobId,
-            payload: encodeDshRecord('job', { ...current, agentStartedAt: startAt, updatedAt: startAt }),
-          },
-        ],
-        events: [{ jobId, kind: 'agentDispatched', payload: { startedAt: startAt }, createdAt: startAt }],
-      })
-    }
-
-    // Prepare EXIF-stripped, auto-oriented, model-budget-adapted image blocks for multimodal prompt
-    const preparedModelImages: Array<{ type: 'image', data: string, mimeType: string }> = []
-    if (params.userImages && params.userImages.length > 0 && ctx.chatMedia) {
-      for (const att of params.userImages) {
-        const loaded = ctx.chatMedia.readImage(att.mediaId, { conversationId: convId, roundId: jobId })
-        if (!loaded.ok) {
-          throw new WorkbenchError('NOT_FOUND', `本轮附带的图片「${att.name}」不可读取（${loaded.reason}）。`, 404)
-        }
-        const prepped = prepareModelImagePayload(loaded.buffer, {
-          maxEdge: params.modelImageResize?.maxDimension,
-          maxBytes: params.modelImageResize?.maxBytes,
-        })
-        preparedModelImages.push({
-          type: 'image',
-          data: prepped.data,
-          mimeType: prepped.mimeType,
+    const application = parseSkillApplication(params.rawPrompt)
+    if (application) {
+      resultPayload = await applySkillDraft(ctx, params, application, toolBridge.editServer)
+    } else if (params.rawPrompt.includes('申请应用话题草稿（')) {
+      throw new WorkbenchError('INVALID_INPUT', '请单独发送完整的应用请求。含其他正文或多个目标时不会应用草稿。')
+    } else {
+      const startAt = new Date().toISOString()
+      const currentRow = ctx.jobLedger.findJob(jobId)
+      if (currentRow) {
+        const current = recordedJob(currentRow)
+        ctx.store.commitEffects({
+          records: [
+            {
+              kind: 'job',
+              id: jobId,
+              payload: encodeDshRecord('job', { ...current, agentStartedAt: startAt, updatedAt: startAt }),
+            },
+          ],
+          events: [{ jobId, kind: 'agentDispatched', payload: { startedAt: startAt }, createdAt: startAt }],
         })
       }
-    }
 
-    const registry = getDefaultAgentRuntimeRegistry()
-    const sessionsDir = join(ctx.store.directory, `bot-${host}-sessions`, convId)
-    if (ctx.contextSync?.isConversationInvalidated(convId))
-      throw new WorkbenchError('CONFLICT', '原会话已失效，请新建干净会话。', 409)
-    const res = await registry.runTurn(host, {
-      purpose: 'bot-round',
-      dataDir: ctx.store.directory,
-      runId: jobId,
-      privateCwd,
-      workingDir: params.workingDir,
-      sessionsDir,
-      sessionId: params.priorDshSessionId,
-      sessionFile: params.priorPiSessionFile,
-      prompt: toolBridge.prompt,
-      ...(preparedModelImages.length > 0 ? { images: preparedModelImages } : {}),
-      model: params.model,
-      thinkingLevel: params.thinkingLevel,
-      readOnly: params.accessMode === 'readOnly',
-      sandboxMode: params.sandboxMode,
-      extensionPolicy: params.extensionPolicy,
-      extensionSkipReason: params.extensionSkipReason,
-      hasProjectCheckout: params.hasValidCheckout,
-      editServer: toolBridge.editServer,
-      signal: controller.signal,
-      onConfiguration: (cfg) => {
+      // Prepare EXIF-stripped, auto-oriented, model-budget-adapted image blocks for multimodal prompt
+      const preparedModelImages: Array<{ type: 'image', data: string, mimeType: string }> = []
+      if (params.userImages && params.userImages.length > 0 && ctx.chatMedia) {
+        for (const att of params.userImages) {
+          const loaded = ctx.chatMedia.readImage(att.mediaId, { conversationId: convId, roundId: jobId })
+          if (!loaded.ok) {
+            throw new WorkbenchError('NOT_FOUND', `本轮附带的图片「${att.name}」不可读取（${loaded.reason}）。`, 404)
+          }
+          const prepped = prepareModelImagePayload(loaded.buffer, {
+            maxEdge: params.modelImageResize?.maxDimension,
+            maxBytes: params.modelImageResize?.maxBytes,
+          })
+          preparedModelImages.push({
+            type: 'image',
+            data: prepped.data,
+            mimeType: prepped.mimeType,
+          })
+        }
+      }
+
+      const registry = getDefaultAgentRuntimeRegistry()
+      const sessionsDir = join(ctx.store.directory, `bot-${host}-sessions`, convId)
+      if (ctx.contextSync?.isConversationInvalidated(convId))
+        throw new WorkbenchError('CONFLICT', '原会话已失效，请新建干净会话。', 409)
+      const res = await registry.runTurn(host, {
+        purpose: 'bot-round',
+        dataDir: ctx.store.directory,
+        runId: jobId,
+        privateCwd,
+        workingDir: params.workingDir,
+        sessionsDir,
+        sessionId: params.priorDshSessionId,
+        sessionFile: params.priorPiSessionFile,
+        prompt: toolBridge.prompt,
+        ...(preparedModelImages.length > 0 ? { images: preparedModelImages } : {}),
+        model: params.model,
+        thinkingLevel: params.thinkingLevel,
+        readOnly: params.accessMode === 'readOnly',
+        sandboxMode: params.sandboxMode,
+        extensionPolicy: params.extensionPolicy,
+        extensionSkipReason: params.extensionSkipReason,
+        hasProjectCheckout: params.hasValidCheckout,
+        editServer: toolBridge.editServer,
+        signal: controller.signal,
+        onConfiguration: (cfg) => {
+          ctx.store.commitEffects({
+            events: [
+              {
+                jobId,
+                kind: 'acpConfiguration',
+                payload: {
+                  host: cfg.host,
+                  provider: cfg.provider,
+                  model: cfg.model,
+                  version: cfg.version,
+                  thinkingLevel: cfg.thinkingLevel,
+                  readOnly: cfg.readOnly,
+                  sandboxMode: params.sandboxMode,
+                  sandboxTriggerSource: params.sandboxTriggerSource,
+                  extensionPolicy: params.extensionPolicy,
+                },
+                createdAt: new Date().toISOString(),
+              },
+            ],
+          })
+          ctx.onChanged?.()
+        },
+        onEvent: (kind, payload) => {
+          if (kind === 'hostCompacted' || kind === 'botHostCompacted') {
+            observedHostCompacted = true
+          }
+          if (kind === 'acpContextUsage' && payload && typeof payload === 'object') {
+            const p = payload as { used?: unknown; size?: unknown }
+            const usedVal = typeof p.used === 'number' && Number.isFinite(p.used) ? p.used : null
+            const sizeVal = typeof p.size === 'number' && Number.isFinite(p.size) ? p.size : null
+            if (usedVal !== null) {
+              const nextUsage = computeContextUsageSnapshot({
+                used: usedVal,
+                size: sizeVal ?? liveContextUsage?.size ?? null,
+                model: params.model,
+              })
+              liveContextUsage = nextUsage
+              const levelChanged = nextUsage.warningLevel !== lastPersistedWarningLevel
+              const ratioDelta =
+                nextUsage.ratio !== null && lastPersistedUsageRatio !== null
+                  ? Math.abs(nextUsage.ratio - lastPersistedUsageRatio)
+                  : nextUsage.ratio !== null
+                    ? 1
+                    : 0
+              if (levelChanged || ratioDelta >= 0.02) {
+                lastPersistedUsageRatio = nextUsage.ratio
+                lastPersistedWarningLevel = nextUsage.warningLevel
+                const existingSess = ctx.directoryRepo.find(BOT_SESSION_KIND, convId)
+                if (existingSess) {
+                  ctx.directoryRepo.save(BOT_SESSION_KIND, convId, {
+                    ...existingSess,
+                    contextUsage: nextUsage,
+                    updatedAt: new Date().toISOString(),
+                  } as ModelRow)
+                }
+              }
+            }
+          }
+          ctx.store.commitEffects({
+            events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }],
+          })
+          ctx.onChanged?.()
+        },
+      })
+      const nextSessionFile = res.sessionFile ?? registry.prepareSession(host, { sessionsDir }).sessionFile
+      const liveSession = ctx.contextSync?.getSession(convId)
+      const usageSnapshot = computeContextUsageSnapshot({
+        used: res.latestContextUsed,
+        size: res.latestContextSize,
+        model: res.model ?? params.model,
+      })
+      const turnCompacted = observedHostCompacted || Boolean(res.hostCompacted)
+      if (turnCompacted && !observedHostCompacted) {
         ctx.store.commitEffects({
           events: [
             {
               jobId,
-              kind: 'acpConfiguration',
-              payload: {
-                host: cfg.host,
-                provider: cfg.provider,
-                model: cfg.model,
-                version: cfg.version,
-                thinkingLevel: cfg.thinkingLevel,
-                readOnly: cfg.readOnly,
-                sandboxMode: params.sandboxMode,
-                sandboxTriggerSource: params.sandboxTriggerSource,
-                extensionPolicy: params.extensionPolicy,
-              },
+              kind: 'hostCompacted',
+              payload: { host, notice: '检测到宿主发生压缩，下轮将自动冷重建并重注静态基线。' },
               createdAt: new Date().toISOString(),
             },
           ],
         })
-        ctx.onChanged?.()
-      },
-      onEvent: (kind, payload) => {
-        if (kind === 'hostCompacted' || kind === 'botHostCompacted') {
-          observedHostCompacted = true
-        }
-        if (kind === 'acpContextUsage' && payload && typeof payload === 'object') {
-          const p = payload as { used?: unknown; size?: unknown }
-          const usedVal = typeof p.used === 'number' && Number.isFinite(p.used) ? p.used : null
-          const sizeVal = typeof p.size === 'number' && Number.isFinite(p.size) ? p.size : null
-          if (usedVal !== null) {
-            const nextUsage = computeContextUsageSnapshot({
-              used: usedVal,
-              size: sizeVal ?? liveContextUsage?.size ?? null,
-              model: params.model,
-            })
-            liveContextUsage = nextUsage
-            const levelChanged = nextUsage.warningLevel !== lastPersistedWarningLevel
-            const ratioDelta =
-              nextUsage.ratio !== null && lastPersistedUsageRatio !== null
-                ? Math.abs(nextUsage.ratio - lastPersistedUsageRatio)
-                : nextUsage.ratio !== null
-                  ? 1
-                  : 0
-            if (levelChanged || ratioDelta >= 0.02) {
-              lastPersistedUsageRatio = nextUsage.ratio
-              lastPersistedWarningLevel = nextUsage.warningLevel
-              const existingSess = ctx.directoryRepo.find(BOT_SESSION_KIND, convId)
-              if (existingSess) {
-                ctx.directoryRepo.save(BOT_SESSION_KIND, convId, {
-                  ...existingSess,
-                  contextUsage: nextUsage,
-                  updatedAt: new Date().toISOString(),
-                } as ModelRow)
-              }
-            }
-          }
-        }
-        ctx.store.commitEffects({
-          events: [{ jobId, kind, payload, createdAt: new Date().toISOString() }],
-        })
-        ctx.onChanged?.()
-      },
-    })
-    const nextSessionFile = res.sessionFile ?? registry.prepareSession(host, { sessionsDir }).sessionFile
-    const liveSession = ctx.contextSync?.getSession(convId)
-    const usageSnapshot = computeContextUsageSnapshot({
-      used: res.latestContextUsed,
-      size: res.latestContextSize,
-      model: res.model ?? params.model,
-    })
-    const turnCompacted = observedHostCompacted || Boolean(res.hostCompacted)
-    if (turnCompacted && !observedHostCompacted) {
-      ctx.store.commitEffects({
-        events: [
-          {
-            jobId,
-            kind: 'hostCompacted',
-            payload: { host, notice: '检测到宿主发生压缩，下轮将自动冷重建并重注静态基线。' },
-            createdAt: new Date().toISOString(),
-          },
-        ],
-      })
-    }
-    const nextSession: StoredConversationSession = {
-      host,
-      assistantId,
-      roundCount: nextRoundCount,
-      staticBaselineDigest: params.staticBaselineDigest,
-      ...(res.sessionId ? { dshSessionId: res.sessionId } : {}),
-      ...(nextSessionFile ? { piSessionFile: nextSessionFile } : {}),
-      seenMemories: params.seenMemories,
-      seenProjectFacts: params.seenProjectFacts,
-      seenSkills: params.seenSkills,
-      seenRepoFactsDigest: params.seenRepoFactsDigest,
-      seenRepoFactsSecurityState: params.seenRepoFactsSecurityState,
-      readSkillIds: [...readSkillsInTurn],
-      hostCompacted: turnCompacted,
-      ...(params.usedManualSkill ? { usedManualSkill: true } : {}),
-      invalidatedNeedsFresh: liveSession?.invalidatedNeedsFresh === true,
-      invalidatedReason: liveSession?.invalidatedReason ?? null,
-      invalidatedAt: liveSession?.invalidatedAt ?? null,
-      contextUsage: usageSnapshot,
-      updatedAt: new Date().toISOString(),
-    }
-    if (!liveSession?.invalidatedNeedsFresh)
-      ctx.directoryRepo.save(BOT_SESSION_KIND, convId, nextSession as unknown as ModelRow)
-    resultPayload = {
-      sessionId: res.sessionId,
-      ...(nextSessionFile ? { sessionFile: nextSessionFile } : {}),
-      stopReason: res.stopReason,
-      model: res.model,
-      contextUsage: usageSnapshot,
-      ...(turnCompacted ? { hostCompacted: true } : {}),
+      }
+      const nextSession: StoredConversationSession = {
+        host,
+        assistantId,
+        roundCount: nextRoundCount,
+        staticBaselineDigest: params.staticBaselineDigest,
+        ...(res.sessionId ? { dshSessionId: res.sessionId } : {}),
+        ...(nextSessionFile ? { piSessionFile: nextSessionFile } : {}),
+        seenMemories: params.seenMemories,
+        seenProjectFacts: params.seenProjectFacts,
+        seenSkills: params.seenSkills,
+        seenRepoFactsDigest: params.seenRepoFactsDigest,
+        seenRepoFactsSecurityState: params.seenRepoFactsSecurityState,
+        readSkillIds: [...readSkillsInTurn],
+        hostCompacted: turnCompacted,
+        ...(params.usedManualSkill ? { usedManualSkill: true } : {}),
+        invalidatedNeedsFresh: liveSession?.invalidatedNeedsFresh === true,
+        invalidatedReason: liveSession?.invalidatedReason ?? null,
+        invalidatedAt: liveSession?.invalidatedAt ?? null,
+        contextUsage: usageSnapshot,
+        updatedAt: new Date().toISOString(),
+      }
+      if (!liveSession?.invalidatedNeedsFresh)
+        ctx.directoryRepo.save(BOT_SESSION_KIND, convId, nextSession as unknown as ModelRow)
+      resultPayload = {
+        sessionId: res.sessionId,
+        ...(nextSessionFile ? { sessionFile: nextSessionFile } : {}),
+        stopReason: res.stopReason,
+        model: res.model,
+        contextUsage: usageSnapshot,
+        ...(turnCompacted ? { hostCompacted: true } : {}),
+      }
     }
   } catch (error) {
     if (observedHostCompacted) {
