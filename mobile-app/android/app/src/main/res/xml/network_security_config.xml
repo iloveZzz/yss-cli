@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Allow wss:// everywhere and ws:// for LAN/Tailscale self-hosted relay & direct E2EE tunnels (MOB-01).
+         All business payloads are encrypted end-to-end with X25519 + AES-256-GCM inside the application layer. -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

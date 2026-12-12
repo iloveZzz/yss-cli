@@ -68,7 +68,7 @@ export interface DelegationCallerContext {
 }
 
 export interface DelegationViewAccess {
-  kind: 'owner' | 'local' | 'dsh'
+  kind: 'owner' | 'local' | 'dsh' | 'mobile'
   readOnly: boolean
   delegatedBy?: string | null
   allowedProjectIds?: ReadonlySet<string> | null

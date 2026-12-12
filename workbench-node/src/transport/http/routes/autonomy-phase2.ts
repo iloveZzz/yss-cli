@@ -53,7 +53,9 @@ export function registerAutonomyPhase2Routes(app: Express, ctx: DeliveryRoutesCo
   })
 
   app.post('/api/l1-drafts/:id/convert', ctx.localRead(async (request) => {
-    const updated = await ctx.l1Drafts.convert(opaqueId.parse(request.params.id), request.body)
+    const mobile = ctx.sessionView(request.get('authorization'))?.kind === 'mobile'
+    const updated = await ctx.l1Drafts.convert(opaqueId.parse(request.params.id), request.body,
+      mobile ? { requireRealMandate: true, disallowInlineLocalOnlySwitch: true } : undefined)
     return updated
   }))
 

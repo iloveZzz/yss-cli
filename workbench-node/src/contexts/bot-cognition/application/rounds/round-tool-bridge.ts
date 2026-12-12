@@ -1,3 +1,4 @@
+import { retainPatch } from './write-preview.js'
 import {
   getDefaultAgentRuntimeRegistry,
   startEditServer,
@@ -88,12 +89,13 @@ export async function startRoundEditServer(input: {
 
   const verifyWriteScope = () => verifyScope(true)
 
-  const requestWriteApproval = async (target: { path: string; action: 'write' | 'edit' }, signal: AbortSignal) => {
+  const requestWriteApproval = async (target: { path: string; action: 'write' | 'edit'; preview?: () => string | undefined }, signal: AbortSignal) => {
     await verifyWriteScope()
     signal.throwIfAborted()
     const checkout = params.checkoutSnapshot!
     const scope = params.folderScope!
     const requestId = newId()
+    const releasePreview = retainPatch(jobId, requestId, target.preview?.())
     const approval = {
       id: requestId,
       assistantId,
@@ -188,10 +190,12 @@ export async function startRoundEditServer(input: {
         record('invalidated', cause instanceof Error ? cause.message : '写入确认已失效。')
       }
       throw cause
+    } finally {
+      releasePreview()
     }
   }
 
-  const ensureWriteApproval = async (target: { path: string; action: 'write' | 'edit' }, signal: AbortSignal) => {
+  const ensureWriteApproval = async (target: { path: string; action: 'write' | 'edit'; preview?: () => string | undefined }, signal: AbortSignal) => {
     writeApproval ??= requestWriteApproval(target, signal)
     await writeApproval
   }

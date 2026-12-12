@@ -1,0 +1,28 @@
+{
+  "name": "@yss/mobile-e2ee",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Platform-agnostic X25519 + HKDF-SHA256 + AES-256-GCM E2EE protocol and dual-mode client for YSS Bot Mobile",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "@noble/curves": "2.5.0"
+  }
+}

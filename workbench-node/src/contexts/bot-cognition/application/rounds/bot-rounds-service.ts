@@ -87,6 +87,7 @@ export class BotRoundsService {
       botSearch: deps?.botSearch,
       bundleProfiles: deps?.bundleProfiles,
       isStalled: deps?.isStalled,
+      onUnconsumedSteers: deps?.onUnconsumedSteers,
       projectWriteClaimAcquirer: deps?.acquireProjectWriteClaim,
       getDelegation: () => deps?.delegation?.(),
       isClosing: () => this.closing,
@@ -199,8 +200,8 @@ export class BotRoundsService {
   }
 
   /** Submit an answer for a waiting question input (`POST /api/jobs/:id/input`). */
-  answerInput(jobId: string, body: unknown, homeOwner = false, canApproveGui = homeOwner): ModelRow {
-    return answerRoundInput(this.ctx, jobId, body, homeOwner, canApproveGui)
+  answerInput(jobId: string, body: unknown, homeOwner = false, canApproveGui = homeOwner, actorLabel?: string): ModelRow {
+    return answerRoundInput(this.ctx, jobId, body, homeOwner, canApproveGui, actorLabel)
   }
 
   /** Build step/timeline trace for a normal Bot round (`GET /api/bots/:id/rounds/:job/trace`). */

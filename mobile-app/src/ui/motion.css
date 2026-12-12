@@ -1,0 +1,336 @@
+/* One movement per intent. Transient state never controls eligibility or navigation. */
+:root {
+  --settle: cubic-bezier(0.18, 0.85, 0.31, 1.1);
+  --fold-duration: 270ms;
+  --sheet-in: 260ms;
+  --sheet-out: 160ms;
+}
+.phone .content {
+  overflow-anchor: none;
+}
+button[data-slot='button']:active:not(:disabled) {
+  transition-duration: 70ms;
+}
+button[data-slot='button']:is(.stop, .device-trigger, .task-row):active:not(:disabled) {
+  scale: 0.987;
+}
+button[data-slot='button'].device-trigger {
+  transition:
+    background-color 0.14s,
+    color 0.14s,
+    scale 0.2s var(--ease);
+}
+.seg::before,
+nav::before {
+  transition:
+    transform 0.28s var(--settle),
+    width 0.22s var(--ease);
+}
+nav.switched [aria-current] .nav-glyph {
+  transform-origin: 50% 74%;
+  animation: land 0.32s var(--ease);
+}
+nav.switched [aria-current]:nth-child(3) .nav-glyph {
+  animation-name: orient;
+  transform-origin: center;
+}
+@keyframes land {
+  0% {
+    transform: scale(0.9);
+  }
+  45% {
+    transform: translateY(-1.5px) scale(1.07);
+  }
+  100% {
+    transform: none;
+  }
+}
+@keyframes orient {
+  0% {
+    transform: rotate(-28deg) scale(0.92);
+  }
+  55% {
+    transform: rotate(5deg) scale(1.05);
+  }
+  100% {
+    transform: none;
+  }
+}
+@keyframes emerge {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes mark {
+  from {
+    opacity: 0.5;
+    transform: scale(0.78);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+nav .new-count,
+.clocks .amber,
+.sheetbody .check [data-state='checked'] svg {
+  animation: mark 230ms var(--settle);
+}
+.search-open,
+.sheetbody [role='alert'],
+.phone > .notice,
+.dock .latest,
+.content > p.bubble {
+  animation: emerge 180ms var(--ease);
+}
+.delivery-path li {
+  animation: emerge 220ms var(--ease) backwards;
+}
+.delivery-path li:nth-child(2) {
+  animation-delay: 42ms;
+}
+.delivery-path li:nth-child(3) {
+  animation-delay: 84ms;
+}
+
+/* Intrinsic heights stay reversible, including while opening a second device. */
+.fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition:
+    grid-template-rows 205ms var(--ease),
+    visibility 0s linear 205ms;
+}
+.fold[data-state='open'] {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  transition: grid-template-rows var(--fold-duration) var(--ease);
+}
+.fold-clip {
+  min-height: 0;
+  overflow: hidden;
+  overflow: clip;
+  opacity: 0;
+  transition: opacity 130ms ease;
+}
+.fold[data-state='open'] > .fold-clip {
+  opacity: 1;
+  transition: opacity 175ms ease-out;
+}
+.device {
+  transition: box-shadow 0.23s var(--ease);
+}
+.device[data-state='open'] {
+  box-shadow:
+    var(--shade),
+    0 8px 22px -11px #24488324;
+}
+.device-trigger .device-art {
+  transform-origin: center 70%;
+  transition: transform 0.25s var(--settle);
+}
+.device-trigger[data-state='open'] .device-art {
+  transform: translateY(-1px) scale(1.065);
+}
+.device .device-trigger svg.lucide-chevron-down,
+.history-trigger.item svg.lucide-chevron-down {
+  transition:
+    transform var(--fold-duration) var(--ease),
+    color 0.18s;
+}
+.device-trigger[data-state='open'] svg.lucide-chevron-down,
+.history-trigger[aria-expanded='true'] svg.lucide-chevron-down {
+  color: var(--accent);
+}
+
+/* Progress belongs to the current task. No timer-driven progress. */
+.step-rail i {
+  position: relative;
+}
+.step-rail i::before {
+  position: absolute;
+  content: '';
+  inset: 0;
+  background: var(--success);
+  transform-origin: left;
+  transform: scaleX(0);
+  transition: transform 0.23s var(--ease);
+}
+.step-rail i.passed::before {
+  transform: scaleX(1);
+}
+.step-rail span {
+  transition: color 0.17s;
+}
+.step-rail .passed svg {
+  animation: mark 0.22s var(--settle);
+}
+.step-rail .here svg {
+  animation: land 0.28s var(--ease);
+}
+.step-tips li[aria-current] span {
+  animation: mark 0.25s var(--settle);
+}
+.composer {
+  transition: box-shadow 0.14s ease;
+}
+.composer button:not(:disabled) .lucide {
+  animation: mark 0.18s var(--settle);
+}
+.clocks .amber {
+  transform-origin: left center;
+}
+.phone .notice.warn,
+.receipt.warn,
+.step-rail:has(+ .receipt.warn) svg {
+  animation: none;
+}
+.step-rail:has(+ .receipt.warn) i::before {
+  transition: none;
+}
+
+:root[data-motion='reduce'] *,
+:root[data-motion='reduce'] *::before,
+:root[data-motion='reduce'] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+:root[data-motion='reduce'] button[data-slot='button']:active {
+  scale: none !important;
+}
+:root[data-motion='reduce'] .review-illustration-leave-active {
+  display: none;
+}
+:root[data-motion='reduce'] .sheet {
+  --pull-y: 0px !important;
+}
+:root[data-motion='reduce'] .scope-trigger:active .review-art,
+:root[data-motion='reduce'] .device-trigger[data-state='open'] .device-art {
+  transform: none;
+}
+
+.scope-trigger[data-slot] {
+  position: relative;
+}
+.scope-label {
+  position: relative;
+  z-index: 1;
+}
+.scope-panel {
+  border-radius: 16px;
+  transition: background-color 0.2s ease;
+}
+.review-art.review-illustration-leave-active {
+  position: absolute;
+  z-index: 0;
+  left: 50%;
+  top: 0;
+  translate: -50%;
+  pointer-events: none;
+  animation: tuck 0.26s var(--ease) both;
+}
+.review-art.review-illustration-enter-active {
+  animation: unfold 0.26s var(--ease) both;
+}
+@keyframes tuck {
+  from {
+    opacity: 1;
+    clip-path: inset(0);
+  }
+  to {
+    opacity: 0;
+    clip-path: inset(0 0 100%);
+  }
+}
+@keyframes unfold {
+  from {
+    opacity: 0;
+    clip-path: inset(0 0 100%);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0);
+  }
+}
+
+/* The sheet and its backdrop share the same clock. A drag never restarts entry. */
+[data-slot='dialog-overlay'][data-state='open'] {
+  animation: veil-in var(--sheet-in) var(--ease);
+}
+[data-slot='dialog-overlay'][data-state='closed'] {
+  animation: veil-out var(--sheet-out) ease-out;
+  pointer-events: none;
+}
+@keyframes veil-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes veil-out {
+  to {
+    opacity: 0;
+  }
+}
+.sheet[data-slot='dialog-content'] {
+  --pull-y: 0px;
+  --crop: max(0px, var(--pull-y) - 8px);
+  transform: translateY(var(--pull-y));
+  transform-origin: bottom;
+  transition:
+    transform 265ms var(--ease),
+    clip-path 265ms var(--ease);
+  clip-path: inset(0 0 var(--crop) 0 round 30px);
+}
+.sheet[data-slot][data-state='open']:not([data-pulled]) {
+  animation: present-sheet var(--sheet-in) var(--ease);
+}
+.sheet[data-slot][data-state='open'][data-pulled] {
+  animation: none;
+}
+.sheet[data-slot][data-dragging] {
+  transition: none;
+}
+.sheet[data-slot][data-state='closed'] {
+  animation: dismiss-sheet var(--sheet-out) ease-in;
+  transition: none;
+  pointer-events: none;
+}
+.sheet[data-slot][data-state='closed'][data-kind=''] {
+  animation: none;
+  visibility: hidden;
+}
+@keyframes present-sheet {
+  from {
+    opacity: 0.2;
+    transform: translateY(52px);
+    clip-path: inset(0 0 44px 0 round 30px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    clip-path: inset(0 0 0 0 round 30px);
+  }
+}
+@keyframes dismiss-sheet {
+  from {
+    opacity: 1;
+    transform: translateY(var(--pull-y));
+  }
+  to {
+    opacity: 0;
+    transform: translateY(calc(var(--pull-y) + 48px));
+    clip-path: inset(0 0 calc(var(--pull-y) + 40px) 0 round 30px);
+  }
+}
+.sheet[data-kind='核对交付范围'] .sheetbody,
+.sheet[data-kind='新建工程交付'] .sheetbody {
+  animation: emerge 0.18s var(--ease);
+}

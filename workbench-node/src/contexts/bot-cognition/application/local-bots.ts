@@ -1,3 +1,5 @@
+import { limitBotPermission } from '../../../protocol/contracts/bot-access.js'
+import { maxPermissionForBotProfile } from '../../../protocol/contracts/bot-profiles.js'
 import { z } from 'zod'
 const BOT_SETUP_PROPOSAL_KIND = 'botSetupProposal' as const
 const BOT_SETUP_RECEIPT_KIND = 'botSetupReceipt' as const
@@ -100,6 +102,35 @@ export class LocalBots {
       conversations,
       projects: this.workbench.catalog().projects.filter(row => row.active),
       capabilities: { deleteArchivedConversation: true, deleteArchivedChannel: true },
+    }
+  }
+
+  /** A new conversation may inherit its permission. Never expose assistant configuration or memory here. */
+  mobilePermissions(conversation: ModelRow) {
+    const catalog = this.records()
+    const channel = catalog.channels.find(row => row.id === conversation.ownerId)
+    const recipients = channel ? object(channel.settings).memberIds : [conversation.ownerId]
+    const entries = catalog.assistants.flatMap(assistant => {
+      const id = String(assistant.id)
+      if (!Array.isArray(recipients) || !recipients.includes(id) || assistant.archived === true) return []
+      const opts = parseBotAssistantOptions(this.directoryRepo.find('botAssistantOptions', id))
+      const ceiling = maxPermissionForBotProfile(String(object(assistant.settings).profile))
+      const permission = object(conversation.checkout).projectId
+        ? limitBotPermission(limitBotPermission(conversation.permission, opts.permission), ceiling) : 'readOnly'
+      return [[id, permission] as const]
+    })
+    return Object.fromEntries(entries)
+  }
+
+  mobileQuestion(jobId: string) {
+    const waiting = this.store.latestJobEvent(jobId, 'inputRequested')
+    const request = object(waiting?.payload.request)
+    if (request.protocolMethod !== 'bot/askQuestion') return
+    const first = rows(object(request.params).questions)[0]
+    if (!first || typeof first.question !== 'string') return
+    return {
+      id: waiting?.payload.requestId, text: first.question,
+      options: rows(first.options).map(item => item.label).filter(label => typeof label === 'string'),
     }
   }
 

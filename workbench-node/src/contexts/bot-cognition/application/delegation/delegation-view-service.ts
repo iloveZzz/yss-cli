@@ -20,6 +20,10 @@ import type {
   DelegationViewAccess,
 } from './delegation-types.js'
 
+function hideLocalPaths(text: string): string {
+  return text.replace(/(?:\/(?:Users|home|private|tmp|var|Volumes|opt|mnt|root|srv|Applications)\/|[A-Za-z]:[\\/])[^\s"'，；。]*/gu, '[本机路径]')
+}
+
 export class DelegationViewService {
   constructor(
     private readonly state: DelegationSharedState,
@@ -30,6 +34,13 @@ export class DelegationViewService {
     task: DelegationTaskRecord,
     access: DelegationViewAccess,
   ): { visible: boolean; masked?: boolean; task: DelegationTaskRecord } {
+    const restricted = access.kind === 'dsh' || access.kind === 'mobile' || access.delegatedBy
+    if (restricted) {
+      task = JSON.parse(JSON.stringify(task, (key, value) => {
+        if (key === 'checkoutIdentity' || key === 'requestDigest') return undefined
+        return typeof value === 'string' ? hideLocalPaths(value) : value
+      })) as DelegationTaskRecord
+    }
     // B-6: delegatedBy NEVER sees personal solo-chat delegations (zero metadata returned!)
     if (access.delegatedBy) {
       if (!task.parentChannelId) {
@@ -69,7 +80,7 @@ export class DelegationViewService {
     }
 
     // DSH readOnly: summary only, strip raw brief/details/conversation jump
-    if (access.kind === 'dsh' && access.readOnly) {
+    if (access.readOnly || access.kind === 'mobile') {
       return {
         visible: true,
         task: {
@@ -79,7 +90,9 @@ export class DelegationViewService {
           structuredResult: null,
           calleeConversationId: null,
           evidenceRef: null,
-          attempts: task.attempts.map(a => ({ ...a, prompt: '', summary: a.summary ? a.summary.slice(0, 200) : null })),
+          expectedOutputHint: null, changeFilePaths: [], failureDetail: null, timeline: [],
+          waitingReason: null, queuedReason: null, lastCalleeJobId: null, idempotencyKey: null,
+          attempts: [],
         },
       }
     }
@@ -94,7 +107,7 @@ export class DelegationViewService {
   ): Omit<DelegationTreeNodeView, 'children'> {
     const calleeArchived = this.ledger.isAssistantArchived(task.calleeAssistantId)
     const isStalled = this.state.ports?.isStalled() === true
-    const canOperate = !access.readOnly && !access.delegatedBy && !masked
+    const canOperate = !access.readOnly && !access.delegatedBy && !masked && access.kind !== 'mobile'
     const isLocalOwner = (access.kind === 'owner' || access.kind === 'local') && !access.delegatedBy
     return {
       task,
@@ -193,7 +206,7 @@ export class DelegationViewService {
   }
 
   getTraceTree(traceId: string, access: DelegationViewAccess) {
-    if ((access.kind === 'dsh' && access.readOnly) || access.delegatedBy) {
+    if (access.readOnly || access.kind === 'mobile' || access.delegatedBy) {
       throw new WorkbenchError('FORBIDDEN', '只读或受托入口禁止查阅跨 Bot 调用树正文与执行明细。', 403)
     }
     const tid = opaqueId.parse(traceId)
@@ -234,7 +247,7 @@ export class DelegationViewService {
     access: DelegationViewAccess,
     signal?: AbortSignal,
   ) {
-    if ((access.kind === 'dsh' && access.readOnly) || access.delegatedBy) {
+    if (access.readOnly || access.kind === 'mobile' || access.delegatedBy) {
       throw new WorkbenchError('FORBIDDEN', '只读或受托入口禁止查阅子任务完整正文。', 403)
     }
     const task = this.ledger.requireTask(delegationId)

@@ -1,0 +1,149 @@
+/* 读写、代码和风险说明使用实底。背景色只透入控制层。 */
+:root {
+  --mist: #ffffff8a;
+  --mist-heavy: #ffffffca;
+  --mist-top: #ffffffda;
+  --mist-bottom: #abc1d54d;
+  --mist-rim: #ffffffb0;
+  --mist-selected: #e3eeffc2;
+  --glass-shadow:
+    inset 0 1.2px 1px var(--mist-top), inset 0 0 0 1px var(--mist-rim), inset 0 -1px 1px var(--mist-bottom),
+    0 1px 2px #1024480a, 0 5px 15px -8px #18365b23;
+}
+:root[data-theme='dark'] {
+  --mist: #262e4099;
+  --mist-heavy: #1d2330db;
+  --mist-top: #fcffff38;
+  --mist-bottom: #00000030;
+  --mist-rim: #c3e4ff20;
+  --mist-selected: #4c628e80;
+}
+.group-list,
+.box.device {
+  background: var(--panel);
+  box-shadow:
+    0 2px 5px #18315306,
+    0 8px 22px -13px #18315313;
+}
+:root[data-motion='full'] .phone .avatar {
+  transition: transform 0.18s var(--ease);
+}
+:root[data-motion='full']
+  .phone
+  :is(.line:has(.create:active:not(:disabled)), .task-row:active, .next-item:active)
+  .avatar {
+  transform: translateY(1px) rotate(-4deg);
+}
+.review-art,
+.window-art {
+  filter: drop-shadow(0 1px 1px #311f1510) drop-shadow(0 4px 5px #463c320f);
+  user-select: none;
+  -webkit-user-drag: none;
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  nav,
+  .seg,
+  button[data-slot='button'].orb,
+  .history-trigger.item[data-slot],
+  button[data-slot].latest,
+  .studio .scene-list,
+  .studio .gallery,
+  .find input[data-slot] {
+    background: var(--mist);
+    -webkit-backdrop-filter: blur(17px) saturate(1.35);
+    backdrop-filter: blur(17px) saturate(1.35);
+    box-shadow: var(--glass-shadow);
+  }
+  nav {
+    -webkit-backdrop-filter: blur(24px) saturate(1.55);
+    backdrop-filter: blur(24px) saturate(1.55);
+    box-shadow:
+      var(--glass-shadow),
+      0 9px 24px -8px #25365724;
+  }
+  .seg {
+    background: color-mix(in srgb, var(--mist) 72%, var(--track));
+  }
+  nav::before,
+  .seg::before {
+    background: var(--mist-heavy);
+    box-shadow:
+      inset 0 1px 1px var(--mist-top),
+      inset 0 0 0 1px var(--mist-rim),
+      0 2px 5px -1px #2444641e,
+      0 0 1px #162e4f22;
+  }
+  nav::before {
+    background: linear-gradient(150deg, var(--mist-selected), var(--mist-heavy));
+  }
+  .sheet[data-slot='dialog-content'] {
+    background: var(--mist-heavy);
+    -webkit-backdrop-filter: blur(34px) saturate(1.5);
+    backdrop-filter: blur(34px) saturate(1.5);
+    box-shadow:
+      var(--glass-shadow),
+      0 12px 50px #09153026;
+  }
+  .sheet .verify-summary {
+    background: var(--panel);
+  }
+  button[data-slot].orb:hover:not(:disabled),
+  .history-trigger.item[data-slot]:hover:not(:disabled) {
+    background-color: var(--mist-heavy);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .stage::before {
+    background: var(--canvas);
+    filter: none;
+  }
+  nav,
+  .seg,
+  button[data-slot='button'].orb,
+  .history-trigger.item[data-slot],
+  button[data-slot].latest,
+  .studio .scene-list,
+  .studio .gallery,
+  .find input[data-slot],
+  .sheet[data-slot='dialog-content'],
+  [data-slot='dialog-overlay'] {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--panel);
+    box-shadow: 0 0 0 1px var(--hair);
+  }
+  .seg,
+  nav::before {
+    background: var(--subtle);
+  }
+  .phone:not(.cockpit) .scroll-window {
+    mask-image: linear-gradient(black calc(100% - var(--nav-space)), transparent calc(100% - var(--nav-space)));
+  }
+  .seg::before {
+    background: var(--pressed);
+  }
+  [data-slot='dialog-overlay'] {
+    background: #0d182d93;
+  }
+  .review-art,
+  .window-art {
+    filter: none;
+  }
+}
+@media (forced-colors: active) {
+  nav,
+  .seg,
+  .group-list,
+  button[data-slot='button'].orb,
+  .history-trigger.item[data-slot],
+  button[data-slot='button'].stop,
+  .dock button[data-slot]:not([data-variant='ghost']),
+  .sheet button[data-slot]:not([data-variant='ghost']) {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  button[data-slot='button']:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+}

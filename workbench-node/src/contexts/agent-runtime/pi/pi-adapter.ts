@@ -7,6 +7,7 @@ import {
   type PiPromptOptions,
   type PiPromptResult,
 } from './pi-runtime.js'
+import { drainPiUnconsumedSteers, sendPiSteer } from './pi-steer-channel.js'
 import {
   classifyAgentError,
   type AgentCanonicalTool,
@@ -15,7 +16,10 @@ import {
   type AgentModelRole,
   type AgentProbeInput,
   type AgentProbeResult,
+  type AgentSteerInput,
+  type AgentSteerResult,
   type AgentToolHintMode,
+  type AgentTrackedSteer,
   type AgentTurnRequest,
   type AgentTurnResult,
   type NormalizedModelListResult,
@@ -48,6 +52,7 @@ export class PiExecutionAdapter implements AgentExecutionPort {
   readonly hostId = 'pi' as const
   readonly supportsHomeWorkspace = true
   readonly supportsUserImages = true
+  readonly supportsMidTurnSteer = true
   readonly requiresExplicitModel = true
   readonly displayName = 'Pi'
   readonly unavailableMessage = 'Pi 运行时不可用。'
@@ -180,6 +185,14 @@ export class PiExecutionAdapter implements AgentExecutionPort {
       sessionId: null,
       sessionFile: resolvedFile,
     }
+  }
+
+  steerActiveRun(runId: string, input: AgentSteerInput): Promise<AgentSteerResult> {
+    return sendPiSteer(runId, input)
+  }
+
+  drainUnconsumedSteers(runId: string): AgentTrackedSteer[] {
+    return drainPiUnconsumedSteers(runId)
   }
 
   async runTurn(request: AgentTurnRequest): Promise<AgentTurnResult> {

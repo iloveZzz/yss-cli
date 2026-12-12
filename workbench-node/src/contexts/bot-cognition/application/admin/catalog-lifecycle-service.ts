@@ -61,7 +61,11 @@ export class CatalogLifecycleService {
   }
 
   /** Execute Bot catalog or non-draft conversation commands on `POST /api/bots`. */
-  async command(input: unknown, creation?: { requestId: string; fingerprint: string }): Promise<Record<string, unknown>> {
+  async command(
+    input: unknown,
+    creation?: { requestId: string; fingerprint: string },
+    commandOptions?: { capPermission?: 'requestEdit' },
+  ): Promise<Record<string, unknown>> {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
       throw new WorkbenchError('INVALID_INPUT', '无效的 Bot 操作请求。')
     }
@@ -483,6 +487,10 @@ export class CatalogLifecycleService {
           if (assistant.archived === true) throw new WorkbenchError('CONFLICT', '请先恢复已归档助手。', 409)
           const options = parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, ownerId))
           const conv = freshAssistantConversation(assistant, options)
+          if (commandOptions?.capPermission === 'requestEdit' && conv.permission === 'fullAccess') {
+            conv.permission = 'requestEdit'
+            conv.downgradedFromFullAccess = true
+          }
           const binding = options.projectBinding
           if (binding.enabled && binding.projectId) {
             const projectId = binding.projectId

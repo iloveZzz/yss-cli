@@ -11,6 +11,8 @@ import { resolveGitRepoIdentity } from '../contexts/team-forge/index.js'
 import { EngineeringService } from '../kernel/storage/engineering-worker.js'
 import { JobLedgerRepository } from '../kernel/storage/job-ledger-repository.js'
 import { LocalRunActivities } from '../kernel/storage/local-run-activities.js'
+import { MobileDeviceRepository } from '../kernel/storage/mobile-device-repository.js'
+import { MobileControlService } from '../kernel/mobile/mobile-control-service.js'
 import { OpenUiSettingsRepository } from '../kernel/storage/openui-settings-repository.js'
 import { UnitOfWork } from '../kernel/storage/unit-of-work.js'
 import { CapabilityPolicy, type PlatformIdentity } from '../runtime/capability-policy.js'
@@ -34,6 +36,8 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
   const capabilities = new CapabilityPolicy(options.platform)
   const jobLedger = new JobLedgerRepository(store)
   const openUiSettingsRepo = new OpenUiSettingsRepository(store)
+  const mobileDeviceRepo = new MobileDeviceRepository(store)
+  const mobileControl = new MobileControlService(mobileDeviceRepo, capabilities)
 
   const health = new AsyncIoHealthProbe({
     ...options.healthProbe,
@@ -146,6 +150,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     guiControl: sandboxCtx.guiControl,
     verifiers: sandboxCtx.verifiers,
     isStalled: () => health.snapshot().status === 'stalled',
+    onUnconsumedSteers: items => mobileControl.queueUnconsumedSteerReceipts(items),
     delivery: () => deliveryCtx.delivery,
     mandates: () => deliveryCtx.mandates,
     queue: () => deliveryCtx.queue,
@@ -169,6 +174,7 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     dataDir: store.directory,
     databaseId: store.databaseId,
     jobLedger,
+    mobileControl,
     openUiSettingsRepo,
     openUiModelPort,
     bus,

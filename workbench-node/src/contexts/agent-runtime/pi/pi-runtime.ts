@@ -21,6 +21,7 @@ import { StderrRingBuffer } from '../shared/stderr-ring-buffer.js'
 import { readLocal } from '../../../kernel/paths.js'
 import { cleanPiEnvironment, clearPiLoginCache, resolvePiLaunch, type PiLaunch, type PiLaunchSource } from './pi-environment.js'
 import { isPiVersionCompatible, piVersionCompatibilityReason } from './pi-catalog.js'
+import { registerPiSteerChannel } from './pi-steer-channel.js'
 import {
   classifyPiToolSource,
   preparePiRunConfigDir,
@@ -1655,7 +1656,9 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
         }
       }
 
+      const steerChannel = registerPiSteerChannel(options.runId, child)
       const cleanupTimersAndSignal = () => {
+        steerChannel.dispose()
         if (abortTimer) clearTimeout(abortTimer)
         options.signal?.removeEventListener('abort', onAbort)
       }
@@ -1702,6 +1705,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
             continue
           }
 
+          if (steerChannel.handleEvent(evt)) continue
           if (evt.type === 'response' && evt.id === 's0') {
             if (promptSettled || stateReceived) continue
             if (promptAborted || evt.success !== true) {

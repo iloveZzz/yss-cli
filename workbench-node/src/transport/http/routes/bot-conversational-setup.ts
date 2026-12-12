@@ -13,7 +13,7 @@ function extractSetupActor(request: Request, ctx: BotsRoutesContext) {
     ? new Set(allowedHeader.split(',').map(s => s.trim()).filter(Boolean))
     : null
   return {
-    viewKind: view?.kind,
+    viewKind: view?.kind === 'mobile' ? 'local' : view?.kind,
     readOnly: Boolean(view?.readOnly),
     delegatedBy,
     allowedProjectIds,

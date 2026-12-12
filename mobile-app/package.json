@@ -1,0 +1,36 @@
+{
+  "name": "yss-bot-mobile",
+  "private": true,
+  "version": "0.1.0",
+  "description": "YSS Bot Companion Mobile App (Vue 3 + Capacitor + Platform-Agnostic E2EE Protocol)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5178",
+    "typecheck": "vue-tsc --noEmit",
+    "build": "vite build",
+    "cap:sync": "cap sync",
+    "cap:ios": "cap open ios",
+    "cap:android": "cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "7.4.3",
+    "@capacitor/app": "7.0.1",
+    "@capacitor/core": "7.4.3",
+    "@capacitor/ios": "7.4.3",
+    "@capacitor/network": "7.0.1",
+    "@capacitor/status-bar": "7.0.1",
+    "@lucide/vue": "1.28.0",
+    "@yss/mobile-e2ee": "file:../mobile-e2ee",
+    "pinia": "^3.0.3",
+    "vue": "3.5.40"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "7.4.3",
+    "@tailwindcss/vite": "4.3.3",
+    "@vitejs/plugin-vue": "6.0.10",
+    "tailwindcss": "4.3.3",
+    "typescript": "5.9.3",
+    "vite": "8.3.5",
+    "vue-tsc": "3.3.14"
+  }
+}

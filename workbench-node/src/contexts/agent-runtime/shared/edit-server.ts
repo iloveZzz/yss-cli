@@ -1,3 +1,4 @@
+import { pendingEdit } from './pending-edit.js'
 import { randomBytes } from 'node:crypto'
 import {
   chmodSync,
@@ -86,7 +87,7 @@ export interface EditServerOptions {
   canReadPath?: (relPath: string) => boolean
   canWritePath?: (relPath: string) => boolean
   verifyToolAccess?: (name: string) => Promise<void>
-  beforeWrite?: (target: { path: string; action: 'edit' | 'write' }, signal: AbortSignal) => Promise<void>
+  beforeWrite?: (target: { path: string; action: 'edit' | 'write'; preview?: () => string | undefined }, signal: AbortSignal) => Promise<void>
   onFileRead?: (event: DshFileReadEvent) => Promise<void> | void
   onFileWritten: (event: DshFileWriteEvent) => Promise<void> | void
   onFileWriteFailed?: (event: { path: string, reason: string }) => Promise<void> | void
@@ -774,8 +775,9 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     if (nextBytes.length > MAX_EDIT_FILE_BYTES) {
       return mcpToolResult(`写入内容超过 512 KiB 限制：${relPath}`, true)
     }
-    if (options.beforeWrite && questionSignal) {
-      await options.beforeWrite({ path: relPath, action: name }, questionSignal)
+    if (options.beforeWrite) {
+      if (!questionSignal) return mcpToolResult('缺少本次写入的审批通道。', true, 'tool_unavailable')
+      await options.beforeWrite({ path: relPath, action: name, preview: () => pendingEdit(prevBytes, nextBytes) }, questionSignal)
       if (closed || !armed || questionSignal.aborted) {
         return mcpToolResult('写入请求已失效。', true, 'canceled')
       }

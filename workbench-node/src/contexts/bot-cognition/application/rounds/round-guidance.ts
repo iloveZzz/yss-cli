@@ -14,6 +14,7 @@ import {
 } from './round-types.js'
 
 export interface GuideActorContext {
+  readonly clientScope: 'desktop' | 'mobile'
   readonly deviceId: string
   readonly deviceName: string
   readonly homeOwner: boolean
@@ -117,6 +118,9 @@ export async function guideActiveRound(
     (guiApproval.kind === 'human_handoff' || guiApproval.kind === 'browser_handoff' || guiApproval.handoff === true)
   const isMandateRound = Boolean(bot.delivery || bot.mandateId)
   const currentAssistantId = String(bot.assistantId ?? '')
+  if (conv.delegationIsolated || (bot.matterId && actor.clientScope === 'mobile')) {
+    throw new WorkbenchError('FORBIDDEN', '请在原频道事项中跟进，不能直接改向隔离分工。', 403)
+  }
 
   if (terminalJobStatus(status) || !ctx.activeJobs.has(jid) || ctx.contextSync?.isConversationInvalidated(convId)) {
     throw new WorkbenchError('CONFLICT', '原轮已结束或失效，请核对原会话。', 409)
@@ -405,6 +409,9 @@ export async function guideActiveRound(
         },
         {
           fromGuidance: true,
+          clientScope: actor.clientScope,
+          mobileDeviceId: actor.deviceId,
+          mobileDeviceName: actor.deviceName,
           homeOwner: actor.homeOwner,
         },
       )

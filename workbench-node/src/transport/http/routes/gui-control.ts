@@ -177,8 +177,9 @@ export function registerGuiControlRoutes(app: Express, ctx: GuiRoutesContext): v
 
   app.post('/api/bots/:id/embedded-browser/origin-allow', (request, response) => {
     const view = ctx.sessionView(request.get('authorization'))
-    if (view?.kind !== 'owner') {
-      throw new WorkbenchError('FORBIDDEN', '内置浏览器工具栏添加 Origin 白名单仅限本机桌面端（owner）。', 403)
+    const allowedL3Mobile = view?.kind === 'mobile' && view.highPrivilege
+    if (view?.kind !== 'owner' && !allowedL3Mobile) {
+      throw new WorkbenchError('FORBIDDEN', '内置浏览器添加 Origin 白名单仅限本机桌面端（owner）或已授信 L3 高权移动设备（助手上限内）。', 403)
     }
     if (ctx.health.snapshot().status === 'stalled') {
       throw new WorkbenchError('CONFLICT', '工作台处于停滞态（stalled），禁止修改白名单配置。', 409)
@@ -194,9 +195,11 @@ export function registerGuiControlRoutes(app: Express, ctx: GuiRoutesContext): v
         ? 'owner'
         : view?.kind === 'local'
           ? 'local'
-          : view?.kind === 'dsh' && view.readOnly
-            ? 'dsh_readonly'
-            : 'dsh_writable'
+          : view?.kind === 'mobile'
+            ? 'dsh_writable'
+            : view?.kind === 'dsh' && view.readOnly
+              ? 'dsh_readonly'
+              : 'dsh_writable'
     const convId = opaqueId.parse(request.params.id)
     response.json(ctx.botRounds.embeddedBrowserProjection(convId, viewKind))
   })

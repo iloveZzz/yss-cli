@@ -101,6 +101,29 @@ export function getEmbeddedBrowserProjection(
   let isExternalRedacted = false
 
   const autoEcho = convGui ? convGui.autoEchoScreenshots !== false : true
+  const isG0 = (convGui?.level ?? assistantGui.defaultLevel) === 'G0'
+
+  // FR-07.2 / E-11 / AC-13: Instantly mask projection frames whenever an active round is in `human_handoff`!
+  const activeHandoff = convJobs.some((j) => {
+    if (String(j.status ?? '') !== 'waitingInput') return false
+    const ga = asObject(asObject(j.bot).guiApproval)
+    return ga.kind === 'human_handoff' || ga.kind === 'browser_handoff' || ga.handoff === true
+  })
+  if ((activeHandoff || isG0) && viewKind !== 'owner') {
+    return {
+      conversationId: convId,
+      available: false,
+      desktopHostOnline,
+      viewKind,
+      browserModeLabel: persistence.modeLabel,
+      displayUrl: undefined,
+      displayHostOnly: activeHandoff ? '桌面正在人工敏感操作中，画面已自动隐藏' : '当前会话未开启桌面控制画面投影（G0）',
+      isExternalRedacted: true,
+      screenshotMediaFile: undefined,
+      screenshotCapturedAt: undefined,
+      canOpenExternal: false,
+    }
+  }
 
   for (const job of convJobs.slice(0, 8)) {
     const jid = String(job.id ?? '')

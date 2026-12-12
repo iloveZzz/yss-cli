@@ -64,9 +64,10 @@ export async function startRound(
   const fromQueuedNote = internal?.fromQueuedNote === true
   const fromOriginAllowRetry = internal?.fromOriginAllowRetry === true
   const externalRequest = internal?.externalRequest === true
+  const isMobileClient = internal?.clientScope === 'mobile'
   const isDelegationRun = Boolean(internal?.delegation)
   const isDelegationWakeup = Boolean(internal?.delegationWakeup)
-  const usesDesktopDraft = !internal?.fromGuidance && !externalRequest && !fromQueuedNote && !fromOriginAllowRetry && !isDelegationRun && !isDelegationWakeup
+  const usesDesktopDraft = !internal?.fromGuidance && !isMobileClient && !externalRequest && !fromQueuedNote && !fromOriginAllowRetry && !isDelegationRun && !isDelegationWakeup
   if (!externalRequest && ctx.directoryRepo.has('botExternalRequest', parsed.requestId)) {
     throw new WorkbenchError('CONFLICT', '请求标识已用于外部 Bot 交办。', 409, { reason: 'requestMismatch' })
   }
@@ -576,6 +577,11 @@ export async function startRound(
           return { ...ref, name: String(asObject(linked.settings).name ?? ref.name) }
         })
         if (recordedReferences.length) asObject(jobRecord.bot).composerReferences = recordedReferences
+        if (isMobileClient && internal?.mobileDeviceId) {
+          asObject(jobRecord.bot).submittedByDeviceId = internal.mobileDeviceId
+          asObject(jobRecord.bot).submittedByDeviceName = internal.mobileDeviceName ?? internal.mobileDeviceId
+          asObject(jobRecord.bot).submissionSource = 'mobile'
+        }
 
         const recordsToSave: Array<{ kind: string, id: string, payload: ModelRow }> = [
           { kind: 'job', id: jobId, payload: encodeDshRecord('job', jobRecord) },

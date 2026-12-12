@@ -328,6 +328,9 @@ export function finalizeRound(
         },
       ],
     })
+    if (hasUnconsumedSteers) {
+      ctx.onUnconsumedSteers?.(drainedSteers)
+    }
     if (fullRoundReplyText) {
       new BotCanvasSnapshotRepository(ctx.store).recordRoundCanvases({
         conversationId: convId,
@@ -453,6 +456,7 @@ export function answerRoundInput(
   body: unknown,
   homeOwner = false,
   canApproveGui = homeOwner,
+  actorLabel = homeOwner ? '桌面端' : '本机浏览器',
 ): ModelRow {
   const id = opaqueId.parse(jobId)
   const parsed = inputSchema.parse(body)
@@ -478,14 +482,32 @@ export function answerRoundInput(
       (guiApproval.status === 'approved' && parsed.value === 'allow') ||
       (guiApproval.status === 'denied' && parsed.value === 'deny')
     if (settledMatch) return job
-    throw new WorkbenchError('CONFLICT', '已记录此桌面控制请求的答复。', 409)
+    const resolvedBy = typeof guiApproval.resolvedBy === 'string' && guiApproval.resolvedBy ? guiApproval.resolvedBy : '桌面端'
+    const resolvedAnswer = String(guiApproval.answer ?? (guiApproval.status === 'approved' ? 'allow' : 'deny'))
+    const attemptedLabel = parsed.value === 'deny' ? '拒绝' : '批准'
+    const resolvedLabel = resolvedAnswer === 'allow' ? '批准' : '拒绝'
+    throw new WorkbenchError(
+      'CONFLICT',
+      `你的${attemptedLabel}未生效：该桌面控制审批已由${resolvedBy}先行${resolvedLabel}，请核对当前执行进展。`,
+      409,
+      { oppositeDecision: 'true', resolvedBy, resolvedAnswer, attemptedAnswer: String(parsed.value) },
+    )
   }
   if (isGuiApproval && parsed.value !== 'allow' && parsed.value !== 'deny') {
     throw new WorkbenchError('INVALID_INPUT', '请选择继续/批准或放弃/拒绝。')
   }
   if (isWriteApproval && approval.answer != null) {
     if (approval.answer === parsed.value) return job
-    throw new WorkbenchError('CONFLICT', '已记录此写入确认的答复。', 409)
+    const resolvedBy = typeof approval.resolvedBy === 'string' && approval.resolvedBy ? approval.resolvedBy : '桌面端'
+    const resolvedAnswer = String(approval.answer)
+    const attemptedLabel = parsed.value === 'deny' ? '拒绝' : '批准'
+    const resolvedLabel = resolvedAnswer === 'allow' ? '批准' : '拒绝'
+    throw new WorkbenchError(
+      'CONFLICT',
+      `你的${attemptedLabel}未生效：该写入审批已由${resolvedBy}先行${resolvedLabel}，请核对当前执行进展。`,
+      409,
+      { oppositeDecision: 'true', resolvedBy, resolvedAnswer, attemptedAnswer: String(parsed.value) },
+    )
   }
   if (isWriteApproval && parsed.value !== 'allow' && parsed.value !== 'deny') {
     throw new WorkbenchError('INVALID_INPUT', '请选择允许本轮写入或继续只读。')
@@ -507,7 +529,7 @@ export function answerRoundInput(
     ...job,
     status: active.waiters.size > 1 ? 'waitingInput' : 'running',
     updatedAt: now,
-    ...(isWriteApproval ? { bot: { ...bot, writeApproval: { ...approval, status: 'checking', answer: parsed.value } } } : {}),
+    ...(isWriteApproval ? { bot: { ...bot, writeApproval: { ...approval, status: 'checking', answer: parsed.value, resolvedBy: actorLabel, resolvedAt: now } } } : {}),
     ...(isGuiApproval
       ? {
           bot: {
@@ -516,6 +538,8 @@ export function answerRoundInput(
               ...guiApproval,
               status: 'checking',
               answer: parsed.value,
+              resolvedBy: actorLabel,
+              resolvedAt: now,
               recheckNotice: undefined,
               recheckNoticeRedacted: undefined,
             },

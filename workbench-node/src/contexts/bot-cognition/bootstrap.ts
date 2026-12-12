@@ -62,6 +62,15 @@ export interface BotCognitionContextDeps {
   readonly triage: () => MrTriageService
   readonly teamBridge: () => BotTeamBridgeService
   readonly bundleProfiles?: CliBundleProfilePort
+  readonly onUnconsumedSteers?: (items: ReadonlyArray<{
+    readonly steerId: string
+    readonly requestId: string
+    readonly conversationId: string
+    readonly jobId: string
+    readonly deviceId: string
+    readonly text: string
+    readonly createdAt: string
+  }>) => void
 }
 
 export function createBotCognitionContext(deps: BotCognitionContextDeps) {
@@ -165,6 +174,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
       structuredInputs,
       bundleProfiles: deps.bundleProfiles,
       isStalled: deps.isStalled,
+      onUnconsumedSteers: deps.onUnconsumedSteers,
       contextSync,
       episodicLog,
       handoff,

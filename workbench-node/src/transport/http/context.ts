@@ -37,6 +37,7 @@ import type {
   TeamOverviewContext,
 } from '../../contexts/team-forge/index.js'
 import type { JobLedgerPort } from '../../kernel/storage/job-ledger-repository.js'
+import type { MobileControlService } from '../../kernel/mobile/mobile-control-service.js'
 import type { OpenUiSettingsRepository } from '../../kernel/storage/openui-settings-repository.js'
 import type { OpenUiModelPortAdapter } from '../../entrypoints/openui-model-adapter.js'
 import type { BotEpisodicLogService } from '../../contexts/bot-cognition/index.js'
@@ -59,12 +60,22 @@ import type { UnifiedQueueService } from '../../contexts/delivery-autonomy/index
 import type { WorkbenchWiki } from '../../contexts/spec-governance/index.js'
 import type { Workbench } from '../../contexts/spec-governance/index.js'
 
-export interface SessionView {
-  readonly kind: 'owner' | 'local' | 'dsh'
-  readonly readOnly: boolean
-  readonly specId?: string | null
-  readonly jobId?: string | null
-}
+export type SessionView =
+  | {
+      readonly kind: 'owner' | 'local' | 'dsh'
+      readonly readOnly: boolean
+      readonly specId?: string | null
+      readonly jobId?: string | null
+    }
+  | {
+      readonly kind: 'mobile'
+      readonly readOnly: false
+      readonly deviceId: string
+      readonly deviceName: string
+      readonly highPrivilege: boolean
+      readonly specId?: null
+      readonly jobId?: null
+    }
 
 export interface SourceStatePayload {
   revision: number
@@ -86,6 +97,7 @@ export interface SourceStatePayload {
 export interface SharedHttpContext {
   readonly dataDir: string
   readonly health: AsyncIoHealthProbe
+  readonly mobileControl: MobileControlService
   getSession(): SessionInfo | undefined
   isClosing(): boolean
   sessionView(authorization: string | undefined): SessionView | undefined

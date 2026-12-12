@@ -2,6 +2,7 @@ import express, { type RequestHandler } from 'express'
 import { isStalledAllowedQueueAction } from '../../contexts/delivery-autonomy/index.js'
 import { WorkbenchError } from '../../protocol.js'
 import type { ServerContext } from './context.js'
+import { checkMobilePathAccess, isMobileView, mobileActionPolicyMiddleware } from './mobile-auth-policy.js'
 
 const SECURITY_CSP = [
   "default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
@@ -127,6 +128,10 @@ function isStalledEmergencyStop(method: string, path: string, body: unknown): bo
     const action = body && typeof body === 'object' ? (body as Record<string, unknown>).action : undefined
     return isStalledAllowedQueueAction(action)
   }
+  if (/^\/jobs\/[0-9a-f]{32}\/input$/.test(path) && body && typeof body === 'object') {
+    const rec = body as Record<string, unknown>
+    if (rec.value === 'deny' && rec.handoffAbandon === true) return true
+  }
   return false
 }
 
@@ -185,6 +190,14 @@ export function apiAuthGateMiddleware(ctx: ServerContext): RequestHandler {
       if (request.path !== '/desktop/overview' && !ownerOnlyPath) return next()
       return next(new WorkbenchError('FORBIDDEN', '此操作须从工作台的启动入口办理。', 403))
     }
+    if (isMobileView(view)) {
+      try {
+        checkMobilePathAccess(ctx, request, view)
+        return next()
+      } catch (cause) {
+        return next(cause)
+      }
+    }
     if (request.path === '/dsh-view/handoff' && request.method === 'POST') return next()
     if (!view.readOnly) {
       if (!ownerOnlyPath && !LOCAL_ADMIN_PATH.test(request.path) && !request.path.startsWith('/desktop/')) return next()
@@ -232,5 +245,6 @@ export function apiJsonAndActiveMiddleware(ctx: ServerContext): RequestHandler[]
       next()
     },
     stalledWriteGateMiddleware(ctx),
+    mobileActionPolicyMiddleware(ctx),
   ]
 }

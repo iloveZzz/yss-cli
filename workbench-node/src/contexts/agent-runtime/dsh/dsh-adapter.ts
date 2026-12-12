@@ -48,6 +48,7 @@ const DSH_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
 export class DshExecutionAdapter implements AgentExecutionPort {
   readonly hostId = 'dsh' as const
   readonly supportsUserImages = false
+  readonly supportsMidTurnSteer = false
   readonly displayName = 'DSH'
   readonly unavailableMessage = 'DeepSeek Harness 隔离运行时不可用。'
   readonly configChangedMessage = 'DSH 运行时配置已变化，请重新预览本轮请求。'

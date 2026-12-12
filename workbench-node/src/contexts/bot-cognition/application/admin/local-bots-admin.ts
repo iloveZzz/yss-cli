@@ -93,8 +93,12 @@ export class LocalBotsAdmin {
   }
 
   /** Execute Bot catalog or non-draft conversation commands on `POST /api/bots`. */
-  async command(input: unknown, creation?: { requestId: string; fingerprint: string }): Promise<Record<string, unknown>> {
-    return this.catalogLifecycle.command(input, creation)
+  async command(
+    input: unknown,
+    creation?: { requestId: string; fingerprint: string },
+    options?: { capPermission?: 'requestEdit' },
+  ): Promise<Record<string, unknown>> {
+    return this.catalogLifecycle.command(input, creation, options)
   }
 
   /** Handle idempotent Bot creation (`POST /api/bots/creations/:id`). */

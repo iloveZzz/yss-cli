@@ -1,6 +1,6 @@
 /**
  * Authoritative Single-Writer Record Ownership Registry (FR-01 / FR-02 / AC-01, SQLite Schema v5).
- * Registers all 8 business core tables, 4 system tables, 94 active `workbench_records.kind` entries,
+ * Registers all 8 business core tables, 4 system tables, all active `workbench_records.kind` entries,
  * and 3 adopt-only legacy lease kinds. Consumed by `check-arch.mjs` rule R7 (`SINGLE_WRITER_STORE`).
  */
 
@@ -143,10 +143,14 @@ export const KERNEL_RECORD_KINDS = [
   'engineeringPreview',
   'job',
   'jobRequest',
+  'mobileAuditEvent',
+  'mobileDeviceDraft',
+  'mobileHostConfig',
+  'mobilePairedDevice',
   'mutationReceipt',
   'requestAck',
   'workbenchOpenUiSettings',
-] as const // 10
+] as const // 14
 
 export const RECORD_OWNERSHIP_BY_CONTEXT: Readonly<Record<BoundedContextOwner, readonly string[]>> = {
   'spec-governance': SPEC_GOVERNANCE_RECORD_KINDS,
@@ -177,7 +181,7 @@ export type RegisteredRecordKind =
 
 export const OWNER_OF_RECORD_KIND: ReadonlyMap<string, BoundedContextOwner> = ownerMap
 
-export const ACTIVE_RECORD_KIND_COUNT = ownerMap.size // 27 + 16 + 33 + 5 + 3 + 10 = 94
+export const ACTIVE_RECORD_KIND_COUNT = ownerMap.size
 
 export function ownerOfRecordKind(kind: string): BoundedContextOwner | null {
   return OWNER_OF_RECORD_KIND.get(kind) ?? null

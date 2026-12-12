@@ -144,11 +144,22 @@ export function registerSystemAndJobRoutes(app: Express, ctx: SystemRoutesContex
   })
   app.post('/api/jobs/:id/input', (request, response) => {
     const view = ctx.sessionView(request.get('authorization'))
+    const canApproveGui =
+      view?.kind === 'owner' ||
+      view?.kind === 'local' ||
+      (view?.kind === 'mobile' && view.highPrivilege)
+    const actorLabel =
+      view?.kind === 'mobile'
+        ? `移动端（${view.deviceName}）`
+        : view?.kind === 'owner'
+          ? '桌面端'
+          : '本机浏览器'
     const result = ctx.botRounds.answerInput(
       request.params.id,
       request.body,
       view?.kind === 'owner',
-      view?.kind === 'owner' || view?.kind === 'local',
+      canApproveGui,
+      actorLabel,
     )
     response.json(result)
   })

@@ -1,3 +1,4 @@
+import { pendingPatch } from '../../../contexts/bot-cognition/index.js'
 import type { Express, Request } from 'express'
 import type { BotsRoutesContext } from '../context.js'
 import { WorkbenchError } from '../../../protocol.js'
@@ -267,7 +268,24 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     const view = ctx.bots.conversation(request.params.id)
     const session = ctx.sessionView(request.get('authorization'))
     const isDsh = session?.kind === 'dsh'
-    const isReadOnlyDsh = Boolean(isDsh && session?.readOnly)
+    const isReadOnlyDsh = isDsh && session.readOnly
+    if ((isReadOnlyDsh || session?.kind === 'mobile') && view.conversation.delegationIsolated) {
+      throw new WorkbenchError('FORBIDDEN', '该入口不提供隔离会话原文，请在原频道查看委派摘要。', 403)
+    }
+    if (session?.kind === 'mobile') {
+      response.set('Cache-Control', 'no-store')
+      response.json({ ...view, conversation: { ...view.conversation, mobilePermissions: ctx.bots.mobilePermissions(view.conversation), matterDrafts: undefined }, rounds: view.rounds.map((row: Record<string, unknown>) => {
+        const bot = row.bot as Record<string, unknown> | undefined
+        const decision = bot?.writeApproval as Record<string, unknown> | undefined
+        if (decision?.status !== 'pending') {
+          const question = row.status === 'waitingInput' ? ctx.bots.mobileQuestion(String(row.id)) : undefined
+          return question ? { ...row, bot: { ...bot, question } } : row
+        }
+        const diff = pendingPatch(String(row.id), String(decision.id))
+        return { ...row, bot: { ...bot, writeApproval: { ...decision, diff: diff ?? null } } }
+      }) })
+      return
+    }
     if (!isDsh) {
       response.json(view)
       return
@@ -319,20 +337,19 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     response.json({ items: ctx.bots.canvasesForConversation(request.params.id) })
   })
   app.post('/api/bots', ctx.localRead(async (request) => {
+    const view = ctx.sessionView(request.get('authorization'))
     const bodyObj = request.body && typeof request.body === 'object' ? (request.body as Record<string, unknown>) : {}
     const isDraft = bodyObj.action === 'saveDraft'
     if (bodyObj.action === 'setRunSettings' && bodyObj.guiControl !== undefined) {
-      const view = ctx.sessionView(request.get('authorization'))
-      if (view?.kind !== 'owner' && view?.kind !== 'local') {
+      if (view?.kind !== 'owner' && view?.kind !== 'local' && view?.kind !== 'mobile') {
         throw new WorkbenchError(
           'FORBIDDEN',
-          '修改会话的 GUI 档位、白名单、传图或录制开关仅限本机桌面（owner）或本机浏览器（local），DSH 入口不可修改。',
+          '修改会话的 GUI 档位、白名单、传图或录制开关仅限本机桌面（owner）、本机浏览器（local）或授权移动设备，DSH 入口不可修改。',
           403,
         )
       }
     }
     if (bodyObj.action === 'deleteArchivedConversation' && bodyObj.cleanupDelegations === true) {
-      const view = ctx.sessionView(request.get('authorization'))
       if (view?.kind !== 'owner' && view?.kind !== 'local') {
         throw new WorkbenchError(
           'FORBIDDEN',
@@ -341,7 +358,11 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
         )
       }
     }
-    const result = isDraft ? ctx.bots.save(request.body) : await ctx.botsAdmin.command(request.body)
+    const mobileCap =
+      bodyObj.action === 'newConversation' && view?.kind === 'mobile' && !view.highPrivilege
+        ? ({ capPermission: 'requestEdit' as const })
+        : undefined
+    const result = isDraft ? ctx.bots.save(request.body) : await ctx.botsAdmin.command(request.body, undefined, mobileCap)
     return result
   }))
   app.post('/api/bots/:id/receipt/:requestId', (request, response) => {
@@ -351,18 +372,37 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   app.get('/api/bots/:id/home-workspace', ctx.localRead(async (request) =>
     localOwner(request) ? ctx.botRounds.homeWorkspace(request.params.id, typeof request.query.home === 'string' ? request.query.home : undefined) : null))
   app.post('/api/bots/:id/rounds', ctx.localRead(async (request) => {
-    const job = await ctx.botRounds.start(request.params.id, request.body, { homeOwner: localOwner(request) })
+    const view = ctx.sessionView(request.get('authorization'))
+    const isMobile = view?.kind === 'mobile'
+    const job = await ctx.botRounds.start(request.params.id, request.body, {
+      homeOwner: localOwner(request),
+      ...(isMobile
+        ? {
+            clientScope: 'mobile' as const,
+            mobileDeviceId: view.deviceId,
+            mobileDeviceName: view.deviceName,
+          }
+        : {}),
+    })
+    if (isMobile && typeof job.id === 'string') {
+      ctx.mobileControl.trackDeviceInFlightJob(view.deviceId, job.id)
+    }
     return job
   }))
   app.post('/api/bots/:id/rounds/:job/guide', ctx.localRead(async (request) => {
     const view = ctx.sessionView(request.get('authorization'))
+    const isMobile = view?.kind === 'mobile'
     if (view?.kind === 'dsh' && view.readOnly) throw new WorkbenchError('FORBIDDEN', '只读入口不能引导或中止任务。', 403)
     const result = await ctx.botRounds.guide(request.params.id, request.params.job, request.body, {
       lookupOnly: request.query.receipt === '1',
-      deviceId: 'desktop',
-      deviceName: '桌面端',
+      clientScope: isMobile ? 'mobile' : 'desktop',
+      deviceId: isMobile ? view.deviceId : 'desktop',
+      deviceName: isMobile ? view.deviceName : '桌面端',
       homeOwner: view?.kind === 'owner',
     })
+    if (isMobile && result.newJobId) {
+      ctx.mobileControl.trackDeviceInFlightJob(view.deviceId, result.newJobId)
+    }
     return result
   }))
   app.get('/api/bots/:id/rounds/:job/trace', (request, response) => {

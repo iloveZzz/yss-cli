@@ -45,9 +45,12 @@ import { registerOpenUiSettingsRoutes } from '../transport/http/routes/openui-se
 import { registerSpecPortfolioAnalysisRoutes } from '../transport/http/routes/spec-portfolio-analysis.js'
 import { registerBotTraceDiagnosisRoutes } from '../transport/http/routes/bot-trace-diagnosis.js'
 import { registerSystemAndJobRoutes } from '../transport/http/routes/system-jobs.js'
+import { registerMobileRoutes } from '../transport/http/routes/mobile.js'
 import { registerTeamRoutes } from '../transport/http/routes/team.js'
 import { registerPublicChallengeRoute, registerViewRoutes } from '../transport/http/routes/views.js'
 import { registerWikiAndForgeRoutes } from '../transport/http/routes/wiki-forge.js'
+import { MobileTunnelBridge } from '../transport/mobile/mobile-bridge.js'
+import { MobilePushDispatcher } from '../transport/mobile/mobile-push-dispatcher.js'
 import { RealtimeHub, type RealtimeHubOptions } from '../transport/realtime/hub.js'
 
 const build = createRequire(import.meta.url)('../../package.json') as { version: string }
@@ -60,6 +63,7 @@ export interface StartServerOptions {
   readonly cleanupTimeoutMs?: number
   readonly progressPilot?: { readonly enabled: boolean; readonly generator?: PilotGenerator }
   readonly sourceKind?: InstanceSourceKind
+  readonly hostMode?: 'desktop' | 'daemon'
 }
 
 export async function startServer(
@@ -85,8 +89,9 @@ export async function startServer(
     bus, unitOfWork, capabilities, health, specReads, external, runActivity, views,
     botsAdmin, engineering, botRounds, botDelegation, delivery, queue, mandates, triage, watchers,
     cognitiveReviews, handoff, memoryEvolution, structuredInputs, setupGuide, coordinatorMandates,
-    piManager,
+    piManager, mobileControl,
   } = services
+  mobileControl.setHostMode(options.hostMode ?? (options.sourceKind === 'desktop' ? 'desktop' : 'daemon'))
   lifetime.add('unit-of-work', () => { unitOfWork.close() })
 
   const sessionPath = join(store.directory, sessionFile)
@@ -116,6 +121,10 @@ export async function startServer(
   function sessionView(authorization: string | undefined) {
     if (session && sameSecret(authorization, `Bearer ${session.token}`)) {
       return { kind: 'owner' as const, readOnly: false }
+    }
+    const mobilePrincipal = mobileControl.resolveTunnelPrincipal(authorization)
+    if (mobilePrincipal) {
+      return { kind: 'mobile' as const, readOnly: false as const, ...mobilePrincipal }
     }
     return views.describe(authorization)
   }
@@ -213,6 +222,8 @@ export async function startServer(
   }
 
   const realtime = new RealtimeHub(ctx, options.realtime)
+  const mobilePush = new MobilePushDispatcher(mobileControl)
+  const mobileBridge = new MobileTunnelBridge(ctx, mobilePush)
   const previews = new PrototypePreview()
   const progressPilot = new ProgressPilot(
     ctx,
@@ -244,6 +255,7 @@ export async function startServer(
   registerBotConversationalSetupRoutes(app, ctx)
   registerGuiControlRoutes(app, ctx)
   registerPiRuntimeRoutes(app, ctx)
+  registerMobileRoutes(app, ctx, mobilePush)
   registerSystemAndJobRoutes(app, ctx, engineering)
   realtime.mountHttpRoutes(app)
 
@@ -373,6 +385,8 @@ export async function startServer(
     triage.startPolling(true)
     health.start()
     lifetime.add('health-probe', () => { health.stop() })
+    await mobileBridge.start()
+    lifetime.add('mobile-bridge', () => mobileBridge.close())
 
     const watchStreams = setInterval(() => bus.emitVerify(), 15_000).unref()
     lifetime.add('verify-timer', () => { clearInterval(watchStreams) })

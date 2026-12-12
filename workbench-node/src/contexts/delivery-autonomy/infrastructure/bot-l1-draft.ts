@@ -729,6 +729,9 @@ export class BotL1DraftService {
     const effectiveBudget = input.recommendedBudget ?? draft.recommendedBudget
 
     let convertedMandateId = input.mandateId ?? null
+    if (options?.requireRealMandate && !this.mandateIssuer) {
+      throw new WorkbenchError('UNAVAILABLE', 'Mandate 签发引擎尚未就绪。', 503)
+    }
     const shouldIssueReal = Boolean(
       this.mandateIssuer && (input.mandateIssue || options?.requireRealMandate || !input.mandateId),
     )

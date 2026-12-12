@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="166" viewBox="0 0 320 166" fill="none">
+ <defs>
+  <radialGradient id="haze"><stop stop-color="#ffbe69" stop-opacity=".42"/><stop offset="1" stop-color="#ff8d57" stop-opacity="0"/></radialGradient>
+  <linearGradient id="case" x1=".2" y1=".1" x2=".7" y2="1">
+   <stop stop-color="#eaf6ff"/><stop offset="1" stop-color="#9fb7df"/>
+  </linearGradient>
+  <linearGradient id="face" x1=".18" y1="0" x2=".86" y2="1">
+   <stop stop-color="#fff"/><stop offset="1" stop-color="#ffe9cc"/>
+  </linearGradient>
+  <linearGradient id="bar" x1="0" y1="0" x2="1" y2=".75">
+   <stop stop-color="#ffce57"/><stop offset=".5" stop-color="#ff9425"/><stop offset="1" stop-color="#ff6325"/>
+  </linearGradient>
+  <linearGradient id="arrow" x1=".2" x2=".75" y1="0" y2="1">
+   <stop stop-color="#ffbf47"/><stop offset=".52" stop-color="#ff8123"/><stop offset="1" stop-color="#e93f10"/>
+  </linearGradient>
+  <filter id="shadow" x="-.6" y="-.6" width="2.2" height="2.2" color-interpolation-filters="sRGB">
+   <feDropShadow dx="0" dy="7" stdDeviation="6" flood-color="#ac4d12" flood-opacity=".2"/>
+   <feDropShadow dx="0" dy="1" stdDeviation="1" flood-color="#903906" flood-opacity=".2"/>
+  </filter>
+ </defs>
+ <ellipse cx="160" cy="86" rx="156" ry="79" fill="url(#haze)"/>
+ <path d="M53 114Q7 102 64 80M224 50Q322 41 262 93" stroke="#ffb670" stroke-width="1.6" stroke-dasharray="2 7" stroke-linecap="round"/>
+ <circle cx="57" cy="83" r="3.7" fill="#ffb73f"/><circle cx="268" cy="88" r="3" fill="#ff814a"/>
+ <g filter="url(#shadow)">
+  <g transform="rotate(-10 135 69)">
+   <rect x="77" y="21" width="134" height="86" rx="13" fill="url(#case)" stroke="#fff" stroke-width="2"/>
+   <path d="M94 36H129M94 54H114M94 67H126" stroke="#fff" stroke-width="6" stroke-linecap="round"/>
+  </g>
+  <g transform="rotate(5 175 90)">
+   <rect x="102" y="41" width="139" height="90" rx="13" fill="url(#face)" stroke="#fff" stroke-width="2"/>
+   <path d="M102 67V55Q102 41 116 41H227Q241 41 241 55V67Z" fill="url(#bar)"/>
+   <g fill="#fff"><circle cx="116" cy="54" r="3"/><circle cx="126" cy="54" r="3"/><circle cx="136" cy="54" r="3"/></g>
+   <rect x="114" y="78" width="24" height="42" rx="5" fill="#f8af4e" opacity=".44"/>
+   <path d="M153 81H179M153 94H196M153 107H187" stroke="#ffb456" stroke-width="5.5" stroke-linecap="round"/>
+   <path d="M213 76L201 88M201 76H213V88" stroke="#e96d24" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+ </g>
+ <path d="M205 99L257 115L236 122L251 140L240 149L225 130L212 147Z" stroke="#fff" stroke-width="4.4" stroke-linejoin="round" fill="url(#arrow)" filter="url(#shadow)"/>
+</svg>

@@ -1,0 +1,11 @@
+@import 'tailwindcss' source('.');
+@import 'tw-animate-css';
+@import './variables.css';
+@import './prototype-theme.css' layer(base);
+@import './theme.css';
+@import '@mobile/foundation.css';
+@import './studio.css';
+@import '@mobile/workspace.css';
+@import '@mobile/cockpit.css';
+@import '@mobile/materials.css';
+@import '@mobile/motion.css';

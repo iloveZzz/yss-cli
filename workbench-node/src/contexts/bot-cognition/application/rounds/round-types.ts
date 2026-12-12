@@ -73,6 +73,15 @@ export interface BotRoundsDeps {
   readonly specGovernance?: Pick<SpecGovernanceRepository, 'recordedHomes' | 'listHomes'>
   readonly bundleProfiles?: CliBundleProfilePort
   readonly isStalled?: () => boolean
+  readonly onUnconsumedSteers?: (items: ReadonlyArray<{
+    readonly steerId: string
+    readonly requestId: string
+    readonly conversationId: string
+    readonly jobId: string
+    readonly deviceId: string
+    readonly text: string
+    readonly createdAt: string
+  }>) => void
 }
 
 export interface RoundDelegationContext {
@@ -94,6 +103,9 @@ export interface RoundInternalOptions {
   fromOriginAllowRetry?: boolean
   homeOwner?: boolean
   externalRequest?: boolean
+  clientScope?: 'desktop' | 'mobile'
+  mobileDeviceId?: string
+  mobileDeviceName?: string
   delegation?: RoundDelegationContext
   delegationWakeup?: {
     batchId: string
@@ -198,6 +210,7 @@ export interface RoundRuntimeContext {
   readonly botSearch?: BotSearchService
   readonly bundleProfiles?: CliBundleProfilePort
   readonly isStalled?: () => boolean
+  readonly onUnconsumedSteers?: BotRoundsDeps['onUnconsumedSteers']
   readonly projectWriteClaimAcquirer?: ProjectWriteClaimAcquirer
   readonly getDelegation: () => BotDelegationService | undefined
   readonly isClosing: () => boolean
