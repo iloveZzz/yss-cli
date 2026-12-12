@@ -607,11 +607,39 @@ export const removeDraft = (id: string, expectedRevision: number) =>
   })
 export const queryPage = (query: WorkQuery, offset: number, limit: number, signal?: AbortSignal) =>
   apiRequest<QueryResult>('/api/work-items', { body: { query, offset, limit }, signal })
-export const getHistory = (specId: string, offset: number, limit: number, signal?: AbortSignal) =>
-  apiRequest<PageResult<ChangeEvent>>(
-    `/api/history?${new URLSearchParams({ specId, offset: String(offset), limit: String(limit) })}`,
-    { signal }
-  )
+export type HistoryCategory = 'confirmation' | 'question' | 'lifecycle' | 'spec' | 'visit'
+export type HistoryCategoryFilter = 'all' | HistoryCategory
+export interface HistoryCounts {
+  all: number
+  confirmation: number
+  question: number
+  lifecycle: number
+  spec: number
+  visit: number
+}
+export interface HistoryPageResult extends PageResult<ChangeEvent> {
+  counts?: HistoryCounts
+}
+export interface HistoryQueryOptions {
+  category?: HistoryCategoryFilter
+  includeVisits?: boolean
+  excludeTaskEvents?: boolean
+  q?: string
+}
+export const getHistory = (
+  specId: string,
+  offset: number,
+  limit: number,
+  signal?: AbortSignal,
+  options?: HistoryQueryOptions
+) => {
+  const params = new URLSearchParams({ specId, offset: String(offset), limit: String(limit) })
+  if (options?.category && options.category !== 'all') params.set('category', options.category)
+  if (options?.includeVisits !== undefined) params.set('includeVisits', options.includeVisits ? '1' : '0')
+  if (options?.excludeTaskEvents) params.set('excludeTaskEvents', '1')
+  if (options?.q?.trim()) params.set('q', options.q.trim())
+  return apiRequest<HistoryPageResult>(`/api/history?${params}`, { signal })
+}
 export const getConfirmations = (specId: string) =>
   apiRequest<ConfirmationSnapshot[]>(`/api/specs/${encodeURIComponent(specId)}/confirmations`)
 export const getConfirmationDiff = (
