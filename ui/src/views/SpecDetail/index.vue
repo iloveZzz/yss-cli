@@ -109,6 +109,8 @@ const tab = computed({
   set: (value) => setQuery({ tab: value === 'overview' ? undefined : value })
 })
 const resourceEdit = shallowRef(false)
+const lifecycleToolsOpen = shallowRef(false)
+const localArchiveOpen = shallowRef(false)
 const personalLifecycleOpen = shallowRef(false)
 const legacyLifecycleOpen = shallowRef(false)
 const showEditor = computed(() =>
@@ -304,8 +306,8 @@ const contentReminderTitle = computed(() =>
 )
 const showProgressStrip = computed(() =>
   tab.value !== 'analysis'
+  && tab.value !== 'lifecycle'
   && !teamSummary.value
-  && (tab.value !== 'lifecycle' || !waitingForSharedGoal.value || !!progress.value?.goalVersion)
 )
 const verificationNotice = computed(() => {
   if (tab.value === 'analysis' || teamSummary.value) return ''
@@ -353,7 +355,10 @@ watch(
   () => route.params.specId,
   () => {
     resourceEdit.value = false
+    lifecycleToolsOpen.value = false
+    localArchiveOpen.value = false
     personalLifecycleOpen.value = false
+    legacyLifecycleOpen.value = false
     copyNotice.value = ''
     syncError.value = ''
     stageDirty.value = false
@@ -364,6 +369,22 @@ watch(
   },
   { flush: 'sync', immediate: true }
 )
+watch(stageDirty, (dirty) => {
+  if (dirty) {
+    lifecycleToolsOpen.value = true
+    personalLifecycleOpen.value = true
+  }
+})
+watch(lifecycleDirty, (dirty) => {
+  if (dirty && teamSummary.value) {
+    lifecycleToolsOpen.value = true
+    localArchiveOpen.value = true
+  }
+})
+function navigateLifecycleTab(target: 'overview' | 'clauses' | 'content' | 'resources' | 'delivery') {
+  if (target === 'overview') setQuery({ tab: undefined })
+  else setQuery({ tab: target })
+}
 watch(
   [() => route.params.specId, () => route.query.focus],
   ([specId, focus], [previousSpecId, previousFocus]) => {
@@ -676,27 +697,31 @@ const pageActionsInToolbar = useDshPageActions(() => {
             @locate-clause="locateClauseFromQuestion"
           />
         </TabsContent>
-        <TabsContent value="lifecycle" as="section">
+        <TabsContent value="lifecycle" as="section" class="lifecycle-tab-content">
           <TeamLifecyclePanel v-if="!remoteOnly" :key="spec.record.id" :local-id="spec.record.id"
             @summary="teamSummary = $event" />
-          <LifecycleIssue
-            v-if="tab === 'lifecycle'"
-            :spec-id="spec.record.id"
-            :project-id="spec.record.projectId"
-            :progress="progress"
-            :round="remoteRound"
-            :issue-source="issueSource"
-            :issue-number="issueNumber"
-            :enabled="spec.record.active && project?.record.active === true && sourceUsable"
-            @refresh="refresh"
-            @round="setQuery({ round: $event, issueSource: undefined, issueNumber: undefined, adopted: undefined })"
-            @adopted="setQuery({ tab: undefined, adopted: $event })"
-            @permission="remoteCanWrite = $event"
-            @outcome="remoteOutcome = $event"
-            @observed="sharedRound = $event"
-          />
+
+          <template v-if="historicalRound || remoteOnly">
+            <LifecycleIssue
+              v-if="tab === 'lifecycle'"
+              :spec-id="spec.record.id"
+              :project-id="spec.record.projectId"
+              :progress="progress"
+              :round="remoteRound"
+              :issue-source="issueSource"
+              :issue-number="issueNumber"
+              :enabled="spec.record.active && project?.record.active === true && sourceUsable"
+              @refresh="refresh"
+              @round="setQuery({ round: $event, issueSource: undefined, issueNumber: undefined, adopted: undefined })"
+              @adopted="setQuery({ tab: undefined, adopted: $event })"
+              @permission="remoteCanWrite = $event"
+              @outcome="remoteOutcome = $event"
+              @observed="sharedRound = $event"
+            />
+          </template>
+
           <LifecycleOverview
-            v-if="tab === 'lifecycle' && !historicalRound && !remoteOnly || lifecycleDirty"
+            v-else-if="(!teamSummary && tab === 'lifecycle') || lifecycleDirty"
             :key="spec.record.id"
             :active="tab === 'lifecycle'"
             :spec-id="spec.record.id"
@@ -706,7 +731,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :source-usable="sourceUsable"
             :remote-can-write="remoteCanWrite"
             :remote-outcome="remoteOutcome"
+            :shared-round="sharedRound"
             :progress="localLifecycleProgress"
+            :spec="spec"
+            :known-fr-ids="knownFrIds"
+            :known-ac-ids="knownAcIds"
             :waiting-for-shared-goal="waitingForSharedGoal"
             :initial-stage="selectedStage"
             :stage-focus="stageFocus"
@@ -716,42 +745,149 @@ const pageActionsInToolbar = useDshPageActions(() => {
             @dirty="lifecycleDirty = $event"
             @saved="refresh()"
             @confirm-content="tab = 'content'"
-          />
+            @navigate-tab="navigateLifecycleTab"
+          >
+            <template #issue>
+              <LifecycleIssue
+                v-if="tab === 'lifecycle'"
+                rail
+                :spec-id="spec.record.id"
+                :project-id="spec.record.projectId"
+                :progress="progress"
+                :round="remoteRound"
+                :issue-source="issueSource"
+                :issue-number="issueNumber"
+                :enabled="spec.record.active && project?.record.active === true && sourceUsable"
+                @refresh="refresh"
+                @round="setQuery({ round: $event, issueSource: undefined, issueNumber: undefined, adopted: undefined })"
+                @adopted="setQuery({ tab: undefined, adopted: $event })"
+                @permission="remoteCanWrite = $event"
+                @outcome="remoteOutcome = $event"
+                @observed="sharedRound = $event"
+              />
+            </template>
+          </LifecycleOverview>
+
           <Collapsible
             v-if="tab === 'lifecycle'"
-            v-model:open="legacyLifecycleOpen"
-            class="personal-lifecycle"
-          >
-            <CollapsibleTrigger>{{ issueManaged || historicalRound ? '切换前的 Git 同步记录' : 'Git 分支同步' }}</CollapsibleTrigger>
-            <CollapsibleContent>
-              <LifecycleSync
-                :key="[spec.record.id, remoteRound].join(':')"
-                :spec-id="spec.record.id"
-                :round="remoteRound"
-                :refresh-key="[snapshot?.revision, progress?.evidenceDigest, progress?.status].join(':')"
-                :enabled="!issueManaged && !historicalRound && spec.record.active && project?.record.active === true && sourceUsable"
-                :archived="issueManaged || historicalRound"
-                @refresh="refresh"
-                @waiting="waitingForSharedGoal = $event && !issueManaged"
-              />
-            </CollapsibleContent>
-          </Collapsible>
-          <Collapsible
-            v-model:open="personalLifecycleOpen"
-            class="personal-lifecycle"
+            v-model:open="lifecycleToolsOpen"
+            class="lifecycle-tools-drawer"
             :unmount-on-hide="false"
           >
-            <CollapsibleTrigger>个人阶段记录</CollapsibleTrigger>
-            <CollapsibleContent>
-              <LifecyclePanel
-                v-if="(tab === 'lifecycle' && personalLifecycleOpen) || stageDirty"
-                :key="spec.record.id"
-                :spec-id="spec.record.id"
-                :initial-stage="selectedStage ?? progress?.primaryStage"
-                :confirm-leave="allowLeave"
-                @select="setQuery({ stage: $event })"
-                @dirty="stageDirty = $event"
-              />
+            <CollapsibleTrigger class="lifecycle-tools-trigger">
+              <span>高级与兼容工具</span>
+              <span class="lifecycle-tools-hint">
+                {{
+                  teamSummary
+                    ? '本机与历史工单记录 · 个人阶段备忘 · Git 分支同步（旧版）'
+                    : '个人阶段备忘 · Git 分支同步（旧版）'
+                }}
+              </span>
+            </CollapsibleTrigger>
+            <CollapsibleContent class="lifecycle-tools-body">
+              <Collapsible
+                v-if="teamSummary && !historicalRound && !remoteOnly"
+                v-model:open="localArchiveOpen"
+                class="tool-sub-panel"
+              >
+                <CollapsibleTrigger class="tool-sub-trigger">
+                  <strong>本机与历史工单记录</strong>
+                  <span>当前由团队轮次主导，此处可查阅本机历史或关联工单</span>
+                </CollapsibleTrigger>
+                <CollapsibleContent class="tool-sub-content">
+                  <LifecycleOverview
+                    v-if="localArchiveOpen || lifecycleDirty"
+                    :key="spec.record.id + ':archive'"
+                    :active="tab === 'lifecycle' && localArchiveOpen"
+                    :spec-id="spec.record.id"
+                    :project-id="spec.record.projectId"
+                    :spec-digest="spec.content.artifactDigest"
+                    :registration-active="spec.record.active && project?.record.active !== false"
+                    :source-usable="sourceUsable"
+                    :remote-can-write="remoteCanWrite"
+                    :remote-outcome="remoteOutcome"
+                    :shared-round="sharedRound"
+                    :progress="localLifecycleProgress"
+                    :spec="spec"
+                    :known-fr-ids="knownFrIds"
+                    :known-ac-ids="knownAcIds"
+                    :waiting-for-shared-goal="waitingForSharedGoal"
+                    :initial-stage="selectedStage"
+                    :stage-focus="stageFocus"
+                    :confirm-leave="allowLeave"
+                    @select="setQuery({ stage: $event, focus: undefined })"
+                    @focused="stageFocus = undefined"
+                    @dirty="lifecycleDirty = $event"
+                    @saved="refresh()"
+                    @confirm-content="tab = 'content'"
+                    @navigate-tab="navigateLifecycleTab"
+                  >
+                    <template #issue>
+                      <LifecycleIssue
+                        rail
+                        :spec-id="spec.record.id"
+                        :project-id="spec.record.projectId"
+                        :progress="progress"
+                        :round="remoteRound"
+                        :issue-source="issueSource"
+                        :issue-number="issueNumber"
+                        :enabled="spec.record.active && project?.record.active === true && sourceUsable"
+                        @refresh="refresh"
+                        @round="setQuery({ round: $event, issueSource: undefined, issueNumber: undefined, adopted: undefined })"
+                        @adopted="setQuery({ tab: undefined, adopted: $event })"
+                        @permission="remoteCanWrite = $event"
+                        @outcome="remoteOutcome = $event"
+                        @observed="sharedRound = $event"
+                      />
+                    </template>
+                  </LifecycleOverview>
+                </CollapsibleContent>
+              </Collapsible>
+
+              <Collapsible
+                v-model:open="personalLifecycleOpen"
+                class="tool-sub-panel"
+                :unmount-on-hide="false"
+              >
+                <CollapsibleTrigger class="tool-sub-trigger">
+                  <strong>个人阶段记录</strong>
+                  <span>仅保存在本机的个人备忘表格，不影响团队或自动核实结果</span>
+                </CollapsibleTrigger>
+                <CollapsibleContent class="tool-sub-content">
+                  <LifecyclePanel
+                    v-if="(tab === 'lifecycle' && lifecycleToolsOpen && personalLifecycleOpen) || stageDirty"
+                    :key="spec.record.id"
+                    :spec-id="spec.record.id"
+                    :initial-stage="selectedStage ?? progress?.primaryStage"
+                    :confirm-leave="allowLeave"
+                    @select="setQuery({ stage: $event })"
+                    @dirty="stageDirty = $event"
+                  />
+                </CollapsibleContent>
+              </Collapsible>
+
+              <Collapsible
+                v-model:open="legacyLifecycleOpen"
+                class="tool-sub-panel"
+              >
+                <CollapsibleTrigger class="tool-sub-trigger">
+                  <strong>{{ issueManaged || historicalRound ? '切换前的 Git 同步记录' : 'Git 分支同步（旧版兼容）' }}</strong>
+                  <span>旧版跨设备同步通道，新协作请优先使用远程工单或团队生命周期</span>
+                </CollapsibleTrigger>
+                <CollapsibleContent class="tool-sub-content">
+                  <LifecycleSync
+                    v-if="lifecycleToolsOpen && legacyLifecycleOpen"
+                    :key="[spec.record.id, remoteRound].join(':')"
+                    :spec-id="spec.record.id"
+                    :round="remoteRound"
+                    :refresh-key="[snapshot?.revision, progress?.evidenceDigest, progress?.status].join(':')"
+                    :enabled="!issueManaged && !historicalRound && spec.record.active && project?.record.active === true && sourceUsable"
+                    :archived="issueManaged || historicalRound"
+                    @refresh="refresh"
+                    @waiting="waitingForSharedGoal = $event && !issueManaged"
+                  />
+                </CollapsibleContent>
+              </Collapsible>
             </CollapsibleContent>
           </Collapsible>
         </TabsContent>
@@ -810,7 +946,13 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <DeliveryPanel :spec-id="spec.record.id" />
         </TabsContent>
         <TabsContent value="history" as="section">
-          <PagedHistory v-if="tab === 'history'" :spec-id="spec.record.id" />
+          <PagedHistory
+            v-if="tab === 'history'"
+            :spec-id="spec.record.id"
+            @open-question="setQuery({ tab: 'content', questionId: $event })"
+            @open-confirmation="setQuery({ tab: 'content', focus: 'materials', questionId: undefined })"
+            @open-lifecycle="setQuery({ tab: 'lifecycle', stage: $event ?? undefined })"
+          />
         </TabsContent>
         <TabsContent value="settings" as="section">
           <LoadingSkeleton v-if="initializing && tab === 'settings'" variant="form" :rows="3" label="正在读取关联设置…" />
@@ -1016,6 +1158,69 @@ const pageActionsInToolbar = useDshPageActions(() => {
 }
 .resource-shortcuts a {
   color: #315dcf;
+}
+.lifecycle-tab-content {
+  display: grid;
+  gap: 14px;
+}
+.lifecycle-tools-drawer {
+  margin-top: 4px;
+  border: 1px solid var(--yss-colors-border);
+  border-radius: 12px;
+  background: var(--workbench-glass-pane, #fafafb);
+  padding: 0 16px;
+}
+.lifecycle-tools-trigger {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 12px 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--brand-color-text-secondary);
+  cursor: pointer;
+}
+.lifecycle-tools-hint {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--brand-color-text-secondary);
+}
+.lifecycle-tools-body {
+  display: grid;
+  gap: 10px;
+  padding-bottom: 14px;
+}
+.tool-sub-panel {
+  border: 1px solid var(--yss-colors-border);
+  border-radius: 10px;
+  background: #fff;
+  padding: 0 14px;
+}
+.tool-sub-trigger {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 11px 0;
+  cursor: pointer;
+  font-size: 12.5px;
+  text-align: left;
+}
+.tool-sub-trigger strong {
+  font-weight: 600;
+  color: var(--yss-colors-text-title);
+}
+.tool-sub-trigger span {
+  font-size: 11.5px;
+  color: var(--brand-color-text-secondary);
+}
+.tool-sub-content {
+  padding-bottom: 12px;
 }
 @media (width < 720px) {
   .spec-copy-btn {

@@ -1,16 +1,31 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Flag,
+  RefreshCw,
+  ShieldCheck,
+  Target,
+  Users,
+  XCircle,
+} from '@lucide/vue'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { Progress } from '@/components/ui/progress'
 import SingleSelect, { type SingleSelectOption } from '@/components/SingleSelect.vue'
-import { ApiError, dateLabel, dshWorkbenchView, errorMessage } from '@/services/workbench'
+import { ApiError, dateLabel, dshWorkbenchView, errorMessage, lifecycleStages, stages, type Stage } from '@/services/workbench'
 import {
   localTeam, saveTeamReport, submitTeamReport, teamAbandonPending, teamAction, teamArtifactText, teamConvertHistorical,
   teamDetail, teamId, teamLegacy, teamPending, teamProjects, teamReceipt, teamStageName, teamStatus, teamTargets,
   type LocalTeam, type OldRound, type PendingReport, type Report, type TeamDetail, type TeamGoal, type TeamProject,
 } from '@/services/workbench-team'
+import LifecycleHeroCard, { type HeroMetaItem, type HeroTone } from './LifecycleHeroCard.vue'
+import LifecyclePipeline from './LifecyclePipeline.vue'
+import type { LifecyclePipelineNode, PipelineNodeTone } from './lifecycle-stage-meta'
 import TeamGoalEditor from './TeamGoalEditor.vue'
 import TeamReportEditor from './TeamReportEditor.vue'
 
@@ -458,218 +473,616 @@ function switchRound(id: string) {
   reportDraft.value = undefined
   decision.value = undefined
   goal.value = undefined
+  selectedStageFilter.value = undefined
   void refresh(true)
+}
+
+const selectedStageFilter = ref<Stage | undefined>(undefined)
+
+watch(highlightedItemId, (itemId) => {
+  if (itemId) selectedStageFilter.value = undefined
+})
+
+const teamPipelineNodes = computed<LifecyclePipelineNode[]>(() => {
+  const current = round.value
+  if (!current) return []
+  const byStage = new Map(current.progress.stages.map((entry) => [entry.stage, entry]))
+  return lifecycleStages.map((stageKey) => {
+    const summary = byStage.get(stageKey)
+    const stageSteps = current.progress.steps.filter((step) => step.stage === stageKey)
+    const total = summary?.total ?? stageSteps.length
+    const completed = summary?.completed ?? stageSteps.filter((step) => step.state === 'done' || step.state === 'passed').length
+    const hasBlocked = stageSteps.some((step) => step.state === 'blocked' || step.state === 'failed' || step.state === 'returned')
+    const hasDoing = stageSteps.some((step) => step.state === 'doing')
+    const hasAttention = stageSteps.some((step) => step.state === 'awaitingAcceptance' || step.state === 'review' || step.state === 'ownershipPending')
+
+    let tone: PipelineNodeTone = 'pending'
+    let stateLabel = '未设步骤'
+    if (total === 0) {
+      tone = 'skipped'
+      stateLabel = '未设步骤'
+    } else if (hasBlocked) {
+      tone = 'blocked'
+      stateLabel = `受阻 (${completed}/${total})`
+    } else if (hasAttention) {
+      tone = 'attention'
+      stateLabel = `待核对 (${completed}/${total})`
+    } else if (completed >= total) {
+      tone = 'done'
+      stateLabel = `已完成 (${completed}/${total})`
+    } else if (hasDoing || completed > 0) {
+      tone = 'doing'
+      stateLabel = `进行中 (${completed}/${total})`
+    } else {
+      tone = 'pending'
+      stateLabel = `待开始 (0/${total})`
+    }
+
+    return {
+      stage: stageKey,
+      label: stages[stageKey],
+      stateLabel,
+      tone,
+      applicable: total > 0,
+      badge: total > 0 ? `${completed}/${total}` : undefined,
+      hint: stageSteps.map((s) => `${s.title}：${situation(s.state)}`).join('；') || '本轮未在此阶段配置步骤',
+    }
+  })
+})
+
+const teamStepCompletion = computed(() => {
+  const current = round.value
+  if (!current) return null
+  const totals = current.progress.stages.reduce(
+    (acc, row) => ({ completed: acc.completed + row.completed, total: acc.total + row.total }),
+    { completed: 0, total: 0 },
+  )
+  return totals.total > 0 ? totals : null
+})
+
+const teamAcceptancePercent = computed(() => {
+  const current = round.value
+  if (!current || current.progress.acceptance.total <= 0) return null
+  return Math.round((current.progress.acceptance.passed / current.progress.acceptance.total) * 100)
+})
+
+const filteredTeamSteps = computed(() => {
+  const steps = round.value?.progress.steps ?? []
+  if (!selectedStageFilter.value) return steps
+  return steps.filter((step) => step.stage === selectedStageFilter.value)
+})
+
+const filteredTeamItems = computed(() => {
+  const current = round.value
+  if (!current) return []
+  if (!selectedStageFilter.value) return current.progress.items
+  const stepIds = new Set(filteredTeamSteps.value.map((step) => step.id))
+  return current.progress.items.filter((item) => stepIds.has(item.step))
+})
+
+const teamHeroState = computed<{
+  tone: HeroTone
+  badge: string
+  title: string
+  description: string
+  meta: HeroMetaItem[]
+}>(() => {
+  const current = round.value
+  if (!current) {
+    return {
+      tone: 'info',
+      badge: '团队模式',
+      title: '团队生命周期',
+      description: '',
+      meta: [],
+    }
+  }
+  const meta: HeroMetaItem[] = [
+    { label: '轮次', value: current.id.slice(0, 10), mono: true },
+    { label: '修订', value: `r${current.revision}`, mono: true },
+    { label: '必验通过', value: `${current.progress.acceptance.passed} / ${current.progress.acceptance.total}` },
+  ]
+  if (readAt.value) {
+    meta.push({ label: online.value ? '最近同步' : '离线缓存', value: dateLabel(readAt.value) })
+  }
+
+  const statusKey = current.progress.status
+  let tone: HeroTone = 'active'
+  let title = `团队轮次 · ${situation(statusKey)}`
+  let description = current.goal.value.scope || '按步骤上报工程进展，由授权验收人逐项签收并结案。'
+
+  if (!current.active && (statusKey === 'done' || statusKey === 'passed')) {
+    tone = 'success'
+    title = `团队轮次已结案 · 必验 ${current.progress.acceptance.passed}/${current.progress.acceptance.total}`
+  } else if (!current.active && statusKey === 'cancelled') {
+    tone = 'neutral'
+    title = '团队轮次已取消'
+  } else if (current.progress.blockers.length > 0 || statusKey === 'blocked') {
+    tone = 'danger'
+    title = `团队轮次存在 ${current.progress.blockers.length || 1} 项阻塞，待处理`
+    description = current.progress.blockers[0] || description
+  } else if (current.progress.canClose) {
+    tone = 'success'
+    title = '本轮必验条件已全部满足，可办理结案'
+    description = '全部必验项已通过且无未处理阻塞，具备管理权限的成员可直接执行结案。'
+  } else if (!online.value) {
+    tone = 'warning'
+    description = '当前显示离线缓存结果，需要在线办理的审批与管理决定暂不可用。'
+  }
+
+  return {
+    tone,
+    badge: `团队轮次 · ${situation(statusKey)}`,
+    title,
+    description,
+    meta,
+  }
+})
+
+function selectTeamStage(stage: Stage) {
+  selectedStageFilter.value = selectedStageFilter.value === stage ? undefined : stage
 }
 </script>
 
 <template>
-  <section v-if="configured" aria-label="团队生命周期" class="team-section space-y-4 rounded-lg border p-4">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="flex flex-wrap items-center gap-2">
-        <h3 class="text-base font-semibold">团队生命周期</h3>
-        <Badge v-if="round" variant="outline">{{ situation(round.progress.status) }}</Badge>
-        <span v-if="readAt" class="text-sm text-muted-foreground">{{ online ? '最近读取' : '离线缓存' }} {{ dateLabel(readAt) }}</span>
-      </div>
-      <Button size="sm" variant="outline" @click="refresh(true)">刷新团队结果</Button>
-    </div>
-    <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
-    <p v-if="notice" role="status" class="text-sm">{{ notice }}</p>
-    <p v-if="readAt && !online" class="text-sm text-muted-foreground">共享结果尚未刷新。需要在线办理的决定暂不可用。</p>
-    <div v-if="projects.length > 1 && localId" class="grid max-w-sm gap-1">
-      <span class="text-xs text-muted-foreground">当前团队项目</span>
-      <SingleSelect
-        :model-value="project"
-        :options="projectSelectOptions"
-        size="sm"
-        aria-label="当前团队项目"
-        class="w-full"
-        @update:model-value="value => { project = value; reselect() }"
-      />
-    </div>
-    <p v-if="local?.projects?.length === 0" class="text-sm text-muted-foreground">该来源尚未匹配当前账号可见的团队项目。</p>
-    <p v-if="localNeedsReview"
-      class="text-sm text-muted-foreground">本机材料或检出待核对。团队进度仍以本轮采用的候选为准。</p>
-    <h4 v-if="sharedId && detail" class="font-medium">{{ detail.spec.title }}</h4>
-    <div v-if="match?.state === 'ambiguous'" class="space-y-2">
-      <p>来源待核对。请核对以下已有登记。</p>
-      <ul class="list-disc pl-5">
-        <li v-for="entry in match.candidates" :key="entry.id">
-          <RouterLink class="underline" :to="directLink(entry.id)">{{ entry.title }} · {{ entry.source.kind === 'file' ? entry.source.path : entry.source.number }}</RouterLink>
-        </li>
-      </ul>
-      <form v-if="canManage && match.candidates?.length === 1 && local?.local?.specDigest && local.local.active"
-        class="flex flex-wrap items-end gap-2" @submit.prevent="async () => {
-          const chosen = match?.candidates?.[0]
-          if (!chosen || !local?.local) return
-          try {
-            const value = (await teamDetail(chosen.id)).value.round
-            if (!value) return
-            await perform({ kind: 'alias', roundId: value.id, goalVersion: value.goal.version, revision: value.revision,
-              source: local.local.source, specDigest: local.local.specDigest, sourceDigest: local.local.sourceDigest, reference: aliasRef }, () => { aliasRef = '' })
-          } catch (cause) { error = errorMessage(cause) }
-        }">
-        <label class="grid gap-1">同一来源的改名依据 <input v-model="aliasRef" required class="team-control" /></label>
-        <Button type="submit" size="sm" :disabled="busy">核对并沿用原轮</Button>
-      </form>
-      <label v-if="canManage" class="grid max-w-lg gap-1">独立来源的核对依据
-        <input v-model="distinctSource" class="team-control" />
-      </label>
-    </div>
-    <p v-if="match?.state === 'unopened'">未开团队轮次</p>
-
-    <div v-if="displayOld.length" class="space-y-2">
-      <h4 class="font-medium">原入口续办与覆盖核对</h4>
-      <div v-for="old in displayOld" :key="old.kind + old.id" class="flex flex-wrap items-center gap-2 text-sm">
-        <span>{{ oldLabel[old.kind] }} · {{ old.id }} · {{ old.reference }}</span>
-        <a v-if="old.url" class="underline" :href="old.url" target="_blank" rel="noopener noreferrer">打开原入口</a>
-        <Button v-if="canManage" size="sm" variant="ghost" @click="editOwnership('observe', old)">记录核对依据</Button>
-      </div>
-    </div>
-    <div class="flex flex-wrap gap-2">
-      <Button v-if="canManage && local?.local?.active && local.local.specDigest &&
-        (match?.state === 'unopened' || (match?.state === 'ambiguous' && distinctSource.trim()))"
-        size="sm" @click="editGoal(false)">发起团队轮次</Button>
-      <Button v-if="canManage && !!projectId" size="sm" variant="outline" @click="editOwnership('observe')">核对旧轮归属</Button>
-      <Button v-if="online && can('admin') && !dshWorkbenchView" size="sm" variant="outline" @click="grant = !grant">项目授权</Button>
-    </div>
-
+  <section v-if="configured" aria-label="团队生命周期" class="team-section space-y-3.5">
+    <!-- Active or Historical Team Round View: Unified Hero + 8-Stage Pipeline + 2-Column Workspace -->
     <template v-if="round && detail">
-      <dl class="grid gap-x-4 gap-y-1 text-sm md:grid-cols-[auto_1fr]">
-        <dt>团队轮次</dt><dd class="break-all font-mono">{{ round.id }} · 修订 {{ round.revision }}</dd>
-        <dt>采用版本</dt><dd class="break-all font-mono">{{ round.goal.version }} · {{ round.goal.value.specDigest }}</dd>
-        <dt>候选</dt><dd class="break-all font-mono">{{ round.goal.value.candidate }}</dd>
-        <dt>目标范围</dt><dd>{{ round.goal.value.scope }}</dd>
-        <dt>约定终点</dt><dd>{{ teamTargets[round.goal.value.target.kind] }} {{ round.goal.value.target.reference }}</dd>
-        <dt>必验通过</dt><dd>{{ round.progress.acceptance.passed }} / {{ round.progress.acceptance.total }}</dd>
-        <dt>阶段进度</dt><dd>{{ round.progress.stages.map(row => teamStageName(row.stage) + ' ' + row.completed + '/' + row.total).join(' · ') }}</dd>
-      </dl>
-      <ul v-if="round.active && round.progress.blockers.length" class="list-disc pl-5 text-sm text-muted-foreground">
-        <li v-for="item in round.progress.blockers" :key="item">{{ item }}</li>
-      </ul>
-      <div class="flex flex-wrap gap-2">
-        <Button v-if="canReport" size="sm" @click="reportDraft = undefined; reportOpen = !reportOpen">{{ round.active ? '上报实际进度' : '记录原轮结果' }}</Button>
-        <Button v-if="canManage && round.active" size="sm" variant="outline" @click="editGoal(true)">调整目标</Button>
-        <Button v-if="canManage && !round.active && !historical" size="sm" @click="editGoal(false)">另开团队轮次</Button>
-        <Button v-if="canManage && round.active" size="sm" variant="outline"
-          @click="command = { kind: 'cancel', reason: '', source: '', reportId: '', item: '' }">取消轮次</Button>
-        <Button v-if="canManage && round.active" size="sm" variant="outline" :disabled="!round.progress.canClose"
-          @click="command = { kind: 'close', reason: '', source: '', reportId: '', item: '' }">结案</Button>
-        <Button v-if="canManage && !round.active && !historical && round.outcomes.at(-1)?.kind === 'corrected'" size="sm" variant="outline"
-          @click="command = { kind: 'restore', reason: '', source: '', reportId: '', item: '' }">恢复原轮</Button>
-        <RouterLink v-if="dshWorkbenchView" class="self-center underline" :to="directLink(detail.spec.id)">
-          {{ round.id }} · 工作台签收定位
-        </RouterLink>
-      </div>
-      <TeamReportEditor v-if="reportOpen" :key="reportDraft?.operationId ?? 'new'" :draft="reportDraft" :round="round" :project-id="detail.spec.projectId" :account="account" :busy="busy" :online="online"
-        @cancel="reportOpen = false" @save="saveReport" />
-      <section v-if="pending.length" class="space-y-2" aria-label="本机报告回执">
-        <h4 class="font-medium">本机报告与回执</h4>
-        <div v-for="row in pending" :key="row.action.operationId" class="flex flex-wrap items-center gap-2 text-sm">
-          <span>{{ pendingLabel[row.state] }} · {{ row.action.summary }} · {{ dateLabel(row.savedAt) }}</span>
-          <details class="basis-full">
-            <summary class="cursor-pointer">原报告依据</summary>
-            <p class="break-all">操作 {{ row.action.operationId }} · 步骤 {{ row.action.step }}</p>
-            <p class="break-all">版本 {{ row.action.goalVersion }} · 候选 {{ row.action.candidate }}</p>
-            <p v-for="entry in row.action.evidence" :key="entry.item">{{ entry.item }} · {{ entry.check }} · {{ entry.observation }} · {{ entry.reference }}</p>
-          </details>
-          <span v-if="row.message">{{ row.message }}</span>
-          <Button v-if="row.state === 'review' && canReport && online && round.active" size="sm" variant="outline"
-            :disabled="busy" @click="reportDraft = row.action; reportOpen = true">按当前版本复核并另存</Button>
-          <Button v-if="row.state !== 'accepted' && !round.active && !row.action.bindingId && canReport && online" size="sm" variant="outline"
-            :disabled="busy" @click="convertHistorical(row)">转为历史观察</Button>
-          <Button v-if="row.state !== 'accepted' && row.canSubmit && online" size="sm" variant="outline"
-            :disabled="busy" @click="submitPending(row)">核对回执并提交</Button>
-          <Button v-if="row.state !== 'accepted'" size="sm" variant="ghost"
-            :disabled="busy" @click="abandonPendingRow(row)">放弃</Button>
-        </div>
-      </section>
-      <section v-if="round.progress.items.length" class="space-y-2" aria-label="逐项验收">
-        <h4 class="font-medium">逐项验收</h4>
-        <div
-          v-for="item in round.progress.items"
-          :id="'team-acceptance-' + item.id"
-          :key="item.id"
-          tabindex="-1"
-          :class="[
-            'space-y-2 rounded border p-3 transition-colors',
-            highlightedItemId === item.id ? 'border-primary ring-2 ring-primary/40 bg-primary/5 team-acceptance-focused' : '',
-          ]"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-2">
-              <strong>{{ item.id }} · {{ situation(item.state) }}</strong>
-              <Badge v-if="highlightedItemId === item.id" variant="default">已定位</Badge>
-              <Badge v-if="item.returnedHasNewEvidence" variant="outline">已有新提交证据待复核</Badge>
-            </div>
-            <div v-if="canDecide && item.state !== 'ownershipPending' && (!detail.acceptanceScope || detail.acceptanceScope.includes(item.id))" class="flex gap-2">
-              <Button size="sm" variant="outline" @click="decide(item, 'accept')">签收 {{ item.id }}</Button>
-              <Button size="sm" variant="ghost" @click="decide(item, 'return')">退回 {{ item.id }}</Button>
-            </div>
+      <LifecycleHeroCard
+        :tone="teamHeroState.tone"
+        :badge="teamHeroState.badge"
+        :title="sharedId ? `${detail.spec.title} · ${teamHeroState.title}` : teamHeroState.title"
+        :description="teamHeroState.description"
+        :meta="teamHeroState.meta"
+        aria-label="团队生命周期当前引导"
+      >
+        <template #utility>
+          <div v-if="projects.length > 1 && localId" class="min-w-44">
+            <SingleSelect
+              :model-value="project"
+              :options="projectSelectOptions"
+              size="sm"
+              aria-label="当前团队项目"
+              class="w-full"
+              @update:model-value="value => { project = value; reselect() }"
+            />
           </div>
-          <p class="text-sm">{{ item.rule }}</p>
-          <p v-if="item.decision" class="text-sm text-muted-foreground">
-            {{ item.decision.actor }} · {{ item.decision.input.decision === 'accept' ? '签收' : '退回' }} ·
-            {{ item.decision.input.reason }} · {{ item.decision.input.source }} · {{ item.decision.input.goalVersion }}
-          </p>
-          <div v-for="evidence in item.evidence" :key="evidence.reportId" class="space-y-1 text-sm">
-            <p>{{ evidence.check }} · {{ evidence.observation }} · {{ evidence.reference }}</p>
-            <div class="flex flex-wrap gap-2">
-              <a v-if="evidenceLink(evidence)" :href="evidenceLink(evidence)" target="_blank" rel="noopener noreferrer" class="underline">凭证原件</a>
-              <template v-if="evidence.managedArtifacts?.length && can('origin')">
-                <Button v-for="digest in evidence.managedArtifacts" :key="digest" size="sm" variant="ghost"
-                  @click="toggleManagedArtifact(digest)">
-                  {{ expandedArtifacts[digest] ? '收起受控原件' : '展开受控原件' }} ({{ digest.slice(0, 8) }})
-                </Button>
-              </template>
-              <span v-if="evidence.originalRestricted" class="text-muted-foreground">原件受限（需要项目原件查阅权限）</span>
-            </div>
-            <template v-for="digest in evidence.managedArtifacts ?? []" :key="'body-' + digest">
-              <div v-if="expandedArtifacts[digest]" class="rounded border bg-muted/40 p-2 font-mono text-xs">
-                <p v-if="expandedArtifacts[digest].loading">正在读取受控原件…</p>
-                <p v-else-if="expandedArtifacts[digest].error" class="text-destructive">{{ expandedArtifacts[digest].error }}</p>
-                <pre v-else class="max-h-80 overflow-auto whitespace-pre-wrap break-all">{{ expandedArtifacts[digest].text }}</pre>
-              </div>
-            </template>
-          </div>
-        </div>
-      </section>
-      <form v-if="decision" class="grid gap-2 rounded border p-3" @submit.prevent="perform({ kind: 'decision', ...decision }, () => { decision = undefined })">
-        <h4 class="font-medium">{{ decision.decision === 'accept' ? '签收' : '退回' }} {{ decision.item }}</h4>
-        <p class="text-sm text-muted-foreground">核对版本 {{ decision.goalVersion }}</p>
-        <label class="grid gap-1">实际决定或退回原因（必填） <textarea v-model="decision.reason" required class="team-control" /></label>
-        <label class="grid gap-1">决定出处（必填） <input v-model="decision.source" required class="team-control" /></label>
-        <template v-if="decision.decision === 'accept' && round.progress.items.find(row => row.id === decision?.item)?.originalRequired">
-          <label v-for="evidence in round.progress.items.find(row => row.id === decision?.item)?.evidence.filter(row => (row.originalUrl || (row.managedArtifacts && row.managedArtifacts.length > 0)) && row.result === 'pass')"
-            :key="evidence.reportId" class="flex items-center gap-2">
-            <input v-model="decision.checkedOriginals" type="checkbox" :value="evidence.reportId" />
-            已核对原件 {{ evidence.reference }}
-          </label>
+          <Button size="sm" variant="ghost" @click="refresh(true)">
+            <RefreshCw :size="14" aria-hidden="true" />
+            刷新团队结果
+          </Button>
+          <Button v-if="online && can('admin') && !dshWorkbenchView" size="sm" variant="ghost" @click="grant = !grant">
+            项目授权
+          </Button>
         </template>
-        <div class="flex flex-wrap gap-2">
-          <Button type="submit" :disabled="busy || !canDecide">保存逐项决定</Button>
-          <Button type="button" variant="outline" @click="reviewDecision">采用最新依据重新复核</Button>
-          <Button type="button" variant="ghost" @click="decision = undefined">返回</Button>
-        </div>
-      </form>
 
-      <div v-if="round.conflicts.length" class="space-y-2">
-        <h4 class="font-medium">旧轮归属</h4>
-        <div v-for="entry in round.conflicts" :key="entry.id" class="rounded border p-3 text-sm">
-          <p><strong>{{ entry.state === 'pending' ? '归属待核对' : entry.state === 'redirected' ? '回原轮办理' : '已核对' }}</strong>
-            · {{ oldLabel[entry.observed.kind] }} {{ entry.observed.id }} · {{ entry.observed.items.join('、') || entry.observed.steps.join('、') || '范围见核对依据' }}</p>
-          <p>{{ entry.observed.reference }} · {{ entry.actor }} · {{ entry.reason }} {{ entry.source }}</p>
-          <a v-if="entry.verified?.url || entry.observed.url" :href="entry.verified?.url || entry.observed.url" target="_blank" rel="noopener noreferrer" class="underline">打开原轮</a>
-          <Button v-if="canManage && entry.state === 'pending'" size="sm" variant="outline" @click="editOwnership('resolve', entry.observed)">处理归属</Button>
+        <template #actions>
+          <Button
+            v-if="canManage && round.active && round.progress.canClose"
+            size="sm"
+            @click="command = { kind: 'close', reason: '', source: '', reportId: '', item: '' }"
+          >
+            确认结案
+          </Button>
+          <Button
+            v-if="canReport"
+            size="sm"
+            :variant="canManage && round.active && round.progress.canClose ? 'outline' : 'default'"
+            @click="reportDraft = undefined; reportOpen = !reportOpen"
+          >
+            {{ round.active ? '上报实际进度' : '记录原轮结果' }}
+          </Button>
+          <Button v-if="canManage && round.active" size="sm" variant="outline" @click="editGoal(true)">调整目标</Button>
+          <Button v-if="canManage && !round.active && !historical" size="sm" @click="editGoal(false)">另开团队轮次</Button>
+          <Button
+            v-if="canManage && round.active && !round.progress.canClose"
+            size="sm"
+            variant="outline"
+            :disabled="!round.progress.canClose"
+            @click="command = { kind: 'close', reason: '', source: '', reportId: '', item: '' }"
+          >
+            结案
+          </Button>
+          <Button
+            v-if="canManage && round.active"
+            size="sm"
+            variant="ghost"
+            @click="command = { kind: 'cancel', reason: '', source: '', reportId: '', item: '' }"
+          >
+            取消轮次
+          </Button>
+          <Button
+            v-if="canManage && !round.active && !historical && round.outcomes.at(-1)?.kind === 'corrected'"
+            size="sm"
+            variant="outline"
+            @click="command = { kind: 'restore', reason: '', source: '', reportId: '', item: '' }"
+          >
+            恢复原轮
+          </Button>
+          <RouterLink v-if="dshWorkbenchView" class="self-center text-xs underline" :to="directLink(detail.spec.id)">
+            {{ round.id.slice(0, 8) }} · 工作台签收定位
+          </RouterLink>
+        </template>
+      </LifecycleHeroCard>
+
+      <p v-if="error" role="alert" class="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">{{ error }}</p>
+      <p v-if="notice" role="status" class="rounded-lg border bg-muted/40 px-3 py-2 text-xs">{{ notice }}</p>
+      <p v-if="readAt && !online" class="rounded-lg border border-amber-300/70 bg-amber-50/70 px-3 py-2 text-xs text-amber-800">
+        共享结果尚未刷新。需要在线办理的决定暂不可用。
+      </p>
+      <p v-if="localNeedsReview" class="rounded-lg border border-amber-300/70 bg-amber-50/70 px-3 py-2 text-xs text-amber-800">
+        本机材料或检出待核对。团队进度仍以本轮采用的候选为准。
+      </p>
+
+      <LifecyclePipeline
+        :nodes="teamPipelineNodes"
+        :selected-stage="selectedStageFilter"
+        :completion="teamStepCompletion"
+        :allow-clear-selection="true"
+        aria-label="团队轮次 8 阶段流程"
+        @select="selectTeamStage"
+        @clear="selectedStageFilter = undefined"
+      />
+
+      <div class="team-workspace">
+        <!-- Left Main Column: Inline Editors + Steps + Item Acceptance -->
+        <div class="team-workspace-main">
+          <TeamReportEditor
+            v-if="reportOpen"
+            :key="reportDraft?.operationId ?? 'new'"
+            :draft="reportDraft"
+            :round="round"
+            :project-id="detail.spec.projectId"
+            :account="account"
+            :busy="busy"
+            :online="online"
+            @cancel="reportOpen = false"
+            @save="saveReport"
+          />
+
+          <TeamGoalEditor
+            v-if="goal"
+            :initial="goal"
+            :changing="goalMode === 'goal'"
+            :repositories="repositories"
+            :busy="busy || !online"
+            @cancel="goal = undefined"
+            @save="saveGoal"
+          />
+
+          <form v-if="command" class="grid gap-2.5 rounded-xl border bg-card p-4" @submit.prevent="processRound">
+            <h4 class="text-sm font-semibold">{{ actionLabel[command.kind] }}</h4>
+            <label class="grid gap-1 text-xs">原因（必填） <textarea v-model="command.reason" required class="team-control" /></label>
+            <label class="grid gap-1 text-xs">实际出处（必填） <input v-model="command.source" required class="team-control" /></label>
+            <label v-if="command.kind === 'invalidate'" class="grid gap-1 text-xs">受影响条款 <input v-model="command.item" class="team-control" placeholder="留空时纠正整份报告" /></label>
+            <div class="flex gap-2">
+              <Button type="submit" size="sm" :disabled="busy || !canManage">{{ actionLabel[command.kind] }}</Button>
+              <Button type="button" size="sm" variant="ghost" @click="command = undefined">返回</Button>
+            </div>
+          </form>
+
+          <form v-if="decision" class="grid gap-2.5 rounded-xl border border-primary/30 bg-card p-4" @submit.prevent="perform({ kind: 'decision', ...decision }, () => { decision = undefined })">
+            <h4 class="text-sm font-semibold">{{ decision.decision === 'accept' ? '签收' : '退回' }} {{ decision.item }}</h4>
+            <p class="text-xs text-muted-foreground">核对版本 {{ decision.goalVersion }}</p>
+            <label class="grid gap-1 text-xs">实际决定或退回原因（必填） <textarea v-model="decision.reason" required class="team-control" /></label>
+            <label class="grid gap-1 text-xs">决定出处（必填） <input v-model="decision.source" required class="team-control" /></label>
+            <template v-if="decision.decision === 'accept' && round.progress.items.find(row => row.id === decision?.item)?.originalRequired">
+              <label v-for="evidence in round.progress.items.find(row => row.id === decision?.item)?.evidence.filter(row => (row.originalUrl || (row.managedArtifacts && row.managedArtifacts.length > 0)) && row.result === 'pass')"
+                :key="evidence.reportId" class="flex items-center gap-2 text-xs">
+                <input v-model="decision.checkedOriginals" type="checkbox" :value="evidence.reportId" />
+                已核对原件 {{ evidence.reference }}
+              </label>
+            </template>
+            <div class="flex flex-wrap gap-2">
+              <Button type="submit" size="sm" :disabled="busy || !canDecide">保存逐项决定</Button>
+              <Button type="button" size="sm" variant="outline" @click="reviewDecision">采用最新依据重新复核</Button>
+              <Button type="button" size="sm" variant="ghost" @click="decision = undefined">返回</Button>
+            </div>
+          </form>
+
+          <form v-if="ownership" class="grid gap-3 rounded-xl border bg-card p-4 md:grid-cols-2" @submit.prevent="saveOwnership">
+            <h4 class="text-sm font-semibold md:col-span-2">{{ ownership.mode === 'resolve' ? '处理归属' : '保存旧轮核对' }}</h4>
+            <div class="grid gap-1">
+              <span class="text-xs text-muted-foreground">原入口</span>
+              <SingleSelect
+                :model-value="ownership.old.kind"
+                :options="oldKindSelectOptions"
+                size="sm"
+                aria-label="原入口"
+                class="w-full"
+                @update:model-value="value => { if (ownership) ownership.old.kind = value as typeof ownership.old.kind }"
+              />
+            </div>
+            <label class="grid gap-1 text-xs">原轮标识 <input v-model="ownership.old.id" required class="team-control" /></label>
+            <label class="grid gap-1 text-xs">原采用版本 <input v-model="ownership.old.targetVersion" required class="team-control" /></label>
+            <div class="grid gap-1">
+              <span class="text-xs text-muted-foreground">实际旧轮状态</span>
+              <SingleSelect
+                :model-value="ownership.old.state"
+                :options="oldStateSelectOptions"
+                size="sm"
+                aria-label="实际旧轮状态"
+                class="w-full"
+                @update:model-value="value => { if (ownership) ownership.old.state = value as typeof ownership.old.state }"
+              />
+            </div>
+            <div class="grid gap-1">
+              <span class="text-xs text-muted-foreground">实际覆盖</span>
+              <SingleSelect
+                :model-value="ownership.old.coverage"
+                :options="oldCoverageSelectOptions"
+                size="sm"
+                aria-label="实际覆盖"
+                class="w-full"
+                @update:model-value="value => { if (ownership) ownership.old.coverage = value as typeof ownership.old.coverage }"
+              />
+            </div>
+            <label class="grid gap-1 text-xs">覆盖条款编号 <input v-model="ownership.itemText" placeholder="用空格分隔" class="team-control" /></label>
+            <label class="grid gap-1 text-xs">覆盖步骤编号 <input v-model="ownership.stepText" placeholder="用空格分隔" class="team-control" /></label>
+            <label class="grid gap-1 text-xs">旧轮核对依据 <input v-model="ownership.old.reference" required class="team-control" /></label>
+            <label class="grid gap-1 text-xs">原件链接 <input v-model="ownership.old.url" type="url" class="team-control" /></label>
+            <label class="grid gap-1 text-xs">原件所属项目 <input v-model="ownership.old.originProjectId" class="team-control" /></label>
+            <template v-if="ownership.mode === 'resolve'">
+              <div class="grid gap-1">
+                <span class="text-xs text-muted-foreground">处置</span>
+                <SingleSelect
+                  :model-value="ownership.outcome"
+                  :options="ownershipOutcomeOptions"
+                  size="sm"
+                  aria-label="处置"
+                  class="w-full"
+                  @update:model-value="value => { if (ownership) ownership.outcome = (value === 'redirect' ? 'redirect' : 'resume') }"
+                />
+              </div>
+              <label class="grid gap-1 text-xs">决定原因 <input v-model="ownership.reason" required class="team-control" /></label>
+              <label class="grid gap-1 text-xs">决定出处 <input v-model="ownership.source" required class="team-control" /></label>
+            </template>
+            <div class="flex gap-2 md:col-span-2">
+              <Button type="submit" size="sm" :disabled="busy || !canManage">保存核对结果</Button>
+              <Button type="button" size="sm" variant="ghost" @click="ownership = undefined">返回</Button>
+            </div>
+          </form>
+
+          <form v-if="grant" class="grid gap-2.5 rounded-xl border bg-card p-4" @submit.prevent="perform({
+            kind: 'grant', grant: { accountId: grantAccount, roles: grantRoles, acceptance: grantScope.trim() ? grantScope.trim().split(/\s+/) : undefined },
+          }, () => { grant = false })">
+            <h4 class="text-sm font-semibold">项目授权</h4>
+            <label class="grid gap-1 text-xs">团队账号 ID <input v-model="grantAccount" required class="team-control" /></label>
+            <fieldset class="flex flex-wrap gap-3 text-xs">
+              <legend class="mb-1 text-muted-foreground">授权角色</legend>
+              <label v-for="(label, role) in { view: '读项目', manage: '管理轮次', accept: '逐项验收', report: '上报', admin: '管理授权', origin: '读原件引用' }"
+                :key="role" class="flex items-center gap-1">
+                <input v-model="grantRoles" type="checkbox" :value="role" /> {{ label }}
+              </label>
+            </fieldset>
+            <label class="grid gap-1 text-xs">限定可验收的条款 <input v-model="grantScope" placeholder="用空格分隔，留空为有权验收条款" class="team-control" /></label>
+            <div class="flex gap-2">
+              <Button type="submit" size="sm" :disabled="busy || !online">{{ grantRoles.length ? '保存权限' : '撤销项目权限' }}</Button>
+              <Button type="button" size="sm" variant="ghost" @click="grant = false">返回</Button>
+            </div>
+          </form>
+
+          <!-- Steps Card -->
+          <section class="team-card" data-glass-surface="" aria-label="本轮工程步骤">
+            <div class="team-card-header">
+              <div class="flex flex-wrap items-center gap-2">
+                <h3>{{ selectedStageFilter ? `${stages[selectedStageFilter]}阶段 · 工程步骤` : '本轮工程步骤' }}</h3>
+                <Badge variant="secondary" class="text-[11px]">{{ filteredTeamSteps.length }}</Badge>
+              </div>
+              <Button v-if="selectedStageFilter" type="button" size="sm" variant="ghost" class="h-7 text-xs" @click="selectedStageFilter = undefined">
+                显示全部阶段
+              </Button>
+            </div>
+            <p v-if="!filteredTeamSteps.length" class="text-xs text-muted-foreground">
+              {{ selectedStageFilter ? `当前「${stages[selectedStageFilter]}」阶段未配置执行步骤。` : '本轮尚未配置执行步骤。' }}
+            </p>
+            <ol v-else class="grid gap-2">
+              <li v-for="step in filteredTeamSteps" :key="step.id" class="rounded-lg border bg-background/80 p-3 text-xs">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <strong class="text-[13px]">{{ step.title }}</strong>
+                    <Badge variant="outline" class="text-[11px]">{{ teamStageName(step.stage) }}</Badge>
+                  </div>
+                  <Badge variant="outline" class="text-[11px]">{{ situation(step.state) }}</Badge>
+                </div>
+                <p class="mt-1 break-all text-muted-foreground">
+                  仓库 {{ step.repository }}<template v-if="step.assignee"> · 负责人 {{ step.assignee }}</template>
+                </p>
+                <p v-if="step.next" class="mt-1 text-foreground">下一步：{{ step.next }}</p>
+              </li>
+            </ol>
+          </section>
+
+          <!-- Acceptance Items Card -->
+          <section v-if="round.progress.items.length" class="team-card" data-glass-surface="" aria-label="逐项验收">
+            <div class="team-card-header">
+              <div class="flex flex-wrap items-center gap-2">
+                <ShieldCheck :size="15" class="text-primary" aria-hidden="true" />
+                <h3>{{ selectedStageFilter ? `${stages[selectedStageFilter]}阶段 · 逐项验收` : '逐项验收与签收' }}</h3>
+                <Badge variant="secondary" class="text-[11px]">
+                  {{ filteredTeamItems.filter(i => i.passed).length }} / {{ filteredTeamItems.length }}
+                </Badge>
+              </div>
+            </div>
+            <p v-if="!filteredTeamItems.length" class="text-xs text-muted-foreground">
+              该阶段下暂无关联的逐项验收条目，可点击上方「显示全部阶段」查看全部必验项。
+            </p>
+            <div
+              v-for="item in filteredTeamItems"
+              :id="'team-acceptance-' + item.id"
+              :key="item.id"
+              tabindex="-1"
+              :class="[
+                'space-y-2 rounded-lg border p-3 transition-colors',
+                highlightedItemId === item.id ? 'border-primary ring-2 ring-primary/40 bg-primary/5 team-acceptance-focused' : 'bg-background/80',
+              ]"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <CheckCircle2 v-if="item.passed" :size="15" class="text-emerald-600 shrink-0" aria-hidden="true" />
+                  <XCircle v-else-if="item.state === 'failed' || item.state === 'returned'" :size="15" class="text-destructive shrink-0" aria-hidden="true" />
+                  <Clock v-else :size="15" class="text-amber-600 shrink-0" aria-hidden="true" />
+                  <strong class="text-xs">{{ item.id }}</strong>
+                  <Badge variant="outline" class="text-[11px]">{{ situation(item.state) }}</Badge>
+                  <Badge v-if="highlightedItemId === item.id" variant="default" class="text-[11px]">已定位</Badge>
+                  <Badge v-if="item.returnedHasNewEvidence" variant="outline" class="text-[11px]">已有新提交证据待复核</Badge>
+                </div>
+                <div v-if="canDecide && item.state !== 'ownershipPending' && (!detail.acceptanceScope || detail.acceptanceScope.includes(item.id))" class="flex gap-1.5">
+                  <Button size="sm" variant="outline" class="h-7 text-xs" @click="decide(item, 'accept')">签收 {{ item.id }}</Button>
+                  <Button size="sm" variant="ghost" class="h-7 text-xs" @click="decide(item, 'return')">退回 {{ item.id }}</Button>
+                </div>
+              </div>
+              <p class="text-xs leading-relaxed text-foreground">{{ item.rule }}</p>
+              <p v-if="item.decision" class="rounded bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
+                {{ item.decision.actor }} · {{ item.decision.input.decision === 'accept' ? '签收' : '退回' }} ·
+                {{ item.decision.input.reason }} · {{ item.decision.input.source }} · {{ item.decision.input.goalVersion.slice(0, 10) }}
+              </p>
+              <div v-for="evidence in item.evidence" :key="evidence.reportId" class="space-y-1 rounded border bg-muted/20 p-2 text-xs">
+                <p>{{ evidence.check }} · {{ evidence.observation }} · {{ evidence.reference }}</p>
+                <div class="flex flex-wrap gap-2">
+                  <a v-if="evidenceLink(evidence)" :href="evidenceLink(evidence)" target="_blank" rel="noopener noreferrer" class="text-primary underline">凭证原件</a>
+                  <template v-if="evidence.managedArtifacts?.length && can('origin')">
+                    <Button v-for="digest in evidence.managedArtifacts" :key="digest" size="sm" variant="ghost" class="h-6 px-2 text-xs"
+                      @click="toggleManagedArtifact(digest)">
+                      {{ expandedArtifacts[digest] ? '收起受控原件' : '展开受控原件' }} ({{ digest.slice(0, 8) }})
+                    </Button>
+                  </template>
+                  <span v-if="evidence.originalRestricted" class="text-muted-foreground">原件受限（需要项目原件查阅权限）</span>
+                </div>
+                <template v-for="digest in evidence.managedArtifacts ?? []" :key="'body-' + digest">
+                  <div v-if="expandedArtifacts[digest]" class="rounded border bg-background p-2 font-mono text-xs">
+                    <p v-if="expandedArtifacts[digest].loading">正在读取受控原件…</p>
+                    <p v-else-if="expandedArtifacts[digest].error" class="text-destructive">{{ expandedArtifacts[digest].error }}</p>
+                    <pre v-else class="max-h-80 overflow-auto whitespace-pre-wrap break-all">{{ expandedArtifacts[digest].text }}</pre>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </section>
         </div>
+
+        <!-- Right Rail Column: Goal Overview, Blockers, Pending Receipts, Legacy Ownership -->
+        <aside class="team-workspace-rail" aria-label="团队轮次目标与状态">
+          <section class="team-card" data-glass-surface="">
+            <div class="team-card-header">
+              <div class="flex items-center gap-2">
+                <Target :size="15" class="text-primary" aria-hidden="true" />
+                <h3>本轮目标与必验</h3>
+              </div>
+              <Badge variant="outline" class="text-[11px]">r{{ round.revision }}</Badge>
+            </div>
+
+            <p class="text-xs leading-relaxed">{{ round.goal.value.scope }}</p>
+
+            <div class="flex items-center gap-1.5 rounded-lg border bg-muted/30 px-2.5 py-1.5 text-xs">
+              <Flag :size="13" class="shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span class="break-words">{{ teamTargets[round.goal.value.target.kind] }} {{ round.goal.value.target.reference }}</span>
+            </div>
+
+            <div class="grid gap-1.5 border-t pt-2.5">
+              <div class="flex items-center justify-between text-xs">
+                <span class="text-muted-foreground">必验项通过率</span>
+                <strong class="tabular-nums">{{ round.progress.acceptance.passed }} / {{ round.progress.acceptance.total }}</strong>
+              </div>
+              <Progress
+                v-if="teamAcceptancePercent !== null"
+                :model-value="teamAcceptancePercent"
+                :get-value-label="() => '必验项通过率'"
+                :get-value-text="() => round ? `${round.progress.acceptance.passed} / ${round.progress.acceptance.total}` : ''"
+                class="h-1.5"
+              />
+            </div>
+
+            <div v-if="round.active && round.progress.blockers.length" class="space-y-1.5 rounded-lg border border-destructive/30 bg-destructive/5 p-2.5 text-xs text-destructive">
+              <div class="flex items-center gap-1.5 font-medium">
+                <AlertTriangle :size="13" aria-hidden="true" />
+                <span>当前阻塞（{{ round.progress.blockers.length }}）</span>
+              </div>
+              <ul class="list-disc space-y-1 pl-4">
+                <li v-for="item in round.progress.blockers" :key="item">{{ item }}</li>
+              </ul>
+            </div>
+
+            <details class="border-t pt-2 text-xs">
+              <summary class="cursor-pointer text-muted-foreground">版本指纹与候选信息</summary>
+              <dl class="mt-2 grid gap-1 text-[11px]">
+                <dt class="text-muted-foreground">团队轮次</dt>
+                <dd class="break-all font-mono">{{ round.id }}</dd>
+                <dt class="text-muted-foreground">采用版本</dt>
+                <dd class="break-all font-mono">{{ round.goal.version }} · {{ round.goal.value.specDigest }}</dd>
+                <dt class="text-muted-foreground">候选</dt>
+                <dd class="break-all font-mono">{{ round.goal.value.candidate }}</dd>
+              </dl>
+            </details>
+
+            <div v-if="detail.history.length > 1" class="flex flex-wrap gap-1 border-t pt-2.5">
+              <Button size="sm" :variant="!historical ? 'secondary' : 'outline'" class="h-7 text-xs" @click="switchRound('')">当前轮次</Button>
+              <Button v-for="entry in detail.history.filter(row => row.id !== round?.id)" :key="entry.id" size="sm" variant="ghost" class="h-7 text-xs"
+                @click="switchRound(entry.id)">{{ dateLabel(entry.openedAt) }} · {{ entry.id.slice(0, 6) }}</Button>
+            </div>
+          </section>
+
+          <section v-if="pending.length" class="team-card" data-glass-surface="" aria-label="本机报告回执">
+            <h3 class="text-xs font-semibold">本机待提交报告与回执（{{ pending.length }}）</h3>
+            <div v-for="row in pending" :key="row.action.operationId" class="space-y-1.5 rounded-lg border bg-background/70 p-2.5 text-xs">
+              <p class="font-medium">{{ pendingLabel[row.state] }} · {{ row.action.summary }}</p>
+              <p class="text-[11px] text-muted-foreground">{{ dateLabel(row.savedAt) }}</p>
+              <p v-if="row.message" class="text-amber-700">{{ row.message }}</p>
+              <details>
+                <summary class="cursor-pointer text-[11px] text-muted-foreground">原报告依据</summary>
+                <p class="mt-1 break-all font-mono text-[11px]">操作 {{ row.action.operationId }} · 步骤 {{ row.action.step }}</p>
+                <p class="break-all font-mono text-[11px]">版本 {{ row.action.goalVersion }} · 候选 {{ row.action.candidate }}</p>
+                <p v-for="entry in row.action.evidence" :key="entry.item" class="text-[11px]">{{ entry.item }} · {{ entry.check }} · {{ entry.observation }} · {{ entry.reference }}</p>
+              </details>
+              <div class="flex flex-wrap gap-1.5 pt-1">
+                <Button v-if="row.state === 'review' && canReport && online && round.active" size="sm" variant="outline" class="h-7 text-xs"
+                  :disabled="busy" @click="reportDraft = row.action; reportOpen = true">复核并另存</Button>
+                <Button v-if="row.state !== 'accepted' && !round.active && !row.action.bindingId && canReport && online" size="sm" variant="outline" class="h-7 text-xs"
+                  :disabled="busy" @click="convertHistorical(row)">转为历史观察</Button>
+                <Button v-if="row.state !== 'accepted' && row.canSubmit && online" size="sm" variant="outline" class="h-7 text-xs"
+                  :disabled="busy" @click="submitPending(row)">核对回执并提交</Button>
+                <Button v-if="row.state !== 'accepted'" size="sm" variant="ghost" class="h-7 text-xs"
+                  :disabled="busy" @click="abandonPendingRow(row)">放弃</Button>
+              </div>
+            </div>
+          </section>
+
+          <section v-if="round.conflicts.length || displayOld.length" class="team-card" data-glass-surface="">
+            <div class="team-card-header">
+              <h3>旧轮归属与续办核对</h3>
+              <Button v-if="canManage && !!projectId" size="sm" variant="ghost" class="h-7 text-xs" @click="editOwnership('observe')">新增核对</Button>
+            </div>
+            <div v-for="entry in round.conflicts" :key="entry.id" class="space-y-1 rounded-lg border p-2.5 text-xs">
+              <p>
+                <strong>{{ entry.state === 'pending' ? '归属待核对' : entry.state === 'redirected' ? '回原轮办理' : '已核对' }}</strong>
+                · {{ oldLabel[entry.observed.kind] }} {{ entry.observed.id }}
+              </p>
+              <p class="text-muted-foreground">{{ entry.observed.reference }} · {{ entry.actor }} · {{ entry.reason }} {{ entry.source }}</p>
+              <div class="flex flex-wrap gap-2 pt-1">
+                <a v-if="entry.verified?.url || entry.observed.url" :href="entry.verified?.url || entry.observed.url" target="_blank" rel="noopener noreferrer" class="text-primary underline">打开原轮</a>
+                <Button v-if="canManage && entry.state === 'pending'" size="sm" variant="outline" class="h-7 text-xs" @click="editOwnership('resolve', entry.observed)">处理归属</Button>
+              </div>
+            </div>
+            <div v-for="old in displayOld" :key="old.kind + old.id" class="flex flex-wrap items-center gap-2 text-xs">
+              <span>{{ oldLabel[old.kind] }} · {{ old.id }} · {{ old.reference }}</span>
+              <a v-if="old.url" class="text-primary underline" :href="old.url" target="_blank" rel="noopener noreferrer">打开原入口</a>
+              <Button v-if="canManage" size="sm" variant="ghost" class="h-6 px-2 text-xs" @click="editOwnership('observe', old)">记录核对依据</Button>
+            </div>
+          </section>
+        </aside>
       </div>
 
-      <details class="space-y-2 rounded border p-3">
-        <summary class="cursor-pointer font-medium">工程步骤与本轮历史</summary>
-        <ul class="space-y-1 text-sm">
-          <li v-for="step in round.progress.steps" :key="step.id">{{ step.id }} · {{ step.title }} · {{ step.repository }} · {{ situation(step.state) }} {{ step.next }}</li>
-          <li v-for="version in round.versions" :key="version.id">采用版本 {{ version.version }} · {{ version.actor }} · {{ version.reason }}</li>
-          <li v-for="entry in round.outcomes" :key="entry.id">{{ entry.kind }} · {{ entry.actor }} · {{ entry.reason }} {{ entry.source }} {{ dateLabel(entry.at) }}</li>
-          <li v-for="entry in round.reports" :key="entry.id" class="space-y-1 break-words rounded border p-2">
+      <!-- Full Round History -->
+      <details class="rounded-xl border bg-card px-4 py-3 text-xs" data-glass-surface="">
+        <summary class="cursor-pointer font-medium">工程步骤与本轮完整记录（{{ round.reports.length }} 份报告 · {{ round.decisions.length }} 条决定）</summary>
+        <ul class="mt-3 space-y-2 text-xs">
+          <li v-for="version in round.versions" :key="version.id" class="rounded border bg-muted/20 p-2">
+            <strong>采用版本 {{ version.version }}</strong> · {{ version.actor }} · {{ version.reason }}
+          </li>
+          <li v-for="entry in round.outcomes" :key="entry.id" class="rounded border bg-muted/20 p-2">
+            <strong>{{ entry.kind }}</strong> · {{ entry.actor }} · {{ entry.reason }} {{ entry.source }} · {{ dateLabel(entry.at) }}
+          </li>
+          <li v-for="entry in round.reports" :key="entry.id" class="space-y-1 break-words rounded border p-2.5">
             <div class="flex flex-wrap items-center gap-2">
               <span>{{ entry.id }} · {{ entry.actor }} · {{ entry.attribution === 'late' ? '原轮迟到结果 · ' : entry.attribution === 'observation' ? '待核对观察 · ' : '' }}
                 {{ entry.input.summary }} · {{ entry.input.goalVersion }}</span>
@@ -714,110 +1127,161 @@ function switchRound(id: string) {
             <Button v-if="canManage && entry.attribution === 'current'" size="sm" variant="ghost"
               @click="command = { kind: 'invalidate', reason: '', source: '', reportId: entry.id, item: '' }">纠正该报告</Button>
           </li>
-          <li v-for="entry in round.decisions" :key="entry.id">{{ entry.input.decision === 'accept' ? '签收' : '退回' }} · {{ entry.actor }} · {{ entry.input.reason }} · {{ entry.input.source }}</li>
-          <li v-for="entry in round.bindings" :key="entry.id">在途作业 {{ entry.id }} · {{ entry.step }} · {{ entry.source }}</li>
-          <li v-for="entry in round.invalidations" :key="entry.id">证据纠正 {{ entry.reportId }} · {{ entry.actor }} · {{ entry.reason }} {{ entry.source }}</li>
+          <li v-for="entry in round.decisions" :key="entry.id" class="rounded border bg-muted/20 p-2">{{ entry.input.decision === 'accept' ? '签收' : '退回' }} · {{ entry.actor }} · {{ entry.input.reason }} · {{ entry.input.source }}</li>
+          <li v-for="entry in round.bindings" :key="entry.id" class="rounded border bg-muted/20 p-2">在途作业 {{ entry.id }} · {{ entry.step }} · {{ entry.source }}</li>
+          <li v-for="entry in round.invalidations" :key="entry.id" class="rounded border bg-muted/20 p-2">证据纠正 {{ entry.reportId }} · {{ entry.actor }} · {{ entry.reason }} {{ entry.source }}</li>
         </ul>
       </details>
-      <div v-if="detail.history.length > 1" class="flex flex-wrap gap-1">
-        <Button size="sm" variant="outline" @click="switchRound('')">当前团队轮次</Button>
-        <Button v-for="entry in detail.history.filter(row => row.id !== round?.id)" :key="entry.id" size="sm" variant="ghost"
-          @click="switchRound(entry.id)">查阅 {{ dateLabel(entry.openedAt) }} · {{ entry.id.slice(0, 8) }}</Button>
-      </div>
+
+      <p v-if="error && (goal || decision || ownership || command || reportOpen || grant)" role="status" class="text-xs text-destructive">{{ error }}</p>
     </template>
 
-    <TeamGoalEditor v-if="goal" :initial="goal" :changing="goalMode === 'goal'" :repositories="repositories" :busy="busy || !online"
-      @cancel="goal = undefined" @save="saveGoal" />
-    <form v-if="command" class="grid gap-2 rounded border p-3" @submit.prevent="processRound">
-      <h4 class="font-medium">{{ actionLabel[command.kind] }}</h4>
-      <label class="grid gap-1">原因（必填） <textarea v-model="command.reason" required class="team-control" /></label>
-      <label class="grid gap-1">实际出处（必填） <input v-model="command.source" required class="team-control" /></label>
-      <label v-if="command.kind === 'invalidate'" class="grid gap-1">受影响条款 <input v-model="command.item" class="team-control" placeholder="留空时纠正整份报告" /></label>
-      <div class="flex gap-2">
-        <Button type="submit" :disabled="busy || !canManage">{{ actionLabel[command.kind] }}</Button>
-        <Button type="button" variant="ghost" @click="command = undefined">返回</Button>
-      </div>
-    </form>
-    <form v-if="ownership" class="grid gap-3 rounded border p-3 md:grid-cols-2" @submit.prevent="saveOwnership">
-      <h4 class="font-medium md:col-span-2">{{ ownership.mode === 'resolve' ? '处理归属' : '保存旧轮核对' }}</h4>
-      <div class="grid gap-1">
-        <span class="text-xs text-muted-foreground">原入口</span>
-        <SingleSelect
-          :model-value="ownership.old.kind"
-          :options="oldKindSelectOptions"
-          size="sm"
-          aria-label="原入口"
-          class="w-full"
-          @update:model-value="value => { if (ownership) ownership.old.kind = value as typeof ownership.old.kind }"
-        />
-      </div>
-      <label class="grid gap-1">原轮标识 <input v-model="ownership.old.id" required class="team-control" /></label>
-      <label class="grid gap-1">原采用版本 <input v-model="ownership.old.targetVersion" required class="team-control" /></label>
-      <div class="grid gap-1">
-        <span class="text-xs text-muted-foreground">实际旧轮状态</span>
-        <SingleSelect
-          :model-value="ownership.old.state"
-          :options="oldStateSelectOptions"
-          size="sm"
-          aria-label="实际旧轮状态"
-          class="w-full"
-          @update:model-value="value => { if (ownership) ownership.old.state = value as typeof ownership.old.state }"
-        />
-      </div>
-      <div class="grid gap-1">
-        <span class="text-xs text-muted-foreground">实际覆盖</span>
-        <SingleSelect
-          :model-value="ownership.old.coverage"
-          :options="oldCoverageSelectOptions"
-          size="sm"
-          aria-label="实际覆盖"
-          class="w-full"
-          @update:model-value="value => { if (ownership) ownership.old.coverage = value as typeof ownership.old.coverage }"
-        />
-      </div>
-      <label class="grid gap-1">覆盖条款编号 <input v-model="ownership.itemText" placeholder="用空格分隔" class="team-control" /></label>
-      <label class="grid gap-1">覆盖步骤编号 <input v-model="ownership.stepText" placeholder="用空格分隔" class="team-control" /></label>
-      <label class="grid gap-1">旧轮核对依据 <input v-model="ownership.old.reference" required class="team-control" /></label>
-      <label class="grid gap-1">原件链接 <input v-model="ownership.old.url" type="url" class="team-control" /></label>
-      <label class="grid gap-1">原件所属项目 <input v-model="ownership.old.originProjectId" class="team-control" /></label>
-      <template v-if="ownership.mode === 'resolve'">
-        <div class="grid gap-1">
-          <span class="text-xs text-muted-foreground">处置</span>
-          <SingleSelect
-            :model-value="ownership.outcome"
-            :options="ownershipOutcomeOptions"
+    <!-- Configured Team Service but No Active Round Yet: Compact Non-Intrusive Bar -->
+    <div v-else class="space-y-3 rounded-xl border border-dashed bg-card/70 p-4" data-glass-surface="">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <Users :size="15" class="text-primary" aria-hidden="true" />
+          <h3 class="text-sm font-semibold">团队生命周期</h3>
+          <Badge variant="secondary" class="text-[11px] font-normal">
+            {{ match?.state === 'ambiguous' ? '来源待核对' : '未开团队轮次' }}
+          </Badge>
+          <span v-if="readAt" class="text-xs text-muted-foreground">{{ online ? '最近读取' : '离线缓存' }} {{ dateLabel(readAt) }}</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <Button
+            v-if="canManage && local?.local?.active && local.local.specDigest &&
+              (match?.state === 'unopened' || (match?.state === 'ambiguous' && distinctSource.trim()))"
             size="sm"
-            aria-label="处置"
+            @click="editGoal(false)"
+          >
+            发起团队轮次
+          </Button>
+          <Button v-if="canManage && !!projectId" size="sm" variant="outline" @click="editOwnership('observe')">核对旧轮归属</Button>
+          <Button v-if="online && can('admin') && !dshWorkbenchView" size="sm" variant="outline" @click="grant = !grant">项目授权</Button>
+          <Button size="sm" variant="ghost" @click="refresh(true)">
+            <RefreshCw :size="13" aria-hidden="true" />
+            刷新
+          </Button>
+        </div>
+      </div>
+
+      <p v-if="error" role="alert" class="text-xs text-destructive">{{ error }}</p>
+      <p v-if="notice" role="status" class="text-xs">{{ notice }}</p>
+      <div v-if="projects.length > 1 && localId" class="grid max-w-sm gap-1">
+        <span class="text-xs text-muted-foreground">当前团队项目</span>
+        <SingleSelect
+          :model-value="project"
+          :options="projectSelectOptions"
+          size="sm"
+          aria-label="当前团队项目"
+          class="w-full"
+          @update:model-value="value => { project = value; reselect() }"
+        />
+      </div>
+      <p v-if="local?.projects?.length === 0" class="text-xs text-muted-foreground">该来源尚未匹配当前账号可见的团队项目。</p>
+
+      <div v-if="match?.state === 'ambiguous'" class="space-y-2 text-xs">
+        <p>来源待核对。请核对以下已有登记：</p>
+        <ul class="list-disc pl-5">
+          <li v-for="entry in match.candidates" :key="entry.id">
+            <RouterLink class="underline" :to="directLink(entry.id)">{{ entry.title }} · {{ entry.source.kind === 'file' ? entry.source.path : entry.source.number }}</RouterLink>
+          </li>
+        </ul>
+        <form v-if="canManage && match.candidates?.length === 1 && local?.local?.specDigest && local.local.active"
+          class="flex flex-wrap items-end gap-2" @submit.prevent="async () => {
+            const chosen = match?.candidates?.[0]
+            if (!chosen || !local?.local) return
+            try {
+              const value = (await teamDetail(chosen.id)).value.round
+              if (!value) return
+              await perform({ kind: 'alias', roundId: value.id, goalVersion: value.goal.version, revision: value.revision,
+                source: local.local.source, specDigest: local.local.specDigest, sourceDigest: local.local.sourceDigest, reference: aliasRef }, () => { aliasRef = '' })
+            } catch (cause) { error = errorMessage(cause) }
+          }">
+          <label class="grid gap-1">同一来源的改名依据 <input v-model="aliasRef" required class="team-control" /></label>
+          <Button type="submit" size="sm" :disabled="busy">核对并沿用原轮</Button>
+        </form>
+        <label v-if="canManage" class="grid max-w-lg gap-1">独立来源的核对依据
+          <input v-model="distinctSource" class="team-control" />
+        </label>
+      </div>
+
+      <div v-if="displayOld.length" class="space-y-1.5 text-xs">
+        <h4 class="font-medium">原入口续办与覆盖核对</h4>
+        <div v-for="old in displayOld" :key="old.kind + old.id" class="flex flex-wrap items-center gap-2">
+          <span>{{ oldLabel[old.kind] }} · {{ old.id }} · {{ old.reference }}</span>
+          <a v-if="old.url" class="text-primary underline" :href="old.url" target="_blank" rel="noopener noreferrer">打开原入口</a>
+          <Button v-if="canManage" size="sm" variant="ghost" @click="editOwnership('observe', old)">记录核对依据</Button>
+        </div>
+      </div>
+
+      <TeamGoalEditor v-if="goal" :initial="goal" :changing="goalMode === 'goal'" :repositories="repositories" :busy="busy || !online"
+        @cancel="goal = undefined" @save="saveGoal" />
+      <form v-if="ownership" class="grid gap-3 rounded-lg border bg-background p-3 md:grid-cols-2" @submit.prevent="saveOwnership">
+        <h4 class="text-sm font-medium md:col-span-2">{{ ownership.mode === 'resolve' ? '处理归属' : '保存旧轮核对' }}</h4>
+        <div class="grid gap-1">
+          <span class="text-xs text-muted-foreground">原入口</span>
+          <SingleSelect
+            :model-value="ownership.old.kind"
+            :options="oldKindSelectOptions"
+            size="sm"
+            aria-label="原入口"
             class="w-full"
-            @update:model-value="value => { if (ownership) ownership.outcome = (value === 'redirect' ? 'redirect' : 'resume') }"
+            @update:model-value="value => { if (ownership) ownership.old.kind = value as typeof ownership.old.kind }"
           />
         </div>
-        <label class="grid gap-1">决定原因 <input v-model="ownership.reason" required class="team-control" /></label>
-        <label class="grid gap-1">决定出处 <input v-model="ownership.source" required class="team-control" /></label>
-      </template>
-      <div class="flex gap-2 md:col-span-2">
-        <Button type="submit" :disabled="busy || !canManage">保存核对结果</Button>
-        <Button type="button" variant="ghost" @click="ownership = undefined">返回</Button>
-      </div>
-    </form>
-    <form v-if="grant" class="grid gap-2 rounded border p-3" @submit.prevent="perform({
-      kind: 'grant', grant: { accountId: grantAccount, roles: grantRoles, acceptance: grantScope.trim() ? grantScope.trim().split(/\s+/) : undefined },
-    }, () => { grant = false })">
-      <label class="grid gap-1">团队账号 ID <input v-model="grantAccount" required class="team-control" /></label>
-      <fieldset class="flex flex-wrap gap-3">
-        <legend>授权角色</legend>
-        <label v-for="(label, role) in { view: '读项目', manage: '管理轮次', accept: '逐项验收', report: '上报', admin: '管理授权', origin: '读原件引用' }"
-          :key="role" class="flex items-center gap-1">
-          <input v-model="grantRoles" type="checkbox" :value="role" /> {{ label }}
-        </label>
-      </fieldset>
-      <label class="grid gap-1">限定可验收的条款 <input v-model="grantScope" placeholder="用空格分隔，留空为有权验收条款" class="team-control" /></label>
-      <div class="flex gap-2">
-        <Button type="submit" :disabled="busy || !online">{{ grantRoles.length ? '保存权限' : '撤销项目权限' }}</Button>
-        <Button type="button" variant="ghost" @click="grant = false">返回</Button>
-      </div>
-    </form>
-    <p v-if="error && (goal || decision || ownership || command || reportOpen || grant)" role="status" class="text-sm text-destructive">{{ error }}</p>
+        <label class="grid gap-1 text-xs">原轮标识 <input v-model="ownership.old.id" required class="team-control" /></label>
+        <label class="grid gap-1 text-xs">原采用版本 <input v-model="ownership.old.targetVersion" required class="team-control" /></label>
+        <div class="grid gap-1">
+          <span class="text-xs text-muted-foreground">实际旧轮状态</span>
+          <SingleSelect
+            :model-value="ownership.old.state"
+            :options="oldStateSelectOptions"
+            size="sm"
+            aria-label="实际旧轮状态"
+            class="w-full"
+            @update:model-value="value => { if (ownership) ownership.old.state = value as typeof ownership.old.state }"
+          />
+        </div>
+        <div class="grid gap-1">
+          <span class="text-xs text-muted-foreground">实际覆盖</span>
+          <SingleSelect
+            :model-value="ownership.old.coverage"
+            :options="oldCoverageSelectOptions"
+            size="sm"
+            aria-label="实际覆盖"
+            class="w-full"
+            @update:model-value="value => { if (ownership) ownership.old.coverage = value as typeof ownership.old.coverage }"
+          />
+        </div>
+        <label class="grid gap-1 text-xs">覆盖条款编号 <input v-model="ownership.itemText" placeholder="用空格分隔" class="team-control" /></label>
+        <label class="grid gap-1 text-xs">覆盖步骤编号 <input v-model="ownership.stepText" placeholder="用空格分隔" class="team-control" /></label>
+        <label class="grid gap-1 text-xs">旧轮核对依据 <input v-model="ownership.old.reference" required class="team-control" /></label>
+        <label class="grid gap-1 text-xs">原件链接 <input v-model="ownership.old.url" type="url" class="team-control" /></label>
+        <label class="grid gap-1 text-xs">原件所属项目 <input v-model="ownership.old.originProjectId" class="team-control" /></label>
+        <div class="flex gap-2 md:col-span-2">
+          <Button type="submit" size="sm" :disabled="busy || !canManage">保存核对结果</Button>
+          <Button type="button" size="sm" variant="ghost" @click="ownership = undefined">返回</Button>
+        </div>
+      </form>
+      <form v-if="grant" class="grid gap-2 rounded-lg border bg-background p-3" @submit.prevent="perform({
+        kind: 'grant', grant: { accountId: grantAccount, roles: grantRoles, acceptance: grantScope.trim() ? grantScope.trim().split(/\s+/) : undefined },
+      }, () => { grant = false })">
+        <label class="grid gap-1 text-xs">团队账号 ID <input v-model="grantAccount" required class="team-control" /></label>
+        <fieldset class="flex flex-wrap gap-3 text-xs">
+          <legend class="mb-1 text-muted-foreground">授权角色</legend>
+          <label v-for="(label, role) in { view: '读项目', manage: '管理轮次', accept: '逐项验收', report: '上报', admin: '管理授权', origin: '读原件引用' }"
+            :key="role" class="flex items-center gap-1">
+            <input v-model="grantRoles" type="checkbox" :value="role" /> {{ label }}
+          </label>
+        </fieldset>
+        <label class="grid gap-1 text-xs">限定可验收的条款 <input v-model="grantScope" placeholder="用空格分隔，留空为有权验收条款" class="team-control" /></label>
+        <div class="flex gap-2">
+          <Button type="submit" size="sm" :disabled="busy || !online">{{ grantRoles.length ? '保存权限' : '撤销项目权限' }}</Button>
+          <Button type="button" size="sm" variant="ghost" @click="grant = false">返回</Button>
+        </div>
+      </form>
+    </div>
   </section>
 </template>
 
@@ -834,6 +1298,45 @@ function switchRound(id: string) {
 .team-section .team-control:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 1px;
+}
+.team-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(290px, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.team-workspace-main,
+.team-workspace-rail {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.team-card {
+  border: 1px solid var(--yss-colors-border);
+  border-radius: 12px;
+  background: var(--workbench-glass-card, #fff);
+  padding: 15px 16px;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.team-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.team-card-header h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--yss-colors-text-title);
+}
+@media (width < 1024px) {
+  .team-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>
 

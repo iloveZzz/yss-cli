@@ -29,6 +29,8 @@ const props = defineProps<{
   projectId: string
   specDigest: string | null
   progress?: ProgressSummary
+  defaultScope?: string
+  suggestedAcceptanceRefs?: string[]
   round?: { change: ReturnType<typeof useLifecycleGoalChange>; canReopen: boolean }
   recoverInput?: boolean
   focusFallback: () => HTMLElement | null
@@ -114,8 +116,8 @@ function reload(goal = props.progress?.goal) {
       ? goalInput(goal)
       : {
           specId: props.specId,
-          scope: '',
-          target: { kind: 'local', label: '', reference: '' },
+          scope: props.defaultScope?.trim() || '',
+          target: { kind: 'local', label: '本地完成实现并自测', reference: '' },
           stages: lifecycleStages.map((stage) => ({
             stage,
             applicable: true,
@@ -257,6 +259,13 @@ function closeSaved() {
   emit('saved')
 }
 
+function applySuggestedAcceptanceRefs() {
+  const suggested = props.suggestedAcceptanceRefs ?? []
+  if (!suggested.length) return
+  const existing = parseReferences(acceptanceText.value)
+  const merged = [...new Set([...existing, ...suggested])]
+  acceptanceText.value = merged.join('\n')
+}
 function discard() {
   const rejected = props.round?.change.rejected.value?.body
   if (rejected?.action.kind !== 'reopenLifecycleGoal') return
@@ -402,12 +411,25 @@ function discard() {
           </Button>
         </fieldset>
         <label :for="id + '-acceptance'">
-          验收引用
+          <span class="acceptance-label-row">
+            <span>验收引用</span>
+            <Button
+              v-if="suggestedAcceptanceRefs?.length"
+              type="button"
+              size="sm"
+              variant="link"
+              class="h-auto px-0 text-xs"
+              :disabled="busy"
+              @click="applySuggestedAcceptanceRefs"
+            >
+              一键导入规格中的 {{ suggestedAcceptanceRefs.length }} 条 AC
+            </Button>
+          </span>
           <Textarea
             :id="id + '-acceptance'"
             v-model="acceptanceText"
             rows="3"
-            placeholder="每行一个验收条目或引用"
+            placeholder="每行一个验收条目或引用（如 AC-01）"
           />
         </label>
       </fieldset>
@@ -503,6 +525,13 @@ legend {
 }
 .goal-form {
   min-width: 0;
+}
+.acceptance-label-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 @media (width < 600px) {
   .participant-entry {

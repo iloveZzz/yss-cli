@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
-import { ExternalLink, RefreshCw } from '@lucide/vue'
-import feltFolder from '@/assets/project-icons/folder.png?inline'
+import { ExternalLink, Link2, RefreshCw } from '@lucide/vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -30,6 +29,7 @@ const props = defineProps<{
   round?: string
   issueSource?: string
   issueNumber?: number
+  rail?: boolean
 }>()
 const emit = defineEmits<{ refresh: []; round: [value?: string]; adopted: [digest: string]; permission: [writable: boolean]; outcome: [value: RoundOutcome | null]; observed: [value: { summary: RemoteRound; scope: RoundScope | null; outcome: RoundOutcome | null } | null] }>()
 const id = useId()
@@ -316,57 +316,92 @@ async function modify(kind: typeof mode.value | 'verify' | 'retry') {
 </script>
 
 <template>
-  <Card class="grid gap-4 p-4 sm:p-5" data-glass-surface>
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div class="flex min-w-0 items-center gap-3">
-        <img :src="feltFolder" alt="" width="34" height="34" class="shrink-0 object-contain" />
+  <Card
+    class="grid gap-3 shadow-none"
+    :class="[
+      rail ? 'rounded-xl p-4' : 'rounded-xl p-4 sm:p-5',
+      !selected && !error && !state?.problem && !remoteMatch?.problem && !state?.canRetry && !state?.history.length
+        ? 'border-dashed bg-muted/20'
+        : 'bg-card',
+    ]"
+    data-glass-surface
+  >
+    <div class="flex flex-wrap items-start justify-between gap-2.5">
+      <div class="flex min-w-0 items-start gap-2.5">
+        <span
+          class="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-lg border"
+          :class="selected ? 'border-primary/25 bg-primary/10 text-primary' : 'border-border bg-background text-muted-foreground'"
+          aria-hidden="true"
+        >
+          <Link2 :size="15" />
+        </span>
         <div class="min-w-0">
-          <h2 ref="heading" tabindex="-1" class="font-semibold">远程工单</h2>
-          <p v-if="selected" class="break-words text-sm text-muted-foreground">{{ [issueLabel, state?.title].filter(Boolean).join(' · ') }}</p>
-          <p v-else class="text-sm text-muted-foreground">本轮尚未共享</p>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <h2 ref="heading" tabindex="-1" class="text-sm font-semibold">远程工单共享</h2>
+            <Badge v-if="selected?.state" variant="outline" class="text-[11px]">{{ roundLabels[selected.state] }}</Badge>
+            <Badge v-else-if="selected" variant="outline" class="text-[11px]">待回读</Badge>
+            <Badge v-else variant="secondary" class="text-[11px] font-normal">未共享</Badge>
+          </div>
+          <p v-if="selected" class="mt-0.5 break-words text-xs text-muted-foreground">{{ [issueLabel, state?.title].filter(Boolean).join(' · ') }}</p>
+          <p v-else class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+            {{
+              progress?.goalVersion
+                ? '可选：将本轮进度同步到 GitHub / GitLab 工单，方便外部协作者查看。'
+                : '设置本轮目标后，可按需关联 GitHub / GitLab 工单共享推进。'
+            }}
+          </p>
         </div>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <LifecycleHelpDialog />
+      <div class="flex flex-wrap items-center gap-1.5">
+        <LifecycleHelpDialog v-if="!rail" />
         <Button v-if="selected" size="sm" variant="outline" as-child>
-          <a :href="selected.url" rel="noopener noreferrer" target="_blank"><ExternalLink aria-hidden="true" />查看原工单</a>
+          <a :href="selected.url" rel="noopener noreferrer" target="_blank"><ExternalLink aria-hidden="true" />原工单</a>
         </Button>
         <Button v-if="selected" type="button" variant="ghost" size="sm" :disabled="loading || busy" @click="refresh">
           <RefreshCw aria-hidden="true" />刷新
         </Button>
-        <template v-if="enabled && state && !state.summary && progress?.goalVersion && !state.canRetry">
-          <Button size="sm" variant="outline" :disabled="loading || busy" @click="start('bind')">关联现有工单</Button>
-          <Button v-if="!remoteMatch?.summary" size="sm" variant="outline" :disabled="loading || busy" @click="start('create')">新建并关联</Button>
-        </template>
         <Button v-if="state?.canRetry && !open" type="button" size="sm" variant="outline" :disabled="busy || loading" @click="modify('retry')">核对上次提交</Button>
       </div>
     </div>
+    <div
+      v-if="enabled && state && !state.summary && progress?.goalVersion && !state.canRetry"
+      class="flex flex-wrap items-center gap-2"
+    >
+      <Button size="sm" variant="outline" :disabled="loading || busy" @click="start('bind')">关联现有工单</Button>
+      <Button v-if="!remoteMatch?.summary" size="sm" variant="outline" :disabled="loading || busy" @click="start('create')">新建并关联</Button>
+    </div>
     <LoadingIndicator v-if="loading || (busy && !open)" active :label="loading ? '正在读取远程工单' : '正在核对工单结果'" />
-    <p v-if="feedback" role="status" class="text-sm">{{ feedback }}</p>
+    <p v-if="feedback" role="status" class="text-xs text-muted-foreground">{{ feedback }}</p>
     <Alert v-if="error || state?.problem || remoteMatch?.problem" role="alert">
       <AlertDescription>{{ error || state?.problem || remoteMatch?.problem }}</AlertDescription>
     </Alert>
     <template v-if="selected">
-      <dl class="grid gap-3 text-sm sm:grid-cols-3">
-        <div><dt class="text-muted-foreground">YSS 核对结果</dt><dd class="mt-1"><Badge variant="outline">{{ selected.state ? roundLabels[selected.state] : '待回读' }}</Badge></dd></div>
+      <dl class="grid gap-2 rounded-lg border bg-muted/25 p-2.5 text-xs" :class="rail ? 'grid-cols-2' : 'sm:grid-cols-3'">
+        <div>
+          <dt class="text-muted-foreground">YSS 核对结果</dt>
+          <dd class="mt-1 font-medium">{{ selected.state ? roundLabels[selected.state] : '待回读' }}</dd>
+        </div>
         <div>
           <dt class="text-muted-foreground">平台开关</dt>
-          <dd class="mt-1">{{ state?.observed ? state.observed.open ? '开放' : '关闭' : '待读取' }}</dd>
-          <dd v-if="state?.managedLabels.length" class="mt-1 break-words text-muted-foreground">{{ state.managedLabels.join('、') }}</dd>
+          <dd class="mt-1 font-medium">{{ state?.observed ? state.observed.open ? '开放' : '关闭' : '待读取' }}</dd>
+          <dd v-if="state?.managedLabels.length" class="mt-0.5 break-words text-[11px] text-muted-foreground">{{ state.managedLabels.join('、') }}</dd>
         </div>
-        <div><dt class="text-muted-foreground">最近读取</dt><dd class="mt-1">{{ selected.readAt ? dateLabel(selected.readAt) : '待读取' }}</dd></div>
+        <div :class="rail ? 'col-span-2' : ''">
+          <dt class="text-muted-foreground">最近读取</dt>
+          <dd class="mt-0.5">{{ selected.readAt ? dateLabel(selected.readAt) : '待读取' }}</dd>
+        </div>
       </dl>
-      <p v-if="scope" class="break-words text-sm text-muted-foreground">
+      <p v-if="scope" class="break-words text-xs text-muted-foreground">
         本轮终点 · {{ targetKinds[scope.target] }}{{ scope.targetReference ? ' · ' + scope.targetReference : '' }}
         <template v-if="scope.acceptance.length"> · {{ scope.acceptance.join('、') }}</template>
       </p>
-      <p v-if="scope?.plan?.scope" class="break-words text-sm">{{ scope.plan.scope }}</p>
-      <p v-if="scope?.requirementVersion" class="break-words text-sm text-muted-foreground">
+      <p v-if="scope?.plan?.scope" class="break-words text-xs leading-relaxed">{{ scope.plan.scope }}</p>
+      <p v-if="scope?.requirementVersion" class="break-words text-xs text-muted-foreground">
         原工单同时承载需求 · 采用版本 {{ scope.requirementVersion.slice(0, 12) }}
         <template v-if="state?.requirementChanged"> · 原站正文已更新</template>
       </p>
-      <div class="flex flex-wrap items-center gap-2">
-        <Button v-if="scope" type="button" variant="link" size="sm" @click="emit('adopted', scope.adopted)">查看采用的 Spec</Button>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <Button v-if="scope" type="button" variant="link" size="sm" class="h-auto px-1 text-xs" @click="emit('adopted', scope.adopted)">查看采用的 Spec</Button>
         <Button v-if="prior" type="button" variant="outline" size="sm" @click="emit('round', undefined)">返回当前轮</Button>
         <Button v-if="writable && !state?.canRetry && !state?.externalChange && (!prior || selected.state === 'done')" type="button" variant="outline" size="sm" :disabled="busy" @click="modify('verify')">重新核实</Button>
         <Button v-if="writable && !prior && !ended && !selected.pending && scope?.target === 'pending'"
@@ -375,10 +410,10 @@ async function modify(kind: typeof mode.value | 'verify' | 'retry') {
         <Button v-if="writable && state?.externalChange && !error" type="button" variant="outline" size="sm" :disabled="busy" @click="start('restore')">核对平台差异</Button>
         <Button v-if="writable && !prior && ended && !selected.pending" type="button" size="sm" variant="outline" :disabled="busy" @click="start('next')">开启新一轮</Button>
       </div>
-      <section v-if="plannedSteps.length" aria-label="本轮执行步骤" class="grid gap-2 border-t pt-3">
-        <h3 class="font-semibold">本轮执行步骤</h3>
+      <section v-if="plannedSteps.length && !rail" aria-label="本轮执行步骤" class="grid gap-2 border-t pt-3">
+        <h3 class="text-sm font-semibold">本轮执行步骤</h3>
         <ol class="grid divide-y">
-          <li v-for="step in plannedSteps" :key="step.id" class="grid gap-1 py-3 text-sm">
+          <li v-for="step in plannedSteps" :key="step.id" class="grid gap-1 py-2.5 text-xs">
             <div class="flex flex-wrap items-start justify-between gap-2">
               <strong class="min-w-0 break-words">{{ step.title }}</strong>
               <Badge variant="outline">{{ roundStepLabel(stepFacts.get(step.id)) }}</Badge>
@@ -397,17 +432,30 @@ async function modify(kind: typeof mode.value | 'verify' | 'retry') {
           </li>
         </ol>
       </section>
-      <ul v-if="(prior || isRemoteOnly) && outcome" class="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4" aria-label="工单阶段证据">
+      <details v-else-if="plannedSteps.length && rail" class="rounded-md border px-3 py-2">
+        <summary class="cursor-pointer text-xs font-medium">全部执行步骤（{{ plannedSteps.length }}）</summary>
+        <ol class="mt-2 grid divide-y">
+          <li v-for="step in plannedSteps" :key="step.id" class="grid gap-1 py-2 text-xs">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <strong class="min-w-0 break-words">{{ step.title }}</strong>
+              <Badge variant="outline">{{ roundStepLabel(stepFacts.get(step.id)) }}</Badge>
+            </div>
+            <p class="break-words text-muted-foreground">{{ [stages[step.stage], step.projectId].filter(Boolean).join(' · ') }}</p>
+            <p v-if="stepFacts.get(step.id)?.blocker" class="text-destructive">{{ stepFacts.get(step.id)?.blocker }}</p>
+          </li>
+        </ol>
+      </details>
+      <ul v-if="(prior || isRemoteOnly) && outcome" class="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4" aria-label="工单阶段证据">
         <li v-for="stage in outcome.stages" :key="stage.stage" class="rounded-md border p-2">
           {{ stages[stage.stage] }} · {{ roundStageLabel(stage, outcome.rejected) }}
         </li>
       </ul>
     </template>
     <details v-if="state?.history.length || state?.rounds.some((item) => item.round !== selected?.round)" class="rounded-md border px-3 py-2">
-      <summary class="cursor-pointer text-sm font-medium">轮次记录</summary>
-      <ul class="mt-3 space-y-2 text-sm">
+      <summary class="cursor-pointer text-xs font-medium">工单轮次记录</summary>
+      <ul class="mt-2.5 space-y-2 text-xs">
         <li v-for="item in state?.rounds.filter((item) => item.round !== selected?.round)" :key="item.round">
-          <Button type="button" variant="link" size="sm" class="h-auto px-0" @click="emit('round', item.round)">
+          <Button type="button" variant="link" size="sm" class="h-auto px-0 text-xs" @click="emit('round', item.round)">
             {{ platformNames[item.issue.platform] }} #{{ item.issue.number }} · {{ item.state ? roundLabels[item.state] : '待回读' }}
           </Button>
         </li>

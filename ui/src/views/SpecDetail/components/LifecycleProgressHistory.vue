@@ -3,6 +3,15 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Alert } from '@/components/ui/alert'
 import { computed, nextTick, shallowRef, watch, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
+import {
+  FileCheck2,
+  History,
+  ShieldCheck,
+  Target,
+  Wrench,
+  XCircle,
+} from '@lucide/vue'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
@@ -169,13 +178,39 @@ function participantsFor(goalVersion: string) {
       ?.participants ?? []
   )
 }
+function entryIcon(kind: HistoryEntry['kind']) {
+  switch (kind) {
+    case 'goal':
+      return Target
+    case 'cancellation':
+      return XCircle
+    case 'report':
+      return FileCheck2
+    case 'override':
+      return Wrench
+    default:
+      return ShieldCheck
+  }
+}
 </script>
 <template>
   <Collapsible
     class="progress-history"
+    data-glass-surface=""
     v-model:open="expanded"
   >
-    <CollapsibleTrigger>版本与进展历史</CollapsibleTrigger>
+    <CollapsibleTrigger class="history-header-trigger">
+      <span class="history-header-left">
+        <History :size="15" class="text-primary" aria-hidden="true" />
+        <strong>版本与进展时间轴</strong>
+        <Badge v-if="history" variant="secondary" class="text-[11px] font-normal">
+          {{ entries.length }} 条记录
+        </Badge>
+      </span>
+      <span class="history-header-hint">
+        {{ expanded ? '收起时间轴' : '展开查看目标换版、上报与确认记录' }}
+      </span>
+    </CollapsibleTrigger>
     <CollapsibleContent>
       <div v-if="expanded" class="history-body">
         <LoadingSkeleton v-if="loading && !history" variant="text" :rows="4" label="正在读取历史…" />
@@ -185,23 +220,27 @@ function participantsFor(goalVersion: string) {
           <Button type="button" variant="outline" @click="read">重试</Button>
         </Alert>
         <p v-if="!loading && !entries.length" class="muted">
-          暂无进展记录。
+          暂无进展记录。开启本轮目标或记录阶段进展后，每条操作会按时间顺序沉淀在此。
         </p>
         <ol v-if="entries.length" class="history-entries">
           <li
             v-for="entry in visibleEntries"
             :id="entry.kind === 'report' ? 'lifecycle-report-' + entry.id : undefined"
             :key="entry.kind + ':' + entry.id"
+            class="timeline-row"
           >
+            <span class="timeline-dot" :class="`kind-${entry.kind}`" aria-hidden="true">
+              <component :is="entryIcon(entry.kind)" :size="12" />
+            </span>
             <Collapsible class="history-entry" :default-open="entry.kind === 'report' && entry.id === requestedReport">
               <CollapsibleTrigger>
-                <span>
+                <span class="entry-title-group">
                   <strong>{{ entry.kind === 'decision' ? decisionLabel(entry.record) : labels[entry.kind] }}</strong>
-                  <span v-if="'stage' in entry.record">
-                    · {{ stages[entry.record.stage] }}
-                  </span>
-                  <span v-if="entry.kind === 'decision' && entry.record.acceptanceRefs?.length">
-                    · {{ entry.record.acceptanceRefs.join('、') }}
+                  <Badge v-if="'stage' in entry.record" variant="outline" class="entry-stage-badge">
+                    {{ stages[entry.record.stage] }}
+                  </Badge>
+                  <span v-if="entry.kind === 'decision' && entry.record.acceptanceRefs?.length" class="entry-refs">
+                    {{ entry.record.acceptanceRefs.join('、') }}
                   </span>
                   <span class="version-state">
                     {{ versionState(entry.record.goalVersion) }}
@@ -333,40 +372,130 @@ function participantsFor(goalVersion: string) {
 </template>
 <style scoped>
 .progress-history {
-  margin: 20px 0;
-  border-top: 1px solid var(--yss-colors-border);
+  border: 1px solid var(--yss-colors-border);
+  border-radius: 12px;
+  background: var(--workbench-glass-card, #fff);
+  padding: 0 16px;
 }
-.progress-history > [data-slot='collapsible-trigger'] {
-  padding: 16px 0;
-  color: #62666c;
+.history-header-trigger {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 13px 0;
   cursor: pointer;
   font-size: 13px;
 }
+.history-header-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--yss-colors-text-title);
+}
+.history-header-hint {
+  font-size: 11.5px;
+  color: var(--brand-color-text-secondary);
+}
 .history-body {
-  padding-bottom: 14px;
+  padding-top: 6px;
+  padding-bottom: 16px;
+  border-top: 1px solid var(--yss-colors-border);
 }
 .history-entries {
+  position: relative;
   list-style: none;
-  padding: 0;
-  margin: 0 0 16px;
+  padding: 8px 0 0;
+  margin: 0 0 14px;
+  display: grid;
+  gap: 10px;
 }
-.history-entries > li {
-  border-bottom: 1px solid var(--yss-colors-border);
+.history-entries::before {
+  content: '';
+  position: absolute;
+  left: 11px;
+  top: 18px;
+  bottom: 18px;
+  width: 2px;
+  background: #e5e8ef;
+}
+.timeline-row {
+  position: relative;
+  padding-left: 32px;
+}
+.timeline-dot {
+  position: absolute;
+  left: 0;
+  top: 10px;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #fff;
+  background: #edf2ff;
+  color: #3e6ae1;
+  box-shadow: 0 0 0 1px #d7e1fb;
+}
+.timeline-dot.kind-report {
+  background: #eef6ff;
+  color: #2d54c0;
+}
+.timeline-dot.kind-decision {
+  background: #eaf8f2;
+  color: #1f6b53;
+  box-shadow: 0 0 0 1px #c3e6d8;
+}
+.timeline-dot.kind-override {
+  background: #fff6e8;
+  color: #9b5a0e;
+  box-shadow: 0 0 0 1px #f0d7b5;
+}
+.timeline-dot.kind-cancellation {
+  background: #fef0f1;
+  color: #b42c33;
+  box-shadow: 0 0 0 1px #f1c6c9;
+}
+.history-entry {
+  border: 1px solid #eceef3;
+  border-radius: 9px;
+  background: #fafbfd;
+  padding: 0 12px;
 }
 .history-entry > [data-slot='collapsible-trigger'] {
+  width: 100%;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 0;
+  padding: 10px 0;
   cursor: pointer;
   font-size: 12px;
+  text-align: left;
+}
+.entry-title-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 .history-entry strong {
-  font-weight: 550;
+  font-weight: 600;
+  color: var(--yss-colors-text-title);
+}
+.entry-stage-badge {
+  font-size: 10.5px;
+  height: 19px;
+  padding: 0 6px;
+  background: #fff;
+}
+.entry-refs {
+  color: var(--brand-color-text-secondary);
+  font-size: 11.5px;
 }
 .version-state {
-  margin-left: 12px;
   color: var(--brand-color-text-secondary);
   font-size: 11px;
 }
@@ -376,9 +505,10 @@ time {
   white-space: nowrap;
 }
 .entry-detail {
-  padding: 0 0 16px;
+  padding: 2px 0 14px;
+  border-top: 1px solid #eceef3;
   font-size: 12px;
-  line-height: 1.8;
+  line-height: 1.75;
   overflow-wrap: anywhere;
 }
 .entry-detail p {
@@ -392,7 +522,8 @@ time {
   overflow-wrap: anywhere;
 }
 .version-code {
-  margin-bottom: 12px;
+  margin-top: 8px;
+  margin-bottom: 6px;
 }
 .scope-history {
   padding-left: 18px;
@@ -400,11 +531,8 @@ time {
 @media (width < 600px) {
   .history-entry > [data-slot='collapsible-trigger'] {
     flex-direction: column;
-    gap: 5px;
-  }
-  .version-state {
-    display: block;
-    margin: 4px 0 0;
+    align-items: flex-start;
+    gap: 4px;
   }
 }
 </style>

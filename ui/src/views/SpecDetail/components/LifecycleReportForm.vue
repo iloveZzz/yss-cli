@@ -139,7 +139,7 @@ const remoteFeedback = ref('')
 </script>
 
 <template>
-  <Button ref="trigger" type="button" variant="outline" :disabled="disabled || saving" @click="begin">记录进展</Button>
+  <Button ref="trigger" type="button" size="sm" variant="outline" :disabled="disabled || saving" @click="begin">记录进展</Button>
   <p v-if="remoteFeedback" role="status" class="basis-full text-sm text-muted-foreground">{{ remoteFeedback }}</p>
   <ModalDialog v-model="open" title="记录阶段进展" :busy="saving" :focus-fallback="() => trigger?.$el">
     <form class="grid gap-3 p-4" @submit.prevent="save">
