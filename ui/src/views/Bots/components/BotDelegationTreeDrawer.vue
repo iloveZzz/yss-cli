@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BotWorktreeManager from './BotWorktreeManager.vue'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import {
   ArrowRight,
@@ -31,6 +32,7 @@ import {
 } from '@/services/workbench-delegation'
 import BotAvatar from './BotAvatar.vue'
 import BotDelegationReconcile from './BotDelegationReconcile.vue'
+import BotWorktreeResults from './BotWorktreeResults.vue'
 import BotDelegationReceipt from './BotDelegationReceipt.vue'
 
 const props = defineProps<{
@@ -255,6 +257,7 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
         <div class="flex flex-wrap items-center gap-2">
           <span class="dlg-drawer-icon" aria-hidden="true"><GitBranch :size="14" /></span>
           <SheetTitle class="text-[14px] font-semibold">跨 Bot 委派调用树</SheetTitle>
+          <BotWorktreeManager v-if="!readOnly" :stalled="stalled" @changed="emit('changed')"/>
           <span v-if="trace" class="dlg-drawer-stat tabular-nums">
             共 {{ trace.totalNodes }} 项 · 最大深度 {{ trace.maxDepth }}
           </span>
@@ -349,6 +352,11 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
               </div>
 
               <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                <BotWorktreeResults
+                  v-if="selectedNode.task.worktreeId && !selectedNode.maskedUnauthorized && !readOnly"
+                  :key="selectedNode.task.id" :task="selectedNode.task" :stalled="stalled"
+                  @changed="loadTrace(); emit('changed')"
+                />
                 <Button v-if="!selectedNode.maskedUnauthorized && selectedNode.task.matterId && !selectedNode.task.sourceTombstone"
                   type="button" variant="outline" size="sm"
                   @click="emit('openMatter', selectedNode.task.rootConversationId, selectedNode.task.matterId); emit('update:open', false)">返回原事项</Button>

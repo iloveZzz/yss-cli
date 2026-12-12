@@ -300,11 +300,18 @@ export async function startRound(
         }
       }
       if (internal?.delegation) accessMode = limitBotPermission(accessMode, internal.delegation.effectivePermission)
+      // Keep channel approval bound to its original attempt across unrelated staging.
+      if (internal?.delegation?.treeRoot && checkoutSnapshot && checkoutSnapshot.managedIdentity===storedCheckout.managedIdentity &&
+          typeof storedCheckout.identity==='string') checkoutSnapshot={...checkoutSnapshot,identity:storedCheckout.identity}
       if (matter?.id && (matter.readOnly || !checkoutSnapshot || matter.expert || matter.manualSummary ||
         !ctx.matters?.canWrite(matter.id, parsed.assistantId, checkoutSnapshot.projectId, checkoutSnapshot.identity))) accessMode = 'readOnly'
       const edit = accessMode === 'fullAccess'
       const needsUpfrontWriteClaim = !useHome && edit && !isDelegationRun
-      const checkoutRoot = checkoutSnapshot?.path ?? null
+      if (internal?.delegation && !internal.delegation.homeDelegation && accessMode !== 'readOnly' && !internal.delegation.treeRoot)
+        throw new WorkbenchError('CONFLICT','缺少受管工作树，不能启动可写委派。',409)
+      const checkoutRoot = internal?.delegation?.treeRoot ?? checkoutSnapshot?.path ?? null
+      if (internal?.delegation?.treeRoot && (!checkoutSnapshot || useHome || accessMode !== internal.delegation.effectivePermission))
+        throw new WorkbenchError('CONCURRENT_CHANGE', '工作树授权已变化，请重新委派。', 409)
       if (!useHome && accessMode !== 'readOnly' && checkoutSnapshot && !(
         storedCheckout.identity
           ? storedCheckout.identity === checkoutSnapshot.identity
@@ -374,10 +381,10 @@ export async function startRound(
         workingDir = effectiveRoot
       }
 
-      if (matter?.id) {
+      if (matter?.id || internal?.delegation?.treeRoot) {
         extensionPolicy = 'none'
         extensionSkipReason = 'controlled_tools_only'
-        if (matter.expert) workingDir = null
+        if (matter?.expert) workingDir = null
       }
       const [probe] = await Promise.all([
         runtimeRegistry.probe(host, { dataDir: ctx.store.directory, selectedModel: requestedModel }),
@@ -506,7 +513,7 @@ export async function startRound(
         kind: 'botRound',
         title: `Bot · ${assistantName}`,
         status: 'running',
-        roots: checkoutSnapshot && folderScope?.mode !== 'blocked' ? [String(checkoutSnapshot.path)] : [],
+        roots: checkoutSnapshot && folderScope?.mode !== 'blocked' ? [String(checkoutRoot)] : [],
         createdAt: now,
         updatedAt: now,
         requestId: parsed.requestId,
@@ -540,7 +547,7 @@ export async function startRound(
           effectiveSettings,
           ...(referenceObj ? { reference: referenceObj } : {}),
           ...(expectedDelivery.length ? { expectedDelivery } : {}),
-          ...(internal?.delegation ? { delegation: internal.delegation } : {}),
+          ...(internal?.delegation ? { delegation: { ...internal.delegation, treeRoot: undefined } } : {}),
           ...(internal?.delegationWakeup ? { delegationWakeup: internal.delegationWakeup } : {}),
         },
         error: null,

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BotWorktreeManager from './BotWorktreeManager.vue'
 import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
 import { ArrowRight, ArrowUpRight, FileCode2, GitBranch, RotateCcw, Search, X } from '@lucide/vue'
 import { Alert } from '@/components/ui/alert'
@@ -166,6 +167,7 @@ defineExpose({ refresh: () => fetchList(false) })
         </div>
 
         <div class="flex items-center gap-1.5">
+          <BotWorktreeManager v-if="!readOnly" :stalled="stalled" @changed="fetchList(false)"/>
           <Button
             v-if="hasFilters"
             type="button"

@@ -11,7 +11,7 @@ import type { ModelRow } from '../../../../store.js'
 import { parseSecurityConstraintObject } from '../../../../protocol/wire.js'
 import { matterRecordSchema, type BotDirectoryRepository, type MatterRecord } from '../../infrastructure/bot-cognition-repositories.js'
 import { applyCommand, changeVersion, updateDeliveries } from './matter-actions.js'
-import { accrue, begin, syncAttempt, syncReceipt, update, type MatterRoundUpdate, type StartMatterRound } from './matter-activity.js'
+import { accrue, begin, recordFiles, syncAttempt, syncReceipt, update, type MatterRoundUpdate, type StartMatterRound } from './matter-activity.js'
 import type { Observation, ProofResult } from './matter-proof.js'
 import { evolve } from './matter-objective.js'
 import { routeSelection, type MatterContext, type MatterRoute, type MatterSelection } from './matter-selection.js'
@@ -344,6 +344,17 @@ export class ChannelMatterService {
     accrue(record, at)
     if (!update(record, jobId, patch, at)) return view(record, at)
     return this.save(record, at)
+  }
+
+  stageWriteback(task: DelegationTaskRecord, paths: string[], records: StagedRecords) {
+    if (!task.matterId || !paths.length) return
+    const record = this.record(task.matterId, records)
+    const at = this.clock()
+    recordFiles(record, paths, task.targetProjectId, task.calleeAssistantId)
+    const item = record.tasks.find(t => t.id === task.id && t.attempt === task.attemptCount)
+    if (item) item.reason = '原工程已写回 · 待按约定复验'
+    log(record, at, 'worktreeWriteback', task.title + ' 已核实写回 ' + paths.length + ' 个文件，未提交。')
+    this.save(record, at, records)
   }
 
   syncTask(task: DelegationTaskRecord) {

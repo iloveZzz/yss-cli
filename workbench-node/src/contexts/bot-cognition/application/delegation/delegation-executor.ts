@@ -23,7 +23,10 @@ import {
   type DelegationSharedState,
 } from './delegation-types.js'
 
+import { DelegationWorktrees } from './delegation-worktrees.js'
+
 export class DelegationExecutor {
+  readonly trees: DelegationWorktrees
   private callbacks: DelegationExecutorCallbacks | null = null
   private readonly pumpingProjects = new Set<string>()
 
@@ -31,6 +34,7 @@ export class DelegationExecutor {
     private readonly state: DelegationSharedState,
     private readonly ledger: DelegationLedger,
   ) {
+    this.trees = new DelegationWorktrees(state,ledger)
     if (this.state.ports && !this.state.lockPumpTimer) {
       this.state.lockPumpTimer = setInterval(() => {
         if (this.state.closed) return
@@ -102,6 +106,7 @@ export class DelegationExecutor {
       this.clearTaskTimer(task.id)
       // Keep protective write lock when unverifiable (FR-07.3); release for all other terminal states.
       if (nextStatus !== 'unverifiable') {
+        if (task.worktreeId && this.state.activeWriteClaims.has(task.id)) this.trees.seal(task)
         this.releaseWriteClaim(task.id)
         task.protectiveWriteLockHeld = false
       } else {
@@ -208,9 +213,10 @@ export class DelegationExecutor {
     title: string,
   ): Promise<ActiveWriteClaim> {
     return new Promise((resolve, reject) => {
-      const queue = this.state.writeWaiters.get(projectId) ?? []
+      const key = this.ledger.requireTask(delegationId).worktreeKey ?? projectId
+      const queue = this.state.writeWaiters.get(key) ?? []
       queue.push({ delegationId, projectId, projectRootPath, title, resolve, reject })
-      this.state.writeWaiters.set(projectId, queue)
+      this.state.writeWaiters.set(key, queue)
       void this.pumpWriteWaiters()
     })
   }
@@ -230,7 +236,7 @@ export class DelegationExecutor {
     if (!this.state.ports || this.state.closed) return
     for (const [projectId, queue] of [...this.state.writeWaiters.entries()]) {
       if (this.pumpingProjects.has(projectId)) continue
-      if (this.ledger.allTasks().some(t => t.status === 'unverifiable' && t.protectiveWriteLockHeld && t.targetProjectId === projectId)) continue
+      if (this.ledger.allTasks().some(t => !t.worktreeId && t.status === 'unverifiable' && t.protectiveWriteLockHeld && t.targetProjectId === queue[0]?.projectId)) continue
       if (queue.length === 0) {
         this.state.writeWaiters.delete(projectId)
         continue
@@ -246,12 +252,15 @@ export class DelegationExecutor {
       this.pumpingProjects.add(projectId)
       let releasedStaleClaim = false
       try {
-        const claim = await this.state.ports.acquireProjectWriteLock(head.projectRootPath, head.title)
+        const claim = task.worktreeId
+          ? await this.state.ports.acquireTree!(head.projectRootPath,task.worktreeId,head.title)
+          : await this.state.ports.acquireProjectWriteLock(head.projectRootPath, head.title)
         const currentQueue = this.state.writeWaiters.get(projectId)
         const stillHead = currentQueue?.[0] === head
         const liveTask = this.ledger.getTask(head.delegationId)
-        if (!stillHead || this.state.closed || !liveTask || liveTask.status !== 'queued') {
+        if (!stillHead || this.state.closed || !liveTask || liveTask.status !== 'queued' || liveTask.paused) {
           if (stillHead && currentQueue) {
+            head.reject(new WorkbenchError('CANCELED', '排队请求已失效。', 409))
             currentQueue.shift()
             if (currentQueue.length === 0) this.state.writeWaiters.delete(projectId)
           }
@@ -261,11 +270,30 @@ export class DelegationExecutor {
         }
         currentQueue.shift()
         if (currentQueue.length === 0) this.state.writeWaiters.delete(projectId)
-        const activeClaim: ActiveWriteClaim = { projectId, release: claim.release }
+        if (task.worktreeId) {
+          liveTask.worktreeKey = claim.canonicalKey
+          liveTask.queuedReason = '正在准备隔离工作树'
+          try { this.ledger.saveTask(liveTask) } catch (error) {
+            claim.release()
+            head.reject(error as Error)
+            continue
+          }
+        }
+        const activeClaim: ActiveWriteClaim = { projectId:head.projectId, release: claim.release }
         this.state.activeWriteClaims.set(head.delegationId, activeClaim)
         head.resolve(activeClaim)
-      } catch {
-        // Still locked by another writer — stay in FIFO queue and retry on next release/tick.
+      } catch (error) {
+        if (queue[0] !== head) continue
+        if (error instanceof WorkbenchError && error.code === 'LOCKED') {
+          const pending = this.ledger.getTask(task.id)
+          if (pending?.status === 'queued' && pending.queuedReason !== error.message) {
+            pending.queuedReason = error.message
+            this.ledger.saveTask(pending)
+          }
+        } else {
+          queue.shift()
+          head.reject(error as Error)
+        }
       } finally {
         this.pumpingProjects.delete(projectId)
         if (releasedStaleClaim && !this.state.closed && (this.state.writeWaiters.get(projectId)?.length ?? 0) > 0) {
@@ -327,8 +355,14 @@ export class DelegationExecutor {
           `跨 Bot 委派写入：${task.calleeAssistantNameSnapshot}（${task.title}）`,
         )
         heldProjectId = task.targetProjectId
-      } catch {
-        // Canceled or timed out while queued — already transitioned.
+      } catch (error) {
+        const pending = this.ledger.getTask(task.id)
+        if (!this.state.closed && pending?.status === 'queued' && pending.attemptCount === task.attemptCount &&
+            !(error instanceof WorkbenchError && error.code === 'CANCELED')) {
+          pending.failureDetail = error instanceof WorkbenchError ? error.message : '工作树占用核对失败。'
+          this.transitionTask(pending,'failed',pending.failureDetail)
+          await this.callbacks?.evaluateBatchConvergence(pending)
+        }
         return
       }
     }
@@ -346,6 +380,18 @@ export class DelegationExecutor {
       if (summary) this.callbacks?.assertSummaryMayStart(summary.id, summary.manualSummary)
       const conv = this.state.directoryRepo.find(BOT_CONVERSATION_KIND, fresh.calleeConversationId)
       if (!conv) throw new WorkbenchError('NOT_FOUND', '隔离委派会话已丢失。', 404)
+      if (fresh.effectivePermission !== 'readOnly' && !fresh.homeDelegation && !fresh.worktreeId)
+        throw new WorkbenchError('CONFLICT','缺少受管工作树，禁止回退到原工程。',409)
+      if (fresh.worktreeId && (!projectRootPath || !fresh.targetProjectId ||
+          (fresh.effectivePermission !== 'readOnly' && !heldProjectId))) {
+        throw new WorkbenchError('CONFLICT','工作树绑定或写保护已丢失，禁止在原检出执行。',409)
+      }
+      const treeRoot = fresh.worktreeId && projectRootPath ? await this.trees.prepare(fresh, projectRootPath) : undefined
+      const liveBeforeStart = this.ledger.requireTask(fresh.id)
+      if (this.state.closed || liveBeforeStart.status !== 'queued' || liveBeforeStart.attemptCount !== fresh.attemptCount) return
+      if (Date.now() >= deadlineMs) return this.handleTaskTimeout(delegationId)
+      if (liveBeforeStart.paused) { this.releaseWriteClaim(delegationId); return }
+      this.callbacks?.assertStart(liveBeforeStart)
       fresh.startRequestId = reqId
       fresh.queuedReason = '正在核对本轮受理结果'
       fresh.paused = false
@@ -359,7 +405,7 @@ export class DelegationExecutor {
         {
           matterId: fresh.matterId,
           delegation: {
-            delegationId: fresh.id, attempt: fresh.attemptCount, traceId: fresh.traceId,
+            delegationId: fresh.id, homeDelegation:fresh.homeDelegation, treeRoot, attempt: fresh.attemptCount, traceId: fresh.traceId,
             matterInvitationId: fresh.matterInvitationId,
             rootConversationId: fresh.rootConversationId, rootConversationTitle: fresh.rootConversationTitle,
             rootJobId: fresh.rootJobId, hopDepth: fresh.hopDepth,
@@ -415,6 +461,7 @@ export class DelegationExecutor {
     task.queuedReason = null
     task.startRequestId = null
     task.lastCalleeJobId = jobId
+    if (task.worktreeId && task.effectivePermission !== 'readOnly') this.trees.started(task)
     task.startedAt ??= new Date().toISOString()
     const attempt = task.attempts.at(-1)!
     attempt.jobId = jobId
@@ -509,6 +556,10 @@ export class DelegationExecutor {
         batch.parentDelegationId === delegationId && (batch.parentAttempt ?? 1) === task!.attemptCount
         && batch.wakeStatus !== 'aborted' && batch.receiptStatus !== 'processed')
       if (pending) {
+        if (task.worktreeId) {
+          this.trees.seal(task)
+          delete task.worktreeKey
+        }
         this.releaseWriteClaim(delegationId)
         task.summaryBatchId = pending.id
         task.waitingReason = '等待本次分工的下属回执全部处理后汇总'

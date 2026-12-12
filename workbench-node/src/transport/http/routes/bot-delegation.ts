@@ -79,6 +79,61 @@ function assertLocalAdmin(ctx: BotsRoutesContext, request: Request, message: str
 }
 
 export function registerBotDelegationRoutes(app: Express, ctx: BotsRoutesContext): void {
+  const taskId = z.string().regex(/^[a-f0-9]{32}$/)
+  const ids = z.array(taskId).min(1).max(16)
+  const fingerprint = z.string().regex(/^[a-f0-9]{64}$/)
+  const action = z.discriminatedUnion('action',[
+    z.object({action:z.literal('inspect'),id:taskId}),
+    z.object({action:z.literal('history'),id:taskId,token:taskId}),
+    z.object({action:z.literal('preview'),ids,materialize:z.boolean().optional(),refs:z.record(taskId,taskId).optional()}),
+    z.object({action:z.literal('verify'),version:z.literal(2),ids,digest:fingerprint,evidence:z.array(z.object({
+      id:z.string().min(1).max(256),status:z.enum(['passed','failed','unavailable']),evidence:z.string().trim().max(1024),
+    })).max(200)}),
+    z.object({action:z.literal('apply'),version:z.literal(2),ids,digest:fingerprint,token:taskId,confirmed:z.literal(true)}),
+    z.object({action:z.literal('inventory'),version:z.literal(2)}),
+    z.object({action:z.literal('recover'),version:z.literal(2),id:taskId,token:taskId}),
+    z.object({action:z.literal('rebuildTrial'),version:z.literal(2),ids,refs:z.record(taskId,taskId)}),
+    z.object({action:z.literal('releaseTrial'),version:z.literal(2),id:taskId}),
+    z.object({action:z.literal('revision'),version:z.literal(2),id:taskId,revision:taskId,accept:z.literal(true).optional()}),
+    z.object({action:z.literal('manageDependency'),version:z.literal(2),id:taskId,dep:taskId,revision:taskId,
+      operation:z.enum(['add','update','remove']),confirmed:z.literal(true)}),
+    z.object({action:z.literal('reconcile'),id:taskId,token:taskId}),
+    z.object({action:z.literal('remove'),id:taskId,digest:fingerprint,discard:z.boolean(),confirmed:z.literal(true)}),
+  ])
+  app.post('/api/bots/delegations/worktrees',ctx.localRead(async request => {
+    assertLocalAdmin(ctx,request,'工作树差异、写回及清理仅限本机有权用户。')
+    const view = ctx.sessionView(request.get('authorization'))
+    if (!view || view.jobId || view.specId) throw new WorkbenchError('FORBIDDEN','限单项入口不能办理工作树。',403)
+    assertDelegationMutationAllowed(ctx, request, '办理工作树操作')
+    const access=resolveDelegationAccess(ctx,request)
+    if (access.readOnly || access.delegatedBy || access.allowedProjectIds) throw new WorkbenchError('FORBIDDEN','工作树操作仅限本机有权用户。',403)
+    const result = action.safeParse(request.body)
+    if (!result.success) throw new WorkbenchError('INVALID_INPUT','工作树请求或确认内容无效。',400)
+    const input = result.data
+    const service = ctx.botDelegation.trees
+    const controller=new AbortController()
+    request.res?.once('close',()=>{if (!request.res?.writableEnded) controller.abort()})
+    const signal=controller.signal
+    const dispatch=async()=>{
+      switch (input.action) {
+        case 'inventory': return service.inventory()
+        case 'recover': return service.recover(input.id,input.token,signal)
+        case 'rebuildTrial': return service.preview(input.ids,true,signal,true,input.refs)
+        case 'releaseTrial': return service.releaseTrial(input.id)
+        case 'revision': return service.revision(input.id,input.revision,input.accept)
+        case 'manageDependency': return service.manageDependency(input.id,input.dep,input.operation,input.revision)
+        case 'inspect': return service.inspect(input.id)
+        case 'history': return service.history(input.id,input.token)
+        case 'preview': return service.preview(input.ids,input.materialize,signal,false,input.refs)
+        case 'verify': return service.verify(input.ids,input.digest,input.evidence,signal)
+        case 'apply': return service.apply(input.ids,input.token,input.digest)
+        case 'reconcile': return service.reconcile(input.id,input.token)
+        case 'remove': await service.remove(input.id,input.digest,input.discard); return {removed:true}
+      }
+    }
+    return {...await dispatch(),apiVersion:2}
+  }))
+
   // Workbench-level delegation guardrails (FR-06, §2.1)
   app.get('/api/settings/delegation-guardrails', (_request, response) => {
     response.json(ctx.botDelegation.getGuardrails())

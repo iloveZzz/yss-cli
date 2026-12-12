@@ -1,3 +1,5 @@
+import { scopeCovers } from './matter-state.js'
+import type { DelegationTaskRecord } from '../../../../protocol/contracts/bot-delegation.js'
 import { WorkbenchError } from '../../../../protocol.js'
 import type { ChannelMatter, MatterScope } from '../../../../protocol/contracts/bot-matter.js'
 import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
@@ -309,6 +311,32 @@ export class ChannelMatterRuntime {
     if (!this.context(m.conversationId).memberIds.includes(assistantId) || (projectId && !this.folder(assistantId, projectId))) {
       forbidden('频道成员或工程范围已变化，不能继续访问。')
     }
+  }
+
+  /** Archiving ends execution, but the owner can still inspect and dispose of a retained result. */
+  canReviewTree(task: DelegationTaskRecord, paths: string[], cleanup: boolean) {
+    const m = task.matterId && this.service.get(task.matterId)
+    const actor = task.calleeAssistantId
+    const project = task.targetProjectId
+    if (!m || !project || m.conversationId !== task.rootConversationId || m.channelId !== task.parentChannelId && !task.parentDelegationId ||
+        this.ports.invalidated(m.conversationId) || !this.folder(actor,project)) return false
+    const catalog = this.ports.directory.find('botCatalog', 'main')
+    const channel = asArray(catalog?.channels).find(item => item.id === m.channelId && !item.archived)
+    const members = asObject(channel?.settings).memberIds
+    if (!Array.isArray(members) || !members.includes(actor) || !members.includes(task.callerAssistantId)) return false
+    if (!cleanup && task.effectivePermission === 'readOnly') return true
+    const grants = m.scopes.filter(s => s.assistantId === actor && s.projectId === project &&
+      s.checkout === task.attempts.at(-1)?.checkoutIdentity && s.status !== 'pending')
+    if (cleanup && (m.status === 'stopping' || !this.mayEdit(actor, project))) return false
+    return grants.some(s => s.status === 'approved' && !s.withdrawnAt) && paths.every(path => {
+      const grant = grants.findLast(s => scopeCovers(s.scope, path))
+      return grant?.status === 'approved' && !grant.withdrawnAt
+    })
+  }
+
+  matchingDelivery(goal: string, projectId: string) {
+    return matchingDeliveries(this.ports.listDeliveries(), instructionText(goal), this.readable, [projectId])
+      .find(delivery => delivery.projectIds.includes(projectId))?.id
   }
 
   canWrite(id: string, assistantId: string, projectId: string, checkout: string, path?: string) {

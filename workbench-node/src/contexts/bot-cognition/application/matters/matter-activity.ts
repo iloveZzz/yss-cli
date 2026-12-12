@@ -57,12 +57,14 @@ export function begin(matter: MatterRecord, input: StartMatterRound, at: string)
   return true
 }
 
-function recordFiles(matter: MatterRecord, files: string[], projectId: string | null, assistantId: string) {
+export function recordFiles(matter: MatterRecord, files: string[], projectId: string | null, assistantId: string, isolated = false, historical = false) {
   if (!files.length) return
   matter.changedFiles = [...new Set([...matter.changedFiles, ...files])]
   if (matter.signoff !== 'automatic') matter.writtenWithoutAutoSignoff = true
+  // Candidate writes count for signoff but do not repair the original or supersede evidence about it.
+  if (isolated) return
   const project = projectId ?? matter.projectId
-  if (matter.needsRepair && !matter.readOnly && !matter.proposedGoal) {
+  if (!historical && matter.needsRepair && !matter.readOnly && !matter.proposedGoal) {
     for (const path of files) {
       const grant = matter.scopes.findLast(s => s.projectId === project && s.assistantId === assistantId && scopeCovers(s.scope, path))
       if (grant?.status !== 'approved' || !repairScope(grant)) continue
@@ -104,7 +106,7 @@ export function update(matter: MatterRecord, jobId: string, patch: MatterRoundUp
   const actualWrite = patch.status === 'running' && !!patch.changedFiles?.length
   if (!actualWrite && isDeepStrictEqual(before, round)) return false
   if (actualWrite || before.changedFiles.length !== round.changedFiles.length) {
-    recordFiles(matter, patch.changedFiles ?? [], round.projectId, round.assistantId)
+    recordFiles(matter, patch.changedFiles ?? [], round.projectId, round.assistantId, !!round.delegationId)
   }
   if (before.status !== round.status) {
     if (round.status === 'failed' && round.reason && !closed(matter)) recordBlock(matter, round.reason, jobId)
@@ -122,7 +124,17 @@ export function syncAttempt(matter: MatterRecord, task: DelegationTaskRecord, at
   let changed = false
   for (const attempt of task.attempts) {
     const prior = matter.tasks.find(entry => entry.id === task.id && entry.attempt === attempt.attempt)
-    const current = task.attemptCount === attempt.attempt
+    const current = task.attemptCount === attempt.attempt && !matter.tasks.some(t => t.id === task.id && t.attempt > attempt.attempt)
+    // A late attempt can contribute new file facts, never the outcome of its successor.
+    if (prior && !current && prior.jobId === attempt.jobId) {
+      const late = (attempt.changeFilePaths ?? []).filter(path => !prior.changedFiles.includes(path))
+      if (late.length) {
+        prior.changedFiles.push(...late)
+        recordFiles(matter, late, prior.projectId, prior.calleeAssistantId, !!task.worktreeId, true)
+        log(matter, at, 'lateFiles', prior.title + ' 第 ' + prior.attempt + ' 次补报修改，当前尝试的结论保持不变。')
+        changed = true
+      }
+    }
     const resumingSummary = prior?.status === 'interrupted' && task.summaryBatchId && task.status === 'waiting_children'
     if (prior && (!current || prior.updatedAt > task.updatedAt ||
         (!unfinished(prior) && prior.status !== task.status && !resumingSummary))) continue
@@ -132,7 +144,7 @@ export function syncAttempt(matter: MatterRecord, task: DelegationTaskRecord, at
       jobId: attempt.jobId, projectId: task.targetProjectId, batchId: attempt.batchId ?? (current ? task.batchId : null),
       status: current ? task.status : attempt.status, inputVersion: attempt.inputVersion ?? null,
       summary: current ? task.resultSummary : attempt.summary,
-      reason: current ? (task.failureDetail ?? task.waitingReason ?? task.queuedReason) : attempt.failureDetail,
+      reason: current ? (task.failureDetail ?? task.waitingReason ?? task.queuedReason ?? task.worktreeNote ?? null) : attempt.failureDetail,
       changedFiles: current ? task.changeFilePaths : (attempt.changeFilePaths ?? []),
       evidenceRef: current ? task.evidenceRef : (attempt.evidenceRef ?? null),
       startedAt: current ? task.startedAt : attempt.startedAt,
@@ -141,7 +153,7 @@ export function syncAttempt(matter: MatterRecord, task: DelegationTaskRecord, at
     if (isDeepStrictEqual(prior, item)) continue
     if (item.changedFiles.some(file => !prior?.changedFiles.includes(file) &&
         !matter.rounds.some(r => r.jobId === item.jobId && r.changedFiles.includes(file)))) {
-      recordFiles(matter, item.changedFiles, item.projectId, item.calleeAssistantId)
+      recordFiles(matter, item.changedFiles, item.projectId, item.calleeAssistantId, !!task.worktreeId, !current)
     }
     if (prior) Object.assign(prior, item)
     else matter.tasks.push(item)
@@ -181,6 +193,7 @@ export function syncReceipt(matter: MatterRecord, batch: DelegationBatchRecord) 
     receipt.status = 'accepted'
     receipt.reason = '接收轮次尚未逐项处理全部回执。'
   }
+  if (prior?.status === 'accepted' && receipt.status === 'generated') return false
   if (isDeepStrictEqual(prior, receipt)) return false
   if (prior) Object.assign(prior, receipt)
   else matter.receipts.push(receipt)

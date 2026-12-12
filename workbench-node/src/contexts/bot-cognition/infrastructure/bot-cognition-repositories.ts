@@ -39,6 +39,11 @@ type BotDirectoryKind =
   | 'botDelegationBatch'
   | 'botDelegationGuardrails'
   | 'botDelegationTask'
+  | 'botDelegationWorktree'
+  | 'botDelegationWrite'
+  | 'botDelegationTrial'
+  | 'botCandidateRevision'
+  | 'botIntegrationSnapshot'
   | 'botEvidence'
   | 'botExternalRequest'
   | 'botFirstRunShaping'
@@ -93,7 +98,7 @@ export class BotDirectoryRepository {
     const kinds: BotDirectoryKind[] = [
       'botAssistantOptions', 'botAttentionReviewed', 'botOverviewDisposition', 'botCanvasSnapshot',
       'botCatalog', 'botChannelMatter', 'botCognitiveReview', 'botConfigSnapshot', 'botConversation', 'botConversationSession',
-      'botCreation', 'botDelegationBatch', 'botDelegationGuardrails', 'botDelegationTask', 'botEvidence',
+      'botCreation', 'botDelegationBatch', 'botDelegationGuardrails', 'botDelegationTask', 'botDelegationWorktree', 'botDelegationWrite', 'botDelegationTrial', 'botCandidateRevision', 'botIntegrationSnapshot', 'botEvidence',
       'botExternalRequest', 'botFirstRunShaping', 'botHomeRestore', 'botHomeSelection', 'botQueuedNote',
       'botSetupGuide', 'botSetupProposal', 'botSetupReceipt', 'botStructuredInput', 'botWatcher',
     ]

@@ -1,4 +1,5 @@
-import { realpathSync, statSync } from 'node:fs'
+import { DelegationSlots, resolveCanonicalProjectKey } from './project-write-slots.js'
+export { resolveCanonicalProjectKey } from './project-write-slots.js'
 import { z } from 'zod'
 import {
   assertQueueTransition,
@@ -8,7 +9,7 @@ import {
   TERMINAL_QUEUE_STATUSES,
   type QueueState,
 } from '../domain/queue-state-machine.js'
-import { probeGitBaseline, type SandboxLeaseRepository } from '../../execution-sandbox/index.js'
+import type { SandboxLeaseRepository } from '../../execution-sandbox/index.js'
 import { identifier, opaqueId, sha256, WorkbenchError } from '../../../protocol.js'
 import { assertMandatorySecurityConstraints, parseSecurityConstraintObject } from '../../../protocol/wire.js'
 import { DOMAIN_EVENT_TYPES } from '../../../kernel/ports/cross-context-ports.js'
@@ -137,21 +138,6 @@ export function isTerminalQueueStatus(status: QueueItemStatus): boolean {
   return TERMINAL_QUEUE_STATUSES.has(status)
 }
 
-/**
- * Normalize a registered project directory into a canonical project identity key.
- * Collapses symlinks, path aliases, and linked worktrees of the same Git repository into one lock key (AC-08).
- */
-export async function resolveCanonicalProjectKey(rootPath: string): Promise<string> {
-  try {
-    const probed = await probeGitBaseline(rootPath)
-    return `git:${probed.baseline.commonDirIdentity.volume}:${probed.baseline.commonDirIdentity.index}`
-  } catch {
-    const real = realpathSync(rootPath)
-    const st = statSync(real)
-    return `dir:${st.dev}:${st.ino}`
-  }
-}
-
 export function isProcessGroupAlive(pgid: number): boolean {
   if (!Number.isInteger(pgid) || pgid <= 0) return false
   try {
@@ -206,6 +192,7 @@ function asLease(raw: ModelRow | null): StoredProcessLease | null {
 export class UnifiedQueueService {
   private readonly handlers = new Map<QueueItemKind, QueueDispatchHandler>()
   private readonly activeDispatchIds = new Set<string>()
+  private readonly managedWrites = new DelegationSlots(() => { this.onChanged?.(); if (!this.closed) void this.pump() })
   private readonly activeImmediateWrites = new Map<string, { claimId: string, title: string, acquiredAt: string }>()
   private pumping = false
   private pumpAgain = false
@@ -360,7 +347,8 @@ export class UnifiedQueueService {
   }
 
   activeImmediateWriteTitle(projectCanonicalKey: string): string | null {
-    return this.activeImmediateWrites.get(projectCanonicalKey)?.title ?? null
+    return this.activeImmediateWrites.get(projectCanonicalKey)?.title
+      ?? [...this.managedWrites.values()].find(c => c.key === projectCanonicalKey)?.title ?? null
   }
 
   /**
@@ -474,7 +462,20 @@ export class UnifiedQueueService {
     return { item: prepared.item, deduplicated: false }
   }
 
-  private assertCanonicalWriteUnlocked(canonicalKey: string): void {
+  restoreDelegationWrite(key: string, tree: string, title: string): ImmediateWriteClaim {
+    return this.managedWrites.restore(key, tree, title)
+  }
+
+  async acquireDelegationWrite(root: string, tree: string, title: string): Promise<ImmediateWriteClaim> {
+    const key = await resolveCanonicalProjectKey(root)
+    if (this.closed) throw new WorkbenchError('UNAVAILABLE', '工作台正在停止。', 503)
+    this.assertCanonicalWriteUnlocked(key, true)
+    const claim = this.managedWrites.acquire(key, tree, title)
+    this.onChanged?.()
+    return claim
+  }
+
+  private assertCanonicalWriteUnlocked(canonicalKey: string, managed = false): void {
     const blocker = this.blockingWriteItemForProject(canonicalKey)
     if (blocker) {
       throw new WorkbenchError(
@@ -483,7 +484,7 @@ export class UnifiedQueueService {
         409,
       )
     }
-    const immediateTitle = this.activeImmediateWriteTitle(canonicalKey)
+    const immediateTitle = managed ? this.activeImmediateWrites.get(canonicalKey)?.title : this.activeImmediateWriteTitle(canonicalKey)
     if (immediateTitle) {
       throw new WorkbenchError(
         'LOCKED',
@@ -900,6 +901,7 @@ export class UnifiedQueueService {
         // 2. Group non-terminal write items by canonical project key; find each project's head.
         const projectHeads = new Map<string, StoredQueueItem>()
         const activeImmediateKeys = new Set<string>(this.activeImmediateWrites.keys())
+        for (const claim of this.managedWrites.values()) activeImmediateKeys.add(claim.key)
         const runningProjectKeys = new Set<string>(activeImmediateKeys)
         for (const item of items) {
           if (!item.writesProject || isTerminalQueueStatus(item.status)) continue

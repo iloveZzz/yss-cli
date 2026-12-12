@@ -220,6 +220,16 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     isConversationBusy: conversationId => botRounds.isConversationBusy(conversationId),
     isConversationInvalidated: conversationId => contextSync.isConversationInvalidated(conversationId),
     isStalled: deps.isStalled,
+    verifiers: deps.verifiers,
+    acquireTree: (root, tree, title) => deps.queue().acquireDelegationWrite(root, tree, title),
+    restoreTree: (key, tree, title) => deps.queue().restoreDelegationWrite(key, tree, title),
+    canReviewMatterTree: (task, paths, cleanup) => botMatters.canReviewTree(task, paths, cleanup),
+    matchingDelivery: (goal, projectId) => botMatters.matchingDelivery(goal, projectId),
+    canWriteMatter: (...args) => botMatters.canWrite(...args),
+    stageWriteback: (task,paths,records) => botMatters.service.stageWriteback(task,paths,records),
+    matterGrants: task => botMatters.service.require(task.matterId!).scopes.filter(s =>
+      s.assistantId===task.calleeAssistantId && s.projectId===task.targetProjectId),
+    matterChecks: id => botMatters.service.require(id).checks.map(c => c.expected),
     acquireProjectWriteLock: (projectRootPath, title) => deps.queue().acquireImmediateWrite(projectRootPath, title),
     onChanged: () => { overviewRef?.invalidate() },
   })
@@ -324,6 +334,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
           }
         } else {
           watchers.closeByTarget({ conversationId: evt.id, reason: evt.kind })
+          if (evt.kind === 'conversation_archived') void botDelegation.trees.archive(evt.id)
           if (evt.kind === 'conversation_deleted') {
             episodicLog.deleteByFilter({ conversationIds: [evt.id] })
             handoff.deleteByConversation(evt.id)

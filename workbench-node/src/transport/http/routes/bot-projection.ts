@@ -15,7 +15,7 @@ export function requireBotDetail(request: Request) {
 
 export function redactPaths<T>(value: T): T {
   if (value == null) return value
-  return JSON.parse(JSON.stringify(value, (key, v) => key === 'checkoutIdentity' || key === 'requestDigest'
+  return JSON.parse(JSON.stringify(value, (key, v) => key === 'checkoutIdentity' || ['requestDigest','worktreeKey','worktreeDependencies','worktreeChecks','worktreeNote','linkedFrom'].includes(key)
     ? undefined : typeof v === 'string'
     ? v.replace(/(?:\/(?:Users|home|private|tmp|var|Volumes|opt|mnt|root|srv|Applications)\/|[A-Za-z]:[\\/])[^\s"'，；。]*/gu, '[本机路径]')
     : v)) as T

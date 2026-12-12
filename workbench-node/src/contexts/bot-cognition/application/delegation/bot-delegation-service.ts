@@ -88,6 +88,8 @@ export class BotDelegationService {
     this.views = new DelegationViewService(state, this.ledger)
   }
 
+  get trees() { return this.executor.trees }
+
   close(): void {
     this.executor.close()
   }
@@ -106,6 +108,7 @@ export class BotDelegationService {
 
   startupReconcile(): void {
     this.batches.startupReconcile()
+    void this.trees.startup().catch(() => {})
   }
 
   hasBlockingForAssistant(assistantId: string): boolean {

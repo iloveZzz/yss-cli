@@ -278,6 +278,9 @@ async function handleReconcile(node: DelegationTreeNodeView) {
 
         <div class="bot-dlg-row-sub">
           <span class="bot-dlg-meta">
+            <span v-if="node.task.worktreeId && !node.maskedUnauthorized" class="font-medium">
+              {{ node.task.worktreeReviewVersion !== undefined ? '只读核对 v' + node.task.worktreeReviewVersion : node.task.worktreeResult === 'written' ? '已写回 · 未提交' : node.task.worktreeResult === 'candidate' ? '隔离成果待采用' : node.task.worktreeResult === 'reclaimed' ? '工作树已回收' : node.task.worktreeResult === 'review' ? '待核对工作树' : '隔离委派' }}
+            </span>
             <span>{{ node.task.targetProjectName ?? '无工程' }}</span>
             <span aria-hidden="true">·</span>
             <span>{{ botPermissionLabels[node.task.effectivePermission] }}</span>

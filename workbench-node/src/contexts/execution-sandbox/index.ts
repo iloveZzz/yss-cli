@@ -109,3 +109,5 @@ export type {
   GuiToolDefinition,
 } from './application/gui-control/gui-types.js'
 export { formatCompactBrowserState } from './application/gui-control/gui-tool-pack.js'
+
+export * as delegationTree from './worktree/delegation-worktree.js'

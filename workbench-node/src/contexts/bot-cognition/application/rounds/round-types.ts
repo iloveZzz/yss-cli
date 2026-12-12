@@ -98,6 +98,8 @@ export interface RoundDelegationContext {
   ancestorAssistantIds: string[]
   deadlineMs: number
   effectivePermission: BotPermission
+  homeDelegation?: boolean
+  treeRoot?: string
   holdsProjectWriteLock: string | null
 }
 

@@ -45,6 +45,19 @@ export class DelegationBatchService {
     this.state.pendingWakeupsByConv.clear()
     const pending = this.ledger.allBatches().filter(b => b.wakeStatus !== 'aborted' && b.receiptStatus !== 'processed')
     for (const task of this.ledger.allTasks()) {
+      if (task.worktreeId && task.effectivePermission!=='readOnly' && task.worktreeKey && (task.status === 'unverifiable' ||
+          (isDelegationNonTerminal(task.status) && (task.status !== 'queued' || task.startRequestId)))) {
+        const restored = this.state.ports?.restoreTree?.(task.worktreeKey, task.worktreeId, '委派进程待核对')
+        if (restored && !this.state.activeWriteClaims.has(task.id))
+          this.state.activeWriteClaims.set(task.id,{projectId:task.targetProjectId!,release:restored.release})
+        else restored?.release()
+        if (task.status !== 'unverifiable') {
+          task.failureCode = 'process_exit_unverified'
+          task.failureDetail = '受管委派重启后待核对原进程，名额和保护保留。'
+          this.executor.transitionTask(task,'unverifiable','restart_during_cancel')
+        }
+        continue
+      }
       if (!isDelegationNonTerminal(task.status)) continue
       if (task.status === 'canceling') {
         task.failureCode = 'process_exit_unverified'
@@ -103,7 +116,7 @@ export class DelegationBatchService {
 
     this.state.pendingWakeupsByConv.delete(conversationId)
 
-    if (cleanupDelegations) {
+    if (cleanupDelegations && !tasks.some(t => t.worktreeId)) {
       const traceIds = new Set(tasks.map(t => t.traceId))
       const allTreeTasks = this.ledger.allTasks().filter(t => traceIds.has(t.traceId) || t.rootConversationId === conversationId)
       const records: Array<{ kind: string; id: string; payload: ModelRow | null }> = []

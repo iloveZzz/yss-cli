@@ -1294,8 +1294,9 @@ function persistCredential(
 export class ScopedVerifierService {
   constructor(private readonly workbench: { store: WorkbenchStore; project(id: string): ModelRow }) {}
 
-  private get store(): WorkbenchStore {
-    return this.workbench.store
+  private get store(): WorkbenchStore { return this.workbench.store }
+  hasActiveWorktreeLease(root: string): boolean {
+    return this.store.extensionRows(ACTIVE_PROCESS_LEASE_KIND).some(row => row.worktree === root && !row.closedAt)
   }
 
   /** Probe current host Scoped Verifier isolation capability (Fail-Closed). */

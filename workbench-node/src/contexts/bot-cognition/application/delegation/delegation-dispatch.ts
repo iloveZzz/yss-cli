@@ -12,6 +12,7 @@ import { sha256, WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow } from '../../../../store.js'
 import { getDefaultAgentRuntimeRegistry, normalizeActiveAgentHost } from '../../../agent-runtime/index.js'
 import { getRoot } from '../../../spec-governance/index.js'
+import { probeGitBaseline } from '../../../execution-sandbox/index.js'
 import { scanStructuredSecrets } from '../../domain/bot-memory-security.js'
 import {
   detectDelegationCycle,
@@ -55,6 +56,7 @@ type Request = {
 type Prepared = Request & {
   projectId: string | null
   checkout: Awaited<ReturnType<DelegationSharedState['admin']['checkout']>> | null
+  sameRepository?: boolean
   previousAttempt?: number
   replay?: DelegationTaskRecord
 }
@@ -363,7 +365,17 @@ export class DelegationDispatcher {
     if (replay) return { ...request, replay, projectId: replay.targetProjectId, checkout: null }
     const { project, previous } = this.check(request)
     const checkout = project.projectId ? await this.state.admin.checkout(project.projectId) : null
-    return { ...request, projectId: project.projectId, checkout, previousAttempt: previous?.attemptCount }
+    const held = request.caller.holdsProjectWriteLock
+    let sameRepository = !!held && held === project.projectId
+    if (checkout && held && !sameRepository && request.input.executionMode === 'sync_wait') {
+      try {
+        const owner = await this.state.admin.checkout(held)
+        const [a,b] = await Promise.all([probeGitBaseline(owner.path),probeGitBaseline(checkout.path)])
+        const x = a.baseline.commonDirIdentity, y = b.baseline.commonDirIdentity
+        sameRepository = x.volume === y.volume && x.index === y.index
+      } catch { sameRepository = true }
+    }
+    return { ...request, projectId: project.projectId, checkout, sameRepository, previousAttempt: previous?.attemptCount }
   }
 
   private batchFor(request: Prepared, task: DelegationTaskRecord, now: string): DelegationBatchRecord | undefined {
@@ -467,11 +479,18 @@ export class DelegationDispatcher {
         attempt, kind, prompt: brief, jobId: null, status: 'queued', startedAt: now, endedAt: null,
         durationMs: null, summary: null, failureCode: null, failureDetail: null, parentJobId: caller.jobId,
         requestId: input.requestId ?? null, requestDigest: sha256(JSON.stringify(input)),
-        inputVersion: checkout?.head ?? null, checkoutIdentity: checkout?.identity ?? null,
+        managedIdentity: checkout?.managedIdentity, inputVersion: checkout?.head ?? null, checkoutIdentity: checkout?.identity ?? null,
       }],
       timeline: [...(previous?.timeline ?? []).slice(-63), { at: now, status: 'queued', reason: kind, attempt }],
     }
     const current = task.attempts.at(-1)!
+    // A staged file outside the delegated scope does not change the approved checkout.
+    // Keep the grant's identity only while the original repository, branch and HEAD match.
+    const oldAttempt=previous?.attempts.at(-1)
+    if (task.matterId && previous?.worktreeId && oldAttempt?.managedIdentity &&
+        oldAttempt.managedIdentity===checkout?.managedIdentity && oldAttempt.checkoutIdentity &&
+        this.state.ports?.canWriteMatter?.(task.matterId,task.calleeAssistantId,checkout.projectId,oldAttempt.checkoutIdentity))
+      current.checkoutIdentity=oldAttempt.checkoutIdentity
     const policy = this.ledger.matterPolicy(task.matterId)?.authorize(task, 'dispatch')
     if (policy?.pauseReason) throw new WorkbenchError('MATTER_PAUSED', policy.pauseReason, 409)
     if ((previous && previous.matterInvitationId !== policy?.matterInvitationId)
@@ -490,22 +509,78 @@ export class DelegationDispatcher {
     }
     const writable = task.effectivePermission !== 'readOnly'
     const pinned = asObj(isolated?.checkout)
+    const initial = 'targetAssistantId' in input ? input : undefined
+    if (initial?.relayFrom && (!checkout || caller.home))
+      throw new WorkbenchError('FORBIDDEN','引用成果必须明确受管工程及当前权限。',403)
+    if (previous?.worktreeResult === 'reclaimed') throw new WorkbenchError('CONFLICT', '工作树已回收，请通过 linkedFrom 新开关联委派。', 409)
+    task.homeDelegation = previous?.homeDelegation ?? !!caller.home
+    if (previous?.worktreeId || initial?.relayFrom || (writable && checkout && !task.homeDelegation)) {
+      if (writable) task.worktreeKey = checkout?.repositoryKey
+      task.worktreeResult = previous?.worktreeResult
+      task.worktreeNote = previous?.worktreeNote
+      if (writable) this.executor.trees.assertIndependent(task)
+      if (initial?.needsLocalChanges) throw new WorkbenchError('CONFLICT', '依赖未提交内容，请等待包含所需修改的可用提交。', 409)
+      const related = (id: string, linked = false) => {
+        const source = this.ledger.requireTask(id)
+        if (!source.worktreeId || source.rootConversationId !== caller.rootConversationId ||
+            source.callerAssistantId !== caller.assistantId || source.parentConversationId !== caller.conversationId ||
+            source.targetProjectId !== task.targetProjectId || source.matterId !== task.matterId ||
+            (source.worktreeResult === 'reclaimed') !== linked || source.sourceTombstone)
+          throw new WorkbenchError('FORBIDDEN', '仅可引用同一来源、同一工程且状态匹配的成果。', 403)
+        return source
+      }
+      const relay = initial?.relayFrom ? related(initial.relayFrom) : undefined
+      if (relay && (!isDelegationFollowUpAllowed(relay.status) || initial?.linkedFrom))
+        throw new WorkbenchError('CONFLICT', '接力前须等原写入者退出并核实原成果。', 409)
+      const prior = previous ?? relay
+      if (prior?.worktreeId) {
+        const record = this.state.directoryRepo.find('botDelegationWorktree',prior.worktreeId)
+        if (!writable && record && typeof record.version === 'number') {
+          if (prior.worktreeReviewVersion!==undefined && prior.worktreeReviewVersion!==record.version)
+            throw new WorkbenchError('CONFLICT','只读核对版本已变化，请重新指定。',409)
+          if (typeof record.revision!=='string' || record.unconfirmed)
+            throw new WorkbenchError('CONFLICT','缺少已核对的有效版本，不能只读接力。',409)
+          task.worktreeReviewRevision=record.revision
+          task.worktreeReviewVersion = record.version
+          task.worktreeNote = '只读核对候选 v' + record.version
+        }
+        if (record?.removed || record?.pending || record?.review || (!writable && !record) ||
+            (record && record.taskId !== prior.id && prior.worktreeReviewVersion === undefined) ||
+            (writable && prior.worktreeReviewVersion !== undefined && (!previous || record?.taskId!==previous.id)))
+          throw new WorkbenchError('CONFLICT','原成果已交接、回收或待核对，请从当前负责人处继续。',409)
+      }
+      task.worktreeId = prior?.worktreeId ?? task.id
+      task.linkedFrom = initial?.linkedFrom ? related(initial.linkedFrom,true).id : previous?.linkedFrom
+      task.worktreeDependencies = [...new Set([...(prior?.worktreeDependencies ?? []), ...(initial?.dependsOn ?? []).map(id => related(id).worktreeId!)])]
+      task.worktreeChecks = [...new Set([...(prior?.worktreeChecks ?? []), ...(initial?.requiredChecks ?? []), ...(initial?.requiredVerifierIds ?? []).map(id=>'verifier:'+id)])]
+      const registered=this.state.ports?.verifiers?.listProjectVerifiers(task.targetProjectId!).items ?? []
+      task.worktreeChecks=task.worktreeChecks.map(label=>{
+        const matches=registered.filter(v=>v.id===label || v.name===label)
+        return matches.length===1 ? 'verifier:'+matches[0].id : label
+      })
+      task.dependencyVersions = this.executor.trees.pinDependencies(task,prior?.dependencyVersions)
+      if (task.worktreeDependencies.includes(task.worktreeId) || this.ledger.allTasks().some(other =>
+        other.id !== task.id && other.worktreeId === task.worktreeId &&
+        (writable || other.effectivePermission !== 'readOnly') && (isDelegationNonTerminal(other.status) || other.status === 'unverifiable')))
+        throw new WorkbenchError('CONFLICT', '原成果仍在使用或存在循环依赖，请先核对。', 409)
+    }
     if (isolated && checkout && (pinned.projectId !== project.projectId || pinned.path !== checkout.path
-        || pinned.branch !== checkout.branch || (writable && pinned.identity && pinned.identity !== checkout.identity))) {
+        || pinned.branch !== checkout.branch || (writable && pinned.identity && (task.worktreeId && pinned.managedIdentity ? pinned.managedIdentity !== checkout.managedIdentity : pinned.identity !== checkout.identity)))) {
       throw new WorkbenchError('CONFLICT', '原委派工程检出已变化，请重新核对后发起新委派。', 409)
     }
-    if (writable && input.executionMode === 'sync_wait' && caller.holdsProjectWriteLock === task.targetProjectId) {
+    if (writable && input.executionMode === 'sync_wait' && (prepared.sameRepository || caller.holdsProjectWriteLock === project.projectId)) {
       throw new WorkbenchError('CONFLICT', '当前轮次持有同一工程写锁，请改用只读或异步委派。', 409, {
         reason: 'DELEGATION_WRITE_LOCK_DEADLOCK_RISK',
       })
     }
-    if (writable) task.queuedReason = '等待工程写锁就绪'
+    if (writable) task.queuedReason = task.worktreeId ? '等待隔离工作树名额' : '等待工程写锁就绪'
     const prompt = buildDelegatedTaskPrompt(task, kind, current.prompt, guardrails.maxDepth)
     const batch = this.batchFor(prepared, task, now)
     task.batchId = current.batchId = batch?.id ?? null
     const repo = this.state.directoryRepo
     repo.collection(BOT_CONVERSATION_KIND).writeInTx(String(conv.id), {
-      ...conv, permission: task.effectivePermission, checkout,
+      ...conv, permission: task.effectivePermission,
+      checkout: task.worktreeId && checkout && current.checkoutIdentity ? {...checkout,identity:current.checkoutIdentity} : checkout,
       title: `[委派] ${task.title}`.slice(0, 256), delegationIsolated: true, delegationId: task.id,
       delegationOrigin: conv.delegationOrigin ?? {
         traceId: task.traceId, parentConversationId: caller.conversationId, rootConversationId: caller.rootConversationId,
@@ -605,6 +680,7 @@ export class DelegationDispatcher {
   }
 
   assertStart(task: DelegationTaskRecord): void {
+    if (task.worktreeId && task.effectivePermission !== 'readOnly') this.executor.trees.assertIndependent(task)
     const caller = this.originalCaller(task)
     const last = task.attempts.at(-1)!
     const manualSummary = task.summaryBatchId ? this.ledger.getBatch(task.summaryBatchId)?.manualSummary : false

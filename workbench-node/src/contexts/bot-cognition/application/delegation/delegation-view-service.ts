@@ -36,10 +36,10 @@ export class DelegationViewService {
     task: DelegationTaskRecord,
     access: DelegationViewAccess,
   ): { visible: boolean; masked?: boolean; task: DelegationTaskRecord } {
-    const restricted = access.kind === 'dsh' || access.kind === 'mobile' || access.delegatedBy
+    const restricted = access.kind === 'dsh' || access.kind === 'mobile' || access.delegatedBy || access.readOnly
     if (restricted) {
       task = JSON.parse(JSON.stringify(task, (key, value) => {
-        if (key === 'checkoutIdentity' || key === 'requestDigest') return undefined
+        if (['worktreeReviewRevision','managedIdentity','dependencyVersions','checkoutIdentity','requestDigest','worktreeKey','worktreeDependencies','worktreeChecks','worktreeNote','linkedFrom'].includes(key)) return undefined
         return typeof value === 'string' ? hideLocalPaths(value) : value
       })) as DelegationTaskRecord
     }
@@ -142,7 +142,7 @@ export class DelegationViewService {
       task,
       receipt,
       calleeArchived,
-      canRetry: canOperate && !isStalled && !calleeArchived && !task.summaryBatchId && isDelegationRetryable(task.status),
+      canRetry: task.worktreeResult !== 'reclaimed' && canOperate && !isStalled && !calleeArchived && !task.summaryBatchId && isDelegationRetryable(task.status),
       canCancel: canOperate && isDelegationNonTerminal(task.status),
       canReconcileUnverifiable: canOperate && isLocalOwner && !isStalled && task.status === 'unverifiable',
       canOpenConversation: canOperate && Boolean(task.calleeConversationId),

@@ -59,6 +59,11 @@ export async function startRoundEditServer(input: {
       throw new WorkbenchError('CANCELED', '本轮写入已失效。', 409)
     }
     const current = await ctx.admin.checkout(checkout.projectId)
+    if (params.delegation?.treeRoot) {
+      const service = ctx.getDelegation()
+      if (!service) throw new WorkbenchError('CANCELED', '委派服务已停止。', 409)
+      service.trees.assertRunning(params.delegation.delegationId, params.delegation.treeRoot, params.delegation.attempt, current)
+    }
     adapter?.validateTarget?.(ctx.store.directory, params.model)
     const catalog = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
     const assistant = asArray(catalog?.assistants).find(bot => bot.id === assistantId && bot.archived !== true)
@@ -76,7 +81,7 @@ export async function startRoundEditServer(input: {
     if (
       !assistant || !conversation || conversation.archived === true ||
       (params.channelId && (!channel || !Array.isArray(memberIds) || !memberIds.includes(assistantId))) ||
-      current.identity !== checkout.identity || asObject(conversation.checkout).projectId !== current.projectId ||
+      (params.delegation?.treeRoot ? current.managedIdentity !== checkout.managedIdentity : current.identity !== checkout.identity) || asObject(conversation.checkout).projectId !== current.projectId ||
       (writing && limitBotPermission(conversation.permission, options.permission) !== params.accessMode) || scope.reason ||
       scope.mode !== params.folderScope?.mode ||
       JSON.stringify(Object.keys(scope.directories).sort()) !== JSON.stringify(Object.keys(params.folderScope.directories).sort()) ||
@@ -111,7 +116,7 @@ export async function startRoundEditServer(input: {
       project: checkout.name,
       branch: checkout.branch,
       head: checkout.head,
-      checkoutPath: checkout.path,
+      checkoutPath: params.delegation?.treeRoot ?? checkout.path,
       path: target.path,
       action: target.action,
       directories: scope.mode === 'selected' ? Object.keys(scope.directories) : ['.'],
@@ -131,7 +136,7 @@ export async function startRoundEditServer(input: {
               ...asObject(row.bot),
               ...(status === 'approved' ? { edit: true } : {}),
               writeApproval: {
-                ...asObject(asObject(row.bot).writeApproval),
+                ...(status === 'pending' ? {} : asObject(asObject(row.bot).writeApproval)),
                 ...approval,
                 status,
                 ...(message ? { message } : {}),
@@ -185,12 +190,12 @@ export async function startRoundEditServer(input: {
         record('denied')
         throw new WorkbenchError('FORBIDDEN', '用户选择继续只读。', 403)
       }
-      await verifyWriteScope()
-      if (!params.delegation?.holdsProjectWriteLock) {
+      await verifyWriteScope(target.path)
+      if (!params.delegation?.holdsProjectWriteLock && !approvalClaim && !params.writeClaim) {
         if (!ctx.projectWriteClaimAcquirer) throw new WorkbenchError('NOT_READY', '工程写入占用服务不可用。', 503)
         approvalClaim = await ctx.projectWriteClaimAcquirer(String(checkout.path), 'Bot · 本轮写入')
       }
-      await verifyWriteScope()
+      await verifyWriteScope(target.path)
       signal.throwIfAborted()
       record('approved')
     } catch (cause) {
@@ -349,6 +354,7 @@ export async function startRoundEditServer(input: {
 
   const delegation = ctx.getDelegation()
   const caller = {
+    home: !!params.home,
     matterId: params.matterId, receivingSummary: params.receivingSummary || params.matterManualSummary,
     conversationId: convId,
     jobId,
@@ -364,9 +370,9 @@ export async function startRoundEditServer(input: {
     hopDepth: params.delegation?.hopDepth ?? 0,
     ancestorAssistantIds: params.delegation?.ancestorAssistantIds ?? [assistantId],
     parentDeadlineMs: params.delegation?.deadlineMs ?? null,
-    holdsProjectWriteLock: params.writeClaim
+    get holdsProjectWriteLock() { return params.writeClaim || approvalClaim
       ? params.boundProjectId
-      : (params.delegation?.holdsProjectWriteLock ?? null),
+      : (params.delegation?.holdsProjectWriteLock ?? null) },
   }
   const base = !adapter?.ordinaryOnly && delegation && !params.fromQueuedNote && !params.fromExternalRequest && !params.matterExpert
     ? delegation.createToolBridge(caller) : undefined
@@ -403,7 +409,7 @@ export async function startRoundEditServer(input: {
       }
       ctx.matters!.assertAccess(params.matterId!, assistantId, params.boundProjectId, !!params.matterExpert, params.delegation?.matterInvitationId)
       if (hasCheckout && !scopeBlocked) await verifyScope(false)
-    } : adapter?.ordinaryOnly ? async () => {
+    } : params.delegation?.treeRoot ? async () => verifyScope(false) : adapter?.ordinaryOnly ? async () => {
       if (controller.signal.aborted || ctx.contextSync?.isConversationInvalidated(convId)) throw new WorkbenchError('CANCELED', '本轮已失效。', 409)
       if (hasCheckout && !scopeBlocked) await verifyScope(false)
       else adapter.validateTarget?.(ctx.store.directory, params.model)

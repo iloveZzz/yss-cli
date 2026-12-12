@@ -149,6 +149,7 @@ export interface DelegationAttemptRecord {
   requestId?: string | null
   requestDigest?: string
   inputVersion?: string | null
+  managedIdentity?: string
   checkoutIdentity?: string | null
   effectivePermission?: BotPermission
   executionMode?: DelegationExecutionMode
@@ -179,6 +180,18 @@ export interface DelegationSourceTombstone {
 }
 
 export interface DelegationTaskRecord {
+  /** Only trusted dispatch may assign a managed workspace. Never expose a filesystem path here. */
+  homeDelegation?: boolean
+  dependencyVersions?: Record<string,string>
+  worktreeId?: string
+  worktreeReviewVersion?: number
+  worktreeReviewRevision?: string
+  worktreeKey?: string
+  worktreeDependencies?: string[]
+  worktreeChecks?: string[]
+  linkedFrom?: string
+  worktreeResult?: 'candidate' | 'written' | 'reclaimed' | 'review'
+  worktreeNote?: string
   id: string
   matterId?: string | null
   /** Pinned to the original invitation even when the same assistant is later invited again. */
@@ -334,6 +347,12 @@ export const delegateToolInputSchema = z.object({
   targetAssistantId: z.string().trim().min(1).max(128),
   title: z.string().trim().min(1).max(120),
   taskBrief: z.string().trim().min(1).max(32_768),
+  relayFrom: z.string().regex(/^[0-9a-f]{32}$/).optional(),
+  linkedFrom: z.string().regex(/^[0-9a-f]{32}$/).optional(),
+  dependsOn: z.array(z.string().regex(/^[0-9a-f]{32}$/)).max(16).optional(),
+  requiredVerifierIds: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/)).max(20).optional(),
+  requiredChecks: z.array(z.string().trim().min(1).max(200)).max(20).optional(),
+  needsLocalChanges: z.boolean().optional(),
   expectedOutputHint: z.string().trim().max(2000).optional(),
   projectTarget: z.string().trim().max(256).optional(),
   executionMode: z.enum(DELEGATION_EXECUTION_MODES).default('async_notify'),
