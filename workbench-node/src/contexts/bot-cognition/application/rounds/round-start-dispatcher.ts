@@ -30,9 +30,11 @@ import {
 } from '../local-bot-prompt.js'
 import { draftFor, matterRequest, planMatter } from '../matters/matter-routing.js'
 import { getFirstRunShapingState } from './round-job-coordinator.js'
+import { assertFitsTurn } from './context-budget.js'
 import { executeRound } from './round-runner.js'
 import {
   BOT_CATALOG_KIND,
+  BOT_FIRST_RUN_SHAPING_KIND,
   BOT_CONVERSATION_KIND,
   BOT_OPTIONS_KIND,
   inferModelSupportsVision,
@@ -606,9 +608,48 @@ export async function startRound(
           asObject(jobRecord.bot).submissionSource = 'mobile'
         }
 
+        const assembled = assembleTurnPromptAndSession(ctx, {
+          matterId: matter?.id, expert: matter?.expert,
+          convId,
+          conv,
+          channel,
+          assistantId: parsed.assistantId,
+          assistantName,
+          jobId,
+          now,
+          host,
+          model: actualModel,
+          roundsCount: rounds.length,
+          trimmedPrompt,
+          rawDraft,
+          recordedReferences,
+          expectedDelivery,
+          checkoutSnapshot,
+          folderScope,
+          accessMode,
+          edit,
+          useHome,
+          homeMaps,
+          options,
+          fromQueuedNote,
+          isDelegationRun,
+          isDelegationWakeup,
+          turnContext,
+          getFirstRunShapingState: id => getFirstRunShapingState(ctx, id),
+        })
+        const plan = assertFitsTurn({
+          prompt: assembled.fullPrompt,
+          used: assembled.sessionResumed ? assembled.sessionRec?.contextUsage?.used : null,
+          window: matchedModelSpec?.contextWindow ?? probe.status.contextWindow,
+          byteLimit: matchedModelSpec?.inputLimits?.maxRequestBytes,
+          images: pickedImages.length,
+        })
         const recordsToSave: Array<{ kind: string, id: string, payload: ModelRow }> = [
           { kind: 'job', id: jobId, payload: encodeDshRecord('job', jobRecord) },
         ]
+        if (assembled.shapingState) recordsToSave.push({
+          kind: BOT_FIRST_RUN_SHAPING_KIND, id: parsed.assistantId, payload: assembled.shapingState,
+        })
         if (homeMaps.length === 1 && !ctx.directoryRepo.has(BOT_HOME_SELECTION_KIND, convId)) {
           const map = homeMaps[0]!
           recordsToSave.push({ kind: BOT_HOME_SELECTION_KIND, id: convId, payload: { homeId: map.id, root: map.root } })
@@ -648,6 +689,7 @@ export async function startRound(
               },
               createdAt: now,
             },
+            { jobId, kind: 'botContextInjection', payload: { ...assembled.trace, ...plan }, createdAt: now },
             { jobId, kind: 'agentDispatching', payload: { host }, createdAt: now },
           ],
         })
@@ -662,36 +704,6 @@ export async function startRound(
             isChannel: Boolean(channel),
           })
         }
-
-        const assembled = assembleTurnPromptAndSession(ctx, {
-          matterId: matter?.id, expert: matter?.expert,
-          convId,
-          conv,
-          channel,
-          assistantId: parsed.assistantId,
-          assistantName,
-          jobId,
-          now,
-          host,
-          model: actualModel,
-          roundsCount: rounds.length,
-          trimmedPrompt,
-          rawDraft,
-          recordedReferences,
-          expectedDelivery,
-          checkoutSnapshot,
-          folderScope,
-          accessMode,
-          edit,
-          useHome,
-          homeMaps,
-          options,
-          fromQueuedNote,
-          isDelegationRun,
-          isDelegationWakeup,
-          turnContext,
-          getFirstRunShapingState: id => getFirstRunShapingState(ctx, id),
-        })
 
         const controller = new AbortController()
         const diffs = new Map<string, FileDiffRecord>()
@@ -710,6 +722,9 @@ export async function startRound(
           isChannel: Boolean(channel),
           isFirstRunShaping: assembled.isFirstRunShaping,
           rawPrompt: trimmedPrompt,
+          nativeResumed: assembled.sessionResumed,
+          historyGap: assembled.historyGap,
+          unknownReceipt: assembled.unknownReceipt,
           staticBaselineDigest: turnContext.staticBaselineDigest,
           seenMemories: turnContext.currentSeenMemories,
           seenProjectFacts: turnContext.currentSeenProjectFacts,

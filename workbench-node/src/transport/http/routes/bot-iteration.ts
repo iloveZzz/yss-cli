@@ -1,27 +1,13 @@
 import { checkProjectAccess } from '../project-access.js'
-import type { Express, Request } from 'express'
+import type { Express } from 'express'
+import { extractActor, registerBotHandoffRoutes } from './bot-handoff.js'
 import { loadRepoProjectFacts } from '../../../contexts/bot-cognition/index.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 import { getRoot } from '../../../contexts/spec-governance/index.js'
 import type { BotsRoutesContext } from '../context.js'
 
-function extractActor(request: Request) {
-  const delegatedBy = typeof request.get('x-yss-delegated-by') === 'string' && request.get('x-yss-delegated-by')!.trim()
-    ? request.get('x-yss-delegated-by')!.trim()
-    : null
-  const viewOnlyHeader = request.get('x-yss-project-role') === 'view'
-  const allowedHeader = request.get('x-yss-allowed-projects')
-  const allowedProjectIds = typeof allowedHeader === 'string' && allowedHeader.trim()
-    ? new Set(allowedHeader.split(',').map(s => s.trim()).filter(Boolean))
-    : null
-  return {
-    delegatedBy,
-    hasProjectReportPermission: viewOnlyHeader ? false : true,
-    allowedProjectIds,
-  }
-}
-
 export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext): void {
+  registerBotHandoffRoutes(app, ctx)
   // === FR-01.5: Local Baseline Metrics (Zero Telemetry) ===
   app.get('/api/bots/baseline-metrics', (request, response) => {
     const actor = extractActor(request)
@@ -562,42 +548,6 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
         limit,
       }),
     })
-  })
-
-  // === FR-03.2 & FR-03.3: Structured 6-Section Handoff Summary ===
-  app.get('/api/bots/conversations/:id/handoff', (request, response) => {
-    const convId = opaqueId.parse(request.params.id)
-    response.json({ draft: ctx.handoff.getLatestForConversation(convId) })
-  })
-
-  app.post('/api/bots/conversations/:id/handoff', ctx.localRead(async (request) => {
-    const convId = opaqueId.parse(request.params.id)
-    const actor = extractActor(request)
-    const draft = await ctx.handoff.generateForConversation(convId, { delegatedBy: actor.delegatedBy })
-    return { draft }
-  }))
-
-  app.post('/api/bots/handoffs/:id/confirm', (request, response) => {
-    const draftId = opaqueId.parse(request.params.id)
-    const actor = extractActor(request)
-    const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
-    const out = ctx.handoff.confirmAndOpenNewConversation(draftId, body, { delegatedBy: actor.delegatedBy })
-    response.json(out)
-  })
-
-  app.post('/api/bots/handoffs/:id/discard', (request, response) => {
-    const draftId = opaqueId.parse(request.params.id)
-    const actor = extractActor(request)
-    const draft = ctx.handoff.discard(draftId, { delegatedBy: actor.delegatedBy })
-    response.json({ draft })
-  })
-
-  app.post('/api/bots/handoffs/:id/stop', (request, response) => {
-    const draftId = opaqueId.parse(request.params.id)
-    const actor = extractActor(request)
-    const stalled = ctx.health.snapshot().status === 'stalled'
-    const out = ctx.handoff.stop(draftId, stalled, { delegatedBy: actor.delegatedBy })
-    response.json(out)
   })
 
   app.post('/api/mandates/:id/handoff', ctx.localRead(async (request) => {

@@ -1,3 +1,5 @@
+import { piCompactionStatus } from '../shared/compaction.js'
+import { extractPiToolErrorDetail } from './pi-tool-error-detail.js'
 import { skillInteractionToolSchema } from '../../../protocol/bot-skill-interaction.js'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -298,39 +300,6 @@ function extractPiToolError(rawResult: unknown): string | undefined {
   if (typeof res.error === 'string') return parseText(res.error)
   if (typeof res.message === 'string') return parseText(res.message)
   return undefined
-}
-
-function extractPiToolErrorDetail(rawResult: unknown): { detail?: string, exitCode?: number } {
-  if (!rawResult || typeof rawResult !== 'object') return {}
-  const res = rawResult as { content?: unknown, error?: unknown, message?: unknown }
-  const texts: string[] = []
-  if (Array.isArray(res.content)) {
-    for (const part of res.content) {
-      if (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string') {
-        const t = (part as { text: string }).text.trim()
-        if (t) texts.push(t)
-      }
-    }
-  }
-  if (!texts.length && typeof res.error === 'string' && res.error.trim()) texts.push(res.error.trim())
-  if (!texts.length && typeof res.message === 'string' && res.message.trim()) texts.push(res.message.trim())
-  const joined = texts.join('\n').trim()
-  if (!joined) return {}
-
-  let exitCode: number | undefined
-  let formatted = joined
-  if (joined.startsWith('{') && joined.endsWith('}')) {
-    try {
-      const parsed = JSON.parse(joined) as Record<string, unknown>
-      const rawCode = parsed.code ?? parsed.exitCode
-      if (typeof rawCode === 'number' && Number.isFinite(rawCode)) exitCode = rawCode
-      formatted = JSON.stringify(parsed, null, 2)
-    } catch {
-      // Keep raw string when not valid JSON.
-    }
-  }
-  const detail = formatted.length > 4096 ? `${formatted.slice(0, 4095)}…` : formatted
-  return { detail, ...(exitCode !== undefined ? { exitCode } : {}) }
 }
 
 export interface PiModelSpec {
@@ -1101,7 +1070,7 @@ export default function yssEditBridge(pi) {
     name: "read",
     label: "读取文件",
     description: "读取允许范围内的工程文本文件。",
-    parameters: Type.Object({ path: Type.String() }),
+    parameters: Type.Object({ path: Type.String(), offset: Type.Optional(Type.Integer({minimum:0})), digest: Type.Optional(Type.String()) }),
     async execute(_id, args, signal) { return callMcp("read", args, signal); }
   });${options.readOnly ? '' : `
   pi.registerTool({
@@ -1602,6 +1571,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       ? probe.status.contextWindow
       : null
     let hostCompacted = false
+    let statsTimeout: NodeJS.Timeout | undefined
     await new Promise<void>((resolvePrompt, rejectPrompt) => {
       let stateReceived = false
       const promptId = 'p1'
@@ -1697,6 +1667,29 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
           }
 
           if (steerChannel.handleEvent(evt)) continue
+          const compaction = piCompactionStatus(evt)
+          if (compaction) {
+            queueEvent('hostCompactionState', { host: 'pi', status: compaction })
+            if (compaction === 'completed') {
+              hostCompacted = true
+              latestContextUsed = null
+              queueEvent('hostCompacted', { host: 'pi', kind: String(evt.type) })
+            }
+            continue
+          }
+          if (evt.type === 'response' && evt.id === 'stats-final' && statsTimeout) {
+            clearTimeout(statsTimeout)
+            statsTimeout = undefined
+            if (evt.success === true) {
+              const stats = (evt.data ?? {}) as Record<string, unknown>
+              const current = stats.contextUsage as Record<string, unknown> | undefined
+              latestContextUsed = typeof current?.tokens === 'number' ? current.tokens : null
+              latestContextSize = typeof current?.contextWindow === 'number' ? current.contextWindow : null
+              queueEvent('acpContextUsage', {used:latestContextUsed, size:latestContextSize})
+            }
+            resolvePrompt()
+            continue
+          }
           if (evt.type === 'response' && evt.id === 's0') {
             if (promptSettled || stateReceived) continue
             if (promptAborted || evt.success !== true) {
@@ -1783,17 +1776,6 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
             } else if (delta?.type === 'text_end') {
               closeMessage()
             }
-            continue
-          }
-
-          if (
-            evt.type === 'auto_compaction_start'
-            || evt.type === 'auto_compaction_end'
-            || evt.type === 'compaction_start'
-            || evt.type === 'compaction_end'
-          ) {
-            hostCompacted = true
-            queueEvent('hostCompacted', { host: 'pi', kind: String(evt.type) })
             continue
           }
 
@@ -1972,7 +1954,12 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
                     : 'Pi 未能连接所选模型服务。请核对网络和当前模型，再试一次。', 503)
                   : new WorkbenchError('IO', 'Pi 本轮模型调用失败。', 503))
               } else {
-                resolvePrompt()
+                // A settled RPC can still answer statistics. A missing response cannot invalidate a successful turn.
+                statsTimeout = setTimeout(() => {
+                  statsTimeout = undefined
+                  resolvePrompt()
+                }, 750)
+                child.stdin?.write(JSON.stringify({ id: 'stats-final', type: 'get_session_stats' }) + '\n')
               }
             }
           }

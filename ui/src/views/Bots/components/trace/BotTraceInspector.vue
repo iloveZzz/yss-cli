@@ -302,6 +302,11 @@ async function downloadGuiFile(fileName: string) {
     // Silent failure avoided by keeping download button responsive on retry.
   }
 }
+const recovery = computed(() => props.trace.contextInjection?.recovery)
+const compactions: Record<string, string> = {
+  disabled:'已核实关闭自动压缩', started:'开始压缩', completed:'已完成压缩', aborted:'已取消压缩',
+  canceled:'已取消压缩', cancelled:'已取消压缩', failed:'压缩失败', unknown:'无法核实压缩状态',
+}
 </script>
 
 <template>
@@ -776,6 +781,20 @@ async function downloadGuiFile(fileName: string) {
               </span>
             </div>
 
+            <div v-if="recovery" class="bt-sub-block space-y-1 text-xs">
+              <strong>{{ recovery.host }} · {{ recovery.restricted ? '受限续聊，执行前核对' : '恢复依据' }}</strong>
+              <p v-if="recovery.source">{{ recovery.source === 'parent' ? '原话题交接' : recovery.source === 'current' ? '本话题确认摘要' : '分支记录' }}{{ recovery.through ? ' · 至第 ' + recovery.through + ' 轮' : '' }}</p>
+              <p v-if="recovery.rounds.length">本话题轮次 {{ recovery.rounds.join('、') }}</p>
+              <p v-if="recovery.earlier || recovery.omitted">早期原话和回执 {{ recovery.earlier }} 轮 · 未完整带入 {{ recovery.omitted }} 轮</p>
+              <p v-if="recovery.unknownReceipt">写入结果待核对，禁止重放原操作。</p>
+              <p v-else-if="recovery.historyGap">材料有缺口，执行前需核对条件。</p>
+              <p>{{ trace.contextInjection.compactionStates?.map(s => compactions[s] || '状态未知').join(' → ') || '自动压缩状态未核实' }}</p>
+            </div>
+            <div v-for="(part,i) in trace.contextInjection.excerpts" :key="i" class="bt-sub-block break-all text-xs">
+              {{ part.path || part.tool }} · {{ part.kind === 'changed' ? '原件版本已变化' : part.kind === 'file' ? '读取字符 ' + (part.start+1) + '–' + part.end : '只保留节选，未另存全文' }} / {{ part.total }}
+              <span v-if="part.previousDigest"> · 旧版本 {{ part.previousDigest.slice(0,12) }} 无法续读</span>
+              <span v-if="part.digest"> · 版本 {{ part.digest.slice(0,12) }}</span>
+            </div>
             <div v-if="trace.contextInjection.deltaSummary?.length" class="bt-sub-block">
               <h5>围栏 Delta 增量热同步</h5>
               <ul class="bt-bullet-list">

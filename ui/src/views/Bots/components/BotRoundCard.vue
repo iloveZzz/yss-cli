@@ -56,24 +56,6 @@ const emit = defineEmits<{ next: []; updated: [job: BotRound]; reviewMemory: [];
   branch: [roundId: string]; contextUsage: [usage: BotContextUsageSnapshot];
   originAllowed: [result: AllowRoundBlockedOriginResult];
   openEmbeddedBrowser: [] }>()
-const liveContextUsage = shallowRef<BotContextUsageSnapshot | null>(null)
-const effectiveRoundUsage = computed(() => liveContextUsage.value ?? props.contextUsage ?? null)
-const activeWatermarkPill = computed(() => {
-  if (terminal.value || !props.isLatestRound) return null
-  const usage = effectiveRoundUsage.value
-  if (!usage || (usage.warningLevel !== 'warn75' && usage.warningLevel !== 'warn90')) return null
-  const percent = usage.ratio !== null ? Math.round(usage.ratio * 100) : null
-  const tokens = usage.used !== null && usage.size !== null
-    ? `${usage.used.toLocaleString('zh-CN')} / ${usage.size.toLocaleString('zh-CN')} tokens`
-    : ''
-  return {
-    tone: usage.warningLevel === 'warn90' ? 'danger' : 'warn',
-    label: usage.warningLevel === 'warn90'
-      ? `上下文 ${percent !== null ? `${percent}%` : '高危'} · 接近上限`
-      : `上下文 ${percent !== null ? `${percent}%` : '偏高'} · 偏高`,
-    title: tokens ? `当前轮次上下文实时占用：${tokens}` : '当前轮次上下文水位偏高',
-  }
-})
 const olderAvailable = shallowRef<boolean>()
 const loadingOlder = shallowRef(false)
 const olderError = shallowRef('')
@@ -101,11 +83,10 @@ const liveStream = useBotRoundLiveStream({
   conversationId: () => props.job.bot.conversationId,
   jobId: () => props.job.id,
   isTerminal: () => terminal.value,
-  currentContextModel: () => props.contextUsage?.model ?? null,
+  currentContextModel: () => props.job.bot.runtime?.model ?? null,
   captureFeedback: () => feedback.capture(),
   onTraceJobUpdated: job => emit('updated', job),
   onContextUsage: (snapshot) => {
-    liveContextUsage.value = snapshot
     emit('contextUsage', snapshot)
   },
 })
@@ -712,16 +693,6 @@ const wakeupPromptOpen = shallowRef(false)
             <template v-if="checkingConnection && !terminal">实时连接待核对 · 最近已知：</template>
             {{ status }}<template v-if="runningStep"> · {{ runningStep.title }}</template>
           </template>
-        </span>
-        <span
-          v-if="activeWatermarkPill"
-          class="bot-ui-pill tabular-nums"
-          :data-tone="activeWatermarkPill.tone"
-          :title="activeWatermarkPill.title"
-          role="status"
-        >
-          <span class="bot-ui-dot" aria-hidden="true" />
-          {{ activeWatermarkPill.label }}
         </span>
       </header>
       <div v-if="error" class="bot-notice bot-round-read-error"

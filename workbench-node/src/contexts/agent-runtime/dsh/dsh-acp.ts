@@ -1,3 +1,4 @@
+import { acpCompactionStatus } from '../shared/compaction.js'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import {
@@ -1517,14 +1518,14 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
         })
         return
       }
-      if (
-        kind === 'compaction'
-        || kind === 'context_compacted'
-        || kind === 'session_compacted'
-        || update.compacted === true
-      ) {
-        hostCompacted = true
-        queueEvent('hostCompacted', { host: 'dsh', kind: kind || 'compacted' })
+      const compaction = acpCompactionStatus(update)
+      if (compaction) {
+        queueEvent('hostCompactionState', { host: 'dsh', status: compaction })
+        if (compaction === 'completed') {
+          hostCompacted = true
+          latestUsageTokens = null
+          queueEvent('hostCompacted', { host: 'dsh', kind: kind || 'compacted' })
+        }
         return
       }
       if (kind === 'usage_update') {
@@ -1542,10 +1543,8 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
         if (used !== null && Number.isFinite(used)) {
           latestUsageTokens = Math.round(used)
         }
-        if (size !== null && Number.isFinite(size) && size > 0) {
-          latestContextSize = Math.round(size)
-        }
-        if (used !== null) {
+        latestContextSize = size !== null && Number.isFinite(size) && size > 0 ? Math.round(size) : null
+        if (used !== null && used >= 0 && Number.isFinite(used)) {
           queueEvent('acpContextUsage', { used: Math.round(used), size: latestContextSize })
         }
       }
@@ -1553,7 +1552,7 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
   })
 
   try {
-    const init = await conn.sendRpc('initialize', { protocolVersion: 1, clientCapabilities: {} }, 12_000)
+    const init = await conn.sendRpc('initialize', { protocolVersion: 1, clientCapabilities: {session:{compaction:{}}} }, 12_000)
     assertInitCapabilities(init, Boolean(options.editServer))
 
     const mcpServers = options.editServer ? [options.editServer.descriptor()] : []

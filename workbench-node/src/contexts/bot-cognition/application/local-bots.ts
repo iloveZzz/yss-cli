@@ -207,6 +207,13 @@ export class LocalBots {
       }
     }
     const rawSession = this.directoryRepo.find(BOT_SESSION_KIND, id) as StoredConversationSession | null
+    const settings = object(owner?.settings)
+    const targetId = settings.defaultAssistantId ? draft.assistantId || settings.defaultAssistantId : saved.ownerId
+    const target = catalog.assistants.find(a => a.id === targetId && !a.archived)
+    const selectedRuntime = object(settings.defaultAssistantId ? object(target?.settings).runtime : saved.runtime ?? settings.runtime)
+    const model = object(selectedRuntime.model)
+    const sameTarget = target && rawSession?.assistantId === targetId && rawSession?.host === selectedRuntime.host &&
+      (!model.id || (rawSession?.contextUsage?.model?.id === model.id && rawSession?.contextUsage?.model?.provider === model.provider))
     const contextSession = rawSession
       ? {
           invalidatedNeedsFresh: rawSession.invalidatedNeedsFresh === true,
@@ -214,7 +221,8 @@ export class LocalBots {
           invalidatedAt: rawSession.invalidatedAt ?? null,
           hostCompacted: rawSession.hostCompacted === true,
           waitingRoundInvalidated: rawSession.waitingRoundInvalidated === true,
-          contextUsage: rawSession.contextUsage ?? null,
+          host:rawSession.host, roundCount:rawSession.roundCount,
+          contextUsage: sameTarget && !rawSession.invalidatedNeedsFresh ? rawSession.contextUsage ?? null : null,
         }
       : {
           invalidatedNeedsFresh: false,
@@ -224,10 +232,12 @@ export class LocalBots {
           waitingRoundInvalidated: false,
           contextUsage: null,
         }
-    const latestHandoff = this.memoryRepo.list(BOT_HANDOFF_DRAFT_KIND)
+    const latest = this.memoryRepo.list(BOT_HANDOFF_DRAFT_KIND)
       .map(r => r as unknown as StoredHandoffDraft)
-      .filter(d => d.targetKind === 'conversation' && d.sourceConversationId === id && d.status !== 'discarded' && d.status !== 'failed')
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0] ?? null
+      .filter(d => d.targetKind === 'conversation' && d.sourceConversationId === id)
+      .sort((a,b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+    const latestHandoff = latest && !contextSession.invalidatedNeedsFresh && latest.status !== 'discarded' && latest.status !== 'failed'
+      ? latest : null
 
     // FR-03.2: Safe tombstone degradation when handoff source conversation S1 has been permanently deleted!
     let handoffSource = saved.handoffSource && typeof saved.handoffSource === 'object' && !Array.isArray(saved.handoffSource)
@@ -237,9 +247,9 @@ export class LocalBots {
       const sourceExists = this.store.hasExtension('botConversation', handoffSource.conversationId)
       if (!sourceExists) {
         handoffSource = {
-          ...handoffSource,
+          sourceRoundCount: handoffSource.sourceRoundCount,
           sourceDeleted: true,
-          tombstoneLabel: '原交接会话已删除',
+          tombstoneLabel: '原交接话题已删除',
         }
       } else {
         handoffSource = { ...handoffSource, sourceDeleted: false }
@@ -286,7 +296,8 @@ export class LocalBots {
       grant,
       contextSession,
       handoffDraft: latestHandoff,
-      ...(handoffSource ? { handoffSource } : {}),
+      ...(contextSession.invalidatedNeedsFresh ? { handoffSummary: null, handoffSections: null, handoffSource: null } : {}),
+      ...(handoffSource && !contextSession.invalidatedNeedsFresh ? { handoffSource } : {}),
       ...(branchSource ? { branchSource } : {}),
       ...(branchHistory.length ? { branchHistory } : {}),
     }

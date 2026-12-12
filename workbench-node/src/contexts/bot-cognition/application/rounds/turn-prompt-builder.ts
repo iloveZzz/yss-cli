@@ -19,11 +19,10 @@ import {
 import { formatConfirmedHandoffForPrompt } from '../handoff/handoff-runtime.js'
 import { composeBotPrompt } from '../local-bot-prompt.js'
 import {
-  BOT_FIRST_RUN_SHAPING_KIND,
   type RoundRuntimeContext,
 } from './round-types.js'
 import {
-  resolvePriorTurns,
+  recoverHistory,
   resolveReferenceExcerpt,
   type ResolvedTurnContext,
 } from './turn-context-assembler.js'
@@ -69,6 +68,10 @@ export function assembleTurnPromptAndSession(
   sessionRec: StoredConversationSession | null
   isFirstRunShaping: boolean
   fullPrompt: string
+  trace: ModelRow
+  shapingState: ModelRow | null
+  historyGap: boolean
+  unknownReceipt: boolean
 } {
   const {
     convId, conv, channel, assistantId, assistantName, jobId, now, host, roundsCount,
@@ -89,9 +92,16 @@ export function assembleTurnPromptAndSession(
     sessionRec
     && sessionRec.invalidatedNeedsFresh !== true
     && !wasHostCompacted
+    && host !== 'mcode'
+    && sessionRec.autoCompactionDisabled === true
+    && !sessionRec.rebuildRequired
     && sessionRec.usedManualSkill !== true
     && sessionRec.host === host
     && sessionRec.assistantId === assistantId
+    && (sessionRec.matterId ?? null) === (input.matterId ?? null)
+    && !isDelegationRun && !input.expert
+    && sessionRec.contextUsage?.model?.id === input.model?.id
+    && sessionRec.contextUsage?.model?.provider === input.model?.provider
     && Number(sessionRec.roundCount ?? -1) === roundsCount
     && sessionRec.staticBaselineDigest === turnContext.staticBaselineDigest,
   )
@@ -110,6 +120,12 @@ export function assembleTurnPromptAndSession(
   const sessionResumed = Boolean(preparedPrior?.available)
   const coldRebuildReason = sessionResumed
     ? null
+    : host === 'mcode' && roundsCount > 0
+      ? 'MiniMax 受限续聊，按工作台依据重新构建，宿主内部整理情况未知'
+      : sessionRec && (sessionRec.matterId ?? null) !== (input.matterId ?? null)
+        ? '事项已切换，仅恢复当前事项允许的材料'
+        : sessionRec?.rebuildRequired && !wasHostCompacted
+        ? '宿主自动压缩开关或结果未核实，已重新构建'
     : sessionRec?.usedManualSkill === true
       ? '上轮使用了仅本轮生效的手动技能，已重新加载正常会话上下文'
       : wasHostCompacted
@@ -147,7 +163,7 @@ export function assembleTurnPromptAndSession(
   const recentWorkEnabled = channel
     ? turnContext.channelSettings?.recentWorkEnabled !== false
     : options.recentWorkEnabled !== false
-  const recentWorkResult = !input.matterId && !sessionResumed && ctx.episodicLog
+  const recentWorkResult = !input.matterId && !input.expert && !isDelegationRun && !sessionResumed && ctx.episodicLog
     ? ctx.episodicLog.buildRecentWorkBrief({
         layer: channel ? 'channel' : 'solo',
         assistantId,
@@ -161,11 +177,19 @@ export function assembleTurnPromptAndSession(
 
   // FR-03.2/3.3: Confirmed handoff summary OR inherited branch context on clean child topic cold start.
   let handoffSummaryBlock: string | null = null
-  if (!sessionResumed && !input.matterId) {
-    if (typeof conv.handoffSummary === 'string' && conv.handoffSummary.trim()) {
+  let cutoff = 0
+  let inherited = false
+  if (!isDelegationRun && !sessionResumed && !input.matterId && !input.expert) {
+    const own = ctx.handoff?.getLatestConfirmedForConversation(convId)
+    if (own?.renderedMarkdown && !own.coverage?.matterId && own.sourceDigest) {
+      cutoff = own.sourceRoundCount
+      handoffSummaryBlock = formatConfirmedHandoffForPrompt(own.renderedMarkdown, String(conv.title ?? '当前话题'))
+    } else if (typeof conv.handoffSummary === 'string' && conv.handoffSummary.trim()) {
+      inherited = true
+      const sourceExists = typeof handoffSourceObj?.conversationId === 'string' && ctx.directoryRepo.find('botConversation', handoffSourceObj.conversationId)
       handoffSummaryBlock = formatConfirmedHandoffForPrompt(
         conv.handoffSummary,
-        String(handoffSourceObj?.title ?? '原话题'),
+        sourceExists ? String(handoffSourceObj?.sourceTitle ?? '原话题') : '原交接话题已删除',
       )
     } else if (Array.isArray(conv.branchHistory) && conv.branchHistory.length > 0) {
       const rawTurns = (conv.branchHistory as ModelRow[]).filter(item => item && typeof item === 'object')
@@ -203,26 +227,22 @@ export function assembleTurnPromptAndSession(
           formattedTurns.join('\n\n'),
         )
       }
-    } else if (roundsCount > 0 && ctx.handoff) {
-      const latestConfirmed = ctx.handoff.getLatestConfirmedForConversation(convId)
-      if (latestConfirmed?.renderedMarkdown) {
-        handoffSummaryBlock = formatConfirmedHandoffForPrompt(
-          latestConfirmed.renderedMarkdown,
-          latestConfirmed.sourceTitle,
-        )
-      }
     }
   }
-
-  // Emit Trace context injection event for full transparency (FR-01.4, FR-02.1, FR-02.3, FR-05.2).
-  ctx.store.commitEffects({
-    events: [
-      {
-        jobId,
-        kind: 'botContextInjection',
-        payload: {
+  const history = sessionResumed || input.expert || isDelegationRun ? null :
+    recoverHistory(ctx, convId, jobId, input.matterId, cutoff, !!handoffSummaryBlock)
+  const historyGap = !!(history?.partial || history?.unknownReceipt)
+  const trace = {
           sessionResumed,
           coldRebuildReason,
+          recovery: {
+            host, restricted: host === 'mcode',
+            source: inherited ? 'parent' : cutoff ? 'current' : handoffSummaryBlock ? 'branch' : null,
+            through: inherited ? handoffSourceObj?.sourceRoundCount : cutoff,
+            rounds: history?.turns.map(t=>t.number) ?? [],
+            earlier: history?.earlier.length ?? 0, omitted: history?.omitted ?? 0,
+            historyGap, unknownReceipt: !!history?.unknownReceipt,
+          },
           deltaSummary: deltaResult.summary,
           residentMemoryCount: sessionResumed ? 0 : turnContext.residentMemories.length,
           dynamicMemoryCount: turnContext.dynamicMemories.length,
@@ -235,31 +255,28 @@ export function assembleTurnPromptAndSession(
           skillIndexCount: sessionResumed ? 0 : turnContext.enabledSkills.length,
           topicHitReasons: turnContext.topicHitReasons,
           hasHandoffSummary: Boolean(handoffSummaryBlock),
-        },
-        createdAt: now,
-      },
-    ],
-  })
+  }
+  let shapingState: ModelRow | null = null
 
   // FR-04.2: Explicit first-run shaping ONLY in personal solo chat, when instruction is empty,
   // NOT from queued note, and NOT manually edit-granted (edit grant respects user choice & exits eligible -> completed).
   let isFirstRunShaping = false
   if (!channel && !fromQueuedNote && !isDelegationRun && !isDelegationWakeup) {
-    const shapingState = getFirstRunShapingState(assistantId)
-    if (shapingState === 'eligible') {
+    const state = getFirstRunShapingState(assistantId)
+    if (state === 'eligible') {
       if (accessMode !== 'readOnly') {
-        ctx.directoryRepo.save(BOT_FIRST_RUN_SHAPING_KIND, assistantId, {
+        shapingState = {
           state: 'completed',
           reason: 'explicit_edit_grant_first_round',
           updatedAt: now,
-        })
+        }
       } else {
         isFirstRunShaping = true
-        ctx.directoryRepo.save(BOT_FIRST_RUN_SHAPING_KIND, assistantId, {
+        shapingState = {
           state: 'shaping',
           jobId,
           updatedAt: now,
-        })
+        }
       }
     }
   }
@@ -277,13 +294,10 @@ export function assembleTurnPromptAndSession(
       ].join('\n')
     : ''
 
-  // On cold rebuild with existing turns, prefer confirmed handoff summary if present; for branched topics retain own rounds alongside branch context.
-  const hasBranchHistory = Array.isArray(conv.branchHistory) && conv.branchHistory.length > 0
-  const priorTurns = sessionResumed
-    ? []
-    : (handoffSummaryBlock && !hasBranchHistory)
-      ? []
-      : input.expert ? [] : resolvePriorTurns(ctx, convId, input.matterId)
+  const priorTurns = history?.turns ?? []
+  const earlier = history?.earlier.length || historyGap ? fenceReferenceBlock('EARLIER_CONSTRAINTS',
+    '仅供核对范围和原动作结果。以下早期用户原话按时间排序，已省略助手回复。新决定只替换同一范围的旧决定。不得复用批准、重放操作或把证据缺失视为没有改动。',
+    [...(history?.earlier ?? []), history?.gap].filter(Boolean).join('\n')) : ''
 
   const composedBase = composeBotPrompt({
     prompt: trimmedPrompt || '请使用本轮选中的技能处理当前会话中的任务。',
@@ -386,7 +400,10 @@ export function assembleTurnPromptAndSession(
     '修订时按题号找最后一次有效决定。前置变化只复查依赖项，保留无关选择。自填矛盾须先追问。组合生成受阻先交付已有部分，允许单独补齐。source=draft 仅保留草稿，尚未确认。正式问题登记须有真实答复标识，登记失败只恢复登记，不重写文件。',
     '跳过和延期不形成决定。回执仅对该版指明的内容有效。试填、采纳推荐、成稿或内容确认都不授权写入。仅用户明确要求应用、目标唯一且有权时核对当前版本差异，通过既有受控工具写入并分别报告真实结果。独立讨论只保留话题稿。',
   ].join('\n')
-  const fullPrompt = [toolLimits, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide]
+  const verify = host === 'mcode' || historyGap || handoffSummaryBlock
+    ? '续办前核对当前目标、版本、最新有效决定、原动作回执和本轮权限。历史可能不完整。关键条件缺失或冲突时，先通过 ask_bot_question 向用户补问，暂停受影响动作。补充条件不授权写入，不重复已完成操作。'
+    : ''
+  const fullPrompt = [verify, earlier, toolLimits, shapingGuidance, receiptSection, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide]
     .filter(Boolean).join('\n\n')
 
   return {
@@ -397,6 +414,6 @@ export function assembleTurnPromptAndSession(
     sessionResumed,
     sessionRec,
     isFirstRunShaping,
-    fullPrompt,
+    fullPrompt, trace, shapingState, historyGap, unknownReceipt: !!history?.unknownReceipt,
   }
 }

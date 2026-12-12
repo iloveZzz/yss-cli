@@ -357,11 +357,14 @@ export function useBotRoundLiveStream(options: UseBotRoundLiveStreamOptions): Us
               options.onContextUsage({
                 used,
                 size,
-                ratio: Math.round(ratio * 10000) / 10000,
+                ratio,
                 warningLevel,
                 model: options.currentContextModel(),
                 reportedAt: new Date().toISOString(),
               })
+            } else {
+              options.onContextUsage({ used, size, ratio:null, warningLevel:'unknown',
+                model:options.currentContextModel(), reportedAt:new Date().toISOString() })
             }
           } else if (event.kind === 'finished') {
             checkingResult.value = true

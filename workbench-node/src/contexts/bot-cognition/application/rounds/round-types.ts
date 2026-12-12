@@ -157,6 +157,9 @@ export interface ExecuteRoundParams {
   isChannel: boolean
   isFirstRunShaping?: boolean
   rawPrompt: string
+  nativeResumed?: boolean
+  historyGap?: boolean
+  unknownReceipt?: boolean
   staticBaselineDigest: string
   seenMemories: SeenBaselineItem[]
   seenProjectFacts: SeenBaselineItem[]

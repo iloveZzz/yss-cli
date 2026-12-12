@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { AlertTriangle, GitBranch, MessageSquarePlus, ShieldAlert } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
-import type { BotContextUsageSnapshot, BotConversationView } from '@/services/workbench-bots'
-import BotHandoffPanel from './BotHandoffPanel.vue'
+import type { BotContextUsageSnapshot, BotConversationView, BotRuntime } from '@/services/workbench-bots'
 
 const props = defineProps<{
   view: BotConversationView
   isChannel: boolean
+  runtime?: BotRuntime | null
   readOnly: boolean
   distillBusy: boolean
   distillError: string
@@ -20,8 +20,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   openFreshConversation: []
   generateHandoff: []
-  handoffUpdated: []
-  handoffOpened: [newConvId: string]
   retryDistill: []
   clearDistillBanner: []
 }>()
@@ -29,7 +27,20 @@ const emit = defineEmits<{
 const conv = computed(() => props.view.conversation)
 const contextSession = computed(() => props.view.contextSession ?? null)
 const isInvalidatedSession = computed(() => contextSession.value?.invalidatedNeedsFresh === true)
-const effectiveUsage = computed(() => props.liveContextUsage ?? contextSession.value?.contextUsage ?? null)
+const effectiveUsage = computed(() => props.liveContextUsage !== undefined ? props.liveContextUsage : contextSession.value?.contextUsage ?? null)
+const limitedKey = computed(() => props.runtime?.host === 'mcode' && !conv.value.archived && !isInvalidatedSession.value
+  ? ['bot-restricted-v1',conv.value.id,props.runtime.model?.provider,props.runtime.model?.id].join('/') : '')
+const showLimits = shallowRef(false)
+watch(limitedKey, key => {
+  try {
+    showLimits.value = !!key && localStorage.getItem(key) !== 'seen'
+    if (showLimits.value) localStorage.setItem(key, 'seen')
+  }
+  catch { showLimits.value = !!key }
+}, { immediate:true })
+function acknowledgeLimits() {
+  showLimits.value = false
+}
 const dismissedWarn75Key = shallowRef('')
 const watermarkBanner = computed(() => {
   if (conv.value.archived || isInvalidatedSession.value) return null
@@ -37,7 +48,7 @@ const watermarkBanner = computed(() => {
   if (!usage || (usage.warningLevel !== 'warn75' && usage.warningLevel !== 'warn90')) return null
   const level = usage.warningLevel
   if (level === 'warn75' && dismissedWarn75Key.value === `${conv.value.id}:warn75`) return null
-  const percent = usage.ratio !== null ? Math.round(usage.ratio * 100) : null
+  const percent = usage.ratio !== null ? Math.floor(usage.ratio * 100 + 1e-9) : null
   const tokens = usage.used !== null && usage.size !== null
     ? `${usage.used.toLocaleString('zh-CN')} / ${usage.size.toLocaleString('zh-CN')} tokens`
     : ''
@@ -59,6 +70,15 @@ const draftingHandoff = computed(() => Boolean(props.handoffBusy) || props.view.
 </script>
 
 <template>
+  <div v-if="limitedKey" class="mx-4 mt-1 flex flex-wrap items-center gap-2 text-xs">
+    <Button variant="outline" size="sm" class="h-6 text-xs" :aria-expanded="showLimits" @click="showLimits ? acknowledgeLimits() : showLimits = true">
+      <ShieldAlert :size="13" /> MiniMax · 受限续聊
+    </Button>
+    <template v-if="showLimits">
+      <p role="status" class="min-w-40 flex-1">宿主可能自行整理历史，工作台无法核实完整范围。可以继续问答。执行前会核对原决定，缺失时先补问。交接可用事实预填。</p>
+      <Button size="sm" variant="ghost" @click="acknowledgeLimits">知道了</Button>
+    </template>
+  </div>
   <!-- FR-02.3 Category B Invalidation Banner -->
   <Transition name="bot-panel-reveal" appear>
     <div
@@ -138,12 +158,12 @@ const draftingHandoff = computed(() => Boolean(props.handoffBusy) || props.view.
           type="button"
           size="sm"
           :variant="watermarkBanner.level === 'warn90' ? 'default' : 'outline'"
-          :disabled="draftingHandoff || Boolean(hasActiveRound)"
+          :disabled="Boolean(hasActiveRound)"
           :title="hasActiveRound ? '本轮结束后可生成交接摘要' : undefined"
           @click="emit('generateHandoff')"
         >
           <GitBranch :size="13" aria-hidden="true" />
-          <span>{{ draftingHandoff ? '正在提取交接摘要…' : '生成交接摘要' }}</span>
+          <span>{{ draftingHandoff ? '查看生成进度' : '整理交接' }}</span>
         </Button>
         <Button
           v-if="watermarkBanner.level === 'warn90' && !readOnly"
@@ -167,18 +187,6 @@ const draftingHandoff = computed(() => Boolean(props.handoffBusy) || props.view.
       </div>
     </div>
   </Transition>
-
-  <!-- FR-03.2 Structured 6-Section Handoff Panel -->
-  <BotHandoffPanel
-    v-if="view.handoffDraft"
-    :conversation-id="conv.id"
-    :draft="view.handoffDraft"
-    :invalidated-needs-fresh="isInvalidatedSession"
-    :read-only="readOnly || conv.archived"
-    @updated="emit('handoffUpdated')"
-    @opened-new-conversation="emit('handoffOpened', $event)"
-    @create-fresh-conversation="emit('openFreshConversation')"
-  />
 
   <!-- FR-06 /learn Distillation Feedback Banner -->
   <div

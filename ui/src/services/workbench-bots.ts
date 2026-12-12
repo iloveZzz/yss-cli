@@ -101,6 +101,9 @@ export interface ConversationSummary {
 export interface BotHandoffSource {
   conversationId: string
   title: string
+  sourceTitle?: string
+  sourceRoundCount?: number
+  browserScopeNarrowed?: boolean
   handoffDraftId?: string
   handedOffAt?: string
   sourceDeleted?: boolean
@@ -155,7 +158,23 @@ export interface BotHandoffSections {
   pendingConstraints: string
   nextSteps: string
 }
+export type HandoffReview = { kind:'verified' | 'resolved' | 'excluded'; note?:string }
+export interface HandoffEvidence {
+  number:number
+  user:string
+  decisions:string[]
+  reply:string
+  receipt:string
+  assistant:string
+}
 export interface BotHandoffDraft {
+  confirmationId?: string
+  targetAssistantId?: string
+  sourceRoundCount?: number
+  coverage?: {
+    total:number; omitted:number; partial:number; inherited:boolean; requiresReview:boolean; matterId:string|null
+    sources:Array<{ id:string; number:number; kind:'full'|'excerpt'|'omitted'; hasFiles:boolean; missingReceipt:boolean; supersededBy?:number; suggestedRevision?:number; conflict?:boolean }>
+  }
   id: string
   revision: number
   targetKind: 'conversation' | 'mandate'
@@ -340,6 +359,7 @@ export interface BotRound extends JobRecord {
     composerReferences?: (BotComposerReference & { source?: string })[]
     images?: UserImageAttachment[]
     delegation?: Record<string, unknown>
+    matterContinuation?: { manual: boolean; requestId: string; expertId?: string }
     delegationWakeup?: { batchId: string; summaryLabel: string } }
 }
 export interface BotCatalog {
@@ -513,6 +533,10 @@ export interface BotTrace {
     skillIndexCount: number
     topicHitReasons: string[]
     hasHandoffSummary?: boolean
+    recovery?: { host:string; restricted:boolean; source:'parent'|'current'|'branch'|null; through?:number; rounds:number[]
+      earlier:number; omitted:number; historyGap:boolean; unknownReceipt:boolean }
+    compactionStates?: string[]
+    excerpts?: Array<{tool:string; kind:'file'|'changed'|'excerpt'; path?:string; digest?:string; previousDigest?:string; start:number; end:number; total:number}>
   } | null
   hostCompacted?: boolean
   homeCommands?: BotTraceHomeCommand[]
@@ -1105,10 +1129,15 @@ export const clearProjectFactSuppressions = (projectId: string) =>
 
 export const getConversationHandoff = (conversationId: string, signal?: AbortSignal) =>
   apiRequest<{ draft: BotHandoffDraft | null }>(`/api/bots/conversations/${encodeURIComponent(conversationId)}/handoff`, { signal })
-export const generateConversationHandoff = (conversationId: string) =>
-  apiRequest<{ draft: BotHandoffDraft }>(`/api/bots/conversations/${encodeURIComponent(conversationId)}/handoff`, { body: {} })
-export const confirmConversationHandoff = (handoffId: string, body: { expectedRevision?: number; sections?: Partial<BotHandoffSections>; title?: string }) =>
-  apiRequest<{ draft: BotHandoffDraft; conversation: BotConversation }>(`/api/bots/handoffs/${encodeURIComponent(handoffId)}/confirm`, { body })
+export const generateConversationHandoff = (conversationId:string, body: { manual:boolean; matterId?:string|null; assistantId:string }) =>
+  apiRequest<{ draft: BotHandoffDraft }>(`/api/bots/conversations/${encodeURIComponent(conversationId)}/handoff`, { body })
+export const getHandoffEvidence = (id:string, jobId:string) =>
+  apiRequest<HandoffEvidence>(`/api/bots/handoffs/${encodeURIComponent(id)}/sources/${encodeURIComponent(jobId)}`)
+export const reconcileHandoff = (id:string, body:{ confirmationId:string; expectedRevision:number }) =>
+  apiRequest<{ accepted:boolean; conversationId:string|null }>(`/api/bots/handoffs/${encodeURIComponent(id)}/reconcile`, { body })
+export const confirmConversationHandoff = (id:string, body: {
+  confirmationId:string; expectedRevision:number; sections:BotHandoffSections; review:HandoffReview
+}) => apiRequest<{ draft: BotHandoffDraft; conversation: BotConversation }>(`/api/bots/handoffs/${encodeURIComponent(id)}/confirm`, { body })
 export const discardConversationHandoff = (handoffId: string) =>
   apiRequest<{ draft: BotHandoffDraft }>(`/api/bots/handoffs/${encodeURIComponent(handoffId)}/discard`, { body: {} })
 export const stopConversationHandoff = (handoffId: string) =>

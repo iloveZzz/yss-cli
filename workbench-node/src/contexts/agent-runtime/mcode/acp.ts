@@ -83,7 +83,7 @@ export function connect(exe: string, root: string, profile: string, signal?: Abo
     })
   }
   async function initialize() {
-    const init = await rpc('initialize', { protocolVersion: 1, clientInfo: { name: 'yss', version: '1' }, clientCapabilities: {} })
+    const init = await rpc('initialize', { protocolVersion: 1, clientInfo: { name: 'yss', version: '1' }, clientCapabilities: { session: { compaction: {} } } })
     const info = object(init.agentInfo)
     const caps = object(init.agentCapabilities)
     const extensions = object(object(init._meta)['minimax-code/extensions']).methods

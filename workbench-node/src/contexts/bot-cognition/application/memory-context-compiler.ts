@@ -57,7 +57,7 @@ export interface MemoryContextCompileInput {
   readonly folderScope: BotFolderScope | null
   readonly referenceText: string | null
   readonly expectedDelivery: readonly string[]
-  readonly priorTurns: ReadonlyArray<{ readonly assistantName: string, readonly prompt: string, readonly reply: string }>
+  readonly priorTurns: ReadonlyArray<{ readonly assistantName: string, readonly prompt: string, readonly reply: string, readonly number?: number }>
   /** FR-02.3: Built-in governed GUI operation discipline injected ONLY for G1-G3 (empty/null for G0). */
   readonly guiGuidance?: string | null
   readonly budget?: MemoryContextBudgetConfig
@@ -267,7 +267,7 @@ export function compileMemoryContext(input: MemoryContextCompileInput): Compiled
   }
   if (!isResumed && input.priorTurns.length) {
     const historyLines = input.priorTurns.map(
-      (t, i) => `### 第 ${i + 1} 轮\n用户：${t.prompt}\n助手「${t.assistantName}」：${t.reply || '（无文本结论）'}`,
+      (t, i) => `### 第 ${t.number ?? i + 1} 轮\n用户：${t.prompt}\n助手「${t.assistantName}」：${t.reply || '（无文本结论）'}`,
     )
     tailSections.push(`# 同会话前序上下文\n${historyLines.join('\n\n')}`)
   }

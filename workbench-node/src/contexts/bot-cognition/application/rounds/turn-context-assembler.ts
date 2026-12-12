@@ -48,34 +48,9 @@ import {
   type RoundRuntimeContext,
 } from './round-types.js'
 
-export function readLatestAgentText(store: WorkbenchStore, jobId: string): string {
-  let cursor = 0
-  let latest = ''
-  let streamingId: unknown
-  let streaming = ''
-  for (;;) {
-    const page = store.jobEvents(jobId, cursor)
-    for (const evt of page.items) {
-      if (evt.kind === 'item/agentMessage/delta') {
-        const payload = asObject(evt.payload)
-        if (typeof payload.delta !== 'string') continue
-        if (streamingId !== payload.itemId) streaming = ''
-        streamingId = payload.itemId
-        streaming = (streaming + payload.delta).slice(0, 4000)
-      } else if (evt.kind === 'item/completed') {
-        const payload = asObject(evt.payload)
-        const item = asObject(payload.item)
-        if (item.type === 'agentMessage' && typeof item.text === 'string' && item.text.trim()) {
-          latest = item.text.trim().slice(0, 4000)
-          streaming = ''
-        }
-      }
-    }
-    if (!page.hasMore || page.items.length === 0) break
-    cursor = page.nextAfter
-  }
-  return streaming.trim() || latest
-}
+import { historicalTurns, matterOf, describeTurn, excerpt, roundAnswers, readLatestAgentText } from '../handoff/conversation-history.js'
+
+export { readLatestAgentText }
 
 /** Read full agent reply text for a round (up to 2 MB, never truncated at 4000 chars) for canvas snapshot extraction. */
 export function readFullRoundAgentText(store: WorkbenchStore, jobId: string): string {
@@ -157,6 +132,59 @@ export function resolveReferenceExcerpt(
     `原任务：${promptSummary}`,
     lastAgentText ? `已保留的回复（节选）：\n${lastAgentText.slice(0, 2200)}` : '原轮没有已保存的助手回复。',
   ].join('\n')
+}
+
+/** Only the current topic has a local cutoff. A parent topic's count never indexes its child. */
+export function recoverHistory(ctx: RoundRuntimeContext, cid: string, jobId: string, matterId?: string, cutoff = 0, hasSummary = false) {
+  const all = historicalTurns(ctx.bots.conversation(cid).rounds, jobId)
+  const eligible = all.map((r, i) => ({ r, number: i + 1 }))
+    .filter(({r,number}) => number > cutoff && matterOf(r) === (matterId ?? null))
+  let remaining = 30_000
+  let partial = false
+  let unknownReceipt = false
+  const turns: Array<{assistantName:string, prompt:string, reply:string, number:number}> = []
+  const earlier: string[] = []
+  const recent = hasSummary ? eligible.length : 6
+  let omitted = 0
+  let earlierBudget = 12_000
+  const missing:number[] = []
+  let left = eligible.length
+  for (const { r, number } of eligible.reverse()) {
+    const id = String(r.id)
+    left--
+    const full = turns.length < recent && remaining > 0
+    const item = describeTurn(r, number, ctx.directoryRepo.find(BOT_EVIDENCE_KIND, id), () => full ? readLatestAgentText(ctx.store, id) : '')
+    unknownReceipt ||= item.missingReceipt
+    const answers = roundAnswers(ctx.store,id)
+    const reply = [...answers.map(a=>'用户答复 · ' + a), item.reply, '原轮回执 · ' + item.receipt].filter(Boolean).join('\n')
+    const chars = item.user.length + reply.length
+    if (full && chars <= remaining) {
+      turns.unshift({number,assistantName:item.assistant,prompt:item.user,reply})
+      remaining -= chars
+      if (item.user.includes('〔') || reply.includes('〔')) {
+        missing.unshift(number)
+        partial = true
+      }
+      continue
+    }
+    remaining = 0
+    const header = `第 ${number} 轮 · ${item.receipt} · `
+    const detail = [...answers.map(a=>'用户答复 · '+a), item.user].join('\n')
+    const available = Math.max(150, Math.floor(earlierBudget / (left + 1)) - header.length)
+    const line = header + excerpt(detail, available)
+    if (line.length > earlierBudget || line.includes('〔')) {
+      omitted++
+      partial = true
+      missing.unshift(number)
+    }
+    if (line.length <= earlierBudget) {
+      earlier.unshift(line)
+      earlierBudget -= line.length
+    }
+  }
+  const gap = missing.length
+    ? '第 ' + missing.slice(0,16).join('、') + (missing.length>16?' 等':'') + ' 轮未完整提供，不能将片段当作完整决定。涉及这些条件时请先补问。' : ''
+  return {turns, earlier, omitted, partial, unknownReceipt, gap}
 }
 
 export function resolvePriorTurns(

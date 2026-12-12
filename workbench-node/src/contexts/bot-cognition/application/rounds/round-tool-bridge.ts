@@ -50,6 +50,8 @@ export async function startRoundEditServer(input: {
   const { ctx, params, privateCwd, readSkillsInTurn, guiBroker, getContextWatermark } = input
   const { jobId, convId, assistantId, controller, diffs, waiters } = params
 
+  let clarificationNeeded = params.historyGap === true
+  let needsFreshApproval = false
   const applying = parseSkillApplication(params.rawPrompt)
   let previewOnly = /(?:仅起草规格与验收预览|留在话题预览|不写入项目|只做预览|不要写入)/u.test(params.rawPrompt)
   let editServer: EditServerHandle | undefined
@@ -100,6 +102,7 @@ export async function startRoundEditServer(input: {
   }
 
   const verifyWriteScope = async (path?: string) => {
+    if (params.unknownReceipt || clarificationNeeded) throw new WorkbenchError('CONFLICT', '历史依据或写入回执尚待核对，未允许写入。', 409)
     await verifyScope(true)
     const checkout = params.checkoutSnapshot
     if (params.matterId && (!checkout || !ctx.matters?.canWrite(params.matterId, assistantId,
@@ -422,8 +425,13 @@ export async function startRoundEditServer(input: {
       if (controller.signal.aborted || ctx.contextSync?.isConversationInvalidated(convId)) throw new WorkbenchError('CANCELED', '本轮已失效。', 409)
       if (hasCheckout && !scopeBlocked) await verifyScope(false)
       else adapter.validateTarget?.(ctx.store.directory, params.model)
+    } : hasCheckout && !scopeBlocked ? async name => {
+      if (name === 'read' || name === 'list_files') await verifyScope(false)
     } : undefined,
     getContextWatermark,
+    onContextExcerpt: payload => {
+      ctx.store.commitEffects({ events: [{ jobId, kind: 'botContextExcerpt', payload, createdAt: new Date().toISOString() }] })
+    },
     ...(params.matterExpert ? {} : wordTools),
     ...(ocrTools ? { ocrTools } : {}),
     ...(delegationTools ? { delegationTools } : {}),
@@ -459,6 +467,21 @@ export async function startRoundEditServer(input: {
     ...(params.accessMode !== 'readOnly'
       ? {
           beforeWrite: async (target, signal) => {
+            if (params.unknownReceipt)
+              throw new WorkbenchError('CONFLICT', '历史写入结果尚未核实，先回查原请求，禁止重放写入。', 409)
+            if (clarificationNeeded) {
+              if (params.delegation) throw new WorkbenchError('CONFLICT', '历史依据有缺口，请返回原话题补充。', 409)
+              const answer = await askQuestion({
+                prompt: '历史记录有未完整带入的材料。本次需要保留哪些条件，哪些工作应排除？',
+                reason: '执行前补齐依据。此答复不授权写入，助手需根据答复重新核对目标。', options: [],
+              }, signal)
+              if (answer.trim()) {
+                clarificationNeeded = false
+                needsFreshApproval = true
+                if (/只读|不要(?:改|写)|先别(?:改|写)|禁止(?:改|写)|停止|取消/.test(answer)) previewOnly = true
+              }
+              throw new WorkbenchError('CONFLICT', '尚未执行。请先核对此答复并调整方案：' + answer, 409)
+            }
             if (params.matterId) await verifyWriteScope(target.path)
             if (previewOnly) throw new WorkbenchError('FORBIDDEN', '当前话题预览和内容答复不授权工程写入。', 403)
             if (applying) {
@@ -468,7 +491,7 @@ export async function startRoundEditServer(input: {
               }
               currentSkillDraft(ctx, params, applying)
               resolveSkillTarget(ctx, params, applying)
-            } else if (params.accessMode === 'requestEdit') {
+            } else if (needsFreshApproval || params.accessMode === 'requestEdit') {
               await ensureWriteApproval(target, signal)
             }
             signal.throwIfAborted()

@@ -43,6 +43,8 @@ export async function executeRound(
   let finalError: { code: string, message: string } | null = null
   let resultPayload: ModelRow | null = null
   let observedHostCompacted = false
+  let autoCompactionDisabled = false
+  let compactionState = 'unknown'
 
   const readSkillsInTurn = new Set([
     ...params.priorReadSkillIds,
@@ -58,7 +60,7 @@ export async function executeRound(
 
     if (!params.matterExpert && !getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly) guiBroker = await createRoundGuiBroker(ctx, params)
 
-    let liveContextUsage = ctx.contextSync?.getSession(convId)?.contextUsage ?? null
+    let liveContextUsage = params.nativeResumed ? ctx.contextSync?.getSession(convId)?.contextUsage ?? null : null
     let lastPersistedUsageRatio: number | null = liveContextUsage?.ratio ?? null
     let lastPersistedWarningLevel = liveContextUsage?.warningLevel ?? 'unknown'
 
@@ -161,17 +163,26 @@ export async function executeRound(
           ctx.onChanged?.()
         },
         onEvent: (kind, payload) => {
+          if (kind === 'hostCompactionState') {
+            const state = asObject(payload)
+            if (state.status === 'disabled') autoCompactionDisabled = true
+            else {
+              compactionState = String(state.status)
+              if (compactionState === 'unknown') autoCompactionDisabled = false
+            }
+          }
           if (kind === 'hostCompacted' || kind === 'botHostCompacted') {
             observedHostCompacted = true
+            liveContextUsage = null
           }
           if (kind === 'acpContextUsage' && payload && typeof payload === 'object') {
             const p = payload as { used?: unknown; size?: unknown }
             const usedVal = typeof p.used === 'number' && Number.isFinite(p.used) ? p.used : null
             const sizeVal = typeof p.size === 'number' && Number.isFinite(p.size) ? p.size : null
-            if (usedVal !== null) {
+            if (usedVal !== null || sizeVal !== null || p.used === null) {
               const nextUsage = computeContextUsageSnapshot({
                 used: usedVal,
-                size: sizeVal ?? liveContextUsage?.size ?? null,
+                size: sizeVal,
                 model: params.model,
               })
               liveContextUsage = nextUsage
@@ -226,6 +237,7 @@ export async function executeRound(
         host,
         assistantId,
         roundCount: nextRoundCount,
+        matterId: params.matterId ?? null,
         staticBaselineDigest: params.staticBaselineDigest,
         ...(res.sessionId ? { dshSessionId: res.sessionId } : {}),
         ...(nextSessionFile ? { piSessionFile: nextSessionFile } : {}),
@@ -236,6 +248,9 @@ export async function executeRound(
         seenRepoFactsSecurityState: params.seenRepoFactsSecurityState,
         readSkillIds: [...readSkillsInTurn],
         hostCompacted: turnCompacted,
+        rebuildRequired: !autoCompactionDisabled || compactionState === 'started' || compactionState === 'failed' || params.historyGap || turnCompacted,
+        compactionState: turnCompacted ? 'completed' : compactionState,
+        autoCompactionDisabled,
         ...(params.usedManualSkill ? { usedManualSkill: true } : {}),
         invalidatedNeedsFresh: liveSession?.invalidatedNeedsFresh === true,
         invalidatedReason: liveSession?.invalidatedReason ?? null,

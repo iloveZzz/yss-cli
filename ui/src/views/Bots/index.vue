@@ -27,7 +27,7 @@ import { agentHostLabels, answerJob, type PiModel } from '@/services/workbench-p
 import { getDesktopBrowserBridge } from '@/services/desktop-browser'
 import {
   botPermissionLabels, limitBotPermission, chooseBotAvatar, isBotAvatar, defaultBotHost,
-  generateConversationHandoff, getBotArchiveImpact, getBotCheckout, getBotConfiguration, getBotConversation, getBotHomeWorkspace,
+  getBotArchiveImpact, getBotCheckout, getBotConfiguration, getBotConversation, getBotHomeWorkspace,
   getBotRuntime, runMemoryDistill, stopMemoryDistill,
   type AppliedSetupEntity, type Assistant, type AssistantSettings, type BotArchiveImpact, type BotAvatarChoice, type BotCanvasSnapshot,
   type BotCheckout, type BotConfiguration, type BotContextUsageSnapshot, type BotHomeWorkspace, type BotPermission, type BotDistillRunItem, type BotFolder,
@@ -63,6 +63,7 @@ import type { SkillValues } from '@yss/protocol/bot-skill-interaction'
 import SkillCard from './components/skill/SkillCard.vue'
 const SkillPane = defineAsyncComponent(() => import('./components/skill/SkillPane.vue'))
 import BotConfigHistoryPanel from './components/BotConfigHistoryPanel.vue'
+import BotHandoffPanel from './components/BotHandoffPanel.vue'
 import BotContextBanners from './components/BotContextBanners.vue'
 import BotContextStatus from './components/BotContextStatus.vue'
 import BotQuickModelMenu from './components/BotQuickModelMenu.vue'
@@ -120,18 +121,18 @@ const { catalog, selected, view, editor, hasTask, active, profileOwner, channelO
 const { matters, draftKey, inputPending, canSend, selectedRecipients, invalidRecipients, hostId, targetMatter, selectionRequired, conflictingMatter,
   routeChanged, multipleWhileTaken } = state
 const optimisticRound = computed(() => (selected.value ? optimisticRounds[selected.value] : undefined))
-const liveContextUsageEntry = shallowRef<{ conversationId: string; usage: BotContextUsageSnapshot } | null>(null)
+const liveContextUsageEntry = shallowRef<{ jobId: string; usage: BotContextUsageSnapshot } | null>(null)
 const effectiveLiveContextUsage = computed<BotContextUsageSnapshot | null>(() => {
-  const convId = view.value?.conversation.id
-  const persisted = view.value?.contextSession?.contextUsage ?? null
-  const live = convId && liveContextUsageEntry.value?.conversationId === convId ? liveContextUsageEntry.value.usage : null
-  if (!live) return persisted
-  if (!persisted) return live
-  return live.reportedAt >= persisted.reportedAt ? live : persisted
+  const session = view.value?.contextSession
+  const current = runtime.value
+  if (session?.invalidatedNeedsFresh) return null
+  const live = liveContextUsageEntry.value
+  const measured = live && active.value?.id === live.jobId
+    ? live.usage
+    : session?.host === current?.host ? session?.contextUsage : null
+  if (!measured || (current?.model && (measured.model?.provider !== current.model.provider || measured.model?.id !== current.model.id))) return null
+  return measured
 })
-function handleRoundContextUsage(conversationId: string, usage: BotContextUsageSnapshot) {
-  liveContextUsageEntry.value = { conversationId, usage }
-}
 const composerPulse = shallowRef(false)
 let composerPulseTimer: ReturnType<typeof setTimeout> | undefined
 function pulseComposer() {
@@ -1941,22 +1942,15 @@ const distillRun = shallowRef<BotDistillRunItem | null>(null)
 const distillNotice = shallowRef('')
 const distillError = shallowRef('')
 
-async function handleGenerateHandoff() {
+const handoffOpen = shallowRef(false)
+watch(selected, () => { handoffOpen.value = false })
+function handleGenerateHandoff() {
+  if (!conv.value || active.value || isInvalidatedSession.value || dshReadOnlyView.value) return
   if (channelOwner.value && matters.unfinished.length) {
     showForm('new-dialogue')
     return
   }
-  if (!conv.value || handoffBusy.value || active.value || isInvalidatedSession.value || dshReadOnlyView.value) return
-  handoffBusy.value = true
-  errors[conv.value.id] = ''
-  try {
-    await generateConversationHandoff(conv.value.id)
-    await state.open(conv.value.id)
-  } catch (cause) {
-    errors[conv.value.id] = errorMessage(cause)
-  } finally {
-    handoffBusy.value = false
-  }
+  handoffOpen.value = true
 }
 
 async function handleLearnDistill() {
@@ -2836,6 +2830,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <BotContextBanners
           :view="view"
           :is-channel="Boolean(channelOwner)"
+          :runtime="runtime"
           :read-only="dshReadOnlyView"
           :distill-busy="distillBusy"
           :distill-error="distillError"
@@ -2845,10 +2840,23 @@ const pageActionsInToolbar = useDshPageActions(() => {
           :live-context-usage="effectiveLiveContextUsage"
           @open-fresh-conversation="openFreshConversationForOwner"
           @generate-handoff="handleGenerateHandoff"
-          @handoff-updated="state.open(conv.id)"
-          @handoff-opened="handleHandoffOpened"
           @retry-distill="handleLearnDistill"
           @clear-distill-banner="distillError = ''; distillNotice = ''"
+        />
+        <BotHandoffPanel
+          v-if="!dshReadOnlyView"
+          :key="conv.id"
+          v-model:open="handoffOpen"
+          :view="view"
+          :limited="runtime?.host === 'mcode'"
+          :target-id="recipient?.id"
+          :active="!!active || hasReceipt || Boolean(channelOwner && matters.unfinished.length)"
+          :matters="matters.items"
+          :current-matter="matters.currentId"
+          :save-draft="state.saveDraft"
+          @busy="handoffBusy = $event"
+          @updated="id => selected === id && state.open(id)"
+          @opened-new-conversation="handleHandoffOpened"
         />
         <div class="bot-conversation-shell">
           <div ref="messageArea" v-scroll-edges class="bot-conversation scroll-fade-y" :aria-label="channelOwner ? '频道消息' : '助手消息'">
@@ -2929,7 +2937,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   :prepare-question-continuation="isInvalidatedSession ? undefined : prepareQuestionContinuation"
                   @review-memory="reviewMemory" @quote="addReference" @source="openReference" @continue="prepareFollowup"
                   @branch="handleBranchTopic"
-                  @context-usage="usage => conv && handleRoundContextUsage(conv.id, usage)"
+                  @context-usage="usage => liveContextUsageEntry = { jobId: job.id, usage }"
                   @origin-allowed="handleOriginAllowed"
                   @open-embedded-browser="openBrowserPane(false)"
                   @updated="state.updateRound" />
@@ -3195,7 +3203,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               </template>
               <template v-else>
                 <Button size="sm" variant="outline" type="button" :disabled="operation || Boolean(active)" @click="openFreshConversationForOwner">新建视觉话题</Button>
-                <Button v-if="view.rounds.length > 0" size="sm" variant="ghost" type="button" :disabled="handoffBusy || Boolean(active)" @click="handleGenerateHandoff">生成交接摘要</Button>
+                <Button v-if="view.rounds.length > 0" size="sm" variant="ghost" type="button" :disabled="Boolean(active)" @click="handleGenerateHandoff">整理交接</Button>
               </template>
               <Button size="sm" variant="ghost" type="button" @click="clearAllDraftImages">移除全部图片</Button>
             </div>

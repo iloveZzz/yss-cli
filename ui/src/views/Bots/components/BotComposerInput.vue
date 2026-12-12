@@ -203,7 +203,7 @@ function handlePaste(event: ClipboardEvent) {
         </button>
       </span>
     </div>
-    <InputGroupTextarea id="bot-draft" :model-value="text" :aria-label="nextRound ? '下一轮草稿' : '本轮任务'" rows="2" maxlength="32000"
+    <InputGroupTextarea id="bot-draft" :model-value="text" :aria-label="nextRound ? '下一轮草稿' : '本轮任务'" rows="2"
       :disabled="disabled" :placeholder="placeholder" aria-autocomplete="list"
       :aria-controls="trigger && !status ? popupId : undefined"
       :aria-activedescendant="trigger && !status ? optionId(index) : undefined"

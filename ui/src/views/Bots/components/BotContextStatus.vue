@@ -19,7 +19,7 @@ const emit = defineEmits<{
 }>()
 
 const open = shallowRef(false)
-const usage = computed(() => props.liveContextUsage ?? props.view.contextSession?.contextUsage)
+const usage = computed(() => props.liveContextUsage !== undefined ? props.liveContextUsage : props.view.contextSession?.contextUsage)
 const source = computed(() => props.view.conversation.handoffSource)
 const canHandoff = computed(() => !props.readOnly && props.view.rounds.length > 0 && !props.view.contextSession?.invalidatedNeedsFresh)
 const drafting = computed(() => props.handoffBusy || props.view.handoffDraft?.status === 'handoffDrafting')
@@ -27,7 +27,8 @@ const occupancy = computed(() => {
   const current = usage.value
   if (!current || current.warningLevel === 'unknown' || current.ratio === null || current.used === null || current.size === null) return null
   return {
-    percent: Math.round(current.ratio * 100),
+    percent: Math.floor(current.ratio * 100 + 1e-9),
+    small: current.ratio > 0 && current.ratio < 0.01,
     tokens: `${current.used.toLocaleString('zh-CN')} / ${current.size.toLocaleString('zh-CN')} tokens`,
   }
 })
@@ -37,7 +38,8 @@ const warning = computed(() => {
   return ''
 })
 const tone = computed(() => usage.value?.warningLevel === 'warn90' ? 'danger' : usage.value?.warningLevel === 'warn75' ? 'warn' : 'brand')
-const label = computed(() => occupancy.value ? `上下文 ${occupancy.value.percent}%` : '上下文未知')
+const percentage = computed(() => occupancy.value?.small ? '<1' : occupancy.value?.percent)
+const label = computed(() => occupancy.value ? `上下文 ${percentage.value}%` : '上下文未知')
 </script>
 
 <template>
@@ -47,7 +49,7 @@ const label = computed(() => occupancy.value ? `上下文 ${occupancy.value.perc
         :data-tone="tone" :aria-label="warning ? `${label}。${warning}` : label">
         <Gauge :size="15" aria-hidden="true" />
         <span class="bot-context-trigger-label">上下文</span>
-        <strong class="bot-context-trigger-value">{{ occupancy ? `${occupancy.percent}%` : '未知' }}</strong>
+        <strong class="bot-context-trigger-value">{{ occupancy ? `${percentage}%` : '未知' }}</strong>
         <ChevronDown :size="12" class="bot-context-chevron" aria-hidden="true" />
       </Button>
     </PopoverTrigger>
@@ -60,11 +62,11 @@ const label = computed(() => occupancy.value ? `上下文 ${occupancy.value.perc
             <p v-if="occupancy">{{ occupancy.tokens }}</p>
             <p v-else>最近一次模型调用的窗口占用未知</p>
           </div>
-          <strong v-if="occupancy" class="bot-context-metric-value">{{ occupancy.percent }}<span>%</span></strong>
+          <strong v-if="occupancy" class="bot-context-metric-value">{{ percentage }}<span>%</span></strong>
         </div>
         <template v-if="occupancy">
           <div class="bot-ui-meter" role="progressbar" aria-label="最近一次模型调用的上下文占用"
-            :aria-valuenow="Math.min(100, Math.max(0, occupancy.percent))" :aria-valuetext="`${occupancy.percent}%`">
+            :aria-valuenow="Math.min(100, Math.max(0, occupancy.percent))" :aria-valuetext="`${percentage}%`">
             <div class="bot-context-meter-fill" :style="{ '--bot-context-fill': Math.min(1, Math.max(0, occupancy.percent / 100)) }" />
           </div>
         </template>
@@ -73,15 +75,20 @@ const label = computed(() => occupancy.value ? `上下文 ${occupancy.value.perc
       <div v-if="source || canHandoff" class="bot-context-handoff">
         <div v-if="source" class="bot-context-source">
           <span>交接来源</span>
+          <p v-if="source.browserScopeNarrowed">新话题已收窄浏览器权限，不再连接本机 Chrome。</p>
           <p v-if="source.sourceDeleted">{{ source.tombstoneLabel || '原交接话题已删除' }}</p>
           <Button v-else type="button" variant="link" size="sm" class="h-auto max-w-full px-0"
             @click="open = false; emit('chooseConversation', source.conversationId)">
-            <span class="truncate" :title="source.title">{{ source.title }}</span>
+            <span class="truncate" :title="source.sourceTitle || source.title">{{ source.sourceTitle || source.title || '查看原话题' }}</span>
           </Button>
         </div>
+        <details v-if="source && view.conversation.handoffSummary" class="text-xs">
+          <summary class="cursor-pointer py-1">查看已确认摘要 · 不继承批准</summary>
+          <p class="max-h-52 overflow-y-auto whitespace-pre-wrap break-words">{{ view.conversation.handoffSummary }}</p>
+        </details>
         <Button v-if="canHandoff" type="button" size="sm" :variant="tone === 'danger' ? 'default' : 'outline'"
-          class="w-full" :disabled="drafting || hasActiveRound" @click="open = false; emit('generateHandoff')">
-          <GitBranch :size="14" aria-hidden="true" />{{ drafting ? '正在提取交接摘要…' : '生成交接摘要' }}
+          class="w-full" :disabled="hasActiveRound" @click="open = false; emit('generateHandoff')">
+          <GitBranch :size="14" aria-hidden="true" />{{ drafting ? '查看生成进度' : view.handoffDraft?.status === 'handoffReady' ? '审阅交接摘要' : '整理交接' }}
         </Button>
         <p v-if="canHandoff && hasActiveRound && !drafting" class="text-xs text-muted-foreground">本轮结束后可生成交接摘要。</p>
       </div>

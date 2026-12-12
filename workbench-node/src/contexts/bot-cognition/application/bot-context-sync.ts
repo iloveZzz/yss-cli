@@ -85,7 +85,7 @@ export function computeContextUsageSnapshot(params: {
   if (used === null || size === null) {
     return { used, size, ratio: null, warningLevel: 'unknown', model: params.model, reportedAt }
   }
-  const ratio = Number((used / size).toFixed(4))
+  const ratio = used / size
   const warningLevel: ContextUsageSnapshot['warningLevel'] =
     ratio >= CONTEXT_WARN_90_THRESHOLD
       ? 'warn90'
@@ -336,13 +336,15 @@ export class BotContextSyncService {
     const records: Array<{ kind: string, id: string, payload: ModelRow }> = [
       { kind: BOT_SESSION_KIND, id: conversationId, payload: nextSess as unknown as ModelRow },
     ]
-    if (rawDraft && rawDraft.reference) {
+    if (rawDraft?.reference || conv.handoffSummary || conv.handoffSource || conv.branchSource) {
       records.push({
         kind: BOT_CONVERSATION_KIND,
         id: conversationId,
         payload: {
           ...conv,
-          draft: { ...rawDraft, reference: null, version: Number(rawDraft.version ?? 0) + 1 },
+          handoffSummary: null, handoffSource: null, handoffSections: null,
+          branchSource: null,
+          draft: { ...rawDraft, reference: null, version: Number(rawDraft?.version ?? 0) + 1 },
           version: Number(conv.version ?? 0) + 1,
         },
       })

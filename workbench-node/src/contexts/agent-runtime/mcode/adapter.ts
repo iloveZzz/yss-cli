@@ -1,3 +1,4 @@
+import { acpCompactionStatus } from '../shared/compaction.js'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { WorkbenchError } from '../../../protocol.js'
@@ -145,6 +146,7 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
       }
       client.listen(sid, u => {
         const kind = u.sessionUpdate
+        const compaction = acpCompactionStatus(u)
         const delta = object(u.content).text
         if (kind === 'agent_message_chunk' && typeof delta === 'string') {
           text += delta
@@ -154,9 +156,13 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
           used = count(u.used)
           size = count(u.size)
           emit('acpContextUsage', { used, size })
-        } else if (kind === 'compaction' || kind === 'session_compacted' || u.compacted === true) {
-          hostCompacted = true
-          emit('hostCompacted', { host: this.hostId })
+        } else if (compaction) {
+          emit('hostCompactionState', { host: this.hostId, status: compaction })
+          if (compaction === 'completed') {
+            hostCompacted = true
+            used = null
+            emit('hostCompacted', { host: this.hostId })
+          }
         } else if (kind === 'tool_call' || kind === 'tool_call_update') {
           const id = String(u.toolCallId ?? '')
           const start = kind === 'tool_call'

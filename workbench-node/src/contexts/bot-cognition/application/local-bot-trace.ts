@@ -1,3 +1,4 @@
+import { contextTrace } from './rounds/context-trace.js'
 import { terminalJobStatus } from '../../../kernel/storage/history.js'
 import { readJob } from '../../../kernel/storage/local-activities.js'
 import { asArray, asObject, epochMs, failureLabel, toolTitle, type TraceStep } from './local-bot-prompt.js'
@@ -155,10 +156,7 @@ export function buildBotRoundTrace(
   const homeCommands = new Map<string, ModelRow>()
   let usage: ModelRow | null = null
   const usageTimeline: ModelRow[] = []
-  let contextUsage: ModelRow | null = null
-  const contextUsageTimeline: ModelRow[] = []
-  let contextInjection: ModelRow | null = null
-  let hostCompacted = false
+  const context = contextTrace(restricted)
   const readOnlyToolCalls: ModelRow[] = []
   const guiEvidence: ModelRow[] = []
   let model: { provider: string, id: string } | null = null
@@ -753,27 +751,12 @@ export function buildBotRoundTrace(
           })
           break
         }
-        case 'acpContextUsage': {
-          const used = asFiniteNumber(p.used) ?? null
-          const rawSize = asFiniteNumber(p.size)
-          const size = rawSize !== undefined && rawSize > 0 ? rawSize : null
-          if (used !== null) {
-            const snapshot = {
-              reportedAt: at,
-              used,
-              size,
-              ratio: size ? Number((used / size).toFixed(4)) : null,
-            }
-            contextUsage = snapshot
-            contextUsageTimeline.push(snapshot)
-          }
-          break
-        }
+        case 'acpContextUsage':
         case 'botContextInjection':
-          contextInjection = p
-          break
+        case 'hostCompactionState':
+        case 'botContextExcerpt':
         case 'hostCompacted':
-          hostCompacted = true
+          context.record(evt.kind, p, at)
           break
         case 'botReadOnlyToolCall': {
           const rawTool = typeof p.tool === 'string' ? p.tool : ''
@@ -958,10 +941,7 @@ export function buildBotRoundTrace(
     },
     usage,
     usageTimeline,
-    contextUsage,
-    contextUsageTimeline,
-    contextInjection,
-    hostCompacted,
+    ...context.snapshot(),
     readOnlyToolCalls,
     guiEvidence,
     homeCommands: [...homeCommands.values()].slice(-20).map(command => (

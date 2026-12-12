@@ -1,3 +1,5 @@
+import { WorkbenchError } from '../../protocol.js'
+import { getRoot } from '../spec-governance/index.js'
 import type { WorkbenchStore } from '../../store.js'
 import type { UnitOfWork } from '../../kernel/storage/unit-of-work.js'
 import type { DomainEventBus } from '../../runtime/event-bus.js'
@@ -146,6 +148,12 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     onChanged: () => overviewRef?.invalidate(),
   })
   const handoff = new BotHandoffService(deps.store, contextSync, {
+    verifyProject(id, path) {
+      const project = deps.workbench.project(id)
+      const root = getRoot(project)
+      if (!project.active || (path && root !== path)) throw new WorkbenchError('CONFLICT', '原工程暂不可核对，请恢复原检出后继续。', 409)
+      return root
+    },
     hasPendingCoordination: id => botMatters.service.hasOpen(id) || !!delegationRef?.hasBlockingForConversation(id),
     directoryRepo: botDirectoryRepo,
     memoryRepo: botMemoryRepo,

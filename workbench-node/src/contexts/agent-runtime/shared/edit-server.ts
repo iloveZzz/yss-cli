@@ -1,4 +1,5 @@
 import { skillInteractionSchema, skillInteractionToolSchema, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
+import { excerptOutput, filePage, resultBudget, type ContextExcerpt } from './context-page.js'
 import { pendingEdit } from './pending-edit.js'
 import { randomBytes } from 'node:crypto'
 import {
@@ -124,6 +125,7 @@ export interface EditServerOptions {
   ) => Promise<{ text: string, isError?: boolean, errorCode?: string }>
   /** FR-08.2 / CM-Q10: Explicit authorization predicate for CONTEXT.md / docs/project-facts.md writes (default false). */
   allowRepoFactWrite?: (relPath: string) => boolean
+  onContextExcerpt?: (event: ContextExcerpt) => void
   /** Live context watermark provider for mid-turn context explosion alerts. */
   getContextWatermark?: () => {
     used: number | null
@@ -359,6 +361,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
     return results
   }
 
+  const paged = new Map<string, { digest:string; through:number; total:number }>()
   const handleToolCall = async (name: string, args: Record<string, unknown>, questionSignal?: AbortSignal, toolCallId?: string) => {
     if (!armed || closed || questionSignal?.aborted) return mcpToolResult('工具通道当前未启用或已撤回。', true, 'tool_unavailable')
 
@@ -723,8 +726,19 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       if (st.size > MAX_EDIT_FILE_BYTES) return mcpToolResult(`文件过大（超过 512 KiB）：${relPath}`, true)
       const bytes = readFileSync(absPath)
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-      await options.onFileRead?.({ path: relPath, digest: sha256(bytes), bytes: bytes.length })
-      return mcpToolResult(text)
+      const digest = sha256(bytes)
+      const page = options.onContextExcerpt
+        ? filePage(text, relPath, digest, args, resultBudget(options.getContextWatermark?.()))
+        : { text }
+      if (page.event) options.onContextExcerpt?.(page.event)
+      if (page.error) return mcpToolResult(page.text, true, page.error)
+      if (page.event?.kind === 'file') {
+        const last = paged.get(relPath)
+        const through = last?.digest === digest ? last.through : 0
+        paged.set(relPath, { digest, total:text.length, through:page.event.start <= through ? Math.max(through,page.event.end) : through })
+      } else paged.delete(relPath)
+      await options.onFileRead?.({ path: relPath, digest, bytes: bytes.length })
+      return mcpToolResult(page.text)
     }
 
     if (options.readOnly) {
@@ -772,6 +786,12 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       if (!missing(error)) throw error
       if (name === 'edit') return mcpToolResult(`待编辑文件不存在：${relPath}`, true)
     }
+
+    const progress = paged.get(relPath)
+    if (progress && (!prevBytes || sha256(prevBytes) !== progress.digest))
+      return mcpToolResult('原件与已读片段版本不同，请按权限重新核对。',true,'concurrent_change')
+    if (name === 'write' && progress && progress.through < progress.total)
+      return mcpToolResult('尚未读完原文件，请继续读取或用 edit 精确修改已核实的片段。',true,'incomplete_read')
 
     let nextContent: string
     if (name === 'edit') {
@@ -855,14 +875,12 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       return mcpToolResult(`写入记录持久化失败，已自动回滚工作区文件 ${relPath}：${reason}`, true)
     }
 
+    paged.delete(relPath)
     return mcpToolResult(`已${name === 'edit' ? '编辑' : '写入'} ${relPath}（${nextBytes.length} bytes）`)
   }
 
-  let cumulativeToolChars = 0
-  let toolInvocationSeq = 0
-  let lastWarn75AtSeq = -100
-  let lastWarn90AtSeq = -100
-  let bloatWarnStage = 0
+  const excerptTools = new Set(['list_files', 'run_verifier', 'search_memory_and_history', 'read_project_wiki',
+    'read_skill', 'read_word_document', 'ocr_git_diff', 'ocr_review'])
 
   async function handleToolCallWithWatermark(
     name: string,
@@ -872,59 +890,16 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
   ) {
     if (options.verifyToolAccess) await options.verifyToolAccess(name)
     const result = await handleToolCall(name, args, questionSignal, toolCallId)
-    toolInvocationSeq += 1
-
-    const content = Array.isArray(result.content) ? result.content : []
-    for (const block of content) {
-      if (block && block.type === 'text' && typeof block.text === 'string') {
-        cumulativeToolChars += block.text.length
-      } else if (block && block.type === 'image' && typeof block.data === 'string') {
-        cumulativeToolChars += Math.max(2_400, Math.min(12_000, Math.round(block.data.length / 40)))
+    // Keep structured input, approvals, media and write receipts intact.
+    if (options.onContextExcerpt && excerptTools.has(name)) {
+      const limit = resultBudget(options.getContextWatermark?.())
+      for (const block of result.content) {
+        if (block.type !== 'text' || !block.text || block.text.length <= limit) continue
+        options.onContextExcerpt({ tool: name, kind: 'excerpt', total: block.text.length, start: 0, end: limit })
+        block.text = excerptOutput(block.text, limit)
       }
     }
-
-    const alerts: string[] = []
-    const wm = options.getContextWatermark?.()
-    if (wm && wm.ratio !== null) {
-      const pct = Math.round(wm.ratio * 100)
-      const tokenStr =
-        wm.used !== null && wm.size !== null
-          ? `（${wm.used.toLocaleString('en-US')} / ${wm.size.toLocaleString('en-US')} tokens）`
-          : ''
-      if ((wm.warningLevel === 'warn90' || wm.ratio >= 0.9) && toolInvocationSeq - lastWarn90AtSeq >= 4) {
-        lastWarn90AtSeq = toolInvocationSeq
-        alerts.push(
-          `【高危上下文水位提醒 ${pct}%${tokenStr}】上下文即将触顶！若已挂载 billion-context 请立即调用 compress 压缩早期冗余内容，停止扩展新步骤，尽快输出完整结论并在回复末尾提醒用户「生成交接摘要」或「新开干净会话」。`,
-        )
-      } else if ((wm.warningLevel === 'warn75' || wm.ratio >= 0.75) && toolInvocationSeq - lastWarn75AtSeq >= 6) {
-        lastWarn75AtSeq = toolInvocationSeq
-        alerts.push(
-          `【上下文水位提醒 ${pct}%${tokenStr}】当前上下文占用已偏高；若已挂载 billion-context 建议调用 compress 压缩早期工具噪声，收敛后续步骤并在回复末尾向用户汇报当前水位与交接建议。`,
-        )
-      }
-    }
-    if (alerts.length === 0) {
-      if (cumulativeToolChars >= 120_000 && bloatWarnStage < 2) {
-        bloatWarnStage = 2
-        alerts.push(
-          `【单轮工具输出高膨胀提醒】本轮累计工具回传已达 ${Math.round(cumulativeToolChars / 1000)}K 字符，极易引发上下文爆炸或长思考！请立即调用 compress 压缩早期输出并收敛总结交付。`,
-        )
-      } else if (cumulativeToolChars >= 65_000 && bloatWarnStage < 1) {
-        bloatWarnStage = 1
-        alerts.push(
-          `【单轮工具输出膨胀提醒】本轮累计工具回传已超 ${Math.round(cumulativeToolChars / 1000)}K 字符，建议优先调用 compress 压缩早期结果并控制后续步骤。`,
-        )
-      }
-    }
-
-    if (alerts.length === 0) return result
-    return {
-      ...result,
-      content: [
-        ...content,
-        { type: 'text' as const, text: alerts.join('\n') },
-      ],
-    }
+    return result
   }
 
   const server = createServer(async (req, res) => {
@@ -997,7 +972,13 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
             description: '读取工作区允许范围内的文本文件。',
             inputSchema: {
               type: 'object',
-              properties: { path: { type: 'string', description: '相对工作区根路径的文件路径' } },
+              properties: {
+                path: { type: 'string', description: '相对工作区根路径的文件路径' },
+                ...(options.onContextExcerpt ? {
+                  offset: { type: 'integer', minimum: 0, description: '片段续读的起点，与 digest 同用' },
+                  digest: { type: 'string', description: '上一段返回的文件版本' },
+                } : {}),
+              },
               required: ['path'],
             },
           },

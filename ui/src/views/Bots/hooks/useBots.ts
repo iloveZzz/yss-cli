@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage, expired, pendingRequests } from '@/services/workbench'
 import { cancelJob, getJob, terminalJob } from '@/services/workbench-platform'
 import {
-  botCatalogCommand, botConversationCommand, checkBotReceipt, getBotCanvases, getBotCatalog, getBotConversation, sendBotTurn,
+  botCatalogCommand, botConversationCommand, checkBotReceipt, getBotCatalog, getBotConversation, sendBotTurn,
   type BotAvatarChoice, type BotCatalog, type BotComposerReference, type BotConversationView, type BotDraft, type BotOverviewSnapshot,
   type BotReference, type BotRound, type UserImageAttachment
 } from '@/services/workbench-bots'
@@ -381,6 +381,14 @@ export function useBots() {
     changeDraft(details.text ?? record.text)
   }
 
+  // A native maxlength silently drops the end of a pasted instruction. Keep the
+  // complete editor value and enforce both existing limits before saving or dispatching.
+  function fitsDraft(id: string, text: string) {
+    if (text.length <= 32000 && new TextEncoder().encode(text).byteLength <= 32768) return true
+    errors[id] = '草稿超出 32,000 字符或 32 KiB 上限，尚未发送或保存到工作台。文字和附件仍在编辑区，请拆分后再发送。'
+    return false
+  }
+
   async function saveDraft(id: string, reviewed = false, matterId = selected.value === id ? matters.currentId : ''): Promise<boolean> {
     const key = editorKey(id, matterId)
     const record = editors[key]
@@ -391,6 +399,7 @@ export function useBots() {
     if (record.reviewDraft && !reviewed) return false
     if (dshReadOnlyView.value || expired.value || (id === selected.value && view.value?.conversation.archived)) return true
     if (record.changes === record.saved) return true
+    if (!fitsDraft(id, record.text)) return false
     const changes = record.changes
     const version = record.version
     const text = record.text
@@ -476,9 +485,16 @@ export function useBots() {
     view.value = { ...activeView, rounds: next }
     if (justSettled) {
       const convId = job.bot.conversationId
-      void getBotCanvases(convId).then((res) => {
-        if (selected.value === convId && view.value?.conversation.id === convId) {
-          view.value = { ...view.value, canvases: res.items }
+      // Refresh occupancy and handoff revision with the canvas. Never replace an editor from this response.
+      void getBotConversation(convId).then((res) => {
+        const current = view.value
+        if (selected.value !== convId || current?.conversation.id !== convId ||
+            job.id !== current.rounds.at(-1)?.id || job.id !== res.rounds.at(-1)?.id) return
+        const newerDraft = current.handoffDraft && res.handoffDraft &&
+          current.handoffDraft.updatedAt > res.handoffDraft.updatedAt
+        view.value = {
+          ...current, canvases:res.canvases ?? current.canvases, contextSession:res.contextSession,
+          handoffDraft:newerDraft ? current.handoffDraft : res.handoffDraft,
         }
       }).catch(() => {
         // Keep last loaded canvas snapshots intact during transient disconnect (AC-11).
@@ -615,6 +631,7 @@ export function useBots() {
     const expectedRuntime = runtime.value
     const expectedDefaultId = channelOwner.value && !matterId && !initialRecord?.assistantId ? channelOwner.value.settings.defaultAssistantId : undefined
     if (!initialRecord || !initialConv || !initialBot || initialConv.id !== id || initialConv.archived) return
+    if (!fitsDraft(id, initialRecord.text)) return
     if ((initialConv.unavailableProject && !hasHomeWorkspace) || (channelOwner.value && !initialConv.checkout)) return
     inFlight.add(id)
     errors[id] = ''
