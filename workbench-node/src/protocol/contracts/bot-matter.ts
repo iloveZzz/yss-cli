@@ -23,6 +23,7 @@ const scopeFields = {
 }
 const scope = z.object({
   ...scopeFields, id, status: z.enum(['pending', 'approved', 'rejected', 'revoked']),
+  withdrawnAt: timestamp.optional(), withdrawal: required.optional(), purpose: z.enum(['repair', 'other']).optional(),
   requestedAt: timestamp, decidedAt: timestamp.nullable(),
 })
 export type MatterScope = z.infer<typeof scope>
@@ -37,22 +38,27 @@ const invitation = z.object({
 export type MatterInvitation = z.infer<typeof invitation>
 
 const delivery = z.object({
+  trusted: z.boolean().optional(),
   id, title: z.string(), status: required, accepted: z.boolean(), owner: z.string(),
   projectIds: ids, version: z.string(), scope: z.string(), gaps: z.array(z.string()),
 })
 export type MatterDelivery = z.infer<typeof delivery>
 
 const check = z.object({
+  purpose: z.enum(['diagnosis','repair','retest']).optional(),
   id, expected: required, status: z.enum(['pending', 'passed', 'failed', 'stale', 'returned']),
   evidenceId: id.nullable(), reason: z.string().nullable(),
 })
 export type MatterCheck = z.infer<typeof check>
 
+const evidenceFiles = z.array(z.object({ projectId: versionName, path: z.string().trim().min(1).max(1024) })).max(100)
 const evidenceFields = {
+  files: evidenceFiles.optional(),
   checkId: id, actual: required, passed: z.boolean(), source: required, environment: required,
   steps: required, versions, dependsOn: ids, independent: z.boolean().optional(), uncovered: z.string().max(32_768).optional(),
 }
 const evidence = z.object({
+  unavailable: z.array(required).optional(),
   ...evidenceFields, id, expected: required, assistantId: id.nullable(), projectId: id.nullable(),
   jobId: id.nullable(), at: timestamp, stale: z.boolean(),
 })
@@ -90,6 +96,12 @@ export type MatterReceipt = z.infer<typeof receipt>
 export const channelMatterSchema = z.object({
   id, channelId: id, conversationId: id, projectId: id, version: z.int().positive(),
   goal: required, source: z.enum(['manual', 'message']), sourceRequestId: id, hostId: id, recipientIds: ids,
+  checkingSources: z.boolean().optional(),
+  objective: z.enum(['repair', 'phased', 'conflict', 'narrowing', 'diagnosis']).optional(),
+  proposedGoal: required.optional(),
+  originalGoal: required.optional(),
+  candidates: z.array(delivery).optional(),
+  verifiedLabels: z.array(z.object({ name: versionName, value: required, source: required, confirmedBy: required, checkIds: ids, at: timestamp })).optional(),
   readOnly: z.boolean(), takenOver: z.boolean(), hostUnavailable: z.boolean(), unavailableMemberIds: ids,
   status, nextStep: z.string(), blockers: z.array(z.string()), signoff, final: z.string().nullable(),
   budget: z.object({
@@ -116,6 +128,10 @@ export const matterCommandSchema = z.discriminatedUnion('action', [
     signoff: signoff.optional(), readOnly: z.boolean().optional(),
   }),
   z.object({ ...common, action: z.enum(['takeover', 'resume', 'terminate', 'sign']) }),
+  z.object({ ...common, action: z.enum(['unlockRepair', 'narrowGoal', 'verifySources', 'finish', 'keepGoal']) }),
+  z.object({ ...common, action: z.literal('withdrawScope'), scopeIds: selection, reason: required }),
+  z.object({ ...common, action: z.literal('confirmSource'), name: versionName, value: required, source: required, checkIds: selection }),
+  z.object({ ...common, action: z.literal('independentGoal'), goal: required }),
   z.object({ ...common, action: z.literal('handover'), hostId: id }),
   z.object({ ...common, action: z.literal('reconcileStop'), jobId: id }),
   z.object({ ...common, action: z.literal('summarize'), manual: z.boolean().optional() }),

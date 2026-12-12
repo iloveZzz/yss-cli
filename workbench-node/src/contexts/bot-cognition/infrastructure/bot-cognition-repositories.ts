@@ -17,6 +17,8 @@ export const matterRecordSchema = channelMatterSchema.extend({
   versionProjects: z.record(z.string(), z.string()).default({}),
   blockKey: z.string().nullable(),
   blockEvent: z.string().nullable(),
+  repairFiles: z.array(z.object({ projectId: z.string(), path: z.string() })).optional(),
+  pins: z.record(z.string(), z.record(z.string(), z.string())).optional(),
   needsRepair: z.boolean(),
   writtenWithoutAutoSignoff: z.boolean(),
 })

@@ -3,7 +3,8 @@ import type { DelegationBatchRecord, DelegationTaskRecord } from '../../../../pr
 import type { MatterReceipt, MatterRound, MatterTask } from '../../../../protocol/contracts/bot-matter.js'
 import type { MatterRecord } from '../../infrastructure/bot-cognition-repositories.js'
 import { recordBlock } from './matter-actions.js'
-import { checkStart, closed, conflict, log, running, unfinished } from './matter-state.js'
+import { repairScope } from './matter-objective.js'
+import { scopeCovers, checkStart, closed, conflict, log, running, unfinished } from './matter-state.js'
 
 export interface StartMatterRound {
   assistantId: string
@@ -56,12 +57,22 @@ export function begin(matter: MatterRecord, input: StartMatterRound, at: string)
   return true
 }
 
-function recordFiles(matter: MatterRecord, files: string[], projectId: string | null) {
+function recordFiles(matter: MatterRecord, files: string[], projectId: string | null, assistantId: string) {
   if (!files.length) return
   matter.changedFiles = [...new Set([...matter.changedFiles, ...files])]
   if (matter.signoff !== 'automatic') matter.writtenWithoutAutoSignoff = true
   const project = projectId ?? matter.projectId
+  if (matter.needsRepair && !matter.readOnly && !matter.proposedGoal) {
+    for (const path of files) {
+      const grant = matter.scopes.findLast(s => s.projectId === project && s.assistantId === assistantId && scopeCovers(s.scope, path))
+      if (grant?.status !== 'approved' || !repairScope(grant)) continue
+      const changed = matter.repairFiles ??= []
+      if (!changed.some(f => f.projectId === project && f.path === path)) changed.push({ projectId: project, path })
+    }
+  }
   for (const e of matter.evidence) {
+    const relevant = e.files?.filter(f => f.projectId === project)
+    if (relevant?.length && relevant.every(f => !files.includes(f.path))) continue
     if (e.stale) continue
     const dependency = e.dependsOn.some(name => name === project || matter.versionProjects[name] === project)
     const local = !e.projectId && !e.independent && project === matter.projectId &&
@@ -93,7 +104,7 @@ export function update(matter: MatterRecord, jobId: string, patch: MatterRoundUp
   const actualWrite = patch.status === 'running' && !!patch.changedFiles?.length
   if (!actualWrite && isDeepStrictEqual(before, round)) return false
   if (actualWrite || before.changedFiles.length !== round.changedFiles.length) {
-    recordFiles(matter, patch.changedFiles ?? [], round.projectId)
+    recordFiles(matter, patch.changedFiles ?? [], round.projectId, round.assistantId)
   }
   if (before.status !== round.status) {
     if (round.status === 'failed' && round.reason && !closed(matter)) recordBlock(matter, round.reason, jobId)
@@ -130,7 +141,7 @@ export function syncAttempt(matter: MatterRecord, task: DelegationTaskRecord, at
     if (isDeepStrictEqual(prior, item)) continue
     if (item.changedFiles.some(file => !prior?.changedFiles.includes(file) &&
         !matter.rounds.some(r => r.jobId === item.jobId && r.changedFiles.includes(file)))) {
-      recordFiles(matter, item.changedFiles, item.projectId)
+      recordFiles(matter, item.changedFiles, item.projectId, item.calleeAssistantId)
     }
     if (prior) Object.assign(prior, item)
     else matter.tasks.push(item)

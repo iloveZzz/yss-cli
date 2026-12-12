@@ -16,6 +16,7 @@ import { isClosedMatter } from '../schemas/channel-matter'
 interface Editor extends BotDraft {
   recipientIds: string[]
   resolved?: boolean
+  confirmedTarget?: { id: string; version: number; text: string }
   reviewedRoute?: string
   selectRecipient: boolean
   reviewDraft: boolean
@@ -320,6 +321,8 @@ export function useBots() {
     draft.newMatter = newMatter || undefined
     draft.replyMatterId = matterId || undefined
     draft.resolved = true
+    const chosen = matters.unfinished.find(row => row.id === matterId)
+    draft.confirmedTarget = chosen ? { id: chosen.id, version: chosen.version, text } : undefined
     selectionRequired.value = undefined
     errors[selected.value] = ''
     chooseRecipients(ids, text)
@@ -329,6 +332,7 @@ export function useBots() {
     const id = selected.value
     const record = editor.value
     if (!record || view.value?.conversation.archived || dshReadOnlyView.value) return
+    if (record.text !== text) record.confirmedTarget = undefined
     record.text = text
     record.assistantId = assistantId
     if (selectRecipient) {
@@ -364,6 +368,7 @@ export function useBots() {
     const record = editor.value
     if (!record || view.value?.conversation.archived || dshReadOnlyView.value) return
     if ('reference' in details) {
+      record.confirmedTarget = undefined
       record.reference = details.reference
       record.replyMatterId = undefined
       record.resolved = false
@@ -514,6 +519,7 @@ export function useBots() {
     const record = editors[sourceKey]
     if (record && record.version === job.bot.draftVersion && record.changes === record.saved) {
       record.text = ''
+      record.confirmedTarget = undefined
       record.assistantId = null
       record.recipientIds = []
       record.newMatter = record.replyMatterId = undefined
@@ -643,7 +649,9 @@ export function useBots() {
       rememberReceipt(id, pending)
       const job = await sendBotTurn(id, {
         expectedRuntime, expectedDefaultId,
-        ...(channelOwner.value ? { matterId, draftMatterId, newMatter: record.newMatter, recipientIds, expectedHostId } : {}),
+        ...(channelOwner.value ? { matterId, draftMatterId, newMatter: record.newMatter, recipientIds, expectedHostId,
+          confirmedMatterVersion: record.confirmedTarget && record.confirmedTarget.id === matterId && record.confirmedTarget.text === record.text
+            ? record.confirmedTarget.version : undefined } : {}),
         requestId: pending.requestId, prompt: record.text, assistantId: bot.id, version: conv.version, draftVersion: record.version,
         grantId: null,
         ...(selectedHomeId.value && !channelOwner.value && expectedRuntime?.host !== 'mcode' ? { homeId: selectedHomeId.value } : {}),

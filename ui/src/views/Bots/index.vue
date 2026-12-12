@@ -3470,7 +3470,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
   </Sheet>
   <BotMatterDialog v-if="matterDialog && catalog && channelOwner && !matters.summaryOnly && (matters.current || matterDialog === 'create')" :key="matterDialog"
     :action="matterDialog" :matters="matters" :channel="channelOwner" :catalog="catalog" :nodes="matterNodes" :initial-goal="transfer?.text"
-    @close="matterDialog = undefined; transfer = undefined" @accepted="matterAccepted" @trace="openMatterTrace" @round="openMatterRound" />
+    @close="matterDialog = undefined; transfer = undefined" @action="openMatterDialog" @accepted="matterAccepted" @trace="openMatterTrace" @round="openMatterRound" />
 
   <BotDeleteDialog
     v-model:cleanup-delegations="deleteCleanupDelegations"

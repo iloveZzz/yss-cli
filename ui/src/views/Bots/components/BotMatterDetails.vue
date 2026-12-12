@@ -6,7 +6,7 @@ import { deliveryStatusLabel } from '@/features/bot-delivery'
 import { dateLabel, dshWorkbenchView } from '@/services/workbench'
 import type { BotCatalog } from '@/services/workbench-bots'
 import type { ChannelMatter } from '@/services/workbench-matters'
-import { checkLabels, formatVersions, isClosedMatter, minutes, nameOf, scopeLabels, signoffLabels, type MatterDialog } from '../schemas/channel-matter'
+import { checkLabel, withdrawable, formatVersions, isClosedMatter, minutes, nameOf, scopeLabels, signoffLabels, type MatterDialog } from '../schemas/channel-matter'
 import BotAvatar from './BotAvatar.vue'
 
 const props = defineProps<{ item: ChannelMatter; catalog: BotCatalog; manage: boolean; canStop: boolean; summaryOnly: boolean }>()
@@ -20,7 +20,7 @@ const active = computed(() => props.item.invitations.filter(row => row.status ==
 const project = (id: string) => props.catalog.projects.find(row => row.id === id)?.name || id
 const name = (id: string) => nameOf(id, props.catalog.catalog.assistants)
 const projects = computed(() => [...new Set([props.item.projectId,
-  ...props.item.scopes.map(row => row.projectId), ...props.item.tasks.map(row => row.projectId),
+  ...props.item.evidence.flatMap(e => e.files?.map(f => f.projectId) ?? []), ...props.item.scopes.map(row => row.projectId), ...props.item.tasks.map(row => row.projectId),
   ...props.item.rounds.map(row => row.projectId)].filter((id): id is string => !!id))])
 </script>
 
@@ -47,11 +47,13 @@ const projects = computed(() => [...new Set([props.item.projectId,
         <div v-for="scope in item.scopes" :key="scope.id" class="mt-2 rounded-md bg-muted/60 p-2">
           <strong>{{ project(scope.projectId) }} · {{ name(scope.assistantId) }}</strong>
           <p>{{ scopeLabels[scope.status] }} · {{ scope.scope }}</p><p>检出 {{ scope.checkout }}</p><p>{{ scope.impact }}</p>
+          <p v-if="scope.withdrawnAt">已撤回 · {{ scope.withdrawal }}</p>
         </div>
       </details>
       <div class="flex flex-wrap gap-1">
         <Button v-if="editable && !item.deliveryAmbiguous && pendingScopes.length" type="button" variant="link" @click="emit('action','approveScope')">核对待确认范围</Button>
-        <Button v-if="editable && !item.deliveryAmbiguous && !item.readOnly && !item.deliveries.length" type="button" variant="link" @click="emit('action','requestScope')"><Shield />申请修改范围</Button>
+        <Button v-if="editable && !item.deliveryAmbiguous && (!item.readOnly || item.objective === 'phased') && !item.proposedGoal && !item.deliveries.length" type="button" variant="link" @click="emit('action','requestScope')"><Shield />申请修改范围</Button>
+        <Button v-if="editable && item.scopes.some(s => withdrawable(item,s))" type="button" variant="link" @click="emit('action','withdrawScope')">撤回非必要动作</Button>
         <Button v-if="live && canStop && item.scopes.some(row => row.status === 'approved')" type="button" variant="link" @click="emit('action','revokeScope')">撤销许可</Button>
         <Button v-if="editable" type="button" variant="link" @click="emit('action','handover')">移交主持</Button>
         <Button v-if="editable" type="button" variant="link" @click="emit('action','invite')"><UserPlus />临时邀请专家</Button>
@@ -70,12 +72,12 @@ const projects = computed(() => [...new Set([props.item.projectId,
       <p v-if="Object.keys(item.versions).length" class="text-muted-foreground" :title="formatVersions(item.versions, project, false)">当前版本 · {{ formatVersions(item.versions, project) }}</p>
       <p v-if="!item.checks.length" class="text-muted-foreground">待补充验收条件，暂不能报结。</p>
       <div v-for="check in item.checks" :key="check.id" class="flex items-start gap-2 leading-5">
-        <CheckCircle2 v-if="check.status === 'passed'" class="mt-1 size-3.5 shrink-0 text-emerald-700" />
+        <CheckCircle2 v-if="checkLabel(item, check) === '已通过'" class="mt-1 size-3.5 shrink-0 text-emerald-700" />
         <Circle v-else-if="check.status === 'pending'" class="mt-1 size-3.5 shrink-0 text-muted-foreground" />
         <CircleAlert v-else class="mt-1 size-3.5 shrink-0 text-amber-700" />
         <span>{{ check.expected }}
-          <small class="block text-muted-foreground">{{ checkLabels[check.status] }}<template v-if="check.evidenceId"> · {{ formatVersions(item.evidence.find(entry => entry.id === check.evidenceId)?.versions ?? {}, project) }}</template></small>
-          <small v-if="check.reason" class="block text-amber-800">{{ check.reason }}</small>
+          <small class="block text-muted-foreground">{{ checkLabel(item, check) }}<template v-if="check.evidenceId"> · {{ formatVersions(item.evidence.find(entry => entry.id === check.evidenceId)?.versions ?? {}, project) }}</template></small>
+          <small v-if="check.reason && !check.reason.includes('→')" class="block text-amber-800">{{ check.reason }}</small>
         </span>
       </div>
       <div class="flex flex-wrap gap-1">

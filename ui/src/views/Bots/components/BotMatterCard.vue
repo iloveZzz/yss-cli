@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import type { BotCatalog } from '@/services/workbench-bots'
 import type { ChannelMatter } from '@/services/workbench-matters'
 import { DELEGATION_STATUS_LABELS, type DelegationTreeNodeView } from '@/services/workbench-delegation'
-import { formatVersions, isClosedMatter, matterStatusLabel, nameOf, type MatterDialog } from '../schemas/channel-matter'
+import { checkLabel, describeGap, formatVersions, isClosedMatter, matterStatusLabel, nameOf, type MatterDialog } from '../schemas/channel-matter'
 import BotAvatar from './BotAvatar.vue'
 
 const props = defineProps<{
@@ -19,7 +19,7 @@ const emit = defineEmits<{
 const live = computed(() => !isClosedMatter(props.item) && props.item.status !== 'stopping')
 const missingApproval = computed(() => props.item.scopes.some(scope => scope.status === 'pending'))
 const reports = computed(() => props.item.receipts.filter(receipt => !['processed','aborted'].includes(receipt.status)))
-const awaiting = computed(() => props.item.checks.filter(check => check.status !== 'passed'))
+const awaiting = computed(() => props.item.checks.filter(check => checkLabel(props.item, check) !== '已通过'))
 const steps = computed(() => ['确认范围', props.item.readOnly ? '只读核查' : '分工协作', '复验', '报结'])
 const progress = computed(() => {
   if (props.item.status === 'completed') return 4
@@ -97,7 +97,7 @@ const resultText = computed(() => {
     <div v-if="!summaryOnly && (item.blockers.length || item.hostUnavailable || item.unavailableMemberIds.length)" class="caution" role="status">
       <p v-if="item.hostUnavailable">主持已不可用，请接管或移交给其他成员。</p>
       <p v-if="item.unavailableMemberIds.length">原点名成员已不可用，请重新核对分工。{{ item.unavailableMemberIds.map(id => nameOf(id, catalog.catalog.assistants)).join('、') }}</p>
-      <p v-for="blocker in item.blockers" :key="blocker">{{ blocker }}</p>
+      <p v-for="blocker in item.blockers" :key="blocker">{{ describeGap(item,blocker,project) }}</p>
     </div>
     <p v-if="item.status === 'stopping'" class="caution">正在核对执行是否全部退出，暂不可重试或签收。</p>
     <p v-if="item.status === 'terminated'" class="caution">已终止，未验收。已发生的修改仍可在证据和追踪中核对。</p>
@@ -107,14 +107,19 @@ const resultText = computed(() => {
     <footer v-else class="flex flex-wrap items-center gap-2">
       <Button v-if="manage && item.status === 'stopping' && item.rounds.some(row => !row.delegationId && row.status === 'unverifiable')" type="button" size="lg" @click="emit('action','reconcileStop')">核销已退出轮次</Button>
       <template v-if="live">
+        <Button v-if="manage && item.proposedGoal" type="button" size="lg" @click="emit('action',item.objective === 'conflict' ? 'unlockRepair' : 'narrowGoal')">
+          {{ item.objective === 'conflict' ? '补充决定' : '调整目标' }}
+        </Button>
+        <Button v-if="manage && item.takenOver && !item.blockers.length" type="button" size="lg" @click="emit('action','finish')">手动收尾</Button>
+        <Button v-if="manage && (item.checkingSources || awaiting.some(c => checkLabel(item,c) === '暂无法核对'))" type="button" size="lg" @click="emit('action','verifySources')">重新核对来源</Button>
         <Button v-if="manage && item.deliveryAmbiguous" type="button" size="lg" @click="emit('action','linkDelivery')">选择原交付</Button>
-        <Button v-if="manage && !item.deliveryAmbiguous && missingApproval" type="button" size="lg" @click="emit('action','approveScope')">确认工程和动作</Button>
+        <Button v-if="manage && !item.deliveryAmbiguous && !item.proposedGoal && missingApproval" type="button" size="lg" @click="emit('action','approveScope')">确认工程和动作</Button>
         <template v-if="manage && item.status === 'signoff'">
           <Button type="button" size="lg" @click="emit('action','sign')">核对并签收</Button>
           <Button type="button" variant="outline" size="lg" @click="emit('action','return')">退回复验</Button>
         </template>
         <Button v-if="manage && item.status === 'recheck'" type="button" size="lg" @click="emit('action', Object.keys(item.versions).length ? 'evidence' : 'version')">核对版本并复验</Button>
-        <Button v-if="manage && item.status === 'blocked'" type="button" size="lg" @click="emit('action','decision')">补充决定</Button>
+        <Button v-if="manage && !item.proposedGoal && !item.deliveryAmbiguous && item.status === 'blocked'" type="button" size="lg" @click="emit('action','decision')">补充决定</Button>
         <Button v-if="coordinate && (reports.length || item.takenOver)" type="button" variant="outline" size="lg" @click="emit('action','summarize')">
           {{ item.takenOver ? '手动汇总' : '只恢复汇总' }}</Button>
         <Button v-if="coordinate && item.takenOver" type="button" variant="outline" size="lg" @click="emit('manual')">手动办理一步</Button>

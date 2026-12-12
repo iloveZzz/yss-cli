@@ -104,7 +104,10 @@ export function useBotMatters(selected: Ref<string>, isChannel: Ref<boolean>, ar
       if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500
         && cause.status !== 408 && !cause.context.uncertain) {
         remember(id, '')
-        if (id === source.value && [403, 409].includes(cause.status)) void refresh()
+        if (id === source.value && [403, 409].includes(cause.status)) {
+          if (cause.status === 409 && command.action === 'sign') notice.value = '签收未生效。请核对最新版本、证据和未完成项。'
+          void refresh()
+        }
         throw cause
       }
       throw new Error('办理结果待核对，已保留输入。请先核对原操作。')

@@ -33,6 +33,7 @@ export const sendSchema = z.object({
   matterId: opaqueId.optional(),
   draftMatterId: opaqueId.optional(),
   replyMatterId: opaqueId.optional(),
+  confirmedMatterVersion: z.int().positive().optional(),
   newMatter: z.boolean().optional(),
   version: z.int().nonnegative(),
   draftVersion: z.int().nonnegative(),

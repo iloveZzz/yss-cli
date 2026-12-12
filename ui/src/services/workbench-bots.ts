@@ -536,6 +536,7 @@ export interface BotHomeWorkspace {
 }
 export interface BotSend {
   matterId?: string
+  confirmedMatterVersion?: number
   draftMatterId?: string
   replyMatterId?: string
   newMatter?: boolean

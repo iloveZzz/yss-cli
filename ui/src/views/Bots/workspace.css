@@ -5718,6 +5718,7 @@
 
 /* Channel actions use the same accent as the workbench dialogs. */
 .bot-workbench :is(.matter-directory, .matter-card, .matter-detail, .matter-composer) {
-  --primary: var(--yss-colors-brand, #315edb);
+  --primary: var(--desk-action, #365fd5);
   --primary-foreground: #fff;
+  --yss-color-primary-control: var(--primary);
 }

@@ -2,7 +2,8 @@ import { randomBytes } from 'node:crypto'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
 import type { ChannelMatter, MatterRound, MatterTask } from '../../../../protocol/contracts/bot-matter.js'
 import type { MatterRecord } from '../../infrastructure/bot-cognition-repositories.js'
-import { availableHost, explicitReadOnly, requiresRepair, type MatterContext } from './matter-selection.js'
+import { addCheck, upgrade } from './matter-objective.js'
+import { availableHost, explicitReadOnly, instructionText, phasedRepair, requiresRepair, type MatterContext } from './matter-selection.js'
 
 export function uniqueId() { return randomBytes(16).toString('hex') }
 
@@ -27,7 +28,8 @@ export function newMatter(
 ): MatterRecord {
   if (!goal.trim()) reject('请填写事项的具体目标。')
   if (!context.projectId || !context.channelId) reject('请在已绑定工程的频道建立事项。')
-  const deliveries = context.matchingDeliveries?.(goal.trim()) ?? []
+  const deliveries = context.matchingDeliveries?.(instructionText(goal)) ?? []
+  const automatic = deliveries.length === 1 && deliveries[0]?.trusted
   const record: MatterRecord = {
     id: sha256(JSON.stringify([context.conversationId, requestId])).slice(0, 32), version: 1,
     channelId: context.channelId, projectId: context.projectId, conversationId: context.conversationId,
@@ -39,12 +41,17 @@ export function newMatter(
       blockedCount: 0, blockLimit: 2, blockReason: null,
     },
     scopes: [], invitations: [], checks: [], evidence: [], tasks: [], rounds: [], receipts: [],
-    deliveries: deliveries.length === 1 ? deliveries : [], deliveryAmbiguous: deliveries.length > 1,
+    deliveries: automatic ? deliveries : [], deliveryAmbiguous: !automatic && deliveries.length > 0, candidates: automatic ? [] : deliveries,
     versions: {}, versionDependencies: {}, changedFiles: [], history: [], createdAt: at, updatedAt: at,
     requests: [], acknowledgedFailures: [], versionProjects: {}, blockKey: null, blockEvent: null,
     writtenWithoutAutoSignoff: false, needsRepair: requiresRepair(goal),
   }
   log(record, at, 'create', source === 'manual' ? '用户手动建立事项。' : '按频道消息建立事项。')
+  if (record.needsRepair) upgrade(record, goal.trim(), at, phasedRepair(goal))
+  if (/研发.{0,12}(?:QA|测试)|(?:QA|测试).{0,12}研发/i.test(instructionText(goal))) {
+    addCheck(record, '研发排查结果')
+    addCheck(record, 'QA 独立核查结果')
+  }
   return record
 }
 
@@ -82,6 +89,7 @@ export function checkStart(matter: ChannelMatter, automatic: boolean) {
     conflict('已有执行尚未证实退出，请先核对结果。')
   }
   if (!automatic) return
+  if (matter.proposedGoal) conflict('请先确认目标变化。')
   if (matter.takenOver) conflict('用户已接管，不能自动派发或汇总。')
   if (matter.hostUnavailable) conflict('原主持不可用，请接管或移交。')
   const reason = budgetStop(matter)
@@ -102,7 +110,7 @@ export function scopeCovers(scope: string, path: string) {
 export function pendingScope(matter: ChannelMatter) {
   // Re-authorizing a new checkout resolves the gap, without revalidating the old grant.
   return matter.scopes.find(scope => scope.status === 'pending') ?? matter.scopes.find((scope, index) =>
-    scope.status !== 'approved' && !matter.scopes.slice(index + 1).some(other =>
+    !scope.withdrawnAt && scope.status !== 'approved' && !matter.scopes.slice(index + 1).some(other =>
       other.status === 'approved' && scope.projectId === other.projectId && scope.assistantId === other.assistantId &&
       scopeCovers(other.scope, scope.scope)))
 }
@@ -126,10 +134,11 @@ export function expireInvitations(matter: MatterRecord, at: string) {
 }
 
 export function reconcileMembers(matter: MatterRecord, context: MatterContext, at: string) {
-  if (!matter.deliveries.length && !matter.deliveryAmbiguous && context.matchingDeliveries) {
-    const matches = context.matchingDeliveries(matter.goal)
-    if (matches.length === 1) matter.deliveries = matches
-    if (matches.length > 1) matter.deliveryAmbiguous = true
+  if (!matter.deliveries.length && context.matchingDeliveries) {
+    const matches = context.matchingDeliveries(instructionText(matter.goal))
+    if (matches.length === 1 && matches[0]?.trusted && !matter.deliveryAmbiguous) matter.deliveries = matches
+    matter.candidates = matter.deliveries.length ? [] : matches
+    matter.deliveryAmbiguous = !matter.deliveries.length && (matches.length > 0 || matter.deliveryAmbiguous)
   }
   const unavailable = !availableHost(context, matter.hostId)
   if (unavailable && !matter.hostUnavailable) log(matter, at, 'paused', '原主持不可用，等待用户接管或移交。')
@@ -163,7 +172,7 @@ export function complete(matter: MatterRecord, at: string, signed: boolean) {
   const evidence = matter.evidence.filter(e => matter.checks.some(check => check.evidenceId === e.id))
   const versions = Object.entries(matter.versions).map(([name, version]) => name + ' ' + version).join(' × ')
   const uncovered = [...new Set(evidence.map(e => e.uncovered).filter(Boolean))].join('、')
-  matter.final = [origin, matter.goal, changes, versions, '已验证 ' + matter.checks.length + ' 项',
+  matter.final = [origin, matter.objective === 'diagnosis' ? (matter.changedFiles.length ? '仅完成定位，既有修改仍需核对' : '仅完成定位，未修复') : matter.goal, changes, versions, '已验证 ' + matter.checks.length + ' 项',
     '未覆盖范围：' + (uncovered || '未说明')].filter(Boolean).join('。')
   matter.nextStep = matter.final
   matter.blockers = []
@@ -200,19 +209,19 @@ export function missingReceipt(matter: MatterRecord) {
     !matter.receipts.some(item => item.batchId === task.batchId))
 }
 
-export function readyToClose(matter: MatterRecord) {
-  return !inFlight(matter) && !unprocessed(matter).length && !missingReceipt(matter) && !unresolved(matter).length &&
+export function readyToClose(matter: MatterRecord, checking = false) {
+  return !matter.proposedGoal && matter.objective !== 'phased' && !inFlight(matter) && !unprocessed(matter).length && !missingReceipt(matter) && !unresolved(matter).length &&
     !pendingScope(matter) &&
     !matter.unavailableMemberIds.length && (!matter.hostUnavailable || matter.takenOver) &&
-    !matter.budget.blockReason && !matter.deliveryAmbiguous && (!matter.needsRepair || matter.changedFiles.length > 0 || matter.deliveries.some(d => d.accepted)) &&
+    !matter.budget.blockReason && !matter.deliveryAmbiguous && (!matter.needsRepair || matter.repairFiles?.length || matter.deliveries.some(d => d.accepted)) &&
     matter.deliveries.every(d => d.accepted && !d.gaps.length) &&
     matter.checks.length > 0 && matter.checks.every(check => check.status === 'passed' &&
-      matter.evidence.some(e => e.id === check.evidenceId && e.passed && !e.stale &&
+      matter.evidence.some(e => e.id === check.evidenceId && e.passed && !e.stale && (checking || !e.unavailable?.length) &&
         e.dependsOn.every(name => e.versions[name] === matter.versions[name])))
 }
 
 /** Derive one card, while retaining each independent gap for recovery and sign-off. */
-export function assess(matter: MatterRecord, at: string) {
+export function assess(matter: MatterRecord, at: string, allowAuto = true) {
   expireInvitations(matter, at)
   if (closed(matter)) return
   if (matter.status === 'stopping') {
@@ -233,7 +242,16 @@ export function assess(matter: MatterRecord, at: string) {
   const recheck = matter.checks.some(check => ['returned', 'failed', 'stale'].includes(check.status))
   const uncertain = matter.tasks.some(task => task.status === 'unverifiable') || matter.rounds.some(round => round.status === 'unverifiable')
   const active = inFlight(matter)
-  if (matter.deliveryAmbiguous) gaps.push('存在多个同目标交付，请先确认归属。')
+  matter.checkingSources = false
+  if (matter.objective === 'conflict') gaps.push('与全程只读冲突，请先确认是否解除限制并升级目标。')
+  if (matter.objective === 'narrowing') gaps.push('等待确认是否仅保留定位。')
+  if (matter.objective === 'phased') gaps.push('先只读定位，确认方案和所列范围后才能修复。')
+  const unavailable = matter.evidence.filter(e => !e.stale && e.unavailable?.length && matter.checks.some(c => c.evidenceId === e.id))
+  if (unavailable.length) {
+    const names = [...new Set(unavailable.flatMap(e => e.unavailable))].join('、')
+    gaps.push(unavailable.length + ' 项暂无法核对：' + names + '。请由取证者或本机有权用户核实来源。')
+  }
+  if (matter.deliveryAmbiguous) gaps.push('可能已有正式交付，请先确认归属。')
   if (matter.hostUnavailable) gaps.push('原主持不可用，请接管或移交。')
   if (matter.unavailableMemberIds.length) gaps.push('指定成员已不可用，请重新核对选人。')
   if (uncertain) gaps.push('尚有执行未证实退出。')
@@ -244,22 +262,37 @@ export function assess(matter: MatterRecord, at: string) {
   if (pending) gaps.push('有 ' + pending + ' 份回执待核对或汇总。')
   if (active) gaps.push('尚有任务执行中或等待确认。')
   if (!matter.checks.length) gaps.push('请补充验收条件。')
-  if (recheck) gaps.push('有验收项需复验，请核对实际版本和退回原因。')
+  if (recheck) {
+    const affected = matter.checks.filter(c => ['returned', 'failed', 'stale'].includes(c.status)).length
+    const retained = matter.checks.filter(c => c.status === 'passed' && !unavailable.some(e => e.id === c.evidenceId)).length
+    const change = matter.checks.find(c => c.status === 'stale')?.reason?.split('，')[0]
+    gaps.push((change ? change + '。' : '') + affected + ' 项需复验，' + retained + ' 项保留。旧签收不生效。')
+  }
+  const roles = matter.checks.filter(c => c.status === 'pending' && ['研发排查结果', 'QA 独立核查结果'].includes(c.expected))
+  if (roles.length) gaps.push('尚缺' + roles.map(c => c.expected).join('、') + '。')
   if (matter.checks.some(check => check.status === 'pending')) gaps.push('尚缺验收证据。')
-  if (matter.needsRepair && !matter.changedFiles.length && !matter.deliveries.some(d => d.accepted)) gaps.push('修复目标尚无实际修改记录。')
+  if (matter.needsRepair && !matter.repairFiles?.length && !matter.deliveries.some(d => d.accepted)) gaps.push('修复目标尚无实际修改记录。')
   for (const delivery of matter.deliveries) {
     if (!delivery.accepted || delivery.gaps.length) gaps.push('原交付尚未通过验收：' + delivery.title)
   }
-  const ready = readyToClose(matter)
+  const automatic = matter.signoff !== 'manual' && !matter.writtenWithoutAutoSignoff &&
+    (!matter.changedFiles.length || matter.signoff === 'automatic')
+  const ready = readyToClose(matter, !allowAuto && automatic && !matter.takenOver)
   if (matter.takenOver) matter.status = 'takenOver'
   else if (ready) {
-    if (matter.signoff !== 'manual' && !matter.writtenWithoutAutoSignoff &&
-        (!matter.changedFiles.length || matter.signoff === 'automatic')) {
+    if (automatic) {
+      if (!allowAuto) {
+        matter.checkingSources = true
+        matter.status = 'pending'
+        matter.nextStep = '正在核对最新证据与工程版本。'
+        matter.blockers = []
+        return
+      }
       complete(matter, at, false)
       return
     }
     matter.status = 'signoff'
-  } else if (uncertain || matter.deliveryAmbiguous || matter.hostUnavailable || matter.unavailableMemberIds.length) matter.status = 'blocked'
+  } else if (matter.proposedGoal || unavailable.length || uncertain || matter.deliveryAmbiguous || matter.hostUnavailable || matter.unavailableMemberIds.length) matter.status = 'blocked'
   else if (scope?.status === 'pending') matter.status = 'authorization'
   else if (active) matter.status = 'running'
   else if (pending) matter.status = 'summary'

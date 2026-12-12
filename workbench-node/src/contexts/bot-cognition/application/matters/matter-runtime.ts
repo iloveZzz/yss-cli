@@ -12,7 +12,8 @@ import type { DelegationMatterPolicy } from '../delegation/delegation-types.js'
 import { asArray, asObject } from '../local-bot-prompt.js'
 import { MatterDeliveryOrigins, type MatterOriginPorts } from './matter-delivery-origin.js'
 import { matchingDeliveries, projectDelivery } from './matter-delivery.js'
-import type { MatterContext } from './matter-selection.js'
+import { original, ProofReader, type Observation, type ProofResult } from './matter-proof.js'
+import { instructionText, type MatterContext } from './matter-selection.js'
 import { ChannelMatterService, parseMatterCommand } from './matter-service.js'
 
 interface Ports extends MatterOriginPorts {
@@ -51,6 +52,12 @@ export class ChannelMatterRuntime {
   constructor(private readonly ports: Ports) {
     this.origins = new MatterDeliveryOrigins(ports)
     this.service = new ChannelMatterService(ports.directory, ports.onChanged, {
+      verifyBeforeClose: id => queueMicrotask(() => {
+        void this.verifyEvidence(id, true).catch(() => {
+          // The retry must never approve the result of a failed inspection.
+          this.service.inspectionFailed(id)
+        })
+      }),
       delivery: this.delivery, recoveryStatus: ports.recoveryStatus, isJobActive: id => ports.rounds().isJobActive(id),
     })
   }
@@ -118,19 +125,59 @@ export class ChannelMatterRuntime {
 
   private delivery = (id: string) => projectDelivery(this.ports.findDelivery(id), this.readable, this.origins)
 
-  async verifyEvidence(id: string) {
+  private reader(ctx: MatterContext) {
+    return new ProofReader(id => this.ports.admin.checkout(id), ({ projectId, path }) => {
+      if (!ctx.projectIds?.includes(projectId)) return false
+      return ctx.memberIds.some(id => {
+        if (projectId !== ctx.projectId && this.projectFor(id, ctx.projectId) !== projectId) return false
+        const folder = this.folder(id, projectId)
+        return folder && (folder.mode !== 'selected' || Object.keys(folder.directories).some(dir => path.startsWith(dir + '/')))
+      })
+    })
+  }
+
+  async report(context: MatterContext, body: unknown) {
+    const cmd = parseMatterCommand(body)
+    if ((cmd.action === 'evidence' || cmd.action === 'confirmSource') && !this.service.findRequest(context.conversationId, cmd.requestId)) {
+      const reader = this.reader(context)
+      const files = cmd.action === 'evidence' ? cmd.files ?? [] : [original(cmd.source)]
+      const pins = await reader.capture(files)
+      if (files.some(f => !pins[f.projectId + ':' + f.path])) forbidden('相关原件暂不可读，请核对工程、相对路径和读取权限。')
+      if (cmd.action === 'evidence') {
+        const current = this.service.require(cmd.matterId)
+        const adopted = new Set(cmd.dependsOn.length ? cmd.dependsOn : Object.keys(cmd.versions))
+        for (const key of adopted) for (const parent of current.versionDependencies[key] ?? []) adopted.add(parent)
+        for (const name of [...adopted].filter(n => context.projectIds?.includes(n))) {
+          if (!files.some(f => f.projectId === name)) forbidden('请为工程 ' + name + ' 指定实际采用的文件或制品。')
+          if ((await reader.root(name))?.head !== cmd.versions[name]) forbidden('实际检出与取证版本不一致，请先核对版本。')
+        }
+      }
+      context = { ...context, evidencePins: pins }
+    }
+    return this.service.command(context, cmd)
+  }
+
+  async verifyEvidence(id: string, finalize = false) {
     const m = this.service.require(id)
     if (!isLive(m)) return
-    const pids = new Set(m.evidence.flatMap(e =>
-      !e.stale && e.projectId && e.versions[e.projectId] === m.versions[e.projectId] ? [e.projectId] : []))
-    if (!pids.size) return
-    const observed = new Map<string, { previous: string; head: string | null }>()
-    await Promise.all([...pids].map(async pid => {
-      const current = await this.ports.admin.checkout(pid).catch(() => null)
-      observed.set(pid, { previous: m.versions[pid]!, head: current?.head ?? null })
-      if (current?.head !== m.versions[pid]) this.snapshots.delete(pid)
-    }))
-    this.service.observeHeads(id, observed)
+    if (finalize) {
+      await this.refreshOrigins(m.conversationId, m.id)
+      this.reconcile(m.conversationId)
+    }
+    const ctx = this.context(m.conversationId, true)
+    const projects = new Set([m.projectId, ...ctx.projectIds ?? [], ...m.rounds.map(r => r.projectId ?? ''),
+      ...m.tasks.map(t => t.projectId ?? ''), ...m.evidence.flatMap(e => e.files?.map(f => f.projectId) ?? [])])
+    const reader = this.reader(ctx)
+    const pins = this.service.proofPins(id)
+    const observed = new Map<string, Observation>()
+    const results = new Map<string, ProofResult>()
+    const invalid = new Set<string>()
+    for (const e of m.evidence) {
+      if (e.stale || !m.checks.some(c => c.evidenceId === e.id)) continue
+      results.set(e.id, await reader.inspect(m, e, pins, projects, observed, invalid))
+    }
+    for (const [pid, value] of observed) if (value.head !== value.previous) this.snapshots.delete(pid)
+    this.service.observeHeads(id, observed, m.version, results, invalid, finalize)
   }
 
   async refreshOrigins(conversationId: string, signId?: string) {
@@ -152,15 +199,20 @@ export class ChannelMatterRuntime {
     const settings = asObject(channel.settings)
     const valid = new Set(asArray(catalog?.assistants).filter(row => !row.archived).map(row => String(row.id)))
     const memberIds = Array.isArray(settings.memberIds) ? settings.memberIds.map(String).filter(id => valid.has(id)) : []
+    const projectIds = [...new Set([projectId, ...memberIds.map(id => this.projectFor(id, projectId))])]
     return {
-      conversationId, channelId: String(channel.id), projectId, hostId: String(settings.defaultAssistantId), memberIds,
+      projectIds, conversationId, channelId: String(channel.id), projectId, hostId: String(settings.defaultAssistantId), memberIds,
       canHost: id => active && this.capable(id) && this.options(id).delegation.canDelegate,
       canInvite: id => active && !memberIds.includes(id) && this.capable(id) && this.options(id).delegation.allowBeingDelegated,
-      canShare: (id, e) => !e.stale && (!e.projectId || !!this.folder(id, e.projectId)) &&
+      canShare: (id, e) => !e.stale && !e.unavailable?.length && (!e.projectId || !!this.folder(id, e.projectId)) &&
+        (e.files ?? []).every(f => {
+          const scope = this.folder(id, f.projectId)
+          return scope && (scope.mode !== 'selected' || Object.keys(scope.directories).some(dir => f.path.startsWith(dir + '/')))
+        }) &&
         scanStructuredSecrets('matter-evidence', JSON.stringify(e)).clean,
       canWrite: scope => active && memberIds.includes(scope.assistantId) && this.mayEdit(scope.assistantId, scope.projectId, scope.scope),
       delivery: this.delivery,
-      matchingDeliveries: (goal: string) => matchingDeliveries(this.ports.listDeliveries(), goal, this.readable),
+      matchingDeliveries: (goal: string) => matchingDeliveries(this.ports.listDeliveries(), instructionText(goal), this.readable, projectIds),
     }
   }
 
@@ -264,7 +316,7 @@ export class ChannelMatterRuntime {
     if (!m || !isLive(m) || !this.service.canWrite(id, assistantId, projectId, checkout, path)) return false
     this.assertAccess(id, assistantId, projectId, false)
     const linked = m.deliveries.some(d => d.projectIds.includes(projectId))
-    const sameGoal = matchingDeliveries(this.ports.listDeliveries(), m.goal, this.readable)
+    const sameGoal = matchingDeliveries(this.ports.listDeliveries(), instructionText(m.goal), this.readable)
     return !linked && !sameGoal.some(d => d.projectIds.includes(projectId)) && this.mayEdit(assistantId, projectId, path)
   }
 
@@ -326,7 +378,7 @@ export class ChannelMatterRuntime {
       : { state: this.pending.has(conversationId + '/' + requestId) ? 'pending' : 'notAccepted' }
   }
 
-  async command(conversationId: string, body: unknown, manage: boolean) {
+  async command(conversationId: string, body: unknown, manage: boolean, principal?: string) {
     const cmd = parseMatterCommand(body)
     if (!manage && (!['create', 'takeover', 'resume', 'summarize'].includes(cmd.action) ||
         (cmd.action === 'create' && cmd.signoff && cmd.signoff !== 'default'))) {
@@ -341,11 +393,19 @@ export class ChannelMatterRuntime {
         if (this.ports.isStalled() && !urgent) throw new WorkbenchError('SERVICE_STALLED', '服务停滞，请稍后办理。', 503)
         const m = 'matterId' in cmd ? this.service.require(cmd.matterId) : null
         if (m && m.conversationId !== conversationId) forbidden('此事项不属于当前对话。')
-        if (m && ['sign', 'resume', 'signoff', 'decision', 'evidence', 'invite'].includes(cmd.action)) {
-          await this.verifyEvidence(m.id)
+        if (m && ['sign', 'resume', 'finish', 'signoff', 'decision', 'evidence', 'invite', 'approveScope'].includes(cmd.action)) {
           if (cmd.action === 'sign') await this.refreshOrigins(conversationId, m.id)
+          await this.verifyEvidence(m.id)
         }
         this.reconcile(conversationId)
+        if (cmd.action === 'resume' && m) {
+          const invalid: string[] = []
+          for (const scope of m.scopes.filter(s => s.status === 'approved')) {
+            const current = await this.ports.admin.checkout(scope.projectId)
+            if (current.identity !== scope.checkout) invalid.push(scope.id)
+          }
+          if (invalid.length) this.service.invalidateScopes(m.id, m.version, invalid)
+        }
         if (cmd.action === 'requestScope') await this.verifyScope(cmd)
         if (cmd.action === 'approveScope' && m) {
           for (const scope of m.scopes.filter(s => cmd.scopeIds.includes(s.id))) await this.verifyScope(scope)
@@ -357,9 +417,14 @@ export class ChannelMatterRuntime {
       if (!urgent && this.ports.isStalled() && !this.service.findRequest(conversationId, cmd.requestId)) {
         throw new WorkbenchError('SERVICE_STALLED', '服务停滞，请稍后办理。', 503)
       }
-      const result = this.service.command(this.context(conversationId, urgent || cmd.action === 'reconcileStop'), cmd)
+      const context = this.context(conversationId, urgent || cmd.action === 'reconcileStop')
+      const result = await this.report({ ...context, principal }, cmd)
       const m = result.matter
       if (result.replayed) return result
+      if (cmd.action === 'verifySources') {
+        await this.verifyEvidence(m.id, true)
+        return { ...result, matter: this.service.require(m.id) }
+      }
       const delegate = this.ports.delegation()
       const rounds = this.ports.rounds()
       let notice: string | undefined
@@ -377,7 +442,7 @@ export class ChannelMatterRuntime {
           } else if (cmd.manual) {
             await this.continue(m, cmd.requestId, '请仅核对本事项的结果和证据，给出结论或待补项，不重复派发。', true)
           }
-        } else if (isLive(m) && !m.takenOver && ['resume', 'budget', 'approveScope', 'invite', 'decision', 'return', 'handover'].includes(cmd.action)) {
+        } else if (isLive(m) && !m.takenOver && !m.checkingSources && m.status !== 'signoff' && ['resume', 'budget', 'approveScope', 'invite', 'decision', 'return', 'handover'].includes(cmd.action)) {
           await delegate.resumeMatter(m.id)
           const current = this.service.require(m.id)
           if (isLive(current) && current.status !== 'signoff' && !current.takenOver && !current.rounds.some(r => !r.endedAt) &&

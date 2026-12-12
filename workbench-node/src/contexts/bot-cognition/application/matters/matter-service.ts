@@ -12,7 +12,9 @@ import { parseSecurityConstraintObject } from '../../../../protocol/wire.js'
 import { matterRecordSchema, type BotDirectoryRepository, type MatterRecord } from '../../infrastructure/bot-cognition-repositories.js'
 import { applyCommand, changeVersion, updateDeliveries } from './matter-actions.js'
 import { accrue, begin, syncAttempt, syncReceipt, update, type MatterRoundUpdate, type StartMatterRound } from './matter-activity.js'
-import { explicitReadOnly, routeSelection, type MatterContext, type MatterRoute, type MatterSelection } from './matter-selection.js'
+import type { Observation, ProofResult } from './matter-proof.js'
+import { evolve } from './matter-objective.js'
+import { routeSelection, type MatterContext, type MatterRoute, type MatterSelection } from './matter-selection.js'
 import {
   assertOpen, assess, budgetStop, checkStart, closed, conflict, denied, expireInvitations, log, newMatter,
   reconcileMembers, running, scopeCovers,
@@ -33,6 +35,7 @@ interface MatterPorts {
   delivery?: (id: string) => MatterDelivery | null
   recoveryStatus?: (jobId: string) => 'completed' | 'failed' | 'canceled' | 'interrupted' | undefined
   isJobActive?: (jobId: string) => boolean
+  verifyBeforeClose?: (id: string) => void
   clock?: () => string
 }
 
@@ -48,7 +51,7 @@ function view(record: MatterRecord, at: string) {
   expireInvitations(record, at)
   const card = channelMatterSchema.parse(record)
   const reason = budgetStop(card)
-  if (reason && !closed(card) && card.status !== 'signoff' && !card.blockers.includes(reason)) card.blockers.push(reason)
+  if (reason && !card.checkingSources && !(card.takenOver && !card.blockers.length) && !closed(card) && card.status !== 'signoff' && !card.blockers.includes(reason)) card.blockers.push(reason)
   return card
 }
 
@@ -75,7 +78,7 @@ export class ChannelMatterService {
     return record
   }
 
-  private save(record: MatterRecord, at: string, records?: StagedRecords, creating = false) {
+  private save(record: MatterRecord, at: string, records?: StagedRecords, creating = false, verified = false) {
     const staged = records?.find(item => item.kind === kind && item.id === record.id)
     const previousVersion = creating ? null : record.version
     if (!creating && !staged) record.version++
@@ -83,7 +86,7 @@ export class ChannelMatterService {
     if (!closed(record) && record.deliveries.length && this.ports.delivery) {
       updateDeliveries(record, this.ports.delivery)
     }
-    assess(record, at)
+    assess(record, at, !records && (verified || !this.ports.verifyBeforeClose))
     if (records) {
       // A message and its first round share one guard/version and one commit with the job.
       const payload = matterRecordSchema.parse(record)
@@ -92,6 +95,7 @@ export class ChannelMatterService {
     } else {
       this.directory.saveMatter(record, previousVersion)
       this.onChanged?.()
+      if (!verified && record.checkingSources) this.ports.verifyBeforeClose?.(record.id)
     }
     return view(record, at)
   }
@@ -151,13 +155,13 @@ export class ChannelMatterService {
     assertOpen(record)
     if (selectedId) {
       log(record, at, 'message', '用户续办，接手成员：' + (recipientIds.join('、') || assistantId))
-      record.readOnly ||= explicitReadOnly(input.prompt)
+      evolve(record, input.prompt, at)
     }
     if (recipientIds.length) record.recipientIds = recipientIds
     reconcileMembers(record, context, at)
     record.requests.push({ requestId: input.requestId, digest: fingerprint, assistantId, recipientIds })
     if (preview) {
-      assess(record, at)
+      assess(record, at, false)
       return { ...route, matter: view(record, at) }
     }
     return { ...route, matter: this.save(record, at, records, create) }
@@ -231,32 +235,69 @@ export class ChannelMatterService {
     }
   }
 
-  /** Compare only the Git revisions recorded by real checkout-bound rounds. A user label is not a Git ref. */
-  observeHeads(matterId: string, observed: Map<string, { previous: string; head: string | null }>) {
+  inspectionFailed(id: string) {
+    const record = this.record(id)
+    if (!record.checkingSources || closed(record)) return
+    for (const e of record.evidence) {
+      if (!e.stale && record.checks.some(c => c.evidenceId === e.id)) e.unavailable = ['来源读取失败，请重新核对']
+    }
+    this.save(record, this.clock(), undefined, false, true)
+  }
+
+  invalidateScopes(id: string, version: number, scopeIds: string[]) {
+    const record = this.record(id)
+    if (record.version !== version || closed(record)) return
+    const at = this.clock()
+    for (const scope of record.scopes) {
+      if (scope.status !== 'approved' || !scopeIds.includes(scope.id)) continue
+      scope.status = 'revoked'
+      scope.decidedAt = at
+      log(record, at, 'revokeScope', scope.projectId + ' 检出已变化，请重新核对修改许可。')
+    }
+    this.save(record, at)
+  }
+
+  proofPins(id: string) { return this.record(id).pins ?? {} }
+
+  observeHeads(matterId: string, observed: Map<string, Observation>, version?: number,
+    results?: Map<string, ProofResult>, invalid = new Set<string>(), finalize = false) {
     const record = this.record(matterId)
-    if (closed(record) || record.status === 'stopping') return
+    if (closed(record) || record.status === 'stopping' || (version !== undefined && record.version !== version)) return
     const at = this.clock()
     let changed = false
     for (const [id, { previous, head }] of observed) {
-      if (record.versions[id] !== previous || previous === head) continue
-      if (!record.evidence.some(e => !e.stale && e.projectId === id && e.versions[id] === previous)) continue
-      if (head) changeVersion(record, id, head)
-      else {
-        for (const e of record.evidence.filter(e => !e.stale && e.dependsOn.includes(id))) {
-          e.stale = true
-          const check = record.checks.find(c => c.evidenceId === e.id)
-          if (check && check.status !== 'returned') {
-            check.status = 'stale'
-            check.reason = '原工程检出不可核实，请复验。'
-          }
-        }
-      }
-      log(record, at, 'version', head ? '工程 ' + id + ' 已换版，请复验受影响的条件。' : '原工程检出暂不可核实。')
+      if (!head || record.versions[id] !== previous || previous === head) continue
+      if (!record.evidence.some(e => !e.stale && e.dependsOn.includes(id) && e.versions[id] === previous)) continue
+      changeVersion(record, id, head)
+      log(record, at, 'version', id + ' ' + previous + ' → ' + head + '，请复验受影响项。')
       changed = true
     }
-    if (changed) {
+    if (invalid.size) {
+      record.verifiedLabels = record.verifiedLabels?.filter(v => !invalid.has('label:' + v.at + ':' + v.name))
+      log(record, at, 'source', '原件内容已变化，请重新核实版本和适用范围。')
+      changed = true
+    }
+    for (const check of record.checks) {
+      const e = record.evidence.find(item => item.id === check.evidenceId)
+      if (!e || e.stale) continue
+      const proof = results?.get(e.id)
+      const missing = proof?.unavailable ?? [...new Set([...(e.unavailable ?? []).filter(k => !observed.has(k)),
+        ...e.dependsOn.filter(id => observed.has(id) && !observed.get(id)?.head)])]
+      if (!isDeepStrictEqual(e.unavailable ?? [], missing)) {
+        e.unavailable = missing
+        changed = true
+      }
+      if (proof?.changed) {
+        e.stale = true
+        if (check.status !== 'returned') check.status = 'stale'
+        check.reason = proof.changed + ' 内容已变化，请复验。'
+        log(record, at, 'file', check.reason)
+        changed = true
+      }
+    }
+    if (changed || (finalize && record.checkingSources)) {
       accrue(record, at)
-      this.save(record, at)
+      this.save(record, at, undefined, false, finalize)
     }
   }
 
@@ -271,11 +312,11 @@ export class ChannelMatterService {
 
   canWrite(matterId: string, assistantId: string, projectId: string, checkout: string, relPath?: string): boolean {
     const m = this.get(matterId)
-    if (!m || closed(m) || m.status === 'stopping' || m.readOnly || m.deliveries.length || m.deliveryAmbiguous ||
+    if (!m || closed(m) || m.status === 'stopping' || m.readOnly || m.proposedGoal || m.deliveries.length || m.deliveryAmbiguous ||
         m.unavailableMemberIds.includes(assistantId) || m.invitations.some(i => i.assistantId === assistantId && i.status === 'active')) return false
     const grants = m.scopes.filter(s => s.assistantId === assistantId && s.projectId === projectId && s.checkout === checkout)
     if (relPath === undefined) return grants.some(s => s.status === 'approved')
-    return grants.findLast(s => (s.status === 'approved' || s.status === 'revoked') &&
+    return grants.findLast(s => s.status !== 'pending' &&
       scopeCovers(s.scope, relPath))?.status === 'approved'
   }
 
@@ -365,6 +406,7 @@ export class ChannelMatterService {
         if (update(record, round.jobId, { status, reason }, at)) dirty.add(record)
       }
       if (dirty.has(record)) this.save(record, at)
+      else if (record.checkingSources) this.ports.verifyBeforeClose?.(record.id)
     }
   }
 }

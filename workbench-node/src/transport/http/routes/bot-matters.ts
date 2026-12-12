@@ -20,6 +20,8 @@ function rights(ctx: BotsRoutesContext, req: Request) {
 
 function project(item: ChannelMatter, { permissions }: ReturnType<typeof rights>): ChannelMatter {
   if (permissions.canManage) return item
+  item = { ...item, verifiedLabels: [], candidates: [], proposedGoal: undefined, originalGoal: undefined,
+    evidence: item.evidence.map(e => ({ ...e, files: undefined, unavailable: e.unavailable?.length ? ['请在本机核对'] : [] })) }
   if (permissions.canCoordinate) return redactPaths(item)
   // Never attach raw briefs, private history, approval payloads, evidence, or isolated conversation IDs to summaries.
   return redactPaths({
@@ -62,7 +64,8 @@ export function registerMatterRoutes(app: Express, ctx: BotsRoutesContext) {
   app.post(scoped, ctx.localRead(async req => {
     const auth = rights(ctx, req)
     if (!auth.permissions.canCoordinate) throw new WorkbenchError('FORBIDDEN', '只读或受托身份不能办理频道事项。', 403)
-    const result = await runtime.command(req.params.conversationId, req.body, auth.permissions.canManage)
+    const result = await runtime.command(req.params.conversationId, req.body, auth.permissions.canManage,
+      auth.access.kind === 'owner' ? '本机工作台所有者' : '本机授权用户')
     return auth.permissions.canManage ? result : redactPaths({ ...result, matter: project(result.matter, auth) })
   }))
 

@@ -102,7 +102,7 @@ export class BotSetupGuideService {
     const created: StoredSetupGuideSession = {
       id: newId(),
       status: 'idle',
-      runtime: { host: 'pi', model: null },
+      runtime: { host: getDefaultAgentRuntimeRegistry().resolveDefaultHost(), model: null },
       draft: '',
       activeJobId: null,
       roundIds: [],
@@ -204,7 +204,7 @@ export class BotSetupGuideService {
       status: String(job.status ?? 'completed'),
       prompt: String(bot.prompt ?? ''),
       reply: (streaming.trim() || text).slice(0, 12_000),
-      host: String(job.agentHost ?? asObject(bot.runtime).host ?? 'pi'),
+      host: String(job.agentHost ?? asObject(bot.runtime).host ?? getDefaultAgentRuntimeRegistry().resolveDefaultHost()),
       error: job.error ?? null,
       createdAt: String(job.createdAt ?? ''),
       updatedAt: String(job.updatedAt ?? ''),
@@ -215,29 +215,21 @@ export class BotSetupGuideService {
     this.assertAllowed(actor)
     const session = this.getOrCreateActiveSession()
     const registry = getDefaultAgentRuntimeRegistry()
-    const miniMaxModel = session.runtime.host === 'mcode' ? session.runtime.model : null
-    const [piProbe, dshProbe, miniMaxProbe] = await Promise.all([
-      registry.probe('pi', {
-        dataDir: this.store.directory, selectedModel: session.runtime.host === 'pi' ? session.runtime.model : null,
-      }).catch(() => null),
-      registry.probe('dsh', {
-        dataDir: this.store.directory, selectedModel: session.runtime.host === 'dsh' ? session.runtime.model : null,
-      }).catch(() => null),
-      miniMaxModel && session.status === 'idle'
-        ? registry.probe('mcode', { dataDir: this.store.directory, selectedModel: miniMaxModel }).catch(() => null)
-        : null,
-    ])
-    const hostAvailability = {
-      pi: { available: Boolean(piProbe?.status.available), message: piProbe?.status.message ?? null, model: piProbe?.status.model ?? null },
-      dsh: { available: Boolean(dshProbe?.status.available), message: dshProbe?.status.message ?? null, model: dshProbe?.status.model ?? null },
-      mcode: {
-        // The model catalog handles discovery. Only probe the explicitly selected model here.
-        available: miniMaxModel && session.status === 'idle' ? Boolean(miniMaxProbe?.status.available) : null,
-        message: miniMaxProbe?.status.message ?? null,
-        model: miniMaxProbe?.status.model ?? null,
-      },
-    }
-    const anyHostReady = hostAvailability.pi.available || hostAvailability.dsh.available || hostAvailability.mcode.available === true
+    const entries = await Promise.all(registry.listSupportedHosts().map(async host => {
+      const selectedModel = session.runtime.host === host ? session.runtime.model : null
+      const policy = registry.requirePort(host).setupProbePolicy
+      if (policy === 'idleSelectedModel' && (!selectedModel || session.status !== 'idle')) {
+        return [host, { available: null, message: null, model: null }] as const
+      }
+      const probe = await registry.probe(host, { dataDir: this.store.directory, selectedModel }).catch(() => null)
+      return [host, {
+        available: Boolean(probe?.status.available),
+        message: probe?.status.message ?? null,
+        model: probe?.status.model ?? null,
+      }] as const
+    }))
+    const hostAvailability = Object.fromEntries(entries)
+    const anyHostReady = entries.some(([, status]) => status.available === true)
 
     const rounds = session.roundIds
       .map(jid => this.readRoundSummary(jid))
@@ -275,7 +267,7 @@ export class BotSetupGuideService {
   setRuntime(body: unknown, actor: SetupActorContext = {}): StoredSetupGuideSession {
     this.assertAllowed(actor)
     const input = z.object({
-      host: z.enum(['pi', 'dsh', 'mcode']),
+      host: z.enum(getDefaultAgentRuntimeRegistry().listSupportedHosts()),
       model: z.object({ provider: z.string().min(1).max(64), id: z.string().min(1).max(128) }).nullable().optional().default(null),
       thinkingLevel: z.string().max(32).optional(),
     }).parse(body ?? {})

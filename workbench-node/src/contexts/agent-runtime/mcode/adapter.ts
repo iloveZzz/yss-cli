@@ -20,6 +20,7 @@ export class MiniMaxCodeAdapter implements AgentExecutionPort {
   readonly supportsMidTurnSteer = true
   readonly requiresExplicitModel = true
   readonly ordinaryOnly = true
+  readonly setupProbePolicy = 'idleSelectedModel' as const
   readonly unavailableMessage = 'MiniMax Code 未就绪，请核对程序、专用配置和所选模型。'
   readonly configChangedMessage = 'MiniMax Code 接收方变化，请核对原配置。'
   readonly probe = probe

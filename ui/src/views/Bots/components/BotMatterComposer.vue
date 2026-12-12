@@ -96,10 +96,13 @@ function focusInput(event: Event) {
         </DialogHeader>
         <div v-if="mode === 'target'" class="grid max-h-[55dvh] gap-2 overflow-y-auto">
           <Button v-if="!sourceId && !selection && (draft.newMatter || target)" type="button" variant="outline" size="lg" @click="apply()">取消指定，回到频道消息</Button>
+          <div v-if="selection && candidates.length" class="rounded-lg bg-amber-50 p-3 text-[13px] leading-5 text-amber-900">
+            新描述可能指向另一件事。同一路径的修改许可不能作为续办依据。<p class="mt-1 font-medium">{{ draftText }}</p>
+          </div>
           <p v-if="!candidates.length" class="text-xs text-muted-foreground">暂无可继续的在办事项。</p>
           <Button v-for="item in candidates" :key="item.id" variant="outline" type="button" size="lg"
-            class="h-auto justify-start whitespace-normal py-2 text-start" @click="apply(item.id)">
-            {{ item.goal }} · {{ name(item.hostId) }}主持 · {{ matterStatusLabel(item) }}
+            class="h-auto! min-h-12 justify-start whitespace-normal! py-2 text-start" @click="apply(item.id)">
+            <span><strong v-if="selection" class="block text-primary">同一缺陷，继续办理</strong>{{ item.goal }} · {{ name(item.hostId) }}主持 · {{ matterStatusLabel(item) }}</span>
           </Button>
           <Button type="button" variant="outline" size="lg" @click="open('new')"><Plus />另建事项</Button>
         </div>

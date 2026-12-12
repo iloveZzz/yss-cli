@@ -5,7 +5,7 @@ import { dateLabel, dshReadOnlyView } from '@/services/workbench'
 import type { BotCatalog } from '@/services/workbench-bots'
 import { DELEGATION_STATUS_LABELS, delegationReceiptLabels, type DelegationTreeNodeView } from '@/services/workbench-delegation'
 import type { ChannelMatter } from '@/services/workbench-matters'
-import { checkLabels, formatVersions, minutes, nameOf, scopeLabels } from '../schemas/channel-matter'
+import { checkLabel, formatVersions, minutes, nameOf, scopeLabels } from '../schemas/channel-matter'
 
 const props = defineProps<{
   item: ChannelMatter; catalog: BotCatalog; mode: 'proof' | 'trace' | 'control'; nodes: DelegationTreeNodeView[]
@@ -92,11 +92,15 @@ const roundStates = { running: '执行中', waiting: '等待中', completed: '�
     <ol v-if="mode === 'trace'" class="divide-y divide-border">
       <li v-for="(row,index) in [...item.history].reverse()" :key="index" class="py-2">{{ dateLabel(row.at) }} · {{ row.message }}</li>
     </ol>
-    <p v-else-if="mode === 'control'">已通过 {{ item.checks.filter(check => check.status === 'passed').length }} / {{ item.checks.length }} 项验收条件</p>
+    <p v-else-if="mode === 'control'">已通过 {{ item.checks.filter(check => checkLabel(item, check) === '已通过').length }} / {{ item.checks.length }} 项验收条件</p>
     <template v-else>
+      <div v-for="label in item.verifiedLabels" :key="label.name + label.at" class="rounded-lg bg-muted/60 p-2">
+        {{ label.name }} · {{ label.value }} · {{ label.source }}<br>
+        {{ label.confirmedBy }} 于 {{ dateLabel(label.at) }} 核实 · {{ item.checks.filter(c => label.checkIds.includes(c.id)).map(c => c.expected).join('、') }}
+      </div>
       <p v-if="!item.checks.length" class="text-amber-800">还没有验收条件。</p>
       <section v-for="check in item.checks" :key="check.id" class="space-y-1 border-t pt-2">
-        <strong>{{ checkLabels[check.status] }} · {{ check.expected }}</strong>
+        <strong>{{ checkLabel(item, check) }} · {{ check.expected }}</strong>
         <p v-if="check.reason" class="text-amber-800">{{ check.reason }}</p>
         <p v-if="!check.evidenceId">{{ dshReadOnlyView ? '无权查看原始证据' : '尚未提供证据' }}</p>
         <p v-else-if="!item.evidence.some(e => e.id === check.evidenceId)">{{ dshReadOnlyView ? '无权查看原始证据' : '原始证据暂不可用' }}</p>
@@ -108,6 +112,8 @@ const roundStates = { running: '执行中', waiting: '等待中', completed: '�
             <summary class="cursor-pointer">取证版本 · {{ formatVersions(entry.versions, project) }}</summary>
             <p class="select-text">{{ formatVersions(entry.versions, project, false) }}</p>
           </details>
+          <p v-if="entry.unavailable?.length && !entry.stale" class="text-amber-800">暂无法核对 · {{ entry.unavailable.join('、') }}</p>
+          <p v-for="file in entry.files" :key="file.projectId + file.path">{{ project(file.projectId) }} · {{ file.path }}</p>
           <p>{{ entry.independent ? '独立验证' : '依赖版本 · ' + entry.dependsOn.map(project).join('、') }}</p>
           <p>来源 · {{ entry.source }} · {{ entry.assistantId ? name(entry.assistantId) : '人工登记' }} · {{ dateLabel(entry.at) }}</p>
           <p>环境 · {{ entry.environment }}</p>

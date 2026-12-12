@@ -18,6 +18,28 @@ export function isClosedMatter(item: ChannelMatter) {
   return item.status === 'completed' || item.status === 'terminated'
 }
 
+export function checkLabel(item: ChannelMatter, check: MatterCheck) {
+  return check.status === 'passed' && item.evidence.some(e => e.id === check.evidenceId && e.unavailable?.length)
+    ? '暂无法核对' : checkLabels[check.status]
+}
+
+export function describeGap(item: ChannelMatter, message: string, project: (id: string) => string) {
+  const changed = item.evidence.find(e => e.stale && item.checks.some(c => c.evidenceId === e.id))
+  if (!changed || !message.includes('→')) return message
+  for (const [id, before] of Object.entries(changed.versions)) {
+    const after = item.versions[id]
+    if (!after || after === before) continue
+    const raw = id + ' ' + before.slice(0,12) + ' → ' + after.slice(0,12)
+    const compact = (v: string) => /^[a-f0-9]{40,64}$/i.test(v) ? v.slice(0,8) : v
+    message = message.replace(raw, () => project(id) + ' ' + compact(before) + ' → ' + compact(after))
+  }
+  return message
+}
+
+export function withdrawable(item: ChannelMatter, scope: MatterScope) {
+  return !item.objective && !scope.withdrawnAt && scope.purpose !== 'repair' && ['rejected', 'pending'].includes(scope.status)
+}
+
 export function matterStatusLabel(item: ChannelMatter) {
   if (item.status === 'blocked' && (item.budget.usedRounds >= item.budget.maxRounds || item.budget.usedActiveMs >= item.budget.maxActiveMs)) return '预算已用完'
   return matterStatusLabels[item.status]
@@ -43,6 +65,9 @@ export function nameOf(id: string, assistants: Assistant[]) {
 
 export type MatterDialog = Exclude<import('@/services/workbench-matters').MatterAction, 'block'> | 'proof' | 'trace'
 export const matterDialogTitles: Record<MatterDialog, string> = {
+  unlockRepair: '解除全程只读并确认升级', narrowGoal: '调整目标', keepGoal: '保留修复目标',
+  verifySources: '重新核对来源', finish: '手动收尾', withdrawScope: '撤回非必要动作',
+  confirmSource: '核实版本原件', independentGoal: '确认独立目标',
   create: '另建事项', takeover: '接管事项', resume: '恢复主持', terminate: '终止事项', handover: '移交主持',
   reconcileStop: '核销已退出轮次', summarize: '只恢复汇总', budget: '追加预算', decision: '补充处理决定', signoff: '签收方式', sign: '核对并签收',
   return: '退回复验', invite: '临时邀请专家', revokeInvite: '撤销邀请', requestScope: '申请修改范围',

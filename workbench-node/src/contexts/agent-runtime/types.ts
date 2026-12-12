@@ -266,6 +266,8 @@ export interface AgentTrackedSteer {
 export interface AgentExecutionPort {
   readonly hostId: AgentHostKind
   readonly ordinaryOnly?: boolean
+  /** Setup may probe most hosts for discovery, even without a selected model. */
+  readonly setupProbePolicy?: 'always' | 'idleSelectedModel'
   validateTarget?(dataDir: string, model: AgentTurnRequest['model']): void
   readonly supportsHomeWorkspace?: boolean
   readonly supportsUserImages?: boolean

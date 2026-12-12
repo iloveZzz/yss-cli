@@ -10,9 +10,9 @@ type Request = z.infer<typeof sendSchema>
 type RecordWrite = { kind: string; id: string; payload: ModelRow }
 
 export function matterRequest(req: Request): string {
-  if (!req.matterId && !req.newMatter && !req.replyMatterId && !req.recipientIds?.length && !req.draftMatterId && !req.expectedHostId) return ''
+  if (!req.matterId && !req.newMatter && !req.replyMatterId && !req.recipientIds?.length && !req.draftMatterId && !req.expectedHostId && !req.confirmedMatterVersion) return ''
   return sha256(JSON.stringify([req.matterId, req.replyMatterId, req.newMatter === true, [...new Set(req.recipientIds)],
-    req.draftMatterId, req.expectedHostId, req.expectedDefaultId, req.draftVersion]))
+    req.draftMatterId, req.expectedHostId, req.expectedDefaultId, req.draftVersion, ...(req.confirmedMatterVersion ? [req.confirmedMatterVersion] : [])]))
 }
 
 export function draftFor(conv: ModelRow, matterId?: string) {
@@ -98,7 +98,7 @@ export function planMatter(
     selection = {
       requestId: req.requestId, prompt: req.prompt.trim(), recipientIds: ids, matterId: req.matterId,
       replyMatterId: req.replyMatterId ?? (!req.newMatter && typeof replied === 'string' ? replied : undefined),
-      newMatter: req.newMatter, fingerprint,
+      newMatter: req.newMatter, confirmedMatterVersion: req.confirmedMatterVersion, fingerprint,
     }
     matter = read() ?? null
   }
@@ -113,7 +113,8 @@ export function planMatter(
   }
   const before = signature()
   return {
-    id, expert, assignedIds, readOnly: matter?.readOnly,
+    id, expert, assignedIds, readOnly: matter?.readOnly || !!matter?.proposedGoal || matter?.deliveryAmbiguous ||
+      (matter?.objective === 'repair' && !matter.scopes.some(s => s.status === 'approved' && s.assistantId === req.assistantId)),
     preflight: assignedIds?.length && matter
       ? () => runtime.verifyRecipients(assignedIds!, matter!.projectId, ctx.store.directory) : undefined,
     manualSummary: !!(internal?.delegationWakeup?.manualSummary || internal?.matterContinuation?.manual),
@@ -137,7 +138,7 @@ export function planMatter(
         runtime.assertStart(id, automatic)
         runtime.assertAccess(id, req.assistantId, projectId, expert, internal?.delegation?.matterInvitationId)
       }
-      if (writing && (!projectId || !identity || !runtime.canWrite(id, req.assistantId, projectId, identity))) {
+      if (writing && (matter?.proposedGoal || matter?.readOnly || !projectId || !identity || !runtime.canWrite(id, req.assistantId, projectId, identity))) {
         conflict('事项授权已变化，未启动写入。')
       }
       runtime.service.startRound(id, {

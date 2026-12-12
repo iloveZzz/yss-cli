@@ -41,19 +41,44 @@ export function projectDelivery(row: ModelRow | null, readable: (id: string) => 
 
 const normalized = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[\p{P}\s]+/gu, '')
 
-export function matchingDeliveries(rows: ModelRow[], goal: string, readable: (id: string) => boolean) {
+function business(value: string) {
+  return new Set(normalized(value).match(/crm|商城|订单|客户|联系人|患者|财务|库存|商品|合同|支付|报表|供应商|员工|物流|发票|账户|会员|采购|仓储|工单/g) ?? [])
+}
+
+function subject(value: string) {
+  return normalized(value)
+    .replace(/翻页|第[一二三四五六七八九\d]+页|换页|页码/g, '分页')
+    .replace(/请|前后端|前端|后端|修复|修正|解决|失效|故障|跟进|异常|问题|一起|处理|列表|的/g, '')
+}
+
+export function matchingDeliveries(rows: ModelRow[], goal: string, readable: (id: string) => boolean, projectIds: string[] = []) {
   const text = normalized(goal)
   if (!text) return []
+  const target = business(goal.replace(/[a-z0-9]+[-_.][a-z0-9._-]+/gi, ' '))
+  const identifiers = new Set(goal.toLowerCase().match(/[a-z0-9][a-z0-9._-]*/g) ?? [])
   return rows.flatMap(row => {
     if (row.status === 'canceled') return []
     const delivery = projectDelivery(row, readable)
     if (!delivery) return []
     const source = asObject(row.source)
-    const matches = [delivery.title, delivery.scope, delivery.id, source.specId, asObject(row.teamBinding).stepId, asObject(row.teamBinding).roundId].some(raw => {
-      if (!raw) return false
-      const key = normalized(String(raw))
-      return key === text || (key.length >= 4 && text.includes(key))
+    const binding = asObject(row.teamBinding)
+    const explicit = [delivery.id, source.specId, binding.stepId, binding.roundId].some(key =>
+      typeof key === 'string' && identifiers.has(key.toLowerCase()))
+    const domain = business([delivery.id, source.specId, delivery.title, delivery.scope, ...delivery.projectIds].join(' '))
+    const overlap = [...target].some(term => domain.has(term))
+    const differentObject = [...target].some(term => !domain.has(term)) && [...domain].some(term => !target.has(term) && term !== 'crm')
+    const mismatch = domain.size > 0 && target.size > 0 && (!overlap || differentObject)
+    const sameProject = delivery.projectIds.every(id => projectIds.includes(id))
+    const related = [delivery.title, delivery.scope].some(value => {
+      const key = subject(value)
+      const query = subject(text)
+      return key.length >= 2 && (query.includes(key) || (query.includes('分页') && key.includes('分页') && overlap))
     })
-    return matches ? [delivery] : []
+    if (!explicit && (mismatch || !related)) return []
+    const scopeMatches = subject(delivery.scope)
+    const consistent = scopeMatches.length >= 2 && (subject(text).includes(scopeMatches) ||
+      (overlap && subject(text).includes('分页') && scopeMatches.includes('分页')))
+    return [{ ...delivery, trusted: explicit && sameProject && !mismatch && related &&
+      (!domain.size || overlap) && consistent }]
   })
 }
