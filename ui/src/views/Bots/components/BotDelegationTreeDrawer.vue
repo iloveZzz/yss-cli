@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import {
   ArrowRight,
   ArrowUpRight,
@@ -10,7 +10,6 @@ import {
   History,
   Loader2,
   RotateCcw,
-  ShieldAlert,
   Square,
 } from '@lucide/vue'
 import { Alert } from '@/components/ui/alert'
@@ -31,17 +30,22 @@ import {
   type DelegationTreeNodeView,
 } from '@/services/workbench-delegation'
 import BotAvatar from './BotAvatar.vue'
+import BotDelegationReconcile from './BotDelegationReconcile.vue'
+import BotDelegationReceipt from './BotDelegationReceipt.vue'
 
 const props = defineProps<{
   open: boolean
   traceId: string | null
   focusDelegationId?: string | null
   assistants: ReadonlyMap<string, Assistant>
+  stalled?: boolean
+  readOnly?: boolean
 }>()
 
 const emit = defineEmits<{
   'update:open': [value: boolean]
   openConversation: [conversationId: string]
+  openMatter: [conversationId: string, matterId: string]
   changed: []
 }>()
 
@@ -59,6 +63,14 @@ const replyHasMore = shallowRef(false)
 const replyNextOffset = shallowRef<number | null>(null)
 const replyLoadedForId = shallowRef<string | null>(null)
 const copiedReceipt = shallowRef(false)
+const replyAttempt = shallowRef<number>()
+let replyRead: AbortController | undefined
+let traceRead: AbortController | undefined
+onScopeDispose(() => {
+  traceRead?.abort()
+  replyRead?.abort()
+  clearTimeout(copyTimer)
+})
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 
 interface FlatTreeItem {
@@ -84,11 +96,14 @@ const selectedNode = computed<DelegationTreeNodeView | null>(() => {
 })
 
 async function loadTrace() {
-  if (!props.open || !props.traceId) return
+  if (!props.open || !props.traceId || props.readOnly) return
+  traceRead?.abort()
+  const read = traceRead = new AbortController()
   loading.value = true
   error.value = ''
   try {
-    const res = await getDelegationTrace(props.traceId)
+    const res = await getDelegationTrace(props.traceId, read.signal)
+    if (read.signal.aborted) return
     trace.value = res
     if (props.focusDelegationId) {
       selectedId.value = props.focusDelegationId
@@ -96,15 +111,19 @@ async function loadTrace() {
       selectedId.value = flatNodes.value[0]?.node.task.id ?? null
     }
   } catch (cause) {
-    error.value = errorMessage(cause)
+    if (!read.signal.aborted) error.value = errorMessage(cause)
   } finally {
-    loading.value = false
+    if (!read.signal.aborted) loading.value = false
   }
 }
 
 watch(
-  () => [props.open, props.traceId, props.focusDelegationId],
+  () => [props.open, props.traceId, props.focusDelegationId, props.readOnly],
   ([isOpen]) => {
+    traceRead?.abort()
+    replyRead?.abort()
+    replyLoading.value = false
+    trace.value = null
     if (isOpen) {
       actionError.value = ''
       detailTab.value = 'output'
@@ -118,7 +137,11 @@ watch(
   { immediate: true },
 )
 
-watch(selectedId, () => {
+watch([() => selectedNode.value?.task.id, () => selectedNode.value?.task.attemptCount, () => selectedNode.value?.maskedUnauthorized], () => {
+  copiedReceipt.value = false
+  replyRead?.abort()
+  replyLoading.value = false
+  replyAttempt.value = undefined
   detailTab.value = 'output'
   replyText.value = ''
   replyError.value = ''
@@ -158,10 +181,15 @@ function statusPillClass(status: DelegationTreeNodeView['task']['status']): stri
   }
 }
 
+const currentSummary = computed(() => {
+  const task = selectedNode.value?.task
+  return task?.attempts.at(-1)?.summary || (!task?.failureDetail && task?.resultSummary) || ''
+})
+
 async function copyCurrentReceipt() {
   const node = selectedNode.value
-  if (!node) return
-  const text = replyLoadedForId.value === node.task.id ? replyText.value : (node.task.resultSummary ?? '')
+  if (!node || props.readOnly || node.maskedUnauthorized || !node.canViewTrace) return
+  const text = replyLoadedForId.value === node.task.id ? replyText.value : currentSummary.value
   if (!text) return
   try {
     await navigator.clipboard.writeText(text)
@@ -173,28 +201,34 @@ async function copyCurrentReceipt() {
   }
 }
 
-async function loadReplyPage(append = false) {
+async function loadReplyPage(append = false, attempt = append ? replyAttempt.value : undefined) {
   const node = selectedNode.value
-  if (!node || replyLoading.value) return
+  if (!node || replyLoading.value || props.readOnly || !node.canViewTrace || node.maskedUnauthorized) return
+  const read = replyRead = new AbortController()
   replyLoading.value = true
   replyError.value = ''
   try {
     const offset = append && replyNextOffset.value !== null ? replyNextOffset.value : 0
-    const page = await getDelegationReplyPage(node.task.id, offset, 6000)
+    const page = await getDelegationReplyPage(node.task.id, offset, 6000, read.signal, attempt)
+    if (read.signal.aborted || selectedNode.value?.task.id !== page.delegationId) return
+    replyAttempt.value = attempt
+    detailTab.value = 'output'
     replyLoadedForId.value = node.task.id
     replyText.value = append ? replyText.value + page.text : page.text
     replyHasMore.value = page.hasMore
     replyNextOffset.value = page.nextOffset
   } catch (cause) {
-    replyError.value = errorMessage(cause)
+    if (!read.signal.aborted) replyError.value = errorMessage(cause)
   } finally {
-    replyLoading.value = false
+    if (!read.signal.aborted) replyLoading.value = false
   }
 }
 
 async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
   const node = selectedNode.value
-  if (!node || actionBusy.value) return
+  if (!node || actionBusy.value || props.readOnly || node.maskedUnauthorized) return
+  if ((kind === 'retry' && (props.stalled || !node.canRetry)) || (kind === 'cancel' && !node.canCancel)) return
+  if (kind === 'reconcile' && !node.canReconcileUnverifiable) return
   actionBusy.value = true
   actionError.value = ''
   try {
@@ -315,6 +349,9 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
               </div>
 
               <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                <Button v-if="!selectedNode.maskedUnauthorized && selectedNode.task.matterId && !selectedNode.task.sourceTombstone"
+                  type="button" variant="outline" size="sm"
+                  @click="emit('openMatter', selectedNode.task.rootConversationId, selectedNode.task.matterId); emit('update:open', false)">返回原事项</Button>
                 <Button
                   v-if="selectedNode.canOpenConversation && selectedNode.task.calleeConversationId"
                   type="button"
@@ -327,7 +364,7 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
                   <ArrowUpRight :size="12" aria-hidden="true" />
                 </Button>
                 <Button
-                  v-if="selectedNode.canCancel"
+                  v-if="!readOnly && selectedNode.canCancel"
                   type="button"
                   size="sm"
                   variant="outline"
@@ -339,7 +376,7 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
                   <span>中止</span>
                 </Button>
                 <Button
-                  v-if="selectedNode.canRetry"
+                  v-if="!readOnly && !stalled && selectedNode.canRetry"
                   type="button"
                   size="sm"
                   variant="outline"
@@ -350,18 +387,8 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
                   <RotateCcw :size="11" aria-hidden="true" />
                   <span>重试</span>
                 </Button>
-                <Button
-                  v-if="selectedNode.canReconcileUnverifiable"
-                  type="button"
-                  size="sm"
-                  variant="destructive"
-                  class="h-7 px-2 text-[11.5px]"
-                  :disabled="actionBusy"
-                  @click="runAction('reconcile')"
-                >
-                  <ShieldAlert :size="11" aria-hidden="true" />
-                  <span>核查核销</span>
-                </Button>
+                <BotDelegationReconcile v-if="!readOnly" :key="selectedNode.task.id" :node="selectedNode"
+                  :busy="actionBusy" @confirm="runAction('reconcile')" />
               </div>
             </div>
 
@@ -391,7 +418,7 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
 
               <div v-if="detailTab === 'output'" class="flex items-center gap-1.5">
                 <button
-                  v-if="selectedNode.task.resultSummary || replyText"
+                  v-if="!readOnly && selectedNode.canViewTrace && !selectedNode.maskedUnauthorized && (currentSummary || replyText)"
                   type="button"
                   class="dlg-inline-btn"
                   @click="copyCurrentReceipt"
@@ -401,7 +428,7 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
                   <span>{{ copiedReceipt ? '已复制' : '复制' }}</span>
                 </button>
                 <button
-                  v-if="selectedNode.task.lastCalleeJobId && selectedNode.task.failureCode !== 'secret_detected'"
+                  v-if="!readOnly && selectedNode.canViewTrace && !selectedNode.maskedUnauthorized && selectedNode.task.lastCalleeJobId && selectedNode.task.failureCode !== 'secret_detected'"
                   type="button"
                   class="dlg-inline-btn dlg-inline-btn-outline"
                   :disabled="replyLoading"
@@ -415,7 +442,11 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
 
           <!-- Scrollable Tab Body -->
           <div class="flex-1 overflow-y-auto p-4">
+            <BotDelegationReceipt :key="selectedNode.task.id" class="mb-2" :node="selectedNode" :read-only="readOnly" :stalled="stalled"
+              @changed="emit('changed'); loadTrace()" />
             <div v-if="detailTab === 'output'" class="space-y-2">
+              <strong v-if="replyAttempt" class="text-xs">第 {{ replyAttempt }} 次尝试的原始回执</strong>
+              <p v-else-if="selectedNode.task.failureDetail" class="text-xs text-destructive">本次失败 · {{ selectedNode.task.failureDetail }}。历史成功见执行记录。</p>
               <Alert v-if="replyError" variant="destructive" class="text-xs" role="alert">{{ replyError }}</Alert>
               <pre
                 v-if="replyLoadedForId === selectedNode.task.id"
@@ -424,7 +455,7 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
               <pre
                 v-else
                 class="dlg-code-box"
-              >{{ selectedNode.task.resultSummary || '（尚无最终回执）' }}</pre>
+              >{{ currentSummary || '（本次尚无最终回执）' }}</pre>
               <Button
                 v-if="replyLoadedForId === selectedNode.task.id && replyHasMore"
                 type="button"
@@ -459,9 +490,10 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
             </div>
 
             <div v-else-if="detailTab === 'attempts'">
+              <Alert v-if="replyError" variant="destructive" role="alert">{{ replyError }}</Alert>
               <ol v-if="selectedNode.task.attempts.length > 0" class="divide-y divide-border/60 rounded-lg border border-border bg-card">
                 <li
-                  v-for="att in selectedNode.task.attempts"
+                  v-for="att in [...selectedNode.task.attempts].reverse()"
                   :key="att.attempt"
                   class="px-3 py-2.5 text-xs space-y-1"
                 >
@@ -474,8 +506,14 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
                       {{ DELEGATION_STATUS_LABELS[att.status] }} · {{ formatDelegationDuration(att.durationMs, att.startedAt) }}
                     </span>
                   </div>
+                  <p class="text-muted-foreground break-all">输入版本 {{ att.inputVersion || '未提供' }} · {{ att.attempt === selectedNode.task.attemptCount ? '本次尝试' : '历史记录' }}</p>
+                  <p v-if="att.parentJobId" class="break-all">来源轮次 {{ att.parentJobId }}<template v-if="att.batchId"> · 批次 {{ att.batchId }}</template></p>
+                  <p v-if="att.evidenceRef" class="break-all">证据 {{ att.evidenceRef }}</p>
+                  <p v-if="att.changeFilePaths?.length" class="break-all">{{ att.changeFilePaths.join('、') }}</p>
                   <p v-if="att.failureDetail" class="text-destructive">{{ att.failureDetail }}</p>
-                  <p v-else-if="att.summary" class="text-muted-foreground line-clamp-3">{{ att.summary }}</p>
+                  <p v-else-if="att.summary" class="text-muted-foreground whitespace-pre-wrap break-words">{{ att.summary }}</p>
+                  <Button v-if="att.jobId && !readOnly && selectedNode.canViewTrace && !selectedNode.maskedUnauthorized && selectedNode.task.failureCode !== 'secret_detected'"
+                    type="button" size="sm" variant="outline" :disabled="replyLoading" @click="loadReplyPage(false, att.attempt)">核对本次全文</Button>
                 </li>
               </ol>
               <p v-else class="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">

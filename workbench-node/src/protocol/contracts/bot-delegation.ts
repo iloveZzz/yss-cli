@@ -143,6 +143,24 @@ export interface DelegationTimelineEntry {
 export interface DelegationAttemptRecord {
   attempt: number
   kind: 'initial' | 'follow_up' | 'retry'
+  /** Immutable acceptance coordinates. Older rows only carried these on the task. */
+  parentJobId?: string
+  batchId?: string | null
+  requestId?: string | null
+  requestDigest?: string
+  inputVersion?: string | null
+  checkoutIdentity?: string | null
+  effectivePermission?: BotPermission
+  executionMode?: DelegationExecutionMode
+  joinPolicy?: DelegationJoinPolicy
+  timeoutSec?: number
+  calleeAssistantNameSnapshot?: string
+  targetProjectName?: string | null
+  evidenceRef?: string | null
+  changeFilePaths?: string[]
+  fullReplyLength?: number
+  fullReplyTruncated?: boolean
+  structuredResult?: unknown
   prompt: string
   jobId: string | null
   status: DelegationStatus
@@ -162,6 +180,15 @@ export interface DelegationSourceTombstone {
 
 export interface DelegationTaskRecord {
   id: string
+  matterId?: string | null
+  /** Pinned to the original invitation even when the same assistant is later invited again. */
+  matterInvitationId?: string
+  permissionCap?: BotPermission
+  /** Unstarted work paused by a change of control or exhausted budget. */
+  paused?: boolean
+  startRequestId?: string | null
+  /** A nested continuation uses the same task and attempt as its originating round. */
+  summaryBatchId?: string | null
   traceId: string
   batchId: string | null
   idempotencyKey: string | null
@@ -214,8 +241,26 @@ export interface DelegationTaskRecord {
   timeline: DelegationTimelineEntry[]
 }
 
+export type DelegationReceiptStatus = 'generated' | 'pending' | 'unknown' | 'accepted' | 'processed' | 'aborted'
+
+export const DELEGATION_RECEIPT_DECISIONS = ['accepted', 'returned', 'follow_up', 'stale'] as const
+export type DelegationReceiptDecision = typeof DELEGATION_RECEIPT_DECISIONS[number]
+
 export interface DelegationBatchRecord {
   id: string
+  matterId?: string | null
+  parentAttempt?: number
+  memberAttempts?: Record<string, number>
+  forwardedToBatchId?: string
+  dispatchClosedAt?: string | null
+  receiptStatus?: DelegationReceiptStatus
+  deliveryRequestId?: string | null
+  acceptedJobId?: string | null
+  processedAt?: string | null
+  coldRecoveryAt?: string | null
+  decisions?: Record<string, { decision: DelegationReceiptDecision; jobId: string; attempt: number; reason: string; at: string }>
+  paused?: boolean
+  manualSummary?: boolean
   traceId: string
   parentConversationId: string
   parentJobId: string
@@ -247,6 +292,9 @@ export interface DelegationCatalogEntry {
 
 export interface DelegationReceiptSummary {
   delegationId: string
+  attempt: number
+  inputVersion: string | null
+  evidenceRef: string | null
   traceId: string
   calleeAssistantId: string
   calleeAssistantName: string
@@ -264,6 +312,14 @@ export interface DelegationReceiptSummary {
 
 export interface DelegationTreeNodeView {
   task: DelegationTaskRecord
+  receipt?: {
+    batchId: string
+    status: DelegationReceiptStatus
+    reason: string | null
+    canRecover: boolean
+    recipientId: string
+    coldRecoveryAt?: string | null
+  }
   calleeArchived: boolean
   canRetry: boolean
   canCancel: boolean
@@ -289,6 +345,7 @@ export const delegateToolInputSchema = z.object({
 
 export const followUpDelegationToolInputSchema = z.object({
   delegationId: z.string().trim().min(1).max(128),
+  requestId: z.string().trim().min(1).max(128).optional(),
   prompt: z.string().trim().min(1).max(32_768),
   executionMode: z.enum(DELEGATION_EXECUTION_MODES).default('async_notify'),
   joinPolicy: z.enum(DELEGATION_JOIN_POLICIES).default('all'),
@@ -297,6 +354,7 @@ export const followUpDelegationToolInputSchema = z.object({
 
 export const readDelegationToolInputSchema = z.object({
   delegationId: z.string().trim().min(1).max(128),
+  attempt: z.number().int().positive().optional(),
   offset: z.number().int().nonnegative().default(0),
   limit: z.number().int().min(200).max(DELEGATION_REPLY_PAGE_MAX_CHARS).default(DELEGATION_REPLY_PAGE_DEFAULT_CHARS),
 })

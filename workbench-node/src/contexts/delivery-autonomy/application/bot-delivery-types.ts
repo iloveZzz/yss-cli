@@ -452,8 +452,10 @@ export function sessionKey(deliveryId: string, revision: number, role: 'implemen
   return `${deliveryId}:${revision}:${role}`
 }
 
-export function sessionsDirForRound(dataDir: string, deliveryId: string, revision: number, role: 'implement' | 'review'): string {
-  return join(dataDir, 'bot-delivery-sessions', `${deliveryId}-r${revision}-${role}`)
+export function sessionsDirForRound(dataDir: string, deliveryId: string, revision: number, role: 'implement' | 'review', generation?: unknown): string {
+  const base = join(dataDir, 'bot-delivery-sessions', `${deliveryId}-r${revision}-${role}`)
+  // Pi may discover the last session in a directory even without an explicit file.
+  return generation == null ? base : join(base, opaqueId.parse(generation))
 }
 
 /**

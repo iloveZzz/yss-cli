@@ -1836,22 +1836,6 @@ fn run_spec_advance_direct(
     }
 
     let encoded = encode_uri_segment(spec_id);
-    let current = direct.call(&format!("/api/specs/{encoded}/status"), None)?;
-    let current_rev = current
-        .get("revision")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| YssError::new(ErrorCode::Io, "无法读取规格当前修订号"))?;
-
-    let active_team_round = current
-        .get("effective")
-        .map(|e| {
-            let src = e.get("source").and_then(Value::as_str);
-            let st = e.get("status").and_then(Value::as_str);
-            src == Some("team") && !matches!(st, Some("done" | "canceled"))
-        })
-        .unwrap_or(false);
-
-    let expected_rev = args.expected_revision.unwrap_or(current_rev);
     let mut action = serde_json::Map::new();
     action.insert("kind".into(), json!("advanceSpec"));
     action.insert("specId".into(), json!(spec_id));
@@ -1874,58 +1858,76 @@ fn run_spec_advance_direct(
     }
     if args.stage_progress.is_some() || args.stage_note.is_some() || args.clear_stage_note {
         let stage = args.stage.expect("validated above");
-        let stage_str = serde_json::to_value(stage)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .unwrap_or_default();
-        let existing_stage = current
-            .get("stageRecords")
-            .and_then(Value::as_array)
-            .and_then(|arr| {
-                arr.iter()
-                    .find(|item| item.get("stage").and_then(Value::as_str) == Some(&stage_str))
-            });
-        let progress_val = match args.stage_progress {
-            Some(p) => serde_json::to_value(p).unwrap(),
-            None => existing_stage
-                .and_then(|s| s.get("progress").cloned())
-                .unwrap_or_else(|| json!("unmarked")),
-        };
-        let note = if args.clear_stage_note {
-            ""
-        } else {
-            args.stage_note.as_deref().unwrap_or_else(|| {
-                existing_stage
-                    .and_then(|s| s.get("note").and_then(Value::as_str))
-                    .unwrap_or("")
-            })
-        };
-        action.insert(
-            "stageRecord".into(),
-            json!({
-                "stage": stage_str,
-                "progress": progress_val,
-                "note": note,
-            }),
-        );
+        // Only explicit fields identify the request. Merge omissions inside the server transaction.
+        let mut patch = json!({ "stage": stage });
+        if let Some(progress) = args.stage_progress {
+            patch["progress"] = json!(progress);
+        }
+        if args.clear_stage_note {
+            patch["note"] = json!("");
+        } else if let Some(note) = &args.stage_note {
+            patch["note"] = json!(note);
+        }
+        action.insert("stageRecord".into(), patch);
     }
 
-    let payload = json!({
-        "expectedRevision": expected_rev,
+    let mut payload = json!({
+        "expectedRevision": args.expected_revision.unwrap_or(0),
         "requestId": args.request_id,
         "action": Value::Object(action),
     });
-    let outcome = direct.call("/api/commands", Some(&payload))?;
-    let any_changed = outcome
-        .get("changed")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let final_rev = outcome
-        .get("revision")
-        .and_then(Value::as_u64)
-        .unwrap_or(current_rev);
-
-    let refreshed = direct.call(&format!("/api/specs/{encoded}/status"), None)?;
+    let lookup = |body: &Value| -> Result<Option<Value>> {
+        let path = format!(
+            "/api/receipts/{}/match",
+            encode_uri_segment(&args.request_id)
+        );
+        let matched = direct.call(&path, Some(body))?;
+        if matched["found"] == false {
+            return Ok(None);
+        }
+        if matched["matches"] != true || !matched["result"].is_object() {
+            return Err(YssError::new(
+                ErrorCode::Conflict,
+                "请求号已被使用或目标归属不明，请核对原请求。",
+            ));
+        }
+        Ok(Some(matched["result"].clone()))
+    };
+    let outcome = if let Some(prior) = lookup(&payload)? {
+        prior
+    } else {
+        if args.expected_revision.is_none() {
+            let current = direct.call(&format!("/api/specs/{encoded}/status"), None)?;
+            let revision = current["revision"]
+                .as_u64()
+                .ok_or_else(|| YssError::new(ErrorCode::Io, "无法读取规格当前修订号"))?;
+            payload["expectedRevision"] = json!(revision);
+        }
+        match direct.call("/api/commands", Some(&payload)) {
+            Ok(result) => result,
+            Err(err) if matches!(err.code, ErrorCode::Io | ErrorCode::NotReady) => {
+                lookup(&payload).ok().flatten().ok_or_else(|| {
+                    YssError::new(
+                        ErrorCode::NotReady,
+                        format!(
+                            "请求 {} 的执行结果待核对，请保留原请求号和原参数重试。",
+                            args.request_id
+                        ),
+                    )
+                })?
+            }
+            Err(err) => return Err(err),
+        }
+    };
+    // The command is committed. A failing refresh cannot turn it into a failed write.
+    let refreshed = direct
+        .call(&format!("/api/specs/{encoded}/status"), None)
+        .ok();
+    let active_team_round = refreshed.as_ref().is_some_and(|view| {
+        let progress = &view["effective"];
+        progress["source"] == "team"
+            && !matches!(progress["status"].as_str(), Some("done" | "canceled"))
+    });
     let warning = if active_team_round {
         Some(
             "当前 Spec 存在在办团队轮次，本机个人态不影响团队主进度；共享步骤进展请通过 yss workbench team report 上报。",
@@ -1938,10 +1940,13 @@ fn run_spec_advance_direct(
         "scope": "personal",
         "scopeNotice": "本机个人设备态，不跨主机同步",
         "specId": spec_id,
-        "revision": refreshed.get("revision").and_then(Value::as_u64).unwrap_or(final_rev),
-        "changed": any_changed,
-        "personal": refreshed.get("personal").cloned().unwrap_or(Value::Null),
-        "effective": refreshed.get("effective").cloned().unwrap_or(Value::Null),
+        "requestId": args.request_id,
+        "revision": outcome.get("revision"),
+        "changed": outcome.get("changed").and_then(Value::as_bool),
+        "currentRevision": refreshed.as_ref().and_then(|v| v.get("revision")),
+        "refreshFailed": refreshed.is_none(),
+        "personal": refreshed.as_ref().and_then(|v| v.get("personal")),
+        "effective": refreshed.as_ref().and_then(|v| v.get("effective")),
         "warning": warning,
     }))
 }

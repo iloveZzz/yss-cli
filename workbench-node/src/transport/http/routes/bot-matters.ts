@@ -1,0 +1,81 @@
+import type { Express, Request } from 'express'
+import { z } from 'zod'
+import { wireObject } from '../../../protocol/wire.js'
+import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
+import type { ChannelMatter } from '../../../protocol/contracts/bot-matter.js'
+import type { BotsRoutesContext } from '../context.js'
+import { redactPaths } from './bot-projection.js'
+import { resolveDelegationAccess, visibleDelegationAccess } from './bot-delegation.js'
+
+function rights(ctx: BotsRoutesContext, req: Request) {
+  const access = resolveDelegationAccess(ctx, req)
+  const session = ctx.sessionView(req.get('authorization'))
+  if (!session || session.kind === 'mobile' || session.specId || session.jobId) {
+    throw new WorkbenchError('FORBIDDEN', '此入口没有频道事项权限。', 403)
+  }
+  const canCoordinate = !access.readOnly && !access.delegatedBy && !access.allowedProjectIds
+  const canManage = canCoordinate && (access.kind === 'local' || access.kind === 'owner')
+  return { access, permissions: { canCoordinate, canManage } }
+}
+
+function project(item: ChannelMatter, { permissions }: ReturnType<typeof rights>): ChannelMatter {
+  if (permissions.canManage) return item
+  if (permissions.canCoordinate) return redactPaths(item)
+  // Never attach raw briefs, private history, approval payloads, evidence, or isolated conversation IDs to summaries.
+  return redactPaths({
+    ...item, goal: '频道协作事项', sourceRequestId: 'redacted',
+    final: null, nextStep: '请由有权的办理者在原频道核对。', blockers: [], history: [],
+    scopes: [], invitations: [], tasks: [], rounds: [], receipts: [], checks: [], evidence: [],
+    versions: {}, versionDependencies: {}, deliveries: [], changedFiles: [], recipientIds: [], unavailableMemberIds: [],
+    budget: { ...item.budget, blockReason: null },
+  })
+}
+
+export function registerMatterRoutes(app: Express, ctx: BotsRoutesContext) {
+  const scoped = '/api/bots/conversations/:conversationId([0-9a-f]{32})/matters'
+  const runtime = ctx.botMatters
+  app.get(['/api/bots/matters', scoped], ctx.localRead(async req => {
+    const auth = rights(ctx, req)
+    const id = req.params.conversationId
+    const { permissions } = auth
+    const access = auth.access.delegatedBy ? await visibleDelegationAccess(ctx, req) : auth.access
+    if (id && permissions.canCoordinate && ctx.health.snapshot().status !== 'stalled') {
+      await runtime.refreshOrigins(id)
+      if (ctx.health.snapshot().status !== 'stalled') runtime.reconcile(id)
+    }
+    const pid = access.allowedProjectIds
+    const visible = runtime.service.list(id).filter(m => {
+      if (!id && ['completed', 'terminated'].includes(m.status)) return false
+      if (access.delegatedBy && !pid?.has(m.projectId)) return false
+      if (!pid) return true
+      return [m.projectId, ...m.scopes.map(s => s.projectId), ...m.tasks.map(t => t.projectId),
+        ...m.evidence.map(e => e.projectId), ...m.deliveries.flatMap(d => d.projectIds)].every(project => !project || pid.has(project))
+    })
+    const receipt = id && req.query.requestId && permissions.canCoordinate
+      ? runtime.receipt(id, identifier.parse(req.query.requestId)) : undefined
+    const projectsByAssistant = id && permissions.canManage ? await runtime.projects(id) : []
+    return {
+      permissions, matters: visible.map(m => project(m, auth)), projectsByAssistant, ...(receipt ? { receipt } : {}),
+    }
+  }))
+
+  app.post(scoped, ctx.localRead(async req => {
+    const auth = rights(ctx, req)
+    if (!auth.permissions.canCoordinate) throw new WorkbenchError('FORBIDDEN', '只读或受托身份不能办理频道事项。', 403)
+    const result = await runtime.command(req.params.conversationId, req.body, auth.permissions.canManage)
+    return auth.permissions.canManage ? result : redactPaths({ ...result, matter: project(result.matter, auth) })
+  }))
+
+  app.post('/api/bots/delegations/conversations/:conversationId([0-9a-f]{32})/recover-summaries',
+    ctx.localRead(async req => {
+      const { permissions } = rights(ctx, req)
+      if (!permissions.canCoordinate) throw new WorkbenchError('FORBIDDEN', '当前身份不能恢复回执。', 403)
+      const body = wireObject({ matterId: opaqueId.nullish(), batchId: opaqueId.optional(), manual: z.boolean().optional() }).parse(req.body ?? {})
+      const id = req.params.conversationId
+      if (body.matterId && runtime.service.require(body.matterId).conversationId !== id) {
+        throw new WorkbenchError('NOT_FOUND', '原回执不属于此会话。', 404)
+      }
+      const result = await ctx.botDelegation.recoverSummaries(id, body.matterId, body.batchId, !!body.batchId && body.manual === true)
+      return permissions.canManage ? result : redactPaths(result)
+    }))
+}

@@ -35,6 +35,8 @@ const reference = z.discriminatedUnion('kind', [
 const draft = z.object({
   action: z.literal('saveDraft'), id: opaqueId, version: z.int().nonnegative(), text: z.string().max(32_768),
   assistantId: identifier.nullish(), selectRecipient: z.boolean().optional(), reference: reference.nullish(),
+  matterId: opaqueId.optional(), replyMatterId: opaqueId.optional(), newMatter: z.boolean().optional(),
+  recipientIds: z.array(identifier).max(100).optional(),
   composerReferences: composerReferences.optional(),
   images: userImageAttachmentsSchema.optional(),
   expectedDelivery: z.array(z.string().trim().min(1).max(200)).max(30).default([]),
@@ -142,17 +144,6 @@ export class LocalBots {
     const rounds = this.jobLedger.listJobsByConversationId(id).filter(historicalJob)
       .map(recordedJob).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) ||
         String(a.id).localeCompare(String(b.id)))
-    const original = object(saved.draft)
-    const originalImageSig = imageIdsFingerprint(original.images)
-    const consumed = rounds.some(row => {
-      const bot = object(row.bot)
-      return bot.submissionSource !== 'cli'
-        && bot.draftVersion === original.version
-        && bot.prompt === String(original.text ?? '').trim()
-        && imageIdsFingerprint(bot.images) === originalImageSig
-    })
-    const rawDraftObj = consumed ? { ...original, text: '', assistantId: null, needsRecipient: false,
-      reference: null, expectedDelivery: [], composerReferences: [], images: [] } : original
     const existingConvIds = new Set(
       this.directoryRepo.list('botConversation').map(c => String(c.id)),
     )
@@ -161,10 +152,22 @@ export class LocalBots {
       if (!parsed.success || parsed.data.length === 0) return []
       return this.chatMedia ? this.chatMedia.annotateAttachments(parsed.data, existingConvIds) : parsed.data
     }
-    const draft: ModelRow = {
-      ...rawDraftObj,
-      images: annotateImgs(rawDraftObj.images),
+    // A version belongs to one draft. Sending another matter with the same text/version must not consume it.
+    const sent = new Map(rounds.flatMap(row => {
+      const bot = object(row.bot)
+      return bot.submissionSource === 'cli' || Number(bot.draftVersion) < 0 ? []
+        : [[String(bot.draftMatterId ?? '') + '/' + bot.draftVersion, bot] as const]
+    }))
+    const visibleDraft = (original: ModelRow, key = ''): ModelRow => {
+      const bot = sent.get(key + '/' + original.version)
+      if (bot && bot.prompt === String(original.text ?? '').trim() &&
+          imageIdsFingerprint(bot.images) === imageIdsFingerprint(original.images)) {
+        return { version: original.version, text: '', assistantId: null, needsRecipient: false, recipientIds: [],
+          reference: null, expectedDelivery: [], composerReferences: [], images: [] }
+      }
+      return { ...original, images: annotateImgs(original.images) }
     }
+    const draft = visibleDraft(object(saved.draft))
     for (const round of rounds) {
       const bot = object(round.bot)
       if (Array.isArray(bot.images) && bot.images.length > 0) {
@@ -276,6 +279,10 @@ export class LocalBots {
       pinned: isPinned,
       pinnedAt: isPinned && typeof saved.pinnedAt === 'string' ? saved.pinnedAt : null,
       draft: contextSession.invalidatedNeedsFresh ? { ...draft, reference: null } : draft,
+      ...(saved.matterDrafts ? { matterDrafts: Object.fromEntries(Object.entries(object(saved.matterDrafts)).map(([key, raw]) => {
+        const item = visibleDraft(object(raw), key)
+        return [key, contextSession.invalidatedNeedsFresh ? { ...item, reference: null, replyMatterId: undefined } : item]
+      })) } : {}),
       grant,
       contextSession,
       handoffDraft: latestHandoff,
@@ -369,7 +376,13 @@ export class LocalBots {
     }
     if (fields.reference && !view.rounds.some(row => row.id === fields.reference?.roundId))
       throw new WorkbenchError('INVALID_INPUT', '引用须来自当前 Bot 会话。')
-    const current = conversation.draft
+    for (const id of [fields.matterId, fields.replyMatterId]) {
+      if (id && this.directoryRepo.find('botChannelMatter', id)?.conversationId !== fields.id)
+        throw new WorkbenchError('NOT_FOUND', '该事项不属于当前频道对话。', 404)
+    }
+    const current: ModelRow = fields.matterId
+      ? { version: 0, ...object(object(conversation.matterDrafts)[fields.matterId]) }
+      : conversation.draft
     const selected = !!fields.selectRecipient || (fields.assistantId ?? null) !== (current.assistantId ?? null)
     if (selected) {
       const catalog = this.records()
@@ -391,12 +404,16 @@ export class LocalBots {
       : (Array.isArray(current.images) ? current.images : [])
     const nextDraft = { version: version + 1, text: fields.text, assistantId: fields.assistantId ?? null,
       needsRecipient: current.needsRecipient === true && !selected, reference: fields.reference ?? null,
+      ...(fields.recipientIds ? { recipientIds: [...new Set(fields.recipientIds)] } : {}),
+      ...(fields.replyMatterId ? { replyMatterId: fields.replyMatterId } : {}),
+      ...(fields.newMatter ? { newMatter: true } : {}),
       expectedDelivery: [...new Set(fields.expectedDelivery)],
       composerReferences: fields.composerReferences ?? current.composerReferences ?? [],
       images: nextImages }
     const source = this.directoryRepo.findForWrite('botConversation', fields.id)
     if (!source) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
-    this.directoryRepo.save('botConversation', fields.id, { ...source, draft: nextDraft,
+    this.directoryRepo.save('botConversation', fields.id, { ...source,
+      ...(fields.matterId ? { matterDrafts: { ...object(source.matterDrafts), [fields.matterId]: nextDraft } } : { draft: nextDraft }),
       ...(selected ? { grant: null } : {}) })
     return this.conversation(fields.id)
   }
@@ -413,8 +430,9 @@ export class LocalBots {
       if (conv.archived === true || archivedOwners.has(String(conv.ownerId))) continue
       const sess = this.directoryRepo.find(BOT_SESSION_KIND, convId) as StoredConversationSession | null
       if (sess?.invalidatedNeedsFresh === true) continue
-      const d = object(conv.draft)
-      if (Array.isArray(d.images)) {
+      for (const raw of [conv.draft, ...Object.values(object(conv.matterDrafts))]) {
+        const d = object(raw)
+        if (!Array.isArray(d.images)) continue
         for (const item of d.images) {
           const mid = item && typeof item === 'object' ? (item as Record<string, unknown>).mediaId : null
           if (typeof mid === 'string' && mid) active.add(mid)

@@ -1,0 +1,272 @@
+import { randomBytes } from 'node:crypto'
+import { sha256, WorkbenchError } from '../../../../protocol.js'
+import type { ChannelMatter, MatterRound, MatterTask } from '../../../../protocol/contracts/bot-matter.js'
+import type { MatterRecord } from '../../infrastructure/bot-cognition-repositories.js'
+import { availableHost, explicitReadOnly, requiresRepair, type MatterContext } from './matter-selection.js'
+
+export function uniqueId() { return randomBytes(16).toString('hex') }
+
+export function conflict(message: string): never {
+  throw new WorkbenchError('CONFLICT', message, 409)
+}
+
+export function reject(message: string): never {
+  throw new WorkbenchError('INVALID_INPUT', message, 400)
+}
+
+export function denied(message: string): never {
+  throw new WorkbenchError('FORBIDDEN', message, 403)
+}
+
+export function log(matter: MatterRecord, at: string, action: string, message: string) {
+  matter.history.push({ at, action, message })
+}
+
+export function newMatter(
+  context: MatterContext, requestId: string, goal: string, source: ChannelMatter['source'], at: string,
+): MatterRecord {
+  if (!goal.trim()) reject('请填写事项的具体目标。')
+  if (!context.projectId || !context.channelId) reject('请在已绑定工程的频道建立事项。')
+  const deliveries = context.matchingDeliveries?.(goal.trim()) ?? []
+  const record: MatterRecord = {
+    id: sha256(JSON.stringify([context.conversationId, requestId])).slice(0, 32), version: 1,
+    channelId: context.channelId, projectId: context.projectId, conversationId: context.conversationId,
+    goal: goal.trim(), source, sourceRequestId: requestId, hostId: context.hostId, recipientIds: [],
+    takenOver: false, readOnly: explicitReadOnly(goal), hostUnavailable: !availableHost(context, context.hostId),
+    unavailableMemberIds: [], status: 'pending', nextStep: '', blockers: [], signoff: 'default', final: null,
+    budget: {
+      maxRounds: 12, usedRounds: 0, maxActiveMs: 30 * 60_000, usedActiveMs: 0,
+      blockedCount: 0, blockLimit: 2, blockReason: null,
+    },
+    scopes: [], invitations: [], checks: [], evidence: [], tasks: [], rounds: [], receipts: [],
+    deliveries: deliveries.length === 1 ? deliveries : [], deliveryAmbiguous: deliveries.length > 1,
+    versions: {}, versionDependencies: {}, changedFiles: [], history: [], createdAt: at, updatedAt: at,
+    requests: [], acknowledgedFailures: [], versionProjects: {}, blockKey: null, blockEvent: null,
+    writtenWithoutAutoSignoff: false, needsRepair: requiresRepair(goal),
+  }
+  log(record, at, 'create', source === 'manual' ? '用户手动建立事项。' : '按频道消息建立事项。')
+  return record
+}
+
+export function closed(matter: ChannelMatter) {
+  return matter.status === 'completed' || matter.status === 'terminated'
+}
+
+export function assertOpen(matter: ChannelMatter) {
+  if (closed(matter) || matter.status === 'stopping') conflict('事项已结束或正在核对停止结果，不能启动新的工作。')
+}
+
+export function running(round: MatterRound) {
+  return round.status === 'running' || round.status === 'waiting' || round.status === 'unverifiable'
+}
+
+export function unfinished(task: MatterTask) {
+  return ['queued', 'running', 'waiting_children', 'waiting_human', 'canceling', 'unverifiable'].includes(task.status)
+}
+
+export function unprocessed(matter: ChannelMatter) {
+  return matter.receipts.filter(receipt => receipt.status !== 'aborted' && receipt.status !== 'processed')
+}
+
+export function budgetStop(matter: ChannelMatter): string | null {
+  const b = matter.budget
+  if (b.blockedCount >= b.blockLimit) return '相同工作连续受阻，请先补充决定或新证据。'
+  if (b.usedRounds >= b.maxRounds) return '自动轮次已用完。'
+  if (b.usedActiveMs >= b.maxActiveMs) return '自动执行的活跃时间已用完。'
+  return null
+}
+
+export function checkStart(matter: ChannelMatter, automatic: boolean) {
+  assertOpen(matter)
+  if (matter.rounds.some(round => round.status === 'unverifiable') || matter.tasks.some(task => task.status === 'unverifiable')) {
+    conflict('已有执行尚未证实退出，请先核对结果。')
+  }
+  if (!automatic) return
+  if (matter.takenOver) conflict('用户已接管，不能自动派发或汇总。')
+  if (matter.hostUnavailable) conflict('原主持不可用，请接管或移交。')
+  const reason = budgetStop(matter)
+  if (reason) conflict(reason)
+}
+
+export function validScope(path: string): boolean {
+  if (!path || /[\\:*?"<>|\u0000-\u001f]/.test(path)) return false
+  return path.replace(/\/$/, '').split('/').every(part =>
+    Boolean(part) && part !== '.' && part !== '..' && part === part.trim() && !part.endsWith('.'))
+}
+
+export function scopeCovers(scope: string, path: string) {
+  if (!validScope(path) || !validScope(scope)) return false
+  return scope.endsWith('/') ? path.startsWith(scope) : scope === path
+}
+
+export function pendingScope(matter: ChannelMatter) {
+  // Re-authorizing a new checkout resolves the gap, without revalidating the old grant.
+  return matter.scopes.find(scope => scope.status === 'pending') ?? matter.scopes.find((scope, index) =>
+    scope.status !== 'approved' && !matter.scopes.slice(index + 1).some(other =>
+      other.status === 'approved' && scope.projectId === other.projectId && scope.assistantId === other.assistantId &&
+      scopeCovers(other.scope, scope.scope)))
+}
+
+export function inFlight(matter: ChannelMatter) {
+  return matter.rounds.some(running) || matter.tasks.some(unfinished)
+}
+
+export function expireInvitations(matter: MatterRecord, at: string) {
+  for (const invite of matter.invitations) {
+    if (invite.status !== 'active') continue
+    if (closed(matter) || matter.status === 'stopping') {
+      invite.status = 'revoked'
+      invite.revokedAt = at
+    } else if (Date.parse(invite.expiresAt) <= Date.parse(at)) {
+      invite.status = 'expired'
+    } else if (invite.evidenceIds.some(id => !matter.evidence.some(e => e.id === id && !e.stale))) {
+      invite.status = 'stale'
+    }
+  }
+}
+
+export function reconcileMembers(matter: MatterRecord, context: MatterContext, at: string) {
+  if (!matter.deliveries.length && !matter.deliveryAmbiguous && context.matchingDeliveries) {
+    const matches = context.matchingDeliveries(matter.goal)
+    if (matches.length === 1) matter.deliveries = matches
+    if (matches.length > 1) matter.deliveryAmbiguous = true
+  }
+  const unavailable = !availableHost(context, matter.hostId)
+  if (unavailable && !matter.hostUnavailable) log(matter, at, 'paused', '原主持不可用，等待用户接管或移交。')
+  // Loss of the host is sticky: regaining credentials alone cannot resume execution.
+  matter.hostUnavailable ||= unavailable
+  matter.unavailableMemberIds = matter.recipientIds.filter(id => !context.memberIds.includes(id))
+  for (const scope of matter.scopes) {
+    if (scope.status !== 'approved') continue
+    if (context.memberIds.includes(scope.assistantId) && context.projectId === matter.projectId &&
+        (!context.canWrite || context.canWrite(scope))) continue
+    scope.status = 'revoked'
+    scope.decidedAt = at
+    log(matter, at, 'revokeScope', '执行成员、工程、权限或检出已变，原修改许可失效。')
+  }
+  expireInvitations(matter, at)
+  for (const invite of matter.invitations) {
+    if (invite.status !== 'active') continue
+    if ((context.canInvite && !context.canInvite(invite.assistantId)) ||
+        (context.canShare && matter.evidence.some(e => invite.evidenceIds.includes(e.id) && !context.canShare!(invite.assistantId, e)))) {
+      invite.status = 'revoked'
+      invite.revokedAt = at
+      log(matter, at, 'revokeInvite', '临时专家或共享材料权限已变化，邀请失效。')
+    }
+  }
+}
+
+export function complete(matter: MatterRecord, at: string, signed: boolean) {
+  matter.status = 'completed'
+  const origin = signed ? '用户已签收' : '按当前约定和有效证据自动报结'
+  const changes = matter.changedFiles.length ? '涉及 ' + matter.changedFiles.length + ' 处文件变更' : '未记录文件变更'
+  const evidence = matter.evidence.filter(e => matter.checks.some(check => check.evidenceId === e.id))
+  const versions = Object.entries(matter.versions).map(([name, version]) => name + ' ' + version).join(' × ')
+  const uncovered = [...new Set(evidence.map(e => e.uncovered).filter(Boolean))].join('、')
+  matter.final = [origin, matter.goal, changes, versions, '已验证 ' + matter.checks.length + ' 项',
+    '未覆盖范围：' + (uncovered || '未说明')].filter(Boolean).join('。')
+  matter.nextStep = matter.final
+  matter.blockers = []
+  log(matter, at, 'completed', matter.final)
+  expireInvitations(matter, at)
+}
+
+// Historical failures remain visible. Only the latest attempt can block its branch.
+export function unresolved(matter: MatterRecord) {
+  const pending: string[] = []
+  const latest = new Map<string, MatterTask>()
+  for (const task of matter.tasks) {
+    if ((latest.get(task.id)?.attempt ?? 0) < task.attempt) latest.set(task.id, task)
+  }
+  for (const task of latest.values()) {
+    if (unfinished(task)) continue
+    const receipt = matter.receipts.find(r => r.batchId === task.batchId)
+    const decision = receipt?.decisions[task.id]
+    const handled = receipt?.status === 'processed' && decision?.attempt === task.attempt
+    if (handled ? decision.decision !== 'accepted' : task.status !== 'completed' || receipt?.status === 'aborted') {
+      pending.push('task:' + task.id + '/' + task.attempt)
+    }
+  }
+  for (const round of matter.rounds) {
+    if (round.delegationId || round.batchId || running(round) || round.status === 'completed' ||
+        matter.receipts.some(r => r.jobId === round.jobId)) continue
+    pending.push('round:' + round.jobId)
+  }
+  return pending.filter(key => !matter.acknowledgedFailures.includes(key))
+}
+
+export function missingReceipt(matter: MatterRecord) {
+  return matter.tasks.some(task => task.batchId && !unfinished(task) &&
+    !matter.receipts.some(item => item.batchId === task.batchId))
+}
+
+export function readyToClose(matter: MatterRecord) {
+  return !inFlight(matter) && !unprocessed(matter).length && !missingReceipt(matter) && !unresolved(matter).length &&
+    !pendingScope(matter) &&
+    !matter.unavailableMemberIds.length && (!matter.hostUnavailable || matter.takenOver) &&
+    !matter.budget.blockReason && !matter.deliveryAmbiguous && (!matter.needsRepair || matter.changedFiles.length > 0 || matter.deliveries.some(d => d.accepted)) &&
+    matter.deliveries.every(d => d.accepted && !d.gaps.length) &&
+    matter.checks.length > 0 && matter.checks.every(check => check.status === 'passed' &&
+      matter.evidence.some(e => e.id === check.evidenceId && e.passed && !e.stale &&
+        e.dependsOn.every(name => e.versions[name] === matter.versions[name])))
+}
+
+/** Derive one card, while retaining each independent gap for recovery and sign-off. */
+export function assess(matter: MatterRecord, at: string) {
+  expireInvitations(matter, at)
+  if (closed(matter)) return
+  if (matter.status === 'stopping') {
+    if (!inFlight(matter)) {
+      matter.status = 'terminated'
+      matter.final = '已终止，未验收。已发生的变更和历史回报可继续核对。'
+      matter.blockers = []
+      log(matter, at, 'terminated', matter.final)
+    }
+    matter.nextStep = matter.final ?? '停止待核对，请确认全部在途任务已经退出。'
+    return
+  }
+  const gaps: string[] = []
+  const scope = pendingScope(matter)
+  const pending = unprocessed(matter).length + Number(missingReceipt(matter))
+  const failures = unresolved(matter)
+  const blocked = budgetStop(matter)
+  const recheck = matter.checks.some(check => ['returned', 'failed', 'stale'].includes(check.status))
+  const uncertain = matter.tasks.some(task => task.status === 'unverifiable') || matter.rounds.some(round => round.status === 'unverifiable')
+  const active = inFlight(matter)
+  if (matter.deliveryAmbiguous) gaps.push('存在多个同目标交付，请先确认归属。')
+  if (matter.hostUnavailable) gaps.push('原主持不可用，请接管或移交。')
+  if (matter.unavailableMemberIds.length) gaps.push('指定成员已不可用，请重新核对选人。')
+  if (uncertain) gaps.push('尚有执行未证实退出。')
+  if (scope) gaps.push(scope.status === 'pending' ? '请确认工程和动作。' : '部分工程修改未获许可，请核对缺失范围。')
+  if (blocked) gaps.push(blocked)
+  if (matter.budget.blockReason) gaps.push(matter.budget.blockReason)
+  if (failures.length) gaps.push('有未处理的失败、中止、中断或退回分工，请重试或补充处理决定。')
+  if (pending) gaps.push('有 ' + pending + ' 份回执待核对或汇总。')
+  if (active) gaps.push('尚有任务执行中或等待确认。')
+  if (!matter.checks.length) gaps.push('请补充验收条件。')
+  if (recheck) gaps.push('有验收项需复验，请核对实际版本和退回原因。')
+  if (matter.checks.some(check => check.status === 'pending')) gaps.push('尚缺验收证据。')
+  if (matter.needsRepair && !matter.changedFiles.length && !matter.deliveries.some(d => d.accepted)) gaps.push('修复目标尚无实际修改记录。')
+  for (const delivery of matter.deliveries) {
+    if (!delivery.accepted || delivery.gaps.length) gaps.push('原交付尚未通过验收：' + delivery.title)
+  }
+  const ready = readyToClose(matter)
+  if (matter.takenOver) matter.status = 'takenOver'
+  else if (ready) {
+    if (matter.signoff !== 'manual' && !matter.writtenWithoutAutoSignoff &&
+        (!matter.changedFiles.length || matter.signoff === 'automatic')) {
+      complete(matter, at, false)
+      return
+    }
+    matter.status = 'signoff'
+  } else if (uncertain || matter.deliveryAmbiguous || matter.hostUnavailable || matter.unavailableMemberIds.length) matter.status = 'blocked'
+  else if (scope?.status === 'pending') matter.status = 'authorization'
+  else if (active) matter.status = 'running'
+  else if (pending) matter.status = 'summary'
+  else if (recheck) matter.status = 'recheck'
+  else if (blocked || failures.length || scope || matter.budget.blockReason || matter.deliveries.some(d => !d.accepted)) matter.status = 'blocked'
+  else matter.status = 'pending'
+  matter.blockers = ready ? [] : gaps
+  matter.nextStep = matter.takenOver ? '已接管。' + (ready ? '结果已收齐，可核对签收或恢复主持。' : gaps[0] ?? '请明确办理下一步。')
+    : matter.status === 'signoff' ? '请核对变更、证据及未覆盖范围后签收。' : gaps[0] ?? '等待主持协调。'
+}

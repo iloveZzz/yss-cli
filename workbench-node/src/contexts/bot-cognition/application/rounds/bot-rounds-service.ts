@@ -90,6 +90,7 @@ export class BotRoundsService {
       onUnconsumedSteers: deps?.onUnconsumedSteers,
       projectWriteClaimAcquirer: deps?.acquireProjectWriteClaim,
       getDelegation: () => deps?.delegation?.(),
+      matters: deps?.matters,
       isClosing: () => this.closing,
       setClosing: (value: boolean) => {
         this.closing = value

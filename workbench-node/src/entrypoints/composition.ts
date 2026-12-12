@@ -1,3 +1,4 @@
+import { piOccupancy } from './pi-occupancy.js'
 import { AsyncIoHealthProbe, type AsyncIoProbeOptions } from '../adapters/health/async-io-probe.js'
 import { createAgentRuntimeContext } from '../contexts/agent-runtime/bootstrap.js'
 import type { AgentRuntimeRegistryOptions } from '../contexts/agent-runtime/index.js'
@@ -56,11 +57,11 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     capabilities,
     bus,
     options: options.agentRuntimes,
-    countBlockingPiJobs: () =>
-      jobLedger.countActivePiJobs(agentCtx.isPiAgentHost) +
-      (deliveryCtxRef?.deliveryRepo.countPendingDeliveries() ?? 0) +
-      (botCtxRef?.botDirectoryRepo.countActiveQueuedNotes() ?? 0) +
-      (deliveryCtxRef?.mandateRepo.countActiveMandates() ?? 0),
+    piOccupancy: () => piOccupancy(
+      jobLedger.listJobs(), deliveryCtxRef?.deliveryRepo.list('botDelivery') ?? [],
+      deliveryCtxRef?.mandateRepo.list('botDeliveryMandate') ?? [],
+      botCtxRef?.botDirectoryRepo.list('botQueuedNote') ?? [],
+    ),
   })
   const openUiModelPort = createOpenUiModelPort(store.directory, agentCtx.agentRuntimes, openUiSettingsRepo)
 
@@ -137,6 +138,8 @@ export function composeWorkbenchServices(store: WorkbenchStore, options: Compose
     store,
     jobLedger,
     listDeliveryRows: () => deliveryCtx.deliveryRepo.list('botDelivery'),
+    listCoordinators: () => deliveryCtx.coordinatorMandates.list(),
+    teamDetail: (specId, roundId) => teamBridgeAndTriage.teamBridge.team.detail(specId, roundId),
     findDelivery: id => deliveryCtx.deliveryRepo.find('botDelivery', id),
     findMandate: id => deliveryCtx.mandateRepo.find('botDeliveryMandate', id),
     findDeliveryCycle: id => deliveryCtx.deliveryRepo.find('botDeliveryCycle', id),

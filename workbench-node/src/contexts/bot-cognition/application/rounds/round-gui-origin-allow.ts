@@ -309,6 +309,7 @@ async function executeAllowBlockedOrigin(
       {
         requestId: newId(),
         prompt: originalPrompt,
+        ...(typeof bot.matterId === 'string' ? { matterId: bot.matterId, recipientIds: [assistantId] } : {}),
         assistantId,
         version: nextConvVersion,
         draftVersion: 0,

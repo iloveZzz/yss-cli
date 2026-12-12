@@ -1,9 +1,11 @@
 import type {
   DelegationCatalogEntry,
+  DelegationReceiptDecision,
   DelegationTaskRecord,
   WorkbenchDelegationGuardrails,
 } from '../../../../protocol/contracts/bot-delegation.js'
 import { JobLedgerRepository } from '../../../../kernel/storage/job-ledger-repository.js'
+import { WorkbenchError } from '../../../../protocol.js'
 import type { WorkbenchStore } from '../../../../store.js'
 import type { Workbench } from '../../../spec-governance/index.js'
 import { BotDirectoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
@@ -38,6 +40,7 @@ export type {
 export class BotDelegationService {
   private readonly ledger: DelegationLedger
   private readonly executor: DelegationExecutor
+  private readonly dispatcher: DelegationDispatcher
   private readonly batches: DelegationBatchService
   private readonly toolPack: DelegationToolPack
   private readonly views: DelegationViewService
@@ -62,20 +65,26 @@ export class BotDelegationService {
       taskTimers: new Map(),
       syncWaiters: new Map(),
       pendingWakeupsByConv: new Map(),
-      restartInterruptNotices: new Map(),
       lockPumpTimer: null,
       closed: false,
     }
     this.ledger = new DelegationLedger(state)
     this.executor = new DelegationExecutor(state, this.ledger)
-    this.batches = new DelegationBatchService(state, this.ledger, this.executor)
+    this.dispatcher = new DelegationDispatcher(state, this.ledger, this.executor)
+    this.batches = new DelegationBatchService(state, this.ledger, this.executor, this.dispatcher)
     this.executor.bindCallbacks({
+      assertStart: task => this.dispatcher.assertStart(task),
+      assertSummaryMayStart: (id, manual) => this.batches.receipts.assertSummaryMayStart(id, manual),
+      onSummaryAccepted: (id, job) => this.batches.receipts.onSummaryAccepted(id, job),
+      onSummaryFailed: (id, error) => this.batches.receipts.onSummaryFailed(id, error),
+      onRoundClosing: (id, job, status) => this.batches.receipts.onRoundClosing(id, job, status),
+      onRoundClosed: (id, job) => this.batches.receipts.onRoundClosed(id, job),
+      abortChildBatches: (task, reason) => this.batches.abortChildBatches(task, reason),
       cancel: (delegationId, reason, options) => this.batches.cancel(delegationId, reason, options),
       evaluateBatchConvergence: (settledTask, options) => this.batches.evaluateBatchConvergence(settledTask, options),
-      drainQueuedWakeup: conversationId => this.batches.drainQueuedWakeup(conversationId),
+      drainQueuedWakeup: conversationId => this.batches.receipts.drainQueuedWakeup(conversationId),
     })
-    const dispatcher = new DelegationDispatcher(state, this.ledger, this.executor)
-    this.toolPack = new DelegationToolPack(state, this.ledger, dispatcher, this.batches)
+    this.toolPack = new DelegationToolPack(state, this.ledger, this.dispatcher, this.batches)
     this.views = new DelegationViewService(state, this.ledger)
   }
 
@@ -127,16 +136,54 @@ export class BotDelegationService {
     return this.toolPack.createToolBridge(caller)
   }
 
+  delegateSelected(caller: DelegationCallerContext, inputs: readonly unknown[], signal?: AbortSignal): Promise<DelegationTaskRecord[]> {
+    return this.dispatcher.delegateSelected(caller, inputs, signal)
+  }
+
+  processReceipt(jobId: string, delegationId: string, decision: DelegationReceiptDecision, reason: string) {
+    return this.batches.receipts.processReceipt(jobId, delegationId, decision, reason)
+  }
+
+  /** Called without yielding between the last check and the round's durable acceptance. */
+  assertRoundMayStart(
+    delegation?: { delegationId: string; attempt?: number; matterInvitationId?: string },
+    wakeup?: { batchId: string; manualSummary?: boolean },
+  ): void {
+    if (delegation) {
+      const task = this.ledger.requireTask(delegation.delegationId)
+      if (task.status !== 'queued' || !task.startRequestId
+          || task.matterInvitationId !== delegation.matterInvitationId
+          || task.attemptCount !== delegation.attempt || Date.parse(task.deadlineAt) <= Date.now()) {
+        throw new WorkbenchError('CONFLICT', '原委派已停止、过期或尝试已变化，不能启动。', 409)
+      }
+      this.dispatcher.assertStart(task)
+    }
+    if (wakeup) this.batches.receipts.assertSummaryMayStart(wakeup.batchId, wakeup.manualSummary)
+  }
+
+  resumeMatter(matterId: string): Promise<void> {
+    return this.batches.resumeMatter(matterId)
+  }
+
+  cancelMatter(matterId: string): Promise<void> {
+    return this.batches.cancelMatter(matterId)
+  }
+
+  recoverSummaries(conversationId: string, matterId?: string | null, batchId?: string, manual = false) {
+    return this.batches.receipts.recoverSummaries(conversationId, matterId, batchId, manual)
+  }
+
   onChildRoundWaitingInput(
     delegationId: string,
     waitType: 'writeApproval' | 'guiForeground' | 'guiUpload' | 'guiHandoff' | 'question' | 'structuredInput',
     waitingReason: string,
+    jobId?: string,
   ): void {
-    this.executor.onChildRoundWaitingInput(delegationId, waitType, waitingReason)
+    this.executor.onChildRoundWaitingInput(delegationId, waitType, waitingReason, jobId)
   }
 
-  onChildRoundInputResolved(delegationId: string): void {
-    this.executor.onChildRoundInputResolved(delegationId)
+  onChildRoundInputResolved(delegationId: string, jobId?: string): void {
+    this.executor.onChildRoundInputResolved(delegationId, jobId)
   }
 
   async onRoundSettled(params: {
@@ -179,8 +226,8 @@ export class BotDelegationService {
     return await this.batches.retryAllInterruptedForConversation(conversationId)
   }
 
-  getActiveSummaryForPrompt(conversationId: string): string | null {
-    return this.toolPack.getActiveSummaryForPrompt(conversationId)
+  getActiveSummaryForPrompt(conversationId: string, matterId?: string | null): string | null {
+    return this.toolPack.getActiveSummaryForPrompt(conversationId, matterId)
   }
 
   listForConversation(conversationId: string, access: DelegationViewAccess) {
@@ -201,7 +248,8 @@ export class BotDelegationService {
     limit: number,
     access: DelegationViewAccess,
     signal?: AbortSignal,
+    attempt?: number,
   ) {
-    return await this.views.getTaskFullReplyForView(delegationId, offset, limit, access, signal)
+    return await this.views.getTaskFullReplyForView(delegationId, offset, limit, access, signal, attempt)
   }
 }

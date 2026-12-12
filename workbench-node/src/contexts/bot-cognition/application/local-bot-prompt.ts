@@ -5,7 +5,7 @@ import {
   formatSkillPointerIndexBlock,
 } from './memory-context-compiler.js'
 import type { BotFolderScope } from './admin/local-bots-admin.js'
-import { identifier } from '../../../protocol.js'
+import { identifier, opaqueId } from '../../../protocol.js'
 import { composerReferences } from '../../../protocol/contracts/bot-composer.js'
 import { userImageAttachmentsSchema } from '../../../protocol/contracts/bot-media.js'
 import type { ModelRow } from '../../../store.js'
@@ -28,6 +28,12 @@ export const sendSchema = z.object({
     model: z.object({ provider: z.string().max(64), id: z.string().max(128) }).nullable(),
   }).optional(),
   expectedDefaultId: identifier.optional(),
+  expectedHostId: identifier.optional(),
+  recipientIds: z.array(identifier).max(100).optional(),
+  matterId: opaqueId.optional(),
+  draftMatterId: opaqueId.optional(),
+  replyMatterId: opaqueId.optional(),
+  newMatter: z.boolean().optional(),
   version: z.int().nonnegative(),
   draftVersion: z.int().nonnegative(),
   grantId: identifier.nullable(),

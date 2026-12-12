@@ -19,6 +19,8 @@ import {
   currentScope,
   DELIVERY_CANDIDATE_KIND,
   DELIVERY_TASK_KIND,
+  DELIVERY_SESSION_KIND,
+  sessionKey,
   draftSchema,
   sessionsDirForRound,
   type AcceptanceEntry,
@@ -41,36 +43,54 @@ import {
   type DeliveryRuntimeContext,
 } from './delivery-helpers.js'
 
-/** FR-02.3: Category B on project shared facts invalidates all un-sent prepared delivery attempts for that project (send -> 409). */
+/** Retire native sessions and previews only for the affected project, revision and role. */
 export function invalidatePreparedAttemptsForProject(
   ctx: DeliveryRuntimeContext,
   projectId: string,
   reason: string,
+  inTx = false,
+  cutoff?: string,
 ): number {
   let invalidated = 0
   const now = new Date().toISOString()
   for (const row of ctx.deliveryRepo.list(DELIVERY_TASK_KIND)) {
     const task = asDeliveryTask(row)
     if (!task) continue
-    const scope = currentScope(task)
-    const bindsProject = scope.implement.projectId === projectId || scope.review?.projectId === projectId
-    if (!bindsProject) continue
     let touched = false
+    for (const scope of task.scopes) {
+      for (const role of ['implement', 'review'] as const) {
+        if (scope[role]?.projectId !== projectId) continue
+        const key = sessionKey(task.id, scope.revision, role)
+        const session = ctx.deliveryRepo.find(DELIVERY_SESSION_KIND, key)
+        const inFlight = task.attempts.some(a => a.revision === scope.revision && a.input?.role === role &&
+          a.jobId && !a.settledLocallyAt && (!cutoff || a.createdAt <= cutoff))
+        if (!session && !inFlight || cutoff && String(session?.updatedAt ?? '') > cutoff) continue
+        const reset = { deliveryId: task.id, contextGeneration: newId(), updatedAt: now }
+        if (inTx) ctx.deliveryRepo.collection(DELIVERY_SESSION_KIND).writeInTx(key, reset)
+        else ctx.deliveryRepo.save(DELIVERY_SESSION_KIND, key, reset)
+        touched = true
+      }
+    }
     for (const attempt of task.attempts) {
-      if (!attempt.jobId && !attempt.withdrawn && !attempt.projectFactsInvalidated) {
+      if (cutoff && attempt.createdAt > cutoff) continue
+      const scope = task.scopes.find(s => s.revision === attempt.revision) ?? currentScope(task)
+      const target = attempt.input?.role === 'review' && scope.review ? scope.review : scope.implement
+      if (target.projectId !== projectId) continue
+      if (!attempt.withdrawn && !attempt.projectFactsInvalidated) {
         attempt.projectFactsInvalidated = true
         attempt.projectFactsInvalidatedReason = reason
         touched = true
-        invalidated += 1
+        if (!attempt.jobId) invalidated += 1
       }
     }
     if (touched) {
       task.version += 1
       task.updatedAt = now
-      ctx.deliveryRepo.save(DELIVERY_TASK_KIND, task.id, task as ModelRow)
+      if (inTx) ctx.deliveryRepo.collection(DELIVERY_TASK_KIND).writeInTx(task.id, task)
+      else ctx.deliveryRepo.save(DELIVERY_TASK_KIND, task.id, task as ModelRow)
     }
   }
-  if (invalidated > 0) ctx.onChanged?.()
+  if (!inTx && invalidated > 0) ctx.onChanged?.()
   return invalidated
 }
 

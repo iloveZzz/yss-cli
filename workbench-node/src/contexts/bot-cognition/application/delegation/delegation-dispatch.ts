@@ -1,13 +1,14 @@
 import {
   DELEGATION_STATUS_LABELS,
-  type delegateToolInputSchema,
+  delegateToolInputSchema,
   type followUpDelegationToolInputSchema,
   type DelegationBatchRecord,
   type DelegationTaskRecord,
   type WorkbenchDelegationGuardrails,
 } from '../../../../protocol/contracts/bot-delegation.js'
 import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
-import { WorkbenchError } from '../../../../protocol.js'
+import { terminalJobStatus } from '../../../../kernel/storage/history.js'
+import { sha256, WorkbenchError } from '../../../../protocol.js'
 import { newId, type ModelRow } from '../../../../store.js'
 import { getDefaultAgentRuntimeRegistry, normalizeActiveAgentHost } from '../../../agent-runtime/index.js'
 import { getRoot } from '../../../spec-governance/index.js'
@@ -16,6 +17,7 @@ import {
   detectDelegationCycle,
   isDelegationFollowUpAllowed,
   isDelegationNonTerminal,
+  isDelegationRetryable,
   isDelegationTerminal,
   resolveDelegationPermission,
   resolveDelegationTimeoutSec,
@@ -30,6 +32,9 @@ import {
   BOT_CATALOG_KIND,
   BOT_CONVERSATION_KIND,
   BOT_OPTIONS_KIND,
+  BOT_DELEGATION_BATCH_KIND,
+  BOT_DELEGATION_TASK_KIND,
+  atAttempt,
   asArr,
   asObj,
   buildDelegatedTaskPrompt,
@@ -38,6 +43,25 @@ import {
   type DelegationLedger,
   type DelegationSharedState,
 } from './delegation-types.js'
+
+type Initial = ReturnType<typeof delegateToolInputSchema.parse>
+type FollowUp = ReturnType<typeof followUpDelegationToolInputSchema.parse>
+type Request = {
+  caller: DelegationCallerContext
+  input: Initial | FollowUp
+  kind: 'initial' | 'follow_up' | 'retry'
+  retryBatchId?: string
+}
+type Prepared = Request & {
+  projectId: string | null
+  checkout: Awaited<ReturnType<DelegationSharedState['admin']['checkout']>> | null
+  previousAttempt?: number
+  replay?: DelegationTaskRecord
+}
+type Acceptance = {
+  task: DelegationTaskRecord
+  start?: { prompt: string; projectRootPath: string | null; batch?: DelegationBatchRecord }
+}
 
 export class DelegationDispatcher {
   constructor(
@@ -90,7 +114,7 @@ export class DelegationDispatcher {
     }
     const rootPath = getRoot(project)
     const folderScope = computeBotFolderScope(targetOptions, chosenId, rootPath)
-    if (folderScope.mode === 'blocked') {
+    if (folderScope.mode === 'blocked' || folderScope.reason) {
       throw new WorkbenchError(
         'FORBIDDEN',
         `目标助手对工程「${String(project.name ?? chosenId)}」的目录范围为禁止访问（${folderScope.reason ?? 'FR-22'}），拒绝派发。`,
@@ -109,18 +133,45 @@ export class DelegationDispatcher {
     caller: DelegationCallerContext,
     targetAssistantId: string,
     inputTextForSecretScan: string,
-    options: { isFollowUp: boolean },
+    phase: Request['kind'] | 'start',
   ): {
     callerProfile: string
     targetBot: ModelRow
     targetOptions: ReturnType<typeof parseBotAssistantOptions>
     guardrails: WorkbenchDelegationGuardrails
   } {
-    if (this.state.ports?.isStalled()) {
+    if (this.state.closed || !this.state.ports) throw new WorkbenchError('UNAVAILABLE', '委派执行服务不可用。', 503)
+    if (this.state.ports.isStalled()) {
       throw new WorkbenchError('SERVICE_STALLED', '工作台处于服务停滞态，禁止发起新委派或续轮。', 503)
     }
     if (this.state.ports?.isConversationInvalidated(caller.conversationId)) {
       throw new WorkbenchError('FORBIDDEN', '当前会话已触发敏感失效，禁止发起委派。', 403)
+    }
+    const parentConversation = this.state.directoryRepo.find(BOT_CONVERSATION_KIND, caller.conversationId)
+    if (!parentConversation || parentConversation.archived || this.state.ports.isConversationInvalidated(caller.rootConversationId)) {
+      throw new WorkbenchError('CONFLICT', '来源会话已归档、删除或失效。', 409)
+    }
+    if (caller.parentDelegationId) {
+      const parent = this.ledger.requireTask(caller.parentDelegationId)
+      if (parent.matterInvitationId) {
+        throw new WorkbenchError('FORBIDDEN', '受邀专家在原邀请任务内不能转派。', 403)
+      }
+      if (parent.calleeConversationId !== caller.conversationId || parent.calleeAssistantId !== caller.assistantId
+          || (parent.matterId ?? null) !== (caller.matterId ?? null) || parent.status === 'canceling'
+          || (isDelegationTerminal(parent.status)
+            && !(parent.status === 'interrupted' && parent.summaryBatchId && (phase === 'retry' || phase === 'start')))) {
+        throw new WorkbenchError('CONFLICT', '原上级委派已结束或与当前会话、成员或事项不符。', 409)
+      }
+    }
+    if (phase === 'initial' || phase === 'follow_up') {
+      const job = this.state.jobLedger.findJob(caller.jobId)
+      if (job && (terminalJobStatus(String(job.status)) || job.status === 'stopping')) {
+        throw new WorkbenchError('CONFLICT', '父轮次已经结束派发。', 409)
+      }
+    }
+    const policy = this.ledger.matterPolicy(caller.matterId) ?? (caller.channelId ? this.state.ports.matter : undefined)
+    if (policy && ((phase !== 'start' && !policy.canDelegate(caller)) || !policy.canTarget(caller, targetAssistantId))) {
+      throw new WorkbenchError('FORBIDDEN', '当前事项不允许该成员再派或目标不在已授权范围内。', 403)
     }
     const callerOpts = parseBotAssistantOptions(this.state.directoryRepo.find(BOT_OPTIONS_KIND, caller.assistantId))
     if (!callerOpts.delegation.canDelegate) {
@@ -142,7 +193,7 @@ export class DelegationDispatcher {
     }
 
     const guardrails = this.ledger.getGuardrails()
-    const nextDepth = options.isFollowUp ? caller.hopDepth + 1 : caller.hopDepth + 1
+    const nextDepth = caller.hopDepth + 1
     if (nextDepth > guardrails.maxDepth) {
       throw new WorkbenchError(
         'CONFLICT',
@@ -163,10 +214,11 @@ export class DelegationDispatcher {
     }
 
     // Fan-out limits per parent job (FR-06)
-    const siblingTasks = this.ledger.allTasks().filter(t => t.parentJobId === caller.jobId)
-    const concurrentCount = siblingTasks.filter(t => isDelegationNonTerminal(t.status)).length
-    const cumulativeCount = siblingTasks.length
-    if (concurrentCount >= guardrails.maxConcurrentFanOut) {
+    const tasks = phase === 'start' ? [] : this.ledger.allTasks()
+    const concurrentCount = tasks.filter(t => t.parentJobId === caller.jobId && isDelegationNonTerminal(t.status)).length
+    const cumulativeCount = tasks.reduce((count, t) =>
+      count + t.attempts.filter(a => (a.parentJobId ?? t.parentJobId) === caller.jobId && a.kind !== 'retry').length, 0)
+    if (phase !== 'start' && concurrentCount >= guardrails.maxConcurrentFanOut) {
       throw new WorkbenchError(
         'CONFLICT',
         `本轮并发在途子任务已达上限（${concurrentCount}/${guardrails.maxConcurrentFanOut}），请等待已有子任务收敛后再派发。`,
@@ -174,7 +226,7 @@ export class DelegationDispatcher {
         { reason: 'DELEGATION_FANOUT_LIMIT_EXCEEDED' },
       )
     }
-    if (cumulativeCount >= guardrails.maxCumulativeFanOut) {
+    if (phase !== 'start' && phase !== 'retry' && cumulativeCount >= guardrails.maxCumulativeFanOut) {
       throw new WorkbenchError(
         'CONFLICT',
         `本轮累计发起子任务已达上限（${cumulativeCount}/${guardrails.maxCumulativeFanOut}），已拒绝继续派发。`,
@@ -194,6 +246,23 @@ export class DelegationDispatcher {
 
     const catalog = this.state.directoryRepo.find(BOT_CATALOG_KIND, 'main')
     const callerBot = asArr(catalog?.assistants).find(a => String(a.id) === caller.assistantId)
+    if (!callerBot || callerBot.archived === true) {
+      throw new WorkbenchError('CONFLICT', '原发起人已归档或不存在，无法继续派发。', 409)
+    }
+    if (caller.channelId) {
+      const channel = asArr(catalog?.channels).find(c => c.id === caller.channelId && c.archived !== true)
+      const members = asObj(channel?.settings).memberIds
+      if (!Array.isArray(members) || !members.includes(caller.assistantId)) {
+        throw new WorkbenchError('FORBIDDEN', '原发起人已不属于来源频道。', 403)
+      }
+    }
+    const callerRuntime = asObj(asObj(callerBot.settings).runtime)
+    const callerHost = normalizeActiveAgentHost(callerRuntime.host)
+    if (!callerHost || getDefaultAgentRuntimeRegistry().get(callerHost)?.ordinaryOnly
+        || (getDefaultAgentRuntimeRegistry().requiresExplicitModel(callerHost)
+          && !(asObj(callerRuntime.model).id && asObj(callerRuntime.model).provider))) {
+      throw new WorkbenchError('FORBIDDEN', '原发起人当前宿主不支持跨 Bot 委派。', 403)
+    }
     const callerProfile = typeof asObj(callerBot?.settings).profile === 'string'
       ? String(asObj(callerBot?.settings).profile)
       : 'custom'
@@ -229,386 +298,336 @@ export class DelegationDispatcher {
     return { callerProfile, targetBot, targetOptions, guardrails }
   }
 
-  async delegateFromTool(
-    caller: DelegationCallerContext,
-    input: ReturnType<typeof delegateToolInputSchema.parse>,
-    signal?: AbortSignal,
-  ): Promise<string> {
-    // Idempotency within the same parent job (FR-02.1 / AC-02)
-    if (input.requestId) {
-      const existing = this.ledger.allTasks().find(
-        t => t.parentJobId === caller.jobId && t.idempotencyKey === input.requestId,
-      )
-      if (existing) {
-        if (input.executionMode === 'sync_wait' && !isDelegationTerminal(existing.status)) {
-          const settled = await this.executor.waitForTaskTerminal(existing.id, existing.timeoutSec * 1000, signal)
-          return formatReceiptForCaller(settled)
+  private replay({ caller, input, kind }: Request): DelegationTaskRecord | undefined {
+    if (!input.requestId) return
+    for (const task of this.ledger.allTasks()) {
+      if (task.parentConversationId !== caller.conversationId || task.callerAssistantId !== caller.assistantId) continue
+      const prior = task.attempts.find(a => (a.parentJobId ?? task.parentJobId) === caller.jobId
+        && (a.requestId ?? (a.kind === 'initial' ? task.idempotencyKey : null)) === input.requestId)
+      if (!prior) continue
+      const samePayload = prior.requestDigest
+        ? prior.requestDigest === sha256(JSON.stringify(input))
+        : 'targetAssistantId' in input && task.calleeAssistantId === input.targetAssistantId
+          && task.title === input.title && task.taskBrief === input.taskBrief
+          && task.expectedOutputHint === (input.expectedOutputHint ?? null)
+          && (!input.projectTarget || (input.projectTarget === 'no_project' ? !task.targetProjectId : input.projectTarget === task.targetProjectId))
+      if (prior.kind !== kind || !samePayload || (task.matterId ?? null) !== (caller.matterId ?? null)) {
+        throw new WorkbenchError('CONFLICT', '该请求标识已用于不同的委派内容、工程或接收者，请核对原请求。', 409, {
+          reason: 'DELEGATION_REQUEST_CONFLICT',
+        })
+      }
+      return atAttempt(task, prior.attempt)
+    }
+  }
+
+  private check(request: Request) {
+    const { caller, input, kind } = request
+    const previous = 'delegationId' in input ? this.ledger.requireTask(input.delegationId) : undefined
+    if (previous) {
+      if (previous.callerAssistantId !== caller.assistantId || previous.parentConversationId !== caller.conversationId
+          || (previous.matterId ?? null) !== (caller.matterId ?? null)
+          || previous.parentDelegationId !== caller.parentDelegationId) {
+        throw new WorkbenchError('FORBIDDEN', '仅原发起助手在原事项和原会话中可继续这项委派。', 403, {
+          reason: 'DELEGATION_FOLLOWUP_FORBIDDEN',
+        })
+      }
+      if (!(kind === 'retry' ? isDelegationRetryable(previous.status) : isDelegationFollowUpAllowed(previous.status))) {
+        throw new WorkbenchError('CONFLICT', `当前状态「${DELEGATION_STATUS_LABELS[previous.status]}」不支持续问或重试。`, 409, {
+          reason: 'DELEGATION_FOLLOWUP_CONFLICT',
+        })
+      }
+      if (previous.summaryBatchId) {
+        throw new WorkbenchError('CONFLICT', '已有下属结果待汇总，请只恢复汇总，不能重跑原任务。', 409)
+      }
+      if (kind === 'retry' && previous.parentDelegationId && previous.batchId) {
+        const parent = this.ledger.requireTask(previous.parentDelegationId)
+        const source = this.ledger.getBatch(previous.batchId)
+        if (!source || source.parentDelegationId !== parent.id || (source.parentAttempt ?? 1) !== parent.attemptCount) {
+          throw new WorkbenchError('CONFLICT', '原上级的委派尝试已变化，不能将旧下属结果交给新尝试。', 409)
         }
-        return JSON.stringify({
-          idempotentReplay: true,
-          delegationId: existing.id,
-          traceId: existing.traceId,
-          batchId: existing.batchId,
-          status: existing.status,
-          statusLabel: DELEGATION_STATUS_LABELS[existing.status],
-        }, null, 2)
+      }
+      if (previous.calleeConversationId && this.state.ports?.isConversationInvalidated(previous.calleeConversationId)) {
+        throw new WorkbenchError('FORBIDDEN', '原隔离会话已经失效，禁止续问或重试。', 403)
       }
     }
+    const targetId = 'targetAssistantId' in input ? input.targetAssistantId : previous!.calleeAssistantId
+    const scanText = 'taskBrief' in input ? [input.title, input.taskBrief, input.expectedOutputHint].join('\n') : input.prompt
+    const options = this.assertCanDispatch(caller, targetId, scanText, kind)
+    const project = this.resolveTargetProject(caller, options.targetOptions,
+      'projectTarget' in input ? input.projectTarget : previous ? previous.targetProjectId ?? 'no_project' : undefined)
+    return { ...options, previous, project }
+  }
 
-    const scanText = `${input.title}\n${input.taskBrief}\n${input.expectedOutputHint ?? ''}`
-    const { callerProfile, targetBot, targetOptions, guardrails } = this.assertCanDispatch(
-      caller,
-      input.targetAssistantId,
-      scanText,
-      { isFollowUp: false },
-    )
-    const targetSettings = asObj(targetBot.settings)
-    const targetName = String(targetSettings.name ?? input.targetAssistantId)
-    const targetProfile = typeof targetSettings.profile === 'string' ? targetSettings.profile : 'custom'
+  private async prepare(request: Request): Promise<Prepared> {
+    const replay = this.replay(request)
+    if (replay) return { ...request, replay, projectId: replay.targetProjectId, checkout: null }
+    const { project, previous } = this.check(request)
+    const checkout = project.projectId ? await this.state.admin.checkout(project.projectId) : null
+    return { ...request, projectId: project.projectId, checkout, previousAttempt: previous?.attemptCount }
+  }
 
-    // FR-13: Review bots NEVER bypass readOnly via outbound writable delegation.
-    if (isReviewBotProfile(callerProfile) && input.permissionCap && input.permissionCap !== 'readOnly') {
-      throw new WorkbenchError(
-        'FORBIDDEN',
-        '代码审查助手（Review）禁止借出站跨 Bot 委派触发源码修改，出站委派仅限只读查证。',
-        403,
-        { reason: 'REVIEW_OUTBOUND_WRITE_FORBIDDEN' },
-      )
+  private batchFor(request: Prepared, task: DelegationTaskRecord, now: string): DelegationBatchRecord | undefined {
+    if (task.executionMode === 'sync_wait') return
+    const { caller, kind, retryBatchId } = request
+    const parentAttempt = caller.parentDelegationId ? this.ledger.requireTask(caller.parentDelegationId).attemptCount : undefined
+    const sameRecipient = (batch: DelegationBatchRecord) => batch.parentJobId === caller.jobId
+      && batch.parentConversationId === caller.conversationId && batch.parentDelegationId === caller.parentDelegationId
+      && batch.wakeTargetAssistantId === caller.assistantId && (kind !== 'retry' || batch.traceId === task.traceId)
+      && (batch.matterId ?? null) === (task.matterId ?? null) && batch.parentAttempt === parentAttempt
+    const existing = retryBatchId ? this.ledger.getBatch(retryBatchId)
+      : kind !== 'retry' && task.joinPolicy === 'all'
+        ? this.ledger.allBatches().find(b => sameRecipient(b) && b.joinPolicy === 'all'
+          && !b.dispatchClosedAt && b.wakeStatus === 'waiting')
+        : null
+    if (existing && (!sameRecipient(existing) || existing.dispatchClosedAt || existing.wakeStatus !== 'waiting')) {
+      throw new WorkbenchError('CONFLICT', '不能合并到其他事项、发起人、调用链或已结束派发的批次。', 409)
     }
-
-    const resolvedProject = this.resolveTargetProject(caller, targetOptions, input.projectTarget)
-    // FR-13 / FR-15: Any delegation TO or FROM a review bot is runtime-capped to readOnly.
-    const effectivePermission = isReviewBotProfile(targetProfile) || isReviewBotProfile(callerProfile)
-      ? 'readOnly'
-      : resolveDelegationPermission(targetOptions.permission, input.permissionCap)
-    const needsWriteLock = Boolean(resolvedProject.projectId && effectivePermission !== 'readOnly')
-
-    // Anti-deadlock check (FR-03.2 / AC-04): sync_wait writable child on same project already locked by caller
-    if (
-      input.executionMode === 'sync_wait'
-      && needsWriteLock
-      && caller.holdsProjectWriteLock
-      && caller.holdsProjectWriteLock === resolvedProject.projectId
-    ) {
-      throw new WorkbenchError(
-        'CONFLICT',
-        `当前轮次已持有工程「${resolvedProject.projectName ?? resolvedProject.projectId}」写锁，禁止同步（sync_wait）派发同工程可写子委派以防死锁；请改用只读权限或使用 async_notify 异步释放写锁后接力。`,
-        409,
-        { reason: 'DELEGATION_WRITE_LOCK_DEADLOCK_RISK' },
-      )
+    const batch: DelegationBatchRecord = existing ?? {
+      id: retryBatchId ?? newId(), traceId: task.traceId, matterId: task.matterId, parentAttempt,
+      parentConversationId: caller.conversationId, parentJobId: caller.jobId,
+      parentDelegationId: caller.parentDelegationId, wakeTargetAssistantId: caller.assistantId,
+      parentChannelId: caller.channelId, joinPolicy: task.joinPolicy,
+      delegationIds: [], wokenDelegationIds: [], wakeStatus: 'waiting', wakeCancelReason: null,
+      dispatchClosedAt: kind === 'retry' && !retryBatchId ? now : null,
+      createdAt: now, updatedAt: now,
     }
+    if (!batch.delegationIds.includes(task.id)) batch.delegationIds.push(task.id)
+    batch.memberAttempts = { ...batch.memberAttempts, [task.id]: task.attemptCount }
+    batch.updatedAt = now
+    return batch
+  }
 
-    const parentRemainingMs = caller.parentDeadlineMs !== null ? caller.parentDeadlineMs - Date.now() : null
+  private acceptInTx(prepared: Prepared): Acceptance {
+    const { caller, input, kind, checkout } = prepared
+    const replay = this.replay(prepared)
+    if (replay) return { task: replay }
+    if (prepared.replay) throw new WorkbenchError('CONCURRENT_CHANGE', '原委派记录已变化，请重新核对。', 409)
+    const { targetBot, targetOptions, callerProfile, previous, project, guardrails } = this.check(prepared)
+    if (prepared.previousAttempt !== previous?.attemptCount || prepared.projectId !== project.projectId
+        || (checkout && (checkout.projectId !== project.projectId || checkout.path !== project.projectRootPath))) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '委派任务或目标工程在准备期间已变化，请重新核对。', 409)
+    }
+    const isolated = previous?.calleeConversationId
+      ? this.state.directoryRepo.find(BOT_CONVERSATION_KIND, previous.calleeConversationId) : null
+    if (!isolated && kind === 'follow_up') throw new WorkbenchError('CONFLICT', '原委派隔离会话不存在，无法续问。', 409)
+    if (isolated && (isolated.archived || isolated.ownerId !== targetBot.id || isolated.delegationId !== previous?.id)) {
+      throw new WorkbenchError('CONFLICT', '原委派隔离会话已失效或归属变化。', 409)
+    }
+    const now = new Date().toISOString()
+    const target = asObj(targetBot.settings)
+    const explicitCap = 'permissionCap' in input ? input.permissionCap : previous?.permissionCap
+    if (isReviewBotProfile(callerProfile) && explicitCap && explicitCap !== 'readOnly') {
+      throw new WorkbenchError('FORBIDDEN', '代码审查助手仅可委派只读查证。', 403, {
+        reason: 'REVIEW_OUTBOUND_WRITE_FORBIDDEN',
+      })
+    }
+    const permission = isReviewBotProfile(callerProfile) || isReviewBotProfile(String(target.profile)) || !checkout
+      ? 'readOnly' : resolveDelegationPermission(targetOptions.permission, previous && (!previous.matterId || kind === 'retry')
+        ? previous.effectivePermission : explicitCap)
     const timeoutSec = resolveDelegationTimeoutSec({
       requestedSec: input.timeoutSec,
       defaultSec: guardrails.defaultTimeoutSec,
-      parentRemainingMs,
+      parentRemainingMs: caller.parentDeadlineMs === null ? null : caller.parentDeadlineMs - Date.now(),
     })
-
-    const now = new Date().toISOString()
-    const deadlineMs = Date.now() + timeoutSec * 1000
-    const delegationId = newId()
-    const isolatedConv = freshAssistantConversation(targetBot, targetOptions)
-    const isolatedConvId = String(isolatedConv.id)
-    isolatedConv.title = `[委派] ${input.title}`.slice(0, 256)
-    isolatedConv.permission = effectivePermission
-    isolatedConv.delegationIsolated = true
-    isolatedConv.delegationId = delegationId
-    isolatedConv.delegationOrigin = {
-      traceId: caller.traceId,
-      parentConversationId: caller.conversationId,
-      rootConversationId: caller.rootConversationId,
-      rootConversationTitle: caller.rootConversationTitle,
-      callerAssistantId: caller.assistantId,
-      callerAssistantName: caller.assistantName,
-      hopDepth: caller.hopDepth + 1,
-    }
-    if (resolvedProject.projectId) {
-      isolatedConv.checkout = await this.state.admin.checkout(resolvedProject.projectId)
-    } else {
-      isolatedConv.checkout = null
-    }
-
-    this.state.directoryRepo.save(BOT_CONVERSATION_KIND, isolatedConvId, isolatedConv)
-
-    // Attach to or create async batch for this parent job
-    let batchId: string | null = null
-    if (input.executionMode === 'async_notify') {
-      const existingBatch = input.joinPolicy === 'all'
-        ? this.ledger.allBatches().find(
-            b => b.parentJobId === caller.jobId && b.joinPolicy === 'all' && b.wakeStatus === 'waiting',
-          )
-        : null
-      if (existingBatch) {
-        existingBatch.delegationIds.push(delegationId)
-        existingBatch.updatedAt = now
-        this.ledger.saveBatch(existingBatch)
-        batchId = existingBatch.id
-      } else {
-        const newBatch: DelegationBatchRecord = {
-          id: newId(),
-          traceId: caller.traceId,
-          parentConversationId: caller.conversationId,
-          parentJobId: caller.jobId,
-          parentDelegationId: caller.parentDelegationId,
-          wakeTargetAssistantId: caller.assistantId,
-          parentChannelId: caller.channelId,
-          joinPolicy: input.joinPolicy,
-          delegationIds: [delegationId],
-          wokenDelegationIds: [],
-          wakeStatus: 'waiting',
-          wakeCancelReason: null,
-          createdAt: now,
-          updatedAt: now,
-        }
-        this.ledger.saveBatch(newBatch)
-        batchId = newBatch.id
+    const conv = isolated ?? freshAssistantConversation(targetBot, targetOptions)
+    const attempts = previous?.attempts.slice() ?? []
+    if (previous) {
+      const last = attempts.at(-1)!
+      attempts[attempts.length - 1] = {
+        ...last, parentJobId: previous.parentJobId, batchId: previous.batchId, evidenceRef: previous.evidenceRef,
+        effectivePermission: previous.effectivePermission, executionMode: previous.executionMode, joinPolicy: previous.joinPolicy,
+        timeoutSec: previous.timeoutSec, calleeAssistantNameSnapshot: previous.calleeAssistantNameSnapshot,
+        targetProjectName: previous.targetProjectName,
+        summary: previous.resultSummary, fullReplyTruncated: previous.fullReplyTruncated, fullReplyLength: previous.fullReplyLength,
+        structuredResult: previous.structuredResult, changeFilePaths: previous.changeFilePaths,
       }
     }
-
-    const ancestorAssistantIds = caller.ancestorAssistantIds.includes(caller.assistantId)
-      ? [...caller.ancestorAssistantIds]
-      : [...caller.ancestorAssistantIds, caller.assistantId]
-
+    const attempt = (previous?.attemptCount ?? 0) + 1
+    const brief = 'taskBrief' in input ? input.taskBrief : input.prompt
     const task: DelegationTaskRecord = {
-      id: delegationId,
-      traceId: caller.traceId,
-      batchId,
-      idempotencyKey: input.requestId ?? null,
-      rootConversationId: caller.rootConversationId,
-      rootConversationTitle: caller.rootConversationTitle,
-      rootJobId: caller.rootJobId,
-      parentConversationId: caller.conversationId,
-      parentJobId: caller.jobId,
-      parentDelegationId: caller.parentDelegationId,
-      parentChannelId: caller.channelId,
-      hopDepth: caller.hopDepth + 1,
-      ancestorAssistantIds,
-      callerAssistantId: caller.assistantId,
-      callerAssistantNameSnapshot: caller.assistantName,
-      calleeAssistantId: input.targetAssistantId,
-      calleeAssistantNameSnapshot: targetName,
-      calleeConversationId: isolatedConvId,
-      targetProjectId: resolvedProject.projectId,
-      targetProjectName: resolvedProject.projectName,
-      effectivePermission,
-      executionMode: input.executionMode,
-      joinPolicy: input.joinPolicy,
-      title: input.title,
-      taskBrief: input.taskBrief,
-      expectedOutputHint: input.expectedOutputHint ?? null,
-      timeoutSec,
-      deadlineAt: new Date(deadlineMs).toISOString(),
-      status: 'queued',
-      attemptCount: 1,
-      queuedReason: needsWriteLock ? '等待工程写锁就绪' : null,
-      waitingReason: null,
-      waitingType: null,
-      failureCode: null,
-      failureDetail: null,
-      resultSummary: null,
-      structuredResult: null,
-      fullReplyTruncated: false,
-      fullReplyLength: 0,
-      changeFilePaths: [],
-      evidenceRef: null,
-      lastCalleeJobId: null,
-      protectiveWriteLockHeld: false,
-      sourceTombstone: null,
-      createdAt: now,
-      startedAt: null,
-      endedAt: null,
-      updatedAt: now,
-      durationMs: null,
-      attempts: [{
-        attempt: 1,
-        kind: 'initial',
-        prompt: input.taskBrief,
-        jobId: null,
-        status: 'queued',
-        startedAt: now,
-        endedAt: null,
-        durationMs: null,
-        summary: null,
-        failureCode: null,
-        failureDetail: null,
+      id: previous?.id ?? newId(), matterId: caller.matterId ?? null, traceId: previous?.traceId ?? caller.traceId,
+      matterInvitationId: previous?.matterInvitationId,
+      batchId: null, idempotencyKey: previous ? previous.idempotencyKey : input.requestId ?? null,
+      rootConversationId: caller.rootConversationId, rootConversationTitle: caller.rootConversationTitle, rootJobId: caller.rootJobId,
+      parentConversationId: caller.conversationId, parentJobId: caller.jobId, parentDelegationId: caller.parentDelegationId,
+      parentChannelId: caller.channelId, hopDepth: caller.hopDepth + 1,
+      ancestorAssistantIds: [...new Set([...caller.ancestorAssistantIds, caller.assistantId])],
+      callerAssistantId: caller.assistantId, callerAssistantNameSnapshot: caller.assistantName,
+      calleeAssistantId: String(targetBot.id), calleeAssistantNameSnapshot: String(target.name ?? targetBot.id),
+      calleeConversationId: String(conv.id), targetProjectId: project.projectId, targetProjectName: project.projectName,
+      permissionCap: explicitCap, effectivePermission: permission, executionMode: input.executionMode, joinPolicy: input.joinPolicy,
+      title: 'title' in input ? input.title : previous!.title, taskBrief: previous?.taskBrief ?? brief,
+      expectedOutputHint: 'expectedOutputHint' in input ? input.expectedOutputHint ?? null : previous?.expectedOutputHint ?? null,
+      timeoutSec, deadlineAt: new Date(Date.now() + timeoutSec * 1000).toISOString(), status: 'queued', attemptCount: attempt,
+      queuedReason: null, waitingReason: null, waitingType: null, failureCode: null, failureDetail: null,
+      resultSummary: null, structuredResult: null, fullReplyTruncated: false, fullReplyLength: 0, changeFilePaths: [],
+      evidenceRef: null, lastCalleeJobId: null, protectiveWriteLockHeld: false, sourceTombstone: null,
+      createdAt: previous?.createdAt ?? now, startedAt: null, endedAt: null, updatedAt: now, durationMs: null,
+      attempts: [...attempts, {
+        attempt, kind, prompt: brief, jobId: null, status: 'queued', startedAt: now, endedAt: null,
+        durationMs: null, summary: null, failureCode: null, failureDetail: null, parentJobId: caller.jobId,
+        requestId: input.requestId ?? null, requestDigest: sha256(JSON.stringify(input)),
+        inputVersion: checkout?.head ?? null, checkoutIdentity: checkout?.identity ?? null,
       }],
-      timeline: [{ at: now, status: 'queued', reason: needsWriteLock ? 'project_write_lock' : 'accepted', attempt: 1 }],
+      timeline: [...(previous?.timeline ?? []).slice(-63), { at: now, status: 'queued', reason: kind, attempt }],
     }
-    this.ledger.saveTask(task)
-
-    const composedPrompt = buildDelegatedTaskPrompt(task, 'initial', input.taskBrief, guardrails.maxDepth)
-    void this.executor.scheduleExecution(task.id, resolvedProject.projectRootPath, composedPrompt, deadlineMs)
-
-    if (input.executionMode === 'sync_wait') {
-      const settled = await this.executor.waitForTaskTerminal(task.id, timeoutSec * 1000, signal)
-      return formatReceiptForCaller(settled)
+    const current = task.attempts.at(-1)!
+    const policy = this.ledger.matterPolicy(task.matterId)?.authorize(task, 'dispatch')
+    if (policy?.pauseReason) throw new WorkbenchError('MATTER_PAUSED', policy.pauseReason, 409)
+    if ((previous && previous.matterInvitationId !== policy?.matterInvitationId)
+        || (policy?.approvedBrief !== undefined) !== Boolean(policy?.matterInvitationId)) {
+      throw new WorkbenchError('FORBIDDEN', '原邀请或频道成员身份已改变，请按当前身份发起新委派。', 403)
     }
+    task.matterInvitationId = policy?.matterInvitationId
+    task.effectivePermission = resolveDelegationPermission(permission, policy?.permission)
+    if (policy?.approvedBrief !== undefined) {
+      if (!policy.approvedBrief.trim() || !scanStructuredSecrets('expert-brief', policy.approvedBrief).clean) {
+        throw new WorkbenchError('FORBIDDEN', '获准专家简报为空或包含敏感凭据，未投递。', 403)
+      }
+      task.title = '受邀专家核对'
+      task.taskBrief = current.prompt = policy.approvedBrief
+      task.expectedOutputHint = null
+    }
+    const writable = task.effectivePermission !== 'readOnly'
+    const pinned = asObj(isolated?.checkout)
+    if (isolated && checkout && (pinned.projectId !== project.projectId || pinned.path !== checkout.path
+        || pinned.branch !== checkout.branch || (writable && pinned.identity && pinned.identity !== checkout.identity))) {
+      throw new WorkbenchError('CONFLICT', '原委派工程检出已变化，请重新核对后发起新委派。', 409)
+    }
+    if (writable && input.executionMode === 'sync_wait' && caller.holdsProjectWriteLock === task.targetProjectId) {
+      throw new WorkbenchError('CONFLICT', '当前轮次持有同一工程写锁，请改用只读或异步委派。', 409, {
+        reason: 'DELEGATION_WRITE_LOCK_DEADLOCK_RISK',
+      })
+    }
+    if (writable) task.queuedReason = '等待工程写锁就绪'
+    const prompt = buildDelegatedTaskPrompt(task, kind, current.prompt, guardrails.maxDepth)
+    const batch = this.batchFor(prepared, task, now)
+    task.batchId = current.batchId = batch?.id ?? null
+    const repo = this.state.directoryRepo
+    repo.collection(BOT_CONVERSATION_KIND).writeInTx(String(conv.id), {
+      ...conv, permission: task.effectivePermission, checkout,
+      title: `[委派] ${task.title}`.slice(0, 256), delegationIsolated: true, delegationId: task.id,
+      delegationOrigin: conv.delegationOrigin ?? {
+        traceId: task.traceId, parentConversationId: caller.conversationId, rootConversationId: caller.rootConversationId,
+        rootConversationTitle: caller.rootConversationTitle, callerAssistantId: caller.assistantId,
+        callerAssistantName: caller.assistantName, hopDepth: caller.hopDepth + 1,
+      },
+    })
+    if (batch) repo.collection(BOT_DELEGATION_BATCH_KIND).writeInTx(batch.id, batch as unknown as ModelRow)
+    repo.collection(BOT_DELEGATION_TASK_KIND).writeInTx(task.id, task as unknown as ModelRow)
+    return { task, start: { prompt, projectRootPath: project.projectRootPath, batch } }
+  }
+  private async accept(requests: Request[], signal?: AbortSignal): Promise<Acceptance[]> {
+    // Git inspection can yield. Repeat all mutable eligibility, identity and fan-out checks
+    // under one SQLite write transaction before publishing any part of the selection.
+    const prepared = await Promise.all(requests.map(request => this.prepare(request)))
+    signal?.throwIfAborted()
+    const { accepted } = this.state.store.mutateExtension(() => {
+      const accepted = prepared.map(item => this.acceptInTx(item))
+      return { changed: accepted.some(item => !!item.start), result: { accepted } }
+    })
+    const batches = new Map<string, DelegationBatchRecord>()
+    for (const { task, start } of accepted) {
+      if (!start) continue
+      this.ledger.notifyTask(task)
+      if (start.batch) batches.set(start.batch.id, start.batch)
+    }
+    for (const batch of batches.values()) this.ledger.notifyBatch(batch)
+    for (const { task, start } of accepted) {
+      if (start) void this.executor.scheduleExecution(task.id, start.projectRootPath, start.prompt, Date.parse(task.deadlineAt))
+    }
+    return accepted
+  }
 
+  async delegateSelected(caller: DelegationCallerContext, inputs: readonly unknown[], signal?: AbortSignal): Promise<DelegationTaskRecord[]> {
+    const selected = new Map<string, Initial>()
+    for (const raw of inputs) {
+      const input = delegateToolInputSchema.parse(raw)
+      if (input.executionMode !== 'async_notify' || input.joinPolicy !== 'all') {
+        throw new WorkbenchError('INVALID_INPUT', '多选分工须在同一父轮异步派发并统一汇总。', 400)
+      }
+      if (!selected.has(input.targetAssistantId)) selected.set(input.targetAssistantId, input)
+    }
+    const accepted = await this.accept([...selected.values()].map(input => ({ caller, input, kind: 'initial' })), signal)
+    return accepted.map(a => a.task)
+  }
+
+  private async fromTool(request: Request, signal?: AbortSignal): Promise<string> {
+    const [{ task, start }] = await this.accept([request], signal)
+    if (request.input.executionMode === 'sync_wait') {
+      const result = isDelegationTerminal(task.status) ? task
+        : await this.executor.waitForTaskTerminal(task.id, Date.parse(task.deadlineAt) - Date.now(), signal)
+      this.ledger.matterPolicy(result.matterId)?.authorize(result, 'read')
+      return formatReceiptForCaller(result)
+    }
     return JSON.stringify({
-      accepted: true,
-      delegationId: task.id,
-      traceId: task.traceId,
-      batchId: task.batchId,
-      targetAssistant: targetName,
-      targetProject: resolvedProject.projectName,
-      effectivePermission,
-      executionMode: input.executionMode,
-      joinPolicy: input.joinPolicy,
-      timeoutSec,
-      status: task.status,
-      note: '异步委派已受理；你现在可以继续派发其他并行子任务或直接收束本轮回复，批次收敛后工作台将自动唤醒本助手汇总。',
+      accepted: true, idempotentReplay: !start, followUp: request.kind === 'follow_up',
+      delegationId: task.id, traceId: task.traceId, attempt: task.attemptCount, batchId: task.batchId,
+      targetAssistant: task.calleeAssistantNameSnapshot, targetProject: task.targetProjectName,
+      effectivePermission: task.effectivePermission, executionMode: task.executionMode, joinPolicy: task.joinPolicy,
+      timeoutSec: task.timeoutSec, status: task.status, statusLabel: DELEGATION_STATUS_LABELS[task.status],
+      note: '委派已受理。完成本轮分工后请收束本轮，等待工作台按原发起人和批次交回结果。',
     }, null, 2)
   }
 
-  async followUpFromTool(
-    caller: DelegationCallerContext,
-    input: ReturnType<typeof followUpDelegationToolInputSchema.parse>,
-    signal?: AbortSignal,
-  ): Promise<string> {
-    const task = this.ledger.requireTask(input.delegationId)
-    // Strictly scoped to original caller in original parent conversation (FR-02.3 / AC-02)
-    if (task.callerAssistantId !== caller.assistantId || task.parentConversationId !== caller.conversationId) {
-      throw new WorkbenchError('FORBIDDEN', '仅允许原发起助手在原父会话内对该委派任务发起续轮追问。', 403, {
-        reason: 'DELEGATION_FOLLOWUP_FORBIDDEN',
-      })
-    }
-    if (!isDelegationFollowUpAllowed(task.status)) {
-      throw new WorkbenchError(
-        'CONFLICT',
-        `委派任务当前处于「${DELEGATION_STATUS_LABELS[task.status]}」，不可并发或对未证实状态发起续轮追问。`,
-        409,
-        { reason: 'DELEGATION_FOLLOWUP_CONFLICT' },
-      )
-    }
-    if (!task.calleeConversationId || !this.state.directoryRepo.find(BOT_CONVERSATION_KIND, task.calleeConversationId)) {
-      throw new WorkbenchError('CONFLICT', '原隔离委派会话不存在，请发起新委派。', 409)
-    }
-    if (this.state.ports?.isConversationInvalidated(task.calleeConversationId)) {
-      throw new WorkbenchError('FORBIDDEN', '原隔离委派会话已触发敏感失效，禁止续轮，请发起新委派。', 403)
-    }
+  delegateFromTool(caller: DelegationCallerContext, input: Initial, signal?: AbortSignal): Promise<string> {
+    return this.fromTool({ caller, input, kind: 'initial' }, signal)
+  }
 
-    const { callerProfile, targetBot, guardrails } = this.assertCanDispatch(
-      caller,
-      task.calleeAssistantId,
-      input.prompt,
-      { isFollowUp: true },
+  followUpFromTool(caller: DelegationCallerContext, input: FollowUp, signal?: AbortSignal): Promise<string> {
+    return this.fromTool({ caller, input, kind: 'follow_up' }, signal)
+  }
+
+  private originalCaller(task: DelegationTaskRecord): DelegationCallerContext {
+    const parent = task.parentDelegationId ? this.ledger.requireTask(task.parentDelegationId) : null
+    return {
+      matterId: task.matterId, conversationId: task.parentConversationId, jobId: task.parentJobId,
+      assistantId: task.callerAssistantId, assistantName: task.callerAssistantNameSnapshot,
+      projectId: task.targetProjectId, channelId: task.parentChannelId,
+      rootConversationId: task.rootConversationId, rootConversationTitle: task.rootConversationTitle,
+      rootJobId: task.rootJobId, traceId: task.traceId, parentDelegationId: task.parentDelegationId,
+      hopDepth: task.hopDepth - 1, ancestorAssistantIds: task.ancestorAssistantIds,
+      parentDeadlineMs: parent ? Date.parse(parent.deadlineAt) : null, holdsProjectWriteLock: null,
+    }
+  }
+
+  async retry(id: string, retryBatchId?: string): Promise<DelegationTaskRecord> {
+    const task = this.ledger.requireTask(id)
+    const [accepted] = await this.accept([{
+      caller: this.originalCaller(task), kind: 'retry', retryBatchId,
+      input: {
+        delegationId: id, executionMode: 'async_notify', joinPolicy: task.joinPolicy,
+        prompt: task.attempts.at(-1)?.prompt || task.taskBrief,
+        timeoutSec: Math.max(60, task.timeoutSec),
+      },
+    }])
+    return accepted.task
+  }
+
+  assertStart(task: DelegationTaskRecord): void {
+    const caller = this.originalCaller(task)
+    const last = task.attempts.at(-1)!
+    const manualSummary = task.summaryBatchId ? this.ledger.getBatch(task.summaryBatchId)?.manualSummary : false
+    const grant = this.ledger.matterPolicy(task.matterId)?.authorize(task, 'start', manualSummary)
+    if (grant?.pauseReason) throw new WorkbenchError('MATTER_PAUSED', grant.pauseReason, 409)
+    const { callerProfile, targetBot, targetOptions } = this.assertCanDispatch(
+      caller, task.calleeAssistantId, last.prompt, 'start',
     )
-    const targetProfile = typeof asObj(targetBot.settings).profile === 'string'
-      ? String(asObj(targetBot.settings).profile)
-      : 'custom'
-    if (isReviewBotProfile(callerProfile) || isReviewBotProfile(targetProfile)) {
-      if (task.effectivePermission !== 'readOnly') {
-        task.effectivePermission = 'readOnly'
-      }
-      const existingCalleeConv = this.state.directoryRepo.find(BOT_CONVERSATION_KIND, task.calleeConversationId)
-      if (existingCalleeConv && existingCalleeConv.permission !== 'readOnly') {
-        this.state.directoryRepo.save(BOT_CONVERSATION_KIND, task.calleeConversationId, {
-          ...existingCalleeConv,
-          permission: 'readOnly',
-          updatedAt: new Date().toISOString(),
-        })
-      }
+    const conv = task.calleeConversationId && this.state.directoryRepo.find(BOT_CONVERSATION_KIND, task.calleeConversationId)
+    if (!conv || conv.archived || conv.delegationId !== task.id || conv.ownerId !== task.calleeAssistantId
+        || this.state.ports?.isConversationInvalidated(task.calleeConversationId!)) {
+      throw new WorkbenchError('FORBIDDEN', '隔离会话已失效，无法启动委派。', 403)
     }
-
-    const needsWriteLock = Boolean(task.targetProjectId && task.effectivePermission !== 'readOnly')
-    if (
-      input.executionMode === 'sync_wait'
-      && needsWriteLock
-      && caller.holdsProjectWriteLock
-      && caller.holdsProjectWriteLock === task.targetProjectId
-    ) {
-      throw new WorkbenchError(
-        'CONFLICT',
-        '当前轮次已持有同一工程写锁，禁止同步续轮可写委派以防死锁；请改用 async_notify。',
-        409,
-        { reason: 'DELEGATION_WRITE_LOCK_DEADLOCK_RISK' },
-      )
+    const project = this.resolveTargetProject(caller, targetOptions, task.targetProjectId ?? 'no_project')
+    const pinned = asObj(conv.checkout)
+    const permission = isReviewBotProfile(callerProfile) || isReviewBotProfile(String(asObj(targetBot.settings).profile))
+      ? 'readOnly' : resolveDelegationPermission(targetOptions.permission, grant?.permission)
+    if ((pinned.projectId ?? null) !== project.projectId || (pinned.path ?? null) !== project.projectRootPath
+        || grant?.matterInvitationId !== task.matterInvitationId
+        || (grant?.approvedBrief !== undefined) !== Boolean(task.matterInvitationId)
+        || resolveDelegationPermission(permission, task.effectivePermission) !== task.effectivePermission
+        || conv.permission !== task.effectivePermission || (grant?.approvedBrief !== undefined && grant.approvedBrief !== last.prompt)) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '任务授权、简报或目标检出已变化，请核对后再继续。', 409)
     }
-
-    const parentRemainingMs = caller.parentDeadlineMs !== null ? caller.parentDeadlineMs - Date.now() : null
-    const timeoutSec = resolveDelegationTimeoutSec({
-      requestedSec: input.timeoutSec,
-      defaultSec: guardrails.defaultTimeoutSec,
-      parentRemainingMs,
-    })
-
-    const now = new Date().toISOString()
-    const deadlineMs = Date.now() + timeoutSec * 1000
-    let batchId: string | null = null
-    if (input.executionMode === 'async_notify') {
-      const batch: DelegationBatchRecord = {
-        id: newId(),
-        traceId: task.traceId,
-        parentConversationId: caller.conversationId,
-        parentJobId: caller.jobId,
-        parentDelegationId: caller.parentDelegationId,
-        wakeTargetAssistantId: caller.assistantId,
-        parentChannelId: caller.channelId,
-        joinPolicy: input.joinPolicy,
-        delegationIds: [task.id],
-        wokenDelegationIds: [],
-        wakeStatus: 'waiting',
-        wakeCancelReason: null,
-        createdAt: now,
-        updatedAt: now,
-      }
-      this.ledger.saveBatch(batch)
-      batchId = batch.id
-    }
-
-    task.parentJobId = caller.jobId
-    task.batchId = batchId
-    task.executionMode = input.executionMode
-    task.joinPolicy = input.joinPolicy
-    task.timeoutSec = timeoutSec
-    task.deadlineAt = new Date(deadlineMs).toISOString()
-    task.attemptCount += 1
-    task.failureCode = null
-    task.failureDetail = null
-    task.waitingReason = null
-    task.waitingType = null
-    task.queuedReason = needsWriteLock ? '等待工程写锁就绪' : null
-    task.endedAt = null
-    task.attempts.push({
-      attempt: task.attemptCount,
-      kind: 'follow_up',
-      prompt: input.prompt,
-      jobId: null,
-      status: 'queued',
-      startedAt: now,
-      endedAt: null,
-      durationMs: null,
-      summary: null,
-      failureCode: null,
-      failureDetail: null,
-    })
-    this.executor.transitionTask(task, 'queued', 'follow_up')
-
-    let projectRootPath: string | null = null
-    if (task.targetProjectId) {
-      const proj = this.state.store.find('projects', task.targetProjectId)
-      if (!proj || proj.active !== true || !this.state.workbench.projectDirectoryStatus(task.targetProjectId).available) {
-        throw new WorkbenchError('CONFLICT', '原委派绑定工程当前不可用。', 409)
-      }
-      projectRootPath = getRoot(proj)
-    }
-
-    const composedPrompt = buildDelegatedTaskPrompt(task, 'follow_up', input.prompt, guardrails.maxDepth)
-    void this.executor.scheduleExecution(task.id, projectRootPath, composedPrompt, deadlineMs)
-
-    if (input.executionMode === 'sync_wait') {
-      const settled = await this.executor.waitForTaskTerminal(task.id, timeoutSec * 1000, signal)
-      return formatReceiptForCaller(settled)
-    }
-
-    return JSON.stringify({
-      accepted: true,
-      followUp: true,
-      delegationId: task.id,
-      attempt: task.attemptCount,
-      batchId: task.batchId,
-      status: task.status,
-    }, null, 2)
   }
 }

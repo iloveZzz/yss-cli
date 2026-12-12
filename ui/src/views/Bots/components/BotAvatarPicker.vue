@@ -21,8 +21,10 @@ const draft = shallowRef(props.modelValue)
 const saving = shallowRef(false)
 const failed = shallowRef(false)
 const previewRevision = shallowRef(0)
-const shapeNames = { 'side-part': '侧分西装', crop: '短发西装', updo: '盘发西装',
-  'shoulder-length': '齐肩西装', glasses: '眼镜西装', 'stand-collar': '短发立领' }
+const shapeNames = { 'side-part': '菱形', crop: '方块', updo: '云朵',
+  'shoulder-length': '半圆', glasses: '胶囊', 'stand-collar': '三角' }
+const duplicate = computed(() => props.occupied.some(item =>
+  item.shape === draft.value.shape && item.color === draft.value.color))
 const colorNames = { indigo: '靛蓝', teal: '青绿', marine: '海蓝', plum: '梅紫', rust: '陶红', gold: '赭金', moss: '苔绿', slate: '岩灰' }
 const previewName = computed(() => colorNames[draft.value.color] + ' · ' + shapeNames[draft.value.shape])
 
@@ -73,7 +75,7 @@ async function apply() {
     <DialogContent class="bot-avatar-dialog" :show-close-button="false">
       <DialogHeader>
         <DialogTitle>选择 Bot 头像</DialogTitle>
-        <DialogDescription>选择人物款式和配色，或换一组搭配。</DialogDescription>
+        <DialogDescription>选择毛毡造型和配色，或换一组搭配。</DialogDescription>
       </DialogHeader>
       <div class="bot-avatar-picker-body">
         <div class="bot-avatar-preview">
@@ -81,14 +83,15 @@ async function apply() {
             <BotAvatar :avatar="draft" :size="96" />
           </div>
           <p class="bot-avatar-preview-name" aria-live="polite" aria-atomic="true">{{ previewName }}</p>
+          <p v-if="duplicate" class="duplicate-hint" role="status">已有助手使用同款，仍可应用</p>
           <Button type="button" size="sm" variant="outline" :disabled="saving" @click="shuffle">
             <Shuffle aria-hidden="true" />换一个
           </Button>
         </div>
         <div class="bot-avatar-choices">
           <section class="bot-avatar-options">
-            <p>人物款式</p>
-            <RadioGroupRoot class="bot-avatar-shapes" loop aria-label="人物款式" :model-value="draft.shape" :disabled="saving"
+            <p>毛毡造型</p>
+            <RadioGroupRoot class="bot-avatar-shapes" loop aria-label="毛毡造型" :model-value="draft.shape" :disabled="saving"
               @update:model-value="updateDraft({ ...draft, shape: $event as BotAvatarChoice['shape'] })">
               <RadioGroupItem v-for="shape in botAvatarShapes" :key="shape" class="bot-avatar-option"
                 :value="shape" :aria-label="shapeNames[shape]" :title="shapeNames[shape]">
@@ -202,4 +205,7 @@ async function apply() {
 @media (prefers-reduced-motion: reduce) {
   :global(.bot-avatar-dialog[data-slot='dialog-content']) { animation: none; }
 }
+.bot-avatar-dialog .bot-avatar-preview { background: linear-gradient(150deg, #fff2dd, #edf4ff 50%, #ebe8fc); }
+.bot-avatar-dialog .bot-avatar-option[data-state="checked"] { border-color: #3861c5; background: #eaf1ff; }
+.duplicate-hint { font-size: 12px; color: #874113; text-align: center; }
 </style>

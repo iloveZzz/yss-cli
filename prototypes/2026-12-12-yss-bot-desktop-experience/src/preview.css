@@ -1,0 +1,138 @@
+/* Only the isolated preview shell and dialogs. Bot layouts come from ui. */
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  block-size: 100dvh;
+  padding-block-start: var(--workbench-topbar-height);
+  overflow: hidden;
+}
+.app-shell > .pi-main,
+.workbench-view {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+  overflow: hidden;
+}
+.workbench-view > .pi-workspace.bot-workbench {
+  flex: 1;
+  min-height: 0;
+  inline-size: 100%;
+  height: 100%;
+}
+.preview-offline,
+.preview-toast {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 16px;
+  font-size: 12px;
+}
+.preview-offline {
+  color: #814902;
+  background: #fff6e2;
+}
+.preview-toast {
+  position: fixed;
+  z-index: 200;
+  bottom: 26px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #20283c;
+  color: white;
+  border-radius: 9px;
+  box-shadow: var(--workbench-glass-popup-shadow);
+}
+.preview-results,
+.preview-trace {
+  display: grid;
+  gap: 4px;
+  max-height: 54vh;
+  overflow-y: auto;
+}
+.preview-results [data-slot='button'] {
+  justify-content: start;
+  gap: 8px;
+  height: auto;
+  min-height: 34px;
+  white-space: normal;
+  text-align: left;
+}
+.preview-results small {
+  margin-inline-start: auto;
+  color: var(--brand-color-text-secondary);
+  font-size: 11px;
+}
+.preview-trace {
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+.preview-trace p {
+  color: var(--brand-color-text-secondary);
+  white-space: pre-line;
+}
+.preview-dialog[data-slot='dialog-content'] {
+  max-width: min(94vw, 490px);
+}
+.preview-delivery[data-slot='button'] {
+  height: auto;
+  display: flex;
+  justify-content: space-between;
+  text-align: left;
+  white-space: normal;
+  padding: 14px;
+}
+.preview-delivery small {
+  display: block;
+  font-size: 12px;
+  color: var(--brand-color-text-secondary);
+  margin-top: 6px;
+}
+.preview-inspector {
+  padding: 16px;
+  display: grid;
+  gap: 10px;
+  overflow: auto;
+}
+.preview-inspector header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.preview-inspector header {
+  justify-content: space-between;
+}
+.settings-example {
+  overflow: auto;
+  padding: 18px max(20px, calc((100% - 1060px) / 2)) 32px;
+}
+.settings-note {
+  margin-bottom: 14px;
+  color: #53607a;
+  font-size: 12px;
+}
+.preview-result {
+  color: var(--muted-foreground);
+}
+.bot-stream-message .source-markdown p {
+  margin: 0;
+}
+.settings-example .settings-navigation {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  padding: 4px;
+  gap: 4px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  margin-bottom: 12px;
+}
+.settings-navigation [data-slot='tabs-trigger'] {
+  flex: 0 0 auto;
+  min-height: var(--yss-control-min-height);
+  padding-inline: 12px;
+}

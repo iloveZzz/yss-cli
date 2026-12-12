@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 
 export type DomainEventKind =
@@ -53,6 +54,7 @@ export type DomainEventHandler<TPayload = unknown> = (
 ) => void | Promise<void>
 
 export interface DomainEventSubscriptionOptions<TPayload = unknown> {
+  readonly subscriberId?: string
   /**
    * Whether this subscriber participates in `replayPendingOutbox()` on startup.
    * Defaults to true ONLY when the handler is safe/idempotent under crash-pause invariants;
@@ -70,6 +72,7 @@ export interface DomainEventDispatchResult {
 }
 
 interface RegisteredDomainSubscriber {
+  readonly id: string
   readonly handler: DomainEventHandler
   readonly allowReplay: boolean
   readonly replayHandler?: DomainEventHandler
@@ -124,7 +127,10 @@ export class DomainEventBus {
       set = new Set()
       this.domainSubscribers.set(type, set)
     }
+    const id = options.subscriberId ?? createHash('sha256').update(handler.toString()).digest('hex')
+    if ([...set].some(s => s.id === id)) throw new Error('同一事件的处理方需要不同的 subscriberId')
     const entry: RegisteredDomainSubscriber = {
+      id,
       handler: handler as DomainEventHandler,
       allowReplay: options.allowReplay ?? true,
       replayHandler: options.replayHandler as DomainEventHandler | undefined,
@@ -139,35 +145,51 @@ export class DomainEventBus {
   publishDomainEvent<TPayload = unknown>(
     envelope: DomainEventEnvelope<string, TPayload>,
     deliveryMode: DomainEventDeliveryMode = 'live',
+    progress?: { required: Set<string>, done: Set<string>, skipped: Set<string>, persist: () => void },
   ): DomainEventDispatchResult {
     if (!envelope.aggregateId || !envelope.aggregateId.trim()) {
       throw new Error(`DomainEvent "${envelope.type}" must carry a non-empty aggregateId.`)
     }
     const handlers = this.domainSubscribers.get(envelope.type)
     if (!handlers || handlers.size === 0) {
-      return { ok: true, syncErrors: [], hasAsync: false, pendingAsync: Promise.resolve([]) }
+      return { ok: false, syncErrors: [new Error('未登记可核实的事件处理方')], hasAsync: false, pendingAsync: Promise.resolve([]) }
     }
     const syncErrors: Error[] = []
     const asyncTasks: Array<Promise<Error | null>> = []
 
-    for (const entry of [...handlers]) {
+    const subscribers = [...handlers]
+    if (progress) {
+      for (const entry of subscribers) progress.required.add(entry.id)
+      for (const id of progress.required) {
+        if (!progress.done.has(id) && !progress.skipped.has(id) && !subscribers.some(s => s.id === id))
+          syncErrors.push(new Error(`原事件处理方 ${id} 未登记，保留待核对`))
+      }
+    }
+    for (const entry of subscribers) {
+      if (progress?.done.has(entry.id) || progress?.skipped.has(entry.id)) continue
       const fn = deliveryMode === 'replay'
         ? (entry.replayHandler ?? (entry.allowReplay ? entry.handler : null))
         : entry.handler
-      if (!fn) continue
+      const acknowledge = () => {
+        if (!progress) return
+        const completed = fn ? progress.done : progress.skipped
+        completed.add(entry.id)
+        progress.persist()
+      }
       try {
+        if (!fn) { acknowledge(); continue }
         const res = fn(envelope, { deliveryMode })
         if (res && typeof (res as Promise<void>).then === 'function') {
           asyncTasks.push(
             (res as Promise<void>)
-              .then(() => null)
+              .then(() => { acknowledge(); return null })
               .catch((err) => {
                 const normalized = err instanceof Error ? err : new Error(String(err))
                 this.recordSubscriberError(envelope, deliveryMode, normalized)
                 return normalized
               }),
           )
-        }
+        } else acknowledge()
       } catch (err) {
         const normalized = err instanceof Error ? err : new Error(String(err))
         syncErrors.push(normalized)

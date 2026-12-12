@@ -1,0 +1,12 @@
+{
+  "extends": "../../ui/tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["../../ui/src/*"],
+      "@yss/protocol": ["../../workbench-node/src/protocol/index.ts"],
+      "@yss/protocol/*": ["../../workbench-node/src/protocol/*"]
+    }
+  },
+  "include": ["src/**/*.ts", "src/**/*.vue", "../../ui/src/*.d.ts", "vite.config.ts"]
+}

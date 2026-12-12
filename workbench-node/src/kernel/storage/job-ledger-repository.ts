@@ -1,4 +1,4 @@
-import { historicalJob, recordedJob, terminalJobStatus } from './history.js'
+import { historicalJob, recordedJob } from './history.js'
 import { loadJobPreview, setJobVisibility } from './job-preview.js'
 import { localActivities, localActivity, readJob } from './local-activities.js'
 import {
@@ -23,7 +23,6 @@ export interface JobLedgerPort {
   listJobsByConversationId(conversationId: string): ModelRow[]
   readJob(id: string, includeBot?: boolean): ModelRow
   listVisibleJobs(canDeliver: boolean, isVisible: (job: ModelRow) => boolean): ModelRow[]
-  countActivePiJobs(isPiHost: (host: unknown) => boolean): number
   jobEvents(id: string, after: number): ReturnType<WorkbenchStore['jobEvents']>
   desktopNotificationCursor(): number
   desktopNotificationPage(after: number): ReturnType<WorkbenchStore['desktopNotificationPage']>
@@ -91,19 +90,6 @@ export class JobLedgerRepository implements JobLedgerPort {
     return base.map(recordedJob).filter(isVisible)
   }
 
-  countActivePiJobs(isPiHost: (host: unknown) => boolean): number {
-    let count = 0
-    for (const row of this.store.extensionRows('job')) {
-      const job = recordedJob(row)
-      const status = String(job.status ?? '')
-      if (terminalJobStatus(status)) continue
-      const sel = job.agentSelection && typeof job.agentSelection === 'object'
-        ? (job.agentSelection as Record<string, unknown>)
-        : null
-      if (isPiHost(job.agentHost) || isPiHost(sel?.host)) count += 1
-    }
-    return count
-  }
 
   jobEvents(id: string, after: number) {
     return this.store.jobEvents(opaqueId.parse(id), after)

@@ -5696,3 +5696,28 @@
     display: none;
   }
 }
+
+.bot-stage .matter-channel-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px var(--bot-padding);
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  min-width: 0;
+}
+.matter-channel-bar [data-slot="button"] { border-radius: 8px; }
+.matter-channel-bar [data-slot="button"]:nth-child(-n+2) { flex-shrink: 1; }
+.bot-stage:has(.matter-channel-bar) .bot-messages { container-type: inline-size; }
+@media (max-width: 720px) {
+  .bot-stage .matter-channel-bar { flex-wrap: wrap; gap: 2px; }
+  .matter-channel-bar [data-slot="button"]:nth-child(-n+2) { max-width: 42%; }
+  .bot-stage:has(.matter-channel-bar) .bot-composer { max-height: 48dvh; overflow-y: auto; }
+  .matter-composer [data-slot="button"], .matter-channel-bar [data-slot="button"], .matter-card [data-slot="button"] { min-height: 44px; }
+}
+
+/* Channel actions use the same accent as the workbench dialogs. */
+.bot-workbench :is(.matter-directory, .matter-card, .matter-detail, .matter-composer) {
+  --primary: var(--yss-colors-brand, #315edb);
+  --primary-foreground: #fff;
+}

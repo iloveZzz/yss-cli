@@ -19,9 +19,11 @@ import {
   type OverviewDelegationsResponse,
 } from '@/services/workbench-delegation'
 import BotAvatar from './BotAvatar.vue'
+import BotDelegationReceipt from './BotDelegationReceipt.vue'
 
 const props = defineProps<{
   assistants: ReadonlyMap<string, Assistant>
+  stalled?: boolean
   bots: Array<{ id: string; name: string; title: string }>
   readOnly?: boolean
 }>()
@@ -29,6 +31,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   openTrace: [traceId: string, focusDelegationId?: string]
   openConversation: [conversationId: string]
+  openMatter: [conversationId: string, matterId: string]
 }>()
 
 const bucket = shallowRef<DelegationFilterBucket>('all')
@@ -85,7 +88,7 @@ function resetFilters() {
 }
 
 function onRowClick(node: DelegationTreeNodeView) {
-  if (props.readOnly) return
+  if (props.readOnly || !node.canViewTrace || node.maskedUnauthorized) return
   emit('openTrace', node.task.traceId, node.task.id)
 }
 
@@ -230,7 +233,7 @@ defineExpose({ refresh: () => fetchList(false) })
         v-for="node in items"
         :key="node.task.id"
         class="dlg-ov-item"
-        :data-clickable="!readOnly || undefined"
+        :data-clickable="!readOnly && node.canViewTrace && !node.maskedUnauthorized || undefined"
         @click="onRowClick(node)"
       >
         <div class="dlg-ov-item-head">
@@ -247,7 +250,7 @@ defineExpose({ refresh: () => fetchList(false) })
             class="inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10.5px] font-medium leading-none"
             :class="statusPillClass(node.task.status)"
           >
-            {{ DELEGATION_STATUS_LABELS[node.task.status] }}
+            {{ node.task.paused ? '已暂停，尚未启动' : DELEGATION_STATUS_LABELS[node.task.status] }}
           </span>
           <span v-if="node.calleeArchived" class="dlg-ov-pill">已归档</span>
 
@@ -268,7 +271,7 @@ defineExpose({ refresh: () => fetchList(false) })
               前往处理
             </Button>
             <Button
-              v-if="!readOnly"
+              v-if="!readOnly && node.canViewTrace && !node.maskedUnauthorized"
               type="button"
               size="sm"
               variant="ghost"
@@ -312,6 +315,11 @@ defineExpose({ refresh: () => fetchList(false) })
           <p v-else-if="node.task.resultSummary" class="text-[11.5px] text-muted-foreground truncate">
             {{ plainSummaryExcerpt(node.task.resultSummary, 170) }}
           </p>
+        </div>
+        <div v-if="!node.maskedUnauthorized && (node.receipt || node.task.matterId)" class="mt-1 flex flex-wrap items-center gap-2" @click.stop>
+          <Button v-if="node.task.matterId && !node.task.sourceTombstone" type="button" variant="link" size="sm" class="h-7 px-0 text-xs"
+            @click="emit('openMatter', node.task.rootConversationId, node.task.matterId)">返回原事项</Button>
+          <BotDelegationReceipt :key="node.receipt?.batchId" :node="node" :read-only="readOnly" :stalled="stalled" @changed="fetchList(false)" />
         </div>
       </li>
     </ul>

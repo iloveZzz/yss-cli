@@ -45,16 +45,16 @@ export const DELEGATION_FOLLOWUP_ALLOWED_STATUSES: ReadonlySet<DelegationStatus>
 ])
 
 export const DELEGATION_TRANSITIONS: Readonly<Record<DelegationStatus, readonly DelegationStatus[]>> = {
-  queued: ['running', 'canceled', 'timed_out', 'interrupted'],
-  running: ['waiting_children', 'waiting_human', 'completed', 'failed', 'timed_out', 'unverifiable', 'canceling', 'interrupted'],
-  waiting_children: ['queued', 'running', 'canceling', 'timed_out', 'interrupted'],
-  waiting_human: ['running', 'canceling', 'timed_out', 'interrupted'],
-  canceling: ['canceled', 'unverifiable', 'interrupted'],
+  queued: ['running', 'waiting_children', 'failed', 'canceled', 'timed_out', 'interrupted'],
+  running: ['waiting_children', 'waiting_human', 'completed', 'failed', 'timed_out', 'unverifiable', 'canceling', 'canceled', 'interrupted'],
+  waiting_children: ['queued', 'running', 'failed', 'canceling', 'canceled', 'timed_out', 'interrupted'],
+  waiting_human: ['running', 'waiting_children', 'completed', 'failed', 'canceling', 'canceled', 'timed_out', 'interrupted', 'unverifiable'],
+  canceling: ['canceled', 'timed_out', 'unverifiable', 'interrupted'],
   unverifiable: ['canceled', 'interrupted'],
   completed: ['queued', 'running'],
   failed: ['queued', 'running'],
   timed_out: ['queued', 'running'],
-  interrupted: ['queued', 'running'],
+  interrupted: ['queued', 'running', 'waiting_children'],
   canceled: ['queued', 'running'],
 }
 

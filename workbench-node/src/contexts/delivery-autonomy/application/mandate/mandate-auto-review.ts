@@ -19,6 +19,7 @@ import {
 import { defaultParseAssistantOptions } from '../delivery/delivery-helpers.js'
 import {
   saveMandateAndCycle,
+  suspendMandate,
   transitionMandateStatus,
   type MandateRuntimeContext,
 } from './mandate-helpers.js'
@@ -122,6 +123,12 @@ export async function handlePostFreezeReview(
   const liveInitial = asMandate(ctx.mandateRepo.find(BOT_MANDATE_KIND, mandate.id))
   if (!liveInitial || liveInitial.status !== 'frozen') return
 
+  const invalidated = () => ctx.mandateRepo.factInvalidation(mandate.id, mandate.revisionNo)
+  const suspend = () => {
+    if (!mandate.queueItemId) throw new WorkbenchError('CONFLICT', '项目事实已撤回，无法核实授权单队列，已停止自动审查。', 409)
+    return suspendMandate(ctx, mandate, cycle, null, mandate.queueItemId, 'project_facts_invalidated', invalidated()!)
+  }
+  if (invalidated()) return suspend()
   if (!mandate.autoReview.enabled) {
     mandate.autoReviewStatus = 'not_requested'
     transitionMandateStatus(mandate, 'ready_accept')
@@ -134,6 +141,7 @@ export async function handlePostFreezeReview(
   // Secondary strong re-check before dispatching pre-approved read-only cross-repo review (FR-04.3 / AC-07).
   const driftReason = await verifyAutoReviewStillValid(ctx, mandate)
   if (signal.aborted) return
+  if (invalidated()) return suspend()
   if (driftReason) {
     mandate.autoReviewStatus = 'skipped_drift'
     mandate.autoReviewDetail = driftReason
@@ -164,6 +172,7 @@ export async function handlePostFreezeReview(
     })
     const liveAfterReview = asMandate(ctx.mandateRepo.find(BOT_MANDATE_KIND, mandate.id))
     if (signal.aborted || !liveAfterReview || liveAfterReview.status !== 'auto_review') return
+    if (invalidated()) return suspend()
     ctx.delivery.recordMandateAutoReview({
       deliveryId: mandate.deliveryId,
       mandateId: mandate.id,
@@ -183,6 +192,7 @@ export async function handlePostFreezeReview(
     })
   } catch (error) {
     const liveOnErr = asMandate(ctx.mandateRepo.find(BOT_MANDATE_KIND, mandate.id))
+    if (liveOnErr?.status === 'auto_review' && invalidated()) return suspend()
     if (!liveOnErr || ['terminated', 'superseded', 'revoking', 'revoking_paused'].includes(liveOnErr.status)) {
       return
     }

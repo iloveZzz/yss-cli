@@ -105,6 +105,7 @@ export {
   type DelegationViewAccess,
 } from './application/delegation/bot-delegation-service.js'
 export { pendingPatch } from './application/rounds/write-preview.js'
+export type { ChannelMatterRuntime } from './application/matters/matter-runtime.js'
 export {
   BotRoundsService,
   type BotRoundsDeps,

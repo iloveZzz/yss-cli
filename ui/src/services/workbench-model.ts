@@ -90,6 +90,7 @@ export interface LedgerAnomaly {
   eventId?: string
 }
 export interface SpecLedgerSummary {
+  evidence?: { id: string; state: string; reason: string | null }[]
   pendingFlushCount: number
   pendingEvents?: { id: string; failedAt: string; errorMessage: string }[]
   anomalies: LedgerAnomaly[]

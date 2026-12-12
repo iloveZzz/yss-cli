@@ -53,6 +53,8 @@ export function assembleTurnPromptAndSession(
     homeMaps: BotHomeMap[]
     options: ReturnType<typeof parseBotAssistantOptions>
     fromQueuedNote: boolean
+    matterId?: string
+    expert?: boolean
     isDelegationRun: boolean
     isDelegationWakeup: boolean
     turnContext: ResolvedTurnContext
@@ -145,7 +147,7 @@ export function assembleTurnPromptAndSession(
   const recentWorkEnabled = channel
     ? turnContext.channelSettings?.recentWorkEnabled !== false
     : options.recentWorkEnabled !== false
-  const recentWorkResult = !sessionResumed && ctx.episodicLog
+  const recentWorkResult = !input.matterId && !sessionResumed && ctx.episodicLog
     ? ctx.episodicLog.buildRecentWorkBrief({
         layer: channel ? 'channel' : 'solo',
         assistantId,
@@ -159,7 +161,7 @@ export function assembleTurnPromptAndSession(
 
   // FR-03.2/3.3: Confirmed handoff summary OR inherited branch context on clean child topic cold start.
   let handoffSummaryBlock: string | null = null
-  if (!sessionResumed) {
+  if (!sessionResumed && !input.matterId) {
     if (typeof conv.handoffSummary === 'string' && conv.handoffSummary.trim()) {
       handoffSummaryBlock = formatConfirmedHandoffForPrompt(
         conv.handoffSummary,
@@ -281,7 +283,7 @@ export function assembleTurnPromptAndSession(
     ? []
     : (handoffSummaryBlock && !hasBranchHistory)
       ? []
-      : resolvePriorTurns(ctx, convId)
+      : input.expert ? [] : resolvePriorTurns(ctx, convId, input.matterId)
 
   const composedBase = composeBotPrompt({
     prompt: trimmedPrompt || '请使用本轮选中的技能处理当前会话中的任务。',
@@ -342,7 +344,7 @@ export function assembleTurnPromptAndSession(
       ].join('\n')
     : ''
   const delegationSummarySection = !isDelegationRun
-    ? (ctx.getDelegation()?.getActiveSummaryForPrompt(convId) ?? '')
+    ? (ctx.getDelegation()?.getActiveSummaryForPrompt(convId, input.matterId) ?? '')
     : ''
   const toolLimits = registry.get(host)?.ordinaryOnly
     ? '仅可使用当前轮列出的 mcp__yss__ 工具。禁止使用原生工具、通用搜索与转调、命令执行、设备操控及跨 Bot 委派。对用户要求但无法执行的测试、截图等明确说明未执行及原因。'

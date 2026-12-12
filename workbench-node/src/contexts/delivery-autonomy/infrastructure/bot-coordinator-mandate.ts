@@ -275,12 +275,13 @@ export class BotCoordinatorMandateService {
         const latestCycleId = typeof childMandate.latestCycleId === 'string' ? childMandate.latestCycleId : null
         const cycle = latestCycleId ? this.store.extensionById('botDeliveryCycle', latestCycleId) : null
         const cycleOid = typeof cycle?.frozenOid === 'string' ? cycle.frozenOid : null
-        const frozenId = typeof cycle?.frozenId === 'string' ? cycle.frozenId : null
+        const frozenId = typeof cycle?.frozenId === 'string' ? cycle.frozenId : typeof childMandate.frozenId === 'string' ? childMandate.frozenId : null
         const frozenRec = frozenId ? this.store.extensionById('botDeliveryFrozen', frozenId) : null
         const snapOid = typeof frozenRec?.losslessTreeOid === 'string' ? frozenRec.losslessTreeOid : null
         const resolvedOid = directOid ?? cycleOid ?? snapOid
         if (resolvedOid) {
           child.frozenOid = resolvedOid
+          if (frozenId) child.frozenVersionId = frozenId
           if (child.status !== 'frozen' && child.status !== 'frozenWaived' && child.status !== 'upstreamChanged') {
             child.status = 'frozen'
           }
@@ -626,14 +627,17 @@ export class BotCoordinatorMandateService {
     const dispatchDownstream = options?.dispatchDownstream ?? true
     for (const rec of this.list({ includeSuperseded: false })) {
       if (rec.status === 'completed' || rec.status === 'revoked') continue
-      const child = rec.children.find(c => c.activeMandateId === mandate.id || (c.deliveryId && c.deliveryId === mandate.deliveryId))
-      if (!child) continue
+      const child = rec.children.find(c => c.activeMandateId === mandate.id || (!c.activeMandateId && c.deliveryId && c.deliveryId === mandate.deliveryId))
+      if (!child || ['revoked', 'revoking', 'revoking_paused'].includes(child.status)) continue
       const elapsed = cycle?.activeElapsedMs ?? 0
       if ((mandate.status === 'frozen' || mandate.status === 'ready_accept') && mandate.frozenId && frozenOid) {
+        if (child.frozenVersionId === mandate.frozenId && child.frozenOid === frozenOid) continue
         this.recordChildFrozen(rec.id, { projectId: child.projectId, losslessTreeOid: frozenOid, frozenVersionId: mandate.frozenId, deliveryId: mandate.deliveryId, activeDurationMs: elapsed })
-        if (dispatchDownstream) await this.dispatchReadyChildren(rec.id).catch(() => {})
+        if (dispatchDownstream) await this.dispatchReadyChildren(rec.id)
       } else if (mandate.status === 'suspended' || mandate.status === 'manual_handoff' || mandate.status === 'terminated') {
-        this.recordChildFailed(rec.id, { projectId: child.projectId, reason: cycle?.suspendedMessage || mandate.terminatedReason || `子 Mandate 状态：${mandate.status}`, activeDurationMs: elapsed })
+        const reason = cycle?.suspendedMessage || mandate.terminatedReason || `子 Mandate 状态：${mandate.status}`
+        if (child.status === 'failedOrSuspended' && child.suspendedReason === reason) continue
+        this.recordChildFailed(rec.id, { projectId: child.projectId, reason, activeDurationMs: elapsed })
       }
     }
   }

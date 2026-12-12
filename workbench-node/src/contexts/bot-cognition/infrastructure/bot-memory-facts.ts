@@ -6,10 +6,13 @@ import {
   scanStructuredSecrets,
 } from '../domain/bot-memory-security.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
-import { DOMAIN_EVENT_TYPES } from '../../../kernel/ports/cross-context-ports.js'
+import { assertCurrentFacts, commitFactChange, factUndoState, restoreFacts } from './project-fact-transaction.js'
 import type { UnitOfWork } from '../../../kernel/storage/unit-of-work.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
 import { BotMemoryRepository } from './bot-cognition-repositories.js'
+
+import type { MemoryJournalEntry, StoredSuppressionFingerprint, StoredProjectFact, StoredProjectFactDoc, ProjectFactChangeEvent } from '../domain/project-facts.js'
+export type { MemoryJournalEntry, StoredSuppressionFingerprint, StoredProjectFact, StoredProjectFactDoc, ProjectFactChangeEvent } from '../domain/project-facts.js'
 
 export const BOT_MEMORY_JOURNAL_KIND = 'botMemoryJournal'
 export const BOT_PROJECT_FACT_KIND = 'botProjectFact'
@@ -36,61 +39,6 @@ export interface MemoryBudgetSnapshot {
   exceeded: boolean
 }
 
-export interface MemoryJournalEntry {
-  id: string
-  scope: 'personal' | 'project_fact'
-  ownerId: string // assistantId or projectId
-  revision: number
-  action: 'create' | 'confirm' | 'edit' | 'archive' | 'delete' | 'undo' | 'lock' | 'tidy'
-  summary: string
-  undoneEntryId?: string | null
-  suppressionIds?: string[]
-  beforeSnapshot: unknown
-  afterSnapshot: unknown
-  createdAt: string
-}
-
-export interface StoredSuppressionFingerprint {
-  id: string
-  scope: 'personal' | 'project_fact'
-  ownerId: string // assistantId or projectId
-  fingerprint: string // irreversible SHA-256 of normalized text (never stores raw text)
-  journalId: string | null
-  expiresAt: string
-  createdAt: string
-}
-
-export interface StoredProjectFact {
-  id: string
-  projectId: string
-  topic: string
-  text: string
-  aliases?: string[]
-  pathPrefixes?: string[]
-  state: 'candidate' | 'saved' | 'ignored'
-  pinned: boolean // true = resident injection; false = topic-recall on demand
-  locked?: boolean // FR-07.1: exempt from Guided Tidy-up
-  archived: boolean
-  sourceConversationId: string | null
-  sourceReviewId: string | null
-  createdAt: string
-  updatedAt: string
-}
-
-export interface StoredProjectFactDoc {
-  projectId: string
-  revision: number
-  facts: StoredProjectFact[]
-  updatedAt: string
-}
-
-export interface ProjectFactChangeEvent {
-  projectId: string
-  category: 'A' | 'B'
-  reason: string
-  summary: string
-}
-
 const createOrUpdateFactSchema = z.object({
   expectedRevision: z.number().int().nonnegative().optional(),
   id: z.string().min(1).max(128).optional(),
@@ -100,6 +48,7 @@ const createOrUpdateFactSchema = z.object({
   pathPrefixes: z.array(z.string().trim().min(1).max(200)).max(16).optional(),
   pinned: z.boolean().optional().default(true),
   locked: z.boolean().optional(),
+  confirmCandidateOnly: z.boolean().optional(),
   sensitiveRetraction: z.boolean().optional().default(false),
   state: z.enum(['candidate', 'saved', 'ignored']).optional().default('saved'),
   sourceConversationId: opaqueId.nullable().optional().default(null),
@@ -168,6 +117,7 @@ function asProjectFactDoc(row: ModelRow | null, projectId: string): StoredProjec
   }
   return {
     projectId,
+    ...(typeof row.suppressionsClearedThrough === 'number' ? { suppressionsClearedThrough: row.suppressionsClearedThrough } : {}),
     revision: typeof row.revision === 'number' ? row.revision : 0,
     facts: Array.isArray(row.facts) ? (row.facts as StoredProjectFact[]) : [],
     updatedAt: typeof row.updatedAt === 'string' ? row.updatedAt : new Date(0).toISOString(),
@@ -194,20 +144,9 @@ function asSuppression(row: ModelRow | null): StoredSuppressionFingerprint | nul
 export class BotMemoryFactsService {
   private readonly memoryRepo: BotMemoryRepository
 
-  constructor(private readonly store: WorkbenchStore, private readonly unitOfWork?: UnitOfWork, private readonly onChanged?: () => void, memoryRepo?: BotMemoryRepository) {
+  constructor(private readonly store: WorkbenchStore, _unitOfWork?: UnitOfWork, private readonly onChanged?: () => void, memoryRepo?: BotMemoryRepository,
+    private readonly protect?: (projectId: string, reason: string) => void) {
     this.memoryRepo = memoryRepo ?? new BotMemoryRepository(store)
-  }
-
-  private saveProjectFactDocWithEvent(pid: string, nextDoc: StoredProjectFactDoc, event?: ProjectFactChangeEvent): void {
-    if (this.unitOfWork && event) {
-      this.unitOfWork.run((tx) => {
-        tx.store.writeExtension(BOT_PROJECT_FACT_KIND, pid, nextDoc as unknown as ModelRow)
-        tx.emit({ type: DOMAIN_EVENT_TYPES.BOT_PROJECT_FACT_CHANGED, aggregateId: event.projectId, projectId: event.projectId, payload: event })
-        return { changed: true, result: { ok: true } }
-      })
-      return
-    }
-    this.memoryRepo.save(BOT_PROJECT_FACT_KIND, pid, nextDoc as unknown as ModelRow)
   }
 
   // --- Suppression Fingerprints (FR-07.4: 30-day irreversible normalized SHA-256, zero raw text) ---
@@ -300,14 +239,16 @@ export class BotMemoryFactsService {
 
   /** Clear all suppression fingerprints for an assistant or project (UI button or FR-31 permanent delete). */
   clearSuppressions(scope: 'personal' | 'project_fact', ownerId: string): number {
-    let removed = 0
-    for (const row of this.store.extensionRows(BOT_MEMORY_SUPPRESSION_KIND)) {
-      const s = asSuppression(row)
-      if (s && s.scope === scope && s.ownerId === ownerId) {
-        this.store.deleteExtension(BOT_MEMORY_SUPPRESSION_KIND, s.id)
-        removed += 1
+    const { removed } = this.store.mutateExtension(() => {
+      let removed = 0
+      for (const row of this.store.extensionRows(BOT_MEMORY_SUPPRESSION_KIND)) {
+        const s = asSuppression(row)
+        if (s && s.scope === scope && s.ownerId === ownerId && this.store.deleteExtensionInTx(BOT_MEMORY_SUPPRESSION_KIND, s.id)) removed++
       }
-    }
+      const doc = scope === 'project_fact' && this.store.extensionById(BOT_PROJECT_FACT_KIND, ownerId)
+      if (doc) this.store.writeExtension(BOT_PROJECT_FACT_KIND, ownerId, { ...doc, suppressionsClearedThrough: doc.revision })
+      return { changed: removed > 0 || !!doc, result: { removed } }
+    })
     if (removed > 0) this.onChanged?.()
     return removed
   }
@@ -367,16 +308,20 @@ export class BotMemoryFactsService {
   getProjectFacts(projectId: string): {
     doc: StoredProjectFactDoc
     budget: MemoryBudgetSnapshot
+    undoTargetId: string | null
+    undoBlockedReason?: string
     journal: MemoryJournalEntry[]
     suppressionCount: number
   } {
     const pid = identifier.parse(projectId)
     const doc = asProjectFactDoc(this.store.extensionById(BOT_PROJECT_FACT_KIND, pid), pid)
     const residentTexts = doc.facts.filter(f => f.state === 'saved' && f.pinned && !f.archived).map(f => f.text)
+    const history = this.listJournal('project_fact', pid)
     return {
       doc,
       budget: computeMemoryBudget(residentTexts),
-      journal: this.listJournal('project_fact', pid).slice(0, 30),
+      ...factUndoState(doc, history),
+      journal: history.slice(0, 30),
       suppressionCount: this.listSuppressions('project_fact', pid).length,
     }
   }
@@ -453,12 +398,17 @@ export class BotMemoryFactsService {
       updatedAt: now,
     }
     const nextDoc: StoredProjectFactDoc = {
-      projectId: pid,
+      ...doc,
       revision: doc.revision + 1,
       facts: [...doc.facts, candidate],
       updatedAt: now,
     }
-    this.store.saveExtension(BOT_PROJECT_FACT_KIND, pid, nextDoc as unknown as ModelRow)
+    this.store.mutateExtension(() => {
+      assertCurrentFacts(this.store, doc)
+      if (this.isSuppressed('project_fact', pid, input.text)) throw new WorkbenchError('CONFLICT', '候选已抑重。', 409)
+      this.store.writeExtension(BOT_PROJECT_FACT_KIND, pid, nextDoc as unknown as ModelRow)
+      return { changed: true, result: {} }
+    })
     this.onChanged?.()
     return candidate
   }
@@ -482,9 +432,11 @@ export class BotMemoryFactsService {
       throw new WorkbenchError('CONCURRENT_CHANGE', '项目共享事实已被更新，请刷新后重试。', 409)
     }
 
-    const beforeFacts = structuredClone(doc.facts)
     const now = new Date().toISOString()
     const existingIdx = input.id ? doc.facts.findIndex(f => f.id === input.id) : -1
+    if (input.confirmCandidateOnly && (doc.facts[existingIdx]?.state !== 'candidate' || doc.facts[existingIdx].archived))
+      throw new WorkbenchError('CONFLICT', '仅能确认当前待审的候选事实。', 409)
+    if (input.id && existingIdx < 0) throw new WorkbenchError('CONFLICT', '原事实已不存在，请刷新后重新核对。', 409)
     let action: MemoryJournalEntry['action'] = 'create'
     let savedFact: StoredProjectFact
     const nextFacts = [...doc.facts]
@@ -506,7 +458,7 @@ export class BotMemoryFactsService {
       nextFacts[existingIdx] = savedFact
     } else {
       savedFact = {
-        id: input.id ?? newId(),
+        id: newId(),
         projectId: pid,
         topic: input.topic,
         text: input.text,
@@ -535,31 +487,22 @@ export class BotMemoryFactsService {
     }
 
     const nextDoc: StoredProjectFactDoc = {
-      projectId: pid,
+      ...doc,
       revision: doc.revision + 1,
       facts: nextFacts,
       updatedAt: now,
     }
     const summary = `${action === 'confirm' ? '确认入库' : action === 'edit' ? '编辑' : '新增'}项目事实（${savedFact.topic}）`
     // FR-02.3 / CM-Q11: explicit sensitiveRetraction checkbox triggers Category B; regular create/edit/toggle uses Category A.
-    const syncCategory: 'A' | 'B' = action === 'edit' && input.sensitiveRetraction === true ? 'B' : 'A'
-    this.saveProjectFactDocWithEvent(pid, nextDoc, {
-      projectId: pid,
-      category: syncCategory,
-      reason: syncCategory === 'B' ? 'project_fact_sensitive_retraction' : `project_fact_${action}`,
-      summary,
-    })
-    if (savedFact.state === 'saved') {
-      this.liftSuppressionForText('project_fact', pid, savedFact.text)
-    }
-    this.recordJournal({
-      scope: 'project_fact',
-      ownerId: pid,
-      revision: nextDoc.revision,
-      action,
-      summary,
-      beforeSnapshot: beforeFacts,
-      afterSnapshot: nextFacts,
+    const previous = doc.facts[existingIdx]
+    const syncCategory = previous?.state === 'saved' && !previous.archived &&
+      (input.sensitiveRetraction || savedFact.state !== 'saved') ? 'B' : 'A'
+    commitFactChange(this.store, doc, nextDoc, {
+      action, summary, ttlDays: SUPPRESSION_TTL_DAYS, protect: this.protect,
+      lift: savedFact.state === 'saved' && action !== 'edit' ? savedFact.text : undefined,
+      suppress: savedFact.state === 'ignored' ? [previous?.text ?? savedFact.text] : [],
+      event: { projectId: pid, category: syncCategory, summary,
+        reason: syncCategory === 'B' ? 'project_fact_sensitive_retraction' : `project_fact_${action}` },
     })
     this.onChanged?.()
     return { doc: nextDoc, fact: savedFact, budget, syncCategory }
@@ -586,27 +529,20 @@ export class BotMemoryFactsService {
     const idx = doc.facts.findIndex(f => f.id === factId && f.state === 'saved' && !f.archived)
     if (idx < 0) throw new WorkbenchError('NOT_FOUND', '未找到可设置锁定的活跃项目共享事实。', 404)
 
-    const beforeFacts = structuredClone(doc.facts)
     const now = new Date().toISOString()
     const nextFacts = [...doc.facts]
     const updatedFact: StoredProjectFact = { ...nextFacts[idx]!, locked, updatedAt: now }
     nextFacts[idx] = updatedFact
     const nextDoc: StoredProjectFactDoc = {
-      projectId: pid,
+      ...doc,
       revision: doc.revision + 1,
       facts: nextFacts,
       updatedAt: now,
     }
     const summary = locked ? `锁定强约束项目事实（${updatedFact.topic}）` : `解除项目事实锁定（${updatedFact.topic}）`
-    this.saveProjectFactDocWithEvent(pid, nextDoc, { projectId: pid, category: 'A', reason: 'project_fact_lock_toggle', summary })
-    this.recordJournal({
-      scope: 'project_fact',
-      ownerId: pid,
-      revision: nextDoc.revision,
-      action: 'lock',
-      summary,
-      beforeSnapshot: beforeFacts,
-      afterSnapshot: nextFacts,
+    commitFactChange(this.store, doc, nextDoc, {
+      action: 'lock', summary, ttlDays: SUPPRESSION_TTL_DAYS,
+      event: { projectId: pid, category: 'A', reason: 'project_fact_lock_toggle', summary },
     })
     this.onChanged?.()
     const budget = computeMemoryBudget(nextFacts.filter(f => f.state === 'saved' && f.pinned && !f.archived).map(f => f.text))
@@ -630,8 +566,9 @@ export class BotMemoryFactsService {
     if (idx < 0) throw new WorkbenchError('NOT_FOUND', '未找到指定的项目共享事实。', 404)
 
     const targetFact = doc.facts[idx]!
+    if (mode === 'reject' && targetFact.state !== 'candidate')
+      throw new WorkbenchError('CONFLICT', '仅可拒绝待审候选。', 409)
     const wasActiveSaved = targetFact.state === 'saved' && !targetFact.archived
-    const beforeFacts = structuredClone(doc.facts)
     const now = new Date().toISOString()
     const nextFacts = [...doc.facts]
     if (mode === 'delete') {
@@ -643,7 +580,7 @@ export class BotMemoryFactsService {
     }
 
     const nextDoc: StoredProjectFactDoc = {
-      projectId: pid,
+      ...doc,
       revision: doc.revision + 1,
       facts: nextFacts,
       updatedAt: now,
@@ -652,21 +589,10 @@ export class BotMemoryFactsService {
     const factEvent = wasActiveSaved && (mode === 'archive' || mode === 'delete')
       ? { projectId: pid, category: 'B' as const, reason: `project_fact_${mode}`, summary }
       : undefined
-    this.saveProjectFactDocWithEvent(pid, nextDoc, factEvent)
-    const journal = this.recordJournal({
-      scope: 'project_fact',
-      ownerId: pid,
-      revision: nextDoc.revision,
-      action: mode === 'delete' ? 'delete' : 'archive',
-      summary,
-      beforeSnapshot: beforeFacts,
-      afterSnapshot: nextFacts,
+    commitFactChange(this.store, doc, nextDoc, {
+      action: mode === 'delete' ? 'delete' : 'archive', summary, event: factEvent,
+      suppress: [targetFact.text], ttlDays: SUPPRESSION_TTL_DAYS, protect: this.protect,
     })
-    const suppressionIds = this.recordSuppressionFingerprints('project_fact', pid, [targetFact.text], journal.id)
-    if (suppressionIds.length) {
-      journal.suppressionIds = suppressionIds
-      this.store.saveExtension(BOT_PROJECT_FACT_JOURNAL_KIND, journal.id, journal as unknown as ModelRow)
-    }
     this.onChanged?.()
     const budget = computeMemoryBudget(nextFacts.filter(f => f.state === 'saved' && f.pinned && !f.archived).map(f => f.text))
     return { doc: nextDoc, budget }
@@ -698,34 +624,20 @@ export class BotMemoryFactsService {
       throw new WorkbenchError('CONFLICT', '体检应用后常驻项目事实超出体积上限，已拒绝落账。', 409)
     }
 
-    const beforeFacts = structuredClone(doc.facts)
     const now = new Date().toISOString()
     const nextDoc: StoredProjectFactDoc = {
-      projectId: pid,
+      ...doc,
       revision: doc.revision + 1,
       facts: nextFacts,
       updatedAt: now,
     }
-    this.saveProjectFactDocWithEvent(pid, nextDoc, {
-      projectId: pid,
-      category: hasRemovalOrMergeArchive ? 'B' : 'A',
-      reason: hasRemovalOrMergeArchive ? 'project_fact_tidy_retire' : 'project_fact_tidy_demote',
-      summary,
+    const invalidates = hasRemovalOrMergeArchive || doc.facts.some(f => f.state === 'saved' && !f.archived &&
+      !nextFacts.some(n => n.id === f.id && n.state === 'saved' && !n.archived))
+    const journal = commitFactChange(this.store, doc, nextDoc, {
+      action: 'tidy', summary, suppress: retiredTexts, ttlDays: SUPPRESSION_TTL_DAYS, protect: this.protect,
+      event: { projectId: pid, category: invalidates ? 'B' : 'A', summary,
+        reason: invalidates ? 'project_fact_tidy_retire' : 'project_fact_tidy_demote' },
     })
-    const journal = this.recordJournal({
-      scope: 'project_fact',
-      ownerId: pid,
-      revision: nextDoc.revision,
-      action: 'tidy',
-      summary,
-      beforeSnapshot: beforeFacts,
-      afterSnapshot: nextFacts,
-    })
-    const suppressionIds = this.recordSuppressionFingerprints('project_fact', pid, retiredTexts, journal.id)
-    if (suppressionIds.length) {
-      journal.suppressionIds = suppressionIds
-      this.store.saveExtension(BOT_PROJECT_FACT_JOURNAL_KIND, journal.id, journal as unknown as ModelRow)
-    }
     this.onChanged?.()
     return { doc: nextDoc, budget, journalId: journal.id }
   }
@@ -735,20 +647,26 @@ export class BotMemoryFactsService {
     projectId: string,
     expectedRevision?: number,
     actor?: { delegatedBy?: string | null, hasProjectReportPermission?: boolean },
+    targetId?: string,
   ): { doc: StoredProjectFactDoc, budget: MemoryBudgetSnapshot, downgradedToTopicRecall: boolean, revokedSuppressions: number } {
     this.assertFactWritePermission(actor)
     const pid = identifier.parse(projectId)
     const doc = asProjectFactDoc(this.store.extensionById(BOT_PROJECT_FACT_KIND, pid), pid)
-    if (expectedRevision !== undefined && expectedRevision !== doc.revision) {
-      throw new WorkbenchError('CONCURRENT_CHANGE', '项目共享事实修订号已变化，禁止过期 Undo。', 409)
+    if (this.store.find('projects', pid)?.active !== true) throw new WorkbenchError('CONFLICT', '项目已停用。', 409)
+    const history = this.listJournal('project_fact', pid)
+    if (expectedRevision !== doc.revision) {
+      const done = history.find(h => h.action === 'undo' && h.revision - 1 === expectedRevision && h.undoneEntryId === targetId)
+      if (done && targetId && Array.isArray(done.afterSnapshot)) {
+        const facts = done.afterSnapshot as StoredProjectFact[]
+        return { doc: { projectId: pid, revision: done.revision, facts, updatedAt: done.createdAt },
+          budget: computeMemoryBudget(facts.filter(f => f.state === 'saved' && f.pinned && !f.archived).map(f => f.text)),
+          downgradedToTopicRecall: done.summary.includes('超预算'), revokedSuppressions: done.revokedSuppressions ?? 0 }
+      }
+      throw new WorkbenchError('CONCURRENT_CHANGE', '请按当前项目事实版本和目标流水核对撤销。', 409)
     }
-    const latestJournal = this.findLatestUndoableJournal('project_fact', pid)
-    if (!latestJournal || !Array.isArray(latestJournal.beforeSnapshot)) {
-      throw new WorkbenchError('CONFLICT', '当前项目没有可回滚的变更流水。', 409)
-    }
-
-    const beforeFacts = structuredClone(doc.facts)
-    let restored = structuredClone(latestJournal.beforeSnapshot) as StoredProjectFact[]
+    const rollback = restoreFacts(doc, history, targetId)
+    const latestJournal = rollback.latest
+    let restored = rollback.restored
     let downgraded = false
     let budget = computeMemoryBudget(restored.filter(f => f.state === 'saved' && f.pinned && !f.archived).map(f => f.text))
     if (budget.exceeded) {
@@ -759,28 +677,15 @@ export class BotMemoryFactsService {
 
     const now = new Date().toISOString()
     const nextDoc: StoredProjectFactDoc = {
-      projectId: pid,
+      ...doc,
       revision: doc.revision + 1,
       facts: restored,
       updatedAt: now,
     }
     const summary = `LIFO 回滚至修订 ${latestJournal.revision} 之前快照${downgraded ? '（超预算条目已降级为专题按需召回）' : ''}`
-    this.saveProjectFactDocWithEvent(pid, nextDoc, {
-      projectId: pid,
-      category: 'B',
-      reason: 'project_fact_undo',
-      summary,
-    })
-    const revokedSuppressions = this.removeSuppressionsByIds(latestJournal.suppressionIds, latestJournal.id)
-    this.recordJournal({
-      scope: 'project_fact',
-      ownerId: pid,
-      revision: nextDoc.revision,
-      action: 'undo',
-      summary,
-      undoneEntryId: latestJournal.id,
-      beforeSnapshot: beforeFacts,
-      afterSnapshot: restored,
+    const { revoked: revokedSuppressions } = commitFactChange(this.store, doc, nextDoc, {
+      action: 'undo', summary, undo: latestJournal, ttlDays: SUPPRESSION_TTL_DAYS, protect: this.protect,
+      event: { projectId: pid, category: 'B', reason: 'project_fact_undo', summary },
     })
     this.onChanged?.()
     return { doc: nextDoc, budget, downgradedToTopicRecall: downgraded, revokedSuppressions }

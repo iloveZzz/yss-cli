@@ -105,8 +105,12 @@ export class BotMandateService {
     queue.registerHandler('botMandate', item => handleMandateQueueDispatch(this.ctx, item))
   }
 
-  suspendRunningForProjectCategoryB(projectId: string, reason: string): number {
-    return suspendRunningForProjectCategoryB(this.ctx, projectId, reason)
+  protectProjectFactsInTx(projectId: string, reason: string) {
+    this.ctx.mandateRepo.protectProjectFactsInTx(projectId, reason)
+  }
+
+  suspendRunningForProjectCategoryB(projectId: string, reason: string, cutoff?: string): number {
+    return suspendRunningForProjectCategoryB(this.ctx, projectId, reason, cutoff)
   }
 
   syncFromQueueItem(item: StoredQueueItem): void {

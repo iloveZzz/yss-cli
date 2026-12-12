@@ -18,6 +18,7 @@ import {
 import type { ContextUsageSnapshot } from '../bot-context-sync.js'
 import { createScopedReadOnlyTools } from '../bot-readonly-tools.js'
 import { asArray, asObject, decodePreview } from '../local-bot-prompt.js'
+import { matterTools, prepareMatterPrompt } from '../matters/matter-tools.js'
 import { createWordDocumentBridge } from './round-gui-word-bridge.js'
 import { createReadOnlyOcrTools } from '../../../capability-tools/index.js'
 import {
@@ -30,6 +31,7 @@ import {
 
 export interface RoundToolBridgeState {
   editServer: EditServerHandle
+  prompt: string
   wasQuestionDisconnected: () => boolean
   releaseApprovalClaim: () => void
 }
@@ -87,10 +89,17 @@ export async function startRoundEditServer(input: {
     }
   }
 
-  const verifyWriteScope = () => verifyScope(true)
+  const verifyWriteScope = async (path?: string) => {
+    await verifyScope(true)
+    const checkout = params.checkoutSnapshot
+    if (params.matterId && (!checkout || !ctx.matters?.canWrite(params.matterId, assistantId,
+      String(checkout.projectId), String(checkout.identity), path))) {
+      throw new WorkbenchError('FORBIDDEN', '该文件不在事项当前的工程、检出和路径授权内，请先申请并确认增量范围。', 403)
+    }
+  }
 
   const requestWriteApproval = async (target: { path: string; action: 'write' | 'edit'; preview?: () => string | undefined }, signal: AbortSignal) => {
-    await verifyWriteScope()
+    await verifyWriteScope(target.path)
     signal.throwIfAborted()
     const checkout = params.checkoutSnapshot!
     const scope = params.folderScope!
@@ -139,11 +148,12 @@ export async function startRoundEditServer(input: {
             : { requestId, status, message },
         }],
       })
+      if (status === 'pending' && params.matterId) ctx.matters?.service.updateRound(params.matterId, jobId, { status: 'waiting' })
       if (status === 'pending' && params.delegation?.delegationId) {
         ctx.getDelegation()?.onChildRoundWaitingInput(
           params.delegation.delegationId,
           'writeApproval',
-          `等待确认写入文件：${target.path}`,
+          `等待确认写入文件：${target.path}`, jobId,
         )
       }
       ctx.onChanged?.()
@@ -205,7 +215,7 @@ export async function startRoundEditServer(input: {
   const allowedDirs = params.folderScope?.mode === 'selected' ? Object.keys(params.folderScope.directories) : []
   const scopeBlocked = params.folderScope?.mode === 'blocked'
 
-  const scopedReadOnlyTools = ctx.botSearch
+  const scopedReadOnlyTools = !params.matterExpert && ctx.botSearch
     ? createScopedReadOnlyTools({
         sessionKey: `${convId}:${jobId}`,
         workbench: ctx.workbench,
@@ -300,6 +310,7 @@ export async function startRoundEditServer(input: {
           },
         ],
       })
+      if (params.matterId) ctx.matters?.service.updateRound(params.matterId, jobId, { status: 'waiting' })
       waiters.set(requestId, {
         resolve: (val) => {
           cleanup()
@@ -322,6 +333,9 @@ export async function startRoundEditServer(input: {
     ctx.onChanged?.()
   }
 
+  if (params.matterId) params.onMatterWrite = path => {
+    ctx.matters!.service.updateRound(params.matterId!, jobId, { status: 'running', changedFiles: [path] })
+  }
   const wordTools = createWordDocumentBridge({
     params,
     privateCwd,
@@ -334,27 +348,30 @@ export async function startRoundEditServer(input: {
   })
 
   const delegation = ctx.getDelegation()
-  const delegationTools = !adapter?.ordinaryOnly && delegation && !params.fromQueuedNote && !params.fromExternalRequest
-    ? delegation.createToolBridge({
-        conversationId: convId,
-        jobId,
-        assistantId,
-        assistantName: params.assistantName ?? assistantId,
-        projectId: params.boundProjectId,
-        channelId: params.channelId,
-        rootConversationId: params.delegation?.rootConversationId ?? convId,
-        rootConversationTitle: params.delegation?.rootConversationTitle ?? params.convTitle,
-        rootJobId: params.delegation?.rootJobId ?? jobId,
-        traceId: params.delegation?.traceId ?? newId(),
-        parentDelegationId: params.delegation?.delegationId ?? null,
-        hopDepth: params.delegation?.hopDepth ?? 0,
-        ancestorAssistantIds: params.delegation?.ancestorAssistantIds ?? [assistantId],
-        parentDeadlineMs: params.delegation?.deadlineMs ?? null,
-        holdsProjectWriteLock: params.writeClaim
-          ? params.boundProjectId
-          : (params.delegation?.holdsProjectWriteLock ?? null),
-      })
-    : undefined
+  const caller = {
+    matterId: params.matterId, receivingSummary: params.receivingSummary || params.matterManualSummary,
+    conversationId: convId,
+    jobId,
+    assistantId,
+    assistantName: params.assistantName ?? assistantId,
+    projectId: params.boundProjectId,
+    channelId: params.channelId,
+    rootConversationId: params.delegation?.rootConversationId ?? convId,
+    rootConversationTitle: params.delegation?.rootConversationTitle ?? params.convTitle,
+    rootJobId: params.delegation?.rootJobId ?? jobId,
+    traceId: params.delegation?.traceId ?? newId(),
+    parentDelegationId: params.delegation?.delegationId ?? null,
+    hopDepth: params.delegation?.hopDepth ?? 0,
+    ancestorAssistantIds: params.delegation?.ancestorAssistantIds ?? [assistantId],
+    parentDeadlineMs: params.delegation?.deadlineMs ?? null,
+    holdsProjectWriteLock: params.writeClaim
+      ? params.boundProjectId
+      : (params.delegation?.holdsProjectWriteLock ?? null),
+  }
+  const base = !adapter?.ordinaryOnly && delegation && !params.fromQueuedNote && !params.fromExternalRequest && !params.matterExpert
+    ? delegation.createToolBridge(caller) : undefined
+  const delegationTools = adapter?.ordinaryOnly ? undefined : matterTools(ctx, params, base)
+  const prompt = await prepareMatterPrompt(ctx, params, caller)
 
   const assistantOptions = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, assistantId))
   const delegateSkillEntries = Object.entries(assistantOptions.skills)
@@ -362,7 +379,7 @@ export async function startRoundEditServer(input: {
       choice.name === 'open-code-review-delegate'
       || id === 'open-code-review-delegate'
       || id.endsWith('/open-code-review-delegate'))
-  const allowDelegateTools = !(delegateSkillEntries.length > 0 && delegateSkillEntries.every(([, c]) => c.enabled === false))
+  const allowDelegateTools = !params.matterId && !(delegateSkillEntries.length > 0 && delegateSkillEntries.every(([, c]) => c.enabled === false))
 
   const ocrTools = !adapter?.ordinaryOnly && hasCheckout && params.checkoutRoot && !scopeBlocked
     ? createReadOnlyOcrTools({
@@ -380,13 +397,19 @@ export async function startRoundEditServer(input: {
   editServer = await startEditServer({
     root: params.checkoutRoot ?? privateCwd,
     allowFileTools: hasCheckout && !params.home,
-    verifyToolAccess: adapter?.ordinaryOnly ? async () => {
+    verifyToolAccess: params.matterId ? async () => {
+      if (controller.signal.aborted || ctx.isClosing() || ctx.contextSync?.isConversationInvalidated(convId)) {
+        throw new WorkbenchError('CANCELED', '事项本轮已失效。', 409)
+      }
+      ctx.matters!.assertAccess(params.matterId!, assistantId, params.boundProjectId, !!params.matterExpert, params.delegation?.matterInvitationId)
+      if (hasCheckout && !scopeBlocked) await verifyScope(false)
+    } : adapter?.ordinaryOnly ? async () => {
       if (controller.signal.aborted || ctx.contextSync?.isConversationInvalidated(convId)) throw new WorkbenchError('CANCELED', '本轮已失效。', 409)
       if (hasCheckout && !scopeBlocked) await verifyScope(false)
       else adapter.validateTarget?.(ctx.store.directory, params.model)
     } : undefined,
     getContextWatermark,
-    ...wordTools,
+    ...(params.matterExpert ? {} : wordTools),
     ...(ocrTools ? { ocrTools } : {}),
     ...(delegationTools ? { delegationTools } : {}),
     ...(guiBroker
@@ -421,11 +444,12 @@ export async function startRoundEditServer(input: {
     ...(params.accessMode !== 'readOnly'
       ? {
           beforeWrite: async (target, signal) => {
+            if (params.matterId) await verifyWriteScope(target.path)
             if (params.accessMode === 'requestEdit') {
               await ensureWriteApproval(target, signal)
             }
             signal.throwIfAborted()
-            await verifyWriteScope()
+            await verifyWriteScope(target.path)
           },
         }
       : {}),
@@ -438,7 +462,8 @@ export async function startRoundEditServer(input: {
     },
     ...(scopedReadOnlyTools
       ? {
-          onSearchMemoryAndHistory: scopedReadOnlyTools.onSearchMemoryAndHistory,
+          // An isolated member run is not a solo chat. Matter history is supplied through the scoped report tool.
+          onSearchMemoryAndHistory: params.matterId ? undefined : scopedReadOnlyTools.onSearchMemoryAndHistory,
           onReadProjectWiki: scopedReadOnlyTools.onReadProjectWiki,
           onReadSkill: scopedReadOnlyTools.onReadSkill,
         }
@@ -478,6 +503,7 @@ export async function startRoundEditServer(input: {
         ],
       })
       ctx.onChanged?.()
+      params.onMatterWrite?.(evt.path)
       const prev = diffs.get(evt.path)
       const afterDec = decodePreview(evt.afterBytes)
       if (!prev) {
@@ -577,6 +603,7 @@ export async function startRoundEditServer(input: {
                     },
                   ],
                 })
+                if (params.matterId) ctx.matters?.service.updateRound(params.matterId, jobId, { status: 'waiting' })
                 ctx.onChanged?.()
               },
             )
@@ -589,6 +616,7 @@ export async function startRoundEditServer(input: {
                   records: [{ kind: 'job', id: jobId, payload: encodeDshRecord('job', { ...after, status: 'running', updatedAt: resumedAt }) }],
                   events: [{ jobId, kind: 'inputResolved', payload: { structured: true }, createdAt: resumedAt }],
                 })
+                if (params.matterId) ctx.matters?.service.updateRound(params.matterId, jobId, { status: 'running' })
                 ctx.onChanged?.()
               }
             }
@@ -599,7 +627,7 @@ export async function startRoundEditServer(input: {
           }
         }
       : undefined,
-    onInspectBotSetup: ctx.conversationalSetup
+    onInspectBotSetup: !params.matterId && ctx.conversationalSetup
       ? async (setupInput) => {
           try {
             const res = await ctx.conversationalSetup!.inspectBotSetup(setupInput)
@@ -609,7 +637,7 @@ export async function startRoundEditServer(input: {
           }
         }
       : undefined,
-    onProposeBotSetup: ctx.conversationalSetup
+    onProposeBotSetup: !params.matterId && ctx.conversationalSetup
       ? async (args) => {
           try {
             const proposal = await ctx.conversationalSetup!.createProposal({
@@ -641,7 +669,7 @@ export async function startRoundEditServer(input: {
   })
 
   return {
-    editServer,
+    editServer, prompt,
     wasQuestionDisconnected: () => questionDisconnected,
     releaseApprovalClaim: () => {
       approvalClaim?.release()

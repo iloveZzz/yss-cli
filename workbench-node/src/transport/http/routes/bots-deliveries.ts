@@ -1,6 +1,7 @@
 import { pendingPatch } from '../../../contexts/bot-cognition/index.js'
 import type { Express, Request } from 'express'
 import type { BotsRoutesContext } from '../context.js'
+import { redactPaths, requireBotDetail } from './bot-projection.js'
 import { WorkbenchError } from '../../../protocol.js'
 
 const CANVAS_SANDBOX_CSP = [
@@ -103,7 +104,11 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     })
   }))
 
-  app.get('/api/bots', (_request, response) => response.json(ctx.bots.catalog()))
+  const forEntry = <T>(request: Request, value: T) => entry(request) === 'dsh' ? redactPaths(value) : value
+  app.get('/api/bots', (request, response) => {
+    requireBotDetail(request)
+    response.json(forEntry(request, ctx.bots.catalog()))
+  })
   app.get('/api/bots/overview', ctx.localRead(async (request) => {
     const teamContext = await ctx.teamBridge.overviewContext()
     return ctx.overview.snapshot(entry(request), teamContext)
@@ -265,6 +270,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   }))
 
   app.get('/api/bots/:id([0-9a-f]{32})', (request, response) => {
+    requireBotDetail(request)
     const view = ctx.bots.conversation(request.params.id)
     const session = ctx.sessionView(request.get('authorization'))
     const isDsh = session?.kind === 'dsh'
@@ -315,6 +321,12 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     const roundsRedacted = view.rounds.map(r => {
       const bot = r.bot && typeof r.bot === 'object' ? (r.bot as Record<string, unknown>) : null
       if (!bot) return r
+      if (isReadOnlyDsh && bot.matterId) {
+        return { id: r.id, kind: r.kind, title: r.title, status: r.status, createdAt: r.createdAt, updatedAt: r.updatedAt,
+          roots: [], error: null, bot: { matterId: bot.matterId, conversationId: bot.conversationId, runtime: bot.runtime,
+            assistantId: bot.assistantId, assistantName: bot.assistantName, assistantProfile: bot.assistantProfile,
+            prompt: '频道协作事项（只读摘要）', draftVersion: -1, grantId: null, checkout: null, edit: false } }
+      }
       const nextBot: Record<string, unknown> = { ...bot }
       let changed = false
       if (nextBot.guiApproval && typeof nextBot.guiApproval === 'object') {
@@ -327,19 +339,34 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       }
       return changed ? { ...r, bot: nextBot } : r
     })
-    response.json({
+    const privateRounds = new Set(isReadOnlyDsh ? view.rounds.filter(r => (r.bot as Record<string, unknown>)?.matterId).map(r => r.id) : [])
+    response.json(redactPaths({
       ...view,
-      conversation: { ...conv, draft: draftObj },
+      conversation: { ...conv, draft: draftObj, ...(isReadOnlyDsh ? { matterDrafts: undefined } : {}) },
+      canvases: view.canvases.filter(c => !privateRounds.has(c.roundId)),
       rounds: roundsRedacted,
-    })
+    }))
   })
   app.get('/api/bots/:id([0-9a-f]{32})/canvases', (request, response) => {
-    response.json({ items: ctx.bots.canvasesForConversation(request.params.id) })
+    requireBotDetail(request)
+    const session = ctx.sessionView(request.get('authorization'))
+    const items = ctx.bots.canvasesForConversation(request.params.id)
+    if (session?.kind === 'dsh' && session.readOnly) {
+      const view = ctx.bots.conversation(request.params.id)
+      const hidden = new Set(view.rounds.filter(r => (r.bot as Record<string, unknown>)?.matterId).map(r => r.id))
+      response.json(redactPaths({ items: items.filter(c => !hidden.has(c.roundId)) }))
+      return
+    }
+    response.json(forEntry(request, { items }))
   })
   app.post('/api/bots', ctx.localRead(async (request) => {
     const view = ctx.sessionView(request.get('authorization'))
     const bodyObj = request.body && typeof request.body === 'object' ? (request.body as Record<string, unknown>) : {}
     const isDraft = bodyObj.action === 'saveDraft'
+    requireBotDetail(request)
+    if (isDraft && view?.kind === 'mobile' && (bodyObj.matterId || bodyObj.newMatter || bodyObj.replyMatterId || bodyObj.recipientIds)) {
+      throw new WorkbenchError('FORBIDDEN', '该入口不可操作频道事项草稿。', 403)
+    }
     if (bodyObj.action === 'setRunSettings' && bodyObj.guiControl !== undefined) {
       if (view?.kind !== 'owner' && view?.kind !== 'local' && view?.kind !== 'mobile') {
         throw new WorkbenchError(
@@ -363,10 +390,14 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
         ? ({ capPermission: 'requestEdit' as const })
         : undefined
     const result = isDraft ? ctx.bots.save(request.body) : await ctx.botsAdmin.command(request.body, undefined, mobileCap)
-    return result
+    if (view?.kind === 'mobile') {
+      return JSON.parse(JSON.stringify(result, (key, value) => key === 'matterDrafts' ? undefined : value))
+    }
+    return forEntry(request, result)
   }))
   app.post('/api/bots/:id/receipt/:requestId', (request, response) => {
-    response.json(ctx.bots.receipt(request.params.id, request.params.requestId))
+    requireBotDetail(request)
+    response.json(forEntry(request, ctx.bots.receipt(request.params.id, request.params.requestId)))
   })
   const localOwner = (request: Request) => ctx.sessionView(request.get('authorization'))?.kind === 'owner'
   app.get('/api/bots/:id/home-workspace', ctx.localRead(async (request) =>
@@ -374,7 +405,9 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   app.post('/api/bots/:id/rounds', ctx.localRead(async (request) => {
     const view = ctx.sessionView(request.get('authorization'))
     const isMobile = view?.kind === 'mobile'
+    requireBotDetail(request)
     const job = await ctx.botRounds.start(request.params.id, request.body, {
+      restrictMatters: Boolean(view?.readOnly || view?.specId || view?.jobId),
       homeOwner: localOwner(request),
       ...(isMobile
         ? {
@@ -387,11 +420,12 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     if (isMobile && typeof job.id === 'string') {
       ctx.mobileControl.trackDeviceInFlightJob(view.deviceId, job.id)
     }
-    return job
+    return forEntry(request, job)
   }))
   app.post('/api/bots/:id/rounds/:job/guide', ctx.localRead(async (request) => {
     const view = ctx.sessionView(request.get('authorization'))
     const isMobile = view?.kind === 'mobile'
+    requireBotDetail(request)
     if (view?.kind === 'dsh' && view.readOnly) throw new WorkbenchError('FORBIDDEN', '只读入口不能引导或中止任务。', 403)
     const result = await ctx.botRounds.guide(request.params.id, request.params.job, request.body, {
       lookupOnly: request.query.receipt === '1',
@@ -403,22 +437,30 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     if (isMobile && result.newJobId) {
       ctx.mobileControl.trackDeviceInFlightJob(view.deviceId, result.newJobId)
     }
-    return result
+    return forEntry(request, result)
   }))
   app.get('/api/bots/:id/rounds/:job/trace', (request, response) => {
+    requireBotDetail(request)
     const view = ctx.sessionView(request.get('authorization'))
     const isDshReadonly = Boolean(view?.kind === 'dsh' && view.readOnly)
-    response.json(ctx.botRounds.trace(
+    if (isDshReadonly && ctx.bots.conversation(request.params.id).rounds
+      .some(r => r.id === request.params.job && (r.bot as Record<string, unknown>)?.matterId)) {
+      throw new WorkbenchError('FORBIDDEN', '当前入口仅可查看协作摘要。', 403)
+    }
+    response.json(forEntry(request, ctx.botRounds.trace(
       request.params.id,
       request.params.job,
       isDshReadonly
         ? { restricted: true, reason: '当前处于 DSH 只读会话，已隐藏原始截图、点击落点、轨迹视频与本机绝对路径。' }
         : undefined,
-    ))
+    )))
   })
   app.get('/api/bots/:id/rounds/:job/evidence', (request, response) => {
-    response.json(ctx.botRounds.evidence(request.params.id, request.params.job))
+    requireBotDetail(request)
+    response.json(forEntry(request, ctx.botRounds.evidence(request.params.id, request.params.job)))
   })
-  app.get('/api/bots/:id/rounds/:job/messages', ctx.localRead((request, signal) =>
-    ctx.bots.messages(request.params.id, request.params.job, request.query, signal)))
+  app.get('/api/bots/:id/rounds/:job/messages', ctx.localRead(async (request, signal) => {
+    requireBotDetail(request)
+    return forEntry(request, await ctx.bots.messages(request.params.id, request.params.job, request.query, signal))
+  }))
 }

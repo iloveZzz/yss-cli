@@ -26,6 +26,8 @@ import { BotTraceDiagnosisService } from './application/bot-trace-diagnosis.js'
 import { createWatcherTargetCallbacks } from './application/watcher-target-adapter.js'
 import { BotDirectoryRepository, BotMemoryRepository } from './infrastructure/bot-cognition-repositories.js'
 import { BotCognitiveReviewService } from './infrastructure/bot-cognitive-review.js'
+import type { MatterOriginPorts } from './application/matters/matter-delivery-origin.js'
+import { ChannelMatterRuntime } from './application/matters/matter-runtime.js'
 import { BotDelegationService } from './application/delegation/bot-delegation-service.js'
 import { BotEpisodicLogService } from './infrastructure/bot-episodic-log.js'
 import { BotMemoryFactsService } from './infrastructure/bot-memory-facts.js'
@@ -37,7 +39,7 @@ import { BotExternalRequests } from './infrastructure/external-requests.js'
 import type { ArtifactStore } from '../capability-tools/index.js'
 import { LocalBotsAdmin } from './application/admin/local-bots-admin.js'
 
-export interface BotCognitionContextDeps {
+export interface BotCognitionContextDeps extends MatterOriginPorts {
   readonly store: WorkbenchStore
   readonly jobLedger: Pick<JobLedgerPort, 'findJob' | 'listJobs' | 'listJobsByConversationId'>
   readonly listDeliveryRows: () => import('../../store.js').ModelRow[]
@@ -79,9 +81,17 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
   const chatMedia = deps.artifactStore.chatMedia
   const pendingAccepts = new Map<string, string>()
 
-  const memoryFacts = new BotMemoryFactsService(deps.store, deps.unitOfWork, undefined, botMemoryRepo)
-  const episodicLog = new BotEpisodicLogService(deps.store)
+  let heartbeatService: BotWatcherService | undefined
+  const memoryFacts = new BotMemoryFactsService(deps.store, deps.unitOfWork, undefined, botMemoryRepo, (pid, reason) => {
+    for (const id of contextSync.invalidateProjectBoundContexts(pid, reason, true)) {
+      queuedNotes.cancelForCategoryB(id, reason, true)
+      heartbeatService?.closeHeartbeatsInTx(id, reason)
+    }
+    deps.delivery().invalidatePreparedAttemptsForProject(pid, reason, true)
+    deps.mandates().protectProjectFactsInTx(pid, reason)
+  })
   const contextSync = new BotContextSyncService(deps.store, botDirectoryRepo, deps.jobLedger, deps.unitOfWork)
+  const episodicLog = new BotEpisodicLogService(deps.store, undefined, id => contextSync.isConversationInvalidated(id))
   const queuedNotes = new BotQueuedNotesService(deps.store)
   const structuredInputs = new BotStructuredInputService(deps.store)
 
@@ -106,6 +116,8 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
     delegationGuard: {
       hasBlockingForAssistant: id => delegationRef?.hasBlockingForAssistant(id) ?? false,
       hasBlockingForConversation: id => delegationRef?.hasBlockingForConversation(id) ?? false,
+      hasOpenMatters: id => botMatters.service.hasOpen(id),
+      isWorkingOnMatter: (id, assistantId) => botMatters.isWorking(id, assistantId),
     },
     onManualConfigSnapshot: (targetKind, targetId, beforeObject, beforeOptions, summary) =>
       conversationalSetupRef?.recordManualSnapshot(targetKind, targetId, beforeObject, beforeOptions, summary) ?? [],
@@ -122,7 +134,19 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
   const findDeliveryCycle = deps.findDeliveryCycle ?? ((id: string) => {
     try { return deps.mandates().getMandate(id).cycle as unknown as import('../../store.js').ModelRow } catch { return null }
   })
+  const botMatters: ChannelMatterRuntime = new ChannelMatterRuntime({
+    directory: botDirectoryRepo, admin: botsAdmin, workbench: deps.workbench, findDelivery,
+    listCoordinators: deps.listCoordinators, teamDetail: deps.teamDetail,
+    listDeliveries: deps.listDeliveryRows, rounds: () => botRoundsInstance!, delegation: () => delegationRef!,
+    recoveryStatus: id => {
+      const status = deps.jobLedger.findJob(id)?.status
+      return status === 'completed' || status === 'failed' || status === 'canceled' || status === 'interrupted' ? status : undefined
+    },
+    invalidated: id => contextSync.isConversationInvalidated(id), isStalled: deps.isStalled,
+    onChanged: () => overviewRef?.invalidate(),
+  })
   const handoff = new BotHandoffService(deps.store, contextSync, {
+    hasPendingCoordination: id => botMatters.service.hasOpen(id) || !!delegationRef?.hasBlockingForConversation(id),
     directoryRepo: botDirectoryRepo,
     memoryRepo: botMemoryRepo,
     jobLedger: deps.jobLedger,
@@ -180,12 +204,14 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
       handoff,
       botSearch,
       delegation: () => delegationRef ?? undefined,
+      matters: botMatters,
       acquireProjectWriteClaim: (rootPath, title) => deps.queue().acquireImmediateWrite(rootPath, title),
     },
   )
   botRoundsInstance = botRounds
 
   const botDelegation = new BotDelegationService(deps.store, deps.workbench, botsAdmin, {
+    matter: botMatters.policy,
     directoryRepo: botDirectoryRepo,
     jobLedger: deps.jobLedger,
     startRound: (conversationId, body, internal) => botRounds.start(conversationId, body, internal),
@@ -230,6 +256,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
       }),
       deps.l1Drafts(),
     )
+    heartbeatService = watchers
     const overviewQuery = new BotOverviewQuery(deps.store)
     const overview = new BotOverviewReadModel(overviewQuery)
     overviewRef = overview
@@ -237,23 +264,26 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
       if (shouldInvalidateBotOverview(event)) overview.invalidate()
     })
 
-    deps.bus.subscribeDomainEvent<{ conversationId: string, reason: string }>(
-      DOMAIN_EVENT_TYPES.BOT_CONVERSATION_INVALIDATED,
-      (env) => {
-        queuedNotes.cancelForCategoryB(env.payload.conversationId, env.payload.reason)
-        watchers.closeByTarget({ conversationId: env.payload.conversationId, reason: '原会话上下文已失效，请新建干净会话后按需重设' })
-        handoff.onCategoryBInvalidated(env.payload.conversationId, env.payload.reason)
-        botDelegation.onCategoryBInvalidated(env.payload.conversationId, env.payload.reason)
-        episodicLog.excludeConversationFromBriefs(env.payload.conversationId)
-      },
-    )
-    deps.bus.subscribeDomainEvent<{ category: string, projectId: string, summary?: string, reason: string }>(
+    const onInvalidation = (subscriberId: string, apply: (id: string, reason: string) => void) => {
+      deps.bus.subscribeDomainEvent<{ conversationId: string, reason: string }>(
+        DOMAIN_EVENT_TYPES.BOT_CONVERSATION_INVALIDATED,
+        ({ payload }) => { apply(payload.conversationId, payload.reason) },
+        { subscriberId },
+      )
+    }
+    onInvalidation('notes', (id, reason) => queuedNotes.cancelForCategoryB(id, reason))
+    onInvalidation('watchers', id => watchers.closeByTarget({ conversationId: id, reason: '原会话上下文已失效，请新建干净会话后按需重设' }))
+    onInvalidation('handoff', (id, reason) => handoff.onCategoryBInvalidated(id, reason))
+    onInvalidation('delegation', (id, reason) => botDelegation.onCategoryBInvalidated(id, reason))
+    onInvalidation('briefs', id => episodicLog.excludeConversationFromBriefs(id))
+    deps.bus.subscribeDomainEvent<{ category: string, projectId: string, summary?: string, reason: string, protectionApplied?: boolean }>(
       DOMAIN_EVENT_TYPES.BOT_PROJECT_FACT_CHANGED,
       (env) => {
-        if (env.payload.category === 'B') {
-          contextSync.invalidateProjectBoundContexts(env.payload.projectId, env.payload.summary || env.payload.reason)
+        if (env.payload.category === 'B' && !env.payload.protectionApplied) {
+          contextSync.invalidateProjectBoundContexts(env.payload.projectId, env.payload.summary || env.payload.reason, false, env.occurredAt)
         }
       },
+      { subscriberId: 'project-context' },
     )
     deps.bus.subscribeDomainEvent<{
       scope: string, category: string, assistantId?: string, channelId?: string,
@@ -270,6 +300,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
           contextSync.handleSkillChanges(evt.assistantId, evt.disabledSkillIds, evt.changedSkillIds)
         }
       },
+      { subscriberId: 'context-sync' },
     )
     deps.bus.subscribeDomainEvent<{ kind: string, id: string, conversationIds?: string[], cleanupDelegations?: boolean }>(
       DOMAIN_EVENT_TYPES.BOT_ENTITY_LIFECYCLE,
@@ -302,6 +333,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
           }
         }
       },
+      { subscriberId: 'entity-lifecycle' },
     )
     return { watchers, overview }
   }
@@ -328,7 +360,7 @@ export function createBotCognitionContext(deps: BotCognitionContextDeps) {
   )
 
   return {
-    botDirectoryRepo, botMemoryRepo, chatMedia, bots, botsAdmin, botRounds, botDelegation,
+    botDirectoryRepo, botMemoryRepo, chatMedia, bots, botsAdmin, botRounds, botDelegation, botMatters,
     botExternalRequests, traceDiagnosis, memoryFacts, episodicLog, contextSync, handoff, memoryEvolution,
     botSearch, queuedNotes, cognitiveReviews, conversationalSetup, structuredInputs, setupGuide, setupScenarios,
     mrReviewDrafts,

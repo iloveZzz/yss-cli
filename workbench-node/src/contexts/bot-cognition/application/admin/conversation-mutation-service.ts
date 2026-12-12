@@ -63,7 +63,7 @@ export class ConversationMutationService {
     if (projectId === null && catalog.channels.some(channel => channel.id === conv.ownerId)) {
       throw new WorkbenchError('CONFLICT', '请选择要绑定的登记项目。', 409)
     }
-    if (rounds.length && projectId !== ((conv.checkout as ModelRow | null)?.projectId ?? null)) {
+    if ((rounds.length || this.ctx.delegationGuard?.hasOpenMatters?.(id)) && projectId !== ((conv.checkout as ModelRow | null)?.projectId ?? null)) {
       throw new WorkbenchError('CONFLICT', '本段已经受理任务，换项目请开始新会话。', 409)
     }
     return rounds

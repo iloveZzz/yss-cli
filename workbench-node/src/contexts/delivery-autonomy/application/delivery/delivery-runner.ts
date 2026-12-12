@@ -89,6 +89,8 @@ export async function sendDeliveryRound(
   if (scope.revision !== attempt.revision) {
     throw new WorkbenchError('CONCURRENT_CHANGE', '原预览所属修订已更换，请重新预览。', 409)
   }
+  if (loadDeliveryTask(ctx, taskId).version !== task.version)
+    throw new WorkbenchError('CONCURRENT_CHANGE', '权限核对期间交付或项目事实已变化，请重新预览。', 409)
   const previousStatus = task.status
   task.status = 'admissionPending'
   task.dispatchRequestId = rid
@@ -187,7 +189,7 @@ export async function sendDeliveryRound(
           jobId,
           kind: 'agentDispatching',
           payload: {
-            host: 'dsh',
+            host,
             role: attempt.input.role,
             edit: attempt.input.edit,
             deliveryId: task.id,
@@ -211,10 +213,11 @@ export async function sendDeliveryRound(
   } catch (error) {
     writeClaim?.release()
     const current = loadDeliveryTask(ctx, task.id)
-    if (current.version === admissionVersion && current.status === 'admissionPending') {
+    // A concurrent invalidation may change another preview. Release only this request on the latest task.
+    if (current.dispatchRequestId === rid && current.status === 'admissionPending') {
       delete current.dispatchRequestId
       ctx.deliveryRepo.save(DELIVERY_TASK_KIND, task.id, {
-        ...current, status: previousStatus, version: admissionVersion + 1, updatedAt: new Date().toISOString(),
+        ...current, status: previousStatus, version: current.version + 1, updatedAt: new Date().toISOString(),
       } as ModelRow)
       ctx.onChanged?.()
     }
@@ -258,6 +261,8 @@ async function executeDeliveryAttempt(
   let resultPayload: Record<string, unknown> | null = null
   const sessKey = sessionKey(deliveryId, attempt.revision, attempt.input.role)
   const existingSession = ctx.deliveryRepo.find(DELIVERY_SESSION_KIND, sessKey)
+  const contextGeneration = existingSession?.contextGeneration
+  const sessionCurrent = () => ctx.deliveryRepo.find(DELIVERY_SESSION_KIND, sessKey)?.contextGeneration === contextGeneration
   let observedHostCompacted = false
 
   try {
@@ -267,7 +272,7 @@ async function executeDeliveryAttempt(
         : candidate && existsSync(candidate.worktree)
           ? candidateProjectDirectory(candidate)
           : target.checkout.rootPath
-    const sessionsDir = sessionsDirForRound(ctx.store.directory, deliveryId, attempt.revision, attempt.input.role)
+    const sessionsDir = sessionsDirForRound(ctx.store.directory, deliveryId, attempt.revision, attempt.input.role, contextGeneration)
     mkdirSync(sessionsDir, { recursive: true, mode: 0o700 })
     const priorSessionId = typeof existingSession?.sessionId === 'string' ? existingSession.sessionId : null
 
@@ -417,7 +422,8 @@ async function executeDeliveryAttempt(
 
     const registry = getDefaultAgentRuntimeRegistry()
     const wasHostCompacted = existingSession?.hostCompacted === true
-    const preparedSession = !wasHostCompacted
+    if (!sessionCurrent()) throw new WorkbenchError('CONCURRENT_CHANGE', '项目事实已撤回，请重新预览。', 409)
+    const preparedSession = !wasHostCompacted && (priorSessionId || existingSession?.piSessionFile)
       ? registry.prepareSession(host, {
           sessionsDir,
           sessionId: priorSessionId,
@@ -432,7 +438,7 @@ async function executeDeliveryAttempt(
             kind: 'botContextInjection',
             payload: {
               ...attempt.contextInjection,
-              sessionResumed: Boolean(preparedSession),
+              sessionResumed: preparedSession?.available === true,
               coldRebuildReason: wasHostCompacted ? '检测到上次宿主发生压缩，已强制冷重建并重注静态基线。' : attempt.contextInjection.coldRebuildReason,
             },
             createdAt: new Date().toISOString(),
@@ -478,8 +484,8 @@ async function executeDeliveryAttempt(
       })
     }
     const nextSessionFile = res.sessionFile ?? registry.prepareSession(host, { sessionsDir }).sessionFile
-    ctx.deliveryRepo.save(DELIVERY_SESSION_KIND, sessKey, {
-      host,
+    if (sessionCurrent()) ctx.deliveryRepo.save(DELIVERY_SESSION_KIND, sessKey, {
+      host, deliveryId, contextGeneration,
       sessionId: res.sessionId,
       ...(nextSessionFile ? { piSessionFile: nextSessionFile } : {}),
       hostCompacted: turnCompacted,
@@ -495,7 +501,7 @@ async function executeDeliveryAttempt(
       ...(turnCompacted ? { hostCompacted: true } : {}),
     }
   } catch (error) {
-    if (observedHostCompacted) {
+    if (observedHostCompacted && sessionCurrent()) {
       ctx.deliveryRepo.save(DELIVERY_SESSION_KIND, sessKey, {
         ...(existingSession ?? {}),
         host: attempt.runtimeHost ?? target.runtimeHost ?? 'dsh',

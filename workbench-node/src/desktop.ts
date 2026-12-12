@@ -6,9 +6,11 @@ import { app, BrowserWindow, desktopCapturer, dialog, Menu, nativeImage, screen,
 import { z } from 'zod'
 import { browserLink, call, connect } from './client.js'
 import { localPath, rememberedSelection, type Selection } from './entrypoints/desktop/desktop-selection.js'
+import { applyDevUiOrigin, createDevMenu, isDevToolsEnabled, resolveDevUiOrigin, shouldInheritDevStdio } from './entrypoints/desktop/dev-mode.js'
 import { CuaEmbeddedHost, inspectMacDesktopSigning, readSavedCuaPreferredMode } from './entrypoints/desktop/cua-embedded-host.js'
 import { createCuaPermissionGuide, type GuideCuaStatusSnapshot, type GuidePermissionStep } from './entrypoints/desktop/cua-permission-guide.js'
 import { createMenuBarPanel, type MenuBarAction } from './entrypoints/desktop/menu-bar.js'
+import { confirmExplicitDesktopQuit, handleMainWindowCloseToTray } from './entrypoints/desktop/tray-keepalive.js'
 import { detectInstalledProjectApps, openDirectoryInApp } from './entrypoints/desktop/project-open.js'
 import { createDesktopEmbeddedBrowserHost, parseSessionPort, registerEmbeddedBrowserWindowIpc } from './entrypoints/desktop/embedded-browser/desktop-ipc.js'
 import { missing, publishPrivateFile, readLocal } from './kernel/app-paths.js'
@@ -107,7 +109,7 @@ async function launch({ directory, initialize, databaseId }: Selection): Promise
   ]
   if (initialize) args.push('--initialize')
   if (databaseId) args.push('--expect-database', databaseId)
-  const child = spawn(runtime, args, { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env: environment })
+  const child = spawn(runtime, args, { stdio: ['pipe', 'pipe', shouldInheritDevStdio(app.isPackaged) ? 'inherit' : 'ignore'], windowsHide: true, env: environment })
   let failure: Error | undefined
   let output = ''
   let pendingLine = ''
@@ -248,17 +250,19 @@ function rememberedBounds() {
 }
 
 async function showWindow(session: SessionInfo, route?: string) {
+  const uiOrigin = resolveDevUiOrigin(app.isPackaged)
+  const expectedOrigin = uiOrigin ?? session.origin
   if (route && window && !window.isDestroyed()) {
     const existing = window
     const loaded = new URL(existing.webContents.getURL() || 'about:blank')
-    if (loaded.origin === session.origin && loaded.hash.startsWith('#/')) {
+    if (loaded.origin === expectedOrigin && loaded.hash.startsWith('#/')) {
       existing.webContents.send('yss:desktop-spec-navigation', route)
       existing.show()
       existing.focus()
       return
     }
   }
-  const link = await browserLink(session, route)
+  const link = applyDevUiOrigin(await browserLink(session, route), uiOrigin)
   if (current?.session.instanceId !== session.instanceId || quitting) {
     throw new WorkbenchError('RECOVERY_REQUIRED', '工作台连接已变化，请刷新概览。', 409)
   }
@@ -294,7 +298,7 @@ async function showWindow(session: SessionInfo, route?: string) {
     },
   })
   window = created
-  const ownOrigin = () => current?.session.origin ?? session.origin
+  const ownOrigin = () => uiOrigin ?? current?.session.origin ?? session.origin
   const readWindowState = () => ({
     platform: process.platform,
     focused: created.isFocused(),
@@ -440,16 +444,7 @@ async function showWindow(session: SessionInfo, route?: string) {
   created.webContents.session.setPermissionRequestHandler((_contents, _permission, respond) => respond(false))
   created.webContents.session.setPermissionCheckHandler(() => false)
   created.on('close', (event) => {
-    if (!quitting && !embeddedBrowserHost.confirmCloseIfActive(created, current?.session)) {
-      event.preventDefault()
-      return
-    }
-    try {
-      const geometry = { ...created.getNormalBounds(), maximized: created.isMaximized() }
-      publishPrivateFile(windowFile(), JSON.stringify(geometry))
-    } catch {
-      // Window geometry is optional and must not prevent the window from closing.
-    }
+    handleMainWindowCloseToTray({ event, window: created, quitting, windowFilePath: windowFile() })
   })
   created.on('closed', () => {
     if (window === created) {
@@ -466,6 +461,7 @@ async function showWindow(session: SessionInfo, route?: string) {
   }
   if (maximized) created.maximize()
   created.show()
+  if (isDevToolsEnabled(app.isPackaged)) created.webContents.openDevTools({ mode: 'detach' })
 }
 
 async function switchDirectory(selection: Selection) {
@@ -555,7 +551,7 @@ async function diagnose(settings = false) {
 async function openBrowser() {
   const selected = current
   if (!selected) throw new WorkbenchError('NOT_READY', '请先连接工作台。')
-  const link = await browserLink(await reconnectSelected(selected))
+  const link = applyDevUiOrigin(await browserLink(await reconnectSelected(selected)), resolveDevUiOrigin(app.isPackaged))
   if (selected === current) await shell.openExternal(link)
 }
 
@@ -564,15 +560,11 @@ async function requestQuit() {
   quitPrompt = true
   const selected = current
   try {
-    const activeEmbedded = embeddedBrowserHost.manager.hasActiveControlledRounds()
-    const baseDetail = selected?.child ? '由桌面启动的本机服务也会停止。' : '其他入口启动的工作台服务继续运行。'
-    const result = await dialog.showMessageBox({
-      type: activeEmbedded ? 'warning' : 'question', title: '退出 YSS 工作台',
-      message: activeEmbedded ? '当前仍有 Bot 正在操控内置浏览器或等待人工接管，确认退出？' : '确认退出 YSS 工作台？',
-      detail: activeEmbedded ? `退出将立即中止在途内置浏览器轮次并释放锁。${baseDetail}` : baseDetail,
-      buttons: ['取消', activeEmbedded ? '中止并退出' : '退出'], defaultId: 0, cancelId: 0,
+    const confirmed = await confirmExplicitDesktopQuit({
+      hasActiveEmbeddedRounds: embeddedBrowserHost.manager.hasActiveControlledRounds(),
+      ownsBackendChild: Boolean(selected?.child),
     })
-    if (result.response === 1) {
+    if (confirmed) {
       if (current !== selected || connecting) {
         dialog.showErrorBox('工作台连接已变化', '请核对当前连接后重试。')
       } else {
@@ -730,6 +722,7 @@ function nativeControls() {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'YSS 工作台', submenu: [show, pick, info, browser, ...login, { type: 'separator' }, quit] },
     { role: 'editMenu' },
+    ...createDevMenu(app.isPackaged, () => window, openCurrent),
     { role: 'windowMenu', label: '窗口', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { type: 'separator' }, overview] },
   ]))
   const asTemplate = process.platform === 'darwin'

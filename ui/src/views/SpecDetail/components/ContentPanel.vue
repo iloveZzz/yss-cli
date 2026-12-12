@@ -391,6 +391,11 @@ async function confirmContent() {
       <Alert v-if="content.metadataError" role="alert" class="notice error">
         {{ content.metadataError }}
       </Alert>
+      <template v-for="entry in content.ledger?.evidence" :key="entry.id">
+        <div v-if="entry.reason && entry.state !== 'pending'" class="notice warning">
+          {{ entry.reason }}（{{ entry.id }}）
+        </div>
+      </template>
       <div v-if="content.ledger?.pendingFlushCount" class="notice warning">
         <strong>本机待落盘到仓库账本（{{ content.ledger.pendingFlushCount }}）</strong>
         <p>部分确认或答复记录尚未写入 .yss/spec-ledger/，提交 Git 前请修复权限并重试落盘。</p>

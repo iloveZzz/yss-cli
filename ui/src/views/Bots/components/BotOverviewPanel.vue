@@ -21,6 +21,7 @@ import {
   updateOverviewCardState,
   type BotOverviewItem, type BotOverviewKind, type BotOverviewSection, type BotOverviewSnapshot, type BotOverviewTarget, type BotOverviewTriageOnlyItem, type BotSearchHit, type Assistant,
 } from '@/services/workbench-bots'
+import { matchesOverview } from '../schemas/overview-filter'
 import BotAvatar from './BotAvatar.vue'
 import BotDelegationOverviewPanel from './BotDelegationOverviewPanel.vue'
 import BotIterationWorkspace from './BotIterationWorkspace.vue'
@@ -35,7 +36,9 @@ const props = defineProps<{
   restartPausedWatchers?: BotOverviewSnapshot['restartPausedWatchers']
   pendingProposals?: BotOverviewSnapshot['pendingProposals']
   readOnly?: boolean
+  stalled?: boolean
   totalAttention: number | null
+  matterCount?: number
   assistants: ReadonlyMap<string, Assistant>
   bots: BotOverviewSnapshot['bots']
   projects: Array<{ id: string; name: string }>
@@ -55,6 +58,7 @@ const emit = defineEmits<{
   open: [target: BotOverviewTarget, trigger: string, section?: BotOverviewSection]
   openDelegationTrace: [traceId: string, focusDelegationId?: string]
   openDelegationConversation: [conversationId: string]
+  openMatter: [conversationId: string, matterId: string]
   refresh: []
   resetFilters: []
 }>()
@@ -86,11 +90,7 @@ const isFiltered = computed(() =>
 )
 
 function matchesItem(item: { botId: string | null; projectId: string | null; kind: string }) {
-  const botMatch = filters.value.bot === 'all' || filters.value.bot === item.botId
-  const projectMatch = filters.value.project === 'all'
-    || (filters.value.project === 'none' ? !item.projectId : filters.value.project === item.projectId)
-  const kindMatch = filters.value.kind === 'all' || filters.value.kind === item.kind
-  return botMatch && projectMatch && kindMatch
+  return matchesOverview(filters.value, item)
 }
 
 const matched = computed(() => props.items.filter(matchesItem))
@@ -355,6 +355,13 @@ function setFilter(key: keyof OverviewFilters, value: unknown) {
 
 function formatTime(iso: string) {
   if (!iso) return ''
+  const stamp = new Date(iso)
+  const today = new Date()
+  const yesterday = new Date(today)
+  yesterday.setDate(today.getDate() - 1)
+  const clock = stamp.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  if (stamp.toDateString() === today.toDateString()) return clock
+  if (stamp.toDateString() === yesterday.toDateString()) return '昨天 ' + clock
   return dateLabel(iso)
 }
 
@@ -388,15 +395,15 @@ defineExpose({ readScroll, focusPosition })
 </script>
 
 <template>
+  <nav v-if="overviewViewTab === 'todo'" class="board-shortcuts" aria-label="定位总览分区">
+    <Button v-for="section in sectionDefs" :key="section.id" type="button" size="sm" variant="ghost"
+      @click="focusPosition(section.id)">{{ section.label }}</Button>
+  </nav>
   <div ref="overviewRegion" v-scroll-edges class="bot-overview-scroll scroll-fade-y">
     <div class="bot-overview-page">
       <header class="bot-overview-heading">
         <div>
           <h2 id="bot-overview-title" tabindex="-1">总览</h2>
-          <p class="muted text-xs">
-            <template v-if="totalAttention === null">待办数未知</template>
-            <template v-else>全部待办 {{ totalAttention }} 项<template v-if="stale"> · 待更新</template></template>
-          </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <div class="bot-overview-recent-tabs" style="margin-inline-start: 0" role="tablist" aria-label="总览视图切换">
@@ -428,11 +435,14 @@ defineExpose({ readScroll, focusPosition })
         </div>
       </header>
 
+      <slot v-if="overviewViewTab === 'todo'" name="matters" />
       <BotDelegationOverviewPanel
         v-if="overviewViewTab === 'delegations'"
         :assistants="assistants"
         :bots="bots"
         :read-only="readOnly"
+        :stalled="stalled"
+        @open-matter="(id, matterId) => emit('openMatter', id, matterId)"
         @open-trace="(traceId, focusId) => emit('openDelegationTrace', traceId, focusId)"
         @open-conversation="cid => emit('openDelegationConversation', cid)"
       />
@@ -491,12 +501,9 @@ defineExpose({ readScroll, focusPosition })
               </SelectContent>
             </Select>
           </div>
-          <div class="bot-overview-filter-result">
-            <span aria-live="polite">
-              <template v-if="isFiltered">匹配 {{ sections.reduce((sum, item) => sum + item.rows.length, 0) }} 项（待办 {{ sections[0]?.rows.length ?? 0 }}） · </template>
-              全部待办 <strong>{{ totalAttention ?? 0 }}</strong> 项<template v-if="stale"> · 待更新</template>
-            </span>
-            <Button v-if="isFiltered" type="button" variant="ghost" size="sm" @click="emit('resetFilters')">清除筛选</Button>
+          <div v-if="isFiltered" class="bot-overview-filter-result">
+            <span aria-live="polite">匹配 {{ sections.reduce((sum, item) => sum + item.rows.length, 0) }} 项（待办 {{ sections[0]?.rows.length ?? 0 }}）</span>
+            <Button type="button" variant="ghost" size="sm" @click="emit('resetFilters')">清除筛选</Button>
           </div>
         </div>
 
@@ -811,7 +818,7 @@ defineExpose({ readScroll, focusPosition })
           </section>
         </div>
 
-        <p v-if="!items.length && !triageOnly.length" class="bot-overview-footnote muted">
+        <p v-if="!items.length && !triageOnly.length && !matterCount" class="bot-overview-footnote muted">
           <ListTodo :size="14" aria-hidden="true" />
           <span>当前没有待办或运行记录，可从左栏打开助手、频道或工程任务。</span>
         </p>
@@ -847,6 +854,7 @@ defineExpose({ readScroll, focusPosition })
         <div class="flex-1 overflow-y-auto p-5">
           <BotIterationWorkspace
             v-if="iterationDrawerOpen"
+            :assistants="assistants"
             :projects="projects"
             :bots="bots"
             :read-only="Boolean(readOnly)"

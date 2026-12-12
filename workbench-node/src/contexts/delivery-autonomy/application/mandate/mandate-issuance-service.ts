@@ -44,11 +44,12 @@ export function suspendRunningForProjectCategoryB(
   ctx: MandateRuntimeContext,
   projectId: string,
   reason: string,
+  cutoff?: string,
 ): number {
   let flagged = 0
   for (const row of ctx.mandateRepo.list('botDeliveryMandate')) {
     const m = asMandate(row)
-    if (!m || m.implement.projectId !== projectId) continue
+    if (!m || m.implement.projectId !== projectId || (cutoff && m.issuedAt > cutoff)) continue
     if (m.status === 'running' || m.status === 'queued') {
       ctx.pendingCategoryBSuspend.set(m.id, reason)
       flagged += 1

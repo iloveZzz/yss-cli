@@ -50,6 +50,7 @@ export const SPEC_GOVERNANCE_RECORD_KINDS = [
   'specFileEdit',
   'specFileEditUnaccepted',
   'specLedgerPending',
+  'specLedgerCompleted',
   'specMaterialReview',
   'specReadOnlyReview',
   'uiPreference',
@@ -75,6 +76,7 @@ export const DELIVERY_AUTONOMY_RECORD_KINDS = [
   'botDeliveryFrozen',
   'botDeliveryMandate',
   'botDeliveryMandateReceipt',
+  'mandateFactInvalidation',
   'botDeliverySession',
   'botCoordinatorMandate',
   'botL1Draft',
@@ -91,6 +93,7 @@ export const BOT_COGNITION_RECORD_KINDS = [
   'botOverviewDisposition',
   'botCanvasSnapshot',
   'botCatalog',
+  'botChannelMatter',
   'botCognitiveReview',
   'botConfigSnapshot',
   'botConversation',
@@ -119,7 +122,7 @@ export const BOT_COGNITION_RECORD_KINDS = [
   'botSetupReceipt',
   'botStructuredInput',
   'botWatcher',
-] as const // 33
+] as const // 34
 
 export const TEAM_FORGE_RECORD_KINDS = [
   'mergeRequestSources',

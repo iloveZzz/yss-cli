@@ -192,6 +192,7 @@ const OVERVIEW_INVALIDATING_RECORD_KINDS = new Set<string>([
   'botAttentionReviewed',
   'botDelegationBatch',
   'botDelegationTask',
+  'botChannelMatter',
   'botDelegationGuardrails',
   'projectVerifiers',
   'activeProcessLease',

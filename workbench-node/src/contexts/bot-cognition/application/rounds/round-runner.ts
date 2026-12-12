@@ -54,7 +54,7 @@ export async function executeRound(
     rmSync(privateCwd, { recursive: true, force: true })
     mkdirSync(privateCwd, { recursive: true })
 
-    if (!getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly) guiBroker = await createRoundGuiBroker(ctx, params)
+    if (!params.matterExpert && !getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly) guiBroker = await createRoundGuiBroker(ctx, params)
 
     let liveContextUsage = ctx.contextSync?.getSession(convId)?.contextUsage ?? null
     let lastPersistedUsageRatio: number | null = liveContextUsage?.ratio ?? null
@@ -107,6 +107,8 @@ export async function executeRound(
 
     const registry = getDefaultAgentRuntimeRegistry()
     const sessionsDir = join(ctx.store.directory, `bot-${host}-sessions`, convId)
+    if (ctx.contextSync?.isConversationInvalidated(convId))
+      throw new WorkbenchError('CONFLICT', '原会话已失效，请新建干净会话。', 409)
     const res = await registry.runTurn(host, {
       purpose: 'bot-round',
       dataDir: ctx.store.directory,
@@ -116,7 +118,7 @@ export async function executeRound(
       sessionsDir,
       sessionId: params.priorDshSessionId,
       sessionFile: params.priorPiSessionFile,
-      prompt: params.prompt,
+      prompt: toolBridge.prompt,
       ...(preparedModelImages.length > 0 ? { images: preparedModelImages } : {}),
       model: params.model,
       thinkingLevel: params.thinkingLevel,
@@ -233,7 +235,8 @@ export async function executeRound(
       contextUsage: usageSnapshot,
       updatedAt: new Date().toISOString(),
     }
-    ctx.directoryRepo.save(BOT_SESSION_KIND, convId, nextSession as unknown as ModelRow)
+    if (!liveSession?.invalidatedNeedsFresh)
+      ctx.directoryRepo.save(BOT_SESSION_KIND, convId, nextSession as unknown as ModelRow)
     resultPayload = {
       sessionId: res.sessionId,
       ...(nextSessionFile ? { sessionFile: nextSessionFile } : {}),
@@ -277,6 +280,14 @@ export async function executeRound(
     params.writeClaim?.release()
   }
 
+  if (params.matterId && ctx.matters && finalStatus === 'completed') {
+    try {
+      await ctx.matters.verifyEvidence(params.matterId)
+    } catch (error) {
+      finalStatus = 'failed'
+      finalError = { code: 'CONCURRENT_CHANGE', message: error instanceof Error ? error.message : '无法核对本轮证据版本。' }
+    }
+  }
   finalizeRound(ctx, {
     params,
     finalStatus,
@@ -372,6 +383,8 @@ export async function runReadOnlyHeartbeat(
   const privateCwd = join(ctx.store.directory, 'tmp', 'bot-heartbeat-cwd', runId)
   mkdirSync(privateCwd, { recursive: true })
   try {
+    if (ctx.contextSync?.isConversationInvalidated(convId))
+      throw new WorkbenchError('CONFLICT', '原会话已失效，请新建干净会话。', 409)
     const res = await registry.runTurn(host, {
       dataDir: ctx.store.directory,
       runId,

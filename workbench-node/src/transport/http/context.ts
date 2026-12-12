@@ -7,6 +7,7 @@ import type {
   BotContextSyncService,
   BotConversationalSetupService,
   BotDelegationService,
+  ChannelMatterRuntime,
   BotExternalRequests,
   BotHandoffService,
   BotMemoryEvolutionService,
@@ -108,6 +109,8 @@ export interface SharedHttpContext {
 
 /** Scoped route context for `spec-governance` routes (projects-specs, spec-portfolio-analysis, progress-pilot). */
 export interface SpecRoutesContext extends SharedHttpContext {
+  readonly teamBridge: BotTeamBridgeService
+  readonly deliveryRepo: DeliveryRepository
   readonly workbench: Workbench
   readonly specReads: SpecReadModel
   readonly specClauses: SpecClausesService
@@ -122,6 +125,7 @@ export interface SpecRoutesContext extends SharedHttpContext {
 
 /** Scoped route context for `bot-cognition` routes (setup, delegation, iteration, media, trace, bots-deliveries). */
 export interface BotsRoutesContext extends SharedHttpContext {
+  readonly deliveryRepo: DeliveryRepository
   readonly workbench: Workbench
   readonly agentRuntimes: AgentRuntimeRegistry
   readonly chatMedia: ChatMediaStore
@@ -131,6 +135,7 @@ export interface BotsRoutesContext extends SharedHttpContext {
   readonly botExternalRequests: BotExternalRequests
   readonly botRounds: BotRoundsService
   readonly botDelegation: BotDelegationService
+  readonly botMatters: ChannelMatterRuntime
   readonly traceDiagnosis: BotTraceDiagnosisService
   readonly delivery: BotDeliveryService
   readonly mandates: BotMandateService

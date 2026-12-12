@@ -454,6 +454,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
       class="app-shell"
       :data-wiki-workspace="wikiWorkspace"
       :data-conversation-workspace="conversationWorkspace"
+      :data-bot-workspace="route.meta.conversationWorkspace === 'bots' || undefined"
       :data-rail-collapsed="railCollapsed"
       :data-project-rail-compact="!canExpandRail"
       :data-project-rail-visible="hasProjectRail"

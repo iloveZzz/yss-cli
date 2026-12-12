@@ -7,6 +7,7 @@ import BotAvatar from './BotAvatar.vue'
 
 const props = defineProps<{
   text: string
+  nextRound?: boolean
   references: BotComposerReference[]
   assistants: Assistant[]
   skills: BotSkill[]
@@ -130,7 +131,7 @@ function keydown(event: KeyboardEvent) {
       void nextTick(() => document.getElementById(optionId(index.value))?.scrollIntoView({ block: 'nearest' }))
       return
     }
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
       event.preventDefault()
       const candidate = candidates.value[index.value]
       if (candidate) pick(candidate)
@@ -202,7 +203,7 @@ function handlePaste(event: ClipboardEvent) {
         </button>
       </span>
     </div>
-    <InputGroupTextarea id="bot-draft" :model-value="text" aria-label="本轮任务" rows="2" maxlength="32000"
+    <InputGroupTextarea id="bot-draft" :model-value="text" :aria-label="nextRound ? '下一轮草稿' : '本轮任务'" rows="2" maxlength="32000"
       :disabled="disabled" :placeholder="placeholder" aria-autocomplete="list"
       :aria-controls="trigger && !status ? popupId : undefined"
       :aria-activedescendant="trigger && !status ? optionId(index) : undefined"

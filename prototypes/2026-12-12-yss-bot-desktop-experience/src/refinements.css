@@ -1,0 +1,477 @@
+/* 总览的可用宽度包含可拖动左栏。只在实际呈单列时提供分区定位。 */
+.bot-workbench .bot-stage:has(.bot-overview-scroll) {
+  container: desk-stage / inline-size;
+}
+.board-shortcuts {
+  display: none;
+}
+@container desk-stage (inline-size < 780px) {
+  .board-shortcuts:has(+ .bot-overview-scroll .bot-overview-board) {
+    display: flex;
+    flex: none;
+    justify-content: center;
+    gap: 4px;
+    padding: 5px 12px;
+    background: #ffffffa8;
+    border-bottom: 1px solid #d4e0f2;
+  }
+  .board-shortcuts button {
+    min-height: 30px;
+    font-size: 12px;
+    color: #35558c;
+  }
+}
+:root[data-design='updated'] {
+  .bot-overview-heading #bot-overview-title + p,
+  .bot-overview-filter-result:not(:has(button)) {
+    display: none;
+  }
+  .bot-overview-filters {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px 18px;
+    padding: 11px 14px;
+  }
+  .bot-overview-filter-grid {
+    min-width: 0;
+    gap: 10px;
+  }
+  .bot-overview-filter-grid [data-slot='select-trigger'] {
+    height: 30px;
+    font-size: 12px;
+  }
+  .bot-overview-filter-result {
+    grid-column: 1/-1;
+  }
+  .bot-overview-filter-title {
+    font-size: 13px;
+  }
+  .bot-overview-heading h2 {
+    font-size: 19px;
+  }
+  .bot-overview-row-meta {
+    color: #556987;
+  }
+  .bot-overview-page {
+    gap: 12px;
+  }
+  .bot-overview-row-content .bot-overview-card-header {
+    gap: 9px;
+  }
+  .bot-navigation .bot-nav-deliveries::before {
+    width: 20px;
+    height: 20px;
+  }
+}
+@container bot-overview (width < 520px) {
+  :root[data-design='updated'] .bot-overview-filters {
+    grid-template-columns: 1fr;
+  }
+  .bot-overview-heading {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+}
+
+/* 审批卡的范围、决定、回执各用一层排版。 */
+.bot-round-assistant .approval-card {
+  container: approval / inline-size;
+  padding: 13px 14px 12px;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.approval-heading,
+.decision-row,
+.answer-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+}
+.approval-heading h4 {
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.approval-phase {
+  color: #465e85;
+  font-size: 12px;
+}
+.approval-path {
+  color: #344560;
+  font-size: 13px;
+}
+.approval-card code {
+  font-size: 12.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.approval-card .bot-scope-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 9px 17px;
+  padding: 13px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.approval-card .bot-scope-facts dt {
+  font-size: 12px;
+  color: #50617a;
+}
+.approval-card .bot-scope-facts dd {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.approval-card .scope-dirs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 5px;
+  justify-self: start;
+  align-items: center;
+}
+.scope-dirs code {
+  grid-column: 1;
+}
+.scope-dirs button {
+  grid-column: 2;
+  grid-row: 1/3;
+  color: #48628a;
+  width: 27px;
+  height: 27px;
+}
+.scope-dirs span {
+  font-size: 12px;
+  grid-column: 1/-1;
+}
+.approval-note {
+  color: #53637b;
+  font-size: 12px;
+}
+.decision-row {
+  justify-content: flex-end;
+  gap: 8px;
+}
+.decision-row [data-slot='button'],
+.bot-question [data-slot='button']:not([aria-pressed]) {
+  min-height: 32px;
+  font-size: 13px;
+  padding-inline: 12px;
+}
+:root[data-design='updated'] .approval-card .decision-hint {
+  color: #536078;
+}
+:root[data-design='updated'] .approval-card[data-art] .bot-scope-facts {
+  padding-inline-end: min(24%, 166px);
+}
+:root[data-design='updated'] .approval-card[data-art] .bot-scope-facts::after {
+  top: 10%;
+  bottom: 10%;
+  right: 3%;
+  width: min(18%, 127px);
+}
+@container approval (width < 595px) {
+  :root[data-design='updated'] .approval-card[data-art] .bot-scope-facts {
+    padding-inline-end: 12px;
+    background-image: none;
+  }
+  :root[data-design='updated'] .approval-card[data-art] .bot-scope-facts::after {
+    content: none;
+  }
+}
+@container approval (width < 415px) {
+  .approval-card .bot-scope-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+  .approval-card .bot-scope-facts dd + dt {
+    margin-top: 6px;
+  }
+  .approval-card .decision-hint {
+    flex-basis: 100%;
+  }
+  .decision-row [data-slot='button'] {
+    padding-inline: 8px;
+  }
+}
+.decision-receipt {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 5px 9px;
+  align-items: start;
+  padding: 10px 11px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--wash);
+  color: var(--ink);
+  font-size: 13px;
+}
+.decision-receipt strong {
+  font-size: 13px;
+  font-weight: 650;
+}
+.decision-receipt p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.decision-receipt small {
+  font-size: 12px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+.decision-receipt svg {
+  margin-top: 2px;
+}
+.decision-receipt[data-tone='neutral'] {
+  --wash: #f3f5f9;
+  --ink: #354b68;
+  --edge: #dce4ef;
+}
+.decision-receipt[data-tone='success'] {
+  --wash: #edf9f4;
+  --ink: #0a694d;
+  --edge: #cdece0;
+}
+.decision-receipt[data-tone='conflict'] {
+  --wash: #fff4e6;
+  --ink: #89390e;
+  --edge: #f5d2a9;
+}
+.decision-receipt[data-tone='checking'] {
+  --wash: #eff5ff;
+  --ink: #264f9b;
+  --edge: #ccdefb;
+}
+@container approval (width<480px) {
+  .decision-receipt {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .decision-receipt :is(small, button) {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+.bot-conversation :is(.bot-question h3, .approval-card, .decision-receipt):focus-visible {
+  outline: 2px solid #5b84de;
+  outline-offset: 3px;
+}
+.bot-question .answer-label {
+  min-height: 24px;
+}
+.bot-question .answer-label label {
+  font-size: 12px;
+}
+.bot-question .answer-label button[data-slot='button'] {
+  min-height: 24px;
+  color: #2858b7;
+  font-size: 12px;
+}
+.bot-question .answer-error {
+  font-size: 12px;
+  color: #ae321e;
+}
+:root[data-design] .bot-question textarea[aria-invalid='true'] {
+  border-color: #c94835;
+  box-shadow: 0 0 0 2px #c948351c;
+}
+.bot-round-actions .next-task {
+  margin-left: auto;
+  min-width: 0;
+  max-width: 100%;
+  color: #2754b1;
+}
+.bot-round-actions .next-task span:first-child {
+  flex: none;
+}
+.bot-round-actions .next-task .truncate {
+  max-width: min(220px, 35vw);
+  font-weight: 400;
+  color: #455e88;
+}
+.prior-round {
+  border-bottom: 1px solid #d5dfee;
+  padding-block-end: 16px;
+}
+.desk-latest {
+  position: absolute;
+  right: 20px;
+  bottom: 8px;
+  z-index: 3;
+  box-shadow: 0 3px 14px #1e3b6924;
+}
+.draft-tip {
+  margin: 0 0 5px;
+  color: #36578c;
+  font-size: 12px;
+}
+
+/* 把下轮补充留在原输入区，限制展开高度。 */
+.bot-workbench .bot-composer {
+  max-height: 58dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding-inline: 3px;
+}
+.queue-shelf {
+  margin-block-end: 7px;
+  border: 1px solid #d1dded;
+  border-radius: 10px;
+  background: #ffffffd9;
+  box-shadow: 0 1px 4px #1736600a;
+  overflow: hidden;
+}
+.bot-composer .queue-trigger {
+  display: flex;
+  width: 100%;
+  min-height: 34px;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 5px 10px;
+  color: #3b4d68;
+  font-size: 12px;
+}
+.queue-trigger svg {
+  width: 15px;
+  height: 15px;
+  color: #536a90;
+}
+.queue-trigger strong {
+  font-weight: 550;
+  flex-shrink: 0;
+}
+.queue-trigger .queue-action {
+  margin-inline-start: auto;
+  color: #2f56a4;
+  flex: none;
+}
+.queue-last {
+  font-weight: 400;
+  font-size: 12px;
+  color: #505f75;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-inline-size: 0;
+}
+.queue-shelf[data-open='true'] .queue-arrow {
+  transform: rotate(180deg);
+}
+.queue-panel {
+  max-height: min(30dvh, 252px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border-top: 1px solid #dfe6f2;
+}
+:root[data-design] .bot-composer .queue-panel [aria-label='下轮补充队列'] {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: #f9fbff;
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 8px 10px;
+}
+.queue-panel [aria-label='下轮补充队列'] > div:first-child:has(strong:only-child) {
+  display: none;
+}
+.queue-panel label,
+.queue-panel [role='status'],
+.queue-panel [role='alert'],
+.queue-panel input,
+.queue-panel button {
+  font-size: 12px;
+}
+.queue-panel input,
+.queue-panel [data-slot='button'] {
+  min-height: 28px;
+}
+.queue-panel li {
+  font-size: 12px;
+}
+.queue-note {
+  padding: 6px 10px;
+  font-size: 12px;
+  color: #485a76;
+}
+.bot-composer .bot-delivery-panel {
+  max-height: 15dvh;
+  overflow: auto;
+}
+.bot-composer .bot-input textarea {
+  max-height: min(13dvh, 128px);
+}
+@media (height < 750px) {
+  .bot-composer .queue-panel {
+    max-height: 23dvh;
+  }
+  .bot-workbench .bot-composer {
+    padding-block: 5px 6px;
+  }
+  .bot-composer .queue-trigger {
+    min-height: 30px;
+  }
+  .bot-composer .bot-input textarea {
+    min-height: 35px;
+  }
+  .approval-card .bot-scope-facts {
+    padding-block: 10px;
+    row-gap: 6px;
+  }
+}
+@media (forced-colors: active) {
+  .decision-receipt,
+  .queue-shelf {
+    border: 1px solid CanvasText;
+  }
+}
+
+:root[data-design] .bot-round-assistant .approval-card .decision-receipt[data-tone] {
+  color: var(--ink);
+}
+.decision-receipt[data-tone='failed'] {
+  --wash: #fff0ef;
+  --ink: #9e2b22;
+  --edge: #f5c8c4;
+}
+.queue-panel [aria-label='下轮补充队列'] > div:first-child strong {
+  display: none;
+}
+.queue-panel [aria-label='下轮补充队列'] > div:first-child:has(button) {
+  justify-content: flex-end;
+}
+:root[data-design='updated'] .bot-round-assistant .bot-question button[aria-pressed] {
+  min-height: 31px;
+  font-size: 13px;
+}
+:root[data-design='updated'] .bot-round-assistant .bot-question textarea {
+  font-size: 13px;
+}
+:root[data-design='updated'] .bot-question .answer-label button:hover {
+  background: #edf3ff;
+}
+.prior-round > .bot-round-assistant > p {
+  line-height: 1.7;
+  margin-block: 6px;
+  overflow-wrap: anywhere;
+}
+.current-round .bot-round-assistant > .muted {
+  font-size: 12px;
+  line-height: 1.6;
+  margin-block: 6px;
+}
+@media (max-height: 670px) {
+  .bot-workbench .bot-composer:has(.queue-shelf[data-open='true']) .bot-input textarea {
+    max-height: 48px;
+  }
+}

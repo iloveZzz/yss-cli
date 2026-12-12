@@ -64,7 +64,7 @@ export class BotQueuedNotesService {
     return this.store.extensionRows(BOT_QUEUED_NOTE_KIND)
       .map(asNote)
       .filter((n): n is StoredQueuedNote => n !== null)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .sort((a, b) => String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')))
   }
 
   list(filter?: { targetKind?: QueuedNoteTargetKind, targetId?: string, includeTerminal?: boolean }): StoredQueuedNote[] {
@@ -347,7 +347,7 @@ export class BotQueuedNotesService {
   }
 
   /** FR-02.3: Category B invalidation immediately disarms auto-continue and moves queued/ready notes to `unconsumed_retained`. */
-  cancelForCategoryB(conversationId: string, reason: string): StoredQueuedNote[] {
+  cancelForCategoryB(conversationId: string, reason: string, inTx = false): StoredQueuedNote[] {
     const pending = this.allNotes().filter(
       n => n.targetKind === 'conversation'
         && n.targetId === conversationId
@@ -356,7 +356,7 @@ export class BotQueuedNotesService {
     if (pending.length === 0) return []
     const now = new Date().toISOString()
     const retained: StoredQueuedNote[] = []
-    this.store.mutateExtension(() => {
+    const apply = () => {
       for (const note of pending) {
         const next: StoredQueuedNote = {
           ...note,
@@ -370,8 +370,9 @@ export class BotQueuedNotesService {
         retained.push(next)
       }
       return { changed: true, result: { count: retained.length } }
-    })
-    this.onChanged?.()
+    }
+    if (inTx) apply()
+    else { this.store.mutateExtension(apply); this.onChanged?.() }
     return retained
   }
 

@@ -1,6 +1,7 @@
 import { existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
+import { scanStructuredSecrets } from '../../domain/bot-memory-security.js'
 import type { GuiRoundBroker } from '../../../execution-sandbox/index.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { readJob } from '../../../../kernel/storage/local-activities.js'
@@ -346,7 +347,7 @@ export function finalizeRound(
   }
 
   // FR-05.1: Deterministic zero-LLM episodic work log write (Fail-Closed secret scan inside service).
-  ctx.episodicLog?.record({
+  if (!params.matterId) ctx.episodicLog?.record({
     scopeKind: params.isChannel ? 'channel' : 'solo',
     assistantId,
     channelId: params.channelId,
@@ -403,6 +404,15 @@ export function finalizeRound(
         ctx.queuedNotes.revertConsumedToRetained(settled.notes.map(n => n.id), '原会话已归档或已失效，已保留未消费条目。')
       }
     }
+  }
+  if (params.matterId && ctx.matters) {
+    const safe = scanStructuredSecrets('matter-round', fullRoundReplyText).clean
+    ctx.matters.reconcile(ctx.matters.service.require(params.matterId).conversationId)
+    ctx.matters.service.updateRound(params.matterId, jobId, {
+      status: finalStatus === 'completed' || finalStatus === 'interrupted' || finalStatus === 'canceled' ? finalStatus : 'failed',
+      reason: finalError?.message ?? null, changedFiles: files.map(f => f.path),
+      summary: safe ? finalReplyText.slice(0, 4000) : '回报含敏感数据，内容已隐藏。',
+    })
   }
   const delegation = ctx.getDelegation()
   if (delegation) {
@@ -555,11 +565,14 @@ export function answerRoundInput(
       ...(isWriteApproval || isGuiApproval ? [] : [{ jobId: id, kind: 'botQuestionResult', payload: { requestId: parsed.requestId, answer: answerText }, createdAt: now }]),
     ],
   })
+  if (typeof bot.matterId === 'string' && active.waiters.size === 1) {
+    ctx.matters?.service.updateRound(bot.matterId, id, { status: 'running' })
+  }
   waiter.resolve(parsed.value)
   if (nextJob.status === 'running') {
     const delegationObj = asObject(bot.delegation)
     if (typeof delegationObj.delegationId === 'string') {
-      ctx.getDelegation()?.onChildRoundInputResolved(delegationObj.delegationId)
+      ctx.getDelegation()?.onChildRoundInputResolved(delegationObj.delegationId, id)
     }
   }
   ctx.onChanged?.()

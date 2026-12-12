@@ -18,7 +18,9 @@ import type {
   DelegationOverviewQuery,
   DelegationSharedState,
   DelegationViewAccess,
+  RestartInterruptNotice,
 } from './delegation-types.js'
+import { atAttempt } from './delegation-types.js'
 
 function hideLocalPaths(text: string): string {
   return text.replace(/(?:\/(?:Users|home|private|tmp|var|Volumes|opt|mnt|root|srv|Applications)\/|[A-Za-z]:[\\/])[^\s"'，；。]*/gu, '[本机路径]')
@@ -41,9 +43,13 @@ export class DelegationViewService {
         return typeof value === 'string' ? hideLocalPaths(value) : value
       })) as DelegationTaskRecord
     }
+    if (!access.delegatedBy && task.targetProjectId && access.allowedProjectIds && !access.allowedProjectIds.has(task.targetProjectId)) {
+      return { visible: false, task }
+    }
     // B-6: delegatedBy NEVER sees personal solo-chat delegations (zero metadata returned!)
     if (access.delegatedBy) {
-      if (!task.parentChannelId) {
+      if (!task.parentChannelId || !access.allowedProjectIds?.size || !task.targetProjectId ||
+          (task.matterId && !access.allowedProjectIds.has(task.targetProjectId))) {
         return { visible: false, task }
       }
       if (task.targetProjectId && access.allowedProjectIds && !access.allowedProjectIds.has(task.targetProjectId)) {
@@ -53,6 +59,8 @@ export class DelegationViewService {
           task: {
             ...task,
             title: '[无权查看此受托工程范围外的子任务]',
+            targetProjectId: null, targetProjectName: null, lastCalleeJobId: null,
+            waitingReason: null, queuedReason: null, timeline: [], idempotencyKey: null,
             taskBrief: '',
             expectedOutputHint: null,
             resultSummary: null,
@@ -72,6 +80,8 @@ export class DelegationViewService {
           taskBrief: '',
           resultSummary: task.resultSummary ? `${task.resultSummary.slice(0, 200)}${task.resultSummary.length > 200 ? '…' : ''}` : null,
           structuredResult: null,
+          expectedOutputHint: null, changeFilePaths: [], failureDetail: null, timeline: [],
+          waitingReason: null, queuedReason: null, lastCalleeJobId: null, idempotencyKey: null,
           calleeConversationId: null,
           evidenceRef: null,
           attempts: [],
@@ -109,12 +119,32 @@ export class DelegationViewService {
     const isStalled = this.state.ports?.isStalled() === true
     const canOperate = !access.readOnly && !access.delegatedBy && !masked && access.kind !== 'mobile'
     const isLocalOwner = (access.kind === 'owner' || access.kind === 'local') && !access.delegatedBy
+    let batch = task.batchId && !masked ? this.ledger.getBatch(task.batchId) : null
+    const visited = new Set<string>()
+    while (batch?.forwardedToBatchId && !visited.has(batch.id)) {
+      visited.add(batch.id)
+      const next = this.ledger.getBatch(batch.forwardedToBatchId)
+      if (!next || next.memberAttempts?.[task.id] !== task.attemptCount || next.matterId !== batch.matterId
+          || next.wakeTargetAssistantId !== batch.wakeTargetAssistantId) break
+      batch = next
+    }
+    const receipt = batch?.receiptStatus ? {
+      batchId: batch.id, status: batch.receiptStatus, recipientId: batch.wakeTargetAssistantId, coldRecoveryAt: batch.coldRecoveryAt,
+      reason: !canOperate || !batch.wakeCancelReason ? null
+        : isLocalOwner ? batch.wakeCancelReason : hideLocalPaths(batch.wakeCancelReason),
+      canRecover: canOperate && !isStalled && (batch.wakeStatus === 'interrupted' || !!batch.paused)
+        && batch.delegationIds.some(id => {
+          const member = this.ledger.getTask(id)
+          return member && member.status !== 'interrupted' && member.status !== 'canceled'
+        }),
+    } : undefined
     return {
       task,
+      receipt,
       calleeArchived,
-      canRetry: canOperate && !isStalled && !calleeArchived && isDelegationRetryable(task.status),
+      canRetry: canOperate && !isStalled && !calleeArchived && !task.summaryBatchId && isDelegationRetryable(task.status),
       canCancel: canOperate && isDelegationNonTerminal(task.status),
-      canReconcileUnverifiable: isLocalOwner && !isStalled && task.status === 'unverifiable',
+      canReconcileUnverifiable: canOperate && isLocalOwner && !isStalled && task.status === 'unverifiable',
       canOpenConversation: canOperate && Boolean(task.calleeConversationId),
       canViewTrace: canOperate && Boolean(task.lastCalleeJobId),
       ...(masked ? { maskedUnauthorized: true } : {}),
@@ -134,8 +164,19 @@ export class DelegationViewService {
     const queuedCount = visible.filter(v => v.task.status === 'queued').length
     const waitingChildrenCount = visible.filter(v => v.task.status === 'waiting_children').length
     const waitingHumanCount = visible.filter(v => v.task.status === 'waiting_human').length
-    const restartNotice = this.state.restartInterruptNotices.get(cid) ?? null
-    const pendingWakeup = (this.state.pendingWakeupsByConv.get(cid)?.length ?? 0) > 0
+    const unresolved = visible.filter(v => v.receipt && !['processed', 'aborted'].includes(v.receipt.status)
+      && !isDelegationNonTerminal(v.task.status) && !['interrupted', 'canceled'].includes(v.task.status))
+    const pendingWakeup = unresolved.length > 0
+    const interrupted = visible.filter(v => v.task.status === 'interrupted' && !v.task.summaryBatchId)
+    const cold = unresolved.filter(v => v.receipt?.coldRecoveryAt)
+    const traces = new Set([...interrupted, ...cold].map(v => v.task.traceId))
+    const restartNotice: RestartInterruptNotice | null = traces.size ? {
+      interruptedCount: interrupted.length,
+      completedCount: visible.filter(v => traces.has(v.task.traceId) && v.task.status === 'completed').length,
+      pendingSummaryCount: new Set(cold.map(v => v.receipt?.batchId)).size,
+      traceIds: [...traces],
+      at: (interrupted[0] ?? cold[0])!.task.updatedAt,
+    } : null
     const rawIsolated = this.ledger.allTasks().find(t => t.calleeConversationId === cid) ?? null
     let isolatedTask: DelegationTreeNodeView | null = null
     if (rawIsolated) {
@@ -246,11 +287,15 @@ export class DelegationViewService {
     limit: number,
     access: DelegationViewAccess,
     signal?: AbortSignal,
+    attempt?: number,
   ) {
     if (access.readOnly || access.kind === 'mobile' || access.delegatedBy) {
       throw new WorkbenchError('FORBIDDEN', '只读或受托入口禁止查阅子任务完整正文。', 403)
     }
-    const task = this.ledger.requireTask(delegationId)
+    const task = atAttempt(this.ledger.requireTask(delegationId), attempt)
+    if (task.targetProjectId && access.allowedProjectIds && !access.allowedProjectIds.has(task.targetProjectId)) {
+      throw new WorkbenchError('FORBIDDEN', '当前入口无权查阅该工程的原始回报。', 403)
+    }
     if (task.failureCode === 'secret_detected') {
       return {
         delegationId: task.id,
@@ -273,8 +318,9 @@ export class DelegationViewService {
       }
     }
     const reply = await publicJobReply(this.state.store, task.lastCalleeJobId, signal ?? AbortSignal.timeout(5000))
-    const fullText = (reply.text || '').trim()
-    if (fullText && !scanStructuredSecrets('delegation-reply-view', fullText).clean) {
+    const original = (reply.text || '').trim()
+    const fullText = access.kind === 'dsh' ? hideLocalPaths(original) : original
+    if (reply.truncated || !scanStructuredSecrets('delegation-reply-view', original).clean) {
       throw new WorkbenchError('FORBIDDEN', '子任务完整正文命中疑似真实凭据/密钥，已阻断读取。', 403)
     }
     const boundedLimit = Math.min(

@@ -1,3 +1,4 @@
+import { ACTIVE_MANDATE_STATUSES, MANDATE_STATUSES } from '../domain/mandate-state-machine.js'
 import { z } from 'zod'
 import { createTypedCollection, type IndexedJsonPath, type TypedCollection } from '../../../kernel/storage/typed-collection.js'
 import type { RegisteredRecordKind } from '../../../kernel/storage/record-ownership.js'
@@ -70,7 +71,9 @@ export class DeliveryRepository {
       this.collections.set(cfg.kind, createTypedCollection(store, {
         owner: 'delivery-autonomy',
         kind: cfg.kind as RegisteredRecordKind,
-        writeSchema: cfg.failClosed ? coreExecutionSchema : looseObjectSchema,
+        writeSchema: cfg.kind === 'botDelivery'
+          ? z.object({ id: z.string().min(1), status: z.enum(['draft', 'review', 'running', 'admissionPending', 'stopPending', 'canceling', 'canceled', 'passed', 'returned']) }).passthrough()
+          : cfg.failClosed ? coreExecutionSchema : looseObjectSchema,
         readSchema: cfg.kind === 'botDelivery'
           ? botDeliveryReadSchema
           : (cfg.failClosed ? coreExecutionSchema : looseObjectSchema),
@@ -106,8 +109,18 @@ export class DeliveryRepository {
     return readEvidenceBasisText(this.store, evidenceId, frozen)
   }
 
-  countPendingDeliveries(): number {
-    return this.list(DELIVERY_TASK_KIND).filter(row => row.pendingRequest != null).length
+  teamIdsForProject(projectId: string) {
+    const ids = new Set<string>()
+    for (const row of this.list(DELIVERY_TASK_KIND)) {
+      const task = asDeliveryTask(row)
+      const binding = task?.teamBinding
+      if (!task || binding?.mode !== 'teamBound' || binding.bindingState === 'ended') continue
+      const scope = currentScope(task)
+      if (scope.implement.projectId !== projectId && scope.review?.projectId !== projectId) continue
+      if (!binding.projectId) throw new WorkbenchError('FORBIDDEN', '无法核实绑定的团队项目。', 403)
+      ids.add(binding.projectId)
+    }
+    return [...ids].sort()
   }
 
   listActiveTeamCandidatesForSpec(specId: string) {
@@ -183,7 +196,9 @@ export class MandateRepository {
       this.collections.set(cfg.kind, createTypedCollection(store, {
         owner: 'delivery-autonomy',
         kind: cfg.kind as RegisteredRecordKind,
-        writeSchema: cfg.failClosed ? coreExecutionSchema : looseObjectSchema,
+        writeSchema: cfg.kind === 'botDeliveryMandate'
+          ? z.object({ id: z.string().min(1), status: z.enum(MANDATE_STATUSES) }).passthrough()
+          : cfg.failClosed ? coreExecutionSchema : looseObjectSchema,
         readSchema: cfg.failClosed ? coreExecutionSchema : looseObjectSchema,
         readFailurePolicy: cfg.failClosed ? 'fail-closed' : 'quarantine-and-warn',
         indexedPaths: cfg.indexes,
@@ -213,12 +228,21 @@ export class MandateRepository {
     return this.collection(kind).save(id, payload)
   }
 
-  /** Indexed count of active (`running` | `pausing`) mandates using Schema v5 `$.status` index (FR-01 / FR-02). */
+  protectProjectFactsInTx(projectId: string, reason: string) {
+    for (const m of this.list('botDeliveryMandate')) {
+      if (![m.implement, m.autoReview].some(role => (role as ModelRow | undefined)?.projectId === projectId)) continue
+      if (!['running', 'queued', 'frozen', 'auto_review', 'paused', 'suspended'].includes(String(m.status))) continue
+      this.store.writeExtension('mandateFactInvalidation', String(m.id), { projectId, reason, revisionNo: m.revisionNo })
+    }
+  }
+
+  factInvalidation(id: string, revisionNo: number) {
+    const row = this.store.extensionById('mandateFactInvalidation', id)
+    return row?.revisionNo === revisionNo ? String(row.reason) : undefined
+  }
+
   countActiveMandates(): number {
-    return (
-      this.listByIndex('botDeliveryMandate', '$.status', 'running').length +
-      this.listByIndex('botDeliveryMandate', '$.status', 'pausing').length
-    )
+    return this.list('botDeliveryMandate').filter(m => ACTIVE_MANDATE_STATUSES.has(m.status as typeof MANDATE_STATUSES[number])).length
   }
 }
 

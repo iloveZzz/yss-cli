@@ -68,6 +68,7 @@ export class BotHandoffService {
     this.callbacks = {
       isStalled: deps.isStalled,
       isConversationBusy: deps.isConversationBusy,
+      hasPendingCoordination: deps.hasPendingCoordination,
       onChanged: deps.onChanged,
     }
   }
@@ -285,6 +286,9 @@ export class BotHandoffService {
     }
     if (this.activeDraftingByConv.has(cid)) {
       throw new WorkbenchError('CONFLICT', '当前会话正在生成结构化交接摘要，请勿重复发起。', 409)
+    }
+    if (this.callbacks.hasPendingCoordination?.(cid)) {
+      throw new WorkbenchError('CONFLICT', '当前对话还有未结事项或待核对委派，请先办结或终止，再交接对话。', 409)
     }
     if (this.callbacks.isConversationBusy?.(cid)) {
       throw new WorkbenchError('CONFLICT', '仅空闲态会话允许生成结构化交接摘要（当前有运行中或待答复轮次）。', 409)
@@ -544,6 +548,11 @@ export class BotHandoffService {
       const channels = catalogRaw.channels as ModelRow[]
       const chIdx = channels.findIndex(c => c.id === sourceConv.ownerId)
       if (chIdx >= 0) {
+        if (channels[chIdx]?.currentId !== draft.sourceConversationId || this.callbacks.hasPendingCoordination?.(draft.sourceConversationId)) {
+          throw new WorkbenchError('CONFLICT', '来源对话已变化或仍有未结事项，请返回原对话核对。', 409)
+        }
+        records.push({ kind: 'botConversation', id: draft.sourceConversationId,
+          payload: { ...sourceConv, archived: true, grant: null, version: Number(sourceConv.version ?? 0) + 1 } })
         const nextChannels = [...channels]
         nextChannels[chIdx] = { ...nextChannels[chIdx]!, currentId: newConvId }
         records.push({

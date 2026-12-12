@@ -300,12 +300,12 @@ export class BotContextSyncService {
    * - Invoke callbacks to cancel Queued Notes auto-continue, close Heartbeats directly to `closed`,
    *   abort/block handoff drafts, and exclude episodic logs from future 48h briefs.
    */
-  invalidateConversation(conversationId: string, reason: string): boolean {
+  invalidateConversation(conversationId: string, reason: string, inTx = false): boolean {
     const now = new Date().toISOString()
     const conv = this.directoryRepo.findForWrite(BOT_CONVERSATION_KIND, conversationId)
     if (!conv) return false
     const sess = this.getSessionForWrite(conversationId)
-    const alreadyInvalidated = sess?.invalidatedNeedsFresh === true
+    if (sess?.invalidatedNeedsFresh) return false
     const nextSess: StoredConversationSession = sess
       ? {
           ...sess,
@@ -352,9 +352,10 @@ export class BotContextSyncService {
       aggregateId: conversationId,
       payload: { conversationId, reason },
     }]
-    if (this.unitOfWork) this.unitOfWork.commitEffects({ records }, events)
+    if (inTx) this.unitOfWork!.applyInTx({ records }, events)
+    else if (this.unitOfWork) this.unitOfWork.commitEffects({ records }, events)
     else this.store.commitEffects({ records })
-    if (!alreadyInvalidated) this.onChanged?.()
+    if (!inTx) this.onChanged?.()
     return true
   }
 
@@ -427,27 +428,28 @@ export class BotContextSyncService {
    * repo facts removed or secret-blocked, project archived or permission revoked).
    * Cascades to bound conversations, prepared Delivery previews (409 on send), and running Mandates (suspend).
    */
-  invalidateProjectBoundContexts(projectId: string, reason: string): string[] {
+  invalidateProjectBoundContexts(projectId: string, reason: string, inTx = false, cutoff?: string): string[] {
     const affected: string[] = []
     for (const conv of this.directoryRepo.list(BOT_CONVERSATION_KIND)) {
       const cid = String(conv.id ?? '')
-      if (!cid || conv.archived === true) continue
+      // Archived conversations can be restored later and keep their native session.
+      if (!cid) continue
       const checkout = conv.checkout && typeof conv.checkout === 'object' && !Array.isArray(conv.checkout)
         ? (conv.checkout as ModelRow)
         : null
       if (String(checkout?.projectId ?? '') !== projectId) continue
-      const sess = this.getSession(cid)
-      if (!sess && this.jobLedger.listJobsByConversationId(cid).length === 0) continue
-      this.invalidateConversation(cid, reason)
+      if (cutoff && (!conv.createdAt || String(conv.createdAt) > cutoff)) continue
+      this.invalidateConversation(cid, reason, inTx)
       affected.push(cid)
     }
+    if (inTx) return affected
     if (this.unitOfWork) {
       this.unitOfWork.run((tx) => {
         tx.emit({
           type: DOMAIN_EVENT_TYPES.BOT_PROJECT_INVALIDATED,
           aggregateId: projectId,
           projectId,
-          payload: { projectId, reason },
+          payload: { projectId, reason, cutoff },
         })
         return { changed: false, result: { ok: true } }
       })

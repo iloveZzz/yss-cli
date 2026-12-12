@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { renderPortrait } from '../schemas/portrait'
 import { computed } from 'vue'
 import { chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '@/services/workbench-bots'
 
@@ -6,12 +7,14 @@ const props = withDefaults(defineProps<{ avatar?: BotAvatarChoice; identity?: st
 const appearance = computed(() => isBotAvatar(props.avatar) ? props.avatar : props.identity
   ? chooseBotAvatar([], props.identity)
   : { shape: 'side-part', color: 'slate' })
+const felt = computed(() => !props.swatch && isBotAvatar(props.avatar) ? renderPortrait(props.avatar) : undefined)
 </script>
 
 <template>
-  <span class="bot-avatar" :data-shape="appearance.shape" :data-color="appearance.color" :data-swatch="swatch || undefined"
+  <span class="bot-avatar" :data-felt="felt ? true : undefined" :data-shape="appearance.shape" :data-color="appearance.color" :data-swatch="swatch || undefined"
     :style="{ '--bot-avatar-size': size + 'px' }" aria-hidden="true">
-    <template v-if="!swatch">
+    <img v-if="felt" :src="felt.src" :style="{ filter: felt.filter }" alt="" draggable="false" />
+    <template v-else-if="!swatch">
       <span class="bot-avatar-back-hair"></span>
       <span class="bot-avatar-jacket"></span>
       <span class="bot-avatar-neck"></span>
@@ -114,4 +117,20 @@ const appearance = computed(() => isBotAvatar(props.avatar) ? props.avatar : pro
 @media (forced-colors: active) {
   .bot-avatar { forced-color-adjust: none; border: 1px solid CanvasText; }
 }
+.bot-avatar[data-felt] {
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+  overflow: visible;
+  filter: drop-shadow(0 1px 1px #3923131c) drop-shadow(0 2px 2px #6a461c10);
+}
+.bot-avatar img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.bot-avatar[data-swatch][data-color="indigo"] { background: #5666d8; }
+.bot-avatar[data-swatch][data-color="teal"] { background: #43bb90; }
+.bot-avatar[data-swatch][data-color="marine"] { background: #2fb5bc; }
+.bot-avatar[data-swatch][data-color="plum"] { background: #a866d7; }
+.bot-avatar[data-swatch][data-color="rust"] { background: #e48443; }
+.bot-avatar[data-swatch][data-color="gold"] { background: #efbb40; }
+.bot-avatar[data-swatch][data-color="moss"] { background: #8caf56; }
+.bot-avatar[data-swatch][data-color="slate"] { background: #728294; }
 </style>

@@ -1,3 +1,4 @@
+import { checkProjectAccess } from '../project-access.js'
 import type { Express, Request } from 'express'
 import { loadRepoProjectFacts } from '../../../contexts/bot-cognition/index.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
@@ -295,12 +296,9 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
     response.json({ items: ctx.memoryFacts.listJournal('personal', assistantId) })
   })
 
-  app.get('/api/projects/:projectId/facts', (request, response) => {
-    const actor = extractActor(request)
+  app.get('/api/projects/:projectId/facts', ctx.localRead(async (request) => {
     const projectId = identifier.parse(request.params.projectId)
-    if (actor.allowedProjectIds && !actor.allowedProjectIds.has(projectId)) {
-      throw new WorkbenchError('FORBIDDEN', '当前账号无权查阅该项目共享事实。', 403)
-    }
+    await checkProjectAccess(ctx, request, projectId, 'read')
     const local = ctx.memoryFacts.getProjectFacts(projectId)
     let repoFacts = null
     try {
@@ -312,87 +310,91 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
     } catch {
       repoFacts = null
     }
-    response.json({ ...local, repoFacts })
-  })
+    return { ...local, repoFacts }
+  }))
 
   // FR-08.2: Export selected local project facts as Markdown fragment (read-only: allowed for view, DSH read-only, delegatedBy, stalled).
-  app.get('/api/projects/:projectId/facts/export', (request, response) => {
-    const actor = extractActor(request)
+  app.get('/api/projects/:projectId/facts/export', ctx.localRead(async (request) => {
     const projectId = identifier.parse(request.params.projectId)
-    if (actor.allowedProjectIds && !actor.allowedProjectIds.has(projectId)) {
-      throw new WorkbenchError('FORBIDDEN', '当前账号无权导出该项目共享事实。', 403)
-    }
+    await checkProjectAccess(ctx, request, projectId, 'read')
     const rawIds = typeof request.query.factIds === 'string' && request.query.factIds.trim()
       ? request.query.factIds.split(',').map(s => s.trim()).filter(Boolean)
       : undefined
-    response.json(ctx.memoryFacts.exportMarkdownFragment(projectId, rawIds))
-  })
+    return ctx.memoryFacts.exportMarkdownFragment(projectId, rawIds)
+  }))
 
-  app.post('/api/projects/:projectId/facts/:factId/lock', (request, response) => {
+  app.post('/api/projects/:projectId/facts/:factId/lock', ctx.localRead(async (request) => {
     const actor = extractActor(request)
     const projectId = identifier.parse(request.params.projectId)
+    await checkProjectAccess(ctx, request, projectId, 'report')
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
     const locked = body.locked === true
     const expectedRevision = typeof body.expectedRevision === 'number' ? body.expectedRevision : undefined
     const out = ctx.memoryFacts.setFactLocked(projectId, request.params.factId, locked, expectedRevision, actor)
-    response.json(out)
-  })
+    return out
+  }))
 
-  app.post('/api/projects/:projectId/facts/suppressions/clear', (request, response) => {
+  app.post('/api/projects/:projectId/facts/suppressions/clear', ctx.localRead(async (request) => {
     const actor = extractActor(request)
     if (actor.delegatedBy || !actor.hasProjectReportPermission) {
       throw new WorkbenchError('FORBIDDEN', '仅具备项目 report 权限的成员可清除项目事实抑重记录。', 403)
     }
     const projectId = identifier.parse(request.params.projectId)
+    await checkProjectAccess(ctx, request, projectId, 'report')
     const cleared = ctx.memoryFacts.clearSuppressions('project_fact', projectId)
-    response.json({ ok: true, cleared })
-  })
+    return { ok: true, cleared }
+  }))
 
-  app.post('/api/projects/:projectId/facts', (request, response) => {
+  app.post('/api/projects/:projectId/facts', ctx.localRead(async (request) => {
     const actor = extractActor(request)
     const projectId = identifier.parse(request.params.projectId)
+    await checkProjectAccess(ctx, request, projectId, 'report')
     const out = ctx.memoryFacts.upsertFact(projectId, request.body, {
       delegatedBy: actor.delegatedBy,
       hasProjectReportPermission: actor.hasProjectReportPermission,
     })
-    response.json(out)
-  })
+    return out
+  }))
 
-  app.post('/api/projects/:projectId/facts/:factId/archive', (request, response) => {
+  app.post('/api/projects/:projectId/facts/:factId/archive', ctx.localRead(async (request) => {
     const actor = extractActor(request)
     const projectId = identifier.parse(request.params.projectId)
+    await checkProjectAccess(ctx, request, projectId, 'report')
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
     const expectedRevision = typeof body.expectedRevision === 'number' ? body.expectedRevision : undefined
     const out = ctx.memoryFacts.archiveOrDeleteFact(projectId, request.params.factId, 'archive', expectedRevision, actor)
-    response.json(out)
-  })
+    return out
+  }))
 
-  app.post('/api/projects/:projectId/facts/:factId/reject', (request, response) => {
+  app.post('/api/projects/:projectId/facts/:factId/reject', ctx.localRead(async (request) => {
     const actor = extractActor(request)
     const projectId = identifier.parse(request.params.projectId)
+    await checkProjectAccess(ctx, request, projectId, 'report')
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
     const expectedRevision = typeof body.expectedRevision === 'number' ? body.expectedRevision : undefined
     const out = ctx.memoryFacts.archiveOrDeleteFact(projectId, request.params.factId, 'reject', expectedRevision, actor)
-    response.json(out)
-  })
+    return out
+  }))
 
-  app.delete('/api/projects/:projectId/facts/:factId', (request, response) => {
+  app.delete('/api/projects/:projectId/facts/:factId', ctx.localRead(async (request) => {
     const actor = extractActor(request)
     const projectId = identifier.parse(request.params.projectId)
+    await checkProjectAccess(ctx, request, projectId, 'report')
     const rawRev = request.query.expectedRevision
     const expectedRevision = typeof rawRev === 'string' && rawRev ? Number(rawRev) : undefined
     const out = ctx.memoryFacts.archiveOrDeleteFact(projectId, request.params.factId, 'delete', expectedRevision, actor)
-    response.json(out)
-  })
+    return out
+  }))
 
-  app.post('/api/projects/:projectId/facts/undo', (request, response) => {
+  app.post('/api/projects/:projectId/facts/undo', ctx.localRead(async (request) => {
     const actor = extractActor(request)
     const projectId = identifier.parse(request.params.projectId)
+    await checkProjectAccess(ctx, request, projectId, 'report')
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
     const expectedRevision = typeof body.expectedRevision === 'number' ? body.expectedRevision : undefined
-    const out = ctx.memoryFacts.undoProjectFact(projectId, expectedRevision, actor)
-    response.json(out)
-  })
+    const out = ctx.memoryFacts.undoProjectFact(projectId, expectedRevision, actor, opaqueId.parse(body.targetId))
+    return out
+  }))
 
   // === FR-06.3: Local Cross-Session Full-Text Search ===
   app.get('/api/bots/search', (request, response) => {
@@ -503,16 +505,19 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
     response.json(result)
   })
 
-  app.post('/api/bots/overview/proposals/review-fact', (request, response) => {
+  app.post('/api/bots/overview/proposals/review-fact', ctx.localRead(async (request) => {
     const actor = extractActor(request)
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
     if (body.targetLayer === 'personal' || body.targetAssistantId) {
       throw new WorkbenchError('FORBIDDEN', '项目共享事实候选锁定原项目归属，严禁跨层改绑为个人单聊记忆。', 403)
     }
     const projectId = identifier.parse(body.projectId)
+    await checkProjectAccess(ctx, request, projectId, 'report')
     const factId = typeof body.factId === 'string' && body.factId.trim() ? body.factId.trim() : ''
     const expectedRevision = typeof body.expectedRevision === 'number' ? body.expectedRevision : undefined
-    const decision = body.decision === 'reject' ? 'reject' : 'confirm'
+    const decision = body.decision
+    if ((decision !== 'reject' && decision !== 'confirm') || expectedRevision === undefined)
+      throw new WorkbenchError('INVALID_INPUT', '请提交明确的审核决定及候选事实版本。', 400)
     if (!factId) throw new WorkbenchError('INVALID_INPUT', '缺少候选项目事实 ID。', 400)
 
     const result = decision === 'reject'
@@ -520,13 +525,14 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
       : ctx.memoryFacts.upsertFact(projectId, {
           expectedRevision,
           id: factId,
+          confirmCandidateOnly: true,
           topic: typeof body.topic === 'string' && body.topic.trim() ? body.topic.trim() : '默认',
           text: String(body.text ?? ''),
           pinned: body.pinned !== false,
           state: 'saved',
         }, actor)
-    response.json(result)
-  })
+    return result
+  }))
 
   // === FR-05: Deterministic Zero-LLM Episodic Work Logs ===
   app.get('/api/bots/episodic-logs', (request, response) => {
@@ -741,16 +747,19 @@ export function registerBotIterationRoutes(app: Express, ctx: BotsRoutesContext)
     return { plan }
   }))
 
-  app.post('/api/bots/tidy-plans/:id/apply', (request, response) => {
+  app.post('/api/bots/tidy-plans/:id/apply', ctx.localRead(async (request) => {
     const planId = opaqueId.parse(request.params.id)
     const actor = extractActor(request)
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
     const selectedOpIds = Array.isArray(body.selectedOpIds)
       ? body.selectedOpIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
       : []
+    const plan = ctx.memoryEvolution.listTidyPlans().find(item => item.id === planId)
+    if (!plan) throw new WorkbenchError('NOT_FOUND', '体检计划不存在。', 404)
+    if (plan.scope === 'project_fact') await checkProjectAccess(ctx, request, plan.ownerId, 'report')
     const out = ctx.memoryEvolution.applyTidyPlan(planId, selectedOpIds, actor)
-    response.json(out)
-  })
+    return out
+  }))
 
   app.post('/api/bots/tidy-plans/:id/dismiss', (request, response) => {
     const planId = opaqueId.parse(request.params.id)

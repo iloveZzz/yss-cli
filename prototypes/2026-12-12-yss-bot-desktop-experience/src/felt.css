@@ -1,0 +1,288 @@
+/* 原有头像仍负责选择、身份和回退。小尺寸用毛毡角色原图。 */
+:root[data-design='updated'] {
+  --desk-icons: url('./art/felt/workbench.webp');
+  --felt-shadow: drop-shadow(0 1px 1px #3923131c) drop-shadow(0 2px 2px #6a461c10);
+
+  .bot-topbar-identity .bot-workspace-icon {
+    background: linear-gradient(145deg, #fff 2%, #e9f3ff 70%, #d6e8ff);
+    box-shadow:
+      inset 0 1px 1px white,
+      inset 0 -2px 4px #7e9dc222,
+      0 2px 7px #2037631c;
+    border-radius: 30%;
+  }
+  .bot-topbar-identity .bot-workspace-icon::before {
+    content: '';
+    inset: 10%;
+    height: 80%;
+    width: 80%;
+    background: url('./art/felt/blue.webp') center/contain no-repeat;
+    filter: drop-shadow(0 2px 1px #06368723);
+  }
+  .bot-topbar-identity .bot-workspace-icon::after {
+    content: none;
+  }
+
+  :is(
+      .bot-workbench,
+      .bot-topbar-center-wrap,
+      .bot-nav-sheet,
+      .preview-results,
+      .preview-inspector,
+      .bot-reminders-sheet,
+      [data-slot='dropdown-menu-content'],
+      [data-slot='popover-content'],
+      .assistant-profile
+    )
+    .bot-avatar[data-felt] {
+    background: var(--felt-art) center/contain no-repeat;
+    box-shadow: none;
+    border-radius: 0;
+    overflow: visible;
+    filter: var(--felt-shadow);
+    & > span {
+      display: none;
+    }
+  }
+  .bot-navigation .bot-entry-main > .bot-avatar[data-felt],
+  .bot-overview-card-header > .bot-avatar[data-felt] {
+    background-size: 100%;
+    scale: 1.1;
+  }
+  .bot-topic-bar .bot-topic-tab-avatar {
+    overflow: visible;
+  }
+  .bot-stacked-avatars:has(> .bot-avatar[data-felt]:nth-child(2):last-child) {
+    position: relative;
+    & > .bot-avatar {
+      position: absolute;
+      width: 72%;
+      height: 72%;
+    }
+    & > .bot-avatar:first-child {
+      left: -3%;
+      top: 0;
+      rotate: -8deg;
+    }
+    & > .bot-avatar:last-child {
+      right: -2%;
+      bottom: -1%;
+      rotate: 8deg;
+    }
+  }
+
+  .bot-avatar-dialog .desk-avatar-choice .bot-avatar[data-felt] {
+    background: var(--felt-art) center/contain no-repeat;
+    border-radius: 0;
+    filter: var(--felt-shadow);
+    box-shadow: none;
+    & > span {
+      display: none;
+    }
+  }
+  .desk-avatar-choice {
+    display: grid;
+    justify-items: center;
+    gap: 12px;
+  }
+  .desk-duplicate {
+    line-height: 1.5;
+    font-size: 12px;
+    color: #455976;
+    text-align: center;
+  }
+  .desk-duplicate[data-shared='true'] {
+    color: #874113;
+    font-weight: 550;
+  }
+  .bot-avatar-dialog .bot-avatar-preview-name {
+    color: #43516c;
+  }
+  .bot-avatar-dialog .bot-avatar-preview {
+    background: linear-gradient(150deg, #fff2dd, #edf4ff 50%, #ebe8fc);
+  }
+  .bot-avatar-dialog .bot-avatar-option[data-state='checked'] {
+    border-color: #3861c5;
+    background: #eaf1ff;
+  }
+
+  /* 功能入口沿用桌面工作台图集，返回、搜索、停止和权限保留线性符号。 */
+  .bot-nav-overview,
+  .bot-nav-deliveries {
+    position: relative;
+  }
+  .bot-navigation :is(.bot-nav-overview, .bot-nav-deliveries) > svg {
+    opacity: 0;
+    inline-size: 16px;
+  }
+  .bot-navigation :is(.bot-nav-overview, .bot-nav-deliveries)::before {
+    position: absolute;
+    inset-inline-start: 6px;
+    top: 50%;
+    translate: 0 -50%;
+    width: 19px;
+    height: 19px;
+    content: '';
+    background: var(--desk-icons) 0 0 /400% 400% no-repeat;
+    filter: var(--felt-shadow);
+    pointer-events: none;
+  }
+  .bot-navigation .bot-nav-deliveries::before {
+    background-position: 100% 66.6667%;
+  }
+  .bot-overview-section-icon[data-section] {
+    background: var(--desk-icons) 33.3333% 0 /400% 400% no-repeat;
+    border-radius: 0;
+    box-shadow: none;
+    filter: var(--felt-shadow);
+    & svg {
+      opacity: 0;
+    }
+  }
+  .bot-overview-section-icon[data-section='running'] {
+    background-position: 66.6667% 66.6667%;
+  }
+  .bot-overview-section-icon[data-section='recent'] {
+    background-position: 66.6667% 0;
+  }
+  .preview-delivery .delivery-glyph {
+    display: inline-block;
+    background: var(--desk-icons) 100% 66.6667% /400% 400% no-repeat;
+    width: 42px;
+    aspect-ratio: 1;
+    flex: none;
+    margin-right: 6px;
+    filter: var(--felt-shadow);
+  }
+
+  /* 图形只占核对信息右侧的空白，不改变审批步骤或操作按钮位置。 */
+  .bot-preference-card[data-art] {
+    container: approval / inline-size;
+  }
+  .bot-preference-card[data-art] .bot-scope-facts {
+    position: relative;
+    color: #233149;
+    background-color: #f4f7fc;
+    border-color: #e3e9f2;
+  }
+  @container approval (width >= 425px) {
+    .bot-preference-card[data-art] .bot-scope-facts {
+      padding-inline-end: min(32%, 215px);
+      background-image:
+        radial-gradient(ellipse 30% 105% at 97% 10%, #e3efff, transparent),
+        radial-gradient(ellipse 26% 90% at 74% 100%, #ede9ff, transparent);
+      &::after {
+        content: '';
+        position: absolute;
+        top: 8%;
+        bottom: 8%;
+        right: 2%;
+        width: min(27%, 174px);
+        background: var(--scope-image) center / contain no-repeat;
+        filter: drop-shadow(0 2px 1px #302a4310) drop-shadow(0 4px 6px #31466510);
+        pointer-events: none;
+      }
+    }
+  }
+  .bot-preference-card[data-art='files'] {
+    --scope-image: url('./art/felt/review-files.webp');
+  }
+  .bot-preference-card[data-art='window'] {
+    --scope-image: url('./art/felt/review-window.webp');
+  }
+  .decision-hint {
+    align-self: center;
+    margin-inline-end: auto;
+    font-size: 12px;
+    color: #55647a;
+  }
+  .bot-pane-settings .preview-inspector {
+    height: 100%;
+    align-content: start;
+    background: #ffffff8c;
+  }
+  .bot-avatar-live[data-active='true']::after {
+    content: none;
+    animation: none;
+    border: none;
+  }
+  .bot-round-meta .bot-avatar[data-felt] {
+    scale: 1.12;
+  }
+}
+.delivery-glyph {
+  display: none;
+}
+.assistant-profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.assistant-profile h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.assistant-profile .muted {
+  font-size: 12px;
+  margin: 2px 0 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-design='updated'] {
+    :is(.bot-entry-main, .bot-overview-row-content, .bot-topic-tab-main) .bot-avatar[data-felt] {
+      transition: transform 160ms cubic-bezier(0.22, 0.68, 0.33, 1);
+    }
+    :is(.bot-entry-main, .bot-overview-row-content, .bot-topic-tab-main):active .bot-avatar[data-felt] {
+      transform: translateY(1px) rotate(-4deg);
+    }
+    .bot-avatar-live[data-feedback='waiting'] .bot-avatar[data-felt] {
+      animation: desk-wait 440ms ease-out 1;
+    }
+    .bot-avatar-live:is([data-feedback='replied'], [data-feedback='finished']) .bot-avatar[data-felt] {
+      animation: desk-reply 360ms ease-out 1;
+    }
+  }
+}
+@keyframes desk-wait {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  35% {
+    transform: translateY(-2px) rotate(-7deg);
+  }
+  68% {
+    transform: rotate(3deg);
+  }
+}
+@keyframes desk-reply {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  24% {
+    transform: translateY(1px);
+  }
+  58% {
+    transform: translateY(-3px);
+  }
+}
+@media (forced-colors: active) {
+  :root[data-design='updated'] {
+    .bot-navigation :is(.bot-nav-overview, .bot-nav-deliveries)::before {
+      content: none;
+    }
+    .bot-navigation :is(.bot-nav-overview, .bot-nav-deliveries) > svg,
+    .bot-overview-section-icon[data-section] svg {
+      opacity: 1;
+      color: CanvasText;
+    }
+    .bot-overview-section-icon[data-section] {
+      background: none;
+      filter: none;
+    }
+    .bot-avatar[data-felt] {
+      filter: none;
+    }
+  }
+}

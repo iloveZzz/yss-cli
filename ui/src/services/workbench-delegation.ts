@@ -33,6 +33,7 @@ export interface ConversationDelegationsSummary {
 }
 
 export interface ConversationDelegationsRestartNotice {
+  pendingSummaryCount?: number
   interruptedCount: number
   completedCount: number
   traceIds: string[]
@@ -193,8 +194,10 @@ export function getDelegationReplyPage(
   offset = 0,
   limit = 6000,
   signal?: AbortSignal,
+  attempt?: number,
 ) {
   const qs = new URLSearchParams({ offset: String(offset), limit: String(limit) })
+  if (attempt !== undefined) qs.set('attempt', String(attempt))
   return apiRequest<DelegationReplyPageResponse>(
     '/api/bots/delegations/' + encodeURIComponent(delegationId) + '/reply?' + qs,
     { signal },
@@ -204,34 +207,46 @@ export function getDelegationReplyPage(
 export function cancelDelegation(delegationId: string, reason?: string) {
   return apiRequest<{ task: DelegationTaskRecord }>(
     '/api/bots/delegations/' + encodeURIComponent(delegationId) + '/cancel',
-    { method: 'POST', body: reason ? { reason } : {} },
+    { method: 'POST', body: reason ? { reason } : {}, retryUncertain: false },
   )
 }
 
 export function cancelAllConversationDelegations(conversationId: string, reason?: string) {
   return apiRequest<{ canceledIds: string[] }>(
     '/api/bots/delegations/conversations/' + encodeURIComponent(conversationId) + '/cancel-all',
-    { method: 'POST', body: reason ? { reason } : {} },
+    { method: 'POST', body: reason ? { reason } : {}, retryUncertain: false },
   )
 }
 
 export function retryDelegation(delegationId: string) {
   return apiRequest<{ task: DelegationTaskRecord }>(
     '/api/bots/delegations/' + encodeURIComponent(delegationId) + '/retry',
-    { method: 'POST', body: {} },
+    { method: 'POST', body: {}, retryUncertain: false },
   )
 }
 
 export function retryAllInterruptedDelegations(conversationId: string) {
   return apiRequest<{ retriedIds: string[]; skipped: Array<{ id: string; reason: string }> }>(
     '/api/bots/delegations/conversations/' + encodeURIComponent(conversationId) + '/retry-interrupted',
-    { method: 'POST', body: {} },
+    { method: 'POST', body: {}, retryUncertain: false },
   )
 }
 
 export function reconcileUnverifiableDelegation(delegationId: string) {
   return apiRequest<{ task: DelegationTaskRecord }>(
     '/api/bots/delegations/' + encodeURIComponent(delegationId) + '/reconcile-unverifiable',
-    { method: 'POST', body: {} },
+    { method: 'POST', body: {}, retryUncertain: false },
+  )
+}
+
+export const delegationReceiptLabels = {
+  generated: '回执已生成', pending: '有结果待汇总', unknown: '受理待核对',
+  accepted: '接收轮已受理，待处理', processed: '接收者已处理', aborted: '已取消投递',
+} as const
+
+export function recoverDelegationSummary(conversationId: string, matterId: string | null, batchId: string) {
+  return apiRequest<{ resumedIds: string[]; skipped: Array<{ id: string; reason: string }> }>(
+    '/api/bots/delegations/conversations/' + encodeURIComponent(conversationId) + '/recover-summaries',
+    { body: { matterId, batchId }, retryUncertain: false },
   )
 }

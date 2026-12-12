@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { ChevronDown, ListPlus } from '@lucide/vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
+import { useEventListener } from '@vueuse/core'
 import { guideRecipient } from '@yss/protocol/bot-guidance'
 import { agentHostLabels } from '@/services/workbench-platform'
 import { Button } from '@/components/ui/button'
@@ -34,12 +36,36 @@ const props = defineProps<{
   channel?: boolean
   recipient?: QueueRecipient
   recipientLabel?: string
+  initialDraft?: string
 }>()
 
-const emit = defineEmits<{ changed: [] }>()
+const emit = defineEmits<{ changed: []; draft: [id: string, value: string] }>()
 
 const notes = ref<BotQueuedNoteItem[]>([])
-const draft = ref('')
+const draft = ref(props.initialDraft ?? '')
+watch(draft, value => emit('draft', props.targetId, value), { flush: 'sync' })
+const panelId = useId()
+const expanded = ref(false)
+const composing = ref(false)
+function togglePanel() {
+  expanded.value = !expanded.value
+  void nextTick(() => {
+    if (expanded.value) document.getElementById(panelId)?.querySelector<HTMLInputElement>('input[placeholder]:enabled')?.focus()
+    else document.getElementById(panelId + '-toggle')?.focus()
+  })
+}
+
+useEventListener(document, 'keydown', event => {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !expanded.value ||
+      !compact.value || redirect.value || confirmingRecipient.value ||
+      document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]')) return
+  const target = event.target
+  const shelf = document.getElementById(panelId)?.parentElement
+  if (target !== document.body && (!(target instanceof Node) || !shelf?.contains(target))) return
+  event.preventDefault()
+  togglePanel()
+})
+
 const autoContinue = ref(false)
 const editingId = ref<string | null>(null)
 const editDraft = ref('')
@@ -132,15 +158,23 @@ async function guide(mode: TurnGuide['mode'], note?: BotQueuedNoteItem, confirm 
 const visibleNotes = computed(() =>
   notes.value.filter(n => n.status !== 'withdrawn' && n.status !== 'consumed'),
 )
+const latest = computed(() => visibleNotes.value.reduce<BotQueuedNoteItem | undefined>(
+  (last, item) => !last || (item.updatedAt ?? '') >= (last.updatedAt ?? '') ? item : last, undefined))
+const compact = computed(() => props.targetKind === 'conversation')
 const hasReadyToSend = computed(() =>
   props.targetKind === 'conversation' && visibleNotes.value.some(n => n.status === 'readyToSend'),
 )
 
+watch([checking, redirect, error, notice], ([check, confirm, failure, message]) => {
+  if (check || confirm || failure || message) expanded.value = true
+}, { immediate: true })
+let loadSequence = 0
 async function load() {
+  const request = ++loadSequence
   if (!props.targetId) { notes.value = []; return }
   try {
     const res = await listBotQueuedNotes(props.targetKind, props.targetId)
-    notes.value = res.items
+    if (request === loadSequence) notes.value = res.items
   } catch {
     // Non-blocking background refresh
   }
@@ -259,12 +293,26 @@ async function handleSendReady(confirmed = false) {
 
 <template>
   <section
-    v-if="active || visibleNotes.length > 0 || checking || error"
-    class="mb-2 rounded-md border border-border/80 bg-muted/35 p-2.5 text-xs"
+    v-if="active || visibleNotes.length > 0 || checking || error || (compact && draft)"
+    :class="compact ? 'queue-shelf' : 'mb-2 rounded-md border border-border/80 bg-muted/35 p-2.5 text-xs'"
+    :data-open="expanded"
     aria-label="下轮补充队列"
   >
+    <Button v-if="compact" :id="panelId + '-toggle'" type="button" variant="ghost" class="queue-trigger"
+      :aria-expanded="expanded" :aria-controls="panelId" @click="togglePanel">
+      <ListPlus /><strong>{{ guidanceJob ? '本轮引导与下轮队列' : '下轮补充队列' }} · {{ visibleNotes.length }} 条</strong>
+      <span v-if="!expanded" class="queue-last">
+        <template v-if="checking">送达待核对</template>
+        <template v-else-if="error">{{ error }}</template>
+        <template v-else-if="draft">未加入 · {{ draft }}</template>
+        <template v-else-if="latest">{{ hasReadyToSend ? '待发送' : latest.status === 'unconsumed_retained' ? '已保留' : '最新' }} · {{ latest.content }}</template>
+      </span>
+      <span class="queue-action">{{ expanded ? '收起' : visibleNotes.length || draft || checking ? '展开' : '添加补充' }}</span>
+      <ChevronDown class="queue-arrow" />
+    </Button>
+    <div :id="panelId" v-show="!compact || expanded" :class="compact && 'queue-panel px-2.5 pb-2'">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <strong>{{ guidanceJob ? '本轮引导与下轮队列' : '下轮补充队列' }} · {{ visibleNotes.length }} 条</strong>
+      <strong v-if="!compact">下轮补充队列 · {{ visibleNotes.length }} 条</strong>
       <span v-if="channel && hasReadyToSend" class="break-all">下一轮交给 {{ recipientLabel || '待选成员' }}</span>
       <Button
         v-if="!readOnly && hasReadyToSend && !active && !confirmingRecipient"
@@ -298,7 +346,8 @@ async function handleSendReady(confirmed = false) {
           :placeholder="guidanceJob ? '输入补充指令' : '输入下轮生效的补充指令'"
           maxlength="2000"
           :disabled="busy"
-          @keyup.enter="guidanceJob ? !waiting && guide('steer') : submitNote()"
+          @compositionstart="composing = true" @compositionend="composing = false"
+          @keydown.enter="!$event.isComposing && !composing && !$event.repeat && (guidanceJob ? !waiting && guide('steer') : submitNote())"
         />
         <Button v-if="guidanceJob" type="button" size="sm" :disabled="waiting || busy || !draft.trim()" @click="guide('steer')">追加到本轮</Button>
         <Button v-if="guidanceJob" type="button" size="sm" variant="ghost" :disabled="busy || !draft.trim()" @click="guide('interrupt')">中止并改向</Button>
@@ -351,8 +400,9 @@ async function handleSendReady(confirmed = false) {
       </li>
     </ul>
 
-    <p v-if="!active && draft && error" class="break-all select-all">未发送的指令 · {{ draft }}</p>
+    <p v-if="!active && draft" class="break-all select-all">未发送的指令 · {{ draft }}</p>
     <p v-if="error" role="alert" class="mt-1.5 text-destructive">{{ error }}</p>
     <p v-if="notice" role="status" class="mt-1.5 text-muted-foreground">{{ notice }}</p>
+    </div>
   </section>
 </template>

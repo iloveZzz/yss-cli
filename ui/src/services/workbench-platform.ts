@@ -517,8 +517,9 @@ export const getJob = (id: string, signal?: AbortSignal) =>
   apiRequest<JobRecord>(`/api/jobs/${encodeURIComponent(id)}`, { signal })
 export const cancelJob = (id: string) =>
   apiRequest<JobRecord>(`/api/jobs/${encodeURIComponent(id)}/cancel`, { body: {} })
-export const answerJob = (id: string, requestedId: string, value: unknown) =>
+export const answerJob = (id: string, requestedId: string, value: unknown, options?: { retryUncertain: false; persistInBrowser?: boolean }) =>
   apiRequest<JobRecord>(`/api/jobs/${encodeURIComponent(id)}/input`, {
+    ...options,
     body: { requestId: requestedId, value }
   })
 export const restartWorkbench = (toolRoot?: string) =>
@@ -699,6 +700,7 @@ async function readBlobFile(path: string, label: string, signal?: AbortSignal): 
 }
 
 export interface SourceState {
+  runtimeHealth?: { status?: string }
   externalVersion?: string
   progressVersions?: import('./workbench-progress').ProjectVersion[]
   inputVersions?: string

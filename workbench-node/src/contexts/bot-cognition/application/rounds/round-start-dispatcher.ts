@@ -28,6 +28,7 @@ import {
   sendSchema,
   type FileDiffRecord,
 } from '../local-bot-prompt.js'
+import { draftFor, matterRequest, planMatter } from '../matters/matter-routing.js'
 import { getFirstRunShapingState } from './round-job-coordinator.js'
 import { executeRound } from './round-runner.js'
 import {
@@ -67,7 +68,7 @@ export async function startRound(
   const isMobileClient = internal?.clientScope === 'mobile'
   const isDelegationRun = Boolean(internal?.delegation)
   const isDelegationWakeup = Boolean(internal?.delegationWakeup)
-  const usesDesktopDraft = !internal?.fromGuidance && !isMobileClient && !externalRequest && !fromQueuedNote && !fromOriginAllowRetry && !isDelegationRun && !isDelegationWakeup
+  const usesDesktopDraft = !internal?.fromGuidance && !isMobileClient && !externalRequest && !fromQueuedNote && !fromOriginAllowRetry && !isDelegationRun && !isDelegationWakeup && !internal?.matterContinuation
   if (!externalRequest && ctx.directoryRepo.has('botExternalRequest', parsed.requestId)) {
     throw new WorkbenchError('CONFLICT', '请求标识已用于外部 Bot 交办。', 409, { reason: 'requestMismatch' })
   }
@@ -96,6 +97,8 @@ export async function startRound(
         asObject(requested.model).provider === parsed.expectedRuntime.model?.provider &&
         asObject(requested.model).id === parsed.expectedRuntime.model?.id))
       && bot.prompt === trimmedPrompt
+      && (bot.matterRequest ?? '') === matterRequest(parsed)
+      && (internal?.matterId == null || bot.matterId === internal.matterId)
       && storedImgKey === requestedImageKey
       && (bot.grantId ?? null) === parsed.grantId
       && bot.preferredHomeId === parsed.homeId
@@ -154,7 +157,7 @@ export async function startRound(
         throw new WorkbenchError('CONFLICT', '当前仍有未结束的执行轮次。', 409, { reason: 'conversationBusy' })
       }
 
-      const rawDraft = usesDesktopDraft ? asObject(conv.draft) : {}
+      const rawDraft = usesDesktopDraft ? draftFor(conv, parsed.draftMatterId) : {}
       const pickedReferences = fromQueuedNote ? [] : composerReferences.parse(rawDraft.composerReferences ?? [])
       const draftImagesParsed = usesDesktopDraft
         ? userImageAttachmentsSchema.safeParse(rawDraft.images ?? [])
@@ -167,7 +170,8 @@ export async function startRound(
         if (Number(rawDraft.version ?? 0) !== parsed.draftVersion) {
           throw new WorkbenchError('CONCURRENT_CHANGE', '任务草稿已变化，请重新保存草稿。', 409)
         }
-        if (rounds.some(round => asObject(round.bot).draftVersion === parsed.draftVersion)) {
+        if (rounds.some(round => asObject(round.bot).draftVersion === parsed.draftVersion &&
+            asObject(round.bot).draftMatterId === parsed.draftMatterId)) {
           throw new WorkbenchError('CONFLICT', '这份草稿已发送，请查看原轮或保存新草稿。', 409)
         }
         if (String(rawDraft.text ?? '').trim() !== trimmedPrompt) {
@@ -206,6 +210,7 @@ export async function startRound(
         throw new WorkbenchError('CONFLICT', '接手助手不存在或已归档。', 409)
       }
 
+      const matter = planMatter(ctx, conv, channel, parsed, rawDraft, rounds, internal)
       const assistantSettings = asObject(assistant.settings)
       const runtime = asObject(channel ? assistantSettings.runtime : conv.runtime ?? assistantSettings.runtime)
       const host = normalizeActiveAgentHost(runtime.host)
@@ -239,7 +244,7 @@ export async function startRound(
         }
       }
       checkRecipient()
-      if (runtimeRegistry.get(host)?.ordinaryOnly && (internal?.delegation || internal?.delegationWakeup || parsed.homeId)) {
+      if (runtimeRegistry.get(host)?.ordinaryOnly && (internal?.delegation || internal?.delegationWakeup || parsed.homeId || (matter?.id && !parsed.recipientIds?.length))) {
         throw new WorkbenchError('FORBIDDEN', '所选宿主仅支持普通 Bot 会话，不能跨工程或跨 Bot 执行。', 403)
       }
       if (runtimeRegistry.requiresExplicitModel(host) && !requestedModel) {
@@ -294,6 +299,9 @@ export async function startRound(
           accessMode = 'readOnly'
         }
       }
+      if (internal?.delegation) accessMode = limitBotPermission(accessMode, internal.delegation.effectivePermission)
+      if (matter?.id && (matter.readOnly || !checkoutSnapshot || matter.expert || matter.manualSummary ||
+        !ctx.matters?.canWrite(matter.id, parsed.assistantId, checkoutSnapshot.projectId, checkoutSnapshot.identity))) accessMode = 'readOnly'
       const edit = accessMode === 'fullAccess'
       const needsUpfrontWriteClaim = !useHome && edit && !isDelegationRun
       const checkoutRoot = checkoutSnapshot?.path ?? null
@@ -366,10 +374,15 @@ export async function startRound(
         workingDir = effectiveRoot
       }
 
-      const probe = await runtimeRegistry.probe(host, {
-        dataDir: ctx.store.directory,
-        selectedModel: requestedModel,
-      })
+      if (matter?.id) {
+        extensionPolicy = 'none'
+        extensionSkipReason = 'controlled_tools_only'
+        if (matter.expert) workingDir = null
+      }
+      const [probe] = await Promise.all([
+        runtimeRegistry.probe(host, { dataDir: ctx.store.directory, selectedModel: requestedModel }),
+        matter?.preflight?.(),
+      ])
       if (!probe.status.available) {
         throw new WorkbenchError('NOT_READY', probe.status.message || `${runtimeRegistry.displayName(host)} 宿主当前不可用。`, 503)
       }
@@ -453,10 +466,12 @@ export async function startRound(
         useHome,
         fromQueuedNote,
         resolvedModelVision,
-        controlledOnly: runtimeRegistry.get(host)?.ordinaryOnly,
+        matterId: matter?.id,
+        controlledOnly: runtimeRegistry.get(host)?.ordinaryOnly || matter?.expert || matter?.manualSummary,
         actualModel,
       })
 
+      if (matter?.id) turnContext.staticBaselineDigest += ':' + matter.id + ':' + (matter.expert ? parsed.requestId : parsed.assistantId)
       const expectedDelivery = !fromQueuedNote && Array.isArray(rawDraft.expectedDelivery)
         ? rawDraft.expectedDelivery.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
         : []
@@ -503,6 +518,7 @@ export async function startRound(
           assistantName,
           assistantProfile: turnContext.profile,
           prompt: trimmedPrompt,
+          ...matter?.fields,
           // Only a desktop submission consumes its matching draft revision.
           draftVersion: usesDesktopDraft ? parsed.draftVersion : -1,
           ...(externalRequest ? { submissionSource: 'cli' } : {}),
@@ -549,7 +565,7 @@ export async function startRound(
             throw new WorkbenchError('CONCURRENT_CHANGE', '所绑定项目已停用或目录已变化，请重新核对后发送。', 409)
           }
         }
-        if (pickedReferences.length && ctx.contextSync?.isConversationInvalidated(convId)) {
+        if (ctx.contextSync?.isConversationInvalidated(convId)) {
           throw new WorkbenchError('FORBIDDEN', '原会话因范围或敏感配置变更已失效，请新建干净会话继续。', 403)
         }
         if (turnContext.selectedSkills.length || accessMode !== 'readOnly') {
@@ -600,6 +616,9 @@ export async function startRound(
 
         checkRecipient()
         runtimeRegistry.get(host)?.validateTarget?.(ctx.store.directory, requestedModel)
+        if (ctx.contextSync?.isConversationInvalidated(convId)) throw new WorkbenchError('FORBIDDEN', '当前会话已失效，请新建会话。', 403)
+        ctx.getDelegation()?.assertRoundMayStart(internal?.delegation, internal?.delegationWakeup)
+        const guards = matter?.stage(recordsToSave, latestConv, jobId, checkoutSnapshot?.projectId ?? null, checkoutSnapshot?.identity, accessMode !== 'readOnly')
         const boundImages: UserImageAttachmentDto[] = pickedImages.length > 0 && ctx.chatMedia
           ? ctx.chatMedia.bindDraftImagesToRound(convId, jobId, pickedImages.map(i => i.mediaId))
           : pickedImages
@@ -610,7 +629,7 @@ export async function startRound(
           || (boundImages.length === 1 ? '[图片]' : boundImages.length > 1 ? `[${boundImages.length} 张图片]` : '')
 
         ctx.store.commitEffects({
-          records: recordsToSave,
+          guards, records: recordsToSave,
           events: [
             { jobId, kind: 'run', payload: { prompt: promptReadableSummary }, createdAt: now },
             {
@@ -626,7 +645,7 @@ export async function startRound(
           ],
         })
         ctx.onChanged?.()
-        if (!fromQueuedNote && !isDelegationRun && !isDelegationWakeup) {
+        if (!fromQueuedNote && !isDelegationRun && !isDelegationWakeup && !internal?.matterContinuation) {
           ctx.autoTitle.schedule({
             conversationId: convId,
             host,
@@ -638,6 +657,7 @@ export async function startRound(
         }
 
         const assembled = assembleTurnPromptAndSession(ctx, {
+          matterId: matter?.id, expert: matter?.expert,
           convId,
           conv,
           channel,
@@ -671,6 +691,9 @@ export async function startRound(
         const waiters = new Map<string, RoundWaiter>()
         const nextRoundCount = rounds.length + 1
         const runPromise = executeRound(ctx, {
+          matterId: matter?.id, matterExpert: matter?.expert, assignedIds: matter?.assignedIds,
+          matterManualSummary: matter?.manualSummary, invitedId: internal?.matterContinuation?.expertId,
+          receivingSummary: !!internal?.delegationWakeup,
           jobId,
           convId,
           assistantId: parsed.assistantId,

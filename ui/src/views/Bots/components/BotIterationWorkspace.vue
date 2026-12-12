@@ -54,11 +54,14 @@ import {
   type ProjectFactItem,
   type ProjectFactsResponse,
 } from '@/services/workbench-bots'
+import BotAvatar from './BotAvatar.vue'
+import type { Assistant } from '@/services/workbench-bots'
 import BotMemoryTidyDrawer from './BotMemoryTidyDrawer.vue'
 
 const props = defineProps<{
   projects: Array<{ id: string; name: string }>
   bots?: Array<{ id: string; name: string }>
+  assistants?: ReadonlyMap<string, Assistant>
   readOnly: boolean
 }>()
 
@@ -259,13 +262,13 @@ async function loadTabData(tab: WorkspaceTab) {
   }
 }
 
-async function runAction(fn: () => Promise<void>, successMsg: string) {
+async function runAction(fn: () => Promise<void | string>, successMsg: string) {
   clearNotice()
   busy.value = true
   try {
-    await fn()
-    statusBanner.value = successMsg
+    const notice = await fn()
     await loadTabData(activeTab.value)
+    statusBanner.value = notice || successMsg
     emit('refreshOverview')
   } catch (err) {
     errorBanner.value = errorMessage(err)
@@ -534,8 +537,11 @@ async function handleArchiveFact(factId: string) {
 async function handleUndoFact() {
   if (!selectedFactProject.value) return
   await runAction(async () => {
-    await undoProjectFact(selectedFactProject.value, factsBundle.value?.doc.revision)
-  }, '已执行 LIFO 追加式回滚（同步撤销本批 30 天抑重指纹）。')
+    const basis = factsBundle.value
+    if (!basis?.undoTargetId || basis.doc.projectId !== selectedFactProject.value) throw new Error('缺少可核实的目标流水，请刷新项目事实后核对。')
+    const result = await undoProjectFact(selectedFactProject.value, basis.doc.revision, basis.undoTargetId)
+    if (result.downgradedToTopicRecall) return '已撤销。恢复的内容超过常驻预算，已改为按专题召回，内容完整保留。'
+  }, '已撤销上次操作，并同步更新相关抑重记录。')
 }
 
 async function handleSearch() {
@@ -1025,8 +1031,9 @@ onMounted(() => { void loadTabData(activeTab.value) })
                 <Download :size="13" aria-hidden="true" />
                 <span>导出 Markdown 片段{{ selectedExportFactIds.length ? ` (${selectedExportFactIds.length})` : '' }}</span>
               </Button>
-              <Button v-if="!readOnly && factsBundle.journal.length" type="button" size="sm" variant="outline" :disabled="busy" @click="handleUndoFact">
-                <Undo2 :size="13" aria-hidden="true" /><span>LIFO Undo 回滚</span>
+              <span v-if="factsBundle.undoBlockedReason" class="text-xs text-muted-foreground">{{ factsBundle.undoBlockedReason }}</span>
+              <Button v-if="!readOnly && factsBundle.undoTargetId" type="button" size="sm" variant="outline" :disabled="busy" @click="handleUndoFact">
+                <Undo2 :size="13" aria-hidden="true" /><span>撤销上次操作</span>
               </Button>
               <Button
                 v-if="!readOnly && (factsBundle.suppressionCount ?? 0) > 0"
@@ -1290,6 +1297,7 @@ onMounted(() => { void loadTabData(activeTab.value) })
           <li v-for="hit in searchHits" :key="hit.id" class="bot-ui-row p-3 space-y-1.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex flex-wrap items-center gap-2 min-w-0">
+                <BotAvatar v-if="hit.assistantId" :avatar="assistants?.get(hit.assistantId)?.settings.avatar" :identity="hit.assistantId" :size="22" />
                 <strong class="text-[12.5px] font-semibold text-foreground">{{ hit.title }}</strong>
                 <span class="bot-ui-pill" :data-tone="searchTypeLabels[hit.type]?.tone ?? 'neutral'">
                   {{ searchTypeLabels[hit.type]?.label ?? hit.type }}

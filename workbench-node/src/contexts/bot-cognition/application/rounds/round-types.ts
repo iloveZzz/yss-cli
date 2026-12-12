@@ -15,6 +15,7 @@ import type { UserImageAttachmentDto } from '../../../../protocol/contracts/bot-
 import type { EffectiveGuiControlPolicy } from '../../../../protocol/contracts/gui-control.js'
 import type { ModelRow, WorkbenchStore } from '../../../../store.js'
 import type { BotDirectoryRepository, BotMemoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
+import type { ChannelMatterRuntime } from '../matters/matter-runtime.js'
 import type { BotDelegationService } from '../delegation/bot-delegation-service.js'
 import type { BotEpisodicLogService } from '../../infrastructure/bot-episodic-log.js'
 import type { BotMemoryFactsService } from '../../infrastructure/bot-memory-facts.js'
@@ -66,6 +67,7 @@ export interface BotRoundsDeps {
   readonly handoff?: BotHandoffService
   readonly botSearch?: BotSearchService
   readonly delegation?: () => BotDelegationService | undefined
+  readonly matters?: ChannelMatterRuntime
   readonly acquireProjectWriteClaim?: ProjectWriteClaimAcquirer
   readonly directoryRepo?: BotDirectoryRepository
   readonly memoryRepo?: BotMemoryRepository
@@ -85,6 +87,8 @@ export interface BotRoundsDeps {
 }
 
 export interface RoundDelegationContext {
+  matterInvitationId?: string
+  attempt?: number
   delegationId: string
   traceId: string
   rootConversationId: string
@@ -98,6 +102,9 @@ export interface RoundDelegationContext {
 }
 
 export interface RoundInternalOptions {
+  matterId?: string | null
+  matterContinuation?: { manual: boolean; requestId: string; expertId?: string }
+  restrictMatters?: boolean
   fromGuidance?: boolean
   fromQueuedNote?: boolean
   fromOriginAllowRetry?: boolean
@@ -108,6 +115,7 @@ export interface RoundInternalOptions {
   mobileDeviceName?: string
   delegation?: RoundDelegationContext
   delegationWakeup?: {
+    manualSummary?: boolean
     batchId: string
     summaryLabel: string
   }
@@ -131,6 +139,13 @@ export interface ActiveRun {
 }
 
 export interface ExecuteRoundParams {
+  matterId?: string
+  matterExpert?: boolean
+  matterManualSummary?: boolean
+  receivingSummary?: boolean
+  onMatterWrite?: (path: string) => void
+  assignedIds?: string[]
+  invitedId?: string
   jobId: string
   convId: string
   assistantId: string
@@ -213,6 +228,7 @@ export interface RoundRuntimeContext {
   readonly onUnconsumedSteers?: BotRoundsDeps['onUnconsumedSteers']
   readonly projectWriteClaimAcquirer?: ProjectWriteClaimAcquirer
   readonly getDelegation: () => BotDelegationService | undefined
+  readonly matters?: ChannelMatterRuntime
   readonly isClosing: () => boolean
   readonly setClosing: (value: boolean) => void
   readonly startRound: (

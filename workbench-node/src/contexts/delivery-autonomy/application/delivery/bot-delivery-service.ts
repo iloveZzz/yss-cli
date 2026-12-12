@@ -129,8 +129,8 @@ export class BotDeliveryService {
     this.mandateOccupancyChecker = checker
   }
 
-  invalidatePreparedAttemptsForProject(projectId: string, reason: string): number {
-    return invalidatePreparedAttemptsForProject(this.ctx, projectId, reason)
+  invalidatePreparedAttemptsForProject(projectId: string, reason: string, inTx = false, cutoff?: string): number {
+    return invalidatePreparedAttemptsForProject(this.ctx, projectId, reason, inTx, cutoff)
   }
 
   hasActiveManualRound(deliveryId: string): boolean {

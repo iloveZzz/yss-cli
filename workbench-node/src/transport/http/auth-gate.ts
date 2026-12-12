@@ -37,6 +37,7 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/specs/portfolio-analysis/history',
   '/bots/overview',
   '/bots/delegations',
+  '/bots/matters',
   '/bots/baseline-metrics',
   '/bots/watchers',
   '/bots/mr-review-drafts',
@@ -77,6 +78,7 @@ const DSH_READONLY_PATTERNS = [
   /^\/bots\/(assistants|channels)\/[A-Za-z0-9_.:-]+\/history(?:\/[0-9a-f]{32}\/preview)?$/,
   /^\/bots\/assistants\/[A-Za-z0-9_.:-]+\/(memory-journal|effective-context|configuration)$/,
   /^\/bots\/conversations\/[0-9a-f]{32}\/handoff$/,
+  /^\/bots\/conversations\/[0-9a-f]{32}\/matters$/,
   /^\/bots\/delegations\/conversations\/[0-9a-f]{32}$/,
   /^\/projects\/[A-Za-z0-9_.:-]+\/facts(?:\/export)?$/,
   /^\/verifiers\/credentials\/[0-9a-f]{32}$/,
@@ -122,6 +124,9 @@ function isStalledEmergencyStop(method: string, path: string, body: unknown): bo
   if (/^\/bots\/tidy-plans\/[0-9a-f]{32}\/stop$/.test(path)) return true
   if (/^\/bots\/setup-guide\/stop$/.test(path)) return true
   if (/^\/bots\/deliveries\/[0-9a-f]{32}\/requests\/[0-9a-f]{32}\/stop$/.test(path)) return true
+  if (/^\/bots\/conversations\/[0-9a-f]{32}\/matters$/.test(path) && body && typeof body === 'object') {
+    return ['takeover', 'terminate', 'revokeInvite', 'revokeScope', 'rejectScope'].includes(String((body as Record<string, unknown>).action))
+  }
   if (/^\/bots\/delegations\/[0-9a-f]{32}\/cancel$/.test(path)) return true
   if (/^\/bots\/delegations\/conversations\/[0-9a-f]{32}\/cancel-all$/.test(path)) return true
   if (/^\/queue\/[0-9a-f]{32}\/command$/.test(path)) {
@@ -204,6 +209,7 @@ export function apiAuthGateMiddleware(ctx: ServerContext): RequestHandler {
       return next(new WorkbenchError('FORBIDDEN', '此操作须从工作台的本地桌面或浏览器入口办理。', 403))
     }
     if (readOnly && isDshReadOnlyAllowed(request.path)) return next()
+    if (request.method === 'POST' && /^\/receipts\/[A-Za-z0-9_.:-]+\/match$/.test(request.path)) return next()
     if (request.method === 'POST' && request.path === '/clauses/query') return next()
     // A pilot or OpenUI analysis submission stores only a personal analysis; write actions remain 403 in DSH readOnly.
     if (request.method === 'POST' && /^\/progress-pilot\/(local|team)\/[A-Za-z0-9_.:-]+\/requests$/.test(request.path)) return next()
@@ -224,6 +230,7 @@ export function stalledWriteGateMiddleware(ctx: ServerContext): RequestHandler {
     if (readOnly) return next()
     if (ctx.health.snapshot().status !== 'stalled') return next()
     if (STALLED_ALLOWED_CONTROL_PATHS.has(request.path)) return next()
+    if (request.method === 'POST' && /^\/receipts\/[A-Za-z0-9_.:-]+\/match$/.test(request.path)) return next()
     if (request.method === 'POST' && request.path === '/clauses/query') return next()
     if (isStalledEmergencyStop(request.method, request.path, request.body)) return next()
     return next(

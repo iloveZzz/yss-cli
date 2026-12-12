@@ -78,6 +78,9 @@ export type BotComposerReference =
   | { kind: 'assistant'; id: string; name: string }
   | { kind: 'skill'; id: string; name: string; fingerprint: string }
 export interface BotDraft {
+  recipientIds?: string[]
+  replyMatterId?: string
+  newMatter?: boolean
   version: number; text: string; assistantId: string | null; needsRecipient: boolean
   reference?: BotReference | null; expectedDelivery?: string[]
   composerReferences?: BotComposerReference[]
@@ -183,6 +186,7 @@ import type { AssistantDelegationPolicy } from '../../../workbench-node/src/prot
 export type { AssistantGuiControlConfig, ConversationGuiControlConfig, GuiApprovalKind, GuiEvidenceItem, AssistantDelegationPolicy }
 
 export interface BotConversation extends ConversationSummary {
+  matterDrafts?: Record<string, BotDraft>
   draft: BotDraft; runtime: BotRuntime | null; checkout: BotCheckout | null
   permission?: BotPermission | null
   sandboxMode?: 'off' | 'required'
@@ -275,7 +279,13 @@ export type BotOptionsChange =
   | { action: 'includeBundleSkills'; enabled: boolean }
   | { action: 'guiControl'; guiControl: AssistantGuiControlConfig }
   | { action: 'delegation'; delegation: AssistantDelegationPolicy }
-export interface BotGuiApproval {
+interface BotDecision {
+  answer?: 'allow' | 'deny'
+  resolvedBy?: string
+  resolvedAt?: string
+}
+
+export interface BotGuiApproval extends BotDecision {
   id: string
   kind: GuiApprovalKind
   toolName: string
@@ -305,14 +315,14 @@ export interface BotGuiApproval {
   status: 'pending' | 'checking' | 'approved' | 'denied' | 'invalidated' | 'timed_out'
   message?: string
 }
-export interface BotWriteApproval {
+export interface BotWriteApproval extends BotDecision {
   id: string; project: string; checkoutPath: string; branch: string | null; head: string
   path: string; action: 'write' | 'edit'; directories: string[]
   status: 'pending' | 'checking' | 'approved' | 'denied' | 'invalidated'
   message?: string
 }
 export interface BotRound extends JobRecord {
-  bot: { conversationId: string; assistantId: string; assistantName: string; assistantProfile: BotProfile
+  bot: { conversationId: string; matterId?: string; recipientIds?: string[]; assistantId: string; assistantName: string; assistantProfile: BotProfile
     prompt: string; draftVersion: number; grantId: string | null; runtime: BotRuntime; checkout: BotCheckout | null; edit: boolean; homeWorkspace?: boolean
     accessMode?: BotPermission; writeApproval?: BotWriteApproval; guiApproval?: BotGuiApproval
     guiBlockedOrigins?: string[]
@@ -525,6 +535,12 @@ export interface BotHomeWorkspace {
   }> }>
 }
 export interface BotSend {
+  matterId?: string
+  draftMatterId?: string
+  replyMatterId?: string
+  newMatter?: boolean
+  recipientIds?: string[]
+  expectedHostId?: string
   expectedRuntime?: BotRuntime
   expectedDefaultId?: string
   requestId: string; prompt: string; assistantId: string; version: number; draftVersion: number; grantId: string | null
@@ -902,6 +918,8 @@ export interface RepoFactsBundle {
 }
 
 export interface ProjectFactsResponse {
+  undoTargetId?: string | null
+  undoBlockedReason?: string
   doc: { projectId: string; revision: number; facts: ProjectFactItem[]; updatedAt: string }
   budget: { residentLines: number; residentBytes: number; maxLines: number; maxBytes: number; warning: boolean; exceeded: boolean }
   journal: Array<{ id: string; revision: number; action: string; summary: string; createdAt: string }>
@@ -1071,8 +1089,8 @@ export const upsertProjectFact = (projectId: string, body: Record<string, unknow
   apiRequest<ProjectFactsResponse>(`/api/projects/${encodeURIComponent(projectId)}/facts`, { body })
 export const archiveProjectFact = (projectId: string, factId: string, expectedRevision?: number) =>
   apiRequest<ProjectFactsResponse>(`/api/projects/${encodeURIComponent(projectId)}/facts/${encodeURIComponent(factId)}/archive`, { body: { expectedRevision } })
-export const undoProjectFact = (projectId: string, expectedRevision?: number) =>
-  apiRequest<ProjectFactsResponse & { downgradedToTopicRecall: boolean }>(`/api/projects/${encodeURIComponent(projectId)}/facts/undo`, { body: { expectedRevision } })
+export const undoProjectFact = (projectId: string, expectedRevision: number, targetId: string) =>
+  apiRequest<ProjectFactsResponse & { downgradedToTopicRecall: boolean }>(`/api/projects/${encodeURIComponent(projectId)}/facts/undo`, { body: { expectedRevision, targetId } })
 export const lockProjectFact = (projectId: string, factId: string, locked: boolean, expectedRevision?: number) =>
   apiRequest<ProjectFactsResponse>(`/api/projects/${encodeURIComponent(projectId)}/facts/${encodeURIComponent(factId)}/lock`, { body: { locked, expectedRevision } })
 export const exportProjectFactsMarkdown = (projectId: string, factIds?: string[]) => {

@@ -14,6 +14,7 @@ const props = defineProps<{
   conversationId: string
   data: ConversationDelegationsResponse | null
   readOnly?: boolean
+  stalled?: boolean
   stopDialogOpen: boolean
 }>()
 
@@ -27,6 +28,7 @@ const emit = defineEmits<{
 }>()
 
 const busy = shallowRef(false)
+const confirmAll = shallowRef(false)
 const notice = shallowRef('')
 const error = shallowRef('')
 
@@ -34,6 +36,7 @@ const activeCount = computed(() => props.data?.summary.activeCount ?? 0)
 const queuedCount = computed(() => props.data?.summary.queuedCount ?? 0)
 const waitingHumanCount = computed(() => props.data?.summary.waitingHumanCount ?? 0)
 const waitingChildrenCount = computed(() => props.data?.summary.waitingChildrenCount ?? 0)
+const pendingReceipt = computed(() => props.data?.items.find(i => i.receipt?.canRecover && i.canViewTrace && !i.maskedUnauthorized))
 const restartNotice = computed(() => props.data?.restartNotice ?? null)
 
 const firstActiveTraceId = computed(() => {
@@ -49,12 +52,13 @@ const firstWaitingHuman = computed(() =>
 
 async function handleCancelAll() {
   if (busy.value || props.readOnly) return
+  confirmAll.value = false
   busy.value = true
   error.value = ''
   notice.value = ''
   try {
     const res = await cancelAllConversationDelegations(props.conversationId)
-    notice.value = res.canceledIds.length > 0 ? `已中止 ${res.canceledIds.length} 项后台委派任务。` : '当前无在途委派任务。'
+    notice.value = res.canceledIds.length > 0 ? `已请求中止 ${res.canceledIds.length} 项后台委派，请核对退出状态。` : '当前无在途委派任务。'
     emit('changed')
   } catch (cause) {
     error.value = errorMessage(cause)
@@ -64,7 +68,7 @@ async function handleCancelAll() {
 }
 
 async function handleRetryInterrupted() {
-  if (busy.value || props.readOnly) return
+  if (busy.value || props.readOnly || props.stalled) return
   busy.value = true
   error.value = ''
   notice.value = ''
@@ -73,6 +77,7 @@ async function handleRetryInterrupted() {
     notice.value = res.retriedIds.length > 0
       ? `已重新发起 ${res.retriedIds.length} 项中断委派任务。`
       : '没有可重试的中断任务。'
+    if (res.skipped.length) notice.value += ' 已跳过 ' + res.skipped.map(item => item.id + ' · ' + item.reason).join('，')
     emit('changed')
   } catch (cause) {
     error.value = errorMessage(cause)
@@ -84,7 +89,15 @@ async function handleRetryInterrupted() {
 
 <template>
   <Transition name="dlg-dock">
-    <div v-if="activeCount > 0 || (restartNotice && restartNotice.interruptedCount > 0) || notice || error" class="bot-dlg-dock">
+    <div v-if="activeCount > 0 || data?.summary.pendingWakeup || (restartNotice && restartNotice.interruptedCount > 0) || notice || error" class="bot-dlg-dock">
+      <div v-if="data?.summary.pendingWakeup" class="bot-dlg-strip" data-tone="warn" role="status">
+        <div class="bot-dlg-strip-main">
+          <TriangleAlert :size="13" aria-hidden="true" />
+          <span>有结果待汇总<template v-if="restartNotice?.pendingSummaryCount"> · 重启后保留 {{ restartNotice.pendingSummaryCount }} 份回执，未自动恢复</template></span>
+        </div>
+        <Button v-if="!readOnly && pendingReceipt" type="button" size="sm" variant="outline"
+          @click="emit('openTrace', pendingReceipt.task.traceId, pendingReceipt.task.id)">核对回执</Button>
+      </div>
       <!-- Cold restart interruption notice -->
       <div
         v-if="restartNotice && restartNotice.interruptedCount > 0"
@@ -106,7 +119,7 @@ async function handleRetryInterrupted() {
             size="sm"
             variant="outline"
             class="h-6 px-2 text-[11px]"
-            :disabled="busy"
+            :disabled="busy || stalled"
             @click="handleRetryInterrupted"
           >
             <RotateCcw :size="11" aria-hidden="true" />
@@ -172,7 +185,7 @@ async function handleRetryInterrupted() {
             variant="outline"
             class="h-6 px-2 text-[11px]"
             :disabled="busy"
-            @click="handleCancelAll"
+            @click="confirmAll = true"
           >
             <Square :size="10" aria-hidden="true" />
             <span>全部中止</span>
@@ -185,13 +198,25 @@ async function handleRetryInterrupted() {
     </div>
   </Transition>
 
+  <Dialog v-model:open="confirmAll">
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>中止本对话全部委派</DialogTitle>
+        <DialogDescription>将请求中止本对话所有事项的后台委派，共 {{ activeCount }} 项。若只需停止一项，请在调用树中选择对应任务。</DialogDescription>
+      </DialogHeader>
+      <DialogFooter>
+        <Button variant="outline" type="button" @click="confirmAll = false">取消</Button>
+        <Button variant="destructive" type="button" :disabled="readOnly || busy || !activeCount" @click="handleCancelAll">确认全部中止</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
   <!-- Two-choice Stop Confirmation Dialog (FR-07.2 / Q6) -->
   <Dialog :open="stopDialogOpen" @update:open="emit('update:stopDialogOpen', $event)">
     <DialogContent class="bot-dialog bot-dialog-compact">
       <DialogHeader class="bot-dialog-header">
         <DialogTitle class="bot-dialog-title">停止当前主轮次</DialogTitle>
         <DialogDescription class="bot-dialog-description">
-          当前会话仍有 {{ activeCount }} 项跨 Bot 子委派正在后台运行。请选择本次停止范围：
+          本对话仍有 {{ activeCount }} 项委派在途。全部中止会影响本对话内所有事项的子任务。
         </DialogDescription>
       </DialogHeader>
       <DialogFooter class="bot-dialog-footer flex-wrap gap-2">
@@ -208,7 +233,7 @@ async function handleRetryInterrupted() {
           variant="destructive"
           @click="emit('update:stopDialogOpen', false); emit('stopParentAndChildren')"
         >
-          一并中止全部子任务
+          停止主轮次和本对话全部子任务
         </Button>
       </DialogFooter>
     </DialogContent>

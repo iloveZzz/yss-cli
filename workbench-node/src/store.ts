@@ -625,7 +625,7 @@ export class WorkbenchStore {
     const staged = this.txStagedEvents
     if (!staged || staged.length === 0) return
     const stmt = this.db.prepare(
-      'INSERT OR IGNORE INTO domain_event_outbox (event_id, event_type, aggregate_id, project_id, revision, occurred_at, payload, dispatched_at, dispatch_error) VALUES (?,?,?,?,?,?,?,NULL,NULL)',
+      'INSERT INTO domain_event_outbox (event_id, event_type, aggregate_id, project_id, revision, occurred_at, payload, dispatched_at, dispatch_error) VALUES (?,?,?,?,?,?,?,NULL,NULL)',
     )
     for (const ev of staged) {
       stmt.run(
@@ -640,35 +640,38 @@ export class WorkbenchStore {
     }
   }
 
-  listPendingOutboxEvents(limit = 200): DomainEventEnvelope[] {
+  outboxWatermark(): number {
+    return Number(this.db.prepare('SELECT max(seq) AS n FROM domain_event_outbox').get()?.n ?? 0)
+  }
+  firstPendingEvent(aggregateId: string) {
+    return this.db.prepare('SELECT event_id FROM domain_event_outbox WHERE dispatched_at IS NULL AND aggregate_id=? ORDER BY seq LIMIT 1').get(aggregateId)?.event_id
+  }
+
+  listPendingOutboxEvents(limit = 200, after = 0, through = Number.MAX_SAFE_INTEGER) {
     this.assertCurrent()
-    const rows = this.db.prepare(
-      'SELECT event_id, event_type, aggregate_id, project_id, revision, occurred_at, payload FROM domain_event_outbox WHERE dispatched_at IS NULL ORDER BY seq ASC LIMIT ?',
-    ).all(limit) as Array<Record<string, unknown>>
+    const rows = this.db.prepare('SELECT seq, dispatch_error, event_id, event_type, aggregate_id, project_id, revision, occurred_at, CASE WHEN json_valid(payload) THEN payload END AS payload FROM domain_event_outbox WHERE dispatched_at IS NULL AND seq>? AND seq<=? ORDER BY seq ASC LIMIT ?').all(after, through, limit) as Array<Record<string, unknown>>
     return rows.map(row => ({
-      eventId: String(row.event_id),
+      seq: Number(row.seq), error: String(row.dispatch_error ?? ''), eventId: String(row.event_id),
       type: String(row.event_type),
       aggregateId: String(row.aggregate_id),
       ...(typeof row.project_id === 'string' && row.project_id ? { projectId: row.project_id } : {}),
       revision: Number(row.revision ?? 0),
       occurredAt: String(row.occurred_at),
-      payload: parseJson(String(row.payload ?? 'null')),
+      payload: row.payload == null ? undefined : parseJson(String(row.payload)),
     }))
   }
 
-  markOutboxDispatched(eventIds: readonly string[]): void {
+  markOutboxDispatched(eventIds: readonly string[], diagnostic: string | null = null): void {
     if (eventIds.length === 0) return
     this.assertCurrent()
     const now = new Date().toISOString()
-    const stmt = this.db.prepare('UPDATE domain_event_outbox SET dispatched_at=?, dispatch_error=NULL WHERE event_id=? AND dispatched_at IS NULL')
-    for (const id of eventIds) {
-      stmt.run(now, id)
-    }
+    const stmt = this.db.prepare('UPDATE domain_event_outbox SET dispatched_at=?, dispatch_error=? WHERE event_id=? AND dispatched_at IS NULL')
+    for (const id of eventIds) stmt.run(now, diagnostic, id)
   }
 
   markOutboxError(eventId: string, errorMessage: string): void {
     this.assertCurrent()
-    this.db.prepare('UPDATE domain_event_outbox SET dispatch_error=? WHERE event_id=?').run(errorMessage.slice(0, 1000), eventId)
+    this.db.prepare('UPDATE domain_event_outbox SET dispatch_error=? WHERE event_id=?').run(errorMessage, eventId)
   }
 
   pruneDispatchedOutbox(retainCount = 2000): number {
@@ -685,7 +688,7 @@ export class WorkbenchStore {
     this.clearTxBuffers()
     if (mutations.length === 0 && stagedEvents.length === 0) return
     for (const listener of [...this.postCommitListeners]) {
-      listener({ revision, mutations, stagedEvents })
+      try { listener({ revision, mutations, stagedEvents }) } catch (err) { console.error('提交后通知失败', err) }
     }
   }
 

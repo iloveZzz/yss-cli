@@ -650,8 +650,7 @@ export async function startEditServer(options: EditServerOptions): Promise<EditS
       const res = await options.ocrTools.invoke(name, args, questionSignal)
       return mcpToolResult(res.text, res.isError === true, res.errorCode)
     }
-    if (name === 'list_delegate_bots' || name === 'delegate_to_bot' || name === 'follow_up_delegation' || name === 'read_delegation_result' || name === 'cancel_delegation') {
-      if (!options.delegationTools) return mcpToolResult('当前轮次未启用跨 Bot 委派工具。', true, 'delegation_disabled')
+    if (options.delegationTools?.definitions.some(def => def.name === name)) {
       const res = await options.delegationTools.invoke(name, args, questionSignal)
       return mcpToolResult(res.text, res.isError === true, res.errorCode)
     }

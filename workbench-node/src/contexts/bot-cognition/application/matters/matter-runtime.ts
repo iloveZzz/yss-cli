@@ -1,0 +1,409 @@
+import { WorkbenchError } from '../../../../protocol.js'
+import type { ChannelMatter, MatterScope } from '../../../../protocol/contracts/bot-matter.js'
+import { isReviewBotProfile } from '../../../../protocol/contracts/bot-profiles.js'
+import type { ModelRow } from '../../../../store.js'
+import { getDefaultAgentRuntimeRegistry, normalizeActiveAgentHost } from '../../../agent-runtime/index.js'
+import { getRoot, type Workbench } from '../../../spec-governance/index.js'
+import { scanStructuredSecrets } from '../../domain/bot-memory-security.js'
+import type { BotDirectoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
+import { computeBotFolderScope, parseBotAssistantOptions, type LocalBotsAdmin } from '../admin/local-bots-admin.js'
+import type { BotDelegationService } from '../delegation/bot-delegation-service.js'
+import type { DelegationMatterPolicy } from '../delegation/delegation-types.js'
+import { asArray, asObject } from '../local-bot-prompt.js'
+import { MatterDeliveryOrigins, type MatterOriginPorts } from './matter-delivery-origin.js'
+import { matchingDeliveries, projectDelivery } from './matter-delivery.js'
+import type { MatterContext } from './matter-selection.js'
+import { ChannelMatterService, parseMatterCommand } from './matter-service.js'
+
+interface Ports extends MatterOriginPorts {
+  directory: BotDirectoryRepository
+  admin: LocalBotsAdmin
+  workbench: Workbench
+  rounds: () => {
+    start: (conversationId: string, body: unknown,
+      internal: { matterId: string; matterContinuation: { manual: boolean; requestId: string; expertId?: string } }) => Promise<ModelRow>
+    cancelJob: (id: string) => ModelRow
+    isJobActive: (id: string) => boolean
+  }
+  delegation: () => BotDelegationService
+  invalidated: (id: string) => boolean
+  isStalled: () => boolean
+  recoveryStatus: (id: string) => 'completed' | 'failed' | 'canceled' | 'interrupted' | undefined
+  findDelivery: (id: string) => ModelRow | null
+  listDeliveries: () => ModelRow[]
+  onChanged: () => void
+}
+
+function forbidden(reason: string): never {
+  throw new WorkbenchError('FORBIDDEN', reason, 403)
+}
+
+const isLive = (m: ChannelMatter) => !['completed', 'terminated', 'stopping'].includes(m.status)
+const emergency = new Set(['takeover', 'terminate', 'revokeInvite', 'revokeScope', 'rejectScope'])
+
+/** Glue between the durable matter state, authority in the directory and the real round controllers. */
+export class ChannelMatterRuntime {
+  readonly service: ChannelMatterService
+  private readonly origins: MatterDeliveryOrigins
+  private readonly pending = new Set<string>()
+  private readonly snapshots = new Map<string, { until: number, value: ReturnType<LocalBotsAdmin['checkout']> }>()
+
+  constructor(private readonly ports: Ports) {
+    this.origins = new MatterDeliveryOrigins(ports)
+    this.service = new ChannelMatterService(ports.directory, ports.onChanged, {
+      delivery: this.delivery, recoveryStatus: ports.recoveryStatus, isJobActive: id => ports.rounds().isJobActive(id),
+    })
+  }
+
+  options(id: string) {
+    return parseBotAssistantOptions(this.ports.directory.find('botAssistantOptions', id))
+  }
+
+  private settings(id: string) {
+    const entry = asArray(this.ports.directory.find('botCatalog', 'main')?.assistants)
+      .find(row => row.id === id && !row.archived)
+    return asObject(entry?.settings)
+  }
+
+  isEligible(id: string, projectId: string) {
+    return this.capable(id) && !!this.folder(id, this.projectFor(id, projectId))
+  }
+
+  async verifyRecipients(ids: string[], projectId: string, dataDir: string) {
+    const registry = getDefaultAgentRuntimeRegistry()
+    await Promise.all(ids.map(async id => {
+      const runtime = asObject(this.settings(id).runtime)
+      const host = normalizeActiveAgentHost(runtime.host)
+      if (!host || !this.isEligible(id, projectId)) forbidden('成员宿主或工程已失效，未派发任何分工。')
+      const model = asObject(runtime.model)
+      const selectedModel = typeof model.id === 'string' && typeof model.provider === 'string'
+        ? { id: model.id, provider: model.provider } : null
+      const [probe] = await Promise.all([
+        registry.probe(host, { dataDir, selectedModel }),
+        this.ports.admin.checkout(this.projectFor(id, projectId)),
+      ])
+      if (!probe.status.available) throw new WorkbenchError('NOT_READY', '有成员宿主无法执行，未派发任何分工。', 503)
+    }))
+  }
+
+  private capable(id: string): boolean {
+    const runtime = asObject(this.settings(id).runtime)
+    const host = normalizeActiveAgentHost(runtime.host)
+    const registry = getDefaultAgentRuntimeRegistry()
+    return !!host && !!registry.get(host) && !registry.get(host)?.ordinaryOnly &&
+      (!registry.requiresExplicitModel(host) || !!(asObject(runtime.model).id && asObject(runtime.model).provider))
+  }
+
+  private readable = (id: string) => {
+    try {
+      return this.ports.workbench.project(id).active === true && this.ports.workbench.projectDirectoryStatus(id).available
+    } catch {
+      return false
+    }
+  }
+
+  private folder(id: string, projectId: string) {
+    if (!this.readable(projectId)) return null
+    const folder = computeBotFolderScope(this.options(id), projectId, getRoot(this.ports.workbench.project(projectId)))
+    return !folder.reason && folder.mode !== 'blocked' ? folder : null
+  }
+
+  private mayEdit(id: string, projectId: string, path?: string): boolean {
+    if (!this.capable(id) || isReviewBotProfile(String(this.settings(id).profile)) ||
+        this.options(id).permission === 'readOnly') return false
+    const folder = this.folder(id, projectId)
+    return !!folder && (!path || folder.mode !== 'selected' ||
+      Object.keys(folder.directories).some(dir => path === dir || path.startsWith(dir + '/')))
+  }
+
+  private delivery = (id: string) => projectDelivery(this.ports.findDelivery(id), this.readable, this.origins)
+
+  async verifyEvidence(id: string) {
+    const m = this.service.require(id)
+    if (!isLive(m)) return
+    const pids = new Set(m.evidence.flatMap(e =>
+      !e.stale && e.projectId && e.versions[e.projectId] === m.versions[e.projectId] ? [e.projectId] : []))
+    if (!pids.size) return
+    const observed = new Map<string, { previous: string; head: string | null }>()
+    await Promise.all([...pids].map(async pid => {
+      const current = await this.ports.admin.checkout(pid).catch(() => null)
+      observed.set(pid, { previous: m.versions[pid]!, head: current?.head ?? null })
+      if (current?.head !== m.versions[pid]) this.snapshots.delete(pid)
+    }))
+    this.service.observeHeads(id, observed)
+  }
+
+  async refreshOrigins(conversationId: string, signId?: string) {
+    const ids = this.service.list(conversationId)
+      .filter(m => isLive(m) && (!signId || signId === m.id)).flatMap(m => m.deliveries.map(d => d.id))
+    await Promise.all([...new Set(ids)].map(id => this.origins.refresh(this.ports.findDelivery(id), !!signId)))
+  }
+
+  context(conversationId: string, allowInactive = false): MatterContext {
+    const conv = this.ports.directory.find('botConversation', conversationId)
+    const catalog = this.ports.directory.find('botCatalog', 'main')
+    const channel = asArray(catalog?.channels).find(item => item.id === conv?.ownerId)
+    if (!conv || !channel) throw new WorkbenchError('NOT_FOUND', '未找到频道对话。', 404)
+    const projectId = String(asObject(conv.checkout).projectId ?? '')
+    const active = !channel.archived && !conv.archived && !this.ports.invalidated(conversationId) && this.readable(projectId)
+    if (!active && !allowInactive) {
+      throw new WorkbenchError('CONFLICT', '频道或绑定工程已失效，请先核对原对话和检出。', 409)
+    }
+    const settings = asObject(channel.settings)
+    const valid = new Set(asArray(catalog?.assistants).filter(row => !row.archived).map(row => String(row.id)))
+    const memberIds = Array.isArray(settings.memberIds) ? settings.memberIds.map(String).filter(id => valid.has(id)) : []
+    return {
+      conversationId, channelId: String(channel.id), projectId, hostId: String(settings.defaultAssistantId), memberIds,
+      canHost: id => active && this.capable(id) && this.options(id).delegation.canDelegate,
+      canInvite: id => active && !memberIds.includes(id) && this.capable(id) && this.options(id).delegation.allowBeingDelegated,
+      canShare: (id, e) => !e.stale && (!e.projectId || !!this.folder(id, e.projectId)) &&
+        scanStructuredSecrets('matter-evidence', JSON.stringify(e)).clean,
+      canWrite: scope => active && memberIds.includes(scope.assistantId) && this.mayEdit(scope.assistantId, scope.projectId, scope.scope),
+      delivery: this.delivery,
+      matchingDeliveries: (goal: string) => matchingDeliveries(this.ports.listDeliveries(), goal, this.readable),
+    }
+  }
+
+  projectFor(assistantId: string, fallback: string) {
+    const binding = this.options(assistantId).projectBinding
+    return binding.enabled && binding.projectId ? binding.projectId : fallback
+  }
+
+  async projects(conversationId: string) {
+    const ctx = this.context(conversationId, true)
+    const rows = ctx.memberIds.flatMap(id => [...new Set([ctx.projectId, this.projectFor(id, ctx.projectId)])]
+      .filter(pid => pid && this.folder(id, pid)).map(pid => ({ id, pid })))
+    const result = await Promise.all(rows.map(async ({ id, pid }) => {
+      // Display snapshots only. Authorization and each write do a new checkout inspection.
+      let cached = this.snapshots.get(pid)
+      if (!cached || cached.until < Date.now()) {
+        cached = { until: Date.now() + 15000, value: this.ports.admin.checkout(pid) }
+        this.snapshots.set(pid, cached)
+      }
+      const checkout = await cached.value.catch(() => null)
+      return checkout && { assistantId: id, projectId: pid, projectName: checkout.name, checkout: checkout.identity,
+        canWrite: this.mayEdit(id, pid) }
+    }))
+    return result.filter(row => row !== null)
+  }
+
+  async verifyScope(scope: Pick<MatterScope, 'checkout' | 'projectId' | 'assistantId' | 'scope'>) {
+    const checkout = await this.ports.admin.checkout(scope.projectId)
+    if (checkout.identity !== scope.checkout || !this.mayEdit(scope.assistantId, scope.projectId, scope.scope)) {
+      throw new WorkbenchError('CONCURRENT_CHANGE', '检出、目录或助手权限已变化，请重新核对写入范围。', 409)
+    }
+  }
+
+  reconcile(conversationId: string) {
+    if (!this.service.hasOpen(conversationId)) return
+    this.service.reconcile(this.context(conversationId, true))
+    for (const item of this.service.list(conversationId)) {
+      if (isLive(item) && item.deliveries.length) this.service.refreshDeliveries(item.id, this.delivery)
+    }
+  }
+
+  isWorking(conversationId: string, assistantId: string) {
+    return this.service.list(conversationId).some(m => m.rounds.some(r => r.assistantId === assistantId &&
+      ['running', 'waiting', 'unverifiable'].includes(r.status)))
+  }
+
+  assertStart(id: string, automatic: boolean) {
+    if (this.ports.isStalled()) throw new WorkbenchError('SERVICE_STALLED', '服务停滞，暂不启动新的事项工作。', 503)
+    try {
+      this.service.assertCanStart(id, automatic)
+    } catch (error) {
+      if (automatic && error instanceof WorkbenchError && error.status === 409) {
+        throw new WorkbenchError('MATTER_PAUSED', error.message, 409)
+      }
+      throw error
+    }
+  }
+
+  private pauseReason(matter: ChannelMatter, manual = false) {
+    try {
+      this.assertStart(matter.id, !manual)
+    } catch (cause) {
+      return cause instanceof Error ? cause.message : '当前事项已暂停。'
+    }
+    return undefined
+  }
+
+  expertBrief(m: ChannelMatter, id: string) {
+    const invitation = this.service.invitation(m.id, id)
+    const ctx = this.context(m.conversationId)
+    if (!invitation || !ctx.canInvite?.(id) || !isLive(m)) forbidden('临时邀请已失效，请回到原事项复核。')
+    const approved = invitation.evidenceIds.map(key => {
+      const evidence = m.evidence.find(e => e.id === key)
+      if (!evidence || !ctx.canShare?.(id, evidence)) forbidden('所选证据已失效或不能共享。')
+      return evidence
+    })
+    const text = JSON.stringify({ purpose: invitation.purpose, brief: invitation.brief, evidence: approved })
+    if (text.length > 32768 || !scanStructuredSecrets('matter-brief', text).clean) {
+      forbidden('共享简报过长或包含敏感信息，请重新选择材料。')
+    }
+    return text
+  }
+
+  assertAccess(id: string, assistantId: string, projectId: string | null, expert: boolean, invitationId?: string) {
+    const m = this.service.require(id)
+    if (!isLive(m)) forbidden('事项已结束或正在停止。')
+    if (expert) {
+      if (!invitationId || this.service.invitation(id, assistantId)?.id !== invitationId) {
+        forbidden('原邀请已改变，不能继续使用原任务。')
+      }
+      this.expertBrief(m, assistantId)
+      return
+    }
+    if (!this.context(m.conversationId).memberIds.includes(assistantId) || (projectId && !this.folder(assistantId, projectId))) {
+      forbidden('频道成员或工程范围已变化，不能继续访问。')
+    }
+  }
+
+  canWrite(id: string, assistantId: string, projectId: string, checkout: string, path?: string) {
+    const m = this.service.get(id)
+    if (!m || !isLive(m) || !this.service.canWrite(id, assistantId, projectId, checkout, path)) return false
+    this.assertAccess(id, assistantId, projectId, false)
+    const linked = m.deliveries.some(d => d.projectIds.includes(projectId))
+    const sameGoal = matchingDeliveries(this.ports.listDeliveries(), m.goal, this.readable)
+    return !linked && !sameGoal.some(d => d.projectIds.includes(projectId)) && this.mayEdit(assistantId, projectId, path)
+  }
+
+  readonly policy: DelegationMatterPolicy = {
+    canDelegate: caller => {
+      if (!caller.matterId) return !caller.channelId
+      const m = this.service.require(caller.matterId)
+      return m.conversationId === caller.rootConversationId && !this.pauseReason(m) &&
+        this.context(m.conversationId).memberIds.includes(caller.assistantId)
+    },
+    canTarget: (caller, target) => {
+      if (!caller.matterId) return !caller.channelId
+      const m = this.service.require(caller.matterId)
+      return this.context(m.conversationId).memberIds.includes(target) || !!this.service.invitation(m.id, target)
+    },
+    authorize: (task, phase, manualSummary) => {
+      if (!task.matterId) return {}
+      const m = this.service.require(task.matterId)
+      if (task.rootConversationId !== m.conversationId) forbidden('委派来源不属于当前事项。')
+      const ctx = this.context(m.conversationId)
+      if (!ctx.memberIds.includes(task.callerAssistantId)) forbidden('原发起人已不在频道内。')
+      if (phase === 'read') return {}
+      const pauseReason = this.pauseReason(m, manualSummary)
+      if (pauseReason) return { pauseReason }
+      const id = task.calleeAssistantId
+      const pid = task.targetProjectId
+      if (!ctx.memberIds.includes(id)) {
+        if (pid) forbidden('临时专家仅可接收已批准的简报，不能绑定工程。')
+        const approvedBrief = this.expertBrief(m, id)
+        if (phase === 'start' && approvedBrief !== task.taskBrief) forbidden('邀请资料已改变，请重新核对。')
+        return { permission: 'readOnly', approvedBrief, matterInvitationId: this.service.invitation(m.id, id)!.id }
+      }
+      if (pid && !this.folder(id, pid)) forbidden('目标助手当前无权访问该工程。')
+      const attempt = task.attempts.at(-1)
+      if (phase === 'dispatch' && m.tasks.some(t => t.id !== task.id && t.calleeAssistantId === id &&
+        (t.parentJobId === task.parentJobId || (t.projectId === pid && t.title === task.title)) &&
+        ['queued','running','waiting_children','waiting_human','canceling','unverifiable'].includes(t.status))) {
+        throw new WorkbenchError('CONFLICT', '已有相同分工在途，请继续原任务。', 409)
+      }
+      return pid && attempt?.checkoutIdentity && this.canWrite(m.id, id, pid, attempt.checkoutIdentity)
+        ? {} : { permission: 'readOnly' }
+    },
+    authorizeSummary: (batch, _tasks, manual) => {
+      if (!batch.matterId) return {}
+      const m = this.service.require(batch.matterId)
+      const ctx = this.context(m.conversationId)
+      if (!ctx.memberIds.includes(batch.wakeTargetAssistantId) || !this.capable(batch.wakeTargetAssistantId)) {
+        return { pauseReason: '原回执接收人不可用，请核对交接。' }
+      }
+      return { pauseReason: this.pauseReason(m, manual) }
+    },
+    onTask: task => { if (task.matterId) this.service.syncTask(task) },
+    onBatch: batch => { if (batch.matterId) this.service.syncBatch(batch) },
+  }
+
+  receipt(conversationId: string, requestId: string) {
+    const matter = this.service.findRequest(conversationId, requestId)
+    return matter ? { state: 'accepted', matterId: matter.id }
+      : { state: this.pending.has(conversationId + '/' + requestId) ? 'pending' : 'notAccepted' }
+  }
+
+  async command(conversationId: string, body: unknown, manage: boolean) {
+    const cmd = parseMatterCommand(body)
+    if (!manage && (!['create', 'takeover', 'resume', 'summarize'].includes(cmd.action) ||
+        (cmd.action === 'create' && cmd.signoff && cmd.signoff !== 'default'))) {
+      forbidden('请回到本机桌面或本机浏览器办理此事项决定。')
+    }
+    const key = conversationId + '/' + cmd.requestId
+    if (this.pending.has(key)) throw new WorkbenchError('CONFLICT', '原操作正在核对，请稍后查询受理结果。', 409)
+    const urgent = emergency.has(cmd.action)
+    this.pending.add(key)
+    try {
+      if (!this.service.findRequest(conversationId, cmd.requestId)) {
+        if (this.ports.isStalled() && !urgent) throw new WorkbenchError('SERVICE_STALLED', '服务停滞，请稍后办理。', 503)
+        const m = 'matterId' in cmd ? this.service.require(cmd.matterId) : null
+        if (m && m.conversationId !== conversationId) forbidden('此事项不属于当前对话。')
+        if (m && ['sign', 'resume', 'signoff', 'decision', 'evidence', 'invite'].includes(cmd.action)) {
+          await this.verifyEvidence(m.id)
+          if (cmd.action === 'sign') await this.refreshOrigins(conversationId, m.id)
+        }
+        this.reconcile(conversationId)
+        if (cmd.action === 'requestScope') await this.verifyScope(cmd)
+        if (cmd.action === 'approveScope' && m) {
+          for (const scope of m.scopes.filter(s => cmd.scopeIds.includes(s.id))) await this.verifyScope(scope)
+        }
+        if (cmd.action === 'invite' && !scanStructuredSecrets('expert-invite', cmd.brief + '\n' + cmd.purpose).clean) {
+          forbidden('专家简报包含敏感信息，未投递。')
+        }
+      }
+      if (!urgent && this.ports.isStalled() && !this.service.findRequest(conversationId, cmd.requestId)) {
+        throw new WorkbenchError('SERVICE_STALLED', '服务停滞，请稍后办理。', 503)
+      }
+      const result = this.service.command(this.context(conversationId, urgent || cmd.action === 'reconcileStop'), cmd)
+      const m = result.matter
+      if (result.replayed) return result
+      const delegate = this.ports.delegation()
+      const rounds = this.ports.rounds()
+      let notice: string | undefined
+      try {
+        if (cmd.action === 'terminate') {
+          for (const run of m.rounds.filter(r => !r.delegationId && !r.endedAt)) {
+            if (rounds.isJobActive(run.jobId)) rounds.cancelJob(run.jobId)
+          }
+          await delegate.cancelMatter(m.id)
+        } else if (isLive(m) && cmd.action === 'summarize') {
+          const receipt = m.receipts.find(r => ['pending', 'unknown', 'generated', 'accepted'].includes(r.status))
+          if (receipt) {
+            const retry = await delegate.recoverSummaries(conversationId, m.id, receipt.batchId, cmd.manual === true)
+            if (!retry.resumedIds.length) notice = retry.skipped[0]?.reason ?? '原发起人暂时不能接收，请保留回执稍后核对。'
+          } else if (cmd.manual) {
+            await this.continue(m, cmd.requestId, '请仅核对本事项的结果和证据，给出结论或待补项，不重复派发。', true)
+          }
+        } else if (isLive(m) && !m.takenOver && ['resume', 'budget', 'approveScope', 'invite', 'decision', 'return', 'handover'].includes(cmd.action)) {
+          await delegate.resumeMatter(m.id)
+          const current = this.service.require(m.id)
+          if (isLive(current) && current.status !== 'signoff' && !current.takenOver && !current.rounds.some(r => !r.endedAt) &&
+              !current.tasks.some(t => ['queued', 'running', 'waiting_human', 'waiting_children', 'unverifiable'].includes(t.status)) &&
+              !current.receipts.some(r => r.status !== 'processed' && r.status !== 'aborted') &&
+              (cmd.action === 'approveScope' || !current.scopes.some(s => s.status === 'pending')) && !['budget', 'handover'].includes(cmd.action)) {
+            await this.continue(current, cmd.requestId, '根据本事项最新决定，只接续尚未完成且有权的工作。不得重放已完成的写入。', false,
+              cmd.action === 'invite' ? cmd.assistantId : undefined)
+          }
+        }
+      } catch (error) {
+        // The decision itself is already committed. Never tell a retrying client that it was rejected.
+        notice = error instanceof Error ? error.message : '事项决定已保存，后续执行需核对。'
+      }
+      return { ...result, matter: this.service.require(m.id), ...(notice ? { notice } : {}) }
+    } finally {
+      this.pending.delete(key)
+    }
+  }
+
+  private async continue(m: ChannelMatter, key: string, prompt: string, manual: boolean, expertId?: string) {
+    const conv = this.ports.directory.find('botConversation', m.conversationId)
+    if (!conv) throw new WorkbenchError('NOT_FOUND', '原事项对话不可用。', 404)
+    await this.ports.rounds().start(m.conversationId, {
+      assistantId: m.hostId, requestId: 'mc_' + m.id + '_' + m.version, prompt,
+      version: Number(conv.version ?? 0), draftVersion: 0, grantId: null,
+    }, { matterId: m.id, matterContinuation: { manual, requestId: key, expertId } })
+  }
+}

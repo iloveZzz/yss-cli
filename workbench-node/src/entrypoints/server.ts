@@ -32,6 +32,7 @@ import type { ServerContext } from '../transport/http/context.js'
 import { PrototypePreview } from '../transport/http/prototype-preview.js'
 import { registerAutonomyPhase2Routes } from '../transport/http/routes/autonomy-phase2.js'
 import { registerBotConversationalSetupRoutes } from '../transport/http/routes/bot-conversational-setup.js'
+import { registerMatterRoutes } from '../transport/http/routes/bot-matters.js'
 import { registerBotDelegationRoutes } from '../transport/http/routes/bot-delegation.js'
 import { registerBotIterationRoutes } from '../transport/http/routes/bot-iteration.js'
 import { registerBotAndDeliveryRoutes } from '../transport/http/routes/bots-deliveries.js'
@@ -248,6 +249,7 @@ export async function startServer(
   registerWikiAndForgeRoutes(app, ctx)
   registerBotAndDeliveryRoutes(app, ctx)
   registerBotDelegationRoutes(app, ctx)
+  registerMatterRoutes(app, ctx)
   registerBotMediaRoutes(app, ctx)
   registerMandateAndQueueRoutes(app, ctx)
   registerAutonomyPhase2Routes(app, ctx)
@@ -285,6 +287,7 @@ export async function startServer(
     engineering.startupReconcile()
     void engineering.ensureBundleCatalog().catch(() => {})
     botRounds.startupReconcile()
+    services.botMatters.service.recover()
     botDelegation.startupReconcile()
     await delivery.startupReconcile()
     queue.startupReconcile()
@@ -297,6 +300,16 @@ export async function startServer(
     structuredInputs.startupReconcile()
     setupGuide.startupReconcile()
     piManager.startupReconcile()
+    const team = ctx.teamBridge.team
+    let teamAccess: Promise<Awaited<ReturnType<typeof team.projects>> | null> | undefined
+    await ctx.workbench.reconcileLedger(async id => {
+      const ids = ctx.deliveryRepo.teamIdsForProject(id)
+      if (!ids.length) return true
+      if (!team.configured()) return false
+      const access = await (teamAccess ??= team.projects().catch(() => null))
+      return access?.freshness === 'online' && ids.every(key =>
+        access.value.items.some(p => p.id === key && p.permissions.includes('view')))
+    })
     await unitOfWork.replayPendingOutbox()
 
     await new Promise<void>((resolve, reject) => {
@@ -388,6 +401,14 @@ export async function startServer(
     await mobileBridge.start()
     lifetime.add('mobile-bridge', () => mobileBridge.close())
 
+    const checkpoints = setInterval(() => {
+      if (health.snapshot().status !== 'stalled') {
+        try { services.botMatters.service.checkpoint() } catch (error) {
+          console.warn('[bot-matters] 未能保存活跃时间', error instanceof Error ? error.message : '保存失败')
+        }
+      }
+    }, 15_000).unref()
+    lifetime.add('matter-checkpoint', () => { clearInterval(checkpoints) })
     const watchStreams = setInterval(() => bus.emitVerify(), 15_000).unref()
     lifetime.add('verify-timer', () => { clearInterval(watchStreams) })
   } catch (error) {

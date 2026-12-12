@@ -272,6 +272,9 @@ export class CatalogLifecycleService {
               }
               const running = this.ctx.bots.conversation(conversationId).rounds.find(round =>
                 removed.has(String((round.bot as ModelRow | undefined)?.assistantId)) && !terminalJobStatus(String(round.status ?? '')))
+              if ([...removed].some(id => this.ctx.delegationGuard?.isWorkingOnMatter?.(conversationId, id))) {
+                throw new WorkbenchError('CONFLICT', '待移出的成员仍在处理频道事项，请先等待结果或停止该项分工。', 409)
+              }
               if (running) {
                 const assistant = (running.bot as ModelRow).assistantName ?? '待移出的助手'
                 throw new WorkbenchError('CONFLICT', '「' + String(assistant) + '」仍有未结束的频道任务，请等待本轮结果或停止后再移除。', 409)
@@ -331,6 +334,7 @@ export class CatalogLifecycleService {
             const conv = this.ctx.directoryRepo.find(BOT_CONVERSATION_KIND, id)
             if (!conv) throw new WorkbenchError('NOT_FOUND', '目标对象不存在。', 404)
             this.conversations.assertEditableConversation(conv, catalog, id, archived === false)
+            if (archived) this.assertNoOpenMatter(id)
             if (archived && this.ctx.delegationGuard?.hasBlockingForConversation(id)) {
               throw new WorkbenchError('CONFLICT', '该会话关联的委派调用树仍存在在途或未核销任务，请先等待完成、中止或核销后再归档。', 409)
             }
@@ -517,6 +521,11 @@ export class CatalogLifecycleService {
           if (oldId) {
             const old = this.ctx.directoryRepo.find(BOT_CONVERSATION_KIND, oldId)
             if (old) {
+              this.assertNoOpenMatter(oldId)
+              this.conversations.assertEditableConversation(old, catalog, oldId, true)
+              if (this.ctx.delegationGuard?.hasBlockingForConversation(oldId)) {
+                throw new WorkbenchError('CONFLICT', '旧对话还有在途或待核对的委派，暂不能开始新对话。', 409)
+              }
               records.push({
                 kind: BOT_CONVERSATION_KIND,
                 id: oldId,
@@ -658,6 +667,8 @@ export class CatalogLifecycleService {
           { kind: 'botEvidence', id, payload: null },
         ]).flat(),
         ...notes.map(note => ({ kind: BOT_QUEUED_NOTE_KIND, id: String(note.id), payload: null })),
+        ...this.ctx.directoryRepo.list('botChannelMatter').filter(m => conversationIds.has(String(m.conversationId)))
+          .map(m => ({ kind: 'botChannelMatter', id: String(m.id), payload: null })),
         ...new BotCanvasSnapshotRepository(this.ctx.store).deletionRecordsForConversations(conversationIds),
       ],
     }
@@ -697,7 +708,22 @@ export class CatalogLifecycleService {
     return { channels, defaultFor, conversations: [...blocked] }
   }
 
+  private assertNoOpenMatter(id: string) {
+    if (this.ctx.delegationGuard?.hasOpenMatters?.(id)) {
+      throw new WorkbenchError('CONFLICT', '请先办结或终止未结事项，期间可在原对话另建事项。', 409, { reason: 'openMatters', conversationId: id })
+    }
+  }
+
   assertObjectArchivable(id: string, catalog: StoredCatalog) {
+    if (catalog.channels.some(c => c.id === id)) {
+      for (const row of this.ctx.directoryRepo.list(BOT_CONVERSATION_KIND)) {
+        if (row.ownerId !== id) continue
+        this.assertNoOpenMatter(String(row.id))
+        if (this.ctx.delegationGuard?.hasBlockingForConversation(String(row.id))) {
+          throw new WorkbenchError('CONFLICT', '频道仍有在途或待核对的委派。', 409)
+        }
+      }
+    }
     const impact = this.collectArchiveImpact(id, catalog)
     if (impact.defaultFor.length) {
       throw new WorkbenchError('CONFLICT', '请先为受影响的在用频道更换默认助手。', 409)

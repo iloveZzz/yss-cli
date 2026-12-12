@@ -11,6 +11,7 @@ export interface BotLayoutPreferences {
   settingsWidth: number
   canvasWidth: number
   navCollapsed: boolean
+  navManual?: boolean
   settingsCollapsed: boolean
 }
 
@@ -40,6 +41,7 @@ function readStoredLayout(): BotLayoutPreferences {
       settingsWidth: clamp(Number(parsed.settingsWidth), botPaneLimits.settings.min, botPaneLimits.settings.max, defaults.settingsWidth),
       canvasWidth: clamp(Number(parsed.canvasWidth), botPaneLimits.canvas.min, botPaneLimits.canvas.max, defaults.canvasWidth),
       navCollapsed: parsed.navCollapsed === true,
+      navManual: parsed.navManual === true || parsed.navCollapsed === true,
       settingsCollapsed: parsed.settingsCollapsed === true,
     }
   } catch {
@@ -58,6 +60,7 @@ export function useBotLayout() {
         settingsWidth: state.settingsWidth,
         canvasWidth: state.canvasWidth,
         navCollapsed: state.navCollapsed,
+        navManual: state.navManual,
         settingsCollapsed: state.settingsCollapsed,
       }))
     } catch {
@@ -87,6 +90,7 @@ export function useBotLayout() {
   }
 
   function setNavCollapsed(collapsed: boolean) {
+    state.navManual = true
     state.navCollapsed = collapsed
     persist()
   }

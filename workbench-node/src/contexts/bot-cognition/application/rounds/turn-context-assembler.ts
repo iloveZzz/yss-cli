@@ -162,9 +162,10 @@ export function resolveReferenceExcerpt(
 export function resolvePriorTurns(
   ctx: RoundRuntimeContext,
   conversationId: string,
+  matterId?: string,
 ): Array<{ assistantName: string, prompt: string, reply: string }> {
   const { rounds } = ctx.bots.conversation(conversationId)
-  return rounds.slice(-6).map((round) => {
+  return rounds.filter(row => (asObject(row.bot).matterId ?? undefined) === matterId).slice(-6).map((round) => {
     const bot = asObject(round.bot)
     const rawPrompt = String(bot.prompt ?? '').trim()
     const imgCount = Array.isArray(bot.images) ? bot.images.length : 0
@@ -298,6 +299,7 @@ export async function resolveTurnContext(
     accessMode: BotPermission
     useHome: boolean
     fromQueuedNote: boolean
+    matterId?: string
     controlledOnly?: boolean
     resolvedModelVision: 'supported' | 'text_only' | 'unknown'
     actualModel: { provider: string, id: string } | null
@@ -322,7 +324,7 @@ export async function resolveTurnContext(
   // excluding archived entries and recalling topic-tagged entries with exact token/alias/pathPrefix matching.
   const boundProjectId = checkoutSnapshot?.projectId ? String(checkoutSnapshot.projectId) : null
   const topicHitReasons: string[] = []
-  const activeSavedMemoryRows = !channel && options.memoryEnabled
+  const activeSavedMemoryRows = !channel && !input.matterId && options.memoryEnabled
     ? options.memories.filter(m => m.state === 'saved' && m.archived !== true && typeof m.text === 'string')
     : []
   const residentMemories: string[] = []

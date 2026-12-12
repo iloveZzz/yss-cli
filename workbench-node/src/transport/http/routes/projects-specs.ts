@@ -1,3 +1,4 @@
+import { checkProjectAccess } from '../project-access.js'
 import type { Express, Request, Response } from 'express'
 import { z } from 'zod'
 import {
@@ -9,9 +10,10 @@ import {
   syncAllActiveProjectSpecs,
   syncConventionalProjectSpecs,
   type CapturedFile,
+  type RepoLedgerSnapshot,
 } from '../../../contexts/spec-governance/index.js'
 import { localLifecycle } from '../../../kernel/storage/local-records.js'
-import { identifier, opaqueId } from '../../../protocol.js'
+import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 import { wireObject } from '../../../protocol/wire.js'
 import type { SpecRoutesContext } from '../context.js'
 import type { PrototypePreview } from '../prototype-preview.js'
@@ -516,6 +518,12 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
   })
 
   app.post('/api/commands', ctx.localRead(async (request, signal) => {
+    const action = request.body?.action
+    if (typeof action?.specId === 'string') {
+      const spec = ctx.workbench.spec(identifier.parse(action.specId))
+      const prior = ctx.jobLedger.requestReceipt(identifier.parse(request.body.requestId))
+      await checkProjectAccess(ctx, request, String(spec.projectId), prior.requestDigest ? 'read' : 'write')
+    }
     const result = ctx.workbench.command(request.body)
     const actionKind = (request.body as { action?: { kind?: unknown } } | undefined)?.action?.kind
     const projectId = (result as { projectId?: unknown } | undefined)?.projectId
@@ -525,31 +533,65 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
     return result
   }))
 
-  app.get(['/api/receipts', '/api/receipts/:id'], (request, response) => {
-    response.json(ctx.jobLedger.requestReceipt(identifier.parse(request.params.id ?? request.query.requestId)))
-  })
+  async function checkReceiptAccess(request: Request, result: Record<string, unknown>, mode: 'read' | 'write') {
+    if (!result.projectId && !result.specId) return
+    if (result.specId && ctx.workbench.spec(String(result.specId)).projectId !== result.projectId)
+      throw new WorkbenchError('FORBIDDEN', '回执归属无法核实。', 403)
+    await checkProjectAccess(ctx, request, String(result.projectId), mode)
+  }
 
-  app.post('/api/receipts/:id/match', (request, response) => {
-    response.json(ctx.workbench.matchReceipt(identifier.parse(request.params.id), request.body))
-  })
+  app.get(['/api/receipts', '/api/receipts/:id'], ctx.localRead(async (request) => {
+    const receipt = ctx.jobLedger.requestReceipt(identifier.parse(request.params.id ?? request.query.requestId))
+    const result = receipt.result
+    if (result && receipt.requestDigest) {
+      await checkReceiptAccess(request, result, 'read')
+      if (result.specId) return { ...receipt, result: ctx.workbench.checkedReceipt(String(result.specId), result) }
+    }
+    return receipt
+  }))
 
-  app.post('/api/receipts/:id/ack', (request, response) => {
+  app.post('/api/receipts/:id/match', ctx.localRead(async (request) => {
+    const action = request.body?.action
+    if (ctx.sessionView(request.get('authorization'))?.readOnly &&
+        !['advanceSpec', 'editSpec', 'setStageRecord', 'confirmContent', 'respondQuestion', 'retryLedgerFlush'].includes(action?.kind))
+      throw new WorkbenchError('FORBIDDEN', '只读会话仅允许核对规格回执。', 403)
+    const id = identifier.parse(request.params.id)
+    const receipt = ctx.jobLedger.requestReceipt(id)
+    if (receipt.result && receipt.requestDigest) await checkReceiptAccess(request, receipt.result, 'read')
+    return ctx.workbench.matchReceipt(id, request.body)
+  }))
+
+  app.post('/api/receipts/:id/ack', ctx.localRead(async (request) => {
     const requestId = identifier.parse(request.params.id)
+    const receipt = ctx.jobLedger.requestReceipt(requestId)
+    if (receipt.result && receipt.requestDigest) await checkReceiptAccess(request, receipt.result, 'write')
     ctx.jobLedger.acknowledgeRequest(requestId)
-    response.json({ acknowledged: true })
-  })
+    return { acknowledged: true }
+  }))
 
-  app.get('/api/requests', (_request, response) => {
+  app.get('/api/requests', ctx.localRead(async (request) => {
     const pending = ctx.jobLedger.pendingRequests()
-    const items = pending.items.filter((item) => {
-      if (typeof item.jobId !== 'string') return true
+    const access = new Map<string, Promise<void>>()
+    const ledgerCache = new Map<string, RepoLedgerSnapshot>()
+    const items = []
+    for (const item of pending.items) {
       try {
-        ctx.delivery.checkJobVisibility(ctx.jobLedger.readJob(item.jobId, true))
-        return true
-      } catch {
-        return false
-      }
-    })
-    response.json({ total: items.length, items })
-  })
+        if (typeof item.jobId === 'string') ctx.delivery.checkJobVisibility(ctx.jobLedger.readJob(item.jobId, true))
+        if (item.kind === 'mutation' && item.result) {
+          const result = item.result as Record<string, unknown>
+          if (typeof result.projectId === 'string') {
+            const projectId = result.projectId
+            if (!access.has(projectId)) access.set(projectId, checkProjectAccess(ctx, request, projectId, 'read'))
+            await access.get(projectId)
+          }
+          if (result.specId) {
+            items.push({ ...item, result: ctx.workbench.checkedReceipt(String(result.specId), result, ledgerCache) })
+            continue
+          }
+        }
+        items.push(item)
+      } catch { /* Never disclose an inaccessible project or an ambiguous receipt through the list. */ }
+    }
+    return { total: items.length, items }
+  }))
 }

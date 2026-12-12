@@ -1,9 +1,6 @@
 import type { DomainEventBus } from '../../runtime/event-bus.js'
 import type { CapabilityPolicy } from '../../runtime/capability-policy.js'
 import { AgentRuntimeRegistry, setDefaultAgentRuntimeRegistry, type AgentRuntimeRegistryOptions } from './registry.js'
-function isPiAgentHost(value: unknown): boolean {
-  return value === 'pi'
-}
 import { PiRuntimeManager } from './pi/pi-manager.js'
 
 export interface AgentRuntimeContextDeps {
@@ -11,7 +8,7 @@ export interface AgentRuntimeContextDeps {
   readonly capabilities: CapabilityPolicy
   readonly bus: DomainEventBus
   readonly options?: AgentRuntimeRegistryOptions
-  readonly countBlockingPiJobs: () => number
+  readonly piOccupancy: () => { blockers: string[], diagnostics: string[] }
 }
 
 export function createAgentRuntimeContext(deps: AgentRuntimeContextDeps) {
@@ -20,12 +17,14 @@ export function createAgentRuntimeContext(deps: AgentRuntimeContextDeps) {
   const piManager = new PiRuntimeManager({
     dataDir: deps.dataDir,
     hasBlockingPiBotJobs: () => {
-      const count = deps.countBlockingPiJobs()
+      const { blockers, diagnostics } = deps.piOccupancy()
+      for (const diagnostic of diagnostics) console.warn(diagnostic)
+      const count = blockers.length
       return {
         blocked: count > 0,
         count,
         reason: count > 0
-          ? `当前存在 ${count} 项运行中、待答复、排队中或待核对的 Pi 相关作业，请待作业结束后再执行此操作。`
+          ? `Pi 维护已暂停，请核实 ${count} 项作业后重新发起。${blockers.join('、')}`
           : null,
       }
     },
@@ -33,5 +32,5 @@ export function createAgentRuntimeContext(deps: AgentRuntimeContextDeps) {
       deps.bus.emit('job', { jobId: job.id, aggregateId: job.id })
     },
   })
-  return { agentRuntimes, piManager, isPiAgentHost }
+  return { agentRuntimes, piManager }
 }

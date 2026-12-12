@@ -9,7 +9,6 @@ import {
   resolveRenameChain,
   type LedgerAnomaly,
   type LedgerConfirmEvent,
-  type LedgerEvent,
   type LedgerQuestionDecisionEvent,
   type LedgerRenameEvent,
   type RenameChainResolution,
@@ -19,17 +18,18 @@ import {
   listPendingLedgerEvents,
   readRepoLedger,
   resolveLedgerActor,
-  savePendingLedgerEvent,
   writeLedgerEvent,
-  type PendingLedgerRecord,
+  type PendingLedgerRecord, type LedgerPendingItem,
   type RepoLedgerSnapshot,
 } from './spec-ledger.js'
+import { checkedReceipt, ledgerEvidence, reconcileLedger, settleLedger, stageLedger } from './ledger-recovery.js'
 import { inside, missing, projectFile, readLocal } from '../../../kernel/app-paths.js'
 import { isDefaultWorkbenchDataDir } from '../../../kernel/instance-registry.js'
 import { digest, identifier, lifecycleStages, sha256, WorkbenchError, workStatuses } from '../../../protocol.js'
 import {
   builtPrototypePath, isPrototypeAsset, prototypeDigest, readPrototype, readPrototypeFile, resolvePrototypeEntry,
 } from '../application/prototype-files.js'
+import { extractJobProjectIds } from '../../../kernel/storage/local-recovery-disposal.js'
 import { listJobRows } from '../../../kernel/storage/job-rows.js'
 import { newId, parseJson, type ModelRow, type WorkbenchStore } from '../../../store.js'
 
@@ -71,8 +71,8 @@ const actions = z.discriminatedUnion('kind', [
     notes: z.string().max(65_536).optional(),
     stageRecord: z.object({
       stage: z.enum(lifecycleStages),
-      progress: stageProgress,
-      note: z.string().max(16_384),
+      progress: stageProgress.optional(),
+      note: z.string().max(16_384).optional(),
     }).strict().optional(),
   }).strict(),
   questionAction,
@@ -201,7 +201,7 @@ interface SpecLedgerContext {
   responses: ModelRow[]
   anomalies: LedgerAnomaly[]
   tamperedQuestionIds: Set<string>
-  pendingEvents: PendingLedgerRecord[]
+  pendingEvents: LedgerPendingItem[]
   pendingResponseIds: Set<string>
 }
 
@@ -301,8 +301,8 @@ export class Workbench {
     const pendingEvents = listPendingLedgerEvents(this.store, specId)
     const pendingResponseIds = new Set(
       pendingEvents
-        .filter(item => item.event.kind === 'questionDecision')
-        .map(item => item.event.id),
+        .filter(item => !item.event || item.event.kind === 'questionDecision')
+        .map(item => item.id),
     )
 
     const ownLocalConfirmations: ModelRow[] = (localConfirmations ?? this.store.rows('confirmations'))
@@ -532,6 +532,9 @@ export class Workbench {
           ]),
       '已声明范围  ' + (view.content.scope || '尚未声明'),
     ]
+    for (const entry of view.content.ledger.evidence) {
+      if (entry.reason) lines.push(`账本事件 ${entry.id}  ${entry.reason}`)
+    }
     if (pendingFlush) {
       lines.push('', '警告：该规格存在尚未写入仓库账本（.yss/spec-ledger/）的本机答复或确认记录，提交 Git 前请先完成「重试落盘」，避免他机出现答复待核对。')
     }
@@ -545,6 +548,7 @@ export class Workbench {
       ...(hideHostPaths ? {} : { projectRoot: project.rootPath, dataDir, databaseId, isDefaultDataDir }),
       sourcePath: source.sourcePath,
       sourceDigest: source.digest,
+      ledgerEvidence: content.ledger.evidence,
       readAt: source.readAt, pendingLedgerFlush: pendingFlush, questions, history: questions.flatMap(item => item.history),
       contentStatus: content.status, observedArtifactDigest: content.observedArtifactDigest,
       confirmation: confirmation ? { id: confirmation.id, scope: confirmation.scope, createdAt: confirmation.createdAt,
@@ -1091,7 +1095,7 @@ export class Workbench {
       displayConfirmations.some(item => item._source === 'local' && confirmationMatchesCaptured(item, scope, capturedForExport!, String(record.sourcePath))),
     )
     const hasLocalOnlyResponse = questions.some(item => item.response && item.response._source === 'local')
-    const canExportLocal = !frozenLegacyConfirmed && (hasLocalOnlyConfirmation || hasLocalOnlyResponse) &&
+    const canExportLocal = !ledgerCtx.pendingEvents.length && !ledgerCtx.renameChain.ambiguous && !frozenLegacyConfirmed && (hasLocalOnlyConfirmation || hasLocalOnlyResponse) &&
       record.active === true && Boolean(availableRoot)
     const exportBlockedReason = frozenLegacyConfirmed
       ? '当前规格仅靠历史冻结快照维持确认且工作区材料已变化，请先将共用资料标为参考资料或核对最新材料重签后再导出账本。'
@@ -1115,7 +1119,8 @@ export class Workbench {
         materialChanges,
         ledger: {
           pendingFlushCount: ledgerCtx.pendingEvents.length,
-          pendingEvents: ledgerCtx.pendingEvents,
+          pendingEvents: ledgerCtx.pendingEvents.map(({ id, failedAt, errorMessage }) => ({ id, failedAt, errorMessage })),
+          evidence: ledgerEvidence(this.store, record, ledgerCtx.ledger, ledgerCtx.pendingEvents, confirmations),
           anomalies: ledgerCtx.anomalies,
           renameAmbiguous: ledgerCtx.renameChain.ambiguous,
           renameAmbiguityReason: ledgerCtx.renameChain.reason ?? null,
@@ -1253,6 +1258,9 @@ export class Workbench {
     })
   }
 
+  checkedReceipt(specId: string, result: ModelRow, cache?: Map<string, RepoLedgerSnapshot>) {
+    return checkedReceipt(this.store, specId, result, cache)
+  }
   matchReceipt(id: string, input: unknown) {
     const request = mutation.parse(input)
     if (id !== request.requestId) throw new WorkbenchError('INVALID_INPUT', '请求 ID 与原操作不一致。')
@@ -1263,9 +1271,10 @@ export class Workbench {
     const fingerprint = receipt.legacy
       ? legacyMutationDigest(action.data, request)
       : mutationDigest(action.data, request.expectedTarget)
-    return fingerprint === receipt.requestDigest
-      ? { found: true, matches: true, result: receipt.result }
-      : { found: true, matches: false }
+    if (fingerprint !== receipt.requestDigest) return { found: true, matches: false }
+    const result = 'specId' in action.data && typeof action.data.specId === 'string'
+      ? this.checkedReceipt(action.data.specId, receipt.result) : receipt.result
+    return { found: true, matches: true, result }
   }
 
   command(input: unknown) {
@@ -1304,7 +1313,8 @@ export class Workbench {
       } catch { /* Fallback to local-user if project unavailable; validation inside mutate will handle it. */ }
     }
 
-    const postCommitFlushes: Array<{ root: string, projectId: string, specId: string, event: LedgerEvent, at: string }> = []
+    const postCommitFlushes: PendingLedgerRecord[] = []
+    const stage = (input: Parameters<typeof stageLedger>[1]) => postCommitFlushes.push(stageLedger(this.store, input))
     const fingerprint = mutationDigest(action, request.expectedTarget)
     const outcome = this.store.mutate(request.requestId, fingerprint, byTarget ? undefined : request.expectedRevision, () => {
       if (byTarget && this.editableTarget({ action }).token !== request.expectedTarget)
@@ -1314,7 +1324,8 @@ export class Workbench {
         const changed = !isDeepStrictEqual(before, after)
         if (changed) this.store.appendHistory({ id: newId(), projectId, specId, taskId: null, lifecycleStage,
           at: time, changes: historyField(before, after) })
-        return { changed, result: { projectId, specId, taskIds: [], viewId: null } }
+        return { changed, result: { changed, projectId, specId, taskIds: [], viewId: null,
+          ...(postCommitFlushes[0] ? { ledgerEventId: postCommitFlushes[0].id } : {}) } }
       }
       if (action.kind === 'addProject') {
         const rootPath = absoluteDirectory(action.rootPath)
@@ -1347,6 +1358,8 @@ export class Workbench {
             throw new WorkbenchError('UNSAFE_PATH', '工作台数据目录不能位于登记工程内。')
           if (this.store.rows('projects').some(row => row.id !== before.id && row.rootPath === rootPath))
             throw new WorkbenchError('CONFLICT', '该目录已经登记在其他工程。', 409)
+          if (root !== rootPath && listPendingLedgerEvents(this.store).some(item => item.projectId === before.id && !item.rootKey))
+            throw new WorkbenchError('CONFLICT', '旧账本待办缺少原目录依据，请先核实后再更换工程目录。', 409)
           if (root !== rootPath || action.active !== before.active) {
             this.assertProjectIdle(root)
             this.assertProjectIdle(rootPath)
@@ -1418,7 +1431,7 @@ export class Workbench {
           actor: preResolvedActor,
           createdAt: time,
         }
-        postCommitFlushes.push({ root, projectId, specId: action.specId, event: ledgerEvent, at: time })
+        stage({ root, projectId, specId: action.specId, event: ledgerEvent, at: time })
         const { result } = mutationResult(projectId, action.specId, null, record)
         return { changed: true, result: { ...result, confirmation: record } }
       }
@@ -1432,6 +1445,8 @@ export class Workbench {
         const { question } = this.question(action.specId, action.questionId)
         checkQuestionResponse(question, action)
         const ledgerCtx = this.specLedgerContext(before, root)
+        if (ledgerCtx.renameChain.ambiguous || ledgerCtx.tamperedQuestionIds.has(action.questionId))
+          throw new WorkbenchError('CONFLICT', '问题归属或历史答复无法核实。', 409)
         const parentIds = activeQuestionLeafIds(question, ledgerCtx.responses)
         const actor = preResolvedActor
         const { kind: _kind, responseKind, ...fields } = action
@@ -1458,7 +1473,7 @@ export class Workbench {
           actor,
           createdAt: time,
         }
-        postCommitFlushes.push({ root, projectId, specId: action.specId, event: ledgerEvent, at: time })
+        stage({ root, projectId, specId: action.specId, event: ledgerEvent, at: time })
         const { result } = mutationResult(projectId, action.specId, null, response)
         return { changed: true, result: { ...result, responseId: response.id } }
       }
@@ -1470,6 +1485,8 @@ export class Workbench {
         const root = getRoot(project)
         this.assertProjectIdle(root)
         const view = this.specView(before, this.store.rows('confirmations'))
+        if (view.content.ledger.pendingFlushCount || view.content.ledger.renameAmbiguous)
+          throw new WorkbenchError('CONFLICT', '请先核对待落盘事件和规格归属，再导出。', 409)
         if (view.content.ledger.frozenLegacyConfirmed) {
           throw new WorkbenchError('CONFLICT', '当前规格仅靠历史冻结快照维持确认且工作区材料已变化，请先将共用资料标为参考资料或核对最新材料重签后再导出账本。', 409)
         }
@@ -1564,16 +1581,12 @@ export class Workbench {
         const errors: Array<{ id: string, message: string }> = []
         const paths: string[] = []
         for (const item of pending) {
-          try {
-            const written = writeLedgerEvent(root, item.event)
-            clearPendingLedgerEvent(this.store, item.id)
+          if (!item.event) { errors.push({ id: item.id, message: item.errorMessage }); continue }
+          const result = settleLedger(this.store, item, true)
+          if (result.written) {
             flushedCount++
-            paths.push(written.path)
-          } catch (cause) {
-            const message = cause instanceof Error ? cause.message : '重试写入仓库账本失败。'
-            savePendingLedgerEvent(this.store, { ...item, failedAt: time, errorMessage: message })
-            errors.push({ id: item.id, message })
-          }
+            paths.push(result.path)
+          } else errors.push({ id: item.id, message: result.errorMessage })
         }
         return {
           changed: flushedCount > 0,
@@ -1597,6 +1610,8 @@ export class Workbench {
         const root = getRoot(project)
         this.assertProjectIdle(root)
 
+        if (this.specLedgerContext(before, root).renameChain.ambiguous)
+          throw new WorkbenchError('CONFLICT', '规格路径归属有歧义，请先核实。', 409)
         const nextStage = action.stage ?? String(before.stage ?? 'unmarked')
         const nextStatus = action.status ?? String(before.status ?? 'unmarked')
         const nextAction = action.nextAction ?? String(before.nextAction ?? '')
@@ -1605,8 +1620,6 @@ export class Workbench {
 
         if (nextStatus === 'blocked' && !nextBlocker.trim())
           throw new WorkbenchError('INVALID_INPUT', '阻塞状态必须填写说明。')
-        if (action.stageRecord && ['blocked', 'skipped'].includes(action.stageRecord.progress) && !action.stageRecord.note.trim())
-          throw new WorkbenchError('INVALID_INPUT', '受阻或跳过阶段必须填写说明。')
 
         let anyChanged = false
         let specAfter: ModelRow & { id: string, projectId: string } = {
@@ -1631,10 +1644,12 @@ export class Workbench {
           const nextRecValues = {
             specId: action.specId,
             stage: action.stageRecord.stage,
-            progress: action.stageRecord.progress,
-            note: action.stageRecord.note,
+            progress: action.stageRecord.progress ?? stageProgress.parse(stagePrior?.progress ?? 'unmarked'),
+            note: action.stageRecord.note ?? String(stagePrior?.note ?? ''),
             resources: priorResources,
           }
+          if (['blocked', 'skipped'].includes(nextRecValues.progress) && !nextRecValues.note.trim())
+            throw new WorkbenchError('INVALID_INPUT', '受阻或跳过阶段必须填写说明。')
           const isNoopStage =
             (!stagePrior && nextRecValues.progress === 'unmarked' && !nextRecValues.note && !priorResources.length) ||
             (stagePrior !== null && Object.entries(nextRecValues).every(([key, value]) => isDeepStrictEqual(stagePrior![key], value)))
@@ -1662,7 +1677,10 @@ export class Workbench {
             })
           }
         }
-        return { changed: anyChanged, result: { projectId, specId: action.specId, taskIds: [], viewId: null } }
+        return { changed: anyChanged, result: {
+          changed: anyChanged, scope: 'local', projectId, specId: action.specId, taskIds: [], viewId: null,
+          originalSource: before.sourcePath, rootDigest: sha256(root),
+        } }
       }
 
       if (action.kind === 'editSpec' || action.kind === 'setStageRecord') {
@@ -1680,7 +1698,7 @@ export class Workbench {
           const prior = this.store.rows('stage_records').find(row => row.specId === action.specId && row.stage === action.stage) ?? null
           if ((!prior && action.progress === 'unmarked' && !action.note && !action.resources.length) ||
               prior && Object.entries(values).every(([key, value]) => isDeepStrictEqual(prior[key], value)))
-            return { changed: false, result: { projectId, specId: action.specId, taskIds: [], viewId: null } }
+            return { changed: false, result: { changed: false, projectId, specId: action.specId, taskIds: [], viewId: null } }
           const record = { ...values, updatedAt: time }
           this.store.saveStageRecord(record)
           this.store.saveSpec({ ...before, id: action.specId, projectId, updatedAt: time })
@@ -1708,7 +1726,7 @@ export class Workbench {
             actor: preResolvedActor,
             createdAt: time,
           }
-          postCommitFlushes.push({ root, projectId, specId, event: renameEvent, at: time })
+          stage({ root, projectId, specId, event: renameEvent, at: time })
         }
         let after: ModelRow & { id: string, projectId: string } = { ...before, ...fields, id: specId, projectId }
         if (!isDeepStrictEqual(before, after)) {
@@ -1722,41 +1740,23 @@ export class Workbench {
       return mutationResult(after.projectId, after.id, before, after)
     })
 
-    // Major #9: Flush ledger events to disk AFTER SQLite commit succeeds (no lock held, no orphan files on rollback).
-    if (postCommitFlushes.length) {
-      let lastFlush: { written: boolean, path: string | null, errorMessage: string | null } | undefined
-      for (const item of postCommitFlushes) {
-        lastFlush = this.flushLedgerOrQueuePostCommit(item.root, item.projectId, item.specId, item.event, item.at)
-      }
-      if (outcome && typeof outcome === 'object' && lastFlush) {
-        return { ...(outcome as ModelRow), ledgerFlush: lastFlush }
-      }
-    }
-    return outcome
-  }
-
-  private flushLedgerOrQueuePostCommit(root: string, projectId: string, specId: string, event: LedgerEvent, at: string) {
+    const item = postCommitFlushes[0]
+    if (!item) return outcome
     try {
-      const written = writeLedgerEvent(root, event)
-      return { written: true, path: written.path, errorMessage: null as string | null }
-    } catch (cause) {
-      const errorMessage = cause instanceof Error ? cause.message : '仓库账本写入失败。'
-      this.store.saveExtension('specLedgerPending', event.id, {
-        id: event.id,
-        specId,
-        projectId,
-        event: event as unknown as ModelRow,
-        failedAt: at,
-        errorMessage,
-      })
-      return { written: false, path: null as string | null, errorMessage }
+      const ledgerFlush = this.store.mutateExtension(() => ({ changed: false, result: settleLedger(this.store, item, true) }))
+      return { ...outcome, ledgerFlush }
+    } catch {
+      return { ...outcome, ledgerFlush: { written: false, path: null, errorMessage: '本机已保存，落盘状态待核实。' } }
     }
   }
+  reconcileLedger(canVerify?: (id: string) => Promise<boolean>) { return reconcileLedger(this.store, canVerify) }
 
   private assertProjectIdle(root: string) {
-    const busy = listJobRows(this.store).some(job => !finishedJobs.has(String(job.status)) &&
-      Array.isArray(job.roots) && job.roots.some(path => typeof path === 'string' && isAbsolute(path) &&
-        (path === root || inside(path, root) || inside(root, path))))
+    const project = this.store.rows('projects').find(row => row.rootPath === root)
+    const busy = listJobRows(this.store).some(job => !finishedJobs.has(String(job.status)) && (
+      (project && extractJobProjectIds(job).includes(String(project.id))) ||
+      (Array.isArray(job.roots) && job.roots.some(path => typeof path === 'string' && isAbsolute(path) &&
+        (path === root || inside(path, root) || inside(root, path))))))
     if (busy) throw new WorkbenchError('LOCKED', '该工程存在待结算作业，请处理后重试。', 409)
   }
 }

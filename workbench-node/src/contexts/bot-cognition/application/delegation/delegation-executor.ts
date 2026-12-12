@@ -1,11 +1,11 @@
 import {
   DELEGATION_SUMMARY_MAX_CHARS,
   type DelegationStatus,
+  type DelegationBatchRecord,
   type DelegationTaskRecord,
 } from '../../../../protocol/contracts/bot-delegation.js'
 import { publicJobReply } from '../../../../kernel/storage/local-activities.js'
 import { WorkbenchError } from '../../../../protocol.js'
-import { newId } from '../../../../store.js'
 import { scanStructuredSecrets } from '../../domain/bot-memory-security.js'
 import {
   assertDelegationTransition,
@@ -33,7 +33,12 @@ export class DelegationExecutor {
   ) {
     if (this.state.ports && !this.state.lockPumpTimer) {
       this.state.lockPumpTimer = setInterval(() => {
-        if (!this.state.closed) void this.pumpWriteWaiters()
+        if (this.state.closed) return
+        void this.pumpWriteWaiters()
+        // A competing submission can be rejected without producing a settlement event.
+        for (const id of [...this.state.pendingWakeupsByConv.keys()]) {
+          if (!this.state.ports?.isStalled()) void this.callbacks?.drainQueuedWakeup(id)
+        }
       }, WRITE_LOCK_RETRY_MS)
       this.state.lockPumpTimer.unref()
     }
@@ -51,6 +56,11 @@ export class DelegationExecutor {
     }
     for (const timer of this.state.taskTimers.values()) clearTimeout(timer)
     this.state.taskTimers.clear()
+    for (const waiters of this.state.syncWaiters.values()) {
+      for (const settle of waiters) settle(null)
+    }
+    this.state.syncWaiters.clear()
+    this.state.pendingWakeupsByConv.clear()
     for (const waiters of this.state.writeWaiters.values()) {
       for (const w of waiters) w.reject(new WorkbenchError('UNAVAILABLE', '工作台服务正在关闭。', 503))
     }
@@ -96,6 +106,26 @@ export class DelegationExecutor {
         task.protectiveWriteLockHeld = false
       } else {
         task.protectiveWriteLockHeld = this.state.activeWriteClaims.has(task.id)
+          || (reason === 'restart_during_cancel' && !!task.targetProjectId && task.effectivePermission !== 'readOnly')
+      }
+    }
+    const attempt = task.attempts.at(-1)
+    if (attempt) {
+      attempt.status = nextStatus
+      if (isDelegationTerminal(nextStatus)) {
+        task.startRequestId = null
+        task.paused = false
+        task.waitingReason = task.queuedReason = task.waitingType = null
+        attempt.endedAt = task.endedAt
+        attempt.durationMs = task.durationMs
+        attempt.summary = task.resultSummary
+        attempt.structuredResult = task.structuredResult
+        attempt.evidenceRef = task.evidenceRef
+        attempt.changeFilePaths = task.changeFilePaths
+        attempt.fullReplyLength = task.fullReplyLength
+        attempt.fullReplyTruncated = task.fullReplyTruncated
+        attempt.failureCode = task.failureCode
+        attempt.failureDetail = task.failureDetail
       }
     }
     this.ledger.saveTask(task)
@@ -136,11 +166,12 @@ export class DelegationExecutor {
           else this.state.syncWaiters.delete(delegationId)
         }
       }
-      const onTask = (t: DelegationTaskRecord) => {
+      const onTask = (t: DelegationTaskRecord | null) => {
         if (settled) return
         settled = true
         cleanup()
-        resolve(t)
+        if (t) resolve(t)
+        else reject(new WorkbenchError('UNAVAILABLE', '工作台已关闭，请重启后核对原委派。', 503))
       }
       const onAbort = () => {
         if (settled) return
@@ -151,17 +182,18 @@ export class DelegationExecutor {
       }
       const timer = setTimeout(() => {
         if (settled) return
-        settled = true
-        cleanup()
-        void this.handleTaskTimeout(delegationId).then(() => {
-          const latest = this.ledger.getTask(delegationId)
-          if (latest) resolve(latest)
-          else reject(new WorkbenchError('TIMEOUT', '子任务等待超时。', 504))
+        // A process may still be closing at the deadline. Resolve from its authoritative
+        // terminal transition, never report a transient "canceling" row as a final result.
+        void this.handleTaskTimeout(delegationId).catch(error => {
+          settled = true
+          cleanup()
+          reject(error)
         })
       }, Math.max(1000, timeoutMs + 500))
       signal?.addEventListener('abort', onAbort, { once: true })
       list.push(onTask)
       this.state.syncWaiters.set(delegationId, list)
+      if (signal?.aborted) onAbort()
     })
   }
 
@@ -195,16 +227,18 @@ export class DelegationExecutor {
   }
 
   async pumpWriteWaiters(): Promise<void> {
-    if (!this.state.ports) return
+    if (!this.state.ports || this.state.closed) return
     for (const [projectId, queue] of [...this.state.writeWaiters.entries()]) {
       if (this.pumpingProjects.has(projectId)) continue
+      if (this.ledger.allTasks().some(t => t.status === 'unverifiable' && t.protectiveWriteLockHeld && t.targetProjectId === projectId)) continue
       if (queue.length === 0) {
         this.state.writeWaiters.delete(projectId)
         continue
       }
       const head = queue[0]!
       const task = this.ledger.getTask(head.delegationId)
-      if (!task || task.status !== 'queued') {
+      if (!task || task.status !== 'queued' || task.paused) {
+        head.reject(new WorkbenchError('CANCELED', '委派排队已取消。', 499))
         queue.shift()
         if (queue.length === 0) this.state.writeWaiters.delete(projectId)
         continue
@@ -249,6 +283,10 @@ export class DelegationExecutor {
     void this.pumpWriteWaiters()
   }
 
+  restoreDeadline(task: DelegationTaskRecord): void {
+    this.armTaskTimer(task.id, Date.parse(task.deadlineAt))
+  }
+
   private armTaskTimer(delegationId: string, deadlineMs: number): void {
     this.clearTaskTimer(delegationId)
     const remaining = Math.max(1000, deadlineMs - Date.now())
@@ -272,10 +310,11 @@ export class DelegationExecutor {
     projectRootPath: string | null,
     composedPrompt: string,
     deadlineMs: number,
+    summary?: DelegationBatchRecord,
   ): Promise<void> {
-    this.armTaskTimer(delegationId, deadlineMs)
     const task = this.ledger.getTask(delegationId)
-    if (!task || !this.state.ports || !task.calleeConversationId) return
+    if (this.state.closed || !task || !this.state.ports || !task.calleeConversationId || task.status !== 'queued' || task.startRequestId) return
+    this.armTaskTimer(delegationId, deadlineMs)
 
     const needsWriteLock = Boolean(task.targetProjectId && projectRootPath && task.effectivePermission !== 'readOnly')
     let heldProjectId: string | null = null
@@ -295,77 +334,101 @@ export class DelegationExecutor {
     }
 
     const fresh = this.ledger.getTask(delegationId)
-    if (!fresh || fresh.status !== 'queued' || !fresh.calleeConversationId) {
+    if (!fresh || fresh.status !== 'queued' || fresh.attemptCount !== task.attemptCount || !fresh.calleeConversationId || this.state.closed) {
       this.releaseWriteClaim(delegationId)
       return
     }
 
-    const now = new Date().toISOString()
-    fresh.queuedReason = null
-    if (!fresh.startedAt) fresh.startedAt = now
-    const curAttempt = fresh.attempts.at(-1)
-    if (curAttempt) {
-      curAttempt.status = 'running'
-      curAttempt.startedAt = now
-    }
-    this.transitionTask(fresh, 'running', heldProjectId ? 'write_lock_acquired' : 'started')
-
+    if (deadlineMs <= Date.now()) return this.handleTaskTimeout(delegationId)
+    const reqId = summary?.deliveryRequestId ?? `dlg_${fresh.id}_a${fresh.attemptCount}`
     try {
+      this.callbacks?.assertStart(fresh)
+      if (summary) this.callbacks?.assertSummaryMayStart(summary.id, summary.manualSummary)
       const conv = this.state.directoryRepo.find(BOT_CONVERSATION_KIND, fresh.calleeConversationId)
       if (!conv) throw new WorkbenchError('NOT_FOUND', '隔离委派会话已丢失。', 404)
-      const version = typeof conv.version === 'number' ? conv.version : 0
-      const reqId = `dlg_${fresh.id.slice(0, 14)}_a${fresh.attemptCount}_${newId().slice(0, 8)}`
+      fresh.startRequestId = reqId
+      fresh.queuedReason = '正在核对本轮受理结果'
+      fresh.paused = false
+      this.ledger.saveTask(fresh)
       const job = await this.state.ports.startRound(
         fresh.calleeConversationId,
         {
-          requestId: reqId,
-          prompt: composedPrompt,
-          assistantId: fresh.calleeAssistantId,
-          version,
-          draftVersion: 0,
-          grantId: null,
+          requestId: reqId, prompt: composedPrompt, assistantId: fresh.calleeAssistantId,
+          version: typeof conv.version === 'number' ? conv.version : 0, draftVersion: 0, grantId: null,
         },
         {
+          matterId: fresh.matterId,
           delegation: {
-            delegationId: fresh.id,
-            traceId: fresh.traceId,
-            rootConversationId: fresh.rootConversationId,
-            rootConversationTitle: fresh.rootConversationTitle,
-            rootJobId: fresh.rootJobId,
-            hopDepth: fresh.hopDepth,
+            delegationId: fresh.id, attempt: fresh.attemptCount, traceId: fresh.traceId,
+            matterInvitationId: fresh.matterInvitationId,
+            rootConversationId: fresh.rootConversationId, rootConversationTitle: fresh.rootConversationTitle,
+            rootJobId: fresh.rootJobId, hopDepth: fresh.hopDepth,
             ancestorAssistantIds: [...fresh.ancestorAssistantIds, fresh.calleeAssistantId],
-            deadlineMs,
-            effectivePermission: fresh.effectivePermission,
-            holdsProjectWriteLock: heldProjectId,
+            deadlineMs, effectivePermission: fresh.effectivePermission, holdsProjectWriteLock: heldProjectId,
           },
+          ...(summary ? { delegationWakeup: {
+            batchId: summary.id, manualSummary: summary.manualSummary, summaryLabel: '接收并处理下属回执',
+          } } : {}),
         },
       )
-      const live = this.ledger.getTask(delegationId)
-      if (live) {
-        live.lastCalleeJobId = String(job.id)
-        const att = live.attempts.at(-1)
-        if (att) att.jobId = String(job.id)
-        this.ledger.saveTask(live)
-      }
+      this.recordStart(delegationId, reqId, String(job.id))
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
+      if (this.state.closed) return
+      const accepted = this.state.store.jobByRequest(reqId)
+      if (accepted) {
+        this.recordStart(delegationId, reqId, String(accepted.id))
+        return
+      }
       const live = this.ledger.getTask(delegationId)
-      if (live && isDelegationNonTerminal(live.status)) {
+      if (!live || live.attemptCount !== task.attemptCount || live.status !== 'queued' || this.state.closed) return
+      this.releaseWriteClaim(delegationId)
+      live.startRequestId = null
+      const detail = error instanceof Error ? error.message : String(error)
+      const msg = scanStructuredSecrets('delegation-error', detail).clean ? detail : '启动失败，错误信息含敏感凭据，已隐藏。'
+      if (summary) {
+        live.queuedReason = null
+        live.waitingReason = msg
+        this.transitionTask(live, 'waiting_children', 'summary_not_accepted')
+        this.callbacks?.onSummaryFailed(summary.id, error)
+      } else if (error instanceof WorkbenchError && (error.code === 'MATTER_PAUSED' || error.context?.reason === 'MATTER_PAUSED')) {
+        live.queuedReason = msg
+        live.paused = true
+        this.ledger.saveTask(live)
+      } else {
         live.failureCode = error instanceof WorkbenchError ? error.code : 'dispatch_failed'
         live.failureDetail = msg
-        const att = live.attempts.at(-1)
-        if (att) {
-          att.status = 'failed'
-          att.endedAt = new Date().toISOString()
-          att.failureCode = live.failureCode
-          att.failureDetail = msg
-        }
         this.transitionTask(live, 'failed', msg)
         await this.callbacks?.evaluateBatchConvergence(live)
-      } else {
-        this.releaseWriteClaim(delegationId)
       }
     }
+  }
+
+  /** The job row is authoritative even if the runtime settles before startRound's Promise resumes. */
+  recordStart(delegationId: string, requestId: string, jobId: string): void {
+    if (this.state.closed) return
+    const task = this.ledger.getTask(delegationId)
+    if (!task || task.lastCalleeJobId === jobId) return
+    if (task.startRequestId !== requestId || task.status !== 'queued') {
+      if (this.state.ports?.isJobActive(jobId)) this.state.ports.cancelJob(jobId)
+      return
+    }
+    task.queuedReason = null
+    task.startRequestId = null
+    task.lastCalleeJobId = jobId
+    task.startedAt ??= new Date().toISOString()
+    const attempt = task.attempts.at(-1)!
+    attempt.jobId = jobId
+    attempt.startedAt = task.startedAt
+    this.transitionTask(task, 'running', 'round_accepted')
+    if (task.summaryBatchId) this.callbacks?.onSummaryAccepted(task.summaryBatchId, jobId)
+  }
+
+  reconcilePendingStart(task: DelegationTaskRecord): DelegationTaskRecord {
+    if (!task.startRequestId) return task
+    const job = this.state.store.jobByRequest(task.startRequestId)
+    if (!job) return task
+    this.recordStart(task.id, task.startRequestId, String(job.id))
+    return this.ledger.requireTask(task.id)
   }
 
   // ---------------------------------------------------------------------------
@@ -376,17 +439,19 @@ export class DelegationExecutor {
     delegationId: string,
     waitType: 'writeApproval' | 'guiForeground' | 'guiUpload' | 'guiHandoff' | 'question' | 'structuredInput',
     waitingReason: string,
+    jobId?: string,
   ): void {
-    const task = this.ledger.getTask(delegationId)
-    if (!task || task.status !== 'running') return
+    const stored = this.ledger.getTask(delegationId)
+    const task = stored && this.reconcilePendingStart(stored)
+    if (!task || task.status !== 'running' || (jobId && jobId !== task.lastCalleeJobId)) return
     task.waitingType = waitType
     task.waitingReason = waitingReason
     this.transitionTask(task, 'waiting_human', waitingReason)
   }
 
-  onChildRoundInputResolved(delegationId: string): void {
+  onChildRoundInputResolved(delegationId: string, jobId?: string): void {
     const task = this.ledger.getTask(delegationId)
-    if (!task || task.status !== 'waiting_human') return
+    if (!task || task.status !== 'waiting_human' || (jobId && jobId !== task.lastCalleeJobId)) return
     task.waitingType = null
     task.waitingReason = null
     this.transitionTask(task, 'running', 'human_decision_submitted')
@@ -400,121 +465,106 @@ export class DelegationExecutor {
     errorText?: string | null
     changedFiles?: string[]
   }): Promise<void> {
-    // 1. If this round itself was a delegation child task
+    if (this.state.closed) return
     if (params.delegationId) {
-      await this.handleChildRoundSettled(params.delegationId, params)
+      const stored = this.ledger.getTask(params.delegationId)
+      if (!stored || stored.calleeConversationId !== params.conversationId) return
+      const current = this.reconcilePendingStart(stored)
+      if (current.lastCalleeJobId !== params.jobId || isDelegationTerminal(current.status)) {
+        // A late stop confirmation can still carry evidence of a completed write. It
+        // belongs solely to the matching attempt and must not reopen a receipt.
+        const attempt = current.attempts.find(a => a.jobId === params.jobId)
+        if (attempt && params.changedFiles?.length) {
+          const paths = [...new Set([...(attempt.changeFilePaths ?? []), ...params.changedFiles])].slice(0, 100)
+          if (paths.length > (attempt.changeFilePaths?.length ?? 0)) {
+            attempt.changeFilePaths = paths
+            if (current.attemptCount === attempt.attempt) current.changeFilePaths = paths
+            this.ledger.saveTask(current)
+          }
+        }
+        return
+      }
     }
-
-    // 2. Drain any queued async wakeup waiting for this conversation to become idle
-    void this.callbacks?.drainQueuedWakeup(params.conversationId)
+    // Seal dispatch first, but defer delivery until a nested caller has surrendered its
+    // write claim and entered waiting_children. This ordering is independent of who finished first.
+    await this.callbacks?.onRoundClosing(params.conversationId, params.jobId, params.status)
+    if (params.delegationId) await this.handleChildRoundSettled(params.delegationId, params)
+    await this.callbacks?.onRoundClosed(params.conversationId, params.jobId)
+    await this.callbacks?.drainQueuedWakeup(params.conversationId)
   }
 
   private async handleChildRoundSettled(
     delegationId: string,
     params: { jobId: string; status: string; errorText?: string | null; changedFiles?: string[] },
   ): Promise<void> {
-    const task = this.ledger.getTask(delegationId)
-    if (!task || isDelegationTerminal(task.status)) return
-
-    // Nested async closure (FR-04.2 / AC-07): if this delegation spawned non-terminal children,
-    // transition to `waiting_children` and release its project write lock instead of completing early!
-    const hasActiveNestedChildren = this.ledger.allTasks().some(
-      child => child.parentDelegationId === delegationId && isDelegationNonTerminal(child.status),
-    )
-    if (hasActiveNestedChildren && (params.status === 'completed' || params.status === 'succeeded')) {
-      this.releaseWriteClaim(delegationId)
-      task.waitingReason = '等待下属子委派任务收敛后汇总'
-      this.transitionTask(task, 'waiting_children', 'waiting_nested_children')
-      return
-    }
-
-    const now = new Date().toISOString()
-    const attempt = task.attempts.at(-1)
-
-    if (task.status === 'canceling') {
-      if (attempt) {
-        attempt.status = 'canceled'
-        attempt.endedAt = now
+    let task = this.ledger.getTask(delegationId)
+    if (!task || task.lastCalleeJobId !== params.jobId || isDelegationTerminal(task.status)
+        || task.status === 'waiting_children') return
+    const succeeded = params.status === 'completed' || params.status === 'succeeded'
+    task.changeFilePaths = [...new Set([...task.changeFilePaths, ...(params.changedFiles ?? [])])].slice(0, 100)
+    const summary = task.summaryBatchId ? this.ledger.getBatch(task.summaryBatchId) : null
+    const incompleteSummary = summary?.acceptedJobId === params.jobId && summary.wakeStatus === 'interrupted'
+    if ((succeeded || incompleteSummary) && task.status !== 'canceling') {
+      const pending = this.ledger.allBatches().find(batch =>
+        batch.parentDelegationId === delegationId && (batch.parentAttempt ?? 1) === task!.attemptCount
+        && batch.wakeStatus !== 'aborted' && batch.receiptStatus !== 'processed')
+      if (pending) {
+        this.releaseWriteClaim(delegationId)
+        task.summaryBatchId = pending.id
+        task.waitingReason = '等待本次分工的下属回执全部处理后汇总'
+        task.waitingType = null
+        this.transitionTask(task, 'waiting_children', 'waiting_nested_receipts')
+        return
       }
-      this.transitionTask(task, 'canceled', 'process_closed')
-      await this.callbacks?.evaluateBatchConvergence(task)
-      return
-    }
-
-    if (params.status === 'completed' || params.status === 'succeeded') {
       let fullReply = ''
+      let unavailable = false
       try {
-        const res = await publicJobReply(this.state.store, params.jobId, AbortSignal.timeout(5000))
-        fullReply = (res.text || '').trim()
+        const reply = await publicJobReply(this.state.store, params.jobId, AbortSignal.timeout(5000))
+        fullReply = reply.text.trim()
+        unavailable = reply.truncated
       } catch {
-        fullReply = ''
+        unavailable = true
       }
-
-      // Full-output secret scan (FR-06 Fail-Closed / AC-10): scans ENTIRE reply, not just summary!
-      const secretScan = fullReply ? scanStructuredSecrets('delegation-output', fullReply) : { clean: true, findings: [] }
-      if (!secretScan.clean) {
-        const firstRule = secretScan.findings[0]?.rule ?? 'secret_pattern'
-        task.resultSummary = null
-        task.structuredResult = null
-        task.fullReplyLength = 0
-        task.fullReplyTruncated = false
-        task.failureCode = 'secret_detected'
-        task.failureDetail = `子任务输出命中疑似真实凭据/密钥（${firstRule}），已阻断并丢弃含密文正文，严禁跨 Bot 透传。`
-        if (attempt) {
-          attempt.status = 'failed'
-          attempt.endedAt = now
-          attempt.failureCode = task.failureCode
-          attempt.failureDetail = task.failureDetail
+      // Event paging can yield to a timeout, cancel, new attempt or a duplicate callback.
+      const latest = this.ledger.getTask(delegationId)
+      if (this.state.closed || !latest || latest.lastCalleeJobId !== params.jobId
+          || isDelegationTerminal(latest.status) || latest.attemptCount !== task.attemptCount) return
+      latest.changeFilePaths = task.changeFilePaths
+      task = latest
+      if (task.status !== 'canceling') {
+        task.summaryBatchId = null
+        const scan = scanStructuredSecrets('delegation-output', fullReply)
+        if (!scan.clean || unavailable) {
+          task.failureCode = !scan.clean ? 'secret_detected' : 'reply_unavailable'
+          task.failureDetail = !scan.clean
+            ? '返回正文命中敏感凭据，已阻断该次结果。'
+            : '未能完整读取本次回报，无法核对内容与安全性，请查看原执行记录。'
+          this.transitionTask(task, 'failed', task.failureCode)
+        } else {
+          task.resultSummary = fullReply.slice(0, DELEGATION_SUMMARY_MAX_CHARS) || '（子任务已完成，无正文输出）'
+          task.structuredResult = tryExtractStructuredJson(fullReply)
+          task.fullReplyLength = fullReply.length
+          task.fullReplyTruncated = fullReply.length > DELEGATION_SUMMARY_MAX_CHARS
+          task.evidenceRef = params.jobId
+          this.transitionTask(task, 'completed', 'round_completed')
         }
-        this.transitionTask(task, 'failed', 'secret_detected')
         await this.callbacks?.evaluateBatchConvergence(task)
         return
       }
-
-      const truncated = fullReply.length > DELEGATION_SUMMARY_MAX_CHARS
-      const summary = truncated ? fullReply.slice(0, DELEGATION_SUMMARY_MAX_CHARS) : fullReply
-      const structured = fullReply ? tryExtractStructuredJson(fullReply) : null
-      task.resultSummary = summary || '（子任务已完成，无正文输出）'
-      task.structuredResult = structured
-      task.fullReplyLength = fullReply.length
-      task.fullReplyTruncated = truncated
-      task.changeFilePaths = [...new Set([...(task.changeFilePaths ?? []), ...(params.changedFiles ?? [])])].slice(0, 100)
-      task.evidenceRef = params.jobId
-      task.waitingReason = null
-      task.waitingType = null
-      if (attempt) {
-        attempt.status = 'completed'
-        attempt.endedAt = now
-        attempt.summary = task.resultSummary.slice(0, 600)
-        attempt.durationMs = attempt.startedAt ? Math.max(0, Date.parse(now) - Date.parse(attempt.startedAt)) : null
-      }
-      this.transitionTask(task, 'completed', 'round_completed')
-      await this.callbacks?.evaluateBatchConvergence(task)
-      return
     }
 
-    if (params.status === 'canceled' || params.status === 'stopped') {
-      if (attempt) {
-        attempt.status = 'canceled'
-        attempt.endedAt = now
-      }
-      this.transitionTask(task, 'canceled', params.errorText || 'canceled')
-      await this.callbacks?.evaluateBatchConvergence(task)
-      return
+    if (task.status !== 'canceling') {
+      this.callbacks?.abortChildBatches(task, '原发起轮次未完成，停止下属任务及待交回的汇总。')
+      this.cancelChildren(task.id, '父级委派未完成，级联中止')
     }
-
-    // Failed round
-    task.failureCode = 'round_failed'
-    task.failureDetail = params.errorText || '子任务执行失败。'
-    task.waitingReason = null
-    task.waitingType = null
-    if (attempt) {
-      attempt.status = 'failed'
-      attempt.endedAt = now
-      attempt.failureCode = task.failureCode
-      attempt.failureDetail = task.failureDetail
+    if (task.status === 'canceling' || ['canceled', 'cancelled', 'stopped'].includes(params.status)) {
+      this.transitionTask(task, task.failureCode === 'timeout' ? 'timed_out' : 'canceled', 'process_closed')
+    } else {
+      task.failureCode = 'round_failed'
+      const detail = params.errorText || '子任务执行失败。'
+      task.failureDetail = scanStructuredSecrets('delegation-error', detail).clean ? detail : '错误信息含敏感凭据，已隐藏。'
+      this.transitionTask(task, params.status === 'interrupted' ? 'interrupted' : 'failed', task.failureDetail)
     }
-    this.transitionTask(task, 'failed', task.failureDetail)
     await this.callbacks?.evaluateBatchConvergence(task)
   }
 
@@ -522,10 +572,21 @@ export class DelegationExecutor {
   // Timeout & Process Exit Closure Helpers
   // ---------------------------------------------------------------------------
 
-  async handleTaskTimeout(delegationId: string): Promise<void> {
-    const task = this.ledger.getTask(delegationId)
-    if (!task || !isDelegationNonTerminal(task.status)) return
+  private cancelChildren(delegationId: string, reason: string): void {
+    for (const child of this.ledger.allTasks()) {
+      if (child.parentDelegationId === delegationId && isDelegationNonTerminal(child.status)) {
+        void this.callbacks?.cancel(child.id, reason, { userInitiated: false })
+      }
+    }
+  }
 
+  async handleTaskTimeout(delegationId: string): Promise<void> {
+    const stored = this.ledger.getTask(delegationId)
+    if (!stored || !isDelegationNonTerminal(stored.status) || this.state.closed) return
+    const task = this.reconcilePendingStart(stored)
+    if (task.status === 'canceling') return
+    this.callbacks?.abortChildBatches(task, '原发起人任务超时，停止下属回执汇总。')
+    this.cancelChildren(delegationId, '父级委派任务超时级联中止')
     if (task.status === 'queued') {
       this.removeWriteWaiter(delegationId)
       task.queuedReason = null
@@ -543,14 +604,9 @@ export class DelegationExecutor {
       return
     }
 
-    // Cascade cancel any nested non-terminal children first
-    const nestedChildren = this.ledger.allTasks().filter(
-      c => c.parentDelegationId === delegationId && isDelegationNonTerminal(c.status),
-    )
-    for (const child of nestedChildren) {
-      void this.callbacks?.cancel(child.id, '父级委派任务超时级联中止', { userInitiated: false })
-    }
-
+    task.failureCode = 'timeout'
+    task.failureDetail = '子任务执行超过时限，已请求中止。'
+    this.transitionTask(task, 'canceling', 'timeout_stop_requested')
     if (task.lastCalleeJobId && this.state.ports?.isJobActive(task.lastCalleeJobId)) {
       try {
         this.state.ports.cancelJob(task.lastCalleeJobId)
@@ -558,7 +614,7 @@ export class DelegationExecutor {
       // Wait briefly for process closure; if still active -> unverifiable (FR-06/FR-07.3)
       const closed = await this.waitForJobInactive(task.lastCalleeJobId, CANCEL_CLOSURE_GRACE_MS)
       const latest = this.ledger.getTask(delegationId)
-      if (!latest || isDelegationTerminal(latest.status)) return
+      if (!latest || isDelegationTerminal(latest.status) || latest.attemptCount !== task.attemptCount) return
       if (!closed) {
         latest.failureCode = 'process_exit_unverified'
         latest.failureDetail = `任务超时（${latest.timeoutSec} 秒）后无法证实底层进程已退出，已冻结保护性写锁，需本机人工核查并核销。`
@@ -571,7 +627,7 @@ export class DelegationExecutor {
     }
 
     const latest = this.ledger.getTask(delegationId)
-    if (!latest || isDelegationTerminal(latest.status)) return
+    if (!latest || isDelegationTerminal(latest.status) || latest.attemptCount !== task.attemptCount) return
     const prevWaiting = latest.waitingReason
     latest.waitingReason = null
     latest.waitingType = null

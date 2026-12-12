@@ -124,11 +124,12 @@ export async function createRoundGuiBroker(
         },
       ],
     })
+    if (params.matterId) ctx.matters?.service.updateRound(params.matterId, jobId, { status: 'waiting' })
     if (params.delegation?.delegationId) {
       ctx.getDelegation()?.onChildRoundWaitingInput(
         params.delegation.delegationId,
         req.kind === 'cross_boundary_upload' ? 'guiUpload' : 'guiForeground',
-        req.summary || (req.kind === 'cross_boundary_upload' ? '等待确认跨边界文件上传' : '等待单次切前台审批'),
+        req.summary || (req.kind === 'cross_boundary_upload' ? '等待确认跨边界文件上传' : '等待单次切前台审批'), jobId,
       )
     }
     ctx.onChanged?.()
@@ -247,6 +248,7 @@ export async function createRoundGuiBroker(
         ],
         events,
       })
+      if (params.matterId) ctx.matters?.service.updateRound(params.matterId, jobId, { status: jobStatus === 'running' ? 'running' : 'waiting' })
       ctx.onChanged?.()
     }
 
@@ -282,7 +284,7 @@ export async function createRoundGuiBroker(
       ctx.getDelegation()?.onChildRoundWaitingInput(
         params.delegation.delegationId,
         'guiHandoff',
-        req.summary || '等待本机工作台人工完成浏览器登录接管',
+        req.summary || '等待本机工作台人工完成浏览器登录接管', jobId,
       )
     }
 
@@ -350,7 +352,7 @@ export async function createRoundGuiBroker(
         ctx.getDelegation()?.onChildRoundWaitingInput(
           params.delegation.delegationId,
           'guiHandoff',
-          noticeRedacted,
+          noticeRedacted, jobId,
         )
       }
     }
@@ -401,8 +403,9 @@ export async function createRoundGuiBroker(
           },
         ],
       })
+      if (params.matterId) ctx.matters?.service.updateRound(params.matterId, jobId, { status: 'running' })
       if (params.delegation?.delegationId) {
-        ctx.getDelegation()?.onChildRoundInputResolved(params.delegation.delegationId)
+        ctx.getDelegation()?.onChildRoundInputResolved(params.delegation.delegationId, jobId)
       }
       ctx.onChanged?.()
     }
@@ -434,6 +437,13 @@ export async function createRoundGuiBroker(
       }
       if (ctx.contextSync?.isConversationInvalidated(convId)) {
         return { ok: false, reason: '原会话已触发 Category B 敏感撤回失效。' }
+      }
+      if (params.matterId) {
+        try {
+          ctx.matters!.assertAccess(params.matterId, assistantId, params.boundProjectId, false)
+        } catch {
+          return { ok: false, reason: '事项状态、成员或工程访问权限已变化。' }
+        }
       }
       const catalogLive = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
       const botLive = asArray(catalogLive?.assistants).find(a => a.id === assistantId && a.archived !== true)
@@ -555,7 +565,7 @@ export function createWordDocumentBridge(input: {
   scopeBlocked: boolean
   guiBroker?: GuiRoundBroker
   ensureWriteApproval: (target: { path: string; action: 'write' | 'edit' }, signal: AbortSignal) => Promise<void>
-  verifyWriteScope: () => Promise<void>
+  verifyWriteScope: (path?: string) => Promise<void>
 }): Pick<EditServerOptions, 'onReadWordDocument' | 'onWriteWordDocument'> {
   const { params, privateCwd, hasCheckout, allowedDirs, scopeBlocked, guiBroker, ensureWriteApproval, verifyWriteScope } = input
   const wordStagingDir = guiBroker?.stagingDir ?? join(privateCwd, 'word-staging')
@@ -680,12 +690,13 @@ export function createWordDocumentBridge(input: {
         if (existsSync(absOut) && lstatSync(absOut).isSymbolicLink()) {
           return { text: `禁止覆盖符号链接目标：${normalizedRel}`, isError: true, errorCode: 'unsafe_path' }
         }
+        if (params.matterId) await verifyWriteScope(normalizedRel)
         if (params.accessMode === 'requestEdit') {
           const effSignal = signal ?? params.controller.signal
           await ensureWriteApproval({ path: normalizedRel, action: 'write' }, effSignal)
           effSignal.throwIfAborted()
         }
-        await verifyWriteScope()
+        await verifyWriteScope(normalizedRel)
         try {
           const result = writeWordDocument({
             outputPath: absOut,
@@ -695,6 +706,7 @@ export function createWordDocumentBridge(input: {
             appendMarkdown: docInput.appendMarkdown,
             title: docInput.title,
           })
+          if (params.matterId) params.onMatterWrite?.(normalizedRel)
           return {
             text: `已写入工作区 Word 文档：${normalizedRel}（${result.bytes} bytes，占位符替换 ${result.replacedCount} 处，新增 ${result.appendedParagraphs} 段 / ${result.appendedTables} 表）。`,
           }

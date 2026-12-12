@@ -575,7 +575,7 @@ export function buildDeliveryTaskView(
       const sessionAvailable =
         sessionId !== null &&
         getDefaultAgentRuntimeRegistry().prepareSession(sessionHost, {
-          sessionsDir: sessionsDirForRound(ctx.store.directory, task.id, a.revision, a.input.role),
+          sessionsDir: sessionsDirForRound(ctx.store.directory, task.id, a.revision, a.input.role, sess?.contextGeneration),
           sessionId,
           sessionFile: typeof sess?.piSessionFile === 'string' ? sess.piSessionFile : null,
         }).available

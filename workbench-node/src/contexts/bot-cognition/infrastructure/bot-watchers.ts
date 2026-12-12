@@ -433,6 +433,8 @@ export class BotWatcherService {
             throw new WorkbenchError('NOT_READY', '未装配只读跟进执行回调，已禁止输出静态占位文案。', 503)
           }
         } catch (err) {
+          const live = this.get(id)
+          if (live.revision !== current.revision) return { watcher: live, outcome: 'no_change' }
           const errMsg = err instanceof Error ? err.message : String(err)
           const log: WatcherCheckLogEntry = { at: now, outcome: 'transient_error', summary: errMsg }
           const updated: StoredBotWatcher = {
@@ -448,6 +450,8 @@ export class BotWatcherService {
           this.callbacks.onChanged?.()
           return { watcher: updated, outcome: 'transient_error' }
         }
+        const live = this.get(id)
+        if (live.revision !== current.revision) return { watcher: live, outcome: 'no_change' }
         const nextChecks = current.checksUsed + 1
         const reachedLimit = nextChecks >= current.maxChecks
         const log: WatcherCheckLogEntry = { at: now, outcome: 'changed', summary }
@@ -689,6 +693,15 @@ export class BotWatcherService {
         }
       }
       throw error
+    }
+  }
+
+  closeHeartbeatsInTx(conversationId: string, reason: string) {
+    for (const w of this.allWatchers()) {
+      if (w.conversationId !== conversationId || w.kind !== 'conversation_heartbeat' || ['closed', 'expired'].includes(w.status)) continue
+      this.store.writeExtension(BOT_WATCHER_KIND, w.id, {
+        ...w, status: 'closed', revision: w.revision + 1, pauseReason: null, closeReason: reason, updatedAt: new Date().toISOString(),
+      })
     }
   }
 

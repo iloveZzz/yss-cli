@@ -86,6 +86,7 @@ export type HandoffModelRunner = (params: {
 export interface HandoffServiceCallbacks {
   isStalled?: () => boolean
   isConversationBusy?: (conversationId: string) => boolean
+  hasPendingCoordination?: (conversationId: string) => boolean
   onChanged?: () => void
 }
 

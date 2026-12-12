@@ -402,6 +402,7 @@ export async function guideActiveRound(
           requestId: input.requestId,
           prompt: input.text,
           assistantId: target.id,
+          ...(typeof bot.matterId === 'string' ? { matterId: bot.matterId, recipientIds: [target.id] } : {}),
           expectedRuntime: target.runtime,
           version: latestVersion,
           draftVersion: latestDraftVersion,

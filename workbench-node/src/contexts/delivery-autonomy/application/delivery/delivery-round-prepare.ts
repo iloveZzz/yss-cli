@@ -78,7 +78,7 @@ export function readDeliveryRound(ctx: DeliveryRuntimeContext, id: string, attem
   const sessionAvailable =
     sessionId !== null &&
     getDefaultAgentRuntimeRegistry().prepareSession(sessionHost, {
-      sessionsDir: sessionsDirForRound(ctx.store.directory, task.id, attempt.revision, attempt.input.role),
+      sessionsDir: sessionsDirForRound(ctx.store.directory, task.id, attempt.revision, attempt.input.role, sess?.contextGeneration),
       sessionId,
       sessionFile: typeof sess?.piSessionFile === 'string' ? sess.piSessionFile : null,
     }).available
@@ -106,7 +106,9 @@ export function readDeliveryPreview(ctx: DeliveryRuntimeContext, id: string, req
   assertProjectReadable(ctx, currentScope(task).implement.projectId)
   const rid = opaqueId.parse(requestId)
   const attempt = task.attempts.find(a => a.requestId === rid)
-  if (!attempt) throw new WorkbenchError('NOT_FOUND', '找不到指定的发轮预览。', 404)
+  if (!attempt || attempt.withdrawn) throw new WorkbenchError('NOT_FOUND', '找不到指定的发轮预览。', 404)
+  if (attempt.projectFactsInvalidated)
+    throw new WorkbenchError('CONCURRENT_CHANGE', '原预览引用的项目事实已撤回，请重新预览。', 409)
   const scope = task.scopes.find(s => s.revision === attempt.revision) ?? currentScope(task)
   const target = attempt.input.role === 'review' && scope.review ? scope.review : scope.implement
   const project = ctx.workbench.project(target.projectId)

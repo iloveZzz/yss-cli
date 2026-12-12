@@ -975,6 +975,7 @@ export class PiRuntimeManager {
       throw new WorkbenchError('NOT_READY', '尚未安装工作台受管 Pi，请先安装后再切换。', 409)
     }
     const cur = readPiWorkbenchConfig(this.dataDir)
+    this.assertNoBlockingBotJobs('切换 Pi 来源')
     const next = writePiWorkbenchConfig(this.dataDir, { ...cur, preferredSource })
     clearPiProbeCache()
     return next
@@ -998,7 +999,6 @@ export class PiRuntimeManager {
     const set = new Set(cur.workbenchSkipIds)
     if (skipped) set.add(trimmed)
     else set.delete(trimmed)
-    // FR-04.3: Toggling workbench skip list NEVER mutates ~/.pi/agent/settings.json.
     return writePiWorkbenchConfig(this.dataDir, { ...cur, workbenchSkipIds: [...set] })
   }
 
@@ -1418,6 +1418,7 @@ export class PiRuntimeManager {
       ...buildNetworkEnv(cleanPiEnvironment(launch), config, { registry: input.registry, proxy: input.proxy }),
       PI_CODING_AGENT_DIR: launch.configDir,
     }
+    this.assertNoBlockingBotJobs('变更共享扩展')
     const res = await runSubprocessLogged({
       command: launch.command,
       args: [...launch.args, ...input.subArgs, '--no-approve'],
@@ -1498,11 +1499,11 @@ export class PiRuntimeManager {
     readonly registry?: string | null
     readonly proxy?: string | null
   }): Promise<PiOpsJobRecord> {
+    this.assertNoBlockingBotJobs('安装套件')
     const preset = PI_ROLE_PRESETS.find(p => p.id === input.presetId)
     if (!preset) throw new WorkbenchError('INVALID_INPUT', `未知的角色预设套件：${input.presetId}`)
     const targetExtensions = input.extensions ? [...new Set(input.extensions.map(normalizePackageIdFromSource))] : [...preset.extensions]
 
-    // Enforce hard prerequisites (e.g., Bun >= 1.4 for betterwright) before starting job (FR-04.2).
     const canonicalData = existsSync(this.dataDir) ? realpathSync(this.dataDir) : resolve(this.dataDir)
     const installations = await inspectPiInstallations(this.dataDir, [canonicalData], false)
     if (targetExtensions.includes('betterwright')) {
@@ -1632,6 +1633,7 @@ export class PiRuntimeManager {
     readonly registry?: string | null
     readonly proxy?: string | null
   }): Promise<PiOpsJobRecord> {
+    this.assertNoBlockingBotJobs('安装共享扩展')
     const rawSource = input.source.trim()
     if (!rawSource) throw new WorkbenchError('INVALID_INPUT', '请填写要安装的扩展来源。')
     if (input.sourceType !== 'curated' && input.riskAcknowledged !== true) {
@@ -1662,7 +1664,6 @@ export class PiRuntimeManager {
     const canonicalData = existsSync(this.dataDir) ? realpathSync(this.dataDir) : resolve(this.dataDir)
     const installations = await inspectPiInstallations(this.dataDir, [canonicalData], false)
 
-    // Hard prerequisite check for betterwright
     if (normalizedId === 'betterwright') {
       const prereqs = await detectPrerequisites(installations.path)
       if (!prereqs.bun.meetsMin) {
@@ -1670,7 +1671,6 @@ export class PiRuntimeManager {
       }
     }
 
-    // Mutual exclusion check: pi-mcp-adapter vs builtin:mcp (FR-04.3)
     const current = inspectSharedPiExtensions(installations.configDir, this.dataDir)
     const builtinMcpEnabled = current.builtins.find(b => b.id === 'builtin:mcp')?.enabledInSharedSettings ?? false
     const needsDisableBuiltinMcp = normalizedId === 'pi-mcp-adapter' && builtinMcpEnabled

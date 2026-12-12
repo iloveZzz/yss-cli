@@ -1,0 +1,297 @@
+/* 同一套桌面组件的可选外观。保持卡片、控件、文字流和断点的原尺寸。 */
+:root[data-design='updated'] {
+  --desk-action: #365fd5;
+  --desk-secondary: #556279;
+  --desk-hairline: #dfe5ef;
+  --desk-shadow: 0 2px 4px #18315306, 0 7px 20px -12px #18315319;
+  --desk-mist: #f5f8ff;
+  --desk-frost: #fff;
+  --desk-rim:
+    inset 0 1px 1px #fffffffa, inset 0 0 0 1px #ffffff8f, inset 0 -1px 1px #a3b5cc24, 0 1px 3px #2f588215,
+    0 5px 18px -8px #20365615;
+  --workbench-topbar-surface: #f1f5fa;
+  --workbench-topbar-border: #bdcce360;
+  --workbench-topbar-wash: linear-gradient(102deg, #ffead2a8, #edf6faad 45%, #dfebffb8);
+  --workbench-topbar-rim: inset 0 1px #ffffffeb, 0 1px 4px #2c487508;
+  @supports ((backdrop-filter: blur(8px)) or (-webkit-backdrop-filter: blur(8px))) {
+    --desk-mist: #ffffff64;
+    --desk-frost: #ffffffb0;
+    --workbench-topbar-surface: #ffffff85;
+    .bot-overview-filters,
+    .bot-overview-section,
+    .bot-composer .bot-composer-tools,
+    .bot-navigation,
+    .bot-overview-recent-tabs {
+      -webkit-backdrop-filter: blur(22px) saturate(1.35);
+      backdrop-filter: blur(22px) saturate(1.35);
+    }
+  }
+  .app-shell {
+    background:
+      radial-gradient(ellipse 55% 69% at 0% 0%, #ffe5be 0%, #feeddd9e 38%, transparent 90%),
+      radial-gradient(ellipse 51% 70% at 94% 104%, #dfd6fd91, transparent 90%),
+      linear-gradient(180deg, #f5faff4d 0%, #f4f6fb99 65%, #ebeffc55 100%),
+      url('./art/tide.svg') center/cover no-repeat,
+      #e6eef8;
+  }
+  .pi-workspace.bot-workbench {
+    --bot-surface-nav: #eff2fa;
+    --bot-surface-center: #f6f8fc;
+    background: transparent;
+    --bot-divider: #bdcce372;
+    --pi-chrome-hover: #e8effa;
+    --pi-chrome-selected: #dfebff;
+    --pi-user-surface: #e5efff;
+    --pi-user-edge: #d3e3ff;
+    --foreground: #1c273c;
+    --primary: var(--desk-action);
+    --muted-foreground: var(--desk-secondary);
+    --muted: #eff4fb;
+    --border: var(--desk-hairline);
+    --accent: #e7effd;
+    --ring: #426ee4;
+    --brand-color-text-secondary: var(--desk-secondary);
+  }
+
+  .bot-workbench .bot-pane-main,
+  .bot-workbench .bot-pane-nav {
+    background: transparent;
+  }
+  .bot-navigation {
+    background: linear-gradient(170deg, #ffffff29, #f2f6fbc7 43%, #f2f6fba8);
+    color: #17243a;
+    box-shadow: inset -1px 0 0 #ffffff7a;
+  }
+  .bot-navigation :is(.bot-entry[data-active='true'], .bot-nav-overview[data-active='true']) {
+    background: linear-gradient(145deg, #ffffffdb, #e8f2ffad);
+    color: #254fbc;
+    box-shadow: var(--desk-rim);
+  }
+  .bot-navigation .bot-nav-badge {
+    color: #fff;
+    background: var(--desk-action);
+  }
+  .bot-navigation .bot-nav-search input {
+    background: #ffffffeb;
+    border-color: #d8e2f1;
+  }
+  .bot-navigation .bot-nav-head button[data-slot='dropdown-menu-trigger']:hover {
+    background: #234fbd;
+  }
+  .bot-navigation .bot-entry-topic-count {
+    color: #536683;
+    background: #e4ebf7;
+  }
+  .bot-navigation .bot-nav-head button[data-slot='dropdown-menu-trigger'] {
+    background: var(--desk-action);
+    color: white;
+  }
+  .bot-topic-bar-topbar .bot-topic-tab[data-active='true'] {
+    color: #224fae;
+    border-color: #cfdff8;
+    box-shadow: 0 1px 3px #1d438d13;
+  }
+  .bot-workbench .bot-pane-main > .bot-stage {
+    background: linear-gradient(180deg, #ffffff16, #f7f9fd8f 58%, #f7f9fd59);
+  }
+  .bot-workbench .bot-pane-main > .bot-stage:has(.bot-conversation-shell) {
+    background: linear-gradient(180deg, #fafcff4d, #f6f8fdeb 41%, #f8f9fdbd 73%, #f8faff24);
+  }
+  .bot-stage .bot-overview-heading h2 {
+    color: #15243e;
+  }
+  .bot-overview-filters,
+  .bot-overview-section {
+    border-color: #ffffffa6;
+    background: var(--desk-mist);
+    box-shadow: var(--desk-rim);
+  }
+  .bot-overview-filters {
+    background: var(--desk-frost);
+  }
+  .bot-overview-filters [data-slot='select-trigger'] {
+    background: #ffffffd1;
+    box-shadow:
+      inset 0 1px 0 #fff,
+      0 1px 2px #14335f08;
+    border-color: #c6d4e990;
+    color: #283951;
+  }
+  .bot-overview-recent-tabs {
+    background: var(--desk-mist);
+    border-color: #d4e1f082;
+    box-shadow: var(--desk-rim);
+  }
+  .bot-overview-recent-tab[data-active='true'] {
+    color: #2858c8;
+    background: #fff;
+    box-shadow: 0 1px 4px #2741681a;
+  }
+  .bot-overview-row[data-tone] {
+    background: #fff;
+    box-shadow: var(--desk-shadow);
+    border-color: #eef1f6;
+    transition:
+      box-shadow 160ms ease,
+      border-color 160ms ease;
+  }
+  .bot-overview-row[data-tone]:is(:hover, :focus-within) {
+    border-color: #aec8ff;
+    box-shadow: 0 3px 12px #2e62c514;
+  }
+  .bot-overview-row-copy h4 {
+    color: #14223c;
+  }
+  .bot-overview-status[data-tone='attention'] {
+    color: #2454c1;
+    background: #eaf1ff;
+  }
+  .bot-overview-status[data-tone='running'] {
+    color: #6742b8;
+    background: #f1ebff;
+  }
+  .bot-overview-status[data-tone='success'] {
+    color: #04725d;
+    background: #def8ee;
+  }
+  .bot-overview-row .bot-overview-row-action {
+    color: #2b58c6;
+  }
+  .bot-overview-row-meta {
+    color: #627089;
+  }
+  .bot-overview-row-copy p {
+    color: #48576f;
+  }
+  .bot-overview-section-count {
+    color: #425878;
+    box-shadow: 0 1px 2px #3143630a;
+  }
+  .bot-overview-row-action:focus-visible,
+  .bot-overview-row-content:focus-visible {
+    outline-color: #3d69de;
+  }
+  .bot-user p {
+    color: #183763;
+    background: linear-gradient(116deg, #ffffffd9, #e9f1ffcf);
+    border-color: #ffffffae;
+    box-shadow: var(--desk-rim);
+  }
+  .bot-round-assistant .bot-preference-card {
+    border-color: #d5e2f5;
+    background: #fff;
+    box-shadow: var(--desk-shadow);
+  }
+  .bot-preference-card h4,
+  .bot-question h3 {
+    color: #172948;
+  }
+  .bot-preference-card .bot-scope-facts {
+    background: #f4f7fd;
+    border-color: #e4ebf7;
+    color: #253552;
+  }
+  .bot-preference-card [role='status']:not(.bot-notice) {
+    color: #2f5ac1;
+  }
+  .bot-question,
+  .bot-preference-card {
+    & [data-slot='button']:is([data-variant='default'], :not([data-variant])) {
+      color: #fff;
+      background: linear-gradient(#4876f3, #315fd8);
+      box-shadow:
+        inset 0 1px 0 #ffffff30,
+        0 2px 4px #315cd326;
+    }
+    & [data-slot='button']:is([data-variant='default'], :not([data-variant])):hover:not(:disabled) {
+      background: #2652c7;
+    }
+  }
+  .bot-round-assistant .bot-question button[aria-pressed='true'] {
+    color: #224db3;
+    background: #e5efff;
+    border-color: #81a9ff;
+    box-shadow: inset 0 0 0 1px #3e6ae126;
+  }
+  .bot-round-assistant .bot-question button[aria-pressed='false']:hover {
+    background: #f1f6ff;
+    border-color: #b3cbf7;
+  }
+  .bot-round-assistant .bot-question textarea {
+    border-color: #d5e0f1;
+    box-shadow: var(--desk-shadow);
+  }
+  .bot-question p[role='status'],
+  .bot-preference-card .bot-notice {
+    color: #11654f;
+  }
+  .bot-composer [aria-label='下轮补充队列'] {
+    background: var(--desk-frost);
+    box-shadow: var(--desk-rim);
+    border-color: #d9e4f4;
+  }
+  .bot-composer .bot-input {
+    border-color: #d4e0f0;
+    box-shadow:
+      0 3px 14px #254b8810,
+      0 1px 3px #254b880a;
+  }
+  .bot-composer .bot-composer-tools {
+    background: var(--desk-frost);
+    color: #354a67;
+  }
+  .bot-composer .bot-input:focus-within,
+  .bot-question textarea:focus-visible {
+    border-color: #7c9ff0;
+    box-shadow: 0 0 0 3px #4375f51a;
+  }
+  .bot-composer .bot-scope-pill {
+    color: #2b528f;
+    background: #fff;
+    border-color: #d8e3f6;
+  }
+  .bot-composer::before {
+    background: none;
+  }
+  .bot-round-assistant .bot-question textarea {
+    background: #fff;
+  }
+  .bot-question button[aria-pressed='false'] {
+    background: #fff;
+  }
+  .bot-entries .bot-entry[data-active='true'] .bot-entry-main {
+    color: inherit;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-design='updated'] .bot-overview-row[data-tone] {
+    transition: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :root[data-design='updated'] {
+    --desk-mist: #f1f4f9;
+    --desk-frost: white;
+    --desk-rim: none;
+    --workbench-topbar-surface: #f5f7fa;
+    --workbench-topbar-wash: none;
+    .app-shell {
+      background: #f5f7fa;
+    }
+    .bot-navigation,
+    .bot-overview-filters,
+    .bot-overview-section,
+    .bot-composer .bot-composer-tools,
+    .bot-overview-recent-tabs,
+    .workbench-topbar {
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+    .bot-overview-section,
+    .bot-overview-filters,
+    .bot-overview-row[data-tone] {
+      border-color: #adbccf;
+    }
+  }
+}

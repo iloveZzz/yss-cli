@@ -77,6 +77,8 @@ export type LocalBotsAdminJobLedger = Pick<JobLedgerPort, 'findJob' | 'listJobs'
 export interface LocalBotsAdminDelegationGuard {
   hasBlockingForAssistant(assistantId: string): boolean
   hasBlockingForConversation(conversationId: string): boolean
+  hasOpenMatters?(conversationId: string): boolean
+  isWorkingOnMatter?(conversationId: string, assistantId: string): boolean
 }
 
 export type ManualConfigSnapshotRecorder = (

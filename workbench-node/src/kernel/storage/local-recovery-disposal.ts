@@ -14,7 +14,7 @@ const resolveRecoveryShape = {
   requestId: z.string().min(1).max(128).optional(),
 }
 
-function extractJobProjectIds(job: ModelRow): string[] {
+export function extractJobProjectIds(job: ModelRow): string[] {
   const ids = new Set<string>()
   if (typeof job.projectId === 'string' && job.projectId) ids.add(job.projectId)
   if (Array.isArray(job.projectIds)) {

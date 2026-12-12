@@ -30,18 +30,28 @@ export interface RepoLedgerSnapshot {
   decisions: LedgerQuestionDecisionEvent[]
   renames: LedgerRenameEvent[]
   anomalies: LedgerAnomaly[]
+  fileDigests?: Map<string, string>
+  rootKey?: string
   tamperedIds: Set<string>
   tamperedQuestionKeys: Set<string>
   tamperedConfirmSpecPaths: Set<string>
 }
 
 export interface PendingLedgerRecord {
+  rootKey?: string
+  eventDigest?: string
   id: string
   specId: string
   projectId: string
   event: LedgerEvent
   failedAt: string
   errorMessage: string
+}
+
+export type LedgerPendingItem = PendingLedgerRecord | (Omit<PendingLedgerRecord, 'event'> & { event?: undefined })
+
+export function pendingDigest(projectId: string, specId: string, rootKey: string, event: unknown) {
+  return sha256(canonicalLedgerJson({ projectId, specId, rootKey, event }))
 }
 
 function emptyLedger(): RepoLedgerSnapshot {
@@ -142,12 +152,11 @@ export function writeLedgerEvent(root: string, event: LedgerEvent): { path: stri
         if (existingStat.isSymbolicLink()) {
           throw new WorkbenchError('UNSAFE_PATH', `账本目标文件为禁止的符号链接：${relPath}`, 403)
         }
-        if (!existingStat.isFile()) {
+        if (!existingStat.isFile() || existingStat.size > MAX_LEDGER_EVENT_BYTES) {
           throw new WorkbenchError('UNSAFE_PATH', `账本目标位置不是普通文件：${relPath}`, 403)
         }
         const existingRaw = readFileSync(targetPath, 'utf8')
-        const existingParsed = ledgerEventSchema.safeParse(JSON.parse(existingRaw))
-        if (existingParsed.success && canonicalLedgerJson(existingParsed.data) === canonical) {
+        if (canonicalLedgerJson(JSON.parse(existingRaw)) === canonical) {
           return { path: relPath, created: false }
         }
         throw new WorkbenchError('CONFLICT', `账本事件标识 ${validated.id} 已存在且内容不一致。`, 409)
@@ -161,11 +170,18 @@ export function writeLedgerEvent(root: string, event: LedgerEvent): { path: stri
   }
 }
 
+export function rootKey(root: string) {
+  const stat = lstatSync(root, { bigint: true })
+  if (!stat.isDirectory() || realpathSync(root) !== root) throw new Error('工程根目录已变化。')
+  return sha256(JSON.stringify([root, String(stat.dev), String(stat.ino)]))
+}
+
 export function readRepoLedger(root: string): RepoLedgerSnapshot {
   const result = emptyLedger()
   let realRoot: string
   try {
     realRoot = realpathSync(root)
+    result.rootKey = rootKey(realRoot)
   } catch {
     return result
   }
@@ -340,7 +356,9 @@ export function readRepoLedger(root: string): RepoLedgerSnapshot {
       }
 
       const event = validated.data
-      const canonical = canonicalLedgerJson(event)
+      const canonical = canonicalLedgerJson(parsedJson)
+      result.fileDigests ??= new Map()
+      result.fileDigests.set(rel, sha256(canonical))
       const previous = seenById.get(event.id)
       if (previous) {
         if (previous.canonical !== canonical) {
@@ -392,26 +410,34 @@ export function readRepoLedger(root: string): RepoLedgerSnapshot {
   return result
 }
 
-export function listPendingLedgerEvents(store: WorkbenchStore, specId?: string): PendingLedgerRecord[] {
-  const rows = specId
-    ? store.extensionRows(SPEC_LEDGER_PENDING_KIND, '$.specId', specId)
-    : store.extensionRows(SPEC_LEDGER_PENDING_KIND)
-  const items: PendingLedgerRecord[] = []
-  for (const row of rows) {
-    const parsedEvent = ledgerEventSchema.safeParse(row.event)
-    if (!parsedEvent.success || typeof row.id !== 'string' || typeof row.specId !== 'string' || typeof row.projectId !== 'string') {
-      continue
-    }
-    items.push({
-      id: row.id,
-      specId: row.specId,
-      projectId: row.projectId,
-      event: parsedEvent.data,
-      failedAt: String(row.failedAt ?? ''),
-      errorMessage: String(row.errorMessage ?? ''),
-    })
+// An unreadable event is still a pending obligation. Never replace its original evidence with a diagnostic.
+export function readPendingItem(id: string, raw: string): LedgerPendingItem {
+  let row: ModelRow = {}
+  try { row = JSON.parse(raw) ?? {} } catch { /* keep the physical ID for diagnosis */ }
+  const specId = typeof row.specId === 'string' ? row.specId : ''
+  const projectId = typeof row.projectId === 'string' ? row.projectId : ''
+  const rootKey = typeof row.rootKey === 'string' ? row.rootKey : ''
+  const parsed = ledgerEventSchema.safeParse(row.event)
+  const base = { id, specId, projectId, failedAt: String(row.failedAt ?? '') }
+  if (!parsed.success || !specId || !projectId || row.id !== id || parsed.data.id !== id ||
+      (row.rootKey !== undefined && !rootKey) ||
+      (row.eventDigest !== undefined && row.eventDigest !== pendingDigest(projectId, specId, rootKey, row.event))) {
+    return { ...base, errorMessage: '原待办的标识、归属或内容无法核实，请检查本机记录。' }
   }
-  return items.sort((a, b) => a.failedAt.localeCompare(b.failedAt) || a.id.localeCompare(b.id))
+  return {
+    ...base, event: parsed.data, errorMessage: String(row.errorMessage ?? ''),
+    ...(rootKey ? { rootKey } : {}),
+    ...(typeof row.eventDigest === 'string' ? { eventDigest: row.eventDigest } : {}),
+  }
+}
+
+export function listPendingLedgerEvents(store: WorkbenchStore, specId?: string): LedgerPendingItem[] {
+  const rows = store.extensionRowsRaw(SPEC_LEDGER_PENDING_KIND, specId ? '$.specId' : undefined, specId)
+  const items = rows.map(({ id, rawPayload }) => readPendingItem(id, rawPayload))
+  return items.filter(item => !specId || item.specId === specId ||
+      (!item.specId && (store.rows('confirmations').some(c => c.specId === specId && c.id === item.id) ||
+        store.questionResponses(specId).some(r => r.id === item.id))))
+    .sort((a, b) => a.failedAt.localeCompare(b.failedAt) || a.id.localeCompare(b.id))
 }
 
 export function savePendingLedgerEvent(store: WorkbenchStore, record: PendingLedgerRecord): void {

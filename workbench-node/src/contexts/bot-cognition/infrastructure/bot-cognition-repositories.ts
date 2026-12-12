@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { channelMatterSchema } from '../../../protocol/contracts/bot-matter.js'
 import { createTypedCollection, type IndexedJsonPath, type TypedCollection } from '../../../kernel/storage/typed-collection.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
 import type { RegisteredRecordKind } from '../../../kernel/storage/record-ownership.js'
@@ -6,12 +7,28 @@ import type { RegisteredRecordKind } from '../../../kernel/storage/record-owners
 const looseObjectSchema = z.object({}).passthrough() as z.ZodType<ModelRow>
 const identifiedObjectSchema = z.object({ id: z.string().min(1) }).passthrough() as z.ZodType<ModelRow>
 
+// Requests and scheduling state stay in the same transaction as the visible matter.
+export const matterRecordSchema = channelMatterSchema.extend({
+  requests: z.array(z.object({
+    requestId: z.string().min(1), digest: z.string().length(64), assistantId: z.string().nullable(),
+    recipientIds: z.array(z.string()),
+  })),
+  acknowledgedFailures: z.array(z.string()).default([]),
+  versionProjects: z.record(z.string(), z.string()).default({}),
+  blockKey: z.string().nullable(),
+  blockEvent: z.string().nullable(),
+  needsRepair: z.boolean(),
+  writtenWithoutAutoSignoff: z.boolean(),
+})
+export type MatterRecord = z.infer<typeof matterRecordSchema>
+
 type BotDirectoryKind =
   | 'botAssistantOptions'
   | 'botAttentionReviewed'
   | 'botOverviewDisposition'
   | 'botCanvasSnapshot'
   | 'botCatalog'
+  | 'botChannelMatter'
   | 'botCognitiveReview'
   | 'botConfigSnapshot'
   | 'botConversation'
@@ -43,6 +60,7 @@ type BotMemoryKind =
   | 'botProjectFactJournal'
 
 const DIRECTORY_INDEX_PATHS: Partial<Record<BotDirectoryKind, readonly IndexedJsonPath[]>> = {
+  botChannelMatter: ['$.projectId', '$.status'],
   botConversation: ['$.projectId', '$.status'],
   botCognitiveReview: ['$.projectId', '$.status'],
   botDelegationBatch: ['$.status'],
@@ -62,7 +80,7 @@ const MEMORY_INDEX_PATHS: Partial<Record<BotMemoryKind, readonly IndexedJsonPath
 }
 
 /**
- * Single-writer strongly-typed repository for all 24 Bot directory, conversation, delegation,
+ * Single-writer strongly-typed repository for all Bot directory, conversation, delegation,
  * setup, watcher, and review kinds (`bot-cognition`).
  * Enforces Write-Strict Zod validation + Read-Tolerant list quarantine + Fail-Closed RMW (`findByIdForWrite`).
  */
@@ -72,7 +90,7 @@ export class BotDirectoryRepository {
   constructor(private readonly store: WorkbenchStore) {
     const kinds: BotDirectoryKind[] = [
       'botAssistantOptions', 'botAttentionReviewed', 'botOverviewDisposition', 'botCanvasSnapshot',
-      'botCatalog', 'botCognitiveReview', 'botConfigSnapshot', 'botConversation', 'botConversationSession',
+      'botCatalog', 'botChannelMatter', 'botCognitiveReview', 'botConfigSnapshot', 'botConversation', 'botConversationSession',
       'botCreation', 'botDelegationBatch', 'botDelegationGuardrails', 'botDelegationTask', 'botEvidence',
       'botExternalRequest', 'botFirstRunShaping', 'botHomeRestore', 'botHomeSelection', 'botQueuedNote',
       'botSetupGuide', 'botSetupProposal', 'botSetupReceipt', 'botStructuredInput', 'botWatcher',
@@ -84,13 +102,16 @@ export class BotDirectoryRepository {
       'botDelegationGuardrails', 'botSetupGuide',
     ])
     for (const kind of kinds) {
-      const schema = looseKinds.has(kind) ? looseObjectSchema : identifiedObjectSchema
+      const schema = kind === 'botChannelMatter' ? matterRecordSchema
+        : looseKinds.has(kind) ? looseObjectSchema : identifiedObjectSchema
       this.collections.set(kind, createTypedCollection(store, {
         owner: 'bot-cognition',
         kind: kind as RegisteredRecordKind,
-        writeSchema: schema,
+        writeSchema: kind === 'botQueuedNote'
+          ? z.object({ id: z.string().min(1), status: z.enum(['queued', 'consumed', 'readyToSend', 'unconsumed_retained', 'withdrawn']) }).passthrough()
+          : schema,
         readSchema: schema,
-        readFailurePolicy: 'quarantine-and-warn',
+        readFailurePolicy: kind === 'botChannelMatter' ? 'fail-closed' : 'quarantine-and-warn',
         indexedPaths: DIRECTORY_INDEX_PATHS[kind] ?? [],
       }))
     }
@@ -122,6 +143,15 @@ export class BotDirectoryRepository {
     return this.collection(kind).save(id, payload)
   }
 
+  saveMatter(matter: MatterRecord, expectedVersion: number | null): void {
+    const kind = 'botChannelMatter'
+    const { id } = matter
+    this.store.commitEffects({
+      records: [{ kind, id, payload: matterRecordSchema.parse(matter) }],
+      guards: [{ kind, id, ...(expectedVersion === null ? { mustNotExist: true } : { expectedVersion }) }],
+    })
+  }
+
   has(kind: BotDirectoryKind, id: string): boolean {
     return this.store.hasExtension(kind, id)
   }
@@ -130,12 +160,6 @@ export class BotDirectoryRepository {
     return this.collection(kind).delete(id)
   }
 
-  countActiveQueuedNotes(): number {
-    return (
-      this.listByIndex('botQueuedNote', '$.status', 'queued').length +
-      this.listByIndex('botQueuedNote', '$.status', 'dispatching').length
-    )
-  }
 }
 
 /**

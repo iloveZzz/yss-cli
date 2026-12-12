@@ -229,6 +229,12 @@ export async function runMandateSubTurn(
   })
 
   const leaseId = `acp-${mandate.id}-r${roundNo}`
+  const invalidation = ctx.mandateRepo.factInvalidation(mandate.id, mandate.revisionNo)
+  if (invalidation) {
+    controller.signal.removeEventListener('abort', linkAbort)
+    await editServer.close()
+    return { suspendTrigger: { category: 'project_facts_invalidated', message: invalidation } }
+  }
   const queuedBatch = ctx.deps.queuedNotes
     ? ctx.deps.queuedNotes.consumeForMandateSubTurn(mandate.id, roundNo)
     : { consumed: [], promptSection: null }

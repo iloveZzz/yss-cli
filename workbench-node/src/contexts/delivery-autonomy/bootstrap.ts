@@ -196,7 +196,7 @@ export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps)
   deps.bus.subscribeDomainEvent<{ item: StoredQueueItem }>(
     DOMAIN_EVENT_TYPES.QUEUE_ITEM_TRANSITIONED,
     (env) => { mandates.syncFromQueueItem(env.payload.item) },
-    { allowReplay: false },
+    { subscriberId: 'queue-to-mandate', allowReplay: false },
   )
   deps.bus.subscribeDomainEvent<{
     mandate: Parameters<typeof coordinatorMandates.syncFromChildMandate>[0]
@@ -208,17 +208,25 @@ export function createDeliveryAutonomyContext(deps: DeliveryAutonomyContextDeps)
       await coordinatorMandates.syncFromChildMandate(env.payload.mandate, env.payload.cycle, env.payload.frozenOid, { dispatchDownstream: true })
     },
     {
+      subscriberId: 'child-settlement',
       replayHandler: async (env) => {
         await coordinatorMandates.syncFromChildMandate(env.payload.mandate, env.payload.cycle, env.payload.frozenOid, { dispatchDownstream: false })
       },
     },
   )
-  deps.bus.subscribeDomainEvent<{ projectId: string, reason: string }>(
+  deps.bus.subscribeDomainEvent<{ projectId: string, reason: string, cutoff?: string }>(
     DOMAIN_EVENT_TYPES.BOT_PROJECT_INVALIDATED,
     (env) => {
-      delivery.invalidatePreparedAttemptsForProject(env.payload.projectId, env.payload.reason)
-      mandates.suspendRunningForProjectCategoryB(env.payload.projectId, env.payload.reason)
+      delivery.invalidatePreparedAttemptsForProject(env.payload.projectId, env.payload.reason, false, env.payload.cutoff ?? env.occurredAt)
     },
+    { subscriberId: 'prepared-attempts' },
+  )
+  deps.bus.subscribeDomainEvent<{ projectId: string, reason: string, cutoff?: string }>(
+    DOMAIN_EVENT_TYPES.BOT_PROJECT_INVALIDATED,
+    (env) => {
+      mandates.suspendRunningForProjectCategoryB(env.payload.projectId, env.payload.reason, env.payload.cutoff ?? env.occurredAt)
+    },
+    { subscriberId: 'suspend-mandates' },
   )
 
   return { deliveryRepo, mandateRepo, queueRepo, queue, delivery, mandates, l1Drafts, coordinatorMandates, baselineMetrics }

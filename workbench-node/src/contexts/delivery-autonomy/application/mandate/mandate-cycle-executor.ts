@@ -274,7 +274,7 @@ async function runSelfDriveLoop(
     }
 
     // FR-02.3: Category B safe-boundary check (project shared fact sensitive retraction OR repo fact clean -> blocked_or_removed).
-    const categoryBReason = ctx.pendingCategoryBSuspend.get(mandate.id)
+    const categoryBReason = ctx.mandateRepo.factInvalidation(mandate.id, mandate.revisionNo) ?? ctx.pendingCategoryBSuspend.get(mandate.id)
     if (categoryBReason) {
       ctx.pendingCategoryBSuspend.delete(mandate.id)
       await suspendMandate(
@@ -321,6 +321,11 @@ async function runSelfDriveLoop(
 
     if (controller.signal.aborted) return
 
+    const invalidation = ctx.mandateRepo.factInvalidation(mandate.id, mandate.revisionNo)
+    if (invalidation) {
+      await suspendMandate(ctx, mandate, cycle, candidate, queueItem.id, 'project_facts_invalidated', invalidation)
+      return
+    }
     if (suspendTrigger) {
       await suspendMandate(
         ctx,

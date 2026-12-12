@@ -1,0 +1,370 @@
+import { isDeepStrictEqual } from 'node:util'
+import { sha256, WorkbenchError } from '../../../../protocol.js'
+import {
+  BOT_CHANNEL_MATTER_KIND as kind, channelMatterSchema, matterCommandSchema,
+  type ChannelMatter, type MatterCommand, type MatterDelivery, type MatterInvitation,
+} from '../../../../protocol/contracts/bot-matter.js'
+import {
+  BOT_DELEGATION_BATCH_KIND, BOT_DELEGATION_TASK_KIND, type DelegationBatchRecord, type DelegationTaskRecord,
+} from '../../../../protocol/contracts/bot-delegation.js'
+import type { ModelRow } from '../../../../store.js'
+import { parseSecurityConstraintObject } from '../../../../protocol/wire.js'
+import { matterRecordSchema, type BotDirectoryRepository, type MatterRecord } from '../../infrastructure/bot-cognition-repositories.js'
+import { applyCommand, changeVersion, updateDeliveries } from './matter-actions.js'
+import { accrue, begin, syncAttempt, syncReceipt, update, type MatterRoundUpdate, type StartMatterRound } from './matter-activity.js'
+import { explicitReadOnly, routeSelection, type MatterContext, type MatterRoute, type MatterSelection } from './matter-selection.js'
+import {
+  assertOpen, assess, budgetStop, checkStart, closed, conflict, denied, expireInvitations, log, newMatter,
+  reconcileMembers, running, scopeCovers,
+} from './matter-state.js'
+
+export type { MatterContext, MatterRoute, MatterSelection } from './matter-selection.js'
+export type { StartMatterRound, MatterRoundUpdate } from './matter-activity.js'
+type StagedRecords = Array<{ kind: string, id: string, payload: ModelRow }>
+
+export function parseMatterCommand(input: unknown): MatterCommand {
+  const action = input && typeof input === 'object' && 'action' in input ? input.action : undefined
+  const variant = matterCommandSchema.options.find(schema => schema.shape.action.safeParse(action).success)
+  if (!variant) return matterCommandSchema.parse(input)
+  return parseSecurityConstraintObject(variant.shape, input, '事项命令') as MatterCommand
+}
+
+interface MatterPorts {
+  delivery?: (id: string) => MatterDelivery | null
+  recoveryStatus?: (jobId: string) => 'completed' | 'failed' | 'canceled' | 'interrupted' | undefined
+  isJobActive?: (jobId: string) => boolean
+  clock?: () => string
+}
+
+function digest(input: unknown) {
+  return sha256(JSON.stringify(input, (_, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+  }))
+}
+
+function view(record: MatterRecord, at: string) {
+  accrue(record, at)
+  expireInvitations(record, at)
+  const card = channelMatterSchema.parse(record)
+  const reason = budgetStop(card)
+  if (reason && !closed(card) && card.status !== 'signoff' && !card.blockers.includes(reason)) card.blockers.push(reason)
+  return card
+}
+
+/** One state writer. No awaits between the concurrency check and the guarded commit. */
+export class ChannelMatterService {
+  constructor(
+    private readonly directory: BotDirectoryRepository,
+    private readonly onChanged?: () => void,
+    private readonly ports: MatterPorts = {},
+  ) {}
+
+  private clock() { return this.ports.clock?.() ?? new Date().toISOString() }
+
+  private all(conversationId?: string): MatterRecord[] {
+    return (this.directory.list(kind) as MatterRecord[])
+      .filter(item => conversationId === undefined || item.conversationId === conversationId)
+  }
+
+  private record(id: string, records?: StagedRecords): MatterRecord {
+    const staged = records?.find(item => item.kind === kind && item.id === id)
+    if (staged) return matterRecordSchema.parse(staged.payload)
+    const record = this.directory.findForWrite(kind, id) as MatterRecord | null
+    if (!record) throw new WorkbenchError('NOT_FOUND', '未找到频道事项。', 404)
+    return record
+  }
+
+  private save(record: MatterRecord, at: string, records?: StagedRecords, creating = false) {
+    const staged = records?.find(item => item.kind === kind && item.id === record.id)
+    const previousVersion = creating ? null : record.version
+    if (!creating && !staged) record.version++
+    record.updatedAt = at
+    if (!closed(record) && record.deliveries.length && this.ports.delivery) {
+      updateDeliveries(record, this.ports.delivery)
+    }
+    assess(record, at)
+    if (records) {
+      // A message and its first round share one guard/version and one commit with the job.
+      const payload = matterRecordSchema.parse(record)
+      if (staged) staged.payload = payload
+      else records.push({ kind, id: record.id, payload })
+    } else {
+      this.directory.saveMatter(record, previousVersion)
+      this.onChanged?.()
+    }
+    return view(record, at)
+  }
+
+  get(matterId: string): ChannelMatter | null {
+    const matter = this.directory.find(kind, matterId) as MatterRecord | null
+    return matter && view(matter, this.clock())
+  }
+
+  require(matterId: string): ChannelMatter {
+    return view(this.record(matterId), this.clock())
+  }
+
+  list(conversationId?: string): ChannelMatter[] {
+    const at = this.clock()
+    return this.all(conversationId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(row => view(row, at))
+  }
+
+  hasOpen(conversationId: string) {
+    return this.all(conversationId).some(row => !closed(row))
+  }
+
+  private accepted(conversationId: string, requestId: string, fingerprint?: string) {
+    for (const record of this.all(conversationId)) {
+      const receipt = record.requests.find(item => item.requestId === requestId)
+      if (!receipt) continue
+      if (fingerprint && receipt.digest !== fingerprint) {
+        conflict('此请求标识已用于不同的目标、内容或收件人，请核对后作为新请求发送。')
+      }
+      return { record, receipt }
+    }
+    return null
+  }
+
+  findRequest(conversationId: string, requestId: string): ChannelMatter | null {
+    const prior = this.accepted(conversationId, requestId)
+    return prior ? view(prior.record, this.clock()) : null
+  }
+
+  select(context: MatterContext, input: MatterSelection, preview = false, records?: StagedRecords): MatterRoute {
+    const at = this.clock()
+    const fingerprint = digest({ type: 'message', channelId: context.channelId, ...input,
+      recipientIds: [...new Set(input.recipientIds)] })
+    const previous = this.accepted(context.conversationId, input.requestId, fingerprint)
+    if (previous) {
+      return {
+        matter: view(previous.record, at), assistantId: previous.receipt.assistantId!,
+        recipientIds: previous.receipt.recipientIds, replayed: true,
+      }
+    }
+    const open = this.list(context.conversationId).filter(item => item.channelId === context.channelId &&
+      !closed(item) && item.status !== 'stopping')
+    const { selectedId, recipientIds, assistantId, create } = routeSelection(context, input, open)
+    const route = { recipientIds, assistantId, replayed: false }
+    if (!selectedId && !create) return { ...route, matter: null }
+    const record = selectedId ? this.record(selectedId, records) : newMatter(context, input.requestId, input.prompt, 'message', at)
+    assertOpen(record)
+    if (selectedId) {
+      log(record, at, 'message', '用户续办，接手成员：' + (recipientIds.join('、') || assistantId))
+      record.readOnly ||= explicitReadOnly(input.prompt)
+    }
+    if (recipientIds.length) record.recipientIds = recipientIds
+    reconcileMembers(record, context, at)
+    record.requests.push({ requestId: input.requestId, digest: fingerprint, assistantId, recipientIds })
+    if (preview) {
+      assess(record, at)
+      return { ...route, matter: view(record, at) }
+    }
+    return { ...route, matter: this.save(record, at, records, create) }
+  }
+
+  command(context: MatterContext, body: unknown): { matter: ChannelMatter, replayed: boolean } {
+    const command = parseMatterCommand(body)
+    const at = this.clock()
+    // The guard is re-read on tool retries. It is not part of the requested business action.
+    const fingerprint = digest({ type: 'command', channelId: context.channelId, actorId: context.actorId,
+      actorJobId: context.actorJobId, command: { ...command, version: undefined } })
+    const previous = this.accepted(context.conversationId, command.requestId, fingerprint)
+    if (previous) return { matter: view(previous.record, at), replayed: true }
+    let record: MatterRecord
+    if (command.action === 'create') {
+      if (context.actorId) denied('助手不能代替用户手动建项。')
+      record = newMatter(context, command.requestId, command.goal, 'manual', at)
+    } else {
+      record = this.record(command.matterId)
+      if (record.conversationId !== context.conversationId || record.channelId !== context.channelId) denied('事项不属于当前频道对话。')
+      if (record.version !== command.version) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '事项已有更新，请核对最新状态后重试。', 409, { version: String(record.version) })
+      }
+      if (record.projectId !== context.projectId && !['takeover', 'terminate', 'reconcileStop', 'revokeInvite', 'revokeScope', 'rejectScope'].includes(command.action)) {
+        conflict('原事项绑定工程已改变，不能沿用旧授权。')
+      }
+      if (context.actorId) {
+        const actor = record.rounds.find(round => round.jobId === context.actorJobId)
+        if (!actor || actor.assistantId !== context.actorId || !context.memberIds.includes(context.actorId) ||
+            !['running', 'waiting'].includes(actor.status) || actor.projectId !== (context.actorProjectId ?? null)) {
+          denied('仅可由本事项仍有权的执行成员回报。')
+        }
+        if (!['requestScope', 'version', 'evidence', 'block', 'checks'].includes(command.action) ||
+            (command.action === 'checks' && context.actorId !== record.hostId) ||
+            (command.action === 'requestScope' && (command.assistantId !== context.actorId || command.projectId !== actor.projectId))) {
+          denied('助手不能代表用户作决定或替其他成员申请授权。')
+        }
+      }
+      accrue(record, at)
+      const linked = record.deliveries.length
+      reconcileMembers(record, context, at)
+      const lookup = context.delivery ?? this.ports.delivery
+      if (((lookup && updateDeliveries(record, lookup)) || linked !== record.deliveries.length) && command.action === 'sign') {
+        conflict('正式交付状态已变化，请重新核对当前验收依据。')
+      }
+    }
+    if (command.action === 'reconcileStop') {
+      const round = record.rounds.find(item => item.jobId === command.jobId)
+      if (record.status !== 'stopping' || !round || round.delegationId || round.status !== 'unverifiable' ||
+          this.ports.isJobActive?.(command.jobId) !== false) {
+        conflict('仅可核销已在本机核对退出、且不再活跃的直接轮次。委派任务请从原分工核对。')
+      }
+      update(record, command.jobId, { status: 'canceled', reason: '用户在本机确认原执行已退出，未验收。' }, at)
+      log(record, at, command.action, '用户核销待确认的直接轮次 ' + command.jobId)
+    } else {
+      applyCommand(record, context, command, at)
+    }
+    record.requests.push({ requestId: command.requestId, digest: fingerprint, assistantId: null, recipientIds: [] })
+    return { matter: this.save(record, at, undefined, command.action === 'create'), replayed: false }
+  }
+
+  reconcile(context: MatterContext) {
+    const at = this.clock()
+    for (const row of this.all(context.conversationId)) {
+      if (closed(row) || row.channelId !== context.channelId) continue
+      const record = structuredClone(row)
+      reconcileMembers(record, context, at)
+      if (isDeepStrictEqual(record, row)) continue
+      accrue(record, at)
+      this.save(record, at)
+    }
+  }
+
+  /** Compare only the Git revisions recorded by real checkout-bound rounds. A user label is not a Git ref. */
+  observeHeads(matterId: string, observed: Map<string, { previous: string; head: string | null }>) {
+    const record = this.record(matterId)
+    if (closed(record) || record.status === 'stopping') return
+    const at = this.clock()
+    let changed = false
+    for (const [id, { previous, head }] of observed) {
+      if (record.versions[id] !== previous || previous === head) continue
+      if (!record.evidence.some(e => !e.stale && e.projectId === id && e.versions[id] === previous)) continue
+      if (head) changeVersion(record, id, head)
+      else {
+        for (const e of record.evidence.filter(e => !e.stale && e.dependsOn.includes(id))) {
+          e.stale = true
+          const check = record.checks.find(c => c.evidenceId === e.id)
+          if (check && check.status !== 'returned') {
+            check.status = 'stale'
+            check.reason = '原工程检出不可核实，请复验。'
+          }
+        }
+      }
+      log(record, at, 'version', head ? '工程 ' + id + ' 已换版，请复验受影响的条件。' : '原工程检出暂不可核实。')
+      changed = true
+    }
+    if (changed) {
+      accrue(record, at)
+      this.save(record, at)
+    }
+  }
+
+  refreshDeliveries(matterId: string, lookup: (id: string) => MatterDelivery | null) {
+    const record = this.record(matterId)
+    const at = this.clock()
+    if (closed(record) || !updateDeliveries(record, lookup)) return view(record, at)
+    accrue(record, at)
+    log(record, at, 'delivery', '已核对关联交付的当前验收状态。')
+    return this.save(record, at)
+  }
+
+  canWrite(matterId: string, assistantId: string, projectId: string, checkout: string, relPath?: string): boolean {
+    const m = this.get(matterId)
+    if (!m || closed(m) || m.status === 'stopping' || m.readOnly || m.deliveries.length || m.deliveryAmbiguous ||
+        m.unavailableMemberIds.includes(assistantId) || m.invitations.some(i => i.assistantId === assistantId && i.status === 'active')) return false
+    const grants = m.scopes.filter(s => s.assistantId === assistantId && s.projectId === projectId && s.checkout === checkout)
+    if (relPath === undefined) return grants.some(s => s.status === 'approved')
+    return grants.findLast(s => (s.status === 'approved' || s.status === 'revoked') &&
+      scopeCovers(s.scope, relPath))?.status === 'approved'
+  }
+
+  invitation(matterId: string, assistantId: string): MatterInvitation | null {
+    const m = this.get(matterId)
+    if (!m || closed(m) || m.status === 'stopping') return null
+    return m.invitations.find(i => i.status === 'active' && i.assistantId === assistantId) ?? null
+  }
+
+  assertCanStart(matterId: string, automatic: boolean) {
+    checkStart(this.require(matterId), automatic)
+  }
+
+  startRound(matterId: string, input: StartMatterRound, records?: StagedRecords) {
+    const record = this.record(matterId, records)
+    const at = this.clock()
+    accrue(record, at)
+    if (!begin(record, input, at)) return view(record, at)
+    return this.save(record, at, records)
+  }
+
+  updateRound(matterId: string, jobId: string, patch: MatterRoundUpdate) {
+    const record = this.record(matterId)
+    const at = this.clock()
+    accrue(record, at)
+    if (!update(record, jobId, patch, at)) return view(record, at)
+    return this.save(record, at)
+  }
+
+  syncTask(task: DelegationTaskRecord) {
+    if (!task.matterId) return
+    const record = this.record(task.matterId)
+    const at = this.clock()
+    accrue(record, at)
+    if (syncAttempt(record, task, at)) this.save(record, at)
+  }
+
+  syncBatch(batch: DelegationBatchRecord) {
+    if (!batch.matterId) return
+    const record = this.record(batch.matterId)
+    const at = this.clock()
+    accrue(record, at)
+    if (syncReceipt(record, batch)) this.save(record, at)
+  }
+
+  checkpoint() {
+    const at = this.clock()
+    // Do not load archived matters and their evidence on every clock tick.
+    for (const status of ['running', 'authorization', 'takenOver', 'blocked', 'stopping']) {
+      for (const record of this.directory.listByIndex(kind, '$.status', status) as MatterRecord[]) {
+        if (!record.rounds.some(round => round.activeSince && round.automatic)) continue
+        const last = record.budget.usedActiveMs
+        accrue(record, at)
+        // Clock samples must not invalidate a human's confirmation dialog.
+        if (last !== record.budget.usedActiveMs) this.directory.saveMatter(record, record.version)
+      }
+    }
+  }
+
+  recover() {
+    const at = this.clock()
+    const open = this.all().filter(record => !closed(record))
+    if (!open.length) return
+    const byId = new Map(open.map(record => [record.id, record]))
+    const dirty = new Set<MatterRecord>()
+    // The process may have stopped after persisting a delegation but before updating its card.
+    for (const raw of this.directory.list(BOT_DELEGATION_TASK_KIND)) {
+      const task = raw as unknown as DelegationTaskRecord
+      const record = task.matterId && byId.get(task.matterId)
+      if (record && syncAttempt(record, task, at)) dirty.add(record)
+    }
+    for (const raw of this.directory.list(BOT_DELEGATION_BATCH_KIND)) {
+      const batch = raw as unknown as DelegationBatchRecord
+      const record = batch.matterId && byId.get(batch.matterId)
+      if (record && syncReceipt(record, batch)) dirty.add(record)
+    }
+    for (const record of open) {
+      for (const round of record.rounds) {
+        if (!running(round) || round.status === 'unverifiable') continue
+        // Never accrue across a restart. Preserve the last persisted sample.
+        const task = record.tasks.find(item => item.jobId === round.jobId && item.id === round.delegationId)
+        const observed = this.ports.recoveryStatus?.(round.jobId) ?? 'interrupted'
+        const status = record.status === 'stopping' && observed === 'interrupted'
+          ? task?.status === 'completed' || task?.status === 'canceled' || task?.status === 'failed' ? task.status : 'unverifiable'
+          : observed
+        const reason = status === 'unverifiable' ? '停止期间重启，原执行是否退出未证实。' : '工作台重启，请核对原执行结果。'
+        if (update(record, round.jobId, { status, reason }, at)) dirty.add(record)
+      }
+      if (dirty.has(record)) this.save(record, at)
+    }
+  }
+}

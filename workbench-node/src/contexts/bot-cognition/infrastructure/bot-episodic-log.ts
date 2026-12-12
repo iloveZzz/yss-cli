@@ -54,6 +54,7 @@ export class BotEpisodicLogService {
   constructor(
     private readonly store: WorkbenchStore,
     private readonly onChanged?: () => void,
+    private readonly conversationInvalidated?: (id: string) => boolean,
   ) {}
 
   private allLogs(): StoredEpisodicLog[] {
@@ -132,7 +133,7 @@ export class BotEpisodicLogService {
       outcome: input.outcome,
       eligibleForBrief: !failedOutcome,
       secretDropped,
-      invalidatedByCategoryB: false,
+      invalidatedByCategoryB: !!input.conversationId && this.conversationInvalidated?.(input.conversationId) === true,
       createdAt: now,
     }
     this.store.saveExtension(BOT_EPISODIC_LOG_KIND, entry.id, entry as unknown as ModelRow)
@@ -242,6 +243,11 @@ export class BotEpisodicLogService {
       }
       if (!inScope) continue
       if (seenKeys.has(log.dedupeKey)) continue
+      // A failed post-commit notification must not let old work summaries reach a new session.
+      if (log.conversationId && this.conversationInvalidated?.(log.conversationId)) {
+        excludedConvs.add(log.conversationId)
+        continue
+      }
       seenKeys.add(log.dedupeKey)
       selected.push(log)
     }

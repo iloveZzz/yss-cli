@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { Check, ChevronDown, ChevronUp, Copy, CornerDownRight, CornerUpLeft, GitBranchPlus, Link2, Quote, RotateCcw, Workflow } from '@lucide/vue'
+import { useOnline } from '@vueuse/core'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
@@ -20,7 +21,9 @@ import AuthenticatedMediaImage from '@/components/AuthenticatedMediaImage.vue'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { guiMediaAssetUrl, type AllowRoundBlockedOriginResult } from '@/services/workbench-cua'
 import { userMediaAssetUrl, type LightboxImageItem } from '@/services/workbench-media'
-import { answerJob, jobStatusLabels, objectValue, terminalJob, type JobActivity } from '@/services/workbench-platform'
+import BotDecisionReceipt from './BotDecisionReceipt.vue'
+import { useBotDecision } from '../hooks/useBotDecision'
+import { jobStatusLabels, objectValue, terminalJob, type JobActivity } from '@/services/workbench-platform'
 import { agentHostLabels } from '@/services/workbench-platform'
 import { botPermissionLabels, getBotEvidence, getBotMessages, type BotAvatarChoice, type BotCanvasSnapshot, type BotContextUsageSnapshot, type BotEvidence, type BotQuestion, type BotReference, type BotRound } from '@/services/workbench-bots'
 import BotAvatar from './BotAvatar.vue'
@@ -35,7 +38,7 @@ import BotTraceDialog from './BotTraceDialog.vue'
 const props = defineProps<{ job: BotRound; archived: boolean; avatar?: BotAvatarChoice; stopPending?: boolean; memoryCandidate?: string;
   sourceMessage?: { roundId: string; messageId: number }; focusQuestion?: string; needsReview?: boolean;
   canBranch?: boolean; branchBusy?: boolean;
-  isLatestRound?: boolean;
+  isLatestRound?: boolean; showNext?: boolean; nextTitle?: string;
   stalled?: boolean;
   sessionLocked?: boolean;
   sessionOrigins?: readonly string[];
@@ -48,7 +51,7 @@ const props = defineProps<{ job: BotRound; archived: boolean; avatar?: BotAvatar
   roundCanvases?: readonly BotCanvasSnapshot[];
   latestVersionByLogical?: Readonly<Record<string, number>>;
   prepareQuestionContinuation?: (job: BotRound, question: BotQuestion, answer: string) => Promise<boolean> }>()
-const emit = defineEmits<{ updated: [job: BotRound]; reviewMemory: []; quote: [reference: BotReference];
+const emit = defineEmits<{ next: []; updated: [job: BotRound]; reviewMemory: []; quote: [reference: BotReference];
   source: [reference: BotReference]; continue: [job: BotRound, remaining: string[], retry: boolean]; reviewed: [];
   branch: [roundId: string]; contextUsage: [usage: BotContextUsageSnapshot];
   originAllowed: [result: AllowRoundBlockedOriginResult];
@@ -162,10 +165,30 @@ const current = computed(() => {
 const terminal = computed(() => terminalJob(current.value.status))
 const approval = computed(() => current.value.bot.writeApproval)
 const guiApproval = computed(() => current.value.bot.guiApproval)
-const approvalBusy = shallowRef(false)
-const approvalError = shallowRef('')
-const guiApprovalBusy = shallowRef(false)
-const guiApprovalError = shallowRef('')
+const online = useOnline()
+const blocked = () => Boolean(!online.value || props.archived || props.stopPending || terminal.value || current.value.status === 'stopping')
+const writeDecision = useBotDecision(() => current.value, () => approval.value,
+  () => blocked() || dshReadOnlyView.value, liveStream.refreshNow, job => emit('updated', job))
+const guiDecision = useBotDecision(() => current.value, () => guiApproval.value,
+  () => blocked() || dshWorkbenchView.value || Boolean(props.stalled), liveStream.refreshNow, job => emit('updated', job))
+const { busy: approvalBusy, decide: decideWrite } = writeDecision
+const { busy: guiApprovalBusy, decide: decideGuiApproval } = guiDecision
+const copyStatus = shallowRef('')
+async function copyDirectories() {
+  if (!approval.value) return
+  copyStatus.value = await writeClipboard(approval.value.directories.join('\n')) ? '已复制' : '请选中目录复制'
+}
+watch([approvalBusy, guiApprovalBusy, () => approval.value?.status, () => guiApproval.value?.status], async () => {
+  const origin = document.activeElement
+  if (!(origin instanceof HTMLElement) || !card.value?.contains(origin)) return
+  const area = origin.closest('.approval-card')
+  if (!area || !origin.closest('.decision-row,.decision-receipt')) return
+  await nextTick()
+  if (document.activeElement !== document.body && document.activeElement !== origin) return
+  const receipt = area.querySelector<HTMLElement>('.decision-receipt')
+  receipt?.focus({ preventScroll: true })
+  receipt?.scrollIntoView({ block: 'nearest' })
+})
 const guiApprovalLabel = computed(() => {
   const g = guiApproval.value
   if (!g) return ''
@@ -192,23 +215,6 @@ const showOriginQuickAllow = computed(() =>
     blockedOrigins.value.length > 0,
   ),
 )
-async function decideGuiApproval(choice: 'allow' | 'deny') {
-  const pending = guiApproval.value
-  if (dshWorkbenchView.value || props.stalled || props.archived || terminal.value || pending?.status !== 'pending' || guiApprovalBusy.value) return
-  guiApprovalBusy.value = true
-  guiApprovalError.value = ''
-  try {
-    const updatedJob = await answerJob(props.job.id, pending.id, choice)
-    if (updatedJob && typeof updatedJob === 'object') {
-      emit('updated', updatedJob as unknown as BotRound)
-    }
-    refreshLiveRound?.()
-  } catch (cause) {
-    guiApprovalError.value = errorMessage(cause)
-  } finally {
-    guiApprovalBusy.value = false
-  }
-}
 let checkingPollTimer: ReturnType<typeof setInterval> | undefined
 function stopCheckingPoll() {
   if (checkingPollTimer) {
@@ -217,7 +223,7 @@ function stopCheckingPoll() {
   }
 }
 watch(
-  () => guiApproval.value?.status === 'checking' && !terminal.value,
+  () => (guiApproval.value?.status === 'checking' || approval.value?.status === 'checking') && !terminal.value,
   (isChecking) => {
     stopCheckingPoll()
     if (isChecking) {
@@ -239,20 +245,6 @@ const approvalLabel = computed(() => {
     default: return ''
   }
 })
-async function decideWrite(choice: 'allow' | 'deny') {
-  const pending = approval.value
-  if (dshReadOnlyView.value || props.archived || terminal.value || pending?.status !== 'pending' || approvalBusy.value) return
-  approvalBusy.value = true
-  approvalError.value = ''
-  try {
-    await answerJob(props.job.id, pending.id, choice)
-  } catch (cause) {
-    approvalError.value = errorMessage(cause)
-  } finally {
-    approvalBusy.value = false
-    retry.value++
-  }
-}
 const hostLabel = computed(() => agentHostLabels[props.job.bot?.runtime?.host ?? 'pi'])
 const resultError = computed(() => {
   const message = objectValue(current.value.error).message
@@ -271,6 +263,18 @@ const published = computed(() => [
   ...displayableRows.value.map(row => ({ kind: 'message' as const, order: row.id, row })),
   ...(trace.value?.questions ?? []).map(question => ({ kind: 'question' as const, order: question.eventId, question })),
 ].sort((a, b) => a.order - b.order))
+const avatarFeedback = shallowRef<'waiting' | 'replied' | 'finished'>()
+const decisionComplete = computed(() =>
+  trace.value?.questions.some(question => question.state === 'answered')
+  || [approval.value, guiApproval.value].some(item => item?.status === 'approved' || item?.status === 'denied'))
+const newestReply = computed(() => messages.value.at(-1)?.id)
+watch([() => current.value.status, newestReply], ([status, reply], [last, previousReply]) => {
+  if (!props.isLatestRound || props.archived || document.hidden || terminalJob(last) || !liveUpdate.value) return
+  if (status !== last && terminal.value) avatarFeedback.value = 'finished'
+  else if (status !== last && status === 'waitingInput') avatarFeedback.value = 'waiting'
+  else if ((last === 'waitingInput' && status === 'running') ||
+    (reply != null && reply !== previousReply)) avatarFeedback.value = 'replied'
+})
 const unanswered = computed(() => trace.value?.questions.some(question => question.state === 'closed') ?? false)
 const interrupted = computed(() => current.value.status === 'interrupted' || current.value.status === 'recoveryRequired')
 const status = computed(() => {
@@ -668,10 +672,12 @@ const wakeupPromptOpen = shallowRef(false)
     </div>
     <section class="bot-round-assistant">
       <header class="bot-round-meta">
-        <span class="bot-avatar-live" :data-active="(!terminal && !error) || undefined">
+        <span class="bot-avatar-live" :data-feedback="isLatestRound ? avatarFeedback : undefined" @animationend="avatarFeedback = undefined">
           <BotAvatar :avatar="avatar" :identity="job.bot.assistantId" :size="24" />
         </span>
         <strong>{{ job.bot.assistantName }}</strong>
+        <Button v-if="display.running && current.status === 'waitingInput'" type="button" size="sm" variant="ghost"
+          class="bot-round-action-btn ml-auto" data-bot-trace-open aria-haspopup="dialog" @click="openTrace"><Workflow />查看追踪</Button>
         <span
           v-if="current.bot.delegationWakeup"
           class="inline-flex items-center rounded-full bg-[#edf2ff] px-2 py-0.5 text-[10.5px] font-medium text-[#2c51b5] dark:bg-primary/15 dark:text-primary"
@@ -715,29 +721,38 @@ const wakeupPromptOpen = shallowRef(false)
         />
         <p v-else role="status">{{ sourceError }}</p>
       </div>
-      <div v-if="display.plan.length || display.running" class="bot-round-plan">
+      <div v-if="display.plan.length || (display.running && current.status !== 'waitingInput')" class="bot-round-plan">
         <PiPlan v-if="display.plan.length" :steps="display.plan" :terminal="terminal" :waiting="current.status === 'waitingInput'" />
         <div v-else class="bot-live-status">
           <span class="bot-typing-dots" aria-hidden="true"><i /><i /><i /></span>
           <span class="bot-shimmer-text">{{ runningStep ? runningStep.title : '正在思考并规划执行…' }}</span>
         </div>
-        <Button v-if="display.running" type="button" size="sm" variant="ghost" data-bot-trace-open aria-haspopup="dialog" @click="openTrace"><Workflow />查看追踪</Button>
+        <Button v-if="display.running && current.status !== 'waitingInput'" type="button" size="sm" variant="ghost" data-bot-trace-open aria-haspopup="dialog" @click="openTrace"><Workflow />查看追踪</Button>
       </div>
-      <section v-if="approval" class="bot-preference-card space-y-2" aria-label="写入确认" :data-bot-question="approval.id" tabindex="-1">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h4 class="text-sm font-semibold">写入确认</h4>
-          <span class="text-xs text-muted-foreground" role="status">{{ approvalLabel }}</span>
+      <section v-if="approval" class="bot-preference-card approval-card" data-art="files" aria-label="写入确认"
+        :data-bot-question="approval.id" tabindex="-1">
+        <div class="approval-heading">
+          <h4>写入确认</h4>
+          <span class="approval-phase">{{ terminal ? '历史记录' : approval.status === 'pending' && !approvalBusy ? '等待确认' : '' }}</span>
         </div>
-        <p class="text-sm">{{ current.bot.assistantName }} · {{ approval.project }} · {{ approval.branch ?? '分离 HEAD' }}</p>
-        <dl class="bot-scope-facts text-xs">
+        <p class="approval-path">{{ current.bot.assistantName }} · {{ approval.project }} · {{ approval.branch ?? '分离 HEAD' }}</p>
+        <dl class="bot-scope-facts">
           <dt>检出</dt><dd>{{ approval.checkoutPath }} · <code>{{ approval.head }}</code></dd>
-          <dt>{{ approval.action === 'write' ? '写入' : '编辑' }}目标</dt><dd><code>{{ approval.path }}</code></dd>
-          <dt>拟批准范围</dt><dd>{{ approval.directories.includes('.') ? '有效工作区内允许的文件' : approval.directories.join('、') }}</dd>
+          <dt>当前已知改动</dt><dd>{{ approval.action === 'write' ? '写入' : '编辑' }} <code>{{ approval.path }}</code></dd>
+          <dt>本轮可写目录</dt>
+          <dd class="scope-dirs">
+            <code v-for="path in approval.directories" :key="path">{{ path === '.' ? '.（有效工作区内允许的文件）' : path }}</code>
+            <Button v-if="approval.directories.length" type="button" size="icon-sm" variant="ghost" title="复制可写目录" aria-label="复制可写目录"
+              @click="copyDirectories" @blur="copyStatus = ''"><Check v-if="copyStatus === '已复制'" /><Copy v-else /></Button>
+            <span v-if="copyStatus" role="status">{{ copyStatus }}</span>
+          </dd>
         </dl>
-        <p v-if="approval.message || approvalError" class="bot-notice" role="status">{{ approval.message || approvalError }}</p>
-        <div v-if="approval.status === 'pending' && !terminal && !archived && !dshReadOnlyView" class="flex flex-wrap justify-end gap-2">
-          <Button type="button" size="sm" variant="outline" :disabled="approvalBusy || stopPending" @click="decideWrite('deny')">继续只读</Button>
-          <Button type="button" size="sm" :disabled="approvalBusy || stopPending" @click="decideWrite('allow')">允许本轮写入</Button>
+        <BotDecisionReceipt :approval="approval" :decision="writeDecision" :terminal="terminal" :label="approvalLabel" />
+        <p v-if="approval.status === 'pending' && !terminal && dshReadOnlyView" class="muted" role="status">当前为只读视图，无法批准写入。</p>
+        <div v-if="approval.status === 'pending' && !terminal && !archived && !dshReadOnlyView && !approvalBusy" class="decision-row">
+          <span class="decision-hint">拒绝后继续只读分析。批准仅对本轮目录生效。</span>
+          <Button type="button" size="sm" variant="outline" :disabled="blocked()" @click="decideWrite('deny')">拒绝写入</Button>
+          <Button type="button" size="sm" :disabled="blocked()" @click="decideWrite('allow')">允许本轮写入</Button>
         </div>
       </section>
       <BotGuiHandoffCard
@@ -748,18 +763,18 @@ const wakeupPromptOpen = shallowRef(false)
         :terminal="terminal"
         :archived="archived"
         :stalled="stalled"
-        :busy="guiApprovalBusy"
+        :busy="guiApprovalBusy || !online"
         :stop-pending="stopPending"
-        :error-text="guiApprovalError"
+        :error-text="guiDecision.failure.value || guiDecision.conflict.value"
         @decide="decideGuiApproval"
         @open-embedded-browser="emit('openEmbeddedBrowser')"
       />
-      <section v-else-if="guiApproval" class="bot-preference-card space-y-2" aria-label="桌面控制单次审批" :data-bot-question="guiApproval.id" tabindex="-1">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h4 class="text-sm font-semibold">
+      <section v-else-if="guiApproval" class="bot-preference-card approval-card" :data-art="guiApproval.kind === 'single_foreground' ? 'window' : undefined" aria-label="桌面控制单次审批" :data-bot-question="guiApproval.id" tabindex="-1">
+        <div class="approval-heading">
+          <h4>
             {{ guiApproval.kind === 'cross_boundary_upload' ? '跨边界本地文件上传确认' : '单次切前台执行审批' }}
           </h4>
-          <span class="text-xs text-muted-foreground" role="status">{{ guiApprovalLabel }}</span>
+          <span v-if="!terminal && !guiApprovalBusy && guiApproval.status === 'pending'" class="approval-phase">{{ guiApprovalLabel }}</span>
         </div>
         <p class="text-sm">{{ guiApproval.summary }}</p>
         <dl class="bot-scope-facts text-xs">
@@ -768,7 +783,7 @@ const wakeupPromptOpen = shallowRef(false)
             <dt>目标应用</dt><dd>{{ guiApproval.targetAppName || guiApproval.targetAppId || '白名单原生应用' }}</dd>
             <dt v-if="guiApproval.targetWindowTitle || guiApproval.targetWindowId">精确窗口</dt>
             <dd v-if="guiApproval.targetWindowTitle || guiApproval.targetWindowId">{{ guiApproval.targetWindowTitle || guiApproval.targetWindowId }}</dd>
-            <dt>单步动作</dt><dd><code>{{ guiApproval.toolName }}</code></dd>
+            <dt>单步动作</dt><dd>{{ guiApproval.toolName === 'focus_window' ? '将该窗口置前一次' : guiApproval.toolName }}</dd>
           </template>
           <template v-else>
             <dt v-if="guiApproval.targetUrl">目标站点</dt>
@@ -783,24 +798,26 @@ const wakeupPromptOpen = shallowRef(false)
             </dd>
           </template>
         </dl>
-        <p v-if="guiApproval.kind === 'single_foreground'" class="text-xs text-muted-foreground">
-          提示：批准后仅短暂激活该窗口执行此单步动作（绝不升级整轮）；等待期间本轮继续持有桌面控制租约。
+        <p v-if="guiApproval.kind === 'single_foreground' && guiApproval.status === 'pending' && !terminal" class="text-xs text-muted-foreground">
+          批准仅对本次动作生效。等待期间，本轮仍保留桌面控制权。
         </p>
-        <p v-if="guiApproval.message || guiApprovalError" class="bot-notice" role="status">{{ guiApproval.message || guiApprovalError }}</p>
+        <BotDecisionReceipt :approval="guiApproval" :decision="guiDecision" :terminal="terminal" :label="guiApprovalLabel" />
         <p v-if="guiApproval.status === 'pending' && dshWorkbenchView" class="text-xs text-muted-foreground" role="status">
           此单次审批仅支持本机桌面（owner）或本机浏览器（local）答复，DSH 入口不可代批。
         </p>
-        <div v-else-if="guiApproval.status === 'pending' && !terminal && !archived" class="flex flex-wrap justify-end gap-2">
-          <Button type="button" size="sm" variant="outline" :disabled="guiApprovalBusy || stopPending" @click="decideGuiApproval('deny')">
+        <div v-else-if="guiApproval.status === 'pending' && !terminal && !archived && !guiApprovalBusy" class="decision-row">
+          <Button type="button" size="sm" variant="outline" :disabled="blocked() || stalled" @click="decideGuiApproval('deny')">
             {{ guiApproval.kind === 'cross_boundary_upload' ? '拒绝上传' : '拒绝（保持后台）' }}
           </Button>
-          <Button type="button" size="sm" :disabled="guiApprovalBusy || stopPending" @click="decideGuiApproval('allow')">
+          <Button type="button" size="sm" :disabled="blocked() || stalled" @click="decideGuiApproval('allow')">
             {{ guiApproval.kind === 'cross_boundary_upload' ? '批准单次上传' : '批准单次切前台' }}
           </Button>
         </div>
       </section>
+      <Button v-if="guiApproval?.kind === 'human_browser_handoff' && guiDecision.uncertain.value" variant="outline"
+        :disabled="guiDecision.verifying.value" @click="guiDecision.check">重新核对接管结果</Button>
       <LoadingSkeleton v-if="!page && !error && terminal" variant="text" :rows="2" label="正在读取本轮话题" />
-      <div v-else-if="!terminal && !display.published.length && !display.running && !error" class="bot-live-status bot-live-status-inline">
+      <div v-else-if="!terminal && current.status !== 'waitingInput' && !approval && !guiApproval && !display.published.length && !display.running && !error" class="bot-live-status bot-live-status-inline">
         <span class="bot-typing-dots" aria-hidden="true"><i /><i /><i /></span>
         <span class="bot-shimmer-text">助手正在组织回复…</span>
       </div>
@@ -861,11 +878,18 @@ const wakeupPromptOpen = shallowRef(false)
         </div>
         <BotQuestionCard v-else-if="part.entry.kind === 'question'" :conversation-id="job.bot.conversationId" :job-id="job.id" :question="part.entry.question"
           :controls="invalidSurface || part.entry.question.state !== 'open' ? undefined : surface?.questions.get(part.entry.question.id)"
-          :disabled="archived || stopPending || current.status === 'stopping' || (terminal && (!interrupted || part.entry.question.state !== 'closed'))"
-          :prepare-continuation="!archived && interrupted && part.entry.question.state === 'closed' && prepareQuestionContinuation
+          :disabled="archived || dshReadOnlyView || stopPending || current.status === 'stopping' || (terminal && (!interrupted || part.entry.question.state !== 'closed'))"
+          :prepare-continuation="!archived && !dshReadOnlyView && interrupted && part.entry.question.state === 'closed' && prepareQuestionContinuation
             ? makeQuestionContinuation(part.entry.question) : undefined"
           @accepted="retry++" />
       </template>
+      <div v-if="showNext && decisionComplete" class="bot-round-actions">
+        <Button type="button" variant="ghost" size="sm" class="next-task" aria-keyshortcuts="Alt+J"
+          :title="(nextTitle ? '下一条待办 · ' + nextTitle : '返回总览') + '（Option / Alt + J）'" @click="emit('next')">
+          <span>{{ nextTitle ? '下一条待办' : '返回总览' }}</span>
+          <span v-if="nextTitle" class="truncate">{{ nextTitle }}</span><CornerDownRight />
+        </Button>
+      </div>
       <div v-if="display.result" :id="'bot-conclusion-' + job.id" tabindex="-1" class="bot-round-footer">
         <p v-if="display.result.fallback" class="muted">{{ display.result.fallback }}</p>
         <p v-if="resultError" class="bot-notice" role="status">{{ resultError }}</p>

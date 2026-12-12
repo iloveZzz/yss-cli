@@ -1,6 +1,5 @@
 import {
   DELEGATION_STATUS_LABELS,
-  type DelegationBatchRecord,
   type DelegationTaskRecord,
 } from '../../../../protocol/contracts/bot-delegation.js'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
@@ -9,107 +8,64 @@ import { getRoot } from '../../../spec-governance/index.js'
 import {
   isDelegationBlockingLifecycle,
   isDelegationNonTerminal,
-  isDelegationRetryable,
   isDelegationTerminal,
 } from '../../domain/delegation-state-machine.js'
-import {
-  freshAssistantConversation,
-  parseBotAssistantOptions,
-} from '../admin/local-bots-admin.js'
+import type { DelegationDispatcher } from './delegation-dispatch.js'
+import { DelegationReceipts } from './delegation-receipts.js'
 import type { DelegationExecutor } from './delegation-executor.js'
 import {
-  BOT_CATALOG_KIND,
   BOT_CONVERSATION_KIND,
   BOT_DELEGATION_BATCH_KIND,
   BOT_DELEGATION_TASK_KIND,
-  BOT_OPTIONS_KIND,
   CANCEL_CLOSURE_GRACE_MS,
-  asArr,
-  asObj,
   buildDelegatedTaskPrompt,
-  buildWakeupPrompt,
   type DelegationLedger,
   type DelegationSharedState,
 } from './delegation-types.js'
 
 export class DelegationBatchService {
+  readonly receipts: DelegationReceipts
+
   constructor(
     private readonly state: DelegationSharedState,
     private readonly ledger: DelegationLedger,
     private readonly executor: DelegationExecutor,
-  ) {}
+    private readonly dispatcher: DelegationDispatcher,
+  ) {
+    this.receipts = new DelegationReceipts(state, ledger, executor)
+  }
 
   // ---------------------------------------------------------------------------
   // Startup Cold-Restart Reconciliation (FR-07.5 / AC-12)
   // ---------------------------------------------------------------------------
 
   startupReconcile(): void {
-    const now = new Date().toISOString()
-    const affectedByConv = new Map<string, { interruptedCount: number; completedCount: number; traceIds: Set<string> }>()
-
+    // The persisted ledger, not a process-local count, remains authoritative across
+    // repeated restarts. An unconfirmed process exit still requires local reconciliation.
+    this.state.pendingWakeupsByConv.clear()
+    const pending = this.ledger.allBatches().filter(b => b.wakeStatus !== 'aborted' && b.receiptStatus !== 'processed')
     for (const task of this.ledger.allTasks()) {
-      if (isDelegationNonTerminal(task.status) || task.status === 'unverifiable') {
-        task.status = 'interrupted'
-        task.failureCode = 'service_restarted'
-        task.failureDetail = '工作台服务曾重启，未完成的委派子任务已安全中断（绝不静默重跑）。'
-        task.queuedReason = null
-        task.waitingReason = null
-        task.waitingType = null
-        task.protectiveWriteLockHeld = false
-        task.endedAt = now
-        task.updatedAt = now
-        task.timeline.push({
-          at: now,
-          status: 'interrupted',
-          reason: 'service_restarted',
-          attempt: task.attemptCount,
-        })
-        const lastAttempt = task.attempts.at(-1)
-        if (lastAttempt && !isDelegationTerminal(lastAttempt.status)) {
-          lastAttempt.status = 'interrupted'
-          lastAttempt.endedAt = now
-          lastAttempt.failureCode = 'service_restarted'
-          lastAttempt.failureDetail = task.failureDetail
-        }
-        this.state.directoryRepo.save(BOT_DELEGATION_TASK_KIND, task.id, task as unknown as ModelRow)
-
-        const entry = affectedByConv.get(task.rootConversationId) ?? {
-          interruptedCount: 0,
-          completedCount: 0,
-          traceIds: new Set<string>(),
-        }
-        entry.interruptedCount += 1
-        entry.traceIds.add(task.traceId)
-        affectedByConv.set(task.rootConversationId, entry)
+      if (!isDelegationNonTerminal(task.status)) continue
+      if (task.status === 'canceling') {
+        task.failureCode = 'process_exit_unverified'
+        task.failureDetail = '工作台中止期间重启，原进程退出待核对。'
+        this.executor.transitionTask(task, 'unverifiable', 'restart_during_cancel')
+        continue
       }
+      task.summaryBatchId ??= pending.find(b =>
+        b.parentDelegationId === task.id && (b.parentAttempt ?? 1) === task.attemptCount)?.id
+      task.failureCode = 'service_restarted'
+      task.failureDetail = task.summaryBatchId ? '下属结果待核对，只恢复未完成的汇总。' : '工作台已重启，委派已中断，不会自动重跑。'
+      this.executor.transitionTask(task, 'interrupted', 'service_restarted')
     }
-
-    // Count sibling completed tasks for the interrupted traces so the notice shows X interrupted / Y completed
-    for (const [convId, entry] of affectedByConv.entries()) {
-      let completedCount = 0
-      for (const task of this.ledger.allTasks()) {
-        if (task.rootConversationId === convId && entry.traceIds.has(task.traceId) && task.status === 'completed') {
-          completedCount += 1
-        }
-      }
-      entry.completedCount = completedCount
-      const conv = this.state.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
-      if (conv && conv.archived !== true) {
-        this.state.restartInterruptNotices.set(convId, {
-          interruptedCount: entry.interruptedCount,
-          completedCount: entry.completedCount,
-          traceIds: [...entry.traceIds],
-          at: now,
-        })
-      }
-    }
-
-    for (const batch of this.ledger.allBatches()) {
-      if (batch.wakeStatus === 'waiting' || batch.wakeStatus === 'wakeup_queued') {
+    for (const batch of pending) {
+      try {
+        this.receipts.reconcile(batch, true)
+      } catch (error) {
+        batch.receiptStatus = 'unknown'
         batch.wakeStatus = 'interrupted'
-        batch.wakeCancelReason = 'service_restarted'
-        batch.updatedAt = now
-        this.state.directoryRepo.save(BOT_DELEGATION_BATCH_KIND, batch.id, batch as unknown as ModelRow)
+        batch.wakeCancelReason = error instanceof Error ? error.message : '无法核对原接收轮次。'
+        this.ledger.saveBatch(batch)
       }
     }
   }
@@ -145,7 +101,6 @@ export class DelegationBatchService {
     )
     if (tasks.length === 0) return
 
-    this.state.restartInterruptNotices.delete(conversationId)
     this.state.pendingWakeupsByConv.delete(conversationId)
 
     if (cleanupDelegations) {
@@ -181,8 +136,9 @@ export class DelegationBatchService {
       this.ledger.saveTask(task)
     }
     for (const batch of this.ledger.allBatches()) {
-      if (batch.parentConversationId === conversationId && (batch.wakeStatus === 'waiting' || batch.wakeStatus === 'wakeup_queued')) {
-        batch.wakeStatus = 'aborted'
+      if ((batch.parentConversationId === conversationId || this.receipts.members(batch).some(t => t.rootConversationId === conversationId || t.calleeConversationId === conversationId))
+          && batch.wakeStatus !== 'aborted' && batch.receiptStatus !== 'processed') {
+        batch.receiptStatus = batch.wakeStatus = 'aborted'
         batch.wakeCancelReason = 'source_conversation_deleted'
         batch.updatedAt = now
         this.ledger.saveBatch(batch)
@@ -199,8 +155,9 @@ export class DelegationBatchService {
         && isDelegationNonTerminal(t.status),
     )
     for (const batch of this.ledger.allBatches()) {
-      if (batch.parentConversationId === conversationId && (batch.wakeStatus === 'waiting' || batch.wakeStatus === 'wakeup_queued')) {
-        batch.wakeStatus = 'aborted'
+      if ((batch.parentConversationId === conversationId || this.receipts.members(batch).some(t => t.rootConversationId === conversationId || t.calleeConversationId === conversationId))
+          && batch.wakeStatus !== 'aborted' && batch.receiptStatus !== 'processed') {
+        batch.receiptStatus = batch.wakeStatus = 'aborted'
         batch.wakeCancelReason = `category_b_invalidated:${reason}`
         batch.updatedAt = new Date().toISOString()
         this.ledger.saveBatch(batch)
@@ -216,25 +173,37 @@ export class DelegationBatchService {
   // Cancellation, Unverifiable Reconciliation & Manual Retry (FR-07)
   // ---------------------------------------------------------------------------
 
+  abortChildBatches(task: DelegationTaskRecord, reason: string): void {
+    for (const batch of this.ledger.allBatches()) {
+      if (batch.parentDelegationId === task.id && (batch.parentAttempt ?? 1) === task.attemptCount
+          && batch.wakeStatus !== 'aborted' && batch.receiptStatus !== 'processed') {
+        this.receipts.abort(batch, reason)
+      }
+    }
+    task.summaryBatchId = null
+  }
+
   async cancel(
     delegationId: string,
     reason = '操作者手动中止',
     options?: { userInitiated?: boolean },
   ): Promise<DelegationTaskRecord> {
-    const task = this.ledger.requireTask(delegationId)
+    const task = this.executor.reconcilePendingStart(this.ledger.requireTask(delegationId))
     if (isDelegationTerminal(task.status)) return task
+    this.abortChildBatches(task, reason)
+    const descendants = this.ledger.allTasks().filter(
+      c => c.parentDelegationId === task.id && isDelegationNonTerminal(c.status),
+    )
+    const cancelDescendants = () => Promise.all(descendants.map(c =>
+      this.cancel(c.id, `父级委派中止级联（${reason}）`, options)))
 
     if (task.status === 'queued') {
       this.executor.removeWriteWaiter(task.id)
       task.queuedReason = null
       task.failureCode = 'canceled'
       task.failureDetail = reason
-      const att = task.attempts.at(-1)
-      if (att) {
-        att.status = 'canceled'
-        att.endedAt = new Date().toISOString()
-      }
       this.executor.transitionTask(task, 'canceled', reason)
+      await cancelDescendants()
       await this.evaluateBatchConvergence(task, { fromUserCancel: options?.userInitiated })
       return this.ledger.requireTask(delegationId)
     }
@@ -247,19 +216,16 @@ export class DelegationBatchService {
       this.executor.transitionTask(task, 'canceling', reason)
     }
 
-    // Recursively cascade cancel all descendant delegations
-    const children = this.ledger.allTasks().filter(
-      c => c.parentDelegationId === task.id && isDelegationNonTerminal(c.status),
-    )
-    await Promise.all(children.map(c => this.cancel(c.id, `父级委派中止级联（${reason}）`, options).catch(() => {})))
+    const stoppingChildren = cancelDescendants()
 
     if (task.lastCalleeJobId && this.state.ports?.isJobActive(task.lastCalleeJobId)) {
       try {
         this.state.ports.cancelJob(task.lastCalleeJobId)
       } catch {}
       const closed = await this.executor.waitForJobInactive(task.lastCalleeJobId, CANCEL_CLOSURE_GRACE_MS)
+      await stoppingChildren
       const live = this.ledger.getTask(delegationId)
-      if (!live || isDelegationTerminal(live.status)) return live ?? task
+      if (!live || isDelegationTerminal(live.status) || live.attemptCount !== task.attemptCount) return live ?? task
       if (!closed) {
         live.failureCode = 'process_exit_unverified'
         live.failureDetail = '中止后无法证实底层进程已退出，已冻结保护性写锁，需本机人工核查并核销。'
@@ -267,15 +233,10 @@ export class DelegationBatchService {
         await this.evaluateBatchConvergence(live)
         return live
       }
-    }
+    } else await stoppingChildren
 
     const live = this.ledger.getTask(delegationId)
-    if (live && live.status === 'canceling') {
-      const att = live.attempts.at(-1)
-      if (att) {
-        att.status = 'canceled'
-        att.endedAt = new Date().toISOString()
-      }
+    if (live && live.status === 'canceling' && live.attemptCount === task.attemptCount) {
       this.executor.transitionTask(live, 'canceled', reason)
       await this.evaluateBatchConvergence(live, { fromUserCancel: options?.userInitiated })
       return live
@@ -289,8 +250,9 @@ export class DelegationBatchService {
     const now = new Date().toISOString()
     // Mark waiting batches aborted FIRST so canceling members never triggers a spurious wakeup (FR-04.3 / AC-11)
     for (const batch of this.ledger.allBatches()) {
-      if (batch.parentConversationId === cid && (batch.wakeStatus === 'waiting' || batch.wakeStatus === 'wakeup_queued')) {
-        batch.wakeStatus = 'aborted'
+      if ((batch.parentConversationId === cid || this.receipts.members(batch).some(t => t.rootConversationId === cid))
+          && batch.wakeStatus !== 'aborted' && batch.receiptStatus !== 'processed') {
+        batch.receiptStatus = batch.wakeStatus = 'aborted'
         batch.wakeCancelReason = reason
         batch.updatedAt = now
         this.ledger.saveBatch(batch)
@@ -301,12 +263,9 @@ export class DelegationBatchService {
     const active = this.ledger.allTasks().filter(
       t => (t.parentConversationId === cid || t.rootConversationId === cid) && isDelegationNonTerminal(t.status),
     )
-    const canceledIds: string[] = []
-    for (const t of active) {
-      await this.cancel(t.id, reason, { userInitiated: true })
-      canceledIds.push(t.id)
-    }
-    return { canceledIds }
+    await Promise.all(active.filter(t => !active.some(p => p.id === t.parentDelegationId))
+      .map(t => this.cancel(t.id, reason, { userInitiated: true })))
+    return { canceledIds: active.map(t => t.id) }
   }
 
   /** Local owner/local manual reconciliation of `unverifiable` -> `canceled` & release protective write lock (FR-07.3). */
@@ -318,354 +277,118 @@ export class DelegationBatchService {
     if (task.status !== 'unverifiable') {
       throw new WorkbenchError('CONFLICT', `仅「状态未证实」任务需要人工核销（当前：${DELEGATION_STATUS_LABELS[task.status]}）。`, 409)
     }
+    if (task.lastCalleeJobId && this.state.ports?.isJobActive(task.lastCalleeJobId)) {
+      throw new WorkbenchError('CONFLICT', '检测到原轮次仍在运行，不能核销或释放保护性写锁。', 409)
+    }
     task.failureDetail = '本机操作者已人工核实底层进程退出并完成核销，已释放保护性写锁。'
     this.executor.transitionTask(task, 'canceled', 'manual_unverifiable_reconciled')
+    void this.executor.pumpWriteWaiters()
     return task
   }
 
-  /** Explicit manual retry for retryable terminal tasks (FR-07.4 / AC-12, AC-13). */
-  async retry(delegationId: string, sharedRetryBatchId?: string): Promise<DelegationTaskRecord> {
-    if (this.state.ports?.isStalled()) {
-      throw new WorkbenchError('SERVICE_STALLED', '服务处于停滞态，禁止发起重试。', 503)
-    }
-    const task = this.ledger.requireTask(delegationId)
-    if (!isDelegationRetryable(task.status)) {
-      throw new WorkbenchError(
-        'CONFLICT',
-        `当前状态「${DELEGATION_STATUS_LABELS[task.status]}」不支持直接重试。`,
-        409,
-      )
-    }
-    const catalog = this.state.directoryRepo.find(BOT_CATALOG_KIND, 'main')
-    const targetBot = asArr(catalog?.assistants).find(a => String(a.id) === task.calleeAssistantId)
-    if (!targetBot || targetBot.archived === true) {
-      throw new WorkbenchError('CONFLICT', `目标助手「${task.calleeAssistantNameSnapshot}」已归档或已删除，无法重试。`, 409, {
-        reason: 'DELEGATION_TARGET_ARCHIVED',
-      })
-    }
-    const parentConv = this.state.directoryRepo.find(BOT_CONVERSATION_KIND, task.parentConversationId)
-    if (!parentConv || parentConv.archived === true || this.state.ports?.isConversationInvalidated(task.parentConversationId)) {
-      throw new WorkbenchError('CONFLICT', '来源主会话已归档、删除或失效，无法重试。', 409)
-    }
+  async evaluateBatchConvergence(task: DelegationTaskRecord, _options?: { fromUserCancel?: boolean }): Promise<void> {
+    if (task.batchId) await this.receipts.evaluate(task.batchId)
+  }
 
-    const targetOptions = parseBotAssistantOptions(this.state.directoryRepo.find(BOT_OPTIONS_KIND, task.calleeAssistantId))
-    if (!targetOptions.delegation.allowBeingDelegated) {
-      throw new WorkbenchError('FORBIDDEN', `目标助手「${task.calleeAssistantNameSnapshot}」已关闭允许被委派开关，无法重试。`, 403)
-    }
-
-    let projectRootPath: string | null = null
-    if (task.targetProjectId) {
-      const proj = this.state.store.find('projects', task.targetProjectId)
-      if (!proj || proj.active !== true || !this.state.workbench.projectDirectoryStatus(task.targetProjectId).available) {
-        throw new WorkbenchError('CONFLICT', '目标绑定工程当前不可用，无法重试。', 409)
+  async cancelMatter(matterId: string): Promise<void> {
+    if (!matterId) throw new WorkbenchError('INVALID_INPUT', '请指定待停止的事项。', 400)
+    const reason = '用户终止当前事项'
+    for (const batch of this.ledger.allBatches()) {
+      if (batch.matterId === matterId && batch.receiptStatus !== 'processed' && batch.wakeStatus !== 'aborted') {
+        this.receipts.abort(batch, reason)
+        if (batch.acceptedJobId && this.state.ports?.isJobActive(batch.acceptedJobId)) {
+          this.state.ports.cancelJob(batch.acceptedJobId)
+        }
       }
-      projectRootPath = getRoot(proj)
     }
+    const active = this.ledger.allTasks().filter(t => t.matterId === matterId && isDelegationNonTerminal(t.status))
+    await Promise.all(active.filter(t => !active.some(p => p.id === t.parentDelegationId))
+      .map(t => this.cancel(t.id, reason, { userInitiated: true })))
+  }
 
-    // Ensure isolated conversation exists (re-create if missing)
-    if (!task.calleeConversationId || !this.state.directoryRepo.find(BOT_CONVERSATION_KIND, task.calleeConversationId)) {
-      const isolatedConv = freshAssistantConversation(targetBot, targetOptions)
-      isolatedConv.title = `[委派] ${task.title}`.slice(0, 256)
-      isolatedConv.permission = task.effectivePermission
-      isolatedConv.delegationIsolated = true
-      isolatedConv.delegationId = task.id
-      if (task.targetProjectId) {
-        isolatedConv.checkout = await this.state.admin.checkout(task.targetProjectId)
-      }
-      this.state.directoryRepo.save(BOT_CONVERSATION_KIND, String(isolatedConv.id), isolatedConv)
-      task.calleeConversationId = String(isolatedConv.id)
+  async resumeMatter(matterId: string): Promise<void> {
+    if (!matterId) throw new WorkbenchError('INVALID_INPUT', '请指定待恢复的事项。', 400)
+    if (this.state.ports?.isStalled()) throw new WorkbenchError('SERVICE_STALLED', '服务停滞，暂不可恢复。', 503)
+    for (const task of this.ledger.allTasks()) {
+      if (task.matterId !== matterId || task.status !== 'queued' || !task.paused || task.summaryBatchId) continue
+      this.dispatcher.assertStart(task)
+      const attempt = task.attempts.at(-1)!
+      const prompt = buildDelegatedTaskPrompt(task, attempt.kind, attempt.prompt, this.ledger.getGuardrails().maxDepth)
+      const project = task.targetProjectId ? this.state.store.find('projects', task.targetProjectId) : null
+      task.paused = false
+      task.queuedReason = task.effectivePermission === 'readOnly' ? null : '等待工程写锁就绪'
+      this.ledger.saveTask(task)
+      void this.executor.scheduleExecution(task.id, project ? getRoot(project) : null, prompt, Date.parse(task.deadlineAt))
     }
-
-    const now = new Date().toISOString()
-    const deadlineMs = Date.now() + task.timeoutSec * 1000
-    const batchId = sharedRetryBatchId ?? newId()
-    if (!sharedRetryBatchId) {
-      const retryBatch: DelegationBatchRecord = {
-        id: batchId,
-        traceId: task.traceId,
-        parentConversationId: task.parentConversationId,
-        parentJobId: task.parentJobId,
-        parentDelegationId: task.parentDelegationId,
-        wakeTargetAssistantId: task.callerAssistantId,
-        parentChannelId: task.parentChannelId,
-        joinPolicy: 'all',
-        delegationIds: [task.id],
-        wokenDelegationIds: [],
-        wakeStatus: 'waiting',
-        wakeCancelReason: null,
-        createdAt: now,
-        updatedAt: now,
-      }
-      this.ledger.saveBatch(retryBatch)
+    for (const item of this.ledger.allBatches()) {
+      const batch = this.ledger.getBatch(item.id)
+      if (!batch || batch.matterId !== matterId || batch.wakeStatus !== 'wakeup_queued' || !batch.paused) continue
+      batch.paused = false
+      batch.wakeCancelReason = null
+      this.ledger.saveBatch(batch)
+      await this.receipts.deliver(batch.id)
     }
+  }
 
-    const lastPrompt = task.attempts.at(-1)?.prompt || task.taskBrief
-    const needsWriteLock = Boolean(task.targetProjectId && task.effectivePermission !== 'readOnly')
-    task.batchId = batchId
-    task.executionMode = 'async_notify'
-    task.attemptCount += 1
-    task.deadlineAt = new Date(deadlineMs).toISOString()
-    task.failureCode = null
-    task.failureDetail = null
-    task.waitingReason = null
-    task.waitingType = null
-    task.queuedReason = needsWriteLock ? '等待工程写锁就绪' : null
-    task.endedAt = null
-    task.attempts.push({
-      attempt: task.attemptCount,
-      kind: 'retry',
-      prompt: lastPrompt,
-      jobId: null,
-      status: 'queued',
-      startedAt: now,
-      endedAt: null,
-      durationMs: null,
-      summary: null,
-      failureCode: null,
-      failureDetail: null,
-    })
-    this.executor.transitionTask(task, 'queued', 'manual_retry')
-
-    const composedPrompt = buildDelegatedTaskPrompt(task, 'retry', lastPrompt, this.ledger.getGuardrails().maxDepth)
-    void this.executor.scheduleExecution(task.id, projectRootPath, composedPrompt, deadlineMs)
+  async retry(id: string, sharedRetryBatchId?: string): Promise<DelegationTaskRecord> {
+    const previous = this.ledger.requireTask(id)
+    const task = await this.dispatcher.retry(id, sharedRetryBatchId)
+    if (task.parentDelegationId && task.batchId) this.receipts.resumeParent(task.parentDelegationId, task.batchId)
+    if (!sharedRetryBatchId && task.batchId && previous.batchId) {
+      this.transferInterruptedMembers(previous.batchId, task.batchId)
+    }
     return task
   }
 
-  async retryAllInterruptedForConversation(conversationId: string): Promise<{ retriedIds: string[]; skipped: Array<{ id: string; reason: string }> }> {
+  private transferInterruptedMembers(originalId: string, retryId: string): void {
+    const previous = this.ledger.getBatch(originalId)
+    const next = this.ledger.getBatch(retryId)
+    if (!previous || !next || previous.wakeStatus !== 'interrupted' || previous.acceptedJobId) return
+    for (const member of this.receipts.members(previous)) {
+      if (next.delegationIds.includes(member.id) || member.status === 'interrupted') continue
+      if (member.parentJobId !== next.parentJobId || member.parentConversationId !== next.parentConversationId
+          || member.callerAssistantId !== next.wakeTargetAssistantId || member.traceId !== next.traceId
+          || member.parentDelegationId !== next.parentDelegationId || member.matterId !== next.matterId) continue
+      next.delegationIds.push(member.id)
+      next.memberAttempts = { ...next.memberAttempts, [member.id]: member.attemptCount }
+    }
+    this.ledger.saveBatch(next)
+    previous.forwardedToBatchId = next.id
+    this.receipts.abort(previous, '中断分工已重试，未处理结果转入原发起人的重试批次。')
+  }
+
+  async retryAllInterruptedForConversation(conversationId: string) {
     const cid = opaqueId.parse(conversationId)
-    const candidates = this.ledger.allTasks().filter(
-      t => (t.rootConversationId === cid || t.parentConversationId === cid) && t.status === 'interrupted',
-    )
-    if (candidates.length === 0) {
-      this.state.restartInterruptNotices.delete(cid)
-      return { retriedIds: [], skipped: [] }
-    }
-    const now = new Date().toISOString()
-    const first = candidates[0]!
-    const batchId = newId()
-    const batch: DelegationBatchRecord = {
-      id: batchId,
-      traceId: first.traceId,
-      parentConversationId: first.parentConversationId,
-      parentJobId: first.parentJobId,
-      parentDelegationId: first.parentDelegationId,
-      wakeTargetAssistantId: first.callerAssistantId,
-      parentChannelId: first.parentChannelId,
-      joinPolicy: 'all',
-      delegationIds: [],
-      wokenDelegationIds: [],
-      wakeStatus: 'waiting',
-      wakeCancelReason: null,
-      createdAt: now,
-      updatedAt: now,
+    const candidates = this.ledger.allTasks().filter(t =>
+      (t.rootConversationId === cid || t.parentConversationId === cid) && t.status === 'interrupted')
+    const groups = new Map<string, DelegationTaskRecord[]>()
+    for (const task of candidates) {
+      const key = JSON.stringify([task.matterId, task.parentConversationId, task.parentJobId, task.parentDelegationId,
+        task.traceId, task.batchId ?? task.id, task.callerAssistantId, task.parentChannelId])
+      const group = groups.get(key) ?? []
+      group.push(task)
+      groups.set(key, group)
     }
     const retriedIds: string[] = []
     const skipped: Array<{ id: string; reason: string }> = []
-    for (const c of candidates) {
-      try {
-        batch.delegationIds.push(c.id)
-        this.ledger.saveBatch(batch)
-        await this.retry(c.id, batchId)
-        retriedIds.push(c.id)
-      } catch (error) {
-        batch.delegationIds = batch.delegationIds.filter(id => id !== c.id)
-        this.ledger.saveBatch(batch)
-        skipped.push({ id: c.id, reason: error instanceof Error ? error.message : String(error) })
+    for (const group of groups.values()) {
+      const batchId = newId()
+      for (const task of group) {
+        try {
+          await this.retry(task.id, batchId)
+          retriedIds.push(task.id)
+        } catch (error) {
+          skipped.push({ id: task.id, reason: error instanceof Error ? error.message : String(error) })
+        }
       }
-    }
-    if (retriedIds.length === 0) {
-      batch.wakeStatus = 'aborted'
-      batch.wakeCancelReason = 'no_retryable_tasks'
+      const previousId = group[0]!.batchId
+      if (previousId) this.transferInterruptedMembers(previousId, batchId)
+      const batch = this.ledger.getBatch(batchId)
+      if (!batch) continue
+      batch.dispatchClosedAt = new Date().toISOString()
       this.ledger.saveBatch(batch)
-    } else {
-      this.state.restartInterruptNotices.delete(cid)
+      await this.receipts.evaluate(batchId)
     }
     return { retriedIds, skipped }
-  }
-
-  // ---------------------------------------------------------------------------
-  // Event-Driven Batch Convergence & Wakeup (FR-04.2, FR-04.3)
-  // ---------------------------------------------------------------------------
-
-  async evaluateBatchConvergence(
-    settledTask: DelegationTaskRecord,
-    options?: { fromUserCancel?: boolean },
-  ): Promise<void> {
-    if (!settledTask.batchId) return
-    const batch = this.ledger.getBatch(settledTask.batchId)
-    if (!batch) return
-    if (batch.wakeStatus === 'woken' || batch.wakeStatus === 'aborted' || batch.wakeStatus === 'interrupted') {
-      return
-    }
-
-    const members = batch.delegationIds
-      .map(id => this.ledger.getTask(id))
-      .filter((t): t is DelegationTaskRecord => t !== null)
-    if (members.length === 0) return
-
-    const allTerminal = members.every(m => isDelegationTerminal(m.status))
-    const allCanceled = allTerminal && members.every(m => m.status === 'canceled')
-
-    // Zero spurious wakeup when every member was canceled / user aborted (FR-04.3 / AC-11)
-    if (allCanceled || (options?.fromUserCancel && batch.joinPolicy === 'each' && settledTask.status === 'canceled')) {
-      if (allCanceled) {
-        batch.wakeStatus = 'aborted'
-        batch.wakeCancelReason = 'all_members_canceled'
-        batch.updatedAt = new Date().toISOString()
-        this.ledger.saveBatch(batch)
-      }
-      return
-    }
-
-    if (batch.joinPolicy === 'each') {
-      if (batch.wokenDelegationIds.includes(settledTask.id)) return
-      if (settledTask.status === 'canceled' && options?.fromUserCancel) return
-      batch.wokenDelegationIds.push(settledTask.id)
-      batch.wakeStatus = allTerminal ? 'wakeup_queued' : 'waiting'
-      batch.updatedAt = new Date().toISOString()
-      this.ledger.saveBatch(batch)
-      await this.triggerOrQueueWakeup(batch, [settledTask])
-      return
-    }
-
-    // Default `join = all`
-    if (!allTerminal) return
-    batch.wakeStatus = 'wakeup_queued'
-    batch.wokenDelegationIds = [...batch.delegationIds]
-    batch.updatedAt = new Date().toISOString()
-    this.ledger.saveBatch(batch)
-    await this.triggerOrQueueWakeup(batch, members)
-  }
-
-  private async triggerOrQueueWakeup(batch: DelegationBatchRecord, settledMembers: DelegationTaskRecord[]): Promise<void> {
-    if (!this.state.ports) return
-    if (this.state.ports.isStalled()) {
-      batch.wakeStatus = 'aborted'
-      batch.wakeCancelReason = 'service_stalled'
-      batch.updatedAt = new Date().toISOString()
-      this.ledger.saveBatch(batch)
-      return
-    }
-
-    const parentConv = this.state.directoryRepo.find(BOT_CONVERSATION_KIND, batch.parentConversationId)
-    if (!parentConv || parentConv.archived === true || this.state.ports.isConversationInvalidated(batch.parentConversationId)) {
-      batch.wakeStatus = 'aborted'
-      batch.wakeCancelReason = 'parent_conversation_unavailable'
-      batch.updatedAt = new Date().toISOString()
-      this.ledger.saveBatch(batch)
-      return
-    }
-
-    // Verify target wakeup assistant still valid (especially channel member removal / archive per FR-04.3)
-    const catalog = this.state.directoryRepo.find(BOT_CATALOG_KIND, 'main')
-    const wakeBot = asArr(catalog?.assistants).find(a => String(a.id) === batch.wakeTargetAssistantId)
-    if (!wakeBot || wakeBot.archived === true) {
-      batch.wakeStatus = 'aborted'
-      batch.wakeCancelReason = 'wake_assistant_archived'
-      batch.updatedAt = new Date().toISOString()
-      this.ledger.saveBatch(batch)
-      return
-    }
-    if (batch.parentChannelId) {
-      const channel = asArr(catalog?.channels).find(c => String(c.id) === batch.parentChannelId && c.archived !== true)
-      const memberIds = Array.isArray(asObj(channel?.settings).memberIds)
-        ? (asObj(channel?.settings).memberIds as unknown[]).map(String)
-        : []
-      if (!channel || !memberIds.includes(batch.wakeTargetAssistantId)) {
-        batch.wakeStatus = 'aborted'
-        batch.wakeCancelReason = 'wake_assistant_removed_from_channel'
-        batch.updatedAt = new Date().toISOString()
-        this.ledger.saveBatch(batch)
-        return
-      }
-    }
-
-    // If parent conversation is currently running a user turn, queue wakeup without interrupting (FR-04.3 / AC-05)
-    if (this.state.ports.isConversationBusy(batch.parentConversationId)) {
-      const queue = this.state.pendingWakeupsByConv.get(batch.parentConversationId) ?? []
-      if (!queue.includes(batch.id)) {
-        queue.push(batch.id)
-        this.state.pendingWakeupsByConv.set(batch.parentConversationId, queue)
-      }
-      return
-    }
-
-    // If the parent itself is a `waiting_children` delegation task, resume it via its own schedule path
-    if (batch.parentDelegationId) {
-      const parentTask = this.ledger.getTask(batch.parentDelegationId)
-      if (parentTask && parentTask.status === 'waiting_children') {
-        const prompt = buildWakeupPrompt(settledMembers)
-        let projectRootPath: string | null = null
-        if (parentTask.targetProjectId) {
-          const proj = this.state.store.find('projects', parentTask.targetProjectId)
-          if (proj && proj.active === true) projectRootPath = getRoot(proj)
-        }
-        parentTask.waitingReason = null
-        this.executor.transitionTask(parentTask, 'queued', 'children_converged_wakeup')
-        batch.wakeStatus = 'woken'
-        batch.updatedAt = new Date().toISOString()
-        this.ledger.saveBatch(batch)
-        const deadlineMs = Date.parse(parentTask.deadlineAt) || Date.now() + parentTask.timeoutSec * 1000
-        void this.executor.scheduleExecution(parentTask.id, projectRootPath, prompt, deadlineMs)
-        return
-      }
-    }
-
-    // Normal main conversation wakeup
-    const prompt = buildWakeupPrompt(settledMembers)
-    const version = typeof parentConv.version === 'number' ? parentConv.version : 0
-    const reqId = `dlg_wake_${batch.id.slice(0, 14)}_${newId().slice(0, 8)}`
-    try {
-      await this.state.ports.startRound(
-        batch.parentConversationId,
-        {
-          requestId: reqId,
-          prompt,
-          assistantId: batch.wakeTargetAssistantId,
-          version,
-          draftVersion: 0,
-          grantId: null,
-        },
-        {
-          delegationWakeup: {
-            batchId: batch.id,
-            summaryLabel: `委派结果自动汇总（${settledMembers.length} 项）`,
-          },
-        },
-      )
-      batch.wakeStatus = batch.joinPolicy === 'each'
-        && batch.delegationIds.some(id => !batch.wokenDelegationIds.includes(id))
-        ? 'waiting'
-        : 'woken'
-      batch.updatedAt = new Date().toISOString()
-      this.ledger.saveBatch(batch)
-    } catch (error) {
-      // If raced with a new user turn, re-queue
-      if (error instanceof WorkbenchError && error.context?.reason === 'conversationBusy') {
-        const queue = this.state.pendingWakeupsByConv.get(batch.parentConversationId) ?? []
-        if (!queue.includes(batch.id)) {
-          queue.push(batch.id)
-          this.state.pendingWakeupsByConv.set(batch.parentConversationId, queue)
-        }
-      }
-    }
-  }
-
-  async drainQueuedWakeup(conversationId: string): Promise<void> {
-    const queue = this.state.pendingWakeupsByConv.get(conversationId)
-    if (!queue || queue.length === 0) return
-    const batchId = queue.shift()
-    if (queue.length === 0) this.state.pendingWakeupsByConv.delete(conversationId)
-    if (!batchId) return
-    const batch = this.ledger.getBatch(batchId)
-    if (!batch || batch.wakeStatus === 'woken' || batch.wakeStatus === 'aborted' || batch.wakeStatus === 'interrupted') {
-      return
-    }
-    const members = batch.delegationIds
-      .map(id => this.ledger.getTask(id))
-      .filter((t): t is DelegationTaskRecord => t !== null && isDelegationTerminal(t.status))
-    if (members.length > 0) {
-      await this.triggerOrQueueWakeup(batch, members)
-    }
   }
 }

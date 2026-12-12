@@ -1,3 +1,4 @@
+import { WorkbenchError } from '../../protocol.js'
 import { newId, type CommittedMutation, type ModelRow, type WorkbenchStore } from '../../store.js'
 import type { DomainEventBus, DomainEventEnvelope, DomainEventKind } from '../../runtime/event-bus.js'
 
@@ -102,52 +103,83 @@ export class UnitOfWork {
     private readonly bus: DomainEventBus,
   ) {
     this.detachStoreHook = this.store.onPostCommit(({ mutations, stagedEvents, revision }) => {
+      // Register the whole batch before callbacks can commit another event for the same aggregate.
+      const start: DomainEventEnvelope[][] = []
+      for (const raw of stagedEvents) {
+        const ev = { ...raw, revision }
+        const queue = this.live.get(ev.aggregateId)
+        if (queue) queue.push(ev)
+        else {
+          const batch = [ev]
+          this.live.set(ev.aggregateId, batch)
+          start.push(batch)
+        }
+      }
       const seen = new Set<string>()
       for (const m of mutations) {
         const mapped = mapMutationToRealtime(m)
         const dedupeKey = `${mapped.kind}:${mapped.detail.recordKind}:${mapped.detail.aggregateId}`
         if (seen.has(dedupeKey)) continue
         seen.add(dedupeKey)
-        this.bus.emit(mapped.kind, mapped.detail)
+        try { this.bus.emit(mapped.kind, mapped.detail) } catch (error) { console.error('工作台刷新通知失败', error) }
       }
-      if (stagedEvents.length > 0) {
-        for (const rawEv of stagedEvents) {
-          const ev: DomainEventEnvelope = { ...rawEv, revision }
-          this.dispatchLiveEnvelope(ev)
-        }
+      for (const queue of start) {
+        const settlement = this.dispatchLive(queue).catch(error => {
+          console.error('事件回执保存失败', error)
+        }).finally(() => this.inFlightAsyncSettlements.delete(settlement))
+        this.inFlightAsyncSettlements.add(settlement)
       }
     })
   }
 
-  private dispatchLiveEnvelope(ev: DomainEventEnvelope): void {
-    const result = this.bus.publishDomainEvent(ev, 'live')
-    if (!result.hasAsync) {
-      if (result.syncErrors.length === 0) {
-        try { this.store.markOutboxDispatched([ev.eventId]) } catch { /* store may be closing */ }
-      } else {
-        const msg = result.syncErrors.map(e => e.message).join('; ')
-        try { this.store.markOutboxError(ev.eventId, msg) } catch { /* best-effort diagnostic */ }
-      }
-      return
+  private readonly live = new Map<string, DomainEventEnvelope[]>()
+  private recovery?: Promise<{ replayed: number, failed: number }>
+
+  private dispatch(ev: DomainEventEnvelope, mode: 'live' | 'replay', prior = ''): boolean | Promise<boolean> {
+    const required = new Set<string>()
+    const done = new Set<string>()
+    const skipped = new Set<string>()
+    try {
+      const data = JSON.parse(prior)
+      if (Array.isArray(data.required)) for (const id of data.required) required.add(id)
+      if (Array.isArray(data.done)) for (const id of data.done) done.add(id)
+      if (Array.isArray(data.skipped)) for (const id of data.skipped) skipped.add(id)
+    } catch { /* legacy plain-text errors have no completion evidence */ }
+    const persist = (error = '部分处理已完成，等待确认') =>
+      this.store.markOutboxError(ev.eventId, JSON.stringify({ required: [...required], done: [...done], skipped: [...skipped], error: error.slice(0, 1000) }))
+    const result = this.bus.publishDomainEvent(ev, mode, { required, done, skipped, persist })
+    const finish = (asyncErrors: readonly Error[]) => {
+      const errors = [...result.syncErrors, ...asyncErrors]
+      if (errors.length) persist(errors.map(e => e.message).join('；'))
+      else this.store.markOutboxDispatched([ev.eventId], skipped.size
+        ? JSON.stringify({ skipped: [...skipped], reason: '仅限在线执行，重启后跳过' }) : null)
+      return !errors.length
     }
-    const settle = result.pendingAsync.then((asyncErrors) => {
-      const allErrors = [...result.syncErrors, ...asyncErrors]
-      if (allErrors.length === 0) {
-        try { this.store.markOutboxDispatched([ev.eventId]) } catch { /* store may be closing */ }
-      } else {
-        const msg = allErrors.map(e => e.message).join('; ')
-        try { this.store.markOutboxError(ev.eventId, msg) } catch { /* best-effort diagnostic */ }
+    return result.hasAsync ? result.pendingAsync.then(finish) : finish([])
+  }
+
+  private async dispatchLive(queue: DomainEventEnvelope[]) {
+    const key = queue[0].aggregateId
+    try {
+      // Replay only owns rows through its initial watermark. Keep later arrivals in live mode.
+      if (this.recovery && this.store.firstPendingEvent(key) !== queue[0].eventId)
+        await this.recovery
+      for (const ev of queue) {
+        if (this.store.firstPendingEvent(key) !== ev.eventId) {
+          this.store.markOutboxError(ev.eventId, '前序事件待核对')
+          continue
+        }
+        const result = this.dispatch(ev, 'live')
+        if (typeof result !== 'boolean') await result
       }
-    }).finally(() => {
-      this.inFlightAsyncSettlements.delete(settle)
-    })
-    this.inFlightAsyncSettlements.add(settle)
+    } finally {
+      this.live.delete(key)
+    }
   }
 
   /** Wait for any async live outbox settlements (useful in deterministic verification and graceful shutdown). */
   async drainPendingSettlements(): Promise<void> {
-    if (this.inFlightAsyncSettlements.size === 0) return
-    await Promise.allSettled([...this.inFlightAsyncSettlements])
+    while (this.inFlightAsyncSettlements.size) await Promise.allSettled([...this.inFlightAsyncSettlements])
   }
 
   /** Stage a domain event inside an already-open SQLite transaction. */
@@ -182,7 +214,16 @@ export class UnitOfWork {
         () => work(scope),
       ) as T
     }
-    return this.store.mutateExtension(() => work(scope))
+    return this.store.mutateExtension(() => {
+      if (options?.expectedRevision !== undefined && this.store.revision() !== options.expectedRevision)
+        throw new WorkbenchError('CONCURRENT_CHANGE', '工作台资料已改变，请核对当前版本后重试。', 409)
+      return work(scope)
+    })
+  }
+
+  applyInTx(effects: Parameters<WorkbenchStore['commitEffects']>[0], events: readonly StagedDomainEventInput[]) {
+    for (const event of events) this.stageInTx(event)
+    this.store.commitEffectsInTx(effects)
   }
 
   commitEffects(
@@ -190,10 +231,7 @@ export class UnitOfWork {
     events: readonly StagedDomainEventInput[] = [],
   ): void {
     this.store.mutateExtension(() => {
-      for (const ev of events) {
-        this.stageInTx(ev)
-      }
-      this.store.commitEffectsInTx(effects)
+      this.applyInTx(effects, events)
       return { changed: true, result: { ok: true } }
     })
   }
@@ -203,20 +241,33 @@ export class UnitOfWork {
    * Preserves crash-pause invariants: only read-only/idempotent replay handlers execute; no new writes/dispatches start.
    */
   async replayPendingOutbox(limit = 200): Promise<{ replayed: number, failed: number }> {
-    const pending = this.store.listPendingOutboxEvents(limit)
-    let replayed = 0
-    let failed = 0
-    for (const ev of pending) {
-      const result = this.bus.publishDomainEvent(ev, 'replay')
-      const asyncErrors = result.hasAsync ? await result.pendingAsync : []
-      const allErrors = [...result.syncErrors, ...asyncErrors]
-      if (allErrors.length === 0) {
-        this.store.markOutboxDispatched([ev.eventId])
-        replayed += 1
-      } else {
-        failed += 1
-        const msg = allErrors.map(e => e.message).join('; ')
-        try { this.store.markOutboxError(ev.eventId, msg) } catch { /* best-effort */ }
+    return this.recovery ??= this.replay(Math.max(1, Math.trunc(limit) || 200)).finally(() => { this.recovery = undefined })
+  }
+
+  private async replay(limit: number) {
+    const through = this.store.outboxWatermark()
+    // Later live queues may themselves wait for this recovery. Only join the initial snapshot.
+    await Promise.allSettled([...this.inFlightAsyncSettlements])
+    let replayed = 0, failed = 0, cursor = 0
+    const blocked = new Set<string>()
+    while (cursor < through) {
+      const page = this.store.listPendingOutboxEvents(limit, cursor, through)
+      if (!page.length) break
+      for (const { seq, error, ...ev } of page) {
+        cursor = seq
+        if (ev.payload === undefined || !ev.aggregateId.trim() || !ev.type.trim()) {
+          this.store.markOutboxError(ev.eventId, '事件内容或归属无法解析，保留原记录待核对')
+          failed++
+          blocked.add(ev.aggregateId)
+          continue
+        }
+        if (blocked.has(ev.aggregateId)) {
+          if (!error) this.store.markOutboxError(ev.eventId, '前序事件待核对')
+          failed++
+          continue
+        }
+        if (await this.dispatch(ev, 'replay', error)) replayed++
+        else { failed++; blocked.add(ev.aggregateId) }
       }
     }
     try { this.store.pruneDispatchedOutbox(2000) } catch { /* best-effort */ }

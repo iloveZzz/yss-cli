@@ -11,7 +11,6 @@ import {
   Loader2,
   OctagonAlert,
   RotateCcw,
-  ShieldAlert,
   Square,
   TriangleAlert,
 } from '@lucide/vue'
@@ -30,16 +29,20 @@ import {
   type DelegationTreeNodeView,
 } from '@/services/workbench-delegation'
 import BotAvatar from './BotAvatar.vue'
+import BotDelegationReconcile from './BotDelegationReconcile.vue'
+import BotDelegationReceipt from './BotDelegationReceipt.vue'
 
 const props = defineProps<{
   items: DelegationTreeNodeView[]
   assistants: ReadonlyMap<string, Assistant>
+  stalled?: boolean
   readOnly?: boolean
 }>()
 
 const emit = defineEmits<{
   openTrace: [traceId: string, focusDelegationId?: string]
   openConversation: [conversationId: string]
+  openMatter: [conversationId: string, matterId: string]
   changed: []
 }>()
 
@@ -54,7 +57,7 @@ const failedCount = computed(() =>
   props.items.filter(i => ['failed', 'timed_out', 'interrupted', 'unverifiable'].includes(i.task.status)).length,
 )
 const maxDepth = computed(() => Math.max(1, ...props.items.map(i => i.task.hopDepth)))
-const primaryTraceId = computed(() => props.items[0]?.task.traceId ?? '')
+const primaryTraceId = computed(() => props.items.find(node => node.canViewTrace && !node.maskedUnauthorized)?.task.traceId ?? '')
 const progressPercent = computed(() =>
   props.items.length > 0 ? Math.round((completedCount.value / props.items.length) * 100) : 0,
 )
@@ -76,12 +79,12 @@ function statusToneClasses(status: DelegationTreeNodeView['task']['status']): st
 }
 
 function handleRowClick(node: DelegationTreeNodeView) {
-  if (props.readOnly) return
+  if (props.readOnly || !node.canViewTrace || node.maskedUnauthorized) return
   emit('openTrace', node.task.traceId, node.task.id)
 }
 
 async function handleCancel(node: DelegationTreeNodeView) {
-  if (busyId.value) return
+  if (busyId.value || props.readOnly || node.maskedUnauthorized || !node.canCancel) return
   busyId.value = node.task.id
   actionError.value = ''
   try {
@@ -95,7 +98,7 @@ async function handleCancel(node: DelegationTreeNodeView) {
 }
 
 async function handleRetry(node: DelegationTreeNodeView) {
-  if (busyId.value) return
+  if (busyId.value || props.readOnly || node.maskedUnauthorized || props.stalled || !node.canRetry) return
   busyId.value = node.task.id
   actionError.value = ''
   try {
@@ -109,7 +112,7 @@ async function handleRetry(node: DelegationTreeNodeView) {
 }
 
 async function handleReconcile(node: DelegationTreeNodeView) {
-  if (busyId.value) return
+  if (busyId.value || props.readOnly || node.maskedUnauthorized || !node.canReconcileUnverifiable) return
   busyId.value = node.task.id
   actionError.value = ''
   try {
@@ -180,7 +183,7 @@ async function handleReconcile(node: DelegationTreeNodeView) {
         v-for="node in items"
         :key="node.task.id"
         class="bot-dlg-row"
-        :data-clickable="!readOnly || undefined"
+        :data-clickable="!readOnly && node.canViewTrace && !node.maskedUnauthorized || undefined"
         @click="handleRowClick(node)"
       >
         <div class="bot-dlg-row-top">
@@ -229,7 +232,7 @@ async function handleReconcile(node: DelegationTreeNodeView) {
                 :size="10.5"
                 aria-hidden="true"
               />
-              <span>{{ DELEGATION_STATUS_LABELS[node.task.status] }}</span>
+              <span>{{ node.task.paused ? '已暂停，尚未启动' : DELEGATION_STATUS_LABELS[node.task.status] }}</span>
             </span>
 
             <span class="text-[11px] text-muted-foreground tabular-nums min-w-[2.2rem] text-right">
@@ -246,7 +249,7 @@ async function handleReconcile(node: DelegationTreeNodeView) {
               前往处理
             </Button>
             <Button
-              v-if="node.canCancel"
+              v-if="!readOnly && node.canCancel"
               type="button"
               size="sm"
               variant="outline"
@@ -258,7 +261,7 @@ async function handleReconcile(node: DelegationTreeNodeView) {
               <span>中止</span>
             </Button>
             <Button
-              v-if="node.canRetry"
+              v-if="!readOnly && !stalled && node.canRetry"
               type="button"
               size="sm"
               variant="outline"
@@ -269,18 +272,7 @@ async function handleReconcile(node: DelegationTreeNodeView) {
               <RotateCcw :size="10" aria-hidden="true" />
               <span>重试</span>
             </Button>
-            <Button
-              v-if="node.canReconcileUnverifiable"
-              type="button"
-              size="sm"
-              variant="destructive"
-              class="h-6 px-1.5 text-[11px]"
-              :disabled="busyId === node.task.id"
-              @click="handleReconcile(node)"
-            >
-              <ShieldAlert :size="10" aria-hidden="true" />
-              <span>核销</span>
-            </Button>
+            <BotDelegationReconcile v-if="!readOnly" :node="node" :busy="!!busyId" @confirm="handleReconcile(node)" />
           </div>
         </div>
 
@@ -326,6 +318,11 @@ async function handleReconcile(node: DelegationTreeNodeView) {
           >
             {{ plainSummaryExcerpt(node.task.resultSummary, 140) }}
           </span>
+        </div>
+        <div v-if="!node.maskedUnauthorized && (node.receipt || node.task.matterId)" class="mt-1 flex flex-wrap items-center gap-2" @click.stop>
+          <Button v-if="node.task.matterId && !node.task.sourceTombstone" type="button" variant="link" size="sm" class="h-7 px-0 text-xs"
+            @click="emit('openMatter', node.task.rootConversationId, node.task.matterId)">返回原事项</Button>
+          <BotDelegationReceipt :key="node.receipt?.batchId" :node="node" :read-only="readOnly" :stalled="stalled" @changed="emit('changed')" />
         </div>
       </li>
     </ul>

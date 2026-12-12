@@ -6,37 +6,58 @@ import {
 } from '../../../contexts/bot-cognition/index.js'
 import { WorkbenchError } from '../../../protocol.js'
 import type { BotsRoutesContext } from '../context.js'
+import { redactPaths, requireBotDetail, restrictedBotView } from './bot-projection.js'
 
 const cancelBodySchema = z.object({
   reason: z.string().trim().max(240).optional(),
 })
 
-function resolveDelegationAccess(ctx: BotsRoutesContext, request: Request): DelegationViewAccess {
+export function resolveDelegationAccess(ctx: BotsRoutesContext, request: Request): DelegationViewAccess {
   const view = ctx.sessionView(request.get('authorization'))
   const kind = view?.kind ?? 'dsh'
-  const readOnly = view ? view.readOnly : true
+  const readOnly = !view || view.readOnly || restrictedBotView(request)
   const headerDelegatedBy = request.get('x-yss-delegated-by')
   const rawDelegatedBy = typeof headerDelegatedBy === 'string' && headerDelegatedBy.trim()
     ? headerDelegatedBy.trim()
     : (typeof request.query.delegatedBy === 'string' ? request.query.delegatedBy.trim() : '')
   const delegatedBy = rawDelegatedBy.length > 0 ? rawDelegatedBy : null
   const allowedHeader = request.get('x-yss-allowed-projects')
-  const allowedProjectIds: ReadonlySet<string> | null = typeof allowedHeader === 'string' && allowedHeader.trim()
-    ? new Set(allowedHeader.split(',').map(s => s.trim()).filter(Boolean))
-    : delegatedBy
-      ? new Set<string>(
-          ctx.workbench.store
-            .rows('projects')
-            .filter(p => p.active === true)
-            .map(p => String(p.id)),
-        )
-      : null
+  const allowedProjectIds: ReadonlySet<string> | null = allowedHeader !== undefined || delegatedBy
+    ? new Set((allowedHeader ?? '').split(',').map(s => s.trim()).filter(Boolean))
+    : null
   return {
     kind,
     readOnly,
     delegatedBy,
     allowedProjectIds,
   }
+}
+
+/** Client hints can narrow a team view, never establish delegation or a right to a project. */
+export async function visibleDelegationAccess(ctx: BotsRoutesContext, request: Request) {
+  const access = resolveDelegationAccess(ctx, request)
+  if (!access.delegatedBy) return access
+  const allowed = new Set<string>()
+  const team = ctx.teamBridge.team
+  if (team.configured()) {
+    const projects = await team.projects().catch(() => null)
+    if (projects?.freshness === 'online' && projects.value.delegatedBy === access.delegatedBy) {
+      const readable = new Set(projects.value.items.filter(p => p.permissions.includes('view')).map(p => p.id))
+      for (const project of ctx.workbench.store.rows('projects')) {
+        if (project.active !== true) continue
+        const id = String(project.id)
+        if (request.get('x-yss-allowed-projects') !== undefined && !access.allowedProjectIds?.has(id)) continue
+        const bindings = ctx.deliveryRepo.teamIdsForProject(id)
+        if (bindings.length && bindings.every(key => readable.has(key))) allowed.add(id)
+      }
+    }
+  }
+  return { ...access, allowedProjectIds: allowed }
+}
+
+function delegationResponse<T>(ctx: BotsRoutesContext, request: Request, result: T) {
+  const { kind } = resolveDelegationAccess(ctx, request)
+  return kind === 'owner' || kind === 'local' ? result : redactPaths(result)
 }
 
 function assertDelegationMutationAllowed(ctx: BotsRoutesContext, request: Request, message: string): void {
@@ -50,6 +71,7 @@ function assertDelegationMutationAllowed(ctx: BotsRoutesContext, request: Reques
 }
 
 function assertLocalAdmin(ctx: BotsRoutesContext, request: Request, message: string): void {
+  requireBotDetail(request)
   const view = ctx.sessionView(request.get('authorization'))
   if (view?.kind !== 'owner' && view?.kind !== 'local') {
     throw new WorkbenchError('FORBIDDEN', message, 403)
@@ -72,8 +94,8 @@ export function registerBotDelegationRoutes(app: Express, ctx: BotsRoutesContext
   })
 
   // Overview records list (FR-09.3)
-  app.get('/api/bots/delegations', (request, response) => {
-    const access = resolveDelegationAccess(ctx, request)
+  app.get('/api/bots/delegations', ctx.localRead(async request => {
+    const access = await visibleDelegationAccess(ctx, request)
     const rawBucket = typeof request.query.bucket === 'string' ? request.query.bucket : undefined
     const bucketParsed = rawBucket ? delegationFilterBucketSchema.safeParse(rawBucket) : null
     if (rawBucket && !bucketParsed?.success) {
@@ -81,36 +103,34 @@ export function registerBotDelegationRoutes(app: Express, ctx: BotsRoutesContext
     }
     const limit = typeof request.query.limit === 'string' ? Number.parseInt(request.query.limit, 10) : undefined
     const offset = typeof request.query.offset === 'string' ? Number.parseInt(request.query.offset, 10) : undefined
-    response.json(
-      ctx.botDelegation.listOverview(
-        {
-          bucket: bucketParsed?.success ? bucketParsed.data : 'all',
-          callerAssistantId:
-            typeof request.query.callerAssistantId === 'string' && request.query.callerAssistantId.trim()
-              ? request.query.callerAssistantId.trim()
-              : undefined,
-          calleeAssistantId:
-            typeof request.query.calleeAssistantId === 'string' && request.query.calleeAssistantId.trim()
-              ? request.query.calleeAssistantId.trim()
-              : undefined,
-          traceId:
-            typeof request.query.traceId === 'string' && request.query.traceId.trim()
-              ? request.query.traceId.trim()
-              : undefined,
-          q: typeof request.query.q === 'string' ? request.query.q : undefined,
-          limit: Number.isFinite(limit) ? limit : undefined,
-          offset: Number.isFinite(offset) ? offset : undefined,
-        },
-        access,
-      ),
+    return ctx.botDelegation.listOverview(
+      {
+        bucket: bucketParsed?.success ? bucketParsed.data : 'all',
+        callerAssistantId:
+          typeof request.query.callerAssistantId === 'string' && request.query.callerAssistantId.trim()
+            ? request.query.callerAssistantId.trim()
+            : undefined,
+        calleeAssistantId:
+          typeof request.query.calleeAssistantId === 'string' && request.query.calleeAssistantId.trim()
+            ? request.query.calleeAssistantId.trim()
+            : undefined,
+        traceId:
+          typeof request.query.traceId === 'string' && request.query.traceId.trim()
+            ? request.query.traceId.trim()
+            : undefined,
+        q: typeof request.query.q === 'string' ? request.query.q : undefined,
+        limit: Number.isFinite(limit) ? limit : undefined,
+        offset: Number.isFinite(offset) ? offset : undefined,
+      },
+      access,
     )
-  })
+  }))
 
   // Conversation-scoped delegations + active bar summary + restart notice + isolatedTask back-link
-  app.get('/api/bots/delegations/conversations/:conversationId([0-9a-f]{32})', (request, response) => {
-    const access = resolveDelegationAccess(ctx, request)
-    response.json(ctx.botDelegation.listForConversation(request.params.conversationId, access))
-  })
+  app.get('/api/bots/delegations/conversations/:conversationId([0-9a-f]{32})', ctx.localRead(async request => {
+    const access = await visibleDelegationAccess(ctx, request)
+    return ctx.botDelegation.listForConversation(request.params.conversationId, access)
+  }))
 
   // Full call tree by traceId (FR-09.2; blocked for DSH readOnly & delegatedBy)
   app.get('/api/bots/delegations/traces/:traceId([0-9a-f]{32})', (request, response) => {
@@ -131,6 +151,7 @@ export function registerBotDelegationRoutes(app: Express, ctx: BotsRoutesContext
         Number.isFinite(limit) ? limit : 6000,
         access,
         signal,
+        request.query.attempt === undefined ? undefined : z.coerce.number().int().positive().parse(request.query.attempt),
       )
     }),
   )
@@ -143,7 +164,7 @@ export function registerBotDelegationRoutes(app: Express, ctx: BotsRoutesContext
       const parsed = cancelBodySchema.safeParse(request.body ?? {})
       const reason = parsed.success && parsed.data.reason ? parsed.data.reason : '操作者手动中止'
       const task = await ctx.botDelegation.cancel(request.params.id, reason, { userInitiated: true })
-      return { task }
+      return delegationResponse(ctx, request, { task })
     }),
   )
 
@@ -164,7 +185,7 @@ export function registerBotDelegationRoutes(app: Express, ctx: BotsRoutesContext
     ctx.localRead(async (request) => {
       assertDelegationMutationAllowed(ctx, request, '重试委派任务')
       const task = await ctx.botDelegation.retry(request.params.id)
-      return { task }
+      return delegationResponse(ctx, request, { task })
     }),
   )
 
@@ -173,7 +194,7 @@ export function registerBotDelegationRoutes(app: Express, ctx: BotsRoutesContext
     '/api/bots/delegations/conversations/:conversationId([0-9a-f]{32})/retry-interrupted',
     ctx.localRead(async (request) => {
       assertDelegationMutationAllowed(ctx, request, '批量重试中断的委派任务')
-      return await ctx.botDelegation.retryAllInterruptedForConversation(request.params.conversationId)
+      return delegationResponse(ctx, request, await ctx.botDelegation.retryAllInterruptedForConversation(request.params.conversationId))
     }),
   )
 
