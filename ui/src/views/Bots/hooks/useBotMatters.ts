@@ -84,7 +84,7 @@ export function useBotMatters(selected: Ref<string>, isChannel: Ref<boolean>, ar
 
   async function submit(command: MatterCommand) {
     const id = source.value
-    const urgent = command.action === 'takeover' || (canStop.value && ['terminate', 'revokeScope', 'revokeInvite', 'rejectScope'].includes(command.action))
+    const urgent = command.action === 'takeover' || (canStop.value && ['pauseWrites', 'terminate', 'revokeScope', 'revokeInvite', 'rejectScope'].includes(command.action))
     if (!id || busy.value || (!canCoordinate.value && !(urgent && emergencyOnly.value))) throw new Error('当前不能办理，请先核对权限和待处理请求。')
     if ('matterId' in command && (command.matterId !== current.value?.id || current.value.version !== command.version))
       throw new Error('事项已更新，请关闭后重新核对。')

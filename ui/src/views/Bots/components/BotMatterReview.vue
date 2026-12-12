@@ -101,15 +101,20 @@ const roundStates = { running: '执行中', waiting: '等待中', completed: '�
       <p v-if="!item.checks.length" class="text-amber-800">还没有验收条件。</p>
       <section v-for="check in item.checks" :key="check.id" class="space-y-1 border-t pt-2">
         <strong>{{ checkLabel(item, check) }} · {{ check.expected }}</strong>
+        <p v-if="check.needsSources" class="text-amber-800">尚需明确必需工程。</p>
+        <template v-if="check.requiredSources">
+          <p>需要 · {{ check.requiredSources.names.map(project).join(' × ') }}</p>
+          <p v-for="file in check.requiredSources.files" :key="file.projectId + file.path" class="text-muted-foreground">{{ project(file.projectId) }} · {{ file.path }}</p>
+        </template>
         <p v-if="check.reason" class="text-amber-800">{{ check.reason }}</p>
         <p v-if="!check.evidenceId">{{ dshReadOnlyView ? '无权查看原始证据' : '尚未提供证据' }}</p>
         <p v-else-if="!item.evidence.some(e => e.id === check.evidenceId)">{{ dshReadOnlyView ? '无权查看原始证据' : '原始证据暂不可用' }}</p>
         <div v-for="entry in [...item.evidence].reverse().filter(row => row.checkId === check.id)" :key="entry.id"
           class="space-y-1 rounded-md bg-muted/60 p-2">
-          <strong>{{ entry.stale ? '旧版' : entry.id !== check.evidenceId ? '历史证据' : check.status === 'returned' ? '已退回' : '当前证据' }}
-            · {{ entry.passed ? '实测通过' : '未通过' }}</strong>
+          <strong>{{ entry.stale ? '未采纳或已失效' : entry.id !== check.evidenceId ? '历史证据' : check.status === 'returned' ? '已退回' : '当前证据' }}
+            · {{ entry.passed ? '上报通过' : '未通过' }}</strong>
           <details>
-            <summary class="cursor-pointer">取证版本 · {{ formatVersions(entry.versions, project) }}</summary>
+            <summary class="cursor-pointer">采用 · {{ formatVersions(entry.versions, project) }}</summary>
             <p class="select-text">{{ formatVersions(entry.versions, project, false) }}</p>
           </details>
           <p v-if="entry.unavailable?.length && !entry.stale" class="text-amber-800">暂无法核对 · {{ entry.unavailable.join('、') }}</p>

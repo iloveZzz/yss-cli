@@ -477,6 +477,13 @@ export function answerRoundInput(
   }
   const approval = asObject(bot.writeApproval)
   const isWriteApproval = approval.id === parsed.requestId
+  if (isWriteApproval && parsed.value === 'allow' && typeof bot.matterId === 'string') {
+    const item = ctx.matters?.service.require(bot.matterId)
+    const round = item?.rounds.find(r => r.jobId === jobId)
+    if (!round || item?.writeHolds?.some(h => h.role === 'all' || h.actors.includes(round.assistantId))) {
+      throw new WorkbenchError('CONFLICT', '当前事项已停写或轮次已变化，原审批不能放行。', 409)
+    }
+  }
   const guiApproval = asObject(bot.guiApproval)
   const isGuiApproval = guiApproval.id === parsed.requestId
   if (isGuiApproval && !canApproveGui) {

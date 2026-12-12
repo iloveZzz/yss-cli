@@ -37,10 +37,17 @@ export function describeGap(item: ChannelMatter, message: string, project: (id: 
 }
 
 export function withdrawable(item: ChannelMatter, scope: MatterScope) {
-  return !item.objective && !scope.withdrawnAt && scope.purpose !== 'repair' && ['rejected', 'pending'].includes(scope.status)
+  return (!item.objective || item.objective === 'diagnosis') && !scope.withdrawnAt && scope.purpose !== 'repair' && ['rejected', 'pending'].includes(scope.status)
 }
 
 export function matterStatusLabel(item: ChannelMatter) {
+  if (!isClosedMatter(item) && item.status !== 'stopping') {
+    if (item.writeHolds?.some(h => item.rounds.some(r => h.jobIds.includes(r.jobId) && !r.endedAt))) return '停写待核对'
+    if (item.writeHolds?.some(h => h.group.length > 1)) return '范围待核对'
+    if (item.writeHolds?.length) return '已临时停写'
+    if (item.objective === 'clarifying') return '待确认目标'
+    if (item.sourceChange) return '待确认来源'
+  }
   if (item.status === 'blocked' && (item.budget.usedRounds >= item.budget.maxRounds || item.budget.usedActiveMs >= item.budget.maxActiveMs)) return '预算已用完'
   return matterStatusLabels[item.status]
 }
@@ -65,6 +72,8 @@ export function nameOf(id: string, assistants: Assistant[]) {
 
 export type MatterDialog = Exclude<import('@/services/workbench-matters').MatterAction, 'block'> | 'proof' | 'trace'
 export const matterDialogTitles: Record<MatterDialog, string> = {
+  pauseWrites: '暂停修改', reviewWrites: '核对停写与恢复范围', addRepair: '追加修复与复验',
+  requireSources: '明确验收来源', proposeSource: '提出来源迁移', keepSource: '保留原来源', replaceSource: '核对来源迁移',
   unlockRepair: '解除全程只读并确认升级', narrowGoal: '调整目标', keepGoal: '保留修复目标',
   verifySources: '重新核对来源', finish: '手动收尾', withdrawScope: '撤回非必要动作',
   confirmSource: '核实版本原件', independentGoal: '确认独立目标',

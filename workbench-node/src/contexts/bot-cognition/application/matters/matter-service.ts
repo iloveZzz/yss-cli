@@ -13,6 +13,8 @@ import { matterRecordSchema, type BotDirectoryRepository, type MatterRecord } fr
 import { applyCommand, changeVersion, updateDeliveries } from './matter-actions.js'
 import { accrue, begin, recordFiles, syncAttempt, syncReceipt, update, type MatterRoundUpdate, type StartMatterRound } from './matter-activity.js'
 import type { Observation, ProofResult } from './matter-proof.js'
+import { held, pause, review, targets } from './matter-write-control.js'
+import { writeRestriction } from '../../../../protocol/contracts/bot-matter-control.js'
 import { evolve } from './matter-objective.js'
 import { routeSelection, type MatterContext, type MatterRoute, type MatterSelection } from './matter-selection.js'
 import {
@@ -135,6 +137,45 @@ export class ChannelMatterService {
     return prior ? view(prior.record, this.clock()) : null
   }
 
+  private saveGroup(rows: MatterRecord[], at: string, records?: StagedRecords) {
+    if (rows.length === 1 || records) {
+      for (const row of rows) this.save(row, at, records)
+    } else {
+      for (const row of rows) {
+        row.version++
+        row.updatedAt = at
+        assess(row, at, false)
+      }
+      this.directory.saveMatterGroup(rows)
+      this.onChanged?.()
+      for (const row of rows) if (row.checkingSources) this.ports.verifyBeforeClose?.(row.id)
+    }
+    return view(rows[0]!, at)
+  }
+
+  private pauseWrites(context: MatterContext, prompt: string, requestId: string, targetId: string | undefined,
+    fingerprint: string, preview = false, records?: StagedRecords) {
+    const at = this.clock()
+    const rows = this.list(context.conversationId).filter(m => m.channelId === context.channelId &&
+      !closed(m) && m.status !== 'stopping' && m.projectId === context.projectId &&
+      (!targetId || m.id === targetId) && targets(m, context, prompt)).map(m => this.record(m.id))
+    if (!rows.length) conflict('未找到有权停写的修改，请核对事项、成员和工程。')
+    const group = rows.map(m => m.id)
+    const previous = rows[0]!.writeHolds?.find(h => h.group.length === rows.length &&
+      rows.every(row => h.group.includes(row.id) && row.writeHolds?.some(other =>
+        other.id === h.id && other.role === writeRestriction(prompt) && other.group.length === rows.length)))?.id
+    for (const row of rows) {
+      // Repeating the same stop refreshes one decision for the entire group.
+      const existing = row.writeHolds?.find(h => h.id === previous)
+      if (existing) existing.id = requestId
+      pause(row, context, prompt, requestId, group, at)
+      row.requests.push({ requestId, digest: fingerprint, assistantId: context.hostId, recipientIds: [] })
+    }
+    if (!preview) return this.saveGroup(rows, at, records)
+    assess(rows[0]!, at, false)
+    return view(rows[0]!, at)
+  }
+
   select(context: MatterContext, input: MatterSelection, preview = false, records?: StagedRecords): MatterRoute {
     const at = this.clock()
     const fingerprint = digest({ type: 'message', channelId: context.channelId, ...input,
@@ -148,6 +189,11 @@ export class ChannelMatterService {
     }
     const open = this.list(context.conversationId).filter(item => item.channelId === context.channelId &&
       !closed(item) && item.status !== 'stopping')
+    if (!input.newMatter && writeRestriction(input.prompt) && open.length) {
+      const matter = this.pauseWrites(context, input.prompt, input.requestId, input.matterId ?? input.replyMatterId,
+        fingerprint, preview, records)
+      return { matter, assistantId: input.recipientIds?.[0] ?? context.hostId, recipientIds: [], replayed: false }
+    }
     const { selectedId, recipientIds, assistantId, create } = routeSelection(context, input, open)
     const route = { recipientIds, assistantId, replayed: false }
     if (!selectedId && !create) return { ...route, matter: null }
@@ -175,6 +221,9 @@ export class ChannelMatterService {
       actorJobId: context.actorJobId, command: { ...command, version: undefined } })
     const previous = this.accepted(context.conversationId, command.requestId, fingerprint)
     if (previous) return { matter: view(previous.record, at), replayed: true }
+    if (command.action === 'pauseWrites') {
+      return { matter: this.pauseWrites(context, command.prompt, command.requestId, command.targetId, fingerprint), replayed: false }
+    }
     let record: MatterRecord
     if (command.action === 'create') {
       if (context.actorId) denied('助手不能代替用户手动建项。')
@@ -194,8 +243,8 @@ export class ChannelMatterService {
             !['running', 'waiting'].includes(actor.status) || actor.projectId !== (context.actorProjectId ?? null)) {
           denied('仅可由本事项仍有权的执行成员回报。')
         }
-        if (!['requestScope', 'version', 'evidence', 'block', 'checks'].includes(command.action) ||
-            (command.action === 'checks' && context.actorId !== record.hostId) ||
+        if (!['requestScope', 'version', 'evidence', 'block', 'checks', 'requireSources'].includes(command.action) ||
+            (['checks', 'requireSources'].includes(command.action) && context.actorId !== record.hostId) ||
             (command.action === 'requestScope' && (command.assistantId !== context.actorId || command.projectId !== actor.projectId))) {
           denied('助手不能代表用户作决定或替其他成员申请授权。')
         }
@@ -208,9 +257,25 @@ export class ChannelMatterService {
         conflict('正式交付状态已变化，请重新核对当前验收依据。')
       }
     }
+    if (command.action === 'reviewWrites') {
+      const hold = record.writeHolds?.find(h => h.id === command.holdId)
+      if (!hold) conflict('停写已处理，请刷新事项。')
+      const rows = [record, ...hold.group.filter(id => id !== record.id).map(id => this.record(id))]
+      for (const row of rows) {
+        if (row !== record && (closed(row) || row.status === 'stopping')) {
+          if (command.choices.some(c => c.matterId === row.id && c.resume)) conflict('已终止事项不能恢复。')
+          continue
+        }
+        accrue(row, at)
+        reconcileMembers(row, context, at)
+        review(row, context, command, at)
+      }
+      record.requests.push({ requestId: command.requestId, digest: fingerprint, assistantId: null, recipientIds: [] })
+      return { matter: this.saveGroup(rows.filter(row => !closed(row) && row.status !== 'stopping'), at), replayed: false }
+    }
     if (command.action === 'reconcileStop') {
       const round = record.rounds.find(item => item.jobId === command.jobId)
-      if (record.status !== 'stopping' || !round || round.delegationId || round.status !== 'unverifiable' ||
+      if ((record.status !== 'stopping' && !record.writeHolds?.some(h => h.jobIds.includes(command.jobId))) || !round || round.delegationId || round.status !== 'unverifiable' ||
           this.ports.isJobActive?.(command.jobId) !== false) {
         conflict('仅可核销已在本机核对退出、且不再活跃的直接轮次。委派任务请从原分工核对。')
       }
@@ -312,12 +377,12 @@ export class ChannelMatterService {
 
   canWrite(matterId: string, assistantId: string, projectId: string, checkout: string, relPath?: string): boolean {
     const m = this.get(matterId)
-    if (!m || closed(m) || m.status === 'stopping' || m.readOnly || m.proposedGoal || m.deliveries.length || m.deliveryAmbiguous ||
+    if (!m || held(m, assistantId) || closed(m) || m.status === 'stopping' || m.readOnly || m.proposedGoal || m.deliveries.length || m.deliveryAmbiguous ||
         m.unavailableMemberIds.includes(assistantId) || m.invitations.some(i => i.assistantId === assistantId && i.status === 'active')) return false
     const grants = m.scopes.filter(s => s.assistantId === assistantId && s.projectId === projectId && s.checkout === checkout)
-    if (relPath === undefined) return grants.some(s => s.status === 'approved')
-    return grants.findLast(s => s.status !== 'pending' &&
-      scopeCovers(s.scope, relPath))?.status === 'approved'
+    if (relPath === undefined) return grants.some(s => s.status === 'approved' && !s.completedPaths?.includes(s.scope))
+    const grant = grants.findLast(s => s.status !== 'pending' && scopeCovers(s.scope, relPath))
+    return grant?.status === 'approved' && !grant.completedPaths?.includes(relPath)
   }
 
   invitation(matterId: string, assistantId: string): MatterInvitation | null {
@@ -410,7 +475,7 @@ export class ChannelMatterService {
         // Never accrue across a restart. Preserve the last persisted sample.
         const task = record.tasks.find(item => item.jobId === round.jobId && item.id === round.delegationId)
         const observed = this.ports.recoveryStatus?.(round.jobId) ?? 'interrupted'
-        const status = record.status === 'stopping' && observed === 'interrupted'
+        const status = (record.status === 'stopping' || record.writeHolds?.some(h => h.jobIds.includes(round.jobId))) && observed === 'interrupted'
           ? task?.status === 'completed' || task?.status === 'canceled' || task?.status === 'failed' ? task.status : 'unverifiable'
           : observed
         const reason = status === 'unverifiable' ? '停止期间重启，原执行是否退出未证实。' : '工作台重启，请核对原执行结果。'

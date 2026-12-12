@@ -20,7 +20,10 @@ function rights(ctx: BotsRoutesContext, req: Request) {
 
 function project(item: ChannelMatter, { permissions }: ReturnType<typeof rights>): ChannelMatter {
   if (permissions.canManage) return item
-  item = { ...item, verifiedLabels: [], candidates: [], proposedGoal: undefined, originalGoal: undefined,
+  item = { ...item, writeHolds: undefined,
+    rounds: item.rounds.map(r => ({ ...r, pendingPaths: undefined })),
+    history: item.history.filter(h => !['reviewWrites', 'pauseWrites', 'proposeSource', 'replaceSource', 'keepSource', 'requireSources'].includes(h.action)),
+    scopes: item.scopes.map(s => ({ ...s, completedPaths: undefined })), sourceChange: undefined, checks: item.checks.map(c => ({ ...c, requiredSources: undefined })), verifiedLabels: [], candidates: [], proposedGoal: undefined, originalGoal: undefined,
     evidence: item.evidence.map(e => ({ ...e, files: undefined, unavailable: e.unavailable?.length ? ['请在本机核对'] : [] })) }
   if (permissions.canCoordinate) return redactPaths(item)
   // Never attach raw briefs, private history, approval payloads, evidence, or isolated conversation IDs to summaries.

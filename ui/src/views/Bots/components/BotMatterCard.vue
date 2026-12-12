@@ -105,21 +105,26 @@ const resultText = computed(() => {
     <p v-if="item.final || (item.nextStep && !item.blockers.includes(item.nextStep))" class="whitespace-pre-wrap">{{ resultText }}</p>
     <p v-if="summaryOnly" class="text-muted-foreground">仅可查看脱敏摘要，请回到本机核对原始证据和追踪。</p>
     <footer v-else class="flex flex-wrap items-center gap-2">
-      <Button v-if="manage && item.status === 'stopping' && item.rounds.some(row => !row.delegationId && row.status === 'unverifiable')" type="button" size="lg" @click="emit('action','reconcileStop')">核销已退出轮次</Button>
+      <Button v-if="manage && (item.status === 'stopping' || item.writeHolds?.length) && item.rounds.some(row => !row.delegationId && row.status === 'unverifiable')" type="button" size="lg" @click="emit('action','reconcileStop')">核销已退出轮次</Button>
       <template v-if="live">
-        <Button v-if="manage && item.proposedGoal" type="button" size="lg" @click="emit('action',item.objective === 'conflict' ? 'unlockRepair' : 'narrowGoal')">
+        <Button v-if="manage && item.writeHolds?.length" type="button" size="lg" @click="emit('action','reviewWrites')">
+          {{ item.writeHolds.some(h => h.group.length > 1) ? '核对停写范围' : item.writeHolds.some(h => item.rounds.some(r => !r.endedAt && h.jobIds.includes(r.jobId))) ? '核对在途结果' : '核对恢复范围' }}
+        </Button>
+        <Button v-if="manage && item.sourceChange" type="button" size="lg" @click="emit('action','replaceSource')">核对来源迁移</Button>
+        <Button v-if="manage && item.objective === 'clarifying'" type="button" size="lg" @click="emit('action','addRepair')">确认本次目标</Button>
+        <Button v-else-if="manage && item.proposedGoal" type="button" size="lg" @click="emit('action',item.objective === 'conflict' ? 'unlockRepair' : 'narrowGoal')">
           {{ item.objective === 'conflict' ? '补充决定' : '调整目标' }}
         </Button>
         <Button v-if="manage && item.takenOver && !item.blockers.length" type="button" size="lg" @click="emit('action','finish')">手动收尾</Button>
         <Button v-if="manage && (item.checkingSources || awaiting.some(c => checkLabel(item,c) === '暂无法核对'))" type="button" size="lg" @click="emit('action','verifySources')">重新核对来源</Button>
         <Button v-if="manage && item.deliveryAmbiguous" type="button" size="lg" @click="emit('action','linkDelivery')">选择原交付</Button>
-        <Button v-if="manage && !item.deliveryAmbiguous && !item.proposedGoal && missingApproval" type="button" size="lg" @click="emit('action','approveScope')">确认工程和动作</Button>
+        <Button v-if="manage && !item.deliveryAmbiguous && !item.proposedGoal && missingApproval && item.scopes.some(s => s.status === 'pending' && !item.writeHolds?.some(h => h.role === 'all' || h.actors.includes(s.assistantId)))" type="button" size="lg" @click="emit('action','approveScope')">确认工程和动作</Button>
         <template v-if="manage && item.status === 'signoff'">
           <Button type="button" size="lg" @click="emit('action','sign')">核对并签收</Button>
           <Button type="button" variant="outline" size="lg" @click="emit('action','return')">退回复验</Button>
         </template>
         <Button v-if="manage && item.status === 'recheck'" type="button" size="lg" @click="emit('action', Object.keys(item.versions).length ? 'evidence' : 'version')">核对版本并复验</Button>
-        <Button v-if="manage && !item.proposedGoal && !item.deliveryAmbiguous && item.status === 'blocked'" type="button" size="lg" @click="emit('action','decision')">补充决定</Button>
+        <Button v-if="manage && !item.proposedGoal && !item.sourceChange && !item.writeHolds?.length && !item.deliveryAmbiguous && item.status === 'blocked'" type="button" size="lg" @click="emit('action','decision')">补充决定</Button>
         <Button v-if="coordinate && (reports.length || item.takenOver)" type="button" variant="outline" size="lg" @click="emit('action','summarize')">
           {{ item.takenOver ? '手动汇总' : '只恢复汇总' }}</Button>
         <Button v-if="coordinate && item.takenOver" type="button" variant="outline" size="lg" @click="emit('manual')">手动办理一步</Button>

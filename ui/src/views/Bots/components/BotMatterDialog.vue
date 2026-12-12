@@ -14,6 +14,7 @@ import { listDeliveries, type DeliverySummary } from '@/services/workbench-deliv
 import { deliveryStatusLabel } from '@/features/bot-delivery'
 import type { useBotMatters } from '../hooks/useBotMatters'
 import { withdrawable, checkLabels, formatVersions, matterDialogTitles, minutes, nameOf, scopeLabels, signoffLabels, type MatterDialog } from '../schemas/channel-matter'
+import BotMatterChange from './BotMatterChange.vue'
 import BotMatterReview from './BotMatterReview.vue'
 
 const props = defineProps<{
@@ -29,6 +30,7 @@ const emit = defineEmits<{
 }>()
 const origin = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
 const item = props.action === 'create' ? undefined : props.matters.current
+const change = shallowRef<InstanceType<typeof BotMatterChange>>()
 const initialHost = props.channel.settings.defaultAssistantId
 const changed = computed(() => item ? item.id !== props.matters.current?.id || item.version !== props.matters.current.version
   : initialHost !== props.channel.settings.defaultAssistantId)
@@ -38,6 +40,7 @@ const selectable = computed(() => props.matters.canManage
 const inspecting = ['proof','trace'].includes(props.action)
 const title = props.action === 'summarize' && item?.takenOver ? '手动汇总' : matterDialogTitles[props.action]
 const confirmText: Partial<Record<MatterDialog, string>> = {
+  keepGoal: item?.objective === 'clarifying' ? '只问可行性，保留原目标' : '保留原目标',
   narrowGoal: '确认仅保留定位', confirmSource: '已对照原件，确认适用项', finish: '仅核对现有结果',
   approveScope: item?.objective === 'phased' ? '确认方案并批准所列修改' : '确认所选范围', requestScope: '提交申请', revokeScope: '撤销所选许可', invite: '确认邀请并共享',
   sign: '确认签收', return: '确认退回', create: '建立事项', takeover: '确认接管', resume: '确认恢复', terminate: '确认终止',
@@ -51,7 +54,7 @@ const loadingDeliveries = shallowRef(false)
 const form = reactive({
   goal: props.initialGoal || '', checks: '', readOnly: false, signoff: item?.signoff ?? 'default', assistant: '', reason: '', scope: '', impact: '',
   project: '', rounds: '', minutes: '', purpose: '', brief: '', expires: '', inviteId: '', deliveryId: '',
-  selected: props.action === 'approveScope' ? item?.scopes.filter(scope => scope.status === 'pending').map(scope => scope.id) ?? [] : [] as string[],
+  selected: props.action === 'approveScope' ? item?.scopes.filter(scope => scope.status === 'pending' && !item.writeHolds?.some(h => h.role === 'all' || h.actors.includes(scope.assistantId))).map(scope => scope.id) ?? [] : [] as string[],
   versionName: '', version: '', dependsOn: props.action === 'evidence' ? Object.keys(item?.versions ?? {}) : [] as string[],
   files: '', exitJob: '', checkedExit: false, independent: false, checkId: '', environment: '', source: '', steps: '', actual: '', uncovered: '', outcome: '',
 })
@@ -119,6 +122,7 @@ function buildCommand(reject: boolean, withdraw: boolean): MatterCommand {
   }
   if (!item || changed.value) throw new Error('事项已变化，请重新核对。')
   const base = { requestId, matterId: item.id, version: item.version }
+  if (change.value) return change.value.build(requestId)
   switch (action) {
     case 'withdrawScope':
       if (!form.selected.length) invalid('choices', '请选择非必要动作。')
@@ -227,6 +231,8 @@ function focusBack(event: Event) {
       </DialogHeader>
       <form class="matter-dialog-form" novalidate :aria-busy="saving" @submit.prevent="submit()">
         <div class="matter-dialog-body grid content-start gap-3 px-1 py-1 text-[13px]" :inert="saving || (!inspecting && !!matters.pending)">
+          <BotMatterChange v-if="item && ['reviewWrites','addRepair','requireSources','proposeSource','replaceSource','keepSource'].includes(action)"
+            ref="change" :action="action" :name="name" :project="project" :matters="matters" @action="next => emit('action', next)" />
           <BotMatterReview v-if="item && ['sign','trace','proof','finish','verifySources','takeover','resume','handover','terminate','summarize'].includes(action)"
             :item="item" :nodes="nodes" :catalog="catalog" :mode="action === 'trace' ? 'trace' : action === 'proof' || action === 'sign' ? 'proof' : 'control'"
             @trace="(traceId, id) => emit('trace', traceId, id)" @round="id => emit('round', id)" />
@@ -254,6 +260,7 @@ function focusBack(event: Event) {
             <p v-if="action === 'independentGoal'" class="hint">独立办理后，原许可失效，原检查留作历史。请重新明确验收条件。</p>
             <label v-if="action === 'independentGoal'" for="matter-goal">业务差异和独立目标<Textarea id="matter-goal" v-model="form.goal" placeholder="说明不同的业务对象、工程或交付范围" /></label>
           </template>
+          <p v-if="action === 'keepGoal' && item?.objective === 'clarifying'">按原查因条件重新核对已收到的结论。不会启动修复或声称已修复。</p>
           <p v-if="action === 'finish'" class="hint">仅重判已有证据与回执，不新增派发，不追加预算。有修改时仍按原约定签收。</p>
           <p v-if="action === 'takeover'" class="hint">确认后暂停排队、派发、重试和自动汇总。已启动的轮次可以继续，原专项审批仍独立办理。独立交付继续运行。</p>
           <p v-else-if="action === 'resume'" class="hint">只接续未完成且有权的工作，保留已有结果和预算。缺少必要条件时维持暂停。</p>
@@ -448,8 +455,8 @@ function focusBack(event: Event) {
             <Button v-if="preview" type="button" size="lg" variant="outline" :disabled="saving" @click="preview = false">返回编辑</Button>
             <Button type="button" size="lg" variant="outline" :disabled="saving" @click="emit('close')">{{ inspecting ? '关闭' : '取消' }}</Button>
             <Button v-if="matters.pending && !saving" type="button" size="lg" :disabled="matters.loading" @click="verify">核对原操作</Button>
-            <Button v-else-if="!inspecting" type="submit" size="lg" :disabled="!selectable || saving || changed || (action === 'approveScope' && (!form.selected.length || (item?.objective === 'phased' && !finding?.passed)))" :variant="['terminate','revokeInvite','revokeScope'].includes(action) ? 'destructive' : 'default'">
-              {{ saving ? '正在办理…' : action === 'invite' && !preview ? '预览共享内容' : confirmText[action] || title }}
+            <Button v-else-if="!inspecting" type="submit" size="lg" :disabled="!selectable || saving || changed || change?.blocked || (action === 'approveScope' && (!form.selected.length || (item?.objective === 'phased' && !finding?.passed)))" :variant="['terminate','revokeInvite','revokeScope'].includes(action) ? 'destructive' : 'default'">
+              {{ saving ? '正在办理…' : action === 'invite' && !preview ? '预览共享内容' : change?.label || confirmText[action] || title }}
             </Button>
           </DialogFooter>
         </div>
@@ -484,7 +491,10 @@ function focusBack(event: Event) {
 .matter-dialog .choice { display: flex; align-items: center; gap: 10px; background: var(--muted, var(--brand-color-bg-layout)); padding: 10px; border-radius: 8px; cursor: pointer; }
 .matter-dialog .hint { color: var(--muted-foreground, var(--brand-color-text-secondary)); line-height: 1.6; font-size: 12px; }
 .matter-dialog [data-slot="select-trigger"] { min-height: 34px; }
-.matter-dialog button { border-radius: 8px; }
+.matter-dialog button:not([role="checkbox"]) { border-radius: 8px; }
+.matter-dialog label.hold-choice { display: flex; align-items: center; gap: 9px; cursor: pointer; }
+.matter-dialog .hold-choice [role="checkbox"] { border-radius: 4px; }
+.matter-dialog .hold-choice [role="checkbox"][aria-checked="false"] { background: var(--background); border: 1px solid var(--muted-foreground); }
 @media (max-width: 640px), (max-height: 540px) {
   .matter-dialog[data-slot="dialog-content"], .matter-dialog-form { gap: 10px; }
   .matter-dialog[data-slot="dialog-content"] { padding: 16px; }

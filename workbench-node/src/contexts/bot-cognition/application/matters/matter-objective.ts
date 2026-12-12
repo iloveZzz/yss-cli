@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { MatterCheck, MatterScope } from '../../../../protocol/contracts/bot-matter.js'
 import type { MatterRecord } from '../../infrastructure/bot-cognition-repositories.js'
-import { explicitReadOnly, instructionText, phasedRepair, requiresRepair } from './matter-selection.js'
+import { explicitReadOnly, instructionText, phasedRepair, possibleUpgrade, requiresRepair } from './matter-selection.js'
 
 export function addCheck(m: MatterRecord, expected: string, purpose?: MatterCheck['purpose']) {
   if (m.checks.some(c => c.expected === expected || (purpose && c.purpose === purpose))) return
@@ -25,6 +25,7 @@ function retire(m: MatterRecord, at: string, reason: string, all: boolean) {
 export function upgrade(m: MatterRecord, text: string, at: string, phased = false) {
   if (m.needsRepair && m.objective === 'conflict') retire(m, at, '解除只读后重新申请', true)
   if (!m.needsRepair || phased) {
+    if (m.signoff === 'automatic' && m.goal !== text) m.signoff = 'default'
     retire(m, at, '目标升级，旧许可不适用于本次修复', phased)
     m.repairFiles = []
   }
@@ -48,6 +49,9 @@ export function evolve(m: MatterRecord, prompt: string, at: string) {
     if (m.objective === 'conflict') return
     m.objective = 'narrowing'
     m.proposedGoal = text
+  } else if (!m.needsRepair && !m.proposedGoal && possibleUpgrade(text)) {
+    m.proposedGoal = text
+    m.objective = 'clarifying'
   } else if (requiresRepair(text)) {
     if (m.readOnly && m.objective !== 'phased') {
       m.objective = 'conflict'

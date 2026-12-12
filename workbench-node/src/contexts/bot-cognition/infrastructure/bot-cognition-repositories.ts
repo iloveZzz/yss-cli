@@ -150,6 +150,14 @@ export class BotDirectoryRepository {
     return this.collection(kind).save(id, payload)
   }
 
+  saveMatterGroup(items: MatterRecord[]): void {
+    const kind = 'botChannelMatter'
+    this.store.commitEffects({
+      records: items.map(m => ({ kind, id: m.id, payload: matterRecordSchema.parse(m) })),
+      guards: items.map(m => ({ kind, id: m.id, expectedVersion: m.version - 1 })),
+    })
+  }
+
   saveMatter(matter: MatterRecord, expectedVersion: number | null): void {
     const kind = 'botChannelMatter'
     const { id } = matter

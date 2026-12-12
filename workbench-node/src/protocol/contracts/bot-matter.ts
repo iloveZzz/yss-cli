@@ -23,6 +23,7 @@ const scopeFields = {
 }
 const scope = z.object({
   ...scopeFields, id, status: z.enum(['pending', 'approved', 'rejected', 'revoked']),
+  completedPaths: z.array(required).optional(),
   withdrawnAt: timestamp.optional(), withdrawal: required.optional(), purpose: z.enum(['repair', 'other']).optional(),
   requestedAt: timestamp, decidedAt: timestamp.nullable(),
 })
@@ -44,14 +45,17 @@ const delivery = z.object({
 })
 export type MatterDelivery = z.infer<typeof delivery>
 
+const evidenceFiles = z.array(z.object({ projectId: versionName, path: z.string().trim().min(1).max(1024) })).max(100)
+const requiredSources = z.object({ names: z.array(versionName).min(1), files: evidenceFiles })
 const check = z.object({
+  requiredSources: requiredSources.optional(),
+  needsSources: z.boolean().optional(),
   purpose: z.enum(['diagnosis','repair','retest']).optional(),
   id, expected: required, status: z.enum(['pending', 'passed', 'failed', 'stale', 'returned']),
   evidenceId: id.nullable(), reason: z.string().nullable(),
 })
 export type MatterCheck = z.infer<typeof check>
 
-const evidenceFiles = z.array(z.object({ projectId: versionName, path: z.string().trim().min(1).max(1024) })).max(100)
 const evidenceFields = {
   files: evidenceFiles.optional(),
   checkId: id, actual: required, passed: z.boolean(), source: required, environment: required,
@@ -65,6 +69,7 @@ const evidence = z.object({
 export type MatterEvidence = z.infer<typeof evidence>
 
 const round = z.object({
+  writable: z.boolean().optional(), pendingPaths: z.array(z.string()).optional(),
   jobId: id, assistantId: id, projectId: id.nullable(), automatic: z.boolean(), requestId: id.nullable(),
   delegationId: id.nullable(), batchId: id.nullable(),
   status: z.enum(['running', 'waiting', 'completed', 'failed', 'interrupted', 'canceled', 'unverifiable']),
@@ -96,8 +101,16 @@ export type MatterReceipt = z.infer<typeof receipt>
 export const channelMatterSchema = z.object({
   id, channelId: id, conversationId: id, projectId: id, version: z.int().positive(),
   goal: required, source: z.enum(['manual', 'message']), sourceRequestId: id, hostId: id, recipientIds: ids,
+  writeHolds: z.array(z.object({
+    id, role: z.enum(['frontend', 'backend', 'all']), actors: ids, scopeIds: ids, jobIds: ids,
+    group: ids, prompt: required, at: timestamp,
+  })).optional(),
+  sourceChange: z.object({
+    from: versionName, to: versionName, reason: required, proof: required, checkIds: ids,
+    files: evidenceFiles, proposedAt: timestamp,
+  }).optional(),
   checkingSources: z.boolean().optional(),
-  objective: z.enum(['repair', 'phased', 'conflict', 'narrowing', 'diagnosis']).optional(),
+  objective: z.enum(['repair', 'phased', 'conflict', 'narrowing', 'diagnosis', 'clarifying']).optional(),
   proposedGoal: required.optional(),
   originalGoal: required.optional(),
   candidates: z.array(delivery).optional(),
@@ -128,7 +141,12 @@ export const matterCommandSchema = z.discriminatedUnion('action', [
     signoff: signoff.optional(), readOnly: z.boolean().optional(),
   }),
   z.object({ ...common, action: z.enum(['takeover', 'resume', 'terminate', 'sign']) }),
-  z.object({ ...common, action: z.enum(['unlockRepair', 'narrowGoal', 'verifySources', 'finish', 'keepGoal']) }),
+  z.object({ ...common, action: z.enum(['unlockRepair', 'narrowGoal', 'verifySources', 'finish', 'keepGoal', 'addRepair']) }),
+  z.object({ action: z.literal('pauseWrites'), requestId, prompt: required, targetId: id.optional() }),
+  z.object({ ...common, action: z.literal('reviewWrites'), holdId: id, choices: z.array(z.object({
+    matterId: id, version: z.int().positive(), resume: z.boolean(),
+    verifiedExit: z.boolean().optional(), partial: z.array(z.object({ scopeId: id, path: required })).optional(),
+  })).min(1) }),
   z.object({ ...common, action: z.literal('withdrawScope'), scopeIds: selection, reason: required }),
   z.object({ ...common, action: z.literal('confirmSource'), name: versionName, value: required, source: required, checkIds: selection }),
   z.object({ ...common, action: z.literal('independentGoal'), goal: required }),
@@ -143,6 +161,9 @@ export const matterCommandSchema = z.discriminatedUnion('action', [
   z.object({ ...common, action: z.literal('revokeInvite'), invitationId: id }),
   z.object({ ...common, action: z.literal('requestScope'), ...scopeFields }),
   z.object({ ...common, action: z.enum(['approveScope', 'rejectScope', 'revokeScope']), scopeIds: selection, signoff: signoff.optional() }),
+  z.object({ ...common, action: z.literal('requireSources'), checkId: id, ...requiredSources.shape }),
+  z.object({ ...common, action: z.literal('proposeSource'), from: versionName, to: versionName, reason: required, proof: required, files: evidenceFiles.min(1) }),
+  z.object({ ...common, action: z.enum(['keepSource', 'replaceSource']) }),
   z.object({ ...common, action: z.literal('checks'), checks }),
   z.object({ ...common, action: z.literal('linkDelivery'), deliveryId: id }),
   z.object({ ...common, action: z.literal('version'), name: versionName, value: required, dependsOn: ids.optional() }),

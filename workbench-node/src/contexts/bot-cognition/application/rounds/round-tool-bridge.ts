@@ -456,6 +456,7 @@ export async function startRoundEditServer(input: {
             }
             signal.throwIfAborted()
             await verifyWriteScope(target.path)
+            if (params.matterId) ctx.matters!.service.updateRound(params.matterId, jobId, { status: 'running', pendingPath: target.path })
           },
         }
       : {}),
@@ -531,6 +532,7 @@ export async function startRoundEditServer(input: {
     },
     onFileWriteFailed: (evt) => {
       if (!hasCheckout) return
+      if (params.matterId) ctx.matters!.service.updateRound(params.matterId, jobId, { status: 'running', failedPath: evt.path })
       ctx.store.commitEffects({
         events: [
           {

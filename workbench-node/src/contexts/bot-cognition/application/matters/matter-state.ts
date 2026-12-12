@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
 import type { ChannelMatter, MatterRound, MatterTask } from '../../../../protocol/contracts/bot-matter.js'
 import type { MatterRecord } from '../../infrastructure/bot-cognition-repositories.js'
+import { coverage, publishSources, validScope } from './matter-requirements.js'
 import { addCheck, upgrade } from './matter-objective.js'
 import { availableHost, explicitReadOnly, instructionText, phasedRepair, requiresRepair, type MatterContext } from './matter-selection.js'
 
@@ -52,6 +53,15 @@ export function newMatter(
     addCheck(record, '研发排查结果')
     addCheck(record, 'QA 独立核查结果')
   }
+  const request = instructionText(goal)
+  if (/前端.{0,6}抓包/.test(request) && /后端.{0,6}查日志/.test(request)) {
+    addCheck(record, '前端抓包结果')
+    addCheck(record, '后端日志核查结果')
+  }
+  if (/产品.{0,8}验收标准/.test(request) && /研发.{0,8}工作量/.test(request)) {
+    addCheck(record, '产品提供验收标准')
+    addCheck(record, '研发提供工作量评估')
+  }
   return record
 }
 
@@ -96,10 +106,11 @@ export function checkStart(matter: ChannelMatter, automatic: boolean) {
   if (reason) conflict(reason)
 }
 
-export function validScope(path: string): boolean {
-  if (!path || /[\\:*?"<>|\u0000-\u001f]/.test(path)) return false
-  return path.replace(/\/$/, '').split('/').every(part =>
-    Boolean(part) && part !== '.' && part !== '..' && part === part.trim() && !part.endsWith('.'))
+export { validScope }
+
+export function heldInFlight(m: ChannelMatter, hold: NonNullable<ChannelMatter['writeHolds']>[number]) {
+  return m.rounds.some(r => hold.jobIds.includes(r.jobId) && running(r)) ||
+    m.tasks.some(t => t.jobId && hold.jobIds.includes(t.jobId) && unfinished(t))
 }
 
 export function scopeCovers(scope: string, path: string) {
@@ -134,6 +145,7 @@ export function expireInvitations(matter: MatterRecord, at: string) {
 }
 
 export function reconcileMembers(matter: MatterRecord, context: MatterContext, at: string) {
+  publishSources(matter, context)
   if (!matter.deliveries.length && context.matchingDeliveries) {
     const matches = context.matchingDeliveries(instructionText(matter.goal))
     if (matches.length === 1 && matches[0]?.trusted && !matter.deliveryAmbiguous) matter.deliveries = matches
@@ -170,7 +182,8 @@ export function complete(matter: MatterRecord, at: string, signed: boolean) {
   const origin = signed ? '用户已签收' : '按当前约定和有效证据自动报结'
   const changes = matter.changedFiles.length ? '涉及 ' + matter.changedFiles.length + ' 处文件变更' : '未记录文件变更'
   const evidence = matter.evidence.filter(e => matter.checks.some(check => check.evidenceId === e.id))
-  const versions = Object.entries(matter.versions).map(([name, version]) => name + ' ' + version).join(' × ')
+  const used = new Set(evidence.flatMap(e => e.dependsOn))
+  const versions = Object.entries(matter.versions).filter(([name]) => used.has(name)).map(([name, version]) => name + ' ' + version).join(' × ')
   const uncovered = [...new Set(evidence.map(e => e.uncovered).filter(Boolean))].join('、')
   matter.final = [origin, matter.objective === 'diagnosis' ? (matter.changedFiles.length ? '仅完成定位，既有修改仍需核对' : '仅完成定位，未修复') : matter.goal, changes, versions, '已验证 ' + matter.checks.length + ' 项',
     '未覆盖范围：' + (uncovered || '未说明')].filter(Boolean).join('。')
@@ -210,13 +223,13 @@ export function missingReceipt(matter: MatterRecord) {
 }
 
 export function readyToClose(matter: MatterRecord, checking = false) {
-  return !matter.proposedGoal && matter.objective !== 'phased' && !inFlight(matter) && !unprocessed(matter).length && !missingReceipt(matter) && !unresolved(matter).length &&
+  return !matter.writeHolds?.length && !matter.sourceChange && !matter.proposedGoal && matter.objective !== 'phased' && !inFlight(matter) && !unprocessed(matter).length && !missingReceipt(matter) && !unresolved(matter).length &&
     !pendingScope(matter) &&
     !matter.unavailableMemberIds.length && (!matter.hostUnavailable || matter.takenOver) &&
     !matter.budget.blockReason && !matter.deliveryAmbiguous && (!matter.needsRepair || matter.repairFiles?.length || matter.deliveries.some(d => d.accepted)) &&
     matter.deliveries.every(d => d.accepted && !d.gaps.length) &&
     matter.checks.length > 0 && matter.checks.every(check => check.status === 'passed' &&
-      matter.evidence.some(e => e.id === check.evidenceId && e.passed && !e.stale && (checking || !e.unavailable?.length) &&
+      matter.evidence.some(e => e.id === check.evidenceId && !coverage(check, { names: e.dependsOn, files: e.files ?? [] }) && e.passed && !e.stale && (checking || !e.unavailable?.length) &&
         e.dependsOn.every(name => e.versions[name] === matter.versions[name])))
 }
 
@@ -243,6 +256,14 @@ export function assess(matter: MatterRecord, at: string, allowAuto = true) {
   const uncertain = matter.tasks.some(task => task.status === 'unverifiable') || matter.rounds.some(round => round.status === 'unverifiable')
   const active = inFlight(matter)
   matter.checkingSources = false
+  for (const hold of matter.writeHolds ?? []) {
+    const target = hold.role === 'frontend' ? '前端' : hold.role === 'backend' ? '后端' : '本项'
+    gaps.push(target + (heldInFlight(matter, hold) ? '停写待核对，正在确认在途修改。' :
+      hold.group.length > 1 ? '修改已暂停，请核对涉及的 ' + hold.group.length + ' 件事项。' : '已停写。核对原许可和剩余工作后才能继续修改。'))
+  }
+  if (matter.sourceChange) gaps.push('等待本机用户核对验收来源迁移。')
+  if (matter.checks.some(c => c.needsSources)) gaps.push('请明确联调涉及的必需工程。')
+  if (matter.objective === 'clarifying') gaps.push('请确认只问可行性，还是追加修复与复验。原证据保留，暂停收尾。')
   if (matter.objective === 'conflict') gaps.push('与全程只读冲突，请先确认是否解除限制并升级目标。')
   if (matter.objective === 'narrowing') gaps.push('等待确认是否仅保留定位。')
   if (matter.objective === 'phased') gaps.push('先只读定位，确认方案和所列范围后才能修复。')
@@ -268,7 +289,7 @@ export function assess(matter: MatterRecord, at: string, allowAuto = true) {
     const change = matter.checks.find(c => c.status === 'stale')?.reason?.split('，')[0]
     gaps.push((change ? change + '。' : '') + affected + ' 项需复验，' + retained + ' 项保留。旧签收不生效。')
   }
-  const roles = matter.checks.filter(c => c.status === 'pending' && ['研发排查结果', 'QA 独立核查结果'].includes(c.expected))
+  const roles = matter.checks.filter(c => c.status === 'pending' && ['研发排查结果', 'QA 独立核查结果', '产品提供验收标准', '研发提供工作量评估', '前端抓包结果', '后端日志核查结果'].includes(c.expected))
   if (roles.length) gaps.push('尚缺' + roles.map(c => c.expected).join('、') + '。')
   if (matter.checks.some(check => check.status === 'pending')) gaps.push('尚缺验收证据。')
   if (matter.needsRepair && !matter.repairFiles?.length && !matter.deliveries.some(d => d.accepted)) gaps.push('修复目标尚无实际修改记录。')
@@ -292,7 +313,7 @@ export function assess(matter: MatterRecord, at: string, allowAuto = true) {
       return
     }
     matter.status = 'signoff'
-  } else if (matter.proposedGoal || unavailable.length || uncertain || matter.deliveryAmbiguous || matter.hostUnavailable || matter.unavailableMemberIds.length) matter.status = 'blocked'
+  } else if (matter.writeHolds?.length || matter.sourceChange || matter.proposedGoal || unavailable.length || uncertain || matter.deliveryAmbiguous || matter.hostUnavailable || matter.unavailableMemberIds.length) matter.status = 'blocked'
   else if (scope?.status === 'pending') matter.status = 'authorization'
   else if (active) matter.status = 'running'
   else if (pending) matter.status = 'summary'

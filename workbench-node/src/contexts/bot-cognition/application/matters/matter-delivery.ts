@@ -47,11 +47,13 @@ function business(value: string) {
 
 function subject(value: string) {
   return normalized(value)
+    .replace(/(?:翻页|分页|换页)(?:后)?(?:跳回|回到|返回|跳到|回了?)(?:首页|第[一1]页)/g, '分页回首页')
     .replace(/翻页|第[一二三四五六七八九\d]+页|换页|页码/g, '分页')
     .replace(/请|前后端|前端|后端|修复|修正|解决|失效|故障|跟进|异常|问题|一起|处理|列表|的/g, '')
 }
 
 export function matchingDeliveries(rows: ModelRow[], goal: string, readable: (id: string) => boolean, projectIds: string[] = []) {
+  const excluded = /(?:不(?:要|用|必|再)?|别|禁止)(?:自动)?(?:关联|挂接|绑定)|仅(?:供)?参考|只(?:是)?参考|两件事|(?:仅|只)(?:查询|查看|查一下)/.test(goal)
   const text = normalized(goal)
   if (!text) return []
   const target = business(goal.replace(/[a-z0-9]+[-_.][a-z0-9._-]+/gi, ' '))
@@ -76,9 +78,9 @@ export function matchingDeliveries(rows: ModelRow[], goal: string, readable: (id
     })
     if (!explicit && (mismatch || !related)) return []
     const scopeMatches = subject(delivery.scope)
-    const consistent = scopeMatches.length >= 2 && (subject(text).includes(scopeMatches) ||
-      (overlap && subject(text).includes('分页') && scopeMatches.includes('分页')))
-    return [{ ...delivery, trusted: explicit && sameProject && !mismatch && related &&
+    const consistent = scopeMatches.length >= 2 && subject(text).includes(scopeMatches)
+    if (excluded && (!consistent || mismatch || /仅查询|只查询|只查看/.test(goal))) return []
+    return [{ ...delivery, trusted: !excluded && explicit && sameProject && !mismatch && related &&
       (!domain.size || overlap) && consistent }]
   })
 }

@@ -4,6 +4,8 @@ import { BOT_CHANNEL_MATTER_KIND, type ChannelMatter } from '../../../../protoco
 import type { ModelRow } from '../../../../store.js'
 import { asArray, asObject, type sendSchema } from '../local-bot-prompt.js'
 import type { RoundInternalOptions, RoundRuntimeContext } from '../rounds/round-types.js'
+import { writeRestriction } from '../../../../protocol/contracts/bot-matter-control.js'
+import { held } from './matter-write-control.js'
 import type { MatterSelection } from './matter-selection.js'
 
 type Request = z.infer<typeof sendSchema>
@@ -85,6 +87,9 @@ export function planMatter(
     if (expert) runtime.assertAccess(matter.id, req.assistantId, null, true, internal.delegation?.matterInvitationId)
     runtime.assertStart(matter.id, automatic)
   } else if (channel && !restricted && !background) {
+    if (!req.newMatter && writeRestriction(req.prompt) && internal?.homeOwner === false && runtime.service.hasOpen(convId)) {
+      throw new WorkbenchError('FORBIDDEN', '请在本机有权频道中发送停写决定。', 403)
+    }
     runtime.reconcile(convId)
     const defaultId = asObject(channel.settings).defaultAssistantId
     const ids = req.recipientIds ?? (req.assistantId !== defaultId && !req.matterId ? [req.assistantId] : [])
@@ -113,7 +118,7 @@ export function planMatter(
   }
   const before = signature()
   return {
-    id, expert, assignedIds, readOnly: matter?.readOnly || !!matter?.proposedGoal || matter?.deliveryAmbiguous ||
+    id, expert, assignedIds, readOnly: (matter && held(matter, req.assistantId)) || matter?.readOnly || !!matter?.proposedGoal || matter?.deliveryAmbiguous ||
       (matter?.objective === 'repair' && !matter.scopes.some(s => s.status === 'approved' && s.assistantId === req.assistantId)),
     preflight: assignedIds?.length && matter
       ? () => runtime.verifyRecipients(assignedIds!, matter!.projectId, ctx.store.directory) : undefined,
@@ -142,7 +147,7 @@ export function planMatter(
         conflict('事项授权已变化，未启动写入。')
       }
       runtime.service.startRound(id, {
-        jobId, assistantId: req.assistantId, automatic, projectId,
+        writable: writing, jobId, assistantId: req.assistantId, automatic, projectId,
         delegationId: internal?.delegation?.delegationId, batchId: internal?.delegationWakeup?.batchId,
         requestId: req.requestId,
       }, records)

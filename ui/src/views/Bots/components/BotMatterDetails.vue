@@ -46,7 +46,9 @@ const projects = computed(() => [...new Set([props.item.projectId,
         <summary>修改范围 · {{ item.scopes.length }} 项 <span v-if="pendingScopes.length" class="font-medium text-amber-800"> · {{ pendingScopes.length }} 待确认</span></summary>
         <div v-for="scope in item.scopes" :key="scope.id" class="mt-2 rounded-md bg-muted/60 p-2">
           <strong>{{ project(scope.projectId) }} · {{ name(scope.assistantId) }}</strong>
-          <p>{{ scopeLabels[scope.status] }} · {{ scope.scope }}</p><p>检出 {{ scope.checkout }}</p><p>{{ scope.impact }}</p>
+          <p>{{ scopeLabels[scope.status] }} · {{ scope.scope }}</p>
+          <p v-if="item.writeHolds?.some(h => h.role === 'all' || h.actors.includes(scope.assistantId))" class="text-amber-800">当前停写，原许可不能放行</p>
+          <p v-if="scope.completedPaths?.length">恢复时已跳过 {{ scope.completedPaths.length }} 个已完成文件</p><p>检出 {{ scope.checkout }}</p><p>{{ scope.impact }}</p>
           <p v-if="scope.withdrawnAt">已撤回 · {{ scope.withdrawal }}</p>
         </div>
       </details>
@@ -77,12 +79,16 @@ const projects = computed(() => [...new Set([props.item.projectId,
         <CircleAlert v-else class="mt-1 size-3.5 shrink-0 text-amber-700" />
         <span>{{ check.expected }}
           <small class="block text-muted-foreground">{{ checkLabel(item, check) }}<template v-if="check.evidenceId"> · {{ formatVersions(item.evidence.find(entry => entry.id === check.evidenceId)?.versions ?? {}, project) }}</template></small>
+          <small v-if="check.requiredSources" class="block text-muted-foreground">需要 · {{ check.requiredSources.names.map(project).join(' × ') }}</small>
+          <small v-if="check.needsSources" class="block text-amber-800">请明确本项的必需工程</small>
           <small v-if="check.reason && !check.reason.includes('→')" class="block text-amber-800">{{ check.reason }}</small>
         </span>
       </div>
       <div class="flex flex-wrap gap-1">
         <Button type="button" variant="link" @click="emit('action','proof')"><FileCheck />查看证据</Button>
         <template v-if="editable">
+          <Button v-if="item.checks.length && !item.sourceChange" type="button" variant="link" @click="emit('action','requireSources')">明确验收来源</Button>
+          <Button v-if="!item.deliveries.length && !item.deliveryAmbiguous && !item.sourceChange && item.checks.some(c => c.requiredSources)" type="button" variant="link" @click="emit('action','proposeSource')">提出来源迁移</Button>
           <Button type="button" variant="link" @click="emit('action','checks')">补充条件</Button>
           <Button type="button" variant="link" @click="emit('action','version')">登记版本</Button>
           <Button v-if="item.checks.length && Object.keys(item.versions).length" type="button" variant="link" @click="emit('action','evidence')">登记实测</Button>

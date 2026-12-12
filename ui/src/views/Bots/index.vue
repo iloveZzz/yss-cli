@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { writeRestriction } from '../../../../workbench-node/src/protocol/contracts/bot-matter-control'
 import { vWorkbenchArrival } from '@/hooks/useWorkbenchMotion'
 import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
@@ -1999,7 +2000,29 @@ async function handleHandoffOpened(newConvId: string) {
   await state.choose(newConvId)
 }
 
+// A stop is a control decision, not a follow-up to queue behind an active host.
+const stoppingWrites = computed(() => !!channelOwner.value && !editor.value?.newMatter && matters.canStop && matters.unfinished.length > 0 &&
+  !!writeRestriction(editor.value?.text ?? ''))
+async function stopWrites() {
+  const prompt = editor.value?.text.trim()
+  const cid = selected.value
+  const key = draftKey.value
+  if (!prompt || !cid || !stoppingWrites.value || matters.busy) return
+  try {
+    const row = await matters.submit({ action: 'pauseWrites', requestId: crypto.randomUUID(), prompt,
+      targetId: targetMatter.value?.id || matters.currentId || undefined })
+    if (selected.value !== cid || draftKey.value !== key) return
+    if (editor.value?.text.trim() === prompt) state.changeDraft('')
+    await matters.refresh()
+    await selectMatter(cid, row.id)
+    if (matters.current?.writeHolds?.some(h => h.group.length > 1)) openMatterDialog('reviewWrites')
+  } catch (cause) {
+    if (selected.value === cid) imageUploadNotice.value = errorMessage(cause)
+  }
+}
+
 function send() {
+  if (stoppingWrites.value) { void stopWrites(); return }
   if (dshReadOnlyView.value || isStalled.value) return
   const raw = editor.value?.text.trim() ?? ''
   // FR-06.1: Intercept `/learn` explicitly WITHOUT mutating draft, WITHOUT consuming edit grant, WITHOUT sending chat round!
@@ -3236,7 +3259,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 </button>
               </div>
               <div class="bot-composer-actions">
-                <Button v-if="active && !dshReadOnlyView && (!channelOwner || !matters.summaryOnly)" size="icon" type="button" variant="outline" class="bot-send-btn bot-stop-btn" aria-label="停止运行"
+                <Button v-if="stoppingWrites" type="button" :disabled="matters.busy" @click="send">发送并停写</Button>
+                <Button v-else-if="active && !dshReadOnlyView && (!channelOwner || !matters.summaryOnly)" size="icon" type="button" variant="outline" class="bot-send-btn bot-stop-btn" aria-label="停止运行"
                   :disabled="active.status === 'stopping' || inFlight.has(selected)" @click="handleStopButtonClick"><Square :size="14" /></Button>
                 <Button v-else-if="optimisticRound" size="icon" type="button" class="bot-send-btn" aria-label="正在发送" disabled>
                   <Loader2 :size="15" class="animate-spin" aria-hidden="true" />

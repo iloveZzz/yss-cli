@@ -2,6 +2,9 @@ import { isDeepStrictEqual } from 'node:util'
 import type { MatterCommand, MatterDelivery, MatterScope } from '../../../../protocol/contracts/bot-matter.js'
 import { assertNoStructuredSecrets, normalizeForSuppression } from '../../domain/bot-memory-security.js'
 import type { MatterRecord } from '../../infrastructure/bot-cognition-repositories.js'
+import { held } from './matter-write-control.js'
+import { sourceDecision } from './matter-source-change.js'
+import { coverage, retainSources, publishSources } from './matter-requirements.js'
 import { addCheck, narrow, repairScope, upgrade } from './matter-objective.js'
 import { availableHost, explicitReadOnly, instructionText, phasedRepair, requiresRepair, type MatterContext } from './matter-selection.js'
 import {
@@ -86,8 +89,9 @@ function addEvidence(
   }
   const dependsOn = dependencies(matter, command.dependsOn.length ? command.dependsOn : versionNames)
   const adopted = Object.fromEntries(Object.entries(versions).filter(([name]) => dependsOn.includes(name)))
-  const engineering = dependsOn.filter(id => !context.projectIds || context.projectIds.includes(id))
-  if (/跨(?:仓|工程|项目)|联调|前后端/.test(check.expected) && engineering.length < 2) reject('跨工程验收项需要登记实际参与的工程版本。')
+  const supplied = { names: dependsOn, files: command.files ?? [] }
+  const gap = coverage(check, supplied)
+  if (passed && !gap) retainSources(check, supplied)
   if (command.files?.some(file => !dependsOn.includes(file.projectId))) reject('取证文件必须属于实际采用的工程。')
   if (dependsOn.some(name => matter.versions[name] !== versions[name])) {
     conflict('实际取证版本与当前依赖不符，请先核对采用的全部工程版本。')
@@ -106,12 +110,13 @@ function addEvidence(
   matter.evidence.push({
     files: command.files, unavailable,
     id: evidenceId, checkId: check.id, expected: check.expected, actual, passed, source, environment, steps,
-    versions: adopted, dependsOn, independent, uncovered, at, stale: false, assistantId: context.actorId ?? null,
+    versions: adopted, dependsOn, independent, uncovered, at, stale: !!gap, assistantId: context.actorId ?? null,
     jobId: context.actorJobId ?? null, projectId: context.actorProjectId ?? null,
   })
   check.evidenceId = evidenceId
-  check.status = passed && !conflicting ? 'passed' : 'failed'
-  check.reason = conflicting ? '同一环境、步骤和版本的不同来源结论矛盾，请核对并复验。' : passed ? null : actual
+  check.status = gap ? 'stale' : passed && !conflicting ? 'passed' : 'failed'
+  check.reason = gap ?? (conflicting ? '同一环境、步骤和版本的不同来源结论矛盾，请核对并复验。' : passed ? null : actual)
+  if (gap) return
   const blockedProject = matter.rounds.find(item => item.jobId === matter.blockEvent)?.projectId
   if (fresh && (!blockedProject || blockedProject === context.actorProjectId ||
       dependsOn.some(name => name === blockedProject || matter.versionProjects[name] === blockedProject))) clearBlock(matter)
@@ -144,6 +149,7 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
     case 'create':
       if (!availableHost(context, matter.hostId)) conflict('默认助手无法主持协作，请先更换。')
       addChecks(matter, command.checks ?? [])
+      publishSources(matter, context)
       matter.signoff = command.signoff ?? matter.signoff
       matter.readOnly ||= command.readOnly ?? false
       if (command.readOnly && matter.needsRepair) {
@@ -161,7 +167,21 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       narrow(matter, at)
       note('已确认仅保留定位，未验收修复。')
       break
+    case 'addRepair':
+      if (matter.objective !== 'clarifying') conflict('当前没有待澄清的修复目标。')
+      if (matter.readOnly) {
+        matter.objective = 'conflict'
+        matter.proposedGoal = '修复该缺陷并按原步骤复验'
+        note('请先明确解除全程只读限制。')
+      } else upgrade(matter, '修复该缺陷并按原步骤复验', at)
+      break
     case 'keepGoal':
+      if (matter.objective === 'clarifying') {
+        matter.proposedGoal = undefined
+        matter.objective = 'diagnosis'
+        note('只问可行性，保留原定位目标。未启动修复。')
+        break
+      }
       if (matter.objective !== 'narrowing') conflict('没有待取消的目标变更。')
       matter.proposedGoal = undefined
       matter.objective = matter.readOnly ? 'phased' : 'repair'
@@ -249,7 +269,8 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       if (!matter.takenOver && !matter.hostUnavailable) conflict('此事项未处于接管或主持暂停状态。')
       if (!availableHost(context, matter.hostId)) conflict('原主持仍不可用，请先移交。')
       matter.hostUnavailable = false
-      if (matter.proposedGoal || pendingScope(matter) || matter.deliveryAmbiguous || matter.unavailableMemberIds.length) {
+      const other = pendingScope({ ...matter, scopes: matter.scopes.filter(s => !held(matter, s.assistantId)) })
+      if (matter.proposedGoal || other || matter.deliveryAmbiguous || matter.unavailableMemberIds.length) {
         conflict('执行范围、交付归属或指定成员仍待确认，保持暂停。')
       }
       if (!readyToClose(matter)) checkStart({ ...matter, takenOver: false }, true)
@@ -368,6 +389,7 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       }
       for (const scope of selected) {
         if (command.action === 'approveScope') {
+          if (held(matter, scope.assistantId)) conflict('已临时停写，不能批准此范围。请先核对恢复决定。')
           allowScope(matter, context, scope)
           for (const grant of matter.scopes) {
             if (grant.status !== 'approved' || grant.assistantId !== scope.assistantId ||
@@ -394,8 +416,15 @@ export function applyCommand(matter: MatterRecord, context: MatterContext, comma
       note('用户' + action + '修改许可：' + selected.map(item => item.projectId + '/' + item.scope).join('、'))
       break
     }
+    case 'requireSources':
+    case 'proposeSource':
+    case 'keepSource':
+    case 'replaceSource':
+      sourceDecision(matter, context, command, at)
+      break
     case 'checks':
       addChecks(matter, command.checks)
+      publishSources(matter, context)
       note('已补充验收条件。')
       break
     case 'version':

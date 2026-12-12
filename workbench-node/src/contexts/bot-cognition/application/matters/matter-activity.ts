@@ -7,6 +7,7 @@ import { repairScope } from './matter-objective.js'
 import { scopeCovers, checkStart, closed, conflict, log, running, unfinished } from './matter-state.js'
 
 export interface StartMatterRound {
+  writable?: boolean
   assistantId: string
   jobId: string
   automatic: boolean
@@ -19,6 +20,8 @@ export interface MatterRoundUpdate {
   status: MatterRound['status']
   reason?: string | null
   summary?: string | null
+  pendingPath?: string
+  failedPath?: string
   changedFiles?: string[]
 }
 
@@ -47,7 +50,7 @@ export function begin(matter: MatterRecord, input: StartMatterRound, at: string)
   checkStart(matter, input.automatic)
   if (input.automatic) matter.budget.usedRounds++
   matter.rounds.push({
-    jobId: input.jobId, assistantId: input.assistantId, automatic: input.automatic,
+    writable: input.writable, jobId: input.jobId, assistantId: input.assistantId, automatic: input.automatic,
     requestId: input.requestId ?? null, projectId: input.projectId ?? null,
     delegationId: input.delegationId ?? null, batchId: input.batchId ?? null, status: 'running',
     startedAt: at, endedAt: null, activeSince: input.automatic ? at : null, activeMs: 0,
@@ -97,6 +100,10 @@ export function update(matter: MatterRecord, jobId: string, patch: MatterRoundUp
   round.status = patch.status
   if (patch.summary !== undefined) round.summary = patch.summary
   if (patch.reason !== undefined) round.reason = patch.reason
+  if (patch.pendingPath) round.pendingPaths = [...new Set([...(round.pendingPaths ?? []), patch.pendingPath])]
+  if (round.pendingPaths && (patch.failedPath || patch.changedFiles?.length)) {
+    round.pendingPaths = round.pendingPaths.filter(p => p !== patch.failedPath && !patch.changedFiles?.includes(p))
+  }
   if (patch.changedFiles?.length) round.changedFiles = [...new Set([...round.changedFiles, ...patch.changedFiles])]
   if (round.automatic && round.status === 'running') round.activeSince ??= at
   else round.activeSince = null
