@@ -38,6 +38,11 @@ import { Label } from '@/components/ui/label'
 import SingleSelect, { type SingleSelectOption } from '@/components/SingleSelect.vue'
 import HelpTip from '@/components/HelpTip.vue'
 import WorkbenchRailIcon from '@/components/WorkbenchRailIcon.vue'
+import { botProfiles, type BotProfile } from '@yss/protocol/contracts/bot-profiles.js'
+import {
+  SETUP_SCENARIO_CATEGORY_LABELS,
+  SETUP_SCENARIO_PRESETS,
+} from '@yss/protocol/contracts/bot-setup-scenarios.js'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { classifyPiNotReady } from '@/services/workbench-pi'
 import type { ExecutableAgentHost } from '@/services/workbench-platform'
@@ -52,7 +57,6 @@ import {
   setSetupGuideRuntime,
   stopSetupGuide,
   type AppliedSetupEntity,
-  type BotProfile,
   type BotSetupGuideView,
   type PlannedChannelMemberReuse,
   type SetupScenarioCatalogItem,
@@ -118,15 +122,83 @@ const catalogExpanded = computed(() => {
   return !hasConversationContent.value
 })
 
-const categoryTabs = computed<Array<{ id: SetupScenarioCategory | 'all'; label: string; count: number }>>(() => {
-  const items = scenarioCatalog.value?.scenarios ?? []
-  const labels = scenarioCatalog.value?.categoryLabels ?? {
-    all: '全部',
-    spec: '需求设计',
-    engineering: '研发审查',
-    delivery: '测试运维',
-    channel: '协作频道',
+const SETUP_PROFILE_IDS = ['spec', 'frontend', 'backend', 'test', 'deploy', 'maintain', 'review'] as const
+
+function buildFallbackScenarioCatalog(): SetupScenarioCatalogView {
+  const byId = new Map(SETUP_SCENARIO_PRESETS.map(item => [item.id, item]))
+  return {
+    cliBundleReady: false,
+    bundleDigest: null,
+    categoryLabels: SETUP_SCENARIO_CATEGORY_LABELS,
+    selectedProject: null,
+    cliProfiles: SETUP_PROFILE_IDS.map(id => ({
+      id,
+      label: botProfiles[id].label,
+      description: botProfiles[id].description,
+      bundleAvailable: false,
+      defaultSkillsCount: 0,
+      optionalSkillsCount: 0,
+      retiredCount: 0,
+      totalSkills: 0,
+      defaultSkills: [],
+      optionalSkills: [],
+    })),
+    projects: [],
+    activeAssistants: [],
+    scenarios: SETUP_SCENARIO_PRESETS.map(preset => ({
+      ...preset,
+      suggestedName: preset.name,
+      nameConflict: false,
+      skills: preset.recommendedSkills.map(name => ({
+        name,
+        resolvedId: null,
+        source: null,
+        available: false,
+        description: '',
+        manualOnly: false,
+        hasExample: false,
+      })),
+      profileTotalSkills: 0,
+      reusePlan: preset.kind === 'channel'
+        ? {
+            folderAction: preset.folderName ? 'create_new' : 'none',
+            folderId: null,
+            folderName: preset.folderName ?? null,
+            members: (preset.members ?? []).map((member) => {
+              const rolePreset = byId.get(member.scenarioId)
+              const roleName = rolePreset?.name ?? member.scenarioId
+              return {
+                roleScenarioId: member.scenarioId,
+                roleName,
+                cliProfile: rolePreset?.cliProfile ?? 'custom',
+                duty: member.duty,
+                status: 'create_new',
+                matchedAssistants: [],
+                selectedAssistantId: null,
+                selectedAssistantName: roleName,
+                createName: roleName,
+                defaultMember: member.scenarioId === preset.defaultMemberScenarioId,
+              }
+            }),
+            reuseCount: 0,
+            ambiguousCount: 0,
+            createCount: preset.members?.length ?? 0,
+          }
+        : null,
+    })),
   }
+}
+
+const fallbackScenarioCatalog = buildFallbackScenarioCatalog()
+const isFallbackCatalog = computed(() => !scenarioCatalog.value && Boolean(scenariosError.value))
+const activeCatalog = computed<SetupScenarioCatalogView | null>(() =>
+  scenarioCatalog.value ?? (scenariosError.value ? fallbackScenarioCatalog : null),
+)
+
+const categoryTabs = computed<Array<{ id: SetupScenarioCategory | 'all'; label: string; count: number }>>(() => {
+  const catalog = activeCatalog.value
+  const items = catalog?.scenarios ?? []
+  const labels = catalog?.categoryLabels ?? SETUP_SCENARIO_CATEGORY_LABELS
   const counts: Record<string, number> = { all: items.length, spec: 0, engineering: 0, delivery: 0, channel: 0 }
   for (const item of items) {
     counts[item.category] = (counts[item.category] ?? 0) + 1
@@ -139,7 +211,7 @@ const categoryTabs = computed<Array<{ id: SetupScenarioCategory | 'all'; label: 
 })
 
 const filteredScenarios = computed(() => {
-  const items = scenarioCatalog.value?.scenarios ?? []
+  const items = activeCatalog.value?.scenarios ?? []
   return items.filter((item) => {
     if (activeCategory.value !== 'all' && item.category !== activeCategory.value) return false
     if (activeProfileFilter.value !== 'all') {
@@ -152,7 +224,7 @@ const filteredScenarios = computed(() => {
 })
 
 const selectedScenario = computed<SetupScenarioCatalogItem | null>(() => {
-  const all = scenarioCatalog.value?.scenarios ?? []
+  const all = activeCatalog.value?.scenarios ?? []
   const visible = filteredScenarios.value
   const current = all.find(s => s.id === selectedScenarioId.value)
   if (current && visible.some(v => v.id === current.id)) return current
@@ -170,12 +242,12 @@ watch(
 )
 
 const totalBundleSkillsCount = computed(() =>
-  (scenarioCatalog.value?.cliProfiles ?? []).reduce((sum, p) => sum + p.totalSkills, 0),
+  (activeCatalog.value?.cliProfiles ?? []).reduce((sum, p) => sum + p.totalSkills, 0),
 )
 
 const projectSelectOptions = computed<SingleSelectOption[]>(() => [
   { value: '', label: '暂不绑定工程（CLI 随包）' },
-  ...(scenarioCatalog.value?.projects ?? []).map(p => ({
+  ...(activeCatalog.value?.projects ?? []).map(p => ({
     value: p.id,
     label: `工程：${p.name}`,
   })),
@@ -252,6 +324,15 @@ function toggleCatalog() {
 
 function handleProfilePillClick(profileId: BotProfile) {
   activeProfileFilter.value = activeProfileFilter.value === profileId ? 'all' : profileId
+}
+
+const hasActiveScenarioFilters = computed(() =>
+  activeCategory.value !== 'all' || activeProfileFilter.value !== 'all',
+)
+
+function resetScenarioFilters() {
+  activeCategory.value = 'all'
+  activeProfileFilter.value = 'all'
 }
 
 function handleProjectFilterChange(value: string) {
@@ -439,7 +520,7 @@ function sourceLabel(source: string | null): string {
           @click="toggleCatalog"
         >
           <Layers :size="12" aria-hidden="true" />
-          <span>场景库 ({{ scenarioCatalog?.scenarios.length ?? 12 }})</span>
+          <span>场景库 ({{ activeCatalog?.scenarios.length ?? 12 }})</span>
           <ChevronUp v-if="catalogExpanded" :size="12" aria-hidden="true" />
           <ChevronDown v-else :size="12" aria-hidden="true" />
         </Button>
@@ -466,13 +547,13 @@ function sourceLabel(source: string | null): string {
     </header>
 
     <div class="flex-1 overflow-y-auto px-4 py-3">
-      <div class="mx-auto w-full max-w-5xl space-y-3">
-        <Alert v-if="error" role="alert">
+      <div class="w-full space-y-3">
+        <Alert v-if="error" role="alert" class="rounded-[8px]">
           <AlertTitle>操作未完成</AlertTitle>
           <AlertDescription>{{ error }}</AlertDescription>
         </Alert>
 
-        <div v-if="notice" role="status" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/5 px-3 py-1.5 text-xs">
+        <div v-if="notice" role="status" class="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-primary/25 bg-primary/5 px-3 py-1.5 text-xs">
           <span class="flex items-center gap-1.5 text-foreground">
             <CheckCircle2 :size="13" class="shrink-0 text-primary" aria-hidden="true" />
             <span>{{ notice }}</span>
@@ -491,7 +572,7 @@ function sourceLabel(source: string | null): string {
         <div
           v-if="view && !anyHostReady"
           role="status"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/35 px-3 py-1.5 text-xs"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border/80 bg-muted/35 px-3 py-1.5 text-xs"
         >
           <span class="inline-flex items-center gap-1.5 text-muted-foreground">
             <AlertCircle :size="13" class="shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
@@ -528,8 +609,9 @@ function sourceLabel(source: string | null): string {
 
         <!-- Persistent Collapsible Scenario Library backed by yss-cli Profiles -->
         <section v-if="catalogExpanded" :aria-labelledby="`${panelId}-catalog-title`" class="setup-scenario-workspace">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-2">
+          <!-- Workspace Header -->
+          <div class="setup-scenario-header">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
               <h3 :id="`${panelId}-catalog-title`" class="m-0 text-xs font-semibold text-foreground">
                 YSS 场景模板库
               </h3>
@@ -538,7 +620,7 @@ function sourceLabel(source: string | null): string {
                 label="查看场景模板库说明"
               />
               <Badge
-                v-if="scenarioCatalog?.cliBundleReady"
+                v-if="activeCatalog?.cliBundleReady"
                 variant="secondary"
                 class="h-5 gap-1 px-1.5 text-[11px] font-normal"
               >
@@ -546,7 +628,14 @@ function sourceLabel(source: string | null): string {
                 <span>7 Profile · {{ totalBundleSkillsCount }} 随包技能</span>
               </Badge>
               <Badge
-                v-else-if="scenarioCatalog"
+                v-else-if="isFallbackCatalog"
+                variant="outline"
+                class="h-5 px-1.5 text-[11px] font-normal text-amber-700 dark:text-amber-300"
+              >
+                只读预览
+              </Badge>
+              <Badge
+                v-else-if="activeCatalog"
                 variant="outline"
                 class="h-5 px-1.5 text-[11px] font-normal text-amber-700 dark:text-amber-300"
               >
@@ -555,7 +644,7 @@ function sourceLabel(source: string | null): string {
             </div>
 
             <div class="flex flex-wrap items-center gap-1.5">
-              <div v-if="scenarioCatalog?.projects.length" class="flex items-center gap-1">
+              <div v-if="activeCatalog?.projects.length" class="flex items-center gap-1">
                 <SingleSelect
                   :model-value="selectedProjectId"
                   :options="projectSelectOptions"
@@ -581,364 +670,417 @@ function sourceLabel(source: string | null): string {
             </div>
           </div>
 
-          <Alert v-if="scenariosError" role="alert" class="mt-2">
-            <AlertTitle>加载场景模板失败</AlertTitle>
-            <AlertDescription class="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span>{{ scenariosError }}（若刚更新代码，请重启工作台服务后再试）</span>
-              <Button type="button" size="xs" variant="outline" @click="loadScenarios()">重试</Button>
-            </AlertDescription>
-          </Alert>
-
-          <!-- Compact Filter Strip: Categories + 7 CLI Profiles (shown when catalog loaded) -->
-          <div v-if="scenarioCatalog" class="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-2">
-            <div class="flex flex-wrap items-center gap-1" role="tablist" aria-label="场景分类">
-              <Button
-                v-for="tab in categoryTabs"
-                :key="tab.id"
-                type="button"
-                role="tab"
-                :aria-selected="activeCategory === tab.id"
-                size="xs"
-                :variant="activeCategory === tab.id ? 'default' : 'ghost'"
-                @click="activeCategory = tab.id"
-              >
-                <span>{{ tab.label }}</span>
-                <span class="ms-0.5 text-[10px] opacity-75 tabular-nums">{{ tab.count }}</span>
-              </Button>
-            </div>
-
-            <div v-if="scenarioCatalog?.cliProfiles.length" class="flex flex-wrap items-center gap-1">
-              <SlidersHorizontal :size="11" class="text-muted-foreground" aria-hidden="true" />
-              <HelpTip text="按 CLI Profile 能力筛选单助手或相关协作频道" label="Profile 筛选说明" />
-              <button
-                type="button"
-                class="setup-profile-pill"
-                :class="activeProfileFilter === 'all' ? 'setup-profile-pill--active' : ''"
-                @click="activeProfileFilter = 'all'"
-              >
-                all
-              </button>
-              <button
-                v-for="prof in scenarioCatalog.cliProfiles"
-                :key="prof.id"
-                type="button"
-                class="setup-profile-pill"
-                :class="activeProfileFilter === prof.id ? 'setup-profile-pill--active' : ''"
-                :title="`${prof.label}：${prof.description}（默认 ${prof.defaultSkillsCount} / 可选 ${prof.optionalSkillsCount}）`"
-                @click="handleProfilePillClick(prof.id)"
-              >
-                <span>{{ prof.id }}</span>
-                <span v-if="prof.bundleAvailable" class="opacity-65 tabular-nums">{{ prof.totalSkills }}</span>
-              </button>
-            </div>
+          <div
+            v-if="scenariosError"
+            role="status"
+            class="mx-3.5 mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-amber-500/35 bg-amber-500/5 px-3 py-1.5 text-xs"
+          >
+            <span class="inline-flex items-center gap-1.5 text-foreground">
+              <AlertCircle :size="13" class="shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              <span>当前连接的工作台服务暂未提供场景库接口，已进入只读预览模式</span>
+              <HelpTip
+                :text="`${scenariosError}。请重启工作台服务后再试；当前仍可浏览全部 12 套预设与起步案例，并点击「填入定制」通过对话搭建。`"
+                label="查看接口说明"
+              />
+            </span>
+            <Button type="button" size="xs" variant="outline" @click="loadScenarios()">重试</Button>
           </div>
 
-          <!-- Responsive Scenario Cards + Detail / Examples Inspector -->
-          <div v-if="scenariosLoading && !scenarioCatalog" class="py-6 text-center text-xs text-muted-foreground">
+          <!-- Split Master-Detail Body: Left = Template Catalog, Right = Selected Template Info -->
+          <div v-if="scenariosLoading && !activeCatalog" class="py-8 text-center text-xs text-muted-foreground">
             正在读取场景模板…
           </div>
 
-          <div v-else-if="scenarioCatalog" class="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1.15fr)_minmax(310px,1fr)] items-start">
-            <!-- Left: Scenario Card Grid (concise title + tagline + ? popover + mini 1-click) -->
-            <div class="setup-scenario-grid" role="listbox" aria-label="预设场景列表">
-              <div
-                v-for="item in filteredScenarios"
-                :key="item.id"
-                role="option"
-                tabindex="0"
-                :aria-selected="selectedScenario?.id === item.id"
-                class="setup-scenario-card"
-                :class="{ 'setup-scenario-card--selected': selectedScenario?.id === item.id }"
-                :style="{ '--template-tint': item.tint }"
-                @click="selectedScenarioId = item.id"
-                @keydown.enter.self.prevent="selectedScenarioId = item.id"
-                @keydown.space.self.prevent="selectedScenarioId = item.id"
-              >
-                <div class="flex items-start gap-2 min-w-0">
-                  <WorkbenchRailIcon :name="item.icon" class="setup-scenario-icon" />
-                  <div class="min-w-0 flex-1 space-y-0.5">
-                    <div class="flex items-center gap-1 min-w-0">
-                      <span class="truncate text-xs font-semibold text-foreground">{{ item.name }}</span>
-                      <Badge variant="outline" class="h-4 shrink-0 px-1 text-[10px] font-normal">
-                        {{ item.kind === 'channel' ? '频道' : item.cliProfile }}
-                      </Badge>
-                      <Badge v-if="item.nameConflict" variant="secondary" class="h-4 shrink-0 px-1 text-[10px] font-normal">
-                        重名
-                      </Badge>
-                      <span class="shrink-0" @click.stop>
-                        <HelpTip
-                          mode="popover"
-                          :title="item.name"
-                          :text="item.description"
-                          :meta="item.kind === 'channel' ? `归入目录「${item.folderName || '默认'}」` : `CLI Profile：${item.cliProfile} · 默认只读`"
-                          :label="`查看 ${item.name} 简介`"
-                        />
-                      </span>
-                    </div>
-                    <p class="m-0 truncate text-[11px] text-muted-foreground" :title="item.title">
-                      {{ item.title }}
-                    </p>
+          <div v-else-if="activeCatalog" class="setup-scenario-split">
+            <!-- Left Pane: Filters + Template Card Catalog -->
+            <div class="setup-catalog-pane">
+              <div class="setup-catalog-toolbar">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-1" role="tablist" aria-label="场景分类">
+                    <Button
+                      v-for="tab in categoryTabs"
+                      :key="tab.id"
+                      type="button"
+                      role="tab"
+                      :aria-selected="activeCategory === tab.id"
+                      size="xs"
+                      :variant="activeCategory === tab.id ? 'default' : 'ghost'"
+                      @click="activeCategory = tab.id"
+                    >
+                      <span>{{ tab.label }}</span>
+                      <span class="ms-0.5 text-[10px] opacity-75 tabular-nums">{{ tab.count }}</span>
+                    </Button>
+                  </div>
+
+                  <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
+                    <span>模板 {{ filteredScenarios.length }}/{{ activeCatalog.scenarios.length }}</span>
+                    <button
+                      v-if="hasActiveScenarioFilters"
+                      type="button"
+                      class="setup-reset-link"
+                      @click="resetScenarioFilters"
+                    >
+                      重置
+                    </button>
                   </div>
                 </div>
 
-                <div class="mt-2 flex items-center justify-between gap-2 border-t border-border/50 pt-1.5">
-                  <div class="flex items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
-                    <span
-                      v-if="item.kind === 'assistant'"
-                      class="inline-flex items-center gap-1"
-                      :title="`推荐技能 ${item.skills.filter(s => s.available).length}/${item.skills.length}`"
-                    >
-                      <Wrench :size="11" aria-hidden="true" />
-                      <span>{{ item.skills.filter(s => s.available).length }}/{{ item.skills.length }}</span>
-                    </span>
-                    <span
-                      v-else-if="item.reusePlan"
-                      class="inline-flex items-center gap-1"
-                      :title="`复用 ${item.reusePlan.reuseCount} · 新建 ${item.reusePlan.createCount}`"
-                    >
-                      <Users :size="11" aria-hidden="true" />
-                      <span>{{ item.reusePlan.reuseCount }}/{{ item.reusePlan.members.length }}</span>
-                    </span>
-                    <span class="inline-flex items-center gap-1" :title="`${item.examples.length} 个起步案例`">
-                      <BookOpen :size="11" aria-hidden="true" />
-                      <span>{{ item.examples.length }}</span>
-                    </span>
-                  </div>
-                  <Button
+                <div v-if="activeCatalog.cliProfiles.length" class="mt-2 flex flex-wrap items-center gap-1">
+                  <span class="inline-flex items-center gap-1 text-[11px] text-muted-foreground me-0.5">
+                    <SlidersHorizontal :size="11" aria-hidden="true" />
+                    <HelpTip text="按 CLI Profile 能力筛选单助手或相关协作频道" label="Profile 筛选说明" />
+                  </span>
+                  <button
                     type="button"
-                    size="xs"
-                    variant="secondary"
-                    :disabled="Boolean(instantiatingId) || isStalled"
-                    @click.stop="selectedScenarioId = item.id; handleInstantiate(item, 'apply_now')"
+                    class="setup-profile-pill"
+                    :class="activeProfileFilter === 'all' ? 'setup-profile-pill--active' : ''"
+                    @click="activeProfileFilter = 'all'"
                   >
-                    {{ instantiatingId === item.id ? '创建中…' : '一键创建' }}
-                  </Button>
+                    all
+                  </button>
+                  <button
+                    v-for="prof in activeCatalog.cliProfiles"
+                    :key="prof.id"
+                    type="button"
+                    class="setup-profile-pill"
+                    :class="activeProfileFilter === prof.id ? 'setup-profile-pill--active' : ''"
+                    :title="`${prof.label}：${prof.description}${prof.bundleAvailable ? `（默认 ${prof.defaultSkillsCount} / 可选 ${prof.optionalSkillsCount}）` : ''}`"
+                    @click="handleProfilePillClick(prof.id)"
+                  >
+                    <span>{{ prof.id }}</span>
+                    <span v-if="prof.bundleAvailable" class="opacity-65 tabular-nums">{{ prof.totalSkills }}</span>
+                  </button>
                 </div>
+              </div>
+
+              <div v-if="filteredScenarios.length" class="setup-scenario-grid" role="listbox" aria-label="预设场景列表">
+                <div
+                  v-for="item in filteredScenarios"
+                  :key="item.id"
+                  role="option"
+                  tabindex="0"
+                  :aria-selected="selectedScenario?.id === item.id"
+                  class="setup-scenario-card"
+                  :class="{ 'setup-scenario-card--selected': selectedScenario?.id === item.id }"
+                  :style="{ '--template-tint': item.tint }"
+                  @click="selectedScenarioId = item.id"
+                  @keydown.enter.self.prevent="selectedScenarioId = item.id"
+                  @keydown.space.self.prevent="selectedScenarioId = item.id"
+                >
+                  <div class="flex items-start gap-2.5 min-w-0">
+                    <WorkbenchRailIcon :name="item.icon" class="setup-scenario-icon" />
+                    <div class="min-w-0 flex-1 space-y-0.5">
+                      <div class="flex items-center gap-1 min-w-0">
+                        <span class="truncate text-xs font-semibold text-foreground">{{ item.name }}</span>
+                        <Badge variant="outline" class="h-4 shrink-0 px-1 text-[10px] font-normal">
+                          {{ item.kind === 'channel' ? '频道' : item.cliProfile }}
+                        </Badge>
+                        <Badge v-if="item.nameConflict" variant="secondary" class="h-4 shrink-0 px-1 text-[10px] font-normal">
+                          重名
+                        </Badge>
+                        <span class="shrink-0" @click.stop>
+                          <HelpTip
+                            mode="popover"
+                            :title="item.name"
+                            :text="item.description"
+                            :meta="item.kind === 'channel' ? `归入目录「${item.folderName || '默认'}」` : `CLI Profile：${item.cliProfile} · 默认只读`"
+                            :label="`查看 ${item.name} 简介`"
+                          />
+                        </span>
+                      </div>
+                      <p class="m-0 truncate text-[11px] text-muted-foreground" :title="item.title">
+                        {{ item.title }}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div class="setup-scenario-card-foot">
+                    <div class="flex items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
+                      <span
+                        v-if="item.kind === 'assistant'"
+                        class="inline-flex items-center gap-1"
+                        :title="`推荐技能 ${item.skills.filter(s => s.available).length}/${item.skills.length}`"
+                      >
+                        <Wrench :size="11" aria-hidden="true" />
+                        <span>{{ item.skills.filter(s => s.available).length }}/{{ item.skills.length }}</span>
+                      </span>
+                      <span
+                        v-else-if="item.reusePlan"
+                        class="inline-flex items-center gap-1"
+                        :title="`复用 ${item.reusePlan.reuseCount} · 新建 ${item.reusePlan.createCount}`"
+                      >
+                        <Users :size="11" aria-hidden="true" />
+                        <span>{{ item.reusePlan.reuseCount }}/{{ item.reusePlan.members.length }}</span>
+                      </span>
+                      <span class="inline-flex items-center gap-1" :title="`${item.examples.length} 个起步案例`">
+                        <BookOpen :size="11" aria-hidden="true" />
+                        <span>{{ item.examples.length }}</span>
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      :variant="selectedScenario?.id === item.id ? 'outline' : 'secondary'"
+                      :disabled="Boolean(instantiatingId) || isStalled || isFallbackCatalog"
+                      :title="isFallbackCatalog ? '请先重启工作台服务以启用一键创建' : undefined"
+                      @click.stop="selectedScenarioId = item.id; handleInstantiate(item, 'apply_now')"
+                    >
+                      {{ instantiatingId === item.id ? '创建中…' : '一键创建' }}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+
+              <div v-else class="setup-catalog-empty">
+                <p class="m-0 text-xs text-muted-foreground">当前筛选条件下暂无匹配的场景模板。</p>
+                <Button type="button" size="xs" variant="outline" @click="resetScenarioFilters">
+                  重置筛选条件
+                </Button>
               </div>
             </div>
 
-            <!-- Right: Compact Detail Inspector (icons + ? popovers + mini aligned controls) -->
+            <!-- Right Pane: Dedicated Template Detail Inspector -->
             <aside
               v-if="selectedScenario"
-              class="setup-scenario-detail space-y-2.5 lg:sticky lg:top-2 lg:max-h-[calc(100vh-14rem)] lg:overflow-y-auto"
+              class="setup-scenario-detail"
+              :style="{ '--template-tint': selectedScenario.tint }"
               :aria-label="`${selectedScenario.name} 详情与案例`"
             >
-              <div class="flex items-start justify-between gap-2">
-                <div class="flex items-center gap-2 min-w-0">
-                  <WorkbenchRailIcon :name="selectedScenario.icon" class="setup-scenario-icon" :style="{ '--template-tint': selectedScenario.tint }" />
-                  <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-1">
-                      <h4 class="m-0 text-xs font-semibold text-foreground">{{ selectedScenario.name }}</h4>
-                      <Badge variant="outline" class="h-4 px-1 text-[10px]">
-                        {{ selectedScenario.kind === 'channel' ? (selectedScenario.cliProfiles?.join(' + ') || '协作') : selectedScenario.cliProfile }}
-                      </Badge>
-                      <HelpTip
-                        mode="popover"
-                        :title="selectedScenario.name"
-                        :text="selectedScenario.description"
-                        :meta="`默认角色指令：\n${selectedScenario.instruction}`"
-                        :label="`查看 ${selectedScenario.name} 完整说明`"
-                      />
+              <div class="setup-scenario-detail-inner">
+                <div class="setup-scenario-detail-header">
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="flex items-start gap-2.5 min-w-0">
+                      <WorkbenchRailIcon :name="selectedScenario.icon" class="setup-scenario-icon setup-scenario-icon--lg" />
+                      <div class="min-w-0 space-y-0.5">
+                        <div class="flex flex-wrap items-center gap-1">
+                          <h4 class="m-0 text-[13px] font-semibold leading-snug text-foreground">
+                            {{ selectedScenario.name }}
+                          </h4>
+                          <Badge variant="outline" class="h-4 px-1.5 text-[10px] font-normal">
+                            {{ selectedScenario.kind === 'channel' ? (selectedScenario.cliProfiles?.join(' + ') || '协作') : selectedScenario.cliProfile }}
+                          </Badge>
+                          <HelpTip
+                            mode="popover"
+                            :title="selectedScenario.name"
+                            :text="selectedScenario.description"
+                            :meta="`默认角色指令：\n${selectedScenario.instruction}`"
+                            :label="`查看 ${selectedScenario.name} 完整说明`"
+                          />
+                        </div>
+                        <p class="m-0 text-[11px] leading-relaxed text-muted-foreground">
+                          {{ selectedScenario.title }}
+                        </p>
+                      </div>
                     </div>
-                    <p class="m-0 truncate text-[11px] text-muted-foreground">{{ selectedScenario.title }}</p>
-                  </div>
-                </div>
-                <Badge variant="secondary" class="shrink-0 h-5 gap-1 px-1.5 text-[10px] font-normal" title="创建后默认仅只读，绝不自动运行模型">
-                  <ShieldCheck :size="10" aria-hidden="true" />
-                  <span>仅只读</span>
-                </Badge>
-              </div>
-
-              <!-- Skills Breakdown with source icons -->
-              <div v-if="selectedScenario.kind === 'assistant'" class="space-y-1.5 border-t border-border/60 pt-2">
-                <div class="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
-                  <Wrench :size="11" aria-hidden="true" />
-                  <span>启用技能 ({{ selectedScenario.skills.length }})</span>
-                  <HelpTip
-                    :text="`${selectedScenario.cliProfile} Profile 随包共 ${selectedScenario.profileTotalSkills} 项技能；蓝色图标=CLI Bundle 随包只读，绿色=绑定工程本地覆盖，灰色=全局。`"
-                    label="查看技能来源与预算说明"
-                  />
-                </div>
-                <div class="flex flex-wrap gap-1">
-                  <div
-                    v-for="sk in selectedScenario.skills"
-                    :key="sk.name"
-                    class="inline-flex items-center gap-1 rounded border border-border/80 bg-background/80 px-1.5 py-0.5 text-[11px]"
-                    :class="sk.available ? '' : 'opacity-55'"
-                    :title="sourceLabel(sk.source)"
-                  >
-                    <FolderCheck v-if="sk.source && !sk.source.startsWith('CLI Bundle') && sk.source !== 'user'" :size="11" class="shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                    <Globe v-else-if="sk.source === 'user'" :size="11" class="shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <Package v-else :size="11" class="shrink-0 text-primary" aria-hidden="true" />
-                    <span class="font-medium text-foreground">{{ sk.name }}</span>
-                    <HelpTip
-                      v-if="sk.description"
-                      :text="`${sk.description}${sk.hasExample ? '（含官方 example）' : ''} — ${sourceLabel(sk.source)}`"
-                      :label="`查看 ${sk.name} 说明`"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <!-- Compact Channel Reuse Preview -->
-              <div v-else-if="selectedScenario.reusePlan" class="space-y-1.5 border-t border-border/60 pt-2">
-                <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <span class="inline-flex items-center gap-1 font-medium text-muted-foreground">
-                    <Users :size="11" aria-hidden="true" />
-                    <span>成员编排 ({{ selectedScenario.reusePlan.members.length }})</span>
-                    <template v-if="selectedScenario.reusePlan.folderName">
-                      <span class="mx-0.5 opacity-50">·</span>
-                      <FolderPlus :size="11" aria-hidden="true" />
-                      <span>{{ selectedScenario.reusePlan.folderName }}</span>
-                      <HelpTip
-                        :text="selectedScenario.reusePlan.folderAction === 'reuse_existing' ? '目标文件夹已存在，将直接归入复用。' : '将自动新建该文件夹归类成员与频道。'"
-                        label="查看目录说明"
-                      />
-                    </template>
-                  </span>
-                  <div class="flex items-center gap-1">
-                    <Checkbox
-                      :id="`${panelId}-reuse`"
-                      :model-value="reuseExistingMembers"
-                      @update:model-value="reuseExistingMembers = $event === true"
-                    />
-                    <Label :for="`${panelId}-reuse`" class="text-[11px] font-normal cursor-pointer">复用已有助手</Label>
+                    <Badge variant="secondary" class="shrink-0 h-5 gap-1 px-1.5 text-[10px] font-normal" title="创建后默认仅只读，绝不自动运行模型">
+                      <ShieldCheck :size="10" aria-hidden="true" />
+                      <span>仅只读</span>
+                    </Badge>
                   </div>
                 </div>
 
-                <ul class="m-0 space-y-1 p-0 list-none">
-                  <li
-                    v-for="m in selectedScenario.reusePlan.members"
-                    :key="m.roleScenarioId"
-                    class="flex flex-wrap items-center justify-between gap-1.5 rounded border border-border/70 bg-background/75 px-2 py-1 text-[11px]"
-                  >
-                    <div class="flex min-w-0 items-center gap-1">
-                      <Star v-if="m.defaultMember" :size="10" class="shrink-0 text-amber-500" title="默认接手助手" />
-                      <span class="truncate font-medium text-foreground">{{ m.roleName }}</span>
-                      <Badge variant="outline" class="h-4 px-1 text-[10px]">{{ m.cliProfile }}</Badge>
-                      <HelpTip mode="popover" :title="m.roleName" :text="m.duty" label="查看职责详情" />
-                    </div>
-
-                    <div class="flex items-center gap-1">
-                      <template v-if="m.matchedAssistants.length > 0 && reuseExistingMembers">
-                        <Badge
-                          v-if="m.matchedAssistants.length > 1 && !memberOverrides[m.roleScenarioId]"
-                          variant="outline"
-                          class="h-4 px-1 text-[10px] text-amber-700 border-amber-500/40 dark:text-amber-300"
-                          title="发现多个同角色助手，暂选首个，可在下拉中切换"
-                        >
-                          多匹配
-                        </Badge>
-                        <SingleSelect
-                          :model-value="effectiveMemberSelection(m.roleScenarioId, m.selectedAssistantId)"
-                          :options="memberReuseOptions(m)"
-                          size="mini"
-                          :aria-label="`${m.roleName} 成员选择`"
-                          class="w-40 max-w-full"
-                          @update:model-value="setMemberOverride(m.roleScenarioId, $event)"
-                        />
-                      </template>
-                      <span v-else class="text-[11px] text-primary">
-                        + {{ m.createName || m.roleName }}
-                      </span>
-                    </div>
-                  </li>
-                </ul>
-              </div>
-
-              <!-- Mini Inline Rename Input -->
-              <div class="flex items-center gap-1.5 border-t border-border/60 pt-2">
-                <Label :for="`${panelId}-custom-name`" class="shrink-0 text-[11px] font-medium text-muted-foreground">
-                  名称
-                </Label>
-                <Input
-                  :id="`${panelId}-custom-name`"
-                  v-model="customNameInput"
-                  size="mini"
-                  type="text"
-                  maxlength="128"
-                  class="flex-1"
-                  :placeholder="selectedScenario.suggestedName"
-                />
-                <HelpTip
-                  :text="`留空自动命名为「${selectedScenario.suggestedName}」${selectedScenario.nameConflict ? '（已自动避重）' : ''}；自定义重名将提示更换。`"
-                  label="查看命名说明"
-                />
-              </div>
-
-              <!-- Compact Examples (Cases) -->
-              <div class="space-y-1 border-t border-border/60 pt-2">
-                <div class="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
-                  <BookOpen :size="11" aria-hidden="true" />
-                  <span>起步案例 ({{ selectedScenario.examples.length }})</span>
-                  <HelpTip
-                    text="创建后自动带入新话题首页；点击案例「?」可看完整描述与预期交付，点击右侧箭头图标带入底部输入框。"
-                    label="查看案例说明"
-                  />
-                </div>
-                <div class="space-y-1">
-                  <div
-                    v-for="(ex, idx) in selectedScenario.examples"
-                    :key="idx"
-                    class="flex items-center justify-between gap-2 rounded border border-border/70 bg-background/75 px-2 py-1 text-xs"
-                  >
-                    <div class="min-w-0 flex-1">
-                      <div class="truncate text-[11px] font-medium text-foreground">{{ ex.title }}</div>
-                      <div class="truncate text-[11px] text-muted-foreground">{{ ex.prompt }}</div>
-                    </div>
-                    <div class="flex shrink-0 items-center gap-1">
+                <div class="setup-scenario-detail-body">
+                  <!-- Skills Breakdown with source icons -->
+                  <div v-if="selectedScenario.kind === 'assistant'" class="setup-detail-section">
+                    <div class="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+                      <Wrench :size="11" aria-hidden="true" />
+                      <span>启用技能 ({{ selectedScenario.skills.length }})</span>
                       <HelpTip
-                        mode="popover"
-                        :title="ex.title"
-                        :text="ex.prompt"
-                        :meta="`预期交付：${ex.expectedOutcome}`"
-                        :label="`查看 ${ex.title} 完整案例`"
+                        :text="`${selectedScenario.cliProfile} Profile 随包共 ${selectedScenario.profileTotalSkills} 项技能；蓝色图标=CLI Bundle 随包只读，绿色=绑定工程本地覆盖，灰色=全局。`"
+                        label="查看技能来源与预算说明"
                       />
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        title="带入底部输入框"
-                        :aria-label="`带入案例 ${ex.title}`"
-                        :disabled="isRunning || busy"
-                        @click="handleFillDraft(ex.prompt)"
+                    </div>
+                    <div class="flex flex-wrap gap-1.5">
+                      <div
+                        v-for="sk in selectedScenario.skills"
+                        :key="sk.name"
+                        class="setup-skill-chip"
+                        :class="sk.available ? '' : 'opacity-55'"
+                        :title="sourceLabel(sk.source)"
                       >
-                        <CornerDownLeft :size="12" aria-hidden="true" />
-                      </Button>
+                        <FolderCheck v-if="sk.source && !sk.source.startsWith('CLI Bundle') && sk.source !== 'user'" :size="11" class="shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                        <Globe v-else-if="sk.source === 'user'" :size="11" class="shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <Package v-else :size="11" class="shrink-0 text-primary" aria-hidden="true" />
+                        <span class="font-medium text-foreground">{{ sk.name }}</span>
+                        <HelpTip
+                          v-if="sk.description"
+                          :text="`${sk.description}${sk.hasExample ? '（含官方 example）' : ''} — ${sourceLabel(sk.source)}`"
+                          :label="`查看 ${sk.name} 说明`"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Compact Channel Reuse Preview -->
+                  <div v-else-if="selectedScenario.reusePlan" class="setup-detail-section">
+                    <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span class="inline-flex items-center gap-1 font-medium text-muted-foreground">
+                        <Users :size="11" aria-hidden="true" />
+                        <span>成员编排 ({{ selectedScenario.reusePlan.members.length }})</span>
+                        <template v-if="selectedScenario.reusePlan.folderName">
+                          <span class="mx-0.5 opacity-50">·</span>
+                          <FolderPlus :size="11" aria-hidden="true" />
+                          <span>{{ selectedScenario.reusePlan.folderName }}</span>
+                          <HelpTip
+                            :text="selectedScenario.reusePlan.folderAction === 'reuse_existing' ? '目标文件夹已存在，将直接归入复用。' : '将自动新建该文件夹归类成员与频道。'"
+                            label="查看目录说明"
+                          />
+                        </template>
+                      </span>
+                      <div class="flex items-center gap-1">
+                        <Checkbox
+                          :id="`${panelId}-reuse`"
+                          :model-value="reuseExistingMembers"
+                          @update:model-value="reuseExistingMembers = $event === true"
+                        />
+                        <Label :for="`${panelId}-reuse`" class="text-[11px] font-normal cursor-pointer">复用已有助手</Label>
+                      </div>
+                    </div>
+
+                    <ul class="m-0 space-y-1.5 p-0 list-none">
+                      <li
+                        v-for="m in selectedScenario.reusePlan.members"
+                        :key="m.roleScenarioId"
+                        class="setup-member-row"
+                      >
+                        <div class="flex min-w-0 items-center gap-1">
+                          <Star v-if="m.defaultMember" :size="10" class="shrink-0 text-amber-500" title="默认接手助手" />
+                          <span class="truncate font-medium text-foreground">{{ m.roleName }}</span>
+                          <Badge variant="outline" class="h-4 px-1 text-[10px]">{{ m.cliProfile }}</Badge>
+                          <HelpTip mode="popover" :title="m.roleName" :text="m.duty" label="查看职责详情" />
+                        </div>
+
+                        <div class="flex items-center gap-1">
+                          <template v-if="m.matchedAssistants.length > 0 && reuseExistingMembers">
+                            <Badge
+                              v-if="m.matchedAssistants.length > 1 && !memberOverrides[m.roleScenarioId]"
+                              variant="outline"
+                              class="h-4 px-1 text-[10px] text-amber-700 border-amber-500/40 dark:text-amber-300"
+                              title="发现多个同角色助手，暂选首个，可在下拉中切换"
+                            >
+                              多匹配
+                            </Badge>
+                            <SingleSelect
+                              :model-value="effectiveMemberSelection(m.roleScenarioId, m.selectedAssistantId)"
+                              :options="memberReuseOptions(m)"
+                              size="mini"
+                              :aria-label="`${m.roleName} 成员选择`"
+                              class="w-36 max-w-full"
+                              @update:model-value="setMemberOverride(m.roleScenarioId, $event)"
+                            />
+                          </template>
+                          <span v-else class="text-[11px] text-primary">
+                            + {{ m.createName || m.roleName }}
+                          </span>
+                        </div>
+                      </li>
+                    </ul>
+                  </div>
+
+                  <!-- Mini Inline Rename Input -->
+                  <div class="setup-detail-section">
+                    <div class="flex items-center gap-2">
+                      <Label :for="`${panelId}-custom-name`" class="shrink-0 text-[11px] font-medium text-muted-foreground">
+                        名称
+                      </Label>
+                      <Input
+                        :id="`${panelId}-custom-name`"
+                        v-model="customNameInput"
+                        size="mini"
+                        type="text"
+                        maxlength="128"
+                        class="flex-1"
+                        :placeholder="selectedScenario.suggestedName"
+                      />
+                      <HelpTip
+                        :text="`留空自动命名为「${selectedScenario.suggestedName}」${selectedScenario.nameConflict ? '（已自动避重）' : ''}；自定义重名将提示更换。`"
+                        label="查看命名说明"
+                      />
+                    </div>
+                  </div>
+
+                  <!-- Compact Examples (Cases) -->
+                  <div class="setup-detail-section">
+                    <div class="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+                      <BookOpen :size="11" aria-hidden="true" />
+                      <span>起步案例 ({{ selectedScenario.examples.length }})</span>
+                      <HelpTip
+                        text="创建后自动带入新话题首页；点击案例「?」可看完整描述与预期交付，点击右侧箭头图标带入底部输入框。"
+                        label="查看案例说明"
+                      />
+                    </div>
+                    <div class="space-y-1.5">
+                      <div
+                        v-for="(ex, idx) in selectedScenario.examples"
+                        :key="idx"
+                        class="setup-example-row"
+                      >
+                        <div class="min-w-0 flex-1 space-y-0.5">
+                          <div class="truncate text-[11px] font-medium text-foreground">{{ ex.title }}</div>
+                          <div class="line-clamp-2 text-[11px] leading-snug text-muted-foreground">{{ ex.prompt }}</div>
+                        </div>
+                        <div class="flex shrink-0 items-center gap-0.5">
+                          <HelpTip
+                            mode="popover"
+                            :title="ex.title"
+                            :text="ex.prompt"
+                            :meta="`预期交付：${ex.expectedOutcome}`"
+                            :label="`查看 ${ex.title} 完整案例`"
+                          />
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost"
+                            title="带入底部输入框"
+                            :aria-label="`带入案例 ${ex.title}`"
+                            :disabled="isRunning || busy"
+                            @click="handleFillDraft(ex.prompt)"
+                          >
+                            <CornerDownLeft :size="12" aria-hidden="true" />
+                          </Button>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
 
-              <!-- Mini Action Footer -->
-              <div class="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
-                <Button
-                  type="button"
-                  size="xs"
-                  :disabled="Boolean(instantiatingId) || isStalled"
-                  @click="handleInstantiate(selectedScenario, 'apply_now')"
-                >
-                  <Wand2 :size="12" aria-hidden="true" />
-                  <span>{{ instantiatingId === selectedScenario.id ? '创建中…' : '一键创建并打开' }}</span>
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  :disabled="Boolean(instantiatingId) || isStalled"
-                  @click="handleInstantiate(selectedScenario, 'create_proposal')"
-                >
-                  生成提案卡
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  :disabled="isRunning || busy"
-                  @click="handleCustomizeInChat(selectedScenario)"
-                >
-                  填入定制
-                </Button>
+                <!-- Grounded Action Footer -->
+                <div class="setup-scenario-detail-footer">
+                  <Button
+                    type="button"
+                    size="xs"
+                    :disabled="Boolean(instantiatingId) || isStalled || isFallbackCatalog"
+                    :title="isFallbackCatalog ? '请先重启工作台服务以启用一键创建' : undefined"
+                    @click="handleInstantiate(selectedScenario, 'apply_now')"
+                  >
+                    <Wand2 :size="12" aria-hidden="true" />
+                    <span>{{ instantiatingId === selectedScenario.id ? '创建中…' : '一键创建并打开' }}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    :disabled="Boolean(instantiatingId) || isStalled || isFallbackCatalog"
+                    :title="isFallbackCatalog ? '请先重启工作台服务以启用提案卡生成' : undefined"
+                    @click="handleInstantiate(selectedScenario, 'create_proposal')"
+                  >
+                    生成提案卡
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    :disabled="isRunning || busy"
+                    @click="handleCustomizeInChat(selectedScenario)"
+                  >
+                    填入定制
+                  </Button>
+                  <HelpTip
+                    v-if="isFallbackCatalog"
+                    text="当前后端暂未迁移场景创建接口，可点「填入定制」通过对话构建，或重启新版工作台后使用一键创建。"
+                    label="查看创建限制说明"
+                  />
+                </div>
               </div>
             </aside>
           </div>
@@ -997,7 +1139,7 @@ function sourceLabel(source: string | null): string {
     </div>
 
     <footer class="border-t border-border/80 bg-background/70 px-4 py-3">
-      <div class="mx-auto max-w-5xl">
+      <div class="w-full">
         <InputGroup class="bot-input">
           <InputGroupTextarea
             ref="composer"
@@ -1049,22 +1191,79 @@ function sourceLabel(source: string | null): string {
 
 <style scoped>
 .setup-scenario-workspace {
-  border: 1px solid var(--brand-color-border-subtle);
+  --setup-border: var(--bot-divider, var(--yss-colors-border, #e2e4e8));
+  --setup-border-soft: var(--border, var(--yss-colors-border, #e6e8ec));
+  --setup-border-strong: var(--yss-colors-border-control, #cbd0da);
+  --setup-surface-card: var(--card, var(--brand-color-bg-container, #ffffff));
+  --setup-surface-canvas: var(--bot-surface-center, var(--brand-color-bg-layout, #f7f8fa));
+  --setup-surface-detail: var(--bot-surface-right, var(--card, #ffffff));
+  --setup-accent: var(--yss-color-primary-control, #3e6ae1);
+  --setup-ink: var(--foreground, var(--brand-color-text, #202020));
+  --setup-ink-muted: var(--muted-foreground, var(--brand-color-text-secondary, #62666c));
+
+  container-type: inline-size;
+  border: 1px solid var(--setup-border);
   border-radius: 12px;
-  background: var(--brand-color-bg-card);
-  padding: 12px;
+  background: var(--setup-surface-card);
+  box-shadow: 0 1px 3px rgb(15 23 42 / 4%);
+  overflow: clip;
+}
+
+.setup-scenario-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--setup-border);
+  background: var(--setup-surface-card);
+}
+
+.setup-scenario-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.setup-catalog-pane {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--setup-surface-canvas);
+}
+
+.setup-catalog-toolbar {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--setup-border-soft);
+  background: color-mix(in srgb, var(--setup-surface-card) 68%, var(--setup-surface-canvas));
+}
+
+.setup-reset-link {
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  color: var(--setup-accent);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.setup-reset-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .setup-profile-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 24px;
+  height: 22px;
   padding: 0 8px;
   border-radius: 999px;
-  border: 1px solid var(--brand-color-border-subtle);
-  background: transparent;
-  color: var(--brand-color-text-secondary);
+  border: 1px solid var(--setup-border-soft);
+  background: var(--setup-surface-card);
+  color: var(--setup-ink-muted);
   font-size: 11px;
   line-height: 1;
   cursor: pointer;
@@ -1072,83 +1271,253 @@ function sourceLabel(source: string | null): string {
 }
 
 .setup-profile-pill:hover {
-  border-color: var(--brand-color-border-default);
-  color: var(--brand-color-text-heading);
+  border-color: var(--setup-border-strong);
+  color: var(--setup-ink);
 }
 
 .setup-profile-pill--active {
-  border-color: color-mix(in srgb, var(--primary) 55%, var(--brand-color-border-default));
-  background: color-mix(in srgb, var(--primary) 12%, var(--brand-color-bg-card));
-  color: var(--brand-color-text-heading);
+  border-color: color-mix(in srgb, var(--setup-accent) 55%, var(--setup-border-soft));
+  background: color-mix(in srgb, var(--setup-accent) 10%, var(--setup-surface-card));
+  color: var(--setup-accent);
   font-weight: 600;
 }
 
 .setup-scenario-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px 14px 14px;
+}
+
+.setup-catalog-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   gap: 8px;
+  padding: 36px 16px;
+  text-align: center;
 }
 
 .setup-scenario-card {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  min-width: 0;
   min-height: 0;
-  height: auto;
-  padding: 10px;
-  border: 1px solid var(--brand-color-border-subtle);
+  padding: 10px 11px;
+  border: 1px solid var(--setup-border-soft);
   border-radius: 10px;
   background:
     radial-gradient(
       circle at 0 0,
-      color-mix(in srgb, var(--template-tint, var(--brand-color-accent)) 18%, transparent),
-      transparent 58%
+      color-mix(in srgb, var(--template-tint, var(--setup-accent)) 14%, transparent),
+      transparent 56%
     ),
-    var(--brand-color-bg-card);
+    var(--setup-surface-card);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 3%);
   text-align: left;
   cursor: pointer;
-  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease, background-color 150ms ease;
 }
 
 .setup-scenario-card:hover {
-  border-color: var(--brand-color-border-default);
+  border-color: var(--setup-border-strong);
+  box-shadow: 0 4px 12px -6px rgb(15 23 42 / 14%);
   transform: translateY(-1px);
 }
 
 .setup-scenario-card:focus-visible {
   outline: none;
-  border-color: var(--brand-color-accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-color-accent) 24%, transparent);
+  border-color: var(--setup-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--setup-accent) 26%, transparent);
 }
 
 .setup-scenario-card--selected {
-  border-color: color-mix(in srgb, var(--template-tint, var(--brand-color-accent)) 68%, var(--brand-color-accent));
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--template-tint, var(--brand-color-accent)) 35%, transparent);
+  border-color: var(--setup-accent);
+  background:
+    radial-gradient(
+      circle at 0 0,
+      color-mix(in srgb, var(--template-tint, var(--setup-accent)) 20%, transparent),
+      transparent 58%
+    ),
+    color-mix(in srgb, var(--setup-accent) 4%, var(--setup-surface-card));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--setup-accent) 30%, transparent),
+    0 4px 12px -6px color-mix(in srgb, var(--setup-accent) 26%, transparent);
+}
+
+.setup-scenario-card--selected:hover {
+  border-color: var(--setup-accent);
+}
+
+.setup-scenario-card-foot {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--setup-border-soft) 75%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .setup-scenario-icon {
   flex: none;
-  width: 28px;
-  height: 28px;
-  --rail-icon-radius: 8px;
-  --rail-icon-bg: color-mix(in srgb, var(--template-tint, var(--brand-color-accent)) 34%, var(--brand-color-bg-card));
-  --rail-icon-color: color-mix(in srgb, var(--template-tint, var(--brand-color-accent)) 56%, var(--brand-color-text-heading));
+  --workbench-rail-icon-size: 28px;
+}
+
+.setup-scenario-icon--lg {
+  --workbench-rail-icon-size: 32px;
 }
 
 .setup-scenario-detail {
-  border: 1px solid var(--brand-color-border-subtle);
-  border-radius: 10px;
-  background: var(--brand-color-bg-subtle, var(--brand-color-bg-card));
-  padding: 12px;
+  min-width: 0;
+  border-top: 1px solid var(--setup-border);
+  background: var(--setup-surface-detail);
+}
+
+.setup-scenario-detail-inner {
+  display: flex;
+  flex-direction: column;
+}
+
+.setup-scenario-detail-header {
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--setup-border-soft);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--template-tint, var(--setup-accent)) 10%, var(--setup-surface-detail)) 0%,
+    var(--setup-surface-detail) 100%
+  );
+}
+
+.setup-scenario-detail-body {
+  flex: 1 1 auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.setup-detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.setup-detail-section + .setup-detail-section {
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--setup-border-soft) 80%, transparent);
+}
+
+.setup-skill-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--setup-border-soft);
+  background: var(--setup-surface-canvas);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.setup-member-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--setup-border-soft);
+  background: var(--setup-surface-canvas);
+  font-size: 11px;
+}
+
+.setup-example-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--setup-border-soft);
+  background: var(--setup-surface-canvas);
+  font-size: 12px;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.setup-example-row:hover {
+  border-color: var(--setup-border-strong);
+  background: color-mix(in srgb, var(--setup-surface-card) 55%, var(--setup-surface-canvas));
+}
+
+.setup-scenario-detail-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--setup-border-soft);
+  background: color-mix(in srgb, var(--setup-surface-canvas) 65%, var(--setup-surface-detail));
+}
+
+@container (min-width: 560px) {
+  .setup-scenario-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 860px) {
+  .setup-scenario-split {
+    grid-template-columns: minmax(0, 1fr) 368px;
+  }
+
+  .setup-scenario-detail {
+    border-top: 0;
+    border-inline-start: 1px solid var(--setup-border);
+    box-shadow: -4px 0 16px -14px rgb(15 23 42 / 18%);
+  }
+
+  .setup-scenario-detail-inner {
+    position: sticky;
+    top: 0;
+    max-height: calc(100vh - 12rem);
+  }
+
+  .setup-scenario-detail-body {
+    overflow-y: auto;
+  }
+}
+
+@container (min-width: 1160px) {
+  .setup-scenario-split {
+    grid-template-columns: minmax(0, 1fr) 420px;
+  }
+
+  .setup-scenario-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 :global(.dark) .setup-scenario-card {
   background:
     radial-gradient(
       circle at 0 0,
-      color-mix(in srgb, var(--template-tint, var(--brand-color-accent)) 12%, transparent),
+      color-mix(in srgb, var(--template-tint, var(--setup-accent)) 12%, transparent),
+      transparent 56%
+    ),
+    var(--setup-surface-card);
+}
+
+:global(.dark) .setup-scenario-card--selected {
+  background:
+    radial-gradient(
+      circle at 0 0,
+      color-mix(in srgb, var(--template-tint, var(--setup-accent)) 18%, transparent),
       transparent 58%
     ),
-    var(--brand-color-bg-card);
+    color-mix(in srgb, var(--setup-accent) 10%, var(--setup-surface-card));
 }
 </style>
