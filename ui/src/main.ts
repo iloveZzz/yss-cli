@@ -28,6 +28,10 @@ async function start() {
     getRealtimeClient().setQueryCache({
       invalidateQueries: filter => queryCache.invalidateQueries({ key: [...filter.key] as string[] }),
     })
+    if (!destination) {
+      const initialPath = router.resolve(window.location.hash.replace(/^#/, '') || '/').path
+      if (initialPath === '/' || initialPath === '/workbench') await router.isReady()
+    }
     app.mount('#app')
   } catch {
     // No editable page was mounted, so a directory switch can safely detach it.

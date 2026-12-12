@@ -6,15 +6,17 @@ import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
-import LoadingRegion from '@/components/LoadingRegion.vue'
 import RegisteredSpecs from '@/components/RegisteredSpecs.vue'
 import WorkItemRows from '@/components/WorkItemRows.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import WorkbenchRailIcon from '@/components/WorkbenchRailIcon.vue'
 import ContentAttention from './components/ContentAttention.vue'
+import WorkbenchSkeleton from './components/WorkbenchSkeleton.vue'
 import { registerWorkbenchRouteReads, useWorkbenchCatalog, useWorkbenchRefreshAction } from '@/hooks/useWorkbenchReads'
+import { useDelayedBusy } from '@/hooks/useDelayedBusy'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { useProjectScope } from '@/hooks/useProjectScope'
@@ -24,21 +26,31 @@ import { useWorkbenchOverview } from './hooks/useWorkbenchOverview'
 
 const { projectId, projectName } = useProjectScope()
 const { overview, loading, error, verification, refresh, confirmationUpdating } = useWorkbenchOverview(projectId)
-const { pendingContentConfirmation } = useWorkbench()
+const { pendingContentConfirmation, expired } = useWorkbench()
 const { busy: refreshBusy, disabled: refreshDisabled, refresh: refreshPage } = useWorkbenchRefreshAction()
 const { catalog, catalogError, refreshCatalog } = useWorkbenchCatalog()
 const route = useRoute()
 const router = useRouter()
 const ready = computed(() => !!overview.value?.projectionVersion && !!overview.value.projectCount)
+const hasFailed = computed(() => !!error.value || verification.value === 'failed')
+const isEmpty = computed(() => overview.value?.projectCount === 0)
 const registered = computed(() => {
   const projects = new Set(catalog.value?.projects
     .filter(project => project.active && (!projectId.value || project.id === projectId.value))
     .map(project => project.id))
   return catalog.value?.specs.filter((spec) => spec.active && projects.has(spec.projectId)) ?? []
 })
-const showPlaceholder = computed(() =>
-  loading.value && !ready.value && !registered.value.length && !error.value && overview.value?.projectCount !== 0
+const showSkeleton = computed(() =>
+  !expired.value &&
+  !ready.value &&
+  !isEmpty.value &&
+  !hasFailed.value &&
+  (loading.value || !overview.value || verification.value === 'pending')
 )
+const announceSkeleton = useDelayedBusy(showSkeleton, () => 150)
+function hideLeavingSkeleton(element: Element) {
+  element.setAttribute('aria-hidden', 'true')
+}
 registerWorkbenchRouteReads({ busy: loading, readAt: computed(() => overview.value?.readAt), refresh })
 const definitions: { id: keyof WorkbenchOverview['groups']; label: string; query: LocationQueryRaw }[] = [
   { id: 'attention', label: '进展提醒', query: { attention: 'any', progressBasis: 'effective', showClosed: 'true' } },
@@ -100,10 +112,15 @@ function selectFocus(value: string | number) {
           <p class="home-meta">
             <span class="home-project-name">{{ projectId ? projectName || '所选工程' : '全部工程' }}</span>
             <RouterLink v-if="projectId" to="/workbench" class="home-panel-link">切回总览</RouterLink>
-            <span v-if="overview?.readAt" class="home-read-at home-meta-detail">
-              最近读取 <time :datetime="overview.readAt">{{ dateLabel(overview.readAt) }}</time>
+            <span v-if="showSkeleton" class="home-meta-detail home-meta-skeleton" aria-hidden="true">
+              <Skeleton class="home-meta-skeleton-bar" />
             </span>
-            <span v-if="overview?.readBasis === 'recorded'" class="home-meta-detail">本机登记与历史记录</span>
+            <template v-else>
+              <span v-if="overview?.readAt" class="home-read-at home-meta-detail">
+                最近读取 <time :datetime="overview.readAt">{{ dateLabel(overview.readAt) }}</time>
+              </span>
+              <span v-if="overview?.readBasis === 'recorded'" class="home-meta-detail">本机登记与历史记录</span>
+            </template>
           </p>
         </div>
       </div>
@@ -121,21 +138,21 @@ function selectFocus(value: string | number) {
       工程目录读取失败。{{ catalogError }}
       <Button type="button" variant="outline" @click="refreshCatalog()">重试</Button>
     </Alert>
-    <Alert v-if="error || verification === 'failed'" role="alert" class="notice error">
+    <Alert v-if="hasFailed" role="alert" class="notice error">
       {{ error || overview?.verificationError || '工作台进度核对失败。' }}
       <span v-if="overview?.projectionVersion">{{ overview.readBasis === 'recorded' ? '当前显示上次读取的本机记录。' : '当前显示上次核实结果。' }}</span>
       <Button type="button" variant="outline" :disabled="loading" @click="refresh">重试</Button>
     </Alert>
-    <p v-else-if="verification === 'stale'" class="home-verification muted" role="status">正在核对变化，当前显示上次核实结果。</p>
-    <p v-else-if="!ready && !loading && !registered.length && overview?.projectCount && verification === 'pending'"
+    <p v-else-if="ready && verification === 'stale'" class="home-verification muted" role="status">正在核对变化，当前显示上次核实结果。</p>
+    <p v-else-if="!ready && !showSkeleton && !isEmpty && !expired && overview?.projectCount"
       class="home-verification muted" role="status">工作台进度待核对。</p>
-    <RegisteredSpecs v-if="!ready && catalog && registered.length" :projects="catalog.projects" :specs="registered" :limit="5"
-      :failed="!!error || verification === 'failed'" />
-    <Empty v-if="overview?.projectCount === 0 && projectId" class="panel home-welcome">
+    <RegisteredSpecs v-if="!ready && hasFailed && catalog && registered.length" :projects="catalog.projects" :specs="registered" :limit="5"
+      failed />
+    <Empty v-if="isEmpty && projectId" class="panel home-welcome">
       <EmptyHeader><EmptyTitle role="heading" aria-level="2">当前工程不可用</EmptyTitle></EmptyHeader>
       <EmptyContent><Button as-child><RouterLink to="/workbench">返回工作台总览</RouterLink></Button></EmptyContent>
     </Empty>
-    <Empty v-else-if="overview?.projectCount === 0" class="panel home-welcome">
+    <Empty v-else-if="isEmpty" class="panel home-welcome">
       <EmptyHeader>
         <EmptyTitle role="heading" aria-level="2">把本机 Spec 汇集到这里</EmptyTitle>
         <EmptyDescription>先登记工程，再从 Markdown 文件中选择要跟踪的 Spec。</EmptyDescription>
@@ -144,13 +161,18 @@ function selectFocus(value: string | number) {
         <Button as-child><RouterLink to="/projects">登记第一个工程 <ArrowRight aria-hidden="true" /></RouterLink></Button>
       </EmptyContent>
     </Empty>
-    <div class="home-datasets">
-      <div v-if="ready" class="home-inbox">
-        <ContentAttention :reminders="reminders" :ready-refreshing="confirmationUpdating"
-          :ready-refresh-failed="!!error || verification === 'failed'" :project-id="projectId" />
-      </div>
-      <LoadingRegion v-if="showPlaceholder || ready" class="home-overview" :loading="showPlaceholder" variant="cards" :rows="3" label="正在读取工作台概览…">
-        <div class="home-layout">
+    <p class="sr-only" role="status">{{ announceSkeleton ? '正在读取工作台概览…' : '' }}</p>
+    <div v-if="showSkeleton || ready" class="home-stage" :aria-busy="showSkeleton">
+      <Transition name="home-skeleton-fade" @before-leave="hideLeavingSkeleton">
+        <WorkbenchSkeleton v-if="showSkeleton" class="home-skeleton-layer" />
+      </Transition>
+      <div v-if="ready" class="home-datasets">
+        <div class="home-inbox">
+          <ContentAttention :reminders="reminders" :ready-refreshing="confirmationUpdating"
+            :ready-refresh-failed="hasFailed" :project-id="projectId" />
+        </div>
+        <div class="home-overview">
+          <div class="home-layout">
           <section class="panel home-primary-panel progress-section" aria-labelledby="progress-heading" data-glass-surface>
             <div class="home-panel-heading">
               <div class="home-panel-title">
@@ -233,8 +255,9 @@ function selectFocus(value: string | number) {
               </span>
             </footer>
           </aside>
+          </div>
         </div>
-      </LoadingRegion>
+      </div>
     </div>
   </div>
 </template>
@@ -301,6 +324,14 @@ function selectFocus(value: string | number) {
   border-inline-start: 1px solid var(--yss-colors-border-control);
   overflow-wrap: anywhere;
 }
+.home-meta-skeleton {
+  display: inline-flex;
+  align-items: center;
+}
+.home-meta-skeleton-bar {
+  inline-size: 132px;
+  block-size: 12px;
+}
 .home-read-at time { font-variant-numeric: tabular-nums; }
 .home-actions { flex-wrap: wrap; gap: 6px; }
 .home-actions [data-slot='button'] { padding-inline: 10px; justify-content: center; }
@@ -320,6 +351,34 @@ function selectFocus(value: string | number) {
   grid-template-columns: minmax(0, 1fr);
   gap: var(--home-gap);
 }
+.home-stage {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+.home-skeleton-fade-leave-active {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 2;
+  pointer-events: none;
+}
+.home-skeleton-fade-leave-to {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .home-skeleton-fade-leave-active {
+    transition: opacity 150ms ease-out;
+  }
+  .home-stage:has(> .home-skeleton-fade-leave-active) > .home-datasets {
+    animation: home-datasets-in 150ms var(--workbench-motion-ease);
+  }
+}
+@keyframes home-datasets-in {
+  from { opacity: .68; }
+}
 .home-datasets {
   --home-panel-minimum: 20rem;
   --home-panel-min: calc(var(--home-panel-minimum) + var(--home-reminder-space, 0px));
@@ -327,7 +386,13 @@ function selectFocus(value: string | number) {
 .home-datasets:has(.reminder-help-copy[data-state='open']) {
   --home-reminder-space: 5rem;
 }
-.home-overview { flex: none; }
+.home-overview {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
 .workbench-home :deep(.home-primary-panel) {
   display: flex;
   flex-direction: column;
@@ -655,6 +720,13 @@ function selectFocus(value: string | number) {
   .home-heading:has(.home-actions) { grid-template-columns: minmax(0, 1fr) auto; }
 }
 @container workbench-home (inline-size >= 1040px) {
+  .home-skeleton-fade-leave-active {
+    inset: 0;
+  }
+  .home-stage :deep(.workbench-skeleton-datasets .home-primary-panel) {
+    block-size: auto;
+    min-block-size: 0;
+  }
   .home-datasets:has(> .home-overview .home-layout) {
     --home-card-row: minmax(var(--home-panel-min), 1fr);
     display: grid;

@@ -4,11 +4,16 @@ import { useVerifiedWorkbenchRefresh } from '@/hooks/useWorkbenchVerification'
 import { ApiError, errorMessage } from '@/services/workbench'
 import { loadWorkbenchOverview, type WorkbenchOverview } from '@/services/workbench-read'
 
-let cachedOverview: WorkbenchOverview | undefined
+const ALL_PROJECTS_SCOPE = ''
+const cachedOverviews = new Map<string, WorkbenchOverview>()
+
+function cacheKey(projectId?: string) {
+  return projectId ?? ALL_PROJECTS_SCOPE
+}
 
 export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
   const { sourceState, expired, contentConfirmationPending } = useWorkbench()
-  const overview = shallowRef(projectId.value ? undefined : cachedOverview)
+  const overview = shallowRef(expired.value ? undefined : cachedOverviews.get(cacheKey(projectId.value)))
   const reading = shallowRef(false)
   const readError = shallowRef('')
   const { refresh: verifyAndRead, refreshing, refreshError } = useVerifiedWorkbenchRefresh(() => read(true))
@@ -67,14 +72,15 @@ export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
           !value.projectionVersion || value.revision < previous.revision ||
           (value.revision === previous.revision && (value.changeSequence ?? 0) < (previous.changeSequence ?? 0))
         )) return
-        if (!scope) cachedOverview = value
+        cachedOverviews.set(cacheKey(scope), value)
         overview.value = value
         readError.value = ''
       })
       .catch((cause) => {
         if (request.signal.aborted || scope !== projectId.value) return
         if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
-          if (!scope) cachedOverview = undefined
+          if (cause.status === 401 || cause.status === 403) cachedOverviews.clear()
+          else cachedOverviews.delete(cacheKey(scope))
           overview.value = undefined
         }
         readError.value = errorMessage(cause)
@@ -92,8 +98,15 @@ export function useWorkbenchOverview(projectId: Ref<string | undefined>) {
     return pending
   }
 
+  watch(expired, (isExpired) => {
+    if (!isExpired) return
+    controller?.abort()
+    cachedOverviews.clear()
+    overview.value = undefined
+  }, { flush: 'sync' })
+
   watch(projectId, (id) => {
-    overview.value = id ? undefined : cachedOverview
+    overview.value = expired.value ? undefined : cachedOverviews.get(cacheKey(id))
     readError.value = ''
     void read(true)
   }, { flush: 'sync' })

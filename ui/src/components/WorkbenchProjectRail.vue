@@ -4,6 +4,9 @@ import { Check, ChevronDown, FolderKanban, RefreshCw, Search } from '@lucide/vue
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
+import { useDelayedBusy } from '@/hooks/useDelayedBusy'
+import { useWorkbenchWaitMotion } from '@/hooks/useWorkbenchMotion'
 import { homeName } from '@/hooks/useWorkbenchHomes'
 import type { HomeImport } from '@/services/workbench-engineering'
 import ControlTooltip from '@/components/ControlTooltip.vue'
@@ -26,6 +29,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ retry: []; selectHome: [id: string] }>()
 const rail = useTemplateRef<HTMLElement>('rail')
+const loadingList = useTemplateRef<HTMLElement>('loadingList')
 const homeSearch = shallowRef('')
 const homeMenu = useTemplateRef<HTMLElement>('homeMenu')
 const tooltipSide = computed(() => props.compact ? 'bottom' : 'right')
@@ -59,6 +63,8 @@ const shortcuts = computed(() => {
     return { project, name, path: duplicatedName ? project.rootPath : '', avatar: props.iconFor(project.id).src }
   })
 })
+const loadingPulse = useDelayedBusy(() => props.loading && !shortcuts.value.length, () => 180)
+const loadingMotion = useWorkbenchWaitMotion(loadingPulse, () => loadingList.value)
 
 watch([rail, () => props.compact, () => props.currentProject?.id], ([container, compact, id]) => {
   if (!container || !compact || !id) return
@@ -124,10 +130,19 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
         </Tooltip>
       </li>
     </ul>
-    <div v-else-if="loading" class="project-shortcut project-loading" role="status">
-      <span class="sr-only">正在读取工程</span>
-      <span class="project-avatar" aria-hidden="true" />
-    </div>
+    <ul
+      v-else-if="loading"
+      ref="loadingList"
+      class="project-shortcuts project-shortcuts-loading"
+      role="status"
+      :data-workbench-wait-motion="loadingMotion || undefined"
+    >
+      <li class="sr-only">正在读取工程</li>
+      <li v-for="item in 3" :key="item" class="project-shortcut project-loading-item" aria-hidden="true">
+        <Skeleton class="project-avatar-skeleton" />
+        <Skeleton class="project-name-skeleton" />
+      </li>
+    </ul>
     <ControlTooltip v-else-if="error" label="重试读取工程" :side="tooltipSide">
       <button type="button" class="project-shortcut project-retry" aria-label="重试读取工程" @click="emit('retry')">
         <RefreshCw :size="17" :stroke-width="1.7" aria-hidden="true" />
@@ -274,11 +289,24 @@ watch([rail, () => props.compact, () => props.currentProject?.id], ([container, 
   background: var(--workbench-glass-card);
 }
 .project-retry:hover { border-style: solid; }
-.project-loading .project-avatar {
-  inline-size: 32px;
-  block-size: 28px;
-  border-radius: 10px;
-  background: var(--brand-color-fill-secondary);
+.project-loading-item {
+  pointer-events: none;
+}
+.project-avatar-skeleton {
+  inline-size: 40px;
+  block-size: 40px;
+  border-radius: 12px;
+}
+.project-name-skeleton {
+  inline-size: 38px;
+  block-size: 9px;
+  margin-block-start: 3px;
+  border-radius: 4px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .project-shortcuts-loading[data-workbench-wait-motion] :deep([data-slot='skeleton']) {
+    animation: workbench-wait-pulse 2.2s ease-in-out 2;
+  }
 }
 .project-rail[data-compact='true'] {
   position: relative;

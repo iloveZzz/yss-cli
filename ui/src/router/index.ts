@@ -1,7 +1,7 @@
 import { shallowReadonly, shallowRef } from 'vue'
 import { createRouter, createWebHashHistory, type RouteLocationNormalized } from 'vue-router'
+import Workbench from '@/views/Workbench/index.vue'
 
-const Workbench = () => import('@/views/Workbench/index.vue')
 const Projects = () => import('@/views/Projects/index.vue')
 const ProjectDetail = () => import('@/views/ProjectDetail/index.vue')
 const HomeWiki = () => import('@/views/HomeWiki/index.vue')
