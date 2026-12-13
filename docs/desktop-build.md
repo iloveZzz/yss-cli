@@ -2,6 +2,10 @@
 
 桌面候选由 `workbench-node/` 构建，与独立 `yss` CLI 分别安装。桌面通过随包 Node.js 启动工作台服务，工作台数据位于独立目录。
 
+## GitHub 联合构建
+
+优先取同一提交的 `yss-macos-arm64` 产物，详见[构建与安装](build-install.md)。UI、Node 服务和锁模块各编译一次。Electron 和 CLI 共享生产依赖，CLI 直接使用签名前的原生模块和已核验的官方 Node。桌面使用 ad-hoc 签名，仅作预发布候选。Windows 手动任务仅构建 CLI。
+
 ## Electron 本地候选
 
 `workbench-node/` 构建独立的 Electron 桌面和 Node.js 工作台。macOS ARM64 候选从随包的 Node.js 24 启动本机服务，窗口和浏览器共用现有 Vue 工作台。构建目标为 macOS 13.5 及以上，并使用独立的候选应用身份。正式切换范围见[迁移规格](spec/2026-12-06-workbench-electron-migration/2026-12-06-workbench-electron-migration-spec.md)。
@@ -17,7 +21,7 @@ pnpm --dir workbench-node install --frozen-lockfile
 pnpm --dir ui install --frozen-lockfile
 pnpm --dir ui build
 MACOSX_DEPLOYMENT_TARGET=13.5 pnpm --dir workbench-node build
-CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --dir workbench-node run package --mac --arm64
+CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --dir workbench-node run package --mac --arm64 --config.mac.identity=-
 ```
 
 产物在 `workbench-node/release/`。在从原目录迁移前，先结束旧服务并处理未完作业。使用实际旧数据的隔离副本和独立的备份位置演练。

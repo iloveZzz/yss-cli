@@ -1,7 +1,7 @@
 {
   "name": "yss-workbench",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "YSS 本机工作台与 Electron 桌面",
   "author": "YSS",
   "type": "module",

@@ -1,6 +1,6 @@
 # 构建、发行包与安装
 
-当前源码为 Rust CLI `3.26.4`，发行构建固定 Template `v5.26.4` 的完整提交。新建 Backend 默认采用 YSS `4.0.0-SNAPSHOT`、Boot `4.1.2` 和 Java `17`，支持显式版本选择。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。发行版的 yss 二进制包含 CLI、模板资源和完整的 Node.js 工作台组件。Apple 芯片上的新版工作台需要 macOS 13.5 或以上。macOS ARM64 和 Windows x64 的 Agent 作业使用本机 Pi 及其运行依赖，实际可用性由工作台探测。
+当前源码为 Rust CLI `3.26.5`，发行构建固定 Template `v5.26.5` 的完整提交。新建 Backend 默认采用 YSS `4.0.0-SNAPSHOT`、Boot `4.1.2` 和 Java `17`，支持显式版本选择。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。发行版的 yss 二进制包含 CLI、模板资源和完整的 Node.js 工作台组件。Apple 芯片上的新版工作台需要 macOS 13.5 或以上。macOS ARM64 和 Windows x64 的 Agent 作业使用本机 Pi 及其运行依赖，实际可用性由工作台探测。
 
 新版工作台使用随包 Node.js 提供的 SQLite；CLI 的 Rust SQLite 代码使用 `rusqlite` 的 `bundled` 功能，在构建时编译并链接 SQLite C 源码。构建机需要对应目标平台的 C 编译/链接工具；用户运行时不需安装 SQLite 服务、命令行程序或动态库。依赖版本随 `Cargo.lock` 固定，不使用用户机器上的任意 SQLite 版本。
 
@@ -26,8 +26,8 @@ YSS_WORKBENCH_NODE_ARCHIVE=/absolute/workbench-runtime.tar.gz cargo build --lock
 ## 打包
 
 ```text
-cargo run --locked --bin yss-bundle -- package --binary target/aarch64-apple-darwin/release/yss --version 3.26.4 --target aarch64-apple-darwin --out /absolute/dist/yss_3.26.4_aarch64-apple-darwin.tar.gz
-shasum -a 256 /absolute/dist/yss_3.26.4_aarch64-apple-darwin.tar.gz
+cargo run --locked --bin yss-bundle -- package --binary target/aarch64-apple-darwin/release/yss --version 3.26.5 --target aarch64-apple-darwin --out /absolute/dist/yss_3.26.5_aarch64-apple-darwin.tar.gz
+shasum -a 256 /absolute/dist/yss_3.26.5_aarch64-apple-darwin.tar.gz
 ```
 
 输出父目录应存在，已有归档不会被覆盖。内部工具读取实际 ELF/Mach-O/PE 程序的专用构建记录，核对目标架构、版本、Bundle 和源码来源，不能通过参数伪造来源或执行外平台程序。压缩包只包含程序与 `release-manifest.json`；Windows 使用 ZIP。以真实归档生成统一 SHA256SUMS，完整归档和逐条载荷均校验 SHA-256、长度、路径与模式。
@@ -68,15 +68,17 @@ GitLab 次级来源固定为 `https://gitlab.yss.test:9443/yss/yss-cli`，需要
 
 3.6.0 仅将身份不匹配、完整合法且无私有残留的 committed 事务列为只读历史。`TransactionStatus` 增加 `retainedHistory`，不改变 pending、TransactionReport、收据或事务格式；原路径和字节保留，不以当前收据是否等于旧事务 after 判断历史资格。实际恢复和清理仍要求根与事务目录身份匹配；写入前加锁并复查完整事务集合和元数据。同步遇到真实内容冲突仍拒绝，不借历史兼容绕过文件保护。
 
-Windows 使用日志登记的候选、旧程序保留路径和发布步骤；当前进程仍可能是旧版本，磁盘目标与清理状态分别报告。旧 exe 仍被占用时可提交并报告 cleanup pending，之后执行 recover 重试清理。若中断导致主入口暂缺，使用从已核验归档取得的独立新程序执行 `recover --root <工具根>`。GitHub Windows 工作流仅构建和静态校验，不运行 `yss.exe`；每次发行的原生运行验证范围以其发行说明为准。
+Windows 使用日志登记的候选、旧程序保留路径和发布步骤；当前进程仍可能是旧版本，磁盘目标与清理状态分别报告。旧 exe 仍被占用时可提交并报告 cleanup pending，之后执行 recover 重试清理。若中断导致主入口暂缺，使用从已核验归档取得的独立新程序执行 `recover --root <工具根>`。GitHub Windows 工作流按需执行工作台快照验证，每次发行的原生运行验证范围以其发行说明为准。
 
 ## CI 与平台证据
 
 CI 镜像锁定 `rust:1.99.1-trixie@sha256:09027f873d45b8ecd1dc86f1fa13b7a62b875c961f017a0e331267b350430137`，摘要已从 registry 核验。保留固定 GitLab CA、`/api/v4/job` Job Token 身份核验；模板从 GitHub 固定公开仓库按完整提交读取；不向 CI 注入 PAT。
 
-GitHub 构建使用 Template 正式版本 `v5.26.4` 的提交 `11f4473136763fd2b2a19137dc46d3ad054764f3`。`docs/template-release.json` 记录对应标签。GitLab 默认使用同一提交，也可通过 `YSS_TEMPLATE_COMMIT` 覆盖。两者均核对实际检出提交，构建产物记录实际模板来源。
+GitHub 构建使用 Template 正式版本 `v5.26.5` 的提交 `3a6f8ef5fd7e67146e087fd42140bb3b05d80a5d`。`docs/template-release.json` 记录对应标签。GitLab 默认使用同一提交，也可通过 `YSS_TEMPLATE_COMMIT` 覆盖。两者均核对实际检出提交，构建产物记录实际模板来源。
 
-CLI 的发行目标为 `aarch64-apple-darwin` 和 `x86_64-pc-windows-msvc`。GitHub Actions 的 Windows 工作流固定 Rust 1.99.1，从触发提交和固定模板提交构建，在原生 runner 验证随包 Node.js 工作台启动，再由内部打包器核对来源、架构和摘要。Windows 发行构建为指定 `--target` 的 Cargo build 设置 `RUSTFLAGS=-C target-feature=+crt-static`，静态链接 C 运行库。正式发行使用最终主分支提交的产物，统一提供两个归档的 SHA256SUMS。
+GitHub 的 rust-release.yml 默认仅构建 macOS ARM64。main 上涉及 CLI、桌面或工作流的改动触发联合构建，也可手动选择 macos。按 headSha 查找已有运行，下载 yss-macos-arm64 后分别在 cli 和 desktop 目录执行 `shasum -a 256 -c SHA256SUMS`。根目录 bundle.json、package.json 用于核对固定模板和 CLI 提交。工作流仅上传构建产物，GitHub Release 另按授权发布。
+
+仅需 Windows x64 CLI 时手动选择 windows。仅发布 Mac 的版本不提供 Windows 在线升级包，Windows 用户应继续使用有对应归档的版本。Windows 发行构建为指定 `--target` 的 Cargo build 设置 `RUSTFLAGS=-C target-feature=+crt-static`，静态链接 C 运行库。正式发行使用最终主分支提交的产物，仅为本次实际发布的 CLI 归档提供 SHA256SUMS。
 
 现有 `yss-linux` 作业按 ARM64 原生主机校验。其他原生作业使用实际注册 runner 的变量 `YSS_RUNNER_LINUX_X86_64`、`YSS_RUNNER_MACOS_ARM64`、`YSS_RUNNER_MACOS_X86_64`、`YSS_RUNNER_WINDOWS_ARM64`、`YSS_RUNNER_WINDOWS_X86_64`；变量缺失意味着对应目标未验证，不代表整个矩阵完成。CI artifacts 不自动发布为正式 Release。
 

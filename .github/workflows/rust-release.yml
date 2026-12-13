@@ -1,15 +1,146 @@
-name: Rust Windows release build
+name: YSS release build
 
 on:
   push:
-    branches: [codex/rust-cli, main]
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'ui/**'
+      - 'workbench-node/**'
+      - 'Cargo.*'
+      - 'build.rs'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/rust-release.yml'
   workflow_dispatch:
+    inputs:
+      platform:
+        description: 'macOS ARM64 CLI + desktop, or Windows x64 CLI only'
+        type: choice
+        options: [macos, windows]
+        default: macos
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}-${{ inputs.platform || 'macos' }}
+  cancel-in-progress: true
+
+env:
+  YSS_TEMPLATE_COMMIT: 3a6f8ef5fd7e67146e087fd42140bb3b05d80a5d
+
 jobs:
+  macos-arm64:
+    if: inputs.platform != 'windows'
+    runs-on: macos-15
+    env:
+      YSS_TARGET: aarch64-apple-darwin
+      MACOSX_DEPLOYMENT_TARGET: '13.5'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Restore dependency and compiler caches
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+            ~/Library/Caches/node-gyp
+            ~/yss-pnpm-store
+          key: mac-arm64-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '**/pnpm-lock.yaml') }}
+          restore-keys: mac-arm64-
+      - name: Verify Node and fetch the pinned template
+        run: |
+          test "$(uname -m)" = arm64
+          git init -q "$RUNNER_TEMP/template"
+          git -C "$RUNNER_TEMP/template" fetch --depth=1 https://github.com/iloveZzz/yss-spec-project-template.git "$YSS_TEMPLATE_COMMIT"
+          git -C "$RUNNER_TEMP/template" checkout --detach FETCH_HEAD
+          cd "$RUNNER_TEMP"
+          name=node-v24.14.1-darwin-arm64
+          for f in "$name.tar.gz" SHASUMS256.txt; do
+            curl -fsSL --retry 3 "https://nodejs.org/dist/v24.14.1/$f" -o "$f"
+          done
+          grep -F "  $name.tar.gz" SHASUMS256.txt | shasum -a 256 -c -
+          tar xzf "$name.tar.gz"
+          echo "$PWD/$name/bin" >> "$GITHUB_PATH"
+          mkdir -p "$GITHUB_WORKSPACE/workbench-node/runtime"
+          cp "$name/bin/node" "$name/LICENSE" "$GITHUB_WORKSPACE/workbench-node/runtime/"
+      - name: Build shared workbench and template
+        run: |
+          cargo run --locked --config 'profile.dev.package.miniz_oxide.opt-level=3' --bin yss-bundle -- --source-root "$RUNNER_TEMP/template" --out assets/bundle.tar.gz > "$RUNNER_TEMP/bundle.json" &
+          bundle_pid=$!
+          npm install -g pnpm@10.15.0
+          pnpm config set store-dir "$HOME/yss-pnpm-store" --global
+          pnpm --dir workbench-node install --frozen-lockfile
+          pnpm --dir ui install --frozen-lockfile
+          pnpm --dir workbench-node check:arch
+          pnpm --dir workbench-node build &
+          node_pid=$!
+          pnpm --dir ui typecheck
+          pnpm --dir ui lint
+          pnpm --dir ui build
+          wait "$node_pid"
+          wait "$bundle_pid"
+          jq -e '.source.commit == env.YSS_TEMPLATE_COMMIT and .source.state == "committed"' "$RUNNER_TEMP/bundle.json"
+      - name: Package Electron and reuse production files for CLI
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"/{desktop,cli}
+          pnpm --dir workbench-node run package --mac --arm64 --config.mac.identity=-
+          cd workbench-node/release
+          app=mac-arm64/yss-workbench.app
+          codesign --verify --deep --strict "$app"
+          res="$app/Contents/Resources"
+          "$res/node-runtime/node" "$res/app/dist/cli.js" --version
+          version=$(node -p "require('../package.json').version")
+          for ext in dmg zip; do mv *."$ext" "$out/desktop/YSS-Workbench-$version-arm64.$ext"; done
+          stage="$RUNNER_TEMP/stage"
+          mkdir -p "$stage"/{runtime,build/Release}
+          cp -R "$res"/app/{node_modules,dist,package.json} "$stage/"
+          cp ../build/Release/workbench_lock.node "$stage/build/Release/"
+          cp ../runtime/{node,LICENSE} "$stage/runtime/"
+          cp -R "$res/workbench-ui" "$stage/runtime/ui"
+          cd "$out/desktop"
+          hdiutil verify *.dmg
+          unzip -tq *.zip
+          shasum -a 256 *.dmg *.zip > SHA256SUMS
+      - name: Compile, verify provenance and exercise offline upgrade
+        run: |
+          out="$RUNNER_TEMP/out/cli"
+          bundle=target/debug/yss-bundle
+          runtime="$RUNNER_TEMP/runtime.tar.gz"
+          "$bundle" workbench-runtime --source-root "$RUNNER_TEMP/stage" --out "$runtime"
+          YSS_WORKBENCH_NODE_ARCHIVE="$runtime" cargo build --locked --release --bin yss --target "$YSS_TARGET"
+          program="$PWD/target/$YSS_TARGET/release/yss"
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="yss-cli").version')
+          archive="$out/yss_${version}_$YSS_TARGET.tar.gz"
+          "$bundle" package --binary "$program" --version "$version" --target "$YSS_TARGET" --out "$archive" > "$RUNNER_TEMP/package.json"
+          cd "$out"
+          shasum -a 256 *.tar.gz > SHA256SUMS
+          digest=$(awk '{print $1}' SHA256SUMS)
+          jq -e --arg sha "$digest" --slurpfile b "$RUNNER_TEMP/bundle.json" '
+            .sha256 == $sha and .manifest.build.source.commit == env.GITHUB_SHA and
+            .manifest.build.source.state == "committed" and .manifest.build.bundleDigest == $b[0].sha256' "$RUNNER_TEMP/package.json"
+          "$program" upgrade --dry-run --artifact "$archive" --sha256 "$digest" --tool-root "$RUNNER_TEMP/install" --json
+          YSS_WORKBENCH_NODE_CACHE="$RUNNER_TEMP/cache" "$program" workbench snapshot --json | jq -e '.status == "ok"'
+          cp "$RUNNER_TEMP"/{bundle,package}.json ..
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: yss-macos-arm64
+          path: ${{ runner.temp }}/out
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
   windows-x86_64:
+    if: inputs.platform == 'windows'
     runs-on: windows-latest
     defaults:
       run:
@@ -17,7 +148,6 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: 1.99.1
       YSS_TARGET: x86_64-pc-windows-msvc
-      YSS_TEMPLATE_COMMIT: 11f4473136763fd2b2a19137dc46d3ad054764f3
     steps:
       - name: Preserve source line endings
         run: git config --global core.autocrlf false
